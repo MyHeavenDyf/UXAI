@@ -949,6 +949,7 @@ function InsightContent() {
   // SPEC-INS-014 §10:tabs/files 页面级切换,默认 files——进入会话就有"文件管理"可看,
   // 不必等第一个产物 tab 打开(Make 模块同款默认)。
   const [resultViewMode, setResultViewMode] = createSignal<"tabs" | "files">("files")
+  const [fileDropDivider, setFileDropDivider] = createSignal<HTMLDivElement>()
 
   // 文件管理表格外部刷新触发:对话上传文件落地会话目录(insight/<sid>/uploads/)后递增,
   // 驱动 ResultViewer → InsightFileManager 的 refreshKey effect 重拉文件列表(对齐 make 模块的 filesRefreshKey)。
@@ -2787,6 +2788,7 @@ function InsightContent() {
       onCollapse={onCollapse}
       onSetViewMode={tabStore.setViewMode}
       viewMode={resultViewMode()}
+      fileDropDivider={onCollapse ? undefined : fileDropDivider()}
       onViewModeChange={setResultViewMode}
       onOpenLocalFile={openFileFromManager}
       onAddToSession={addInsightFileToSession}
@@ -3239,6 +3241,7 @@ function InsightContent() {
           <div
             class="absolute flex items-center justify-center group"
             style={{ top: "20px", bottom: "20px", left: `${centerW() - 4}px`, width: "8px", cursor: "col-resize", "z-index": 10 }}
+            ref={setFileDropDivider}
             onPointerDown={handleDividerPointerDown}
           />
 
