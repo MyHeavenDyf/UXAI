@@ -230,7 +230,7 @@ async function packOutputDir(ctx: SubtypeHandlerContext, outputDir: string): Pro
 /** 生成 page 产物 zip：打包 index.page.html 同目录下所有文件产物，
  *  入口文件 index.page.html 重命名为 index.html，结果按 sessionId 缓存在内存中。
  *  在会话回复完成（busy→idle）时由 triggerPageArtifactZip 调用。
- *  完成后会 resolve 对应 sessionId 的所有等待中的 getPageArtifactZip Promise。 */
+ *  每次生成会覆盖该 session 的旧缓存，并 resolve 所有等待中的 getPageArtifactZip Promise。 */
 async function generatePageArtifactZip(filePath: string, sessionId: string): Promise<Blob | null> {
   try {
     const api = getDesktopApi()
@@ -278,13 +278,13 @@ async function generatePageArtifactZip(filePath: string, sessionId: string): Pro
  *  优先用已打开的 page tab 的 filePath；找不到则从 session outputs 目录递归查找 index.page.html。
  *  找到后生成产物 zip 并 resolve 所有等待中的 getPageArtifactZip Promise。 */
 export async function triggerPageArtifactZip(
-  tabs: Array<{ subtype?: string; filePath?: string; absoluteFilePath?: string }>,
+  tabs: Array<{ subtype?: string; filePath?: string; absoluteFilePath?: string; sessionId?: string }>,
   sdkDirectory: string,
   sessionId?: string,
 ): Promise<void> {
   if (!sessionId) return
-  // 1. 优先从已打开的 tab 找 page 产物
-  const pageTab = tabs.find(t => t.subtype === 'page' && (t.filePath || t.absoluteFilePath))
+  // 1. 优先从已打开的 tab 找当前 session 的 page 产物（按 sessionId 关联，避免多会话拿错）
+  const pageTab = tabs.find(t => t.subtype === 'page' && t.sessionId === sessionId && (t.filePath || t.absoluteFilePath))
   const pageFilePath = pageTab?.filePath || pageTab?.absoluteFilePath
   if (pageFilePath) {
     await generatePageArtifactZip(pageFilePath, sessionId)
@@ -322,14 +322,23 @@ function resolveWaiters(sessionId: string | undefined, blob: Blob | null): void 
 
 /** 异步读取 page 产物 zip 内容（index.page.zip）。
  *  按 sessionId 隔离，多会话不混淆。
- *  每次调用都返回一个 pending Promise，在对应 sessionId 的会话回复完成时 resolve。
+ *  缓存命中时立即返回；未命中时返回 pending Promise，等下次生成完成时 resolve。
  *  @param sessionId 当前会话 ID */
 export function getPageArtifactZip(sessionId: string): Promise<Blob | null> {
+  const cached = pageArtifactZipCache.get(sessionId)
+  if (cached) return Promise.resolve(cached)
   return new Promise<Blob | null>(resolve => {
     const list = pageArtifactZipWaiters.get(sessionId) ?? []
     list.push(resolve)
     pageArtifactZipWaiters.set(sessionId, list)
   })
+}
+
+/** 删除指定 session 的 page 产物 zip 缓存。
+ *  拿到压缩包后调用，释放内存并防止下一轮误拿旧值。
+ *  @param sessionId 要删除的会话 ID */
+export function deletePageArtifactZip(sessionId: string): void {
+  pageArtifactZipCache.delete(sessionId)
 }
 
 function downloadZipBlob(blob: Blob, filename: string, ctx: SubtypeHandlerContext): Promise<void> {
