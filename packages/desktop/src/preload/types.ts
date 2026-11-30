@@ -322,10 +322,10 @@ export type ElectronAPI = {
   // jk-j60099994-replace-with-dyf-bridge-types-api-start
   // jk-j60099994-replace-with-dyf-bridge-types-api-end
 
-  /** 读取已保存的 W3 代理账号、密码和代理节点 */
+  /** 读取已保存的 W3 代理账号与节点;密码不回传,hasPassword 表示已有存量,输入留空即沿用 */
   getProxyConfig: () => Promise<{
     account: string
-    password: string
+    hasPassword: boolean
     proxyHost?: string
     proxyOptionId?: string
     noProxy?: string

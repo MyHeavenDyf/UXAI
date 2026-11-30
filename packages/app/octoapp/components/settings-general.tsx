@@ -163,10 +163,13 @@ export const SettingsGeneral: Component = () => {
   const [proxyAccount, setProxyAccount] = createSignal("")
   const [proxyPassword, setProxyPassword] = createSignal("")
   const [proxyPasswordVisible, setProxyPasswordVisible] = createSignal(false)
+  const [hasSavedPassword, setHasSavedPassword] = createSignal(false)
   const [proxyNoProxy, setProxyNoProxy] = createSignal("")
   const [proxyOption, setProxyOption] = createSignal(DEFAULT_PROXY_OPTION)
   const [proxyConfiguring, setProxyConfiguring] = createSignal(false)
-  const proxyButtonActive = createMemo(() => !proxyConfiguring() && Boolean(proxyAccount()) && Boolean(proxyPassword()))
+  const proxyButtonActive = createMemo(
+    () => !proxyConfiguring() && Boolean(proxyAccount()) && (Boolean(proxyPassword()) || hasSavedPassword()),
+  )
 
   const configureProxy = async () => {
     const api = (window as any).api
@@ -276,10 +279,11 @@ export const SettingsGeneral: Component = () => {
 
     void api
       .getProxyConfig()
-      .then((config: { account: string; password: string; proxyHost?: string; proxyOptionId?: string; noProxy?: string } | null) => {
+      .then((config: { account: string; hasPassword: boolean; proxyHost?: string; proxyOptionId?: string; noProxy?: string } | null) => {
         if (!config) return
-        setProxyAccount(config.account)
-        setProxyPassword(config.password)
+        // 密码不回传(加密存储),留空输入即沿用;账号与节点照常回显
+        setProxyAccount(config.account ?? "")
+        setHasSavedPassword(Boolean(config.hasPassword))
         const savedHost = config.proxyHost?.replace(/\.huawei\.com(?::\d+)?$/, "")
         const savedOption = (config.proxyOptionId ? PROXY_OPTIONS.find((option) => option.id === config.proxyOptionId) : undefined)
           ?? (savedHost ? PROXY_OPTIONS.find((option) => option.host === savedHost) : undefined)
@@ -884,7 +888,7 @@ export const SettingsGeneral: Component = () => {
               onInput={(e) => setProxyPassword(e.currentTarget.value)}
               onFocus={(e) => e.currentTarget.style.borderColor = "#0a59f7"}
               onBlur={(e) => e.currentTarget.style.borderColor = "rgba(201,201,201,1)"}
-              placeholder="请输入密码"
+              placeholder={hasSavedPassword() ? "已保存,留空即沿用" : "请输入密码"}
               spellcheck={false}
               autocorrect="off"
               autocomplete="off"
