@@ -122,6 +122,7 @@ export default function StudioBoard(props: {
   userIdx?: string
   demo?: boolean
   title?: string
+  initialCard?: BoardCard
   thumbnails?: ThumbnailMap
   loadSessions?: (cursor?: string) => Promise<BoardSessionPage>
   loadThumbnails?: (sessions: BoardSessionPage["sessions"]) => void
@@ -284,6 +285,7 @@ export default function StudioBoard(props: {
   let noticeTimer: ReturnType<typeof setTimeout> | undefined
   let saveChain = Promise.resolve()
   let initialBackup: ReturnType<typeof boardBackup.parse> | undefined
+  let initialCard = props.initialCard && boardDocumentSnapshot({ ...emptyBoard(), cards: [props.initialCard] }).cards[0]
   let creating: Promise<string | undefined> | undefined
   let titleChange: Promise<void> | undefined
   let stopFlow = () => {}
@@ -1395,10 +1397,35 @@ export default function StudioBoard(props: {
     if (pending.size) notify("有提交结果尚未确认，请点击对应卡片的刷新状态核对")
   }
   async function initialize() {
-    if (disposed || props.demo || state.initializing || state.loading) return
+    if (disposed || (props.demo && !initialCard) || state.initializing || state.loading) return
     setState({ initializing: true, error: "" })
     await Promise.resolve()
       .then(async () => {
+        if (initialCard) {
+          const sessionID = props.demo ? undefined : await ensureSession()
+          if (disposed) return
+          const card = initialCard
+          const assets = await Promise.all(card.draft.assets.map(async (asset) => {
+            if (props.demo) return asset
+            const match = /^data:(image\/(?:png|jpeg|webp));base64,(.+)$/.exec(asset.url)
+            if (!match) throw new Error("参考图需要是 PNG、JPEG 或 WebP 图片")
+            const uploaded = await request<{ path: string }>("/artifact/upload", "POST", {
+              sessionId: sessionID,
+              filename: `board-${asset.id}.${match[1] === "image/jpeg" ? "jpg" : match[1] === "image/webp" ? "webp" : "png"}`,
+              content: match[2],
+            })
+            if (!uploaded.path) throw new Error("上传失败，未返回素材路径")
+            return { ...asset, url: uploaded.path }
+          }))
+          if (disposed) return
+          setState("document", { ...emptyBoard(), cards: [{ ...card, draft: { ...card.draft, assets } }] })
+          rebuild()
+          setState("ready", true)
+          select(card.id)
+          const node = graph?.getCellById(card.id)
+          if (node) graph!.centerCell(node)
+          return
+        }
         if (!initialBackup) initialBackup = await readBoardBackup(backupKey())
         if (disposed) return
         if (state.sessionID) {
@@ -1419,6 +1446,11 @@ export default function StudioBoard(props: {
       .finally(() => {
         if (!disposed) setState("initializing", false)
       })
+    if (!disposed && !state.error && initialCard) {
+      const id = initialCard.id
+      initialCard = undefined
+      await generate(id)
+    }
   }
   async function reload(preserveDraft = false) {
     if (!state.sessionID || state.loading) return
@@ -2176,7 +2208,7 @@ export default function StudioBoard(props: {
     window.addEventListener("blur", cancel)
     const observer = new ResizeObserver(updateAnchor)
     observer.observe(board)
-    if (!props.demo) void initialize()
+    if (!props.demo || initialCard) void initialize()
     board.focus({ preventScroll: true })
     onCleanup(() => {
       disposed = true

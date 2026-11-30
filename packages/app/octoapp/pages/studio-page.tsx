@@ -5,6 +5,8 @@ import { clearStudioPermissionCache, ensureStudioPermission, onStudioLoginSucces
 import type { Part, Session } from "@opencode-ai/sdk/v2/client"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import { historicalStudioStyleModel, studioModelUnavailableMessage } from "@opencode-ai/core/studio/model-availability"
+import { BoardSettings, newBoardCard, type BoardCard } from "@opencode-ai/core/studio-board"
+import { StudioBoardRecent } from "./studio/board/studio-board-recent"
 import { tracker } from "@/utils/tracker"
 import { createSkillUsageTracker } from "@/utils/skill-usage-tracker"
 import { batch, createEffect, createMemo, createResource, createSignal, lazy, on, onCleanup, onMount, Show, Suspense, untrack, type JSX } from "solid-js"
@@ -561,7 +563,8 @@ function StudioPageContent() {
   const [showStudioCanvas, setShowStudioCanvas] = createSignal(true)
   const [showStudioDetails, setShowStudioDetails] = createSignal(false)
   const [canvasView, setCanvasView] = createSignal<StudioCanvasView>("file-manager")
-  const [boardEntry, setBoardEntry] = createStore({ tab: "conversation" as "conversation" | "board", open: false, editorID: 1 })
+  const [boardEntry, setBoardEntry] = createStore({ tab: "conversation" as "conversation" | "board", open: false, editorID: 1,
+    initialCard: undefined as BoardCard | undefined })
   let pendingBoardSessionID: string | undefined
   const boardSessionIDs = new Set<string>()
   createEffect(
@@ -572,7 +575,7 @@ function StudioPageContent() {
           pendingBoardSessionID = undefined
           return
         }
-        setBoardEntry({ tab: "conversation", open: false })
+        setBoardEntry({ tab: "conversation", open: false, initialCard: undefined })
         setBoardEntry("editorID", (id) => id + 1)
       },
       { defer: true },
@@ -4515,6 +4518,46 @@ function StudioPageContent() {
           ? nextVideoReferenceImages
           : []
     )
+    if (boardEntry.tab === "board" && !hasStudioConversation() &&
+      (nextCapability === "image.generate" || nextCapability === "video.generate")) {
+      const entryScope = `${server.current?.http.url}:${projectDir()}:${params.id ?? ""}`
+      setSending(true)
+      setOpenMenu(null)
+      const card = newBoardCard(crypto.randomUUID(), nextCapability === "video.generate" ? "video" : "image")
+      card.draft.prompt = text
+      card.draft.settings = BoardSettings.parse({
+        styleModel: styleModelId(nextStyleModel) ?? nextStyleModel,
+        aspectRatio: nextAspectRatio,
+        count: nextCount,
+        isCustom: nextIsCustom,
+        width: nextIsCustom ? nextWidth : undefined,
+        height: nextIsCustom ? nextHeight : undefined,
+        videoMode: nextHasVideoFrames ? "first_last_frame" : "text",
+        videoInputMode: nextVideoInputMode,
+        duration: nextVideoDuration,
+        quality: nextVideoQualityMode,
+        generateAudio: videoGenerateAudio(),
+      })
+      await Promise.all(referenceImages.map(async (image, index) => ({
+        id: crypto.randomUUID(),
+        name: assets()[index]?.name ?? `reference-${index + 1}.png`,
+        url: await resolveImageUrlDataUrl(image),
+        role: nextCapability === "video.generate" && nextVideoInputMode === "first-last-frame"
+          ? index === 0 ? "firstFrame" as const : "lastFrame" as const
+          : "reference" as const,
+      }))).then((references) => {
+        if (currentToken !== generationToken || boardEntry.tab !== "board" || boardEntry.open ||
+          entryScope !== `${server.current?.http.url}:${projectDir()}:${params.id ?? ""}`) return
+        card.draft.assets = references
+        card.draft.prompt = Object.entries(mentionImages).reduce((value, [name, image]) => {
+          const index = referenceImages.indexOf(image)
+          return index < 0 ? value : value.replaceAll(`@${name}`, `@参考图${index + 1}`)
+        }, card.draft.prompt)
+        setBoardEntry({ initialCard: card, open: true })
+      }).catch((error: unknown) => showFloatingNotice("error", sessionErrorMessage(error, "无法打开画布")))
+        .finally(() => { if (currentToken === generationToken) setSending(false) })
+      return
+    }
     tracker.interaction({
       module: "studio",
       name: "send-message",
@@ -5427,10 +5470,14 @@ function StudioPageContent() {
                 setBoardEntry("tab", tab)
                 event.currentTarget.querySelector<HTMLButtonElement>(`[aria-selected="true"]`)?.focus()
               }}>
-                <button type="button" id="studio-conversation-tab" role="tab" aria-selected={boardEntry.tab === "conversation"} aria-controls="studio-conversation-entry" tabIndex={boardEntry.tab === "conversation" ? 0 : -1} onClick={() => setBoardEntry("tab", "conversation")}>对话</button>
-                <button type="button" id="studio-board-tab" role="tab" aria-selected={boardEntry.tab === "board"} aria-controls="studio-board-entry" tabIndex={boardEntry.tab === "board" ? 0 : -1} onClick={() => setBoardEntry("tab", "board")}>画布</button>
+                <button type="button" id="studio-conversation-tab" role="tab" aria-selected={boardEntry.tab === "conversation"} aria-controls="studio-conversation-entry" tabIndex={boardEntry.tab === "conversation" ? 0 : -1} onClick={() => setBoardEntry("tab", "conversation")}>
+                  <span class="studio-entry-tab-icon studio-entry-tab-conversation" aria-hidden="true" />对话
+                </button>
+                <button type="button" id="studio-board-tab" role="tab" aria-selected={boardEntry.tab === "board"} aria-controls="studio-board-entry" tabIndex={boardEntry.tab === "board" ? 0 : -1} onClick={() => setBoardEntry("tab", "board")}>
+                  <span class="studio-entry-tab-icon studio-entry-tab-canvas" aria-hidden="true" />画布
+                </button>
               </div>
-              <div id="studio-conversation-entry" role="tabpanel" aria-labelledby="studio-conversation-tab" class="relative size-full" style={{ display: boardEntry.tab === "conversation" ? undefined : "none" }}>
+              <div id={boardEntry.tab === "board" ? "studio-board-entry" : "studio-conversation-entry"} role="tabpanel" aria-labelledby={boardEntry.tab === "board" ? "studio-board-tab" : "studio-conversation-tab"} class="relative w-full">
 
                 <StudioComposer
                   prompt={prompt()}
@@ -5516,16 +5563,24 @@ function StudioPageContent() {
                   onSwapVideoFrames={() => replaceVideoFrames({ first: videoFrames.last, last: videoFrames.first })}
                   onReversePrompt={() => void handleReversePrompt()}
                 />
-            </div>
-            <Show when={boardEntry.tab === "board"}>
-              <div id="studio-board-entry" class="studio-entry-panel" role="tabpanel" aria-labelledby="studio-board-tab">
-                <button type="button" class="studio-board-entry" onClick={() => setBoardEntry("open", true)}>
-                  <span class="studio-board-entry-icon"><svg width="30" height="30" viewBox="0 0 30 30" fill="none" aria-hidden="true"><rect x="4" y="4" width="22" height="22" rx="5" stroke="currentColor" stroke-width="1.5" /><path d="M15 9v12M9 15h12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg></span>
-                  <span class="studio-board-entry-copy"><strong>新建画布</strong><span>自由摆放图片，连接灵感，探索更多创意</span></span>
-                </button>
-                <p class="studio-board-entry-note">演示模式 · 模拟图片生成 · 退出或刷新后不保留内容</p>
+                <Show when={boardEntry.tab === "board"}>
+                  <StudioBoardRecent
+                    scope={`${server.current?.http.url}:${projectDir()}`}
+                    active={!boardEntry.open}
+                    load={async () => {
+                      const response = await globalSDK.createClient({ directory: projectDir() }).experimental.session.list({
+                        directory: projectDir(), agent: "octo_studio", studio_mode: "board", roots: true, order: "updated", limit: 2,
+                      }, { throwOnError: true })
+                      return response.data ?? []
+                    }}
+                    loadThumbnails={(sessions) => void studioThumbnails.loadThumbnails(sessions)}
+                    thumbnails={studioThumbnails.thumbnails}
+                    mediaURL={(value) => resolveStudioMediaUrl({ value, sdkUrl: globalSDK.url, directory: projectDir() })}
+                    onNew={() => setBoardEntry({ initialCard: undefined, open: true })}
+                    onOpen={(id) => navigate(`/${routeSlug()}/studio/${id}`)}
+                  />
+                </Show>
               </div>
-            </Show>
           </div>
         </div>
         </main>
@@ -6137,6 +6192,7 @@ function StudioPageContent() {
               directory={projectDir()}
               http={server.current?.http ?? { url: "" }}
               sessionID={params.id}
+              initialCard={boardEntry.initialCard}
               userIdx={uiplusUserAccount()}
               demo={!params.id && import.meta.env.VITE_STUDIO_BOARD_DEMO === "true"}
               title={
@@ -6183,13 +6239,14 @@ function StudioPageContent() {
               createSession={(creationID) => createStudioSession("未命名画布", "board", creationID)}
               onSessionCreated={(id) => {
                 boardSessionIDs.add(id)
+                setBoardEntry("initialCard", undefined)
                 pendingBoardSessionID = id
                 navigate(`/${routeSlug()}/studio/${id}`, { replace: true })
               }}
               onRetryPermission={retryPermission}
               onBusy={(id, busy) => setStudioSessionGenerating(id, busy, "board")}
               onExit={() => {
-                setBoardEntry({ tab: "board", open: false })
+                setBoardEntry({ tab: "board", open: false, initialCard: undefined })
                 if (params.id) navigate(`/${routeSlug()}/studio?hint=${Date.now()}&entry=board`)
                 requestAnimationFrame(() => studioPageRef.querySelector<HTMLButtonElement>("#studio-board-tab")?.focus())
               }}

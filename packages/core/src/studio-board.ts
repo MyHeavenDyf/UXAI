@@ -21,6 +21,7 @@ export const BoardSettings = z.object({
     .regex(/^(?:[4-9]|1[0-5])$/)
     .default("5"),
   quality: z.enum(["480", "720", "1080", "4k"]).default("720"),
+  generateAudio: z.boolean().optional(),
 })
 export const BoardReference = z.object({
   sourceID: z.string(),

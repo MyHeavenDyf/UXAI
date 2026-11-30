@@ -746,12 +746,16 @@ export function StudioComposer(props: {
   // 窗口高度不足时收窄弹框高度，避免顶部内容被裁切
   function clampDropdownHeight(popup: HTMLElement, anchorBottom: number) {
     const available = anchorBottom - dropdownBoundaryTop() - 16
-    if (available < popup.offsetHeight) {
+    // Keep measuring the content after constraining the popup; its rendered
+    // height would otherwise alternate between constrained and unconstrained.
+    if (available < popup.scrollHeight) {
       popup.style.maxHeight = `${Math.max(120, available)}px`
       popup.style.minHeight = "0"
+      popup.style.overflowY = "auto"
     } else {
       popup.style.maxHeight = ""
       popup.style.minHeight = ""
+      popup.style.overflowY = ""
     }
   }
 

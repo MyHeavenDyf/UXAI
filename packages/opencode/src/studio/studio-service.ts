@@ -2884,6 +2884,7 @@ async function createGenerationImpl(request: StudioGenerationRequest): Promise<S
           ...(request.capability === "video.generate" ? {
             videoMode: snapshot.settings.videoMode,
             videoInputMode: snapshot.settings.videoInputMode,
+            generateAudio: snapshot.settings.generateAudio,
             duration: snapshot.settings.duration,
             mode: snapshot.settings.quality === "480" ? "std" : "pro",
             resolution: snapshot.settings.quality === "4k" ? "4k" : `${snapshot.settings.quality}p`,

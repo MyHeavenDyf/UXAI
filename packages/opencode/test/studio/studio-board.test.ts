@@ -203,6 +203,19 @@ test("board revision, immutable card types, ownership and duplicate IDs", async 
   })
 })
 
+test("saving canvas edits updates its recent-session timestamp, rejected writes do not", async () => {
+  await using dir = await tmpdir()
+  await provideTestInstance({ directory: dir.path, fn: async () => {
+    const id = session("board")
+    Database.use((db) => db.update(SessionTable).set({ time_updated: 1 }).where(eq(SessionTable.id, id)).run())
+    saveBoard(id, 0, { ...emptyBoard(), cards: [newBoardCard("card", "image")] })
+    const updated = Database.use((db) => db.select().from(SessionTable).where(eq(SessionTable.id, id)).get()!.time_updated)
+    expect(updated).toBeGreaterThan(1)
+    expect(() => saveBoard(id, 0, emptyBoard())).toThrow("其他窗口")
+    expect(Database.use((db) => db.select().from(SessionTable).where(eq(SessionTable.id, id)).get()!.time_updated)).toBe(updated)
+  } })
+})
+
 test.each([0.1, 2, 8])("board zoom %s saves and reloads", async (zoom) => {
   await using dir = await tmpdir()
   await provideTestInstance({

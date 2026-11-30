@@ -276,6 +276,7 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
         set: { revision: result.revision, document, updated_at: Date.now() },
       })
       .run()
+    db.update(SessionTable).set({ time_updated: Date.now() }).where(eq(SessionTable.id, SessionID.make(sessionID))).run()
     return result
   })
 }

@@ -68,6 +68,7 @@ async function setup(
     rebootResponse?: Promise<Response>
     fresh?: boolean
     demo?: boolean
+    initialCard?: Parameters<typeof StudioBoard>[0]["initialCard"]
     document?: BoardDocument
     results?: Record<string, StudioGenerationResult>
     media?: Record<string, Response>
@@ -317,6 +318,7 @@ async function setup(
             http: { url: "http://board.test" },
             sessionID: options.fresh ? undefined : "test-board",
             demo: options.demo,
+            initialCard: options.initialCard,
             get userIdx() {
               return options.userIdx ?? "current-user"
             },
@@ -375,6 +377,48 @@ function button(container: HTMLElement, label: string) {
   if (!value) throw new Error(`Missing button: ${label}. ${container.textContent}`)
   return value
 }
+
+test.each(["image", "video"] as const)("homepage %s generation imports a draft and references and submits exactly once", async (kind) => {
+  const card = newBoardCard("homepage-card", kind)
+  card.draft.prompt = "使用 @参考图1 创作"
+  card.draft.settings = { ...card.draft.settings, aspectRatio: "3:2", count: 4,
+    ...(kind === "video" ? { videoInputMode: "first-last-frame", videoMode: "first_last_frame", generateAudio: true } : {}) }
+  card.draft.assets = [{ id: "reference", name: "reference.png", url: "data:image/png;base64,YWJj", role: kind === "video" ? "firstFrame" : "reference" }]
+  const value = await setup({ fresh: true, initialCard: card })
+  try {
+    await Bun.sleep(50)
+    expect(value.creations).toHaveLength(1)
+    expect(value.bindings).toEqual(["test-board"])
+    expect(value.uploads).toHaveLength(1)
+    expect(value.requests).toHaveLength(1)
+    expect(value.requests[0].capability).toBe(`${kind}.generate`)
+    expect(value.requests[0].board.snapshot.prompt).toBe(card.draft.prompt)
+    expect(value.requests[0].board.snapshot.settings).toEqual(card.draft.settings)
+    expect(value.requests[0].board.snapshot.references).toMatchObject([{ image: "/test/.octo/test-board/uploads/frame.png", role: card.draft.assets[0].role }])
+    expect(value.stored.document.cards).toHaveLength(1)
+    expect(value.stored.document.cards[0].uploadedImage).toBeUndefined()
+    expect(value.stored.document.cards[0].draft.assets[0].url).toBe("/test/.octo/test-board/uploads/frame.png")
+    await Bun.sleep(100)
+    expect(value.requests).toHaveLength(1)
+  } finally { value.dispose() }
+})
+
+test("homepage reference upload failure can retry without duplicating the session or generation", async () => {
+  const card = newBoardCard("homepage-retry", "image")
+  card.draft.prompt = "参考图创作"
+  card.draft.assets = [{ id: "reference", name: "reference.png", url: "data:image/png;base64,YWJj", role: "reference" }]
+  const value = await setup({ fresh: true, initialCard: card, uploadResponses: [Promise.resolve(Response.json({ error: "参考图上传失败" }, { status: 503 }))] })
+  try {
+    expect(value.container.textContent).toContain("参考图上传失败")
+    expect(value.requests).toHaveLength(0)
+    button(value.container, "重试").click()
+    await Bun.sleep(70)
+    expect(value.creations).toHaveLength(1)
+    expect(value.uploads).toHaveLength(2)
+    expect(value.requests).toHaveLength(1)
+    expect(value.stored.document.cards).toHaveLength(1)
+  } finally { value.dispose() }
+})
 
 test.each([1, 10])("uploading %s images creates persistent independent cards without generation or a composer", async (count) => {
   const originalImage = Object.getOwnPropertyDescriptor(globalThis, "Image")!
