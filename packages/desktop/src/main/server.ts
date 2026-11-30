@@ -8,7 +8,8 @@ import type { Details } from "electron"
 // jk-j60099994-replace-with-dyf-bridge-server-import-fs-end
 import { DEFAULT_SERVER_URL_KEY, WSL_ENABLED_KEY } from "./constants"
 import { getUserShell, loadShellEnv, mergeShellEnv } from "./shell-env"
-import { proxyConfigFile, readProxyConfig, maskProxyUrl } from "./proxy-config"
+import { maskProxyUrl, proxyConfigFile } from "./proxy-config"
+import { resolveProxyEnv, type ResolvedProxyEnv } from "./proxy-resolve"
 import { bundledRipgrepPath, bundledPluginSdkPath } from "./migrate"
 import { getStore } from "./store"
 import type { DesktopStorage } from "./storage"
@@ -94,10 +95,12 @@ export async function spawnLocalServer(
   options: SpawnLocalServerOptions,
 ) {
   configureEnv?.()
+  // post-ready 调用,safeStorage 可用:解密后的代理同时用于 fork env 与 StartCommand 兜底
+  const proxyEnv = resolveProxyEnv()
   const sidecar = join(dirname(fileURLToPath(import.meta.url)), "sidecar.js")
   const child = utilityProcess.fork(sidecar, [], {
     cwd: process.cwd(),
-    env: createSidecarEnv(),
+    env: createSidecarEnv(proxyEnv),
     serviceName: SIDECAR_SERVICE_NAME,
     stdio: "pipe",
     // utilityProcess 默认 V8 堆预算仅 ~250MB(2026-10-15 用户侧长会话上下文物化尖峰
@@ -179,6 +182,8 @@ export async function spawnLocalServer(
       storage: options.storage,
       userDataPath: options.userDataPath,
       needsMigration: options.needsMigration,
+      // 主进程 env 传递链断裂时的兜底:解密后的代理走消息通道(sidecar 自己解不了加密文件)
+      proxyEnv: proxyEnv ? { httpProxy: proxyEnv.httpProxy, noProxy: proxyEnv.noProxy } : undefined,
     })
   }).catch((error) => {
     if (!exited) child.kill()
@@ -253,28 +258,29 @@ export async function checkHealth(url: string, password?: string | null): Promis
   }
 }
 
-function createSidecarEnv(): Record<string, string> {
+function createSidecarEnv(proxyEnv: ResolvedProxyEnv | null): Record<string, string> {
   const env = Object.fromEntries(
     Object.entries(process.env).flatMap(([key, value]) => (value === undefined ? [] : [[key, String(value)]])),
   )
   delete env.DEBUG
   if (process.platform === "linux") delete env.LD_PRELOAD
 
-  // 从 ~/.config/octo/proxy_config.json 强制覆盖 proxy 变量,确保 sidecar 在 macOS shell 探测干扰后仍能读到代理
-  const proxyConfig = readProxyConfig()
-  if (proxyConfig) {
-    for (const key of ["http_proxy", "https_proxy", "no_proxy"] as const) {
-      const value = proxyConfig[key]
-      if (!value) continue
-      env[key] = value
-      env[key.toUpperCase()] = value
+  // proxy_config.json 统一经 resolveProxyEnv(v2 解密/v1 直读)后强制覆盖,
+  // 确保 sidecar 在 macOS shell 探测干扰后仍能读到代理
+  if (proxyEnv?.httpProxy) {
+    for (const key of ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"] as const) {
+      env[key] = proxyEnv.httpProxy
     }
-    console.log("[server:createSidecarEnv] proxy config injected", {
-      file: proxyConfigFile(),
-      http_proxy: maskProxyUrl(proxyConfig.http_proxy),
-      no_proxy: proxyConfig.no_proxy,
-    })
   }
+  if (proxyEnv?.noProxy) {
+    env.no_proxy = proxyEnv.noProxy
+    env.NO_PROXY = proxyEnv.noProxy
+  }
+  console.log("[server:createSidecarEnv] proxy config injected", {
+    file: proxyConfigFile(),
+    http_proxy: maskProxyUrl(proxyEnv?.httpProxy),
+    no_proxy: proxyEnv?.noProxy,
+  })
 
   // 把内网知识库 base 注入 sidecar 供 knowledge_search 读(sidecar 进程读不到 .env / VITE_,
   // 故从 main 的编译期常量 import.meta.env.OCTO_KB_BASE_URL 透传)。
