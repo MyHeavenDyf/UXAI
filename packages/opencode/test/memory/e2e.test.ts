@@ -1348,6 +1348,48 @@ describe("memory e2e: cross-session pipeline", () => {
     60_000,
   )
 
+  it.live(
+    "P0: Memory 在提取过程中被关闭,已在途批次不落盘(commit guard)",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            const agents = yield* AgentSvc.Service
+            const provider = yield* ProviderSvc.Service
+            const llmSvc = yield* LLM.Service
+            const chat = yield* sessions.create({ title: "commit-guard" })
+            const u1 = yield* user(chat.id, "记住:commit_guard_probe")
+            yield* assistant(chat.id, u1.id)
+            const scope = persist.scopeID(chat.directory)
+
+            // 提取正常启动;LLM 回复后、写入前关闭开关 → 批次拒绝落盘
+            yield* llm.text(
+              JSON.stringify([
+                { action: "create", type: "feedback", topic: "guarded_topic", content: "不应落盘", summary: "s" },
+              ]),
+            )
+            const result = yield* extract({
+              sessionID: chat.id,
+              scopeID: scope,
+              agent: agents,
+              provider,
+              llm: llmSvc,
+              sessions,
+              // 提取过程中功能被关闭(复检失败)
+              commitGuard: () => false,
+            })
+            expect(result.outcome).toBe("commit-guard-rejected")
+            expect(result.applied).toBe(0)
+            // 无落盘、无游标推进
+            expect(fs.existsSync(path.join(persist.paths(scope).topics, "guarded_topic.md"))).toBe(false)
+            expect(persist.readCursor(scope, chat.id)).toBeUndefined()
+          }),
+        { git: true, config: (url) => providerCfg(url) },
+      ),
+    60_000,
+  )
+
   it.live("超预算索引被截断并附 read 工具提示", () =>
     Effect.gen(function* () {
       const scope = persist.scopeID("/memory-e2e-budget-probe")

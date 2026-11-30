@@ -134,6 +134,8 @@ export function start(
           sessions: services.sessions,
           memoryModel: cfg?.model,
           timeoutMs,
+          // 提交守卫:LLM 完成后、写入前复检开关——已关闭则已在途批次不落盘
+          commitGuard: () => !memoryDisabled(undefined),
         }).pipe(
           Effect.catchDefect(() => Effect.succeed({ parsed: 0, applied: 0, skipped: 0 })),
           Effect.catch(() => Effect.succeed({ parsed: 0, applied: 0, skipped: 0 })),

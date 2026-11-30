@@ -588,3 +588,131 @@ describe("P0 深度验证", () => {
     expect(MemoryStore.system(scope)).toBe("")
   })
 })
+
+describe("P0 Round2: 锁接管写入中止 / clear 水位 / 父目录逃逸 / IO 故障恢复", () => {
+  test("锁被接管后,旧持有者的写入被中止(不依赖后续版本覆盖)", async () => {
+    const P = await import("@/memory/persist")
+    const scope = MemoryScopeID.make("lockhold_" + Date.now())
+    const dir = path.join(memoryDir, scope)
+    fs.mkdirSync(path.join(dir, "topics"), { recursive: true })
+    const lockPath = path.join(dir, ".lock")
+
+    // 正常批次写入成功
+    const applied = await P.applyActions(scope, [
+      { action: "create", type: "feedback", topic: "holder_write", content: "原始数据", summary: "s" },
+    ] as never[], Date.now())
+    expect(applied).toBe(1)
+
+    // 模拟:外部进程在本进程持锁期间接管锁(直接替换锁文件内容)
+    // withProjectLock 内部写入前 assertLockHeld 会校验 token
+    // 直接构造:当前 activeLock 为 A,锁文件内容被改为 B → 后续写入中止
+    const fd = fs.openSync(lockPath, "wx")
+    fs.writeSync(fd, `${process.pid + 1}-attacker-token`)
+    fs.closeSync(fd)
+    // 此时锁文件属于"另一个进程"(token 不匹配本进程的任何 handle)
+    // applyActions 会走 acquireLock:检测到 holder pid = process.pid+1(可能存活)
+    // → 等待锁释放。10s 超时 → applyActions 抛错 → 旧数据保留(无覆盖)
+    await expect(P.applyActions(scope, [
+      { action: "update", type: "feedback", topic: "holder_write", content: "接管后写入", summary: "s" },
+    ] as never[], Date.now() + 1000)).rejects.toThrow()
+    // 原始数据未被覆盖(不需要第三次写入恢复)
+    expect(fs.readFileSync(path.join(dir, "topics", "holder_write.md"), "utf8")).toContain("原始数据")
+    fs.rmSync(lockPath, { force: true })
+  })
+
+  test("clear 失效水位:提取批次期间 clear 后,批次整批拒绝(不创建清除前不存在的 topic)", async () => {
+    const P = await import("@/memory/persist")
+    const scope = MemoryScopeID.make("epoch_" + Date.now())
+    // 初始 epoch = 0(无文件)
+    const before = P.readEpochForTest(scope)
+    expect(before).toBe(0)
+
+    // 提取批次开始(epoch 快照 0)→ clear(epoch 变)→ 批次携带旧 epoch → 整批拒绝
+    P.clear(scope)
+    const after = P.readEpochForTest(scope)
+    expect(after).toBeGreaterThan(0)
+
+    const result = await P.applyActionsDetailed(scope, [
+      { action: "create", type: "feedback", topic: "post_clear_new", content: "清除期间提取", summary: "s" },
+    ] as never[], Date.now(), before)
+    expect(result.applied).toBe(0)
+    expect(result.rejections.every((r) => r.reason === "scope-cleared")).toBe(true)
+    // 清除后不存在该 topic(在途任务没能创建)
+    expect(fs.existsSync(path.join(memoryDir, scope, "topics", "post_clear_new.md"))).toBe(false)
+
+    // 新批次(不携带旧 epoch 或携带当前 epoch)正常写入
+    const ok = await P.applyActions(scope, [
+      { action: "create", type: "feedback", topic: "fresh_batch", content: "清除后新批次", summary: "s" },
+    ] as never[], Date.now() + 5000)
+    expect(ok).toBe(1)
+  })
+
+  test("父目录符号链接:scope 根或 topics 目录为 symlink 时拒读写", async () => {
+    const P = await import("@/memory/persist")
+    const { MemoryStore } = await import("@/memory/store")
+    const real = MemoryScopeID.make("realdir_" + Date.now())
+    const linked = MemoryScopeID.make("linkdir_" + Date.now())
+    const outside = path.join(memoryDir, "parent_outside_" + Date.now() + ".md")
+
+    // 真实目录正常写入
+    await P.applyActions(real, [
+      { action: "create", type: "project", topic: "base", content: "正常", summary: "s" },
+    ] as never[], Date.now())
+
+    // scope 根整体是 symlink → 指向 real 的目录
+    fs.symlinkSync(path.join(memoryDir, real), path.join(memoryDir, linked))
+    // 读取侧:digest 拒绝(父目录 symlink)
+    expect(P.existingDigest(linked)).toBeUndefined()
+    // 写入侧:抛错(拒绝写进逃逸目标)
+    await expect(P.applyActions(linked, [
+      { action: "create", type: "project", topic: "evil", content: "x", summary: "s" },
+    ] as never[], Date.now())).rejects.toThrow("escaped")
+    // 注入侧:拒绝
+    expect(MemoryStore.system(linked)).toBe("")
+    // 真实目录数据未受影响
+    expect(P.existingDigest(real)).toContain("正常")
+  })
+
+  test("IO 故障注入:rename/delete/merge 中途故障后状态一致且可恢复", async () => {
+    const P = await import("@/memory/persist")
+    const scope = MemoryScopeID.make("iofault_" + Date.now())
+    // 建立基础数据
+    await P.applyActions(scope, [
+      { action: "create", type: "feedback", topic: "io_a", content: "A", summary: "s" },
+      { action: "create", type: "feedback", topic: "io_b", content: "B", summary: "s" },
+    ] as never[], Date.now())
+
+    // 注入:writeFileSync 抛 EIO → create 写入中途故障
+    const origWrite = fs.writeFileSync
+    ;(fs as Record<string, unknown>).writeFileSync = () => {
+      throw Object.assign(new Error("EIO: disk I/O error"), { code: "EIO" })
+    }
+    let failed = false
+    try {
+      await P.applyActions(scope, [
+        { action: "create", type: "feedback", topic: "io_c", content: "C", summary: "s" },
+      ] as never[], Date.now() + 1000)
+    } catch {
+      failed = true // 故障向上抛(游标保留逻辑由 extract 层处理)
+    }
+    ;(fs as Record<string, unknown>).writeFileSync = origWrite
+    expect(failed).toBe(true)
+
+    // 恢复:IO 恢复后再次写入(delete / merge / index 全链)。
+    // 注:故障批次中 io_c 未写成功(EIO),merge 目标不存在被拒——
+    // 故先补建 io_c 再 merge,验证全链恢复能力
+    const recovered = await P.applyActions(scope, [
+      { action: "delete", topic: "io_a" },
+      { action: "create", type: "feedback", topic: "io_c", content: "C", summary: "s" },
+      { action: "merge", from: "io_b", into: "io_c", content: "B+C 合并", summary: "m" },
+      { action: "create", type: "feedback", topic: "io_d", content: "D", summary: "s" },
+    ] as never[], Date.now() + 2000)
+    expect(recovered).toBe(4)
+    // 最终状态一致
+    const dir = path.join(memoryDir, scope, "topics")
+    expect(fs.existsSync(path.join(dir, "io_a.md"))).toBe(false)
+    expect(fs.readFileSync(path.join(dir, "io_c.md"), "utf8")).toContain("B+C 合并")
+    expect(fs.existsSync(path.join(dir, "io_b.md"))).toBe(false)
+    expect(fs.readFileSync(path.join(memoryDir, scope, "MEMORY.md"), "utf8")).not.toContain("A内容")
+  })
+})

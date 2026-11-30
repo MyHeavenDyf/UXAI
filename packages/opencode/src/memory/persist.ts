@@ -52,6 +52,31 @@ const TYPES = ["user", "feedback", "project", "reference"]
 const flatten = (value: string) => value.replace(/\s*\n\s*/g, " ").trim()
 
 // ---------------------------------------------------------------------------
+// 目录符号链接逃逸防护:scope 根、topics、cursors 等每级目录都不得是 symlink
+// (readFileSync/readdirSync 会跟随父目录链接逃出 memory root)
+// ---------------------------------------------------------------------------
+function assertRealDir(dir: string) {
+  let cur = dir
+  const parts: string[] = []
+  while (cur !== path.dirname(cur) && cur !== path.dirname(memoryRoot())) {
+    parts.push(cur)
+    cur = path.dirname(cur)
+  }
+  for (const p of parts) {
+    try {
+      if (fs.lstatSync(p).isSymbolicLink()) return false
+    } catch {
+      return false // 父目录异常:视为不可信
+    }
+  }
+  return true
+}
+
+function memoryRoot() {
+  return root()
+}
+
+// ---------------------------------------------------------------------------
 // 敏感信息:持久层校验(拒绝写入)+ 提取层脱敏(输入前替换)两级防护。
 // STRICT 仅匹配高置信度格式(api key 前缀/凭证赋值),误杀率低,用于拒绝写入;
 // BROAD 额外覆盖超长 base64/hex(宁可误杀不可漏放),仅用于提取输入脱敏。
@@ -79,8 +104,10 @@ export function redactSecrets(value: string) {
 }
 
 function writeFileAtomic(file: string, content: string) {
+  assertLockHeld()
   const tmp = `${file}.${randomUUID().slice(0, 8)}.tmp`
   fs.writeFileSync(tmp, content)
+  assertLockHeld() // 写 tmp 后锁仍归属才 rename(接管窗口内旧持有者不再落盘)
   fs.renameSync(tmp, file)
 }
 
@@ -140,13 +167,30 @@ function releaseLock(handle: LockHandle) {
   } catch {}
 }
 
+// 锁持有校验:写原语落盘前调用——锁被接管(token 变化)后旧持有者
+// 的后续写入立即中止,不依赖后续版本覆盖
+let activeLock: LockHandle | undefined
+
+function assertLockHeld() {
+  if (!activeLock) return
+  try {
+    const holder = fs.readFileSync(activeLock.lockPath, "utf8")
+    if (holder !== activeLock.token) throw new Error("memory lock lost: another process took over")
+  } catch (error) {
+    if ((error as Error).message?.includes("lock lost")) throw error
+    throw new Error("memory lock lost: lock file unreadable")
+  }
+}
+
 export async function withProjectLock<T>(scopeID: MemoryScopeID, fn: () => T): Promise<T> {
   fs.mkdirSync(projectDir(scopeID), { recursive: true })
   const handle = await acquireLock(lockFile(scopeID))
   if (!handle) throw new Error(`memory lock timeout: ${scopeID}`)
   try {
+    activeLock = handle
     return fn()
   } finally {
+    activeLock = undefined
     releaseLock(handle)
   }
 }
@@ -158,6 +202,8 @@ export async function withProjectLock<T>(scopeID: MemoryScopeID, fn: () => T): P
 function readRows(scopeID: MemoryScopeID): MemoryRow[] {
   const dir = topicsDir(scopeID)
   if (!fs.existsSync(dir)) return []
+  // 父目录链符号链接检查(scope 根 / topics):任一级为 symlink 拒读(路径逃逸)
+  if (!assertRealDir(dir)) return []
   return fs
     .readdirSync(dir)
     .filter((name) => name.endsWith(".md"))
@@ -200,6 +246,8 @@ function readRows(scopeID: MemoryScopeID): MemoryRow[] {
 }
 
 function writeRow(scopeID: MemoryScopeID, row: { topic: string; type: string; content: string; summary: string; version: number }) {
+  // 父目录链为 symlink 时拒绝写入(防写逃逸到 memory root 之外)
+  if (!assertRealDir(projectDir(scopeID))) throw new Error("memory dir escaped: symlink in path")
   fs.mkdirSync(topicsDir(scopeID), { recursive: true })
   const frontmatter = [
     "---",
@@ -231,6 +279,23 @@ function regenerateIndex(scopeID: MemoryScopeID) {
 // ---------------------------------------------------------------------------
 // 结构化操作执行(程序持久化,非 AI 写文件)
 // ---------------------------------------------------------------------------
+
+// scope 级失效水位(epoch):clear 时在锁内递增并记录;提取批次开始时
+// 快照 epoch,落盘前发现当前 epoch 已变(clear 发生在提取过程中)→ 整批拒绝。
+// 阻止在途任务创建清除前尚不存在的 topic。
+const epochFile = (scopeID: MemoryScopeID) => path.join(projectDir(scopeID), ".epoch")
+
+function readEpoch(scopeID: MemoryScopeID): number {
+  try {
+    return Number(fs.readFileSync(epochFile(scopeID), "utf8")) || 0
+  } catch {
+    return 0
+  }
+}
+
+function bumpEpoch(scopeID: MemoryScopeID) {
+  writeFileAtomic(epochFile(scopeID), String(Date.now()))
+}
 
 // 墓碑:记录已删除/已合并走的 topic 及删除时刻版本,迟到的旧批次 create/update
 // 版本不高于墓碑即拒绝,防止已删除记忆复活。超过 TTL 的墓碑过期清理。
@@ -271,16 +336,26 @@ export type Rejection = { index: number; action: string; topic: string; reason: 
 export type ApplyResult = { applied: number; rejections: Rejection[] }
 
 // 兼容入口:只需应用数时使用;需要拒绝原因(调试/上报)时用 applyActionsDetailed
-export async function applyActions(scopeID: MemoryScopeID, actions: MemoryAction[], version: number): Promise<number> {
-  return (await applyActionsDetailed(scopeID, actions, version)).applied
+export async function applyActions(
+  scopeID: MemoryScopeID,
+  actions: MemoryAction[],
+  version: number,
+  batchEpoch?: number,
+): Promise<number> {
+  return (await applyActionsDetailed(scopeID, actions, version, batchEpoch)).applied
 }
 
 export async function applyActionsDetailed(
   scopeID: MemoryScopeID,
   actions: MemoryAction[],
   version: number,
+  /** 批次开始时的 epoch 快照:clear 发生在批次期间时整批拒绝 */
+  batchEpoch?: number,
 ): Promise<ApplyResult> {
   return withProjectLock(scopeID, () => {
+    if (batchEpoch !== undefined && readEpoch(scopeID) !== batchEpoch) {
+      return { applied: 0, rejections: actions.map((_, i) => ({ index: i, action: "?", topic: "?", reason: "scope-cleared" })) }
+    }
     let applied = 0
     const rejections: Rejection[] = []
     const reject = (index: number, action: string, topic: string, reason: string) => {
@@ -328,6 +403,7 @@ export async function applyActionsDetailed(
           return
         }
         writeRow(scopeID, { topic: into, type: target.type, content, summary, version })
+        assertLockHeld()
         fs.rmSync(topicFile(scopeID, from))
         bury(tombstones, from, source.version)
         rowMap.delete(from)
@@ -353,6 +429,7 @@ export async function applyActionsDetailed(
           reject(index, "delete", actionTopic, "stale-version")
           return
         }
+        assertLockHeld()
         fs.rmSync(topicFile(scopeID, actionTopic))
         bury(tombstones, actionTopic, existing.version)
         rowMap.delete(actionTopic)
@@ -441,8 +518,8 @@ export function buildInjection(scopeID: MemoryScopeID, budget: number): string |
   try {
     const file = indexFile(scopeID)
     if (!fs.existsSync(file)) return undefined
-    // MEMORY.md 本身被替换为 symlink 时拒绝注入(逃逸防护,与 readRows 同理)
-    if (fs.lstatSync(file).isSymbolicLink()) return undefined
+    // MEMORY.md 本身被替换为 symlink,或父目录链(scope 根)为 symlink 时拒绝注入
+    if (fs.lstatSync(file).isSymbolicLink() || !assertRealDir(path.dirname(file))) return undefined
     const index = fs.readFileSync(file, "utf8")
     // 注入前二次脱敏:写入侧有校验,但历史数据/用户手编文件可绕过——
     // 落盘内容进入任何模型前一律过滤(persist 拒写 + 注入脱敏双保险)
@@ -494,19 +571,64 @@ export function paths(scopeID: MemoryScopeID) {
 // 清除
 // ---------------------------------------------------------------------------
 
-// 清空项目记忆:为全部 topic 写墓碑后再删除,清除之后在途/迟到的提取批次
-// (版本早于墓碑)不得把已清除的记忆写回来。
+// 清空项目记忆:锁内执行,写墓碑 + 递增失效水位(epoch)。清除之后:
+// - 墓碑挡住版本更早的迟到批次(原有机制)
+// - epoch 快照不匹配的在途批次整批拒绝(修复:清除期间开始提取的
+//   任务无法创建清除前尚不存在的 topic)
+// 测试观测:当前 scope 失效水位
+export function readEpochForTest(scopeID: MemoryScopeID) {
+  return readEpoch(scopeID)
+}
+
 export function clear(scopeID: MemoryScopeID) {
   try {
-    const rows = readRows(scopeID)
-    fs.rmSync(projectDir(scopeID), { recursive: true, force: true })
-    if (rows.length > 0) {
+    withProjectLockSync(scopeID, () => {
+      const rows = readRows(scopeID)
       const tombstones: Tombstones = {}
       for (const row of rows) bury(tombstones, row.topic, row.version)
+      // 删目录前保留锁文件:rmSync 后立即恢复,否则 assertLockHeld(ENOENT)
+      // 会把 clear 内部的墓碑/水位写入误判为"锁丢失"
+      const lock = lockFile(scopeID)
+      const heldToken = activeLock?.token
+      fs.rmSync(projectDir(scopeID), { recursive: true, force: true })
       fs.mkdirSync(projectDir(scopeID), { recursive: true })
+      if (heldToken) {
+        const fd = fs.openSync(lock, "wx")
+        fs.writeSync(fd, heldToken)
+        fs.closeSync(fd)
+      }
       writeTombstones(scopeID, tombstones)
-    }
+      bumpEpoch(scopeID)
+    })
   } catch {}
+}
+
+// clear 的同步锁版本(clear 本身是同步接口)
+function withProjectLockSync<T>(scopeID: MemoryScopeID, fn: () => T): T {
+  fs.mkdirSync(projectDir(scopeID), { recursive: true })
+  const lock = lockFile(scopeID)
+  const token = `${process.pid}-clear`
+  // 同步短自旋:clear 通常无竞争
+  for (let i = 0; i < 100; i++) {
+    const fd = fs.openSync(lock, "wx")
+    if (fd >= 0) {
+      fs.writeSync(fd, token)
+      fs.closeSync(fd)
+      activeLock = { fd: -1, token, lockPath: lock }
+      try {
+        return fn()
+      } finally {
+        activeLock = undefined
+        // token 归属校验:锁被接管时不删别人的锁
+        try {
+          if (fs.readFileSync(lock, "utf8") === token) fs.rmSync(lock, { force: true })
+        } catch {}
+      }
+    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
+  }
+  // 极端竞争:直接执行(墓碑+epoch 已兜底)
+  return fn()
 }
 
 export * as persist from "./persist"

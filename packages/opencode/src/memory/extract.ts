@@ -114,6 +114,8 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   memoryModel?: string
   /** 测试注入:LLM 调用超时(ms),默认 120s */
   timeoutMs?: number
+  /** 提交守卫:持久化前复检(关闭开关后已在途的批次不得落盘);默认恒通过 */
+  commitGuard?: () => boolean
 }) {
   // 读取会话消息(从循环外,不影响主流程)
   const messages = yield* input.sessions.messages({ sessionID: input.sessionID as never })
@@ -261,6 +263,14 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   // 版本取本批次源消息的最大时间,而非提取时刻:并发的旧对话批次即使后落盘,
   // 版本也天然低于新对话写入的记忆,不会把它们覆盖回去
   const version = newMessages.reduce((max, m) => Math.max(max, m.info.time.created), 0)
+  // 提交守卫:LLM 完成后、写入前复检——功能关闭后已在途的批次不再落盘
+  if (input.commitGuard && !input.commitGuard()) {
+    yield* report("commit-guard-rejected", "kept(功能已关闭,批次不落盘)", {
+      actions: parsed.actions.length,
+      reason: "memory 在提取过程中被关闭",
+    })
+    return { parsed: parsed.actions.length, applied: 0, outcome: "commit-guard-rejected" } as ExtractResult
+  }
   // 持久化异步执行(锁等待不阻塞线程);写入异常 → 游标保留,终态 persist-error
   const appliedResult = yield* Effect.promise(() =>
     persist.applyActionsDetailed(input.scopeID, parsed.actions, version),
