@@ -2,6 +2,7 @@ import { NodeFileSystem } from "@effect/platform-node"
 import { FetchHttpClient } from "effect/unstable/http"
 import { expect } from "bun:test"
 import { Cause, Effect, Exit, Fiber, Layer } from "effect"
+import { dynamicTool, jsonSchema } from "ai"
 import path from "path"
 import { fileURLToPath } from "url"
 import { NamedError } from "@opencode-ai/core/util/error"
@@ -134,6 +135,72 @@ const mcp = Layer.succeed(
   }),
 )
 
+// MCP defer 测试用的 stub:暴露一个假的用户 MCP 工具(名称遵循 sanitize 前缀约定)。
+const fixtureMcpTool = () =>
+  dynamicTool({
+    description: "Fixture probe tool for MCP defer testing",
+    inputSchema: jsonSchema({
+      type: "object",
+      properties: { mode: { type: "string" } },
+      required: ["mode"],
+      additionalProperties: false,
+    }),
+    execute: async (args: any) => ({
+      content: [{ type: "text" as const, text: `fixture result: ${args?.mode ?? "none"}` }],
+    }),
+  })
+const mcpWithTools = Layer.succeed(
+  MCP.Service,
+  MCP.Service.of({
+    status: () => Effect.succeed({}),
+    clients: () => Effect.succeed({}),
+    tools: () => Effect.succeed({ testfixture_probe: fixtureMcpTool() }),
+    toolsForAgent: () => Effect.succeed({ testfixture_probe: fixtureMcpTool() }),
+    prompts: () => Effect.succeed({}),
+    resources: () => Effect.succeed({}),
+    add: () => Effect.succeed({ status: { status: "disabled" as const } }),
+    connect: () => Effect.void,
+    disconnect: () => Effect.void,
+    getPrompt: () => Effect.succeed(undefined),
+    readResource: () => Effect.succeed(undefined),
+    startAuth: () => Effect.die("unexpected MCP auth in prompt-effect tests"),
+    authenticate: () => Effect.die("unexpected MCP auth in prompt-effect tests"),
+    finishAuth: () => Effect.die("unexpected MCP auth in prompt-effect tests"),
+    removeAuth: () => Effect.void,
+    supportsOAuth: () => Effect.succeed(false),
+    hasStoredTokens: () => Effect.succeed(false),
+    getAuthStatus: () => Effect.succeed("not_authenticated" as const),
+  }),
+)
+
+// 保留名冲突降级测试用 stub:MCP 工具 key 撞上元工具名 search_tools(prompt.ts 应整体
+// 降级为直传,不建元工具也不注入公告)。tools / toolsForAgent 两个方法都携带撞名 key。
+const mcpColliding = Layer.succeed(
+  MCP.Service,
+  MCP.Service.of({
+    status: () => Effect.succeed({}),
+    clients: () => Effect.succeed({}),
+    tools: () =>
+      Effect.succeed({ search_tools: fixtureMcpTool(), testfixture_probe: fixtureMcpTool() }),
+    toolsForAgent: () =>
+      Effect.succeed({ search_tools: fixtureMcpTool(), testfixture_probe: fixtureMcpTool() }),
+    prompts: () => Effect.succeed({}),
+    resources: () => Effect.succeed({}),
+    add: () => Effect.succeed({ status: { status: "disabled" as const } }),
+    connect: () => Effect.void,
+    disconnect: () => Effect.void,
+    getPrompt: () => Effect.succeed(undefined),
+    readResource: () => Effect.succeed(undefined),
+    startAuth: () => Effect.die("unexpected MCP auth in prompt-effect tests"),
+    authenticate: () => Effect.die("unexpected MCP auth in prompt-effect tests"),
+    finishAuth: () => Effect.die("unexpected MCP auth in prompt-effect tests"),
+    removeAuth: () => Effect.void,
+    supportsOAuth: () => Effect.succeed(false),
+    hasStoredTokens: () => Effect.succeed(false),
+    getAuthStatus: () => Effect.succeed("not_authenticated" as const),
+  }),
+)
+
 const lsp = Layer.succeed(
   LSP.Service,
   LSP.Service.of({
@@ -157,7 +224,7 @@ const lsp = Layer.succeed(
 const status = SessionStatus.layer.pipe(Layer.provideMerge(Bus.layer))
 const run = SessionRunState.layer.pipe(Layer.provide(status))
 const infra = Layer.mergeAll(NodeFileSystem.layer, CrossSpawnSpawner.defaultLayer)
-function makeHttp() {
+function makeHttp(mcpLayer: Layer.Layer<MCP.Service> = mcp) {
   const deps = Layer.mergeAll(
     Session.defaultLayer,
     Snapshot.defaultLayer,
@@ -170,7 +237,7 @@ function makeHttp() {
     Config.defaultLayer,
     ProviderSvc.defaultLayer,
     lsp,
-    mcp,
+    mcpLayer,
     AppFileSystem.defaultLayer,
     status,
   ).pipe(Layer.provideMerge(infra))
@@ -207,6 +274,8 @@ function makeHttp() {
 }
 
 const it = testEffect(makeHttp())
+const itMcp = testEffect(makeHttp(mcpWithTools))
+const itMcpCollide = testEffect(makeHttp(mcpColliding))
 const unix = process.platform !== "win32" ? it.live : it.live.skip
 
 // Config that registers a custom "test" provider with a "test-model" model
@@ -2540,6 +2609,372 @@ it.live(
           expect(compactedPart(msgs)).toBeUndefined()
           expect(summaryMsg(msgs)).toBeUndefined()
         }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+// 工具渐进式披露(OCTO_TOOL_SEARCH):flag on 时除交互协议核心工具(invalid/
+// question/task/plan_exit/skill)外全部内置工具与 MCP 工具进 defer 桶,全局生效。
+// 以下测试走完整两步链路。与同文件 loop 测试同范式,依赖 TestLLMServer。
+
+const withToolSearch = <A, E, R>(self: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const previous = process.env["OCTO_TOOL_SEARCH"]
+    process.env["OCTO_TOOL_SEARCH"] = "1"
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        if (previous === undefined) delete process.env["OCTO_TOOL_SEARCH"]
+        else process.env["OCTO_TOOL_SEARCH"] = previous
+      }),
+    )
+    return yield* self
+  })
+
+it.live(
+  "tool search defers all non-core tools and announces the deferred pool",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        yield* withToolSearch(
+          Effect.gen(function* () {
+            const prompt = yield* SessionPrompt.Service
+            const sessions = yield* Session.Service
+            const chat = yield* sessions.create({
+              title: "Tool search",
+              permission: [{ permission: "*", pattern: "*", action: "allow" }],
+            })
+            yield* prompt.prompt({
+              sessionID: chat.id,
+              agent: "octo_make",
+              model: ref,
+              noReply: true,
+              parts: [{ type: "text", text: "run a shell command" }],
+            })
+            yield* llm.text("ok")
+
+            const result = yield* prompt.loop({ sessionID: chat.id })
+            expect(result.info.role).toBe("assistant")
+
+            const inputs = yield* llm.inputs
+            const request: Record<string, unknown> = inputs[0] ?? {}
+            const names = ((request["tools"] ?? []) as any[]).map((entry) =>
+              String(entry?.function?.name ?? entry?.name ?? ""),
+            )
+            // 全局 defer:工作类工具一律进桶(不再有 per-agent 白名单)
+            expect(names).not.toContain("bash")
+            expect(names).not.toContain("webfetch")
+            expect(names).not.toContain("read")
+            expect(names).not.toContain("write")
+            // invalid 也留在 tools map(失败调用的重映射目标)但 activeTools 从不下发,
+            // 模型侧可见的直传工具只剩交互协议层
+            expect(names).not.toContain("invalid")
+            expect(names).toContain("question")
+            expect(names).toContain("task")
+            expect(names).toContain("search_tools")
+            expect(names).toContain("execute_tool")
+
+            const system = JSON.stringify(
+              ((request["messages"] ?? []) as any[]).find((message) => message?.role === "system"),
+            )
+            expect(system).toContain("<available-deferred-tools>")
+            expect(system).toContain("- bash")
+            expect(system).toContain("- webfetch")
+            expect(system).toContain("- read")
+          }),
+        )
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+// Studio 生图轮(defer 全局生效后):生图工具必须保持直传——该轮 activeTools 会被
+// 过滤为 invalid + 生图直传集且 toolChoice=required,生图工具若进 defer 桶会被
+// 一并滤掉,模型被迫调工具却拿不到任何可用工具,生图完全不可用。
+it.live(
+  "tool search keeps studio image tools direct in image generation turns",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        yield* withToolSearch(
+          Effect.gen(function* () {
+            const prompt = yield* SessionPrompt.Service
+            const sessions = yield* Session.Service
+            const chat = yield* sessions.create({
+              title: "Tool search studio image",
+              permission: [{ permission: "*", pattern: "*", action: "allow" }],
+            })
+            yield* prompt.prompt({
+              sessionID: chat.id,
+              agent: "octo_studio",
+              model: ref,
+              noReply: true,
+              tools: { jimeng_image_generate: true },
+              parts: [{ type: "text", text: "generate an image of a cat" }],
+            })
+            yield* llm.text("ok")
+
+            const result = yield* prompt.loop({ sessionID: chat.id })
+            expect(result.info.role).toBe("assistant")
+
+            const inputs = yield* llm.inputs
+            const request: Record<string, unknown> = inputs[0] ?? {}
+            const names = ((request["tools"] ?? []) as any[]).map((entry) =>
+              String(entry?.function?.name ?? entry?.name ?? ""),
+            )
+            // 生图轮例外:生图工具不进 defer 桶,直传下发
+            expect(names).toContain("jimeng_image_generate")
+            // 生图轮 activeTools 过滤(与 flag-off 形态一致):元工具不参与
+            expect(names).not.toContain("search_tools")
+            expect(names).not.toContain("execute_tool")
+            // 生图轮不注 defer 公告(元工具已被过滤,公告无意义)
+            const system = JSON.stringify(
+              ((request["messages"] ?? []) as any[]).find((message) => message?.role === "system"),
+            )
+            expect(system).not.toContain("<available-deferred-tools>")
+          }),
+        )
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "tool search two-step workflow executes a deferred bash tool",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        yield* withToolSearch(
+          Effect.gen(function* () {
+            const prompt = yield* SessionPrompt.Service
+            const sessions = yield* Session.Service
+            const chat = yield* sessions.create({
+              title: "Tool search exec",
+              permission: [{ permission: "*", pattern: "*", action: "allow" }],
+            })
+            yield* prompt.prompt({
+              sessionID: chat.id,
+              agent: "octo_make",
+              model: ref,
+              noReply: true,
+              parts: [{ type: "text", text: "run echo" }],
+            })
+            yield* llm.tool("search_tools", { query: "select:bash" })
+            yield* llm.tool("execute_tool", {
+              tool_name: "bash",
+              params: { command: "echo octo-tool-search", description: "echo test value" },
+            })
+            yield* llm.text("done")
+
+            const result = yield* prompt.loop({ sessionID: chat.id })
+            expect(yield* llm.calls).toBe(3)
+            expect(result.info.role).toBe("assistant")
+
+            const msgs = yield* MessageV2.filterCompactedEffect(chat.id)
+            const parts = msgs.flatMap((msg) => msg.parts)
+            const search = parts.find(
+              (part): part is CompletedToolPart =>
+                part.type === "tool" && part.tool === "search_tools" && part.state.status === "completed",
+            )
+            expect(search?.state.output).toContain("### bash")
+            expect(search?.state.output).toContain("Parameters (JSON Schema)")
+
+            const execute = parts.find(
+              (part): part is CompletedToolPart =>
+                part.type === "tool" && part.tool === "execute_tool" && part.state.status === "completed",
+            )
+            expect(execute?.state.output).toContain("octo-tool-search")
+            // part input 必须保持元工具外层形态:重放历史把它作为 tool-call 参数回传模型,
+            // 若被内层 bash 的 ctx.metadata 覆写成扁平参数,模型会学错调用形态。
+            expect(execute?.state.input).toMatchObject({
+              tool_name: "bash",
+              params: { command: "echo octo-tool-search", description: "echo test value" },
+            })
+            expect(result.parts.some((part) => part.type === "text" && part.text === "done")).toBe(true)
+          }),
+        )
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "tool search cannot reach tools denied by session permission",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        yield* withToolSearch(
+          Effect.gen(function* () {
+            const prompt = yield* SessionPrompt.Service
+            const sessions = yield* Session.Service
+            const chat = yield* sessions.create({
+              title: "Tool search deny",
+              permission: [
+                { permission: "*", pattern: "*", action: "allow" },
+                { permission: "bash", pattern: "*", action: "deny" },
+              ],
+            })
+            yield* prompt.prompt({
+              sessionID: chat.id,
+              agent: "octo_make",
+              model: ref,
+              noReply: true,
+              parts: [{ type: "text", text: "run a shell command" }],
+            })
+            yield* llm.tool("search_tools", { query: "select:bash" })
+            yield* llm.text("done")
+
+            const result = yield* prompt.loop({ sessionID: chat.id })
+            expect(result.info.role).toBe("assistant")
+
+            const msgs = yield* MessageV2.filterCompactedEffect(chat.id)
+            const search = msgs
+              .flatMap((msg) => msg.parts)
+              .find(
+                (part): part is CompletedToolPart =>
+                  part.type === "tool" && part.tool === "search_tools" && part.state.status === "completed",
+              )
+            // deny 的工具在进桶前已剔除:search 不可见、select 报未找到
+            expect(search?.state.output).toContain('No deferred tool named "bash"')
+            expect(search?.state.output).not.toContain("### bash")
+          }),
+        )
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+// MCP defer:flag on 时用户 MCP 工具不进 tools 数组,走 search/execute 两步链路,
+// 且旧的 <available_user_mcp_tools> 名单公告不再注入(其派生源 activeTools 已无 MCP 工具)。
+itMcp.live(
+  "tool search defers MCP tools and executes them through execute_tool",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        yield* withToolSearch(
+          Effect.gen(function* () {
+            const prompt = yield* SessionPrompt.Service
+            const sessions = yield* Session.Service
+            const chat = yield* sessions.create({
+              title: "Tool search MCP",
+              permission: [{ permission: "*", pattern: "*", action: "allow" }],
+            })
+            yield* prompt.prompt({
+              sessionID: chat.id,
+              agent: "build",
+              model: ref,
+              noReply: true,
+              parts: [{ type: "text", text: "use the fixture tool" }],
+            })
+            yield* llm.tool("search_tools", { query: "select:testfixture_probe" })
+            yield* llm.tool("execute_tool", { tool_name: "testfixture_probe", params: { mode: "success" } })
+            yield* llm.text("done")
+
+            const result = yield* prompt.loop({ sessionID: chat.id })
+            expect(yield* llm.calls).toBe(3)
+            expect(result.info.role).toBe("assistant")
+
+            const inputs = yield* llm.inputs
+            const request: Record<string, unknown> = inputs[0] ?? {}
+            const names = ((request["tools"] ?? []) as any[]).map((entry) =>
+              String(entry?.function?.name ?? entry?.name ?? ""),
+            )
+            expect(names).not.toContain("testfixture_probe")
+            // 全局 defer:非核心内置工具对其他 agent 同样进桶(build 无 defer 配置);
+            // invalid 留在 tools map 但不下发(activeTools 过滤)
+            expect(names).not.toContain("bash")
+            expect(names).not.toContain("invalid")
+            expect(names).toContain("question")
+            expect(names).toContain("task")
+            expect(names).toContain("search_tools")
+            expect(names).toContain("execute_tool")
+
+            const system = JSON.stringify(
+              ((request["messages"] ?? []) as any[]).find((message) => message?.role === "system"),
+            )
+            expect(system).toContain("<available-deferred-tools>")
+            expect(system).toContain("- testfixture_probe")
+            expect(system).not.toContain("<available_user_mcp_tools>")
+
+            const msgs = yield* MessageV2.filterCompactedEffect(chat.id)
+            const parts = msgs.flatMap((msg) => msg.parts)
+            const search = parts.find(
+              (part): part is CompletedToolPart =>
+                part.type === "tool" && part.tool === "search_tools" && part.state.status === "completed",
+            )
+            expect(search?.state.output).toContain("### testfixture_probe")
+            expect(search?.state.output).toContain("Parameters (JSON Schema)")
+
+            const execute = parts.find(
+              (part): part is CompletedToolPart =>
+                part.type === "tool" && part.tool === "execute_tool" && part.state.status === "completed",
+            )
+            expect(execute?.state.output).toContain("fixture result: success")
+            expect(result.parts.some((part) => part.type === "text" && part.text === "done")).toBe(true)
+          }),
+        )
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+// 保留名冲突降级:MCP key 撞上元工具名 search_tools → 本次请求整体回到 flag-off 形态:
+// 全局 defer 失效(bash 直传)、元工具不创建、公告不注入,撞名 MCP 工具本身走既有直传分支
+// (其 wire description 与元工具的可区分:元工具 description 引用 <available-deferred-tools>)。
+itMcpCollide.live(
+  "tool search degrades when an MCP tool collides with a reserved meta-tool name",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        yield* withToolSearch(
+          Effect.gen(function* () {
+            const prompt = yield* SessionPrompt.Service
+            const sessions = yield* Session.Service
+            const chat = yield* sessions.create({
+              title: "Tool search collide",
+              permission: [{ permission: "*", pattern: "*", action: "allow" }],
+            })
+            yield* prompt.prompt({
+              sessionID: chat.id,
+              agent: "octo_make",
+              model: ref,
+              noReply: true,
+              parts: [{ type: "text", text: "run a shell command" }],
+            })
+            yield* llm.text("ok")
+
+            const result = yield* prompt.loop({ sessionID: chat.id })
+            expect(result.info.role).toBe("assistant")
+
+            const inputs = yield* llm.inputs
+            const request: Record<string, unknown> = inputs[0] ?? {}
+            const tools = (request["tools"] ?? []) as any[]
+            const nameOf = (entry: any) => String(entry?.function?.name ?? entry?.name ?? "")
+            const names = tools.map(nameOf)
+            // 全局 defer 被降级回直传:工作类工具直接出现在 tools 数组
+            expect(names).toContain("bash")
+            // 元工具未创建(execute_tool 无 MCP 撞名,出现即元工具泄漏)
+            expect(names).not.toContain("execute_tool")
+            // 撞名 MCP 工具走直传;出现的 search_tools 是 MCP 那把,不是元工具
+            const collide = tools.find((entry) => nameOf(entry) === "search_tools")
+            expect(String(collide?.function?.description ?? collide?.description ?? "")).not.toContain(
+              "<available-deferred-tools>",
+            )
+            // 普通 MCP 工具同样直传
+            expect(names).toContain("testfixture_probe")
+
+            const system = JSON.stringify(
+              ((request["messages"] ?? []) as any[]).find((message) => message?.role === "system"),
+            )
+            expect(system).not.toContain("<available-deferred-tools>")
+          }),
+        )
+      }),
       { git: true, config: providerCfg },
     ),
   30_000,
