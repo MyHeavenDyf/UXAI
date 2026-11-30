@@ -49,6 +49,34 @@ type Archive = Transform & {
   abort(): void
 }
 
+// 任务默认下载列表和版本 ZIP 共用同一套文件选择逻辑。
+export async function selectVersionArtifacts(
+  job: Pick<WorkerJob, "target" | "version" | "artifacts">,
+  readManifest: (artifact: WorkerJob["artifacts"][number]) => Promise<string>,
+) {
+  const filename = (artifact: WorkerJob["artifacts"][number]) => artifact.filename || artifact.name
+  const manifests = job.artifacts.filter((artifact) => /^latest(?:[-.].*)?\.ya?ml$/i.test(filename(artifact)))
+  if (!manifests.length) throw new Error(`${job.target} 缺少 latest 更新 YML 文件`)
+  const installers = new Set<string>()
+  for (const artifact of manifests) {
+    const data = Bun.YAML.parse(await readManifest(artifact)) as {
+      version?: unknown; path?: unknown; files?: { url?: unknown }[]
+    } | null
+    if (!data || String(data.version) !== job.version) throw new Error(`${job.target} 的 ${filename(artifact)} 版本不匹配`)
+    const urls = [data.path, ...(Array.isArray(data.files) ? data.files.map((item) => item.url) : [])]
+    urls.filter((url): url is string => typeof url === "string").forEach((url) => {
+      const name = decodeURIComponent(new URL(url, "https://artifact.invalid/").pathname.split("/").pop() || "")
+      if (name.toLowerCase().endsWith(job.target === "win-x64" ? ".exe" : ".dmg")) installers.add(name)
+    })
+  }
+  if (!installers.size) throw new Error(`${job.target} 更新 YML 中未找到匹配的 ${job.target === "win-x64" ? "EXE" : "DMG"} 安装包`)
+  return [...manifests, ...[...installers].map((name) => {
+    const matches = job.artifacts.filter((artifact) => filename(artifact) === name)
+    if (matches.length !== 1) throw new Error(`${job.target} 缺少或重复收集了安装包 ${name}`)
+    return matches[0]!
+  })]
+}
+
 export async function createVersionBuildManager(options: {
   rootDir: string
   artifactsRoot: string
@@ -142,9 +170,6 @@ export async function createVersionBuildManager(options: {
       const prefix = `${task.target === "win-x64" ? "windows" : task.target}/${record.channel}`
       const folder = path.join(staging, prefix)
       await mkdir(folder, { recursive: true })
-      const manifests = job.artifacts.filter((artifact) => /^latest(?:[-.].*)?\.ya?ml$/i.test(filename(artifact)))
-      if (!manifests.length) throw new Error(`${task.target} 缺少 latest 更新 YML 文件`)
-      const installers = new Set<string>()
       const names = new Set<string>()
       const download = async (artifact: WorkerJob["artifacts"][number]) => {
         const name = filename(artifact)
@@ -184,24 +209,11 @@ export async function createVersionBuildManager(options: {
           clearTimeout(idleTimer)
         }
       }
-      for (const artifact of manifests) {
+      const selected = await selectVersionArtifacts(job, async (artifact) => {
         const file = await download(artifact)
-        const data = Bun.YAML.parse(await Bun.file(file).text()) as {
-          version?: unknown; path?: unknown; files?: { url?: unknown }[]
-        } | null
-        if (!data || String(data.version) !== record.version) throw new Error(`${task.target} 的 ${filename(artifact)} 版本不匹配`)
-        const urls = [data.path, ...(Array.isArray(data.files) ? data.files.map((item) => item.url) : [])]
-        urls.filter((url): url is string => typeof url === "string").forEach((url) => {
-          const name = decodeURIComponent(new URL(url, "https://artifact.invalid/").pathname.split("/").pop() || "")
-          if (name.toLowerCase().endsWith(task.target === "win-x64" ? ".exe" : ".dmg")) installers.add(name)
-        })
-      }
-      if (!installers.size) throw new Error(`${task.target} 更新 YML 中未找到匹配的 ${task.target === "win-x64" ? "EXE" : "DMG"} 安装包`)
-      for (const name of installers) {
-        const matches = job.artifacts.filter((artifact) => filename(artifact) === name)
-        if (matches.length !== 1) throw new Error(`${task.target} 缺少或重复收集了安装包 ${name}`)
-        await download(matches[0]!)
-      }
+        return Bun.file(file).text()
+      })
+      for (const artifact of selected.filter((artifact) => !names.has(filename(artifact)))) await download(artifact)
     }
     const archive = archiveFactory()("zip", { store: true, forceZip64: true })
     const archivePath = path.join(output, `${record.version}.zip`)

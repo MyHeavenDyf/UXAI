@@ -228,7 +228,7 @@
     <div id="toast" class="toast"></div>
 
     <script>
-      const app = { jobs: [], selectedId: null, git: null, remoteBranches: [], targets: [], stoppingIds: new Set(), expandedArtifacts: new Set(), versionBuilds: [], versionSupported: false, refreshingVersions: false, submitting: false, branchRequest: 0 }
+      const app = { jobs: [], selectedId: null, git: null, remoteBranches: [], targets: [], stoppingIds: new Set(), expandedArtifacts: new Set(), primaryArtifacts: new Map(), versionBuilds: [], versionSupported: false, refreshingVersions: false, submitting: false, branchRequest: 0 }
       const $ = (id) => document.getElementById(id)
       const labels = { pending: "待提交", queued: "排队中", running: "打包中", stopping: "停止中", stopped: "已停止", success: "已完成", failed: "失败", building: "构建中", packaging: "汇总压缩中" }
       const targetLabels = { "mac-arm64": "macOS ARM64", "mac-x64": "macOS x64", "win-x64": "Windows x64" }
@@ -412,6 +412,25 @@
         app.jobs = jobs.filter((job, index) => jobs.findIndex((candidate) => candidate.id === job.id) === index)
       }
 
+      function loadPrimaryArtifacts(job) {
+        const key = JSON.stringify([job.target, job.version, job.artifacts])
+        const cached = app.primaryArtifacts.get(job.id)
+        if (cached?.key === key) return cached
+        const value = { key, names: [], loading: true, error: "" }
+        app.primaryArtifacts.set(job.id, value)
+        fetch(`/api/jobs/${encodeURIComponent(job.id)}/primary-artifacts`, { signal: AbortSignal.timeout(15000) })
+          .then(async (response) => {
+            const result = await response.json()
+            if (!response.ok) throw new Error(result.error || "默认产物识别失败")
+            value.names = result.artifactNames
+          }).catch((error) => { value.error = error.message || "默认产物识别失败" })
+          .finally(() => {
+            value.loading = false
+            if (app.selectedId === job.id && app.primaryArtifacts.get(job.id) === value) renderDetail()
+          })
+        return value
+      }
+
       function renderDetail() {
         const job = app.jobs.find((candidate) => candidate.id === app.selectedId)
         $("detail-empty").hidden = Boolean(job)
@@ -429,10 +448,8 @@
         log.textContent = job.log || "等待执行..."
         if (nearBottom) log.scrollTop = log.scrollHeight
         $("artifacts").hidden = !job.artifacts.length
-        const primaryArtifacts = job.artifacts.filter((artifact) => {
-          const name = artifact.filename || artifact.name
-          return /\.(exe|dmg)$/i.test(name) || /(?:^|__)(latest|beta|prod|version)(?:[-.].*)?\.ya?ml$/i.test(name)
-        })
+        const selection = job.artifacts.length ? loadPrimaryArtifacts(job) : { names: [], loading: false, error: "" }
+        const primaryArtifacts = job.artifacts.filter((artifact) => selection.names.includes(artifact.name))
         const expanded = app.expandedArtifacts.has(job.id)
         const extraCount = job.artifacts.length - primaryArtifacts.length
         $("artifacts").innerHTML = (expanded ? job.artifacts : primaryArtifacts).flatMap((artifact) => [
@@ -440,7 +457,10 @@
           ...(job.target.startsWith("mac-") && artifact.name.toLowerCase().endsWith(".dmg")
             ? [`<button class="artifact terminal-download" type="button" data-name="${escapeAttribute(artifact.name)}">终端下载（复制命令）</button>`]
             : []),
-        ]).join("") + (extraCount ? `<button class="artifact artifacts-toggle" type="button" aria-expanded="${expanded}">${expanded ? "收起" : `更多（${extraCount}）`}</button>` : "")
+        ]).join("")
+          + (!expanded && selection.loading ? '<span class="hint">正在识别版本 YML 和对应安装包…</span>' : "")
+          + (!expanded && selection.error ? `<span class="version-error">${escapeHtml(selection.error)}，请点“更多”查看全部产物。</span>` : "")
+          + (extraCount ? `<button class="artifact artifacts-toggle" type="button" aria-expanded="${expanded}">${expanded ? "收起" : `更多（${extraCount}）`}</button>` : "")
         $("artifacts").querySelector(".artifacts-toggle")?.addEventListener("click", () => {
           if (expanded) app.expandedArtifacts.delete(job.id)
           if (!expanded) app.expandedArtifacts.add(job.id)

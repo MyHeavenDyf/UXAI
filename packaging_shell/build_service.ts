@@ -3,7 +3,7 @@ import { networkInterfaces, tmpdir } from "node:os"
 import path from "node:path"
 import { AsyncLocalStorage } from "node:async_hooks"
 import { spawn, type ChildProcess } from "node:child_process"
-import { createVersionBuildManager } from "./version_build"
+import { createVersionBuildManager, selectVersionArtifacts } from "./version_build"
 
 type JobStatus = "queued" | "running" | "stopping" | "stopped" | "success" | "failed"
 type JobControl = {
@@ -163,6 +163,7 @@ const state = {
   remoteBranches: { branches: [] as string[], fetchedAt: 0 },
 }
 const persistence = { timer: undefined as ReturnType<typeof setTimeout> | undefined }
+const primaryArtifactCache = new Map<string, { key: string; result: Promise<string[]> }>()
 const serviceBranch = (await runCommand(["git", "symbolic-ref", "--quiet", "--short", "HEAD"])).stdout
 
 function json(value: unknown, status = 200) {
@@ -186,6 +187,30 @@ function publicJob(job: Job) {
     log: job.log,
     artifacts: job.artifacts,
   }
+}
+
+async function primaryArtifacts(id: string) {
+  const job = state.jobs.find((candidate) => candidate.id === id)
+  if (!job) return json({ error: "任务不存在" }, 404)
+  if (!job.artifacts.length) return json({ artifactNames: [] })
+  const key = JSON.stringify([job.target, job.version, job.artifacts])
+  const cached = primaryArtifactCache.get(id)
+  const result = cached?.key === key ? cached.result : selectVersionArtifacts(job, async (artifact) => {
+    if (artifact.size > 2 * 1024 * 1024) throw new Error("版本 YML 文件过大")
+    if (!coordinator) {
+      if (path.basename(artifact.name) !== artifact.name) throw new Error("产物名称不合法")
+      return Bun.file(path.join(artifactsRoot, job.id, artifact.name)).text()
+    }
+    const response = await workerRequest(job.target, `/api/artifacts/${job.id}/${encodeURIComponent(artifact.name)}`)
+    if (!response?.ok) throw new Error(`无法读取 ${job.target} 的 ${artifact.name}`)
+    return response.text()
+  }).then((artifacts) => artifacts.map((artifact) => artifact.name))
+  primaryArtifactCache.set(id, { key, result })
+  if (primaryArtifactCache.size > 500) primaryArtifactCache.delete(primaryArtifactCache.keys().next().value!)
+  return result.then((artifactNames) => json({ artifactNames })).catch((error: unknown) => {
+    if (primaryArtifactCache.get(id)?.result === result) primaryArtifactCache.delete(id)
+    return json({ error: error instanceof Error ? error.message : String(error) }, 422)
+  })
 }
 
 function sendEvent(type: string, value: unknown) {
@@ -1013,6 +1038,8 @@ const server = Bun.serve({
       return new Response(await response.text(), { status: response.status, headers: { "content-type": "application/json" } })
     }
     if (request.method === "POST" && url.pathname === "/api/jobs") return createJob(request)
+    const primaryMatch = /^\/api\/jobs\/([a-z0-9-]+)\/primary-artifacts$/.exec(url.pathname)
+    if (request.method === "GET" && primaryMatch) return primaryArtifacts(primaryMatch[1]!)
     if (url.pathname.startsWith("/api/version-builds")) {
       if (!versionBuilds) return json({ error: "版本打包需要在配置了三端构建机的主控服务上执行" }, 409)
       if (request.method === "GET" && url.pathname === "/api/version-builds") return json({ versionBuilds: versionBuilds.list() })
