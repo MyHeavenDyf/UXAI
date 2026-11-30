@@ -109,6 +109,9 @@
       .version-log { display: block; margin-top: 10px; padding: 0; border: 0; background: transparent; color: var(--accent-2); font-size: 12px; text-decoration: underline; }
       .version-error { color: var(--danger); font-size: 12px; overflow-wrap: anywhere; line-height: 1.6; }
       .version-output { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+      .version-progress { margin-top: 12px; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+      .version-progress progress { display: block; width: 100%; height: 8px; margin: 8px 0; accent-color: var(--accent); }
+      .version-progress small { color: var(--muted); }
       .version-card { margin-bottom: 18px; }
       [hidden] { display: none !important; }
       .empty { display: grid; place-items: center; min-height: 420px; color: var(--muted); text-align: center; }
@@ -230,18 +233,33 @@
       const labels = { pending: "待提交", queued: "排队中", running: "打包中", stopping: "停止中", stopped: "已停止", success: "已完成", failed: "失败", building: "构建中", packaging: "汇总压缩中" }
       const targetLabels = { "mac-arm64": "macOS ARM64", "mac-x64": "macOS x64", "win-x64": "Windows x64" }
       const versionMode = () => $("build-mode").value === "version"
+      const archiveLabels = { checking: "确认产物中", downloading: "收集产物中", archiving: "生成 ZIP 中", finalizing: "保存 ZIP 中" }
+
+      function renderArchiveProgress(record) {
+        const value = record.progress
+        if (!value || !["packaging", "failed"].includes(record.status)) return ""
+        const total = Number(value.total) || 0
+        const transferred = Number(value.transferred) || 0
+        return `<div class="version-progress">
+          <div>${escapeHtml(value.message || "正在汇总产物")}</div>
+          ${value.filename ? `<div>${escapeHtml(value.filename)}</div>` : ""}
+          ${total > 0 ? `<progress max="${total}" value="${Math.min(transferred, total)}" aria-label="${escapeAttribute(archiveLabels[value.stage] || "产物处理进度")}"></progress><div>${formatSize(transferred)} / ${formatSize(total)} · ${Math.min(100, Math.floor(transferred / total * 100))}%</div>` : ""}
+          <small>已收集 ${Number(value.completedFiles) || 0} 个文件 · 最近进度 ${formatTime(value.updatedAt)}</small>
+        </div>`
+      }
 
       function renderVersions() {
         $("version-card").hidden = !versionMode() && !app.versionBuilds.length
         $("version-list").innerHTML = app.versionBuilds.length ? app.versionBuilds.map((record) => `
           <section class="version-record">
-            <div class="version-head"><span class="version-title">${escapeHtml(record.version)} · ${escapeHtml(record.channel.toUpperCase())} · ${record.tasks.filter((task) => task.status === "success").length}/3 完成</span><span class="status-pill ${record.status}">${labels[record.status] || record.status}</span></div>
+            <div class="version-head"><span class="version-title">${escapeHtml(record.version)} · ${escapeHtml(record.channel.toUpperCase())} · ${record.tasks.filter((task) => task.status === "success").length}/3 完成</span><span class="status-pill ${record.status}">${record.status === "packaging" ? archiveLabels[record.progress?.stage] || labels.packaging : labels[record.status] || record.status}</span></div>
             <p class="hint">${escapeHtml(record.baseBranch)} ← ${escapeHtml(record.branch)} · ${formatTime(record.createdAt)}</p>
             <div class="version-tasks">${record.tasks.map((task) => `<div class="version-task">
               <div class="version-task-name">${targetLabels[task.target]}</div><span class="status-pill ${task.status}">${labels[task.status] || task.status}</span>
               ${task.error ? `<p class="version-error">${escapeHtml(task.error)}</p>` : ""}
               ${task.status !== "pending" ? `<button type="button" class="version-log" data-job="${escapeAttribute(task.jobId)}">查看任务日志</button>` : ""}
             </div>`).join("")}</div>
+            ${renderArchiveProgress(record)}
             ${record.error ? `<p class="version-error">${escapeHtml(record.error)}</p>` : ""}
             <div class="version-output">
               ${record.status === "success" && record.archive ? `<a class="artifact" href="/api/version-builds/${record.id}/archive">下载 ${escapeHtml(record.archive.name)} · ${formatSize(record.archive.size)}</a>` : ""}

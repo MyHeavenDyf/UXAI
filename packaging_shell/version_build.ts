@@ -3,13 +3,23 @@ import { createWriteStream } from "node:fs"
 import { createRequire } from "node:module"
 import path from "node:path"
 import { pipeline } from "node:stream/promises"
-import type { Transform } from "node:stream"
+import { Readable, Transform } from "node:stream"
 
 const targets = ["win-x64", "mac-x64", "mac-arm64"] as const
 type Target = (typeof targets)[number]
 type Channel = "prod" | "beta"
 type TaskStatus = "pending" | "queued" | "running" | "stopping" | "stopped" | "success" | "failed"
 type Task = { target: Target; jobId: string; status: TaskStatus; attempts: number; error?: string }
+type ArchiveProgress = {
+  stage: "checking" | "downloading" | "archiving" | "finalizing"
+  message: string
+  target?: Target
+  filename?: string
+  transferred: number
+  total?: number
+  completedFiles: number
+  updatedAt: string
+}
 type VersionBuild = {
   id: string
   version: string
@@ -21,6 +31,7 @@ type VersionBuild = {
   finishedAt?: string
   error?: string
   archive?: { name: string; size: number }
+  progress?: ArchiveProgress
   tasks: Task[]
 }
 type WorkerJob = {
@@ -56,7 +67,16 @@ export async function createVersionBuildManager(options: {
       && typeof record.createdAt === "string" && Array.isArray(record.tasks) && record.tasks.length === 3
       && targets.every((target) => record.tasks.filter((task: Task) => task.target === target
         && task.jobId === `${record.id}-${target}-${record.channel}`).length === 1)))
-  const runtime = { busy: false, creating: false, writes: Promise.resolve() }
+  const runtime = {
+    busy: false, creating: false, writes: Promise.resolve(),
+    assembling: new Set<string>(), progressSavedAt: new Map<string, number>(),
+  }
+  const seconds = (value: string | undefined, fallback: number) => {
+    const parsed = Number(value)
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback
+  }
+  const idleMs = seconds(Bun.env.BUILD_ARCHIVE_IDLE_SECONDS, 120) * 1000
+  const archiveMs = seconds(Bun.env.BUILD_ARCHIVE_TIMEOUT_SECONDS, 3600) * 1000
   const json = (value: unknown, status = 200) => Response.json(value, { status, headers: { "cache-control": "no-store" } })
   const errorText = (error: unknown) => error instanceof Error ? error.message : String(error)
   const require = createRequire(path.join(options.rootDir, "packages/desktop/package.json"))
@@ -70,6 +90,12 @@ export async function createVersionBuildManager(options: {
       await rename(`${manifest}.tmp`, manifest)
     })
     return runtime.writes
+  }
+  function progress(record: VersionBuild, value: Omit<ArchiveProgress, "updatedAt">, immediate = false) {
+    record.progress = { ...value, updatedAt: new Date().toISOString() }
+    if (!immediate && Date.now() - (runtime.progressSavedAt.get(record.id) || 0) < 1000) return
+    runtime.progressSavedAt.set(record.id, Date.now())
+    void save().catch(console.error)
   }
   const worker = (target: Target) => {
     const found = options.workers.find((item) => item.target === target)
@@ -100,14 +126,14 @@ export async function createVersionBuildManager(options: {
     }
   }
 
-  async function assemble(record: VersionBuild, jobs: WorkerJob[]) {
+  async function assemble(record: VersionBuild, jobs: WorkerJob[], signal: AbortSignal) {
     const output = path.join(root, record.id)
     const staging = path.join(output, "staging")
     await mkdir(staging, { recursive: true })
     const filename = (artifact: WorkerJob["artifacts"][number]) => artifact.filename || artifact.name
     const safeName = (name: string) => name && name !== "." && name !== ".."
       && !/[\\/\x00-\x1f]/.test(name) && !/[:*?"<>|]/.test(name)
-    const entries: { file: string; name: string }[] = []
+    const entries: { file: string; name: string; size: number }[] = []
     for (const task of record.tasks) {
       const job = jobs.find((item) => item.id === task.jobId)
       if (!job || job.version !== record.version || job.channel !== record.channel || job.target !== task.target) {
@@ -124,15 +150,39 @@ export async function createVersionBuildManager(options: {
         const name = filename(artifact)
         if (!safeName(name) || names.has(name)) throw new Error(`${task.target} 存在不安全或重复的产物名称: ${name}`)
         names.add(name)
-        const response = await fetch(`${worker(task.target).url}/api/artifacts/${task.jobId}/${encodeURIComponent(artifact.name)}`, {
-          signal: AbortSignal.timeout(30 * 60 * 1000),
-        })
-        if (!response.ok) throw new Error(`${task.target} 下载 ${name} 失败: HTTP ${response.status}`)
         const file = path.join(folder, name)
-        await Bun.write(file, response)
-        if (Bun.file(file).size !== artifact.size || !artifact.size) throw new Error(`${task.target} 的 ${name} 下载不完整`)
-        entries.push({ file, name: `${prefix}/${name}` })
-        return file
+        const stalled = new AbortController()
+        const downloadSignal = AbortSignal.any([signal, stalled.signal])
+        let transferred = 0
+        const report = (immediate = false) => progress(record, {
+          stage: "downloading", message: `正在从 ${task.target} 收集产物`, target: task.target,
+          filename: name, transferred, total: artifact.size, completedFiles: entries.length,
+        }, immediate)
+        let idleTimer = setTimeout(() => stalled.abort(new Error(`下载 ${name} 超过 ${idleMs / 1000} 秒没有收到数据`)), idleMs)
+        report(true)
+        try {
+          const response = await fetch(`${worker(task.target).url}/api/artifacts/${task.jobId}/${encodeURIComponent(artifact.name)}`, {
+            signal: downloadSignal,
+          })
+          if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`)
+          const meter = new Transform({ transform(chunk: Buffer, _encoding, callback) {
+            transferred += chunk.length
+            clearTimeout(idleTimer)
+            idleTimer = setTimeout(() => stalled.abort(new Error(`下载 ${name} 超过 ${idleMs / 1000} 秒没有收到数据`)), idleMs)
+            report()
+            callback(null, chunk)
+          } })
+          await pipeline(Readable.from(response.body), meter, createWriteStream(file), { signal: downloadSignal })
+          if (transferred !== artifact.size || !artifact.size) throw new Error("下载大小与构建机记录不一致")
+          entries.push({ file, name: `${prefix}/${name}`, size: transferred })
+          report(true)
+          return file
+        } catch (error) {
+          const reason: unknown = downloadSignal.aborted ? downloadSignal.reason : error
+          throw new Error(`${task.target} 下载 ${name} 失败：${errorText(reason)}`)
+        } finally {
+          clearTimeout(idleTimer)
+        }
       }
       for (const artifact of manifests) {
         const file = await download(artifact)
@@ -156,11 +206,26 @@ export async function createVersionBuildManager(options: {
     const archive = archiveFactory()("zip", { store: true, forceZip64: true })
     const archivePath = path.join(output, `${record.version}.zip`)
     const stream = createWriteStream(`${archivePath}.tmp`)
-    const completion = pipeline(archive, stream)
+    const stalled = new AbortController()
+    const archiveSignal = AbortSignal.any([signal, stalled.signal])
+    const total = entries.reduce((sum, entry) => sum + entry.size, 0)
+    let transferred = 0
+    let idleTimer = setTimeout(() => stalled.abort(new Error(`生成 ZIP 超过 ${idleMs / 1000} 秒没有写入数据`)), idleMs)
+    progress(record, { stage: "archiving", message: "正在生成版本 ZIP", transferred, total, completedFiles: entries.length }, true)
+    archive.on("data", (chunk: Buffer) => {
+      transferred += chunk.length
+      clearTimeout(idleTimer)
+      idleTimer = setTimeout(() => stalled.abort(new Error(`生成 ZIP 超过 ${idleMs / 1000} 秒没有写入数据`)), idleMs)
+      progress(record, { stage: "archiving", message: "正在生成版本 ZIP", transferred, total, completedFiles: entries.length })
+    })
+    const completion = pipeline(archive, stream, { signal: archiveSignal })
     archive.on("warning", (error: Error) => archive.destroy(error))
     try {
       entries.forEach((entry) => archive.file(entry.file, { name: entry.name }))
-      await Promise.all([archive.finalize(), completion])
+      // 以文件写入管道完成为准，避免只等待 archiver.finalize 的内部事件。
+      void archive.finalize().catch((error: Error) => archive.destroy(error))
+      await completion
+      progress(record, { stage: "finalizing", message: "ZIP 已写入，正在保存下载文件", transferred, total, completedFiles: entries.length }, true)
       await rename(`${archivePath}.tmp`, archivePath)
       record.archive = { name: `${record.version}.zip`, size: Bun.file(archivePath).size }
     } catch (error) {
@@ -168,10 +233,39 @@ export async function createVersionBuildManager(options: {
       stream.destroy()
       await completion.catch(() => {})
       await rm(`${archivePath}.tmp`, { force: true })
-      throw error
+      throw archiveSignal.aborted ? archiveSignal.reason : error
     } finally {
+      clearTimeout(idleTimer)
       await rm(staging, { recursive: true, force: true })
     }
+  }
+
+  function startAssembly(record: VersionBuild, jobs: WorkerJob[]) {
+    if (runtime.assembling.has(record.id)) return
+    runtime.assembling.add(record.id)
+    record.status = "packaging"
+    record.error = undefined
+    record.finishedAt = undefined
+    progress(record, { stage: "checking", message: "三端构建成功，准备收集安装包", transferred: 0, completedFiles: 0 }, true)
+    // 归档独立执行，下载较大安装包时仍继续检查其他版本的构建状态。
+    void (async () => {
+      try {
+        await save()
+        await assemble(record, jobs, AbortSignal.timeout(archiveMs))
+        record.status = "success"
+        record.error = undefined
+      } catch (error) {
+        record.status = "failed"
+        record.error = `产物汇总失败：${errorText(error)}。可点击“重新汇总压缩”，无需重新构建三端。`
+        console.error(`[version-build ${record.id}] ${record.error}`)
+      } finally {
+        record.finishedAt = new Date().toISOString()
+        await rm(path.join(root, record.id, "staging"), { recursive: true, force: true }).catch(console.error)
+        await save().catch(console.error)
+        runtime.progressSavedAt.delete(record.id)
+        runtime.assembling.delete(record.id)
+      }
+    })()
   }
 
   async function tick() {
@@ -180,6 +274,7 @@ export async function createVersionBuildManager(options: {
     try {
       for (const record of records.filter((item) => item.status === "building" || item.status === "packaging"
         || (item.status === "failed" && item.tasks.some((task) => ["pending", "queued", "running", "stopping"].includes(task.status))))) {
+        if (runtime.assembling.has(record.id)) continue
         const jobs: WorkerJob[] = []
         await Promise.all(record.tasks.map(async (task) => {
           try {
@@ -224,18 +319,9 @@ export async function createVersionBuildManager(options: {
           record.finishedAt = new Date().toISOString()
           record.error = "部分平台失败或已停止，未生成版本压缩包。其余平台任务仍可在任务记录中查看。"
         } else if (jobs.length === 3 && jobs.every((job) => job.status === "success")) {
-          record.status = "packaging"
-          record.error = undefined
-          await save()
-          await assemble(record, jobs).then(() => {
-            record.status = "success"
-          }).catch((error: unknown) => {
-            record.status = "failed"
-            record.error = errorText(error)
-          }).finally(async () => {
-            await rm(path.join(root, record.id, "staging"), { recursive: true, force: true })
-          })
-          record.finishedAt = new Date().toISOString()
+          startAssembly(record, jobs)
+        } else if (record.status === "packaging") {
+          progress(record, { stage: "checking", message: "正在重新连接构建机并确认产物状态，请查看各平台提示", transferred: 0, completedFiles: 0 })
         }
         await save()
       }
@@ -290,12 +376,14 @@ export async function createVersionBuildManager(options: {
   async function retry(id: string) {
     const record = records.find((item) => item.id === id)
     if (!record) return json({ error: "版本记录不存在" }, 404)
+    if (runtime.assembling.has(id)) return json({ error: "正在结束上一次归档操作，请稍后重试" }, 409)
     if (record.status !== "failed" || !record.tasks.every((task) => task.status === "success")) {
       return json({ error: "仅支持对三端均成功但归档失败的版本重新归档" }, 409)
     }
     record.status = "packaging"
     record.error = undefined
     record.finishedAt = undefined
+    record.progress = undefined
     await save()
     void tick().catch(console.error)
     return json({ versionBuild: record }, 202)
