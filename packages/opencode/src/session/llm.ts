@@ -47,6 +47,10 @@ export type StreamInput = {
   messages: ModelMessage[]
   small?: boolean
   tools: Record<string, Tool>
+  /** 渐进式披露:defer 桶内的工具名(不在 tools 里,经 execute_tool 委托执行)。
+   *  DWS 工作流的 sessionPreapprovedTools 按权限规则允许的全量工具计算,缺名单
+   *  会让规则允许的 deferred 工具退化为走 approvalHandler 额外询问一次。 */
+  deferredTools?: string[]
   retries?: number
   toolChoice?: "auto" | "required" | "none"
   compactionAttempted?: number
@@ -271,7 +275,9 @@ const live: Layer.Layer<
         }
 
         const ruleset = Permission.merge(input.agent.permission ?? [], input.permission ?? [])
-        workflowModel.sessionPreapprovedTools = Object.keys(tools).filter((name) => {
+        // deferred 工具不在 tools 里,但同样受同一 ruleset 管辖(委托链内 ctx.ask 按规则判定);
+        // 预授权名单并入 deferred 名单,与 flag-off 直传形态的预授权行为对齐。
+        workflowModel.sessionPreapprovedTools = [...Object.keys(tools), ...(input.deferredTools ?? [])].filter((name) => {
           const match = ruleset.findLast((rule) => Wildcard.match(name, rule.permission))
           return !match || match.action !== "ask"
         })

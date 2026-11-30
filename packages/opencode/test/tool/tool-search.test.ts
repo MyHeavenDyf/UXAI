@@ -9,6 +9,7 @@ import {
   rankTools,
   scoreTool,
   searchDeferredTools,
+  unwrapMetaTool,
   type DeferredTool,
 } from "../../src/tool/tool-search"
 
@@ -231,5 +232,30 @@ describe("tool-search descriptions", () => {
     expect(SEARCH_TOOLS_DESCRIPTION).toContain("execute_tool")
     expect(EXECUTE_TOOL_DESCRIPTION).toContain("search_tools")
     expect(EXECUTE_TOOL_DESCRIPTION).toContain("NOT a remote or external tool")
+  })
+})
+
+describe("tool-search.unwrapMetaTool", () => {
+  test("unwraps the execute_tool envelope into inner tool and params", () => {
+    expect(
+      unwrapMetaTool("execute_tool", { tool_name: "write", params: { filePath: "report.md", content: "# hi" } }),
+    ).toEqual({ tool: "write", input: { filePath: "report.md", content: "# hi" } })
+  })
+
+  test("non-meta tools return undefined (caller falls back to raw values)", () => {
+    expect(unwrapMetaTool("write", { filePath: "report.md" })).toBeUndefined()
+    expect(unwrapMetaTool("read", {})).toBeUndefined()
+  })
+
+  test("malformed envelopes return undefined instead of guessing", () => {
+    expect(unwrapMetaTool("execute_tool", {})).toBeUndefined()
+    expect(unwrapMetaTool("execute_tool", { tool_name: "", params: {} })).toBeUndefined()
+    expect(unwrapMetaTool("execute_tool", { tool_name: 42 })).toBeUndefined()
+    expect(unwrapMetaTool("execute_tool", "pending-input-string")).toBeUndefined()
+    expect(unwrapMetaTool("execute_tool", null)).toBeUndefined()
+  })
+
+  test("missing params degrades to an empty input object", () => {
+    expect(unwrapMetaTool("execute_tool", { tool_name: "bash" })).toEqual({ tool: "bash", input: {} })
   })
 })

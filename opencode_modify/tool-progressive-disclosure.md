@@ -173,7 +173,7 @@
 
 **问题**：`session/llm.ts` 的 GitLabWorkflowLanguageModel `toolExecutor` 按名直查 `tools[toolName]`；MCP defer 后按名调用得到 "Unknown tool"。
 
-**改法**：直查失败时委托元工具——`tools["execute_tool"]`，入参包成外层信封 `{tool_name, params: JSON.parse(argsJson)}`；`JSON.parse` 保持在 try 内。委托路径以 `_requestID` 为 callID 触发内层 ToolCalls.observe，无对应 part，产生孤儿 tracking 行（可接受，DWS 工作流本就无 part 概念）。`sessionPreapprovedTools` 不动——approvalHandler 会累积放行，降级为"多问一次"而非死循环。
+**改法**：直查失败时委托元工具——`tools["execute_tool"]`，入参包成外层信封 `{tool_name, params: JSON.parse(argsJson)}`；`JSON.parse` 保持在 try 内。委托路径以 `_requestID` 为 callID 触发内层 ToolCalls.observe，无对应 part，产生孤儿 tracking 行（可接受，DWS 工作流本就无 part 概念）。`sessionPreapprovedTools` 初版不动（approvalHandler 累积放行，降级为"多问一次"）；2026-11-30 外部评审后补齐——prepareRequest 经 `StreamInput.deferredTools` 把 defer 桶名单传入 llm 层，预授权按 `[...Object.keys(tools), ...deferredTools]` 过滤同一 ruleset，恢复与 flag-off 直传形态一致（规则允许的 deferred 工具不再多问一次），见 §十二。
 
 ### Fix 5 — 元工具保留名冲突整体降级
 
@@ -258,3 +258,40 @@ metaBlocked = toolSearch && MCP keys 与保留名有交集 → elog.warn 一次
 ### 收尾：产品化默认开启（同日）
 
 应用户明确要求（「打包后一定生效，不会去改这些 flag」），`createSidecarEnv()` 默认注入 `OCTO_TOOL_SEARCH=1`（见 §九），桌面端打包态免配置生效，env 显式 0/false 保留为逃生阀。真机双验证：默认起动走两步链路、显式 0 直呼 bash——dev 与打包同入口，结论同享。
+
+## 十二、外部评审修复（2026-11-30）
+
+对 PR #1213 的一次外部评审（ChatGPT 合入分析）提出若干问题，逐条核实后：**5 项属实并修复，1 项前提不成立不改，2 项属实但属既定范围决策不改**。
+
+### 属实并修复
+
+**A. 服务端 ArtifactStore 采集失配（P1）** — `tracking/store.ts` 的 `collect()` 用 `fileFact(part.tool, state.input, …)` 识别 write/edit，`part.tool === "bash"` 走 artifactScript 分支，MCP `state.input.task_id` 兜底取值——信封形态下全部失配（tool 恒为 `execute_tool`、input 恒为 `{tool_name, params}`），insight 会话的文件产物事件采集整链路丢失。修复：`collect()` 顶部经 `ToolSearch.unwrapMetaTool` 解包，`fileFact`/bash 分支/receipt 归因/task_id 统一用内层 `tool`/`input`。
+
+**B. Instruction 历史读取识别失效（P2）** — `session/instruction.ts` 的 `extract()` 判 `part.tool === "read"` 收集 `metadata.loaded`；信封形态下漏认 → `resolve()` 重复注入指令文件。修复：解包后按内层工具名判定（`metadata.loaded` 由内层 read 工具写同一 part，不受信封影响）。
+
+**C. insight 页两处统计遗漏（P2）** — `pages/insight/index.tsx` 的 `extract_document` 失败埋点（`p.tool === "extract_document" || endsWith("_extract_document")`）与 MCP chip 对账（`p.tool === pending.toolKey`）在信封形态下全部 miss（MCP 全 defer 后对账恒 `not-called`）。修复：两处经前端 `unwrapMetaTool`（`@opencode-ai/ui/message-part`）解包后匹配。
+
+**D. DWS 预授权缺 defer 名单（P2）** — `llm.ts` 的 `sessionPreapprovedTools = Object.keys(tools).filter(…)` 在 defer 后只剩直传集，规则允许的 deferred 工具退化为走 approvalHandler 多问一次（初版记录的已知降级）。修复：`StreamInput` 新增可选 `deferredTools`（prepareRequest 返回 defer 桶名单，`processor.process` 展开 `…streamInput` 天然穿透），预授权并入名单后按同一 ruleset 过滤，恢复 flag-off 对齐。
+
+**实现共基**：服务端解包助手落在 `tool/tool-search.ts` 的 `unwrapMetaTool(tool, input)`（与前端 `packages/ui/src/components/message-part-meta.ts` 同构；服务端不能依赖前端包）。
+
+**测试**：
+- `test/tool/tool-search.test.ts` +4（信封解包 / 非元工具回落 / 畸形信封不猜 / 缺 params 降级空对象）；
+- `test/tracking/delivery.test.ts` +3（信封 write/edit 按内层工具出卡、信封 bash 走 script 分支、缺 filePath 落 missing-file-path receipt）；
+- `test/session/instruction.test.ts` +1（`loadedViaMetaTool` 信封历史使 resolve 不重复注入）。
+
+### 前提不成立不改（评审建议否决）
+
+**MCP 参数校验差异** — 评审称"原本直传 MCP 工具时 AI SDK 按工具 Schema 校验参数，经 execute_tool 被绕过"。实测 AI SDK 源码：`jsonSchema()`（@ai-sdk/provider-utils）不带 `validate` 选项时 schema 的 `validate == null`，核心层 `safeValidateTypes` 对无校验器直接放行——直传路径（prompt.ts `item.inputSchema = jsonSchema(transformed)`）**本来就不做 SDK 侧参数校验**，校验责任一直在 MCP Server 端。信封路径行为与直传完全一致，无回归。按需加校验属新增行为（且需引 JSON-Schema 校验器依赖），不随本 PR 引入。
+
+### 属实但属既定范围决策不改
+
+- **CLI / ACP / web share / slack 的 `part.tool` 消费未适配** — 属实（flag on 时 `cli/cmd/run.ts` 的分工具渲染、`stats.ts` 统计、`slack` 通知、`web share` 页会显示 `execute_tool`），但 §九已明确放量范围：**flag 仅桌面打包态默认开，CLI/serve/web/slack 默认关闭**（env 可开，属内部试用）。后续 CLI 正式放量时按 §十 Fix 6 的解包模式统一适配。
+- **task.txt prompt 改动与披露无关** — 属实（45570b16c 的示例清理），属 PR 拆分建议，非正确性问题，不回滚。
+
+### 自查补充发现（评审未覆盖，同轮修复）
+
+**E. 桶 re-export 弄挂纯工具模块的单测** — a5bdeaa86 让 `write-output.ts` / `restore-draft.ts` 从 `@opencode-ai/ui/message-part`（re-export 桶）导入 `unwrapMetaTool`，该入口连带评估 message-part.tsx 的组件依赖链（kobalte / solid client-only API），bun test 环境直接抛 "Client-only API called on the server side"——两模块自带单测各 26/14 例全部无法运行（PR 自身引入，外部评审未发现）。修复：
+- `packages/ui/package.json` exports 增加显式条目 `"./message-part-meta": "./src/components/message-part-meta.ts"`（原 `"./*"→"*.tsx"` 通配解析不到 `.ts` 纯模块）；
+- `write-output.ts` / `restore-draft.ts` / `task-detect.ts`（纯工具）改从 `@opencode-ai/ui/message-part-meta` 导入；页面组件（make/index、insight-turn ×2、insight/index）本就评估全组件链，维持桶导入公共 API 不变。
+- 复跑：write-output 26 pass / restore-draft 14 pass（后者不再需要 happydom preload）。

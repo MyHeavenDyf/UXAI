@@ -898,7 +898,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         system.push(ToolSearch.formatAnnouncement(deferredNames))
       }
       if (format.type === "json_schema") system.push(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
-      return { activeTools, format, modelMsgs, studioImageGeneration, system }
+      // deferredTools:供 llm 层 DWS 工作流预授权并入规则允许的 defer 桶工具名
+      return { activeTools, format, modelMsgs, studioImageGeneration, system, deferredTools: deferredNames }
     })
 
     const estimateCompactedContext = Effect.fn("SessionPrompt.estimateCompactedContext")(function* (input: {
@@ -2202,6 +2203,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 ...(isLastStep ? [{ role: "assistant" as const, content: MAX_STEPS }] : []),
               ],
               tools: request.activeTools,
+              deferredTools: request.deferredTools,
               model,
               toolChoice:
                 request.format.type === "json_schema" || request.studioImageGeneration ? "required" : undefined,

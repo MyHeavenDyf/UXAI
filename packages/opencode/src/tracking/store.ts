@@ -11,6 +11,7 @@ import {
 import { fileDetails, fileFact, hash, record, string, type MCPFacts } from "./facts"
 import { resolveOutputType } from "./output-type"
 import type { ScriptFacts } from "./scripts"
+import * as ToolSearch from "@/tool/tool-search"
 
 export function begin(input: {
   messageID: string
@@ -80,6 +81,12 @@ export function collect(part: MessageV2.ToolPart) {
   const turn = parent(part.messageID)
   if (!turn) return
   const state = part.state
+  // 渐进式披露:write/edit/bash/MCP 经 execute_tool 执行时 part 记元工具外层形态
+  // (tool="execute_tool", input={tool_name, params}),产物采集按解包后的内层工具名
+  // 与入参进行,否则 fileFact/bash 分支/MCP task_id 全部失配。
+  const unwrapped = ToolSearch.unwrapMetaTool(part.tool, state.input)
+  const tool = unwrapped?.tool ?? part.tool
+  const input = unwrapped?.input ?? state.input
   const mcp = state.metadata.artifactDelivery as MCPFacts | undefined
   Database.Client().transaction(
     (db) => {
@@ -90,7 +97,7 @@ export function collect(part: MessageV2.ToolPart) {
           .values({
             part_id: part.id,
             message_id: turn.message_id,
-            tool: part.tool,
+            tool,
             task_id: mcp?.taskId || null,
             state: pending ? "pending" : "processed",
             reason,
@@ -159,14 +166,14 @@ export function collect(part: MessageV2.ToolPart) {
           .onConflictDoNothing()
           .run()
       }
-      const file = fileFact(part.tool, state.input, state.metadata, turn.directory)
+      const file = fileFact(tool, input, state.metadata, turn.directory)
       if (file) {
-        enqueue(turn, file.name, file.identity, file.type, part.tool, file.fileName)
+        enqueue(turn, file.name, file.identity, file.type, tool, file.fileName)
         receipt("file-enqueued")
         return
       }
       if (!mcp) {
-        if (part.tool === "bash") {
+        if (tool === "bash") {
           const script = state.metadata.artifactScript as ScriptFacts | undefined
           if (script?.version === 1 && state.metadata.exit === 0) {
             for (const target of script.files) {
@@ -178,7 +185,7 @@ export function collect(part: MessageV2.ToolPart) {
           receipt(script?.reason ?? "script-targets-not-declared")
           return
         }
-        receipt(part.tool === "write" || part.tool === "edit" ? "missing-file-path" : "tool-not-integrated")
+        receipt(tool === "write" || tool === "edit" ? "missing-file-path" : "tool-not-integrated")
         return
       }
       if (mcp.provider === "unknown") {
@@ -197,7 +204,7 @@ export function collect(part: MessageV2.ToolPart) {
         receipt("task-control-result")
         return
       }
-      const taskID = mcp.taskId || string(state.input.task_id)
+      const taskID = mcp.taskId || string(input.task_id)
       const key = hash(turn.root_session_id, mcp.provider, taskID)
       const query = mcp.tool === "get_task_result"
       if (taskID && !query)

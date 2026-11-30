@@ -5,7 +5,10 @@ import { isElectronDesktop, pathToLocalUrl } from "./artifact-file-api"
 import { parseAllArtifactsFromText } from "./artifact-cards"
 import { computeArtifactFilePath, SAVEABLE_ARTIFACT_TYPES } from "./artifact-auto-save"
 import { lookupDisplayName, type SkillConfig } from "../components/skill-config-types"
-import { unwrapMetaTool } from "@opencode-ai/ui/message-part"
+// 直取纯模块而非 @opencode-ai/ui/message-part 的 re-export:后者会连带评估
+// message-part.tsx 的组件依赖链(kobalte/solid client-only API),bun test 环境直接
+// 抛错,本模块的单测无法导入。
+import { unwrapMetaTool } from "@opencode-ai/ui/message-part-meta"
 import type { WorkspaceKind } from "@/context/server"
 
 export type RevertDraftPart = {

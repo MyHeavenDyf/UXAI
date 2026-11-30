@@ -1,5 +1,8 @@
 import { extOf, resolveOutputType, type OutputCardType } from "./output-type"
-import { unwrapMetaTool } from "@opencode-ai/ui/message-part"
+// 直取纯模块而非 @opencode-ai/ui/message-part 的 re-export:后者会连带评估
+// message-part.tsx 的组件依赖链(kobalte/solid client-only API),bun test 环境直接
+// 抛错,write-output 自身单测无法导入(设计文档 §十 Fix 6 独立纯模块的原因)。
+import { unwrapMetaTool } from "@opencode-ai/ui/message-part-meta"
 
 /**
  * 路径 C:Agent 写文件工具(write / edit)产物 → OutputCard。

@@ -175,6 +175,29 @@ function formatOmitted(omitted: DeferredTool[]): string {
   return `+${names.length} more tools not shown (${listed}${rest}). Call select:Name to fetch them individually.`
 }
 
+/**
+ * execute_tool part 信封解包(服务端)。渐进式披露下被 defer 的工具经元工具执行时,
+ * part 记为 tool="execute_tool"、input={tool_name, params}——外层形态是刻意的:历史重放
+ * 需要保持模型看到的调用形态。服务端消费者(tracking/store、session/instruction 等)
+ * 按内层工具名与入参识别时经此解包;非元工具形态返回 undefined,调用方回落原始值。
+ * 与前端 packages/ui/src/components/message-part-meta.ts 的 unwrapMetaTool 同构。
+ */
+export function unwrapMetaTool(
+  tool: string,
+  input: unknown,
+): { tool: string; input: Record<string, unknown> } | undefined {
+  if (tool !== "execute_tool") return
+  if (typeof input !== "object" || input === null) return
+  const envelope = input as Record<string, unknown>
+  const name = envelope.tool_name
+  if (typeof name !== "string" || !name) return
+  const params = envelope.params
+  return {
+    tool: name,
+    input: typeof params === "object" && params !== null ? (params as Record<string, unknown>) : {},
+  }
+}
+
 export function searchDeferredTools(bucket: Record<string, DeferredTool>, query: string, maxResults: unknown): string {
   const parsed = parseQuery(query)
 
