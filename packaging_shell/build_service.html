@@ -228,7 +228,7 @@
     <div id="toast" class="toast"></div>
 
     <script>
-      const app = { jobs: [], selectedId: null, git: null, remoteBranches: [], targets: [], stoppingIds: new Set(), versionBuilds: [], versionSupported: false, refreshingVersions: false, submitting: false, branchRequest: 0 }
+      const app = { jobs: [], selectedId: null, git: null, remoteBranches: [], targets: [], stoppingIds: new Set(), expandedArtifacts: new Set(), versionBuilds: [], versionSupported: false, refreshingVersions: false, submitting: false, branchRequest: 0 }
       const $ = (id) => document.getElementById(id)
       const labels = { pending: "待提交", queued: "排队中", running: "打包中", stopping: "停止中", stopped: "已停止", success: "已完成", failed: "失败", building: "构建中", packaging: "汇总压缩中" }
       const targetLabels = { "mac-arm64": "macOS ARM64", "mac-x64": "macOS x64", "win-x64": "Windows x64" }
@@ -429,12 +429,24 @@
         log.textContent = job.log || "等待执行..."
         if (nearBottom) log.scrollTop = log.scrollHeight
         $("artifacts").hidden = !job.artifacts.length
-        $("artifacts").innerHTML = job.artifacts.flatMap((artifact) => [
+        const primaryArtifacts = job.artifacts.filter((artifact) => {
+          const name = artifact.filename || artifact.name
+          return /\.(exe|dmg)$/i.test(name) || /(?:^|__)(latest|beta|prod|version)(?:[-.].*)?\.ya?ml$/i.test(name)
+        })
+        const expanded = app.expandedArtifacts.has(job.id)
+        const extraCount = job.artifacts.length - primaryArtifacts.length
+        $("artifacts").innerHTML = (expanded ? job.artifacts : primaryArtifacts).flatMap((artifact) => [
           `<a class="artifact" href="/api/artifacts/${job.id}/${encodeURIComponent(artifact.name)}">下载 ${escapeHtml(artifact.name)} · ${formatSize(artifact.size)}</a>`,
           ...(job.target.startsWith("mac-") && artifact.name.toLowerCase().endsWith(".dmg")
             ? [`<button class="artifact terminal-download" type="button" data-name="${escapeAttribute(artifact.name)}">终端下载（复制命令）</button>`]
             : []),
-        ]).join("")
+        ]).join("") + (extraCount ? `<button class="artifact artifacts-toggle" type="button" aria-expanded="${expanded}">${expanded ? "收起" : `更多（${extraCount}）`}</button>` : "")
+        $("artifacts").querySelector(".artifacts-toggle")?.addEventListener("click", () => {
+          if (expanded) app.expandedArtifacts.delete(job.id)
+          if (!expanded) app.expandedArtifacts.add(job.id)
+          renderDetail()
+          $("artifacts").querySelector(".artifacts-toggle")?.focus({ preventScroll: true })
+        })
         document.querySelectorAll(".terminal-download").forEach((button) => button.addEventListener("click", async () => {
           const artifact = job.artifacts.find((candidate) => candidate.name === button.dataset.name)
           if (!artifact) return toast("未找到对应安装包", true)
