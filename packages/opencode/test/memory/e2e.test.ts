@@ -1301,6 +1301,53 @@ describe("memory e2e: cross-session pipeline", () => {
     60_000,
   )
 
+  it.live(
+    "P0 兜底:worker 启动异常与埋点异常都不影响主 Agent 对话",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            const prompt = yield* SessionPrompt.Service
+            const sessions = yield* Session.Service
+            const chat = yield* sessions.create({ title: "fault-isolation" })
+
+            // 注入埋点 IO 异常:Debug 目录指向只读父路径(dump 的 mkdir/writeFile
+            // 必然 EACCES),主对话必须照常完成(dump 内部 exit 兜底 + prompt 层
+            // catchDefect 双保险)
+            process.env.OCTO_MEMORY_DEBUG = "1"
+            process.env.OCTO_MEMORY_DEBUG_DIR = path.join("/dev/null", "dump", "x")
+            try {
+              // 预置记忆使注入路径真正执行(触发 dumpInject)
+              yield* Effect.promise(() =>
+                persist.applyActions(
+                  persist.scopeID(chat.directory),
+                  [{ action: "create", type: "feedback", topic: "fault_iso", content: "埋点异常下的记忆", summary: "s" }],
+                  Date.now(),
+                ),
+              )
+              yield* llm.text("主 Agent 正常回复")
+              yield* prompt.prompt({
+                sessionID: chat.id,
+                agent: "build",
+                noReply: true,
+                parts: [{ type: "text", text: "埋点异常探针" }],
+              })
+              const result = yield* prompt.loop({ sessionID: chat.id })
+              // 主对话不受影响:角色正确、回复内容正确、记忆已注入
+              expect(result.info.role).toBe("assistant")
+              const system = systemOf(findHit(yield* llm.inputs, "埋点异常探针"))
+              expect(system).toContain("<memory>")
+              expect(system).toContain("埋点异常下的记忆")
+            } finally {
+              delete process.env.OCTO_MEMORY_DEBUG
+              delete process.env.OCTO_MEMORY_DEBUG_DIR
+            }
+          }),
+        { git: true, config: (url) => providerCfg(url) },
+      ),
+    60_000,
+  )
+
   it.live("超预算索引被截断并附 read 工具提示", () =>
     Effect.gen(function* () {
       const scope = persist.scopeID("/memory-e2e-budget-probe")

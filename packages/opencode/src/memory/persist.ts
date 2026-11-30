@@ -162,6 +162,15 @@ function readRows(scopeID: MemoryScopeID): MemoryRow[] {
     .readdirSync(dir)
     .filter((name) => name.endsWith(".md"))
     .flatMap((name) => {
+      // 符号链接逃逸防护:readFileSync 会跟随 topics/ 内的 symlink 读到目录外
+      // (用户手动放置/攻击产物),一律跳过;写入侧 writeFileAtomic 的 rename
+      // 只替换链接本身不跟随,无逃逸
+      const full = path.join(dir, name)
+      try {
+        if (fs.lstatSync(full).isSymbolicLink()) return []
+      } catch {
+        return []
+      }
       try {
         const raw = fs.readFileSync(path.join(dir, name), "utf8")
         const end = raw.indexOf("\n---", 4)
@@ -432,6 +441,8 @@ export function buildInjection(scopeID: MemoryScopeID, budget: number): string |
   try {
     const file = indexFile(scopeID)
     if (!fs.existsSync(file)) return undefined
+    // MEMORY.md 本身被替换为 symlink 时拒绝注入(逃逸防护,与 readRows 同理)
+    if (fs.lstatSync(file).isSymbolicLink()) return undefined
     const index = fs.readFileSync(file, "utf8")
     // 注入前二次脱敏:写入侧有校验,但历史数据/用户手编文件可绕过——
     // 落盘内容进入任何模型前一律过滤(persist 拒写 + 注入脱敏双保险)

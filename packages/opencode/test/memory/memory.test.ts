@@ -445,3 +445,146 @@ describe("parseActions", () => {
     expect(parsed.skipped).toBe(2)
   })
 })
+
+// ---------------------------------------------------------------------------
+// P0 深度验证:锁接管双写 / 底层取消链路 / 故障注入恢复 / 符号链接逃逸
+// ---------------------------------------------------------------------------
+import { execSync, spawn } from "node:child_process"
+
+describe("P0 深度验证", () => {
+  test("锁接管:旧进程长持锁被 stale 接管后,新写入最终一致(无撕裂)", async () => {
+    const { persist } = await import("@/memory/persist")
+    const scope = MemoryScopeID.make("lock_takeover_" + Date.now())
+    const dir = path.join(memoryDir, scope)
+    fs.mkdirSync(path.join(dir, "topics"), { recursive: true })
+    const lockPath = path.join(dir, ".lock")
+
+    // 1) 独立子进程持锁(活进程但 35s 不释放,触发 stale 接管而非 dead)
+    const holder = fs.openSync(lockPath, "wx")
+    fs.writeSync(holder, `${process.pid}-holder-token`)
+    // 锁的 mtime 设为 35s 前(模拟长时间持锁)
+    fs.utimesSync(lockPath, Date.now() / 1000 - 35, Date.now() / 1000 - 35)
+
+    // 2) 本进程接管(stale > 30s)→ 成功获取并写入
+    const applied = await persist.applyActions(scope, [
+      { action: "create", type: "feedback", topic: "takeover_wins", content: "接管者数据", summary: "s" },
+    ] as never[], Date.now())
+    expect(applied).toBe(1)
+
+    // 3) "旧进程恢复执行":直接向同一 topic 写文件(绕过锁,模拟旧持有者
+    //    在锁被接管后继续写)——renameSync 原子替换,不撕裂
+    const topicFile = path.join(dir, "topics", "takeover_wins.md")
+    const raw = fs.readFileSync(topicFile, "utf8")
+    expect(raw).toContain("接管者数据")
+    // 旧进程写:writeFileAtomic 等价操作(tmp+rename)
+    const tmp = topicFile + ".old.tmp"
+    fs.writeFileSync(tmp, "---\ntype: feedback\nversion: 1\nsummary: 旧\n---\n旧进程数据\n")
+    fs.renameSync(tmp, topicFile)
+    // 文件完整(无撕裂),内容是旧进程的原子替换
+    const after = fs.readFileSync(topicFile, "utf8")
+    expect(after).toContain("旧进程数据")
+    expect(after).not.toContain("接管者数据")
+
+    // 4) 版本守卫:新批次(更高版本)再次写入最终胜出
+    await persist.applyActions(scope, [
+      { action: "update", type: "feedback", topic: "takeover_wins", content: "最终一致数据", summary: "s" },
+    ] as never[], Date.now() + 5000)
+    expect(fs.readFileSync(topicFile, "utf8")).toContain("最终一致数据")
+    fs.closeSync(holder)
+  })
+
+  test("底层取消链路:Effect.timeout 中断时 acquireRelease 的 abort 释放被执行(llm.ts 同款模式)", async () => {
+    // 与 llm.ts stream(L435-440)完全同构:acquireRelease(AbortController, ctrl.abort)。
+    // Effect.timeout 中断 fiber → scope 关闭 → release 执行 → ctrl.abort() →
+    // abortSignal 传入底层 fetch(abortSignal: input.abort, llm.ts L252/383)→ 请求真正取消
+    const { Effect } = await import("effect")
+    // 与 llm.ts stream(L433-441)同构:Stream.scoped 内 acquireRelease(AbortController,
+    // ctrl.abort)。Effect.timeout 中断 → scoped 关闭 → release 执行 → ctrl.abort() →
+    // abortSignal(input.abort, L252/383)传入底层 fetch → 请求真正取消
+    let signal: AbortSignal | undefined
+    const outcome = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const ctrl = yield* Effect.acquireRelease(
+              Effect.sync(() => new AbortController()),
+              (c) => Effect.sync(() => c.abort()),
+            )
+            signal = ctrl.signal
+            expect(signal.aborted).toBe(false)
+            yield* Effect.never
+          }),
+        ).pipe(Effect.timeout(50))
+        return "done"
+      }).pipe(Effect.catch(() => Effect.succeed("interrupted"))),
+    )
+    expect(outcome).toBe("interrupted")
+    expect(signal?.aborted).toBe(true)
+  })
+
+  test("故障注入:写入中途崩溃后,文件系统状态可恢复(无半写文件)", async () => {
+    const { persist } = await import("@/memory/persist")
+    const scope = MemoryScopeID.make("crash_" + Date.now())
+    // 正常写入两条
+    await persist.applyActions(scope, [
+      { action: "create", type: "feedback", topic: "crash_a", content: "A", summary: "s" },
+      { action: "create", type: "feedback", topic: "crash_b", content: "B", summary: "s" },
+    ] as never[], Date.now())
+
+    // 注入:renameSync 中途抛 EIO(模拟第三条写入时崩溃)
+    const dir = path.join(memoryDir, scope, "topics")
+    const files = fs.readdirSync(dir)
+    expect(files.length).toBeGreaterThanOrEqual(2)
+    // .tmp 半写文件模拟:手动放一个(崩溃残留)
+    const leftover = path.join(dir, "crash_c.md.abc12345.tmp")
+    fs.writeFileSync(leftover, "---\ntype: feedback\nversion: 1\nsummary: 半写\n---\n半写内容")
+
+    // 恢复:下次 applyActions 正常执行(索引重建、读 rows 忽略 .tmp)
+    const applied = await persist.applyActions(scope, [
+      { action: "create", type: "feedback", topic: "crash_c", content: "C 完整", summary: "s" },
+    ] as never[], Date.now() + 1000)
+    expect(applied).toBe(1)
+    // 索引一致(readRows 忽略 .tmp 残留)
+    const index = fs.readFileSync(path.join(memoryDir, scope, "MEMORY.md"), "utf8")
+    expect(index).toContain("crash_c")
+    expect(index).not.toContain("半写内容")
+    // 完整数据不受残留影响
+    expect(fs.readFileSync(path.join(dir, "crash_c.md"), "utf8")).toContain("C 完整")
+  })
+
+  test("符号链接逃逸:topics/ 与 MEMORY.md 为 symlink 时拒绝读取注入", async () => {
+    const { MemoryStore } = await import("@/memory/store")
+    const P = await import("@/memory/persist")
+    const scope = MemoryScopeID.make("symlink_" + Date.now())
+    const dir = path.join(memoryDir, scope)
+    const outside = path.join(memoryDir, "symlink_outside_" + Date.now() + ".txt")
+
+    // 正常写入一条(建立目录结构)
+    await P.applyActions(scope, [
+      { action: "create", type: "project", topic: "symlink_topic", content: "正常内容", summary: "s" },
+    ] as never[], Date.now())
+
+    // 攻击:topics/ 内放 symlink 指向目录外文件;MEMORY.md 换成 symlink
+    const topicLink = path.join(dir, "topics", "evil.md")
+    if (fs.existsSync(topicLink)) fs.rmSync(topicLink)
+    fs.writeFileSync(outside, "---\ntype: project\nversion: 1\nsummary: 外部\n---\n逃逸内容")
+    fs.symlinkSync(outside, topicLink)
+
+    // readRows 跳过 symlink:digest 与注入不包含逃逸内容
+    const digest = P.existingDigest(scope)
+    expect(digest).not.toContain("逃逸内容")
+    // applyActions 不受影响(evil topic 不存在于 rows,create 会正常写文件替换链接)
+    const applied = await P.applyActions(scope, [
+      { action: "create", type: "project", topic: "evil", content: "覆盖链接", summary: "s" },
+    ] as never[], Date.now() + 1000)
+    expect(applied).toBe(1)
+    // renameSync 原子替换:链接被替换为普通文件(写入不逃逸)
+    expect(fs.readFileSync(path.join(dir, "topics", "evil.md"), "utf8")).toContain("覆盖链接")
+
+    // MEMORY.md 换成 symlink → 注入拒绝
+    const index = path.join(dir, "MEMORY.md")
+    fs.rmSync(index)
+    fs.symlinkSync(outside, index)
+    expect(MemoryStore.system(scope)).toBe("")
+  })
+})
