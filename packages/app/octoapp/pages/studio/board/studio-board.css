@@ -336,10 +336,6 @@
   align-items: center;
   gap: 5px;
 }
-.studio-board-tool-menu kbd {
-  font: inherit;
-  color: #0009;
-}
 .studio-board[data-tool="select"] .studio-board-graph {
   cursor: default;
 }
@@ -351,7 +347,9 @@
   cursor: grab;
 }
 .studio-board[data-tool="pan"] .studio-board-graph.x6-graph-panning,
-.studio-board[data-tool="pan"] .studio-board-graph.x6-graph-panning * {
+.studio-board[data-tool="pan"] .studio-board-graph.x6-graph-panning *,
+.studio-board[data-grabbing] .studio-board-graph,
+.studio-board[data-grabbing] .studio-board-graph * {
   cursor: grabbing;
 }
 .studio-board[data-tool="pan"] .studio-inpaint-drawing,

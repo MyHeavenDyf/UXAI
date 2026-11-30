@@ -16,6 +16,7 @@ import {
   boardReferenceActive,
   boardEdgeRole,
   BOARD_VIDEO_REFERENCE_LIMIT,
+  boardImageUploadError,
   recoverBoardDraft,
   type BoardSubmission,
 } from "@opencode-ai/core/studio-board"
@@ -73,6 +74,7 @@ import { StudioBoardOutpaint } from "./studio-board-outpaint"
 import { StudioBoardResults } from "./studio-board-results"
 import { StudioBoardHeader, type BoardSessionPage } from "./studio-board-header"
 import { StudioBoardTools } from "./studio-board-tools"
+import { prepareBoardImageUpload } from "./studio-board-upload"
 import type { ThumbnailMap } from "../session-thumbnail"
 import "./studio-board.css"
 
@@ -157,7 +159,8 @@ export default function StudioBoard(props: {
     zoom: 1,
     tool: "select" as "select" | "pan",
     toolMenu: false,
-    temporaryPan: false,
+    middlePan: false,
+    spacePan: false,
     menu: undefined as
       | { x: number; y: number; point: { x: number; y: number }; sourceID?: string; previewID?: string }
       | undefined,
@@ -178,6 +181,7 @@ export default function StudioBoard(props: {
     outpaintAnchor: { left: 0, top: 0, width: 440 },
     upscaleMode: "restoration_8k" as StudioHDMode,
     derivedPreparing: false,
+    uploadingImages: false,
     submissionErrors: {} as Record<string, string>,
     marquee: undefined as { x: number; y: number; width: number; height: number } | undefined,
     historyCoverIDs: [] as string[],
@@ -186,7 +190,7 @@ export default function StudioBoard(props: {
     draggingCard: false,
   })
   const documentJSON = createMemo(() => boardDocumentJSON(state.document))
-  const panning = () => state.tool === "pan" || state.temporaryPan
+  const panning = () => state.tool === "pan" || state.middlePan || state.spacePan
   const dirty = () => documentJSON() !== state.savedDocumentJSON
   const operations = createBoardOperations()
   const roots = new Map<string, () => void>()
@@ -204,6 +208,7 @@ export default function StudioBoard(props: {
   const showMentionEntry = () =>
     selected()?.kind === "image" && isSeedreamStyleModel(selected()!.draft.settings.styleModel)
   const busy = () =>
+    state.uploadingImages ||
     state.derivedPreparing ||
     operations.busy() ||
     state.document.cards.some((card) => card.taskLinks.some((link) => boardBusy(state.results[link.generationID])))
@@ -257,6 +262,7 @@ export default function StudioBoard(props: {
   let board!: HTMLDivElement
   let canvas!: HTMLDivElement
   let uploadInput: HTMLInputElement | undefined
+  let boardUploadInput!: HTMLInputElement
   let uploadRole: "reference" | "firstFrame" | "lastFrame" = "reference"
   let uploadCardID: string | undefined
   let composer: HTMLDivElement | undefined
@@ -463,7 +469,7 @@ export default function StudioBoard(props: {
       graph!.centerCell(node)
   }
   function regenerate(source: BoardCard) {
-    if (busy() || editingBlocked(source) || state.saveError) return
+    if (source.uploadedImage || busy() || editingBlocked(source) || state.saveError) return
     const item = boardMedia(source, state.results).find((item) => item.media === boardDisplayedMedia(source, state.results))
     const link = item && source.taskLinks.find((link) => link.generationID === item.generationID)
     if (!link) { notify("找不到原任务参数，请刷新后重试"); return }
@@ -615,7 +621,7 @@ export default function StudioBoard(props: {
         ...(capability === "image.upscale" ? { mode } : {}),
         ...(input ? { mode: input.mode, brushSize: input.brushSize, hasDrawing: input.hasDrawing, hasCustomPrompt: !!input.prompt } : {}),
         ...(outpaint ? { aspectRatio: prepared.aspectRatio, hasCustomPrompt: !!outpaint.prompt } : {}),
-        hasSourceImage: true, isUploadedImage: false,
+        hasSourceImage: true, isUploadedImage: !!source.uploadedImage,
       }) })
       if (props.demo) {
         simulate(card.id, BoardSnapshot.parse({ ...card.draft, references: [], operation: card.operation }))
@@ -754,14 +760,22 @@ export default function StudioBoard(props: {
     batch(() => {
       setState("tool", tool)
       setState("toolMenu", false)
-      setState("temporaryPan", false)
       setState("marquee", undefined)
       setState("draggingCard", false)
       setState("guides", { x: undefined, y: undefined })
     })
+    updatePanning()
+  }
+  function updatePanning() {
     if (!graph) return
-    graph.options.panning.eventTypes = tool === "pan" ? ["leftMouseDown", "mouseWheelDown"] : ["mouseWheelDown"]
+    graph.options.panning.eventTypes = panning() ? ["leftMouseDown", "mouseWheelDown"] : ["mouseWheelDown"]
     graph.enablePanning()
+  }
+  function holdPan(source: "middlePan" | "spacePan") {
+    if (state[source]) return
+    if (!state.middlePan && !state.spacePan) changeTool("select")
+    setState(source, true)
+    updatePanning()
   }
   function openMenu(x: number, y: number, sourceID?: string, previewID?: string) {
     if (!graph || awaitingRecovery()) return
@@ -838,7 +852,7 @@ export default function StudioBoard(props: {
     return true
   }
   function addCard(kind: BoardCard["kind"] = "image", fromMenu = false) {
-    if (!graph || !state.ready || awaitingRecovery()) return
+    if (!graph || !state.ready || awaitingRecovery() || state.uploadingImages) return
     if (kind === "video" && (props.demo || !studioPermissionState.video)) return
     const menu = fromMenu ? state.menu : undefined
     const bounds = board.getBoundingClientRect()
@@ -926,6 +940,7 @@ export default function StudioBoard(props: {
         .filter((port) => port.id !== "output")
         .forEach((port) => {
           const blocked =
+            !!card.uploadedImage ||
             !!card.operation ||
             editingBlocked(card) ||
             !boardReferenceActive(card.kind, card.draft.settings, port.id!) ||
@@ -933,12 +948,12 @@ export default function StudioBoard(props: {
           node.portProp(port.id!, "attrs/circle", {
             magnet: blocked ? false : "passive",
             opacity: blocked ? 0.35 : 1,
-            display: boardReferenceActive(card.kind, card.draft.settings, port.id!) ? "" : "none",
+            display: !card.uploadedImage && boardReferenceActive(card.kind, card.draft.settings, port.id!) ? "" : "none",
           })
           node.portProp(
             port.id!,
             "attrs/plus/display",
-            boardReferenceActive(card.kind, card.draft.settings, port.id!) ? "" : "none",
+            !card.uploadedImage && boardReferenceActive(card.kind, card.draft.settings, port.id!) ? "" : "none",
           )
         })
     })
@@ -1463,6 +1478,66 @@ export default function StudioBoard(props: {
     uploadInput.multiple = role === "reference"
     uploadInput.click()
   }
+  function pickBoardUpload() {
+    if (busy() || awaitingRecovery() || state.exiting || state.saveError) return
+    closeMenu()
+    setState("toolMenu", false)
+    setState("menuTab", "")
+    boardUploadInput.click()
+  }
+  async function uploadImages(files: File[]) {
+    if (!graph || !files.length || busy() || awaitingRecovery() || state.exiting || state.saveError) return
+    const error = boardImageUploadError(files, state.document.cards.length)
+    if (error) { notify(error); return }
+    const bounds = board.getBoundingClientRect()
+    const origin = graph.clientToLocal(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2)
+    setState("uploadingImages", true)
+    notify("正在上传图片…")
+    await enqueueWrite(async () => {
+      const sessionID = props.demo ? undefined : await ensureSession()
+      if (disposed) return
+      if (!props.demo && !sessionID) throw new Error("无法创建画布会话")
+      const uploads = await Promise.allSettled(files.map(async (file) => {
+        const image = await prepareBoardImageUpload(file)
+        if (disposed) throw new Error("画布已关闭")
+        if (props.demo) return image
+        const uploaded = await request<{ path: string }>("/artifact/upload", "POST", {
+          sessionId: sessionID,
+          filename: `board-${image.id}.${image.mime === "image/jpeg" ? "jpg" : image.mime === "image/webp" ? "webp" : "png"}`,
+          content: image.url.slice(image.url.indexOf(",") + 1),
+        })
+        if (!uploaded.path) throw new Error("上传失败，未返回素材路径")
+        return { ...image, url: uploaded.path }
+      }))
+      if (disposed) return
+      const cards: BoardCard[] = []
+      batch(() => {
+        uploads.flatMap((upload) => upload.status === "fulfilled" ? [upload.value] : []).forEach((image, index) => {
+          const card = newBoardCard(crypto.randomUUID(), "image", boardNextCardPosition({
+            x: origin.x - WIDTH / 2 + index % 4 * (WIDTH + 40) - WIDTH - 120,
+            y: origin.y - HEIGHT / 2 + Math.floor(index / 4) * (HEIGHT + 40), width: WIDTH,
+          }, state.document.cards.map((card) => ({ ...card.position,
+            ...(cardSizes.get(card.id) ?? { width: WIDTH, height: HEIGHT }),
+          }))))
+          card.title = image.name.slice(0, 200)
+          card.uploadedImage = image
+          cards.push(card)
+          setState("document", "cards", (items) => [...items, card])
+          mountCard(card)
+        })
+        changeTool("select")
+        if (cards[0]) focusCreatedCard(cards[0])
+      })
+      if (cards.length) {
+        await writeBackup()
+        if (!props.demo) await persistBoard(false)
+      }
+      const failure = uploads.find((upload) => upload.status === "rejected")
+      notify(failure ? `已上传 ${cards.length} 张，${uploads.length - cards.length} 张失败：${boardErrorMessage(failure.reason)}`
+        : `已上传 ${cards.length} 张图片`)
+    }).catch((error: unknown) => { if (!disposed) notify(boardErrorMessage(error)) })
+      .finally(() => { if (!disposed) setState("uploadingImages", false) })
+  }
   async function upload(files: File[]) {
     const card = state.document.cards.find((item) => item.id === uploadCardID)
     if (!card || editingBlocked(card) || !files.length) return
@@ -1579,6 +1654,7 @@ export default function StudioBoard(props: {
       disposed ||
       state.exiting ||
       !card ||
+      !!card.uploadedImage ||
       busy() ||
       !state.ready ||
       awaitingRecovery() ||
@@ -1975,9 +2051,9 @@ export default function StudioBoard(props: {
         return
       closeMenu()
       if (!(event.target instanceof Element) || !event.target.closest(".studio-board-graph")) return
+      board.focus({ preventScroll: true })
       if (event.button === 1) {
-        stopFlow()
-        setState("temporaryPan", true)
+        holdPan("middlePan")
         return
       }
       if (panning() || event.button !== 0 || awaitingRecovery() || event.target.closest(".x6-node, .x6-edge")) return
@@ -2002,9 +2078,10 @@ export default function StudioBoard(props: {
         height: Math.abs(y - selectionStart.y),
       })
     }
-    const up = () => {
+    const up = (event: PointerEvent) => {
       endDrag()
-      setState("temporaryPan", false)
+      if (event.button === 1) setState("middlePan", false)
+      updatePanning()
       if (!selectionStart) return
       const rect = state.marquee
       const bounds = board.getBoundingClientRect()
@@ -2037,15 +2114,23 @@ export default function StudioBoard(props: {
       document.body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }))
       endDrag()
       selectionStart = undefined
-      setState("temporaryPan", false)
+      setState("middlePan", false)
+      setState("spacePan", false)
       setState("marquee", undefined)
-      graph?.enablePanning()
+      updatePanning()
+    }
+    const keyup = (event: KeyboardEvent) => {
+      if ((event.code !== "Space" && event.key !== " ") || !state.spacePan) return
+      if (!state.middlePan) document.body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }))
+      setState("spacePan", false)
+      updatePanning()
     }
     board.addEventListener("pointerdown", down, true)
     board.addEventListener("focusin", dismissDropdown, true)
     document.addEventListener("pointermove", move)
-    document.addEventListener("pointerup", up)
-    document.addEventListener("pointercancel", cancel)
+    document.addEventListener("pointerup", up, true)
+    document.addEventListener("pointercancel", cancel, true)
+    document.addEventListener("keyup", keyup, true)
     window.addEventListener("blur", cancel)
     const observer = new ResizeObserver(updateAnchor)
     observer.observe(board)
@@ -2064,8 +2149,9 @@ export default function StudioBoard(props: {
       board.removeEventListener("pointerdown", down, true)
       board.removeEventListener("focusin", dismissDropdown, true)
       document.removeEventListener("pointermove", move)
-      document.removeEventListener("pointerup", up)
-      document.removeEventListener("pointercancel", cancel)
+      document.removeEventListener("pointerup", up, true)
+      document.removeEventListener("pointercancel", cancel, true)
+      document.removeEventListener("keyup", keyup, true)
       window.removeEventListener("blur", cancel)
       graph?.dispose()
       roots.forEach((dispose, id) => {
@@ -2141,6 +2227,7 @@ export default function StudioBoard(props: {
       inert={state.exiting}
       class="studio-board"
       data-tool={panning() ? "pan" : "select"}
+      data-grabbing={state.middlePan ? "" : undefined}
       tabindex={-1}
       aria-label="Studio 画布"
       onKeyDown={(event) => {
@@ -2153,7 +2240,7 @@ export default function StudioBoard(props: {
         }
         if (
           event.isComposing ||
-          (event.target instanceof Element && event.target.closest("textarea, input, [contenteditable=true]"))
+          (event.target instanceof Element && event.target.closest("textarea, input, select, [contenteditable]:not([contenteditable=false]), [role=textbox]"))
         )
           return
         if (event.key === "Escape") {
@@ -2165,9 +2252,10 @@ export default function StudioBoard(props: {
           setState("resultsCardID", "")
           select("")
         }
-        if (!event.ctrlKey && !event.metaKey && !event.altKey && ["v", "h"].includes(event.key.toLowerCase())) {
+        if (!event.ctrlKey && !event.metaKey && !event.altKey && (event.code === "Space" || event.key === " ")) {
+          if (event.target instanceof Element && event.target.closest("button, video, [role=menu]")) return
           event.preventDefault()
-          changeTool(event.key.toLowerCase() === "v" ? "select" : "pan")
+          holdPan("spacePan")
           return
         }
         if (event.key === "Delete" || event.key === "Backspace") {
@@ -2184,9 +2272,9 @@ export default function StudioBoard(props: {
           sessionID={state.sessionID}
           status={
             state.saveError ||
-            (state.saving ? "保存中…" : state.sessionID ? (dirty() ? "未保存" : "已保存") : "尚未保存")
+            (state.uploadingImages ? "上传中…" : state.saving ? "保存中…" : state.sessionID ? (dirty() ? "未保存" : "已保存") : "尚未保存")
           }
-          pending={dirty() || state.saving || !state.sessionID}
+          pending={dirty() || state.uploadingImages || state.saving || !state.sessionID}
           failed={!!state.saveError}
           disabled={state.exiting}
           thumbnails={props.thumbnails}
@@ -2210,7 +2298,7 @@ export default function StudioBoard(props: {
             {props.demo
               ? "模拟生成 · 退出或刷新后不保留内容"
               : state.saveError ||
-                (state.saving ? "保存中…" : state.sessionID ? (dirty() ? "未保存" : "已保存") : "尚未保存")}
+                (state.uploadingImages ? "上传中…" : state.saving ? "保存中…" : state.sessionID ? (dirty() ? "未保存" : "已保存") : "尚未保存")}
           </span>
           <Show when={!props.demo}>
             <button
@@ -2268,9 +2356,11 @@ export default function StudioBoard(props: {
         </div>
       </Show>
       <StudioBoardTools
-        tool={state.tool}
+        tool={panning() ? "pan" : "select"}
         open={state.toolMenu}
-        disabled={!state.ready || awaitingRecovery()}
+        disabled={!state.ready || awaitingRecovery() || state.uploadingImages}
+        uploadDisabled={busy() || state.exiting || !!state.saveError}
+        onUpload={pickBoardUpload}
         videoDisabled={!!props.demo || !studioPermissionState.video}
         videoHint={props.demo ? "演示模式暂不支持视频" : !studioPermissionState.video ? "暂无视频生成权限" : "新建视频卡片"}
         onToggle={() => {
@@ -2330,7 +2420,7 @@ export default function StudioBoard(props: {
               anchor={state.mediaToolbarAnchor}
               hidden={state.draggingCard}
               onDownload={() => void downloadMedia(card())}
-              regenerateBlocked={busy() || editingBlocked(card()) || !!state.saveError}
+              regenerateBlocked={!!card().uploadedImage || busy() || editingBlocked(card()) || !!state.saveError}
               onRegenerate={() => regenerate(card())}
               videoActive={state.video?.cardID === card().id}
               videoBlocked={!!props.demo || busy() || editingBlocked(card()) || !!state.saveError || studioPermissionState.status !== "ready" || !studioPermissionState.video}
@@ -2386,7 +2476,7 @@ export default function StudioBoard(props: {
           onPrompt={(prompt) => setState("outpaintPrompt", prompt)} onCancel={() => setState("outpaint", undefined)}
           onGenerate={generateOutpaint} />
       </Show>
-      <Show when={selected() && !selected()!.operation && state.upscaleCardID !== selected()!.id && state.cutoutCardID !== selected()!.id && state.inpaint?.cardID !== selected()!.id && state.outpaint?.cardID !== selected()!.id && state.video?.cardID !== selected()!.id ? selected() : undefined} keyed>
+      <Show when={selected() && !selected()!.uploadedImage && !selected()!.operation && state.upscaleCardID !== selected()!.id && state.cutoutCardID !== selected()!.id && state.inpaint?.cardID !== selected()!.id && state.outpaint?.cardID !== selected()!.id && state.video?.cardID !== selected()!.id ? selected() : undefined} keyed>
         {(card) => (
           <StudioBoardComposer
             card={card}
@@ -2558,8 +2648,21 @@ export default function StudioBoard(props: {
           {state.notice}
         </div>
       </Show>
+      <input
+        ref={boardUploadInput!}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        multiple
+        hidden
+        aria-label="上传画布图片"
+        onChange={(event) => {
+          const files = Array.from(event.currentTarget.files ?? [])
+          event.currentTarget.value = ""
+          void uploadImages(files)
+        }}
+      />
       <footer class="studio-board-footer">
-        <span class="studio-board-help">V 选择 · H 平移 · 拖动空白框选 · 滚轮缩放 · ⌘ / Ctrl 多选 · 悬停连线后单击剪断</span>
+        <span class="studio-board-help">按住空格或中键平移 · 拖动空白框选 · 滚轮缩放 · ⌘ / Ctrl 多选 · 悬停连线后单击剪断</span>
         <div class="studio-board-zoom">
           <button
             type="button"

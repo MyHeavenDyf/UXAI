@@ -1,4 +1,5 @@
 import path from "node:path"
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 import {
   BoardDocument,
   BoardReference,
@@ -9,7 +10,9 @@ import {
   boardGenerationError,
   boardImageOperationName,
   emptyBoard,
+  BOARD_IMAGE_MAX_BYTES,
 } from "@opencode-ai/core/studio-board"
+import { sniffAttachmentMime } from "@/util/media"
 import { and, eq, inArray, Database } from "@/storage/db"
 import { SessionTable } from "@/session/session.sql"
 import { SessionID } from "@/session/schema"
@@ -105,6 +108,14 @@ function media(sessionID: string, ref: { generationID: string; mediaID: string }
   return image
 }
 
+function referenceMedia(sessionID: string, document: BoardDocument, ref: BoardReference) {
+  if (ref.generationID) return media(sessionID, ref)
+  const source = document.cards.find((card) => card.id === ref.sourceID)
+  if (!source?.uploadedImage || source.uploadedImage.id !== ref.mediaID || source.uploadedImage.url !== ref.image)
+    throw new BoardError("上传来源图片不一致")
+  return { id: source.uploadedImage.id, url: source.uploadedImage.url, kind: "image" as const, remoteUrl: undefined }
+}
+
 export function saveBoard(sessionID: string, revision: number, value: unknown) {
   const document = BoardDocument.parse(value)
   return Database.transaction((db) => {
@@ -122,6 +133,7 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
         (card.kind !== old.kind ||
           JSON.stringify(card.operation) !== JSON.stringify(old.operation) ||
           JSON.stringify(card.regeneration) !== JSON.stringify(old.regeneration) ||
+          JSON.stringify(card.uploadedImage) !== JSON.stringify(old.uploadedImage) ||
           card.currentGenerationID !== old.currentGenerationID ||
           JSON.stringify(card.taskLinks) !== JSON.stringify(old.taskLinks))
       )
@@ -142,6 +154,23 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
       if (["firstFrame", "lastFrame"].some((role) => boardFrameSourceCount(document, card.id, role) > 1))
         throw new BoardError("同一帧槽位不能存在多个来源")
       const uploads = path.join(Instance.directory, ".octo", sessionID, "uploads")
+      if (card.uploadedImage) {
+        if (card.kind !== "image" || card.operation || card.regeneration || card.taskLinks.length ||
+          card.currentGenerationID || card.cover || card.preview || card.draft.prompt || card.draft.assets.length ||
+          card.draft.references?.length)
+          throw new BoardError("上传图片卡片不能包含生成任务或输入草稿")
+        const resolved = path.resolve(Instance.directory, card.uploadedImage.url)
+        if (!resolved.startsWith(uploads + path.sep)) throw new BoardError("上传图片不属于当前会话")
+        if (!previous.document.cards.some((old) => old.id === card.id)) {
+          if (!existsSync(resolved)) throw new BoardError("上传图片文件不存在，请重新上传")
+          if (!realpathSync(resolved).startsWith(realpathSync(uploads) + path.sep))
+            throw new BoardError("上传图片不属于当前会话")
+          const stat = statSync(resolved)
+          if (!stat.isFile() || !stat.size || stat.size > BOARD_IMAGE_MAX_BYTES ||
+            sniffAttachmentMime(readFileSync(resolved), "") !== card.uploadedImage.mime)
+            throw new BoardError("请选择 10MB 以内的 PNG、JPG 或 WebP 图片")
+        }
+      }
       if (card.regeneration && !previous.document.cards.some((old) => old.id === card.id)) {
         const origin = previous.document.cards.find((item) => item.id === card.regeneration!.sourceID)
         const link = origin?.taskLinks.find((item) => item.visible && item.generationID === card.regeneration!.generationID)
@@ -167,12 +196,17 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
         if (card.operation.capability === "image.inpaint" &&
           !path.resolve(Instance.directory, card.operation.compositeImage).startsWith(uploads + path.sep))
           throw new BoardError("智能重绘合成图不属于当前会话")
-        const source = media(sessionID, card.operation.source)
-        if ((source.kind ?? "image") !== "image" || (source.remoteUrl ?? source.url) !== card.operation.source.image)
-          throw new BoardError(`${name}来源图片不一致`)
+        const origin = document.cards.find((item) => item.id === card.operation!.source.sourceID)
+        // A saved operation retains its immutable source snapshot after the source card is removed.
+        if (card.operation.source.generationID || origin || (!card.regeneration && !previous.document.cards.some((old) => old.id === card.id))) {
+          const source = referenceMedia(sessionID, document, card.operation.source)
+          if ((source.kind ?? "image") !== "image" || (source.remoteUrl ?? source.url) !== card.operation.source.image)
+            throw new BoardError(`${name}来源图片不一致`)
+        }
         if (!card.regeneration && !previous.document.cards.some((old) => old.id === card.id)) {
-          const origin = document.cards.find((item) => item.id === card.operation!.source.sourceID)
-          if (!origin?.taskLinks.some((link) => link.visible && link.generationID === card.operation!.source.generationID))
+          if (!origin || (card.operation.source.generationID
+            ? !origin.taskLinks.some((link) => link.visible && link.generationID === card.operation!.source.generationID)
+            : origin.uploadedImage?.id !== card.operation.source.mediaID))
             throw new BoardError(`${name}来源不属于上游卡片`)
           if (!document.draftEdges.some((edge) => edge.purpose === "derivation" && edge.sourceID === origin.id && edge.targetID === card.id))
             throw new BoardError(`${name}卡片缺少来源连线`)
@@ -208,9 +242,11 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
       if (error) throw new BoardError(error)
       if (edge.reference) {
         const source = document.cards.find((card) => card.id === edge.sourceID)
-        if (!source?.taskLinks.some((link) => link.visible && link.generationID === edge.reference!.generationID))
+        if (!source || (edge.reference.generationID
+          ? !source.taskLinks.some((link) => link.visible && link.generationID === edge.reference!.generationID)
+          : source.uploadedImage?.id !== edge.reference.mediaID))
           throw new BoardError("固定引用不属于上游卡片")
-        const image = media(sessionID, edge.reference)
+        const image = referenceMedia(sessionID, document, edge.reference)
         if ((image.kind ?? "image") !== "image" || (image.remoteUrl ?? image.url) !== edge.reference.image)
           throw new BoardError("固定引用图片不一致")
       }
@@ -265,6 +301,7 @@ export function validateBoardSubmission(sessionID: string, value: unknown) {
   if (board.revision !== input.revision) throw new BoardError("画板已更新，请重新保存后发送", 409)
   const card = board.document.cards.find((item) => item.id === input.cardID)
   if (!card) throw new BoardError("卡片不存在")
+  if (card.uploadedImage) throw new BoardError("上传图片卡片不支持生成任务")
   const busy = Database.use((db) =>
     db
       .select({ id: StudioGenerationTable.id })
@@ -301,6 +338,7 @@ export function validateBoardSubmission(sessionID: string, value: unknown) {
   )
     throw new BoardError("提交内容与当前草稿不一致")
   const expected = boardDraftReferences(board.document, card.id, (source) => {
+    if (source?.uploadedImage) return source.uploadedImage.url
     if (!source?.cover) throw new BoardError("来源封面不存在")
     const image = media(sessionID, source.cover)
     const url = image.remoteUrl ?? image.url

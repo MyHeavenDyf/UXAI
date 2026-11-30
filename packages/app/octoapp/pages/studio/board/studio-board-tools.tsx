@@ -10,6 +10,8 @@ export function StudioBoardTools(props: {
   onSelect: (tool: "select" | "pan") => void
   onImage: () => void
   onVideo: () => void
+  uploadDisabled: boolean
+  onUpload: () => void
 }) {
   const id = createUniqueId()
   let root!: HTMLDivElement
@@ -34,7 +36,7 @@ export function StudioBoardTools(props: {
         type="button"
         class="studio-board-tool-current"
         aria-label="操作工具"
-        title={props.tool === "select" ? "选择（V）" : "平移画布（H）"}
+        title={props.tool === "select" ? "选择" : "平移画布"}
         aria-haspopup="menu"
         aria-expanded={props.open}
         aria-controls={id}
@@ -67,7 +69,7 @@ export function StudioBoardTools(props: {
       <button type="button" aria-label="素材库" title="素材库（即将推出）" disabled>
         <img src="/studio/board-tool-assets.svg" alt="" draggable={false} />
       </button>
-      <button type="button" aria-label="上传素材" title="上传素材（即将推出）" disabled>
+      <button type="button" aria-label="上传素材" title="上传图片（一次最多 10 张）" disabled={props.disabled || props.uploadDisabled} onClick={props.onUpload}>
         <img src="/studio/board-tool-upload.svg" alt="" draggable={false} />
       </button>
       <Show when={props.open}>
@@ -112,7 +114,6 @@ export function StudioBoardTools(props: {
                 <img src={`/studio/board-tool-${tool}.svg`} alt="" draggable={false} />
                 {tool === "select" ? "选择" : "平移画布"}
               </span>
-              <kbd>{tool === "select" ? "V" : "H"}</kbd>
             </button>
           ))}
         </div>

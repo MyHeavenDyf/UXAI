@@ -14,7 +14,36 @@ import {
   emptyBoard,
   newBoardCard,
   recoverBoardDraft,
+  boardImageUploadError,
 } from "../src/studio-board"
+
+test("board image uploads allow ten files and reject excess, unsupported, empty or oversized files", () => {
+  const files = Array.from({ length: 10 }, () => ({ type: "image/png", size: 10 * 1024 * 1024 }))
+  expect(boardImageUploadError(files, 490)).toBeUndefined()
+  expect(boardImageUploadError([...files, files[0]], 0)).toContain("一次最多上传 10 张")
+  expect(boardImageUploadError(files, 491)).toContain("500 张")
+  expect(boardImageUploadError([{ type: "video/mp4", size: 100 }], 0)).toContain("PNG、JPG 或 WebP")
+  expect(boardImageUploadError([{ type: "image/png", size: 0 }], 0)).toBeDefined()
+  expect(boardImageUploadError([{ type: "image/jpeg", size: 10 * 1024 * 1024 + 1 }], 0)).toBeDefined()
+})
+
+test("uploaded cards round-trip, recover and supply references without generated media", () => {
+  const source = newBoardCard("uploaded", "image")
+  source.uploadedImage = { id: "local-image", name: "photo.png", url: ".octo/session/uploads/photo.png",
+    mime: "image/png", width: 1200, height: 800 }
+  const target = newBoardCard("target", "image")
+  const document = { ...emptyBoard(), cards: [source, target],
+    draftEdges: [{ id: "reference", sourceID: source.id, targetID: target.id, role: "reference" as const }] }
+  expect(BoardDocument.parse(JSON.parse(JSON.stringify(document)))).toEqual(document)
+  expect(recoverBoardDraft(emptyBoard(), document).cards[0]).toEqual(source)
+  expect(boardEdgeError({ ...document, draftEdges: [] }, source.id, target.id)).toBeUndefined()
+  expect(boardDraftReferences(document, target.id, (card) => card?.uploadedImage?.url)).toEqual([{
+    sourceID: source.id, generationID: "", mediaID: "local-image", title: source.title,
+    image: source.uploadedImage.url, role: "reference",
+  }])
+  target.cover = { generationID: "task", mediaID: "generated" }
+  expect(boardEdgeError({ ...document, draftEdges: [] }, target.id, source.id)).toBe("上传图片卡片不接受输入连线")
+})
 
 test.each([0.1, 0.35, 1, 1.8, 2, 8])("board documents preserve zoom %s", (zoom) => {
   const document = { ...emptyBoard(), viewport: { x: 320, y: -160, zoom } }

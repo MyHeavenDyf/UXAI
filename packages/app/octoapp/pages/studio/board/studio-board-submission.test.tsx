@@ -12,6 +12,7 @@ import { clearStudioPermissionCache, ensureStudioPermission } from "../studio-pe
 import type { BoardGenerationRequest } from "./studio-board-api"
 import type { StudioGenerationResult } from "../types"
 import type { BoardOperation } from "./studio-board-operations"
+import { resolveStudioMediaUrl } from "../studio-media"
 
 const transform = solid({ hot: false }).transform
 if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
@@ -374,6 +375,120 @@ function button(container: HTMLElement, label: string) {
   if (!value) throw new Error(`Missing button: ${label}. ${container.textContent}`)
   return value
 }
+
+test.each([1, 10])("uploading %s images creates persistent independent cards without generation or a composer", async (count) => {
+  const originalImage = Object.getOwnPropertyDescriptor(globalThis, "Image")!
+  const NativeImage = globalThis.Image
+  // Happy DOM does not decode image data; exercise file reading, upload and card registration with decoded dimensions.
+  Object.defineProperty(globalThis, "Image", { configurable: true, value: class extends NativeImage {
+    get naturalWidth() { return 1200 }
+    get naturalHeight() { return 800 }
+    set src(_value: string) { queueMicrotask(() => this.dispatchEvent(new Event("load"))) }
+  } })
+  let value = await setup({ fresh: true })
+  try {
+    const input = value.container.querySelector<HTMLInputElement>('input[aria-label="上传画布图片"]')!
+    const click = spyOn(input, "click")
+    button(value.container, "上传素材").click()
+    expect(click).toHaveBeenCalledTimes(1)
+    click.mockRestore()
+    expect(input.accept).toBe("image/png,image/jpeg,image/webp")
+    expect(input.multiple).toBe(true)
+    const transfer = new DataTransfer()
+    Array.from({ length: count }, (_, index) => transfer.items.add(new File(["png-data"], `photo-${index}.png`, { type: "image/png" })))
+    input.files = transfer.files
+    input.dispatchEvent(new Event("change", { bubbles: true }))
+    expect(input.value).toBe("")
+    expect(button(value.container, "上传素材").disabled).toBe(true)
+    await Bun.sleep(150)
+    expect(value.uploads).toHaveLength(count)
+    expect(value.creations).toHaveLength(1)
+    expect(value.stored.document.cards).toHaveLength(count)
+    expect(value.requests).toHaveLength(0)
+    expect(new Set(value.stored.document.cards.map((card) => `${card.position.x}:${card.position.y}`)).size).toBe(count)
+    value.stored.document.cards.forEach((card, index) => {
+      expect(card.title).toBe(`photo-${index}.png`)
+      expect(card.uploadedImage).toMatchObject({ name: card.title, width: 1200, height: 800, mime: "image/png" })
+      expect(card.uploadedImage!.url.startsWith("data:")).toBe(false)
+      expect(card.taskLinks).toEqual([])
+      expect(card.currentGenerationID).toBeUndefined()
+    })
+    expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(count)
+    expect(value.container.querySelector(".studio-board-composer")).toBeNull()
+    expect(button(value.container, "再次生成").disabled).toBe(true)
+    expect(button(value.container, "下载").disabled).toBe(false)
+    expect(value.container.querySelector(".studio-board-card footer button")).toBeNull()
+    const uploadedID = value.stored.document.cards[0].id
+    const restored = structuredClone(value.stored)
+    value.dispose()
+    value = await setup(restored)
+    const node = value.container.querySelector(`[data-cell-id="${uploadedID}"]`)!
+    node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+    node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+    expect(value.container.querySelector(".studio-board-composer")).toBeNull()
+    expect(button(value.container, "再次生成").disabled).toBe(true)
+    button(value.container, "新建图片卡片").click()
+    expect(value.container.querySelector(".studio-board-composer")).not.toBeNull()
+  } finally {
+    Object.defineProperty(globalThis, "Image", originalImage)
+    value.dispose()
+  }
+})
+
+test("board upload rejects more than ten images and non-image files before uploading", async () => {
+  const value = await setup({ fresh: true })
+  try {
+    const input = value.container.querySelector<HTMLInputElement>('input[aria-label="上传画布图片"]')!
+    const transfer = new DataTransfer()
+    Array.from({ length: 11 }, (_, index) => transfer.items.add(new File(["image"], `${index}.png`, { type: "image/png" })))
+    input.files = transfer.files
+    input.dispatchEvent(new Event("change", { bubbles: true }))
+    expect(value.container.textContent).toContain("一次最多上传 10 张图片")
+    transfer.items.clear()
+    transfer.items.add(new File(["video"], "video.mp4", { type: "video/mp4" }))
+    input.files = transfer.files
+    input.dispatchEvent(new Event("change", { bubbles: true }))
+    expect(value.container.textContent).toContain("PNG、JPG 或 WebP")
+    expect(value.creations).toHaveLength(0)
+    expect(value.uploads).toHaveLength(0)
+    expect(value.stored.document.cards).toHaveLength(0)
+  } finally { value.dispose() }
+})
+
+test("board upload retains successful files when another image cannot decode and exit waits for registration", async () => {
+  const originalImage = Object.getOwnPropertyDescriptor(globalThis, "Image")!
+  const NativeImage = globalThis.Image
+  Object.defineProperty(globalThis, "Image", { configurable: true, value: class extends NativeImage {
+    get naturalWidth() { return 1200 }
+    get naturalHeight() { return 800 }
+    set src(value: string) { queueMicrotask(() => this.dispatchEvent(new Event(value.endsWith(btoa("broken")) ? "error" : "load"))) }
+  } })
+  const response = Promise.withResolvers<Response>()
+  const value = await setup({ fresh: true, uploadResponses: [response.promise], unmountOnExit: true })
+  try {
+    const input = value.container.querySelector<HTMLInputElement>('input[aria-label="上传画布图片"]')!
+    const transfer = new DataTransfer()
+    transfer.items.add(new File(["image"], "good.png", { type: "image/png" }))
+    transfer.items.add(new File(["broken"], "broken.png", { type: "image/png" }))
+    input.files = transfer.files
+    input.dispatchEvent(new Event("change", { bubbles: true }))
+    await Bun.sleep(60)
+    expect(value.uploads).toHaveLength(1)
+    button(value.container, "退出画布").click()
+    await Bun.sleep(20)
+    expect(value.exits).toHaveLength(0)
+    response.resolve(Response.json({ path: "/test/.octo/test-board/uploads/good.png" }))
+    await Bun.sleep(100)
+    expect(value.exits).toHaveLength(1)
+    expect(value.stored.document.cards).toHaveLength(1)
+    expect(value.stored.document.cards[0].title).toBe("good.png")
+    expect(value.requests).toHaveLength(0)
+  } finally {
+    response.resolve(Response.json({ path: "/test/.octo/test-board/uploads/good.png" }))
+    Object.defineProperty(globalThis, "Image", originalImage)
+    value.dispose()
+  }
+})
 
 test.each(["image", "video"] as const)("%s card uses real task status without changing selection", (kind) => {
   const [state, setState] = createStore({
@@ -1592,7 +1707,7 @@ test("board tools show five controls, switch modes with a keyboard menu and igno
     const board = value.container.querySelector<HTMLElement>(".studio-board")!
     expect(value.container.querySelectorAll(".studio-board-tools > button")).toHaveLength(5)
     expect(button(value.container, "素材库").disabled).toBe(true)
-    expect(button(value.container, "上传素材").disabled).toBe(true)
+    expect(button(value.container, "上传素材").disabled).toBe(false)
     expect(board.dataset.tool).toBe("select")
     const trigger = button(value.container, "操作工具")
     trigger.click()
@@ -1601,21 +1716,32 @@ test("board tools show five controls, switch modes with a keyboard menu and igno
     const menu = value.container.querySelector<HTMLElement>('[aria-label="操作工具选项"]')!
     expect(document.activeElement?.getAttribute("aria-checked")).toBe("true")
     menu.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))
-    expect(document.activeElement?.textContent).toBe("平移画布H")
-    button(menu, "平移画布H").click()
+    expect(document.activeElement?.textContent).toBe("平移画布")
+    expect(menu.querySelector("kbd")).toBeNull()
+    button(menu, "平移画布").click()
     expect(board.dataset.tool).toBe("pan")
     expect(document.activeElement).toBe(trigger)
     expect(trigger.querySelector("img")?.getAttribute("src")).toBe("/studio/board-tool-pan.svg")
     board.dispatchEvent(new KeyboardEvent("keydown", { key: "v", bubbles: true }))
+    expect(board.dataset.tool).toBe("pan")
+    trigger.click()
+    button(value.container.querySelector<HTMLElement>('[aria-label="操作工具选项"]')!, "选择").click()
     expect(board.dataset.tool).toBe("select")
     button(value.container, "新建图片卡片").click()
     const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-    prompt.dispatchEvent(new KeyboardEvent("keydown", { key: "h", bubbles: true }))
-    board.dispatchEvent(new KeyboardEvent("keydown", { key: "h", ctrlKey: true, bubbles: true }))
-    board.dispatchEvent(new KeyboardEvent("keydown", { key: "h", isComposing: true, bubbles: true }))
+    prompt.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true }))
+    board.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", ctrlKey: true, bubbles: true }))
+    board.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", isComposing: true, bubbles: true }))
+    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true }))
     expect(board.dataset.tool).toBe("select")
-    board.dispatchEvent(new KeyboardEvent("keydown", { key: "H", bubbles: true }))
+    ;["v", "V", "h", "H"].forEach((key) => board.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })))
+    expect(board.dataset.tool).toBe("select")
+    board.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true }))
     expect(board.dataset.tool).toBe("pan")
+    expect(trigger.querySelector("img")?.getAttribute("src")).toBe("/studio/board-tool-pan.svg")
+    document.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", bubbles: true }))
+    expect(board.dataset.tool).toBe("select")
+    expect(trigger.querySelector("img")?.getAttribute("src")).toBe("/studio/board-tool-select.svg")
     button(value.container, "新建视频卡片").click()
     expect(board.dataset.tool).toBe("select")
     await Bun.sleep(30)
@@ -1672,10 +1798,13 @@ test.each(["blank", "node", "port", "edge", "middle"])(
             : target === "edge"
               ? value.container.querySelector('[data-cell-id="a-b"]')!
               : node
-      if (target !== "middle") board.dispatchEvent(new KeyboardEvent("keydown", { key: "h", bubbles: true }))
+      if (target !== "middle") board.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true }))
       const button = target === "middle" ? 1 : 0
       element.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button, clientX: 40, clientY: 40 }))
       element.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button, clientX: 40, clientY: 40 }))
+      expect(board.dataset.tool).toBe("pan")
+      expect(board.hasAttribute("data-grabbing")).toBe(target === "middle")
+      expect(value.container.querySelector(".studio-board-tool-current img")?.getAttribute("src")).toBe("/studio/board-tool-pan.svg")
       expect(graph.findViewByCell("a")?.can("nodeMovable")).toBe(false)
       expect(graph.findViewByCell("a")?.can("magnetConnectable")).toBe(false)
       document.body.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, button, clientX: 100, clientY: 90 }))
@@ -1689,13 +1818,14 @@ test.each(["blank", "node", "port", "edge", "middle"])(
       expect(graph.getEdges()).toHaveLength(1)
       expect(value.container.querySelector(".studio-board-marquee")).toBeNull()
       expect(board.dataset.tool).toBe(target === "middle" ? "select" : "pan")
+      expect(board.hasAttribute("data-grabbing")).toBe(false)
       element.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button, clientX: 100, clientY: 90 }))
       element.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button, clientX: 100, clientY: 90 }))
       document.body.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, button, clientX: 120, clientY: 110 }))
       document.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, button }))
       document.body.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, button, clientX: 150, clientY: 140 }))
       expect(graph.translate()).toEqual({ tx: 80, ty: 70 })
-      board.dispatchEvent(new KeyboardEvent("keydown", { key: "v", bubbles: true }))
+      expect(board.dataset.tool).toBe("select")
       expect(graph.options.panning.eventTypes).toEqual(["mouseWheelDown"])
       expect(graph.findViewByCell("a")?.can("nodeMovable")).toBe(true)
     } finally {
@@ -1704,6 +1834,87 @@ test.each(["blank", "node", "port", "edge", "middle"])(
     }
   },
 )
+
+test.each(["keyup", "pointercancel", "blur"])(
+  "holding Space pans until %s, preserves selection and stops the active drag on release",
+  async (end) => {
+    const { Graph } = await import("@antv/x6")
+    const addNode = spyOn(Graph.prototype, "addNode")
+    const value = await setup({ document: { ...emptyBoard(), cards: [newBoardCard("a", "image", { x: 100, y: 100 })] } })
+    const outside = document.createElement("input")
+    document.body.append(outside)
+    try {
+      const result = addNode.mock.results[0]
+      if (result.type !== "return") throw new Error("Expected a real X6 node")
+      const graph = result.value.model!.graph
+      const board = value.container.querySelector<HTMLElement>(".studio-board")!
+      const node = value.container.querySelector('[data-cell-id="a"]')!
+      node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+      node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+      const space = new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true, cancelable: true })
+      board.dispatchEvent(space)
+      expect(space.defaultPrevented).toBe(true)
+      expect(board.dataset.tool).toBe("pan")
+      node.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 40, clientY: 40 }))
+      node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 40, clientY: 40 }))
+      board.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", repeat: true, bubbles: true }))
+      document.body.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, button: 0, clientX: 100, clientY: 90 }))
+      expect(graph.translate()).toEqual({ tx: 60, ty: 50 })
+      if (end === "keyup") {
+        outside.focus()
+        outside.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", bubbles: true }))
+      }
+      if (end === "pointercancel") document.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true }))
+      if (end === "blur") window.dispatchEvent(new Event("blur"))
+      expect(board.dataset.tool).toBe("select")
+      expect(board.hasAttribute("data-grabbing")).toBe(false)
+      expect(graph.options.panning.eventTypes).toEqual(["mouseWheelDown"])
+      document.body.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, button: 0, clientX: 150, clientY: 140 }))
+      expect(graph.translate()).toEqual({ tx: 60, ty: 50 })
+      expect(graph.getCellById("a")?.getBBox().topLeft.toJSON()).toEqual({ x: 100, y: 100 })
+      expect(value.container.querySelectorAll(".studio-board-card.selected")).toHaveLength(1)
+      expect(value.container.querySelector(".studio-board-marquee")).toBeNull()
+    } finally {
+      outside.remove()
+      value.dispose()
+      addNode.mockRestore()
+    }
+  },
+)
+
+test.each([
+  { first: "middle", release: "middle" },
+  { first: "middle", release: "space" },
+  { first: "space", release: "middle" },
+  { first: "space", release: "space" },
+])("overlapping middle and Space holds start with $first and keep panning after releasing $release", async (order) => {
+  const value = await setup()
+  try {
+    const board = value.container.querySelector<HTMLElement>(".studio-board")!
+    const canvas = value.container.querySelector(".studio-board-graph")!
+    const middle = () => canvas.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 1 }))
+    const space = () => board.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true }))
+    if (order.first === "middle") { middle(); space() }
+    if (order.first === "space") { space(); middle() }
+    expect(board.dataset.tool).toBe("pan")
+    expect(board.hasAttribute("data-grabbing")).toBe(true)
+    if (order.release === "middle") {
+      document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 1 }))
+      expect(board.hasAttribute("data-grabbing")).toBe(false)
+      expect(board.dataset.tool).toBe("pan")
+      document.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", bubbles: true }))
+    }
+    if (order.release === "space") {
+      document.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", bubbles: true }))
+      expect(board.hasAttribute("data-grabbing")).toBe(true)
+      expect(board.dataset.tool).toBe("pan")
+      document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 1 }))
+    }
+    expect(board.dataset.tool).toBe("select")
+    expect(board.hasAttribute("data-grabbing")).toBe(false)
+    expect(value.container.querySelector(".studio-board-tool-current img")?.getAttribute("src")).toBe("/studio/board-tool-select.svg")
+  } finally { value.dispose() }
+})
 
 test.each(["pointerup", "pointercancel", "blur"])(
   "board selection marquee cleans up on %s without enabling left panning",
@@ -3259,6 +3470,10 @@ test("X6 rejects references to an operation-locked card and accepts them again a
 })
 
 test.each([
+  ["image.upscale", "uploaded"],
+  ["image.cutout", "uploaded"],
+  ["image.inpaint", "uploaded"],
+  ["image.outpaint", "uploaded"],
   ["image.upscale", "restoration_8k"],
   ["image.upscale", "restoration"],
   ["image.upscale", "super_resolution"],
@@ -3301,6 +3516,17 @@ test.each([
       generationID: "source-result", submissionID: crypto.randomUUID(), visible: true,
       snapshot: { prompt: source.draft.prompt, settings: source.draft.settings, references: [] },
     }]
+    if (scenario === "uploaded") {
+      source.draft.prompt = ""
+      source.cover = undefined
+      source.preview = undefined
+      source.currentGenerationID = undefined
+      source.taskLinks = []
+      source.uploadedImage = { id: "local-photo", name: "photo.png", mime: "image/png", width: 12000, height: 6000,
+        url: "/test/.octo/test-board/uploads/photo.png" }
+    }
+    const originalSource = source.uploadedImage?.url ?? "https://example.test/original.png"
+    const sourceURL = resolveStudioMediaUrl({ value: originalSource, sdkUrl: "http://board.test", directory: "/test" })!
     const originalImage = Object.getOwnPropertyDescriptor(globalThis, "Image")!
     const NativeImage = globalThis.Image
     const images: string[] = []
@@ -3426,7 +3652,7 @@ test.each([
           // Cancelling a transient expansion must leave the original card untouched.
           button(value.container, "取消").click()
           expect(value.container.querySelector(".studio-board-outpaint-stage")).toBeNull()
-          expect(value.container.querySelector(".studio-board-composer")).not.toBeNull()
+          expect(!!value.container.querySelector(".studio-board-composer")).toBe(scenario !== "uploaded")
           button(value.container, "扩图").click()
           await Bun.sleep(20)
           button(value.container, "1:1").click()
@@ -3487,7 +3713,7 @@ test.each([
       }
       expect(value.requests).toHaveLength(scenario === "uncertain" || scenario === "rejected" ? 2 : 1)
       expect(value.stored.document.cards).toHaveLength(2)
-      expect(images[0]).toBe("https://example.test/original.png")
+      expect(images[0]).toBe(sourceURL)
       expect(sizes).toEqual([{ width: 7500, height: 3750 }])
       expect(value.uploads).toHaveLength(capability === "image.inpaint" ? 2 : 1)
       const child = value.stored.document.cards.find((card) => card.id !== source.id)!
@@ -3495,7 +3721,8 @@ test.each([
       if (capability === "image.outpaint") expect(child.position.y).toBeLessThanOrEqual(source.position.y)
       expect(child.operation).toMatchObject({
         capability, ...(capability === "image.upscale" ? { mode } : {}),
-        source: { sourceID: source.id, generationID: "source-result", mediaID: "shown", image: "https://example.test/original.png" },
+        source: { sourceID: source.id, generationID: scenario === "uploaded" ? "" : "source-result",
+          mediaID: source.uploadedImage?.id ?? "shown", image: originalSource },
         sourceImage: "/test/.octo/test-board/uploads/frame.png",
       })
       expect(value.stored.document.draftEdges).toEqual([{
@@ -3532,7 +3759,7 @@ test.each([
       expect(value.container.querySelector(".studio-board-composer")).toBeNull()
       node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
       node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
-      expect(value.container.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe(source.draft.prompt)
+      expect(value.container.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe(scenario === "uploaded" ? undefined : source.draft.prompt)
       const restored = { ...options, reject: undefined, document: structuredClone(value.stored.document), revision: value.stored.revision }
       value.dispose()
       value = await setup(restored)
@@ -3552,7 +3779,7 @@ test.each([
   },
 )
 
-test.each(["success", "cancel", "swap", "replace", "multi-reference", "multi-source-only", "remove", "uncertain", "save-failed", "rejected", "no-permission"] as const)(
+test.each(["uploaded", "success", "cancel", "swap", "replace", "multi-reference", "multi-source-only", "remove", "uncertain", "save-failed", "rejected", "no-permission"] as const)(
   "image video shortcut %s uses an independent video draft and pins the displayed source", async (scenario) => {
     const source = newBoardCard("video-source", "image", { x: 100, y: 100 })
     source.draft.prompt = "原图片草稿保持不变"
@@ -3561,6 +3788,17 @@ test.each(["success", "cancel", "swap", "replace", "multi-reference", "multi-sou
     source.currentGenerationID = "source-result"
     source.taskLinks = [{ generationID: "source-result", submissionID: crypto.randomUUID(), visible: true,
       snapshot: { prompt: source.draft.prompt, settings: source.draft.settings, references: [] } }]
+    if (scenario === "uploaded") {
+      source.draft.prompt = ""
+      source.cover = undefined
+      source.preview = undefined
+      source.currentGenerationID = undefined
+      source.taskLinks = []
+      source.uploadedImage = { id: "local-photo", name: "photo.png", mime: "image/png", width: 1200, height: 800,
+        url: "/test/.octo/test-board/uploads/photo.png" }
+    }
+    const originalSource = source.uploadedImage?.url ?? "https://example.test/original.png"
+    const sourceURL = resolveStudioMediaUrl({ value: originalSource, sdkUrl: "http://board.test", directory: "/test" })!
     const options: NonNullable<Parameters<typeof setup>[0]> = {
       document: { ...emptyBoard(), cards: [source] }, video: scenario !== "no-permission", accepted: scenario !== "rejected",
       reject: scenario === "uncertain" ? "network" : undefined, saveFailures: scenario === "save-failed" ? 1 : undefined,
@@ -3583,7 +3821,7 @@ test.each(["success", "cancel", "swap", "replace", "multi-reference", "multi-sou
       expect(toggle.getAttribute("aria-pressed")).toBe("true")
       expect(value.container.querySelector(".studio-board-composer.video")).not.toBeNull()
       expect(value.container.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("")
-      expect(value.container.querySelector<HTMLImageElement>(".studio-composer-video-image")?.src).toBe("https://example.test/original.png")
+      expect(value.container.querySelector<HTMLImageElement>(".studio-composer-video-image")?.src).toBe(sourceURL)
       expect(button(value.container, "上传尾帧").disabled).toBe(false)
       expect(button(value.container, "发送新任务").disabled).toBe(true)
       expect(value.stored.document.cards).toEqual([source])
@@ -3625,10 +3863,10 @@ test.each(["success", "cancel", "swap", "replace", "multi-reference", "multi-sou
         button(value.container, "首尾帧").click()
         button(value.container, "多图参考").click()
         expect(value.container.querySelectorAll(".studio-composer-ref-image")).toHaveLength(1)
-        expect(value.container.querySelector<HTMLImageElement>(".studio-composer-ref-image")?.src).toBe("https://example.test/original.png")
+        expect(value.container.querySelector<HTMLImageElement>(".studio-composer-ref-image")?.src).toBe(sourceURL)
         button(value.container, "多图参考").click()
         button(value.container, "首尾帧").click()
-        expect(value.container.querySelector<HTMLImageElement>(".studio-composer-video-image")?.src).toBe("https://example.test/original.png")
+        expect(value.container.querySelector<HTMLImageElement>(".studio-composer-video-image")?.src).toBe(sourceURL)
         button(value.container, "首尾帧").click()
         button(value.container, "多图参考").click()
         expect(value.container.querySelectorAll(".studio-composer-ref-image")).toHaveLength(1)
@@ -3662,11 +3900,11 @@ test.each(["success", "cancel", "swap", "replace", "multi-reference", "multi-sou
       if (scenario === "replace" || scenario === "remove") expect(value.stored.document.draftEdges).toHaveLength(0)
       if (scenario !== "replace" && scenario !== "remove") expect(value.stored.document.draftEdges[0]).toMatchObject({
         sourceID: source.id, targetID: child.id, role: scenario === "swap" ? "lastFrame" : "firstFrame",
-        reference: { mediaID: "shown", image: "https://example.test/original.png" },
+        reference: { mediaID: source.uploadedImage?.id ?? "shown", image: originalSource },
       })
       if (scenario === "multi-reference" || scenario === "multi-source-only") {
         expect(refs).toHaveLength(scenario === "multi-reference" ? 2 : 1)
-        expect(refs[0]).toMatchObject({ role: "reference", mediaID: "shown", image: "https://example.test/original.png" })
+        expect(refs[0]).toMatchObject({ role: "reference", mediaID: source.uploadedImage?.id ?? "shown", image: originalSource })
       }
       if (scenario === "replace") {
         expect(refs[0].role).toBe("firstFrame")
@@ -3674,7 +3912,7 @@ test.each(["success", "cancel", "swap", "replace", "multi-reference", "multi-sou
       }
       if (scenario === "remove") expect(refs).toHaveLength(0)
       if (!["multi-reference", "multi-source-only", "replace", "remove"].includes(scenario)) expect(refs[0]).toMatchObject({
-        sourceID: source.id, generationID: "source-result", mediaID: "shown", image: "https://example.test/original.png",
+        sourceID: source.id, generationID: scenario === "uploaded" ? "" : "source-result", mediaID: source.uploadedImage?.id ?? "shown", image: originalSource,
         role: scenario === "swap" ? "lastFrame" : "firstFrame",
       })
       expect(value.requests.at(-1)).toMatchObject({ capability: "video.generate", prompt: "镜头向远方推进",
@@ -3693,7 +3931,7 @@ test.each(["success", "cancel", "swap", "replace", "multi-reference", "multi-sou
         button(value.container, "首尾帧").click()
         button(value.container, "多图参考").click()
         expect(value.container.querySelectorAll(".studio-composer-ref-image")).toHaveLength(1)
-        expect(value.container.querySelector<HTMLImageElement>(".studio-composer-ref-image")?.src).toBe("https://example.test/original.png")
+        expect(value.container.querySelector<HTMLImageElement>(".studio-composer-ref-image")?.src).toBe(sourceURL)
         expect(value.container.querySelector<SVGElement>(".x6-edge")?.style.display).not.toBe("none")
         button(value.container, "删除参考图 图片").click()
         expect(value.container.querySelectorAll(".studio-composer-ref-image")).toHaveLength(0)

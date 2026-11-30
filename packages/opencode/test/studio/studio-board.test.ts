@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import path from "node:path"
 import { BoardSnapshot, BOARD_UPSCALE_PROMPT, BOARD_CUTOUT_PROMPT, boardEdgeError, boardDraftReferences, emptyBoard, newBoardCard, type BoardSubmission } from "@opencode-ai/core/studio-board"
 import { Database, eq } from "@/storage/db"
 import { Instance } from "@/project/instance"
@@ -7,6 +8,7 @@ import { SessionTable } from "@/session/session.sql"
 import { Session } from "@/session/session"
 import { createGeneration, cancelGeneration, rebootGeneration, refreshGeneration } from "@/studio/studio-service"
 import { StudioGenerationTable } from "@/studio/studio-generation.sql"
+import { listStudioHistoryMedia, flushStudioHistoryMaintenance } from "@/studio/studio-history-service"
 import { StudioBoardOperationTable } from "@/studio/studio-board.sql"
 import { boardRebootBaseline, boardRebootFailedAgain } from "@/studio/studio-board-reboot"
 import {
@@ -63,6 +65,92 @@ function task(sessionID: SessionID, id: string, status: "succeeded" | "failed" =
       .run(),
   )
 }
+
+test("uploaded cards persist without entering assets, reject generation and validate file ownership and type", async () => {
+  await using dir = await tmpdir()
+  await provideTestInstance({ directory: dir.path, fn: async () => {
+    const id = session("board")
+    const source = newBoardCard("uploaded", "image")
+    source.uploadedImage = { id: "photo", name: "photo.png", url: path.join(dir.path, ".octo", id, "uploads/photo.png"),
+      mime: "image/png", width: 1, height: 1 }
+    await Bun.write(source.uploadedImage.url, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWZkAAAAASUVORK5CYII=", "base64"))
+    const document = { ...emptyBoard(), cards: [source] }
+    saveBoard(id, 0, document)
+    expect(getBoard(id).document.cards[0]).toEqual(source)
+    expect(listStudioHistoryMedia(dir.path).items).toEqual([])
+    expect(Database.use((db) => db.select().from(StudioGenerationTable).where(eq(StudioGenerationTable.session_id, id)).all())).toEqual([])
+    expect(() => validateBoardSubmission(id, {
+      cardID: source.id, revision: 1, submissionID: crypto.randomUUID(),
+      snapshot: { prompt: "生成", settings: source.draft.settings, references: [] },
+    })).toThrow("上传图片卡片不支持生成任务")
+    expect(() => saveBoard(id, 1, { ...document, cards: [{ ...source, uploadedImage: { ...source.uploadedImage!, url: "/other.png" } }] })).toThrow("不能由保存操作改写")
+    expect(() => saveBoard(id, 1, { ...document, cards: [{ ...source, draft: { ...source.draft, prompt: "不允许输入" } }] })).toThrow("不能包含生成任务或输入草稿")
+    const invalid = newBoardCard("invalid", "image")
+    invalid.uploadedImage = { ...source.uploadedImage, url: path.join(dir.path, "outside.png") }
+    expect(() => saveBoard(id, 1, { ...document, cards: [source, invalid] })).toThrow("不属于当前会话")
+    invalid.uploadedImage.url = path.join(dir.path, ".octo", id, "uploads/fake.png")
+    await Bun.write(invalid.uploadedImage.url, "not an image")
+    expect(() => saveBoard(id, 1, { ...document, cards: [source, invalid] })).toThrow("PNG、JPG 或 WebP")
+    await flushStudioHistoryMaintenance(dir.path)
+  } })
+})
+
+test.each(["image.upscale", "image.cutout", "image.inpaint", "image.outpaint"] as const)(
+  "%s accepts uploaded sources and keeps its snapshot after the source card is deleted", async (capability) => {
+    await using dir = await tmpdir()
+    await provideTestInstance({ directory: dir.path, fn: async () => {
+      const id = session("board")
+      const source = newBoardCard("uploaded", "image")
+      source.uploadedImage = { id: "photo", name: "photo.png", url: path.join(dir.path, ".octo", id, "uploads/photo.png"),
+        mime: "image/png", width: 600, height: 400 }
+      await Bun.write(source.uploadedImage.url, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWZkAAAAASUVORK5CYII=", "base64"))
+      const reference = { sourceID: source.id, generationID: "", mediaID: "photo", title: source.title,
+        image: source.uploadedImage.url, role: "reference" as const }
+      const child = newBoardCard("derived", "image")
+      child.operation = { source: reference, sourceImage: source.uploadedImage.url,
+        ...(capability === "image.upscale" ? { capability, mode: "restoration" as const }
+          : capability === "image.cutout" ? { capability }
+          : capability === "image.inpaint" ? { capability, generateMode: "erase" as const,
+            compositeImage: source.uploadedImage.url, brushSize: 40, hasDrawing: true }
+          : { capability, sourceWidth: 600, sourceHeight: 400, left: 100, right: 100, top: 0, bottom: 0,
+            realWidth: 800, realHeight: 400 }) }
+      child.draft.prompt = capability === "image.upscale" ? BOARD_UPSCALE_PROMPT : capability === "image.cutout" ? BOARD_CUTOUT_PROMPT : "编辑图片"
+      const target = newBoardCard("target", "image")
+      target.draft.prompt = "使用参考图生成"
+      const video = newBoardCard("video", "video")
+      video.draft.prompt = "镜头缓慢推进"
+      const document = { ...emptyBoard(), cards: [source, child, target, video], draftEdges: [
+        { id: "derived", sourceID: source.id, targetID: child.id, role: "reference" as const, purpose: "derivation" as const },
+        { id: "ref", sourceID: source.id, targetID: target.id, role: "reference" as const },
+        { id: "video-ref", sourceID: source.id, targetID: video.id, role: "firstFrame" as const,
+          reference: { ...reference, role: "firstFrame" as const } },
+      ] }
+      saveBoard(id, 0, document)
+      expect(validateBoardSubmission(id, { cardID: child.id, submissionID: crypto.randomUUID(), revision: 1,
+        snapshot: { ...child.draft, references: [], operation: child.operation } }).card.id).toBe(child.id)
+      expect(validateBoardSubmission(id, { cardID: target.id, submissionID: crypto.randomUUID(), revision: 1,
+        snapshot: { ...target.draft, references: [reference] } }).card.id).toBe(target.id)
+      expect(validateBoardSubmission(id, { cardID: video.id, submissionID: crypto.randomUUID(), revision: 1,
+        snapshot: { ...video.draft, references: [{ ...reference, role: "firstFrame" }] } }).card.id).toBe(video.id)
+      expect(() => saveBoard(id, 1, { ...document, draftEdges: document.draftEdges.map((edge) =>
+        edge.reference ? { ...edge, reference: { ...edge.reference, image: "/wrong.png" } } : edge) })).toThrow("来源图片不一致")
+      const removed = { ...document, cards: [child, target, video], draftEdges: [] }
+      saveBoard(id, 1, removed)
+      expect(saveBoard(id, 2, removed).document.cards[0].operation).toEqual(child.operation)
+      const snapshot = BoardSnapshot.parse({ ...child.draft, references: [], operation: child.operation })
+      const generationID = `derived-${crypto.randomUUID()}`
+      task(id, generationID, "succeeded")
+      attachBoardGeneration(id, { cardID: child.id, submissionID: crypto.randomUUID(), revision: 3, snapshot }, generationID)
+      const regenerated = newBoardCard("regenerated", "image")
+      regenerated.operation = child.operation
+      regenerated.regeneration = { sourceID: child.id, generationID, snapshot }
+      regenerated.draft = { prompt: snapshot.prompt, settings: snapshot.settings, assets: [], references: [] }
+      const board = getBoard(id)
+      expect(saveBoard(id, board.revision, { ...board.document, cards: [...board.document.cards, regenerated] })
+        .document.cards.at(-1)?.regeneration?.snapshot.operation).toEqual(child.operation)
+    } })
+  },
+)
 
 test("failed reboot reconciliation requires evidence of a new execution", () => {
   const query = (raw: unknown) => ({

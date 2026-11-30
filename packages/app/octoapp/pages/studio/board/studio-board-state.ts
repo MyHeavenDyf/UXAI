@@ -77,6 +77,7 @@ export function normalizeBoardDraft(document: BoardDocument): BoardDocument {
 }
 
 export function boardCanGenerate(card: BoardCard, permission: { status: string; seedream: boolean; video: boolean }) {
+  if (card.uploadedImage) return false
   if (permission.status !== "ready") return false
   if (card.kind === "video") return permission.video
   if (!isStyleModelAvailable(card.draft.settings.styleModel)) return false
@@ -92,7 +93,8 @@ export function boardFailed(result?: StudioGenerationResult) {
 export function boardRebootable(result?: StudioGenerationResult) {
   return result?.status === "failed" && result.provider === "internel" && !!result.taskId && !studioGenerationModelUnavailableMessage(result)
 }
-export function boardMedia(card: BoardCard, results: BoardResults) {
+export function boardMedia(card: BoardCard, results: BoardResults): { generationID: string; mediaID: string; media: StudioImage }[] {
+  if (card.uploadedImage) return [{ generationID: "", mediaID: card.uploadedImage.id, media: card.uploadedImage }]
   return card.taskLinks
     .filter((link) => link.visible)
     .flatMap((link) => {
@@ -108,6 +110,7 @@ export function boardMedia(card: BoardCard, results: BoardResults) {
     })
 }
 export function boardCover(card: BoardCard, results: BoardResults): StudioImage | undefined {
+  if (card.uploadedImage) return card.uploadedImage
   return boardMedia(card, results).find(
     (item) => item.generationID === card.cover?.generationID && item.mediaID === card.cover.mediaID,
   )?.media

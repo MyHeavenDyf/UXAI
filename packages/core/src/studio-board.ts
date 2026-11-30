@@ -91,11 +91,30 @@ export const BoardAsset = z.object({
   url: z.string().min(1),
   role: z.enum(["reference", "firstFrame", "lastFrame"]),
 })
+export const BOARD_UPLOAD_LIMIT = 10
+export const BOARD_CARD_LIMIT = 500
+export const BOARD_IMAGE_MAX_BYTES = 10 * 1024 * 1024
+export const BoardUploadedImage = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  url: z.string().min(1),
+  mime: z.enum(["image/png", "image/jpeg", "image/webp"]),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+})
+export function boardImageUploadError(files: readonly { type: string; size: number }[], cardCount: number) {
+  if (files.length > BOARD_UPLOAD_LIMIT) return "一次最多上传 10 张图片"
+  if (files.length + cardCount > BOARD_CARD_LIMIT) return "画布最多支持 500 张卡片"
+  if (files.some((file) =>
+    !["image/png", "image/jpeg", "image/webp"].includes(file.type) || file.size <= 0 || file.size > BOARD_IMAGE_MAX_BYTES,
+  )) return "请选择 10MB 以内的 PNG、JPG 或 WebP 图片"
+}
 export const BoardCard = z.object({
   id: z.string().min(1),
   kind: z.enum(["image", "video"]),
   title: z.string().max(200),
   position: point,
+  uploadedImage: BoardUploadedImage.optional(),
   operation: BoardImageOperation.optional(),
   regeneration: z.object({
     sourceID: z.string().min(1),
@@ -126,7 +145,7 @@ export const BOARD_MAX_ZOOM = 8
 export const BoardDocument = z.object({
   schemaVersion: z.literal(1),
   viewport: z.object({ ...point.shape, zoom: z.number().min(BOARD_MIN_ZOOM).max(BOARD_MAX_ZOOM) }),
-  cards: z.array(BoardCard).max(500),
+  cards: z.array(BoardCard).max(BOARD_CARD_LIMIT),
   draftEdges: z.array(BoardEdge).max(2000),
   removedCardIDs: z.array(z.string()).max(10000).default([]),
 })
@@ -176,6 +195,10 @@ export function newBoardCard(id: string, kind: BoardCard["kind"], position = { x
     draft: { prompt: "", settings: BoardSettings.parse({}), assets: [] },
     taskLinks: [],
   }
+}
+
+export function boardCardMediaRef(card: BoardCard) {
+  return card.uploadedImage ? { generationID: "", mediaID: card.uploadedImage.id } : card.cover
 }
 
 export function uniqueBoardReferences(references: BoardReference[]) {
@@ -276,12 +299,13 @@ export function boardDraftReferences(
         if (edge.reference) return [{ ...edge.reference, role: boardEdgeRole(target.kind, target.draft.settings, edge) }]
         const source = document.cards.find((card) => card.id === edge.sourceID)
         const image = coverURL(source)
-        return source?.cover && image
+        const ref = source && boardCardMediaRef(source)
+        return source && ref && image
           ? [
               {
                 sourceID: source.id,
-                generationID: source.cover.generationID,
-                mediaID: source.cover.mediaID,
+                generationID: ref.generationID,
+                mediaID: ref.mediaID,
                 title: source.title,
                 image,
                 role: edge.role,
@@ -321,8 +345,9 @@ export function boardEdgeError(
   if (sourceID === targetID) return "不能连接到自身"
   const source = document.cards.find((card) => card.id === sourceID)
   const target = document.cards.find((card) => card.id === targetID)
-  if (source?.kind !== "image" || (!source.cover && !reference && purpose !== "derivation")) return "请选择有效的上游图片封面"
+  if (source?.kind !== "image" || (!boardCardMediaRef(source) && !reference && purpose !== "derivation")) return "请选择有效的上游图片封面"
   if (!target) return "目标卡片不存在"
+  if (target.uploadedImage) return "上传图片卡片不接受输入连线"
   if (reference && (purpose || target.kind !== "video" || reference.sourceID !== sourceID || reference.role !== role))
     return "固定引用与连线不一致"
   if (purpose === "derivation" && target.operation?.source.sourceID !== sourceID) return "派生连线与任务来源不一致"

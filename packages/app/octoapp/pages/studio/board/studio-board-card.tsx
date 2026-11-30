@@ -277,15 +277,17 @@ export function StudioBoardCardView(props: {
       </div>
       <footer classList={{ empty: (props.locked || showFailure()) && !boardMedia(props.card, props.results).length }}>
         <span>{props.card.kind === "image" ? "图片卡片" : "视频卡片"}</span>
-        <button
-          type="button"
-          on:click={(event) => {
-            event.stopPropagation()
-            props.onResults()
-          }}
-        >
-          查看结果 {boardMedia(props.card, props.results).length}
-        </button>
+        <Show when={!props.card.uploadedImage}>
+          <button
+            type="button"
+            on:click={(event) => {
+              event.stopPropagation()
+              props.onResults()
+            }}
+          >
+            查看结果 {boardMedia(props.card, props.results).length}
+          </button>
+        </Show>
       </footer>
     </article>
   )

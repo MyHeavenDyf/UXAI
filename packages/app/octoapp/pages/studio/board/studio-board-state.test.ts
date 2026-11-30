@@ -5,6 +5,8 @@ import {
   boardConnectionError,
   boardReferences,
   boardMedia,
+  boardCover,
+  boardDisplayedMedia,
   boardRebootable,
   boardCardSize,
   boardNextCardPosition,
@@ -17,6 +19,19 @@ import {
   type BoardDocument,
   type BoardResults,
 } from "./studio-board-state"
+
+test("uploaded images display and connect without a generation and cannot generate on the source card", () => {
+  const source = newBoardCard("uploaded", "image")
+  source.uploadedImage = { id: "local-image", name: "photo.png", url: ".octo/session/uploads/photo.png",
+    mime: "image/png", width: 1200, height: 800 }
+  const target = newBoardCard("target", "image")
+  const document = { ...emptyBoard(), cards: [source, target] }
+  expect(boardDisplayedMedia(source, {})).toBe(source.uploadedImage)
+  expect(boardCover(source, {})).toBe(source.uploadedImage)
+  expect(boardMedia(source, {})).toEqual([{ generationID: "", mediaID: "local-image", media: source.uploadedImage }])
+  expect(boardCanGenerate(source, { status: "ready", seedream: true, video: true })).toBe(false)
+  expect(boardConnectionError(document, {}, source.id, target.id)).toBeUndefined()
+})
 
 test("new cards skip occupied space to the right using measured bounds and keep the source row", () => {
   const source = { x: -100, y: -80, width: 500, height: 700 }
