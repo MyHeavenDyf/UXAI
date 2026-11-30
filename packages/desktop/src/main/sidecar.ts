@@ -1,7 +1,7 @@
 import { drizzle } from "drizzle-orm/node-sqlite/driver"
 import * as http from "node:http"
 import * as tls from "node:tls"
-import { readProxyConfig, maskProxyUrl } from "./proxy-config"
+import { isProxyConfigV2, readProxyConfig, maskProxyUrl } from "./proxy-config"
 
 type NodeHttpWithEnvProxy = typeof http & {
   setGlobalProxyFromEnv: () => void
@@ -12,6 +12,11 @@ type NodeTlsWithSystemCertificates = typeof tls & {
   setDefaultCACertificates: (certificates: string[]) => void
 }
 
+type SidecarProxyEnv = {
+  httpProxy?: string
+  noProxy?: string
+}
+
 type StartCommand = {
   type: "start"
   hostname: string
@@ -20,6 +25,7 @@ type StartCommand = {
   storage: SidecarStorage
   userDataPath: string
   needsMigration: boolean
+  proxyEnv?: SidecarProxyEnv
 }
 
 type StopCommand = { type: "stop" }
@@ -61,7 +67,7 @@ parentPort.on("message", (event) => {
 async function start(command: StartCommand) {
   try {
     prepareSidecarEnv(command.password, command.userDataPath, command.storage)
-    ensureProxyFromConfig()
+    ensureProxyFromConfig(command.proxyEnv)
     ensureLoopbackNoProxy()
     useSystemCertificates()
     const { Database, JsonMigration, Log, Server } = await import("virtual:opencode-server")
@@ -147,29 +153,49 @@ function useSystemCertificates() {
   }
 }
 
-// 兜底：主进程 env 传递链断裂时（如 macOS shell 探测覆盖、fork 快照时序），
-// sidecar 自己从 ~/.config/octo/proxy_config.json 补齐缺失的代理变量。
+// 兜底：主进程 env 传递链断裂时（如 macOS shell 探测覆盖、fork 快照时序）补齐缺失的代理变量。
+// 优先级：已有 env > StartCommand 携带(主进程解密后经消息通道传入) > proxy_config.json 文件。
+// v2 文件的凭据是加密的,sidecar(utilityProcess)拿不到 safeStorage 无法自解,只能靠前两级。
 // 只补缺失项，不覆盖已有值；须在 ensureLoopbackNoProxy 之前执行，让 loopback 合并进 no_proxy。
-function ensureProxyFromConfig() {
+function ensureProxyFromConfig(proxyEnv?: SidecarProxyEnv) {
+  if (proxyEnv?.httpProxy && !process.env.http_proxy && !process.env.HTTP_PROXY) {
+    process.env.http_proxy = proxyEnv.httpProxy
+    process.env.https_proxy = proxyEnv.httpProxy
+    process.env.HTTP_PROXY = proxyEnv.httpProxy
+    process.env.HTTPS_PROXY = proxyEnv.httpProxy
+  }
+  if (proxyEnv?.noProxy && !process.env.no_proxy && !process.env.NO_PROXY) {
+    process.env.no_proxy = proxyEnv.noProxy
+    process.env.NO_PROXY = proxyEnv.noProxy
+  }
+
   const config = readProxyConfig()
   if (!config) {
     console.log("[sidecar:proxy] no proxy_config.json, env proxy:", maskProxyUrl(process.env.http_proxy ?? process.env.HTTP_PROXY) ?? "<unset>")
     return
   }
-  for (const key of ["http_proxy", "https_proxy", "no_proxy"] as const) {
-    const value = config[key]
-    if (!value) continue
-    if (!process.env[key] && !process.env[key.toUpperCase()]) {
-      process.env[key] = value
-      process.env[key.toUpperCase()] = value
+
+  if (isProxyConfigV2(config)) {
+    // v2:文件里只有 no_proxy 可读;凭据依赖主进程 env / StartCommand 注入
+    if (config.no_proxy && !process.env.no_proxy && !process.env.NO_PROXY) {
+      process.env.no_proxy = config.no_proxy
+      process.env.NO_PROXY = config.no_proxy
+    }
+    if (!process.env.http_proxy && !process.env.HTTP_PROXY) {
+      console.warn("[sidecar:proxy] proxy_config.json 为加密存储且主进程未注入代理 env,网络将直连")
+    }
+  } else {
+    for (const key of ["http_proxy", "https_proxy", "no_proxy"] as const) {
+      const value = config[key]
+      if (!value) continue
+      if (!process.env[key] && !process.env[key.toUpperCase()]) {
+        process.env[key] = value
+        process.env[key.toUpperCase()] = value
+      }
     }
   }
   console.log("[sidecar:proxy] proxy env ready", {
-    fromConfig: {
-      http_proxy: maskProxyUrl(config.http_proxy),
-      https_proxy: maskProxyUrl(config.https_proxy),
-      no_proxy: config.no_proxy,
-    },
+    fromConfigVersion: isProxyConfigV2(config) ? 2 : 1,
     effectiveHttpProxy: maskProxyUrl(process.env.http_proxy ?? process.env.HTTP_PROXY) ?? "<unset>",
     effectiveNoProxy: process.env.no_proxy ?? process.env.NO_PROXY ?? "<unset>",
   })
@@ -208,7 +234,8 @@ function useEnvProxy() {
   }
 }
 
-function parseCommand(value: unknown): SidecarCommand | undefined {
+// 导出仅为单测:纯校验函数,无副作用
+export function parseCommand(value: unknown): SidecarCommand | undefined {
   if (!value || typeof value !== "object") return
   const command = value as Partial<StartCommand | StopCommand>
   if (command.type === "stop") return { type: "stop" }
@@ -227,7 +254,18 @@ function parseCommand(value: unknown): SidecarCommand | undefined {
     storage: command.storage,
     userDataPath: command.userDataPath,
     needsMigration: command.needsMigration,
+    proxyEnv: parseSidecarProxyEnv(command.proxyEnv),
   }
+}
+
+// parseCommand 显式构造返回对象,新字段不在这里校验拷贝就会被静默剥离
+function parseSidecarProxyEnv(value: unknown): SidecarProxyEnv | undefined {
+  if (!value || typeof value !== "object") return undefined
+  const proxyEnv = value as Partial<SidecarProxyEnv>
+  const parsed: SidecarProxyEnv = {}
+  if (typeof proxyEnv.httpProxy === "string" && proxyEnv.httpProxy) parsed.httpProxy = proxyEnv.httpProxy
+  if (typeof proxyEnv.noProxy === "string" && proxyEnv.noProxy) parsed.noProxy = proxyEnv.noProxy
+  return parsed.httpProxy || parsed.noProxy ? parsed : undefined
 }
 
 function isSidecarStorage(value: unknown): value is SidecarStorage {
