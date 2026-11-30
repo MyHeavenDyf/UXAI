@@ -50,14 +50,18 @@ class Limit {
 // 订阅 session.idle,回合完成后后台提取记忆,完全静默。
 // 需要一个 Scope(fiber 生命周期管理),且该 Scope 必须长于 start() 调用本身
 // —— 用 Effect.scoped 包装会在 start() 返回时关闭 scope 并中断订阅 fiber。
-export function start(services: {
-  bus: Bus.Interface
-  sessions: Session.Interface
-  agents: Agent.Interface
-  provider: Provider.Interface
-  llm: LLM.Interface
-  config: Config.Interface
-}): Effect.Effect<void, never, Scope.Scope> {
+export function start(
+  services: {
+    bus: Bus.Interface
+    sessions: Session.Interface
+    agents: Agent.Interface
+    provider: Provider.Interface
+    llm: LLM.Interface
+    config: Config.Interface
+  },
+  /** 测试注入:LLM 提取超时(ms);生产默认 120s(extract 内部) */
+  timeoutMs?: number,
+): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     log.info("memory worker starting (subscribing to session.idle)")
     if (Flag.OCTO_MEMORY_DEBUG) {
@@ -129,6 +133,7 @@ export function start(services: {
           llm: services.llm,
           sessions: services.sessions,
           memoryModel: cfg?.model,
+          timeoutMs,
         }).pipe(
           Effect.catchDefect(() => Effect.succeed({ parsed: 0, applied: 0, skipped: 0 })),
           Effect.catch(() => Effect.succeed({ parsed: 0, applied: 0, skipped: 0 })),

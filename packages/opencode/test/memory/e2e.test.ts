@@ -225,7 +225,7 @@ afterEach(() => {
 })
 
 // 用测试层里的真实服务启动 Memory Worker(生命周期 = 测试作用域)
-const bootWorker = Effect.fn("memoryE2E.bootWorker")(function* () {
+const bootWorker = Effect.fn("memoryE2E.bootWorker")(function* (timeoutMs?: number) {
   yield* startMemoryWorker({
     bus: yield* Bus.Service,
     sessions: yield* Session.Service,
@@ -1250,6 +1250,51 @@ describe("memory e2e: cross-session pipeline", () => {
               delete process.env.OCTO_MEMORY_DEBUG_DIR
               process.env.OCTO_MEMORY_DEBUG = "0"
             }
+          }),
+        { git: true, config: (url) => providerCfg(url) },
+      ),
+    60_000,
+  )
+
+  it.live(
+    "LLM 提取硬超时:挂起流归入 model-error,槽释放可重试",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            yield* bootWorker(1_500)
+            const bus = yield* Bus.Service
+            const sessions = yield* Session.Service
+
+            const chat = yield* sessions.create({ title: "timeout" })
+            const u1 = yield* user(chat.id, "记住:timeout_probe")
+            yield* assistant(chat.id, u1.id)
+
+            // 提取回复挂起(永不完成)→ 1.5s 超时归入 model-error
+            let releaseHold!: () => void
+            const holdGate = new Promise<void>((done) => (releaseHold = done))
+            yield* llm.hold(
+              JSON.stringify([{ action: "create", type: "feedback", topic: "timeout_probe", content: "x", summary: "s" }]),
+              holdGate,
+            )
+            yield* bus.publish(SessionStatus.Event.Idle, { sessionID: chat.id })
+
+            const memoryDir = path.join(Global.Path.data, "memory", persist.scopeID(chat.directory))
+            yield* Effect.sleep("2.5 seconds")
+            // 超时:无落盘、游标保留
+            expect(fs.existsSync(path.join(memoryDir, "topics", "timeout_probe.md"))).toBe(false)
+            expect(persist.readCursor(persist.scopeID(chat.directory), chat.id)).toBeUndefined()
+
+            // worker 不死:放行挂起回复(重试不再撞上),新 idle 重试成功
+            releaseHold()
+            yield* llm.text(
+              JSON.stringify([{ action: "create", type: "feedback", topic: "timeout_retry_ok", content: "x", summary: "s" }]),
+            )
+            yield* bus.publish(SessionStatus.Event.Idle, { sessionID: chat.id })
+            // 重试消费了放行后的挂起回复(排首位)或新回复:任一落盘即槽已释放可重试
+            const retried = (yield* waitForFile(path.join(memoryDir, "topics", "timeout_probe.md"), 20_000))
+              || (yield* waitForFile(path.join(memoryDir, "topics", "timeout_retry_ok.md"), 5_000))
+            expect(retried).toBe(true)
           }),
         { git: true, config: (url) => providerCfg(url) },
       ),

@@ -807,7 +807,11 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           system,
           modelMsgs,
           activeTools,
-        })
+        }).pipe(
+          // 埋点绝不阻断主请求:defect 一并吞掉(dump 内部已有 exit,双保险)
+          Effect.catchDefect(() => Effect.void),
+          Effect.catch(() => Effect.void),
+        )
       return { activeTools, format, modelMsgs, studioImageGeneration, system }
     })
 

@@ -21,6 +21,11 @@ export interface ExtractResult {
   outcome?: string
 }
 
+// 提取 LLM 调用硬超时:挂起的模型流会永久占用 worker 并发槽(资源耗尽),
+// 超时归入 model-error 终态(游标保留,等待下次 idle 重试)。
+// 测试经 input.timeoutMs 注入短值,走同一条代码路径。
+const LLM_TIMEOUT_MS = 120_000
+
 // 解析结果三态:
 // - ok:成功解析出 JSON 数组(含合法空数组);skipped = 被丢弃的无效条目数
 // - parse-error:没解析出 JSON 数组(LLM 输出格式错误)——游标不推进,下次 idle 重试
@@ -107,6 +112,8 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   llm: LLM.Interface
   sessions: Session.Interface
   memoryModel?: string
+  /** 测试注入:LLM 调用超时(ms),默认 120s */
+  timeoutMs?: number
 }) {
   // 读取会话消息(从循环外,不影响主流程)
   const messages = yield* input.sessions.messages({ sessionID: input.sessionID as never })
@@ -189,7 +196,8 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   }
   const messages2: ModelMessage[] = [...modelMsgs, instructionMessage]
 
-  // LLM 调用(与 title() 同款:无工具、无子会话);模型异常 → 游标保留,终态 model-error
+  // LLM 调用(与 title() 同款:无工具、无子会话),硬超时防挂起流占用并发槽;
+  // 超时/失败 → 游标保留,终态 model-error
   const text = yield* Effect.gen(function* () {
     return yield* input.llm
       .stream({
@@ -209,11 +217,13 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
         Stream.mkString,
       )
   }).pipe(
+    // 挂起的模型流按超时中断(fiber interruption 传播到底层 fetch)
+    Effect.timeout(input.timeoutMs ?? LLM_TIMEOUT_MS),
     Effect.catchDefect(() => Effect.succeed(null)),
     Effect.catch(() => Effect.succeed(null)),
   )
   if (text === null) {
-    yield* report("model-error", "kept(游标未推进,等待下次重试)", { reason: "LLM 调用失败(流错误/异常)" })
+    yield* report("model-error", "kept(游标未推进,等待下次重试)", { reason: "LLM 调用失败或超时(120s)" })
     return { parsed: 0, applied: 0, outcome: "model-error", error: "model" } as ExtractResult
   }
 

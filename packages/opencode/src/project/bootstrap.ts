@@ -61,8 +61,8 @@ export const layer = Layer.effect(
       ).pipe(Effect.withSpan("InstanceBootstrap.init"))
       yield* Effect.sync(() => Instance.restore(ctx, startStudioGenerationWorker))
       // Memory Worker:共享 bootstrap 已解析的服务实例(同一个 Bus/Session/LLM)。
-      // 订阅 fiber fork 进 run 的 Scope(由 InstanceStore 提供的长生命周期 scope);
-      // 不能用 Effect.scoped 包:scope 会在 start() 返回时关闭,fiber 立刻被中断。
+      // 启动失败只告警、绝不阻断实例加载(主 Agent 可用性优先);
+      // 订阅 fiber fork 进 worker 专属 Scope(实例销毁即中断)。
       yield* startMemoryWorker({
         bus,
         sessions: sessionSvc,
@@ -70,7 +70,7 @@ export const layer = Layer.effect(
         provider: providerSvc,
         llm: llmSvc,
         config,
-      })
+      }).pipe(Effect.catchCause((cause) => Effect.logWarning("memory worker failed to start", { cause })))
     }).pipe(Effect.withSpan("InstanceBootstrap"))
 
     return Service.of({ run })

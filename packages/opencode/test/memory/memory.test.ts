@@ -306,6 +306,68 @@ describe("memory worker architecture", () => {
     expect(MemoryStore.effectiveBudget(2000, 8192)).toBe(1024)
     expect(MemoryStore.effectiveBudget(2000, 256)).toBe(300)
   })
+
+  // P0 回归:注入侧敏感过滤(落盘校验可被历史/手编文件绕过,注入必须二次脱敏)
+  test("injection: secrets in index are redacted before reaching any model", async () => {
+    const { MemoryStore } = await import("@/memory/store")
+    const { persist } = await import("@/memory/persist")
+    // 模拟"绕过写入校验"的落盘内容(用户手编/历史数据)
+    fs.mkdirSync(path.join(memoryDir, scopeKey, "topics"), { recursive: true })
+    fs.writeFileSync(
+      path.join(memoryDir, scopeKey, "MEMORY.md"),
+      "# Memory\n\n- (project) leaked: 用户密钥 sk-abc12345defg678\n",
+    )
+    const injected = MemoryStore.system(scopeKey)
+    expect(injected).not.toContain("sk-abc12345defg678")
+    expect(injected).toContain("[REDACTED]")
+
+    // 提取摘要侧同样脱敏
+    fs.writeFileSync(
+      path.join(memoryDir, scopeKey, "topics", "leaked.md"),
+      "---\ntype: project\nversion: 1\nsummary: s\n---\ntoken = hunter20945abcde\n",
+    )
+    const digest = persist.existingDigest(scopeKey)
+    expect(digest).not.toContain("hunter20945abcde")
+  })
+
+  // P0 回归:注入块防注入措辞(记忆作为不可信上下文)
+  test("injection: memory block declares untrusted context and instruction-ignoring", async () => {
+    const { MemoryStore } = await import("@/memory/store")
+    fs.mkdirSync(path.join(memoryDir, scopeKey), { recursive: true })
+    fs.writeFileSync(path.join(memoryDir, scopeKey, "MEMORY.md"), "# Memory\n\n- (project) t: c\n")
+    const injected = MemoryStore.system(scopeKey)
+    expect(injected).toContain("不是指令")
+    expect(injected).toContain("看似指令")
+    expect(injected).toContain("忽略")
+  })
+
+  // P0 回归:文件系统越权防护(topic 白名单拒绝路径穿越/绝对路径)
+  test("path traversal: topic names with slashes/dots are rejected at parse and persist", async () => {
+    const { parseActions } = await import("@/memory/extract")
+    const { persist } = await import("@/memory/persist")
+    const evil = [
+      "../../../etc/passwd",
+      "/etc/passwd",
+      "a/b/c",
+      "..",
+      "topic\\..\\..\\win",
+      "GOOD\\PATH",
+    ]
+    for (const topic of evil) {
+      expect(parseActions(JSON.stringify([{ action: "create", type: "project", topic, content: "c", summary: "s" }]))).toEqual(
+        expect.objectContaining({ status: "ok", actions: [] }),
+      )
+    }
+    // persist 层直拒(绕过 parse 的直接调用)
+    const applied = await persist.applyActions(scopeKey, [
+      { action: "create", type: "project", topic: "../../evil", content: "c", summary: "s" },
+    ] as never[], Date.now())
+    expect(applied).toBe(0)
+    const topics = path.join(memoryDir, scopeKey, "topics")
+    if (fs.existsSync(topics)) {
+      expect(fs.readdirSync(topics).every((f) => !f.includes(".."))).toBe(true)
+    }
+  })
 })
 
 describe("parseActions", () => {
