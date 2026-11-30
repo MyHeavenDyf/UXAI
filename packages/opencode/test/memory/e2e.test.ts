@@ -1064,7 +1064,7 @@ describe("memory e2e: cross-session pipeline", () => {
   )
 
   it.live(
-    "默认关闭:未配置 memory 时不注入、不提取(首次合入零升级风险)",
+    "默认开启:未配置 memory 时注入与提取照常",
     () =>
       provideTmpdirServer(
         ({ llm }) =>
@@ -1072,30 +1072,30 @@ describe("memory e2e: cross-session pipeline", () => {
             yield* bootWorker()
             const prompt = yield* SessionPrompt.Service
             const sessions = yield* Session.Service
-            const chat = yield* sessions.create({ title: "default-off" })
+            const chat = yield* sessions.create({ title: "default-on" })
             yield* Effect.promise(() =>
               persist.applyActions(
                 persist.scopeID(chat.directory),
-                [{ action: "create", type: "feedback", topic: "default_off_probe", content: "不应注入", summary: "x" }],
+                [{ action: "create", type: "feedback", topic: "default_on_probe", content: "默认开启注入", summary: "x" }],
                 Date.now(),
               ),
             )
 
             yield* llm.text("ok") // 主回复
-            yield* llm.text("[]") // 若 worker 违规提取会消费此回复
+            yield* llm.text("[]") // 提取回复(合法空数组)
             yield* prompt.prompt({
               sessionID: chat.id,
               agent: "build",
               noReply: true,
-              parts: [{ type: "text", text: "默认关闭探针:随便说" }],
+              parts: [{ type: "text", text: "默认开启探针:随便说" }],
             })
             const result = yield* prompt.loop({ sessionID: chat.id })
             expect(result.info.role).toBe("assistant")
 
-            expect(systemOf(findHit(yield* llm.inputs, "默认关闭探针"))).not.toContain("<memory>")
-            yield* Effect.sleep("1 seconds")
-            expect(yield* llm.pending).toBe(1)
-            expect(fs.existsSync(path.join(Global.Path.data, "memory", persist.scopeID(chat.directory), ".cursors"))).toBe(false)
+            // 默认开启:已有记忆注入 system prompt
+            expect(systemOf(findHit(yield* llm.inputs, "默认开启探针"))).toContain("<memory>")
+            // 默认开启:提取照常发生,游标推进
+            expect(yield* waitForFile(path.join(Global.Path.data, "memory", persist.scopeID(chat.directory), ".cursors", chat.id))).toBe(true)
           }),
         { git: true, config: (url) => ({ ...providerCfg(url), memory: undefined }) },
       ),

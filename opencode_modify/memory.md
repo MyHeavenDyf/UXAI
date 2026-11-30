@@ -106,7 +106,7 @@
 ```json
 {
   "memory": {
-    "enabled": true,  // 首次合入默认关闭:显式配置才开启,降低存量用户升级风险
+    "enabled": true,
     "model": "anthropic/claude-sonnet",
     "budget_tokens": 2000,
     "extraction_interval_seconds": 5
@@ -114,4 +114,4 @@
 }
 ```
 
-或环境变量 `OCTO_DISABLE_MEMORY=1` 硬关(env 优先于 config;未配置 enabled 时默认关闭)。
+或环境变量 `OCTO_DISABLE_MEMORY=1` 硬关(env 优先于 config;默认开启)。

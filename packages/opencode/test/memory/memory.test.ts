@@ -293,8 +293,8 @@ describe("memory worker architecture", () => {
     process.env.OCTO_DISABLE_MEMORY = "1"
     expect(MemoryStore.disabled({ enabled: true })).toBe(true)
     delete process.env.OCTO_DISABLE_MEMORY
-    // 首次合入默认关闭:未配置即禁用,显式 enabled 才开启
-    expect(MemoryStore.disabled(undefined)).toBe(true)
+    // 默认开启:未配置即启用,显式 enabled:false 或 env 硬关才禁用
+    expect(MemoryStore.disabled(undefined)).toBe(false)
     expect(MemoryStore.disabled({ enabled: true })).toBe(false)
     expect(MemoryStore.disabled({ enabled: false })).toBe(true)
   })

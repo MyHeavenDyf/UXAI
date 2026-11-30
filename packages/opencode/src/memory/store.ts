@@ -6,10 +6,10 @@ import * as persist from "./persist"
 export const DEFAULT_BUDGET_TOKENS = 2000
 export const MIN_BUDGET_TOKENS = 300
 
-// 统一开关:env 硬关优先;首次合入默认关闭(cfg.enabled 显式开启才运行),
-// 降低存量用户升级风险。注入与 Worker 全部经此判断,默认语义单点维护。
+// 统一开关:env 硬关优先;默认开启,配置 enabled:false 关闭。
+// 注入与 Worker 全部经此判断,默认语义单点维护。
 export function disabled(cfg?: ConfigMemory.Info) {
-  return Flag.OCTO_DISABLE_MEMORY || cfg?.enabled !== true
+  return Flag.OCTO_DISABLE_MEMORY || cfg?.enabled === false
 }
 
 // 动态预算:索引不得超过模型上下文窗口的 1/8

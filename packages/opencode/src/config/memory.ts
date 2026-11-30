@@ -4,7 +4,7 @@ import { PositiveInt, withStatics } from "@/util/schema"
 
 export const Info = Schema.Struct({
   enabled: Schema.optional(Schema.Boolean).annotate({
-    description: "Enable cross-session auto memory (default: false; opt-in for first release)",
+    description: "Enable cross-session auto memory (default: true)",
   }),
   model: Schema.optional(Schema.String).annotate({
     description: "Model for memory extraction in the format provider/model. Defaults to the title model.",
