@@ -845,6 +845,14 @@ describe("memory e2e: cross-session pipeline", () => {
             yield* llm.text("抱歉,我无法按要求输出 JSON。")
             const r1 = yield* call()
             expect(r1.error).toBe("parse")
+            expect(r1.outcome).toBe("parse-error")
+            expect(persist.readCursor(persist.scopeID(chat.directory), chat.id)).toBeUndefined()
+
+            // 模型输出了操作但全部无效 → all-invalid,游标保留(修复:不再推进)
+            yield* llm.text(JSON.stringify([{ foo: "bar" }, { action: "create", type: "bogus" }]))
+            const r1b = yield* call()
+            expect(r1b.outcome).toBe("all-invalid")
+            expect(r1b.skipped).toBeGreaterThan(0)
             expect(persist.readCursor(persist.scopeID(chat.directory), chat.id)).toBeUndefined()
 
             // 合法空数组 → 处理完成,游标推进到最后一条消息
@@ -852,7 +860,59 @@ describe("memory e2e: cross-session pipeline", () => {
             const r2 = yield* call()
             expect(r2.parsed).toBe(0)
             expect(r2.error).toBeUndefined()
+            expect(r2.outcome).toBe("empty-ok")
             expect(persist.readCursor(persist.scopeID(chat.directory), chat.id)).toBe(a1.id)
+          }),
+        { git: true, config: (url) => providerCfg(url) },
+      ),
+    60_000,
+  )
+
+  it.live(
+    "全部操作被守卫拒绝时不推进游标,保留重试机会",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            const agents = yield* AgentSvc.Service
+            const provider = yield* ProviderSvc.Service
+            const llmSvc = yield* LLM.Service
+
+            const chat = yield* sessions.create({ title: "all-rejected" })
+            const u1 = yield* user(chat.id, "记住:tombstone_probe")
+            yield* assistant(chat.id, u1.id)
+            const scope = persist.scopeID(chat.directory)
+
+            // 先落一条再删掉:为该 topic 写墓碑(版本 = 删除时刻)
+            yield* Effect.promise(() =>
+              persist.applyActions(scope, [
+                { action: "create", type: "feedback", topic: "tombstone_probe", content: "x", summary: "s" },
+              ], Date.now()),
+            )
+            yield* Effect.promise(() =>
+              persist.applyActions(scope, [{ action: "delete", topic: "tombstone_probe" }], Date.now() + 1000),
+            )
+
+            // 提取回复合法操作,但该 topic 被墓碑挡下(批次版本 = 消息时间 < 墓碑时刻)
+            yield* llm.text(
+              JSON.stringify([
+                { action: "create", type: "feedback", topic: "tombstone_probe", content: "复活尝试", summary: "s" },
+              ]),
+            )
+            const result = yield* extract({
+              sessionID: chat.id,
+              scopeID: scope,
+              agent: agents,
+              provider,
+              llm: llmSvc,
+              sessions,
+            })
+            expect(result.outcome).toBe("all-rejected")
+            expect(result.applied).toBe(0)
+            // 修复点:全部被拒时游标不得推进,同批消息保留重试机会
+            expect(persist.readCursor(scope, chat.id)).toBeUndefined()
+            expect(fs.existsSync(path.join(persist.paths(scope).topics, "tombstone_probe.md"))).toBe(false)
           }),
         { git: true, config: (url) => providerCfg(url) },
       ),
@@ -1182,6 +1242,9 @@ describe("memory e2e: cross-session pipeline", () => {
               expect(content).toContain("RAW MODEL OUTPUT")
               expect(content).toContain("[]")
               expect(content).toContain("memory extract dump")
+              expect(content).toContain("outcome:")
+              expect(content).toContain("empty-ok")
+              expect(content).toContain("cursor:")
             } finally {
               delete process.env.OCTO_MEMORY_DEBUG
               delete process.env.OCTO_MEMORY_DEBUG_DIR

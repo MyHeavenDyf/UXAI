@@ -1,4 +1,6 @@
 import { Cause, Effect, Exit, Stream, Scope } from "effect"
+import path from "node:path"
+import os from "node:os"
 import type { Bus } from "@/bus"
 import { SessionStatus } from "@/session/status"
 import type { Session } from "@/session/session"
@@ -58,6 +60,11 @@ export function start(services: {
 }): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     log.info("memory worker starting (subscribing to session.idle)")
+    if (Flag.OCTO_MEMORY_DEBUG) {
+      const dir = Flag.OCTO_MEMORY_DEBUG_DIR ?? path.join(os.homedir(), ".temp", "auto-memory")
+      log.info("memory debug enabled", { dumps: dir })
+      console.info(`[memory] debug enabled, dumps → ${dir}`)
+    }
     const runs = new Map<string, RunState>()
     const limit = new Limit(MAX_CONCURRENT_SESSIONS)
 

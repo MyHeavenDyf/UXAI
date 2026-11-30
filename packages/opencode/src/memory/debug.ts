@@ -86,10 +86,14 @@ const write = Effect.fnUntraced(function* (sessionID: string, content: string, k
   yield* Effect.tryPromise(() => mkdir(dir, { recursive: true }))
   if (isPosix) yield* Effect.tryPromise(() => chmod(dir, 0o700)).pipe(Effect.ignore)
   const file = path.join(dir, `memory_${stamp()}_no${next(sessionID)}_${kind}.txt`)
-  let body = redact(content)
+  // inject 全文脱敏;extract 的路径/作用域是程序自有元数据(含 40 位 hex 作用域名,
+  // 会被长串规则误杀),仅在构造时对模型输出单独脱敏
+  let body = kind === "inject" ? redact(content) : content
   if (body.length > MAX_FILE_BYTES) body = body.slice(0, MAX_FILE_BYTES) + "\n... [truncated]\n"
   yield* Effect.tryPromise(() => writeFile(file, body))
   if (isPosix) yield* Effect.tryPromise(() => chmod(file, 0o600)).pipe(Effect.ignore)
+  // 调试目录显式打进后端服务日志,远程环境无需猜路径
+  log.info("memory debug dump written", { file, kind })
   // 每 session 只保留最近 N 个 dump 文件,按修改时间淘汰旧文件
   const files = yield* attempt(() => readdir(dir), [] as string[])
   const withTime = yield* Effect.forEach(files, (name) =>
@@ -143,40 +147,44 @@ const dump = Effect.fn("MemoryDebug.dump")(function* (sessionID: string, build: 
   if (Exit.isFailure(exit)) log.warn("memory debug dump failed", { cause: Cause.squash(exit.cause) })
 })
 
-// 提取埋点:后台提取的完整输入(模型看到的 system 摘要与消息)与**模型原始输出**、
-// 解析结果——排查"提取跑了但没落盘"(模型返回 [] / 无效条目)的唯一现场。
+// 提取埋点:无论本次是否生成记忆,全链路每个终态都会落一条现场 dump——
+// 区分:合法空数组 empty-ok / 全部校验失败 all-invalid|all-rejected / 模型异常 model-error /
+// 解析异常 parse-error / 文件写入异常 persist-error / 成功 applied 等。
+// detail 为自由字段(增量消息数、模型原始输出、解析结果、逐条拒绝原因、
+// 落盘绝对路径、游标推进/保留原因等),统一脱敏后写入。
 export const dumpExtract = Effect.fn("MemoryDebug.dumpExtract")(function* (input: {
   sessionID: string
   model: string
   scope: string
-  instruction: string
-  messages: unknown[]
-  response: string | null | undefined
-  parsed: { status: string; actions: number; skipped: number }
+  outcome: string
+  cursor: string
+  detail: Record<string, unknown>
 }) {
-  yield* dump(input.sessionID, () =>
-    [
-      separator,
-      `memory extract dump`,
-      separator,
-      `session:         ${input.sessionID}`,
-      `time:            ${new Date().toISOString()}`,
-      `scope:           ${input.scope}`,
-      `model:           ${input.model}`,
-      `messages sent:   ${input.messages.length}`,
-      `parsed:          ${input.parsed.status} (actions=${input.parsed.actions}, skipped=${input.parsed.skipped})`,
-      separator,
-      "",
-      "===== EXTRACTION INSTRUCTION (appended after conversation) =====",
-      input.instruction,
-      "",
-      "===== MESSAGES SENT TO THE MODEL (text parts only) =====",
-      stringify(input.messages),
-      "",
-      "===== RAW MODEL OUTPUT (before parsing) =====",
-      input.response ?? "(empty)",
-      "",
-    ].join("\n"),
+  yield* dump(
+    input.sessionID,
+    () =>
+      [
+        separator,
+        "memory extract dump",
+        separator,
+        `session:         ${input.sessionID}`,
+        `time:            ${new Date().toISOString()}`,
+        `scope:           ${input.scope}`,
+        `model:           ${input.model}`,
+        `outcome:         ${input.outcome}`,
+        `cursor:          ${input.cursor}`,
+        separator,
+        "===== DETAIL (json) =====",
+        stringify({ ...input.detail, response: undefined }),
+        "",
+        input.detail.response === undefined
+          ? ""
+          : "===== RAW MODEL OUTPUT (before parsing) =====",
+        typeof input.detail.response === "string" ? (input.detail.response as string) : "",
+        "",
+      ]
+        .filter((x) => x !== undefined)
+        .join("\n"),
     "extract",
   )
 })

@@ -256,66 +256,132 @@ function bury(tombstones: Tombstones, topic: string, rowVersion: number) {
   tombstones[topic] = Math.max(rowVersion, Date.now())
 }
 
+// 单条操作被拒绝的原因(调试埋点用;合法执行路径不受影响)
+export type Rejection = { index: number; action: string; topic: string; reason: string }
+
+export type ApplyResult = { applied: number; rejections: Rejection[] }
+
+// 兼容入口:只需应用数时使用;需要拒绝原因(调试/上报)时用 applyActionsDetailed
 export async function applyActions(scopeID: MemoryScopeID, actions: MemoryAction[], version: number): Promise<number> {
+  return (await applyActionsDetailed(scopeID, actions, version)).applied
+}
+
+export async function applyActionsDetailed(
+  scopeID: MemoryScopeID,
+  actions: MemoryAction[],
+  version: number,
+): Promise<ApplyResult> {
   return withProjectLock(scopeID, () => {
     let applied = 0
+    const rejections: Rejection[] = []
+    const reject = (index: number, action: string, topic: string, reason: string) => {
+      rejections.push({ index, action, topic, reason })
+    }
     const rows = readRows(scopeID)
     const rowMap = new Map(rows.map((r) => [r.topic, r]))
     const tombstones = readTombstones(scopeID)
 
-    for (const action of actions) {
+    actions.forEach((action, index) => {
       // merge 没有 topic 字段,提前处理;长度/敏感校验与 create/update 统一
       if (action.action === "merge") {
         const from = (action as { from?: string }).from ?? ""
         const into = (action as { into?: string }).into ?? ""
-        if (!TOPIC_RE.test(from) || !TOPIC_RE.test(into)) continue
-        if (from === into) continue // 禁止自合并:会无条件覆盖 into 的内容
+        if (!TOPIC_RE.test(from) || !TOPIC_RE.test(into)) {
+          reject(index, "merge", from || into, "invalid-topic")
+          return
+        }
+        if (from === into) {
+          reject(index, "merge", from, "self-merge")
+          return
+        }
         const target = rowMap.get(into)
         const source = rowMap.get(from)
-        if (!target || !source) continue // 源或目标不存在(可能已被删除/合并走)
-        if (target.version > version || source.version > version) continue // 双端版本守卫:旧批次不得改写/吞并新记忆
+        if (!target || !source) {
+          reject(index, "merge", from, "missing-target-or-source")
+          return
+        }
+        if (target.version > version || source.version > version) {
+          reject(index, "merge", from, "stale-version")
+          return
+        }
         const content = (action as { content?: string }).content ?? ""
         const summary = (action as { summary?: string }).summary || target.summary
-        if (!content) continue
-        if (content.length > 2000 || summary.length > 200) continue
-        if (isSensitive(content) || isSensitive(summary)) continue
+        if (!content) {
+          reject(index, "merge", from, "empty-content")
+          return
+        }
+        if (content.length > 2000 || summary.length > 200) {
+          reject(index, "merge", from, "length-cap")
+          return
+        }
+        if (isSensitive(content) || isSensitive(summary)) {
+          reject(index, "merge", from, "sensitive")
+          return
+        }
         writeRow(scopeID, { topic: into, type: target.type, content, summary, version })
         fs.rmSync(topicFile(scopeID, from))
         bury(tombstones, from, source.version)
         rowMap.delete(from)
         rowMap.set(into, { topic: into, type: target.type, content, summary, version, time_updated: version })
         applied++
-        continue
+        return
       }
 
       // 其余操作都需要合法 topic
       const actionTopic = (action as { topic?: string }).topic ?? ""
-      if (!actionTopic || !TOPIC_RE.test(actionTopic)) continue
+      if (!actionTopic || !TOPIC_RE.test(actionTopic)) {
+        reject(index, String((action as { action?: string }).action ?? "?"), actionTopic, "invalid-topic")
+        return
+      }
 
       if (action.action === "delete") {
         const existing = rowMap.get(actionTopic)
-        if (!existing) continue
-        if (existing.version > version) continue // 版本守卫:旧批次不得删除新记忆
+        if (!existing) {
+          reject(index, "delete", actionTopic, "missing-topic")
+          return
+        }
+        if (existing.version > version) {
+          reject(index, "delete", actionTopic, "stale-version")
+          return
+        }
         fs.rmSync(topicFile(scopeID, actionTopic))
         bury(tombstones, actionTopic, existing.version)
         rowMap.delete(actionTopic)
         applied++
-        continue
+        return
       }
 
       // create / update
       const type = (action as { type?: string }).type ?? ""
       const content = (action as { content?: string }).content ?? ""
       const summary = (action as { summary?: string }).summary ?? ""
-      if (!TYPES.includes(type)) continue
-      if (!content || !summary) continue
-      if (content.length > 2000 || summary.length > 200) continue
-      if (isSensitive(content) || isSensitive(summary)) continue // 密钥/凭证格式拒绝写入
+      if (!TYPES.includes(type)) {
+        reject(index, String((action as { action?: string }).action ?? "?"), actionTopic, "invalid-type")
+        return
+      }
+      if (!content || !summary) {
+        reject(index, String((action as { action?: string }).action ?? "?"), actionTopic, "empty-content")
+        return
+      }
+      if (content.length > 2000 || summary.length > 200) {
+        reject(index, String((action as { action?: string }).action ?? "?"), actionTopic, "length-cap")
+        return
+      }
+      if (isSensitive(content) || isSensitive(summary)) {
+        reject(index, String((action as { action?: string }).action ?? "?"), actionTopic, "sensitive")
+        return
+      }
 
       // 防复活:已删除的 topic,只有版本更新的批次才能重建
-      if ((tombstones[actionTopic] ?? 0) >= version) continue
+      if ((tombstones[actionTopic] ?? 0) >= version) {
+        reject(index, String((action as { action?: string }).action ?? "?"), actionTopic, "tombstone")
+        return
+      }
       const existing = rowMap.get(actionTopic)
-      if (existing && existing.version > version) continue // 版本守卫:旧批次不覆盖
+      if (existing && existing.version > version) {
+        reject(index, String((action as { action?: string }).action ?? "?"), actionTopic, "stale-version")
+        return
+      }
 
       writeRow(scopeID, {
         topic: actionTopic,
@@ -328,11 +394,11 @@ export async function applyActions(scopeID: MemoryScopeID, actions: MemoryAction
       // 用更新的版本合法重建后,解除墓碑
       delete tombstones[actionTopic]
       applied++
-    }
+    })
 
     writeTombstones(scopeID, tombstones)
     regenerateIndex(scopeID)
-    return applied
+    return { applied, rejections }
   })
 }
 
@@ -395,6 +461,16 @@ export function existingDigest(scopeID: MemoryScopeID, maxChars = 4000): string 
     return digest.slice(0, maxChars) + `\n[...已截断,共 ${rows.length} 条记忆;未展示的不要重复创建]`
   } catch {
     return undefined
+  }
+}
+
+// 作用域内全部落盘路径(调试埋点/排查用)
+export function paths(scopeID: MemoryScopeID) {
+  return {
+    dir: projectDir(scopeID),
+    index: indexFile(scopeID),
+    topics: topicsDir(scopeID),
+    cursors: cursorsDir(scopeID),
   }
 }
 

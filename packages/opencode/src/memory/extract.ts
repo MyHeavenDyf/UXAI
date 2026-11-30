@@ -16,6 +16,9 @@ export interface ExtractResult {
   applied: number
   skipped?: number
   error?: string
+  // 终态分类:no-messages|no-new-messages|no-agent|no-model|no-text|model-error|
+  // parse-error|empty-ok|all-invalid|all-rejected|persist-error|applied
+  outcome?: string
 }
 
 // 解析结果三态:
@@ -90,7 +93,12 @@ export function parseActions(text: string | null | undefined): ParseResult {
   return { status: "ok", actions: results, skipped }
 }
 
-// 从会话提取记忆:读消息 → LLM 结构化输出 → 程序持久化
+// 从会话提取记忆:读消息 → LLM 结构化输出 → 程序持久化。
+// 全终态埋点(OCTO_MEMORY_DEBUG=1):无论是否生成记忆,每个终态都落一条 dump,
+// 区分 empty-ok(合法空数组)/ all-invalid(全部校验失败)/ all-rejected(守卫全拒)/
+// model-error / parse-error / persist-error / applied。
+// 游标策略:只有「处理完成」的终态推进游标(empty-ok/applied);
+// 模型异常、解析异常、全部校验失败、写入异常一律保留游标等待重试。
 export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   sessionID: string
   scopeID: persist.MemoryScopeID
@@ -102,7 +110,7 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
 }) {
   // 读取会话消息(从循环外,不影响主流程)
   const messages = yield* input.sessions.messages({ sessionID: input.sessionID as never })
-  if (messages.length < 2) return { parsed: 0, applied: 0 } as ExtractResult
+  if (messages.length < 2) return { parsed: 0, applied: 0, outcome: "no-messages" } as ExtractResult
 
   // 游标过滤:只处理上次之后的新消息(按 sessionID 独立记录,同项目多会话互不覆盖)
   const cursor = persist.readCursor(input.scopeID, input.sessionID)
@@ -112,24 +120,27 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
     if (idx !== -1) startIndex = idx + 1
   }
   const newMessages = messages.slice(startIndex)
-  if (newMessages.length === 0) return { parsed: 0, applied: 0 } as ExtractResult
+  if (newMessages.length === 0) return { parsed: 0, applied: 0, outcome: "no-new-messages" } as ExtractResult
 
   // 解析提取 agent
   const ag = yield* input.agent.get("memory")
-  if (!ag) return { parsed: 0, applied: 0 } as ExtractResult
+  if (!ag) return { parsed: 0, applied: 0, outcome: "no-agent" } as ExtractResult
 
   // 模型:优先 memory.model 配置,否则用会话正在使用的模型(与 title 同链路)
   let mdl
+  let mdlName = "-"
   if (input.memoryModel && input.memoryModel.includes("/")) {
     const [pid, mid] = input.memoryModel.split("/")
     mdl = yield* input.provider.getModel(ProviderID.make(pid), ModelID.make(mid)).pipe(
-      Effect.catch(() => Effect.die(`memory model not found: ${input.memoryModel}`)),
+      Effect.catch(() => Effect.succeed(undefined)),
     )
+    if (!mdl) return { parsed: 0, applied: 0, outcome: "no-model", error: "model" } as ExtractResult
   } else {
     const lastUser = messages.findLast((m) => m.info.role === "user")
-    if (!lastUser || lastUser.info.role !== "user") return { parsed: 0, applied: 0 } as ExtractResult
+    if (!lastUser || lastUser.info.role !== "user") return { parsed: 0, applied: 0, outcome: "no-model" } as ExtractResult
     mdl = yield* input.provider.getTitleModel(lastUser.info.model.providerID, lastUser.info.model.modelID)
   }
+  mdlName = `${mdl.providerID}/${mdl.id}`
 
   // 程序层隔离:提取上下文只保留消息的 text 部分——工具输出、文件内容、
   // subtask/snapshot/patch/reasoning/compaction 等非用户来源一律不进提取输入。
@@ -137,18 +148,30 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   // 『记住X』类指令在数据层就到不了提取模型,防记忆污染与注入。
   // 保留 user/assistant 双方文本:assistant 回复是理解用户确认/纠正的必要上下文。
   // 对已知格式的密钥做基础脱敏:用户粘贴的凭证到不了提取模型,自然不会被记住。
-  const textOnly = newMessages
-    .flatMap((m) => {
-      const parts = m.parts
-        .filter((p) => p.type === "text")
-        .map((p) => (p.type === "text" ? { ...p, text: persist.redactSecrets(p.text) } : p))
-      return parts.length === 0 ? [] : [{ ...m, parts }]
-    })
+  const textOnly = newMessages.flatMap((m) => {
+    const parts = m.parts
+      .filter((p) => p.type === "text")
+      .map((p) => (p.type === "text" ? { ...p, text: persist.redactSecrets(p.text) } : p))
+    return parts.length === 0 ? [] : [{ ...m, parts }]
+  })
   const lastMsg = messages[messages.length - 1]
+
+  // 终态埋点辅助:不抛错、不改变流程,任何失败只 warn
+  const report = (outcome: string, cursorState: string, detail: Record<string, unknown>) =>
+    MemoryDebug.dumpExtract({
+      sessionID: input.sessionID,
+      model: mdlName,
+      scope: input.scopeID,
+      outcome,
+      cursor: cursorState,
+      detail: { newMessages: newMessages.length, textMessages: textOnly.length, ...detail },
+    }).pipe(Effect.catchDefect(() => Effect.void), Effect.catch(() => Effect.void))
+
   if (textOnly.length === 0) {
     // 本批没有可提取的用户/助手文本(纯工具活动):推进游标避免每次 idle 重复处理
     if (lastMsg) persist.writeCursor(input.scopeID, input.sessionID, lastMsg.info.id as never)
-    return { parsed: 0, applied: 0 } as ExtractResult
+    yield* report("no-text", `advanced → ${lastMsg?.info.id ?? "-"}`, { reason: "纯工具/附件批次,无可提取文本" })
+    return { parsed: 0, applied: 0, outcome: "no-text" } as ExtractResult
   }
 
   // 构建 LLM 输入:会话消息 + 已有记忆 + 提取指令。
@@ -166,63 +189,109 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   }
   const messages2: ModelMessage[] = [...modelMsgs, instructionMessage]
 
-  // LLM 调用(与 title() 同款:无工具、无子会话)
-  const text = yield* input.llm
-    .stream({
-      agent: ag,
-      user: { id: input.sessionID as never, role: "user", sessionID: input.sessionID as never, agent: "memory", model: { providerID: mdl.providerID, modelID: mdl.id }, time: { created: Date.now() } } as never,
-      sessionID: input.sessionID as never,
-      model: mdl,
-      system: [],
-      messages: messages2,
-      small: true,
-      tools: {},
-      retries: 1,
-    })
-    .pipe(
-      Stream.filter((e): e is Extract<LLM.Event, { type: "text-delta" }> => e.type === "text-delta"),
-      Stream.map((e) => e.text),
-      Stream.mkString,
-    )
+  // LLM 调用(与 title() 同款:无工具、无子会话);模型异常 → 游标保留,终态 model-error
+  const text = yield* Effect.gen(function* () {
+    return yield* input.llm
+      .stream({
+        agent: ag,
+        user: { id: input.sessionID as never, role: "user", sessionID: input.sessionID as never, agent: "memory", model: { providerID: mdl.providerID, modelID: mdl.id }, time: { created: Date.now() } } as never,
+        sessionID: input.sessionID as never,
+        model: mdl,
+        system: [],
+        messages: messages2,
+        small: true,
+        tools: {},
+        retries: 1,
+      })
+      .pipe(
+        Stream.filter((e): e is Extract<LLM.Event, { type: "text-delta" }> => e.type === "text-delta"),
+        Stream.map((e) => e.text),
+        Stream.mkString,
+      )
+  }).pipe(
+    Effect.catchDefect(() => Effect.succeed(null)),
+    Effect.catch(() => Effect.succeed(null)),
+  )
+  if (text === null) {
+    yield* report("model-error", "kept(游标未推进,等待下次重试)", { reason: "LLM 调用失败(流错误/异常)" })
+    return { parsed: 0, applied: 0, outcome: "model-error", error: "model" } as ExtractResult
+  }
 
   // 解析并持久化
   const parsed = parseActions(text)
-  // 提取现场 dump(OCTO_MEMORY_DEBUG=1 时落盘):模型原始输出 + 解析结果,
-  // 排查"提取跑了但没落盘"的唯一证据
-  yield* MemoryDebug.dumpExtract({
-    sessionID: input.sessionID,
-    model: `${mdl.providerID}/${mdl.id}`,
-    scope: input.scopeID,
-    instruction: String(instructionMessage.content),
-    messages: messages2,
-    response: text,
-    parsed: {
-      status: parsed.status,
-      actions: parsed.status === "ok" ? parsed.actions.length : -1,
-      skipped: parsed.status === "ok" ? parsed.skipped : -1,
-    },
-  })
-  // 解析失败:游标保留,下次 idle 自然重试(LLM 输出格式错误是可重试的瞬时状态)
-  if (parsed.status === "parse-error") return { parsed: 0, applied: 0, error: "parse" } as ExtractResult
+  // 解析异常:游标保留,下次 idle 自然重试
+  if (parsed.status === "parse-error") {
+    yield* report("parse-error", "kept(游标未推进,等待下次重试)", {
+      response: text,
+      reason: "LLM 输出无法解析为 JSON 数组",
+    })
+    return { parsed: 0, applied: 0, outcome: "parse-error", error: "parse" } as ExtractResult
+  }
 
   // 合法空数组(无值得记忆的信息)也是处理完成:推进游标,避免同一批消息反复提取
   if (parsed.actions.length === 0) {
+    if (parsed.skipped > 0) {
+      // 全部条目校验失败:模型输出了操作但格式/字段全不合规——可重试,
+      // 游标必须保留,否则这批消息永远失去入库机会
+      yield* report("all-invalid", "kept(游标未推进,等待重试)", {
+        response: text,
+        skipped: parsed.skipped,
+        reason: "模型输出的操作条目全部未通过格式/字段校验",
+      })
+      return { parsed: 0, applied: 0, skipped: parsed.skipped, outcome: "all-invalid", error: "all-invalid" } as ExtractResult
+    }
     if (lastMsg) persist.writeCursor(input.scopeID, input.sessionID, lastMsg.info.id as never)
-    return { parsed: 0, applied: 0, skipped: parsed.skipped } as ExtractResult
+    yield* report("empty-ok", `advanced → ${lastMsg?.info.id ?? "-"}`, {
+      response: text,
+      reason: "模型明确返回 []:无值得记忆的新信息",
+    })
+    return { parsed: 0, applied: 0, outcome: "empty-ok" } as ExtractResult
   }
 
   // 版本取本批次源消息的最大时间,而非提取时刻:并发的旧对话批次即使后落盘,
   // 版本也天然低于新对话写入的记忆,不会把它们覆盖回去
   const version = newMessages.reduce((max, m) => Math.max(max, m.info.time.created), 0)
-  // 持久化异步执行(锁等待不阻塞线程);失败向上抛,游标不推进
-  const applied = yield* Effect.promise(() =>
-    persist.applyActions(input.scopeID, parsed.actions, version),
+  // 持久化异步执行(锁等待不阻塞线程);写入异常 → 游标保留,终态 persist-error
+  const appliedResult = yield* Effect.promise(() =>
+    persist.applyActionsDetailed(input.scopeID, parsed.actions, version),
+  ).pipe(
+    Effect.catchDefect(() =>
+      Effect.succeed({ applied: -1, rejections: [], error: "persist-failed" } as never),
+    ),
   )
+  if (appliedResult.applied < 0) {
+    yield* report("persist-error", "kept(游标未推进,等待重试)", {
+      reason: "持久化异常(锁超时/IO 失败),actions 未落盘",
+      actions: parsed.actions.length,
+    })
+    return { parsed: parsed.actions.length, applied: 0, outcome: "persist-error", error: "persist" } as ExtractResult
+  }
+  const applied = appliedResult.applied
+
+  // 全部操作被守卫拒绝:批次未生效,游标保留(同批消息保留重试机会;
+  // 守卫拒绝可重试——例如墓碑 TTL 过期后同一操作将放行)
+  if (applied === 0) {
+    yield* report("all-rejected", "kept(游标未推进,等待重试)", {
+      response: text,
+      actions: parsed.actions.length,
+      rejections: appliedResult.rejections,
+      reason: "全部操作被守卫拒绝(版本/墓碑/敏感/长度)",
+    })
+    return { parsed: parsed.actions.length, applied: 0, skipped: parsed.actions.length, outcome: "all-rejected", error: "all-rejected" } as ExtractResult
+  }
 
   // 游标指向本次消息快照的最后一条消息(按 sessionID 记录)
   if (lastMsg) persist.writeCursor(input.scopeID, input.sessionID, lastMsg.info.id as never)
-
-  // 被守卫拒绝/无效丢弃的操作计数上报,worker 记日志,不静默
   const skipped = parsed.skipped + (parsed.actions.length - applied)
-  return { parsed: parsed.actions.length, applied, skipped } as ExtractResult
+  yield* report("applied", `advanced → ${lastMsg?.info.id ?? "-"}`, {
+    response: text,
+    actions: parsed.actions.length,
+    applied,
+    skipped,
+    rejections: appliedResult.rejections,
+    version,
+    paths: persist.paths(input.scopeID),
+    cursorFile: `${persist.paths(input.scopeID).cursors}/${input.sessionID}`,
+  })
+  return { parsed: parsed.actions.length, applied, skipped, outcome: "applied" } as ExtractResult
 })
