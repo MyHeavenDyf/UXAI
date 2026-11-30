@@ -1679,7 +1679,7 @@ test.each([
           clientX: 600,
           clientY: 400,
         }))
-        button(value.container.querySelector<HTMLElement>('[role="menu"]')!, "＋ 新建图片卡片").click()
+        button(value.container.querySelector<HTMLElement>('[role="menu"]')!, "图片生成").click()
       }
       if (entry === "sidebar") button(value.container, "新建图片卡片").click()
       await Bun.sleep(30)
@@ -1698,6 +1698,142 @@ test.each([
     expect(value.requests).toHaveLength(0)
   } finally {
     value.dispose()
+  }
+})
+
+test.each([{}, { ctrlKey: true }, { metaKey: true }])("canvas wheel pans vertically or zooms continuously with Ctrl or Command with %j", async (modifier) => {
+  const { Graph } = await import("@antv/x6")
+  const addNode = spyOn(Graph.prototype, "addNode")
+  const value = await setup({ document: { ...emptyBoard(), cards: [newBoardCard("a", "image", { x: 100, y: 100 })] } })
+  try {
+    const result = addNode.mock.results[0]
+    if (result.type !== "return") throw new Error("Expected a real X6 node")
+    const graph = result.value.model!.graph
+    const canvas = value.container.querySelector(".studio-board-graph")!
+    const node = value.container.querySelector('[data-cell-id="a"]')!
+    node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+    node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+    const wheel = (deltaY: number, deltaMode = 0) => {
+      const event = new WheelEvent("wheel", { deltaY, deltaMode, bubbles: true, cancelable: true })
+      // Happy DOM's WheelEvent omits its inherited MouseEvent fields.
+      Object.defineProperties(event, {
+        ctrlKey: { value: "ctrlKey" in modifier }, metaKey: { value: "metaKey" in modifier },
+        clientX: { value: 320 }, clientY: { value: 240 },
+      })
+      canvas.dispatchEvent(event)
+      return event
+    }
+    const position = graph.translate()
+    const event = wheel(-8)
+    await Bun.sleep(30)
+    expect(event.defaultPrevented).toBe(true)
+    if (!("ctrlKey" in modifier) && !("metaKey" in modifier)) {
+      expect(graph.zoom()).toBe(1)
+      expect(graph.translate()).toEqual({ tx: position.tx, ty: position.ty + 8 })
+      wheel(20)
+      expect(graph.translate()).toEqual({ tx: position.tx, ty: position.ty - 12 })
+      graph.zoomTo(0.5)
+      graph.translate(27, 42)
+      wheel(2, 1)
+      expect(graph.translate()).toEqual({ tx: 27, ty: 10 })
+      Object.defineProperty(value.container.querySelector(".studio-board")!, "clientHeight", { value: 600 })
+      wheel(-0.5, 2)
+      expect(graph.translate()).toEqual({ tx: 27, ty: 310 })
+      expect(graph.zoom()).toBe(0.5)
+      expect(graph.getCellById("a")?.getBBox().topLeft.toJSON()).toEqual({ x: 100, y: 100 })
+      expect(value.container.querySelectorAll(".studio-board-card.selected")).toHaveLength(1)
+      return
+    }
+    expect(graph.zoom()).toBeGreaterThan(1)
+    expect(graph.zoom()).toBeLessThan(1.1)
+    const first = graph.zoom()
+    wheel(-8)
+    await Bun.sleep(30)
+    expect(graph.zoom()).toBeGreaterThan(first)
+    wheel(8)
+    await Bun.sleep(30)
+    expect(graph.zoom()).toBeCloseTo(first, 6)
+    graph.zoomTo(7.99)
+    wheel(-600)
+    await Bun.sleep(30)
+    expect(graph.zoom()).toBe(8)
+    graph.zoomTo(0.101)
+    wheel(600)
+    await Bun.sleep(30)
+    expect(graph.zoom()).toBe(0.1)
+    expect(graph.getCellById("a")?.getBBox().topLeft.toJSON()).toEqual({ x: 100, y: 100 })
+    expect(value.container.querySelectorAll(".studio-board-card.selected")).toHaveLength(1)
+  } finally {
+    value.dispose()
+    addNode.mockRestore()
+  }
+})
+
+test("zoom controls expose presets and fit, close accessibly and omit unsupported shortcut hints", async () => {
+  const { Graph } = await import("@antv/x6")
+  const addNode = spyOn(Graph.prototype, "addNode")
+  const value = await setup({ document: { ...emptyBoard(), cards: [
+    newBoardCard("a", "image", { x: 100, y: 100 }), newBoardCard("b", "image", { x: 6000, y: 100 }),
+  ] } })
+  try {
+    const result = addNode.mock.results[0]
+    if (result.type !== "return") throw new Error("Expected a real X6 node")
+    const graph = result.value.model!.graph
+    graph.resize(1000, 800)
+    const board = value.container.querySelector<HTMLElement>(".studio-board")!
+    const trigger = button(value.container, "缩放选项")
+    expect(trigger.textContent).toBe("100%")
+    expect(value.container.querySelectorAll(".studio-board-zoom-controls button")).toHaveLength(3)
+    trigger.click()
+    const menu = value.container.querySelector<HTMLElement>('[aria-label="画布缩放选项"]')!
+    expect(menu.querySelectorAll('[role="menuitem"]')).toHaveLength(6)
+    expect(menu.querySelectorAll("kbd")).toHaveLength(2)
+    expect(button(menu, "显示画布所有元素").querySelector("kbd")).toBeNull()
+    expect(button(menu, "缩放至100%").querySelector("kbd")).toBeNull()
+    button(menu, "缩放至50%").click()
+    expect(graph.zoom()).toBe(0.5)
+    await Bun.sleep(30)
+    expect(trigger.textContent).toBe("50%")
+    expect(trigger.getAttribute("aria-expanded")).toBe("false")
+    expect(document.activeElement).toBe(trigger)
+    trigger.click()
+    button(value.container, "缩放至200%").click()
+    expect(graph.zoom()).toBe(2)
+    trigger.click()
+    button(value.container, "缩放至100%").click()
+    expect(graph.zoom()).toBe(1)
+    trigger.click()
+    button(value.container, "显示画布所有元素").click()
+    expect(graph.zoom()).toBeLessThan(1)
+    expect(graph.zoom()).toBeGreaterThanOrEqual(0.1)
+    graph.zoomTo(1)
+    board.dispatchEvent(new KeyboardEvent("keydown", { key: "+", ctrlKey: true, bubbles: true, cancelable: true }))
+    expect(graph.zoom()).toBeCloseTo(1.1)
+    board.dispatchEvent(new KeyboardEvent("keydown", { key: "-", metaKey: true, bubbles: true, cancelable: true }))
+    expect(graph.zoom()).toBeCloseTo(1)
+    graph.zoomTo(2)
+    board.dispatchEvent(new KeyboardEvent("keydown", { key: "1", ctrlKey: true, bubbles: true }))
+    board.dispatchEvent(new KeyboardEvent("keydown", { key: "!", shiftKey: true, bubbles: true }))
+    expect(graph.zoom()).toBe(2)
+    trigger.click()
+    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }))
+    expect(document.activeElement?.getAttribute("role")).toBe("menuitem")
+    document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    expect(trigger.getAttribute("aria-expanded")).toBe("false")
+    expect(document.activeElement).toBe(trigger)
+    trigger.click()
+    value.container.querySelector(".studio-board-graph")!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }))
+    expect(trigger.getAttribute("aria-expanded")).toBe("false")
+    document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+    graph.zoomTo(0.1)
+    await Bun.sleep(30)
+    expect(button(value.container, "缩小画布").disabled).toBe(true)
+    graph.zoomTo(8)
+    await Bun.sleep(30)
+    expect(button(value.container, "放大画布").disabled).toBe(true)
+  } finally {
+    value.dispose()
+    addNode.mockRestore()
   }
 })
 

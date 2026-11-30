@@ -1,5 +1,5 @@
 import { Graph, Point, Shape, type Edge, type Node } from "@antv/x6"
-import { batch, createEffect, createMemo, getOwner, onCleanup, onMount, runWithOwner, Show } from "solid-js"
+import { batch, createEffect, createMemo, createUniqueId, getOwner, onCleanup, onMount, runWithOwner, Show } from "solid-js"
 import { createStore, reconcile as reconcileStore } from "solid-js/store"
 import { render } from "solid-js/web"
 import {
@@ -31,6 +31,7 @@ import { STUDIO_OUTPAINT_PROMPT } from "@opencode-ai/core/studio-outpaint"
 import { createStudioOutpaint, type StudioOutpaintInput } from "../studio-outpaint-stage"
 import { createStudioInpaintDrawing, studioInpaintPrompt, type StudioInpaintInput } from "../studio-inpaint-canvas"
 import { tracker } from "@/utils/tracker"
+import { usePlatform } from "@/context/platform"
 import type { StudioGenerationResult, StudioImage } from "../types"
 import { StudioFullscreenImage } from "../studio-fullscreen-image"
 import { StudioVideoPlayer } from "../studio-video-player"
@@ -134,6 +135,8 @@ export default function StudioBoard(props: {
   onRetryPermission: () => void
 }) {
   const owner = getOwner()
+  const zoomMenuID = createUniqueId()
+  const modifier = usePlatform().os === "macos" || /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl"
   const scope = { http: { ...props.http }, directory: props.directory }
   const [state, setState] = createStore({
     document: emptyBoard(),
@@ -157,6 +160,7 @@ export default function StudioBoard(props: {
     fullscreenMedia: undefined as StudioImage | undefined,
     menuTab: "",
     zoom: 1,
+    zoomMenu: false,
     tool: "select" as "select" | "pan",
     toolMenu: false,
     middlePan: false,
@@ -261,6 +265,8 @@ export default function StudioBoard(props: {
   })
   let board!: HTMLDivElement
   let canvas!: HTMLDivElement
+  let zoomTools!: HTMLDivElement
+  let zoomTrigger!: HTMLButtonElement
   let uploadInput: HTMLInputElement | undefined
   let boardUploadInput!: HTMLInputElement
   let uploadRole: "reference" | "firstFrame" | "lastFrame" = "reference"
@@ -752,6 +758,34 @@ export default function StudioBoard(props: {
     temporaryEdge = undefined
     setState("menu", undefined)
   }
+  function changeZoom(value: number | "in" | "out" | "fit") {
+    if (!graph || awaitingRecovery() || state.exiting || inpaintDrawing.state.drawing || outpaintEditor.state.dragging) return
+    if (state.zoomMenu) {
+      setState("zoomMenu", false)
+      zoomTrigger.focus({ preventScroll: true })
+    }
+    if (value === "fit") {
+      graph.zoomToFit({
+        padding: { top: 100, right: 80, bottom: 260, left: 80 }, minScale: BOARD_MIN_ZOOM, maxScale: 1,
+      })
+      return
+    }
+    graph.zoomTo(Math.max(BOARD_MIN_ZOOM, Math.min(BOARD_MAX_ZOOM,
+      typeof value === "number" ? value : graph.zoom() + (value === "in" ? 0.1 : -0.1),
+    )))
+  }
+  createEffect(() => {
+    if (!state.zoomMenu) return
+    const dismiss = (event: Event) => {
+      if (event.target instanceof window.Node && !zoomTools.contains(event.target)) setState("zoomMenu", false)
+    }
+    document.addEventListener("pointerdown", dismiss, true)
+    document.addEventListener("focusin", dismiss, true)
+    onCleanup(() => {
+      document.removeEventListener("pointerdown", dismiss, true)
+      document.removeEventListener("focusin", dismiss, true)
+    })
+  })
   function changeTool(tool: "select" | "pan") {
     document.body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }))
     closeMenu()
@@ -781,7 +815,7 @@ export default function StudioBoard(props: {
     if (!graph || awaitingRecovery()) return
     const bounds = board.getBoundingClientRect()
     setState("menu", {
-      x: Math.max(12, Math.min(bounds.width - 205, x - bounds.left)),
+      x: Math.max(12, Math.min(bounds.width - 187, x - bounds.left)),
       y: Math.max(76, Math.min(bounds.height - 120, y - bounds.top)),
       point: graph.clientToLocal(x, y),
       sourceID,
@@ -2012,9 +2046,17 @@ export default function StudioBoard(props: {
     graph.on("edge:mouseenter", ({ edge }) => flow(edge))
     graph.on("edge:mouseleave", () => stopFlow())
     const wheel = (event: WheelEvent) => {
-      if (Math.abs(event.deltaY) < 0.1 || state.menu || inpaintDrawing.state.drawing || outpaintEditor.state.dragging) return
+      if (Math.abs(event.deltaY) < 0.1 || state.menu ||
+        awaitingRecovery() || state.exiting || inpaintDrawing.state.drawing || outpaintEditor.state.dragging) return
       event.preventDefault()
-      wheelDelta += event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? board.clientHeight : 1)
+      setState("zoomMenu", false)
+      const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? board.clientHeight : 1)
+      if (!event.ctrlKey && !event.metaKey) {
+        const position = graph!.translate()
+        graph!.translate(position.tx, position.ty - delta)
+        return
+      }
+      wheelDelta += delta
       wheelPoint = { x: event.clientX, y: event.clientY }
       if (wheelFrame) return
       wheelFrame = requestAnimationFrame(() => {
@@ -2252,6 +2294,12 @@ export default function StudioBoard(props: {
           setState("resultsCardID", "")
           select("")
         }
+        if ((event.ctrlKey || event.metaKey) && !event.altKey && ["+", "=", "-"].includes(event.key)) {
+          event.preventDefault()
+          event.stopPropagation()
+          changeZoom(event.key === "-" ? "out" : "in")
+          return
+        }
         if (!event.ctrlKey && !event.metaKey && !event.altKey && (event.code === "Space" || event.key === " ")) {
           if (event.target instanceof Element && event.target.closest("button, video, [role=menu]")) return
           event.preventDefault()
@@ -2387,20 +2435,26 @@ export default function StudioBoard(props: {
           <div
             class="studio-board-create-menu"
             role="menu"
+            aria-label="添加节点"
             style={{ left: `${menu().x}px`, top: `${menu().y}px` }}
             onPointerDown={(event) => event.stopPropagation()}
           >
+            <div class="studio-board-create-menu-title" role="presentation">添加节点</div>
             <button type="button" role="menuitem" onClick={() => addCard("image", true)}>
-              ＋ 新建图片卡片
+              <span class="studio-board-create-menu-icon" aria-hidden="true">
+                <img src="/studio/board-menu-image.svg" alt="" draggable={false} />
+              </span>
+              图片生成
             </button>
             <Show when={!props.demo && studioPermissionState.video}>
               <button type="button" role="menuitem" onClick={() => addCard("video", true)}>
-                ▷ 新建视频卡片
+                <span class="studio-board-create-menu-icon" aria-hidden="true">
+                  <img src="/studio/board-menu-video.svg" alt="" draggable={false} />
+                </span>
+                视频生成
               </button>
             </Show>
-            <button type="button" role="menuitem" onClick={closeMenu}>
-              取消
-            </button>
+            <div class="studio-board-create-menu-end" aria-hidden="true" />
           </div>
         )}
       </Show>
@@ -2662,39 +2716,64 @@ export default function StudioBoard(props: {
         }}
       />
       <footer class="studio-board-footer">
-        <span class="studio-board-help">按住空格或中键平移 · 拖动空白框选 · 滚轮缩放 · ⌘ / Ctrl 多选 · 悬停连线后单击剪断</span>
-        <div class="studio-board-zoom">
-          <button
-            type="button"
-            aria-label="缩小画布"
-            onClick={() => graph?.zoomTo(Math.max(BOARD_MIN_ZOOM, state.zoom - 0.1))}
-          >
-            −
-          </button>
-          <button type="button" onClick={() => graph?.zoomTo(1)}>
-            {Math.round(state.zoom * 100)}%
-          </button>
-          <button
-            type="button"
-            aria-label="放大画布"
-            onClick={() => graph?.zoomTo(Math.min(BOARD_MAX_ZOOM, state.zoom + 0.1))}
-          >
-            ＋
-          </button>
-          <button
-            type="button"
-            aria-label="适应全部卡片"
-            onClick={() =>
-              graph?.zoomToFit({
-                padding: { top: 100, right: 80, bottom: 260, left: 80 },
-                minScale: BOARD_MIN_ZOOM,
-                maxScale: 1,
-              })
+        <div ref={zoomTools} class="studio-board-zoom"
+          onKeyDown={(event) => {
+            if (!state.zoomMenu) return
+            if (event.key === "Escape") {
+              event.preventDefault()
+              event.stopPropagation()
+              setState("zoomMenu", false)
+              zoomTrigger.focus({ preventScroll: true })
+              return
             }
-          >
-            适应
-          </button>
+            if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return
+            event.preventDefault()
+            event.stopPropagation()
+            const buttons = Array.from(zoomTools.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'))
+            const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
+            buttons[event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
+              : event.key === "ArrowUp" ? (index < 0 ? buttons.length - 1 : (index + buttons.length - 1) % buttons.length)
+              : (index + 1) % buttons.length]?.focus()
+          }}>
+          <Show when={state.zoomMenu}>
+            <div id={zoomMenuID} class="studio-board-zoom-menu" role="menu" aria-label="画布缩放选项">
+              <button type="button" role="menuitem" disabled={state.zoom >= BOARD_MAX_ZOOM} onClick={() => changeZoom("in")}>
+                <span>放大</span><kbd>{modifier} +</kbd>
+              </button>
+              <button type="button" role="menuitem" disabled={state.zoom <= BOARD_MIN_ZOOM} onClick={() => changeZoom("out")}>
+                <span>缩小</span><kbd>{modifier} -</kbd>
+              </button>
+              <button type="button" role="menuitem" onClick={() => changeZoom("fit")}>显示画布所有元素</button>
+              <div class="studio-board-zoom-menu-divider" role="separator" />
+              {[0.5, 1, 2].map((zoom) => (
+                <button type="button" role="menuitem" onClick={() => changeZoom(zoom)}>缩放至{zoom * 100}%</button>
+              ))}
+            </div>
+          </Show>
+          <div class="studio-board-zoom-controls" role="group" aria-label="画布缩放">
+            <button type="button" aria-label="缩小画布" title="缩小画布"
+              disabled={awaitingRecovery() || state.zoom <= BOARD_MIN_ZOOM} onClick={() => changeZoom("out")}>
+              <img src="/studio/board-zoom-out.svg" alt="" draggable={false} />
+            </button>
+            <span class="studio-board-zoom-divider" aria-hidden="true" />
+            <button ref={zoomTrigger} type="button" class="studio-board-zoom-percentage" aria-label="缩放选项" title="缩放选项"
+              aria-haspopup="menu" aria-expanded={state.zoomMenu} aria-controls={zoomMenuID} disabled={awaitingRecovery()}
+              onClick={() => {
+                closeMenu()
+                setState("toolMenu", false)
+                setState("menuTab", "")
+                setState("zoomMenu", (open) => !open)
+              }}>
+              {Math.round(state.zoom * 100)}%
+            </button>
+            <span class="studio-board-zoom-divider" aria-hidden="true" />
+            <button type="button" aria-label="放大画布" title="放大画布"
+              disabled={awaitingRecovery() || state.zoom >= BOARD_MAX_ZOOM} onClick={() => changeZoom("in")}>
+              <img src="/studio/board-zoom-in.svg" alt="" draggable={false} />
+            </button>
+          </div>
         </div>
+        <span class="studio-board-help">按住空格或中键平移 · 滚轮上下移动 · 拖动空白框选 · Ctrl / ⌘ + 滚轮缩放 · ⌘ / Ctrl 多选 · 悬停连线后单击剪断</span>
       </footer>
     </div>
   )
