@@ -18,13 +18,16 @@ export function effectiveBudget(base: number, contextLimit?: number) {
 }
 
 // 注入:从 persist 层读取索引构建 <memory> 块(只读,主 Agent 不维护)
-export function system(projectID: ProjectID, budget?: number) {
-  return persist.buildInjection(projectID, budget ?? DEFAULT_BUDGET_TOKENS) ?? ""
+export function system(scopeID: ProjectID, budget?: number) {
+  return persist.buildInjection(scopeID, budget ?? DEFAULT_BUDGET_TOKENS) ?? ""
 }
 
 // 清空项目记忆
-export function clear(projectID: ProjectID) {
-  persist.clear(projectID)
+export function clear(scopeID: ProjectID) {
+  persist.clear(scopeID)
 }
+
+// 记忆作用域 ID(独立于全局 projectID):供注入点按会话目录派生
+export const scopeID = persist.scopeID
 
 export * as MemoryStore from "./store"

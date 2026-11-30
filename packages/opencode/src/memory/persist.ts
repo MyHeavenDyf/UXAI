@@ -1,9 +1,15 @@
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { Global } from "@opencode-ai/core/global"
 import { Token } from "@/util/token"
-import type { ProjectID } from "@/project/schema"
+import { ProjectID } from "@/project/schema"
+
+// 记忆作用域 ID:按目录路径哈希派生,独立于全局 projectID——
+// 会话/项目/工作区身份与存量数据不受 memory 任何影响。
+export function scopeID(directory: string): ProjectID {
+  return ProjectID.make(createHash("sha256").update(path.resolve(directory)).digest("hex").slice(0, 40))
+}
 
 // 记忆操作:LLM 提取的结构化输出,由程序执行持久化
 export type MemoryAction =
@@ -27,15 +33,15 @@ const LOCK_STALE_MS = 30_000
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 const root = () => path.join(Global.Path.data, "memory")
-export const projectDir = (projectID: ProjectID) => path.join(root(), projectID)
-const indexFile = (projectID: ProjectID) => path.join(projectDir(projectID), "MEMORY.md")
-const topicsDir = (projectID: ProjectID) => path.join(projectDir(projectID), "topics")
-const topicFile = (projectID: ProjectID, topic: string) => path.join(topicsDir(projectID), `${topic}.md`)
-const tombstoneFile = (projectID: ProjectID) => path.join(projectDir(projectID), ".tombstones.json")
-const cursorsDir = (projectID: ProjectID) => path.join(projectDir(projectID), ".cursors")
-const cursorFile = (projectID: ProjectID, sessionID: string) =>
-  path.join(cursorsDir(projectID), sessionID.replace(/[^A-Za-z0-9_-]/g, "_"))
-const lockFile = (projectID: ProjectID) => path.join(projectDir(projectID), ".lock")
+export const projectDir = (scopeID: ProjectID) => path.join(root(), scopeID)
+const indexFile = (scopeID: ProjectID) => path.join(projectDir(scopeID), "MEMORY.md")
+const topicsDir = (scopeID: ProjectID) => path.join(projectDir(scopeID), "topics")
+const topicFile = (scopeID: ProjectID, topic: string) => path.join(topicsDir(scopeID), `${topic}.md`)
+const tombstoneFile = (scopeID: ProjectID) => path.join(projectDir(scopeID), ".tombstones.json")
+const cursorsDir = (scopeID: ProjectID) => path.join(projectDir(scopeID), ".cursors")
+const cursorFile = (scopeID: ProjectID, sessionID: string) =>
+  path.join(cursorsDir(scopeID), sessionID.replace(/[^A-Za-z0-9_-]/g, "_"))
+const lockFile = (scopeID: ProjectID) => path.join(projectDir(scopeID), ".lock")
 
 const TOPIC_RE = /^[a-z][a-z0-9_]{0,63}$/
 const TYPES = ["user", "feedback", "project", "reference"]
@@ -131,10 +137,10 @@ function releaseLock(handle: LockHandle) {
   } catch {}
 }
 
-export async function withProjectLock<T>(projectID: ProjectID, fn: () => T): Promise<T> {
-  fs.mkdirSync(projectDir(projectID), { recursive: true })
-  const handle = await acquireLock(lockFile(projectID))
-  if (!handle) throw new Error(`memory lock timeout: ${projectID}`)
+export async function withProjectLock<T>(scopeID: ProjectID, fn: () => T): Promise<T> {
+  fs.mkdirSync(projectDir(scopeID), { recursive: true })
+  const handle = await acquireLock(lockFile(scopeID))
+  if (!handle) throw new Error(`memory lock timeout: ${scopeID}`)
   try {
     return fn()
   } finally {
@@ -146,8 +152,8 @@ export async function withProjectLock<T>(projectID: ProjectID, fn: () => T): Pro
 // 读写原语
 // ---------------------------------------------------------------------------
 
-function readRows(projectID: ProjectID): MemoryRow[] {
-  const dir = topicsDir(projectID)
+function readRows(scopeID: ProjectID): MemoryRow[] {
+  const dir = topicsDir(scopeID)
   if (!fs.existsSync(dir)) return []
   return fs
     .readdirSync(dir)
@@ -181,8 +187,8 @@ function readRows(projectID: ProjectID): MemoryRow[] {
     })
 }
 
-function writeRow(projectID: ProjectID, row: { topic: string; type: string; content: string; summary: string; version: number }) {
-  fs.mkdirSync(topicsDir(projectID), { recursive: true })
+function writeRow(scopeID: ProjectID, row: { topic: string; type: string; content: string; summary: string; version: number }) {
+  fs.mkdirSync(topicsDir(scopeID), { recursive: true })
   const frontmatter = [
     "---",
     `type: ${row.type}`,
@@ -191,11 +197,11 @@ function writeRow(projectID: ProjectID, row: { topic: string; type: string; cont
     "---",
     "",
   ].join("\n")
-  writeFileAtomic(topicFile(projectID, row.topic), frontmatter + row.content + "\n")
+  writeFileAtomic(topicFile(scopeID, row.topic), frontmatter + row.content + "\n")
 }
 
-function regenerateIndex(projectID: ProjectID) {
-  const rows = readRows(projectID)
+function regenerateIndex(scopeID: ProjectID) {
+  const rows = readRows(scopeID)
   const core = rows.filter((r) => r.type === "user" || r.type === "feedback").sort((a, b) => b.version - a.version)
   const normal = rows.filter((r) => r.type !== "user" && r.type !== "feedback").sort((a, b) => b.version - a.version)
   const ordered = [...core, ...normal]
@@ -207,7 +213,7 @@ function regenerateIndex(projectID: ProjectID) {
     ...ordered.map((row) => `- (${row.type}) ${row.topic}: ${row.type === "user" || row.type === "feedback" ? flatten(row.content) : row.summary}`),
     "",
   ].join("\n")
-  writeFileAtomic(indexFile(projectID), content)
+  writeFileAtomic(indexFile(scopeID), content)
 }
 
 // ---------------------------------------------------------------------------
@@ -219,9 +225,9 @@ function regenerateIndex(projectID: ProjectID) {
 type Tombstones = Record<string, number>
 const TOMBSTONE_TTL_MS = 7 * 24 * 60 * 60 * 1000
 
-function readTombstones(projectID: ProjectID): Tombstones {
+function readTombstones(scopeID: ProjectID): Tombstones {
   try {
-    const file = tombstoneFile(projectID)
+    const file = tombstoneFile(scopeID)
     if (!fs.existsSync(file)) return {}
     const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf8"))
     if (!parsed || typeof parsed !== "object") return {}
@@ -235,10 +241,10 @@ function readTombstones(projectID: ProjectID): Tombstones {
   }
 }
 
-function writeTombstones(projectID: ProjectID, tombstones: Tombstones) {
+function writeTombstones(scopeID: ProjectID, tombstones: Tombstones) {
   const cutoff = Date.now() - TOMBSTONE_TTL_MS
   const kept = Object.fromEntries(Object.entries(tombstones).filter(([, version]) => version >= cutoff))
-  writeFileAtomic(tombstoneFile(projectID), JSON.stringify(kept))
+  writeFileAtomic(tombstoneFile(scopeID), JSON.stringify(kept))
 }
 
 // 写墓碑:版本取 max(被删条目版本, now)——删除动作发生在"现在",
@@ -247,12 +253,12 @@ function bury(tombstones: Tombstones, topic: string, rowVersion: number) {
   tombstones[topic] = Math.max(rowVersion, Date.now())
 }
 
-export async function applyActions(projectID: ProjectID, actions: MemoryAction[], version: number): Promise<number> {
-  return withProjectLock(projectID, () => {
+export async function applyActions(scopeID: ProjectID, actions: MemoryAction[], version: number): Promise<number> {
+  return withProjectLock(scopeID, () => {
     let applied = 0
-    const rows = readRows(projectID)
+    const rows = readRows(scopeID)
     const rowMap = new Map(rows.map((r) => [r.topic, r]))
-    const tombstones = readTombstones(projectID)
+    const tombstones = readTombstones(scopeID)
 
     for (const action of actions) {
       // merge 没有 topic 字段,提前处理;长度/敏感校验与 create/update 统一
@@ -270,8 +276,8 @@ export async function applyActions(projectID: ProjectID, actions: MemoryAction[]
         if (!content) continue
         if (content.length > 2000 || summary.length > 200) continue
         if (isSensitive(content) || isSensitive(summary)) continue
-        writeRow(projectID, { topic: into, type: target.type, content, summary, version })
-        fs.rmSync(topicFile(projectID, from))
+        writeRow(scopeID, { topic: into, type: target.type, content, summary, version })
+        fs.rmSync(topicFile(scopeID, from))
         bury(tombstones, from, source.version)
         rowMap.delete(from)
         rowMap.set(into, { topic: into, type: target.type, content, summary, version, time_updated: version })
@@ -287,7 +293,7 @@ export async function applyActions(projectID: ProjectID, actions: MemoryAction[]
         const existing = rowMap.get(actionTopic)
         if (!existing) continue
         if (existing.version > version) continue // 版本守卫:旧批次不得删除新记忆
-        fs.rmSync(topicFile(projectID, actionTopic))
+        fs.rmSync(topicFile(scopeID, actionTopic))
         bury(tombstones, actionTopic, existing.version)
         rowMap.delete(actionTopic)
         applied++
@@ -308,7 +314,7 @@ export async function applyActions(projectID: ProjectID, actions: MemoryAction[]
       const existing = rowMap.get(actionTopic)
       if (existing && existing.version > version) continue // 版本守卫:旧批次不覆盖
 
-      writeRow(projectID, {
+      writeRow(scopeID, {
         topic: actionTopic,
         type,
         content: content.trim(),
@@ -321,20 +327,20 @@ export async function applyActions(projectID: ProjectID, actions: MemoryAction[]
       applied++
     }
 
-    writeTombstones(projectID, tombstones)
-    regenerateIndex(projectID)
+    writeTombstones(scopeID, tombstones)
+    regenerateIndex(scopeID)
     return applied
   })
 }
 
 // ---------------------------------------------------------------------------
-// 游标:记录已处理到的消息位置(重启恢复)。按 projectID + sessionID 分别记录,
+// 游标:记录已处理到的消息位置(重启恢复)。按 scopeID + sessionID 分别记录,
 // 同项目多个 session 并行提取时互不覆盖,避免互相重置导致重复提取。
 // ---------------------------------------------------------------------------
 
-export function readCursor(projectID: ProjectID, sessionID: string): string | undefined {
+export function readCursor(scopeID: ProjectID, sessionID: string): string | undefined {
   try {
-    const file = cursorFile(projectID, sessionID)
+    const file = cursorFile(scopeID, sessionID)
     if (!fs.existsSync(file)) return undefined
     return fs.readFileSync(file, "utf8").trim() || undefined
   } catch {
@@ -342,10 +348,10 @@ export function readCursor(projectID: ProjectID, sessionID: string): string | un
   }
 }
 
-export function writeCursor(projectID: ProjectID, sessionID: string, messageID: string) {
+export function writeCursor(scopeID: ProjectID, sessionID: string, messageID: string) {
   try {
-    fs.mkdirSync(cursorsDir(projectID), { recursive: true })
-    writeFileAtomic(cursorFile(projectID, sessionID), messageID)
+    fs.mkdirSync(cursorsDir(scopeID), { recursive: true })
+    writeFileAtomic(cursorFile(scopeID, sessionID), messageID)
   } catch {}
 }
 
@@ -353,9 +359,9 @@ export function writeCursor(projectID: ProjectID, sessionID: string, messageID: 
 // 注入:只读索引(主 Agent 不维护,无指示)
 // ---------------------------------------------------------------------------
 
-export function buildInjection(projectID: ProjectID, budget: number): string | undefined {
+export function buildInjection(scopeID: ProjectID, budget: number): string | undefined {
   try {
-    const file = indexFile(projectID)
+    const file = indexFile(scopeID)
     if (!fs.existsSync(file)) return undefined
     const index = fs.readFileSync(file, "utf8")
     const trimmed = Token.estimate(index) > budget
@@ -377,9 +383,9 @@ export function buildInjection(projectID: ProjectID, budget: number): string | u
 // 提取上下文:后台提取模型可见的已有记忆摘要(去重/更新/删除/合并的依据)
 // ---------------------------------------------------------------------------
 
-export function existingDigest(projectID: ProjectID, maxChars = 4000): string | undefined {
+export function existingDigest(scopeID: ProjectID, maxChars = 4000): string | undefined {
   try {
-    const rows = readRows(projectID)
+    const rows = readRows(scopeID)
     if (rows.length === 0) return undefined
     const digest = rows.map((row) => `- ${row.topic} (${row.type}): ${flatten(row.content)}`).join("\n")
     if (digest.length <= maxChars) return digest
@@ -395,15 +401,15 @@ export function existingDigest(projectID: ProjectID, maxChars = 4000): string | 
 
 // 清空项目记忆:为全部 topic 写墓碑后再删除,清除之后在途/迟到的提取批次
 // (版本早于墓碑)不得把已清除的记忆写回来。
-export function clear(projectID: ProjectID) {
+export function clear(scopeID: ProjectID) {
   try {
-    const rows = readRows(projectID)
-    fs.rmSync(projectDir(projectID), { recursive: true, force: true })
+    const rows = readRows(scopeID)
+    fs.rmSync(projectDir(scopeID), { recursive: true, force: true })
     if (rows.length > 0) {
       const tombstones: Tombstones = {}
       for (const row of rows) bury(tombstones, row.topic, row.version)
-      fs.mkdirSync(projectDir(projectID), { recursive: true })
-      writeTombstones(projectID, tombstones)
+      fs.mkdirSync(projectDir(scopeID), { recursive: true })
+      writeTombstones(scopeID, tombstones)
     }
   } catch {}
 }

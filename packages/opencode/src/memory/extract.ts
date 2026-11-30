@@ -92,7 +92,7 @@ export function parseActions(text: string | null | undefined): ParseResult {
 // 从会话提取记忆:读消息 → LLM 结构化输出 → 程序持久化
 export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   sessionID: string
-  projectID: string
+  scopeID: string
   agent: Agent.Interface
   provider: Provider.Interface
   llm: LLM.Interface
@@ -104,7 +104,7 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   if (messages.length < 2) return { parsed: 0, applied: 0 } as ExtractResult
 
   // 游标过滤:只处理上次之后的新消息(按 sessionID 独立记录,同项目多会话互不覆盖)
-  const cursor = persist.readCursor(input.projectID as never, input.sessionID)
+  const cursor = persist.readCursor(input.scopeID as never, input.sessionID)
   let startIndex = 0
   if (cursor) {
     const idx = messages.findIndex((m) => (m.info as { id?: string }).id === cursor)
@@ -146,13 +146,13 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   const lastMsg = messages[messages.length - 1]
   if (textOnly.length === 0) {
     // 本批没有可提取的用户/助手文本(纯工具活动):推进游标避免每次 idle 重复处理
-    if (lastMsg) persist.writeCursor(input.projectID as never, input.sessionID, lastMsg.info.id as never)
+    if (lastMsg) persist.writeCursor(input.scopeID as never, input.sessionID, lastMsg.info.id as never)
     return { parsed: 0, applied: 0 } as ExtractResult
   }
 
   // 构建 LLM 输入:会话消息 + 已有记忆 + 提取指令。
   // 提取模型必须看到已有记忆才能正确去重/update/delete/merge。
-  const existing = persist.existingDigest(input.projectID as never)
+  const existing = persist.existingDigest(input.scopeID as never)
   const modelMsgs = yield* MessageV2.toModelMessagesEffect(textOnly, mdl, { stripMedia: true })
   const instructionMessage: ModelMessage = {
     role: "user",
@@ -191,7 +191,7 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
 
   // 合法空数组(无值得记忆的信息)也是处理完成:推进游标,避免同一批消息反复提取
   if (parsed.actions.length === 0) {
-    if (lastMsg) persist.writeCursor(input.projectID as never, input.sessionID, lastMsg.info.id as never)
+    if (lastMsg) persist.writeCursor(input.scopeID as never, input.sessionID, lastMsg.info.id as never)
     return { parsed: 0, applied: 0, skipped: parsed.skipped } as ExtractResult
   }
 
@@ -200,11 +200,11 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   const version = newMessages.reduce((max, m) => Math.max(max, m.info.time.created), 0)
   // 持久化异步执行(锁等待不阻塞线程);失败向上抛,游标不推进
   const applied = yield* Effect.promise(() =>
-    persist.applyActions(input.projectID as never, parsed.actions, version),
+    persist.applyActions(input.scopeID as never, parsed.actions, version),
   )
 
   // 游标指向本次消息快照的最后一条消息(按 sessionID 记录)
-  if (lastMsg) persist.writeCursor(input.projectID as never, input.sessionID, lastMsg.info.id as never)
+  if (lastMsg) persist.writeCursor(input.scopeID as never, input.sessionID, lastMsg.info.id as never)
 
   // 被守卫拒绝/无效丢弃的操作计数上报,worker 记日志,不静默
   const skipped = parsed.skipped + (parsed.actions.length - applied)

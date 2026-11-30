@@ -8,6 +8,7 @@ import type { LLM } from "@/session/llm"
 import type { Config } from "@/config/config"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { extract } from "./extract"
+import { scopeID } from "./persist"
 import * as Log from "@opencode-ai/core/util/log"
 
 const log = Log.create({ service: "memory.worker" })
@@ -88,14 +89,16 @@ export function start(services: {
           return
         }
         if (session.parentID) return
-        log.info("extracting memory", { sessionID, projectID: session.projectID })
+        // 记忆作用域独立于全局 projectID:按会话目录派生,会话/项目身份不受 memory 影响
+        const scope = scopeID(session.directory)
+        log.info("extracting memory", { sessionID, scope })
 
         // 完全静默:失败(failure)与缺陷(defect)都不许打断调度——
         // extract 内部对非法 memory.model 会 Effect.die,若不接住 defect,
         // 整个提取调度会停摆
         const result = yield* extract({
           sessionID,
-          projectID: session.projectID,
+          scopeID: scope,
           agent: services.agents,
           provider: services.provider,
           llm: services.llm,

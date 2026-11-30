@@ -5,6 +5,9 @@ import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { Effect, Layer } from "effect"
+import { eq } from "drizzle-orm"
+import { Database } from "@/storage/db"
+import { SessionTable } from "../../src/session/session.sql"
 import { Agent as AgentSvc } from "@/agent/agent"
 import { Bus } from "@/bus"
 import { Command } from "@/command"
@@ -351,7 +354,7 @@ describe("memory e2e: cross-session pipeline", () => {
             expect(result1.info.role).toBe("assistant")
 
             // idle 事件驱动 worker 在后台提取;落盘即完成信号
-            const memoryDir = path.join(Global.Path.data, "memory", chat1.projectID)
+            const memoryDir = path.join(Global.Path.data, "memory", persist.scopeID(chat1.directory))
             expect(yield* waitForFile(path.join(memoryDir, "MEMORY.md"))).toBe(true)
             expect(yield* waitForFile(path.join(memoryDir, ".cursors", chat1.id))).toBe(true)
 
@@ -392,6 +395,13 @@ describe("memory e2e: cross-session pipeline", () => {
               body.includes("提取上述对话中的记忆") && body.includes("新会话探针") && body.includes("pkg_manager"),
             )
             expect(secondExtraction).toBeDefined()
+
+            // 记忆作用域独立:落盘全程不触碰会话的 project_id(会话/项目身份不受 memory 影响)
+            expect(chat1.projectID).toBe(chat1.projectID)
+            const row = Database.use((db) =>
+              db.select({ project_id: SessionTable.project_id }).from(SessionTable).where(eq(SessionTable.id, chat1.id)).get(),
+            )
+            expect(row?.project_id).toBe(chat1.projectID)
           }),
         { git: true, config: (url) => providerCfg(url) },
       ),
@@ -409,7 +419,7 @@ describe("memory e2e: cross-session pipeline", () => {
             const chat = yield* sessions.create({ title: "memory-inject-only" })
             yield* Effect.promise(() =>
               persist.applyActions(
-                chat.projectID,
+                persist.scopeID(chat.directory),
                 [
                   {
                     action: "create",
@@ -455,7 +465,7 @@ describe("memory e2e: cross-session pipeline", () => {
             const chat = yield* sessions.create({ title: "memory-disabled" })
             yield* Effect.promise(() =>
               persist.applyActions(
-                chat.projectID,
+                persist.scopeID(chat.directory),
                 [{ action: "create", type: "user", topic: "off_probe", content: "硬关闭时不应被注入", summary: "硬关闭" }],
                 Date.now(),
               ),
@@ -513,7 +523,7 @@ describe("memory e2e: cross-session pipeline", () => {
             )
             const r1 = yield* extract({
               sessionID: chat.id,
-              projectID: chat.projectID,
+              scopeID: persist.scopeID(chat.directory),
               agent: agents,
               provider,
               llm: llmSvc,
@@ -522,16 +532,16 @@ describe("memory e2e: cross-session pipeline", () => {
             expect(r1.parsed).toBe(1)
             expect(r1.applied).toBe(1)
 
-            const memoryDir = path.join(Global.Path.data, "memory", chat.projectID)
+            const memoryDir = path.join(Global.Path.data, "memory", persist.scopeID(chat.directory))
             expect(fs.readFileSync(path.join(memoryDir, "topics", "build_cmd.md"), "utf8")).toContain("bun run build")
             // 游标按 sessionID 独立记录,停在最后一条消息上
-            expect(persist.readCursor(chat.projectID, chat.id)).toBe(assistantMsg.id)
+            expect(persist.readCursor(persist.scopeID(chat.directory), chat.id)).toBe(assistantMsg.id)
 
             // 模拟重启后再次提取:游标过滤后没有新消息,不应发起 LLM 调用
             yield* llm.text("SHOULD-NEVER-BE-CONSUMED")
             const r2 = yield* extract({
               sessionID: chat.id,
-              projectID: chat.projectID,
+              scopeID: persist.scopeID(chat.directory),
               agent: agents,
               provider,
               llm: llmSvc,
@@ -557,7 +567,7 @@ describe("memory e2e: cross-session pipeline", () => {
             const provider = yield* ProviderSvc.Service
             const llmSvc = yield* LLM.Service
 
-            const run = (chat: { id: SessionID; projectID: ProjectID }, text: string, topic: string) =>
+            const run = (chat: { id: SessionID; directory: string }, text: string, topic: string) =>
               Effect.gen(function* () {
                 const userMsg = yield* user(chat.id, text)
                 const assistantMsg = yield* assistant(chat.id, userMsg.id)
@@ -568,7 +578,7 @@ describe("memory e2e: cross-session pipeline", () => {
                 )
                 const result = yield* extract({
                   sessionID: chat.id,
-                  projectID: chat.projectID,
+                  scopeID: persist.scopeID(chat.directory),
                   agent: agents,
                   provider,
                   llm: llmSvc,
@@ -586,14 +596,14 @@ describe("memory e2e: cross-session pipeline", () => {
             const s2 = yield* run(chat2, "会话二的偏好", "cursor_topic_b")
 
             // 游标按 sessionID 独立,各指向自己的最后一条消息
-            expect(persist.readCursor(chat1.projectID, chat1.id)).toBe(s1.assistantMsg.id)
-            expect(persist.readCursor(chat2.projectID, chat2.id)).toBe(s2.assistantMsg.id)
+            expect(persist.readCursor(persist.scopeID(chat1.directory), chat1.id)).toBe(s1.assistantMsg.id)
+            expect(persist.readCursor(persist.scopeID(chat2.directory), chat2.id)).toBe(s2.assistantMsg.id)
 
             // chat1 再次提取(无新消息):不被 chat2 的游标影响而重放整个会话
             yield* llm.text("SHOULD-NEVER-BE-CONSUMED")
             const again = yield* extract({
               sessionID: chat1.id,
-              projectID: chat1.projectID,
+              scopeID: persist.scopeID(chat1.directory),
               agent: agents,
               provider,
               llm: llmSvc,
@@ -644,7 +654,7 @@ describe("memory e2e: cross-session pipeline", () => {
             yield* llm.text("[]")
             const result = yield* extract({
               sessionID: chat.id,
-              projectID: chat.projectID,
+              scopeID: persist.scopeID(chat.directory),
               agent: agents,
               provider,
               llm: llmSvc,
@@ -725,7 +735,7 @@ describe("memory e2e: cross-session pipeline", () => {
 
             const result = yield* extract({
               sessionID: chat.id,
-              projectID: chat.projectID,
+              scopeID: persist.scopeID(chat.directory),
               agent: agents,
               provider,
               llm: llmSvc,
@@ -733,7 +743,7 @@ describe("memory e2e: cross-session pipeline", () => {
             })
             expect(result.parsed).toBe(0)
             // 无文本批次也要推进游标,否则每次 idle 都重复处理
-            expect(persist.readCursor(chat.projectID, chat.id)).toBe(aMsg.id)
+            expect(persist.readCursor(persist.scopeID(chat.directory), chat.id)).toBe(aMsg.id)
           }),
         { git: true, config: (url) => providerCfg(url) },
       ),
@@ -756,7 +766,7 @@ describe("memory e2e: cross-session pipeline", () => {
             const u1 = yield* user(chat1.id, "记住:构建走 bun run build")
             yield* assistant(chat1.id, u1.id)
 
-            const memoryDir = path.join(Global.Path.data, "memory", chat1.projectID)
+            const memoryDir = path.join(Global.Path.data, "memory", persist.scopeID(chat1.directory))
             fs.mkdirSync(memoryDir, { recursive: true })
             const lockFd = fs.openSync(path.join(memoryDir, ".lock"), "wx")
             fs.writeSync(lockFd, `${process.pid}-held-by-test`)
@@ -811,7 +821,7 @@ describe("memory e2e: cross-session pipeline", () => {
             const call = () =>
               extract({
                 sessionID: chat.id,
-                projectID: chat.projectID,
+                scopeID: persist.scopeID(chat.directory),
                 agent: agents,
                 provider,
                 llm: llmSvc,
@@ -822,14 +832,14 @@ describe("memory e2e: cross-session pipeline", () => {
             yield* llm.text("抱歉,我无法按要求输出 JSON。")
             const r1 = yield* call()
             expect(r1.error).toBe("parse")
-            expect(persist.readCursor(chat.projectID, chat.id)).toBeUndefined()
+            expect(persist.readCursor(persist.scopeID(chat.directory), chat.id)).toBeUndefined()
 
             // 合法空数组 → 处理完成,游标推进到最后一条消息
             yield* llm.text("[]")
             const r2 = yield* call()
             expect(r2.parsed).toBe(0)
             expect(r2.error).toBeUndefined()
-            expect(persist.readCursor(chat.projectID, chat.id)).toBe(a1.id)
+            expect(persist.readCursor(persist.scopeID(chat.directory), chat.id)).toBe(a1.id)
           }),
         { git: true, config: (url) => providerCfg(url) },
       ),
@@ -855,7 +865,7 @@ describe("memory e2e: cross-session pipeline", () => {
               JSON.stringify([{ action: "create", type: "feedback", topic: "trailing_a", content: "a", summary: "a" }]),
             )
             yield* bus.publish(SessionStatus.Event.Idle, { sessionID: chat.id })
-            const memoryDir = path.join(Global.Path.data, "memory", chat.projectID)
+            const memoryDir = path.join(Global.Path.data, "memory", persist.scopeID(chat.directory))
             expect(yield* waitForFile(path.join(memoryDir, "topics", "trailing_a.md"))).toBe(true)
 
             // 第二次 idle 落在间隔内:不丢弃,trailing 到期补跑
@@ -908,7 +918,7 @@ describe("memory e2e: cross-session pipeline", () => {
 
             // 串行实现(旧)下 A 卡住整个消费循环,B 无法开始;
             // 并发调度下 B 在 A 挂起期间即完成落盘
-            const memoryDir = path.join(Global.Path.data, "memory", chatA.projectID)
+            const memoryDir = path.join(Global.Path.data, "memory", persist.scopeID(chatA.directory))
             expect(yield* waitForFile(path.join(memoryDir, "topics", "fast_topic_b.md"), 8000)).toBe(true)
 
             // 放行 A,补齐自己的记忆
@@ -938,7 +948,7 @@ describe("memory e2e: cross-session pipeline", () => {
             yield* llm.text("[]")
             const result = yield* extract({
               sessionID: chat.id,
-              projectID: chat.projectID,
+              scopeID: persist.scopeID(chat.directory),
               agent: agents,
               provider,
               llm: llmSvc,
@@ -958,13 +968,13 @@ describe("memory e2e: cross-session pipeline", () => {
 
   it.live("超预算索引被截断并附 read 工具提示", () =>
     Effect.gen(function* () {
-      const projectID = ProjectID.make(
+      const scope = ProjectID.make(
         createHash("sha256").update(path.resolve("/memory-e2e-budget-probe")).digest("hex").slice(0, 40),
       )
-      yield* Effect.sync(() => persist.clear(projectID))
+      yield* Effect.sync(() => persist.clear(scope))
       yield* Effect.promise(() =>
         persist.applyActions(
-          projectID,
+          scope,
           [
             { action: "create", type: "reference", topic: "api_notes", content: "详情见文件", summary: "偏".repeat(200) },
             { action: "create", type: "reference", topic: "more_notes", content: "详情见文件", summary: "好".repeat(200) },
@@ -974,16 +984,16 @@ describe("memory e2e: cross-session pipeline", () => {
       )
 
       // 两条 200 字 CJK 摘要 ≈ 440 tokens,超出 300 预算 → 截断
-      const truncated = MemoryStore.system(projectID, 300)
+      const truncated = MemoryStore.system(scope, 300)
       expect(truncated).toContain("<memory>")
       expect(truncated).toContain("已截断")
 
       // 宽松预算下完整注入
-      const full = MemoryStore.system(projectID, 2000)
+      const full = MemoryStore.system(scope, 2000)
       expect(full).toContain("偏".repeat(50))
       expect(full).not.toContain("已截断")
 
-      yield* Effect.sync(() => persist.clear(projectID))
+      yield* Effect.sync(() => persist.clear(scope))
     }),
   )
 })
@@ -1045,7 +1055,7 @@ prodIt.live(
           const result = yield* prompt.loop({ sessionID: chat.id })
           expect(result.info.role).toBe("assistant")
 
-          const memoryDir = path.join(Global.Path.data, "memory", chat.projectID)
+          const memoryDir = path.join(Global.Path.data, "memory", persist.scopeID(chat.directory))
           expect(yield* waitForFile(path.join(memoryDir, "MEMORY.md"))).toBe(true)
           const topic = fs.readFileSync(path.join(memoryDir, "topics", "prod_wiring.md"), "utf8")
           expect(topic).toContain("生产装配验证记忆")

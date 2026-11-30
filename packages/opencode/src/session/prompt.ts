@@ -761,7 +761,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         input.agent.mode !== "subagent" &&
         !input.session.parentID
           ? MemoryStore.system(
-              input.session.projectID,
+              // 记忆作用域按会话目录派生,独立于全局 projectID——
+              // 会话/项目/工作区身份与存量数据不受 memory 任何影响
+              MemoryStore.scopeID(input.session.directory),
               MemoryStore.effectiveBudget(
                 memCfg?.budget_tokens ?? MemoryStore.DEFAULT_BUDGET_TOKENS,
                 input.model.limit?.context,
