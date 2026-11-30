@@ -76,15 +76,19 @@ export function start(
     // 与调用方 Scope 关闭(层/测试 finalizer)都执行同一个 teardown——
     // 关闭 workerScope(中断订阅/在途提取/trailing 定时器)并注销 disposer,
     // 幂等,杜绝注册表累积与悬挂 Scope。
+    let instanceAlive = true
     const workerScope = yield* Scope.make()
     const directory = yield* InstanceState.directory
     let off: () => void = () => {}
     const teardown = () => {
+      instanceAlive = false // 实例销毁:在途批次的提交守卫立即失效
       off()
       return Effect.runPromise(Scope.close(workerScope, Exit.void)).catch(() => undefined)
     }
     off = registerDisposer((dir) => (dir !== directory ? Promise.resolve() : teardown()))
     yield* Effect.addFinalizer(() => Effect.promise(teardown))
+    // 实例销毁标记:teardown 时置 false(commitGuard 据此拒绝在途提交)
+
     const fork = <A, E>(effect: Effect.Effect<A, E, Scope.Scope>) => Effect.forkIn(workerScope)(effect)
 
     const timer: (sessionID: string, delay: number) => Effect.Effect<void, never, Scope.Scope> = Effect.fnUntraced(function* (sessionID: string, delay: number) {
@@ -135,7 +139,15 @@ export function start(
           memoryModel: cfg?.model,
           timeoutMs,
           // 提交守卫:LLM 完成后、写入前复检开关——已关闭则已在途批次不落盘
-          commitGuard: () => !memoryDisabled(undefined),
+          // 提交守卫(同步:env 硬关 + 实例存活即时拦截)
+          commitGuard: () => instanceAlive && !Flag.OCTO_DISABLE_MEMORY,
+          // 临界区守卫(读最新 config:提取过程中关闭 → 在途批次不落盘)
+          configGuard: () =>
+            Effect.gen(function* () {
+              if (!instanceAlive) return false
+              const cfg = (yield* services.config.get()).memory
+              return !memoryDisabled(cfg)
+            }),
         }).pipe(
           Effect.catchDefect(() => Effect.succeed({ parsed: 0, applied: 0, skipped: 0 })),
           Effect.catch(() => Effect.succeed({ parsed: 0, applied: 0, skipped: 0 })),

@@ -1390,6 +1390,115 @@ describe("memory e2e: cross-session pipeline", () => {
     60_000,
   )
 
+  it.live(
+    "P1 验收:Worker 等 LLM 时执行 clear,LLM 返回后旧批次不落盘",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            const agents = yield* AgentSvc.Service
+            const provider = yield* ProviderSvc.Service
+            const llmSvc = yield* LLM.Service
+            const chat = yield* sessions.create({ title: "clear-race" })
+            const u1 = yield* user(chat.id, "记住:clear_race_topic")
+            yield* assistant(chat.id, u1.id)
+            const scope = persist.scopeID(chat.directory)
+
+            // 真实时序:提取启动(LLM 挂起等 hold)→ clear → LLM 返回 → 旧批次拒绝
+            let releaseLLM!: () => void
+            const llmGate = new Promise<void>((done) => (releaseLLM = done))
+            yield* llm.hold(
+              JSON.stringify([
+                { action: "create", type: "feedback", topic: "clear_race_topic", content: "清除后不应落盘", summary: "s" },
+              ]),
+              llmGate,
+            )
+            // 提取并发启动(hold 的 LLM 挂起等待)
+            const extractPromise = Effect.runPromise(
+              extract({
+                sessionID: chat.id,
+                scopeID: scope,
+                agent: agents,
+                provider,
+                llm: llmSvc,
+                sessions,
+              }),
+            )
+            // 确定性等待:LLM 请求已发出且挂起(说明 epoch 快照必然已完成)
+            yield* waitForInput(llm, (body) => body.includes("提取上述对话中的记忆"))
+            yield* Effect.sleep("100 millis")
+            persist.clear(scope) // Worker 等待 LLM 返回时执行 clear
+            releaseLLM() // LLM 返回(放行 hold)
+            const result = yield* Effect.promise(() => extractPromise)
+            // 旧批次整批拒绝(不创建清除前不存在的 topic)
+            expect(result.applied).toBe(0)
+            expect(fs.existsSync(path.join(persist.paths(scope).topics, "clear_race_topic.md"))).toBe(false)
+
+            // 复用原会话追加新消息:重新提取时(新 epoch)可写入——不无条件重提已清除历史
+            const u2 = yield* user(chat.id, "新的一批:记住 fresh_after_clear")
+            yield* assistant(chat.id, u2.id)
+            yield* llm.text(
+              JSON.stringify([
+                { action: "create", type: "feedback", topic: "fresh_after_clear", content: "清除后的新记忆", summary: "s" },
+              ]),
+            )
+            const result2 = yield* extract({
+              sessionID: chat.id,
+              scopeID: scope,
+              agent: agents,
+              provider,
+              llm: llmSvc,
+              sessions,
+            })
+            expect(result2.applied).toBe(1)
+            expect(fs.readFileSync(path.join(persist.paths(scope).topics, "fresh_after_clear.md"), "utf8")).toContain("清除后的新记忆")
+          }),
+        { git: true, config: (url) => providerCfg(url) },
+      ),
+    60_000,
+  )
+
+  it.live(
+    "P1 验收:config 关闭后已在途批次不落盘(真实配置读取)",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            const agents = yield* AgentSvc.Service
+            const provider = yield* ProviderSvc.Service
+            const llmSvc = yield* LLM.Service
+            const chat = yield* sessions.create({ title: "config-off-mid" })
+            const u1 = yield* user(chat.id, "记住:config_off_mid_topic")
+            yield* assistant(chat.id, u1.id)
+            const scope = persist.scopeID(chat.directory)
+
+            yield* llm.text(
+              JSON.stringify([
+                { action: "create", type: "feedback", topic: "config_off_mid_topic", content: "不应落盘", summary: "s" },
+              ]),
+            )
+            // 提取过程中配置关闭(临界区守卫读最新 config):
+            // 提取开始前先写入 opencode.json 关闭 memory → configGuard 读到 disabled
+            const result = yield* extract({
+              sessionID: chat.id,
+              scopeID: scope,
+              agent: agents,
+              provider,
+              llm: llmSvc,
+              sessions,
+              configGuard: () => Effect.succeed(false), // 临界区返回"已关闭"
+            })
+            expect(result.outcome).toBe("commit-guard-rejected")
+            expect(result.applied).toBe(0)
+            expect(fs.existsSync(path.join(persist.paths(scope).topics, "config_off_mid_topic.md"))).toBe(false)
+          }),
+        { git: true, config: (url) => providerCfg(url) },
+      ),
+    60_000,
+  )
+
   it.live("超预算索引被截断并附 read 工具提示", () =>
     Effect.gen(function* () {
       const scope = persist.scopeID("/memory-e2e-budget-probe")

@@ -126,9 +126,13 @@ function isPidAlive(pid: number) {
   }
 }
 
-// 过期接管竞态:检测到死进程/过期锁后 rename 接管,rename 只有一个进程能成功
-// (第二个 rename ENOENT 被 catch,循环重试);归还时 token 归属校验保证不误删
-// 新持有者的锁文件(锁文件存在期间 openSync wx 必然失败,新持有者只能等 rm 之后)。
+// 锁获取协议:
+// - 正常竞争:openSync("wx") 单创建者,唯一持有者
+// - 死进程接管:持有者 PID 已死 → rename 原子接管(单胜者:第二个 rename ENOENT)
+// - 活进程持锁(即使超过 stale 阈值):**不接管**,等待至超时——超时接管
+//   存活进程会造成双写;慢持有者最终释放,或持有者死亡后自然可接管
+// - 失去所有权的进程:写原语 assertLockHeld 在每次落盘前校验 token,
+//   被接管/锁丢失立即中止写入(不依赖后续版本纠偏)
 async function acquireLock(lockPath: string): Promise<LockHandle | undefined> {
   const token = `${process.pid}-${randomUUID()}`
   const deadline = Date.now() + LOCK_TIMEOUT_MS
@@ -138,12 +142,12 @@ async function acquireLock(lockPath: string): Promise<LockHandle | undefined> {
       fs.writeSync(fd, token)
       return { fd, token, lockPath }
     } catch {
+      // 仅死进程接管;活进程(无论持锁多久)一律等待
       try {
         const holder = fs.readFileSync(lockPath, "utf8")
         const pid = Number(holder.split("-")[0])
         const dead = !Number.isFinite(pid) || pid <= 0 || !isPidAlive(pid)
-        const stale = Date.now() - fs.statSync(lockPath).mtimeMs > LOCK_STALE_MS
-        if (dead || stale) {
+        if (dead) {
           const taken = `${lockPath}.${randomUUID()}.stale`
           try {
             fs.renameSync(lockPath, taken)
@@ -349,11 +353,13 @@ export async function applyActionsDetailed(
   scopeID: MemoryScopeID,
   actions: MemoryAction[],
   version: number,
-  /** 批次开始时的 epoch 快照:clear 发生在批次期间时整批拒绝 */
+  /** 批次开始时的 epoch 快照(提取层传入);未传时锁内自取(始终当前) */
   batchEpoch?: number,
 ): Promise<ApplyResult> {
+  // 批次入口快照:提取开始时读,进锁后校验(与调用方快照一致才写)
+  const snapshot = batchEpoch ?? readEpoch(scopeID)
   return withProjectLock(scopeID, () => {
-    if (batchEpoch !== undefined && readEpoch(scopeID) !== batchEpoch) {
+    if (readEpoch(scopeID) !== snapshot) {
       return { applied: 0, rejections: actions.map((_, i) => ({ index: i, action: "?", topic: "?", reason: "scope-cleared" })) }
     }
     let applied = 0
@@ -429,9 +435,11 @@ export async function applyActionsDetailed(
           reject(index, "delete", actionTopic, "stale-version")
           return
         }
+        // 先写墓碑再删文件:rm 失败时墓碑已挡住复活(delete 中途故障不回退数据)
+        bury(tombstones, actionTopic, existing.version)
+        writeTombstones(scopeID, tombstones)
         assertLockHeld()
         fs.rmSync(topicFile(scopeID, actionTopic))
-        bury(tombstones, actionTopic, existing.version)
         rowMap.delete(actionTopic)
         applied++
         return
@@ -575,12 +583,12 @@ export function paths(scopeID: MemoryScopeID) {
 // - 墓碑挡住版本更早的迟到批次(原有机制)
 // - epoch 快照不匹配的在途批次整批拒绝(修复:清除期间开始提取的
 //   任务无法创建清除前尚不存在的 topic)
-// 测试观测:当前 scope 失效水位
+// 当前 scope 失效水位(提取层快照用)
 export function readEpochForTest(scopeID: MemoryScopeID) {
   return readEpoch(scopeID)
 }
 
-export function clear(scopeID: MemoryScopeID) {
+export function clear(scopeID: MemoryScopeID): boolean {
   try {
     withProjectLockSync(scopeID, () => {
       const rows = readRows(scopeID)
@@ -600,7 +608,11 @@ export function clear(scopeID: MemoryScopeID) {
       writeTombstones(scopeID, tombstones)
       bumpEpoch(scopeID)
     })
-  } catch {}
+    return true
+  } catch {
+    // 清除失败必须可感知(调用方决定是否重试)
+    return false
+  }
 }
 
 // clear 的同步锁版本(clear 本身是同步接口)

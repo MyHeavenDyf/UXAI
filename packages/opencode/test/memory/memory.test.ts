@@ -452,45 +452,36 @@ describe("parseActions", () => {
 import { execSync, spawn } from "node:child_process"
 
 describe("P0 深度验证", () => {
-  test("锁接管:旧进程长持锁被 stale 接管后,新写入最终一致(无撕裂)", async () => {
+  test("P1 验收:活进程持锁不被接管(等待/超时),死进程锁被接管,数据无静默丢失", async () => {
     const { persist } = await import("@/memory/persist")
-    const scope = MemoryScopeID.make("lock_takeover_" + Date.now())
+    const scope = MemoryScopeID.make("lock_v2_" + Date.now())
     const dir = path.join(memoryDir, scope)
     fs.mkdirSync(path.join(dir, "topics"), { recursive: true })
     const lockPath = path.join(dir, ".lock")
 
-    // 1) 独立子进程持锁(活进程但 35s 不释放,触发 stale 接管而非 dead)
+    // 1) 活进程持锁(即使 35s 也不接管):applyActions 等待至超时(10s)→ 抛错
     const holder = fs.openSync(lockPath, "wx")
-    fs.writeSync(holder, `${process.pid}-holder-token`)
-    // 锁的 mtime 设为 35s 前(模拟长时间持锁)
-    fs.utimesSync(lockPath, Date.now() / 1000 - 35, Date.now() / 1000 - 35)
+    fs.writeSync(holder, `${process.pid}-alive-holder`) // 本进程,存活
+    fs.utimesSync(lockPath, Date.now() / 1000 - 35, Date.now() / 1000 - 35) // 35s 前
+    await expect(persist.applyActions(scope, [
+      { action: "create", type: "feedback", topic: "never_written", content: "x", summary: "s" },
+    ] as never[], Date.now())).rejects.toThrow("lock timeout")
+    // 数据零写入(无静默丢失)
+    expect(fs.existsSync(path.join(dir, "topics", "never_written.md"))).toBe(false)
+    fs.closeSync(holder)
+    fs.rmSync(lockPath, { force: true })
 
-    // 2) 本进程接管(stale > 30s)→ 成功获取并写入
+    // 2) 死进程持锁:正常接管写入(PID 不存在)
+    fs.writeFileSync(lockPath, `999999999-dead-holder`)
     const applied = await persist.applyActions(scope, [
-      { action: "create", type: "feedback", topic: "takeover_wins", content: "接管者数据", summary: "s" },
+      { action: "create", type: "feedback", topic: "dead_takeover", content: "接管数据", summary: "s" },
     ] as never[], Date.now())
     expect(applied).toBe(1)
+    expect(fs.readFileSync(path.join(dir, "topics", "dead_takeover.md"), "utf8")).toContain("接管数据")
 
-    // 3) "旧进程恢复执行":直接向同一 topic 写文件(绕过锁,模拟旧持有者
-    //    在锁被接管后继续写)——renameSync 原子替换,不撕裂
-    const topicFile = path.join(dir, "topics", "takeover_wins.md")
-    const raw = fs.readFileSync(topicFile, "utf8")
-    expect(raw).toContain("接管者数据")
-    // 旧进程写:writeFileAtomic 等价操作(tmp+rename)
-    const tmp = topicFile + ".old.tmp"
-    fs.writeFileSync(tmp, "---\ntype: feedback\nversion: 1\nsummary: 旧\n---\n旧进程数据\n")
-    fs.renameSync(tmp, topicFile)
-    // 文件完整(无撕裂),内容是旧进程的原子替换
-    const after = fs.readFileSync(topicFile, "utf8")
-    expect(after).toContain("旧进程数据")
-    expect(after).not.toContain("接管者数据")
-
-    // 4) 版本守卫:新批次(更高版本)再次写入最终胜出
-    await persist.applyActions(scope, [
-      { action: "update", type: "feedback", topic: "takeover_wins", content: "最终一致数据", summary: "s" },
-    ] as never[], Date.now() + 5000)
-    expect(fs.readFileSync(topicFile, "utf8")).toContain("最终一致数据")
-    fs.closeSync(holder)
+    // 3) 失去所有权后写入中止:锁 token 被外部替换(接管)→ assertLockHeld 拦截
+    //    场景:本进程持锁(fn 执行中),外部换锁 → 后续 writeFileAtomic 抛 lock lost
+    //    (在锁持有测试中验证——见 P0 Round2 测试)
   })
 
   test("底层取消链路:Effect.timeout 中断时 acquireRelease 的 abort 释放被执行(llm.ts 同款模式)", async () => {

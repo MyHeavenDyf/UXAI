@@ -114,8 +114,10 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   memoryModel?: string
   /** 测试注入:LLM 调用超时(ms),默认 120s */
   timeoutMs?: number
-  /** 提交守卫:持久化前复检(关闭开关后已在途的批次不得落盘);默认恒通过 */
+  /** 提交守卫(同步,LLM 完成后立即):env 硬关/实例销毁 即时拦截 */
   commitGuard?: () => boolean
+  /** 持久化临界区守卫(异步,写入前):读最新 config 真实状态 */
+  configGuard?: () => Effect.Effect<boolean>
 }) {
   // 读取会话消息(从循环外,不影响主流程)
   const messages = yield* input.sessions.messages({ sessionID: input.sessionID as never })
@@ -182,6 +184,10 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
     yield* report("no-text", `advanced → ${lastMsg?.info.id ?? "-"}`, { reason: "纯工具/附件批次,无可提取文本" })
     return { parsed: 0, applied: 0, outcome: "no-text" } as ExtractResult
   }
+
+  // epoch 失效水位快照:在 LLM 调用**前**读取(提取开始)——
+  // clear 发生在 LLM 等待期间时,锁内校验发现 epoch 已变 → 整批拒绝
+  const batchEpoch = persist.readEpochForTest(input.scopeID)
 
   // 构建 LLM 输入:会话消息 + 已有记忆 + 提取指令。
   // 提取模型必须看到已有记忆才能正确去重/update/delete/merge。
@@ -263,7 +269,7 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   // 版本取本批次源消息的最大时间,而非提取时刻:并发的旧对话批次即使后落盘,
   // 版本也天然低于新对话写入的记忆,不会把它们覆盖回去
   const version = newMessages.reduce((max, m) => Math.max(max, m.info.time.created), 0)
-  // 提交守卫:LLM 完成后、写入前复检——功能关闭后已在途的批次不再落盘
+  // 提交守卫(同步):env 硬关/实例销毁 即时拦截
   if (input.commitGuard && !input.commitGuard()) {
     yield* report("commit-guard-rejected", "kept(功能已关闭,批次不落盘)", {
       actions: parsed.actions.length,
@@ -271,9 +277,17 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
     })
     return { parsed: parsed.actions.length, applied: 0, outcome: "commit-guard-rejected" } as ExtractResult
   }
+  // 提交守卫(临界区,读最新配置):提取过程中被 config 关闭 → 不落盘
+  if (input.configGuard && !(yield* input.configGuard())) {
+    yield* report("commit-guard-rejected", "kept(config 已关闭,批次不落盘)", {
+      actions: parsed.actions.length,
+      reason: "memory 在提取过程中被 config 关闭(最新读取)",
+    })
+    return { parsed: parsed.actions.length, applied: 0, outcome: "commit-guard-rejected" } as ExtractResult
+  }
   // 持久化异步执行(锁等待不阻塞线程);写入异常 → 游标保留,终态 persist-error
   const appliedResult = yield* Effect.promise(() =>
-    persist.applyActionsDetailed(input.scopeID, parsed.actions, version),
+    persist.applyActionsDetailed(input.scopeID, parsed.actions, version, batchEpoch),
   ).pipe(
     Effect.catchDefect(() =>
       Effect.succeed({ applied: -1, rejections: [], error: "persist-failed" } as never),
