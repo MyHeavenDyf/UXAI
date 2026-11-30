@@ -1488,7 +1488,7 @@ describe("memory e2e: cross-session pipeline", () => {
               provider,
               llm: llmSvc,
               sessions,
-              configGuard: () => Effect.succeed(false), // 临界区返回"已关闭"
+              configGuard: () => false, // 临界区返回"已关闭"
             })
             expect(result.outcome).toBe("commit-guard-rejected")
             expect(result.applied).toBe(0)

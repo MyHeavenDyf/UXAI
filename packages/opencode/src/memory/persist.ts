@@ -105,6 +105,8 @@ export function redactSecrets(value: string) {
 
 function writeFileAtomic(file: string, content: string) {
   assertLockHeld()
+  // 所有写入口的父目录链符号链接检查(与读侧统一):防写逃逸
+  if (!assertRealDir(path.dirname(file))) throw new Error("memory write escaped: symlink in path")
   const tmp = `${file}.${randomUUID().slice(0, 8)}.tmp`
   fs.writeFileSync(tmp, content)
   assertLockHeld() // 写 tmp 后锁仍归属才 rename(接管窗口内旧持有者不再落盘)
@@ -208,6 +210,9 @@ function readRows(scopeID: MemoryScopeID): MemoryRow[] {
   if (!fs.existsSync(dir)) return []
   // 父目录链符号链接检查(scope 根 / topics):任一级为 symlink 拒读(路径逃逸)
   if (!assertRealDir(dir)) return []
+  // 墓碑视图:墓碑写入成功但文件删除失败(部分故障)时,
+  // 已墓碑的 topic 不得回流到 rows(不进索引/摘要/注入)——防止已删除记忆复活
+  const tombstones = readTombstones(scopeID)
   return fs
     .readdirSync(dir)
     .filter((name) => name.endsWith(".md"))
@@ -221,6 +226,8 @@ function readRows(scopeID: MemoryScopeID): MemoryRow[] {
       } catch {
         return []
       }
+      const topicName = name.slice(0, -3)
+      if (tombstones[topicName] !== undefined) return [] // 已墓碑:不复活
       try {
         const raw = fs.readFileSync(path.join(dir, name), "utf8")
         const end = raw.indexOf("\n---", 4)
@@ -291,7 +298,9 @@ const epochFile = (scopeID: MemoryScopeID) => path.join(projectDir(scopeID), ".e
 
 function readEpoch(scopeID: MemoryScopeID): number {
   try {
-    return Number(fs.readFileSync(epochFile(scopeID), "utf8")) || 0
+    const f = epochFile(scopeID)
+    if (fs.lstatSync(f).isSymbolicLink()) return 0 // 逃逸防护:拒绝跟随
+    return Number(fs.readFileSync(f, "utf8")) || 0
   } catch {
     return 0
   }
@@ -310,6 +319,7 @@ function readTombstones(scopeID: MemoryScopeID): Tombstones {
   try {
     const file = tombstoneFile(scopeID)
     if (!fs.existsSync(file)) return {}
+    if (fs.lstatSync(file).isSymbolicLink()) return {} // 逃逸防护:拒绝跟随
     const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf8"))
     if (!parsed || typeof parsed !== "object") return {}
     const out: Tombstones = {}
@@ -345,8 +355,9 @@ export async function applyActions(
   actions: MemoryAction[],
   version: number,
   batchEpoch?: number,
+  inLockGuard?: () => boolean,
 ): Promise<number> {
-  return (await applyActionsDetailed(scopeID, actions, version, batchEpoch)).applied
+  return (await applyActionsDetailed(scopeID, actions, version, batchEpoch, inLockGuard)).applied
 }
 
 export async function applyActionsDetailed(
@@ -355,12 +366,19 @@ export async function applyActionsDetailed(
   version: number,
   /** 批次开始时的 epoch 快照(提取层传入);未传时锁内自取(始终当前) */
   batchEpoch?: number,
+  /** 持久化临界区内的最终守卫(锁内调用):返回 false 整批拒绝——
+   *  关闭开关/实例销毁的检查在持锁状态下执行,无 TOCTOU 窗口 */
+  inLockGuard?: () => boolean,
 ): Promise<ApplyResult> {
   // 批次入口快照:提取开始时读,进锁后校验(与调用方快照一致才写)
   const snapshot = batchEpoch ?? readEpoch(scopeID)
   return withProjectLock(scopeID, () => {
     if (readEpoch(scopeID) !== snapshot) {
       return { applied: 0, rejections: actions.map((_, i) => ({ index: i, action: "?", topic: "?", reason: "scope-cleared" })) }
+    }
+    // 锁内最终守卫:真实临界区中的有效性校验(关闭/实例销毁即时生效)
+    if (inLockGuard && !inLockGuard()) {
+      return { applied: 0, rejections: actions.map((_, i) => ({ index: i, action: "?", topic: "?", reason: "guard-rejected" })) }
     }
     let applied = 0
     const rejections: Rejection[] = []
@@ -505,6 +523,7 @@ export function readCursor(scopeID: MemoryScopeID, sessionID: string): string | 
   try {
     const file = cursorFile(scopeID, sessionID)
     if (!fs.existsSync(file)) return undefined
+    if (fs.lstatSync(file).isSymbolicLink()) return undefined // 逃逸防护
     return fs.readFileSync(file, "utf8").trim() || undefined
   } catch {
     return undefined
@@ -524,11 +543,18 @@ export function writeCursor(scopeID: MemoryScopeID, sessionID: string, messageID
 
 export function buildInjection(scopeID: MemoryScopeID, budget: number): string | undefined {
   try {
-    const file = indexFile(scopeID)
-    if (!fs.existsSync(file)) return undefined
-    // MEMORY.md 本身被替换为 symlink,或父目录链(scope 根)为 symlink 时拒绝注入
-    if (fs.lstatSync(file).isSymbolicLink() || !assertRealDir(path.dirname(file))) return undefined
-    const index = fs.readFileSync(file, "utf8")
+    // 从 readRows(墓碑/symlink 过滤后)构建注入内容——与索引重建同源,
+    // 墓碑写入成功但文件删除失败的 topic 不会回流到注入。
+    // 数据源是 topics 文件(而非缓存 MEMORY.md):文件即真相
+    const rows = readRows(scopeID)
+    if (rows.length === 0) return undefined
+    const lines = rows
+      .filter((r) => r.type === "user" || r.type === "feedback")
+      .sort((a, b) => b.version - a.version)
+      .concat(rows.filter((r) => r.type !== "user" && r.type !== "feedback").sort((a, b) => b.version - a.version))
+      .map((row) => `- (${row.type}) ${row.topic}: ${row.type === "user" || row.type === "feedback" ? flatten(row.content) : row.summary}`)
+    const index = ["# Memory", "", ...lines, ""].join("\n")
+    if (index.trim() === "# Memory") return undefined // 无有效记忆不注入
     // 注入前二次脱敏:写入侧有校验,但历史数据/用户手编文件可绕过——
     // 落盘内容进入任何模型前一律过滤(persist 拒写 + 注入脱敏双保险)
     const safe = redactSecrets(index)
@@ -591,20 +617,22 @@ export function readEpochForTest(scopeID: MemoryScopeID) {
 export function clear(scopeID: MemoryScopeID): boolean {
   try {
     withProjectLockSync(scopeID, () => {
+      // 选择性清除:只删数据文件(topics/*.md 与索引),保留锁、epoch、
+      // 目录结构——锁与失效元数据全程不消失,assertLockHeld 不会误判
       const rows = readRows(scopeID)
       const tombstones: Tombstones = {}
       for (const row of rows) bury(tombstones, row.topic, row.version)
-      // 删目录前保留锁文件:rmSync 后立即恢复,否则 assertLockHeld(ENOENT)
-      // 会把 clear 内部的墓碑/水位写入误判为"锁丢失"
-      const lock = lockFile(scopeID)
-      const heldToken = activeLock?.token
-      fs.rmSync(projectDir(scopeID), { recursive: true, force: true })
-      fs.mkdirSync(projectDir(scopeID), { recursive: true })
-      if (heldToken) {
-        const fd = fs.openSync(lock, "wx")
-        fs.writeSync(fd, heldToken)
-        fs.closeSync(fd)
+      for (const row of rows) {
+        try {
+          const f = topicFile(scopeID, row.topic)
+          if (fs.lstatSync(f).isSymbolicLink()) fs.rmSync(f, { force: true })
+          else fs.rmSync(f, { force: true })
+        } catch {}
       }
+      // 清索引(重建为空)与游标
+      try { fs.rmSync(indexFile(scopeID), { force: true }) } catch {}
+      try { fs.rmSync(cursorsDir(scopeID), { recursive: true, force: true }) } catch {}
+      // 墓碑(挡复活)+ epoch(挡在途批次)
       writeTombstones(scopeID, tombstones)
       bumpEpoch(scopeID)
     })

@@ -77,6 +77,8 @@ export function start(
     // 关闭 workerScope(中断订阅/在途提取/trailing 定时器)并注销 disposer,
     // 幂等,杜绝注册表累积与悬挂 Scope。
     let instanceAlive = true
+    // 临界区守卫的同步 config 缓存(每轮 run 前刷新,锁内检查引用)
+    let latestConfigEnabled = true
     const workerScope = yield* Scope.make()
     const directory = yield* InstanceState.directory
     let off: () => void = () => {}
@@ -124,6 +126,10 @@ export function start(
         if (session.parentID) return
         // 记忆作用域独立于全局 projectID:按会话目录派生,会话/项目身份不受 memory 影响
         const scope = scopeID(session.directory)
+        // 同步 config 缓存刷新(临界区守卫的锁内检查用):
+        // run 开始时读最新 config,configGuard 闭包引用此值
+        const cfgNow = (yield* services.config.get()).memory
+        latestConfigEnabled = !memoryDisabled(cfgNow)
         log.info("extracting memory", { sessionID, scope })
 
         // 完全静默:失败(failure)与缺陷(defect)都不许打断调度——
@@ -139,15 +145,11 @@ export function start(
           memoryModel: cfg?.model,
           timeoutMs,
           // 提交守卫:LLM 完成后、写入前复检开关——已关闭则已在途批次不落盘
-          // 提交守卫(同步:env 硬关 + 实例存活即时拦截)
+          // 提交守卫(同步快速路径:env 硬关 + 实例存活即时拦截)
           commitGuard: () => instanceAlive && !Flag.OCTO_DISABLE_MEMORY,
-          // 临界区守卫(读最新 config:提取过程中关闭 → 在途批次不落盘)
-          configGuard: () =>
-            Effect.gen(function* () {
-              if (!instanceAlive) return false
-              const cfg = (yield* services.config.get()).memory
-              return !memoryDisabled(cfg)
-            }),
+          // 临界区守卫(锁内真实临界区调用):实例存活 + env 硬关,
+          // config 开关状态由 worker 每轮刷新的同步缓存提供
+          configGuard: () => instanceAlive && !Flag.OCTO_DISABLE_MEMORY && latestConfigEnabled,
         }).pipe(
           Effect.catchDefect(() => Effect.succeed({ parsed: 0, applied: 0, skipped: 0 })),
           Effect.catch(() => Effect.succeed({ parsed: 0, applied: 0, skipped: 0 })),

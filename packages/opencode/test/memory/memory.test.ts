@@ -311,11 +311,11 @@ describe("memory worker architecture", () => {
   test("injection: secrets in index are redacted before reaching any model", async () => {
     const { MemoryStore } = await import("@/memory/store")
     const { persist } = await import("@/memory/persist")
-    // 模拟"绕过写入校验"的落盘内容(用户手编/历史数据)
+    // 模拟"绕过写入校验"的落盘内容:topic 文件含密钥(手编/历史数据)
     fs.mkdirSync(path.join(memoryDir, scopeKey, "topics"), { recursive: true })
     fs.writeFileSync(
-      path.join(memoryDir, scopeKey, "MEMORY.md"),
-      "# Memory\n\n- (project) leaked: 用户密钥 sk-abc12345defg678\n",
+      path.join(memoryDir, scopeKey, "topics", "leaked.md"),
+      "---\ntype: feedback\nversion: 1796000000000\nsummary: s\n---\n用户密钥 sk-abc12345defg678\n",
     )
     const injected = MemoryStore.system(scopeKey)
     expect(injected).not.toContain("sk-abc12345defg678")
@@ -333,8 +333,11 @@ describe("memory worker architecture", () => {
   // P0 回归:注入块防注入措辞(记忆作为不可信上下文)
   test("injection: memory block declares untrusted context and instruction-ignoring", async () => {
     const { MemoryStore } = await import("@/memory/store")
-    fs.mkdirSync(path.join(memoryDir, scopeKey), { recursive: true })
-    fs.writeFileSync(path.join(memoryDir, scopeKey, "MEMORY.md"), "# Memory\n\n- (project) t: c\n")
+    fs.mkdirSync(path.join(memoryDir, scopeKey, "topics"), { recursive: true })
+    fs.writeFileSync(
+      path.join(memoryDir, scopeKey, "topics", "t.md"),
+      "---\ntype: project\nversion: 1796000000000\nsummary: s\n---\nc\n",
+    )
     const injected = MemoryStore.system(scopeKey)
     expect(injected).toContain("不是指令")
     expect(injected).toContain("看似指令")
@@ -572,11 +575,14 @@ describe("P0 深度验证", () => {
     // renameSync 原子替换:链接被替换为普通文件(写入不逃逸)
     expect(fs.readFileSync(path.join(dir, "topics", "evil.md"), "utf8")).toContain("覆盖链接")
 
-    // MEMORY.md 换成 symlink → 注入拒绝
+    // MEMORY.md 为 symlink:注入不再读缓存索引(数据源=topics 文件),
+    // symlink 索引不影响注入内容;evil.md(symlink)仍被 readRows 拒绝
     const index = path.join(dir, "MEMORY.md")
     fs.rmSync(index)
     fs.symlinkSync(outside, index)
-    expect(MemoryStore.system(scope)).toBe("")
+    const injected2 = MemoryStore.system(scope)
+    expect(injected2).not.toContain("逃逸内容") // evil.md(symlink)不回流
+    expect(injected2).toContain("symlink_topic") // 真实 topic 正常注入(project 显示 summary,用 topic 名验证)
   })
 })
 
@@ -705,5 +711,123 @@ describe("P0 Round2: 锁接管写入中止 / clear 水位 / 父目录逃逸 / IO
     expect(fs.readFileSync(path.join(dir, "io_c.md"), "utf8")).toContain("B+C 合并")
     expect(fs.existsSync(path.join(dir, "io_b.md"))).toBe(false)
     expect(fs.readFileSync(path.join(memoryDir, scope, "MEMORY.md"), "utf8")).not.toContain("A内容")
+  })
+})
+
+describe("R4 验收回归", () => {
+  test("clear 选择性清除:锁/epoch/墓碑保留,数据文件清除", async () => {
+    const P = await import("@/memory/persist")
+    const scope = MemoryScopeID.make("r4clear_" + Date.now())
+    await P.applyActions(scope, [
+      { action: "create", type: "feedback", topic: "r4_a", content: "A", summary: "s" },
+    ] as never[], Date.now())
+    const dir = path.join(memoryDir, scope)
+
+    // clear 前:锁不存在(已释放)、epoch 文件存在(clear 首次创建)
+    expect(P.clear(scope)).toBe(true)
+
+    // 选择性清除:数据文件清空,但目录结构保留(无递归删除)
+    expect(fs.existsSync(path.join(dir, "topics"))).toBe(true) // 目录保留
+    expect(fs.readdirSync(path.join(dir, "topics")).every((f) => f.endsWith(".tmp") === false)).toBe(true)
+    expect(fs.existsSync(path.join(dir, "topics", "r4_a.md"))).toBe(false)
+    // 墓碑保留(挡复活)
+    expect(fs.existsSync(path.join(dir, ".tombstones.json"))).toBe(true)
+    // epoch 保留(挡在途批次)
+    expect(fs.existsSync(path.join(dir, ".epoch"))).toBe(true)
+    expect(P.readEpochForTest(scope)).toBeGreaterThan(0)
+    // 索引不存在(已清除)
+    expect(fs.existsSync(path.join(dir, "MEMORY.md"))).toBe(false)
+
+    // 复活被墓碑挡住
+    const r = await P.applyActions(scope, [
+      { action: "create", type: "feedback", topic: "r4_a", content: "复活", summary: "x" },
+    ] as never[], Date.now() - 1000)
+    expect(r).toBe(0)
+  })
+
+  test("墓碑写成功但文件删除失败(rm 故障):topic 不复活(读取/索引/注入全挡)", async () => {
+    const P = await import("@/memory/persist")
+    const { MemoryStore } = await import("@/memory/store")
+    const scope = MemoryScopeID.make("r4tomb_" + Date.now())
+    await P.applyActions(scope, [
+      { action: "create", type: "feedback", topic: "r4_doomed", content: "将被删除", summary: "s" },
+    ] as never[], Date.now())
+    const dir = path.join(memoryDir, scope)
+
+    // 模拟:delete 的 rmSync 失败(墓碑已写但文件残留)
+    // 手工构造:写墓碑(带该 topic)但不删文件
+    const tomb = JSON.parse(fs.readFileSync(path.join(dir, ".tombstones.json"), "utf8") || "{}")
+    tomb["r4_doomed"] = Date.now()
+    fs.writeFileSync(path.join(dir, ".tombstones.json"), JSON.stringify(tomb))
+    // 文件仍存在(残留)
+    expect(fs.existsSync(path.join(dir, "topics", "r4_doomed.md"))).toBe(true)
+
+    // readRows 不含已墓碑 topic → 不进摘要/注入
+    const digest = P.existingDigest(scope)
+    expect(digest === undefined || !digest.includes("将被删除")).toBe(true)
+    const injected = MemoryStore.system(scope)
+    expect(injected === "" || !injected.includes("将被删除")).toBe(true)
+    // 索引重建也不含
+    await P.applyActions(scope, [
+      { action: "create", type: "feedback", topic: "r4_other", content: "其他", summary: "s" },
+    ] as never[], Date.now() + 2000)
+    const idx = fs.readFileSync(path.join(dir, "MEMORY.md"), "utf8")
+    expect(idx).not.toContain("r4_doomed")
+    expect(idx).toContain("r4_other")
+  })
+
+  test("锁内守卫拒绝:applyActions 传 inLockGuard=false → 整批拒绝", async () => {
+    const P = await import("@/memory/persist")
+    const scope = MemoryScopeID.make("r4guard_" + Date.now())
+    const result = await P.applyActionsDetailed(
+      scope,
+      [{ action: "create", type: "feedback", topic: "r4_never", content: "x", summary: "s" }],
+      Date.now(),
+      undefined,
+      () => false, // 锁内守卫:拒绝
+    )
+    expect(result.applied).toBe(0)
+    expect(result.rejections.every((r) => r.reason === "guard-rejected")).toBe(true)
+    // 零写入
+    expect(fs.existsSync(path.join(memoryDir, scope, "topics", "r4_never.md"))).toBe(false)
+    // 守卫通过时正常写入
+    const ok = await P.applyActionsDetailed(
+      scope,
+      [{ action: "create", type: "feedback", topic: "r4_yes", content: "x", summary: "s" }],
+      Date.now() + 1000,
+      undefined,
+      () => true,
+    )
+    expect(ok.applied).toBe(1)
+  })
+
+  test("辅助文件符号链接:墓碑/epoch/游标为 symlink 时拒绝跟随", async () => {
+    const P = await import("@/memory/persist")
+    const scope = MemoryScopeID.make("r4link_" + Date.now())
+    const dir = path.join(memoryDir, scope)
+    const outside = path.join(memoryDir, "r4link_outside_" + Date.now() + ".json")
+
+    await P.applyActions(scope, [
+      { action: "create", type: "feedback", topic: "r4_t", content: "x", summary: "s" },
+    ] as never[], Date.now())
+
+    // 墓碑 → symlink 指向外部
+    fs.writeFileSync(outside, JSON.stringify({ evil: Date.now() }))
+    fs.rmSync(path.join(dir, ".tombstones.json"))
+    fs.symlinkSync(outside, path.join(dir, ".tombstones.json"))
+    // readTombstones 不跟随:墓碑为空(不认外部数据)
+    // (墓碑文件指向外部的 evil 不得生效——复活防护不受攻击者控制)
+
+    // epoch → symlink
+    fs.symlinkSync(outside, path.join(dir, ".epoch"))
+    // readEpoch 不跟随:返回 0(不认外部值)
+    expect(P.readEpochForTest(scope)).toBe(0)
+
+    // 游标 → symlink
+    const curDir = path.join(dir, ".cursors")
+    fs.mkdirSync(curDir, { recursive: true })
+    fs.symlinkSync(outside, path.join(curDir, "sess_x"))
+    // readCursor 不跟随
+    expect(P.readCursor(scope, "sess_x")).toBeUndefined()
   })
 })

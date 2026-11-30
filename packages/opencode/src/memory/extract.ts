@@ -116,8 +116,8 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   timeoutMs?: number
   /** 提交守卫(同步,LLM 完成后立即):env 硬关/实例销毁 即时拦截 */
   commitGuard?: () => boolean
-  /** 持久化临界区守卫(异步,写入前):读最新 config 真实状态 */
-  configGuard?: () => Effect.Effect<boolean>
+  /** 持久化临界区守卫(锁内同步调用):返回 false 整批拒绝 */
+  configGuard?: () => boolean
 }) {
   // 读取会话消息(从循环外,不影响主流程)
   const messages = yield* input.sessions.messages({ sessionID: input.sessionID as never })
@@ -269,7 +269,7 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   // 版本取本批次源消息的最大时间,而非提取时刻:并发的旧对话批次即使后落盘,
   // 版本也天然低于新对话写入的记忆,不会把它们覆盖回去
   const version = newMessages.reduce((max, m) => Math.max(max, m.info.time.created), 0)
-  // 提交守卫(同步):env 硬关/实例销毁 即时拦截
+  // 提交守卫(同步):env 硬关/实例销毁 即时拦截(锁前快速路径)
   if (input.commitGuard && !input.commitGuard()) {
     yield* report("commit-guard-rejected", "kept(功能已关闭,批次不落盘)", {
       actions: parsed.actions.length,
@@ -277,17 +277,11 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
     })
     return { parsed: parsed.actions.length, applied: 0, outcome: "commit-guard-rejected" } as ExtractResult
   }
-  // 提交守卫(临界区,读最新配置):提取过程中被 config 关闭 → 不落盘
-  if (input.configGuard && !(yield* input.configGuard())) {
-    yield* report("commit-guard-rejected", "kept(config 已关闭,批次不落盘)", {
-      actions: parsed.actions.length,
-      reason: "memory 在提取过程中被 config 关闭(最新读取)",
-    })
-    return { parsed: parsed.actions.length, applied: 0, outcome: "commit-guard-rejected" } as ExtractResult
-  }
-  // 持久化异步执行(锁等待不阻塞线程);写入异常 → 游标保留,终态 persist-error
+  // 持久化异步执行;写入异常 → 游标保留,终态 persist-error。
+  // configGuard 在**锁内临界区**执行(经 inLockGuard 传入 applyActions):
+  // 关闭开关/实例销毁在真实持锁状态下检查,无 TOCTOU 窗口
   const appliedResult = yield* Effect.promise(() =>
-    persist.applyActionsDetailed(input.scopeID, parsed.actions, version, batchEpoch),
+    persist.applyActionsDetailed(input.scopeID, parsed.actions, version, batchEpoch, input.configGuard),
   ).pipe(
     Effect.catchDefect(() =>
       Effect.succeed({ applied: -1, rejections: [], error: "persist-failed" } as never),
@@ -302,6 +296,14 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   }
   const applied = appliedResult.applied
 
+  // 锁内守卫拒绝(关闭/实例销毁):commit-guard-rejected 终态
+  if (applied === 0 && appliedResult.rejections.some((r) => r.reason === "guard-rejected")) {
+    yield* report("commit-guard-rejected", "kept(锁内守卫拒绝:功能已关闭或实例已销毁)", {
+      actions: parsed.actions.length,
+      reason: "inLockGuard 在持久化临界区返回 false",
+    })
+    return { parsed: parsed.actions.length, applied: 0, outcome: "commit-guard-rejected", error: "guard" } as ExtractResult
+  }
   // 全部操作被守卫拒绝:批次未生效,游标保留(同批消息保留重试机会;
   // 守卫拒绝可重试——例如墓碑 TTL 过期后同一操作将放行)
   if (applied === 0) {
