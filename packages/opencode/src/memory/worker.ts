@@ -9,6 +9,7 @@ import type { Config } from "@/config/config"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { extract } from "./extract"
 import { scopeID } from "./persist"
+import { disabled as memoryDisabled } from "./store"
 import { InstanceState } from "@/effect/instance-state"
 import { registerDisposer } from "@/effect/instance-registry"
 import * as Log from "@opencode-ai/core/util/log"
@@ -60,17 +61,19 @@ export function start(services: {
     const runs = new Map<string, RunState>()
     const limit = new Limit(MAX_CONCURRENT_SESSIONS)
 
-    // 专属作用域:实例销毁(dispose/reload)时经 registerDisposer 关闭——
-    // 订阅消费、在途提取、trailing 定时器全部中断,不留悬挂定时器、不重复调度。
-    // 调用方 Scope(层/测试)关闭时注销 disposer 兜底。
+    // 专属作用域 + 统一销毁路径:实例销毁(dispose/reload,经 registerDisposer)
+    // 与调用方 Scope 关闭(层/测试 finalizer)都执行同一个 teardown——
+    // 关闭 workerScope(中断订阅/在途提取/trailing 定时器)并注销 disposer,
+    // 幂等,杜绝注册表累积与悬挂 Scope。
     const workerScope = yield* Scope.make()
     const directory = yield* InstanceState.directory
-    const off = registerDisposer((dir) =>
-      dir !== directory
-        ? Promise.resolve()
-        : Effect.runPromise(Scope.close(workerScope, Exit.void)).catch(() => undefined),
-    )
-    yield* Effect.addFinalizer(() => Effect.sync(off))
+    let off: () => void = () => {}
+    const teardown = () => {
+      off()
+      return Effect.runPromise(Scope.close(workerScope, Exit.void)).catch(() => undefined)
+    }
+    off = registerDisposer((dir) => (dir !== directory ? Promise.resolve() : teardown()))
+    yield* Effect.addFinalizer(() => Effect.promise(teardown))
     const fork = <A, E>(effect: Effect.Effect<A, E, Scope.Scope>) => Effect.forkIn(workerScope)(effect)
 
     const timer: (sessionID: string, delay: number) => Effect.Effect<void, never, Scope.Scope> = Effect.fnUntraced(function* (sessionID: string, delay: number) {
@@ -94,7 +97,7 @@ export function start(services: {
         // 执行前复检开关:信号量排队期间 memory 可能已被关闭
         if (Flag.OCTO_DISABLE_MEMORY) return
         const cfg = (yield* services.config.get()).memory
-        if (cfg?.enabled === false) return
+        if (memoryDisabled(cfg)) return
         const session = yield* services.sessions.get(sessionID as never).pipe(
           Effect.catch(() => Effect.succeed(undefined)),
         )
@@ -151,7 +154,7 @@ export function start(services: {
     const handle: (sessionID: string) => Effect.Effect<void, never, Scope.Scope> = Effect.fnUntraced(function* (sessionID: string) {
       if (Flag.OCTO_DISABLE_MEMORY) return
       const cfg = (yield* services.config.get()).memory
-      if (cfg?.enabled === false) return
+      if (memoryDisabled(cfg)) return
       const intervalMs = (cfg?.extraction_interval_seconds ?? DEFAULT_INTERVAL_SECONDS) * 1000
 
       const st = runs.get(sessionID) ?? { running: false, pending: false, scheduled: false, lastRun: 0, intervalMs }

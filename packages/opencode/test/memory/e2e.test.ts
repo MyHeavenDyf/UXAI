@@ -50,7 +50,8 @@ import { MemoryStore } from "@/memory/store"
 import { InstanceStore } from "@/project/instance-store"
 import { InstanceBootstrap } from "@/project/bootstrap"
 import * as Observability from "@opencode-ai/core/effect/observability"
-import { tmpdirScoped, provideTmpdirServer, disposeAllInstances } from "../fixture/fixture"
+import { tmpdirScoped, provideTmpdirServer, disposeAllInstances, reloadTestInstance } from "../fixture/fixture"
+import { disposerCount } from "@/effect/instance-registry"
 import { TestLLMServer } from "../lib/llm-server"
 import { testEffect } from "../lib/effect"
 
@@ -195,9 +196,10 @@ const cfg = {
   },
 }
 
-function providerCfg(url: string) {
+function providerCfg(url: string, memory: Record<string, unknown> = { enabled: true }) {
   return {
     ...cfg,
+    memory,
     provider: {
       ...cfg.provider,
       test: {
@@ -328,7 +330,7 @@ describe("memory e2e: cross-session pipeline", () => {
             const sessions = yield* Session.Service
 
             // 会话 1:主回复 + 提取回复(mock 队列按顺序消费,标题请求自动应答)
-            yield* llm.text("好的,记住了")
+            yield* llm.text("好的,记住了", { usage: { input: 100, output: 50 } })
             yield* llm.text(
               JSON.stringify([
                 {
@@ -350,6 +352,11 @@ describe("memory e2e: cross-session pipeline", () => {
             })
             const result1 = yield* prompt.loop({ sessionID: chat1.id })
             expect(result1.info.role).toBe("assistant")
+            // Token 统计不受后台提取干扰:恰好等于主回复的 usage(提取零贡献)
+            if (result1.info.role === "assistant") {
+              expect(result1.info.tokens.input).toBe(100)
+              expect(result1.info.tokens.output).toBe(50)
+            }
 
             // idle 事件驱动 worker 在后台提取;落盘即完成信号
             const memoryDir = path.join(Global.Path.data, "memory", persist.scopeID(chat1.directory))
@@ -400,6 +407,8 @@ describe("memory e2e: cross-session pipeline", () => {
               db.select({ project_id: SessionTable.project_id }).from(SessionTable).where(eq(SessionTable.id, chat1.id)).get(),
             )
             expect(row?.project_id).toBe(chat1.projectID)
+            // 提取不向会话写入任何消息:原有对话数据零污染
+            expect((yield* sessions.messages({ sessionID: chat1.id })).length).toBe(2)
           }),
         { git: true, config: (url) => providerCfg(url) },
       ),
@@ -878,7 +887,7 @@ describe("memory e2e: cross-session pipeline", () => {
             // 旧实现此 idle 被永久丢弃,trailing_b 永不出现
             expect(yield* waitForFile(path.join(memoryDir, "topics", "trailing_b.md"), 8000)).toBe(true)
           }),
-        { git: true, config: (url) => ({ ...providerCfg(url), memory: { extraction_interval_seconds: 1 } }) },
+        { git: true, config: (url) => providerCfg(url, { enabled: true, extraction_interval_seconds: 1 }) },
       ),
     60_000,
   )
@@ -925,7 +934,7 @@ describe("memory e2e: cross-session pipeline", () => {
             deferred.resolve()
             expect(yield* waitForFile(path.join(memoryDir, "topics", "slow_topic_a.md"), 8000)).toBe(true)
           }),
-        { git: true, config: (url) => ({ ...providerCfg(url), memory: { extraction_interval_seconds: 1 } }) },
+        { git: true, config: (url) => providerCfg(url, { enabled: true, extraction_interval_seconds: 1 }) },
       ),
     60_000,
   )
@@ -1009,7 +1018,7 @@ describe("memory e2e: cross-session pipeline", () => {
             yield* Effect.sleep("1.5 seconds")
             expect(extractions(yield* llm.inputs)).toBe(afterFirst)
           }),
-        { git: true, config: (url) => ({ ...providerCfg(url), memory: { extraction_interval_seconds: 1 } }) },
+        { git: true, config: (url) => providerCfg(url, { enabled: true, extraction_interval_seconds: 1 }) },
       ),
     60_000,
   )
@@ -1049,7 +1058,84 @@ describe("memory e2e: cross-session pipeline", () => {
             expect(yield* llm.pending).toBe(1)
             expect(fs.existsSync(path.join(Global.Path.data, "memory", persist.scopeID(chat.directory), ".cursors"))).toBe(false)
           }),
-        { git: true, config: (url) => ({ ...providerCfg(url), memory: { enabled: false } }) },
+        { git: true, config: (url) => providerCfg(url, { enabled: false }) },
+      ),
+    60_000,
+  )
+
+  it.live(
+    "默认关闭:未配置 memory 时不注入、不提取(首次合入零升级风险)",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            yield* bootWorker()
+            const prompt = yield* SessionPrompt.Service
+            const sessions = yield* Session.Service
+            const chat = yield* sessions.create({ title: "default-off" })
+            yield* Effect.promise(() =>
+              persist.applyActions(
+                persist.scopeID(chat.directory),
+                [{ action: "create", type: "feedback", topic: "default_off_probe", content: "不应注入", summary: "x" }],
+                Date.now(),
+              ),
+            )
+
+            yield* llm.text("ok") // 主回复
+            yield* llm.text("[]") // 若 worker 违规提取会消费此回复
+            yield* prompt.prompt({
+              sessionID: chat.id,
+              agent: "build",
+              noReply: true,
+              parts: [{ type: "text", text: "默认关闭探针:随便说" }],
+            })
+            const result = yield* prompt.loop({ sessionID: chat.id })
+            expect(result.info.role).toBe("assistant")
+
+            expect(systemOf(findHit(yield* llm.inputs, "默认关闭探针"))).not.toContain("<memory>")
+            yield* Effect.sleep("1 seconds")
+            expect(yield* llm.pending).toBe(1)
+            expect(fs.existsSync(path.join(Global.Path.data, "memory", persist.scopeID(chat.directory), ".cursors"))).toBe(false)
+          }),
+        { git: true, config: (url) => ({ ...providerCfg(url), memory: undefined }) },
+      ),
+    60_000,
+  )
+
+  it.live(
+    "连续 reload 不累积 disposer:销毁即关 Scope 并注销(统一销毁路径)",
+    () =>
+      provideTmpdirServer(
+        ({ dir, llm }) =>
+          Effect.gen(function* () {
+            const bus = yield* Bus.Service
+            const sessions = yield* Session.Service
+            const chat = yield* sessions.create({ title: "reload" })
+            const memoryDir = path.join(Global.Path.data, "memory", persist.scopeID(chat.directory))
+            // 预热:首次 disposeAll 会惰性构建 AppRuntime 全图(一次性注册一批
+            // InstanceState 缓存的 disposer),先触发掉再取基线,避免基线漂移
+            yield* Effect.promise(() => disposeAllInstances())
+            const baseline = disposerCount()
+
+            for (let i = 0; i < 3; i++) {
+              // 每轮 reload:实例回到 store 缓存,销毁路径才会触达本目录
+              yield* Effect.promise(() => reloadTestInstance({ directory: dir }))
+              yield* bootWorker()
+              const u = yield* user(chat.id, `第${i}批:记住 reload_topic_${i}`)
+              yield* assistant(chat.id, u.id)
+              yield* llm.text(
+                JSON.stringify([
+                  { action: "create", type: "feedback", topic: `reload_topic_${i}`, content: "x", summary: "s" },
+                ]),
+              )
+              yield* bus.publish(SessionStatus.Event.Idle, { sessionID: chat.id })
+              expect(yield* waitForFile(path.join(memoryDir, "topics", `reload_topic_${i}.md`))).toBe(true)
+              // 销毁:teardown 关闭 workerScope 并注销 disposer——注册表回落基线,无累积
+              yield* Effect.promise(() => disposeAllInstances())
+              expect(disposerCount()).toBe(baseline)
+            }
+          }),
+        { git: true, config: (url) => providerCfg(url) },
       ),
     60_000,
   )

@@ -81,6 +81,10 @@
 | 符号链接 | 会话目录经 realpath 归一化(AppFileSystem.resolve)后哈希——同一物理目录无论经何种链接打开,记忆同一份 |
 | git 与非 git | 无差异:身份永远由目录路径派生,git 状态/安装与否不影响 |
 
+## 销毁路径(统一)
+
+实例销毁(dispose/reload,经 instance-registry)与调用方 Scope 关闭(层/测试 finalizer)执行**同一个 teardown**:关闭 worker 专属 Scope(中断订阅/在途提取/trailing 定时器)+ 注销 disposer,幂等——反复 reload 零累积、零悬挂(有回归测试)。
+
 ## 与主 Agent 的关系
 
 - **主 Agent 只读不写**:注入块只有"你的记忆在 topics/ 下,用 read 工具查看"——没有维护指示、没有写入授权需求
@@ -102,7 +106,7 @@
 ```json
 {
   "memory": {
-    "enabled": true,
+    "enabled": true,  // 首次合入默认关闭:显式配置才开启,降低存量用户升级风险
     "model": "anthropic/claude-sonnet",
     "budget_tokens": 2000,
     "extraction_interval_seconds": 5
@@ -110,4 +114,4 @@
 }
 ```
 
-或环境变量 `OCTO_DISABLE_MEMORY=1` 硬关。
+或环境变量 `OCTO_DISABLE_MEMORY=1` 硬关(env 优先于 config;未配置 enabled 时默认关闭)。
