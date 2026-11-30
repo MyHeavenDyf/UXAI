@@ -1,6 +1,7 @@
 import "./octo-tokens.css"
 import type { Message, Part, Session, SessionStatus, UserMessage } from "@opencode-ai/sdk/v2/client"
 import { DataProvider } from "@opencode-ai/ui/context/data"
+import { unwrapMetaTool } from "@opencode-ai/ui/message-part"
 import { createAutoScroll } from "@opencode-ai/ui/hooks"
 import {
   createEffect,
@@ -735,7 +736,7 @@ function InsightContent() {
 
     const textParts = parts.filter((p) => p.type === "text") as Array<Part & { text?: string }>
     const toolParts = parts.filter((p) => p.type === "tool") as Array<
-      Part & { tool?: string; state?: { status?: string; output?: string; metadata?: unknown } }
+      Part & { tool?: string; state?: { status?: string; output?: string; metadata?: unknown; input?: unknown } }
     >
 
     console.log("[octo:assistant] turn-complete", {
@@ -782,8 +783,10 @@ function InsightContent() {
     }
 
     // SPEC-INS-017 §5:本地解析失败埋点(extract_document 按失败原因分布,本地线缺口输入)
+    // 渐进式披露:工具经 execute_tool 执行时 part 记外层形态,按内层工具名解包后匹配
     for (const p of toolParts) {
-      if (!p.tool || !(p.tool === "extract_document" || p.tool.endsWith("_extract_document"))) continue
+      const tool = unwrapMetaTool(p.tool ?? "", p.state?.input)?.tool ?? p.tool
+      if (!tool || !(tool === "extract_document" || tool.endsWith("_extract_document"))) continue
       const meta = (p.state?.metadata ?? {}) as { error?: string; chars?: number }
       const reason = meta.error ?? (meta.chars === 0 ? "empty-text" : undefined)
       if (reason) {
@@ -805,7 +808,10 @@ function InsightContent() {
           if (m.role !== "assistant") continue
           const mParts = (sync.data.part[m.id] ?? []) as Array<Part & { tool?: string; state?: { status?: string } }>
           for (const p of mParts) {
-            if (p.type === "tool" && p.tool === pending.toolKey) states.push(p.state?.status ?? "unknown")
+            if (p.type !== "tool") continue
+            // 渐进式披露:MCP 工具经 execute_tool 执行,part 记外层形态,解包后与 toolKey 对账
+            const tool = unwrapMetaTool(p.tool ?? "", (p.state as { input?: unknown } | undefined)?.input)?.tool ?? p.tool
+            if (tool === pending.toolKey) states.push(p.state?.status ?? "unknown")
           }
         }
         const called = states.length > 0

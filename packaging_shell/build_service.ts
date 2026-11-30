@@ -3,6 +3,7 @@ import { networkInterfaces, tmpdir } from "node:os"
 import path from "node:path"
 import { AsyncLocalStorage } from "node:async_hooks"
 import { spawn, type ChildProcess } from "node:child_process"
+import { createVersionBuildManager, selectVersionArtifacts } from "./version_build"
 
 type JobStatus = "queued" | "running" | "stopping" | "stopped" | "success" | "failed"
 type JobControl = {
@@ -79,9 +80,10 @@ async function managedCommand(command: string[], env: NodeJS.ProcessEnv, job?: J
   }
 }
 type BuildTarget = "mac-arm64" | "mac-x64" | "win-x64"
-type Artifact = { name: string; size: number }
+type Artifact = { name: string; size: number; filename?: string }
 type Job = {
   id: string
+  versionBuildId?: string
   baseBranch: string
   branch: string
   version: string
@@ -161,6 +163,7 @@ const state = {
   remoteBranches: { branches: [] as string[], fetchedAt: 0 },
 }
 const persistence = { timer: undefined as ReturnType<typeof setTimeout> | undefined }
+const primaryArtifactCache = new Map<string, { key: string; result: Promise<string[]> }>()
 const serviceBranch = (await runCommand(["git", "symbolic-ref", "--quiet", "--short", "HEAD"])).stdout
 
 function json(value: unknown, status = 200) {
@@ -170,6 +173,7 @@ function json(value: unknown, status = 200) {
 function publicJob(job: Job) {
   return {
     id: job.id,
+    versionBuildId: job.versionBuildId,
     baseBranch: job.baseBranch,
     branch: job.branch,
     version: job.version,
@@ -183,6 +187,30 @@ function publicJob(job: Job) {
     log: job.log,
     artifacts: job.artifacts,
   }
+}
+
+async function primaryArtifacts(id: string) {
+  const job = state.jobs.find((candidate) => candidate.id === id)
+  if (!job) return json({ error: "任务不存在" }, 404)
+  if (!job.artifacts.length) return json({ artifactNames: [] })
+  const key = JSON.stringify([job.target, job.version, job.artifacts])
+  const cached = primaryArtifactCache.get(id)
+  const result = cached?.key === key ? cached.result : selectVersionArtifacts(job, async (artifact) => {
+    if (artifact.size > 2 * 1024 * 1024) throw new Error("版本 YML 文件过大")
+    if (!coordinator) {
+      if (path.basename(artifact.name) !== artifact.name) throw new Error("产物名称不合法")
+      return Bun.file(path.join(artifactsRoot, job.id, artifact.name)).text()
+    }
+    const response = await workerRequest(job.target, `/api/artifacts/${job.id}/${encodeURIComponent(artifact.name)}`)
+    if (!response?.ok) throw new Error(`无法读取 ${job.target} 的 ${artifact.name}`)
+    return response.text()
+  }).then((artifacts) => artifacts.map((artifact) => artifact.name))
+  primaryArtifactCache.set(id, { key, result })
+  if (primaryArtifactCache.size > 500) primaryArtifactCache.delete(primaryArtifactCache.keys().next().value!)
+  return result.then((artifactNames) => json({ artifactNames })).catch((error: unknown) => {
+    if (primaryArtifactCache.get(id)?.result === result) primaryArtifactCache.delete(id)
+    return json({ error: error instanceof Error ? error.message : String(error) }, 422)
+  })
 }
 
 function sendEvent(type: string, value: unknown) {
@@ -528,7 +556,7 @@ async function copyArtifacts(job: Job) {
     files.map(async (file) => {
       const name = path.relative(dist, file).split(path.sep).join("__")
       await Bun.write(path.join(output, name), Bun.file(file))
-      return { name, size: Bun.file(file).size }
+      return { name, filename: path.basename(file), size: Bun.file(file).size }
     }),
   )
 }
@@ -757,6 +785,16 @@ async function createJob(request: Request) {
   if (body.target !== localTarget) {
     return json({ error: `此构建机只接受 ${targetLabels[localTarget]} 任务` }, 409)
   }
+  if (body.versionBuildId !== undefined && (typeof body.versionBuildId !== "string" || !/^vb-[a-z0-9-]{1,80}$/.test(body.versionBuildId))) {
+    return json({ error: "版本打包编号无效" }, 400)
+  }
+  const versionJobId = body.versionBuildId ? `${body.versionBuildId}-${body.target}-${body.channel}` : undefined
+  const existing = versionJobId ? state.jobs.find((job) => job.id === versionJobId) : undefined
+  if (existing) {
+    if (existing.baseBranch !== body.baseBranch || existing.branch !== body.branch || existing.version !== body.version
+      || existing.channel !== body.channel || existing.target !== body.target) return json({ error: "版本任务编号对应的参数不同" }, 409)
+    return json({ job: publicJob(existing) })
+  }
   if (state.jobs.filter(activeJob).length >= 20) {
     return json({ error: "当前队列已满，请等待已有任务完成" }, 429)
   }
@@ -773,8 +811,19 @@ async function createJob(request: Request) {
     return json({ error: "构建环境仅支持 beta 或 prod" }, 400)
   }
 
+  // 分支检查包含异步操作，提交前再次去重，避免超时重试重复入队。
+  const duplicate = versionJobId ? state.jobs.find((job) => job.id === versionJobId) : undefined
+  if (duplicate) {
+    if (duplicate.baseBranch !== body.baseBranch || duplicate.branch !== body.branch || duplicate.version !== body.version) {
+      return json({ error: "版本任务编号对应的参数不同" }, 409)
+    }
+    return json({ job: publicJob(duplicate) })
+  }
+  if (state.jobs.filter(activeJob).length >= 20) return json({ error: "当前队列已满" }, 429)
+
   const job: Job = {
-    id: `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 6)}`,
+    id: versionJobId || `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 6)}`,
+    versionBuildId: typeof body.versionBuildId === "string" ? body.versionBuildId : undefined,
     baseBranch: body.baseBranch,
     branch: body.branch,
     version: body.version,
@@ -922,6 +971,9 @@ async function artifactResponse(request: Request, url: URL) {
 
 const port = Number(Bun.env.BUILD_SERVICE_PORT || 8787)
 const hostname = Bun.env.BUILD_SERVICE_HOST || "0.0.0.0"
+const versionBuilds = coordinator ? await createVersionBuildManager({
+  rootDir, artifactsRoot, workers, validBranch, validVersion,
+}) : undefined
 if (coordinator) {
   await syncWorkers()
   setInterval(() => void syncWorkers(), 1_000)
@@ -940,10 +992,12 @@ const server = Bun.serve({
       return new Response(page, { headers: { "content-type": "text/html; charset=utf-8" } })
     }
     if (request.method === "GET" && url.pathname === "/api/state") {
-      return json({ jobs: state.jobs.map(publicJob), processing: state.processing, coordinator })
+      return json({ jobs: state.jobs.map(publicJob), processing: state.processing, coordinator,
+        capabilities: { stopJobs: true, versionBuildTasks: true } })
     }
     if (request.method === "GET" && url.pathname === "/api/targets") {
       return json({
+        versionBuilds: Boolean(versionBuilds) && ["win-x64", "mac-x64", "mac-arm64"].every((target) => workers.some((worker) => worker.target === target)),
         targets: (coordinator ? workers.map((worker) => worker.target) : [localTarget]).map((target) => ({
           value: target,
           label: targetLabels[target],
@@ -968,7 +1022,7 @@ const server = Bun.serve({
     }
     if (request.method === "GET" && url.pathname === "/api/git/remote-branches") {
       const result = await remoteBranches(url.searchParams.get("refresh") === "1")
-      if ("error" in result) return json(result, result.error.includes("超时") ? 504 : 502)
+      if ("error" in result) return json(result, result.error?.includes("超时") ? 504 : 502)
       return json({ ...result, repository: sourceRepository })
     }
     if (request.method === "POST" && url.pathname === "/api/git/switch") {
@@ -984,6 +1038,28 @@ const server = Bun.serve({
       return new Response(await response.text(), { status: response.status, headers: { "content-type": "application/json" } })
     }
     if (request.method === "POST" && url.pathname === "/api/jobs") return createJob(request)
+    const primaryMatch = /^\/api\/jobs\/([a-z0-9-]+)\/primary-artifacts$/.exec(url.pathname)
+    if (request.method === "GET" && primaryMatch) return primaryArtifacts(primaryMatch[1]!)
+    if (url.pathname.startsWith("/api/version-builds")) {
+      if (!versionBuilds) return json({ error: "版本打包需要在配置了三端构建机的主控服务上执行" }, 409)
+      if (request.method === "GET" && url.pathname === "/api/version-builds") return json({ versionBuilds: versionBuilds.list() })
+      if (request.method === "GET" && url.pathname === "/api/version-builds/branches") {
+        return versionBuilds.branches(url.searchParams.get("refresh") === "1")
+          .then((value) => json(value)).catch((error: unknown) => json({ error: error instanceof Error ? error.message : String(error) }, 503))
+      }
+      if (request.method === "POST") {
+        if (!sameOrigin(request)) return json({ error: "不允许跨站提交版本任务" }, 403)
+        if (url.pathname === "/api/version-builds") {
+          const body: unknown = await request.json().catch(() => undefined)
+          if (!body || typeof body !== "object" || Array.isArray(body)) return json({ error: "任务参数无效" }, 400)
+          return versionBuilds.create(body as Record<string, unknown>)
+        }
+        const retry = /^\/api\/version-builds\/(vb-[a-z0-9-]+)\/retry$/.exec(url.pathname)
+        if (retry) return versionBuilds.retry(retry[1]!)
+      }
+      const archive = /^\/api\/version-builds\/(vb-[a-z0-9-]+)\/archive$/.exec(url.pathname)
+      if (archive && (request.method === "GET" || request.method === "HEAD")) return versionBuilds.archive(request, archive[1]!)
+    }
     const stopMatch = url.pathname.match(/^\/api\/jobs\/([a-z0-9-]+)\/stop$/)
     if (request.method === "POST" && stopMatch) return stopJob(request, stopMatch[1]!)
     if (request.method === "GET" && url.pathname === "/api/events") {

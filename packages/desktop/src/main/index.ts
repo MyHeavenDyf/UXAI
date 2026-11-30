@@ -69,7 +69,9 @@ import * as FastuiExport from "./fastui-export"
 import * as SkillRefresh from "./skill-refresh"
 import { initLogging } from "./logging"
 import { parseMarkdown } from "./markdown"
-import { proxyConfigFile, readProxyConfig, maskProxyUrl } from "./proxy-config"
+import { isProxyConfigV2, proxyConfigFile, readProxyConfig, maskProxyUrl } from "./proxy-config"
+import { isProxyEncryptionAvailable } from "./proxy-secret"
+import { migrateProxyConfigToV2, resolveProxyEnv } from "./proxy-resolve"
 import { normalizeReleaseNotes } from "./normalize-release-notes"
 import { checkUpdateReadiness } from "./update-readiness"
 import { createMenu } from "./menu"
@@ -245,6 +247,9 @@ function setupApp() {
   }
 
   void app.whenReady().then(async () => {
+    // v1 明文代理配置迁移为 v2 加密格式;ready 前 useEnvProxy 解不了密,这里补注入
+    migrateProxyConfigToV2()
+    useEnvProxy()
     await session.defaultSession.setProxy({
       mode: "system"
     });
@@ -309,18 +314,40 @@ function useEnvProxy() {
   // 后者读取调用时刻的 env，顺序反了首次调用就是 no-op（旧实现依赖 setupApp 补调第二次）
   const config = readProxyConfig()
   if (config) {
-    for (const key of ["http_proxy", "https_proxy", "no_proxy"] as const) {
-      const value = config[key]
-      if (!value) continue
-      process.env[key] = value
-      process.env[key.toUpperCase()] = value
+    if (isProxyConfigV2(config)) {
+      // v2 加密存储:safeStorage 需 app ready。ready 前只补 no_proxy(不含敏感信息),
+      // 凭据由 whenReady 里的 migrateProxyConfigToV2 + useEnvProxy 补注入;
+      // ready 后再调用本函数(如 sidecar spawn 的 configureEnv)会走解密注入,不清空已有值
+      if (config.no_proxy) {
+        process.env.no_proxy = config.no_proxy
+        process.env.NO_PROXY = config.no_proxy
+      }
+      const resolved = isProxyEncryptionAvailable() ? resolveProxyEnv() : null
+      if (resolved?.httpProxy) {
+        for (const key of ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"] as const) {
+          process.env[key] = resolved.httpProxy
+        }
+      } else if (!process.env.http_proxy) {
+        logger.log("octo proxy config (v2 encrypted) pending app ready to decrypt", {
+          file: proxyConfigFile(),
+          host: `${config.host}:${config.port}`,
+          no_proxy: config.no_proxy,
+        })
+      }
+    } else {
+      for (const key of ["http_proxy", "https_proxy", "no_proxy"] as const) {
+        const value = config[key]
+        if (!value) continue
+        process.env[key] = value
+        process.env[key.toUpperCase()] = value
+      }
+      logger.log("octo proxy config loaded", {
+        file: proxyConfigFile(),
+        http_proxy: maskProxyUrl(config.http_proxy),
+        https_proxy: maskProxyUrl(config.https_proxy),
+        no_proxy: config.no_proxy,
+      })
     }
-    logger.log("octo proxy config loaded", {
-      file: proxyConfigFile(),
-      http_proxy: maskProxyUrl(config.http_proxy),
-      https_proxy: maskProxyUrl(config.https_proxy),
-      no_proxy: config.no_proxy,
-    })
   }
 
   try {

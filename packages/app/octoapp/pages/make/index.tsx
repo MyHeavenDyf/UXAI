@@ -22,6 +22,7 @@ import type { Message, Session, SessionStatus, UserMessage } from "@opencode-ai/
 import type { FilePartInput, TextPartInput } from "@opencode-ai/sdk/v2/client"
 import { Binary } from "@opencode-ai/core/util/binary"
 import { DataProvider } from "@opencode-ai/ui/context/data"
+import { unwrapMetaTool } from "@opencode-ai/ui/message-part"
 import { createAutoScroll, useFilteredList } from "@opencode-ai/ui/hooks"
 import { ScrollView } from "@opencode-ai/ui/scroll-view"
 import { IconButton } from "@opencode-ai/ui/icon-button"
@@ -126,6 +127,7 @@ import { getDesktopApi, type AssetsConfig } from "./lib/electron-api"
 import { extractSubtypeFromFilename } from "./utils/subtype-extractor"
 import { type VersionEntry } from "./utils/history-store"
 import { createHistoryController, removePersistedCurrentBySession } from "./subtype-handlers/history-controller"
+import { triggerPageArtifactZip } from "./subtype-handlers/page"
 import {
   getSessionContextMetrics,
   isContextEstimateForMessage,
@@ -137,8 +139,8 @@ import { IntentConfirmCard, type IntentConfirmAnswers } from "../pattern/modules
 import { type IntentConfirmResult } from "../pattern/agents/proto-intent-confirm"
 import { type BlockModuleItem, getPagePatternResource, readPagePatternMd, getBlockPatternResource, getBlockContent } from "../pattern/utils/pattern-resource"
 import { scanPatternMatchFromMessages, scanModuleListFromMessages, isPatternSubConfirmed, type ModuleListResult } from "./utils/pattern-sub-scanner"
-import { fastuiPreviewUrl, fastuiTargetOf, hasFastuiProject, isLocalPreviewUrl, parseFastuiPreview } from "./utils/fastui-export"
-import { isHiddenCompactionTurn, isHiddenTaskPromptMessage, isVisibleUserMessage } from "./utils/visible-message"
+import { fastuiPreviewUrl, fastuiTargetOf, hasFastuiProject, isLocalPreviewUrl, parseFastuiPreview, absoluteLinkPath } from "./utils/fastui-export"
+import { isVisibleUserMessage, isHiddenCompactionTurn, isHiddenTaskPromptMessage } from "./utils/visible-message"
 import { createReportedSet } from "./utils/track-dedup"
 import { uploadZipPackage, codeArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
 import { isAssetLibraryLoggedIn } from "./utils/asset-upload"
@@ -1066,8 +1068,12 @@ const sessionMessagesLoaded = createMemo(() => {
         }
       } else if (e.type === "session.next.tool.called") {
         const callID = props?.callID as string | undefined
-        const toolName = props?.tool as string | undefined
-        const input = (props?.input ?? {}) as Record<string, unknown>
+        const rawToolName = props?.tool as string | undefined
+        const rawInput = (props?.input ?? {}) as Record<string, unknown>
+        // execute_tool(渐进式披露)按内层工具名/入参解包
+        const unwrapped = rawToolName ? unwrapMetaTool(rawToolName, rawInput) : undefined
+        const toolName = unwrapped?.tool ?? rawToolName
+        const input = (unwrapped?.input ?? rawInput) as Record<string, unknown>
         const toolPath = ((input.path ?? input.filepath ?? input.filePath ?? "") as string) || undefined
         if (callID && toolName) {
           toolCallMap.set(callID, { tool: toolName, path: toolPath })
@@ -1132,8 +1138,12 @@ const sessionMessagesLoaded = createMemo(() => {
 
       if (e.type === "session.next.tool.called") {
         const callID = props?.callID as string | undefined
-        const toolName = props?.tool as string | undefined
-        const input = (props?.input ?? {}) as Record<string, unknown>
+        const rawToolName = props?.tool as string | undefined
+        const rawInput = (props?.input ?? {}) as Record<string, unknown>
+        // execute_tool(渐进式披露)按内层工具名/入参解包
+        const unwrapped = rawToolName ? unwrapMetaTool(rawToolName, rawInput) : undefined
+        const toolName = unwrapped?.tool ?? rawToolName
+        const input = (unwrapped?.input ?? rawInput) as Record<string, unknown>
         const toolPath = ((input.path ?? input.filepath ?? input.filePath ?? "") as string) || undefined
         if (callID && toolName) {
           globalToolCallMap.set(callID, { tool: toolName, path: toolPath })
@@ -1143,7 +1153,7 @@ const sessionMessagesLoaded = createMemo(() => {
         if (toolName && toolPath && isOutputsWriteTool(toolName, toolPath, eventSessionID)) {
           recordArtifactInit(toolPath)
         }
-        if (toolName && toolPath && isCodeHtmlArtifactWrite(toolName, toolPath)) {
+        if (toolName && toolPath && isArchivableHtmlWrite(toolName, toolPath)) {
           recordArtifactInit(toolPath)
         }
       } else if (e.type === "session.next.tool.success") {
@@ -1159,7 +1169,7 @@ const sessionMessagesLoaded = createMemo(() => {
         if (isOutputsWriteTool(entry.tool, entry.path, eventSessionID)) {
           void recordToolVersionsAfter(entry.path)
         }
-        if (isCodeHtmlArtifactWrite(entry.tool, entry.path)) {
+        if (isArchivableHtmlWrite(entry.tool, entry.path)) {
           void recordToolVersionsAfter(entry.path)
           // 累积到该 session 的待开列表，idle（回复完成）时统一打开
           const set = pendingCodeArtifactTabs.get(eventSessionID) ?? new Set<string>()
@@ -1171,13 +1181,15 @@ const sessionMessagesLoaded = createMemo(() => {
         if (part?.type !== "tool") return
         const state = part.state as Record<string, unknown> | undefined
         const status = state?.status as string | undefined
-        const toolName = part.tool as string | undefined
-        const input = (state?.input ?? {}) as Record<string, unknown>
+        // execute_tool(渐进式披露)包裹的 write/edit:按内层工具名与入参识别
+        const unwrapped = typeof part.tool === "string" ? unwrapMetaTool(part.tool, state?.input) : undefined
+        const toolName = (unwrapped?.tool ?? part.tool) as string | undefined
+        const input = (unwrapped?.input ?? (state?.input ?? {})) as Record<string, unknown>
         const toolPath = ((input.path ?? input.filepath ?? input.filePath ?? "") as string) || undefined
         if (!toolName || !toolPath) return
         if (status === "pending" || status === "running") {
           if (isOutputsWriteTool(toolName, toolPath, eventSessionID)) recordArtifactInit(toolPath)
-          if (isCodeHtmlArtifactWrite(toolName, toolPath)) recordArtifactInit(toolPath)
+          if (isArchivableHtmlWrite(toolName, toolPath)) recordArtifactInit(toolPath)
           return
         }
         if (status !== "completed") return
@@ -1188,7 +1200,7 @@ const sessionMessagesLoaded = createMemo(() => {
         if (isOutputsWriteTool(toolName, toolPath, eventSessionID)) {
           void recordToolVersionsAfter(toolPath)
         }
-        if (isCodeHtmlArtifactWrite(toolName, toolPath)) {
+        if (isArchivableHtmlWrite(toolName, toolPath)) {
           void recordToolVersionsAfter(toolPath)
           const set = pendingCodeArtifactTabs.get(eventSessionID) ?? new Set<string>()
           set.add(toolPath)
@@ -1813,9 +1825,12 @@ const sessionMessagesLoaded = createMemo(() => {
         } else {
           console.log(`[${timeStr}] ${timing.inputText}, 总耗时 ${elapsedStr}`)
         }
-        
+
         messageTimingMap.delete(id)
       }
+
+      // 会话一轮回复完成（busy→idle）：生成 page 产物 zip（index.page.html → index.html）
+      void triggerPageArtifactZip(tabStore.tabs(), sdk.directory || "", params.id)
     }
     
     lastBusyState = busy
@@ -2581,6 +2596,23 @@ const sessionMessagesLoaded = createMemo(() => {
     return normalized.startsWith(dir.endsWith("/") ? dir : dir + "/")
   }
 
+  /** 普通工作区产物目录 html write 判定：write/edit 工具 + .html + 落在任一
+   *  `.octo/<sid>/outputs/` 产物目录内（octo_code 多文件项目 / octo_design 被
+   *  要求 write 的交付形态，经 [Artifact Folder] 前缀落盘）。 */
+  function isArtifactFolderHtmlWrite(toolName: string, filePath: string): boolean {
+    if (isProjectScope()) return false
+    const lower = toolName.toLowerCase()
+    if (!lower.includes("write") && !lower.includes("edit")) return false
+    const normalized = filePath.replace(/\\/g, "/").toLowerCase()
+    if (!/\.html?$/i.test(normalized)) return false
+    return /\/\.octo\/[^/]+\/outputs\//.test(normalized)
+  }
+
+  /** 归档累积统一判定。 */
+  function isArchivableHtmlWrite(toolName: string, filePath: string): boolean {
+    return isCodeHtmlArtifactWrite(toolName, filePath) || isArtifactFolderHtmlWrite(toolName, filePath)
+  }
+
   function pseudoHistoryTab(filePath: string): ResultTab {
     const fileName = filePath.split(/[/\\]/).pop() ?? filePath
     return {
@@ -2680,7 +2712,7 @@ const sessionMessagesLoaded = createMemo(() => {
   const CODE_ARCHIVE_DEBOUNCE_MS = 10_000
   const codeArchiveDebounce = new Map<string, ReturnType<typeof setTimeout>>()
 
-  function handleCodeHtmlArtifactArchive(filePath: string, sessionID: string) {
+  function handleCodeHtmlArtifactArchive(filePath: string, sessionID: string, opts?: { skipSubtypeGate?: boolean }) {
     if (!settings.general.cloudSyncPush()) return
     if (!isAssetLibraryLoggedIn()) {
       reportAutoArchiveResult({ title: filePath.split(/[/\\]/).pop() ?? filePath, mode: "code" }, { success: false, message: "未登录" })
@@ -2689,7 +2721,7 @@ const sessionMessagesLoaded = createMemo(() => {
     }
     const fileName = filePath.split(/[/\\]/).pop() ?? filePath
     const subtype = extractSubtypeFromFilename(fileName)
-    if (getSubtypeConfig(subtype).features.downloadUI === "legacy") return
+    if (!opts?.skipSubtypeGate && getSubtypeConfig(subtype).features.downloadUI === "legacy") return
     const readFileBuffer = getDesktopApi()?.readFileBuffer
     if (!readFileBuffer) {
       console.log("[AutoArchive] code mode skipped: no desktop readFileBuffer", filePath)
@@ -2735,6 +2767,13 @@ const sessionMessagesLoaded = createMemo(() => {
     )
   }
 
+  /** link 卡片 gts/gts-ep 归档 */
+  function handleGtsLinkArtifact(link: string, sessionID: string) {
+    const dir = projectDir()
+    if (!dir) return
+    handleCodeHtmlArtifactArchive(absoluteLinkPath(link, dir), sessionID, { skipSubtypeGate: true })
+  }
+
   // code 模式产物补偿扫描（catch-up）
   createEffect(
     on(
@@ -2746,7 +2785,7 @@ const sessionMessagesLoaded = createMemo(() => {
           for (const msg of (sync.data.message?.[sessionSid] ?? []) as Message[]) {
             const parts = (sync.data.part?.[msg.id] ?? []) as RevertDraftPart[]
             for (const filePath of collectWriteEditFiles(parts)) {
-              if (isCodeHtmlArtifactWrite("write", filePath)) paths.add(filePath)
+              if (isArchivableHtmlWrite("write", filePath)) paths.add(filePath)
             }
           }
         }
@@ -6939,6 +6978,7 @@ onPreview={(url) => {
                         onRegenerateMessage={() => handleRegenerateMessage(userMessages()[0])}
                         onArtifactSaved={recordArtifactInit}
                         onHtmlArtifactSaved={handleHtmlArtifactSaved}
+                        onGtsLinkArtifact={handleGtsLinkArtifact}
                       />
                     </Show>
                     <For each={userMessages().slice(1)}>
@@ -6983,6 +7023,7 @@ onPreview={(url) => {
                             onRegenerateMessage={() => handleRegenerateMessage(msg)}
                             onArtifactSaved={recordArtifactInit}
                             onHtmlArtifactSaved={handleHtmlArtifactSaved}
+                            onGtsLinkArtifact={handleGtsLinkArtifact}
                           />
                         )
                       }}

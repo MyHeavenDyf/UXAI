@@ -9,6 +9,7 @@ test("collects explicit Insight attachments under Node without scanning director
   await using source = await tmpdir()
   await Bun.write(path.join(source.path, "upload.pdf"), "upload")
   await Bun.write(path.join(source.path, "edited.txt"), "edited")
+  await Bun.write(path.join(source.path, "envelope.txt"), "envelope")
   await Bun.write(path.join(source.path, "design/index.html"), "not referenced")
   const build = await Bun.build({
     entrypoints: [fileURLToPath(new URL("../../src/session/portable-insight-files.ts", import.meta.url))],
@@ -36,11 +37,14 @@ test("collects explicit Insight attachments under Node without scanning director
         { type: "tool", tool: "read", state: { status: "completed", input: { path: root }, metadata: {} } },
         { type: "tool", tool: "write", state: { status: "completed", input: { filePath: "edited.txt" }, metadata: {} } },
         { type: "tool", tool: "bash", state: { status: "completed", input: { workdir: root }, output: "design/index.html", metadata: {} } },
+        // 渐进式披露:read/write 经 execute_tool 执行的元工具信封形态
+        { type: "tool", tool: "execute_tool", state: { status: "completed", input: { tool_name: "read", params: { path: root } }, metadata: {} } },
+        { type: "tool", tool: "execute_tool", state: { status: "completed", input: { tool_name: "write", params: { filePath: "envelope.txt" } }, metadata: {} } },
       ] }] }],
       list: async () => { throw new Error("Must not scan the workspace") },
     })
     console.log(JSON.stringify(files.map((file) => path.basename(file)).sort()))
   `,
   ])
-  expect(JSON.parse(result.stdout)).toEqual(["edited.txt", "upload.pdf"])
+  expect(JSON.parse(result.stdout)).toEqual(["edited.txt", "envelope.txt", "upload.pdf"])
 })
