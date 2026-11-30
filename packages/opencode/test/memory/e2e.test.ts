@@ -1499,6 +1499,116 @@ describe("memory e2e: cross-session pipeline", () => {
     60_000,
   )
 
+  it.live(
+    "分批提取:500 轮超长会话首提不死循环,按批推进游标续提",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            const agents = yield* AgentSvc.Service
+            const provider = yield* ProviderSvc.Service
+            const llmSvc = yield* LLM.Service
+            const scope = persist.scopeID("/batch-test-project")
+
+            // 模拟长会话:150 条消息(超过 BACKFILL_MAX_MESSAGES=100 与 BATCH_MAX_MESSAGES=40)
+            const chat = yield* sessions.create({ title: "long-session" })
+            for (let i = 0; i < 150; i++) {
+              const u = yield* user(chat.id, `第${i}条:记住 batch_topic_${i}`)
+              yield* assistant(chat.id, u.id)
+            }
+            const memoryDir = path.join(Global.Path.data, "memory", scope)
+
+            // 第一批:只取最近 100 条中的前 40 条(首提回填+批上限)
+            yield* llm.text(
+              JSON.stringify([{ action: "create", type: "feedback", topic: "batch_1", content: "第一批", summary: "s" }]),
+            )
+            const r1 = yield* extract({
+              sessionID: chat.id,
+              scopeID: scope,
+              agent: agents,
+              provider,
+              llm: llmSvc,
+              sessions,
+            })
+            expect(r1.outcome).toBe("applied")
+            expect(fs.existsSync(path.join(memoryDir, "topics", "batch_1.md"))).toBe(true)
+            // 游标推进到批尾(不是会话尾)
+            const cursor1 = persist.readCursor(scope, chat.id)
+            expect(cursor1).toBeDefined()
+            // 游标指向第 110 条消息附近(150-100=50 起的 40 条,即消息索引 ~90)
+            // 关键:不是最后一条(150th)——批次推进
+            const msgs = yield* sessions.messages({ sessionID: chat.id })
+            const lastOfBatchIdx = msgs.findIndex((m) => m.info.id === cursor1)
+            // 300 条消息(150 轮):首提回填最近 100 条,批取 40 条
+            // → 游标应指向索引 ~239(约 80% 位置),不指向尾部(299)
+            expect(lastOfBatchIdx).toBeGreaterThan(200) // 在回填区间
+            expect(lastOfBatchIdx).toBeLessThan(299) // 不在会话尾部
+
+            // 第二批:继续处理(游标后剩余)
+            yield* llm.text(
+              JSON.stringify([{ action: "create", type: "feedback", topic: "batch_2", content: "第二批", summary: "s" }]),
+            )
+            const r2 = yield* extract({
+              sessionID: chat.id,
+              scopeID: scope,
+              agent: agents,
+              provider,
+              llm: llmSvc,
+              sessions,
+            })
+            expect(r2.outcome).toBe("applied")
+            expect(fs.existsSync(path.join(memoryDir, "topics", "batch_2.md"))).toBe(true)
+            // 游标继续推进
+            const cursor2 = persist.readCursor(scope, chat.id)
+            expect(cursor2).not.toBe(cursor1)
+          }),
+        { git: true, config: (url) => providerCfg(url) },
+      ),
+    120_000,
+  )
+
+  it.live(
+    "分批 Token 预算:单条超预算消息也会被处理(不空批死锁)",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            const agents = yield* AgentSvc.Service
+            const provider = yield* ProviderSvc.Service
+            const llmSvc = yield* LLM.Service
+
+            const chat = yield* sessions.create({ title: "huge-msg" })
+            // 单条超大消息(超过 BATCH_TOKEN_BUDGET 8000 tokens ≈ 32k chars)
+            const bigText = "记住:big_message_probe " + "x".repeat(40_000)
+            const u = yield* user(chat.id, bigText)
+            yield* assistant(chat.id, u.id)
+            const scope = persist.scopeID(chat.directory)
+
+            yield* llm.text(
+              JSON.stringify([{ action: "create", type: "feedback", topic: "big_msg", content: "大消息提取", summary: "s" }]),
+            )
+            const result = yield* extract({
+              sessionID: chat.id,
+              scopeID: scope,
+              agent: agents,
+              provider,
+              llm: llmSvc,
+              sessions,
+            })
+            // 单条超预算:第一条总是被处理(picked.length > 0 时才截断)——不空批
+            expect(["applied", "empty-ok", "parse-error"]).toContain(result.outcome ?? "")
+            // 游标推进(不死循环)
+            if (result.outcome === "applied" || result.outcome === "empty-ok") {
+              expect(persist.readCursor(scope, chat.id)).toBeDefined()
+            }
+          }),
+        { git: true, config: (url) => providerCfg(url) },
+      ),
+    60_000,
+  )
+
   it.live("超预算索引被截断并附 read 工具提示", () =>
     Effect.gen(function* () {
       const scope = persist.scopeID("/memory-e2e-budget-probe")

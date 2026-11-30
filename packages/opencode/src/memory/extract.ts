@@ -3,6 +3,7 @@ import * as Stream from "effect/Stream"
 import type { ModelMessage } from "ai"
 import { LLM } from "@/session/llm"
 import { MessageV2 } from "@/session/message-v2"
+import { Token } from "@/util/token"
 import { Session } from "@/session/session"
 import { Agent } from "@/agent/agent"
 import { Provider } from "@/provider/provider"
@@ -25,6 +26,45 @@ export interface ExtractResult {
 // 超时归入 model-error 终态(游标保留,等待下次 idle 重试)。
 // 测试经 input.timeoutMs 注入短值,走同一条代码路径。
 const LLM_TIMEOUT_MS = 120_000
+
+// ---------------------------------------------------------------------------
+// 分批提取预算(独立于注入预算):控制单次提取 LLM 输入的上限,
+// 防止超长会话首提超模型上下文 → 失败死循环。
+// ---------------------------------------------------------------------------
+// 每批最大消息数(轮次的硬上限)
+const BATCH_MAX_MESSAGES = 40
+// 首次回填(无 Cursor 的历史 Session)消息上限:只处理最近的 N 条,
+// 更早的历史不再回填——避免巨量旧会话一次性涌入
+const BACKFILL_MAX_MESSAGES = 100
+// 每批 Token 估算上限(4 chars/token):超过即在本条前截断
+const BATCH_TOKEN_BUDGET = 8_000
+
+type Batch = { messages: MessageV2.WithParts[]; truncated: boolean; skipped: number }
+
+// 从 newMessages 取一个批次:
+// - 首 提(cursor 无)时先按 BACKFILL_MAX_MESSAGES 截断(只取最近)
+// - 再按 BATCH_MAX_MESSAGES 与 Token 预算切批
+// 返回本批消息 + 是否还有剩余(供游标推进语义:批内推进,余量下次 idle 续提)
+function takeBatch(newMessages: MessageV2.WithParts[], isFirstBackfill: boolean): Batch {
+  let pool = newMessages
+  let skipped = 0
+  if (isFirstBackfill && newMessages.length > BACKFILL_MAX_MESSAGES) {
+    skipped = newMessages.length - BACKFILL_MAX_MESSAGES
+    pool = newMessages.slice(skipped)
+  }
+  const picked: MessageV2.WithParts[] = []
+  let tokens = 0
+  for (const m of pool) {
+    if (picked.length >= BATCH_MAX_MESSAGES) break
+    const msgTokens = m.parts
+      .filter((p) => p.type === "text")
+      .reduce((sum, p) => sum + (p.type === "text" ? Token.estimate(p.text) : 0), 0)
+    if (tokens + msgTokens > BATCH_TOKEN_BUDGET && picked.length > 0) break
+    picked.push(m)
+    tokens += msgTokens
+  }
+  return { messages: picked, truncated: picked.length < pool.length, skipped }
+}
 
 // 解析结果三态:
 // - ok:成功解析出 JSON 数组(含合法空数组);skipped = 被丢弃的无效条目数
@@ -133,6 +173,14 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   const newMessages = messages.slice(startIndex)
   if (newMessages.length === 0) return { parsed: 0, applied: 0, outcome: "no-new-messages" } as ExtractResult
 
+  // ---------------------------------------------------------------------------
+  // 分批提取:超长会话按 Token 预算切块,每批独立成功/推进游标。
+  // 无上限时 500 轮历史首提可能超模型上下文 → 请求失败 → 游标不动 →
+  // 每次 idle 重读全部历史 → 永远无法完成(死循环)。
+  // 策略:每次 idle 处理一个批次;下一批等下次 idle/trailing 自然续提。
+  // ---------------------------------------------------------------------------
+  const batch = takeBatch(newMessages, cursor === undefined)
+
   // 解析提取 agent
   const ag = yield* input.agent.get("memory")
   if (!ag) return { parsed: 0, applied: 0, outcome: "no-agent" } as ExtractResult
@@ -159,13 +207,14 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   // 『记住X』类指令在数据层就到不了提取模型,防记忆污染与注入。
   // 保留 user/assistant 双方文本:assistant 回复是理解用户确认/纠正的必要上下文。
   // 对已知格式的密钥做基础脱敏:用户粘贴的凭证到不了提取模型,自然不会被记住。
-  const textOnly = newMessages.flatMap((m) => {
+  const textOnly = batch.messages.flatMap((m) => {
     const parts = m.parts
       .filter((p) => p.type === "text")
       .map((p) => (p.type === "text" ? { ...p, text: persist.redactSecrets(p.text) } : p))
     return parts.length === 0 ? [] : [{ ...m, parts }]
   })
-  const lastMsg = messages[messages.length - 1]
+  // 分批游标:推进到本批最后一条消息(余量由下次 idle/trailing 续提)
+  const lastMsg = batch.messages[batch.messages.length - 1]
 
   // 终态埋点辅助:不抛错、不改变流程,任何失败只 warn
   const report = (outcome: string, cursorState: string, detail: Record<string, unknown>) =>
@@ -183,6 +232,16 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
     if (lastMsg) persist.writeCursor(input.scopeID, input.sessionID, lastMsg.info.id as never)
     yield* report("no-text", `advanced → ${lastMsg?.info.id ?? "-"}`, { reason: "纯工具/附件批次,无可提取文本" })
     return { parsed: 0, applied: 0, outcome: "no-text" } as ExtractResult
+  }
+
+  // 分批信息注入 dump:超长会话的截断/回填跳过透明可观测
+  if (batch.truncated || batch.skipped > 0) {
+    yield* report("batch-info", "in-batch", {
+      batchMessages: batch.messages.length,
+      remaining: newMessages.length - batch.messages.length - batch.skipped,
+      backfillSkipped: batch.skipped,
+      reason: batch.skipped > 0 ? "首次回填上限截断(只处理最近消息)" : "批次 Token/消息数上限截断",
+    })
   }
 
   // epoch 失效水位快照:在 LLM 调用**前**读取(提取开始)——
@@ -268,7 +327,7 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
 
   // 版本取本批次源消息的最大时间,而非提取时刻:并发的旧对话批次即使后落盘,
   // 版本也天然低于新对话写入的记忆,不会把它们覆盖回去
-  const version = newMessages.reduce((max, m) => Math.max(max, m.info.time.created), 0)
+  const version = batch.messages.reduce((max, m) => Math.max(max, m.info.time.created), 0)
   // 提交守卫(同步):env 硬关/实例销毁 即时拦截(锁前快速路径)
   if (input.commitGuard && !input.commitGuard()) {
     yield* report("commit-guard-rejected", "kept(功能已关闭,批次不落盘)", {
