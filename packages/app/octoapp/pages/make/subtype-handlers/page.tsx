@@ -302,11 +302,15 @@ export async function triggerPageArtifactZip(
   }
   const sep = sdkDirectory.includes("\\") ? "\\" : "/"
   const outputsDir = [sdkDirectory, ".octo", sessionId, "outputs"].join(sep)
-  const result = await api.listDirectory(outputsDir)
-  const pageFile = (result ?? []).find(e => e.type === 'file' && e.path.replace(/\\/g, '/').endsWith('index.page.html'))
-  if (pageFile) {
-    await generatePageArtifactZip(`${outputsDir}/${pageFile.path}`, sessionId)
-  } else {
+  try {
+    const result = await api.listDirectory(outputsDir)
+    const pageFile = (result ?? []).find(e => e.type === 'file' && e.path.replace(/\\/g, '/').endsWith('index.page.html'))
+    if (pageFile) {
+      await generatePageArtifactZip(`${outputsDir}/${pageFile.path}`, sessionId)
+    } else {
+      resolveWaiters(sessionId, null)
+    }
+  } catch {
     resolveWaiters(sessionId, null)
   }
 }
