@@ -1180,8 +1180,10 @@ const sessionMessagesLoaded = createMemo(() => {
         if (part?.type !== "tool") return
         const state = part.state as Record<string, unknown> | undefined
         const status = state?.status as string | undefined
-        const toolName = part.tool as string | undefined
-        const input = (state?.input ?? {}) as Record<string, unknown>
+        // execute_tool(渐进式披露)包裹的 write/edit:按内层工具名与入参识别
+        const unwrapped = typeof part.tool === "string" ? unwrapMetaTool(part.tool, state?.input) : undefined
+        const toolName = (unwrapped?.tool ?? part.tool) as string | undefined
+        const input = (unwrapped?.input ?? (state?.input ?? {})) as Record<string, unknown>
         const toolPath = ((input.path ?? input.filepath ?? input.filePath ?? "") as string) || undefined
         if (!toolName || !toolPath) return
         if (status === "pending" || status === "running") {

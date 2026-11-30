@@ -106,9 +106,12 @@ export function recordWriteEvidence(parts: RevertDraftPart[], msgId: string, tar
   for (const part of parts) {
     if (part.type !== "tool") continue
     if (part.state?.status !== "completed") continue
-    const toolName = (part.tool ?? part.name ?? part.state?.name ?? "").toLowerCase()
+    // execute_tool(渐进式披露)包裹的 write/edit:按内层工具名与入参识别
+    // (metadata.exists 由内层 write 工具写同一 part,不受信封影响)
+    const unwrapped = part.tool ? unwrapMetaTool(part.tool, part.state?.input) : undefined
+    const toolName = (unwrapped?.tool ?? part.tool ?? part.name ?? part.state?.name ?? "").toLowerCase()
     if (!toolName.includes("write") && !toolName.includes("edit")) continue
-    const input = part.state?.input
+    const input = unwrapped?.input ?? part.state?.input
     const raw = ((input?.filePath ?? input?.filepath ?? input?.path ?? "") as string).replace(/\\/g, "/")
     if (!raw) continue
     const prev = target.get(raw)

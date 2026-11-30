@@ -91,6 +91,17 @@ const STRUCTURED_OUTPUT_SYSTEM_PROMPT = `IMPORTANT: The user has requested struc
 const log = Log.create({ service: "session.prompt" })
 const elog = EffectLogger.create({ service: "session.prompt" })
 const STUDIO_IMAGE_TOOLS = new Set(["jimeng_image_generate", "internel_image_generate"])
+
+/** Studio 生图轮:octo_studio + 用户消息启用了生图工具。该轮 activeTools 会被过滤为
+ *  invalid + 生图直传集且 toolChoice=required(见 prepareRequest),生图工具若进 defer
+ *  桶会被一并滤掉——模型被迫调工具却拿不到生图工具与元工具,生图完全不可用。
+ *  resolveTools(defer 决策)与 prepareRequest(activeTools 过滤)共用同一判定。 */
+function isStudioImageGeneration(agent: Agent.Info, tools: Record<string, boolean> | undefined) {
+  return (
+    agent.name === "octo_studio" &&
+    Object.entries(tools ?? {}).some(([name, enabled]) => enabled !== false && STUDIO_IMAGE_TOOLS.has(name))
+  )
+}
 // title.txt 要求标题 ≤10 字；清洗后首行超过 TITLE_MAX 不再弃用，先截断展示再后台压缩
 const TITLE_MAX = 30
 
@@ -573,12 +584,16 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       // 全局 defer:flag on 时除 CORE_DIRECT_TOOLS(交互协议工具)与保留名外的全部
       // 内置工具进桶。defer 集合从 registry 实际可见清单派生,天然继承模型级工具
       // 过滤(gpt 的 apply_patch/edit/write 互斥、insight 专属工具的 agent 过滤)。
+      // Studio 生图轮例外:生图工具保持直传(见 isStudioImageGeneration 注释)。
       const deferBuiltin = toolSearch && !metaBlocked
         ? new Set(
             items
               .map((item) => item.id)
               .filter(
-                (id) => !ToolSearch.CORE_DIRECT_TOOLS.has(id) && !ToolSearch.RESERVED_METATOOL_NAMES.has(id),
+                (id) =>
+                  !ToolSearch.CORE_DIRECT_TOOLS.has(id) &&
+                  !ToolSearch.RESERVED_METATOOL_NAMES.has(id) &&
+                  !(isStudioImageGeneration(input.agent, input.tools) && STUDIO_IMAGE_TOOLS.has(id)),
               ),
           )
         : undefined
@@ -848,11 +863,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         bypassAgentCheck: lastUserMsg?.parts.some((part) => part.type === "agent") ?? false,
         messages: input.messages,
       })
-      const studioImageGeneration =
-        input.agent.name === "octo_studio" &&
-        Object.entries(input.lastUser.tools ?? {}).some(
-          ([name, enabled]) => enabled !== false && STUDIO_IMAGE_TOOLS.has(name),
-        )
+      const studioImageGeneration = isStudioImageGeneration(input.agent, input.lastUser.tools)
       const activeTools = studioImageGeneration
         ? Object.fromEntries(Object.entries(tools).filter(([name]) => name === "invalid" || STUDIO_IMAGE_TOOLS.has(name)))
         : tools

@@ -2689,6 +2689,58 @@ it.live(
   30_000,
 )
 
+// Studio 生图轮(defer 全局生效后):生图工具必须保持直传——该轮 activeTools 会被
+// 过滤为 invalid + 生图直传集且 toolChoice=required,生图工具若进 defer 桶会被
+// 一并滤掉,模型被迫调工具却拿不到任何可用工具,生图完全不可用。
+it.live(
+  "tool search keeps studio image tools direct in image generation turns",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        yield* withToolSearch(
+          Effect.gen(function* () {
+            const prompt = yield* SessionPrompt.Service
+            const sessions = yield* Session.Service
+            const chat = yield* sessions.create({
+              title: "Tool search studio image",
+              permission: [{ permission: "*", pattern: "*", action: "allow" }],
+            })
+            yield* prompt.prompt({
+              sessionID: chat.id,
+              agent: "octo_studio",
+              model: ref,
+              noReply: true,
+              tools: { jimeng_image_generate: true },
+              parts: [{ type: "text", text: "generate an image of a cat" }],
+            })
+            yield* llm.text("ok")
+
+            const result = yield* prompt.loop({ sessionID: chat.id })
+            expect(result.info.role).toBe("assistant")
+
+            const inputs = yield* llm.inputs
+            const request: Record<string, unknown> = inputs[0] ?? {}
+            const names = ((request["tools"] ?? []) as any[]).map((entry) =>
+              String(entry?.function?.name ?? entry?.name ?? ""),
+            )
+            // 生图轮例外:生图工具不进 defer 桶,直传下发
+            expect(names).toContain("jimeng_image_generate")
+            // 生图轮 activeTools 过滤(与 flag-off 形态一致):元工具不参与
+            expect(names).not.toContain("search_tools")
+            expect(names).not.toContain("execute_tool")
+            // 生图轮不注 defer 公告(元工具已被过滤,公告无意义)
+            const system = JSON.stringify(
+              ((request["messages"] ?? []) as any[]).find((message) => message?.role === "system"),
+            )
+            expect(system).not.toContain("<available-deferred-tools>")
+          }),
+        )
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
 it.live(
   "tool search two-step workflow executes a deferred bash tool",
   () =>

@@ -295,3 +295,18 @@ metaBlocked = toolSearch && MCP keys 与保留名有交集 → elog.warn 一次
 - `packages/ui/package.json` exports 增加显式条目 `"./message-part-meta": "./src/components/message-part-meta.ts"`（原 `"./*"→"*.tsx"` 通配解析不到 `.ts` 纯模块）；
 - `write-output.ts` / `restore-draft.ts` / `task-detect.ts`（纯工具）改从 `@opencode-ai/ui/message-part-meta` 导入；页面组件（make/index、insight-turn ×2、insight/index）本就评估全组件链，维持桶导入公共 API 不变。
 - 复跑：write-output 26 pass / restore-draft 14 pass（后者不再需要 happydom preload）。
+
+### 第二轮外部评审（2026-11-30 晚，基于 c8c7f1e 复审）
+
+复审提出 5 项：**4 项属实修复、1 项（MCP 校验）二次否决**。
+
+**属实并修复：**
+
+- **P1 Studio 生图轮工具被清空** — 生图轮（octo_studio + 用户消息启用生图工具）`activeTools` 过滤为 invalid + STUDIO_IMAGE_TOOLS 直传集且 `toolChoice=required`；生图工具进 defer 桶后被一并滤掉，元工具也不在过滤白名单——wire 层 activeTools（llm.ts 又滤掉 invalid）为空 + required，生图完全不可用。修复：抽取 `isStudioImageGeneration()`（resolveTools 与 prepareRequest 共用），生图轮把 `STUDIO_IMAGE_TOOLS` 排除出 deferBuiltin 保持直传，恢复 flag-off 形态。集成测试：`tool search keeps studio image tools direct in image generation turns`（prompt.test.ts，生图工具直传、元工具不参与、无公告）。
+- **recordWriteEvidence 未解包**（make 回退写证据）— 信封形态下 toolName/toolPath 全失配，非 git 项目回退新建文件判定失效。修复：与 collectWriteEditFiles 同口径解包（metadata.exists 由内层 write 写同一 part，不受信封影响）。测试 +3（信封收集/证据/跨形态归并）。
+- **make/index.tsx `message.part.updated` 兜底分支未解包** — SSE gap 兜底路径下 recordArtifactInit/recordToolVersionsAfter 丢失。修复：与 session.next.tool.called 两分支同口径解包（无页面级测试基建，typecheck 覆盖）。
+- **portable-insight-files 未解包** — Insight 便携导出 read/write/edit 涉及文件漏收（read 只有 metadata.loaded，无 metadata.filepath 兜底）。修复：服务端 unwrapMetaTool 解包后识别。测试：portable-insight-files.test.ts 补信封 read/write part，envelope.txt 进导出清单。
+
+**二次否决（MCP Schema 校验缺口）：** 复审换了个说法（dynamicTool 创建）再提。实测：`dynamicTool(tool) = {...tool, type: "dynamic"}`（provider-utils dist 源码）——纯 type 标记，不包装 inputSchema；本仓库 MCP 工具的 inputSchema 是 `jsonSchema(schema)`（无 validate 选项 → `validate == null`），AI SDK 核心层 `doParseToolCall` 对无校验器 schema 走 `safeValidateTypes`/`safeParseJSON` 直接放行（只做 JSON 解析）。**直传与信封路径行为一致：都不做客户端参数校验，校验责任在 MCP Server 端，无回归。** 按需加校验是新增行为（需引 JSON-Schema 校验依赖），仍不随本 PR 引入。
+
+**验证：** prompt `-t "tool search"` 6 过（含新增 studio 用例）、portable-insight-files 1 过、restore-draft 17 过、opencode/app typecheck 过。portable.test.ts 全文件并行跑的 3 个超时/FK 约束失败经 stash 基线对比确认为预存本地抖动（隔离单跑即过或基线同败），与改动无关。
