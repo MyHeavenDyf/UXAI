@@ -2,6 +2,7 @@ import { NodeFileSystem } from "@effect/platform-node"
 import { FetchHttpClient } from "effect/unstable/http"
 import { afterEach, beforeEach, describe, expect } from "bun:test"
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import { Effect, Layer } from "effect"
 import { eq } from "drizzle-orm"
@@ -674,7 +675,10 @@ describe("memory e2e: cross-session pipeline", () => {
             // 工具输出在数据层被剥离:提取请求中不存在探针
             expect((yield* llm.inputs).find((body) => stringify(body).includes("TOOL-PROBE-NEVER-EXTRACT"))).toBeUndefined()
             // 用户亲口说的话保留
-            expect(stringify(findHit(yield* llm.inputs, "提取上述对话中的记忆"))).toContain("这个项目用 pnpm")
+            const extractionReq = findHit(yield* llm.inputs, "提取上述对话中的记忆")
+            expect(stringify(extractionReq)).toContain("这个项目用 pnpm")
+            // 提取请求的 system 携带提取器规则(memory.txt),模型知道输出 schema
+            expect(systemOf(extractionReq)).toContain("记忆提取器")
           }),
         { git: true, config: (url) => providerCfg(url) },
       ),
@@ -1133,6 +1137,55 @@ describe("memory e2e: cross-session pipeline", () => {
               // 销毁:teardown 关闭 workerScope 并注销 disposer——注册表回落基线,无累积
               yield* Effect.promise(() => disposeAllInstances())
               expect(disposerCount()).toBe(baseline)
+            }
+          }),
+        { git: true, config: (url) => providerCfg(url) },
+      ),
+    60_000,
+  )
+
+  it.live(
+    "提取调试 dump:OCTO_MEMORY_DEBUG=1 落盘请求与模型原始输出",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            const dumpDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "mem-dump-")))
+            process.env.OCTO_MEMORY_DEBUG = "1"
+            process.env.OCTO_MEMORY_DEBUG_DIR = dumpDir
+            try {
+              const sessions = yield* Session.Service
+              const agents = yield* AgentSvc.Service
+              const provider = yield* ProviderSvc.Service
+              const llmSvc = yield* LLM.Service
+              const chat = yield* sessions.create({ title: "extract-dump" })
+              const u1 = yield* user(chat.id, "记住:dump 探针")
+              yield* assistant(chat.id, u1.id)
+
+              yield* llm.text("[]") // 模型返回合法空数组
+              const result = yield* extract({
+                sessionID: chat.id,
+                scopeID: persist.scopeID(chat.directory),
+                agent: agents,
+                provider,
+                llm: llmSvc,
+                sessions,
+              })
+              expect(result.parsed).toBe(0)
+
+              // dump 文件已落盘,含模型原始输出与解析结果
+              const dir = fs.readdirSync(dumpDir).find((entry) => entry.startsWith(`${chat.id}_`))
+              expect(dir).toBeDefined()
+              const file = fs.readdirSync(path.join(dumpDir, dir!)).find((name) => name.includes("_extract"))
+              expect(file).toBeDefined()
+              const content = fs.readFileSync(path.join(dumpDir, dir!, file!), "utf8")
+              expect(content).toContain("RAW MODEL OUTPUT")
+              expect(content).toContain("[]")
+              expect(content).toContain("memory extract dump")
+            } finally {
+              delete process.env.OCTO_MEMORY_DEBUG
+              delete process.env.OCTO_MEMORY_DEBUG_DIR
+              process.env.OCTO_MEMORY_DEBUG = "0"
             }
           }),
         { git: true, config: (url) => providerCfg(url) },

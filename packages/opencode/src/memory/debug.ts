@@ -81,11 +81,11 @@ const stringify = (value: unknown) => {
 
 const isPosix = process.platform !== "win32"
 
-const write = Effect.fnUntraced(function* (sessionID: string, content: string) {
+const write = Effect.fnUntraced(function* (sessionID: string, content: string, kind: "inject" | "extract" = "inject") {
   const dir = path.join(dumpDir(), yield* sessionDir(sessionID))
   yield* Effect.tryPromise(() => mkdir(dir, { recursive: true }))
   if (isPosix) yield* Effect.tryPromise(() => chmod(dir, 0o700)).pipe(Effect.ignore)
-  const file = path.join(dir, `memory_${stamp()}_no${next(sessionID)}_inject.txt`)
+  const file = path.join(dir, `memory_${stamp()}_no${next(sessionID)}_${kind}.txt`)
   let body = redact(content)
   if (body.length > MAX_FILE_BYTES) body = body.slice(0, MAX_FILE_BYTES) + "\n... [truncated]\n"
   yield* Effect.tryPromise(() => writeFile(file, body))
@@ -133,14 +133,52 @@ const separator = "=".repeat(80)
 
 // 开关判断在序列化之前(build 是惰性闭包,关闭时零序列化开销);内容构建与写入
 // 全部在 exit 隔离区内,任何序列化/IO 异常只 warn,绝不影响 Agent 主流程。
-const dump = Effect.fn("MemoryDebug.dump")(function* (sessionID: string, build: () => string) {
+const dump = Effect.fn("MemoryDebug.dump")(function* (sessionID: string, build: () => string, kind: "inject" | "extract" = "inject") {
   if (!Flag.OCTO_MEMORY_DEBUG) return
   const exit = yield* Effect.gen(function* () {
     const content = yield* Effect.try({ try: build, catch: (error) => new Error(String(error)) })
     yield* cleanup()
-    yield* write(sessionID, content)
+    yield* write(sessionID, content, kind)
   }).pipe(Effect.exit)
   if (Exit.isFailure(exit)) log.warn("memory debug dump failed", { cause: Cause.squash(exit.cause) })
+})
+
+// 提取埋点:后台提取的完整输入(模型看到的 system 摘要与消息)与**模型原始输出**、
+// 解析结果——排查"提取跑了但没落盘"(模型返回 [] / 无效条目)的唯一现场。
+export const dumpExtract = Effect.fn("MemoryDebug.dumpExtract")(function* (input: {
+  sessionID: string
+  model: string
+  scope: string
+  instruction: string
+  messages: unknown[]
+  response: string | null | undefined
+  parsed: { status: string; actions: number; skipped: number }
+}) {
+  yield* dump(input.sessionID, () =>
+    [
+      separator,
+      `memory extract dump`,
+      separator,
+      `session:         ${input.sessionID}`,
+      `time:            ${new Date().toISOString()}`,
+      `scope:           ${input.scope}`,
+      `model:           ${input.model}`,
+      `messages sent:   ${input.messages.length}`,
+      `parsed:          ${input.parsed.status} (actions=${input.parsed.actions}, skipped=${input.parsed.skipped})`,
+      separator,
+      "",
+      "===== EXTRACTION INSTRUCTION (appended after conversation) =====",
+      input.instruction,
+      "",
+      "===== MESSAGES SENT TO THE MODEL (text parts only) =====",
+      stringify(input.messages),
+      "",
+      "===== RAW MODEL OUTPUT (before parsing) =====",
+      input.response ?? "(empty)",
+      "",
+    ].join("\n"),
+    "extract",
+  )
 })
 
 // 注入埋点:记忆块带进 prompt 时,记录全部上下文(system + tools + messages)与记忆 Token 数

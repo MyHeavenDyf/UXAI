@@ -8,6 +8,7 @@ import { Agent } from "@/agent/agent"
 import { Provider } from "@/provider/provider"
 import { ProviderID, ModelID } from "@/provider/schema"
 import * as persist from "./persist"
+import { MemoryDebug } from "./debug"
 
 // 提取结果:LLM 输出的结构化操作 + 程序校验过滤后的可执行操作
 export interface ExtractResult {
@@ -186,6 +187,21 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
 
   // 解析并持久化
   const parsed = parseActions(text)
+  // 提取现场 dump(OCTO_MEMORY_DEBUG=1 时落盘):模型原始输出 + 解析结果,
+  // 排查"提取跑了但没落盘"的唯一证据
+  yield* MemoryDebug.dumpExtract({
+    sessionID: input.sessionID,
+    model: `${mdl.providerID}/${mdl.id}`,
+    scope: input.scopeID,
+    instruction: String(instructionMessage.content),
+    messages: messages2,
+    response: text,
+    parsed: {
+      status: parsed.status,
+      actions: parsed.status === "ok" ? parsed.actions.length : -1,
+      skipped: parsed.status === "ok" ? parsed.skipped : -1,
+    },
+  })
   // 解析失败:游标保留,下次 idle 自然重试(LLM 输出格式错误是可重试的瞬时状态)
   if (parsed.status === "parse-error") return { parsed: 0, applied: 0, error: "parse" } as ExtractResult
 
