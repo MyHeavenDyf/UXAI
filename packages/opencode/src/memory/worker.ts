@@ -9,6 +9,8 @@ import type { Config } from "@/config/config"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { extract } from "./extract"
 import { scopeID } from "./persist"
+import { InstanceState } from "@/effect/instance-state"
+import { registerDisposer } from "@/effect/instance-registry"
 import * as Log from "@opencode-ai/core/util/log"
 
 const log = Log.create({ service: "memory.worker" })
@@ -57,6 +59,19 @@ export function start(services: {
     log.info("memory worker starting (subscribing to session.idle)")
     const runs = new Map<string, RunState>()
     const limit = new Limit(MAX_CONCURRENT_SESSIONS)
+
+    // 专属作用域:实例销毁(dispose/reload)时经 registerDisposer 关闭——
+    // 订阅消费、在途提取、trailing 定时器全部中断,不留悬挂定时器、不重复调度。
+    // 调用方 Scope(层/测试)关闭时注销 disposer 兜底。
+    const workerScope = yield* Scope.make()
+    const directory = yield* InstanceState.directory
+    const off = registerDisposer((dir) =>
+      dir !== directory
+        ? Promise.resolve()
+        : Effect.runPromise(Scope.close(workerScope, Exit.void)).catch(() => undefined),
+    )
+    yield* Effect.addFinalizer(() => Effect.sync(off))
+    const fork = <A, E>(effect: Effect.Effect<A, E, Scope.Scope>) => Effect.forkIn(workerScope)(effect)
 
     const timer: (sessionID: string, delay: number) => Effect.Effect<void, never, Scope.Scope> = Effect.fnUntraced(function* (sessionID: string, delay: number) {
       yield* Effect.sleep(delay)
@@ -129,7 +144,7 @@ export function start(services: {
         // 反过来先置位会留下"有标志无定时器"的卡死状态
         st.pending = false
         st.scheduled = true
-        yield* Effect.forkScoped(timer(sessionID, Math.max(0, st.lastRun + st.intervalMs - Date.now())))
+        yield* fork(timer(sessionID, Math.max(0, st.lastRun + st.intervalMs - Date.now())))
       }
     })
 
@@ -152,11 +167,11 @@ export function start(services: {
       if (delay > 0) {
         // trailing 节流:间隔内的 idle 不丢弃,到期补跑最后一次(先置位再 fork)
         st.scheduled = true
-        yield* Effect.forkScoped(timer(sessionID, delay))
+        yield* fork(timer(sessionID, delay))
         return
       }
       st.running = true
-      yield* Effect.forkScoped(run(sessionID))
+      yield* fork(run(sessionID))
     })
 
     yield* (yield* services.bus.subscribe(SessionStatus.Event.Idle)).pipe(
@@ -167,7 +182,7 @@ export function start(services: {
           Effect.catch(() => Effect.void),
         ),
       ),
-      Effect.forkScoped,
+      fork,
     )
   })
 }

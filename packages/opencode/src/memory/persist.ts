@@ -3,12 +3,15 @@ import fs from "node:fs"
 import path from "node:path"
 import { Global } from "@opencode-ai/core/global"
 import { Token } from "@/util/token"
-import { ProjectID } from "@/project/schema"
+import { Schema } from "effect"
 
-// 记忆作用域 ID:按目录路径哈希派生,独立于全局 projectID——
-// 会话/项目/工作区身份与存量数据不受 memory 任何影响。
-export function scopeID(directory: string): ProjectID {
-  return ProjectID.make(createHash("sha256").update(path.resolve(directory)).digest("hex").slice(0, 40))
+// 记忆作用域 ID:独立品牌类型,与全局 ProjectID 刻意不兼容——
+// 按目录路径哈希派生,会话/项目/工作区身份与存量数据不受 memory 任何影响。
+const memoryScopeSchema = Schema.String.pipe(Schema.brand("MemoryScopeID"))
+export type MemoryScopeID = typeof memoryScopeSchema.Type
+export const MemoryScopeID = memoryScopeSchema
+export function scopeID(directory: string): MemoryScopeID {
+  return memoryScopeSchema.make(createHash("sha256").update(path.resolve(directory)).digest("hex").slice(0, 40))
 }
 
 // 记忆操作:LLM 提取的结构化输出,由程序执行持久化
@@ -33,15 +36,15 @@ const LOCK_STALE_MS = 30_000
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 const root = () => path.join(Global.Path.data, "memory")
-export const projectDir = (scopeID: ProjectID) => path.join(root(), scopeID)
-const indexFile = (scopeID: ProjectID) => path.join(projectDir(scopeID), "MEMORY.md")
-const topicsDir = (scopeID: ProjectID) => path.join(projectDir(scopeID), "topics")
-const topicFile = (scopeID: ProjectID, topic: string) => path.join(topicsDir(scopeID), `${topic}.md`)
-const tombstoneFile = (scopeID: ProjectID) => path.join(projectDir(scopeID), ".tombstones.json")
-const cursorsDir = (scopeID: ProjectID) => path.join(projectDir(scopeID), ".cursors")
-const cursorFile = (scopeID: ProjectID, sessionID: string) =>
+export const projectDir = (scopeID: MemoryScopeID) => path.join(root(), scopeID)
+const indexFile = (scopeID: MemoryScopeID) => path.join(projectDir(scopeID), "MEMORY.md")
+const topicsDir = (scopeID: MemoryScopeID) => path.join(projectDir(scopeID), "topics")
+const topicFile = (scopeID: MemoryScopeID, topic: string) => path.join(topicsDir(scopeID), `${topic}.md`)
+const tombstoneFile = (scopeID: MemoryScopeID) => path.join(projectDir(scopeID), ".tombstones.json")
+const cursorsDir = (scopeID: MemoryScopeID) => path.join(projectDir(scopeID), ".cursors")
+const cursorFile = (scopeID: MemoryScopeID, sessionID: string) =>
   path.join(cursorsDir(scopeID), sessionID.replace(/[^A-Za-z0-9_-]/g, "_"))
-const lockFile = (scopeID: ProjectID) => path.join(projectDir(scopeID), ".lock")
+const lockFile = (scopeID: MemoryScopeID) => path.join(projectDir(scopeID), ".lock")
 
 const TOPIC_RE = /^[a-z][a-z0-9_]{0,63}$/
 const TYPES = ["user", "feedback", "project", "reference"]
@@ -137,7 +140,7 @@ function releaseLock(handle: LockHandle) {
   } catch {}
 }
 
-export async function withProjectLock<T>(scopeID: ProjectID, fn: () => T): Promise<T> {
+export async function withProjectLock<T>(scopeID: MemoryScopeID, fn: () => T): Promise<T> {
   fs.mkdirSync(projectDir(scopeID), { recursive: true })
   const handle = await acquireLock(lockFile(scopeID))
   if (!handle) throw new Error(`memory lock timeout: ${scopeID}`)
@@ -152,7 +155,7 @@ export async function withProjectLock<T>(scopeID: ProjectID, fn: () => T): Promi
 // 读写原语
 // ---------------------------------------------------------------------------
 
-function readRows(scopeID: ProjectID): MemoryRow[] {
+function readRows(scopeID: MemoryScopeID): MemoryRow[] {
   const dir = topicsDir(scopeID)
   if (!fs.existsSync(dir)) return []
   return fs
@@ -187,7 +190,7 @@ function readRows(scopeID: ProjectID): MemoryRow[] {
     })
 }
 
-function writeRow(scopeID: ProjectID, row: { topic: string; type: string; content: string; summary: string; version: number }) {
+function writeRow(scopeID: MemoryScopeID, row: { topic: string; type: string; content: string; summary: string; version: number }) {
   fs.mkdirSync(topicsDir(scopeID), { recursive: true })
   const frontmatter = [
     "---",
@@ -200,7 +203,7 @@ function writeRow(scopeID: ProjectID, row: { topic: string; type: string; conten
   writeFileAtomic(topicFile(scopeID, row.topic), frontmatter + row.content + "\n")
 }
 
-function regenerateIndex(scopeID: ProjectID) {
+function regenerateIndex(scopeID: MemoryScopeID) {
   const rows = readRows(scopeID)
   const core = rows.filter((r) => r.type === "user" || r.type === "feedback").sort((a, b) => b.version - a.version)
   const normal = rows.filter((r) => r.type !== "user" && r.type !== "feedback").sort((a, b) => b.version - a.version)
@@ -225,7 +228,7 @@ function regenerateIndex(scopeID: ProjectID) {
 type Tombstones = Record<string, number>
 const TOMBSTONE_TTL_MS = 7 * 24 * 60 * 60 * 1000
 
-function readTombstones(scopeID: ProjectID): Tombstones {
+function readTombstones(scopeID: MemoryScopeID): Tombstones {
   try {
     const file = tombstoneFile(scopeID)
     if (!fs.existsSync(file)) return {}
@@ -241,7 +244,7 @@ function readTombstones(scopeID: ProjectID): Tombstones {
   }
 }
 
-function writeTombstones(scopeID: ProjectID, tombstones: Tombstones) {
+function writeTombstones(scopeID: MemoryScopeID, tombstones: Tombstones) {
   const cutoff = Date.now() - TOMBSTONE_TTL_MS
   const kept = Object.fromEntries(Object.entries(tombstones).filter(([, version]) => version >= cutoff))
   writeFileAtomic(tombstoneFile(scopeID), JSON.stringify(kept))
@@ -253,7 +256,7 @@ function bury(tombstones: Tombstones, topic: string, rowVersion: number) {
   tombstones[topic] = Math.max(rowVersion, Date.now())
 }
 
-export async function applyActions(scopeID: ProjectID, actions: MemoryAction[], version: number): Promise<number> {
+export async function applyActions(scopeID: MemoryScopeID, actions: MemoryAction[], version: number): Promise<number> {
   return withProjectLock(scopeID, () => {
     let applied = 0
     const rows = readRows(scopeID)
@@ -338,7 +341,7 @@ export async function applyActions(scopeID: ProjectID, actions: MemoryAction[], 
 // 同项目多个 session 并行提取时互不覆盖,避免互相重置导致重复提取。
 // ---------------------------------------------------------------------------
 
-export function readCursor(scopeID: ProjectID, sessionID: string): string | undefined {
+export function readCursor(scopeID: MemoryScopeID, sessionID: string): string | undefined {
   try {
     const file = cursorFile(scopeID, sessionID)
     if (!fs.existsSync(file)) return undefined
@@ -348,7 +351,7 @@ export function readCursor(scopeID: ProjectID, sessionID: string): string | unde
   }
 }
 
-export function writeCursor(scopeID: ProjectID, sessionID: string, messageID: string) {
+export function writeCursor(scopeID: MemoryScopeID, sessionID: string, messageID: string) {
   try {
     fs.mkdirSync(cursorsDir(scopeID), { recursive: true })
     writeFileAtomic(cursorFile(scopeID, sessionID), messageID)
@@ -359,7 +362,7 @@ export function writeCursor(scopeID: ProjectID, sessionID: string, messageID: st
 // 注入:只读索引(主 Agent 不维护,无指示)
 // ---------------------------------------------------------------------------
 
-export function buildInjection(scopeID: ProjectID, budget: number): string | undefined {
+export function buildInjection(scopeID: MemoryScopeID, budget: number): string | undefined {
   try {
     const file = indexFile(scopeID)
     if (!fs.existsSync(file)) return undefined
@@ -383,7 +386,7 @@ export function buildInjection(scopeID: ProjectID, budget: number): string | und
 // 提取上下文:后台提取模型可见的已有记忆摘要(去重/更新/删除/合并的依据)
 // ---------------------------------------------------------------------------
 
-export function existingDigest(scopeID: ProjectID, maxChars = 4000): string | undefined {
+export function existingDigest(scopeID: MemoryScopeID, maxChars = 4000): string | undefined {
   try {
     const rows = readRows(scopeID)
     if (rows.length === 0) return undefined
@@ -401,7 +404,7 @@ export function existingDigest(scopeID: ProjectID, maxChars = 4000): string | un
 
 // 清空项目记忆:为全部 topic 写墓碑后再删除,清除之后在途/迟到的提取批次
 // (版本早于墓碑)不得把已清除的记忆写回来。
-export function clear(scopeID: ProjectID) {
+export function clear(scopeID: MemoryScopeID) {
   try {
     const rows = readRows(scopeID)
     fs.rmSync(projectDir(scopeID), { recursive: true, force: true })

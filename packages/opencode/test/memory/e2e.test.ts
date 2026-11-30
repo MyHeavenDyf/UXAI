@@ -1,7 +1,6 @@
 import { NodeFileSystem } from "@effect/platform-node"
 import { FetchHttpClient } from "effect/unstable/http"
 import { afterEach, beforeEach, describe, expect } from "bun:test"
-import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { Effect, Layer } from "effect"
@@ -41,7 +40,6 @@ import { Truncate } from "@/tool/truncate"
 import * as Log from "@opencode-ai/core/util/log"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { Global } from "@opencode-ai/core/global"
-import { ProjectID } from "@/project/schema"
 import { MessageID, PartID, SessionID } from "@/session/schema"
 import { Ripgrep } from "@/file/ripgrep"
 import { Format } from "@/format"
@@ -52,7 +50,7 @@ import { MemoryStore } from "@/memory/store"
 import { InstanceStore } from "@/project/instance-store"
 import { InstanceBootstrap } from "@/project/bootstrap"
 import * as Observability from "@opencode-ai/core/effect/observability"
-import { tmpdirScoped, provideTmpdirServer } from "../fixture/fixture"
+import { tmpdirScoped, provideTmpdirServer, disposeAllInstances } from "../fixture/fixture"
 import { TestLLMServer } from "../lib/llm-server"
 import { testEffect } from "../lib/effect"
 
@@ -488,6 +486,8 @@ describe("memory e2e: cross-session pipeline", () => {
             // worker 静默跳过:idle 后不发起提取调用,队列里的提取回复原封不动
             yield* Effect.sleep("1 seconds")
             expect(yield* llm.pending).toBe(1)
+            // 硬关闭与 dev 行为一致:提取零持久化痕迹(预置记忆还在,但无任何新写入)
+            expect(fs.existsSync(path.join(Global.Path.data, "memory", persist.scopeID(chat.directory), ".cursors"))).toBe(false)
           }),
         { git: true, config: (url) => providerCfg(url) },
       ),
@@ -966,11 +966,97 @@ describe("memory e2e: cross-session pipeline", () => {
     60_000,
   )
 
+  it.live(
+    "实例销毁中断 trailing 定时器与订阅,不再处理后续事件(无悬挂/无重复调度)",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            yield* bootWorker()
+            const bus = yield* Bus.Service
+            const sessions = yield* Session.Service
+            const chat = yield* sessions.create({ title: "dispose-cancel" })
+            const u1 = yield* user(chat.id, "记住:dispose_a")
+            yield* assistant(chat.id, u1.id)
+
+            // 第一次 idle:立即提取
+            yield* llm.text(
+              JSON.stringify([{ action: "create", type: "feedback", topic: "dispose_a", content: "a", summary: "a" }]),
+            )
+            yield* bus.publish(SessionStatus.Event.Idle, { sessionID: chat.id })
+            const memoryDir = path.join(Global.Path.data, "memory", persist.scopeID(chat.directory))
+            expect(yield* waitForFile(path.join(memoryDir, "topics", "dispose_a.md"))).toBe(true)
+            const extractions = (bodies: Record<string, unknown>[]) =>
+              bodies.filter((b) => stringify(b).includes("提取上述对话中的记忆")).length
+            const afterFirst = extractions(yield* llm.inputs)
+
+            // 间隔内再发 idle:trailing 定时器排队(interval 1s,到期才补跑)
+            const u2 = yield* user(chat.id, "第二批:记住 dispose_b")
+            yield* assistant(chat.id, u2.id)
+            yield* llm.text(
+              JSON.stringify([{ action: "create", type: "feedback", topic: "dispose_b", content: "b", summary: "b" }]),
+            )
+            yield* bus.publish(SessionStatus.Event.Idle, { sessionID: chat.id })
+            yield* Effect.sleep("200 millis")
+
+            // 实例销毁:定时器与订阅必须被中断,dispose_b 不得落盘
+            yield* Effect.promise(() => disposeAllInstances())
+            yield* Effect.sleep("2 seconds")
+            expect(fs.existsSync(path.join(memoryDir, "topics", "dispose_b.md"))).toBe(false)
+
+            // 销毁后旧 worker 不再响应任何事件(即便事件到达销毁后重建的 PubSub)
+            yield* bus.publish(SessionStatus.Event.Idle, { sessionID: chat.id }).pipe(Effect.catch(() => Effect.void))
+            yield* Effect.sleep("1.5 seconds")
+            expect(extractions(yield* llm.inputs)).toBe(afterFirst)
+          }),
+        { git: true, config: (url) => ({ ...providerCfg(url), memory: { extraction_interval_seconds: 1 } }) },
+      ),
+    60_000,
+  )
+
+  it.live(
+    "config memory.enabled=false:与硬关同效——无注入、无提取调用、无落盘",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            yield* bootWorker()
+            const prompt = yield* SessionPrompt.Service
+            const sessions = yield* Session.Service
+            const chat = yield* sessions.create({ title: "cfg-off" })
+            // 预置记忆:关闭状态下即使已有记忆也不注入(与 dev 无记忆时行为一致)
+            yield* Effect.promise(() =>
+              persist.applyActions(
+                persist.scopeID(chat.directory),
+                [{ action: "create", type: "feedback", topic: "cfg_off_probe", content: "不应注入", summary: "x" }],
+                Date.now(),
+              ),
+            )
+
+            yield* llm.text("ok") // 主回复
+            yield* llm.text("[]") // 若 worker 违规提取会消费此回复
+            yield* prompt.prompt({
+              sessionID: chat.id,
+              agent: "build",
+              noReply: true,
+              parts: [{ type: "text", text: "配置关闭探针:随便说" }],
+            })
+            const result = yield* prompt.loop({ sessionID: chat.id })
+            expect(result.info.role).toBe("assistant")
+
+            expect(systemOf(findHit(yield* llm.inputs, "配置关闭探针"))).not.toContain("<memory>")
+            yield* Effect.sleep("1 seconds")
+            expect(yield* llm.pending).toBe(1)
+            expect(fs.existsSync(path.join(Global.Path.data, "memory", persist.scopeID(chat.directory), ".cursors"))).toBe(false)
+          }),
+        { git: true, config: (url) => ({ ...providerCfg(url), memory: { enabled: false } }) },
+      ),
+    60_000,
+  )
+
   it.live("超预算索引被截断并附 read 工具提示", () =>
     Effect.gen(function* () {
-      const scope = ProjectID.make(
-        createHash("sha256").update(path.resolve("/memory-e2e-budget-probe")).digest("hex").slice(0, 40),
-      )
+      const scope = persist.scopeID("/memory-e2e-budget-probe")
       yield* Effect.sync(() => persist.clear(scope))
       yield* Effect.promise(() =>
         persist.applyActions(

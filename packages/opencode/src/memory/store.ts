@@ -1,5 +1,5 @@
 import { Flag } from "@opencode-ai/core/flag/flag"
-import type { ProjectID } from "@/project/schema"
+import type { MemoryScopeID } from "./persist"
 import type { ConfigMemory } from "@/config/memory"
 import * as persist from "./persist"
 
@@ -18,12 +18,12 @@ export function effectiveBudget(base: number, contextLimit?: number) {
 }
 
 // 注入:从 persist 层读取索引构建 <memory> 块(只读,主 Agent 不维护)
-export function system(scopeID: ProjectID, budget?: number) {
+export function system(scopeID: MemoryScopeID, budget?: number) {
   return persist.buildInjection(scopeID, budget ?? DEFAULT_BUDGET_TOKENS) ?? ""
 }
 
 // 清空项目记忆
-export function clear(scopeID: ProjectID) {
+export function clear(scopeID: MemoryScopeID) {
   persist.clear(scopeID)
 }
 
