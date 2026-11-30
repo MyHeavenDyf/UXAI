@@ -11,7 +11,7 @@ import { IconCardTable, IconCardMindmap, IconCardJson, IconCardFile, IconCardMar
 import { createArtifactParser, isTruncatedHtml, repairTruncatedHtml } from "../utils/artifact-parser"
 import { splitOnQuestionForms, type FormSegment, type QuestionForm } from "../utils/question-form"
 import { collectRevertedFiles, buildRevertDraft, revertSkillsFromConfig, revertDocToClipboard, writeRichClipboard, type RevertDraftPart } from "../utils/restore-draft"
-import { ARTIFACT_TYPE_MAP, parseAllArtifactsFromText } from "../utils/artifact-cards"
+import { dedupeArtifactCards, matchStreamingArtifacts, parseAllArtifactsFromText, scanArtifactHeaders } from "../utils/artifact-cards"
 import { isHiddenCompactionTurn } from "../utils/visible-message"
 import { autoSaveArtifact, SAVEABLE_ARTIFACT_TYPES } from "../utils/artifact-auto-save"
 import { QuickBriefFormView } from "./quick-brief-form"
@@ -183,28 +183,6 @@ function CardTypeIcon(props: { type: OutputCardType }): JSX.Element {
 
 function cardTypeIconSrc(_type: OutputCardType): string {
   return "/AI_doc_plaintext.svg"
-}
-
-/** Quick regex scan for all artifact open tags (completed + in-progress) for streaming placeholders */
-function scanArtifactHeaders(text: string): Array<{ identifier: string; title: string; type: OutputCardType }> {
-  if (!/<artifact/i.test(text)) return []
-  const results: Array<{ identifier: string; title: string; type: OutputCardType }> = []
-  const re = /<artifact\s+([^>]*)>/gi
-  let m: RegExpExecArray | null
-  while ((m = re.exec(text)) !== null) {
-    const attrs = m[1]
-    const identifier = attrs.match(/identifier="([^"]*)"/)?.[1] ?? ""
-    const artifactType = attrs.match(/type="([^"]*)"/)?.[1] ?? "text/html"
-    const title = attrs.match(/title="([^"]*)"/)?.[1] ?? ""
-    const mappedType = ARTIFACT_TYPE_MAP[artifactType]
-    // design-plan 或 identifier 以 "plan-" 开头的 artifact 跳过,不显示消息流卡片
-    const isPlanArtifact =
-      mappedType === "design-plan" || identifier.startsWith("plan-")
-    if (mappedType && !isPlanArtifact) {
-      results.push({ identifier, title: title || mappedType, type: mappedType })
-    }
-  }
-  return results
 }
 
 function formatTime(d: Date): string {
@@ -883,6 +861,16 @@ export function InsightTurn(props: {
     toolCalls().filter((c) => c.name !== "skill" && !/task/i.test(c.name))
   )
 
+  // 子任务产物去重键：identifier 
+  // 纯 identifier 比较会把不同路径的无 id 卡全部碰撞成 "" 吞掉（只留第一条）
+  function subtaskArtifactSeen(
+    outputs: Array<{ identifier: string; content: string }>,
+    identifier: string | undefined,
+    content: string,
+  ): boolean {
+    return outputs.some((e) => (e.identifier || e.content) === (identifier || content))
+  }
+
   // ── NEW: subtask sessions (from Task tool calls) ──
   const subtasks = createMemo((): SubtaskInfo[] => {
     const parts = assistantParts()
@@ -916,7 +904,9 @@ const stateStatus = state.status as string | undefined
         // Degraded: subSessionID missing — still show as subtask card
         const parsed = parseAllArtifactsFromText(outputStr)
         for (const a of parsed) {
-          artifactOutputs.push({ identifier: a.artifactIdentifier ?? "", title: a.title, content: a.content })
+          if (!subtaskArtifactSeen(artifactOutputs, a.artifactIdentifier, a.content)) {
+            artifactOutputs.push({ identifier: a.artifactIdentifier ?? "", title: a.title, content: a.content })
+          }
         }
         if (artifactOutputs.length === 0
             && /<(?:div|section|style|nav|header|main|article|form|table|html)\b/i.test(outputStr)) {
@@ -940,7 +930,9 @@ const stateStatus = state.status as string | undefined
       if (resultContent.length > 0) {
         const parsedArtifacts = parseAllArtifactsFromText(resultContent)
         for (const a of parsedArtifacts) {
-          artifactOutputs.push({ identifier: a.artifactIdentifier ?? "", title: a.title, content: a.content })
+          if (!subtaskArtifactSeen(artifactOutputs, a.artifactIdentifier, a.content)) {
+            artifactOutputs.push({ identifier: a.artifactIdentifier ?? "", title: a.title, content: a.content })
+          }
         }
         if (artifactOutputs.length === 0 && /<(?:div|section|style|nav|header|footer|main|article|form|table)\b/i.test(resultContent)) {
           artifactOutputs.push({ identifier: "raw-fragment", title: "HTML 片段", content: resultContent })
@@ -959,7 +951,7 @@ const stateStatus = state.status as string | undefined
           if (spRaw.type === "text" && typeof spRaw.text === "string" && spRaw.text.trim().length > 0) {
             const extra = parseAllArtifactsFromText(spRaw.text)
             for (const a of extra) {
-              if (!artifactOutputs.some((e) => e.identifier === (a.artifactIdentifier ?? ""))) {
+              if (!subtaskArtifactSeen(artifactOutputs, a.artifactIdentifier, a.content)) {
                 artifactOutputs.push({ identifier: a.artifactIdentifier ?? "", title: a.title, content: a.content })
               }
             }
@@ -973,14 +965,14 @@ const stateStatus = state.status as string | undefined
                 const parsed = parseAllArtifactsFromText(content)
                 if (parsed.length > 0) {
                   for (const a of parsed) {
-                    if (!artifactOutputs.some((e) => e.identifier === (a.artifactIdentifier ?? ""))) {
+                    if (!subtaskArtifactSeen(artifactOutputs, a.artifactIdentifier, a.content)) {
                       artifactOutputs.push({ identifier: a.artifactIdentifier ?? "", title: a.title, content: a.content })
                     }
                   }
                 } else if (/<html|<!doctype/i.test(content)) {
                   const filePath = (spInputData.filePath ?? spInputData.path ?? "") as string
                   const id = filePath.split(/[/\\]/).pop()?.replace(/\.html?$/i, "") ?? "component"
-                  if (!artifactOutputs.some((e) => e.identifier === id)) {
+                  if (!subtaskArtifactSeen(artifactOutputs, id, content)) {
                     artifactOutputs.push({
                       identifier: id,
                       title: filePath.split(/[/\\]/).pop()?.replace(/\.html?$/i, "") ?? "HTML 片段",
@@ -1097,10 +1089,10 @@ const stateStatus = state.status as string | undefined
 
     // Also get completed artifacts with full content
     const completed = parseAllArtifactsFromText(text)
-    const completedById = new Map(completed.map((a) => [a.artifactIdentifier, a]))
+    const matched = matchStreamingArtifacts(headers, completed)
 
-    return headers.map((h, i) => {
-      const done = completedById.get(h.identifier)
+    const cards: OutputCard[] = headers.map((h, i) => {
+      const done = matched[i]
       if (done) {
         return {
           ...done,
@@ -1114,10 +1106,13 @@ const stateStatus = state.status as string | undefined
         title: h.title,
         type: h.type,
         content: "",
-        artifactIdentifier: h.identifier,
+        artifactIdentifier: h.identifier || undefined,
         createdAt: ts,
       }
     })
+    // 模型对同一路径重复输出 link artifact（edit 后必须输出 + 最终回复集中输出）
+    // 时即时收敛，流式→完成卡数不突变
+    return dedupeArtifactCards(cards)
   })
 
   // Stable flag: once artifact detected during generation, don't flicker back
@@ -1305,7 +1300,8 @@ const stateStatus = state.status as string | undefined
       const artifacts = parseAllArtifactsFromText(text)
       if (artifacts.length > 0) {
         const ts = getTextPartTime(textPart as Record<string, unknown>)
-        return artifacts.map((a, i) => ({
+        // 同 identifier 迭代重发 / 同路径 link 重复输出 → 去重保留最后一次
+        return dedupeArtifactCards(artifacts).map((a, i) => ({
           ...a,
           id: `card-${props.messageID}-artifact-${i}`,
           createdAt: new Date(ts),

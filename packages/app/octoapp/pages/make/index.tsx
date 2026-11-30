@@ -1143,7 +1143,7 @@ const sessionMessagesLoaded = createMemo(() => {
         if (toolName && toolPath && isOutputsWriteTool(toolName, toolPath, eventSessionID)) {
           recordArtifactInit(toolPath)
         }
-        if (toolName && toolPath && isCodeHtmlArtifactWrite(toolName, toolPath)) {
+        if (toolName && toolPath && isArchivableHtmlWrite(toolName, toolPath)) {
           recordArtifactInit(toolPath)
         }
       } else if (e.type === "session.next.tool.success") {
@@ -1159,7 +1159,7 @@ const sessionMessagesLoaded = createMemo(() => {
         if (isOutputsWriteTool(entry.tool, entry.path, eventSessionID)) {
           void recordToolVersionsAfter(entry.path)
         }
-        if (isCodeHtmlArtifactWrite(entry.tool, entry.path)) {
+        if (isArchivableHtmlWrite(entry.tool, entry.path)) {
           void recordToolVersionsAfter(entry.path)
           // 累积到该 session 的待开列表，idle（回复完成）时统一打开
           const set = pendingCodeArtifactTabs.get(eventSessionID) ?? new Set<string>()
@@ -1177,7 +1177,7 @@ const sessionMessagesLoaded = createMemo(() => {
         if (!toolName || !toolPath) return
         if (status === "pending" || status === "running") {
           if (isOutputsWriteTool(toolName, toolPath, eventSessionID)) recordArtifactInit(toolPath)
-          if (isCodeHtmlArtifactWrite(toolName, toolPath)) recordArtifactInit(toolPath)
+          if (isArchivableHtmlWrite(toolName, toolPath)) recordArtifactInit(toolPath)
           return
         }
         if (status !== "completed") return
@@ -1188,7 +1188,7 @@ const sessionMessagesLoaded = createMemo(() => {
         if (isOutputsWriteTool(toolName, toolPath, eventSessionID)) {
           void recordToolVersionsAfter(toolPath)
         }
-        if (isCodeHtmlArtifactWrite(toolName, toolPath)) {
+        if (isArchivableHtmlWrite(toolName, toolPath)) {
           void recordToolVersionsAfter(toolPath)
           const set = pendingCodeArtifactTabs.get(eventSessionID) ?? new Set<string>()
           set.add(toolPath)
@@ -2581,6 +2581,23 @@ const sessionMessagesLoaded = createMemo(() => {
     return normalized.startsWith(dir.endsWith("/") ? dir : dir + "/")
   }
 
+  /** 普通工作区产物目录 html write 判定：write/edit 工具 + .html + 落在任一
+   *  `.octo/<sid>/outputs/` 产物目录内（octo_code 多文件项目 / octo_design 被
+   *  要求 write 的交付形态，经 [Artifact Folder] 前缀落盘）。 */
+  function isArtifactFolderHtmlWrite(toolName: string, filePath: string): boolean {
+    if (isProjectScope()) return false
+    const lower = toolName.toLowerCase()
+    if (!lower.includes("write") && !lower.includes("edit")) return false
+    const normalized = filePath.replace(/\\/g, "/").toLowerCase()
+    if (!/\.html?$/i.test(normalized)) return false
+    return /\/\.octo\/[^/]+\/outputs\//.test(normalized)
+  }
+
+  /** 归档累积统一判定。 */
+  function isArchivableHtmlWrite(toolName: string, filePath: string): boolean {
+    return isCodeHtmlArtifactWrite(toolName, filePath) || isArtifactFolderHtmlWrite(toolName, filePath)
+  }
+
   function pseudoHistoryTab(filePath: string): ResultTab {
     const fileName = filePath.split(/[/\\]/).pop() ?? filePath
     return {
@@ -2753,7 +2770,7 @@ const sessionMessagesLoaded = createMemo(() => {
           for (const msg of (sync.data.message?.[sessionSid] ?? []) as Message[]) {
             const parts = (sync.data.part?.[msg.id] ?? []) as RevertDraftPart[]
             for (const filePath of collectWriteEditFiles(parts)) {
-              if (isCodeHtmlArtifactWrite("write", filePath)) paths.add(filePath)
+              if (isArchivableHtmlWrite("write", filePath)) paths.add(filePath)
             }
           }
         }
