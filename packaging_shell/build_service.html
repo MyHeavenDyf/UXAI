@@ -96,6 +96,21 @@
       .status-pill.queued { color: var(--warn); background: rgba(245, 200, 106, 0.12); }
       .status-pill.stopping { color: var(--warn); background: rgba(245, 200, 106, 0.12); }
       .status-pill.stopped { color: var(--muted); background: #222b3a; }
+      .status-pill.building, .status-pill.packaging { color: var(--accent-2); background: rgba(79, 122, 224, 0.16); }
+      .status-pill.pending { color: var(--warn); background: rgba(245, 200, 106, 0.12); }
+      .version-list { display: grid; gap: 16px; padding: 18px; }
+      .version-record + .version-record { padding-top: 16px; border-top: 1px solid var(--line); }
+      .version-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+      .version-title { font-size: 14px; font-weight: 700; }
+      .version-tasks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+      .version-task { min-width: 0; padding: 12px; background: var(--panel-2); border-radius: 10px; }
+      .version-task-name { margin-bottom: 10px; font-size: 12px; font-weight: 650; }
+      .version-task .status-pill { display: inline-block; }
+      .version-log { display: block; margin-top: 10px; padding: 0; border: 0; background: transparent; color: var(--accent-2); font-size: 12px; text-decoration: underline; }
+      .version-error { color: var(--danger); font-size: 12px; overflow-wrap: anywhere; line-height: 1.6; }
+      .version-output { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+      .version-card { margin-bottom: 18px; }
+      [hidden] { display: none !important; }
       .empty { display: grid; place-items: center; min-height: 420px; color: var(--muted); text-align: center; }
       .empty strong { display: block; margin-bottom: 7px; color: #c8d1df; }
       .job-meta { display: flex; flex-wrap: wrap; gap: 16px; padding: 14px 18px; background: #0c111a; border-bottom: 1px solid var(--line); }
@@ -138,6 +153,11 @@
         .connection { margin-top: 5px; }
         pre { min-height: 350px; max-height: 480px; }
       }
+      @media (max-width: 560px) {
+        .version-tasks { grid-template-columns: 1fr; }
+        .job { grid-template-columns: 72px minmax(0, 1fr); gap: 8px; }
+        .job > .job-time { display: none; }
+      }
     </style>
   </head>
   <body>
@@ -155,7 +175,9 @@
           <article class="card">
             <div class="card-head"><h2>新建打包任务</h2><p>每台构建机的任务串行执行；不同平台可同时打包。</p></div>
             <form id="build-form" class="card-body">
-              <div class="field"><label for="target">目标平台</label><select id="target" name="target" required><option value="">正在读取构建机...</option></select></div>
+              <div class="field"><label for="build-mode">打包方式</label><select id="build-mode"><option value="single">单端打包</option><option id="version-mode-option" value="version" disabled>版本打包（三端一起）</option></select></div>
+              <div id="target-field" class="field"><label for="target">目标平台</label><select id="target" name="target" required><option value="">正在读取构建机...</option></select></div>
+              <p id="version-hint" class="hint" hidden>使用相同分支、版本号和所选环境，同时提交 Windows、macOS x64、macOS ARM64 三个任务。全部成功后生成版本 ZIP。</p>
               <div class="field"><label for="baseBranch">基础代码分支（当前本地项目）</label><div class="branch-row"><input id="baseBranch" name="baseBranch" list="local-base-branch-options" placeholder="搜索并选择本地分支" autocomplete="off" required /><datalist id="local-base-branch-options"></datalist><button id="refresh-local-branches" class="secondary" type="button">刷新</button></div></div>
               <div class="field">
                 <label for="branch">下载分支（MyHeavenDyf/UXAI）</label>
@@ -164,6 +186,7 @@
               <div class="field"><label for="version">应用版本</label><input id="version" name="version" value="0.1.0" placeholder="例如 0.3.11" required /></div>
               <div class="field"><label for="channel">构建环境</label><select id="channel" name="channel"><option value="beta">Beta</option><option value="prod">Prod</option></select></div>
               <button id="submit-build" class="primary" type="submit" disabled>加入打包队列</button>
+              <p id="version-availability" class="hint">版本打包需要主控配置三端构建机，并更新各节点后端。</p>
             </form>
           </article>
 
@@ -178,6 +201,10 @@
         </aside>
 
         <section class="workspace">
+          <article id="version-card" class="card version-card" hidden>
+            <div class="card-head"><h2>版本打包记录</h2><p>每次生成所选环境的三端产物。目录：windows/环境、mac-x64/环境、mac-arm64/环境。</p></div>
+            <div id="version-list" class="version-list" aria-live="polite"><div class="hint">暂无版本打包记录</div></div>
+          </article>
           <article class="card">
             <div class="card-head workspace-head"><div><h2 id="detail-title">任务详情</h2><p id="detail-subtitle">选择一个任务查看实时日志</p></div><span id="detail-status" class="status-pill">空闲</span></div>
             <div id="detail-empty" class="empty"><div><strong>还没有打包任务</strong>填写左侧参数并加入队列后，日志会显示在这里。</div></div>
@@ -198,10 +225,63 @@
     <div id="toast" class="toast"></div>
 
     <script>
-      const app = { jobs: [], selectedId: null, git: null, remoteBranches: [], targets: [], stoppingIds: new Set() }
+      const app = { jobs: [], selectedId: null, git: null, remoteBranches: [], targets: [], stoppingIds: new Set(), versionBuilds: [], versionSupported: false, refreshingVersions: false, submitting: false, branchRequest: 0 }
       const $ = (id) => document.getElementById(id)
-      const labels = { queued: "排队中", running: "打包中", stopping: "停止中", stopped: "已停止", success: "已完成", failed: "失败" }
+      const labels = { pending: "待提交", queued: "排队中", running: "打包中", stopping: "停止中", stopped: "已停止", success: "已完成", failed: "失败", building: "构建中", packaging: "汇总压缩中" }
       const targetLabels = { "mac-arm64": "macOS ARM64", "mac-x64": "macOS x64", "win-x64": "Windows x64" }
+      const versionMode = () => $("build-mode").value === "version"
+
+      function renderVersions() {
+        $("version-card").hidden = !versionMode() && !app.versionBuilds.length
+        $("version-list").innerHTML = app.versionBuilds.length ? app.versionBuilds.map((record) => `
+          <section class="version-record">
+            <div class="version-head"><span class="version-title">${escapeHtml(record.version)} · ${escapeHtml(record.channel.toUpperCase())} · ${record.tasks.filter((task) => task.status === "success").length}/3 完成</span><span class="status-pill ${record.status}">${labels[record.status] || record.status}</span></div>
+            <p class="hint">${escapeHtml(record.baseBranch)} ← ${escapeHtml(record.branch)} · ${formatTime(record.createdAt)}</p>
+            <div class="version-tasks">${record.tasks.map((task) => `<div class="version-task">
+              <div class="version-task-name">${targetLabels[task.target]}</div><span class="status-pill ${task.status}">${labels[task.status] || task.status}</span>
+              ${task.error ? `<p class="version-error">${escapeHtml(task.error)}</p>` : ""}
+              ${task.status !== "pending" ? `<button type="button" class="version-log" data-job="${escapeAttribute(task.jobId)}">查看任务日志</button>` : ""}
+            </div>`).join("")}</div>
+            ${record.error ? `<p class="version-error">${escapeHtml(record.error)}</p>` : ""}
+            <div class="version-output">
+              ${record.status === "success" && record.archive ? `<a class="artifact" href="/api/version-builds/${record.id}/archive">下载 ${escapeHtml(record.archive.name)} · ${formatSize(record.archive.size)}</a>` : ""}
+              ${record.status === "failed" && record.tasks.every((task) => task.status === "success") ? `<button type="button" class="secondary retry-version" data-id="${record.id}">重新汇总压缩</button>` : ""}
+            </div>
+          </section>`).join("") : '<div class="hint">暂无版本打包记录</div>'
+        document.querySelectorAll(".version-log").forEach((button) => button.addEventListener("click", async () => {
+          try {
+            const response = await fetch("/api/state")
+            if (!response.ok) throw new Error("读取任务失败")
+            replaceJobs((await response.json()).jobs)
+            if (!app.jobs.some((job) => job.id === button.dataset.job)) return toast("任务尚未同步或记录已过期，请稍后重试", true)
+            app.selectedId = button.dataset.job
+            render()
+            $("detail-title").scrollIntoView({ behavior: "smooth", block: "center" })
+          } catch { toast("任务日志读取失败", true) }
+        }))
+        document.querySelectorAll(".retry-version").forEach((button) => button.addEventListener("click", async () => {
+          button.disabled = true
+          try {
+            const response = await fetch(`/api/version-builds/${button.dataset.id}/retry`, { method: "POST" })
+            const result = await response.json()
+            if (!response.ok) return toast(result.error || "重新汇总失败", true)
+            toast("已开始重新汇总产物")
+            await refreshVersions()
+          } catch { toast("重新汇总失败", true) }
+          finally { button.disabled = false }
+        }))
+      }
+
+      async function refreshVersions() {
+        if (!app.versionSupported || app.refreshingVersions) return
+        app.refreshingVersions = true
+        try {
+          const response = await fetch("/api/version-builds", { signal: AbortSignal.timeout(15000) })
+          if (!response.ok) throw new Error("版本记录读取失败")
+          app.versionBuilds = (await response.json()).versionBuilds
+          renderVersions()
+        } finally { app.refreshingVersions = false }
+      }
 
       function toast(message, error = false) {
         $("toast").textContent = message
@@ -358,12 +438,14 @@
         $("local-branch").value = app.git.branches.includes(selected) ? selected : app.git.current
         $("baseBranch").value = app.git.branches.includes(selectedBase) ? selectedBase : app.git.current
         $("baseBranch").placeholder = "搜索并选择本地分支"
-        $("switch-branch").disabled = app.git.dirty
+        $("switch-branch").disabled = versionMode() || app.git.dirty
+        $("git-state").textContent = versionMode() ? "三端共同可用分支" : app.git.dirty ? `有 ${app.git.changes.length} 项修改` : "工作区干净"
         updateBuildButton()
       }
 
       function updateBuildButton() {
-        $("submit-build").disabled = !$("target").value || !app.remoteBranches.length || !app.git?.branches.length
+        $("submit-build").disabled = app.submitting || (versionMode() ? !app.versionSupported : !$("target").value) || !app.remoteBranches.length || !app.git?.branches.length
+        $("submit-build").textContent = app.submitting ? "提交中…" : versionMode() ? "提交三端版本打包" : "加入打包队列"
       }
 
       function renderRemoteBranches(selected = $("branch").value) {
@@ -400,11 +482,14 @@
       }
 
       async function refreshLocalBranches(sync = false) {
+        const requestId = ++app.branchRequest
+        const mode = versionMode()
         const button = $("refresh-local-branches")
         button.disabled = true
         button.classList.add("loading")
         button.textContent = "刷新中"
-        const response = await fetch(`/api/git?target=${encodeURIComponent($("target").value)}${sync ? "&refresh=1" : ""}`).catch(() => undefined)
+        const response = await fetch(mode ? `/api/version-builds/branches${sync ? "?refresh=1" : ""}` : `/api/git?target=${encodeURIComponent($("target").value)}${sync ? "&refresh=1" : ""}`).catch(() => undefined)
+        if (requestId !== app.branchRequest) return
         button.disabled = false
         button.classList.remove("loading")
         button.textContent = "刷新"
@@ -416,11 +501,14 @@
         if (sync) toast(`同步成功：远端 ${result.sync.remoteCount} 个分支，本次新建 ${result.sync.createdCount} 个本地分支`)
       }
 
-      function render() { renderJobs(); renderDetail(); renderGit() }
+      function render() { renderJobs(); renderDetail(); renderGit(); renderVersions() }
 
       async function refresh() {
         const targets = await fetch("/api/targets").then((response) => response.json())
         app.targets = targets.targets
+        app.versionSupported = Boolean(targets.versionBuilds)
+        $("version-mode-option").disabled = !app.versionSupported
+        $("version-availability").hidden = app.versionSupported
         $("target").innerHTML = app.targets.map((target) => `<option value="${target.value}">${escapeHtml(target.label)}</option>`).join("")
         const [state, git] = await Promise.all([
           fetch("/api/state").then((response) => response.json()),
@@ -430,6 +518,7 @@
         app.git = git.git
         if (!app.selectedId && app.jobs.length) app.selectedId = app.jobs[0].id
         render()
+        await refreshVersions()
       }
 
       $("build-form").addEventListener("submit", async (event) => {
@@ -437,15 +526,39 @@
         const data = Object.fromEntries(new FormData(event.currentTarget))
         if (!app.git?.branches.includes(data.baseBranch)) return toast("请从本地分支列表中选择有效的基础代码分支", true)
         if (!app.remoteBranches.includes(data.branch)) return toast("请从远端分支列表中选择有效分支", true)
-        $("submit-build").disabled = true
-        const response = await fetch("/api/jobs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data) })
-        const result = await response.json()
+        if (app.submitting) return
+        const mode = versionMode()
+        app.submitting = true
         updateBuildButton()
-        if (!response.ok) return toast(result.error || "任务提交失败", true)
-        upsertJob(result.job)
-        app.selectedId = result.job.id
-        render()
-        toast("任务已加入打包队列")
+        try {
+          const response = await fetch(mode ? "/api/version-builds" : "/api/jobs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data) })
+          const result = await response.json()
+          if (!response.ok) return toast(result.error || "任务提交失败", true)
+          if (mode) {
+            app.versionBuilds.unshift(result.versionBuild)
+            renderVersions()
+            toast("版本任务已创建，将提交所选环境的三端构建")
+            return
+          }
+          upsertJob(result.job)
+          app.selectedId = result.job.id
+          render()
+          toast("任务已加入打包队列")
+        } catch { toast("提交请求未确认，请刷新记录后查看，避免重复提交", true) }
+        finally { app.submitting = false; updateBuildButton() }
+      })
+
+      $("build-mode").addEventListener("change", () => {
+        $("target-field").hidden = versionMode()
+        $("target").disabled = versionMode()
+        $("version-hint").hidden = !versionMode()
+        app.git = null
+        $("baseBranch").value = ""
+        $("local-base-branch-options").innerHTML = ""
+        $("switch-branch").disabled = true
+        updateBuildButton()
+        renderVersions()
+        refreshLocalBranches().catch(() => toast("基础分支读取失败", true))
       })
 
       $("refresh-branches").addEventListener("click", () => refreshRemoteBranches(true).catch(() => toast("远端分支刷新失败", true)))
@@ -492,6 +605,7 @@
 
       refresh().catch(() => toast("无法读取打包服务状态", true))
       refreshRemoteBranches().catch(() => toast("远端分支读取失败", true))
+      setInterval(() => refreshVersions().catch(() => {}), 2500)
     </script>
   </body>
 </html>
