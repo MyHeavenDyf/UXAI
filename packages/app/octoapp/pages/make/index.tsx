@@ -140,7 +140,7 @@ import { scanPatternMatchFromMessages, scanModuleListFromMessages, isPatternSubC
 import { fastuiPreviewUrl, fastuiTargetOf, hasFastuiProject, isLocalPreviewUrl, parseFastuiPreview } from "./utils/fastui-export"
 import { isHiddenCompactionTurn, isHiddenTaskPromptMessage, isVisibleUserMessage } from "./utils/visible-message"
 import { createReportedSet } from "./utils/track-dedup"
-import { uploadZipPackage, uploadFastuiDeliveryNotification, codeArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
+import { uploadZipPackage, sendFastuiDeliveryNotification, codeArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
 import { isAssetLibraryLoggedIn } from "./utils/asset-upload"
 import { createIndexHtmlZip } from "./utils/html-assets-zip"
 import { getSubtypeConfig } from "./utils/subtype-config"
@@ -2654,17 +2654,16 @@ const sessionMessagesLoaded = createMemo(() => {
     if (!fastuiNotification.enabled() || fastuiNotificationReported.has(key) || fastuiNotificationsInFlight.has(key)) return
     fastuiNotificationsInFlight.add(key)
     const sessionTitle = sessionDisplayTitle(archiveRootSid(sessionID))
-    const mode = workspaceKind() === "code" ? "code" : "normal"
 
     void (async () => {
       try {
-        const result = await uploadFastuiDeliveryNotification(sessionTitle)
-        if (!result.success || result.id === undefined) {
+        const result = await sendFastuiDeliveryNotification(sessionTitle)
+        if (!result.success) {
           showOctoToast({ title: "WeLink 推送失败", description: result.message })
           return
         }
         fastuiNotificationReported.add(key)
-        startArchivePoll({ id: result.id, name: "代码交付完成", mode, startedAt: Date.now() }, handleArchiveTerminal)
+        showOctoToast({ title: "WeLink 通知已提交", description: "代码交付完成" })
       } catch (error) {
         showOctoToast({ title: "WeLink 推送失败", description: error instanceof Error ? error.message : String(error) })
       } finally {

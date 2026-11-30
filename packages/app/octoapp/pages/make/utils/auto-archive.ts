@@ -11,7 +11,6 @@
 
 import { assetUploadBaseUrl, isAssetLibraryLoggedIn, sanitizeAssetFileName } from "./asset-upload"
 import { checksum } from "@opencode-ai/core/util/encode"
-import { createIndexHtmlZip } from "./html-assets-zip"
 
 export interface AutoArchiveResult {
   success: boolean
@@ -65,7 +64,7 @@ export function welinkContent(sessionTitle: string, pageName: string): string {
  *
  * multipart 表单：uuid = localStorage.userInfo.userId，zipPackage = ZIP 文件流
  * （filename 经 sanitizeAssetFileName 兜底清洁），title/content = WeLink 推送消息
- * （标题使用 welinkTitle，正文使用 welinkContent 或调用方提供的文案）。
+ * （标题和正文分别使用 welinkTitle、welinkContent）。
  * 不手动设置 Content-Type——fetch + FormData 由浏览器生成
  * `multipart/form-data; boundary=...`，手动写死（无 boundary）会导致服务端无法解析。
  *
@@ -74,15 +73,30 @@ export function welinkContent(sessionTitle: string, pageName: string): string {
  * 失败 {success:false, errorCode:400, errorMessage:"用户uuid不存在", content:null}。
  * 上传成功仅代表服务端受理，归档完成与否由 waitArchiveProcessed 轮询终态决定。
  */
-export async function uploadZipPackage(options: {
+export function uploadZipPackage(options: {
   name: string
   zipBlob: Blob
   /** 会话标题（解析 + 回退后的展示名），供 WeLink 推送模板字段 */
   sessionTitle: string
-} & (
-  | { pageName: string; content?: never }
-  | { content: string; pageName?: never }
-)): Promise<AutoArchiveResult> {
+  pageName: string
+}): Promise<AutoArchiveResult> {
+  return postArchivePackage({
+    title: welinkTitle(options.sessionTitle),
+    content: welinkContent(options.sessionTitle, options.pageName),
+    zip: { name: options.name, blob: options.zipBlob },
+  })
+}
+
+export function sendFastuiDeliveryNotification(sessionTitle: string): Promise<AutoArchiveResult> {
+  // 纯通知模式省略 zipPackage，服务端发送没有跳转链接的 WeLink 消息。
+  return postArchivePackage({ title: welinkTitle(sessionTitle), content: welinkContent(sessionTitle, "").trimEnd() })
+}
+
+async function postArchivePackage(options: {
+  title: string
+  content: string
+  zip?: { name: string; blob: Blob }
+}): Promise<AutoArchiveResult> {
   if (!isAssetLibraryLoggedIn()) return { success: false, message: "未登录" }
   const uuid = currentUserId()
   if (!uuid) return { success: false, message: "用户信息缺失" }
@@ -91,10 +105,11 @@ export async function uploadZipPackage(options: {
 
   const form = new FormData()
   form.append("uuid", uuid)
-  form.append("zipPackage", options.zipBlob, sanitizeAssetFileName(options.name))
-  form.append("title", welinkTitle(options.sessionTitle))
-  form.append("content", options.pageName === undefined ? options.content : welinkContent(options.sessionTitle, options.pageName))
+  if (options.zip) form.append("zipPackage", options.zip.blob, sanitizeAssetFileName(options.zip.name))
+  form.append("title", options.title)
+  form.append("content", options.content)
 
+  const action = options.zip ? "上传" : "推送"
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), UPLOAD_PACKAGE_TIMEOUT_MS)
   try {
@@ -103,7 +118,7 @@ export async function uploadZipPackage(options: {
       body: form,
       signal: controller.signal,
     })
-    if (!res.ok) return { success: false, message: `上传失败 (HTTP ${res.status})` }
+    if (!res.ok) return { success: false, message: `${action}失败 (HTTP ${res.status})` }
     let body: { success?: boolean; errorCode?: number; errorMessage?: string | null; content?: unknown } | null = null
     try {
       body = (await res.json()) as { success?: boolean; errorCode?: number; errorMessage?: string | null; content?: unknown }
@@ -114,28 +129,19 @@ export async function uploadZipPackage(options: {
       return { success: false, message: "服务端响应格式不符合约定" }
     }
     if (!body.success) {
-      return { success: false, message: body.errorMessage || `上传失败 (errorCode=${body.errorCode ?? "?"})` }
+      return { success: false, message: body.errorMessage || `${action}失败 (errorCode=${body.errorCode ?? "?"})` }
     }
+    if (!options.zip) return { success: true }
     if (typeof body.content !== "number" || !Number.isFinite(body.content)) {
       return { success: false, message: "服务端响应缺少传送 id" }
     }
     return { success: true, id: body.content }
   } catch (err) {
-    if (err instanceof Error && err.name === "AbortError") return { success: false, message: "上传超时" }
+    if (err instanceof Error && err.name === "AbortError") return { success: false, message: `${action}超时` }
     return { success: false, message: "网络异常，请检查连接后重试" }
   } finally {
     clearTimeout(timer)
   }
-}
-
-export async function uploadFastuiDeliveryNotification(sessionTitle: string): Promise<AutoArchiveResult> {
-  const content = "代码交付完成（推送测试）"
-  // 沿用归档服务的 HTML 入口契约，ZIP 只包含静态通知页。
-  const zipBlob = await createIndexHtmlZip({
-    htmlContent: `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>代码交付完成</title></head><body>${content}</body></html>`,
-    htmlFilePath: "",
-  })
-  return uploadZipPackage({ name: "code-delivery.zip", zipBlob, sessionTitle, content })
 }
 
 // ── 解压状态轮询 ─────────────────────────────────────────────────────────────
