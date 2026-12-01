@@ -28,7 +28,7 @@ interface ParserState {
   content: string
 }
 
-function parseAttrs(raw: string): Record<string, string> {
+export function parseAttrs(raw: string): Record<string, string> {
   const re = /(\w+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
   const out: Record<string, string> = {}
   let m: RegExpExecArray | null = re.exec(raw)

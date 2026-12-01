@@ -6,6 +6,10 @@ import { Snapshot } from "../snapshot"
 import * as Project from "./project"
 import * as Vcs from "./vcs"
 import { Bus } from "../bus"
+import { Session } from "@/session/session"
+import { Agent } from "@/agent/agent"
+import { Provider } from "@/provider/provider"
+import { LLM } from "@/session/llm"
 import { InstanceState } from "@/effect/instance-state"
 import { FileWatcher } from "@/file/watcher"
 import { ShareNext } from "@/share/share-next"
@@ -13,6 +17,7 @@ import { Effect, Layer } from "effect"
 import { Config } from "@/config/config"
 import { Service } from "./bootstrap-service"
 import { startStudioGenerationWorker } from "@/studio/studio-service"
+import { start as startMemoryWorker } from "@/memory/worker"
 import { Instance } from "./instance"
 
 export { Service } from "./bootstrap-service"
@@ -25,6 +30,11 @@ export const layer = Layer.effect(
     // InstanceStore imports only the lightweight tag from bootstrap-service.ts,
     // so it can depend on bootstrap without importing this implementation graph.
     const config = yield* Config.Service
+    const bus = yield* Bus.Service
+    const sessionSvc = yield* Session.Service
+    const agentSvc = yield* Agent.Service
+    const providerSvc = yield* Provider.Service
+    const llmSvc = yield* LLM.Service
     const file = yield* File.Service
     const fileWatcher = yield* FileWatcher.Service
     const format = yield* Format.Service
@@ -50,6 +60,17 @@ export const layer = Layer.effect(
         { concurrency: "unbounded", discard: true },
       ).pipe(Effect.withSpan("InstanceBootstrap.init"))
       yield* Effect.sync(() => Instance.restore(ctx, startStudioGenerationWorker))
+      // Memory Worker:共享 bootstrap 已解析的服务实例(同一个 Bus/Session/LLM)。
+      // 启动失败只告警、绝不阻断实例加载(主 Agent 可用性优先);
+      // 订阅 fiber fork 进 worker 专属 Scope(实例销毁即中断)。
+      yield* startMemoryWorker({
+        bus,
+        sessions: sessionSvc,
+        agents: agentSvc,
+        provider: providerSvc,
+        llm: llmSvc,
+        config,
+      }).pipe(Effect.catchCause((cause) => Effect.logWarning("memory worker failed to start", { cause })))
     }).pipe(Effect.withSpan("InstanceBootstrap"))
 
     return Service.of({ run })
@@ -66,6 +87,10 @@ export const defaultLayer: Layer.Layer<Service> = layer.pipe(
     LSP.defaultLayer,
     Plugin.defaultLayer,
     Project.defaultLayer,
+    Session.defaultLayer,
+    Agent.defaultLayer,
+    Provider.defaultLayer,
+    LLM.defaultLayer,
     ShareNext.defaultLayer,
     Snapshot.defaultLayer,
     Vcs.defaultLayer,

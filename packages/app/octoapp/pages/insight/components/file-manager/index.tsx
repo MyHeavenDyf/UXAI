@@ -8,7 +8,7 @@
 // insight 自包含:不 import make 目录下的组件;图标用 design-files-icons(拷贝自 make)。
 // 颜色/圆角统一走 --octo-* 主题变量。
 
-import { createEffect, createMemo, createSignal, For, Show, Switch, Match, on, batch } from "solid-js"
+import { createEffect, createMemo, createSignal, For, Show, Switch, Match, on, onCleanup, batch } from "solid-js"
 import type { JSX } from "solid-js"
 import { Popover as Kobalte } from "@kobalte/core/popover"
 import { useSDK } from "@/context/sdk"
@@ -17,6 +17,7 @@ import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { Dialog } from "@opencode-ai/ui/dialog"
 import { Button } from "@opencode-ai/ui/button"
 import { showToast } from "@opencode-ai/ui/toast"
+import { showOctoToast } from "@/pages/make/components/octo-toast"
 import { Spinner } from "@opencode-ai/ui/spinner"
 import { tracker } from "@/utils/tracker"
 import { beginInsightOperation, trackInsight, uploadStatus } from "../../utils/interaction-tracking"
@@ -122,6 +123,7 @@ function showFolderUploadResult(folderName: string, okCount: number, total: numb
 }
 
 export function InsightFileManager(props: {
+  fileDropDivider?: HTMLDivElement
   refreshKey?: number
   onOpenFile: (file: InsightFileEntry) => void
   onAddToSession?: (file: InsightFile) => void
@@ -134,6 +136,7 @@ export function InsightFileManager(props: {
     <Show when={params.id} fallback={<NoSessionEmpty />} keyed>
       {(sessionId) => (
         <FileManagerInner
+          fileDropDivider={props.fileDropDivider}
           sessionId={sessionId}
           refreshKey={props.refreshKey}
           onOpenFile={props.onOpenFile}
@@ -148,6 +151,7 @@ export function InsightFileManager(props: {
 }
 
 function FileManagerInner(props: {
+  fileDropDivider?: HTMLDivElement
   sessionId: string
   refreshKey?: number
   onOpenFile: (file: InsightFileEntry) => void
@@ -162,6 +166,7 @@ function FileManagerInner(props: {
   const fileStore = createInsightFileStore()
   const store = () => fileStore.store
   const [isDragOver, setIsDragOver] = createSignal(false)
+  let fileDropArea: HTMLDivElement | undefined
   let fileInputRef!: HTMLInputElement
   let folderInputRef!: HTMLInputElement
 
@@ -344,9 +349,12 @@ function FileManagerInner(props: {
     return { finalFolderName, okCount, errors }
   }
 
-  async function uploadSingleFile(file: File, method = "picker", finish = beginInsightOperation("files-upload", {
-    sessionId: props.sessionId, kind: "file", method, count: 1,
-  })) {
+  async function uploadSingleFile(
+    file: File,
+    method = "picker",
+    finish = beginInsightOperation("files-upload", { sessionId: props.sessionId, kind: "file", method, count: 1 }),
+    onSuccess?: (fileName: string) => void,
+  ) {
     if (!checkExternalFile(file)) {
       finish("failure", { reason: "validation", rejectedCount: 1, successCount: 0 })
       return
@@ -359,7 +367,8 @@ function FileManagerInner(props: {
         await uploadInsightFile(sdk.url, sdk.directory, props.sessionId, file.name, base64, currentPath)
       }
       finish("success", { successCount: 1 })
-      showToast({ title: "上传完成", description: file.name, variant: "success", duration: 2000 })
+      if (onSuccess) onSuccess(file.name)
+      else showToast({ title: "上传完成", description: file.name, variant: "success", duration: 2000 })
       await refresh()
       props.onFilesRefresh?.()
     } catch (err) {
@@ -369,9 +378,12 @@ function FileManagerInner(props: {
   }
 
   async function handleUpload(files: FileList | File[], method = "picker") {
+    const uploaded: string[] = []
+    const onSuccess = files.length > 1 ? (fileName: string) => uploaded.push(fileName) : undefined
     for (const file of Array.from(files)) {
-      await uploadSingleFile(file, method)
+      await uploadSingleFile(file, method, undefined, onSuccess)
     }
+    showUploadedFiles(uploaded)
   }
 
   async function handleFolderUpload(files: FileList, inputValue?: string) {
@@ -443,12 +455,25 @@ function FileManagerInner(props: {
     setIsDragOver(true)
   }
   function handleDragLeave(e: DragEvent) {
-    e.preventDefault()
-    const t = e.currentTarget as HTMLElement
-    if (!t) return
-    const r = t.getBoundingClientRect()
-    if (e.clientX < r.left || e.clientX >= r.right || e.clientY < r.top || e.clientY >= r.bottom) setIsDragOver(false)
+    if (
+      e.relatedTarget instanceof Node &&
+      (fileDropArea?.contains(e.relatedTarget) || props.fileDropDivider?.contains(e.relatedTarget))
+    ) return
+    setIsDragOver(false)
   }
+  createEffect(() => {
+    const divider = props.fileDropDivider
+    if (!divider) return
+    divider.addEventListener("dragover", handleDragOver)
+    divider.addEventListener("dragleave", handleDragLeave)
+    divider.addEventListener("drop", handleDrop)
+    onCleanup(() => {
+      divider.removeEventListener("dragover", handleDragOver)
+      divider.removeEventListener("dragleave", handleDragLeave)
+      divider.removeEventListener("drop", handleDrop)
+      setIsDragOver(false)
+    })
+  })
   function handleDrop(e: DragEvent) {
     e.preventDefault()
     setIsDragOver(false)
@@ -477,9 +502,17 @@ function FileManagerInner(props: {
     })
   }
   async function processEntries(entries: FileSystemEntry[]) {
+    const uploaded: string[] = []
+    const onSuccess = entries.filter((entry) => entry.isFile).length > 1 ? (fileName: string) => uploaded.push(fileName) : undefined
     for (const entry of entries) {
       if (entry.isDirectory) await processDirectoryEntry(entry as FileSystemDirectoryEntry)
-      else if (entry.isFile) await processFileEntry(entry as FileSystemFileEntry)
+      else if (entry.isFile) await processFileEntry(entry as FileSystemFileEntry, onSuccess)
+    }
+    showUploadedFiles(uploaded)
+  }
+  function showUploadedFiles(fileNames: string[]) {
+    for (const name of fileNames) {
+      showOctoToast({ title: "Uploaded", description: name, deduplicate: false })
     }
   }
   async function processDirectoryEntry(dirEntry: FileSystemDirectoryEntry) {
@@ -535,13 +568,15 @@ function FileManagerInner(props: {
       showToast({ title: "上传失败", description: err instanceof Error ? err.message : String(err), variant: "error" })
     }
   }
-  async function processFileEntry(fileEntry: FileSystemFileEntry) {
+  async function processFileEntry(fileEntry: FileSystemFileEntry, onSuccess?: (fileName: string) => void) {
     const finish = beginInsightOperation("files-upload", { sessionId: props.sessionId, kind: "file", method: "drop", count: 1 })
-    const file = await getFileFromEntry(fileEntry).catch((error) => {
+    const file = await getFileFromEntry(fileEntry).catch(() => {
       finish("failure", { reason: "read-entry" })
-      throw error
+      showToast({ title: "上传失败", description: `无法读取文件：${fileEntry.name}`, variant: "error" })
+      return undefined
     })
-    await uploadSingleFile(file, "drop", finish)
+    if (!file) return
+    await uploadSingleFile(file, "drop", finish, onSuccess)
   }
   async function readAllDirectoryEntries(reader: FileSystemDirectoryReader): Promise<FileSystemEntry[]> {
     const entries: FileSystemEntry[] = []
@@ -553,7 +588,7 @@ function FileManagerInner(props: {
     return entries
   }
   function getFileFromEntry(fileEntry: FileSystemFileEntry): Promise<File> {
-    return new Promise((resolve) => fileEntry.file(resolve))
+    return new Promise((resolve, reject) => fileEntry.file(resolve, reject))
   }
 
   // ── 下载 ────────────────────────────────────────────────────────
@@ -740,6 +775,7 @@ function FileManagerInner(props: {
       {/* §10.2 删掉右侧预览面板后,这里不再是"列表 + 预览"的横向双栏,直接由列表铺满剩余高度。 */}
       <div
         class="flex flex-col flex-1 min-h-0 overflow-hidden relative"
+        ref={fileDropArea}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}

@@ -2,7 +2,7 @@ import type { AssistantMessage, Message } from "@opencode-ai/sdk/v2/client"
 import type { SessionStatus } from "@opencode-ai/sdk/v2"
 import { useData, useI18n } from "@opencode-ai/ui/context"
 import { Markdown } from "@opencode-ai/ui/markdown"
-import { MessageDivider } from "@opencode-ai/ui/message-part"
+import { MessageDivider, unwrapMetaTool } from "@opencode-ai/ui/message-part"
 import { Button } from "@opencode-ai/ui/button"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { createEffect, createMemo, createResource, createSignal, on, onCleanup, Show, For, type JSX } from "solid-js"
@@ -11,7 +11,7 @@ import { IconCardTable, IconCardMindmap, IconCardJson, IconCardFile, IconCardMar
 import { createArtifactParser, isTruncatedHtml, repairTruncatedHtml } from "../utils/artifact-parser"
 import { splitOnQuestionForms, type FormSegment, type QuestionForm } from "../utils/question-form"
 import { collectRevertedFiles, buildRevertDraft, revertSkillsFromConfig, revertDocToClipboard, writeRichClipboard, type RevertDraftPart } from "../utils/restore-draft"
-import { ARTIFACT_TYPE_MAP, parseAllArtifactsFromText } from "../utils/artifact-cards"
+import { dedupeArtifactCards, matchStreamingArtifacts, parseAllArtifactsFromText, scanArtifactHeaders } from "../utils/artifact-cards"
 import { isHiddenCompactionTurn } from "../utils/visible-message"
 import { autoSaveArtifact, SAVEABLE_ARTIFACT_TYPES } from "../utils/artifact-auto-save"
 import { QuickBriefFormView } from "./quick-brief-form"
@@ -183,28 +183,6 @@ function CardTypeIcon(props: { type: OutputCardType }): JSX.Element {
 
 function cardTypeIconSrc(_type: OutputCardType): string {
   return "/AI_doc_plaintext.svg"
-}
-
-/** Quick regex scan for all artifact open tags (completed + in-progress) for streaming placeholders */
-function scanArtifactHeaders(text: string): Array<{ identifier: string; title: string; type: OutputCardType }> {
-  if (!/<artifact/i.test(text)) return []
-  const results: Array<{ identifier: string; title: string; type: OutputCardType }> = []
-  const re = /<artifact\s+([^>]*)>/gi
-  let m: RegExpExecArray | null
-  while ((m = re.exec(text)) !== null) {
-    const attrs = m[1]
-    const identifier = attrs.match(/identifier="([^"]*)"/)?.[1] ?? ""
-    const artifactType = attrs.match(/type="([^"]*)"/)?.[1] ?? "text/html"
-    const title = attrs.match(/title="([^"]*)"/)?.[1] ?? ""
-    const mappedType = ARTIFACT_TYPE_MAP[artifactType]
-    // design-plan 或 identifier 以 "plan-" 开头的 artifact 跳过,不显示消息流卡片
-    const isPlanArtifact =
-      mappedType === "design-plan" || identifier.startsWith("plan-")
-    if (mappedType && !isPlanArtifact) {
-      results.push({ identifier, title: title || mappedType, type: mappedType })
-    }
-  }
-  return results
 }
 
 function formatTime(d: Date): string {
@@ -526,6 +504,12 @@ export function InsightTurn(props: {
   onFilesRefresh?: () => void
   skillToolCalls?: ToolCallInfo[]
   skillConfig?: import("./skill-config-types").SkillConfig
+  /** 主会话 id:task 子会话 turn 的 autoSave 归属主会话产物目录(.octo/<mainSid>/outputs) */
+  mainSessionID?: string
+  /** 隐藏用户气泡:task 子会话的 user 消息是路由派发的 task prompt,不是用户输入 */
+  hideUserBubble?: boolean
+  /** 主会话下的子任务子会话 id 集合:回退面板的产物清单要预告子任务落盘文件(仅主 turn 使用) */
+  childSessionIDs?: string[]
   canRevert?: boolean
   showRevert?: boolean
   showRegenerate?: boolean
@@ -536,6 +520,8 @@ export function InsightTurn(props: {
   onArtifactSaved?: (filePath: string) => void
   /** html 类型产物自动落盘成功后回调（自动归档等后台流程的触发点； */
   onHtmlArtifactSaved?: (card: OutputCard, filePath: string, sessionID: string) => void
+  /** link 卡片 gts/gts-ep 监听（卡片名以 .gts/.gts-ep 结尾时归档指向的 html 文件）*/
+  onGtsLinkArtifact?: (filePath: string, sessionID: string) => void
 }): JSX.Element {
   const data = useData()
   const i18n = useI18n()
@@ -549,7 +535,10 @@ export function InsightTurn(props: {
 
   const userText = createMemo(() => {
     const parts = partStore?.[props.messageID] ?? []
-    
+
+    // 自动压缩续跑注入(overflow 回放 / "Continue..." 提示):非用户输入,不渲染气泡
+    if (isHiddenCompactionTurn(parts)) return ""
+
     // 优先查找带有 metadata.displayText 的 text part（用于 @mention 显示）
     const displayTextPart = parts.find(
       (p) => p.type === "text" && (p as { metadata?: { displayText?: string } }).metadata?.displayText
@@ -646,7 +635,8 @@ export function InsightTurn(props: {
   })
 
   // 手动 /compact 压缩 turn:用户消息带 compaction part(后端手动路径附带 synthetic text part 回显输入)。
-  // 自动压缩消息无 text part,不会进入 userMessages,不会渲染到这里。
+  // 自动压缩的 compaction 消息无 text part,不进入 userMessages;压缩后的续跑注入消息
+  // (compaction_continue/replay,有 text part)会进入,但 userText 判定后不渲染气泡。
   const isCompactionTurn = createMemo(() => {
     const parts = partStore?.[props.messageID] ?? []
     return parts.some((p) => p.type === "compaction")
@@ -777,7 +767,9 @@ export function InsightTurn(props: {
       : `${Math.floor(secs / 60)} 分 ${secs % 60} 秒`
 
     let agent = lastMsg.agent
-    if (agent === 'octo_ai' || agent === 'octo_make' || agent === 'octo_make_plan') agent = 'Octo_Design'
+    if (agent === 'octo_ai' || agent === 'octo_make' || agent === 'octo_make_plan' || agent === 'octo_design') agent = 'Octo_Design'
+    if (agent === 'octo_code') agent = 'Octo_Code'
+    if (agent === 'plan') agent = 'Octo_Plan'
     const agentLabel = agent ? agent[0]?.toUpperCase() + agent.slice(1) : ""
     const modelLabel = (() => {
       const match = data.store.provider?.all?.find((p) => p.id === lastMsg.providerID)
@@ -800,7 +792,11 @@ export function InsightTurn(props: {
         const raw = p as Record<string, unknown>
         const state = raw.state as Record<string, unknown> | undefined
         if (!state) return { name: "unknown", status: "running" as const }
-        const input = state.input as Record<string, unknown> | undefined
+        // execute_tool(渐进式披露)按内层工具名/入参统计
+        const unwrapped = unwrapMetaTool(raw.tool as string, state.input)
+        const stateInput =
+          typeof state.input === "object" && state.input !== null ? (state.input as Record<string, unknown>) : undefined
+        const input = unwrapped?.input ?? stateInput
         const filePath = input
           ? ((input.path ?? input.filepath ?? input.filePath ?? "") as string)
           : ""
@@ -813,8 +809,9 @@ export function InsightTurn(props: {
         const isErrorFromMetadata = metadata?.exit !== undefined && (metadata.exit as number) !== 0
         const isError = isErrorFromStatus || isErrorFromMetadata
         const isCompleted = stateStatus === "completed"
-        
-        const toolName = (raw.tool as string) ?? (raw.name as string) ?? (state.name as string) ?? "unknown"
+
+        const toolName =
+          unwrapped?.tool ?? ((raw.tool as string) ?? (raw.name as string) ?? (state.name as string) ?? "unknown")
         
         // 查找 displayName（仅对 skill 工具）
         let displayName: string | undefined
@@ -869,6 +866,16 @@ export function InsightTurn(props: {
     toolCalls().filter((c) => c.name !== "skill" && !/task/i.test(c.name))
   )
 
+  // 子任务产物去重键：identifier 
+  // 纯 identifier 比较会把不同路径的无 id 卡全部碰撞成 "" 吞掉（只留第一条）
+  function subtaskArtifactSeen(
+    outputs: Array<{ identifier: string; content: string }>,
+    identifier: string | undefined,
+    content: string,
+  ): boolean {
+    return outputs.some((e) => (e.identifier || e.content) === (identifier || content))
+  }
+
   // ── NEW: subtask sessions (from Task tool calls) ──
   const subtasks = createMemo((): SubtaskInfo[] => {
     const parts = assistantParts()
@@ -902,7 +909,9 @@ const stateStatus = state.status as string | undefined
         // Degraded: subSessionID missing — still show as subtask card
         const parsed = parseAllArtifactsFromText(outputStr)
         for (const a of parsed) {
-          artifactOutputs.push({ identifier: a.artifactIdentifier ?? "", title: a.title, content: a.content })
+          if (!subtaskArtifactSeen(artifactOutputs, a.artifactIdentifier, a.content)) {
+            artifactOutputs.push({ identifier: a.artifactIdentifier ?? "", title: a.title, content: a.content })
+          }
         }
         if (artifactOutputs.length === 0
             && /<(?:div|section|style|nav|header|main|article|form|table|html)\b/i.test(outputStr)) {
@@ -926,7 +935,9 @@ const stateStatus = state.status as string | undefined
       if (resultContent.length > 0) {
         const parsedArtifacts = parseAllArtifactsFromText(resultContent)
         for (const a of parsedArtifacts) {
-          artifactOutputs.push({ identifier: a.artifactIdentifier ?? "", title: a.title, content: a.content })
+          if (!subtaskArtifactSeen(artifactOutputs, a.artifactIdentifier, a.content)) {
+            artifactOutputs.push({ identifier: a.artifactIdentifier ?? "", title: a.title, content: a.content })
+          }
         }
         if (artifactOutputs.length === 0 && /<(?:div|section|style|nav|header|footer|main|article|form|table)\b/i.test(resultContent)) {
           artifactOutputs.push({ identifier: "raw-fragment", title: "HTML 片段", content: resultContent })
@@ -945,7 +956,7 @@ const stateStatus = state.status as string | undefined
           if (spRaw.type === "text" && typeof spRaw.text === "string" && spRaw.text.trim().length > 0) {
             const extra = parseAllArtifactsFromText(spRaw.text)
             for (const a of extra) {
-              if (!artifactOutputs.some((e) => e.identifier === (a.artifactIdentifier ?? ""))) {
+              if (!subtaskArtifactSeen(artifactOutputs, a.artifactIdentifier, a.content)) {
                 artifactOutputs.push({ identifier: a.artifactIdentifier ?? "", title: a.title, content: a.content })
               }
             }
@@ -959,14 +970,14 @@ const stateStatus = state.status as string | undefined
                 const parsed = parseAllArtifactsFromText(content)
                 if (parsed.length > 0) {
                   for (const a of parsed) {
-                    if (!artifactOutputs.some((e) => e.identifier === (a.artifactIdentifier ?? ""))) {
+                    if (!subtaskArtifactSeen(artifactOutputs, a.artifactIdentifier, a.content)) {
                       artifactOutputs.push({ identifier: a.artifactIdentifier ?? "", title: a.title, content: a.content })
                     }
                   }
                 } else if (/<html|<!doctype/i.test(content)) {
                   const filePath = (spInputData.filePath ?? spInputData.path ?? "") as string
                   const id = filePath.split(/[/\\]/).pop()?.replace(/\.html?$/i, "") ?? "component"
-                  if (!artifactOutputs.some((e) => e.identifier === id)) {
+                  if (!subtaskArtifactSeen(artifactOutputs, id, content)) {
                     artifactOutputs.push({
                       identifier: id,
                       title: filePath.split(/[/\\]/).pop()?.replace(/\.html?$/i, "") ?? "HTML 片段",
@@ -1083,10 +1094,10 @@ const stateStatus = state.status as string | undefined
 
     // Also get completed artifacts with full content
     const completed = parseAllArtifactsFromText(text)
-    const completedById = new Map(completed.map((a) => [a.artifactIdentifier, a]))
+    const matched = matchStreamingArtifacts(headers, completed)
 
-    return headers.map((h, i) => {
-      const done = completedById.get(h.identifier)
+    const cards: OutputCard[] = headers.map((h, i) => {
+      const done = matched[i]
       if (done) {
         return {
           ...done,
@@ -1100,10 +1111,13 @@ const stateStatus = state.status as string | undefined
         title: h.title,
         type: h.type,
         content: "",
-        artifactIdentifier: h.identifier,
+        artifactIdentifier: h.identifier || undefined,
         createdAt: ts,
       }
     })
+    // 模型对同一路径重复输出 link artifact（edit 后必须输出 + 最终回复集中输出）
+    // 时即时收敛，流式→完成卡数不突变
+    return dedupeArtifactCards(cards)
   })
 
   // Stable flag: once artifact detected during generation, don't flicker back
@@ -1139,6 +1153,15 @@ const stateStatus = state.status as string | undefined
     return hasSeenCount() > 0 ? lastSeenCards() : []
   })
 
+  // 子会话 turn 内联渲染时自带 WaitingPill/流式卡片，本 turn（路由/主会话）再显示
+  // WaitingPill 会出现两块「生成中」指示。msgStore 尚无子会话消息（sync 未完成或
+  // 失败）时保留本 turn 指示，保证任何时刻都有状态反馈。
+  const childTurnActive = createMemo(() =>
+    subtasks().some(
+      (t) => t.status === "running" && t.subSessionID && (msgStore?.[t.subSessionID]?.length ?? 0) > 0,
+    ),
+  )
+
   // ── NEW: produced files ──
   const producedFiles = createMemo(() => {
     const calls = toolCalls()
@@ -1151,7 +1174,7 @@ const stateStatus = state.status as string | undefined
       .filter((f, i, arr) => arr.findIndex((x) => x.path === f.path) === i)
   })
 
-  // 回退面板的产物列表：此消息之后（含后续轮次）write/edit 工具写入的文件 + <artifact> 标签落盘的产物，
+  // 回退面板的产物列表：此消息之后（含后续轮次与子任务子会话）write/edit 工具写入的文件 + <artifact> 标签落盘的产物，
   const revertArtifacts = createMemo((): Array<{ path: string; created: boolean }> => {
     if (!props.onRevertToMessage) return []
     const messages = msgStore?.[props.sessionID] ?? []
@@ -1165,11 +1188,24 @@ const stateStatus = state.status as string | undefined
     for (let i = 0; i < idx; i++) {
       beforeParts.push(...((partStore?.[live[i].id] ?? []) as RevertDraftPart[]))
     }
-    const existedBefore = new Set(collectRevertedFiles(beforeParts, opts).map((p) => p.replace(/\\/g, "/")))
     const parts: RevertDraftPart[] = []
     for (let i = idx + 1; i < live.length; i++) {
       parts.push(...((partStore?.[live[i].id] ?? []) as RevertDraftPart[]))
     }
+    // 主会话 turn：回退同样作用于子任务子会话（executeRevert 同口径），
+    // 子会话消息 id 与主会话 ULID 时序可比，回退点前后的落盘文件分别计入证据与待回退清单
+    if (props.mainSessionID && props.sessionID === props.mainSessionID && props.childSessionIDs?.length) {
+      for (const childId of props.childSessionIDs) {
+        const childMsgs = msgStore?.[childId] ?? []
+        const liveChild = revertID ? childMsgs.filter((m) => m.id < revertID) : childMsgs
+        for (const m of liveChild) {
+          const childParts = (partStore?.[m.id] ?? []) as RevertDraftPart[]
+          if (m.id > props.messageID) parts.push(...childParts)
+          else beforeParts.push(...childParts)
+        }
+      }
+    }
+    const existedBefore = new Set(collectRevertedFiles(beforeParts, opts).map((p) => p.replace(/\\/g, "/")))
     return collectRevertedFiles(parts, opts)
       .filter((path) => /\.html?$/i.test(path.replace(/\\/g, "/")))
       .map((path) => ({
@@ -1269,7 +1305,8 @@ const stateStatus = state.status as string | undefined
       const artifacts = parseAllArtifactsFromText(text)
       if (artifacts.length > 0) {
         const ts = getTextPartTime(textPart as Record<string, unknown>)
-        return artifacts.map((a, i) => ({
+        // 同 identifier 迭代重发 / 同路径 link 重复输出 → 去重保留最后一次
+        return dedupeArtifactCards(artifacts).map((a, i) => ({
           ...a,
           id: `card-${props.messageID}-artifact-${i}`,
           createdAt: new Date(ts),
@@ -1339,8 +1376,7 @@ const stateStatus = state.status as string | undefined
 
       autoSavedArtifacts.add(key)
 
-        
-      autoSaveArtifact(props.sessionID, card, props.projectDir!, workspaceKind()).then((filePath) => {
+      autoSaveArtifact(props.mainSessionID ?? props.sessionID, card, props.projectDir!, workspaceKind()).then((filePath) => {
         // 创建与 skip-existing 都返回路径：经伪 tab 补 init 基线（已有历史则内部跳过），
         // 使产物版本体系不依赖 tab 打开（回退恢复/删除需要）
         if (filePath === undefined) autoSavedArtifacts.delete(key)
@@ -1354,6 +1390,26 @@ const stateStatus = state.status as string | undefined
         autoSavedArtifacts.delete(key)
         console.error("[InsightTurn] autoSave failed:", err, "card:", card.id)
       })
+    }
+  })
+
+  // link 卡片 gts/gts-ep 监听：卡片名（extractLinkTitle 从 content 派生，"a.gts.html"
+  // → "a.gts"）以 .gts/.gts-ep 结尾时，把指向的本地 html 文件归档——legacy subtype
+  // 排除规则的专门例外（仅此入口，write/edit 路径的 gts 仍排除）。卡片物化（轮次完成、
+  // 非 aborted）时触发；重挂载重物化同 normal 历史追归档自愈（内容哈希去重防重传）。
+  // URL 链接（http/fastui:// 等）跳过；内存级 autoSavedArtifacts（gtslink: 前缀）防同
+  // 运行期重触发。
+  createEffect(() => {
+    if (!props.projectDir) return
+    for (const card of outputCards()) {
+      if (card.type !== "link") continue
+      if (!/\.(gts-ep|gts)$/i.test(card.title)) continue
+      const raw = card.content.trim()
+      if (!raw || /^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) continue
+      const key = `gtslink:${card.id}`
+      if (autoSavedArtifacts.has(key)) continue
+      autoSavedArtifacts.add(key)
+      props.onGtsLinkArtifact?.(raw, props.sessionID)
     }
   })
 
@@ -1384,8 +1440,8 @@ const stateStatus = state.status as string | undefined
           <MessageDivider label="上下文已自动压缩，继续生成" />
         </div>
       </Show>
-      {/* 用户消息气泡（右侧对齐）+ hover 回退图标 / 确认面板 */}
-      <Show when={!isReplayTurn() && (userText() || userAttachments().length > 0)}>
+      {/* 用户消息气泡（右侧对齐）+ hover 回退图标 / 确认面板 — task 子会话的 task prompt 不是用户输入,不显示气泡 */}
+      <Show when={!isReplayTurn() && !props.hideUserBubble && (userText() || userAttachments().length > 0)}>
         <div class="octo-revert-zone px-3">
         <div class="flex flex-col items-end gap-4">
           <Show when={userAttachments().length > 0}>
@@ -1657,6 +1713,10 @@ const stateStatus = state.status as string | undefined
           }
           const expanded = () => subtaskExpandState[task.subSessionID] ?? true
           const hasContent = task.textParts.length > 0 || task.artifactOutputs.length > 0
+          // 子会话消息已同步并内联渲染时,产物/文本由子会话 turn 完整展示,卡片只留头部防重复;
+          // 子会话 sync 失败时 msgStore 为空,自动降级回本卡片内的展示
+          const childInline = () => (msgStore?.[task.subSessionID]?.length ?? 0) > 0
+          const showExpandable = () => hasContent && !childInline()
           return (
             <div class="mx-3" style={{ "border-radius": "8px", border: "1px solid rgba(0,0,0,0.1)", background: "var(--octo-surface-page)" }}>
               {/* Header */}
@@ -1666,10 +1726,12 @@ const stateStatus = state.status as string | undefined
                 class="w-full px-2.5 py-1.5 flex items-center gap-2 text-xs text-left"
                 style={{ background: "transparent" }}
               >
-                <svg width="12" height="12" viewBox="0 0 12 12" fill="none"
-                  style={{ transform: expanded() ? "rotate(90deg)" : "rotate(0deg)", transition: "transform 0.15s", color: "var(--octo-text-disabled)" }}>
-                  <path d="M4 2l4 4-4 4" stroke="currentColor" stroke-width="1.5" fill="none" />
-                </svg>
+                <Show when={showExpandable()}>
+                  <svg width="12" height="12" viewBox="0 0 12 12" fill="none"
+                    style={{ transform: expanded() ? "rotate(90deg)" : "rotate(0deg)", transition: "transform 0.15s", color: "var(--octo-text-disabled)" }}>
+                    <path d="M4 2l4 4-4 4" stroke="currentColor" stroke-width="1.5" fill="none" />
+                  </svg>
+                </Show>
                 <svg width="14" height="14" viewBox="0 0 14 14" fill="none" style={{ color: "var(--octo-brand, #3b82f6)" }}>
                   <path d="M2 3h10M2 7h10M2 11h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
                 </svg>
@@ -1695,14 +1757,15 @@ const stateStatus = state.status as string | undefined
                     错误
                   </span>
                 </Show>
-                <Show when={task.artifactOutputs.length > 0}>
+                {/* childInline 时产物由子会话 turn 完整展示,卡片头不再显示输出计数 */}
+                <Show when={task.artifactOutputs.length > 0 && !childInline()}>
                   <span class="text-[11px]" style={{ color: "var(--octo-text-disabled)" }}>
                     {task.artifactOutputs.length} 输出
                   </span>
                 </Show>
               </button>
               {/* Expandable content */}
-              <Show when={expanded() && hasContent}>
+              <Show when={expanded() && showExpandable()}>
                 <div style={{ "border-top": "1px solid var(--octo-border-default)" }}>
                   {/* Sub-agent text responses */}
                   <Show when={task.textParts.length > 0}>
@@ -1889,8 +1952,8 @@ const stateStatus = state.status as string | undefined
         </div>
       </Show>
 
-      {/* 生成中状态指示 */}
-      <Show when={showGenerating()}>
+      {/* 生成中状态指示（子会话 turn 已内联渲染时隐藏，避免双「生成中」） */}
+      <Show when={showGenerating() && !childTurnActive()}>
         <WaitingPill
           parts={assistantParts()}
           partStore={partStore}
