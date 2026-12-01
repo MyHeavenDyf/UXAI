@@ -127,7 +127,7 @@ import { getDesktopApi, type AssetsConfig } from "./lib/electron-api"
 import { extractSubtypeFromFilename } from "./utils/subtype-extractor"
 import { type VersionEntry } from "./utils/history-store"
 import { createHistoryController, removePersistedCurrentBySession } from "./subtype-handlers/history-controller"
-import { triggerPageArtifactZip } from "./subtype-handlers/page"
+import { getPageArtifactZip, hasPageArtifactZip, isPageArtifactZipPending, triggerPageArtifactZip } from "./subtype-handlers/page"
 import {
   getSessionContextMetrics,
   isContextEstimateForMessage,
@@ -142,7 +142,7 @@ import { scanPatternMatchFromMessages, scanModuleListFromMessages, isPatternSubC
 import { fastuiPreviewUrl, fastuiTargetOf, hasFastuiProject, isLocalPreviewUrl, parseFastuiPreview, absoluteLinkPath } from "./utils/fastui-export"
 import { isVisibleUserMessage, isHiddenCompactionTurn, isHiddenTaskPromptMessage } from "./utils/visible-message"
 import { createReportedSet } from "./utils/track-dedup"
-import { uploadZipPackage, codeArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
+import { uploadZipPackage, codeArchiveDedupKey, pageArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
 import { isAssetLibraryLoggedIn } from "./utils/asset-upload"
 import { createIndexHtmlZip } from "./utils/html-assets-zip"
 import { getSubtypeConfig } from "./utils/subtype-config"
@@ -2650,7 +2650,7 @@ const sessionMessagesLoaded = createMemo(() => {
   /** 会话展示标题*/
   const sessionDisplayTitle = (sid: string) => sessionTitle(sync.session.get(sid)?.title) ?? "New session"
 
-  const reportAutoArchiveResult = (info: { title: string; subtype?: string; mode: "normal" | "code"; resumed?: boolean }, result: AutoArchiveResult) => {
+  const reportAutoArchiveResult = (info: { title: string; subtype?: string; mode: "normal" | "code" | "page"; resumed?: boolean }, result: AutoArchiveResult) => {
     tracker.interaction({
       module: "design",
       name: "auto-archive-result",
@@ -2774,6 +2774,61 @@ const sessionMessagesLoaded = createMemo(() => {
     const dir = projectDir()
     if (!dir) return
     handleCodeHtmlArtifactArchive(absoluteLinkPath(link, dir), sessionID, { skipSubtypeGate: true })
+  }
+
+  /** link 卡片 .page 归档。ZIP 来自
+   *  busy→idle 的 triggerPageArtifactZip 按 sessionId 生成缓存（take-once 取走即清）。
+   *  取 ZIP 为 pending-aware：有缓存或 in-flight 生成直接等，
+   *  两者皆无才主动触发兜底——trigger 每条路径都 resolveWaiters，waiter 必然
+   *  resolve，无超时需求。去重在拿到 ZIP 之后登记（无产物/失败不烧 key，下轮/登录后可重试）。 */
+  function handlePageLinkArtifact(link: string, sessionID: string) {
+    if (!settings.general.cloudSyncPush()) return
+    const fileName = link.split(/[/\\]/).pop() ?? link
+    const title = fileName.replace(/\.html?$/i, "")
+    if (!isAssetLibraryLoggedIn()) {
+      reportAutoArchiveResult({ title, mode: "page" }, { success: false, message: "未登录" })
+      showOctoToast({ title: "自动同步云端失败", description: "未登录" })
+      return
+    }
+    void (async () => {
+      // 取 ZIP（pending-aware，三探测一注册同一同步块，无 TOCTOU）：
+      // 缓存命中 → take-once 直接取走；有 in-flight 生成 → 挂 waiter 等它完成；
+      // 两者皆无（重挂载/无排程）→ 注册 waiter 后主动触发一次生成，确保有人 resolve 它
+      const hadCache = hasPageArtifactZip(sessionID)
+      const zipPromise = getPageArtifactZip(sessionID)
+      if (!hadCache && !isPageArtifactZipPending(sessionID)) {
+        void triggerPageArtifactZip(tabStore.tabs(), sdk.directory || "", sessionID)
+      }
+      const zipBlob = await zipPromise
+      // null → 生成失败或该 session 确无 page 产物（无 page tab 且 outputs 无 index.page.html），静默跳过
+      if (!zipBlob) {
+        console.warn("[AutoArchive] page mode skipped: no page artifact zip", sessionID)
+        return
+      }
+      const dedupKey = pageArchiveDedupKey(sessionID, await zipBlob.text())
+      if (autoArchiveReported.has(dedupKey)) return
+      autoArchiveReported.add(dedupKey)
+      // 漏斗尝试打点
+      tracker.interaction({ module: "design", name: "auto-archive-upload", extend: JSON.stringify({ mode: "page" }) })
+      let uploaded: AutoArchiveResult
+      try {
+        uploaded = await uploadZipPackage({
+          name: `${title}.zip`,
+          zipBlob,
+          sessionTitle: sessionDisplayTitle(archiveRootSid(sessionID)),
+          pageName: fileName,
+        })
+      } catch (err) {
+        uploaded = { success: false, message: err instanceof Error ? err.message : String(err) }
+      }
+      // 上传失败即时提示
+      if (!uploaded.success) {
+        reportAutoArchiveResult({ title, mode: "page" }, uploaded)
+        showOctoToast({ title: "自动同步云端失败", description: uploaded.message })
+        return
+      }
+      startArchivePoll({ id: uploaded.id!, name: title, mode: "page", startedAt: Date.now() }, handleArchiveTerminal)
+    })()
   }
 
   // code 模式产物补偿扫描（catch-up）
@@ -6981,6 +7036,7 @@ onPreview={(url) => {
                         onArtifactSaved={recordArtifactInit}
                         onHtmlArtifactSaved={handleHtmlArtifactSaved}
                         onGtsLinkArtifact={handleGtsLinkArtifact}
+                        onPageLinkArtifact={handlePageLinkArtifact}
                       />
                     </Show>
                     <For each={userMessages().slice(1)}>
@@ -7026,6 +7082,7 @@ onPreview={(url) => {
                             onArtifactSaved={recordArtifactInit}
                             onHtmlArtifactSaved={handleHtmlArtifactSaved}
                             onGtsLinkArtifact={handleGtsLinkArtifact}
+                            onPageLinkArtifact={handlePageLinkArtifact}
                           />
                         )
                       }}

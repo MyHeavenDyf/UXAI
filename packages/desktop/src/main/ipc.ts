@@ -56,6 +56,7 @@ import { previewDistDir, getUploadsDir, setUploadsDir } from "./preview-server"
 import { pipelineRequest } from "../network/pipelineRequest"
 import { codeToHtml } from "./page-capture"
 import { landingName } from "./landing-name"
+import { ensureSaveDialogExtension, saveDialogFiltersFor } from "./save-dialog-path"
 import { toExactArrayBuffer } from "./buffer-slice"
 import { importSharedSession, inspectSharedSession, prepareSharedSession } from "./shared-session"
 // jk-j60099994-replace-with-dyf-bridge-ipc-import-qrcode-start
@@ -504,10 +505,12 @@ export function registerIpcHandlers(deps: Deps) {
       const dialogOpts = {
         title: opts?.title ?? "Save file",
         defaultPath: opts?.defaultPath,
+        // win32:让"保存类型"下拉从 All Files 变为建议名类型,确认时刻即为无后缀名补全
+        filters: saveDialogFiltersFor(opts?.defaultPath),
       }
       const result = await (win ? dialog.showSaveDialog(win, dialogOpts) : dialog.showSaveDialog(dialogOpts))
       if (result.canceled) return null
-      return result.filePath ?? null
+      return result.filePath ? ensureSaveDialogExtension(opts?.defaultPath, result.filePath) : null
     },
   )
 
@@ -1725,7 +1728,8 @@ export function registerIpcHandlers(deps: Deps) {
       const result = win ? await dialog.showSaveDialog(win, dialogOpts) : await dialog.showSaveDialog(dialogOpts)
       if (result.canceled || !result.filePath) return null
 
-      const destZip = result.filePath
+      // 同 save-file-picker:Windows 隐藏扩展名下 filters 补不了结尾带 .xx 的改名,确认后补齐
+      const destZip = ensureSaveDialogExtension(opts.defaultName, result.filePath)
       // sourceDir 在 zip 内的落点：相对路径，去前导/尾随 /；"" → 打到根（archive.directory 第二参 false）
       const destFolder = (opts.destFolder ?? "").replace(/^\/+/, "").replace(/\/+$/, "")
 
