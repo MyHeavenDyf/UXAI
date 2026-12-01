@@ -132,7 +132,14 @@
 }
 .studio-board-recent-more {
   margin-left: auto;
-  cursor: default;
+  cursor: pointer;
+}
+.studio-board-recent-more:hover {
+  color: #191919;
+}
+.studio-board-recent-more:focus-visible {
+  outline: 2px solid #0a59f7;
+  outline-offset: 4px;
 }
 .studio-empty-workspace:has(.studio-board-recent) {
   overflow-y: auto;

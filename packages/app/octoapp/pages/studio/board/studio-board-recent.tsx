@@ -12,6 +12,7 @@ export function StudioBoardRecent(props: {
   mediaURL: (value?: string) => string | undefined
   onNew: () => void
   onOpen: (id: string) => void
+  onMore: () => void
 }) {
   const [state, setState] = createStore({ sessions: [] as Session[], loading: false, error: false })
   let token = 0
@@ -88,7 +89,7 @@ export function StudioBoardRecent(props: {
             加载失败，重试
           </button>
         </Show>
-        <button type="button" class="studio-board-recent-more" disabled>
+        <button type="button" class="studio-board-recent-more" onClick={props.onMore}>
           更多
         </button>
       </div>

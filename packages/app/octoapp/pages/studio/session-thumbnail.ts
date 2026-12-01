@@ -121,8 +121,8 @@ export function createSessionThumbnailStore(input: {
 
   const [loading, setLoading] = createSignal(false)
 
-  // Serialize loads: a session-list update that arrives while a load is in
-  // flight is queued and processed once, instead of running concurrent fetches
+  // Serialize loads: session-list updates that arrive while a load is in
+  // flight are merged and processed once, instead of running concurrent fetches
   // that fight over the `loading` signal and flicker the sidebar placeholder.
   let loadingInFlight = false
   let pendingSessions: Session[] | undefined
@@ -199,7 +199,9 @@ export function createSessionThumbnailStore(input: {
 
   async function loadThumbnails(sessions: Session[]) {
     if (loadingInFlight) {
-      pendingSessions = sessions
+      pendingSessions = [
+        ...new Map([...(pendingSessions ?? []), ...sessions].map((session) => [session.id, session])).values(),
+      ]
       return
     }
     loadingInFlight = true

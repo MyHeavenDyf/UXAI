@@ -7,6 +7,8 @@ import { base64Encode } from "@opencode-ai/core/util/encode"
 import { historicalStudioStyleModel, studioModelUnavailableMessage } from "@opencode-ai/core/studio/model-availability"
 import { BoardSettings, newBoardCard, type BoardCard } from "@opencode-ai/core/studio-board"
 import { StudioBoardRecent } from "./studio/board/studio-board-recent"
+import { StudioBoardGallery } from "./studio/board/studio-board-gallery"
+import { StudioAssets, type StudioAssetTab } from "./studio/studio-assets"
 import { tracker } from "@/utils/tracker"
 import { createSkillUsageTracker } from "@/utils/skill-usage-tracker"
 import { batch, createEffect, createMemo, createResource, createSignal, lazy, on, onCleanup, onMount, Show, Suspense, untrack, type JSX } from "solid-js"
@@ -406,11 +408,13 @@ function StudioPageContent() {
     return syncStore.session.find((session) => session.id === params.id && session.agent === "octo_studio")
   })
   const historyOpen = createMemo(() => !params.id && new URLSearchParams(location.search).has("history"))
+  const historyTab = createMemo<StudioAssetTab>(() => new URLSearchParams(location.search).get("tab") === "board" ? "board" : "conversation")
+  const boardFromAssets = () => new URLSearchParams(location.search).get("from") === "assets" || (historyOpen() && historyTab() === "board")
   const [historyRefreshKey, setHistoryRefreshKey] = createSignal(0)
   // 「我的资产」每次点击都递增 key，驱动列表重新查询；已在资产页时也能手动刷新。
-  const openStudioHistory = () => {
+  const openStudioHistory = (tab: StudioAssetTab = "conversation") => {
     setHistoryRefreshKey((value) => value + 1)
-    navigate(`/${routeSlug()}/studio?history=1`)
+    navigate(`/${routeSlug()}/studio?history=1${tab === "board" ? "&tab=board" : ""}`)
   }
 
   const slug = createMemo(() => base64Encode(projectDir()))
@@ -567,6 +571,14 @@ function StudioPageContent() {
     initialCard: undefined as BoardCard | undefined })
   let pendingBoardSessionID: string | undefined
   const boardSessionIDs = new Set<string>()
+  const loadBoardSessions = async (cursor?: string) => {
+    const response = await globalSDK.createClient({ directory: projectDir() }).experimental.session.list({
+      directory: projectDir(), agent: "octo_studio", studio_mode: "board", roots: true, order: "updated", limit: 30, cursor,
+    }, { throwOnError: true })
+    const sessions = response.data ?? []
+    sessions.forEach((session) => boardSessionIDs.add(session.id))
+    return { sessions, nextCursor: response.response.headers.get("x-next-cursor") ?? undefined }
+  }
   createEffect(
     on(
       () => [routeSlug(), params.id, server.current?.http.url, projectDir()],
@@ -5578,6 +5590,7 @@ function StudioPageContent() {
                     mediaURL={(value) => resolveStudioMediaUrl({ value, sdkUrl: globalSDK.url, directory: projectDir() })}
                     onNew={() => setBoardEntry({ initialCard: undefined, open: true })}
                     onOpen={(id) => navigate(`/${routeSlug()}/studio/${id}`)}
+                    onMore={() => openStudioHistory("board")}
                   />
                 </Show>
               </div>
@@ -5586,19 +5599,37 @@ function StudioPageContent() {
         </main>
         }>
           <main class="studio-history-workspace">
-            <StudioHistoryGallery
-              directory={projectDir()}
-              globalSDK={globalSDK}
-              refreshKey={historyRefreshKey()}
-              fullscreenMount={() => studioPageRef}
-              onOpenSession={(sessionID) => {
-                // 历史会保留已删除会话的媒体，此时没有可打开的对话：停留并提示，避免进入空白页。
-                if (syncStore.status === "complete" && !isValidStudioSession(sessionID)) {
-                  showToast({ title: language.t("studio.history.sessionDeleted") })
-                  return
-                }
-                navigate(`/${routeSlug()}/studio/${sessionID}`)
-              }}
+            <StudioAssets
+              tab={historyTab()}
+              onTab={(tab) => navigate(`/${routeSlug()}/studio?history=1${tab === "board" ? "&tab=board" : ""}`)}
+              board={() => (
+                <StudioBoardGallery
+                  scope={`${server.current?.http.url}:${projectDir()}`}
+                  refreshKey={historyRefreshKey()}
+                  load={loadBoardSessions}
+                  loadThumbnails={(sessions) => void studioThumbnails.loadThumbnails(sessions)}
+                  thumbnails={studioThumbnails.thumbnails}
+                  mediaURL={(value) => resolveStudioMediaUrl({ value, sdkUrl: globalSDK.url, directory: projectDir() })}
+                  onNew={() => setBoardEntry({ initialCard: undefined, open: true })}
+                  onOpen={(id) => navigate(`/${routeSlug()}/studio/${id}?from=assets`)}
+                />
+              )}
+              conversation={() => (
+                <StudioHistoryGallery
+                  directory={projectDir()}
+                  globalSDK={globalSDK}
+                  refreshKey={historyRefreshKey()}
+                  fullscreenMount={() => studioPageRef}
+                  onOpenSession={(sessionID) => {
+                    // 历史会保留已删除会话的媒体，此时没有可打开的对话：停留并提示，避免进入空白页。
+                    if (syncStore.status === "complete" && !isValidStudioSession(sessionID)) {
+                      showToast({ title: language.t("studio.history.sessionDeleted") })
+                      return
+                    }
+                    navigate(`/${routeSlug()}/studio/${sessionID}`)
+                  }}
+                />
+              )}
             />
           </main>
         </Show>
@@ -6201,23 +6232,7 @@ function StudioPageContent() {
                 ) ?? "未命名画布"
               }
               thumbnails={studioThumbnails.thumbnails}
-              loadSessions={async (cursor) => {
-                const response = await globalSDK.createClient({ directory: projectDir() }).experimental.session.list(
-                  {
-                    directory: projectDir(),
-                    agent: "octo_studio",
-                    studio_mode: "board",
-                    roots: true,
-                    order: "updated",
-                    limit: 30,
-                    cursor,
-                  },
-                  { throwOnError: true },
-                )
-                const sessions = response.data ?? []
-                sessions.forEach((session) => boardSessionIDs.add(session.id))
-                return { sessions, nextCursor: response.response.headers.get("x-next-cursor") ?? undefined }
-              }}
+              loadSessions={loadBoardSessions}
               loadThumbnails={(sessions) => void studioThumbnails.loadThumbnails(sessions)}
               onThumbnail={(id, result) => {
                 boardSessionIDs.add(id)
@@ -6234,19 +6249,25 @@ function StudioPageContent() {
                 const next = id ?? (await createStudioSession("未命名画布", "board", crypto.randomUUID()))
                 if (!next) throw new Error("创建画布失败，请重试")
                 boardSessionIDs.add(next)
-                navigate(`/${routeSlug()}/studio/${next}`)
+                navigate(`/${routeSlug()}/studio/${next}${boardFromAssets() ? "?from=assets" : ""}`)
               }}
               createSession={(creationID) => createStudioSession("未命名画布", "board", creationID)}
               onSessionCreated={(id) => {
                 boardSessionIDs.add(id)
                 setBoardEntry("initialCard", undefined)
                 pendingBoardSessionID = id
-                navigate(`/${routeSlug()}/studio/${id}`, { replace: true })
+                navigate(`/${routeSlug()}/studio/${id}${boardFromAssets() ? "?from=assets" : ""}`, { replace: true })
               }}
               onRetryPermission={retryPermission}
               onBusy={(id, busy) => setStudioSessionGenerating(id, busy, "board")}
               onExit={() => {
+                const fromAssets = boardFromAssets()
                 setBoardEntry({ tab: "board", open: false, initialCard: undefined })
+                if (fromAssets) {
+                  openStudioHistory("board")
+                  requestAnimationFrame(() => studioPageRef.querySelector<HTMLButtonElement>('.studio-assets-tabs [aria-selected="true"]')?.focus())
+                  return
+                }
                 if (params.id) navigate(`/${routeSlug()}/studio?hint=${Date.now()}&entry=board`)
                 requestAnimationFrame(() => studioPageRef.querySelector<HTMLButtonElement>("#studio-board-tab")?.focus())
               }}

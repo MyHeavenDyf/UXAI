@@ -37,7 +37,7 @@ function session(id: string, updated: number, mode: Session["studio_mode"] = "bo
   }
 }
 
-test("recent boards show the latest two edited boards and provide new, open and placeholder actions", async () => {
+test("recent boards show the latest two edited boards and provide new, open and more actions", async () => {
   const actions: string[] = []
   const thumbnails: string[][] = []
   const container = document.createElement("div")
@@ -58,6 +58,7 @@ test("recent boards show the latest two edited boards and provide new, open and 
         mediaURL: (value) => value,
         onNew: () => actions.push("new"),
         onOpen: (id) => actions.push(id),
+        onMore: () => actions.push("more"),
       }),
     container,
   )
@@ -70,9 +71,9 @@ test("recent boards show the latest two edited boards and provide new, open and 
     container.querySelector<HTMLButtonElement>(".studio-board-recent-new")!.click()
     cards[0].click()
     const more = container.querySelector<HTMLButtonElement>(".studio-board-recent-more")!
-    expect(more.disabled).toBe(true)
+    expect(more.disabled).toBe(false)
     more.click()
-    expect(actions).toEqual(["new", "latest"])
+    expect(actions).toEqual(["new", "latest", "more"])
   } finally {
     dispose()
     container.remove()
@@ -100,6 +101,7 @@ test("recent boards refresh on return and discard responses from another directo
         mediaURL: (value) => value,
         onNew: () => {},
         onOpen: () => {},
+        onMore: () => {},
       }),
     container,
   )
@@ -138,6 +140,7 @@ test("recent boards retry a failed list and do not invent missing boards", async
         mediaURL: (value) => value,
         onNew: () => {},
         onOpen: () => {},
+        onMore: () => {},
       }),
     container,
   )
