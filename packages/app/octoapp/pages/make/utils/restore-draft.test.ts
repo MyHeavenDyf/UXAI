@@ -132,3 +132,51 @@ describe("recordWriteEvidence", () => {
     expect(target.size).toBe(0)
   })
 })
+
+// 渐进式披露:write/edit 经 execute_tool 执行时 part 记元工具外层形态
+// (tool="execute_tool", input={tool_name, params}),收集与证据记录按内层解包。
+const envelopeWritePart = (path: string, exists: boolean | undefined): RevertDraftPart => ({
+  type: "tool",
+  tool: "execute_tool",
+  state: {
+    status: "completed",
+    input: { tool_name: "write", params: { filePath: path } },
+    ...(exists === undefined ? {} : { metadata: { exists } }),
+  },
+})
+
+const envelopeEditPart = (path: string): RevertDraftPart => ({
+  type: "tool",
+  tool: "execute_tool",
+  state: { status: "completed", input: { tool_name: "edit", params: { filePath: path } } },
+})
+
+const directEditPart = (path: string): RevertDraftPart => ({
+  type: "tool",
+  tool: "edit",
+  state: { status: "completed", input: { filePath: path } },
+})
+
+describe("execute_tool 信封形态", () => {
+  test("collectWriteEditFiles 收集信封 write/edit 的内层路径", () => {
+    expect(collectWriteEditFiles([envelopeWritePart("D:/p/a.html", false), envelopeEditPart("D:/p/b.html")])).toEqual([
+      "D:/p/a.html",
+      "D:/p/b.html",
+    ])
+  })
+
+  test("recordWriteEvidence 按内层工具记录写证据(信封 write/edit)", () => {
+    const target = new Map()
+    recordWriteEvidence([envelopeWritePart("D:/p/a.html", false)], "m1", target)
+    recordWriteEvidence([envelopeEditPart("D:/p/b.html")], "m1", target)
+    expect(target.get("D:/p/a.html")).toEqual({ msgId: "m1", existed: false })
+    expect(target.get("D:/p/b.html")).toEqual({ msgId: "m1", existed: true })
+  })
+
+  test("recordWriteEvidence 最早证据跨形态归并(信封与直呼同一文件)", () => {
+    const target = new Map()
+    recordWriteEvidence([envelopeWritePart("D:/p/a.html", false)], "m2", target)
+    recordWriteEvidence([directEditPart("D:/p/a.html")], "m1", target)
+    expect(target.get("D:/p/a.html")).toEqual({ msgId: "m1", existed: true })
+  })
+})

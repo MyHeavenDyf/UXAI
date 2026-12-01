@@ -661,26 +661,37 @@ function buildResult(input: {
 }
 
 export function buildStudioTurns(input: { messages: Message[]; parts: Record<string, Part[]>; fallback?: StudioTurnFallback; currentSessionID?: string }): StudioTurnData[] {
+  const firstAssistant = input.messages.reduce((index, message) => {
+    if (message.role === "assistant" && !index.has(message.parentID)) index.set(message.parentID, message)
+    return index
+  }, new Map<string, Extract<Message, { role: "assistant" }>>())
   const messages = sortMessages(input.messages).filter((message) => {
     if (message.role !== "user") return true
-    const assistant = input.messages.find((item) => item.role === "assistant" && item.parentID === message.id)
+    const assistant = firstAssistant.get(message.id)
     return !(assistant && (input.parts[assistant.id] ?? []).some((part) => {
       const metadata = promptMetadata(part)
       return metadata?.kind === "guide" && metadata.visible === false
     }))
   })
+  const assistantForUser = new Map<string, Extract<Message, { role: "assistant" }>>()
+  // Reverse traversal preserves the first matching assistant *after* each user.
+  messages.reduceRight((next, message) => {
+    if (message.role === "assistant") next.set(message.parentID, message)
+    if (message.role === "user") {
+      const assistant = next.get(message.id)
+      if (assistant) assistantForUser.set(message.id, assistant)
+    }
+    return next
+  }, new Map<string, Extract<Message, { role: "assistant" }>>())
   const turns = messages
     .filter((message) => message.role === "user")
     .map((user) => {
-    const index = messages.findIndex((message) => message.id === user.id)
-    const assistant = messages.slice(index + 1).find((message) => message.role === "assistant" && message.parentID === user.id)
+    const assistant = assistantForUser.get(user.id)
+    const userTextParts = (input.parts[user.id] ?? []).filter(isTextPart)
     const userText =
-      input.parts[user.id]
-        ?.filter(isTextPart)
-        .map((part) => part.text)
+      userTextParts.map((part) => part.text)
         .join("\n")
         .trim() || ""
-    const userTextParts = (input.parts[user.id] ?? []).filter(isTextPart)
     const hideUserBubble = !userTextParts.length || userTextParts.some((part) =>
       isPromptExpansionGeneration({ promptExpansionSource: part.metadata?.studioPromptExpansionSource }))
     const assistantParts = assistant ? input.parts[assistant.id] ?? [] : []
