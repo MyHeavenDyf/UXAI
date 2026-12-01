@@ -87,9 +87,67 @@ export function uploadZipPackage(options: {
   })
 }
 
-export function sendFastuiDeliveryNotification(sessionTitle: string): Promise<AutoArchiveResult> {
-  // 纯通知模式省略 zipPackage，服务端发送没有跳转链接的 WeLink 消息。
-  return postArchivePackage({ title: welinkTitle(sessionTitle), content: welinkContent(sessionTitle, "").trimEnd() })
+export async function sendFastuiDeliveryNotification(sessionTitle: string): Promise<AutoArchiveResult> {
+  console.debug("[Design WeLink] 进入工程通知发送函数")
+  if (!isAssetLibraryLoggedIn()) return { success: false, message: "未登录" }
+  const baseUrl = assetUploadBaseUrl()
+  if (!baseUrl) return { success: false, message: "未配置推送服务地址" }
+
+  const accounts: string[] = []
+  try {
+    const user = JSON.parse(localStorage.getItem("userInfo") ?? "null") as { account?: unknown } | null
+    const account = typeof user?.account === "string" ? user.account.trim() : ""
+    if (account) accounts.push(account)
+  } catch {
+    // 保持空账号列表，由通知接口校验。
+  }
+
+  const path = "/userResearch/rest.root/report/asset/sendNotice"
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), UPLOAD_PACKAGE_TIMEOUT_MS)
+  try {
+    console.debug(`[Design WeLink] POST ${path}`, { accountCount: accounts.length })
+    const response = await fetch(`${baseUrl}${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: welinkTitle(sessionTitle),
+        content: welinkContent(sessionTitle, "").trimEnd(),
+        accounts,
+      }),
+      signal: controller.signal,
+    })
+    if (!response.ok) return { success: false, message: `推送失败 (HTTP ${response.status})` }
+    const body = (await response.json().catch(() => null)) as {
+      sucess?: boolean
+      success?: boolean
+      errorcode?: number
+      errorCode?: number
+      errorMessage?: string | null
+      content?: unknown
+    } | null
+    const accepted = body?.sucess ?? body?.success
+    if (!body || typeof accepted !== "boolean") return { success: false, message: "服务端响应格式不符合约定" }
+    if (!accepted) {
+      return { success: false, message: body.errorMessage || `推送失败 (errorCode=${body.errorcode ?? body.errorCode ?? "?"})` }
+    }
+
+    try {
+      const notice = (typeof body.content === "string" ? JSON.parse(body.content) : body.content) as {
+        code?: string | number
+        message?: string | null
+      } | null
+      if (String(notice?.code) === "200") return { success: true }
+      return { success: false, message: notice?.message || `应用号推送失败 (code=${notice?.code ?? "?"})` }
+    } catch {
+      return { success: false, message: "应用号响应格式不符合约定" }
+    }
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") return { success: false, message: "推送超时" }
+    return { success: false, message: "网络异常，请检查连接后重试" }
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 async function postArchivePackage(options: {
