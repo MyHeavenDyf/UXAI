@@ -2525,6 +2525,7 @@ const sessionMessagesLoaded = createMemo(() => {
 
   const focusMode = layout.focusMode.get
   const hideChat = () => focusMode()
+  const showDivider = () => gridHasContent() && !hideChat() && !ml.rightCollapsed() && !ml.rightManuallyHidden()
 
   let gridEl: HTMLDivElement | undefined
 
@@ -2560,6 +2561,7 @@ const sessionMessagesLoaded = createMemo(() => {
   const [versionList, setVersionList] = createSignal<VersionEntry[]>([])
   const [currentVersionId, setCurrentVersionId] = createSignal<string | null>(null)
   const [resultViewMode, setResultViewMode] = createSignal<"tabs" | "files" | "plan">("files")
+  const [fileDropDivider, setFileDropDivider] = createSignal<HTMLDivElement>()
 
   createEffect(on(() => resultViewMode(), (mode) => {
     if (mode !== "tabs") layout.focusMode.set(false)
@@ -7335,8 +7337,8 @@ onPreview={(url) => {
         </div>
 
         {/* ── 拖拽分隔线（Grid 中间列） ──── */}
-        <Show when={gridHasContent() && !hideChat() && !ml.rightCollapsed() && !ml.rightManuallyHidden()}>
-          <div class="octo-split-handle" style={{ position: "absolute", left: `${ml.centerW() - 4}px`, top: "0", bottom: "0", width: "8px", margin: "0", "z-index": 20 }} onMouseDown={handleDividerMouseDown} />
+        <Show when={showDivider()}>
+          <div class="octo-split-handle" style={{ position: "absolute", left: `${ml.centerW() - 4}px`, top: "0", bottom: "0", width: "8px", margin: "0", "z-index": 20 }} ref={setFileDropDivider} onMouseDown={handleDividerMouseDown} />
         </Show>
 
         {/* ── 右栏：ResultViewer + Version Panel ──── */}
@@ -7401,6 +7403,7 @@ onPreview={(url) => {
                 sessionId={params.id}
                 onOpenArtifact={(card) => handleOpenResult({ ...card, fromAttachment: false })}
                 viewMode={resultViewMode()}
+                fileDropDivider={showDivider() ? fileDropDivider() : undefined}
                 onViewModeChange={setResultViewMode}
                 onAddArtifactToSession={addArtifactToSession}
                 onRemoveAttachmentsByPath={removeAttachmentsByPath}
