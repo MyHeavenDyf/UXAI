@@ -88,6 +88,7 @@ export function ResultViewer(props: {
   sessionId?: string
   onOpenArtifact?: (card: OutputCard) => void
   viewMode: "tabs" | "files" | "plan"
+  fileDropDivider?: HTMLDivElement
   onViewModeChange: (mode: "tabs" | "files" | "plan") => void
   onAddArtifactToSession?: (file: ArtifactFile) => void
   onRemoveAttachmentsByPath?: (paths: string[]) => void
@@ -567,6 +568,7 @@ const applyInspectOverrides = async (tabId: string, overrides: Array<{ elementId
           style={{ display: props.viewMode === "files" ? "flex" : "none" }}
         >
           <DesignFilesPanel
+            fileDropDivider={props.viewMode === "files" ? props.fileDropDivider : undefined}
             sessionId={props.sessionId ?? ""}
             refreshKey={props.filesRefreshKey ?? 0}
             onOpenFile={handleOpenArtifactFile}

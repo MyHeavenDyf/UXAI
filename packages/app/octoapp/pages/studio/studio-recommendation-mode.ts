@@ -8,7 +8,10 @@ export function createRecommendationSwitch() {
   return {
     ready: () => true,
     enabled: (key: string) => enabled[key] ?? false,
-    save: (key: string, value: boolean) => setEnabled(key, value),
+    save: (key: string, value: boolean) => {
+      if ((enabled[key] ?? false) === value) return
+      setEnabled(key, value)
+    },
   }
 }
 

@@ -5,6 +5,10 @@ import { isElectronDesktop, pathToLocalUrl } from "./artifact-file-api"
 import { parseAllArtifactsFromText } from "./artifact-cards"
 import { computeArtifactFilePath, SAVEABLE_ARTIFACT_TYPES } from "./artifact-auto-save"
 import { lookupDisplayName, type SkillConfig } from "../components/skill-config-types"
+// 直取纯模块而非 @opencode-ai/ui/message-part 的 re-export:后者会连带评估
+// message-part.tsx 的组件依赖链(kobalte/solid client-only API),bun test 环境直接
+// 抛错,本模块的单测无法导入。
+import { unwrapMetaTool } from "@opencode-ai/ui/message-part-meta"
 import type { WorkspaceKind } from "@/context/server"
 
 export type RevertDraftPart = {
@@ -59,9 +63,13 @@ export function collectWriteEditFiles(parts: RevertDraftPart[]): string[] {
   for (const part of parts) {
     if (part.type !== "tool") continue
     if (part.state?.status !== "completed") continue
-    const toolName = (part.tool ?? part.name ?? part.state?.name ?? "").toLowerCase()
+    // execute_tool(渐进式披露)包裹的 write/edit 按内层工具名与入参识别
+    const unwrapped = part.tool ? unwrapMetaTool(part.tool, part.state?.input) : undefined
+    const toolName = (
+      unwrapped?.tool ?? part.tool ?? part.name ?? part.state?.name ?? ""
+    ).toLowerCase()
     if (!toolName.includes("write") && !toolName.includes("edit")) continue
-    const filePath = toolFilePath(part)
+    const filePath = toolFilePath({ ...part, state: { ...part.state, input: unwrapped?.input ?? part.state?.input } })
     if (filePath && !result.includes(filePath)) result.push(filePath)
   }
   return result
@@ -98,9 +106,12 @@ export function recordWriteEvidence(parts: RevertDraftPart[], msgId: string, tar
   for (const part of parts) {
     if (part.type !== "tool") continue
     if (part.state?.status !== "completed") continue
-    const toolName = (part.tool ?? part.name ?? part.state?.name ?? "").toLowerCase()
+    // execute_tool(渐进式披露)包裹的 write/edit:按内层工具名与入参识别
+    // (metadata.exists 由内层 write 工具写同一 part,不受信封影响)
+    const unwrapped = part.tool ? unwrapMetaTool(part.tool, part.state?.input) : undefined
+    const toolName = (unwrapped?.tool ?? part.tool ?? part.name ?? part.state?.name ?? "").toLowerCase()
     if (!toolName.includes("write") && !toolName.includes("edit")) continue
-    const input = part.state?.input
+    const input = unwrapped?.input ?? part.state?.input
     const raw = ((input?.filePath ?? input?.filepath ?? input?.path ?? "") as string).replace(/\\/g, "/")
     if (!raw) continue
     const prev = target.get(raw)

@@ -153,7 +153,8 @@ import { createRecommendationMode, createRecommendationSwitch } from "./studio/s
 import { createStudioDraftCapture, restoreStudioDraft } from "./studio/studio-draft-restore"
 import { createPromptRecommendation } from "./studio/studio-prompt-recommendation"
 import { createExpansionReview, generateExpansion, type ExpansionReviews } from "./studio/studio-prompt-expansion-review"
-import { createStudioSessionData } from "./studio/studio-session-data"
+import { createStudioSessionData, isStudioSnapshotCancelled } from "./studio/studio-session-data"
+import { StudioSessionLoadState } from "./studio/studio-session-load-state"
 import { createSessionThumbnailStore, extractStudioThumbnailMedia } from "./studio/session-thumbnail"
 import { isStudioThumbnailUrl, originalMediaSrc, resolveStudioMediaUrl } from "./studio/studio-media"
 import { stopStudioThumbnailQueue } from "./studio/studio-thumbnail-generation"
@@ -717,8 +718,9 @@ function StudioPageContent() {
     createStore({ width: 468 }),
   )
   const [studioCenterWidth, setStudioCenterWidth] = createSignal(studioCenterStore.width)
-  const { dataStore, loadSessionMessages, sessionStatus, snapshotReady } = createStudioSessionData({
+  const { dataStore, loadSessionMessages, sessionStatus, snapshotReady, hasLoadedSnapshot, loadState: sessionLoadState, retrySessionMessages } = createStudioSessionData({
     sessionID: () => params.id,
+    scope: recommendationScope,
     globalSDK,
   })
 
@@ -733,6 +735,12 @@ function StudioPageContent() {
       },
     ),
   )
+
+  function retrySessionLoad() {
+    void retrySessionMessages().catch((error) => {
+      if (!isStudioSnapshotCancelled(error)) console.error("[StudioPage] session retry failed", error)
+    })
+  }
   let pendingRecommendationSessionID: string | undefined
   const recommendation = createPromptRecommendation({
     sessionID: () => params.id,
@@ -766,7 +774,7 @@ function StudioPageContent() {
             : image.mime
       return persistStudioImage({ sessionID, role: "prompt-expansion", dataUrl: `data:${mime};base64,${image.base64}` })
     },
-    reload: loadSessionMessages,
+    reload: (sessionID) => loadSessionMessages(sessionID, { reason: "recommendation" }),
     navigate: (id, preserveDraft) => {
       if (params.id === id) return
       // 空白页（分组右键「新建对话」入口）点击 AI 推荐时服务端会新建会话：
@@ -982,8 +990,6 @@ function StudioPageContent() {
   }
   let pendingEditorSessionID: string | undefined
   let pendingGenerationSessionID: string | undefined
-  // 记录已访问过的 session ID，模块级以在组件卸载/重载之间存活，防止切回时出现空白页
-  const visitedSessionIds = new Set<string>()
   let pendingVideoFirstFrame: StudioAsset | undefined
   const blobUrlCache = new Map<string, string>()
 
@@ -1970,8 +1976,6 @@ function StudioPageContent() {
         setDeletedImageIds(new Set<string>())
         setSelectedImageId(undefined)
         setSelectedResultId(undefined)
-        // 标记已访问，用于区分「加载中」和「空 session」
-        if (id) visitedSessionIds.add(id)
         // 无图片数据时直接显示文件管理，避免展示空 canvas / 生成中 loading
         // 但如果 session 完全没有数据，显示 StudioIntro
         const sessionTurns = id ? buildStudioTurns({
@@ -3040,8 +3044,8 @@ function StudioPageContent() {
           navigate(`/${routeSlug()}/studio/${sessionID}`)
         }
         await createStudioEditorEntry({ sessionID, capability, entryID })
-        void loadSessionMessages(sessionID)
-          .catch((error) => console.error("[StudioPage] editor entry reload failed", error))
+        void loadSessionMessages(sessionID, { reason: "mutation" })
+          .catch((error) => { if (!isStudioSnapshotCancelled(error)) console.error("[StudioPage] editor entry reload failed", error) })
       } catch (error) {
         setPendingEditorEntries((entries) => entries.filter((entry) => entry.editorEntryID !== entryID))
         showFloatingNotice("error", `入口消息保存失败：${error instanceof Error ? error.message : String(error)}`)
@@ -4302,7 +4306,8 @@ function StudioPageContent() {
       // API 成功 — UI 已在上面立即更新
       const sessionID = generation.sessionID ?? params.id
       if (sessionID) {
-        void loadSessionMessages(sessionID).catch((error) => {
+        void loadSessionMessages(sessionID, { reason: "mutation" }).catch((error) => {
+          if (isStudioSnapshotCancelled(error)) return
           console.error("[StudioPage] cancelled session load failed", error)
         })
       }
@@ -4366,7 +4371,8 @@ function StudioPageContent() {
       setStatus(generation.status)
       const sessionID = generation.sessionID ?? params.id
       if (sessionID) {
-        void loadSessionMessages(sessionID).catch((error) => {
+        void loadSessionMessages(sessionID, { reason: "mutation" }).catch((error) => {
+          if (isStudioSnapshotCancelled(error)) return
           console.error("[StudioPage] rebooted session load failed", error)
         })
       }
@@ -4393,7 +4399,8 @@ function StudioPageContent() {
     setStatus(generation.status)
     const sessionID = generation.sessionID ?? params.id
     if (!sessionID) return
-    void loadSessionMessages(sessionID).catch((error) => {
+    void loadSessionMessages(sessionID, { reason: "mutation" }).catch((error) => {
+      if (isStudioSnapshotCancelled(error)) return
       console.error("[StudioPage] refreshed session load failed", error)
     })
     if (generation.status === "succeeded" && generation.images.length > 0) {
@@ -4742,7 +4749,8 @@ function StudioPageContent() {
       // Update thumbnail immediately if generation already succeeded (fast path,
       // e.g. mock/cached results — polling loop won't fire for non-queued status)
       if (generation.status === "succeeded" && sessionID) {
-        void loadSessionMessages(sessionID).catch((error) => {
+        void loadSessionMessages(sessionID, { reason: "mutation" }).catch((error) => {
+          if (isStudioSnapshotCancelled(error)) return
           console.error("[StudioPage] generated session load failed", error)
         })
         const images = generation.images
@@ -4929,7 +4937,8 @@ function StudioPageContent() {
             ) {
               const sessionID = generation.sessionID ?? pendingResult()?.sessionID ?? params.id
               if (generation.status === "succeeded" && sessionID) {
-                void loadSessionMessages(sessionID).catch((error) => {
+                void loadSessionMessages(sessionID, { reason: "mutation" }).catch((error) => {
+                  if (isStudioSnapshotCancelled(error)) return
                   console.error("[StudioPage] generated session load failed", error)
                 })
                 // Update session thumbnail when generation succeeds
@@ -5254,19 +5263,18 @@ function StudioPageContent() {
     void runGeneration(restoreGenerationInput(current))
   }
 
-  const sessionDataLoaded = createMemo(() => {
-    if (!params.id) return false
-    return dataStore.message[params.id] !== undefined
-  })
-
   const reviewPersistence = persisted(
     Persist.sessionGlobal("studio.prompt-expansion.reviews.v1"),
     createStore<{ entries: ExpansionReviews }>({ entries: {} }),
   )
   const expansionReview = createExpansionReview({
     key: recommendationKey,
-    ready: () => reviewPersistence[3]() && sessionDataLoaded() && snapshotReady() &&
-      recommendation.ready() && !recommendation.needsRecovery(),
+    ready: () => {
+      const state = recommendation.state()?.state?.recommendation
+      return reviewPersistence[3]() && hasLoadedSnapshot() &&
+        recommendation.ready() && !recommendation.needsRecovery() && !recommendation.busy() &&
+        (!state || recommendationMessagesCurrent(state, dataStore.part))
+    },
     turns: () => buildStudioTurns({
       messages: params.id ? dataStore.message[params.id] ?? [] : [],
       parts: dataStore.part,
@@ -5316,7 +5324,7 @@ function StudioPageContent() {
 
   const hasStudioConversation = createMemo(() => {
     // 切换 session 数据未加载时保持对话布局，避免闪现空状态
-    if (params.id && !sessionDataLoaded()) return true
+    if (params.id && !hasLoadedSnapshot()) return true
     return turns().length > 0 ||
       pendingEditorEntries().length > 0 ||
       Boolean(pendingResult()) ||
@@ -5473,6 +5481,11 @@ function StudioPageContent() {
         <Show when={historyOpen()} fallback={
         <main class="studio-empty-workspace">
           <div class="studio-empty-stack">
+            <StudioSessionLoadState
+              state={sessionLoadState}
+              hasContent={hasLoadedSnapshot()}
+              onRetry={retrySessionLoad}
+            />
             <div class="studio-empty-group">
               <StudioIntro />
               <div class="studio-entry-tabs" role="tablist" aria-label="创作方式" onKeyDown={(event) => {
@@ -5756,7 +5769,12 @@ function StudioPageContent() {
             class="studio-center-scroll"
           >
             <div ref={setConversationContentEl}>
-            <Show when={displayTurns().length > 0 || pendingResult() || sending() || isBusy()} fallback={params.id && !sessionDataLoaded() && !visitedSessionIds.has(params.id) ? null : <StudioIntro />}>
+            <StudioSessionLoadState
+              state={sessionLoadState}
+              hasContent={Boolean(displayTurns().length > 0 || pendingResult() || sending() || isBusy())}
+              onRetry={retrySessionLoad}
+            />
+            <Show when={displayTurns().length > 0 || pendingResult() || sending() || isBusy()} fallback={params.id && sessionLoadState.phase !== "ready" ? null : <StudioIntro />}>
               <StudioConversation
                 result={result()}
                 turns={stableDisplayTurns()}
@@ -5920,7 +5938,7 @@ function StudioPageContent() {
         classList={{ "studio-workspace-overlay": !showStudioWorkspace() && studioWorkspaceOverlayOpen() }}
       >
         <Show when={isEditingWorkspaceMode() || showStudioCanvas() || isBusy() || templateCreatorTabOpen()} fallback={
-          params.id && !sessionDataLoaded() && !visitedSessionIds.has(params.id) ? null : (
+          params.id && !hasLoadedSnapshot() ? null : (
             <div class="studio-empty-workspace">
               <StudioIntro />
             </div>

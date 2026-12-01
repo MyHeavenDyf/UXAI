@@ -55,6 +55,7 @@ export function ResultViewer(props: {
   onSetViewMode?: (id: string, mode: TabViewMode) => void
   /** SPEC-INS-014 §10:tabs/files 页面级切换,决定内容区渲染 tab 列表还是文件管理面板 */
   viewMode: "tabs" | "files"
+  fileDropDivider?: HTMLDivElement
   onViewModeChange: (mode: "tabs" | "files") => void
   /** 文件管理面板里点击某个文件 → 由 index.tsx 决定怎么开成 tab(复用 tabStore.openTab 去重) */
   onOpenLocalFile: (file: InsightFileEntry) => void
@@ -117,6 +118,7 @@ export function ResultViewer(props: {
         />
         <Show when={props.viewMode === "files"}>
           <InsightFileManager
+            fileDropDivider={props.fileDropDivider}
             refreshKey={props.refreshKey}
             onOpenFile={props.onOpenLocalFile}
             onAddToSession={props.onAddToSession}

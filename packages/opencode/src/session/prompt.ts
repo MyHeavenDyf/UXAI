@@ -28,6 +28,7 @@ import PROMPT_PLAN from "../session/prompt/plan.txt"
 import BUILD_SWITCH from "../session/prompt/build-switch.txt"
 import MAX_STEPS from "../session/prompt/max-steps.txt"
 import { ToolRegistry } from "@/tool/registry"
+import * as ToolSearch from "@/tool/tool-search"
 import { MCP } from "../mcp"
 import { LSP } from "@/lsp/lsp"
 import { Flag } from "@opencode-ai/core/flag/flag"
@@ -73,6 +74,8 @@ import { SessionTable } from "./session.sql"
 import { AUTOMATIC_COMPACTION_ENABLED, usable as usableContext } from "./overflow"
 import { shouldDeferInsightLocalTextReads } from "@/agent/octo-insight-dispatch"
 import { Token } from "@/util/token"
+import { MemoryDebug } from "@/memory/debug"
+import { MemoryStore } from "@/memory/store"
 
 // @ts-ignore
 globalThis.AI_SDK_LOG_WARNINGS = false
@@ -90,6 +93,17 @@ const STRUCTURED_OUTPUT_SYSTEM_PROMPT = `IMPORTANT: The user has requested struc
 const log = Log.create({ service: "session.prompt" })
 const elog = EffectLogger.create({ service: "session.prompt" })
 const STUDIO_IMAGE_TOOLS = new Set(["jimeng_image_generate", "internel_image_generate"])
+
+/** Studio 生图轮:octo_studio + 用户消息启用了生图工具。该轮 activeTools 会被过滤为
+ *  invalid + 生图直传集且 toolChoice=required(见 prepareRequest),生图工具若进 defer
+ *  桶会被一并滤掉——模型被迫调工具却拿不到生图工具与元工具,生图完全不可用。
+ *  resolveTools(defer 决策)与 prepareRequest(activeTools 过滤)共用同一判定。 */
+function isStudioImageGeneration(agent: Agent.Info, tools: Record<string, boolean> | undefined) {
+  return (
+    agent.name === "octo_studio" &&
+    Object.entries(tools ?? {}).some(([name, enabled]) => enabled !== false && STUDIO_IMAGE_TOOLS.has(name))
+  )
+}
 // title.txt 要求标题 ≤10 字；清洗后首行超过 TITLE_MAX 不再弃用，先截断展示再后台压缩
 const TITLE_MAX = 30
 
@@ -478,6 +492,19 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const run = yield* runner()
       const promptOps = yield* ops()
 
+      // 渐进式披露(Flag.OPENCODE_TOOL_SEARCH):除交互协议核心工具(invalid/question/
+      // task/plan_exit/skill,见 CORE_DIRECT_TOOLS)外的全部内置工具与全部 MCP 工具
+      // 不进 API tools 数组,改由 search_tools/execute_tool 元工具按需发现与执行,长描述
+      // 从每轮固定成本变为用则支付,对所有 agent 全局生效。被 Permission deny 或用户
+      // 按消息关闭的工具在进桶前剔除,元工具无法触达,不存在绕过权限的路径。
+      const toolSearch = Flag.OPENCODE_TOOL_SEARCH
+      const deferred: Record<string, ToolSearch.DeferredTool> = {}
+      // execute_tool 委托执行时,借 options 携带元工具的原始入参({tool_name, params})。
+      // part 的 input 会被重放为 tool-call 参数(message-v2 toModelMessages),必须保持
+      // 元工具外层形态;内层工具的 ctx.metadata 若把它覆写成扁平的内层参数,模型会从
+      // 历史学错调用形态(实测 GLM 第二轮直接裸传内层参数导致 tool_name 为空)。
+      const ENVELOPE = Symbol("metatoolEnvelope")
+
       const context = (args: any, options: ToolExecutionOptions): Tool.Context => ({
         sessionID: input.session.id,
         abort: options.abortSignal!,
@@ -501,7 +528,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 title: val.title,
                 metadata: val.metadata,
                 status: "running",
-                input: args,
+                input: (options as any)[ENVELOPE] ?? args,
                 time: { start: Date.now() },
               },
             }
@@ -521,20 +548,70 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         try: () => ArtifactStore.enabled(input.processor.message.id),
         catch: (error) => error,
       }).pipe(Effect.catch(() => Effect.succeed(false)))
-      for (const item of yield* registry.tools({
+      const items = yield* registry.tools({
         modelID: ModelID.make(input.model.api.id),
         providerID: input.model.providerID,
         agent: input.agent,
-      })) {
+      })
+      // MCP 工具名单需在 builtin defer 决策前就位:元工具保留名(search_tools/execute_tool)
+      // 若被 MCP key(provider 前缀拼接)撞上,本次请求整体降级为直传——不 defer 任何
+      // 工具、不建元工具、不注公告,回到 flag-off 形态,避免直传工具与元工具同名歧义。
+      // Filter MCP tools by agent.mcp binding
+      const cfg = yield* config.get()
+      const userMcpKeys = Object.keys(cfg.mcp ?? {}).filter((k) => !BuiltinMCP.BUILTIN_MCP_KEYS.has(k))
+      const mcpTools = yield* mcp.toolsForAgent(input.agent.mcp, userMcpKeys)
+      const metaBlocked =
+        toolSearch && Object.keys(mcpTools).some((key) => ToolSearch.RESERVED_METATOOL_NAMES.has(key))
+      if (metaBlocked) {
+        yield* elog.warn("tool search degraded: MCP tool collides with meta-tool name", {
+          agent: input.agent.name,
+          colliding: Object.keys(mcpTools)
+            .filter((key) => ToolSearch.RESERVED_METATOOL_NAMES.has(key))
+            .join(","),
+        })
+      }
+      const mcpDisabled = toolSearch && !metaBlocked
+        ? Permission.disabled(
+            Object.keys(mcpTools),
+            Permission.merge(input.agent.permission, input.session.permission ?? []),
+          )
+        : undefined
+      yield* elog.info("mcp tools assembled", {
+        agent: input.agent.name,
+        agentMcp: input.agent.mcp,
+        userMcpKeys,
+        toolCount: Object.keys(mcpTools).length,
+        tools: Object.keys(mcpTools).join(","),
+      })
+      // 全局 defer:flag on 时除 CORE_DIRECT_TOOLS(交互协议工具)与保留名外的全部
+      // 内置工具进桶。defer 集合从 registry 实际可见清单派生,天然继承模型级工具
+      // 过滤(gpt 的 apply_patch/edit/write 互斥、insight 专属工具的 agent 过滤)。
+      // Studio 生图轮例外:生图工具保持直传(见 isStudioImageGeneration 注释)。
+      const deferBuiltin = toolSearch && !metaBlocked
+        ? new Set(
+            items
+              .map((item) => item.id)
+              .filter(
+                (id) =>
+                  !ToolSearch.CORE_DIRECT_TOOLS.has(id) &&
+                  !ToolSearch.RESERVED_METATOOL_NAMES.has(id) &&
+                  !(isStudioImageGeneration(input.agent, input.tools) && STUDIO_IMAGE_TOOLS.has(id)),
+              ),
+          )
+        : undefined
+      const builtinDisabled = deferBuiltin
+        ? Permission.disabled(
+            items.map((item) => item.id),
+            Permission.merge(input.agent.permission, input.session.permission ?? []),
+          )
+        : undefined
+      for (const item of items) {
         descriptors[item.id] = { kind: item.origin }
         const schema = ProviderTransform.schema(input.model, EffectZod.toJsonSchema(item.parameters))
         if (artifactTracking && item.id === ShellID.ToolID) {
           schema.required = [...new Set([...(schema.required ?? []), "artifactFiles"])]
         }
-        tools[item.id] = tool({
-          description: item.description,
-          inputSchema: jsonSchema(schema),
-          execute(requestedArgs, options) {
+        const execute = (requestedArgs: any, options: ToolExecutionOptions) => {
             // Session parts may freeze SDK input while before-hooks await I/O.
             // Keep the tracked request snapshot separate from mutable execution arguments.
             const args = artifactTracking ? structuredClone(requestedArgs) : requestedArgs
@@ -578,21 +655,17 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 return output
               }), options.abortSignal),
             )
-          },
+        }
+        if (deferBuiltin?.has(item.id) && !builtinDisabled?.has(item.id) && input.tools?.[item.id] !== false) {
+          deferred[item.id] = { name: item.id, description: item.description, schema, execute }
+          continue
+        }
+        tools[item.id] = tool({
+          description: item.description,
+          inputSchema: jsonSchema(schema),
+          execute,
         })
       }
-
-      // Filter MCP tools by agent.mcp binding
-      const cfg = yield* config.get()
-      const userMcpKeys = Object.keys(cfg.mcp ?? {}).filter((k) => !BuiltinMCP.BUILTIN_MCP_KEYS.has(k))
-      const mcpTools = yield* mcp.toolsForAgent(input.agent.mcp, userMcpKeys)
-      yield* elog.info("mcp tools assembled", {
-        agent: input.agent.name,
-        agentMcp: input.agent.mcp,
-        userMcpKeys,
-        toolCount: Object.keys(mcpTools).length,
-        tools: Object.keys(mcpTools).join(","),
-      })
 
       for (const [key, item] of Object.entries(mcpTools)) {
         const provider = Object.keys(cfg.mcp ?? {}).sort((a, b) => b.length - a.length)
@@ -607,8 +680,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
 
         const schema = yield* Effect.promise(() => Promise.resolve(asSchema(item.inputSchema).jsonSchema))
         const transformed = ProviderTransform.schema(input.model, schema)
-        item.inputSchema = jsonSchema(transformed)
-        item.execute = (requestedArgs, opts) => {
+        const wrapped = (requestedArgs: any, opts: ToolExecutionOptions) => {
           const args = artifactTracking ? structuredClone(requestedArgs) : requestedArgs
           return run.promise(
             ToolCalls.observe({ messageID: input.processor.message.id, sessionID: input.session.id,
@@ -703,11 +775,75 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             }), opts.abortSignal),
           )
         }
+        if (toolSearch && !metaBlocked && !mcpDisabled?.has(key) && input.tools?.[key] !== false) {
+          deferred[key] = { name: key, description: item.description ?? key, schema: transformed, execute: wrapped }
+          continue
+        }
+        item.inputSchema = jsonSchema(transformed)
+        item.execute = wrapped
         tools[key] = item
       }
 
+      if (toolSearch && !metaBlocked && Object.keys(deferred).length > 0) {
+        const deferredNames = () => ToolSearch.formatNameList(Object.keys(deferred))
+        tools["search_tools"] = tool({
+          description: ToolSearch.SEARCH_TOOLS_DESCRIPTION,
+          inputSchema: jsonSchema({
+            type: "object",
+            properties: {
+              query: { type: "string", description: 'Tool name ("select:Name") or keywords to search for' },
+              max_results: { type: "number", description: "Maximum number of keyword-search results (default 5)" },
+            },
+            required: ["query"],
+          }),
+          execute: async (args: any) => ({
+            title: "search_tools",
+            metadata: {},
+            output: ToolSearch.searchDeferredTools(deferred, String(args?.query ?? ""), args?.max_results),
+          }),
+        })
+        tools["execute_tool"] = tool({
+          description: ToolSearch.EXECUTE_TOOL_DESCRIPTION,
+          inputSchema: jsonSchema({
+            type: "object",
+            properties: {
+              tool_name: { type: "string", description: "Exact name of the deferred tool to execute" },
+              params: {
+                type: "object",
+                description: "Parameters for the target tool, matching the schema returned by search_tools",
+              },
+            },
+            required: ["tool_name", "params"],
+          }),
+          execute: (args: any, options: ToolExecutionOptions) => {
+            const name = String(args?.tool_name ?? "")
+            const entry = deferred[name]
+            if (!entry) {
+              return Promise.resolve({
+                title: "execute_tool",
+                metadata: {},
+                output: `Unknown deferred tool "${name}". Available deferred tools: ${deferredNames()}. Note execute_tool expects {"tool_name": "<name>", "params": {...}} — the target tool's parameters go inside "params". Use search_tools with "select:<name>" to read its schema first.`,
+              })
+            }
+            // 委托桶内已包装的 execute:权限询问(ctx.ask)、工具追踪(observe)、
+            // 输出截断、插件触发等链路与直呼完全一致,元工具只做透传。
+            // ENVELOPE 携带本次调用的外层入参,part input 与重放历史保持元工具形态。
+            return entry.execute(args?.params, { ...options, [ENVELOPE]: args } as ToolExecutionOptions)
+          },
+        })
+        // 元工具的 settled 兜底建行(processor 路径)按 input.tool 查 catalog,补上
+        // 两个 builtin 条目,否则 search_tools/execute_tool 的 insight 行 toolKind 为空。
+        descriptors["search_tools"] = { kind: "builtin" }
+        descriptors["execute_tool"] = { kind: "builtin" }
+        yield* elog.info("tool search enabled", {
+          agent: input.agent.name,
+          deferredTools: Object.keys(deferred).join(","),
+          directTools: Object.keys(tools).join(","),
+        })
+      }
+
       yield* ToolCalls.safely(() => ToolCalls.configure(input.processor.message.id, descriptors))
-      return tools
+      return { tools, deferred }
     })
 
     const prepareRequest = Effect.fn("SessionPrompt.prepareRequest")(function* (input: {
@@ -718,9 +854,11 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       model: Provider.Model
       processor: Pick<SessionProcessor.Handle, "message" | "updateToolCall" | "completeToolCall">
       onStructuredOutput: (output: unknown) => void
+      // 估算/压缩调试等干跑路径:不落 auto-memory 注入埋点
+      dryRun?: boolean
     }) {
       const lastUserMsg = input.messages.findLast((message) => message.info.role === "user")
-      const tools = yield* resolveTools({
+      const { tools, deferred } = yield* resolveTools({
         agent: input.agent,
         session: input.session,
         model: input.model,
@@ -729,11 +867,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         bypassAgentCheck: lastUserMsg?.parts.some((part) => part.type === "agent") ?? false,
         messages: input.messages,
       })
-      const studioImageGeneration =
-        input.agent.name === "octo_studio" &&
-        Object.entries(input.lastUser.tools ?? {}).some(
-          ([name, enabled]) => enabled !== false && STUDIO_IMAGE_TOOLS.has(name),
-        )
+      const studioImageGeneration = isStudioImageGeneration(input.agent, input.lastUser.tools)
       const activeTools = studioImageGeneration
         ? Object.fromEntries(Object.entries(tools).filter(([name]) => name === "invalid" || STUDIO_IMAGE_TOOLS.has(name)))
         : tools
@@ -746,13 +880,33 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       }
 
       yield* plugin.trigger("experimental.chat.messages.transform", {}, { messages: input.messages })
+      const memCfg = (yield* config.get()).memory
+      // 跨会话记忆注入:主 agent 顶层会话才注入(统一开关 + hidden/subagent/子会话跳过)。
+      // 与 Claude Code 一致——记忆由 Agent 在对话中自主维护,注入块携带维护指示,
+      // 开启状态下始终注入(空记忆注入引导块,否则模型永远不会开始建记忆);
+      // 索引预算按模型上下文动态收缩(不超过窗口 1/8,下限 300 tokens)。
+      const memory =
+        !MemoryStore.disabled(memCfg) &&
+        input.agent.hidden !== true &&
+        input.agent.mode !== "subagent" &&
+        !input.session.parentID
+          ? MemoryStore.system(
+              // 记忆作用域按会话目录派生,独立于全局 projectID——
+              // 会话/项目/工作区身份与存量数据不受 memory 任何影响
+              MemoryStore.scopeID(input.session.directory),
+              MemoryStore.effectiveBudget(
+                memCfg?.budget_tokens ?? MemoryStore.DEFAULT_BUDGET_TOKENS,
+                input.model.limit?.context,
+              ),
+            )
+          : ""
       const [skills, env, instructions, modelMsgs] = yield* Effect.all([
         sys.skills(input.agent).pipe(Effect.catch(() => Effect.succeed(undefined))),
         sys.environment(input.model),
         instruction.system().pipe(Effect.orDie),
         MessageV2.toModelMessagesEffect(input.messages, input.model),
       ])
-      const system = [...env, ...instructions, ...(skills ? [skills] : [])]
+      const system = [...env, ...instructions, ...(memory ? [memory] : []), ...(skills ? [skills] : [])]
       const userMcpSummary = Object.keys((yield* config.get()).mcp ?? {})
         .filter((name) => !BuiltinMCP.BUILTIN_MCP_KEYS.has(name))
         .flatMap((name) => {
@@ -774,8 +928,26 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           ].join("\n"),
         )
       }
+      const deferredNames = Object.keys(deferred)
+      if (deferredNames.length && !studioImageGeneration) {
+        system.push(ToolSearch.formatAnnouncement(deferredNames))
+      }
       if (format.type === "json_schema") system.push(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
-      return { activeTools, format, modelMsgs, studioImageGeneration, system }
+      if (memory !== "" && !input.dryRun)
+        yield* MemoryDebug.dumpInject({
+          sessionID: input.session.id,
+          model: `${input.model.providerID}/${input.model.id}`,
+          memoryTokens: Token.estimate(memory),
+          system,
+          modelMsgs,
+          activeTools,
+        }).pipe(
+          // 埋点绝不阻断主请求:defect 一并吞掉(dump 内部已有 exit,双保险)
+          Effect.catchDefect(() => Effect.void),
+          Effect.catch(() => Effect.void),
+        )
+      // deferredTools:供 llm 层 DWS 工作流预授权并入规则允许的 defer 桶工具名
+      return { activeTools, format, modelMsgs, studioImageGeneration, system, deferredTools: deferredNames }
     })
 
     const estimateCompactedContext = Effect.fn("SessionPrompt.estimateCompactedContext")(function* (input: {
@@ -804,6 +976,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           completeToolCall: () => Effect.succeed(undefined),
         },
         onStructuredOutput: () => {},
+        dryRun: true,
       })
       const system = Token.estimateValue(request.system)
       const tools = Token.estimateValue(request.activeTools)
@@ -849,6 +1022,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             completeToolCall: () => Effect.succeed(undefined),
           },
           onStructuredOutput: () => {},
+          dryRun: true,
         })
         yield* CompactionDebug.dump({
           sessionID: input.sessionID,
@@ -2079,6 +2253,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 ...(isLastStep ? [{ role: "assistant" as const, content: MAX_STEPS }] : []),
               ],
               tools: request.activeTools,
+              deferredTools: request.deferredTools,
               model,
               toolChoice:
                 request.format.type === "json_schema" || request.studioImageGeneration ? "required" : undefined,
