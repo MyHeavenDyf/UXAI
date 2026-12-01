@@ -90,14 +90,14 @@ export function uploadZipPackage(options: {
 export async function sendFastuiDeliveryNotification(sessionTitle: string): Promise<AutoArchiveResult> {
   if (!isAssetLibraryLoggedIn()) return { success: false, message: "未登录" }
   // 持久化登录凭据可能只有 userId 和 account，不能依赖要求 uid 的内存用户对象。
-  let recipient: string | undefined
+  const accounts: string[] = []
   try {
     const user = JSON.parse(localStorage.getItem("userInfo") ?? "null") as { account?: unknown } | null
-    if (typeof user?.account === "string") recipient = user.account.trim()
+    const account = typeof user?.account === "string" ? user.account.trim() : ""
+    if (account) accounts.push(account)
   } catch {
-    return { success: false, message: "登录账号缺失" }
+    // 登录信息缺失或格式异常时仍按接口契约发送空账号列表。
   }
-  if (!recipient) return { success: false, message: "登录账号缺失" }
   const baseUrl = assetUploadBaseUrl()
   if (!baseUrl) return { success: false, message: "未配置推送服务地址" }
 
@@ -108,7 +108,7 @@ export async function sendFastuiDeliveryNotification(sessionTitle: string): Prom
       body: JSON.stringify({
         title: welinkTitle(sessionTitle),
         content: welinkContent(sessionTitle, "").trimEnd(),
-        accounts: [recipient],
+        accounts,
       }),
       signal: AbortSignal.timeout(UPLOAD_PACKAGE_TIMEOUT_MS),
     })
