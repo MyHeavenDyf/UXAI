@@ -2,6 +2,7 @@ import path from "node:path"
 import { lstat } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 import type { MessageV2 } from "./message-v2"
+import * as ToolSearch from "@/tool/tool-search"
 
 export function portableMarkdownReferences(text: string) {
   const result: string[] = []
@@ -103,9 +104,15 @@ export async function collectInsightSharedFiles(input: {
             add(match[1])
         }
         if (part.type !== "tool" || part.state.status !== "completed") continue
-        const cwd = typeof part.state.input.workdir === "string" ? path.resolve(root, part.state.input.workdir) : root
-        if (["read", "write", "edit", "multiedit"].includes(part.tool)) {
-          for (const key of ["filePath", "filepath", "file_path", "path"]) add(part.state.input[key], false, cwd)
+        // 渐进式披露:read/write/edit 经 execute_tool 执行时 part 记元工具外层形态
+        // (tool="execute_tool", input={tool_name, params}),导出按解包后的内层
+        // 工具名与入参识别,否则 read/write/edit 涉及文件全部漏收。
+        const unwrapped = ToolSearch.unwrapMetaTool(part.tool, part.state.input)
+        const tool = unwrapped?.tool ?? part.tool
+        const toolInput = (unwrapped?.input ?? part.state.input) as Record<string, unknown>
+        const cwd = typeof toolInput.workdir === "string" ? path.resolve(root, toolInput.workdir) : root
+        if (["read", "write", "edit", "multiedit"].includes(tool)) {
+          for (const key of ["filePath", "filepath", "file_path", "path"]) add(toolInput[key], false, cwd)
         }
         const metadata = record(part.state.metadata)
         add(metadata.filepath, false, cwd)

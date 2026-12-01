@@ -7,6 +7,7 @@ import { Flag } from "@opencode-ai/core/flag/flag"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import { withTransientReadRetry } from "@/util/effect-http-client"
 import { Global } from "@opencode-ai/core/global"
+import * as ToolSearch from "@/tool/tool-search"
 import type { MessageV2 } from "./message-v2"
 import type { MessageID } from "./schema"
 
@@ -20,13 +21,18 @@ function extract(messages: MessageV2.WithParts[]) {
   const paths = new Set<string>()
   for (const msg of messages) {
     for (const part of msg.parts) {
-      if (part.type === "tool" && part.tool === "read" && part.state.status === "completed") {
-        if (part.state.time.compacted) continue
-        const loaded = part.state.metadata?.loaded
-        if (!loaded || !Array.isArray(loaded)) continue
-        for (const p of loaded) {
-          if (typeof p === "string") paths.add(p)
-        }
+      if (part.type !== "tool" || part.state.status !== "completed") continue
+      // 渐进式披露下 read 经 execute_tool 执行,part 记元工具外层形态
+      // (tool="execute_tool", input={tool_name, params});metadata.loaded 由内层
+      // read 工具写入同一 part,不受信封影响。不解包会漏认历史读取记录,
+      // resolve() 重复注入指令文件。
+      const tool = ToolSearch.unwrapMetaTool(part.tool, part.state.input)?.tool ?? part.tool
+      if (tool !== "read") continue
+      if (part.state.time.compacted) continue
+      const loaded = part.state.metadata?.loaded
+      if (!loaded || !Array.isArray(loaded)) continue
+      for (const p of loaded) {
+        if (typeof p === "string") paths.add(p)
       }
     }
   }

@@ -98,6 +98,48 @@ function loaded(filepath: string): MessageV2.WithParts[] {
   ]
 }
 
+// 渐进式披露:read 经 execute_tool 执行时 part 记元工具外层形态
+// (tool="execute_tool", input={tool_name, params}),metadata.loaded 由内层
+// read 工具写入同一 part。extract 须解包识别,否则 resolve 重复注入指令文件。
+function loadedViaMetaTool(filepath: string): MessageV2.WithParts[] {
+  const sessionID = SessionID.make("session-envelope-1")
+  const messageID = MessageID.make("message-envelope-1")
+
+  return [
+    {
+      info: {
+        id: messageID,
+        sessionID,
+        role: "user",
+        time: { created: 0 },
+        agent: "build",
+        model: {
+          providerID: ProviderID.make("anthropic"),
+          modelID: ModelID.make("claude-sonnet-4-20250514"),
+        },
+      },
+      parts: [
+        {
+          id: PartID.make("part-envelope-1"),
+          messageID,
+          sessionID,
+          type: "tool",
+          callID: "call-envelope-1",
+          tool: "execute_tool",
+          state: {
+            status: "completed",
+            input: { tool_name: "read", params: { filePath: filepath, limit: 50 } },
+            output: "done",
+            title: "Read",
+            metadata: { loaded: [filepath] },
+            time: { start: 0, end: 1 },
+          },
+        },
+      ],
+    },
+  ]
+}
+
 describe("Instruction.resolve", () => {
   it.live("returns empty when AGENTS.md is at project root (already in systemPaths)", () =>
     withFiles({ "AGENTS.md": "# Root Instructions", "src/file.ts": "const x = 1" }, (dir) =>
@@ -188,6 +230,20 @@ describe("Instruction.resolve", () => {
         const id = MessageID.make("message-claim-3")
 
         const results = yield* svc.resolve(loaded(agents), filepath, id)
+        expect(results).toEqual([])
+      }),
+    ),
+  )
+
+  it.live("recognizes envelope-form execute_tool read history (progressive disclosure)", () =>
+    withFiles({ "subdir/AGENTS.md": "# Subdir Instructions", "subdir/nested/file.ts": "const x = 1" }, (dir) =>
+      Effect.gen(function* () {
+        const svc = yield* Instruction.Service
+        const agents = path.join(dir, "subdir", "AGENTS.md")
+        const filepath = path.join(dir, "subdir", "nested", "file.ts")
+        const id = MessageID.make("message-claim-4")
+
+        const results = yield* svc.resolve(loadedViaMetaTool(agents), filepath, id)
         expect(results).toEqual([])
       }),
     ),
