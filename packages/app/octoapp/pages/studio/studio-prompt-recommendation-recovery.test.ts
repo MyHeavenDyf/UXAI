@@ -6,9 +6,33 @@ import type { Event, Message, Part } from "@opencode-ai/sdk/v2/client"
 import { createPromptRecommendation } from "./studio-prompt-recommendation"
 import { createRecommendationSwitch } from "./studio-recommendation-mode"
 import { mountRecommendation } from "./studio-prompt-recommendation.fixture"
-import { createStudioSessionData } from "./studio-session-data"
+import { createStudioSessionData, StudioSnapshotCancelled } from "./studio-session-data"
 import { promptMetadata, recommendationActivity, recommendationMessagesCurrent } from "./studio-prompt-state"
 import { buildStudioTurns } from "./turns"
+
+test("superseded snapshot reads do not invent recommendation recovery failures", async () => {
+  const notices: string[] = []
+  const [state, setState] = createStore({ complete: false })
+  const page = mountRecommendation({
+    snapshotReady: () => true,
+    messagesCurrent: () => state.complete,
+    request: async () => Response.json({ stateToken: "token", recommendation: {
+      sessionID: "session", guidePartID: "guide", guideMessageID: "message", guideRevision: 1, status: "armed",
+    } }),
+    reload: async () => { if (!state.complete) throw new StudioSnapshotCancelled() },
+    notice: (message) => notices.push(message),
+  })
+  try {
+    await Bun.sleep(0)
+    await page.api.recover()
+    expect(page.api.needsRecovery()).toBe(false)
+    expect(notices).toEqual([])
+    setState("complete", true)
+    await page.api.recover()
+    expect(page.api.ready()).toBe(true)
+    expect(page.api.needsRecovery()).toBe(false)
+  } finally { page.dispose() }
+})
 
 test("ordinary message reload failures do not create recommendation recovery state", async () => {
   const scope = crypto.randomUUID()
@@ -361,7 +385,7 @@ test.each(["running", "completed", "failed", "cancelled"].flatMap((status) =>
   const sdk = {
     event: createGlobalEmitter<{ [key: string]: Event }>(),
     client: { session: {
-      get: async () => ({ data: { agent: "octo_studio" } }),
+      get: async () => ({ data: { id: "session", agent: "octo_studio" } }),
       messages: async () => {
         const fresh = ++loads > 1
         if (failedRetries && loads > 1 && loads < 4) throw new Error("messages unavailable")
@@ -372,7 +396,7 @@ test.each(["running", "completed", "failed", "cancelled"].flatMap((status) =>
     } },
   } as unknown as Parameters<typeof createStudioSessionData>[0]["globalSDK"]
   const page = createRoot((dispose) => {
-    const data = createStudioSessionData({ sessionID: () => "session", globalSDK: sdk })
+    const data = createStudioSessionData({ sessionID: () => "session", scope: () => scope, globalSDK: sdk })
     const api = createPromptRecommendation({
       scope: () => scope,
       sessionID: () => "session",

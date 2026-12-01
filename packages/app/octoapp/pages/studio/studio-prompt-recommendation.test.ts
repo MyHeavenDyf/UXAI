@@ -1,8 +1,14 @@
 import { expect, test } from "bun:test"
 import { createRoot } from "solid-js"
 import { createStore } from "solid-js/store"
+import { createGlobalEmitter } from "@solid-primitives/event-bus"
+import type { Event } from "@opencode-ai/sdk/v2/client"
 import { createPromptRecommendation } from "./studio-prompt-recommendation"
+import { createStudioSessionData, isStudioSnapshotCancelled } from "./studio-session-data"
+import { recommendationMessagesCurrent } from "./studio-prompt-state"
 import { createRecommendationSwitch } from "./studio-recommendation-mode"
+import { createRecommendationSettings } from "./studio-recommendation-settings"
+import { createStudioDraftCapture, restoreStudioDraft } from "./studio-draft-restore"
 import { mountRecommendation } from "./studio-prompt-recommendation.fixture"
 
 const guide = {
@@ -12,6 +18,81 @@ const guide = {
   guideRevision: 1,
   status: "armed",
 }
+
+test("initializing recommendation replaces a pending pre-write snapshot with the persisted guide", async () => {
+  const scope = crypto.randomUUID()
+  const post = Promise.withResolvers<Response>()
+  const stale = Promise.withResolvers<{ data: unknown[] }>()
+  const notices: string[] = []
+  let committed = false
+  let posting = false
+  let holdNextRead = false
+  let staleSignal: AbortSignal | undefined
+  const sdk = {
+    event: createGlobalEmitter<{ [key: string]: Event }>(),
+    client: { session: {
+      get: async () => ({ data: { id: "session", agent: "octo_studio" } }),
+      messages: async (_input: unknown, options: { signal: AbortSignal }) => {
+        if (holdNextRead) {
+          holdNextRead = false
+          staleSignal = options.signal
+          return stale.promise
+        }
+        return { data: committed ? [{
+          info: { id: "assistant", sessionID: "session", role: "assistant", parentID: "user", time: { created: 2 } },
+          parts: [{ id: "guide", sessionID: "session", messageID: "assistant", type: "text", text: "推荐引导",
+            metadata: { studioPromptRecommendation: { version: 1, kind: "guide", revision: 1, status: "armed", visible: true } } }],
+        }] : [] }
+      },
+    } },
+  } as unknown as Parameters<typeof createStudioSessionData>[0]["globalSDK"]
+  const page = createRoot((dispose) => {
+    const data = createStudioSessionData({ sessionID: () => "session", scope: () => scope, globalSDK: sdk })
+    const api = createPromptRecommendation({
+      scope: () => scope,
+      sessionID: () => "session",
+      revision: () => "",
+      snapshotReady: data.snapshotReady,
+      messagesCurrent: (state) => recommendationMessagesCurrent(state, data.dataStore.part),
+      request: async (_path, body) => {
+        if (body === undefined) return Response.json({ stateToken: "token", recommendation: committed ? guide : null })
+        posting = true
+        const response = await post.promise
+        committed = true
+        return response
+      },
+      reload: (sessionID) => data.loadSessionMessages(sessionID, { reason: "recommendation" }),
+      uploadImage: async () => ({ path: "/uploaded" }),
+      navigate: () => {},
+      notice: (message) => notices.push(message),
+    })
+    return { api, data, dispose }
+  })
+  try {
+    await Bun.sleep(0)
+    const initialized = page.api.initialize()
+    await Bun.sleep(0)
+    expect(posting).toBe(true)
+    holdNextRead = true
+    const old = page.data.loadSessionMessages("session", { reason: "sync" }).catch((error) => error)
+    post.resolve(Response.json({ ...guide, stateToken: "token" }))
+    await initialized
+    expect(isStudioSnapshotCancelled(await old)).toBe(true)
+    expect(staleSignal?.aborted).toBe(true)
+    expect(page.data.snapshotReady()).toBe(true)
+    expect(page.data.dataStore.part.assistant[0]).toMatchObject({ id: "guide", text: "推荐引导" })
+    expect(page.api.needsRecovery()).toBe(false)
+    expect(notices).toEqual([])
+    stale.resolve({ data: [] })
+    await Bun.sleep(0)
+    expect(page.data.dataStore.message.session.map((message) => message.id)).toEqual(["assistant"])
+    expect(page.data.snapshotReady()).toBe(true)
+  } finally {
+    post.resolve(Response.json({ ...guide, stateToken: "token" }))
+    stale.resolve({ data: [] })
+    page.dispose()
+  }
+})
 
 test.each(["armed", "running", "cancelling", "completed"])(
   "returning to Studio restores %s without reopening recommendation mode or releasing its guide",
@@ -642,6 +723,59 @@ test("exit releases armed but does not cancel an accepted expansion", async () =
       value.dispose()
     }
   }
+})
+
+test("first image draft restoration after switching sessions survives exiting an already disabled recommendation", async () => {
+  const scope = crypto.randomUUID()
+  const value = createRoot((dispose) => {
+    const [state, setState] = createStore({ session: "A", prompt: "" })
+    const mode = createRecommendationSwitch()
+    const key = () => JSON.stringify([scope, state.session])
+    const image = { aspectRatio: "3:4" as const, count: 4 as const, customWidth: 0, customHeight: 0, isCustom: false }
+    const settings = createRecommendationSettings({
+      key,
+      enabled: () => mode.enabled(key()),
+      entries: () => ({}),
+      ready: () => true,
+      imageActive: () => true,
+      lastImage: () => image,
+      saveImage: () => {},
+      fallback: () => image,
+      global: () => image,
+      setGlobal: () => {},
+      save: () => {},
+    })
+    const capture = createStudioDraftCapture(() => ({
+      session: state.session,
+      prompt: state.prompt,
+      settings: [settings.current().aspectRatio, settings.current().count],
+    }), () => ({}))
+    const api = createPromptRecommendation({
+      scope: () => scope,
+      sessionID: () => state.session,
+      revision: () => "",
+      request: async () => Response.json({ stateToken: "token", recommendation: null }),
+      uploadImage: async () => ({ path: "/uploaded" }),
+      reload: async () => {},
+      navigate: () => {},
+      notice: () => {},
+      mode,
+    })
+    return { dispose, state, setState, capture, api }
+  })
+  try {
+    await Bun.sleep(0)
+    value.setState("session", "B")
+    await Bun.sleep(0)
+    const valid = value.capture()
+    await value.api.exitForDraftRestore()
+    expect(await restoreStudioDraft({
+      prepare: async () => "历史任务提示词",
+      valid,
+      apply: (prompt) => value.setState("prompt", prompt),
+    })).toBe(true)
+    expect(value.state.prompt).toBe("历史任务提示词")
+  } finally { value.dispose() }
 })
 
 test("image draft restoration waits for confirmed exit and rejects an unknown dismiss result", async () => {
