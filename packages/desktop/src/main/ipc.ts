@@ -390,9 +390,17 @@ export function registerIpcHandlers(deps: Deps) {
     FastuiPrepare.prepare(target),
   )
   // 这个(会话, 产物名)有没有 fastui 工程:导出按钮与老卡片转换用,与预览同一个查找函数
-  ipcMain.handle("fastui-resolve", (_event: IpcMainInvokeEvent, target: FastuiDevServer.FastuiTarget) => {
+  ipcMain.handle("fastui-resolve", (_event: IpcMainInvokeEvent, target: FastuiDevServer.FastuiTarget & { createdAfter?: number }) => {
     const r = FastuiDevServer.resolveProject(target)
-    return r.ok ? { ok: true, projectDir: r.projectDir, name: r.name } : { ok: false, error: r.error }
+    if (!r.ok) return { ok: false, error: r.error }
+    if (target.createdAfter !== undefined) {
+      const createdAt = statSync(r.projectDir, { throwIfNoEntry: false })?.birthtimeMs ?? 0
+      if (!Number.isFinite(target.createdAfter) || createdAt < target.createdAfter) {
+        return { ok: false, error: "工程不是在本轮创建的" }
+      }
+      return { ok: true, projectDir: r.projectDir, name: r.name, createdAt }
+    }
+    return { ok: true, projectDir: r.projectDir, name: r.name }
   })
   // 文件属于哪个 fastui 工程:模型只给了被改文件的路径卡片时,前端据此按工程打开预览(SPEC-DES-008 §3.8)
   ipcMain.handle(

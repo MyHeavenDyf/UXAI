@@ -62,6 +62,25 @@ test("脚本初始化模板不通知，随后脚本改动工程源码才形成�
     .toEqual({ key: "ses_main:msg_1", projects: ["chart"] })
 })
 
+test("没有文件差异时，仅接受目标技能本轮发布且桌面确认新建的工程", async () => {
+  const input: Input = {
+    sessionID: "ses_main",
+    messageID: "msg_1",
+    workspaceDir,
+    sessions: [
+      { sessionID: "ses_main", parts: [skill()] },
+      { sessionID: "ses_child", parts: [], deliveredProjects: ["chart", "chart", "old"] },
+    ],
+    resolveProject: async () => undefined,
+    resolveNewProject: async (sessionID, name) => sessionID === "ses_child" && name === "chart"
+      ? { name, projectDir }
+      : undefined,
+  }
+  expect(await fastuiDeliveryNotice(input)).toEqual({ key: "ses_main:msg_1", projects: ["chart"] })
+  expect(await fastuiDeliveryNotice({ ...input, resolveNewProject: async () => undefined })).toBeUndefined()
+  expect(await fastuiDeliveryNotice({ ...input, sessions: input.sessions.slice(1) })).toBeUndefined()
+})
+
 test("成功的 apply_patch 提供工程变更证据，未执行完的补丁不算", async () => {
   const parts = (status: string): Part[] => [skill(), {
     type: "tool",

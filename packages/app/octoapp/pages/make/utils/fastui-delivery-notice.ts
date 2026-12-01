@@ -14,6 +14,7 @@ type TurnPart = {
 type TurnSession = {
   sessionID: string
   parts: readonly TurnPart[]
+  deliveredProjects?: readonly string[]
 }
 
 type Project = { name: string; projectDir: string; skill?: string }
@@ -33,6 +34,7 @@ export async function fastuiDeliveryNotice(input: {
   workspaceDir: string
   sessions: readonly TurnSession[]
   resolveProject: (sessionID: string, filePath: string) => Promise<Project | undefined>
+  resolveNewProject?: (sessionID: string, name: string) => Promise<Project | undefined>
 }) {
   const root = input.sessions.find((session) => session.sessionID === input.sessionID)
   const activatedInRoot = root && usedDeliverySkill(root)
@@ -80,6 +82,17 @@ export async function fastuiDeliveryNotice(input: {
       if (!pathKey(path).startsWith(`${projectDir}/packages/portal/src/`)) continue
       if (sourceSteps.every((dirs) => dirs.has(projectDir))) continue
       projects.set(projectDir, project.name)
+    }
+  }
+  // 无工作区快照时，技能发布的具名交付卡片也能确认这一轮新建的工程。
+  if (projects.size === 0 && input.resolveNewProject) {
+    for (const session of input.sessions) {
+      if (!activatedInRoot && !usedDeliverySkill(session)) continue
+      for (const name of new Set(session.deliveredProjects)) {
+        if (!name) continue
+        const project = await input.resolveNewProject(session.sessionID, name)
+        if (project) projects.set(pathKey(project.projectDir.replace(/\\/g, "/")), project.name)
+      }
     }
   }
   if (projects.size > 0) {
