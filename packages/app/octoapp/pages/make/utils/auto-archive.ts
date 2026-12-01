@@ -87,9 +87,16 @@ export function uploadZipPackage(options: {
   })
 }
 
-export async function sendFastuiDeliveryNotification(sessionTitle: string, account?: string): Promise<AutoArchiveResult> {
+export async function sendFastuiDeliveryNotification(sessionTitle: string): Promise<AutoArchiveResult> {
   if (!isAssetLibraryLoggedIn()) return { success: false, message: "未登录" }
-  const recipient = account?.trim()
+  // 持久化登录凭据可能只有 userId 和 account，不能依赖要求 uid 的内存用户对象。
+  let recipient: string | undefined
+  try {
+    const user = JSON.parse(localStorage.getItem("userInfo") ?? "null") as { account?: unknown } | null
+    if (typeof user?.account === "string") recipient = user.account.trim()
+  } catch {
+    return { success: false, message: "登录账号缺失" }
+  }
   if (!recipient) return { success: false, message: "登录账号缺失" }
   const baseUrl = assetUploadBaseUrl()
   if (!baseUrl) return { success: false, message: "未配置推送服务地址" }

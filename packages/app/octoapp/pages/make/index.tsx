@@ -124,7 +124,6 @@ import { scanStrategyFields, EMPTY_STRATEGY_FORM, type StrategyFormData } from "
 import { useMakeCommands } from "./use-make-commands"
 import { useDialogIframe } from '@/context/dialog-iframe'
 import { getDesktopApi, type AssetsConfig } from "./lib/electron-api"
-import { getUser } from "@/context/auth"
 import { extractSubtypeFromFilename } from "./utils/subtype-extractor"
 import { type VersionEntry } from "./utils/history-store"
 import { createHistoryController, removePersistedCurrentBySession } from "./subtype-handlers/history-controller"
@@ -2692,7 +2691,7 @@ const sessionMessagesLoaded = createMemo(() => {
 
     void (async () => {
       try {
-        const result = await sendFastuiDeliveryNotification(sessionTitle, getUser()?.account)
+        const result = await sendFastuiDeliveryNotification(sessionTitle)
         if (!result.success) {
           showOctoToast({ title: "WeLink 推送失败", description: result.message })
           return
