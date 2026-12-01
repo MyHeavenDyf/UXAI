@@ -160,12 +160,30 @@ const HISTORY_MAX_FILES = 200
 
 /** page 产物 zip 内存缓存（key = sessionId, value = Blob）。
  *  generatePageArtifactZip 写入，getPageArtifactZip 读取。
- *  按 sessionId 隔离，多会话不混淆。 */
+ *  按 sessionId 隔离，多会话不混淆。
+ *  生成后自动设置 5 分钟过期定时器，未消费的缓存自动释放，防止内存泄漏。 */
 const pageArtifactZipCache = new Map<string, Blob>()
+/** 缓存过期定时器（key = sessionId），到期自动删除缓存释放内存 */
+const pageArtifactZipTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const PAGE_ZIP_CACHE_TTL_MS = 5 * 60 * 1000
 /** 等待 zip 生成的 Promise 解析器队列（key = sessionId）。
  *  getPageArtifactZip 每次调用都把 resolver 推入对应 session 的队列，
  *  generatePageArtifactZip 完成后 resolve 对应 session 的等待者。 */
 const pageArtifactZipWaiters = new Map<string, Array<(blob: Blob | null) => void>>()
+
+/** 设置缓存过期定时器，到期自动释放内存 */
+function setPageArtifactZipExpiry(sessionId: string): void {
+  const existing = pageArtifactZipTimers.get(sessionId)
+  if (existing) clearTimeout(existing)
+  const timer = setTimeout(() => {
+    pageArtifactZipTimers.delete(sessionId)
+    pageArtifactZipCache.delete(sessionId)
+  }, PAGE_ZIP_CACHE_TTL_MS)
+  if (typeof timer === "object" && timer && "unref" in timer) {
+    ;(timer as { unref: () => void }).unref()
+  }
+  pageArtifactZipTimers.set(sessionId, timer)
+}
 
 /** 动态发现预览根目录下的源码文件（相对路径，'./' 前缀）。
  *  page 产物目录结构由模型生成、不固定，无法像 gts 那样用固定清单，按扩展名白名单全量发现。
@@ -239,7 +257,7 @@ async function generatePageArtifactZip(filePath: string, sessionId: string): Pro
       return null
     }
 
-    const previewRoot = filePath.replace(/[/\\][^/\\]+$/, '')
+    const previewRoot = filePath.replace(/[/\\][^/\\]+$/, '').replace(/\\/g, '/')
     const entryFileName = filePath.split(/[/\\]/).pop() ?? ''
 
     const entries = await api.listDirectory(previewRoot)
@@ -256,7 +274,7 @@ async function generatePageArtifactZip(filePath: string, sessionId: string): Pro
 
     const zip = new JSZip()
     for (const entry of files) {
-      const buf = await api.readFileBuffer(`${previewRoot}/${entry.path}`)
+      const buf = await api.readFileBuffer(`${previewRoot}/${entry.path.replace(/\\/g, '/')}`)
       if (!buf) continue
       const relPath = entry.path.replace(/\\/g, '/')
       const zipPath = relPath === entryFileName ? 'index.html' : relPath
@@ -265,6 +283,7 @@ async function generatePageArtifactZip(filePath: string, sessionId: string): Pro
 
     const zipBlob = await zip.generateAsync({ type: 'blob', mimeType: 'application/zip' })
     pageArtifactZipCache.set(sessionId, zipBlob)
+    setPageArtifactZipExpiry(sessionId)
     resolveWaiters(sessionId, zipBlob)
     return zipBlob
   } catch (err) {
@@ -300,13 +319,16 @@ export async function triggerPageArtifactZip(
     resolveWaiters(sessionId, null)
     return
   }
-  const sep = sdkDirectory.includes("\\") ? "\\" : "/"
-  const outputsDir = [sdkDirectory, ".octo", sessionId, "outputs"].join(sep)
-  const result = await api.listDirectory(outputsDir)
-  const pageFile = (result ?? []).find(e => e.type === 'file' && e.path.replace(/\\/g, '/').endsWith('index.page.html'))
-  if (pageFile) {
-    await generatePageArtifactZip(`${outputsDir}/${pageFile.path}`, sessionId)
-  } else {
+  const outputsDir = [sdkDirectory.replace(/\\/g, '/'), ".octo", sessionId, "outputs"].join("/")
+  try {
+    const result = await api.listDirectory(outputsDir)
+    const pageFile = (result ?? []).find(e => e.type === 'file' && e.path.replace(/\\/g, '/').endsWith('index.page.html'))
+    if (pageFile) {
+      await generatePageArtifactZip(`${outputsDir}/${pageFile.path.replace(/\\/g, '/')}`, sessionId)
+    } else {
+      resolveWaiters(sessionId, null)
+    }
+  } catch {
     resolveWaiters(sessionId, null)
   }
 }
@@ -339,6 +361,11 @@ export function getPageArtifactZip(sessionId: string): Promise<Blob | null> {
  *  @param sessionId 要删除的会话 ID */
 export function deletePageArtifactZip(sessionId: string): void {
   pageArtifactZipCache.delete(sessionId)
+  const timer = pageArtifactZipTimers.get(sessionId)
+  if (timer) {
+    clearTimeout(timer)
+    pageArtifactZipTimers.delete(sessionId)
+  }
 }
 
 function downloadZipBlob(blob: Blob, filename: string, ctx: SubtypeHandlerContext): Promise<void> {
