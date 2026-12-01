@@ -37,6 +37,7 @@ import { Skill } from "@/skill"
 import { SystemPrompt } from "@/session/system"
 import { Snapshot } from "@/snapshot"
 import { ToolRegistry } from "@/tool/registry"
+import { Collab } from "@/collab"
 import { Truncate } from "@/tool/truncate"
 import * as Log from "@opencode-ai/core/util/log"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
@@ -140,6 +141,7 @@ const registry = ToolRegistry.layer.pipe(
   Layer.provide(Format.defaultLayer),
   Layer.provideMerge(todo),
   Layer.provideMerge(question),
+  Layer.provide(Collab.defaultLayer),
   Layer.provideMerge(deps),
 )
 const trunc = Truncate.layer.pipe(Layer.provideMerge(deps))

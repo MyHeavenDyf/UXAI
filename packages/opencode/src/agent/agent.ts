@@ -26,6 +26,9 @@ import PROMPT_MAKE_COMPONENT from "./prompt/make_component.txt"
 import PROMPT_OCTO_MAKE_PLAN from "./prompt/octo_make_plan.txt"
 import PROMPT_ANTD_TO_EVIEW_ORCHESTRATOR from "./prompt/antd_to_eview_orchestrator.txt"
 import PROMPT_ANTD_TO_EVIEWUI_ORCHESTRATOR from "./prompt/antd_to_eviewui_orchestrator.txt"
+import PROMPT_OCTO_COLLAB from "./prompt/octo_collab.txt"
+import PROMPT_COLLAB_REQUIREMENT from "./prompt/collab_requirement.txt"
+import PROMPT_COLLAB_DESIGN_SPEC from "./prompt/collab_design_spec.txt"
 import {
   PROMPT_PROTO_INTENT,
   PROMPT_PROTO_INTENT_AUDIT,
@@ -44,6 +47,7 @@ import {
 import { Permission } from "@/permission"
 import { mergeDeep, pipe, sortBy, values } from "remeda"
 import { Global } from "@opencode-ai/core/global"
+import { Flag } from "@opencode-ai/core/flag/flag"
 import path from "path"
 import { Plugin } from "@/plugin"
 import { Skill } from "../skill"
@@ -98,6 +102,10 @@ export interface Interface {
 type State = Omit<Interface, "generate">
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Agent") { }
+
+// OCTO_COLLAB 关闭时协作层 agent 整组不注册(get/list 过滤):不进 agent 选择器、
+// 不进 describeTask 候选、task 派发报 Unknown agent —— 实验功能可安全默认关。
+const COLLAB_AGENTS = new Set(["octo_collab", "collab_requirement", "collab_design_spec"])
 
 export const layer = Layer.effect(
   Service,
@@ -783,6 +791,98 @@ export const layer = Layer.effect(
             native: false,
             skills: ["umd-to-eview-ui"],
           },
+          // ── agent 协作层(OCTO_COLLAB flag 闸门,见 get/list 的 COLLAB_AGENTS 过滤)──
+          octo_collab: {
+            name: "octo_collab",
+            description:
+              "协作主控代理。面向多角色协作流程:派发需求分析与设计规范子代理、向用户转述并促成确认、汇总共享产物。简单问题直接回答。",
+            prompt: PROMPT_OCTO_COLLAB,
+            permission: Permission.merge(
+              defaults,
+              Permission.fromConfig({
+                // lead 不写产物,共享目录由角色子代理写
+                edit: "deny",
+                // 候选收敛(findLast 语义,allow 必须排在 "*": "deny" 之后,勿调换顺序)
+                task: {
+                  "*": "deny",
+                  collab_requirement: "allow",
+                  collab_design_spec: "allow",
+                },
+                todowrite: "deny",
+                websearch: "deny",
+                webfetch: "deny",
+                jimeng_image_generate: "deny",
+                internel_image_generate: "deny",
+                lsp: "deny",
+              }),
+              user,
+            ),
+            options: {},
+            mode: "primary",
+            native: false,
+          },
+          collab_requirement: {
+            name: "collab_requirement",
+            description:
+              "需求分析角色。产出结构化需求文档 requirement.md(YAML front matter + Markdown 正文)并回传摘要。由协作主控派发,不直接面向用户。",
+            prompt: PROMPT_COLLAB_REQUIREMENT,
+            permission: Permission.merge(
+              defaults,
+              Permission.fromConfig({
+                // write 工具 ask 的权限键是 "edit"(EDIT_TOOLS 映射);pattern 相对 worktree,
+                // 与 task 派发时追加的会话级精确规则互为兜底(双保险:directory≠worktree 场景)
+                write: "allow",
+                edit: {
+                  "*": "ask",
+                  ".octo/*/shared/**": "allow",
+                },
+                bash: "deny",
+                task: "deny",
+                todowrite: "deny",
+                webfetch: "deny",
+                websearch: "deny",
+                skill: "deny",
+                jimeng_image_generate: "deny",
+                internel_image_generate: "deny",
+                lsp: "deny",
+              }),
+              user,
+            ),
+            options: {},
+            mode: "subagent",
+            native: false,
+            hidden: true,
+          },
+          collab_design_spec: {
+            name: "collab_design_spec",
+            description:
+              "设计规范角色。读取需求文档并产出设计规范 design-spec.md(YAML front matter + Markdown 正文,验收标准可追溯到需求编号)。由协作主控派发,不直接面向用户。",
+            prompt: PROMPT_COLLAB_DESIGN_SPEC,
+            permission: Permission.merge(
+              defaults,
+              Permission.fromConfig({
+                write: "allow",
+                edit: {
+                  "*": "ask",
+                  ".octo/*/shared/**": "allow",
+                },
+                bash: "deny",
+                task: "deny",
+                todowrite: "deny",
+                webfetch: "deny",
+                websearch: "deny",
+                skill: "deny",
+                jimeng_image_generate: "deny",
+                internel_image_generate: "deny",
+                lsp: "deny",
+              }),
+              user,
+            ),
+            options: {},
+            mode: "subagent",
+            native: false,
+            hidden: true,
+          },
         }
 
         for (const [key, value] of Object.entries(cfg.agent ?? {})) {
@@ -816,6 +916,12 @@ export const layer = Layer.effect(
           item.options = mergeDeep(item.options, value.options ?? {})
           item.permission = Permission.merge(item.permission, Permission.fromConfig(value.permission ?? {}))
         }
+
+        // OCTO_COLLAB 关:协作层 agent 整组从记录删除 —— get/list/defaultAgent/
+        // describeTask 候选/前端选择器全链路自然不感知,实验功能可安全默认关。
+        // flag 在实例状态构建时求值,测试先设 env 可控。放在 config merge 之后,
+        // 用户 config 也不能在 flag 关时强行注册回来。
+        if (!Flag.OCTO_COLLAB) for (const name of COLLAB_AGENTS) delete agents[name]
 
         // Ensure Truncate.GLOB is allowed unless explicitly configured
         for (const name in agents) {

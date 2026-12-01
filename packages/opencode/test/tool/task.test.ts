@@ -11,8 +11,12 @@ import { ModelID, ProviderID } from "../../src/provider/schema"
 import { TaskTool, type TaskPromptOps } from "../../src/tool/task"
 import { Truncate } from "@/tool/truncate"
 import { ToolRegistry } from "@/tool/registry"
-import { disposeAllInstances } from "../fixture/fixture"
+import { Collab } from "../../src/collab"
+import { Bus } from "@/bus"
+import { AppFileSystem } from "@opencode-ai/core/filesystem"
+import { disposeAllInstances, TestInstance } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
+import path from "node:path"
 
 afterEach(async () => {
   await disposeAllInstances()
@@ -23,14 +27,20 @@ const ref = {
   modelID: ModelID.make("test-model"),
 }
 
+// Collab.layer 的 Session/Bus/AppFileSystem 由外层 provideMerge 注入 —— 测试与
+// collab service 共享同一 Bus(事件断言)、同一文件系统(读 shared/ 断言)、
+// 同一 Session(会话树 seeding)
 const it = testEffect(
-  Layer.mergeAll(
-    Agent.defaultLayer,
-    Config.defaultLayer,
-    CrossSpawnSpawner.defaultLayer,
-    Session.defaultLayer,
-    Truncate.defaultLayer,
-    ToolRegistry.defaultLayer,
+  Layer.provideMerge(
+    Layer.mergeAll(
+      Agent.defaultLayer,
+      Config.defaultLayer,
+      CrossSpawnSpawner.defaultLayer,
+      Truncate.defaultLayer,
+      ToolRegistry.defaultLayer,
+      Collab.layer,
+    ),
+    Layer.mergeAll(Session.defaultLayer, Bus.layer, AppFileSystem.defaultLayer),
   ),
 )
 
@@ -431,5 +441,266 @@ describe("tool.task", () => {
         },
       },
     },
+  )
+})
+
+// ── agent 协作层(OCTO_COLLAB flag,默认关)──────────────────────────────────
+
+const withCollab = <A, E, R>(self: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const previous = process.env["OCTO_COLLAB"]
+    process.env["OCTO_COLLAB"] = "1"
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        if (previous === undefined) delete process.env["OCTO_COLLAB"]
+        else process.env["OCTO_COLLAB"] = previous
+      }),
+    )
+    return yield* self
+  })
+
+const withoutCollab = <A, E, R>(self: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const previous = process.env["OCTO_COLLAB"]
+    delete process.env["OCTO_COLLAB"]
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        if (previous === undefined) delete process.env["OCTO_COLLAB"]
+        else process.env["OCTO_COLLAB"] = previous
+      }),
+    )
+    return yield* self
+  })
+
+function toolCtx(sessionID: SessionID, messageID: MessageID, promptOps: TaskPromptOps) {
+  return {
+    sessionID,
+    messageID,
+    agent: "build",
+    abort: new AbortController().signal,
+    extra: { promptOps },
+    messages: [],
+    metadata: () => Effect.void,
+    ask: () => Effect.void,
+  }
+}
+
+describe("tool.task collab", () => {
+  it.instance("flag off keeps behavior unchanged: no injection, no shared dir", () =>
+    withoutCollab(
+      Effect.gen(function* () {
+        const { chat, assistant } = yield* seed()
+        const tool = yield* TaskTool
+        const def = yield* tool.init()
+        let seen: SessionPrompt.PromptInput | undefined
+        const test = yield* TestInstance
+
+        const result = yield* def.execute(
+          { description: "需求分析", prompt: "原始需求", subagent_type: "general" },
+          toolCtx(chat.id, assistant.id, stubOps({ onPrompt: (input) => (seen = input) })),
+        )
+
+        expect(seen?.parts).toEqual([{ type: "text", text: "原始需求" }])
+        expect(result.output).not.toContain("task_validation")
+        expect(
+          yield* (yield* AppFileSystem.Service).existsSafe(path.join(test.directory, ".octo", chat.id, "shared")),
+        ).toBe(false)
+      }),
+    ),
+  )
+
+  it.instance(
+    "flag on appends the shared-context part and grants the shared edit permission",
+    () =>
+      withCollab(
+        Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const { chat, assistant } = yield* seed()
+          const tool = yield* TaskTool
+          const def = yield* tool.init()
+          let seen: SessionPrompt.PromptInput | undefined
+          let template: string | undefined
+          const promptOps: TaskPromptOps = {
+            cancel: () => Effect.void,
+            resolvePromptParts: (t) =>
+              Effect.sync(() => {
+                template = t
+                return [{ type: "text" as const, text: t }]
+              }),
+            prompt: (input) =>
+              Effect.sync(() => {
+                seen = input
+                return reply(input, "done")
+              }),
+          }
+
+          yield* def.execute(
+            { description: "需求分析", prompt: "原始需求", subagent_type: "general" },
+            toolCtx(chat.id, assistant.id, promptOps),
+          )
+
+          // prompt 原样进解析器(注入不走 @-mention 通道)
+          expect(template).toBe("原始需求")
+          expect(seen?.parts).toHaveLength(2)
+          expect(seen?.parts[0]).toEqual({ type: "text", text: "原始需求" })
+          const injectedText = seen?.parts[1]?.type === "text" ? seen.parts[1].text : ""
+          expect(injectedText).toContain("<shared_context>")
+          expect(injectedText).toContain(".octo")
+          expect(injectedText).toContain("原始需求")
+
+          const child = yield* sessions.get(seen!.sessionID)
+          expect(
+            child.permission?.some(
+              (rule) =>
+                rule.permission === "edit" &&
+                rule.action === "allow" &&
+                rule.pattern === `.octo/${chat.id}/shared/**`,
+            ),
+          ).toBe(true)
+        }),
+      ),
+    { git: true },
+  )
+
+  it.instance("flag on records dispatch and outcome; unmapped agents stay silent", () =>
+    withCollab(
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const fs = yield* AppFileSystem.Service
+        const { chat, assistant } = yield* seed()
+        const tool = yield* TaskTool
+        const def = yield* tool.init()
+
+        const result = yield* def.execute(
+          { description: "需求分析", prompt: "原始需求", subagent_type: "general" },
+          toolCtx(chat.id, assistant.id, stubOps()),
+        )
+
+        const shared = path.join(test.directory, ".octo", chat.id, "shared")
+        const tasks = JSON.parse((yield* fs.readFileStringSafe(path.join(shared, "tasks.json"))) ?? "{}")
+        expect(tasks.tasks).toHaveLength(1)
+        expect(tasks.tasks[0]).toMatchObject({ agent: "general", status: "completed", attempts: 1 })
+        const journal = yield* fs.readFileStringSafe(path.join(shared, "journal.jsonl"))
+        expect(journal?.split("\n").filter((line) => line.trim().length > 0)).toHaveLength(2)
+        // general 不在产物映射里:无校验段、输出契约不变
+        expect(result.output).not.toContain("task_validation")
+      }),
+    ),
+  )
+
+  it.instance("flag on surfaces artifact validation failure to the lead", () =>
+    withCollab(
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const fs = yield* AppFileSystem.Service
+        const { chat, assistant } = yield* seed()
+        const tool = yield* TaskTool
+        const def = yield* tool.init()
+
+        const result = yield* def.execute(
+          { description: "需求分析", prompt: "原始需求", subagent_type: "collab_requirement" },
+          toolCtx(chat.id, assistant.id, stubOps()),
+        )
+
+        expect(result.output).toContain('<task_validation status="failed">')
+        expect(result.output).toContain("文件不存在")
+        const tasks = JSON.parse(
+          (yield* fs.readFileStringSafe(path.join(test.directory, ".octo", chat.id, "shared", "tasks.json"))) ?? "{}",
+        )
+        expect(tasks.tasks[0].artifact.valid).toBe(false)
+      }),
+    ),
+  )
+
+  it.instance("flag on resume reuses the child session and increments attempts", () =>
+    withCollab(
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const fs = yield* AppFileSystem.Service
+        const { chat, assistant } = yield* seed()
+        const tool = yield* TaskTool
+        const def = yield* tool.init()
+
+        const first = yield* def.execute(
+          { description: "需求分析", prompt: "原始需求", subagent_type: "collab_requirement" },
+          toolCtx(chat.id, assistant.id, stubOps()),
+        )
+        yield* def.execute(
+          { description: "需求分析重试", prompt: "补充:目标用户是企业", subagent_type: "collab_requirement", task_id: first.metadata.sessionId },
+          toolCtx(chat.id, assistant.id, stubOps()),
+        )
+
+        const tasks = JSON.parse(
+          (yield* fs.readFileStringSafe(path.join(test.directory, ".octo", chat.id, "shared", "tasks.json"))) ?? "{}",
+        )
+        expect(tasks.tasks).toHaveLength(1)
+        expect(tasks.tasks[0].attempts).toBe(2)
+        const journal = yield* fs.readFileStringSafe(path.join(test.directory, ".octo", chat.id, "shared", "journal.jsonl"))
+        expect(journal?.split("\n").filter((line) => line.trim().length > 0)).toHaveLength(4)
+      }),
+    ),
+  )
+
+  it.instance("flag on records failure in the journal", () =>
+    withCollab(
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const fs = yield* AppFileSystem.Service
+        const { chat, assistant } = yield* seed()
+        const tool = yield* TaskTool
+        const def = yield* tool.init()
+        const promptOps: TaskPromptOps = {
+          cancel: () => Effect.void,
+          resolvePromptParts: (t) => Effect.succeed([{ type: "text" as const, text: t }]),
+          prompt: () => Effect.die(new Error("LLM provider error")),
+        }
+
+        const exit = yield* def.execute(
+          { description: "需求分析", prompt: "原始需求", subagent_type: "general" },
+          toolCtx(chat.id, assistant.id, promptOps),
+        ).pipe(Effect.exit)
+
+        expect(Exit.isFailure(exit)).toBe(true)
+        const journal = yield* fs.readFileStringSafe(path.join(test.directory, ".octo", chat.id, "shared", "journal.jsonl"))
+        expect(journal).toContain('"type":"failed"')
+        expect(journal).toContain("LLM provider error")
+        const tasks = JSON.parse(
+          (yield* fs.readFileStringSafe(path.join(test.directory, ".octo", chat.id, "shared", "tasks.json"))) ?? "{}",
+        )
+        expect(tasks.tasks[0].status).toBe("failed")
+      }),
+    ),
+  )
+
+  it.instance("flag on records interruption in the journal", () =>
+    withCollab(
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const fs = yield* AppFileSystem.Service
+        const { chat, assistant } = yield* seed()
+        const tool = yield* TaskTool
+        const def = yield* tool.init()
+        const ready = defer<void>()
+        const promptOps: TaskPromptOps = {
+          cancel: () => Effect.void,
+          resolvePromptParts: (t) => Effect.succeed([{ type: "text" as const, text: t }]),
+          prompt: (input) => Effect.promise(() => ready.promise).pipe(Effect.as(reply(input, "never"))),
+        }
+
+        const fiber = yield* def
+          .execute(
+            { description: "需求分析", prompt: "原始需求", subagent_type: "general" },
+            toolCtx(chat.id, assistant.id, promptOps),
+          )
+          .pipe(Effect.forkChild)
+        // 等 beginDispatch 落盘后再中断(中断发生在 use 的 prompt 挂起处)
+        yield* Effect.sleep(200)
+        yield* Fiber.interrupt(fiber)
+
+        const journal = yield* fs.readFileStringSafe(path.join(test.directory, ".octo", chat.id, "shared", "journal.jsonl"))
+        expect(journal).toContain('"type":"interrupted"')
+        expect(journal).not.toContain('"type":"failed"')
+      }),
+    ),
   )
 })

@@ -9,6 +9,10 @@ import { Agent } from "../agent/agent"
 import type { SessionPrompt } from "../session/prompt"
 import { Config } from "@/config/config"
 import { Effect, Exit, Schema } from "effect"
+import { Cause } from "effect"
+import path from "node:path"
+import { Collab } from "@/collab"
+import { Flag } from "@opencode-ai/core/flag/flag"
 import { EffectBridge } from "@/effect/bridge"
 import { insertCategory } from "@/session/session-category-query"
 
@@ -19,6 +23,15 @@ export interface TaskPromptOps {
 }
 
 const id = "task"
+
+// collab sidecar 失败降级:只告警、返回 undefined,绝不阻断派发主路径
+// (照 octo-session-workdir 的降级哲学;flag 关时根本不会走到这里)
+const collabSafe = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A | undefined, never, R> =>
+  effect.pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("[octo:collab] 协作上下文操作失败,降级为无共享上下文", { cause }).pipe(Effect.as(undefined)),
+    ),
+  )
 
 export const Parameters = Schema.Struct({
   description: Schema.String.annotate({ description: "A short (3-5 words) description of the task" }),
@@ -37,6 +50,7 @@ export const TaskTool = Tool.define(
     const agent = yield* Agent.Service
     const config = yield* Config.Service
     const sessions = yield* Session.Service
+    const collab = yield* Collab.Service
 
     const run = Effect.fn("TaskTool.execute")(function* (
       params: Schema.Schema.Type<typeof Parameters>,
@@ -69,6 +83,12 @@ export const TaskTool = Tool.define(
         ? yield* sessions.get(SessionID.make(taskID)).pipe(Effect.catchCause(() => Effect.succeed(undefined)))
         : undefined
       const parent = yield* sessions.get(ctx.sessionID)
+
+      // 协作层(OCTO_COLLAB flag 闸门,默认关):解析本会话所属协作域(会话树根)。
+      // flag 关 = undefined,以下全部 collab 分支短路,行为与现状一致。
+      const workspace = Flag.OCTO_COLLAB
+        ? yield* collabSafe(collab.prepare({ sessionID: ctx.sessionID }))
+        : undefined
       const nextSession =
         session ??
         (yield* sessions.create({
@@ -102,11 +122,27 @@ export const TaskTool = Tool.define(
               action: "allow" as const,
               permission: item,
             })) ?? []),
+            // 协作域 shared 目录写权限(write 工具 ask 的 pattern 是相对 worktree 的路径,
+            // editPattern 与其精确对齐,见 collab/index.ts prepare)
+            ...(workspace
+              ? [{ permission: "edit" as const, pattern: workspace.editPattern, action: "allow" as const }]
+              : []),
           ],
         }))
 
       if (!session) {
         insertCategory(nextSession.id, "subagent")
+      }
+
+      // resume 补齐:旧会话建于 flag 关时期、后来 flag 开了再 resume 时,补上 shared 写权限
+      if (session && workspace && !(session.permission ?? []).some((rule) => rule.permission === "edit" && rule.pattern === workspace.editPattern)) {
+        yield* sessions.setPermission({
+          sessionID: session.id,
+          permission: [
+            ...(session.permission ?? []),
+            { permission: "edit" as const, pattern: workspace.editPattern, action: "allow" as const },
+          ],
+        })
       }
 
       const msg = yield* Effect.sync(() => MessageV2.get({ sessionID: ctx.sessionID, messageID: ctx.messageID }))
@@ -145,6 +181,20 @@ export const TaskTool = Tool.define(
         }),
         () =>
           Effect.gen(function* () {
+            // 派发登记 + 共享上下文快照注入:登记(tasks.json/journal/brief)先行,
+            // 快照里因此含本次任务自身;注入追加为 parts 末尾的独立 text part,
+            // 不走 resolvePromptParts 的 @-mention 解析器(避免快照里的路径被意外展开)
+            const injected = workspace
+              ? yield* collabSafe(
+                  collab.beginDispatch({
+                    workspace,
+                    sessionID: ctx.sessionID,
+                    taskID: nextSession.id,
+                    agent: next.name,
+                    description: params.description,
+                  }),
+                )
+              : undefined
             const parts = yield* ops.resolvePromptParts(params.prompt)
             const result = yield* ops.prompt({
               messageID,
@@ -159,8 +209,29 @@ export const TaskTool = Tool.define(
                 ...(canTask ? {} : { task: false }),
                 ...Object.fromEntries((cfg.experimental?.primary_tools ?? []).map((item) => [item, false])),
               },
-              parts,
+              parts: injected ? [...parts, { type: "text" as const, text: injected.injection }] : parts,
             })
+
+            // 产物校验(只有登记了期望产物的角色会做);结果进输出与 journal 两处
+            const validation = workspace
+              ? yield* collabSafe(collab.validateArtifact({ workspace, agent: next.name }))
+              : undefined
+            const lastText = result.parts.findLast((item) => item.type === "text")?.text ?? ""
+
+            if (workspace) {
+              yield* collabSafe(
+                collab.recordOutcome({
+                  workspace,
+                  sessionID: ctx.sessionID,
+                  taskID: nextSession.id,
+                  agent: next.name,
+                  description: params.description,
+                  status: "completed",
+                  summary: lastText,
+                  validation,
+                }),
+              )
+            }
 
             return {
               title: params.description,
@@ -168,18 +239,64 @@ export const TaskTool = Tool.define(
                 sessionId: nextSession.id,
                 model,
               },
+              // 校验反馈追加在 </task_result> 之后且仅失败时出现:
+              // flag 关 / 校验通过时输出与现状逐字节一致,lead 仍能读到完整原文
               output: [
                 `task_id: ${nextSession.id} (for resuming to continue this task if needed)`,
                 "",
                 "<task_result>",
-                result.parts.findLast((item) => item.type === "text")?.text ?? "",
+                lastText,
                 "</task_result>",
+                ...(workspace && validation && !validation.valid
+                  ? [
+                      "",
+                      '<task_validation status="failed">',
+                      `产物 ${path.relative(workspace.artifactsDir, validation.path) || validation.path} 校验未通过(可传 task_id 复用该子会话重试):`,
+                      ...validation.issues.map((issue) => `- ${issue}`),
+                      "</task_validation>",
+                    ]
+                  : []),
               ].join("\n"),
             }
           }),
         (_, exit) =>
           Effect.gen(function* () {
-            if (Exit.hasInterrupts(exit)) yield* cancel
+            // 中断:取消子会话 + 记 interrupted(早返回,避免与 isFailure 谓词交叠窄化)
+            if (Exit.hasInterrupts(exit)) {
+              yield* cancel
+              if (workspace) {
+                yield* collabSafe(
+                  collab.recordOutcome({
+                    workspace,
+                    sessionID: ctx.sessionID,
+                    taskID: nextSession.id,
+                    agent: next.name,
+                    description: params.description,
+                    status: "interrupted",
+                  }),
+                )
+              }
+              return
+            }
+            // 失败回写:成功路径已在 use 内回写完毕(Success exit 在这里跳过,不短路会
+            // 记出重复条目)。TaskPromptOps 接口声明 E=never,但运行时 ops.prompt 可能
+            // 以失败/缺陷收场(LLM 错误等)——放宽 exit 类型才能取到 cause;release 在
+            // 外层 orDie 之前,看到的是原始 exit。
+            if (!workspace) return
+            const failure = exit as Exit.Exit<unknown, unknown>
+            if (!Exit.isFailure(failure)) return
+            const squashed = Cause.squash(failure.cause)
+            yield* collabSafe(
+              collab.recordOutcome({
+                workspace,
+                sessionID: ctx.sessionID,
+                taskID: nextSession.id,
+                agent: next.name,
+                description: params.description,
+                status: "failed",
+                error: squashed instanceof Error ? squashed.message : String(squashed),
+              }),
+            )
           }).pipe(
             Effect.ensuring(
               Effect.sync(() => {

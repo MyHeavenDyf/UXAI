@@ -1,0 +1,549 @@
+// Agent 协作层(task 派发共享上下文,OCTO_COLLAB flag 闸门,默认关)。
+//
+// 一个会话树 = 一个协作域:根会话 ID 即协作域标识(与 octo-session-workdir 的
+// 「一个会话树 = 一个工作区」同一约定,业界共识是子代理隔离上下文、不隔离文件系统)。
+// 共享上下文落盘在:
+//   <directory>/.octo/<根会话ID>/shared/
+//     brief.md       协作简报(每次派发由服务端从 tasks/journal/根会话首条需求编译,幂等覆盖)
+//     tasks.json     任务清单(服务端管理:task 派发自动登记,完成/失败自动更新)
+//     journal.jsonl  追加式协作日志(dispatched/completed/failed/interrupted 各一行)
+//     artifacts/     角色产物(collab_* 子代理写入,派发完成后过 front matter 轻量校验)
+//
+// Phase 1 假设串行派发(lead prompt 禁并行),journal/tasks 读改写不加锁。
+// gitignore 依赖:.gitignore 的 `.octo/ses_*/` 行同时覆盖 shared/——若收紧为仅
+// outputs/ 会静默漏掉 shared,勿动。
+// 降级哲学(照 octo-session-workdir):本模块任何失败只 log,绝不阻断 task 派发主路径;
+// flag 关闭时 task 工具行为与现状一致。
+
+import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
+import path from "node:path"
+import matter from "gray-matter"
+import { Bus } from "@/bus"
+import { BusEvent } from "@/bus/bus-event"
+import { InstanceState } from "@/effect/instance-state"
+import { AppFileSystem } from "@opencode-ai/core/filesystem"
+import { Session } from "@/session/session"
+import { SessionID } from "@/session/schema"
+import * as Log from "@opencode-ai/core/util/log"
+
+const log = Log.create({ service: "collab" })
+
+// ---- Schemas ----
+
+export const TaskStatus = Schema.Literals(["running", "completed", "failed", "interrupted"]).annotate({
+  identifier: "CollabTaskStatus",
+})
+export type TaskStatus = Schema.Schema.Type<typeof TaskStatus>
+
+export const ArtifactInfo = Schema.Struct({
+  path: Schema.String,
+  valid: Schema.Boolean,
+  issues: Schema.Array(Schema.String),
+})
+export type ArtifactInfo = Schema.Schema.Type<typeof ArtifactInfo>
+
+export const TaskEntry = Schema.Struct({
+  id: Schema.String, // 子会话 sessionID(= task_id,lead 复用的稳定键)
+  agent: Schema.String,
+  description: Schema.String,
+  status: TaskStatus,
+  attempts: Schema.Number,
+  created: Schema.Number,
+  updated: Schema.Number,
+  summary: Schema.optional(Schema.String),
+  error: Schema.optional(Schema.String),
+  artifact: Schema.optional(ArtifactInfo),
+})
+export type TaskEntry = Schema.Schema.Type<typeof TaskEntry>
+
+export const TaskFile = Schema.Struct({
+  rootSessionID: Schema.String,
+  tasks: Schema.Array(TaskEntry),
+})
+export type TaskFile = Schema.Schema.Type<typeof TaskFile>
+
+export const JournalEntry = Schema.Struct({
+  time: Schema.Number,
+  type: Schema.Literals(["dispatched", "completed", "failed", "interrupted"]),
+  taskID: Schema.String,
+  agent: Schema.String,
+  description: Schema.String,
+  attempt: Schema.Number,
+  summary: Schema.optional(Schema.String),
+  error: Schema.optional(Schema.String),
+  artifact: Schema.optional(ArtifactInfo),
+})
+export type JournalEntry = Schema.Schema.Type<typeof JournalEntry>
+
+// ---- Bus 事件(BusEvent.define 定义即注册,task.ts import 本模块即进 SSE registry;中断不发事件) ----
+
+export const Event = {
+  Dispatched: BusEvent.define(
+    "collab.task.dispatched",
+    Schema.Struct({
+      rootSessionID: SessionID,
+      sessionID: SessionID, // 派发方(lead)会话
+      taskID: SessionID, // 子会话
+      agent: Schema.String,
+      description: Schema.String,
+      attempt: Schema.Number,
+    }),
+  ),
+  Completed: BusEvent.define(
+    "collab.task.completed",
+    Schema.Struct({
+      rootSessionID: SessionID,
+      sessionID: SessionID,
+      taskID: SessionID,
+      agent: Schema.String,
+      description: Schema.String,
+      attempt: Schema.Number,
+      summary: Schema.optional(Schema.String),
+      artifact: Schema.optional(ArtifactInfo),
+    }),
+  ),
+  Failed: BusEvent.define(
+    "collab.task.failed",
+    Schema.Struct({
+      rootSessionID: SessionID,
+      sessionID: SessionID,
+      taskID: SessionID,
+      agent: Schema.String,
+      description: Schema.String,
+      attempt: Schema.Number,
+      error: Schema.String,
+    }),
+  ),
+}
+
+// ---- Types ----
+
+export type Workspace = {
+  rootSessionID: SessionID
+  directory: string
+  sharedDir: string
+  artifactsDir: string
+  /** 拼进子会话 permission 的 edit allow pattern;与 write 工具 ask 时的相对路径形态精确对齐(见 tool/write.ts) */
+  editPattern: string
+}
+
+export type Validation = { path: string; exists: boolean; valid: boolean; issues: string[] }
+
+export type Outcome =
+  | { status: "completed"; summary?: string; validation?: Validation }
+  | { status: "failed"; error: string }
+  | { status: "interrupted" }
+
+// ---- Service ----
+
+export interface Interface {
+  readonly prepare: (input: { sessionID: SessionID }) => Effect.Effect<Workspace | undefined>
+  readonly beginDispatch: (input: {
+    workspace: Workspace
+    sessionID: SessionID
+    taskID: SessionID
+    agent: string
+    description: string
+  }) => Effect.Effect<{ attempt: number; injection: string }, AppFileSystem.Error>
+  readonly recordOutcome: (input: {
+    workspace: Workspace
+    sessionID: SessionID
+    taskID: SessionID
+    agent: string
+    description: string
+  } & Outcome) => Effect.Effect<void, AppFileSystem.Error>
+  readonly validateArtifact: (input: { workspace: Workspace; agent: string }) => Effect.Effect<
+    Validation | undefined,
+    AppFileSystem.Error
+  >
+}
+
+export class Service extends Context.Service<Service, Interface>()("@opencode/Collab") {}
+
+// ---- 常量与纯函数 ----
+
+const MAX_PARENT_DEPTH = 8
+const JOURNAL_TAIL = 10
+const BRIEF_REQUIREMENT_MAX = 1500
+const SUMMARY_MAX = 400
+const SNAPSHOT_SUMMARY_MAX = 160
+
+// 角色期望产物(非映射内的 agent 跳过校验)
+const ARTIFACTS: Record<string, string> = {
+  collab_requirement: "requirement.md",
+  collab_design_spec: "design-spec.md",
+}
+
+// 根会话解析缓存:agent/directory/父子关系对一个会话不变,按 sessionID 缓存
+// (照 octo-session-workdir 先例;sessionID 全进程唯一,跨实例共用安全)。
+const roots = new Map<string, Workspace>()
+
+function sharedDirOf(directory: string, rootSessionID: string) {
+  return path.join(directory, ".octo", rootSessionID, "shared")
+}
+
+function taskFilePath(sharedDir: string) {
+  return path.join(sharedDir, "tasks.json")
+}
+
+function journalPath(sharedDir: string) {
+  return path.join(sharedDir, "journal.jsonl")
+}
+
+function briefPath(sharedDir: string) {
+  return path.join(sharedDir, "brief.md")
+}
+
+const truncate = (text: string, max: number) => (text.length > max ? text.slice(0, max) + "…" : text)
+
+// throw→undefined 的同步解码容错(Option.liftThrowable 返回函数,这里直接求值)
+const parseOrUndefined = <A>(f: () => A): A | undefined => Option.getOrUndefined(Option.liftThrowable(f)())
+
+const iso = (time: number) => new Date(time).toISOString().slice(0, 16).replace("T", " ")
+
+type Upsert = {
+  id: string
+  agent: string
+  description: string
+  status: TaskStatus
+  attempts: number
+  updated: number
+  summary?: string
+  error?: string
+  artifact?: ArtifactInfo
+}
+
+// 纯数据变换:同 id 条目就地更新(显式传 undefined = 清空该字段),新 id 追加条目。
+// resume 语义 = 调用方先读旧 attempts + 1 再进来。
+function upsertTask(file: TaskFile, next: Upsert): TaskFile {
+  const tasks = file.tasks.some((task) => task.id === next.id)
+    ? file.tasks.map((task) =>
+        task.id === next.id
+          ? {
+              ...task,
+              status: next.status,
+              attempts: next.attempts,
+              updated: next.updated,
+              summary: next.summary,
+              error: next.error,
+              artifact: next.artifact,
+            }
+          : task,
+      )
+    : [
+        ...file.tasks,
+        {
+          id: next.id,
+          agent: next.agent,
+          description: next.description,
+          status: next.status,
+          attempts: next.attempts,
+          created: next.updated,
+          updated: next.updated,
+          summary: next.summary,
+          error: next.error,
+          artifact: next.artifact,
+        },
+      ]
+  return { rootSessionID: file.rootSessionID, tasks }
+}
+
+function renderBrief(workspace: Workspace, file: TaskFile, requirement: string, now: number): string {
+  const completed = file.tasks.filter((task) => task.status === "completed")
+  return [
+    "# 协作简报",
+    `- 根会话: ${workspace.rootSessionID}`,
+    `- 共享目录: ${workspace.sharedDir}`,
+    `- 生成时间: ${iso(now)}`,
+    "",
+    "## 原始需求",
+    requirement,
+    "",
+    "## 关键结论",
+    completed.length === 0
+      ? "暂无——尚未有完成的任务"
+      : completed.map((task) => `- [${task.agent}] ${task.description}: ${task.summary ?? ""}`).join("\n"),
+    "",
+    "## 产物索引",
+    completed
+      .flatMap((task) =>
+        task.artifact
+          ? [
+              `- ${path.relative(workspace.sharedDir, task.artifact.path)} — ${
+                task.artifact.valid ? "校验通过" : `校验未通过: ${task.artifact.issues.join("; ")}`
+              }`,
+            ]
+          : [],
+      )
+      .join("\n") || "暂无",
+    "",
+  ].join("\n")
+}
+
+function renderJournalLine(entry: JournalEntry): string {
+  const head = `- ${iso(entry.time)}  ${entry.type}  ${entry.agent}  ${entry.description} (attempt ${entry.attempt})`
+  const detail =
+    entry.type === "completed"
+      ? `: ${truncate(entry.summary ?? "", SNAPSHOT_SUMMARY_MAX)}`
+      : entry.type === "failed"
+        ? `: ${entry.error}`
+        : ""
+  return head + detail
+}
+
+function renderSnapshot(workspace: Workspace, brief: string, file: TaskFile, journalTail: JournalEntry[]): string {
+  return [
+    "<shared_context>",
+    "以下为本协作的共享上下文快照(服务端注入,只读参考;以磁盘文件为准)。",
+    "",
+    "## 协作简报",
+    brief,
+    "",
+    "## 任务清单",
+    file.tasks.length === 0
+      ? "(空)"
+      : file.tasks.map((task) => `- [${task.status}] ${task.id}  ${task.agent}  ${task.description} (attempt ${task.attempts})`).join("\n"),
+    "",
+    `## 协作日志(最近 ${JOURNAL_TAIL} 条)`,
+    journalTail.length === 0 ? "(空)" : journalTail.map(renderJournalLine).join("\n"),
+    "",
+    "## 工作区约定",
+    `- 共享目录(已授权直接读写): ${workspace.sharedDir}`,
+    `- 你的产物必须写到: ${workspace.artifactsDir}`,
+    "- 产物格式: Markdown + YAML front matter,必填字段 title、summary,正文非空",
+    "- brief.md / tasks.json / journal.jsonl 由服务端管理,禁止修改",
+    "</shared_context>",
+  ].join("\n")
+}
+
+// 产物轻量校验(纯函数):front matter 必填 title/summary 非空 + 正文非空
+function checkArtifact(text: string): string[] {
+  const parsed = parseOrUndefined(() => matter(text))
+  if (!parsed) return ["front matter 解析失败(非法 YAML)"]
+  const data = parsed.data as Record<string, unknown>
+  const issues = (["title", "summary"] as const).flatMap((key) =>
+    typeof data[key] === "string" && (data[key] as string).trim().length > 0 ? [] : [`front matter 缺少必填字段: ${key}`],
+  )
+  return parsed.content.trim().length === 0 ? [...issues, "正文为空"] : issues
+}
+
+// ---- Layer ----
+
+export const layer = Layer.effect(
+  Service,
+  Effect.gen(function* () {
+    const bus = yield* Bus.Service
+    const sessions = yield* Session.Service
+    const fs = yield* AppFileSystem.Service
+
+    const readTaskFile = Effect.fn("Collab.readTaskFile")(function* (workspace: Workspace) {
+      const text = yield* fs.readFileStringSafe(taskFilePath(workspace.sharedDir))
+      const file = text
+        ? parseOrUndefined(() => Schema.decodeUnknownSync(TaskFile)(JSON.parse(text)))
+        : undefined
+      if (!file) {
+        if (text) log.warn("tasks.json 解析失败,按空清单重建", { path: taskFilePath(workspace.sharedDir) })
+        return { rootSessionID: workspace.rootSessionID as string, tasks: [] }
+      }
+      return file
+    })
+
+    const readJournal = Effect.fn("Collab.readJournal")(function* (workspace: Workspace) {
+      const text = yield* fs.readFileStringSafe(journalPath(workspace.sharedDir))
+      if (!text) return [] as JournalEntry[]
+      return text
+        .split("\n")
+        .filter((line) => line.trim().length > 0)
+        .flatMap((line) => {
+          const entry = parseOrUndefined(() => Schema.decodeUnknownSync(JournalEntry)(JSON.parse(line)))
+          return entry ? [entry] : []
+        })
+    })
+
+    const appendJournal = Effect.fn("Collab.appendJournal")(function* (workspace: Workspace, entry: JournalEntry) {
+      const existing = yield* readJournal(workspace)
+      const lines = [...existing.map((item) => JSON.stringify(item)), JSON.stringify(entry)].join("\n") + "\n"
+      yield* fs.writeWithDirs(journalPath(workspace.sharedDir), lines)
+    })
+
+    const compileBrief = Effect.fn("Collab.compileBrief")(function* (workspace: Workspace, file: TaskFile, now: number) {
+      // messages() 返回最新在前;findLast 从尾部取 = 最旧的一条用户消息 = 协作原始需求
+      const messages = yield* sessions.messages({ sessionID: workspace.rootSessionID })
+      const firstUser = messages.findLast((message) => message.info.role === "user")
+      const requirement = firstUser
+        ? truncate(firstUser.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"), BRIEF_REQUIREMENT_MAX)
+        : "暂无"
+      return renderBrief(workspace, file, requirement, now)
+    })
+
+    const prepare = Effect.fn("Collab.prepare")(function* (input: { sessionID: SessionID }) {
+      const cached = roots.get(input.sessionID)
+      if (cached) return cached
+      const session = yield* sessions
+        .get(input.sessionID)
+        .pipe(Effect.catchCause((cause) => Effect.logWarning("[collab] session 读取失败", { cause }).pipe(Effect.as(undefined))))
+      if (!session?.directory) return undefined
+
+      // 沿 parentID 上溯到会话树根(照 octo-session-workdir metaOf:超深/成环响亮失败并退化)
+      let root = session
+      let rootID: string = input.sessionID
+      let depth = 0
+      const seen = new Set<string>([input.sessionID])
+      while (root.parentID) {
+        const parentID = root.parentID
+        if (seen.has(parentID) || depth >= MAX_PARENT_DEPTH) {
+          log.error("根会话解析失败(成环/超深),退化为按当前会话取工作区", { sessionID: input.sessionID, depth })
+          root = session
+          rootID = input.sessionID
+          break
+        }
+        seen.add(parentID)
+        depth += 1
+        const parent = yield* sessions
+          .get(parentID)
+          .pipe(Effect.catchCause((cause) => Effect.logWarning("[collab] parent 读取失败,以上溯到的会话为根", { cause }).pipe(Effect.as(undefined))))
+        if (!parent?.directory) break
+        root = parent
+        rootID = parentID
+      }
+
+      const context = yield* InstanceState.context
+      const shared = sharedDirOf(session.directory, rootID)
+      const workspace: Workspace = {
+        rootSessionID: SessionID.make(rootID),
+        directory: session.directory,
+        sharedDir: shared,
+        artifactsDir: path.join(shared, "artifacts"),
+        editPattern: path.relative(context.worktree, shared) + "/**",
+      }
+      roots.set(input.sessionID, workspace)
+      return workspace
+    })
+
+    const beginDispatch = Effect.fn("Collab.beginDispatch")(function* (input: {
+      workspace: Workspace
+      sessionID: SessionID
+      taskID: SessionID
+      agent: string
+      description: string
+    }) {
+      const now = yield* Clock.currentTimeMillis
+      const file = yield* readTaskFile(input.workspace)
+      const entry = file.tasks.findLast((task) => task.id === input.taskID)
+      const attempt = (entry?.attempts ?? 0) + 1
+      const updated = upsertTask(file, {
+        id: input.taskID,
+        agent: input.agent,
+        description: input.description,
+        status: "running",
+        attempts: attempt,
+        updated: now,
+      })
+      yield* fs.writeWithDirs(taskFilePath(input.workspace.sharedDir), JSON.stringify(updated, null, 2))
+      yield* appendJournal(input.workspace, {
+        time: now,
+        type: "dispatched",
+        taskID: input.taskID,
+        agent: input.agent,
+        description: input.description,
+        attempt,
+      })
+      const brief = yield* compileBrief(input.workspace, updated, now)
+      yield* fs.writeWithDirs(briefPath(input.workspace.sharedDir), brief)
+      const journal = yield* readJournal(input.workspace)
+      const injection = renderSnapshot(input.workspace, brief, updated, journal.slice(-JOURNAL_TAIL))
+      yield* bus.publish(Event.Dispatched, {
+        rootSessionID: input.workspace.rootSessionID,
+        sessionID: input.sessionID,
+        taskID: input.taskID,
+        agent: input.agent,
+        description: input.description,
+        attempt,
+      })
+      return { attempt, injection }
+    })
+
+    const recordOutcome = Effect.fn("Collab.recordOutcome")(function* (input: {
+      workspace: Workspace
+      sessionID: SessionID
+      taskID: SessionID
+      agent: string
+      description: string
+    } & Outcome) {
+      const now = yield* Clock.currentTimeMillis
+      const file = yield* readTaskFile(input.workspace)
+      const entry = file.tasks.findLast((task) => task.id === input.taskID)
+      const attempt = entry?.attempts ?? 1
+      const summary = input.status === "completed" ? truncate(input.summary ?? "", SUMMARY_MAX) : undefined
+      const artifact =
+        input.status === "completed" && input.validation
+          ? { path: input.validation.path, valid: input.validation.valid, issues: [...input.validation.issues] }
+          : undefined
+      const error = input.status === "failed" ? input.error : undefined
+      const upsert = upsertTask(file, {
+        id: input.taskID,
+        agent: input.agent,
+        description: input.description,
+        status: input.status,
+        attempts: attempt,
+        updated: now,
+        summary,
+        error,
+        artifact,
+      })
+      yield* fs.writeWithDirs(taskFilePath(input.workspace.sharedDir), JSON.stringify(upsert, null, 2))
+      yield* appendJournal(input.workspace, {
+        time: now,
+        type: input.status,
+        taskID: input.taskID,
+        agent: input.agent,
+        description: input.description,
+        attempt,
+        summary,
+        error,
+        artifact,
+      })
+      if (input.status === "completed") {
+        yield* bus.publish(Event.Completed, {
+          rootSessionID: input.workspace.rootSessionID,
+          sessionID: input.sessionID,
+          taskID: input.taskID,
+          agent: input.agent,
+          description: input.description,
+          attempt,
+          summary,
+          artifact,
+        })
+      }
+      if (input.status === "failed") {
+        yield* bus.publish(Event.Failed, {
+          rootSessionID: input.workspace.rootSessionID,
+          sessionID: input.sessionID,
+          taskID: input.taskID,
+          agent: input.agent,
+          description: input.description,
+          attempt,
+          error: input.error,
+        })
+      }
+    })
+
+    const validateArtifact = Effect.fn("Collab.validateArtifact")(function* (input: { workspace: Workspace; agent: string }) {
+      const expected = ARTIFACTS[input.agent]
+      if (!expected) return undefined
+      const filepath = path.join(input.workspace.artifactsDir, expected)
+      if (!(yield* fs.existsSafe(filepath))) {
+        return { path: filepath, exists: false, valid: false, issues: [`文件不存在: ${filepath}`] }
+      }
+      const text = yield* fs.readFileStringSafe(filepath)
+      const issues = text ? checkArtifact(text) : ["文件读取失败"]
+      return { path: filepath, exists: true, valid: issues.length === 0, issues }
+    })
+
+    return Service.of({ prepare, beginDispatch, recordOutcome, validateArtifact })
+  }),
+)
+
+export const defaultLayer = layer.pipe(Layer.provide(Bus.layer), Layer.provide(AppFileSystem.defaultLayer))
+
+export * as Collab from "."

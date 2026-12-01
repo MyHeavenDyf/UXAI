@@ -1042,3 +1042,75 @@ test("octo_make allows question for skill-driven confirmation; defaults stay den
     },
   })
 })
+
+// ── agent 协作层(OCTO_COLLAB flag 闸门,默认关)─────────────────────────────
+// flag 关:三个协作 agent 整组从记录删除——list/get 零暴露,不进 describeTask 候选
+// 与前端选择器,实验功能可安全默认关。
+test("collab agents are unregistered when OCTO_COLLAB is off", async () => {
+  const previous = process.env["OCTO_COLLAB"]
+  delete process.env["OCTO_COLLAB"]
+  try {
+    await using tmp = await tmpdir()
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        expect(await load(tmp.path, (svc) => svc.get("octo_collab"))).toBeUndefined()
+        expect(await load(tmp.path, (svc) => svc.get("collab_requirement"))).toBeUndefined()
+        expect(await load(tmp.path, (svc) => svc.get("collab_design_spec"))).toBeUndefined()
+        const names = (await load(tmp.path, (svc) => svc.list())).map((a) => a.name)
+        expect(names).not.toContain("octo_collab")
+        expect(names).not.toContain("collab_requirement")
+        expect(names).not.toContain("collab_design_spec")
+      },
+    })
+  } finally {
+    if (previous === undefined) delete process.env["OCTO_COLLAB"]
+    else process.env["OCTO_COLLAB"] = previous
+  }
+})
+
+// flag on:lead(primary、可见)候选收敛到两个角色(顺序锁:findLast 语义下 allow
+// 必须排在 "*": "deny" 之后,写反必红);角色 subagent+hidden,edit 对 shared 目录
+// allow、其余路径回退 ask;bash/task 等收权。
+test("collab agents register and converge task candidates when OCTO_COLLAB is on", async () => {
+  const previous = process.env["OCTO_COLLAB"]
+  process.env["OCTO_COLLAB"] = "1"
+  try {
+    await using tmp = await tmpdir()
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const lead = await load(tmp.path, (svc) => svc.get("octo_collab"))
+        expect(lead).toBeDefined()
+        expect(lead?.mode).toBe("primary")
+        expect(lead?.hidden).toBeUndefined()
+        expect(evalPermPattern(lead, "task", "collab_requirement")).toBe("allow")
+        expect(evalPermPattern(lead, "task", "collab_design_spec")).toBe("allow")
+        expect(evalPermPattern(lead, "task", "general")).toBe("deny")
+        expect(evalPermPattern(lead, "task", "explore")).toBe("deny")
+        // lead 不写产物
+        expect(evalPerm(lead, "edit")).toBe("deny")
+
+        for (const name of ["collab_requirement", "collab_design_spec"] as const) {
+          const role = await load(tmp.path, (svc) => svc.get(name))
+          expect(role?.mode).toBe("subagent")
+          expect(role?.hidden).toBe(true)
+          expect(role?.description).toBeTruthy()
+          // 产物写往 shared 目录:allow;其余路径回退 ask(保留用户审批,而非整体 deny)
+          expect(evalPermPattern(role, "edit", ".octo/ses_root/shared/artifacts/requirement.md")).toBe("allow")
+          expect(evalPermPattern(role, "edit", "src/index.ts")).toBe("ask")
+          // 收权:不能再派 task、不能跑 bash
+          expect(evalPerm(role, "task")).toBe("deny")
+          expect(evalPerm(role, "bash")).toBe("deny")
+        }
+
+        const names = (await load(tmp.path, (svc) => svc.list())).map((a) => a.name)
+        expect(names).toContain("collab_requirement")
+        expect(names).toContain("octo_collab")
+      },
+    })
+  } finally {
+    if (previous === undefined) delete process.env["OCTO_COLLAB"]
+    else process.env["OCTO_COLLAB"] = previous
+  }
+})

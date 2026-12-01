@@ -137,4 +137,9 @@ export const Flag = {
   get OPENCODE_TOOL_SEARCH() {
     return truthy("OCTO_TOOL_SEARCH")
   },
+  // agent 协作层(task 工具共享上下文注入 + journal 回写 + collab_* agent 注册)。
+  // 开启后 task 派发自动注入 .octo/<根会话>/shared/ 快照,完成时回写 journal/tasks。
+  get OCTO_COLLAB() {
+    return truthy("OCTO_COLLAB")
+  },
 }

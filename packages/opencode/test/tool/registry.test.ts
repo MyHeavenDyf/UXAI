@@ -10,6 +10,7 @@ import { TestConfig } from "../fixture/config"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import { Plugin } from "@/plugin"
 import { Question } from "@/question"
+import { Collab } from "@/collab"
 import { Todo } from "@/session/todo"
 import { Skill } from "@/skill"
 import { Agent } from "@/agent/agent"
@@ -33,6 +34,7 @@ const registryLayer = ToolRegistry.layer.pipe(
   Layer.provide(configLayer),
   Layer.provide(Plugin.defaultLayer),
   Layer.provide(Question.defaultLayer),
+  Layer.provide(Collab.defaultLayer),
   Layer.provide(Todo.defaultLayer),
   Layer.provide(Skill.defaultLayer),
   Layer.provide(Agent.defaultLayer),
