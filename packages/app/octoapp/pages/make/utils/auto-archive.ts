@@ -87,68 +87,15 @@ export function uploadZipPackage(options: {
   })
 }
 
-export async function sendFastuiDeliveryNotification(sessionTitle: string): Promise<AutoArchiveResult> {
-  if (!isAssetLibraryLoggedIn()) return { success: false, message: "未登录" }
-  // 持久化登录凭据可能只有 userId 和 account，不能依赖要求 uid 的内存用户对象。
-  const accounts: string[] = []
-  try {
-    const user = JSON.parse(localStorage.getItem("userInfo") ?? "null") as { account?: unknown } | null
-    const account = typeof user?.account === "string" ? user.account.trim() : ""
-    if (account) accounts.push(account)
-  } catch {
-    // 登录信息缺失或格式异常时仍按接口契约发送空账号列表。
-  }
-  const baseUrl = assetUploadBaseUrl()
-  if (!baseUrl) return { success: false, message: "未配置推送服务地址" }
-
-  try {
-    const res = await fetch(`${baseUrl}/userResearch/rest.root/report/asset/sendNotice`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        title: welinkTitle(sessionTitle),
-        content: welinkContent(sessionTitle, "").trimEnd(),
-        accounts,
-      }),
-      signal: AbortSignal.timeout(UPLOAD_PACKAGE_TIMEOUT_MS),
-    })
-    if (!res.ok) return { success: false, message: `推送失败 (HTTP ${res.status})` }
-    const body = await res.json().catch(() => null) as {
-      sucess?: boolean
-      success?: boolean
-      errorcode?: number
-      errorCode?: number
-      errorMessage?: string | null
-      content?: unknown
-    } | null
-    const success = body?.sucess ?? body?.success
-    if (typeof success !== "boolean") return { success: false, message: "服务端响应格式不符合约定" }
-    if (!success) {
-      return { success: false, message: body?.errorMessage || `推送失败 (errorCode=${body?.errorcode ?? body?.errorCode ?? "?"})` }
-    }
-
-    // 应用号的发送结果在 content 中，data 里的 feedId 不影响客户端确认。
-    const raw = body?.content
-    let notice: { code?: string | number; message?: string | null } | null
-    try {
-      notice = (typeof raw === "string" ? JSON.parse(raw) : raw) as typeof notice
-    } catch {
-      return { success: false, message: "应用号响应格式不符合约定" }
-    }
-    if (String(notice?.code) !== "200") {
-      return { success: false, message: notice?.message || `应用号推送失败 (code=${notice?.code ?? "?"})` }
-    }
-    return { success: true }
-  } catch (error) {
-    if (error instanceof Error && error.name === "TimeoutError") return { success: false, message: "推送超时" }
-    return { success: false, message: "网络异常，请检查连接后重试" }
-  }
+export function sendFastuiDeliveryNotification(sessionTitle: string): Promise<AutoArchiveResult> {
+  // 纯通知模式省略 zipPackage，服务端发送没有跳转链接的 WeLink 消息。
+  return postArchivePackage({ title: welinkTitle(sessionTitle), content: welinkContent(sessionTitle, "").trimEnd() })
 }
 
 async function postArchivePackage(options: {
   title: string
   content: string
-  zip: { name: string; blob: Blob }
+  zip?: { name: string; blob: Blob }
 }): Promise<AutoArchiveResult> {
   if (!isAssetLibraryLoggedIn()) return { success: false, message: "未登录" }
   const uuid = currentUserId()
@@ -158,10 +105,11 @@ async function postArchivePackage(options: {
 
   const form = new FormData()
   form.append("uuid", uuid)
-  form.append("zipPackage", options.zip.blob, sanitizeAssetFileName(options.zip.name))
+  if (options.zip) form.append("zipPackage", options.zip.blob, sanitizeAssetFileName(options.zip.name))
   form.append("title", options.title)
   form.append("content", options.content)
 
+  const action = options.zip ? "上传" : "推送"
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), UPLOAD_PACKAGE_TIMEOUT_MS)
   try {
@@ -170,7 +118,7 @@ async function postArchivePackage(options: {
       body: form,
       signal: controller.signal,
     })
-    if (!res.ok) return { success: false, message: `上传失败 (HTTP ${res.status})` }
+    if (!res.ok) return { success: false, message: `${action}失败 (HTTP ${res.status})` }
     let body: { success?: boolean; errorCode?: number; errorMessage?: string | null; content?: unknown } | null = null
     try {
       body = (await res.json()) as { success?: boolean; errorCode?: number; errorMessage?: string | null; content?: unknown }
@@ -181,14 +129,15 @@ async function postArchivePackage(options: {
       return { success: false, message: "服务端响应格式不符合约定" }
     }
     if (!body.success) {
-      return { success: false, message: body.errorMessage || `上传失败 (errorCode=${body.errorCode ?? "?"})` }
+      return { success: false, message: body.errorMessage || `${action}失败 (errorCode=${body.errorCode ?? "?"})` }
     }
+    if (!options.zip) return { success: true }
     if (typeof body.content !== "number" || !Number.isFinite(body.content)) {
       return { success: false, message: "服务端响应缺少传送 id" }
     }
     return { success: true, id: body.content }
   } catch (err) {
-    if (err instanceof Error && err.name === "AbortError") return { success: false, message: "上传超时" }
+    if (err instanceof Error && err.name === "AbortError") return { success: false, message: `${action}超时` }
     return { success: false, message: "网络异常，请检查连接后重试" }
   } finally {
     clearTimeout(timer)

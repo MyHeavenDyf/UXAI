@@ -1379,8 +1379,7 @@ const stateStatus = state.status as string | undefined
     const last = assistantMsgs().at(-1)
     if (last?.finish !== "stop" || !last.time.completed || last.time.completed < notification.since) return
     if (outputCards().some((card) => card.type === "html")) return
-    const desktop = getDesktopApi()
-    const findProject = desktop?.fastuiProjectOf
+    const findProject = getDesktopApi()?.fastuiProjectOf
     if (!findProject) return
 
     const startedAt = msgStore?.[sessionID]?.find((message) => message.id === messageID)?.time.created
@@ -1393,11 +1392,10 @@ const stateStatus = state.status as string | undefined
         parts: (msgStore?.[id] ?? []).filter((message) => message.time.created >= startedAt)
           .flatMap((message) => partStore?.[message.id] ?? []),
       })),
-    ].map((session) => ({
-      ...session,
-      artifacts: session.parts.flatMap((part) => part.type === "text" && part.text ? parseAllArtifactsFromText(part.text) : []),
-    }))
-    if (sessions.slice(1).some((child) => child.artifacts.some((card) => card.type === "html"))) return
+    ]
+    if (sessions.slice(1).some((child) => child.parts.some((part) =>
+      part.type === "text" && part.text && parseAllArtifactsFromText(part.text).some((card) => card.type === "html"),
+    ))) return
 
     let current = true
     onCleanup(() => { current = false })
@@ -1405,26 +1403,13 @@ const stateStatus = state.status as string | undefined
       sessionID,
       messageID,
       workspaceDir,
-      sessions: sessions.map((session) => ({
-        sessionID: session.sessionID,
-        parts: session.parts,
-        deliveredProjects: session.artifacts.flatMap((card) => {
-          const name = card.type === "link" ? parseFastuiPreview(card.content) : null
-          return name ? [name] : []
-        }),
-      })),
+      sessions,
       resolveProject: async (ownerSessionID, filePath) => {
         const result = await findProject({ workspaceDir, sessionId: ownerSessionID, filePath })
         if (result.ok) return result
         if (ownerSessionID === sessionID) return
         const root = await findProject({ workspaceDir, sessionId: sessionID, filePath })
         if (root.ok) return root
-      },
-      resolveNewProject: async (ownerSessionID, name) => {
-        for (const id of new Set([ownerSessionID, sessionID])) {
-          const project = await desktop.fastuiResolve?.({ workspaceDir, sessionId: id, name, createdAfter: startedAt })
-          if (project?.ok && project.createdAt !== undefined && project.createdAt >= startedAt) return project
-        }
       },
     }).then((notice) => {
       if (current && notice) notification.send(sessionID, notice.key)

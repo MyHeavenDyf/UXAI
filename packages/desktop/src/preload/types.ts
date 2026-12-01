@@ -156,8 +156,8 @@ export type ElectronAPI = {
   ) => Promise<{ ok: true; adopted: boolean } | { ok: false; error: string; logTail?: string }>
   /** 这个(会话, 产物名)有没有 fastui 工程 —— 导出按钮与老卡片转换的判据,与预览同一个查找函数 */
   fastuiResolve: (
-    target: FastuiTarget & { createdAfter?: number },
-  ) => Promise<{ ok: true; projectDir: string; name: string; createdAt?: number } | { ok: false; error: string }>
+    target: FastuiTarget,
+  ) => Promise<{ ok: true; projectDir: string; name: string } | { ok: false; error: string }>
   /** 文件属于哪个 fastui 工程(往上找工程标记,不出工作区)—— 指向工程内文件的卡片据此按工程打开预览,SPEC-DES-008 §3.8 */
   fastuiProjectOf: (
     target: FastuiTarget & { filePath: string },
