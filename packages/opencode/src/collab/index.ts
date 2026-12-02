@@ -15,7 +15,7 @@
 // 降级哲学(照 octo-session-workdir):本模块任何失败只 log,绝不阻断 task 派发主路径;
 // flag 关闭时 task 工具行为与现状一致。
 
-import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
+import { Clock, Context, Effect, Layer, Option, Schema, Semaphore } from "effect"
 import path from "node:path"
 import matter from "gray-matter"
 import { Bus } from "@/bus"
@@ -168,15 +168,61 @@ const BRIEF_REQUIREMENT_MAX = 1500
 const SUMMARY_MAX = 400
 const SNAPSHOT_SUMMARY_MAX = 160
 
-// 角色期望产物(非映射内的 agent 跳过校验)
-const ARTIFACTS: Record<string, string> = {
-  collab_requirement: "requirement.md",
-  collab_design_spec: "design-spec.md",
+// —— 角色期望产物契约(非映射内的 agent 跳过校验)——
+// markdown:front matter title/summary 非空 + 正文非空(Phase 1 契约,issue 文案不变);
+//   extra 挂角色专属必填字段(verdict 的 pass/issues);requires 是伴随必存非空文件
+//   (集成的 index.html——缺了走格式层重试通道,零成本暴露,不用烧一整轮 verdict 循环)。
+// htmldir:目录下 ≥1 个非空 .html 文件(页面设计的 pages/)。
+
+type FrontMatterExtra = (data: Record<string, unknown>) => string[]
+
+type ArtifactSpec =
+  | { kind: "markdown"; file: string; extra?: FrontMatterExtra; requires?: string[] }
+  | { kind: "htmldir"; dir: string }
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
+
+// verdict 契约:pass 必填 boolean(YAML1.1 下 yes/no 是字符串,gray-matter 实测);
+// pass=false 时 issues 必须非空且每条 stage 非空;pass=true 时 issues 若存在仍查结构。
+const checkVerdict: FrontMatterExtra = (data) => {
+  if (typeof data.pass !== "boolean") return ["front matter 缺少必填布尔字段: pass(需 true/false)"]
+  const issues = data.issues
+  if (issues === undefined) return data.pass ? [] : ["pass=false 时 issues 不能缺省"]
+  if (!Array.isArray(issues)) return ["front matter issues 必须是数组"]
+  const entries = issues.flatMap((item) =>
+    isRecord(item) && typeof item.stage === "string" && item.stage.trim().length > 0
+      ? []
+      : ["issues 条目缺少非空字符串字段: stage"],
+  )
+  return data.pass || issues.length > 0 ? entries : [...entries, "pass=false 时 issues 不能为空"]
+}
+
+const ARTIFACTS: Record<string, ArtifactSpec> = {
+  collab_requirement: { kind: "markdown", file: "requirement.md" },
+  collab_design_spec: { kind: "markdown", file: "design-spec.md" },
+  collab_page_design: { kind: "htmldir", dir: "pages" },
+  collab_interaction: { kind: "markdown", file: "interaction.md" },
+  collab_integration: { kind: "markdown", file: "integration-report.md", requires: ["index.html"] },
+  collab_check: { kind: "markdown", file: "verdict.md", extra: checkVerdict },
 }
 
 // 根会话解析缓存:agent/directory/父子关系对一个会话不变,按 sessionID 缓存
 // (照 octo-session-workdir 先例;sessionID 全进程唯一,跨实例共用安全)。
 const roots = new Map<string, Workspace>()
+
+// collab 域写锁:并行派发下 tasks.json/journal.jsonl/brief.md 的「读全量→改→整写」
+// RMW 关键区串行化(丢更新防线)。key 用 sharedDir(内嵌全局唯一 sessionID,天然互异);
+// 模块级、不清理(与 roots 同生命周期,域数量 = 进程内会话树数量,有界)。单 fiber 至多
+// 持一把域锁、无嵌套获取 → 无死锁面;锁序恒为 task.ts 的 TASK_GATE → 本锁,无反向。
+const domainLocks = new Map<string, Semaphore.Semaphore>()
+
+function domainLock(sharedDir: string) {
+  const hit = domainLocks.get(sharedDir)
+  if (hit) return hit
+  const next = Semaphore.makeUnsafe(1)
+  domainLocks.set(sharedDir, next)
+  return next
+}
 
 function sharedDirOf(directory: string, rootSessionID: string) {
   return path.join(directory, ".octo", rootSessionID, "shared")
@@ -291,7 +337,13 @@ function renderJournalLine(entry: JournalEntry): string {
   return head + detail
 }
 
-function renderSnapshot(workspace: Workspace, brief: string, file: TaskFile, journalTail: JournalEntry[]): string {
+function renderSnapshot(
+  workspace: Workspace,
+  brief: string,
+  file: TaskFile,
+  journalTail: JournalEntry[],
+  spec?: ArtifactSpec,
+): string {
   return [
     "<shared_context>",
     "以下为本协作的共享上下文快照(服务端注入,只读参考;以磁盘文件为准)。",
@@ -309,22 +361,35 @@ function renderSnapshot(workspace: Workspace, brief: string, file: TaskFile, jou
     "",
     "## 工作区约定",
     `- 共享目录(已授权直接读写): ${workspace.sharedDir}`,
-    `- 你的产物必须写到: ${workspace.artifactsDir}`,
-    "- 产物格式: Markdown + YAML front matter,必填字段 title、summary,正文非空",
+    ...(spec?.kind === "htmldir"
+      ? [
+          `- 你的产物目录: ${path.join(workspace.artifactsDir, spec.dir)}`,
+          "- 产物格式: 单文件 HTML、样式内联 <style>、无外链 script、无外部资源依赖",
+        ]
+      : spec?.kind === "markdown"
+        ? [
+            `- 你的产物文件: ${path.join(workspace.artifactsDir, spec.file)}`,
+            "- 产物格式: Markdown + YAML front matter,必填字段 title、summary,正文非空",
+          ]
+        : [
+            `- 你的产物必须写到: ${workspace.artifactsDir}`,
+            "- 产物格式: Markdown + YAML front matter,必填字段 title、summary,正文非空",
+          ]),
     "- brief.md / tasks.json / journal.jsonl 由服务端管理,禁止修改",
     "</shared_context>",
   ].join("\n")
 }
 
-// 产物轻量校验(纯函数):front matter 必填 title/summary 非空 + 正文非空
-function checkArtifact(text: string): string[] {
+// 产物轻量校验(纯函数):front matter 必填 title/summary 非空 + 正文非空;
+// 返回解析出的 data 供角色专属 extra 复用,避免二次解析
+function checkMarkdown(text: string): { issues: string[]; data: Record<string, unknown> | undefined } {
   const parsed = parseOrUndefined(() => matter(text))
-  if (!parsed) return ["front matter 解析失败(非法 YAML)"]
+  if (!parsed) return { issues: ["front matter 解析失败(非法 YAML)"], data: undefined }
   const data = parsed.data as Record<string, unknown>
   const issues = (["title", "summary"] as const).flatMap((key) =>
     typeof data[key] === "string" && (data[key] as string).trim().length > 0 ? [] : [`front matter 缺少必填字段: ${key}`],
   )
-  return parsed.content.trim().length === 0 ? [...issues, "正文为空"] : issues
+  return { issues: parsed.content.trim().length === 0 ? [...issues, "正文为空"] : issues, data }
 }
 
 // ---- Layer ----
@@ -427,40 +492,47 @@ export const layer = Layer.effect(
       agent: string
       description: string
     }) {
-      const now = yield* Clock.currentTimeMillis
-      const file = yield* readTaskFile(input.workspace)
-      const entry = file.tasks.findLast((task) => task.id === input.taskID)
-      const attempt = (entry?.attempts ?? 0) + 1
-      const updated = upsertTask(file, {
-        id: input.taskID,
-        agent: input.agent,
-        description: input.description,
-        status: "running",
-        attempts: attempt,
-        updated: now,
-      })
-      yield* fs.writeWithDirs(taskFilePath(input.workspace.sharedDir), JSON.stringify(updated, null, 2))
-      yield* appendJournal(input.workspace, {
-        time: now,
-        type: "dispatched",
-        taskID: input.taskID,
-        agent: input.agent,
-        description: input.description,
-        attempt,
-      })
-      const brief = yield* compileBrief(input.workspace, updated, now)
-      yield* fs.writeWithDirs(briefPath(input.workspace.sharedDir), brief)
-      const journal = yield* readJournal(input.workspace)
-      const injection = renderSnapshot(input.workspace, brief, updated, journal.slice(-JOURNAL_TAIL))
-      yield* bus.publish(Event.Dispatched, {
-        rootSessionID: input.workspace.rootSessionID,
-        sessionID: input.sessionID,
-        taskID: input.taskID,
-        agent: input.agent,
-        description: input.description,
-        attempt,
-      })
-      return { attempt, injection }
+      // 整段 RMW(tasks.json 读改写 + journal 追加 + brief 编译)同一临界区——锁一半
+      // 等于没锁(journal 与 tasks 状态会错位)。withPermits 在所有出口(成功/
+      // 失败/中断/缺陷)自动释放;临界区毫秒级,不阻塞分钟级子会话执行。
+      return yield* domainLock(input.workspace.sharedDir).withPermits(1)(
+        Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis
+        const file = yield* readTaskFile(input.workspace)
+        const entry = file.tasks.findLast((task) => task.id === input.taskID)
+        const attempt = (entry?.attempts ?? 0) + 1
+        const updated = upsertTask(file, {
+          id: input.taskID,
+          agent: input.agent,
+          description: input.description,
+          status: "running",
+          attempts: attempt,
+          updated: now,
+        })
+        yield* fs.writeWithDirs(taskFilePath(input.workspace.sharedDir), JSON.stringify(updated, null, 2))
+        yield* appendJournal(input.workspace, {
+          time: now,
+          type: "dispatched",
+          taskID: input.taskID,
+          agent: input.agent,
+          description: input.description,
+          attempt,
+        })
+        const brief = yield* compileBrief(input.workspace, updated, now)
+        yield* fs.writeWithDirs(briefPath(input.workspace.sharedDir), brief)
+        const journal = yield* readJournal(input.workspace)
+        const injection = renderSnapshot(input.workspace, brief, updated, journal.slice(-JOURNAL_TAIL), ARTIFACTS[input.agent])
+        yield* bus.publish(Event.Dispatched, {
+          rootSessionID: input.workspace.rootSessionID,
+          sessionID: input.sessionID,
+          taskID: input.taskID,
+          agent: input.agent,
+          description: input.description,
+          attempt,
+        })
+        return { attempt, injection }
+        }),
+      )
     })
 
     const recordOutcome = Effect.fn("Collab.recordOutcome")(function* (input: {
@@ -470,74 +542,111 @@ export const layer = Layer.effect(
       agent: string
       description: string
     } & Outcome) {
-      const now = yield* Clock.currentTimeMillis
-      const file = yield* readTaskFile(input.workspace)
-      const entry = file.tasks.findLast((task) => task.id === input.taskID)
-      const attempt = entry?.attempts ?? 1
-      const summary = input.status === "completed" ? truncate(input.summary ?? "", SUMMARY_MAX) : undefined
-      const artifact =
-        input.status === "completed" && input.validation
-          ? { path: input.validation.path, valid: input.validation.valid, issues: [...input.validation.issues] }
-          : undefined
-      const error = input.status === "failed" ? input.error : undefined
-      const upsert = upsertTask(file, {
-        id: input.taskID,
-        agent: input.agent,
-        description: input.description,
-        status: input.status,
-        attempts: attempt,
-        updated: now,
-        summary,
-        error,
-        artifact,
-      })
-      yield* fs.writeWithDirs(taskFilePath(input.workspace.sharedDir), JSON.stringify(upsert, null, 2))
-      yield* appendJournal(input.workspace, {
-        time: now,
-        type: input.status,
-        taskID: input.taskID,
-        agent: input.agent,
-        description: input.description,
-        attempt,
-        summary,
-        error,
-        artifact,
-      })
-      if (input.status === "completed") {
-        yield* bus.publish(Event.Completed, {
-          rootSessionID: input.workspace.rootSessionID,
-          sessionID: input.sessionID,
+      // 同上:tasks.json + journal 的 RMW 与事件发布同一临界区。
+      return yield* domainLock(input.workspace.sharedDir).withPermits(1)(
+        Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis
+        const file = yield* readTaskFile(input.workspace)
+        const entry = file.tasks.findLast((task) => task.id === input.taskID)
+        const attempt = entry?.attempts ?? 1
+        const summary = input.status === "completed" ? truncate(input.summary ?? "", SUMMARY_MAX) : undefined
+        const artifact =
+          input.status === "completed" && input.validation
+            ? { path: input.validation.path, valid: input.validation.valid, issues: [...input.validation.issues] }
+            : undefined
+        const error = input.status === "failed" ? input.error : undefined
+        const upsert = upsertTask(file, {
+          id: input.taskID,
+          agent: input.agent,
+          description: input.description,
+          status: input.status,
+          attempts: attempt,
+          updated: now,
+          summary,
+          error,
+          artifact,
+        })
+        yield* fs.writeWithDirs(taskFilePath(input.workspace.sharedDir), JSON.stringify(upsert, null, 2))
+        yield* appendJournal(input.workspace, {
+          time: now,
+          type: input.status,
           taskID: input.taskID,
           agent: input.agent,
           description: input.description,
           attempt,
           summary,
+          error,
           artifact,
         })
+        if (input.status === "completed") {
+          yield* bus.publish(Event.Completed, {
+            rootSessionID: input.workspace.rootSessionID,
+            sessionID: input.sessionID,
+            taskID: input.taskID,
+            agent: input.agent,
+            description: input.description,
+            attempt,
+            summary,
+            artifact,
+          })
+        }
+        if (input.status === "failed") {
+          yield* bus.publish(Event.Failed, {
+            rootSessionID: input.workspace.rootSessionID,
+            sessionID: input.sessionID,
+            taskID: input.taskID,
+            agent: input.agent,
+            description: input.description,
+            attempt,
+            error: input.error,
+          })
+        }
+        }),
+      )
+    })
+    const checkHtmlDir = Effect.fn("Collab.checkHtmlDir")(function* (workspace: Workspace, dir: string) {
+      const dirpath = path.join(workspace.artifactsDir, dir)
+      // isDir 而非 existsSafe:防 agent 把 pages 写成同名文件(readdir 会 ENOTDIR 掉进
+      // 错误通道被 collabSafe 吞掉,拿不到 <task_validation> 反馈)
+      if (!(yield* fs.isDir(dirpath))) {
+        return { path: dirpath, exists: false, valid: false, issues: [`目录不存在: ${dirpath}`] }
       }
-      if (input.status === "failed") {
-        yield* bus.publish(Event.Failed, {
-          rootSessionID: input.workspace.rootSessionID,
-          sessionID: input.sessionID,
-          taskID: input.taskID,
-          agent: input.agent,
-          description: input.description,
-          attempt,
-          error: input.error,
-        })
+      const files = (yield* fs.readDirectoryEntries(dirpath)).filter(
+        (entry) => entry.type === "file" && entry.name.endsWith(".html"),
+      )
+      if (files.length === 0) {
+        return { path: dirpath, exists: true, valid: false, issues: [`目录下没有 .html 文件: ${dirpath}`] }
       }
+      const texts = yield* Effect.forEach(files, (entry) => fs.readFileStringSafe(path.join(dirpath, entry.name)))
+      const nonEmpty = texts.some((text) => text && text.trim().length > 0)
+      return nonEmpty
+        ? { path: dirpath, exists: true, valid: true, issues: [] }
+        : { path: dirpath, exists: true, valid: false, issues: [`.html 文件均为空: ${dirpath}`] }
     })
 
     const validateArtifact = Effect.fn("Collab.validateArtifact")(function* (input: { workspace: Workspace; agent: string }) {
-      const expected = ARTIFACTS[input.agent]
-      if (!expected) return undefined
-      const filepath = path.join(input.workspace.artifactsDir, expected)
-      if (!(yield* fs.existsSafe(filepath))) {
-        return { path: filepath, exists: false, valid: false, issues: [`文件不存在: ${filepath}`] }
-      }
-      const text = yield* fs.readFileStringSafe(filepath)
-      const issues = text ? checkArtifact(text) : ["文件读取失败"]
-      return { path: filepath, exists: true, valid: issues.length === 0, issues }
+      const spec = ARTIFACTS[input.agent]
+      if (!spec) return undefined
+      // 读校验也罩域锁:并发写交错时可能读到半写文件造成假阴性
+      return yield* domainLock(input.workspace.sharedDir).withPermits(1)(
+        Effect.gen(function* () {
+          if (spec.kind === "htmldir") return yield* checkHtmlDir(input.workspace, spec.dir)
+          const filepath = path.join(input.workspace.artifactsDir, spec.file)
+          if (!(yield* fs.existsSafe(filepath))) {
+            return { path: filepath, exists: false, valid: false, issues: [`文件不存在: ${filepath}`] }
+          }
+          const text = yield* fs.readFileStringSafe(filepath)
+          const checked = text ? checkMarkdown(text) : undefined
+          const extra = checked?.data && spec.extra ? spec.extra(checked.data) : []
+          const missing = yield* Effect.forEach(spec.requires ?? [], (name) =>
+            Effect.map(fs.readFileStringSafe(path.join(input.workspace.artifactsDir, name)), (content) =>
+              content?.trim() ? [] : [`伴随产物缺失或为空: ${name}`],
+            ),
+          )
+          const issues = [...(checked?.issues ?? ["文件读取失败"]), ...extra, ...missing.flat()]
+          return { path: filepath, exists: true, valid: issues.length === 0, issues }
+        }),
+      )
     })
 
     return Service.of({ prepare, beginDispatch, recordOutcome, validateArtifact })

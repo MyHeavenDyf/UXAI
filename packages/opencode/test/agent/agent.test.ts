@@ -1044,6 +1044,16 @@ test("octo_make allows question for skill-driven confirmation; defaults stay den
 })
 
 // ── agent 协作层(OCTO_COLLAB flag 闸门,默认关)─────────────────────────────
+
+const COLLAB_AGENT_NAMES = [
+  "octo_collab",
+  "collab_requirement",
+  "collab_design_spec",
+  "collab_page_design",
+  "collab_interaction",
+  "collab_integration",
+  "collab_check",
+] as const
 // flag 关:三个协作 agent 整组从记录删除——list/get 零暴露,不进 describeTask 候选
 // 与前端选择器,实验功能可安全默认关。
 test("collab agents are unregistered when OCTO_COLLAB is off", async () => {
@@ -1054,13 +1064,13 @@ test("collab agents are unregistered when OCTO_COLLAB is off", async () => {
     await WithInstance.provide({
       directory: tmp.path,
       fn: async () => {
-        expect(await load(tmp.path, (svc) => svc.get("octo_collab"))).toBeUndefined()
-        expect(await load(tmp.path, (svc) => svc.get("collab_requirement"))).toBeUndefined()
-        expect(await load(tmp.path, (svc) => svc.get("collab_design_spec"))).toBeUndefined()
+        for (const name of COLLAB_AGENT_NAMES) {
+          expect(await load(tmp.path, (svc) => svc.get(name))).toBeUndefined()
+        }
         const names = (await load(tmp.path, (svc) => svc.list())).map((a) => a.name)
-        expect(names).not.toContain("octo_collab")
-        expect(names).not.toContain("collab_requirement")
-        expect(names).not.toContain("collab_design_spec")
+        for (const name of COLLAB_AGENT_NAMES) {
+          expect(names).not.toContain(name)
+        }
       },
     })
   } finally {
@@ -1084,14 +1094,17 @@ test("collab agents register and converge task candidates when OCTO_COLLAB is on
         expect(lead).toBeDefined()
         expect(lead?.mode).toBe("primary")
         expect(lead?.hidden).toBeUndefined()
-        expect(evalPermPattern(lead, "task", "collab_requirement")).toBe("allow")
-        expect(evalPermPattern(lead, "task", "collab_design_spec")).toBe("allow")
+        // 六角色全放行;非 collab 角色仍 deny
+        for (const name of COLLAB_AGENT_NAMES.slice(1)) {
+          expect(evalPermPattern(lead, "task", name)).toBe("allow")
+        }
         expect(evalPermPattern(lead, "task", "general")).toBe("deny")
         expect(evalPermPattern(lead, "task", "explore")).toBe("deny")
-        // lead 不写产物
+        // lead 不写产物;超限升级人工的结构化通道放开
         expect(evalPerm(lead, "edit")).toBe("deny")
+        expect(evalPerm(lead, "question")).toBe("allow")
 
-        for (const name of ["collab_requirement", "collab_design_spec"] as const) {
+        for (const name of ["collab_requirement", "collab_design_spec", "collab_page_design", "collab_interaction", "collab_integration", "collab_check"] as const) {
           const role = await load(tmp.path, (svc) => svc.get(name))
           expect(role?.mode).toBe("subagent")
           expect(role?.hidden).toBe(true)
@@ -1105,8 +1118,9 @@ test("collab agents register and converge task candidates when OCTO_COLLAB is on
         }
 
         const names = (await load(tmp.path, (svc) => svc.list())).map((a) => a.name)
-        expect(names).toContain("collab_requirement")
-        expect(names).toContain("octo_collab")
+        for (const name of COLLAB_AGENT_NAMES) {
+          expect(names).toContain(name)
+        }
       },
     })
   } finally {

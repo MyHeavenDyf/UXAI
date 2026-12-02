@@ -8,7 +8,7 @@ import { MessageV2 } from "../session/message-v2"
 import { Agent } from "../agent/agent"
 import type { SessionPrompt } from "../session/prompt"
 import { Config } from "@/config/config"
-import { Effect, Exit, Schema } from "effect"
+import { Effect, Exit, Schema, Semaphore } from "effect"
 import { Cause } from "effect"
 import path from "node:path"
 import { Collab } from "@/collab"
@@ -23,6 +23,10 @@ export interface TaskPromptOps {
 }
 
 const id = "task"
+
+// task 全局并发闸:4 路子会话并行上限(内网模型网关并发是全局资源,单用户 4 路
+// 是公平份额;与 octo_collab SOP「一次消息 ≤4 个 task」对齐,SOP 内零排队)。
+const TASK_GATE = Semaphore.makeUnsafe(4)
 
 // collab sidecar 失败降级:只告警、返回 undefined,绝不阻断派发主路径
 // (照 octo-session-workdir 的降级哲学;flag 关时根本不会走到这里)
@@ -175,12 +179,28 @@ export const TaskTool = Tool.define(
         runCancel.fork(cancel)
       }
 
-      return yield* Effect.acquireUseRelease(
+      // 全局并发闸(仅 collab 域即 OCTO_COLLAB 开启时生效):4 路子会话并发,
+      // 排队不拒绝(照 octo-task-serialize 的排队哲学:拒绝会把「重不重派」交回
+      // 给模型,实测模型会放弃)。用 withPermits 包整个 acquireUseRelease——
+      // 不能放进 acquire 阶段(该阶段默认不可中断,排队会变成不可中断等待);
+      // withPermits 在所有出口(成功/失败/中断/缺陷)自动释放名额。锁序恒为
+      // 本闸 → collab 域锁,无反向,无死锁面。
+      const dispatch = Effect.acquireUseRelease(
         Effect.sync(() => {
           ctx.abort.addEventListener("abort", onAbort)
         }),
         () =>
           Effect.gen(function* () {
+            // 过期派发守卫:全局闸排队期间父消息可能已 abort——run-state 的 cancel
+            // 对「未启动」的子会话是 no-op,不守卫就是僵尸子会话完整跑一轮。此时
+            // 未 beginDispatch(无悬挂 running 条目),返回 skipped 让 lead 知情。
+            if (ctx.abort.aborted) {
+              return {
+                title: params.description,
+                metadata: { sessionId: nextSession.id, model },
+                output: "task skipped: parent message aborted",
+              }
+            }
             // 派发登记 + 共享上下文快照注入:登记(tasks.json/journal/brief)先行,
             // 快照里因此含本次任务自身;注入追加为 parts 末尾的独立 text part,
             // 不走 resolvePromptParts 的 @-mention 解析器(避免快照里的路径被意外展开)
@@ -305,6 +325,8 @@ export const TaskTool = Tool.define(
             ),
           ),
       )
+      // flag 关 = workspace undefined = 三元短路,闸零接触,行为与现状一致
+      return yield* workspace ? TASK_GATE.withPermits(1)(dispatch) : dispatch
     })
 
     return {

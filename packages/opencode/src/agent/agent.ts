@@ -29,6 +29,10 @@ import PROMPT_ANTD_TO_EVIEWUI_ORCHESTRATOR from "./prompt/antd_to_eviewui_orches
 import PROMPT_OCTO_COLLAB from "./prompt/octo_collab.txt"
 import PROMPT_COLLAB_REQUIREMENT from "./prompt/collab_requirement.txt"
 import PROMPT_COLLAB_DESIGN_SPEC from "./prompt/collab_design_spec.txt"
+import PROMPT_COLLAB_PAGE_DESIGN from "./prompt/collab_page_design.txt"
+import PROMPT_COLLAB_INTERACTION from "./prompt/collab_interaction.txt"
+import PROMPT_COLLAB_INTEGRATION from "./prompt/collab_integration.txt"
+import PROMPT_COLLAB_CHECK from "./prompt/collab_check.txt"
 import {
   PROMPT_PROTO_INTENT,
   PROMPT_PROTO_INTENT_AUDIT,
@@ -105,7 +109,15 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Ag
 
 // OCTO_COLLAB 关闭时协作层 agent 整组不注册(get/list 过滤):不进 agent 选择器、
 // 不进 describeTask 候选、task 派发报 Unknown agent —— 实验功能可安全默认关。
-const COLLAB_AGENTS = new Set(["octo_collab", "collab_requirement", "collab_design_spec"])
+const COLLAB_AGENTS = new Set([
+  "octo_collab",
+  "collab_requirement",
+  "collab_design_spec",
+  "collab_page_design",
+  "collab_interaction",
+  "collab_integration",
+  "collab_check",
+])
 
 export const layer = Layer.effect(
   Service,
@@ -795,7 +807,7 @@ export const layer = Layer.effect(
           octo_collab: {
             name: "octo_collab",
             description:
-              "协作主控代理。面向多角色协作流程:派发需求分析与设计规范子代理、向用户转述并促成确认、汇总共享产物。简单问题直接回答。",
+              "协作主控代理。六阶段流水线(需求分析→设计规范→页面设计→交互设计→集成→结果检查):逐阶段派发角色子代理、页面阶段可并行、依据检查结论路由返工、向用户转述并促成确认、汇总共享产物。简单问题直接回答。",
             prompt: PROMPT_OCTO_COLLAB,
             permission: Permission.merge(
               defaults,
@@ -807,7 +819,14 @@ export const layer = Layer.effect(
                   "*": "deny",
                   collab_requirement: "allow",
                   collab_design_spec: "allow",
+                  collab_page_design: "allow",
+                  collab_interaction: "allow",
+                  collab_integration: "allow",
+                  collab_check: "allow",
                 },
+                // 超限升级人工的结构化通道(应答走前端树感知 dock;dismiss 会终止本轮,
+                // 对升级场景可接受)。仅限返工预算超限时使用(prompt 已收窄)。
+                question: "allow",
                 todowrite: "deny",
                 websearch: "deny",
                 webfetch: "deny",
@@ -861,6 +880,127 @@ export const layer = Layer.effect(
             permission: Permission.merge(
               defaults,
               Permission.fromConfig({
+                write: "allow",
+                edit: {
+                  "*": "ask",
+                  ".octo/*/shared/**": "allow",
+                },
+                bash: "deny",
+                task: "deny",
+                todowrite: "deny",
+                webfetch: "deny",
+                websearch: "deny",
+                skill: "deny",
+                jimeng_image_generate: "deny",
+                internel_image_generate: "deny",
+                lsp: "deny",
+              }),
+              user,
+            ),
+            options: {},
+            mode: "subagent",
+            native: false,
+            hidden: true,
+          },
+          collab_page_design: {
+            name: "collab_page_design",
+            description:
+              "页面设计角色。按设计规范产出单文件 HTML 原型(内联样式、无外部依赖)写入共享产物目录 pages/。由协作主控派发,一次一个页面,不直接面向用户。",
+            prompt: PROMPT_COLLAB_PAGE_DESIGN,
+            permission: Permission.merge(
+              defaults,
+              Permission.fromConfig({
+                write: "allow",
+                edit: {
+                  "*": "ask",
+                  ".octo/*/shared/**": "allow",
+                },
+                bash: "deny",
+                task: "deny",
+                todowrite: "deny",
+                webfetch: "deny",
+                websearch: "deny",
+                skill: "deny",
+                jimeng_image_generate: "deny",
+                internel_image_generate: "deny",
+                lsp: "deny",
+              }),
+              user,
+            ),
+            options: {},
+            mode: "subagent",
+            native: false,
+            hidden: true,
+          },
+          collab_interaction: {
+            name: "collab_interaction",
+            description:
+              "交互设计角色。读取需求/设计规范与全部页面原型,产出交互设计文档 interaction.md(全局状态清单、每页事件与跳转矩阵、边界情况)。由协作主控派发,不直接面向用户。",
+            prompt: PROMPT_COLLAB_INTERACTION,
+            permission: Permission.merge(
+              defaults,
+              Permission.fromConfig({
+                write: "allow",
+                edit: {
+                  "*": "ask",
+                  ".octo/*/shared/**": "allow",
+                },
+                bash: "deny",
+                task: "deny",
+                todowrite: "deny",
+                webfetch: "deny",
+                websearch: "deny",
+                skill: "deny",
+                jimeng_image_generate: "deny",
+                internel_image_generate: "deny",
+                lsp: "deny",
+              }),
+              user,
+            ),
+            options: {},
+            mode: "subagent",
+            native: false,
+            hidden: true,
+          },
+          collab_integration: {
+            name: "collab_integration",
+            description:
+              "集成角色。读取全部设计产物,装配带导航的多页原型入口 index.html 并产出集成报告 integration-report.md(装配清单/一致性核对/遗漏项)。由协作主控派发,不直接面向用户。",
+            prompt: PROMPT_COLLAB_INTEGRATION,
+            permission: Permission.merge(
+              defaults,
+              Permission.fromConfig({
+                write: "allow",
+                edit: {
+                  "*": "ask",
+                  ".octo/*/shared/**": "allow",
+                },
+                bash: "deny",
+                task: "deny",
+                todowrite: "deny",
+                webfetch: "deny",
+                websearch: "deny",
+                skill: "deny",
+                jimeng_image_generate: "deny",
+                internel_image_generate: "deny",
+                lsp: "deny",
+              }),
+              user,
+            ),
+            options: {},
+            mode: "subagent",
+            native: false,
+            hidden: true,
+          },
+          collab_check: {
+            name: "collab_check",
+            description:
+              "结果检查角色(只读裁判)。对照需求验收标准审查全部产物,产出结构化检查结论 verdict.md(pass 布尔结论 + 可路由返工的 issues 清单)。由协作主控派发,不直接面向用户。",
+            prompt: PROMPT_COLLAB_CHECK,
+            permission: Permission.merge(
+              defaults,
+              Permission.fromConfig({
+                // 裁判只写 verdict.md 一个文件(同角色款 shared 目录 allow)
                 write: "allow",
                 edit: {
                   "*": "ask",

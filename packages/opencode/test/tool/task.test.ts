@@ -1,5 +1,5 @@
 import { afterEach, describe, expect } from "bun:test"
-import { Effect, Exit, Fiber, Layer } from "effect"
+import { Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import { Agent } from "../../src/agent/agent"
 import { Config } from "@/config/config"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
@@ -700,6 +700,200 @@ describe("tool.task collab", () => {
         const journal = yield* fs.readFileStringSafe(path.join(test.directory, ".octo", chat.id, "shared", "journal.jsonl"))
         expect(journal).toContain('"type":"interrupted"')
         expect(journal).not.toContain('"type":"failed"')
+      }),
+    ),
+  )
+
+  it.instance("collab gate caps concurrent dispatches at four", () =>
+    withCollab(
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const fs = yield* AppFileSystem.Service
+        const { chat, assistant } = yield* seed()
+        const tool = yield* TaskTool
+        const def = yield* tool.init()
+
+        let inflight = 0
+        let peak = 0
+        const promptOps: TaskPromptOps = {
+          cancel: () => Effect.void,
+          resolvePromptParts: (t) => Effect.succeed([{ type: "text" as const, text: t }]),
+          prompt: (input) =>
+            Effect.gen(function* () {
+              inflight += 1
+              peak = Math.max(peak, inflight)
+              yield* Effect.sleep(150)
+              inflight -= 1
+              return reply(input, "done")
+            }),
+        }
+
+        const results = yield* Effect.forEach(
+          Array.from({ length: 5 }, (_, index) => index),
+          (index) =>
+            def.execute(
+              { description: `并发 ${index}`, prompt: "原始需求", subagent_type: "general" },
+              toolCtx(chat.id, assistant.id, promptOps),
+            ),
+          { concurrency: "unbounded" },
+        )
+
+        expect(results).toHaveLength(5)
+        expect(peak).toBeLessThanOrEqual(4)
+        expect(peak).toBeGreaterThan(1)
+        const tasks = JSON.parse(
+          (yield* fs.readFileStringSafe(path.join(test.directory, ".octo", chat.id, "shared", "tasks.json"))) ?? "{}",
+        )
+        expect(tasks.tasks).toHaveLength(5)
+        expect(tasks.tasks.filter((task: { status: string }) => task.status === "completed")).toHaveLength(5)
+      }),
+    ),
+  )
+
+  it.instance("flag off leaves dispatch concurrency untouched", () =>
+    withoutCollab(
+      Effect.gen(function* () {
+        const { chat, assistant } = yield* seed()
+        const tool = yield* TaskTool
+        const def = yield* tool.init()
+
+        let peak = 0
+        let inflight = 0
+        const promptOps: TaskPromptOps = {
+          cancel: () => Effect.void,
+          resolvePromptParts: (t) => Effect.succeed([{ type: "text" as const, text: t }]),
+          prompt: (input) =>
+            Effect.gen(function* () {
+              inflight += 1
+              peak = Math.max(peak, inflight)
+              yield* Effect.sleep(150)
+              inflight -= 1
+              return reply(input, "done")
+            }),
+        }
+
+        yield* Effect.forEach(
+          Array.from({ length: 5 }, (_, index) => index),
+          (index) =>
+            def.execute(
+              { description: `并发 ${index}`, prompt: "原始需求", subagent_type: "general" },
+              toolCtx(chat.id, assistant.id, promptOps),
+            ),
+          { concurrency: "unbounded" },
+        )
+
+        expect(peak).toBe(5)
+      }),
+    ),
+  )
+
+  it.instance("interrupting a queued dispatch does not leak a gate slot", () =>
+    withCollab(
+      Effect.gen(function* () {
+        const { chat, assistant } = yield* seed()
+        const tool = yield* TaskTool
+        const def = yield* tool.init()
+        const release = yield* Deferred.make<void>()
+        const started = yield* Deferred.make<number>()
+        let entered = 0
+        const promptOps: TaskPromptOps = {
+          cancel: () => Effect.void,
+          resolvePromptParts: (t) => Effect.succeed([{ type: "text" as const, text: t }]),
+          prompt: (input) =>
+            Effect.gen(function* () {
+              entered += 1
+              yield* Deferred.succeed(started, entered)
+              yield* Deferred.await(release)
+              return reply(input, "unblocked")
+            }),
+        }
+
+        const occupied = yield* Effect.forEach(
+          Array.from({ length: 4 }, (_, index) => index),
+          (index) =>
+            def
+              .execute(
+                { description: `占位 ${index}`, prompt: "原始需求", subagent_type: "general" },
+                toolCtx(chat.id, assistant.id, promptOps),
+              )
+              .pipe(Effect.forkScoped),
+          { concurrency: "unbounded" },
+        )
+        yield* Deferred.await(started)
+        const queued = yield* def
+          .execute(
+            { description: "排队", prompt: "原始需求", subagent_type: "general" },
+            toolCtx(chat.id, assistant.id, promptOps),
+          )
+          .pipe(Effect.forkScoped)
+        yield* Effect.sleep(50)
+        yield* Fiber.interrupt(queued)
+        yield* Deferred.succeed(release, undefined)
+        yield* Effect.forEach(occupied, (fiber) => Fiber.join(fiber))
+
+        // 排队者未进入 prompt;名额无泄漏:新派发立即完成(泄漏则因闸满挂起超时)
+        expect(entered).toBe(4)
+        const result = yield* def.execute(
+          { description: "闸后", prompt: "原始需求", subagent_type: "general" },
+          toolCtx(chat.id, assistant.id, stubOps()),
+        )
+        expect(result.output).toContain("<task_result>")
+      }),
+    ),
+  )
+
+  it.instance("octo_collab task description lists exactly the six collab roles", () =>
+    withCollab(
+      Effect.gen(function* () {
+        const agent = yield* Agent.Service
+        const lead = yield* agent.get("octo_collab")
+        const registry = yield* ToolRegistry.Service
+        const description =
+          (yield* registry.tools({ ...ref, agent: lead })).find((tool) => tool.id === TaskTool.id)?.description ?? ""
+
+        for (const name of [
+          "collab_requirement",
+          "collab_design_spec",
+          "collab_page_design",
+          "collab_interaction",
+          "collab_integration",
+          "collab_check",
+        ]) {
+          expect(description).toContain(name)
+        }
+        expect(description).not.toContain("insight_reader")
+      }),
+    ),
+  )
+
+  it.instance("dispatch with an already-aborted parent skips execution", () =>
+    withCollab(
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const fs = yield* AppFileSystem.Service
+        const { chat, assistant } = yield* seed()
+        const tool = yield* TaskTool
+        const def = yield* tool.init()
+        const abort = new AbortController()
+        abort.abort()
+
+        const result = yield* def.execute(
+          { description: "过期派发", prompt: "原始需求", subagent_type: "general" },
+          {
+            sessionID: chat.id,
+            messageID: assistant.id,
+            agent: "build",
+            abort: abort.signal,
+            extra: { promptOps: stubOps() },
+            messages: [],
+            metadata: () => Effect.void,
+            ask: () => Effect.void,
+          },
+        )
+
+        expect(result.output).toContain("task skipped")
+        expect(yield* fs.readFileStringSafe(path.join(test.directory, ".octo", chat.id, "shared", "tasks.json"))).toBeUndefined()
+        expect(yield* fs.readFileStringSafe(path.join(test.directory, ".octo", chat.id, "shared", "journal.jsonl"))).toBeUndefined()
       }),
     ),
   )
