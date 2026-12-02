@@ -13,10 +13,13 @@ export function DesignSystemSelector(props: {
   selected: string | null
   onSelect?: (label: string | null) => void
   displayOnly?: boolean
+  /** 选项的展示名（如 skill_config.json 里登记的 name）；缺省直接显示 label */
+  nameOf?: (label: string) => string
 }) {
   const [open, setOpen] = createSignal(false)
 
   const items = () => [null, ...props.options]
+  const show = (label: string | null) => (label ? (props.nameOf?.(label) ?? label) : DESIGN_SYSTEM_NONE)
 
   return (
     <Show
@@ -25,11 +28,11 @@ export function DesignSystemSelector(props: {
         <span
           class="flex items-center gap-1.5 min-w-0 min-h-[1lh] max-w-[180px] overflow-hidden bg-[#f3f3f3] px-3 py-1.5 rounded-full text-[13px] text-gray-800 font-medium cursor-not-allowed opacity-50"
           aria-disabled="true"
-          title={props.selected ?? DESIGN_SYSTEM_NONE}
+          title={show(props.selected)}
         >
           <IconPaintPalette size={16} />
           <Show when={props.selected}>
-            {(label) => <span class="truncate">{label()}</span>}
+            {(label) => <span class="truncate">{show(label())}</span>}
           </Show>
         </span>
       }
@@ -40,11 +43,11 @@ export function DesignSystemSelector(props: {
           type="button"
           class={`${MODEL_TRIGGER_BASE_CLASS} overflow-hidden focus-visible:outline-none max-w-[180px]`}
           data-action="prompt-design-system"
-          title={props.selected ?? DESIGN_SYSTEM_NONE}
+          title={show(props.selected)}
         >
           <IconPaintPalette size={16} />
           <Show when={props.selected}>
-            {(label) => <span class="truncate">{label()}</span>}
+            {(label) => <span class="truncate">{show(label())}</span>}
           </Show>
           <Icon
             name="chevron-down"
@@ -68,13 +71,13 @@ export function DesignSystemSelector(props: {
                         ? "text-[#0A59F7]"
                         : "text-[#191919] hover:bg-[rgba(0,0,0,0.1)] active:bg-[rgba(0,0,0,0.15)]"
                     }`}
-                    title={item ?? DESIGN_SYSTEM_NONE}
+                    title={show(item)}
                     onClick={() => {
                       props.onSelect?.(item)
                       setOpen(false)
                     }}
                   >
-                    <span class="truncate">{item ?? DESIGN_SYSTEM_NONE}</span>
+                    <span class="truncate">{show(item)}</span>
                     <Show when={props.selected === item}>
                       <IconSizeCheckmark size={14} class="ml-auto shrink-0" />
                     </Show>

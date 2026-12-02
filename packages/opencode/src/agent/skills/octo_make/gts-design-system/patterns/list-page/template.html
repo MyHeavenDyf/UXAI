@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>列表页骨架 · GTS</title>
+<link rel="stylesheet" href="../../tokens/tokens.css">
+<link rel="stylesheet" href="../../components/gts.css">
+</head>
+<body class="gts-root" style="margin:0">
+<div class="gts-app">
+  <!-- 顶部导航：标识 + 一级模块 + 右侧工具 -->
+  <header class="gts-topnav">
+    <span class="gts-brand">产品名称</span>
+    <nav class="gts-row gts-g4">
+      <a class="gts-nv gts-on" href="#">一级模块</a>
+      <a class="gts-nv" href="#">一级模块</a>
+      <a class="gts-nv" href="#">一级模块</a>
+    </nav>
+    <div class="gts-tools">
+      <button class="gts-btn gts-icon" title="帮助" aria-label="帮助"><svg class="gts-i" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .8-1 1.5V14M12 17v.5"/></svg></button>
+      <span class="gts-small">用户名</span>
+    </div>
+  </header>
+  <div class="gts-body">
+    <!-- 侧边导航：当前项用 gts-sel -->
+    <nav class="gts-sidenav" aria-label="二级导航">
+      <a class="gts-nv gts-sel" href="#"><svg class="gts-i" viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v9H4z"/></svg>当前页面</a>
+      <a class="gts-nv" href="#"><svg class="gts-i" viewBox="0 0 24 24"><path d="M3 6h7l2 2h9v11H3z"/></svg>其他页面</a>
+    </nav>
+    <main class="gts-main">
+      <!-- 页头：面包屑 + 标题 -->
+      <div class="gts-page-head">
+        <div class="gts-row gts-g8 gts-small"><a class="gts-lk" style="color:var(--color-text-secondary)" href="#">上级</a><span class="gts-muted">/</span><span>当前页面</span></div>
+        <h1 class="gts-page-title">页面标题</h1>
+      </div>
+      <!-- 内容区块：工具栏 → 表格 → 分页，彼此间距 16 -->
+      <section class="gts-section">
+        <div class="gts-toolbar">
+          <button class="gts-btn gts-primary">新建</button>
+          <button class="gts-btn gts-secondary">批量操作</button>
+          <div class="gts-right">
+            <label class="gts-input" style="width:240px"><input placeholder="搜索名称"><span class="gts-ic"><svg class="gts-i" viewBox="0 0 24 24"><path d="M11 5a6 6 0 1 0 0 12a6 6 0 1 0 0-12zM20 20l-4.5-4.5"/></svg></span></label>
+            <button class="gts-btn gts-secondary gts-icon" title="刷新" aria-label="刷新"><svg class="gts-i" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v4h-4"/></svg></button>
+          </div>
+        </div>
+        <div class="gts-table-wrap">
+          <table class="gts-table">
+            <thead><tr><th style="width:40px"><span class="gts-check"></span></th><th>名称</th><th>状态</th><th class="gts-num">数值</th><th>更新时间</th><th>操作</th></tr></thead>
+            <tbody>
+              <tr><td><span class="gts-check"></span></td><td><a class="gts-lk" href="#">对象名称</a></td><td><span class="gts-row gts-g4"><span class="gts-dot" style="background:var(--color-success)"></span>正常</span></td><td class="gts-num">12.5 GB</td><td>2026-11-18 14:32:05</td><td><span class="gts-ops"><a class="gts-lk" href="#">编辑</a><a class="gts-lk" href="#">删除</a></span></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="gts-table-foot">
+          <!-- 分页：复制 components/Pagination/README.md 的片段 -->
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+</body>
+</html>

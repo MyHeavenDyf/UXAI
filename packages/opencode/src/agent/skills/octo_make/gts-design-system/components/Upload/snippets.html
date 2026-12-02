@@ -1,0 +1,54 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>上传 Upload 片段</title>
+<link rel="stylesheet" href="../../tokens/tokens.css"><link rel="stylesheet" href="../gts.css">
+<style>body{margin:0;padding:24px}section{margin:0 0 24px}h3{margin:0 0 8px;font-size:var(--font-size-small);color:var(--color-text-secondary);font-weight:var(--font-weight-normal)}</style>
+</head><body class="gts-root">
+<h1 style="font-size:var(--font-size-medium);line-height:var(--font-line-height-medium)">上传 Upload</h1>
+<section id="variant-button--state-pending" data-combo="variant=button&amp;state=pending">
+<h3>按钮上传 · 待上传</h3>
+<!-- 片段开始 -->
+<div class="gts-col" style="gap:8px;align-items:flex-start"><button class="gts-btn gts-secondary"><svg class="gts-i" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"></path></svg>上传文件</button><span class="gts-help">支持 .zip，单个不超过 50 MB</span></div>
+<!-- 片段结束 -->
+</section>
+<section id="variant-button--state-uploading" data-combo="variant=button&amp;state=uploading">
+<h3>按钮上传 · 上传中</h3>
+<!-- 片段开始 -->
+<div class="gts-col" style="gap:8px;align-items:flex-start"><button class="gts-btn gts-secondary"><svg class="gts-i" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"></path></svg>上传文件</button><span class="gts-help">支持 .zip，单个不超过 50 MB</span><div style="width:280px"><div class="gts-row gts-g8" style=""><svg class="gts-i" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4"></path></svg><span style="flex:1">package.zip</span><span class="gts-small gts-muted">60%</span></div><div style="height:2px;margin-top:4px;background:var(--color-fill);border-radius:var(--radius-size-full)"><div style="width:60%;height:100%;background:var(--color-info);border-radius:var(--radius-size-full)"></div></div></div></div>
+<!-- 片段结束 -->
+</section>
+<section id="variant-button--state-success" data-combo="variant=button&amp;state=success">
+<h3>按钮上传 · 成功</h3>
+<!-- 片段开始 -->
+<div class="gts-col" style="gap:8px;align-items:flex-start"><button class="gts-btn gts-secondary"><svg class="gts-i" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"></path></svg>上传文件</button><span class="gts-help">支持 .zip，单个不超过 50 MB</span><div style="width:280px"><div class="gts-row gts-g8" style=""><svg class="gts-i" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4"></path></svg><span style="flex:1">package.zip</span><span style="color:var(--color-success);display:flex"><svg class="gts-i" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM8 12l3 3 5-6"></path></svg></span></div></div></div>
+<!-- 片段结束 -->
+</section>
+<section id="variant-button--state-failed" data-combo="variant=button&amp;state=failed">
+<h3>按钮上传 · 失败</h3>
+<!-- 片段开始 -->
+<div class="gts-col" style="gap:8px;align-items:flex-start"><button class="gts-btn gts-secondary"><svg class="gts-i" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"></path></svg>上传文件</button><span class="gts-help">支持 .zip，单个不超过 50 MB</span><div style="width:280px"><div class="gts-row gts-g8" style="color:var(--color-error)"><svg class="gts-i" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4"></path></svg><span style="flex:1">package.zip</span><span style="color:var(--color-error);display:flex"><svg class="gts-i" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM9 9l6 6M15 9l-6 6"></path></svg></span></div></div></div>
+<!-- 片段结束 -->
+</section>
+<section id="variant-drag--state-pending" data-combo="variant=drag&amp;state=pending">
+<h3>拖放上传 · 待上传</h3>
+<!-- 片段开始 -->
+<div class="gts-col" style="gap:8px;align-items:flex-start"><div style="width:320px;border:var(--border-width-normal) dashed var(--color-border);border-radius:var(--radius-size-normal);background:var(--color-fill);padding:24px;display:flex;flex-direction:column;align-items:center;gap:8px"><span style="color:var(--color-icon-secondary)"><svg class="gts-i gts-s24" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"></path></svg></span><span>将文件拖到此处，或 <span class="gts-lk">点击上传</span></span></div><span class="gts-help">支持 .zip，单个不超过 50 MB</span></div>
+<!-- 片段结束 -->
+</section>
+<section id="variant-drag--state-uploading" data-combo="variant=drag&amp;state=uploading">
+<h3>拖放上传 · 上传中</h3>
+<!-- 片段开始 -->
+<div class="gts-col" style="gap:8px;align-items:flex-start"><div style="width:320px;border:var(--border-width-normal) dashed var(--color-border);border-radius:var(--radius-size-normal);background:var(--color-fill);padding:24px;display:flex;flex-direction:column;align-items:center;gap:8px"><span style="color:var(--color-icon-secondary)"><svg class="gts-i gts-s24" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"></path></svg></span><span>将文件拖到此处，或 <span class="gts-lk">点击上传</span></span></div><span class="gts-help">支持 .zip，单个不超过 50 MB</span><div style="width:280px"><div class="gts-row gts-g8" style=""><svg class="gts-i" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4"></path></svg><span style="flex:1">package.zip</span><span class="gts-small gts-muted">60%</span></div><div style="height:2px;margin-top:4px;background:var(--color-fill);border-radius:var(--radius-size-full)"><div style="width:60%;height:100%;background:var(--color-info);border-radius:var(--radius-size-full)"></div></div></div></div>
+<!-- 片段结束 -->
+</section>
+<section id="variant-drag--state-success" data-combo="variant=drag&amp;state=success">
+<h3>拖放上传 · 成功</h3>
+<!-- 片段开始 -->
+<div class="gts-col" style="gap:8px;align-items:flex-start"><div style="width:320px;border:var(--border-width-normal) dashed var(--color-border);border-radius:var(--radius-size-normal);background:var(--color-fill);padding:24px;display:flex;flex-direction:column;align-items:center;gap:8px"><span style="color:var(--color-icon-secondary)"><svg class="gts-i gts-s24" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"></path></svg></span><span>将文件拖到此处，或 <span class="gts-lk">点击上传</span></span></div><span class="gts-help">支持 .zip，单个不超过 50 MB</span><div style="width:280px"><div class="gts-row gts-g8" style=""><svg class="gts-i" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4"></path></svg><span style="flex:1">package.zip</span><span style="color:var(--color-success);display:flex"><svg class="gts-i" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM8 12l3 3 5-6"></path></svg></span></div></div></div>
+<!-- 片段结束 -->
+</section>
+<section id="variant-drag--state-failed" data-combo="variant=drag&amp;state=failed">
+<h3>拖放上传 · 失败</h3>
+<!-- 片段开始 -->
+<div class="gts-col" style="gap:8px;align-items:flex-start"><div style="width:320px;border:var(--border-width-normal) dashed var(--color-border);border-radius:var(--radius-size-normal);background:var(--color-fill);padding:24px;display:flex;flex-direction:column;align-items:center;gap:8px"><span style="color:var(--color-icon-secondary)"><svg class="gts-i gts-s24" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"></path></svg></span><span>将文件拖到此处，或 <span class="gts-lk">点击上传</span></span></div><span class="gts-help">支持 .zip，单个不超过 50 MB</span><div style="width:280px"><div class="gts-row gts-g8" style="color:var(--color-error)"><svg class="gts-i" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4"></path></svg><span style="flex:1">package.zip</span><span style="color:var(--color-error);display:flex"><svg class="gts-i" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM9 9l6 6M15 9l-6 6"></path></svg></span></div></div></div>
+<!-- 片段结束 -->
+</section>
+</body></html>

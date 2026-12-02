@@ -218,6 +218,74 @@ export function deployBuiltinSkills(options?: { configDir?: string; skillsSource
   }
 }
 
+/**
+ * 把 skill 目录里的「Agent 版设计系统包」登记到 skill_config.json，让 Make 页的设计系统下拉框能选到。
+ *
+ * 判据：skill/<名称>/ 下有 OCTO_DESIGN_SYSTEM.json（规范转化 Skill「导出 Agent 版」的产物）。
+ * 只补缺失项，不改用户已有配置：
+ *   · skill[<名称>]           缺失时写入 { name, description, import: true, type: "octo_make" }
+ *   · agent.octo_make         缺失时追加 <名称>
+ *   · designSystemSkills.skillList 缺失时追加 { label: <名称> }
+ * 设计系统内容本身由 opencode 插件 octo-design-system 在会话里按需注入，这里只负责「能选到」。
+ */
+export function registerDesignSystems(options?: { configDir?: string }) {
+  const configDir = options?.configDir ?? octoConfigDir()
+  const octoSkillDir = join(configDir, "skill")
+  const skillConfigPath = join(configDir, "skill_config.json")
+  if (!existsSync(octoSkillDir)) return
+
+  try {
+    const found: Array<{ dir: string; name: string; summary: string }> = []
+    for (const entry of readdirSync(octoSkillDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue
+      const regPath = join(octoSkillDir, entry.name, "OCTO_DESIGN_SYSTEM.json")
+      if (!existsSync(regPath)) continue
+      try {
+        const reg = JSON.parse(readFileSync(regPath, "utf-8")) as { name?: string; summary?: string }
+        found.push({ dir: entry.name, name: reg.name ?? entry.name, summary: reg.summary ?? "" })
+      } catch (err) {
+        log.warn("design system register: bad OCTO_DESIGN_SYSTEM.json", regPath, err)
+      }
+    }
+    if (found.length === 0) return
+
+    type Cfg = {
+      skill?: Record<string, Record<string, unknown>>
+      agent?: Record<string, string[]>
+      designSystemSkills?: { selectedSkillName?: string; skillList?: Array<{ label: string }> }
+      [key: string]: unknown
+    }
+    const cfg: Cfg = existsSync(skillConfigPath) ? JSON.parse(readFileSync(skillConfigPath, "utf-8")) : {}
+    let updated = false
+    cfg.skill ??= {}
+    cfg.agent ??= {}
+    cfg.agent.octo_make ??= []
+    cfg.designSystemSkills ??= {}
+    cfg.designSystemSkills.skillList ??= []
+    for (const ds of found) {
+      if (!cfg.skill[ds.dir]) {
+        cfg.skill[ds.dir] = { name: ds.name, description: ds.summary, import: true, type: "octo_make" }
+        updated = true
+      }
+      if (!cfg.agent.octo_make.includes(ds.dir)) {
+        cfg.agent.octo_make.push(ds.dir)
+        updated = true
+      }
+      if (!cfg.designSystemSkills.skillList.some((s) => s.label === ds.dir)) {
+        cfg.designSystemSkills.skillList.push({ label: ds.dir })
+        updated = true
+      }
+    }
+    if (updated) {
+      mkdirSync(configDir, { recursive: true })
+      writeFileSync(skillConfigPath, JSON.stringify(cfg, null, 2), "utf-8")
+      log.log("design system register: updated", skillConfigPath, found.map((d) => d.dir))
+    }
+  } catch (err) {
+    log.warn("design system register: failed", err)
+  }
+}
+
 const OCTO_CONFIG_COPY_FILES = [
   "skills.json",
   "skill_config.json",

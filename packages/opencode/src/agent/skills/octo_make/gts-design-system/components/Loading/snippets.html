@@ -1,0 +1,42 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>加载 Loading 片段</title>
+<link rel="stylesheet" href="../../tokens/tokens.css"><link rel="stylesheet" href="../gts.css">
+<style>body{margin:0;padding:24px}section{margin:0 0 24px}h3{margin:0 0 8px;font-size:var(--font-size-small);color:var(--color-text-secondary);font-weight:var(--font-weight-normal)}</style>
+</head><body class="gts-root">
+<h1 style="font-size:var(--font-size-medium);line-height:var(--font-line-height-medium)">加载 Loading</h1>
+<section id="variant-local--state-loading" data-combo="variant=local&amp;state=loading">
+<h3>二级局部加载 · 加载中</h3>
+<!-- 片段开始 -->
+<div style="width:280px;height:120px;border-radius:var(--radius-size-medium);background:var(--color-fill);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px"><svg width="32" height="32" viewBox="0 0 24 24" style="flex:none"><circle cx="12" cy="12" r="9" fill="none" stroke="var(--color-fill)" stroke-width="2.5"></circle><path d="M12 3a9 9 0 0 1 9 9" fill="none" stroke="var(--color-brand)" stroke-width="2.5" stroke-linecap="round"></path></svg><span class="gts-muted">加载中…</span></div>
+<!-- 片段结束 -->
+</section>
+<section id="variant-local--state-done" data-combo="variant=local&amp;state=done">
+<h3>二级局部加载 · 完成</h3>
+<!-- 片段开始 -->
+<div style="width:280px;height:120px;border-radius:var(--radius-size-medium);background:var(--color-fill);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px"><span>共 4 台实例</span></div>
+<!-- 片段结束 -->
+</section>
+<section id="variant-local--state-failed" data-combo="variant=local&amp;state=failed">
+<h3>二级局部加载 · 失败</h3>
+<!-- 片段开始 -->
+<div style="width:280px;height:120px;border-radius:var(--radius-size-medium);background:var(--color-fill);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px"><span style="color:var(--color-error);display:flex"><svg class="gts-i" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM9 9l6 6M15 9l-6 6"></path></svg></span><span>加载失败，<span class="gts-lk">重试</span></span></div>
+<!-- 片段结束 -->
+</section>
+<section id="variant-button--state-loading" data-combo="variant=button&amp;state=loading">
+<h3>按钮加载 · 加载中</h3>
+<!-- 片段开始 -->
+<button class="gts-btn gts-primary" style="opacity:.8"><span class="gts-spin"></span>提交中</button>
+<!-- 片段结束 -->
+</section>
+<section id="variant-button--state-done" data-combo="variant=button&amp;state=done">
+<h3>按钮加载 · 完成</h3>
+<!-- 片段开始 -->
+<button class="gts-btn gts-primary">提交</button>
+<!-- 片段结束 -->
+</section>
+<section id="variant-button--state-failed" data-combo="variant=button&amp;state=failed">
+<h3>按钮加载 · 失败</h3>
+<!-- 片段开始 -->
+<span class="gts-row gts-g8"><button class="gts-btn gts-primary">重新提交</button><span style="color:var(--color-error)" class="gts-small">提交失败</span></span>
+<!-- 片段结束 -->
+</section>
+</body></html>

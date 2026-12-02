@@ -1,0 +1,103 @@
+{
+  "schema": "octo-design-system/0.1",
+  "id": "gts",
+  "name": "GTS 设计系统",
+  "version": "2.3.0-agent.2",
+  "domain": "GTS PC 端软件（Console、作业、数据页面、Portal）",
+  "summary": "GTS PC 端界面：中性色为主体，系统高亮蓝 #0067D1 表达交互、选中和焦点；默认浅色；4px 间距基数；1440px 参考画布。",
+  "output": "html-prototype",
+  "routing": {
+    "by": "model",
+    "rendered": "platform",
+    "note": "用户选中本设计系统时，平台插件 octo-design-system 用通用规则加上本文件的 name、summary、knowledge、workflows 渲染一段约 700 字的说明，每轮拼进系统提示；意图由生成模型按规则判断。各设计系统不用自己写提示词。"
+  },
+  "knowledge": {
+    "entry": "SKILL.md",
+    "guide": "README.md",
+    "tokensCss": "tokens/tokens.css",
+    "tokensRef": "tokens/tokens.md",
+    "componentsCss": "components/gts.css",
+    "components": "components/index.md",
+    "patterns": "patterns/index.md",
+    "check": "scripts/check.mjs"
+  },
+  "loading": {
+    "L0": {
+      "meaning": "闲聊或与界面无关",
+      "load": [],
+      "example": "Hi、谢谢、帮我写周报"
+    },
+    "L1": {
+      "meaning": "询问规范（颜色、字号、组件用法）",
+      "load": [
+        "README.md"
+      ],
+      "onDemand": [
+        "tokens/tokens.md",
+        "components/index.md",
+        "components/*/README.md"
+      ],
+      "example": "主色是多少、斑马纹用哪个 token"
+    },
+    "L2": {
+      "meaning": "生成或修改 HTML 原型",
+      "load": [
+        "SKILL.md",
+        "README.md",
+        "components/index.md",
+        "patterns/index.md"
+      ],
+      "onDemand": [
+        "components/*/README.md",
+        "components/*/snippets.html",
+        "patterns/*/template.html",
+        "tokens/tokens.md"
+      ],
+      "after": [
+        "scripts/check.mjs"
+      ],
+      "example": "做一个告警列表页、把按钮换成红色"
+    },
+    "L3": {
+      "meaning": "专项工作流",
+      "load": [
+        "workflows 里 by=source-skill 的 skill"
+      ],
+      "example": "贴 Pixso 链接要求还原、写 PRD"
+    }
+  },
+  "workflows": [
+    {
+      "id": "generate-prototype",
+      "by": "platform",
+      "level": "L2",
+      "when": "生成或修改页面、组件的 HTML 原型"
+    },
+    {
+      "id": "spec-qa",
+      "by": "platform",
+      "level": "L1",
+      "when": "询问 GTS 的颜色、字号、间距、组件用法"
+    },
+    {
+      "id": "(示例) pixso-to-component",
+      "by": "source-skill",
+      "skill": "<源 Skill 名称>",
+      "level": "L3",
+      "when": "带 pixso.cn 链接且有 item-id，要求还原组件",
+      "note": "GTS 没有源 Skill，此条仅示意格式，插件渲染规则时会跳过"
+    }
+  ],
+  "source": {
+    "spec": "gts设计规范（Markdown）",
+    "converter": "规范转化 Skill v4",
+    "human": "../GTS-预览站/index.html"
+  },
+  "octo": {
+    "skillName": "gts-design-system",
+    "installTo": "~/.config/octo/skill/gts-design-system/",
+    "skillConfig": "skill_config.json：skill 里登记 gts-design-system（type=octo_make, import=true），designSystemSkills.skillList 加 {label:'gts-design-system'}",
+    "mode1": "不改代码：选中后首条消息自动加载 SKILL.md，SKILL.md 开头的意图规则决定读多少",
+    "mode2": "插件 octo-design-system.ts：每轮按本登记文件渲染通用规则拼进系统提示，前端不再自动加 @skill，支持会话内切换"
+  }
+}

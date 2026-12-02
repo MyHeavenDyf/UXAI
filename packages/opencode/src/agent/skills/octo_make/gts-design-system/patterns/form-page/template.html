@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>表单页骨架 · GTS</title>
+<link rel="stylesheet" href="../../tokens/tokens.css">
+<link rel="stylesheet" href="../../components/gts.css">
+</head>
+<body class="gts-root" style="margin:0">
+<div class="gts-app">
+  <header class="gts-topnav"><span class="gts-brand">产品名称</span></header>
+  <div class="gts-body">
+    <main class="gts-main">
+      <div class="gts-page-head">
+        <div class="gts-row gts-g8 gts-small"><a class="gts-lk" style="color:var(--color-text-secondary)" href="#">列表</a><span class="gts-muted">/</span><span>新建</span></div>
+        <h1 class="gts-page-title">新建对象</h1>
+      </div>
+      <!-- 每个分组一个区块；单列表单，标签在上，字段组间距 20 -->
+      <section class="gts-section">
+        <h2 class="gts-section-title">基本信息</h2>
+        <form class="gts-form" style="max-width:640px">
+          <div class="gts-field">
+            <label><span class="gts-req">*</span>名称</label>
+            <span class="gts-input" style="width:100%"><input placeholder="请输入名称"></span>
+            <span class="gts-help">1～64 个字符</span>
+          </div>
+          <div class="gts-field">
+            <label>描述</label>
+            <span class="gts-input gts-area" style="width:100%"><textarea rows="3" placeholder="请输入描述"></textarea></span>
+          </div>
+        </form>
+      </section>
+      <!-- 单列表单的按钮组：内容底部左对齐，主要按钮在左 -->
+      <div class="gts-row">
+        <button class="gts-btn gts-primary">确定</button>
+        <button class="gts-btn gts-secondary">取消</button>
+      </div>
+    </main>
+  </div>
+</div>
+</body>
+</html>

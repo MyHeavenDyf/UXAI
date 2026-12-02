@@ -33,6 +33,9 @@ import { OctoInsightDispatchPlugin } from "../agent/octo-insight-dispatch"
 // octo 自有 server 插件:shell 调用注入根会话 id 与工作区目录(fastui skill 定位工程用)。
 // 见 ../agent/octo-shell-context.ts、SPEC-DES-008。
 import { OctoShellContextPlugin } from "../agent/octo-shell-context"
+// octo 自有 server 插件:Make 会话选中设计系统时,每轮按通用规则 + 该设计系统登记文件
+// (OCTO_DESIGN_SYSTEM.json)渲染一段说明拼进系统提示;支持会话内切换。见 ../agent/octo-design-system.ts。
+import { OctoDesignSystemPlugin } from "../agent/octo-design-system"
 import { Effect, Layer, Context, Stream } from "effect"
 import { EffectBridge } from "@/effect/bridge"
 import { InstanceState } from "@/effect/instance-state"
@@ -85,6 +88,7 @@ const INTERNAL_PLUGINS: PluginInstance[] = [
   OctoTaskSerializePlugin,
   OctoInsightDispatchPlugin,
   OctoShellContextPlugin,
+  OctoDesignSystemPlugin,
 ]
 
 function isServerPlugin(value: unknown): value is PluginInstance {

@@ -125,6 +125,57 @@ describe("deployBuiltinSkills", () => {
   })
 })
 
+describe("registerDesignSystems", () => {
+  function makePack(configDir: string, name: string, reg: unknown) {
+    writeFileSync(join(dir(join(configDir.slice(root.length + 1), "skill", name)), "SKILL.md"), `---\nname: ${name}\n---\n`)
+    writeJson(join(configDir, "skill", name, "OCTO_DESIGN_SYSTEM.json"), reg)
+  }
+
+  test("有登记文件的包写进 skill / agent / designSystemSkills，普通 skill 不登记", () => {
+    const configDir = dir("ds-new")
+    makePack(configDir, "gts-design-system", { name: "GTS 设计系统", summary: "中性色为主" })
+    mkdirSync(join(configDir, "skill", "plain-skill"), { recursive: true })
+    writeFileSync(join(configDir, "skill", "plain-skill", "SKILL.md"), "x")
+
+    Migrate.registerDesignSystems({ configDir })
+
+    const cfg = readJson(join(configDir, "skill_config.json"))
+    expect(cfg.skill["gts-design-system"]).toEqual({ name: "GTS 设计系统", description: "中性色为主", import: true, type: "octo_make" })
+    expect(cfg.agent.octo_make).toEqual(["gts-design-system"])
+    expect(cfg.designSystemSkills.skillList).toEqual([{ label: "gts-design-system" }])
+    expect(cfg.skill["plain-skill"]).toBeUndefined()
+  })
+
+  test("只补缺失项，不改用户已有配置，重复运行不重复追加", () => {
+    const configDir = dir("ds-merge")
+    makePack(configDir, "gts-design-system", { name: "GTS 设计系统" })
+    writeJson(join(configDir, "skill_config.json"), {
+      skill: { "gts-design-system": { name: "我改过的名字", import: false } },
+      agent: { octo_make: ["html-prototype"] },
+      panel: { octo_make: [{ label: "html-prototype" }] },
+      designSystemSkills: { selectedSkillName: "ICT3.1", skillList: [{ label: "ICT3.1" }] },
+    })
+
+    Migrate.registerDesignSystems({ configDir })
+    Migrate.registerDesignSystems({ configDir })
+
+    const cfg = readJson(join(configDir, "skill_config.json"))
+    expect(cfg.skill["gts-design-system"]).toEqual({ name: "我改过的名字", import: false })
+    expect(cfg.agent.octo_make).toEqual(["html-prototype", "gts-design-system"])
+    expect(cfg.panel).toEqual({ octo_make: [{ label: "html-prototype" }] })
+    expect(cfg.designSystemSkills).toEqual({ selectedSkillName: "ICT3.1", skillList: [{ label: "ICT3.1" }, { label: "gts-design-system" }] })
+  })
+
+  test("没有设计系统包时不创建 skill_config.json", () => {
+    const configDir = dir("ds-none")
+    mkdirSync(join(configDir, "skill", "plain-skill"), { recursive: true })
+
+    Migrate.registerDesignSystems({ configDir })
+
+    expect(existsSync(join(configDir, "skill_config.json"))).toBe(false)
+  })
+})
+
 describe("migrateLegacyOctoConfig", () => {
   function makeLegacy(base: string): string {
     mkdirSync(join(base, "skill", "user-skill"), { recursive: true })

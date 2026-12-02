@@ -106,6 +106,7 @@ import {
   migrateAppId,
   deploySkillsJson,
   deployBuiltinSkills,
+  registerDesignSystems,
   deployProtoTools,
   deployResourceLibraryScripts,
   deployRipgrep,
@@ -263,6 +264,8 @@ function setupApp() {
       migrateLegacyOctoConfig({ rescueDir: join(userDataPath, "xdg-config", "octo") })
       deploySkillsJson()
       deployBuiltinSkills()
+      // 必须在 deployBuiltinSkills 之后:登记的是已部署到 skill 目录的设计系统包
+      registerDesignSystems()
       deployProtoTools()
       await deployResourceLibraryScripts()
       deployRipgrep()

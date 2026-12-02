@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>告警管理 · GTS 原型</title>
+<!-- Prompt：帮我做一个告警管理列表页，能按级别筛选、批量确认 -->
+<link rel="stylesheet" href="../tokens/tokens.css">
+<link rel="stylesheet" href="../components/gts.css">
+<style>
+  /* 页面私有布局（只写布局，颜色等全部用 Token） */
+  .page-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-size-16)}
+  .page-kpi{background:var(--color-bg-2);border-radius:var(--radius-size-medium);padding:var(--space-size-16) var(--space-size-20);display:flex;align-items:center;justify-content:space-between;border:var(--border-width-normal) solid transparent;cursor:pointer}
+  .page-kpi[aria-pressed="true"]{border-color:var(--color-brand)}
+  .page-kpi .page-kpi-label{display:flex;align-items:center;gap:var(--space-size-8);color:var(--color-text-secondary)}
+  .page-selected{color:var(--color-text-secondary)}
+  .page-name{max-width:280px;overflow:hidden;text-overflow:ellipsis}
+</style>
+</head>
+<body class="gts-root" style="margin:0">
+<div class="gts-app">
+  <header class="gts-topnav">
+    <span class="gts-brand">运维中心</span>
+    <nav class="gts-row gts-g4">
+      <a class="gts-nv" href="#">总览</a>
+      <a class="gts-nv" href="#">资源</a>
+      <a class="gts-nv gts-on" href="#">监控</a>
+      <a class="gts-nv" href="#">运维</a>
+    </nav>
+    <div class="gts-tools">
+      <button class="gts-btn gts-icon" title="通知" aria-label="通知"><svg class="gts-i" viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20h4"/></svg></button>
+      <span class="gts-small">admin</span>
+    </div>
+  </header>
+  <div class="gts-body">
+    <nav class="gts-sidenav" aria-label="监控导航">
+      <a class="gts-nv" href="#"><svg class="gts-i" viewBox="0 0 24 24"><path d="M4 19V5M4 19h16M8 15l4-4 3 3 5-6"/></svg>监控大盘</a>
+      <a class="gts-nv gts-sel" href="#"><svg class="gts-i" viewBox="0 0 24 24"><path d="M12 4l9 16H3zM12 10v4M12 17v.5"/></svg>告警管理</a>
+      <a class="gts-nv" href="#"><svg class="gts-i" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>告警规则</a>
+      <a class="gts-nv" href="#"><svg class="gts-i" viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20h4"/></svg>通知策略</a>
+    </nav>
+    <main class="gts-main">
+      <div class="gts-page-head">
+        <div class="gts-row gts-g8 gts-small"><a class="gts-lk" style="color:var(--color-text-secondary)" href="#">监控</a><span class="gts-muted">/</span><span>告警管理</span></div>
+        <h1 class="gts-page-title">告警管理</h1>
+      </div>
+
+      <!-- 按级别的未确认数量：点击即筛选 -->
+      <div class="page-kpis" id="kpis"></div>
+
+      <section class="gts-section">
+        <div class="gts-toolbar">
+          <span class="gts-seg" id="statusSeg" role="tablist" aria-label="处理状态">
+            <span class="gts-on" data-status="all">全部</span><span data-status="未确认">未确认</span><span data-status="已确认">已确认</span><span data-status="已清除">已清除</span>
+          </span>
+          <button class="gts-btn gts-secondary gts-disabled" id="batchBtn" disabled>批量确认</button>
+          <span class="page-selected gts-small" id="selInfo">未选择告警</span>
+          <div class="gts-right">
+            <span class="gts-input" style="width:240px"><span class="gts-v">最近 24 小时</span><span class="gts-ic"><svg class="gts-i" viewBox="0 0 24 24"><path d="M4 6h16v14H4zM4 10h16M9 4v4M15 4v4"/></svg></span></span>
+            <label class="gts-input" style="width:240px"><input id="kw" placeholder="搜索告警名称或告警源"><span class="gts-ic"><svg class="gts-i" viewBox="0 0 24 24"><path d="M11 5a6 6 0 1 0 0 12a6 6 0 1 0 0-12zM20 20l-4.5-4.5"/></svg></span></label>
+            <button class="gts-btn gts-secondary gts-icon" title="刷新" aria-label="刷新"><svg class="gts-i" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v4h-4"/></svg></button>
+            <button class="gts-btn gts-secondary gts-icon" title="导出" aria-label="导出"><svg class="gts-i" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg></button>
+          </div>
+        </div>
+
+        <div class="gts-table-wrap">
+          <table class="gts-table">
+            <thead><tr>
+              <th style="width:40px"><span class="gts-check" id="checkAll" role="checkbox" aria-label="全选"></span></th>
+              <th style="width:96px">级别</th><th>告警名称</th><th>告警源</th><th>发生时间</th><th class="gts-num">持续时长</th><th>处理状态</th><th style="width:120px">操作</th>
+            </tr></thead>
+            <tbody id="rows"></tbody>
+          </table>
+          <div class="gts-empty" id="empty" hidden>
+            <span>未找到符合条件的结果</span>
+            <button class="gts-btn gts-text" id="clearBtn">清除筛选</button>
+          </div>
+        </div>
+
+        <div class="gts-table-foot">
+          <div class="gts-row gts-g4"><span class="gts-pg gts-dis"><svg class="gts-i gts-s14" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"></path></svg></span><span class="gts-pg gts-sel">1</span><span class="gts-pg">2</span><span class="gts-pg">3</span><span class="gts-pg">4</span><span class="gts-pg">5</span><span class="gts-pg"><svg class="gts-i gts-s14" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"></path></svg></span><span class="gts-muted gts-small" style="margin-left:8px" id="total">共 0 条</span><span class="gts-input" style="width:100px;height:24px"><span class="gts-v gts-small">10 条/页</span><span class="gts-ic"><svg class="gts-i gts-s14" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"></path></svg></span></span></div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+<script>
+const LEVELS = [
+  { key: '紧急', token: '--color-alert-urgent' },
+  { key: '重要', token: '--color-alert-primary' },
+  { key: '次要', token: '--color-alert-secondary' },
+  { key: '提示', token: '--color-alert-running' },
+];
+const data = [
+  ['紧急', 'CPU 使用率持续超过 95%', 'web-prod-03（10.21.4.17）', '2026-11-18 14:32:05', '18 分钟', '未确认'],
+  ['紧急', '数据库主备复制中断', 'db-core-01', '2026-11-18 14:05:41', '45 分钟', '未确认'],
+  ['重要', '磁盘使用率超过 85%', 'log-store-02 /data', '2026-11-18 13:50:12', '1 小时 0 分', '未确认'],
+  ['重要', '接口 P99 时延超过 800 ms', 'order-api', '2026-11-18 13:21:09', '1 小时 29 分', '已确认'],
+  ['次要', '证书将在 14 天后到期', 'gateway.example.com', '2026-11-18 11:00:00', '3 小时 50 分', '未确认'],
+  ['次要', '备份任务耗时超过阈值', 'backup-job-nightly', '2026-11-18 03:12:44', '11 小时 38 分', '已确认'],
+  ['提示', '节点完成自动扩容', 'k8s-pool-b', '2026-11-18 10:44:30', '—', '已清除'],
+  ['重要', '内存使用率超过 90%', 'cache-redis-02', '2026-11-18 12:58:17', '1 小时 52 分', '未确认'],
+  ['提示', '配置变更待生效', 'nginx-edge-01', '2026-11-18 09:30:02', '—', '已确认'],
+  ['次要', '网卡丢包率 0.8%', 'switch-agg-07 Eth1/0/12', '2026-11-18 08:15:26', '6 小时 35 分', '未确认'],
+].map((r, i) => ({ id: i, level: r[0], name: r[1], src: r[2], time: r[3], dur: r[4], status: r[5] }));
+
+const state = { level: null, status: 'all', kw: '', sel: new Set() };
+const CHECK = '<svg class="gts-i gts-s14" viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"></path></svg>';
+const STATUS_TOKEN = { '未确认': '--color-alert', '已确认': '--color-info', '已清除': '--color-none' };
+const $ = (s) => document.querySelector(s);
+
+function visible() {
+  return data.filter(d => (!state.level || d.level === state.level) && (state.status === 'all' || d.status === state.status)
+    && (!state.kw || (d.name + d.src).toLowerCase().includes(state.kw.toLowerCase())));
+}
+function render() {
+  $('#kpis').innerHTML = LEVELS.map(l => {
+    const n = data.filter(d => d.level === l.key && d.status === '未确认').length;
+    return `<div class="page-kpi" role="button" aria-pressed="${state.level === l.key}" data-level="${l.key}">
+      <span class="page-kpi-label"><span class="gts-dot" style="background:var(${l.token})"></span>${l.key}告警 · 未确认</span>
+      <span class="gts-kpi"><span class="gts-kpi-value">${n}</span></span></div>`;
+  }).join('');
+  const rows = visible();
+  $('#rows').innerHTML = rows.map(d => {
+    const lv = LEVELS.find(l => l.key === d.level);
+    const on = state.sel.has(d.id);
+    return `<tr class="${on ? 'gts-sel' : ''}" data-id="${d.id}">
+      <td><span class="gts-check ${on ? 'gts-on' : ''}" role="checkbox" aria-checked="${on}">${on ? CHECK : ''}</span></td>
+      <td><span class="gts-tg" style="border-color:var(--color-border)"><span class="gts-dot" style="background:var(${lv.token})"></span>${d.level}</span></td>
+      <td><a class="gts-lk page-name" href="#" title="${d.name}">${d.name}</a></td>
+      <td>${d.src}</td><td>${d.time}</td><td class="gts-num">${d.dur}</td>
+      <td><span class="gts-row gts-g4"><span class="gts-dot" style="background:var(${STATUS_TOKEN[d.status]})"></span>${d.status}</span></td>
+      <td><span class="gts-ops">${d.status === '未确认' ? '<a class="gts-lk" href="#" data-ack>确认</a>' : '<span class="gts-lk gts-disabled">确认</span>'}<a class="gts-lk" href="#">详情</a></span></td></tr>`;
+  }).join('');
+  $('#empty').hidden = rows.length > 0;
+  $('#total').textContent = `共 ${rows.length} 条`;
+  const ids = rows.map(r => r.id), nSel = ids.filter(i => state.sel.has(i)).length;
+  const all = $('#checkAll');
+  all.className = 'gts-check' + (nSel && nSel === ids.length ? ' gts-on' : nSel ? ' gts-half' : '');
+  all.innerHTML = nSel && nSel === ids.length ? CHECK : '';
+  const btn = $('#batchBtn');
+  btn.disabled = !state.sel.size; btn.classList.toggle('gts-disabled', !state.sel.size);
+  $('#selInfo').textContent = state.sel.size ? `已选 ${state.sel.size} 条告警` : '未选择告警';
+  document.querySelectorAll('#statusSeg span').forEach(s => s.classList.toggle('gts-on', s.dataset.status === state.status));
+}
+document.addEventListener('click', (e) => {
+  const kpi = e.target.closest('.page-kpi');
+  if (kpi) { state.level = state.level === kpi.dataset.level ? null : kpi.dataset.level; state.sel.clear(); return render(); }
+  const seg = e.target.closest('#statusSeg span');
+  if (seg) { state.status = seg.dataset.status; state.sel.clear(); return render(); }
+  if (e.target.closest('#checkAll')) {
+    const ids = visible().map(r => r.id), allOn = ids.every(i => state.sel.has(i));
+    ids.forEach(i => allOn ? state.sel.delete(i) : state.sel.add(i)); return render();
+  }
+  const ck = e.target.closest('tbody .gts-check');
+  if (ck) { const id = +ck.closest('tr').dataset.id; state.sel.has(id) ? state.sel.delete(id) : state.sel.add(id); return render(); }
+  const ack = e.target.closest('[data-ack]');
+  if (ack) { e.preventDefault(); data[+ack.closest('tr').dataset.id].status = '已确认'; return render(); }
+  if (e.target.closest('#batchBtn') && state.sel.size) { state.sel.forEach(i => { if (data[i].status === '未确认') data[i].status = '已确认'; }); state.sel.clear(); return render(); }
+  if (e.target.closest('#clearBtn')) { Object.assign(state, { level: null, status: 'all', kw: '' }); $('#kw').value = ''; return render(); }
+});
+$('#kw').addEventListener('input', (e) => { state.kw = e.target.value.trim(); render(); });
+render();
+</script>
+</body>
+</html>

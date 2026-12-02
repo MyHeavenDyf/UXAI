@@ -1,0 +1,36 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>级联选择器 Dropdown 片段</title>
+<link rel="stylesheet" href="../../tokens/tokens.css"><link rel="stylesheet" href="../gts.css">
+<style>body{margin:0;padding:24px}section{margin:0 0 24px}h3{margin:0 0 8px;font-size:var(--font-size-small);color:var(--color-text-secondary);font-weight:var(--font-weight-normal)}</style>
+</head><body class="gts-root">
+<h1 style="font-size:var(--font-size-medium);line-height:var(--font-line-height-medium)">级联选择器 Dropdown</h1>
+<section id="state-default" data-combo="state=default">
+<h3>默认</h3>
+<!-- 片段开始 -->
+<span class="gts-input" style="width:280px"><span class="gts-ph">请选择可用区</span><span class="gts-ic"><svg class="gts-i gts-s14" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"></path></svg></span></span>
+<!-- 片段结束 -->
+</section>
+<section id="state-hover" data-combo="state=hover">
+<h3>悬停</h3>
+<!-- 片段开始 -->
+<span class="gts-input gts-hover" style="width:280px"><span class="gts-ph">请选择可用区</span><span class="gts-ic"><svg class="gts-i gts-s14" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"></path></svg></span></span>
+<!-- 片段结束 -->
+</section>
+<section id="state-open" data-combo="state=open">
+<h3>展开</h3>
+<!-- 片段开始 -->
+<div class="gts-col" style="gap:4px"><span class="gts-input gts-focus" style="width:280px"><span class="gts-ph">请选择可用区</span><span class="gts-ic"><svg class="gts-i gts-s14" viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"></path></svg></span></span><div class="gts-panel" style="display:flex;padding:0;width:max-content"><div class="gts-panel" style="min-width:120px;box-shadow:none;border-right:var(--border-width-normal) solid var(--color-border-separator);border-radius:0"><div class="gts-item gts-sel">华北<span class="gts-r"><svg class="gts-i gts-s14" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"></path></svg></span></div><div class="gts-item">华东<span class="gts-r"><svg class="gts-i gts-s14" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"></path></svg></span></div></div><div class="gts-panel" style="min-width:120px;box-shadow:none;border-right:var(--border-width-normal) solid var(--color-border-separator);border-radius:0"><div class="gts-item gts-sel">北京<span class="gts-r"><svg class="gts-i gts-s14" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"></path></svg></span></div><div class="gts-item">天津<span class="gts-r"><svg class="gts-i gts-s14" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"></path></svg></span></div></div><div class="gts-panel" style="min-width:120px;box-shadow:none;border-right:var(--border-width-normal) solid var(--color-border-separator);border-radius:0"><div class="gts-item">可用区 1</div><div class="gts-item">可用区 2</div></div></div></div>
+<!-- 片段结束 -->
+</section>
+<section id="state-selected" data-combo="state=selected">
+<h3>选中</h3>
+<!-- 片段开始 -->
+<span class="gts-input" style="width:280px"><span class="gts-v">华北 / 北京 / 可用区 1</span><span class="gts-ic"><svg class="gts-i gts-s14" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"></path></svg></span></span>
+<!-- 片段结束 -->
+</section>
+<section id="state-disabled" data-combo="state=disabled">
+<h3>禁用</h3>
+<!-- 片段开始 -->
+<span class="gts-input gts-disabled" style="width:280px"><span class="gts-ph">请选择可用区</span><span class="gts-ic"><svg class="gts-i gts-s14" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"></path></svg></span></span>
+<!-- 片段结束 -->
+</section>
+</body></html>

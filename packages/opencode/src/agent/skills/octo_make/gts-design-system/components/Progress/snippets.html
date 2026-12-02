@@ -1,0 +1,66 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>进度条 Progress 片段</title>
+<link rel="stylesheet" href="../../tokens/tokens.css"><link rel="stylesheet" href="../gts.css">
+<style>body{margin:0;padding:24px}section{margin:0 0 24px}h3{margin:0 0 8px;font-size:var(--font-size-small);color:var(--color-text-secondary);font-weight:var(--font-weight-normal)}</style>
+</head><body class="gts-root">
+<h1 style="font-size:var(--font-size-medium);line-height:var(--font-line-height-medium)">进度条 Progress</h1>
+<section id="variant-line--state-idle" data-combo="variant=line&amp;state=idle">
+<h3>线性进度条 · 未加载</h3>
+<!-- 片段开始 -->
+<div class="gts-st-none" style="width:280px"><div class="gts-row gts-small" style="justify-content:space-between;margin-bottom:8px"><span>等待上传</span><span class="gts-muted">0%</span></div><div style="height:6px;border-radius:var(--radius-size-full);background:var(--color-fill)"><div style="width:0%;height:100%;border-radius:var(--radius-size-full);background:var(--st)"></div></div></div>
+<!-- 片段结束 -->
+</section>
+<section id="variant-line--state-loading" data-combo="variant=line&amp;state=loading">
+<h3>线性进度条 · 加载中</h3>
+<!-- 片段开始 -->
+<div class="gts-st-info" style="width:280px"><div class="gts-row gts-small" style="justify-content:space-between;margin-bottom:8px"><span>上传中</span><span class="gts-muted">45%</span></div><div style="height:6px;border-radius:var(--radius-size-full);background:var(--color-fill)"><div style="width:45%;height:100%;border-radius:var(--radius-size-full);background:var(--st)"></div></div></div>
+<!-- 片段结束 -->
+</section>
+<section id="variant-line--state-done" data-combo="variant=line&amp;state=done">
+<h3>线性进度条 · 加载完成</h3>
+<!-- 片段开始 -->
+<div class="gts-st-success" style="width:280px"><div class="gts-row gts-small" style="justify-content:space-between;margin-bottom:8px"><span>上传完成</span><span class="gts-muted">100%</span></div><div style="height:6px;border-radius:var(--radius-size-full);background:var(--color-fill)"><div style="width:100%;height:100%;border-radius:var(--radius-size-full);background:var(--st)"></div></div></div>
+<!-- 片段结束 -->
+</section>
+<section id="variant-line--state-abnormal" data-combo="variant=line&amp;state=abnormal">
+<h3>线性进度条 · 加载异常</h3>
+<!-- 片段开始 -->
+<div class="gts-st-warning" style="width:280px"><div class="gts-row gts-small" style="justify-content:space-between;margin-bottom:8px"><span>网络波动，重试中</span><span class="gts-muted">70%</span></div><div style="height:6px;border-radius:var(--radius-size-full);background:var(--color-fill)"><div style="width:70%;height:100%;border-radius:var(--radius-size-full);background:var(--st)"></div></div></div>
+<!-- 片段结束 -->
+</section>
+<section id="variant-line--state-failed" data-combo="variant=line&amp;state=failed">
+<h3>线性进度条 · 加载失败</h3>
+<!-- 片段开始 -->
+<div class="gts-st-error" style="width:280px"><div class="gts-row gts-small" style="justify-content:space-between;margin-bottom:8px"><span>上传失败</span><span class="gts-muted">70%</span></div><div style="height:6px;border-radius:var(--radius-size-full);background:var(--color-fill)"><div style="width:70%;height:100%;border-radius:var(--radius-size-full);background:var(--st)"></div></div></div>
+<!-- 片段结束 -->
+</section>
+<section id="variant-ring--state-idle" data-combo="variant=ring&amp;state=idle">
+<h3>环形进度条 · 未加载</h3>
+<!-- 片段开始 -->
+<div class="gts-st-none" style="position:relative;width:56px;height:56px"><svg width="56" height="56" viewBox="0 0 48 48"><circle cx="24" cy="24" r="20" fill="none" stroke="var(--color-fill)" stroke-width="4"></circle><circle cx="24" cy="24" r="20" fill="none" stroke="var(--st)" stroke-width="4" stroke-linecap="round" stroke-dasharray="0.0 125.7" transform="rotate(-90 24 24)"></circle></svg><span class="gts-small" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center">0%</span></div>
+<!-- 片段结束 -->
+</section>
+<section id="variant-ring--state-loading" data-combo="variant=ring&amp;state=loading">
+<h3>环形进度条 · 加载中</h3>
+<!-- 片段开始 -->
+<div class="gts-st-info" style="position:relative;width:56px;height:56px"><svg width="56" height="56" viewBox="0 0 48 48"><circle cx="24" cy="24" r="20" fill="none" stroke="var(--color-fill)" stroke-width="4"></circle><circle cx="24" cy="24" r="20" fill="none" stroke="var(--st)" stroke-width="4" stroke-linecap="round" stroke-dasharray="56.5 125.7" transform="rotate(-90 24 24)"></circle></svg><span class="gts-small" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center">45%</span></div>
+<!-- 片段结束 -->
+</section>
+<section id="variant-ring--state-done" data-combo="variant=ring&amp;state=done">
+<h3>环形进度条 · 加载完成</h3>
+<!-- 片段开始 -->
+<div class="gts-st-success" style="position:relative;width:56px;height:56px"><svg width="56" height="56" viewBox="0 0 48 48"><circle cx="24" cy="24" r="20" fill="none" stroke="var(--color-fill)" stroke-width="4"></circle><circle cx="24" cy="24" r="20" fill="none" stroke="var(--st)" stroke-width="4" stroke-linecap="round" stroke-dasharray="125.7 125.7" transform="rotate(-90 24 24)"></circle></svg><span class="gts-small" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center">100%</span></div>
+<!-- 片段结束 -->
+</section>
+<section id="variant-ring--state-abnormal" data-combo="variant=ring&amp;state=abnormal">
+<h3>环形进度条 · 加载异常</h3>
+<!-- 片段开始 -->
+<div class="gts-st-warning" style="position:relative;width:56px;height:56px"><svg width="56" height="56" viewBox="0 0 48 48"><circle cx="24" cy="24" r="20" fill="none" stroke="var(--color-fill)" stroke-width="4"></circle><circle cx="24" cy="24" r="20" fill="none" stroke="var(--st)" stroke-width="4" stroke-linecap="round" stroke-dasharray="88.0 125.7" transform="rotate(-90 24 24)"></circle></svg><span class="gts-small" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center">70%</span></div>
+<!-- 片段结束 -->
+</section>
+<section id="variant-ring--state-failed" data-combo="variant=ring&amp;state=failed">
+<h3>环形进度条 · 加载失败</h3>
+<!-- 片段开始 -->
+<div class="gts-st-error" style="position:relative;width:56px;height:56px"><svg width="56" height="56" viewBox="0 0 48 48"><circle cx="24" cy="24" r="20" fill="none" stroke="var(--color-fill)" stroke-width="4"></circle><circle cx="24" cy="24" r="20" fill="none" stroke="var(--st)" stroke-width="4" stroke-linecap="round" stroke-dasharray="88.0 125.7" transform="rotate(-90 24 24)"></circle></svg><span class="gts-small" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center">70%</span></div>
+<!-- 片段结束 -->
+</section>
+</body></html>

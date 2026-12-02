@@ -1938,17 +1938,27 @@ const sessionMessagesLoaded = createMemo(() => {
     return preset && designSystemOptions().includes(preset) ? preset : null
   })
 
-  // 存量对话页展示：创建会话时选中的设计系统 —— handleSubmit 发送时把选中项写入首条
-  // 用户消息 text part 的 metadata.designSystem，
+  // 会话内的设计系统：handleSubmit 每次发送都把当时的选择写进用户消息 text part 的
+  // metadata.designSystem（设计系统名，或 DESIGN_SYSTEM_NONE）。当前值 = 本会话里尚未发送的改选，
+  // 否则取最近一条带记录的用户消息。后端插件 octo-design-system 用同样的规则决定每轮注入什么。
+  const [sessionDesignSystemChoice, setSessionDesignSystemChoice] =
+    createSignal<{ sid: string; label: string | null } | undefined>(undefined)
   const sessionDesignSystem = createMemo(() => {
     const sid = params.id
     if (!sid) return null
-    const firstUser = sortMessages(
+    const pick = sessionDesignSystemChoice()
+    if (pick && pick.sid === sid) return pick.label
+    const users = sortMessages(
       ((sync.data.message?.[sid] ?? []) as Message[]).filter((m) => isVisibleUserMessage(m, sync.data.part[m.id])),
-    )[0]
-    if (!firstUser) return null
-    const parts = (sync.data.part?.[firstUser.id] ?? []) as Array<{ type?: string; metadata?: { designSystem?: string } }>
-    return parts.find((p) => p.type === "text" && p.metadata?.designSystem)?.metadata?.designSystem ?? null
+    )
+    for (let i = users.length - 1; i >= 0; i--) {
+      const parts = (sync.data.part?.[users[i].id] ?? []) as Array<{ type?: string; metadata?: { designSystem?: string } }>
+      const hit = parts.find((p) => p.type === "text" && p.metadata && "designSystem" in p.metadata)
+      if (!hit) continue
+      const v = hit.metadata?.designSystem
+      return v && v !== DESIGN_SYSTEM_NONE ? v : null
+    }
+    return null
   })
 
   // ── Slash Command List ──
@@ -4156,19 +4166,14 @@ const sessionMessagesLoaded = createMemo(() => {
     }
 
    
-    let designSystem: string | undefined
-    if (!hasSessionView()) {
-      const selected = designSystemSelected()
-      if (selected) {
-        designSystem = selected
-        if (!mentions.some(m => m.type === "skill" && m.name === selected)) {
-          text = `​@${selected}​ ` + text
-          mentions = [{ type: 'skill', name: selected, label: selected, id: selected, path: "" }, ...mentions]
-          tracker.interaction({ module: "design", name: "send-design-system", extend: JSON.stringify({ designSystem: selected }) })
-        }
-      }
+    // 每条消息都记录当时选中的设计系统（未选 = DESIGN_SYSTEM_NONE），供后端插件判断本轮注入什么、
+    // 是否发生了会话内切换。不再往文本前加 @skill：设计系统改由插件每轮按需注入。
+    const selectedDs = hasSessionView() ? sessionDesignSystem() : designSystemSelected()
+    const designSystem: string = selectedDs ?? DESIGN_SYSTEM_NONE
+    if (selectedDs) {
+      tracker.interaction({ module: "design", name: "send-design-system", extend: JSON.stringify({ designSystem: selectedDs }) })
     }
-    
+
     if (effectiveBusy() || !activeModelKey()) return
 
     if (hasImageAttachments() && !ensureMultimodalModel()) {
@@ -6416,6 +6421,7 @@ onPreview={(url) => {
                           </ModelSelectorPopover>
                           <DesignSystemSelector
                             options={designSystemOptions()}
+                            nameOf={(label) => lookupDisplayName(skillConfig().skill, label) ?? label}
                             selected={designSystemSelected()}
                             onSelect={(label) => {
                               setDesignSystemChoice(label)
@@ -6870,8 +6876,13 @@ onPreview={(url) => {
                        </ModelSelectorPopover>
                       <DesignSystemSelector
                         options={designSystemOptions()}
+                            nameOf={(label) => lookupDisplayName(skillConfig().skill, label) ?? label}
                         selected={sessionDesignSystem()}
-                        displayOnly
+                        onSelect={(label) => {
+                          if (!params.id) return
+                          setSessionDesignSystemChoice({ sid: params.id, label })
+                          tracker.interaction({ module: "design", name: "switch-design-system", extend: JSON.stringify({ designSystem: label ?? "none" }) })
+                        }}
                       />
                      </div>
 <IconButton
