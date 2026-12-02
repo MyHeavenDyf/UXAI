@@ -1,5 +1,10 @@
 export type InitStep = { phase: "server_waiting" } | { phase: "sqlite_waiting" } | { phase: "done" }
 
+export type AsrResultEvent =
+  | { type: "transcript"; sn: number; sentenceType: number; text: string; translate?: string }
+  | { type: "error"; code?: string; message: string; recoverable: boolean }
+  | { type: "closed" }
+
 export type ServerReadyData = {
   url: string
   username: string | null
@@ -138,6 +143,12 @@ export type ElectronAPI = {
   }) => Promise<string | string[] | null>
   saveFilePicker: (opts?: { title?: string; defaultPath?: string }) => Promise<string | null>
   openLink: (url: string) => void
+  getMicAccess: () => Promise<boolean>
+  askMicAccess: () => Promise<boolean>
+  startAsr: () => Promise<{ ok: boolean; error?: string }>
+  feedAsrChunk: (chunk: ArrayBuffer) => Promise<void>
+  finishAsr: (chunk?: ArrayBuffer) => Promise<void>
+  onAsrResult: (cb: (event: AsrResultEvent) => void) => () => void
   openPath: (path: string, app?: string) => Promise<void>
   /**
    * fastui 预览(SPEC-DES-004):卡片只记产物,点击时当场给地址 —— 服务活着且应答就复用,

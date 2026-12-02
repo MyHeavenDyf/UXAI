@@ -43,7 +43,7 @@ bun.lock
 
 analysis/
 
-.octo/ses_*/
+.octo/
 
 # local nested repo, referenced accidentally as a gitlink
 codegraph/

@@ -12,9 +12,10 @@ import archiver from "archiver"
 // jk-j60099994-replace-with-dyf-bridge-ipc-import-jsonc-start
 import { applyEdits, modify } from "jsonc-parser"
 // jk-j60099994-replace-with-dyf-bridge-ipc-import-jsonc-end
-import { BrowserWindow, Notification, app, clipboard, dialog, ipcMain, shell, net } from "electron"
+import { BrowserWindow, Notification, app, clipboard, dialog, ipcMain, shell, net, systemPreferences } from "electron"
 import type { IpcMainEvent, IpcMainInvokeEvent } from "electron"
 import log from "electron-log/main.js"
+import { registerAsrIpc } from "./asr"
 
 // jk-j60099994-replace-with-60062650-main-skills-ipc-1-start
 // jk-j60099994-replace-with-60062650-main-skills-ipc-1-end
@@ -248,6 +249,7 @@ function readZipComment(zipPath: string): string {
 }
 
 export function registerIpcHandlers(deps: Deps) {
+  registerAsrIpc()
   const preparedShares = new Map<
     string,
     {
@@ -539,6 +541,17 @@ export function registerIpcHandlers(deps: Deps) {
       return { ok: true }
     },
   )
+
+  ipcMain.handle("get-mic-access", () => {
+    if (process.platform !== "darwin") return true
+    return systemPreferences.getMediaAccessStatus("microphone") === "granted"
+  })
+
+  ipcMain.handle("ask-mic-access", async () => {
+    if (process.platform !== "darwin") return true
+    if (systemPreferences.getMediaAccessStatus("microphone") === "granted") return true
+    return systemPreferences.askForMediaAccess("microphone")
+  })
 
   ipcMain.handle("download-resource", async (_event: IpcMainInvokeEvent, url: string, destPath: string) => {
     // net.fetch 走 Chromium 网络栈(系统代理/PAC、系统证书),与渲染端/浏览器行为一致;

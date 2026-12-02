@@ -1,0 +1,222 @@
+/**
+ * 语音听写 createVoiceInput 插字链路测试(主输入框与「修改选中区域」弹框共用)。
+ *
+ * 桌面 ASR 路径:startAsr/feedAsrChunk/onAsrResult 全走真实实现,仅 stub 浏览器侧
+ * getUserMedia/AudioContext 与 window.api;断言转写文本插入各自实例的目标编辑器、
+ * 中间结果展示、多实例互斥(同一时刻只有一个在录)与 Esc 停止。
+ *
+ * 运行(在 packages/app 下,需 browser 条件让 solid-js/web 解析到 DOM 构建,同 dialog-update-available.test.ts):
+ * bun test --conditions=browser --preload ./happydom.ts ./octoapp/pages/make/components/voice-input.test.ts
+ */
+import { beforeEach, describe, expect, test } from "bun:test"
+import { plugin } from "bun"
+import solid from "vite-plugin-solid"
+import { createRoot } from "solid-js"
+
+const transform = solid({ hot: false }).transform
+if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
+plugin({
+  name: "voice-input-test",
+  setup(build) {
+    build.onLoad({ filter: /(?:voice-input|octo-toast|icons\/index|icon-button|icon|tooltip)\.tsx$/ }, async (args) => {
+      const result: unknown = await Reflect.apply(transform, undefined, [await Bun.file(args.path).text(), args.path])
+      if (!result || typeof result !== "object" || !("code" in result) || typeof result.code !== "string")
+        throw new Error(`Voice input could not be compiled: ${args.path}`)
+      return { contents: result.code, loader: "ts" }
+    })
+  },
+})
+
+// 默认(node 条件)下 solid-js/web 解析到 server 构建,无法加载 DOM 组件,跳过(默认套件保持绿)
+const solidWeb = (await import("solid-js/web")) as Record<string, unknown>
+const domBuild = typeof solidWeb.use === "function"
+const { createVoiceInput } = domBuild
+  ? await import("./voice-input")
+  : { createVoiceInput: undefined as unknown as typeof import("./voice-input").createVoiceInput }
+
+type AsrResultEvent =
+  | { type: "transcript"; sn: number; sentenceType: number; text: string }
+  | { type: "error"; message: string }
+  | { type: "closed" }
+
+const asrHandlers = new Set<(event: AsrResultEvent) => void>()
+const emitAsr = (event: AsrResultEvent) => asrHandlers.forEach((handler) => handler(event))
+
+const makeTarget = () => {
+  const target = {
+    inserted: [] as string[],
+    focusCount: 0,
+    insertText: (text: string) => { target.inserted.push(text) },
+    focus: () => { target.focusCount += 1 },
+  }
+  return target
+}
+
+class FakeAudioContext {
+  destination = {}
+  createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+  createAnalyser() { return { fftSize: 512, connect() {}, disconnect() {}, getByteTimeDomainData() {} } }
+  createScriptProcessor() { return { connect() {}, disconnect() {}, onaudioprocess: null } }
+  createGain() { return { gain: { value: 0 }, connect() {}, disconnect() {} } }
+  close() { return Promise.resolve() }
+}
+
+const stubBrowserApis = () => {
+  Object.defineProperty(globalThis, "AudioContext", { value: FakeAudioContext, configurable: true, writable: true })
+  Object.defineProperty(navigator, "mediaDevices", {
+    value: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) },
+    configurable: true,
+    writable: true,
+  })
+}
+
+const stubDesktopApi = () => {
+  Object.defineProperty(window, "api", {
+    value: {
+      startAsr: async () => ({ ok: true }),
+      feedAsrChunk: async () => {},
+      finishAsr: async () => {},
+      onAsrResult: (cb: (event: AsrResultEvent) => void) => {
+        asrHandlers.add(cb)
+        return () => asrHandlers.delete(cb)
+      },
+    },
+    configurable: true,
+    writable: true,
+  })
+}
+
+const mountInputs = () => {
+  const composerTarget = makeTarget()
+  const dialogTarget = makeTarget()
+  const app = createRoot((dispose) => {
+    const composer = createVoiceInput({ getTarget: () => composerTarget, disabled: () => false })
+    const dialog = createVoiceInput({ getTarget: () => dialogTarget, disabled: () => false })
+    return { composer, dialog, dispose }
+  })
+  return { composerTarget, dialogTarget, composer: app.composer, dialog: app.dialog, dispose: app.dispose }
+}
+
+const it = domBuild ? test : test.skip
+
+describe("createVoiceInput", () => {
+  beforeEach(() => {
+    asrHandlers.clear()
+    stubBrowserApis()
+    stubDesktopApi()
+  })
+
+  it("弹框实例录音:中间结果展示、整句插入弹框编辑器,不影响主输入框", async () => {
+    const app = mountInputs()
+    try {
+      await Bun.sleep(10)
+      await app.dialog.toggle()
+      expect(app.dialog.recording()).toBe(true)
+      expect(app.dialogTarget.focusCount).toBe(1)
+
+      emitAsr({ type: "transcript", sn: 1, sentenceType: 0, text: "把标题改成" })
+      expect(app.dialog.partial()).toBe("把标题改成")
+      expect(app.dialogTarget.inserted).toEqual([])
+
+      emitAsr({ type: "transcript", sn: 2, sentenceType: 1, text: "蓝色" })
+      expect(app.dialogTarget.inserted).toEqual(["蓝色"])
+      expect(app.dialog.partial()).toBe("")
+      expect(app.composerTarget.inserted).toEqual([])
+    } finally {
+      app.dispose()
+    }
+  })
+
+  it("主输入框先录音,弹框开启时互斥:只保留弹框,转写只进弹框编辑器", async () => {
+    const app = mountInputs()
+    try {
+      await Bun.sleep(10)
+      await app.composer.toggle()
+      expect(app.composer.recording()).toBe(true)
+
+      await app.dialog.toggle()
+      expect(app.composer.recording()).toBe(false)
+      expect(app.dialog.recording()).toBe(true)
+
+      emitAsr({ type: "transcript", sn: 1, sentenceType: 1, text: "修改选中区域" })
+      expect(app.dialogTarget.inserted).toEqual(["修改选中区域"])
+      expect(app.composerTarget.inserted).toEqual([])
+    } finally {
+      app.dispose()
+    }
+  })
+
+  it("Esc 停止当前录音实例", async () => {
+    const app = mountInputs()
+    try {
+      await Bun.sleep(10)
+      await app.dialog.toggle()
+      expect(app.dialog.recording()).toBe(true)
+
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))
+      await Bun.sleep(10)
+      expect(app.dialog.recording()).toBe(false)
+      expect(app.dialog.partial()).toBe("")
+    } finally {
+      app.dispose()
+    }
+  })
+
+  it("stop() 停止录音并丢弃后续转写(切换 session 场景)", async () => {
+    const app = mountInputs()
+    try {
+      await Bun.sleep(10)
+      await app.dialog.toggle()
+      expect(app.dialog.recording()).toBe(true)
+      emitAsr({ type: "transcript", sn: 1, sentenceType: 0, text: "中间结果" })
+      expect(app.dialog.partial()).toBe("中间结果")
+
+      app.dialog.stop()
+      expect(app.dialog.recording()).toBe(false)
+      expect(app.dialog.partial()).toBe("")
+
+      emitAsr({ type: "transcript", sn: 2, sentenceType: 1, text: "迟到文本" })
+      expect(app.dialogTarget.inserted).toEqual([])
+    } finally {
+      app.dispose()
+    }
+  })
+
+  it("Ctrl+Shift+D 跳过不可见入口(隐藏 tab 弹框),路由到可见输入框", async () => {
+    const visibleTarget = makeTarget()
+    const hiddenTarget = makeTarget()
+    const app = createRoot((dispose) => {
+      const visible = createVoiceInput({ getTarget: () => visibleTarget })
+      const hidden = createVoiceInput({ getTarget: () => hiddenTarget, visible: () => false })
+      return { visible, hidden, dispose }
+    })
+    try {
+      await Bun.sleep(10)
+      window.dispatchEvent(new KeyboardEvent("keydown", { ctrlKey: true, shiftKey: true, key: "d" }))
+      await Bun.sleep(20)
+      expect(app.visible.recording()).toBe(true)
+      expect(app.hidden.recording()).toBe(false)
+      emitAsr({ type: "transcript", sn: 1, sentenceType: 1, text: "可见目标" })
+      expect(visibleTarget.inserted).toEqual(["可见目标"])
+      expect(hiddenTarget.inserted).toEqual([])
+    } finally {
+      app.dispose()
+    }
+  })
+
+  it("disabled 时无法开始录音", async () => {
+    const target = makeTarget()
+    const app = createRoot((dispose) => {
+      const voice = createVoiceInput({ getTarget: () => target, disabled: () => true })
+      return { voice, dispose }
+    })
+    try {
+      await Bun.sleep(10)
+      await app.voice.toggle()
+      expect(app.voice.recording()).toBe(false)
+      expect(target.inserted).toEqual([])
+    } finally {
+      app.dispose()
+    }
+  })
+})

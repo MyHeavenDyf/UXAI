@@ -1,0 +1,101 @@
+.make-voice-tooltip[data-component="tooltip"] {
+  line-height: 32px;
+  border-radius: 8px;
+  background: #595959;
+  font-size: 12px;
+  border-color: transparent;
+}
+
+.make-voice-tooltip[data-component="tooltip"] [data-slot="tooltip-arrow"] {
+  fill: #595959;
+  stroke: none !important;
+  stroke-width: 12.5px !important;
+}
+
+.make-voice-tooltip[data-component="tooltip"] [data-slot="tooltip-keybind"] {
+  gap: 2px;
+}
+
+.make-voice-interim {
+  position: absolute;
+  bottom: 100%;
+  right: 0;
+  margin-bottom: 8px;
+  max-width: 320px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: #ffffff;
+  box-shadow: 0px 16px 48px 0px rgba(0, 0, 0, 0.16);
+}
+
+/* 麦克风位于容器顶部时(如「修改选中区域」弹框头部),气泡改为向下弹,保持在容器内部 */
+.make-voice-interim--below {
+  top: 100%;
+  bottom: auto;
+  margin-top: 8px;
+  margin-bottom: 0;
+}
+
+.make-voice-interim-text {
+  font-size: 12px;
+  line-height: 20px;
+  color: rgba(0, 0, 0, 0.9);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.make-voice-wave {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 12px;
+  flex-shrink: 0;
+}
+
+.make-voice-wave i {
+  width: 2px;
+  height: 100%;
+  border-radius: 1px;
+  background: rgba(0, 0, 0, 0.2);
+  animation: make-voice-wave-pulse 1s ease-in-out infinite;
+}
+
+.make-voice-wave i:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.make-voice-wave i:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+.make-voice-wave i:nth-child(4) {
+  animation-delay: 0.6s;
+}
+
+@keyframes make-voice-wave-pulse {
+  0%,
+  100% {
+    transform: scaleY(0.4);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .make-voice-wave i {
+    animation: none;
+  }
+}
+
+.make-voice-tooltip[data-component="tooltip"] [data-slot="tooltip-keybind-key"] {
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: 6px;
+  line-height: 20px;
+  font-size: 12px;
+  padding: 0 8px;
+}

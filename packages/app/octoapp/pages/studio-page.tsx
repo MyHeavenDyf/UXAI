@@ -5517,6 +5517,7 @@ function StudioPageContent() {
                   wordBook={wordBook}
                   onPrompt={setStudioPrompt}
                   inputApi={seedreamInputApi}
+                  sessionKey={params.id}
                   onCapability={selectStudioCapability}
                   onStyleModel={selectStyleModel}
                   onAspectRatio={setAspectRatio}
@@ -5794,6 +5795,7 @@ function StudioPageContent() {
             wordBook={wordBook}
             onPrompt={setStudioPrompt}
             inputApi={seedreamInputApi}
+            sessionKey={params.id}
             onCapability={selectStudioCapability}
             onStyleModel={selectStyleModel}
             onAspectRatio={setAspectRatio}

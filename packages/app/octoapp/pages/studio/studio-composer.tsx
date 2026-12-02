@@ -19,6 +19,7 @@ import {
 import { ScrollView } from "@opencode-ai/ui/scroll-view"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { showFloatingNotice } from "@/components/floating-notice"
+import { createVoiceInput, VoiceInputButton, VoiceWave } from "../make/components/voice-input"
 import type { StudioAsset, StudioAspectRatio, StudioCapability, StudioGenerationStatus } from "./types"
 import { composerText, composerHTML, createRecommendationInput, stripComposerMentions } from "./studio-recommendation-input"
 import { StudioVideoRiskContent } from "./studio-video-risk-dialog"
@@ -136,6 +137,8 @@ export function StudioComposer(props: {
   onSwapVideoFrames: () => void
   onToolClick?: () => void
   inputApi?: StudioComposerInputApi
+  /** 当前 session 标识(路由 id):变化即切换会话,自动停止进行中的语音听写 */
+  sessionKey?: string
 }): JSX.Element {
   const platform = usePlatform()
   let inputRef!: HTMLDivElement
@@ -221,6 +224,30 @@ export function StudioComposer(props: {
       : isRecipeTemplate()
         ? ["recipeMain", "recipeExtra"]
         : ["prompt"]
+  const voiceField = (): StudioComposerInputField | undefined => {
+    if (isTemplatePromptDisabled() || isEditingCapability()) return undefined
+    if (isRecipeTemplate() && !props.recommendationEnabled) return activeMentionField === "recipeExtra" ? "recipeExtra" : "recipeMain"
+    return "prompt"
+  }
+  const voice = createVoiceInput({
+    getTarget: () => {
+      const field = voiceField()
+      const element = field ? inputElement(field) : undefined
+      if (!field || !element) return undefined
+      return {
+        insertText: (text: string) => {
+          element.focus()
+          document.execCommand("insertText", false, text)
+          syncInputField(field)
+        },
+        focus: () => element.focus(),
+      }
+    },
+    disabled: () => voiceField() === undefined,
+  })
+  createEffect(on(() => props.sessionKey, () => {
+    if (voice.recording()) voice.stop()
+  }))
   const serializeMentionText = (element?: HTMLElement) => {
     if (!element) return ""
     let result = ""
@@ -561,6 +588,8 @@ export function StudioComposer(props: {
 
   function checkToolbarOverflow() {
     if (!toolbarItemsRef) return
+    // 录音时工具栏按钮被 voice-active 隐藏,隐藏元素测量值为 0 会污染宽度缓存,跳过
+    if (voice.recording()) return
     const containerWidth = toolbarItemsRef.clientWidth
     const keys = toolbarItemKeys()
     const moreBtnWidth = 40 // 32px button + 8px gap
@@ -1424,7 +1453,7 @@ export function StudioComposer(props: {
         </div>
 
         <div class="studio-composer-toolbar" ref={toolbarRef}>
-          <div class="studio-composer-toolbar-items" ref={toolbarItemsRef!}>
+          <div class="studio-composer-toolbar-items" ref={toolbarItemsRef!} classList={{ "voice-active": voice.recording() }}>
             <div class="relative studio-composer-toolbar-item" ref={(el) => buttonRefs.set("capability", el)} data-toolbar-item="capability">
               <ToolButton
                 label={capabilityLabel(props.capability)}
@@ -1619,6 +1648,7 @@ export function StudioComposer(props: {
                 title="更多"
               />
             </Show>
+            <VoiceWave input={voice} class="studio-composer-voice-wave" />
           </div>
           <Show when={moreMenuOpen()}>
             <div
@@ -1923,24 +1953,27 @@ export function StudioComposer(props: {
               </div>
             </div>
           </Show>
-          <Show when={!isBusy()}>
-            <button
-              type="button"
-              onClick={props.onSubmit}
-              disabled={!props.canSubmit || props.actionsBlocked}
-              class="studio-composer-send"
-              title={props.recommendationEnabled ? "图片提示词扩写" : "生成"}
-              aria-label={props.recommendationEnabled ? "图片提示词扩写" : "生成"}
-            />
-          </Show>
-          <Show when={isBusy() && props.onCancel}>
-            <button
-              type="button"
-              onClick={props.onCancel}
-              class="studio-composer-stop"
-              title="停止"
-            />
-          </Show>
+          <div class="flex items-center gap-1 flex-shrink-0 relative">
+            <VoiceInputButton input={voice} interimPlacement="none" disabled={voiceField() === undefined} />
+            <Show when={!isBusy()}>
+              <button
+                type="button"
+                onClick={props.onSubmit}
+                disabled={!props.canSubmit || props.actionsBlocked}
+                class="studio-composer-send"
+                title={props.recommendationEnabled ? "图片提示词扩写" : "生成"}
+                aria-label={props.recommendationEnabled ? "图片提示词扩写" : "生成"}
+              />
+            </Show>
+            <Show when={isBusy() && props.onCancel}>
+              <button
+                type="button"
+                onClick={props.onCancel}
+                class="studio-composer-stop"
+                title="停止"
+              />
+            </Show>
+          </div>
         </div>
       </div>
       <div class="studio-composer-compliance">
