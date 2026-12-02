@@ -7,7 +7,7 @@
  * prototype/ 不随迁(消费方刻意钉死 `~/.config/octo`)。
  */
 import { afterAll, describe, expect, mock, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
@@ -173,6 +173,82 @@ describe("registerDesignSystems", () => {
     Migrate.registerDesignSystems({ configDir })
 
     expect(existsSync(join(configDir, "skill_config.json"))).toBe(false)
+  })
+})
+
+// 连后台模式（内网）：设计系统只来自后台已发布的版本。用 ds-remote.json 打开（和桌面端一样）。
+describe("连后台模式：设计系统只认后台已发布的", () => {
+  delete process.env.OCTO_DS_REMOTE_URL
+  function remoteDir(name: string, systems: Record<string, { skillName: string; status: string }> | undefined) {
+    const configDir = dir(name)
+    writeJson(join(configDir, "ds-remote.json"), { url: "http://127.0.0.1:9" })
+    if (systems) writeJson(join(configDir, "ds-store", "registry.json"), { $schema: "octo-ds-registry/1", systems })
+    return configDir
+  }
+  function pack(configDir: string, name: string) {
+    writeJson(join(configDir, "skill", name, "OCTO_DESIGN_SYSTEM.json"), { name })
+    writeFileSync(join(configDir, "skill", name, "SKILL.md"), `---\nname: ${name}\n---\n`)
+  }
+
+  test("不部署代码里内置的设计系统包，其他内置技能照常部署", () => {
+    const configDir = remoteDir("rm-deploy", undefined)
+    const source = dir("rm-deploy-src")
+    writeJson(join(source, "gts-design-system", "OCTO_DESIGN_SYSTEM.json"), { name: "GTS" })
+    mkdirSync(join(source, "plain-skill"), { recursive: true })
+    writeFileSync(join(source, "plain-skill", "SKILL.md"), "x")
+
+    Migrate.deployBuiltinSkills({ configDir, skillsSource: source })
+
+    expect(existsSync(join(configDir, "skill", "gts-design-system"))).toBe(false)
+    expect(existsSync(join(configDir, "skill", "plain-skill", "SKILL.md"))).toBe(true)
+  })
+
+  test("只登记后台已发布的；内置的、停用的移出下拉，目录移到 ds-kit/replaced 保留", () => {
+    const configDir = remoteDir("rm-register", {
+      ict: { skillName: "ict-design-system", status: "published" },
+      old: { skillName: "old-design-system", status: "disabled" },
+    })
+    pack(configDir, "ict-design-system") // 后台发布、已同步
+    pack(configDir, "gts-design-system") // 代码内置，后台没有
+    mkdirSync(join(configDir, "skill", "plain-skill"), { recursive: true })
+    writeJson(join(configDir, "skill_config.json"), {
+      skill: { "old-design-system": { name: "旧的" }, "html-prototype": { name: "原型" } },
+      agent: { octo_make: ["html-prototype", "old-design-system"] },
+      panel: { octo_make: [{ label: "html-prototype" }] },
+      designSystemSkills: { selectedSkillName: "old-design-system", skillList: [{ label: "old-design-system" }] }, // 停用后目录已卸下，名字还在
+    })
+
+    Migrate.registerDesignSystems({ configDir })
+
+    const cfg = readJson(join(configDir, "skill_config.json"))
+    expect(cfg.designSystemSkills).toEqual({ skillList: [{ label: "ict-design-system" }] })
+    expect(cfg.agent.octo_make).toEqual(["html-prototype", "ict-design-system"])
+    expect(Object.keys(cfg.skill).sort()).toEqual(["html-prototype", "ict-design-system"])
+    expect(cfg.panel).toEqual({ octo_make: [{ label: "html-prototype" }] })
+    expect(existsSync(join(configDir, "skill", "gts-design-system"))).toBe(false)
+    expect(existsSync(join(configDir, "skill", "plain-skill"))).toBe(true)
+    const kept = readdirSync(join(configDir, "ds-kit", "replaced"))
+    expect(kept.some((n) => n.startsWith("gts-design-system-unmanaged-"))).toBe(true)
+  })
+
+  test("还没从后台同步过（本机镜像为空）：一个设计系统都不登记", () => {
+    const configDir = remoteDir("rm-empty", undefined)
+    pack(configDir, "gts-design-system")
+    writeJson(join(configDir, "skill_config.json"), { designSystemSkills: { skillList: [{ label: "gts-design-system" }] } })
+
+    Migrate.registerDesignSystems({ configDir })
+
+    expect(readJson(join(configDir, "skill_config.json")).designSystemSkills).toEqual({ skillList: [] })
+    expect(existsSync(join(configDir, "skill", "gts-design-system"))).toBe(false)
+  })
+
+  test("没有变化时不改写 skill_config.json", () => {
+    const configDir = remoteDir("rm-stable", { ict: { skillName: "ict-design-system", status: "published" } })
+    pack(configDir, "ict-design-system")
+    Migrate.registerDesignSystems({ configDir })
+    const before = readFileSync(join(configDir, "skill_config.json"), "utf8")
+    Migrate.registerDesignSystems({ configDir })
+    expect(readFileSync(join(configDir, "skill_config.json"), "utf8")).toBe(before)
   })
 })
 

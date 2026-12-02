@@ -81,9 +81,10 @@ function syncFromRemote(force = false) {
   if (!force && Date.now() - lastSync < 30_000) return syncing ?? Promise.resolve()
   lastSync = Date.now()
   syncing = (async () => {
-    const changed = await syncMirror(cfg, octoConfigDir(), log)
-    const ds = await designSystems()
-    if ((await ds.syncSkills()).length || changed.length) registerDesignSystems()
+    await syncMirror(cfg, octoConfigDir(), log)
+    await (await designSystems()).syncSkills()
+    // 每次都登记：下拉里只留后台已发布的（停用、下架、内置的都移除），没有变化时不写文件
+    registerDesignSystems()
   })()
     .catch((error: Error) => log.warn("[dsm] 同步设计系统失败，继续用本机已有版本", error.message))
     .finally(() => (syncing = undefined))

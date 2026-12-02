@@ -5,6 +5,7 @@ import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { CHANNEL } from "./constants"
+import { remoteConfig } from "./design-system-remote"
 import { effectiveXdgCacheHome, octoConfigDir, standardXdgConfigHome } from "./storage"
 import { getStore } from "./store"
 
@@ -200,6 +201,9 @@ export function deployBuiltinSkills(options?: { configDir?: string; skillsSource
     return
   }
 
+  // 连后台模式（内网）：设计系统只来自后台已发布的版本，代码里内置的设计系统包不部署
+  const remote = !!remoteConfig(options?.configDir ?? octoConfigDir())
+
   try {
     mkdirSync(octoSkillDir, { recursive: true })
     for (const skillDir of readdirSync(builtinSource, { withFileTypes: true })) {
@@ -207,6 +211,7 @@ export function deployBuiltinSkills(options?: { configDir?: string; skillsSource
       // 兼容旧资源包中残留的 spreadsheets 规则；现已移到工具旁静态打包。
       // 不将旧规则部署为用户技能，也不触碰用户现有同名目录。
       if (skillDir.name === "spreadsheets") continue
+      if (remote && existsSync(join(builtinSource, skillDir.name, "OCTO_DESIGN_SYSTEM.json"))) continue
       const dest = join(octoSkillDir, skillDir.name)
       if (!existsSync(dest)) {
         cpSync(join(builtinSource, skillDir.name), dest, { recursive: true })
@@ -218,6 +223,15 @@ export function deployBuiltinSkills(options?: { configDir?: string; skillsSource
   }
 }
 
+/** 连后台模式：后台同步下来、状态为「已发布」的设计系统包名（本机镜像为空时是空集合）；单机模式返回 undefined。 */
+function managedDesignSystems(configDir: string) {
+  if (!remoteConfig(configDir)) return undefined
+  const file = join(configDir, "ds-store", "registry.json")
+  if (!existsSync(file)) return new Set<string>()
+  const reg = JSON.parse(readFileSync(file, "utf-8")) as { systems?: Record<string, { skillName?: string; status?: string }> }
+  return new Set(Object.values(reg.systems ?? {}).flatMap((e) => (e.status === "published" && e.skillName ? [e.skillName] : [])))
+}
+
 /**
  * 把 skill 目录里的「Agent 版设计系统包」登记到 skill_config.json，让 Make 页的设计系统下拉框能选到。
  *
@@ -227,6 +241,10 @@ export function deployBuiltinSkills(options?: { configDir?: string; skillsSource
  *   · agent.octo_make         缺失时追加 <名称>
  *   · designSystemSkills.skillList 缺失时追加 { label: <名称> }
  * 设计系统内容本身由 opencode 插件 octo-design-system 在会话里按需注入，这里只负责「能选到」。
+ *
+ * 连后台模式（内网）：只登记后台同步下来、状态为「已发布」的设计系统（本机镜像 ds-store/registry.json）。
+ * 其余设计系统包（代码内置的、手动放进来的、后台已停用的）从下拉里移除，目录移到 ds-kit/replaced/ 保留，
+ * 这样 Make 选不到、插件也读不到，不会绕过后台的发布和停用。
  */
 export function registerDesignSystems(options?: { configDir?: string }) {
   const configDir = options?.configDir ?? octoConfigDir()
@@ -235,11 +253,21 @@ export function registerDesignSystems(options?: { configDir?: string }) {
   if (!existsSync(octoSkillDir)) return
 
   try {
+    const managed = managedDesignSystems(configDir)
     const found: Array<{ dir: string; name: string; summary: string }> = []
+    const retired: string[] = []
     for (const entry of readdirSync(octoSkillDir, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue
       const regPath = join(octoSkillDir, entry.name, "OCTO_DESIGN_SYSTEM.json")
       if (!existsSync(regPath)) continue
+      if (managed && !managed.has(entry.name)) {
+        const keep = join(configDir, "ds-kit", "replaced")
+        mkdirSync(keep, { recursive: true })
+        renameSync(join(octoSkillDir, entry.name), join(keep, `${entry.name}-unmanaged-${Date.now()}`))
+        log.log("design system register: not published by the back office, removed", entry.name)
+        retired.push(entry.name)
+        continue
+      }
       try {
         const reg = JSON.parse(readFileSync(regPath, "utf-8")) as { name?: string; summary?: string }
         found.push({ dir: entry.name, name: reg.name ?? entry.name, summary: reg.summary ?? "" })
@@ -247,7 +275,7 @@ export function registerDesignSystems(options?: { configDir?: string }) {
         log.warn("design system register: bad OCTO_DESIGN_SYSTEM.json", regPath, err)
       }
     }
-    if (found.length === 0) return
+    if (found.length === 0 && (!managed || !existsSync(skillConfigPath))) return
 
     type Cfg = {
       skill?: Record<string, Record<string, unknown>>
@@ -273,6 +301,19 @@ export function registerDesignSystems(options?: { configDir?: string }) {
       }
       if (!cfg.designSystemSkills.skillList.some((s) => s.label === ds.dir)) {
         cfg.designSystemSkills.skillList.push({ label: ds.dir })
+        updated = true
+      }
+    }
+    // 连后台模式：下拉里只留后台已发布的；被移除的设计系统也从 Make 的技能登记里去掉
+    if (managed) {
+      const dsCfg = cfg.designSystemSkills
+      const list = dsCfg.skillList ?? []
+      const gone = new Set([...retired, ...list.map((s) => s.label).filter((label) => !managed.has(label))])
+      if (gone.size > 0) {
+        dsCfg.skillList = list.filter((s) => !gone.has(s.label))
+        cfg.agent.octo_make = cfg.agent.octo_make.filter((n) => !gone.has(n))
+        gone.forEach((n) => delete cfg.skill?.[n])
+        if (dsCfg.selectedSkillName && gone.has(dsCfg.selectedSkillName)) delete dsCfg.selectedSkillName
         updated = true
       }
     }
