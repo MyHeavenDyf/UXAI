@@ -6,7 +6,7 @@
 // 用户：Make 页生成的原型保留 data-pixso-*；「导入到 Pixso」把 HTML 转成设计稿，并把带关联的元素替换成真实组件实例。
 //
 // 网站由本模块的本机 HTTP 服务提供（只监听 127.0.0.1），写操作必须带本次启动生成的随机令牌。
-import { app, ipcMain, shell } from "electron"
+import { app, ipcMain, net, shell } from "electron"
 import * as http from "node:http"
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
 import { existsSync } from "node:fs"
@@ -15,7 +15,8 @@ import { basename, extname, join, resolve, sep } from "node:path"
 import log from "electron-log/main.js"
 import { registerDesignSystems } from "./migrate"
 import { DesignSystemStore, DsHttpError, installKit, loadKit } from "./design-system-store"
-import { RemoteError, remoteConfig, remoteFetch, remoteJson, syncMirror } from "./design-system-remote"
+import { RemoteError, remoteConfig, remoteFetch, remoteJson, setDsDefaultCredentialProvider, setDsFetch, syncMirror } from "./design-system-remote"
+import { designSystemCredential, onAuthTokenChange } from "./auth-login"
 import { createRenderBrowser } from "./design-system-render"
 import { octoConfigDir } from "./storage"
 
@@ -688,6 +689,14 @@ async function ensureServer() {
     designSystems().catch(() => {})
     // 连后台模式：启动时同步一次，之后每 5 分钟同步一次（别人发布的新版本会自动到本机）
     if (remote()) {
+      // 走 Chromium 网络栈（认系统里装的内网 CA 证书、走系统代理）；身份用 Octo 自己的登录令牌
+      setDsFetch((input, init) => net.fetch(input, init))
+      // 默认用 Octo 的登录令牌；内网另外调过 setDsCredentialProvider 的，以那个为准
+      setDsDefaultCredentialProvider(designSystemCredential)
+      // 登录成功、启动时登录校验通过、令牌刷新后，立刻用新身份同步（启动那一次多半还没登录完）
+      onAuthTokenChange((t) => {
+        if (t) void syncFromRemote(true)
+      })
       syncFromRemote(true)
       setInterval(() => syncFromRemote(true), 5 * 60_000).unref()
     }

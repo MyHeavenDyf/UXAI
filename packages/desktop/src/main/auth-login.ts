@@ -109,6 +109,28 @@ async function checkLoginStatus(loginCode: string) {
   }
 }
 
+// 内网迁移：设计系统后台用 Octo 的登录令牌识别工号（design-system-remote.ts 发 Authorization: Bearer <令牌>）。
+// 开启登录时：已登录返回令牌，未登录返回 null（不许用联调令牌兜底）；没开启登录的版本返回 undefined。
+const authTokenListeners = new Set<(token: string | undefined) => void>()
+export function designSystemCredential() {
+  if (!loginRequired) return undefined
+  return currentUiplusToken ?? null
+}
+/** 登录、启动时校验通过、令牌刷新、退出登录时通知（设计系统随即用新身份重新同步）。 */
+export function onAuthTokenChange(fn: (token: string | undefined) => void) {
+  authTokenListeners.add(fn)
+  return () => authTokenListeners.delete(fn)
+}
+function notifyAuthToken() {
+  for (const fn of authTokenListeners) {
+    try {
+      fn(currentUiplusToken)
+    } catch (error) {
+      console.error("[Auth] token listener failed", error)
+    }
+  }
+}
+
 export function cancelLogin() {
   if (pollingTimer) clearTimeout(pollingTimer)
   pollingTimer = undefined
@@ -121,11 +143,13 @@ export function stopTokenExpirationCheck() {
   loginExpiringSent = false
 }
 
-export function stopTokenRefresh() {
+export function stopTokenRefresh(notify = true) {
   if (tokenRefreshTimer) clearInterval(tokenRefreshTimer)
   tokenRefreshTimer = undefined
+  const had = currentUiplusToken !== undefined
   currentUiplusToken = undefined
   currentMainWindow = undefined
+  if (had && notify) notifyAuthToken()
 }
 
 async function refreshToken() {
@@ -138,12 +162,14 @@ async function refreshToken() {
   if (!token) return
   currentUiplusToken = token
   currentMainWindow.webContents.send("auth:token-refreshed", { uiplusToken: token })
+  notifyAuthToken()
 }
 
 function startTokenRefresh(uiplusToken: string, mainWindow: BrowserWindow) {
-  stopTokenRefresh()
+  stopTokenRefresh(false)
   currentUiplusToken = uiplusToken
   currentMainWindow = mainWindow
+  notifyAuthToken()
   tokenRefreshTimer = setInterval(() => {
     void refreshToken().catch((error) => console.error("[Auth] token refresh failed", error))
   }, tokenRefreshInterval)

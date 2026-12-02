@@ -10,7 +10,10 @@
 // 开关：<config>/ds-remote.json 存在且有 url 时启用：
 //   { "url": "https://ds.example.intra", "token": "…(可选，仅联调用)" }
 // 也可用环境变量 OCTO_DS_REMOTE_URL / OCTO_DS_REMOTE_TOKEN（联调用）。
-// 正式环境的凭证由内网登录模块提供：启动时调用 setDsCredentialProvider(() => 当前用户的登录令牌)。
+// 凭证：默认用 Octo 自己的登录令牌（auth-login.ts 的 uiplusToken，design-system-manager.ts 启动时接上）；
+// ds-remote.json 里的 token 只在 Octo 没有登录（未开启登录的版本）时兜底，仅限联调。
+// 网络：桌面端运行时用 Electron 的 net.fetch（Chromium 网络栈：认操作系统里装的内网 CA 证书、走系统代理），
+// 由 design-system-manager.ts 调 setDsFetch(net.fetch) 接上；单元测试里没有 Electron，用 Node 自带的 fetch。
 import { createHash } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
@@ -19,10 +22,26 @@ import { join, resolve, sep } from "node:path"
 export type RemoteConfig = { url: string; token?: string }
 type Logger = { log: (...a: unknown[]) => void; warn: (...a: unknown[]) => void; error: (...a: unknown[]) => void }
 
-let provider: (() => Promise<string | undefined> | string | undefined) | undefined
-/** 内网登录模块接入点：返回当前用户访问后台用的凭证（发到后台的 Authorization: Bearer <凭证>）。 */
+let provider: (() => Promise<string | null | undefined> | string | null | undefined) | undefined
+/**
+ * 登录模块接入点：返回当前用户访问后台用的凭证（发到后台的 Authorization: Bearer <凭证>）。
+ * 返回 null 表示「开启了登录但还没登录」：不用 ds-remote.json 里的联调令牌兜底，直接报未登录；
+ * 返回 undefined 表示「这个版本没有登录」：用联调令牌兜底。
+ */
 export function setDsCredentialProvider(fn: typeof provider) {
   provider = fn
+}
+let defaultProvider: typeof provider
+/** 默认凭证来源（桌面端启动时接上 Octo 自己的登录令牌）。内网调过 setDsCredentialProvider 的，以那个为准。 */
+export function setDsDefaultCredentialProvider(fn: typeof provider) {
+  defaultProvider = fn
+}
+
+type Fetch = (input: string, init?: RequestInit) => Promise<Response>
+let fetcher: Fetch = (input, init) => fetch(input, init)
+/** 换成 Electron 的 net.fetch：内网 HTTPS 用内部 CA 签发的证书、要走代理时，Node 自带的 fetch 连不上。 */
+export function setDsFetch(fn: Fetch) {
+  fetcher = fn
 }
 
 export function remoteConfig(configDir: string): RemoteConfig | undefined {
@@ -48,7 +67,8 @@ export class RemoteError extends Error {
 }
 
 async function credential(cfg: RemoteConfig) {
-  const c = (await provider?.()) ?? cfg.token
+  const p = await (provider ?? defaultProvider)?.()
+  const c = p === null ? undefined : (p ?? cfg.token)
   if (!c) throw new RemoteError("还没有登录，无法连接设计系统服务", 401)
   return c
 }
@@ -57,7 +77,7 @@ async function credential(cfg: RemoteConfig) {
 export async function remoteFetch(cfg: RemoteConfig, path: string, init: RequestInit = {}) {
   const headers = new Headers(init.headers)
   headers.set("authorization", `Bearer ${await credential(cfg)}`)
-  return fetch(cfg.url + path, { ...init, headers, signal: init.signal ?? AbortSignal.timeout(60_000) }).catch((e: Error) => {
+  return fetcher(cfg.url + path, { ...init, headers, signal: init.signal ?? AbortSignal.timeout(60_000) }).catch((e: Error) => {
     throw new RemoteError(`连不上设计系统服务：${e.message}`, 502)
   })
 }

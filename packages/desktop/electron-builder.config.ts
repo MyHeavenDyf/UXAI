@@ -33,7 +33,9 @@ const getBase = (): Configuration => ({
   // jk-j60099994-replace-with-dyf-bridge-builder-files-start
   // resources/plugin-sdk 排除出 asar：它经 extraResources 单独放入安装目录 resources/plugin-sdk，
   // 若不排除会双份打包（rg 二进制的老问题）
-  files: ["out/**/*", "resources/**/*", "!resources/plugin-sdk/**"],
+  // 内网迁移：resources/design-system-kit 同理，经 extraResources 放到安装目录 resources/design-system-kit
+  // （design-system-manager.ts 的 kitDir() 在安装版里读 process.resourcesPath/design-system-kit）
+  files: ["out/**/*", "resources/**/*", "!resources/plugin-sdk/**", "!resources/design-system-kit/**"],
   // jk-j60099994-replace-with-dyf-bridge-builder-files-end
   extraResources: [
     {
@@ -72,6 +74,11 @@ const getBase = (): Configuration => ({
       from: "src/excode/templates",
       to: "hui-templates",
       filter: ["**/*"],
+    },
+    {
+      from: "resources/design-system-kit",
+      to: "design-system-kit",
+      filter: ["**/*", "!**/__pycache__/**", "!**/.DS_Store"],
     },
     // jk-j60099994-replace-with-dyf-bridge-builder-extra-start
     // jk-j60099994-replace-with-dyf-bridge-builder-extra-end
