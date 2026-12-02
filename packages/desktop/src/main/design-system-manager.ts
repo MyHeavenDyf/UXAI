@@ -9,11 +9,13 @@
 import { app, ipcMain, shell } from "electron"
 import * as http from "node:http"
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
+import { existsSync } from "node:fs"
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
 import { basename, extname, join, resolve, sep } from "node:path"
 import log from "electron-log/main.js"
 import { registerDesignSystems } from "./migrate"
 import { DesignSystemStore, DsHttpError, installKit, loadKit } from "./design-system-store"
+import { RemoteError, remoteConfig, remoteFetch, remoteJson, syncMirror } from "./design-system-remote"
 import { createRenderBrowser } from "./design-system-render"
 import { octoConfigDir } from "./storage"
 
@@ -68,6 +70,25 @@ async function writeJson(file: string, value: unknown, mode?: number) {
   await rename(temporary, file)
 }
 const validId = (id: string) => /^[\w-]{1,64}$/.test(id)
+// ---------------------------------------------------------------- 连后台模式（内网迁移，见 design-system-remote.ts）
+const remote = () => remoteConfig(octoConfigDir())
+let lastSync = 0
+let syncing: Promise<void> | undefined
+/** 把后台已发布的版本同步到本机镜像，再装 Agent 包、刷新 Make 的技能下拉。force=false 时 30 秒内只同步一次。 */
+function syncFromRemote(force = false) {
+  const cfg = remote()
+  if (!cfg) return Promise.resolve()
+  if (!force && Date.now() - lastSync < 30_000) return syncing ?? Promise.resolve()
+  lastSync = Date.now()
+  syncing = (async () => {
+    const changed = await syncMirror(cfg, octoConfigDir(), log)
+    const ds = await designSystems()
+    if ((await ds.syncSkills()).length || changed.length) registerDesignSystems()
+  })()
+    .catch((error: Error) => log.warn("[dsm] 同步设计系统失败，继续用本机已有版本", error.message))
+    .finally(() => (syncing = undefined))
+  return syncing
+}
 // ---------------------------------------------------------------- 设计系统仓库（W7）
 let dss: Promise<DesignSystemStore> | undefined
 /** 安装并加载工具包，安装各设计系统的当前版本到 skill 目录（只在变化时）。 */
@@ -75,14 +96,15 @@ function designSystems() {
   dss ??= (async () => {
     // Agent 工具（MCP）用 Octo 自带的 Electron 当 Node 运行工具包，用户机器上不需要另装 Node
     // DS_DSM_*：管理工具里的 ds_link_pixso 通过本服务读取 Pixso 组件（用这里已有的 Pixso 授权）
-    const home = await installKit(octoConfigDir(), kitDir(), log, { command: [process.execPath], environment: { ELECTRON_RUN_AS_NODE: "1", DS_DSM_URL: origin, DS_DSM_TOKEN: token } })
+    // 连后台模式：DS_ADMIN_REMOTE=1，管理工具的读来源 / 校验 / 提案都经本服务转发给后台，由后台按工号判断权限
+    const home = await installKit(octoConfigDir(), kitDir(), log, { command: [process.execPath], environment: { ELECTRON_RUN_AS_NODE: "1", DS_DSM_URL: origin, DS_DSM_TOKEN: token, ...(remote() ? { DS_ADMIN_REMOTE: "1" } : {}) } })
     const kit = await loadKit(home)
     const store = new DesignSystemStore(kit, octoConfigDir(), kitDir(), log, async (source) => {
       const browser = createRenderBrowser()
       try { return await kit.renderChecks(source, source.components.map((c) => c.data), browser) }
       finally { await browser.close() }
     })
-    if ((await store.syncSkills()).length) registerDesignSystems()
+    if (!remote() && (await store.syncSkills()).length) registerDesignSystems()
     return store
   })().catch((error: Error) => {
     dss = undefined
@@ -113,6 +135,7 @@ function cleanMappings(input: unknown): Mappings {
 }
 
 async function publish(id: string, body: { note?: string; expectedRevision?: number }) {
+  if (remote()) throw new HttpError("连后台模式下发布由后台处理", 500)
   const result = await (await designSystems()).publish(id, body)
   registerDesignSystems()
   return result
@@ -344,6 +367,12 @@ async function resolvePixso(value: unknown): Promise<PixsoMapping> {
   const file = createHash("sha256").update(bytes).digest("hex") + ".png"
   await mkdir(join(pixsoRoot(), "previews"), { recursive: true })
   await writeFile(join(pixsoRoot(), "previews", file), bytes)
+  // 连后台模式：预览图传到后台，别人打开网站也能看到（按内容寻址，重复上传无副作用）
+  const cfg = remote()
+  if (cfg)
+    await remoteFetch(cfg, `/pixso/previews/${file}`, { method: "PUT", headers: { "content-type": "image/png" }, body: bytes })
+      .then((r) => (r.ok ? undefined : log.warn("[dsm] 预览图上传失败", r.status)))
+      .catch((e: Error) => log.warn("[dsm] 预览图上传失败", e.message))
   const variants = (node.children ?? []).map((child) => ({ id: child.id, name: child.name, ...(child.key ? { key: child.key } : {}) }))
   return {
     url: link.url,
@@ -467,6 +496,15 @@ return {created:roots.map(r=>({id:r.id,name:r.name})),results:out}`
 // ---------------------------------------------------------------- 列表
 async function listDesignSystems() {
   await ensureServer()
+  const cfg = remote()
+  if (cfg) {
+    await designSystems()
+    await syncFromRemote()
+    type Row = { id: string; siteUrl: string; coverUrl?: string } & Record<string, unknown>
+    const rows = (await remoteJson<{ systems: Row[] }>(cfg, "/api/list")).systems
+    // 网站和封面都走本机服务转发（带上当前用户的凭证），和单机版一样用 #token 授权写操作
+    return rows.map((r) => ({ ...r, siteUrl: `${origin}${r.siteUrl}#token=${token}`, coverUrl: r.coverUrl ? `${origin}${r.coverUrl}` : undefined }))
+  }
   const ds = await designSystems()
   // 后台改了启用状态时，这里装上 / 卸下 Agent 包（W13）
   if ((await ds.syncSkills()).length) registerDesignSystems()
@@ -538,8 +576,11 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
     return res.end(callbackPage(ok, ok ? "回到 Octo 继续关联设计组件即可，这个页面可以关闭。" : "请回到 Octo 重新点击「连接 Pixso」。"))
   }
   const preview = path.match(/^\/pixso\/previews\/([a-f0-9]{64}\.png)$/)
+  const cfg = remote()
+  if (method === "GET" && preview && cfg && !existsSync(join(pixsoRoot(), "previews", preview[1]))) return proxy(req, res, path)
   if (method === "GET" && preview) return serveFile(res, join(pixsoRoot(), "previews"), preview[1])
   const site = path.match(/^\/ws\/([\w-]+)\/(.*)$/)
+  if (method === "GET" && site && cfg) return proxy(req, res, url.pathname + url.search)
   if (method === "GET" && site) {
     const ds = await designSystems()
     if (!ds.has(site[1])) throw new HttpError("找不到这个设计系统", 404)
@@ -560,6 +601,13 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
   if (method === "GET" && path === "/api/pixso/status") return send(res, 200, { status: await pixsoStatus() })
   if (method === "POST" && path === "/api/pixso/connect") return send(res, 200, await pixsoConnect())
   if (method === "POST" && path === "/api/pixso/resolve") return send(res, 200, { mapping: await resolvePixso((await body(req)).url) })
+  // 连后台模式：设计系统页的管理接口、管理 Agent 的工具接口都转发给后台；发布 / 回滚成功后立刻同步本机镜像
+  if (cfg && path.startsWith("/api/ws/")) {
+    const r = await forward(req, url.pathname + url.search)
+    // 先把新版本同步到本机再回复页面：页面提示「已发布」时，本机的 Make 会话就已经能用上新版本
+    if (r.status < 300 && method === "POST" && /^\/api\/ws\/[\w-]+\/(publish|rollback)$/.test(path)) await syncFromRemote(true)
+    return reply(res, r)
+  }
   // W10：表单编辑的数据和保存、回滚
   // W11：改名、停用、删除
   const w11 = path.match(/^\/api\/ws\/([\w-]+)\/structure$/)
@@ -590,11 +638,35 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
   throw new HttpError("接口不存在", 404)
 }
 
+/** 把请求原样转给后台（带上当前用户的凭证），把后台的状态码和内容原样返回。 */
+async function proxy(req: http.IncomingMessage, res: http.ServerResponse, target: string) {
+  return reply(res, await forward(req, target))
+}
+function reply(res: http.ServerResponse, r: { status: number; type: string; data: Buffer }) {
+  res.writeHead(r.status, { "content-type": r.type, "cache-control": "no-store", "x-content-type-options": "nosniff" })
+  res.end(r.data)
+}
+async function forward(req: http.IncomingMessage, target: string) {
+  const cfg = remote()!
+  const method = req.method ?? "GET"
+  const chunks: Buffer[] = []
+  let size = 0
+  if (method !== "GET" && method !== "HEAD")
+    for await (const chunk of req) {
+      size += (chunk as Buffer).length
+      if (size > 8 * 1024 * 1024) throw new HttpError("请求内容过大", 413)
+      chunks.push(chunk as Buffer)
+    }
+  const type = req.headers["content-type"]
+  const r = await remoteFetch(cfg, target, { method, headers: type ? { "content-type": String(type) } : {}, body: chunks.length ? Buffer.concat(chunks) : undefined })
+  return { status: r.status, type: r.headers.get("content-type") ?? "application/octet-stream", data: Buffer.from(await r.arrayBuffer()) }
+}
+
 function listen(port: number) {
   return new Promise<http.Server>((done, fail) => {
     const instance = http.createServer((req, res) =>
       handle(req, res).catch((error: Error) => {
-        const known = error instanceof HttpError || error instanceof DsHttpError
+        const known = error instanceof HttpError || error instanceof DsHttpError || error instanceof RemoteError
         if (!known) log.error("[dsm]", error)
         if (!res.headersSent) send(res, known ? (error as HttpError).status : 500, { error: error.message })
       }),
@@ -611,6 +683,11 @@ async function ensureServer() {
     log.log("[dsm] design system server", origin)
     // 设计系统仓库：安装工具包、把各设计系统的当前版本装到 skill 目录（工具包更新后网站外壳会重新生成）
     designSystems().catch(() => {})
+    // 连后台模式：启动时同步一次，之后每 5 分钟同步一次（别人发布的新版本会自动到本机）
+    if (remote()) {
+      syncFromRemote(true)
+      setInterval(() => syncFromRemote(true), 5 * 60_000).unref()
+    }
     return origin
   })()
   return starting
@@ -623,7 +700,7 @@ async function ensureServer() {
  */
 export async function prepareDesignSystems(timeoutMs = 20000) {
   const t0 = Date.now()
-  const work = (async () => { await ensureServer(); await designSystems() })()
+  const work = (async () => { await ensureServer(); await designSystems(); await syncFromRemote() })()
   const done = await Promise.race([work.then(() => true), new Promise<false>((r) => setTimeout(() => r(false), timeoutMs))]).catch((e: Error) => { log.warn("[dsm] 启动前准备失败", e.message); return false })
   log.log("[dsm] 启动前准备", done ? "完成" : "未完成（不挡启动）", `${Date.now() - t0}ms`)
 }
