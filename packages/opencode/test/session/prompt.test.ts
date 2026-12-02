@@ -2596,10 +2596,11 @@ it.live(
   30_000,
 )
 
-// 回归:小上下文手动 /compact 走"信号失真放行"分支时不报失败 —— 写成功形态的
-// summary 消息(no-op),锚点指向历史首条,filterCompacted 全量保留不折叠任何历史。
+// 回归:小上下文手动 /compact 走"信号失真放行"分支时不报失败 —— 写成功收据
+// (summary 形态 + compaction_noop 标记)。收据不设锚点、不进锚定链、不构成折叠
+// 边界:filterCompacted 全量保留,后续压缩的 previousSummary 不被覆盖。
 // 改前该分支写中性通知(非 summary 无 error),客户端四态机只能落到黄色
-// "压缩未完成(可能已超时或中断)"兜底。
+// "压缩未完成(可能已超时或中断)"兜底;首版修复(summary 无标记)会污染摘要链。
 it.live(
   "compact command on a small context succeeds as no-op without folding history",
   () =>
@@ -2626,6 +2627,16 @@ it.live(
 
           const msgs = yield* sessions.messages({ sessionID: chat.id })
           expect(msgs.some((m) => m.info.role === "assistant" && m.info.error)).toBe(false)
+          // 成功收据:summary 形态 + compaction_noop 标记,可被链路识别跳过
+          const receipt = msgs.find((m) => MessageV2.isNoopCompactionSummary(m))
+          expect(receipt).toBeDefined()
+          const receiptText = receipt?.parts.find((p) => p.type === "text") as
+            | { metadata?: Record<string, unknown> }
+            | undefined
+          expect(receiptText?.metadata?.["compaction_noop"]).toBe(true)
+          // 不设锚点:不改变历史折叠边界
+          expect(compactedPart(msgs)?.tail_start_id).toBeUndefined()
+          // 全量保留:filterCompacted 不丢任何消息
           const before = msgs.map((m) => m.info.id).sort()
           const after = MessageV2.filterCompacted(msgs).map((m) => m.info.id).sort()
           expect(after).toEqual(before)
@@ -2633,6 +2644,122 @@ it.live(
       { git: true, config: providerCfg },
     ),
   30_000,
+)
+
+// 回归(P1 摘要链继承):真实压缩 A → 手动 no-op 收据 B → 第三次真实压缩,
+// 锚定摘要必须仍是 A(previous-summary 块包含 A 的唯一事实),而不是 B 的提示文本。
+// 无 compaction_noop 标记时 completedCompactions 会把 B 当作前次摘要,A 被
+// hidden 集合排除后其内容无处继承 —— 压缩链断裂。
+it.live(
+  "manual no-op receipt does not break the previous-summary chain",
+  () =>
+    provideTmpdirServer(
+      ({ llm }) =>
+        Effect.gen(function* () {
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          const chat = yield* sessions.create({})
+          // 第一轮:大上下文 → 真实压缩生成摘要 A(携带可检索的唯一事实)
+          yield* llm.text("assistant reply")
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            parts: [{ type: "text", text: `old context ${"x".repeat(80_000)}` }],
+          })
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            noReply: true,
+            parts: [{ type: "text", text: "hello" }],
+          })
+          yield* llm.text(compactionSummary.replace("- step one", "- step one with UNIQUE-DECISION-A"))
+          yield* prompt.command({ sessionID: chat.id, command: "compact", arguments: "" })
+
+          // 第二轮:小上下文手动压缩 → no-op 成功收据(不调 LLM)
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            noReply: true,
+            parts: [{ type: "text", text: "hi" }],
+          })
+          const noop = yield* prompt.command({ sessionID: chat.id, command: "compact", arguments: "" })
+          expect(noop.info.role).toBe("assistant")
+          if (noop.info.role === "assistant") {
+            expect(noop.info.summary).toBe(true)
+            expect(noop.info.error).toBeUndefined()
+          }
+
+          // 第三轮:再灌大上下文 → 真实压缩,捕获请求体断言锚定摘要为 A
+          yield* llm.text("assistant reply two")
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            parts: [{ type: "text", text: `more context ${"y".repeat(80_000)}` }],
+          })
+          yield* llm.text(compactionSummary)
+          yield* prompt.command({ sessionID: chat.id, command: "compact", arguments: "" })
+
+          const inputs = yield* llm.inputs
+          const anchored = inputs
+            .map((body) => JSON.stringify(body))
+            .filter((body) => body.includes("previous-summary"))
+          expect(anchored.length).toBeGreaterThan(0)
+          expect(anchored.at(-1)).toContain("UNIQUE-DECISION-A")
+        }),
+      { git: true, config: providerCfg },
+    ),
+  60_000,
+)
+
+// 回归(P1 状态所有权):压缩命令调用方被中断(HTTP 断开等)而 Runner 任务仍在
+// 运行时,compactCommand 的失败回收不得把 busy 覆盖成 idle —— 走 state.settle
+// 原子判定,有任务运行即无操作;任务跑完后由 runner 自行回 idle。
+it.live(
+  "interrupted compact command does not clobber busy while the task still runs",
+  () =>
+    provideTmpdirServer(
+      ({ llm }) =>
+        Effect.gen(function* () {
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          const status = yield* SessionStatus.Service
+          const chat = yield* sessions.create({})
+          yield* llm.text("assistant reply")
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            parts: [{ type: "text", text: `old context ${"x".repeat(80_000)}` }],
+          })
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            noReply: true,
+            parts: [{ type: "text", text: "hello" }],
+          })
+
+          // 摘要请求被 gate 扣住,保证中断发生在任务运行中
+          // (wait 按 hits 总数判定,须以当前计数为基线等待新请求到达)
+          const gate = defer<void>()
+          yield* llm.hold(compactionSummary, gate.promise)
+          const hitsBefore = (yield* llm.hits).length
+          const fiber = yield* Effect.forkChild(
+            prompt.command({ sessionID: chat.id, command: "compact", arguments: "" }),
+          )
+          yield* llm.wait(hitsBefore + 1)
+          expect((yield* status.get(chat.id)).type).toBe("busy")
+
+          // 调用方中断,任务仍在跑:busy 必须保持(所有权在任务)
+          yield* Fiber.interrupt(fiber)
+          expect((yield* status.get(chat.id)).type).toBe("busy")
+
+          // 放行后任务继续完成,runner 自行回 idle
+          gate.resolve()
+          yield* Effect.sleep(500)
+          expect((yield* status.get(chat.id)).type).toBe("idle")
+        }),
+      { git: true, config: providerCfg },
+    ),
+  60_000,
 )
 
 // 回归:压缩失败后 session 不能卡 busy(否则客户端永久"生成中"、无法再发送)。

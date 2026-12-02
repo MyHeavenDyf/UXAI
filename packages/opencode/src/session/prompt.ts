@@ -2380,11 +2380,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         })
         return yield* loop({ sessionID: input.sessionID })
       }).pipe(
-        // 保险丝:create/loop 启动失败(runner 尚未接管生命周期)时回收 busy,否则 session
-        // 永久卡 busy、无法再发送。runner 接管后的成败由其 onExit 自动回 idle,此处重复
-        // idle 幂等无害。onExit(而非 onError)保持成功类型不并入 void。
+        // 保险丝:create/loop 启动失败(runner 尚未接管生命周期)时回收 busy。走
+        // state.settle 原子判定而非无条件置 idle:调用方与 Runner 任务生命周期不
+        // 一致(调用方被中断而任务仍在跑)时,这里的无操作保证 busy 的所有权留在
+        // 任务手里,由其 onExit 回 idle;runner 从未启动则安全回收,防止 session
+        // 永久卡 busy。onExit(而非 onError)保持成功类型不并入 void。
         Effect.onExit((exit) =>
-          Exit.isFailure(exit) ? status.set(input.sessionID, { type: "idle" }) : Effect.void
+          Exit.isFailure(exit) ? state.settle(input.sessionID) : Effect.void
         ),
       )
     })
