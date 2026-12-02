@@ -17,7 +17,7 @@ export type StudioSessionLoadState = {
   sessionID?: string
   phase: "idle" | "loading" | "ready" | "error"
   visibleLoading: boolean
-  errorKind?: "request" | "not-found" | "invalid-session"
+  errorKind?: "request" | "sync" | "not-found" | "invalid-session"
 }
 
 export class StudioSnapshotCancelled extends Error {
@@ -55,7 +55,8 @@ export function createStudioSessionData(input: {
     visit: number
     epoch: number
     controller: AbortController
-    version: number
+    cancelled: Promise<never>
+    recoveryVersion: number
     promise?: Promise<void>
     timer?: ReturnType<typeof setTimeout>
   }
@@ -83,7 +84,11 @@ export function createStudioSessionData(input: {
   >()
   const streamBaselines = new Map<string, Extract<Part, { type: "text" | "reasoning" }>>()
   let fullVersion = 0
+  let deltaVersion = 0
   let streamOverflow = false
+  let pendingSync = false
+  let recoveryVersion = 0
+  let recoveryTimer: ReturnType<typeof setTimeout> | undefined
 
   const canCommit = (task: LoadTask) =>
     !disposed &&
@@ -96,6 +101,8 @@ export function createStudioSessionData(input: {
     !removedSessions.has(task.sessionID)
 
   function cancelActive() {
+    clearTimeout(recoveryTimer)
+    recoveryTimer = undefined
     const task = active
     active = undefined
     if (!task) return
@@ -116,6 +123,9 @@ export function createStudioSessionData(input: {
     streamBaselines.clear()
     streamOverflow = false
     fullVersion = 0
+    deltaVersion = 0
+    pendingSync = false
+    recoveryVersion = 0
     batch(() => {
       setSnapshot(reconcile({}))
       setDataStore("session", [])
@@ -195,6 +205,7 @@ export function createStudioSessionData(input: {
   }
 
   function unconfirmedStream() {
+    pendingSync = true
     setSnapshot("sessionID", undefined)
     if (!active || loadState.phase !== "loading")
       setLoadState(
@@ -202,13 +213,23 @@ export function createStudioSessionData(input: {
           sessionID: input.sessionID(),
           phase: "error",
           visibleLoading: false,
-          errorKind: "request",
+          errorKind: "sync",
         }),
       )
   }
 
   function prepareSnapshot(items: { info: Message; parts: Part[] }[]) {
-    if (streamOverflow) throw new UnconfirmedStudioSnapshot()
+    // Count overflow may have dropped entire streams. Only a new, stable,
+    // fully closed snapshot can replace that lost bookkeeping safely.
+    if (
+      streamOverflow &&
+      items.some(
+        (item) =>
+          !removedMessages.has(item.info.id) &&
+          item.parts.some((part) => !removedParts.has(part.id) && isOpenStream(part)),
+      )
+    )
+      throw new UnconfirmedStudioSnapshot()
     const baselines = new Map<string, Part>()
     const streams = new Map<string, Extract<Part, { type: "text" | "reasoning" }>>()
     const messages = items
@@ -260,6 +281,8 @@ export function createStudioSessionData(input: {
 
   function applySnapshot(task: LoadTask, prepared: ReturnType<typeof prepareSnapshot>) {
     batch(() => {
+      streamOverflow = false
+      pendingSync = false
       streamBaselines.clear()
       prepared.streams.forEach((part, key) => streamBaselines.set(key, part))
       setDataStore(
@@ -291,6 +314,68 @@ export function createStudioSessionData(input: {
     })
   }
 
+  function scheduleRecovery() {
+    // Remember completion even when it overlaps the last bounded attempt.
+    recoveryVersion++
+    if (!pendingSync || active || recoveryTimer || disposed || !currentSession || removedSessions.has(currentSession))
+      return
+    const targetVisit = visit
+    recoveryTimer = setTimeout(() => {
+      recoveryTimer = undefined
+      if (disposed || targetVisit !== visit || !pendingSync || active || !currentSession) return
+      void loadSessionMessages(currentSession, { reason: "sync" }).catch(() => {})
+    }, 100)
+  }
+
+  async function readSnapshot(task: LoadTask, full = false) {
+    // Full updates are persisted before publication. Only a request started
+    // after observing an update can confirm it; response order is insufficient.
+    const version = fullVersion
+    const streamVersion = deltaVersion
+    const overflow = streamOverflow
+    task.recoveryVersion = recoveryVersion
+    const result = full ? await readFullSnapshot(task) : { items: await readMessages(task) }
+    return { items: result.items, version, streamVersion, overflow }
+  }
+
+  async function confirmSnapshot(
+    task: LoadTask,
+    result: Awaited<ReturnType<typeof readSnapshot>>,
+    attempt = 0,
+  ): Promise<void> {
+    if (!canCommit(task)) throw new StudioSnapshotCancelled()
+    const changed =
+      fullVersion !== result.version || (streamOverflow && (!result.overflow || deltaVersion !== result.streamVersion))
+    const missing = [...increments.values()].some(
+      (entry) => !result.items.some((item) => item.parts.some((part) => part.id === entry.partID)),
+    )
+    if (changed || (missing && attempt === 0)) {
+      // One immediate confirmation, then two cancellable backoff attempts.
+      if (attempt >= 3) throw new UnconfirmedStudioSnapshot()
+      if (attempt > 0) {
+        await new Promise<void>((resolve, reject) => {
+          const abort = () => {
+            clearTimeout(timer)
+            reject(new StudioSnapshotCancelled())
+          }
+          const timer = setTimeout(() => {
+            task.controller.signal.removeEventListener("abort", abort)
+            resolve()
+          }, 100 * attempt)
+          task.controller.signal.addEventListener("abort", abort, { once: true })
+        })
+      }
+      if (!canCommit(task)) throw new StudioSnapshotCancelled()
+      return Promise.race([readSnapshot(task), task.cancelled]).then((next) => confirmSnapshot(task, next, attempt + 1))
+    }
+    const prepared = prepareSnapshot(result.items)
+    batch(() => {
+      applySnapshot(task, prepared)
+      setSnapshot({ sessionID: task.sessionID, loadedSessionID: task.sessionID })
+      setLoadState(reconcile({ sessionID: task.sessionID, phase: "ready", visibleLoading: false }))
+    })
+  }
+
   function loadSessionMessages(sessionID: string, options: { reason?: StudioSessionLoadReason } = {}): Promise<void> {
     if (disposed) return Promise.reject(new StudioSnapshotCancelled())
     untrack(updateVisit)
@@ -300,15 +385,18 @@ export function createStudioSessionData(input: {
       return active.promise
 
     cancelActive()
+    const cancelled = Promise.withResolvers<never>()
     const task: LoadTask = {
       scope: input.scope(),
       sessionID,
       visit,
       epoch: ++epoch,
       controller: new AbortController(),
-      version: fullVersion,
+      cancelled: cancelled.promise,
+      recoveryVersion,
     }
     active = task
+    pendingSync = false
     const retryError = options.reason === "retry" ? loadState.errorKind : undefined
     batch(() => {
       setSnapshot("sessionID", undefined)
@@ -317,40 +405,13 @@ export function createStudioSessionData(input: {
     task.timer = setTimeout(() => {
       if (canCommit(task)) setLoadState("visibleLoading", true)
     }, 250)
-    const cancelled = Promise.withResolvers<never>()
     const onAbort = () => cancelled.reject(new StudioSnapshotCancelled())
     task.controller.signal.addEventListener("abort", onAbort, { once: true })
-    task.promise = Promise.race([
-      readFullSnapshot(task).then(async (result) => {
-        if (!canCommit(task)) throw new StudioSnapshotCancelled()
-        // Full updates are persisted before being published. A read started
-        // after observing them can confirm their state; response arrival time
-        // cannot tell us when an earlier snapshot was captured on the server.
-        const missing = [...increments.values()].some(
-          (entry) => !result.items.some((item) => item.parts.some((part) => part.id === entry.partID)),
-        )
-        const version = fullVersion
-        const items = task.version !== version || missing ? await readMessages(task) : result.items
-        if (!canCommit(task)) throw new StudioSnapshotCancelled()
-        // At most one confirmation per load. Preserve live/cached content and
-        // expose retry instead of looping or declaring a moving snapshot ready.
-        if (fullVersion !== version) throw new UnconfirmedStudioSnapshot()
-        return { items, version }
-      }),
-      cancelled.promise,
-    ])
-      .then((result) => {
-        if (!canCommit(task)) throw new StudioSnapshotCancelled()
-        if (fullVersion !== result.version) throw new UnconfirmedStudioSnapshot()
-        const prepared = prepareSnapshot(result.items)
-        batch(() => {
-          applySnapshot(task, prepared)
-          setSnapshot({ sessionID, loadedSessionID: sessionID })
-          setLoadState(reconcile({ sessionID, phase: "ready", visibleLoading: false }))
-        })
-      })
+    task.promise = Promise.race([readSnapshot(task, true), cancelled.promise])
+      .then((result) => confirmSnapshot(task, result))
       .catch((error: unknown) => {
         if (!canCommit(task) || isStudioSnapshotCancelled(error)) throw new StudioSnapshotCancelled()
+        pendingSync = error instanceof UnconfirmedStudioSnapshot
         const kind =
           error instanceof InvalidStudioSession
             ? "invalid-session"
@@ -358,9 +419,11 @@ export function createStudioSessionData(input: {
                 error !== null &&
                 (("status" in error && error.status === 404) || ("name" in error && error.name === "NotFoundError"))
               ? "not-found"
-              : "request"
+              : pendingSync
+                ? "sync"
+                : "request"
         batch(() => {
-          if (kind !== "request") {
+          if (kind === "not-found" || kind === "invalid-session") {
             increments.clear()
             streamBaselines.clear()
             setSnapshot(reconcile({}))
@@ -380,7 +443,9 @@ export function createStudioSessionData(input: {
       .finally(() => {
         clearTimeout(task.timer)
         task.controller.signal.removeEventListener("abort", onAbort)
-        if (active === task) active = undefined
+        if (active !== task) return
+        active = undefined
+        if (pendingSync && recoveryVersion !== task.recoveryVersion) scheduleRecovery()
       })
     return task.promise
   }
@@ -421,6 +486,7 @@ export function createStudioSessionData(input: {
         (messages ?? []).filter((message) => message.id !== payload.properties.messageID),
       )
       setDataStore("part", payload.properties.messageID, [])
+      scheduleRecovery()
       return
     }
     if (payload.type === "message.part.removed" && payload.properties.sessionID === sessionID) {
@@ -430,6 +496,7 @@ export function createStudioSessionData(input: {
       setDataStore("part", payload.properties.messageID, (parts) =>
         (parts ?? []).filter((part) => part.id !== payload.properties.partID),
       )
+      scheduleRecovery()
       return
     }
     if (payload.type === "session.deleted" && payload.properties.info.id === sessionID) {
@@ -449,6 +516,7 @@ export function createStudioSessionData(input: {
       if (info.sessionID !== sessionID) return
       if (removedSessions.has(sessionID) || removedMessages.has(info.id)) return
       fullVersion++
+      if (info.role === "assistant" && info.time.completed !== undefined) scheduleRecovery()
       const messages = dataStore.message[sessionID]
       if (!messages) {
         setDataStore("message", sessionID, [info])
@@ -496,6 +564,11 @@ export function createStudioSessionData(input: {
           return
       }
       fullVersion++
+      if (
+        ((part.type === "text" || part.type === "reasoning") && part.time?.end !== undefined) ||
+        (part.type === "tool" && (part.state.status === "completed" || part.state.status === "error"))
+      )
+        scheduleRecovery()
       // Full events cover preceding deltas in this ordered event stream.
       forgetIncrements((entry) => entry.partID === part.id)
       if (isOpenStream(part)) {
@@ -536,6 +609,7 @@ export function createStudioSessionData(input: {
       const { sessionID: nextSessionID, status: nextStatus } = payload.properties
       if (nextSessionID !== sessionID) return
       setDataStore("session_status", nextSessionID, reconcile(nextStatus))
+      if (nextStatus.type === "idle") scheduleRecovery()
       return
     }
 
@@ -560,6 +634,7 @@ export function createStudioSessionData(input: {
       return
     if ((current?.type === "text" || current?.type === "reasoning") && current.time?.end !== undefined) return
     if (!props.delta) return
+    deltaVersion++
     const key = JSON.stringify([props.partID, props.field])
     const previous = increments.get(key)
     // Bound memory even if a producer never sends a full Part. Overflow is an

@@ -402,15 +402,15 @@ function tool(progress: number, taskId = "task", failed = false): Part {
   }
 }
 
-function textPart(text = "", completed = false): Part {
+function textPart(text = "", completed = false) {
   return {
     id: "text",
     sessionID: "A",
     messageID: "assistant",
-    type: "text",
+    type: "text" as const,
     text,
     time: { start: 1, ...(completed ? { end: 3 } : {}) },
-  }
+  } satisfies Part
 }
 
 function updatePart(page: ReturnType<typeof setup>, part: Part) {
@@ -510,46 +510,39 @@ test("confirmation accepts shortening and later terminal state without arrival/l
   }
 })
 
-test.each(["overlap", "failure"])(
-  "confirmation is bounded and leaves a retryable unconfirmed snapshot (%s)",
-  async (scenario) => {
-    const page = setup()
-    try {
-      const initial = page.data.loadSessionMessages("A", { reason: "sync" })
-      validate(page)
-      respond(page, 1, [tool(10)])
-      await initial
-      const loading = page.data.loadSessionMessages("A", { reason: "mutation" }).catch((error: unknown) => error)
-      updatePart(page, tool(80))
-      validate(page, 2)
-      respond(page, 3, [tool(10)])
-      await Bun.sleep(0)
-      expect(page.reads).toHaveLength(5)
-      if (scenario === "overlap") {
-        updatePart(page, tool(90))
-        respond(page, 4, [tool(80)])
-      }
-      if (scenario === "failure") page.reads[4].result.reject(new Error("offline"))
-      expect(await loading).toBeInstanceOf(Error)
-      expect(page.reads).toHaveLength(5)
-      expect(page.data.snapshotReady()).toBe(false)
-      expect(page.data.hasLoadedSnapshot()).toBe(true)
-      expect(page.data.loadState).toMatchObject({ phase: "error", errorKind: "request" })
-      expect(page.data.dataStore.part.assistant[0]).toMatchObject({
-        state: { metadata: { studio: { progress: scenario === "overlap" ? 90 : 80 } } },
-      })
-      const retry = page.data.retrySessionMessages()
-      expect(page.data.retrySessionMessages()).toBe(retry)
-      validate(page, 5)
-      respond(page, 6, [tool(95)])
-      await retry
-      expect(page.reads).toHaveLength(7)
-      expect(page.data.snapshotReady()).toBe(true)
-    } finally {
-      page.dispose()
-    }
-  },
-)
+test("a failed confirmation preserves cached content and allows manual retry", async () => {
+  const page = setup()
+  try {
+    const initial = page.data.loadSessionMessages("A", { reason: "sync" })
+    validate(page)
+    respond(page, 1, [tool(10)])
+    await initial
+    const loading = page.data.loadSessionMessages("A", { reason: "mutation" }).catch((error: unknown) => error)
+    updatePart(page, tool(80))
+    validate(page, 2)
+    respond(page, 3, [tool(10)])
+    await Bun.sleep(0)
+    expect(page.reads).toHaveLength(5)
+    page.reads[4].result.reject(new Error("offline"))
+    expect(await loading).toBeInstanceOf(Error)
+    expect(page.reads).toHaveLength(5)
+    expect(page.data.snapshotReady()).toBe(false)
+    expect(page.data.hasLoadedSnapshot()).toBe(true)
+    expect(page.data.loadState).toMatchObject({ phase: "error", errorKind: "request" })
+    expect(page.data.dataStore.part.assistant[0]).toMatchObject({
+      state: { metadata: { studio: { progress: 80 } } },
+    })
+    const retry = page.data.retrySessionMessages()
+    expect(page.data.retrySessionMessages()).toBe(retry)
+    validate(page, 5)
+    respond(page, 6, [tool(95)])
+    await retry
+    expect(page.reads).toHaveLength(7)
+    expect(page.data.snapshotReady()).toBe(true)
+  } finally {
+    page.dispose()
+  }
+})
 
 test("cancellation covers the confirmation read even when the transport ignores abort", async () => {
   const page = setup()
@@ -1030,6 +1023,287 @@ test.each([1, 2] as const)("closed preview does not block a new Part for stream/
     respond(page, 3, [closed, next])
     await refresh
     expect(page.data.dataStore.part.assistant).toEqual([closed, { ...next, text: "新片段的文字" }])
+  } finally {
+    page.dispose()
+  }
+})
+
+async function exhaustConfirmations(page: ReturnType<typeof setup>, settle?: () => void) {
+  const loading = page.data.loadSessionMessages("A", { reason: "sync" }).catch((error: unknown) => error)
+  updatePart(page, tool(10))
+  validate(page)
+  respond(page, 1, [tool(0)])
+  await Bun.sleep(0)
+  updatePart(page, tool(20))
+  respond(page, 2, [tool(10)])
+  await Bun.sleep(120)
+  updatePart(page, tool(30))
+  respond(page, 3, [tool(20)])
+  await Bun.sleep(220)
+  updatePart(page, tool(40))
+  settle?.()
+  respond(page, 4, [tool(30)])
+  expect(await loading).toBeInstanceOf(Error)
+  expect(page.reads).toHaveLength(5)
+  expect(page.data.loadState).toMatchObject({ phase: "error", errorKind: "sync" })
+}
+
+test.each(["full", "delta"])(
+  "confirmation recovers automatically without treating %s events as request failures",
+  async (kind) => {
+    const page = setup()
+    try {
+      const loading = page.data.loadSessionMessages("A", { reason: "sync" })
+      updatePart(page, textPart())
+      validate(page)
+      respond(page, 1, [textPart()])
+      await Bun.sleep(0)
+      if (kind === "full") updatePart(page, textPart())
+      if (kind === "delta") delta(page, "文字")
+      respond(page, 2, [textPart()])
+      if (kind === "full") {
+        await Bun.sleep(0)
+        expect(page.data.loadState.phase).toBe("loading")
+        expect(page.data.loadState.errorKind).toBeUndefined()
+        expect(page.data.snapshotReady()).toBe(false)
+        expect(page.data.loadSessionMessages("A", { reason: "sync" })).toBe(loading)
+        await Bun.sleep(120)
+        respond(page, 3, [textPart("最终文字", true)])
+      }
+      await loading
+      expect(page.data.snapshotReady()).toBe(true)
+      expect(page.data.dataStore.part.assistant[0]).toMatchObject({ text: kind === "full" ? "最终文字" : "文字" })
+      expect(page.reads).toHaveLength(kind === "full" ? 4 : 3)
+    } finally {
+      page.dispose()
+    }
+  },
+)
+
+test.each([false, true])(
+  "confirmation has a retry limit and recovers on completion (settled during last read=%s)",
+  async (duringRead) => {
+    const page = setup()
+    const settle = () => {
+      updatePart(page, tool(100, "task", true))
+      page.event.emit("directory", {
+        id: "idle",
+        type: "session.status",
+        properties: { sessionID: "A", status: { type: "idle" } },
+      } as Event)
+    }
+    try {
+      await exhaustConfirmations(page, duringRead ? settle : undefined)
+      expect(page.data.hasLoadedSnapshot()).toBe(false)
+      if (!duringRead) {
+        await Bun.sleep(150)
+        expect(page.reads).toHaveLength(5)
+        settle()
+      }
+      await Bun.sleep(120)
+      expect(page.reads).toHaveLength(7)
+      const recovery = page.data.retrySessionMessages()
+      expect(page.data.retrySessionMessages()).toBe(recovery)
+      validate(page, 5)
+      respond(page, 6, [tool(100, "task", true)], true)
+      await recovery
+      expect(page.data.snapshotReady()).toBe(true)
+      expect(page.data.loadState.phase).toBe("ready")
+      await Bun.sleep(150)
+      expect(page.reads).toHaveLength(7)
+    } finally {
+      page.dispose()
+    }
+  },
+)
+
+test.each(["mutation", "visit", "scope", "dispose", "delete"])(
+  "%s cancels confirmation backoff without launching a late read",
+  async (action) => {
+    const page = setup()
+    try {
+      const loading = page.data.loadSessionMessages("A", { reason: "sync" }).catch((error: unknown) => error)
+      updatePart(page, tool(10))
+      validate(page)
+      respond(page, 1, [tool(0)])
+      await Bun.sleep(0)
+      updatePart(page, tool(20))
+      respond(page, 2, [tool(10)])
+      await Bun.sleep(0)
+      expect(page.reads).toHaveLength(3)
+      const replacement = action === "mutation" ? page.data.loadSessionMessages("A", { reason: "mutation" }) : undefined
+      if (action === "visit") page.setState("sessionID", "B")
+      if (action === "scope") page.setState("scope", "account-B")
+      if (action === "dispose") page.dispose()
+      if (action === "delete")
+        page.event.emit("directory", {
+          id: "delete",
+          type: "session.deleted",
+          properties: { info: { id: "A" } },
+        } as Event)
+      expect(isStudioSnapshotCancelled(await loading)).toBe(true)
+      if (action === "mutation" || action === "visit" || action === "scope") {
+        const current = replacement ?? page.data.loadSessionMessages(page.state.sessionID!, { reason: "sync" })
+        finish(page, 3, "新访问")
+        await current
+      }
+      await Bun.sleep(150)
+      expect(page.reads).toHaveLength(action === "dispose" || action === "delete" ? 3 : 5)
+    } finally {
+      page.dispose()
+    }
+  },
+)
+
+test.each(["visit", "scope", "dispose", "delete", "mutation"])(
+  "%s clears a scheduled completion recovery",
+  async (action) => {
+    const page = setup()
+    try {
+      await exhaustConfirmations(page)
+      page.event.emit("directory", {
+        id: "idle",
+        type: "session.status",
+        properties: { sessionID: "A", status: { type: "idle" } },
+      } as Event)
+      const replacement = action === "mutation" ? page.data.loadSessionMessages("A", { reason: "mutation" }) : undefined
+      if (action === "visit") page.setState("sessionID", "B")
+      if (action === "scope") page.setState("scope", "account-B")
+      if (action === "dispose") page.dispose()
+      if (action === "delete")
+        page.event.emit("directory", {
+          id: "delete",
+          type: "session.deleted",
+          properties: { info: { id: "A" } },
+        } as Event)
+      if (action === "mutation" || action === "visit" || action === "scope") {
+        const current = replacement ?? page.data.loadSessionMessages(page.state.sessionID!, { reason: "sync" })
+        finish(page, 5)
+        await current
+      }
+      await Bun.sleep(150)
+      expect(page.reads).toHaveLength(action === "dispose" || action === "delete" ? 5 : 7)
+    } finally {
+      page.dispose()
+    }
+  },
+)
+
+test.each(["baselines", "increments"])(
+  "%s count overflow recovers only from a new fully closed snapshot",
+  async (kind) => {
+    const page = setup()
+    const parts = Array.from({ length: 257 }, (_, index) => ({ ...textPart(), id: `part-${index}` }))
+    const closed = parts.map((part) => ({ ...part, text: "完整文字", time: { start: 1, end: 3 } }))
+    try {
+      const initial = page.data.loadSessionMessages("A", { reason: "sync" })
+      validate(page)
+      respond(page, 1, [])
+      await initial
+      parts.forEach((part) => {
+        if (kind === "baselines") updatePart(page, part)
+        if (kind === "increments") delta(page, "文字", "text", part.id)
+      })
+      const open = page.data.retrySessionMessages().catch((error: unknown) => error)
+      validate(page, 2)
+      respond(page, 3, parts)
+      expect(await open).toBeInstanceOf(Error)
+      expect(page.data.snapshotReady()).toBe(false)
+      // No SSE terminal events: the authoritative HTTP response itself must recover.
+      const retry = page.data.retrySessionMessages()
+      validate(page, 4)
+      respond(page, 5, closed)
+      await retry
+      expect(page.data.snapshotReady()).toBe(true)
+      expect(page.data.dataStore.part.assistant).toHaveLength(257)
+      const next = { ...textPart(), id: "next" }
+      updatePart(page, next)
+      delta(page, "下一条", "text", next.id)
+      expect(page.data.dataStore.part.assistant.find((part) => part.id === next.id)).toMatchObject({ text: "下一条" })
+      expect(page.data.snapshotReady()).toBe(true)
+    } finally {
+      page.dispose()
+    }
+  },
+)
+
+test("new increments during overflow recovery require another snapshot", async () => {
+  const page = setup()
+  const parts = Array.from({ length: 258 }, (_, index) => ({
+    ...textPart(),
+    id: `part-${index}`,
+    time: { start: 1, end: 3 },
+  }))
+  try {
+    const initial = page.data.loadSessionMessages("A", { reason: "sync" }).catch((error: unknown) => error)
+    parts.slice(0, 257).forEach((part) => delta(page, "文字", "text", part.id))
+    validate(page)
+    respond(page, 1, parts.slice(0, 256))
+    await Bun.sleep(0)
+    expect(page.reads).toHaveLength(3)
+    delta(page, "新流", "text", "part-257")
+    respond(page, 2, parts.slice(0, 257))
+    await Bun.sleep(0)
+    expect(page.data.snapshotReady()).toBe(false)
+    await Bun.sleep(120)
+    expect(page.reads).toHaveLength(4)
+    respond(page, 3, parts)
+    await initial
+    expect(page.data.snapshotReady()).toBe(true)
+    expect(page.data.dataStore.part.assistant).toHaveLength(258)
+  } finally {
+    page.dispose()
+  }
+})
+
+test.each(["complete", "remove"])("overflowed streams recover automatically after they %s", async (action) => {
+  const page = setup()
+  const parts = Array.from({ length: 257 }, (_, index) => ({ ...textPart(), id: `part-${index}` }))
+  const closed = parts.map((part) => ({ ...part, text: "完整文字", time: { start: 1, end: 3 } }))
+  try {
+    const initial = page.data.loadSessionMessages("A", { reason: "sync" })
+    validate(page)
+    respond(page, 1, [])
+    await initial
+    parts.forEach((part) => updatePart(page, part))
+    expect(page.data.loadState.errorKind).toBe("sync")
+    closed.forEach((part) => {
+      if (action === "complete") updatePart(page, part)
+      if (action === "remove")
+        page.event.emit("directory", {
+          id: crypto.randomUUID(),
+          type: "message.part.removed",
+          properties: { sessionID: "A", messageID: "assistant", partID: part.id },
+        })
+    })
+    await Bun.sleep(120)
+    expect(page.reads).toHaveLength(4)
+    const recovery = page.data.retrySessionMessages()
+    validate(page, 2)
+    respond(page, 3, action === "complete" ? closed : [])
+    await recovery
+    expect(page.data.snapshotReady()).toBe(true)
+    expect(page.data.loadState.phase).toBe("ready")
+  } finally {
+    page.dispose()
+  }
+})
+
+test("300 normally closed streams do not exhaust the stream count limit", async () => {
+  const page = setup()
+  try {
+    const initial = page.data.loadSessionMessages("A", { reason: "sync" })
+    validate(page)
+    respond(page, 1, [])
+    await initial
+    Array.from({ length: 300 }, (_, index) => ({ ...textPart(), id: `part-${index}` })).forEach((part) => {
+      updatePart(page, part)
+      delta(page, "文字", "text", part.id)
+      updatePart(page, { ...part, text: "文字", time: { start: 1, end: 3 } })
+    })
+    expect(page.data.snapshotReady()).toBe(true)
+    expect(page.data.loadState.phase).toBe("ready")
+    expect(page.reads).toHaveLength(2)
   } finally {
     page.dispose()
   }

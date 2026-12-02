@@ -669,8 +669,19 @@ test.each(["success", "overlap", "cancel"])(
         return
       }
       expect(page.data.snapshotReady()).toBe(false)
-      expect(page.api.needsRecovery()).toBe(scenario === "overlap")
-      expect(notices).toHaveLength(scenario === "overlap" ? 1 : 0)
+      expect(page.api.needsRecovery()).toBe(false)
+      expect(notices).toEqual([])
+      if (scenario === "overlap") {
+        expect(page.data.loadState.phase).toBe("loading")
+        await Bun.sleep(120)
+        expect(reads).toHaveLength(6)
+        reads[5].resolve({ data: messages(2) })
+        await Bun.sleep(0)
+        expect(page.data.snapshotReady()).toBe(true)
+        expect(page.api.needsRecovery()).toBe(false)
+        expect(notices).toEqual([])
+        return
+      }
       const offset = scenario === "cancel" ? 5 : reads.length
       const retry = replacement ?? page.data.retrySessionMessages()
       reads[offset].resolve({ data: { id: "session", agent: "octo_studio" } })
