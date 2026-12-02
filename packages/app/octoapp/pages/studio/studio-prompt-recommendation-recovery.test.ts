@@ -34,6 +34,147 @@ test("superseded snapshot reads do not invent recommendation recovery failures",
   } finally { page.dispose() }
 })
 
+test.each([false, true])(
+  "cancelled recommendation sync can recover after a failed replacement (fresh retry=%s)",
+  async (fresh) => {
+    const scope = crypto.randomUUID()
+    const reads: ReturnType<typeof Promise.withResolvers<{ data: unknown }>>[] = []
+    const notices: string[] = []
+    const read = () => {
+      const result = Promise.withResolvers<{ data: unknown }>()
+      reads.push(result)
+      return result.promise
+    }
+    const sdk = {
+      event: createGlobalEmitter<{ [key: string]: Event }>(),
+      client: { session: { get: read, messages: read } },
+    } as unknown as Parameters<typeof createStudioSessionData>[0]["globalSDK"]
+    const recommendation = {
+      sessionID: "session",
+      guidePartID: "guide",
+      guideMessageID: "assistant",
+      guideRevision: 1,
+      status: "armed",
+    }
+    const messages = [
+      {
+        info: { id: "assistant", sessionID: "session", role: "assistant", parentID: "user", time: { created: 2 } },
+        parts: [
+          {
+            id: "guide",
+            sessionID: "session",
+            messageID: "assistant",
+            type: "text",
+            text: "推荐引导",
+            metadata: {
+              studioPromptRecommendation: { version: 1, kind: "guide", revision: 1, status: "armed", visible: true },
+            },
+          },
+        ],
+      },
+    ]
+    const page = createRoot((dispose) => {
+      const data = createStudioSessionData({ sessionID: () => "session", scope: () => scope, globalSDK: sdk })
+      const api = createPromptRecommendation({
+        scope: () => scope,
+        sessionID: () => "session",
+        revision: () => "",
+        snapshotReady: data.snapshotReady,
+        messagesCurrent: (state) => recommendationMessagesCurrent(state, data.dataStore.part),
+        request: async () => Response.json({ stateToken: "token", recommendation }),
+        reload: (sessionID) => data.loadSessionMessages(sessionID, { reason: "recommendation" }),
+        uploadImage: async () => ({ path: "/uploaded" }),
+        navigate: () => {},
+        notice: (message) => notices.push(message),
+      })
+      return { data, api, dispose }
+    })
+    try {
+      await Bun.sleep(0)
+      reads[0].resolve({ data: { id: "session", agent: "octo_studio" } })
+      reads[1].resolve({ data: [] })
+      await Bun.sleep(0)
+      expect(reads).toHaveLength(4)
+      const replacement = page.data
+        .loadSessionMessages("session", { reason: "mutation" })
+        .catch((error: unknown) => error)
+      reads[4].reject(new Error("replacement failed"))
+      await replacement
+      expect(page.data.loadState.phase).toBe("error")
+      const retry = page.data.retrySessionMessages()
+      reads[6].resolve({ data: { id: "session", agent: "octo_studio" } })
+      reads[7].resolve({ data: fresh ? messages : [] })
+      await retry
+      await Bun.sleep(0)
+      expect(reads).toHaveLength(fresh ? 8 : 10)
+      if (!fresh) {
+        const synchronized = page.data.loadSessionMessages("session", { reason: "sync" })
+        reads[8].resolve({ data: { id: "session", agent: "octo_studio" } })
+        reads[9].resolve({ data: messages })
+        await synchronized
+      }
+      // Late results from the cancelled read cannot disturb the successful recovery.
+      reads[2].resolve({ data: { id: "session", agent: "octo_studio" } })
+      reads[3].resolve({ data: [] })
+      await Bun.sleep(0)
+      expect(page.data.snapshotReady()).toBe(true)
+      expect(recommendationMessagesCurrent(recommendation, page.data.dataStore.part)).toBe(true)
+      expect(page.api.needsRecovery()).toBe(false)
+      expect(notices).toEqual([])
+      expect(reads).toHaveLength(fresh ? 8 : 10)
+    } finally {
+      page.dispose()
+    }
+  },
+)
+
+test("late cancellation cannot clear the registration of a newer recommendation sync", async () => {
+  const [state, setState] = createStore({ ready: true, current: false })
+  const loads: ReturnType<typeof Promise.withResolvers<void>>[] = []
+  const notices: string[] = []
+  const page = mountRecommendation({
+    snapshotReady: () => state.ready,
+    messagesCurrent: () => state.current,
+    request: async () =>
+      Response.json({
+        stateToken: "token",
+        recommendation: {
+          sessionID: "session",
+          guidePartID: "guide",
+          guideMessageID: "message",
+          guideRevision: 1,
+          status: "armed",
+        },
+      }),
+    reload: () => {
+      const result = Promise.withResolvers<void>()
+      loads.push(result)
+      return result.promise
+    },
+    notice: (message) => notices.push(message),
+  })
+  try {
+    await Bun.sleep(0)
+    expect(loads).toHaveLength(1)
+    const recovery = page.api.recover()
+    await Bun.sleep(0)
+    expect(loads).toHaveLength(2)
+    loads[0].reject(new StudioSnapshotCancelled())
+    await Bun.sleep(0)
+    setState("ready", false)
+    setState("ready", true)
+    await Bun.sleep(0)
+    expect(loads).toHaveLength(2)
+    setState("current", true)
+    loads[1].resolve()
+    await recovery
+    expect(page.api.needsRecovery()).toBe(false)
+    expect(notices).toEqual([])
+  } finally {
+    page.dispose()
+  }
+})
+
 test("ordinary message reload failures do not create recommendation recovery state", async () => {
   const scope = crypto.randomUUID()
   const notices: string[] = []
@@ -440,3 +581,119 @@ test.each(["running", "completed", "failed", "cancelled"].flatMap((status) =>
     expect(loads).toBe(failedRetries ? 4 : status === "running" ? 1 : 2)
   } finally { gate.resolve(); page.dispose() }
 })
+
+test.each(["success", "overlap", "cancel"])(
+  "recommendation synchronization respects snapshot confirmation (%s)",
+  async (scenario) => {
+    const scope = crypto.randomUUID()
+    const reads: ReturnType<typeof Promise.withResolvers<{ data: unknown }>>[] = []
+    const notices: string[] = []
+    const event = createGlobalEmitter<{ [key: string]: Event }>()
+    const read = () => {
+      const result = Promise.withResolvers<{ data: unknown }>()
+      reads.push(result)
+      return result.promise
+    }
+    const info = { id: "assistant", sessionID: "session", role: "assistant", parentID: "user", time: { created: 1 } }
+    const guide = (revision: number) => ({
+      id: "guide",
+      sessionID: "session",
+      messageID: "assistant",
+      type: "text",
+      text: `guide ${revision}`,
+      metadata: { studioPromptRecommendation: { version: 1, kind: "guide", revision, status: "armed" } },
+    })
+    const messages = (revision: number) => [{ info, parts: [guide(revision)] }]
+    const sdk = { event, client: { session: { get: read, messages: read } } } as unknown as Parameters<
+      typeof createStudioSessionData
+    >[0]["globalSDK"]
+    const page = createRoot((dispose) => {
+      const data = createStudioSessionData({ sessionID: () => "session", scope: () => scope, globalSDK: sdk })
+      const api = createPromptRecommendation({
+        scope: () => scope,
+        sessionID: () => "session",
+        revision: () => "",
+        snapshotReady: data.snapshotReady,
+        messagesCurrent: (state) => recommendationMessagesCurrent(state, data.dataStore.part),
+        request: async () =>
+          Response.json({
+            stateToken: "token",
+            recommendation: {
+              sessionID: "session",
+              guidePartID: "guide",
+              guideMessageID: "assistant",
+              guideRevision: 2,
+              status: "armed",
+            },
+          }),
+        reload: (sessionID) => data.loadSessionMessages(sessionID, { reason: "recommendation" }),
+        uploadImage: async () => ({ path: "/uploaded" }),
+        navigate: () => {},
+        notice: (message) => notices.push(message),
+      })
+      return { data, api, dispose }
+    })
+    const update = () =>
+      event.emit("directory", {
+        id: crypto.randomUUID(),
+        type: "message.part.updated",
+        properties: {
+          sessionID: "session",
+          time: Date.now(),
+          part: guide(1),
+        },
+      } as Event)
+    try {
+      await Bun.sleep(0)
+      reads[0].resolve({ data: { id: "session", agent: "octo_studio" } })
+      reads[1].resolve({ data: [] })
+      await Bun.sleep(0)
+      expect(reads).toHaveLength(4)
+      update()
+      reads[2].resolve({ data: { id: "session", agent: "octo_studio" } })
+      reads[3].resolve({ data: [] })
+      await Bun.sleep(0)
+      expect(reads).toHaveLength(5)
+      expect(page.data.snapshotReady()).toBe(false)
+      expect(page.data.dataStore.part.assistant[0]).toMatchObject({ text: "guide 1" })
+      if (scenario === "overlap") update()
+      const replacement =
+        scenario === "cancel" ? page.data.loadSessionMessages("session", { reason: "mutation" }) : undefined
+      reads[4].resolve({ data: messages(2) })
+      await Bun.sleep(0)
+      if (scenario === "success") {
+        expect(page.data.snapshotReady()).toBe(true)
+        expect(page.api.needsRecovery()).toBe(false)
+        expect(notices).toEqual([])
+        expect(reads).toHaveLength(5)
+        return
+      }
+      expect(page.data.snapshotReady()).toBe(false)
+      expect(page.api.needsRecovery()).toBe(false)
+      expect(notices).toEqual([])
+      if (scenario === "overlap") {
+        expect(page.data.loadState.phase).toBe("loading")
+        await Bun.sleep(120)
+        expect(reads).toHaveLength(6)
+        reads[5].resolve({ data: messages(2) })
+        await Bun.sleep(0)
+        expect(page.data.snapshotReady()).toBe(true)
+        expect(page.api.needsRecovery()).toBe(false)
+        expect(notices).toEqual([])
+        return
+      }
+      const offset = scenario === "cancel" ? 5 : reads.length
+      const retry = replacement ?? page.data.retrySessionMessages()
+      reads[offset].resolve({ data: { id: "session", agent: "octo_studio" } })
+      reads[offset + 1].resolve({ data: messages(2) })
+      await retry
+      await Bun.sleep(0)
+      expect(page.data.snapshotReady()).toBe(true)
+      expect(page.api.needsRecovery()).toBe(false)
+      expect(reads).toHaveLength(offset + 2)
+      expect(page.data.dataStore.part.assistant[0]).toMatchObject({ text: "guide 2" })
+    } finally {
+      page.dispose()
+    }
+  },
+)
