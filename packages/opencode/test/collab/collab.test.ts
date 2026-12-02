@@ -1,4 +1,4 @@
-import { afterEach, describe, expect } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
 import { Effect, Fiber, Layer, Schema } from "effect"
 import path from "node:path"
 import { Bus } from "@/bus"
@@ -551,4 +551,254 @@ describe("collab concurrency & validators", () => {
       expect(requirement.injection).toContain("Markdown + YAML front matter")
     }),
   )
+})
+
+// ── Phase 3:观测性(tokens/verdict)与信箱 ───────────────────────────────
+
+describe("collab observability & mailbox", () => {
+  it.instance("recordOutcome persists tokens and verdict; the event carries both", () =>
+    Effect.gen(function* () {
+      const collab = yield* Collab.Service
+      const bus = yield* Bus.Service
+      const fs = yield* AppFileSystem.Service
+      const { root, leaf } = yield* seedTree(1)
+      yield* seedUserText(root.id, "多页需求")
+      const workspace = yield* prepareOrThrow(leaf.id)
+
+      yield* fs.writeWithDirs(
+        path.join(workspace.artifactsDir, "verdict.md"),
+        "---\ntitle: 检查\nsummary: 未通过\npass: false\nissues:\n  - stage: collab_requirement\n    description: 缺验收\n    fix_hint: 补充\n---\n\n正文",
+      )
+      const validation = yield* collab.validateArtifact({ workspace, agent: "collab_check" })
+      expect(validation?.verdict).toEqual({ pass: false, issueCount: 1, stages: ["collab_requirement"] })
+
+      const completed: Array<Schema.Schema.Type<(typeof Collab.Event.Completed)["properties"]>> = []
+      const unsubscribe = yield* bus.subscribeCallback(Collab.Event.Completed, (event) => void completed.push(event.properties))
+      yield* Effect.addFinalizer(() => Effect.sync(() => unsubscribe()))
+
+      yield* collab.beginDispatch({ workspace, sessionID: leaf.id, taskID: SessionID.make("ses_tv"), agent: "collab_check", description: "检查" })
+      yield* collab.recordOutcome({
+        workspace,
+        sessionID: leaf.id,
+        taskID: SessionID.make("ses_tv"),
+        agent: "collab_check",
+        description: "检查",
+        status: "completed",
+        summary: "未通过",
+        validation,
+        tokens: { input: 100, output: 50, reasoning: 0, cache: { read: 10, write: 5 } },
+      })
+
+      const tasks = JSON.parse((yield* fs.readFileStringSafe(path.join(workspace.sharedDir, "tasks.json"))) ?? "{}")
+      expect(tasks.tasks[0].tokens).toMatchObject({ input: 100, output: 50 })
+      expect(tasks.tasks[0].artifact.verdict).toMatchObject({ pass: false, issueCount: 1 })
+      const journal = yield* fs.readFileStringSafe(path.join(workspace.sharedDir, "journal.jsonl"))
+      expect(journal).toContain('"tokens"')
+      expect(completed[0]).toMatchObject({
+        verdict: { pass: false, issueCount: 1 },
+        tokens: { input: 100, output: 50 },
+      })
+    }),
+  )
+
+  it.instance("verdict summary is gated to the check spec and parseable pass", () =>
+    Effect.gen(function* () {
+      const collab = yield* Collab.Service
+      const fs = yield* AppFileSystem.Service
+      const { leaf } = yield* seedTree(1)
+      const workspace = yield* prepareOrThrow(leaf.id)
+
+      // 普通角色产物(合法 markdown)不带 verdict 摘要
+      yield* fs.writeWithDirs(path.join(workspace.artifactsDir, "requirement.md"), "---\ntitle: 需求\nsummary: 摘要\n---\n\n正文")
+      expect((yield* collab.validateArtifact({ workspace, agent: "collab_requirement" }))?.verdict).toBeUndefined()
+
+      // verdict.md 缺 pass → 摘要 undefined(格式 issue 走重试通道)
+      yield* fs.writeWithDirs(path.join(workspace.artifactsDir, "verdict.md"), "---\ntitle: 检查\nsummary: 结论\n---\n\n正文")
+      expect((yield* collab.validateArtifact({ workspace, agent: "collab_check" }))?.verdict).toBeUndefined()
+
+      // pass=true 无 issues → 摘要只含 pass/issueCount
+      yield* fs.writeWithDirs(path.join(workspace.artifactsDir, "verdict.md"), "---\ntitle: 检查\nsummary: 通过\npass: true\n---\n\n正文")
+      expect((yield* collab.validateArtifact({ workspace, agent: "collab_check" }))?.verdict).toEqual({ pass: true, issueCount: 0 })
+    }),
+  )
+
+  it.instance("htmldir expected slugs validate per-page presence and emptiness", () =>
+    Effect.gen(function* () {
+      const collab = yield* Collab.Service
+      const fs = yield* AppFileSystem.Service
+      const { leaf } = yield* seedTree(1)
+      const workspace = yield* prepareOrThrow(leaf.id)
+      const check = (expected?: string[]) => collab.validateArtifact({ workspace, agent: "collab_page_design", expected })
+      const pages = path.join(workspace.artifactsDir, "pages")
+
+      yield* fs.ensureDir(pages)
+      yield* fs.writeWithDirs(path.join(pages, "home.html"), "<html><body>hi</body></html>")
+
+      expect((yield* check(["home"]))?.valid).toBe(true)
+      const missing = yield* check(["home", "settings"])
+      expect(missing?.issues.join("; ")).toContain("期望的页面文件缺失: settings.html")
+
+      yield* fs.writeWithDirs(path.join(pages, "home.html"), "   ")
+      expect((yield* check(["home"]))?.issues.join("; ")).toContain("期望的页面文件为空: home.html")
+
+      // 并行页共目录:多余文件不校验不误报
+      yield* fs.writeWithDirs(path.join(pages, "home.html"), "<html></html>")
+      yield* fs.writeWithDirs(path.join(pages, "other.html"), "<html></html>")
+      expect((yield* check(["home"]))?.valid).toBe(true)
+    }),
+  )
+
+  it.instance("htmldir falls back to directory-level check when expected misses", () =>
+    Effect.gen(function* () {
+      const collab = yield* Collab.Service
+      const fs = yield* AppFileSystem.Service
+      const { leaf } = yield* seedTree(1)
+      const workspace = yield* prepareOrThrow(leaf.id)
+      const check = (expected?: string[]) => collab.validateArtifact({ workspace, agent: "collab_page_design", expected })
+      const pages = path.join(workspace.artifactsDir, "pages")
+
+      yield* fs.ensureDir(pages)
+      yield* fs.writeWithDirs(path.join(pages, "home.html"), "<html></html>")
+      // expected 为空数组(标记未命中)→ 回退目录级:非空 html → valid
+      expect((yield* check([]))?.valid).toBe(true)
+      // expected 缺省 → 同现状
+      expect((yield* check())?.valid).toBe(true)
+    }),
+  )
+
+  it.instance("appendNote writes under the lock and rejects unknown recipients", () =>
+    Effect.gen(function* () {
+      const collab = yield* Collab.Service
+      const fs = yield* AppFileSystem.Service
+      const { leaf } = yield* seedTree(1)
+      const workspace = yield* prepareOrThrow(leaf.id)
+
+      const entry = yield* collab.appendNote({
+        sessionID: leaf.id,
+        from: "collab_requirement",
+        to: "collab_check",
+        text: "需".repeat(600),
+      })
+      // truncate:500 字符 + 省略号
+      expect(entry.text).toHaveLength(501)
+
+      const text = yield* fs.readFileStringSafe(path.join(workspace.sharedDir, "notes.jsonl"))
+      expect(text).toContain('"from":"collab_requirement"')
+      expect(text).toContain('"to":"collab_check"')
+      expect((text?.match(/需/g) ?? []).length).toBe(500)
+
+      const message = yield* collab
+        .appendNote({ sessionID: leaf.id, from: "collab_requirement", to: "collab_typo", text: "x" })
+        .pipe(Effect.flip, Effect.map((error) => error.message))
+      expect(message).toContain("collab_requirement")
+      expect(message).toContain("collab_check")
+    }),
+  )
+
+  it.instance("beginDispatch claims notes for the target role and clears consumed", () =>
+    Effect.gen(function* () {
+      const collab = yield* Collab.Service
+      const fs = yield* AppFileSystem.Service
+      const { root, leaf } = yield* seedTree(1)
+      yield* seedUserText(root.id, "需求")
+      const workspace = yield* prepareOrThrow(leaf.id)
+
+      yield* fs.writeWithDirs(
+        path.join(workspace.sharedDir, "notes.jsonl"),
+        [
+          JSON.stringify({ time: 1, from: "collab_integration", to: "collab_check", text: "note-a" }),
+          JSON.stringify({ time: 2, from: "collab_page_design", to: "collab_check", text: "note-b" }),
+          JSON.stringify({ time: 3, from: "collab_check", to: "collab_requirement", text: "note-c" }),
+          "{bad json",
+        ].join("\n") + "\n",
+      )
+
+      const first = yield* collab.beginDispatch({
+        workspace,
+        sessionID: leaf.id,
+        taskID: SessionID.make("ses_n1"),
+        agent: "collab_check",
+        description: "检查",
+      })
+      expect(first.injection).toContain("给你的留言")
+      expect(first.injection).toContain("note-a")
+      expect(first.injection).toContain("note-b")
+      expect(first.injection).not.toContain("note-c")
+
+      const after = yield* fs.readFileStringSafe(path.join(workspace.sharedDir, "notes.jsonl"))
+      expect(after).toContain("note-c")
+      expect(after).not.toContain("note-a")
+      expect(after).not.toContain("{bad json")
+
+      const second = yield* collab.beginDispatch({
+        workspace,
+        sessionID: leaf.id,
+        taskID: SessionID.make("ses_n2"),
+        agent: "collab_requirement",
+        description: "需求",
+      })
+      expect(second.injection).toContain("note-c")
+
+      const third = yield* collab.beginDispatch({
+        workspace,
+        sessionID: leaf.id,
+        taskID: SessionID.make("ses_n3"),
+        agent: "collab_design_spec",
+        description: "设计",
+      })
+      expect(third.injection).not.toContain("给你的留言")
+    }),
+  )
+
+  it.instance("concurrent appendNote does not lose notes, dispatch consumes all", () =>
+    Effect.gen(function* () {
+      const collab = yield* Collab.Service
+      const fs = yield* AppFileSystem.Service
+      const { leaf } = yield* seedTree(1)
+      const workspace = yield* prepareOrThrow(leaf.id)
+
+      const fibers = yield* Effect.forEach(
+        Array.from({ length: 4 }, (_, index) => index),
+        (index) =>
+          Effect.forkChild(
+            collab.appendNote({
+              sessionID: leaf.id,
+              from: "collab_page_design",
+              to: "collab_check",
+              text: `并发留言 ${index}`,
+            }),
+          ),
+      )
+      yield* Effect.forEach(fibers, (fiber) => Fiber.join(fiber))
+
+      const lines = (yield* fs.readFileStringSafe(path.join(workspace.sharedDir, "notes.jsonl")))?.split("\n").filter((line) => line.trim().length > 0)
+      expect(lines).toHaveLength(4)
+
+      const dispatch = yield* collab.beginDispatch({
+        workspace,
+        sessionID: leaf.id,
+        taskID: SessionID.make("ses_consume"),
+        agent: "collab_check",
+        description: "检查",
+      })
+      expect(dispatch.injection).toContain("并发留言 3")
+      const remaining = yield* fs.readFileStringSafe(path.join(workspace.sharedDir, "notes.jsonl"))
+      expect(remaining?.trim().length ?? 0).toBe(0)
+    }),
+  )
+})
+
+test("extractPageSlugs tolerates suffixes, bullets, quotes; ignores prose", () => {
+  expect(Collab.extractPageSlugs("page-slug: settings")).toEqual(["settings"])
+  expect(Collab.extractPageSlugs("page-slug: settings.html")).toEqual(["settings"])
+  expect(Collab.extractPageSlugs("- page-slug: user-profile")).toEqual(["user-profile"])
+  expect(Collab.extractPageSlugs("page-slug:settings")).toEqual(["settings"])
+  expect(Collab.extractPageSlugs("page-slug:settings")).toEqual(["settings"])
+  expect(Collab.extractPageSlugs("page-slug: `home`")).toEqual(["home"])
+  expect(Collab.extractPageSlugs("page-slug: a\npage-slug: a\npage-slug: b")).toEqual(["a", "b"])
+  // 不命中:标题行(冒号在 page-slug 之前)、中文 slug、行中提及、无冒号
+  expect(Collab.extractPageSlugs("每页 prompt 含【本页信息】:page-slug、页面名")).toEqual([])
+  expect(Collab.extractPageSlugs("page-slug: 中文页")).toEqual([])
+  expect(Collab.extractPageSlugs("见下文对 page-slug 的说明")).toEqual([])
+  expect(Collab.extractPageSlugs("没有标记的普通任务")).toEqual([])
 })

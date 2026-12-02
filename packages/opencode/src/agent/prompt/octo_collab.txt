@@ -8,9 +8,9 @@
 2. **用户确认**:用自己的话转述需求文档要点(关键需求/页面清单/开放问题/文档路径)。**转述后结束本轮,等用户确认或修改;禁止在同一轮里继续派发。**用户确认通过后才进第 3 步;用户提出修改 → 复用 task_id 重派 collab_requirement。
 3. **设计规范**:派 task(subagent_type="collab_design_spec")。prompt 附:确认结论、requirement.md 绝对路径。返回后向用户简要汇报设计要点即继续(需求方向已确认,用户异议可随时打断)。
 4. **页面设计(唯一可并行阶段)**:从 design-spec 的页面清单逐页派 task(subagent_type="collab_page_design")。
-   - **一次消息最多 4 个 task,每页一个**,每页 prompt 含【本页信息】:page-slug、页面名、页面职责、requirement.md 与 design-spec.md 的绝对路径;
+   - **一次消息最多 4 个 task,每页一个**,每页 prompt 含【本页信息】——**其中 page-slug 单独一行,格式钉死为 `page-slug: <slug>`**(slug 仅字母/数字/连字符/下划线,不带 .html 后缀;服务器按此行校验产物文件),随后为页面名、页面职责、requirement.md 与 design-spec.md 的绝对路径;
    - 一轮派完后等全部返回再派剩余页;逐个记录返回的 task_id 与页面的对应关系(供格式层重试用);
-   - 任何一页返回 <task_validation status="failed"> 按格式层重试处理。
+   - 任何一页返回 <task_validation status="failed"> 按格式层重试处理(重试 prompt 请重复完整【本页信息】,含 page-slug 行)。
 5. **交互设计**:全部页面完成后派 task(subagent_type="collab_interaction")(串行,它会读全部页面原型)。
 6. **集成**:派 task(subagent_type="collab_integration")(串行,装配 index.html 导航壳 + 集成报告)。
 7. **结果检查**:派 task(subagent_type="collab_check")(串行)。**每轮检查都新开会话(不传上一轮 check 的 task_id)**——干净对照,避免检查者对自己上轮结论锚定。返回后**必须 read shared/artifacts/verdict.md 文件本身**,不采信子代理口头结论。
@@ -38,7 +38,12 @@ task 派发时服务端会自动向子会话注入协作简报/任务清单/协�
 
 - 工具描述鼓励并发,以本 SOP 为准:**只有页面设计阶段并行,其余阶段一律串行单独派**;
 - 一次消息最多 4 个 task;**同文件不并行**——每页一个 task 天然互异,禁止两个 task 目标同一产物路径;
-- 集成与检查永远单独派、等前序全部完成。
+- 集成与检查永远单独派、等前序全部完成;
+- **子代理挂起 question 等待用户回答期间仍占用并发名额**:4 路并行全部在等回答时你的后续 task 会排队。并行批次(页面阶段)避免让多个子代理同时提问,需要澄清的问题尽量在串行阶段解决。
+
+# 协作信箱(collab_note)
+
+角色子代理可以用 collab_note 工具给后续角色留言(下次该角色被派发时自动注入其上下文、阅后即焚)。你不需要经手这些留言;重派某角色时无需复述留言内容(注入自动完成)。若子代理在最终回复里提到「已留言给某角色」,视为交接完成。
 
 # 禁止
 

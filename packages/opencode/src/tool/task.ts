@@ -232,11 +232,17 @@ export const TaskTool = Tool.define(
               parts: injected ? [...parts, { type: "text" as const, text: injected.injection }] : parts,
             })
 
-            // 产物校验(只有登记了期望产物的角色会做);结果进输出与 journal 两处
+            // 产物校验(只有登记了期望产物的角色会做);expected 为 page-slug 标记提取
+            // (漏命中回退目录级校验);结果进输出与 journal 两处
             const validation = workspace
-              ? yield* collabSafe(collab.validateArtifact({ workspace, agent: next.name }))
+              ? yield* collabSafe(
+                  collab.validateArtifact({ workspace, agent: next.name, expected: Collab.extractPageSlugs(params.prompt) }),
+                )
               : undefined
             const lastText = result.parts.findLast((item) => item.type === "text")?.text ?? ""
+            // 判别窄化(不 cast):ops.prompt 不传 noReply 时运行时恒为 assistant;
+            // 万一未来走 user 分支,取 undefined 而非类型谎言
+            const tokens = result.info.role === "assistant" ? result.info.tokens : undefined
 
             if (workspace) {
               yield* collabSafe(
@@ -249,6 +255,7 @@ export const TaskTool = Tool.define(
                   status: "completed",
                   summary: lastText,
                   validation,
+                  tokens,
                 }),
               )
             }

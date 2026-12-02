@@ -163,6 +163,10 @@ export const layer = Layer.effect(
             ...Object.fromEntries(whitelistedDirs.map((dir) => [dir, "allow"])),
           },
           question: "deny",
+          // collab_note(协作信箱)只给 collab 角色:defaults 首条 "*": "allow" 会让
+          // 无规则的工具对全部 agent 可见(llm.ts resolveTools 只在 pattern "*" 且
+          // deny 时才摘除工具),必须显式 deny 收口
+          collab_note: "deny",
           plan_enter: "deny",
           plan_exit: "deny",
           // mirrors github.com/github/gitignore Node.gitignore pattern for .env files
@@ -864,6 +868,11 @@ export const layer = Layer.effect(
                 jimeng_image_generate: "deny",
                 internel_image_generate: "deny",
                 lsp: "deny",
+                // 上游矛盾/歧义、不问就会写错产物时才可问用户(收窄条款见各角色
+                // prompt);应答走前端树感知 dock,与 octo_design 先例同链路
+                question: "allow",
+                // 协作信箱:给后续角色留言(collab_note 工具,阅后即焚)
+                collab_note: "allow",
               }),
               user,
             ),
@@ -894,6 +903,11 @@ export const layer = Layer.effect(
                 jimeng_image_generate: "deny",
                 internel_image_generate: "deny",
                 lsp: "deny",
+                // 上游矛盾/歧义、不问就会写错产物时才可问用户(收窄条款见各角色
+                // prompt);应答走前端树感知 dock,与 octo_design 先例同链路
+                question: "allow",
+                // 协作信箱:给后续角色留言(collab_note 工具,阅后即焚)
+                collab_note: "allow",
               }),
               user,
             ),
@@ -924,6 +938,11 @@ export const layer = Layer.effect(
                 jimeng_image_generate: "deny",
                 internel_image_generate: "deny",
                 lsp: "deny",
+                // 上游矛盾/歧义、不问就会写错产物时才可问用户(收窄条款见各角色
+                // prompt);应答走前端树感知 dock,与 octo_design 先例同链路
+                question: "allow",
+                // 协作信箱:给后续角色留言(collab_note 工具,阅后即焚)
+                collab_note: "allow",
               }),
               user,
             ),
@@ -954,6 +973,11 @@ export const layer = Layer.effect(
                 jimeng_image_generate: "deny",
                 internel_image_generate: "deny",
                 lsp: "deny",
+                // 上游矛盾/歧义、不问就会写错产物时才可问用户(收窄条款见各角色
+                // prompt);应答走前端树感知 dock,与 octo_design 先例同链路
+                question: "allow",
+                // 协作信箱:给后续角色留言(collab_note 工具,阅后即焚)
+                collab_note: "allow",
               }),
               user,
             ),
@@ -984,6 +1008,11 @@ export const layer = Layer.effect(
                 jimeng_image_generate: "deny",
                 internel_image_generate: "deny",
                 lsp: "deny",
+                // 上游矛盾/歧义、不问就会写错产物时才可问用户(收窄条款见各角色
+                // prompt);应答走前端树感知 dock,与 octo_design 先例同链路
+                question: "allow",
+                // 协作信箱:给后续角色留言(collab_note 工具,阅后即焚)
+                collab_note: "allow",
               }),
               user,
             ),
@@ -1015,6 +1044,11 @@ export const layer = Layer.effect(
                 jimeng_image_generate: "deny",
                 internel_image_generate: "deny",
                 lsp: "deny",
+                // 上游矛盾/歧义、不问就会写错产物时才可问用户(收窄条款见各角色
+                // prompt);应答走前端树感知 dock,与 octo_design 先例同链路
+                question: "allow",
+                // 协作信箱:给后续角色留言(collab_note 工具,阅后即焚)
+                collab_note: "allow",
               }),
               user,
             ),

@@ -1115,7 +1115,15 @@ test("collab agents register and converge task candidates when OCTO_COLLAB is on
           // 收权:不能再派 task、不能跑 bash
           expect(evalPerm(role, "task")).toBe("deny")
           expect(evalPerm(role, "bash")).toBe("deny")
+          // 上游矛盾/歧义时可问用户(octo_design 先例同链路);协作信箱可留言
+          expect(evalPerm(role, "question")).toBe("allow")
+          expect(evalPerm(role, "collab_note")).toBe("allow")
         }
+
+        // lead 不留言(不经 beginDispatch 消费信箱);general 的信箱工具被整体摘除
+        expect(evalPerm(lead, "collab_note")).toBe("deny")
+        const general = await load(tmp.path, (svc) => svc.get("general"))
+        expect(Permission.disabled(["collab_note"], general!.permission).has("collab_note")).toBe(true)
 
         const names = (await load(tmp.path, (svc) => svc.list())).map((a) => a.name)
         for (const name of COLLAB_AGENT_NAMES) {

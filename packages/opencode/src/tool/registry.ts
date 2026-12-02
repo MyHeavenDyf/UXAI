@@ -7,6 +7,7 @@ import { GlobTool } from "./glob"
 import { GrepTool } from "./grep"
 import { ReadTool } from "./read"
 import { TaskTool } from "./task"
+import { CollabNoteTool } from "./collab_note"
 import { Collab } from "@/collab"
 import { TodoWriteTool } from "./todo"
 import { WebFetchTool } from "./webfetch"
@@ -129,6 +130,7 @@ export const layer: Layer.Layer<
     const sessionidentity = yield* GetSessionIdentityTool
     const extractdocument = yield* ExtractDocumentTool
     const loadComponentsDocs = yield* LoadComponentsDocsTool
+    const collabNote = yield* CollabNoteTool
     const agent = yield* Agent.Service
 
     const state = yield* InstanceState.make<State>(
@@ -235,6 +237,7 @@ export const layer: Layer.Layer<
           components_docs: Tool.init(loadComponentsDocs),
           patch: Tool.init(patchtool),
           question: Tool.init(question),
+          collab_note: Tool.init(collabNote),
           lsp: Tool.init(lsptool),
           plan: Tool.init(plan),
         })
@@ -244,6 +247,8 @@ export const layer: Layer.Layer<
           builtin: [
             tool.invalid,
             ...(questionEnabled ? [tool.question] : []),
+            // 协作信箱(OCTO_COLLAB 闸门;flag 在实例状态构建时求值,测试先设 env 可控)
+            ...(Flag.OCTO_COLLAB ? [tool.collab_note] : []),
             tool.shell,
             tool.read,
             tool.glob,

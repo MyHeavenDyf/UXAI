@@ -25,6 +25,7 @@ import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import { Session } from "@/session/session"
 import { SessionID } from "@/session/schema"
 import * as Log from "@opencode-ai/core/util/log"
+import { NonNegativeInt } from "@/util/schema"
 
 const log = Log.create({ service: "collab" })
 
@@ -35,10 +36,30 @@ export const TaskStatus = Schema.Literals(["running", "completed", "failed", "in
 })
 export type TaskStatus = Schema.Schema.Type<typeof TaskStatus>
 
+// 执行计量(镜像 MessageV2.Assistant.tokens,NonNegativeInt 同源 import 保证同构;
+// 注意 processor 的 usage 赋值是「最后一步的账面」,input 为扣除 cache 后净值)
+export const Tokens = Schema.Struct({
+  total: Schema.optional(NonNegativeInt),
+  input: NonNegativeInt,
+  output: NonNegativeInt,
+  reasoning: NonNegativeInt,
+  cache: Schema.Struct({ read: NonNegativeInt, write: NonNegativeInt }),
+})
+export type Tokens = Schema.Schema.Type<typeof Tokens>
+
+// verdict 摘要(供事件/持久化免重读 verdict.md 即得路由信号)
+export const VerdictSummary = Schema.Struct({
+  pass: Schema.Boolean,
+  issueCount: Schema.Number,
+  stages: Schema.optional(Schema.Array(Schema.String)),
+})
+export type VerdictSummary = Schema.Schema.Type<typeof VerdictSummary>
+
 export const ArtifactInfo = Schema.Struct({
   path: Schema.String,
   valid: Schema.Boolean,
   issues: Schema.Array(Schema.String),
+  verdict: Schema.optional(VerdictSummary),
 })
 export type ArtifactInfo = Schema.Schema.Type<typeof ArtifactInfo>
 
@@ -53,6 +74,7 @@ export const TaskEntry = Schema.Struct({
   summary: Schema.optional(Schema.String),
   error: Schema.optional(Schema.String),
   artifact: Schema.optional(ArtifactInfo),
+  tokens: Schema.optional(Tokens),
 })
 export type TaskEntry = Schema.Schema.Type<typeof TaskEntry>
 
@@ -72,7 +94,25 @@ export const JournalEntry = Schema.Struct({
   summary: Schema.optional(Schema.String),
   error: Schema.optional(Schema.String),
   artifact: Schema.optional(ArtifactInfo),
+  tokens: Schema.optional(Tokens),
 })
+
+// 协作信箱留言:角色给后续角色的横向信道,消费即清(下次该角色派发时注入其快照)
+export const NoteEntry = Schema.Struct({
+  time: Schema.Number,
+  from: Schema.String,
+  to: Schema.String,
+  text: Schema.String,
+})
+export type NoteEntry = Schema.Schema.Type<typeof NoteEntry>
+
+export class NoteError extends Schema.TaggedErrorClass<NoteError>()("CollabNoteError", {
+  reason: Schema.String,
+}) {
+  override get message() {
+    return this.reason
+  }
+}
 export type JournalEntry = Schema.Schema.Type<typeof JournalEntry>
 
 // ---- Bus 事件(BusEvent.define 定义即注册,task.ts import 本模块即进 SSE registry;中断不发事件) ----
@@ -100,6 +140,9 @@ export const Event = {
       attempt: Schema.Number,
       summary: Schema.optional(Schema.String),
       artifact: Schema.optional(ArtifactInfo),
+      // 顶层消费通道:SSE 消费方一跳直达路由信号/计量,不必先判空 artifact
+      verdict: Schema.optional(VerdictSummary),
+      tokens: Schema.optional(Tokens),
     }),
   ),
   Failed: BusEvent.define(
@@ -127,10 +170,10 @@ export type Workspace = {
   editPattern: string
 }
 
-export type Validation = { path: string; exists: boolean; valid: boolean; issues: string[] }
+export type Validation = { path: string; exists: boolean; valid: boolean; issues: string[]; verdict?: VerdictSummary }
 
 export type Outcome =
-  | { status: "completed"; summary?: string; validation?: Validation }
+  | { status: "completed"; summary?: string; validation?: Validation; tokens?: Tokens }
   | { status: "failed"; error: string }
   | { status: "interrupted" }
 
@@ -152,10 +195,16 @@ export interface Interface {
     agent: string
     description: string
   } & Outcome) => Effect.Effect<void, AppFileSystem.Error>
-  readonly validateArtifact: (input: { workspace: Workspace; agent: string }) => Effect.Effect<
+  readonly validateArtifact: (input: { workspace: Workspace; agent: string; expected?: string[] }) => Effect.Effect<
     Validation | undefined,
     AppFileSystem.Error
   >
+  readonly appendNote: (input: {
+    sessionID: SessionID
+    from: string
+    to: string
+    text: string
+  }) => Effect.Effect<NoteEntry, NoteError | AppFileSystem.Error>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Collab") {}
@@ -167,6 +216,7 @@ const JOURNAL_TAIL = 10
 const BRIEF_REQUIREMENT_MAX = 1500
 const SUMMARY_MAX = 400
 const SNAPSHOT_SUMMARY_MAX = 160
+const NOTE_TEXT_MAX = 500
 
 // —— 角色期望产物契约(非映射内的 agent 跳过校验)——
 // markdown:front matter title/summary 非空 + 正文非空(Phase 1 契约,issue 文案不变);
@@ -177,7 +227,7 @@ const SNAPSHOT_SUMMARY_MAX = 160
 type FrontMatterExtra = (data: Record<string, unknown>) => string[]
 
 type ArtifactSpec =
-  | { kind: "markdown"; file: string; extra?: FrontMatterExtra; requires?: string[] }
+  | { kind: "markdown"; file: string; extra?: FrontMatterExtra; requires?: string[]; verdict?: true }
   | { kind: "htmldir"; dir: string }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
@@ -203,8 +253,29 @@ const ARTIFACTS: Record<string, ArtifactSpec> = {
   collab_page_design: { kind: "htmldir", dir: "pages" },
   collab_interaction: { kind: "markdown", file: "interaction.md" },
   collab_integration: { kind: "markdown", file: "integration-report.md", requires: ["index.html"] },
-  collab_check: { kind: "markdown", file: "verdict.md", extra: checkVerdict },
+  collab_check: { kind: "markdown", file: "verdict.md", extra: checkVerdict, verdict: true },
 }
+
+// verdict 摘要提取(纯函数):pass 非 boolean(缺省/yes/no 字符串)→ undefined
+// (此时 checkVerdict 已产出格式 issue 走重试通道,摘要无意义);stages 去重非空才带
+const verdictSummaryOf = (data: Record<string, unknown> | undefined): VerdictSummary | undefined => {
+  if (!data || typeof data.pass !== "boolean") return undefined
+  const issues = Array.isArray(data.issues) ? data.issues.filter(isRecord) : []
+  const stages = [...new Set(issues.flatMap((item) => (typeof item.stage === "string" && item.stage.trim() ? [item.stage] : [])))]
+  return { pass: data.pass, issueCount: issues.length, ...(stages.length > 0 ? { stages } : {}) }
+}
+
+// 「page-slug: <slug>」行宽容提取(合同由 octo_collab.txt 钉死单行格式):
+// 行首锚定(容忍列表符号/引号/空白)与「冒号紧邻」是防误命中的两道闸——
+// octo_collab.txt 自身「【本页信息】:page-slug、页面名」的冒号在 page-slug 之前,
+// 两道闸都不命中;slug 限 [A-Za-z0-9_-](中文 slug 有意不兼容),容忍 .html 后缀
+// 与全角冒号。多行命中去重。漏命中 → 调用方回退目录级校验,降级不误报。
+const PAGE_SLUG_LINE =
+  /(?:^|\n)[^\S\n]*(?:[-*•]\s*)?[`"']?page-slug[`"']?\s*[:：]\s*[`"']?([A-Za-z0-9_-]+?)(?:\.html?)?[`"']?(?=\s|$)/g
+
+export const extractPageSlugs = (prompt: string): string[] => [
+  ...new Set([...prompt.matchAll(PAGE_SLUG_LINE)].map((match) => match[1]!)),
+]
 
 // 根会话解析缓存:agent/directory/父子关系对一个会话不变,按 sessionID 缓存
 // (照 octo-session-workdir 先例;sessionID 全进程唯一,跨实例共用安全)。
@@ -236,6 +307,10 @@ function journalPath(sharedDir: string) {
   return path.join(sharedDir, "journal.jsonl")
 }
 
+function notesPath(sharedDir: string) {
+  return path.join(sharedDir, "notes.jsonl")
+}
+
 function briefPath(sharedDir: string) {
   return path.join(sharedDir, "brief.md")
 }
@@ -257,6 +332,7 @@ type Upsert = {
   summary?: string
   error?: string
   artifact?: ArtifactInfo
+  tokens?: Tokens
 }
 
 // 纯数据变换:同 id 条目就地更新(显式传 undefined = 清空该字段),新 id 追加条目。
@@ -273,6 +349,7 @@ function upsertTask(file: TaskFile, next: Upsert): TaskFile {
               summary: next.summary,
               error: next.error,
               artifact: next.artifact,
+              tokens: next.tokens,
             }
           : task,
       )
@@ -289,6 +366,7 @@ function upsertTask(file: TaskFile, next: Upsert): TaskFile {
           summary: next.summary,
           error: next.error,
           artifact: next.artifact,
+          tokens: next.tokens,
         },
       ]
   return { rootSessionID: file.rootSessionID, tasks }
@@ -343,6 +421,7 @@ function renderSnapshot(
   file: TaskFile,
   journalTail: JournalEntry[],
   spec?: ArtifactSpec,
+  notes?: NoteEntry[],
 ): string {
   return [
     "<shared_context>",
@@ -358,6 +437,10 @@ function renderSnapshot(
     "",
     `## 协作日志(最近 ${JOURNAL_TAIL} 条)`,
     journalTail.length === 0 ? "(空)" : journalTail.map(renderJournalLine).join("\n"),
+    // 仅 notes 非空时渲染(无留言快照逐字节不变);留言阅后即焚,领取后即从文件删除
+    ...(notes && notes.length > 0
+      ? ["", "## 给你的留言(来自上游角色,阅后即焚)", ...notes.map((note) => `- ${iso(note.time)}  ${note.from}: ${note.text}`)]
+      : []),
     "",
     "## 工作区约定",
     `- 共享目录(已授权直接读写): ${workspace.sharedDir}`,
@@ -375,7 +458,7 @@ function renderSnapshot(
             `- 你的产物必须写到: ${workspace.artifactsDir}`,
             "- 产物格式: Markdown + YAML front matter,必填字段 title、summary,正文非空",
           ]),
-    "- brief.md / tasks.json / journal.jsonl 由服务端管理,禁止修改",
+    "- brief.md / tasks.json / journal.jsonl / notes.jsonl 由服务端管理,禁止修改",
     "</shared_context>",
   ].join("\n")
 }
@@ -521,7 +604,9 @@ export const layer = Layer.effect(
         const brief = yield* compileBrief(input.workspace, updated, now)
         yield* fs.writeWithDirs(briefPath(input.workspace.sharedDir), brief)
         const journal = yield* readJournal(input.workspace)
-        const injection = renderSnapshot(input.workspace, brief, updated, journal.slice(-JOURNAL_TAIL), ARTIFACTS[input.agent])
+        // 信箱领取(消费即清):必须在域锁临界区内(见 claimNotes 注释)
+        const notes = yield* claimNotes(input.workspace, input.agent)
+        const injection = renderSnapshot(input.workspace, brief, updated, journal.slice(-JOURNAL_TAIL), ARTIFACTS[input.agent], notes)
         yield* bus.publish(Event.Dispatched, {
           rootSessionID: input.workspace.rootSessionID,
           sessionID: input.sessionID,
@@ -552,9 +637,11 @@ export const layer = Layer.effect(
         const summary = input.status === "completed" ? truncate(input.summary ?? "", SUMMARY_MAX) : undefined
         const artifact =
           input.status === "completed" && input.validation
-            ? { path: input.validation.path, valid: input.validation.valid, issues: [...input.validation.issues] }
+            ? { path: input.validation.path, valid: input.validation.valid, issues: [...input.validation.issues], verdict: input.validation.verdict }
             : undefined
         const error = input.status === "failed" ? input.error : undefined
+        const tokens = input.status === "completed" ? input.tokens : undefined
+        const verdict = input.status === "completed" ? input.validation?.verdict : undefined
         const upsert = upsertTask(file, {
           id: input.taskID,
           agent: input.agent,
@@ -565,6 +652,7 @@ export const layer = Layer.effect(
           summary,
           error,
           artifact,
+          tokens,
         })
         yield* fs.writeWithDirs(taskFilePath(input.workspace.sharedDir), JSON.stringify(upsert, null, 2))
         yield* appendJournal(input.workspace, {
@@ -577,6 +665,7 @@ export const layer = Layer.effect(
           summary,
           error,
           artifact,
+          tokens,
         })
         if (input.status === "completed") {
           yield* bus.publish(Event.Completed, {
@@ -588,6 +677,8 @@ export const layer = Layer.effect(
             attempt,
             summary,
             artifact,
+            verdict,
+            tokens,
           })
         }
         if (input.status === "failed") {
@@ -604,7 +695,11 @@ export const layer = Layer.effect(
         }),
       )
     })
-    const checkHtmlDir = Effect.fn("Collab.checkHtmlDir")(function* (workspace: Workspace, dir: string) {
+    const checkHtmlDir = Effect.fn("Collab.checkHtmlDir")(function* (
+      workspace: Workspace,
+      dir: string,
+      expected?: string[],
+    ) {
       const dirpath = path.join(workspace.artifactsDir, dir)
       // isDir 而非 existsSafe:防 agent 把 pages 写成同名文件(readdir 会 ENOTDIR 掉进
       // 错误通道被 collabSafe 吞掉,拿不到 <task_validation> 反馈)
@@ -614,23 +709,101 @@ export const layer = Layer.effect(
       const files = (yield* fs.readDirectoryEntries(dirpath)).filter(
         (entry) => entry.type === "file" && entry.name.endsWith(".html"),
       )
+      const texts = yield* Effect.forEach(files, (entry) => fs.readFileStringSafe(path.join(dirpath, entry.name)))
+      // 内容级核对(lead 派单时声明了期望页):只查期望页存在且非空——
+      // 目录里其他文件是并行页的产物,不校验不误报
+      if (expected && expected.length > 0) {
+        const issues = expected.flatMap((slug) => {
+          const name = `${slug}.html`
+          const index = files.findIndex((entry) => entry.name === name)
+          if (index === -1) return [`期望的页面文件缺失: ${name}(${dirpath})`]
+          return (texts[index] ?? "").trim().length > 0 ? [] : [`期望的页面文件为空: ${name}(${dirpath})`]
+        })
+        return { path: dirpath, exists: true, valid: issues.length === 0, issues }
+      }
+      // 回退:期望未声明/未命中标记 → 目录级形态校验(现状语义逐字节保留)
       if (files.length === 0) {
         return { path: dirpath, exists: true, valid: false, issues: [`目录下没有 .html 文件: ${dirpath}`] }
       }
-      const texts = yield* Effect.forEach(files, (entry) => fs.readFileStringSafe(path.join(dirpath, entry.name)))
       const nonEmpty = texts.some((text) => text && text.trim().length > 0)
       return nonEmpty
         ? { path: dirpath, exists: true, valid: true, issues: [] }
         : { path: dirpath, exists: true, valid: false, issues: [`.html 文件均为空: ${dirpath}`] }
     })
 
-    const validateArtifact = Effect.fn("Collab.validateArtifact")(function* (input: { workspace: Workspace; agent: string }) {
+    // 信箱读取(无锁):坏行静默丢弃(照 readJournal);只供 claimNotes 与
+    // appendNote 的临界区内部使用
+    const readNotes = Effect.fn("Collab.readNotes")(function* (workspace: Workspace) {
+      const text = yield* fs.readFileStringSafe(notesPath(workspace.sharedDir))
+      if (!text) return [] as NoteEntry[]
+      return text
+        .split("\n")
+        .filter((line) => line.trim().length > 0)
+        .flatMap((line) => {
+          const entry = parseOrUndefined(() => Schema.decodeUnknownSync(NoteEntry)(JSON.parse(line)))
+          return entry ? [entry] : []
+        })
+    })
+
+    // 信箱领取(消费即清)。**绝不能自带域锁**——Semaphore(1) 非重入,beginDispatch
+    // 临界区内嵌套 acquire 同一把锁 = 同 fiber 自死锁;互斥完全由「仅在
+    // beginDispatch 的域锁临界区内被调用」获得,此约束勿破坏。
+    const claimNotes = Effect.fn("Collab.claimNotes")(function* (workspace: Workspace, agent: string) {
+      const entries = yield* readNotes(workspace)
+      const mine = entries.filter((entry) => entry.to === agent)
+      if (mine.length === 0) return [] as NoteEntry[]
+      const rest = entries.filter((entry) => entry.to !== agent)
+      yield* fs.writeWithDirs(
+        notesPath(workspace.sharedDir),
+        rest.map((item) => JSON.stringify(item)).join("\n") + (rest.length > 0 ? "\n" : ""),
+      )
+      return mine
+    })
+
+    // 信箱投递(自带域锁,只在 collab_note 工具调用路径,绝不在任何临界区内):
+    // to 白名单 = ARTIFACTS 键(六角色,单一事实源;typo 即时报错而非静默丢失)
+    const appendNote = Effect.fn("Collab.appendNote")(function* (input: {
+      sessionID: SessionID
+      from: string
+      to: string
+      text: string
+    }) {
+      if (!(input.to in ARTIFACTS)) {
+        return yield* new NoteError({
+          reason: `留言目标 ${input.to} 不是协作角色,可选: ${Object.keys(ARTIFACTS).join(" / ")}`,
+        })
+      }
+      const workspace = yield* prepare({ sessionID: input.sessionID })
+      if (!workspace) {
+        return yield* new NoteError({ reason: "本会话未解析到协作域,无法投递留言" })
+      }
+      const entry: NoteEntry = {
+        time: yield* Clock.currentTimeMillis,
+        from: input.from,
+        to: input.to,
+        text: truncate(input.text, NOTE_TEXT_MAX),
+      }
+      yield* domainLock(workspace.sharedDir).withPermits(1)(
+        Effect.gen(function* () {
+          const existing = yield* readNotes(workspace)
+          const lines = [...existing.map((item) => JSON.stringify(item)), JSON.stringify(entry)].join("\n") + "\n"
+          yield* fs.writeWithDirs(notesPath(workspace.sharedDir), lines)
+        }),
+      )
+      return entry
+    })
+
+    const validateArtifact = Effect.fn("Collab.validateArtifact")(function* (input: {
+      workspace: Workspace
+      agent: string
+      expected?: string[]
+    }) {
       const spec = ARTIFACTS[input.agent]
       if (!spec) return undefined
       // 读校验也罩域锁:并发写交错时可能读到半写文件造成假阴性
       return yield* domainLock(input.workspace.sharedDir).withPermits(1)(
         Effect.gen(function* () {
-          if (spec.kind === "htmldir") return yield* checkHtmlDir(input.workspace, spec.dir)
+          if (spec.kind === "htmldir") return yield* checkHtmlDir(input.workspace, spec.dir, input.expected)
           const filepath = path.join(input.workspace.artifactsDir, spec.file)
           if (!(yield* fs.existsSafe(filepath))) {
             return { path: filepath, exists: false, valid: false, issues: [`文件不存在: ${filepath}`] }
@@ -644,12 +817,14 @@ export const layer = Layer.effect(
             ),
           )
           const issues = [...(checked?.issues ?? ["文件读取失败"]), ...extra, ...missing.flat()]
-          return { path: filepath, exists: true, valid: issues.length === 0, issues }
+          // verdict 摘要:从 checkMarkdown 已解析的 data 顺路摘出,零新增 IO
+          const verdict = spec.verdict && checked?.data ? verdictSummaryOf(checked.data) : undefined
+          return { path: filepath, exists: true, valid: issues.length === 0, issues, verdict }
         }),
       )
     })
 
-    return Service.of({ prepare, beginDispatch, recordOutcome, validateArtifact })
+    return Service.of({ prepare, beginDispatch, recordOutcome, validateArtifact, appendNote })
   }),
 )
 

@@ -9,6 +9,7 @@ import type { SessionPrompt } from "../../src/session/prompt"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import { ModelID, ProviderID } from "../../src/provider/schema"
 import { TaskTool, type TaskPromptOps } from "../../src/tool/task"
+import { CollabNoteTool } from "../../src/tool/collab_note"
 import { Truncate } from "@/tool/truncate"
 import { ToolRegistry } from "@/tool/registry"
 import { Collab } from "../../src/collab"
@@ -894,6 +895,143 @@ describe("tool.task collab", () => {
         expect(result.output).toContain("task skipped")
         expect(yield* fs.readFileStringSafe(path.join(test.directory, ".octo", chat.id, "shared", "tasks.json"))).toBeUndefined()
         expect(yield* fs.readFileStringSafe(path.join(test.directory, ".octo", chat.id, "shared", "journal.jsonl"))).toBeUndefined()
+      }),
+    ),
+  )
+
+  it.instance("flag on records tokens from the assistant reply", () =>
+    withCollab(
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const fs = yield* AppFileSystem.Service
+        const { chat, assistant } = yield* seed()
+        const tool = yield* TaskTool
+        const def = yield* tool.init()
+        const promptOps: TaskPromptOps = {
+          cancel: () => Effect.void,
+          resolvePromptParts: (t) => Effect.succeed([{ type: "text" as const, text: t }]),
+          prompt: (input) =>
+            Effect.sync(() => {
+              const base = reply(input, "done")
+              return {
+                ...base,
+                info: { ...base.info, tokens: { input: 321, output: 111, reasoning: 0, cache: { read: 2, write: 1 } } },
+              }
+            }),
+        }
+
+        yield* def.execute(
+          { description: "需求分析", prompt: "原始需求", subagent_type: "general" },
+          toolCtx(chat.id, assistant.id, promptOps),
+        )
+
+        const tasks = JSON.parse(
+          (yield* fs.readFileStringSafe(path.join(test.directory, ".octo", chat.id, "shared", "tasks.json"))) ?? "{}",
+        )
+        expect(tasks.tasks[0].tokens).toMatchObject({ input: 321, output: 111, reasoning: 0, cache: { read: 2, write: 1 } })
+      }),
+    ),
+  )
+
+  it.instance("page-design dispatch validates the expected slug from the prompt marker", () =>
+    withCollab(
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const fs = yield* AppFileSystem.Service
+        const { chat, assistant } = yield* seed()
+        const tool = yield* TaskTool
+        const def = yield* tool.init()
+
+        // pages 目录已存在(并行页产物),但 home.html 缺失 → expected 命中给出精确反馈
+        yield* fs.writeWithDirs(
+          path.join(test.directory, ".octo", chat.id, "shared", "artifacts", "pages", "other.html"),
+          "<html></html>",
+        )
+        const result = yield* def.execute(
+          {
+            description: "首页设计",
+            prompt: "【本页信息】\npage-slug: home\n页面名: 首页\n页面职责: 落地页",
+            subagent_type: "collab_page_design",
+          },
+          toolCtx(chat.id, assistant.id, stubOps()),
+        )
+        expect(result.output).toContain('<task_validation status="failed">')
+        expect(result.output).toContain("期望的页面文件缺失: home.html")
+
+        // 无标记 → 回退目录级校验(other.html 非空 → valid,输出契约不变)
+        const fallback = yield* def.execute(
+          { description: "页面设计", prompt: "设计另一个页面,无标记", subagent_type: "collab_page_design" },
+          toolCtx(chat.id, assistant.id, stubOps()),
+        )
+        expect(fallback.output).not.toContain("task_validation")
+      }),
+    ),
+  )
+
+  it.instance("collab_note tool appends; next dispatch injects and consumes", () =>
+    withCollab(
+      Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const { chat, assistant } = yield* seed()
+        const noteTool = yield* CollabNoteTool
+        const noteDef = yield* noteTool.init()
+
+        // 子会话(collab_requirement)作为发送方:ctx.agent 即角色名
+        const child = yield* sessions.create({ parentID: chat.id, agent: "collab_requirement", title: "发送方" })
+        const result = yield* noteDef.execute(
+          { to: "collab_check", text: "home 页依赖 settings API" },
+          {
+            sessionID: child.id,
+            messageID: assistant.id,
+            agent: "collab_requirement",
+            abort: new AbortController().signal,
+            extra: {},
+            messages: [],
+            metadata: () => Effect.void,
+            ask: () => Effect.void,
+          },
+        )
+        expect(result.output).toContain("已投递给 collab_check")
+
+        const tool = yield* TaskTool
+        const def = yield* tool.init()
+        let seen: SessionPrompt.PromptInput | undefined
+        yield* def.execute(
+          { description: "检查", prompt: "检查全部产物", subagent_type: "collab_check" },
+          toolCtx(chat.id, assistant.id, stubOps({ onPrompt: (input) => (seen = input) })),
+        )
+        const injectedText = seen?.parts[1]?.type === "text" ? seen.parts[1].text : ""
+        expect(injectedText).toContain("给你的留言")
+        expect(injectedText).toContain("home 页依赖 settings API")
+
+        // 消费即清:再派(新子会话)不再含留言
+        let seen2: SessionPrompt.PromptInput | undefined
+        yield* def.execute(
+          { description: "再检查", prompt: "再次检查", subagent_type: "collab_check" },
+          toolCtx(chat.id, assistant.id, stubOps({ onPrompt: (input) => (seen2 = input) })),
+        )
+        const second = seen2?.parts[1]?.type === "text" ? seen2.parts[1].text : ""
+        expect(second).not.toContain("给你的留言")
+      }),
+    ),
+  )
+
+  it.instance("registry registers collab_note only when OCTO_COLLAB is on", () =>
+    withCollab(
+      Effect.gen(function* () {
+        const registry = yield* ToolRegistry.Service
+        const ids = (yield* registry.all()).map((item) => item.id)
+        expect(ids).toContain("collab_note")
+      }),
+    ),
+  )
+
+  it.instance("registry omits collab_note when OCTO_COLLAB is off", () =>
+    withoutCollab(
+      Effect.gen(function* () {
+        const registry = yield* ToolRegistry.Service
+        const ids = (yield* registry.all()).map((item) => item.id)
+        expect(ids).not.toContain("collab_note")
       }),
     ),
   )
