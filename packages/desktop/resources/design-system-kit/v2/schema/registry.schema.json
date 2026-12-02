@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "octo-ds://registry",
+  "title": "octo-ds-registry/1 仓库目录",
+  "type": "object",
+  "required": [
+    "$schema",
+    "systems"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "const": "octo-ds-registry/1"
+    },
+    "default": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "systems": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "name",
+          "status",
+          "skillName"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "unpublished",
+              "published",
+              "disabled"
+            ]
+          },
+          "current": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "skillName": {
+            "type": "string"
+          },
+          "lastImport": {
+            "type": "string"
+          },
+          "author": {
+            "type": "string",
+            "description": "W13 上架信息：作者 / 维护团队"
+          },
+          "description": {
+            "type": "string",
+            "description": "W13 上架信息：一句话介绍"
+          },
+          "cover": {
+            "type": "string",
+            "pattern": "^cover\\.(png|jpg|webp)$",
+            "description": "W13 封面图，存放在 <id>/ 下"
+          },
+          "admins": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "W13 这个设计系统的管理员（暂无账号体系：与 permissions.json 的 currentUser 比较）"
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

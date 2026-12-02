@@ -15,6 +15,7 @@ import PROMPT_TITLE from "./prompt/title.txt"
 import PROMPT_OCTO_INSIGHT from "./prompt/octo_insight.txt"
 import PROMPT_INSIGHT_READER from "./prompt/insight_reader.txt"
 import PROMPT_OCTO_MAKE from "./prompt/octo_make.txt"
+import PROMPT_OCTO_DS_ADMIN from "./prompt/octo_ds_admin.txt"
 import PROMPT_OCTO_STUDIO from "./prompt/octo_studio.txt"
 import PROMPT_OCTO_PATTERN_INTENT from "./prompt/octo_pattern_intent.txt"
 import PROMPT_OCTO_PATTERN_MODULE from "./prompt/octo_pattern_module.txt"
@@ -50,6 +51,14 @@ import * as Option from "effect/Option"
 import * as OtelTracer from "@effect/opentelemetry/Tracer"
 import { zod } from "@/util/effect-zod"
 import { withStatics, type DeepMutable } from "@/util/schema"
+
+// 设计系统管理会话可用的 Pixso 工具：只读（读结构、变体、样式、变量、截图、生成代码供参考），不含任何改画布的工具
+export const PIXSO_READ_TOOLS = [
+  "get_mcp_server_info", "fetch_context", "get_top_level_frames", "query_nodes", "check_layout",
+  "get_node_dsl", "get_variants", "design_to_code", "get_screenshot", "take_screenshot",
+  "get_all_components", "read_components", "read_component_config_data", "query_all_unique_props",
+  "get_variable_sets", "get_variables", "read_variables", "get_local_styles", "get_remote_styles", "read_styles",
+]
 
 export const Info = Schema.Struct({
   name: Schema.String,
@@ -384,7 +393,51 @@ export const layer = Layer.effect(
             mode: "primary",
             native: false,
             skills: ["html-prototype"],
-            mcp: ["pixso"],
+            // octo-design-system：设计系统读取工具（W8），桌面端装好工具包时才存在
+            mcp: ["pixso", "octo-design-system"],
+          },
+          // 设计系统管理会话（W9）：Make 页的管理会话用这个 agent 发消息。只能用设计系统管理工具（读、校验、提交待确认），
+          // 不能改文件或跑命令，避免绕过校验直接改仓库；会话本身仍是 octo_make，出现在 Make 列表里。
+          octo_ds_admin: {
+            name: "octo_ds_admin",
+            description: "设计系统管理助手：读取、校验并提交设计系统修改，由管理员确认后写入草稿。",
+            prompt: PROMPT_OCTO_DS_ADMIN,
+            permission: Permission.merge(
+              defaults,
+              Permission.fromConfig({
+                edit: "deny",
+                write: "deny",
+                bash: "deny",
+                skill: "deny",
+                todowrite: "deny",
+                websearch: "deny",
+                jimeng_image_generate: "deny",
+                internel_image_generate: "deny",
+                lsp: "deny",
+                plan_exit: "deny",
+                // 只用设计系统管理工具：不读、不搜本机文件，不开子任务、不上网（2026-11-28：曾去读工具包源码）
+                read: "deny",
+                glob: "deny",
+                grep: "deny",
+                list: "deny",
+                task: "deny",
+                webfetch: "deny",
+                apply_patch: "deny",
+                extract_document: "deny",
+                knowledge_search: "deny",
+                insight_report_search: "deny",
+                question: "allow",
+                // Pixso 只读：照设计稿新增 / 修改组件时读结构、变体、颜色、截图；改画布的工具一律关掉（后面的规则优先）
+                "pixso_*": "deny",
+                ...Object.fromEntries(PIXSO_READ_TOOLS.map((t) => [`pixso_${t}`, "allow" as const])),
+              }),
+              user,
+            ),
+            options: {},
+            mode: "primary",
+            native: false,
+            hidden: true,
+            mcp: ["octo-design-system-admin", "pixso"],
           },
           octo_make_plan: {
             name: "octo_make_plan",

@@ -471,9 +471,11 @@ export const layer = Layer.effect(
       }
 
       // Merge built-in MCP servers as lowest-priority defaults
-      const builtinMcp = BuiltinMCP.BUILTIN_MCP_SERVERS as unknown as Record<string, ConfigMCP.Info>
+      const ds = BuiltinMCP.designSystemServers()
+      const builtinMcp = { ...(BuiltinMCP.BUILTIN_MCP_SERVERS as unknown as Record<string, ConfigMCP.Info>), ...ds.servers }
       const userMcp = result.mcp ?? {}
       result.mcp = { ...builtinMcp, ...userMcp } as any
+      log.info("[octo:mcp] design-system", { file: ds.file, servers: Object.keys(ds.servers), error: ds.error })
       // [octo:mcp] 启动时记录内建 MCP 生效配置，便于内网用构建产物确认连的是 beta 还是 prod。
       // uxr-tool 地址由环境变量 OCTO_UXR_MCP_URL 控制（见 builtin-mcp.ts），source 标明取的是 env 还是默认 beta。
       const uxr = builtinMcp["uxr-tool"] as (ConfigMCP.Info & { type: "remote" }) | undefined

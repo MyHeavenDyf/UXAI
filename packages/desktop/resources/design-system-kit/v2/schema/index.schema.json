@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "octo-ds://index",
+  "title": "octo-index/1 组件或 Pattern 索引",
+  "type": "object", "required": ["$schema", "categories"], "additionalProperties": false,
+  "properties": {
+    "$schema": { "const": "octo-index/1" },
+    "categories": {
+      "type": "array",
+      "items": {
+        "type": "object", "required": ["id", "label", "order", "items"], "additionalProperties": false,
+        "properties": { "id": { "type": "string" }, "label": { "type": "string" }, "order": { "type": "number" },
+          "items": { "type": "array", "items": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" } } }
+      }
+    }
+  }
+}

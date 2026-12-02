@@ -49,6 +49,7 @@ import { compressImageWithNotice, ImageCompressNotice } from "@/components/image
 import { closePrototypePanels } from "./utils/prototype-utils"
 import { createStore, produce } from "solid-js/store"
 import { useLocation, useNavigate, useParams } from "@solidjs/router"
+import { adminSessionOf, adminSystemOf, bindAdminSession, dsmItem, takeAdminIntent } from "./utils/ds-admin"
 import { useGlobalSync } from "@/context/global-sync"
 import { dropSessionCaches } from "@/context/global-sync/session-cache"
 import { useGlobalSDK } from "@/context/global-sdk"
@@ -192,6 +193,41 @@ function MakeContent() {
   const params = useParams<{ id?: string }>()
   const navigate = useNavigate()
   const location = useLocation()
+  // ── 设计系统管理会话（W9）：从设计系统页「用 Agent 编辑」进来时打开（或新建）该设计系统的管理会话 ──
+  createEffect(on(() => [sdk.directory, location.pathname] as const, async ([dir]) => {
+    if (!dir) return
+    const intent = takeAdminIntent()
+    if (!intent) return
+    if (!(await dsmItem(intent.id))?.canManage) {
+      showOctoToast({ title: "没有权限", description: "只有设计系统管理员能用 Agent 编辑设计系统", variant: "error" })
+      return
+    }
+    let sid = adminSessionOf(intent.id)
+    if (sid) {
+      const got = await sdk.client.session.get({ sessionID: sid, directory: dir }).catch(() => undefined)
+      if (!got?.data) sid = undefined
+    }
+    if (!sid) {
+      const created = await sdk.client.session.create({ directory: dir, agent: "octo_make" }).catch(() => undefined)
+      sid = (created?.data as Session | undefined)?.id
+      if (!sid) return
+      await sdk.client.session.update({ sessionID: sid, title: `管理 · ${intent.name}` }).catch(() => {})
+      bindAdminSession(intent.id, sid)
+    }
+    navigate(`/make/${sid}`)
+  }))
+  // 进入管理会话：右侧打开这个设计系统的网站（草稿预览；Agent 提交、管理员接受后网站自动刷新）
+  createEffect(on(() => params.id, (sid) => {
+    const id = adminSystemOf(sid)
+    if (!id) return
+    // 切换会话时右侧标签会先被重置，稍后再打开
+    setTimeout(async () => {
+      if (params.id !== sid) return
+      const item = await dsmItem(id)
+      if (!item?.siteUrl) return
+      void handleOpenResult({ id: `ds-admin-${id}`, title: `${item.name}（草稿预览）`, type: "link", content: `${item.siteUrl}&in=session`, createdAt: new Date() } as OutputCard)
+    }, 400)
+  }))
   const command = useCommand()
   const sync = useSync()
   const layout = useLayout()
@@ -3733,6 +3769,12 @@ const sessionMessagesLoaded = createMemo(() => {
 
   /** 发送消息：组装上下文前缀（[Artifact Folder] 等），调用 session.prompt */
   async function sendMessage(sessionId: string, text: string, modelKey: { providerID: string; modelID: string }, mentions?: MentionAttrs[], designSystem?: string, attachmentSnapshot?: Attachment[]) {
+    // 设计系统管理会话：只有管理员能发（W9）
+    const adminOf = adminSystemOf(sessionId)
+    if (adminOf && !(await dsmItem(adminOf))?.canManage) {
+      showOctoToast({ title: "没有权限", description: "只有设计系统管理员能在管理会话里编辑设计系统", variant: "error" })
+      return
+    }
     try {
       // For file chips whose path is in tmps (new-conversation pending downloads), rename the
       // local file into the session's uploads directory and update the chip path before processing.
@@ -4073,7 +4115,10 @@ const sessionMessagesLoaded = createMemo(() => {
       const textPart: TextPartInput = {
         type: "text",
         text: promptText,
-        ...(displayText || designSystem ? { metadata: { ...(displayText ? { displayText } : {}), ...(designSystem ? { designSystem } : {}) } } : {}),
+        // 管理会话：metadata 带 dsAdmin（插件据此注入 <design-system-admin> 说明），不带生成用的设计系统选择
+        ...(adminOf
+          ? { metadata: { ...(displayText ? { displayText } : {}), dsAdmin: adminOf } }
+          : displayText || designSystem ? { metadata: { ...(displayText ? { displayText } : {}), ...(designSystem ? { designSystem } : {}) } } : {}),
       }
       
       console.log("[sendMessage] textPart:", textPart)
@@ -4093,7 +4138,7 @@ const sessionMessagesLoaded = createMemo(() => {
         name: "send-message",
         extend: JSON.stringify({
           hasAttachment: fileParts.length > 0 || localManifest.length > 0,
-          ...(designSystem ? { designSystem } : {}),
+          ...(adminSystemOf(sessionId) ? { dsAdmin: adminSystemOf(sessionId) } : designSystem ? { designSystem } : {}),
         }),
       })
       
@@ -4115,7 +4160,7 @@ const sessionMessagesLoaded = createMemo(() => {
       // 模型回复期间靠 effectiveBusy() (handleSubmit 入口处 early-return) 防重入。
       void sdk.client.session.prompt({
         sessionID: sessionId,
-        agent: sessionId === activePlanSessionId() ? "octo_make_plan" : sessionId === activePatternSessionId() ? "ict_pattern" : "octo_make",
+        agent: sessionId === activePlanSessionId() ? "octo_make_plan" : sessionId === activePatternSessionId() ? "ict_pattern" : adminSystemOf(sessionId) ? "octo_ds_admin" : "octo_make",
         ...(modelKey ? { model: modelKey } : {}),
         parts,
       }).catch(err => {

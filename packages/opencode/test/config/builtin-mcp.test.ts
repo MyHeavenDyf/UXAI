@@ -10,11 +10,33 @@ describe("Agent MCP Binding", () => {
       expect(keys.length).toBeGreaterThanOrEqual(1)
     })
 
-    test("BUILTIN_MCP_KEYS matches server keys", () => {
-      const keys = Object.keys(BuiltinMCP.BUILTIN_MCP_SERVERS)
-      expect(BuiltinMCP.BUILTIN_MCP_KEYS.size).toBe(keys.length)
+    test("BUILTIN_MCP_KEYS covers server keys and the two design-system servers", () => {
+      const keys = [...Object.keys(BuiltinMCP.BUILTIN_MCP_SERVERS), BuiltinMCP.DESIGN_SYSTEM_MCP, BuiltinMCP.DESIGN_SYSTEM_ADMIN_MCP]
+      expect(BuiltinMCP.BUILTIN_MCP_KEYS.size).toBe(new Set(keys).size)
       for (const k of keys) {
         expect(BuiltinMCP.BUILTIN_MCP_KEYS.has(k)).toBe(true)
+      }
+    })
+
+    // 设计系统的两个服务在加载配置时按 ds-kit/mcp.json 登记（之前在模块加载时登记，打包后没生效）
+    test("designSystemServers：有 mcp.json 时登记读取 / 管理两个服务，没有时说明原因", async () => {
+      const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs")
+      const os = await import("node:os")
+      const path = await import("node:path")
+      const { Global } = await import("@opencode-ai/core/global")
+      const before = Global.Path.octoConfig
+      const dir = mkdtempSync(path.join(os.tmpdir(), "octo-mcp-"))
+      ;(Global.Path as { octoConfig: string }).octoConfig = dir
+      try {
+        expect(BuiltinMCP.designSystemServers()).toMatchObject({ servers: {}, error: expect.stringContaining("mcp.json") })
+        mkdirSync(path.join(dir, "ds-kit"))
+        writeFileSync(path.join(dir, "ds-kit", "mcp.json"), JSON.stringify({ command: ["node", "kit.mjs"], store: "/s" }))
+        const r = BuiltinMCP.designSystemServers()
+        expect(r.error).toBeUndefined()
+        expect(Object.keys(r.servers).sort()).toEqual([BuiltinMCP.DESIGN_SYSTEM_MCP, BuiltinMCP.DESIGN_SYSTEM_ADMIN_MCP].sort())
+        expect((r.servers[BuiltinMCP.DESIGN_SYSTEM_ADMIN_MCP] as { command: string[] }).command).toEqual(["node", "kit.mjs", "mcp", "--store", "/s", "--tools", "admin", "--by", "管理会话 Agent"])
+      } finally {
+        ;(Global.Path as { octoConfig: string }).octoConfig = before
       }
     })
 

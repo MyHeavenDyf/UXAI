@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "octo-ds://bindings",
+  "title": "octo-ds-bindings/1 会话版本绑定",
+  "type": "object", "required": ["$schema", "sessions"], "additionalProperties": false,
+  "properties": {
+    "$schema": { "const": "octo-ds-bindings/1" },
+    "sessions": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object", "required": ["releaseId", "boundAt"], "additionalProperties": false,
+          "properties": { "releaseId": { "type": "string", "pattern": "^r[0-9]+$" }, "boundAt": { "type": "string" }, "upgradedFrom": { "type": "string" } }
+        }
+      }
+    }
+  }
+}

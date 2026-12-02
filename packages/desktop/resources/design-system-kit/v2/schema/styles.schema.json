@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "octo-ds://styles",
+  "title": "octo-styles/1 基础样式；$defs.rule 供组件、Pattern 复用",
+  "type": "object",
+  "required": [
+    "$schema",
+    "rules"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "const": "octo-styles/1"
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/rule"
+      }
+    },
+    "keyframes": {
+      "description": "动画关键帧（@keyframes），供基础样式和组件样式里的 animation 引用",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "frames"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][\\w-]*$"
+          },
+          "frames": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": [
+                "at",
+                "declarations"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "at": {
+                  "type": "string",
+                  "pattern": "^(from|to|\\d+(\\.\\d+)?%)(\\s*,\\s*(from|to|\\d+(\\.\\d+)?%))*$"
+                },
+                "declarations": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/declaration"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "declaration": {
+      "type": "object",
+      "required": [
+        "prop",
+        "value"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "prop": {
+          "type": "string",
+          "pattern": "^(--[a-z0-9][a-z0-9-]*|-?[a-z][a-z-]*)$"
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "rule": {
+      "type": "object",
+      "required": [
+        "selector",
+        "declarations"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "selector": {
+          "type": "string",
+          "minLength": 1
+        },
+        "part": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]*$"
+        },
+        "declarations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/declaration"
+          }
+        }
+      }
+    }
+  }
+}

@@ -939,3 +939,19 @@ test("octo_make allows question for skill-driven confirmation; defaults stay den
     },
   })
 })
+
+test("octo_ds_admin 只能读 Pixso，不能改画布", async () => {
+  await using tmp = await tmpdir()
+  await WithInstance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const admin = await load(tmp.path, (svc) => svc.get("octo_ds_admin"))
+      expect(admin?.mcp).toContain("pixso")
+      for (const t of ["get_node_dsl", "design_to_code", "get_screenshot", "read_variables"]) expect(evalPerm(admin, `pixso_${t}`)).toBe("allow")
+      for (const t of ["eval_script", "apply_design", "set_fill_style", "write_variables", "code_to_design", "create_instance", "get_export_image"])
+        expect(evalPerm(admin, `pixso_${t}`)).toBe("deny")
+      const off = Permission.disabled(["pixso_eval_script", "pixso_get_node_dsl", "read", "question"], admin!.permission)
+      expect([...off].sort()).toEqual(["pixso_eval_script", "read"])
+    },
+  })
+})

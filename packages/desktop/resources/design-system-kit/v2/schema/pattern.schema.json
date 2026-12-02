@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "octo-ds://pattern",
+  "title": "octo-pattern/1 页面骨架",
+  "type": "object",
+  "required": ["$schema", "uid", "id", "name", "category", "status", "layout", "contentArea", "docs"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "const": "octo-pattern/1" },
+    "uid": { "type": "string", "pattern": "^pt_[a-z0-9_]+$" },
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+    "name": { "type": "string", "minLength": 1 },
+    "category": { "type": "string", "minLength": 1 },
+    "status": { "enum": ["draft", "stable", "deprecated"] },
+    "layout": { "$ref": "#/$defs/node" },
+    "contentArea": { "type": "string" },
+    "styles": { "type": "object", "required": ["rules"], "additionalProperties": false,
+      "properties": { "rules": { "type": "array", "items": { "$ref": "octo-ds://styles#/$defs/rule" } } } },
+    "docs": {
+      "type": "object", "required": ["summary"], "additionalProperties": false,
+      "properties": {
+        "summary": { "type": "string", "minLength": 1 }, "useWhen": { "type": "array", "items": { "type": "string" } },
+        "structure": { "type": "array", "items": { "type": "string" } }, "rules": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "preview": { "type": "object", "properties": { "width": { "type": "integer" }, "height": { "type": "integer" } } },
+    "meta": { "type": "object" }
+  },
+  "$defs": {
+    "tag": { "type": "string", "pattern": "^[a-z][a-z0-9]*$" },
+    "node": {
+      "oneOf": [
+        { "type": "object", "required": ["region"], "additionalProperties": false,
+          "properties": { "region": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" }, "tag": { "$ref": "#/$defs/tag" }, "class": { "type": "string" }, "children": { "type": "array", "items": { "$ref": "#/$defs/node" } } } },
+        { "type": "object", "required": ["component"], "additionalProperties": false,
+          "properties": { "component": { "type": "string" }, "props": { "type": "object", "additionalProperties": { "type": "string" } }, "state": { "type": "string" }, "slots": { "type": "object" } } },
+        { "type": "object", "required": ["text"], "additionalProperties": false,
+          "properties": { "text": { "type": "string" }, "tag": { "$ref": "#/$defs/tag" }, "class": { "type": "string" } } },
+        { "type": "object", "required": ["repeat", "node"], "additionalProperties": false,
+          "properties": { "repeat": { "type": "integer", "minimum": 1 }, "node": { "$ref": "#/$defs/node" }, "vary": { "type": "array", "items": { "type": "object" } } } },
+        { "type": "object", "required": ["html"], "additionalProperties": false,
+          "properties": { "html": { "type": "string" } } }
+      ]
+    }
+  }
+}

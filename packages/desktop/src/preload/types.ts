@@ -1,5 +1,29 @@
 export type InitStep = { phase: "server_waiting" } | { phase: "sqlite_waiting" } | { phase: "done" }
 
+/** alpha 扩展：设计系统管理 */
+export type DsmItem = {
+  id: string
+  name: string
+  author: string
+  description?: string
+  cover: string
+  /** 管理后台上传的封面（完整地址），优先于 cover */
+  coverUrl?: string
+  managed: boolean
+  usage?: number
+  isDefault?: boolean
+  version?: number
+  dirty?: boolean
+  linked?: number
+  siteUrl?: string
+}
+export type DsmImportResult = {
+  steps: string[]
+  fileUrl: string
+  slots: Array<{ slot: string; nodeId: string; name?: string; component?: string }>
+  results: Array<{ slot: string; status: string; instanceId?: string; mainKey?: string; mainName?: string; error?: string }>
+}
+
 export type ServerReadyData = {
   url: string
   username: string | null
@@ -271,6 +295,11 @@ export type ElectronAPI = {
     theme?: string,
   ) => Promise<{ filename: string; buffer: ArrayBuffer }[]>
   getDesignSystems: () => Promise<string[]>
+  /** alpha 扩展：设计系统管理 */
+  dsmList: () => Promise<DsmItem[]>
+  dsmPixsoStatus: () => Promise<"connected" | "authorizing" | "disconnected">
+  dsmPixsoConnect: () => Promise<{ status: string }>
+  dsmPixsoImport: (input: { htmlPath: string; targetUrl: string }) => Promise<DsmImportResult>
   downloadHuiCode: (
     input: { planner: Record<string, unknown>; mergedA2UI: Record<string, unknown> }[],
     options?: { targetLib?: string },

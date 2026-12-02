@@ -1,0 +1,13 @@
+/* 预览格切换条（s5b_pack 打包进每个组件 html）：外观同网站 Demo 的 seg-sm 页签，原来写在网站 extra.css 的 .pvx 里 */
+.pvx-wrap{padding:16px 20px 18px}
+.pvx-wrap>.pv-gallery.pv-combo{margin:0 0 14px}
+.pvx-bar{font-family:"HarmonyOS Sans SC","HarmonyOS Sans","PingFang SC","Microsoft YaHei",system-ui,sans-serif;display:flex;flex-direction:column;gap:10px;line-height:normal;letter-spacing:normal;text-align:left}
+.pvx-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px 20px;font-size:13px;color:rgba(0,0,0,.6)}
+.pvx-row.off{opacity:.4;pointer-events:none}
+.pvx-ctl{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pvx-k{color:rgba(0,0,0,.6)}
+.pvx-seg{display:inline-flex;flex-wrap:wrap;gap:2px;padding:2px;border-radius:999px;background:rgba(0,0,0,.05)}
+.pvx-seg button{font:inherit;font-size:13px;margin:0;border:0;background:none;cursor:pointer;height:26px;padding:0 12px;border-radius:999px;color:rgba(0,0,0,.6);display:inline-flex;align-items:center;box-shadow:none;outline:0;min-width:0;width:auto;line-height:normal}
+.pvx-seg button.on{background:#fff;color:#0A59F7;box-shadow:0 1px 6px 0 rgba(0,0,0,.078)}
+.pvx-seg button:disabled{opacity:.35;cursor:not-allowed}
+.pvx-dflt{height:30px;display:inline-flex;align-items:center;padding:0 14px;border-radius:999px;background:rgba(0,0,0,.03);color:rgba(0,0,0,.4)}

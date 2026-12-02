@@ -172,6 +172,10 @@ const api: ElectronAPI = {
   getPatternAssets: (category, folderName, theme) =>
     ipcRenderer.invoke("get-pattern-assets", category, folderName, theme),
   getDesignSystems: () => ipcRenderer.invoke("get-design-systems"),
+  dsmList: () => ipcRenderer.invoke("dsm:list"),
+  dsmPixsoStatus: () => ipcRenderer.invoke("dsm:pixso-status"),
+  dsmPixsoConnect: () => ipcRenderer.invoke("dsm:pixso-connect"),
+  dsmPixsoImport: (input) => ipcRenderer.invoke("dsm:pixso-import", input),
   downloadHuiCode: (jsonData, options?: { targetLib?: string }) =>
     ipcRenderer.invoke("download-hui-code", jsonData, options),
   runPixsoBuild: (input) => ipcRenderer.invoke("run-pixso-build", input),

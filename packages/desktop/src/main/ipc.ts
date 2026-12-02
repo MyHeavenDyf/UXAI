@@ -54,6 +54,7 @@ import { codeToHtml } from "./page-capture"
 import { landingName } from "./landing-name"
 import { toExactArrayBuffer } from "./buffer-slice"
 import { importSharedSession, inspectSharedSession, prepareSharedSession } from "./shared-session"
+import { registerDesignSystemManagerIpc } from "./design-system-manager"
 // jk-j60099994-replace-with-dyf-bridge-ipc-import-qrcode-start
 // jk-j60099994-replace-with-dyf-bridge-ipc-import-qrcode-end
 
@@ -245,6 +246,8 @@ function readZipComment(zipPath: string): string {
 }
 
 export function registerIpcHandlers(deps: Deps) {
+  // alpha 扩展：设计系统管理（列表、Pixso 连接、导入到 Pixso）
+  registerDesignSystemManagerIpc()
   const preparedShares = new Map<
     string,
     {

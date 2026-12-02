@@ -41,6 +41,13 @@ pack("ds-test-semi", {
   workflows: [{ by: "source-skill", skill: "semiconductor-component-skill", when: "带 pixso.cn 链接要求还原组件" }],
 })
 
+pack("ds-test-routed", {
+  id: "ict",
+  name: "ICT 设计系统",
+  summary: "企业后台。",
+  routing: { text: "- **闲聊、问候、与界面无关**（Hi）：直接回答，不读本包任何文件。\n- **评审已有页面**（这个页面符不符合规范）：对页面运行 `scripts/check.mjs`，列出问题，不重新生成。" },
+})
+
 describe("OctoDesignSystemPlugin", () => {
   test("没选设计系统或消息里没有记录时不注入", async () => {
     expect(await run([user("不使用设计系统")])).toEqual([])
@@ -53,6 +60,15 @@ describe("OctoDesignSystemPlugin", () => {
     expect(text).toContain(`root="${path.join(skillRoot, "ds-test-gts")}"`)
     expect(text).toContain("先读 `SKILL.md`")
     expect(text).toContain("本设计系统没有登记专项工作流")
+  })
+
+  // 意图规则唯一来源：登记文件带 routing.text（工具包生成，和 SKILL.md「第一步」一致）时直接用它，不再用内置规则
+  test("登记文件带 routing.text 时用它代替内置规则", async () => {
+    const [text] = await run([user("ds-test-routed")])
+    expect(text).toContain("用户在本次对话中选中了「ICT 设计系统」。企业后台。")
+    expect(text).toContain("- **评审已有页面**（这个页面符不符合规范）：对页面运行 `scripts/check.mjs`")
+    expect(text).not.toContain("本设计系统没有登记专项工作流")
+    expect(text).toContain("以上路径都相对于 root。")
   })
 
   test("登记了源 Skill 时写进专项任务", async () => {

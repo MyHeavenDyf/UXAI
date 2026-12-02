@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "octo-ds://pointer",
+  "title": "octo-ds-pointer/1 当前发布版本",
+  "type": "object", "required": ["$schema", "current", "movedAt", "history"], "additionalProperties": false,
+  "properties": {
+    "$schema": { "const": "octo-ds-pointer/1" },
+    "current": { "type": "string", "pattern": "^r[0-9]+$" },
+    "movedAt": { "type": "string" }, "movedBy": { "type": "string" },
+    "history": {
+      "type": "array",
+      "items": { "type": "object", "required": ["to", "at"], "additionalProperties": false,
+        "properties": { "from": { "type": ["string", "null"] }, "to": { "type": "string" }, "at": { "type": "string" }, "by": { "type": "string" }, "reason": { "enum": ["publish", "rollback"] } } }
+    }
+  }
+}

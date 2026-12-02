@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "octo-ds://release",
+  "title": "octo-ds-release/1 发布版本清单",
+  "type": "object", "required": ["$schema", "systemId", "releaseId", "version", "note", "publishedAt", "sourceHash", "builder", "schemas", "checks"], "additionalProperties": false,
+  "properties": {
+    "$schema": { "const": "octo-ds-release/1" },
+    "systemId": { "type": "string" },
+    "releaseId": { "type": "string", "pattern": "^r[0-9]+$" },
+    "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+    "note": { "type": "string" },
+    "publishedAt": { "type": "string" }, "publishedBy": { "type": "string" },
+    "sourceHash": { "type": "string", "pattern": "^sha256:[0-9a-f]{16,64}$" },
+    "builder": { "type": "object", "required": ["name", "version"], "properties": { "name": { "type": "string" }, "version": { "type": "string" } } },
+    "schemas": { "type": "object", "additionalProperties": { "type": "string" } },
+    "changes": { "type": "array" },
+    "checks": { "type": "object", "required": ["ok"], "properties": { "ok": { "type": "boolean" } } },
+    "stats": { "type": "object" }
+  }
+}

@@ -1,0 +1,215 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "octo-ds://tokens",
+  "title": "octo-tokens/2 Token",
+  "type": "object",
+  "required": [
+    "$schema",
+    "groups",
+    "tokens"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "const": "octo-tokens/2"
+    },
+    "groups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "category",
+          "order"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]*$"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "category": {
+            "enum": [
+              "color",
+              "typography",
+              "spacing",
+              "size",
+              "radius",
+              "shadow",
+              "border",
+              "motion",
+              "other"
+            ]
+          },
+          "heading": {
+            "type": "string"
+          },
+          "order": {
+            "type": "number"
+          }
+        }
+      }
+    },
+    "tokens": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]*$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/token"
+      }
+    },
+    "aliases": {
+      "description": "W11：改名后保留的旧名，构建时输出 --旧名: var(--新名)，到 until 版本（不含）为止",
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "to",
+          "until"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "to": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
+          "until": {
+            "type": "string",
+            "pattern": "^\\d+\\.\\d+\\.\\d+$"
+          },
+          "at": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "ref": {
+      "type": "string",
+      "pattern": "^\\{[a-z][a-z0-9-]*\\}$"
+    },
+    "scalar": {
+      "type": "string",
+      "minLength": 1
+    },
+    "typography": {
+      "type": "object",
+      "required": [
+        "fontSize",
+        "lineHeight"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "fontSize": {
+          "type": "string"
+        },
+        "lineHeight": {
+          "type": "string"
+        },
+        "fontWeight": {
+          "type": "string"
+        },
+        "fontFamily": {
+          "type": "string"
+        }
+      }
+    },
+    "token": {
+      "type": "object",
+      "required": [
+        "uid",
+        "$type",
+        "$value",
+        "group",
+        "tier"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid": {
+          "type": "string",
+          "pattern": "^tk_[a-z0-9]+$"
+        },
+        "$type": {
+          "enum": [
+            "color",
+            "dimension",
+            "fontFamily",
+            "fontWeight",
+            "number",
+            "shadow",
+            "typography",
+            "duration",
+            "other"
+          ]
+        },
+        "$value": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/scalar"
+            },
+            {
+              "$ref": "#/$defs/typography"
+            }
+          ]
+        },
+        "group": {
+          "type": "string"
+        },
+        "tier": {
+          "enum": [
+            "primitive",
+            "semantic",
+            "component"
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "modes": {
+          "type": "object",
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/scalar"
+              },
+              {
+                "$ref": "#/$defs/typography"
+              }
+            ]
+          }
+        },
+        "meta": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "src": {
+              "type": "array"
+            },
+            "inferred": {
+              "type": "boolean"
+            },
+            "addedAtImport": {
+              "type": "boolean"
+            },
+            "linkedAtImport": {
+              "type": "boolean"
+            },
+            "deviated": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    }
+  }
+}

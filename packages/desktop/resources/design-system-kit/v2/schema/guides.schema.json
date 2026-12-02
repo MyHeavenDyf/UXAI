@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "octo-ds://guides",
+  "title": "octo-guides/1 文字规范索引",
+  "type": "object", "required": ["$schema", "docs"], "additionalProperties": false,
+  "properties": {
+    "$schema": { "const": "octo-guides/1" },
+    "docs": {
+      "type": "array",
+      "items": {
+        "type": "object", "required": ["id", "file", "title", "targets"], "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+          "file": { "type": "string", "pattern": "^[^/][^\\\\]*\\.md$" },
+          "title": { "type": "string" },
+          "targets": { "type": "array", "items": { "enum": ["site.overview", "agent.readme", "agent.skill-extra"] } }
+        }
+      }
+    }
+  }
+}

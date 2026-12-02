@@ -1,0 +1,43 @@
+{
+  "schema": "octo-design-system/0.1",
+  "id": "{{id}}",
+  "name": "{{name}}",
+  "version": "{{version}}",
+  "domain": "{{domain}}",
+  "summary": "{{summary}}",
+  "output": "html-prototype",
+  "routing": {
+    "by": "model",
+    "rendered": "platform",
+    "note": "用户选中本设计系统时，平台插件 octo-design-system 每轮拼一段说明进系统提示：选中了谁、包在哪、用哪个版本由平台给出；意图规则直接用这里的 text（与 SKILL.md「第一步」同一来源，工具包发布时生成）。各设计系统不用自己写提示词。"
+  },
+  "knowledge": {},
+  "loading": {
+    "L0": {
+      "meaning": "闲聊或与界面无关",
+      "load": [],
+      "example": "Hi、谢谢、帮我写周报"
+    },
+    "L1": {
+      "meaning": "询问规范（颜色、字号、组件用法）",
+      "load": ["README.md"],
+      "onDemand": ["tokens/tokens.md", "components/index.md", "components/*/README.md", "patterns/index.md"],
+      "example": "{{askExamples}}"
+    },
+    "L2": {
+      "meaning": "生成或修改 HTML 原型",
+      "load": ["SKILL.md", "README.md", "patterns/index.md", "components/index.md"],
+      "onDemand": ["patterns/*/README.md", "patterns/*/template.html（cp 复制，不通读）", "components/*/README.md", "components/*/snippets.html", "tokens/tokens.md"],
+      "after": ["scripts/check.mjs"],
+      "example": "{{makeExamples}}"
+    },
+    "L3": {
+      "meaning": "专项工作流",
+      "load": ["workflows 里 by=source-skill 的 skill"],
+      "example": "{{specialExamples}}"
+    }
+  },
+  "workflows": [],
+  "source": {},
+  "octo": {}
+}

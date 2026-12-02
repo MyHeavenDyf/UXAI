@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "octo-ds://dsimport",
+  "title": "octo-dsimport/1 导入包 manifest.json",
+  "type": "object", "required": ["format", "system", "converter", "kit", "sourceSpec", "createdAt", "contentHash", "components", "patterns", "selfCheck"], "additionalProperties": false,
+  "properties": {
+    "format": { "const": "octo-dsimport/1" },
+    "system": { "type": "object", "required": ["id", "name"], "properties": { "id": { "type": "string" }, "name": { "type": "string" } } },
+    "converter": { "type": "object", "required": ["name", "version"], "properties": { "name": { "type": "string" }, "version": { "type": "string" } } },
+    "kit": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+    "sourceSpec": { "type": "object", "required": ["name", "via"], "properties": { "name": { "type": "string" }, "version": { "type": "string" }, "via": { "type": "string" } } },
+    "createdAt": { "type": "string" },
+    "contentHash": { "type": "string", "pattern": "^sha256:[0-9a-f]{16}$" },
+    "components": { "type": "array", "items": { "type": "string" } },
+    "patterns": { "type": "array", "items": { "type": "string" } },
+    "selfCheck": { "type": "object", "required": ["ok"], "properties": { "ok": { "type": "boolean" }, "errors": { "type": "integer" }, "needsFix": { "type": "array" } } }
+  }
+}
