@@ -142,7 +142,9 @@ async function publish(id: string, body: { note?: string; expectedRevision?: num
 }
 
 // ---------------------------------------------------------------- Pixso 云端（OAuth + MCP）
-const PIXSO = "https://pixso.cn"
+// 内网私有部署的 Pixso：设环境变量 OCTO_PIXSO_URL（例如 https://pixso.example.intra），默认公网 pixso.cn
+const PIXSO = (process.env.OCTO_PIXSO_URL ?? "https://pixso.cn").replace(/\/+$/, "")
+const PIXSO_HOST = new URL(PIXSO).hostname
 const PIXSO_MCP = `${PIXSO}/mcp`
 type PixsoAuth = {
   client?: { client_id: string; redirect_uri: string }
@@ -155,7 +157,7 @@ let metadata: { authorization_endpoint: string; token_endpoint: string; registra
 
 async function pixsoFetch(url: string, init: RequestInit = {}) {
   const target = new URL(url)
-  if (target.protocol !== "https:" || target.hostname !== "pixso.cn") throw new Error("Pixso 请求地址不在官方范围内")
+  if (target.protocol !== "https:" || target.hostname !== PIXSO_HOST) throw new Error("Pixso 请求地址不在官方范围内")
   return fetch(target, { ...init, redirect: "error", signal: init.signal ?? AbortSignal.timeout(40_000) })
 }
 async function oauthMetadata() {
@@ -327,7 +329,7 @@ export function parsePixsoLink(value: unknown) {
       throw new HttpError("请输入完整的 HTTPS Pixso 链接")
     }
   })()
-  if (url.protocol !== "https:" || url.username || url.password || !/^(?:[a-z0-9-]+\.)*pixso\.(cn|net)$/.test(url.hostname))
+  if (url.protocol !== "https:" || url.username || url.password || !(/^(?:[a-z0-9-]+\.)*pixso\.(cn|net)$/.test(url.hostname) || url.hostname === PIXSO_HOST))
     throw new HttpError("仅接受 HTTPS Pixso 链接")
   const fileKey = url.pathname.match(/\/(?:app\/)?(?:design|editor)\/([A-Za-z0-9_-]+)(?:\/|$)/)?.[1]
   const nodeId = decodeURIComponent(url.searchParams.get("item-id") || url.searchParams.get("node-id") || "")
@@ -490,7 +492,7 @@ return {created:roots.map(r=>({id:r.id,name:r.name})),results:out}`
   const ok = (replaced.results as Array<{ status: string }>).filter((r) => r.status === "instance").length
   const kept = (replaced.results as Array<{ status: string }>).filter((r) => r.status === "kept-icon-only").length
   steps.push(`✓ 已替换为组件实例：${ok} / ${slots.length}${kept ? `；${kept} 个纯图标按钮组件库没有对应变体，保留原型渲染` : ""}`)
-  return { steps, created, slots, results: replaced.results, fileUrl: `https://pixso.cn/app/design/${target.fileKey}` }
+  return { steps, created, slots, results: replaced.results, fileUrl: `${PIXSO}/app/design/${target.fileKey}` }
 }
 
 // ---------------------------------------------------------------- 列表
