@@ -1074,7 +1074,46 @@ export const layer: Layer.Layer<
         // 信号失真放行:全账(含前次摘要)放得下 → 触发信号按估算/cache 口径失真处理,
         // 写中性通知(非 summary 消息,不进锚定链、不触发 filterCompacted 折叠)并继续
         // 会话;续跑消息带 compaction_noop 标记,prompt 侧据此跳过重复压缩触发。
+        // 手动压缩例外:客户端四态机(success divider / 红色 failure / 黄色 stalled /
+        // 蓝色 pill)只能识别 summary 消息或 error,中性通知两边都不沾 → loop 结束回
+        // idle 后必然落到"压缩未完成(可能已超时或中断)"黄色兜底。故手动路径写成功
+        // 形态 summary 消息并把锚点指向历史首条(finishClipOnly 同款)—— filterCompacted
+        // 全量保留、不折叠任何历史,客户端显示"会话已压缩"+完成 toast。自动路径维持
+        // 中性通知:它是续跑上下文里给模型的解释,不应进锚定链。
         if (!input.overflow && input.contextTokens && fullAccount < input.contextTokens.usable) {
+          if (!input.auto) {
+            const msg = { ...summaryMessage(), finish: "stop" } satisfies MessageV2.Assistant
+            yield* session.updateMessage(msg)
+            yield* session.updatePart({
+              id: PartID.ascending(),
+              messageID: msg.id,
+              sessionID: input.sessionID,
+              type: "text",
+              text: `No compaction was needed: the recalculated context (~${fullAccount} tokens including the previous summary and safety margin) fits the ${input.contextTokens.usable}-token usable limit. The full history is retained.`,
+              time: { start: Date.now(), end: Date.now() },
+            } satisfies MessageV2.TextPart)
+            const anchorID = compactable[0]?.info.id
+            if (compactionPart && anchorID && compactionPart.tail_start_id !== anchorID) {
+              compactionPart.tail_start_id = anchorID
+              yield* session.updatePart(compactionPart)
+            }
+            EventV2.run(SessionEvent.Compaction.Ended.Sync, {
+              sessionID: input.sessionID,
+              timestamp: DateTime.makeUnsafe(Date.now()),
+              text: "",
+              include: anchorID ?? input.parentID,
+            })
+            yield* bus.publish(Event.Compacted, { sessionID: input.sessionID })
+            log.warn("compaction no-op reported as success for manual compact", {
+              sessionID: input.sessionID,
+              reason: selected.noop,
+              full_account: fullAccount,
+              usable: input.contextTokens.usable,
+              anchor: anchorID,
+            })
+            replay = undefined
+            return "continue" as const
+          }
           const notice = yield* session.updateMessage({
             id: MessageID.ascending(),
             role: "assistant",

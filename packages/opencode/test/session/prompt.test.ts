@@ -8,6 +8,7 @@ import { fileURLToPath } from "url"
 import { NamedError } from "@opencode-ai/core/util/error"
 import { Agent as AgentSvc } from "../../src/agent/agent"
 import { Bus } from "../../src/bus"
+import { GlobalBus } from "../../src/bus/global"
 import { Command } from "../../src/command"
 import { Config } from "@/config/config"
 import { LSP } from "@/lsp/lsp"
@@ -2537,6 +2538,142 @@ it.live(
             expect(parent.info.model.providerID).toBe(ProviderID.make("test"))
             expect(parent.info.model.modelID).toBe(ModelID.make("test-model"))
           }
+        }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+// 回归:手动 /compact 必须先发 session.status(busy) 再发压缩消息事件。
+// 否则客户端(压缩 turn 渲染早于 busy 到达)会闪"上下文压缩未完成"兜底警告。
+// 订阅 GlobalBus:BusEvent(session.status)与 SyncEvent(message.updated)都在这里按
+// 发布顺序同步送达,Bus.Service 的 pubsub 只覆盖前者。
+it.live(
+  "compact command publishes busy status before the compaction message events",
+  () =>
+    provideTmpdirServer(
+      ({ llm }) =>
+        Effect.gen(function* () {
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          const chat = yield* sessions.create({})
+          yield* seed(chat.id, { finish: "stop" })
+          yield* llm.text(compactionSummary)
+
+          const events: string[] = []
+          const onEvent = (global: { payload?: { type?: string; properties?: { sessionID?: string }; syncEvent?: { type?: string; aggregateID?: string } } }) => {
+            const payload = global.payload
+            if (!payload) return
+            if (payload.type === "sync") {
+              if (payload.syncEvent?.aggregateID !== chat.id) return
+              events.push(payload.syncEvent.type ?? "sync")
+              return
+            }
+            if (payload.properties?.sessionID !== chat.id) return
+            events.push(payload.type ?? "unknown")
+          }
+          GlobalBus.on("event", onEvent)
+
+          const result = yield* prompt.command({
+            sessionID: chat.id,
+            command: "compact",
+            arguments: "",
+          })
+          GlobalBus.off("event", onEvent)
+
+          expect(result.info.role).toBe("assistant")
+          const firstStatus = events.indexOf("session.status")
+          const firstMessage = events.findIndex((type) => type?.startsWith("message.updated"))
+          expect(firstStatus).toBeGreaterThanOrEqual(0)
+          expect(firstMessage).toBeGreaterThanOrEqual(0)
+          expect(firstStatus).toBeLessThan(firstMessage)
+
+          const status = yield* SessionStatus.Service
+          expect((yield* status.get(chat.id)).type).toBe("idle")
+        }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+// 回归:小上下文手动 /compact 走"信号失真放行"分支时不报失败 —— 写成功形态的
+// summary 消息(no-op),锚点指向历史首条,filterCompacted 全量保留不折叠任何历史。
+// 改前该分支写中性通知(非 summary 无 error),客户端四态机只能落到黄色
+// "压缩未完成(可能已超时或中断)"兜底。
+it.live(
+  "compact command on a small context succeeds as no-op without folding history",
+  () =>
+    provideTmpdirServer(
+      ({ llm }) =>
+        Effect.gen(function* () {
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          const chat = yield* sessions.create({})
+          yield* seed(chat.id, { finish: "stop" })
+
+          const result = yield* prompt.command({
+            sessionID: chat.id,
+            command: "compact",
+            arguments: "",
+          })
+
+          expect(result.info.role).toBe("assistant")
+          if (result.info.role === "assistant") {
+            expect(result.info.summary).toBe(true)
+            expect(result.info.finish).toBe("stop")
+            expect(result.info.error).toBeUndefined()
+          }
+
+          const msgs = yield* sessions.messages({ sessionID: chat.id })
+          expect(msgs.some((m) => m.info.role === "assistant" && m.info.error)).toBe(false)
+          const before = msgs.map((m) => m.info.id).sort()
+          const after = MessageV2.filterCompacted(msgs).map((m) => m.info.id).sort()
+          expect(after).toEqual(before)
+        }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+// 回归:压缩失败后 session 不能卡 busy(否则客户端永久"生成中"、无法再发送)。
+// 大上下文迫使真实摘要请求发生,llm.fail 让其失败;runner 接管后的失败由其
+// onExit 回 idle,compactCommand 的 onExit 兜底 create/loop 启动前的失败,
+// 两条路径最终状态都必须是 idle。
+it.live(
+  "compact command failure does not leave the session stuck busy",
+  () =>
+    provideTmpdirServer(
+      ({ llm }) =>
+        Effect.gen(function* () {
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          const chat = yield* sessions.create({})
+          yield* llm.text("assistant reply")
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            parts: [{ type: "text", text: `old context ${"x".repeat(80_000)}` }],
+          })
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            noReply: true,
+            parts: [{ type: "text", text: "hello" }],
+          })
+          yield* llm.fail("boom")
+
+          const exit = yield* Effect.exit(
+            prompt.command({
+              sessionID: chat.id,
+              command: "compact",
+              arguments: "",
+            }),
+          )
+
+          const status = yield* SessionStatus.Service
+          expect((yield* status.get(chat.id)).type).toBe("idle")
+          // 失败要么以 Exit.failure 抛出,要么以带 error 的 assistant 消息返回,两者都不算卡死
+          if (Exit.isSuccess(exit)) expect(exit.value.info.role).toBe("assistant")
         }),
       { git: true, config: providerCfg },
     ),

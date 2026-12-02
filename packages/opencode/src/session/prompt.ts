@@ -2366,14 +2366,27 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const trimmedArgs = input.arguments.trim()
       const displayText = trimmedArgs ? `/${input.command} ${trimmedArgs}` : `/${input.command}`
 
-      yield* compaction.create({
-        sessionID: input.sessionID,
-        agent: currentAgent,
-        model,
-        auto: false,
-        message: displayText,
-      })
-      return yield* loop({ sessionID: input.sessionID })
+      // 先置 busy 再建压缩消息:SSE 事件序变为 session.status(busy) 先于消息/部件事件到达,
+      // 客户端渲染压缩 turn 时 session_status 已是 busy(active=true),直接进"正在压缩上下文"
+      // pill,不再闪"上下文压缩未完成"兜底警告(时序根因见 session-command-compact.md)。
+      yield* status.set(input.sessionID, { type: "busy" })
+      return yield* Effect.gen(function* () {
+        yield* compaction.create({
+          sessionID: input.sessionID,
+          agent: currentAgent,
+          model,
+          auto: false,
+          message: displayText,
+        })
+        return yield* loop({ sessionID: input.sessionID })
+      }).pipe(
+        // 保险丝:create/loop 启动失败(runner 尚未接管生命周期)时回收 busy,否则 session
+        // 永久卡 busy、无法再发送。runner 接管后的成败由其 onExit 自动回 idle,此处重复
+        // idle 幂等无害。onExit(而非 onError)保持成功类型不并入 void。
+        Effect.onExit((exit) =>
+          Exit.isFailure(exit) ? status.set(input.sessionID, { type: "idle" }) : Effect.void
+        ),
+      )
     })
 
     const command = Effect.fn("SessionPrompt.command")(function* (input: CommandInput) {
