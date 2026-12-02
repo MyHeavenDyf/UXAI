@@ -127,7 +127,7 @@ import { getDesktopApi, type AssetsConfig } from "./lib/electron-api"
 import { extractSubtypeFromFilename } from "./utils/subtype-extractor"
 import { type VersionEntry } from "./utils/history-store"
 import { createHistoryController, removePersistedCurrentBySession } from "./subtype-handlers/history-controller"
-import { getPageArtifactZip, hasPageArtifactZip, isPageArtifactZipPending, triggerPageArtifactZip } from "./subtype-handlers/page"
+import { getPageArtifactZip } from "./subtype-handlers/page"
 import {
   getSessionContextMetrics,
   isContextEstimateForMessage,
@@ -1829,8 +1829,6 @@ const sessionMessagesLoaded = createMemo(() => {
         messageTimingMap.delete(id)
       }
 
-      // 会话一轮回复完成（busy→idle）：生成 page 产物 zip（index.page.html → index.html）
-      void triggerPageArtifactZip(tabStore.tabs(), sdk.directory || "", params.id)
     }
     
     lastBusyState = busy
@@ -2776,11 +2774,9 @@ const sessionMessagesLoaded = createMemo(() => {
     handleCodeHtmlArtifactArchive(absoluteLinkPath(link, dir), sessionID, { skipSubtypeGate: true })
   }
 
-  /** link 卡片 .page 归档。ZIP 来自
-   *  busy→idle 的 triggerPageArtifactZip 按 sessionId 生成缓存（take-once 取走即清）。
-   *  取 ZIP 为 pending-aware：有缓存或 in-flight 生成直接等，
-   *  两者皆无才主动触发兜底——trigger 每条路径都 resolveWaiters，waiter 必然
-   *  resolve，无超时需求。去重在拿到 ZIP 之后登记（无产物/失败不烧 key，下轮/登录后可重试）。 */
+  /** link 卡片 .page 归档。ZIP 改为归档时按需直接读取会话目录文件生成
+   *  （打包 index.page.html 同目录全部文件，含 .history，入口重命名为 index.html）。
+   *  去重在拿到 ZIP 之后登记（无产物/失败不烧 key，下轮/登录后可重试）。 */
   function handlePageLinkArtifact(link: string, sessionID: string) {
     if (!settings.general.cloudSyncPush()) return
     const fileName = link.split(/[/\\]/).pop() ?? link
@@ -2791,15 +2787,8 @@ const sessionMessagesLoaded = createMemo(() => {
       return
     }
     void (async () => {
-      // 取 ZIP（pending-aware，三探测一注册同一同步块，无 TOCTOU）：
-      // 缓存命中 → take-once 直接取走；有 in-flight 生成 → 挂 waiter 等它完成；
-      // 两者皆无（重挂载/无排程）→ 注册 waiter 后主动触发一次生成，确保有人 resolve 它
-      const hadCache = hasPageArtifactZip(sessionID)
-      const zipPromise = getPageArtifactZip(sessionID)
-      if (!hadCache && !isPageArtifactZipPending(sessionID)) {
-        void triggerPageArtifactZip(tabStore.tabs(), sdk.directory || "", sessionID)
-      }
-      const zipBlob = await zipPromise
+      // 直接读取会话目录文件生成 zip（含 .history，入口重命名为 index.html）
+      const zipBlob = await getPageArtifactZip(sessionID, tabStore.tabs(), sdk.directory || "")
       // null → 生成失败或该 session 确无 page 产物（无 page tab 且 outputs 无 index.page.html），静默跳过
       if (!zipBlob) {
         console.warn("[AutoArchive] page mode skipped: no page artifact zip", sessionID)
