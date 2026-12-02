@@ -453,17 +453,9 @@ export function VoiceWave(props: { input: VoiceInput; class?: string }) {
   )
 }
 
-export function VoiceInputButton(props: { input: VoiceInput; disabled?: boolean; interimPlacement?: "top" | "bottom" | "none" }) {
+export function VoiceInputButton(props: { input: VoiceInput; disabled?: boolean }) {
   return (
     <>
-      <Show when={props.input.recording() && props.interimPlacement !== "none"}>
-        <div class={props.interimPlacement === "bottom" ? "make-voice-interim make-voice-interim--below" : "make-voice-interim"}>
-          <span class="make-voice-wave" aria-hidden="true"><i /><i /><i /><i /></span>
-          <Show when={props.input.partial()}>
-            <span class="make-voice-interim-text">{props.input.partial()}</span>
-          </Show>
-        </div>
-      </Show>
       <TooltipKeybind placement="top" title={props.input.recording() ? "停止听写" : "听写"} keybind={props.input.recording() ? "Esc" : "Ctrl+Shift+D"} arrow contentClass="make-voice-tooltip">
         <IconButton
           data-action="prompt-voice"

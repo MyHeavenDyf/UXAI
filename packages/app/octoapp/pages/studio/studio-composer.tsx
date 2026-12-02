@@ -1954,7 +1954,7 @@ export function StudioComposer(props: {
             </div>
           </Show>
           <div class="flex items-center gap-1 flex-shrink-0 relative">
-            <VoiceInputButton input={voice} interimPlacement="none" disabled={voiceField() === undefined} />
+            <VoiceInputButton input={voice} disabled={voiceField() === undefined} />
             <Show when={!isBusy()}>
               <button
                 type="button"

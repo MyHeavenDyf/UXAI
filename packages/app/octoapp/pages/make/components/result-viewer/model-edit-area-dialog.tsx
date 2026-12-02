@@ -325,7 +325,7 @@ export function ModelEditAreaDialog(props: {
             <VoiceWave input={voice} class="w-full h-8 flex items-center justify-between" />
           </div>
           <div class="model-edit-area-header-voice" onMouseDown={(e) => e.stopPropagation()}>
-            <VoiceInputButton input={voice} interimPlacement="bottom" disabled={submitting() || !!props.disabled} />
+            <VoiceInputButton input={voice} disabled={submitting() || !!props.disabled} />
           </div>
         </div>
         <Show when={props.assetConfig && assetDom() && (!props.assetConfig.showConfig || props.assetConfig.showConfig(assetDom()!))}>
