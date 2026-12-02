@@ -150,8 +150,10 @@ export class DesignSystemStore {
     readonly resourcesKit: string,
     readonly log: Logger,
     render?: (source: RenderSource) => Promise<RenderIssue[]>,
+    // 内网迁移：后台服务按请求建实例——by 记操作人工号，canManage 按工号判断，不往本机 skill 目录装包
+    readonly opts: { by?: string; canManage?: (id?: string) => boolean; installSkills?: boolean } = {},
   ) {
-    this.store = new kit.Store(join(configDir, "ds-store"), "octo", "octo-desktop", { render })
+    this.store = new kit.Store(join(configDir, "ds-store"), "octo", opts.by ?? "octo-desktop", { render })
   }
 
   private kitHome = () => join(this.configDir, "ds-kit")
@@ -162,7 +164,7 @@ export class DesignSystemStore {
   /** Same rule as the toolkit (ds-kit/permissions.json; missing = current user is a super admin). */
   /** Same rule as the toolkit (permissions.json + the back office's per-system admins). */
   canManage(id?: string) {
-    return this.kit.canManage(this.store.root, id)
+    return this.opts.canManage ? this.opts.canManage(id) : this.kit.canManage(this.store.root, id)
   }
   private needManage(id: string) {
     if (!this.canManage(id)) throw new DsHttpError("只有设计系统管理员能编辑、确认和发布", 403)
@@ -626,6 +628,7 @@ export class DesignSystemStore {
   }
 
   async syncSkill(id: string) {
+    if (this.opts.installSkills === false) return undefined
     const reg = this.store.registry().systems[id]
     const cur = this.store.pointer(id)?.current
     if (!reg || !cur) return undefined

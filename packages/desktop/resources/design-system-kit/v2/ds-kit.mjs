@@ -9623,6 +9623,24 @@ var init_write = __esm(() => {
   init_schemas();
 });
 
+// src/store/diff.ts
+function diffPaths(a, b, max = 30, base = "") {
+  const out = [];
+  const walk3 = (x, y, p) => {
+    if (out.length >= max || JSON.stringify(x) === JSON.stringify(y))
+      return;
+    if (x && y && typeof x === "object" && typeof y === "object" && Array.isArray(x) === Array.isArray(y)) {
+      for (const k of [...new Set([...Object.keys(x), ...Object.keys(y)])])
+        walk3(x[k], y[k], p ? `${p}.${k}` : k);
+      return;
+    }
+    const clip = (v) => v === undefined ? undefined : typeof v === "string" ? v.length > 300 ? v.slice(0, 300) + "…" : v : JSON.stringify(v).length > 300 ? JSON.stringify(v).slice(0, 300) + "…" : v;
+    out.push({ path: p || "（整体）", before: clip(x), after: clip(y) });
+  };
+  walk3(a, b, base);
+  return out;
+}
+
 // src/store/fsx.ts
 import { randomBytes as randomBytes2 } from "node:crypto";
 import { closeSync, existsSync as existsSync5, mkdirSync as mkdirSync2, openSync, readFileSync as readFileSync5, renameSync as renameSync2, rmSync as rmSync2, writeSync } from "node:fs";
@@ -10269,6 +10287,15 @@ class Store {
   }
   pendingList(id) {
     return this.draft(id).pending;
+  }
+  pendingDiff(id, pendingId, max = 50) {
+    const item = this.draft(id).pending.find((x) => x.id === pendingId);
+    if (!item)
+      throw new DsError("NOT_FOUND", `没有待确认的修改 ${pendingId}`, 404);
+    const before = this.pendingBase(id, item.kind, item.key);
+    const changes = typeof item.content === "string" || typeof before === "string" ? before === item.content ? [] : [{ path: "文本", before, after: item.content }] : diffPaths(before, item.content, max);
+    const stale = item.baseHash !== undefined ? item.baseHash !== entryHash(before) : item.baseRevision !== this.draft(id).revision;
+    return { id: item.id, by: item.by, at: item.at, kind: item.kind, key: item.key, summary: item.summary, isNew: before === undefined, isDelete: item.content === null, stale, changes };
   }
   async acceptPending(id, pendingId) {
     this.need("octo");
@@ -11028,16 +11055,32 @@ var init_unify = __esm(() => {
 var exports_server = {};
 __export(exports_server, {
   serveMcp: () => serveMcp,
-  createTools: () => createTools
+  createTools: () => createTools,
+  adminRemote: () => adminRemote
 });
 import { spawnSync as spawnSync4 } from "node:child_process";
 import { copyFileSync as copyFileSync2, existsSync as existsSync13, mkdirSync as mkdirSync8, readFileSync as readFileSync14, readdirSync as readdirSync11 } from "node:fs";
 import path16 from "node:path";
 import { createInterface } from "node:readline";
+async function remoteCall(method, p, body2) {
+  const base = process.env.DS_DSM_URL, token = process.env.DS_DSM_TOKEN;
+  if (!base || !token)
+    throw new DsError("UNAVAILABLE", "管理工具需要 Octo 桌面端转发到设计系统后台；请重启 Octo 后再试");
+  const res = await fetch(`${base}${p}`, { method, headers: { "content-type": "application/json", "x-dsm-token": token }, body: body2 === undefined ? undefined : JSON.stringify(body2) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const first = data.errors?.[0];
+    const code = res.status === 403 ? "FORBIDDEN" : res.status === 401 ? "UNAUTHORIZED" : first?.code ?? "REMOTE";
+    throw new DsError(code, first?.message ?? data.error ?? `后台返回 ${res.status}`, res.status);
+  }
+  return data;
+}
 function createTools(storeRoot, opts = {}) {
   const store = new Store(storeRoot, "octo", opts.by ?? "agent");
   const read = (p) => readFileSync14(p, "utf8");
   const sys = (a) => {
+    if (adminRemote() && typeof a.system === "string" && /^[a-z][a-z0-9-]*$/.test(a.system))
+      return a.system;
     const reg = store.registry();
     const id = a.system || reg.default || Object.keys(reg.systems)[0];
     if (!id || !reg.systems[id])
@@ -11222,8 +11265,15 @@ ${read(path16.join(dir, "template.html"))}`;
       admin: true,
       description: "取草稿里的定义（JSON 或 Markdown）和草稿修订号。kind：token（key 为 Token 名）/ component / pattern / guide（key 为 id）。修改前先读。",
       inputSchema: { type: "object", properties: { ...SYSTEM, kind: { type: "string", enum: ["token", "component", "pattern", "guide"] }, key: S("Token 名或 id") }, required: ["kind", "key"] },
-      run: (a) => {
+      run: async (a) => {
         const id = sys(a);
+        if (adminRemote()) {
+          const q = new URLSearchParams({ kind: String(a.kind), key: String(a.key) });
+          const r = await remoteCall("GET", `${adminPath(id, "source")}?${q}`);
+          return typeof r.content === "string" ? `修订号 ${r.revision}
+
+${r.content}` : JSON.stringify(r, null, 2);
+        }
         if (a.kind === "token") {
           const t = store.getSource(id, "tokens");
           const tok = t.content.tokens[String(a.key)];
@@ -11242,9 +11292,11 @@ ${s.content}` : JSON.stringify({ revision: s.revision, file: s.file, content: s.
       admin: true,
       description: "只校验一个候选定义（不写入）：数据格式、引用、组件范式、模板渲染。返回错误和提醒。",
       inputSchema: { type: "object", properties: { ...SYSTEM, kind: { type: "string", enum: ["token", "component", "pattern", "guide"] }, key: S("Token 名或 id"), content: { description: CONTENT_DOC } }, required: ["kind", "key", "content"] },
-      run: (a) => {
+      run: async (a) => {
         const id = sys(a);
         const content = contentArg(a);
+        if (adminRemote())
+          return report(await remoteCall("POST", adminPath(id, "validate"), { kind: a.kind, key: String(a.key), content }));
         const c = a.kind === "token" ? tokenCandidate(store, id, String(a.key), content) : { kind: a.kind, key: String(a.key), content };
         return report(store.validate(id, c));
       }
@@ -11255,7 +11307,8 @@ ${s.content}` : JSON.stringify({ revision: s.revision, file: s.file, content: s.
       description: "提交修改：先校验，通过后放进「待确认」，管理员在设计系统页接受后才写入草稿。不通过返回错误码和原因。summary 用一句话说明改了什么。",
       inputSchema: { type: "object", properties: { ...SYSTEM, kind: { type: "string", enum: ["token", "component", "pattern", "guide"] }, key: S("Token 名或 id"), content: { description: `${CONTENT_DOC}；token 填 null 表示删除` }, summary: S("一句话说明") }, required: ["kind", "key", "content", "summary"] },
       run: async (a) => {
-        const r = await store.propose(sys(a), { kind: a.kind, key: String(a.key), content: contentArg(a), summary: String(a.summary) });
+        const input = { kind: a.kind, key: String(a.key), content: contentArg(a), summary: String(a.summary) };
+        const r = adminRemote() ? await remoteCall("POST", adminPath(sys(a), "propose"), input) : await store.propose(sys(a), input);
         return r.queued ? `已提交，等待管理员在设计系统页确认（编号 ${r.pendingId}）。${r.warnings.length ? `
 提醒：
 ${r.warnings.map((w) => `- ${w.code} ${w.message}`).join(`
@@ -11277,10 +11330,11 @@ ${report(r)}`;
         const body2 = await res.json().catch(() => ({}));
         if (!res.ok || !body2.mapping)
           throw new DsError("PIXSO", `读取 Pixso 组件失败：${body2.error ?? res.status}（未连接 Pixso 时请管理员先在设计系统页连接）`);
-        const comp = store.getSource(id, "component", String(a.id)).content;
+        const comp = adminRemote() ? (await remoteCall("GET", `${adminPath(id, "source")}?${new URLSearchParams({ kind: "component", key: String(a.id) })}`)).content : store.getSource(id, "component", String(a.id)).content;
         const keep = comp.design?.pixso?.identityClass;
         const next = { ...comp, design: { ...comp.design ?? {}, pixso: { ...body2.mapping, ...keep ? { identityClass: keep } : {}, linkedAt: new Date().toISOString() } } };
-        const r = await store.propose(id, { kind: "component", key: String(a.id), content: next, summary: `关联 Pixso：${comp.name} → ${body2.mapping.designName ?? body2.mapping.nodeId}` });
+        const linkInput = { kind: "component", key: String(a.id), content: next, summary: `关联 Pixso：${comp.name} → ${body2.mapping.designName ?? body2.mapping.nodeId}` };
+        const r = adminRemote() ? await remoteCall("POST", adminPath(id, "propose"), linkInput) : await store.propose(id, linkInput);
         return r.queued ? `已读取 Pixso 组件「${body2.mapping.designName}」（${body2.mapping.variantCount ?? "?"} 个变体），关联已提交，等待管理员确认（编号 ${r.pendingId}）` : `没有提交：
 ${report(r)}`;
       }
@@ -11350,7 +11404,7 @@ function serveMcp(storeRoot, opts = {}) {
         if (!t)
           return reply({ isError: true, content: [{ type: "text", text: `没有工具 ${msg.params?.name}` }] });
         const target = msg.params?.arguments?.system;
-        if (t.admin && !canManage(storeRoot, typeof target === "string" && target ? target : readDefault(storeRoot)))
+        if (t.admin && !adminRemote() && !canManage(storeRoot, typeof target === "string" && target ? target : readDefault(storeRoot)))
           return reply({ isError: true, content: [{ type: "text", text: "FORBIDDEN：只有设计系统管理员能使用管理工具。请告诉用户需要管理员来做这件事。" }] });
         try {
           return reply({ content: [{ type: "text", text: await t.run(msg.params?.arguments ?? {}) }] });
@@ -11365,7 +11419,7 @@ function serveMcp(storeRoot, opts = {}) {
   });
   return new Promise((resolve2) => rl.on("close", () => resolve2()));
 }
-var S = (description) => ({ type: "string", description }), SYSTEM, CONTENT_DOC = "完整的新定义。token / component / pattern 传 JSON 对象（Token 对象、component.json、pattern.json 的内容），guide 传 Markdown 文本", readDefault = (storeRoot) => {
+var S = (description) => ({ type: "string", description }), SYSTEM, adminRemote = () => process.env.DS_ADMIN_REMOTE === "1", adminPath = (id, op) => `/api/ws/${encodeURIComponent(id)}/admin/${op}`, CONTENT_DOC = "完整的新定义。token / component / pattern 传 JSON 对象（Token 对象、component.json、pattern.json 的内容），guide 传 Markdown 文本", readDefault = (storeRoot) => {
   try {
     return JSON.parse(readFileSync14(path16.join(storeRoot, "registry.json"), "utf8")).default ?? undefined;
   } catch {
@@ -14321,135 +14375,140 @@ async function raw(req, limit) {
   }
   return Buffer.concat(chunks);
 }
+var sendJson = (res, status, data) => {
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  res.end(JSON.stringify(data));
+};
+var sendFile = (res, p) => {
+  res.writeHead(200, { "content-type": TYPES[path10.extname(p)] ?? (/\.jpe?g$/.test(p) ? "image/jpeg" : /\.webp$/.test(p) ? "image/webp" : "application/octet-stream"), "cache-control": "no-store" });
+  res.end(readFileSync8(p));
+};
+async function handleServiceRequest(store, req, res, pathname) {
+  const send = sendJson, file = sendFile;
+  try {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    const seg = (pathname ?? url.pathname).split("/").filter(Boolean).map(decodeURIComponent);
+    const m = req.method ?? "GET";
+    if (seg[0] !== "api")
+      throw new DsError("NOT_FOUND", "没有这个接口", 404);
+    if (m === "GET" && seg.length === 2 && seg[1] === "systems")
+      return send(res, 200, { ok: true, systems: store.listSystems() });
+    if (m === "GET" && seg[1] === "resolve") {
+      const session = url.searchParams.get("session"), system = url.searchParams.get("system");
+      if (!session || !system)
+        throw new DsError("SCHEMA_INVALID", "需要 session 和 system");
+      return send(res, 200, { ok: true, ...await store.resolve(session, system) });
+    }
+    if (m === "POST" && seg[1] === "bindings" && seg[2] === "upgrade") {
+      const b = await body(req);
+      return send(res, 200, { ok: true, ...await store.upgrade(String(b.session), String(b.system)) });
+    }
+    if (m === "POST" && seg[1] === "import") {
+      const confirm = url.searchParams.get("confirm") === "1";
+      const type = String(req.headers["content-type"] ?? "");
+      if (type.includes("application/json")) {
+        const b = await body(req);
+        if (typeof b.path !== "string")
+          throw new DsError("SCHEMA_INVALID", "需要 path（导入包文件夹或 zip 的路径）");
+        return send(res, 200, await store.importPackage(b.path, { confirm: confirm || !!b.confirm }));
+      }
+      const chunks = [];
+      for await (const c of req)
+        chunks.push(c);
+      const tmp = mkdtempSync3(path10.join(os4.tmpdir(), "dskit-upload-"));
+      try {
+        const zip = path10.join(tmp, "package.zip");
+        writeFileSync4(zip, Buffer.concat(chunks));
+        return send(res, 200, await store.importPackage(zip, { confirm }));
+      } finally {
+        rmSync5(tmp, { recursive: true, force: true });
+      }
+    }
+    if (m === "POST" && seg[1] === "inspect" && seg.length === 2) {
+      const type = String(req.headers["content-type"] ?? "");
+      if (type.includes("application/json")) {
+        const b = await body(req);
+        if (typeof b.path !== "string")
+          throw new DsError("SCHEMA_INVALID", "需要 path（导入包文件夹或 zip 的路径）");
+        return send(res, 200, await store.inspectPackage(b.path));
+      }
+      const tmp = mkdtempSync3(path10.join(os4.tmpdir(), "dskit-upload-"));
+      try {
+        const zip = path10.join(tmp, "package.zip");
+        writeFileSync4(zip, await raw(req, 200 * 1024 * 1024));
+        return send(res, 200, await store.inspectPackage(zip));
+      } finally {
+        rmSync5(tmp, { recursive: true, force: true });
+      }
+    }
+    if (m === "GET" && seg[1] === "inspect" && seg[3] === "site")
+      return file(res, store.inspectFile(seg[2], seg.slice(4).join("/")));
+    if (seg[1] !== "systems" || !seg[2])
+      throw new DsError("NOT_FOUND", "没有这个接口", 404);
+    const id = seg[2];
+    if (m === "GET" && seg.length === 3)
+      return send(res, 200, { ok: true, system: store.getSystem(id) });
+    if (m === "GET" && seg[3] === "imports")
+      return send(res, 200, { ok: true, imports: store.imports(id) });
+    if (m === "PATCH" && seg[3] === "listing")
+      return send(res, 200, await store.updateListing(id, await body(req)));
+    if (m === "PUT" && seg[3] === "cover")
+      return send(res, 200, await store.setCover(id, await raw(req, 2 * 1024 * 1024 + 1), String(req.headers["content-type"] ?? "")));
+    if (m === "GET" && seg[3] === "cover")
+      return file(res, store.coverFile(id));
+    if (seg[3] === "source") {
+      const kind = seg[4];
+      if (!KINDS.includes(kind))
+        throw new DsError("SCHEMA_INVALID", `kind 只能是 ${KINDS.join(" / ")}`);
+      const key = seg.slice(5).join("/") || undefined;
+      if (m === "GET")
+        return send(res, 200, { ok: true, ...store.getSource(id, kind, key) });
+      if (m === "PUT") {
+        const b = await body(req);
+        if (typeof b.expectedRevision !== "number")
+          throw new DsError("REVISION_CONFLICT", "写来源必须带 expectedRevision", 409);
+        const r = await store.putSource(id, kind, key, b.content, b.expectedRevision, b.summary);
+        return send(res, r.written ? 200 : 422, r);
+      }
+    }
+    if (m === "POST" && seg[3] === "validate") {
+      const b = await body(req);
+      const r = b.content !== undefined ? store.validate(id, { kind: b.kind, key: b.key, content: b.content }) : store.validate(id);
+      return send(res, 200, r);
+    }
+    if (m === "POST" && seg[3] === "preview") {
+      const b = await body(req);
+      return send(res, 200, await store.preview(id, b.only));
+    }
+    if (m === "POST" && seg[3] === "publish") {
+      const b = await body(req);
+      return send(res, 200, await store.publish(id, { note: String(b.note ?? ""), version: b.version, allowUnchanged: !!b.allowUnchanged }));
+    }
+    if (m === "POST" && seg[3] === "rollback") {
+      const b = await body(req);
+      return send(res, 200, await store.rollback(id, String(b.releaseId)));
+    }
+    if (m === "GET" && seg[3] === "releases" && seg[5] === "site") {
+      const f = store.siteFile(id, seg[4], seg.slice(6).join("/"));
+      res.writeHead(200, { "content-type": TYPES[path10.extname(f.path)] ?? "application/octet-stream", "cache-control": f.immutable && seg[4] !== "current" ? "public, max-age=31536000, immutable" : "no-store" });
+      res.end(readFileSync8(f.path));
+      return;
+    }
+    throw new DsError("NOT_FOUND", "没有这个接口", 404);
+  } catch (e) {
+    if (e instanceof DsError)
+      return send(res, e.status, errorBody(e.code, e.message, e.detail));
+    console.error("[ds-service]", e);
+    return send(res, 500, errorBody("INTERNAL", e.message));
+  }
+}
 function startService(opts) {
   const store = new Store(opts.store, opts.role, opts.by, { render: opts.render });
   const token = opts.token ?? randomBytes3(16).toString("hex");
-  const send = (res, status, data) => {
-    res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-    res.end(JSON.stringify(data));
-  };
-  const file = (res, p) => {
-    res.writeHead(200, { "content-type": TYPES[path10.extname(p)] ?? (/\.jpe?g$/.test(p) ? "image/jpeg" : /\.webp$/.test(p) ? "image/webp" : "application/octet-stream"), "cache-control": "no-store" });
-    res.end(readFileSync8(p));
-  };
   const server = createServer(async (req, res) => {
-    try {
-      if (req.headers["x-ds-token"] !== token)
-        return send(res, 401, errorBody("UNAUTHORIZED", "缺少或错误的 x-ds-token"));
-      const url = new URL(req.url ?? "/", "http://127.0.0.1");
-      const seg = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
-      const m = req.method ?? "GET";
-      if (seg[0] !== "api")
-        throw new DsError("NOT_FOUND", "没有这个接口", 404);
-      if (m === "GET" && seg.length === 2 && seg[1] === "systems")
-        return send(res, 200, { ok: true, systems: store.listSystems() });
-      if (m === "GET" && seg[1] === "resolve") {
-        const session = url.searchParams.get("session"), system = url.searchParams.get("system");
-        if (!session || !system)
-          throw new DsError("SCHEMA_INVALID", "需要 session 和 system");
-        return send(res, 200, { ok: true, ...await store.resolve(session, system) });
-      }
-      if (m === "POST" && seg[1] === "bindings" && seg[2] === "upgrade") {
-        const b = await body(req);
-        return send(res, 200, { ok: true, ...await store.upgrade(String(b.session), String(b.system)) });
-      }
-      if (m === "POST" && seg[1] === "import") {
-        const confirm = url.searchParams.get("confirm") === "1";
-        const type = String(req.headers["content-type"] ?? "");
-        if (type.includes("application/json")) {
-          const b = await body(req);
-          if (typeof b.path !== "string")
-            throw new DsError("SCHEMA_INVALID", "需要 path（导入包文件夹或 zip 的路径）");
-          return send(res, 200, await store.importPackage(b.path, { confirm: confirm || !!b.confirm }));
-        }
-        const chunks = [];
-        for await (const c of req)
-          chunks.push(c);
-        const tmp = mkdtempSync3(path10.join(os4.tmpdir(), "dskit-upload-"));
-        try {
-          const zip = path10.join(tmp, "package.zip");
-          writeFileSync4(zip, Buffer.concat(chunks));
-          return send(res, 200, await store.importPackage(zip, { confirm }));
-        } finally {
-          rmSync5(tmp, { recursive: true, force: true });
-        }
-      }
-      if (m === "POST" && seg[1] === "inspect" && seg.length === 2) {
-        const type = String(req.headers["content-type"] ?? "");
-        if (type.includes("application/json")) {
-          const b = await body(req);
-          if (typeof b.path !== "string")
-            throw new DsError("SCHEMA_INVALID", "需要 path（导入包文件夹或 zip 的路径）");
-          return send(res, 200, await store.inspectPackage(b.path));
-        }
-        const tmp = mkdtempSync3(path10.join(os4.tmpdir(), "dskit-upload-"));
-        try {
-          const zip = path10.join(tmp, "package.zip");
-          writeFileSync4(zip, await raw(req, 200 * 1024 * 1024));
-          return send(res, 200, await store.inspectPackage(zip));
-        } finally {
-          rmSync5(tmp, { recursive: true, force: true });
-        }
-      }
-      if (m === "GET" && seg[1] === "inspect" && seg[3] === "site")
-        return file(res, store.inspectFile(seg[2], seg.slice(4).join("/")));
-      if (seg[1] !== "systems" || !seg[2])
-        throw new DsError("NOT_FOUND", "没有这个接口", 404);
-      const id = seg[2];
-      if (m === "GET" && seg.length === 3)
-        return send(res, 200, { ok: true, system: store.getSystem(id) });
-      if (m === "GET" && seg[3] === "imports")
-        return send(res, 200, { ok: true, imports: store.imports(id) });
-      if (m === "PATCH" && seg[3] === "listing")
-        return send(res, 200, await store.updateListing(id, await body(req)));
-      if (m === "PUT" && seg[3] === "cover")
-        return send(res, 200, await store.setCover(id, await raw(req, 2 * 1024 * 1024 + 1), String(req.headers["content-type"] ?? "")));
-      if (m === "GET" && seg[3] === "cover")
-        return file(res, store.coverFile(id));
-      if (seg[3] === "source") {
-        const kind = seg[4];
-        if (!KINDS.includes(kind))
-          throw new DsError("SCHEMA_INVALID", `kind 只能是 ${KINDS.join(" / ")}`);
-        const key = seg.slice(5).join("/") || undefined;
-        if (m === "GET")
-          return send(res, 200, { ok: true, ...store.getSource(id, kind, key) });
-        if (m === "PUT") {
-          const b = await body(req);
-          if (typeof b.expectedRevision !== "number")
-            throw new DsError("REVISION_CONFLICT", "写来源必须带 expectedRevision", 409);
-          const r = await store.putSource(id, kind, key, b.content, b.expectedRevision, b.summary);
-          return send(res, r.written ? 200 : 422, r);
-        }
-      }
-      if (m === "POST" && seg[3] === "validate") {
-        const b = await body(req);
-        const r = b.content !== undefined ? store.validate(id, { kind: b.kind, key: b.key, content: b.content }) : store.validate(id);
-        return send(res, 200, r);
-      }
-      if (m === "POST" && seg[3] === "preview") {
-        const b = await body(req);
-        return send(res, 200, await store.preview(id, b.only));
-      }
-      if (m === "POST" && seg[3] === "publish") {
-        const b = await body(req);
-        return send(res, 200, await store.publish(id, { note: String(b.note ?? ""), version: b.version, allowUnchanged: !!b.allowUnchanged }));
-      }
-      if (m === "POST" && seg[3] === "rollback") {
-        const b = await body(req);
-        return send(res, 200, await store.rollback(id, String(b.releaseId)));
-      }
-      if (m === "GET" && seg[3] === "releases" && seg[5] === "site") {
-        const f = store.siteFile(id, seg[4], seg.slice(6).join("/"));
-        res.writeHead(200, { "content-type": TYPES[path10.extname(f.path)] ?? "application/octet-stream", "cache-control": f.immutable && seg[4] !== "current" ? "public, max-age=31536000, immutable" : "no-store" });
-        return res.end(readFileSync8(f.path));
-      }
-      throw new DsError("NOT_FOUND", "没有这个接口", 404);
-    } catch (e) {
-      if (e instanceof DsError)
-        return send(res, e.status, errorBody(e.code, e.message, e.detail));
-      console.error("[ds-service]", e);
-      return send(res, 500, errorBody("INTERNAL", e.message));
-    }
+    if (req.headers["x-ds-token"] !== token)
+      return sendJson(res, 401, errorBody("UNAUTHORIZED", "缺少或错误的 x-ds-token"));
+    return handleServiceRequest(store, req, res);
   });
   return new Promise((resolve2, reject) => {
     server.once("error", reject);
@@ -15915,6 +15974,10 @@ var usage = `ds-kit ${KIT_VERSION}
   ds-kit store resolve  <store> <session> <system>           \u4F1A\u8BDD\u4F7F\u7528\u7684\u7248\u672C\uFF08\u9996\u6B21\u8C03\u7528\u65F6\u7ED1\u5B9A\uFF09
   ds-kit store upgrade  <store> <session> <system>
   ds-kit store import-package <store> <\u5305\u6587\u4EF6\u5939\u6216 zip> [--confirm]   \uFF08\u540E\u53F0\u89D2\u8272\uFF09\u6309\u7B2C 10 \u8282\u68C0\u67E5\u540E\u5BFC\u5165
+  ds-kit store pending  <store> <id>                         \u5217\u51FA\u5F85\u786E\u8BA4\u7684\u4FEE\u6539\uFF08Agent \u63D0\u4EA4\u7684\u63D0\u6848\uFF09
+  ds-kit store diff     <store> <id> <\u63D0\u6848\u7F16\u53F7>              \u770B\u4E00\u9879\u63D0\u6848\u6539\u524D / \u6539\u540E\u7684\u5B57\u6BB5\u5DEE\u5F02
+  ds-kit store accept   <store> <id> <\u63D0\u6848\u7F16\u53F7>              \u63A5\u53D7\uFF1A\u518D\u6821\u9A8C\u4E00\u6B21\u540E\u5199\u5165\u8349\u7A3F\uFF08\u63D0\u4EA4\u540E\u88AB\u522B\u4EBA\u6539\u8FC7\u65F6\u62D2\u7EDD\uFF09
+  ds-kit store reject   <store> <id> <\u63D0\u6848\u7F16\u53F7>              \u62D2\u7EDD\uFF1A\u4E22\u6389\u8FD9\u4E00\u9879\uFF0C\u8349\u7A3F\u4E0D\u53D8
   ds-kit serve --store <dir> --role octo|admin [--port N] [--token T] [--by \u540D\u5B57]   \u542F\u52A8\u672C\u5730\u670D\u52A1\uFF0C\u8F93\u51FA { url, token }
   ds-kit migrate-v6 <v6 \u5DE5\u4F5C\u76EE\u5F55> <\u8F93\u51FA source> [--proto <\u539F\u578B source>]   v6 \u4EA7\u7269 \u2192 \u6807\u51C6\u6765\u6E90
   ds-kit pack <source> <\u8F93\u51FA .dsimport> --spec <\u6E90\u89C4\u8303\u540D> [--spec-version v] [--via \u65B9\u5F0F] [--converter \u540D\u79F0] [--converter-version v] [--trace \u76EE\u5F55]
@@ -16126,6 +16189,16 @@ if (cmd === "store" || cmd === "serve") {
       print(await st.resolve(rest[0], rest[1]));
     else if (sub === "upgrade")
       print(await st.upgrade(rest[0], rest[1]));
+    else if (sub === "pending")
+      print(st.pendingList(rest[0]).map((p) => ({ id: p.id, by: p.by, at: p.at, kind: p.kind, key: p.key, summary: p.summary })));
+    else if (sub === "diff")
+      print(st.pendingDiff(rest[0], rest[1]));
+    else if (sub === "accept") {
+      const r = await st.acceptPending(rest[0], rest[1]);
+      print(r);
+      process.exit(r.written ? 0 : 1);
+    } else if (sub === "reject")
+      print(await st.rejectPending(rest[0], rest[1]));
     else {
       console.log(usage);
       process.exit(2);
