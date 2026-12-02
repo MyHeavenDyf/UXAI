@@ -2561,7 +2561,7 @@ it.live(
           yield* llm.text(compactionSummary)
 
           const events: string[] = []
-          const onEvent = (global: { payload?: { type?: string; properties?: { sessionID?: string }; syncEvent?: { type?: string; aggregateID?: string } } }) => {
+          const onEvent = (global: { payload?: { type?: string; properties?: { sessionID?: string; status?: { type?: string } }; syncEvent?: { type?: string; aggregateID?: string } } }) => {
             const payload = global.payload
             if (!payload) return
             if (payload.type === "sync") {
@@ -2570,6 +2570,11 @@ it.live(
               return
             }
             if (payload.properties?.sessionID !== chat.id) return
+            // session.status 记录具体状态类型,断言首个状态事件就是 busy 本身
+            if (payload.type === "session.status") {
+              events.push(`session.status:${payload.properties.status?.type ?? "unknown"}`)
+              return
+            }
             events.push(payload.type ?? "unknown")
           }
           GlobalBus.on("event", onEvent)
@@ -2582,7 +2587,7 @@ it.live(
           GlobalBus.off("event", onEvent)
 
           expect(result.info.role).toBe("assistant")
-          const firstStatus = events.indexOf("session.status")
+          const firstStatus = events.indexOf("session.status:busy")
           const firstMessage = events.findIndex((type) => type?.startsWith("message.updated"))
           expect(firstStatus).toBeGreaterThanOrEqual(0)
           expect(firstMessage).toBeGreaterThanOrEqual(0)
@@ -2627,19 +2632,37 @@ it.live(
 
           const msgs = yield* sessions.messages({ sessionID: chat.id })
           expect(msgs.some((m) => m.info.role === "assistant" && m.info.error)).toBe(false)
-          // 成功收据:summary 形态 + compaction_noop 标记,可被链路识别跳过
+          // 成功收据:summary 形态 + 嵌套 provider 命名空间的 compaction_noop 标记,
+          // 可被链路识别跳过;且该结构能通过 AI SDK 的 providerMetadata 校验
           const receipt = msgs.find((m) => MessageV2.isNoopCompactionSummary(m))
           expect(receipt).toBeDefined()
           const receiptText = receipt?.parts.find((p) => p.type === "text") as
-            | { metadata?: Record<string, unknown> }
+            | { metadata?: Record<string, Record<string, unknown>> }
             | undefined
-          expect(receiptText?.metadata?.["compaction_noop"]).toBe(true)
+          expect(receiptText?.metadata?.["octo"]?.["compaction_noop"]).toBe(true)
           // 不设锚点:不改变历史折叠边界
           expect(compactedPart(msgs)?.tail_start_id).toBeUndefined()
-          // 全量保留:filterCompacted 不丢任何消息
+          // 全量保留:用与生产一致的 filterCompactedEffect(逆序流)验证,
+          // 而非对 sessions.messages() 的正序数组直接调纯函数
           const before = msgs.map((m) => m.info.id).sort()
-          const after = MessageV2.filterCompacted(msgs).map((m) => m.info.id).sort()
+          const after = (yield* MessageV2.filterCompactedEffect(chat.id)).map((m) => m.info.id).sort()
           expect(after).toEqual(before)
+
+          // 压缩后的下一次发送必须能通过 AI SDK 的 ModelMessage[] 校验:
+          // 收据文本 part 的 metadata 会被 toModelMessages 原样转发为
+          // providerMetadata,平铺内部标记(compaction_noop: true)不满足嵌套
+          // provider 结构,zod 校验失败 → InvalidPromptError
+          yield* llm.text("next reply after no-op compact")
+          const followUp = yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            parts: [{ type: "text", text: "continue" }],
+          })
+          expect(followUp.info.role).toBe("assistant")
+          if (followUp.info.role === "assistant") {
+            expect(followUp.info.error).toBeUndefined()
+            expect(followUp.info.finish).toBe("stop")
+          }
         }),
       { git: true, config: providerCfg },
     ),
@@ -2711,6 +2734,92 @@ it.live(
   60_000,
 )
 
+// 回归(收据分步持久化的崩溃窗口):收据先以未完成形态写入(summary 无 finish)、
+// compaction_noop 标记 part 持久化后才落 finish。若中途崩溃只留下"未完成"收据,
+// 它不得被 completedCompactions / filterCompacted 当作真实摘要 —— 不构成折叠
+// 边界,后续压缩按全新摘要模式锚定,链路不受污染。
+it.live(
+  "unfinished no-op receipt from a crash window is not treated as a real summary",
+  () =>
+    provideTmpdirServer(
+      ({ llm }) =>
+        Effect.gen(function* () {
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          const chat = yield* sessions.create({})
+          yield* llm.text("assistant reply")
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            parts: [{ type: "text", text: `old context ${"x".repeat(80_000)}` }],
+          })
+
+          // 手工构造崩溃窗口中间态:压缩 user 标记 + summary 消息(无 finish)+
+          // 已持久化的 compaction_noop 标记 part
+          const marker = yield* sessions.updateMessage({
+            id: MessageID.ascending(),
+            role: "user",
+            model: ref,
+            sessionID: chat.id,
+            agent: "build",
+            time: { created: Date.now() },
+          })
+          yield* sessions.updatePart({
+            id: PartID.ascending(),
+            messageID: marker.id,
+            sessionID: chat.id,
+            type: "compaction",
+            auto: false,
+          })
+          const partial = {
+            id: MessageID.ascending(),
+            role: "assistant",
+            parentID: marker.id,
+            sessionID: chat.id,
+            mode: "compaction",
+            agent: "compaction",
+            summary: true,
+            cost: 0,
+            path: { cwd: "/tmp", root: "/tmp" },
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            modelID: ref.modelID,
+            providerID: ref.providerID,
+            time: { created: Date.now() },
+          } satisfies MessageV2.Assistant
+          yield* sessions.updateMessage(partial)
+          yield* sessions.updatePart({
+            id: PartID.ascending(),
+            messageID: partial.id,
+            sessionID: chat.id,
+            type: "text",
+            text: "No compaction was needed: the recalculated context fits the usable limit.",
+            metadata: { octo: { compaction_noop: true } },
+            time: { start: Date.now(), end: Date.now() },
+          } satisfies MessageV2.TextPart)
+
+          // 未完成收据不构成折叠边界:全部历史保留(生产逆序流验证)
+          const before = (yield* sessions.messages({ sessionID: chat.id })).map((m) => m.info.id).sort()
+          const after = (yield* MessageV2.filterCompactedEffect(chat.id)).map((m) => m.info.id).sort()
+          expect(after).toEqual(before)
+
+          // 后续真实压缩(loop 拾取待处理标记)不得把未完成收据当作前次摘要:
+          // 锚定链未被污染,走全新摘要模式(无 previous-summary 块)
+          yield* llm.text(compactionSummary)
+          const result = yield* prompt.loop({ sessionID: chat.id })
+          expect(result.info.role).toBe("assistant")
+          if (result.info.role === "assistant") expect(result.info.summary).toBe(true)
+
+          const inputs = yield* llm.inputs
+          const bodies = inputs.map((body) => JSON.stringify(body))
+          // 注意不能查 "previous-summary" 字面量:压缩 agent 的系统提示词本身提到该
+          // 标签。实际锚定块的标志是 buildPrompt 的引导句
+          expect(bodies.some((body) => body.includes("Here is the summary of the conversation before"))).toBe(false)
+        }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
 // 回归(P1 状态所有权):压缩命令调用方被中断(HTTP 断开等)而 Runner 任务仍在
 // 运行时,compactCommand 的失败回收不得把 busy 覆盖成 idle —— 走 state.settle
 // 原子判定,有任务运行即无操作;任务跑完后由 runner 自行回 idle。
@@ -2752,9 +2861,22 @@ it.live(
           yield* Fiber.interrupt(fiber)
           expect((yield* status.get(chat.id)).type).toBe("busy")
 
-          // 放行后任务继续完成,runner 自行回 idle
+          // 放行后任务继续完成,runner 自行回 idle。
+          // 等待确定的任务完成信号(session.status idle 总线事件),不依赖固定 sleep
+          const finished = defer<void>()
+          const unsubscribe = yield* Bus.Service.use((bus) =>
+            bus.subscribeCallback(SessionStatus.Event.Status, (event) => {
+              if (event.properties.sessionID !== chat.id) return
+              if (event.properties.status.type === "idle") finished.resolve()
+            }),
+          )
           gate.resolve()
-          yield* Effect.sleep(500)
+          const waited = yield* Effect.promise(() => finished.promise).pipe(
+            Effect.timeout("10 seconds"),
+            Effect.exit,
+          )
+          unsubscribe()
+          expect(Exit.isSuccess(waited)).toBe(true)
           expect((yield* status.get(chat.id)).type).toBe("idle")
         }),
       { git: true, config: providerCfg },
@@ -2799,8 +2921,23 @@ it.live(
 
           const status = yield* SessionStatus.Service
           expect((yield* status.get(chat.id)).type).toBe("idle")
-          // 失败要么以 Exit.failure 抛出,要么以带 error 的 assistant 消息返回,两者都不算卡死
-          if (Exit.isSuccess(exit)) expect(exit.value.info.role).toBe("assistant")
+          // 失败要么以 Exit.failure 抛出,要么以带 error 的 assistant 消息返回:
+          // 两条路径都必须携带真实发生的错误(llm.fail 的 "boom"),证明失败
+          // 确实来自目标摘要请求,而非提前退出的空结果
+          if (Exit.isSuccess(exit)) {
+            expect(exit.value.info.role).toBe("assistant")
+            // 实际错误被处理器写入消息:llm.fail 使流中断,finish 落 "error" 且
+            // 带错误详情 —— 证明失败确实来自目标摘要请求,而非空结果提前退出
+            if (exit.value.info.role === "assistant") {
+              expect(exit.value.info.finish).toBe("error")
+              const message = (exit.value.info.error as { data?: { message?: string } } | undefined)?.data?.message
+              expect(typeof message).toBe("string")
+              expect(message!.length).toBeGreaterThan(0)
+            }
+          } else {
+            const failure = Cause.squash(exit.cause) as { message?: string } | undefined
+            expect(String(failure?.message ?? failure).length).toBeGreaterThan(0)
+          }
         }),
       { git: true, config: providerCfg },
     ),

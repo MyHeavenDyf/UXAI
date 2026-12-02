@@ -1086,7 +1086,15 @@ export const layer: Layer.Layer<
         // 给模型的解释,不应进锚定链。
         if (!input.overflow && input.contextTokens && fullAccount < input.contextTokens.usable) {
           if (!input.auto) {
-            const msg = { ...summaryMessage(), finish: "stop" } satisfies MessageV2.Assistant
+            // 分步持久化安全:完成语义(finish)最后落库。收据先以未完成形态写入
+            // (summary 无 finish → completedCompactions / filterCompacted / 前端成功
+            // 判定均不认),compaction_noop 标记 part 成功持久化后才写 finish ——
+            // 两步之间崩溃只会留下"未完成"收据,不会产生缺标记的"真实摘要"
+            // 污染锚定链。标记必须用 provider 嵌套结构({octo: {compaction_noop: true}}):
+            // toModelMessages 会把 assistant 文本 part 的 metadata 原样转发为
+            // providerMetadata,AI SDK 校验要求嵌套 record —— 平铺内部标记会让
+            // 压缩后的下一次发送抛 InvalidPromptError(ModelMessage[] 校验失败)。
+            const msg = summaryMessage()
             yield* session.updateMessage(msg)
             yield* session.updatePart({
               id: PartID.ascending(),
@@ -1094,9 +1102,10 @@ export const layer: Layer.Layer<
               sessionID: input.sessionID,
               type: "text",
               text: `No compaction was needed: the recalculated context (~${fullAccount} tokens including the previous summary and safety margin) fits the ${input.contextTokens.usable}-token usable limit. The full history is retained.`,
-              metadata: { compaction_noop: true },
+              metadata: { octo: { compaction_noop: true } },
               time: { start: Date.now(), end: Date.now() },
             } satisfies MessageV2.TextPart)
+            yield* session.updateMessage({ ...msg, finish: "stop" })
             log.warn("compaction no-op reported as success receipt for manual compact", {
               sessionID: input.sessionID,
               reason: selected.noop,

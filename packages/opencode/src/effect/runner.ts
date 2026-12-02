@@ -213,6 +213,19 @@ export const make = <A, E = never>(
     }
   }).pipe(Effect.flatten)
 
+  // 本 PR 新增(compact 回收路径)的原子实现:状态判定与 idle 回收都在
+  // SynchronizedRef 锁内完成。不复用 idleIfCurrent 的 modify+flatten 模式——
+  // 那样锁释放后才执行 idle,期间 ensureRunning 可已完成 Idle→Running 迁移,
+  // 回收会覆盖新任务的 busy。cancel/finishRun 的既有模式是 dev 历史行为,
+  // 不在本 PR 处理(独立 Issue)。
+  const settleIfIdle = SynchronizedRef.modifyEffect(
+    ref,
+    Effect.fnUntraced(function* (st) {
+      if (st._tag === "Idle") yield* idle
+      return [Effect.void, st] as const
+    }),
+  ).pipe(Effect.asVoid)
+
   return {
     get state() {
       return state()
@@ -223,7 +236,7 @@ export const make = <A, E = never>(
     ensureRunning,
     startShell,
     cancel,
-    settleIfIdle: idleIfCurrent(),
+    settleIfIdle,
   }
 }
 

@@ -2366,11 +2366,14 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const trimmedArgs = input.arguments.trim()
       const displayText = trimmedArgs ? `/${input.command} ${trimmedArgs}` : `/${input.command}`
 
-      // 先置 busy 再建压缩消息:SSE 事件序变为 session.status(busy) 先于消息/部件事件到达,
-      // 客户端渲染压缩 turn 时 session_status 已是 busy(active=true),直接进"正在压缩上下文"
-      // pill,不再闪"上下文压缩未完成"兜底警告(时序根因见 session-command-compact.md)。
-      yield* status.set(input.sessionID, { type: "busy" })
+      // 统一生命周期:busy 置位、消息创建、runner 接管、失败回收都在同一个
+      // onExit 保护的 Effect 内 —— busy 之后任何失败/中断(set/ create/ loop 启动
+      // 阶段)都能回收,接管后调用方中断时 settle 无操作不覆盖任务的 busy。busy
+      // 是 gen 内首条语句且先于 compaction.create:SSE 上 busy 事件先于压缩消息
+      // 事件到达,客户端渲染压缩 turn 时 active 已为 true,不闪"上下文压缩未完成"
+      // 兜底警告(时序根因见 session-command-compact.md)。
       return yield* Effect.gen(function* () {
+        yield* status.set(input.sessionID, { type: "busy" })
         yield* compaction.create({
           sessionID: input.sessionID,
           agent: currentAgent,
