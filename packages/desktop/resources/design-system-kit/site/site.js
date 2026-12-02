@@ -32,7 +32,9 @@ const api=(p,body,method)=>fetch(p.startsWith("/api/")?p:`/api/ws/${encodeURICom
 const M=EMB?{editing:false,state:null,draft:{},edits:{tokens:{},components:{}},data:null}:null;
 if(EMB){try{M.state=await api("/state");M.draft={...M.state.mappings}}catch(e){M.error=e.message;M.state={name:D.name,mappings:{},publishedMappings:{},revision:0,canManage:false,pending:[]}}}
 
-/* ---- 组件预览里的 Token 变量：按 token.json 生成并注入每个预览 iframe，改 token.json 后预览同步变化 ---- */
+/* ---- 组件预览里的 Token 变量：按 token.json 生成并注入每个预览 iframe，改 token.json 后预览同步变化 ----
+   内网版：预览 iframe 加了 sandbox（运行在隔离的来源里，读不到本页的令牌、也不能以查看者身份调接口），
+   本页不能再往里注入样式，live() 不生效；工具包 v2 生成的预览页自带 Token 样式，显示不受影响。 */
 const LIVE=(()=>{const v=new Map(),put=(n,x,force)=>{if(!n||x==null||x==="")return;n=n.startsWith("--")?n:"--"+n;if(force||!v.has(n))v.set(n,x)};
  ["color","spacing","radius","shadow","other","typography"].forEach(c=>{const gs=(T[c]||{}).groups;if(Array.isArray(gs))gs.forEach(g=>{if(!g||g.variantOf||!Array.isArray(g.tokens))return;
   g.tokens.forEach(t=>{if(t.kind==="usage"||t.series||typeof t.value!=="string")return;(t.names||[t.token]).forEach(n=>put(n,t.value,true))})})});
@@ -97,7 +99,7 @@ const groupsOf=list=>[...new Set(list.map(x=>x.group))].map(g=>({g,items:list.fi
 const isFlat=list=>list.length>0&&new Set(list.map(x=>x.group||"")).size<2;
 const nameHtml=x=>`<span class="component-name-cn">${esc(x.zh)}</span><span class="component-name-en">${esc(x.name)}</span>${x.status==="deprecated"?'<span class="ver-chip" style="margin-left:6px;background:#FFF4E5;color:#B25E00">已停用</span>':""}`;
 function rList(key,title,list,descText){return box=>{
- box.innerHTML=shell(key,title,descText,key==="components"?`<label class="dl-search">${icon("search")}<input placeholder="搜索组件名称" data-cq></label>`:"")+groupsOf(list).map(({g,items})=>`<div class="as-cat ct-cat" data-cgrp="${esc(g)}">${isFlat(list)?"":`<button type="button" class="as-cat-h ct-group-toggle" aria-expanded="true"><span>${esc(g)}</span><span class="category-chevron">${icon("chev-down")}</span></button>`}<div class="ct-table"><div class="ct-row ct-th"><div>名称</div><div>预览</div>${M&&key==="components"?"<div>设计组件</div>":""}</div>${items.map(x=>`<div class="ct-row cp-block" id="${key}-${esc(x.slug)}" data-key="${esc(x.key)}" data-q="${esc((x.zh+" "+x.name).toLowerCase())}"><div class="ct-name"><div class="nm">${nameHtml(x)}</div></div><div class="ct-preview">${x.preview?`<iframe class="cp-frame" src="${esc(x.preview)}" title="${esc(x.zh)}" loading="lazy"></iframe>`:`<div class="ct-empty">暂无预览：本次未生成，原因见转化报告</div>`}</div>${M&&key==="components"?`<div class="ct-mapcol" data-map="${esc(x.key)}">${mapCell(x.key)}</div>`:""}</div>`).join("")}</div></div>`).join("");
+ box.innerHTML=shell(key,title,descText,key==="components"?`<label class="dl-search">${icon("search")}<input placeholder="搜索组件名称" data-cq></label>`:"")+groupsOf(list).map(({g,items})=>`<div class="as-cat ct-cat" data-cgrp="${esc(g)}">${isFlat(list)?"":`<button type="button" class="as-cat-h ct-group-toggle" aria-expanded="true"><span>${esc(g)}</span><span class="category-chevron">${icon("chev-down")}</span></button>`}<div class="ct-table"><div class="ct-row ct-th"><div>名称</div><div>预览</div>${M&&key==="components"?"<div>设计组件</div>":""}</div>${items.map(x=>`<div class="ct-row cp-block" id="${key}-${esc(x.slug)}" data-key="${esc(x.key)}" data-q="${esc((x.zh+" "+x.name).toLowerCase())}"><div class="ct-name"><div class="nm">${nameHtml(x)}</div></div><div class="ct-preview">${x.preview?`<iframe class="cp-frame" sandbox="allow-scripts" src="${esc(x.preview)}" title="${esc(x.zh)}" loading="lazy"></iframe>`:`<div class="ct-empty">暂无预览：本次未生成，原因见转化报告</div>`}</div>${M&&key==="components"?`<div class="ct-mapcol" data-map="${esc(x.key)}">${mapCell(x.key)}</div>`:""}</div>`).join("")}</div></div>`).join("");
  box.addEventListener("click",e=>{const t=e.target.closest(".ct-group-toggle");if(!t)return;const o=t.getAttribute("aria-expanded")==="true";t.setAttribute("aria-expanded",String(!o));t.nextElementSibling.hidden=o});
  const q=$("[data-cq]",box);if(q)q.oninput=()=>{const v=q.value.trim().toLowerCase();$$(".cp-block",box).forEach(r=>r.hidden=!!v&&!r.dataset.q.includes(v));$$("[data-cgrp]",box).forEach(c=>c.hidden=!$(".cp-block:not([hidden])",c))}}}
 /* 预览格：每个组件只有一个预览 html（转化 skill 的 s5b_pack 打包），预览和变体、状态切换条都在里面，单元格直接加载它。 */
@@ -342,7 +344,7 @@ async function pixsoStatus(){try{return (await api("/api/pixso/status")).status}
 async function openEditor(k){const x=D.components.find(c=>c.key===k);if(!x)return;const old=M.draft[k];try{await loadDraftData()}catch(e){}let panes=null;const paneDirty=()=>!!panes&&panes.dirty();
  let url=old?old.url:"",fresh=null,busy=false,err="",seq=0,poll;
  const m=modal({title:`编辑组件 · ${x.zh} ${x.name}`,cls:"ce-modal",onClose:()=>{seq++;clearInterval(poll)},
-  body:`<div class="ce"><section class="ce-l">${x.preview?`<iframe data-proto title="组件预览" src="${esc(x.preview)}"></iframe>`:`<div class="ce-empty">没有预览</div>`}</section>
+  body:`<div class="ce"><section class="ce-l">${x.preview?`<iframe data-proto sandbox="allow-scripts" title="组件预览" src="${esc(x.preview)}"></iframe>`:`<div class="ce-empty">没有预览</div>`}</section>
   <aside class="ce-r"><div data-pane="pixso" style="display:none"><div class="ce-conn" data-conn hidden></div>
    <div class="link-ctl"><input data-url type="url" value="${esc(url)}" placeholder="Pixso 组件链接（含 item-id）"><button class="btn btn-ghost" data-resolve>关联</button></div>
    <p class="ed-feedback" data-fb aria-live="polite"></p>

@@ -8411,6 +8411,18 @@ function htmlStyleIssues(html, file, p, ctx, seen = new Set) {
   }
   return out;
 }
+var UNSAFE = [
+  { re: /<\s*script\b/i, what: "<script> 脚本" },
+  { re: /<\s*(iframe|frame|frameset|object|embed|applet|portal)\b/i, what: "内嵌页面或插件（iframe / object / embed）" },
+  { re: /<\s*(base|meta|link)\b/i, what: "<base> / <meta> / <link>（可改变页面地址、跳转或加载外部资源）" },
+  { re: /<[^>]*\s(on[a-z]+)\s*=/i, what: "事件属性（onclick、onerror 等）" },
+  { re: /(href|src|action|formaction|xlink:href|data)\s*=\s*["']?\s*(javascript|vbscript|data:text\/html)/i, what: "javascript: / data:text/html 地址" },
+  { re: /\ssrcdoc\s*=/i, what: "srcdoc 属性" }
+];
+function unsafeHtmlIssues(html, file, p) {
+  const text = html.replace(/&#(x?)([0-9a-f]+);?/gi, (_, x, n) => String.fromCharCode(parseInt(n, x ? 16 : 10))).replace(/&colon;/gi, ":");
+  return UNSAFE.filter((u) => u.re.test(text)).map((u) => issue("UNSAFE_HTML", "error", file, p, `含有可执行或不安全的内容：${u.what}`, "组件模板和页面骨架只能是静态的 HTML 和样式；交互效果用状态类表达，不能写脚本"));
+}
 function inlineStyleIssues(value, file, p, ctx) {
   if (value && typeof value === "object")
     return Object.entries(value).flatMap(([k, v]) => inlineStyleIssues(v, file, `${p}/${k}`, ctx));
@@ -8497,7 +8509,13 @@ function validateComponent(c, file, ctx) {
   }
   const reportedClass = new Set;
   const seenStyles = new Set;
+  const unsafe = new Set;
   for (const x of rendered) {
+    for (const i of unsafeHtmlIssues(x.html, file, "/template"))
+      if (!unsafe.has(i.message)) {
+        unsafe.add(i.message);
+        out.push({ ...i, message: `组合 ${x.key} ${i.message}` });
+      }
     out.push(...htmlStyleIssues(x.html, file, "/template", ctx, seenStyles));
     const n = topLevelElements(x.html);
     if (n !== 1)
@@ -8534,7 +8552,7 @@ function validateComponent(c, file, ctx) {
     for (const m of interactionClasses(c, [...c.styles.rules, ...ctx.baseRules ?? []]).missing)
       out.push(issue("INTERACTION_NO_CLASS", "warning", file, "/states", `「${m.label}」状态没有用状态类表达（只改了行内样式，或和默认一样），生成的页面上鼠标操作时不会有这个效果`, "把这个状态和默认的差异写成状态类（如 .xxx.hover），构建会自动生成真实的 :hover / :active"));
   const waived = new Map((c.waivers ?? []).map((w) => [w.code, w.why]));
-  return finish(dedupe(out).map((i) => i.level === "error" && waived.has(i.code) ? { ...i, level: "warning", message: `${i.message}（已豁免：${waived.get(i.code)}）` } : i));
+  return finish(dedupe(out).map((i) => i.level === "error" && i.code !== "UNSAFE_HTML" && waived.has(i.code) ? { ...i, level: "warning", message: `${i.message}（已豁免：${waived.get(i.code)}）` } : i));
 }
 var rootClassesOf = (html) => (/^\s*<[a-zA-Z][\w-]*[^>]*?\sclass="([^"]*)"/.exec(html)?.[1] ?? "").split(/\s+/).filter(Boolean);
 function identityIssues(src) {
@@ -8620,6 +8638,12 @@ function validatePattern(pt, file, ctx) {
       if (n.state && !comp.states.values.some((s) => s.value === n.state))
         out.push(issue("REF_PROP_VALUE", "error", file, `${p}/state`, `组件 ${n.component} 没有状态 ${n.state}`));
     }
+    if ("html" in n)
+      out.push(...unsafeHtmlIssues(n.html, file, `${p}/html`));
+    if ("text" in n)
+      out.push(...unsafeHtmlIssues(n.text, file, `${p}/text`));
+    if ("component" in n && n.slots)
+      out.push(...unsafeHtmlIssues(JSON.stringify(n.slots).replace(/\\"/g, '"'), file, `${p}/slots`));
     if ("html" in n)
       out.push(...htmlStyleIssues(n.html, file, `${p}/html`, ctx).map((i) => vendoredSystem && (i.code.startsWith("PARADIGM_LITERAL") || i.code === "REF_TOKEN_MISSING") ? { ...i, level: "warning", hint: "源页面原样带来的，和源规范显示一致；需要时在源规范里修正" } : i));
     if ("html" in n)
@@ -8999,7 +9023,8 @@ async function renderChecks(src, components, browser) {
   if (!own)
     return [{ code: "RENDER_SKIPPED", level: "warning", file: "", path: "", message: "环境里没有可用的无头浏览器，渲染检查未做", hint: "安装 Playwright Chromium 或设置 DS_KIT_CHROMIUM" }];
   const base = tokensCss(src.tokens, src.system?.themes) + (src.vendoredCss ?? "") + rulesCss(src.styles?.rules ?? []) + keyframesCss(src.styles?.keyframes);
-  const page = await own.newPage({ viewport: { width: 1600, height: 900 } });
+  const page = await own.newPage({ viewport: { width: 1600, height: 900 }, javaScriptEnabled: false });
+  await page.route?.("**/*", (r) => /^(data|about|blob):/.test(r.request().url()) ? r.continue() : r.abort());
   const out = [];
   try {
     for (const c of components) {
@@ -9745,7 +9770,7 @@ import { spawnSync as spawnSync2 } from "node:child_process";
 import { createHash as createHash2 } from "node:crypto";
 import { cpSync as cpSync2, existsSync as existsSync8, mkdtempSync as mkdtempSync2, readdirSync as readdirSync7, readFileSync as readFileSync7, renameSync as renameSync3, rmSync as rmSync4, statSync as statSync5 } from "node:fs";
 import os3 from "node:os";
-import path10 from "node:path";
+import path11 from "node:path";
 
 // src/store/fsx.ts
 import { randomBytes as randomBytes2 } from "node:crypto";
@@ -9838,11 +9863,31 @@ async function withLock(lockFile, role, fn, waitMs = 5000) {
   }
 }
 
+// src/store/transaction.ts
+import { AsyncLocalStorage } from "node:async_hooks";
+import path9 from "node:path";
+var runners = new Map;
+var active = new AsyncLocalStorage;
+function setStoreTransaction(root, runner) {
+  const key = path9.resolve(root);
+  if (runner)
+    runners.set(key, runner);
+  else
+    runners.delete(key);
+}
+function inStoreTransaction(ctx, fn) {
+  const key = path9.resolve(ctx.root);
+  const runner = runners.get(key);
+  if (!runner || active.getStore() === key)
+    return Promise.resolve().then(fn);
+  return active.run(key, () => runner(ctx, async () => await fn()));
+}
+
 // src/package/package.ts
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync as existsSync7, mkdirSync as mkdirSync3, mkdtempSync, readdirSync as readdirSync6, readFileSync as readFileSync6, rmSync as rmSync3, statSync as statSync4, writeFileSync as writeFileSync3 } from "node:fs";
 import os2 from "node:os";
-import path9 from "node:path";
+import path10 from "node:path";
 var PACKAGE_FORMAT = "octo-dsimport/1";
 var REPORT_FILE = "导入报告.md";
 var REJECT_CODES = new Set(["SCHEMA_INVALID", "ID_DUPLICATE", "ID_FORMAT", "REF_TOKEN_MISSING", "REF_CYCLE", "REF_TYPE", "REF_COMPONENT_MISSING", "REF_PROP_VALUE", "INDEX_MISMATCH"]);
@@ -9857,7 +9902,7 @@ function needsFixOf(sourceDir, errors) {
     if (!/^(components|patterns)\//.test(file))
       return file || "source";
     try {
-      return JSON.parse(readFileSync6(path9.join(sourceDir, file), "utf8")).uid ?? file;
+      return JSON.parse(readFileSync6(path10.join(sourceDir, file), "utf8")).uid ?? file;
     } catch {
       return file;
     }
@@ -9869,11 +9914,11 @@ function needsFixOf(sourceDir, errors) {
 function writePackage(sourceDir, out, opts) {
   rmSync3(out, { recursive: true, force: true });
   mkdirSync3(out, { recursive: true });
-  cpSync(sourceDir, path9.join(out, "source"), { recursive: true });
+  cpSync(sourceDir, path10.join(out, "source"), { recursive: true });
   if (opts.trace && existsSync7(opts.trace))
-    cpSync(opts.trace, path9.join(out, "trace"), { recursive: true });
-  const src = path9.join(out, "source");
-  const sys = JSON.parse(readFileSync6(path9.join(src, "system.json"), "utf8"));
+    cpSync(opts.trace, path10.join(out, "trace"), { recursive: true });
+  const src = path10.join(out, "source");
+  const sys = JSON.parse(readFileSync6(path10.join(src, "system.json"), "utf8"));
   const v = validateSource(src);
   const needsFix = needsFixOf(src, v.errors);
   const manifest = {
@@ -9888,9 +9933,9 @@ function writePackage(sourceDir, out, opts) {
     patterns: itemsOf(src, "patterns"),
     selfCheck: { ok: v.ok, errors: v.errors.length, needsFix: Object.keys(needsFix) }
   };
-  writeFileSync3(path9.join(out, "manifest.json"), JSON.stringify(manifest, null, 2) + `
+  writeFileSync3(path10.join(out, "manifest.json"), JSON.stringify(manifest, null, 2) + `
 `);
-  writeFileSync3(path9.join(out, REPORT_FILE), reportOf(manifest, v, opts));
+  writeFileSync3(path10.join(out, REPORT_FILE), reportOf(manifest, v, opts));
   return { manifest, result: v };
 }
 function reportOf(m, v, opts) {
@@ -9936,19 +9981,19 @@ function reportOf(m, v, opts) {
 function openPackage(p) {
   if (statSync4(p).isDirectory())
     return { dir: p, cleanup: () => {} };
-  const tmp = mkdtempSync(path9.join(os2.tmpdir(), "dskit-pkg-"));
+  const tmp = mkdtempSync(path10.join(os2.tmpdir(), "dskit-pkg-"));
   const r = spawnSync("unzip", ["-q", "-o", p, "-d", tmp], { encoding: "utf8" });
   if (r.status !== 0) {
     rmSync3(tmp, { recursive: true, force: true });
     throw new Error(`解压失败：${r.stderr || r.error?.message}`);
   }
   const entries = readdirSync6(tmp).filter((x) => !x.startsWith("__MACOSX"));
-  const dir = !existsSync7(path9.join(tmp, "manifest.json")) && entries.length === 1 ? path9.join(tmp, entries[0]) : tmp;
+  const dir = !existsSync7(path10.join(tmp, "manifest.json")) && entries.length === 1 ? path10.join(tmp, entries[0]) : tmp;
   return { dir, cleanup: () => rmSync3(tmp, { recursive: true, force: true }) };
 }
 function checkPackage(dir) {
   const rej = (code, message, file = "manifest.json", p = "") => ({ ok: false, rejected: [{ code, level: "error", file, path: p, message }] });
-  const mf = path9.join(dir, "manifest.json");
+  const mf = path10.join(dir, "manifest.json");
   if (!existsSync7(mf))
     return rej("IMPORT_MANIFEST", "包里没有 manifest.json");
   let m;
@@ -9964,15 +10009,15 @@ function checkPackage(dir) {
     return { ok: false, manifest: m, rejected: schema.map((i) => ({ ...i, code: "IMPORT_MANIFEST" })) };
   if (m.kit.split(".")[0] !== KIT_VERSION.split(".")[0])
     return rej("IMPORT_KIT_VERSION", `包由工具包 ${m.kit} 生成，后台是 ${KIT_VERSION}，主版本不同`, "manifest.json", "/kit");
-  const src = path9.join(dir, "source");
-  if (!existsSync7(path9.join(src, "system.json")))
+  const src = path10.join(dir, "source");
+  if (!existsSync7(path10.join(src, "system.json")))
     return rej("IMPORT_MANIFEST", "包里没有 source/system.json", "source/system.json");
-  if (!existsSync7(path9.join(dir, REPORT_FILE)))
+  if (!existsSync7(path10.join(dir, REPORT_FILE)))
     return rej("IMPORT_MANIFEST", `包里没有 ${REPORT_FILE}`, REPORT_FILE);
   const hash = contentHash(src);
   if (hash !== m.contentHash)
     return rej("IMPORT_HASH", `内容哈希不一致（清单 ${m.contentHash}，实际 ${hash}）：包在生成后被改动过`, "manifest.json", "/contentHash");
-  const sys = JSON.parse(readFileSync6(path9.join(src, "system.json"), "utf8"));
+  const sys = JSON.parse(readFileSync6(path10.join(src, "system.json"), "utf8"));
   if (sys.id !== m.system.id || sys.name !== m.system.name)
     return rej("IMPORT_MANIFEST", `清单里的设计系统 ${m.system.id}「${m.system.name}」和 source/system.json 不一致`, "manifest.json", "/system");
   for (const sub of ["components", "patterns"]) {
@@ -10014,39 +10059,40 @@ class Store {
   dir(id) {
     if (!/^[a-z][a-z0-9-]*$/.test(id))
       throw new DsError("ID_FORMAT", `设计系统 id 不合法：${id}`);
-    return path10.join(this.root, id);
+    return path11.join(this.root, id);
   }
   need(role) {
     if (this.role !== role)
       throw new DsError("ROLE_FORBIDDEN", `这个操作只能由${role === "octo" ? " Octo" : "管理后台"}服务执行`, 403);
   }
-  sysLock = (id) => path10.join(this.dir(id), ".lock");
-  storeLock = () => path10.join(this.root, ".lock");
+  sysLock = (id) => path11.join(this.dir(id), ".lock");
+  storeLock = () => path11.join(this.root, ".lock");
   withSystem(id, fn) {
-    return queued(`sys:${this.root}:${id}`, () => withLock(this.sysLock(id), this.role, fn));
+    const lock = this.sysLock(id);
+    return inStoreTransaction({ root: this.root, by: this.by, role: this.role, system: id }, () => queued(`sys:${this.root}:${id}`, () => withLock(lock, this.role, fn)));
   }
   withStore(fn) {
-    return queued(`store:${this.root}`, () => withLock(this.storeLock(), this.role, fn));
+    return inStoreTransaction({ root: this.root, by: this.by, role: this.role }, () => queued(`store:${this.root}`, () => withLock(this.storeLock(), this.role, fn)));
   }
   registry() {
-    return readJson2(path10.join(this.root, "registry.json"), { $schema: "octo-ds-registry/1", default: null, systems: {} });
+    return readJson2(path11.join(this.root, "registry.json"), { $schema: "octo-ds-registry/1", default: null, systems: {} });
   }
   draft(id) {
-    return readJson2(path10.join(this.dir(id), "draft.json"), { $schema: "octo-ds-draft/1", revision: 0, baseRelease: null, changes: [], needsFix: {}, pending: [] });
+    return readJson2(path11.join(this.dir(id), "draft.json"), { $schema: "octo-ds-draft/1", revision: 0, baseRelease: null, changes: [], needsFix: {}, pending: [] });
   }
   pointer(id) {
-    const p = path10.join(this.dir(id), "pointer.json");
+    const p = path11.join(this.dir(id), "pointer.json");
     return existsSync8(p) ? readJson2(p) : undefined;
   }
   releaseIds(id) {
-    const d = path10.join(this.dir(id), "releases");
-    return existsSync8(d) ? readdirSync7(d).filter((r) => /^r\d+$/.test(r) && existsSync8(path10.join(d, r, "release.json"))).sort((a, b) => ridNum(a) - ridNum(b)) : [];
+    const d = path11.join(this.dir(id), "releases");
+    return existsSync8(d) ? readdirSync7(d).filter((r) => /^r\d+$/.test(r) && existsSync8(path11.join(d, r, "release.json"))).sort((a, b) => ridNum(a) - ridNum(b)) : [];
   }
   release(id, rid) {
-    return readJson2(path10.join(this.dir(id), "releases", rid, "release.json"));
+    return readJson2(path11.join(this.dir(id), "releases", rid, "release.json"));
   }
   sourceDir(id) {
-    return path10.join(this.dir(id), "source");
+    return path11.join(this.dir(id), "source");
   }
   listSystems() {
     const reg = this.registry();
@@ -10081,19 +10127,19 @@ class Store {
         return `${key}/index.json`;
       }
       case "guide": {
-        const g = readJson2(path10.join(src, "guides/index.json"), { docs: [] });
+        const g = readJson2(path11.join(src, "guides/index.json"), { docs: [] });
         const doc = g.docs.find((d) => d.id === key);
         return doc ? `guides/${doc.file}` : undefined;
       }
       case "component":
       case "pattern": {
         const sub = kind === "component" ? "components" : "patterns";
-        const base = path10.join(src, sub);
+        const base = path11.join(src, sub);
         if (!existsSync8(base))
           return;
         for (const cat of readdirSync7(base).sort()) {
-          const f = path10.join(base, cat, key, `${kind}.json`);
-          if (statSync5(path10.join(base, cat)).isDirectory() && existsSync8(f))
+          const f = path11.join(base, cat, key, `${kind}.json`);
+          if (statSync5(path11.join(base, cat)).isDirectory() && existsSync8(f))
             return `${sub}/${cat}/${key}/${kind}.json`;
         }
         return;
@@ -10102,9 +10148,9 @@ class Store {
   }
   getSource(id, kind, key) {
     const rel = this.locate(id, kind, key);
-    if (!rel || !existsSync8(path10.join(this.sourceDir(id), rel)))
+    if (!rel || !existsSync8(path11.join(this.sourceDir(id), rel)))
       throw new DsError("NOT_FOUND", `草稿里没有 ${kind}${key ? `/${key}` : ""}`, 404);
-    const raw = readFileSync7(path10.join(this.sourceDir(id), rel), "utf8");
+    const raw = readFileSync7(path11.join(this.sourceDir(id), rel), "utf8");
     return { kind, key, file: rel, revision: this.draft(id).revision, content: rel.endsWith(".json") ? JSON.parse(raw) : raw };
   }
   plan(id, kind, key, content) {
@@ -10135,7 +10181,7 @@ class Store {
       if (existing && existing !== rel)
         remove.push(existing);
       const idxRel = `${sub}/index.json`;
-      const idx = readJson2(path10.join(this.sourceDir(id), idxRel), { $schema: "octo-index/1", categories: [] });
+      const idx = readJson2(path11.join(this.sourceDir(id), idxRel), { $schema: "octo-index/1", categories: [] });
       const inCat = idx.categories.find((x) => x.items.includes(key));
       if (!inCat || inCat.id !== c.category) {
         if (inCat)
@@ -10156,13 +10202,13 @@ class Store {
     if (!candidate)
       return validateSource(this.sourceDir(id));
     const p = this.plan(id, candidate.kind, candidate.key, candidate.content);
-    const tmp = mkdtempSync2(path10.join(os3.tmpdir(), "dskit-cand-"));
+    const tmp = mkdtempSync2(path11.join(os3.tmpdir(), "dskit-cand-"));
     try {
       cpSync2(this.sourceDir(id), tmp, { recursive: true });
       for (const r of p.remove)
-        rmSync4(path10.join(tmp, r), { force: true });
+        rmSync4(path11.join(tmp, r), { force: true });
       for (const [rel, c] of Object.entries(p.files))
-        writeAtomic(path10.join(tmp, rel), c);
+        writeAtomic(path11.join(tmp, rel), c);
       return validateSource(tmp);
     } finally {
       rmSync4(tmp, { recursive: true, force: true });
@@ -10181,7 +10227,7 @@ class Store {
       if (draft.revision !== expectedRevision)
         throw new DsError("REVISION_CONFLICT", `草稿已被修改（当前修订号 ${draft.revision}，你基于 ${expectedRevision}），请刷新后再改`, 409, { revision: draft.revision });
       const plans = edits.map((e) => {
-        if (!this.locate(id, e.kind, e.key) || !existsSync8(path10.join(this.sourceDir(id), this.locate(id, e.kind, e.key))))
+        if (!this.locate(id, e.kind, e.key) || !existsSync8(path11.join(this.sourceDir(id), this.locate(id, e.kind, e.key))))
           throw new DsError("NOT_FOUND", `草稿里没有 ${e.kind}${e.key ? `/${e.key}` : ""}，批量保存只能改已有内容`, 404);
         const p = this.plan(id, e.kind, e.key, e.content);
         if (p.remove.length || Object.keys(p.files).some((f) => f.endsWith("index.json")))
@@ -10195,13 +10241,13 @@ class Store {
             throw new DsError("SCHEMA_INVALID", `同一个文件改了两次：${f}`);
           seen.add(f);
         }
-      const tmp = mkdtempSync2(path10.join(os3.tmpdir(), "dskit-batch-"));
+      const tmp = mkdtempSync2(path11.join(os3.tmpdir(), "dskit-batch-"));
       let result;
       try {
         cpSync2(this.sourceDir(id), tmp, { recursive: true });
         for (const { p } of plans)
           for (const [rel, c] of Object.entries(p.files))
-            writeAtomic(path10.join(tmp, rel), c);
+            writeAtomic(path11.join(tmp, rel), c);
         result = validateSource(tmp);
       } finally {
         rmSync4(tmp, { recursive: true, force: true });
@@ -10213,14 +10259,14 @@ class Store {
         return { ...result, ok: false, errors: added, written: false, revision: draft.revision };
       for (const { p } of plans)
         for (const [rel, c] of Object.entries(p.files))
-          writeAtomic(path10.join(this.sourceDir(id), rel), c);
+          writeAtomic(path11.join(this.sourceDir(id), rel), c);
       const rev = draft.revision + 1;
       draft.revision = rev;
       const at = now();
       for (const { e, p } of plans)
         draft.changes.push({ rev, at, by: this.by, kind: "update", target: p.target, summary: e.summary ?? `修改 ${e.kind}${e.key ? ` ${e.key}` : ""}` });
       draft.needsFix = needsFixOf(this.sourceDir(id), result.errors);
-      writeJson(path10.join(this.dir(id), "draft.json"), draft);
+      writeJson(path11.join(this.dir(id), "draft.json"), draft);
       return { ...result, written: true, revision: rev };
     });
   }
@@ -10240,23 +10286,23 @@ class Store {
       return { ...result, ok: false, errors: added, written: false, revision: draft.revision };
     const p = this.plan(id, kind, key, content);
     for (const r of p.remove)
-      rmSync4(path10.join(this.sourceDir(id), r), { force: true });
+      rmSync4(path11.join(this.sourceDir(id), r), { force: true });
     for (const [rel, c] of Object.entries(p.files))
-      writeAtomic(path10.join(this.sourceDir(id), rel), c);
+      writeAtomic(path11.join(this.sourceDir(id), rel), c);
     const rev = draft.revision + 1;
     draft.revision = rev;
     draft.changes.push({ rev, at: now(), by: this.by, kind: acceptedId ? "accept" : p.created ? "create" : "update", target: p.target, summary: summary ?? `${p.created ? "新增" : "修改"} ${kind}${key ? ` ${key}` : ""}` });
     if (acceptedId)
       draft.pending = draft.pending.filter((p2) => p2.id !== acceptedId);
     draft.needsFix = needsFixOf(this.sourceDir(id), result.errors);
-    writeJson(path10.join(this.dir(id), "draft.json"), draft);
+    writeJson(path11.join(this.dir(id), "draft.json"), draft);
     return { ...result, written: true, revision: rev };
   }
   rewrite(id, expectedRevision, mutate, change) {
     const draft = this.draft(id);
     if (draft.revision !== expectedRevision)
       throw new DsError("REVISION_CONFLICT", `草稿已被修改（当前修订号 ${draft.revision}，你基于 ${expectedRevision}），请重新读取后再改`, 409, { revision: draft.revision });
-    const tmp = path10.join(this.dir(id), `.rewrite-${process.pid}-${Date.now().toString(36)}`);
+    const tmp = path11.join(this.dir(id), `.rewrite-${process.pid}-${Date.now().toString(36)}`);
     const old = `${tmp}-old`;
     try {
       cpSync2(this.sourceDir(id), tmp, { recursive: true });
@@ -10273,7 +10319,7 @@ class Store {
       draft.revision = rev;
       draft.changes.push({ rev, at: now(), by: this.by, ...change });
       draft.needsFix = needsFixOf(this.sourceDir(id), result.errors);
-      writeJson(path10.join(this.dir(id), "draft.json"), draft);
+      writeJson(path11.join(this.dir(id), "draft.json"), draft);
       return { ...result, written: true, revision: rev };
     } finally {
       rmSync4(tmp, { recursive: true, force: true });
@@ -10286,7 +10332,7 @@ class Store {
   sourceFiles(dir, exts) {
     const out = [];
     const walk3 = (d) => {
-      for (const e of readdirSync7(path10.join(dir, d), { withFileTypes: true })) {
+      for (const e of readdirSync7(path11.join(dir, d), { withFileTypes: true })) {
         const r = d ? `${d}/${e.name}` : e.name;
         if (e.isDirectory())
           walk3(r);
@@ -10315,15 +10361,15 @@ class Store {
         const tokens = Object.fromEntries(Object.entries(doc.tokens).map(([n, t]) => [n === from ? to : n, JSON.parse(ref(JSON.stringify(t)))]));
         const aliases = Object.fromEntries(Object.entries(doc.aliases ?? {}).filter(([o]) => o !== to).map(([o, a]) => [o, a.to === from ? { ...a, to } : a]));
         aliases[from] = { to, until: aliasUntil(this.lastVersion(id)), at: now() };
-        writeAtomic(path10.join(dir, "tokens.json"), JSON.stringify({ ...doc, tokens, aliases }, null, 2) + `
+        writeAtomic(path11.join(dir, "tokens.json"), JSON.stringify({ ...doc, tokens, aliases }, null, 2) + `
 `);
         for (const rel of this.sourceFiles(dir, [".json", ".md"])) {
           if (rel === "tokens.json")
             continue;
-          const text = readFileSync7(path10.join(dir, rel), "utf8");
+          const text = readFileSync7(path11.join(dir, rel), "utf8");
           const next = ref(cssVar(text));
           if (next !== text)
-            writeAtomic(path10.join(dir, rel), next);
+            writeAtomic(path11.join(dir, rel), next);
         }
       }, { kind: "rename", target: { type: "token", uid: doc.tokens[from].uid, id: to }, summary: `Token 改名：${from} → ${to}（旧名保留到 ${aliasUntil(this.lastVersion(id))} 之前）` });
     });
@@ -10350,12 +10396,12 @@ class Store {
         if (pixso)
           next.design = { ...next.design, pixso: { ...renameClassIn(pixso, from, to), url: pixso.url, fileKey: pixso.fileKey, nodeId: pixso.nodeId, ...pixso.identityClass ? { identityClass: pixso.identityClass === from ? to : pixso.identityClass } : {} } };
         next.aliases = [...(c.aliases ?? []).filter((a) => a.from !== to).map((a) => a.to === from ? { ...a, to } : a), { from, to, until, at: now() }];
-        writeAtomic(path10.join(dir, comp.file), JSON.stringify(next, null, 2) + `
+        writeAtomic(path11.join(dir, comp.file), JSON.stringify(next, null, 2) + `
 `);
         for (const p of src.patterns) {
           const layout = renameClassIn(p.data.layout, from, to);
           if (JSON.stringify(layout) !== JSON.stringify(p.data.layout))
-            writeAtomic(path10.join(dir, p.file), JSON.stringify({ ...p.data, layout }, null, 2) + `
+            writeAtomic(path11.join(dir, p.file), JSON.stringify({ ...p.data, layout }, null, 2) + `
 `);
         }
       }, { kind: "rename", target: { type: "component", uid: c.uid, id: componentId }, summary: `组件 ${c.name} ${c.enName} 类名改名：${from} → ${to}（旧类名保留到 ${until} 之前）` });
@@ -10368,7 +10414,7 @@ class Store {
       const c = comp.content;
       if (c.status === status)
         return { ok: true, errors: [], warnings: [], written: false, revision: this.draft(id).revision, unchanged: true };
-      return this.rewrite(id, expectedRevision, (dir) => writeAtomic(path10.join(dir, comp.file), JSON.stringify({ ...c, status }, null, 2) + `
+      return this.rewrite(id, expectedRevision, (dir) => writeAtomic(path11.join(dir, comp.file), JSON.stringify({ ...c, status }, null, 2) + `
 `), status === "deprecated" ? { kind: "deprecate", target: { type: "component", uid: c.uid, id: componentId }, summary: `停用组件 ${c.name} ${c.enName}（样式保留，旧页面不受影响；Agent 不再使用）` } : { kind: "update", target: { type: "component", uid: c.uid, id: componentId }, summary: `恢复组件 ${c.name} ${c.enName}` });
     });
   }
@@ -10376,14 +10422,14 @@ class Store {
     const cur = this.pointer(id)?.current;
     if (!cur)
       return true;
-    const f = path10.join(this.dir(id), "releases", cur, "site", "components", "index.json");
+    const f = path11.join(this.dir(id), "releases", cur, "site", "components", "index.json");
     if (!existsSync8(f))
       return false;
     const ix = readJson2(f, { items: [] });
     const item = ix.items.find((x) => x.split("/")[1] === componentId);
     if (!item)
       return true;
-    return readJson2(path10.join(this.dir(id), "releases", cur, "site", "components", item), {}).status === "deprecated";
+    return readJson2(path11.join(this.dir(id), "releases", cur, "site", "components", item), {}).status === "deprecated";
   }
   async deleteComponent(id, componentId, expectedRevision) {
     this.need("octo");
@@ -10399,8 +10445,8 @@ class Store {
       if (usedBy.length)
         throw new DsError("DELETE_IN_USE", `组件 ${c.name} 还被页面骨架使用：${usedBy.join("、")}`, 409);
       return this.rewrite(id, expectedRevision, (dir) => {
-        rmSync4(path10.join(dir, path10.dirname(comp.file)), { recursive: true, force: true });
-        const idxFile = path10.join(dir, "components/index.json");
+        rmSync4(path11.join(dir, path11.dirname(comp.file)), { recursive: true, force: true });
+        const idxFile = path11.join(dir, "components/index.json");
         const idx = readJson2(idxFile, { categories: [] });
         idx.categories.forEach((x) => x.items = x.items.filter((i) => i !== componentId));
         idx.categories = idx.categories.filter((x) => x.items.length);
@@ -10457,7 +10503,7 @@ class Store {
       const draft = this.draft(id);
       const item = { id: `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, by: this.by, at: now(), kind: p.kind, key: p.key, summary: p.summary, content: p.content, baseRevision: draft.revision, baseHash: entryHash(this.pendingBase(id, p.kind, p.key)) };
       draft.pending.push(item);
-      writeJson(path10.join(this.dir(id), "draft.json"), draft);
+      writeJson(path11.join(this.dir(id), "draft.json"), draft);
       return { ok: true, queued: true, pendingId: item.id, errors: [], warnings: result.warnings };
     });
   }
@@ -10494,7 +10540,7 @@ class Store {
       if (!d.pending.some((x) => x.id === pendingId))
         throw new DsError("NOT_FOUND", `没有待确认的修改 ${pendingId}`, 404);
       d.pending = d.pending.filter((x) => x.id !== pendingId);
-      writeJson(path10.join(this.dir(id), "draft.json"), d);
+      writeJson(path11.join(this.dir(id), "draft.json"), d);
       return { ok: true };
     });
   }
@@ -10510,7 +10556,7 @@ class Store {
       } catch (e) {
         return { ...r, ok: false, built: false, buildError: e.message };
       }
-      const w = writeTree(path10.join(this.dir(id), "preview"), b.files, { prune: !only });
+      const w = writeTree(path11.join(this.dir(id), "preview"), b.files, { prune: !only });
       return { ...r, built: true, stats: b.stats, written: w.written.length, unchanged: w.unchanged, removed: w.removed.length };
     });
   }
@@ -10555,9 +10601,9 @@ class Store {
         throw new DsError("PUBLISH_VERSION", `版本号 ${version} 不是 x.y.z 格式`);
       if (latest && cmpVer(version, latest) <= 0)
         throw new DsError("PUBLISH_VERSION", `版本号 ${version} 必须大于已发布的 ${latest}`);
-      const snap = mkdtempSync2(path10.join(os3.tmpdir(), "dskit-snap-"));
-      const relDir = path10.join(this.dir(id), "releases");
-      const building = path10.join(relDir, `${rid}.building`);
+      const snap = mkdtempSync2(path11.join(os3.tmpdir(), "dskit-snap-"));
+      const relDir = path11.join(this.dir(id), "releases");
+      const building = path11.join(relDir, `${rid}.building`);
       try {
         cpSync2(srcDir, snap, { recursive: true });
         const source = loadSource(snap);
@@ -10590,9 +10636,9 @@ class Store {
           checks: { ok: true, validate: { errors: 0, warnings: v.warnings.length }, render: { ok: true, components: source.components.length, combos: source.components.reduce((n, c) => n + expand(c.data).length, 0), warnings: rendered }, agentCheck: check.summary },
           changes: since
         });
-        writeJson(path10.join(building, "release.json"), manifest);
+        writeJson(path11.join(building, "release.json"), manifest);
         this.hooks.beforeRename?.(building);
-        renameSync3(building, path10.join(relDir, rid));
+        renameSync3(building, path11.join(relDir, rid));
       } catch (e) {
         rmSync4(building, { recursive: true, force: true });
         if (e instanceof DsError)
@@ -10604,12 +10650,12 @@ class Store {
       this.hooks.beforePointer?.();
       this.movePointer(id, rid, "publish");
       draft.baseRelease = rid;
-      writeJson(path10.join(this.dir(id), "draft.json"), draft);
+      writeJson(path11.join(this.dir(id), "draft.json"), draft);
       await this.withStore(() => {
         const reg = this.registry();
         if (reg.systems[id])
           Object.assign(reg.systems[id], { status: reg.systems[id].status === "disabled" ? "disabled" : "published", current: rid });
-        writeJson(path10.join(this.root, "registry.json"), reg);
+        writeJson(path11.join(this.root, "registry.json"), reg);
       });
       return { ok: true, releaseId: rid, version, warnings: v.warnings };
     });
@@ -10618,7 +10664,7 @@ class Store {
     const ptr = this.pointer(id);
     const at = now();
     const next = { $schema: "octo-ds-pointer/1", current: to, movedAt: at, movedBy: this.by, history: [...ptr?.history ?? [], { from: ptr?.current ?? null, to, at, by: this.by, reason }] };
-    writeJson(path10.join(this.dir(id), "pointer.json"), next);
+    writeJson(path11.join(this.dir(id), "pointer.json"), next);
   }
   async rollback(id, releaseId) {
     this.need("octo");
@@ -10632,7 +10678,7 @@ class Store {
         const reg = this.registry();
         if (reg.systems[id])
           reg.systems[id].current = releaseId;
-        writeJson(path10.join(this.root, "registry.json"), reg);
+        writeJson(path11.join(this.root, "registry.json"), reg);
       });
       return { ok: true, releaseId };
     });
@@ -10643,12 +10689,12 @@ class Store {
     if (!ptr)
       throw new DsError("NOT_PUBLISHED", `设计系统 ${system} 还没有发布`, 404);
     const latest = ptr.current;
-    const has = (rid) => existsSync8(path10.join(this.dir(system), "releases", rid, "release.json"));
+    const has = (rid) => existsSync8(path11.join(this.dir(system), "releases", rid, "release.json"));
     let releaseId = latest;
     let bound = false;
     try {
       releaseId = await this.withStore(() => {
-        const file = path10.join(this.root, "bindings.json");
+        const file = path11.join(this.root, "bindings.json");
         const b = readJson2(file, { $schema: "octo-ds-bindings/1", sessions: {} });
         const cur = b.sessions[session]?.[system];
         if (cur && has(cur.releaseId))
@@ -10661,7 +10707,7 @@ class Store {
     } catch (e) {
       console.warn(`[ds-store] 记录会话绑定失败，本次按最新版本 ${latest} 使用：${e.message}`);
     }
-    return { releaseId, root: path10.join(this.dir(system), "releases", releaseId, "agent"), latest, latestNote: this.release(system, latest).note, bound };
+    return { releaseId, root: path11.join(this.dir(system), "releases", releaseId, "agent"), latest, latestNote: this.release(system, latest).note, bound };
   }
   async upgrade(session, system) {
     this.need("octo");
@@ -10669,7 +10715,7 @@ class Store {
     if (!ptr)
       throw new DsError("NOT_PUBLISHED", `设计系统 ${system} 还没有发布`, 404);
     return this.withStore(() => {
-      const file = path10.join(this.root, "bindings.json");
+      const file = path11.join(this.root, "bindings.json");
       const b = readJson2(file, { $schema: "octo-ds-bindings/1", sessions: {} });
       const cur = b.sessions[session]?.[system];
       if (cur?.releaseId === ptr.current)
@@ -10683,18 +10729,18 @@ class Store {
     const r = rid === "current" ? this.pointer(id)?.current : rid;
     if (!r)
       throw new DsError("NOT_PUBLISHED", `设计系统 ${id} 还没有发布`, 404);
-    const base = r === "preview" ? path10.join(this.dir(id), "preview", "site") : path10.join(this.dir(id), "releases", r, "site");
-    const p = path10.resolve(base, rel);
-    if (!p.startsWith(base + path10.sep))
+    const base = r === "preview" ? path11.join(this.dir(id), "preview", "site") : path11.join(this.dir(id), "releases", r, "site");
+    const p = path11.resolve(base, rel);
+    if (!p.startsWith(base + path11.sep))
       throw new DsError("NOT_FOUND", "路径不合法", 404);
     if (!existsSync8(p) || !statSync5(p).isFile())
       throw new DsError("NOT_FOUND", `没有文件 ${rel}`, 404);
     return { path: p, immutable: r !== "preview" };
   }
   diffFiles(a, b) {
-    const list = (d) => existsSync8(d) ? readdirSync7(d, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path10.relative(d, path10.join(e.parentPath ?? e.path, e.name))) : [];
+    const list = (d) => existsSync8(d) ? readdirSync7(d, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path11.relative(d, path11.join(e.parentPath ?? e.path, e.name))) : [];
     const all = [...new Set([...list(a), ...list(b)])].sort();
-    return all.filter((f) => !existsSync8(path10.join(a, f)) || !existsSync8(path10.join(b, f)) || !readFileSync7(path10.join(a, f)).equals(readFileSync7(path10.join(b, f))));
+    return all.filter((f) => !existsSync8(path11.join(a, f)) || !existsSync8(path11.join(b, f)) || !readFileSync7(path11.join(a, f)).equals(readFileSync7(path11.join(b, f))));
   }
   async importSource(id, from, opts = {}) {
     this.need("admin");
@@ -10702,7 +10748,7 @@ class Store {
     const hard = result.errors.filter((i) => REJECT_CODES.has(i.code));
     if (hard.length)
       throw new DsError("IMPORT_INVALID", `导入内容有 ${hard.length} 个结构或引用错误，没有导入`, 422, { errors: hard });
-    const sys = readJson2(path10.join(from, "system.json"));
+    const sys = readJson2(path11.join(from, "system.json"));
     if (sys.id !== id)
       throw new DsError("IMPORT_ID_MISMATCH", `导入内容的 id 是 ${sys.id}，不是 ${id}`);
     return this.withSystem(id, async () => {
@@ -10718,22 +10764,22 @@ class Store {
       let importId;
       if (opts.pkg) {
         importId = at.replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
-        let rec = path10.join(dir, "imports", importId);
+        let rec = path11.join(dir, "imports", importId);
         for (let n = 2;existsSync8(rec); n++)
-          rec = path10.join(dir, "imports", `${importId}-${n}`);
-        importId = path10.basename(rec);
-        cpSync2(path10.join(opts.pkg.dir, "manifest.json"), path10.join(rec, "manifest.json"));
-        cpSync2(path10.join(opts.pkg.dir, REPORT_FILE), path10.join(rec, REPORT_FILE));
-        if (existsSync8(path10.join(opts.pkg.dir, "trace")))
-          cpSync2(path10.join(opts.pkg.dir, "trace"), path10.join(rec, "trace"), { recursive: true });
-        cpSync2(from, path10.join(rec, "source"), { recursive: true });
-        writeJson(path10.join(rec, "result.json"), { at, by: this.by, errors: result.errors.length, warnings: result.warnings.length, overwrote });
+          rec = path11.join(dir, "imports", `${importId}-${n}`);
+        importId = path11.basename(rec);
+        cpSync2(path11.join(opts.pkg.dir, "manifest.json"), path11.join(rec, "manifest.json"));
+        cpSync2(path11.join(opts.pkg.dir, REPORT_FILE), path11.join(rec, REPORT_FILE));
+        if (existsSync8(path11.join(opts.pkg.dir, "trace")))
+          cpSync2(path11.join(opts.pkg.dir, "trace"), path11.join(rec, "trace"), { recursive: true });
+        cpSync2(from, path11.join(rec, "source"), { recursive: true });
+        writeJson(path11.join(rec, "result.json"), { at, by: this.by, errors: result.errors.length, warnings: result.warnings.length, overwrote });
       }
-      const incoming = path10.join(dir, "source.importing");
+      const incoming = path11.join(dir, "source.importing");
       rmSync4(incoming, { recursive: true, force: true });
       cpSync2(from, incoming, { recursive: true });
       if (exists) {
-        const old = path10.join(dir, "source.old");
+        const old = path11.join(dir, "source.old");
         rmSync4(old, { recursive: true, force: true });
         renameSync3(this.sourceDir(id), old);
         renameSync3(incoming, this.sourceDir(id));
@@ -10743,13 +10789,13 @@ class Store {
       draft.revision += 1;
       draft.changes.push({ rev: draft.revision, at, by: this.by, kind: "import", target: { type: "system", id }, summary: `导入${importId ? ` ${importId}` : ""}（${result.errors.length} 个待修复、${result.warnings.length} 个提醒）`, ...overwrote.length ? { overwrote } : {} });
       draft.needsFix = needsFixOf(this.sourceDir(id), result.errors);
-      writeJson(path10.join(dir, "draft.json"), draft);
+      writeJson(path11.join(dir, "draft.json"), draft);
       await this.withStore(() => {
         const reg = this.registry();
         reg.systems[id] = { ...reg.systems[id] ?? { status: "unpublished", current: null, skillName: `${id}-design-system` }, name: opts.name ?? sys.name, lastImport: at };
         if (!reg.default)
           reg.default = id;
-        writeJson(path10.join(this.root, "registry.json"), reg);
+        writeJson(path11.join(this.root, "registry.json"), reg);
       });
       return { ok: true, systemId: id, revision: draft.revision, importId: importId ?? null, needsFix: Object.keys(draft.needsFix), errors: result.errors, warnings: result.warnings, overwrote };
     });
@@ -10761,7 +10807,7 @@ class Store {
       const c = checkPackage(dir);
       if (!c.ok)
         throw new DsError(c.rejected[0].code, c.rejected[0].message, 422, { rejected: c.rejected });
-      return await this.importSource(c.manifest.system.id, path10.join(dir, "source"), { confirm: opts.confirm, name: c.manifest.system.name, pkg: { dir, manifest: c.manifest } });
+      return await this.importSource(c.manifest.system.id, path11.join(dir, "source"), { confirm: opts.confirm, name: c.manifest.system.name, pkg: { dir, manifest: c.manifest } });
     } finally {
       cleanup();
     }
@@ -10780,13 +10826,13 @@ class Store {
     try {
       const c = checkPackage(dir);
       const m = c.manifest;
-      const rendered = c.ok ? await this.renderAll(path10.join(dir, "source")) : [];
+      const rendered = c.ok ? await this.renderAll(path11.join(dir, "source")) : [];
       const errors = [...c.validation?.errors ?? [], ...rendered.filter((i) => i.level === "error")];
       const base = { ok: c.ok, rejected: c.rejected, errors, warnings: [...c.validation?.warnings ?? [], ...rendered.filter((i) => i.level !== "error")], manifest: m ?? null };
       if (!m)
         return { ...base, target: null, stats: null, previewId: null, components: [] };
       const id = m.system.id;
-      const src = path10.join(dir, "source");
+      const src = path11.join(dir, "source");
       const exists = existsSync8(this.sourceDir(id));
       const reg = this.registry().systems[id];
       let overwrite = null;
@@ -10800,22 +10846,22 @@ class Store {
         if (edits.length && files.length)
           overwrite = { edits: edits.map((x) => ({ rev: x.rev, by: x.by, summary: x.summary })), files };
       }
-      const tokens = readJson2(path10.join(src, "tokens.json"), {});
+      const tokens = readJson2(path11.join(src, "tokens.json"), {});
       const stats = { components: m.components.length, patterns: m.patterns.length, tokens: Object.keys(tokens.tokens ?? {}).length, needsFix: new Set(errors.map((i) => i.file)).size };
       const target = { id, name: m.system.name, exists, status: reg?.status ?? null, version: reg?.current ? this.release(id, reg.current).version : null, changedFiles, overwrite };
       if (!c.ok)
         return { ...base, target, stats, previewId: null, components: [] };
       const previewId = createHash2("sha256").update(String(m.contentHash) + KIT_VERSION).digest("hex").slice(0, 16);
-      const pdir = path10.join(this.root, ".inspect", previewId);
-      if (!existsSync8(path10.join(pdir, "site", "components", "index.json"))) {
+      const pdir = path11.join(this.root, ".inspect", previewId);
+      if (!existsSync8(path11.join(pdir, "site", "components", "index.json"))) {
         const b = build(loadSource(src), { version: "0.0.0-preview" });
         writeTree(pdir, b.files);
       }
-      const ix = readJson2(path10.join(pdir, "site", "components", "index.json"), { items: [] });
+      const ix = readJson2(path11.join(pdir, "site", "components", "index.json"), { items: [] });
       const components = ix.items.map((rel) => {
-        const spec = readJson2(path10.join(pdir, "site", "components", rel), { id: "", name: "", title: "", group: "" });
-        const folder = path10.dirname(rel);
-        const html = readdirSync7(path10.join(pdir, "site", "components", folder)).find((f) => f.endsWith(".html"));
+        const spec = readJson2(path11.join(pdir, "site", "components", rel), { id: "", name: "", title: "", group: "" });
+        const folder = path11.dirname(rel);
+        const html = readdirSync7(path11.join(pdir, "site", "components", folder)).find((f) => f.endsWith(".html"));
         return { id: spec.id, name: spec.title, enName: spec.name, group: spec.group, summary: spec.summary ?? "", status: spec.status ?? "stable", preview: html ? `components/${folder}/${html}` : null };
       });
       return { ...base, target, stats, previewId, components };
@@ -10826,9 +10872,9 @@ class Store {
   inspectFile(previewId, rel) {
     if (!/^[0-9a-f]{16}$/.test(previewId))
       throw new DsError("NOT_FOUND", "没有这个预览", 404);
-    const base = path10.join(this.root, ".inspect", previewId, "site");
-    const p = path10.resolve(base, rel);
-    if (!p.startsWith(base + path10.sep) || !existsSync8(p) || !statSync5(p).isFile())
+    const base = path11.join(this.root, ".inspect", previewId, "site");
+    const p = path11.resolve(base, rel);
+    if (!p.startsWith(base + path11.sep) || !existsSync8(p) || !statSync5(p).isFile())
       throw new DsError("NOT_FOUND", `预览里没有 ${rel}`, 404);
     return p;
   }
@@ -10863,7 +10909,7 @@ class Store {
       if (patch.enabled === true && e.status !== "disabled" && !reg.default)
         reg.default = id;
       e.updatedAt = now();
-      writeJson(path10.join(this.root, "registry.json"), reg);
+      writeJson(path11.join(this.root, "registry.json"), reg);
       return { ok: true, system: { id, ...e, default: reg.default === id } };
     });
   }
@@ -10880,49 +10926,49 @@ class Store {
     if (!this.registry().systems[id])
       throw new DsError("NOT_FOUND", `没有设计系统 ${id}`, 404);
     for (const x of ["png", "jpg", "webp"])
-      rmSync4(path10.join(this.dir(id), `cover.${x}`), { force: true });
-    writeAtomic(path10.join(this.dir(id), `cover.${ext}`), bytes);
+      rmSync4(path11.join(this.dir(id), `cover.${x}`), { force: true });
+    writeAtomic(path11.join(this.dir(id), `cover.${ext}`), bytes);
     return this.withStore(() => {
       const reg = this.registry();
       reg.systems[id].cover = `cover.${ext}`;
       reg.systems[id].updatedAt = now();
-      writeJson(path10.join(this.root, "registry.json"), reg);
+      writeJson(path11.join(this.root, "registry.json"), reg);
       return { ok: true, cover: `cover.${ext}` };
     });
   }
   coverFile(id) {
     const c = this.registry().systems[id]?.cover;
-    const p = c ? path10.join(this.dir(id), c) : "";
+    const p = c ? path11.join(this.dir(id), c) : "";
     if (!c || !existsSync8(p))
       throw new DsError("NOT_FOUND", "还没有封面", 404);
     return p;
   }
   imports(id) {
-    const d = path10.join(this.dir(id), "imports");
-    return existsSync8(d) ? readdirSync7(d).sort().map((x) => ({ importId: x, ...readJson2(path10.join(d, x, "result.json"), {}), manifest: readJson2(path10.join(d, x, "manifest.json"), {}) })) : [];
+    const d = path11.join(this.dir(id), "imports");
+    return existsSync8(d) ? readdirSync7(d).sort().map((x) => ({ importId: x, ...readJson2(path11.join(d, x, "result.json"), {}), manifest: readJson2(path11.join(d, x, "manifest.json"), {}) })) : [];
   }
 }
 function agentSelfCheck(releaseDir) {
-  const agent = path10.join(releaseDir, "agent");
+  const agent = path11.join(releaseDir, "agent");
   const pages = [
-    ...readdirSafe(path10.join(agent, "components")).map((d) => path10.join(agent, "components", d, "snippets.html")),
-    ...readdirSafe(path10.join(agent, "patterns")).map((d) => path10.join(agent, "patterns", d, "template.html"))
+    ...readdirSafe(path11.join(agent, "components")).map((d) => path11.join(agent, "components", d, "snippets.html")),
+    ...readdirSafe(path11.join(agent, "patterns")).map((d) => path11.join(agent, "patterns", d, "template.html"))
   ].filter(existsSync8);
   if (!pages.length)
     return { ok: true, summary: "没有片段页", output: "" };
   const runner = spawnSync2("node", ["--version"]).status === 0 ? "node" : process.execPath;
-  const r = spawnSync2(runner, [path10.join(agent, "scripts/check.mjs"), ...pages], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSync2(runner, [path11.join(agent, "scripts/check.mjs"), ...pages], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   const failed = (r.stdout.match(/错误 [1-9]\d* 个/g) ?? []).length;
   return { ok: r.status === 0, summary: `${pages.length} 页，${failed} 页有错误`, output: r.status === 0 ? "" : r.stdout.slice(0, 4000) };
 }
-var readdirSafe = (d) => existsSync8(d) ? readdirSync7(d).filter((x) => statSync5(path10.join(d, x)).isDirectory()).sort() : [];
+var readdirSafe = (d) => existsSync8(d) ? readdirSync7(d).filter((x) => statSync5(path11.join(d, x)).isDirectory()).sort() : [];
 // src/store/service.ts
 import { randomBytes as randomBytes3 } from "node:crypto";
 import { mkdtempSync as mkdtempSync3, rmSync as rmSync5, writeFileSync as writeFileSync4 } from "node:fs";
 import os4 from "node:os";
 import { readFileSync as readFileSync8 } from "node:fs";
 import { createServer } from "node:http";
-import path11 from "node:path";
+import path12 from "node:path";
 var KINDS = ["system", "tokens", "styles", "component", "pattern", "guide", "index"];
 var TYPES = { ".json": "application/json; charset=utf-8", ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".md": "text/markdown; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png" };
 var errorBody = (code, message, detail) => ({ ok: false, errors: [{ code, level: "error", file: "", path: "", message }], warnings: [], ...detail !== undefined ? { detail } : {} });
@@ -10954,7 +11000,7 @@ var sendJson = (res, status, data) => {
   res.end(JSON.stringify(data));
 };
 var sendFile = (res, p) => {
-  res.writeHead(200, { "content-type": TYPES[path11.extname(p)] ?? (/\.jpe?g$/.test(p) ? "image/jpeg" : /\.webp$/.test(p) ? "image/webp" : "application/octet-stream"), "cache-control": "no-store" });
+  res.writeHead(200, { "content-type": TYPES[path12.extname(p)] ?? (/\.jpe?g$/.test(p) ? "image/jpeg" : /\.webp$/.test(p) ? "image/webp" : "application/octet-stream"), "cache-control": "no-store" });
   res.end(readFileSync8(p));
 };
 async function handleServiceRequest(store, req, res, pathname) {
@@ -10989,9 +11035,9 @@ async function handleServiceRequest(store, req, res, pathname) {
       const chunks = [];
       for await (const c of req)
         chunks.push(c);
-      const tmp = mkdtempSync3(path11.join(os4.tmpdir(), "dskit-upload-"));
+      const tmp = mkdtempSync3(path12.join(os4.tmpdir(), "dskit-upload-"));
       try {
-        const zip = path11.join(tmp, "package.zip");
+        const zip = path12.join(tmp, "package.zip");
         writeFileSync4(zip, Buffer.concat(chunks));
         return send(res, 200, await store.importPackage(zip, { confirm }));
       } finally {
@@ -11006,9 +11052,9 @@ async function handleServiceRequest(store, req, res, pathname) {
           throw new DsError("SCHEMA_INVALID", "需要 path（导入包文件夹或 zip 的路径）");
         return send(res, 200, await store.inspectPackage(b.path));
       }
-      const tmp = mkdtempSync3(path11.join(os4.tmpdir(), "dskit-upload-"));
+      const tmp = mkdtempSync3(path12.join(os4.tmpdir(), "dskit-upload-"));
       try {
-        const zip = path11.join(tmp, "package.zip");
+        const zip = path12.join(tmp, "package.zip");
         writeFileSync4(zip, await raw(req, 200 * 1024 * 1024));
         return send(res, 200, await store.inspectPackage(zip));
       } finally {
@@ -11064,7 +11110,7 @@ async function handleServiceRequest(store, req, res, pathname) {
     }
     if (m === "GET" && seg[3] === "releases" && seg[5] === "site") {
       const f = store.siteFile(id, seg[4], seg.slice(6).join("/"));
-      res.writeHead(200, { "content-type": TYPES[path11.extname(f.path)] ?? "application/octet-stream", "cache-control": f.immutable && seg[4] !== "current" ? "public, max-age=31536000, immutable" : "no-store" });
+      res.writeHead(200, { "content-type": TYPES[path12.extname(f.path)] ?? "application/octet-stream", "cache-control": f.immutable && seg[4] !== "current" ? "public, max-age=31536000, immutable" : "no-store" });
       res.end(readFileSync8(f.path));
       return;
     }
@@ -11094,8 +11140,8 @@ function startService(opts) {
 }
 // src/store/permissions.ts
 import { existsSync as existsSync9, readFileSync as readFileSync9 } from "node:fs";
-import path12 from "node:path";
-var permissionsFile = (storeRoot) => path12.join(storeRoot, "..", "ds-kit", "permissions.json");
+import path13 from "node:path";
+var permissionsFile = (storeRoot) => path13.join(storeRoot, "..", "ds-kit", "permissions.json");
 function canManage(storeRoot, systemId) {
   const f = permissionsFile(storeRoot);
   if (!existsSync9(f))
@@ -11113,7 +11159,7 @@ function canManage(storeRoot, systemId) {
   if (!systemId)
     return false;
   try {
-    const reg = JSON.parse(readFileSync9(path12.join(storeRoot, "registry.json"), "utf8"));
+    const reg = JSON.parse(readFileSync9(path13.join(storeRoot, "registry.json"), "utf8"));
     const admins = reg.systems?.[systemId]?.admins ?? [];
     return admins.includes(p.currentUser);
   } catch {
@@ -11129,7 +11175,7 @@ function canManageUser(storeRoot, employeeId, systemId, platformAdmins = []) {
   if (!systemId)
     return false;
   try {
-    const reg = JSON.parse(readFileSync9(path12.join(storeRoot, "registry.json"), "utf8"));
+    const reg = JSON.parse(readFileSync9(path13.join(storeRoot, "registry.json"), "utf8"));
     return (reg.systems?.[systemId]?.admins ?? []).includes(employeeId);
   } catch {
     return false;
@@ -11141,15 +11187,15 @@ function isPlatformAdminUser(employeeId, platformAdmins = []) {
 // src/migrate/v6.ts
 import { createHash as createHash5 } from "node:crypto";
 import { existsSync as existsSync12, mkdirSync as mkdirSync6, readFileSync as readFileSync12, readdirSync as readdirSync10, rmSync as rmSync7, writeFileSync as writeFileSync7 } from "node:fs";
-import path15 from "node:path";
+import path16 from "node:path";
 
 // src/migrate/prototype.ts
 import { existsSync as existsSync10, mkdirSync as mkdirSync4, readFileSync as readFileSync10, readdirSync as readdirSync8, rmSync as rmSync6, writeFileSync as writeFileSync5, statSync as statSync6 } from "node:fs";
-import path13 from "node:path";
+import path14 from "node:path";
 import { createHash as createHash3 } from "node:crypto";
 var specNameOf = (LEGACY) => {
   try {
-    const m = JSON.parse(readFileSync10(path13.join(LEGACY, "_trace/manifest.json"), "utf8"));
+    const m = JSON.parse(readFileSync10(path14.join(LEGACY, "_trace/manifest.json"), "utf8"));
     return m.name ? `${m.name}${m.source ? `（${m.source}）` : ""}` : "未登记的源规范";
   } catch {
     return "未登记的源规范";
@@ -11227,8 +11273,8 @@ function normalizeV6Tokens(v6) {
 function migratePrototype(PROTO, LEGACY, OUT, opts = {}) {
   const read = (p) => JSON.parse(readFileSync10(p, "utf8"));
   const write = (rel, data) => {
-    const p = path13.join(OUT, rel);
-    mkdirSync4(path13.dirname(p), { recursive: true });
+    const p = path14.join(OUT, rel);
+    mkdirSync4(path14.dirname(p), { recursive: true });
     writeFileSync5(p, typeof data === "string" ? data : JSON.stringify(data, null, 2) + `
 `);
   };
@@ -11236,8 +11282,8 @@ function migratePrototype(PROTO, LEGACY, OUT, opts = {}) {
   if (existsSync10(OUT))
     rmSync6(OUT, { recursive: true });
   const report = {};
-  const protoSystem = read(path13.join(PROTO, "system.json"));
-  const agent = read(path13.join(LEGACY, "_trace/agent.json"));
+  const protoSystem = read(path14.join(PROTO, "system.json"));
+  const agent = read(path14.join(LEGACY, "_trace/agent.json"));
   const list = (v) => Array.isArray(v) ? v : String(v ?? "").split("、").filter(Boolean);
   const system = {
     $schema: "octo-design-system/1",
@@ -11254,13 +11300,13 @@ function migratePrototype(PROTO, LEGACY, OUT, opts = {}) {
       specialExamples: list(agent.specialExamples)
     },
     themes: ["light"],
-    styleMode: agent.styleMode === "tailwind" || /tailwindcss/i.test(existsSync10(path13.join(LEGACY, "data/preview.css")) ? readFileSync10(path13.join(LEGACY, "data/preview.css"), "utf8").slice(0, 400) : "") ? "vendored" : "rules",
+    styleMode: agent.styleMode === "tailwind" || /tailwindcss/i.test(existsSync10(path14.join(LEGACY, "data/preview.css")) ? readFileSync10(path14.join(LEGACY, "data/preview.css"), "utf8").slice(0, 400) : "") ? "vendored" : "rules",
     domainRules: [],
     workflows: [],
     provenance: { importedFrom: opts.specName ?? specNameOf(LEGACY), importer: "octo-ds-kit migrate fromPrototype", at: new Date().toISOString().slice(0, 10) }
   };
   write("system.json", system);
-  const v6 = read(path13.join(LEGACY, "data/token.json"));
+  const v6 = read(path14.join(LEGACY, "data/token.json"));
   const v6Notes = normalizeV6Tokens(v6);
   const CATEGORY = { color: "color", spacing: "spacing", radius: "radius", typography: "typography", shadow: "shadow" };
   const groups = [];
@@ -11299,7 +11345,7 @@ function migratePrototype(PROTO, LEGACY, OUT, opts = {}) {
       return "number";
     return "other";
   };
-  const proto = read(path13.join(PROTO, "tokens.json")).tokens;
+  const proto = read(path14.join(PROTO, "tokens.json")).tokens;
   const tokens = {};
   const ungrouped = [];
   for (const [name, t] of Object.entries(proto)) {
@@ -11341,7 +11387,7 @@ function migratePrototype(PROTO, LEGACY, OUT, opts = {}) {
       tokens[name] = { uid: uid("tk", name), $type: "dimension", $value: t.value, group: "size-import", tier: "semantic", description: t.description, meta: { addedAtImport: true } };
   }
   const sizeByValue = new Map(Object.entries(BASE_SIZE_TOKENS).map(([n, t]) => [t.value, n]));
-  const base = read(path13.join(PROTO, "styles/base.json"));
+  const base = read(path14.join(PROTO, "styles/base.json"));
   let baseReplaced = 0;
   for (const r of base.rules)
     for (const d of r.declarations) {
@@ -11372,22 +11418,22 @@ function migratePrototype(PROTO, LEGACY, OUT, opts = {}) {
     return pick ? (textRefs++, `{${pick}}`) : hex;
   });
   const docs = [];
-  if (existsSync10(path13.join(LEGACY, "data/design.md"))) {
-    write("guides/design.md", withRefs(readFileSync10(path13.join(LEGACY, "data/design.md"), "utf8")));
+  if (existsSync10(path14.join(LEGACY, "data/design.md"))) {
+    write("guides/design.md", withRefs(readFileSync10(path14.join(LEGACY, "data/design.md"), "utf8")));
     docs.push({ id: "design", file: "design.md", title: "设计原则", targets: ["site.overview"] });
   }
-  if (existsSync10(path13.join(PROTO, "guides/README.md"))) {
-    write("guides/README.md", withRefs(readFileSync10(path13.join(PROTO, "guides/README.md"), "utf8")));
+  if (existsSync10(path14.join(PROTO, "guides/README.md"))) {
+    write("guides/README.md", withRefs(readFileSync10(path14.join(PROTO, "guides/README.md"), "utf8")));
     docs.push({ id: "agent-readme", file: "README.md", title: "设计手册", targets: ["agent.readme"] });
   }
   report.base = { sizeTokensAdded: Object.keys(BASE_SIZE_TOKENS), replaced: baseReplaced };
   write("guides/index.json", { $schema: "octo-guides/1", docs });
   const INTERACTION = { hover: "hover", pressed: "active", focus: "focus" };
   const categories = new Map;
-  const compRoot = path13.join(PROTO, "components");
-  for (const cat of readdirSync8(compRoot).filter((c) => statSync6(path13.join(compRoot, c)).isDirectory())) {
-    for (const id of readdirSync8(path13.join(compRoot, cat))) {
-      const p = path13.join(compRoot, cat, id, "component.json");
+  const compRoot = path14.join(PROTO, "components");
+  for (const cat of readdirSync8(compRoot).filter((c) => statSync6(path14.join(compRoot, c)).isDirectory())) {
+    for (const id of readdirSync8(path14.join(compRoot, cat))) {
+      const p = path14.join(compRoot, cat, id, "component.json");
       if (!existsSync10(p))
         continue;
       const c = read(p);
@@ -11432,7 +11478,7 @@ function migratePrototype(PROTO, LEGACY, OUT, opts = {}) {
       categories.set(cat, [...categories.get(cat) ?? [], id]);
     }
   }
-  const v6Index = existsSync10(path13.join(LEGACY, "data/components/index.json")) ? read(path13.join(LEGACY, "data/components/index.json")) : null;
+  const v6Index = existsSync10(path14.join(LEGACY, "data/components/index.json")) ? read(path14.join(LEGACY, "data/components/index.json")) : null;
   const v6Order = (v6Index?.groups ?? v6Index?.categories ?? []).map((g) => g.label ?? g.id ?? g.name);
   const index = {
     $schema: "octo-index/1",
@@ -11447,7 +11493,7 @@ function migratePrototype(PROTO, LEGACY, OUT, opts = {}) {
 // src/migrate/storybook.ts
 import { createHash as createHash4 } from "node:crypto";
 import { copyFileSync, existsSync as existsSync11, mkdirSync as mkdirSync5, readdirSync as readdirSync9, readFileSync as readFileSync11, writeFileSync as writeFileSync6 } from "node:fs";
-import path14 from "node:path";
+import path15 from "node:path";
 
 // src/migrate/unify.ts
 var isEl = (n) => ("tag" in n);
@@ -11717,11 +11763,11 @@ function serializeHtml(nodes) {
 
 // src/migrate/storybook.ts
 function isStorybookWorkDir(LEGACY) {
-  const css = path14.join(LEGACY, "data/preview.css");
+  const css = path15.join(LEGACY, "data/preview.css");
   if (!existsSync11(css))
     return false;
   const head = readFileSync11(css, "utf8").slice(0, 400);
-  const agent = existsSync11(path14.join(LEGACY, "_trace/agent.json")) ? JSON.parse(readFileSync11(path14.join(LEGACY, "_trace/agent.json"), "utf8")) : {};
+  const agent = existsSync11(path15.join(LEGACY, "_trace/agent.json")) ? JSON.parse(readFileSync11(path15.join(LEGACY, "_trace/agent.json"), "utf8")) : {};
   return agent.styleMode === "tailwind" || /tailwindcss/i.test(head);
 }
 var slug = (v) => String(v).replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "v";
@@ -11779,19 +11825,19 @@ var WAIVE = {
   PARADIGM_DOCS: "源规范没有写用途 / 使用规则（转化报告已记录），待设计补充"
 };
 function migrateStorybook(LEGACY, OUT) {
-  const read = (p) => JSON.parse(readFileSync11(path14.join(LEGACY, p), "utf8"));
-  const agent = existsSync11(path14.join(LEGACY, "_trace/agent.json")) ? read("_trace/agent.json") : {};
+  const read = (p) => JSON.parse(readFileSync11(path15.join(LEGACY, p), "utf8"));
+  const agent = existsSync11(path15.join(LEGACY, "_trace/agent.json")) ? read("_trace/agent.json") : {};
   const cssFile = (agent.cssFile ?? "vendor.css").replace(/[^\w.-]/g, "") || "vendor.css";
-  mkdirSync5(path14.join(OUT, "assets"), { recursive: true });
-  copyFileSync(path14.join(LEGACY, "data/preview.css"), path14.join(OUT, "assets", cssFile));
-  const sysFile = path14.join(OUT, "system.json");
+  mkdirSync5(path15.join(OUT, "assets"), { recursive: true });
+  copyFileSync(path15.join(LEGACY, "data/preview.css"), path15.join(OUT, "assets", cssFile));
+  const sysFile = path15.join(OUT, "system.json");
   const sys = JSON.parse(readFileSync11(sysFile, "utf8"));
   sys.styleMode = "vendored";
   sys.assets = { ...sys.assets ?? {}, vendoredCss: [cssFile] };
   writeFileSync6(sysFile, JSON.stringify(sys, null, 2) + `
 `);
-  const tokenDoc = JSON.parse(readFileSync11(path14.join(OUT, "tokens.json"), "utf8"));
-  const vendored = readFileSync11(path14.join(OUT, "assets", cssFile), "utf8");
+  const tokenDoc = JSON.parse(readFileSync11(path15.join(OUT, "tokens.json"), "utf8"));
+  const vendored = readFileSync11(path15.join(OUT, "assets", cssFile), "utf8");
   knownVars = new Set([
     ...Object.entries(tokenDoc.tokens).flatMap(([n, t]) => typeof t.$value === "object" && t.$value ? [n, ...Object.keys(t.$value).map((k) => `${n}-${k.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase())}`)] : [n]),
     ...[...vendored.matchAll(/(?:^|[{;\s])--([\w-]+)\s*:/g)].map((m) => m[1])
@@ -11802,7 +11848,7 @@ function migrateStorybook(LEGACY, OUT) {
   const report = [];
   const written = [];
   for (const item of ix.items) {
-    const dir = path14.dirname(item);
+    const dir = path15.dirname(item);
     const spec = read(`data/components/${item}`);
     const pv = read(`data/components/${dir}/preview.json`);
     const id = kebab2(spec.name);
@@ -11826,7 +11872,7 @@ function migrateStorybook(LEGACY, OUT) {
         w[stateKey] = "default";
       return w;
     };
-    const rows = Object.entries(pv.combos).map(([key, file2]) => ({ when: toWhen(key), nodes: hostContent(readFileSync11(path14.join(LEGACY, "data/components", dir, file2), "utf8")) }));
+    const rows = Object.entries(pv.combos).map(([key, file2]) => ({ when: toWhen(key), nodes: hostContent(readFileSync11(path15.join(LEGACY, "data/components", dir, file2), "utf8")) }));
     const { template, values } = inferTemplate(rows.map((r) => r.nodes), id);
     const axes = [...props.map((p) => p.key), states.key];
     const f = factor(rows.map((r, i) => ({ when: r.when, v: values[i] })), axes);
@@ -11872,8 +11918,8 @@ function migrateStorybook(LEGACY, OUT) {
     report.push({ component: id, combos: rows.length, excluded: exclude.length, templateChars: template.length, waived: [], errors: mismatch.length ? [`RENDER_MISMATCH ${mismatch.length} 个组合渲染结果和源预览不同：${mismatch.slice(0, 3).join("、")}`] : [] });
   }
   const write = (rel, data) => {
-    mkdirSync5(path14.dirname(path14.join(OUT, rel)), { recursive: true });
-    writeFileSync6(path14.join(OUT, rel), JSON.stringify(data, null, 2) + `
+    mkdirSync5(path15.dirname(path15.join(OUT, rel)), { recursive: true });
+    writeFileSync6(path15.join(OUT, rel), JSON.stringify(data, null, 2) + `
 `);
   };
   const index = { $schema: "octo-index/1", categories: ix.groups.filter((g) => categories.has(g)).map((g, i) => ({ id: g, label: g, order: i + 1, items: categories.get(g) })) };
@@ -11895,16 +11941,16 @@ function migrateStorybook(LEGACY, OUT) {
     row.errors = [...row.errors, ...r.errors.filter((e) => !WAIVE[e.code]).map((e) => `${e.code} ${e.message}`)];
   }
   const patterns = [];
-  if (existsSync11(path14.join(LEGACY, "data/patterns/index.json"))) {
+  if (existsSync11(path15.join(LEGACY, "data/patterns/index.json"))) {
     const pix = read("data/patterns/index.json");
     const cats = new Map;
     for (const item of pix.items) {
-      const dir = path14.dirname(item);
+      const dir = path15.dirname(item);
       const spec = read(`data/patterns/${item}`);
-      const page = readdirSync9(path14.join(LEGACY, "data/patterns", dir)).find((f) => f.endsWith(".html"));
+      const page = readdirSync9(path15.join(LEGACY, "data/patterns", dir)).find((f) => f.endsWith(".html"));
       if (!page)
         continue;
-      const raw2 = readFileSync11(path14.join(LEGACY, "data/patterns", dir, page), "utf8");
+      const raw2 = readFileSync11(path15.join(LEGACY, "data/patterns", dir, page), "utf8");
       const width = Number(/data-w="(\d+)"/.exec(raw2)?.[1] ?? 1440);
       const html = serializeHtml(hostContent(raw2, "pv-story"));
       const id = kebab2(spec.name);
@@ -12018,11 +12064,11 @@ function extractInlineStates(input, baseRules = []) {
 
 // src/migrate/v6.ts
 function prototypeFromV6(LEGACY) {
-  const dir = mkdtempSync4(path15.join(os5.tmpdir(), "dskit-proto-"));
-  const r = (p) => JSON.parse(readFileSync12(path15.join(LEGACY, p), "utf8"));
+  const dir = mkdtempSync4(path16.join(os5.tmpdir(), "dskit-proto-"));
+  const r = (p) => JSON.parse(readFileSync12(path16.join(LEGACY, p), "utf8"));
   const w = (rel, data) => {
-    mkdirSync6(path15.dirname(path15.join(dir, rel)), { recursive: true });
-    writeFileSync7(path15.join(dir, rel), typeof data === "string" ? data : JSON.stringify(data, null, 2));
+    mkdirSync6(path16.dirname(path16.join(dir, rel)), { recursive: true });
+    writeFileSync7(path16.join(dir, rel), typeof data === "string" ? data : JSON.stringify(data, null, 2));
   };
   const agent = r("_trace/agent.json");
   const v6 = r("data/token.json");
@@ -12068,16 +12114,16 @@ function prototypeFromV6(LEGACY) {
   const refText = (t) => t && brandHex ? t.replace(new RegExp(brandHex.replace("#", "#?"), "gi"), "{color-brand}").replace(/`color-brand`（\{color-brand\}）/g, "`color-brand`（{color-brand}）") : t;
   w("system.json", { id: agent.id, name: agent.name, prefix: agent.short ?? agent.id, texts: { summary: refText(agent.summary), ...agent.intro ? { intro: refText(agent.intro) } : {} } });
   w("styles/base.json", { rules: [] });
-  mkdirSync6(path15.join(dir, "components"), { recursive: true });
-  if (existsSync12(path15.join(LEGACY, "_agent/README.md")))
-    w("guides/README.md", readFileSync12(path15.join(LEGACY, "_agent/README.md"), "utf8"));
+  mkdirSync6(path16.join(dir, "components"), { recursive: true });
+  if (existsSync12(path16.join(LEGACY, "_agent/README.md")))
+    w("guides/README.md", readFileSync12(path16.join(LEGACY, "_agent/README.md"), "utf8"));
   return dir;
 }
 function migrateV6(LEGACY, OUT, PROTO, opts = {}) {
   const read = (p) => JSON.parse(readFileSync12(p, "utf8"));
   const write = (rel, data) => {
-    const p = path15.join(OUT, rel);
-    mkdirSync6(path15.dirname(p), { recursive: true });
+    const p = path16.join(OUT, rel);
+    mkdirSync6(path16.dirname(p), { recursive: true });
     writeFileSync7(p, typeof data === "string" ? data : JSON.stringify(data, null, 2) + `
 `);
   };
@@ -12087,12 +12133,12 @@ function migrateV6(LEGACY, OUT, PROTO, opts = {}) {
   const protoReport = migratePrototype(protoDir, LEGACY, OUT, opts);
   if (!PROTO)
     rmSync7(protoDir, { recursive: true, force: true });
-  rmSync7(path15.join(OUT, "components"), { recursive: true, force: true });
+  rmSync7(path16.join(OUT, "components"), { recursive: true, force: true });
   if (isStorybookWorkDir(LEGACY)) {
-    rmSync7(path15.join(OUT, "patterns"), { recursive: true, force: true });
-    return { tokens: read(path15.join(OUT, "tokens.json")).tokens ? Object.keys(read(path15.join(OUT, "tokens.json")).tokens).length : 0, ...migrateStorybook(LEGACY, OUT) };
+    rmSync7(path16.join(OUT, "patterns"), { recursive: true, force: true });
+    return { tokens: read(path16.join(OUT, "tokens.json")).tokens ? Object.keys(read(path16.join(OUT, "tokens.json")).tokens).length : 0, ...migrateStorybook(LEGACY, OUT) };
   }
-  const tokensDoc = read(path15.join(OUT, "tokens.json"));
+  const tokensDoc = read(path16.join(OUT, "tokens.json"));
   const tokens = tokensDoc.tokens;
   const report = {};
   const valueOf = (n, seen = []) => {
@@ -12131,7 +12177,7 @@ function migrateV6(LEGACY, OUT, PROTO, opts = {}) {
   let literalsReplaced = 0;
   const REM = (() => {
     try {
-      return Number(read(path15.join(LEGACY, "data/token.json")).remBase) || 16;
+      return Number(read(path16.join(LEGACY, "data/token.json")).remBase) || 16;
     } catch {
       return 16;
     }
@@ -12172,7 +12218,7 @@ function migrateV6(LEGACY, OUT, PROTO, opts = {}) {
     }
     return out + text2.slice(i);
   }
-  const css = takeAtRules(readFileSync12(path15.join(LEGACY, "data/preview.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, ""));
+  const css = takeAtRules(readFileSync12(path16.join(LEGACY, "data/preview.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, ""));
   const v6Rules = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].flatMap((m, idx) => splitList(m[1]).map((sel) => ({ selector: sel.trim(), body: m[2], first: /\.([A-Za-z_][\w-]*)/.exec(sel)?.[1], joinable: idx })));
   const tokenDupes = [];
   for (const r of v6Rules)
@@ -12203,17 +12249,17 @@ function migrateV6(LEGACY, OUT, PROTO, opts = {}) {
     })
   });
   const v6Classes = new Set(v6Rules.flatMap((r) => [...r.selector.matchAll(/\.([A-Za-z_][\w-]*)/g)].map((m) => m[1])));
-  const PREFIX = read(path15.join(OUT, "system.json")).prefix;
+  const PREFIX = read(path16.join(OUT, "system.json")).prefix;
   const unprefix = (x) => x.replace(new RegExp(`(^|[\\s."'])${PREFIX}-`, "g"), "$1");
-  const extraFile = path15.join(LEGACY, "_agent/components.extra.css");
+  const extraFile = path16.join(LEGACY, "_agent/components.extra.css");
   const extraRules = existsSync12(extraFile) ? [...unprefix(readFileSync12(extraFile, "utf8")).replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^}]*)\}/g)].map((m) => toRule({ selector: m[1].trim(), body: m[2] })) : [];
   const extraClasses = new Set(extraRules.flatMap((r) => [...r.selector.matchAll(/\.([A-Za-z_][\w-]*)/g)].map((m) => m[1])));
-  const SRC_DIR = path15.join(LEGACY, "_trace/preview.src");
+  const SRC_DIR = path16.join(LEGACY, "_trace/preview.src");
   const quoteAttrs = (html) => html.replace(/(<[a-zA-Z][^>]*?\s(?:class|style))=([^\s"'>=`][^\s>]*)/g, '$1="$2"');
   const packedRenders = (d) => {
-    const dir = path15.join(LEGACY, "data/components", d.component);
-    const spec = existsSync12(path15.join(dir, "spec.json")) ? read(path15.join(dir, "spec.json")) : {};
-    const file = spec.preview?.file ? path15.join(dir, path15.basename(spec.preview.file)) : undefined;
+    const dir = path16.join(LEGACY, "data/components", d.component);
+    const spec = existsSync12(path16.join(dir, "spec.json")) ? read(path16.join(dir, "spec.json")) : {};
+    const file = spec.preview?.file ? path16.join(dir, path16.basename(spec.preview.file)) : undefined;
     const m = file && existsSync12(file) ? /<script type="application\/json" id="pv-data">([\s\S]*?)<\/script>/.exec(readFileSync12(file, "utf8")) : null;
     if (!m)
       return;
@@ -12228,7 +12274,7 @@ function migrateV6(LEGACY, OUT, PROTO, opts = {}) {
     }));
   };
   const v6s = readdirSync10(SRC_DIR).filter((f) => f.endsWith(".json")).sort().map((f) => {
-    const d = read(path15.join(SRC_DIR, f));
+    const d = read(path16.join(SRC_DIR, f));
     if (!d.html && !d.renders?.length) {
       d.renders = packedRenders(d);
       const def = d.renders?.find((r) => Object.entries(d.default ?? {}).every(([k, v]) => r.when[k] === v));
@@ -12418,7 +12464,7 @@ function migrateV6(LEGACY, OUT, PROTO, opts = {}) {
   }
   const INTERACTION = { hover: "hover", pressed: "active", focus: "focus" };
   const TOGGLE_STATES = new Set(["hover", "disabled", "focus", "pressed"]);
-  const mappings = existsSync12(path15.join(LEGACY, "data/pixso/mappings.json")) ? read(path15.join(LEGACY, "data/pixso/mappings.json")) : {};
+  const mappings = existsSync12(path16.join(LEGACY, "data/pixso/mappings.json")) ? read(path16.join(LEGACY, "data/pixso/mappings.json")) : {};
   const categories = new Map;
   const exceptions = [];
   const docText = (x) => typeof x === "string" ? x : x.text ?? x.t ?? ([x.name ?? x.part, x.desc].filter(Boolean).join("：") || "");
@@ -12438,7 +12484,7 @@ function migrateV6(LEGACY, OUT, PROTO, opts = {}) {
     const { en, dir } = partsOf(d.component);
     const cat = dir || DEFAULT_CATEGORY;
     const { id, enName } = ID_OVERRIDE[en] ?? { id: kebab3(en), enName: en };
-    const spec = read(path15.join(LEGACY, "data/components", dir, en, "spec.json"));
+    const spec = read(path16.join(LEGACY, "data/components", dir, en, "spec.json"));
     const rootClass = v6Classes.has(id) || extraClasses.has(id) ? `${id}-box` : id;
     const props = (d.variants ?? []).map((v) => ({ key: v.key, label: v.label, values: v.options, default: s(d.default[v.key] ?? v.options[0].value) }));
     let states = { key: "state", label: "状态", default: "default", values: [{ value: "default", label: "默认" }] };
@@ -12555,7 +12601,7 @@ function migrateV6(LEGACY, OUT, PROTO, opts = {}) {
     if (exclude.some((e) => e.why === "v6 预览没有这个组合"))
       exceptions.push({ component: en, kind: "组合排除", detail: `${exclude.length} 个组合 v6 没有预览，已列入 exclude` });
   }
-  const v6Index = read(path15.join(LEGACY, "data/components/index.json"));
+  const v6Index = read(path16.join(LEGACY, "data/components/index.json"));
   const order = v6Index.groups ?? [];
   const itemOrder = v6Index.items.map((p) => partsOf(p.replace(/\/spec\.json$/, "")).en);
   const idOf = (en) => ID_OVERRIDE[en]?.id ?? kebab3(en);
@@ -12597,9 +12643,9 @@ function migrateV6(LEGACY, OUT, PROTO, opts = {}) {
   }
   const contains = (n, pred) => isEl2(n) && (pred(n) || n.children.some((c) => contains(c, pred)));
   const patternIds = [];
-  const patternsDir = path15.join(LEGACY, "_agent/patterns");
-  for (const pid of existsSync12(patternsDir) ? readdirSync10(patternsDir).filter((x) => existsSync12(path15.join(patternsDir, x, "template.html"))).sort() : []) {
-    const html = readFileSync12(path15.join(patternsDir, pid, "template.html"), "utf8");
+  const patternsDir = path16.join(LEGACY, "_agent/patterns");
+  for (const pid of existsSync12(patternsDir) ? readdirSync10(patternsDir).filter((x) => existsSync12(path16.join(patternsDir, x, "template.html"))).sort() : []) {
+    const html = readFileSync12(path16.join(patternsDir, pid, "template.html"), "utf8");
     const body2 = /<body[^>]*>([\s\S]*)<\/body>/.exec(html)[1];
     const isMain = (e) => cls2(e)[0] === "main";
     const used = new Set;
@@ -12627,7 +12673,7 @@ function migrateV6(LEGACY, OUT, PROTO, opts = {}) {
     if (tops.length !== 1 || !isEl2(tops[0]))
       throw new Error(`${pid}: 骨架 body 里应恰好一个根元素`);
     const layout = toNode(tops[0]);
-    const readme = readFileSync12(path15.join(patternsDir, pid, "README.md"), "utf8");
+    const readme = readFileSync12(path16.join(patternsDir, pid, "README.md"), "utf8");
     const sectionItems = (title) => {
       const m = new RegExp(`^## ${title.source}[^\\n]*\\n([\\s\\S]*?)(?=^## |$(?![\\s\\S]))`, "m").exec(readme);
       return m ? [...m[1].matchAll(/^(?:\d+\.|-)\s+(.+)$/gm)].map((x) => x[1].trim()) : [];
@@ -12692,6 +12738,7 @@ export {
   tagIdentities,
   startService,
   sourceHash,
+  setStoreTransaction,
   schemaIssues,
   rulesCss,
   rootAttributes,
@@ -12720,6 +12767,7 @@ export {
   keyframesCss,
   isPlatformAdminUser,
   interactionClasses,
+  inStoreTransaction,
   identitiesOf,
   handleServiceRequest,
   findChromium,
