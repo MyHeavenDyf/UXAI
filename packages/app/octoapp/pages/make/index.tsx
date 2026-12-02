@@ -142,7 +142,7 @@ import { scanPatternMatchFromMessages, scanModuleListFromMessages, isPatternSubC
 import { fastuiPreviewUrl, fastuiTargetOf, hasFastuiProject, isLocalPreviewUrl, parseFastuiPreview, absoluteLinkPath } from "./utils/fastui-export"
 import { isVisibleUserMessage, isHiddenCompactionTurn, isHiddenTaskPromptMessage } from "./utils/visible-message"
 import { createReportedSet } from "./utils/track-dedup"
-import { uploadZipPackage, codeArchiveDedupKey, pageArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
+import { uploadZipPackage, codeArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
 import { isAssetLibraryLoggedIn } from "./utils/asset-upload"
 import { createIndexHtmlZip } from "./utils/html-assets-zip"
 import { getSubtypeConfig } from "./utils/subtype-config"
@@ -2794,7 +2794,12 @@ const sessionMessagesLoaded = createMemo(() => {
         console.warn("[AutoArchive] page mode skipped: no page artifact zip", sessionID)
         return
       }
-      const dedupKey = pageArchiveDedupKey(sessionID, await zipBlob.text())
+      // 二进制安全的去重 key：zipBlob.text() 会把二进制 zip 数据按 UTF-8 解码，
+      // 无效字节统一变 U+FFFD，不同内容的 zip 可能产出相同 text → 相同 checksum → 误去重。
+      // 改用 SHA-256 对原始字节哈希，确保不同 zip 内容必然产生不同 key。
+      const zipHash = await crypto.subtle.digest("SHA-256", await zipBlob.arrayBuffer())
+        .then(buf => Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join(""))
+      const dedupKey = `page:${sessionID}:${zipHash}`
       if (autoArchiveReported.has(dedupKey)) return
       autoArchiveReported.add(dedupKey)
       // 漏斗尝试打点

@@ -268,7 +268,7 @@ export async function getPageArtifactZip(
     .filter(e => e.type === 'file')
     .filter(e => {
       const p = e.path.replace(/\\/g, '/')
-      return !(p === '.history' || p.startsWith('.history/'))
+      return !p.split('/').includes('.history')
     })
   if (files.length === 0) return null
 
