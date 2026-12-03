@@ -83,11 +83,9 @@ function Card(props: { item: DsmItem; onOpen: (item: DsmItem) => void }): JSX.El
             ? `${props.item.authors[0].name}${props.item.authors.length > 1 ? ` 等 ${props.item.authors.length} 人` : ""}`
             : props.item.author || "—"}
         </span>
-        <span class="ml-auto flex items-center gap-1">
-          <Show when={props.item.managed} fallback={<><BulbIcon />{props.item.usage ?? 0}</>}>
-            <span>已关联 {props.item.linked ?? 0}</span>
-          </Show>
-        </span>
+        <Show when={!props.item.managed}>
+          <span class="ml-auto flex items-center gap-1"><BulbIcon />{props.item.usage ?? 0}</span>
+        </Show>
       </div>
     </button>
   )

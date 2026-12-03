@@ -287,7 +287,7 @@ function openHistory(tab){const s=M.state,fmt=t=>new Date(t).toLocaleString();
  const changes=s.changes||[];
  const ch=changes.length?card(`V${esc(VV(s.nextVersion))}`,"待发布",`${changes.length} 项变更，发布后生效`,changes.map(c=>line(c,true)).join("")):"";
  const rel=[...(s.releases||[])].reverse().map(r=>card(`V${esc(VV(r.version))}`,r.current?"当前":"",`${esc(fmt(r.at))}${r.by?` · ${who(r.by)}`:""} · ${esc(r.note||"")}`,(r.changes||[]).map(c=>line(c,false)).join(""),!r.current&&s.canManage?`<button class="btn btn-ghost" data-rb="${esc(r.releaseId)}" data-v="${esc(VV(r.version))}">回滚到此版本</button>`:"")).join("");
- const m=modal({title:tab==="changes"?"自上次发布以来的变更":"版本历史",wide:true,body:tab==="changes"?(ch||"<p>没有未发布的变更。</p>"):(rel||"<p>还没有发布过。</p>"),foot:`<button class="btn btn-ghost" data-x>关闭</button>`});$("[data-x]",m.el).onclick=m.close;
+ const m=modal({title:tab==="changes"?"自上次发布以来的变更":"版本历史",wide:true,body:tab==="changes"?(ch||"<p>没有未发布的变更。</p>"):(rel||"<p>还没有发布过。</p>")});
  m.el.addEventListener("click",async e=>{const b=e.target.closest("[data-rb]");if(!b)return;if(!confirm(`回滚到 V${b.dataset.v}？所有会话下一次生成起使用这个版本，草稿不变。`))return;b.disabled=true;
   try{M.state=await api("/rollback",{releaseId:b.dataset.rb});toast(`已回滚到 V${b.dataset.v}`);m.close();renderHead()}catch(err){b.disabled=false;toast(err.message)}})}
 /* ---- W9：Agent 提交的修改（待确认）：逐条看改了什么，接受或拒绝；接受后写入草稿并刷新网站 ---- */
