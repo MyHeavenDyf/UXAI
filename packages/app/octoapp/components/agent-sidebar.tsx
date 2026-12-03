@@ -179,8 +179,11 @@ export function AgentSidebar(props: AgentSidebarProps) {
   const removeSession = useSessionDelete()
 
   const resolvedDir = () => props.directory ?? undefined
+  // agentFilter 支持逗号分隔多值(make 页传 "octo_make,octo_collab" 同时显示设计与协作
+  // 会话);单值形态 split 后等价于旧的精确比较,其余页面行为不变
+  const filterAgents = () => (props.agentFilter ?? "").split(",")
   const matchesSession = (session: Session) =>
-    session.agent === props.agentFilter && (!props.rootSessionsOnly || !session.parentID)
+    filterAgents().includes(session.agent ?? "") && (!props.rootSessionsOnly || !session.parentID)
   const cacheKey = (dir: string) => `${props.agentFilter}\n${dir}${props.rootSessionsOnly ? "\nroots" : ""}`
   const [fetchedDir, setFetchedDir] = createSignal<string>()
 
@@ -809,7 +812,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
 
   const handleSessionImported = (event: Event) => {
     const detail = (event as CustomEvent<{ sessionID: string; directory: string; agent: string }>).detail
-    if (!detail || detail.directory !== resolvedDir() || detail.agent !== props.agentFilter) return
+    if (!detail || detail.directory !== resolvedDir() || !filterAgents().includes(detail.agent)) return
     userScrolled = false
     clearTimeout(importScrollTimer)
     importScrollTimer = setTimeout(async () => {

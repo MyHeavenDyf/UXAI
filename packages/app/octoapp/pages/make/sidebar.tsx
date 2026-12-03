@@ -1,5 +1,6 @@
 import { useGlobalSDK } from "@/context/global-sdk"
 import { GroupedSidebar } from "@/components/grouped-sidebar"
+import { MAKE_PAGE_AGENT_QUERY } from "@/utils/make-session"
 import type { Session } from "@opencode-ai/sdk/v2/client"
 
 const PAGE_SIZE = 30
@@ -13,7 +14,7 @@ export function MakeSidebar() {
       directory: dir,
       limit: PAGE_SIZE,
       cursor,
-      agent: "octo_make",
+      agent: MAKE_PAGE_AGENT_QUERY,
       // 按侧栏「最近」显示顺序分页(sort_order 优先、time 次之),否则后续页
       // 会含 sort_order 更小的会话,追加后被 recentSessions 重排到已显示条目
       // 之上,把列表第一条顶下去。
@@ -29,7 +30,7 @@ export function MakeSidebar() {
     const result = await client.experimental.session.list({
       directory: dir,
       pinned: true,
-      agent: "octo_make",
+      agent: MAKE_PAGE_AGENT_QUERY,
     })
     return (result.data ?? []) as Session[]
   }
@@ -39,7 +40,7 @@ export function MakeSidebar() {
     const result = await client.experimental.session.list({
       directory: dir,
       grouped: "true",
-      agent: "octo_make",
+      agent: MAKE_PAGE_AGENT_QUERY,
       limit: 9999,
     })
     return (result.data ?? []) as Session[]
@@ -55,7 +56,7 @@ export function MakeSidebar() {
     <GroupedSidebar
       namespace="make"
       routePrefix="/make"
-      agentFilter="octo_make"
+      agentFilter={MAKE_PAGE_AGENT_QUERY}
       fetchSessionPage={fetchSessionPage}
       fetchPinnedSessions={fetchPinnedSessions}
       fetchGroupSessions={fetchGroupSessions}

@@ -131,7 +131,10 @@ export function* listGlobalWithCategory(input?: {
     conditions.push(eq(SessionTable.directory, input.directory))
   }
   if (input?.agent) {
-    conditions.push(eq(SessionTable.agent, input.agent))
+    // 逗号分隔多值(前端侧栏按多个 agent 拉会话,如 make 页的 octo_make,octo_collab);
+    // 单值无逗号,行为与旧版逐字节一致
+    const agents = input.agent.split(",").map((item) => item.trim()).filter(Boolean)
+    conditions.push(agents.length > 1 ? inArray(SessionTable.agent, agents) : eq(SessionTable.agent, agents[0]!))
   }
   if (input?.pinned === true) {
     conditions.push(eq(SessionTable.pinned, 1))

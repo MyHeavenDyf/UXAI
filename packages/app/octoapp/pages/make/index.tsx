@@ -68,6 +68,7 @@ import { useWorkspaceKind } from "@/hooks/use-workspace-kind"
 import { useProjectSelection } from "@/hooks/use-project-selection"
 import { sessionTitle } from "@/utils/session-title"
 import { pickNextSession, sessionErrorMessage, sortedActiveSessions } from "@/utils/session-delete"
+import { MAKE_PAGE_AGENTS, isMakeSession } from "@/utils/make-session"
 import { useSessionDelete } from "@/hooks/use-session-delete"
 import { useSessionPin, peekRecentPositionBeforePin, orderRecentIds, recentAnchor, reinsertRecent } from "@/hooks/use-session-pin"
 import { DialogDeleteSession } from "@/components/dialog-delete-session"
@@ -243,7 +244,7 @@ function MakeContent() {
     const savedId = layout.lastSessionPerTab.make(sdk.directory)
     if (!savedId) return
     // Fast path: session already present in the sync store.
-    if (sync.data.session.some((s) => s.id === savedId && s.agent === "octo_make")) {
+    if (sync.data.session.some((s) => s.id === savedId && isMakeSession(s))) {
       navigate(`/make/${savedId}`, { replace: true })
       return
     }
@@ -253,7 +254,7 @@ function MakeContent() {
       .then((result) => {
         if (disposed || params.id) return
         const info = result.data
-        if (info?.id === savedId && info.agent === "octo_make") navigate(`/make/${savedId}`, { replace: true })
+        if (info?.id === savedId && isMakeSession(info)) navigate(`/make/${savedId}`, { replace: true })
         else layout.lastSessionPerTab.setMake(sdk.directory, "")
       })
       .catch(() => layout.lastSessionPerTab.setMake(sdk.directory, ""))
@@ -536,7 +537,7 @@ function MakeContent() {
   /** 删除会话 */
   async function deleteSession(sessionID: string) {
     const listResult = await sdk.client.session.list({ directory: sdk.directory })
-    const nextSession = pickNextSession(sortedActiveSessions((listResult.data ?? []) as Session[], "octo_make"), sessionID)
+    const nextSession = pickNextSession(sortedActiveSessions((listResult.data ?? []) as Session[]).filter(isMakeSession), sessionID)
 
     const ok = await removeSession(sdk.client, sessionID)
     if (!ok) return
@@ -586,7 +587,7 @@ function MakeContent() {
   async function togglePinCurrent(session: Session) {
     const newPinned = !session.pinned
     const isGrouped = (id: string) => !!groupsCtx?.mapping[id]
-    const recentIds = () => orderRecentIds(sync.data.session.filter((s) => s.agent === "octo_make"), isGrouped)
+    const recentIds = () => orderRecentIds(sync.data.session.filter(isMakeSession), isGrouped)
     // Remember where it sits in "最近" so unpin can drop it back: sort_order
     // alone can't pin the slot because sessions sharing sort_order 0 are then
     // ordered by the activity time that pin/unpin itself bumps.
@@ -692,7 +693,7 @@ function MakeContent() {
         const client = globalSDK.createClient({ directory: newDir })
         void client.session.list().then((result) => {
           const sessions = (result.data ?? []) as Session[]
-          const belongsToNewProject = sessions.some(s => s.id === currentId && s.agent === "octo_make")
+          const belongsToNewProject = sessions.some(s => s.id === currentId && isMakeSession(s))
           
           if (!belongsToNewProject) {
             // 清理旧 session 数据
@@ -1444,8 +1445,26 @@ const sessionMessagesLoaded = createMemo(() => {
     // plan turn 内的子任务卡片展示(未 sync 的子会话卡片走完整内容形态,可展开调研摘要)。
     // store.session 由 session.created 事件自动填充,无需先 sync;agent 未知(事件竞态)则照旧
     // 加载,罕见情况下降级为内联渲染,功能无损。
+    // 协作层六角色(collab_*)与 octo_design/octo_code 同款进消息流内联渲染——
+    // 桌面端复验发现漏配会导致子代理输出在面板上不可见(与产品既有 task 派发显示
+    // 行为不一致)。
     const knownAgent = sync.session.get(subSessionID)?.agent
-    if (knownAgent && !["octo_make_plan", "ict_pattern", "octo_design", "octo_code", "plan"].includes(knownAgent)) {
+    if (
+      knownAgent &&
+      ![
+        "octo_make_plan",
+        "ict_pattern",
+        "octo_design",
+        "octo_code",
+        "plan",
+        "collab_requirement",
+        "collab_design_spec",
+        "collab_page_design",
+        "collab_interaction",
+        "collab_integration",
+        "collab_check",
+      ].includes(knownAgent)
+    ) {
       loadedChildSessions.add(subSessionID)
       return
     }
@@ -3408,6 +3427,28 @@ const sessionMessagesLoaded = createMemo(() => {
     if (params.id) clearPlanComposerCapsule()
   }, { defer: true }))
 
+  /** AddonMenu「进入协作模式」→ 创建 octo_collab 根会话(六阶段协作流水线)并导航。
+   *  独立新会话(非子会话):协作是完整的独立工作流,后续消息经 composer 的
+   *  会话 agent 跟随逻辑保持以 octo_collab 发送。 */
+  async function handleEnterCollab() {
+    const dir = sdk.directory
+    if (!dir) return
+    setSending(true)
+    try {
+      const result = await sdk.client.session.create({ directory: dir, agent: "octo_collab", title: "协作对话" })
+      const session = result.data as Session | undefined
+      if (session) {
+        tracker.interaction({ module: "design", name: "new-collab-session" })
+        navigate(`/make/${session.id}`)
+      }
+    } catch (err) {
+      console.error("[MakePage] collab session.create failed", err)
+      showOctoToast({ title: "进入协作模式失败", description: err instanceof Error ? err.message : String(err), variant: "error" })
+    } finally {
+      setSending(false)
+    }
+  }
+
   /** AddonMenu「进入设计规划」→ 初始页显示胶囊，已有 session 显示确认弹窗 */
   function handleOpenPlanConfirm() {
     if (!activeModelKey()) return
@@ -4521,9 +4562,20 @@ const sessionMessagesLoaded = createMemo(() => {
       // 若 await,sending 会一直 true 到模型回复结束,输入框被全程禁用。
       // fire-and-forget + .catch:sendMessage 立即返回,handleSubmit 的 finally 把 sending 重置,
       // 模型回复期间靠 effectiveBusy() (handleSubmit 入口处 early-return) 防重入。
+      // plan/pattern 子会话固定其 agent;普通会话跟随会话本身的 agent(协作会话续聊保持
+      // octo_collab,不再劫持回 octo_make——冒烟实测问题)。服务端不读 session.agent
+      // (回落 defaultAgent),必须显式传;未知 agent 回落默认。
+      const sessionAgent = sync.data.session.find((session) => session.id === sessionId)?.agent
       void sdk.client.session.prompt({
         sessionID: sessionId,
-        agent: sessionId === activePlanSessionId() ? "octo_make_plan" : sessionId === activePatternSessionId() ? "ict_pattern" : "octo_make",
+        agent:
+          sessionId === activePlanSessionId()
+            ? "octo_make_plan"
+            : sessionId === activePatternSessionId()
+              ? "ict_pattern"
+              : MAKE_PAGE_AGENTS.includes(sessionAgent as (typeof MAKE_PAGE_AGENTS)[number])
+                ? sessionAgent
+                : "octo_make",
         ...(modelKey ? { model: modelKey } : {}),
         parts,
       }).catch(err => {
@@ -6764,7 +6816,7 @@ onPreview={(url) => {
                         <AddonMenu
                           closeWhen={lastOpenedPopover() === "model"}
                           onOpen={() => setLastOpenedPopover("addon")}
-                          items={["skills", "assetLibrary", "designStrategy", "patternPage", "addAttachment"]}
+                          items={["skills", "assetLibrary", "designStrategy", "patternPage", "collabMode", "addAttachment"]}
                           slots={[
                             {
                               key: "designStrategy",
@@ -6800,6 +6852,22 @@ onPreview={(url) => {
                                 </button>
                               ),
                             },
+                          {
+                            key: "collabMode",
+                            render: ({ closeMenu }) => (
+                              <button
+                                type="button"
+                                class="addon-menu-item"
+                                onClick={() => {
+                                  closeMenu()
+                                  void handleEnterCollab()
+                                }}
+                              >
+                                <span class="addon-menu-item-icon"><DesignStrategyIcon /></span>
+                                <span class="addon-menu-item-text">进入协作模式</span>
+                              </button>
+                            ),
+                          }
                           ]}
                           selections={mentionSelections()}
                           onSelect={handleAddonSelect}
@@ -7232,7 +7300,7 @@ onPreview={(url) => {
                       <AddonMenu
                         closeWhen={lastOpenedPopover() === "model"}
                         onOpen={() => setLastOpenedPopover("addon")}
-                        items={["skills", "assetLibrary", "designStrategy", "patternPage", "addAttachment"]}
+                        items={["skills", "assetLibrary", "designStrategy", "patternPage", "collabMode", "addAttachment"]}
                         slots={[
                           {
                             key: "designStrategy",
@@ -7268,6 +7336,22 @@ onPreview={(url) => {
                               </button>
                             ),
                           },
+                          {
+                            key: "collabMode",
+                            render: ({ closeMenu }) => (
+                              <button
+                                type="button"
+                                class="addon-menu-item"
+                                onClick={() => {
+                                  closeMenu()
+                                  void handleEnterCollab()
+                                }}
+                              >
+                                <span class="addon-menu-item-icon"><DesignStrategyIcon /></span>
+                                <span class="addon-menu-item-text">进入协作模式</span>
+                              </button>
+                            ),
+                          }
                         ]}
                         selections={mentionSelections()}
                         onSelect={handleAddonSelect}

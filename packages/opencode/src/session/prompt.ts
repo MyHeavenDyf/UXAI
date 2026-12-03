@@ -29,6 +29,7 @@ import BUILD_SWITCH from "../session/prompt/build-switch.txt"
 import MAX_STEPS from "../session/prompt/max-steps.txt"
 import { ToolRegistry } from "@/tool/registry"
 import * as ToolSearch from "@/tool/tool-search"
+import { Collab } from "@/collab"
 import { MCP } from "../mcp"
 import { LSP } from "@/lsp/lsp"
 import { Flag } from "@opencode-ai/core/flag/flag"
@@ -93,6 +94,11 @@ const STRUCTURED_OUTPUT_SYSTEM_PROMPT = `IMPORTANT: The user has requested struc
 const log = Log.create({ service: "session.prompt" })
 const elog = EffectLogger.create({ service: "session.prompt" })
 const STUDIO_IMAGE_TOOLS = new Set(["jimeng_image_generate", "internel_image_generate"])
+
+/** 协作角色产物写盘直传集:write/edit 是 collab_* 角色的核心产出通道,大 payload(40KB+ HTML)
+ * 走 execute_tool 信封在弱模型上首写必截断(桌面端冒烟实测 8 产物中 5 个多一轮格式层重试、
+ * 一次生成挂死人工 abort),直传消除该摩擦。窄口径豁免:仅六协作角色,其余 agent 零变化。 */
+const COLLAB_DIRECT_TOOLS = new Set(["write", "edit"])
 
 /** Studio 生图轮:octo_studio + 用户消息启用了生图工具。该轮 activeTools 会被过滤为
  *  invalid + 生图直传集且 toolChoice=required(见 prepareRequest),生图工具若进 defer
@@ -587,7 +593,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       // 内置工具进桶。defer 集合从 registry 实际可见清单派生,天然继承模型级工具
       // 过滤(gpt 的 apply_patch/edit/write 互斥、insight 专属工具的 agent 过滤)。
       // Studio 生图轮例外:生图工具保持直传(见 isStudioImageGeneration 注释)。
-      const deferBuiltin = toolSearch && !metaBlocked
+      // 协作角色例外:整个 defer 机制不生效(所有工具直传,不建 search_tools/
+      // execute_tool 元工具)。冒烟实测:write/edit 虽可直传,但弱模型看到 search_tools
+      // 仍会先搜索(行为惯性,prompt 提示无效);collab 子代理工具面窄(write/read/
+      // task/question),全部直传无渐进披露收益,禁用 defer 根除信封摩擦。
+      const isCollabRole = input.agent.mode === "subagent" && Collab.ROLE_AGENTS.has(input.agent.name)
+      const deferBuiltin = toolSearch && !metaBlocked && !isCollabRole
         ? new Set(
             items
               .map((item) => item.id)

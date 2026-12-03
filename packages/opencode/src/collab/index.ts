@@ -256,6 +256,10 @@ const ARTIFACTS: Record<string, ArtifactSpec> = {
   collab_check: { kind: "markdown", file: "verdict.md", extra: checkVerdict, verdict: true },
 }
 
+// 六个协作角色名(单一事实源 = ARTIFACTS 键)。供 prompt.ts 的 defer 桶豁免
+// (collab 角色 write/edit 直传)等处按角色集合判断,避免名字前缀散落。
+export const ROLE_AGENTS = new Set(Object.keys(ARTIFACTS))
+
 // verdict 摘要提取(纯函数):pass 非 boolean(缺省/yes/no 字符串)→ undefined
 // (此时 checkVerdict 已产出格式 issue 走重试通道,摘要无意义);stages 去重非空才带
 const verdictSummaryOf = (data: Record<string, unknown> | undefined): VerdictSummary | undefined => {
@@ -459,6 +463,7 @@ function renderSnapshot(
             "- 产物格式: Markdown + YAML front matter,必填字段 title、summary,正文非空",
           ]),
     "- brief.md / tasks.json / journal.jsonl / notes.jsonl 由服务端管理,禁止修改",
+    "- write/edit 工具已直接可用,直接调用即可,无需先调 search_tools 搜索它们",
     "</shared_context>",
   ].join("\n")
 }

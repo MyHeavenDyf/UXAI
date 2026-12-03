@@ -14,6 +14,8 @@ export const AGENT_TO_CATEGORY: Record<string, SessionCategory> = {
   octo_ai: "dev",
   build: "dev",
   octo_make: "prototype",
+  // 协作主控与 octo_make 同桶(prototype):make 侧栏按双 agent 拉取时归同一分桶
+  octo_collab: "prototype",
   octo_make_plan: "subagent",
   octo_pattern: "prototype",
   octo_pattern_intent: "prototype",

@@ -317,6 +317,10 @@ function createSidecarEnv(proxyEnv: ResolvedProxyEnv | null): Record<string, str
   // 重启都会重新走到这里)一律生效,不依赖用户或系统设置环境变量。显式值保留为现场
   // 逃生阀——系统 env 设 OCTO_TOOL_SEARCH=0/false 时关闭,排查两步链路问题无需发版。
   if (!env.OCTO_TOOL_SEARCH) env.OCTO_TOOL_SEARCH = "1"
+  // agent 协作层默认开启(dev_collab 实验分支,2026-12-02):六阶段协作流水线
+  // (octo_collab lead + 共享上下文)。同款逃生阀——系统 env 设 OCTO_COLLAB=0/false
+  // 关闭,回到纯 task 派发行为。
+  if (!env.OCTO_COLLAB) env.OCTO_COLLAB = "1"
   // jk-j60099994-replace-with-dyf-bridge-server-env-start
   // jk-j60099994-replace-with-dyf-bridge-server-env-end
   // 捆绑 rg 二进制的绝对路径。~/.cache/opencode/bin 不可写时(如曾用 sudo 跑 CLI 留下
