@@ -3,7 +3,7 @@
  *
  * Make 页 html 产物生成落盘后自动打包 ZIP 归档上传（登录态直连
  * POST {VITE_OCTO_BASE_URL}/userResearch/rest.root/report/asset/uploadPackage，
- * multipart: uuid + zipPackage），上传成功拿到传送 id 后轮询解压处理终态
+ * multipart: uuid + zipPackage + title/content（WeLink 推送消息）），上传成功拿到传送 id 后轮询解压处理终态
  * （GET getDecompressStatus?id={id}，content: 0 处理中 / 1 成功 / 2 失败，
  * errorCode 400 = id 不存在）。轮询仅在 Make 页挂载期间进行，任务持久化到
  * localStorage——切走暂停、切回/刷新后恢复。
@@ -30,6 +30,17 @@ const UPLOAD_PACKAGE_TIMEOUT_MS = 120_000
 export function codeArchiveDedupKey(filePath: string, content: string): string {
   const normalized = filePath.replace(/\\/g, "/").toLowerCase()
   return `code:${normalized}:${checksum(content) ?? "empty"}`
+}
+
+/**
+ * page 产物自动归档去重 key：`page:${sessionId}:${ZIP 内容 checksum}`。
+ *
+ * - page 产物 ZIP 字节级确定性生成（page.tsx 固定条目时间戳）→ 同内容跨轮/跨重建
+ * - sessionId 参与 key：不同会话产出相同模板产物互不挤占
+ * - 与 normal 的 card.id、code 的路径 key 共用同一 localStorage 去重集（octo:make:auto-archived）
+ */
+export function pageArchiveDedupKey(sessionId: string, content: string): string {
+  return `page:${sessionId}:${checksum(content) ?? "empty"}`
 }
 
 /** 登录用户 uuid：localStorage.userInfo.userId（JSON）；缺失/格式异常返回 null */
@@ -263,7 +274,7 @@ export type PendingArchivePoll = {
   id: number
   /** 终态 toast/tracker 用的产物名（剥后缀页面名/文件名） */
   name: string
-  mode: "normal" | "code"
+  mode: "normal" | "code" | "page"
   startedAt: number
   /** 恢复启动的任务标记（tracker 区分刷新/切回恢复） */
   resumed?: boolean

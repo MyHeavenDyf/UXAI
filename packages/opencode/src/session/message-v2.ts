@@ -1107,6 +1107,26 @@ export function get(input: { sessionID: SessionID; messageID: MessageID }): With
   }
 }
 
+/**
+ * 手动压缩 no-op 成功收据:summary 形态(summary+finish+无 error,客户端四态机据此
+ * 显示"会话已压缩")但文本 part 带 compaction_noop 标记(嵌套在 octo 命名空间下——
+ * assistant 文本 part 的 metadata 会被 toModelMessages 原样转发为 providerMetadata,
+ * AI SDK 校验要求嵌套 provider record,平铺标记会导致下一次发送 InvalidPromptError)。
+ * 语义上没有发生真实压缩:filterCompacted 不把它算作折叠边界,completedCompactions
+ * (compaction.ts)不把它算作前次摘要——锚定链(previousSummary)不被它覆盖。
+ */
+export function isNoopCompactionSummary(msg: WithParts) {
+  return (
+    msg.info.role === "assistant" &&
+    !!msg.info.summary &&
+    !!msg.info.finish &&
+    !msg.info.error &&
+    msg.parts.some(
+      (part) => part.type === "text" && part.metadata?.["octo"]?.["compaction_noop"] === true,
+    )
+  )
+}
+
 export function filterCompacted(msgs: Iterable<WithParts>) {
   const result = [] as WithParts[]
   const completed = new Set<string>()
@@ -1127,7 +1147,13 @@ export function filterCompacted(msgs: Iterable<WithParts>) {
     }
     if (msg.info.role === "user" && completed.has(msg.info.id) && msg.parts.some((part) => part.type === "compaction"))
       break
-    if (msg.info.role === "assistant" && msg.info.summary && msg.info.finish && !msg.info.error)
+    if (
+      msg.info.role === "assistant" &&
+      msg.info.summary &&
+      msg.info.finish &&
+      !msg.info.error &&
+      !isNoopCompactionSummary(msg)
+    )
       completed.add(msg.info.parentID)
   }
   result.reverse()

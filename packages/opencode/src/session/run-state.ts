@@ -9,6 +9,13 @@ import { SessionStatus } from "./status"
 export interface Interface {
   readonly assertNotBusy: (sessionID: SessionID) => Effect.Effect<void>
   readonly cancel: (sessionID: SessionID) => Effect.Effect<void>
+  /**
+   * 调用方提前置 busy 后的回收出口:runner 存在时原子判定(仅空闲才回 idle,有任务
+   * 运行则 busy 归任务所有、不得覆盖);runner 尚未创建(任务从未启动)则直接回 idle。
+   * 解决调用方(compactCommand)中断/失败与 Runner 任务生命周期不一致时的状态覆盖:
+   * 调用方被中断而任务仍在跑时,这里必须是无操作。
+   */
+  readonly settle: (sessionID: SessionID) => Effect.Effect<void>
   readonly ensureRunning: (
     sessionID: SessionID,
     onInterrupt: Effect.Effect<MessageV2.WithParts>,
@@ -84,6 +91,16 @@ export const layer = Layer.effect(
       yield* existing.cancel
     })
 
+    const settle = Effect.fn("SessionRunState.settle")(function* (sessionID: SessionID) {
+      const data = yield* InstanceState.get(state)
+      const existing = data.runners.get(sessionID)
+      if (existing) {
+        yield* existing.settleIfIdle
+        return
+      }
+      yield* status.set(sessionID, { type: "idle" })
+    })
+
     const ensureRunning = Effect.fn("SessionRunState.ensureRunning")(function* (
       sessionID: SessionID,
       onInterrupt: Effect.Effect<MessageV2.WithParts>,
@@ -101,7 +118,7 @@ export const layer = Layer.effect(
       return yield* (yield* runner(sessionID, onInterrupt)).startShell(work, ready)
     })
 
-    return Service.of({ assertNotBusy, cancel, ensureRunning, startShell })
+    return Service.of({ assertNotBusy, cancel, settle, ensureRunning, startShell })
   }),
 )
 

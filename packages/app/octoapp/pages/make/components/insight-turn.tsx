@@ -373,7 +373,14 @@ function WaitingPill(props: {
 
 // ── Internal: ProducedFilesList ────────────────────────────
 
+const PRODUCED_FILES_MAX_VISIBLE = 3
+
 function ProducedFilesList(props: { files: Array<{ path: string; name: string }>; onOpenFile?: (path: string) => void }): JSX.Element {
+  const [expanded, setExpanded] = createSignal(false)
+  const hasOverflow = createMemo(() => props.files.length > PRODUCED_FILES_MAX_VISIBLE)
+  const visibleFiles = createMemo(() =>
+    expanded() || !hasOverflow() ? props.files : props.files.slice(0, PRODUCED_FILES_MAX_VISIBLE),
+  )
   return (
     <div class="mx-3">
       <div
@@ -384,10 +391,39 @@ function ProducedFilesList(props: { files: Array<{ path: string; name: string }>
           border: "1px solid rgba(0,0,0,0.1)",
         }}
       >
-        <div class="text-[11px]" style={{ color: "var(--octo-text-secondary)" }}>
-          涉及文件
+        <div class="flex items-center">
+          <span class="text-[11px]" style={{ color: "var(--octo-text-secondary)" }}>
+            涉及文件
+          </span>
+          <Show when={hasOverflow()}>
+            <button
+              type="button"
+              title={expanded() ? "收起" : `展开剩余 ${props.files.length - PRODUCED_FILES_MAX_VISIBLE} 项`}
+              onClick={() => setExpanded(!expanded())}
+              style={{
+                "margin-left": "auto",
+                display: "inline-flex",
+                "align-items": "center",
+                background: "none",
+                border: "none",
+                padding: "2px",
+                cursor: "pointer",
+                color: "var(--octo-text-disabled)",
+              }}
+            >
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 12 12"
+                fill="none"
+                style={{ transform: expanded() ? "rotate(-90deg)" : "rotate(90deg)", transition: "transform 0.15s" }}
+              >
+                <path d="M4 2l4 4-4 4" stroke="currentColor" stroke-width="1.5" fill="none" />
+              </svg>
+            </button>
+          </Show>
         </div>
-        <For each={props.files}>
+        <For each={visibleFiles()}>
           {(file) => (
             <button
               type="button"
@@ -529,6 +565,9 @@ export function InsightTurn(props: {
   }
   /** link 卡片 gts/gts-ep 监听（卡片名以 .gts/.gts-ep 结尾时归档指向的 html 文件）*/
   onGtsLinkArtifact?: (filePath: string, sessionID: string) => void
+  /** link 卡片 .page 监听（卡片名以 .page 结尾时归档 page 产物 ZIP——E 链专属通道；
+   *  sessionID 传主会话 id，对齐 busy→idle 生成的 ZIP 缓存 key）*/
+  onPageLinkArtifact?: (link: string, sessionID: string) => void
 }): JSX.Element {
   const data = useData()
   const i18n = useI18n()
@@ -1464,6 +1503,24 @@ const stateStatus = state.status as string | undefined
       if (autoSavedArtifacts.has(key)) continue
       autoSavedArtifacts.add(key)
       props.onGtsLinkArtifact?.(raw, props.sessionID)
+    }
+  })
+
+  // link 卡片 .page 监听：卡片名（extractLinkTitle 从 content 派生，"index.page.html"
+  // → "index.page"）以 .page 结尾时归档 page 产物 ZIP——legacy subtype 排除规则的\
+  // 非磁盘 html 打包，不依赖 projectDir）。卡片物化（轮次完成、非 aborted）时触发；
+  // 重挂载/刷新后重物化自愈（内容哈希去重防重传）。URL 链接（http/fastui:// 等）
+  // 跳过；内存级 autoSavedArtifacts（pagelink: 前缀）防同运行期重触发。
+  createEffect(() => {
+    for (const card of outputCards()) {
+      if (card.type !== "link") continue
+      if (!/\.page$/i.test(card.title)) continue
+      const raw = card.content.trim()
+      if (!raw || /^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) continue
+      const key = `pagelink:${card.id}`
+      if (autoSavedArtifacts.has(key)) continue
+      autoSavedArtifacts.add(key)
+      props.onPageLinkArtifact?.(raw, props.mainSessionID ?? props.sessionID)
     }
   })
 

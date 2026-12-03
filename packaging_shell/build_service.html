@@ -88,6 +88,10 @@
       .hint { margin: 12px 0 0; color: var(--muted); font-size: 11px; line-height: 1.55; }
 
       .workspace { min-width: 0; }
+      .record-tabs { display: flex; gap: 8px; margin-bottom: 18px; padding: 6px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 12px; }
+      .record-tab { flex: 1; padding: 11px 12px; border: 1px solid transparent; border-radius: 8px; color: var(--muted); background: transparent; font-weight: 650; }
+      .record-tab[aria-selected="true"] { color: var(--accent); background: #0c111a; border-color: #33415a; }
+      .record-tab:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
       .workspace-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
       .status-pill { padding: 6px 10px; border-radius: 999px; font-size: 11px; font-weight: 750; background: #222b3a; color: var(--muted); }
       .status-pill.running { color: var(--accent-2); background: rgba(79, 122, 224, 0.16); }
@@ -204,10 +208,15 @@
         </aside>
 
         <section class="workspace">
-          <article id="version-card" class="card version-card" hidden>
+          <div class="record-tabs" role="tablist" aria-label="打包记录">
+            <button id="jobs-tab" class="record-tab" type="button" role="tab" aria-selected="true" aria-controls="jobs-panel" tabindex="0">任务记录</button>
+            <button id="versions-tab" class="record-tab" type="button" role="tab" aria-selected="false" aria-controls="version-card" tabindex="-1">版本打包记录</button>
+          </div>
+          <article id="version-card" class="card version-card" role="tabpanel" aria-labelledby="versions-tab" hidden>
             <div class="card-head"><h2>版本打包记录</h2><p>每次生成所选环境的三端产物。目录：windows/环境、mac-x64/环境、mac-arm64/环境。</p></div>
             <div id="version-list" class="version-list" aria-live="polite"><div class="hint">暂无版本打包记录</div></div>
           </article>
+          <div id="jobs-panel" role="tabpanel" aria-labelledby="jobs-tab">
           <article class="card">
             <div class="card-head workspace-head"><div><h2 id="detail-title">任务详情</h2><p id="detail-subtitle">选择一个任务查看实时日志</p></div><span id="detail-status" class="status-pill">空闲</span></div>
             <div id="detail-empty" class="empty"><div><strong>还没有打包任务</strong>填写左侧参数并加入队列后，日志会显示在这里。</div></div>
@@ -222,18 +231,40 @@
             <div class="card-head"><h2>任务记录</h2><p>显示近三天的任务；刷新或重启服务后仍可查看。</p></div>
             <div id="jobs" class="jobs"><div class="hint">暂无任务</div></div>
           </article>
+          </div>
         </section>
       </section>
     </main>
     <div id="toast" class="toast"></div>
 
     <script>
-      const app = { jobs: [], selectedId: null, git: null, remoteBranches: [], targets: [], stoppingIds: new Set(), expandedArtifacts: new Set(), primaryArtifacts: new Map(), versionBuilds: [], versionSupported: false, refreshingVersions: false, submitting: false, branchRequest: 0 }
+      const app = { jobs: [], selectedId: null, recordTab: "jobs", git: null, remoteBranches: [], targets: [], stoppingIds: new Set(), expandedArtifacts: new Set(), primaryArtifacts: new Map(), versionBuilds: [], versionSupported: false, refreshingVersions: false, submitting: false, branchRequest: 0 }
       const $ = (id) => document.getElementById(id)
       const labels = { pending: "待提交", queued: "排队中", running: "打包中", stopping: "停止中", stopped: "已停止", success: "已完成", failed: "失败", building: "构建中", packaging: "汇总压缩中" }
       const targetLabels = { "mac-arm64": "macOS ARM64", "mac-x64": "macOS x64", "win-x64": "Windows x64" }
       const versionMode = () => $("build-mode").value === "version"
       const archiveLabels = { checking: "确认产物中", downloading: "收集产物中", archiving: "生成 ZIP 中", finalizing: "保存 ZIP 中" }
+
+      function selectRecordTab(tab) {
+        app.recordTab = tab
+        $("jobs-panel").hidden = tab !== "jobs"
+        $("version-card").hidden = tab !== "versions"
+        for (const name of ["jobs", "versions"]) {
+          $(`${name}-tab`).setAttribute("aria-selected", String(name === tab))
+          $(`${name}-tab`).tabIndex = name === tab ? 0 : -1
+        }
+      }
+
+      for (const name of ["jobs", "versions"]) {
+        $(`${name}-tab`).addEventListener("click", () => selectRecordTab(name))
+        $(`${name}-tab`).addEventListener("keydown", (event) => {
+          if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return
+          event.preventDefault()
+          const next = event.key === "Home" ? "jobs" : event.key === "End" ? "versions" : name === "jobs" ? "versions" : "jobs"
+          selectRecordTab(next)
+          $(`${next}-tab`).focus()
+        })
+      }
 
       function renderArchiveProgress(record) {
         const value = record.progress
@@ -249,7 +280,7 @@
       }
 
       function renderVersions() {
-        $("version-card").hidden = !versionMode() && !app.versionBuilds.length
+        selectRecordTab(app.recordTab)
         $("version-list").innerHTML = app.versionBuilds.length ? app.versionBuilds.map((record) => `
           <section class="version-record">
             <div class="version-head"><span class="version-title">${escapeHtml(record.version)} · ${escapeHtml(record.channel.toUpperCase())} · ${record.tasks.filter((task) => task.status === "success").length}/3 完成</span><span class="status-pill ${record.status}">${record.status === "packaging" ? archiveLabels[record.progress?.stage] || labels.packaging : labels[record.status] || record.status}</span></div>
@@ -273,6 +304,7 @@
             replaceJobs((await response.json()).jobs)
             if (!app.jobs.some((job) => job.id === button.dataset.job)) return toast("任务尚未同步或记录已过期，请稍后重试", true)
             app.selectedId = button.dataset.job
+            selectRecordTab("jobs")
             render()
             $("detail-title").scrollIntoView({ behavior: "smooth", block: "center" })
           } catch { toast("任务日志读取失败", true) }
@@ -486,7 +518,7 @@
         $("local-branch").innerHTML = app.git.branches.map((branch) => `<option value="${escapeHtml(branch)}">${escapeHtml(branch)}</option>`).join("")
         $("local-base-branch-options").innerHTML = app.git.branches.map((branch) => `<option value="${escapeHtml(branch)}"></option>`).join("")
         $("local-branch").value = app.git.branches.includes(selected) ? selected : app.git.current
-        $("baseBranch").value = app.git.branches.includes(selectedBase) ? selectedBase : app.git.current
+        $("baseBranch").value = app.git.branches.includes(selectedBase) ? selectedBase : app.git.branches.includes("develop") ? "develop" : app.git.current
         $("baseBranch").placeholder = "搜索并选择本地分支"
         $("switch-branch").disabled = versionMode() || app.git.dirty
         $("git-state").textContent = versionMode() ? "三端共同可用分支" : app.git.dirty ? `有 ${app.git.changes.length} 项修改` : "工作区干净"
@@ -586,12 +618,14 @@
           if (!response.ok) return toast(result.error || "任务提交失败", true)
           if (mode) {
             app.versionBuilds.unshift(result.versionBuild)
+            selectRecordTab("versions")
             renderVersions()
             toast("版本任务已创建，将提交所选环境的三端构建")
             return
           }
           upsertJob(result.job)
           app.selectedId = result.job.id
+          selectRecordTab("jobs")
           render()
           toast("任务已加入打包队列")
         } catch { toast("提交请求未确认，请刷新记录后查看，避免重复提交", true) }

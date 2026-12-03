@@ -288,6 +288,8 @@ function completedCompactions(messages: MessageV2.WithParts[]) {
   return messages.flatMap((msg, assistantIndex): CompletedCompaction[] => {
     if (msg.info.role !== "assistant") return []
     if (!msg.info.summary || !msg.info.finish || msg.info.error) return []
+    // no-op 成功收据不是真实压缩:不进锚定链,previousSummary 不被其覆盖
+    if (MessageV2.isNoopCompactionSummary(msg)) return []
     const userIndex = users.get(msg.info.parentID)
     if (userIndex === undefined) return []
     return [{ userIndex, assistantIndex, summary: summaryText(msg) }]
@@ -1074,7 +1076,45 @@ export const layer: Layer.Layer<
         // 信号失真放行:全账(含前次摘要)放得下 → 触发信号按估算/cache 口径失真处理,
         // 写中性通知(非 summary 消息,不进锚定链、不触发 filterCompacted 折叠)并继续
         // 会话;续跑消息带 compaction_noop 标记,prompt 侧据此跳过重复压缩触发。
+        // 手动压缩例外:客户端四态机(success divider / 红色 failure / 黄色 stalled /
+        // 蓝色 pill)只能识别 summary 消息或 error,中性通知两边都不沾 → loop 结束回
+        // idle 后必然落到"压缩未完成(可能已超时或中断)"黄色兜底。故手动路径写
+        // "成功收据":summary 形态(显示"会话已压缩")但文本 part 带 compaction_noop
+        // 标记(与自动续跑消息同款约定)——filterCompacted/completedCompactions 均
+        // 跳过它(见 isNoopCompactionSummary):不设锚点、不改变折叠边界、不覆盖
+        // previousSummary,历史原样保留。自动路径维持中性通知:它是续跑上下文里
+        // 给模型的解释,不应进锚定链。
         if (!input.overflow && input.contextTokens && fullAccount < input.contextTokens.usable) {
+          if (!input.auto) {
+            // 分步持久化安全:完成语义(finish)最后落库。收据先以未完成形态写入
+            // (summary 无 finish → completedCompactions / filterCompacted / 前端成功
+            // 判定均不认),compaction_noop 标记 part 成功持久化后才写 finish ——
+            // 两步之间崩溃只会留下"未完成"收据,不会产生缺标记的"真实摘要"
+            // 污染锚定链。标记必须用 provider 嵌套结构({octo: {compaction_noop: true}}):
+            // toModelMessages 会把 assistant 文本 part 的 metadata 原样转发为
+            // providerMetadata,AI SDK 校验要求嵌套 record —— 平铺内部标记会让
+            // 压缩后的下一次发送抛 InvalidPromptError(ModelMessage[] 校验失败)。
+            const msg = summaryMessage()
+            yield* session.updateMessage(msg)
+            yield* session.updatePart({
+              id: PartID.ascending(),
+              messageID: msg.id,
+              sessionID: input.sessionID,
+              type: "text",
+              text: `No compaction was needed: the recalculated context (~${fullAccount} tokens including the previous summary and safety margin) fits the ${input.contextTokens.usable}-token usable limit. The full history is retained.`,
+              metadata: { octo: { compaction_noop: true } },
+              time: { start: Date.now(), end: Date.now() },
+            } satisfies MessageV2.TextPart)
+            yield* session.updateMessage({ ...msg, finish: "stop" })
+            log.warn("compaction no-op reported as success receipt for manual compact", {
+              sessionID: input.sessionID,
+              reason: selected.noop,
+              full_account: fullAccount,
+              usable: input.contextTokens.usable,
+            })
+            replay = undefined
+            return "continue" as const
+          }
           const notice = yield* session.updateMessage({
             id: MessageID.ascending(),
             role: "assistant",
