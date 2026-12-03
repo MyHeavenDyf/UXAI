@@ -8371,8 +8371,6 @@ function styleIssues(rules, file, base, ctx) {
     const lit = literalIn(d.value) ?? fallbackLiteral(d.value, ctx);
     if (lit?.kind === "color")
       out.push(issue("PARADIGM_LITERAL_COLOR", "error", file, p, `写死了颜色 ${lit.match}（${r.selector} { ${d.prop} }）`, "改用颜色 Token，可按值查找最接近的语义 Token"));
-    if (lit?.kind === "size")
-      out.push(issue("PARADIGM_LITERAL_SIZE", "error", file, p, `写死了数值 ${lit.match}（${r.selector} { ${d.prop} }）`, "改用尺寸 / 间距 / 圆角 Token，或用已有 Token 的 calc()"));
     for (const name of varsIn(d.value)) {
       if (name.startsWith("tw-"))
         continue;
@@ -8403,8 +8401,8 @@ function htmlStyleIssues(html, file, p, ctx, seen = new Set) {
       continue;
     seen.add(v);
     const lit = literalIn(v) ?? fallbackLiteral(v, ctx);
-    if (lit)
-      out.push(issue(lit.kind === "color" ? "PARADIGM_LITERAL_COLOR" : "PARADIGM_LITERAL_SIZE", "error", file, p, `行内样式写死了值 ${lit.match}`, "行内样式也只能用 Token"));
+    if (lit?.kind === "color")
+      out.push(issue("PARADIGM_LITERAL_COLOR", "error", file, p, `行内样式写死了颜色 ${lit.match}`, "行内样式里的颜色也只能用 Token"));
     for (const name of varsIn(v))
       if (!ctx.tokens[name] && !ctx.localVars.has(name) && !name.startsWith("tw-"))
         out.push(issue("REF_TOKEN_MISSING", "error", file, p, `行内样式引用了不存在的 Token --${name}`));
@@ -8429,9 +8427,9 @@ function inlineStyleIssues(value, file, p, ctx) {
   if (typeof value !== "string" || !p.endsWith("/style"))
     return [];
   const lit = typeof value === "string" ? literalIn(value) ?? fallbackLiteral(value, ctx) : undefined;
-  if (!lit)
+  if (lit?.kind !== "color")
     return [];
-  return [issue(lit.kind === "color" ? "PARADIGM_LITERAL_COLOR" : "PARADIGM_LITERAL_SIZE", "error", file, p, `行内样式写死了值 ${lit.match}`, "行内样式也只能用 Token")];
+  return [issue("PARADIGM_LITERAL_COLOR", "error", file, p, `行内样式写死了颜色 ${lit.match}`, "行内样式里的颜色也只能用 Token")];
 }
 var PAGE_SEL = /^(html|body)([:\[][^\s>+~]*)?$/;
 var PAGE_PROP = /^(background(-color|-image)?|(min-|max-)?(height|width)|margin|padding|overflow(-[xy])?)$/;
@@ -9961,7 +9959,7 @@ function reportOf(m, v, opts) {
     "## 自动处理",
     "",
     ...r ? [
-      `- 写死的尺寸换成 Token：${r.literalsReplaced ?? 0} 处；新增 Token ${r.tokensAdded?.length ?? 0} 个（「尺寸（导入补全）」分组）`,
+      `- 源规范里写死的尺寸原样保留：${r.literalsKept ?? 0} 处（不转成 Token，也不补造 Token）`,
       ...byKind("加外层").map((e) => `- ${e.component}：${e.detail}`),
       ...byKind("去掉无效类").map((e) => `- ${e.component}：${e.detail}`),
       ...byKind("组合排除").map((e) => `- ${e.component}：${e.detail}`)
@@ -11326,7 +11324,6 @@ function migratePrototype(PROTO, LEGACY, OUT, opts = {}) {
   for (const d of v6Notes.derived)
     if (!where.has(d.name))
       where.set(d.name, { group: d.group, family: "typography", desc: `源规范：${d.from}` });
-  groups.push({ id: "size-import", label: "尺寸（导入补全）", category: "size", order: ++order });
   groups.push({ id: "other-ungrouped", label: "其他", category: "other", order: ++order });
   const typeOf = (name, value, family) => {
     if (/^font-family/.test(name))
@@ -11346,18 +11343,23 @@ function migratePrototype(PROTO, LEGACY, OUT, opts = {}) {
   const proto = read(path14.join(PROTO, "tokens.json")).tokens;
   const tokens = {};
   const ungrouped = [];
+  const madeUp = new Map;
   for (const [name, t] of Object.entries(proto)) {
+    if (t.addedAtImport) {
+      madeUp.set(name, t.$value);
+      continue;
+    }
     const w = where.get(name);
     const literal = t.$value.startsWith("{") ? proto[t.$value.slice(1, -1)]?.$value ?? "" : t.$value;
-    const group = w?.group ?? (t.addedAtImport ? "size-import" : /^font-(family|line-height)/.test(name) ? "typography-styles" : (ungrouped.push(name), "other-ungrouped"));
+    const group = w?.group ?? (/^font-(family|line-height)/.test(name) ? "typography-styles" : (ungrouped.push(name), "other-ungrouped"));
     tokens[name] = {
       uid: uid("tk", name),
       $type: typeOf(name, literal, w?.family),
       $value: t.$value,
       group,
       tier: w?.kind === "palette" ? "primitive" : "semantic",
-      ...w?.desc ? { description: w.desc } : t.addedAtImport ? { description: "导入时补全" } : {},
-      ...w?.src || t.addedAtImport || t.linkedAtImport ? { meta: { ...w?.src ? { src: w.src } : {}, ...t.addedAtImport ? { addedAtImport: true } : {}, ...t.linkedAtImport ? { linkedAtImport: true } : {} } } : {}
+      ...w?.desc ? { description: w.desc } : {},
+      ...w?.src || t.linkedAtImport ? { meta: { ...w?.src ? { src: w.src } : {}, ...t.linkedAtImport ? { linkedAtImport: true } : {} } } : {}
     };
   }
   const usageLost = [];
@@ -11377,23 +11379,10 @@ function migratePrototype(PROTO, LEGACY, OUT, opts = {}) {
   }
   write("tokens.json", { $schema: "octo-tokens/2", groups: groups.filter((g) => Object.values(tokens).some((t) => t.group === g.id)), tokens });
   report.tokens = { total: Object.keys(tokens).length, groups: groups.length, ungrouped, derived: v6Notes.derived.map((d) => `${d.name}（${d.from}）`), unmapped: [...v6Notes.unmapped, ...usageLost.map((x) => `用法条目指向不存在的 Token：${x}`)] };
-  const BASE_SIZE_TOKENS = {
-    "size-icon-md": { value: "16px", description: "常规图标尺寸" }
-  };
-  for (const [name, t] of Object.entries(BASE_SIZE_TOKENS)) {
-    if (!tokens[name])
-      tokens[name] = { uid: uid("tk", name), $type: "dimension", $value: t.value, group: "size-import", tier: "semantic", description: t.description, meta: { addedAtImport: true } };
-  }
-  const sizeByValue = new Map(Object.entries(BASE_SIZE_TOKENS).map(([n, t]) => [t.value, n]));
   const base = read(path14.join(PROTO, "styles/base.json"));
-  let baseReplaced = 0;
   for (const r of base.rules)
-    for (const d of r.declarations) {
-      if (["width", "height"].includes(d.prop) && sizeByValue.has(d.value)) {
-        d.value = `var(--${sizeByValue.get(d.value)})`;
-        baseReplaced++;
-      }
-    }
+    for (const d of r.declarations)
+      d.value = d.value.replace(/var\(\s*--([\w-]+)\s*\)/g, (m, n) => madeUp.get(n) ?? m);
   write("styles/base.json", { $schema: "octo-styles/1", rules: base.rules });
   write("tokens.json", { $schema: "octo-tokens/2", groups: groups.filter((g) => Object.values(tokens).some((t) => t.group === g.id)), tokens });
   const valueOf = (n, seen = []) => {
@@ -11424,7 +11413,6 @@ function migratePrototype(PROTO, LEGACY, OUT, opts = {}) {
     write("guides/README.md", withRefs(readFileSync10(path14.join(PROTO, "guides/README.md"), "utf8")));
     docs.push({ id: "agent-readme", file: "README.md", title: "设计手册", targets: ["agent.readme"] });
   }
-  report.base = { sizeTokensAdded: Object.keys(BASE_SIZE_TOKENS), replaced: baseReplaced };
   write("guides/index.json", { $schema: "octo-guides/1", docs });
   const INTERACTION = { hover: "hover", pressed: "active", focus: "focus" };
   const categories = new Map;
@@ -11816,7 +11804,6 @@ function hostContent(html, hostClass = "pv-host") {
   return [{ tag: "div", attrs: [["style", "display:contents"]], self: false, children: nodes }];
 }
 var WAIVE = {
-  PARADIGM_LITERAL_SIZE: "源组件库（React + Tailwind）渲染出的行内几何样式，原样保留（Tailwind 模式）",
   PARADIGM_LITERAL_COLOR: "源组件库渲染出的行内颜色，原样保留（Tailwind 模式）",
   PARADIGM_CLASS_UNDEFINED: "源组件库的标记类（如 group、peer）或运行时类，本身没有样式",
   PARADIGM_STATES: "源规范的预览没有画这些状态，迁移不补造",
@@ -12139,40 +12126,7 @@ function migrateV6(LEGACY, OUT, PROTO, opts = {}) {
   const tokensDoc = read(path16.join(OUT, "tokens.json"));
   const tokens = tokensDoc.tokens;
   const report = {};
-  const valueOf = (n, seen = []) => {
-    const v = tokens[n]?.$value;
-    if (typeof v !== "string" || seen.includes(n))
-      return;
-    const ref = /^\{(.+)\}$/.exec(v)?.[1];
-    return ref ? valueOf(ref, [...seen, n]) : v;
-  };
-  const FAMILY = [
-    { test: /^font-size$/, prefix: "font-size-", existing: /^font-size-/ },
-    { test: /^line-height$/, prefix: "size-", existing: /^font-line-height-/ },
-    { test: /^border(-top|-right|-bottom|-left)?(-width)?$|^outline/, prefix: "size-", existing: /^border-width-(normal|medium)$/ },
-    { test: /^border(-[a-z]+)*-radius$/, prefix: "radius-size-", existing: /^radius-size-/ },
-    { test: /^(padding|margin)(-|$)|gap$|^(top|right|bottom|left|inset)$/, prefix: "space-size-", existing: /^space-size-/ },
-    { test: /./, prefix: "size-", existing: /^size-/ }
-  ];
-  const added = {};
-  function tokenFor(prop, literal) {
-    const f = FAMILY.find((x) => x.test.test(prop));
-    const pick = (re) => Object.keys(tokens).filter((n) => re.test(n) && valueOf(n) === literal).sort((a, b) => a.length - b.length || a.localeCompare(b))[0];
-    const hit = pick(f.existing) ?? (f.prefix === "size-" ? pick(/^size-/) : undefined);
-    if (hit)
-      return hit;
-    let name = `${f.prefix}${literal.replace(/px$/, "").replace(".", "_")}`.replace(/(\d)_(\d)/, "$1-$2");
-    if (tokens[name] && !tokens[name].meta?.addedAtImport)
-      name = `${f.prefix}${literal.replace(".", "_")}`.replace(/(\d)_(\d)/, "$1-$2");
-    while (tokens[name] && !tokens[name].meta?.addedAtImport && valueOf(name) !== literal)
-      name += "-import";
-    if (!tokens[name]) {
-      tokens[name] = { uid: `tk_${createHash5("sha1").update(name).digest("hex").slice(0, 8)}`, $type: "dimension", $value: literal, group: "size-import", tier: "semantic", description: `导入时补全（${prop}）`, meta: { addedAtImport: true } };
-      (added[name] ??= []).push(prop);
-    }
-    return name;
-  }
-  let literalsReplaced = 0;
+  let literalsKept = 0;
   const REM = (() => {
     try {
       return Number(read(path16.join(LEGACY, "data/token.json")).remBase) || 16;
@@ -12180,14 +12134,12 @@ function migrateV6(LEGACY, OUT, PROTO, opts = {}) {
       return 16;
     }
   })();
-  function tokenizeValue(prop, value) {
-    return value.replace(/(?<![\w.#-])(-?)(\d*\.?\d+)(px|rem|vh|vw)(?![\w-])/g, (_m, neg, num2, unit) => {
+  function tokenizeValue(_prop, value) {
+    return value.replace(/(?<![\w.#-])(-?)(\d*\.?\d+)(px|rem|vh|vw)(?![\w-])/g, (m, neg, num2, unit) => {
       if (Number(num2) === 0)
-        return prop.startsWith("--") || /\b(calc|min|max|clamp)\(/.test(value) ? `${neg}${num2}${unit}` : "0";
-      literalsReplaced++;
-      const lit = unit === "rem" ? `${+(Number(num2) * REM).toFixed(4)}px` : `${num2}${unit}`;
-      const v = `var(--${tokenFor(prop, lit)})`;
-      return neg ? `calc(-1 * ${v})` : v;
+        return m;
+      literalsKept++;
+      return unit === "rem" ? `${neg}${+(Number(num2) * REM).toFixed(4)}px` : m;
     });
   }
   const tokenizeStyle = (style) => style.split(";").map((d) => d.trim()).filter(Boolean).map((d) => {
@@ -12698,8 +12650,6 @@ function migrateV6(LEGACY, OUT, PROTO, opts = {}) {
     write("patterns/index.json", { $schema: "octo-index/1", categories: [{ id: "页面", label: "页面", order: 1, items: patternIds.sort((a, b) => (pOrder.indexOf(a) + 99) % 100 - (pOrder.indexOf(b) + 99) % 100) }] });
   report.patterns = patternIds;
   tokensDoc.groups = tokensDoc.groups.filter((g) => Object.values(tokens).some((t) => t.group === g.id));
-  if (!tokensDoc.groups.some((g) => g.id === "size-import"))
-    tokensDoc.groups.push({ id: "size-import", label: "尺寸（导入补全）", category: "size", order: 999 });
   write("tokens.json", tokensDoc);
   if (protoReport.tokens?.derived?.length)
     exceptions.push({ component: "Token", kind: "补全 Token", detail: `源规范给了值但没给 Token 名，迁移时生成：${protoReport.tokens.derived.join("、")}` });
@@ -12713,7 +12663,7 @@ function migrateV6(LEGACY, OUT, PROTO, opts = {}) {
     exceptions.push({ component: "基础样式", kind: "未迁移", detail: `${atRulesDropped.join("、")}：标准格式暂不支持，未迁移` });
   if (!(v6Index.groups ?? []).length && categories.has(DEFAULT_CATEGORY))
     exceptions.push({ component: "全部", kind: "统一分类", detail: `源规范没有组件分类，组件归入「${DEFAULT_CATEGORY}」` });
-  Object.assign(report, { components: v6s.length, baseRules: baseRules.length, keyframes: keyframes.map((k) => k.name), literalsReplaced, tokensAdded: Object.keys(added).sort(), perComponent, exceptions });
+  Object.assign(report, { components: v6s.length, baseRules: baseRules.length, keyframes: keyframes.map((k) => k.name), literalsKept, tokensAdded: [], perComponent, exceptions });
   write("../migrate-report.json", report);
   write("../v6-baseline.json", comboMap);
   return report;
