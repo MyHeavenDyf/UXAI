@@ -593,12 +593,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       // 内置工具进桶。defer 集合从 registry 实际可见清单派生,天然继承模型级工具
       // 过滤(gpt 的 apply_patch/edit/write 互斥、insight 专属工具的 agent 过滤)。
       // Studio 生图轮例外:生图工具保持直传(见 isStudioImageGeneration 注释)。
-      // 协作角色例外:整个 defer 机制不生效(所有工具直传,不建 search_tools/
-      // execute_tool 元工具)。冒烟实测:write/edit 虽可直传,但弱模型看到 search_tools
-      // 仍会先搜索(行为惯性,prompt 提示无效);collab 子代理工具面窄(write/read/
-      // task/question),全部直传无渐进披露收益,禁用 defer 根除信封摩擦。
+      // 协作角色例外:内置工具不进 defer 桶(全部直传,免信封摩擦);MCP 工具
+      // 照常进桶(渐进披露对 MCP 的大量工具描述仍有省上下文价值)。
+      // 冒烟实测:write/edit 虽可直传,但弱模型看到 search_tools 仍会先搜索(行为
+      // 惯性,prompt 提示无效);collab 子代理工具面窄(write/read/question),
+      // 全部直传无渐进披露收益;MCP 保持 defer 兼顾内网上下文问题。
       const isCollabRole = input.agent.mode === "subagent" && Collab.ROLE_AGENTS.has(input.agent.name)
-      const deferBuiltin = toolSearch && !metaBlocked && !isCollabRole
+      const deferBuiltin = toolSearch && !metaBlocked
         ? new Set(
             items
               .map((item) => item.id)
@@ -606,7 +607,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 (id) =>
                   !ToolSearch.CORE_DIRECT_TOOLS.has(id) &&
                   !ToolSearch.RESERVED_METATOOL_NAMES.has(id) &&
-                  !(isStudioImageGeneration(input.agent, input.tools) && STUDIO_IMAGE_TOOLS.has(id)),
+                  !(isStudioImageGeneration(input.agent, input.tools) && STUDIO_IMAGE_TOOLS.has(id)) &&
+                  !isCollabRole,
               ),
           )
         : undefined
