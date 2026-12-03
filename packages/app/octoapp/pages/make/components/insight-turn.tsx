@@ -31,7 +31,7 @@ import { kindFromMime, mimeFromFilename } from "./attachment-bar"
 import { isElectronDesktop, pathToLocalUrl } from "../utils/artifact-file-api"
 import { lookupDisplayName } from "./skill-config-types"
 import { absoluteLinkPath, fastuiPreviewUrl, fastuiProjectOfFile, parseFastuiPreview } from "../utils/fastui-export"
-import { fastuiDeliveryNotice } from "../utils/fastui-delivery-notice"
+import { fastuiDeliveryNotice, usedDeliverySkill } from "../utils/fastui-delivery-notice"
 import { getDesktopApi } from "../lib/electron-api"
 
 function renderMentionText(text: string): JSX.Element {
@@ -1408,21 +1408,38 @@ const stateStatus = state.status as string | undefined
   )
   const displayCards = createMemo(() => [...outputCards(), ...fastuiExtraCards()])
 
+  const noticeStages = new Set<string>()
   createEffect(() => {
     const notification = props.fastuiNotification
     const sessionID = props.sessionID
     const messageID = props.messageID
     const workspaceDir = props.projectDir
-    if (!notification?.enabled() || !workspaceDir || sessionID !== props.mainSessionID) return
-    if (props.active || isCompactionTurn() || isReplayTurn() || isAborted() || assistantError()) return
+    if (!notification || sessionID !== props.mainSessionID) return
     const last = assistantMsgs().at(-1)
-    if (last?.finish !== "stop" || !last.time.completed || last.time.completed < notification.since) return
-    if (outputCards().some((card) => card.type === "html")) return
+    const log = (stage: string) => {
+      const key = messageID + stage
+      if (noticeStages.has(key)) return
+      noticeStages.add(key)
+      console.info("[Design WeLink]", messageID, stage)
+    }
+    if (props.active) {
+      if (isLatestTurn()) log("等待对话结束")
+      return
+    }
+    if (!last?.time.completed || last.time.completed < notification.since) {
+      if (isLatestTurn()) log(last?.time.completed ? "跳过历史轮次" : "等待回复完成时间")
+      return
+    }
+    if (isCompactionTurn() || isReplayTurn() || isAborted() || assistantError()) return log("跳过压缩、回放或异常轮次")
+    if (!notification.enabled()) return log("云同步&推送已关闭")
+    if (!workspaceDir) return log("缺少工作区")
+    if (last.finish !== "stop" && last.finish !== "end_turn") return log("结束状态：" + last.finish)
+    if (outputCards().some((card) => card.type === "html")) return log("走 HTML 归档")
     const findProject = getDesktopApi()?.fastuiProjectOf
-    if (!findProject) return
+    if (!findProject) return log("桌面工程识别接口不可用")
 
     const startedAt = msgStore?.[sessionID]?.find((message) => message.id === messageID)?.time.created
-    if (startedAt === undefined) return
+    if (startedAt === undefined) return log("缺少用户消息时间")
     const childIDs = new Set(subtasks().filter((task) => task.status === "done" && task.subSessionID).map((task) => task.subSessionID))
     const sessions = [
       { sessionID, parts: [...(partStore?.[messageID] ?? []), ...assistantParts()] },
@@ -1434,8 +1451,9 @@ const stateStatus = state.status as string | undefined
     ]
     if (sessions.slice(1).some((child) => child.parts.some((part) =>
       part.type === "text" && part.text && parseAllArtifactsFromText(part.text).some((card) => card.type === "html"),
-    ))) return
+    ))) return log("子任务走 HTML 归档")
 
+    log(sessions.some(usedDeliverySkill) ? "目标技能调用成功" : "未找到成功调用，检查已有工程归属")
     let current = true
     onCleanup(() => { current = false })
     void fastuiDeliveryNotice({
@@ -1451,8 +1469,11 @@ const stateStatus = state.status as string | undefined
         if (root.ok) return root
       },
     }).then((notice) => {
-      if (current && notice) notification.send(sessionID, notice.key)
-    }).catch((error) => console.warn("[FastUI] 读取工程交付变更失败", error))
+      if (!current) return
+      if (!notice) return log("未识别到目标工程源码变更")
+      log("工程判定通过，检查本轮去重")
+      notification.send(sessionID, notice.key)
+    }).catch((error) => console.warn("[Design WeLink] 读取工程交付变更失败", error))
   })
 
   // 自动保存 artifact 到磁盘（生成时立即触发，不等待用户点击）

@@ -1,4 +1,4 @@
-const deliverySkills = new Set(["chart-vue-creator", "fastui-vue-creator"])
+const deliverySkills = new Set(["chart-vue-creator", "semi-chart-creator", "fastui-vue-creator", "semi-fastui-coder"])
 
 type TurnPart = {
   type: string
@@ -18,7 +18,7 @@ type TurnSession = {
 
 type Project = { name: string; projectDir: string; skill?: string }
 
-function usedDeliverySkill(session: TurnSession) {
+export function usedDeliverySkill(session: TurnSession) {
   return session.parts.some((part) => {
     const name = part.state?.input?.name
     return part.type === "tool" && part.tool === "skill" && part.state?.status === "completed" &&

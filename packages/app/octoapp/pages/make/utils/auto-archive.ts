@@ -113,6 +113,7 @@ export async function sendFastuiDeliveryNotification(sessionTitle: string): Prom
 
   const signal = AbortSignal.timeout(UPLOAD_PACKAGE_TIMEOUT_MS)
   try {
+    console.info("[Design WeLink] POST sendNotice", { accountCount: accounts.length })
     const response = await fetch(`${baseUrl}/userResearch/rest.root/report/asset/sendNotice`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },

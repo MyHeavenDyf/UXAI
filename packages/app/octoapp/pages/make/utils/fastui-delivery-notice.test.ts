@@ -85,9 +85,16 @@ test("仅在子任务调用技能时，兄弟任务的写入不会触发通知",
   ])).toEqual({ key: "ses_main:msg_1", projects: ["chart"] })
 })
 
-test("市场展示名、失败调用、未完成写入、无归属文件和预览日志均不触发通知", async () => {
+test("市场别名可识别成功调用及已有工程的续改", async () => {
+  for (const name of ["semi-chart-creator", "semi-fastui-coder"]) {
+    expect(await detect([{ sessionID: "ses_main", parts: [skill(name), edit(file)] }])).toBeDefined()
+    expect(await detect([{ sessionID: "ses_main", parts: [edit(file)] }], "msg_2", name)).toBeDefined()
+  }
+})
+
+test("其他技能、失败调用、未完成写入、无归属文件和预览日志均不触发通知", async () => {
   const cases = [
-    [skill("semi-chart-creator"), edit(file)],
+    [skill("other"), edit(file)],
     [skill("chart-vue-creator", "error"), edit(file)],
     [skill(), edit(file, "running")],
     [skill(), edit(`${workspaceDir}/another/packages/portal/src/view.vue`)],

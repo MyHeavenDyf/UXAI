@@ -2685,7 +2685,10 @@ const sessionMessagesLoaded = createMemo(() => {
   }
 
   function handleFastuiNotification(sessionID: string, key: string) {
-    if (!fastuiNotification.enabled() || fastuiNotificationReported.has(key) || fastuiNotificationsInFlight.has(key)) return
+    if (!fastuiNotification.enabled()) return console.info("[Design WeLink] 推送已关闭")
+    if (fastuiNotificationReported.has(key) || fastuiNotificationsInFlight.has(key)) {
+      return console.info("[Design WeLink] 本轮已提交或正在发送", key)
+    }
     fastuiNotificationsInFlight.add(key)
     const sessionTitle = sessionDisplayTitle(archiveRootSid(sessionID))
 
@@ -2693,10 +2696,12 @@ const sessionMessagesLoaded = createMemo(() => {
       try {
         const result = await sendFastuiDeliveryNotification(sessionTitle)
         if (!result.success) {
+          console.warn("[Design WeLink] 通知失败，具体原因见页面提示", key)
           showOctoToast({ title: "WeLink 推送失败", description: result.message })
           return
         }
         fastuiNotificationReported.add(key)
+        console.info("[Design WeLink] 服务端已受理", key)
         showOctoToast({ title: "WeLink 通知已提交", description: "代码交付完成" })
       } catch (error) {
         showOctoToast({ title: "WeLink 推送失败", description: error instanceof Error ? error.message : String(error) })
