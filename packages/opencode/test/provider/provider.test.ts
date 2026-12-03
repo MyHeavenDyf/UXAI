@@ -2086,11 +2086,13 @@ test("remote providers require a local API key and react to key removal without 
     models: { selected: { id: "selected", name: "Selected", limit: { context: 128000, output: 16000 } } },
   }
   const requestKeys: (string | null)[] = []
+  const ascendKeys: (string | null)[] = []
   const server = Bun.serve({
     port: 0,
     fetch: (request) => {
       if (request.method !== "POST") return Response.json({ [remote.id]: remote })
       requestKeys.push(request.headers.get("authorization"))
+      ascendKeys.push(request.headers.get("ascend-authorization"))
       return Response.json({
         id: "test-completion",
         model: "selected",
@@ -2117,8 +2119,9 @@ test("remote providers require a local API key and react to key removal without 
         await expect(getLanguage(model)).rejects.toThrow("配置 API Key")
         await credentials.runPromise((svc) => svc.set(providerID, new Auth.Api({ type: "api", key: "test-key" })))
         expect((await list())[providerID].options.api_key_configured).toBe(true)
-        expect((await generateText({ model: await getLanguage(model), prompt: "hello" })).text).toBe("ok")
-        expect(requestKeys).toEqual(["Bearer test-key"])
+        expect((await generateText({ model: await getLanguage(model), prompt: "hello", headers: { Authorization: "user-uuid" } })).text).toBe("ok")
+        expect(requestKeys).toEqual(["user-uuid"])
+        expect(ascendKeys).toEqual(["test-key"])
         configureModelsApi({ url: server.url.toString(), token: "refreshed-login-token" })
         expect((await list())[providerID].options.api_key_configured).toBe(true)
         await credentials.runPromise((svc) => svc.remove(providerID))
