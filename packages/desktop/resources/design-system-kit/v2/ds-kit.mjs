@@ -15519,6 +15519,15 @@ function migrateV6(LEGACY, OUT, PROTO, opts = {}) {
   const kebab3 = (s2) => s2.replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase();
   const classesIn2 = (html) => new Set([...html.matchAll(/\sclass="([^"]*)"/g)].flatMap((m) => m[1].split(/\s+/).filter(Boolean)));
   const htmlsOf = (d) => d.renders?.length ? d.renders.map((x) => x.html) : [d.html];
+  const pvInMarkup = new Set(v6s.flatMap((d) => htmlsOf(d).flatMap((h) => [...h.matchAll(/\s(data-pv-[\w-]+)/g)].map((m) => m[1]))));
+  let previewOnlyDropped = 0;
+  for (let k = v6Rules.length - 1;k >= 0; k--) {
+    const need = [...v6Rules[k].selector.matchAll(/\[(data-pv-[\w-]+)/g)].map((m) => m[1]);
+    if (need.some((a) => !pvInMarkup.has(a))) {
+      v6Rules.splice(k, 1);
+      previewOnlyDropped++;
+    }
+  }
   const usedBy = new Map;
   for (const d of v6s)
     for (const c of new Set(htmlsOf(d).flatMap((h) => [...classesIn2(h)])))
@@ -15547,30 +15556,75 @@ function migrateV6(LEGACY, OUT, PROTO, opts = {}) {
   };
   const propSet = (body2) => new Set(body2.split(";").map((d) => d.slice(0, d.indexOf(":")).trim()).filter(Boolean).flatMap((p) => [p, ...SHORTHAND[p] ?? []]));
   const classlessKey = (sel) => !/\.[A-Za-z_][\w-]*[^\s>+~]*$/.test(sel.trim()) && /\[[^\]]+\][^\s>+~]*$/.test(sel.trim());
+  const elemsOf = new Map;
+  const markupOf = new Map;
+  for (const d of v6s) {
+    const els = htmlsOf(d).flatMap((h) => [...h.matchAll(/\sclass="([^"]*)"/g)].map((m) => new Set(m[1].split(/\s+/).filter(Boolean))));
+    elemsOf.set(d.component, els);
+    markupOf.set(d.component, new Set(els.flatMap((e) => [...e])));
+  }
+  const stripFns = (sel) => {
+    let s2 = sel, prev = "";
+    while (s2 !== prev) {
+      prev = s2;
+      s2 = s2.replace(/::?[\w-]+\([^()]*\)/g, "");
+    }
+    return s2;
+  };
+  const required = (sel) => [...stripFns(sel).matchAll(/\.([A-Za-z_][\w-]*)/g)].map((m) => m[1]);
+  const subjectOf = (sel) => {
+    const parts = stripFns(sel).trim().split(/\s*[\s>+~]\s*/);
+    return [...parts[parts.length - 1].matchAll(/\.([A-Za-z_][\w-]*)/g)].map((m) => m[1]);
+  };
+  const sameElementIn = (comp, a, b) => {
+    const mk = markupOf.get(comp);
+    if (![...required(a), ...required(b)].every((c) => mk.has(c)))
+      return false;
+    const sa = subjectOf(a), sb = subjectOf(b);
+    if (!sa.length || !sb.length)
+      return [...classSet(a)].some((c) => classSet(b).has(c)) || classlessKey(a) || classlessKey(b);
+    return elemsOf.get(comp).some((e) => sa.every((c) => e.has(c)) && sb.every((c) => e.has(c)));
+  };
+  const sameElementAnywhere = (a, b) => [...markupOf.keys()].some((comp) => sameElementIn(comp, a, b));
+  const overlap = (a, b) => {
+    const pa = propSet(a.body);
+    return [...propSet(b.body)].some((p) => pa.has(p));
+  };
   const raised = [];
   const copies = new Map;
   for (const [i, r] of v6Rules.entries()) {
     if (ownerOf(r))
       continue;
-    const props = propSet(r.body), mine = classSet(r.selector), spec = specificity(r.selector);
-    const loses = v6Rules.slice(0, i).some((o) => ownerOf(o) && cmpSpec(specificity(o.selector), spec) === 0 && ([...classSet(o.selector)].some((c) => mine.has(c)) || classlessKey(r.selector)) && [...propSet(o.body)].some((p) => props.has(p)));
-    if (!loses)
+    const spec = specificity(r.selector);
+    const lostTo = v6Rules.slice(0, i).filter((o) => ownerOf(o) && cmpSpec(specificity(o.selector), spec) === 0 && overlap(o, r) && sameElementIn(ownerOf(o), o.selector, r.selector));
+    if (!lostTo.length)
       continue;
-    if (classlessKey(r.selector)) {
-      for (const o of v6Rules.slice(0, i)) {
-        const owner = ownerOf(o);
-        if (owner && cmpSpec(specificity(o.selector), spec) === 0 && [...propSet(o.body)].some((p) => props.has(p)) && !copies.get(owner)?.includes(r))
-          copies.set(owner, [...copies.get(owner) ?? [], r]);
-      }
+    const last = classlessKey(r.selector) ? undefined : [...r.selector.matchAll(/\.([A-Za-z_][\w-]*)/g)].pop();
+    const up = [spec[0], spec[1] + 1, spec[2]];
+    const overturns = (t, j) => {
+      if (j === i || !overlap(t, r))
+        return false;
+      const st = specificity(t.selector);
+      const wonBefore = cmpSpec(st, spec) > 0 || cmpSpec(st, spec) === 0 && j > i;
+      return wonBefore && cmpSpec(st, up) <= 0 && sameElementAnywhere(t.selector, r.selector);
+    };
+    if (last && !v6Rules.some(overturns)) {
+      const at = last.index + last[0].length;
+      raised.push(r.selector);
+      r.selector = `${r.selector.slice(0, at)}.${last[1]}${r.selector.slice(at)}`;
       continue;
     }
-    const last = [...r.selector.matchAll(/\.([A-Za-z_][\w-]*)/g)].pop();
-    if (!last)
-      continue;
-    const at = last.index + last[0].length;
-    raised.push(r.selector);
-    r.selector = `${r.selector.slice(0, at)}.${last[1]}${r.selector.slice(at)}`;
+    for (const o of lostTo) {
+      const owner = ownerOf(o);
+      if (!copies.get(owner)?.includes(r))
+        copies.set(owner, [...copies.get(owner) ?? [], r]);
+    }
   }
+  const scopeCopy = (sel, root) => {
+    const pe = /(::[\w-]+(?:\([^)]*\))?)$/.exec(sel.trim());
+    const body2 = pe ? sel.trim().slice(0, pe.index) : sel.trim();
+    return `:is(${body2}):where(.${root}, .${root} *)${pe ? pe[1] : ""}`;
+  };
   const baseRules = join2(v6Rules.filter((r) => !ownerOf(r))).map(toRule);
   write("styles/base.json", { $schema: "octo-styles/1", rules: [...baseRules, ...extraRules], ...keyframes.length ? { keyframes } : {} });
   const baseProps = (classes) => new Set(baseRules.filter((r) => [...r.selector.matchAll(/\.([A-Za-z_][\w-]*)/g)].some((m) => classes.includes(m[1]))).flatMap((r) => r.declarations.map((d) => d.prop)));
@@ -15702,6 +15756,7 @@ function migrateV6(LEGACY, OUT, PROTO, opts = {}) {
   const comboMap = {};
   const s = (v) => String(v);
   const DEFAULT_CATEGORY = "组件";
+  const migrated = [];
   const partsOf = (ref) => {
     const xs = ref.split("/");
     return { en: xs.pop(), dir: xs.join("/") };
@@ -15764,7 +15819,8 @@ function migrateV6(LEGACY, OUT, PROTO, opts = {}) {
     const combos2 = raw2.map((x) => ({ when: x.when, toks: tokenize(addRoot(dropUndefined(multiRoot ? `<div>${x.html.trim()}</div>` : x.html.trim()))) }));
     if (dropped.size)
       exceptions.push({ component: en, kind: "去掉无效类", detail: `${[...dropped].join("、")}：v6 样式里没有定义，删去不影响显示` });
-    const ownRules = join2([...v6Rules.filter((r) => ownerOf(r) === d.component), ...copies.get(d.component) ?? []].sort((a, b) => v6Rules.indexOf(a) - v6Rules.indexOf(b))).map(toRule);
+    const mineCopies = new Set(copies.get(d.component) ?? []);
+    const ownRules = join2([...v6Rules.filter((r) => ownerOf(r) === d.component), ...mineCopies].sort((a, b) => v6Rules.indexOf(a) - v6Rules.indexOf(b)).map((r) => mineCopies.has(r) ? { ...r, selector: scopeCopy(r.selector, rootClass), joinable: -1 - v6Rules.indexOf(r) } : r)).map(toRule);
     const rootDecls = [];
     const roots = combos2.map((c2) => c2.toks[0]);
     const rootStyles = roots.map((t) => t.attrs.find((a) => a[0] === "style")?.[1] ?? null);
@@ -15821,6 +15877,7 @@ function migrateV6(LEGACY, OUT, PROTO, opts = {}) {
     for (const x of extracted.skipped)
       exceptions.push({ component: en, kind: "交互行为", detail: `「${x.label}」${x.why}` });
     write(`components/${cat}/${id}/component.json`, extracted.component);
+    migrated.push({ c: extracted.component, rootClass });
     categories.set(cat, [...categories.get(cat) ?? [], id]);
     comboMap[id] = raw2.map((x) => ({ key: keyOf(x.when), when: x.when, v6: x.v6 }));
     perComponent[id] = { combos: combos2.length, shapes: (template.match(/\{\{#shape\d+\}\}/g) ?? []).length || 1, overrides: overrides.size, exclude: exclude.length, ownRules: ownRules.length, rootStyleMoved: rootDecls.length > 0 };
@@ -15870,6 +15927,73 @@ function migrateV6(LEGACY, OUT, PROTO, opts = {}) {
   const contains = (n, pred) => isEl2(n) && (pred(n) || n.children.some((c) => contains(c, pred)));
   const patternIds = [];
   const patternsDir = path16.join(LEGACY, "_agent/patterns");
+  const norm = (h) => h.replace(/>\s+</g, "><").replace(/\s+/g, " ").trim();
+  const words = (h) => [...h.matchAll(/\sclass="([^"]*)"/g)].map((m) => m[1].split(/\s+/).filter(Boolean)).filter((x) => x.length);
+  const distance = (sk, combo) => sk.reduce((sum, e) => {
+    const same = combo.filter((c) => c[0] === e[0]);
+    if (!same.length)
+      return sum + 1;
+    return sum + Math.min(...same.map((c) => {
+      const u = new Set([...e, ...c]);
+      return [...u].filter((k) => !e.includes(k) || !c.includes(k)).length / u.size;
+    }));
+  }, 0);
+  const signatures = migrated.flatMap(({ c, rootClass }) => {
+    if (c.styles.mode === "vendored")
+      return [];
+    const owned = new Set(c.styles.rules.map((r) => /^\.([A-Za-z_][\w-]*)/.exec(r.selector.trim())?.[1]).filter((x) => !!x && x !== rootClass && !x.startsWith("pv-")));
+    let rendered;
+    try {
+      rendered = renderCombos(c, { attrs: false });
+    } catch {
+      return [];
+    }
+    return rendered.flatMap((x) => {
+      let el = tree(x.html).find(isEl2);
+      const frameOnly = (e) => cls2(e).every((k) => k === rootClass || k.startsWith("pv-"));
+      while (el && frameOnly(el) && el.children.filter(isEl2).length === 1 && !el.children.some((n) => ("text" in n) && n.text.trim()))
+        el = el.children.find(isEl2);
+      if (!el)
+        return [];
+      const sig2 = cls2(el).filter((k) => owned.has(k));
+      if (!sig2.length)
+        return [];
+      const core = { ...el, attrs: el.attrs.map(([k, v]) => [k, k === "class" && v ? v.split(/\s+/).filter((z) => z !== rootClass).join(" ") : v]) };
+      const html = serialize(core);
+      const label = Object.entries(x.when).map(([k, v]) => {
+        const ax = k === c.states.key ? c.states.values : c.props.find((p) => p.key === k)?.values;
+        return ax?.find((o) => o.value === v)?.label ?? v;
+      }).join(" · ");
+      const st = c.states.values.find((v) => v.value === x.when[c.states.key]);
+      const isDefault = c.props.every((p) => x.when[p.key] === p.default) && x.when[c.states.key] === c.states.default;
+      return [{ c, when: x.when, label, sig: sig2, norm: norm(html), words: words(html), interactive: !!st?.interaction, isDefault }];
+    });
+  });
+  const better = (a, b) => {
+    const k = a.findIndex((v, i) => v !== b[i]);
+    return k >= 0 && a[k] > b[k];
+  };
+  const instanceCache = new Map;
+  const instanceOf = (e) => {
+    if (instanceCache.has(e))
+      return instanceCache.get(e);
+    const mine = new Set(cls2(e));
+    const cands = signatures.filter((s2) => s2.sig.every((k) => mine.has(k)));
+    let best;
+    if (cands.length) {
+      const html = serialize(e), n0 = norm(html), w0 = words(html);
+      for (const s2 of cands) {
+        const exact = s2.norm === n0;
+        const key = [exact ? 1 : 0, s2.interactive ? 0 : 1, -distance(w0, s2.words), s2.isDefault ? 1 : 0, s2.sig.length];
+        if (!best || better(key, best.key))
+          best = { c: s2.c, when: s2.when, label: s2.label, exact, key };
+      }
+    }
+    const r = best && { c: best.c, when: best.when, label: best.label, exact: best.exact };
+    instanceCache.set(e, r);
+    return r;
+  };
+  const componentNodes = [];
   for (const pid of existsSync12(patternsDir) ? readdirSync10(patternsDir).filter((x) => existsSync12(path16.join(patternsDir, x, "template.html"))).sort() : []) {
     const html = readFileSync13(path16.join(patternsDir, pid, "template.html"), "utf8");
     const body2 = /<body[^>]*>([\s\S]*)<\/body>/.exec(html)[1];
@@ -15883,17 +16007,30 @@ function migrateV6(LEGACY, OUT, PROTO, opts = {}) {
       return n;
     };
     const lost = [];
+    componentNodes.length = 0;
+    const toRegion = (n) => {
+      const extra = n.attrs.filter(([k]) => k !== "class").map(([k]) => k);
+      if (extra.length)
+        lost.push(`${n.tag}.${cls2(n).join(".")}: ${extra.join(",")}`);
+      return { region: regionName(n), tag: n.tag, ...cls2(n).length ? { class: cls2(n).join(" ") } : {}, children: n.children.map(toNode).filter((x) => !!x) };
+    };
     const toNode = (n) => {
       if ("text" in n)
         return n.text.trim() ? { html: escapeHtml(n.text.trim()) } : undefined;
       if ("comment" in n)
         return { html: `<!--${n.comment}-->` };
-      if (!contains(n, isMain))
-        return { html: serialize(n) };
-      const extra = n.attrs.filter(([k]) => k !== "class").map(([k]) => k);
-      if (extra.length)
-        lost.push(`${n.tag}.${cls2(n).join(".")}: ${extra.join(",")}`);
-      return { region: regionName(n), tag: n.tag, ...cls2(n).length ? { class: cls2(n).join(" ") } : {}, children: n.children.map(toNode).filter((x) => !!x) };
+      if (contains(n, isMain))
+        return toRegion(n);
+      const hit = instanceOf(n);
+      if (hit) {
+        componentNodes.push({ at: `${n.tag}.${cls2(n).join(".")}`, component: hit.c.name, combo: hit.label, exact: hit.exact });
+        const st = hit.c.states.key;
+        const props = Object.fromEntries(Object.entries(hit.when).filter(([k]) => k !== st));
+        return { component: hit.c.id, ...Object.keys(props).length ? { props } : {}, ...hit.when[st] !== hit.c.states.default ? { state: hit.when[st] } : {} };
+      }
+      if (n.children.some((c) => contains(c, (e) => !!instanceOf(e))))
+        return toRegion(n);
+      return { html: serialize(n) };
     };
     const tops = tree(body2).map(clean).filter((n) => !(("text" in n) && !n.text.trim()));
     if (tops.length !== 1 || !isEl2(tops[0]))
@@ -15916,8 +16053,11 @@ function migrateV6(LEGACY, OUT, PROTO, opts = {}) {
       contentArea: "main",
       docs: { summary, useWhen: summary ? [summary] : [], structure: sectionItems(/结构/), rules: sectionItems(/规则/) },
       preview: { width: 1440 },
-      meta: { migratedFrom: "v6 Agent 包骨架", ...lost.length ? { droppedRegionAttributes: lost } : {} }
+      meta: { migratedFrom: "v6 Agent 包骨架", ...lost.length ? { droppedRegionAttributes: lost } : {}, ...componentNodes.length ? { componentNodes: [...componentNodes] } : {} }
     };
+    const approx = componentNodes.filter((x) => !x.exact);
+    if (componentNodes.length)
+      exceptions.push({ component: `骨架 ${pid}`, kind: "改为组件节点", detail: `${componentNodes.length} 处组件写法改为引用组件（${[...new Set(componentNodes.map((x) => x.component))].join("、")}）${approx.length ? `；其中 ${approx.length} 处骨架里的写法和组件预览不完全一样，用了最接近的组合，显示的是组件预览里的内容：${approx.map((x) => `${x.at} → ${x.component}「${x.combo}」`).join("；")}` : ""}` });
     write(`patterns/页面/${pid}/pattern.json`, pattern);
     patternIds.push(pid);
   }
@@ -15935,6 +16075,8 @@ function migrateV6(LEGACY, OUT, PROTO, opts = {}) {
     exceptions.push({ component: partsOf(owner).en, kind: "复制公共规则", detail: `${rs.map((r) => r.selector).join("、")}：源样式里排在本组件规则后面、会覆盖它；挪进基础样式后顺序变了，在组件样式里按原顺序复制一份，保持原来的覆盖关系` });
   if (raised.length)
     exceptions.push({ component: "基础样式", kind: "提高权重", detail: `${raised.join("、")}：挪进基础样式后排在组件样式前面，重复一个自身类名提高权重，保持原来的覆盖关系` });
+  if (previewOnlyDropped)
+    exceptions.push({ component: "基础样式", kind: "去掉预览专用规则", detail: `${previewOnlyDropped} 条选择器依赖预览专用属性 data-pv-*（预览格定格悬停 / 聚焦 / 按下用），页面上不会生效；原来的 :hover 等规则保留` });
   if (atRulesDropped.length)
     exceptions.push({ component: "基础样式", kind: "未迁移", detail: `${atRulesDropped.join("、")}：标准格式暂不支持，未迁移` });
   if (!(v6Index.groups ?? []).length && categories.has(DEFAULT_CATEGORY))
