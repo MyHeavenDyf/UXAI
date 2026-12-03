@@ -95,15 +95,6 @@ function w3Account() {
   }
 }
 
-function modelsApiUserId() {
-  try {
-    const user = JSON.parse(localStorageValue("userInfo")) as unknown
-    return isRecord(user) && typeof user.userId === "string" ? user.userId.trim() : ""
-  } catch {
-    return ""
-  }
-}
-
 export function hasModelsApiToken() {
   return !!modelsApiToken()
 }
@@ -135,14 +126,12 @@ export function modelsApiHeaders() {
   const token = modelsApiToken()
   const thirdToken = modelsApiThirdToken()
   const account = w3Account()
-  const userId = modelsApiUserId()
   const url = modelsApiUrl()
   return {
     ...(url ? { "x-opencode-models-api-source": "http", "x-opencode-models-api-url": url } : {}),
     ...(token ? { uiplustoken: token } : {}),
     ...(thirdToken ? { "X-Auth-Token": thirdToken } : {}),
     ...(account ? { "x-opencode-w3-account": account } : {}),
-    ...(userId ? { "x-opencode-user-id": userId } : {}),
   }
 }
 

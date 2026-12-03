@@ -238,7 +238,7 @@
     <div id="toast" class="toast"></div>
 
     <script>
-      const app = { jobs: [], selectedId: null, recordTab: "jobs", git: null, remoteBranches: [], targets: [], stoppingIds: new Set(), expandedArtifacts: new Set(), primaryArtifacts: new Map(), versionBuilds: [], versionSupported: false, refreshingVersions: false, submitting: false, branchRequest: 0 }
+      const app = { jobs: [], selectedId: null, recordTab: "jobs", git: null, remoteBranches: [], targets: [], stoppingIds: new Set(), copyingVersions: new Set(), expandedArtifacts: new Set(), primaryArtifacts: new Map(), versionBuilds: [], versionSupported: false, refreshingVersions: false, submitting: false, branchRequest: 0 }
       const $ = (id) => document.getElementById(id)
       const labels = { pending: "待提交", queued: "排队中", running: "打包中", stopping: "停止中", stopped: "已停止", success: "已完成", failed: "失败", building: "构建中", packaging: "汇总压缩中" }
       const targetLabels = { "mac-arm64": "macOS ARM64", "mac-x64": "macOS x64", "win-x64": "Windows x64" }
@@ -294,9 +294,11 @@
             ${record.error ? `<p class="version-error">${escapeHtml(record.error)}</p>` : ""}
             <div class="version-output">
               ${record.status === "success" && record.archive ? `<a class="artifact" href="/api/version-builds/${record.id}/archive">下载 ${escapeHtml(record.archive.name)} · ${formatSize(record.archive.size)}</a>` : ""}
+              <button type="button" class="secondary copy-version-links" data-id="${escapeAttribute(record.id)}" ${record.tasks.length !== 3 || !record.tasks.every((task) => task.status === "success") || app.copyingVersions.has(record.id) ? "disabled" : ""} title="三端打包成功后可复制版本号和安装包链接">${app.copyingVersions.has(record.id) ? "读取链接中…" : "复制链接"}</button>
               ${record.status === "failed" && record.tasks.every((task) => task.status === "success") ? `<button type="button" class="secondary retry-version" data-id="${record.id}">重新汇总压缩</button>` : ""}
             </div>
           </section>`).join("") : '<div class="hint">暂无版本打包记录</div>'
+        document.querySelectorAll(".copy-version-links").forEach((button) => button.addEventListener("click", () => copyVersionLinks(button.dataset.id)))
         document.querySelectorAll(".version-log").forEach((button) => button.addEventListener("click", async () => {
           try {
             const response = await fetch("/api/state")
@@ -320,6 +322,28 @@
           } catch { toast("重新汇总失败", true) }
           finally { button.disabled = false }
         }))
+      }
+
+      async function copyVersionLinks(id) {
+        const record = app.versionBuilds.find((value) => value.id === id)
+        if (!record || app.copyingVersions.has(id)) return
+        app.copyingVersions.add(id)
+        renderVersions()
+        try {
+          const links = await Promise.all(["win-x64", "mac-x64", "mac-arm64"].map(async (target) => {
+            const task = record.tasks.find((value) => value.target === target)
+            if (!task || task.status !== "success") throw new Error("请等待三端打包成功后再复制链接")
+            const response = await fetch(`/api/jobs/${encodeURIComponent(task.jobId)}/primary-artifacts`, { signal: AbortSignal.timeout(15000) })
+            const result = await response.json()
+            if (!response.ok) throw new Error(result.error || `${targetLabels[target]} 安装包读取失败`)
+            const installers = result.artifactNames.filter((name) => (target === "win-x64" ? /\.exe$/i : /\.dmg$/i).test(name))
+            if (installers.length !== 1) throw new Error(`${targetLabels[target]} 未找到唯一的版本安装包`)
+            return `${target === "win-x64" ? "windows" : target}: ${new URL(`/api/artifacts/${encodeURIComponent(task.jobId)}/${encodeURIComponent(installers[0])}`, location.origin).href}`
+          }))
+          if (!await copyText([record.version, ...links].join("\n"))) throw new Error("复制失败，请检查浏览器剪贴板权限后重试")
+          toast("版本号和三端安装包链接已复制")
+        } catch (error) { toast(error.message || "复制链接失败，请重试", true) }
+        finally { app.copyingVersions.delete(id); renderVersions() }
       }
 
       async function refreshVersions() {

@@ -2047,11 +2047,6 @@ const layer: Layer.Layer<
         options["fetch"] = async (input: any, init?: BunFetchRequestInit) => {
           const fetchFn = customFetch ?? fetch
           const opts = init ?? {}
-          if (model.api.npm === "@ai-sdk/openai-compatible" && typeof options.apiKey === "string" && options.apiKey.trim()) {
-            const headers = new Headers(opts.headers)
-            headers.set("Ascend-Authorization", options.apiKey.trim())
-            opts.headers = headers
-          }
           const chunkAbortCtl = typeof chunkTimeout === "number" && chunkTimeout > 0 ? new AbortController() : undefined
 
           // ===== fetch-debug: capture LLM fetch lifecycle =====
