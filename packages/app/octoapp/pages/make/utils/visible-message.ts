@@ -17,7 +17,19 @@ export function isVisibleUserMessage(message: Message, parts: Part[] | undefined
 }
 
 /** make 页隐藏用户气泡的 task 子代理(路由派发的子会话) */
-const TASK_CHILD_AGENTS = new Set(["octo_design", "octo_code", "plan"])
+const TASK_CHILD_AGENTS = new Set([
+  "octo_design",
+  "octo_code",
+  "plan",
+  // 协作层六角色:lead 派发的 task prompt 是子会话的 user 消息,
+  // 不应显示为用户气泡(与 octo_design/octo_code 同口径)
+  "collab_requirement",
+  "collab_design_spec",
+  "collab_page_design",
+  "collab_interaction",
+  "collab_integration",
+  "collab_check",
+])
 
 /**
  * task 子会话内部 user 消息判定:路由派发的 task prompt、question 表单回填等。
