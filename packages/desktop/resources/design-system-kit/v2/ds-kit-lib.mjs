@@ -8164,6 +8164,42 @@ function addRootAttributes(html, attrs) {
 }
 var unescapeAttr2 = (s) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
 var prefixClasses = (html, prefix, keep) => prefix ? html.replace(/class="([^"]*)"/g, (_m, v) => `class="${v.split(/\s+/).filter(Boolean).map((c) => keep?.has(unescapeAttr2(c)) ? c : `${prefix}-${c}`).join(" ")}"`) : html;
+var VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]);
+var OPEN = /^<([a-zA-Z][\w-]*)((?:\s+[^\s=>/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'))?)*)\s*>/;
+var rootClassOf = (c) => /^\.([A-Za-z_][\w-]*)$/.exec(c.styles?.rules?.[0]?.selector.trim() ?? "")?.[1];
+function unframe(html, rootClass) {
+  const chain = [];
+  let cur = html.trim();
+  for (;; ) {
+    const m2 = OPEN.exec(cur);
+    if (!m2 || VOID_TAGS.has(m2[1].toLowerCase()) || topLevelElements(cur) !== 1 || !cur.endsWith(`</${m2[1]}>`))
+      break;
+    const attrs = [...m2[2].matchAll(/([^\s=>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'))?/g)];
+    if (attrs.some((a) => a[1] !== "class"))
+      break;
+    const classes = (attrs[0]?.[2] ?? attrs[0]?.[3] ?? "").split(/\s+/).filter(Boolean);
+    if (classes.some((k2) => !k2.startsWith("pv-") && k2 !== rootClass))
+      break;
+    const inner = cur.slice(m2[0].length, cur.length - `</${m2[1]}>`.length).trim();
+    if (!inner.startsWith("<") || topLevelElements(inner) !== 1)
+      break;
+    chain.push({ inner, classes });
+    cur = inner;
+  }
+  let k = chain.map((x) => x.classes.some((c) => c.startsWith("pv-"))).lastIndexOf(true);
+  if (k < 0)
+    return html;
+  while (k + 1 < chain.length && !chain[k + 1].classes.length)
+    k++;
+  const out = chain[k].inner;
+  if (/^<[a-zA-Z][\w-]*[^>]*?\sclass\s*=\s*"[^"]*\bpv-/.test(OPEN.exec(out)?.[0] ?? ""))
+    return html;
+  const carried = [...new Set(chain.slice(0, k + 1).flatMap((x) => x.classes.filter((c) => !c.startsWith("pv-"))))];
+  if (!carried.length)
+    return out;
+  const m = OPEN.exec(out);
+  return /\sclass\s*=\s*"/.test(m[2]) ? out.replace(/^(<[a-zA-Z][\w-]*[^>]*?\sclass\s*=\s*")/, `$1${carried.join(" ")} `) : out.replace(/^<([a-zA-Z][\w-]*)/, `<$1 class="${carried.join(" ")}"`);
+}
 function renderCombo(c, when = {}, opts = {}) {
   const full = Object.fromEntries([
     ...c.props.map((p) => [p.key, when[p.key] ?? p.default]),
@@ -8175,6 +8211,8 @@ function renderCombo(c, when = {}, opts = {}) {
     throw new Error(`组合 ${key} 不存在（可能被 exclude 排除）`);
   const data = { ...x.data, slot: { ...x.data.slot, ...opts.slots ?? {} } };
   let html = render(c.template, data);
+  if (opts.unframe)
+    html = unframe(html, rootClassOf(c));
   if (opts.attrs !== false)
     html = tagIdentities(addRootAttributes(html, rootAttributes(c, full)), opts.identities);
   return { ...x, data, html: c.styles.mode === "vendored" ? html : prefixClasses(html, opts.prefix, opts.keep) };
@@ -8830,7 +8868,7 @@ function renderNode(n, p, opts, depth) {
     if (!c)
       throw new Error(`Pattern ${p.id} 引用的组件 ${n.component} 不存在`);
     const when = { ...n.props ?? {}, ...n.state ? { [c.states.key]: n.state } : {} };
-    return pad + renderCombo(c, when, { ...opts, slots: n.slots }).html;
+    return pad + renderCombo(c, when, { ...opts, slots: n.slots, unframe: true }).html;
   }
   if ("text" in n) {
     const tag = n.tag ?? "div";
@@ -9372,7 +9410,7 @@ function componentMatrix(c) {
 }
 var sectionId = (key) => key.replace(/&/g, "--").replace(/=/g, "-");
 function snippetsHtml(c, prefix, css, identities, keep, tokens = {}) {
-  const list = renderCombos(c, { prefix, identities, keep });
+  const list = renderCombos(c, { prefix, identities, keep, unframe: true });
   const tv = (prop, name) => tokens[name] ? `${prop}:var(--${name})` : "";
   const h3 = ["margin:0 0 8px", tv("font-size", "font-size-small"), tv("font-weight", "font-weight-normal")].filter(Boolean).join(";");
   const h1 = tv("font-size", "font-size-medium");
@@ -9394,12 +9432,12 @@ ${x.html}
 function componentReadme(c, cat, prefix, src, identities) {
   const p = c.design?.pixso;
   const keep = src.vendoredClasses;
-  const def = renderCombo(c, {}, { prefix, identities, keep });
+  const def = renderCombo(c, {}, { prefix, identities, keep, unframe: true });
   const first = c.props[0];
   const existing = expand(c);
   const variants = first ? first.values.filter((v) => v.value !== first.default).flatMap((v) => {
     const w = existing.find((e) => e.when[first.key] === v.value && e.when[c.states.key] === c.states.default) ?? existing.find((e) => e.when[first.key] === v.value);
-    return w ? [renderCombo(c, w.when, { prefix, identities, keep })] : [];
+    return w ? [renderCombo(c, w.when, { prefix, identities, keep, unframe: true })] : [];
   }) : [];
   const toks = usedTokens(c.styles.rules, src.tokens.tokens);
   const list = (title, items) => items?.length ? [`## ${title}`, "", ...items.map((x) => `- ${x}`), ""] : [];
