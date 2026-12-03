@@ -299,4 +299,143 @@ describe("createVoiceInput", () => {
       app.dispose()
     }
   })
+
+  it("两实例并发启动互斥:后启动者取消先启动者并释放其麦克风流,只有后者进入录音态", async () => {
+    const targetA = makeTarget()
+    const targetB = makeTarget()
+    const gates: Array<(stream: { getTracks: () => Array<{ stop: () => void }> }) => void> = []
+    const stopped: string[] = []
+    Object.defineProperty(navigator, "mediaDevices", {
+      value: {
+        getUserMedia: () =>
+          new Promise<{ getTracks: () => Array<{ stop: () => void }> }>((resolve) => {
+            gates.push(resolve)
+          }),
+      },
+      configurable: true,
+      writable: true,
+    })
+    const app = createRoot((dispose) => {
+      const a = createVoiceInput({ getTarget: () => targetA })
+      const b = createVoiceInput({ getTarget: () => targetB })
+      return { a, b, dispose }
+    })
+    try {
+      await Bun.sleep(10)
+      const toggleA = app.a.toggle()
+      await Bun.sleep(10)
+      // A 正在等 getUserMedia(启动中,recording 仍为 false):B 的启动必须先取消 A
+      const toggleB = app.b.toggle()
+      await Bun.sleep(10)
+
+      gates[0]({ getTracks: () => [{ stop: () => { stopped.push("A") } }] })
+      await Bun.sleep(10)
+      gates[1]({ getTracks: () => [{ stop: () => { stopped.push("B") } }] })
+      await Promise.all([toggleA, toggleB])
+      await Bun.sleep(20)
+
+      expect(app.a.recording()).toBe(false)
+      expect(app.b.recording()).toBe(true)
+      expect(stopped).toEqual(["A"])
+
+      emitAsr({ type: "transcript", sn: 1, sentenceType: 1, text: "后启动者" })
+      expect(targetB.inserted).toEqual(["后启动者"])
+      expect(targetA.inserted).toEqual([])
+    } finally {
+      app.dispose()
+    }
+  })
+
+  it("AudioContext 初始化失败:释放麦克风流,不进入录音态", async () => {
+    const target = makeTarget()
+    const stopped: string[] = []
+    Object.defineProperty(navigator, "mediaDevices", {
+      value: { getUserMedia: async () => ({ getTracks: () => [{ stop: () => { stopped.push("mic") } }] }) },
+      configurable: true,
+      writable: true,
+    })
+    Object.defineProperty(globalThis, "AudioContext", {
+      value: class {
+        constructor() { throw new Error("no audio device") }
+      },
+      configurable: true,
+      writable: true,
+    })
+    const app = createRoot((dispose) => {
+      const voice = createVoiceInput({ getTarget: () => target })
+      return { voice, dispose }
+    })
+    try {
+      await Bun.sleep(10)
+      await app.voice.toggle()
+      await Bun.sleep(10)
+      expect(app.voice.recording()).toBe(false)
+      expect(stopped).toEqual(["mic"])
+      expect(target.inserted).toEqual([])
+    } finally {
+      app.dispose()
+    }
+  })
+
+  it("startAsr 抛异常:释放麦克风流,不进入录音态", async () => {
+    const target = makeTarget()
+    const stopped: string[] = []
+    Object.defineProperty(navigator, "mediaDevices", {
+      value: { getUserMedia: async () => ({ getTracks: () => [{ stop: () => { stopped.push("mic") } }] }) },
+      configurable: true,
+      writable: true,
+    })
+    Object.defineProperty(window, "api", {
+      value: {
+        startAsr: async () => { throw new Error("ipc rejected") },
+        feedAsrChunk: async () => {},
+        finishAsr: async () => {},
+        onAsrResult: (cb: (event: AsrResultEvent) => void) => {
+          asrHandlers.add(cb)
+          return () => asrHandlers.delete(cb)
+        },
+      },
+      configurable: true,
+      writable: true,
+    })
+    const app = createRoot((dispose) => {
+      const voice = createVoiceInput({ getTarget: () => target })
+      return { voice, dispose }
+    })
+    try {
+      await Bun.sleep(10)
+      await app.voice.toggle()
+      await Bun.sleep(10)
+      expect(app.voice.recording()).toBe(false)
+      expect(stopped).toEqual(["mic"])
+      expect(target.inserted).toEqual([])
+    } finally {
+      app.dispose()
+    }
+  })
+
+  it("ASR error 事件(WSS 异常):停止录音并清空中间结果", async () => {
+    const target = makeTarget()
+    const app = createRoot((dispose) => {
+      const voice = createVoiceInput({ getTarget: () => target })
+      return { voice, dispose }
+    })
+    try {
+      await Bun.sleep(10)
+      await app.voice.toggle()
+      expect(app.voice.recording()).toBe(true)
+      emitAsr({ type: "transcript", sn: 1, sentenceType: 0, text: "中间" })
+      expect(app.voice.partial()).toBe("中间")
+
+      emitAsr({ type: "error", message: "语音识别服务连接失败" })
+      await Bun.sleep(10)
+      expect(app.voice.recording()).toBe(false)
+      expect(app.voice.partial()).toBe("")
+
+      emitAsr({ type: "transcript", sn: 2, sentenceType: 1, text: "断开后文本" })
+      expect(target.inserted).toEqual([])
+    } finally {
+      app.dispose()
+    }
+  })
 })

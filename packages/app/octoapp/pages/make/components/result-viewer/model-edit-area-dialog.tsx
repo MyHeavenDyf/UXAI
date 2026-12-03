@@ -301,6 +301,8 @@ export function ModelEditAreaDialog(props: {
     if (isDisabled()) return
     const text = editorRef?.getText?.() || ''
     if (!text.trim()) return
+    // 确认提交后立即停止听写:麦克风与 ASR 会话随录音一并释放
+    voice.stop()
     const prefix = buildPrefix()
     const docJSON = editorRef?.getDocJSON?.()
     appendToMainComposer(prefix, docJSON)
