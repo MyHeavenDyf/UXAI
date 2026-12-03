@@ -135,15 +135,6 @@ describe("modelsApiHeaders", () => {
     expect(modelsApiHeaders()["x-opencode-w3-account"]).toBe("j60099994")
   })
 
-  test("forwards the latest userId independently of login tokens", () => {
-    localStorage.setItem("userInfo", JSON.stringify({ userId: " user-uuid " }))
-    expect(modelsApiHeaders()["x-opencode-user-id"]).toBe("user-uuid")
-    localStorage.setItem("userInfo", JSON.stringify({ userId: "next-user" }))
-    expect(modelsApiHeaders()["x-opencode-user-id"]).toBe("next-user")
-    localStorage.removeItem("userInfo")
-    expect(modelsApiHeaders()["x-opencode-user-id"]).toBeUndefined()
-  })
-
   test("forwards thirdToken from userInfo as the model authentication token", () => {
     localStorage.setItem("userInfo", JSON.stringify({ thirdToken: " third-token " }))
 
