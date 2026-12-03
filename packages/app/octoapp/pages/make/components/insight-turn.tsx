@@ -1414,32 +1414,38 @@ const stateStatus = state.status as string | undefined
     const sessionID = props.sessionID
     const messageID = props.messageID
     const workspaceDir = props.projectDir
-    if (!notification || sessionID !== props.mainSessionID) return
-    const last = assistantMsgs().at(-1)
+    const turn = `${sessionID}:${messageID}`
     const log = (stage: string) => {
       const key = messageID + stage
       if (noticeStages.has(key)) return
       noticeStages.add(key)
-      console.info("[Design WeLink]", messageID, stage)
+      console.info("[Design WeLink]", turn, stage)
     }
+    if (!notification) return log("01 跳过：未绑定通知回调")
+    if (sessionID !== props.mainSessionID) return log("01 子会话由主轮汇总")
+    const last = assistantMsgs().at(-1)
     if (props.active) {
-      if (isLatestTurn()) log("等待对话结束")
+      if (isLatestTurn()) log("01 等待对话结束")
       return
     }
     if (!last?.time.completed || last.time.completed < notification.since) {
-      if (isLatestTurn()) log(last?.time.completed ? "跳过历史轮次" : "等待回复完成时间")
+      if (isLatestTurn()) log(last?.time.completed ? "01 跳过：完成时间早于页面打开时间" : "01 等待回复完成时间")
       return
     }
-    if (isCompactionTurn() || isReplayTurn() || isAborted() || assistantError()) return log("跳过压缩、回放或异常轮次")
-    if (!notification.enabled()) return log("云同步&推送已关闭")
-    if (!workspaceDir) return log("缺少工作区")
-    if (last.finish !== "stop" && last.finish !== "end_turn") return log("结束状态：" + last.finish)
-    if (outputCards().some((card) => card.type === "html")) return log("走 HTML 归档")
+    log("01 主轮已结束，finish=" + last.finish)
+    if (isCompactionTurn()) return log("02 跳过压缩")
+    if (isReplayTurn()) return log("02 跳过回放")
+    if (isAborted()) return log("02 用户中止")
+    if (assistantError()) return log("02 助手回复异常")
+    if (!notification.enabled()) return log("02 跳过：云同步&推送已关闭")
+    if (!workspaceDir) return log("02 跳过：缺少工作区")
+    if (last.finish !== "stop" && last.finish !== "end_turn") return log("02 跳过：结束状态：" + last.finish)
+    if (outputCards().some((card) => card.type === "html")) return log("02 跳过：走 HTML 归档")
     const findProject = getDesktopApi()?.fastuiProjectOf
-    if (!findProject) return log("桌面工程识别接口不可用")
+    if (!findProject) return log("02 跳过：桌面工程识别接口不可用")
 
     const startedAt = msgStore?.[sessionID]?.find((message) => message.id === messageID)?.time.created
-    if (startedAt === undefined) return log("缺少用户消息时间")
+    if (startedAt === undefined) return log("02 跳过：缺少用户消息时间")
     const childIDs = new Set(subtasks().filter((task) => task.status === "done" && task.subSessionID).map((task) => task.subSessionID))
     const sessions = [
       { sessionID, parts: [...(partStore?.[messageID] ?? []), ...assistantParts()] },
@@ -1451,12 +1457,14 @@ const stateStatus = state.status as string | undefined
     ]
     if (sessions.slice(1).some((child) => child.parts.some((part) =>
       part.type === "text" && part.text && parseAllArtifactsFromText(part.text).some((card) => card.type === "html"),
-    ))) return log("子任务走 HTML 归档")
+    ))) return log("02 跳过：子任务走 HTML 归档")
 
-    log(sessions.some(usedDeliverySkill) ? "目标技能调用成功" : "未找到成功调用，检查已有工程归属")
+    log("02 前置检查通过，已完成子任务数=" + childIDs.size)
+    log(sessions.some(usedDeliverySkill) ? "03 目标技能调用成功" : "03 未找到成功调用，检查已有工程归属")
     let current = true
     onCleanup(() => { current = false })
     void fastuiDeliveryNotice({
+      log,
       sessionID,
       messageID,
       workspaceDir,
@@ -1465,15 +1473,16 @@ const stateStatus = state.status as string | undefined
         const result = await findProject({ workspaceDir, sessionId: ownerSessionID, filePath })
         if (result.ok) return result
         if (ownerSessionID === sessionID) return
+        log("05 子任务未定位到工程，改查主会话")
         const root = await findProject({ workspaceDir, sessionId: sessionID, filePath })
         if (root.ok) return root
       },
     }).then((notice) => {
-      if (!current) return
-      if (!notice) return log("未识别到目标工程源码变更")
-      log("工程判定通过，检查本轮去重")
+      if (!current) return log("06 本次检查已失效：轮次数据更新或组件卸载")
+      if (!notice) return log("06 跳过：未识别到目标工程源码变更")
+      log("06 工程判定通过，工程数=" + notice.projects.length)
       notification.send(sessionID, notice.key)
-    }).catch((error) => console.warn("[Design WeLink] 读取工程交付变更失败", error))
+    }).catch(() => console.warn("[Design WeLink]", turn, "05 工程查询或通知回调异常"))
   })
 
   // 自动保存 artifact 到磁盘（生成时立即触发，不等待用户点击）

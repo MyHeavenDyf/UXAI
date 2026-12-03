@@ -31,6 +31,7 @@ export async function fastuiDeliveryNotice(input: {
   sessionID: string
   messageID: string
   workspaceDir: string
+  log?: (stage: string) => void
   sessions: readonly TurnSession[]
   resolveProject: (sessionID: string, filePath: string) => Promise<Project | undefined>
 }) {
@@ -41,9 +42,18 @@ export async function fastuiDeliveryNotice(input: {
   const projects = new Map<string, string>()
   for (const session of input.sessions) {
     const invokedInScope = activatedInRoot || usedDeliverySkill(session)
+    const log = (stage: string) => input.log?.(stage + " 会话=" + session.sessionID)
     const candidates = new Map<string, Array<Set<string>>>()
+    let fileRecords = 0
+    let shellCalls = 0
     for (const part of session.parts) {
       const toolInput = part.state?.input
+      if (part.type === "tool" && part.tool === "skill") {
+        const name = toolInput?.name
+        const label = typeof name === "string" && deliverySkills.has(name) ? name : "非目标或缺失"
+        log(`03 skill=${label} 状态=${part.state?.status}`)
+      }
+      if (part.type === "tool" && part.tool === "bash" && part.state?.status === "completed") shellCalls++
       const toolPath = toolInput?.filePath ?? toolInput?.filepath ?? toolInput?.path
       const wroteFile = part.type === "tool" && part.state?.status === "completed" &&
         /write|edit/i.test(part.tool ?? "") && typeof toolPath === "string"
@@ -64,6 +74,7 @@ export async function fastuiDeliveryNotice(input: {
       const scaffoldDirs = new Set(paths.map(pathKey).filter((path) => path.endsWith(marker))
         .map((path) => path.slice(0, -marker.length)))
 
+      fileRecords += paths.length
       for (const path of paths) {
         if (!pathKey(path).includes("/packages/portal/src/")) continue
         const sourceSteps = candidates.get(path) ?? []
@@ -71,14 +82,31 @@ export async function fastuiDeliveryNotice(input: {
         candidates.set(path, sourceSteps)
       }
     }
+    log(`04 完成的 bash 调用=${shellCalls} 文件变更记录=${fileRecords} packages/portal/src 候选文件=${candidates.size}`)
+    let index = 0
     for (const [path, sourceSteps] of candidates) {
+      const step = "05 文件#" + ++index + " "
+      log(step + "查询桌面工程归属")
       const project = await input.resolveProject(session.sessionID, path)
-      if (!project) continue
+      if (!project) {
+        log(step + "跳过：未找到所属工程")
+        continue
+      }
       // 续改一轮可以直接操作已有工程，不一定会再次加载技能。
-      if (!invokedInScope && (!project.skill || !deliverySkills.has(project.skill))) continue
+      if (!invokedInScope && (!project.skill || !deliverySkills.has(project.skill))) {
+        log(step + "跳过：调用与工程标记均未匹配目标技能")
+        continue
+      }
       const projectDir = pathKey(project.projectDir.replace(/\\/g, "/"))
-      if (!pathKey(path).startsWith(`${projectDir}/packages/portal/src/`)) continue
-      if (sourceSteps.every((dirs) => dirs.has(projectDir))) continue
+      if (!pathKey(path).startsWith(`${projectDir}/packages/portal/src/`)) {
+        log(step + "跳过：源码路径与工程不符")
+        continue
+      }
+      if (sourceSteps.every((dirs) => dirs.has(projectDir))) {
+        log(step + "跳过：只有模板初始化记录")
+        continue
+      }
+      log(step + (invokedInScope ? "通过：本轮调用目标技能" : "通过：续改目标技能工程"))
       projects.set(projectDir, project.name)
     }
   }

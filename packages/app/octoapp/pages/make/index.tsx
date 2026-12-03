@@ -211,6 +211,7 @@ function MakeContent() {
   const ml = useMakeLayout()
   const language = useLanguage()
   const settings = useSettings()
+  onMount(() => console.info("[Design WeLink] 00 Design 已加载 Semi 分步日志"))
   const fastuiNotification = {
     // 只处理打开 Design 后完成的轮次，避免浏览历史对话时补发。
     since: Date.now(),
@@ -2685,25 +2686,26 @@ const sessionMessagesLoaded = createMemo(() => {
   }
 
   function handleFastuiNotification(sessionID: string, key: string) {
-    if (!fastuiNotification.enabled()) return console.info("[Design WeLink] 推送已关闭")
-    if (fastuiNotificationReported.has(key) || fastuiNotificationsInFlight.has(key)) {
-      return console.info("[Design WeLink] 本轮已提交或正在发送", key)
-    }
+    const log = (stage: string) => console.info("[Design WeLink]", key, stage)
+    if (!fastuiNotification.enabled()) return log("07 跳过：推送已关闭")
+    if (fastuiNotificationReported.has(key)) return log("07 跳过：本轮已提交")
+    if (fastuiNotificationsInFlight.has(key)) return log("07 跳过：本轮正在发送")
+    log("07 去重通过")
     fastuiNotificationsInFlight.add(key)
-    const sessionTitle = sessionDisplayTitle(archiveRootSid(sessionID))
-
     void (async () => {
       try {
-        const result = await sendFastuiDeliveryNotification(sessionTitle)
+        const sessionTitle = sessionDisplayTitle(archiveRootSid(sessionID))
+        const result = await sendFastuiDeliveryNotification(sessionTitle, log)
         if (!result.success) {
-          console.warn("[Design WeLink] 通知失败，具体原因见页面提示", key)
+          console.warn("[Design WeLink]", key, "12 通知失败，详情见页面提示")
           showOctoToast({ title: "WeLink 推送失败", description: result.message })
           return
         }
         fastuiNotificationReported.add(key)
-        console.info("[Design WeLink] 服务端已受理", key)
+        log("12 服务端已受理，本轮已记录")
         showOctoToast({ title: "WeLink 通知已提交", description: "代码交付完成" })
       } catch (error) {
+        console.warn("[Design WeLink]", key, "12 通知流程异常，详情见页面提示")
         showOctoToast({ title: "WeLink 推送失败", description: error instanceof Error ? error.message : String(error) })
       } finally {
         fastuiNotificationsInFlight.delete(key)
