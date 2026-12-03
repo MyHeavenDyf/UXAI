@@ -87,9 +87,40 @@ export function uploadZipPackage(options: {
   })
 }
 
-export function sendFastuiDeliveryNotification(sessionTitle: string): Promise<AutoArchiveResult> {
-  // 纯通知模式省略 zipPackage，服务端发送没有跳转链接的 WeLink 消息。
-  return postArchivePackage({ title: welinkTitle(sessionTitle), content: welinkContent(sessionTitle, "").trimEnd() })
+export async function sendFastuiDeliveryNotification(sessionTitle: string): Promise<AutoArchiveResult> {
+  if (!isAssetLibraryLoggedIn()) return { success: false, message: "未登录" }
+  const baseUrl = assetUploadBaseUrl()
+  if (!baseUrl) return { success: false, message: "未配置推送服务地址" }
+
+  const accounts: string[] = []
+  try {
+    const account = JSON.parse(localStorage.getItem("userInfo") ?? "null")?.account
+    if (typeof account === "string" && account.trim()) accounts.push(account.trim())
+  } catch {
+    // 用户信息不可读时仍按接口约定提交空收件人列表。
+  }
+
+  const signal = AbortSignal.timeout(UPLOAD_PACKAGE_TIMEOUT_MS)
+  try {
+    const response = await fetch(`${baseUrl}/userResearch/rest.root/report/asset/sendNotice`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: welinkTitle(sessionTitle), content: welinkContent(sessionTitle, ""), accounts }),
+      signal,
+    })
+    if (!response.ok) return { success: false, message: `推送失败 (HTTP ${response.status})` }
+    const body = await response.json()
+    if ((body?.sucess ?? body?.success) !== true) {
+      return { success: false, message: body?.errorMessage || "推送服务未受理通知" }
+    }
+    const notice = typeof body.content === "string" ? JSON.parse(body.content) : body.content
+    if (String(notice?.code) !== "200") return { success: false, message: notice?.message || "应用号推送失败" }
+    return { success: true }
+  } catch (error) {
+    if (signal.aborted) return { success: false, message: "推送超时" }
+    if (error instanceof SyntaxError) return { success: false, message: "推送服务响应格式异常" }
+    return { success: false, message: "网络异常，请检查连接后重试" }
+  }
 }
 
 async function postArchivePackage(options: {
