@@ -40,7 +40,7 @@ if len(sys.argv) > 2: A = pathlib.Path(sys.argv[2]) / "assets"; CSSDIR, ICONJS =
 else: CSSDIR, ICONJS = HERE / "demo", HERE / "demo/icons.js"
 css = "\n".join((CSSDIR / f).read_text() for f in ("base.css", "ds.css", "display.css"))
 css = re.sub(r"@font-face\s*\{[^}]*\}", "", css).replace("url(../img/sidebar-bg.png)", "none")
-need = ["sec-overview", "sec-color", "sec-type", "sec-spacing", "sec-radius", "sec-shadow", "sec-component", "grid", "chev-down", "chevron-left", "ds-logo", "copy", "info", "search", "edit", "check", "close", "usage", "history", "spark", "sync", "chevron-right"]
+need = ["sec-overview", "sec-color", "sec-type", "sec-spacing", "sec-radius", "sec-shadow", "sec-component", "grid", "chev-down", "chevron-left", "ds-logo", "copy", "info", "search", "edit", "check", "close", "usage", "history", "spark", "sync", "chevron-right", "eye"]
 icons = json.loads(subprocess.run(["node", "-e", f'global.window={{}};require({json.dumps(str(ICONJS))});const I=window.ICONS;console.log(JSON.stringify(Object.fromEntries({json.dumps(need)}.map(k=>[k,I[k]||""]))))'], capture_output=True, text=True, check=True).stdout)
 CSS = css + "\n" + (HERE / "extra.css").read_text() + "\n" + (HERE / "manage.css").read_text()  # alpha 扩展：嵌入 Octo 时的管理模式样式
 JS = (HERE / "site.js").read_text().replace("</", "<\\/")

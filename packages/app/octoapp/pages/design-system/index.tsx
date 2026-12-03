@@ -20,7 +20,12 @@ type DsmItem = {
   linked?: number
   siteUrl?: string
   canManage?: boolean
+  /** 连后台模式：作者 = 这个设计系统的管理员（后台从权限平台查的名字和头像） */
+  authors?: { employeeId: string; name: string; avatar?: string }[]
 }
+
+/** 版本号按 1.0、1.1、1.2 显示：末位是 0 时省略 */
+const shortVersion = (v: number | string) => String(v).replace(/^(\d+\.\d+)\.0$/, "$1")
 
 type DsmApi = { dsmList?: () => Promise<DsmItem[]> }
 const desktop = () => (window as unknown as { api?: DsmApi }).api
@@ -40,7 +45,7 @@ const SearchIcon = () => (
 
 function Card(props: { item: DsmItem; onOpen: (item: DsmItem) => void }): JSX.Element {
   const status = () =>
-    !props.item.managed ? undefined : props.item.dirty ? "有未发布的修改" : props.item.version ? `V${props.item.version} · 已发布` : "尚未发布"
+    !props.item.managed ? undefined : props.item.dirty ? "有未发布的修改" : props.item.version ? `V${shortVersion(props.item.version)}` : "尚未发布"
   return (
     <button
       type="button"
@@ -72,8 +77,12 @@ function Card(props: { item: DsmItem; onOpen: (item: DsmItem) => void }): JSX.El
         {props.item.name}
       </div>
       <div class="mt-2 flex items-center gap-2 text-[14px] leading-5" style={{ color: "var(--octo-text-secondary, #666)" }}>
-        <img src="/design-system/avatar-author.png" alt="" class="h-4 w-4 rounded-full object-cover" />
-        <span class="truncate">{props.item.author || "—"}</span>
+        <img src={props.item.authors?.[0]?.avatar || "/design-system/avatar-author.png"} alt="" class="h-4 w-4 rounded-full object-cover" />
+        <span class="truncate" title={props.item.authors?.map((a) => a.name).join("、")}>
+          {props.item.authors?.length
+            ? `${props.item.authors[0].name}${props.item.authors.length > 1 ? ` 等 ${props.item.authors.length} 人` : ""}`
+            : props.item.author || "—"}
+        </span>
         <span class="ml-auto flex items-center gap-1">
           <Show when={props.item.managed} fallback={<><BulbIcon />{props.item.usage ?? 0}</>}>
             <span>已关联 {props.item.linked ?? 0}</span>

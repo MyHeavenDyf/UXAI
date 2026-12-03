@@ -606,7 +606,7 @@ export class DesignSystemStore {
       steps.push("✓ Agent 包自检通过（组件片段、页面骨架）")
       const dir = await this.syncSkill(id)
       if (dir) steps.push(`✓ 已安装到 Octo：${dir}`)
-      steps.push(`✓ 已发布 V${r.version}。所有选择该设计系统的 Make 会话（包括进行中的）下一次生成页面起使用新版本。`)
+      steps.push(`✓ 已发布 V${String(r.version).replace(/^(\d+\.\d+)\.0$/, "$1")}。所有选择该设计系统的 Make 会话（包括进行中的）下一次生成页面起使用新版本。`)
       return { steps, state: await this.state(id) }
     } catch (error) {
       const e = error as Error & { code?: string }

@@ -66,13 +66,13 @@ describe.skipIf(!ready)("管理页后端（ds-store）", () => {
     const { ["导航类/tabs"]: _drop, ...rest } = s.mappings
     const saved = await ds.saveDraft("gts", { mappings: rest, expectedRevision: s.revision })
     const r = await ds.publish("gts", { note: "解除页签关联", expectedRevision: saved.revision })
-    expect(r.steps.at(-1)).toContain("已发布 V3.0.1")
+    expect(r.steps.at(-1)).toContain("已发布 V3.1")
     expect(r.state.publishedMappings).toEqual(r.state.mappings)
     expect(readFileSync(path.join(config, "skill/gts-design-system/.ds-release"), "utf8").trim()).toBe("gts/r2")
     expect(JSON.parse(readFileSync(path.join(config, "skill/gts-design-system/mappings.json"), "utf8")).tabs).toBeUndefined()
-    expect(r.state.nextVersion).toBe("3.0.2")
+    expect(r.state.nextVersion).toBe("3.2.0")
     const again = await ds.publish("gts", { note: "重新发布", expectedRevision: r.state.revision })
-    expect(again.state.version).toBe("3.0.2") // republishing without changes is allowed, as before
+    expect(again.state.version).toBe("3.2.0") // republishing without changes is allowed, as before
   }, 90000)
 
   test("网站：外壳由 s7_site.py 生成（含管理模式），数据是草稿的试构建", async () => {
@@ -187,7 +187,7 @@ describe.skipIf(!ready)("管理页后端（ds-store）", () => {
     const r1 = s.releases[0].releaseId
     const e = await ds.saveEdits("gts", { expectedRevision: s.revision, tokens: { "radius-size-normal": { value: "6px" } } })
     const p = await ds.publish("gts", { note: "圆角", expectedRevision: e.revision })
-    expect(p.state.version).toBe("3.0.1")
+    expect(p.state.version).toBe("3.1.0")
     const back = await ds.rollback("gts", r1)
     expect(back.version).toBe("3.0.0")
     expect(back.releases.find((r: { current: boolean }) => r.current).releaseId).toBe(r1)

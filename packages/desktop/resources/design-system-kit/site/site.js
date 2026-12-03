@@ -30,7 +30,12 @@ const EMB=(()=>{const m=location.hash.match(/token=([\w-]+)/),id=(location.pathn
 const api=(p,body,method)=>fetch(p.startsWith("/api/")?p:`/api/ws/${encodeURIComponent(EMB.id)}${p}`,{method:method||(body?"POST":"GET"),cache:"no-store",headers:{"x-dsm-token":EMB.token,"content-type":"application/json"},body:body?JSON.stringify(body):undefined})
  .then(async r=>{const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||`请求失败（${r.status}）`);return j});
 const M=EMB?{editing:false,state:null,draft:{},edits:{tokens:{},components:{}},data:null}:null;
-if(EMB){try{M.state=await api("/state");M.draft={...M.state.mappings}}catch(e){M.error=e.message;M.state={name:D.name,mappings:{},publishedMappings:{},revision:0,canManage:false,pending:[]}}}
+if(EMB){try{M.state=await api("/state");M.draft={...M.state.mappings}}catch(e){M.error=e.message;M.state={name:D.name,mappings:{},publishedMappings:{},revision:0,canManage:false,pending:[]}}
+ /* 预览打点：每打开一次网站记一次（保存、发布后网站自己刷新的那一次不算）；单机版没有这个接口，失败忽略 */
+ if(sessionStorage.getItem("ds-self-reload"))sessionStorage.removeItem("ds-self-reload");
+ else api("/view",{}).then(r=>{if(r&&typeof r.views==="number"){M.state.views=r.views;if($("[data-head]"))renderHead()}}).catch(()=>{})}
+/* 版本号按 1.0、1.1、1.2 显示：末位是 0 时省略（内部仍是 x.y.z） */
+const VV=v=>{const m=/^(\d+)\.(\d+)\.(\d+)$/.exec(String(v??""));return m?(m[3]==="0"?`${m[1]}.${m[2]}`:String(v)):String(v??"")};
 
 /* ---- 组件预览里的 Token 变量：按 token.json 生成并注入每个预览 iframe，改 token.json 后预览同步变化 ----
    内网版：预览 iframe 加了 sandbox（运行在隔离的来源里，读不到本页的令牌、也不能以查看者身份调接口），
@@ -161,10 +166,14 @@ function changes(from,to){const keys=[...new Set([...Object.keys(from),...Object
  const label=k=>{const x=D.components.find(c=>c.key===k);return x?`${x.zh} ${x.name}`:k};
  return keys.map(k=>({k,label:label(k),kind:!to[k]?"解除关联":!from[k]?"新增关联":"更换关联",to:to[k]}))}
 
-function renderHead(){const s=M.state,n=Object.keys(cur()).length,dirty=!same(s.mappings,s.publishedMappings)||(s.changes||[]).length>0||!!s.unpublished;
+/* 作者 = 这个设计系统的管理员（后台按工号从权限平台查名字和头像）；多个管理员显示第一个「等 N 人」，悬停看全部 */
+function authorHtml(s){const a=s.authors||[];if(!a.length)return s.author?`<span>${esc(s.author)}</span>`:'<span class="dsd-none">暂无管理员</span>';
+ const f=a[0],av=f.avatar?`<img src="${esc(f.avatar)}" alt="">`:`<span class="dsd-av" aria-hidden="true">${esc(String(f.name||f.employeeId).slice(0,1))}</span>`;
+ return `<span class="dsd-author" title="${esc(a.map(x=>x.name===x.employeeId?x.name:`${x.name}（${x.employeeId}）`).join("、"))}">${av}<span>${esc(f.name||f.employeeId)}${a.length>1?` 等 ${a.length} 人`:""}</span></span>`}
+function renderHead(){const s=M.state,dirty=!same(s.mappings,s.publishedMappings)||(s.changes||[]).length>0||!!s.unpublished;
  $("[data-head]").innerHTML=`${EMB.inSession?"":`<div class="crumb"><button type="button" class="back" data-back aria-label="返回设计系统列表">${icon("chevron-left")}</button><button type="button" class="crumb-link" data-back>设计系统</button><span>/</span><span class="cur">${esc(s.name||D.name)}</span></div>`}
  <div class="dsd-title"><span class="ds-logo" style="background:${esc(D.logo)}">${icon("ds-logo")}</span><div><div class="dsd-name">${esc(s.name||D.name)}</div>
- <div class="dsd-meta">${esc(s.author||"")}${s.author?'<span class="bar"></span>':""}已关联设计组件 ${n} 个<span class="bar"></span>${s.version?`Agent 使用 V${s.version}`:"尚未发布到 Agent"}</div></div></div>
+ <div class="dsd-meta">${authorHtml(s)}${typeof s.views==="number"?`<span class="bar"></span><span class="dsd-views">${icon("eye")}预览 ${s.views} 次</span>`:""}<span class="bar"></span><span>${s.version?`V${VV(s.version)}`:"未发布"}</span></div></div></div>
  <div class="dsd-actions">${!s.canManage?"":M.editing?`<span class="ver-chip editing">编辑中${editCount()?` · ${editCount()} 处修改`:""}</span><button class="btn btn-text" data-act="cancel">取消</button><button class="btn btn-primary" data-act="done">${icon("check")}完成</button>`
  :`${(s.changes||[]).length?`<button class="btn btn-text" data-act="changes">${icon("sync")}变更 ${s.changes.length}</button>`:""}${(s.releases||[]).length?`<button class="btn btn-text" data-act="history">${icon("history")}版本历史</button>`:""}<button class="btn btn-text" data-act="edit">${icon("edit")}编辑</button>${EMB.inSession?"":`<button class="btn btn-text" data-act="agent">${icon("spark")}用 Agent 编辑</button>`}<button class="btn btn-primary" data-act="publish">${dirty||!s.version?"发布":"重新发布"}</button>`}</div>`;
  const bar=$("[data-editbar]");bar.hidden=!M.editing&&!M.error;
@@ -172,7 +181,7 @@ function renderHead(){const s=M.state,n=Object.keys(cur()).length,dirty=!same(s.
  const pb=$("[data-pendbar]"),np=(s.pending||[]).length;pb.hidden=!s.canManage||!np||M.editing;
  pb.innerHTML=np?`${icon("info")}<span>有 ${np} 项 Agent 提交的修改等待确认</span><button class="btn btn-text" data-act="pending">查看</button>`:""}
 /* ---- W10：表单编辑。进入编辑模式时取草稿数据；改动先记在 M.edits，点「完成」一起校验、写入草稿 ---- */
-function reloadKeep(){history.replaceState(null,"",`${location.pathname}#token=${EMB.token}${EMB.inSession?"&in=session":""}`);location.reload()}
+function reloadKeep(){sessionStorage.setItem("ds-self-reload","1");history.replaceState(null,"",`${location.pathname}#token=${EMB.token}${EMB.inSession?"&in=session":""}`);location.reload()}
 /* ---- W11：改名、停用、删除。结构性修改立即写入草稿（不和表单修改合并），之后刷新网站 ---- */
 async function structural(body,ok){if(editCount()){toast("先点「完成」保存或「取消」当前修改，再改名 / 停用 / 删除");return false}
  try{M.state=await api("/structure",{...body,expectedRevision:M.state.revision});toast(ok);setTimeout(reloadKeep,700);return true}catch(e){toast(e.message);return false}}
@@ -191,7 +200,7 @@ document.addEventListener("click",e=>{const b=e.target.closest&&e.target.closest
 const typeOfProp=p=>/color|background|fill|stroke|outline-color|border(-[a-z]+)?$/.test(p)&&!/width|radius|style/.test(p)?"color":/shadow/.test(p)?"shadow":/font-family/.test(p)?"fontFamily":/font-weight/.test(p)?"fontWeight":"dimension";
 function tokenOptions(type,selected,exclude){const d=M.data;return Object.entries(d.tokens).filter(([n,t])=>n!==exclude&&(t.type===type||type==="dimension"&&t.type==="number")).sort((a,b)=>a[0].localeCompare(b[0])).map(([n,t])=>`<option value="${esc(n)}" ${n===selected?"selected":""}>${esc(n)}　${esc(t.resolved)}</option>`).join("")}
 function openTokenEditor(n){const d=M.data,t=d.tokens[n],cur=M.edits.tokens[n]||{},useRef=cur.ref!==undefined?true:cur.value!==undefined?false:!!t.ref;
- const aliasNote=Object.entries(d.aliases||{}).filter(([,a])=>a.to===n).map(([o,a])=>`旧名 ${esc(o)} 保留到 V${esc(a.until)} 之前`).join("；");
+ const aliasNote=Object.entries(d.aliases||{}).filter(([,a])=>a.to===n).map(([o,a])=>`旧名 ${esc(o)} 保留到 V${esc(VV(a.until))} 之前`).join("；");
  const g=(d.groups||[]).find(x=>x.id===t.group),kind={color:"颜色",typography:"字体",spacing:"间距",radius:"圆角",shadow:"阴影"}[g&&g.category]||"Token";
  const m=modal({title:`编辑${kind} · ${n}`,body:`${infoBar(`${g&&g.label&&!g.label.startsWith(kind)?`${esc(g.label)} · `:""}当前 ${esc(t.resolved)} · 被 ${t.usedBy.components} 个组件、${t.usedBy.tokens} 个 Token 引用。确定后预览，「完成」时保存${aliasNote?`；${aliasNote}`:""}`)}<div class="ed-fields">
   <label class="full">命名<span style="display:flex;gap:8px"><input data-newname value="${esc(n)}" style="flex:1"><button type="button" class="btn btn-ghost" data-rename disabled>改名</button></span></label>
@@ -235,9 +244,12 @@ function styleView(st){st=st||{own:[],shared:[]};
  return `${grp("组件样式","",st.own,false)}${grp("公共样式","",st.shared,true)}`}
 /* 编辑组件右侧：基础信息（名称、分类、类名、状态、Pixso 设计稿）/ 用法说明（先看，点编辑图标整体编辑；发布后给 Agent 看）/ 代码示意（引用的 Token） */
 function componentPanes(k,el,group){const d=M.data&&M.data.components[k];if(!d)return null;const cur=M.edits.components[k]||{},dep=d.status==="deprecated";
+ /* 停用 / 恢复：开关只改这个弹窗里的状态，点「保存」后和其他修改一起暂存，「完成」时写入草稿 */
+ let st=cur.status||d.status||"stable";const stHint=()=>st===d.status?"":st==="deprecated"?"保存后停用：样式保留，旧页面不受影响；发布后 Agent 不再使用它":"保存后恢复使用";
  const docs=cur.docs||d.docs,lines=a=>(a||[]).join("\n"),ul=x=>(x||[]).length?`<ul>${x.map(t=>`<li>${esc(t)}</li>`).join("")}</ul>`:'<p class="unsaid">无</p>';
  const info=`<div data-pane="info"><dl class="ce-kv"><dt>名称</dt><dd>${esc(d.name)} <span class="ce-muted">${esc(d.enName)}</span></dd><dt>分类</dt><dd>${group&&!isFlat(D.components)?esc(group):'<span class="ce-muted0">暂无分类</span>'}</dd>
-  <dt>状态</dt><dd><span class="ce-inline"><button type="button" role="switch" aria-checked="${!dep}" class="ce-switch ${dep?"":"on"}" data-sop="${dep?"restore":"deprecate"}" title="${dep?"恢复使用":"停用"}"><i></i></button><span class="ce-muted0">${dep?"已停用":"使用中"}</span>${dep?`<button type="button" class="ce-link danger" data-sop="delete" ${d.deprecationPublished?"":'disabled title="停用发布后才能删除"'}>删除</button>`:""}</span></dd></dl>
+  <dt>状态</dt><dd><span class="ce-inline"><button type="button" role="switch" aria-checked="${st!=="deprecated"}" class="ce-switch ${st==="deprecated"?"":"on"}" data-st title="${st==="deprecated"?"恢复使用":"停用"}"><i></i></button><span class="ce-muted0" data-st-label>${st==="deprecated"?"已停用":"使用中"}</span>${dep&&st==="deprecated"?`<button type="button" class="ce-link danger" data-sop="delete" ${d.deprecationPublished?"":'disabled title="停用发布后才能删除"'}>删除</button>`:""}</span></dd></dl>
+  <p class="ce-st-hint" data-st-hint ${stHint()?"":"hidden"}>${esc(stHint())}</p>
   <h4 class="ce-h">Pixso 设计稿</h4></div>`;
  const text=`<div data-pane="docs" style="display:none"><div data-docs-view><button type="button" class="ce-edit btn-edit" data-docs-edit>编辑</button>
   <div class="pd-doc"><h4>简介</h4><p>${esc(docs.summary)||'<span class="unsaid">无</span>'}</p><h4>适用场景</h4>${ul(docs.use)}<h4>禁止用法</h4>${ul(docs.dont)}</div></div>
@@ -252,21 +264,23 @@ function componentPanes(k,el,group){const d=M.data&&M.data.components[k];if(!d)r
  body.addEventListener("click",async e=>{
   if(e.target.closest("[data-docs-edit]")){$("[data-docs-view]",body).hidden=true;$("[data-docs-form]",body).hidden=false;$("[data-sum]",body).focus();return}
   if(e.target.closest("[data-docs-cancel]")){$("[data-sum]",body).value=docs.summary||"";$("[data-use]",body).value=lines(docs.use);$("[data-dont]",body).value=lines(docs.dont);$("[data-docs-form]",body).hidden=true;$("[data-docs-view]",body).hidden=false;fire();return}
+  const sw=e.target.closest("[data-st]");if(sw){st=st==="deprecated"?"stable":"deprecated";const on=st!=="deprecated";
+   sw.classList.toggle("on",on);sw.setAttribute("aria-checked",String(on));sw.title=on?"停用":"恢复使用";$("[data-st-label]",body).textContent=on?"使用中":"已停用";
+   const h=$("[data-st-hint]",body);h.textContent=stHint();h.hidden=!stHint();const del=$('[data-sop="delete"]',body);if(del)del.hidden=on;fire();return}
   const b=e.target.closest("[data-sop]");if(!b)return;const op=b.dataset.sop;
   if(op==="rename-class"){const to=$("[data-newclass]",body).value.trim();if(!to||to===d.rootClass)return toast("先填新类名");if(!confirm(`把类名 ${d.rootClass} 改为 ${to}？旧类名在下一个主版本前仍可用。`))return;await structural({op,component:d.id,from:d.rootClass,to},"类名已改")}
-  else if(op==="deprecate"||op==="restore"){if(op==="deprecate"&&!confirm(`停用 ${d.name}？样式保留，旧页面不受影响；发布后 Agent 不再使用它。`))return;await structural({op:"status",component:d.id,status:op==="deprecate"?"deprecated":"stable"},op==="deprecate"?"已停用":"已恢复")}
   else if(op==="delete"){if(!confirm(`删除 ${d.name}？发布后版本号升主版本。`))return;await structural({op:"delete",component:d.id},"已删除")}});
  body.addEventListener("click",e=>{const b=e.target.closest("[data-tab]");if(!b)return;$$("[data-tab]",body).forEach(x=>x.classList.toggle("on",x===b));$$("[data-pane]",body).forEach(p=>p.style.display=p.dataset.pane===b.dataset.tab?"":"none")});
  const collect=()=>{const decls=[];
   const split=t=>t.split("\n").map(x=>x.trim()).filter(Boolean),nd={summary:$("[data-sum]",body).value.trim(),use:split($("[data-use]",body).value),dont:split($("[data-dont]",body).value)};
-  const docsChanged=JSON.stringify(nd)!==JSON.stringify({summary:d.docs.summary,use:d.docs.use,dont:d.docs.dont||[]});return {decls,docs:docsChanged?nd:undefined}};
- const dirty=()=>{const c=collect(),was=M.edits.components[k];return c.decls.length>0||!!c.docs||!!was};
- const apply=()=>{const c=collect();if(c.docs&&!c.docs.summary){toast("简介不能为空");return false}if(c.decls.length||c.docs)M.edits.components[k]={...(c.decls.length?{decls:c.decls}:{}),...(c.docs?{docs:c.docs}:{})};else delete M.edits.components[k];return true};
+  const docsChanged=JSON.stringify(nd)!==JSON.stringify({summary:d.docs.summary,use:d.docs.use,dont:d.docs.dont||[]});return {decls,docs:docsChanged?nd:undefined,status:st!==(d.status||"stable")?st:undefined}};
+ const dirty=()=>{const c=collect(),was=M.edits.components[k];return c.decls.length>0||!!c.docs||!!c.status||!!was};
+ const apply=()=>{const c=collect();if(c.docs&&!c.docs.summary){toast("简介不能为空");return false}if(c.decls.length||c.docs||c.status)M.edits.components[k]={...(c.decls.length?{decls:c.decls}:{}),...(c.docs?{docs:c.docs}:{}),...(c.status?{status:c.status,statusOf:d.id}:{})};else delete M.edits.components[k];return true};
  return {dirty,apply,watch:fn=>body.addEventListener("input",fn)||body.addEventListener("change",fn)}}
 /* 变更与版本历史；管理员可回滚到历史版本（只移动指针，所有会话下一次生成起使用该版本） */
 function openHistory(tab){const s=M.state,fmt=t=>new Date(t).toLocaleString();
  const ch=(s.changes||[]).map(c=>`<li><b>${esc(c.summary||c.kind)}</b><span style="color:#888;font-size:12px"> · ${esc(c.by)} · ${esc(fmt(c.at))}</span></li>`).join("");
- const rel=[...(s.releases||[])].reverse().map(r=>`<div style="border:1px solid #eee;border-radius:8px;padding:10px 14px;margin:0 0 10px"><div style="display:flex;justify-content:space-between;align-items:center"><b>V${esc(r.version)}${r.current?' <span class="ver-chip" style="margin-left:6px">当前</span>':""}</b>${!r.current&&s.canManage?`<button class="btn btn-ghost" data-rb="${esc(r.releaseId)}" data-v="${esc(r.version)}">回滚到此版本</button>`:""}</div><div style="color:#888;font-size:12px;margin:4px 0">${esc(fmt(r.at))}${r.by?` · ${esc(r.by)}`:""} · ${esc(r.note||"")}</div>${(r.changes||[]).length?`<ul style="margin:4px 0 0 18px;font-size:12px">${r.changes.map(c=>`<li>${esc(c.summary||c.kind)}</li>`).join("")}</ul>`:""}</div>`).join("");
+ const rel=[...(s.releases||[])].reverse().map(r=>`<div style="border:1px solid #eee;border-radius:8px;padding:10px 14px;margin:0 0 10px"><div style="display:flex;justify-content:space-between;align-items:center"><b>V${esc(VV(r.version))}${r.current?' <span class="ver-chip" style="margin-left:6px">当前</span>':""}</b>${!r.current&&s.canManage?`<button class="btn btn-ghost" data-rb="${esc(r.releaseId)}" data-v="${esc(VV(r.version))}">回滚到此版本</button>`:""}</div><div style="color:#888;font-size:12px;margin:4px 0">${esc(fmt(r.at))}${r.by?` · ${esc(r.by)}`:""} · ${esc(r.note||"")}</div>${(r.changes||[]).length?`<ul style="margin:4px 0 0 18px;font-size:12px">${r.changes.map(c=>`<li>${esc(c.summary||c.kind)}</li>`).join("")}</ul>`:""}</div>`).join("");
  const m=modal({title:tab==="changes"?"自上次发布以来的变更":"版本历史",wide:true,body:tab==="changes"?(ch?`<ul style="margin:0 0 0 18px;line-height:2">${ch}</ul>`:"<p>没有未发布的变更。</p>"):(rel||"<p>还没有发布过。</p>"),foot:`<button class="btn btn-ghost" data-x>关闭</button>`});$("[data-x]",m.el).onclick=m.close;
  m.el.addEventListener("click",async e=>{const b=e.target.closest("[data-rb]");if(!b)return;if(!confirm(`回滚到 V${b.dataset.v}？所有会话下一次生成起使用这个版本，草稿不变。`))return;b.disabled=true;
   try{M.state=await api("/rollback",{releaseId:b.dataset.rb});toast(`已回滚到 V${b.dataset.v}`);m.close();renderHead()}catch(err){b.disabled=false;toast(err.message)}})}
@@ -373,17 +387,22 @@ async function openEditor(k){const x=D.components.find(c=>c.key===k);if(!x)retur
 
 async function done(){const b=$('[data-act="done"]');b.disabled=true;
  const content=Object.keys(M.edits.tokens).length+Object.keys(M.edits.components).length;
- try{M.state=await api("/edits",{expectedRevision:M.state.revision,mappings:M.draft,tokens:M.edits.tokens,components:M.edits.components},"PUT");M.draft={...M.state.mappings};M.edits={tokens:{},components:{}};M.data=null;setEditing(false);toast("已保存到设计系统草稿");if(content)setTimeout(reloadKeep,600)}
+ /* 停用 / 恢复走结构性修改接口，其余内容修改走 /edits；先存内容，再逐个改状态 */
+ const statuses=Object.values(M.edits.components).filter(c=>c.status).map(c=>({component:c.statusOf,status:c.status}));
+ const comps=Object.fromEntries(Object.entries(M.edits.components).map(([k,{status,statusOf,...rest}])=>[k,rest]).filter(([,v])=>Object.keys(v).length));
+ try{M.state=await api("/edits",{expectedRevision:M.state.revision,mappings:M.draft,tokens:M.edits.tokens,components:comps},"PUT");
+  for(const x of statuses)M.state=await api("/structure",{op:"status",component:x.component,status:x.status,expectedRevision:M.state.revision});
+  M.draft={...M.state.mappings};M.edits={tokens:{},components:{}};M.data=null;setEditing(false);toast("已保存到设计系统草稿");if(content)setTimeout(reloadKeep,600)}
  catch(e){b.disabled=false;toast(e.message)}}
 function cancel(){if(editCount()&&!confirm("放弃本次编辑的修改？"))return;const previewed=Object.keys(M.edits.tokens).length;M.draft={...M.state.mappings};M.edits={tokens:{},components:{}};setEditing(false);if(previewed)reloadKeep()}
 function publish(){const list=M.state.changes||[],risky=list.filter(c=>c.kind==="delete"||c.kind==="rename"),pend=(M.state.pending||[]).length;
- const m=modal({title:"发布设计系统",body:`${infoBar(`${M.state.version?`V${M.state.version} → V${M.state.nextVersion||M.state.version+1}`:`首次发布 V${M.state.nextVersion||1}`}。发布后所有会话下一次生成时使用新版本${list.length?"":M.state.unpublished?"；当前是回滚后的旧版本，发布后改用草稿内容":"；草稿和当前版本相同，会用当前工具包重新生成"}`)}${risky.length?infoBar(`删除 / 改名 ${risky.length} 项，升主版本${risky.some(c=>c.kind==="rename")?"；旧名在下一个主版本内保留":""}${risky.some(c=>c.kind==="delete")?"；旧页面里已删组件将没有样式":""}`,"warn"):""}${pend?infoBar(`还有 ${pend} 项 Agent 修改待确认，不随本次发布`,"warn"):""}
+ const m=modal({title:"发布设计系统",body:`${infoBar(`${M.state.version?`V${VV(M.state.version)} → V${VV(M.state.nextVersion)||"?"}`:`首次发布 V${VV(M.state.nextVersion)||"1.0"}`}。发布后所有会话下一次生成时使用新版本${list.length?"":M.state.unpublished?"；当前是回滚后的旧版本，发布后改用草稿内容":"；草稿和当前版本相同，会用当前工具包重新生成"}`)}${risky.length?infoBar(`删除 / 改名 ${risky.length} 项，升主版本${risky.some(c=>c.kind==="rename")?"；旧名在下一个主版本内保留":""}${risky.some(c=>c.kind==="delete")?"；旧页面里已删组件将没有样式":""}`,"warn"):""}${pend?infoBar(`还有 ${pend} 项 Agent 修改待确认，不随本次发布`,"warn"):""}
   ${list.length?`<p style="font-size:13px;margin:8px 0 4px">本次包含 ${list.length} 项变更：</p><ul class="pub-list">${list.map(c=>`<li><b>${esc(c.summary||c.kind)}</b> <span style="color:#888">· ${esc(c.by)}</span></li>`).join("")}</ul>`:""}
   <input class="pub-note" data-note maxlength="200" placeholder="发布说明（选填）"><div class="pub-steps" data-steps hidden></div>`,
   foot:`<button class="btn btn-ghost" data-no>取消</button><button class="btn btn-primary" data-ok>发布</button>`});
  $("[data-no]",m.el).onclick=m.close;
  $("[data-ok]",m.el).onclick=async()=>{const ok=$("[data-ok]",m.el),steps=$("[data-steps]",m.el);ok.disabled=true;$("[data-no]",m.el).disabled=true;ok.innerHTML='<span class="spin"></span> 发布中';steps.hidden=false;steps.className="pub-steps";steps.textContent="正在生成 Agent 版设计系统包并校验…";
-  try{const r=await api("/publish",{note:$("[data-note]",m.el).value.trim(),expectedRevision:M.state.revision});M.state=r.state;M.draft={...M.state.mappings};steps.textContent=r.steps.join("\n");ok.textContent="完成";ok.disabled=false;ok.onclick=m.close;renderHead();refreshMaps();toast(`已发布 V${M.state.version}`)}
+  try{const r=await api("/publish",{note:$("[data-note]",m.el).value.trim(),expectedRevision:M.state.revision});M.state=r.state;M.draft={...M.state.mappings};steps.textContent=r.steps.join("\n");ok.textContent="完成";ok.disabled=false;ok.onclick=m.close;renderHead();refreshMaps();toast(`已发布 V${VV(M.state.version)}`)}
   catch(e){steps.className="pub-steps error";steps.textContent=e.message;ok.textContent="重试";ok.disabled=false;$("[data-no]",m.el).disabled=false}}}
 
 if(M){

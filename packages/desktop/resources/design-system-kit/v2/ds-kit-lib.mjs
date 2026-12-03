@@ -10571,9 +10571,7 @@ class Store {
     const [M, m, p] = SEMVER2.exec(last).slice(1).map(Number);
     if (since.some((c) => c.kind === "delete" || c.kind === "rename"))
       return `${M + 1}.0.0`;
-    if (since.some((c) => c.kind === "create" || c.kind === "import" || c.kind === "deprecate"))
-      return `${M}.${m + 1}.0`;
-    return `${M}.${m}.${p + 1}`;
+    return `${M}.${m + 1}.0`;
   }
   lastPublishedRevision(id) {
     const ids = this.releaseIds(id);

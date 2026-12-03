@@ -249,6 +249,13 @@
 .ce-muted{color:var(--text-3);margin-left:4px}
 .ce-kv code{font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--fill-1);padding:1px 6px;border-radius:6px}
 .ce-inline{display:inline-flex;align-items:center;gap:10px}.ce-inline[hidden]{display:none}
+/* 开关和「使用中」与左侧「状态」垂直居中：dd 里的行内弹性盒会多出行高，改成块级弹性盒 */
+.ce-kv dd>.ce-inline{display:flex;min-height:24px}.ce-kv dt{line-height:24px}
+.ce-st-hint{margin:-12px 0 20px 68px;font-size:12px;line-height:18px;color:#B25E00}.ce-st-hint[hidden]{display:none}
+/* 头部：作者（头像 + 名字）｜预览 N 次｜版本 */
+.dsd-author{display:inline-flex;align-items:center;gap:6px;min-width:0}
+.dsd-av{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border-radius:50%;background:var(--brand);color:#fff;font-size:10px;line-height:1;flex:none}
+.dsd-views{display:inline-flex;align-items:center;gap:4px}.dsd-none{color:var(--text-3)}
 .ce-inline input{height:30px;width:180px;border:1px solid var(--border-1);border-radius:8px;padding:0 10px;font:inherit;font-size:13px;outline:0}.ce-inline input:focus{border-color:var(--brand)}
 .ce-ic{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border:0;border-radius:8px;background:none;color:var(--text-2);cursor:pointer}
 .ce-ic:hover{background:var(--fill-1);color:var(--brand)}.ce-ic .ic{width:16px;height:16px}

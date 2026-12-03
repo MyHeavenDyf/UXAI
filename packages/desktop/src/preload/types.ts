@@ -16,6 +16,8 @@ export type DsmItem = {
   dirty?: boolean
   linked?: number
   siteUrl?: string
+  /** 连后台模式：作者 = 这个设计系统的管理员（后台从权限平台查的名字和头像） */
+  authors?: { employeeId: string; name: string; avatar?: string }[]
 }
 export type DsmImportResult = {
   steps: string[]
