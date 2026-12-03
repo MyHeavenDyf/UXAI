@@ -2,26 +2,26 @@ import type { Hooks, PluginInput } from "@opencode-ai/plugin"
 
 const CACHE_DURATION = 60_000
 const REMOVED_PROVIDER_IDS = new Set(["opencode", "bpit"])
-let modelsApi: { source: "http" | "local"; url?: string; token?: string; thirdToken?: string; account?: string } | undefined
+let modelsApi: { source: "http" | "local"; url?: string; token?: string; thirdToken?: string; account?: string; userId?: string } | undefined
 let cache: { api: Record<string, unknown>; expires: number } | undefined
 let loading: Promise<Record<string, unknown> | undefined> | undefined
 
-export function configureModelsApi(input: { source?: string; url?: string; token?: string; thirdToken?: string; account?: string }) {
+export function configureModelsApi(input: { source?: string; url?: string; token?: string; thirdToken?: string; account?: string; userId?: string }) {
   const source = input.source === "local" ? "local" : "http"
   if (source === "local") {
     cache = undefined
-    modelsApi = { source, token: input.token, thirdToken: input.thirdToken, account: input.account }
+    modelsApi = { source, token: input.token, thirdToken: input.thirdToken, account: input.account, userId: input.userId }
     return
   }
   if (!input.url) {
     cache = undefined
-    modelsApi = { source, token: input.token, thirdToken: input.thirdToken, account: input.account }
+    modelsApi = { source, token: input.token, thirdToken: input.thirdToken, account: input.account, userId: input.userId }
     return
   }
   try {
     const url = new URL(input.url)
     if (url.protocol !== "http:" && url.protocol !== "https:") return
-    const next = { source, url: url.toString(), token: input.token, thirdToken: input.thirdToken, account: input.account } as const
+    const next = { source, url: url.toString(), token: input.token, thirdToken: input.thirdToken, account: input.account, userId: input.userId } as const
     if (
       modelsApi?.source !== next.source ||
       modelsApi.url !== next.url ||
@@ -43,6 +43,7 @@ export function configureModelsApiHeaders(headers: Record<string, string | undef
     token: headers.uiplustoken,
     thirdToken: headers["x-auth-token"],
     account: headers["x-opencode-w3-account"],
+    userId: headers["x-opencode-user-id"],
   })
 }
 
@@ -212,6 +213,7 @@ export async function ModelHeadersPlugin(_input: PluginInput): Promise<Hooks> {
           modelsApi?.thirdToken,
         ),
         modelsApi?.token ? { uiplustoken: modelsApi.token } : {},
+        input.provider?.source === "remote" && modelsApi?.userId ? { Authorization: modelsApi.userId } : {},
       )
     },
   }

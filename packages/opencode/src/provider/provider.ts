@@ -2047,13 +2047,10 @@ const layer: Layer.Layer<
         options["fetch"] = async (input: any, init?: BunFetchRequestInit) => {
           const fetchFn = customFetch ?? fetch
           const opts = init ?? {}
-          if (model.api.npm === "@ai-sdk/openai-compatible") {
+          if (model.api.npm === "@ai-sdk/openai-compatible" && typeof options.apiKey === "string" && options.apiKey.trim()) {
             const headers = new Headers(opts.headers)
-            const authorization = headers.get("authorization")
-            if (authorization?.startsWith("Bearer ")) {
-              headers.set("Ascend-Authorization", authorization)
-              opts.headers = headers
-            }
+            headers.set("Ascend-Authorization", options.apiKey.trim())
+            opts.headers = headers
           }
           const chunkAbortCtl = typeof chunkTimeout === "number" && chunkTimeout > 0 ? new AbortController() : undefined
 

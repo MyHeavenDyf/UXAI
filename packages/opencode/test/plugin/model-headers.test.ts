@@ -110,3 +110,20 @@ test("adds thirdToken to model conversation headers", async () => {
   expect(headers).toEqual({ "X-Auth-Token": "third-token" })
   expect(Object.keys(model.headers)).toEqual([])
 })
+
+test("uses the latest userId as raw Authorization and clears it after logout", async () => {
+  const hook = (await ModelHeadersPlugin(undefined as never))["chat.headers"]
+  const input = { provider: { source: "remote" }, model: { providerID: "ascend", id: "model", api: { id: "model" }, headers: {} } }
+  for (const userId of ["user-uuid", "next-user", undefined]) {
+    configureModelsApiHeaders({
+      "x-opencode-models-api-source": "local",
+      "x-opencode-user-id": userId,
+    })
+    const headers: Record<string, string> = {}
+    await hook?.(input as never, { headers } as never)
+    expect(headers).toEqual(userId ? { Authorization: userId } : {})
+    const custom: Record<string, string> = {}
+    await hook?.({ ...input, provider: { source: "config" } } as never, { headers: custom } as never)
+    expect(custom).toEqual({})
+  }
+})
