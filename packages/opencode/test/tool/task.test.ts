@@ -555,7 +555,7 @@ describe("tool.task collab", () => {
               (rule) =>
                 rule.permission === "edit" &&
                 rule.action === "allow" &&
-                rule.pattern === `.octo/${chat.id}/shared/**`,
+                rule.pattern === "collab/**",
             ),
           ).toBe(true)
         }),
@@ -944,7 +944,7 @@ describe("tool.task collab", () => {
 
         // pages 目录已存在(并行页产物),但 home.html 缺失 → expected 命中给出精确反馈
         yield* fs.writeWithDirs(
-          path.join(test.directory, ".octo", chat.id, "shared", "artifacts", "pages", "other.html"),
+          path.join(test.directory, "collab", "pages", "other.html"),
           "<html></html>",
         )
         const result = yield* def.execute(
