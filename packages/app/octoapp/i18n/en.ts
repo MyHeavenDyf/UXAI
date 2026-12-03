@@ -1068,6 +1068,14 @@ export const dict = {
   "settings.mcp.form.err.homepage": "Homepage must be a valid http/https URL",
   "settings.mcp.form.err.docs": "Docs must be a valid http/https URL",
 
+  "settings.memory.title": "Memory",
+  "settings.memory.description":
+    "Cross-session memory automatically extracts valuable notes from your sessions and injects them as reference in new sessions. Memory is scoped per project directory.",
+  "settings.memory.section.settings": "Settings",
+  "settings.memory.enabled.title": "Enable memory",
+  "settings.memory.enabled.description":
+    "When enabled, memories are extracted while sessions are idle and injected when a new session starts (default: enabled).",
+
   // jk-j60099994-replace-with-dyf-bridge-i18n-en-start
   // jk-j60099994-replace-with-dyf-bridge-i18n-en-end
 

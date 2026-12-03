@@ -937,6 +937,13 @@ export const dict = {
   "settings.mcp.form.err.homepage": "主页链接必须是合法的 http/https URL",
   "settings.mcp.form.err.docs": "文档链接必须是合法的 http/https URL",
 
+  "settings.memory.title": "记忆管理",
+  "settings.memory.description":
+    "跨会话记忆会在会话中自动提取有价值的信息并保存,在新会话开始时作为参考注入。记忆按项目目录独立保存。",
+  "settings.memory.section.settings": "功能设置",
+  "settings.memory.enabled.title": "启用记忆",
+  "settings.memory.enabled.description": "开启后会在会话空闲时自动提取记忆,并在新会话开始时注入参考(默认开启)。",
+
   // jk-j60099994-replace-with-dyf-bridge-i18n-zh-start
   // jk-j60099994-replace-with-dyf-bridge-i18n-zh-end
 
