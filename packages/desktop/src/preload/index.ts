@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron"
 // jk-j60099994-replace-with-dyf-bridge-preload-import-start
-import type { DownloadSavePathInfo, ElectronAPI, InitStep, SessionTransferProgress, SqliteMigrationProgress } from "./types"
+import type { AsrResultEvent, DownloadSavePathInfo, ElectronAPI, InitStep, SessionTransferProgress, SqliteMigrationProgress } from "./types"
 // jk-j60099994-replace-with-dyf-bridge-preload-import-end
 
 const api: ElectronAPI = {
@@ -68,6 +68,16 @@ const api: ElectronAPI = {
   openFilePicker: (opts) => ipcRenderer.invoke("open-file-picker", opts),
   saveFilePicker: (opts) => ipcRenderer.invoke("save-file-picker", opts),
   openLink: (url) => ipcRenderer.send("open-link", url),
+  getMicAccess: () => ipcRenderer.invoke("get-mic-access"),
+  askMicAccess: () => ipcRenderer.invoke("ask-mic-access"),
+  startAsr: () => ipcRenderer.invoke("asr-start"),
+  feedAsrChunk: (chunk) => ipcRenderer.invoke("asr-feed", chunk),
+  finishAsr: (chunk) => ipcRenderer.invoke("asr-finish", chunk),
+  onAsrResult: (cb) => {
+    const handler = (_: unknown, event: AsrResultEvent) => cb(event)
+    ipcRenderer.on("asr-result", handler)
+    return () => ipcRenderer.removeListener("asr-result", handler)
+  },
   openPath: (path, app) => ipcRenderer.invoke("open-path", path, app),
   fastuiPreviewOpen: (target) => ipcRenderer.invoke("fastui-preview-open", target),
   fastuiPreviewRestart: (target) => ipcRenderer.invoke("fastui-preview-restart", target),

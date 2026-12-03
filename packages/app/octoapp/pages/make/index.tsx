@@ -7,6 +7,7 @@ import { AddonMenu } from "./components/addon-menu"
 import { DesignStrategyIcon } from "./components/addon-menu/icons"
 import { encodeAssetUrl, getAssetDisplayName, hasAssetParseSource, isAssetArchiveDocPath, joinUrl } from "./components/addon-menu/asset-library"
 import { showOctoToast } from "./components/octo-toast"
+import { createVoiceInput, VoiceInputButton, VoiceWave } from "./components/voice-input"
 import { type PanelSkill, type SkillConfig, lookupDisplayName } from "./components/skill-config-types"
 import { loadSkillsFromPanel } from "@/utils/skill-config"
 import { lastSessionUserMessage, syncSessionModel } from "@/pages/session/session-model-helpers"
@@ -1914,8 +1915,8 @@ const sessionMessagesLoaded = createMemo(() => {
   const [slashState, setSlashState] = createSignal<{ query: string; cursor: number } | null>(null)
   const [slashIndex, setSlashIndex] = createSignal(0)
   let textareaRef!: HTMLTextAreaElement
-  let proseMirrorRef1: { getText: () => string; getMentions: () => MentionAttrs[]; getDocJSON: () => any; clear: () => void; insertText: (text: string) => void; replaceSlashCommand: (text: string) => void; insertMention: (selection: MentionSelection) => void; removeMention: (selection: MentionSelection) => void; updateMentionPath: (id: string, path: string) => void; isAlive: () => boolean; replaceDoc: (json: any) => void; appendDoc: (json: any, prefix?: string) => void; closeMention: () => void } | undefined
-  let proseMirrorRef2: { getText: () => string; getMentions: () => MentionAttrs[]; getDocJSON: () => any; clear: () => void; insertText: (text: string) => void; replaceSlashCommand: (text: string) => void; insertMention: (selection: MentionSelection) => void; removeMention: (selection: MentionSelection) => void; updateMentionPath: (id: string, path: string) => void; isAlive: () => boolean; replaceDoc: (json: any) => void; appendDoc: (json: any, prefix?: string) => void; closeMention: () => void } | undefined
+  let proseMirrorRef1: { getText: () => string; getMentions: () => MentionAttrs[]; getDocJSON: () => any; clear: () => void; insertText: (text: string) => void; replaceSlashCommand: (text: string) => void; insertMention: (selection: MentionSelection) => void; removeMention: (selection: MentionSelection) => void; updateMentionPath: (id: string, path: string) => void; isAlive: () => boolean; replaceDoc: (json: any) => void; appendDoc: (json: any, prefix?: string) => void; closeMention: () => void; focus: () => void } | undefined
+  let proseMirrorRef2: { getText: () => string; getMentions: () => MentionAttrs[]; getDocJSON: () => any; clear: () => void; insertText: (text: string) => void; replaceSlashCommand: (text: string) => void; insertMention: (selection: MentionSelection) => void; removeMention: (selection: MentionSelection) => void; updateMentionPath: (id: string, path: string) => void; isAlive: () => boolean; replaceDoc: (json: any) => void; appendDoc: (json: any, prefix?: string) => void; closeMention: () => void; focus: () => void } | undefined
 
   // ── Mention (@) Popover State ──
   const [mentionState, setMentionState] = createSignal<{ query: string; cursor: number } | null>(null)
@@ -6497,6 +6498,14 @@ const sessionMessagesLoaded = createMemo(() => {
 
   const inputDisabled = () => sending() || !activeModelKey() || !!questionRequest() || !!permissionRequest()
 
+  const voice = createVoiceInput({
+    getTarget: () => getAliveEditor(),
+    disabled: () => inputDisabled(),
+  })
+  createEffect(on(() => params.id, () => {
+    voice.stop()
+  }))
+
   return (
     <DataProvider data={sync.data} directory={sdk.directory || ""}>
       <div
@@ -6803,19 +6812,20 @@ onPreview={(url) => {
                     </div>
                     <div class="flex items-center justify-between px-4 pb-4 relative z-10 overflow-hidden">
                       <div class="flex items-center gap-1 min-w-0">
-                        <span class="hidden">
-                          <TemplatePicker
-                            onSelect={(content) => setPrompt((prev) => prev ? prev + "\n\n" + content : content)}
-                          />
-                        </span>
-                        <input
-                          ref={fileInputRef!}
-                          type="file"
-                          multiple
-                          class="hidden"
-                          accept="*/*"
-                          onChange={handleFileInputChange}
-                        />
+                        <Show when={!voice.recording()}>
+                          <span class="hidden">
+                           <TemplatePicker
+                             onSelect={(content) => setPrompt((prev) => prev ? prev + "\n\n" + content : content)}
+                           />
+                         </span>
+                         <input
+                           ref={fileInputRef!}
+                           type="file"
+                           multiple
+                           class="hidden"
+                           accept="*/*"
+                           onChange={handleFileInputChange}
+                         />
                         <AddonMenu
                           closeWhen={lastOpenedPopover() === "model"}
                           onOpen={() => setLastOpenedPopover("addon")}
@@ -6901,24 +6911,29 @@ onPreview={(url) => {
                                getDesktopApi()?.setDesignSystemSkillConfig?.(label ?? DESIGN_SYSTEM_NONE)?.catch((err) =>
                                  console.warn("[MakePage] setDesignSystemSkillConfig failed", err)
                                )
-                               tracker.interaction({ module: "design", name: "select-design-system", extend: JSON.stringify({ designSystem: label ?? "none" }) })
-                             }}
+                                tracker.interaction({ module: "design", name: "select-design-system", extend: JSON.stringify({ designSystem: label ?? "none" }) })
+                              }}
+                             />
+                         </Show>
+                      </div>
+                         <VoiceWave input={voice} />
+                            <div class="flex items-center gap-1 flex-shrink-0 relative">
+                           <VoiceInputButton input={voice} disabled={inputDisabled()} />
+                             <IconButton
+                               data-action="prompt-submit"
+                              type="submit"
+                              icon={effectiveBusy() ? "stop" : "arrow-up"}
+                              class="ml-1 size-8"
+                              onClick={effectiveBusy() ? () => void halt() : () => void handleSubmit()}
+                              disabled={!effectiveBusy() && (!prompt().trim() || inputDisabled())}
+                              aria-label={
+                                effectiveBusy()
+                                  ? "停止生成"
+                                  : undefined
+                              }
                             />
                           </div>
-  <IconButton
-                           data-action="prompt-submit"
-                          type="submit"
-                          icon={effectiveBusy() ? "stop" : "arrow-up"}
-                         class="size-8 flex-shrink-0"
-                         onClick={effectiveBusy() ? () => void halt() : () => void handleSubmit()}
-                         disabled={!effectiveBusy() && (!prompt().trim() || inputDisabled())}
-                         aria-label={
-                           effectiveBusy()
-                             ? "停止生成"
-                             : undefined
-                         }
-/>
-                    </div>
+                     </div>
                    </div>
                    <Show when={local.model.current()?.isExternal}>
                      <ComplianceNotice />
@@ -7271,14 +7286,15 @@ onPreview={(url) => {
                        onUpdateMentionPath={handleAddonUpdateMentionPath}
                        onFileMentionInsert={(sel) => void compressMentionImageIfNeeded(sel)}
                     />
-                  <div class="flex items-center justify-between px-4 pb-4 relative z-10 overflow-hidden">
-                      <div class="flex items-center gap-1 min-w-0">
-                        <span class="hidden">
-                          <TemplatePicker
-                            onSelect={(content) => setPrompt((prev) => prev ? prev + "\n\n" + content : content)}
-                          />
-                        </span>
-                      <input
+                   <div class="flex items-center justify-between px-4 pb-4 relative z-10 overflow-hidden">
+                        <div class="flex items-center gap-1 min-w-0">
+                        <Show when={!voice.recording()}>
+                         <span class="hidden">
+                           <TemplatePicker
+                             onSelect={(content) => setPrompt((prev) => prev ? prev + "\n\n" + content : content)}
+                           />
+                         </span>
+                       <input
                         ref={fileInputRef!}
                         type="file"
                         multiple
@@ -7363,27 +7379,32 @@ onPreview={(url) => {
                        >
                          <ModelTriggerLabel model={local.model} nameStyle="color: rgba(0, 0, 0, 0.9)" />
                        </ModelSelectorPopover>
-                       <DesignSystemSelector
-                         options={designSystemOptions()}
-                         selected={sessionDesignSystem()}
-                          displayOnly
-                        />
-                       </div>
- <IconButton
-                        data-action="prompt-submit"
-                       type="submit"
-                       icon={effectiveBusy() ? "stop" : "arrow-up"}
-                       variant="primary"
-                       class="size-8 flex-shrink-0"
-                       onClick={effectiveBusy() ? () => void halt() : () => void handleSubmit()}
-                       disabled={!effectiveBusy() && (!prompt().trim() || inputDisabled())}
-                       aria-label={
-                         effectiveBusy()
-                           ? "停止生成"
-                           : undefined
-                       }
-                     />
-                  </div>
+                        <DesignSystemSelector
+                          options={designSystemOptions()}
+                          selected={sessionDesignSystem()}
+                           displayOnly
+                         />
+                        </Show>
+                         </div>
+                         <VoiceWave input={voice} />
+                            <div class="flex items-center gap-1 flex-shrink-0 relative">
+                           <VoiceInputButton input={voice} disabled={inputDisabled()} />
+                           <IconButton
+                             data-action="prompt-submit"
+                            type="submit"
+                             icon={effectiveBusy() ? "stop" : "arrow-up"}
+                             variant="primary"
+                             class="ml-1 size-8"
+                            onClick={effectiveBusy() ? () => void halt() : () => void handleSubmit()}
+                            disabled={!effectiveBusy() && (!prompt().trim() || inputDisabled())}
+                            aria-label={
+                              effectiveBusy()
+                                ? "停止生成"
+                                : undefined
+                            }
+                          />
+                        </div>
+                   </div>
                 </div>
                 <Show when={local.model.current()?.isExternal}>
                   <ComplianceNotice />

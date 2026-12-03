@@ -97,6 +97,12 @@ export type DesktopApi = {
   /** 代码工作区「拉取/提交代码」：在 cwd 执行白名单 git 子命令；git 非零退出也 resolve（带 code/stdout/stderr），spawn 级失败才 reject */
   gitCommand?: (cwd: string, args: string[]) => Promise<{ ok: boolean; code: number; stdout: string; stderr: string }>
   openLink?: (url: string) => void
+  getMicAccess?: () => Promise<boolean>
+  askMicAccess?: () => Promise<boolean>
+  startAsr?: () => Promise<{ ok: boolean; error?: string }>
+  feedAsrChunk?: (chunk: ArrayBuffer) => Promise<void>
+  finishAsr?: (chunk?: ArrayBuffer) => Promise<void>
+  onAsrResult?: (cb: (event: { type: "transcript" | "error" | "closed"; sn?: number; sentenceType?: number; text?: string; translate?: string; message?: string }) => void) => () => void
   // jk-j60099994-replace-with-60062650-octoapp-make-electron-api-1-start
   // jk-j60099994-replace-with-60062650-octoapp-make-electron-api-1-end
   onDownloadSavePath?: (cb: (info: {
