@@ -95,14 +95,54 @@ test("uploaded cards persist without entering assets, reject generation and vali
   } })
 })
 
+test.each([
+  ["PNG", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWZkAAAAASUVORK5CYII="],
+  ["WebP", "UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA"],
+])("uploaded %s images declared as JPEG can be saved and saved again", async (_format, content) => {
+  await using dir = await tmpdir()
+  await provideTestInstance({ directory: dir.path, fn: async () => {
+    const id = session("board")
+    const source = newBoardCard("uploaded", "image")
+    source.uploadedImage = { id: "photo", name: "photo.jpg", url: path.join(dir.path, ".octo", id, "uploads/photo.jpg"),
+      mime: "image/jpeg", width: 1, height: 1 }
+    await Bun.write(source.uploadedImage.url, Buffer.from(content, "base64"))
+    const document = { ...emptyBoard(), cards: [source] }
+    expect(saveBoard(id, 0, document).revision).toBe(1)
+    expect(getBoard(id).document.cards[0]).toEqual(source)
+    source.position.x += 100
+    expect(saveBoard(id, 1, document).revision).toBe(2)
+    expect(getBoard(id).document.cards[0]).toEqual(source)
+    await flushStudioHistoryMaintenance(dir.path)
+  } })
+})
+
+test.each([
+  ["GIF", Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64")],
+  ["empty", Buffer.alloc(0)],
+  ["oversized PNG", Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.alloc(10 * 1024 * 1024)])],
+])("uploaded %s files declared as JPEG are still rejected", async (_format, content) => {
+  await using dir = await tmpdir()
+  await provideTestInstance({ directory: dir.path, fn: async () => {
+    const id = session("board")
+    const source = newBoardCard("uploaded", "image")
+    source.uploadedImage = { id: "photo", name: "photo.jpg", url: path.join(dir.path, ".octo", id, "uploads/photo.jpg"),
+      mime: "image/jpeg", width: 1, height: 1 }
+    await Bun.write(source.uploadedImage.url, content)
+    expect(() => saveBoard(id, 0, { ...emptyBoard(), cards: [source] })).toThrow("PNG、JPG 或 WebP")
+    expect(getBoard(id).revision).toBe(0)
+    expect(getBoard(id).document.cards).toEqual([])
+    await flushStudioHistoryMaintenance(dir.path)
+  } })
+})
+
 test.each(["image.upscale", "image.cutout", "image.inpaint", "image.outpaint"] as const)(
   "%s accepts uploaded sources and keeps its snapshot after the source card is deleted", async (capability) => {
     await using dir = await tmpdir()
     await provideTestInstance({ directory: dir.path, fn: async () => {
       const id = session("board")
       const source = newBoardCard("uploaded", "image")
-      source.uploadedImage = { id: "photo", name: "photo.png", url: path.join(dir.path, ".octo", id, "uploads/photo.png"),
-        mime: "image/png", width: 600, height: 400 }
+      source.uploadedImage = { id: "photo", name: "photo.jpg", url: path.join(dir.path, ".octo", id, "uploads/photo.jpg"),
+        mime: "image/jpeg", width: 600, height: 400 }
       await Bun.write(source.uploadedImage.url, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWZkAAAAASUVORK5CYII=", "base64"))
       const reference = { sourceID: source.id, generationID: "", mediaID: "photo", title: source.title,
         image: source.uploadedImage.url, role: "reference" as const }

@@ -166,8 +166,9 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
           if (!realpathSync(resolved).startsWith(realpathSync(uploads) + path.sep))
             throw new BoardError("上传图片不属于当前会话")
           const stat = statSync(resolved)
+          // Accept supported image contents even when the browser's MIME follows a renamed extension.
           if (!stat.isFile() || !stat.size || stat.size > BOARD_IMAGE_MAX_BYTES ||
-            sniffAttachmentMime(readFileSync(resolved), "") !== card.uploadedImage.mime)
+            !["image/png", "image/jpeg", "image/webp"].includes(sniffAttachmentMime(readFileSync(resolved), "")))
             throw new BoardError("请选择 10MB 以内的 PNG、JPG 或 WebP 图片")
         }
       }
