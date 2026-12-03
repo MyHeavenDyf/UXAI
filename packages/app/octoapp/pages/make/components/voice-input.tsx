@@ -81,7 +81,7 @@ const showMicPermissionToast = () => {
   const url = micSettingsUrl()
   showOctoToast({
     title: "语音输入失败",
-    description: "麦克风权限被拒绝，请开启麦克风权限后重试",
+    description: "麦克风权限未开启，请开启麦克风权限后重试",
     variant: "error",
     duration: 8000,
     placement: "top-center",
@@ -98,13 +98,21 @@ const showMicPermissionToast = () => {
   })
 }
 
-const ensureMicPermission = async () => {
+const ensureMicPermission = async (armReask: () => Promise<undefined>) => {
   const api = getDesktopApi()
   if (api?.askMicAccess) {
     if (await api.getMicAccess?.()) return true
-    if (await api.askMicAccess()) return true
-    showMicPermissionToast()
-    return false
+    // macOS:用户直接关掉系统授权弹框时,askMicAccess 底层请求可能永不 settle,直接 await 会把
+    // toggling 永久卡死 —— 之后点击麦克风静默无反应,只能重启或刷新页面。这里改为与
+    // 「等待期间再次点击」竞速:再次点击时重新发起授权请求,系统对未决状态会重新弹框;
+    // 只有明确拒绝才提示去系统设置开启权限。
+    for (;;) {
+      const outcome = await Promise.race([api.askMicAccess(), armReask()])
+      if (outcome === undefined) continue
+      if (outcome) return true
+      showMicPermissionToast()
+      return false
+    }
   }
   const permission = await navigator.permissions?.query({ name: "microphone" }).catch(() => undefined)
   if (permission?.state === "denied") {
@@ -131,6 +139,9 @@ export function createVoiceInput(opts: {
   let committedSn = 0
   let restartCount = 0
   let starting = false
+  let startGen = 0
+  let toggling = false
+  let micReaskResolve: (() => void) | undefined
 
   const startVoiceWave = async () => {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } })
@@ -165,17 +176,28 @@ export function createVoiceInput(opts: {
     }
   }
 
-  const startDesktopVoice = async () => {
+  const startDesktopVoice = async (token: number) => {
     const api = getDesktopApi()
     if (!api?.feedAsrChunk) return false
     recognition?.stop()
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } })
+    const disposeStream = () => stream.getTracks().forEach((track) => track.stop())
+    if (token !== startGen) {
+      disposeStream()
+      return false
+    }
     const started = await api.startAsr?.()
+    if (token !== startGen) {
+      disposeStream()
+      if (started?.ok) void api.finishAsr?.()
+      return false
+    }
     if (started && !started.ok) {
+      disposeStream()
       showOctoToast({ title: "语音输入不可用", description: started.error ?? "语音识别服务未配置", variant: "error", placement: "top-center" })
       return false
     }
     committedSn = 0
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } })
     const feedAsrChunk = api.feedAsrChunk
     const finishAsr = api.finishAsr
     const ctx = new AudioContext({ sampleRate: 16000 })
@@ -259,12 +281,14 @@ export function createVoiceInput(opts: {
   const startVoiceRecognition = async () => {
     if (starting) return
     starting = true
+    const token = startGen
     try {
       if (getDesktopApi()?.feedAsrChunk) {
-        const started = await startDesktopVoice().catch(() => {
+        const started = await startDesktopVoice(token).catch(() => {
           showOctoToast({ title: "语音输入失败", description: "无法访问麦克风，请检查设备与权限", variant: "error", placement: "top-center" })
           return false
         })
+        if (token !== startGen) return
         if (started) {
           setRecording(true)
           return
@@ -279,10 +303,8 @@ export function createVoiceInput(opts: {
       const ctor = getSpeechRecognitionCtor<VoiceRecognition>(window)
       if (!ctor) {
         stopping = true
-        if (recording()) {
-          resetVoiceWave()
-          setRecording(false)
-        }
+        resetVoiceWave()
+        setRecording(false)
         showOctoToast({ title: "语音输入不可用", description: "当前浏览器不支持语音识别，请使用 Chrome 或 Edge", variant: "error", placement: "top-center" })
         return
       }
@@ -325,6 +347,7 @@ export function createVoiceInput(opts: {
   }
 
   const stop = () => {
+    startGen++
     stopping = true
     recognition?.stop()
     resetVoiceWave()
@@ -338,30 +361,51 @@ export function createVoiceInput(opts: {
       return
     }
     if (opts.disabled?.()) return
-    for (const input of liveInputs) {
-      if (input !== impl && input.recording()) input.stop()
+    if (toggling) {
+      // 正在等系统授权弹框时再次点击:重新发起授权(弹框可能已被用户关掉,原请求永不返回)
+      micReaskResolve?.()
+      return
     }
-    if (!(await ensureMicPermission())) return
-    if (recording() || starting) return
-    stopping = false
-    restartCount = 0
-    committedSn = 0
-    setPartial("")
-    opts.getTarget()?.focus?.()
-    if (!getDesktopApi()?.feedAsrChunk) {
-      const waveReady = await startVoiceWave()
-        .then(() => true)
-        .catch((err: { name?: string }) => {
-          if (err?.name === "NotAllowedError" || err?.name === "PermissionDeniedError") {
-            showMicPermissionToast()
+    toggling = true
+    try {
+      for (const input of liveInputs) {
+        if (input !== impl && input.recording()) input.stop()
+      }
+      const token = startGen
+      if (!(await ensureMicPermission(() => new Promise<undefined>((resolve) => { micReaskResolve = () => resolve(undefined) })))) return
+      if (token !== startGen) return
+      if (recording() || starting) return
+      stopping = false
+      restartCount = 0
+      committedSn = 0
+      setPartial("")
+      opts.getTarget()?.focus?.()
+      if (!getDesktopApi()?.feedAsrChunk) {
+        if (!getSpeechRecognitionCtor<VoiceRecognition>(window)) {
+          showOctoToast({ title: "语音输入不可用", description: "当前浏览器不支持语音识别，请使用 Chrome 或 Edge", variant: "error", placement: "top-center" })
+          return
+        }
+        const waveReady = await startVoiceWave()
+          .then(() => true)
+          .catch((err: { name?: string }) => {
+            if (err?.name === "NotAllowedError" || err?.name === "PermissionDeniedError") {
+              showMicPermissionToast()
+              return false
+            }
+            showOctoToast({ title: "语音输入失败", description: "无法访问麦克风，请检查设备与权限", variant: "error", placement: "top-center" })
             return false
-          }
-          showOctoToast({ title: "语音输入失败", description: "无法访问麦克风，请检查设备与权限", variant: "error", placement: "top-center" })
-          return false
-        })
-      if (!waveReady) return
+          })
+        if (!waveReady) return
+        if (token !== startGen) {
+          resetVoiceWave()
+          return
+        }
+      }
+      await startVoiceRecognition()
+    } finally {
+      micReaskResolve = undefined
+      toggling = false
     }
-    await startVoiceRecognition()
   }
 
   const impl: VoiceInput & { visible?: () => boolean } = { recording, partial, bars, waveRef, toggle, stop, visible: opts.visible }
@@ -372,6 +416,7 @@ export function createVoiceInput(opts: {
     const index = liveInputs.indexOf(impl)
     if (index >= 0) liveInputs.splice(index, 1)
     unbindKeybindIfEmpty()
+    startGen++
     stopping = true
     recognition?.abort()
     recognition = undefined

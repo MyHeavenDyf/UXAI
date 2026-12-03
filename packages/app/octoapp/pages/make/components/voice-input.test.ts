@@ -204,6 +204,86 @@ describe("createVoiceInput", () => {
     }
   })
 
+  it("启动过程中 stop() 取消启动:释放麦克风流,不进入录音态", async () => {
+    const target = makeTarget()
+    let grantMic: ((stream: { getTracks: () => Array<{ stop: () => void }> }) => void) = () => {}
+    const micGate = new Promise<{ getTracks: () => Array<{ stop: () => void }> }>((resolve) => { grantMic = resolve })
+    const stoppedTracks: number[] = []
+    Object.defineProperty(navigator, "mediaDevices", {
+      value: { getUserMedia: () => micGate },
+      configurable: true,
+      writable: true,
+    })
+    const app = createRoot((dispose) => {
+      const voice = createVoiceInput({ getTarget: () => target })
+      return { voice, dispose }
+    })
+    try {
+      await Bun.sleep(10)
+      const toggling = app.voice.toggle()
+      await Bun.sleep(10)
+      app.voice.stop()
+      grantMic({ getTracks: () => [{ stop: () => { stoppedTracks.push(1) } }] })
+      await toggling
+      await Bun.sleep(10)
+      expect(app.voice.recording()).toBe(false)
+      expect(stoppedTracks).toEqual([1])
+      expect(target.inserted).toEqual([])
+    } finally {
+      app.dispose()
+    }
+  })
+
+  it("授权弹框被用户关掉(askMicAccess 永不 settle):再次点击重新发起授权,不卡死按钮", async () => {
+    const target = makeTarget()
+    let askCount = 0
+    let answerAsk: ((granted: boolean) => void) | undefined
+    Object.defineProperty(window, "api", {
+      value: {
+        getMicAccess: async () => false,
+        askMicAccess: () => {
+          askCount += 1
+          return askCount === 1
+            ? new Promise<boolean>(() => {})
+            : new Promise<boolean>((resolve) => { answerAsk = resolve })
+        },
+        startAsr: async () => ({ ok: true }),
+        feedAsrChunk: async () => {},
+        finishAsr: async () => {},
+        onAsrResult: (cb: (event: AsrResultEvent) => void) => {
+          asrHandlers.add(cb)
+          return () => asrHandlers.delete(cb)
+        },
+      },
+      configurable: true,
+      writable: true,
+    })
+    const app = createRoot((dispose) => {
+      const voice = createVoiceInput({ getTarget: () => target })
+      return { voice, dispose }
+    })
+    try {
+      await Bun.sleep(10)
+      const firstToggle = app.voice.toggle()
+      await Bun.sleep(10)
+      expect(askCount).toBe(1)
+      expect(app.voice.recording()).toBe(false)
+
+      await app.voice.toggle()
+      await Bun.sleep(10)
+      expect(askCount).toBe(2)
+
+      answerAsk?.(true)
+      await firstToggle
+      await Bun.sleep(20)
+      expect(app.voice.recording()).toBe(true)
+      emitAsr({ type: "transcript", sn: 1, sentenceType: 1, text: "重试成功" })
+      expect(target.inserted).toEqual(["重试成功"])
+    } finally {
+      app.dispose()
+    }
+  })
+
   it("disabled 时无法开始录音", async () => {
     const target = makeTarget()
     const app = createRoot((dispose) => {

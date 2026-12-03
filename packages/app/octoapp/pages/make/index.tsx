@@ -6407,7 +6407,7 @@ const sessionMessagesLoaded = createMemo(() => {
     disabled: () => inputDisabled(),
   })
   createEffect(on(() => params.id, () => {
-    if (voice.recording()) voice.stop()
+    voice.stop()
   }))
 
   return (

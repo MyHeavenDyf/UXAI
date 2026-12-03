@@ -43,7 +43,14 @@ bun.lock
 
 analysis/
 
-.octo/
+# 根目录 .octo/ 运行时产物(会话数据/预会话附件/服务端自装依赖/资源),无任何需提交内容
+.octo/ses_*/
+.octo/tmps/
+.octo/resource/
+.octo/node_modules/
+.octo/package.json
+.octo/package-lock.json
+.octo/bun.lock
 
 # local nested repo, referenced accidentally as a gitlink
 codegraph/

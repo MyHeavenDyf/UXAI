@@ -67,7 +67,7 @@ const credentialUrl = () => {
   return CHANNEL_ENDPOINTS[asrChannel()].credentialUrl
 }
 
-const credentialCache = { appId: "", token: "", fetchedAt: 0 }
+const credentialCache = { appId: "", token: "", fetchedAt: 0, identity: "" }
 
 const decodeBasicUsername = (authorization: string) => {
   const encoded = authorization.replace(/^Basic\s+/i, "")
@@ -79,9 +79,6 @@ const resolveCredential = async (sender: WebContents): Promise<{ appId: string; 
   const appId = envValue("ASR_APP_ID") ?? ""
   const token = envValue("ASR_TOKEN") ?? ""
   const url = credentialUrl()
-  if (credentialCache.appId && credentialCache.token && Date.now() - credentialCache.fetchedAt < 60_000) {
-    return { appId: credentialCache.appId, token: credentialCache.token }
-  }
   const win = BrowserWindow.fromWebContents(sender)
   const auth = win && !win.isDestroyed() ? await localStorageAuth(win).catch(() => null) : null
   const headers = new Headers({ accept: "application/json" })
@@ -93,6 +90,11 @@ const resolveCredential = async (sender: WebContents): Promise<{ appId: string; 
   const jarCookie = jarCookies.map((cookie) => `${cookie.name}=${cookie.value}`).join("; ")
   const mergedCookie = [jarCookie, auth?.uiplusCookie ?? ""].filter(Boolean).join("; ")
   if (mergedCookie) headers.set("Cookie", mergedCookie)
+  // 缓存按登录态隔离:uiplustoken / Cookie 任一变化(切账号、重新登录、token 刷新)即失效
+  const identity = `${liveToken ?? ""}|${mergedCookie}`
+  if (credentialCache.appId && credentialCache.token && credentialCache.identity === identity && Date.now() - credentialCache.fetchedAt < 60_000) {
+    return { appId: credentialCache.appId, token: credentialCache.token }
+  }
   const loginHint = liveToken ? "" : "未检测到登录态；"
   const response = await net.fetch(url, { headers, signal: AbortSignal.timeout(5000) }).catch(() => undefined)
   const payload = await response?.json().catch(() => undefined) as { content?: string; success?: boolean; errorCode?: number; errorMessage?: string | null } | undefined
@@ -102,6 +104,7 @@ const resolveCredential = async (sender: WebContents): Promise<{ appId: string; 
     credentialCache.appId = fetchedAppId
     credentialCache.token = fetchedToken
     credentialCache.fetchedAt = Date.now()
+    credentialCache.identity = identity
     return { appId: fetchedAppId, token: fetchedToken }
   }
   if (appId && token) return { appId, token }
@@ -198,6 +201,8 @@ export function registerAsrIpc() {
     })
     ws.on("error", () => {
       if (session !== state) return
+      // 先通知 renderer(已连接场景 startWaiters 已清空,不 emit 前端将永远停在录音态)
+      emit(state, { type: "error", code: "ws", message: "语音识别服务连接失败，请检查网络与鉴权配置", recoverable: false })
       destroySession(state, { ok: false, error: "语音识别服务连接失败，请检查网络与鉴权配置" })
     })
     setTimeout(() => {

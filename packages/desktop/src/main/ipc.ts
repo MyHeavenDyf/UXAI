@@ -542,6 +542,10 @@ export function registerIpcHandlers(deps: Deps) {
     },
   )
 
+  // macOS TCC:askForMediaAccess 每进程仅弹一次系统授权框,关闭/拒绝后再次调用直接返回 false 且不弹框。
+  // 记录是否已询问过,已询问且仍未授权时直接打开「系统设置 > 麦克风」让用户手动开启,无需重启应用。
+  let micPermissionAsked = false
+
   ipcMain.handle("get-mic-access", () => {
     if (process.platform !== "darwin") return true
     return systemPreferences.getMediaAccessStatus("microphone") === "granted"
@@ -550,6 +554,11 @@ export function registerIpcHandlers(deps: Deps) {
   ipcMain.handle("ask-mic-access", async () => {
     if (process.platform !== "darwin") return true
     if (systemPreferences.getMediaAccessStatus("microphone") === "granted") return true
+    if (micPermissionAsked) {
+      void shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+      return false
+    }
+    micPermissionAsked = true
     return systemPreferences.askForMediaAccess("microphone")
   })
 

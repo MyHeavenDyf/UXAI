@@ -998,7 +998,7 @@ function InsightContent() {
   })
   // 切换 session 时停止上一个 session 的听写,避免语音文本落进新会话输入框
   createEffect(on(() => params.id, () => {
-    if (voice.recording()) voice.stop()
+    voice.stop()
   }))
   // 技能面板数据:平台(octo_insight)+ 自定义(common),挂载时预加载以支持新建会话自动注入。
   const [insightSkills, setInsightSkills] = createSignal<{ platform: MentionSkill[]; custom: MentionSkill[] }>({

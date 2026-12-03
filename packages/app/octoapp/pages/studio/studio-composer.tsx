@@ -246,7 +246,7 @@ export function StudioComposer(props: {
     disabled: () => voiceField() === undefined,
   })
   createEffect(on(() => props.sessionKey, () => {
-    if (voice.recording()) voice.stop()
+    voice.stop()
   }))
   const serializeMentionText = (element?: HTMLElement) => {
     if (!element) return ""
