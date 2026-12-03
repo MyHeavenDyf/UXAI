@@ -317,3 +317,10 @@ img.px-set{clip-path:inset(3px round 2px)}
 .ed-info.warn{background:rgba(237,111,33,.08)}
 .ed-info.warn .ic{color:#ed6f21}
 .ed-fields button[disabled]{opacity:.45;cursor:default}
+/* 变更 / 版本历史：同一种卡片；改动列表不缩进，和时间行左对齐 */
+.hist-card{border:1px solid #eee;border-radius:8px;padding:12px 16px;margin:0 0 10px}
+.hist-h{display:flex;justify-content:space-between;align-items:center;min-height:32px}
+.hist-h .ver-chip{margin-left:6px}
+.hist-meta{color:#888;font-size:12px;margin:4px 0 0}
+.hist-list{list-style:none;margin:8px 0 0;padding:0;font-size:13px;line-height:22px}
+.hist-by{color:#888;font-size:12px}

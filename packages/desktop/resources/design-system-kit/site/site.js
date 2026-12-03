@@ -279,9 +279,13 @@ function componentPanes(k,el,group){const d=M.data&&M.data.components[k];if(!d)r
  return {dirty,apply,watch:fn=>body.addEventListener("input",fn)||body.addEventListener("change",fn)}}
 /* 变更与版本历史；管理员可回滚到历史版本（只移动指针，所有会话下一次生成起使用该版本） */
 function openHistory(tab){const s=M.state,fmt=t=>new Date(t).toLocaleString();
- const ch=(s.changes||[]).map(c=>`<li><b>${esc(c.summary||c.kind)}</b><span style="color:#888;font-size:12px"> · ${esc(c.by)} · ${esc(fmt(c.at))}</span></li>`).join("");
- const rel=[...(s.releases||[])].reverse().map(r=>`<div style="border:1px solid #eee;border-radius:8px;padding:10px 14px;margin:0 0 10px"><div style="display:flex;justify-content:space-between;align-items:center"><b>V${esc(VV(r.version))}${r.current?' <span class="ver-chip" style="margin-left:6px">当前</span>':""}</b>${!r.current&&s.canManage?`<button class="btn btn-ghost" data-rb="${esc(r.releaseId)}" data-v="${esc(VV(r.version))}">回滚到此版本</button>`:""}</div><div style="color:#888;font-size:12px;margin:4px 0">${esc(fmt(r.at))}${r.by?` · ${esc(r.by)}`:""} · ${esc(r.note||"")}</div>${(r.changes||[]).length?`<ul style="margin:4px 0 0 18px;font-size:12px">${r.changes.map(c=>`<li>${esc(c.summary||c.kind)}</li>`).join("")}</ul>`:""}</div>`).join("");
- const m=modal({title:tab==="changes"?"自上次发布以来的变更":"版本历史",wide:true,body:tab==="changes"?(ch?`<ul style="margin:0 0 0 18px;line-height:2">${ch}</ul>`:"<p>没有未发布的变更。</p>"):(rel||"<p>还没有发布过。</p>"),foot:`<button class="btn btn-ghost" data-x>关闭</button>`});$("[data-x]",m.el).onclick=m.close;
+ const line=(c,meta)=>`<li>${esc(c.summary||c.kind)}${meta?`<span class="hist-by"> · ${esc(c.by)} · ${esc(fmt(c.at))}</span>`:""}</li>`;
+ /* 变更和版本历史用同一种卡片：标题行（版本号 + 标签）、灰色说明行、改动列表；列表和说明行左对齐 */
+ const card=(title,chip,meta,items,action="")=>`<div class="hist-card"><div class="hist-h"><b>${title}${chip?` <span class="ver-chip">${chip}</span>`:""}</b>${action}</div><div class="hist-meta">${meta}</div>${items?`<ul class="hist-list">${items}</ul>`:""}</div>`;
+ const changes=s.changes||[];
+ const ch=changes.length?card(`V${esc(VV(s.nextVersion))}`,"待发布",`${changes.length} 项变更，发布后生效`,changes.map(c=>line(c,true)).join("")):"";
+ const rel=[...(s.releases||[])].reverse().map(r=>card(`V${esc(VV(r.version))}`,r.current?"当前":"",`${esc(fmt(r.at))}${r.by?` · ${esc(r.by)}`:""} · ${esc(r.note||"")}`,(r.changes||[]).map(c=>line(c,false)).join(""),!r.current&&s.canManage?`<button class="btn btn-ghost" data-rb="${esc(r.releaseId)}" data-v="${esc(VV(r.version))}">回滚到此版本</button>`:"")).join("");
+ const m=modal({title:tab==="changes"?"自上次发布以来的变更":"版本历史",wide:true,body:tab==="changes"?(ch||"<p>没有未发布的变更。</p>"):(rel||"<p>还没有发布过。</p>"),foot:`<button class="btn btn-ghost" data-x>关闭</button>`});$("[data-x]",m.el).onclick=m.close;
  m.el.addEventListener("click",async e=>{const b=e.target.closest("[data-rb]");if(!b)return;if(!confirm(`回滚到 V${b.dataset.v}？所有会话下一次生成起使用这个版本，草稿不变。`))return;b.disabled=true;
   try{M.state=await api("/rollback",{releaseId:b.dataset.rb});toast(`已回滚到 V${b.dataset.v}`);m.close();renderHead()}catch(err){b.disabled=false;toast(err.message)}})}
 /* ---- W9：Agent 提交的修改（待确认）：逐条看改了什么，接受或拒绝；接受后写入草稿并刷新网站 ---- */
