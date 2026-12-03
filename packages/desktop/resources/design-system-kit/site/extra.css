@@ -13,7 +13,14 @@
 /* 预览格的切换条已挪进每个组件的预览 html（scripts/site/preview_bar.css，由 s5b_pack 打包），这里不再需要样式 */
 
 /* 左侧导航：整栏可滚动，展开组件列表后也能看到下方的 Pattern */
-.dsd-nav{max-height:calc(100% - 24px);overflow-y:auto;scrollbar-width:thin}
+.dsd-nav{max-height:calc(100% - 24px);overflow-y:auto}
+/* 导航的滚动条：细、浅、轨道透明，贴着卡片右边；预留位置（scrollbar-gutter），出现滚动条时内容不跳动 */
+.dsd-nav{scrollbar-gutter:stable;padding-right:4px}
+.dsd-nav::-webkit-scrollbar{width:8px}
+.dsd-nav::-webkit-scrollbar-track{background:transparent;margin:16px 0}
+.dsd-nav::-webkit-scrollbar-thumb{background:rgba(0,0,0,.12);border-radius:4px;border:2px solid transparent;background-clip:padding-box}
+.dsd-nav::-webkit-scrollbar-thumb:hover{background-color:rgba(0,0,0,.24)}
+.dsd-nav::-webkit-scrollbar-button{display:none;height:0}
 .nav-grp.open .dsd-sub{max-height:none;overflow:visible}
 
 /* 栏目数据无法解析时的提示 */
