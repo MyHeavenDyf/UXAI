@@ -2078,14 +2078,20 @@ export default function StudioBoard(props: {
     graph.on("edge:mouseenter", ({ edge }) => flow(edge))
     graph.on("edge:mouseleave", () => stopFlow())
     const wheel = (event: WheelEvent) => {
-      if (Math.abs(event.deltaY) < 0.1 || state.menu ||
-        awaitingRecovery() || state.exiting || inpaintDrawing.state.drawing || outpaintEditor.state.dragging) return
+      if (
+        state.menu || awaitingRecovery() || state.exiting || inpaintDrawing.state.drawing || outpaintEditor.state.dragging
+      ) return
+      const zooming = event.ctrlKey || event.metaKey
+      if (zooming ? Math.abs(event.deltaY) < 0.1 : event.deltaX === 0 && event.deltaY === 0) return
       event.preventDefault()
       setState("zoomMenu", false)
       const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? board.clientHeight : 1)
-      if (!event.ctrlKey && !event.metaKey) {
+      if (!zooming) {
         const position = graph!.translate()
-        graph!.translate(position.tx, position.ty - delta)
+        graph!.translate(
+          position.tx - event.deltaX * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? board.clientWidth : 1),
+          position.ty - delta,
+        )
         return
       }
       wheelDelta += delta
@@ -2805,7 +2811,7 @@ export default function StudioBoard(props: {
             </button>
           </div>
         </div>
-        <span class="studio-board-help">按住空格或中键平移 · 滚轮上下移动 · 拖动空白框选 · Ctrl / ⌘ + 滚轮缩放 · ⌘ / Ctrl 多选 · 悬停连线后单击剪断</span>
+        <span class="studio-board-help">按住空格或中键平移 · 滚轮 / 触控板平移 · 拖动空白框选 · Ctrl / ⌘ + 滚轮缩放 · ⌘ / Ctrl 多选 · 悬停连线后单击剪断</span>
       </footer>
     </div>
   )

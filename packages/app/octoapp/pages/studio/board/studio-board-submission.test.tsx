@@ -1745,7 +1745,7 @@ test.each([
   }
 })
 
-test.each([{}, { ctrlKey: true }, { metaKey: true }])("canvas wheel pans vertically or zooms continuously with Ctrl or Command with %j", async (modifier) => {
+test.each([{}, { ctrlKey: true }, { metaKey: true }])("canvas wheel pans on both axes or zooms continuously with Ctrl or Command with %j", async (modifier) => {
   const { Graph } = await import("@antv/x6")
   const addNode = spyOn(Graph.prototype, "addNode")
   const value = await setup({ document: { ...emptyBoard(), cards: [newBoardCard("a", "image", { x: 100, y: 100 })] } })
@@ -1757,8 +1757,8 @@ test.each([{}, { ctrlKey: true }, { metaKey: true }])("canvas wheel pans vertica
     const node = value.container.querySelector('[data-cell-id="a"]')!
     node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
     node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
-    const wheel = (deltaY: number, deltaMode = 0) => {
-      const event = new WheelEvent("wheel", { deltaY, deltaMode, bubbles: true, cancelable: true })
+    const wheel = (deltaY: number, deltaMode = 0, deltaX = 0) => {
+      const event = new WheelEvent("wheel", { deltaX, deltaY, deltaMode, bubbles: true, cancelable: true })
       // Happy DOM's WheelEvent omits its inherited MouseEvent fields.
       Object.defineProperties(event, {
         ctrlKey: { value: "ctrlKey" in modifier }, metaKey: { value: "metaKey" in modifier },
@@ -1776,13 +1776,27 @@ test.each([{}, { ctrlKey: true }, { metaKey: true }])("canvas wheel pans vertica
       expect(graph.translate()).toEqual({ tx: position.tx, ty: position.ty + 8 })
       wheel(20)
       expect(graph.translate()).toEqual({ tx: position.tx, ty: position.ty - 12 })
+      expect(wheel(0, 0, 24).defaultPrevented).toBe(true)
+      expect(graph.translate()).toEqual({ tx: position.tx - 24, ty: position.ty - 12 })
+      wheel(0, 0, -48)
+      expect(graph.translate()).toEqual({ tx: position.tx + 24, ty: position.ty - 12 })
+      wheel(6, 0, 8)
+      expect(graph.translate()).toEqual({ tx: position.tx + 16, ty: position.ty - 18 })
+      wheel(-0.05, 0, 0.05)
+      expect(graph.translate().tx).toBeCloseTo(position.tx + 15.95, 6)
+      expect(graph.translate().ty).toBeCloseTo(position.ty - 17.95, 6)
+      const before = graph.translate()
+      expect(wheel(0).defaultPrevented).toBe(false)
+      expect(graph.translate()).toEqual(before)
       graph.zoomTo(0.5)
       graph.translate(27, 42)
-      wheel(2, 1)
-      expect(graph.translate()).toEqual({ tx: 27, ty: 10 })
-      Object.defineProperty(value.container.querySelector(".studio-board")!, "clientHeight", { value: 600 })
-      wheel(-0.5, 2)
-      expect(graph.translate()).toEqual({ tx: 27, ty: 310 })
+      wheel(2, 1, -3)
+      expect(graph.translate()).toEqual({ tx: 75, ty: 10 })
+      Object.defineProperties(value.container.querySelector(".studio-board")!, {
+        clientWidth: { value: 800 }, clientHeight: { value: 600 },
+      })
+      wheel(-0.5, 2, 0.25)
+      expect(graph.translate()).toEqual({ tx: -125, ty: 310 })
       expect(graph.zoom()).toBe(0.5)
       expect(graph.getCellById("a")?.getBBox().topLeft.toJSON()).toEqual({ x: 100, y: 100 })
       expect(value.container.querySelectorAll(".studio-board-card.selected")).toHaveLength(1)
@@ -1791,6 +1805,11 @@ test.each([{}, { ctrlKey: true }, { metaKey: true }])("canvas wheel pans vertica
     expect(graph.zoom()).toBeGreaterThan(1)
     expect(graph.zoom()).toBeLessThan(1.1)
     const first = graph.zoom()
+    const before = graph.translate()
+    expect(wheel(0, 0, 40).defaultPrevented).toBe(false)
+    await Bun.sleep(30)
+    expect(graph.zoom()).toBe(first)
+    expect(graph.translate()).toEqual(before)
     wheel(-8)
     await Bun.sleep(30)
     expect(graph.zoom()).toBeGreaterThan(first)
