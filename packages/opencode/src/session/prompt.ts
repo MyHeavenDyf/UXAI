@@ -2366,14 +2366,32 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const trimmedArgs = input.arguments.trim()
       const displayText = trimmedArgs ? `/${input.command} ${trimmedArgs}` : `/${input.command}`
 
-      yield* compaction.create({
-        sessionID: input.sessionID,
-        agent: currentAgent,
-        model,
-        auto: false,
-        message: displayText,
-      })
-      return yield* loop({ sessionID: input.sessionID })
+      // 统一生命周期:busy 置位、消息创建、runner 接管、失败回收都在同一个
+      // onExit 保护的 Effect 内 —— busy 之后任何失败/中断(set/ create/ loop 启动
+      // 阶段)都能回收,接管后调用方中断时 settle 无操作不覆盖任务的 busy。busy
+      // 是 gen 内首条语句且先于 compaction.create:SSE 上 busy 事件先于压缩消息
+      // 事件到达,客户端渲染压缩 turn 时 active 已为 true,不闪"上下文压缩未完成"
+      // 兜底警告(时序根因见 session-command-compact.md)。
+      return yield* Effect.gen(function* () {
+        yield* status.set(input.sessionID, { type: "busy" })
+        yield* compaction.create({
+          sessionID: input.sessionID,
+          agent: currentAgent,
+          model,
+          auto: false,
+          message: displayText,
+        })
+        return yield* loop({ sessionID: input.sessionID })
+      }).pipe(
+        // 保险丝:create/loop 启动失败(runner 尚未接管生命周期)时回收 busy。走
+        // state.settle 原子判定而非无条件置 idle:调用方与 Runner 任务生命周期不
+        // 一致(调用方被中断而任务仍在跑)时,这里的无操作保证 busy 的所有权留在
+        // 任务手里,由其 onExit 回 idle;runner 从未启动则安全回收,防止 session
+        // 永久卡 busy。onExit(而非 onError)保持成功类型不并入 void。
+        Effect.onExit((exit) =>
+          Exit.isFailure(exit) ? state.settle(input.sessionID) : Effect.void
+        ),
+      )
     })
 
     const command = Effect.fn("SessionPrompt.command")(function* (input: CommandInput) {
