@@ -438,4 +438,64 @@ describe("createVoiceInput", () => {
       app.dispose()
     }
   })
+
+  it("正常停止(点停止按钮/Esc)后 flush 窗口内迟到的最终句仍插入,会话关闭后不再接收", async () => {
+    const target = makeTarget()
+    const app = createRoot((dispose) => {
+      const voice = createVoiceInput({ getTarget: () => target })
+      return { voice, dispose }
+    })
+    try {
+      await Bun.sleep(10)
+      await app.voice.toggle()
+      expect(app.voice.recording()).toBe(true)
+      emitAsr({ type: "transcript", sn: 1, sentenceType: 1, text: "第一句" })
+      expect(target.inserted).toEqual(["第一句"])
+
+      // 立即点停止:ASR 在途转写延迟数秒才补发
+      await app.voice.toggle()
+      expect(app.voice.recording()).toBe(false)
+
+      emitAsr({ type: "transcript", sn: 2, sentenceType: 0, text: "迟到中间态" })
+      expect(app.voice.partial()).toBe("")
+      emitAsr({ type: "transcript", sn: 2, sentenceType: 1, text: "迟到句" })
+      expect(target.inserted).toEqual(["第一句", "迟到句"])
+
+      // closed 之后会话彻底结束,更晚的事件丢弃
+      emitAsr({ type: "closed" })
+      emitAsr({ type: "transcript", sn: 3, sentenceType: 1, text: "更晚句" })
+      expect(target.inserted).toEqual(["第一句", "迟到句"])
+    } finally {
+      app.dispose()
+    }
+  })
+
+  it("新实例开始录音会终止旧实例的 flush 窗口:迟到转写不会被重复消费", async () => {
+    const targetA = makeTarget()
+    const targetB = makeTarget()
+    const app = createRoot((dispose) => {
+      const a = createVoiceInput({ getTarget: () => targetA })
+      const b = createVoiceInput({ getTarget: () => targetB })
+      return { a, b, dispose }
+    })
+    try {
+      await Bun.sleep(10)
+      await app.a.toggle()
+      expect(app.a.recording()).toBe(true)
+      emitAsr({ type: "transcript", sn: 1, sentenceType: 1, text: "A的句子" })
+
+      await app.a.toggle() // A 正常停止,flush 窗口开启
+      expect(app.a.recording()).toBe(false)
+
+      // B 立即开始(全局互斥同时硬停止 A 的 flush 窗口)
+      await app.b.toggle()
+      expect(app.b.recording()).toBe(true)
+
+      emitAsr({ type: "transcript", sn: 1, sentenceType: 1, text: "B会话的句子" })
+      expect(targetB.inserted).toEqual(["B会话的句子"])
+      expect(targetA.inserted).toEqual(["A的句子"])
+    } finally {
+      app.dispose()
+    }
+  })
 })

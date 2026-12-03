@@ -17,7 +17,7 @@ export type VoiceInput = {
   bars: () => number[]
   waveRef: (el: HTMLDivElement) => void
   toggle: () => Promise<void>
-  stop: () => void
+  stop: (opts?: { flush?: boolean }) => void
 }
 
 const liveInputs: (VoiceInput & { visible?: () => boolean })[] = []
@@ -143,6 +143,9 @@ export function createVoiceInput(opts: {
   let startGen = 0
   let toggling = false
   let micReaskResolve: (() => void) | undefined
+  // 正常停止后的迟到转写接收截止时间戳:ASR 有数秒在途延迟,end=1 后服务端会补发最终句,
+  // 窗口内继续插入;closed 事件或新会话开始时提前结束
+  let flushUntil = 0
 
   const startVoiceWave = async () => {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } })
@@ -368,9 +371,12 @@ export function createVoiceInput(opts: {
 
   const busy = () => recording() || starting || toggling
 
-  const stop = () => {
+  const stop = (opts?: { flush?: boolean }) => {
     startGen++
     stopping = true
+    // flush=正常停止(点停止按钮/Esc):保留时间窗接收服务端延迟补发的最终句;
+    // 硬停止(切会话/实例互斥/确认提交)一律丢弃在途转写
+    flushUntil = opts?.flush ? Date.now() + 8000 : 0
     recognition?.stop()
     resetVoiceWave()
     setRecording(false)
@@ -379,7 +385,7 @@ export function createVoiceInput(opts: {
 
   const toggle = async () => {
     if (recording()) {
-      stop()
+      stop({ flush: true })
       return
     }
     if (opts.disabled?.()) return
@@ -390,10 +396,10 @@ export function createVoiceInput(opts: {
     }
     toggling = true
     try {
-      // 全局互斥:其他实例处于录音或启动中(recording/starting/toggling)都先停止,
-      // 否则主进程全局单例 ASR session 会被并发启动的实例复用/抢占,音频流归属混乱
+      // 全局互斥:硬停止其他所有实例(含其 flush 窗口)——否则新会话的转写事件会被
+      // 旧实例仍在生效的 flush 窗口重复消费,插进错误的编辑器
       for (const input of liveInputs) {
-        if (input !== impl && input.busy()) input.stop()
+        if (input !== impl) input.stop()
       }
       const token = startGen
       if (!(await ensureMicPermission(() => new Promise<undefined>((resolve) => { micReaskResolve = () => resolve(undefined) })))) return
@@ -402,6 +408,7 @@ export function createVoiceInput(opts: {
       stopping = false
       restartCount = 0
       committedSn = 0
+      flushUntil = 0
       setPartial("")
       opts.getTarget()?.focus?.()
       if (!getDesktopApi()?.feedAsrChunk) {
@@ -450,14 +457,17 @@ export function createVoiceInput(opts: {
   onMount(() => {
     const unsubscribe = getDesktopApi()?.onAsrResult?.((event) => {
       if (event.type === "transcript") {
-        if (!recording()) return
         const text = event.text?.trim()
         if (!text) return
         const sn = event.sn ?? 0
         if (event.sentenceType === 0) {
+          if (!recording()) return
           setPartial(text)
           return
         }
+        // 最终句:录音中提交;正常停止后的 flush 窗口内也提交(ASR 在途延迟数秒,
+        // 立即点停止时服务端仍会补发已发送音频的最终转写,不能丢弃)
+        if (!recording() && Date.now() > flushUntil) return
         if (sn <= committedSn) return
         committedSn = sn
         setPartial("")
@@ -466,6 +476,7 @@ export function createVoiceInput(opts: {
       }
       if (event.type === "error") {
         setPartial("")
+        flushUntil = 0
         if (!recording()) return
         stopping = true
         recognition?.stop()
@@ -475,6 +486,8 @@ export function createVoiceInput(opts: {
         return
       }
       setPartial("")
+      // 会话结束:服务端已补发完所有在途转写,结束 flush 窗口
+      flushUntil = 0
       if (stopping || !recording()) {
         setRecording(false)
         stopping = false
