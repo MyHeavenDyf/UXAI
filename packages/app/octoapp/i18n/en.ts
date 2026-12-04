@@ -1074,7 +1074,8 @@ export const dict = {
   "settings.memory.section.settings": "Settings",
   "settings.memory.enabled.title": "Auto memory",
   "settings.memory.enabled.description":
-    "Automatically remembers this project's design preferences, revision feedback, and design conventions, and carries them over into new conversations.",
+    "Automatically remembers this project's design preferences, revision feedback, and design conventions, and carries them over into new conversations. This is a global switch; memories are stored separately per project.",
+  "settings.memory.syncFailed": "Failed to sync config; the switch state may not match the saved value.",
 
   // jk-j60099994-replace-with-dyf-bridge-i18n-en-start
   // jk-j60099994-replace-with-dyf-bridge-i18n-en-end

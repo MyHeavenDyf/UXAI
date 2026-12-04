@@ -942,7 +942,8 @@ export const dict = {
     "跨会话记忆会在会话中自动提取有价值的信息并保存,在新会话开始时作为参考注入。记忆按项目目录独立保存。",
   "settings.memory.section.settings": "功能设置",
   "settings.memory.enabled.title": "自动记忆",
-  "settings.memory.enabled.description": "自动记住当前项目的设计偏好,修改反馈和设计规范,并在新的对话中延续使用。",
+  "settings.memory.enabled.description": "自动记住当前项目的设计偏好,修改反馈和设计规范,并在新的对话中延续使用。此开关为全局设置,各项目的记忆独立保存。",
+  "settings.memory.syncFailed": "配置同步失败,开关状态可能与已保存的值不一致。",
 
   // jk-j60099994-replace-with-dyf-bridge-i18n-zh-start
   // jk-j60099994-replace-with-dyf-bridge-i18n-zh-end

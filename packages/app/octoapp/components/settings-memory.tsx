@@ -1,16 +1,9 @@
-import { Component, createEffect, createMemo, createSignal, type JSX } from "solid-js"
+import { Component, createMemo, type JSX } from "solid-js"
 import { Switch } from "@opencode-ai/ui/switch"
 import { showToast } from "@opencode-ai/ui/toast"
 import { useLanguage } from "@/context/language"
 import { useGlobalSync } from "@/context/global-sync"
-import type { Config } from "@opencode-ai/sdk/v2/client"
-
-type MemoryInfo = {
-  enabled?: boolean
-  model?: string
-  budget_tokens?: number
-  extraction_interval_seconds?: number
-}
+import { createMemoryToggle, memoryEnabledOf, memoryInfoOf } from "./settings-memory-toggle"
 
 const sectionTitle: JSX.CSSProperties = {
   "font-size": "14px",
@@ -33,25 +26,21 @@ export const SettingsMemory: Component = () => {
   const language = useLanguage()
   const globalSync = useGlobalSync()
 
-  const memoryInfo = createMemo(() => (globalSync.data.config as Config & { memory?: MemoryInfo }).memory)
-  const memoryEnabled = () => memoryInfo()?.enabled !== false
+  const memoryInfo = createMemo(() => memoryInfoOf(globalSync.data.config))
+  const memoryEnabled = () => memoryEnabledOf(memoryInfo())
 
-  // 乐观翻转:点击立即生效,失败回滚;服务端数据追上后自动让位
-  const [optimistic, setOptimistic] = createSignal<boolean | undefined>()
-  createEffect(() => {
-    if (optimistic() !== undefined && optimistic() === memoryEnabled()) setOptimistic(undefined)
-  })
-
-  const toggleMemory = (checked: boolean) => {
-    setOptimistic(checked)
-    globalSync.updateConfig({ memory: { ...memoryInfo(), enabled: checked } } as Config).catch((err: unknown) => {
-      setOptimistic(undefined)
+  const toggle = createMemoryToggle({
+    configReady: () => globalSync.configReady,
+    updateConfig: globalSync.updateConfig,
+    refreshConfig: globalSync.refreshConfig,
+    syncFailed: () => language.t("settings.memory.syncFailed"),
+    onError: (message) =>
       showToast({
+        variant: "error",
         title: language.t("common.requestFailed"),
-        description: err instanceof Error ? err.message : String(err),
-      })
-    })
-  }
+        description: message,
+      }),
+  })
 
   return (
     <div class="flex flex-col h-full overflow-y-auto no-scrollbar pb-10 sm:pb-10">
@@ -75,7 +64,12 @@ export const SettingsMemory: Component = () => {
               </span>
             </div>
             <div data-action="settings-memory-enabled" style={{ display: "flex", "align-items": "center", "flex-shrink": 0 }}>
-              <Switch checked={optimistic() ?? memoryEnabled()} onChange={toggleMemory} />
+              <Switch
+                checked={toggle.optimistic() ?? memoryEnabled()}
+                disabled={toggle.pending() || !globalSync.configReady}
+                onChange={toggle.toggle}
+                aria-label={language.t("settings.memory.enabled.title")}
+              />
             </div>
           </div>
         </div>
