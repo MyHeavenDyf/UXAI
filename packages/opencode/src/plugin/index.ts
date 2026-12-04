@@ -29,6 +29,7 @@ import { OctoUploadInjectPlugin } from "../agent/octo-upload-inject"
 // 见 ../agent/octo-session-workdir.ts、SPEC-INS-028。
 import { OctoSessionWorkdirPlugin } from "../agent/octo-session-workdir"
 import { OctoTaskSerializePlugin } from "../agent/octo-task-serialize"
+import { CollabWriteRedirectPlugin } from "../agent/collab-write-redirect"
 import { OctoInsightDispatchPlugin } from "../agent/octo-insight-dispatch"
 // octo 自有 server 插件:shell 调用注入根会话 id 与工作区目录(fastui skill 定位工程用)。
 // 见 ../agent/octo-shell-context.ts、SPEC-DES-008。
@@ -84,6 +85,7 @@ const INTERNAL_PLUGINS: PluginInstance[] = [
   OctoSessionWorkdirPlugin,
   OctoTaskSerializePlugin,
   OctoInsightDispatchPlugin,
+  CollabWriteRedirectPlugin,
   OctoShellContextPlugin,
 ]
 
