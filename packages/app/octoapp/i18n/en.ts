@@ -1076,6 +1076,21 @@ export const dict = {
   "settings.memory.enabled.description":
     "Automatically remembers this project's design preferences, revision feedback, and design conventions, and carries them over into new conversations. This is a global switch; memories are stored separately per project.",
   "settings.memory.syncFailed": "Failed to sync config; the switch state may not match the saved value.",
+  "settings.memory.section.saved": "Saved memories",
+  "settings.memory.list.search.placeholder": "Search project memories",
+  "settings.memory.list.filter.all": "All types",
+  "settings.memory.list.empty": "No matching memories yet; they are extracted automatically from conversations.",
+  "settings.memory.list.noProject": "No project is currently open.",
+  "settings.memory.type.project": "Project rule",
+  "settings.memory.type.feedback": "Feedback",
+  "settings.memory.type.user": "Preference",
+  "settings.memory.type.reference": "Reference",
+  "settings.memory.action.remove": "Remove this memory",
+  "settings.memory.action.removed": "Memory removed",
+  "settings.memory.action.cleared": "Project memories cleared",
+  "settings.memory.clear.title": "Clear project memories",
+  "settings.memory.clear.description": "All memories saved for this project will be deleted. This cannot be undone.",
+  "settings.memory.clear.confirm": "Clear",
 
   // jk-j60099994-replace-with-dyf-bridge-i18n-en-start
   // jk-j60099994-replace-with-dyf-bridge-i18n-en-end

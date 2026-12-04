@@ -86,6 +86,7 @@ import type {
   GlobalHealthResponses,
   GlobalStudioPermissionsCheckErrors,
   GlobalStudioPermissionsCheckResponses,
+  GlobalUpdateReadinessResponses,
   GlobalUpgradeErrors,
   GlobalUpgradeResponses,
   InsightChatMigrationPreviewErrors,
@@ -117,6 +118,10 @@ import type {
   McpLocalConfig,
   McpRemoteConfig,
   McpStatusResponses,
+  MemoryClearResponses,
+  MemoryListResponses,
+  MemoryRemoveErrors,
+  MemoryRemoveResponses,
   OutputFormat,
   Part as Part2,
   PartDeleteErrors,
@@ -743,6 +748,13 @@ export class Studio extends HeyApiClient {
 }
 
 export class Global extends HeyApiClient {
+  public updateReadiness<ThrowOnError extends boolean = false>(options?: Options<never, ThrowOnError>) {
+    return (options?.client ?? this.client).get<GlobalUpdateReadinessResponses, unknown, ThrowOnError>({
+      url: "/global/update-readiness",
+      ...options,
+    })
+  }
+
   /**
    * Get health
    *
@@ -2753,6 +2765,100 @@ export class Formatter extends HeyApiClient {
     )
     return (options?.client ?? this.client).get<FormatterStatusResponses, unknown, ThrowOnError>({
       url: "/formatter",
+      ...options,
+      ...params,
+    })
+  }
+}
+
+export class Memory extends HeyApiClient {
+  /**
+   * Clear memories
+   *
+   * Delete all memory topics of the current project scope.
+   */
+  public clear<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).delete<MemoryClearResponses, unknown, ThrowOnError>({
+      url: "/memory",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * List memories
+   *
+   * List all auto-extracted memories for the current project scope, sorted by update time. Secrets are redacted.
+   */
+  public list<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<MemoryListResponses, unknown, ThrowOnError>({
+      url: "/memory",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Remove a memory
+   *
+   * Delete a single memory topic from the current project scope (tombstoned so it cannot revive).
+   */
+  public remove<ThrowOnError extends boolean = false>(
+    parameters: {
+      topic: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "topic" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).delete<MemoryRemoveResponses, MemoryRemoveErrors, ThrowOnError>({
+      url: "/memory/topic/{topic}",
       ...options,
       ...params,
     })
@@ -8073,6 +8179,11 @@ export class OpencodeClient extends HeyApiClient {
   private _formatter?: Formatter
   get formatter(): Formatter {
     return (this._formatter ??= new Formatter({ client: this.client }))
+  }
+
+  private _memory?: Memory
+  get memory(): Memory {
+    return (this._memory ??= new Memory({ client: this.client }))
   }
 
   private _mcp?: Mcp

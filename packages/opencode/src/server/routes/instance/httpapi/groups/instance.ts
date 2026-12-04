@@ -2,6 +2,7 @@ import { Agent } from "@/agent/agent"
 import { Command } from "@/command"
 import { Format } from "@/format"
 import { LSP } from "@/lsp/lsp"
+import { MemoryItem } from "@/memory/item"
 import { Vcs } from "@/project/vcs"
 import { Skill } from "@/skill"
 import { Schema } from "effect"
@@ -189,6 +190,36 @@ export const InstanceApi = HttpApi.make("instance")
             identifier: "formatter.status",
             summary: "Get formatter status",
             description: "Get formatter status",
+          }),
+        ),
+        HttpApiEndpoint.get("memoryList", "/memory", {
+          success: described(Schema.Array(MemoryItem.Item), "List of memories"),
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "memory.list",
+            summary: "List memories",
+            description:
+              "List all auto-extracted memories for the current project scope, sorted by update time. Secrets are redacted.",
+          }),
+        ),
+        HttpApiEndpoint.delete("memoryRemove", "/memory/topic/:topic", {
+          params: { topic: Schema.String },
+          success: described(Schema.Boolean, "Memory removed"),
+          error: [ApiNotFoundError],
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "memory.remove",
+            summary: "Remove a memory",
+            description: "Delete a single memory topic from the current project scope (tombstoned so it cannot revive).",
+          }),
+        ),
+        HttpApiEndpoint.delete("memoryClear", "/memory", {
+          success: described(Schema.Boolean, "Memory cleared"),
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "memory.clear",
+            summary: "Clear memories",
+            description: "Delete all memory topics of the current project scope.",
           }),
         ),
       )

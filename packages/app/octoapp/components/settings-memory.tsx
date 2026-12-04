@@ -1,9 +1,20 @@
-import { Component, createMemo, type JSX } from "solid-js"
+import { Component, For, Show, createEffect, createMemo, createSignal, on, type JSX } from "solid-js"
+import { Button } from "@opencode-ai/ui/button"
+import { Dialog } from "@opencode-ai/ui/dialog"
+import { IconButton } from "@opencode-ai/ui/icon-button"
+import { Select } from "@opencode-ai/ui/select"
 import { Switch } from "@opencode-ai/ui/switch"
+import { Tag } from "@opencode-ai/ui/tag"
+import { TextField } from "@opencode-ai/ui/text-field"
+import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { showToast } from "@opencode-ai/ui/toast"
 import { useLanguage } from "@/context/language"
+import { useGlobalSDK } from "@/context/global-sdk"
 import { useGlobalSync } from "@/context/global-sync"
+import { useProjectDir } from "@/hooks/use-project-dir"
+import { getRelativeTime } from "@/utils/time"
 import { createMemoryToggle, memoryEnabledOf, memoryInfoOf } from "./settings-memory-toggle"
+import { createMemoryList, type MemoryEntry } from "./settings-memory-list"
 
 const sectionTitle: JSX.CSSProperties = {
   "font-size": "14px",
@@ -22,9 +33,91 @@ const rowStyle: JSX.CSSProperties = {
   "border-radius": "8px",
 }
 
+const entryTitle: JSX.CSSProperties = {
+  "font-size": "14px",
+  "line-height": "22px",
+  color: "rgba(0, 0, 0, 0.9)",
+}
+
+const entryDescription: JSX.CSSProperties = {
+  "font-size": "12px",
+  "line-height": "20px",
+  color: "rgba(0, 0, 0, 0.6)",
+}
+
+const entryMeta: JSX.CSSProperties = {
+  ...entryDescription,
+  "flex-shrink": 0,
+  "white-space": "nowrap",
+}
+
+// type 字段保持 String(手编文件可能出现未知类型),已知类型走 i18n,未知类型原样展示
+const TYPE_KEYS = {
+  project: "settings.memory.type.project",
+  feedback: "settings.memory.type.feedback",
+  user: "settings.memory.type.user",
+  reference: "settings.memory.type.reference",
+} as const
+
+const MEMORY_TYPES = Object.keys(TYPE_KEYS)
+
+const entrySummary = (entry: MemoryEntry) => entry.summary || entry.content.slice(0, 80)
+
+const entryMatches = (entry: MemoryEntry, query: string, category: string) => {
+  const categoryHit = category === "all" || entry.type === category
+  if (!categoryHit) return false
+  if (!query) return true
+  const q = query.toLowerCase()
+  return (
+    entry.topic.toLowerCase().includes(q) ||
+    entry.summary.toLowerCase().includes(q) ||
+    entry.content.toLowerCase().includes(q)
+  )
+}
+
+function MemoryClearDialog(props: { onClear: () => Promise<void>; onClose: () => void }) {
+  const language = useLanguage()
+  const dialog = useDialog()
+  const [clearing, setClearing] = createSignal(false)
+
+  const handleClear = async () => {
+    setClearing(true)
+    try {
+      await props.onClear()
+      props.onClose()
+    } finally {
+      setClearing(false)
+    }
+  }
+
+  return (
+    <Dialog title={language.t("settings.memory.clear.title")} fit>
+      <div class="flex flex-col gap-4">
+        <span class="text-14-regular text-text-strong">
+          {language.t("settings.memory.clear.description")}
+        </span>
+        <div class="flex justify-end gap-2">
+          <Button variant="ghost" size="large" onClick={() => dialog.close()}>
+            {language.t("common.cancel")}
+          </Button>
+          <Button variant="primary" size="large" disabled={clearing()} onClick={handleClear}>
+            {language.t("settings.memory.clear.confirm")}
+          </Button>
+        </div>
+      </div>
+    </Dialog>
+  )
+}
+
 export const SettingsMemory: Component = () => {
   const language = useLanguage()
   const globalSync = useGlobalSync()
+  const globalSDK = useGlobalSDK()
+  const projectDir = useProjectDir()
+  const dialog = useDialog()
+
+  const [query, setQuery] = createSignal("")
+  const [category, setCategory] = createSignal("all")
 
   const memoryInfo = createMemo(() => memoryInfoOf(globalSync.data.config))
   const memoryEnabled = () => memoryEnabledOf(memoryInfo())
@@ -34,13 +127,93 @@ export const SettingsMemory: Component = () => {
     updateConfig: globalSync.updateConfig,
     refreshConfig: globalSync.refreshConfig,
     syncFailed: () => language.t("settings.memory.syncFailed"),
-    onError: (message) =>
-      showToast({
-        variant: "error",
-        title: language.t("common.requestFailed"),
-        description: message,
-      }),
+    onError: showError,
   })
+
+  function showError(message: string) {
+    showToast({
+      variant: "error",
+      title: language.t("common.requestFailed"),
+      description: message,
+    })
+  }
+
+  const client = () => {
+    const dir = projectDir()
+    if (!dir) return undefined
+    return globalSDK.createClient({ directory: dir, throwOnError: true })
+  }
+
+  const list = createMemoryList({
+    load: async () => {
+      const api = client()
+      if (!api) return []
+      const result = await api.memory.list()
+      return (result.data ?? []) as MemoryEntry[]
+    },
+    remove: async (topic) => {
+      const api = client()
+      if (!api) throw new Error(language.t("settings.memory.list.noProject"))
+      await api.memory.remove({ topic })
+    },
+    clearAll: async () => {
+      const api = client()
+      if (!api) throw new Error(language.t("settings.memory.list.noProject"))
+      await api.memory.clear()
+    },
+    onError: showError,
+  })
+
+  // on() 限定依赖为 projectDir:refresh 内部读 store.loading 会被追踪导致重载循环
+  createEffect(
+    on(
+      () => projectDir(),
+      (dir) => {
+        if (!dir) return
+        void list.refresh()
+      },
+    ),
+  )
+
+  const filtered = createMemo(() => {
+    const q = query().trim()
+    const c = category()
+    return list.store.entries.filter((entry) => entryMatches(entry, q, c))
+  })
+
+  const categoryOptions = () => [
+    { value: "all", label: language.t("settings.memory.list.filter.all") },
+    ...MEMORY_TYPES.map((type) => ({ value: type, label: typeLabel(type) })),
+  ]
+
+  function typeLabel(type: string) {
+    const key = TYPE_KEYS[type as keyof typeof TYPE_KEYS]
+    return key ? language.t(key) : type
+  }
+
+  const entryDate = (entry: MemoryEntry) => {
+    if (typeof entry.time_updated !== "number" || !Number.isFinite(entry.time_updated) || entry.time_updated <= 0)
+      return undefined
+    return getRelativeTime(new Date(entry.time_updated).toISOString(), language.t)
+  }
+
+  const confirmClear = () => {
+    dialog.show(
+      () => (
+        <MemoryClearDialog
+          onClear={async () => {
+            if (await list.clearAll()) showToast({ variant: "success", title: language.t("settings.memory.action.cleared") })
+          }}
+          onClose={() => dialog.close()}
+        />
+      ),
+      () => dialog.close(),
+    )
+  }
+
+  const removeEntry = async (entry: MemoryEntry) => {
+    if (await list.remove(entry.topic)) showToast({ variant: "success", title: language.t("settings.memory.action.removed") })
+  }
 
   return (
     <div class="flex flex-col h-full overflow-y-auto no-scrollbar pb-10 sm:pb-10">
@@ -56,12 +229,8 @@ export const SettingsMemory: Component = () => {
           <div style={sectionTitle}>{language.t("settings.memory.section.settings")}</div>
           <div style={rowStyle}>
             <div style={{ display: "flex", "min-width": 0, flex: 1, "flex-direction": "column", gap: "4px" }}>
-              <span style={{ "font-size": "14px", "line-height": "22px", color: "rgba(0, 0, 0, 0.9)" }}>
-                {language.t("settings.memory.enabled.title")}
-              </span>
-              <span style={{ "font-size": "12px", "line-height": "20px", color: "rgba(0, 0, 0, 0.6)" }}>
-                {language.t("settings.memory.enabled.description")}
-              </span>
+              <span style={entryTitle}>{language.t("settings.memory.enabled.title")}</span>
+              <span style={entryDescription}>{language.t("settings.memory.enabled.description")}</span>
             </div>
             <div data-action="settings-memory-enabled" style={{ display: "flex", "align-items": "center", "flex-shrink": 0 }}>
               <Switch
@@ -71,6 +240,86 @@ export const SettingsMemory: Component = () => {
                 aria-label={language.t("settings.memory.enabled.title")}
               />
             </div>
+          </div>
+        </div>
+
+        <div class="flex flex-col gap-3">
+          <div style={sectionTitle}>
+            {language.t("settings.memory.section.saved")} ({list.store.entries.length})
+          </div>
+
+          <div class="flex items-center gap-2">
+            <TextField
+              data-action="settings-memory-search"
+              variant="ghost"
+              type="text"
+              value={query()}
+              onChange={setQuery}
+              placeholder={language.t("settings.memory.list.search.placeholder")}
+              spellcheck={false}
+              autocorrect="off"
+              autocomplete="off"
+              autocapitalize="off"
+              class="flex-1"
+            />
+            <Select
+              data-action="settings-memory-filter"
+              options={categoryOptions()}
+              current={categoryOptions().find((option) => option.value === category())}
+              value={(option) => option.value}
+              label={(option) => option.label}
+              onSelect={(option) => option && setCategory(option.value)}
+              variant="secondary"
+              size="small"
+              triggerVariant="settings"
+            />
+          </div>
+
+          <div class="flex flex-col gap-2">
+            <Show
+              when={filtered().length > 0}
+              fallback={
+                <div style={{ ...rowStyle, "justify-content": "center" }}>
+                  <span style={entryDescription}>{language.t("settings.memory.list.empty")}</span>
+                </div>
+              }
+            >
+              <For each={filtered()}>
+                {(entry) => (
+                  <div style={rowStyle}>
+                    <div style={{ display: "flex", "min-width": 0, flex: 1, "flex-direction": "column", gap: "4px" }}>
+                      <span style={entryTitle}>{entry.topic}</span>
+                      <span style={entryDescription}>{entrySummary(entry)}</span>
+                    </div>
+                    <Tag>{typeLabel(entry.type)}</Tag>
+                    <Show when={entryDate(entry)}>
+                      {(date) => <span style={entryMeta}>{date()}</span>}
+                    </Show>
+                    <div data-action="settings-memory-remove" style={{ display: "flex", "align-items": "center", "flex-shrink": 0 }}>
+                      <IconButton
+                        icon="trash"
+                        variant="ghost"
+                        disabled={list.store.removing.includes(entry.topic) || list.store.clearing}
+                        onClick={() => void removeEntry(entry)}
+                        aria-label={language.t("settings.memory.action.remove")}
+                      />
+                    </div>
+                  </div>
+                )}
+              </For>
+            </Show>
+          </div>
+
+          <div class="flex items-center">
+            <button
+              data-action="settings-memory-clear"
+              type="button"
+              class="flex items-center gap-2 text-14-regular text-text-danger-base disabled:opacity-50"
+              disabled={list.store.clearing || list.store.entries.length === 0}
+              onClick={confirmClear}
+            >
+              {language.t("settings.memory.clear.title")}
+            </button>
           </div>
         </div>
       </div>

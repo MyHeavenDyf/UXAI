@@ -4,6 +4,7 @@ import * as InstanceState from "@/effect/instance-state"
 import { Format } from "@/format"
 import { Global } from "@opencode-ai/core/global"
 import { LSP } from "@/lsp/lsp"
+import { MemoryStore } from "@/memory/store"
 import { Vcs } from "@/project/vcs"
 import { Skill } from "@/skill"
 import { Effect } from "effect"
@@ -106,6 +107,32 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
       return yield* format.status()
     })
 
+    const listMemory = Effect.fn("InstanceHttpApi.memory.list")(function* () {
+      const ctx = yield* InstanceState.context
+      return MemoryStore.list(MemoryStore.scopeID(ctx.directory))
+    })
+
+    const removeMemory = Effect.fn("InstanceHttpApi.memory.remove")(function* (ctx: { params: { topic: string } }) {
+      const directory = (yield* InstanceState.context).directory
+      const result = yield* Effect.promise(() => MemoryStore.remove(MemoryStore.scopeID(directory), ctx.params.topic))
+      if (result.applied === 0) {
+        const reason = result.rejections[0]?.reason
+        return yield* Effect.fail(
+          notFound(
+            reason === "invalid-topic"
+              ? `Invalid memory topic: ${ctx.params.topic}`
+              : `Memory topic not found: ${ctx.params.topic}`,
+          ),
+        )
+      }
+      return true
+    })
+
+    const clearMemory = Effect.fn("InstanceHttpApi.memory.clear")(function* () {
+      const ctx = yield* InstanceState.context
+      return MemoryStore.clear(MemoryStore.scopeID(ctx.directory))
+    })
+
     return handlers
       .handle("dispose", dispose)
       .handle("path", getPath)
@@ -121,5 +148,8 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
       .handle("skillAvailable", getSkillAvailable)
       .handle("lsp", getLsp)
       .handle("formatter", getFormatter)
+      .handle("memoryList", listMemory)
+      .handle("memoryRemove", removeMemory)
+      .handle("memoryClear", clearMemory)
   }),
 )
