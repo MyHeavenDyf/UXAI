@@ -260,6 +260,10 @@ export const TaskTool = Tool.define(
               )
             }
 
+            // Level 1 信箱:task 返回时 lead 立即消费子代理给自己的留言(消费即清),
+            // 而非等下次 dispatch——子代理的反馈实时到达 lead 上下文
+            const leadNotes = workspace ? yield* collabSafe(collab.claimLeadNotes({ workspace })) : undefined
+
             return {
               title: params.description,
               metadata: {
@@ -281,6 +285,15 @@ export const TaskTool = Tool.define(
                       `产物 ${path.relative(workspace.artifactsDir, validation.path) || validation.path} 校验未通过(可传 task_id 复用该子会话重试):`,
                       ...validation.issues.map((issue) => `- ${issue}`),
                       "</task_validation>",
+                    ]
+                  : []),
+                ...(leadNotes && leadNotes.length > 0
+                  ? [
+                      "",
+                      "<subagent_notes>",
+                      "子代理在执行中给你留了以下留言(阅后即焚,已从信箱清除):",
+                      ...leadNotes.map((note) => `- [${note.from}] ${note.text}`),
+                      "</subagent_notes>",
                     ]
                   : []),
               ].join("\n"),

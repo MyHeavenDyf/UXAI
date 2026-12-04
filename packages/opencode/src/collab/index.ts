@@ -205,6 +205,9 @@ export interface Interface {
     to: string
     text: string
   }) => Effect.Effect<NoteEntry, NoteError | AppFileSystem.Error>
+  /** Level 1 信箱:task 返回时 lead 消费子代理给自己的留言(消费即清),
+   *  使 lead 在每个 task 结果中立即看到子代理的反馈,而非等下次 dispatch */
+  readonly claimLeadNotes: (input: { workspace: Workspace }) => Effect.Effect<NoteEntry[], AppFileSystem.Error>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Collab") {}
@@ -775,7 +778,9 @@ export const layer = Layer.effect(
       to: string
       text: string
     }) {
-      if (!(input.to in ARTIFACTS)) {
+      // 白名单 = 六角色 + lead(octo_collab):子代理可以给 lead 留言,
+      // lead 在 task 返回时消费(claimLeadNotes,Level 1 信箱)
+      if (!(input.to in ARTIFACTS) && input.to !== "octo_collab") {
         return yield* new NoteError({
           reason: `留言目标 ${input.to} 不是协作角色,可选: ${Object.keys(ARTIFACTS).join(" / ")}`,
         })
@@ -831,7 +836,26 @@ export const layer = Layer.effect(
       )
     })
 
-    return Service.of({ prepare, beginDispatch, recordOutcome, validateArtifact, appendNote })
+    // Level 1 信箱:lead 在 task 返回时消费子代理给自己的留言(octo_collab)。
+    // 自带域锁(task.ts 完成路径调用,不在任何临界区内);复用 claimNotes 的
+    // 内部逻辑但独立锁,因为 task.ts 的调用时机在 beginDispatch 临界区之外。
+    const claimLeadNotes = Effect.fn("Collab.claimLeadNotes")(function* (input: { workspace: Workspace }) {
+      return yield* domainLock(input.workspace.sharedDir).withPermits(1)(
+        Effect.gen(function* () {
+          const entries = yield* readNotes(input.workspace)
+          const mine = entries.filter((entry) => entry.to === "octo_collab")
+          if (mine.length === 0) return [] as NoteEntry[]
+          const rest = entries.filter((entry) => entry.to !== "octo_collab")
+          yield* fs.writeWithDirs(
+            notesPath(input.workspace.sharedDir),
+            rest.map((item) => JSON.stringify(item)).join("\n") + (rest.length > 0 ? "\n" : ""),
+          )
+          return mine
+        }),
+      )
+    })
+
+    return Service.of({ prepare, beginDispatch, recordOutcome, validateArtifact, appendNote, claimLeadNotes })
   }),
 )
 
