@@ -346,11 +346,25 @@ describe("createVoiceInput", () => {
     }
   })
 
-  it("AudioContext 初始化失败:释放麦克风流,不进入录音态", async () => {
+  it("AudioContext 初始化失败:释放麦克风流并结束 ASR 会话(finishAsr),不进入录音态", async () => {
     const target = makeTarget()
     const stopped: string[] = []
+    const finishCalls: string[] = []
     Object.defineProperty(navigator, "mediaDevices", {
       value: { getUserMedia: async () => ({ getTracks: () => [{ stop: () => { stopped.push("mic") } }] }) },
+      configurable: true,
+      writable: true,
+    })
+    Object.defineProperty(window, "api", {
+      value: {
+        startAsr: async () => ({ ok: true }),
+        feedAsrChunk: async () => {},
+        finishAsr: async () => { finishCalls.push("finish") },
+        onAsrResult: (cb: (event: AsrResultEvent) => void) => {
+          asrHandlers.add(cb)
+          return () => asrHandlers.delete(cb)
+        },
+      },
       configurable: true,
       writable: true,
     })
@@ -371,6 +385,8 @@ describe("createVoiceInput", () => {
       await Bun.sleep(10)
       expect(app.voice.recording()).toBe(false)
       expect(stopped).toEqual(["mic"])
+      // ASR 会话已建立,本地音频链路失败必须 best-effort 结束服务端会话
+      expect(finishCalls).toEqual(["finish"])
       expect(target.inserted).toEqual([])
     } finally {
       app.dispose()

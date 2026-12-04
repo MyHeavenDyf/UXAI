@@ -202,6 +202,7 @@ export function createVoiceInput(opts: {
     // 启动期任何失败路径(含 startAsr 抛异常、AudioContext 不可用)都必须释放麦克风流;
     // 只有完整启动成功后才把流的所有权移交给长期运行的 cleanup
     let ctx: AudioContext | undefined
+    let asrStarted = false
     try {
       const started = await api.startAsr?.()
       if (token !== startGen) {
@@ -214,6 +215,7 @@ export function createVoiceInput(opts: {
         showOctoToast({ title: "语音输入不可用", description: started.error ?? "语音识别服务未配置", variant: "error", placement: "top-center" })
         return false
       }
+      asrStarted = true
       committedSn = 0
       const feedAsrChunk = api.feedAsrChunk
       const finishAsr = api.finishAsr
@@ -277,6 +279,9 @@ export function createVoiceInput(opts: {
       cancelAnimationFrame(waveRaf)
       disposeStream()
       void ctx?.close()
+      // ASR 会话已建立但本地音频链路初始化失败(AudioContext/音频节点):必须 best-effort 结束
+      // 服务端会话,否则主进程全局 session 持续占用 WebSocket,下次启动还会复用失败会话
+      if (asrStarted) void api.finishAsr?.()
       throw err
     }
   }
