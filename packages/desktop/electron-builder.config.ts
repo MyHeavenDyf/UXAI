@@ -21,6 +21,19 @@ async function signWindows(configuration: { path: string }) {
   )
 }
 
+// 渠道在文件顶部解析,图标全部取自 git 已提交的 icons/<channel>/(任何能拉到代码的
+// 构建机都必然有),不再依赖 gitignore 的生成目录 resources/icons——那需要构建机
+// 先跑 copy-icons,链路一断图标就静默缺失(dock 深浅切换失效的根因)。
+// 变量名刻意用 iconChannel 不用 channel:构建机基座分支在文件底部 getConfig 一带
+// 有本地补丁,历史合并曾保留旧版底部的 const channel 块,与本块撞名导致
+// "Identifier 'channel' has already been declared" 打包失败。错开命名后,即使合并
+// 再保留旧块也能解析(旧块 getConfig 的 switch 读同一环境变量,行为一致)。
+const iconChannel = (() => {
+  const raw = process.env.OCTO_CHANNEL
+  if (raw === "dev" || raw === "beta" || raw === "prod") return raw
+  return "dev"
+})()
+
 const getBase = (): Configuration => ({
   // jk-j60099994-replace-with-electron-builder-config-2-start
   artifactName: "octo-desktop-${os}-${arch}.${ext}",
@@ -33,9 +46,7 @@ const getBase = (): Configuration => ({
   // jk-j60099994-replace-with-dyf-bridge-builder-files-start
   // resources/plugin-sdk 排除出 asar：它经 extraResources 单独放入安装目录 resources/plugin-sdk，
   // 若不排除会双份打包（rg 二进制的老问题）
-  // 内网迁移：resources/design-system-kit 同理，经 extraResources 放到安装目录 resources/design-system-kit
-  // （design-system-manager.ts 的 kitDir() 在安装版里读 process.resourcesPath/design-system-kit）
-  files: ["out/**/*", "resources/**/*", "!resources/plugin-sdk/**", "!resources/design-system-kit/**"],
+  files: ["out/**/*", "resources/**/*", "!resources/plugin-sdk/**"],
   // jk-j60099994-replace-with-dyf-bridge-builder-files-end
   extraResources: [
     {
@@ -80,17 +91,27 @@ const getBase = (): Configuration => ({
       to: "design-system-kit",
       filter: ["**/*", "!**/__pycache__/**", "!**/.DS_Store"],
     },
+    // icons 必须落在 asar 外的 Contents/Resources/icons：运行时 iconsDir() 在打包态
+    // 读 process.resourcesPath/icons。来源是已提交的 icons/<channel>/,不依赖构建机生成。
+    {
+      from: `icons/${iconChannel}`,
+      to: "icons",
+      filter: ["**/*"],
+    },
     // jk-j60099994-replace-with-dyf-bridge-builder-extra-start
     // jk-j60099994-replace-with-dyf-bridge-builder-extra-end
   ],
   mac: {
     category: "public.app-category.developer-tools",
-    icon: `resources/icons/icon.icns`,
+    icon: `icons/${iconChannel}/icon.icns`,
     hardenedRuntime: true,
     gatekeeperAssess: false,
     entitlements: "resources/entitlements.plist",
     entitlementsInherit: "resources/entitlements.plist",
     notarize: true,
+    extendInfo: {
+      NSMicrophoneUsageDescription: "听写功能需要访问您的麦克风",
+    },
     target: ["dmg", "zip"],
   },
   dmg: {
@@ -101,7 +122,7 @@ const getBase = (): Configuration => ({
     schemes: ["octo-agent"],
   },
   win: {
-    icon: `resources/icons/icon.ico`,
+    icon: `icons/${iconChannel}/icon.ico`,
     signtoolOptions: {
       sign: signWindows,
     },
@@ -111,29 +132,24 @@ const getBase = (): Configuration => ({
   nsis: {
     oneClick: true,
     perMachine: false,
-    installerIcon: `resources/icons/icon.ico`,
-    installerHeaderIcon: `resources/icons/icon.ico`,
+    installerIcon: `icons/${iconChannel}/icon.ico`,
+    installerHeaderIcon: `icons/${iconChannel}/icon.ico`,
     shortcutName: "Octo Agent",
     uninstallDisplayName: "Octo Agent",
     guid: "cf72eba9-3682-4bca-bf7b-6c8053afd856",
   },
   linux: {
-    icon: `resources/icons`,
+    icon: `icons/${iconChannel}`,
     category: "Development",
     target: ["AppImage", "deb", "rpm"],
   },
 })
 
 // jk-j60099994-replace-with-electron-builder-config-1-start
-const channel = (() => {
-  const raw = process.env.OCTO_CHANNEL
-  if (raw === "dev" || raw === "beta" || raw === "prod") return raw
-  return "dev"
-})()
 function getConfig() {
   const base = getBase()
 
-  switch (channel) {
+  switch (iconChannel) {
     case "dev": {
       return {
         ...base,
@@ -166,4 +182,10 @@ function getConfig() {
 }
 // jk-j60099994-replace-with-electron-builder-config-1-end
 
-export default getConfig()
+// 内网迁移：resources/design-system-kit 经 extraResources 单独放入安装目录 resources/design-system-kit
+// （design-system-manager.ts 的 kitDir() 在安装版里读 process.resourcesPath/design-system-kit），
+// 若不排除出 asar 会双份打包。写在 dyf-bridge 标签对外：上面 files 标签对是内网补丁替换点，
+// 只保留基线内容；这里在补丁可能改写的 files 之上追加排除项，两种构建都生效。
+const config = getConfig()
+if (Array.isArray(config.files)) config.files = [...config.files, "!resources/design-system-kit/**"]
+export default config

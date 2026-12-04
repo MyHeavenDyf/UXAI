@@ -112,6 +112,8 @@ function describeError(e: any): Record<string, any> {
 
 const SENSITIVE_HEADER_KEYS = new Set([
   "authorization",
+  "ascend-authorization",
+  "uiplustoken",
   "x-api-key",
   "api-key",
   "apikey",
@@ -1518,7 +1520,12 @@ export function fromModelsDevProvider(provider: ModelsDev.Provider, source: Info
     source,
     name: provider.name,
     env: [...(provider.env ?? [])],
-    options: provider.requires_api_key === true ? { requires_api_key: true, api_key_configured: false } : {},
+    options: {
+      ...(typeof provider.sortOrder === "number" && Number.isFinite(provider.sortOrder)
+        ? { sortOrder: provider.sortOrder }
+        : {}),
+      ...(provider.requires_api_key === true ? { requires_api_key: true, api_key_configured: false } : {}),
+    },
     title_model: provider.title_model ? [...provider.title_model] : undefined,
     models,
   }
@@ -2163,6 +2170,11 @@ const layer: Layer.Layer<
                 return { __error: `${label}: ${e instanceof Error ? e.message : String(e)}` }
               }
             }
+            fetchDebug.info(`fetch #${seq} request headers`, {
+              provider_id: model.providerID,
+              model_id: model.id,
+              headers: sanitizeHeaders(new Headers(opts.headers)),
+            })
             fetchDebug.info(`fetch #${seq} start`, {
               seq,
               provider_id: model.providerID,

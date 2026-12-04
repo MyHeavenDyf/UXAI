@@ -10,6 +10,7 @@ import type { JSX } from 'solid-js'
 import JSZip from 'jszip'
 import { createHistoryStore, fnv1aHash, relativePathToId, resolveRelativePath, getExt, VERSION_MANIFEST_FILE } from '../utils/history-store'
 import { iconColors } from '../components/model-edit-items/icon-data/icon-colors'
+import { getDesktopApi } from '../lib/electron-api'
 
 const [isDarkTheme, setDarkTheme] = createSignal(false)
 
@@ -157,6 +158,40 @@ const HISTORY_SKIP_DIRS = ['.history', 'node_modules', '.git', 'dist', 'build']
 /** 单版本记录的文件数上限（防御异常庞大的产物目录） */
 const HISTORY_MAX_FILES = 200
 
+/** page 产物 zip 单次投递缓存（key = sessionId, value = Blob）。
+ *  generatePageArtifactZip 写入，getPageArtifactZip 取走即清（take-once：
+ *  消费方拿到即拥有，跨轮不会误拿旧值）。按 sessionId 隔离，多会话不混淆。
+ *  生成后自动设置 5 分钟过期定时器，未消费的残留条目自动释放，防止内存泄漏。 */
+const pageArtifactZipCache = new Map<string, Blob>()
+/** 缓存过期定时器（key = sessionId），到期自动删除缓存释放内存 */
+const pageArtifactZipTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const PAGE_ZIP_CACHE_TTL_MS = 5 * 60 * 1000
+/** ZIP 条目统一固定时间戳：字节级确定性生成——同内容重建结果一致，
+ *  内容哈希去重（自动归档 E 链）跨轮/跨刷新稳定。默认取 now 会导致同内容每次重建字节漂移。 */
+const PAGE_ZIP_ENTRY_DATE = new Date(0)
+/** 等待 zip 生成的 Promise 解析器队列（key = sessionId）。
+ *  getPageArtifactZip 每次调用都把 resolver 推入对应 session 的队列，
+ *  generatePageArtifactZip 完成后 resolve 对应 session 的等待者。 */
+const pageArtifactZipWaiters = new Map<string, Array<(blob: Blob | null) => void>>()
+/** 进行中的 zip 生成（key = sessionId）：generatePageArtifactZip 开头登记（首个 await 前，
+ *  同步可见）、finally 清除。消费方经 isPageArtifactZipPending 区分「生成中，该等」与
+ *  「无生成排程，该主动触发」——替代竞态超时，waiter 由构造保证必然 resolve。 */
+const pageArtifactZipPending = new Set<string>()
+
+/** 设置缓存过期定时器，到期自动释放内存 */
+function setPageArtifactZipExpiry(sessionId: string): void {
+  const existing = pageArtifactZipTimers.get(sessionId)
+  if (existing) clearTimeout(existing)
+  const timer = setTimeout(() => {
+    pageArtifactZipTimers.delete(sessionId)
+    pageArtifactZipCache.delete(sessionId)
+  }, PAGE_ZIP_CACHE_TTL_MS)
+  if (typeof timer === "object" && timer && "unref" in timer) {
+    ;(timer as { unref: () => void }).unref()
+  }
+  pageArtifactZipTimers.set(sessionId, timer)
+}
+
 /** 动态发现预览根目录下的源码文件（相对路径，'./' 前缀）。
  *  page 产物目录结构由模型生成、不固定，无法像 gts 那样用固定清单，按扩展名白名单全量发现。
  *  listDirectory 已递归 walk，返回 path 相对所列目录。 */
@@ -215,6 +250,155 @@ async function packOutputDir(ctx: SubtypeHandlerContext, outputDir: string): Pro
     zip.file(relPath, new Uint8Array(buf))
   }
   return zip.generateAsync({ type: 'blob' })
+}
+
+/** 生成 page 产物 zip：打包 index.page.html 同目录下所有文件产物，
+ *  入口文件 index.page.html 重命名为 index.html，结果按 sessionId 缓存在内存中。
+ *  在会话回复完成（busy→idle）时由 triggerPageArtifactZip 调用。
+ *  每次生成会覆盖该 session 的旧缓存，并 resolve 所有等待中的 getPageArtifactZip Promise。
+ *  条目时间戳固定（PAGE_ZIP_ENTRY_DATE）：字节级确定性生成，同内容重建结果一致。
+ *  生成期间登记 pageArtifactZipPending（isPageArtifactZipPending 可查），finally 清除。 */
+async function generatePageArtifactZip(filePath: string, sessionId: string): Promise<Blob | null> {
+  pageArtifactZipPending.add(sessionId)
+  try {
+    const api = getDesktopApi()
+    if (!api?.listDirectory || !api?.readFileBuffer) {
+      resolveWaiters(sessionId, null)
+      return null
+    }
+
+    const previewRoot = filePath.replace(/[/\\][^/\\]+$/, '').replace(/\\/g, '/')
+    const entryFileName = filePath.split(/[/\\]/).pop() ?? ''
+
+    const entries = await api.listDirectory(previewRoot)
+    const files = (entries ?? [])
+      .filter(e => e.type === 'file')
+      .filter(e => {
+        const p = e.path.replace(/\\/g, '/')
+        return !(p === '.history' || p.startsWith('.history/'))
+      })
+    if (files.length === 0) {
+      resolveWaiters(sessionId, null)
+      return null
+    }
+
+    const zip = new JSZip()
+    for (const entry of files) {
+      const buf = await api.readFileBuffer(`${previewRoot}/${entry.path.replace(/\\/g, '/')}`)
+      if (!buf) continue
+      const relPath = entry.path.replace(/\\/g, '/')
+      const zipPath = relPath === entryFileName ? 'index.html' : relPath
+      zip.file(zipPath, new Uint8Array(buf), { date: PAGE_ZIP_ENTRY_DATE })
+    }
+
+    const zipBlob = await zip.generateAsync({ type: 'blob', mimeType: 'application/zip' })
+    pageArtifactZipCache.set(sessionId, zipBlob)
+    setPageArtifactZipExpiry(sessionId)
+    resolveWaiters(sessionId, zipBlob)
+    return zipBlob
+  } catch (err) {
+    console.warn('[page-zip] generatePageArtifactZip 异常:', err)
+    resolveWaiters(sessionId, null)
+    return null
+  } finally {
+    pageArtifactZipPending.delete(sessionId)
+  }
+}
+
+/** 在 session 一轮回复完成（busy→idle）时调用。
+ *  优先用已打开的 page tab 的 filePath；找不到则从 session outputs 目录递归查找 index.page.html。
+ *  找到后生成产物 zip 并 resolve 所有等待中的 getPageArtifactZip Promise。 */
+export async function triggerPageArtifactZip(
+  tabs: Array<{ subtype?: string; filePath?: string; absoluteFilePath?: string; sessionId?: string }>,
+  sdkDirectory: string,
+  sessionId?: string,
+): Promise<void> {
+  if (!sessionId) return
+  // 1. 优先从已打开的 tab 找当前 session 的 page 产物（按 sessionId 关联，避免多会话拿错）
+  const pageTab = tabs.find(t => t.subtype === 'page' && t.sessionId === sessionId && (t.filePath || t.absoluteFilePath))
+  const pageFilePath = pageTab?.filePath || pageTab?.absoluteFilePath
+  if (pageFilePath) {
+    await generatePageArtifactZip(pageFilePath, sessionId)
+    return
+  }
+  // 2. tab 未打开时，从 session outputs 目录递归查找 index.page.html
+  if (!sdkDirectory) {
+    resolveWaiters(sessionId, null)
+    return
+  }
+  const api = getDesktopApi()
+  if (!api?.listDirectory) {
+    resolveWaiters(sessionId, null)
+    return
+  }
+  const outputsDir = [sdkDirectory.replace(/\\/g, '/'), ".octo", sessionId, "outputs"].join("/")
+  try {
+    const result = await api.listDirectory(outputsDir)
+    const pageFile = (result ?? []).find(e => e.type === 'file' && e.path.replace(/\\/g, '/').endsWith('index.page.html'))
+    if (pageFile) {
+      await generatePageArtifactZip(`${outputsDir}/${pageFile.path.replace(/\\/g, '/')}`, sessionId)
+    } else {
+      resolveWaiters(sessionId, null)
+    }
+  } catch {
+    resolveWaiters(sessionId, null)
+  }
+}
+
+/** 把生成结果 resolve 给对应 sessionId 的所有等待中的调用方 */
+function resolveWaiters(sessionId: string | undefined, blob: Blob | null): void {
+  if (!sessionId) return
+  const waiters = pageArtifactZipWaiters.get(sessionId)
+  if (!waiters || waiters.length === 0) return
+  pageArtifactZipWaiters.delete(sessionId)
+  waiters.forEach(fn => fn(blob))
+}
+
+/** 异步读取 page 产物 zip 内容（index.page.zip），take-once 语义：取走即拥有。
+ *  按 sessionId 隔离，多会话不混淆。
+ *  缓存命中 → 立即返回并清缓存（含 TTL 定时器），后续调用方不会拿到同轮旧值；
+ *  未命中 → 挂 waiter pending Promise，下次生成完成时 resolve 直接递送
+ *  （waiter 拿到的同样是一次即消费；生成侧残留缓存条目由 TTL 清理，晚到的
+ *  同轮消费者仍可取到同轮内容）。
+ *  注意 waiter 本身无超时：消费方应配合 hasPageArtifactZip/isPageArtifactZipPending
+ *  探测——无缓存且无 in-flight 生成时先主动 triggerPageArtifactZip 再等待
+ *  （其每条路径都会 resolveWaiters），即可保证 waiter 必然 resolve、无需超时。
+ *  @param sessionId 当前会话 ID */
+export function getPageArtifactZip(sessionId: string): Promise<Blob | null> {
+  const cached = pageArtifactZipCache.get(sessionId)
+  if (cached) {
+    deletePageArtifactZip(sessionId)
+    return Promise.resolve(cached)
+  }
+  return new Promise<Blob | null>(resolve => {
+    const list = pageArtifactZipWaiters.get(sessionId) ?? []
+    list.push(resolve)
+    pageArtifactZipWaiters.set(sessionId, list)
+  })
+}
+
+/** 缓存是否就绪（同步探测，不消费——take-once 消费走 getPageArtifactZip）。
+ *  与 isPageArtifactZipPending 配合供消费方做「等待 / 主动触发」分流。 */
+export function hasPageArtifactZip(sessionId: string): boolean {
+  return pageArtifactZipCache.has(sessionId)
+}
+
+/** 该 session 是否有 zip 生成正在进行（同步探测）。 */
+export function isPageArtifactZipPending(sessionId: string): boolean {
+  return pageArtifactZipPending.has(sessionId)
+}
+
+/** 删除指定 session 的 page 产物 zip 缓存。
+ *  getPageArtifactZip 命中时已自动取走（take-once），常规消费无需再调；
+ *  显式丢弃未消费的缓存（如确认放弃该 session 的产物）时使用。
+ *  @param sessionId 要删除的会话 ID */
+export function deletePageArtifactZip(sessionId: string): void {
+  pageArtifactZipCache.delete(sessionId)
+  const timer = pageArtifactZipTimers.get(sessionId)
+  if (timer) {
+    clearTimeout(timer)
+    pageArtifactZipTimers.delete(sessionId)
+  }
 }
 
 function downloadZipBlob(blob: Blob, filename: string, ctx: SubtypeHandlerContext): Promise<void> {
@@ -324,7 +508,7 @@ const pageHandler = {
         target,
         onSessionCreated: (id: string) => {
           childSessionId = id
-          // setAgentExecution(prev => ({ ...prev, [ctx.tab.id]: { childSessionId: id, title: `antd→${target} 编排 Agent`, visible: true } }))
+          setAgentExecution(prev => ({ ...prev, [ctx.tab.id]: { childSessionId: id, title: `antd→${target} 编排 Agent`, visible: true } }))
         },
       })
 

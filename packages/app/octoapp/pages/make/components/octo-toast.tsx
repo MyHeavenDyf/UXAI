@@ -5,12 +5,20 @@ import "./octo-toast.css"
 
 export type OctoToastVariant = "default" | "error" | "warn"
 
+export interface OctoToastAction {
+  label: string
+  onClick: () => void
+}
+
 export interface OctoToastOptions {
   title?: string
   description?: string
   variant?: OctoToastVariant
   duration?: number
   persistent?: boolean
+  deduplicate?: boolean
+  action?: OctoToastAction
+  placement?: "top-center"
 }
 
 interface ToastItem {
@@ -18,6 +26,9 @@ interface ToastItem {
   title?: string
   description?: string
   variant: OctoToastVariant
+  dedupeKey?: string
+  action?: OctoToastAction
+  placement?: "top-center"
   timer?: ReturnType<typeof setTimeout>
 }
 
@@ -27,19 +38,21 @@ const [everMultiple, setEverMultiple] = createSignal(false)
 let nextId = 1
 
 const activeKeys = new Set<string>()
-function toastKey(opts: OctoToastOptions | ToastItem): string {
+function toastKey(opts: OctoToastOptions): string {
   return `${opts.title ?? ""}::${opts.description ?? ""}`
 }
 
 export function showOctoToast(options: OctoToastOptions | string): number {
   const opts = typeof options === "string" ? { description: options } : options
   const variant = opts.variant ?? "default"
-  const key = toastKey(opts)
-  if (activeKeys.has(key)) return -1
-  activeKeys.add(key)
+  const key = opts.deduplicate === false ? undefined : toastKey(opts)
+  if (key !== undefined) {
+    if (activeKeys.has(key)) return -1
+    activeKeys.add(key)
+  }
 
   const id = nextId++
-  const item: ToastItem = { id, title: opts.title, description: opts.description, variant }
+  const item: ToastItem = { id, title: opts.title, description: opts.description, variant, action: opts.action, placement: opts.placement, dedupeKey: key }
 
   const duration = opts.persistent ? 0 : (opts.duration ?? 4000)
   if (duration > 0) {
@@ -47,7 +60,7 @@ export function showOctoToast(options: OctoToastOptions | string): number {
   }
 
   setToasts((list) => [...list, item])
-  if (toasts().length >= 2) setEverMultiple(true)
+  if (toasts().filter((t) => t.placement !== "top-center").length >= 2) setEverMultiple(true)
   setExpanded(true)
   return id
 }
@@ -56,7 +69,7 @@ export function dismissOctoToast(id: number) {
   setToasts((list) => {
     const item = list.find((t) => t.id === id)
     if (item) {
-      activeKeys.delete(toastKey(item))
+      if (item.dedupeKey !== undefined) activeKeys.delete(item.dedupeKey)
       item.timer && clearTimeout(item.timer)
     }
     return list.filter((t) => t.id !== id)
@@ -137,44 +150,66 @@ function CloseIcon(props: { size?: number }): JSX.Element {
   )
 }
 
+function ToastRow(props: { item: ToastItem; solo?: boolean }): JSX.Element {
+  const text = () => [props.item.title, props.item.description].filter(Boolean).join("：")
+  return (
+    <div class={props.solo ? "octo-toast-item octo-toast-solo" : "octo-toast-item"} data-variant={props.item.variant}>
+      <VariantIcon variant={props.item.variant} size={14} />
+      <span class="octo-toast-text" title={text()}>{text()}</span>
+      <Show when={props.item.action} keyed>
+        {(action) => (
+          <button
+            type="button"
+            class="octo-toast-action"
+            onClick={() => { action.onClick(); dismissOctoToast(props.item.id) }}
+          >
+            {action.label}
+          </button>
+        )}
+      </Show>
+      <button
+        type="button"
+        class="octo-toast-close"
+        onClick={() => dismissOctoToast(props.item.id)}
+        title="关闭"
+      >
+        <CloseIcon size={16} />
+      </button>
+    </div>
+  )
+}
+
 export function OctoToast(): JSX.Element {
+  const bottomToasts = () => toasts().filter((t) => t.placement !== "top-center")
+  const topToasts = () => toasts().filter((t) => t.placement === "top-center")
   const counts = () => {
-    const list = toasts()
+    const list = bottomToasts()
     return {
       default: list.filter((t) => t.variant === "default").length,
       error: list.filter((t) => t.variant === "error").length,
       warn: list.filter((t) => t.variant === "warn").length,
     }
   }
-  const total = () => toasts().length
+  const total = () => bottomToasts().length
   const showHeader = () => everMultiple() || total() >= 2
 
   const variantList: OctoToastVariant[] = ["default", "error", "warn"]
 
   return (
     <Portal>
+      <Show when={topToasts().length > 0}>
+        <div class="octo-toast-top">
+          <For each={topToasts()}>
+            {(item) => <ToastRow item={item} />}
+          </For>
+        </div>
+      </Show>
       <Show when={total() > 0}>
         <Show
           when={showHeader()}
           fallback={
-            <For each={toasts()}>
-              {(item) => {
-                const text = [item.title, item.description].filter(Boolean).join("：")
-                return (
-                  <div class="octo-toast-item octo-toast-solo" data-variant={item.variant}>
-                    <VariantIcon variant={item.variant} size={14} />
-                    <span class="octo-toast-text" title={text}>{text}</span>
-                    <button
-                      type="button"
-                      class="octo-toast-close"
-                      onClick={() => dismissOctoToast(item.id)}
-                      title="关闭"
-                    >
-                      <CloseIcon size={16} />
-                    </button>
-                  </div>
-                )
-              }}
+            <For each={bottomToasts()}>
+              {(item) => <ToastRow item={item} solo />}
             </For>
           }
         >
@@ -222,26 +257,8 @@ export function OctoToast(): JSX.Element {
 
             <Show when={expanded()}>
               <div class="octo-toast-body">
-                <For each={toasts()}>
-                  {(item) => {
-                    const text = [item.title, item.description].filter(Boolean).join("：")
-                    return (
-                      <div class="octo-toast-item" data-variant={item.variant}>
-                        <VariantIcon variant={item.variant} size={14} />
-                        <span class="octo-toast-text" title={text}>
-                          {text}
-                        </span>
-                        <button
-                          type="button"
-                          class="octo-toast-close"
-                          onClick={() => dismissOctoToast(item.id)}
-                          title="关闭"
-                        >
-                          <CloseIcon size={16} />
-                        </button>
-                      </div>
-                    )
-                  }}
+                <For each={bottomToasts()}>
+                  {(item) => <ToastRow item={item} />}
                 </For>
               </div>
             </Show>

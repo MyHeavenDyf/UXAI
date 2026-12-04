@@ -687,3 +687,49 @@ test("restart sends a 45-day-old event without opening its project or session", 
     server.stop(true)
   }
 }, 30_000)
+
+// 渐进式披露:write/edit/bash 经 execute_tool 执行时 part 记元工具外层形态
+// (tool="execute_tool", input={tool_name, params}),collect 须解包后按内层工具采集。
+test("execute_tool envelope write/edit are collected by inner tool", () => {
+  const turn = seed()
+  collect(part(turn, "execute_tool", {}, { tool_name: "write", params: { filePath: "REPORT.md" } }))
+  collect(part(turn, "execute_tool", {}, { tool_name: "edit", params: { filePath: "REPORT.md" } }))
+  expect(
+    rows()
+      .map((item) => item.name)
+      .sort(),
+  ).toEqual(["artifact-file-edit", "artifact-file-write"])
+  for (const event of rows()) {
+    const extend = JSON.parse((event.payload.datas as { extend: string }[])[0].extend)
+    expect(extend.source).toBe(event.name === "artifact-file-edit" ? "edit" : "write")
+    expect(extend.files[0]).toMatchObject({ fileName: "REPORT.md", extension: "md" })
+  }
+  expect(Database.use((db) => db.select().from(Receipts).all()).map((item) => item.reason)).toEqual([
+    "file-enqueued",
+    "file-enqueued",
+  ])
+})
+
+test("execute_tool envelope bash script facts flow through the inner tool branch", () => {
+  const turn = seed()
+  const metadata = {
+    exit: 0,
+    artifactScript: {
+      version: 1,
+      reason: "ok",
+      files: [{ operation: "write", path: "D:/project/outputs/RESULT.md", reason: "verified-change" }],
+    },
+  }
+  collect(part(turn, "execute_tool", metadata, { tool_name: "bash", params: { command: "gen" } }))
+  expect(rows().map((item) => item.name)).toEqual(["artifact-file-write"])
+  expect(Database.use((db) => db.select().from(Receipts).all()).map((item) => item.reason)).toEqual(["ok"])
+})
+
+test("execute_tool envelope without inner file path falls into write receipt branch", () => {
+  const turn = seed()
+  collect(part(turn, "execute_tool", {}, { tool_name: "write", params: {} }))
+  expect(rows()).toHaveLength(0)
+  expect(Database.use((db) => db.select().from(Receipts).all()).map((item) => [item.tool, item.reason])).toEqual([
+    ["write", "missing-file-path"],
+  ])
+})

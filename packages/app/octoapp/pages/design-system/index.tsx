@@ -1,4 +1,5 @@
 // jk-j60099994-replace-with-60062650-octoapp-pages-design-system-1-start
+// jk-j60099994-replace-with-60062650-octoapp-pages-design-system-1-end
 // alpha 扩展：设计系统列表 + 详情（详情即转化 Skill 生成的设计系统网站，由主进程本机服务提供，编辑 / 关联 / 发布都在网站内完成）
 import { createMemo, createResource, createSignal, For, onCleanup, onMount, Show, type JSX } from "solid-js"
 import { useNavigate } from "@solidjs/router"
@@ -184,4 +185,3 @@ export default function DesignSystemPage(): JSX.Element {
     </Show>
   )
 }
-// jk-j60099994-replace-with-60062650-octoapp-pages-design-system-1-end

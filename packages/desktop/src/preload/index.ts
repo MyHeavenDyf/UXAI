@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron"
 // jk-j60099994-replace-with-dyf-bridge-preload-import-start
-import type { DownloadSavePathInfo, ElectronAPI, InitStep, SessionTransferProgress, SqliteMigrationProgress } from "./types"
+import type { AsrResultEvent, DownloadSavePathInfo, ElectronAPI, InitStep, SessionTransferProgress, SqliteMigrationProgress } from "./types"
 // jk-j60099994-replace-with-dyf-bridge-preload-import-end
 
 const api: ElectronAPI = {
@@ -68,9 +68,20 @@ const api: ElectronAPI = {
   openFilePicker: (opts) => ipcRenderer.invoke("open-file-picker", opts),
   saveFilePicker: (opts) => ipcRenderer.invoke("save-file-picker", opts),
   openLink: (url) => ipcRenderer.send("open-link", url),
+  getMicAccess: () => ipcRenderer.invoke("get-mic-access"),
+  askMicAccess: () => ipcRenderer.invoke("ask-mic-access"),
+  startAsr: () => ipcRenderer.invoke("asr-start"),
+  feedAsrChunk: (chunk) => ipcRenderer.invoke("asr-feed", chunk),
+  finishAsr: (chunk) => ipcRenderer.invoke("asr-finish", chunk),
+  onAsrResult: (cb) => {
+    const handler = (_: unknown, event: AsrResultEvent) => cb(event)
+    ipcRenderer.on("asr-result", handler)
+    return () => ipcRenderer.removeListener("asr-result", handler)
+  },
   openPath: (path, app) => ipcRenderer.invoke("open-path", path, app),
   fastuiPreviewOpen: (target) => ipcRenderer.invoke("fastui-preview-open", target),
   fastuiPreviewRestart: (target) => ipcRenderer.invoke("fastui-preview-restart", target),
+  fastuiPreviewPrepare: (target) => ipcRenderer.invoke("fastui-preview-prepare", target),
   fastuiResolve: (target) => ipcRenderer.invoke("fastui-resolve", target),
   fastuiProjectOf: (target) => ipcRenderer.invoke("fastui-project-of", target),
   fastuiExportZip: (target) => ipcRenderer.invoke("fastui-export-zip", target),
@@ -118,6 +129,7 @@ const api: ElectronAPI = {
   loadingWindowComplete: () => ipcRenderer.send("loading-window-complete"),
   runUpdater: (alertOnFail) => ipcRenderer.invoke("run-updater", alertOnFail),
   checkUpdate: () => ipcRenderer.invoke("check-update"),
+  checkUpdateReadiness: () => ipcRenderer.invoke("check-update-readiness"),
   installUpdate: () => ipcRenderer.invoke("install-update"),
   onUpdateDownloadProgress: (callback) => {
     const handler = (_event: Electron.IpcRendererEvent, percent: number) => callback(percent)
@@ -139,7 +151,10 @@ const api: ElectronAPI = {
   setSkillsConfig: (config) => ipcRenderer.invoke("set-skills-config", config),
   mcpConfigWrite: (input) => ipcRenderer.invoke("mcp-config-write", input),
   getSkillConfig: () => ipcRenderer.invoke("get-skill-config"),
+  setSkillConfig: (config) => ipcRenderer.invoke("set-skill-config", config),
   // jk-j60099994-replace-with-60062650-preload-index-1-start
+  getSkillsByUsage: (usage) => ipcRenderer.invoke("get-skills-by-usage", usage),
+  getSkillKeyByName: (skillName) => ipcRenderer.invoke("get-skill-key-by-name", skillName),
   setDesignSystemSkillConfig: (skillName) => ipcRenderer.invoke("set-Design-System-Skill-Config", skillName),
   // jk-j60099994-replace-with-60062650-preload-index-1-end
   getSkillContent: (skillName) => ipcRenderer.invoke("get-skill-content", skillName),
@@ -153,11 +168,11 @@ const api: ElectronAPI = {
   getUploadsDir: () => ipcRenderer.invoke("get-uploads-dir"),
   setUploadsDir: (dir) => ipcRenderer.invoke("set-uploads-dir", dir),
   writeFile: (path, content) => ipcRenderer.invoke("write-file", path, content),
-  readFileBuffer: (path) => ipcRenderer.invoke("read-file-buffer", path),
+  readFileBuffer: (path, strict) => ipcRenderer.invoke("read-file-buffer", path, strict),
   statFile: (path) => ipcRenderer.invoke("stat-file", path),
   fileExists: (path) => ipcRenderer.invoke("file-exists", path),
   dirExists: (path) => ipcRenderer.invoke("dir-exists", path),
-  deleteFile: (path) => ipcRenderer.invoke("delete-file", path),
+  deleteFile: (path, strict) => ipcRenderer.invoke("delete-file", path, strict),
   renameFile: (srcPath, destPath) => ipcRenderer.invoke("rename-file", srcPath, destPath),
   writeClipboardText: (text) => ipcRenderer.invoke("write-clipboard-text", text),
   capturePreviewRect: (rect) => ipcRenderer.invoke("capture-preview-rect", rect),

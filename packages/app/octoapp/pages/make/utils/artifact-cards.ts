@@ -1,5 +1,6 @@
 import type { ArtifactExportKind, OutputCard } from "../components/insight-turn"
-import { createArtifactParser, type ArtifactEvent } from "./artifact-parser"
+import { createArtifactParser, parseAttrs, type ArtifactEvent } from "./artifact-parser"
+import { computeSkipRanges, rangeContains } from "./artifact-markdown-context"
 import { extractSubtypeFromTitle } from "./subtype-extractor"
 import { parseFastuiPreview } from "./fastui-export"
 
@@ -114,4 +115,84 @@ export function parseAllArtifactsFromText(text: string): Omit<OutputCard, "id" |
     // ignore parse errors
   }
   return results
+}
+
+export type ArtifactHeader = { identifier: string; title: string; type: OutputCard["type"] }
+
+/** 流式占位卡骨架扫描：找出所有真实的 <artifact> 开标签（已完成 + 进行中）。
+ *  与 parser 同口径跳过 markdown 代码块/行内代码（computeSkipRanges），未闭合 fence
+ *  之后不认；属性解析复用 parseAttrs（单/双引号一致）；缺 type 属性同样跳过
+ *  （ARTIFACT_TYPE_MAP 查不到，与 parseAllArtifactsFromText 的完成侧行为对齐，
+ *  避免完成即消失的幽灵占位卡）；被外层 artifact 包裹的嵌套开标签按 parser 的
+ *  「首个 </artifact> 结束」语义视为内容而非新 header。 */
+export function scanArtifactHeaders(text: string): ArtifactHeader[] {
+  if (!/<artifact/i.test(text)) return []
+  const results: ArtifactHeader[] = []
+  const { ranges, unclosedFenceStart } = computeSkipRanges(text)
+  const openRe = /<artifact\s+([^>]*)>/gi
+  const closeRe = /<\/artifact>/gi
+  let m: RegExpExecArray | null
+  while ((m = openRe.exec(text)) !== null) {
+    if (rangeContains(ranges, m.index)) continue
+    if (unclosedFenceStart !== null && m.index >= unclosedFenceStart) break
+    const attrs = parseAttrs(m[1])
+    const identifier = attrs["identifier"] ?? ""
+    const mappedType = ARTIFACT_TYPE_MAP[attrs["type"] ?? ""]
+    const isPlanArtifact =
+      mappedType === "design-plan" || identifier.startsWith("plan-")
+    if (mappedType && !isPlanArtifact) {
+      results.push({ identifier, title: attrs["title"] || mappedType, type: mappedType })
+    }
+    closeRe.lastIndex = m.index + m[0].length
+    const close = closeRe.exec(text)
+    if (!close) break
+    openRe.lastIndex = close.index + close[0].length
+  }
+  return results
+}
+
+/** 流式占位卡 ↔ 已完成产物匹配。headers（scan 产物，含进行中）与 completed（parse 产物）
+ *  同为文档序、跳过规则一致，completed 是 headers 的子序列，按顺序双指针对齐：
+ *  header 带 identifier 时按 identifier 相等匹配；identifier 缺失（link 卡常态）时
+ *  顺序匹配下一个无 identifier 的完成产物。每个 header 返回匹配的完成卡或 null（占位）。 */
+export function matchStreamingArtifacts(
+  headers: ArtifactHeader[],
+  completed: Array<Omit<OutputCard, "id" | "createdAt">>,
+): Array<Omit<OutputCard, "id" | "createdAt"> | null> {
+  let j = 0
+  return headers.map((h) => {
+    const cand = completed[j]
+    if (!cand) return null
+    const matched = h.identifier
+      ? cand.artifactIdentifier === h.identifier
+      : !cand.artifactIdentifier
+    if (!matched) return null
+    j++
+    return cand
+  })
+}
+
+function cardDedupeKey(card: Omit<OutputCard, "id" | "createdAt">): string | null {
+  if (card.artifactIdentifier) return `id:${card.artifactIdentifier}`
+  if (card.content) return `content:${card.type}:${card.content}`
+  return null
+}
+
+/** 展示层产物卡去重（keep-last，位置与取值均在最后一次出现，对齐 insight 页
+ *  findWriteCards「同一 filePath 多次写 → 去重保留最后一次」语义）：
+ *  有 identifier 按 identifier 归并（同 id 迭代重发保留最新内容）；无 identifier
+ *  按 type+content 归并（link 同路径重复、逐字重复）。content 为空的占位卡不参与
+ *  去重——进行中的占位之间没有可区分身份的信息。parser（parseAllArtifactsFromText）
+ *  保持纯净不去重，由展示层（outputCards / streamingArtifacts）调用本函数。 */
+export function dedupeArtifactCards<T extends Omit<OutputCard, "id" | "createdAt">>(cards: T[]): T[] {
+  const lastByKey = new Map<string, T>()
+  for (const card of cards) {
+    const key = cardDedupeKey(card)
+    if (key === null) continue
+    lastByKey.set(key, card)
+  }
+  return cards.filter((card) => {
+    const key = cardDedupeKey(card)
+    return key === null || lastByKey.get(key) === card
+  })
 }

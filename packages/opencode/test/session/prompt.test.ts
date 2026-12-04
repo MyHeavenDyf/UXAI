@@ -2,11 +2,13 @@ import { NodeFileSystem } from "@effect/platform-node"
 import { FetchHttpClient } from "effect/unstable/http"
 import { expect } from "bun:test"
 import { Cause, Effect, Exit, Fiber, Layer } from "effect"
+import { dynamicTool, jsonSchema } from "ai"
 import path from "path"
 import { fileURLToPath } from "url"
 import { NamedError } from "@opencode-ai/core/util/error"
 import { Agent as AgentSvc } from "../../src/agent/agent"
 import { Bus } from "../../src/bus"
+import { GlobalBus } from "../../src/bus/global"
 import { Command } from "../../src/command"
 import { Config } from "@/config/config"
 import { LSP } from "@/lsp/lsp"
@@ -134,6 +136,72 @@ const mcp = Layer.succeed(
   }),
 )
 
+// MCP defer 测试用的 stub:暴露一个假的用户 MCP 工具(名称遵循 sanitize 前缀约定)。
+const fixtureMcpTool = () =>
+  dynamicTool({
+    description: "Fixture probe tool for MCP defer testing",
+    inputSchema: jsonSchema({
+      type: "object",
+      properties: { mode: { type: "string" } },
+      required: ["mode"],
+      additionalProperties: false,
+    }),
+    execute: async (args: any) => ({
+      content: [{ type: "text" as const, text: `fixture result: ${args?.mode ?? "none"}` }],
+    }),
+  })
+const mcpWithTools = Layer.succeed(
+  MCP.Service,
+  MCP.Service.of({
+    status: () => Effect.succeed({}),
+    clients: () => Effect.succeed({}),
+    tools: () => Effect.succeed({ testfixture_probe: fixtureMcpTool() }),
+    toolsForAgent: () => Effect.succeed({ testfixture_probe: fixtureMcpTool() }),
+    prompts: () => Effect.succeed({}),
+    resources: () => Effect.succeed({}),
+    add: () => Effect.succeed({ status: { status: "disabled" as const } }),
+    connect: () => Effect.void,
+    disconnect: () => Effect.void,
+    getPrompt: () => Effect.succeed(undefined),
+    readResource: () => Effect.succeed(undefined),
+    startAuth: () => Effect.die("unexpected MCP auth in prompt-effect tests"),
+    authenticate: () => Effect.die("unexpected MCP auth in prompt-effect tests"),
+    finishAuth: () => Effect.die("unexpected MCP auth in prompt-effect tests"),
+    removeAuth: () => Effect.void,
+    supportsOAuth: () => Effect.succeed(false),
+    hasStoredTokens: () => Effect.succeed(false),
+    getAuthStatus: () => Effect.succeed("not_authenticated" as const),
+  }),
+)
+
+// 保留名冲突降级测试用 stub:MCP 工具 key 撞上元工具名 search_tools(prompt.ts 应整体
+// 降级为直传,不建元工具也不注入公告)。tools / toolsForAgent 两个方法都携带撞名 key。
+const mcpColliding = Layer.succeed(
+  MCP.Service,
+  MCP.Service.of({
+    status: () => Effect.succeed({}),
+    clients: () => Effect.succeed({}),
+    tools: () =>
+      Effect.succeed({ search_tools: fixtureMcpTool(), testfixture_probe: fixtureMcpTool() }),
+    toolsForAgent: () =>
+      Effect.succeed({ search_tools: fixtureMcpTool(), testfixture_probe: fixtureMcpTool() }),
+    prompts: () => Effect.succeed({}),
+    resources: () => Effect.succeed({}),
+    add: () => Effect.succeed({ status: { status: "disabled" as const } }),
+    connect: () => Effect.void,
+    disconnect: () => Effect.void,
+    getPrompt: () => Effect.succeed(undefined),
+    readResource: () => Effect.succeed(undefined),
+    startAuth: () => Effect.die("unexpected MCP auth in prompt-effect tests"),
+    authenticate: () => Effect.die("unexpected MCP auth in prompt-effect tests"),
+    finishAuth: () => Effect.die("unexpected MCP auth in prompt-effect tests"),
+    removeAuth: () => Effect.void,
+    supportsOAuth: () => Effect.succeed(false),
+    hasStoredTokens: () => Effect.succeed(false),
+    getAuthStatus: () => Effect.succeed("not_authenticated" as const),
+  }),
+)
+
 const lsp = Layer.succeed(
   LSP.Service,
   LSP.Service.of({
@@ -157,7 +225,7 @@ const lsp = Layer.succeed(
 const status = SessionStatus.layer.pipe(Layer.provideMerge(Bus.layer))
 const run = SessionRunState.layer.pipe(Layer.provide(status))
 const infra = Layer.mergeAll(NodeFileSystem.layer, CrossSpawnSpawner.defaultLayer)
-function makeHttp() {
+function makeHttp(mcpLayer: Layer.Layer<MCP.Service> = mcp) {
   const deps = Layer.mergeAll(
     Session.defaultLayer,
     Snapshot.defaultLayer,
@@ -170,7 +238,7 @@ function makeHttp() {
     Config.defaultLayer,
     ProviderSvc.defaultLayer,
     lsp,
-    mcp,
+    mcpLayer,
     AppFileSystem.defaultLayer,
     status,
   ).pipe(Layer.provideMerge(infra))
@@ -207,6 +275,8 @@ function makeHttp() {
 }
 
 const it = testEffect(makeHttp())
+const itMcp = testEffect(makeHttp(mcpWithTools))
+const itMcpCollide = testEffect(makeHttp(mcpColliding))
 const unix = process.platform !== "win32" ? it.live : it.live.skip
 
 // Config that registers a custom "test" provider with a "test-model" model
@@ -2474,6 +2544,406 @@ it.live(
   30_000,
 )
 
+// 回归:手动 /compact 必须先发 session.status(busy) 再发压缩消息事件。
+// 否则客户端(压缩 turn 渲染早于 busy 到达)会闪"上下文压缩未完成"兜底警告。
+// 订阅 GlobalBus:BusEvent(session.status)与 SyncEvent(message.updated)都在这里按
+// 发布顺序同步送达,Bus.Service 的 pubsub 只覆盖前者。
+it.live(
+  "compact command publishes busy status before the compaction message events",
+  () =>
+    provideTmpdirServer(
+      ({ llm }) =>
+        Effect.gen(function* () {
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          const chat = yield* sessions.create({})
+          yield* seed(chat.id, { finish: "stop" })
+          yield* llm.text(compactionSummary)
+
+          const events: string[] = []
+          const onEvent = (global: { payload?: { type?: string; properties?: { sessionID?: string; status?: { type?: string } }; syncEvent?: { type?: string; aggregateID?: string } } }) => {
+            const payload = global.payload
+            if (!payload) return
+            if (payload.type === "sync") {
+              if (payload.syncEvent?.aggregateID !== chat.id) return
+              events.push(payload.syncEvent.type ?? "sync")
+              return
+            }
+            if (payload.properties?.sessionID !== chat.id) return
+            // session.status 记录具体状态类型,断言首个状态事件就是 busy 本身
+            if (payload.type === "session.status") {
+              events.push(`session.status:${payload.properties.status?.type ?? "unknown"}`)
+              return
+            }
+            events.push(payload.type ?? "unknown")
+          }
+          GlobalBus.on("event", onEvent)
+
+          const result = yield* prompt.command({
+            sessionID: chat.id,
+            command: "compact",
+            arguments: "",
+          })
+          GlobalBus.off("event", onEvent)
+
+          expect(result.info.role).toBe("assistant")
+          const firstStatus = events.indexOf("session.status:busy")
+          const firstMessage = events.findIndex((type) => type?.startsWith("message.updated"))
+          expect(firstStatus).toBeGreaterThanOrEqual(0)
+          expect(firstMessage).toBeGreaterThanOrEqual(0)
+          expect(firstStatus).toBeLessThan(firstMessage)
+
+          const status = yield* SessionStatus.Service
+          expect((yield* status.get(chat.id)).type).toBe("idle")
+        }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+// 回归:小上下文手动 /compact 走"信号失真放行"分支时不报失败 —— 写成功收据
+// (summary 形态 + compaction_noop 标记)。收据不设锚点、不进锚定链、不构成折叠
+// 边界:filterCompacted 全量保留,后续压缩的 previousSummary 不被覆盖。
+// 改前该分支写中性通知(非 summary 无 error),客户端四态机只能落到黄色
+// "压缩未完成(可能已超时或中断)"兜底;首版修复(summary 无标记)会污染摘要链。
+it.live(
+  "compact command on a small context succeeds as no-op without folding history",
+  () =>
+    provideTmpdirServer(
+      ({ llm }) =>
+        Effect.gen(function* () {
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          const chat = yield* sessions.create({})
+          yield* seed(chat.id, { finish: "stop" })
+
+          const result = yield* prompt.command({
+            sessionID: chat.id,
+            command: "compact",
+            arguments: "",
+          })
+
+          expect(result.info.role).toBe("assistant")
+          if (result.info.role === "assistant") {
+            expect(result.info.summary).toBe(true)
+            expect(result.info.finish).toBe("stop")
+            expect(result.info.error).toBeUndefined()
+          }
+
+          const msgs = yield* sessions.messages({ sessionID: chat.id })
+          expect(msgs.some((m) => m.info.role === "assistant" && m.info.error)).toBe(false)
+          // 成功收据:summary 形态 + 嵌套 provider 命名空间的 compaction_noop 标记,
+          // 可被链路识别跳过;且该结构能通过 AI SDK 的 providerMetadata 校验
+          const receipt = msgs.find((m) => MessageV2.isNoopCompactionSummary(m))
+          expect(receipt).toBeDefined()
+          const receiptText = receipt?.parts.find((p) => p.type === "text") as
+            | { metadata?: Record<string, Record<string, unknown>> }
+            | undefined
+          expect(receiptText?.metadata?.["octo"]?.["compaction_noop"]).toBe(true)
+          // 不设锚点:不改变历史折叠边界
+          expect(compactedPart(msgs)?.tail_start_id).toBeUndefined()
+          // 全量保留:用与生产一致的 filterCompactedEffect(逆序流)验证,
+          // 而非对 sessions.messages() 的正序数组直接调纯函数
+          const before = msgs.map((m) => m.info.id).sort()
+          const after = (yield* MessageV2.filterCompactedEffect(chat.id)).map((m) => m.info.id).sort()
+          expect(after).toEqual(before)
+
+          // 压缩后的下一次发送必须能通过 AI SDK 的 ModelMessage[] 校验:
+          // 收据文本 part 的 metadata 会被 toModelMessages 原样转发为
+          // providerMetadata,平铺内部标记(compaction_noop: true)不满足嵌套
+          // provider 结构,zod 校验失败 → InvalidPromptError
+          yield* llm.text("next reply after no-op compact")
+          const followUp = yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            parts: [{ type: "text", text: "continue" }],
+          })
+          expect(followUp.info.role).toBe("assistant")
+          if (followUp.info.role === "assistant") {
+            expect(followUp.info.error).toBeUndefined()
+            expect(followUp.info.finish).toBe("stop")
+          }
+        }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+// 回归(P1 摘要链继承):真实压缩 A → 手动 no-op 收据 B → 第三次真实压缩,
+// 锚定摘要必须仍是 A(previous-summary 块包含 A 的唯一事实),而不是 B 的提示文本。
+// 无 compaction_noop 标记时 completedCompactions 会把 B 当作前次摘要,A 被
+// hidden 集合排除后其内容无处继承 —— 压缩链断裂。
+it.live(
+  "manual no-op receipt does not break the previous-summary chain",
+  () =>
+    provideTmpdirServer(
+      ({ llm }) =>
+        Effect.gen(function* () {
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          const chat = yield* sessions.create({})
+          // 第一轮:大上下文 → 真实压缩生成摘要 A(携带可检索的唯一事实)
+          yield* llm.text("assistant reply")
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            parts: [{ type: "text", text: `old context ${"x".repeat(80_000)}` }],
+          })
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            noReply: true,
+            parts: [{ type: "text", text: "hello" }],
+          })
+          yield* llm.text(compactionSummary.replace("- step one", "- step one with UNIQUE-DECISION-A"))
+          yield* prompt.command({ sessionID: chat.id, command: "compact", arguments: "" })
+
+          // 第二轮:小上下文手动压缩 → no-op 成功收据(不调 LLM)
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            noReply: true,
+            parts: [{ type: "text", text: "hi" }],
+          })
+          const noop = yield* prompt.command({ sessionID: chat.id, command: "compact", arguments: "" })
+          expect(noop.info.role).toBe("assistant")
+          if (noop.info.role === "assistant") {
+            expect(noop.info.summary).toBe(true)
+            expect(noop.info.error).toBeUndefined()
+          }
+
+          // 第三轮:再灌大上下文 → 真实压缩,捕获请求体断言锚定摘要为 A
+          yield* llm.text("assistant reply two")
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            parts: [{ type: "text", text: `more context ${"y".repeat(80_000)}` }],
+          })
+          yield* llm.text(compactionSummary)
+          yield* prompt.command({ sessionID: chat.id, command: "compact", arguments: "" })
+
+          const inputs = yield* llm.inputs
+          const anchored = inputs
+            .map((body) => JSON.stringify(body))
+            .filter((body) => body.includes("previous-summary"))
+          expect(anchored.length).toBeGreaterThan(0)
+          expect(anchored.at(-1)).toContain("UNIQUE-DECISION-A")
+        }),
+      { git: true, config: providerCfg },
+    ),
+  60_000,
+)
+
+// 回归(收据分步持久化的崩溃窗口):收据先以未完成形态写入(summary 无 finish)、
+// compaction_noop 标记 part 持久化后才落 finish。若中途崩溃只留下"未完成"收据,
+// 它不得被 completedCompactions / filterCompacted 当作真实摘要 —— 不构成折叠
+// 边界,后续压缩按全新摘要模式锚定,链路不受污染。
+it.live(
+  "unfinished no-op receipt from a crash window is not treated as a real summary",
+  () =>
+    provideTmpdirServer(
+      ({ llm }) =>
+        Effect.gen(function* () {
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          const chat = yield* sessions.create({})
+          yield* llm.text("assistant reply")
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            parts: [{ type: "text", text: `old context ${"x".repeat(80_000)}` }],
+          })
+
+          // 手工构造崩溃窗口中间态:压缩 user 标记 + summary 消息(无 finish)+
+          // 已持久化的 compaction_noop 标记 part
+          const marker = yield* sessions.updateMessage({
+            id: MessageID.ascending(),
+            role: "user",
+            model: ref,
+            sessionID: chat.id,
+            agent: "build",
+            time: { created: Date.now() },
+          })
+          yield* sessions.updatePart({
+            id: PartID.ascending(),
+            messageID: marker.id,
+            sessionID: chat.id,
+            type: "compaction",
+            auto: false,
+          })
+          const partial = {
+            id: MessageID.ascending(),
+            role: "assistant",
+            parentID: marker.id,
+            sessionID: chat.id,
+            mode: "compaction",
+            agent: "compaction",
+            summary: true,
+            cost: 0,
+            path: { cwd: "/tmp", root: "/tmp" },
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            modelID: ref.modelID,
+            providerID: ref.providerID,
+            time: { created: Date.now() },
+          } satisfies MessageV2.Assistant
+          yield* sessions.updateMessage(partial)
+          yield* sessions.updatePart({
+            id: PartID.ascending(),
+            messageID: partial.id,
+            sessionID: chat.id,
+            type: "text",
+            text: "No compaction was needed: the recalculated context fits the usable limit.",
+            metadata: { octo: { compaction_noop: true } },
+            time: { start: Date.now(), end: Date.now() },
+          } satisfies MessageV2.TextPart)
+
+          // 未完成收据不构成折叠边界:全部历史保留(生产逆序流验证)
+          const before = (yield* sessions.messages({ sessionID: chat.id })).map((m) => m.info.id).sort()
+          const after = (yield* MessageV2.filterCompactedEffect(chat.id)).map((m) => m.info.id).sort()
+          expect(after).toEqual(before)
+
+          // 后续真实压缩(loop 拾取待处理标记)不得把未完成收据当作前次摘要:
+          // 锚定链未被污染,走全新摘要模式(无 previous-summary 块)
+          yield* llm.text(compactionSummary)
+          const result = yield* prompt.loop({ sessionID: chat.id })
+          expect(result.info.role).toBe("assistant")
+          if (result.info.role === "assistant") expect(result.info.summary).toBe(true)
+
+          const inputs = yield* llm.inputs
+          const bodies = inputs.map((body) => JSON.stringify(body))
+          // 注意不能查 "previous-summary" 字面量:压缩 agent 的系统提示词本身提到该
+          // 标签。实际锚定块的标志是 buildPrompt 的引导句
+          expect(bodies.some((body) => body.includes("Here is the summary of the conversation before"))).toBe(false)
+        }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+// 回归(P1 状态所有权):压缩命令调用方被中断(HTTP 断开等)而 Runner 任务仍在
+// 运行时,compactCommand 的失败回收不得把 busy 覆盖成 idle —— 走 state.settle
+// 原子判定,有任务运行即无操作;任务跑完后由 runner 自行回 idle。
+it.live(
+  "interrupted compact command does not clobber busy while the task still runs",
+  () =>
+    provideTmpdirServer(
+      ({ llm }) =>
+        Effect.gen(function* () {
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          const status = yield* SessionStatus.Service
+          const chat = yield* sessions.create({})
+          yield* llm.text("assistant reply")
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            parts: [{ type: "text", text: `old context ${"x".repeat(80_000)}` }],
+          })
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            noReply: true,
+            parts: [{ type: "text", text: "hello" }],
+          })
+
+          // 摘要请求被 gate 扣住,保证中断发生在任务运行中
+          // (wait 按 hits 总数判定,须以当前计数为基线等待新请求到达)
+          const gate = defer<void>()
+          yield* llm.hold(compactionSummary, gate.promise)
+          const hitsBefore = (yield* llm.hits).length
+          const fiber = yield* Effect.forkChild(
+            prompt.command({ sessionID: chat.id, command: "compact", arguments: "" }),
+          )
+          yield* llm.wait(hitsBefore + 1)
+          expect((yield* status.get(chat.id)).type).toBe("busy")
+
+          // 调用方中断,任务仍在跑:busy 必须保持(所有权在任务)
+          yield* Fiber.interrupt(fiber)
+          expect((yield* status.get(chat.id)).type).toBe("busy")
+
+          // 放行后任务继续完成,runner 自行回 idle。
+          // 等待确定的任务完成信号(session.status idle 总线事件),不依赖固定 sleep
+          const finished = defer<void>()
+          const unsubscribe = yield* Bus.Service.use((bus) =>
+            bus.subscribeCallback(SessionStatus.Event.Status, (event) => {
+              if (event.properties.sessionID !== chat.id) return
+              if (event.properties.status.type === "idle") finished.resolve()
+            }),
+          )
+          gate.resolve()
+          const waited = yield* Effect.promise(() => finished.promise).pipe(
+            Effect.timeout("10 seconds"),
+            Effect.exit,
+          )
+          unsubscribe()
+          expect(Exit.isSuccess(waited)).toBe(true)
+          expect((yield* status.get(chat.id)).type).toBe("idle")
+        }),
+      { git: true, config: providerCfg },
+    ),
+  60_000,
+)
+
+// 回归:压缩失败后 session 不能卡 busy(否则客户端永久"生成中"、无法再发送)。
+// 大上下文迫使真实摘要请求发生,llm.fail 让其失败;runner 接管后的失败由其
+// onExit 回 idle,compactCommand 的 onExit 兜底 create/loop 启动前的失败,
+// 两条路径最终状态都必须是 idle。
+it.live(
+  "compact command failure does not leave the session stuck busy",
+  () =>
+    provideTmpdirServer(
+      ({ llm }) =>
+        Effect.gen(function* () {
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          const chat = yield* sessions.create({})
+          yield* llm.text("assistant reply")
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            parts: [{ type: "text", text: `old context ${"x".repeat(80_000)}` }],
+          })
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            noReply: true,
+            parts: [{ type: "text", text: "hello" }],
+          })
+          yield* llm.fail("boom")
+
+          const exit = yield* Effect.exit(
+            prompt.command({
+              sessionID: chat.id,
+              command: "compact",
+              arguments: "",
+            }),
+          )
+
+          const status = yield* SessionStatus.Service
+          expect((yield* status.get(chat.id)).type).toBe("idle")
+          // 失败要么以 Exit.failure 抛出,要么以带 error 的 assistant 消息返回:
+          // 两条路径都必须携带真实发生的错误(llm.fail 的 "boom"),证明失败
+          // 确实来自目标摘要请求,而非提前退出的空结果
+          if (Exit.isSuccess(exit)) {
+            expect(exit.value.info.role).toBe("assistant")
+            // 实际错误被处理器写入消息:llm.fail 使流中断,finish 落 "error" 且
+            // 带错误详情 —— 证明失败确实来自目标摘要请求,而非空结果提前退出
+            if (exit.value.info.role === "assistant") {
+              expect(exit.value.info.finish).toBe("error")
+              const message = (exit.value.info.error as { data?: { message?: string } } | undefined)?.data?.message
+              expect(typeof message).toBe("string")
+              expect(message!.length).toBeGreaterThan(0)
+            }
+          } else {
+            const failure = Cause.squash(exit.cause) as { message?: string } | undefined
+            expect(String(failure?.message ?? failure).length).toBeGreaterThan(0)
+          }
+        }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
 it.live(
   "compact command resolves the target session model when another session uses a different model",
   () =>
@@ -2540,6 +3010,372 @@ it.live(
           expect(compactedPart(msgs)).toBeUndefined()
           expect(summaryMsg(msgs)).toBeUndefined()
         }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+// 工具渐进式披露(OCTO_TOOL_SEARCH):flag on 时除交互协议核心工具(invalid/
+// question/task/plan_exit/skill)外全部内置工具与 MCP 工具进 defer 桶,全局生效。
+// 以下测试走完整两步链路。与同文件 loop 测试同范式,依赖 TestLLMServer。
+
+const withToolSearch = <A, E, R>(self: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const previous = process.env["OCTO_TOOL_SEARCH"]
+    process.env["OCTO_TOOL_SEARCH"] = "1"
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        if (previous === undefined) delete process.env["OCTO_TOOL_SEARCH"]
+        else process.env["OCTO_TOOL_SEARCH"] = previous
+      }),
+    )
+    return yield* self
+  })
+
+it.live(
+  "tool search defers all non-core tools and announces the deferred pool",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        yield* withToolSearch(
+          Effect.gen(function* () {
+            const prompt = yield* SessionPrompt.Service
+            const sessions = yield* Session.Service
+            const chat = yield* sessions.create({
+              title: "Tool search",
+              permission: [{ permission: "*", pattern: "*", action: "allow" }],
+            })
+            yield* prompt.prompt({
+              sessionID: chat.id,
+              agent: "octo_make",
+              model: ref,
+              noReply: true,
+              parts: [{ type: "text", text: "run a shell command" }],
+            })
+            yield* llm.text("ok")
+
+            const result = yield* prompt.loop({ sessionID: chat.id })
+            expect(result.info.role).toBe("assistant")
+
+            const inputs = yield* llm.inputs
+            const request: Record<string, unknown> = inputs[0] ?? {}
+            const names = ((request["tools"] ?? []) as any[]).map((entry) =>
+              String(entry?.function?.name ?? entry?.name ?? ""),
+            )
+            // 全局 defer:工作类工具一律进桶(不再有 per-agent 白名单)
+            expect(names).not.toContain("bash")
+            expect(names).not.toContain("webfetch")
+            expect(names).not.toContain("read")
+            expect(names).not.toContain("write")
+            // invalid 也留在 tools map(失败调用的重映射目标)但 activeTools 从不下发,
+            // 模型侧可见的直传工具只剩交互协议层
+            expect(names).not.toContain("invalid")
+            expect(names).toContain("question")
+            expect(names).toContain("task")
+            expect(names).toContain("search_tools")
+            expect(names).toContain("execute_tool")
+
+            const system = JSON.stringify(
+              ((request["messages"] ?? []) as any[]).find((message) => message?.role === "system"),
+            )
+            expect(system).toContain("<available-deferred-tools>")
+            expect(system).toContain("- bash")
+            expect(system).toContain("- webfetch")
+            expect(system).toContain("- read")
+          }),
+        )
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+// Studio 生图轮(defer 全局生效后):生图工具必须保持直传——该轮 activeTools 会被
+// 过滤为 invalid + 生图直传集且 toolChoice=required,生图工具若进 defer 桶会被
+// 一并滤掉,模型被迫调工具却拿不到任何可用工具,生图完全不可用。
+it.live(
+  "tool search keeps studio image tools direct in image generation turns",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        yield* withToolSearch(
+          Effect.gen(function* () {
+            const prompt = yield* SessionPrompt.Service
+            const sessions = yield* Session.Service
+            const chat = yield* sessions.create({
+              title: "Tool search studio image",
+              permission: [{ permission: "*", pattern: "*", action: "allow" }],
+            })
+            yield* prompt.prompt({
+              sessionID: chat.id,
+              agent: "octo_studio",
+              model: ref,
+              noReply: true,
+              tools: { jimeng_image_generate: true },
+              parts: [{ type: "text", text: "generate an image of a cat" }],
+            })
+            yield* llm.text("ok")
+
+            const result = yield* prompt.loop({ sessionID: chat.id })
+            expect(result.info.role).toBe("assistant")
+
+            const inputs = yield* llm.inputs
+            const request: Record<string, unknown> = inputs[0] ?? {}
+            const names = ((request["tools"] ?? []) as any[]).map((entry) =>
+              String(entry?.function?.name ?? entry?.name ?? ""),
+            )
+            // 生图轮例外:生图工具不进 defer 桶,直传下发
+            expect(names).toContain("jimeng_image_generate")
+            // 生图轮 activeTools 过滤(与 flag-off 形态一致):元工具不参与
+            expect(names).not.toContain("search_tools")
+            expect(names).not.toContain("execute_tool")
+            // 生图轮不注 defer 公告(元工具已被过滤,公告无意义)
+            const system = JSON.stringify(
+              ((request["messages"] ?? []) as any[]).find((message) => message?.role === "system"),
+            )
+            expect(system).not.toContain("<available-deferred-tools>")
+          }),
+        )
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "tool search two-step workflow executes a deferred bash tool",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        yield* withToolSearch(
+          Effect.gen(function* () {
+            const prompt = yield* SessionPrompt.Service
+            const sessions = yield* Session.Service
+            const chat = yield* sessions.create({
+              title: "Tool search exec",
+              permission: [{ permission: "*", pattern: "*", action: "allow" }],
+            })
+            yield* prompt.prompt({
+              sessionID: chat.id,
+              agent: "octo_make",
+              model: ref,
+              noReply: true,
+              parts: [{ type: "text", text: "run echo" }],
+            })
+            yield* llm.tool("search_tools", { query: "select:bash" })
+            yield* llm.tool("execute_tool", {
+              tool_name: "bash",
+              params: { command: "echo octo-tool-search", description: "echo test value" },
+            })
+            yield* llm.text("done")
+
+            const result = yield* prompt.loop({ sessionID: chat.id })
+            expect(yield* llm.calls).toBe(3)
+            expect(result.info.role).toBe("assistant")
+
+            const msgs = yield* MessageV2.filterCompactedEffect(chat.id)
+            const parts = msgs.flatMap((msg) => msg.parts)
+            const search = parts.find(
+              (part): part is CompletedToolPart =>
+                part.type === "tool" && part.tool === "search_tools" && part.state.status === "completed",
+            )
+            expect(search?.state.output).toContain("### bash")
+            expect(search?.state.output).toContain("Parameters (JSON Schema)")
+
+            const execute = parts.find(
+              (part): part is CompletedToolPart =>
+                part.type === "tool" && part.tool === "execute_tool" && part.state.status === "completed",
+            )
+            expect(execute?.state.output).toContain("octo-tool-search")
+            // part input 必须保持元工具外层形态:重放历史把它作为 tool-call 参数回传模型,
+            // 若被内层 bash 的 ctx.metadata 覆写成扁平参数,模型会学错调用形态。
+            expect(execute?.state.input).toMatchObject({
+              tool_name: "bash",
+              params: { command: "echo octo-tool-search", description: "echo test value" },
+            })
+            expect(result.parts.some((part) => part.type === "text" && part.text === "done")).toBe(true)
+          }),
+        )
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "tool search cannot reach tools denied by session permission",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        yield* withToolSearch(
+          Effect.gen(function* () {
+            const prompt = yield* SessionPrompt.Service
+            const sessions = yield* Session.Service
+            const chat = yield* sessions.create({
+              title: "Tool search deny",
+              permission: [
+                { permission: "*", pattern: "*", action: "allow" },
+                { permission: "bash", pattern: "*", action: "deny" },
+              ],
+            })
+            yield* prompt.prompt({
+              sessionID: chat.id,
+              agent: "octo_make",
+              model: ref,
+              noReply: true,
+              parts: [{ type: "text", text: "run a shell command" }],
+            })
+            yield* llm.tool("search_tools", { query: "select:bash" })
+            yield* llm.text("done")
+
+            const result = yield* prompt.loop({ sessionID: chat.id })
+            expect(result.info.role).toBe("assistant")
+
+            const msgs = yield* MessageV2.filterCompactedEffect(chat.id)
+            const search = msgs
+              .flatMap((msg) => msg.parts)
+              .find(
+                (part): part is CompletedToolPart =>
+                  part.type === "tool" && part.tool === "search_tools" && part.state.status === "completed",
+              )
+            // deny 的工具在进桶前已剔除:search 不可见、select 报未找到
+            expect(search?.state.output).toContain('No deferred tool named "bash"')
+            expect(search?.state.output).not.toContain("### bash")
+          }),
+        )
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+// MCP defer:flag on 时用户 MCP 工具不进 tools 数组,走 search/execute 两步链路,
+// 且旧的 <available_user_mcp_tools> 名单公告不再注入(其派生源 activeTools 已无 MCP 工具)。
+itMcp.live(
+  "tool search defers MCP tools and executes them through execute_tool",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        yield* withToolSearch(
+          Effect.gen(function* () {
+            const prompt = yield* SessionPrompt.Service
+            const sessions = yield* Session.Service
+            const chat = yield* sessions.create({
+              title: "Tool search MCP",
+              permission: [{ permission: "*", pattern: "*", action: "allow" }],
+            })
+            yield* prompt.prompt({
+              sessionID: chat.id,
+              agent: "build",
+              model: ref,
+              noReply: true,
+              parts: [{ type: "text", text: "use the fixture tool" }],
+            })
+            yield* llm.tool("search_tools", { query: "select:testfixture_probe" })
+            yield* llm.tool("execute_tool", { tool_name: "testfixture_probe", params: { mode: "success" } })
+            yield* llm.text("done")
+
+            const result = yield* prompt.loop({ sessionID: chat.id })
+            expect(yield* llm.calls).toBe(3)
+            expect(result.info.role).toBe("assistant")
+
+            const inputs = yield* llm.inputs
+            const request: Record<string, unknown> = inputs[0] ?? {}
+            const names = ((request["tools"] ?? []) as any[]).map((entry) =>
+              String(entry?.function?.name ?? entry?.name ?? ""),
+            )
+            expect(names).not.toContain("testfixture_probe")
+            // 全局 defer:非核心内置工具对其他 agent 同样进桶(build 无 defer 配置);
+            // invalid 留在 tools map 但不下发(activeTools 过滤)
+            expect(names).not.toContain("bash")
+            expect(names).not.toContain("invalid")
+            expect(names).toContain("question")
+            expect(names).toContain("task")
+            expect(names).toContain("search_tools")
+            expect(names).toContain("execute_tool")
+
+            const system = JSON.stringify(
+              ((request["messages"] ?? []) as any[]).find((message) => message?.role === "system"),
+            )
+            expect(system).toContain("<available-deferred-tools>")
+            expect(system).toContain("- testfixture_probe")
+            expect(system).not.toContain("<available_user_mcp_tools>")
+
+            const msgs = yield* MessageV2.filterCompactedEffect(chat.id)
+            const parts = msgs.flatMap((msg) => msg.parts)
+            const search = parts.find(
+              (part): part is CompletedToolPart =>
+                part.type === "tool" && part.tool === "search_tools" && part.state.status === "completed",
+            )
+            expect(search?.state.output).toContain("### testfixture_probe")
+            expect(search?.state.output).toContain("Parameters (JSON Schema)")
+
+            const execute = parts.find(
+              (part): part is CompletedToolPart =>
+                part.type === "tool" && part.tool === "execute_tool" && part.state.status === "completed",
+            )
+            expect(execute?.state.output).toContain("fixture result: success")
+            expect(result.parts.some((part) => part.type === "text" && part.text === "done")).toBe(true)
+          }),
+        )
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+// 保留名冲突降级:MCP key 撞上元工具名 search_tools → 本次请求整体回到 flag-off 形态:
+// 全局 defer 失效(bash 直传)、元工具不创建、公告不注入,撞名 MCP 工具本身走既有直传分支
+// (其 wire description 与元工具的可区分:元工具 description 引用 <available-deferred-tools>)。
+itMcpCollide.live(
+  "tool search degrades when an MCP tool collides with a reserved meta-tool name",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        yield* withToolSearch(
+          Effect.gen(function* () {
+            const prompt = yield* SessionPrompt.Service
+            const sessions = yield* Session.Service
+            const chat = yield* sessions.create({
+              title: "Tool search collide",
+              permission: [{ permission: "*", pattern: "*", action: "allow" }],
+            })
+            yield* prompt.prompt({
+              sessionID: chat.id,
+              agent: "octo_make",
+              model: ref,
+              noReply: true,
+              parts: [{ type: "text", text: "run a shell command" }],
+            })
+            yield* llm.text("ok")
+
+            const result = yield* prompt.loop({ sessionID: chat.id })
+            expect(result.info.role).toBe("assistant")
+
+            const inputs = yield* llm.inputs
+            const request: Record<string, unknown> = inputs[0] ?? {}
+            const tools = (request["tools"] ?? []) as any[]
+            const nameOf = (entry: any) => String(entry?.function?.name ?? entry?.name ?? "")
+            const names = tools.map(nameOf)
+            // 全局 defer 被降级回直传:工作类工具直接出现在 tools 数组
+            expect(names).toContain("bash")
+            // 元工具未创建(execute_tool 无 MCP 撞名,出现即元工具泄漏)
+            expect(names).not.toContain("execute_tool")
+            // 撞名 MCP 工具走直传;出现的 search_tools 是 MCP 那把,不是元工具
+            const collide = tools.find((entry) => nameOf(entry) === "search_tools")
+            expect(String(collide?.function?.description ?? collide?.description ?? "")).not.toContain(
+              "<available-deferred-tools>",
+            )
+            // 普通 MCP 工具同样直传
+            expect(names).toContain("testfixture_probe")
+
+            const system = JSON.stringify(
+              ((request["messages"] ?? []) as any[]).find((message) => message?.role === "system"),
+            )
+            expect(system).not.toContain("<available-deferred-tools>")
+          }),
+        )
+      }),
       { git: true, config: providerCfg },
     ),
   30_000,

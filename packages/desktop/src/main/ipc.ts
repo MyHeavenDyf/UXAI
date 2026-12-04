@@ -12,9 +12,10 @@ import archiver from "archiver"
 // jk-j60099994-replace-with-dyf-bridge-ipc-import-jsonc-start
 import { applyEdits, modify } from "jsonc-parser"
 // jk-j60099994-replace-with-dyf-bridge-ipc-import-jsonc-end
-import { BrowserWindow, Notification, app, clipboard, dialog, ipcMain, shell, net } from "electron"
+import { BrowserWindow, Notification, app, clipboard, dialog, ipcMain, shell, net, systemPreferences } from "electron"
 import type { IpcMainEvent, IpcMainInvokeEvent } from "electron"
 import log from "electron-log/main.js"
+import { registerAsrIpc } from "./asr"
 
 // jk-j60099994-replace-with-60062650-main-skills-ipc-1-start
 // jk-j60099994-replace-with-60062650-main-skills-ipc-1-end
@@ -40,10 +41,14 @@ import type {
   WslConfig,
 } from "../preload/types"
 import * as FastuiDevServer from "./fastui-devserver"
+import * as SkillRefresh from "./skill-refresh"
 import * as FastuiExport from "./fastui-export"
+import * as FastuiPrepare from "./fastui-prepare"
 import { effectiveXdgConfigHome } from "./storage"
 import { getStore } from "./store"
-import { proxyConfigFile, maskProxyUrl } from "./proxy-config"
+import { proxyConfigFile, maskProxyUrl, encodeProxyCredentials } from "./proxy-config"
+import { encryptWithDek, generateDek, isProxyEncryptionAvailable, wrapDek } from "./proxy-secret"
+import { resolveProxyEnv } from "./proxy-resolve"
 import { setTitlebar, setTitlebarOverlayHidden, updateTitlebar, localStorageAuth } from "./windows"
 import { downloadHuiCode, type HuiCodeInput } from "../excode/index"
 import { convertTailwindToCSS } from "./tailwind-to-css"
@@ -52,6 +57,7 @@ import { previewDistDir, getUploadsDir, setUploadsDir } from "./preview-server"
 import { pipelineRequest } from "../network/pipelineRequest"
 import { codeToHtml } from "./page-capture"
 import { landingName } from "./landing-name"
+import { ensureSaveDialogExtension, saveDialogFiltersFor } from "./save-dialog-path"
 import { toExactArrayBuffer } from "./buffer-slice"
 import { importSharedSession, inspectSharedSession, prepareSharedSession } from "./shared-session"
 import { registerDesignSystemManagerIpc } from "./design-system-manager"
@@ -209,7 +215,8 @@ type Deps = {
   resolveAppPath: (appName: string) => Promise<string | null>
   loadingWindowComplete: () => void
   runUpdater: (alertOnFail: boolean) => Promise<void> | void
-  checkUpdate: () => Promise<{ updateAvailable: boolean; version?: string }>
+  checkUpdate: () => Promise<{ updateAvailable: boolean; version?: string; releaseNotes?: string; forceUpdate?: boolean }>
+  checkUpdateReadiness: () => Promise<{ ready: boolean; reason?: string }>
   installUpdate: () => Promise<void> | void
   setBackgroundColor: (color: string) => void
   // jk-j60099994-replace-with-ipc-2-start
@@ -248,6 +255,7 @@ function readZipComment(zipPath: string): string {
 export function registerIpcHandlers(deps: Deps) {
   // alpha 扩展：设计系统管理（列表、Pixso 连接、导入到 Pixso）
   registerDesignSystemManagerIpc()
+  registerAsrIpc()
   const preparedShares = new Map<
     string,
     {
@@ -382,6 +390,11 @@ export function registerIpcHandlers(deps: Deps) {
   ipcMain.handle("fastui-preview-restart", (_event: IpcMainInvokeEvent, target: FastuiDevServer.FastuiTarget) =>
     FastuiDevServer.restart(target),
   )
+  // 分享导入的工程在本机接手(octo-agent SPEC-DES-009):open / restart 返回 needsPrepare 时调,
+  // 首装可能要几分钟,渲染进程按独立超时等。同样约定「返回结果对象、永不 throw」。
+  ipcMain.handle("fastui-preview-prepare", (_event: IpcMainInvokeEvent, target: FastuiDevServer.FastuiTarget) =>
+    FastuiPrepare.prepare(target),
+  )
   // 这个(会话, 产物名)有没有 fastui 工程:导出按钮与老卡片转换用,与预览同一个查找函数
   ipcMain.handle("fastui-resolve", (_event: IpcMainInvokeEvent, target: FastuiDevServer.FastuiTarget) => {
     const r = FastuiDevServer.resolveProject(target)
@@ -424,6 +437,7 @@ export function registerIpcHandlers(deps: Deps) {
   ipcMain.on("loading-window-complete", () => deps.loadingWindowComplete())
   ipcMain.handle("run-updater", (_event: IpcMainInvokeEvent, alertOnFail: boolean) => deps.runUpdater(alertOnFail))
   ipcMain.handle("check-update", () => deps.checkUpdate())
+  ipcMain.handle("check-update-readiness", () => deps.checkUpdateReadiness())
   ipcMain.handle("install-update", () => deps.installUpdate())
   ipcMain.handle("set-background-color", (_event: IpcMainInvokeEvent, color: string) => deps.setBackgroundColor(color))
   // jk-j60099994-replace-with-ipc-3-start
@@ -496,10 +510,12 @@ export function registerIpcHandlers(deps: Deps) {
       const dialogOpts = {
         title: opts?.title ?? "Save file",
         defaultPath: opts?.defaultPath,
+        // win32:让"保存类型"下拉从 All Files 变为建议名类型,确认时刻即为无后缀名补全
+        filters: saveDialogFiltersFor(opts?.defaultPath),
       }
       const result = await (win ? dialog.showSaveDialog(win, dialogOpts) : dialog.showSaveDialog(dialogOpts))
       if (result.canceled) return null
-      return result.filePath ?? null
+      return result.filePath ? ensureSaveDialogExtension(opts?.defaultPath, result.filePath) : null
     },
   )
 
@@ -533,6 +549,26 @@ export function registerIpcHandlers(deps: Deps) {
       return { ok: true }
     },
   )
+
+  // macOS TCC:askForMediaAccess 每进程仅弹一次系统授权框,关闭/拒绝后再次调用直接返回 false 且不弹框。
+  // 记录是否已询问过,已询问且仍未授权时直接打开「系统设置 > 麦克风」让用户手动开启,无需重启应用。
+  let micPermissionAsked = false
+
+  ipcMain.handle("get-mic-access", () => {
+    if (process.platform !== "darwin") return true
+    return systemPreferences.getMediaAccessStatus("microphone") === "granted"
+  })
+
+  ipcMain.handle("ask-mic-access", async () => {
+    if (process.platform !== "darwin") return true
+    if (systemPreferences.getMediaAccessStatus("microphone") === "granted") return true
+    if (micPermissionAsked) {
+      void shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+      return false
+    }
+    micPermissionAsked = true
+    return systemPreferences.askForMediaAccess("microphone")
+  })
 
   ipcMain.handle("download-resource", async (_event: IpcMainInvokeEvent, url: string, destPath: string) => {
     // net.fetch 走 Chromium 网络栈(系统代理/PAC、系统证书),与渲染端/浏览器行为一致;
@@ -1009,11 +1045,12 @@ export function registerIpcHandlers(deps: Deps) {
     await writeFile(resolved, content, "utf-8")
   })
 
-  ipcMain.handle("read-file-buffer", async (_event: IpcMainInvokeEvent, path: string) => {
+  ipcMain.handle("read-file-buffer", async (_event: IpcMainInvokeEvent, path: string, strict?: boolean) => {
     try {
       const buf = await readFile(path)
       return toExactArrayBuffer(buf)
-    } catch {
+    } catch (error) {
+      if (strict && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error
       return null
     }
   })
@@ -1078,11 +1115,11 @@ export function registerIpcHandlers(deps: Deps) {
     }
   })
 
-  ipcMain.handle("delete-file", async (_event: IpcMainInvokeEvent, path: string) => {
+  ipcMain.handle("delete-file", async (_event: IpcMainInvokeEvent, path: string, strict?: boolean) => {
     try {
       await unlink(path)
-    } catch {
-      // 文件不存在时忽略，不执行任何代码
+    } catch (error) {
+      if (strict && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error
     }
   })
 
@@ -1256,6 +1293,8 @@ export function registerIpcHandlers(deps: Deps) {
       // 写入 skill_config.json（新格式）
       mkdirSync(dirname(skillConfigPath), { recursive: true })
       writeFileSync(skillConfigPath, JSON.stringify(config, null, 2), "utf-8")
+      // skill_config 是全局配置,写完即通知 sidecar 失效缓存,避免 server 继续读旧清单
+      void SkillRefresh.refreshSidecarSkills()
     } catch (err) {
       console.error("set-skills-config failed", err)
       throw new Error(`Failed to save skill config: ${err instanceof Error ? err.message : String(err)}`)
@@ -1268,16 +1307,6 @@ export function registerIpcHandlers(deps: Deps) {
       return JSON.parse(readFileSync(skillConfigPath, "utf-8"))
     } catch {
       return {}
-    }
-  })
-
-  ipcMain.handle("set-skill-config", (_event: IpcMainInvokeEvent, config: Record<string, unknown>) => {
-    try {
-      mkdirSync(dirname(skillConfigPath), { recursive: true })
-      writeFileSync(skillConfigPath, JSON.stringify(config, null, 2), "utf-8")
-    } catch (err) {
-      console.error("set-skill-config failed", err)
-      throw new Error(`Failed to save skill config: ${err instanceof Error ? err.message : String(err)}`)
     }
   })
 
@@ -1301,6 +1330,57 @@ export function registerIpcHandlers(deps: Deps) {
   })
 
   // jk-j60099994-replace-with-60062650-main-skills-ipc-4-start
+  ipcMain.handle("get-skills-by-usage", (_event: IpcMainInvokeEvent, usage: string) => {
+    try {
+      if (!existsSync(skillConfigPath)) return []
+      const config = JSON.parse(readFileSync(skillConfigPath, "utf-8")) as { skill?: Record<string, Record<string, unknown>> }
+      const result: Array<Record<string, unknown>> = []
+      for (const entry of Object.values(config.skill ?? {})) {
+        if (entry && typeof entry === "object" && entry.usage === usage) {
+          result.push(entry)
+        }
+      }
+      return result
+    } catch (err) {
+      console.error("get-skills-by-usage failed", err)
+      return []
+    }
+  })
+
+  ipcMain.handle("get-skill-key-by-name", (_event: IpcMainInvokeEvent, skillName: string) => {
+    try {
+      if (!existsSync(skillConfigPath)) return undefined
+      const config = JSON.parse(readFileSync(skillConfigPath, "utf-8")) as { skill?: Record<string, Record<string, unknown>> }
+      const entries = Object.entries(config.skill ?? {})
+      for (const [key, entry] of entries) {
+        if (entry && typeof entry === "object" && entry.skillName === skillName) {
+          return key
+        }
+      }
+      for (const [key, entry] of entries) {
+        if (entry && typeof entry === "object" && entry.name === skillName) {
+          return key
+        }
+      }
+      return undefined
+    } catch (err) {
+      console.error("get-skill-key-by-name failed", err)
+      return undefined
+    }
+  })
+  
+  ipcMain.handle("set-skill-config", (_event: IpcMainInvokeEvent, config: Record<string, unknown>) => {
+    try {
+      mkdirSync(dirname(skillConfigPath), { recursive: true })
+      writeFileSync(skillConfigPath, JSON.stringify(config, null, 2), "utf-8")
+      // skill_config 是全局配置,写完即通知 sidecar 失效缓存,避免 server 继续读旧清单
+      void SkillRefresh.refreshSidecarSkills()
+    } catch (err) {
+      console.error("set-skill-config failed", err)
+      throw new Error(`Failed to save skill config: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  })
+
   ipcMain.handle("set-Design-System-Skill-Config", async (_event: IpcMainInvokeEvent, skillName: string) => {
   })
   // jk-j60099994-replace-with-60062650-main-skills-ipc-4-end
@@ -1356,6 +1436,7 @@ export function registerIpcHandlers(deps: Deps) {
 
       // 重新生成 skill_config.json（从 ~/.config/octo/skill 目录扫描）
       regenerateSkillConfig()
+      void SkillRefresh.refreshSidecarSkills()
 
       return { success: true, skillName }
     } catch (err) {
@@ -1672,7 +1753,8 @@ export function registerIpcHandlers(deps: Deps) {
       const result = win ? await dialog.showSaveDialog(win, dialogOpts) : await dialog.showSaveDialog(dialogOpts)
       if (result.canceled || !result.filePath) return null
 
-      const destZip = result.filePath
+      // 同 save-file-picker:Windows 隐藏扩展名下 filters 补不了结尾带 .xx 的改名,确认后补齐
+      const destZip = ensureSaveDialogExtension(opts.defaultName, result.filePath)
       // sourceDir 在 zip 内的落点：相对路径，去前导/尾随 /；"" → 打到根（archive.directory 第二参 false）
       const destFolder = (opts.destFolder ?? "").replace(/^\/+/, "").replace(/\/+$/, "")
 
@@ -1770,28 +1852,21 @@ export function registerIpcHandlers(deps: Deps) {
   )
 
   ipcMain.handle("get-proxy-config", () => {
-    const configFile = proxyConfigFile()
-    if (!existsSync(configFile)) return null
-
+    // 密码不回传渲染进程:只返回 hasPassword 标志,设置页留空即沿用
     try {
-      const config: unknown = JSON.parse(readFileSync(configFile, "utf-8"))
-      if (!config || typeof config !== "object" || !("http_proxy" in config)) return null
-      if (typeof config.http_proxy !== "string") return null
-
-      const proxyUrl = new URL(config.http_proxy)
-      if (!proxyUrl.username || !proxyUrl.password) return null
+      const resolved = resolveProxyEnv()
+      if (!resolved) return null
 
       return {
-        account: decodeURIComponent(proxyUrl.username),
-        password: decodeURIComponent(proxyUrl.password),
-        proxyHost: proxyUrl.host,
-        proxyOptionId:
-          "proxyOptionId" in config && typeof config.proxyOptionId === "string" ? config.proxyOptionId : undefined,
-        noProxy: "no_proxy" in config && typeof config.no_proxy === "string" ? config.no_proxy : undefined,
+        account: resolved.account ?? "",
+        hasPassword: resolved.hasPassword,
+        proxyHost: resolved.proxyHost,
+        proxyOptionId: resolved.proxyOptionId,
+        noProxy: resolved.noProxy,
       }
     } catch (error) {
       log.warn("[get-proxy-config] 读取代理配置失败", {
-        configFile,
+        configFile: proxyConfigFile(),
         error: error instanceof Error ? error.message : String(error),
       })
       return null
@@ -1831,9 +1906,9 @@ export function registerIpcHandlers(deps: Deps) {
   // 不能只取 error.message 第一行(那只是 "Command failed: curl ..." 命令回显)。
   const collectProxyDiagnostics = (target: string, proxyUrl: string): string => {
     const redact = (s: string) => s.replace(/\/\/[^@/\s]+@/, "//***@")
-    const runCurl = (args: string[]): { ok: boolean; output: string } => {
+    const runCurl = (args: string[], input?: string): { ok: boolean; output: string } => {
       try {
-        const out = execFileSync("curl", args, { timeout: 15000, stdio: "pipe", encoding: "utf-8" })
+        const out = execFileSync("curl", args, { timeout: 15000, stdio: "pipe", encoding: "utf-8", input })
         return { ok: true, output: out.trim().slice(0, 120) }
       } catch (e) {
         const err = e as Error & { stderr?: string }
@@ -1849,7 +1924,9 @@ export function registerIpcHandlers(deps: Deps) {
     const common = ["-sS", "--connect-timeout", "10", target]
     const strict = runCurl(common)
     const insecure = runCurl(["-k", ...common])
-    const explicit = runCurl(["-k", "--noproxy", "", "--proxy", proxyUrl, ...common])
+    // 凭据经 stdin 传入 curl 配置(-K -),避免出现在命令行参数里被进程列表窥探
+    const explicitProxyConfig = `proxy = "${proxyUrl.replace(/(["\\])/g, "\\$1")}"`
+    const explicit = runCurl(["-k", "--noproxy", "", "-K", "-", ...common], explicitProxyConfig)
     const fmt = (r: { ok: boolean; output: string }) => (r.ok ? r.output || "<空响应>" : `<失败: ${r.output}>`)
 
     let hint = ""
@@ -1900,16 +1977,35 @@ export function registerIpcHandlers(deps: Deps) {
     ) => {
       const proxyHostName = proxyHostInput?.trim().replace(/^:/, "") || "proxyhk"
       const proxyHost = PROXY_HOSTS.has(proxyHostName) ? proxyHostName : "proxyhk"
-      const encodedAccount = encodeURIComponent(account)
-      const encodedPwd = encodeURIComponent(password).replace(
-        /['()!*]/g,
-        (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase(),
-      )
-      const proxyUrl = `http://${encodedAccount}:${encodedPwd}@${proxyHost}.huawei.com:8080`
       // http_proxy 和 https_proxy 都用同一个 http:// 代理地址
       const defaultNoProxy = "localhost,127.0.0.1,.local,.huawei.com,.inhuawei.com"
       const noProxy = noProxyInput?.trim() || defaultNoProxy
       const curlTarget = "https://ifconfig.me/ip"
+
+      // 凭据静态加密是硬性要求:加密存储不可用时拒绝保存,不降级明文
+      if (!isProxyEncryptionAvailable()) {
+        return {
+          success: false,
+          curlUrl: curlTarget,
+          error: "本机不支持加密存储(DPAPI/钥匙串/keyring 不可用),无法保存代理账号密码",
+        }
+      }
+
+      // 密码留空 = 沿用已保存密码;更换账号时旧密码不适用,要求重新输入
+      let effectivePassword = password
+      if (!effectivePassword) {
+        const stored = resolveProxyEnv()
+        if (stored?.password === undefined) {
+          return { success: false, curlUrl: curlTarget, error: "请输入密码" }
+        }
+        if (stored.account !== undefined && stored.account !== account) {
+          return { success: false, curlUrl: curlTarget, error: "账号与已保存配置不一致,请输入密码" }
+        }
+        effectivePassword = stored.password
+      }
+
+      const encoded = encodeProxyCredentials(account, effectivePassword)
+      const proxyUrl = `http://${encoded.account}:${encoded.password}@${proxyHost}.huawei.com:8080`
 
       log.info("[configure-proxy] 开始配置代理", { proxyHost, proxy: maskProxyUrl(proxyUrl), noProxy })
 
@@ -1957,21 +2053,28 @@ export function registerIpcHandlers(deps: Deps) {
         const configFile = proxyConfigFile()
         mkdirSync(dirname(configFile), { recursive: true })
 
+        // v2 加密格式:凭据 AES-256-GCM 信封加密,DEK 由 safeStorage 包裹,文件内不出现明文账号密码
+        const dek = generateDek()
         writeFileSync(
           configFile,
           JSON.stringify(
             {
-              http_proxy: proxyUrl,
-              https_proxy: proxyUrl,
+              version: 2 as const,
+              scheme: "http",
+              host: `${proxyHost}.huawei.com`,
+              port: 8080,
+              dekEnc: wrapDek(dek),
+              accountEnc: encryptWithDek(dek, account),
+              passwordEnc: encryptWithDek(dek, effectivePassword),
               no_proxy: noProxy,
               proxyOptionId: proxyOptionIdInput?.trim() || undefined,
             },
             null,
             2,
           ),
-          "utf-8",
+          { mode: 0o600 },
         )
-        log.info("[configure-proxy] 配置写入成功", { configFile })
+        log.info("[configure-proxy] 配置写入成功(凭据已加密)", { configFile })
 
         // 保持环境变量注入状态，让 Node.js HTTP 模块即时生效（dispatcher 已在验证前设置）
 

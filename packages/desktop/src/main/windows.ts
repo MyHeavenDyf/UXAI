@@ -1,3 +1,4 @@
+import log from "electron-log/main.js"
 import windowState from "electron-window-state"
 import { app, BrowserWindow, net, nativeImage, nativeTheme, protocol, shell } from "electron"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
@@ -24,6 +25,8 @@ import { getBridgeConfigForSubtype } from "./bridge-config"
 import { getCustomBridge } from "./custom-bridge-registry"
 import type { TitlebarTheme } from "../preload/types"
 import { isApiPath, mockEnabled, handleMockApi } from "./mock"
+import { CHANNEL } from "./constants"
+import { dockIcons } from "./dock-icons"
 import { insightDebugLog } from "./logging"
 
 const root = dirname(fileURLToPath(import.meta.url))
@@ -31,6 +34,18 @@ const rendererRoot = join(root, "../renderer")
 const rendererProtocol = "oc"
 const rendererHost = "renderer"
 const clipboardWritePermission = "clipboard-sanitized-write"
+const rendererAllowedPermissions = new Set([clipboardWritePermission])
+
+// media 仅放行音频采集(语音听写),不放开摄像头
+// request handler 带 mediaTypes(数组):要求全部为 audio;
+// check handler 带 mediaType(单值,可能为 unknown):仅显式 video 拒绝(实际采集仍经 request handler 严格校验)
+const isAllowedRendererPermission = (permission: string, details: unknown) => {
+  if (rendererAllowedPermissions.has(permission)) return true
+  if (permission !== "media") return false
+  const media = details as { mediaTypes?: Array<"audio" | "video"> | null; mediaType?: "audio" | "video" | "unknown" }
+  if (Array.isArray(media.mediaTypes)) return media.mediaTypes.length > 0 && media.mediaTypes.every((type) => type === "audio")
+  return media.mediaType !== "video"
+}
 const apiBaseUrl = import.meta.env.VITE_OCTO_BASE_URL || process.env.VITE_OCTO_BASE_URL || "https://octo.hdesign.huawei.com"
 const webRequestAuthUrlPatterns = getWebRequestAuthUrlPatterns()
 
@@ -67,8 +82,11 @@ export function getBackgroundColor(): string | undefined {
   return backgroundColor
 }
 
+// dev 与打包态都指向"已提交进 git 的渠道图标目录"：打包态由 electron-builder
+// extraResources 把 icons/<channel>/ 落到 Contents/Resources/icons;dev 态直接读源码树。
+// 不再依赖 gitignore 的生成目录 resources/icons。
 function iconsDir() {
-  return app.isPackaged ? join(process.resourcesPath, "icons") : join(root, "../../resources/icons")
+  return app.isPackaged ? join(process.resourcesPath, "icons") : join(root, `../../icons/${CHANNEL}`)
 }
 
 function iconPath() {
@@ -109,10 +127,30 @@ export function setTitlebarOverlayHidden(win: BrowserWindow, hidden: boolean) {
   updateTitlebar(win)
 }
 
+// 系统外观切换后 Dock 进程会异步用 bundle 的 icon.icns 回写图标,单次 setIcon 可能被覆盖
+// (回写时机随 macOS 版本差异大)。切换后按梯度多次重设,保证最终生效。
+const dockIconReapplyDelaysMs = [0, 300, 1000, 2500, 5000, 8000]
+let dockIconTimers: ReturnType<typeof setTimeout>[] = []
+
 export function setDockIcon() {
   if (process.platform !== "darwin") return
-  const icon = nativeImage.createFromPath(join(iconsDir(), "dock.png"))
-  if (!icon.isEmpty()) app.dock?.setIcon(icon)
+  dockIconTimers.forEach(clearTimeout)
+  dockIconTimers = []
+  const apply = () => {
+    const dark = nativeTheme.shouldUseDarkColors
+    const variantPath = join(iconsDir(), `dock-${dark ? "dark" : "light"}.png`)
+    const candidates = [
+      nativeImage.createFromPath(variantPath),
+      nativeImage.createFromDataURL(dark ? dockIcons.dark : dockIcons.light),
+      nativeImage.createFromPath(join(iconsDir(), "dock.png")),
+    ]
+    const icon = candidates.find((image) => !image.isEmpty()) ?? candidates[2]
+    const info = { dark, variantPath, empty: icon.isEmpty(), hasDock: !!app.dock, iconsDir: iconsDir(), packaged: app.isPackaged }
+    console.log("[dock] setDockIcon", JSON.stringify(info))
+    log.info("[dock] setDockIcon", info)
+    if (!icon.isEmpty()) app.dock?.setIcon(icon)
+  }
+  dockIconTimers = dockIconReapplyDelaysMs.map((ms) => setTimeout(apply, ms))
 }
 
 export function createMainWindow() {
@@ -543,13 +581,13 @@ function loadWindow(win: BrowserWindow, html: string) {
 function allowClipboardWrite(win: BrowserWindow) {
   win.webContents.session.setPermissionRequestHandler((webContents, permission, callback, details) => {
     callback(
-      permission === clipboardWritePermission &&
+      isAllowedRendererPermission(permission, details) &&
         isTrustedRendererUrl(details.requestingUrl) &&
         webContents.id === win.webContents.id,
     )
   })
   win.webContents.session.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
-    if (permission !== clipboardWritePermission) return false
+    if (!isAllowedRendererPermission(permission, details)) return false
     if (webContents && webContents.id !== win.webContents.id) return false
     return isTrustedRendererUrl(details.requestingUrl) || isTrustedRendererUrl(requestingOrigin)
   })

@@ -5,6 +5,10 @@ import { isElectronDesktop, pathToLocalUrl } from "./artifact-file-api"
 import { parseAllArtifactsFromText } from "./artifact-cards"
 import { computeArtifactFilePath, SAVEABLE_ARTIFACT_TYPES } from "./artifact-auto-save"
 import { lookupDisplayName, type SkillConfig } from "../components/skill-config-types"
+// 直取纯模块而非 @opencode-ai/ui/message-part 的 re-export:后者会连带评估
+// message-part.tsx 的组件依赖链(kobalte/solid client-only API),bun test 环境直接
+// 抛错,本模块的单测无法导入。
+import { unwrapMetaTool } from "@opencode-ai/ui/message-part-meta"
 import type { WorkspaceKind } from "@/context/server"
 
 export type RevertDraftPart = {
@@ -17,7 +21,7 @@ export type RevertDraftPart = {
   url?: string
   tool?: string
   name?: string
-  state?: { status?: string; name?: string; input?: Record<string, unknown> }
+  state?: { status?: string; name?: string; input?: Record<string, unknown>; metadata?: { exists?: boolean } }
 }
 
 export type RevertSkill = { name: string; label: string }
@@ -59,9 +63,13 @@ export function collectWriteEditFiles(parts: RevertDraftPart[]): string[] {
   for (const part of parts) {
     if (part.type !== "tool") continue
     if (part.state?.status !== "completed") continue
-    const toolName = (part.tool ?? part.name ?? part.state?.name ?? "").toLowerCase()
+    // execute_tool(渐进式披露)包裹的 write/edit 按内层工具名与入参识别
+    const unwrapped = part.tool ? unwrapMetaTool(part.tool, part.state?.input) : undefined
+    const toolName = (
+      unwrapped?.tool ?? part.tool ?? part.name ?? part.state?.name ?? ""
+    ).toLowerCase()
     if (!toolName.includes("write") && !toolName.includes("edit")) continue
-    const filePath = toolFilePath(part)
+    const filePath = toolFilePath({ ...part, state: { ...part.state, input: unwrapped?.input ?? part.state?.input } })
     if (filePath && !result.includes(filePath)) result.push(filePath)
   }
   return result
@@ -86,6 +94,33 @@ export function collectRevertedFiles(
     }
   }
   return result
+}
+
+export type WriteEvidence = { msgId: string; existed: boolean | undefined }
+
+/** write 工具在 part state.metadata.exists 记录写入时文件是否已存在（edit 必然是已存在）。
+ *  按「路径 → 最早一次写」聚合（多消息按时间正序调用，或靠 msgId 比较保最早项），
+ *  键统一反斜杠转正斜杠，与回退 involved 集合同口径。exists===false 且最早写
+ *  在回退点之后 → 文件是回退轮次新建的，回退时可直接删除。 */
+export function recordWriteEvidence(parts: RevertDraftPart[], msgId: string, target: Map<string, WriteEvidence>): void {
+  for (const part of parts) {
+    if (part.type !== "tool") continue
+    if (part.state?.status !== "completed") continue
+    // execute_tool(渐进式披露)包裹的 write/edit:按内层工具名与入参识别
+    // (metadata.exists 由内层 write 工具写同一 part,不受信封影响)
+    const unwrapped = part.tool ? unwrapMetaTool(part.tool, part.state?.input) : undefined
+    const toolName = (unwrapped?.tool ?? part.tool ?? part.name ?? part.state?.name ?? "").toLowerCase()
+    if (!toolName.includes("write") && !toolName.includes("edit")) continue
+    const input = unwrapped?.input ?? part.state?.input
+    const raw = ((input?.filePath ?? input?.filepath ?? input?.path ?? "") as string).replace(/\\/g, "/")
+    if (!raw) continue
+    const prev = target.get(raw)
+    if (prev && prev.msgId <= msgId) continue
+    target.set(raw, {
+      msgId,
+      existed: toolName.includes("write") ? part.state?.metadata?.exists : true,
+    })
+  }
 }
 
 /** 恢复用户可见文本：优先 metadata.displayText（含 ​@name​ chip 标记），否则取第一个 text part 按 \n---\n 截断（与 insight-turn userText 同口径）。
