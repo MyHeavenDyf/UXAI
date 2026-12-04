@@ -4,6 +4,7 @@ import { BrowserWindow } from "electron"
 import WebSocket from "ws"
 import { localStorageAuth } from "./windows"
 import { activeUiplusToken } from "./auth-login"
+import { CHANNEL_ENDPOINTS, resolveCredentialEndpoint } from "./asr-url"
 
 export type AsrResultEvent =
   | { type: "transcript"; sn: number; sentenceType: number; text: string; translate?: string }
@@ -26,18 +27,6 @@ let session: AsrSession | undefined
 const envValue = (key: string) =>
   process.env[key] ?? (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.[`MAIN_VITE_${key}`]
 
-const CHANNEL_ENDPOINTS = {
-  // 凭证请求携带 uiplustoken 与登录 Cookie,必须走 HTTPS,禁止明文 HTTP 传输
-  beta: {
-    credentialUrl: "https://octo-beta.hdesign.huawei.com/pipeline/rest.root/dtsOperate/token/dynamic",
-    wssUrl: "wss://slt.his-beta.huawei.com/sltAsr/his/asr/reg",
-  },
-  prod: {
-    credentialUrl: "https://octo.hdesign.huawei.com/pipeline/rest.root/dtsOperate/token/dynamic",
-    wssUrl: "wss://api.translate.huawei.com/sltAsr/his/asr/reg",
-  },
-} as const
-
 const authRefreshUrl = () => {
   const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {}
   return process.env.OCTO_AUTH_TOKEN_REFRESH_URL ?? viteEnv.OCTO_AUTH_TOKEN_REFRESH_URL ?? ""
@@ -58,18 +47,12 @@ const asrConfig = () => ({
   targetLang: envValue("ASR_TARGET_LANG") ?? "zh",
 })
 
-const credentialUrl = () => {
-  const explicit = envValue("ASR_CREDENTIAL_URL")
-  if (explicit) return explicit
-  const refreshUrl = authRefreshUrl()
-  if (refreshUrl && URL.canParse(refreshUrl)) {
-    // 凭证请求携带 Cookie/uiplustoken:即使刷新地址是 http,派生凭证接口也强制 https,禁止明文传输
-    const origin = new URL(refreshUrl)
-    origin.protocol = "https:"
-    return `${origin.origin}/pipeline/rest.root/dtsOperate/token/dynamic`
-  }
-  return CHANNEL_ENDPOINTS[asrChannel()].credentialUrl
-}
+const credentialUrl = () =>
+  resolveCredentialEndpoint({
+    explicit: envValue("ASR_CREDENTIAL_URL") ?? undefined,
+    refreshUrl: authRefreshUrl() || undefined,
+    channel: asrChannel(),
+  })
 
 const credentialCache = { appId: "", token: "", fetchedAt: 0, identity: "" }
 
@@ -82,7 +65,13 @@ const decodeBasicUsername = (authorization: string) => {
 const resolveCredential = async (sender: WebContents): Promise<{ appId: string; token: string; error?: string }> => {
   const appId = envValue("ASR_APP_ID") ?? ""
   const token = envValue("ASR_TOKEN") ?? ""
-  const url = credentialUrl()
+  const endpoint = credentialUrl()
+  // 凭证 URL 被 HTTP 禁令拒绝:不再发起请求;静态 ASR_APP_ID/ASR_TOKEN 兜底可用则直接使用
+  if (endpoint.error) {
+    if (appId && token) return { appId, token }
+    return { appId, token, error: endpoint.error }
+  }
+  const url = endpoint.url
   const win = BrowserWindow.fromWebContents(sender)
   const auth = win && !win.isDestroyed() ? await localStorageAuth(win).catch(() => null) : null
   const headers = new Headers({ accept: "application/json" })
@@ -227,15 +216,19 @@ export function registerAsrIpc() {
       return await new Promise<{ ok: boolean; error?: string }>((resolve) => state.startWaiters.push(resolve))
     }))
 
-  ipcMain.handle("asr-feed", (_event, chunk: ArrayBuffer) => {
-    if (!session || session.finished) return
+  ipcMain.handle("asr-feed", (event, chunk: ArrayBuffer) => {
+    if (!session || session.finished || session.sender.isDestroyed()) return
+    // 会话音频只接受所属窗口:其他窗口的 feed 静默丢弃,避免跨窗口抢占音频流归属
+    if (session.sender.id !== event.sender.id) return
     const buffer = Buffer.from(chunk)
     if (session.connected) sendAudio(session, buffer, 0)
     else if (session.queued.length < 100) session.queued.push(buffer)
   })
 
-  ipcMain.handle("asr-finish", (_event, chunk?: ArrayBuffer) => {
-    if (!session || session.finished) return
+  ipcMain.handle("asr-finish", (event, chunk?: ArrayBuffer) => {
+    if (!session || session.finished || session.sender.isDestroyed()) return
+    // 不允许其他窗口结束本窗口的会话
+    if (session.sender.id !== event.sender.id) return
     const state = session
     state.finished = true
     // Flush the last valid frame with end=1; if less than 40ms, pad with silence to 40ms; if there is no remainder, fall back to a pure 40ms silent ending.
