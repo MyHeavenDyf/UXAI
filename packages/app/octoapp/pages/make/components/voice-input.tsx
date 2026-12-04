@@ -12,11 +12,12 @@ export type VoiceTarget = {
 }
 export type VoiceInput = {
   recording: () => boolean
+  busy: () => boolean
   partial: () => string
   bars: () => number[]
   waveRef: (el: HTMLDivElement) => void
   toggle: () => Promise<void>
-  stop: () => void
+  stop: (opts?: { flush?: boolean }) => void
 }
 
 const liveInputs: (VoiceInput & { visible?: () => boolean })[] = []
@@ -142,37 +143,49 @@ export function createVoiceInput(opts: {
   let startGen = 0
   let toggling = false
   let micReaskResolve: (() => void) | undefined
+  // 正常停止后的迟到转写接收截止时间戳:ASR 有数秒在途延迟,end=1 后服务端会补发最终句,
+  // 窗口内继续插入;closed 事件或新会话开始时提前结束
+  let flushUntil = 0
 
   const startVoiceWave = async () => {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } })
-    const ctx = new AudioContext()
-    const source = ctx.createMediaStreamSource(stream)
-    const analyser = ctx.createAnalyser()
-    analyser.fftSize = 512
-    source.connect(analyser)
-    const samples = new Uint8Array(analyser.fftSize)
-    let lastWaveShift = 0
-    const loop = (now: number) => {
-      analyser.getByteTimeDomainData(samples)
-      const rms = Math.sqrt(samples.reduce((sum, v) => sum + ((v - 128) / 128) ** 2, 0) / samples.length)
-      const level = Math.min(1, rms * 5)
-      if (now - lastWaveShift >= 150) {
-        lastWaveShift = now
-        setBars((prev) => [...prev.slice(1), level])
+    // 麦克风流所有权已取得:初始化失败(如 AudioContext 不可用)必须立即释放,避免泄漏
+    let ctx: AudioContext | undefined
+    try {
+      ctx = new AudioContext()
+      const source = ctx.createMediaStreamSource(stream)
+      const analyser = ctx.createAnalyser()
+      analyser.fftSize = 512
+      source.connect(analyser)
+      const samples = new Uint8Array(analyser.fftSize)
+      let lastWaveShift = 0
+      const loop = (now: number) => {
+        analyser.getByteTimeDomainData(samples)
+        const rms = Math.sqrt(samples.reduce((sum, v) => sum + ((v - 128) / 128) ** 2, 0) / samples.length)
+        const level = Math.min(1, rms * 5)
+        if (now - lastWaveShift >= 150) {
+          lastWaveShift = now
+          setBars((prev) => [...prev.slice(1), level])
+        }
+        waveRaf = requestAnimationFrame(loop)
       }
       waveRaf = requestAnimationFrame(loop)
-    }
-    waveRaf = requestAnimationFrame(loop)
-    let stopped = false
-    waveStop = () => {
-      if (stopped) return
-      stopped = true
+      let stopped = false
+      waveStop = () => {
+        if (stopped) return
+        stopped = true
+        cancelAnimationFrame(waveRaf)
+        analyser.disconnect()
+        source.disconnect()
+        void ctx?.close()
+        stream.getTracks().forEach((track) => track.stop())
+        waveStop = undefined
+      }
+    } catch (err) {
       cancelAnimationFrame(waveRaf)
-      analyser.disconnect()
-      source.disconnect()
-      void ctx.close()
       stream.getTracks().forEach((track) => track.stop())
-      waveStop = undefined
+      void ctx?.close()
+      throw err
     }
   }
 
@@ -186,76 +199,86 @@ export function createVoiceInput(opts: {
       disposeStream()
       return false
     }
-    const started = await api.startAsr?.()
-    if (token !== startGen) {
-      disposeStream()
-      if (started?.ok) void api.finishAsr?.()
-      return false
-    }
-    if (started && !started.ok) {
-      disposeStream()
-      showOctoToast({ title: "语音输入不可用", description: started.error ?? "语音识别服务未配置", variant: "error", placement: "top-center" })
-      return false
-    }
-    committedSn = 0
-    const feedAsrChunk = api.feedAsrChunk
-    const finishAsr = api.finishAsr
-    const ctx = new AudioContext({ sampleRate: 16000 })
-    const source = ctx.createMediaStreamSource(stream)
-    const analyser = ctx.createAnalyser()
-    analyser.fftSize = 512
-    source.connect(analyser)
-    const samples = new Uint8Array(analyser.fftSize)
-    let lastWaveShift = 0
-    const waveLoop = (now: number) => {
-      analyser.getByteTimeDomainData(samples)
-      const rms = Math.sqrt(samples.reduce((sum, v) => sum + ((v - 128) / 128) ** 2, 0) / samples.length)
-      const level = Math.min(1, rms * 5)
-      if (now - lastWaveShift >= 150) {
-        lastWaveShift = now
-        setBars((prev) => [...prev.slice(1), level])
+    // 启动期任何失败路径(含 startAsr 抛异常、AudioContext 不可用)都必须释放麦克风流;
+    // 只有完整启动成功后才把流的所有权移交给长期运行的 cleanup
+    let ctx: AudioContext | undefined
+    try {
+      const started = await api.startAsr?.()
+      if (token !== startGen) {
+        disposeStream()
+        if (started?.ok) void api.finishAsr?.()
+        return false
+      }
+      if (started && !started.ok) {
+        disposeStream()
+        showOctoToast({ title: "语音输入不可用", description: started.error ?? "语音识别服务未配置", variant: "error", placement: "top-center" })
+        return false
+      }
+      committedSn = 0
+      const feedAsrChunk = api.feedAsrChunk
+      const finishAsr = api.finishAsr
+      ctx = new AudioContext({ sampleRate: 16000 })
+      const source = ctx.createMediaStreamSource(stream)
+      const analyser = ctx.createAnalyser()
+      analyser.fftSize = 512
+      source.connect(analyser)
+      const samples = new Uint8Array(analyser.fftSize)
+      let lastWaveShift = 0
+      const waveLoop = (now: number) => {
+        analyser.getByteTimeDomainData(samples)
+        const rms = Math.sqrt(samples.reduce((sum, v) => sum + ((v - 128) / 128) ** 2, 0) / samples.length)
+        const level = Math.min(1, rms * 5)
+        if (now - lastWaveShift >= 150) {
+          lastWaveShift = now
+          setBars((prev) => [...prev.slice(1), level])
+        }
+        waveRaf = requestAnimationFrame(waveLoop)
       }
       waveRaf = requestAnimationFrame(waveLoop)
-    }
-    waveRaf = requestAnimationFrame(waveLoop)
-    const processor = ctx.createScriptProcessor(2048, 1, 1)
-    const sink = ctx.createGain()
-    sink.gain.value = 0
-    let pending = new Int16Array(0)
-    processor.onaudioprocess = (event) => {
-      const input = event.inputBuffer.getChannelData(0)
-      const chunk = new Int16Array(input.length)
-      for (let i = 0; i < input.length; i++) {
-        const sample = Math.max(-1, Math.min(1, input[i]))
-        chunk[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff
+      const processor = ctx.createScriptProcessor(2048, 1, 1)
+      const sink = ctx.createGain()
+      sink.gain.value = 0
+      let pending = new Int16Array(0)
+      processor.onaudioprocess = (event) => {
+        const input = event.inputBuffer.getChannelData(0)
+        const chunk = new Int16Array(input.length)
+        for (let i = 0; i < input.length; i++) {
+          const sample = Math.max(-1, Math.min(1, input[i]))
+          chunk[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff
+        }
+        const merged = new Int16Array(pending.length + chunk.length)
+        merged.set(pending)
+        merged.set(chunk, pending.length)
+        const frameCount = Math.floor(merged.length / 1600)
+        for (let i = 0; i < frameCount; i++) void feedAsrChunk(merged.subarray(i * 1600, (i + 1) * 1600).slice().buffer)
+        pending = merged.subarray(frameCount * 1600)
       }
-      const merged = new Int16Array(pending.length + chunk.length)
-      merged.set(pending)
-      merged.set(chunk, pending.length)
-      const frameCount = Math.floor(merged.length / 1600)
-      for (let i = 0; i < frameCount; i++) void feedAsrChunk(merged.subarray(i * 1600, (i + 1) * 1600).slice().buffer)
-      pending = merged.subarray(frameCount * 1600)
-    }
-    source.connect(processor)
-    processor.connect(sink)
-    sink.connect(ctx.destination)
-    let stopped = false
-    const cleanup = () => {
-      if (stopped) return
-      stopped = true
+      source.connect(processor)
+      processor.connect(sink)
+      sink.connect(ctx.destination)
+      let stopped = false
+      const cleanup = () => {
+        if (stopped) return
+        stopped = true
+        cancelAnimationFrame(waveRaf)
+        analyser.disconnect()
+        processor.disconnect()
+        source.disconnect()
+        sink.disconnect()
+        void ctx?.close()
+        stream.getTracks().forEach((track) => track.stop())
+        const tail = pending.byteLength > 0 ? new Uint8Array(pending.buffer, pending.byteOffset, pending.byteLength) : new Uint8Array(0)
+        void finishAsr?.(tail.buffer)
+      }
+      waveStop = cleanup
+      recognition = { stop: cleanup, abort: cleanup }
+      return true
+    } catch (err) {
       cancelAnimationFrame(waveRaf)
-      analyser.disconnect()
-      processor.disconnect()
-      source.disconnect()
-      sink.disconnect()
-      void ctx.close()
-      stream.getTracks().forEach((track) => track.stop())
-      const tail = pending.byteLength > 0 ? new Uint8Array(pending.buffer, pending.byteOffset, pending.byteLength) : new Uint8Array(0)
-      void finishAsr?.(tail.buffer)
+      disposeStream()
+      void ctx?.close()
+      throw err
     }
-    waveStop = cleanup
-    recognition = { stop: cleanup, abort: cleanup }
-    return true
   }
 
   const waveRef = (el: HTMLDivElement) => {
@@ -346,9 +369,14 @@ export function createVoiceInput(opts: {
     }
   }
 
-  const stop = () => {
+  const busy = () => recording() || starting || toggling
+
+  const stop = (opts?: { flush?: boolean }) => {
     startGen++
     stopping = true
+    // flush=正常停止(点停止按钮/Esc):保留时间窗接收服务端延迟补发的最终句;
+    // 硬停止(切会话/实例互斥/确认提交)一律丢弃在途转写
+    flushUntil = opts?.flush ? Date.now() + 8000 : 0
     recognition?.stop()
     resetVoiceWave()
     setRecording(false)
@@ -357,7 +385,7 @@ export function createVoiceInput(opts: {
 
   const toggle = async () => {
     if (recording()) {
-      stop()
+      stop({ flush: true })
       return
     }
     if (opts.disabled?.()) return
@@ -368,8 +396,10 @@ export function createVoiceInput(opts: {
     }
     toggling = true
     try {
+      // 全局互斥:硬停止其他所有实例(含其 flush 窗口)——否则新会话的转写事件会被
+      // 旧实例仍在生效的 flush 窗口重复消费,插进错误的编辑器
       for (const input of liveInputs) {
-        if (input !== impl && input.recording()) input.stop()
+        if (input !== impl) input.stop()
       }
       const token = startGen
       if (!(await ensureMicPermission(() => new Promise<undefined>((resolve) => { micReaskResolve = () => resolve(undefined) })))) return
@@ -378,6 +408,7 @@ export function createVoiceInput(opts: {
       stopping = false
       restartCount = 0
       committedSn = 0
+      flushUntil = 0
       setPartial("")
       opts.getTarget()?.focus?.()
       if (!getDesktopApi()?.feedAsrChunk) {
@@ -408,7 +439,7 @@ export function createVoiceInput(opts: {
     }
   }
 
-  const impl: VoiceInput & { visible?: () => boolean } = { recording, partial, bars, waveRef, toggle, stop, visible: opts.visible }
+  const impl: VoiceInput & { visible?: () => boolean } = { recording, busy, partial, bars, waveRef, toggle, stop, visible: opts.visible }
   liveInputs.push(impl)
   bindKeybind()
 
@@ -426,14 +457,17 @@ export function createVoiceInput(opts: {
   onMount(() => {
     const unsubscribe = getDesktopApi()?.onAsrResult?.((event) => {
       if (event.type === "transcript") {
-        if (!recording()) return
         const text = event.text?.trim()
         if (!text) return
         const sn = event.sn ?? 0
         if (event.sentenceType === 0) {
+          if (!recording()) return
           setPartial(text)
           return
         }
+        // 最终句:录音中提交;正常停止后的 flush 窗口内也提交(ASR 在途延迟数秒,
+        // 立即点停止时服务端仍会补发已发送音频的最终转写,不能丢弃)
+        if (!recording() && Date.now() > flushUntil) return
         if (sn <= committedSn) return
         committedSn = sn
         setPartial("")
@@ -442,6 +476,7 @@ export function createVoiceInput(opts: {
       }
       if (event.type === "error") {
         setPartial("")
+        flushUntil = 0
         if (!recording()) return
         stopping = true
         recognition?.stop()
@@ -451,6 +486,8 @@ export function createVoiceInput(opts: {
         return
       }
       setPartial("")
+      // 会话结束:服务端已补发完所有在途转写,结束 flush 窗口
+      flushUntil = 0
       if (stopping || !recording()) {
         setRecording(false)
         stopping = false
@@ -474,7 +511,7 @@ export function createVoiceInput(opts: {
     if (unsubscribe) onCleanup(unsubscribe)
   })
 
-  return { recording, partial, bars, waveRef, toggle, stop }
+  return { recording, busy, partial, bars, waveRef, toggle, stop }
 }
 
 export function VoiceWave(props: { input: VoiceInput; class?: string }) {
