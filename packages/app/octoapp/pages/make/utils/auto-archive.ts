@@ -3,7 +3,7 @@
  *
  * Make 页 html 产物生成落盘后自动打包 ZIP 归档上传（登录态直连
  * POST {VITE_OCTO_BASE_URL}/userResearch/rest.root/report/asset/uploadPackage，
- * multipart: uuid + zipPackage + title/content（WeLink 推送消息）），上传成功拿到传送 id 后轮询解压处理终态
+ * multipart: uuid + zipPackage + title/content（推送消息）），上传成功拿到传送 id 后轮询解压处理终态
  * （GET getDecompressStatus?id={id}，content: 0 处理中 / 1 成功 / 2 失败，
  * errorCode 400 = id 不存在）。轮询仅在 Make 页挂载期间进行，任务持久化到
  * localStorage——切走暂停、切回/刷新后恢复。
@@ -58,15 +58,15 @@ function currentUserId(): string | null {
 }
 
 /**
- * WeLink 推送消息模板（服务端契约）——上传时作为 multipart 的 title/content 字段，
- * 服务端推送 WeLink 应用号消息展示。sessionTitle 由调用方解析（缺失/自动名回退
+ * 推送消息模板（服务端契约）——上传时作为 multipart 的 title/content 字段，
+ * 服务端推送 应用号消息展示。sessionTitle 由调用方解析（缺失/自动名回退
  * "New session"）；pageName 为上传页面原名（磁盘文件名，含 .html 扩展）。
  */
-export function welinkTitle(sessionTitle: string): string {
+export function notificationTitle(sessionTitle: string): string {
   return `您的Octo Agent应用【${sessionTitle}】生成任务已完成，请点击详情查看`
 }
 
-export function welinkContent(sessionTitle: string, pageName: string): string {
+export function notificationContent(sessionTitle: string, pageName: string): string {
   return `【对话】${sessionTitle} 【产物】${pageName}`
 }
 
@@ -74,8 +74,8 @@ export function welinkContent(sessionTitle: string, pageName: string): string {
  * 自动归档 ZIP 上传：POST {VITE_OCTO_BASE_URL}/userResearch/rest.root/report/asset/uploadPackage
  *
  * multipart 表单：uuid = localStorage.userInfo.userId，zipPackage = ZIP 文件流
- * （filename 经 sanitizeAssetFileName 兜底清洁），title/content = WeLink 推送消息
- * （标题和正文分别使用 welinkTitle、welinkContent）。
+ * （filename 经 sanitizeAssetFileName 兜底清洁），title/content = 推送消息
+ * （标题和正文分别使用 notificationTitle、notificationContent）。
  * 不手动设置 Content-Type——fetch + FormData 由浏览器生成
  * `multipart/form-data; boundary=...`，手动写死（无 boundary）会导致服务端无法解析。
  *
@@ -87,20 +87,20 @@ export function welinkContent(sessionTitle: string, pageName: string): string {
 export function uploadZipPackage(options: {
   name: string
   zipBlob: Blob
-  /** 会话标题（解析 + 回退后的展示名），供 WeLink 推送模板字段 */
+  /** 会话标题（解析 + 回退后的展示名），供 推送模板字段 */
   sessionTitle: string
   pageName: string
 }): Promise<AutoArchiveResult> {
   return postArchivePackage({
-    title: welinkTitle(options.sessionTitle),
-    content: welinkContent(options.sessionTitle, options.pageName),
+    title: notificationTitle(options.sessionTitle),
+    content: notificationContent(options.sessionTitle, options.pageName),
     zip: { name: options.name, blob: options.zipBlob },
   })
 }
 
 export async function sendFastuiDeliveryNotification(
   sessionTitle: string,
-  log = (stage: string) => console.info("[Design WeLink]", stage),
+  log = (stage: string) => console.info("[Design 交付通知]", stage),
 ): Promise<AutoArchiveResult> {
   const loggedIn = isAssetLibraryLoggedIn()
   log("08 进入发送函数，已登录=" + loggedIn)
@@ -123,7 +123,7 @@ export async function sendFastuiDeliveryNotification(
     const response = await fetch(`${baseUrl}/userResearch/rest.root/report/asset/sendNotice`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title: welinkTitle(sessionTitle), content: welinkContent(sessionTitle, ""), accounts }),
+      body: JSON.stringify({ title: notificationTitle(sessionTitle), content: notificationContent(sessionTitle, ""), accounts }),
       signal,
     })
     log("10 HTTP 状态=" + response.status)

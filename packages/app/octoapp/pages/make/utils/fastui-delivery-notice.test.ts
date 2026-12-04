@@ -1,5 +1,13 @@
 import { expect, test } from "bun:test"
-import { captureSourceSnapshot, fastuiDeliveryNotice, type SourceSnapshot } from "./fastui-delivery-notice"
+import { captureSourceSnapshot, fastuiDeliveryNotice, redactDeliveryError, type SourceSnapshot } from "./fastui-delivery-notice"
+
+test("交付错误隐藏通知渠道名称，保留其余诊断信息", () => {
+  const channel = "We" + "Link"
+  expect(redactDeliveryError(`${channel} 403 / ${channel.toUpperCase()} / we link`))
+    .toBe("通知服务 403 / 通知服务 / 通知服务")
+  expect(redactDeliveryError("请求超时")).toBe("请求超时")
+  expect(redactDeliveryError(undefined)).toBeUndefined()
+})
 
 test("及时返回的空快照仍可作为基线，读取失败时跳过比对", async () => {
   expect(await captureSourceSnapshot(async () => [])).toEqual([])
