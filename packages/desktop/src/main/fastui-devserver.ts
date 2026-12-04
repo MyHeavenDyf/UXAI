@@ -31,6 +31,8 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs"
+import { createHash } from "node:crypto"
+import { readdir, readFile, realpath, stat } from "node:fs/promises"
 import net from "node:net"
 import { homedir } from "node:os"
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
@@ -250,6 +252,49 @@ export function projectOfFile(target: FastuiTarget & { filePath: string }): { ok
     dir = parent
   }
   return { ok: false }
+}
+
+/** 发送前枚举工作区和当前会话工程，交付后只读取预览卡片指向的工程。 */
+export async function sourceSnapshot(target: FastuiTarget) {
+  if (!isAbsolute(target.workspaceDir) || !SESSION_ID_RE.test(target.sessionId)) throw new Error("无效的工作区或会话")
+  const workspace = await realpath(target.workspaceDir)
+  const names = new Set<string>()
+  if (target.name) names.add(target.name)
+  else {
+    for (const dir of [workspace, join(workspace, ".octo", target.sessionId, "outputs")]) {
+      if (!existsSync(dir) || !within(await realpath(dir), workspace)) continue
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        if (entry.isDirectory() && existsSync(join(dir, entry.name, "packages", "portal"))) names.add(entry.name)
+      }
+    }
+  }
+  const snapshots = []
+  for (const name of names) {
+    const project = resolveProject({ ...target, name })
+    if (!project.ok) continue
+    const projectDir = await realpath(project.projectDir)
+    if (!within(projectDir, workspace)) continue
+    const src = join(projectDir, "packages", "portal", "src")
+    const files: string[] = []
+    async function collect(dir: string) {
+      if (relative(dir, await realpath(dir)) !== "") throw new Error("源码目录包含链接")
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        const path = join(dir, entry.name)
+        if (entry.isDirectory()) await collect(path)
+        if (entry.isFile()) {
+          const hash = createHash("sha256").update(await readFile(path)).digest("hex")
+          files.push(relative(src, path) + "\0" + hash)
+        }
+      }
+    }
+    if (existsSync(src)) await collect(src)
+    snapshots.push({
+      name, projectDir, skill: project.state.skill, created: (await stat(projectDir)).birthtimeMs,
+      count: files.length,
+      digest: createHash("sha256").update(JSON.stringify(files.sort())).digest("hex"),
+    })
+  }
+  return snapshots
 }
 
 // ── 进程与端口 ───────────────────────────────────────────────────

@@ -73,6 +73,7 @@ const api: ElectronAPI = {
   fastuiPreviewRestart: (target) => ipcRenderer.invoke("fastui-preview-restart", target),
   fastuiPreviewPrepare: (target) => ipcRenderer.invoke("fastui-preview-prepare", target),
   fastuiResolve: (target) => ipcRenderer.invoke("fastui-resolve", target),
+  fastuiSourceSnapshot: (target) => ipcRenderer.invoke("fastui-source-snapshot", target),
   fastuiProjectOf: (target) => ipcRenderer.invoke("fastui-project-of", target),
   fastuiExportZip: (target) => ipcRenderer.invoke("fastui-export-zip", target),
   showItemInFolder: (path) => ipcRenderer.invoke("show-item-in-folder", path),

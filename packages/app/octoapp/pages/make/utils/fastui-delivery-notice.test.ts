@@ -85,6 +85,25 @@ test("仅在子任务调用技能时，兄弟任务的写入不会触发通知",
   ])).toEqual({ key: "ses_main:msg_1", projects: ["chart"] })
 })
 
+test("工具记录缺失时按本轮预览工程的源码指纹确认交付", async () => {
+  const project = { name: "chart", projectDir, skill: "chart-vue-creator", digest: "new", count: 2, created: 11 }
+  const input: Input = {
+    sessionID: "main", messageID: "turn", workspaceDir,
+    sessions: [{ sessionID: "child", parts: [], previews: ["chart"] }],
+    resolveProject: async () => undefined,
+    snapshot: async () => [project],
+  }
+  expect(await fastuiDeliveryNotice(input)).toBeUndefined()
+  input.baseline = { started: 10, projects: [] }
+  expect(await fastuiDeliveryNotice(input)).toEqual({ key: "main:turn", projects: ["chart"] })
+  input.baseline.started = 12
+  expect(await fastuiDeliveryNotice(input)).toBeUndefined()
+  input.baseline.projects = [{ ...project, digest: "old" }]
+  expect(await fastuiDeliveryNotice(input)).toBeDefined()
+  input.baseline.projects = [project]
+  expect(await fastuiDeliveryNotice(input)).toBeUndefined()
+})
+
 test("市场别名可识别成功调用及已有工程的续改", async () => {
   for (const name of ["semi-chart-creator", "semi-fastui-coder"]) {
     expect(await detect([{ sessionID: "ses_main", parts: [skill(name), edit(file)] }])).toBeDefined()

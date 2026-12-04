@@ -54,6 +54,8 @@ import { useGlobalSync } from "@/context/global-sync"
 import { dropSessionCaches } from "@/context/global-sync/session-cache"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { SDKProvider, useSDK } from "@/context/sdk"
+import { Identifier } from "@/utils/id"
+import type { SourceBaseline } from "./utils/fastui-delivery-notice"
 import { SyncProvider, useSync } from "@/context/sync"
 
 import { LocalProvider, useLocal } from "@/context/local"
@@ -212,7 +214,29 @@ function MakeContent() {
   const language = useLanguage()
   const settings = useSettings()
   onMount(() => console.info("[Design WeLink] 00 Design 已加载 Semi 分步日志"))
+  const baselines = new Map<string, SourceBaseline>()
+  async function prepareDelivery(sessionId: string, workspaceDir?: string) {
+    const snapshot = getDesktopApi()?.fastuiSourceSnapshot
+    if (!workspaceDir || !snapshot || !settings.general.cloudSyncPush()) return
+    const started = Date.now()
+    const projects = await snapshot({ workspaceDir, sessionId }).catch(() => undefined)
+    if (!projects) {
+      console.warn("[Design WeLink] 00 读取源码基线失败")
+      return
+    }
+    const messageID = Identifier.ascending("message")
+    if (baselines.size >= 32) baselines.delete(baselines.keys().next().value!)
+    baselines.set(messageID, { started, projects })
+    console.info("[Design WeLink]", sessionId + ":" + messageID, "00 源码基线工程数=" + projects.length)
+    return messageID
+  }
   const fastuiNotification = {
+    baseline: (id: string) => baselines.get(id),
+    messages: async (sessionID: string) => {
+      const result = await sdk.client.session.messages({ sessionID })
+      if (!result.data) throw new Error("子任务消息不可用")
+      return result.data
+    },
     // 只处理打开 Design 后完成的轮次，避免浏览历史对话时补发。
     since: Date.now(),
     enabled: () => settings.general.cloudSyncPush(),
@@ -4526,6 +4550,7 @@ const sessionMessagesLoaded = createMemo(() => {
           })
 
           const ok = await executeSessionCommand({
+            messageID: await prepareDelivery(sessionId, baseDir),
             sessionID: sessionId,
             command: seg.cmd,
             arguments: seg.args,
@@ -4614,6 +4639,7 @@ const sessionMessagesLoaded = createMemo(() => {
       // fire-and-forget + .catch:sendMessage 立即返回,handleSubmit 的 finally 把 sending 重置,
       // 模型回复期间靠 effectiveBusy() (handleSubmit 入口处 early-return) 防重入。
       void sdk.client.session.prompt({
+        messageID: await prepareDelivery(sessionId, baseDir),
         sessionID: sessionId,
         agent: sessionId === activePlanSessionId() ? "octo_make_plan" : sessionId === activePatternSessionId() ? "ict_pattern" : "octo_make",
         ...(modelKey ? { model: modelKey } : {}),

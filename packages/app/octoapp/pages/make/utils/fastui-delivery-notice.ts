@@ -1,11 +1,19 @@
 const deliverySkills = new Set(["chart-vue-creator", "semi-chart-creator", "fastui-vue-creator", "semi-fastui-coder"])
 
-type TurnPart = {
+export function toolFilePath(input?: Record<string, unknown>) {
+  const path = input?.path ?? input?.filepath ?? input?.filePath
+  return typeof path === "string" ? path : undefined
+}
+
+export type TurnPart = {
+  id?: string
+  text?: string
   type: string
   tool?: string
   files?: string[]
   state?: {
     status: string
+    output?: string
     input?: Record<string, unknown>
     metadata?: { files?: unknown }
   }
@@ -14,9 +22,13 @@ type TurnPart = {
 type TurnSession = {
   sessionID: string
   parts: readonly TurnPart[]
+  previews?: string[]
 }
 
 type Project = { name: string; projectDir: string; skill?: string }
+
+export type SourceSnapshot = Project & { digest: string; count: number; created: number }
+export type SourceBaseline = { started: number; projects: SourceSnapshot[] }
 
 export function usedDeliverySkill(session: TurnSession) {
   return session.parts.some((part) => {
@@ -32,6 +44,8 @@ export async function fastuiDeliveryNotice(input: {
   messageID: string
   workspaceDir: string
   log?: (stage: string) => void
+  baseline?: SourceBaseline
+  snapshot?: (sessionId: string, name: string) => Promise<SourceSnapshot[]>
   sessions: readonly TurnSession[]
   resolveProject: (sessionID: string, filePath: string) => Promise<Project | undefined>
 }) {
@@ -54,7 +68,7 @@ export async function fastuiDeliveryNotice(input: {
         log(`03 skill=${label} 状态=${part.state?.status}`)
       }
       if (part.type === "tool" && part.tool === "bash" && part.state?.status === "completed") shellCalls++
-      const toolPath = toolInput?.filePath ?? toolInput?.filepath ?? toolInput?.path
+      const toolPath = toolFilePath(toolInput)
       const wroteFile = part.type === "tool" && part.state?.status === "completed" &&
         /write|edit/i.test(part.tool ?? "") && typeof toolPath === "string"
       const files = part.type === "patch" ? [...(part.files ?? [])] : wroteFile ? [toolPath] : []
@@ -87,7 +101,7 @@ export async function fastuiDeliveryNotice(input: {
     for (const [path, sourceSteps] of candidates) {
       const step = "05 文件#" + ++index + " "
       log(step + "查询桌面工程归属")
-      const project = await input.resolveProject(session.sessionID, path)
+      const project = await input.resolveProject(session.sessionID, path).catch(() => undefined)
       if (!project) {
         log(step + "跳过：未找到所属工程")
         continue
@@ -108,6 +122,36 @@ export async function fastuiDeliveryNotice(input: {
       }
       log(step + (invokedInScope ? "通过：本轮调用目标技能" : "通过：续改目标技能工程"))
       projects.set(projectDir, project.name)
+    }
+  }
+  if (!projects.size) {
+    if (!input.snapshot || !input.baseline) {
+      input.log?.("05 磁盘兜底不可用：缺少桌面接口或比较基线")
+      return
+    }
+    for (const session of input.sessions) {
+      if (!session.previews?.length) input.log?.("05 未找到本轮具名工程预览，会话=" + session.sessionID)
+      for (const name of new Set(session.previews)) {
+        const owners = new Set([session.sessionID, input.sessionID])
+        for (const owner of owners) {
+          const [after] = await input.snapshot(owner, name).catch(() => [])
+          if (!after) {
+            input.log?.("05 磁盘兜底：无法读取预览工程")
+            continue
+          }
+          const before = input.baseline.projects.find((item) => item.projectDir === after.projectDir)
+          const target = activatedInRoot || usedDeliverySkill(session) || deliverySkills.has(after.skill ?? "")
+          if (!target) input.log?.("05 磁盘兜底：技能归属未匹配")
+          else if (!before && !(after.created >= input.baseline.started && after.count > 0)) {
+            input.log?.("05 磁盘兜底：缺少已有工程比较基线或源码为空")
+          } else if (before?.digest === after.digest) input.log?.("05 磁盘兜底：源码无变化")
+          else {
+            input.log?.(`05 磁盘兜底命中：${before ? "续改" : "新建"}，源码文件数=${after.count}`)
+            projects.set(after.projectDir, after.name)
+          }
+          break
+        }
+      }
     }
   }
   if (projects.size > 0) {
