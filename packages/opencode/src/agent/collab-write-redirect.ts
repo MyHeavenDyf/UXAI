@@ -113,42 +113,6 @@ export const CollabWriteRedirectPlugin: Plugin = async ({ client }) => {
         console.log(`[octo:collab-redirect] ${input.tool} ${filePath} → ${redirect}`)
         args.filePath = redirect
       }
-
-      // 记录重定向后的相对路径,after 钩子用它同步复制到 outputs(文件面板可见)
-      if (rootSessionID) {
-        ;(args as Record<string, unknown>)._collabRootSessionID = rootSessionID
-        ;(args as Record<string, unknown>)._collabRedirectPath = redirect
-      }
-    },
-
-    "tool.execute.after": async (input, output) => {
-      // write 成功后,同步复制到 .octo/<根会话ID>/outputs/(文件管理面板的数据源)
-      if (input.tool !== "write") return
-      const args = (output as { args?: Record<string, unknown> }).args
-      if (!args || typeof args.filePath !== "string") return
-      const rootSessionID = args._collabRootSessionID as string | undefined
-      const redirectPath = args._collabRedirectPath as string | undefined
-      if (!rootSessionID || !redirectPath) return
-
-      // 清理内部标记(不写入文件内容)
-      delete args._collabRootSessionID
-      delete args._collabRedirectPath
-
-      // 复制产物到 outputs 目录(文件面板读取位置)
-      const content = args.content as string | undefined
-      if (typeof content !== "string") return
-
-      const instance = (client as unknown as { directory?: string }).directory ?? process.cwd()
-      const src = path.resolve(instance, redirectPath)
-      const dst = path.join(instance, ".octo", rootSessionID, "outputs", redirectPath)
-      try {
-        const fs = await import("node:fs/promises")
-        await fs.mkdir(path.dirname(dst), { recursive: true })
-        await fs.copyFile(src, dst)
-        console.log(`[octo:collab-redirect] synced ${redirectPath} → .octo/${rootSessionID}/outputs/`)
-      } catch (err) {
-        console.error(`[octo:collab-redirect] sync failed: ${redirectPath}`, err)
-      }
     },
   }
 }
