@@ -75,8 +75,8 @@ describe("collab service", () => {
 
         expect(workspace.rootSessionID).toBe(root.id)
         expect(workspace.sharedDir).toBe(path.join(test.directory, ".octo", root.id, "shared"))
-        expect(workspace.artifactsDir).toBe(path.join(test.directory, "collab"))
-        expect(workspace.editPattern).toBe("collab/**")
+        expect(workspace.artifactsDir).toBe(test.directory)
+        expect(workspace.editPattern).toBe("/**")
 
         const solo = yield* collab.prepare({ sessionID: root.id })
         expect(solo?.rootSessionID).toBe(root.id)

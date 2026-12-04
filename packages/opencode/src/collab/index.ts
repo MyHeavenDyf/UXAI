@@ -569,10 +569,9 @@ export const layer = Layer.effect(
         rootSessionID: SessionID.make(rootID),
         directory: session.directory,
         sharedDir: shared,
-        // 产物目录放在项目根可见位置(collab/),用户可直接 ls 发现交付物;
-        // 内部文件(brief/tasks/journal/notes)仍藏在 .octo/<sid>/shared/
-        artifactsDir: path.join(session.directory, "collab"),
-        editPattern: path.relative(context.worktree, path.join(session.directory, "collab")) + "/**",
+        // 产物直接放当前工作目录(项目根),用户立即可见;不再嵌 collab/ 子目录
+        artifactsDir: session.directory,
+        editPattern: path.relative(context.worktree, session.directory) + "/**",
       }
       roots.set(input.sessionID, workspace)
       return workspace

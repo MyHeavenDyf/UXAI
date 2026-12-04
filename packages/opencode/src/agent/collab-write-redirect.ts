@@ -60,17 +60,23 @@ export const CollabWriteRedirectPlugin: Plugin = async ({ client }) => {
       if (!args || typeof args.filePath !== "string") return
       const filePath = args.filePath as string
 
-      // 绝对路径且不在项目 directory 里的,原样尊重
+      // 绝对路径原样尊重(用户/模型显式指定的位置不改)
       if (path.isAbsolute(filePath)) return
 
       // 相对路径:确认是协作子代理才重定向
       const isCollab = await isCollabChild(client, input.sessionID)
       if (!isCollab) return
 
-      // 重定向到 collab/<filename>(保留子目录结构)
-      const redirect = path.join("collab", filePath)
-      console.log(`[octo:collab-redirect] ${input.tool} ${filePath} → ${redirect}`)
-      args.filePath = redirect
+      // 产物直接放当前工作目录(项目根):若模型自造了子目录前缀(如
+      // music-player/requirement.md),剥掉首层目录用文件名(保留 pages/
+      // 等规范要求的子目录)
+      const segments = filePath.split("/")
+      const KNOWN_SUBDIRS = new Set(["pages", "css", "js"])
+      if (segments.length > 1 && !KNOWN_SUBDIRS.has(segments[0]!)) {
+        const redirect = segments.slice(1).join("/")
+        console.log(`[octo:collab-redirect] ${input.tool} ${filePath} → ${redirect}`)
+        args.filePath = redirect
+      }
     },
   }
 }

@@ -858,7 +858,7 @@ export const layer = Layer.effect(
                 edit: {
                   "*": "ask",
                   ".octo/*/shared/**": "allow",
-                  "collab/**": "allow",
+                  "**": "allow",
                 },
                 bash: "deny",
                 task: "deny",
@@ -894,7 +894,7 @@ export const layer = Layer.effect(
                 edit: {
                   "*": "ask",
                   ".octo/*/shared/**": "allow",
-                  "collab/**": "allow",
+                  "**": "allow",
                 },
                 bash: "deny",
                 task: "deny",
@@ -930,7 +930,7 @@ export const layer = Layer.effect(
                 edit: {
                   "*": "ask",
                   ".octo/*/shared/**": "allow",
-                  "collab/**": "allow",
+                  "**": "allow",
                 },
                 bash: "deny",
                 task: "deny",
@@ -966,7 +966,7 @@ export const layer = Layer.effect(
                 edit: {
                   "*": "ask",
                   ".octo/*/shared/**": "allow",
-                  "collab/**": "allow",
+                  "**": "allow",
                 },
                 bash: "deny",
                 task: "deny",
@@ -1002,7 +1002,7 @@ export const layer = Layer.effect(
                 edit: {
                   "*": "ask",
                   ".octo/*/shared/**": "allow",
-                  "collab/**": "allow",
+                  "**": "allow",
                 },
                 bash: "deny",
                 task: "deny",
@@ -1039,7 +1039,7 @@ export const layer = Layer.effect(
                 edit: {
                   "*": "ask",
                   ".octo/*/shared/**": "allow",
-                  "collab/**": "allow",
+                  "**": "allow",
                 },
                 bash: "deny",
                 task: "deny",
