@@ -112,6 +112,7 @@ function describeError(e: any): Record<string, any> {
 
 const SENSITIVE_HEADER_KEYS = new Set([
   "authorization",
+  "octo-authorization",
   "ascend-authorization",
   "uiplustoken",
   "x-api-key",
@@ -2047,6 +2048,14 @@ const layer: Layer.Layer<
         options["fetch"] = async (input: any, init?: BunFetchRequestInit) => {
           const fetchFn = customFetch ?? fetch
           const opts = init ?? {}
+          if (model.api.npm === "@ai-sdk/openai-compatible") {
+            const headers = new Headers(opts.headers)
+            const authorization = headers.get("authorization")
+            if (authorization?.startsWith("Bearer ")) {
+              headers.set("Octo-Authorization", authorization)
+              opts.headers = headers
+            }
+          }
           const chunkAbortCtl = typeof chunkTimeout === "number" && chunkTimeout > 0 ? new AbortController() : undefined
 
           // ===== fetch-debug: capture LLM fetch lifecycle =====
