@@ -15,6 +15,7 @@ import { LSP } from "@/lsp/lsp"
 import { MCP } from "../../src/mcp"
 import { Permission } from "../../src/permission"
 import { Plugin } from "../../src/plugin"
+import { configureModelsApi } from "@/plugin/model-headers"
 import { Provider as ProviderSvc } from "@/provider/provider"
 import { Env } from "../../src/env"
 import { ModelID, ProviderID } from "../../src/provider/schema"
@@ -48,7 +49,7 @@ import { Ripgrep } from "../../src/file/ripgrep"
 import { Format } from "../../src/format"
 import { provideTmpdirInstance, provideTmpdirServer } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
-import { reply, TestLLMServer } from "../lib/llm-server"
+import { httpError, reply, TestLLMServer } from "../lib/llm-server"
 import { ArtifactEventTable } from "../../src/tracking/delivery.sql"
 
 void Log.init({ print: false })
@@ -972,6 +973,79 @@ it.live(
       { git: true, config: providerCfg },
     ),
   3_000,
+)
+
+it.live(
+  "title model failure falls back to the session model",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+
+        // models API catalog re-shapes the "test" provider as a remote entry whose
+        // title_model is test-model-2; its api field routes requests to the test LLM
+        // server, so no provider config is needed after syncRemoteProviders replaces it
+        const catalog = Bun.serve({
+          port: 0,
+          fetch: () =>
+            Response.json({
+              test: {
+                id: "test",
+                name: "Test",
+                env: [],
+                api: llm.url,
+                npm: "@ai-sdk/openai-compatible",
+                title_model: ["test-model-2"],
+                models: {
+                  "test-model": { id: "test-model", name: "Test Model" },
+                  "test-model-2": { id: "test-model-2", name: "Test Model 2" },
+                },
+              },
+            }),
+        })
+        configureModelsApi({ url: catalog.url.toString() })
+        yield* Effect.addFinalizer(() =>
+          Effect.promise(async () => {
+            configureModelsApi({ source: "local" })
+            await catalog.stop(true)
+          }),
+        )
+
+        // title model keeps 500-ing: retries: 2 → 3 attempts, all served the error
+        for (let i = 0; i < 3; i++) {
+          yield* llm.pushMatch((hit) => hit.body.model === "test-model-2", httpError(500, "title model unavailable"))
+        }
+
+        const chat = yield* sessions.create({})
+        yield* user(chat.id, "hi")
+
+        const fiber = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
+
+        // fallback title request (session model) has no queued match → auto "ok"
+        const info = yield* Effect.promise(async () => {
+          const end = Date.now() + 20_000
+          while (Date.now() < end) {
+            const info = await Effect.runPromise(sessions.get(chat.id))
+            if (!Session.isDefaultTitle(info.title)) return info
+            await new Promise((done) => setTimeout(done, 50))
+          }
+          throw new Error("timed out waiting for fallback title")
+        })
+        expect(info.title).toBe("ok")
+
+        const titleHits = (yield* llm.hits).filter((hit) =>
+          JSON.stringify(hit.body).includes("生成一个中文标题"),
+        )
+        expect(titleHits.filter((hit) => hit.body.model === "test-model-2").length).toBe(3)
+        expect(titleHits.some((hit) => hit.body.model === "test-model")).toBe(true)
+
+        yield* prompt.cancel(chat.id)
+        yield* Fiber.await(fiber)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
 )
 
 // Cancel semantics
