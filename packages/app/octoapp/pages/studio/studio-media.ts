@@ -15,18 +15,31 @@ export function originalMediaSrc(image: StudioImage) {
 function artifactServeReference(value: string) {
   try {
     const url = new URL(value)
-    if (!url.pathname.endsWith("/artifact/serve")) return
+    if (
+      !/^https?:$/.test(url.protocol) ||
+      !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) ||
+      url.pathname !== "/artifact/serve"
+    )
+      return
     const sessionId = url.searchParams.get("sessionId")
     const relativePath = url.searchParams.get("path")
-    if (!sessionId || !relativePath) return
-    return { sessionId, relativePath }
+    const scope = url.searchParams.get("scope") === "project" ? ("project" as const) : undefined
+    if ((!sessionId && !scope) || !relativePath) return
+    return { sessionId: sessionId ?? "", relativePath, scope }
   } catch {
     return
   }
 }
 
-export function resolveStudioMediaUrl(input: { value?: string; sdkUrl: string; directory: string }): string | undefined {
+export function resolveStudioMediaUrl(input: {
+  value?: string
+  sdkUrl: string
+  directory: string
+}): string | undefined {
   if (!input.value) return undefined
+  const cached = artifactServeReference(input.value)
+  if (cached)
+    return getArtifactServeUrl(input.sdkUrl, input.directory, cached.sessionId, cached.relativePath, cached.scope)
   if (/^(https?:|data:|blob:)/i.test(input.value)) return input.value
   const artifact = getArtifactRelativePath(input.value)
   if (!artifact) return undefined
@@ -35,6 +48,7 @@ export function resolveStudioMediaUrl(input: { value?: string; sdkUrl: string; d
 
 export function studioThumbnailStorageValue(value?: string) {
   if (!value) return undefined
+  if (artifactServeReference(value)?.scope === "project") return value
   const artifact = getArtifactRelativePath(value) ?? artifactServeReference(value)
   if (!artifact || !artifact.relativePath.replaceAll("\\", "/").startsWith("thumbnails/")) return value
   return `.octo/${artifact.sessionId}/${artifact.relativePath.replaceAll("\\", "/")}`
