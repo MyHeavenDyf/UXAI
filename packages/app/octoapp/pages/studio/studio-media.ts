@@ -1,4 +1,4 @@
-import { getArtifactRelativePath, getArtifactServeUrl } from "../make/utils/artifact-file-api"
+import { getArtifactRelativePath, getArtifactServeUrl, getProjectRelativePath } from "../make/utils/artifact-file-api"
 import type { StudioImage } from "./types"
 
 export function formatStudioThumbnailDuration(value?: number | string) {
@@ -31,6 +31,14 @@ function artifactServeReference(value: string) {
   }
 }
 
+function localMediaPath(value: string) {
+  if (!value.startsWith("file:")) return value
+  try {
+    const url = new URL(value)
+    return `${url.hostname ? `//${url.hostname}` : ""}${decodeURIComponent(url.pathname)}`.replace(/^\/([a-z]:\/)/i, "$1")
+  } catch { return }
+}
+
 export function resolveStudioMediaUrl(input: {
   value?: string
   sdkUrl: string
@@ -41,15 +49,28 @@ export function resolveStudioMediaUrl(input: {
   if (cached)
     return getArtifactServeUrl(input.sdkUrl, input.directory, cached.sessionId, cached.relativePath, cached.scope)
   if (/^(https?:|data:|blob:)/i.test(input.value)) return input.value
-  const artifact = getArtifactRelativePath(input.value)
-  if (!artifact) return undefined
-  return getArtifactServeUrl(input.sdkUrl, input.directory, artifact.sessionId, artifact.relativePath)
+  const local = localMediaPath(input.value)
+  if (!local) return
+  const artifact = getArtifactRelativePath(local)
+  if (artifact) return getArtifactServeUrl(input.sdkUrl, input.directory, artifact.sessionId, artifact.relativePath)
+  const relative = getProjectRelativePath(local, input.directory)
+  if (relative) return getArtifactServeUrl(input.sdkUrl, input.directory, "", relative, "project")
+}
+
+export function resolveStudioMedia(input: { image: StudioImage; sdkUrl: string; directory: string }): StudioImage {
+  const resolve = (value: string) => resolveStudioMediaUrl({ ...input, value }) ?? value
+  return {
+    ...input.image,
+    url: resolve(input.image.url),
+    remoteUrl: resolve(originalMediaSrc(input.image)),
+    thumbnailUrl: resolveStudioThumbnailUrl({ ...input, value: input.image.thumbnailUrl }),
+  }
 }
 
 export function studioThumbnailStorageValue(value?: string) {
   if (!value) return undefined
   if (artifactServeReference(value)?.scope === "project") return value
-  const artifact = getArtifactRelativePath(value) ?? artifactServeReference(value)
+  const artifact = getArtifactRelativePath(localMediaPath(value) ?? value) ?? artifactServeReference(value)
   if (!artifact || !artifact.relativePath.replaceAll("\\", "/").startsWith("thumbnails/")) return value
   return `.octo/${artifact.sessionId}/${artifact.relativePath.replaceAll("\\", "/")}`
 }

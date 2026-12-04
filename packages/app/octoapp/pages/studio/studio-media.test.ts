@@ -3,12 +3,37 @@ import {
   formatStudioThumbnailDuration,
   isStudioThumbnailUrl,
   resolveStudioMediaUrl,
+  resolveStudioMedia,
+  originalMediaSrc,
   resolveStudioThumbnailUrl,
   studioThumbnailStorageValue,
   thumbnailMediaSrc,
 } from "./studio-media"
 
 describe("Studio media URL selection", () => {
+  test.each([
+    ["/Users/new/sessions/.octo/ses_new/outputs/图 #1.png", "/Users/new/sessions", "outputs/图 #1.png", undefined],
+    ["C:\\Users\\new\\sessions\\.octo\\ses_new\\outputs\\result.mp4", "C:\\Users\\new\\sessions", "outputs/result.mp4", undefined],
+    ["file:///Users/new/sessions/.octo/ses_new/outputs/image%20%231.png", "/Users/new/sessions", "outputs/image #1.png", undefined],
+    ["/Users/new/sessions/make/ses_old/result.png", "/Users/new/sessions", "make/ses_old/result.png", "project"],
+  ])("resolves imported original media for rendering (%s)", (value, directory, relative, scope) => {
+    const image = resolveStudioMedia({ image: { id: "local", url: value!, remoteUrl: value! }, sdkUrl: "http://127.0.0.1:4096", directory: directory! })
+    const url = new URL(originalMediaSrc(image))
+    expect(url.origin).toBe("http://127.0.0.1:4096")
+    expect(url.pathname).toBe("/artifact/serve")
+    expect(url.searchParams.get("path")).toBe(relative!)
+    expect(url.searchParams.get("scope")).toBe(scope ?? null)
+    expect(image.url).toBe(image.remoteUrl!)
+  })
+
+  test("keeps remote originals while resolving file URL thumbnails without double-encoding", () => {
+    const image = resolveStudioMedia({
+      image: { id: "remote", url: "https://example.com/image.png", thumbnailUrl: "file:///Users/new/sessions/.octo/ses_new/thumbnails/image%20%231.webp" },
+      sdkUrl: "http://127.0.0.1:4096", directory: "/Users/new/sessions",
+    })
+    expect(originalMediaSrc(image)).toBe("https://example.com/image.png")
+    expect(new URL(image.thumbnailUrl!).searchParams.get("path")).toBe("thumbnails/image #1.webp")
+  })
   test("formats the result video duration as minutes and seconds", () => {
     expect(formatStudioThumbnailDuration(5)).toBe("00:05")
     expect(formatStudioThumbnailDuration("65")).toBe("01:05")

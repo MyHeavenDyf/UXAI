@@ -50,17 +50,22 @@ function isRenderableImageUrl(url: string) {
   if (url.includes("visual.volcengineapi.com?Action=CVProcess&Version=2022-08-31")) return false
   if (isRenderableVideoUrl(url)) return false
   return /^https?:\/\/\S+|^data:image\/[a-z0-9.+-]+;base64,\S+$/i.test(url)
+    || isLocalMediaUrl(url) && /\.(?:png|jpe?g|gif|webp|svg|avif|bmp|ico)$/i.test(url)
+}
+
+function isLocalMediaUrl(url: string) {
+  return /^(?:file:\/\/|\/|[a-z]:[\\/]|\.octo[\\/])/i.test(url)
 }
 
 function isRenderableVideoUrl(url: string) {
   if (!url) return false
   if (/^data:video\/[a-z0-9.+-]+;base64,\S+$/i.test(url)) return true
-  if (!/^https?:\/\/\S+/i.test(url)) return false
+  if (!/^https?:\/\/\S+/i.test(url) && !isLocalMediaUrl(url)) return false
   return /\.(mp4|mov|webm)$/i.test(url.split(/[?#]/)[0] ?? "")
 }
 
 function isRenderableVideoAttachmentUrl(url: string) {
-  return /^https?:\/\/\S+/i.test(url) || /^data:video\/[a-z0-9.+-]+;base64,\S+$/i.test(url)
+  return /^https?:\/\/\S+/i.test(url) || /^data:video\/[a-z0-9.+-]+;base64,\S+$/i.test(url) || isRenderableVideoUrl(url)
 }
 
 function mediaKindForAttachment(url: string, mime?: string): "image" | "video" {
@@ -79,7 +84,7 @@ function collectDirectVideoUrls(value: unknown): string[] {
   if (!value) return []
   if (typeof value === "string") {
     const normalized = value.replaceAll("\\/", "/").trim().replace(/[,.，。]+$/, "")
-    return /^https?:\/\/\S+$/i.test(normalized) || /^data:video\/[a-z0-9.+-]+;base64,\S+$/i.test(normalized)
+    return /^https?:\/\/\S+$/i.test(normalized) || /^data:video\/[a-z0-9.+-]+;base64,\S+$/i.test(normalized) || isRenderableVideoUrl(normalized)
       ? [normalized]
       : []
   }

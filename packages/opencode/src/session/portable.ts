@@ -1139,18 +1139,16 @@ export const importPortableSession = Effect.fn("SessionPortable.import")(functio
     // Older Studio bundles may contain encoded localhost serve URLs. Match
     // against actual archived files, including project files that keep old IDs.
     const studio = bundle.manifest.sessions.some((entry) => entry.info.agent === "octo_studio")
+    const studioKey = (value: string) => bundle.manifest.sourcePlatform === "win32"
+      ? value.replaceAll("\\", "/").toLowerCase() : value.replaceAll("\\", "/")
+    const studioSource = (file: { scope?: string; sessionID: string }, relative: string) => path.posix.join(
+      bundle.manifest.sourceDirectory.replaceAll("\\", "/"),
+      ...(file.scope === "project" ? [] : file.scope === "design-history"
+        ? [sessionDirectory, "design", "history", file.sessionID] : [sessionDirectory, file.sessionID]), relative,
+    )
     const studioPaths = new Map(
       (studio ? bundle.manifest.files : []).flatMap((file) => {
-        const source = path.posix.join(
-          bundle.manifest.sourceDirectory.replaceAll("\\", "/"),
-          ...(file.scope === "project"
-            ? []
-            : file.scope === "design-history"
-              ? [sessionDirectory, "design", "history", file.sessionID]
-              : [sessionDirectory, file.sessionID]),
-          file.directory,
-          file.path,
-        )
+        const source = studioSource(file, path.posix.join(file.directory, file.path))
         const target =
           file.scope === "project"
             ? (() => {
@@ -1174,22 +1172,24 @@ export const importPortableSession = Effect.fn("SessionPortable.import")(functio
                 file.path,
               )
         return [
-          [bundle.manifest.sourcePlatform === "win32" ? source.toLowerCase() : source, target] as const,
-          [
-            bundle.manifest.sourcePlatform === "win32"
-              ? target.replaceAll("\\", "/").toLowerCase()
-              : target.replaceAll("\\", "/"),
-            target,
-          ] as const,
+          [studioKey(source), target] as const,
+          [studioKey(target), target] as const,
         ]
       }),
     )
+    // Work backwards: A -> B at export and B -> C at import must both resolve
+    // to C. Encoded serve URLs cannot be handled by the plain-text path rewrite.
+    if (studio) {
+      for (const mapping of [...(bundle.manifest.pathMappings ?? [])].reverse()) {
+        const target = studioPaths.get(studioKey(studioSource(mapping, mapping.to)))
+        if (target) studioPaths.set(studioKey(studioSource(mapping, mapping.from)), target)
+      }
+    }
     const relocate: ReferencePaths["relocate"] = studio
       ? (value, rewrite) =>
           mapPortableStudioMedia(value, (reference) => {
             const source = portableStudioMediaPath(reference)
-            const mapped =
-              source && studioPaths.get(bundle.manifest.sourcePlatform === "win32" ? source.toLowerCase() : source)
+            const mapped = source && studioPaths.get(studioKey(source))
             if (mapped) return reference.startsWith("file:") ? pathToFileURL(mapped).href : mapped
             return relocatePaths ? relocatePaths(reference, rewrite) : rewrite(reference)
           }) as string

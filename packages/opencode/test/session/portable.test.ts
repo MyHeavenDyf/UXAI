@@ -1476,6 +1476,7 @@ describe("portable session", () => {
                 input: { referenceImages: [url] },
                 output: JSON.stringify({
                   referenceImages: [url],
+                  media: [{ id: `result-${session.id}`, kind: "image", url, remoteUrl: url }],
                   thumbnailUrl: pathToFileURL(thumbnail).href,
                   remoteUrl: "https://example.com/result.png",
                 }),
@@ -1514,6 +1515,8 @@ describe("portable session", () => {
           if (tool.state.status !== "completed") throw new Error("missing completed tool")
           expect(tool.state.input.referenceImages).toEqual([attachment.url])
           expect(JSON.parse(tool.state.output).referenceImages).toEqual([attachment.url])
+          expect(JSON.parse(tool.state.output).media[0].url).toBe(attachment.url)
+          expect(JSON.parse(tool.state.output).media[0].remoteUrl).toBe(attachment.url)
           expect(JSON.parse(tool.state.output).remoteUrl).toBe("https://example.com/result.png")
           expect(JSON.parse(tool.state.output).thumbnailUrl).toBe(
             pathToFileURL(path.join(target.path, ".octo", imported.sessionID, "thumbnails/result.webp")).href,
@@ -1523,9 +1526,15 @@ describe("portable session", () => {
     },
   )
 
-  test.each(["session", "project"] as const)(
-    "imports legacy Windows Studio serve URLs using archived paths (%s)",
-    async (scope) => {
+  test.each((["session", "project"] as const).flatMap((scope) => [
+    [scope, "source.png", false] as const,
+    [scope, `${"a".repeat(120)}.png`, false] as const,
+    [scope, "图 #1.png", false] as const,
+    [scope, "asset:name.png", false] as const,
+    [scope, `${"b".repeat(120)}.png`, true] as const,
+  ]))(
+    "imports legacy Windows Studio serve URLs using archived paths (%s, %s, prior=%s)",
+    async (scope, filename, prior) => {
       await using source = await tmpdir({ git: true })
       await using target = await tmpdir({ git: true })
       const exported = await provideTestInstance({
@@ -1567,14 +1576,16 @@ describe("portable session", () => {
       manifest.sourceDirectory = "C:\\Users\\Alice\\sessions"
       manifest.sourcePlatform = "win32"
       const relative =
-        scope === "project" ? `make/${sessionID}/upload-files/studio-inputs/source.png` : "uploads/source.png"
+        scope === "project" ? `make/${sessionID}/upload-files/studio-inputs/${filename}` : `uploads/${filename}`
+      manifest.files[0].path = relative
       if (scope === "project") {
         manifest.files[0].scope = "project"
-        manifest.files[0].path = relative
       }
+      const original = prior ? relative.replace(filename, "original.png") : relative
+      if (prior) manifest.pathMappings = [{ sessionID, scope, from: original, to: relative }]
       manifest.sessions[0].messages[0].parts[0].url = `http://127.0.0.1:53161/artifact/serve?${new URLSearchParams({
         directory: manifest.sourceDirectory,
-        path: relative,
+        path: original,
         ...(scope === "project" ? { scope } : { sessionId: sessionID }),
       })}`
       zip.file("manifest.json", JSON.stringify(manifest))
@@ -1589,7 +1600,8 @@ describe("portable session", () => {
             scope === "project"
               ? path.join(target.path, relative)
               : path.join(target.path, ".octo", imported.sessionID, relative)
-          expect(file.url).toBe(expected)
+          if (filename === "source.png" || filename === "图 #1.png") expect(file.url).toBe(expected)
+          expect(file.url).toStartWith(target.path)
           expect(await Bun.file(file.url).text()).toBe("legacy image")
         },
       })
