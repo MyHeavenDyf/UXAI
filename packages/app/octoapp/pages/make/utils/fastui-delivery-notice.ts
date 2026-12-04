@@ -30,6 +30,14 @@ type Project = { name: string; projectDir: string; skill?: string }
 export type SourceSnapshot = Project & { digest: string; count: number; created: number }
 export type SourceBaseline = { started: number; projects: SourceSnapshot[] }
 
+export async function captureSourceSnapshot(read: () => Promise<SourceSnapshot[]>, timeoutMs = 500) {
+  const deadline = Promise.withResolvers<undefined>()
+  const timer = setTimeout(() => deadline.resolve(undefined), timeoutMs)
+  return Promise.race([Promise.resolve().then(read), deadline.promise])
+    .catch(() => undefined)
+    .finally(() => clearTimeout(timer))
+}
+
 export function usedDeliverySkill(session: TurnSession) {
   return session.parts.some((part) => {
     const name = part.state?.input?.name

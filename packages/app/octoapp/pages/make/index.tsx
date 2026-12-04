@@ -55,7 +55,7 @@ import { dropSessionCaches } from "@/context/global-sync/session-cache"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { SDKProvider, useSDK } from "@/context/sdk"
 import { Identifier } from "@/utils/id"
-import type { SourceBaseline } from "./utils/fastui-delivery-notice"
+import { captureSourceSnapshot, type SourceBaseline } from "./utils/fastui-delivery-notice"
 import { SyncProvider, useSync } from "@/context/sync"
 
 import { LocalProvider, useLocal } from "@/context/local"
@@ -219,9 +219,9 @@ function MakeContent() {
     const snapshot = getDesktopApi()?.fastuiSourceSnapshot
     if (!workspaceDir || !snapshot || !settings.general.cloudSyncPush()) return
     const started = Date.now()
-    const projects = await snapshot({ workspaceDir, sessionId }).catch(() => undefined)
+    const projects = await captureSourceSnapshot(() => snapshot({ workspaceDir, sessionId }))
     if (!projects) {
-      console.warn("[Design WeLink] 00 读取源码基线失败")
+      console.warn("[Design WeLink] 00 读取源码基线失败或超时，跳过本轮磁盘比对")
       return
     }
     const messageID = Identifier.ascending("message")

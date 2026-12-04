@@ -1,5 +1,18 @@
 import { expect, test } from "bun:test"
-import { fastuiDeliveryNotice } from "./fastui-delivery-notice"
+import { captureSourceSnapshot, fastuiDeliveryNotice, type SourceSnapshot } from "./fastui-delivery-notice"
+
+test("及时返回的空快照仍可作为基线，读取失败时跳过比对", async () => {
+  expect(await captureSourceSnapshot(async () => [])).toEqual([])
+  expect(await captureSourceSnapshot(() => Promise.reject(new Error("IPC failed")))).toBeUndefined()
+})
+
+test("快照超时后无需等待扫描完成，迟到的结果不会成为基线", async () => {
+  const scan = Promise.withResolvers<SourceSnapshot[]>()
+  const result = captureSourceSnapshot(() => scan.promise, 5)
+  expect(await result).toBeUndefined()
+  scan.resolve([])
+  expect(await result).toBeUndefined()
+})
 
 type Input = Parameters<typeof fastuiDeliveryNotice>[0]
 type Part = Input["sessions"][number]["parts"][number]
