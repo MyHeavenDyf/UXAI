@@ -329,7 +329,13 @@ export const DialogSettings: Component<{ initialTab?: string }> = (props) => {
                 {language.t("settings.mcp.title")}
               </TabsTrigger>
               <TabsTrigger value="memory" style={triggerStyle}>
-                <Icon name="brain" class="size-5 shrink-0" style="color: currentColor" />
+                <div
+                  style={{
+                    ...iconBase,
+                    "mask-image": "url(/setting/memoryIcon.svg)",
+                    "-webkit-mask-image": "url(/setting/memoryIcon.svg)",
+                  }}
+                />
                 {language.t("settings.memory.title")}
               </TabsTrigger>
               {/* jk-j60099994-replace-with-dyf-bridge-settings-tab-start*/}
