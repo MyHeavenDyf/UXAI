@@ -1,5 +1,6 @@
-import { Component, createMemo, type JSX } from "solid-js"
+import { Component, createEffect, createMemo, createSignal, type JSX } from "solid-js"
 import { Switch } from "@opencode-ai/ui/switch"
+import { showToast } from "@opencode-ai/ui/toast"
 import { useLanguage } from "@/context/language"
 import { useGlobalSync } from "@/context/global-sync"
 import type { Config } from "@opencode-ai/sdk/v2/client"
@@ -35,8 +36,21 @@ export const SettingsMemory: Component = () => {
   const memoryInfo = createMemo(() => (globalSync.data.config as Config & { memory?: MemoryInfo }).memory)
   const memoryEnabled = () => memoryInfo()?.enabled !== false
 
+  // 乐观翻转:点击立即生效,失败回滚;服务端数据追上后自动让位
+  const [optimistic, setOptimistic] = createSignal<boolean | undefined>()
+  createEffect(() => {
+    if (optimistic() !== undefined && optimistic() === memoryEnabled()) setOptimistic(undefined)
+  })
+
   const toggleMemory = (checked: boolean) => {
-    void globalSync.updateConfig({ memory: { ...memoryInfo(), enabled: checked } } as Config)
+    setOptimistic(checked)
+    globalSync.updateConfig({ memory: { ...memoryInfo(), enabled: checked } } as Config).catch((err: unknown) => {
+      setOptimistic(undefined)
+      showToast({
+        title: language.t("common.requestFailed"),
+        description: err instanceof Error ? err.message : String(err),
+      })
+    })
   }
 
   return (
@@ -61,7 +75,7 @@ export const SettingsMemory: Component = () => {
               </span>
             </div>
             <div data-action="settings-memory-enabled" style={{ display: "flex", "align-items": "center", "flex-shrink": 0 }}>
-              <Switch checked={memoryEnabled()} onChange={toggleMemory} />
+              <Switch checked={optimistic() ?? memoryEnabled()} onChange={toggleMemory} />
             </div>
           </div>
         </div>
