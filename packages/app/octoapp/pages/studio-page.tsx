@@ -148,9 +148,8 @@ import { createStudioSessionData, isStudioSnapshotCancelled } from "./studio/stu
 import { StudioSessionLoadState } from "./studio/studio-session-load-state"
 import { StudioEmptyWorkspace } from "./studio/studio-empty-workspace"
 import { createSessionThumbnailStore, extractStudioThumbnailMedia } from "./studio/session-thumbnail"
-import { isStudioThumbnailUrl, originalMediaSrc, resolveStudioMediaUrl } from "./studio/studio-media"
+import { isStudioThumbnailUrl, originalMediaSrc, resolveStudioMedia, resolveStudioMediaUrl } from "./studio/studio-media"
 import { stopStudioThumbnailQueue } from "./studio/studio-thumbnail-generation"
-import { getArtifactRelativePath, getArtifactServeUrl } from "./make/utils/artifact-file-api"
 import { IconSettings, IconSettings1 } from "@/pages/_shell/icons"
 
 type StudioEditorCapability = "image.upscale" | "image.cutout" | "image.inpaint" | "image.outpaint"
@@ -974,20 +973,15 @@ function StudioPageContent() {
   }
 
   function normalizeImage(image: StudioImage): StudioImage {
-    const remoteUrl = image.remoteUrl ?? image.url
-    const thumbnailUrl = image.thumbnailStatus === "ready" && isStudioThumbnailUrl(image.thumbnailUrl)
-      ? resolveStudioMediaUrl({
-          value: image.thumbnailUrl,
-          sdkUrl: globalSDK.url,
-          directory: projectDir(),
-        })
+    const resolved = resolveStudioMedia({ image, sdkUrl: globalSDK.url, directory: projectDir() })
+    const thumbnailUrl = resolved.thumbnailStatus === "ready" && isStudioThumbnailUrl(resolved.thumbnailUrl)
+      ? resolved.thumbnailUrl
       : undefined
     return {
-      ...image,
+      ...resolved,
       kind: image.kind ?? (isVideoMedia(image) ? "video" : "image"),
-      url: displayUrl(image.url),
+      url: displayUrl(resolved.url),
       thumbnailUrl: thumbnailUrl ? displayUrl(thumbnailUrl) : undefined,
-      remoteUrl,
     }
   }
 
@@ -2450,10 +2444,7 @@ function StudioPageContent() {
   }
 
   function resolveStudioImageFetchUrl(url: string) {
-    if (url.startsWith("data:image/") || /^https?:\/\//i.test(url)) return url
-    const artifact = getArtifactRelativePath(url)
-    if (!artifact) return url
-    return getArtifactServeUrl(globalSDK.url, projectDir(), artifact.sessionId, artifact.relativePath)
+    return resolveStudioMediaUrl({ value: url, sdkUrl: globalSDK.url, directory: projectDir() }) ?? url
   }
 
   async function resolveImageUrlDataUrl(url: string) {
