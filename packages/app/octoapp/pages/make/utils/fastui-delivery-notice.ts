@@ -1,5 +1,9 @@
 const deliverySkills = new Set(["chart-vue-creator", "semi-chart-creator", "fastui-vue-creator", "semi-fastui-coder"])
 
+export function redactDeliveryError(message: unknown) {
+  return typeof message === "string" ? message.replace(/we\s*link/gi, "通知服务") : undefined
+}
+
 export function toolFilePath(input?: Record<string, unknown>) {
   const path = input?.path ?? input?.filepath ?? input?.filePath
   return typeof path === "string" ? path : undefined

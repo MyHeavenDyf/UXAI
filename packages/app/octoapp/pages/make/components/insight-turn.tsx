@@ -1421,7 +1421,7 @@ const stateStatus = state.status as string | undefined
       const key = messageID + stage
       if (noticeStages.has(key)) return
       noticeStages.add(key)
-      console.info("[Design WeLink]", turn, stage)
+      console.info("[Design 交付通知]", turn, stage)
     }
     if (!notification) return log("01 跳过：未绑定通知回调")
     if (sessionID !== props.mainSessionID) return log("01 子会话由主轮汇总")
@@ -1530,7 +1530,7 @@ const stateStatus = state.status as string | undefined
       if (!notice) return log("06 跳过：未识别到目标工程源码变更")
       log("06 工程判定通过，工程数=" + notice.projects.length)
       notification.send(sessionID, notice.key)
-    }).catch(() => console.warn("[Design WeLink]", turn, "05 工程查询或通知回调异常"))
+    }).catch(() => console.warn("[Design 交付通知]", turn, "05 工程查询或通知回调异常"))
   })
 
   // 自动保存 artifact 到磁盘（生成时立即触发，不等待用户点击）

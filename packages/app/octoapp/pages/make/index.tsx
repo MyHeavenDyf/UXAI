@@ -56,7 +56,7 @@ import { dropSessionCaches } from "@/context/global-sync/session-cache"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { SDKProvider, useSDK } from "@/context/sdk"
 import { Identifier } from "@/utils/id"
-import { captureSourceSnapshot, type SourceBaseline } from "./utils/fastui-delivery-notice"
+import { captureSourceSnapshot, redactDeliveryError, type SourceBaseline } from "./utils/fastui-delivery-notice"
 import { SyncProvider, useSync } from "@/context/sync"
 
 import { LocalProvider, useLocal } from "@/context/local"
@@ -214,7 +214,7 @@ function MakeContent() {
   const ml = useMakeLayout()
   const language = useLanguage()
   const settings = useSettings()
-  onMount(() => console.info("[Design WeLink] 00 Design 已加载 Semi 分步日志"))
+  onMount(() => console.info("[Design 交付通知] 00 Design 已加载 Semi 分步日志"))
   const baselines = new Map<string, SourceBaseline>()
   async function prepareDelivery(sessionId: string, workspaceDir?: string) {
     const snapshot = getDesktopApi()?.fastuiSourceSnapshot
@@ -222,13 +222,13 @@ function MakeContent() {
     const started = Date.now()
     const projects = await captureSourceSnapshot(() => snapshot({ workspaceDir, sessionId }))
     if (!projects) {
-      console.warn("[Design WeLink] 00 读取源码基线失败或超时，跳过本轮磁盘比对")
+      console.warn("[Design 交付通知] 00 读取源码基线失败或超时，跳过本轮磁盘比对")
       return
     }
     const messageID = Identifier.ascending("message")
     if (baselines.size >= 32) baselines.delete(baselines.keys().next().value!)
     baselines.set(messageID, { started, projects })
-    console.info("[Design WeLink]", sessionId + ":" + messageID, "00 源码基线工程数=" + projects.length)
+    console.info("[Design 交付通知]", sessionId + ":" + messageID, "00 源码基线工程数=" + projects.length)
     return messageID
   }
   const fastuiNotification = {
@@ -2711,7 +2711,7 @@ const sessionMessagesLoaded = createMemo(() => {
   }
 
   function handleFastuiNotification(sessionID: string, key: string) {
-    const log = (stage: string) => console.info("[Design WeLink]", key, stage)
+    const log = (stage: string) => console.info("[Design 交付通知]", key, stage)
     if (!fastuiNotification.enabled()) return log("07 跳过：推送已关闭")
     if (fastuiNotificationReported.has(key)) return log("07 跳过：本轮已提交")
     if (fastuiNotificationsInFlight.has(key)) return log("07 跳过：本轮正在发送")
@@ -2722,16 +2722,16 @@ const sessionMessagesLoaded = createMemo(() => {
         const sessionTitle = sessionDisplayTitle(archiveRootSid(sessionID))
         const result = await sendFastuiDeliveryNotification(sessionTitle, log)
         if (!result.success) {
-          console.warn("[Design WeLink]", key, "12 通知失败，详情见页面提示")
-          showOctoToast({ title: "WeLink 推送失败", description: result.message })
+          console.warn("[Design 交付通知]", key, "12 通知失败，详情见页面提示")
+          showOctoToast({ title: "交付通知推送失败", description: redactDeliveryError(result.message) })
           return
         }
         fastuiNotificationReported.add(key)
         log("12 服务端已受理，本轮已记录")
-        showOctoToast({ title: "WeLink 通知已提交", description: "代码交付完成" })
+        showOctoToast({ title: "交付通知已提交", description: "代码交付完成" })
       } catch (error) {
-        console.warn("[Design WeLink]", key, "12 通知流程异常，详情见页面提示")
-        showOctoToast({ title: "WeLink 推送失败", description: error instanceof Error ? error.message : String(error) })
+        console.warn("[Design 交付通知]", key, "12 通知流程异常，详情见页面提示")
+        showOctoToast({ title: "交付通知推送失败", description: redactDeliveryError(error instanceof Error ? error.message : String(error)) })
       } finally {
         fastuiNotificationsInFlight.delete(key)
       }
