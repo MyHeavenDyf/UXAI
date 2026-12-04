@@ -146,6 +146,7 @@ import { createPromptRecommendation } from "./studio/studio-prompt-recommendatio
 import { createExpansionReview, generateExpansion, type ExpansionReviews } from "./studio/studio-prompt-expansion-review"
 import { createStudioSessionData, isStudioSnapshotCancelled } from "./studio/studio-session-data"
 import { StudioSessionLoadState } from "./studio/studio-session-load-state"
+import { StudioEmptyWorkspace } from "./studio/studio-empty-workspace"
 import { createSessionThumbnailStore, extractStudioThumbnailMedia } from "./studio/session-thumbnail"
 import { isStudioThumbnailUrl, originalMediaSrc, resolveStudioMediaUrl } from "./studio/studio-media"
 import { stopStudioThumbnailQueue } from "./studio/studio-thumbnail-generation"
@@ -483,8 +484,8 @@ function StudioPageContent() {
     return imageSettingStore.styleModel
   }
   const setStyleModel = (v: string) => setImageSettingStore("styleModel", v)
-  createEffect(on(imageSettingStoreReady, (ready) => {
-    if (!ready) return
+  createEffect(() => {
+    if (!imageSettingStoreReady() || studioPermissionStatus() === "loading") return
     batch(() => {
       // Re-entering Studio with cached permission should preserve the selected model.
       if (
@@ -493,7 +494,7 @@ function StudioPageContent() {
       ) setStyleModel("qwen")
       setImageSettingStoreSanitized(true)
     })
-  }))
+  })
   const customWidth = () => recommendationSettings.current().customWidth
   const setCustomWidth = (v: number) => recommendationSettings.set("customWidth", v)
   const customHeight = () => recommendationSettings.current().customHeight
@@ -506,7 +507,7 @@ function StudioPageContent() {
   const [videoFrames, setVideoFrames] = createStore<{ first?: StudioAsset; last?: StudioAsset }>({})
   let reversePromptRunning = false
   let reversePromptController: AbortController | undefined
-  const [videoSettingStore, setVideoSettingStore] = persisted(
+  const [videoSettingStore, setVideoSettingStore, , videoSettingStoreReady] = persisted(
     Persist.global("studio.video.settings"),
     createStore({
       videoDuration: "5" as StudioVideoDuration,
@@ -529,7 +530,7 @@ function StudioPageContent() {
   }
   const isVideoFirstLastFrameInput = () => capability() === "video.generate" && videoInputMode() === "first-last-frame"
   const isVideoMultiReferenceInput = () => capability() === "video.generate" && videoInputMode() === "multi-reference"
-  const [videoAudioSettingStore, setVideoAudioSettingStore] = persisted(
+  const [videoAudioSettingStore, setVideoAudioSettingStore, , videoAudioSettingStoreReady] = persisted(
     Persist.global("studio.video.audio"),
     createStore({ enabled: false, seen: false }),
   )
@@ -5484,7 +5485,11 @@ function StudioPageContent() {
               hasContent={hasLoadedSnapshot()}
               onRetry={retrySessionLoad}
             />
-            <div class="studio-empty-group">
+            <StudioEmptyWorkspace
+              status={syncStore.status}
+              permissionStatus={studioPermissionStatus()}
+              settingsReady={imageSettingsReady() && imageSettingStoreSanitized() && videoSettingStoreReady() && videoAudioSettingStoreReady()}
+            >
               <StudioIntro />
               <div class="relative size-full">
 
@@ -5574,7 +5579,7 @@ function StudioPageContent() {
                   onReversePrompt={() => void handleReversePrompt()}
                 />
             </div>
-          </div>
+            </StudioEmptyWorkspace>
         </div>
         </main>
         }>
