@@ -1068,6 +1068,15 @@ export const dict = {
   "settings.mcp.form.err.homepage": "Homepage must be a valid http/https URL",
   "settings.mcp.form.err.docs": "Docs must be a valid http/https URL",
 
+  "settings.memory.title": "Memory",
+  "settings.memory.description":
+    "Cross-session memory automatically extracts valuable notes from your sessions and injects them as reference in new sessions. Memory is scoped per project directory.",
+  "settings.memory.section.settings": "Settings",
+  "settings.memory.enabled.title": "Auto memory",
+  "settings.memory.enabled.description":
+    "Automatically remembers this project's design preferences, revision feedback, and design conventions, and carries them over into new conversations. This is a global switch; memories are stored separately per project.",
+  "settings.memory.syncFailed": "Failed to sync config; the switch state may not match the saved value.",
+
   // jk-j60099994-replace-with-dyf-bridge-i18n-en-start
   // jk-j60099994-replace-with-dyf-bridge-i18n-en-end
 
