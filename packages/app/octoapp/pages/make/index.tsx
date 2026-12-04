@@ -1969,10 +1969,13 @@ const sessionMessagesLoaded = createMemo(() => {
   // 代码工作区:scope=project 的单一项目文件树 (只拉 generated,uploaded 恒为空——附件/资产也落项目根,
   // 自然包含在树里),列表与 session 无关 (key 不含 sessionId,切换会话不重拉,无 session 也可用);
   // 普通工作区:按 session 拉取 generated+uploaded (原行为)。
+  // 协作会话(octo_collab):产物直接放工作目录(项目根),同代码工作区走 scope=project 拉项目文件树。
+  const isCollabSession = createMemo(() => sync.data.session.find((s) => s.id === params.id)?.agent === "octo_collab")
+  const useProjectScope = () => isProjectScope() || isCollabSession()
   const [artifactFiles] = createResource(
     () => ({
-      sessionId: isProjectScope() ? undefined : params.id,
-      scope: isProjectScope() ? ("project" as const) : undefined,
+      sessionId: useProjectScope() ? undefined : params.id,
+      scope: useProjectScope() ? ("project" as const) : undefined,
       url: globalSDK.url,
       directory: sdk.directory,
       refreshKey: artifactRefreshKey(),
