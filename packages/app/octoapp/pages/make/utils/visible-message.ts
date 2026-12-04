@@ -42,6 +42,14 @@ export function isHiddenTaskPromptMessage(message: Message, mainSessionID: strin
   return sessionID !== mainSessionID && TASK_CHILD_AGENTS.has(message.agent ?? "")
 }
 
+/** 子代理 task prompt 的派发目标(collab 角色名);非 collab 子代理返回 undefined(完全隐藏) */
+export function dispatchTargetOf(message: Message, mainSessionID: string | undefined): string | undefined {
+  if (!mainSessionID) return undefined
+  const sessionID = message.sessionID || mainSessionID
+  const agent = message.agent ?? ""
+  return sessionID !== mainSessionID && agent.startsWith("collab_") ? agent : undefined
+}
+
 /**
  * 自动压缩回填消息判定（服务端 compaction.ts replay 路径）。
  *

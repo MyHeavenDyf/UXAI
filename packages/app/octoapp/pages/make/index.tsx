@@ -141,7 +141,7 @@ import { type IntentConfirmResult } from "../pattern/agents/proto-intent-confirm
 import { type BlockModuleItem, getPagePatternResource, readPagePatternMd, getBlockPatternResource, getBlockContent } from "../pattern/utils/pattern-resource"
 import { scanPatternMatchFromMessages, scanModuleListFromMessages, isPatternSubConfirmed, type ModuleListResult } from "./utils/pattern-sub-scanner"
 import { fastuiPreviewUrl, fastuiTargetOf, hasFastuiProject, isLocalPreviewUrl, parseFastuiPreview, absoluteLinkPath } from "./utils/fastui-export"
-import { isVisibleUserMessage, isHiddenCompactionTurn, isHiddenTaskPromptMessage } from "./utils/visible-message"
+import { isVisibleUserMessage, isHiddenCompactionTurn, isHiddenTaskPromptMessage, dispatchTargetOf } from "./utils/visible-message"
 import { createReportedSet } from "./utils/track-dedup"
 import { uploadZipPackage, codeArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
 import { isAssetLibraryLoggedIn } from "./utils/asset-upload"
@@ -7018,6 +7018,7 @@ onPreview={(url) => {
                         mainSessionID={params.id}
                         childSessionIDs={[...childSessionIDs()]}
                         hideUserBubble={isHiddenTaskPromptMessage(userMessages()[0], params.id)}
+                        dispatchTo={dispatchTargetOf(userMessages()[0], params.id)}
                         elapsedText={elapsedText()}
                         blockTime={blockTime()}
                         onAbort={halt}
@@ -7063,6 +7064,7 @@ onPreview={(url) => {
                             mainSessionID={params.id}
                             childSessionIDs={[...childSessionIDs()]}
                             hideUserBubble={isHiddenTaskPromptMessage(msg, params.id)}
+                            dispatchTo={dispatchTargetOf(msg, params.id)}
                             elapsedText={elapsedText()}
                             blockTime={blockTime()}
                             onAbort={halt}

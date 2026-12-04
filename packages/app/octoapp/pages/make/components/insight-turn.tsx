@@ -506,8 +506,11 @@ export function InsightTurn(props: {
   skillConfig?: import("./skill-config-types").SkillConfig
   /** 主会话 id:task 子会话 turn 的 autoSave 归属主会话产物目录(.octo/<mainSid>/outputs) */
   mainSessionID?: string
-  /** 隐藏用户气泡:task 子会话的 user 消息是路由派发的 task prompt,不是用户输入 */
+  /** 隐藏用户气泡:task 子会话的 user 消息是路由派发的 task prompt,不是用户输入;
+   *  collab 子代理设为 true 时不隐藏而是渲染为「Lead 派发」卡片(模型回复风格) */
   hideUserBubble?: boolean
+  /** 派发目标角色名(collab 子代理):设置时 hideUserBubble 的消息渲染为 Lead→子代理 派发卡片 */
+  dispatchTo?: string
   /** 主会话下的子任务子会话 id 集合:回退面板的产物清单要预告子任务落盘文件(仅主 turn 使用) */
   childSessionIDs?: string[]
   canRevert?: boolean
@@ -1441,6 +1444,33 @@ const stateStatus = state.status as string | undefined
         </div>
       </Show>
       {/* 用户消息气泡（右侧对齐）+ hover 回退图标 / 确认面板 — task 子会话的 task prompt 不是用户输入,不显示气泡 */}
+      <Show when={props.hideUserBubble && props.dispatchTo && userText()}>
+        {/* Lead 派发卡片:子会话的 task prompt 渲染为「Lead → 子代理」模型回复风格(左侧,无用户头像) */}
+        <div class="px-3" style={{ "margin-bottom": "8px" }}>
+          <div
+            style={{
+              display: "flex",
+              "flex-direction": "column",
+              gap: "6px",
+              padding: "10px 14px",
+              "border-radius": "0 12px 12px 12px",
+              background: "rgba(0,0,0,0.03)",
+              "border-left": "3px solid rgba(79,70,229,0.3)",
+              "max-width": "85%",
+            }}
+          >
+            <div style={{ display: "flex", "align-items": "center", gap: "6px", "font-size": "12px", color: "rgba(0,0,0,0.5)" }}>
+              <span style={{ "font-weight": "600" }}>Lead</span>
+              <span>→</span>
+              <span style={{ "font-weight": "600", color: "#4f46e5" }}>{props.dispatchTo}</span>
+            </div>
+            <div style={{ "font-size": "14px", "line-height": "1.6", color: "rgba(0,0,0,0.8)", "white-space": "pre-wrap", "word-break": "break-word", "max-height": "120px", overflow: "hidden" }}>
+              {userText()?.slice(0, 300)}
+              {userText() && userText().length > 300 ? "…" : ""}
+            </div>
+          </div>
+        </div>
+      </Show>
       <Show when={!isReplayTurn() && !props.hideUserBubble && (userText() || userAttachments().length > 0)}>
         <div class="octo-revert-zone px-3">
         <div class="flex flex-col items-end gap-4">
