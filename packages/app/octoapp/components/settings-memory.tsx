@@ -2,9 +2,7 @@ import { Component, For, Show, createEffect, createMemo, createSignal, on, type 
 import { Button } from "@opencode-ai/ui/button"
 import { Dialog } from "@opencode-ai/ui/dialog"
 import { IconButton } from "@opencode-ai/ui/icon-button"
-import { Select } from "@opencode-ai/ui/select"
 import { Switch } from "@opencode-ai/ui/switch"
-import { Tag } from "@opencode-ai/ui/tag"
 import { TextField } from "@opencode-ai/ui/text-field"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { showToast } from "@opencode-ai/ui/toast"
@@ -51,21 +49,9 @@ const entryMeta: JSX.CSSProperties = {
   "white-space": "nowrap",
 }
 
-// type 字段保持 String(手编文件可能出现未知类型),已知类型走 i18n,未知类型原样展示
-const TYPE_KEYS = {
-  project: "settings.memory.type.project",
-  feedback: "settings.memory.type.feedback",
-  user: "settings.memory.type.user",
-  reference: "settings.memory.type.reference",
-} as const
-
-const MEMORY_TYPES = Object.keys(TYPE_KEYS)
-
 const entrySummary = (entry: MemoryEntry) => entry.summary || entry.content.slice(0, 80)
 
-const entryMatches = (entry: MemoryEntry, query: string, category: string) => {
-  const categoryHit = category === "all" || entry.type === category
-  if (!categoryHit) return false
+const entryMatches = (entry: MemoryEntry, query: string) => {
   if (!query) return true
   const q = query.toLowerCase()
   return (
@@ -117,7 +103,6 @@ export const SettingsMemory: Component = () => {
   const dialog = useDialog()
 
   const [query, setQuery] = createSignal("")
-  const [category, setCategory] = createSignal("all")
 
   const memoryInfo = createMemo(() => memoryInfoOf(globalSync.data.config))
   const memoryEnabled = () => memoryEnabledOf(memoryInfo())
@@ -177,19 +162,8 @@ export const SettingsMemory: Component = () => {
 
   const filtered = createMemo(() => {
     const q = query().trim()
-    const c = category()
-    return list.store.entries.filter((entry) => entryMatches(entry, q, c))
+    return list.store.entries.filter((entry) => entryMatches(entry, q))
   })
-
-  const categoryOptions = () => [
-    { value: "all", label: language.t("settings.memory.list.filter.all") },
-    ...MEMORY_TYPES.map((type) => ({ value: type, label: typeLabel(type) })),
-  ]
-
-  function typeLabel(type: string) {
-    const key = TYPE_KEYS[type as keyof typeof TYPE_KEYS]
-    return key ? language.t(key) : type
-  }
 
   const entryDate = (entry: MemoryEntry) => {
     if (typeof entry.time_updated !== "number" || !Number.isFinite(entry.time_updated) || entry.time_updated <= 0)
@@ -262,17 +236,6 @@ export const SettingsMemory: Component = () => {
               autocapitalize="off"
               class="flex-1"
             />
-            <Select
-              data-action="settings-memory-filter"
-              options={categoryOptions()}
-              current={categoryOptions().find((option) => option.value === category())}
-              value={(option) => option.value}
-              label={(option) => option.label}
-              onSelect={(option) => option && setCategory(option.value)}
-              variant="secondary"
-              size="small"
-              triggerVariant="settings"
-            />
           </div>
 
           <div class="flex flex-col gap-2">
@@ -291,7 +254,6 @@ export const SettingsMemory: Component = () => {
                       <span style={entryTitle}>{entry.topic}</span>
                       <span style={entryDescription}>{entrySummary(entry)}</span>
                     </div>
-                    <Tag>{typeLabel(entry.type)}</Tag>
                     <Show when={entryDate(entry)}>
                       {(date) => <span style={entryMeta}>{date()}</span>}
                     </Show>
