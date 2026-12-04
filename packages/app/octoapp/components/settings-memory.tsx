@@ -1,6 +1,7 @@
 import { Component, For, Show, createEffect, createMemo, createSignal, on, type JSX } from "solid-js"
 import { Button } from "@opencode-ai/ui/button"
 import { Dialog } from "@opencode-ai/ui/dialog"
+import { Icon } from "@opencode-ai/ui/icon"
 import { IconButton } from "@opencode-ai/ui/icon-button"
 import { Switch } from "@opencode-ai/ui/switch"
 import { TextField } from "@opencode-ai/ui/text-field"
@@ -11,10 +12,14 @@ import { useGlobalSDK } from "@/context/global-sdk"
 import { useGlobalSync } from "@/context/global-sync"
 import { useProjectDir } from "@/hooks/use-project-dir"
 import { getRelativeTime } from "@/utils/time"
+import { SettingsList } from "./settings-list"
 import { createMemoryToggle, memoryEnabledOf, memoryInfoOf } from "./settings-memory-toggle"
 import { createMemoryList, type MemoryEntry } from "./settings-memory-list"
 
 const sectionTitle: JSX.CSSProperties = {
+  display: "flex",
+  "align-items": "center",
+  gap: "12px",
   "font-size": "14px",
   "line-height": "22px",
   color: "rgba(0, 0, 0, 0.9)",
@@ -77,16 +82,22 @@ function MemoryClearDialog(props: { onClear: () => Promise<void>; onClose: () =>
   }
 
   return (
-    <Dialog title={language.t("settings.memory.clear.title")} fit>
+    <Dialog title={language.t("settings.memory.clear.title")} fit class="delete-dialog">
       <div class="flex flex-col gap-4">
         <span class="text-14-regular text-text-strong">
           {language.t("settings.memory.clear.description")}
         </span>
         <div class="flex justify-end gap-2">
-          <Button variant="ghost" size="large" onClick={() => dialog.close()}>
+          <Button variant="ghost" size="large" class="delete-dialog-btn" onClick={() => dialog.close()}>
             {language.t("common.cancel")}
           </Button>
-          <Button variant="primary" size="large" disabled={clearing()} onClick={handleClear}>
+          <Button
+            variant="primary"
+            size="large"
+            class="delete-dialog-btn delete-dialog-btn-primary"
+            disabled={clearing()}
+            onClick={handleClear}
+          >
             {language.t("settings.memory.clear.confirm")}
           </Button>
         </div>
@@ -190,11 +201,40 @@ export const SettingsMemory: Component = () => {
   }
 
   return (
-    <div class="flex flex-col h-full overflow-y-auto no-scrollbar pb-10 sm:pb-10">
+    <div data-settings-memory class="flex flex-col h-full min-h-0 overflow-y-auto pb-10 sm:pb-10">
       <div class="sticky top-0 z-10" style="background: linear-gradient(to bottom, #fff calc(100% - 12px), transparent);">
         <div style={sectionTitle}>{language.t("settings.memory.title")}</div>
         <div style={{ "font-size": "12px", "line-height": "20px", color: "rgba(0, 0, 0, 0.6)", "padding-bottom": "12px" }}>
           {language.t("settings.memory.description")}
+        </div>
+        <div
+          style={{
+            display: "flex",
+            "align-items": "center",
+            gap: "8px",
+            padding: "12px 16px",
+            background: "rgba(0, 0, 0, 0.03)",
+            "border-radius": "8px",
+            "margin-bottom": "12px",
+          }}
+        >
+          <Icon name="magnifying-glass" class="text-icon-weak-base flex-shrink-0" />
+          <TextField
+            data-action="settings-memory-search"
+            variant="ghost"
+            type="text"
+            value={query()}
+            onChange={setQuery}
+            placeholder={language.t("settings.memory.list.search.placeholder")}
+            spellcheck={false}
+            autocorrect="off"
+            autocomplete="off"
+            autocapitalize="off"
+            class="flex-1"
+          />
+          <Show when={query()}>
+            <IconButton icon="circle-x" variant="ghost" onClick={() => setQuery("")} />
+          </Show>
         </div>
       </div>
 
@@ -217,36 +257,23 @@ export const SettingsMemory: Component = () => {
           </div>
         </div>
 
-        <div class="flex flex-col gap-3">
+        <div class="flex flex-col gap-1">
           <div style={sectionTitle}>
             {language.t("settings.memory.section.saved")} ({list.store.entries.length})
           </div>
 
-          <div class="flex items-center gap-2">
-            <TextField
-              data-action="settings-memory-search"
-              variant="ghost"
-              type="text"
-              value={query()}
-              onChange={setQuery}
-              placeholder={language.t("settings.memory.list.search.placeholder")}
-              spellcheck={false}
-              autocorrect="off"
-              autocomplete="off"
-              autocapitalize="off"
-              class="flex-1"
-            />
-          </div>
-
-          <div class="flex flex-col gap-2">
-            <Show
-              when={filtered().length > 0}
-              fallback={
-                <div style={{ ...rowStyle, "justify-content": "center" }}>
-                  <span style={entryDescription}>{language.t("settings.memory.list.empty")}</span>
-                </div>
-              }
-            >
+          <Show
+            when={filtered().length > 0}
+            fallback={
+              <div class="flex flex-col items-center justify-center py-12 text-center">
+                <span class="text-14-regular text-text-weak">{language.t("settings.memory.list.empty")}</span>
+                <Show when={query().trim()}>
+                  <span class="text-14-regular text-text-strong mt-1">&quot;{query().trim()}&quot;</span>
+                </Show>
+              </div>
+            }
+          >
+            <SettingsList>
               <For each={filtered()}>
                 {(entry) => (
                   <div style={rowStyle}>
@@ -269,8 +296,8 @@ export const SettingsMemory: Component = () => {
                   </div>
                 )}
               </For>
-            </Show>
-          </div>
+            </SettingsList>
+          </Show>
 
           <div class="flex items-center">
             <button
@@ -280,6 +307,7 @@ export const SettingsMemory: Component = () => {
               disabled={list.store.clearing || list.store.entries.length === 0}
               onClick={confirmClear}
             >
+              <Icon name="trash" class="flex-shrink-0" />
               {language.t("settings.memory.clear.title")}
             </button>
           </div>

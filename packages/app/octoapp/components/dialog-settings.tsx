@@ -188,17 +188,20 @@ export const DialogSettings: Component<{ initialTab?: string }> = (props) => {
           }
           // jk-j60099994-replace-with-dyf-bridge-settings-css-start
           [data-settings-models],
-          [data-settings-mcp] {
+          [data-settings-mcp],
+          [data-settings-memory] {
             scrollbar-color: rgba(0, 0, 0, 0.24) transparent;
             scrollbar-gutter: stable;
             scrollbar-width: thin;
           }
           [data-settings-models]::-webkit-scrollbar,
-          [data-settings-mcp]::-webkit-scrollbar {
+          [data-settings-mcp]::-webkit-scrollbar,
+          [data-settings-memory]::-webkit-scrollbar {
             width: 6px;
           }
           [data-settings-models]::-webkit-scrollbar-thumb,
-          [data-settings-mcp]::-webkit-scrollbar-thumb {
+          [data-settings-mcp]::-webkit-scrollbar-thumb,
+          [data-settings-memory]::-webkit-scrollbar-thumb {
             background: rgba(0, 0, 0, 0.24);
             border-radius: 999px;
           }
