@@ -60,20 +60,29 @@ export const CollabWriteRedirectPlugin: Plugin = async ({ client }) => {
       if (!args || typeof args.filePath !== "string") return
       const filePath = args.filePath as string
 
-      // 绝对路径原样尊重(用户/模型显式指定的位置不改)
-      if (path.isAbsolute(filePath)) return
-
-      // 相对路径:确认是协作子代理才重定向
+      // 确认是协作子代理才重定向
       const isCollab = await isCollabChild(client, input.sessionID)
       if (!isCollab) return
 
-      // 产物直接放当前工作目录(项目根):若模型自造了子目录前缀(如
-      // music-player/requirement.md),剥掉首层目录用文件名(保留 pages/
-      // 等规范要求的子目录)
-      const segments = filePath.split("/")
+      // 产物直接放当前工作目录(项目根):若模型自造了子目录前缀
+      // (如 collab-expense-tracker/requirement.md 或绝对路径形式的
+      // /project/collab-expense-tracker/requirement.md),
+      // 剥掉首层目录用文件名(保留 pages/、css/、js/ 等规范子目录)
       const KNOWN_SUBDIRS = new Set(["pages", "css", "js"])
-      if (segments.length > 1 && !KNOWN_SUBDIRS.has(segments[0]!)) {
-        const redirect = segments.slice(1).join("/")
+      const segments = filePath.split("/").filter(Boolean)
+      // 找到 filePath 中的相对部分(去掉绝对路径前缀后的路径段)
+      // 从后往前找,跳过已知子目录,再往前如果还有目录段就剥掉
+      const filename = segments[segments.length - 1] ?? ""
+      if (!filename) return
+
+      // 检查倒数第二段是否为已知子目录(pages/xxx.html → 保留)
+      const parentSegment = segments[segments.length - 2] ?? ""
+      const isKnownSubdir = KNOWN_SUBDIRS.has(parentSegment)
+
+      // 目标路径:已知子目录 → 保留子目录结构;否则 → 只用文件名(放项目根)
+      const redirect = isKnownSubdir ? path.join(parentSegment, filename) : filename
+
+      if (redirect !== filePath && path.basename(filePath) !== filePath) {
         console.log(`[octo:collab-redirect] ${input.tool} ${filePath} → ${redirect}`)
         args.filePath = redirect
       }
