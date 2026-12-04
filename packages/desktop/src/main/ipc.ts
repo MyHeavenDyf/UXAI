@@ -393,6 +393,8 @@ export function registerIpcHandlers(deps: Deps) {
     FastuiPrepare.prepare(target),
   )
   // 这个(会话, 产物名)有没有 fastui 工程:导出按钮与老卡片转换用,与预览同一个查找函数
+  ipcMain.handle("fastui-source-snapshot", (_event: IpcMainInvokeEvent, target: FastuiDevServer.FastuiTarget) =>
+    FastuiDevServer.sourceSnapshot(target))
   ipcMain.handle("fastui-resolve", (_event: IpcMainInvokeEvent, target: FastuiDevServer.FastuiTarget) => {
     const r = FastuiDevServer.resolveProject(target)
     return r.ok ? { ok: true, projectDir: r.projectDir, name: r.name } : { ok: false, error: r.error }

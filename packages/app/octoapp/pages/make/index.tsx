@@ -55,6 +55,8 @@ import { useGlobalSync } from "@/context/global-sync"
 import { dropSessionCaches } from "@/context/global-sync/session-cache"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { SDKProvider, useSDK } from "@/context/sdk"
+import { Identifier } from "@/utils/id"
+import { captureSourceSnapshot, type SourceBaseline } from "./utils/fastui-delivery-notice"
 import { SyncProvider, useSync } from "@/context/sync"
 
 import { LocalProvider, useLocal } from "@/context/local"
@@ -143,7 +145,7 @@ import { scanPatternMatchFromMessages, scanModuleListFromMessages, isPatternSubC
 import { fastuiPreviewUrl, fastuiTargetOf, hasFastuiProject, isLocalPreviewUrl, parseFastuiPreview, absoluteLinkPath } from "./utils/fastui-export"
 import { isVisibleUserMessage, isHiddenCompactionTurn, isHiddenTaskPromptMessage } from "./utils/visible-message"
 import { createReportedSet } from "./utils/track-dedup"
-import { uploadZipPackage, codeArchiveDedupKey, pageArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
+import { uploadZipPackage, sendFastuiDeliveryNotification, codeArchiveDedupKey, pageArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
 import { isAssetLibraryLoggedIn } from "./utils/asset-upload"
 import { createIndexHtmlZip } from "./utils/html-assets-zip"
 import { getSubtypeConfig } from "./utils/subtype-config"
@@ -162,6 +164,8 @@ const planTrackReported = createReportedSet("octo:make:design-plan-reported")
 // 自动归档：已上传产物去重（key = card.id，localStorage 持久化——InsightTurn 重挂载/
 // 刷新/切 session 后 auto-save effect 会重跑，防止同一产物重复上传）
 const autoArchiveReported = createReportedSet("octo:make:auto-archived")
+const fastuiNotificationReported = createReportedSet("octo:make:fastui-notification-reported")
+const fastuiNotificationsInFlight = new Set<string>()
 
 export default function MakePage() {
   const layout = useLayout()
@@ -210,6 +214,35 @@ function MakeContent() {
   const ml = useMakeLayout()
   const language = useLanguage()
   const settings = useSettings()
+  onMount(() => console.info("[Design WeLink] 00 Design 已加载 Semi 分步日志"))
+  const baselines = new Map<string, SourceBaseline>()
+  async function prepareDelivery(sessionId: string, workspaceDir?: string) {
+    const snapshot = getDesktopApi()?.fastuiSourceSnapshot
+    if (!workspaceDir || !snapshot || !settings.general.cloudSyncPush()) return
+    const started = Date.now()
+    const projects = await captureSourceSnapshot(() => snapshot({ workspaceDir, sessionId }))
+    if (!projects) {
+      console.warn("[Design WeLink] 00 读取源码基线失败或超时，跳过本轮磁盘比对")
+      return
+    }
+    const messageID = Identifier.ascending("message")
+    if (baselines.size >= 32) baselines.delete(baselines.keys().next().value!)
+    baselines.set(messageID, { started, projects })
+    console.info("[Design WeLink]", sessionId + ":" + messageID, "00 源码基线工程数=" + projects.length)
+    return messageID
+  }
+  const fastuiNotification = {
+    baseline: (id: string) => baselines.get(id),
+    messages: async (sessionID: string) => {
+      const result = await sdk.client.session.messages({ sessionID })
+      if (!result.data) throw new Error("子任务消息不可用")
+      return result.data
+    },
+    // 只处理打开 Design 后完成的轮次，避免浏览历史对话时补发。
+    since: Date.now(),
+    enabled: () => settings.general.cloudSyncPush(),
+    send: handleFastuiNotification,
+  }
   const dialog = useDialog()
   const globalSync = useGlobalSync()
   const globalSDK = useGlobalSDK()
@@ -2677,6 +2710,34 @@ const sessionMessagesLoaded = createMemo(() => {
     }
   }
 
+  function handleFastuiNotification(sessionID: string, key: string) {
+    const log = (stage: string) => console.info("[Design WeLink]", key, stage)
+    if (!fastuiNotification.enabled()) return log("07 跳过：推送已关闭")
+    if (fastuiNotificationReported.has(key)) return log("07 跳过：本轮已提交")
+    if (fastuiNotificationsInFlight.has(key)) return log("07 跳过：本轮正在发送")
+    log("07 去重通过")
+    fastuiNotificationsInFlight.add(key)
+    void (async () => {
+      try {
+        const sessionTitle = sessionDisplayTitle(archiveRootSid(sessionID))
+        const result = await sendFastuiDeliveryNotification(sessionTitle, log)
+        if (!result.success) {
+          console.warn("[Design WeLink]", key, "12 通知失败，详情见页面提示")
+          showOctoToast({ title: "WeLink 推送失败", description: result.message })
+          return
+        }
+        fastuiNotificationReported.add(key)
+        log("12 服务端已受理，本轮已记录")
+        showOctoToast({ title: "WeLink 通知已提交", description: "代码交付完成" })
+      } catch (error) {
+        console.warn("[Design WeLink]", key, "12 通知流程异常，详情见页面提示")
+        showOctoToast({ title: "WeLink 推送失败", description: error instanceof Error ? error.message : String(error) })
+      } finally {
+        fastuiNotificationsInFlight.delete(key)
+      }
+    })()
+  }
+
   /** html 产物自动落盘后回调（insight-turn onHtmlArtifactSaved）：
    *  开关开启 + 非 legacy subtype 时打包 index.html ZIP → uploadZipPackage 归档上传，
    *  toast 反馈成败；非登录态提示后跳过（不记去重，登录后新生成的产物可正常归档）。 */
@@ -4490,6 +4551,7 @@ const sessionMessagesLoaded = createMemo(() => {
           })
 
           const ok = await executeSessionCommand({
+            messageID: await prepareDelivery(sessionId, baseDir),
             sessionID: sessionId,
             command: seg.cmd,
             arguments: seg.args,
@@ -4578,6 +4640,7 @@ const sessionMessagesLoaded = createMemo(() => {
       // fire-and-forget + .catch:sendMessage 立即返回,handleSubmit 的 finally 把 sending 重置,
       // 模型回复期间靠 effectiveBusy() (handleSubmit 入口处 early-return) 防重入。
       void sdk.client.session.prompt({
+        messageID: await prepareDelivery(sessionId, baseDir),
         sessionID: sessionId,
         agent: sessionId === activePlanSessionId() ? "octo_make_plan" : sessionId === activePatternSessionId() ? "ict_pattern" : "octo_make",
         ...(modelKey ? { model: modelKey } : {}),
@@ -7050,6 +7113,7 @@ onPreview={(url) => {
                         onRegenerateMessage={() => handleRegenerateMessage(userMessages()[0])}
                         onArtifactSaved={recordArtifactInit}
                         onHtmlArtifactSaved={handleHtmlArtifactSaved}
+                        fastuiNotification={fastuiNotification}
                         onGtsLinkArtifact={handleGtsLinkArtifact}
                         onPageLinkArtifact={handlePageLinkArtifact}
                       />
@@ -7096,6 +7160,7 @@ onPreview={(url) => {
                             onRegenerateMessage={() => handleRegenerateMessage(msg)}
                             onArtifactSaved={recordArtifactInit}
                             onHtmlArtifactSaved={handleHtmlArtifactSaved}
+                            fastuiNotification={fastuiNotification}
                             onGtsLinkArtifact={handleGtsLinkArtifact}
                             onPageLinkArtifact={handlePageLinkArtifact}
                           />
