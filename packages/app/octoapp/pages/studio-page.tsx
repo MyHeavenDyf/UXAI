@@ -1,11 +1,17 @@
+import { adjustStudioImageForEdit as adjustImageForEdit, prepareStudioUpscaleImage, prepareStudioImageOperation, prepareStudioOutpaintImage, resizeStudioCompositeImage } from "./studio/studio-edit-image"
 import "./studio/studio.css"
+import "./studio/board/studio-board-entry.css"
 import { clearStudioPermissionCache, ensureStudioPermission, onStudioLoginSuccess, studioPermissionState } from "./studio/studio-permission-store"
 import type { Part, Session } from "@opencode-ai/sdk/v2/client"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import { historicalStudioStyleModel, studioModelUnavailableMessage } from "@opencode-ai/core/studio/model-availability"
+import { BoardSettings, newBoardCard, type BoardCard } from "@opencode-ai/core/studio-board"
+import { StudioBoardRecent } from "./studio/board/studio-board-recent"
+import { StudioBoardGallery } from "./studio/board/studio-board-gallery"
+import { StudioAssets, type StudioAssetTab } from "./studio/studio-assets"
 import { tracker } from "@/utils/tracker"
 import { createSkillUsageTracker } from "@/utils/skill-usage-tracker"
-import { batch, createEffect, createMemo, createResource, createSignal, on, onCleanup, onMount, Show, untrack, type JSX } from "solid-js"
+import { batch, createEffect, createMemo, createResource, createSignal, lazy, on, onCleanup, onMount, Show, Suspense, untrack, type JSX } from "solid-js"
 import { Portal } from "solid-js/web"
 import { createStore, produce, reconcile } from "solid-js/store"
 import { persisted, Persist } from "@/utils/persist"
@@ -78,6 +84,9 @@ import { StudioComposer, StudioIntro, type StudioComposerInputApi, type StudioCo
 import { StudioConversation, StudioDetails, StudioEmptyState, StudioResultCanvas, StudioWorkspaceUpload } from "./studio/studio-conversation"
 import { StudioCutoutEditor, StudioHDEditor } from "./studio/studio-editors-basic"
 import { StudioInpaintEditor } from "./studio/studio-inpaint-editor"
+import { studioInpaintPrompt, type StudioInpaintInput } from "./studio/studio-inpaint-canvas"
+import { STUDIO_OUTPAINT_PROMPT } from "@opencode-ai/core/studio-outpaint"
+import type { StudioOutpaintInput } from "./studio/studio-outpaint-stage"
 import { StudioOutpaintEditor } from "./studio/studio-outpaint-editor"
 import { StudioVideoRiskDialog } from "./studio/studio-video-risk-dialog"
 import { StudioStyleTemplateDeleteDialog } from "./studio/studio-style-template-delete-dialog"
@@ -151,6 +160,8 @@ import { createSessionThumbnailStore, extractStudioThumbnailMedia } from "./stud
 import { isStudioThumbnailUrl, originalMediaSrc, resolveStudioMedia, resolveStudioMediaUrl } from "./studio/studio-media"
 import { stopStudioThumbnailQueue } from "./studio/studio-thumbnail-generation"
 import { IconSettings, IconSettings1 } from "@/pages/_shell/icons"
+
+const StudioBoard = lazy(() => import("./studio/board/studio-board"))
 
 type StudioEditorCapability = "image.upscale" | "image.cutout" | "image.inpaint" | "image.outpaint"
 type PendingScrollRequest = {
@@ -398,11 +409,13 @@ function StudioPageContent() {
     return syncStore.session.find((session) => session.id === params.id && session.agent === "octo_studio")
   })
   const historyOpen = createMemo(() => !params.id && new URLSearchParams(location.search).has("history"))
+  const historyTab = createMemo<StudioAssetTab>(() => new URLSearchParams(location.search).get("tab") === "board" ? "board" : "conversation")
+  const boardFromAssets = () => new URLSearchParams(location.search).get("from") === "assets" || (historyOpen() && historyTab() === "board")
   const [historyRefreshKey, setHistoryRefreshKey] = createSignal(0)
   // 「我的资产」每次点击都递增 key，驱动列表重新查询；已在资产页时也能手动刷新。
-  const openStudioHistory = () => {
+  const openStudioHistory = (tab: StudioAssetTab = "conversation") => {
     setHistoryRefreshKey((value) => value + 1)
-    navigate(`/${routeSlug()}/studio?history=1`)
+    navigate(`/${routeSlug()}/studio?history=1${tab === "board" ? "&tab=board" : ""}`)
   }
 
   const slug = createMemo(() => base64Encode(projectDir()))
@@ -555,6 +568,32 @@ function StudioPageContent() {
   const [showStudioCanvas, setShowStudioCanvas] = createSignal(true)
   const [showStudioDetails, setShowStudioDetails] = createSignal(false)
   const [canvasView, setCanvasView] = createSignal<StudioCanvasView>("file-manager")
+  const [boardEntry, setBoardEntry] = createStore({ tab: "conversation" as "conversation" | "board", open: false, editorID: 1,
+    initialCard: undefined as BoardCard | undefined })
+  let pendingBoardSessionID: string | undefined
+  const boardSessionIDs = new Set<string>()
+  const loadBoardSessions = async (cursor?: string) => {
+    const response = await globalSDK.createClient({ directory: projectDir() }).experimental.session.list({
+      directory: projectDir(), agent: "octo_studio", studio_mode: "board", roots: true, order: "updated", limit: 30, cursor,
+    }, { throwOnError: true })
+    const sessions = response.data ?? []
+    sessions.forEach((session) => boardSessionIDs.add(session.id))
+    return { sessions, nextCursor: response.response.headers.get("x-next-cursor") ?? undefined }
+  }
+  createEffect(
+    on(
+      () => [routeSlug(), params.id, server.current?.http.url, projectDir()],
+      (scope, previous) => {
+        if (params.id && params.id === pendingBoardSessionID && scope[0] === previous?.[0] && scope[2] === previous?.[2] && scope[3] === previous?.[3]) {
+          pendingBoardSessionID = undefined
+          return
+        }
+        setBoardEntry({ tab: "conversation", open: false, initialCard: undefined })
+        setBoardEntry("editorID", (id) => id + 1)
+      },
+      { defer: true },
+    ),
+  )
   const [templateWorkspaces, setTemplateWorkspaces] = createSignal<StudioTemplateWorkspace[]>([])
   const [activeTemplateWorkspaceKey, setActiveTemplateWorkspaceKey] = createSignal<string>()
   const templateCreatorTabOpen = () => templateWorkspaces().length > 0
@@ -684,6 +723,19 @@ function StudioPageContent() {
     scope: recommendationScope,
     globalSDK,
   })
+
+  createEffect(
+    on(
+      () => [boardEntry.editorID, params.id, dataStore.session.find((session) => session.id === params.id)?.studio_mode],
+      ([, , mode]) => {
+        if (mode === "board") {
+          if (params.id) boardSessionIDs.add(params.id)
+          setBoardEntry({ tab: "board", open: true })
+        }
+      },
+    ),
+  )
+
   function retrySessionLoad() {
     void retrySessionMessages().catch((error) => {
       if (!isStudioSnapshotCancelled(error)) console.error("[StudioPage] session retry failed", error)
@@ -864,14 +916,15 @@ function StudioPageContent() {
     const state = part.state
     const sessionID = part.sessionID
     if (!sessionID) return
+    const generationAt = boardSessionIDs.has(sessionID) ? state.time.end : state.time.start
     const media = parseToolMedia(state.output)
     if (media.length > 0) {
-      setSessionThumbnail(sessionID, media, state.time.start)
+      setSessionThumbnail(sessionID, media, generationAt)
       return
     }
     const legacy = extractStudioThumbnailMedia(part)
     if (!legacy) return
-    studioThumbnails.setThumbnail(sessionID, legacy.url, legacy.kind, state.time.start)
+    studioThumbnails.setThumbnail(sessionID, legacy.url, legacy.kind, generationAt)
   })
   onCleanup(thumbnailUnsub)
 
@@ -3128,6 +3181,7 @@ function StudioPageContent() {
 
   /** 新建对话（顶部按钮 / 分组右键菜单 / hint 空白页进入）共用的生成态与草稿复位。 */
   function resetStudioConversationState() {
+    setBoardEntry({ tab: "conversation", open: false })
     expansionReview.dismiss()
     pendingVideoFirstFrame = undefined
     seedreamAtSnapshot = undefined
@@ -3178,13 +3232,19 @@ function StudioPageContent() {
     groupsCtx?.expandGroup(pendingGroupId)
   }
 
-  async function createStudioSession(title?: string) {
+  async function createStudioSession(
+    title?: string,
+    studioMode: "conversation" | "board" = "conversation",
+    creationID?: string,
+  ) {
     const dir = projectDir()
     if (!dir) return
     const result = await globalSDK.client.session.create({
       directory: dir,
       agent: "octo_studio",
       title: title ? buildStudioDisplayPrompt(title) : undefined,
+      studio_mode: studioMode,
+      studio_creation_id: creationID,
     })
     const session = result.data as Session | undefined
     if (!session) return
@@ -4469,6 +4529,46 @@ function StudioPageContent() {
           ? nextVideoReferenceImages
           : []
     )
+    if (boardEntry.tab === "board" && !hasStudioConversation() &&
+      (nextCapability === "image.generate" || nextCapability === "video.generate")) {
+      const entryScope = `${server.current?.http.url}:${projectDir()}:${params.id ?? ""}`
+      setSending(true)
+      setOpenMenu(null)
+      const card = newBoardCard(crypto.randomUUID(), nextCapability === "video.generate" ? "video" : "image")
+      card.draft.prompt = text
+      card.draft.settings = BoardSettings.parse({
+        styleModel: styleModelId(nextStyleModel) ?? nextStyleModel,
+        aspectRatio: nextAspectRatio,
+        count: nextCount,
+        isCustom: nextIsCustom,
+        width: nextIsCustom ? nextWidth : undefined,
+        height: nextIsCustom ? nextHeight : undefined,
+        videoMode: nextHasVideoFrames ? "first_last_frame" : "text",
+        videoInputMode: nextVideoInputMode,
+        duration: nextVideoDuration,
+        quality: nextVideoQualityMode,
+        generateAudio: videoGenerateAudio(),
+      })
+      await Promise.all(referenceImages.map(async (image, index) => ({
+        id: crypto.randomUUID(),
+        name: assets()[index]?.name ?? `reference-${index + 1}.png`,
+        url: await resolveImageUrlDataUrl(image),
+        role: nextCapability === "video.generate" && nextVideoInputMode === "first-last-frame"
+          ? index === 0 ? "firstFrame" as const : "lastFrame" as const
+          : "reference" as const,
+      }))).then((references) => {
+        if (currentToken !== generationToken || boardEntry.tab !== "board" || boardEntry.open ||
+          entryScope !== `${server.current?.http.url}:${projectDir()}:${params.id ?? ""}`) return
+        card.draft.assets = references
+        card.draft.prompt = Object.entries(mentionImages).reduce((value, [name, image]) => {
+          const index = referenceImages.indexOf(image)
+          return index < 0 ? value : value.replaceAll(`@${name}`, `@参考图${index + 1}`)
+        }, card.draft.prompt)
+        setBoardEntry({ initialCard: card, open: true })
+      }).catch((error: unknown) => showFloatingNotice("error", sessionErrorMessage(error, "无法打开画布")))
+        .finally(() => { if (currentToken === generationToken) setSending(false) })
+      return
+    }
     tracker.interaction({
       module: "studio",
       name: "send-message",
@@ -5005,17 +5105,16 @@ function StudioPageContent() {
     })
   }
 
-  async function submitOutpaint(input: { prompt: string; extra: Record<string, unknown> }) {
+  async function submitOutpaint(input: StudioOutpaintInput) {
     const image = workspaceEditImage()
     if (!image || recommendationMode.taskBlocked()) return
     const canRestore = recommendationMode.capture()
     const canRestoreInput = captureDraft()
-    let sourceUrl = image.remoteUrl ?? image.url
-
-    // Auto-adjust original image (not local upload) if exceeds limits
-    if (!workspaceImage()) {
-      sourceUrl = await adjustImageForEdit(sourceUrl, { maxSize: 8 * 1024 * 1024, maxDimension: 7500, minSide: 300 })
-    }
+    const prepared = await prepareStudioOutpaintImage(image.remoteUrl ?? image.url, input.extra).catch((error: unknown) => {
+      showFloatingNotice("error", error instanceof Error ? error.message : "图片处理失败，请重试")
+      return undefined
+    })
+    if (!prepared) return
 
     if (!canRestore() || !canRestoreInput()) return
     tracker.interaction({
@@ -5028,52 +5127,28 @@ function StudioPageContent() {
         isUploadedImage: !!workspaceImage(),
       }),
     })
-    // 扩图结果比例：优先用画布框实际像素尺寸(realWidth/realHeight)推算，
-    // 覆盖用户自由拖动（不匹配预设比例）的场景；否则回退 extra.ratio
-    const extra = input.extra
-    const realW = typeof extra?.realWidth === "number" ? extra.realWidth : undefined
-    const realH = typeof extra?.realHeight === "number" ? extra.realHeight : undefined
-    const ratioRaw = extra?.ratio
-    const targetAspectRatio = realW && realH
-      ? closestStudioAspectRatio(realW, realH)
-      : typeof ratioRaw === "string" && (STUDIO_ASPECT_RATIOS as string[]).includes(ratioRaw)
-        ? (ratioRaw as StudioAspectRatio)
-        : undefined
     void runGeneration({
       inputPolicy: "preserve",
       capability: "image.outpaint",
-      sourceImage: sourceUrl,
-      aspectRatio: targetAspectRatio,
-      prompt: input.prompt || "保留主体和画面风格，扩展更大尺寸和更多环境内容",
-      extra: input.extra,
+      sourceImage: prepared.sourceImage,
+      aspectRatio: prepared.aspectRatio,
+      prompt: input.prompt || STUDIO_OUTPAINT_PROMPT,
+      extra: { ...input.extra, ...prepared.metrics },
     })
   }
 
-  function submitInpaint(input: {
-    prompt: string
-    mode: StudioInpaintMode
-    brushSize: number
-    sourceImage: string
-    compositeImage: string
-    hasDrawing: boolean
-  }) {
+  function submitInpaint(input: StudioInpaintInput) {
     if (recommendationMode.taskBlocked()) return
     const canRestore = recommendationMode.capture()
     const canRestoreInput = captureDraft()
 
     async function doSubmit() {
-      let sourceUrl = input.sourceImage
-      let compositeData = input.compositeImage
-
-      // Auto-adjust original image (not local upload) if exceeds limits
-      if (!workspaceImage()) {
-        sourceUrl = await adjustImageForEdit(sourceUrl, { maxSize: 8 * 1024 * 1024, maxDimension: 7500, minSide: 300 })
-
-        // Resize composite image to match if source was adjusted
-        if (sourceUrl !== input.sourceImage) {
-          compositeData = await resizeCompositeImage(input.compositeImage, sourceUrl)
-        }
-      }
+      const prepared = workspaceImage()
+        ? { sourceImage: input.sourceImage, aspectRatio: await probeImageAspectRatio(input.sourceImage) }
+        : await prepareStudioImageOperation(input.sourceImage, "image.inpaint")
+      const compositeData = prepared.sourceImage === input.sourceImage
+        ? input.compositeImage
+        : await resizeStudioCompositeImage(input.compositeImage, prepared.sourceImage)
 
       tracker.interaction({
         module: "studio",
@@ -5087,16 +5162,13 @@ function StudioPageContent() {
         }),
       })
       // 智能重绘保留源图比例，探测实际宽高以避免结果被默认为 3:4
-      const sourceAspectRatio = await probeImageAspectRatio(sourceUrl)
       if (!canRestore() || !canRestoreInput()) return
       void runGeneration({
         inputPolicy: "preserve",
         capability: "image.inpaint",
-        sourceImage: sourceUrl,
-        aspectRatio: sourceAspectRatio,
-        prompt: input.prompt || (input.hasDrawing
-          ? input.mode === "erase" ? "消除涂抹区域内的物体" : "重绘所选区域"
-          : input.mode === "erase" ? "消除图中的物体" : "重绘图片"),
+        sourceImage: prepared.sourceImage,
+        aspectRatio: prepared.aspectRatio,
+        prompt: studioInpaintPrompt(input),
         extra: {
           generateMode: input.mode,
           compositeImage: compositeData,
@@ -5105,82 +5177,8 @@ function StudioPageContent() {
       })
     }
 
-    void doSubmit()
-  }
-
-  async function resizeCompositeImage(sourceDataUrl: string, targetDataUrl: string): Promise<string> {
-    const [compositeImg, targetImg] = await Promise.all([
-      new Promise<HTMLImageElement>((resolve, reject) => {
-        const img = new Image()
-        img.onload = () => resolve(img)
-        img.onerror = () => reject(new Error("Failed to load composite image"))
-        img.src = sourceDataUrl
-      }),
-      new Promise<HTMLImageElement>((resolve, reject) => {
-        const img = new Image()
-        img.crossOrigin = "anonymous"
-        img.onload = () => resolve(img)
-        img.onerror = () => reject(new Error("Failed to load target image"))
-        img.src = targetDataUrl
-      }),
-    ])
-
-    const canvas = document.createElement("canvas")
-    canvas.width = targetImg.naturalWidth
-    canvas.height = targetImg.naturalHeight
-    const ctx = canvas.getContext("2d")!
-    ctx.drawImage(compositeImg, 0, 0, canvas.width, canvas.height)
-    return canvas.toDataURL("image/png")
-  }
-
-  async function adjustImageForEdit(
-    sourceUrl: string,
-    opts: { maxSize: number; maxDimension: number; minSide: number },
-  ): Promise<string> {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const image = new Image()
-      image.crossOrigin = "anonymous"
-      image.onload = () => resolve(image)
-      image.onerror = () => reject(new Error("Failed to load image for adjustment"))
-      image.src = sourceUrl
-    })
-    let w = img.naturalWidth
-    let h = img.naturalHeight
-
-    // Scale down if either dimension exceeds maxDimension
-    if (w > opts.maxDimension || h > opts.maxDimension) {
-      const scale = opts.maxDimension / Math.max(w, h)
-      w = Math.round(w * scale)
-      h = Math.round(h * scale)
-    }
-
-    // Scale up if min side is below minimum
-    if (opts.minSide > 0 && Math.min(w, h) < opts.minSide) {
-      const scale = opts.minSide / Math.min(w, h)
-      w = Math.round(w * scale)
-      h = Math.round(h * scale)
-    }
-
-    const canvas = document.createElement("canvas")
-    canvas.width = w
-    canvas.height = h
-    const ctx = canvas.getContext("2d")!
-    ctx.drawImage(img, 0, 0, w, h)
-
-    // Compress if file size exceeds maxSize
-    let quality = 0.92
-    let blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", quality))
-    while (blob && blob.size > opts.maxSize && quality > 0.1) {
-      quality -= 0.1
-      blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", quality))
-    }
-
-    if (!blob) return sourceUrl
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader()
-      reader.onload = () => resolve(reader.result as string)
-      reader.onerror = () => reject(new Error("Failed to read adjusted image"))
-      reader.readAsDataURL(blob)
+    void doSubmit().catch((error: unknown) => {
+      showFloatingNotice("error", error instanceof Error ? error.message : "图片处理失败，请重试")
     })
   }
 
@@ -5189,22 +5187,23 @@ function StudioPageContent() {
     if (!image || recommendationMode.taskBlocked()) return
     const canRestore = recommendationMode.capture()
     const canRestoreInput = captureDraft()
-    let sourceUrl = image.remoteUrl ?? image.url
-
-    // Auto-adjust original image (not local upload) if exceeds limits
-    if (!workspaceImage()) {
-      sourceUrl = await adjustImageForEdit(sourceUrl, { maxSize: 20 * 1024 * 1024, maxDimension: 7500, minSide: 0 })
-    }
+    const sourceUrl = image.remoteUrl ?? image.url
+    const prepared = workspaceImage()
+      ? { sourceImage: sourceUrl, aspectRatio: await probeImageAspectRatio(sourceUrl) }
+      : await prepareStudioUpscaleImage(sourceUrl).catch((error: unknown) => {
+          showFloatingNotice("error", error instanceof Error ? error.message : "图片处理失败，请重试")
+          return undefined
+        })
+    if (!prepared) return
 
     tracker.interaction({ module: "studio", name: "upscale", extend: JSON.stringify({ mode: input.mode, hasSourceImage: !!image, isUploadedImage: !!workspaceImage() }) })
     // 变清晰保留源图比例，探测实际宽高以避免结果被默认为 3:4
-    const sourceAspectRatio = await probeImageAspectRatio(sourceUrl)
     if (!canRestore() || !canRestoreInput()) return
     void runGeneration({
       inputPolicy: "preserve",
       capability: "image.upscale",
-      sourceImage: sourceUrl,
-      aspectRatio: sourceAspectRatio,
+      sourceImage: prepared.sourceImage,
+      aspectRatio: prepared.aspectRatio,
       prompt: "将当前图片变清晰，提升分辨率和细节",
       extra: {
         mode: input.mode,
@@ -5217,22 +5216,23 @@ function StudioPageContent() {
     if (!image || recommendationMode.taskBlocked()) return
     const canRestore = recommendationMode.capture()
     const canRestoreInput = captureDraft()
-    let sourceUrl = image.remoteUrl ?? image.url
-
-    // Auto-adjust original image (not local upload) if exceeds limits
-    if (!workspaceImage()) {
-      sourceUrl = await adjustImageForEdit(sourceUrl, { maxSize: 8 * 1024 * 1024, maxDimension: 7500, minSide: 50 })
-    }
+    const sourceUrl = image.remoteUrl ?? image.url
+    const prepared = workspaceImage()
+      ? { sourceImage: sourceUrl, aspectRatio: await probeImageAspectRatio(sourceUrl) }
+      : await prepareStudioImageOperation(sourceUrl, "image.cutout").catch((error: unknown) => {
+          showFloatingNotice("error", error instanceof Error ? error.message : "图片处理失败，请重试")
+          return undefined
+        })
+    if (!prepared) return
 
     tracker.interaction({ module: "studio", name: "cutout", extend: JSON.stringify({ hasSourceImage: !!image, isUploadedImage: !!workspaceImage() }) })
     // 抠图保留源图比例，探测实际宽高以避免结果被默认为 3:4
-    const sourceAspectRatio = await probeImageAspectRatio(sourceUrl)
     if (!canRestore() || !canRestoreInput()) return
     void runGeneration({
       inputPolicy: "preserve",
       capability: "image.cutout",
-      sourceImage: sourceUrl,
-      aspectRatio: sourceAspectRatio,
+      sourceImage: prepared.sourceImage,
+      aspectRatio: prepared.aspectRatio,
       prompt: "对当前图片进行抠图，移除背景并保留主体",
     })
   }
@@ -5348,6 +5348,7 @@ function StudioPageContent() {
       ([id, hinted]) => {
         if (id || !hinted) return
         resetStudioConversationState()
+        if (new URLSearchParams(location.search).get("entry") === "board") setBoardEntry("tab", "board")
       },
     ),
   )
@@ -5360,6 +5361,7 @@ function StudioPageContent() {
       onPointerMove={onPagePointerMove}
       onPointerUp={onPagePointerUp}
     >
+      <div style={{ display: boardEntry.open ? "none" : "contents" }}>
       <aside
         class="studio-left"
         classList={{ collapsed: studioLeftCollapsed() }}
@@ -5470,7 +5472,7 @@ function StudioPageContent() {
       <Show when={!historyOpen() && hasStudioConversation()} fallback={
         <Show when={historyOpen()} fallback={
         <main class="studio-empty-workspace">
-          <div class="studio-empty-stack">
+          <div class="studio-empty-stack" classList={{ "studio-board-home": boardEntry.tab === "board" }}>
             <StudioSessionLoadState
               state={sessionLoadState}
               hasContent={hasLoadedSnapshot()}
@@ -5482,7 +5484,21 @@ function StudioPageContent() {
               settingsReady={imageSettingsReady() && imageSettingStoreSanitized() && videoSettingStoreReady() && videoAudioSettingStoreReady()}
             >
               <StudioIntro />
-              <div class="relative size-full">
+              <div class="studio-entry-tabs" role="tablist" aria-label="创作方式" onKeyDown={(event) => {
+                if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return
+                event.preventDefault()
+                const tab = event.key === "Home" ? "conversation" : event.key === "End" ? "board" : boardEntry.tab === "conversation" ? "board" : "conversation"
+                setBoardEntry("tab", tab)
+                event.currentTarget.querySelector<HTMLButtonElement>(`[aria-selected="true"]`)?.focus()
+              }}>
+                <button type="button" id="studio-conversation-tab" role="tab" aria-selected={boardEntry.tab === "conversation"} aria-controls="studio-conversation-entry" tabIndex={boardEntry.tab === "conversation" ? 0 : -1} onClick={() => setBoardEntry("tab", "conversation")}>
+                  <span class="studio-entry-tab-icon studio-entry-tab-conversation" aria-hidden="true" />对话
+                </button>
+                <button type="button" id="studio-board-tab" role="tab" aria-selected={boardEntry.tab === "board"} aria-controls="studio-board-entry" tabIndex={boardEntry.tab === "board" ? 0 : -1} onClick={() => setBoardEntry("tab", "board")}>
+                  <span class="studio-entry-tab-icon studio-entry-tab-canvas" aria-hidden="true" />画布
+                </button>
+              </div>
+              <div id={boardEntry.tab === "board" ? "studio-board-entry" : "studio-conversation-entry"} role="tabpanel" aria-labelledby={boardEntry.tab === "board" ? "studio-board-tab" : "studio-conversation-tab"} class="relative w-full">
 
                 <StudioComposer
                   prompt={prompt()}
@@ -5569,25 +5585,61 @@ function StudioPageContent() {
                   onSwapVideoFrames={() => replaceVideoFrames({ first: videoFrames.last, last: videoFrames.first })}
                   onReversePrompt={() => void handleReversePrompt()}
                 />
-            </div>
+                <Show when={boardEntry.tab === "board"}>
+                  <StudioBoardRecent
+                    scope={`${server.current?.http.url}:${projectDir()}`}
+                    active={!boardEntry.open}
+                    load={async () => {
+                      const response = await globalSDK.createClient({ directory: projectDir() }).experimental.session.list({
+                        directory: projectDir(), agent: "octo_studio", studio_mode: "board", roots: true, order: "updated", limit: 2,
+                      }, { throwOnError: true })
+                      return response.data ?? []
+                    }}
+                    loadThumbnails={(sessions) => void studioThumbnails.loadThumbnails(sessions)}
+                    thumbnails={studioThumbnails.thumbnails}
+                    mediaURL={(value) => resolveStudioMediaUrl({ value, sdkUrl: globalSDK.url, directory: projectDir() })}
+                    onNew={() => setBoardEntry({ initialCard: undefined, open: true })}
+                    onOpen={(id) => navigate(`/${routeSlug()}/studio/${id}`)}
+                    onMore={() => openStudioHistory("board")}
+                  />
+                </Show>
+              </div>
             </StudioEmptyWorkspace>
         </div>
         </main>
         }>
           <main class="studio-history-workspace">
-            <StudioHistoryGallery
-              directory={projectDir()}
-              globalSDK={globalSDK}
-              refreshKey={historyRefreshKey()}
-              fullscreenMount={() => studioPageRef}
-              onOpenSession={(sessionID) => {
-                // 历史会保留已删除会话的媒体，此时没有可打开的对话：停留并提示，避免进入空白页。
-                if (syncStore.status === "complete" && !isValidStudioSession(sessionID)) {
-                  showToast({ title: language.t("studio.history.sessionDeleted") })
-                  return
-                }
-                navigate(`/${routeSlug()}/studio/${sessionID}`)
-              }}
+            <StudioAssets
+              tab={historyTab()}
+              onTab={(tab) => navigate(`/${routeSlug()}/studio?history=1${tab === "board" ? "&tab=board" : ""}`)}
+              board={() => (
+                <StudioBoardGallery
+                  scope={`${server.current?.http.url}:${projectDir()}`}
+                  refreshKey={historyRefreshKey()}
+                  load={loadBoardSessions}
+                  loadThumbnails={(sessions) => void studioThumbnails.loadThumbnails(sessions)}
+                  thumbnails={studioThumbnails.thumbnails}
+                  mediaURL={(value) => resolveStudioMediaUrl({ value, sdkUrl: globalSDK.url, directory: projectDir() })}
+                  onNew={() => setBoardEntry({ initialCard: undefined, open: true })}
+                  onOpen={(id) => navigate(`/${routeSlug()}/studio/${id}?from=assets`)}
+                />
+              )}
+              conversation={() => (
+                <StudioHistoryGallery
+                  directory={projectDir()}
+                  globalSDK={globalSDK}
+                  refreshKey={historyRefreshKey()}
+                  fullscreenMount={() => studioPageRef}
+                  onOpenSession={(sessionID) => {
+                    // 历史会保留已删除会话的媒体，此时没有可打开的对话：停留并提示，避免进入空白页。
+                    if (syncStore.status === "complete" && !isValidStudioSession(sessionID)) {
+                      showToast({ title: language.t("studio.history.sessionDeleted") })
+                      return
+                    }
+                    navigate(`/${routeSlug()}/studio/${sessionID}`)
+                  }}
+                />
+              )}
             />
           </main>
         </Show>
@@ -5893,6 +5945,7 @@ function StudioPageContent() {
         <section ref={setStudioCanvasEl} class="studio-canvas">
           <Show when={isEditingWorkspaceMode() || showStudioCanvas() || canvasTabImages().length > 0 || templateCreatorTabOpen()}>
           <Show when={isEditingWorkspaceMode()} fallback={
+            <Show when={!boardEntry.open}>
             <StudioResultCanvas
               videoPlayerMount={() => studioPageRef}
               fullscreenMount={() => studioPageRef}
@@ -6044,6 +6097,7 @@ function StudioPageContent() {
                 </div>
               </Show>
             </StudioResultCanvas>
+            </Show>
           }>
             <Show when={!workspaceEditImage()}>
               <StudioWorkspaceUpload onUpload={uploadWorkspaceImage} />
@@ -6072,6 +6126,7 @@ function StudioPageContent() {
             <Show when={mode() === "outpaint" && workspaceEditImage()}>
               {(image) => (
                 <StudioOutpaintEditor
+                  busy={recommendationMode.taskBlocked()}
                   image={image()}
                   aspectRatio={aspectRatio()}
                   onAspectRatio={setAspectRatio}
@@ -6160,6 +6215,82 @@ function StudioPageContent() {
             onLoadThumbnails={(sessions) => studioThumbnails.loadThumbnails(sessions)}
           />
         </aside>
+      </Show>
+      </div>
+      <Show when={boardEntry.open ? boardEntry.editorID : undefined} keyed>
+        {(_editorID) => (
+          <Suspense
+            fallback={
+              <div
+                style={{
+                  position: "absolute",
+                  inset: "0",
+                  background: "#f7f8fb",
+                  color: "#85899c",
+                  display: "grid",
+                  "place-items": "center",
+                }}
+              >
+                正在准备画布…
+              </div>
+            }
+          >
+            <StudioBoard
+              directory={projectDir()}
+              http={server.current?.http ?? { url: "" }}
+              sessionID={params.id}
+              initialCard={boardEntry.initialCard}
+              userIdx={uiplusUserAccount()}
+              demo={!params.id && import.meta.env.VITE_STUDIO_BOARD_DEMO === "true"}
+              title={
+                sessionTitle(
+                  activeStudioSession()?.title ?? dataStore.session.find((session) => session.id === params.id)?.title,
+                ) ?? "未命名画布"
+              }
+              thumbnails={studioThumbnails.thumbnails}
+              loadSessions={loadBoardSessions}
+              loadThumbnails={(sessions) => void studioThumbnails.loadThumbnails(sessions)}
+              onThumbnail={(id, result) => {
+                boardSessionIDs.add(id)
+                setSessionThumbnail(id, result.images, result.completedAt ?? result.updatedAt ?? result.createdAt)
+              }}
+              onCanvasCover={(id, media) => studioThumbnails.setManualThumbnail(id, media?.thumbnailUrl ?? media?.url)}
+              onRenameSession={async (id, title) => {
+                await globalSDK
+                  .createClient({ directory: projectDir() })
+                  .session.update({ sessionID: id, title }, { throwOnError: true })
+                setSyncStore("session", (session) => session.id === id, "title", title)
+                window.dispatchEvent(new CustomEvent("octo:session-renamed", { detail: { sessionID: id, title } }))
+              }}
+              onSelectSession={async (id) => {
+                const next = id ?? (await createStudioSession("未命名画布", "board", crypto.randomUUID()))
+                if (!next) throw new Error("创建画布失败，请重试")
+                boardSessionIDs.add(next)
+                navigate(`/${routeSlug()}/studio/${next}${boardFromAssets() ? "?from=assets" : ""}`)
+              }}
+              createSession={(creationID) => createStudioSession("未命名画布", "board", creationID)}
+              onSessionCreated={(id) => {
+                boardSessionIDs.add(id)
+                setBoardEntry("initialCard", undefined)
+                pendingBoardSessionID = id
+                navigate(`/${routeSlug()}/studio/${id}${boardFromAssets() ? "?from=assets" : ""}`, { replace: true })
+              }}
+              onRetryPermission={retryPermission}
+              onBusy={(id, busy) => setStudioSessionGenerating(id, busy, "board")}
+              onExit={() => {
+                const fromAssets = boardFromAssets()
+                setBoardEntry({ tab: "board", open: false, initialCard: undefined })
+                if (fromAssets) {
+                  openStudioHistory("board")
+                  requestAnimationFrame(() => studioPageRef.querySelector<HTMLButtonElement>('.studio-assets-tabs [aria-selected="true"]')?.focus())
+                  return
+                }
+                if (params.id) navigate(`/${routeSlug()}/studio?hint=${Date.now()}&entry=board`)
+                requestAnimationFrame(() => studioPageRef.querySelector<HTMLButtonElement>("#studio-board-tab")?.focus())
+              }}
+            />
+          </Suspense>
+        )}
       </Show>
     </div>
   )

@@ -1,0 +1,481 @@
+import z from "zod"
+import { StudioOutpaintMetrics, STUDIO_OUTPAINT_RATIOS, studioOutpaintMetricsError } from "./studio-outpaint"
+import { isStudioCustomSizeValid } from "./studio-image-size"
+import { defaultStudioStyleModel, studioModelUnavailableMessage } from "./studio/model-availability"
+
+const point = z.object({ x: z.number().finite(), y: z.number().finite() })
+export const BOARD_TITLE_LIMIT = 200
+export const BoardSettings = z.object({
+  styleModel: z
+    .string()
+    .min(1)
+    .default(() => defaultStudioStyleModel()),
+  aspectRatio: z.enum(["1:1", "2:3", "3:4", "9:16", "3:2", "4:3", "16:9", "21:9"]).default("1:1"),
+  count: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]).default(1),
+  isCustom: z.boolean().default(false),
+  width: z.number().int().positive().optional(),
+  height: z.number().int().positive().optional(),
+  videoMode: z.enum(["text", "first_last_frame"]).default("text"),
+  videoInputMode: z.enum(["first-last-frame", "multi-reference"]).optional(),
+  duration: z
+    .string()
+    .regex(/^(?:[4-9]|1[0-5])$/)
+    .default("5"),
+  quality: z.enum(["480", "720", "1080", "4k"]).default("720"),
+  generateAudio: z.boolean().optional(),
+})
+export const BoardReference = z.object({
+  sourceID: z.string(),
+  generationID: z.string(),
+  mediaID: z.string(),
+  title: z.string(),
+  image: z.string().min(1),
+  role: z.enum(["reference", "firstFrame", "lastFrame"]).default("reference"),
+})
+export const BoardUpscale = z.object({
+  capability: z.literal("image.upscale"),
+  mode: z.enum(["restoration_8k", "restoration", "super_resolution"]),
+  source: BoardReference,
+  sourceImage: z.string().min(1),
+})
+export const BoardImageOperation = z.discriminatedUnion("capability", [
+  BoardUpscale,
+  StudioOutpaintMetrics.extend({
+    capability: z.literal("image.outpaint"),
+    source: BoardReference,
+    sourceImage: z.string().min(1),
+    ratio: z.enum(STUDIO_OUTPAINT_RATIOS).optional(),
+  }),
+  z.object({
+    capability: z.literal("image.cutout"),
+    source: BoardReference,
+    sourceImage: z.string().min(1),
+  }),
+  z.object({
+    capability: z.literal("image.inpaint"),
+    source: BoardReference,
+    sourceImage: z.string().min(1),
+    compositeImage: z.string().min(1),
+    generateMode: z.enum(["qwen_image_edit", "erase"]),
+    hasDrawing: z.boolean(),
+    brushSize: z.number().int().min(10).max(126),
+  }),
+])
+export function boardImageOperationName(capability: z.infer<typeof BoardImageOperation>["capability"]) {
+  return capability === "image.upscale"
+    ? "变清晰"
+    : capability === "image.cutout"
+      ? "抠图"
+      : capability === "image.outpaint"
+        ? "扩图"
+        : "智能重绘"
+}
+export const BOARD_UPSCALE_PROMPT = "将当前图片变清晰，提升分辨率和细节"
+export const BOARD_CUTOUT_PROMPT = "对当前图片进行抠图，移除背景并保留主体"
+export const BoardSnapshot = z.object({
+  prompt: z.string(),
+  settings: BoardSettings,
+  references: z.array(BoardReference),
+  operation: BoardImageOperation.optional(),
+})
+export const BoardTaskLink = z.object({
+  generationID: z.string(),
+  submissionID: z.string(),
+  visible: z.boolean(),
+  snapshot: BoardSnapshot,
+})
+export const BoardSubmission = z.object({
+  cardID: z.string().min(1),
+  submissionID: z.string().uuid(),
+  revision: z.number().int().nonnegative(),
+  snapshot: BoardSnapshot,
+  replacedGenerationID: z.string().optional(),
+})
+export type BoardSubmission = z.infer<typeof BoardSubmission>
+export const BoardMediaRef = z.object({ generationID: z.string(), mediaID: z.string() })
+export const BoardAsset = z.object({
+  id: z.string(),
+  name: z.string(),
+  url: z.string().min(1),
+  role: z.enum(["reference", "firstFrame", "lastFrame"]),
+})
+export const BOARD_UPLOAD_LIMIT = 10
+export const BOARD_CARD_LIMIT = 500
+export const BOARD_IMAGE_MAX_BYTES = 10 * 1024 * 1024
+export const BoardUploadedImage = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  url: z.string().min(1),
+  mime: z.enum(["image/png", "image/jpeg", "image/webp"]),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+})
+export const BoardDraft = z.object({
+  prompt: z.string().max(20000),
+  settings: BoardSettings,
+  assets: z.array(BoardAsset).max(10).default([]),
+  // Undefined uses the current image when there are no inputs; [] explicitly opts out.
+  references: z.array(BoardReference).max(10).optional(),
+})
+export function boardImageUploadError(files: readonly { type: string; size: number }[], cardCount: number) {
+  if (files.length > BOARD_UPLOAD_LIMIT) return "一次最多上传 10 张图片"
+  if (files.length + cardCount > BOARD_CARD_LIMIT) return "画布最多支持 500 张卡片"
+  if (
+    files.some(
+      (file) =>
+        !["image/png", "image/jpeg", "image/webp"].includes(file.type) ||
+        file.size <= 0 ||
+        file.size > BOARD_IMAGE_MAX_BYTES,
+    )
+  )
+    return "请选择 10MB 以内的 PNG、JPG 或 WebP 图片"
+}
+export const BoardCard = z.object({
+  id: z.string().min(1),
+  kind: z.enum(["image", "video"]),
+  title: z.string().max(BOARD_TITLE_LIMIT),
+  position: point,
+  uploadedImage: BoardUploadedImage.optional(),
+  mediaSource: BoardReference.optional(),
+  initialMedia: BoardReference.optional(),
+  continuation: BoardDraft.optional(),
+  operation: BoardImageOperation.optional(),
+  regeneration: z
+    .object({
+      sourceID: z.string().min(1),
+      generationID: z.string().min(1),
+      snapshot: BoardSnapshot,
+    })
+    .optional(),
+  draft: BoardDraft,
+  taskLinks: z.array(BoardTaskLink).max(2000),
+  cover: BoardMediaRef.optional(),
+  preview: BoardMediaRef.optional(),
+  currentGenerationID: z.string().optional(),
+})
+export const BoardEdge = z.object({
+  id: z.string(),
+  sourceID: z.string(),
+  targetID: z.string(),
+  role: z.enum(["reference", "firstFrame", "lastFrame"]).default("reference"),
+  purpose: z.literal("derivation").optional(),
+  reference: BoardReference.optional(),
+})
+export const BOARD_MIN_ZOOM = 0.02
+export const BOARD_MAX_ZOOM = 30
+export const BoardGroup = z.object({
+  id: z.string().min(1),
+  title: z.string().trim().min(1).max(BOARD_TITLE_LIMIT),
+  cardIDs: z.array(z.string()).min(1).max(BOARD_CARD_LIMIT),
+})
+export const BoardDocument = z.object({
+  schemaVersion: z.union([z.literal(1), z.literal(2)]).transform(() => 2 as const),
+  viewport: z.object({ ...point.shape, zoom: z.number().min(BOARD_MIN_ZOOM).max(BOARD_MAX_ZOOM) }),
+  cards: z.array(BoardCard).max(BOARD_CARD_LIMIT),
+  draftEdges: z.array(BoardEdge).max(2000),
+  removedCardIDs: z.array(z.string()).max(30000).default([]),
+  groups: z.array(BoardGroup).max(BOARD_CARD_LIMIT).default([]),
+  canvasCover: BoardMediaRef.extend({ cardID: z.string() }).optional(),
+  archivedCards: z
+    .array(z.object({ token: z.string().uuid(), card: BoardCard }))
+    .max(15000)
+    .default([]),
+  restoreRequests: z
+    .array(z.object({ cardID: z.string(), token: z.string().uuid() }))
+    .max(BOARD_CARD_LIMIT)
+    .default([]),
+})
+export type BoardDocument = z.infer<typeof BoardDocument>
+export type BoardCard = z.infer<typeof BoardCard>
+export type BoardEdge = z.infer<typeof BoardEdge>
+export type BoardReference = z.infer<typeof BoardReference>
+export type BoardSnapshot = z.infer<typeof BoardSnapshot>
+export type BoardTaskLink = z.infer<typeof BoardTaskLink>
+export type BoardSettings = z.infer<typeof BoardSettings>
+
+export function emptyBoard(): BoardDocument {
+  return {
+    schemaVersion: 2,
+    viewport: { x: 0, y: 0, zoom: 1 },
+    cards: [],
+    draftEdges: [],
+    removedCardIDs: [],
+    groups: [],
+    archivedCards: [],
+    restoreRequests: [],
+  }
+}
+
+export function recoverBoardDraft(remote: BoardDocument, local: BoardDocument): BoardDocument {
+  const cards = remote.cards
+    .map((card) => {
+      const draft = local.cards.find((item) => item.id === card.id && item.kind === card.kind)
+      return draft
+        ? {
+            ...card,
+            draft: draft.draft,
+            continuation: draft.continuation,
+            position: draft.position,
+            title: draft.title,
+            cover: draft.cover ?? card.cover,
+            preview: draft.preview ?? card.preview,
+          }
+        : card
+    })
+    .concat(
+      local.cards.filter(
+        (card) =>
+          !remote.cards.some((item) => item.id === card.id) &&
+          !remote.removedCardIDs.includes(card.id) &&
+          !card.taskLinks.length,
+      ),
+    )
+  const document: BoardDocument = {
+    ...remote,
+    cards,
+    viewport: local.viewport,
+    draftEdges: [],
+    groups: local.groups
+      .map((group) => ({ ...group, cardIDs: group.cardIDs.filter((id) => cards.some((card) => card.id === id)) }))
+      .filter((group) => group.cardIDs.length),
+    canvasCover:
+      local.canvasCover && cards.some((card) => card.id === local.canvasCover?.cardID)
+        ? local.canvasCover
+        : remote.canvasCover,
+  }
+  const candidates = [
+    ...local.draftEdges,
+    ...remote.draftEdges.filter((edge) => !local.cards.some((card) => card.id === edge.targetID)),
+  ]
+  candidates.forEach((edge) => {
+    if (!boardEdgeError(document, edge.sourceID, edge.targetID, edge.role, edge.purpose, edge.reference))
+      document.draftEdges.push(edge)
+  })
+  return document
+}
+
+export function newBoardCard(id: string, kind: BoardCard["kind"], position = { x: 0, y: 0 }): BoardCard {
+  return {
+    id,
+    kind,
+    title: kind === "image" ? "图片" : "视频",
+    position,
+    draft: { prompt: "", settings: BoardSettings.parse({}), assets: [] },
+    taskLinks: [],
+  }
+}
+
+export function boardCardMediaRef(card: BoardCard) {
+  return card.uploadedImage
+    ? { generationID: "", mediaID: card.uploadedImage.id }
+    : (card.mediaSource ?? card.preview ?? card.cover ?? card.initialMedia)
+}
+
+export function uniqueBoardReferences(references: BoardReference[]) {
+  return references.filter(
+    (ref, index) =>
+      references.findIndex(
+        (item) =>
+          item.sourceID === ref.sourceID &&
+          item.generationID === ref.generationID &&
+          item.mediaID === ref.mediaID &&
+          item.role === ref.role,
+      ) === index,
+  )
+}
+
+export function boardReferenceLimit(styleModel: string) {
+  return styleModel.startsWith("seedream-") ? 4 : styleModel === "qwen" ? 3 : 1
+}
+
+export const BOARD_VIDEO_REFERENCE_LIMIT = 4
+
+export function boardReferenceActive(kind: BoardCard["kind"], settings: BoardSettings, role: string) {
+  if (kind !== "video" || !settings.videoInputMode) return true
+  return settings.videoInputMode === "multi-reference" ? role === "reference" : role !== "reference"
+}
+
+export function boardEdgeRole(
+  kind: BoardCard["kind"],
+  settings: BoardSettings,
+  edge: Pick<BoardEdge, "role" | "reference">,
+) {
+  return kind === "video" && edge.reference && settings.videoInputMode === "multi-reference" ? "reference" : edge.role
+}
+
+export function boardGenerationError(kind: BoardCard["kind"], snapshot: BoardSnapshot) {
+  if (snapshot.operation) {
+    const name = boardImageOperationName(snapshot.operation.capability)
+    if (kind !== "image") return `${name}只能生成图片卡片`
+    if (snapshot.references.length || snapshot.settings.count !== 1) return `${name}仅支持单张源图`
+    if (snapshot.operation.capability === "image.outpaint") {
+      if (!snapshot.prompt.trim() || snapshot.prompt.length > 2000) return "请输入不超过 2000 字的扩图提示词"
+      if (
+        Math.min(snapshot.operation.sourceWidth, snapshot.operation.sourceHeight) < 300 ||
+        Math.max(snapshot.operation.sourceWidth, snapshot.operation.sourceHeight) > 7500
+      )
+        return "扩图源图尺寸不符合要求"
+      return studioOutpaintMetricsError(snapshot.operation)
+    }
+    if (snapshot.operation.capability === "image.inpaint")
+      return !snapshot.prompt.trim() || snapshot.prompt.length > 2000 ? "请输入不超过 2000 字的重绘提示词" : undefined
+    if (
+      snapshot.prompt !==
+      (snapshot.operation.capability === "image.upscale" ? BOARD_UPSCALE_PROMPT : BOARD_CUTOUT_PROMPT)
+    )
+      return `${name}任务提示词不一致`
+    return
+  }
+  const settings = snapshot.settings
+  const unavailableModelMessage = kind === "image" && studioModelUnavailableMessage(settings.styleModel)
+  if (unavailableModelMessage) return unavailableModelMessage
+  if (
+    kind === "image" &&
+    settings.isCustom &&
+    !isStudioCustomSizeValid(settings.styleModel, settings.width, settings.height)
+  )
+    return "自定义尺寸不完整或不符合模型要求"
+  if (
+    snapshot.references.length >
+    (kind === "video" ? BOARD_VIDEO_REFERENCE_LIMIT : boardReferenceLimit(settings.styleModel))
+  )
+    return "参考图数量超过模型上限"
+  if (snapshot.references.some((ref) => !boardReferenceActive(kind, settings, ref.role)))
+    return "参考图与当前视频输入模式不匹配"
+  if (
+    kind === "video" &&
+    ["firstFrame", "lastFrame"].some((role) => snapshot.references.filter((ref) => ref.role === role).length > 1)
+  )
+    return "每个首尾帧槽位仅支持一张图片"
+  if (
+    kind === "video" &&
+    snapshot.references.some((ref) => ref.role === "lastFrame") &&
+    !snapshot.references.some((ref) => ref.role === "firstFrame" || ref.role === "reference")
+  )
+    return "请先添加首帧图片"
+  if (kind === "video" && settings.quality === "4k" && settings.count !== 1) return "4K 视频仅支持一次生成一份"
+  if (!snapshot.prompt.trim()) return "请输入提示词"
+}
+
+export function boardDraftReferences(
+  document: BoardDocument,
+  targetID: string,
+  coverURL: (source: BoardCard | undefined) => string | undefined,
+): BoardReference[] {
+  const target = document.cards.find((card) => card.id === targetID)
+  if (!target) return []
+  const references = uniqueBoardReferences([
+    ...(target.draft.references ?? [])
+      .map((reference) => ({
+        ...reference,
+        role: boardEdgeRole(target.kind, target.draft.settings, { role: reference.role, reference }),
+      }))
+      .filter((reference) => boardReferenceActive(target.kind, target.draft.settings, reference.role)),
+    ...document.draftEdges
+      .filter(
+        (edge) =>
+          edge.purpose !== "derivation" &&
+          edge.targetID === targetID &&
+          boardReferenceActive(
+            target.kind,
+            target.draft.settings,
+            boardEdgeRole(target.kind, target.draft.settings, edge),
+          ),
+      )
+      .flatMap((edge) => {
+        if (edge.reference)
+          return [{ ...edge.reference, role: boardEdgeRole(target.kind, target.draft.settings, edge) }]
+        const source = document.cards.find((card) => card.id === edge.sourceID)
+        const image = coverURL(source)
+        const ref = source && boardCardMediaRef(source)
+        return source && ref && image
+          ? [
+              {
+                sourceID: source.id,
+                generationID: ref.generationID,
+                mediaID: ref.mediaID,
+                title: source.title,
+                image,
+                role: edge.role,
+              },
+            ]
+          : []
+      }),
+    ...target.draft.assets
+      .filter((asset) => boardReferenceActive(target.kind, target.draft.settings, asset.role))
+      .map((asset) => ({
+        sourceID: `upload:${asset.id}`,
+        generationID: "",
+        mediaID: asset.id,
+        title: asset.name,
+        image: asset.url,
+        role: asset.role,
+      })),
+  ])
+  if (
+    target.kind !== "image" ||
+    target.draft.references !== undefined ||
+    target.operation ||
+    document.draftEdges.some((edge) => edge.targetID === targetID && edge.purpose !== "derivation")
+  )
+    return references
+  const ref = boardCardMediaRef(target)
+  const image = ref && coverURL(target)
+  return ref && image
+    ? uniqueBoardReferences([
+        {
+          sourceID: target.id,
+          generationID: ref.generationID,
+          mediaID: ref.mediaID,
+          title: target.title,
+          image,
+          role: "reference",
+        },
+        ...references,
+      ])
+    : references
+}
+
+export function boardFrameSourceCount(document: BoardDocument, cardID: string, role: string) {
+  return (
+    document.draftEdges.filter((edge) => edge.targetID === cardID && edge.role === role).length +
+    (document.cards.find((card) => card.id === cardID)?.draft.references?.filter((reference) => reference.role === role)
+      .length ?? 0) +
+    (document.cards.find((card) => card.id === cardID)?.draft.assets.filter((asset) => asset.role === role).length ?? 0)
+  )
+}
+
+export function boardEdgeError(
+  document: BoardDocument,
+  sourceID: string,
+  targetID: string,
+  role = "reference",
+  purpose?: "derivation",
+  reference?: BoardReference,
+) {
+  if (sourceID === targetID) return "不能连接到自身"
+  const source = document.cards.find((card) => card.id === sourceID)
+  const target = document.cards.find((card) => card.id === targetID)
+  if (source?.kind !== "image") return "请选择有效的上游图片封面"
+  if (!target) return "目标卡片不存在"
+  if (target.uploadedImage) return "上传图片卡片不接受输入连线"
+  if (target.mediaSource) return "结果素材不接受输入连线"
+  if (reference && (purpose || target.kind !== "video" || reference.sourceID !== sourceID || reference.role !== role))
+    return "固定引用与连线不一致"
+  if (purpose === "derivation" && target.operation?.source.sourceID !== sourceID) return "派生连线与任务来源不一致"
+  if (purpose !== "derivation" && target.operation) return "派生卡片不接受参考图连线"
+  if (target.kind === "image" && role !== "reference") return "图片卡片仅支持参考图"
+  if (
+    document.draftEdges.some((edge) => edge.sourceID === sourceID && edge.targetID === targetID && edge.role === role)
+  )
+    return "参考连接已存在"
+  if (role !== "reference" && boardFrameSourceCount(document, targetID, role)) return "该帧已有引用，请先移除"
+  const visited = new Set<string>()
+  const reaches = (id: string): boolean => {
+    if (id === sourceID) return true
+    if (visited.has(id)) return false
+    visited.add(id)
+    return document.draftEdges.filter((edge) => edge.sourceID === id).some((edge) => reaches(edge.targetID))
+  }
+  if (reaches(targetID)) return "不能创建循环连接"
+}
