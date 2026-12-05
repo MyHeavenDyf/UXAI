@@ -26,7 +26,7 @@ import { tracker } from "@/utils/tracker"
 import { StudioDetails, StudioEmptyState } from "./studio-conversation"
 import { StudioVideoPlayer } from "./studio-video-player"
 import { getImageOrientation, isVideoMedia } from "./studio-shared"
-import { resolveStudioThumbnailUrl } from "./studio-media"
+import { resolveStudioMediaUrl, resolveStudioThumbnailUrl } from "./studio-media"
 import { useServer } from "@/context/server"
 import type { StudioGenerationResult, StudioImage } from "./types"
 
@@ -235,12 +235,16 @@ export function StudioHistoryGallery(props: {
     })
   }
 
+  function mediaUrl(item: HistoryMedia) {
+    return resolveStudioMediaUrl({ value: item.url, sdkUrl: props.globalSDK.url, directory: props.directory }) ?? item.url
+  }
+
   async function downloadDetailMedia() {
     const item = detailItem()
     if (!item || state.downloading) return
     setState("downloading", true)
     try {
-      const source = item.url
+      const source = mediaUrl(item)
       const fallbackMime = item.kind === "video" ? "video/mp4" : "image/png"
       const prepared = await prepareStudioMediaDownload({ source, fallbackMime })
       tracker.interaction({
@@ -495,7 +499,7 @@ export function StudioHistoryGallery(props: {
     try {
       // 限制并发 + 单项超时，避免一次性把所有媒体的字节读进内存、或单个请求挂起拖垮整批。
       const prepared = await mapWithConcurrency(items, DOWNLOAD_CONCURRENCY, async (item) => {
-        const source = item.url
+        const source = mediaUrl(item)
         const fallbackMime = item.kind === "video" ? "video/mp4" : "image/png"
         const controller = new AbortController()
         const timer = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS)
@@ -807,8 +811,8 @@ export function StudioHistoryGallery(props: {
                               image={{
                                 id: item.id,
                                 kind: item.kind,
-                                url: item.url,
-                                remoteUrl: item.url,
+                                url: mediaUrl(item),
+                                remoteUrl: mediaUrl(item),
                                 // DB 里存的是相对路径 `.octo/<sid>/thumbnails/...`,
                                 // 不经 /artifact/serve 直接当 <img src> 会被浏览器解析成
                                 // `http://host/.octo/...` 而 404；这里解析为 serve URL,
@@ -873,13 +877,13 @@ export function StudioHistoryGallery(props: {
             <div class="studio-history-detail-stage">
               <div class="studio-canvas-image-wrapper">
                 <Show when={detailItem()}>{(item) => {
-                  const image = (): StudioImage => ({ id: item().id, kind: item().kind, url: item().url, remoteUrl: item().url })
+                  const image = (): StudioImage => ({ id: item().id, kind: item().kind, url: mediaUrl(item()), remoteUrl: mediaUrl(item()) })
                   return (
                     <Show
                       when={isVideoMedia(image())}
-                      fallback={<HistoryPreviewImage src={item().url} fallbackSrc={previewFallback(item())} class={`studio-canvas-image ${getImageOrientation(image())}`} onClick={() => { tracker.interaction({ module: "studio", name: "history-fullscreen-open" }); setFullscreenItem(item()) }} />}
+                      fallback={<HistoryPreviewImage src={mediaUrl(item())} fallbackSrc={previewFallback(item())} class={`studio-canvas-image ${getImageOrientation(image())}`} onClick={() => { tracker.interaction({ module: "studio", name: "history-fullscreen-open" }); setFullscreenItem(item()) }} />}
                     >
-                      <StudioVideoPlayer src={item().url} poster={previewFallback(item())} mount={props.fullscreenMount ?? (() => document.body)} />
+                      <StudioVideoPlayer src={mediaUrl(item())} poster={previewFallback(item())} mount={props.fullscreenMount ?? (() => document.body)} />
                     </Show>
                   )
                 }}</Show>
@@ -983,7 +987,7 @@ export function StudioHistoryGallery(props: {
                   <path d="M18 6L6 18M6 6l12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
                 </svg>
               </button>
-              <HistoryPreviewImage src={item().url} fallbackSrc={previewFallback(item())} class="studio-fullscreen-image" />
+              <HistoryPreviewImage src={mediaUrl(item())} fallbackSrc={previewFallback(item())} class="studio-fullscreen-image" />
             </div>
           </Portal>
         )}

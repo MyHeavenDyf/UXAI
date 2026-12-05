@@ -107,6 +107,7 @@ import { loadSkillsFromPanel } from "@/utils/skill-config"
 import { lookupDisplayName, type SkillConfig } from "../make/components/skill-config-types"
 import { isContextEstimateForMessage, isContextEstimateForModel, resolveContextEstimateModel, getSessionContextMetrics } from "@/components/session/session-context-metrics"
 import { showOctoToast } from "../make/components/octo-toast"
+import { createVoiceInput, VoiceInputButton, VoiceWave } from "../make/components/voice-input"
 import { sessionErrorMessage } from "@/utils/session-delete"
 import {
   insightContextCommandName,
@@ -998,6 +999,14 @@ function InsightContent() {
       pmRefConv?.focus()
     })
   }
+  // 语音听写(与 design 页同一套组件;转写文本插入当前存活编辑器,页面各自实例、数据隔离)
+  const voice = createVoiceInput({
+    getTarget: () => (pmRefWelcome?.isAlive() ? pmRefWelcome : pmRefConv?.isAlive() ? pmRefConv : undefined),
+  })
+  // 切换 session 时停止上一个 session 的听写,避免语音文本落进新会话输入框
+  createEffect(on(() => params.id, () => {
+    voice.stop()
+  }))
   // 技能面板数据:平台(octo_insight)+ 自定义(common),挂载时预加载以支持新建会话自动注入。
   const [insightSkills, setInsightSkills] = createSignal<{ platform: MentionSkill[]; custom: MentionSkill[] }>({
     platform: [],
@@ -2937,53 +2946,59 @@ function InsightContent() {
                       />
 
                       <div class="flex items-center gap-2 px-4 pb-4 relative z-10">
-                        <input
-                          ref={fileInputRef!}
-                          type="file"
-                          multiple
-                          class="hidden"
-                          accept={UPLOAD_ACCEPT}
-                          onChange={handleFileInputChange}
-                        />
-                        {renderAddonMenu()}
+                        <Show when={!voice.recording()}>
+                          <input
+                            ref={fileInputRef!}
+                            type="file"
+                            multiple
+                            class="hidden"
+                            accept={UPLOAD_ACCEPT}
+                            onChange={handleFileInputChange}
+                          />
+                          {renderAddonMenu()}
 
-                        <ModelSelectorPopover
-                          closeWhen={lastOpenedPopover() === "addon"}
-                          onOpen={() => setLastOpenedPopover("model")}
-                          onModelSelect={(model) => trackInsight("model-select", { sessionId: params.id, ...model })}
-                          model={local.model} riskDialog={MakeModelRiskDialog}
-                          triggerAs="button"
-                          triggerProps={{
-                            class: `${MODEL_TRIGGER_BASE_CLASS} max-w-[200px]`,
-                            "data-action": "prompt-model",
-                          }}
-                          onClose={() => focusComposer()}
-                        >
-                          {/* 不渲染 ProviderIcon:内网自部署的 provider id 不在 ui sprite 内会落到
-                              synthetic 占位图标,跟 UXAI chat 一致(屏蔽 icon 只显示模型名)。 */}
-                          <ModelTriggerLabel model={local.model} />
-                        </ModelSelectorPopover>
+                          <ModelSelectorPopover
+                            closeWhen={lastOpenedPopover() === "addon"}
+                            onOpen={() => setLastOpenedPopover("model")}
+                            onModelSelect={(model) => trackInsight("model-select", { sessionId: params.id, ...model })}
+                            model={local.model} riskDialog={MakeModelRiskDialog}
+                            triggerAs="button"
+                            triggerProps={{
+                              class: `${MODEL_TRIGGER_BASE_CLASS} max-w-[200px]`,
+                              "data-action": "prompt-model",
+                            }}
+                            onClose={() => focusComposer()}
+                          >
+                            {/* 不渲染 ProviderIcon:内网自部署的 provider id 不在 ui sprite 内会落到
+                                synthetic 占位图标,跟 UXAI chat 一致(屏蔽 icon 只显示模型名)。 */}
+                            <ModelTriggerLabel model={local.model} />
+                          </ModelSelectorPopover>
+                        </Show>
+                        <VoiceWave input={voice} />
 
-                        <button
-                          type="button"
-                          onClick={() => stopping() ? void handleAbort() : void handleSubmit("button")}
-                          disabled={sendDisabled()}
-                          title={stopping() ? "停止生成" : ((hasUploadingAttachments() || assetsPending()) ? "请等待附件或资产导入完成" : (isWorking() ? "LLM 响应中,发送会进入排队" : undefined))}
-                          class="flex-shrink-0 ml-auto"
-                          style={{
-                            "width": "32px",
-                            "height": "32px",
-                            "border-radius": "50%",
-                            "background-image": stopping() ? "url(/pauseIcon.svg)" : "url(/IconSend-blue.svg)",
-                            "background-size": "48.4px auto",
-                            "background-position": "-8px -3.5px",
-                            "background-repeat": "no-repeat",
-                            "background-color": "transparent",
-                            "border": "none",
-                            "opacity": sendDisabled() ? "0.6" : "1",
-                            "cursor": sendDisabled() ? "not-allowed" : "pointer",
-                          }}
-                        />
+                        <div class="flex items-center gap-1 flex-shrink-0 relative ml-auto">
+                          <VoiceInputButton input={voice} />
+                          <button
+                            type="button"
+                            onClick={() => stopping() ? void handleAbort() : void handleSubmit("button")}
+                            disabled={sendDisabled()}
+                            title={stopping() ? "停止生成" : ((hasUploadingAttachments() || assetsPending()) ? "请等待附件或资产导入完成" : (isWorking() ? "LLM 响应中,发送会进入排队" : undefined))}
+                            class="flex-shrink-0"
+                            style={{
+                              "width": "32px",
+                              "height": "32px",
+                              "border-radius": "50%",
+                              "background-image": stopping() ? "url(/pauseIcon.svg)" : "url(/IconSend-blue.svg)",
+                              "background-size": "48.4px auto",
+                              "background-position": "-8px -3.5px",
+                              "background-repeat": "no-repeat",
+                              "background-color": "transparent",
+                              "border": "none",
+                              "opacity": sendDisabled() ? "0.6" : "1",
+                              "cursor": sendDisabled() ? "not-allowed" : "pointer",
+                            }}
+                          />
+                        </div>
                       </div>
                     </div>
                     <Show when={local.model.current()?.isExternal}>
@@ -3181,55 +3196,61 @@ function InsightContent() {
                     onPaste={handlePaste}
                   />
 
-                  <div class="flex items-center gap-2 px-4 pb-4 relative z-10">
-                    <input
-                      ref={fileInputRef!}
-                      type="file"
-                      multiple
-                      class="hidden"
-                      accept={UPLOAD_ACCEPT}
-                      onChange={handleFileInputChange}
-                    />
-                    {renderAddonMenu()}
+                   <div class="flex items-center gap-2 px-4 pb-4 relative z-10">
+                     <Show when={!voice.recording()}>
+                       <input
+                         ref={fileInputRef!}
+                         type="file"
+                         multiple
+                         class="hidden"
+                         accept={UPLOAD_ACCEPT}
+                         onChange={handleFileInputChange}
+                       />
+                       {renderAddonMenu()}
 
-                    <ModelSelectorPopover
-                      closeWhen={lastOpenedPopover() === "addon"}
-                      onOpen={() => setLastOpenedPopover("model")}
-                      onModelSelect={(model) => trackInsight("model-select", { sessionId: params.id, ...model })}
-                      model={local.model} riskDialog={MakeModelRiskDialog}
-                      triggerAs="button"
-                      triggerProps={{
-                        class: `${MODEL_TRIGGER_BASE_CLASS} max-w-[200px]`,
-                        "data-action": "prompt-model",
-                      }}
-                      onClose={() => focusComposer()}
-                    >
-                      {/* 不渲染 ProviderIcon:内网自部署的 provider id 不在 ui sprite 内会落到
-                          synthetic 占位图标,跟 UXAI chat 一致(屏蔽 icon 只显示模型名)。 */}
-                      <ModelTriggerLabel model={local.model} />
-                    </ModelSelectorPopover>
+                       <ModelSelectorPopover
+                         closeWhen={lastOpenedPopover() === "addon"}
+                         onOpen={() => setLastOpenedPopover("model")}
+                         onModelSelect={(model) => trackInsight("model-select", { sessionId: params.id, ...model })}
+                         model={local.model} riskDialog={MakeModelRiskDialog}
+                         triggerAs="button"
+                         triggerProps={{
+                           class: `${MODEL_TRIGGER_BASE_CLASS} max-w-[200px]`,
+                           "data-action": "prompt-model",
+                         }}
+                         onClose={() => focusComposer()}
+                       >
+                         {/* 不渲染 ProviderIcon:内网自部署的 provider id 不在 ui sprite 内会落到
+                             synthetic 占位图标,跟 UXAI chat 一致(屏蔽 icon 只显示模型名)。 */}
+                         <ModelTriggerLabel model={local.model} />
+                       </ModelSelectorPopover>
+                     </Show>
+                     <VoiceWave input={voice} />
 
-                    <button
-                      type="button"
-                      onClick={() => stopping() ? void handleAbort() : void handleSubmit()}
-                      disabled={sendDisabled()}
-                      title={stopping() ? "停止生成" : ((hasUploadingAttachments() || assetsPending()) ? "请等待附件或资产导入完成" : (isWorking() ? "LLM 响应中,发送会进入排队" : undefined))}
-                      class="flex-shrink-0 ml-auto"
-                      style={{
-                        "width": "32px",
-                        "height": "32px",
-                        "border-radius": "50%",
-                        "background-image": stopping() ? "url(/pauseIcon.svg)" : "url(/IconSend-blue.svg)",
-                        "background-size": "48.4px auto",
-                        "background-position": "-8px -3.5px",
-                        "background-repeat": "no-repeat",
-                        "background-color": "transparent",
-                        "border": "none",
-                        "opacity": sendDisabled() ? "0.6" : "1",
-                        "cursor": sendDisabled() ? "not-allowed" : "pointer",
-                      }}
-                    />
-                  </div>
+                     <div class="flex items-center gap-1 flex-shrink-0 relative ml-auto">
+                       <VoiceInputButton input={voice} />
+                       <button
+                         type="button"
+                         onClick={() => stopping() ? void handleAbort() : void handleSubmit()}
+                         disabled={sendDisabled()}
+                         title={stopping() ? "停止生成" : ((hasUploadingAttachments() || assetsPending()) ? "请等待附件或资产导入完成" : (isWorking() ? "LLM 响应中,发送会进入排队" : undefined))}
+                         class="flex-shrink-0"
+                         style={{
+                           "width": "32px",
+                           "height": "32px",
+                           "border-radius": "50%",
+                           "background-image": stopping() ? "url(/pauseIcon.svg)" : "url(/IconSend-blue.svg)",
+                           "background-size": "48.4px auto",
+                           "background-position": "-8px -3.5px",
+                           "background-repeat": "no-repeat",
+                           "background-color": "transparent",
+                           "border": "none",
+                           "opacity": sendDisabled() ? "0.6" : "1",
+                           "cursor": sendDisabled() ? "not-allowed" : "pointer",
+                         }}
+                       />
+                     </div>
+                   </div>
                 </div>
                 <Show when={local.model.current()?.isExternal}>
                   <ComplianceNotice />

@@ -7,6 +7,7 @@ import { AddonMenu } from "./components/addon-menu"
 import { DesignStrategyIcon } from "./components/addon-menu/icons"
 import { encodeAssetUrl, getAssetDisplayName, hasAssetParseSource, isAssetArchiveDocPath, joinUrl } from "./components/addon-menu/asset-library"
 import { showOctoToast } from "./components/octo-toast"
+import { createVoiceInput, VoiceInputButton, VoiceWave } from "./components/voice-input"
 import { type PanelSkill, type SkillConfig, lookupDisplayName } from "./components/skill-config-types"
 import { loadSkillsFromPanel } from "@/utils/skill-config"
 import { lastSessionUserMessage, syncSessionModel } from "@/pages/session/session-model-helpers"
@@ -54,6 +55,8 @@ import { useGlobalSync } from "@/context/global-sync"
 import { dropSessionCaches } from "@/context/global-sync/session-cache"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { SDKProvider, useSDK } from "@/context/sdk"
+import { Identifier } from "@/utils/id"
+import { captureSourceSnapshot, redactDeliveryError, type SourceBaseline } from "./utils/fastui-delivery-notice"
 import { SyncProvider, useSync } from "@/context/sync"
 
 import { LocalProvider, useLocal } from "@/context/local"
@@ -142,7 +145,7 @@ import { scanPatternMatchFromMessages, scanModuleListFromMessages, isPatternSubC
 import { fastuiPreviewUrl, fastuiTargetOf, hasFastuiProject, isLocalPreviewUrl, parseFastuiPreview, absoluteLinkPath } from "./utils/fastui-export"
 import { isVisibleUserMessage, isHiddenCompactionTurn, isHiddenTaskPromptMessage } from "./utils/visible-message"
 import { createReportedSet } from "./utils/track-dedup"
-import { uploadZipPackage, codeArchiveDedupKey, pageArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
+import { uploadZipPackage, sendFastuiDeliveryNotification, codeArchiveDedupKey, pageArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
 import { isAssetLibraryLoggedIn } from "./utils/asset-upload"
 import { createIndexHtmlZip } from "./utils/html-assets-zip"
 import { getSubtypeConfig } from "./utils/subtype-config"
@@ -161,6 +164,8 @@ const planTrackReported = createReportedSet("octo:make:design-plan-reported")
 // 自动归档：已上传产物去重（key = card.id，localStorage 持久化——InsightTurn 重挂载/
 // 刷新/切 session 后 auto-save effect 会重跑，防止同一产物重复上传）
 const autoArchiveReported = createReportedSet("octo:make:auto-archived")
+const fastuiNotificationReported = createReportedSet("octo:make:fastui-notification-reported")
+const fastuiNotificationsInFlight = new Set<string>()
 
 export default function MakePage() {
   const layout = useLayout()
@@ -209,6 +214,35 @@ function MakeContent() {
   const ml = useMakeLayout()
   const language = useLanguage()
   const settings = useSettings()
+  onMount(() => console.info("[Design 交付通知] 00 Design 已加载 Semi 分步日志"))
+  const baselines = new Map<string, SourceBaseline>()
+  async function prepareDelivery(sessionId: string, workspaceDir?: string) {
+    const snapshot = getDesktopApi()?.fastuiSourceSnapshot
+    if (!workspaceDir || !snapshot || !settings.general.cloudSyncPush()) return
+    const started = Date.now()
+    const projects = await captureSourceSnapshot(() => snapshot({ workspaceDir, sessionId }))
+    if (!projects) {
+      console.warn("[Design 交付通知] 00 读取源码基线失败或超时，跳过本轮磁盘比对")
+      return
+    }
+    const messageID = Identifier.ascending("message")
+    if (baselines.size >= 32) baselines.delete(baselines.keys().next().value!)
+    baselines.set(messageID, { started, projects })
+    console.info("[Design 交付通知]", sessionId + ":" + messageID, "00 源码基线工程数=" + projects.length)
+    return messageID
+  }
+  const fastuiNotification = {
+    baseline: (id: string) => baselines.get(id),
+    messages: async (sessionID: string) => {
+      const result = await sdk.client.session.messages({ sessionID })
+      if (!result.data) throw new Error("子任务消息不可用")
+      return result.data
+    },
+    // 只处理打开 Design 后完成的轮次，避免浏览历史对话时补发。
+    since: Date.now(),
+    enabled: () => settings.general.cloudSyncPush(),
+    send: handleFastuiNotification,
+  }
   const dialog = useDialog()
   const globalSync = useGlobalSync()
   const globalSDK = useGlobalSDK()
@@ -1914,8 +1948,8 @@ const sessionMessagesLoaded = createMemo(() => {
   const [slashState, setSlashState] = createSignal<{ query: string; cursor: number } | null>(null)
   const [slashIndex, setSlashIndex] = createSignal(0)
   let textareaRef!: HTMLTextAreaElement
-  let proseMirrorRef1: { getText: () => string; getMentions: () => MentionAttrs[]; getDocJSON: () => any; clear: () => void; insertText: (text: string) => void; replaceSlashCommand: (text: string) => void; insertMention: (selection: MentionSelection) => void; removeMention: (selection: MentionSelection) => void; updateMentionPath: (id: string, path: string) => void; isAlive: () => boolean; replaceDoc: (json: any) => void; appendDoc: (json: any, prefix?: string) => void; closeMention: () => void } | undefined
-  let proseMirrorRef2: { getText: () => string; getMentions: () => MentionAttrs[]; getDocJSON: () => any; clear: () => void; insertText: (text: string) => void; replaceSlashCommand: (text: string) => void; insertMention: (selection: MentionSelection) => void; removeMention: (selection: MentionSelection) => void; updateMentionPath: (id: string, path: string) => void; isAlive: () => boolean; replaceDoc: (json: any) => void; appendDoc: (json: any, prefix?: string) => void; closeMention: () => void } | undefined
+  let proseMirrorRef1: { getText: () => string; getMentions: () => MentionAttrs[]; getDocJSON: () => any; clear: () => void; insertText: (text: string) => void; replaceSlashCommand: (text: string) => void; insertMention: (selection: MentionSelection) => void; removeMention: (selection: MentionSelection) => void; updateMentionPath: (id: string, path: string) => void; isAlive: () => boolean; replaceDoc: (json: any) => void; appendDoc: (json: any, prefix?: string) => void; closeMention: () => void; focus: () => void } | undefined
+  let proseMirrorRef2: { getText: () => string; getMentions: () => MentionAttrs[]; getDocJSON: () => any; clear: () => void; insertText: (text: string) => void; replaceSlashCommand: (text: string) => void; insertMention: (selection: MentionSelection) => void; removeMention: (selection: MentionSelection) => void; updateMentionPath: (id: string, path: string) => void; isAlive: () => boolean; replaceDoc: (json: any) => void; appendDoc: (json: any, prefix?: string) => void; closeMention: () => void; focus: () => void } | undefined
 
   // ── Mention (@) Popover State ──
   const [mentionState, setMentionState] = createSignal<{ query: string; cursor: number } | null>(null)
@@ -2674,6 +2708,34 @@ const sessionMessagesLoaded = createMemo(() => {
     } else {
       showOctoToast({ title: "自动同步云端失败", description: result.message })
     }
+  }
+
+  function handleFastuiNotification(sessionID: string, key: string) {
+    const log = (stage: string) => console.info("[Design 交付通知]", key, stage)
+    if (!fastuiNotification.enabled()) return log("07 跳过：推送已关闭")
+    if (fastuiNotificationReported.has(key)) return log("07 跳过：本轮已提交")
+    if (fastuiNotificationsInFlight.has(key)) return log("07 跳过：本轮正在发送")
+    log("07 去重通过")
+    fastuiNotificationsInFlight.add(key)
+    void (async () => {
+      try {
+        const sessionTitle = sessionDisplayTitle(archiveRootSid(sessionID))
+        const result = await sendFastuiDeliveryNotification(sessionTitle, log)
+        if (!result.success) {
+          console.warn("[Design 交付通知]", key, "12 通知失败，详情见页面提示")
+          showOctoToast({ title: "交付通知推送失败", description: redactDeliveryError(result.message) })
+          return
+        }
+        fastuiNotificationReported.add(key)
+        log("12 服务端已受理，本轮已记录")
+        showOctoToast({ title: "交付通知已提交", description: "代码交付完成" })
+      } catch (error) {
+        console.warn("[Design 交付通知]", key, "12 通知流程异常，详情见页面提示")
+        showOctoToast({ title: "交付通知推送失败", description: redactDeliveryError(error instanceof Error ? error.message : String(error)) })
+      } finally {
+        fastuiNotificationsInFlight.delete(key)
+      }
+    })()
   }
 
   /** html 产物自动落盘后回调（insight-turn onHtmlArtifactSaved）：
@@ -4489,6 +4551,7 @@ const sessionMessagesLoaded = createMemo(() => {
           })
 
           const ok = await executeSessionCommand({
+            messageID: await prepareDelivery(sessionId, baseDir),
             sessionID: sessionId,
             command: seg.cmd,
             arguments: seg.args,
@@ -4577,6 +4640,7 @@ const sessionMessagesLoaded = createMemo(() => {
       // fire-and-forget + .catch:sendMessage 立即返回,handleSubmit 的 finally 把 sending 重置,
       // 模型回复期间靠 effectiveBusy() (handleSubmit 入口处 early-return) 防重入。
       void sdk.client.session.prompt({
+        messageID: await prepareDelivery(sessionId, baseDir),
         sessionID: sessionId,
         agent: sessionId === activePlanSessionId() ? "octo_make_plan" : sessionId === activePatternSessionId() ? "ict_pattern" : "octo_make",
         ...(modelKey ? { model: modelKey } : {}),
@@ -6497,6 +6561,14 @@ const sessionMessagesLoaded = createMemo(() => {
 
   const inputDisabled = () => sending() || !activeModelKey() || !!questionRequest() || !!permissionRequest()
 
+  const voice = createVoiceInput({
+    getTarget: () => getAliveEditor(),
+    disabled: () => inputDisabled(),
+  })
+  createEffect(on(() => params.id, () => {
+    voice.stop()
+  }))
+
   return (
     <DataProvider data={sync.data} directory={sdk.directory || ""}>
       <div
@@ -6803,19 +6875,20 @@ onPreview={(url) => {
                     </div>
                     <div class="flex items-center justify-between px-4 pb-4 relative z-10 overflow-hidden">
                       <div class="flex items-center gap-1 min-w-0">
-                        <span class="hidden">
-                          <TemplatePicker
-                            onSelect={(content) => setPrompt((prev) => prev ? prev + "\n\n" + content : content)}
-                          />
-                        </span>
-                        <input
-                          ref={fileInputRef!}
-                          type="file"
-                          multiple
-                          class="hidden"
-                          accept="*/*"
-                          onChange={handleFileInputChange}
-                        />
+                        <Show when={!voice.recording()}>
+                          <span class="hidden">
+                           <TemplatePicker
+                             onSelect={(content) => setPrompt((prev) => prev ? prev + "\n\n" + content : content)}
+                           />
+                         </span>
+                         <input
+                           ref={fileInputRef!}
+                           type="file"
+                           multiple
+                           class="hidden"
+                           accept="*/*"
+                           onChange={handleFileInputChange}
+                         />
                         <AddonMenu
                           closeWhen={lastOpenedPopover() === "model"}
                           onOpen={() => setLastOpenedPopover("addon")}
@@ -6901,24 +6974,29 @@ onPreview={(url) => {
                                getDesktopApi()?.setDesignSystemSkillConfig?.(label ?? DESIGN_SYSTEM_NONE)?.catch((err) =>
                                  console.warn("[MakePage] setDesignSystemSkillConfig failed", err)
                                )
-                               tracker.interaction({ module: "design", name: "select-design-system", extend: JSON.stringify({ designSystem: label ?? "none" }) })
-                             }}
+                                tracker.interaction({ module: "design", name: "select-design-system", extend: JSON.stringify({ designSystem: label ?? "none" }) })
+                              }}
+                             />
+                         </Show>
+                      </div>
+                         <VoiceWave input={voice} />
+                            <div class="flex items-center gap-1 flex-shrink-0 relative">
+                           <VoiceInputButton input={voice} disabled={inputDisabled()} />
+                             <IconButton
+                               data-action="prompt-submit"
+                              type="submit"
+                              icon={effectiveBusy() ? "stop" : "arrow-up"}
+                              class="ml-1 size-8"
+                              onClick={effectiveBusy() ? () => void halt() : () => void handleSubmit()}
+                              disabled={!effectiveBusy() && (!prompt().trim() || inputDisabled())}
+                              aria-label={
+                                effectiveBusy()
+                                  ? "停止生成"
+                                  : undefined
+                              }
                             />
                           </div>
-  <IconButton
-                           data-action="prompt-submit"
-                          type="submit"
-                          icon={effectiveBusy() ? "stop" : "arrow-up"}
-                         class="size-8 flex-shrink-0"
-                         onClick={effectiveBusy() ? () => void halt() : () => void handleSubmit()}
-                         disabled={!effectiveBusy() && (!prompt().trim() || inputDisabled())}
-                         aria-label={
-                           effectiveBusy()
-                             ? "停止生成"
-                             : undefined
-                         }
-/>
-                    </div>
+                     </div>
                    </div>
                    <Show when={local.model.current()?.isExternal}>
                      <ComplianceNotice />
@@ -7035,6 +7113,7 @@ onPreview={(url) => {
                         onRegenerateMessage={() => handleRegenerateMessage(userMessages()[0])}
                         onArtifactSaved={recordArtifactInit}
                         onHtmlArtifactSaved={handleHtmlArtifactSaved}
+                        fastuiNotification={fastuiNotification}
                         onGtsLinkArtifact={handleGtsLinkArtifact}
                         onPageLinkArtifact={handlePageLinkArtifact}
                       />
@@ -7081,6 +7160,7 @@ onPreview={(url) => {
                             onRegenerateMessage={() => handleRegenerateMessage(msg)}
                             onArtifactSaved={recordArtifactInit}
                             onHtmlArtifactSaved={handleHtmlArtifactSaved}
+                            fastuiNotification={fastuiNotification}
                             onGtsLinkArtifact={handleGtsLinkArtifact}
                             onPageLinkArtifact={handlePageLinkArtifact}
                           />
@@ -7271,14 +7351,15 @@ onPreview={(url) => {
                        onUpdateMentionPath={handleAddonUpdateMentionPath}
                        onFileMentionInsert={(sel) => void compressMentionImageIfNeeded(sel)}
                     />
-                  <div class="flex items-center justify-between px-4 pb-4 relative z-10 overflow-hidden">
-                      <div class="flex items-center gap-1 min-w-0">
-                        <span class="hidden">
-                          <TemplatePicker
-                            onSelect={(content) => setPrompt((prev) => prev ? prev + "\n\n" + content : content)}
-                          />
-                        </span>
-                      <input
+                   <div class="flex items-center justify-between px-4 pb-4 relative z-10 overflow-hidden">
+                        <div class="flex items-center gap-1 min-w-0">
+                        <Show when={!voice.recording()}>
+                         <span class="hidden">
+                           <TemplatePicker
+                             onSelect={(content) => setPrompt((prev) => prev ? prev + "\n\n" + content : content)}
+                           />
+                         </span>
+                       <input
                         ref={fileInputRef!}
                         type="file"
                         multiple
@@ -7363,27 +7444,32 @@ onPreview={(url) => {
                        >
                          <ModelTriggerLabel model={local.model} nameStyle="color: rgba(0, 0, 0, 0.9)" />
                        </ModelSelectorPopover>
-                       <DesignSystemSelector
-                         options={designSystemOptions()}
-                         selected={sessionDesignSystem()}
-                          displayOnly
-                        />
-                       </div>
- <IconButton
-                        data-action="prompt-submit"
-                       type="submit"
-                       icon={effectiveBusy() ? "stop" : "arrow-up"}
-                       variant="primary"
-                       class="size-8 flex-shrink-0"
-                       onClick={effectiveBusy() ? () => void halt() : () => void handleSubmit()}
-                       disabled={!effectiveBusy() && (!prompt().trim() || inputDisabled())}
-                       aria-label={
-                         effectiveBusy()
-                           ? "停止生成"
-                           : undefined
-                       }
-                     />
-                  </div>
+                        <DesignSystemSelector
+                          options={designSystemOptions()}
+                          selected={sessionDesignSystem()}
+                           displayOnly
+                         />
+                        </Show>
+                         </div>
+                         <VoiceWave input={voice} />
+                            <div class="flex items-center gap-1 flex-shrink-0 relative">
+                           <VoiceInputButton input={voice} disabled={inputDisabled()} />
+                           <IconButton
+                             data-action="prompt-submit"
+                            type="submit"
+                             icon={effectiveBusy() ? "stop" : "arrow-up"}
+                             variant="primary"
+                             class="ml-1 size-8"
+                            onClick={effectiveBusy() ? () => void halt() : () => void handleSubmit()}
+                            disabled={!effectiveBusy() && (!prompt().trim() || inputDisabled())}
+                            aria-label={
+                              effectiveBusy()
+                                ? "停止生成"
+                                : undefined
+                            }
+                          />
+                        </div>
+                   </div>
                 </div>
                 <Show when={local.model.current()?.isExternal}>
                   <ComplianceNotice />

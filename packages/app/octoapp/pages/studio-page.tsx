@@ -155,10 +155,10 @@ import { createPromptRecommendation } from "./studio/studio-prompt-recommendatio
 import { createExpansionReview, generateExpansion, type ExpansionReviews } from "./studio/studio-prompt-expansion-review"
 import { createStudioSessionData, isStudioSnapshotCancelled } from "./studio/studio-session-data"
 import { StudioSessionLoadState } from "./studio/studio-session-load-state"
+import { StudioEmptyWorkspace } from "./studio/studio-empty-workspace"
 import { createSessionThumbnailStore, extractStudioThumbnailMedia } from "./studio/session-thumbnail"
-import { isStudioThumbnailUrl, originalMediaSrc, resolveStudioMediaUrl } from "./studio/studio-media"
+import { isStudioThumbnailUrl, originalMediaSrc, resolveStudioMedia, resolveStudioMediaUrl } from "./studio/studio-media"
 import { stopStudioThumbnailQueue } from "./studio/studio-thumbnail-generation"
-import { getArtifactRelativePath, getArtifactServeUrl } from "./make/utils/artifact-file-api"
 import { IconSettings, IconSettings1 } from "@/pages/_shell/icons"
 
 const StudioBoard = lazy(() => import("./studio/board/studio-board"))
@@ -496,8 +496,8 @@ function StudioPageContent() {
     return imageSettingStore.styleModel
   }
   const setStyleModel = (v: string) => setImageSettingStore("styleModel", v)
-  createEffect(on(imageSettingStoreReady, (ready) => {
-    if (!ready) return
+  createEffect(() => {
+    if (!imageSettingStoreReady() || studioPermissionStatus() === "loading") return
     batch(() => {
       // Re-entering Studio with cached permission should preserve the selected model.
       if (
@@ -506,7 +506,7 @@ function StudioPageContent() {
       ) setStyleModel("qwen")
       setImageSettingStoreSanitized(true)
     })
-  }))
+  })
   const customWidth = () => recommendationSettings.current().customWidth
   const setCustomWidth = (v: number) => recommendationSettings.set("customWidth", v)
   const customHeight = () => recommendationSettings.current().customHeight
@@ -519,7 +519,7 @@ function StudioPageContent() {
   const [videoFrames, setVideoFrames] = createStore<{ first?: StudioAsset; last?: StudioAsset }>({})
   let reversePromptRunning = false
   let reversePromptController: AbortController | undefined
-  const [videoSettingStore, setVideoSettingStore] = persisted(
+  const [videoSettingStore, setVideoSettingStore, , videoSettingStoreReady] = persisted(
     Persist.global("studio.video.settings"),
     createStore({
       videoDuration: "5" as StudioVideoDuration,
@@ -542,7 +542,7 @@ function StudioPageContent() {
   }
   const isVideoFirstLastFrameInput = () => capability() === "video.generate" && videoInputMode() === "first-last-frame"
   const isVideoMultiReferenceInput = () => capability() === "video.generate" && videoInputMode() === "multi-reference"
-  const [videoAudioSettingStore, setVideoAudioSettingStore] = persisted(
+  const [videoAudioSettingStore, setVideoAudioSettingStore, , videoAudioSettingStoreReady] = persisted(
     Persist.global("studio.video.audio"),
     createStore({ enabled: false, seen: false }),
   )
@@ -1026,20 +1026,15 @@ function StudioPageContent() {
   }
 
   function normalizeImage(image: StudioImage): StudioImage {
-    const remoteUrl = image.remoteUrl ?? image.url
-    const thumbnailUrl = image.thumbnailStatus === "ready" && isStudioThumbnailUrl(image.thumbnailUrl)
-      ? resolveStudioMediaUrl({
-          value: image.thumbnailUrl,
-          sdkUrl: globalSDK.url,
-          directory: projectDir(),
-        })
+    const resolved = resolveStudioMedia({ image, sdkUrl: globalSDK.url, directory: projectDir() })
+    const thumbnailUrl = resolved.thumbnailStatus === "ready" && isStudioThumbnailUrl(resolved.thumbnailUrl)
+      ? resolved.thumbnailUrl
       : undefined
     return {
-      ...image,
+      ...resolved,
       kind: image.kind ?? (isVideoMedia(image) ? "video" : "image"),
-      url: displayUrl(image.url),
+      url: displayUrl(resolved.url),
       thumbnailUrl: thumbnailUrl ? displayUrl(thumbnailUrl) : undefined,
-      remoteUrl,
     }
   }
 
@@ -2502,10 +2497,7 @@ function StudioPageContent() {
   }
 
   function resolveStudioImageFetchUrl(url: string) {
-    if (url.startsWith("data:image/") || /^https?:\/\//i.test(url)) return url
-    const artifact = getArtifactRelativePath(url)
-    if (!artifact) return url
-    return getArtifactServeUrl(globalSDK.url, projectDir(), artifact.sessionId, artifact.relativePath)
+    return resolveStudioMediaUrl({ value: url, sdkUrl: globalSDK.url, directory: projectDir() }) ?? url
   }
 
   async function resolveImageUrlDataUrl(url: string) {
@@ -5486,7 +5478,11 @@ function StudioPageContent() {
               hasContent={hasLoadedSnapshot()}
               onRetry={retrySessionLoad}
             />
-            <div class="studio-empty-group">
+            <StudioEmptyWorkspace
+              status={syncStore.status}
+              permissionStatus={studioPermissionStatus()}
+              settingsReady={imageSettingsReady() && imageSettingStoreSanitized() && videoSettingStoreReady() && videoAudioSettingStoreReady()}
+            >
               <StudioIntro />
               <div class="studio-entry-tabs" role="tablist" aria-label="创作方式" onKeyDown={(event) => {
                 if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return
@@ -5545,6 +5541,7 @@ function StudioPageContent() {
                   wordBook={wordBook}
                   onPrompt={setStudioPrompt}
                   inputApi={seedreamInputApi}
+                  sessionKey={params.id}
                   onCapability={selectStudioCapability}
                   onStyleModel={selectStyleModel}
                   onAspectRatio={setAspectRatio}
@@ -5607,7 +5604,7 @@ function StudioPageContent() {
                   />
                 </Show>
               </div>
-          </div>
+            </StudioEmptyWorkspace>
         </div>
         </main>
         }>
@@ -5863,6 +5860,7 @@ function StudioPageContent() {
             wordBook={wordBook}
             onPrompt={setStudioPrompt}
             inputApi={seedreamInputApi}
+            sessionKey={params.id}
             onCapability={selectStudioCapability}
             onStyleModel={selectStyleModel}
             onAspectRatio={setAspectRatio}

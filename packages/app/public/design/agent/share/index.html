@@ -317,8 +317,9 @@
     }
     .text-assistant[data-component="markdown"] p { margin: 0 0 8px 0; }
     .text-assistant[data-component="markdown"] a {
-      /* design 页 oc-2 主题 var(--text-interactive-base) = #0445e6(insight 页才覆盖为品牌蓝 #0A59F7) */
-      color: #0445e6;
+      /* design 页链接:上游 markdown.css var(--text-interactive-base),theme.css 默认 #034cff
+         (make 页未覆盖该 token;insight 页在 .insight-scope 覆盖为品牌蓝 #0A59F7) */
+      color: #034cff;
       text-decoration: none;
     }
     .text-assistant[data-component="markdown"] a:hover { text-decoration: underline; text-underline-offset: 2px; }
@@ -337,9 +338,10 @@
     .text-assistant[data-component="markdown"] li > ol { margin: 0.25rem 0; padding-left: 1rem; }
     /* 嵌套有序列表缩进更深(上游 markdown.css li > ol 单列 1.75rem) */
     .text-assistant[data-component="markdown"] li > ol { padding-left: 1.75rem; }
-    /* 引用块(上游 markdown.css:左边线 var(--border-weak-base),文字 var(--text-weak) = #8f8f8f) */
+    /* 引用块(上游 markdown.css:左边线 var(--border-weak-base),文字 var(--text-weak) = #8f8f8f;
+       design 页未覆盖 token,取 theme.css 默认 #e5e5e5;insight 页为 #DBDBDB,由 .insight-scope 覆盖) */
     .text-assistant[data-component="markdown"] blockquote {
-      border-left: 2px solid #DBDBDB;
+      border-left: 2px solid #e5e5e5;
       margin: 1.5rem 0;
       padding-left: 0.5rem;
       color: #8f8f8f;
@@ -484,10 +486,11 @@
       display: block;
       overflow-x: auto;
     }
-    /* 单元格描边:上游 td 用 var(--border-weaker-base)(#E8E8E8)、th 用 var(--border-weak-base)(#DBDBDB) */
+    /* 单元格描边:上游 td 用 var(--border-weaker-base)、th 用 var(--border-weak-base);
+       design 页未覆盖 token,取 theme.css 默认 #f0f0f0/#e5e5e5;insight 页为 #E8E8E8/#DBDBDB,由 .insight-scope 覆盖 */
     .text-assistant[data-component="markdown"] th,
     .text-assistant[data-component="markdown"] td {
-      border-bottom: 1px solid #E8E8E8;
+      border-bottom: 1px solid #f0f0f0;
       padding: 12px;
       text-align: left;
       vertical-align: top;
@@ -495,7 +498,7 @@
     .text-assistant[data-component="markdown"] th {
       color: #171717;
       font-weight: 500;
-      border-bottom: 1px solid #DBDBDB;
+      border-bottom: 1px solid #e5e5e5;
     }
     /* ── artifact 输出卡片(对齐 design InsightTurn outputCards) ── */
     .artifact-card {
@@ -711,10 +714,10 @@
     .subtask-output .so-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
     .subtask-output .so-title { font-size: 12px; line-height: 22px; font-weight: 500; color: rgb(25, 25, 25); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .subtask-output .so-preview { font-size: 12px; line-height: 22px; color: rgb(25, 25, 25); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    /* ── 压缩/中断分隔线(对齐 design MessageDivider:上游 compaction-part,line var(--border-weak-base) = #DBDBDB;
-       label class text-12-regular text-text-weak = 13px/150%) ── */
+    /* ── 压缩/中断分隔线(对齐 design MessageDivider:上游 compaction-part,line var(--border-weak-base);
+       design 页未覆盖 token,取 theme.css 默认 #e5e5e5;label class text-12-regular = 13px/150% text-text-weak)── */
     .msg-divider { display: flex; align-items: center; gap: 12px; width: 100%; }
-    .msg-divider .line { flex: 1 1 auto; height: 1px; background: #DBDBDB; }
+    .msg-divider .line { flex: 1 1 auto; height: 1px; background: #e5e5e5; }
     .msg-divider .label { flex: 0 0 auto; white-space: nowrap; text-align: center; font-size: 13px; line-height: 150%; color: #8f8f8f; }
     /* ── 错误/停滞提示(对齐 design MakeErrorNotice / 压缩提示) ── */
     .error-notice {
@@ -1589,8 +1592,11 @@
     .insight-scope .text-assistant[data-component="markdown"] li { margin-bottom: 0; }
     .insight-scope .text-assistant[data-component="markdown"] table { margin: 12px 0; }
     .insight-scope .text-assistant[data-component="markdown"] hr { margin: 24px 0; }
-    /* insight 页 token 差异:引用块/表格描边用 insight 的 border-weak-base(#DBDBDB) 与 weaker(#E8E8E8);
-       分割线 line 两页同为 #DBDBDB(基础 .msg-divider 已对齐,无需覆盖) */
+    /* insight 页 token 差异([data-page="insight"] 覆盖):链接 --text-interactive-base = #0A59F7;
+       引用块/表格描边用 insight 的 border-weak-base(#DBDBDB) 与 weaker(#E8E8E8);
+       分割线 line 亦为 #DBDBDB(design 基础值是 theme.css 默认 #e5e5e5) */
+    .insight-scope .text-assistant[data-component="markdown"] a { color: #0A59F7; }
+    .insight-scope .msg-divider .line { background: #DBDBDB; }
     .insight-scope .text-assistant[data-component="markdown"] blockquote { border-left-color: #DBDBDB; }
     .insight-scope .text-assistant[data-component="markdown"] td { border-bottom-color: #E8E8E8; }
     .insight-scope .text-assistant[data-component="markdown"] th { border-bottom-color: #DBDBDB; }
@@ -2029,7 +2035,11 @@
   <script>
     // 轻量内联 markdown 渲染器(对齐 design Markdown 组件的视觉输出,无需 CDN 依赖)
     function escapeHtml(s) {
-      return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;")
+    }
+    // 分享内容不可信:markdown 链接/图片 URL 仅放行 http(s),其余按原文渲染(对齐 kb 链接的 http(s) 白名单策略)
+    function safeMdUrl(u) {
+      return /^https?:\/\//i.test(u) ? u : ""
     }
     function inlineMd(s) {
       // 先摘出行内 code span,避免 code 内容里的 **/_/~~ 被后续规则误伤(对齐 marked 的处理顺序)
@@ -2039,8 +2049,14 @@
         return "\u0000" + (codeSpans.length - 1) + "\u0000"
       })
       const styled = withoutCode
-        .replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img alt="$1" src="$2" />')
-        .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+        .replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (full, alt, url) => {
+          const safe = safeMdUrl(url)
+          return safe ? '<img alt="' + alt + '" src="' + safe + '" />' : full
+        })
+        .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (full, label, url) => {
+          const safe = safeMdUrl(url)
+          return safe ? '<a href="' + safe + '" target="_blank" rel="noopener noreferrer">' + label + '</a>' : full
+        })
         .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
         .replace(/\*([^*]+)\*/g, '<em>$1</em>')
         .replace(/~~([^~]+)~~/g, '<del>$1</del>')
@@ -2548,7 +2564,6 @@
           return
         }
         const data = await res.json()
-        console.log("[share] getShareSessionInfo response:", data)
         if (data.errorCode === 400) {
           const loginBase = location.hostname.indexOf("beta") !== -1
             ? "https://login-beta.huawei.com/login1/"
@@ -2557,7 +2572,7 @@
           return
         }
         if (!data.success || !data.content) {
-          console.error("[share] getShareSessionInfo success=false", data)
+          console.error("[share] getShareSessionInfo success=false")
           showEmptyState()
           return
         }
@@ -2584,7 +2599,6 @@
           return
         }
         const manifest = await res.json()
-        console.log("[share] manifest response:", manifest)
         renderConversation(manifest, filePath, token)
       } catch (err) {
         console.error("[share] manifest failed:", err)
@@ -4381,11 +4395,11 @@
       const body = document.createElement("div")
       body.className = "insight-task-body"
       if (status === "pending" || status === "processing") {
-        body.textContent = entry.message ?? "请稍后点击刷新获取结果"
+        body.textContent = entry.message ?? "分享时任务仍在进行中,分享页不会展示后续结果"
       } else if (status === "completed") {
-        // 完成语对齐 insight TaskCard completedSummary:"分析已完成,请点击查看" / "共生成N份文件,请点击查看"
+        // 分享页静态文案:结果产物已按入口卡列在下方,不提示"点击刷新/点击查看"这类分享页不可执行的操作
         const n = entry.resourceLinks.length
-        body.textContent = n <= 0 ? "分析已完成,请点击查看" : "共生成" + insightCnNum(n) + "份文件,请点击查看"
+        body.textContent = n <= 0 ? "分析已完成" : "共生成" + insightCnNum(n) + "份文件"
       } else if (status === "failed") {
         body.textContent = "请稍后重试"
         if (entry.message) {

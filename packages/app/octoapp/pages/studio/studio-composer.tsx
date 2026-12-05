@@ -18,6 +18,7 @@ import {
 import { ScrollView } from "@opencode-ai/ui/scroll-view"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { showFloatingNotice } from "@/components/floating-notice"
+import { createVoiceInput, VoiceInputButton, VoiceWave } from "../make/components/voice-input"
 import type { StudioAsset, StudioAspectRatio, StudioCapability, StudioGenerationStatus } from "./types"
 import { composerText, composerHTML, createRecommendationInput, stripComposerMentions } from "./studio-recommendation-input"
 import { StudioVideoRiskContent } from "./studio-video-risk-dialog"
@@ -136,6 +137,8 @@ export function StudioComposer(props: {
   onSwapVideoFrames: () => void
   onToolClick?: () => void
   inputApi?: StudioComposerInputApi
+  /** 当前 session 标识(路由 id):变化即切换会话,自动停止进行中的语音听写 */
+  sessionKey?: string
 }): JSX.Element {
   const platform = usePlatform()
   let inputRef!: HTMLDivElement
@@ -200,6 +203,30 @@ export function StudioComposer(props: {
       : isRecipeTemplate()
         ? ["recipeMain", "recipeExtra"]
         : ["prompt"]
+  const voiceField = (): StudioComposerInputField | undefined => {
+    if (isTemplatePromptDisabled() || isEditingCapability()) return undefined
+    if (isRecipeTemplate() && !props.recommendationEnabled) return activeMentionField === "recipeExtra" ? "recipeExtra" : "recipeMain"
+    return "prompt"
+  }
+  const voice = createVoiceInput({
+    getTarget: () => {
+      const field = voiceField()
+      const element = field ? inputElement(field) : undefined
+      if (!field || !element) return undefined
+      return {
+        insertText: (text: string) => {
+          element.focus()
+          document.execCommand("insertText", false, text)
+          syncInputField(field)
+        },
+        focus: () => element.focus(),
+      }
+    },
+    disabled: () => voiceField() === undefined,
+  })
+  createEffect(on(() => props.sessionKey, () => {
+    voice.stop()
+  }))
   const serializeMentionText = (element?: HTMLElement) => {
     if (!element) return ""
     let result = ""
@@ -479,7 +506,12 @@ export function StudioComposer(props: {
 
   function checkToolbarOverflow() {
     if (!toolbarItemsRef) return
+    // 录音时工具栏按钮被 voice-active 隐藏,隐藏元素测量值为 0 会污染宽度缓存,跳过
+    if (voice.recording()) return
     const containerWidth = toolbarItemsRef.clientWidth
+    // 无真实布局(隐藏/测试环境)时测量值不可信:style 按钮靠 scrollWidth 估算出非零宽,
+    // 其余项为 0,会算出假溢出并误关已展开的弹框
+    if (containerWidth <= 0) return
     const keys = toolbarItemKeys()
     const moreBtnWidth = 40 // 32px button + 8px gap
 
@@ -494,7 +526,8 @@ export function StudioComposer(props: {
     const styleLabel = toolbarItemsRef.querySelector<HTMLElement>('[data-toolbar-item="style"] .studio-composer-tool-label')
     let styleNaturalWidth = 0
     let styleTruncatedWidth = 0
-    if (styleLabel) {
+    // style 溢出到更多菜单时元素 display:none,scrollWidth=0 会把宽度缓存污染成 70 并引起溢出状态抖动,跳过测量沿用可见时的缓存
+    if (styleLabel && !toolbarOverflow().includes("style")) {
       // natural button width = label content + padding(24) + caret(16) + gap(2)
       const naturalWidth = styleLabel.scrollWidth + 42
       styleNaturalWidth = Math.max(70, naturalWidth)
@@ -532,9 +565,11 @@ export function StudioComposer(props: {
     }
 
     // Hide items from the end until remaining + more button fits
+    // capability(能力切换)始终保留;style/videoMode 等第二项在极窄宽度也允许溢出,
+    // 否则 capability+第二项+更多按钮超出容器宽时,更多按钮(容器 overflow:hidden 的最后一个子元素)会被裁切
     const overflow: string[] = []
     let visibleWidth = totalWidth
-    for (let i = keys.length - 1; i >= 2; i--) {
+    for (let i = keys.length - 1; i >= 1; i--) {
       const key = keys[i]
       const w = (itemWidthCache.get(key) ?? 0) + 8
       visibleWidth -= w
@@ -875,9 +910,18 @@ export function StudioComposer(props: {
   createEffect(() => {
     if (!videoModeOpen()) return
     queueMicrotask(() => {
-      if (!videoModeBtnRef || !videoModeAnchorRef || !toolbarRef) return
-      const btnRect = videoModeBtnRef.getBoundingClientRect()
+      if (!videoModeAnchorRef || !toolbarRef) return
       const toolbarRect = toolbarRef.getBoundingClientRect()
+      if (toolbarOverflow().includes("videoMode") && moreMenuRef) {
+        // videoMode 溢出到更多菜单:弹框定位到更多菜单右侧
+        const menuRect = moreMenuRef.getBoundingClientRect()
+        videoModeAnchorRef.style.left = `${menuRect.right - toolbarRect.left + 1}px`
+        videoModeAnchorRef.style.top = "auto"
+        videoModeAnchorRef.style.bottom = `${toolbarRect.bottom - menuRect.bottom - 8}px`
+        return
+      }
+      if (!videoModeBtnRef) return
+      const btnRect = videoModeBtnRef.getBoundingClientRect()
       videoModeAnchorRef.style.left = `${btnRect.left - toolbarRect.left}px`
       videoModeAnchorRef.style.top = ""
       videoModeAnchorRef.style.bottom = ""
@@ -1279,7 +1323,7 @@ export function StudioComposer(props: {
         </div>
 
         <div class="studio-composer-toolbar" ref={toolbarRef}>
-          <div class="studio-composer-toolbar-items" ref={toolbarItemsRef!}>
+          <div class="studio-composer-toolbar-items" ref={toolbarItemsRef!} classList={{ "voice-active": voice.recording() }}>
             <div class="relative studio-composer-toolbar-item" ref={(el) => buttonRefs.set("capability", el)} data-toolbar-item="capability">
               <ToolButton
                 label={capabilityLabel(props.capability)}
@@ -1290,15 +1334,17 @@ export function StudioComposer(props: {
               />
             </div>
             <Show when={isImageGeneration()}>
-              <div class="relative studio-composer-toolbar-item studio-composer-toolbar-item--style" classList={{ "studio-composer-toolbar-item--expanded": styleExpanded() }} ref={(el) => buttonRefs.set("style", el)} data-toolbar-item="style">
-                <ToolButton
-                  label={styleModelLabel(props.styleModel)}
-                  active={props.openMenu === "style"}
-                  disabled={isBusy()}
-                  onPointerDown={() => { pointerDownOpenMenu = props.openMenu }}
-                  onClick={() => { tracker.interaction({ module: "studio", name: "toolbar-style-open" }); props.onOpenMenu(pointerDownOpenMenu === "style" ? null : "style") }}
-                />
-              </div>
+              <Show when={!toolbarOverflow().includes("style")}>
+                <div class="relative studio-composer-toolbar-item studio-composer-toolbar-item--style" classList={{ "studio-composer-toolbar-item--expanded": styleExpanded() }} ref={(el) => buttonRefs.set("style", el)} data-toolbar-item="style">
+                  <ToolButton
+                    label={styleModelLabel(props.styleModel)}
+                    active={props.openMenu === "style"}
+                    disabled={isBusy()}
+                    onPointerDown={() => { pointerDownOpenMenu = props.openMenu }}
+                    onClick={() => { tracker.interaction({ module: "studio", name: "toolbar-style-open" }); props.onOpenMenu(pointerDownOpenMenu === "style" ? null : "style") }}
+                  />
+                </div>
+              </Show>
               <Show when={!toolbarOverflow().includes("settings")}>
                 <div class="relative studio-composer-toolbar-item studio-composer-toolbar-item--settings" ref={(el) => buttonRefs.set("settings", el)} data-toolbar-item="settings">
                   <IconTool
@@ -1396,21 +1442,23 @@ export function StudioComposer(props: {
               </Show>
             </Show>
             <Show when={isVideoGeneration()}>
-              <div class="relative studio-composer-toolbar-item" ref={videoModeBtnRef!} data-toolbar-item="videoMode">
-                <ToolButton
-                  label={videoModeLabel()}
-                  active={videoModeOpen()}
-                  disabled={isBusy()}
-                  onPointerDown={() => { pointerDownOpenMenu = props.openMenu }}
-                  onClick={() => {
-                    tracker.interaction({ module: "studio", name: "toolbar-video-mode-open" })
-                    if (videoModeOpen()) { setVideoModeOpen(false); return }
-                    props.onOpenMenu(null)
-                    setVideoInputModeOpen(false)
-                    setVideoModeOpen(true)
-                  }}
-                />
-              </div>
+              <Show when={!toolbarOverflow().includes("videoMode")}>
+                <div class="relative studio-composer-toolbar-item" ref={videoModeBtnRef!} data-toolbar-item="videoMode">
+                  <ToolButton
+                    label={videoModeLabel()}
+                    active={videoModeOpen()}
+                    disabled={isBusy()}
+                    onPointerDown={() => { pointerDownOpenMenu = props.openMenu }}
+                    onClick={() => {
+                      tracker.interaction({ module: "studio", name: "toolbar-video-mode-open" })
+                      if (videoModeOpen()) { setVideoModeOpen(false); return }
+                      props.onOpenMenu(null)
+                      setVideoInputModeOpen(false)
+                      setVideoModeOpen(true)
+                    }}
+                  />
+                </div>
+              </Show>
               <Show when={!toolbarOverflow().includes("videoInputMode")}>
                 <div class="relative studio-composer-toolbar-item" ref={videoInputModeBtnRef!} data-toolbar-item="videoInputMode">
                   <ToolButton
@@ -1490,6 +1538,7 @@ export function StudioComposer(props: {
                 title="更多"
               />
             </Show>
+            <VoiceWave input={voice} class="studio-composer-voice-wave" />
           </div>
           <Show when={moreMenuOpen()}>
             <div
@@ -1499,6 +1548,17 @@ export function StudioComposer(props: {
               onClick={(e) => e.stopPropagation()}
             >
                 <Show when={isImageGeneration()}>
+                  <Show when={toolbarOverflow().includes("style")}>
+                    <button
+                      type="button"
+                      class="studio-composer-toolbar-more-item"
+                      classList={{ active: props.openMenu === "style" }}
+                      onClick={() => { tracker.interaction({ module: "studio", name: "toolbar-style-open" }); props.onOpenMenu("style") }}
+                    >
+                      <span>{styleModelLabel(props.styleModel)}</span>
+                      <svg class="studio-composer-toolbar-more-item-arrow" viewBox="0 0 6 11" width="5.74" height="10.6"><path d="M0.5 0.5l5 5-5 5" fill="none" stroke="rgba(0,0,0,0.9)" stroke-width="1"/></svg>
+                    </button>
+                  </Show>
                   <Show when={toolbarOverflow().includes("settings")}>
                     <button
                       type="button"
@@ -1586,6 +1646,23 @@ export function StudioComposer(props: {
                   </Show>
                 </Show>
                 <Show when={isVideoGeneration()}>
+                  <Show when={toolbarOverflow().includes("videoMode")}>
+                    <button
+                      type="button"
+                      class="studio-composer-toolbar-more-item"
+                      classList={{ active: videoModeOpen() }}
+                      onClick={() => {
+                        tracker.interaction({ module: "studio", name: "toolbar-video-mode-open" })
+                        if (videoModeOpen()) { setVideoModeOpen(false); return }
+                        props.onOpenMenu(null)
+                        setVideoInputModeOpen(false)
+                        setVideoModeOpen(true)
+                      }}
+                    >
+                      <span>{videoModeLabel()}</span>
+                      <svg class="studio-composer-toolbar-more-item-arrow" viewBox="0 0 6 11" width="5.74" height="10.6"><path d="M0.5 0.5l5 5-5 5" fill="none" stroke="rgba(0,0,0,0.9)" stroke-width="1"/></svg>
+                    </button>
+                  </Show>
                   <Show when={toolbarOverflow().includes("videoInputMode")}>
                     <button
                       type="button"
@@ -1774,24 +1851,27 @@ export function StudioComposer(props: {
               />
             </div>
           </Show>
-          <Show when={!isBusy()}>
-            <button
-              type="button"
-              onClick={props.onSubmit}
-              disabled={!props.canSubmit || props.actionsBlocked}
-              class="studio-composer-send"
-              title={props.recommendationEnabled ? "图片提示词扩写" : "生成"}
-              aria-label={props.recommendationEnabled ? "图片提示词扩写" : "生成"}
-            />
-          </Show>
-          <Show when={isBusy() && props.onCancel}>
-            <button
-              type="button"
-              onClick={props.onCancel}
-              class="studio-composer-stop"
-              title="停止"
-            />
-          </Show>
+          <div class="flex items-center gap-1 flex-shrink-0 relative">
+            <VoiceInputButton input={voice} disabled={voiceField() === undefined} />
+            <Show when={!isBusy()}>
+              <button
+                type="button"
+                onClick={props.onSubmit}
+                disabled={!props.canSubmit || props.actionsBlocked}
+                class="studio-composer-send"
+                title={props.recommendationEnabled ? "图片提示词扩写" : "生成"}
+                aria-label={props.recommendationEnabled ? "图片提示词扩写" : "生成"}
+              />
+            </Show>
+            <Show when={isBusy() && props.onCancel}>
+              <button
+                type="button"
+                onClick={props.onCancel}
+                class="studio-composer-stop"
+                title="停止"
+              />
+            </Show>
+          </div>
         </div>
       </div>
       <div class="studio-composer-compliance">

@@ -12,9 +12,10 @@ import archiver from "archiver"
 // jk-j60099994-replace-with-dyf-bridge-ipc-import-jsonc-start
 import { applyEdits, modify } from "jsonc-parser"
 // jk-j60099994-replace-with-dyf-bridge-ipc-import-jsonc-end
-import { BrowserWindow, Notification, app, clipboard, dialog, ipcMain, shell, net } from "electron"
+import { BrowserWindow, Notification, app, clipboard, dialog, ipcMain, shell, net, systemPreferences } from "electron"
 import type { IpcMainEvent, IpcMainInvokeEvent } from "electron"
 import log from "electron-log/main.js"
+import { registerAsrIpc } from "./asr"
 
 // jk-j60099994-replace-with-60062650-main-skills-ipc-1-start
 // jk-j60099994-replace-with-60062650-main-skills-ipc-1-end
@@ -251,6 +252,7 @@ function readZipComment(zipPath: string): string {
 }
 
 export function registerIpcHandlers(deps: Deps) {
+  registerAsrIpc()
   const preparedShares = new Map<
     string,
     {
@@ -391,6 +393,8 @@ export function registerIpcHandlers(deps: Deps) {
     FastuiPrepare.prepare(target),
   )
   // 这个(会话, 产物名)有没有 fastui 工程:导出按钮与老卡片转换用,与预览同一个查找函数
+  ipcMain.handle("fastui-source-snapshot", (_event: IpcMainInvokeEvent, target: FastuiDevServer.FastuiTarget) =>
+    FastuiDevServer.sourceSnapshot(target))
   ipcMain.handle("fastui-resolve", (_event: IpcMainInvokeEvent, target: FastuiDevServer.FastuiTarget) => {
     const r = FastuiDevServer.resolveProject(target)
     return r.ok ? { ok: true, projectDir: r.projectDir, name: r.name } : { ok: false, error: r.error }
@@ -544,6 +548,26 @@ export function registerIpcHandlers(deps: Deps) {
       return { ok: true }
     },
   )
+
+  // macOS TCC:askForMediaAccess 每进程仅弹一次系统授权框,关闭/拒绝后再次调用直接返回 false 且不弹框。
+  // 记录是否已询问过,已询问且仍未授权时直接打开「系统设置 > 麦克风」让用户手动开启,无需重启应用。
+  let micPermissionAsked = false
+
+  ipcMain.handle("get-mic-access", () => {
+    if (process.platform !== "darwin") return true
+    return systemPreferences.getMediaAccessStatus("microphone") === "granted"
+  })
+
+  ipcMain.handle("ask-mic-access", async () => {
+    if (process.platform !== "darwin") return true
+    if (systemPreferences.getMediaAccessStatus("microphone") === "granted") return true
+    if (micPermissionAsked) {
+      void shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+      return false
+    }
+    micPermissionAsked = true
+    return systemPreferences.askForMediaAccess("microphone")
+  })
 
   ipcMain.handle("download-resource", async (_event: IpcMainInvokeEvent, url: string, destPath: string) => {
     // net.fetch 走 Chromium 网络栈(系统代理/PAC、系统证书),与渲染端/浏览器行为一致;

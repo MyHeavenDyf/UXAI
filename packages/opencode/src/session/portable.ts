@@ -17,6 +17,7 @@ import { SessionStatus } from "./status"
 import { Todo } from "./todo"
 import { collectPortableDependencies } from "./portable-dependencies"
 import { collectInsightSharedFiles } from "./portable-insight-files"
+import { collectPortableStudioMedia, mapPortableStudioMedia, portableStudioMediaPath } from "./portable-studio-media"
 import { planPortablePaths, rewritePortableDocument } from "./portable-paths"
 import { isExcludedPortableFile, loadPortableFileBlacklist } from "./portable-exclusions"
 import { materializeStudioSessionParts } from "@/studio/studio-history-service"
@@ -296,6 +297,13 @@ function collectFiles(
     const blobs = new Set<string>()
     const insight = entries[0].info.agent === "octo_insight"
     const global = Option.getOrElse(yield* Effect.serviceOption(Global.Service), Global.make)
+    const studioMedia = yield* Effect.promise(() =>
+      collectPortableStudioMedia({
+        sessions: entries,
+        roots: [sourceDirectory, path.join(global.octoConfig, "sessions")],
+        blacklist,
+      }),
+    )
     const contents = new Map<string, Promise<Uint8Array>>()
     const read = (file: string) => {
       const cached = contents.get(file)
@@ -354,7 +362,22 @@ function collectFiles(
     )
     const packedProgress = { completed: 0 }
     const packed = yield* Effect.forEach(
-      files.flat().map((file, _index, all) => ({ ...file, total: all.length })),
+      [
+        ...new Map(
+          [
+            ...files.flat(),
+            ...studioMedia.map((media) => ({
+              file: path.join(sourceDirectory, sessionDirectory, media.sessionID, media.relative),
+              source: media.source,
+              location: {
+                root: path.join(sourceDirectory, sessionDirectory, media.sessionID),
+                scope: "session" as const,
+                sessionID: media.sessionID,
+              },
+            })),
+          ].map((file) => [JSON.stringify([file.location.scope, file.location.sessionID, file.file]), file]),
+        ).values(),
+      ].map((file, _index, all) => ({ ...file, total: all.length })),
       ({ file, source, location, total }) =>
         Effect.promise(async (): Promise<FileEntry | undefined> => {
           const relative = path.relative(location.root, file)
@@ -397,7 +420,25 @@ function collectFiles(
         }),
       { concurrency: 8 },
     )
-    return packed.filter((file): file is FileEntry => !!file)
+    const result = packed.filter((file): file is FileEntry => !!file)
+    const packedPaths = new Set(
+      result
+        .filter((file) => file.scope === "session")
+        .map((file) => JSON.stringify([file.sessionID, file.path.replaceAll("\\", "/")])),
+    )
+    const mediaPaths = new Map(
+      studioMedia
+        .filter((media) => packedPaths.has(JSON.stringify([media.sessionID, media.relative.replaceAll("\\", "/")])))
+        .map((media) => [media.source, path.join(sourceDirectory, sessionDirectory, media.sessionID, media.relative)]),
+    )
+    for (const entry of entries.filter((entry) => entry.info.agent === "octo_studio")) {
+      entry.messages = mapPortableStudioMedia(entry.messages, (value) => {
+        const source = portableStudioMediaPath(value)
+        const target = source && mediaPaths.get(source)
+        return target ? (value.startsWith("file:") ? pathToFileURL(target).href : target) : value
+      }) as MessageV2.WithParts[]
+    }
+    return result
   })
 }
 
@@ -1092,9 +1133,71 @@ export const importPortableSession = Effect.fn("SessionPortable.import")(functio
       ? new RegExp("(" + [...paths.keys()].sort((a, b) => b.length - a.length)
         .map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") + ")(?=$|[\\s\"'`<>\\[\\](){}?,;:!#，。；：！？]|\\.(?=\\s|$))", "g")
       : undefined
-    const relocate: ReferencePaths["relocate"] = pattern
-      ? (value, rewrite) => value.split(pattern).map((part, index) => index % 2 ? paths.get(part)! : rewrite(part)).join("")
+    const relocatePaths: ReferencePaths["relocate"] = pattern
+      ? (value, rewrite) =>
+          value
+            .split(pattern)
+            .map((part, index) => (index % 2 ? paths.get(part)! : rewrite(part)))
+            .join("")
       : undefined
+    // Older Studio bundles may contain encoded localhost serve URLs. Match
+    // against actual archived files, including project files that keep old IDs.
+    const studio = bundle.manifest.sessions.some((entry) => entry.info.agent === "octo_studio")
+    const studioKey = (value: string) => bundle.manifest.sourcePlatform === "win32"
+      ? value.replaceAll("\\", "/").toLowerCase() : value.replaceAll("\\", "/")
+    const studioSource = (file: { scope?: string; sessionID: string }, relative: string) => path.posix.join(
+      bundle.manifest.sourceDirectory.replaceAll("\\", "/"),
+      ...(file.scope === "project" ? [] : file.scope === "design-history"
+        ? [sessionDirectory, "design", "history", file.sessionID] : [sessionDirectory, file.sessionID]), relative,
+    )
+    const studioPaths = new Map(
+      (studio ? bundle.manifest.files : []).flatMap((file) => {
+        const source = studioSource(file, path.posix.join(file.directory, file.path))
+        const target =
+          file.scope === "project"
+            ? (() => {
+                const relocated = plan.paths.get(path.posix.join(file.directory, file.path).replaceAll("\\", "/"))
+                return relocated
+                  ? path.join(
+                      context.directory,
+                      sessionDirectory,
+                      sessionIDs.get(relocated.sessionID)!,
+                      relocated.directory,
+                      relocated.path,
+                    )
+                  : path.join(context.directory, file.directory, file.path)
+              })()
+            : path.join(
+                context.directory,
+                sessionDirectory,
+                ...(file.scope === "design-history" ? ["design", "history"] : []),
+                sessionIDs.get(file.sessionID)!,
+                file.directory,
+                file.path,
+              )
+        return [
+          [studioKey(source), target] as const,
+          [studioKey(target), target] as const,
+        ]
+      }),
+    )
+    // Work backwards: A -> B at export and B -> C at import must both resolve
+    // to C. Encoded serve URLs cannot be handled by the plain-text path rewrite.
+    if (studio) {
+      for (const mapping of [...(bundle.manifest.pathMappings ?? [])].reverse()) {
+        const target = studioPaths.get(studioKey(studioSource(mapping, mapping.to)))
+        if (target) studioPaths.set(studioKey(studioSource(mapping, mapping.from)), target)
+      }
+    }
+    const relocate: ReferencePaths["relocate"] = studio
+      ? (value, rewrite) =>
+          mapPortableStudioMedia(value, (reference) => {
+            const source = portableStudioMediaPath(reference)
+            const mapped = source && studioPaths.get(studioKey(source))
+            if (mapped) return reference.startsWith("file:") ? pathToFileURL(mapped).href : mapped
+            return relocatePaths ? relocatePaths(reference, rewrite) : rewrite(reference)
+          }) as string
+      : relocatePaths
 
     // Insight keeps formerly shared files under the imported session. Rewrite
     // references in owned documents as well as in chat messages, preserving
