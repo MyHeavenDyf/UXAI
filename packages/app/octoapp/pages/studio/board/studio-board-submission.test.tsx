@@ -678,7 +678,11 @@ test.each(["image", "video"] as const)("%s card uses real task status without ch
     setState("result", { status: "abnormal", error: "轮询原始错误不应作为失败展示" })
     expect(container.textContent).not.toContain("轮询原始错误不应作为失败展示")
     expect(title()).toBe("请求结果待核对")
-    setState("result", { status: "failed", error: "供应商返回的实际失败原因" })
+    setState("result", { taskId: undefined, error: "上游受理结果未知，请勿重复提交" })
+    expect(container.querySelector(".studio-board-card-task-reason")?.textContent).toBe("上游受理结果未知，请勿重复提交")
+    expect(conversation.querySelector(".studio-result-error")?.textContent?.trim()).toBe("上游受理结果未知，请勿重复提交")
+    expect(container.textContent).not.toContain("重新生成")
+    setState("result", { status: "failed", taskId: "provider-task", error: "供应商返回的实际失败原因" })
     expect(title()).toBe("生成失败")
     expect(container.querySelector(".studio-board-card-task-reason")?.textContent).toBe("供应商返回的实际失败原因")
     expect(conversation.querySelector(".studio-result-error")?.textContent?.trim()).toBe("供应商返回的实际失败原因")
@@ -4866,6 +4870,53 @@ test("NC-051 NC-052 NC-053 NC-057 groups are single-level and ungrouping preserv
   await value.save()
   expect(value.stored.document.groups).toHaveLength(1)
   expect(new Set(value.stored.document.groups.flatMap((item) => item.cardIDs)).size).toBe(2)
+})
+
+test("viewport transforms reuse world geometry while member moves and sizes still update groups", async () => {
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [
+    newBoardCard("perf-a", "image", { x: 100, y: 100 }),
+    newBoardCard("perf-b", "image", { x: 500, y: 400 }),
+  ], groups: [{ id: "perf-group", title: "性能编组", cardIDs: ["perf-a", "perf-b"] }] } })
+  await Bun.sleep(60)
+  const graph = value.graph!
+  const member = graph.getCellById("perf-a")!
+  const group = graph.getCellById("group:perf-group")!
+  if (!member.isNode() || !group.isNode()) throw new Error("Missing performance test nodes")
+  const reads = spyOn(member, "getBBox")
+  const attributes = spyOn(group, "attr")
+  const positions = spyOn(group, "position")
+  const sizes = spyOn(group, "resize")
+  try {
+    graph.translate(120, -80)
+    graph.zoom(0.2)
+    await Bun.sleep(50)
+    graph.translate(150, -100)
+    await Bun.sleep(50)
+    expect(reads).not.toHaveBeenCalled()
+    expect(attributes).not.toHaveBeenCalled()
+    expect(positions).not.toHaveBeenCalled()
+    expect(sizes).not.toHaveBeenCalled()
+    member.position(-100, -200)
+    await Bun.sleep(50)
+    expect(group.getBBox().x).toBe(-118)
+    expect(group.getBBox().y).toBe(-218)
+    member.resize(1000, 900)
+    await Bun.sleep(50)
+    expect(group.getBBox().right).toBe(918)
+    expect(group.getBBox().bottom).toBe(718)
+    expect(sizes).toHaveBeenCalled()
+    value.select("group:perf-group")
+    await Bun.sleep(50)
+    expect(group.getAttrs().body?.stroke).toBe("#1e7bff")
+    value.select("perf-a")
+    await Bun.sleep(50)
+    expect(group.getAttrs().body?.stroke).toBe("transparent")
+  } finally {
+    reads.mockRestore()
+    attributes.mockRestore()
+    positions.mockRestore()
+    sizes.mockRestore()
+  }
 })
 
 test.each(["水平排列", "垂直排列"])("NC-058 NC-059 NC-066 arranging %s uses actual dimensions and can undo", async (direction) => {

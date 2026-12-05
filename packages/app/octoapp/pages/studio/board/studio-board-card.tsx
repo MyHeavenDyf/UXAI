@@ -262,7 +262,11 @@ export function StudioBoardCardView(props: {
                           {needsRefresh() ? "请求结果待核对" : props.operation ? `${operationLabel()}…` : "正在创作中…"}
                         </span>
                         <Show when={needsRefresh()}>
-                          <span class="studio-board-card-task-reason">任务状态待确认，请刷新状态</span>
+                          <span class="studio-board-card-task-reason">
+                            {!props.operation && !current()?.taskId && current()?.status === "abnormal"
+                              ? current()?.error || "任务状态待确认，请刷新状态"
+                              : "任务状态待确认，请刷新状态"}
+                          </span>
                         </Show>
                       </>
                     }

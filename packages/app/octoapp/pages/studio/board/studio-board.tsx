@@ -381,6 +381,8 @@ export default function StudioBoard(props: {
   let graph: Graph | undefined
   let disposed = false
   let frame = 0
+  let groupsDirty = true
+  let geometryDirty = true
   let wheelFrame = 0
   let wheelZoom: number | undefined
   let gesture: { zoom: number; scale: number; x: number; y: number } | undefined
@@ -1008,8 +1010,24 @@ export default function StudioBoard(props: {
     node.attr("label/visibility", "hidden")
     onCleanup(() => node.attr("label/visibility", "visible"))
   })
-  const minimap = createMemo(() => {
+  const minimapGeometry = createMemo(() => {
     state.geometry
+    const cards = state.document.cards.map((card) => {
+      const cell = graph?.getCellById(card.id)
+      return cell?.isNode()
+        ? { id: card.id, ...cell.position(), ...cell.size() }
+        : { id: card.id, ...card.position, ...(cardSizes.get(card.id) ?? { width: WIDTH, height: HEIGHT }) }
+    })
+    return {
+      cards,
+      left: Math.min(...cards.map((card) => card.x)),
+      top: Math.min(...cards.map((card) => card.y)),
+      right: Math.max(...cards.map((card) => card.x + card.width)),
+      bottom: Math.max(...cards.map((card) => card.y + card.height)),
+    }
+  })
+  const minimap = createMemo(() => {
+    const geometry = minimapGeometry()
     const viewport = state.document.viewport
     const view = {
       x: -viewport.x / viewport.zoom,
@@ -1017,22 +1035,15 @@ export default function StudioBoard(props: {
       width: state.size.width / viewport.zoom,
       height: state.size.height / viewport.zoom,
     }
-    const cards = state.document.cards.map((card) => {
-      const cell = graph?.getCellById(card.id)
-      return cell?.isNode()
-        ? { id: card.id, ...cell.position(), ...cell.size() }
-        : { id: card.id, ...card.position, ...(cardSizes.get(card.id) ?? { width: WIDTH, height: HEIGHT }) }
-    })
-    const boxes = [...cards, view]
-    const x = Math.min(...boxes.map((box) => box.x)) - 20
-    const y = Math.min(...boxes.map((box) => box.y)) - 20
+    const x = Math.min(geometry.left, view.x) - 20
+    const y = Math.min(geometry.top, view.y) - 20
     return {
-      cards,
+      cards: geometry.cards,
       view,
       x,
       y,
-      width: Math.max(...boxes.map((box) => box.x + box.width)) - x + 20,
-      height: Math.max(...boxes.map((box) => box.y + box.height)) - y + 20,
+      width: Math.max(geometry.right, view.x + view.width) - x + 20,
+      height: Math.max(geometry.bottom, view.y + view.height) - y + 20,
     }
   })
   const selectionRect = createMemo(() => {
@@ -1051,6 +1062,7 @@ export default function StudioBoard(props: {
   })
   function syncGroups() {
     if (!graph) return
+    groupsDirty = false
     graph
       .getNodes()
       .filter(
@@ -1097,13 +1109,24 @@ export default function StudioBoard(props: {
               label: { text: group.title, fill: "#2f6bff", fontSize: 12, refX: 18, refY: -12, textAnchor: "start" },
             },
           })
-      node.position(x, y)
-      node.resize(width, height)
-      node.attr("label/text", group.title)
-      node.attr("body/stroke", state.selectedGroupID === group.id ? "#1e7bff" : "transparent")
-      node.attr("body/strokeWidth", 1.5)
+      if (node.position().x !== x || node.position().y !== y) node.position(x, y)
+      if (node.size().width !== width || node.size().height !== height) node.resize(width, height)
+      if (node.attr("label/text") !== group.title) node.attr("label/text", group.title)
+      const stroke = state.selectedGroupID === group.id ? "#1e7bff" : "transparent"
+      if (node.attr("body/stroke") !== stroke) node.attr("body/stroke", stroke)
+      if (node.attr("body/strokeWidth") !== 1.5) node.attr("body/strokeWidth", 1.5)
     })
   }
+  createEffect(() => {
+    state.selectedGroupID
+    state.document.groups.forEach((group) => {
+      group.id
+      group.title
+      group.cardIDs.join()
+    })
+    groupsDirty = true
+    updateAnchor()
+  })
   function groupSelection() {
     if (awaitingRecovery() || state.selectedIDs.length < 2) return
     change(() => {
@@ -1548,8 +1571,11 @@ export default function StudioBoard(props: {
     cancelAnimationFrame(frame)
     frame = requestAnimationFrame(() => {
       if (!graph || disposed) return
-      syncGroups()
-      setState("geometry", (value) => value + 1)
+      if (groupsDirty) syncGroups()
+      if (geometryDirty) {
+        geometryDirty = false
+        setState("geometry", (value) => value + 1)
+      }
       setState("zoom", graph.zoom())
       const node = selected() && graph.getCellById(selected()!.id)
       if (!node?.isNode()) return
@@ -3125,6 +3151,18 @@ export default function StudioBoard(props: {
             )),
       },
     })
+    // World geometry changes independently of viewport transforms. Pan and zoom
+    // only move screen anchors; they must not scan or rewrite all group nodes.
+    const geometryChanged = ({ node }: { node: Node }) => {
+      if (node.getData()?.boardGroup) return
+      geometryDirty = true
+      groupsDirty = true
+      updateAnchor()
+    }
+    graph.on("node:added", geometryChanged)
+    graph.on("node:removed", geometryChanged)
+    graph.on("node:change:position", geometryChanged)
+    graph.on("node:change:size", geometryChanged)
     graph.on("node:mousedown", ({ node, e }) => {
       if (panning() || e.button !== 0) return
       if (e.target instanceof Element && e.target.closest("button, input, textarea, video, [contenteditable]")) return

@@ -196,7 +196,7 @@ export function StudioResultCard(props: StudioResultCardProps) {
             <img class="studio-result-error-icon" src="/studio/studio-result-error.svg" />
             <div class="studio-result-error">
               {status() === "abnormal"
-                ? "生成耗时较长，状态异常，请刷新状态"
+                ? (!props.turn.result?.taskId && props.turn.result?.error) || "生成耗时较长，状态异常，请刷新状态"
                 : studioGenerationFailureMessage(props.turn.result, props.turn.toolError)}
             </div>
           </div>
