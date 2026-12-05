@@ -238,6 +238,15 @@ describe("HttpApi server", () => {
       const saved = await client.request(url, { method: "PUT", headers, body: JSON.stringify(initial) })
       expect(saved.status).toBe(200)
       expect(((await saved.json()) as { revision: number }).revision).toBe(1)
+      const covers = await client.request("http://localhost/studio/boards/covers", {
+        method: "POST", headers, body: JSON.stringify({ sessionIDs: [session.id] }),
+      })
+      expect(covers.status).toBe(200)
+      expect(await covers.json()).toEqual({ [session.id]: { manual: false } })
+      const oversized = await client.request("http://localhost/studio/boards/covers", {
+        method: "POST", headers, body: JSON.stringify({ sessionIDs: Array.from({ length: 51 }, () => session.id) }),
+      })
+      expect(oversized.status).toBe(400)
       const conflict = await client.request(url, { method: "PUT", headers, body: JSON.stringify(initial) })
       expect(conflict.status).toBe(409)
       expect(((await conflict.json()) as { name: string }).name).toBe("StudioBoardError")
@@ -254,11 +263,12 @@ describe("HttpApi server", () => {
   test("Studio board OpenAPI paths and parameters match both stacks", async () => {
     const hono = await Server.openapiHono()
     const effect = effectOpenApi()
-    const routes = ["GET /studio/sessions/{sessionID}/board", "PUT /studio/sessions/{sessionID}/board"]
+    const routes = ["GET /studio/sessions/{sessionID}/board", "PUT /studio/sessions/{sessionID}/board", "POST /studio/boards/covers"]
     for (const route of routes) {
       expect(openApiRouteKeys(hono)).toContain(route)
       expect(openApiRouteKeys(effect)).toContain(route)
       expect(openApiParameters(hono)[route]).toEqual(openApiParameters(effect)[route])
+      if (route.startsWith("POST")) expect(openApiRequestBodies(hono)[route]).toEqual(openApiRequestBodies(effect)[route])
     }
   })
 

@@ -19,6 +19,7 @@ import {
   previousBoardSubmission,
   boardRebootOperation,
   finishBoardReboot,
+  boardCovers,
 } from "@/studio/studio-board-service"
 import { provideTestInstance, tmpdir } from "../fixture/fixture"
 
@@ -1309,3 +1310,149 @@ test.each(["image", "video", "upscale", "cutout", "inpaint", "outpaint"] as cons
     } })
   },
 )
+
+test("deleted task cards require a server-issued restore credential and cannot rewrite task ownership", async () => {
+  await using dir = await tmpdir()
+  await provideTestInstance({ directory: dir.path, fn: async () => {
+    const id = session("board")
+    const card = newBoardCard("restorable", "image")
+    card.draft.prompt = "original"
+    saveBoard(id, 0, { ...emptyBoard(), cards: [card] })
+    task(id, "restore-task", "succeeded")
+    attachBoardGeneration(id, { cardID: card.id, revision: 1, submissionID: crypto.randomUUID(),
+      snapshot: { prompt: card.draft.prompt, settings: card.draft.settings, references: [] } }, "restore-task")
+    const before = getBoard(id)
+    const deleted = saveBoard(id, before.revision, { ...before.document, cards: [] })
+    const archive = deleted.document.archivedCards[0]
+    expect(archive.card.taskLinks[0].generationID).toBe("restore-task")
+    expect(() => saveBoard(id, deleted.revision, { ...before.document })).toThrow()
+    expect(() => saveBoard(id, deleted.revision, { ...deleted.document, cards: [archive.card],
+      restoreRequests: [{ cardID: card.id, token: crypto.randomUUID() }] })).toThrow("凭据无效")
+    expect(() => saveBoard(id, deleted.revision, { ...deleted.document,
+      cards: [{ ...archive.card, currentGenerationID: undefined, taskLinks: [] }],
+      restoreRequests: [{ cardID: card.id, token: archive.token }] })).toThrow("不能由保存操作改写")
+    const restored = saveBoard(id, deleted.revision, { ...deleted.document, cards: [{ ...archive.card, position: { x: 42, y: 16 } }],
+      restoreRequests: [{ cardID: card.id, token: archive.token }] })
+    expect(restored.document.cards[0].taskLinks).toEqual(archive.card.taskLinks)
+    expect(restored.document.removedCardIDs).not.toContain(card.id)
+    expect(restored.document.archivedCards).toEqual([])
+    expect(restored.document.restoreRequests).toEqual([])
+    await flushStudioHistoryMaintenance(dir.path)
+  } })
+})
+
+test("result assets reference existing session media without gaining generation controls", async () => {
+  await using dir = await tmpdir()
+  await provideTestInstance({ directory: dir.path, fn: async () => {
+    const id = session("board")
+    task(id, "asset-task", "succeeded")
+    const card = newBoardCard("asset", "image")
+    card.mediaSource = { sourceID: "original", generationID: "asset-task", mediaID: "image-1", title: "素材",
+      image: "https://example.test/image.png", role: "reference" }
+    saveBoard(id, 0, { ...emptyBoard(), cards: [card] })
+    expect(getBoard(id).document.cards[0].taskLinks).toEqual([])
+    expect(() => validateBoardSubmission(id, { cardID: card.id, revision: 1, submissionID: crypto.randomUUID(),
+      snapshot: { prompt: "illegal", settings: card.draft.settings, references: [] } })).toThrow("结果素材不支持生成任务")
+    const other = session("board")
+    expect(() => saveBoard(other, 0, { ...emptyBoard(), cards: [card] })).toThrow("任务不存在")
+    expect(() => saveBoard(id, 1, { ...getBoard(id).document, cards: [{ ...card, mediaSource: { ...card.mediaSource!, image: "https://other.test/forged.png" } }] })).toThrow()
+    await flushStudioHistoryMaintenance(dir.path)
+  } })
+})
+
+test("pending upstream references persist but cannot be silently omitted from submissions", async () => {
+  await using dir = await tmpdir()
+  await provideTestInstance({ directory: dir.path, fn: async () => {
+    const id = session("board")
+    const source = newBoardCard("pending", "image")
+    const target = newBoardCard("output", "image")
+    target.draft.prompt = "需要参考图"
+    const document = { ...emptyBoard(), cards: [source, target], draftEdges: [{ id: "edge", sourceID: source.id, targetID: target.id, role: "reference" as const }] }
+    saveBoard(id, 0, document)
+    expect(() => saveBoard(id, 1, { ...document, schemaVersion: 1 })).toThrow("格式已升级")
+    expect(() => validateBoardSubmission(id, { cardID: target.id, revision: 1, submissionID: crypto.randomUUID(),
+      snapshot: { prompt: target.draft.prompt, settings: target.draft.settings, references: [] } })).toThrow("来源封面不存在")
+    expect(() => saveBoard(id, 1, { ...document, groups: [{ id: "g1", title: "一", cardIDs: [source.id] },
+      { id: "g2", title: "二", cardIDs: [source.id] }] })).toThrow("编组成员")
+    await flushStudioHistoryMaintenance(dir.path)
+  } })
+})
+
+test("manual board covers resolve uploaded and generated media and stay fixed after a new task", async () => {
+  await using dir = await tmpdir()
+  await provideTestInstance({ directory: dir.path, fn: async () => {
+    const id = session("board")
+    const card = newBoardCard("cover-source", "image")
+    task(id, "cover-task", "succeeded")
+    card.mediaSource = { sourceID: "original", generationID: "cover-task", mediaID: "image-1", title: "素材",
+      image: "https://example.test/image.png", role: "reference" }
+    saveBoard(id, 0, { ...emptyBoard(), cards: [card], canvasCover: { cardID: card.id, generationID: "cover-task", mediaID: "image-1" } })
+    expect(boardCovers([id])).toEqual({ [id]: { manual: true, media: { id: "image-1", url: "https://example.test/image.png", kind: "image" } } })
+    const upload = newBoardCard("local-cover", "image")
+    upload.uploadedImage = { id: "local", name: "local.png", url: path.join(dir.path, ".octo", id, "uploads/local.png"), mime: "image/png", width: 1, height: 1 }
+    await Bun.write(upload.uploadedImage.url, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWZkAAAAASUVORK5CYII=", "base64"))
+    saveBoard(id, 1, { ...getBoard(id).document, cards: [card, upload], canvasCover: { cardID: upload.id, generationID: "", mediaID: "local" } })
+    expect(boardCovers([id])).toEqual({ [id]: { manual: true, media: { id: "local", url: upload.uploadedImage.url, kind: "image" } } })
+    task(id, "later-success", "succeeded")
+    expect(boardCovers([id])[id]).toMatchObject({ manual: true, media: { url: upload.uploadedImage.url } })
+    expect(boardCovers([])).toEqual({})
+    expect(() => boardCovers(Array.from({ length: 51 }, () => id))).toThrow("50")
+    await flushStudioHistoryMaintenance(dir.path)
+  } })
+})
+
+test("copied generation cards keep initial media without importing its task history and can submit their own drafts", async () => {
+  await using dir = await tmpdir()
+  await provideTestInstance({ directory: dir.path, fn: async () => {
+    const id = session("board")
+    task(id, "seed-task", "succeeded")
+    const card = newBoardCard("copied-generation", "image")
+    card.draft.prompt = "new draft"
+    card.initialMedia = { sourceID: "original", generationID: "seed-task", mediaID: "image-1", title: "复制来源",
+      image: "https://example.test/image.png", role: "reference" }
+    const document = { ...emptyBoard(), cards: [card] }
+    saveBoard(id, 0, document)
+    const submission = { cardID: card.id, revision: 1, submissionID: crypto.randomUUID(),
+      snapshot: { prompt: card.draft.prompt, settings: card.draft.settings, references: [{
+        ...card.initialMedia, sourceID: card.id, title: card.title,
+      }] } }
+    expect(validateBoardSubmission(id, submission).card.taskLinks).toEqual([])
+    task(id, "own-task", "succeeded")
+    attachBoardGeneration(id, submission, "own-task")
+    expect(getBoard(id).document.cards[0].taskLinks.map((link) => link.generationID)).toEqual(["own-task"])
+    expect(getBoard(id).document.cards[0].initialMedia).toEqual(card.initialMedia)
+    expect(() => saveBoard(id, 2, { ...getBoard(id).document, cards: [{ ...getBoard(id).document.cards[0], initialMedia: undefined }] })).toThrow("不能由保存操作改写")
+    await flushStudioHistoryMaintenance(dir.path)
+  } })
+})
+
+
+test("current-image continuation validates the displayed media and persists explicit text-only drafts", async () => {
+  await using dir = await tmpdir()
+  await provideTestInstance({ directory: dir.path, fn: async () => {
+    const id = session("board")
+    const card = newBoardCard("continue", "image")
+    card.draft.prompt = "夜景"
+    saveBoard(id, 0, { ...emptyBoard(), cards: [card] })
+    const original = { cardID: card.id, revision: 1, submissionID: crypto.randomUUID(),
+      snapshot: { prompt: card.draft.prompt, settings: card.draft.settings, references: [] } }
+    validateBoardSubmission(id, original)
+    task(id, "continue-source", "succeeded")
+    attachBoardGeneration(id, original, "continue-source")
+    const document = getBoard(id).document
+    document.cards[0].cover = { generationID: "continue-source", mediaID: "image-1" }
+    saveBoard(id, 2, document)
+    const reference = { sourceID: card.id, generationID: "continue-source", mediaID: "image-1", title: card.title,
+      image: "https://example.test/image.png", role: "reference" as const }
+    const submission = { ...original, revision: 3, submissionID: crypto.randomUUID(), snapshot: { ...original.snapshot, references: [reference] } }
+    expect(validateBoardSubmission(id, submission).input.snapshot.references).toEqual([reference])
+    expect(() => validateBoardSubmission(id, { ...submission, snapshot: { ...submission.snapshot, references: [] } })).toThrow("参考图已变化")
+    expect(() => validateBoardSubmission(id, { ...submission, snapshot: { ...submission.snapshot,
+      references: [{ ...reference, image: "https://example.test/forged.png" }] } })).toThrow("参考图已变化")
+    document.cards[0].draft.references = []
+    saveBoard(id, 3, document)
+    expect(validateBoardSubmission(id, { ...submission, revision: 4, snapshot: original.snapshot }).input.snapshot.references).toEqual([])
+    expect(getBoard(id).document.cards[0].taskLinks[0].snapshot.references).toEqual([])
+    await flushStudioHistoryMaintenance(dir.path)
+  } })
+})

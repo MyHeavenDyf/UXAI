@@ -142,3 +142,8 @@ describe("Studio session thumbnail extraction", () => {
     ])).toBe(".octo/ses_1/thumbnails/video.webp")
   })
 })
+
+test("manual canvas thumbnails cannot be replaced by later generation notifications", () => {
+  expect(shouldReplaceSessionThumbnail({ url: "/manual.png", updatedAt: 1, generationAt: 1, manual: true }, 999)).toBe(false)
+  expect(shouldReplaceSessionThumbnail({ url: "/auto.png", updatedAt: 1, generationAt: 1 }, 999)).toBe(true)
+})

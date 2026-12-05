@@ -1,4 +1,4 @@
-import { For, Show } from "solid-js"
+import { batch, For, Show } from "solid-js"
 import {
   boardFrameSourceCount,
   BOARD_VIDEO_REFERENCE_LIMIT,
@@ -19,17 +19,20 @@ import {
 } from "../studio-composer"
 import { studioPermissionState } from "../studio-permission-store"
 import { referenceImageLimit, styleModelLabel } from "../data"
-import { StudioReferenceImages, StudioImageSettingsLabel, StudioMentionMenu } from "../studio-composer-parts"
+import { StudioImageSettingsLabel, StudioMentionMenu } from "../studio-composer-parts"
 import { getDefaultDimensions, STUDIO_VIDEO_INPUT_MODES } from "../studio-shared"
 
 export function StudioBoardComposer(props: {
   card: BoardCard
   document: BoardDocument
   references: BoardReference[]
+  currentImage?: string
+  onUseCurrentImage?: () => void
   anchor: { left: number; top: number; width: number }
   hidden?: boolean
   blocked: boolean
   canGenerate: boolean
+  notice?: string
   menusBlocked: boolean
   menuTab: string
   showMentionEntry: boolean
@@ -143,21 +146,69 @@ export function StudioBoardComposer(props: {
       </Show>
       <div class="studio-composer-input-row" classList={{ "with-reference": !firstLastFrame() }}>
         <Show when={!firstLastFrame()}>
-          <div onDragOver={(event) => event.preventDefault()} onDrop={(event) => drop(event, "reference")}>
-            <StudioReferenceImages
-              assets={props.references}
-              name={(ref) => ref.title}
-              source={(ref) => props.mediaURL(ref.image)}
-              canAdd={
+          <div
+            class="studio-board-input-references"
+            onDragOver={(event) => event.preventDefault()}
+            onDrop={(event) => drop(event, "reference")}
+          >
+            <For each={props.references}>
+              {(ref) => (
+                <div class="studio-board-input-reference" title={ref.title}>
+                  <img class="studio-composer-ref-image" src={props.mediaURL(ref.image)} alt={ref.title} />
+                  <button
+                    type="button"
+                    class="studio-composer-ref-remove"
+                    aria-label={`删除参考图 ${ref.title}`}
+                    title="删除参考图"
+                    disabled={props.blocked}
+                    onClick={() => props.onRemoveReference(ref)}
+                  >
+                    ×
+                  </button>
+                </div>
+              )}
+            </For>
+            <Show
+              when={
+                props.references.length < referenceImageLimit(props.card.draft.settings.styleModel) &&
+                props.card.draft.references?.length === 0 &&
+                !props.document.draftEdges.some(
+                  (edge) => edge.targetID === props.card.id && edge.purpose !== "derivation",
+                ) &&
+                props.currentImage
+              }
+            >
+              <button
+                type="button"
+                class="studio-board-input-reference studio-board-input-current"
+                title="使用当前图片作为参考"
+                aria-label="使用当前图片作为参考"
+                disabled={props.blocked}
+                onClick={props.onUseCurrentImage}
+              >
+                <img src={props.mediaURL(props.currentImage)} alt="" />
+                <span>引用</span>
+              </button>
+            </Show>
+            <Show
+              when={
                 props.references.length <
                 (props.card.kind === "video"
                   ? BOARD_VIDEO_REFERENCE_LIMIT
                   : referenceImageLimit(props.card.draft.settings.styleModel))
               }
-              disabled={props.blocked}
-              onPick={() => props.onPickUpload("reference")}
-              onRemove={props.onRemoveReference}
-            />
+            >
+              <button
+                type="button"
+                class="studio-board-input-reference studio-board-input-add"
+                title={props.references.length ? "继续上传参考图" : "上传参考图"}
+                aria-label={props.references.length ? "继续上传参考图" : "上传参考图"}
+                disabled={props.blocked}
+                onClick={() => props.onPickUpload("reference")}
+              >
+                ＋
+              </button>
+            </Show>
           </div>
         </Show>
         <textarea
@@ -183,6 +234,11 @@ export function StudioBoardComposer(props: {
           }}
         />
       </div>
+      <Show when={props.notice}>
+        <p class="studio-board-reference-warning" role="status">
+          {props.notice}
+        </p>
+      </Show>
       <div class="studio-board-composer-footer">
         <div class="studio-board-parameters">
           <Show
@@ -249,7 +305,19 @@ export function StudioBoardComposer(props: {
           aria-label="发送新任务"
           disabled={!props.canGenerate}
           onClick={() => props.onGenerate()}
-        />
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="16"
+            height="16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            aria-hidden="true"
+          >
+            <path d="m12 5 0 14M6 11l6-6 6 6" />
+          </svg>
+        </button>
       </div>
       <Show when={props.menuTab && !props.menusBlocked}>
         <div
@@ -323,7 +391,14 @@ export function StudioBoardComposer(props: {
                 onCount={(value) => props.onSetting("count", value)}
                 onCustomWidth={(value) => props.onSetting("width", value || undefined)}
                 onCustomHeight={(value) => props.onSetting("height", value || undefined)}
+                onLiveCustomSize={(width, height) =>
+                  batch(() => {
+                    props.onSetting("width", width)
+                    props.onSetting("height", height)
+                  })
+                }
                 onIsCustom={(value) => {
+                  if (value === props.card.draft.settings.isCustom) return
                   props.onSetting("isCustom", value)
                   const dimensions = value
                     ? getDefaultDimensions(props.card.draft.settings.styleModel, props.card.draft.settings.aspectRatio)

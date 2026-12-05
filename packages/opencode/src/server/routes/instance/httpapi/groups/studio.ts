@@ -381,6 +381,11 @@ export const StudioApi = HttpApi.make("studio")
         }).annotateMerge(
           OpenApi.annotations({ identifier: "studio.board.save", summary: "Save Studio board with revision check" }),
         ),
+        HttpApiEndpoint.post("boardCovers", `${root}/boards/covers`, {
+          payload: Schema.Struct({ sessionIDs: Schema.Array(Schema.String).check(Schema.isMaxLength(50)) }),
+          success: Schema.Unknown,
+          error: [ApiStudioGenerationError, ...boardErrors],
+        }).annotateMerge(OpenApi.annotations({ identifier: "studio.board.covers", summary: "Read Studio board cover summaries" })),
       )
       .add(
         HttpApiEndpoint.post("initializeRecommendation", "/studio/prompt-recommendations", {

@@ -4,6 +4,7 @@ import { ScrollView } from "@opencode-ai/ui/scroll-view"
 import type { Session } from "@opencode-ai/sdk/v2/client"
 import { sessionThumbnailUsesVideoElement, type ThumbnailMap } from "../session-thumbnail"
 import { boardErrorMessage } from "./studio-board-api"
+import { BOARD_TITLE_LIMIT } from "@opencode-ai/core/studio-board"
 
 export type BoardSessionPage = {
   sessions: Session[]
@@ -82,7 +83,7 @@ export function StudioBoardHeader(props: {
 
   function rename() {
     if (!state.editing || state.renaming) return
-    const title = state.draft.trim()
+    const title = state.draft.trim().slice(0, BOARD_TITLE_LIMIT)
     if (!title || title === state.title) {
       setState({ editing: false, renameError: "" })
       return
@@ -135,7 +136,10 @@ export function StudioBoardHeader(props: {
               title={state.title}
               aria-label={`重命名画布：${state.title}`}
               disabled={props.disabled}
-              onClick={() => setState({ editing: true, draft: state.title, open: false, renameError: "" })}
+              onDblClick={() => setState({ editing: true, draft: state.title, open: false, renameError: "" })}
+              onClick={(event) => {
+                if (event.detail === 0) setState({ editing: true, draft: state.title, open: false, renameError: "" })
+              }}
             >
               {state.title}
             </button>
@@ -150,6 +154,7 @@ export function StudioBoardHeader(props: {
             }
             class="studio-board-name-input"
             aria-label="画布名称"
+            maxlength={BOARD_TITLE_LIMIT}
             value={state.draft}
             disabled={state.renaming}
             style={{

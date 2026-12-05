@@ -45,12 +45,12 @@ test("uploaded cards round-trip, recover and supply references without generated
   expect(boardEdgeError({ ...document, draftEdges: [] }, target.id, source.id)).toBe("上传图片卡片不接受输入连线")
 })
 
-test.each([0.1, 0.35, 1, 1.8, 2, 8])("board documents preserve zoom %s", (zoom) => {
+test.each([0.02, 0.1, 0.35, 1, 1.8, 2, 8, 30])("board documents preserve zoom %s", (zoom) => {
   const document = { ...emptyBoard(), viewport: { x: 320, y: -160, zoom } }
   expect(BoardDocument.parse(JSON.parse(JSON.stringify(document)))).toEqual(document)
 })
 
-test.each([0.099, 8.001, NaN, Infinity, -Infinity])("board documents reject zoom %s", (zoom) => {
+test.each([0.019, 30.001, NaN, Infinity, -Infinity])("board documents reject zoom %s", (zoom) => {
   expect(BoardDocument.safeParse({ ...emptyBoard(), viewport: { x: 0, y: 0, zoom } }).success).toBe(false)
 })
 
@@ -343,4 +343,27 @@ test("regeneration references survive serialization without graph sources and re
   document.cards[0].draft.references = []
   expect(boardDraftReferences(document, card.id, () => undefined)).toEqual([])
   expect(document.cards[0].regeneration?.snapshot.references).toEqual(card.draft.references)
+})
+
+
+test("image drafts use current media, combine uploads and preserve explicit empty replay inputs", () => {
+  const card = newBoardCard("current", "image")
+  card.cover = { generationID: "task", mediaID: "cover" }
+  card.preview = { generationID: "task", mediaID: "preview" }
+  const document = { ...emptyBoard(), cards: [card] }
+  const current = { sourceID: card.id, generationID: "task", mediaID: "preview", title: card.title,
+    image: "https://example.test/current.png", role: "reference" as const }
+  expect(boardDraftReferences(document, card.id, () => current.image)).toEqual([current])
+  card.draft.assets.push({ id: "extra", name: "extra.png", url: "https://example.test/extra.png", role: "reference" })
+  expect(boardDraftReferences(document, card.id, () => current.image).map(ref => ref.mediaID)).toEqual(["preview", "extra"])
+  card.draft.references = []
+  expect(boardDraftReferences(document, card.id, () => current.image).map(ref => ref.mediaID)).toEqual(["extra"])
+  card.draft.assets = []
+  expect(boardDraftReferences(document, card.id, () => current.image)).toEqual([])
+  card.draft.references = undefined
+  document.draftEdges.push({ id: "pending", sourceID: "not-ready", targetID: card.id, role: "reference" })
+  expect(boardDraftReferences(document, card.id, () => undefined)).toEqual([])
+  document.draftEdges = []
+  card.kind = "video"
+  expect(boardDraftReferences(document, card.id, () => current.image)).toEqual([])
 })

@@ -1,7 +1,13 @@
 import { createEffect, onCleanup } from "solid-js"
 import { Portal } from "solid-js/web"
+import { createStudioDialogFocus } from "./studio-dialog-focus"
 
 export function StudioFullscreenImage(props: { src: string; mount?: () => HTMLElement; onClose: () => void }) {
+  let dialog!: HTMLDivElement
+  createStudioDialogFocus(
+    () => dialog,
+    () => true,
+  )
   createEffect(() => {
     const mount = props.mount?.() ?? document.body
     const overflow = mount.style.overflow
@@ -22,6 +28,8 @@ export function StudioFullscreenImage(props: { src: string; mount?: () => HTMLEl
   return (
     <Portal mount={props.mount?.() ?? document.body}>
       <div
+        ref={dialog!}
+        tabindex={-1}
         class="studio-fullscreen-overlay"
         role="dialog"
         aria-label="图片预览"

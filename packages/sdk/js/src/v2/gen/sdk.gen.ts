@@ -86,6 +86,7 @@ import type {
   GlobalHealthResponses,
   GlobalStudioPermissionsCheckErrors,
   GlobalStudioPermissionsCheckResponses,
+  GlobalUpdateReadinessResponses,
   GlobalUpgradeErrors,
   GlobalUpgradeResponses,
   InsightChatMigrationPreviewErrors,
@@ -243,6 +244,8 @@ import type {
   SessionUnshareResponses,
   SessionUpdateErrors,
   SessionUpdateResponses,
+  StudioBoardCoversErrors,
+  StudioBoardCoversResponses,
   StudioBoardGetErrors,
   StudioBoardGetResponses,
   StudioBoardSaveErrors,
@@ -747,6 +750,13 @@ export class Studio extends HeyApiClient {
 }
 
 export class Global extends HeyApiClient {
+  public updateReadiness<ThrowOnError extends boolean = false>(options?: Options<never, ThrowOnError>) {
+    return (options?.client ?? this.client).get<GlobalUpdateReadinessResponses, unknown, ThrowOnError>({
+      url: "/global/update-readiness",
+      ...options,
+    })
+  }
+
   /**
    * Get health
    *
@@ -6403,6 +6413,41 @@ export class Board extends HeyApiClient {
     )
     return (options?.client ?? this.client).put<StudioBoardSaveResponses, StudioBoardSaveErrors, ThrowOnError>({
       url: "/studio/sessions/{sessionID}/board",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Read Studio board cover summaries
+   */
+  public covers<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      sessionIDs?: Array<string>
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "sessionIDs" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<StudioBoardCoversResponses, StudioBoardCoversErrors, ThrowOnError>({
+      url: "/studio/boards/covers",
       ...options,
       ...params,
       headers: {

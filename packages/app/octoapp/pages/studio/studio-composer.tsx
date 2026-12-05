@@ -2274,12 +2274,17 @@ export function ImageSettings(props: {
   onCustomWidth: (value: number) => void
   onCustomHeight: (value: number) => void
   onIsCustom: (value: boolean) => void
+  onLiveCustomSize?: (width: number, height: number) => void
 }): JSX.Element {
   const isCustom = () => props.isCustom
   const setIsCustom = (v: boolean) => props.onIsCustom(v)
   const defaultDims = () => getDefaultDimensions(props.styleModel, props.aspectRatio)!
   const [width, setWidth] = createSignal(isCustom() ? props.customWidth : defaultDims().width)
   const [height, setHeight] = createSignal(isCustom() ? props.customHeight : defaultDims().height)
+  createEffect(() => {
+    if (!isCustom() || !isStudioCustomSizeValid(props.styleModel, width(), height())) return
+    props.onLiveCustomSize?.(width(), height())
+  })
   // 关闭弹框时将当前宽高同步到父组件，确保 toolbar text 更新
   onCleanup(() => {
     if (!isCustom()) return

@@ -5480,7 +5480,7 @@ function StudioPageContent() {
       <Show when={!historyOpen() && hasStudioConversation()} fallback={
         <Show when={historyOpen()} fallback={
         <main class="studio-empty-workspace">
-          <div class="studio-empty-stack">
+          <div class="studio-empty-stack" classList={{ "studio-board-home": boardEntry.tab === "board" }}>
             <StudioSessionLoadState
               state={sessionLoadState}
               hasContent={hasLoadedSnapshot()}
@@ -6256,6 +6256,7 @@ function StudioPageContent() {
                 boardSessionIDs.add(id)
                 setSessionThumbnail(id, result.images, result.completedAt ?? result.updatedAt ?? result.createdAt)
               }}
+              onCanvasCover={(id, media) => studioThumbnails.setManualThumbnail(id, media?.thumbnailUrl ?? media?.url)}
               onRenameSession={async (id, title) => {
                 await globalSDK
                   .createClient({ directory: projectDir() })

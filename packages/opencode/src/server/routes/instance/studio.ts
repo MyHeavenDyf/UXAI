@@ -1,5 +1,5 @@
 import { BoardSubmission } from "@opencode-ai/core/studio-board"
-import { BoardError, getBoard, saveBoard } from "@/studio/studio-board-service"
+import { BoardError, getBoard, saveBoard, boardCovers } from "@/studio/studio-board-service"
 import { Hono } from "hono"
 import { describeRoute, resolver, validator } from "hono-openapi"
 import { streamSSE } from "hono/streaming"
@@ -212,6 +212,12 @@ export const StudioRoutes = lazy(() =>
             throw error
           })
       },
+    )
+    .post(
+      "/boards/covers",
+      describeRoute({ operationId: "studio.board.covers", responses: { 200: { description: "Studio board covers", content: { "application/json": { schema: resolver(z.unknown()) } } } } }),
+      validator("json", z.object({ sessionIDs: z.array(z.string()).max(50) })),
+      (c) => c.json(boardCovers(c.req.valid("json").sessionIDs)),
     )
     .put(
       "/sessions/:sessionID/board",

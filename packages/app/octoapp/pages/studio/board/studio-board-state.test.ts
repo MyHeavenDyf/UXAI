@@ -45,19 +45,19 @@ test("new cards skip occupied space to the right using measured bounds and keep 
   expect(obstacles[1].x).toBe(1000)
 })
 
-test("card geometry preserves the actual media ratio with a bounded longest side", () => {
-  expect(boardCardSize()).toEqual({ width: 304, height: 330 })
-  expect(boardCardSize(1200, 800)).toEqual({ width: 304, height: 230 })
-  expect(boardCardSize(800, 1200)).toEqual({ width: 204, height: 330 })
-  expect(boardCardSize(1920, 1080)).toEqual({ width: 304, height: 198.75 })
-  expect(boardCardSize(0, 1080)).toEqual({ width: 304, height: 330 })
-  expect(boardCardSize(Number.NaN, 1080)).toEqual({ width: 304, height: 330 })
-  expect(boardCardSize(undefined, 1080)).toEqual({ width: 304, height: 330 })
+test("card geometry preserves the actual media ratio with a bounded landscape width and portrait height", () => {
+  expect(boardCardSize()).toEqual({ width: 232, height: 232 })
+  expect(boardCardSize(1200, 800)).toEqual({ width: 232, height: 800 * (232 / 1200) })
+  expect(boardCardSize(800, 1200)).toEqual({ width: 800 * (170 / 1200), height: 170 })
+  expect(boardCardSize(1920, 1080)).toEqual({ width: 232, height: 1080 * (232 / 1920) })
+  expect(boardCardSize(0, 1080)).toEqual({ width: 232, height: 232 })
+  expect(boardCardSize(Number.NaN, 1080)).toEqual({ width: 232, height: 232 })
+  expect(boardCardSize(undefined, 1080)).toEqual({ width: 232, height: 232 })
 })
 
 test.each([
-  { delta: 60, expected: 0.1 },
-  { delta: -60, expected: 8 },
+  { delta: 60, expected: 0.02 },
+  { delta: -60, expected: 30 },
 ])("wheel zoom remains serializable through the $expected boundary", ({ delta, expected }) => {
   const document = Array.from({ length: 100 }).reduce<BoardDocument>((document) => {
     const snapshot = boardDocumentSnapshot({
@@ -234,10 +234,10 @@ describe("board task and draft boundaries", () => {
   test("wheel uses physical distance, respects units and clamps extreme increments", () => {
     expect(boardWheelZoom(1, 0, 0, 800)).toBe(1)
     expect(boardWheelZoom(1, 1, 1, 800)).toBe(boardWheelZoom(1, 16, 0, 800))
-    expect(Math.abs(boardWheelZoom(1, 1, 0, 800) - 1)).toBeLessThan(0.002)
-    expect(boardWheelZoom(1, 10000, 0, 800)).toBeGreaterThan(0.9)
-    expect(boardWheelZoom(0.1, 100, 0, 800)).toBe(0.1)
-    expect(boardWheelZoom(8, -100, 0, 800)).toBe(8)
+    expect(Math.abs(boardWheelZoom(1, 1, 0, 800) - 1)).toBeCloseTo(1 - Math.exp(-0.012))
+    expect(boardWheelZoom(1, 10000, 0, 800)).toBeCloseTo(Math.exp(-0.72))
+    expect(boardWheelZoom(0.02, 100, 0, 800)).toBe(0.02)
+    expect(boardWheelZoom(30, -100, 0, 800)).toBe(30)
     expect(boardWheelZoom(0.35, 100, 0, 800)).toBeLessThan(0.35)
     expect(boardWheelZoom(1.8, -100, 0, 800)).toBeGreaterThan(1.8)
   })

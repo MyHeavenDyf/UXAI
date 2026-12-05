@@ -1,5 +1,5 @@
 import { BoardSubmission } from "@opencode-ai/core/studio-board"
-import { BoardError, getBoard, saveBoard } from "@/studio/studio-board-service"
+import { BoardError, getBoard, saveBoard, boardCovers } from "@/studio/studio-board-service"
 import {
   cancelGeneration,
   createEditorEntry,
@@ -671,6 +671,7 @@ export const studioHandlers = HttpApiBuilder.group(InstanceHttpApi, "studio", (h
       })
     return handlers
       .handle("getBoard", (ctx) => boardRequest(() => getBoard(ctx.params.sessionID)))
+      .handle("boardCovers", (ctx) => boardRequest(() => boardCovers([...ctx.payload.sessionIDs])))
       .handle("saveBoard", (ctx) =>
         boardRequest(() => saveBoard(ctx.params.sessionID, ctx.payload.revision, ctx.payload.document)),
       )

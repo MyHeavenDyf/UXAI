@@ -32,9 +32,9 @@ export function boardCardSize(width?: number, height?: number) {
     width <= 0 ||
     height <= 0
   )
-    return { width: 304, height: 330 }
-  const scale = 300 / Math.max(width, height)
-  return { width: width * scale + 4, height: height * scale + 30 }
+    return { width: 232, height: 232 }
+  const scale = width >= height ? 232 / width : 170 / height
+  return { width: width * scale, height: height * scale }
 }
 
 export function boardNextCardPosition(
@@ -45,8 +45,10 @@ export function boardNextCardPosition(
     x: obstacles
       .filter((rect) => source.y + 330 + 24 >= rect.y && source.y <= rect.y + rect.height + 24)
       .sort((a, b) => a.x - b.x)
-      .reduce((x, rect) => x + 304 + 40 < rect.x || x > rect.x + rect.width + 40 ? x : rect.x + rect.width + 120,
-        source.x + source.width + 120),
+      .reduce(
+        (x, rect) => (x + 304 + 40 < rect.x || x > rect.x + rect.width + 40 ? x : rect.x + rect.width + 120),
+        source.x + source.width + 120,
+      ),
     y: source.y,
   }
 }
@@ -77,7 +79,7 @@ export function normalizeBoardDraft(document: BoardDocument): BoardDocument {
 }
 
 export function boardCanGenerate(card: BoardCard, permission: { status: string; seedream: boolean; video: boolean }) {
-  if (card.uploadedImage) return false
+  if (card.uploadedImage || card.mediaSource) return false
   if (permission.status !== "ready") return false
   if (card.kind === "video") return permission.video
   if (!isStyleModelAvailable(card.draft.settings.styleModel)) return false
@@ -91,38 +93,62 @@ export function boardFailed(result?: StudioGenerationResult) {
   return result?.status === "failed" || result?.status === "create_failed"
 }
 export function boardRebootable(result?: StudioGenerationResult) {
-  return result?.status === "failed" && result.provider === "internel" && !!result.taskId && !studioGenerationModelUnavailableMessage(result)
+  return (
+    result?.status === "failed" &&
+    result.provider === "internel" &&
+    !!result.taskId &&
+    !studioGenerationModelUnavailableMessage(result)
+  )
 }
-export function boardMedia(card: BoardCard, results: BoardResults): { generationID: string; mediaID: string; media: StudioImage }[] {
+export function boardMedia(
+  card: BoardCard,
+  results: BoardResults,
+): { generationID: string; mediaID: string; media: StudioImage }[] {
   if (card.uploadedImage) return [{ generationID: "", mediaID: card.uploadedImage.id, media: card.uploadedImage }]
-  return card.taskLinks
-    .filter((link) => link.visible)
-    .flatMap((link) => {
-      const result = results[link.generationID]
-      if (result?.status !== "succeeded") return []
-      return result.images
-        .filter((media) => (media.kind ?? "image") === card.kind)
-        .map((media) => ({
-          generationID: link.generationID,
-          mediaID: media.id,
-          media,
-        }))
-    })
+  if (card.mediaSource) {
+    const media = results[card.mediaSource.generationID]?.images.find((image) => image.id === card.mediaSource?.mediaID)
+    return media ? [{ generationID: card.mediaSource.generationID, mediaID: media.id, media }] : []
+  }
+  const initial =
+    card.initialMedia &&
+    results[card.initialMedia.generationID]?.images.find((image) => image.id === card.initialMedia?.mediaID)
+  return [
+    ...(initial && card.initialMedia
+      ? [{ generationID: card.initialMedia.generationID, mediaID: initial.id, media: initial }]
+      : []),
+    ...card.taskLinks
+      .filter((link) => link.visible)
+      .flatMap((link) => {
+        const result = results[link.generationID]
+        if (result?.status !== "succeeded") return []
+        return result.images
+          .filter((media) => (media.kind ?? "image") === card.kind)
+          .map((media) => ({
+            generationID: link.generationID,
+            mediaID: media.id,
+            media,
+          }))
+      }),
+  ]
 }
 export function boardCover(card: BoardCard, results: BoardResults): StudioImage | undefined {
   if (card.uploadedImage) return card.uploadedImage
+  if (card.mediaSource) return boardMedia(card, results)[0]?.media
+  const cover = card.cover ?? card.initialMedia
   return boardMedia(card, results).find(
-    (item) => item.generationID === card.cover?.generationID && item.mediaID === card.cover.mediaID,
+    (item) => item.generationID === cover?.generationID && item.mediaID === cover.mediaID,
   )?.media
 }
 export function boardDisplayedMedia(card: BoardCard, results: BoardResults) {
-  return boardMedia(card, results).find(
-    (item) => item.generationID === card.preview?.generationID && item.mediaID === card.preview.mediaID,
-  )?.media ?? boardCover(card, results)
+  return (
+    boardMedia(card, results).find(
+      (item) => item.generationID === card.preview?.generationID && item.mediaID === card.preview.mediaID,
+    )?.media ?? boardCover(card, results)
+  )
 }
 export function boardReferences(document: BoardDocument, targetID: string, results: BoardResults): BoardReference[] {
   return boardDraftReferences(document, targetID, (source) => {
-    const image = source && boardCover(source, results)
+    const image = source && boardDisplayedMedia(source, results)
     return image?.remoteUrl ?? image?.url
   })
 }
@@ -135,10 +161,8 @@ export function boardConnectionError(
 ) {
   const error = boardEdgeError(document, sourceID, targetID, role)
   if (error) return error
-  const source = document.cards.find((card) => card.id === sourceID)!
   const target = document.cards.find((card) => card.id === targetID)!
   if (!boardReferenceActive(target.kind, target.draft.settings, role)) return "引用类型与当前视频输入模式不匹配"
-  if (!boardCover(source, results)) return "上游封面不可用"
   if (boardBusy(results[target.currentGenerationID ?? ""])) return "请等待目标任务结束后修改引用"
 }
 
@@ -146,6 +170,6 @@ export function boardWheelZoom(zoom: number, deltaY: number, deltaMode: number, 
   const pixels = deltaY * (deltaMode === 1 ? 16 : deltaMode === 2 ? height : 1)
   return Math.max(
     BOARD_MIN_ZOOM,
-    Math.min(BOARD_MAX_ZOOM, zoom * Math.exp(-Math.max(-60, Math.min(60, pixels)) * 0.0015)),
+    Math.min(BOARD_MAX_ZOOM, zoom * Math.exp(-Math.max(-60, Math.min(60, pixels)) * 0.012)),
   )
 }
