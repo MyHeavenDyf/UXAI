@@ -100,7 +100,7 @@ async function setup(
     historyPages?: { items: { id: string; url: string }[]; nextCursor?: string }[]
     historyFailures?: number
     unmountOnExit?: boolean
-    header?: Pick<Parameters<typeof StudioBoard>[0], "title" | "loadSessions" | "onRenameSession" | "onSelectSession" | "onThumbnail" | "thumbnails">
+    header?: Pick<Parameters<typeof StudioBoard>[0], "title" | "loadSessions" | "onRenameSession" | "onSelectSession" | "onThumbnail" | "onBoardThumbnail" | "thumbnails">
   } = {},
 ) {
   const requests: BoardGenerationRequest[] = []
@@ -1290,6 +1290,21 @@ test("board header thumbnail notifications keep the last successful completion w
   } finally {
     value.dispose()
   }
+})
+
+test("board preview notifications include uploaded-only canvases and clear the cover when their card is removed", async () => {
+  const uploaded = newBoardCard("uploaded-preview", "image")
+  uploaded.uploadedImage = { id: "photo", name: "photo.png", url: "/test/.octo/test-board/uploads/photo.png", mime: "image/png", width: 1, height: 1 }
+  const covers: import("@opencode-ai/core/studio-board-thumbnail").BoardThumbnail[] = []
+  const value = await setup({ document: { ...emptyBoard(), cards: [uploaded] },
+    header: { onBoardThumbnail: (_, cover) => covers.push(cover) } })
+  try {
+    expect(covers.at(-1)).toMatchObject({ manual: false, media: { url: uploaded.uploadedImage.url } })
+    button(value.container, `移除${uploaded.title}`).click()
+    await Bun.sleep(40)
+    expect(covers.at(-1)).toEqual({ manual: false })
+    expect(value.requests).toEqual([])
+  } finally { value.dispose() }
 })
 
 test("image composer shows flat reference thumbnails, upload and live parameter summary", async () => {

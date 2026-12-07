@@ -11,7 +11,8 @@ import { useLayout } from "@/context/layout"
 import { GroupedSidebar } from "@/components/grouped-sidebar"
 import { tracker } from "@/utils/tracker"
 import { decode64 } from "@/utils/base64"
-import { sessionThumbnailUsesVideoElement, type ThumbnailMap } from "./session-thumbnail"
+import type { ThumbnailMap } from "./session-thumbnail"
+import { StudioSessionThumbnail } from "./studio-session-thumbnail"
 import { resolveStudioThumbnailUrl } from "./studio-media"
 import { boardErrorMessage } from "./board/studio-board-api"
 
@@ -105,18 +106,6 @@ export function StudioSidebar(props: StudioSidebarProps): JSX.Element {
 
   const renderLeading = (session: Session): JSX.Element => {
     const entry = () => props.thumbnails?.[session.id]
-    const thumbnailUrl = () =>
-      resolveStudioThumbnailUrl({
-        value: entry()?.url,
-        sdkUrl: globalSDK.url,
-        directory: props.directory,
-      })
-    if (session.studio_mode === "board")
-      return (
-        <span title="画布" style={{ width: "24px", "text-align": "center", color: "#8270c1", "font-size": "18px" }}>
-          ▧
-        </span>
-      )
     return (
       <div
         style={{
@@ -131,58 +120,43 @@ export function StudioSidebar(props: StudioSidebarProps): JSX.Element {
           "justify-content": "center",
         }}
       >
-        <Show
-          when={thumbnailUrl()}
+        <StudioSessionThumbnail
+          entry={entry()}
+          mediaURL={(value) => resolveStudioThumbnailUrl({ value, sdkUrl: globalSDK.url, directory: props.directory })}
           fallback={
             <Show
               when={props.thumbnailsLoading}
               fallback={
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  width="12"
-                  height="12"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="rgba(0,0,0,0.2)"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
+                <Show
+                  when={session.studio_mode === "board"}
+                  fallback={
+                    <svg
+                      xmlns="http://www.w3.org/2000/svg"
+                      width="12"
+                      height="12"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="rgba(0,0,0,0.2)"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    >
+                      <rect width="18" height="18" x="3" y="3" rx="2" ry="2" />
+                      <circle cx="9" cy="9" r="2" />
+                      <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
+                    </svg>
+                  }
                 >
-                  <rect width="18" height="18" x="3" y="3" rx="2" ry="2" />
-                  <circle cx="9" cy="9" r="2" />
-                  <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
-                </svg>
+                  <span title="画布" style={{ color: "#8270c1", "font-size": "18px" }}>
+                    ▧
+                  </span>
+                </Show>
               }
             >
               <Spinner class="size-3" />
             </Show>
           }
-        >
-          <Show
-            when={sessionThumbnailUsesVideoElement(entry())}
-            fallback={
-              <img
-                src={thumbnailUrl()!}
-                alt=""
-                style={{ width: "100%", height: "100%", "object-fit": "cover" }}
-                loading="lazy"
-                decoding="async"
-                onError={(e) => {
-                  const el = e.currentTarget as HTMLImageElement
-                  el.style.display = "none"
-                }}
-              />
-            }
-          >
-            <video
-              src={thumbnailUrl()!}
-              muted
-              playsinline
-              preload="metadata"
-              style={{ width: "100%", height: "100%", "object-fit": "cover" }}
-            />
-          </Show>
-        </Show>
+        />
       </div>
     )
   }

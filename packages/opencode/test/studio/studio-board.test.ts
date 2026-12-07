@@ -1387,16 +1387,45 @@ test("manual board covers resolve uploaded and generated media and stay fixed af
     card.mediaSource = { sourceID: "original", generationID: "cover-task", mediaID: "image-1", title: "素材",
       image: "https://example.test/image.png", role: "reference" }
     saveBoard(id, 0, { ...emptyBoard(), cards: [card], canvasCover: { cardID: card.id, generationID: "cover-task", mediaID: "image-1" } })
-    expect(boardCovers([id])).toEqual({ [id]: { manual: true, media: { id: "image-1", url: "https://example.test/image.png", kind: "image" } } })
+    expect(boardCovers([id])[id]).toMatchObject({ manual: true, media: { id: "image-1", url: "https://example.test/image.png", kind: "image" } })
     const upload = newBoardCard("local-cover", "image")
     upload.uploadedImage = { id: "local", name: "local.png", url: path.join(dir.path, ".octo", id, "uploads/local.png"), mime: "image/png", width: 1, height: 1 }
     await Bun.write(upload.uploadedImage.url, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWZkAAAAASUVORK5CYII=", "base64"))
     saveBoard(id, 1, { ...getBoard(id).document, cards: [card, upload], canvasCover: { cardID: upload.id, generationID: "", mediaID: "local" } })
-    expect(boardCovers([id])).toEqual({ [id]: { manual: true, media: { id: "local", url: upload.uploadedImage.url, kind: "image" } } })
+    expect(boardCovers([id])[id]).toMatchObject({ manual: true, media: { id: "local", url: upload.uploadedImage.url, kind: "image" } })
     task(id, "later-success", "succeeded")
     expect(boardCovers([id])[id]).toMatchObject({ manual: true, media: { url: upload.uploadedImage.url } })
     expect(boardCovers([])).toEqual({})
     expect(() => boardCovers(Array.from({ length: 51 }, () => id))).toThrow("50")
+    await flushStudioHistoryMaintenance(dir.path)
+  } })
+})
+
+test("automatic board previews resolve uploads and current visible results without opening messages", async () => {
+  await using dir = await tmpdir()
+  await provideTestInstance({ directory: dir.path, fn: async () => {
+    const id = session("board")
+    const empty = session("board")
+    const other = session("conversation")
+    expect(boardCovers([empty, other])).toEqual({ [empty]: { manual: false, revision: 0, updatedAt: expect.any(Number) } })
+    const upload = newBoardCard("automatic-upload", "image")
+    upload.uploadedImage = { id: "photo", name: "photo.png", url: path.join(dir.path, ".octo", id, "uploads/photo.png"),
+      mime: "image/png", width: 1, height: 1 }
+    await Bun.write(upload.uploadedImage.url, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWZkAAAAASUVORK5CYII=", "base64"))
+    saveBoard(id, 0, { ...emptyBoard(), cards: [upload] })
+    expect(boardCovers([id])[id]).toMatchObject({ manual: false, revision: 1, media: { url: upload.uploadedImage.url } })
+    task(id, "automatic-task", "succeeded")
+    task(id, "removed-task", "succeeded")
+    const source = newBoardCard("automatic-source", "image")
+    source.mediaSource = { sourceID: "original", generationID: "automatic-task", mediaID: "image-1", title: "素材",
+      image: "https://example.test/image.png", role: "reference" }
+    saveBoard(id, 1, { ...getBoard(id).document, cards: [upload, source] })
+    expect(boardCovers([id])[id]).toMatchObject({ manual: false, revision: 2,
+      generationID: "automatic-task", mediaIndex: 0, media: { url: "https://example.test/image.png" } })
+    saveBoard(id, 2, { ...getBoard(id).document, cards: [upload] })
+    expect(boardCovers([id])[id]).toMatchObject({ manual: false, revision: 3, media: { url: upload.uploadedImage.url } })
+    saveBoard(id, 3, { ...getBoard(id).document, cards: [] })
+    expect(boardCovers([id])[id]).toEqual({ manual: false, revision: 4, updatedAt: expect.any(Number) })
     await flushStudioHistoryMaintenance(dir.path)
   } })
 })

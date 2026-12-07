@@ -1,6 +1,7 @@
 import { createEffect, For, on, onCleanup, Show } from "solid-js"
 import { createStore } from "solid-js/store"
-import { sessionThumbnailUsesVideoElement, type ThumbnailMap } from "../session-thumbnail"
+import type { ThumbnailMap } from "../session-thumbnail"
+import { StudioSessionThumbnail } from "../studio-session-thumbnail"
 import type { BoardSessionPage } from "./studio-board-header"
 
 export function StudioBoardGallery(props: {
@@ -85,10 +86,7 @@ export function StudioBoardGallery(props: {
         </button>
         <For each={state.sessions}>
           {(session) => {
-            const [media, setMedia] = createStore({ failed: false })
             const entry = () => props.thumbnails[session.id]
-            const source = () => props.mediaURL(entry()?.url)
-            createEffect(on(source, () => setMedia("failed", false)))
             return (
               <button
                 type="button"
@@ -97,23 +95,8 @@ export function StudioBoardGallery(props: {
                 onClick={() => props.onOpen(session.id)}
               >
                 <span class="studio-board-gallery-cover">
-                  <Show
-                    when={source() && !media.failed}
-                    fallback={<span class="studio-board-gallery-placeholder" aria-hidden="true" />}
-                  >
-                    <Show
-                      when={sessionThumbnailUsesVideoElement(entry())}
-                      fallback={<img src={source()} alt="" loading="lazy" onError={() => setMedia("failed", true)} />}
-                    >
-                      <video
-                        src={source()}
-                        muted
-                        playsinline
-                        preload="metadata"
-                        onError={() => setMedia("failed", true)}
-                      />
-                    </Show>
-                  </Show>
+                  <StudioSessionThumbnail entry={entry()} mediaURL={props.mediaURL}
+                    fallback={<span class="studio-board-gallery-placeholder" aria-hidden="true" />} />
                 </span>
                 <span class="studio-board-gallery-title">{session.title}</span>
                 <time class="studio-board-gallery-time" dateTime={new Date(session.time.updated).toISOString()}>

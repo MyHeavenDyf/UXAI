@@ -201,6 +201,13 @@
 .studio-board-home .studio-composer-input {
   min-height: 50px;
 }
+.studio-board-home .studio-composer-input-row {
+  flex-shrink: 0;
+}
+.studio-board-home .studio-composer-toolbar {
+  flex-shrink: 0;
+  margin-top: 12px;
+}
 .studio-board-home .studio-composer-input {
   font-size: 13px;
 }

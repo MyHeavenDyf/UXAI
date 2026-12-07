@@ -1,7 +1,8 @@
 import { createEffect, For, on, onCleanup, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import type { Session } from "@opencode-ai/sdk/v2/client"
-import { sessionThumbnailUsesVideoElement, type ThumbnailMap } from "../session-thumbnail"
+import type { ThumbnailMap } from "../session-thumbnail"
+import { StudioSessionThumbnail } from "../studio-session-thumbnail"
 
 export function StudioBoardRecent(props: {
   scope: string
@@ -58,7 +59,6 @@ export function StudioBoardRecent(props: {
         <For each={state.sessions}>
           {(session) => {
             const entry = () => props.thumbnails[session.id]
-            const source = () => props.mediaURL(entry()?.url)
             return (
               <button
                 type="button"
@@ -66,14 +66,8 @@ export function StudioBoardRecent(props: {
                 title={session.title}
                 onClick={() => props.onOpen(session.id)}
               >
-                <Show when={source()} fallback={<span class="studio-board-recent-placeholder" aria-hidden="true" />}>
-                  <Show
-                    when={sessionThumbnailUsesVideoElement(entry())}
-                    fallback={<img src={source()} alt="" loading="lazy" />}
-                  >
-                    <video src={source()} muted playsinline preload="metadata" />
-                  </Show>
-                </Show>
+                <StudioSessionThumbnail entry={entry()} mediaURL={props.mediaURL}
+                  fallback={<span class="studio-board-recent-placeholder" aria-hidden="true" />} />
                 <span class="studio-board-recent-title">{session.title}</span>
               </button>
             )

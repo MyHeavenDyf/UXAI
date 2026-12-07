@@ -1,8 +1,9 @@
 import type { Message, Part, Session, OpencodeClient } from "@opencode-ai/sdk/v2/client"
-import { batch, createSignal } from "solid-js"
+import { batch, createSignal, onCleanup } from "solid-js"
 import { createStore, produce } from "solid-js/store"
 import { persisted, Persist } from "@/utils/persist"
 import { parseToolAttachments, parseToolImages, parseToolMedia, parseToolVideos } from "./turns"
+import type { BoardThumbnail } from "@opencode-ai/core/studio-board-thumbnail"
 import {
   isStudioThumbnailUrl,
   originalMediaSrc,
@@ -18,11 +19,13 @@ export type ThumbnailEntry = {
   fallback?: boolean
   kind?: "image" | "video"
   manual?: boolean
+  board?: boolean
+  originalUrl?: string
 }
 export type ThumbnailMap = Record<string, ThumbnailEntry>
 
 export function shouldReplaceSessionThumbnail(current: ThumbnailEntry | undefined, generationAt?: number) {
-  if (current?.manual) return false
+  if (current?.manual || current?.board) return false
   if (generationAt === undefined || current?.generationAt === undefined) return true
   return generationAt >= current.generationAt
 }
@@ -109,6 +112,7 @@ export function extractBoardThumbnailFromMessages(items: Array<{ info: Message; 
  */
 export function createSessionThumbnailStore(input: {
   dir: () => string
+  ensureBoardThumbnail?: (cover: BoardThumbnail) => Promise<string | undefined>
   globalSDK: {
     url: string
     client: {
@@ -148,6 +152,15 @@ export function createSessionThumbnailStore(input: {
   // so unchanged sessions are not re-fetched (and `loading` not toggled) on
   // every unrelated list update.
   const probedMisses = new Map<string, number>()
+  const boardVersions = new Map<string, number>()
+  const boardReads = new Map<string, number>()
+  const boardSessions = new Set<string>()
+  const boardThumbnailTasks = new Set<string>()
+  let disposed = false
+  onCleanup(() => {
+    disposed = true
+    recentlySetTimers.forEach(clearTimeout)
+  })
 
   function normalizeThumbnail(url?: string, allowOriginal = false): string | undefined {
     if (!isStudioThumbnailUrl(url) && !allowOriginal) return undefined
@@ -196,6 +209,8 @@ export function createSessionThumbnailStore(input: {
   }
 
   function removeThumbnail(sessionID: string) {
+    boardSessions.delete(sessionID)
+    boardVersions.set(sessionID, (boardVersions.get(sessionID) ?? 0) + 1)
     recentlySet.delete(sessionID)
     clearTimeout(recentlySetTimers.get(sessionID))
     recentlySetTimers.delete(sessionID)
@@ -222,6 +237,113 @@ export function createSessionThumbnailStore(input: {
     })
   }
 
+  function setBoardThumbnail(sessionID: string, cover: BoardThumbnail) {
+    if (disposed) return
+    if (!ready()) {
+      const version = (boardVersions.get(sessionID) ?? 0) + 1
+      boardVersions.set(sessionID, version)
+      boardSessions.add(sessionID)
+      void ready.promise?.then(() => {
+        if (boardVersions.get(sessionID) === version) setBoardThumbnail(sessionID, cover)
+      })
+      return
+    }
+    const originalUrl = normalizeThumbnail(cover.media?.remoteUrl ?? cover.media?.url, true)
+    if (!originalUrl) {
+      removeThumbnail(sessionID)
+      boardSessions.add(sessionID)
+      return
+    }
+    boardSessions.add(sessionID)
+    const url =
+      normalizeThumbnail(cover.media?.thumbnailStatus === "ready" ? cover.media.thumbnailUrl : undefined) ?? originalUrl
+    const current = persistedThumbnails[sessionID]
+    const kind = cover.media?.kind === "video" ? "video" : "image"
+    if (
+      !(
+        current?.board &&
+        current.url === url &&
+        current.originalUrl === originalUrl &&
+        current.manual === cover.manual &&
+        current.kind === kind &&
+        current.generationAt === cover.generationAt
+      )
+    ) {
+      boardVersions.set(sessionID, (boardVersions.get(sessionID) ?? 0) + 1)
+      probedMisses.delete(sessionID)
+      setPersistedThumbnails(sessionID, {
+        url,
+        originalUrl,
+        kind,
+        board: true,
+        manual: cover.manual,
+        fallback: !isStudioThumbnailUrl(url),
+        generationAt: cover.generationAt,
+        updatedAt: Date.now(),
+      })
+    }
+    if (!cover.generationID || cover.mediaIndex === undefined || !input.ensureBoardThumbnail || isStudioThumbnailUrl(url))
+      return
+    const key = `${sessionID}:${cover.generationID}:${cover.mediaIndex}:${url}`
+    if (boardThumbnailTasks.has(key)) return
+    boardThumbnailTasks.add(key)
+    const version = boardVersions.get(sessionID)
+    void input
+      .ensureBoardThumbnail(cover)
+      .then((thumbnailUrl) => {
+        if (!thumbnailUrl || boardVersions.get(sessionID) !== version || !cover.media) return
+        setBoardThumbnail(sessionID, { ...cover, media: { ...cover.media, thumbnailUrl, thumbnailStatus: "ready" } })
+      })
+      .catch((error: unknown) => console.warn("[Thumbnail] Failed to generate board cover thumbnail", error))
+      .finally(() => boardThumbnailTasks.delete(key))
+  }
+
+  async function loadBoardThumbnails(sessions: { id: string }[]) {
+    const directory = input.dir()
+    await ready.promise
+    if (disposed || directory !== input.dir()) return new Set<string>()
+    const resolved = new Set<string>()
+    await Promise.all(
+      Array.from({ length: Math.ceil(sessions.length / 50) }, async (_, index) => {
+        const selected = sessions.slice(index * 50, index * 50 + 50)
+        selected.forEach((session) => boardSessions.add(session.id))
+        const client = input.globalSDK.createClient({ directory })
+        if (!client.studio) return
+        const versions = new Map(selected.map((session) => [session.id, boardVersions.get(session.id)]))
+        const reads = new Map(
+          selected.map((session) => {
+            const token = (boardReads.get(session.id) ?? 0) + 1
+            boardReads.set(session.id, token)
+            return [session.id, token] as const
+          }),
+        )
+        await client.studio.board
+          .covers({ sessionIDs: selected.map((session) => session.id) }, { throwOnError: true })
+          .then((result) => {
+            if (disposed || directory !== input.dir()) return
+            const covers = result.data as Record<string, BoardThumbnail & { revision?: number }>
+            selected.forEach((session) => {
+              const cover = covers[session.id]
+              if (typeof cover?.revision === "number") resolved.add(session.id)
+              if (
+                versions.get(session.id) !== boardVersions.get(session.id) ||
+                reads.get(session.id) !== boardReads.get(session.id)
+              )
+                return
+              if (typeof cover?.revision === "number") {
+                setBoardThumbnail(session.id, cover)
+                return
+              }
+              if (cover)
+                setManualThumbnail(session.id, cover.manual ? (cover.media?.thumbnailUrl ?? cover.media?.url) : undefined)
+            })
+          })
+          .catch((error: unknown) => console.error("[Thumbnail] Failed to load board covers", error))
+      }),
+    )
+    return resolved
+  }
+
   async function loadThumbnails(sessions: Session[]) {
     if (loadingInFlight) {
       pendingSessions = [
@@ -244,33 +366,12 @@ export function createSessionThumbnailStore(input: {
     const dir = input.dir()
     if (!dir || sessions.length === 0) return
     const boards = sessions.filter((session) => session.studio_mode === "board")
-    await Promise.all(
-      Array.from({ length: Math.ceil(boards.length / 50) }, async (_, index) => {
-        const selected = boards.slice(index * 50, index * 50 + 50)
-        const client = input.globalSDK.createClient({ directory: dir })
-        if (!client.studio) return
-        const result = await client.studio.board.covers(
-          { sessionIDs: selected.map((session) => session.id) },
-          { throwOnError: true },
-        )
-        const covers = result.data as Record<
-          string,
-          { manual: boolean; media?: { url: string; thumbnailUrl?: string } }
-        >
-        selected.forEach((session) =>
-          setManualThumbnail(
-            session.id,
-            covers[session.id]?.manual
-              ? (covers[session.id]?.media?.thumbnailUrl ?? covers[session.id]?.media?.url)
-              : undefined,
-          ),
-        )
-      }),
-    ).catch((error: unknown) => console.error("[Thumbnail] Failed to load board covers", error))
+    const resolvedBoards = await loadBoardThumbnails(boards)
 
     // Filter out sessions whose thumbnails are already up-to-date,
     // and skip sessions that were recently updated directly via setThumbnail
     const stale = sessions.filter((s) => {
+      if (resolvedBoards.has(s.id)) return false
       if (recentlySet.has(s.id)) return false
       const entry = persistedThumbnails[s.id]
       if (!entry || !normalizeThumbnail(entry.url, entry.fallback === true)) {
@@ -398,6 +499,9 @@ export function createSessionThumbnailStore(input: {
     ready,
     setThumbnail,
     setManualThumbnail,
+    setBoardThumbnail,
+    refreshBoardThumbnail: (sessionID: string) => loadBoardThumbnails([{ id: sessionID }]),
+    isBoardSession: (sessionID: string) => boardSessions.has(sessionID),
     removeThumbnail,
     loadThumbnails,
   }

@@ -14,6 +14,7 @@ import {
   boardCardMediaRef,
   BOARD_IMAGE_MAX_BYTES,
 } from "@opencode-ai/core/studio-board"
+import { selectBoardThumbnail } from "@opencode-ai/core/studio-board-thumbnail"
 import { sniffAttachmentMime } from "@/util/media"
 import { and, eq, inArray, Database } from "@/storage/db"
 import { SessionTable } from "@/session/session.sql"
@@ -83,59 +84,111 @@ export function boardPendingReboots(sessionID: string) {
 export function boardCovers(sessionIDs: string[]) {
   if (!sessionIDs.length) return {}
   if (sessionIDs.length > 50) throw new BoardError("一次最多读取 50 张画布封面")
-  return Object.fromEntries(
-    Database.use((db) =>
-      db
-        .select({ sessionID: StudioBoardTable.session_id, document: StudioBoardTable.document })
-        .from(StudioBoardTable)
-        .innerJoin(SessionTable, eq(SessionTable.id, StudioBoardTable.session_id))
-        .where(
-          and(
-            eq(StudioBoardTable.directory, Instance.directory),
-            eq(SessionTable.agent, "octo_studio"),
-            eq(SessionTable.studio_mode, "board"),
-            inArray(
-              StudioBoardTable.session_id,
-              sessionIDs.map((id) => SessionID.make(id)),
-            ),
+  const boards = Database.use((db) =>
+    db
+      .select({
+        sessionID: SessionTable.id,
+        document: StudioBoardTable.document,
+        revision: StudioBoardTable.revision,
+        updatedAt: StudioBoardTable.updated_at,
+        sessionUpdatedAt: SessionTable.time_updated,
+      })
+      .from(SessionTable)
+      .leftJoin(
+        StudioBoardTable,
+        and(eq(SessionTable.id, StudioBoardTable.session_id), eq(StudioBoardTable.directory, Instance.directory)),
+      )
+      .where(
+        and(
+          eq(SessionTable.directory, Instance.directory),
+          eq(SessionTable.agent, "octo_studio"),
+          eq(SessionTable.studio_mode, "board"),
+          inArray(
+            SessionTable.id,
+            sessionIDs.map((id) => SessionID.make(id)),
           ),
-        )
-        .all(),
-    ).map((row) => {
-      const document = BoardDocument.parse(row.document)
-      const ref = document.canvasCover
-      const card = ref && document.cards.find((card) => card.id === ref.cardID)
-      if (!ref || !card) return [row.sessionID, { manual: false }]
-      if (card.uploadedImage && card.uploadedImage.id === ref.mediaID)
-        return [row.sessionID, { manual: true, media: { id: ref.mediaID, url: card.uploadedImage.url, kind: "image" } }]
-      const result = Database.use((db) =>
+        ),
+      )
+      .all(),
+  ).map((row) => ({ ...row, document: row.document ? BoardDocument.parse(row.document) : emptyBoard() }))
+  const ids = [
+    ...new Set(
+      boards.flatMap((board) =>
+        board.document.cards.flatMap((card) =>
+          [
+            card.mediaSource?.generationID,
+            card.initialMedia?.generationID,
+            card.preview?.generationID,
+            card.cover?.generationID,
+            ...card.taskLinks.filter((link) => link.visible).map((link) => link.generationID),
+          ].filter((id): id is string => !!id),
+        ),
+      ),
+    ),
+  ]
+  const generations = new Map(
+    Array.from({ length: Math.ceil(ids.length / 500) }, (_, index) =>
+      Database.use((db) =>
         db
-          .select({ result: StudioGenerationTable.result })
+          .select({
+            id: StudioGenerationTable.id,
+            sessionID: StudioGenerationTable.session_id,
+            result: StudioGenerationTable.result,
+            completedAt: StudioGenerationTable.completed_at,
+            updatedAt: StudioGenerationTable.time_updated,
+            createdAt: StudioGenerationTable.time_created,
+          })
           .from(StudioGenerationTable)
           .where(
             and(
-              eq(StudioGenerationTable.id, ref.generationID),
-              eq(StudioGenerationTable.session_id, row.sessionID),
+              eq(StudioGenerationTable.directory, Instance.directory),
               eq(StudioGenerationTable.status, "succeeded"),
+              inArray(StudioGenerationTable.id, ids.slice(index * 500, index * 500 + 500)),
+              inArray(
+                StudioGenerationTable.session_id,
+                boards.map((board) => board.sessionID),
+              ),
             ),
           )
-          .get(),
-      )?.result
-      const images = z
-        .array(
-          z.object({
-            id: z.string(),
-            url: z.string(),
-            thumbnailUrl: z.string().optional(),
-            kind: z.string().optional(),
-          }),
-        )
-        .safeParse(result?.images)
-      const media = images.success
-        ? images.data.find((image) => image.id === ref.mediaID && image.kind !== "video")
-        : undefined
-      return [row.sessionID, media ? { manual: true, media: { ...media, kind: "image" } } : { manual: false }]
-    }),
+          .all(),
+      ),
+    )
+      .flat()
+      .flatMap((record) => {
+        const images = z
+          .array(
+            z.object({
+              id: z.string(),
+              url: z.string(),
+              remoteUrl: z.string().optional(),
+              thumbnailUrl: z.string().optional(),
+              thumbnailStatus: z.string().optional(),
+              kind: z.string().optional(),
+            }),
+          )
+          .safeParse(record.result?.images)
+        return images.success
+          ? [
+              [
+                record.id,
+                { ...record, images: images.data, status: "succeeded", completedAt: record.completedAt ?? undefined },
+              ] as const,
+            ]
+          : []
+      }),
+  )
+  return Object.fromEntries(
+    boards.map((board) => [
+      board.sessionID,
+      {
+        ...selectBoardThumbnail(board.document, (id) => {
+          const generation = generations.get(id)
+          return generation?.sessionID === board.sessionID ? generation : undefined
+        }),
+        revision: board.revision ?? 0,
+        updatedAt: board.updatedAt ?? board.sessionUpdatedAt,
+      },
+    ]),
   )
 }
 

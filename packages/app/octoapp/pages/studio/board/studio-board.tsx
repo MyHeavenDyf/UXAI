@@ -10,7 +10,9 @@ import {
   onMount,
   runWithOwner,
   Show,
+  untrack,
 } from "solid-js"
+import { selectBoardThumbnail, type BoardThumbnail } from "@opencode-ai/core/studio-board-thumbnail"
 import { boardEdit, undoBoardEdit, copyBoardCards, type BoardEdit } from "@opencode-ai/core/studio-board-edit"
 import { createStore, reconcile as reconcileStore } from "solid-js/store"
 import { render } from "solid-js/web"
@@ -169,6 +171,7 @@ export default function StudioBoard(props: {
   onRenameSession?: (id: string, title: string) => Promise<void>
   onSelectSession?: (id?: string) => void | Promise<void>
   onThumbnail?: (id: string, result: StudioGenerationResult) => void
+  onBoardThumbnail?: (id: string, cover: BoardThumbnail) => void
   onCanvasCover?: (id: string, media?: StudioImage) => void
   createSession: (creationID: string) => Promise<string | undefined>
   onSessionCreated: (id: string) => void
@@ -3785,6 +3788,12 @@ export default function StudioBoard(props: {
           (a, b) => (b.completedAt ?? b.updatedAt ?? b.createdAt) - (a.completedAt ?? a.updatedAt ?? a.createdAt),
         )[0],
   )
+  createEffect(() => {
+    if (!props.onBoardThumbnail || !state.sessionID || !state.ready || awaitingRecovery()) return
+    const cover = selectBoardThumbnail(state.document, (id) => state.results[id])
+    const sessionID = state.sessionID
+    untrack(() => props.onBoardThumbnail?.(sessionID, cover))
+  })
   createEffect(() => {
     const cover = state.document.canvasCover
     if (!state.sessionID) return

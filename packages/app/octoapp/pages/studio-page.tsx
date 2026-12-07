@@ -158,7 +158,7 @@ import { StudioSessionLoadState } from "./studio/studio-session-load-state"
 import { StudioEmptyWorkspace } from "./studio/studio-empty-workspace"
 import { createSessionThumbnailStore, extractStudioThumbnailMedia } from "./studio/session-thumbnail"
 import { isStudioThumbnailUrl, originalMediaSrc, resolveStudioMedia, resolveStudioMediaUrl } from "./studio/studio-media"
-import { stopStudioThumbnailQueue } from "./studio/studio-thumbnail-generation"
+import { queueStudioImageThumbnail, queueStudioVideoThumbnail, stopStudioThumbnailQueue } from "./studio/studio-thumbnail-generation"
 import { IconSettings, IconSettings1 } from "@/pages/_shell/icons"
 
 const StudioBoard = lazy(() => import("./studio/board/studio-board"))
@@ -849,7 +849,27 @@ function StudioPageContent() {
   const studioThumbnails = createSessionThumbnailStore({
     dir: () => projectDir(),
     globalSDK,
+    ensureBoardThumbnail: async (cover) => {
+      const current = server.current
+      if (!current || !cover.media || !cover.generationID || cover.mediaIndex === undefined) return
+      const source = resolveStudioMediaUrl({
+        value: cover.media.remoteUrl ?? cover.media.url,
+        sdkUrl: current.http.url,
+        directory: projectDir(),
+      })
+      if (!source) return
+      return (cover.media.kind === "video" ? queueStudioVideoThumbnail : queueStudioImageThumbnail)({
+        sdkUrl: current.http.url,
+        username: current.http.username,
+        password: current.http.password,
+        directory: projectDir(),
+        generationID: cover.generationID,
+        mediaIndex: cover.mediaIndex,
+        source,
+      })
+    },
   })
+
   const ensuredThumbnailSessions = new Set<string>()
   createEffect(() => {
     const sessionID = params.id
@@ -916,7 +936,11 @@ function StudioPageContent() {
     const state = part.state
     const sessionID = part.sessionID
     if (!sessionID) return
-    const generationAt = boardSessionIDs.has(sessionID) ? state.time.end : state.time.start
+    if (boardSessionIDs.has(sessionID) || studioThumbnails.isBoardSession(sessionID)) {
+      void studioThumbnails.refreshBoardThumbnail(sessionID)
+      return
+    }
+    const generationAt = state.time.start
     const media = parseToolMedia(state.output)
     if (media.length > 0) {
       setSessionThumbnail(sessionID, media, generationAt)
@@ -6250,11 +6274,10 @@ function StudioPageContent() {
               thumbnails={studioThumbnails.thumbnails}
               loadSessions={loadBoardSessions}
               loadThumbnails={(sessions) => void studioThumbnails.loadThumbnails(sessions)}
-              onThumbnail={(id, result) => {
+              onBoardThumbnail={(id, cover) => {
                 boardSessionIDs.add(id)
-                setSessionThumbnail(id, result.images, result.completedAt ?? result.updatedAt ?? result.createdAt)
+                studioThumbnails.setBoardThumbnail(id, cover)
               }}
-              onCanvasCover={(id, media) => studioThumbnails.setManualThumbnail(id, media?.thumbnailUrl ?? media?.url)}
               onRenameSession={async (id, title) => {
                 await globalSDK
                   .createClient({ directory: projectDir() })
