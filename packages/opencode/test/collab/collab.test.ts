@@ -266,6 +266,69 @@ describe("collab service", () => {
     }),
   )
 
+  it.instance("validateArtifact flags stale artifacts that predate this round's dispatch", () =>
+    Effect.gen(function* () {
+      const collab = yield* Collab.Service
+      const fs = yield* AppFileSystem.Service
+      const { leaf } = yield* seedTree(1)
+      const workspace = yield* prepareOrThrow(leaf.id)
+
+      // 上一轮残留的合格文件:内容合法,但 mtime 早于本轮派发(2026-12-07 E2E:
+      // 设计规范子代理零产出,旧文件骗过纯存在性校验,journal 误报 valid:true)
+      yield* fs.writeWithDirs(
+        path.join(workspace.artifactsDir, "requirement.md"),
+        "---\ntitle: 需求\nsummary: 上一轮产物\n---\n\n正文",
+      )
+      const stale = yield* collab.validateArtifact({
+        workspace,
+        agent: "collab_requirement",
+        dispatchedAt: Date.now() + 60_000,
+      })
+      expect(stale?.exists).toBe(true)
+      expect(stale?.valid).toBe(false)
+      expect(stale?.issues.join("; ")).toContain("疑似上一轮残留")
+
+      // dispatchedAt 缺省(旧调用契约):行为不变,仍是纯内容校验,不误报陈旧
+      const legacy = yield* collab.validateArtifact({ workspace, agent: "collab_requirement" })
+      expect(legacy?.valid).toBe(true)
+
+      // 本轮真实产出:mtime 晚于派发时刻 → 合格
+      yield* fs.writeWithDirs(
+        path.join(workspace.artifactsDir, "requirement.md"),
+        "---\ntitle: 需求\nsummary: 本轮产物\n---\n\n正文",
+      )
+      const fresh = yield* collab.validateArtifact({
+        workspace,
+        agent: "collab_requirement",
+        dispatchedAt: Date.now() - 60_000,
+      })
+      expect(fresh?.valid).toBe(true)
+
+      // htmldir 期望页:陈旧被拦、本轮产出放行;并行页(非期望)不受影响
+      const pages = path.join(workspace.artifactsDir, "pages")
+      yield* fs.ensureDir(pages)
+      yield* fs.writeWithDirs(path.join(pages, "home.html"), "<html><body>old</body></html>")
+      yield* fs.writeWithDirs(path.join(pages, "other.html"), "<html><body>parallel page</body></html>")
+      const stalePage = yield* collab.validateArtifact({
+        workspace,
+        agent: "collab_page_design",
+        expected: ["home"],
+        dispatchedAt: Date.now() + 60_000,
+      })
+      expect(stalePage?.valid).toBe(false)
+      expect(stalePage?.issues.join("; ")).toContain("疑似上一轮残留")
+
+      yield* fs.writeWithDirs(path.join(pages, "home.html"), "<html><body>new</body></html>")
+      const freshPage = yield* collab.validateArtifact({
+        workspace,
+        agent: "collab_page_design",
+        expected: ["home"],
+        dispatchedAt: Date.now() - 60_000,
+      })
+      expect(freshPage?.valid).toBe(true)
+    }),
+  )
+
   it.instance("brief compiles the first user message and truncates overlong input", () =>
     Effect.gen(function* () {
       const collab = yield* Collab.Service

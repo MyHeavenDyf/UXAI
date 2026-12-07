@@ -24,6 +24,7 @@ export namespace AppFileSystem {
     readonly isDir: (path: string) => Effect.Effect<boolean>
     readonly isFile: (path: string) => Effect.Effect<boolean>
     readonly existsSafe: (path: string) => Effect.Effect<boolean>
+    readonly mtimeMs: (path: string) => Effect.Effect<number | undefined>
     readonly readFileStringSafe: (path: string) => Effect.Effect<string | undefined, Error>
     readonly readJson: (path: string) => Effect.Effect<unknown, Error>
     readonly writeJson: (path: string, data: unknown, mode?: number) => Effect.Effect<void, Error>
@@ -46,6 +47,14 @@ export namespace AppFileSystem {
 
       const existsSafe = Effect.fn("FileSystem.existsSafe")(function* (path: string) {
         return yield* fs.exists(path).pipe(Effect.orElseSucceed(() => false))
+      })
+
+      // 文件 mtime(毫秒)。stat 失败(不存在/竞态删除)返回 undefined 而非报错——
+      // 调用方(collab 陈旧产物判定等)把 undefined 当「查不到,不判定」而非「校验失败」
+      const mtimeMs = Effect.fn("FileSystem.mtimeMs")(function* (path: string) {
+        return yield* Effect.tryPromise(() => NFS.stat(path).then((info) => info.mtimeMs)).pipe(
+          Effect.orElseSucceed(() => undefined),
+        )
       })
 
       const readFileStringSafe = Effect.fn("FileSystem.readFileStringSafe")(function* (path: string) {
@@ -170,6 +179,7 @@ export namespace AppFileSystem {
       return Service.of({
         ...fs,
         existsSafe,
+        mtimeMs,
         readFileStringSafe,
         isDir,
         isFile,

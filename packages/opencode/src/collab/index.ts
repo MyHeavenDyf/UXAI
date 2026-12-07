@@ -195,10 +195,13 @@ export interface Interface {
     agent: string
     description: string
   } & Outcome) => Effect.Effect<void, AppFileSystem.Error>
-  readonly validateArtifact: (input: { workspace: Workspace; agent: string; expected?: string[] }) => Effect.Effect<
-    Validation | undefined,
-    AppFileSystem.Error
-  >
+  readonly validateArtifact: (input: {
+    workspace: Workspace
+    agent: string
+    expected?: string[]
+    /** 本轮派发时刻(task.ts 派发登记后捕获)。产物 mtime 必须晚于此,否则视为上一轮残留 */
+    dispatchedAt?: number
+  }) => Effect.Effect<Validation | undefined, AppFileSystem.Error>
   readonly appendNote: (input: {
     sessionID: SessionID
     from: string
@@ -708,6 +711,7 @@ export const layer = Layer.effect(
       workspace: Workspace,
       dir: string,
       expected?: string[],
+      dispatchedAt?: number,
     ) {
       const dirpath = path.join(workspace.artifactsDir, dir)
       // isDir 而非 existsSafe:防 agent 把 pages 写成同名文件(readdir 会 ENOTDIR 掉进
@@ -728,9 +732,26 @@ export const layer = Layer.effect(
           if (index === -1) return [`期望的页面文件缺失: ${name}(${dirpath})`]
           return (texts[index] ?? "").trim().length > 0 ? [] : [`期望的页面文件为空: ${name}(${dirpath})`]
         })
+        // 陈旧产物防线(2026-12-07 E2E 教训:旧文件骗过存在性校验,journal 报 valid:true
+        // 但本轮子代理零产出):期望页的 mtime 必须晚于本轮派发时间。只判本任务声明
+        // 的期望页——并行页任务各查各的,不会互相误伤。
+        if (dispatchedAt !== undefined) {
+          const stale = yield* Effect.forEach(expected, (slug) =>
+            Effect.gen(function* () {
+              const name = `${slug}.html`
+              if (!files.some((entry) => entry.name === name)) return [] as string[]
+              const mtime = yield* fs.mtimeMs(path.join(dirpath, name))
+              return mtime !== undefined && mtime <= dispatchedAt
+                ? [`期望页面未在本轮任务期间更新(mtime 早于派发时间,疑似上一轮残留): ${name}(${dirpath})`]
+                : []
+            }),
+          )
+          issues.push(...stale.flat())
+        }
         return { path: dirpath, exists: true, valid: issues.length === 0, issues }
       }
-      // 回退:期望未声明/未命中标记 → 目录级形态校验(现状语义逐字节保留)
+      // 回退:期望未声明/未命中标记 → 目录级形态校验(现状语义逐字节保留;
+      // 不加 mtime 判定——目录里并行页/历史页混杂,无法归属到本任务,判了必误报)
       if (files.length === 0) {
         return { path: dirpath, exists: true, valid: false, issues: [`目录下没有 .html 文件: ${dirpath}`] }
       }
@@ -808,16 +829,29 @@ export const layer = Layer.effect(
       workspace: Workspace
       agent: string
       expected?: string[]
+      dispatchedAt?: number
     }) {
       const spec = ARTIFACTS[input.agent]
       if (!spec) return undefined
       // 读校验也罩域锁:并发写交错时可能读到半写文件造成假阴性
       return yield* domainLock(input.workspace.sharedDir).withPermits(1)(
         Effect.gen(function* () {
-          if (spec.kind === "htmldir") return yield* checkHtmlDir(input.workspace, spec.dir, input.expected)
+          if (spec.kind === "htmldir")
+            return yield* checkHtmlDir(input.workspace, spec.dir, input.expected, input.dispatchedAt)
           const filepath = path.join(input.workspace.artifactsDir, spec.file)
           if (!(yield* fs.existsSafe(filepath))) {
             return { path: filepath, exists: false, valid: false, issues: [`文件不存在: ${filepath}`] }
+          }
+          // 陈旧产物防线(2026-12-07 E2E 教训):文件存在但 mtime 不晚于本轮派发时间 =
+          // 本轮子代理未产出,命中的是上一轮/上一项目的残留文件,旧文件曾骗过纯
+          // 存在性校验(journal 报 valid:true 实则零产出)。只判本任务自己的产物;
+          // spec.requires 伴随件是上游阶段产物、mtime 必然早于派发,不在防线内。
+          // mtime 查不到(stat 竞态)按「无法判定」处理,不报陈旧。
+          const stale: string[] = []
+          if (input.dispatchedAt !== undefined) {
+            const mtime = yield* fs.mtimeMs(filepath)
+            if (mtime !== undefined && mtime <= input.dispatchedAt)
+              stale.push(`产物未在本轮任务期间更新(mtime 早于派发时间,疑似上一轮残留): ${filepath}`)
           }
           const text = yield* fs.readFileStringSafe(filepath)
           const checked = text ? checkMarkdown(text) : undefined
@@ -827,7 +861,7 @@ export const layer = Layer.effect(
               content?.trim() ? [] : [`伴随产物缺失或为空: ${name}`],
             ),
           )
-          const issues = [...(checked?.issues ?? ["文件读取失败"]), ...extra, ...missing.flat()]
+          const issues = [...(checked?.issues ?? ["文件读取失败"]), ...extra, ...missing.flat(), ...stale]
           // verdict 摘要:从 checkMarkdown 已解析的 data 顺路摘出,零新增 IO
           const verdict = spec.verdict && checked?.data ? verdictSummaryOf(checked.data) : undefined
           return { path: filepath, exists: true, valid: issues.length === 0, issues, verdict }

@@ -215,6 +215,10 @@ export const TaskTool = Tool.define(
                   }),
                 )
               : undefined
+            // 派发时刻:产物校验的「本轮产出」判定基准——产物 mtime 必须晚于此,
+            // 否则判为上一轮残留(2026-12-07 E2E:设计规范子代理三连零产出,旧文件
+            // 骗过存在性校验报 valid:true)。重试派发会重新捕获,基准始终是当前轮。
+            const dispatchedAt = Date.now()
             const parts = yield* ops.resolvePromptParts(params.prompt)
             const result = yield* ops.prompt({
               messageID,
@@ -233,10 +237,16 @@ export const TaskTool = Tool.define(
             })
 
             // 产物校验(只有登记了期望产物的角色会做);expected 为 page-slug 标记提取
-            // (漏命中回退目录级校验);结果进输出与 journal 两处
+            // (漏命中回退目录级校验);dispatchedAt 判「本轮产出」防陈旧产物假阳性;
+            // 结果进输出与 journal 两处
             const validation = workspace
               ? yield* collabSafe(
-                  collab.validateArtifact({ workspace, agent: next.name, expected: Collab.extractPageSlugs(params.prompt) }),
+                  collab.validateArtifact({
+                    workspace,
+                    agent: next.name,
+                    expected: Collab.extractPageSlugs(params.prompt),
+                    dispatchedAt,
+                  }),
                 )
               : undefined
             const lastText = result.parts.findLast((item) => item.type === "text")?.text ?? ""
