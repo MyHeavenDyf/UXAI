@@ -2709,7 +2709,8 @@ const sessionMessagesLoaded = createMemo(() => {
 
   /** 主会话 idle → 回复推送个人助手（需求 §6）：
    *  提取本轮最终文本（不含思考 / artifact 块；aborted 轮跳过），等本轮归档流程全部终态
-   *  （成功项的云推送地址 = getDecompressStatus 返回的 path），拼到回复文本末尾后 send。
+   *  （成功项的云推送地址 = getDecompressStatus 返回的 path）。推送为多条消息（需求方更新）：
+   *  回复文本在前；**每个归档地址一条独立消息、只放地址不加任何文本**。
    *  仅个人助手服务在跑（开关开 + 登录 + 桌面 MAC 就绪）时推送，否则静默跳过。
    *  已知边界：切走 Make 页期间完成的回复不推送（SSE 监听器随 MakeContent 卸载、事件不
    *  重放）；等待期间切走 → 未终态归档按 abandoned 收尾、照常推送已有文本（不丢消息）。 */
@@ -2726,27 +2727,28 @@ const sessionMessagesLoaded = createMemo(() => {
     if (messages.length === 0) return
     if (isTurnAborted(messages)) return
     const prose = extractReplyText(messages, (mid) => sync.data.part?.[mid])
-    // 取走本轮归档追踪集（下一轮重新累积；晚到的上轮归档会落到下一轮集，顺延拼接）
+    // 取走本轮归档追踪集（下一轮重新累积；晚到的上轮归档会落到下一轮集，顺延一轮）
     const tracked = turnArchivePromises.get(eventSessionID)
     turnArchivePromises.delete(eventSessionID)
     const results = await Promise.allSettled(tracked ? [...tracked] : [])
     const archivePaths = results.flatMap((r) =>
       r.status === "fulfilled" && r.value.success && r.value.path ? [r.value.path] : [],
     )
-    const text = [prose, ...archivePaths].filter(Boolean).join("\n")
-    if (!text) return
+    if (!prose && archivePaths.length === 0) return
     const selection = projectSelection()
-    const sent = assistantSend(
-      {
-        sessionId: eventSessionID,
-        sessionTitle: sessionDisplayTitle(eventSessionID),
-        agent: info?.agent ?? "octo_make",
-        project: selection.product?.name ?? "",
-        version: selection.version?.name ?? "",
-        folder: projectDir() ?? "",
-      },
-      text,
-    )
+    const ctx = {
+      sessionId: eventSessionID,
+      sessionTitle: sessionDisplayTitle(eventSessionID),
+      agent: info?.agent ?? "octo_make",
+      project: selection.product?.name ?? "",
+      version: selection.version?.name ?? "",
+      folder: projectDir() ?? "",
+    }
+
+    let sent = prose ? assistantSend(ctx, prose) : false
+    for (const path of archivePaths) {
+      sent = assistantSend(ctx, path) || sent
+    }
     if (sent) {
       tracker.interaction({
         module: "design",
