@@ -15,24 +15,23 @@ import path from "node:path"
 // (沿 parentID 上溯,带缓存)。非协作会话零影响。
 
 const CACHE = new Map<string, boolean>()
-const ROOT_CACHE = new Map<string, string>()
+const DIR_CACHE = new Map<string, string>()
 
 function isCollabChild(
   client: { session: { get: (args: { path: { id: string } }) => Promise<unknown> } },
   sessionID: string,
-): Promise<{ isCollab: boolean; rootSessionID?: string }> {
+): Promise<{ isCollab: boolean; directory?: string }> {
   const cached = CACHE.get(sessionID)
-  if (cached !== undefined) return Promise.resolve({ isCollab: cached, rootSessionID: ROOT_CACHE.get(sessionID) })
+  if (cached !== undefined) return Promise.resolve({ isCollab: cached, directory: DIR_CACHE.get(sessionID) })
 
   const getSession = async (id: string) => {
     const res = await client.session.get({ path: { id } })
-    return (res as { data?: { agent?: string; parentID?: string } }).data
+    return (res as { data?: { agent?: string; parentID?: string; directory?: string } }).data
   }
 
   return (async () => {
     try {
       let current = await getSession(sessionID)
-      let rootID = sessionID
       let depth = 0
       const seen = new Set([sessionID])
       while (current?.parentID && depth < 8) {
@@ -40,32 +39,12 @@ function isCollabChild(
         seen.add(current.parentID)
         depth += 1
         current = await getSession(current.parentID)
-        rootID = current?.parentID ?? rootID
-        if (current && !current.parentID) rootID = current.agent ? sessionID : rootID
       }
-      // 最终根:parentID 为空的会话
       const isCollab = current?.agent === "octo_collab"
-      // rootSessionID:协作树的根(用户查看的 lead 会话)
-      let root = current
-      let rootSid = sessionID
-      // 重新走一遍:找 parentID 为空的根
-      let c = await getSession(sessionID)
-      let d = 0
-      const s = new Set([sessionID])
-      while (c?.parentID && d < 8) {
-        if (s.has(c.parentID)) break
-        s.add(c.parentID)
-        d += 1
-        rootSid = c.parentID
-        c = await getSession(c.parentID)
-      }
-      // c 现在是根会话;如果它是 octo_collab,rootSid 是根的 parentID(即倒数第二个)——不对
-      // rootSid 应该是根会话自己的 ID。重新算:
-      const rootSession = c
-      const rootSessionID = rootSession ? (rootSession as { id?: string }).id ?? rootSid : rootSid
+      const directory = current?.directory
       CACHE.set(sessionID, isCollab)
-      ROOT_CACHE.set(sessionID, rootSessionID)
-      return { isCollab, rootSessionID }
+      if (directory) DIR_CACHE.set(sessionID, directory)
+      return { isCollab, directory }
     } catch {
       return { isCollab: false }
     }
@@ -88,8 +67,8 @@ export const CollabWriteRedirectPlugin: Plugin = async ({ client }) => {
       const filePath = args.filePath as string
 
       // 确认是协作子代理才重定向
-      const { isCollab, rootSessionID } = await isCollabChild(client, input.sessionID)
-      if (!isCollab) return
+      const { isCollab, directory } = await isCollabChild(client, input.sessionID)
+      if (!isCollab || !directory) return
 
       // 产物直接放当前工作目录(项目根):若模型自造了子目录前缀
       // (如 collab-expense-tracker/requirement.md 或绝对路径形式的
