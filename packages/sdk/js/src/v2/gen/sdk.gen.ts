@@ -5263,6 +5263,7 @@ export class SessionGroup extends HeyApiClient {
       workspace?: string
       namespace?: "make" | "insight" | "studio"
       name?: string
+      studio_mode?: "conversation" | "board"
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -5275,6 +5276,7 @@ export class SessionGroup extends HeyApiClient {
             { in: "query", key: "workspace" },
             { in: "body", key: "namespace" },
             { in: "body", key: "name" },
+            { in: "body", key: "studio_mode" },
           ],
         },
       ],
@@ -7498,6 +7500,7 @@ export class History2 extends HeyApiClient {
     parameters?: {
       directory?: string
       workspace?: string
+      source?: "conversation" | "board"
       kind?: "image" | "video"
       resolution?: string
       ratio?: string
@@ -7514,6 +7517,7 @@ export class History2 extends HeyApiClient {
           args: [
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
+            { in: "query", key: "source" },
             { in: "query", key: "kind" },
             { in: "query", key: "resolution" },
             { in: "query", key: "ratio" },

@@ -297,6 +297,7 @@ const StudioGenerationResult = Schema.Struct({
 })
 
 export const StudioHistoryMediaItemSchema = Schema.Struct({
+  source: Schema.optional(Schema.Literals(["conversation", "board"])),
   id: Schema.String,
   sessionID: Schema.String,
   generationID: Schema.String,
@@ -338,6 +339,7 @@ export const StudioHistoryRevisionResult = Schema.Struct({
 })
 
 export const StudioHistoryListQuery = Schema.Struct({
+  source: Schema.optional(Schema.Literals(["conversation", "board"])),
   kind: Schema.optional(Schema.Union([Schema.Literal("image"), Schema.Literal("video")])),
   resolution: Schema.optional(Schema.String),
   ratio: Schema.optional(Schema.String),

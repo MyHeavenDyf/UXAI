@@ -86,3 +86,58 @@ describe("SessionGroup.reorderSessions group_id scoping", () => {
     })
   })
 })
+
+test("Studio empty groups retain their type and removing a group preserves sessions", async () => {
+  await using tmp = await tmpdir({ git: true })
+  await WithInstance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const session = await run(
+        Effect.gen(function* () {
+          return yield* (yield* SessionNs.Service).create({ title: "board group member" })
+        }),
+      )
+      const group = await run(
+        Effect.gen(function* () {
+          return yield* (yield* SessionGroup.Service).create({
+            projectID: session.projectID,
+            directory: tmp.path,
+            namespace: "studio",
+            name: "新分组",
+            studio_mode: "board",
+          })
+        }),
+      )
+      const empty = await run(
+        Effect.gen(function* () {
+          return yield* (yield* SessionGroup.Service).list(tmp.path, "studio")
+        }),
+      )
+      expect(empty.groups.find((item) => item.id === group.id)?.studio_mode).toBe("board")
+      await run(
+        Effect.gen(function* () {
+          const svc = yield* SessionGroup.Service
+          yield* svc.mapSession(session.id, group.id)
+          yield* svc.rename(group.id, "画布项目")
+          yield* svc.remove(group.id)
+        }),
+      )
+      const removed = await run(
+        Effect.gen(function* () {
+          return yield* (yield* SessionGroup.Service).list(tmp.path, "studio")
+        }),
+      )
+      expect(removed.groups).toHaveLength(0)
+      expect(removed.mapping[session.id]).toBeUndefined()
+      expect(
+        (
+          await run(
+            Effect.gen(function* () {
+              return yield* (yield* SessionNs.Service).get(session.id)
+            }),
+          )
+        ).title,
+      ).toBe("board group member")
+    },
+  })
+})

@@ -184,6 +184,7 @@ const StudioHistoryDeleteInput = z.object({
 })
 
 const StudioHistoryListQuery = z.object({
+  source: z.enum(["conversation", "board"]).optional(),
   kind: z.enum(["image", "video"]).optional(),
   resolution: z.string().optional(),
   ratio: z.string().optional(),
@@ -553,6 +554,7 @@ export const StudioRoutes = lazy(() =>
       return c.json(
         listStudioHistoryMedia(Instance.directory, {
           kind: query.kind,
+          source: query.source,
           resolutions: splitHistoryFilter(query.resolution),
           ratios: splitHistoryFilter(query.ratio),
           sort: query.sort,

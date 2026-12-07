@@ -57,6 +57,7 @@ export function StudioIntro(): JSX.Element {
 }
 
 export function StudioComposer(props: {
+  entryMode?: "conversation" | "board"
   prompt: string
   capability: StudioCapability
   canGenerateVideo: boolean
@@ -165,7 +166,7 @@ export function StudioComposer(props: {
   const isRecipeTemplate = createMemo(() => isImageGeneration() && props.selectedStyleTemplate?.template_type === "preset_recipe")
   const selectedExtractStyleTemplate = createMemo(() => props.selectedStyleTemplate?.template_type === "extract_style" ? props.selectedStyleTemplate : undefined)
   const isTemplatePromptDisabled = createMemo(() => isImageGeneration() && props.selectedStyleTemplate?.prompt_setting === "not_supported")
-  const showMentionEntry = createMemo(() => !props.recommendationEnabled && isImageGeneration() && isSeedreamModel())
+  const showMentionEntry = createMemo(() => props.entryMode !== "board" && !props.recommendationEnabled && isImageGeneration() && isSeedreamModel())
   const mentionUnavailableReason = createMemo(() => {
     if (props.recommendationEnabled) return "AI推荐模式暂不支持 @ 引用"
     if (props.selectedStyleTemplate?.prompt_setting === "not_supported") return "该风格模板不支持输入提示词，无法添加 @ 引用"
@@ -497,6 +498,7 @@ export function StudioComposer(props: {
   const itemWidthCache = new Map<string, number>()
 
   const toolbarItemKeys = createMemo(() => {
+    if (isImageGeneration() && props.entryMode === "board") return ["capability", "style", "settings", "reverse", "material"]
     if (isImageGeneration()) return showMentionEntry()
       ? ["capability", "style", "settings", "at", "style-template", "reverse", "material"]
       : ["capability", "style", "settings", "style-template", "reverse", "material"]
@@ -1233,7 +1235,7 @@ export function StudioComposer(props: {
                     />
                     <Show when={!props.recommendationEnabled && !isVideoGeneration() && !props.prompt}>
                       <div class="studio-composer-input-placeholder">
-                        <Show when={!isEditingCapability() && props.capability === "image.generate" && !props.selectedStyleTemplate} fallback={isEditingCapability() ? "请前往编辑区，在右侧进行编辑" : "上传参考图、输入文字，描述你想生成的图片。"}>
+                        <Show when={props.entryMode !== "board" && !isEditingCapability() && props.capability === "image.generate" && !props.selectedStyleTemplate} fallback={isEditingCapability() ? "请前往编辑区，在右侧进行编辑" : "上传参考图、输入文字，描述你想生成的图片。"}>
                           上传参考图、输入文字或@主体，描述你想生成的图片，或使用<button type="button" class="studio-prompt-recommendation-button" disabled={props.busy} onClick={(event) => { event.stopPropagation(); props.onRecommend?.() }}>AI推荐</button>描述内容。
                         </Show>
                       </div>
@@ -1382,7 +1384,7 @@ export function StudioComposer(props: {
                   </StudioToolbarTooltip>
                 </div>
               </Show>
-              <Show when={!toolbarOverflow().includes("style-template")}>
+              <Show when={props.entryMode !== "board" && !toolbarOverflow().includes("style-template")}>
                 <div class="relative studio-composer-toolbar-item" ref={(el) => buttonRefs.set("style-template", el)} data-toolbar-item="style-template">
                   <Show
                     when={props.selectedStyleTemplate}
@@ -1586,7 +1588,7 @@ export function StudioComposer(props: {
                       <span>引用参考</span>
                     </button>
                   </Show>
-                  <Show when={toolbarOverflow().includes("style-template")}>
+                  <Show when={props.entryMode !== "board" && toolbarOverflow().includes("style-template")}>
                     <Show
                       when={props.selectedStyleTemplate}
                       fallback={
@@ -1852,7 +1854,7 @@ export function StudioComposer(props: {
             </div>
           </Show>
           <div class="flex items-center gap-1 flex-shrink-0 relative">
-            <VoiceInputButton input={voice} disabled={voiceField() === undefined} />
+            <Show when={props.entryMode !== "board"}><VoiceInputButton input={voice} disabled={voiceField() === undefined} /></Show>
             <Show when={!isBusy()}>
               <button
                 type="button"

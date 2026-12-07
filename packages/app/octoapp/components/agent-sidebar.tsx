@@ -20,7 +20,7 @@ import { SidebarShell, SidebarSectionHeader } from "@/components/sidebar-shell"
 import { SessionList } from "@/components/session-list"
 import { SessionContextMenu } from "@/components/session-context-menu"
 
-export type SidebarGroup = { id: string; name: string }
+export type SidebarGroup = { id: string; name: string; studio_mode?: "conversation" | "board" }
 
 export type SessionDropTarget =
   | { type: "session"; sessionId: string; position: "before" | "after"; section: "pinned" | "recent" | "group"; groupId?: string }
@@ -57,13 +57,17 @@ export type RecentSectionApi = {
   activeID: () => string | undefined
   sessions: () => Session[]
   append: (sessions: Session[]) => void
-  renderList: (sessions: Session[]) => JSX.Element
+  allSessions?: () => Session[]
+  dropGroup?: (id: string) => void
+  renderList: (sessions: Session[], groupID?: string) => JSX.Element
   hasMore: () => boolean
   loading: () => boolean
   loadMore: () => void
 }
 
 export type AgentSidebarProps = {
+  /** Studio renders pinned, grouped and recent rows inside its two scrollable panes. */
+  studioLayout?: boolean
   renderRecent?: (api: RecentSectionApi) => JSX.Element
   /** Pagination trigger. Defaults to scroll/viewport loading; manual callers use RecentSectionApi.loadMore. */
   loadMoreMode?: "scroll" | "manual"
@@ -150,7 +154,7 @@ export type AgentSidebarProps = {
   /** Called when the user selects a group in the "移动到分组" submenu. */
   onMoveToGroup?: (session: Session, groupId: string) => Promise<void> | void
   /** Called when the user clicks "移出此分组" in the context menu. */
-  onRemoveFromGroup?: (session: Session) => void
+  onRemoveFromGroup?: (session: Session) => Promise<void> | void
   /** Called when the user clicks "新建分组" in the "移动到分组" submenu. Implementations should open the create-group dialog, then move the current session into the newly created group. */
   onCreateGroupForSession?: (session: Session) => void
   /** Called when a session is reordered within a group via DnD. */
@@ -1002,15 +1006,20 @@ export function AgentSidebar(props: AgentSidebarProps) {
     const mod = props.trackerModule ?? "session"
     tracker.interaction({ module: mod, name: "move-session-to-group" })
     if (session.pinned) void togglePin(session.id, { skipRestore: true })
-    props.onMoveToGroup?.(session, groupId)
+    void Promise.resolve(props.onMoveToGroup?.(session, groupId)).catch((error: unknown) => showToast({ title: "移动分组失败", description: error instanceof Error ? error.message : String(error) }))
     closeContextMenu()
   }
 
   function handleRemoveFromGroup(session: Session) {
-    const mod = props.trackerModule ?? "session"
-    tracker.interaction({ module: mod, name: "remove-session-from-group" })
-    props.onRemoveFromGroup?.(session)
+    tracker.interaction({ module: props.trackerModule ?? "session", name: "remove-session-from-group" })
     closeContextMenu()
+    void Promise.resolve(props.onRemoveFromGroup?.(session)).then(async () => {
+      if (!props.studioLayout) return
+      const order = Math.max(0, ...sessionList.map((item) => Number(item.sort_order))) + 1
+      await globalSDK.createClient({ directory: session.directory }).session.update({ sessionID: session.id, sort_order: order }, { throwOnError: true })
+      const index = sessionList.findIndex((item) => item.id === session.id)
+      if (index >= 0) setSessionList(index, "sort_order", order)
+    }).catch((error: unknown) => showToast({ title: "移出分组失败", description: error instanceof Error ? error.message : String(error) }))
   }
 
   function handleCreateGroupForSession(session: Session) {
@@ -1113,6 +1122,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
     dialog.show(() => (
       <DialogDeleteSession
         name={sessionTitle(session.title) ?? language.t("command.session.new")}
+        kind={props.studioLayout ? session.studio_mode === "board" ? "画布" : "对话" : undefined}
         onDelete={() => deleteSession(session)}
       />
     ))
@@ -1156,7 +1166,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
     navigate(props.buildNewRoute())
   }
 
-  const renderRecentList = (sessions: Session[]) => (
+  const renderRecentList = (sessions: Session[], groupID?: string) => (
     <SessionList
       sessions={sessions}
       activeSessionId={props.activeSessionId()}
@@ -1164,6 +1174,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
       isOnboarding={isOnboarding()}
       hoverOnActive
       leading={props.renderLeading}
+      emptyText={props.studioLayout ? "" : undefined}
       onSessionClick={handleSessionClick}
       onSessionContextMenu={handleSessionContextMenu}
       onSessionActionClick={handleSessionContextMenu}
@@ -1187,10 +1198,11 @@ export function AgentSidebar(props: AgentSidebarProps) {
           type: "session",
           sessionId: session.id,
           position: sessionDropPosition() ?? "before",
-          section: "recent",
+          section: groupID ? "group" : "recent",
+          groupId: groupID,
         })
       }}
-      onEmptyDrop={() => performSessionMove({ type: "section", section: "recent" })}
+      onEmptyDrop={() => performSessionMove(groupID ? { type: "group", groupId: groupID } : { type: "section", section: "recent" })}
       plainEmptyDropZone
     />
   )
@@ -1212,7 +1224,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
         newButtonSuffix={props.newButtonSuffix}
         headerExtra={props.headerExtra}
         beforeSection={() => (
-          <>
+          <Show when={!props.studioLayout}>
             <Show when={pinnedSessions().length > 0}>
               <div
                 onDragOver={(e) => {
@@ -1302,7 +1314,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
               handleSessionDrop: performSessionMove,
               renderLeading: props.renderLeading,
             })}
-          </>
+          </Show>
         )}
         inlineBeforeSection={props.inlineBeforeSection}
         collapsed={props.renderRecent ? false : collapsed()}
@@ -1349,6 +1361,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
           {props.renderRecent?.({
             activeID: props.activeSessionId,
             sessions: recentSessions,
+            allSessions: () => sessionList.filter((session) => !session.time.archived).sort((a, b) => Number(a.sort_order) - Number(b.sort_order) || b.time.updated - a.time.updated),
             append: (sessions) =>
               setSessionList(
                 produce((draft) => {
@@ -1360,6 +1373,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
                 }),
               ),
             renderList: renderRecentList,
+            dropGroup: (groupId) => { void performSessionMove({ type: "group", groupId }) },
             hasMore: hasMoreSessions,
             loading: loadingMoreSessions,
             loadMore: () => {
@@ -1377,6 +1391,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
         groups={props.groups}
         sessionGroupMapping={props.sessionGroupMapping}
         trackerModule={props.trackerModule}
+        studioLayout={props.studioLayout}
         onClose={closeContextMenu}
         onRename={(s) => { closeContextMenu(); startRename(s) }}
         onTogglePin={(s) => { closeContextMenu(); togglePin(s.id) }}

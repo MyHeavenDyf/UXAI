@@ -920,7 +920,7 @@ describe("Studio history service", () => {
     })
   })
 
-  test("does not resurrect imported media deleted from history", async () => {
+  test("explicitly reimporting shared media restores deleted assets", async () => {
     await withStudioHistory(async ({ directory, sessionID }) => {
       const part = importedStudioPart({
         sessionID,
@@ -933,8 +933,27 @@ describe("Studio history service", () => {
       })
       expect(materializeStudioSessionParts(directory, sessionID, [part])).toBe(1)
       expect(await deleteStudioHistoryMedia(directory, ["img-import-0"])).toBe(1)
-      expect(materializeStudioSessionParts(directory, sessionID, [part])).toBe(0)
-      expect(listStudioHistoryMedia(directory).items).toHaveLength(0)
+      expect(materializeStudioSessionParts(directory, sessionID, [part])).toBe(1)
+      expect(listStudioHistoryMedia(directory).items).toHaveLength(1)
     })
+  })
+})
+
+test("asset source filters paginate in SQL and survive deletion of the originating board", async () => {
+  await withStudioHistory(async ({ directory, sessionID, insertGeneration }) => {
+    Database.use((db) => db.update(SessionTable).set({ studio_mode: "board" }).where(eq(SessionTable.id, sessionID)).run())
+    insertGeneration({ id: "source-board", createdAt: 100, images: [{ url: "https://example.test/one.png" }, { url: "https://example.test/two.png" }] })
+    materializeStudioGeneration(directory, "source-board")
+    const page = listStudioHistoryMedia(directory, { source: "board", kind: "image", limit: 1 })
+    expect(page.items).toHaveLength(1)
+    expect(page.items[0].source).toBe("board")
+    expect(page.nextCursor).toBeDefined()
+    const next = listStudioHistoryMedia(directory, { source: "board", kind: "image", limit: 1, cursor: page.nextCursor })
+    expect(next.items).toHaveLength(1)
+    expect(next.items[0].id).not.toBe(page.items[0].id)
+    expect(listStudioHistoryMedia(directory, { source: "conversation" }).items).toHaveLength(0)
+    Database.use((db) => db.delete(SessionTable).where(eq(SessionTable.id, sessionID)).run())
+    expect(listStudioHistoryMedia(directory, { source: "board" }).items).toHaveLength(2)
+    expect(listStudioHistoryMedia(directory, { source: "conversation" }).items).toHaveLength(0)
   })
 })

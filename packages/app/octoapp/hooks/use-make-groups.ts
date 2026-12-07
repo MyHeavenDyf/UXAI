@@ -6,6 +6,7 @@ import { fetchSessionGroupList } from "./migrate-groups"
 export type MakeGroup = {
   id: string
   name: string
+  studio_mode?: "conversation" | "board"
   created_at: number
 }
 
@@ -51,20 +52,21 @@ export function useMakeGroups(dir: () => string | undefined, namespace: string =
       const gs: MakeGroup[] = (data?.groups ?? []).map((g) => ({
         id: g.id,
         name: g.name,
+        studio_mode: g.studio_mode,
         created_at: g.time_created as number,
       }))
       setGroups(reconcile(gs, { key: "id" }))
     }, { defer: true }),
   )
 
-  const addGroup = async (name: string): Promise<string | undefined> => {
+  const addGroup = async (name: string, studio_mode?: "conversation" | "board"): Promise<string | undefined> => {
     const d = dir()
     if (!d) return
     const client = globalSDK.createClient({ directory: d })
-    const result = await client.sessionGroup.create({ namespace: namespace as "make" | "insight" | "studio", name })
+    const result = await client.sessionGroup.create({ namespace: namespace as "make" | "insight" | "studio", name, studio_mode }, { throwOnError: true })
     const g = result.data
     if (!g) return
-    const group: MakeGroup = { id: g.id, name: g.name, created_at: g.time_created as number }
+    const group: MakeGroup = { id: g.id, name: g.name, studio_mode: g.studio_mode, created_at: g.time_created as number }
     setGroups(produce((draft) => { draft.unshift(group) }))
     return group.id
   }
@@ -73,7 +75,7 @@ export function useMakeGroups(dir: () => string | undefined, namespace: string =
     const d = dir()
     if (!d) return
     const client = globalSDK.createClient({ directory: d })
-    await client.sessionGroup.rename({ id, name })
+    await client.sessionGroup.rename({ id, name }, { throwOnError: true })
     setGroups(produce((draft) => {
       const item = draft.find((g) => g.id === id)
       if (item) item.name = name
@@ -84,7 +86,7 @@ export function useMakeGroups(dir: () => string | undefined, namespace: string =
     const d = dir()
     if (!d) return
     const client = globalSDK.createClient({ directory: d })
-    await client.sessionGroup.remove({ id })
+    await client.sessionGroup.remove({ id }, { throwOnError: true })
     setGroups(produce((draft) => {
       const idx = draft.findIndex((g) => g.id === id)
       if (idx !== -1) draft.splice(idx, 1)
