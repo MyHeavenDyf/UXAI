@@ -3432,13 +3432,16 @@ const sessionMessagesLoaded = createMemo(() => {
 
   /** AddonMenu「进入协作模式」→ 创建 octo_collab 根会话(六阶段协作流水线)并导航。
    *  独立新会话(非子会话):协作是完整的独立工作流,后续消息经 composer 的
-   *  会话 agent 跟随逻辑保持以 octo_collab 发送。 */
+   *  会话 agent 跟随逻辑保持以 octo_collab 发送。
+   *  不传 title:留默认标题,首条需求消息后由服务端 title 代理按内容自动命名
+   *  (prompt.ts 的 isDefaultTitle 闸门只对默认标题放行;写死「协作对话」会让
+   *  侧边栏所有协作会话同名且永不总结命名——2026-12-07 E2E 实测确认)。 */
   async function handleEnterCollab() {
     const dir = sdk.directory
     if (!dir) return
     setSending(true)
     try {
-      const result = await sdk.client.session.create({ directory: dir, agent: "octo_collab", title: "协作对话" })
+      const result = await sdk.client.session.create({ directory: dir, agent: "octo_collab" })
       const session = result.data as Session | undefined
       if (session) {
         tracker.interaction({ module: "design", name: "new-collab-session" })
