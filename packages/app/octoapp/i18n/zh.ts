@@ -950,10 +950,6 @@ export const dict = {
   "settings.memory.list.noProject": "当前没有打开的项目。",
   "settings.memory.action.remove": "删除该记忆",
   "settings.memory.action.removed": "已删除该记忆",
-  "settings.memory.action.cleared": "已清空项目记忆",
-  "settings.memory.clear.title": "清空项目记忆",
-  "settings.memory.clear.description": "将删除当前项目保存的全部记忆,此操作无法撤销。",
-  "settings.memory.clear.confirm": "清空",
 
   // jk-j60099994-replace-with-dyf-bridge-i18n-zh-start
   // jk-j60099994-replace-with-dyf-bridge-i18n-zh-end

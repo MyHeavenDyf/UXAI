@@ -196,12 +196,12 @@ export const DialogSettings: Component<{ initialTab?: string }> = (props) => {
           }
           [data-settings-models]::-webkit-scrollbar,
           [data-settings-mcp]::-webkit-scrollbar,
-          [data-settings-memory]::-webkit-scrollbar {
+          [data-settings-memory] [data-memory-list]::-webkit-scrollbar {
             width: 6px;
           }
           [data-settings-models]::-webkit-scrollbar-thumb,
           [data-settings-mcp]::-webkit-scrollbar-thumb,
-          [data-settings-memory]::-webkit-scrollbar-thumb {
+          [data-settings-memory] [data-memory-list]::-webkit-scrollbar-thumb {
             background: rgba(0, 0, 0, 0.24);
             border-radius: 999px;
           }

@@ -25,7 +25,6 @@ function deferred<T>(): Deferred<T> {
 function harness(seed: MemoryEntry[] = []) {
   const loadCalls: Array<Deferred<MemoryEntry[]>> = []
   const removeCalls: Array<{ topic: string; deferred: Deferred<void> }> = []
-  const clearCalls: Array<Deferred<void>> = []
   const errors: string[] = []
 
   const list = createMemoryList({
@@ -39,17 +38,12 @@ function harness(seed: MemoryEntry[] = []) {
       removeCalls.push({ topic, deferred: next })
       return next.promise
     },
-    clearAll: () => {
-      const next = deferred<void>()
-      clearCalls.push(next)
-      return next.promise
-    },
     onError: (message) => errors.push(message),
   })
 
   list.store.entries = seed
 
-  return { list, loadCalls, removeCalls, clearCalls, errors }
+  return { list, loadCalls, removeCalls, errors }
 }
 
 describe("createMemoryList", () => {
@@ -94,26 +88,6 @@ describe("createMemoryList", () => {
     expect(h.errors).toEqual(["delete failed"])
   })
 
-  test("clearAll empties the list optimistically and restores it on failure", async () => {
-    const h = harness([entry("a")])
-
-    const ok = h.list.clearAll()
-    expect(h.list.store.entries).toEqual([])
-    expect(h.list.store.clearing).toBe(true)
-    h.clearCalls[0]!.resolve()
-    await ok
-    expect(h.list.store.entries).toEqual([])
-    expect(h.list.store.clearing).toBe(false)
-
-    h.list.store.entries = [entry("b")]
-    const fail = h.list.clearAll()
-    expect(h.list.store.entries).toEqual([])
-    h.clearCalls[1]!.reject(new Error("clear failed"))
-    await fail
-    expect(h.list.store.entries.map((e) => e.topic)).toEqual(["b"])
-    expect(h.errors).toEqual(["clear failed"])
-  })
-
   test("ignores concurrent operations while one is in flight", async () => {
     const h = harness([entry("a"), entry("b")])
 
@@ -122,12 +96,5 @@ describe("createMemoryList", () => {
     expect(h.removeCalls.length).toBe(1)
     h.removeCalls[0]!.deferred.resolve()
     await first
-
-    const clear = h.list.clearAll()
-    const second = h.list.clearAll()
-    expect(h.clearCalls.length).toBe(1)
-    h.clearCalls[0]!.resolve()
-    await Promise.all([clear, second])
-    expect(h.list.store.clearing).toBe(false)
   })
 })

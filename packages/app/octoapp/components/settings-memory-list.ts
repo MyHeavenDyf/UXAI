@@ -13,7 +13,6 @@ export type MemoryEntry = {
 export type MemoryListInput = {
   load: () => Promise<MemoryEntry[]>
   remove: (topic: string) => Promise<void>
-  clearAll: () => Promise<void>
   onError: (message: string) => void
 }
 
@@ -23,7 +22,6 @@ export function createMemoryList(input: MemoryListInput) {
     loaded: false,
     loading: false,
     removing: [] as string[],
-    clearing: false,
   })
 
   const refresh = async () => {
@@ -57,21 +55,5 @@ export function createMemoryList(input: MemoryListInput) {
     }
   }
 
-  const clearAll = async (): Promise<boolean> => {
-    if (store.clearing) return false
-    const snapshot = store.entries
-    setStore({ clearing: true, entries: [] })
-    try {
-      await input.clearAll()
-      return true
-    } catch (err) {
-      setStore({ entries: snapshot })
-      input.onError(err instanceof Error ? err.message : String(err))
-      return false
-    } finally {
-      setStore("clearing", false)
-    }
-  }
-
-  return { store, refresh, remove, clearAll }
+  return { store, refresh, remove }
 }
