@@ -11,7 +11,7 @@ import { useProjectDir } from "@/hooks/use-project-dir"
 import { getRelativeTime } from "@/utils/time"
 import { SettingsList } from "./settings-list"
 import { createMemoryToggle, memoryEnabledOf, memoryInfoOf } from "./settings-memory-toggle"
-import { createMemoryList, type MemoryEntry } from "./settings-memory-list"
+import { createMemoryList, ensureSuccess, type MemoryEntry } from "./settings-memory-list"
 
 const sectionTitle: JSX.CSSProperties = {
   display: "flex",
@@ -90,23 +90,20 @@ export const SettingsMemory: Component = () => {
     })
   }
 
-  const client = () => {
-    const dir = projectDir()
-    if (!dir) return undefined
-    return globalSDK.createClient({ directory: dir, throwOnError: true })
-  }
+  // client 按显式 directory 构造:展示数据、用户操作与请求作用域严格一致,
+  // 不会因切换项目后闭包重读 projectDir() 而把请求发到另一个项目
+  const client = (directory: string) => globalSDK.createClient({ directory, throwOnError: true })
 
   const list = createMemoryList({
-    load: async () => {
-      const api = client()
-      if (!api) return []
-      const result = await api.memory.list()
+    directory: () => projectDir(),
+    load: async (directory) => {
+      const result = await client(directory).memory.list()
       return (result.data ?? []) as MemoryEntry[]
     },
-    remove: async (topic) => {
-      const api = client()
-      if (!api) throw new Error(language.t("settings.memory.list.noProject"))
-      await api.memory.remove({ topic })
+    remove: async (directory, topic) => {
+      const result = await client(directory).memory.remove({ topic })
+      // HTTP 200 但业务返回 false 视为失败,否则乐观更新会误报成功
+      ensureSuccess(result.data, language.t("settings.memory.list.removeFailed"))
     },
     onError: showError,
   })
@@ -115,8 +112,7 @@ export const SettingsMemory: Component = () => {
   createEffect(
     on(
       () => projectDir(),
-      (dir) => {
-        if (!dir) return
+      () => {
         void list.refresh()
       },
     ),
@@ -238,7 +234,7 @@ export const SettingsMemory: Component = () => {
                         <IconButton
                           icon="trash"
                           variant="ghost"
-                          disabled={list.store.removing.includes(entry.topic)}
+                          disabled={list.store.removing.length > 0 || list.store.loading}
                           onClick={() => void removeEntry(entry)}
                           aria-label={language.t("settings.memory.action.remove")}
                         />

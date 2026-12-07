@@ -78,7 +78,8 @@ export const MemoryRoutes = lazy(() =>
       "/",
       describeRoute({
         summary: "Clear memories",
-        description: "Delete all memory topics of the current project scope.",
+        description:
+          "Delete all memory topics of the current project scope. Returns true on success; returns false (HTTP 200) when clearing failed, e.g. on storage IO errors — data may remain. Callers must treat false as failure.",
         operationId: "memory.clear",
         responses: {
           200: {

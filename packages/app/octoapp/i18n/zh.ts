@@ -948,6 +948,7 @@ export const dict = {
   "settings.memory.list.search.placeholder": "搜索项目记忆",
   "settings.memory.list.empty": "暂无匹配的记忆,对话中会自动提取。",
   "settings.memory.list.noProject": "当前没有打开的项目。",
+  "settings.memory.list.removeFailed": "删除记忆失败,请稍后重试。",
   "settings.memory.action.remove": "删除该记忆",
   "settings.memory.action.removed": "已删除该记忆",
 

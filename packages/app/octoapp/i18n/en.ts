@@ -1080,6 +1080,7 @@ export const dict = {
   "settings.memory.list.search.placeholder": "Search project memories",
   "settings.memory.list.empty": "No matching memories yet; they are extracted automatically from conversations.",
   "settings.memory.list.noProject": "No project is currently open.",
+  "settings.memory.list.removeFailed": "Failed to remove the memory; please try again later.",
   "settings.memory.action.remove": "Remove this memory",
   "settings.memory.action.removed": "Memory removed",
 
