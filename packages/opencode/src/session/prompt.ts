@@ -289,33 +289,68 @@ export const layer = Layer.effect(
       }
       yield* elog.info("title model selected", titleModelLog)
       console.info("[TitleModel] selected", titleModelLog)
-      const msgs = onlySubtasks
-        ? [{ role: "user" as const, content: subtasks.map((p) => p.prompt).join("\n") }]
-        : yield* MessageV2.toModelMessagesEffect(titleContext, mdl, { stripMedia: true })
-      const text = yield* llm
-        .stream({
-          agent: ag,
-          user: firstInfo,
-          system: [],
-          small: true,
-          tools: {},
-          model: mdl,
-          sessionID: input.session.id,
-          retries: 2,
-          messages: [
-            {
-              role: "user",
-              content:
-                "请简短描述用户的需求，生成一个中文标题。直接输出标题本身，不要任何思考过程或解释；标题必须严格不超过10个字，超过10个字即为错误：\n",
-            },
-            ...msgs,
-          ],
-        })
-        .pipe(
-          Stream.filter((e): e is Extract<LLM.Event, { type: "text-delta" }> => e.type === "text-delta"),
-          Stream.map((e) => e.text),
-          Stream.mkString,
-        )
+      const generate = Effect.fn("SessionPrompt.ensureTitle.generate")(function* (m: Provider.Model) {
+        const msgs = onlySubtasks
+          ? [{ role: "user" as const, content: subtasks.map((p) => p.prompt).join("\n") }]
+          : yield* MessageV2.toModelMessagesEffect(titleContext, m, { stripMedia: true })
+        return yield* llm
+          .stream({
+            agent: ag,
+            user: firstInfo,
+            system: [],
+            small: true,
+            tools: {},
+            model: m,
+            sessionID: input.session.id,
+            retries: 2,
+            messages: [
+              {
+                role: "user",
+                content:
+                  "请简短描述用户的需求，生成一个中文标题。直接输出标题本身，不要任何思考过程或解释；标题必须严格不超过10个字，超过10个字即为错误：\n",
+              },
+              ...msgs,
+            ],
+          })
+          .pipe(
+            // streamText 把请求失败(RetryError 等)转成 fullStream 的 error 事件而非流失败,
+            // 转回 Effect 失败,否则失败被过滤丢弃、拿到空串,兜底逻辑永远感知不到
+            Stream.mapEffect((e) =>
+              e.type === "error"
+                ? Effect.fail(e.error instanceof Error ? e.error : new Error(String(e.error)))
+                : Effect.succeed(e),
+            ),
+            Stream.filter((e): e is Extract<LLM.Event, { type: "text-delta" }> => e.type === "text-delta"),
+            Stream.map((e) => e.text),
+            Stream.mkString,
+          )
+      })
+      // 标题模型请求失败（临时不可用等）：先报错不吞掉，再兜底改用会话当前模型重跑；标题模型即会话模型时无处可退，维持原失败路径
+      let usedModel = mdl
+      const text = yield* generate(mdl).pipe(
+        Effect.catchCause((cause) =>
+          Effect.gen(function* () {
+            yield* elog.error("title model failed", { ...titleModelLog, error: Cause.squash(cause) })
+            if (mdl.providerID === input.providerID && mdl.id === input.modelID) return yield* Effect.failCause(cause)
+            const fallbackMdl = yield* provider.getModel(input.providerID, input.modelID)
+            usedModel = fallbackMdl
+            const fallbackLog = {
+              sessionID: input.session.id,
+              fallbackProviderID: fallbackMdl.providerID,
+              fallbackModelID: fallbackMdl.id,
+            }
+            console.info("[TitleModel] fallback to session model", fallbackLog)
+            return yield* generate(fallbackMdl).pipe(
+              Effect.tapCause((cause2) =>
+                elog.error("title generation failed with session model", {
+                  ...fallbackLog,
+                  error: Cause.squash(cause2),
+                }),
+              ),
+            )
+          }),
+        ),
+      )
       const line = cleanTitleText(text)
       if (!line) return
       const applyTitle = (value: string) =>
@@ -330,7 +365,7 @@ export const layer = Layer.effect(
         sessionID: input.session.id,
         overlong: line,
         agent: ag,
-        model: mdl,
+        model: usedModel,
         user: firstInfo,
       }).pipe(
         Effect.catchCause((cause) =>
