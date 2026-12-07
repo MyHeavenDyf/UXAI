@@ -4942,7 +4942,7 @@ test.each(["水平排列", "垂直排列"])("NC-058 NC-059 NC-066 arranging %s u
   using value = await canvasReview({ document: { ...emptyBoard(), cards: [a, b] } })
   value.select(a.id)
   value.select(b.id, true)
-  button(value.container, "整理⌄").click()
+  button(value.container, "整理").click()
   button(value.container, direction).click()
   await value.save()
   const boxes = [a, b].map((card) => value.graph!.getCellById(card.id)!.getBBox())

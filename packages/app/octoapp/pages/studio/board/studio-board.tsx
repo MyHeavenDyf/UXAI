@@ -106,6 +106,7 @@ import { StudioBoardOutpaint } from "./studio-board-outpaint"
 import { StudioBoardResults } from "./studio-board-results"
 import { StudioBoardHeader, type BoardSessionPage } from "./studio-board-header"
 import { StudioBoardTools } from "./studio-board-tools"
+import { StudioBoardIcon } from "./studio-board-icon"
 import { prepareBoardImageUpload } from "./studio-board-upload"
 import type { ThumbnailMap } from "../session-thumbnail"
 import "./studio-board.css"
@@ -3905,6 +3906,7 @@ export default function StudioBoard(props: {
             disabled={awaitingRecovery()}
             onClick={() => (state.selectedGroupID ? ungroup() : groupSelection())}
           >
+            <StudioBoardIcon name="group" />
             {state.selectedGroupID ? "解除编组" : "创建编组"}
           </button>
           <span role="separator" />
@@ -3921,7 +3923,9 @@ export default function StudioBoard(props: {
                 )
             }}
           >
-            整理⌄
+            <StudioBoardIcon name="arrange" />
+            <span>整理</span>
+            <StudioBoardIcon name="chevron" size={11} />
           </button>
           <Show when={state.layoutMenu}>
             <div
@@ -3931,9 +3935,11 @@ export default function StudioBoard(props: {
               onKeyDown={(event) => menuKeydown(event, event.currentTarget, () => setState("layoutMenu", false))}
             >
               <button type="button" role="menuitem" onClick={() => arrange("horizontal")}>
+                <StudioBoardIcon name="horizontal" size={13} />
                 水平排列
               </button>
               <button type="button" role="menuitem" onClick={() => arrange("vertical")}>
+                <StudioBoardIcon name="vertical" size={13} />
                 垂直排列
               </button>
             </div>

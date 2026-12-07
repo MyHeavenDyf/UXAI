@@ -30,6 +30,10 @@
   outline: 2px solid var(--board-accent);
   outline-offset: 3px;
 }
+.studio-board-icon {
+  display: block;
+  flex: none;
+}
 .studio-board-graph {
   position: absolute;
   inset: 0;
@@ -92,15 +96,6 @@
   flex: none;
   width: 20px;
   height: 20px;
-}
-.studio-board-exit img,
-.studio-board-switch img {
-  display: block;
-  width: 20px;
-  height: 20px;
-}
-.studio-board-exit img {
-  transform: rotate(90deg);
 }
 .studio-board-header-left .studio-board-name,
 .studio-board-name-input {
@@ -1265,6 +1260,13 @@
   font-size: 12px;
   white-space: nowrap;
 }
+.studio-board-results header button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  line-height: 16px;
+}
 .studio-board-results header button:hover {
   background: #f1f3f8;
 }
@@ -1938,7 +1940,7 @@
   color: #e5484d;
 }
 .studio-board-context button:hover:not(:disabled),
-.studio-board-selection-tools button:hover {
+.studio-board-selection-tools button:hover:not(:disabled) {
   background: #f1f3f8;
 }
 .studio-board-selection-tools {
@@ -1951,15 +1953,22 @@
   white-space: nowrap;
 }
 .studio-board-selection-tools button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   border: 0;
   border-radius: 8px;
   padding: 5px 9px;
   font-size: 12px;
+  line-height: 17px;
   background: none;
 }
 .studio-board-selection-tools > span {
+  flex: none;
   width: 1px;
   height: 18px;
+  margin: 4px 2px;
   background: #e3e6ec;
 }
 .studio-board-group-name {
@@ -2113,6 +2122,9 @@
   box-shadow: 0 2px 12px rgba(20, 30, 60, 0.1);
 }
 .studio-board-history-actions button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
   color: #1a1d26;
   background: none;
   border: 0;
@@ -2250,11 +2262,14 @@
   width: 112px;
   padding: 5px;
   background: #fff;
-  border-radius: 10px;
+  border-radius: 12px;
   box-shadow: 0 2px 12px rgba(20, 30, 60, 0.1);
 }
 .studio-board-layout-menu button {
-  display: block;
+  justify-content: flex-start;
+  gap: 7px;
+  padding: 7px 8px;
+  border-radius: 7px;
   width: 100%;
   text-align: left;
 }

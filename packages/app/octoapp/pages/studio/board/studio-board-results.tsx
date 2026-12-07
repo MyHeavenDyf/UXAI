@@ -4,6 +4,7 @@ import { boardMedia, type BoardCard, type BoardResults } from "./studio-board-st
 import { styleModelLabel } from "../data"
 import type { StudioImage } from "../types"
 import { createStudioDialogFocus } from "../studio-dialog-focus"
+import { StudioBoardIcon } from "./studio-board-icon"
 
 export function StudioBoardResults(props: {
   card: BoardCard
@@ -90,6 +91,7 @@ export function StudioBoardResults(props: {
         <strong>历史记录</strong>
         <em>{boardMedia(props.card, props.results).length}</em>
         <button type="button" onClick={() => setState("fullscreen", (value) => !value)}>
+          <StudioBoardIcon name="fullscreen" size={13} />
           {state.fullscreen ? "返回画布" : "全屏查看"}
         </button>
         <button
@@ -99,7 +101,7 @@ export function StudioBoardResults(props: {
           aria-expanded={state.more}
           onClick={() => setState("more", (value) => !value)}
         >
-          ···
+          <StudioBoardIcon name="more" />
         </button>
         <button
           type="button"
@@ -107,7 +109,7 @@ export function StudioBoardResults(props: {
           class="studio-board-history-close"
           onClick={() => props.onClose()}
         >
-          ×
+          <StudioBoardIcon name="close" />
         </button>
       </header>
       <Show when={state.more}>
@@ -128,6 +130,7 @@ export function StudioBoardResults(props: {
               setState("more", false)
             }}
           >
+            <StudioBoardIcon name="add" size={13} />
             全部添加至画布
           </button>
           <button
@@ -137,6 +140,7 @@ export function StudioBoardResults(props: {
               setState("more", false)
             }}
           >
+            <StudioBoardIcon name="download" size={13} />
             下载全部
           </button>
         </div>
@@ -210,31 +214,10 @@ export function StudioBoardResults(props: {
                     disabled={props.blocked}
                     onClick={() => props.onAdd([ref])}
                   >
-                    <svg
-                      viewBox="0 0 24 24"
-                      width="14"
-                      height="14"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="1.7"
-                      aria-hidden="true"
-                    >
-                      <rect x="3" y="5" width="18" height="14" rx="2" />
-                      <path d="M12 5v14" />
-                    </svg>
+                    <StudioBoardIcon name="add" />
                   </button>
                   <button type="button" aria-label="下载结果" title="下载" onClick={() => props.onDownload([ref])}>
-                    <svg
-                      viewBox="0 0 24 24"
-                      width="14"
-                      height="14"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="1.7"
-                      aria-hidden="true"
-                    >
-                      <path d="M12 3v12m-5-5 5 5 5-5M5 16v4h14v-4" />
-                    </svg>
+                    <StudioBoardIcon name="download" />
                   </button>
                 </div>
               </figure>
