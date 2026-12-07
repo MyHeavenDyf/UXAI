@@ -1569,6 +1569,7 @@ function InsightContent() {
       mentions?: { skills: string[]; files: FileReference[] }
     },
   ) {
+    const request = local.model.request()
     if (opts.mentions?.files.length && getDesktopApi()?.movePendingUploadToSession) {
       const files = await migrateAssetMentions(
         opts.mentions.files, projectDir(), sessionId, getDesktopApi()!.movePendingUploadToSession!, movedAssetRoots,
@@ -1771,11 +1772,7 @@ function InsightContent() {
     const agent = INSIGHT_AGENT
 
     // 当前选中模型(useLocal().model.current():会话级→agent 默认→全局兜底 回退链)
-    const currentModel = local.model.current()
-    const model = currentModel ? {
-      modelID: currentModel.id,
-      providerID: currentModel.provider.id,
-    } : undefined
+    const model = request.model
 
     // optimistic user message —— 立即写入 sync.data,UI 瞬时反馈
     // directory 不传 → 走 scoped sdk.client 注入的所选目录;model 不传 → 服务端按 agent 默认配置
@@ -1784,7 +1781,7 @@ function InsightContent() {
       sessionID: sessionId,
       role: "user",
       time: { created: Date.now() },
-      model,
+      model: model ? { ...model, variant: request.variant } : undefined,
     } as Message
     // optimistic 镜像发送的 parts:干净文本 + (有附件时)synthetic 上传块。
     // synthetic part 同样写入 optimistic,使乐观渲染就与 server 回传一致(气泡只显示干净文本)。
@@ -1902,7 +1899,7 @@ function InsightContent() {
       const result = await sdk.client.session.promptAsync({
         sessionID: sessionId,
         agent,
-        model,
+        ...request,
         parts,
         messageID,
         tools: toolGate,
@@ -2091,7 +2088,7 @@ function InsightContent() {
     // SPEC-INS-027:drain 已迁到全局 runner(insight 页可能已卸载),故入队即固化发送所需的
     // directory / model / chip——不能再等到 flush 时读页面态(那时可能没有页面)。
     if (isWorking()) {
-      const m = local.model.current()
+      const request = local.model.request()
       // SPEC-INS-027 §3.7:把**上传的附件**快照进这条排队消息(搬进会话目录 + 从共享附件栏移除),
       // 使其随该条消息一起 drain——不再靠 flush 时从附件栏顺手抓(多条排队会绑错、且页面无关 runner
       // 读不到附件栏 → 文件丢失,正是内网测出的回归)。附件此刻必为 done(上方 hasUploadingAttachments 拦截)。
@@ -2111,7 +2108,7 @@ function InsightContent() {
           skills: mentionSkills,
           files: mentionFileRefs,
           directory: projectDir(),
-          model: m ? { modelID: m.id, providerID: m.provider.id } : undefined,
+          ...request,
           chip: chipPayload,
           uploads: snap.uploads.length ? snap.uploads : undefined,
           images: snap.images.length ? snap.images : undefined,

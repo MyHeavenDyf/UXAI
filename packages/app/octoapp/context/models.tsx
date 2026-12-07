@@ -60,7 +60,7 @@ export const { use: useModels, provider: ModelsProvider } = createSimpleContext(
     const providers = useProviders()
     const globalSync = useGlobalSync()
     const mergeApiModels = (models: Awaited<ReturnType<typeof fetchModelsApi>>) => {
-      const remoteProviders = modelsApiProviders(models)
+      const remoteProviders = modelsApiProviders(models, providers.all())
       globalSync.replaceProviders(remoteProviders)
       globalSync.invalidateProviders()
     }

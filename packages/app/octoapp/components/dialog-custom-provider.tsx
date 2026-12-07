@@ -53,9 +53,7 @@ export function DialogCustomProvider(props: Props) {
     models:
       currentModels.length > 0
         ? currentModels.map(([id, model]) => ({
-            row: modelRow().row,
-            id,
-            name: model.name ?? id,
+            ...modelRow({ ...model, id }),
             limit: {
               context: model.limit?.context ? String(model.limit.context) : "",
               input: model.limit?.input ? String(model.limit.input) : "",
@@ -211,7 +209,7 @@ export function DialogCustomProvider(props: Props) {
     onSuccess: (result) => {
       globalSync.invalidateProviders()
       void queryClient.invalidateQueries({ predicate: (query) => query.queryKey[1] === "providers" })
-      dialog.close()
+      props.providerID && props.back === "close" ? goBack() : dialog.close()
       showToast({
         variant: "success",
         icon: "circle-check",
@@ -236,6 +234,14 @@ export function DialogCustomProvider(props: Props) {
 
   return (
     <Dialog
+      action={props.providerID && props.back === "close" ? (
+        <IconButton
+          icon="close"
+          variant="ghost"
+          onClick={goBack}
+          aria-label={language.t("common.close")}
+        />
+      ) : undefined}
       title={
         <IconButton
           tabIndex={-1}
@@ -377,6 +383,39 @@ export function DialogCustomProvider(props: Props) {
                       {language.t("provider.custom.models.imageInput")}
                     </Checkbox>
                   </div>
+                  <div class="relative self-start shrink-0">
+                    <Checkbox
+                      checked={m.reasoning === true}
+                      onChange={(checked) => {
+                        setForm("models", i(), "reasoning", checked)
+                        if (!checked) {
+                          setForm("models", i(), "variants", "{}")
+                          setForm("models", i(), "err", "variants", undefined)
+                        }
+                      }}
+                    >
+                      {language.t("provider.custom.models.reasoning")}
+                    </Checkbox>
+                  </div>
+                  <Show when={m.reasoning === true || (!!m.variants?.trim() && m.variants.trim() !== "{}")}>
+                    <div class="flex flex-col gap-2">
+                      <TextField
+                        multiline
+                        label={language.t("provider.custom.models.variants")}
+                        placeholder={'{"high":{"reasoningEffort":"high"}}'}
+                        value={m.variants ?? ""}
+                        onChange={(value) => {
+                          setForm("models", i(), "variants", value)
+                          setForm("models", i(), "err", "variants", undefined)
+                        }}
+                        validationState={m.err.variants ? "invalid" : undefined}
+                        error={m.err.variants}
+                      />
+                      <p class="text-12-regular text-text-weak">
+                        {language.t("provider.custom.models.variants.description")}
+                      </p>
+                    </div>
+                  </Show>
                 </div>
               )}
             </For>

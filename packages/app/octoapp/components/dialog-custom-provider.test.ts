@@ -1,7 +1,79 @@
 import { describe, expect, test } from "bun:test"
-import { hasImageInput, modalityRow, setImageInput, validateCustomProvider } from "./dialog-custom-provider-form"
+import {
+  hasImageInput,
+  modalityRow,
+  modelRow,
+  setImageInput,
+  validateCustomProvider,
+} from "./dialog-custom-provider-form"
 
 const t = (key: string) => key
+
+describe("custom reasoning configuration", () => {
+  function validate(model: ReturnType<typeof modelRow>) {
+    return validateCustomProvider({
+      form: {
+        providerID: "custom",
+        name: "Custom",
+        baseURL: "https://example.com/v1",
+        apiKey: "",
+        models: [model],
+        headers: [],
+        err: {},
+      },
+      t,
+      disabledProviders: [],
+      existingProviderIDs: new Set(),
+      editingProviderID: "custom",
+    })
+  }
+
+  test("editing a legacy model does not add reasoning properties", () => {
+    const row = modelRow({ id: "legacy", name: "Legacy" })
+    expect(row.reasoning).toBeUndefined()
+    expect(row.variants).toBeUndefined()
+    expect(validate(row).result?.config.models.legacy).toEqual({ name: "Legacy" })
+  })
+
+  test("restores and saves configured reasoning with nested parameters and disabled variants", () => {
+    const variants = {
+      none: { reasoningEffort: "none" },
+      high: { reasoningEffort: "high", thinking: { budgetTokens: 16000 } },
+      max: { disabled: true },
+    }
+    const row = modelRow({ id: "model", name: "Model", reasoning: true, variants })
+    expect(JSON.parse(row.variants!)).toEqual(variants)
+    expect(validate(row).result?.config.models.model).toEqual({ name: "Model", reasoning: true, variants })
+  })
+
+  test("blank fields keep legacy inference and explicit false can clear variants", () => {
+    expect(validate({ ...modelRow({ id: "model" }), variants: "  " }).result?.config.models.model).toEqual({
+      name: "model",
+    })
+    expect(
+      validate({ ...modelRow({ id: "model" }), reasoning: false, variants: "{}" }).result?.config.models.model,
+    ).toEqual({
+      name: "model",
+      reasoning: false,
+      variants: {},
+    })
+  })
+
+  test.each([
+    "{",
+    "null",
+    "[]",
+    '{"high":"high"}',
+    '{"high":[]}',
+    '{"high":null}',
+    '{"":{}}',
+    '{"high":{"disabled":"true"}}',
+  ])("rejects invalid variants %s", (variants) => {
+    const result = validate({ ...modelRow({ id: "model" }), reasoning: true, variants })
+    expect(result.result).toBeUndefined()
+    expect(result.models[0].variants).toBe("provider.custom.error.variants")
+  })
+})
 
 describe("image input checkbox", () => {
   test("creates only the two specified modalities and saves them", () => {
