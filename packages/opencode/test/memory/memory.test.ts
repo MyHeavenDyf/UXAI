@@ -831,3 +831,73 @@ describe("R4 验收回归", () => {
     expect(P.readCursor(scope, "sess_x")).toBeUndefined()
   })
 })
+
+describe("memory management list/remove", () => {
+  test("persist: list returns rows sorted by mtime with redaction", async () => {
+    const { persist } = await import("@/memory/persist")
+    const scope = MemoryScopeID.make("mem_list_" + Date.now())
+    try {
+      await persist.applyActions(scope, [
+        { action: "create", type: "project", topic: "brand", content: "主色 #2563EB", summary: "品牌主色" },
+      ] as never[], Date.now())
+      // 手编文件绕过写入校验:sensitive 内容靠列表出口二次脱敏兜底
+      fs.mkdirSync(path.join(memoryDir, scope, "topics"), { recursive: true })
+      fs.writeFileSync(
+        path.join(memoryDir, scope, "topics", "leaked.md"),
+        ["---", "type: user", `version: ${Date.now()}`, "summary: 泄漏", "---", "sk-abc123456789", ""].join("\n"),
+      )
+      const rows = persist.list(scope)
+      // 按 mtime 倒序:leaked 后写入,排在前
+      expect(rows.map((r) => r.topic)).toEqual(["leaked", "brand"])
+      expect(rows[1]!.type).toBe("project")
+      expect(rows[1]!.time_updated).toBeGreaterThan(0)
+      // 敏感内容在列表出口二次脱敏
+      expect(rows[0]!.content).toContain("[REDACTED]")
+      expect(rows[0]!.content).not.toContain("sk-abc")
+    } finally {
+      fs.rmSync(path.join(memoryDir, scope), { recursive: true, force: true })
+    }
+  })
+
+  test("persist: list on missing scope returns empty array", async () => {
+    const { persist } = await import("@/memory/persist")
+    expect(persist.list(MemoryScopeID.make("mem_missing_" + Date.now()))).toEqual([])
+  })
+
+  test("store: remove tombstones a single topic and it cannot revive", async () => {
+    const { MemoryStore } = await import("@/memory/store")
+    const { persist } = await import("@/memory/persist")
+    const scope = MemoryScopeID.make("mem_remove_" + Date.now())
+    try {
+      await persist.applyActions(scope, [
+        { action: "create", type: "project", topic: "kept", content: "k", summary: "s" },
+        { action: "create", type: "project", topic: "gone", content: "g", summary: "s" },
+      ] as never[], Date.now())
+      const applied = await MemoryStore.remove(scope, "gone")
+      expect(applied.applied).toBe(1)
+      expect(MemoryStore.list(scope).map((r) => r.topic)).toEqual(["kept"])
+      // 不存在的 topic 返回拒绝原因
+      const missing = await MemoryStore.remove(scope, "nope")
+      expect(missing.applied).toBe(0)
+      expect(missing.rejections[0]?.reason).toBe("missing-topic")
+    } finally {
+      fs.rmSync(path.join(memoryDir, scope), { recursive: true, force: true })
+    }
+  })
+
+  test("store: clear removes all topics", async () => {
+    const { MemoryStore } = await import("@/memory/store")
+    const scope = MemoryScopeID.make("mem_clear_" + Date.now())
+    try {
+      const { persist } = await import("@/memory/persist")
+      await persist.applyActions(scope, [
+        { action: "create", type: "project", topic: "a", content: "a", summary: "s" },
+        { action: "create", type: "project", topic: "b", content: "b", summary: "s" },
+      ] as never[], Date.now())
+      expect(MemoryStore.clear(scope)).toBe(true)
+      expect(MemoryStore.list(scope)).toEqual([])
+    } finally {
+      fs.rmSync(path.join(memoryDir, scope), { recursive: true, force: true })
+    }
+  })
+})

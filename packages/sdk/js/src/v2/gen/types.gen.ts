@@ -5172,6 +5172,80 @@ export type FormatterStatusResponses = {
 
 export type FormatterStatusResponse = FormatterStatusResponses[keyof FormatterStatusResponses]
 
+export type MemoryClearData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/memory"
+}
+
+export type MemoryClearResponses = {
+  /**
+   * Memory cleared
+   */
+  200: boolean
+}
+
+export type MemoryClearResponse = MemoryClearResponses[keyof MemoryClearResponses]
+
+export type MemoryListData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/memory"
+}
+
+export type MemoryListResponses = {
+  /**
+   * List of memories
+   */
+  200: Array<{
+    topic: string
+    type: string
+    content: string
+    summary: string
+    time_updated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }>
+}
+
+export type MemoryListResponse = MemoryListResponses[keyof MemoryListResponses]
+
+export type MemoryRemoveData = {
+  body?: never
+  path: {
+    topic: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/memory/topic/{topic}"
+}
+
+export type MemoryRemoveErrors = {
+  /**
+   * NotFoundError
+   */
+  404: NotFoundError
+}
+
+export type MemoryRemoveError = MemoryRemoveErrors[keyof MemoryRemoveErrors]
+
+export type MemoryRemoveResponses = {
+  /**
+   * Memory removed
+   */
+  200: boolean
+}
+
+export type MemoryRemoveResponse = MemoryRemoveResponses[keyof MemoryRemoveResponses]
+
 export type McpStatusData = {
   body?: never
   path?: never
