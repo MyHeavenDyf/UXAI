@@ -207,35 +207,6 @@ export const SettingsMemory: Component = () => {
         <div style={{ "font-size": "12px", "line-height": "20px", color: "rgba(0, 0, 0, 0.6)", "padding-bottom": "12px" }}>
           {language.t("settings.memory.description")}
         </div>
-        <div
-          style={{
-            display: "flex",
-            "align-items": "center",
-            gap: "8px",
-            padding: "12px 16px",
-            background: "rgba(0, 0, 0, 0.03)",
-            "border-radius": "8px",
-            "margin-bottom": "12px",
-          }}
-        >
-          <Icon name="magnifying-glass" class="text-icon-weak-base flex-shrink-0" />
-          <TextField
-            data-action="settings-memory-search"
-            variant="ghost"
-            type="text"
-            value={query()}
-            onChange={setQuery}
-            placeholder={language.t("settings.memory.list.search.placeholder")}
-            spellcheck={false}
-            autocorrect="off"
-            autocomplete="off"
-            autocapitalize="off"
-            class="flex-1"
-          />
-          <Show when={query()}>
-            <IconButton icon="circle-x" variant="ghost" onClick={() => setQuery("")} />
-          </Show>
-        </div>
       </div>
 
       <div class="flex flex-col gap-8 w-full">
@@ -258,8 +229,48 @@ export const SettingsMemory: Component = () => {
         </div>
 
         <div class="flex flex-col gap-1">
-          <div style={sectionTitle}>
-            {language.t("settings.memory.section.saved")} ({list.store.entries.length})
+          <div
+            style={{
+              display: "flex",
+              "align-items": "center",
+              "justify-content": "space-between",
+              gap: "12px",
+              padding: "12px 0",
+            }}
+          >
+            <div style={{ ...sectionTitle, padding: 0, "flex-shrink": 0 }}>
+              {language.t("settings.memory.section.saved")} ({list.store.entries.length})
+            </div>
+            <div
+              style={{
+                display: "flex",
+                "align-items": "center",
+                gap: "8px",
+                padding: "6px 12px",
+                background: "rgba(0, 0, 0, 0.03)",
+                "border-radius": "8px",
+                width: "220px",
+                "flex-shrink": 0,
+              }}
+            >
+              <Icon name="magnifying-glass" class="text-icon-weak-base flex-shrink-0" />
+              <TextField
+                data-action="settings-memory-search"
+                variant="ghost"
+                type="text"
+                value={query()}
+                onChange={setQuery}
+                placeholder={language.t("settings.memory.list.search.placeholder")}
+                spellcheck={false}
+                autocorrect="off"
+                autocomplete="off"
+                autocapitalize="off"
+                class="flex-1 min-w-0"
+              />
+              <Show when={query()}>
+                <IconButton icon="circle-x" variant="ghost" onClick={() => setQuery("")} />
+              </Show>
+            </div>
           </div>
 
           <Show
