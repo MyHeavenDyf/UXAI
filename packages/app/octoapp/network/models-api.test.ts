@@ -10,6 +10,51 @@ import {
 } from "./models-api"
 
 describe("modelsApiProviders", () => {
+  test("inherits backend levels only when the remote variants field is missing, including refresh", () => {
+    const backend = modelsApiProviders({ w3: { models: { legacy: { variants: {
+      low: { reasoningEffort: "low" }, high: { reasoningEffort: "high" },
+    } } } } })
+    const catalog = { w3: { models: { legacy: { reasoning: true } } } }
+    const model = modelsApiListForProviders(catalog, backend)[0]
+    expect(model.variants).toEqual(backend[0].models.legacy.variants)
+    expect(getReasoningOptions(Object.keys(model.variants ?? {}))).toEqual([
+      { label: "Low", variant: "low" }, { label: "High", variant: "high" },
+    ])
+    const refreshed = modelsApiProviders(catalog, backend)
+    expect(refreshed[0].models.legacy.variants).toEqual(model.variants)
+    expect(modelsApiListForProviders(catalog, refreshed)[0].variants).toEqual(model.variants)
+  })
+
+  test("explicit remote variants override backend levels, including empty and disabled-only lists", () => {
+    const backend = modelsApiProviders({ w3: { models: {
+      empty: { variants: { high: {} } },
+      disabled: { variants: { low: {}, high: {} } },
+      explicit: { variants: { low: {}, high: {}, max: {} } },
+    } } })
+    const catalog = { w3: { models: {
+      empty: { variants: {} },
+      disabled: { variants: { high: { disabled: true } } },
+      explicit: { variants: { none: { thinking: { type: "disabled" } }, high: { thinking: { type: "enabled" } } } },
+    } } }
+    const refreshed = modelsApiProviders(catalog, backend)
+    expect(refreshed[0].models.empty.variants).toEqual({})
+    expect(refreshed[0].models.disabled.variants).toEqual({})
+    expect(refreshed[0].models.explicit.variants).toEqual(catalog.w3.models.explicit.variants)
+    expect(modelsApiListForProviders(catalog, backend).map((model) => model.variants)).toEqual(
+      Object.values(refreshed[0].models).map((model) => model.variants),
+    )
+  })
+
+  test("does not borrow backend variants from another model or provider", () => {
+    const backend = modelsApiProviders({
+      w3: { models: { other: { variants: { high: {} } } } },
+      other: { models: { legacy: { variants: { low: {} } } } },
+    })
+    const catalog = { w3: { models: { legacy: { reasoning: true } } } }
+    expect(modelsApiListForProviders(catalog, backend)[0].variants).toBeUndefined()
+    expect(modelsApiProviders(catalog, backend)[0].models.legacy.variants).toBeUndefined()
+  })
+
   test("removes disabled remote levels before menu selection and strips control fields", () => {
     const variants = {
       none: { thinking: { type: "disabled" } },
