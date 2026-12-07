@@ -354,7 +354,7 @@ export function GroupedSidebar(props: GroupedSidebarProps) {
                         <SessionList
                           sessions={getGroupSessions(group.id)}
                           activeSessionId={api.activeSessionId()}
-                          stable={api.stable()}
+                          stable={api.stable() || (!!props.showFirstPageEarly && getGroupSessions(group.id).length > 0)}
                           emptyText="暂无对话"
                           hoverOnActive
                           leading={api.renderLeading}

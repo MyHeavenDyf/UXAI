@@ -70,6 +70,8 @@ async function sidebarHarness(
     sections?: boolean
     customRecent?: boolean
     loadMoreMode?: AgentSidebarProps["loadMoreMode"]
+    fetchPinnedSessions?: AgentSidebarProps["fetchPinnedSessions"]
+    fetchGroupSessions?: AgentSidebarProps["fetchGroupSessions"]
   } = {},
 ) {
   const url = `http://sidebar-${crypto.randomUUID()}.test`
@@ -155,6 +157,9 @@ async function sidebarHarness(
         showBottomNav: false,
         inlineBeforeSection: true,
         loadMoreMode: options.loadMoreMode,
+        showFirstPageEarly: !!options.fetchGroupSessions,
+        fetchPinnedSessions: options.fetchPinnedSessions,
+        fetchGroupSessions: options.fetchGroupSessions,
         fetchSessions: async () => {
           calls.push(undefined)
           return [...server.rows]
@@ -216,6 +221,29 @@ async function sidebarHarness(
     },
   }
 }
+
+test("Studio renders recent and pinned rows while the group request is pending and keeps them if it fails", async () => {
+  const grouped = Promise.withResolvers<Session[]>()
+  const value = await sidebarHarness({
+    studio: true,
+    paginated: true,
+    customRecent: false,
+    loadMoreMode: "manual",
+    fetchPinnedSessions: async () => [sidebarSession("pinned", "conversation", { pinned: true })],
+    fetchGroupSessions: () => grouped.promise,
+  })
+  try {
+    expect(value.container.textContent).toContain("conversation")
+    expect(value.container.textContent).toContain("pinned")
+    grouped.reject(new Error("group request failed"))
+    await Bun.sleep(0)
+    expect(value.container.textContent).toContain("conversation")
+    expect(value.container.textContent).toContain("pinned")
+  } finally {
+    grouped.resolve([])
+    value.dispose()
+  }
+})
 
 test.each([false, true])(
   "primary refresh with Studio policy=%s preserves only separately loaded boards",

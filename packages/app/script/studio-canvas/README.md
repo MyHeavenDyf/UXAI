@@ -48,6 +48,28 @@ STUDIO_CANVAS_URL='http://localhost:4444/实际画布地址' STUDIO_CANVAS_NODE_
 
 浏览器脚本的 JUnit/JSON 不自动合并入包级结果，避免一次截图采集被算作视觉验收通过。运行后按编号记录人工结论。
 
+## 在当前 Agent 窗口观看测试
+
+`live-visual.ts` 连接已经运行的 Electron 调试端口 `127.0.0.1:9222`，不启动或重启应用。它从应用界面进入独立 QA 画布，放慢操作并显示用例编号、状态和点击标记。窗口右上角支持暂停/继续；“结束本轮”会在当前用例结束后的检查点停止。暂停也在用例边界生效，不会打断正在进行的上传或保存。
+
+```sh
+# 从 packages/app 执行；当前应用须已运行且已登录
+STUDIO_TEST_SLOW_MS=300 bun run script/studio-canvas/live-visual.ts
+
+# 仅在当前窗口仍处于 live-context.json 记录的同一 QA 画布时重跑选定组
+STUDIO_TEST_RESUME=1 STUDIO_TEST_GROUPS=057 bun run script/studio-canvas/live-visual.ts
+
+# 当前 QA 画布须已有上传的本地图片；采样后恢复该测试画布
+bun run script/studio-canvas/live-performance.ts
+
+# 汇总 120 条逐项结果、截图、包级日志及性能数据
+bun run script/studio-canvas/live-report.ts
+```
+
+`live-visual.ts` 会阻止生成接口 POST，遵守“仅界面与本地测试”的选择。上传使用 `/private/tmp/studio-canvas-fixtures/` 的合成测试图片。`live-context.json` 由首次环境准备保存入口与 QA 画布地址；缺少时先准备该上下文，避免指向个人画布。临时进度浮层只存在于测试浏览器会话，不修改产品源码。关闭调试连接不会关闭应用。
+
+真实界面截图在 `.artifacts/studio-canvas/live-visual`；本地性能数据在 `live-performance`。汇总输出 `docs/testing/studio-canvas-results-2026-12-05/index.html` 和 `results.json`，明确区分包级断言、部分界面步骤与未执行内容。测试定位失败须复核与重跑，不直接认定为产品缺陷。
+
 ## 记录人工验收
 
 完成所有剩余步骤后保存截图、视频或检查记录，并由实际执行人记录结论：

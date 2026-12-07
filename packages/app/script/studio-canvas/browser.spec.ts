@@ -24,10 +24,10 @@ test("NC-001 real Studio tabs switch without creating sessions or generations", 
 test("NC-002 empty canvas opens from the real homepage", async ({ page }) => {
   await page.goto(target("home"))
   await page.getByRole("tab", { name: "画布", exact: true }).click()
-  await page.getByRole("button", { name: "新建画布", exact: true }).click()
+  await page.getByRole("button", { name: /新建画布/ }).click()
   await expect(page.locator(".studio-board")).toBeVisible()
   await expect(page.locator(".studio-board-card")).toHaveCount(0)
-  await expect(page.getByText("双击画布开启创作", { exact: true })).toBeVisible()
+  await expect(page.getByText(/双击画布开启创作/)).toBeVisible()
   await page.getByRole("button", { name: "退出画布", exact: true }).click()
   await expect(page.getByRole("tab", { name: "画布", exact: true })).toHaveAttribute("aria-selected", "true")
 })

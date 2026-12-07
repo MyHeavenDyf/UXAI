@@ -90,6 +90,8 @@ export type AgentSidebarProps = {
    *  meaning is defined by the implementation (e.g. composite cursor for cursor-based APIs,
    *  offset for offset-based APIs). Return nextCursor=undefined when there are no more pages. */
   fetchSessionPage?: (directory: string, cursor?: string) => Promise<{ sessions: Session[], nextCursor?: string }>
+  /** Show the first page while pinned and grouped sessions are being loaded. */
+  showFirstPageEarly?: boolean
   /** Optional fetcher for pinned sessions. When provided, the returned sessions are merged into
    *  the list on first load so pinned sessions remain visible even if their update time is old.
    *  If omitted, AgentSidebar will not fetch pinned sessions separately. */
@@ -203,6 +205,10 @@ export function AgentSidebar(props: AgentSidebarProps) {
   const cacheKey = (dir: string) =>
     `${globalSDK.url}\n${props.agentFilter}\n${dir}${props.rootSessionsOnly ? "\nroots" : ""}`
   const [fetchedDir, setFetchedDir] = createSignal<string>()
+  const [sessionList, setSessionList] = createStore<Session[]>([])
+  let loadRevision = 0
+  let loadEvents: PendingSessionEvent[] | undefined
+  onCleanup(() => { loadRevision++ })
 
   const isOnboarding = createMemo(() => !resolvedDir())
 
@@ -213,6 +219,8 @@ export function AgentSidebar(props: AgentSidebarProps) {
   const [sessions, { refetch: refetchResource }] = createResource(
     () => isOnboarding() ? "" : (resolvedDir() ?? ""),
     async (d: string) => {
+      const revision = ++loadRevision
+      loadEvents = undefined
       if (!d) {
         setFetchedDir(d)
         return [] as Session[]
@@ -226,12 +234,50 @@ export function AgentSidebar(props: AgentSidebarProps) {
       }
       try {
         if (props.fetchSessionPage) {
-          const [result, pinned, grouped] = await Promise.all([
-            props.fetchSessionPage(d),
-            props.fetchPinnedSessions ? props.fetchPinnedSessions(d) : Promise.resolve([] as Session[]),
-            props.fetchGroupSessions ? props.fetchGroupSessions(d) : Promise.resolve([] as Session[]),
-          ])
-          if (resolvedDir() !== d) return [] as Session[]
+          const current = () => loadRevision === revision && resolvedDir() === d
+          const page = props.fetchSessionPage(d)
+          const pinnedRequest = props.fetchPinnedSessions?.(d) ?? Promise.resolve([])
+          const groupRequest = props.fetchGroupSessions?.(d) ?? Promise.resolve([])
+          if (props.showFirstPageEarly) {
+            loadEvents = []
+            if (fetchedDir() !== d) {
+              let published = false
+              setSessionCursor(undefined)
+              const publish = (rows: Session[]) => {
+                if (!current()) return
+                batch(() => {
+                  if (!published) {
+                    published = true
+                    setSessionList(reconcile(sessionList.filter((session) => session.directory === d), { key: "id" }))
+                  }
+                  setSessionList(produce((draft) => {
+                    const ids = new Set(draft.map((session) => session.id))
+                    draft.push(...rows.filter((session) => matchesSession(session) && !ids.has(session.id)))
+                  }))
+                  loadEvents?.forEach(applySessionEvent)
+                })
+              }
+              void page.then((result) => publish(result.sessions), () => {})
+              void pinnedRequest.then(publish, () => {})
+              void groupRequest.then(publish, () => {})
+            }
+          }
+          const requests = [page, pinnedRequest, groupRequest] as const
+          const [result, pinned, grouped, complete] = props.showFirstPageEarly
+            ? await Promise.allSettled(requests).then(([first, pins, groups]) => {
+                for (const response of [first, pins, groups]) {
+                  if (response.status === "rejected") console.error("[agent-sidebar] session fetch failed", response.reason)
+                }
+                const previous = sessionList.filter((session) => session.directory === d)
+                return [
+                  first.status === "fulfilled" ? first.value : { sessions: previous, nextCursor: sessionCursor() },
+                  pins.status === "fulfilled" ? pins.value : previous.filter((session) => session.pinned),
+                  groups.status === "fulfilled" ? groups.value : previous.filter((session) => props.sessionGroupMapping?.[session.id]),
+                  first.status === "fulfilled" && pins.status === "fulfilled" && groups.status === "fulfilled",
+                ] as const
+              })
+            : await Promise.all(requests).then(([first, pins, groups]) => [first, pins, groups, true] as const)
+          if (!current()) return [] as Session[]
           setSessionCursor(result.nextCursor)
           const pinnedIds = new Set(pinned.map(s => s.id))
           const groupedDeduped = grouped.filter(s => !pinnedIds.has(s.id))
@@ -240,7 +286,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
             .filter(s => !existingIds.has(s.id))
             .sort((a, b) => (b.time.updated ?? 0) - (a.time.updated ?? 0))
           const merged = [...pinned, ...groupedDeduped, ...sorted].filter(matchesSession)
-          writeSidebarCache(key, { sessions: merged, cursor: result.nextCursor, at: Date.now() })
+          if (complete && !loadEvents?.length) writeSidebarCache(key, { sessions: merged, cursor: result.nextCursor, at: Date.now() })
           setFetchedDir(d)
           return merged
         }
@@ -271,7 +317,6 @@ export function AgentSidebar(props: AgentSidebarProps) {
   // cache instead of re-requesting from the server.
   const refetch = () => { bustSidebarCache(); return refetchResource() }
 
-  const [sessionList, setSessionList] = createStore<Session[]>([])
   const [loadingMoreSessions, setLoadingMoreSessions] = createSignal(false)
   const useServerPagination = () => !!props.fetchSessionPage
   const [pinnedCollapsed, setPinnedCollapsed] = createSignal(false)
@@ -596,7 +641,12 @@ export function AgentSidebar(props: AgentSidebarProps) {
                 session.agent === props.agentFilter,
             )
           : []
-        setSessionList(reconcile([...data, ...retained], { key: "id" }))
+        batch(() => {
+          setSessionList(reconcile([...data, ...retained], { key: "id" }))
+          const events = loadEvents
+          loadEvents = undefined
+          events?.forEach(applySessionEvent)
+        })
       },
       { defer: true },
     ),
@@ -777,7 +827,9 @@ export function AgentSidebar(props: AgentSidebarProps) {
       )
         props.onSessionDeleted?.(evtProps.info)
       if (evtProps.sessionID && evtProps.info) {
-        pendingSessionEvents.push({ type: t, sessionID: evtProps.sessionID, info: evtProps.info })
+        const event: PendingSessionEvent = { type: t, sessionID: evtProps.sessionID, info: evtProps.info }
+        pendingSessionEvents.push(event)
+        if (event.info.directory === resolvedDir()) loadEvents?.push(event)
       }
       refetchTimer = setTimeout(async () => {
         if (useServerPagination()) {
@@ -1108,7 +1160,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
     <SessionList
       sessions={sessions}
       activeSessionId={props.activeSessionId()}
-      stable={stable()}
+      stable={stable() || (!!props.showFirstPageEarly && sessions.length > 0)}
       isOnboarding={isOnboarding()}
       hoverOnActive
       leading={props.renderLeading}
@@ -1190,7 +1242,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
                   <SessionList
                     sessions={pinnedSessions()}
                     activeSessionId={props.activeSessionId()}
-                    stable={stable()}
+                    stable={stable() || (!!props.showFirstPageEarly && pinnedSessions().length > 0)}
                     hoverOnActive
                     useIndex
                     leading={props.renderLeading}

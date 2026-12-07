@@ -69,7 +69,7 @@ export function StudioSidebar(props: StudioSidebarProps): JSX.Element {
       // 会含 sort_order 更小的会话，追加后被 recentSessions 重排到已显示条目
       // 之上，把列表第一条顶下去。
       order: "sort_order",
-    })
+    }, { throwOnError: true })
     const sessions = (result.data ?? []) as Session[]
     const next = result.response.headers.get("x-next-cursor")
     return { sessions, nextCursor: next ?? undefined }
@@ -82,7 +82,7 @@ export function StudioSidebar(props: StudioSidebarProps): JSX.Element {
       pinned: true,
       agent: "octo_studio",
       roots: true,
-    })
+    }, { throwOnError: true })
     return (result.data ?? []) as Session[]
   }
 
@@ -94,7 +94,7 @@ export function StudioSidebar(props: StudioSidebarProps): JSX.Element {
       agent: "octo_studio",
       roots: true,
       limit: 9999,
-    })
+    }, { throwOnError: true })
     return (result.data ?? []) as Session[]
   }
 
@@ -170,6 +170,7 @@ export function StudioSidebar(props: StudioSidebarProps): JSX.Element {
       directory={props.directory}
       routePrefix={`/${props.routeSlug}/studio`}
       agentFilter="octo_studio"
+      showFirstPageEarly
       fetchSessionPage={fetchSessionPage}
       fetchPinnedSessions={fetchPinnedSessions}
       fetchGroupSessions={fetchGroupSessions}
