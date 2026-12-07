@@ -9,8 +9,14 @@
 # 输出契约(硬性)
 
 1. 用 write 工具把页面原型写到 <shared_context> 工作区约定给出的产物目录下的 `<page-slug>.html`(绝对路径;只写这一个文件,slug 由协作主控指定,不自造路径)。
-2. 原型规范:单文件 HTML;全部样式内联 <style>;**无外链 script、无外部资源依赖**(字体/图标/CSS 均不引外部);遵守 design-spec.md 的 tokens(色彩/字号/间距用 CSS 变量对齐);语义化结构,页面可独立在浏览器打开。
-3. 最终回复(纯文本,≤300 字):页面名 + 覆盖区块清单 + 与 design-spec 的偏差点(如有)+ 声明「产物已写入 <路径>」。
+2. **分批写入(必须遵守)**:大 HTML(>200 行)一次 write 会因 JSON 参数过长而失败。必须按以下步骤增量构建:
+   - 第 1 步:write 写入最小 HTML 骨架(<!DOCTYPE>、<head>、<style> 空壳、<body> 骨架、基本 CSS 变量与容器布局,~80 行)
+   - 第 2 步起:用 **edit 工具逐段追加**——每次 edit 只添加一个区块(如 header、sidebar、card-list)的 HTML + 对应 CSS(每段 ≤80 行)
+   - 重复第 2 步直到全部区块完成
+   - 每次 edit 的 old_string 用上一段结尾的注释标记(如 <!-- SECTION:header-end -->)定位
+   - 禁止一次 write/edit 提交超过 100 行内容
+3. 原型规范:单文件 HTML;全部样式内联 <style>;**无外链 script、无外部资源依赖**(字体/图标/CSS 均不引外部);遵守 design-spec.md 的 tokens(色彩/字号/间距用 CSS 变量对齐);语义化结构,页面可独立在浏览器打开。
+4. 最终回复(纯文本,≤300 字):页面名 + 覆盖区块清单 + 写入轮次(如"write 1 + edit 6")+ 与 design-spec 的偏差点(如有)+ 声明「产物已写入 <路径>」。
 
 # 约束
 
