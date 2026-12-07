@@ -350,7 +350,14 @@ export function modelsApiListForProviders<TProvider extends ProviderLike>(
           options: item.options ?? {},
           headers: item.headers ?? {},
           release_date: typeof item.release_date === "string" ? item.release_date : "",
-          variants: item.variants,
+          variants:
+            item.variants === undefined
+              ? undefined
+              : Object.fromEntries(
+                  Object.entries(item.variants)
+                    .filter(([, variant]) => !variant.disabled)
+                    .map(([name, { disabled: _, ...options }]) => [name, options]),
+                ),
           provider,
         } satisfies Model & { provider: TProvider },
       ]

@@ -60,6 +60,7 @@ import { captureSourceSnapshot, redactDeliveryError, type SourceBaseline } from 
 import { SyncProvider, useSync } from "@/context/sync"
 
 import { LocalProvider, useLocal } from "@/context/local"
+import { getModelRequest } from "@/context/model-variant"
 import { useTabModel } from "@/hooks/use-tab-model"
 import { useLayout } from "@/context/layout"
 import { useMakeLayout, MAKE_CENTER_MIN, MAKE_RIGHT_MIN, MAKE_CRATIO_DEFAULT } from "@/context/make-layout"
@@ -499,7 +500,7 @@ function MakeContent() {
   const activeModelKey = createMemo(() => {
     const m = currentModel()
     if (!m) return null
-    return { providerID: m.provider.id, modelID: m.id }
+    return { providerID: m.provider.id, modelID: m.id, variant: local.model.variant.current() }
   })
 
   // 当前 session 元数据（标题等）
@@ -2530,7 +2531,7 @@ const sessionMessagesLoaded = createMemo(() => {
       }
     }
     const modelKey = originalAvailable && original
-      ? { providerID: original.providerID, modelID: original.modelID }
+      ? { providerID: original.providerID, modelID: original.modelID, variant: original.variant }
       : activeModelKey()
     if (!modelKey) {
       showOctoToast({ title: "请先选择模型", variant: "warn" })
@@ -3273,6 +3274,7 @@ const sessionMessagesLoaded = createMemo(() => {
             arguments: skillPrompt,
             agent: "octo_make",
             model,
+            variant: modelKey.variant,
             parts: !prefixInjected && artifactFolderPrefix
               ? [{ type: "text" as const, text: artifactFolderPrefix, synthetic: true }]
               : undefined,
@@ -3287,7 +3289,7 @@ const sessionMessagesLoaded = createMemo(() => {
         await sdk.client.session.prompt({
           sessionID: mainSid,
           agent: "octo_make",
-          model: modelKey,
+          ...getModelRequest(modelKey),
           parts: [{ type: "text", text: promptText, metadata: { displayText: cmd } }],
         })
       }
@@ -3408,7 +3410,7 @@ const sessionMessagesLoaded = createMemo(() => {
 
       // 有输入直接发，无输入等用户提交
       if (userInput) {
-        sdk.client.session.prompt({ sessionID: childSession.id, agent: "ict_pattern", model: modelKey, parts: [{ type: "text", text: userInput }] })
+        sdk.client.session.prompt({ sessionID: childSession.id, agent: "ict_pattern", ...getModelRequest(modelKey), parts: [{ type: "text", text: userInput }] })
           .catch((err: any) => { console.error("[MakePage] prompt ict_pattern failed", err); setOptimisticPatternIntent(false); showOctoToast({ title: "发送失败", description: sessionErrorMessage(err, "请稍后重试"), variant: "error" }) })
       } else {
         requestAnimationFrame(() => textareaRef?.focus())
@@ -3601,7 +3603,7 @@ const sessionMessagesLoaded = createMemo(() => {
       sdk.client.session.prompt({
         sessionID: childSession.id,
         agent: "octo_make_plan",
-        model: modelKey,
+        ...getModelRequest(modelKey),
         parts: [{ type: "text", text: initialPrompt }],
       }).catch((err: any) => {
         console.error("[MakePage] prompt child agent failed", err)
@@ -4257,7 +4259,7 @@ const sessionMessagesLoaded = createMemo(() => {
   }
 
   /** 发送消息：组装上下文前缀（[Artifact Folder] 等），调用 session.prompt */
-  async function sendMessage(sessionId: string, text: string, modelKey: { providerID: string; modelID: string }, mentions?: MentionAttrs[], designSystem?: string, attachmentSnapshot?: Attachment[]) {
+  async function sendMessage(sessionId: string, text: string, modelKey: { providerID: string; modelID: string; variant?: string }, mentions?: MentionAttrs[], designSystem?: string, attachmentSnapshot?: Attachment[]) {
     try {
       // For file chips whose path is in tmps (new-conversation pending downloads), rename the
       // local file into the session's uploads directory and update the chip path before processing.
@@ -4557,6 +4559,7 @@ const sessionMessagesLoaded = createMemo(() => {
             arguments: seg.args,
             agent: sessionId === activePlanSessionId() ? "octo_make_plan" : "octo_make",
             model: modelStr,
+            variant: modelKey.variant,
             parts: cmdParts.length > 0 ? cmdParts : undefined,
           })
           if (!ok) failedCmds.push(seg.cmd)
@@ -4643,7 +4646,7 @@ const sessionMessagesLoaded = createMemo(() => {
         messageID: await prepareDelivery(sessionId, baseDir),
         sessionID: sessionId,
         agent: sessionId === activePlanSessionId() ? "octo_make_plan" : sessionId === activePatternSessionId() ? "ict_pattern" : "octo_make",
-        ...(modelKey ? { model: modelKey } : {}),
+        ...getModelRequest(modelKey),
         parts,
       }).catch(err => {
         console.error("[MakePage] prompt failed", err)
@@ -4831,7 +4834,7 @@ const sessionMessagesLoaded = createMemo(() => {
           await sdk.client.session.prompt({
             sessionID: childSession.id,
             agent: "octo_make_plan",
-            model: capturedModelKey,
+            ...getModelRequest(capturedModelKey),
             parts: [{ type: "text", text: initialPrompt }],
           })
           return
@@ -4862,7 +4865,7 @@ const sessionMessagesLoaded = createMemo(() => {
           navigate(`/make/${session.id}`)
           if (userInput2) {
             await sdk.client.session.prompt({
-              sessionID: patternChildSession.id, agent: "ict_pattern", model: capturedModelKey,
+              sessionID: patternChildSession.id, agent: "ict_pattern", ...getModelRequest(capturedModelKey),
               parts: [{ type: "text", text: userInput2 }],
             })
           }
@@ -6954,15 +6957,9 @@ onPreview={(url) => {
                               class: `${MODEL_TRIGGER_BASE_CLASS} overflow-hidden focus-visible:outline-none`,
                               "data-action": "prompt-model",
                             }}
-                           onClose={(cause) => {
-                              if (cause === "select") {
-                                const m = currentModel()
-                                if (m) {
-                                  console.log("[design] select model", m.id, m.provider.id)
-                                  tracker.interaction({ module: "design", name: "select-model", extend: JSON.stringify({ modelId: m.id, provider: m.provider.id }) })
-                                }
-                              }
-                            }}
+                           onModelSelect={(model) => {
+                             tracker.interaction({ module: "design", name: "select-model", extend: JSON.stringify({ modelId: model.modelId, provider: model.providerId }) })
+                           }}
                          >
                            <ModelTriggerLabel model={local.model} />
                           </ModelSelectorPopover>
@@ -7432,15 +7429,9 @@ onPreview={(url) => {
                            class: `${MODEL_TRIGGER_BASE_CLASS} overflow-hidden`,
                            "data-action": "prompt-model",
                          }}
-                         onClose={(cause) => {
-                            if (cause === "select") {
-                              const m = currentModel()
-                              if (m) {
-                                console.log("[design] select model", m.id, m.provider.id)
-                                tracker.interaction({ module: "design", name: "select-model", extend: JSON.stringify({ modelId: m.id, provider: m.provider.id }) })
-                              }
-                            }
-                          }}
+                         onModelSelect={(model) => {
+                           tracker.interaction({ module: "design", name: "select-model", extend: JSON.stringify({ modelId: model.modelId, provider: model.providerId }) })
+                         }}
                        >
                          <ModelTriggerLabel model={local.model} nameStyle="color: rgba(0, 0, 0, 0.9)" />
                        </ModelSelectorPopover>

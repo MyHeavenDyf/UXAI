@@ -18,6 +18,29 @@ type VariantInput = {
   configured: string | undefined
 }
 
+export function getReasoningOptions(variants: string[]) {
+  return [
+    { label: "Off", variant: ["none", "off"].find((value) => variants.includes(value)) },
+    { label: "Low", variant: variants.includes("low") ? "low" : undefined },
+    { label: "High", variant: variants.includes("high") ? "high" : undefined },
+    { label: "Max", variant: ["max", "xhigh"].find((value) => variants.includes(value)) },
+  ].filter((option) => option.variant !== undefined)
+}
+
+export function getReasoningLabel(variant: string | undefined) {
+  if (!variant) return "默认"
+  if (variant === "none" || variant === "off") return "Off"
+  if (variant === "max" || variant === "xhigh") return "Max"
+  return variant.charAt(0).toUpperCase() + variant.slice(1)
+}
+
+export function getModelRequest(selection: (AgentModel & { variant?: string }) | undefined) {
+  return {
+    model: selection ? { providerID: selection.providerID, modelID: selection.modelID } : undefined,
+    variant: selection?.variant,
+  }
+}
+
 export function getConfiguredAgentVariant(input: { agent: Agent | undefined; model: Model | undefined }) {
   if (!input.agent?.variant) return undefined
   if (!input.agent.model) return undefined

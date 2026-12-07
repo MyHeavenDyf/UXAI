@@ -6,7 +6,7 @@ import { createStore } from "solid-js/store"
 import { useModels } from "@/context/models"
 import { useProviders } from "@/hooks/use-providers"
 import { Persist, persisted } from "@/utils/persist"
-import { cycleModelVariant, getConfiguredAgentVariant, resolveModelVariant } from "./model-variant"
+import { cycleModelVariant, getConfiguredAgentVariant, getModelRequest, resolveModelVariant } from "./model-variant"
 import { createModelSelection } from "./model-selection"
 import { useSDK } from "./sdk"
 import { useSync } from "./sync"
@@ -124,7 +124,11 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     const scope = createMemo<State | undefined>(() => {
       const session = id()
       if (!session) return store.draft ?? lastState.get(draftKey(sdk.directory))
-      return saved.session[session] ?? lastState.get(handoffKey(sdk.directory, session)) ?? handoff.get(handoffKey(sdk.directory, session))
+      return (
+        saved.session[session] ??
+        lastState.get(handoffKey(sdk.directory, session)) ??
+        handoff.get(handoffKey(sdk.directory, session))
+      )
     })
 
     createEffect(() => {
@@ -277,6 +281,12 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     const model = {
       ready: models.ready,
       current,
+      request() {
+        const item = current()
+        return getModelRequest(
+          item ? { providerID: item.provider.id, modelID: item.id, variant: model.variant.current() } : undefined,
+        )
+      },
       recent,
       list: models.list,
       cycle(direction: 1 | -1) {

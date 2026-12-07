@@ -95,7 +95,7 @@ function PatternContent() {
   const activeModelKey = createMemo(() => {
     const m = currentModel()
     if (!m) return null
-    return { providerID: m.provider.id, modelID: m.id }
+    return { providerID: m.provider.id, modelID: m.id, variant: local.model.variant.current() }
   })
 
   const [sessionInfo, { refetch: refetchSession, mutate: mutateSession }] = createResource(

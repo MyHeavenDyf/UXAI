@@ -1488,7 +1488,10 @@ function fromModelsDevModel(provider: ModelsDev.Provider, model: ModelsDev.Model
 
   return {
     ...base,
-    variants: mapValues(ProviderTransform.variants(base), (v) => v),
+    variants: mapValues(
+      pickBy(model.variants ?? ProviderTransform.variants(base), (variant) => !variant.disabled),
+      (variant) => omit(variant, ["disabled"]),
+    ),
   }
 }
 
@@ -1741,7 +1744,11 @@ const layer: Layer.Layer<
               release_date: model.release_date ?? existingModel?.release_date ?? "",
               variants: {},
             }
-            const merged = mergeDeep(ProviderTransform.variants(parsedModel), model.variants ?? {})
+            // Explicit UI custom-model variants are an allowlist; legacy config overrides still merge.
+            const merged =
+              provider.options?.["__octo_custom_provider"] === true && model.variants !== undefined
+                ? model.variants
+                : mergeDeep(ProviderTransform.variants(parsedModel), model.variants ?? {})
             parsedModel.variants = mapValues(
               pickBy(merged, (v) => !v.disabled),
               (v) => omit(v, ["disabled"]),
@@ -1879,7 +1886,14 @@ const layer: Layer.Layer<
             )
               delete provider.models[modelID]
 
-            if (!model.variants || Object.keys(model.variants).length === 0) {
+            if (
+              (!model.variants || Object.keys(model.variants).length === 0) &&
+              !(
+                configProvider?.options?.["__octo_custom_provider"] === true &&
+                configProvider.models?.[modelID]?.variants !== undefined
+              ) &&
+              modelsDev[providerID]?.models[modelID]?.variants === undefined
+            ) {
               model.variants = mapValues(ProviderTransform.variants(model), (v) => v)
             }
 
