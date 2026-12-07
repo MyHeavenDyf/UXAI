@@ -139,6 +139,8 @@ export type ElectronAPI = {
   saveFilePicker: (opts?: { title?: string; defaultPath?: string }) => Promise<string | null>
   openLink: (url: string) => void
   openPath: (path: string, app?: string) => Promise<void>
+  /** 设备当前网卡 MAC 地址(个人助手 WS init 帧用):非回环网卡,macOS 优先 en0;拿不到返回 null */
+  getMacAddress: () => Promise<string | null>
   /**
    * fastui 预览(SPEC-DES-004):卡片只记产物,点击时当场给地址 —— 服务活着且应答就复用,
    * 否则当场挑端口起服务。产物名缺省用于老卡片(对话里只有一个工程时才能确定)。

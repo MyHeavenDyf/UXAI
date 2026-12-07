@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, cpSync, readdirSync
 import { mkdir, readFile, writeFile, lstat, stat, unlink, rm, copyFile, rename } from "node:fs/promises"
 import * as http from "node:http"
 import { dirname, extname, join, basename, resolve as resolvePath, sep, isAbsolute } from "node:path"
-import { homedir, tmpdir } from "node:os"
+import { homedir, tmpdir, networkInterfaces } from "node:os"
 import { pathToFileURL, fileURLToPath } from "node:url"
 import archiver from "archiver"
 // jk-j60099994-replace-with-dyf-bridge-ipc-import-jsonc-start
@@ -525,6 +525,20 @@ export function registerIpcHandlers(deps: Deps) {
         process.platform === "darwin" ? (["open", ["-a", app, path]] as const) : ([app, [path]] as const)
       execFile(cmd, args, (err) => (err ? reject(err) : resolve()))
     })
+  })
+
+  // 设备当前网卡 MAC 地址：
+  // 取非回环(internal)、MAC 非全零且有地址的网卡——macOS 优先 en0，其次任一 IPv4 网卡。
+  // 全部拿不到返回 null。
+  ipcMain.handle("get-mac-address", () => {
+    const entries = Object.entries(networkInterfaces()).flatMap(([name, infos]) =>
+      (infos ?? [])
+        .filter((info) => !info.internal && info.mac && info.mac !== "00:00:00:00:00:00")
+        .map((info) => ({ name, mac: info.mac, family: info.family })),
+    )
+    const en0 = entries.find((e) => e.name === "en0" && e.family === "IPv4") ?? entries.find((e) => e.name === "en0")
+    const ipv4 = entries.find((e) => e.family === "IPv4")
+    return (en0 ?? ipv4 ?? entries[0])?.mac ?? null
   })
 
   // shell.showItemInFolder 返回 void,路径不存在时静默 no-op —— 用户从磁盘改名/移走文件后

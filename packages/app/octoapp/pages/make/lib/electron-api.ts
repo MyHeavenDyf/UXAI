@@ -98,6 +98,8 @@ export type DesktopApi = {
   gitCommand?: (cwd: string, args: string[]) => Promise<{ ok: boolean; code: number; stdout: string; stderr: string }>
   openLink?: (url: string) => void
   // jk-j60099994-replace-with-60062650-octoapp-make-electron-api-1-start
+  /** 设备当前网卡 MAC 地址(个人助手 WS init 帧,需求 create-make-auto-push §6):非回环网卡,macOS 优先 en0;拿不到返回 null(渲染层不启动服务) */
+  getMacAddress?: () => Promise<string | null>
   // jk-j60099994-replace-with-60062650-octoapp-make-electron-api-1-end
   onDownloadSavePath?: (cb: (info: {
     url: string

@@ -143,6 +143,8 @@ import { fastuiPreviewUrl, fastuiTargetOf, hasFastuiProject, isLocalPreviewUrl, 
 import { isVisibleUserMessage, isHiddenCompactionTurn, isHiddenTaskPromptMessage } from "./utils/visible-message"
 import { createReportedSet } from "./utils/track-dedup"
 import { uploadZipPackage, codeArchiveDedupKey, pageArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
+import { assistantSend, isAssistantServiceRunning } from "@/utils/personal-assistant"
+import { extractReplyText, isTurnAborted } from "./utils/reply-text"
 import { isAssetLibraryLoggedIn } from "./utils/asset-upload"
 import { createIndexHtmlZip } from "./utils/html-assets-zip"
 import { getSubtypeConfig } from "./utils/subtype-config"
@@ -1210,20 +1212,24 @@ const sessionMessagesLoaded = createMemo(() => {
         const paths = pendingCodeArtifactTabs.get(eventSessionID)
         pendingCodeArtifactTabs.delete(eventSessionID)
         doneToolPaths.delete(eventSessionID)
-        if (!paths || paths.size === 0) return
-        // 自动归档不受视图切换守卫：后台 session 的 code 模式产物照常归档
-        // （与版本基线全局监听同设计动机——切走不丢）
-        for (const path of paths) {
-          handleCodeHtmlArtifactArchive(path, eventSessionID)
+        if (paths && paths.size > 0) {
+          // 自动归档不受视图切换守卫：后台 session 的 code 模式产物照常归档
+          // （与版本基线全局监听同设计动机——切走不丢）
+          for (const path of paths) {
+            handleCodeHtmlArtifactArchive(path, eventSessionID)
+          }
+          // 切走的 session：tab 直接丢弃（基线已记录，不补开）
+          if (params.id === eventSessionID) {
+            for (const path of paths) {
+              const normalized = path.replace(/\\/g, "/")
+              // 过滤用户中途手动打开的 tab（避免无谓激活）
+              if (tabStore.tabs().some((t) => t.filePath && t.filePath.replace(/\\/g, "/") === normalized)) continue
+              handleOpenLocalFile(path)
+            }
+          }
         }
-        // 切走的 session：tab 直接丢弃（基线已记录，不补开）
-        if (params.id !== eventSessionID) return
-        for (const path of paths) {
-          const normalized = path.replace(/\\/g, "/")
-          // 过滤用户中途手动打开的 tab（避免无谓激活）
-          if (tabStore.tabs().some((t) => t.filePath && t.filePath.replace(/\\/g, "/") === normalized)) continue
-          handleOpenLocalFile(path)
-        }
+        // 回复推送个人助手（需求 §6）：主会话每轮都推，子会话内部轮次不推
+        void pushReplyToAssistant(eventSessionID)
       }
     })
     onCleanup(unsub)
@@ -2674,6 +2680,86 @@ const sessionMessagesLoaded = createMemo(() => {
     }
   }
 
+  // ── 回复推送：本轮归档流程追踪（key = 主会话 root sid）──
+  // 个人助手推送在主会话 idle 等「本轮发起的全部归档流程」终态后拼接 path 一次性发送
+  // （需求 §6：归档后的云推送地址拼到回复文本最后）。归档流程从触发到轮询终态是一个
+  // 整体（10s 防抖 + ZIP 构建 + 上传 + 5s 轮询），故登记的是整段 Promise 而非仅
+  // startArchivePoll——防抖期间的等待在 idle 时点自然覆盖。
+  const turnArchivePromises = new Map<string, Set<Promise<AutoArchiveResult>>>()
+  const turnArchiveSettlers: Array<(result: AutoArchiveResult) => void> = []
+
+  /** 登记一个本轮归档流程；done 幂等（首个调用生效）。卸载时未终态流程按 abandoned 收尾
+   *  （防抖计时器已清、流程永不到达），保证回复推送的 allSettled 不悬挂。 */
+  function trackTurnArchive(rootSid: string): { done: (result: AutoArchiveResult) => void } {
+    let settle!: (result: AutoArchiveResult) => void
+    const promise = new Promise<AutoArchiveResult>((resolve) => {
+      settle = resolve
+    })
+    const done = (result: AutoArchiveResult) => {
+      settle(result)
+      const i = turnArchiveSettlers.indexOf(settle)
+      if (i >= 0) turnArchiveSettlers.splice(i, 1)
+    }
+    turnArchiveSettlers.push(settle)
+    const set = turnArchivePromises.get(rootSid) ?? new Set()
+    set.add(promise)
+    turnArchivePromises.set(rootSid, set)
+    return { done }
+  }
+
+  /** 主会话 idle → 回复推送个人助手（需求 §6）：
+   *  提取本轮最终文本（不含思考 / artifact 块；aborted 轮跳过），等本轮归档流程全部终态
+   *  （成功项的云推送地址 = getDecompressStatus 返回的 path），拼到回复文本末尾后 send。
+   *  仅个人助手服务在跑（开关开 + 登录 + 桌面 MAC 就绪）时推送，否则静默跳过。
+   *  已知边界：切走 Make 页期间完成的回复不推送（SSE 监听器随 MakeContent 卸载、事件不
+   *  重放）；等待期间切走 → 未终态归档按 abandoned 收尾、照常推送已有文本（不丢消息）。 */
+  async function pushReplyToAssistant(eventSessionID: string) {
+    if (!isAssistantServiceRunning()) return
+    const info = sync.session.get(eventSessionID)
+    // 仅 Make 主会话（agent octo_make 且无 parentID）的回复推送：
+    // 全局 SSE 对目录内所有会话触发 idle——Insight/Chat 会话与 Make 子会话
+    // （plan/octo_design/octo_code，parentID 挂主会话）的内部轮次均不推
+    if (info?.parentID) return
+    if (info?.agent !== "octo_make") return
+    if (!sync.data.message?.[eventSessionID]) await sync.session.sync(eventSessionID)
+    const messages = (sync.data.message?.[eventSessionID] ?? []) as Message[]
+    if (messages.length === 0) return
+    if (isTurnAborted(messages)) return
+    const prose = extractReplyText(messages, (mid) => sync.data.part?.[mid])
+    // 取走本轮归档追踪集（下一轮重新累积；晚到的上轮归档会落到下一轮集，顺延拼接）
+    const tracked = turnArchivePromises.get(eventSessionID)
+    turnArchivePromises.delete(eventSessionID)
+    const results = await Promise.allSettled(tracked ? [...tracked] : [])
+    const archivePaths = results.flatMap((r) =>
+      r.status === "fulfilled" && r.value.success && r.value.path ? [r.value.path] : [],
+    )
+    const text = [prose, ...archivePaths].filter(Boolean).join("\n")
+    if (!text) return
+    const selection = projectSelection()
+    const sent = assistantSend(
+      {
+        sessionId: eventSessionID,
+        sessionTitle: sessionDisplayTitle(eventSessionID),
+        agent: info?.agent ?? "octo_make",
+        project: selection.product?.name ?? "",
+        version: selection.version?.name ?? "",
+        folder: projectDir() ?? "",
+      },
+      text,
+    )
+    if (sent) {
+      tracker.interaction({
+        module: "design",
+        name: "assistant-push",
+        extend: JSON.stringify({
+          sessionId: eventSessionID,
+          replyLength: prose.length,
+          archiveCount: archivePaths.length,
+        }),
+      })
+    }
+  }
+
   /** html 产物自动落盘后回调（insight-turn onHtmlArtifactSaved）：
    *  开关开启 + 非 legacy subtype 时打包 index.html ZIP → uploadZipPackage 归档上传，
    *  toast 反馈成败；非登录态提示后跳过（不记去重，登录后新生成的产物可正常归档）。 */
@@ -2689,6 +2775,8 @@ const sessionMessagesLoaded = createMemo(() => {
     autoArchiveReported.add(card.id)
     const title = card.title.replace(/\.html?$/i, "")
     const pageName = filePath.split(/[/\\]/).pop() ?? filePath
+    // 登记本轮归档流程（供回复推送等待 path；失败/跳过路径也需收尾）
+    const tracked = trackTurnArchive(archiveRootSid(sessionID))
     void (async () => {
       tracker.interaction({ module: "design", name: "auto-archive-upload", extend: JSON.stringify({ mode: "normal" }) })
       let uploaded: AutoArchiveResult
@@ -2702,15 +2790,19 @@ const sessionMessagesLoaded = createMemo(() => {
       if (!uploaded.success) {
         reportAutoArchiveResult({ title: card.title, subtype: card.subtype, mode: "normal" }, uploaded)
         showOctoToast({ title: "自动同步云端失败", description: uploaded.message })
+        tracked.done(uploaded)
         return
       }
-      startArchivePoll({ id: uploaded.id!, name: title, mode: "normal", startedAt: Date.now() }, handleArchiveTerminal)
+      const poll = startArchivePoll({ id: uploaded.id!, name: title, mode: "normal", startedAt: Date.now() }, handleArchiveTerminal)
+      tracked.done(poll ? await poll : uploaded)
     })()
   }
 
   /** code 工作区 html 产物自动归档（全局 SSE 监听器 session.idle */
   const CODE_ARCHIVE_DEBOUNCE_MS = 10_000
-  const codeArchiveDebounce = new Map<string, ReturnType<typeof setTimeout>>()
+  /** 防抖条目：timer + abandon——重触发（重置计时）与卸载清空时把旧追踪流程按 abandoned
+   *  收尾，否则被清的计时器永不触发、回复推送的 allSettled 悬挂。 */
+  const codeArchiveDebounce = new Map<string, { timer: ReturnType<typeof setTimeout>; abandon: () => void }>()
 
   function handleCodeHtmlArtifactArchive(filePath: string, sessionID: string, opts?: { skipSubtypeGate?: boolean }) {
     if (!settings.general.cloudSyncPush()) return
@@ -2727,44 +2819,53 @@ const sessionMessagesLoaded = createMemo(() => {
       console.log("[AutoArchive] code mode skipped: no desktop readFileBuffer", filePath)
       return
     }
-   
+
+    // 登记本轮归档流程（防抖 + 读盘 + 上传 + 轮询整体）；同路径重触发时旧条目先收尾
     const existing = codeArchiveDebounce.get(filePath)
-    if (existing) clearTimeout(existing)
-    codeArchiveDebounce.set(
-      filePath,
-      setTimeout(() => {
-        codeArchiveDebounce.delete(filePath)
-        void (async () => {
-          const info = { title: fileName.replace(/\.html?$/i, ""), subtype, mode: "code" as const }
-          let uploaded: AutoArchiveResult
-          try {
-            // code 模式磁盘权威：write 工具刚落盘的最终态；读盘失败即本轮产物未就绪，跳过
-            const buf = await readFileBuffer(filePath)
-            if (!buf) {
-              console.log("[AutoArchive] code mode skipped: file not readable", filePath)
-              return
-            }
-            const htmlContent = new TextDecoder().decode(buf)
-            const dedupKey = codeArchiveDedupKey(filePath, htmlContent)
-            if (autoArchiveReported.has(dedupKey)) return
-            autoArchiveReported.add(dedupKey)
-            // 漏斗尝试打点：去重登记后、构建 ZIP 前（文件不可读/去重命中的静默跳过不计尝试）
-            tracker.interaction({ module: "design", name: "auto-archive-upload", extend: JSON.stringify({ mode: "code" }) })
-            const zipBlob = await createIndexHtmlZip({ htmlContent, htmlFilePath: filePath })
-            uploaded = await uploadZipPackage({ name: `${info.title}.zip`, zipBlob, sessionTitle: sessionDisplayTitle(archiveRootSid(sessionID)), pageName: fileName })
-          } catch (err) {
-            uploaded = { success: false, message: err instanceof Error ? err.message : String(err) }
-          }
-          // 构建失败/上传失败即时提示（执行时必在 Make 页）；上传成功 → 轮询终态才 toast
-          if (!uploaded.success) {
-            reportAutoArchiveResult(info, uploaded)
-            showOctoToast({ title: "自动同步云端失败", description: uploaded.message })
+    if (existing) {
+      clearTimeout(existing.timer)
+      existing.abandon()
+    }
+    const tracked = trackTurnArchive(archiveRootSid(sessionID))
+    const timer = setTimeout(() => {
+      codeArchiveDebounce.delete(filePath)
+      void (async () => {
+        const info = { title: fileName.replace(/\.html?$/i, ""), subtype, mode: "code" as const }
+        let uploaded: AutoArchiveResult
+        try {
+          // code 模式磁盘权威：write 工具刚落盘的最终态；读盘失败即本轮产物未就绪，跳过
+          const buf = await readFileBuffer(filePath)
+          if (!buf) {
+            console.log("[AutoArchive] code mode skipped: file not readable", filePath)
+            tracked.done({ success: false, message: "unreadable" })
             return
           }
-          startArchivePoll({ id: uploaded.id!, name: info.title, mode: "code", startedAt: Date.now() }, handleArchiveTerminal)
-        })()
-      }, CODE_ARCHIVE_DEBOUNCE_MS),
-    )
+          const htmlContent = new TextDecoder().decode(buf)
+          const dedupKey = codeArchiveDedupKey(filePath, htmlContent)
+          if (autoArchiveReported.has(dedupKey)) {
+            tracked.done({ success: false, message: "dedup" })
+            return
+          }
+          autoArchiveReported.add(dedupKey)
+          // 漏斗尝试打点：去重登记后、构建 ZIP 前（文件不可读/去重命中的静默跳过不计尝试）
+          tracker.interaction({ module: "design", name: "auto-archive-upload", extend: JSON.stringify({ mode: "code" }) })
+          const zipBlob = await createIndexHtmlZip({ htmlContent, htmlFilePath: filePath })
+          uploaded = await uploadZipPackage({ name: `${info.title}.zip`, zipBlob, sessionTitle: sessionDisplayTitle(archiveRootSid(sessionID)), pageName: fileName })
+        } catch (err) {
+          uploaded = { success: false, message: err instanceof Error ? err.message : String(err) }
+        }
+        // 构建失败/上传失败即时提示（执行时必在 Make 页）；上传成功 → 轮询终态才 toast
+        if (!uploaded.success) {
+          reportAutoArchiveResult(info, uploaded)
+          showOctoToast({ title: "自动同步云端失败", description: uploaded.message })
+          tracked.done(uploaded)
+          return
+        }
+        const poll = startArchivePoll({ id: uploaded.id!, name: info.title, mode: "code", startedAt: Date.now() }, handleArchiveTerminal)
+        tracked.done(poll ? await poll : uploaded)
+      })()
+    }, CODE_ARCHIVE_DEBOUNCE_MS)
+    codeArchiveDebounce.set(filePath, { timer, abandon: () => tracked.done({ success: false, message: "debounce reset" }) })
   }
 
   /** link 卡片 gts/gts-ep 归档 */
@@ -2788,6 +2889,8 @@ const sessionMessagesLoaded = createMemo(() => {
       showOctoToast({ title: "自动同步云端失败", description: "未登录" })
       return
     }
+    // 登记本轮归档流程（取 ZIP + 上传 + 轮询整体，E 链 ZIP 生成十几秒量级由等待覆盖）
+    const tracked = trackTurnArchive(archiveRootSid(sessionID))
     void (async () => {
       // 取 ZIP（pending-aware，三探测一注册同一同步块，无 TOCTOU）：
       // 缓存命中 → take-once 直接取走；有 in-flight 生成 → 挂 waiter 等它完成；
@@ -2801,10 +2904,14 @@ const sessionMessagesLoaded = createMemo(() => {
       // null → 生成失败或该 session 确无 page 产物（无 page tab 且 outputs 无 index.page.html），静默跳过
       if (!zipBlob) {
         console.warn("[AutoArchive] page mode skipped: no page artifact zip", sessionID)
+        tracked.done({ success: false, message: "no page zip" })
         return
       }
       const dedupKey = pageArchiveDedupKey(sessionID, await zipBlob.text())
-      if (autoArchiveReported.has(dedupKey)) return
+      if (autoArchiveReported.has(dedupKey)) {
+        tracked.done({ success: false, message: "dedup" })
+        return
+      }
       autoArchiveReported.add(dedupKey)
       // 漏斗尝试打点
       tracker.interaction({ module: "design", name: "auto-archive-upload", extend: JSON.stringify({ mode: "page" }) })
@@ -2823,9 +2930,11 @@ const sessionMessagesLoaded = createMemo(() => {
       if (!uploaded.success) {
         reportAutoArchiveResult({ title, mode: "page" }, uploaded)
         showOctoToast({ title: "自动同步云端失败", description: uploaded.message })
+        tracked.done(uploaded)
         return
       }
-      startArchivePoll({ id: uploaded.id!, name: title, mode: "page", startedAt: Date.now() }, handleArchiveTerminal)
+      const poll = startArchivePoll({ id: uploaded.id!, name: title, mode: "page", startedAt: Date.now() }, handleArchiveTerminal)
+      tracked.done(poll ? await poll : uploaded)
     })()
   }
 
@@ -2882,10 +2991,21 @@ const sessionMessagesLoaded = createMemo(() => {
   onMount(() => resumeArchivePolls(handleArchiveTerminal))
   onCleanup(pauseArchivePolls)
 
-  // code 模式归档防抖计时器随卸载清空。
+  // code 模式归档防抖计时器随卸载清空（条目结构变化：timer + abandon 收尾旧追踪）。
   onCleanup(() => {
-    for (const timer of codeArchiveDebounce.values()) clearTimeout(timer)
+    for (const entry of codeArchiveDebounce.values()) {
+      clearTimeout(entry.timer)
+      entry.abandon()
+    }
     codeArchiveDebounce.clear()
+  })
+
+  // 回复推送追踪集：卸载时未终态归档流程按 abandoned 收尾——推送等待中的
+  // Promise.allSettled 不悬挂（防抖已清/流程永不到达的场景）。
+  onCleanup(() => {
+    for (const settle of turnArchiveSettlers) settle({ success: false, message: "abandoned" })
+    turnArchiveSettlers.length = 0
+    turnArchivePromises.clear()
   })
 
   /** 刷新版本快照列表 */

@@ -3,9 +3,11 @@
  *
  * Make 页 html 产物生成落盘后自动打包 ZIP 归档上传（登录态直连
  * POST {VITE_OCTO_BASE_URL}/userResearch/rest.root/report/asset/uploadPackage，
- * multipart: uuid + zipPackage + title/content（WeLink 推送消息）），上传成功拿到传送 id 后轮询解压处理终态
- * （GET getDecompressStatus?id={id}，content: 0 处理中 / 1 成功 / 2 失败，
- * errorCode 400 = id 不存在）。轮询仅在 Make 页挂载期间进行，任务持久化到
+ * multipart: uuid + isNotice（固定 false）+ zipPackage + title/content（WeLink 推送消息）），
+ * 上传成功拿到传送 id 后轮询解压处理终态（GET getDecompressStatus?id={id}——
+ * content 新格式为对象 {status: 0 处理中 / 1 成功 / 2 失败, path: 云推送地址}，
+ * 旧数字格式 0/1/2 双格式兼容，errorCode 400 = id 不存在）。
+ * 轮询仅在 Make 页挂载期间进行，任务持久化到
  * localStorage——切走暂停、切回/刷新后恢复。
  */
 
@@ -16,6 +18,8 @@ export interface AutoArchiveResult {
   success: boolean
   message?: string
   id?: number
+  /** 云推送地址（新格式轮询成功终态 content.path），供回复推送拼接到文本末尾 */
+  path?: string
 }
 
 const UPLOAD_PACKAGE_TIMEOUT_MS = 120_000
@@ -73,7 +77,8 @@ export function welinkContent(sessionTitle: string, pageName: string): string {
 /**
  * 自动归档 ZIP 上传：POST {VITE_OCTO_BASE_URL}/userResearch/rest.root/report/asset/uploadPackage
  *
- * multipart 表单：uuid = localStorage.userInfo.userId，zipPackage = ZIP 文件流
+ * multipart 表单：uuid = localStorage.userInfo.userId，isNotice = 固定 "false"（服务端
+ * 契约，是否发应用号通知由服务端语义决定），zipPackage = ZIP 文件流
  * （filename 经 sanitizeAssetFileName 兜底清洁），title/content = WeLink 推送消息
  * （welinkTitle/welinkContent 模板拼接，消息文本不做 sanitize）。
  * 不手动设置 Content-Type——fetch + FormData 由浏览器生成
@@ -100,6 +105,7 @@ export async function uploadZipPackage(options: {
 
   const form = new FormData()
   form.append("uuid", uuid)
+  form.append("isNotice", "false")
   form.append("zipPackage", options.zipBlob, sanitizeAssetFileName(options.name))
   form.append("title", welinkTitle(options.sessionTitle))
   form.append("content", welinkContent(options.sessionTitle, options.pageName))
@@ -146,17 +152,42 @@ export type ArchivePollState = "processing" | "success" | "failed" | "missing" |
 
 /**
  * 解压状态响应判定（纯函数，供单测）：
- * content: 0 处理中 / 1 成功 / 2 失败；errorCode 400 = 轮询 id 不存在；
- * 其他（非法 body、content 非数字、未定义取值）→ unknown，调用方按一次异常计数。
+ * content 新格式为对象 {status: 0 处理中 / 1 成功 / 2 失败, path: 云推送地址}；
+ * 旧格式直接是数字 0/1/2（双格式兼容——服务端新旧版本并存期平滑过渡，旧响应不落 unknown
+ * 触发连续异常熔断）；errorCode 400 = 轮询 id 不存在（优先）；
+ * 其他（非法 body、status/content 非数字、未定义取值）→ unknown，调用方按一次异常计数。
  */
+function decompressStatusValue(content: unknown): number | undefined {
+  if (typeof content === "number" && Number.isFinite(content)) return content
+  if (content && typeof content === "object") {
+    const status = (content as { status?: unknown }).status
+    if (typeof status === "number" && Number.isFinite(status)) return status
+  }
+  return undefined
+}
+
 export function interpretDecompressStatus(
   body: { content?: unknown; errorCode?: unknown } | null | undefined,
 ): ArchivePollState {
   if (body && body.errorCode === 400) return "missing"
-  if (body && body.content === 1) return "success"
-  if (body && body.content === 2) return "failed"
-  if (body && body.content === 0) return "processing"
+  const status = decompressStatusValue(body?.content)
+  if (status === 1) return "success"
+  if (status === 2) return "failed"
+  if (status === 0) return "processing"
   return "unknown"
+}
+
+/** 新格式轮询响应的云推送地址（content.path，成功终态随消息推送拼接用）；
+ *  旧数字格式无此字段 → undefined */
+export function extractDecompressPath(
+  body: { content?: unknown; errorCode?: unknown } | null | undefined,
+): string | undefined {
+  const content = body?.content
+  if (content && typeof content === "object") {
+    const path = (content as { path?: unknown }).path
+    if (typeof path === "string" && path) return path
+  }
+  return undefined
 }
 
 /**
@@ -183,7 +214,7 @@ export async function waitArchiveProcessed(
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const body = (await res.json()) as { content?: unknown; errorCode?: unknown }
       const state = interpretDecompressStatus(body)
-      if (state === "success") return { success: true }
+      if (state === "success") return { success: true, path: extractDecompressPath(body) }
       if (state === "failed") return { success: false, message: "归档处理失败" }
       if (state === "missing") return { success: false, message: "传送 id 不存在" }
       if (state === "processing") {
@@ -264,21 +295,25 @@ const activePolls = new Map<number, AbortController>()
 
 /**
  * 启动轮询任务：同步持久化 → 轮询到终态 → 从 store 删除 → onTerminal(task, result)。
- * cancelled（Make 页卸载暂停）时保留 store、不回调；同 id 双跑守卫。
+ * cancelled（Make 页卸载暂停）时保留 store、不回调；同 id 双跑守卫（命中返回 undefined）。
+ *
+ * 返回终态 Promise（含 path）——供回复推送按轮次关联等待本轮全部归档
+ * （成功项的 path 拼到回复文本末尾）；cancelled 结果视为无 path。
  */
 export function startArchivePoll(
   task: PendingArchivePoll,
   onTerminal: (task: PendingArchivePoll, result: AutoArchiveResult) => void,
-) {
-  if (activePolls.has(task.id)) return
+): Promise<AutoArchiveResult> | undefined {
+  if (activePolls.has(task.id)) return undefined
   upsertArchivePoll(task)
   const controller = new AbortController()
   activePolls.set(task.id, controller)
-  void waitArchiveProcessed(task.id, controller.signal).then((result) => {
+  return waitArchiveProcessed(task.id, controller.signal).then((result) => {
     activePolls.delete(task.id)
-    if (result.cancelled) return
+    if (result.cancelled) return result
     removeArchivePoll(task.id)
     onTerminal(task, result)
+    return result
   })
 }
 

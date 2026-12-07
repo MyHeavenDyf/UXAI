@@ -57,6 +57,7 @@ import { PatternSidebar } from "@/pages/pattern/modules/sidebar/sidebar"
 import { InsightSidebar } from "@/pages/insight/sidebar"
 import { InsightQueueRunner } from "@/pages/insight/queue-runner"
 import { ChatFollowupQueueRunner } from "@/pages/chat/followup-runner"
+import { PersonalAssistantRunner } from "@/pages/make/personal-assistant-runner"
 import { ProjectInfo } from "@/components/project-info"
 import { SidebarFooter } from "@/pages/insight/components/sidebar-footer"
 import { MakeLayoutProvider, useMakeLayout } from "@/context/make-layout"
@@ -460,6 +461,7 @@ function RouterRoot(props: ParentProps<{ appChildren?: JSX.Element }>) {
     <SettingsProvider>
       <PermissionProvider>
         <LayoutProvider>
+          <PersonalAssistantRunner />
           <RouterInner appChildren={props.appChildren}>
             {props.children}
           </RouterInner>
