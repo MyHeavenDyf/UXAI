@@ -21,6 +21,7 @@
     "test:unit": "bun test --preload ./happydom.ts ./src",
     "test:voice": "bun test --conditions=browser --preload ./happydom.ts ./octoapp/pages/make/components/voice-input.test.ts",
     "test:voice:ci": "mkdir -p .artifacts/unit && bun test --conditions=browser --preload ./happydom.ts ./octoapp/pages/make/components/voice-input.test.ts --reporter=junit --reporter-outfile=.artifacts/unit/junit-voice.xml",
+    "test:studio:ci": "mkdir -p .artifacts/unit && bun test --conditions=browser --preload ./happydom.ts ./octoapp/pages/studio/board ./octoapp/pages/studio/session-thumbnail.test.ts ./octoapp/pages/studio/studio-session-thumbnail.test.tsx ./octoapp/pages/studio/studio-session-sections.test.tsx --reporter=junit --reporter-outfile=.artifacts/unit/junit-studio.xml",
     "test:unit:watch": "bun test --watch --preload ./happydom.ts ./src",
     "test:e2e": "playwright test",
     "test:e2e:local": "playwright test",

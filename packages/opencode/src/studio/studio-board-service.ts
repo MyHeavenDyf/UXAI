@@ -6,7 +6,6 @@ import {
   BoardReference,
   BoardSubmission,
   boardEdgeError,
-  boardFrameSourceCount,
   boardDraftReferences,
   boardGenerationError,
   boardImageOperationName,
@@ -16,12 +15,15 @@ import {
 } from "@opencode-ai/core/studio-board"
 import { selectBoardThumbnail } from "@opencode-ai/core/studio-board-thumbnail"
 import { sniffAttachmentMime } from "@/util/media"
-import { and, eq, inArray, Database } from "@/storage/db"
+import { and, eq, inArray, sql, Database } from "@/storage/db"
+import * as Log from "@opencode-ai/core/util/log"
 import { SessionTable } from "@/session/session.sql"
 import { SessionID } from "@/session/schema"
 import { Instance } from "@/project/instance"
 import { StudioBoardTable, StudioBoardSubmissionTable, StudioBoardOperationTable } from "./studio-board.sql"
 import { StudioGenerationTable } from "./studio-generation.sql"
+
+const log = Log.create({ service: "studio.board" })
 
 export class BoardError extends Error {
   constructor(
@@ -88,7 +90,10 @@ export function boardCovers(sessionIDs: string[]) {
     db
       .select({
         sessionID: SessionTable.id,
-        document: StudioBoardTable.document,
+        document:
+          sql`CASE WHEN json_valid(${StudioBoardTable.document}) THEN ${StudioBoardTable.document} ELSE 'null' END`.mapWith(
+            (value: string) => JSON.parse(value) as unknown,
+          ),
         revision: StudioBoardTable.revision,
         updatedAt: StudioBoardTable.updated_at,
         sessionUpdatedAt: SessionTable.time_updated,
@@ -110,7 +115,14 @@ export function boardCovers(sessionIDs: string[]) {
         ),
       )
       .all(),
-  ).map((row) => ({ ...row, document: row.document ? BoardDocument.parse(row.document) : emptyBoard() }))
+  ).map((row) => {
+    if (row.revision === null) return { ...row, document: emptyBoard() }
+    const parsed = BoardDocument.safeParse(row.document)
+    if (!parsed.success) log.warn("invalid board cover document", { sessionID: row.sessionID, revision: row.revision })
+    // Cover reads may degrade to a placeholder; opening and saving the document
+    // remain strict, so damaged data can never be silently replaced by an empty board.
+    return { ...row, document: parsed.success ? parsed.data : emptyBoard() }
+  })
   const ids = [
     ...new Set(
       boards.flatMap((board) =>
@@ -210,8 +222,8 @@ function generation(sessionID: string, id: string) {
   return row
 }
 
-function media(sessionID: string, ref: { generationID: string; mediaID: string }) {
-  const row = generation(sessionID, ref.generationID)
+function media(sessionID: string, ref: { generationID: string; mediaID: string }, lookup = generation) {
+  const row = lookup(sessionID, ref.generationID)
   const images = row.result?.images
   const image = Array.isArray(images)
     ? (images.find(
@@ -222,8 +234,8 @@ function media(sessionID: string, ref: { generationID: string; mediaID: string }
   return image
 }
 
-function referenceMedia(sessionID: string, document: BoardDocument, ref: BoardReference) {
-  if (ref.generationID) return media(sessionID, ref)
+function referenceMedia(sessionID: string, document: BoardDocument, ref: BoardReference, lookup = generation) {
+  if (ref.generationID) return media(sessionID, ref, lookup)
   const source = document.cards.find((card) => card.id === ref.sourceID)
   if (!source?.uploadedImage || source.uploadedImage.id !== ref.mediaID || source.uploadedImage.url !== ref.image)
     throw new BoardError("上传来源图片不一致")
@@ -235,6 +247,14 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
   return Database.transaction((db) => {
     const previous = getBoard(sessionID)
     if (previous.revision !== revision) throw new BoardError("画板已被其他窗口更新，请重新加载后恢复修改", 409)
+    const generations = new Map<string, ReturnType<typeof generation>>()
+    const lookup = (id: string, taskID: string) => {
+      const cached = generations.get(taskID)
+      if (cached) return cached
+      const row = generation(id, taskID)
+      generations.set(taskID, row)
+      return row
+    }
     if (typeof value === "object" && value !== null && "schemaVersion" in value && value.schemaVersion === 1) {
       const stored = db
         .select({ document: StudioBoardTable.document })
@@ -243,26 +263,30 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
         .get()
       if (stored?.document.schemaVersion === 2) throw new BoardError("画布格式已升级，请更新客户端后重新打开", 409)
     }
+    const cards = new Map(document.cards.map((card) => [card.id, card]))
+    const previousCards = new Map(previous.document.cards.map((card) => [card.id, card]))
+    const archivedCards = new Map(previous.document.archivedCards.map((item) => [item.card.id, item]))
     const restored = document.restoreRequests.map((request) => {
-      const archived = previous.document.archivedCards.find(
-        (item) => item.card.id === request.cardID && item.token === request.token,
-      )
+      const archived = archivedCards.get(request.cardID)
       if (
         !archived ||
-        !document.cards.some((card) => card.id === request.cardID) ||
-        previous.document.cards.some((card) => card.id === request.cardID)
+        archived.token !== request.token ||
+        !cards.has(request.cardID) ||
+        previousCards.has(request.cardID)
       )
         throw new BoardError("删除恢复凭据无效，请重新加载画布")
       return archived.card
     })
     const known = [...previous.document.cards, ...restored]
+    const knownIDs = new Set(known.map((card) => card.id))
+    const restoredIDs = new Set(restored.map((card) => card.id))
     if (
-      new Set(document.cards.map((card) => card.id)).size !== document.cards.length ||
+      cards.size !== document.cards.length ||
       new Set(document.draftEdges.map((edge) => edge.id)).size !== document.draftEdges.length
     )
       throw new BoardError("画板存在重复标识")
     known.forEach((old) => {
-      const card = document.cards.find((item) => item.id === old.id)
+      const card = cards.get(old.id)
       if (
         card &&
         (card.kind !== old.kind ||
@@ -279,22 +303,38 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
         !card &&
         old.taskLinks.some(
           (link) =>
-            ["creating", "queued", "running", "abnormal"].includes(generation(sessionID, link.generationID).status) ||
+            ["creating", "queued", "running", "abnormal"].includes(lookup(sessionID, link.generationID).status) ||
             previous.pendingReboots.some((operation) => operation.generationID === link.generationID),
         )
       )
         throw new BoardError("请先确认活动任务结束再移除卡片")
     })
+    const frames = new Map(
+      document.cards.map((card) => [
+        card.id,
+        {
+          firstFrame: [...(card.draft.references ?? []), ...card.draft.assets].filter(
+            (item) => item.role === "firstFrame",
+          ).length,
+          lastFrame: [...(card.draft.references ?? []), ...card.draft.assets].filter(
+            (item) => item.role === "lastFrame",
+          ).length,
+        },
+      ]),
+    )
+    document.draftEdges.forEach((edge) => {
+      const count = frames.get(edge.targetID)
+      if (count && (edge.role === "firstFrame" || edge.role === "lastFrame")) count[edge.role]++
+    })
     document.cards.forEach((card) => {
-      if (!known.some((old) => old.id === card.id) && card.taskLinks.length)
-        throw new BoardError("新卡片不能导入历史任务")
-      if (["firstFrame", "lastFrame"].some((role) => boardFrameSourceCount(document, card.id, role) > 1))
-        throw new BoardError("同一帧槽位不能存在多个来源")
+      if (!knownIDs.has(card.id) && card.taskLinks.length) throw new BoardError("新卡片不能导入历史任务")
+      const count = frames.get(card.id)!
+      if (count.firstFrame > 1 || count.lastFrame > 1) throw new BoardError("同一帧槽位不能存在多个来源")
       const uploads = path.join(Instance.directory, ".octo", sessionID, "uploads")
       if (card.initialMedia) {
         if (card.uploadedImage || card.mediaSource || !card.initialMedia.generationID)
           throw new BoardError("初始媒体来源无效")
-        const initial = media(sessionID, card.initialMedia)
+        const initial = media(sessionID, card.initialMedia, lookup)
         if ((initial.kind ?? "image") !== card.kind || (initial.remoteUrl ?? initial.url) !== card.initialMedia.image)
           throw new BoardError("初始媒体与原始结果不一致")
       }
@@ -313,7 +353,7 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
           card.draft.references?.length
         )
           throw new BoardError("结果素材不能包含生成任务或输入草稿")
-        const source = media(sessionID, card.mediaSource)
+        const source = media(sessionID, card.mediaSource, lookup)
         if ((source.kind ?? "image") !== card.kind || (source.remoteUrl ?? source.url) !== card.mediaSource.image)
           throw new BoardError("结果素材与原始媒体不一致")
       }
@@ -333,7 +373,7 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
           throw new BoardError("上传图片卡片不能包含生成任务或输入草稿")
         const resolved = path.resolve(Instance.directory, card.uploadedImage.url)
         if (!resolved.startsWith(uploads + path.sep)) throw new BoardError("上传图片不属于当前会话")
-        if (!known.some((old) => old.id === card.id)) {
+        if (!knownIDs.has(card.id)) {
           if (!existsSync(resolved)) throw new BoardError("上传图片文件不存在，请重新上传")
           if (!realpathSync(resolved).startsWith(realpathSync(uploads) + path.sep))
             throw new BoardError("上传图片不属于当前会话")
@@ -348,12 +388,12 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
             throw new BoardError("请选择 10MB 以内的 PNG、JPG 或 WebP 图片")
         }
       }
-      if (card.regeneration && !known.some((old) => old.id === card.id)) {
-        const origin = previous.document.cards.find((item) => item.id === card.regeneration!.sourceID)
+      if (card.regeneration && !knownIDs.has(card.id)) {
+        const origin = previousCards.get(card.regeneration.sourceID)
         const link = origin?.taskLinks.find(
           (item) => item.visible && item.generationID === card.regeneration!.generationID,
         )
-        if (!link || origin?.kind !== card.kind || generation(sessionID, link.generationID).status !== "succeeded")
+        if (!link || origin?.kind !== card.kind || lookup(sessionID, link.generationID).status !== "succeeded")
           throw new BoardError("再次生成来源任务不可用")
         if (
           JSON.stringify(card.regeneration.snapshot) !== JSON.stringify(link.snapshot) ||
@@ -392,18 +432,14 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
           !path.resolve(Instance.directory, card.operation.compositeImage).startsWith(uploads + path.sep)
         )
           throw new BoardError("智能重绘合成图不属于当前会话")
-        const origin = document.cards.find((item) => item.id === card.operation!.source.sourceID)
+        const origin = cards.get(card.operation.source.sourceID)
         // A saved operation retains its immutable source snapshot after the source card is removed.
-        if (
-          card.operation.source.generationID ||
-          origin ||
-          (!card.regeneration && !known.some((old) => old.id === card.id))
-        ) {
-          const source = referenceMedia(sessionID, document, card.operation.source)
+        if (card.operation.source.generationID || origin || (!card.regeneration && !knownIDs.has(card.id))) {
+          const source = referenceMedia(sessionID, document, card.operation.source, lookup)
           if ((source.kind ?? "image") !== "image" || (source.remoteUrl ?? source.url) !== card.operation.source.image)
             throw new BoardError(`${name}来源图片不一致`)
         }
-        if (!card.regeneration && !known.some((old) => old.id === card.id)) {
+        if (!card.regeneration && !knownIDs.has(card.id)) {
           if (
             !origin ||
             (card.operation.source.generationID
@@ -445,7 +481,8 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
             !(card.initialMedia?.generationID === ref.generationID && card.initialMedia.mediaID === ref.mediaID)
           )
             throw new BoardError("媒体不属于当前卡片")
-          if ((media(sessionID, ref).kind ?? "image") !== card.kind) throw new BoardError("媒体类型与卡片不匹配")
+          if ((media(sessionID, ref, lookup).kind ?? "image") !== card.kind)
+            throw new BoardError("媒体类型与卡片不匹配")
         })
     })
     document.draftEdges.forEach((edge, index) => {
@@ -459,7 +496,7 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
       )
       if (error) throw new BoardError(error)
       if (edge.reference) {
-        const source = document.cards.find((card) => card.id === edge.sourceID)
+        const source = cards.get(edge.sourceID)
         if (
           !source ||
           (edge.reference.generationID
@@ -470,7 +507,7 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
             : source.uploadedImage?.id !== edge.reference.mediaID)
         )
           throw new BoardError("固定引用不属于上游卡片")
-        const image = referenceMedia(sessionID, document, edge.reference)
+        const image = referenceMedia(sessionID, document, edge.reference, lookup)
         if ((image.kind ?? "image") !== "image" || (image.remoteUrl ?? image.url) !== edge.reference.image)
           throw new BoardError("固定引用图片不一致")
       }
@@ -479,12 +516,12 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
     if (
       new Set(document.groups.map((group) => group.id)).size !== document.groups.length ||
       new Set(members).size !== members.length ||
-      members.some((id) => !document.cards.some((card) => card.id === id))
+      members.some((id) => !cards.has(id))
     )
       throw new BoardError("编组成员或标识无效")
     if (document.canvasCover) {
       const cover = document.canvasCover
-      const source = document.cards.find((card) => card.id === cover.cardID)
+      const source = cards.get(cover.cardID)
       const valid =
         source &&
         (source.uploadedImage
@@ -495,24 +532,22 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
               (source.initialMedia?.generationID === cover.generationID &&
                 source.initialMedia.mediaID === cover.mediaID))
       if (!valid) throw new BoardError("画布封面来源无效")
-      if (cover.generationID && (media(sessionID, cover).kind ?? "image") !== "image")
+      if (cover.generationID && (media(sessionID, cover, lookup).kind ?? "image") !== "image")
         throw new BoardError("画布封面必须是图片")
     }
-    const removed = [
-      ...new Set([
+    const removed = new Set(
+      [
         ...previous.document.removedCardIDs,
         ...document.removedCardIDs,
-        ...previous.document.cards
-          .filter((card) => !document.cards.some((item) => item.id === card.id))
-          .map((card) => card.id),
-      ]),
-    ].filter((id) => !restored.some((card) => card.id === id))
-    if (document.cards.some((card) => removed.includes(card.id))) throw new BoardError("已移除卡片不能被旧草稿恢复")
-    document.removedCardIDs = removed
+        ...previous.document.cards.filter((card) => !cards.has(card.id)).map((card) => card.id),
+      ].filter((id) => !restoredIDs.has(id)),
+    )
+    if (document.cards.some((card) => removed.has(card.id))) throw new BoardError("已移除卡片不能被旧草稿恢复")
+    document.removedCardIDs = [...removed]
     document.archivedCards = [
-      ...previous.document.archivedCards.filter((item) => !restored.some((card) => card.id === item.card.id)),
+      ...previous.document.archivedCards.filter((item) => !restoredIDs.has(item.card.id)),
       ...previous.document.cards
-        .filter((card) => !document.cards.some((item) => item.id === card.id))
+        .filter((card) => !cards.has(card.id))
         .map((card) => ({ token: crypto.randomUUID(), card })),
     ].slice(-15000)
     document.restoreRequests = []

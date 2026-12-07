@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import path from "node:path"
 import { BoardSnapshot, BOARD_UPSCALE_PROMPT, BOARD_CUTOUT_PROMPT, boardEdgeError, boardDraftReferences, emptyBoard, newBoardCard, type BoardSubmission } from "@opencode-ai/core/studio-board"
-import { Database, eq } from "@/storage/db"
+import { Database, eq, sql } from "@/storage/db"
 import { Instance } from "@/project/instance"
 import { SessionID, MessageID, PartID } from "@/session/schema"
 import { SessionTable } from "@/session/session.sql"
@@ -9,7 +9,7 @@ import { Session } from "@/session/session"
 import { createGeneration, cancelGeneration, rebootGeneration, refreshGeneration } from "@/studio/studio-service"
 import { StudioGenerationTable } from "@/studio/studio-generation.sql"
 import { listStudioHistoryMedia, flushStudioHistoryMaintenance } from "@/studio/studio-history-service"
-import { StudioBoardOperationTable } from "@/studio/studio-board.sql"
+import { StudioBoardOperationTable, StudioBoardTable } from "@/studio/studio-board.sql"
 import { boardRebootBaseline, boardRebootFailedAgain } from "@/studio/studio-board-reboot"
 import {
   getBoard,
@@ -1400,6 +1400,35 @@ test("manual board covers resolve uploaded and generated media and stay fixed af
     await flushStudioHistoryMaintenance(dir.path)
   } })
 })
+
+test.each([JSON.stringify({ schemaVersion: 999, cards: [] }), "{broken-json"])(
+  "bad cover document %s does not poison the batch or overwrite the original",
+  async (damaged) => {
+    await using dir = await tmpdir()
+    await provideTestInstance({ directory: dir.path, fn: async () => {
+      const healthy = session("board")
+      const broken = session("board")
+      const empty = session("board")
+      const card = newBoardCard("healthy-cover", "image")
+      task(healthy, `healthy-task-${healthy}`, "succeeded")
+      card.mediaSource = { sourceID: "original", generationID: `healthy-task-${healthy}`, mediaID: "image-1",
+        title: "素材", image: "https://example.test/image.png", role: "reference" }
+      saveBoard(healthy, 0, { ...emptyBoard(), cards: [card] })
+      saveBoard(broken, 0, emptyBoard())
+      Database.use((db) => db.run(sql`UPDATE studio_board SET document = ${damaged} WHERE session_id = ${broken}`))
+      const covers = boardCovers([healthy, broken, empty])
+      expect(Object.keys(covers)).toHaveLength(3)
+      expect(covers[healthy]).toMatchObject({ manual: false, revision: 1 })
+      expect(covers[healthy].media?.url).toBe("https://example.test/image.png")
+      expect(covers[broken]).toMatchObject({ manual: false, revision: 1 })
+      expect(covers[broken].media).toBeUndefined()
+      expect(() => getBoard(broken)).toThrow()
+      expect(() => saveBoard(broken, 1, emptyBoard())).toThrow()
+      expect(Database.use((db) => db.select({ document: sql<string>`${StudioBoardTable.document}` })
+        .from(StudioBoardTable).where(eq(StudioBoardTable.session_id, broken)).get())?.document).toBe(damaged)
+    } })
+  },
+)
 
 test("automatic board previews resolve uploads and current visible results without opening messages", async () => {
   await using dir = await tmpdir()
