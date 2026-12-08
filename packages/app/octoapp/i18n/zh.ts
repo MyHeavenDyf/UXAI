@@ -240,7 +240,7 @@ export const dict = {
   "provider.custom.models.label": "模型",
   "provider.custom.models.imageInput": "图片输入",
   "provider.custom.models.reasoning": "支持推理",
-  "provider.custom.models.variants": "推理等级参数（JSON）",
+  "provider.custom.models.variants": "深度思考参数（JSON）",
   "provider.custom.models.variants.description":
     "填写接口实际支持的等级与参数：none/off、low、high、max/xhigh 对应 Off、Low、High、Max。填写后仅启用列出的等级，未列出的等级不可选；{} 禁用全部等级。留空保留已有配置或使用内置等级。",
   "provider.custom.error.variants": "请输入 JSON 对象，每个等级的值也必须为对象；disabled 如有填写必须为布尔值。",

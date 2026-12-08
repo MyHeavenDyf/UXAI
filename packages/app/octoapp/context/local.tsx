@@ -6,7 +6,13 @@ import { createStore } from "solid-js/store"
 import { useModels } from "@/context/models"
 import { useProviders } from "@/hooks/use-providers"
 import { Persist, persisted } from "@/utils/persist"
-import { cycleModelVariant, getConfiguredAgentVariant, getModelRequest, resolveModelVariant } from "./model-variant"
+import {
+  cycleModelVariant,
+  getConfiguredAgentVariant,
+  getModelRequest,
+  getModelVariantPreference,
+  resolveModelVariant,
+} from "./model-variant"
 import { createModelSelection } from "./model-selection"
 import { useSDK } from "./sdk"
 import { useSync } from "./sync"
@@ -249,7 +255,13 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       })
     }
 
-    const selected = () => scope()?.variant
+    const selected = () => {
+      const item = current()
+      return getModelVariantPreference(
+        item ? models.variant.get({ providerID: item.provider.id, modelID: item.id }) : undefined,
+        models.variant.preferred(),
+      )
+    }
 
     const snapshot = () => {
       const model = current()
@@ -342,13 +354,17 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         set(value: string | undefined) {
           batch(() => {
             const model = current()
+            if (!model) return
+            const preference = value ?? "none"
+            models.variant.set({ providerID: model.provider.id, modelID: model.id }, preference)
+            models.variant.prefer(preference)
             setStore("last", {
               type: "variant",
               agent: agent.current()?.name,
-              model: model ? { providerID: model.provider.id, modelID: model.id } : null,
-              variant: value ?? null,
+              model: { providerID: model.provider.id, modelID: model.id },
+              variant: preference,
             })
-            write({ variant: value ?? null })
+            write({ variant: preference })
           })
         },
         cycle() {

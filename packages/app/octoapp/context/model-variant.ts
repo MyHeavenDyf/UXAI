@@ -15,7 +15,7 @@ type Model = AgentModel & {
 type VariantInput = {
   variants: string[]
   selected: string | null | undefined
-  configured: string | undefined
+  configured?: string
 }
 
 export function getReasoningOptions(variants: string[]) {
@@ -28,7 +28,7 @@ export function getReasoningOptions(variants: string[]) {
 }
 
 export function getReasoningLabel(variant: string | undefined) {
-  if (!variant) return "默认"
+  if (!variant) return "不可调节"
   if (variant === "none" || variant === "off") return "Off"
   if (variant === "max" || variant === "xhigh") return "Max"
   return variant.charAt(0).toUpperCase() + variant.slice(1)
@@ -39,6 +39,10 @@ export function getModelRequest(selection: (AgentModel & { variant?: string }) |
     model: selection ? { providerID: selection.providerID, modelID: selection.modelID } : undefined,
     variant: selection?.variant,
   }
+}
+
+export function getModelVariantPreference(model: string | undefined, previous: string | undefined) {
+  return model ?? previous ?? "none"
 }
 
 export function getConfiguredAgentVariant(input: { agent: Agent | undefined; model: Model | undefined }) {
@@ -52,24 +56,29 @@ export function getConfiguredAgentVariant(input: { agent: Agent | undefined; mod
 }
 
 export function resolveModelVariant(input: VariantInput) {
-  if (input.selected === null) return undefined
-  if (input.selected && input.variants.includes(input.selected)) return input.selected
-  if (input.configured && input.variants.includes(input.configured)) return input.configured
-  return undefined
+  if (input.variants.length === 0) return undefined
+  const selected = input.selected ?? "none"
+  if (input.variants.includes(selected)) return selected
+  const rank = (value: string) => {
+    if (["none", "off"].includes(value)) return 0
+    if (value === "minimal") return 0.5
+    if (value === "low") return 1
+    if (value === "medium") return 1.5
+    if (value === "high") return 2
+    if (["max", "xhigh"].includes(value)) return 3
+    return undefined
+  }
+  const target = rank(selected) ?? 0
+  return (
+    input.variants
+      .filter((value) => rank(value) !== undefined)
+      .toSorted((a, b) => Math.abs(rank(a)! - target) - Math.abs(rank(b)! - target) || rank(a)! - rank(b)!)[0] ??
+    input.variants[0]
+  )
 }
 
 export function cycleModelVariant(input: VariantInput) {
   if (input.variants.length === 0) return undefined
-  if (input.selected === null) return input.variants[0]
-  if (input.selected && input.variants.includes(input.selected)) {
-    const index = input.variants.indexOf(input.selected)
-    if (index === input.variants.length - 1) return undefined
-    return input.variants[index + 1]
-  }
-  if (input.configured && input.variants.includes(input.configured)) {
-    const index = input.variants.indexOf(input.configured)
-    if (index === input.variants.length - 1) return input.variants[0]
-    return input.variants[index + 1]
-  }
-  return input.variants[0]
+  const index = input.variants.indexOf(resolveModelVariant(input)!)
+  return input.variants[(index + 1) % input.variants.length]
 }

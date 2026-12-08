@@ -16,6 +16,7 @@ import {
 } from "@/context/prompt"
 import { useLayout } from "@/context/layout"
 import { useSDK } from "@/context/sdk"
+import { getReasoningLabel } from "@/context/model-variant"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useSync } from "@/context/sync"
 import { useComments } from "@/context/comments"
@@ -1114,7 +1115,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     disabled: () => props.disabled ?? working(),
   })
 
-  const variants = createMemo(() => ["default", ...local.model.variant.list()])
+  const variants = createMemo(() => local.model.variant.list())
   const accepting = createMemo(() => {
     const id = params.id
     if (!id) return permission.isAutoAcceptingDirectory(sdk.directory)
@@ -1615,7 +1616,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                       </TooltipKeybind>
                     </Show>
                   </div>
-                  <Show when={variants().length > 2}>
+                  <Show when={variants().length > 1}>
                     <div
                       data-component="prompt-variant-control"
                       style={providersShouldFadeIn() ? { animation: "fade-in 0.3s" } : undefined}
@@ -1629,10 +1630,10 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                         <Select
                           size="normal"
                           options={variants()}
-                          current={local.model.variant.current() ?? "default"}
-                          label={(x) => (x === "default" ? language.t("common.default") : x)}
+                          current={local.model.variant.current()}
+                          label={getReasoningLabel}
                           onSelect={(value) => {
-                            local.model.variant.set(value === "default" ? undefined : value)
+                            local.model.variant.set(value)
                             restoreFocus()
                           }}
                           class="capitalize max-w-[160px] text-text-base"
