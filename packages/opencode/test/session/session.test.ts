@@ -33,6 +33,18 @@ function updatePart<T extends MessageV2.Part>(part: T) {
   return AppRuntime.runPromise(SessionNs.Service.use((svc) => svc.updatePart(part)))
 }
 
+function touch(id: SessionID) {
+  return AppRuntime.runPromise(SessionNs.Service.use((svc) => svc.touch(id)))
+}
+
+function setSortOrder(id: SessionID, sortOrder: number) {
+  return AppRuntime.runPromise(SessionNs.Service.use((svc) => svc.setSortOrder({ sessionID: id, sortOrder })))
+}
+
+function setPinned(id: SessionID, pinned: boolean) {
+  return AppRuntime.runPromise(SessionNs.Service.use((svc) => svc.setPinned({ sessionID: id, pinned })))
+}
+
 describe("session.created event", () => {
   test("should emit session.created event when session is created", async () => {
     await WithInstance.provide({
@@ -183,4 +195,56 @@ describe("Session", () => {
 
     expect(missing).toBe(true)
   })
+})
+
+// 侧栏「最近」按 (sort_order asc, time_updated desc) 排序:手动拖拽给会话写入
+// 0..N 的具体 sort_order 后,仅 bump time 永远追不上去(比较器先比 sort_order,
+// 时间只在并列时参与)。touch 因此同时归零 sort_order,让被 touch 的会话回到
+// "活跃层"(与 sort_order=0 并列、靠更新的时间取胜);未被 touch 的手动排序不动。
+describe("Session.touch", () => {
+  test("resets a manually-reordered sort_order back to the top tier", async () => {
+    await using tmp = await tmpdir({ git: true })
+
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const info = await create({ title: "touch-resets-sort-order" })
+        await setSortOrder(info.id, 7)
+        const before = await get(info.id)
+        expect(before.sort_order).toBe(7)
+        // 保证 touch 的 Date.now() 严格晚于 setSortOrder 触发的 $onUpdate(时钟粒度兜底)
+        await new Promise((resolve) => setTimeout(resolve, 25))
+
+        await touch(info.id)
+
+        const after = await get(info.id)
+        expect(after.sort_order).toBe(0)
+        expect(after.time.updated).toBeGreaterThan(before.time.updated)
+      },
+    })
+  }, 30000)
+
+  test("keeps a pinned session's manual slot", async () => {
+    await using tmp = await tmpdir({ git: true })
+
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const info = await create({ title: "touch-keeps-pinned-slot" })
+        await setSortOrder(info.id, 3)
+        await setPinned(info.id, true)
+        const before = await get(info.id)
+        expect(before.sort_order).toBe(3)
+        expect(before.pinned).toBe(true)
+        await new Promise((resolve) => setTimeout(resolve, 25))
+
+        await touch(info.id)
+
+        const after = await get(info.id)
+        // 置顶区的顺序由 pinned 域自管,发消息不得打乱置顶槽位
+        expect(after.sort_order).toBe(3)
+        expect(after.time.updated).toBeGreaterThan(before.time.updated)
+      },
+    })
+  }, 30000)
 })

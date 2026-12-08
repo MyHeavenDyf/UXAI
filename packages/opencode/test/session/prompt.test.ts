@@ -2675,6 +2675,56 @@ it.live(
   30_000,
 )
 
+// 回归:轮次结束(busy→idle)必须补发 session.updated 并 bump time_updated,
+// 同时把手动拖拽写入的 sort_order 归零。侧栏「最近」按 (sort_order asc,
+// time_updated desc) 排序,sort_order 不同时时间永远不参与比较——仅 bump time
+// 无法让会话回到顶部,必须同时归零。触发点在 SessionRunState 的 onIdle,对正常
+// 退出/报错/中断一律生效;载荷与 Session.touch 共用 touchPatch。
+it.live(
+  "session turn end publishes session.updated with a bumped time.updated and reset sort_order",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* () {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({ title: "Pinned" })
+        yield* seed(chat.id, { finish: "stop" })
+        // 模拟手动拖拽后该会话持有的具体 sort_order
+        yield* sessions.setSortOrder({ sessionID: chat.id, sortOrder: 5 })
+        const before = yield* sessions.get(chat.id)
+        expect(before.sort_order).toBe(5)
+        // 保证 touch 用的 Date.now() 严格晚于创建时间(Windows 时钟粒度兜底)
+        yield* Effect.sleep(25)
+
+        const updated: Array<{ time?: number; sort_order?: number }> = []
+        const onEvent = (global: {
+          payload?: {
+            type?: string
+            properties?: { sessionID?: string; info?: { time?: { updated?: number }; sort_order?: number } }
+          }
+        }) => {
+          const payload = global.payload
+          if (payload?.type !== "session.updated") return
+          if (payload.properties?.sessionID !== chat.id) return
+          updated.push({ time: payload.properties.info?.time?.updated, sort_order: payload.properties.info?.sort_order })
+        }
+        GlobalBus.on("event", onEvent)
+
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        GlobalBus.off("event", onEvent)
+
+        expect(result.info.role).toBe("assistant")
+        // onIdle 在 run 的 deferred 完成前执行,loop 返回时 touch 必已落库
+        const after = yield* sessions.get(chat.id)
+        expect(after.time.updated).toBeGreaterThan(before.time.updated)
+        expect(after.sort_order).toBe(0)
+        expect(updated).toContainEqual({ time: after.time.updated, sort_order: 0 })
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
 // 回归:小上下文手动 /compact 走"信号失真放行"分支时不报失败 —— 写成功收据
 // (summary 形态 + compaction_noop 标记)。收据不设锚点、不进锚定链、不构成折叠
 // 边界:filterCompacted 全量保留,后续压缩的 previousSummary 不被覆盖。
