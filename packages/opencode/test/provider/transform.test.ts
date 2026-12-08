@@ -2,6 +2,42 @@ import { describe, expect, test } from "bun:test"
 import { ProviderTransform } from "@/provider/transform"
 import { ModelID, ProviderID } from "../../src/provider/schema"
 
+describe("ProviderTransform.maxOutputTokens", () => {
+  const createModel = (output: number | undefined) => ({ limit: { context: 200_000, output } }) as any
+
+  test("no override: known limit above global max clamps to global max", () => {
+    expect(ProviderTransform.maxOutputTokens(createModel(64_000))).toBe(32_000)
+  })
+
+  test("no override: known limit below global max keeps model limit", () => {
+    expect(ProviderTransform.maxOutputTokens(createModel(16_000))).toBe(16_000)
+  })
+
+  test("no override: unknown limit (0) falls back to global max", () => {
+    expect(ProviderTransform.maxOutputTokens(createModel(0))).toBe(32_000)
+  })
+
+  test("no override: missing limit (undefined) falls back to global max", () => {
+    expect(ProviderTransform.maxOutputTokens(createModel(undefined))).toBe(32_000)
+  })
+
+  test("override raises above global max when model limit allows", () => {
+    expect(ProviderTransform.maxOutputTokens(createModel(128_000), 131_072)).toBe(128_000)
+  })
+
+  test("override never exceeds a small known model limit", () => {
+    expect(ProviderTransform.maxOutputTokens(createModel(16_000), 131_072)).toBe(16_000)
+  })
+
+  test("override takes effect for unknown limit (custom gateway models)", () => {
+    expect(ProviderTransform.maxOutputTokens(createModel(0), 131_072)).toBe(131_072)
+  })
+
+  test("override can also lower below the global max", () => {
+    expect(ProviderTransform.maxOutputTokens(createModel(64_000), 8_000)).toBe(8_000)
+  })
+})
+
 describe("ProviderTransform.options - setCacheKey", () => {
   const sessionID = "test-session-123"
 

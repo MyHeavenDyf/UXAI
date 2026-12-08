@@ -26,6 +26,9 @@ export type Event =
   | EventSessionIdle
   | EventSessionCompacted
   | EventSessionCompactionEstimated
+  | EventCollabTaskDispatched1
+  | EventCollabTaskCompleted1
+  | EventCollabTaskFailed1
   | EventTuiPromptAppend
   | EventTuiCommandExecute
   | EventTuiToastShow1
@@ -814,6 +817,9 @@ export type GlobalEvent = {
     | EventSessionIdle
     | EventSessionCompacted
     | EventSessionCompactionEstimated
+    | EventCollabTaskDispatched
+    | EventCollabTaskCompleted
+    | EventCollabTaskFailed
     | EventTuiPromptAppend
     | EventTuiCommandExecute
     | EventTuiToastShow
@@ -952,6 +958,7 @@ export type AgentConfig = {
   variant?: string
   temperature?: number
   top_p?: number
+  max_output_tokens?: number
   prompt?: string
   tools?: {
     [key: string]: boolean
@@ -976,6 +983,7 @@ export type AgentConfig = {
     | unknown
     | string
     | number
+    | number
     | {
         [key: string]: boolean
       }
@@ -994,7 +1002,6 @@ export type AgentConfig = {
     | "warning"
     | "error"
     | "info"
-    | number
     | PermissionConfig
     | Array<string>
     | Array<string>
@@ -1261,6 +1268,12 @@ export type Config = {
     tail_turns?: number
     preserve_recent_tokens?: number
     reserved?: number
+  }
+  memory?: {
+    enabled?: boolean
+    model?: string
+    budget_tokens?: number
+    extraction_interval_seconds?: number
   }
   experimental?: {
     disable_paste_summary?: boolean
@@ -1564,6 +1577,7 @@ export type Agent = {
   hidden?: boolean
   topP?: number
   temperature?: number
+  maxOutputTokens?: number
   color?: string
   permission: PermissionRuleset
   model?: {
@@ -2653,6 +2667,72 @@ export type EventSessionCompactionEstimated = {
   }
 }
 
+export type EventCollabTaskDispatched = {
+  id: string
+  type: "collab.task.dispatched"
+  properties: {
+    rootSessionID: string
+    sessionID: string
+    taskID: string
+    agent: string
+    description: string
+    attempt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }
+}
+
+export type EventCollabTaskCompleted = {
+  id: string
+  type: "collab.task.completed"
+  properties: {
+    rootSessionID: string
+    sessionID: string
+    taskID: string
+    agent: string
+    description: string
+    attempt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    summary?: string
+    artifact?: {
+      path: string
+      valid: boolean
+      issues: Array<string>
+      verdict?: {
+        pass: boolean
+        issueCount: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        stages?: Array<string>
+      }
+    }
+    verdict?: {
+      pass: boolean
+      issueCount: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      stages?: Array<string>
+    }
+    tokens?: {
+      total?: number
+      input: number
+      output: number
+      reasoning: number
+      cache: {
+        read: number
+        write: number
+      }
+    }
+  }
+}
+
+export type EventCollabTaskFailed = {
+  id: string
+  type: "collab.task.failed"
+  properties: {
+    rootSessionID: string
+    sessionID: string
+    taskID: string
+    agent: string
+    description: string
+    attempt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    error: string
+  }
+}
+
 export type EventMcpToolsChanged = {
   id: string
   type: "mcp.tools.changed"
@@ -3444,6 +3524,72 @@ export type SessionMessage =
   | SessionMessageAssistant
   | SessionMessageCompaction
 
+export type EventCollabTaskDispatched1 = {
+  id: string
+  type: "collab.task.dispatched"
+  properties: {
+    rootSessionID: string
+    sessionID: string
+    taskID: string
+    agent: string
+    description: string
+    attempt: number | "NaN" | "Infinity" | "-Infinity"
+  }
+}
+
+export type EventCollabTaskCompleted1 = {
+  id: string
+  type: "collab.task.completed"
+  properties: {
+    rootSessionID: string
+    sessionID: string
+    taskID: string
+    agent: string
+    description: string
+    attempt: number | "NaN" | "Infinity" | "-Infinity"
+    summary?: string
+    artifact?: {
+      path: string
+      valid: boolean
+      issues: Array<string>
+      verdict?: {
+        pass: boolean
+        issueCount: number | "NaN" | "Infinity" | "-Infinity"
+        stages?: Array<string>
+      }
+    }
+    verdict?: {
+      pass: boolean
+      issueCount: number | "NaN" | "Infinity" | "-Infinity"
+      stages?: Array<string>
+    }
+    tokens?: {
+      total?: number
+      input: number
+      output: number
+      reasoning: number
+      cache: {
+        read: number
+        write: number
+      }
+    }
+  }
+}
+
+export type EventCollabTaskFailed1 = {
+  id: string
+  type: "collab.task.failed"
+  properties: {
+    rootSessionID: string
+    sessionID: string
+    taskID: string
+    agent: string
+    description: string
+    attempt: number | "NaN" | "Infinity" | "-Infinity"
+    error: string
+  }
+}
+
 export type EventTuiToastShow1 = {
   id: string
   type: "tui.toast.show"
@@ -3552,6 +3698,25 @@ export type AppLogResponses = {
 }
 
 export type AppLogResponse = AppLogResponses[keyof AppLogResponses]
+
+export type GlobalUpdateReadinessData = {
+  body?: never
+  path?: never
+  query?: never
+  url: "/global/update-readiness"
+}
+
+export type GlobalUpdateReadinessResponses = {
+  /**
+   * Success
+   */
+  200: {
+    ready: boolean
+    reason?: string
+  }
+}
+
+export type GlobalUpdateReadinessResponse = GlobalUpdateReadinessResponses[keyof GlobalUpdateReadinessResponses]
 
 export type GlobalHealthData = {
   body?: never

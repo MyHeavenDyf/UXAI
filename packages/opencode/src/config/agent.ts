@@ -28,6 +28,9 @@ const AgentSchema = Schema.StructWithRest(
     }),
     temperature: Schema.optional(Schema.Finite),
     top_p: Schema.optional(Schema.Finite),
+    max_output_tokens: Schema.optional(PositiveInt).annotate({
+      description: "Maximum output tokens for this agent (overrides the global OUTPUT_TOKEN_MAX; still capped by the model's output limit when known)",
+    }),
     prompt: Schema.optional(Schema.String),
     tools: Schema.optional(Schema.Record(Schema.String, Schema.Boolean)).annotate({
       description: "@deprecated Use 'permission' field instead",
@@ -65,6 +68,7 @@ const KNOWN_KEYS = new Set([
   "description",
   "temperature",
   "top_p",
+  "max_output_tokens",
   "mode",
   "hidden",
   "color",

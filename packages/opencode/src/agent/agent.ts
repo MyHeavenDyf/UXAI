@@ -60,7 +60,7 @@ import { InstanceState } from "@/effect/instance-state"
 import * as Option from "effect/Option"
 import * as OtelTracer from "@effect/opentelemetry/Tracer"
 import { zod } from "@/util/effect-zod"
-import { withStatics, type DeepMutable } from "@/util/schema"
+import { PositiveInt, withStatics, type DeepMutable } from "@/util/schema"
 
 export const Info = Schema.Struct({
   name: Schema.String,
@@ -70,6 +70,7 @@ export const Info = Schema.Struct({
   hidden: Schema.optional(Schema.Boolean),
   topP: Schema.optional(Schema.Finite),
   temperature: Schema.optional(Schema.Finite),
+  maxOutputTokens: Schema.optional(PositiveInt),
   color: Schema.optional(Schema.String),
   permission: Permission.Ruleset,
   model: Schema.optional(
@@ -841,6 +842,9 @@ export const layer = Layer.effect(
               user,
             ),
             options: {},
+            // glm-5.3 等推理模型的 reasoning 计入 output 预算,全局 32K 兜底会让
+            // 正文拿不到 token(write 从未发出);模型已知上限仍 Math.min 封顶
+            maxOutputTokens: 131072,
             mode: "primary",
             native: false,
           },
@@ -878,6 +882,8 @@ export const layer = Layer.effect(
               user,
             ),
             options: {},
+            // 长文档产出 + reasoning 计入 output 预算(同 lead 注释),模型已知上限仍封顶
+            maxOutputTokens: 131072,
             mode: "subagent",
             native: false,
             hidden: true,
@@ -914,6 +920,8 @@ export const layer = Layer.effect(
               user,
             ),
             options: {},
+            // 长文档产出 + reasoning 计入 output 预算(同 lead 注释),模型已知上限仍封顶
+            maxOutputTokens: 131072,
             mode: "subagent",
             native: false,
             hidden: true,
@@ -950,6 +958,8 @@ export const layer = Layer.effect(
               user,
             ),
             options: {},
+            // 长文档产出 + reasoning 计入 output 预算(同 lead 注释),模型已知上限仍封顶
+            maxOutputTokens: 131072,
             mode: "subagent",
             native: false,
             hidden: true,
@@ -986,6 +996,8 @@ export const layer = Layer.effect(
               user,
             ),
             options: {},
+            // 长文档产出 + reasoning 计入 output 预算(同 lead 注释),模型已知上限仍封顶
+            maxOutputTokens: 131072,
             mode: "subagent",
             native: false,
             hidden: true,
@@ -1022,6 +1034,8 @@ export const layer = Layer.effect(
               user,
             ),
             options: {},
+            // 长文档产出 + reasoning 计入 output 预算(同 lead 注释),模型已知上限仍封顶
+            maxOutputTokens: 131072,
             mode: "subagent",
             native: false,
             hidden: true,
@@ -1059,6 +1073,8 @@ export const layer = Layer.effect(
               user,
             ),
             options: {},
+            // 长文档产出 + reasoning 计入 output 预算(同 lead 注释),模型已知上限仍封顶
+            maxOutputTokens: 131072,
             mode: "subagent",
             native: false,
             hidden: true,
@@ -1087,6 +1103,7 @@ export const layer = Layer.effect(
           item.description = value.description ?? item.description
           item.temperature = value.temperature ?? item.temperature
           item.topP = value.top_p ?? item.topP
+          item.maxOutputTokens = value.max_output_tokens ?? item.maxOutputTokens
           item.mode = value.mode ?? item.mode
           item.color = value.color ?? item.color
           item.hidden = value.hidden ?? item.hidden

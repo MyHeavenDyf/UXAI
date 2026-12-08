@@ -86,6 +86,7 @@ import type {
   GlobalHealthResponses,
   GlobalStudioPermissionsCheckErrors,
   GlobalStudioPermissionsCheckResponses,
+  GlobalUpdateReadinessResponses,
   GlobalUpgradeErrors,
   GlobalUpgradeResponses,
   InsightChatMigrationPreviewErrors,
@@ -743,6 +744,13 @@ export class Studio extends HeyApiClient {
 }
 
 export class Global extends HeyApiClient {
+  public updateReadiness<ThrowOnError extends boolean = false>(options?: Options<never, ThrowOnError>) {
+    return (options?.client ?? this.client).get<GlobalUpdateReadinessResponses, unknown, ThrowOnError>({
+      url: "/global/update-readiness",
+      ...options,
+    })
+  }
+
   /**
    * Get health
    *

@@ -1246,8 +1246,12 @@ export function providerOptions(model: Provider.Model, options: { [x: string]: a
   return { [key]: options }
 }
 
-export function maxOutputTokens(model: Provider.Model): number {
-  return Math.min(model.limit.output, OUTPUT_TOKEN_MAX) || OUTPUT_TOKEN_MAX
+export function maxOutputTokens(model: Provider.Model, override?: number): number {
+  // override:agent 级显式配置(如 collab 角色写长文档),优先于全局 OUTPUT_TOKEN_MAX;
+  // 模型已知上限仍 Math.min 封顶,limit 未知(undefined/0)时回退 requested——
+  // 无 override 维持 32K 兜底,有 override(如 collab 的 131072)由 agent 配置背书直接生效
+  const requested = override ?? OUTPUT_TOKEN_MAX
+  return Math.min(model.limit.output || requested, requested) || requested
 }
 
 export function schema(model: Provider.Model, schema: JSONSchema.BaseSchema | JSONSchema7): JSONSchema7 {

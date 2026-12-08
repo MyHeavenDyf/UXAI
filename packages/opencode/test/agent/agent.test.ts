@@ -1094,6 +1094,8 @@ test("collab agents register and converge task candidates when OCTO_COLLAB is on
         expect(lead).toBeDefined()
         expect(lead?.mode).toBe("primary")
         expect(lead?.hidden).toBeUndefined()
+        // 长 prompt 轮 lead 也要大输出预算(reasoning 计入 output)
+        expect(lead?.maxOutputTokens).toBe(131_072)
         // 六角色全放行;非 collab 角色仍 deny
         for (const name of COLLAB_AGENT_NAMES.slice(1)) {
           expect(evalPermPattern(lead, "task", name)).toBe("allow")
@@ -1109,9 +1111,11 @@ test("collab agents register and converge task candidates when OCTO_COLLAB is on
           expect(role?.mode).toBe("subagent")
           expect(role?.hidden).toBe(true)
           expect(role?.description).toBeTruthy()
-          // 产物写往 shared 目录:allow;其余路径回退 ask(保留用户审批,而非整体 deny)
+          // 产物已改放项目根,写路径重定向在工具层强制落盘位置,edit 权限层整体放开
           expect(evalPermPattern(role, "edit", ".octo/ses_root/shared/artifacts/requirement.md")).toBe("allow")
-          expect(evalPermPattern(role, "edit", "src/index.ts")).toBe("ask")
+          expect(evalPermPattern(role, "edit", "src/index.ts")).toBe("allow")
+          // 长文档 + reasoning 计入 output 预算,六角色统一抬高输出上限
+          expect(role?.maxOutputTokens).toBe(131_072)
           // 收权:不能再派 task、不能跑 bash
           expect(evalPerm(role, "task")).toBe("deny")
           expect(evalPerm(role, "bash")).toBe("deny")
@@ -1129,6 +1133,34 @@ test("collab agents register and converge task candidates when OCTO_COLLAB is on
         for (const name of COLLAB_AGENT_NAMES) {
           expect(names).toContain(name)
         }
+      },
+    })
+  } finally {
+    if (previous === undefined) delete process.env["OCTO_COLLAB"]
+    else process.env["OCTO_COLLAB"] = previous
+  }
+})
+
+// collab 角色内置 131072,用户 max_output_tokens 可双向覆盖(内网小上限模型收窄用)
+test("collab agent maxOutputTokens is user-overridable via max_output_tokens", async () => {
+  const previous = process.env["OCTO_COLLAB"]
+  process.env["OCTO_COLLAB"] = "1"
+  try {
+    await using tmp = await tmpdir({
+      config: {
+        agent: {
+          collab_requirement: { max_output_tokens: 16_000 },
+        },
+      },
+    })
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const role = await load(tmp.path, (svc) => svc.get("collab_requirement"))
+        expect(role?.maxOutputTokens).toBe(16_000)
+        // 未覆盖的角色维持内置值
+        const untouched = await load(tmp.path, (svc) => svc.get("collab_design_spec"))
+        expect(untouched?.maxOutputTokens).toBe(131_072)
       },
     })
   } finally {
