@@ -1,3 +1,5 @@
+import { insertAfterOpenTag, insertBeforeCloseTag } from "./insertion"
+
 export const COMMENT_OUTLINE_CSS = `
 html[data-od-comment-mode] body * { cursor: pointer !important; }
 
@@ -648,22 +650,9 @@ export const COMMENT_BRIDGE_SCRIPT = `<script data-od-comment-bridge>(function()
 
 export function injectCommentBridge(doc: string): string {
   // Inject outline CSS in <head>
-  if (/<head[^>]*>/i.test(doc)) {
-    doc = doc.replace(/<head[^>]*>/i, function(m) { 
-      return m + '<style>' + COMMENT_OUTLINE_CSS + '</style>'
-    })
-  } else if (/<body[^>]*>/i.test(doc)) {
-    doc = doc.replace(/<body[^>]*>/i, function(m) {
-      return '<style>' + COMMENT_OUTLINE_CSS + '</style>' + m
-    })
-  }
+  const styleTag = '<style>' + COMMENT_OUTLINE_CSS + '</style>'
+  doc = insertAfterOpenTag(doc, "head", styleTag) ?? insertAfterOpenTag(doc, "body", styleTag) ?? doc
 
   // Inject bridge script before </body>
-  if (/<\/body>/i.test(doc)) {
-    doc = doc.replace(/<\/body>/i, COMMENT_BRIDGE_SCRIPT + '</body>')
-  } else {
-    doc = doc + COMMENT_BRIDGE_SCRIPT
-  }
-
-  return doc
+  return insertBeforeCloseTag(doc, "body", COMMENT_BRIDGE_SCRIPT) ?? doc + COMMENT_BRIDGE_SCRIPT
 }
