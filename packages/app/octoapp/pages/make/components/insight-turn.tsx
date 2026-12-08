@@ -469,7 +469,7 @@ function ReasoningCollapsed(props: { texts: string[]; duration: string }): JSX.E
           "text-align": "left",
         }}
       >
-        <span style={{ "flex-shrink": 0 }}>已深度思考</span>
+        <span style={{ "flex-shrink": 0 }}>思考过程</span>
         <Show when={props.duration}>
           <span style={{ "flex-shrink": 0, color: "#191919" }}>（用时{props.duration}）</span>
         </Show>

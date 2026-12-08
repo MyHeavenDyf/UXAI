@@ -10,6 +10,11 @@
 - App (from `packages/app`): `bun dev -- --port 4444`
 - Open `http://localhost:4444` to verify UI changes (it targets the backend at `http://localhost:4096`).
 
+## Testing
+
+- Use the repo-pinned bun version (`packageManager` in the root package.json, currently 1.3.13) — run via `bunx --bun bun@1.3.13 test --preload ./happydom.ts ./octoapp` from this directory (octoapp tests are not under ./src, pass ./octoapp explicitly).
+- Do NOT use a locally installed bun 1.4+: it transpiles .tsx differently and fails any test file whose import chain includes .tsx (`Export named 'jsxDEV' not found` — a false failure; zero assertions run, so real regressions in those files would be invisible too).
+
 ## SolidJS
 
 - Always prefer `createStore` over multiple `createSignal` calls
