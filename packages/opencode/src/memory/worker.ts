@@ -10,7 +10,7 @@ import type { LLM } from "@/session/llm"
 import type { Config } from "@/config/config"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { extract } from "./extract"
-import { scopeID } from "./persist"
+import { PERSONAL_SCOPE_ID, ensureSince, scopeID } from "./persist"
 import { disabled as memoryDisabled } from "./store"
 import { InstanceState } from "@/effect/instance-state"
 import { registerDisposer } from "@/effect/instance-registry"
@@ -69,6 +69,16 @@ export function start(
       log.info("memory debug enabled", { dumps: dir })
       console.info(`[memory] debug enabled, dumps → ${dir}`)
     }
+    // 激活水位:个人记忆只从首次运行(部署)之后的新消息积累——存量会话的
+    // 回填重提不产生个人记忆。worker 启动即写入(先于本实例任何新消息产生,
+    // 首个新批次不被误伤);memory 关闭时不写(零扰动)。一次性 create-only,
+    // 幂等:已激活后每次启动只是读一次。
+    if (!Flag.OCTO_DISABLE_MEMORY) {
+      const startCfg = yield* services.config.get()
+      if (!memoryDisabled(startCfg.memory)) {
+        yield* Effect.sync(() => ensureSince(PERSONAL_SCOPE_ID)).pipe(Effect.catchDefect(() => Effect.void))
+      }
+    }
     const runs = new Map<string, RunState>()
     const limit = new Limit(MAX_CONCURRENT_SESSIONS)
 
@@ -79,6 +89,8 @@ export function start(
     let instanceAlive = true
     // 临界区守卫的同步 config 缓存(每轮 run 前刷新,锁内检查引用)
     let latestConfigEnabled = true
+    // 个人记忆开关的同步缓存(configGuard 同款语义,personal 组锁内检查)
+    let latestPersonalEnabled = true
     const workerScope = yield* Scope.make()
     const directory = yield* InstanceState.directory
     let off: () => void = () => {}
@@ -130,6 +142,10 @@ export function start(
         // run 开始时读最新 config,configGuard 闭包引用此值
         const cfgNow = (yield* services.config.get()).memory
         latestConfigEnabled = !memoryDisabled(cfgNow)
+        latestPersonalEnabled = cfgNow?.personal !== false
+        // 迟启用路径:启动时 memory 关闭则未写水位;首次运行补写
+        // (该批消息早于水位,个人动作会被守卫丢弃——一次性边界,下一批起正常)
+        yield* Effect.sync(() => ensureSince(PERSONAL_SCOPE_ID)).pipe(Effect.catchDefect(() => Effect.void))
         log.info("extracting memory", { sessionID, scope })
 
         // 完全静默:失败(failure)与缺陷(defect)都不许打断调度——
@@ -144,12 +160,15 @@ export function start(
           sessions: services.sessions,
           memoryModel: cfg?.model,
           timeoutMs,
+          personalEnabled: latestPersonalEnabled,
           // 提交守卫:LLM 完成后、写入前复检开关——已关闭则已在途批次不落盘
           // 提交守卫(同步快速路径:env 硬关 + 实例存活即时拦截)
           commitGuard: () => instanceAlive && !Flag.OCTO_DISABLE_MEMORY,
           // 临界区守卫(锁内真实临界区调用):实例存活 + env 硬关,
           // config 开关状态由 worker 每轮刷新的同步缓存提供
           configGuard: () => instanceAlive && !Flag.OCTO_DISABLE_MEMORY && latestConfigEnabled,
+          // 个人组锁内守卫:personal 开关状态同步缓存(项目组守卫不受影响)
+          personalGuard: () => instanceAlive && !Flag.OCTO_DISABLE_MEMORY && latestPersonalEnabled,
         }).pipe(
           Effect.catchDefect(() => Effect.succeed({ parsed: 0, applied: 0, skipped: 0 })),
           Effect.catch(() => Effect.succeed({ parsed: 0, applied: 0, skipped: 0 })),

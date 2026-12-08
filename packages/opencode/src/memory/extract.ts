@@ -95,10 +95,16 @@ export function parseActions(text: string | null | undefined): ParseResult {
       continue
     }
     const data = item as Record<string, unknown>
+    // scope 白名单:缺省(项目记忆)| "personal"(个人记忆);其它值按无效条目丢弃
+    if (data.scope !== undefined && data.scope !== "personal") {
+      skipped++
+      continue
+    }
+    const personal = data.scope === "personal"
     const topic = typeof data.topic === "string" ? data.topic.trim() : ""
     const action = typeof data.action === "string" ? data.action : ""
     if (action === "delete") {
-      if (topic) results.push({ action: "delete", topic })
+      if (topic) results.push(personal ? { action: "delete", topic, scope: "personal" } : { action: "delete", topic })
       else skipped++
       continue
     }
@@ -109,7 +115,12 @@ export function parseActions(text: string | null | undefined): ParseResult {
       const summary = typeof data.summary === "string" ? data.summary.trim() : ""
       if (from && into && content && content.length <= 2000 && summary.length <= 200) {
         if (from === into) skipped++
-        else results.push({ action: "merge", from, into, content, summary })
+        else
+          results.push(
+            personal
+              ? { action: "merge", from, into, content, summary, scope: "personal" }
+              : { action: "merge", from, into, content, summary },
+          )
       } else skipped++
       continue
     }
@@ -128,7 +139,11 @@ export function parseActions(text: string | null | undefined): ParseResult {
       skipped++
       continue
     }
-    results.push({ action: action as "create" | "update", type, topic, content, summary })
+    results.push(
+      personal
+        ? { action: action as "create" | "update", type, topic, content, summary, scope: "personal" }
+        : { action: action as "create" | "update", type, topic, content, summary },
+    )
   }
   // 超出单批上限的操作按丢弃计数,不静默截断
   if (results.length > 10) {
@@ -158,6 +173,10 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   commitGuard?: () => boolean
   /** 持久化临界区守卫(锁内同步调用):返回 false 整批拒绝 */
   configGuard?: () => boolean
+  /** 个人记忆开关(缺省开启):false 时个人动作丢弃、个人摘要不注入提取上下文 */
+  personalEnabled?: boolean
+  /** 个人组持久化临界区守卫(锁内):返回 false 时 personal 组整批拒绝(项目组不受影响) */
+  personalGuard?: () => boolean
 }) {
   // 读取会话消息(从循环外,不影响主流程)
   const messages = yield* input.sessions.messages({ sessionID: input.sessionID as never })
@@ -247,14 +266,22 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   // epoch 失效水位快照:在 LLM 调用**前**读取(提取开始)——
   // clear 发生在 LLM 等待期间时,锁内校验发现 epoch 已变 → 整批拒绝
   const batchEpoch = persist.readEpochForTest(input.scopeID)
+  // 个人 scope 的 epoch 失效水位:个人记忆 clear 同样拒绝在途批次(两 scope 各自快照)
+  const personalEpoch = persist.readEpochForTest(persist.PERSONAL_SCOPE_ID)
 
-  // 构建 LLM 输入:会话消息 + 已有记忆 + 提取指令。
-  // 提取模型必须看到已有记忆才能正确去重/update/delete/merge。
+  // 构建 LLM 输入:会话消息 + 已有记忆(项目 + 个人双摘要)+ 提取指令。
+  // 提取模型必须看到两边现状才能跨 scope 去重/update/delete/merge——
+  // 这是共用一次提取调用(个人记忆与项目记忆同批提取)的核心收益。
   const existing = persist.existingDigest(input.scopeID)
+  const existingPersonal =
+    input.personalEnabled !== false ? persist.existingDigest(persist.PERSONAL_SCOPE_ID) : undefined
   const modelMsgs = yield* MessageV2.toModelMessagesEffect(textOnly, mdl, { stripMedia: true })
   const instructionMessage: ModelMessage = {
     role: "user",
     content: [
+      existingPersonal
+        ? `你的个人记忆(所有项目共享;已在其中的信息项目记忆与个人记忆都不要重复创建,变化/过时的用带 "scope":"personal" 的 update/delete 修正):\n${existingPersonal}`
+        : "",
       existing ? `当前项目已有记忆(据此去重,不要重复创建;变化/过时的用 update/delete/merge 修正):\n${existing}` : "",
       "按系统提示的规则提取上述对话中的记忆。只输出 JSON 数组;无值得记忆的新信息时输出 []。",
     ]
@@ -336,27 +363,86 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
     })
     return { parsed: parsed.actions.length, applied: 0, outcome: "commit-guard-rejected" } as ExtractResult
   }
-  // 持久化异步执行;写入异常 → 游标保留,终态 persist-error。
+  // 按作用域分组:缺省 scope → 项目组;scope=personal → 个人组。
+  // 模型只负责"打标"(scope 字段),执行权在程序——个人组只可能写入
+  // personal/ 目录(路径由程序拼),模型输出里没有任何路径。
+  let personalActions = parsed.actions.filter((a) => a.scope === "personal")
+  const projectActions = parsed.actions.filter((a) => a.scope !== "personal")
+  // 个人组静默丢弃(非错误,计入 skipped,游标照常推进):
+  // - personal 开关关闭(项目记忆不受影响)
+  // - 激活水位守卫:批次源消息全部早于水位(存量回填)→ 整组丢弃
+  let personalDropped = 0
+  if (personalActions.length > 0 && input.personalEnabled === false) {
+    personalDropped = personalActions.length
+    yield* report("personal-disabled", "advanced(个人记忆已关闭,个人动作丢弃)", { personalActions: personalDropped })
+    personalActions = []
+  }
+  if (personalActions.length > 0) {
+    const since = persist.readSince(persist.PERSONAL_SCOPE_ID)
+    if (version < since) {
+      personalDropped = personalActions.length
+      yield* report("pre-activation", "advanced(存量消息不进入个人记忆)", {
+        personalActions: personalDropped,
+        since,
+        version,
+      })
+      personalActions = []
+    }
+  }
+
+  // 双组顺序持久化:先项目后个人(固定顺序,两次持锁互不嵌套,无死锁可能)。
+  // 写入异常 → 游标保留,终态 persist-error;个人组失败时项目组已落盘,
+  // 但游标仍保留——重试时 digest 已含项目组写入,LLM 不会重复创建,幂等收敛。
   // configGuard 在**锁内临界区**执行(经 inLockGuard 传入 applyActions):
   // 关闭开关/实例销毁在真实持锁状态下检查,无 TOCTOU 窗口
-  const appliedResult = yield* Effect.promise(() =>
-    persist.applyActionsDetailed(input.scopeID, parsed.actions, version, batchEpoch, input.configGuard),
-  ).pipe(
-    Effect.catchDefect(() =>
-      Effect.succeed({ applied: -1, rejections: [], error: "persist-failed" } as never),
-    ),
-  )
-  if (appliedResult.applied < 0) {
-    yield* report("persist-error", "kept(游标未推进,等待重试)", {
-      reason: "持久化异常(锁超时/IO 失败),actions 未落盘",
-      actions: parsed.actions.length,
-    })
-    return { parsed: parsed.actions.length, applied: 0, outcome: "persist-error", error: "persist" } as ExtractResult
+  let applied = 0
+  const rejections: persist.Rejection[] = []
+  if (projectActions.length > 0) {
+    const projectResult = yield* Effect.promise(() =>
+      persist.applyActionsDetailed(input.scopeID, projectActions, version, batchEpoch, input.configGuard),
+    ).pipe(
+      Effect.catchDefect(() =>
+        Effect.succeed({ applied: -1, rejections: [], error: "persist-failed" } as never),
+      ),
+    )
+    if (projectResult.applied < 0) {
+      yield* report("persist-error", "kept(游标未推进,等待重试)", {
+        reason: "持久化异常(锁超时/IO 失败),项目组 actions 未落盘",
+        actions: projectActions.length,
+      })
+      return { parsed: parsed.actions.length, applied: 0, outcome: "persist-error", error: "persist" } as ExtractResult
+    }
+    applied += projectResult.applied
+    rejections.push(...projectResult.rejections)
   }
-  const applied = appliedResult.applied
+  if (personalActions.length > 0) {
+    const personalResult = yield* Effect.promise(() =>
+      persist.applyActionsDetailed(
+        persist.PERSONAL_SCOPE_ID,
+        personalActions,
+        version,
+        personalEpoch,
+        input.personalGuard ?? input.configGuard,
+      ),
+    ).pipe(
+      Effect.catchDefect(() =>
+        Effect.succeed({ applied: -1, rejections: [], error: "persist-failed" } as never),
+      ),
+    )
+    if (personalResult.applied < 0) {
+      yield* report("persist-error", "kept(游标未推进,等待重试)", {
+        reason: "持久化异常(锁超时/IO 失败),个人组 actions 未落盘",
+        actions: personalActions.length,
+        projectApplied: applied,
+      })
+      return { parsed: parsed.actions.length, applied, outcome: "persist-error", error: "persist" } as ExtractResult
+    }
+    applied += personalResult.applied
+    rejections.push(...personalResult.rejections)
+  }
 
-  // 锁内守卫拒绝(关闭/实例销毁):commit-guard-rejected 终态
-  if (applied === 0 && appliedResult.rejections.some((r) => r.reason === "guard-rejected")) {
+  // 锁内守卫拒绝(关闭/实例销毁,任一组):游标保留——重试时开关恢复即可重新入库
+  if (applied === 0 && rejections.some((r) => r.reason === "guard-rejected")) {
     yield* report("commit-guard-rejected", "kept(锁内守卫拒绝:功能已关闭或实例已销毁)", {
       actions: parsed.actions.length,
       reason: "inLockGuard 在持久化临界区返回 false",
@@ -365,11 +451,11 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   }
   // 全部操作被守卫拒绝:批次未生效,游标保留(同批消息保留重试机会;
   // 守卫拒绝可重试——例如墓碑 TTL 过期后同一操作将放行)
-  if (applied === 0) {
+  if (applied === 0 && projectActions.length + personalActions.length > 0) {
     yield* report("all-rejected", "kept(游标未推进,等待重试)", {
       response: text,
       actions: parsed.actions.length,
-      rejections: appliedResult.rejections,
+      rejections,
       reason: "全部操作被守卫拒绝(版本/墓碑/敏感/长度)",
     })
     return { parsed: parsed.actions.length, applied: 0, skipped: parsed.actions.length, outcome: "all-rejected", error: "all-rejected" } as ExtractResult
@@ -383,7 +469,8 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
     actions: parsed.actions.length,
     applied,
     skipped,
-    rejections: appliedResult.rejections,
+    personalDropped,
+    rejections,
     version,
     paths: persist.paths(input.scopeID),
     cursorFile: `${persist.paths(input.scopeID).cursors}/${input.sessionID}`,

@@ -11,7 +11,7 @@ import { useProjectDir } from "@/hooks/use-project-dir"
 import { getRelativeTime } from "@/utils/time"
 import { SettingsList } from "./settings-list"
 import { createMemoryToggle, memoryEnabledOf, memoryInfoOf } from "./settings-memory-toggle"
-import { createMemoryList, ensureSuccess, type MemoryEntry } from "./settings-memory-list"
+import { createMemoryList, ensureSuccess, type MemoryEntry, type MemoryScope } from "./settings-memory-list"
 
 const sectionTitle: JSX.CSSProperties = {
   display: "flex",
@@ -53,6 +53,18 @@ const entryMeta: JSX.CSSProperties = {
 
 const entrySummary = (entry: MemoryEntry) => entry.summary || entry.content.slice(0, 80)
 
+const scopeTab = (active: boolean): JSX.CSSProperties => ({
+  "font-size": "13px",
+  "line-height": "22px",
+  padding: "4px 12px",
+  "border-radius": "8px",
+  border: "none",
+  cursor: "pointer",
+  color: active ? "rgba(0, 0, 0, 0.9)" : "rgba(0, 0, 0, 0.6)",
+  background: active ? "rgba(0, 0, 0, 0.06)" : "transparent",
+  "font-weight": active ? 600 : 400,
+})
+
 const entryMatches = (entry: MemoryEntry, query: string) => {
   if (!query) return true
   const q = query.toLowerCase()
@@ -70,6 +82,8 @@ export const SettingsMemory: Component = () => {
   const projectDir = useProjectDir()
 
   const [query, setQuery] = createSignal("")
+  // 记忆作用域页签:project(当前目录派生)| personal(跨项目共享,全局唯一)
+  const [scope, setScope] = createSignal<MemoryScope>("project")
 
   const memoryInfo = createMemo(() => memoryInfoOf(globalSync.data.config))
   const memoryEnabled = () => memoryEnabledOf(memoryInfo())
@@ -96,22 +110,23 @@ export const SettingsMemory: Component = () => {
 
   const list = createMemoryList({
     directory: () => projectDir(),
-    load: async (directory) => {
-      const result = await client(directory).memory.list()
+    scope: () => scope(),
+    load: async (directory, memScope) => {
+      const result = await client(directory).memory.list({ scope: memScope })
       return (result.data ?? []) as MemoryEntry[]
     },
-    remove: async (directory, topic) => {
-      const result = await client(directory).memory.remove({ topic })
+    remove: async (directory, memScope, topic) => {
+      const result = await client(directory).memory.remove({ topic, scope: memScope })
       // HTTP 200 但业务返回 false 视为失败,否则乐观更新会误报成功
       ensureSuccess(result.data, language.t("settings.memory.list.removeFailed"))
     },
     onError: showError,
   })
 
-  // on() 限定依赖为 projectDir:refresh 内部读 store.loading 会被追踪导致重载循环
+  // on() 限定依赖为 projectDir 与 scope 页签:refresh 内部读 store.loading 会被追踪导致重载循环
   createEffect(
     on(
-      () => projectDir(),
+      [projectDir, scope],
       () => {
         void list.refresh()
       },
@@ -162,6 +177,23 @@ export const SettingsMemory: Component = () => {
         </div>
 
         <div class="flex flex-col gap-1 min-h-0 flex-1">
+          {/* 作用域页签:project(当前目录派生)/ personal(跨项目共享,任何项目看到的都是同一份) */}
+          <div data-memory-scope-tabs style={{ display: "flex", gap: "8px", "flex-shrink": 0, "padding-bottom": "4px" }}>
+            <button
+              data-action="settings-memory-scope-project"
+              style={scopeTab(scope() === "project")}
+              onClick={() => setScope("project")}
+            >
+              {language.t("settings.memory.scope.project")}
+            </button>
+            <button
+              data-action="settings-memory-scope-personal"
+              style={scopeTab(scope() === "personal")}
+              onClick={() => setScope("personal")}
+            >
+              {language.t("settings.memory.scope.personal")}
+            </button>
+          </div>
           <div
             style={{
               display: "flex",
@@ -212,7 +244,11 @@ export const SettingsMemory: Component = () => {
               when={filtered().length > 0}
               fallback={
                 <div class="flex flex-col items-center justify-center py-12 text-center">
-                  <span class="text-14-regular text-text-weak">{language.t("settings.memory.list.empty")}</span>
+                  <span class="text-14-regular text-text-weak">
+                    {scope() === "personal"
+                      ? language.t("settings.memory.list.empty.personal")
+                      : language.t("settings.memory.list.empty")}
+                  </span>
                   <Show when={query().trim()}>
                     <span class="text-14-regular text-text-strong mt-1">&quot;{query().trim()}&quot;</span>
                   </Show>

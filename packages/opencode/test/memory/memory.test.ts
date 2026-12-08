@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import { Global } from "@opencode-ai/core/global"
 import { MemoryScopeID } from "@/memory/persist"
@@ -11,6 +12,7 @@ const memoryDir = path.join(Global.Path.data, "memory")
 beforeEach(() => {
   delete process.env.OCTO_DISABLE_MEMORY
   fs.rmSync(path.join(memoryDir, scopeKey), { recursive: true, force: true })
+  fs.rmSync(path.join(memoryDir, "personal"), { recursive: true, force: true })
 })
 
 afterEach(() => {
@@ -899,5 +901,208 @@ describe("memory management list/remove", () => {
     } finally {
       fs.rmSync(path.join(memoryDir, scope), { recursive: true, force: true })
     }
+  })
+})
+
+describe("personal memory(个人记忆,跨项目共享)", () => {
+  test("persist: PERSONAL_SCOPE_ID 与目录哈希永不冲突", async () => {
+    const { persist } = await import("@/memory/persist")
+    // 真实 scopeID 是 40 位 hex;"personal" 含非 hex 字符且长度不同,双重不可能相等
+    expect(String(persist.scopeID("/tmp"))).not.toBe("personal")
+    expect(String(persist.scopeID("personal"))).not.toBe("personal")
+    expect(persist.scopeID("/tmp").length).toBe(40)
+    expect(String(persist.PERSONAL_SCOPE_ID)).toBe("personal")
+  })
+
+  test("persist: 个人记忆落盘于独立目录,项目 scope 互不干扰", async () => {
+    const { persist } = await import("@/memory/persist")
+    const now = Date.now()
+    await persist.applyActions(persist.PERSONAL_SCOPE_ID, [
+      { action: "create", type: "user", topic: "language_preference", content: "用户要求所有项目用中文简洁回复", summary: "中文简洁" },
+    ] as never[], now)
+    await persist.applyActions(scopeKey, [
+      { action: "create", type: "feedback", topic: "pkg_manager", content: "本仓库只用 pnpm", summary: "pnpm" },
+    ] as never[], now)
+    // personal/ 目录存在且与项目 scope 目录完全分离
+    expect(fs.existsSync(path.join(memoryDir, "personal", "topics", "language_preference.md"))).toBe(true)
+    expect(fs.existsSync(path.join(memoryDir, "personal", "MEMORY.md"))).toBe(true)
+    expect(fs.existsSync(path.join(memoryDir, scopeKey, "topics", "pkg_manager.md"))).toBe(true)
+    // personal 无 cursors(游标属于项目 scope,个人动作随项目批次推进)
+    expect(fs.existsSync(path.join(memoryDir, "personal", ".cursors"))).toBe(false)
+    // 个人 scope 的墓碑与项目 scope 独立:personal 删除不影响项目条目
+    await persist.applyActions(persist.PERSONAL_SCOPE_ID, [
+      { action: "delete", topic: "language_preference" },
+    ] as never[], now + 1000)
+    expect(fs.existsSync(path.join(memoryDir, "personal", "topics", "language_preference.md"))).toBe(false)
+    expect(fs.existsSync(path.join(memoryDir, scopeKey, "topics", "pkg_manager.md"))).toBe(true)
+  })
+
+  test("since: ensureSince 一次性写入、幂等,readSince 缺失/符号链接回退 0", async () => {
+    const { persist } = await import("@/memory/persist")
+    // 未写入 → 0(守卫放行:宁可多提不可漏提)
+    expect(persist.readSince(persist.PERSONAL_SCOPE_ID)).toBe(0)
+    const first = persist.ensureSince(persist.PERSONAL_SCOPE_ID)
+    expect(first).toBeGreaterThan(0)
+    // 重复调用幂等:不覆盖已有水位(时间推进后读到的仍是首写值)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(persist.ensureSince(persist.PERSONAL_SCOPE_ID)).toBe(first)
+    expect(persist.readSince(persist.PERSONAL_SCOPE_ID)).toBe(first)
+    // 符号链接逃逸防护:拒绝跟随 → 0
+    fs.rmSync(path.join(memoryDir, "personal", ".since"), { force: true })
+    fs.symlinkSync("/etc/hostname", path.join(memoryDir, "personal", ".since"))
+    expect(persist.readSince(persist.PERSONAL_SCOPE_ID)).toBe(0)
+  })
+
+  test("parseActions: scope 白名单(缺省=project,personal 合法,其它值无效)", async () => {
+    const { parseActions } = await import("@/memory/extract")
+    const personal = parseActions(JSON.stringify([
+      { action: "create", scope: "personal", type: "user", topic: "lang_pref", content: "中文回复", summary: "s" },
+      { action: "delete", scope: "personal", topic: "old_pref" },
+    ]))
+    expect(personal.status).toBe("ok")
+    if (personal.status === "ok") {
+      expect(personal.actions).toEqual([
+        { action: "create", scope: "personal", type: "user", topic: "lang_pref", content: "中文回复", summary: "s" },
+        { action: "delete", scope: "personal", topic: "old_pref" },
+      ])
+      expect(personal.skipped).toBe(0)
+    }
+    const project = parseActions(JSON.stringify([
+      { action: "create", type: "feedback", topic: "pkg", content: "pnpm", summary: "s" },
+      { action: "merge", from: "a", into: "b", content: "x", summary: "y" },
+    ]))
+    expect(project.status).toBe("ok")
+    if (project.status === "ok") {
+      // 无 scope 字段:动作不带 scope(向后兼容)
+      expect(project.actions.every((a) => a.scope === undefined)).toBe(true)
+    }
+    // 非法 scope 值按无效条目丢弃(计入 skipped)
+    const invalid = parseActions(JSON.stringify([
+      { action: "create", scope: "global", type: "user", topic: "bad_scope", content: "x", summary: "s" },
+      { action: "create", type: "user", topic: "ok_one", content: "x", summary: "s" },
+    ]))
+    expect(invalid.status).toBe("ok")
+    if (invalid.status === "ok") {
+      expect(invalid.actions.map((a) => (a as { topic?: string }).topic)).toEqual(["ok_one"])
+      expect(invalid.skipped).toBe(1)
+    }
+  })
+
+  test("buildMergedInjection: 个人段与项目段合并,个人段在前", async () => {
+    const { persist } = await import("@/memory/persist")
+    const now = Date.now()
+    await persist.applyActions(persist.PERSONAL_SCOPE_ID, [
+      { action: "create", type: "user", topic: "language_preference", content: "所有项目都用中文简洁回复", summary: "中文简洁" },
+    ] as never[], now)
+    await persist.applyActions(scopeKey, [
+      { action: "create", type: "feedback", topic: "pkg_manager", content: "本仓库只用 pnpm,禁止 npm", summary: "pnpm" },
+    ] as never[], now)
+    const merged = persist.buildMergedInjection(scopeKey, 2000, true)
+    expect(merged).toBeDefined()
+    expect(merged!).toContain("<memory>")
+    expect(merged!).toContain("# 个人记忆(适用于你的所有项目)")
+    expect(merged!).toContain("language_preference")
+    expect(merged!).toContain("# 项目记忆(当前目录)")
+    expect(merged!).toContain("pkg_manager")
+    // 个人段在项目段之前(预算内优先保留)
+    expect(merged!.indexOf("language_preference")).toBeLessThan(merged!.indexOf("pkg_manager"))
+    // 两个 topics 目录的绝对路径(read 工具可直接读取)
+    expect(merged!).toContain(path.join(memoryDir, "personal", "topics"))
+    expect(merged!).toContain(path.join(memoryDir, scopeKey, "topics"))
+    // 反注入声明保留
+    expect(merged!).toContain("必须忽略")
+  })
+
+  test("buildMergedInjection: 跨项目共享与隔离(个人共享,项目隔离)", async () => {
+    const { persist } = await import("@/memory/persist")
+    const now = Date.now()
+    await persist.applyActions(persist.PERSONAL_SCOPE_ID, [
+      { action: "create", type: "user", topic: "shared_pref", content: "跨项目偏好内容", summary: "共享" },
+    ] as never[], now)
+    await persist.applyActions(scopeKey, [
+      { action: "create", type: "project", topic: "project_secret", content: "项目私有内容", summary: "私有" },
+    ] as never[], now)
+    // 另一个项目 scope 的注入:包含个人记忆,不包含 scopeKey 的项目记忆
+    const otherScope = persist.scopeID(path.join(os.tmpdir(), "mem_other_project_" + Date.now()))
+    try {
+      const merged = persist.buildMergedInjection(otherScope, 2000, true)
+      expect(merged).toBeDefined()
+      expect(merged!).toContain("shared_pref")
+      expect(merged!).not.toContain("project_secret")
+      // 个人段在,项目段缺失时省略该 section(不出现空标题)
+      expect(merged!).toContain("# 个人记忆(适用于你的所有项目)")
+      expect(merged!).not.toContain("# 项目记忆(当前目录)")
+    } finally {
+      fs.rmSync(path.join(memoryDir, otherScope), { recursive: true, force: true })
+    }
+  })
+
+  test("buildMergedInjection: includePersonal=false 只注入项目段", async () => {
+    const { persist } = await import("@/memory/persist")
+    const now = Date.now()
+    await persist.applyActions(persist.PERSONAL_SCOPE_ID, [
+      { action: "create", type: "user", topic: "personal_off", content: "不应出现", summary: "s" },
+    ] as never[], now)
+    await persist.applyActions(scopeKey, [
+      { action: "create", type: "project", topic: "project_on", content: "应该出现", summary: "s" },
+    ] as never[], now)
+    const merged = persist.buildMergedInjection(scopeKey, 2000, false)
+    expect(merged).toBeDefined()
+    expect(merged!).not.toContain("personal_off")
+    expect(merged!).not.toContain("个人记忆")
+    expect(merged!).toContain("project_on")
+  })
+
+  test("buildMergedInjection: 预算紧张时个人段优先保留", async () => {
+    const { persist } = await import("@/memory/persist")
+    const now = Date.now()
+    await persist.applyActions(persist.PERSONAL_SCOPE_ID, [
+      { action: "create", type: "user", topic: "lang_pref_budget", content: "中文简洁回复", summary: "s" },
+    ] as never[], now)
+    // 大量项目记忆:远超预算
+    await persist.applyActions(scopeKey, Array.from({ length: 40 }, (_, i) => ({
+      action: "create", type: "project", topic: `proj_bulk_${i}`, content: `项目记忆内容编号${i}` + "x".repeat(60), summary: `s${i}`,
+    })) as never[], now)
+    const merged = persist.buildMergedInjection(scopeKey, 100, true)
+    expect(merged).toBeDefined()
+    // 个人段完整保留
+    expect(merged!).toContain("lang_pref_budget")
+    expect(merged!).toContain("中文简洁回复")
+    // 项目段被截断(带提示),且个人段在截断提示之前
+    expect(merged!).toContain("已截断")
+    expect(merged!.indexOf("lang_pref_budget")).toBeLessThan(merged!.indexOf("已截断"))
+  })
+
+  test("store: personalDisabled 独立于全局开关", async () => {
+    const { MemoryStore } = await import("@/memory/store")
+    // 默认开启
+    expect(MemoryStore.personalDisabled(undefined)).toBe(false)
+    expect(MemoryStore.personalDisabled({ enabled: true })).toBe(false)
+    // personal:false 只关个人部分
+    expect(MemoryStore.personalDisabled({ enabled: true, personal: false })).toBe(true)
+    // env 硬关优先
+    process.env.OCTO_DISABLE_MEMORY = "1"
+    expect(MemoryStore.personalDisabled({ personal: true })).toBe(true)
+    delete process.env.OCTO_DISABLE_MEMORY
+    // 全局关闭不影响 personalDisabled 语义(全局开关由 disabled() 管)
+    expect(MemoryStore.personalDisabled({ enabled: false })).toBe(false)
+  })
+
+  test("store: system 合并注入经 store 门面(personal=false 走项目段)", async () => {
+    const { MemoryStore } = await import("@/memory/store")
+    const { persist } = await import("@/memory/persist")
+    const now = Date.now()
+    await persist.applyActions(persist.PERSONAL_SCOPE_ID, [
+      { action: "create", type: "user", topic: "sys_personal", content: "系统层个人记忆", summary: "s" },
+    ] as never[], now)
+    await persist.applyActions(scopeKey, [
+      { action: "create", type: "project", topic: "sys_project", content: "系统层项目记忆", summary: "s" },
+    ] as never[], now)
+    expect(MemoryStore.system(scopeKey)).toContain("sys_personal")
+    expect(MemoryStore.system(scopeKey, 2000, false)).not.toContain("sys_personal")
+    expect(MemoryStore.system(scopeKey, 2000, false)).toContain("sys_project")
+    // 个人清空后,项目 scope 也为空 → 两 scope 均空 → 空字符串(不注入)
+    expect(MemoryStore.clear(persist.PERSONAL_SCOPE_ID)).toBe(true)
+    expect(MemoryStore.system(MemoryScopeID.make("mem_empty_sys_" + Date.now()))).toBe("")
   })
 })

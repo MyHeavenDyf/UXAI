@@ -882,9 +882,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       yield* plugin.trigger("experimental.chat.messages.transform", {}, { messages: input.messages })
       const memCfg = (yield* config.get()).memory
       // 跨会话记忆注入:主 agent 顶层会话才注入(统一开关 + hidden/subagent/子会话跳过)。
-      // 与 Claude Code 一致——记忆由 Agent 在对话中自主维护,注入块携带维护指示,
-      // 开启状态下始终注入(空记忆注入引导块,否则模型永远不会开始建记忆);
-      // 索引预算按模型上下文动态收缩(不超过窗口 1/8,下限 300 tokens)。
+      // 注入为合并块:个人记忆(所有项目,scope=personal 提取)+ 项目记忆(当前目录);
+      // memory.personal=false 时只注入项目段。索引预算按模型上下文动态收缩
+      // (不超过窗口 1/8,下限 300 tokens,个人段优先保留)。
       const memory =
         !MemoryStore.disabled(memCfg) &&
         input.agent.hidden !== true &&
@@ -898,6 +898,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 memCfg?.budget_tokens ?? MemoryStore.DEFAULT_BUDGET_TOKENS,
                 input.model.limit?.context,
               ),
+              !MemoryStore.personalDisabled(memCfg),
             )
           : ""
       const [skills, env, instructions, modelMsgs] = yield* Effect.all([
