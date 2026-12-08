@@ -577,6 +577,7 @@ export const studioHandlers = HttpApiBuilder.group(InstanceHttpApi, "studio", (h
         try: () => Instance.restore(instance, () => Promise.resolve(
           listStudioHistoryMedia(instance.directory, {
             kind: ctx.query.kind,
+            source: ctx.query.source,
             resolutions: splitHistoryFilter(ctx.query.resolution),
             ratios: splitHistoryFilter(ctx.query.ratio),
             sort: ctx.query.sort,

@@ -7419,6 +7419,7 @@ export type SessionGroupListResponses = {
       directory: string
       namespace: "make" | "insight" | "studio"
       name: string
+      studio_mode?: "conversation" | "board"
       position: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
       time_created: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
       time_updated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
@@ -7438,6 +7439,7 @@ export type SessionGroupCreateData = {
   body?: {
     namespace: "make" | "insight" | "studio"
     name: string
+    studio_mode?: "conversation" | "board"
   }
   path?: never
   query?: {
@@ -7466,6 +7468,7 @@ export type SessionGroupCreateResponses = {
     directory: string
     namespace: "make" | "insight" | "studio"
     name: string
+    studio_mode?: "conversation" | "board"
     position: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
     time_created: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
     time_updated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
@@ -10051,6 +10054,7 @@ export type StudioHistoryListData = {
   query?: {
     directory?: string
     workspace?: string
+    source?: "conversation" | "board"
     kind?: "image" | "video"
     resolution?: string
     ratio?: string
@@ -10076,6 +10080,7 @@ export type StudioHistoryListResponses = {
    */
   200: {
     items: Array<{
+      source?: "conversation" | "board"
       id: string
       sessionID: string
       generationID: string
