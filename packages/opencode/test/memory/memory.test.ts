@@ -937,33 +937,115 @@ describe("personal memory(个人记忆,跨项目共享)", () => {
     expect(fs.existsSync(path.join(memoryDir, scopeKey, "topics", "pkg_manager.md"))).toBe(true)
   })
 
-  test("since: ensureSince 一次性写入、幂等,readSince 缺失/符号链接回退 0", async () => {
+  test("since: readSinceState 判别状态(fail-closed,缺失与无效严格区分)", async () => {
     const { persist } = await import("@/memory/persist")
-    // 未写入 → 0(守卫放行:宁可多提不可漏提)
-    expect(persist.readSince(persist.PERSONAL_SCOPE_ID)).toBe(0)
-    const first = persist.ensureSince(persist.PERSONAL_SCOPE_ID)
-    expect(first).toBeGreaterThan(0)
-    // 重复调用幂等:不覆盖已有水位(时间推进后读到的仍是首写值)
+    const personal = path.join(memoryDir, "personal")
+    // 缺失(ENOENT)≠ 无效;两者都不得降级为放行值
+    expect(persist.readSinceState(persist.PERSONAL_SCOPE_ID)).toEqual({ status: "missing" })
+    fs.mkdirSync(personal, { recursive: true })
+    const file = path.join(personal, ".since")
+    // 空文件(进程在创建与写入之间异常退出的现场)
+    fs.writeFileSync(file, "")
+    expect(persist.readSinceState(persist.PERSONAL_SCOPE_ID)).toEqual({ status: "invalid", reason: "empty" })
+    // 非法数字/负数/非整数
+    fs.writeFileSync(file, "garbage")
+    expect(persist.readSinceState(persist.PERSONAL_SCOPE_ID)).toEqual({ status: "invalid", reason: "invalid-number" })
+    fs.writeFileSync(file, "-100")
+    expect(persist.readSinceState(persist.PERSONAL_SCOPE_ID)).toEqual({ status: "invalid", reason: "invalid-number" })
+    fs.writeFileSync(file, "1.5")
+    expect(persist.readSinceState(persist.PERSONAL_SCOPE_ID)).toEqual({ status: "invalid", reason: "invalid-number" })
+    // 符号链接:拒绝跟随 → invalid
+    fs.rmSync(file)
+    fs.symlinkSync("/etc/hostname", file)
+    expect(persist.readSinceState(persist.PERSONAL_SCOPE_ID)).toEqual({ status: "invalid", reason: "symlink" })
+    // 合法水位
+    fs.rmSync(file)
+    fs.writeFileSync(file, String(Date.now()))
+    const valid = persist.readSinceState(persist.PERSONAL_SCOPE_ID)
+    expect(valid.status).toBe("valid")
+    if (valid.status === "valid") expect(valid.since).toBeGreaterThan(0)
+  })
+
+  test("since: ensureSince 锁内原子初始化——首写有效、幂等不覆盖、并发单值、损坏保守重建", async () => {
+    const { persist } = await import("@/memory/persist")
+    const file = path.join(memoryDir, "personal", ".since")
+    // 首次初始化:有效水位
+    const first = await persist.ensureSince(persist.PERSONAL_SCOPE_ID)
+    expect(first.status).toBe("valid")
+    if (first.status !== "valid") return
+    // 重复初始化:保持原值(重启/重复调用不得覆盖)
     await new Promise((resolve) => setTimeout(resolve, 5))
-    expect(persist.ensureSince(persist.PERSONAL_SCOPE_ID)).toBe(first)
-    expect(persist.readSince(persist.PERSONAL_SCOPE_ID)).toBe(first)
-    // 符号链接逃逸防护:拒绝跟随 → 0
-    fs.rmSync(path.join(memoryDir, "personal", ".since"), { force: true })
-    fs.symlinkSync("/etc/hostname", path.join(memoryDir, "personal", ".since"))
-    expect(persist.readSince(persist.PERSONAL_SCOPE_ID)).toBe(0)
+    const again = await persist.ensureSince(persist.PERSONAL_SCOPE_ID)
+    expect(again).toEqual(first)
+    // 并发初始化:单一有效水位(后到者读到合法值即返回)
+    const [a, b] = await Promise.all([
+      persist.ensureSince(persist.PERSONAL_SCOPE_ID),
+      persist.ensureSince(persist.PERSONAL_SCOPE_ID),
+    ])
+    expect(a).toEqual(first)
+    expect(b).toEqual(first)
+    // 损坏(空文件)重建:以当前时间保守重建(重建前视为存量,禁个人记忆)
+    fs.writeFileSync(file, "")
+    const repaired = await persist.ensureSince(persist.PERSONAL_SCOPE_ID)
+    expect(repaired.status).toBe("valid")
+    if (repaired.status === "valid") expect(repaired.since).toBeGreaterThanOrEqual(first.since)
+    // 异常退出留下的 .since.*.tmp 孤儿被顺带清理
+    fs.writeFileSync(path.join(memoryDir, "personal", ".since.abcd1234.tmp"), "stale")
+    await persist.ensureSince(persist.PERSONAL_SCOPE_ID)
+    expect(fs.existsSync(path.join(memoryDir, "personal", ".since.abcd1234.tmp"))).toBe(false)
+  })
+
+  test("parseActions: sourceMessageIds 格式校验(缺失/非法丢弃,合法保留)", async () => {
+    const { parseActions } = await import("@/memory/extract")
+    // 个人动作携带合法来源数组 → 保留在动作上
+    const ok = parseActions(
+      JSON.stringify([
+        { action: "create", scope: "personal", type: "user", topic: "lang_pref", content: "中文", summary: "s", sourceMessageIds: ["msg_a", "msg_b"] },
+        { action: "delete", scope: "personal", topic: "old_pref", sourceMessageIds: ["msg_c"] },
+      ]),
+    )
+    expect(ok.status).toBe("ok")
+    if (ok.status === "ok") {
+      expect(ok.actions[0]).toMatchObject({ topic: "lang_pref", scope: "personal", sourceMessageIds: ["msg_a", "msg_b"] })
+      expect(ok.actions[1]).toMatchObject({ action: "delete", topic: "old_pref", sourceMessageIds: ["msg_c"] })
+      expect(ok.skipped).toBe(0)
+    }
+    // 缺失 / 空数组 / 非数组 / 非字符串元素 → 无效条目丢弃
+    const bad = parseActions(
+      JSON.stringify([
+        { action: "create", scope: "personal", type: "user", topic: "no_source", content: "x", summary: "s" },
+        { action: "create", scope: "personal", type: "user", topic: "empty_source", content: "x", summary: "s", sourceMessageIds: [] },
+        { action: "create", scope: "personal", type: "user", topic: "not_array", content: "x", summary: "s", sourceMessageIds: "msg_a" },
+        { action: "create", scope: "personal", type: "user", topic: "bad_elem", content: "x", summary: "s", sourceMessageIds: ["ok", 42] },
+        { action: "delete", scope: "personal", topic: "del_no_source" },
+      ]),
+    )
+    expect(bad.status).toBe("ok")
+    if (bad.status === "ok") {
+      expect(bad.actions).toEqual([])
+      expect(bad.skipped).toBe(5)
+    }
+    // 项目动作不要求来源(向后兼容),带了也忽略
+    const project = parseActions(
+      JSON.stringify([{ action: "create", type: "feedback", topic: "pkg", content: "pnpm", summary: "s" }]),
+    )
+    expect(project.status).toBe("ok")
+    if (project.status === "ok") {
+      expect((project.actions[0] as { sourceMessageIds?: string[] }).sourceMessageIds).toBeUndefined()
+    }
   })
 
   test("parseActions: scope 白名单(缺省=project,personal 合法,其它值无效)", async () => {
     const { parseActions } = await import("@/memory/extract")
     const personal = parseActions(JSON.stringify([
-      { action: "create", scope: "personal", type: "user", topic: "lang_pref", content: "中文回复", summary: "s" },
-      { action: "delete", scope: "personal", topic: "old_pref" },
+      { action: "create", scope: "personal", type: "user", topic: "lang_pref", content: "中文回复", summary: "s", sourceMessageIds: ["msg_src_1"] },
+      { action: "delete", scope: "personal", topic: "old_pref", sourceMessageIds: ["msg_src_2"] },
     ]))
     expect(personal.status).toBe("ok")
     if (personal.status === "ok") {
       expect(personal.actions).toEqual([
-        { action: "create", scope: "personal", type: "user", topic: "lang_pref", content: "中文回复", summary: "s" },
-        { action: "delete", scope: "personal", topic: "old_pref" },
+        { action: "create", scope: "personal", type: "user", topic: "lang_pref", content: "中文回复", summary: "s", sourceMessageIds: ["msg_src_1"] },
+        { action: "delete", scope: "personal", topic: "old_pref", sourceMessageIds: ["msg_src_2"] },
       ])
       expect(personal.skipped).toBe(0)
     }

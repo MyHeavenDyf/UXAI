@@ -23,13 +23,16 @@ export const PERSONAL_SCOPE_ID = memoryScopeSchema.make("personal")
 
 // 记忆操作:LLM 提取的结构化输出,由程序执行持久化。
 // scope 为正交维度:"personal" 写入个人记忆(跨所有项目共享);缺省为项目记忆。
+// sourceMessageIds(仅 personal):模型引用的支持该操作的本批次用户消息 ID,
+// 程序侧按同口径校验(存在 + 用户消息 + 创建时间不早于激活水位)——
+// 只作辅助校验,隐私隔离由程序层批次资格判定保证(混合批次保守禁写)。
 type MemoryActionShape =
   | { action: "create"; type: string; topic: string; content: string; summary: string }
   | { action: "update"; type: string; topic: string; content: string; summary: string }
   | { action: "delete"; topic: string }
   | { action: "merge"; from: string; into: string; content: string; summary: string }
 
-export type MemoryAction = MemoryActionShape & { scope?: "personal" }
+export type MemoryAction = MemoryActionShape & { scope?: "personal"; sourceMessageIds?: string[] }
 
 export type MemoryRow = {
   topic: string
@@ -252,21 +255,26 @@ function readRows(scopeID: MemoryScopeID): MemoryRow[] {
         const type = fields.get("type")
         const version = Number(fields.get("version"))
         if (!type || !TYPES.includes(type) || !Number.isFinite(version) || version <= 0) return []
-        return [{
-          topic,
-          type,
-          content: raw.slice(end + 4).trim(),
-          summary: fields.get("summary") ?? "",
-          version,
-          time_updated: version,
-        }]
+        return [
+          {
+            topic,
+            type,
+            content: raw.slice(end + 4).trim(),
+            summary: fields.get("summary") ?? "",
+            version,
+            time_updated: version,
+          },
+        ]
       } catch {
         return []
       }
     })
 }
 
-function writeRow(scopeID: MemoryScopeID, row: { topic: string; type: string; content: string; summary: string; version: number }) {
+function writeRow(
+  scopeID: MemoryScopeID,
+  row: { topic: string; type: string; content: string; summary: string; version: number },
+) {
   // 父目录链为 symlink 时拒绝写入(防写逃逸到 memory root 之外)
   if (!assertRealDir(projectDir(scopeID))) throw new Error("memory dir escaped: symlink in path")
   fs.mkdirSync(topicsDir(scopeID), { recursive: true })
@@ -291,7 +299,10 @@ function regenerateIndex(scopeID: MemoryScopeID) {
     "",
     "<!-- auto-generated index; use read tool to view full topic files under topics/ -->",
     "",
-    ...ordered.map((row) => `- (${row.type}) ${row.topic}: ${row.type === "user" || row.type === "feedback" ? flatten(row.content) : row.summary}`),
+    ...ordered.map(
+      (row) =>
+        `- (${row.type}) ${row.topic}: ${row.type === "user" || row.type === "feedback" ? flatten(row.content) : row.summary}`,
+    ),
     "",
   ].join("\n")
   writeFileAtomic(indexFile(scopeID), content)
@@ -321,34 +332,71 @@ function bumpEpoch(scopeID: MemoryScopeID) {
 }
 
 // ---------------------------------------------------------------------------
-// 激活水位(personal 专属):首次运行时一次性写入(create-only,进程竞争单胜者)。
+// 激活水位(personal 专属)。
 // 语义:水位之前创建的消息永远不进入个人记忆——存量会话的回填重提
 // (游标缺失时最近 100 条的首次处理)不产生个人记忆,个人记忆只从水位之后
 // 的新消息积累。写入时机在 worker 启动(先于本实例任何新消息产生),
-// 保证首个新批次不被误伤;memory 关闭时不写(对关闭用户零扰动)。
+// 保证首个新批次不被误伤;memory/personal 关闭时不写(对关闭用户零扰动)。
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// 激活水位状态:fail-closed 判别联合。
+// 有效水位必须满足 Number.isSafeInteger(since) && since > 0;
+// 空文件、非法数字、非正数、符号链接与 IO 异常均不得视为有效水位。
+// 缺失(ENOENT)与无效严格区分——禁止用 0 同时表示两种状态:
+// 0 会让守卫放行,等于水位失效(fail-open)。
+// ---------------------------------------------------------------------------
+export type SinceState =
+  | { status: "valid"; since: number }
+  | { status: "missing" }
+  | { status: "invalid"; reason: string }
+
 const sinceFile = (scopeID: MemoryScopeID) => path.join(projectDir(scopeID), ".since")
 
-export function readSince(scopeID: MemoryScopeID): number {
+export function readSinceState(scopeID: MemoryScopeID): SinceState {
+  const file = sinceFile(scopeID)
   try {
-    const f = sinceFile(scopeID)
-    if (fs.lstatSync(f).isSymbolicLink()) return 0 // 逃逸防护:拒绝跟随
-    return Number(fs.readFileSync(f, "utf8")) || 0
-  } catch {
-    return 0
+    const stat = fs.lstatSync(file) // lstat:不跟随符号链接
+    if (stat.isSymbolicLink()) return { status: "invalid", reason: "symlink" }
+    if (!stat.isFile()) return { status: "invalid", reason: "not-a-file" }
+    if (stat.size === 0) return { status: "invalid", reason: "empty" }
+    const raw = fs.readFileSync(file, "utf8").trim()
+    const value = Number(raw)
+    if (!raw || !Number.isSafeInteger(value) || value <= 0) return { status: "invalid", reason: "invalid-number" }
+    return { status: "valid", since: value }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === "ENOENT") return { status: "missing" }
+    return { status: "invalid", reason: `read-failed:${code ?? "unknown"}` }
   }
 }
 
-// 一次性写入:wx create-only,并发竞争单胜者;EEXIST(已激活)与 IO 失败
-// 静默降级为读现有值(水位缺失时 readSince=0,守卫放行——宁可多提不可漏提)
-export function ensureSince(scopeID: MemoryScopeID): number {
-  try {
-    fs.mkdirSync(projectDir(scopeID), { recursive: true })
-    const fd = fs.openSync(sinceFile(scopeID), "wx")
-    fs.writeSync(fd, String(Date.now()))
-    fs.closeSync(fd)
-  } catch {}
-  return readSince(scopeID)
+// 首次激活初始化:个人作用域跨进程锁内原子完成。
+// - 已有合法水位 → 原样返回,绝不覆盖(重启/重复调用/并发初始化幂等,
+//   多进程经锁串行化,后到者读到合法值即返回——单一有效水位)
+// - 缺失或损坏(空文件/非法内容/符号链接)→ 以当前时间原子重建:
+//   保守语义——重建时刻之前的消息全部视为存量,禁止进入个人记忆
+// - 写入走 writeFileAtomic(tmp + rename):进程在创建与写入之间异常退出
+//   只可能留下 .since.*.tmp 孤儿,不会留下空 .since;重入时锁内顺手清理
+// - 个人记忆未启用时调用方不应调用(见 worker 门控):不产生不必要的存储写入
+export function ensureSince(scopeID: MemoryScopeID): Promise<SinceState> {
+  return withProjectLock(scopeID, () => {
+    // 清理上一进程异常退出可能留下的 .since.*.tmp 孤儿(锁内独占,安全;
+    // 无论当前水位是否合法都执行)
+    try {
+      const dir = projectDir(scopeID)
+      for (const name of fs.readdirSync(dir)) {
+        if (name.startsWith(".since.") && name.endsWith(".tmp")) {
+          try {
+            fs.rmSync(path.join(dir, name), { force: true })
+          } catch {}
+        }
+      }
+    } catch {}
+    const state = readSinceState(scopeID)
+    if (state.status === "valid") return state
+    writeFileAtomic(sinceFile(scopeID), String(Date.now()))
+    return readSinceState(scopeID)
+  })
 }
 
 // 墓碑:记录已删除/已合并走的 topic 及删除时刻版本,迟到的旧批次 create/update
@@ -415,11 +463,17 @@ export async function applyActionsDetailed(
   const snapshot = batchEpoch ?? readEpoch(scopeID)
   return withProjectLock(scopeID, () => {
     if (readEpoch(scopeID) !== snapshot) {
-      return { applied: 0, rejections: actions.map((_, i) => ({ index: i, action: "?", topic: "?", reason: "scope-cleared" })) }
+      return {
+        applied: 0,
+        rejections: actions.map((_, i) => ({ index: i, action: "?", topic: "?", reason: "scope-cleared" })),
+      }
     }
     // 锁内最终守卫:真实临界区中的有效性校验(关闭/实例销毁即时生效)
     if (inLockGuard && !inLockGuard()) {
-      return { applied: 0, rejections: actions.map((_, i) => ({ index: i, action: "?", topic: "?", reason: "guard-rejected" })) }
+      return {
+        applied: 0,
+        rejections: actions.map((_, i) => ({ index: i, action: "?", topic: "?", reason: "guard-rejected" })),
+      }
     }
     let applied = 0
     const rejections: Rejection[] = []
@@ -543,7 +597,14 @@ export async function applyActionsDetailed(
         summary: summary.trim(),
         version,
       })
-      rowMap.set(actionTopic, { topic: actionTopic, type, content: content.trim(), summary: summary.trim(), version, time_updated: version })
+      rowMap.set(actionTopic, {
+        topic: actionTopic,
+        type,
+        content: content.trim(),
+        summary: summary.trim(),
+        version,
+        time_updated: version,
+      })
       // 用更新的版本合法重建后,解除墓碑
       delete tombstones[actionTopic]
       applied++
@@ -653,7 +714,10 @@ export function buildMergedInjection(
     }
     if (projectRows.length > 0) {
       sections.push(
-        budgetTrim(["# 项目记忆(当前目录)", "", ...projectRows.map(indexLine), ""].join("\n"), Math.max(1, budget - used)),
+        budgetTrim(
+          ["# 项目记忆(当前目录)", "", ...projectRows.map(indexLine), ""].join("\n"),
+          Math.max(1, budget - used),
+        ),
       )
     }
     return [
@@ -704,24 +768,26 @@ export type MemoryListItem = {
 export function list(scopeID: MemoryScopeID): MemoryListItem[] {
   try {
     const dir = topicsDir(scopeID)
-    return readRows(scopeID)
-      .map((row) => {
-        let time_updated = row.time_updated
-        try {
-          time_updated = Math.round(fs.statSync(path.join(dir, `${row.topic}.md`)).mtimeMs)
-        } catch {}
-        return {
-          topic: row.topic,
-          type: row.type,
-          content: redactSecrets(row.content),
-          summary: redactSecrets(row.summary),
-          version: row.version,
-          time_updated,
-        }
-      })
-      // 同批次写入 mtime 相同:按版本/主题名决胜,保证输出顺序确定
-      .sort((a, b) => b.time_updated - a.time_updated || b.version - a.version || a.topic.localeCompare(b.topic))
-      .map(({ topic, type, content, summary, time_updated }) => ({ topic, type, content, summary, time_updated }))
+    return (
+      readRows(scopeID)
+        .map((row) => {
+          let time_updated = row.time_updated
+          try {
+            time_updated = Math.round(fs.statSync(path.join(dir, `${row.topic}.md`)).mtimeMs)
+          } catch {}
+          return {
+            topic: row.topic,
+            type: row.type,
+            content: redactSecrets(row.content),
+            summary: redactSecrets(row.summary),
+            version: row.version,
+            time_updated,
+          }
+        })
+        // 同批次写入 mtime 相同:按版本/主题名决胜,保证输出顺序确定
+        .sort((a, b) => b.time_updated - a.time_updated || b.version - a.version || a.topic.localeCompare(b.topic))
+        .map(({ topic, type, content, summary, time_updated }) => ({ topic, type, content, summary, time_updated }))
+    )
   } catch {
     return []
   }
@@ -766,8 +832,12 @@ export function clear(scopeID: MemoryScopeID): boolean {
         } catch {}
       }
       // 清索引(重建为空)与游标
-      try { fs.rmSync(indexFile(scopeID), { force: true }) } catch {}
-      try { fs.rmSync(cursorsDir(scopeID), { recursive: true, force: true }) } catch {}
+      try {
+        fs.rmSync(indexFile(scopeID), { force: true })
+      } catch {}
+      try {
+        fs.rmSync(cursorsDir(scopeID), { recursive: true, force: true })
+      } catch {}
       // 墓碑(挡复活)+ epoch(挡在途批次)
       writeTombstones(scopeID, tombstones)
       bumpEpoch(scopeID)

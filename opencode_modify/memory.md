@@ -144,10 +144,35 @@
 
 ### 激活水位(.since)
 
-- worker 启动时一次性写入(先于本实例任何新消息产生,首个新批次不误伤);memory 关闭时不写
-- 守卫语义:批次源消息的 max time.created 早于水位 → 个人组整组丢弃(存量回填不产生个人记忆)
+- 状态为 fail-closed 判别联合:`{status:"valid",since} | {status:"missing"} | {status:"invalid",reason}`。
+  有效水位必须 `Number.isSafeInteger && > 0`;空文件/非法数字/负数/符号链接/IO 异常均为 invalid——
+  禁止用 0 同时表示缺失与失败(0 会让守卫放行,等于失效)。状态非 valid 时个人记忆一律禁写(fail-closed)。
+- 初始化:个人作用域锁内原子完成(tmp+rename),已有合法水位绝不覆盖(重启/重复/多进程并发幂等,
+  单一有效水位);损坏时以当前时间保守重建(重建前的消息全部视为存量);进程异常退出只会留下
+  `.since.*.tmp` 孤儿,重入时锁内清理。worker 启动/run 仅在 memory 与 personal 均开启时初始化。
+- 逐消息资格(P1):个人记忆来源必须是「用户消息且创建时间 ≥ 水位」。批次含激活前历史消息
+  (全部存量或新旧混合)→ 个人组整组保守禁写——模型提供的来源 ID 只能辅助校验、无法证明内容
+  语义来源,混合批次的信息隔离无法可靠保证,隐私正确性优先(混合批次仅出现在存量会话首次回填,
+  游标推进后自然恢复)。
+- 提取协议:personal 动作必带 `sourceMessageIds`(引用消息清单中「可作个人记忆来源」的用户消息 ID)。
+  程序侧校验:非空、存在于本批次、为用户消息、创建时间不早于水位;伪造/缺失/非法来源 → 该动作
+  拒绝写入(终态,计入 skipped)。项目记忆不受任何个人资格判定影响。
 - 已有记忆零迁移:任何代码路径都不读存量项目记忆做改写;跨 scope 去重靠 prompt 规则(非对称:
   个人已有则两边都不再建;项目已有且用户明确表达跨项目意图时仍建 personal 版本,旧项目记忆不动)
+
+### 守卫体系(P1)
+
+- 统一封装:`canCommitMemory = 实例存活 && !env硬关 && latestConfigEnabled && off纪元未变`;
+  `canCommitPersonalMemory = canCommitMemory && latestPersonalEnabled && personal纪元未变`。
+  commit/项目组锁内/个人组锁内三处共用同一判断源。
+- off 纪元(单调失效令牌):观测到 开→关 转换时递增,在途任务持 run 开始的快照,提交/锁内校验
+  发现纪元变化即拒绝——在途期间被关闭又重开的旧任务不得写入;关闭期间的消息由游标保留 +
+  下次自然重提重新捕获。
+- 配置状态实时性:项目配置变更机制是「写入即实例销毁」(PATCH → cfg.update → InstanceStore.dispose),
+  config.get() 在实例生命周期内经 ScopedCache 不可变,变更经销毁实例 + 重启 worker 生效——
+  teardown 置 instanceAlive=false 并中断在途 fiber,持锁中的 Effect.promise 分支由锁内守卫兜底。
+  同步缓存仍在三处刷新(worker 启动 / run 开始 / extract 持久化前 refreshGuards 权威重读):
+  覆盖 env 硬关进程内翻转(Flag 实时读)与未来可能的就地变更路径。
 
 ### 管理面
 
