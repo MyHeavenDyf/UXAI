@@ -6808,7 +6808,7 @@ onPreview={(url) => {
                         <AddonMenu
                           closeWhen={lastOpenedPopover() === "model"}
                           onOpen={() => setLastOpenedPopover("addon")}
-                          items={["skills", "assetLibrary", "designStrategy", "patternPage", "addAttachment"]}
+                          items={["skills", "assetLibrary", "designStrategy", "addAttachment"]}
                           slots={[
                             {
                               key: "designStrategy",
@@ -6826,25 +6826,9 @@ onPreview={(url) => {
                                   <span class="addon-menu-item-text">进入设计策略模式</span>
                                 </button>
                               ),
-                            },
-                            {
-                              key: "patternPage",
-                              render: ({ closeMenu }) => (
-                                <button
-                                  type="button"
-                                  class="addon-menu-item"
-                                  disabled={params.id ? activePlanForCurrentSession() !== null || activePatternSessionId() !== null : planComposerActive() || patternPageCapsuleActive()}
-                                  onClick={() => {
-                                    closeMenu()
-                                    handleOpenPatternPageConfirm()
-                                  }}
-                                >
-                                  <span class="addon-menu-item-icon"><DesignStrategyIcon /></span>
-                                  <span class="addon-menu-item-text">进入Pattern模式</span>
-                                </button>
-                              ),
-                            },
-                          ]}
+                             },
+                           ]}
+
                           selections={mentionSelections()}
                           onSelect={handleAddonSelect}
                           onDeselect={handleAddonDeselect}
@@ -7278,7 +7262,7 @@ onPreview={(url) => {
                       <AddonMenu
                         closeWhen={lastOpenedPopover() === "model"}
                         onOpen={() => setLastOpenedPopover("addon")}
-                        items={["skills", "assetLibrary", "designStrategy", "patternPage", "addAttachment"]}
+                        items={["skills", "assetLibrary", "designStrategy", "addAttachment"]}
                         slots={[
                           {
                             key: "designStrategy",
@@ -7296,25 +7280,9 @@ onPreview={(url) => {
                                 <span class="addon-menu-item-text">进入设计策略模式</span>
                               </button>
                             ),
-                          },
-                          {
-                            key: "patternPage",
-                            render: ({ closeMenu }) => (
-                              <button
-                                type="button"
-                                class="addon-menu-item"
-                                disabled={params.id ? activePlanForCurrentSession() !== null || activePatternSessionId() !== null : planComposerActive() || patternPageCapsuleActive()}
-                                onClick={() => {
-                                  closeMenu()
-                                  handleOpenPatternPageConfirm()
-                                }}
-                              >
-                                <span class="addon-menu-item-icon"><DesignStrategyIcon /></span>
-                                <span class="addon-menu-item-text">进入Pattern模式</span>
-                              </button>
-                            ),
-                          },
-                        ]}
+                           },
+                         ]}
+
                         selections={mentionSelections()}
                         onSelect={handleAddonSelect}
                         onDeselect={handleAddonDeselect}
