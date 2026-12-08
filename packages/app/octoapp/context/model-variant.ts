@@ -41,8 +41,23 @@ export function getModelRequest(selection: (AgentModel & { variant?: string }) |
   }
 }
 
-export function getModelVariantPreference(model: string | undefined, previous: string | undefined) {
-  return model ?? previous ?? "none"
+export function getModelVariantPreference(model: string | undefined, previous: string | undefined, legacy?: string) {
+  return model ?? previous ?? legacy ?? "none"
+}
+
+export function getLegacyModelVariant(input: {
+  modelPreference?: string
+  previousPreference?: string
+  previousPreferenceIsLegacy?: boolean
+  current?: AgentModel
+  saved?: AgentModel
+  variant?: string | null
+}) {
+  if (input.modelPreference !== undefined) return
+  if (input.previousPreference !== undefined && !input.previousPreferenceIsLegacy) return
+  if (!input.variant || !input.current || !input.saved) return
+  if (input.current.providerID !== input.saved.providerID || input.current.modelID !== input.saved.modelID) return
+  return input.variant
 }
 
 export function getConfiguredAgentVariant(input: { agent: Agent | undefined; model: Model | undefined }) {
@@ -56,9 +71,10 @@ export function getConfiguredAgentVariant(input: { agent: Agent | undefined; mod
 }
 
 export function resolveModelVariant(input: VariantInput) {
-  if (input.variants.length === 0) return undefined
+  const variants = getReasoningOptions(input.variants).flatMap((option) => (option.variant ? [option.variant] : []))
+  if (variants.length === 0) return undefined
   const selected = input.selected ?? "none"
-  if (input.variants.includes(selected)) return selected
+  if (variants.includes(selected)) return selected
   const rank = (value: string) => {
     if (["none", "off"].includes(value)) return 0
     if (value === "minimal") return 0.5
@@ -70,15 +86,16 @@ export function resolveModelVariant(input: VariantInput) {
   }
   const target = rank(selected) ?? 0
   return (
-    input.variants
+    variants
       .filter((value) => rank(value) !== undefined)
       .toSorted((a, b) => Math.abs(rank(a)! - target) - Math.abs(rank(b)! - target) || rank(a)! - rank(b)!)[0] ??
-    input.variants[0]
+    variants[0]
   )
 }
 
 export function cycleModelVariant(input: VariantInput) {
-  if (input.variants.length === 0) return undefined
-  const index = input.variants.indexOf(resolveModelVariant(input)!)
-  return input.variants[(index + 1) % input.variants.length]
+  const variants = getReasoningOptions(input.variants).flatMap((option) => (option.variant ? [option.variant] : []))
+  if (variants.length === 0) return undefined
+  const index = variants.indexOf(resolveModelVariant(input)!)
+  return variants[(index + 1) % variants.length]
 }

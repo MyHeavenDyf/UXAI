@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import {
   cycleModelVariant,
   getConfiguredAgentVariant,
+  getLegacyModelVariant,
   getModelRequest,
   getModelVariantPreference,
   getReasoningLabel,
@@ -10,6 +11,86 @@ import {
 } from "./model-variant"
 
 describe("model variant", () => {
+  test("migrating one model does not block the next model's old preference", () => {
+    const a = { providerID: "provider", modelID: "a" }
+    const b = { providerID: "provider", modelID: "b" }
+    const first = getLegacyModelVariant({ current: a, saved: a, variant: "high" })
+    expect(first).toBe("high")
+    const second = getLegacyModelVariant({
+      current: b,
+      saved: b,
+      variant: "low",
+      previousPreference: first,
+      previousPreferenceIsLegacy: true,
+    })
+    expect(second).toBe("low")
+    expect(getModelVariantPreference(second, first)).toBe("low")
+    expect(getModelVariantPreference(first, second)).toBe("high")
+    expect(
+      getLegacyModelVariant({
+        current: b,
+        saved: b,
+        variant: "low",
+        previousPreference: "max",
+        previousPreferenceIsLegacy: false,
+      }),
+    ).toBeUndefined()
+    expect(
+      getLegacyModelVariant({
+        current: b,
+        saved: b,
+        variant: "low",
+        modelPreference: "none",
+        previousPreference: first,
+        previousPreferenceIsLegacy: true,
+      }),
+    ).toBeUndefined()
+  })
+
+  test("migrates an old session choice only for its matching model", () => {
+    const model = { providerID: "provider", modelID: "model" }
+    const migrated = getLegacyModelVariant({ current: model, saved: model, variant: "high" })
+    expect(migrated).toBe("high")
+    expect(getModelVariantPreference(undefined, undefined, migrated)).toBe("high")
+    expect(resolveModelVariant({ variants: ["none", "high"], selected: migrated })).toBe("high")
+    expect(
+      getLegacyModelVariant({ current: { ...model, modelID: "other" }, saved: model, variant: "high" }),
+    ).toBeUndefined()
+    expect(
+      getLegacyModelVariant({ current: { ...model, providerID: "other" }, saved: model, variant: "high" }),
+    ).toBeUndefined()
+    expect(getLegacyModelVariant({ current: model, variant: "high" })).toBeUndefined()
+  })
+
+  test("legacy migration does not overwrite new preferences or turn an old default into a choice", () => {
+    const model = { providerID: "provider", modelID: "model" }
+    const old = { current: model, saved: model, variant: "high" }
+    expect(getLegacyModelVariant({ ...old, modelPreference: "none" })).toBeUndefined()
+    expect(getLegacyModelVariant({ ...old, previousPreference: "low" })).toBeUndefined()
+    expect(getLegacyModelVariant({ ...old, variant: null })).toBeUndefined()
+    expect(getLegacyModelVariant({ ...old, variant: undefined })).toBeUndefined()
+    expect(getLegacyModelVariant({ ...old, variant: "none" })).toBe("none")
+    expect(getModelVariantPreference("none", "low", "high")).toBe("none")
+    expect(getModelVariantPreference(undefined, "low", "high")).toBe("low")
+  })
+
+  test("resolution and cycling only choose levels that appear in the menu", () => {
+    const variants = ["minimal", "low", "medium", "high", "xhigh"]
+    expect(resolveModelVariant({ variants, selected: "none" })).toBe("low")
+    expect(resolveModelVariant({ variants, selected: "medium" })).toBe("low")
+    expect(resolveModelVariant({ variants, selected: "minimal" })).toBe("low")
+    expect(cycleModelVariant({ variants, selected: "low" })).toBe("high")
+    expect(cycleModelVariant({ variants, selected: "high" })).toBe("xhigh")
+    expect(cycleModelVariant({ variants, selected: "xhigh" })).toBe("low")
+    expect(resolveModelVariant({ variants: ["medium", "minimal"], selected: "none" })).toBeUndefined()
+    expect(cycleModelVariant({ variants: ["medium", "minimal"], selected: "none" })).toBeUndefined()
+    const menu = getReasoningOptions(variants).map((option) => option.variant)
+    for (const selected of ["none", "minimal", "low", "medium", "high", "max", "xhigh"]) {
+      expect(menu).toContain(resolveModelVariant({ variants, selected }))
+      expect(menu).toContain(cycleModelVariant({ variants, selected }))
+    }
+  })
+
   test("maps menu choices only to variants advertised by the model", () => {
     expect(getReasoningOptions(["none", "low", "medium", "high", "xhigh"])).toEqual([
       { label: "Off", variant: "none" },

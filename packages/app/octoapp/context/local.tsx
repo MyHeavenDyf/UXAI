@@ -9,6 +9,7 @@ import { Persist, persisted } from "@/utils/persist"
 import {
   cycleModelVariant,
   getConfiguredAgentVariant,
+  getLegacyModelVariant,
   getModelRequest,
   getModelVariantPreference,
   resolveModelVariant,
@@ -255,10 +256,33 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       })
     }
 
+    const legacyVariant = () => {
+      const item = current()
+      const key = item ? { providerID: item.provider.id, modelID: item.id } : undefined
+      return getLegacyModelVariant({
+        modelPreference: key ? models.variant.get(key) : undefined,
+        previousPreference: models.variant.preferred(),
+        previousPreferenceIsLegacy: models.variant.isLegacyPreference(),
+        current: key,
+        saved: scope()?.model,
+        variant: scope()?.variant === undefined ? scope()?.model?.variant : scope()?.variant,
+      })
+    }
+
+    createEffect(() => {
+      if (!models.ready() || !savedReady()) return
+      const item = current()
+      const preference = legacyVariant()
+      if (!item || preference === undefined) return
+      batch(() => {
+        models.variant.migrate({ providerID: item.provider.id, modelID: item.id }, preference)
+      })
+    })
+
     const selected = () => {
       const item = current()
       return getModelVariantPreference(
-        item ? models.variant.get({ providerID: item.provider.id, modelID: item.id }) : undefined,
+        (item ? models.variant.get({ providerID: item.provider.id, modelID: item.id }) : undefined) ?? legacyVariant(),
         models.variant.preferred(),
       )
     }
@@ -370,13 +394,13 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         cycle() {
           const items = this.list()
           if (items.length === 0) return
-          this.set(
-            cycleModelVariant({
-              variants: items,
-              selected: this.selected(),
-              configured: this.configured(),
-            }),
-          )
+          const next = cycleModelVariant({
+            variants: items,
+            selected: this.selected(),
+            configured: this.configured(),
+          })
+          if (next === undefined) return
+          this.set(next)
         },
       },
     }

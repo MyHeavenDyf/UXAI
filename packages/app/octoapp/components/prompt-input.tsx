@@ -16,7 +16,7 @@ import {
 } from "@/context/prompt"
 import { useLayout } from "@/context/layout"
 import { useSDK } from "@/context/sdk"
-import { getReasoningLabel } from "@/context/model-variant"
+import { getReasoningLabel, getReasoningOptions } from "@/context/model-variant"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useSync } from "@/context/sync"
 import { useComments } from "@/context/comments"
@@ -1115,7 +1115,9 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     disabled: () => props.disabled ?? working(),
   })
 
-  const variants = createMemo(() => local.model.variant.list())
+  const variants = createMemo(() =>
+    getReasoningOptions(local.model.variant.list()).flatMap((option) => option.variant ? [option.variant] : []),
+  )
   const accepting = createMemo(() => {
     const id = params.id
     if (!id) return permission.isAutoAcceptingDirectory(sdk.directory)

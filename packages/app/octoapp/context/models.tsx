@@ -28,6 +28,7 @@ type Store = {
   recent: ModelKey[]
   variant?: Record<string, string | undefined>
   reasoningPreference?: string
+  reasoningPreferenceSource?: "user" | "legacy"
 }
 
 const RECENT_LIMIT = 5
@@ -267,7 +268,13 @@ export const { use: useModels, provider: ModelsProvider } = createSimpleContext(
         get: getVariant,
         set: setVariant,
         preferred: () => store.reasoningPreference,
-        prefer: (value: string) => setStore("reasoningPreference", value),
+        isLegacyPreference: () => store.reasoningPreferenceSource === "legacy",
+        prefer: (value: string) => setStore({ reasoningPreference: value, reasoningPreferenceSource: "user" }),
+        migrate: (model: ModelKey, value: string) => {
+          setVariant(model, value)
+          if (store.reasoningPreference !== undefined) return
+          setStore({ reasoningPreference: value, reasoningPreferenceSource: "legacy" })
+        },
       },
     }
   },
