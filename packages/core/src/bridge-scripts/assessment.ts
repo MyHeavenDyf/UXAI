@@ -1,3 +1,5 @@
+import { insertAfterOpenTag, insertBeforeCloseTag } from "./insertion"
+
 /**
  * 评估 pins bridge —— 在预览 iframe 内按评审数据渲染问题 pin（od-docs/create-assessment.md:63-86）。
  *
@@ -413,17 +415,8 @@ export const ASSESSMENT_BRIDGE_SCRIPT = `<script data-od-assessment-bridge>(func
 })();</script>`
 
 export function injectAssessmentBridge(doc: string): string {
-  if (/<head[^>]*>/i.test(doc)) {
-    doc = doc.replace(/<head[^>]*>/i, (m) => m + '<style>' + ASSESSMENT_PIN_CSS + '</style>')
-  } else if (/<body[^>]*>/i.test(doc)) {
-    doc = doc.replace(/<body[^>]*>/i, (m) => '<style>' + ASSESSMENT_PIN_CSS + '</style>' + m)
-  }
+  const styleTag = '<style>' + ASSESSMENT_PIN_CSS + '</style>'
+  doc = insertAfterOpenTag(doc, "head", styleTag) ?? insertAfterOpenTag(doc, "body", styleTag) ?? doc
 
-  if (/<\/body>/i.test(doc)) {
-    doc = doc.replace(/<\/body>/i, ASSESSMENT_BRIDGE_SCRIPT + '</body>')
-  } else {
-    doc = doc + ASSESSMENT_BRIDGE_SCRIPT
-  }
-
-  return doc
+  return insertBeforeCloseTag(doc, "body", ASSESSMENT_BRIDGE_SCRIPT) ?? doc + ASSESSMENT_BRIDGE_SCRIPT
 }
