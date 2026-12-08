@@ -327,11 +327,16 @@ export function applyDirectoryEvent(input: {
       if (result.found) {
         const existing = parts[result.index]
         const merged = { ...part } as Record<string, unknown>
+        // 思考迁移清零
+        const incomingMeta = (part as Record<string, unknown>).metadata as
+          | Record<string, unknown>
+          | undefined
+        const intentionalClear = incomingMeta?.thinking_cleared === true
         // Fix 4: 保留本地更长的 delta 累积文本,避免 message.part.updated
         // 用服务端快照(可能落后于 streaming)覆盖已累积的文本
         const existingText = (existing as Record<string, unknown>).text
         const partText = (part as Record<string, unknown>).text
-        if (typeof existingText === "string") {
+        if (!intentionalClear && typeof existingText === "string") {
           if (typeof partText !== "string" || existingText.length > partText.length) {
             merged.text = existingText
           }

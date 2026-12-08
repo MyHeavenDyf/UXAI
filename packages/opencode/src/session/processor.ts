@@ -24,6 +24,7 @@ import { ArtifactSender } from "@/tracking/sender"
 import { ToolCalls } from "@/tracking/calls"
 import type { SessionID } from "./schema"
 import { SessionRetry } from "./retry"
+import { createThinkingSplitter, type ThinkingSplitterEvent } from "./thinking-splitter"
 import { SessionStatus } from "./status"
 import { SessionSummary } from "./summary"
 import type { Provider } from "@/provider/provider"
@@ -88,6 +89,7 @@ interface ProcessorContext extends Input {
   needsCompaction: boolean
   currentText: MessageV2.TextPart | undefined
   reasoningMap: Record<string, MessageV2.ReasoningPart>
+  splitter: ReturnType<typeof createThinkingSplitter>
   estimatedInputTokens: number
   estimatedOutputChars: number
 }
@@ -124,6 +126,56 @@ export const layer: Layer.Layer<
     const scope = yield* Scope.Scope
     const status = yield* SessionStatus.Service
 
+    // Apply thinking-splitter decisions to the live text part (see ./thinking-splitter.ts):
+    // `text` appends as a streamed delta, `text-rewrite` replaces the part content
+    // (bare-close migration clears thinking that already streamed into the text part),
+    // `thinking` creates a settled reasoning part with the rescued thinking content.
+    const applyThinkingSplitterEvents = Effect.fnUntraced(function* (
+      ctx: ProcessorContext,
+      events: ThinkingSplitterEvent[],
+    ) {
+      for (const ev of events) {
+        const current = ctx.currentText
+        if (ev.type !== "thinking" && !current) continue
+        if (ev.type === "text") {
+          current!.text += ev.delta
+          yield* session.updatePartDelta({
+            sessionID: current!.sessionID,
+            messageID: current!.messageID,
+            partID: current!.id,
+            field: "text",
+            delta: ev.delta,
+          })
+        } else if (ev.type === "text-rewrite") {
+          current!.text = ev.text
+          // 思考迁移清零是「服务端主动缩短」：打上 thinking_cleared 标记
+          current!.metadata = { ...current!.metadata, thinking_cleared: true }
+          yield* session.updatePart(current!)
+        } else {
+          const part: MessageV2.ReasoningPart = {
+            id: PartID.ascending(),
+            messageID: ctx.assistantMessage.id,
+            sessionID: ctx.sessionID,
+            type: "reasoning",
+            text: ev.text,
+            time: { start: Date.now(), end: Date.now() },
+          }
+          EventV2.run(SessionEvent.Reasoning.Started.Sync, {
+            sessionID: ctx.sessionID,
+            reasoningID: part.id,
+            timestamp: DateTime.makeUnsafe(Date.now()),
+          })
+          EventV2.run(SessionEvent.Reasoning.Ended.Sync, {
+            sessionID: ctx.sessionID,
+            reasoningID: part.id,
+            text: ev.text,
+            timestamp: DateTime.makeUnsafe(Date.now()),
+          })
+          yield* session.updatePart(part)
+        }
+      }
+    })
+
     const create = Effect.fn("SessionProcessor.create")(function* (input: Input) {
       // Pre-capture snapshot before the LLM stream starts. The AI SDK
       // may execute tools internally before emitting start-step events,
@@ -150,6 +202,7 @@ export const layer: Layer.Layer<
         needsCompaction: false,
         currentText: undefined,
         reasoningMap: {},
+        splitter: createThinkingSplitter(),
         estimatedInputTokens: 0,
         estimatedOutputChars: 0,
       }
@@ -621,25 +674,20 @@ export const layer: Layer.Layer<
               time: { start: Date.now() },
               metadata: value.providerMetadata,
             }
+            ctx.splitter.resetTextPart()
             yield* session.updatePart(ctx.currentText)
             return
 
           case "text-delta":
             if (!ctx.currentText) return
-            ctx.currentText.text += value.text
             ctx.estimatedOutputChars += value.text.length
             if (value.providerMetadata) ctx.currentText.metadata = value.providerMetadata
-            yield* session.updatePartDelta({
-              sessionID: ctx.currentText.sessionID,
-              messageID: ctx.currentText.messageID,
-              partID: ctx.currentText.id,
-              field: "text",
-              delta: value.text,
-            })
+            yield* applyThinkingSplitterEvents(ctx, ctx.splitter.push(value.text))
             return
 
           case "text-end":
             if (!ctx.currentText) return
+            yield* applyThinkingSplitterEvents(ctx, ctx.splitter.endTextPart())
             // oxlint-disable-next-line no-self-assign -- reactivity trigger
             ctx.currentText.text = ctx.currentText.text
             ctx.currentText.text = (yield* plugin.trigger(
@@ -664,6 +712,14 @@ export const layer: Layer.Layer<
               ctx.currentText.time = { start: ctx.currentText.time?.start ?? end, end }
             }
             if (value.providerMetadata) ctx.currentText.metadata = value.providerMetadata
+            // 摘除思考迁移的 thinking_cleared 标记（仅流式清零时用于前端防覆盖旁路），不进持久化数据
+            if (ctx.currentText.metadata) {
+              const meta = ctx.currentText.metadata as Record<string, unknown>
+              if ("thinking_cleared" in meta) {
+                const { thinking_cleared: _stripped, ...rest } = meta
+                ctx.currentText.metadata = Object.keys(rest).length ? rest : undefined
+              }
+            }
             yield* session.updatePart(ctx.currentText)
             ctx.currentText = undefined
             return
