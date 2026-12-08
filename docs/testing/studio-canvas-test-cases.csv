@@ -1,0 +1,284 @@
+﻿"用例编号","模块","优先级","前置条件","测试步骤","预期结果","待评审依赖","脚本类型","测试脚本","测试名称过滤","执行命令","剩余人工验收","执行状态"
+"NC-001","入口与画布管理","P1","隔离测试项目；真实 Studio 首页与已保存画布；具备对话和画布访问权限","首次进入 Studio，切换“对话/画布”页签","默认页签符合 D1；切换本身不创建会话或生成任务","D1","人工验收脚本","packages/app/script/studio-canvas/browser.spec.ts
+packages/app/script/studio-canvas/run.ts --manual/--record","","cd packages/app && bun run script/studio-canvas/run.ts --case 001","在真实 Studio 首页核对默认对话、页签切换、会话及任务计数。D1 待评审。","浏览器/人工验收待完成"
+"NC-002","入口与画布管理","P0","隔离测试项目；真实 Studio 首页与已保存画布；具备对话和画布访问权限","点击“新建画布”","进入独立空画布，展示点阵与“双击画布开启创作”；无示例节点和生成任务","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/browser.spec.ts
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: NC-002","cd packages/app && bun run script/studio-canvas/run.ts --case 002","在真实首页点击新建画布，核对路由与应用外壳。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-003","入口与画布管理","P0","隔离测试项目；真实 Studio 首页与已保存画布；具备对话和画布访问权限","在画布首页输入提示词并发送","新建画布及图片节点，准确带入提示词和设置，提交一次生成","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: homepage image generation imports","cd packages/app && bun run script/studio-canvas/run.ts --case 003","从真实首页输入并发送，核对首页至画布路由迁移。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-004","入口与画布管理","P1","隔离测试项目；真实 Studio 首页与已保存画布；具备对话和画布访问权限","首页提示词为空或仅空白时发送","提示补充内容或禁用发送；不误建生成任务","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: NC-004","cd packages/app && bun run script/studio-canvas/run.ts --case 004","真实首页验证空白发送；组件脚本验证节点空白发送。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-005","入口与画布管理","P1","隔离测试项目；真实 Studio 首页与已保存画布；具备对话和画布访问权限","打开最近画布卡片及“更多”","按 D2 展示真实数据；进入对应画布或列表，无固定示例冒充历史","D2","自动化","packages/app/octoapp/pages/studio/board/studio-board-recent.test.tsx
+packages/app/octoapp/pages/studio/board/studio-board-gallery.test.tsx","recent: recent boards show
+gallery: board gallery loads more","cd packages/app && bun run script/studio-canvas/run.ts --case 005","","本轮自动化验收通过"
+"NC-006","入口与画布管理","P0","隔离测试项目；真实 Studio 首页与已保存画布；具备对话和画布访问权限","从侧栏、置顶、分组、深链打开同一画布","均恢复同一画布及原有内容，不进入对话或创建副本","","自动化及人工","packages/opencode/test/studio/studio-board.test.ts
+packages/app/script/studio-canvas/run.ts --manual/--record","server: type filtering precedes pagination","cd packages/app && bun run script/studio-canvas/run.ts --case 006","从侧栏、置顶、分组、深链分别打开同一画布核对 ID。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-007","入口与画布管理","P1","隔离测试项目；真实 Studio 首页与已保存画布；具备对话和画布访问权限","在画布顶部切换另一画布，再新建画布","当前画布按保存规则处理；目标画布、标题与内容对应，新画布为空","","自动化","packages/app/octoapp/pages/studio/board/studio-board-header.test.tsx
+packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","header: board menu loads pages
+dom: switching to .* waits for current card edits
+dom: a failed save prevents board switching","cd packages/app && bun run script/studio-canvas/run.ts --case 007","","本轮自动化验收通过"
+"NC-008","入口与画布管理","P1","隔离测试项目；真实 Studio 首页与已保存画布；具备对话和画布访问权限","从首页进入画布后点击返回","返回合理来源页面；从首页退出后保持画布页签，普通对话草稿保留","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-header.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","header: board menu loads pages","cd packages/app && bun run script/studio-canvas/run.ts --case 008","真实首页进入再返回，核对来源页签及对话草稿保留。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-009","入口与画布管理","P1","隔离测试项目；真实 Studio 首页与已保存画布；具备对话和画布访问权限","双击画布名，分别按 Enter、失焦、Esc 确认/取消","有效改名保存；空白保留原名；取消不误保存；失败有提示","","自动化","packages/app/octoapp/pages/studio/board/studio-board-header.test.tsx","header: board title selects all text","cd packages/app && bun run script/studio-canvas/run.ts --case 009","","本轮自动化验收通过"
+"NC-010","入口与画布管理","P1","隔离测试项目；真实 Studio 首页与已保存画布；具备对话和画布访问权限","折叠/展开对话与画布分类，触发分页、刷新及加载失败","分类、游标独立；折叠状态不被后台更新打断；重试不重复、不漏项","","自动化及人工","packages/app/octoapp/pages/studio/studio-session-sections.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","sections: collapse and expand|pagination cursors independent|board list HTTP failures","cd packages/app && bun run script/studio-canvas/run.ts --case 010","重进应用核对各分类折叠记忆及后台更新不自动展开。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-011","缩放平移与选择","P0","包含分散节点和连线的测试画布；鼠标、Magic Mouse、触控板及 Windows 设备按用例准备","在不同位置用 ⌘/Ctrl＋滚轮、触控板捏合缩放","以光标/手势锚点缩放；节点、连线同步，百分比更新；浏览器页面不缩放","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: canvas wheel pans|trackpad wheel bursts","cd packages/app && bun run script/studio-canvas/run.ts --case 011","实机核对锚点稳定、原生捏合与浏览器页面缩放未变。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-012","缩放平移与选择","P0","包含分散节点和连线的测试画布；鼠标、Magic Mouse、触控板及 Windows 设备按用例准备","不按修饰键，使用普通滚轮、触控板横纵滑动","平移画布，不误缩放；方向与输入一致","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: canvas wheel pans","cd packages/app && bun run script/studio-canvas/run.ts --case 012","","本轮自动化验收通过"
+"NC-013","缩放平移与选择","P1","包含分散节点和连线的测试画布；鼠标、Magic Mouse、触控板及 Windows 设备按用例准备","点击缩放“＋/－”","分别乘以 1.25/0.8，以画布中心缩放；允许显示取整","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: zoom controls expose presets","cd packages/app && bun run script/studio-canvas/run.ts --case 013","","本轮自动化验收通过"
+"NC-014","缩放平移与选择","P1","包含分散节点和连线的测试画布；鼠标、Magic Mouse、触控板及 Windows 设备按用例准备","连续缩放至上下限，再继续操作","限制在 2%～3000%；无越界、空白异常或失控","D7","自动化及人工","packages/core/test/studio-board.test.ts
+packages/app/octoapp/pages/studio/board/studio-board-state.test.ts
+packages/app/script/studio-canvas/run.ts --manual/--record","rules: board documents .* zoom
+state: wheel uses physical distance","cd packages/app && bun run script/studio-canvas/run.ts --case 014","实机在 2%/3000% 边界持续操作检查渲染。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-015","缩放平移与选择","P1","包含分散节点和连线的测试画布；鼠标、Magic Mouse、触控板及 Windows 设备按用例准备","切换 50%/100%/200%，执行适应全部节点","比例正确；适应后全部节点可见，最大比例按约定不超过 100%","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: zoom controls expose presets","cd packages/app && bun run script/studio-canvas/run.ts --case 015","真实浏览器核对适应后所有节点完整可见。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-016","缩放平移与选择","P1","包含分散节点和连线的测试画布；鼠标、Magic Mouse、触控板及 Windows 设备按用例准备","使用空格拖动、中键拖动，并在过程中失焦","正常平移；释放或失焦后退出临时平移状态，不出现“粘住”","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: board pan gestures|holding Space pans until","cd packages/app && bun run script/studio-canvas/run.ts --case 016","","本轮自动化验收通过"
+"NC-017","缩放平移与选择","P0","包含分散节点和连线的测试画布；鼠标、Magic Mouse、触控板及 Windows 设备按用例准备","Shift 点选多个节点，再拖动其中一个","多选不重复计入；节点按相同位移整体移动，相对位置不变","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: NC-017","cd packages/app && bun run script/studio-canvas/run.ts --case 017","","本轮自动化验收通过"
+"NC-018","缩放平移与选择","P0","包含分散节点和连线的测试画布；鼠标、Magic Mouse、触控板及 Windows 设备按用例准备","从四个方向框选，分别仅相交节点边缘、完全包围及未相交","相交节点被选中；未相交节点不选；框选结束不立即清空选区","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: board selection preserves|board selection marquee","cd packages/app && bun run script/studio-canvas/run.ts --case 018","浏览器中补验四向框选仅边缘相交及未相交节点。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-019","缩放平移与选择","P1","包含分散节点和连线的测试画布；鼠标、Magic Mouse、触控板及 Windows 设备按用例准备","开启选区及浮层后点击空白；另在右键菜单打开时点击空白","普通空白点击清除选中与浮层；关闭右键菜单时按菜单规则保留选区","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: board selection preserves|NC-061","cd packages/app && bun run script/studio-canvas/run.ts --case 019","打开所有浮层后点空白，核对逐层关闭及选区保持例外。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-020","缩放平移与选择","P2","包含分散节点和连线的测试画布；鼠标、Magic Mouse、触控板及 Windows 设备按用例准备","开关小地图，移动节点、平移缩放、删除节点","灰块与视野框同步；不展示已删除节点；不提供小地图导航","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: NC-020","cd packages/app && bun run script/studio-canvas/run.ts --case 020","浏览器核对小地图视野框随平移缩放实时变化。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-021","节点与输入浮层","P0","空白、图片、视频节点；可用模型权限；中文输入法","双击空白，分别创建图片、视频节点","弹出添加菜单；选择后在指定位置附近创建并选中，不自动生成","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: NC-021","cd packages/app && bun run script/studio-canvas/run.ts --case 021","","本轮自动化验收通过"
+"NC-022","节点与输入浮层","P1","空白、图片、视频节点；可用模型权限；中文输入法","平移、缩放后，在四角双击创建；通过左侧工具栏创建","屏幕坐标转换正确；菜单避让不改变创建落点；工具栏在当前视野内创建","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: creation stays at its anchor","cd packages/app && bun run script/studio-canvas/run.ts --case 022","浏览器在缩放/平移后的四角检查创建坐标及菜单避让。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-023","节点与输入浮层","P1","空白、图片、视频节点；可用模型权限；中文输入法","在同一位置连续创建节点","按规则错位，节点可识别；保持当前缩放，不意外适应全部","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: creation stays at its anchor","cd packages/app && bun run script/studio-canvas/run.ts --case 023","","本轮自动化验收通过"
+"NC-024","节点与输入浮层","P1","空白、图片、视频节点；可用模型权限；中文输入法","双击节点名，输入中文、英文、符号、空白、200/201 字符","正常改名；空白保留原名；长度按 D7 处理，不破坏布局；重名策略待确认","D7","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/core/test/studio-canvas-review.test.ts
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: NC-024
+review: NC-024","cd packages/app && bun run script/studio-canvas/run.ts --case 024","重名策略待产品确认，脚本不假定必须唯一。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-025","节点与输入浮层","P0","空白、图片、视频节点；可用模型权限；中文输入法","分别移动不足 5px、超过 5px；在不同缩放下重复","轻微移动按点击处理；超过门槛才拖动；门槛按屏幕像素判断，无强制吸附","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: node drags require five screen pixels","cd packages/app && bun run script/studio-canvas/run.ts --case 025","","本轮自动化验收通过"
+"NC-026","节点与输入浮层","P1","空白、图片、视频节点；可用模型权限；中文输入法","悬停、选中、拖动节点，再移出鼠标","加号与选中态按状态显示；拖动时加号隐藏；移出不关闭正在编辑的输入框","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: card drags hide the composer","cd packages/app && bun run script/studio-canvas/run.ts --case 026","浏览器核对悬停加号、拖动隐藏与移出保持输入框。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-027","节点与输入浮层","P0","空白、图片、视频节点；可用模型权限；中文输入法","交替选择 A/B 节点，分别编辑提示词与参数，再多选","全局最多一个输入浮层；各节点草稿独立恢复；多选隐藏单卡输入","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: NC-027","cd packages/app && bun run script/studio-canvas/run.ts --case 027","","本轮自动化验收通过"
+"NC-028","节点与输入浮层","P1","空白、图片、视频节点；可用模型权限；中文输入法","修改比例、数量及自定义 W/H，覆盖缺边、0、负数和模型不支持尺寸","合法设置联动并保存；空节点形状跟随比例；非法尺寸明确拦截或按约定回退","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: valid custom sizes resize|switching a .* custom size|legacy invalid custom drafts","cd packages/app && bun run script/studio-canvas/run.ts --case 028","","本轮自动化验收通过"
+"NC-029","节点与输入浮层","P1","空白、图片、视频节点；可用模型权限；中文输入法","展开模型、图片设置、@ 引用，再切换模型","权限与模型能力正确；引用入口按能力显示；参数属于当前节点，不串到其他节点","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: board model menu reads|board mention popup matches|NC-027","cd packages/app && bun run script/studio-canvas/run.ts --case 029","","本轮自动化验收通过"
+"NC-030","节点与输入浮层","P0","空白、图片、视频节点；可用模型权限；中文输入法","输入中文组合文本；在输入框、参数框中按 Delete、空格、复制粘贴、撤销、发送快捷键","只影响文本编辑；不误删、移动节点；输入法确认不误触发发送","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: NC-030|ignore shortcuts while typing","cd packages/app && bun run script/studio-canvas/run.ts --case 030","实机使用中文输入法检查组合确认不发送。合成事件不代表 IME 验收。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-031","连线与参考图","P0","图片 A/B/C、空白节点、视频及素材节点；多图来源；可查看任务快照","从左右加号分别连接已有节点，并反向拖动建立同类连接","建立时按水平中心判断上下游；图片来源合法；端点位于左右中点","D8","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: completed edges reach","cd packages/app && bun run script/studio-canvas/run.ts --case 031","浏览器分别从左右加号连接既有节点、反向拖动，核对上下游判定。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-032","连线与参考图","P0","图片 A/B/C、空白节点、视频及素材节点；多图来源；可查看任务快照","建立 A→B 后将 A 移到 B 右侧，再整理节点","既有引用方向保持，不因移动或整理自动反转","D8","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/core/test/studio-canvas-review.test.ts","dom: NC-032
+review: NC-032","cd packages/app && bun run script/studio-canvas/run.ts --case 032","","本轮自动化验收通过"
+"NC-033","连线与参考图","P1","图片 A/B/C、空白节点、视频及素材节点；多图来源；可查看任务快照","单击左右加号；拖线不足/超过约 6px 后落空","单击弹创建菜单；达到拖线门槛后显示虚线；落空菜单打开期间保留预连接","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: NC-033","cd packages/app && bun run script/studio-canvas/run.ts --case 033","浏览器补验不足/超过 6px 的拖线门槛和落空。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-034","连线与参考图","P0","图片 A/B/C、空白节点、视频及素材节点；多图来源；可查看任务快照","从预连接菜单创建上游/下游，或按 Esc、点空白取消","新节点与角色正确；上游仅允许图片；取消无残线、孤立节点和任务","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: NC-034|last-frame plus keeps","cd packages/app && bun run script/studio-canvas/run.ts --case 034","浏览器补验落空菜单创建上下游及点击空白取消。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-035","连线与参考图","P1","图片 A/B/C、空白节点、视频及素材节点；多图来源；可查看任务快照","拖线经过合法/非法目标，在边缘和不同缩放下释放","合法目标有高亮与提示；非法目标不可连接；命中区与视觉位置一致","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: X6 rejects references","cd packages/app && bun run script/studio-canvas/run.ts --case 035","浏览器补验不同缩放下合法/非法目标命中、高亮和边缘释放。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-036","连线与参考图","P0","图片 A/B/C、空白节点、视频及素材节点；多图来源；可查看任务快照","连接自身、重复边、正反双边、A→B→C→A 长环","均按 D8 拦截并给出原因；图文档不出现重复或循环关系","D8","自动化","packages/core/test/studio-canvas-review.test.ts","review: NC-036","cd packages/app && bun run script/studio-canvas/run.ts --case 036","","本轮自动化验收通过"
+"NC-037","连线与参考图","P0","图片 A/B/C、空白节点、视频及素材节点；多图来源；可查看任务快照","图片分别连接图片/视频；尝试视频输出、连接上传素材或拆出素材节点","合法关系可建立；视频不提供图片输出；素材原节点不接受不合法输入","","自动化","packages/app/octoapp/pages/studio/board/studio-board-state.test.ts
+packages/core/test/studio-board-edit.test.ts
+packages/opencode/test/studio/studio-board.test.ts","state: rejects self, duplicates
+edit: empty upstream nodes
+server: result assets reference","cd packages/app && bun run script/studio-canvas/run.ts --case 037","","本轮自动化验收通过"
+"NC-038","连线与参考图","P0","图片 A/B/C、空白节点、视频及素材节点；多图来源；可查看任务快照","空白图片连接下游，再让上游生成成功；上游失败但有历史有效图","按 D4 保留待就绪连线；无图时禁止下游发送；就绪后可用；失败占位不当作参考图","D4","自动化及人工","packages/opencode/test/studio/studio-board.test.ts
+packages/app/octoapp/pages/studio/board/studio-board-state.test.ts
+packages/app/script/studio-canvas/run.ts --manual/--record","server: pending upstream references
+state: latest failure preserves","cd packages/app && bun run script/studio-canvas/run.ts --case 038","上游由空白转成功后补验下游禁用自动解除，且不自动生成。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-039","连线与参考图","P0","图片 A/B/C、空白节点、视频及素材节点；多图来源；可查看任务快照","一个来源连接多个下游；多个来源接入同一目标，覆盖模型上限 N−1/N/N＋1","分支引用正确；超限明确阻止发送，不静默截断；切模型后重新校验","D7","自动化及人工","packages/core/test/studio-canvas-review.test.ts
+packages/app/script/studio-canvas/run.ts --manual/--record","review: NC-039","cd packages/app && bun run script/studio-canvas/run.ts --case 039","浏览器补验分支连线、切模型后的超限提示。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-040","连线与参考图","P0","图片 A/B/C、空白节点、视频及素材节点；多图来源；可查看任务快照","A 当前图 a1→B，提交 B1；A 切换 a2；查看 B1、发送 B2，再移除草稿连线","B1 固定 a1；B2 使用 a2；移除只影响后续草稿；均不自动执行下游","","自动化","packages/core/test/studio-canvas-review.test.ts
+packages/app/octoapp/pages/studio/board/studio-board-state.test.ts","review: NC-040
+state: new draft references follow","cd packages/app && bun run script/studio-canvas/run.ts --case 040","","本轮自动化验收通过"
+"NC-041","多图历史与全屏查看","P1","包含 1/2/4 张及多个成功任务的节点；历史结果媒体可读取","节点分别产生 1/2/4 张图片","默认只显示一张；多图入口和数量正确，不默认铺开全部结果","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: NC-041","cd packages/app && bun run script/studio-canvas/run.ts --case 041","","本轮自动化验收通过"
+"NC-042","多图历史与全屏查看","P1","包含 1/2/4 张及多个成功任务的节点；历史结果媒体可读取","打开、关闭历史面板，点击面板内部及外部空白","两列历史展示正确；与输入浮层互斥；内部点击不误关闭，空白点击按规则收起","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: NC-042","cd packages/app && bun run script/studio-canvas/run.ts --case 042","浏览器补验两列布局、内部点击和空白收起。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-043","多图历史与全屏查看","P0","包含 1/2/4 张及多个成功任务的节点；历史结果媒体可读取","点击不同历史图片作为当前图","主节点、当前图标签与高亮同步；普通下游草稿引用跟随更新","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/octoapp/pages/studio/board/studio-board-state.test.ts","dom: NC-043
+state: new draft references follow","cd packages/app && bun run script/studio-canvas/run.ts --case 043","","本轮自动化验收通过"
+"NC-044","多图历史与全屏查看","P1","包含 1/2/4 张及多个成功任务的节点；历史结果媒体可读取","单节点连续成功生成多次，并使结果乱序到达或重复推送","历史合并多个任务结果；顺序稳定，重复结果不重复计数","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: NC-044","cd packages/app && bun run script/studio-canvas/run.ts --case 044","补验重复任务推送的去重；已覆盖任务成员顺序和反序响应对象。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-045","多图历史与全屏查看","P1","包含 1/2/4 张及多个成功任务的节点；历史结果媒体可读取","单张“添加至画布”，连续添加且右侧已有障碍","原节点保留；新素材在右侧约 90px 起纵向寻找空位，不覆盖已有节点","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: NC-045","cd packages/app && bun run script/studio-canvas/run.ts --case 045","","本轮自动化验收通过"
+"NC-046","多图历史与全屏查看","P1","包含 1/2/4 张及多个成功任务的节点；历史结果媒体可读取","执行“全部添加至画布”","各结果拆成独立素材节点，在原节点下方横排；收起历史与选区并适应视野","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: history fullscreen traps focus","cd packages/app && bun run script/studio-canvas/run.ts --case 046","浏览器核对下方横排实际位置与适应视野。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-047","多图历史与全屏查看","P0","包含 1/2/4 张及多个成功任务的节点；历史结果媒体可读取","拆出生成结果后尝试取消、重启、续创","仅引用媒体，不取得原任务控制权；续创使用新下游节点","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/opencode/test/studio/studio-board.test.ts","dom: history extraction creates
+server: result assets reference","cd packages/app && bun run script/studio-canvas/run.ts --case 047","","本轮自动化验收通过"
+"NC-048","多图历史与全屏查看","P1","包含 1/2/4 张及多个成功任务的节点；历史结果媒体可读取","历史进入全屏网格，点单图，再逐级关闭","网格→单图→网格→关闭层级正确；原画布和当前图不被误改","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: history fullscreen traps focus","cd packages/app && bun run script/studio-canvas/run.ts --case 048","","本轮自动化验收通过"
+"NC-049","多图历史与全屏查看","P1","包含 1/2/4 张及多个成功任务的节点；历史结果媒体可读取","使用 Tab/Shift＋Tab/Esc 操作全屏历史和单图","焦点保持在当前模态内；关闭后恢复触发位置，不误操作背景画布","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: history fullscreen traps focus","cd packages/app && bun run script/studio-canvas/run.ts --case 049","","本轮自动化验收通过"
+"NC-050","多图历史与全屏查看","P1","包含 1/2/4 张及多个成功任务的节点；历史结果媒体可读取","打开历史“更多”与生成输入详情，切换不同来源任务","展示所选任务实际提示词、参数及参考快照，不显示最新草稿冒充历史输入","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: NC-050","cd packages/app && bun run script/studio-canvas/run.ts --case 050","补验多个不同任务间切换生成输入详情。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-051","编组与整理","P1","至少三个不同尺寸节点，含内外连线和已编组成员","分别选择 0/1/2/多个节点","仅满足条件时展示创建编组和整理操作；操作条锚定选区","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: NC-051","cd packages/app && bun run script/studio-canvas/run.ts --case 051","","本轮自动化验收通过"
+"NC-052","编组与整理","P0","至少三个不同尺寸节点，含内外连线和已编组成员","多选后创建编组","所选成员进入同一组；外框包住成员并外扩约 18px；创建后选中编组","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: NC-052","cd packages/app && bun run script/studio-canvas/run.ts --case 052","","本轮自动化验收通过"
+"NC-053","编组与整理","P1","至少三个不同尺寸节点，含内外连线和已编组成员","多次创建编组，尝试将已有组成员加入另一组或嵌套编组","按当前单层规则处理；成员不重复归组，无非法嵌套","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/opencode/test/studio/studio-canvas-review.test.ts","dom: NC-053
+storage: NC-053","cd packages/app && bun run script/studio-canvas/run.ts --case 053","","本轮自动化验收通过"
+"NC-054","编组与整理","P1","至少三个不同尺寸节点，含内外连线和已编组成员","双击编组名，提交正常、空白、超长名称","有效名称保存；空白保留原名；长度与 D7 一致","D7","自动化","packages/core/test/studio-canvas-review.test.ts
+packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","review: NC-054
+dom: group renaming appears","cd packages/app && bun run script/studio-canvas/run.ts --case 054","","本轮自动化验收通过"
+"NC-055","编组与整理","P0","至少三个不同尺寸节点，含内外连线和已编组成员","从编组空白处和名称处拖动","所有成员按相同位移移动，内部和外部连线实时跟随","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: dragging group whitespace moves","cd packages/app && bun run script/studio-canvas/run.ts --case 055","浏览器补验拖蓝色组名及内外连线实时跟随。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-056","编组与整理","P0","至少三个不同尺寸节点，含内外连线和已编组成员","选中编组后拖动某个成员，移至组边界外","只移动该成员；组框自动伸缩，其他成员不跟随","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: node drags require five screen pixels","cd packages/app && bun run script/studio-canvas/run.ts --case 056","浏览器补验成员移出组框后的实时伸缩。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-057","编组与整理","P1","至少三个不同尺寸节点，含内外连线和已编组成员","解除编组","仅移除组容器；节点、位置、连线和媒体保留","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: NC-057","cd packages/app && bun run script/studio-canvas/run.ts --case 057","","本轮自动化验收通过"
+"NC-058","编组与整理","P1","至少三个不同尺寸节点，含内外连线和已编组成员","对乱序且尺寸不同的节点执行水平整理","按原横向顺序排成一行，边界间距 40px；完成后适应视野","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: NC-058","cd packages/app && bun run script/studio-canvas/run.ts --case 058","","本轮自动化验收通过"
+"NC-059","编组与整理","P1","至少三个不同尺寸节点，含内外连线和已编组成员","对乱序且尺寸不同的节点执行垂直整理","按原纵向顺序排成一列，边界间距 36px；完成后适应视野","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: NC-059","cd packages/app && bun run script/studio-canvas/run.ts --case 059","","本轮自动化验收通过"
+"NC-060","编组与整理","P0","至少三个不同尺寸节点，含内外连线和已编组成员","删除单个组成员、全部成员，以及直接删除编组","成员、组框与连线同步清理；删除编组按规则删除成员；可通过撤销恢复","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/opencode/test/studio/studio-board.test.ts
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: NC-060
+server: deleted task cards require","cd packages/app && bun run script/studio-canvas/run.ts --case 060","补验仅删部分成员与删空组清理，并逐项撤销。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-061","右键复制粘贴与撤销","P1","可编辑节点、完整及部分编组、内部及外部连线；活动和终态任务","右键未选节点、多选内节点、编组、空白","作用范围正确；右键不触发拖动或框选；菜单显示快捷键和禁用态","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: NC-061","cd packages/app && bun run script/studio-canvas/run.ts --case 061","补验右键未选节点、编组和菜单关闭时保留选区。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-062","右键复制粘贴与撤销","P1","可编辑节点、完整及部分编组、内部及外部连线；活动和终态任务","无选区、无复制内容、无媒体、无撤销记录时检查菜单","对应操作置灰且不可执行；边缘菜单完整可见","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: NC-062","cd packages/app && bun run script/studio-canvas/run.ts --case 062","浏览器四角检查菜单尺寸和避让。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-063","右键复制粘贴与撤销","P0","可编辑节点、完整及部分编组、内部及外部连线；活动和终态任务","复制选区，包含内部边、指向外部的边及完整/部分编组","仅复制选区内部关系；不带外部悬空连线；编组成员合法","","自动化","packages/core/test/studio-canvas-review.test.ts","review: NC-063","cd packages/app && bun run script/studio-canvas/run.ts --case 063","","本轮自动化验收通过"
+"NC-064","右键复制粘贴与撤销","P1","可编辑节点、完整及部分编组、内部及外部连线；活动和终态任务","在节点上或用快捷键连续粘贴，再在空白右键粘贴","普通粘贴依次偏移 40/80px；空白粘贴左上角对齐落点；新节点被选中","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: NC-064","cd packages/app && bun run script/studio-canvas/run.ts --case 064","","本轮自动化验收通过"
+"NC-065","右键复制粘贴与撤销","P0","可编辑节点、完整及部分编组、内部及外部连线；活动和终态任务","复制生成节点、派生结果、视频固定帧节点","新 ID 独立；不继承原任务历史和控制权；内部固定引用正确重映射","","自动化","packages/core/test/studio-board-edit.test.ts
+packages/opencode/test/studio/studio-board.test.ts","edit: copy remaps|copies of generated
+server: copied generation cards","cd packages/app && bun run script/studio-canvas/run.ts --case 065","","本轮自动化验收通过"
+"NC-066","右键复制粘贴与撤销","P0","可编辑节点、完整及部分编组、内部及外部连线；活动和终态任务","分别撤销移动、新建、连线、粘贴、删除、编组、解组、整理、全部添加","每种操作恢复编辑前状态；一次批量操作按一次撤销处理","D5","自动化及人工","packages/core/test/studio-canvas-review.test.ts
+packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","review: NC-066
+dom: NC-066|Shift selection creates|copy and paste preserve","cd packages/app && bun run script/studio-canvas/run.ts --case 066","补验新建、连线、删除、解组及全部添加的逐项撤销。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-067","右键复制粘贴与撤销","P1","可编辑节点、完整及部分编组、内部及外部连线；活动和终态任务","连续完成 31 次可撤销编辑，再连续撤销；刷新后重试","按 D5 最多恢复最近 30 次；更早记录不可恢复；刷新后栈清空","D5","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: exactly thirty undo|NC-067","cd packages/app && bun run script/studio-canvas/run.ts --case 067","","本轮自动化验收通过"
+"NC-068","右键复制粘贴与撤销","P0","可编辑节点、完整及部分编组、内部及外部连线；活动和终态任务","改节点/编组名、切当前图、设画布封面后撤销；测试画布改名和重做","按 D5 回退对应编辑；画布改名独立保存；不出现未定义重做行为","D5","自动化及人工","packages/core/test/studio-canvas-review.test.ts
+packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","review: NC-068
+dom: NC-068","cd packages/app && bun run script/studio-canvas/run.ts --case 068","补验编组改名、当前图、封面的 UI 撤销及不提供画布重做。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-069","右键复制粘贴与撤销","P0","可编辑节点、完整及部分编组、内部及外部连线；活动和终态任务","编辑后等待任务完成，再撤销；活动任务期间尝试撤销或批量删除","不回退真实进度与结果；活动任务保护有效；批量删除不得部分静默执行","D5","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/core/test/studio-board-edit.test.ts","dom: NC-069
+edit: undoing a move preserves","cd packages/app && bun run script/studio-canvas/run.ts --case 069","","本轮自动化验收通过"
+"NC-070","右键复制粘贴与撤销","P0","可编辑节点、完整及部分编组、内部及外部连线；活动和终态任务","删除生成节点并撤销，随后刷新；模拟恢复凭据失效","合法恢复保持原任务和媒体归属；凭据失效有提示，不凭空复活节点","","自动化","packages/opencode/test/studio/studio-board.test.ts
+packages/core/test/studio-board-edit.test.ts","server: deleted task cards require
+edit: undo deletion requests","cd packages/app && bun run script/studio-canvas/run.ts --case 070","","本轮自动化验收通过"
+"NC-071","素材封面与下载","P0","真实图片、透明图、中文文件名、损坏及边界文件；素材历史；499/500 节点数据集","上传 PNG/JPG/WebP，覆盖横图、竖图、透明图片和中文文件名","创建真实素材节点，内容、尺寸和名称正确，透明度保留","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: uploading .* images creates persistent","cd packages/app && bun run script/studio-canvas/run.ts --case 071","用真实 PNG/JPG/WebP、透明图与中文文件名核对图像内容。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-072","素材封面与下载","P1","真实图片、透明图、中文文件名、损坏及边界文件；素材历史；499/500 节点数据集","单次选择 1/10/11 张素材","边界内正常导入；超过 10 张明确提示，不静默丢弃","D7","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: uploading .* images creates persistent|board upload rejects","cd packages/app && bun run script/studio-canvas/run.ts --case 072","","本轮自动化验收通过"
+"NC-073","素材封面与下载","P1","真实图片、透明图、中文文件名、损坏及边界文件；素材历史；499/500 节点数据集","上传 0 字节、10MiB、10MiB＋1 字节、损坏文件、伪造扩展名及不支持格式","合法边界正常；无效素材被拒绝，错误可理解，无空壳节点","D7","自动化","packages/core/test/studio-board.test.ts
+packages/opencode/test/studio/studio-board.test.ts
+packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","rules: board image uploads allow
+server: uploaded cards persist
+dom: board upload retains successful","cd packages/app && bun run script/studio-canvas/run.ts --case 073","","本轮自动化验收通过"
+"NC-074","素材封面与下载","P0","真实图片、透明图、中文文件名、损坏及边界文件；素材历史；499/500 节点数据集","在 499/500 节点时新建、上传、粘贴、拆出结果","各入口统一执行 500 节点上限；失败不破坏原内容和选区","D7","自动化及人工","packages/core/test/studio-canvas-review.test.ts
+packages/app/script/studio-canvas/run.ts --manual/--record","review: NC-074","cd packages/app && bun run script/studio-canvas/run.ts --case 074","500 节点时逐一通过新建、上传、粘贴、拆图入口核对统一拦截。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-075","素材封面与下载","P1","真实图片、透明图、中文文件名、损坏及边界文件；素材历史；499/500 节点数据集","上传/选择素材后取消文件框；多文件中发生读取或保存失败","取消无副作用；失败状态明确；已成功内容与失败项不混淆","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: board upload retains successful|exit waits for every reference upload","cd packages/app && bun run script/studio-canvas/run.ts --case 075","实机取消系统文件框，核对无副作用。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-076","素材封面与下载","P1","真实图片、透明图、中文文件名、损坏及边界文件；素材历史；499/500 节点数据集","打开资产库，切换分页、重试、选择素材导入","展示当前目录可用图片历史；选择真实素材；载入失败可重试，取消不创建节点","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: NC-076","cd packages/app && bun run script/studio-canvas/run.ts --case 076","真实素材选入与当前目录隔离需联调；已自动覆盖分页、失败重试、去重和取消。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-077","素材封面与下载","P0","真实图片、透明图、中文文件名、损坏及边界文件；素材历史；499/500 节点数据集","选中上传素材或历史拆出素材，编辑提示词后续创","原素材保留；显式创建下游及引用并生成，不改写原素材为任务节点","D9","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/opencode/test/studio/studio-board.test.ts
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: history extraction creates|image continuation
+server: current-image continuation","cd packages/app && bun run script/studio-canvas/run.ts --case 077","D9 待评审，原素材续创的完整下游流程需浏览器确认。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-078","素材封面与下载","P0","真实图片、透明图、中文文件名、损坏及边界文件；素材历史；499/500 节点数据集","将当前图片设为画布封面，之后切图、继续生成、重进画布","画布仅一个手动封面；固定到所选媒体；首页、列表、切换菜单一致","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/opencode/test/studio/studio-board.test.ts
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: NC-078
+server: manual board covers resolve","cd packages/app && bun run script/studio-canvas/run.ts --case 078","浏览器核对首页、列表、顶部切换菜单封面同步与失效回退。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-079","素材封面与下载","P1","真实图片、透明图、中文文件名、损坏及边界文件；素材历史；499/500 节点数据集","下载单图、历史全部、混合选区；选区含空节点和视频","下载真实文件；空节点跳过；图片/视频类型及数量正确，不仅弹成功提示","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: toolbar download follows","cd packages/app && bun run script/studio-canvas/run.ts --case 079","补验历史全部及含空节点/图片/视频的选区批量下载。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-080","素材封面与下载","P1","真实图片、透明图、中文文件名、损坏及边界文件；素材历史；499/500 节点数据集","下载时取消、资源失效、保存失败；测试重名与中文名称","取消不报成功；错误与实际保存数准确；格式、扩展名、命名符合最终确认规则","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: toolbar download follows","cd packages/app && bun run script/studio-canvas/run.ts --case 080","系统保存框取消、同名文件和中文名称，最终命名规范待评审。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-081","真实生成与任务生命周期","P0","隔离生成测试服务；可控任务阶段、网络失败、重复及迟到响应；不使用付费模型运行单测","对纯文字和带参考图节点分别发送","使用当前草稿直接生成；不自动扩写，不隐式拼接对话、上游或历史任务提示词","","自动化及人工","packages/opencode/test/studio/studio-board-title.test.ts
+packages/app/script/studio-canvas/run.ts --manual/--record","title: without rewriting the submitted prompt","cd packages/app && bun run script/studio-canvas/run.ts --case 081","真实服务联调核对无扩写、无对话及其他卡片语义拼接。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-082","真实生成与任务生命周期","P0","隔离生成测试服务；可控任务阶段、网络失败、重复及迟到响应；不使用付费模型运行单测","修改提示词、模型、比例、数量后发送；切换节点再检查","请求与快照准确；生成留在原节点；不同节点参数不串用","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: sending closes the actual settings|NC-027","cd packages/app && bun run script/studio-canvas/run.ts --case 082","","本轮自动化验收通过"
+"NC-083","真实生成与任务生命周期","P0","隔离生成测试服务；可控任务阶段、网络失败、重复及迟到响应；不使用付费模型运行单测","连续点击发送、重复提交同一 submissionID、模拟响应丢失","同一次提交只创建一个真实任务；核对使用原标识，避免重复调用模型","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/opencode/test/studio/studio-board.test.ts","dom: homepage image generation imports|uncertainty defers card writes
+server: baselines reconcile without duplicate provider calls","cd packages/app && bun run script/studio-canvas/run.ts --case 083","","本轮自动化验收通过"
+"NC-084","真实生成与任务生命周期","P0","隔离生成测试服务；可控任务阶段、网络失败、重复及迟到响应；不使用付费模型运行单测","已有成功图但无输入边的普通节点再次发送","按 D9 不隐式把自身当前图加入参考；已有成功结果继续保留","D9","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: image continuation remove","cd packages/app && bun run script/studio-canvas/run.ts --case 084","D9 未确认：当前代码存在默认携带当前图续创行为，不能直接判定符合原评审稿。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-085","真实生成与任务生命周期","P1","隔离生成测试服务；可控任务阶段、网络失败、重复及迟到响应；不使用付费模型运行单测","覆盖创建中、排队、生成中、成功、失败、状态未知","阶段、进度、操作入口准确；无真实进度时不编造；状态未知不当作普通失败","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/octoapp/pages/studio/studio-generation-presentation.test.ts","dom: card uses real task status
+presentation: .*","cd packages/app && bun run script/studio-canvas/run.ts --case 085","","本轮自动化验收通过"
+"NC-086","真实生成与任务生命周期","P0","隔离生成测试服务；可控任务阶段、网络失败、重复及迟到响应；不使用付费模型运行单测","本节点生成中编辑另一节点；尝试本卡重复发送、修改活动输入关系或跨卡提交","本卡防重与输入锁生效；其他草稿可编辑；跨卡任务遵循会话并发限制并有明确反馈","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/opencode/test/studio/studio-board.test.ts
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: X6 rejects references
+server: unresolved reboots block","cd packages/app && bun run script/studio-canvas/run.ts --case 086","补验跨卡生成限制及其他节点草稿可编辑。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-087","真实生成与任务生命周期","P0","隔离生成测试服务；可控任务阶段、网络失败、重复及迟到响应；不使用付费模型运行单测","在未选中节点上取消；覆盖创建响应前取消、重复取消、取消超时及完成竞争","操作作用于该节点；确认前不假报取消成功；最终状态以服务端为准","","自动化及人工","packages/opencode/test/studio/studio-generation-cancel.test.ts
+packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","cancel: cancels a creating generation
+dom: card uses real task status","cd packages/app && bun run script/studio-canvas/run.ts --case 087","补验生成完成与取消竞争、超时核对及重复取消。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-088","真实生成与任务生命周期","P0","隔离生成测试服务；可控任务阶段、网络失败、重复及迟到响应；不使用付费模型运行单测","失败后修改草稿，再点右上角“重新生成”；另测试创建失败及不支持重启的任务","支持时 reboot 原任务并使用旧快照；不支持时不提供虚假重启入口","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/octoapp/pages/studio/board/studio-board-state.test.ts","dom: reboot closes and commits
+state: only capable provider tasks reboot","cd packages/app && bun run script/studio-canvas/run.ts --case 088","","本轮自动化验收通过"
+"NC-089","真实生成与任务生命周期","P0","隔离生成测试服务；可控任务阶段、网络失败、重复及迟到响应；不使用付费模型运行单测","失败后通过输入区发送新任务","使用新草稿；隐藏当前失败关联，保留成功历史；节点数量不变","","自动化","packages/opencode/test/studio/studio-board.test.ts
+packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","server: new submissions hide only
+dom: a definitive .* rejection restores","cd packages/app && bun run script/studio-canvas/run.ts --case 089","","本轮自动化验收通过"
+"NC-090","真实生成与任务生命周期","P0","隔离生成测试服务；可控任务阶段、网络失败、重复及迟到响应；不使用付费模型运行单测"," reboot 后注入上一执行的迟到进度/失败；状态异常时刷新核对","旧响应不覆盖新执行；核对不重复生成，未确认前不错误解锁","","自动化","packages/opencode/test/studio/studio-board.test.ts
+packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","server: failed reboot reconciliation
+dom: late reboot response|retains an existing card's uncertain reboot","cd packages/app && bun run script/studio-canvas/run.ts --case 090","","本轮自动化验收通过"
+"NC-091","视频与图片处理","P0","有效图片和视频；可控图片处理与视频测试服务；视频功能范围 D3 待确认","从图片操作条进入视频生成，再更换源节点当前图","创建正确视频草稿与来源关系；固定帧保持所选来源，不被后续换图替换","D3","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/opencode/test/studio/studio-board.test.ts","dom: image video shortcut
+server: video pinned frames validate","cd packages/app && bun run script/studio-canvas/run.ts --case 091","","本轮自动化验收通过"
+"NC-092","视频与图片处理","P0","有效图片和视频；可控图片处理与视频测试服务；视频功能范围 D3 待确认","通过视频首/尾帧加号创建图片上游，替换、移除、交换帧","槽位准确保留；每槽仅一张；交换和替换结果正确，不误改为普通参考图","D3","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: last-frame plus keeps|image video shortcut swap|image video shortcut replace|image video shortcut remove","cd packages/app && bun run script/studio-canvas/run.ts --case 092","","本轮自动化验收通过"
+"NC-093","视频与图片处理","P1","有效图片和视频；可控图片处理与视频测试服务；视频功能范围 D3 待确认","仅尾帧发送；切换首尾帧/多图参考模式并往返","无首帧时按规则拦截；仅活动模式引用参与提交，非活动引用不被静默清空","D3","自动化","packages/core/test/studio-board.test.ts
+packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","rules: video frame and 4K|video input modes
+dom: video input modes share","cd packages/app && bun run script/studio-canvas/run.ts --case 093","","本轮自动化验收通过"
+"NC-094","视频与图片处理","P1","有效图片和视频；可控图片处理与视频测试服务；视频功能范围 D3 待确认","视频参数覆盖时长边界、画质、数量及 4K 多份组合","请求符合模型能力；候选时长 4～15 秒、4K 单份限制正确；非法组合不可提交","D3","自动化","packages/core/test/studio-canvas-review.test.ts
+packages/core/test/studio-board.test.ts","review: NC-094
+rules: video frame and 4K","cd packages/app && bun run script/studio-canvas/run.ts --case 094","","本轮自动化验收通过"
+"NC-095","视频与图片处理","P1","有效图片和视频；可控图片处理与视频测试服务；视频功能范围 D3 待确认","播放多个视频、进入全屏、移出视口、退出画布","默认加载预览资源；按规则同时播放一个；离屏/退出后暂停并释放资源","D3","自动化及人工","packages/app/octoapp/pages/studio/studio-video-player.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","video: .*","cd packages/app && bun run script/studio-canvas/run.ts --case 095","真实浏览器验证多卡同时播放限制及离开视口释放。Happy DOM 不解码真实视频。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-096","视频与图片处理","P0","有效图片和视频；可控图片处理与视频测试服务；视频功能范围 D3 待确认","点击媒体操作条“再次生成”，覆盖普通图片、视频及处理结果","依据当前结果所属任务快照创建同类型新节点并提交；不混同失败任务 reboot","D3","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/opencode/test/studio/studio-board.test.ts","dom: regenerate .* replays
+server: regeneration .* validates","cd packages/app && bun run script/studio-canvas/run.ts --case 096","","本轮自动化验收通过"
+"NC-097","视频与图片处理","P1","有效图片和视频；可控图片处理与视频测试服务；视频功能范围 D3 待确认","对当前图执行各档“变清晰”，之后切换源图","新派生节点固定原来源；档位与请求匹配；取消面板不误提交","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/opencode/test/studio/studio-board.test.ts
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: image.upscale .* creates a connected
+server: board image operations pin","cd packages/app && bun run script/studio-canvas/run.ts --case 097","真实输出清晰度及模型处理质量需人工评估。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-098","视频与图片处理","P1","有效图片和视频；可控图片处理与视频测试服务；视频功能范围 D3 待确认","执行抠图，检查输出及下载","调用真实抠图能力；来源固定，透明结果正确；不改写原节点媒体","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/opencode/test/studio/studio-board.test.ts
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: image.cutout .* creates a connected
+server: board image operations pin","cd packages/app && bun run script/studio-canvas/run.ts --case 098","真实输出透明通道与下载内容需检查。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-099","视频与图片处理","P1","有效图片和视频；可控图片处理与视频测试服务；视频功能范围 D3 待确认","智能重绘：绘制/清空蒙版、切模式、修改画笔、提交与取消","蒙版、合成图、模式和提示词正确；交互不拖动画布；取消不误创建任务","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/opencode/test/studio/studio-board.test.ts
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: image.inpaint .* creates a connected
+server: board image operations pin","cd packages/app && bun run script/studio-canvas/run.ts --case 099","实机补验画笔手感、清空蒙版、取消操作。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-100","视频与图片处理","P1","有效图片和视频；可控图片处理与视频测试服务；视频功能范围 D3 待确认","扩图：切比例、调整范围、编辑提示词，覆盖非法源尺寸与参数","预览与提交一致；非法参数被拦截；成功生成独立派生节点并保留原图","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/octoapp/pages/studio/studio-outpaint-stage.test.tsx
+packages/opencode/test/studio/studio-board.test.ts","dom: image.outpaint .* creates a connected
+outpaint: .*
+server: board image operations pin","cd packages/app && bun run script/studio-canvas/run.ts --case 100","","本轮自动化验收通过"
+"NC-101","保存恢复与数据边界","P0","独立临时目录和 SQLite；旧版画布；双窗口及可控存储/网络故障","空画布停留；创建第一张卡片；同时触发保存、上传或发送","空画布不误建会话；第一张卡片后只绑定一个画布会话，路由迁移不丢状态","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: cards added and submitted during initial creation|creating the first empty|NC-002","cd packages/app && bun run script/studio-canvas/run.ts --case 101","","本轮自动化验收通过"
+"NC-102","保存恢复与数据边界","P0","独立临时目录和 SQLite；旧版画布；双窗口及可控存储/网络故障","连续编辑布局、草稿、参数、连线、编组、当前图和封面，再刷新","正常保存后完整恢复；防抖不漏最后一次编辑；保存状态与实际一致","","自动化","packages/opencode/test/studio/studio-canvas-review.test.ts
+packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","storage: NC-102
+dom: adding cards saves immediately|reopening a .* card preserves","cd packages/app && bun run script/studio-canvas/run.ts --case 102","","本轮自动化验收通过"
+"NC-103","保存恢复与数据边界","P0","独立临时目录和 SQLite；旧版画布；双窗口及可控存储/网络故障","保存过程中继续编辑，并同时发送任务、添加节点","保存/提交顺序正确；不丢后续编辑，不因本窗口旧 revision 自相冲突","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: edits made while the first board write|cards added and submitted|adding a card waits for submission","cd packages/app && bun run script/studio-canvas/run.ts --case 103","","本轮自动化验收通过"
+"NC-104","保存恢复与数据边界","P0","独立临时目录和 SQLite；旧版画布；双窗口及可控存储/网络故障","两个窗口编辑同一画布，依次保存","旧 revision 写入被拒绝；保留本地变更并提示处理，不静默覆盖","","自动化","packages/opencode/test/studio/studio-canvas-review.test.ts
+packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","storage: NC-104
+dom: a newer revision after acceptance","cd packages/app && bun run script/studio-canvas/run.ts --case 104","","本轮自动化验收通过"
+"NC-105","保存恢复与数据边界","P0","独立临时目录和 SQLite；旧版画布；双窗口及可控存储/网络故障","断网或服务端写入失败后退出/刷新；另模拟本地备份写入失败","明确未保存并可重试；备份可恢复；无法保证备份时不静默退出丢数据","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: a failed first|failed save prevents|uncertain exit keeps the editor open","cd packages/app && bun run script/studio-canvas/run.ts --case 105","","本轮自动化验收通过"
+"NC-106","保存恢复与数据边界","P0","独立临时目录和 SQLite；旧版画布；双窗口及可控存储/网络故障","提交或 reboot 已受理但响应丢失，退出后重进","沿用原 submissionID/operationID 核对；恢复任务控制，不重复创建或重启","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: exit backs up a .* uncertainty|server pending reboots restore|reopening legacy","cd packages/app && bun run script/studio-canvas/run.ts --case 106","","本轮自动化验收通过"
+"NC-107","保存恢复与数据边界","P0","独立临时目录和 SQLite；旧版画布；双窗口及可控存储/网络故障","首次读取失败、连续重试失败，之后成功并选择恢复本地/保留服务端","读取失败不覆盖原备份；恢复决策前禁止编辑；恢复不回退服务端任务或复活已删除节点","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: failed initial load preserves|loading a board preserves|deliberately replaces the backup|initialization retries preserve","cd packages/app && bun run script/studio-canvas/run.ts --case 107","","本轮自动化验收通过"
+"NC-108","保存恢复与数据边界","P0","独立临时目录和 SQLite；旧版画布；双窗口及可控存储/网络故障","活动任务期间退出重进；有在途请求时切换画布、目录或服务","退出不自动取消任务；重进恢复控制；旧响应不写入新上下文","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/octoapp/pages/studio/board/studio-board-gallery.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: exit backs up a .* uncertainty|late reboot response
+gallery: drops old directory responses","cd packages/app && bun run script/studio-canvas/run.ts --case 108","补验真实切换目录/服务期间的旧响应隔离及运行任务重进。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-109","保存恢复与数据边界","P0","独立临时目录和 SQLite；旧版画布；双窗口及可控存储/网络故障","读取旧版文档并保存，再让旧客户端尝试覆盖；测试非法/损坏文档","版本 1 正确迁移为 2；旧格式不能覆盖已升级文档；错误不静默保存为空画布","","自动化","packages/opencode/test/studio/studio-canvas-review.test.ts
+packages/core/test/studio-canvas-review.test.ts","storage: NC-109
+review: NC-109","cd packages/app && bun run script/studio-canvas/run.ts --case 109","","本轮自动化验收通过"
+"NC-110","保存恢复与数据边界","P0","独立临时目录和 SQLite；旧版画布；双窗口及可控存储/网络故障","篡改其他目录/会话的任务、媒体、封面、删除恢复凭据；删除画布会话；检查分享入口","越权和伪造被拒；会话删除清理文档与缓存；仅删节点不删任务；未支持的画布分享/导出明确限制","","自动化及人工","packages/opencode/test/studio/studio-canvas-review.test.ts
+packages/opencode/test/studio/studio-board.test.ts
+packages/app/octoapp/pages/studio/studio-session-sections.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","storage: NC-110
+server: references validate original|deleted task cards require|result assets reference
+sections: deletions notify Studio","cd packages/app && bun run script/studio-canvas/run.ts --case 110","补验完整会话删除入口及画布分享/导出门禁。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-111","视觉性能设备与回归","P2","目标 Electron/浏览器及实机设备；原型；100/300/500 节点代表性媒体负载","将空画布、选中、多选、历史、菜单、编组状态与原型并排走查","底色、点阵、字体、圆角、描边、阴影、间距符合确认规范；差异有截图与说明","D6","人工验收脚本","packages/app/script/studio-canvas/browser.spec.ts
+packages/app/script/studio-canvas/run.ts --manual/--record","","cd packages/app && bun run script/studio-canvas/run.ts --case 111","视觉对照需设计评审。用 browser.spec.ts 截图并记录逐项差异；D6 待确认。","浏览器/人工验收待完成"
+"NC-112","视觉性能设备与回归","P1","目标 Electron/浏览器及实机设备；原型；100/300/500 节点代表性媒体负载","检查横/竖/方图及极端比例，进入单图预览","横图宽 232px、竖图高 170px；节点缩略图按约定裁切，单图预览保留原始比例","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-state.test.ts
+packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","state: card geometry preserves
+dom: resizes the graph to decoded media","cd packages/app && bun run script/studio-canvas/run.ts --case 112","真实浏览器核对裁切、原图比例及极端比例显示。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-113","视觉性能设备与回归","P1","目标 Electron/浏览器及实机设备；原型；100/300/500 节点代表性媒体负载","在四边和角落选择节点，缩放与调整窗口，展开输入框、设置、操作条和历史","按 D6 避让；重要按钮可达；浮层锚点正确，不误遮挡和跳位","D6","人工验收脚本","packages/app/script/studio-canvas/browser.spec.ts
+packages/app/script/studio-canvas/run.ts --manual/--record","","cd packages/app && bun run script/studio-canvas/run.ts --case 113","用 browser.spec.ts 在四边缩放/调整窗口采集截图，人工核对浮层避让。","浏览器/人工验收待完成"
+"NC-114","视觉性能设备与回归","P2","目标 Electron/浏览器及实机设备；原型；100/300/500 节点代表性媒体负载","检查连线普通/选中/悬停/拖线、目标高亮及 toast","线型和颜色正确；提示约 1.8 秒收起；缩放拖动无残线、重影和错位","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: completed edges reach","cd packages/app && bun run script/studio-canvas/run.ts --case 114","真实浏览器核对线宽、虚实、动画、toast 约 1.8 秒及残影。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-115","视觉性能设备与回归","P1","目标 Electron/浏览器及实机设备；原型；100/300/500 节点代表性媒体负载","在 macOS 鼠标、Magic Mouse、触控板及 Windows 鼠标上执行缩放平移","轻微输入不立即冲到边界；横向滑动不误缩放；惯性与修饰键操作稳定","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: trackpad wheel bursts","cd packages/app && bun run script/studio-canvas/run.ts --case 115","必须用传统鼠标、Magic Mouse、触控板、Windows 鼠标分别验收，记录设备和系统。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-116","视觉性能设备与回归","P1","目标 Electron/浏览器及实机设备；原型；100/300/500 节点代表性媒体负载","在目标 Electron 与支持的浏览器中测试输入法、视频、文本选择与浮层","控件可交互，焦点、层级与事件一致；无黑块、裁切、输入中断","","人工验收脚本","packages/app/script/studio-canvas/run.ts --manual/--record","","cd packages/app && bun run script/studio-canvas/run.ts --case 116","在目标 Electron 和支持的浏览器执行 IME、真实视频、文本选择与浮层检查，记录版本。","浏览器/人工验收待完成"
+"NC-117","视觉性能设备与回归","P1","目标 Electron/浏览器及实机设备；原型；100/300/500 节点代表性媒体负载","使用键盘完成菜单、资产库和模态操作；切换系统深浅主题及减少动态效果","键盘焦点清晰且可退出；画布维持固定浅色；减少动态效果时保持可辨识状态","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-header.test.tsx
+packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/browser.spec.ts
+packages/app/script/studio-canvas/run.ts --manual/--record","header: closes with outside focus
+dom: history fullscreen traps focus|completed edges reach","cd packages/app && bun run script/studio-canvas/run.ts --case 117","实机核对系统主题切换和减少动态效果的视觉表现。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-118","视觉性能设备与回归","P1","目标 Electron/浏览器及实机设备；原型；100/300/500 节点代表性媒体负载","对 100/300/500 节点画布持续拖动、平移、缩放和框选，覆盖大量连线、编组及视频","记录帧间隔、长任务、交互延迟与内存；无崩溃、明显停顿或节点丢失；阈值待确认","","人工验收脚本","packages/app/script/studio-canvas/browser.spec.ts
+packages/app/script/studio-canvas/run.ts --manual/--record","","cd packages/app && bun run script/studio-canvas/run.ts --case 118","使用 browser.spec.ts 对真实的 100/300/500 节点画布采样并输出指标；性能阈值未定，不能自动判通过。","浏览器/人工验收待完成"
+"NC-119","视觉性能设备与回归","P1","目标 Electron/浏览器及实机设备；原型；100/300/500 节点代表性媒体负载","多次进入/退出画布、打开历史、播放视频、生成与取消","监听器、轮询、播放器及节点实例正确释放；无持续内存增长和重复回调","","自动化及人工","packages/app/octoapp/pages/studio/studio-video-player.test.tsx
+packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+packages/app/script/studio-canvas/browser.spec.ts
+packages/app/script/studio-canvas/run.ts --manual/--record","video: unmount|entering the board removes
+dom: extracted card views keep","cd packages/app && bun run script/studio-canvas/run.ts --case 119","真实浏览器重复打开/关闭并采集内存。单次组件卸载测试不代表无内存增长。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-120","视觉性能设备与回归","P0","目标 Electron/浏览器及实机设备；原型；100/300/500 节点代表性媒体负载","回归 Studio 对话生成、取消、重启、推荐、模板、素材、分享及侧栏","原功能保持；画布直接提交策略、快捷键和忙碌状态不污染对话及其他模块","","自动化及人工","packages/app/octoapp/pages/studio/studio-session-sections.test.tsx
+packages/app/octoapp/pages/studio/studio-draft-restore.test.ts
+packages/app/script/studio-canvas/run.ts --manual/--record","sections: .*
+regression: .*","cd packages/app && bun run script/studio-canvas/run.ts --case 120","执行 Studio 对话生成、取消、重启、推荐、模板、素材、分享全流程回归，使用隔离测试账户。","本轮自动化检查通过；剩余人工/真实环境验收待完成"

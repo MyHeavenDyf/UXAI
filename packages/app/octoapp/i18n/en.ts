@@ -219,6 +219,12 @@ export const dict = {
   "provider.custom.field.apiKey.editDescription": "Optional. Leave empty to keep the existing API key.",
   "provider.custom.models.label": "Models",
   "provider.custom.models.imageInput": "Image input",
+  "provider.custom.models.reasoning": "Reasoning support",
+  "provider.custom.models.variants": "Reasoning variants (JSON)",
+  "provider.custom.models.variants.description":
+    "Configure parameters actually supported by the API. none/off, low, high, and max/xhigh map to Off, Low, High, and Max. Only listed levels are enabled; {} disables all levels. Leave blank to keep existing settings or use built-in variants.",
+  "provider.custom.error.variants":
+    "Enter a JSON object with an object for each variant. If provided, disabled must be a boolean.",
   "provider.apiKey.missing": "Configure an API Key in provider settings first",
   "provider.apiKey.configure": "Configure API Key",
   "provider.custom.models.limit.context": "Context limit (tokens)",
@@ -1067,6 +1073,22 @@ export const dict = {
   "settings.mcp.form.err.json.url": "A valid url field is required (http/https)",
   "settings.mcp.form.err.homepage": "Homepage must be a valid http/https URL",
   "settings.mcp.form.err.docs": "Docs must be a valid http/https URL",
+
+  "settings.memory.title": "Memory",
+  "settings.memory.description":
+    "Cross-session memory automatically extracts valuable notes from your sessions and injects them as reference in new sessions. Memory is scoped per project directory.",
+  "settings.memory.section.settings": "Settings",
+  "settings.memory.enabled.title": "Auto memory",
+  "settings.memory.enabled.description":
+    "Automatically remembers this project's design preferences, revision feedback, and design conventions, and carries them over into new conversations. This is a global switch; memories are stored separately per project.",
+  "settings.memory.syncFailed": "Failed to sync config; the switch state may not match the saved value.",
+  "settings.memory.section.saved": "Saved memories",
+  "settings.memory.list.search.placeholder": "Search project memories",
+  "settings.memory.list.empty": "No matching memories yet; they are extracted automatically from conversations.",
+  "settings.memory.list.noProject": "No project is currently open.",
+  "settings.memory.list.removeFailed": "Failed to remove the memory; please try again later.",
+  "settings.memory.action.remove": "Remove this memory",
+  "settings.memory.action.removed": "Memory removed",
 
   // jk-j60099994-replace-with-dyf-bridge-i18n-en-start
   // jk-j60099994-replace-with-dyf-bridge-i18n-en-end

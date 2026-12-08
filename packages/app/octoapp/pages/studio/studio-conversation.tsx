@@ -8,7 +8,7 @@ import { StudioResultCard } from "./studio-result-card"
 import { getDefaultDimensions, isStudioEditResult, isVideoMedia, getImageOrientation, STUDIO_VIDEO_RESOLUTION } from "./studio-shared"
 import { capabilityLabel, styleModelLabel } from "./data"
 import { StudioVideoPlayer } from "./studio-video-player"
-import { getArtifactRelativePath, getArtifactServeUrl } from "../make/utils/artifact-file-api"
+import { StudioFullscreenImage } from "./studio-fullscreen-image"
 import { StudioFileManager } from "./studio-file-manager"
 import {
   StudioTemplateCreator,
@@ -24,7 +24,7 @@ import { FloatingNotice } from "@/components/floating-notice"
 import { useLanguage } from "@/context/language"
 import type { StudioCapability, StudioGenerationResult, StudioGenerationStatus, StudioImage } from "./types"
 import { StudioMediaThumbnail } from "./studio-media-thumbnail"
-import { originalMediaSrc } from "./studio-media"
+import { originalMediaSrc, resolveStudioMediaUrl } from "./studio-media"
 import { StudioDownloadIcon } from "./studio-download-icon"
 import { StudioPromptExpansionReviewView } from "./studio-prompt-expansion-review-view"
 import { StudioPromptExpansionPreview } from "./studio-prompt-expansion-preview"
@@ -318,10 +318,7 @@ function inputImagePreviewPosition(rect: DOMRect) {
 }
 
 function studioInputImageSrc(input: { url: string; sdkUrl: string; directory: string }) {
-  if (/^https?:\/\//i.test(input.url) || /^data:image\//i.test(input.url)) return input.url
-  const artifact = getArtifactRelativePath(input.url)
-  if (!artifact) return
-  return getArtifactServeUrl(input.sdkUrl, input.directory, artifact.sessionId, artifact.relativePath)
+  return resolveStudioMediaUrl({ ...input, value: input.url })
 }
 
 function sanitizeStudioAssistantText(text?: string) {
@@ -449,22 +446,6 @@ export function StudioResultCanvas(props: {
     })
     ro.observe(stage)
     onCleanup(() => ro.disconnect())
-  })
-
-  createEffect(() => {
-    const image = fullscreenImage()
-    const mountEl = props.fullscreenMount?.() || document.body
-    mountEl.style.overflow = image ? "hidden" : ""
-    if (!image) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { e.preventDefault(); setFullscreenImage(null) }
-    }
-    document.addEventListener("keydown", onKeyDown)
-    onCleanup(() => {
-      const mountEl = props.fullscreenMount?.() || document.body
-      mountEl.style.overflow = ""
-      document.removeEventListener("keydown", onKeyDown)
-    })
   })
 
   return (
@@ -811,16 +792,11 @@ export function StudioResultCanvas(props: {
         })()}
       </Show>
       {fullscreenImage() && (
-        <Portal mount={props.fullscreenMount?.() || document.body}>
-          <div class="studio-fullscreen-overlay" onClick={() => { tracker.interaction({ module: "studio", name: "canvas-fullscreen-close" }); setFullscreenImage(null) }}>
-            <button type="button" class="studio-fullscreen-close" onClick={(e) => { e.stopPropagation(); tracker.interaction({ module: "studio", name: "canvas-fullscreen-close" }); setFullscreenImage(null); }} aria-label="关闭全屏">
-              <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
-                <path d="M18 6L6 18M6 6l12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
-              </svg>
-            </button>
-            <img src={originalMediaSrc(fullscreenImage()!)} class="studio-fullscreen-image" alt="" />
-          </div>
-        </Portal>
+        <StudioFullscreenImage
+          src={originalMediaSrc(fullscreenImage()!)}
+          mount={props.fullscreenMount}
+          onClose={() => { tracker.interaction({ module: "studio", name: "canvas-fullscreen-close" }); setFullscreenImage(null) }}
+        />
       )}
       <Show when={props.downloadNotice?.() && noticePos()}>
         <Portal mount={props.videoPlayerMount()}>

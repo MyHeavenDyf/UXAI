@@ -5,6 +5,13 @@ export type ClientOptions = {
 }
 
 export type Event =
+  | EventSkillUsed
+  | EventTuiPromptAppend
+  | EventTuiCommandExecute
+  | EventTuiToastShow1
+  | EventTuiSessionSelect
+  | EventServerConnected
+  | EventGlobalDisposed
   | EventServerInstanceDisposed
   | EventFileEdited
   | EventFileWatcherUpdated
@@ -17,7 +24,6 @@ export type Event =
   | EventSessionError
   | EventInstallationUpdated
   | EventInstallationUpdateAvailable
-  | EventSkillUsed
   | EventQuestionAsked
   | EventQuestionReplied
   | EventQuestionRejected
@@ -26,10 +32,6 @@ export type Event =
   | EventSessionIdle
   | EventSessionCompacted
   | EventSessionCompactionEstimated
-  | EventTuiPromptAppend
-  | EventTuiCommandExecute
-  | EventTuiToastShow1
-  | EventTuiSessionSelect
   | EventMcpToolsChanged
   | EventMcpBrowserOpenFailed
   | EventCommandExecuted
@@ -77,8 +79,6 @@ export type Event =
   | EventSessionNextCompactionStarted
   | EventSessionNextCompactionDelta
   | EventSessionNextCompactionEnded
-  | EventServerConnected
-  | EventGlobalDisposed
 
 export type OAuth = {
   type: "oauth"
@@ -104,6 +104,61 @@ export type WellKnownAuth = {
 }
 
 export type Auth = OAuth | ApiAuth | WellKnownAuth
+
+export type EventTuiPromptAppend = {
+  id: string
+  type: "tui.prompt.append"
+  properties: {
+    text: string
+  }
+}
+
+export type EventTuiCommandExecute = {
+  id: string
+  type: "tui.command.execute"
+  properties: {
+    command:
+      | "session.list"
+      | "session.new"
+      | "session.share"
+      | "session.interrupt"
+      | "session.compact"
+      | "session.page.up"
+      | "session.page.down"
+      | "session.line.up"
+      | "session.line.down"
+      | "session.half.page.up"
+      | "session.half.page.down"
+      | "session.first"
+      | "session.last"
+      | "prompt.clear"
+      | "prompt.submit"
+      | "agent.cycle"
+      | string
+  }
+}
+
+export type EventTuiToastShow = {
+  id: string
+  type: "tui.toast.show"
+  properties: {
+    title?: string
+    message: string
+    variant: "info" | "success" | "warning" | "error"
+    duration?: number
+  }
+}
+
+export type EventTuiSessionSelect = {
+  id: string
+  type: "tui.session.select"
+  properties: {
+    /**
+     * Session ID to navigate to
+     */
+    sessionID: string
+  }
+}
 
 export type PermissionRequest = {
   id: string
@@ -286,61 +341,6 @@ export type SessionStatus =
   | {
       type: "busy"
     }
-
-export type EventTuiPromptAppend = {
-  id: string
-  type: "tui.prompt.append"
-  properties: {
-    text: string
-  }
-}
-
-export type EventTuiCommandExecute = {
-  id: string
-  type: "tui.command.execute"
-  properties: {
-    command:
-      | "session.list"
-      | "session.new"
-      | "session.share"
-      | "session.interrupt"
-      | "session.compact"
-      | "session.page.up"
-      | "session.page.down"
-      | "session.line.up"
-      | "session.line.down"
-      | "session.half.page.up"
-      | "session.half.page.down"
-      | "session.first"
-      | "session.last"
-      | "prompt.clear"
-      | "prompt.submit"
-      | "agent.cycle"
-      | string
-  }
-}
-
-export type EventTuiToastShow = {
-  id: string
-  type: "tui.toast.show"
-  properties: {
-    title?: string
-    message: string
-    variant: "info" | "success" | "warning" | "error"
-    duration?: number
-  }
-}
-
-export type EventTuiSessionSelect = {
-  id: string
-  type: "tui.session.select"
-  properties: {
-    /**
-     * Session ID to navigate to
-     */
-    sessionID: string
-  }
-}
 
 export type Project = {
   id: string
@@ -758,6 +758,7 @@ export type Session = {
   }
   title: string
   agent?: string
+  studio_mode?: "conversation" | "board"
   category?: "dev" | "design" | "prototype" | "analysis" | "creative" | "planning" | "subagent"
   model?: {
     id: string
@@ -793,6 +794,13 @@ export type GlobalEvent = {
   project?: string
   workspace?: string
   payload:
+    | EventSkillUsed
+    | EventTuiPromptAppend
+    | EventTuiCommandExecute
+    | EventTuiToastShow
+    | EventTuiSessionSelect
+    | EventServerConnected
+    | EventGlobalDisposed
     | EventServerInstanceDisposed
     | EventFileEdited
     | EventFileWatcherUpdated
@@ -805,7 +813,6 @@ export type GlobalEvent = {
     | EventSessionError
     | EventInstallationUpdated
     | EventInstallationUpdateAvailable
-    | EventSkillUsed
     | EventQuestionAsked
     | EventQuestionReplied
     | EventQuestionRejected
@@ -814,10 +821,6 @@ export type GlobalEvent = {
     | EventSessionIdle
     | EventSessionCompacted
     | EventSessionCompactionEstimated
-    | EventTuiPromptAppend
-    | EventTuiCommandExecute
-    | EventTuiToastShow
-    | EventTuiSessionSelect
     | EventMcpToolsChanged
     | EventMcpBrowserOpenFailed
     | EventCommandExecuted
@@ -865,8 +868,6 @@ export type GlobalEvent = {
     | EventSessionNextCompactionStarted
     | EventSessionNextCompactionDelta
     | EventSessionNextCompactionEnded
-    | EventServerConnected
-    | EventGlobalDisposed
     | SyncEventMessageUpdated
     | SyncEventMessageRemoved
     | SyncEventMessagePartUpdated
@@ -1262,6 +1263,12 @@ export type Config = {
     preserve_recent_tokens?: number
     reserved?: number
   }
+  memory?: {
+    enabled?: boolean
+    model?: string
+    budget_tokens?: number
+    extraction_interval_seconds?: number
+  }
   experimental?: {
     disable_paste_summary?: boolean
     batch_tool?: boolean
@@ -1430,6 +1437,7 @@ export type GlobalSession = {
   }
   title: string
   agent?: string
+  studio_mode?: "conversation" | "board"
   category?: "dev" | "design" | "prototype" | "analysis" | "creative" | "planning" | "subagent"
   model?: {
     id: string
@@ -1833,6 +1841,13 @@ export type StudioGenerationError = {
   }
 }
 
+export type StudioBoardError = {
+  name: "StudioBoardError"
+  data: {
+    message: string
+  }
+}
+
 export type ChatMigrationError = {
   name: "ChatMigrationError"
   data: {
@@ -1868,6 +1883,7 @@ export type Session9 = {
   }
   title: string
   agent?: string
+  studio_mode?: "conversation" | "board"
   category?: "dev" | "design" | "prototype" | "analysis" | "creative" | "planning" | "subagent"
   model?: {
     id: string
@@ -2468,6 +2484,30 @@ export type SyncEventSessionNextCompactionEnded = {
   }
 }
 
+export type EventSkillUsed = {
+  id: string
+  type: "skill.used"
+  properties: {
+    skillName: string
+  }
+}
+
+export type EventServerConnected = {
+  id: string
+  type: "server.connected"
+  properties: {
+    [key: string]: unknown
+  }
+}
+
+export type EventGlobalDisposed = {
+  id: string
+  type: "global.disposed"
+  properties: {
+    [key: string]: unknown
+  }
+}
+
 export type EventServerInstanceDisposed = {
   id: string
   type: "server.instance.disposed"
@@ -2577,14 +2617,6 @@ export type EventInstallationUpdateAvailable = {
   type: "installation.update-available"
   properties: {
     version: string
-  }
-}
-
-export type EventSkillUsed = {
-  id: string
-  type: "skill.used"
-  properties: {
-    skillName: string
   }
 }
 
@@ -3204,22 +3236,6 @@ export type EventSessionNextCompactionEnded = {
   }
 }
 
-export type EventServerConnected = {
-  id: string
-  type: "server.connected"
-  properties: {
-    [key: string]: unknown
-  }
-}
-
-export type EventGlobalDisposed = {
-  id: string
-  type: "global.disposed"
-  properties: {
-    [key: string]: unknown
-  }
-}
-
 export type SessionInfo = {
   id: string
   parentID?: string
@@ -3552,6 +3568,25 @@ export type AppLogResponses = {
 }
 
 export type AppLogResponse = AppLogResponses[keyof AppLogResponses]
+
+export type GlobalUpdateReadinessData = {
+  body?: never
+  path?: never
+  query?: never
+  url: "/global/update-readiness"
+}
+
+export type GlobalUpdateReadinessResponses = {
+  /**
+   * Success
+   */
+  200: {
+    ready: boolean
+    reason?: string
+  }
+}
+
+export type GlobalUpdateReadinessResponse = GlobalUpdateReadinessResponses[keyof GlobalUpdateReadinessResponses]
 
 export type GlobalHealthData = {
   body?: never
@@ -4620,6 +4655,7 @@ export type ExperimentalSessionListData = {
     grouped?: boolean | "true" | "false"
     archived?: boolean | "true" | "false"
     agent?: string
+    studio_mode?: "conversation" | "board"
     order?: "updated" | "sort_order"
   }
   url: "/experimental/session"
@@ -5135,6 +5171,80 @@ export type FormatterStatusResponses = {
 }
 
 export type FormatterStatusResponse = FormatterStatusResponses[keyof FormatterStatusResponses]
+
+export type MemoryClearData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/memory"
+}
+
+export type MemoryClearResponses = {
+  /**
+   * Memory cleared
+   */
+  200: boolean
+}
+
+export type MemoryClearResponse = MemoryClearResponses[keyof MemoryClearResponses]
+
+export type MemoryListData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/memory"
+}
+
+export type MemoryListResponses = {
+  /**
+   * List of memories
+   */
+  200: Array<{
+    topic: string
+    type: string
+    content: string
+    summary: string
+    time_updated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }>
+}
+
+export type MemoryListResponse = MemoryListResponses[keyof MemoryListResponses]
+
+export type MemoryRemoveData = {
+  body?: never
+  path: {
+    topic: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/memory/topic/{topic}"
+}
+
+export type MemoryRemoveErrors = {
+  /**
+   * NotFoundError
+   */
+  404: NotFoundError
+}
+
+export type MemoryRemoveError = MemoryRemoveErrors[keyof MemoryRemoveErrors]
+
+export type MemoryRemoveResponses = {
+  /**
+   * Memory removed
+   */
+  200: boolean
+}
+
+export type MemoryRemoveResponse = MemoryRemoveResponses[keyof MemoryRemoveResponses]
 
 export type McpStatusData = {
   body?: never
@@ -6077,6 +6187,8 @@ export type SessionCreateData = {
     parentID?: string
     title?: string
     agent?: string
+    studio_mode?: "conversation" | "board"
+    studio_creation_id?: string
     model?: {
       id: string
       providerID: string
@@ -8324,6 +8436,117 @@ export type ExperimentalWorkspaceWarpResponses = {
 export type ExperimentalWorkspaceWarpResponse =
   ExperimentalWorkspaceWarpResponses[keyof ExperimentalWorkspaceWarpResponses]
 
+export type StudioBoardGetData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/studio/sessions/{sessionID}/board"
+}
+
+export type StudioBoardGetErrors = {
+  /**
+   * StudioGenerationError | StudioBoardError
+   */
+  400: StudioGenerationError | StudioBoardError
+  /**
+   * StudioBoardError
+   */
+  404: StudioBoardError
+  /**
+   * StudioBoardError
+   */
+  409: StudioBoardError
+}
+
+export type StudioBoardGetError = StudioBoardGetErrors[keyof StudioBoardGetErrors]
+
+export type StudioBoardGetResponses = {
+  /**
+   * Success
+   */
+  200: unknown
+}
+
+export type StudioBoardSaveData = {
+  body?: {
+    revision: number
+    document: unknown
+  }
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/studio/sessions/{sessionID}/board"
+}
+
+export type StudioBoardSaveErrors = {
+  /**
+   * StudioGenerationError | StudioBoardError
+   */
+  400: StudioGenerationError | StudioBoardError
+  /**
+   * StudioBoardError
+   */
+  404: StudioBoardError
+  /**
+   * StudioBoardError
+   */
+  409: StudioBoardError
+}
+
+export type StudioBoardSaveError = StudioBoardSaveErrors[keyof StudioBoardSaveErrors]
+
+export type StudioBoardSaveResponses = {
+  /**
+   * Success
+   */
+  200: unknown
+}
+
+export type StudioBoardCoversData = {
+  body?: {
+    sessionIDs: Array<string>
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/studio/boards/covers"
+}
+
+export type StudioBoardCoversErrors = {
+  /**
+   * StudioGenerationError | StudioBoardError
+   */
+  400: StudioGenerationError | StudioBoardError
+  /**
+   * StudioBoardError
+   */
+  404: StudioBoardError
+  /**
+   * StudioBoardError
+   */
+  409: StudioBoardError
+}
+
+export type StudioBoardCoversError = StudioBoardCoversErrors[keyof StudioBoardCoversErrors]
+
+export type StudioBoardCoversResponses = {
+  /**
+   * Success
+   */
+  200: unknown
+}
+
 export type StudioPromptRecommendationsInitializeData = {
   body?: {
     requestID: string
@@ -9285,6 +9508,7 @@ export type StudioTemplateUserSearchCreateResponses = {
 export type StudioGenerationsCreateData = {
   body?: {
     sessionID?: string
+    board?: unknown
     capability:
       | "image.generate"
       | "video.generate"
@@ -9325,21 +9549,27 @@ export type StudioGenerationsCreateData = {
 
 export type StudioGenerationsCreateErrors = {
   /**
-   * BadRequest | StudioGenerationError
+   * BadRequest | StudioGenerationError | StudioBoardError
    */
-  400: BadRequestError | StudioGenerationError
+  400: BadRequestError | StudioGenerationError | StudioBoardError
   /**
-   * Error
+   * StudioBoardError
    */
-  409: {
-    name: "StudioPromptRecommendationError"
-    data: {
-      code: string
-      message: string
-      guidePartID?: string
-      stateToken?: string
-    }
-  }
+  404: StudioBoardError
+  /**
+   * StudioBoardError
+   */
+  409:
+    | StudioBoardError
+    | {
+        name: "StudioPromptRecommendationError"
+        data: {
+          code: string
+          message: string
+          guidePartID?: string
+          stateToken?: string
+        }
+      }
 }
 
 export type StudioGenerationsCreateError = StudioGenerationsCreateErrors[keyof StudioGenerationsCreateErrors]
@@ -9542,27 +9772,34 @@ export type StudioGenerationsRebootData = {
   query?: {
     directory?: string
     workspace?: string
+    operationID?: string
   }
   url: "/studio/generations/{generationID}/reboot"
 }
 
 export type StudioGenerationsRebootErrors = {
   /**
-   * BadRequest | StudioGenerationError
+   * BadRequest | StudioGenerationError | StudioBoardError
    */
-  400: BadRequestError | StudioGenerationError
+  400: BadRequestError | StudioGenerationError | StudioBoardError
   /**
-   * Error
+   * StudioBoardError
    */
-  409: {
-    name: "StudioPromptRecommendationError"
-    data: {
-      code: string
-      message: string
-      guidePartID?: string
-      stateToken?: string
-    }
-  }
+  404: StudioBoardError
+  /**
+   * StudioBoardError
+   */
+  409:
+    | StudioBoardError
+    | {
+        name: "StudioPromptRecommendationError"
+        data: {
+          code: string
+          message: string
+          guidePartID?: string
+          stateToken?: string
+        }
+      }
 }
 
 export type StudioGenerationsRebootError = StudioGenerationsRebootErrors[keyof StudioGenerationsRebootErrors]
@@ -9722,21 +9959,27 @@ export type StudioGenerationsRefreshData = {
 
 export type StudioGenerationsRefreshErrors = {
   /**
-   * BadRequest | StudioGenerationError
+   * BadRequest | StudioGenerationError | StudioBoardError
    */
-  400: BadRequestError | StudioGenerationError
+  400: BadRequestError | StudioGenerationError | StudioBoardError
   /**
-   * Error
+   * StudioBoardError
    */
-  409: {
-    name: "StudioPromptRecommendationError"
-    data: {
-      code: string
-      message: string
-      guidePartID?: string
-      stateToken?: string
-    }
-  }
+  404: StudioBoardError
+  /**
+   * StudioBoardError
+   */
+  409:
+    | StudioBoardError
+    | {
+        name: "StudioPromptRecommendationError"
+        data: {
+          code: string
+          message: string
+          guidePartID?: string
+          stateToken?: string
+        }
+      }
 }
 
 export type StudioGenerationsRefreshError = StudioGenerationsRefreshErrors[keyof StudioGenerationsRefreshErrors]

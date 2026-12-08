@@ -239,6 +239,11 @@ export const dict = {
   "provider.custom.field.apiKey.editDescription": "可选。留空将保留现有 API 密钥。",
   "provider.custom.models.label": "模型",
   "provider.custom.models.imageInput": "图片输入",
+  "provider.custom.models.reasoning": "支持推理",
+  "provider.custom.models.variants": "推理等级参数（JSON）",
+  "provider.custom.models.variants.description":
+    "填写接口实际支持的等级与参数：none/off、low、high、max/xhigh 对应 Off、Low、High、Max。填写后仅启用列出的等级，未列出的等级不可选；{} 禁用全部等级。留空保留已有配置或使用内置等级。",
+  "provider.custom.error.variants": "请输入 JSON 对象，每个等级的值也必须为对象；disabled 如有填写必须为布尔值。",
   "provider.apiKey.missing": "请先在提供商设置中填写 API Key",
   "provider.apiKey.configure": "配置 API Key",
   "provider.custom.models.limit.context": "上下文上限（Token）",
@@ -936,6 +941,21 @@ export const dict = {
   "settings.mcp.form.err.json.url": "需要合法的 url 字段(http/https)",
   "settings.mcp.form.err.homepage": "主页链接必须是合法的 http/https URL",
   "settings.mcp.form.err.docs": "文档链接必须是合法的 http/https URL",
+
+  "settings.memory.title": "记忆管理",
+  "settings.memory.description":
+    "跨会话记忆会在会话中自动提取有价值的信息并保存,在新会话开始时作为参考注入。记忆按项目目录独立保存。",
+  "settings.memory.section.settings": "功能设置",
+  "settings.memory.enabled.title": "自动记忆",
+  "settings.memory.enabled.description": "自动记住当前项目的设计偏好,修改反馈和设计规范,并在新的对话中延续使用。此开关为全局设置,各项目的记忆独立保存。",
+  "settings.memory.syncFailed": "配置同步失败,开关状态可能与已保存的值不一致。",
+  "settings.memory.section.saved": "已保存的记忆",
+  "settings.memory.list.search.placeholder": "搜索项目记忆",
+  "settings.memory.list.empty": "暂无匹配的记忆,对话中会自动提取。",
+  "settings.memory.list.noProject": "当前没有打开的项目。",
+  "settings.memory.list.removeFailed": "删除记忆失败,请稍后重试。",
+  "settings.memory.action.remove": "删除该记忆",
+  "settings.memory.action.removed": "已删除该记忆",
 
   // jk-j60099994-replace-with-dyf-bridge-i18n-zh-start
   // jk-j60099994-replace-with-dyf-bridge-i18n-zh-end

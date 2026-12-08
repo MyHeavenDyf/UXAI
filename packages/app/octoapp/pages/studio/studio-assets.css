@@ -1,0 +1,136 @@
+.studio-assets,
+.studio-assets-panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.studio-assets-tabs {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 16px;
+  height: 80px;
+  padding: 24px;
+}
+.studio-assets-tabs button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  flex-shrink: 0;
+  height: 32px;
+  padding: 5px 12px;
+  border-radius: 20px;
+  background: transparent;
+  color: rgba(0, 0, 0, 0.6);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 22px;
+  letter-spacing: 0;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.studio-assets-tabs button[aria-selected="true"] {
+  background: rgba(10, 89, 247, 0.08);
+  color: #0a59f7;
+  font-weight: 500;
+}
+.studio-assets button:focus-visible {
+  outline: 2px solid #0a59f7;
+  outline-offset: 4px;
+}
+.studio-board-gallery {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 24px;
+}
+.studio-board-gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(264px, 100%), 264px));
+  gap: 16px;
+  align-items: start;
+}
+.studio-board-gallery-new,
+.studio-board-gallery-placeholder {
+  background:
+    radial-gradient(circle, #c9cdd2 0.6px, transparent 0.8px) 0 0 / 15px 15px,
+    #f3f4f5;
+}
+.studio-board-gallery-new {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  width: 100%;
+  height: 160px;
+  border-radius: 16px;
+  color: #191919;
+  font-size: 12px;
+  line-height: 20px;
+  cursor: pointer;
+}
+.studio-board-gallery-plus {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: #fff;
+  color: #777;
+  font-size: 24px;
+  line-height: 1;
+}
+.studio-board-gallery-card {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+  cursor: pointer;
+}
+.studio-board-gallery-cover {
+  display: block;
+  width: 100%;
+  height: 160px;
+  overflow: hidden;
+  border-radius: 16px;
+  background: #e7e7e7;
+}
+.studio-board-gallery-cover img,
+.studio-board-gallery-cover video,
+.studio-board-gallery-placeholder {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.studio-board-gallery-title {
+  width: 100%;
+  margin-top: 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #191919;
+  font-size: 14px;
+  line-height: 22px;
+}
+.studio-board-gallery-time {
+  margin-top: 4px;
+  color: #777;
+  font-size: 12px;
+  line-height: 20px;
+}
+.studio-board-gallery-status {
+  display: flex;
+  justify-content: center;
+  padding: 20px 0;
+  color: #777;
+  font-size: 14px;
+}
+.studio-board-gallery-status button {
+  cursor: pointer;
+}

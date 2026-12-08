@@ -112,6 +112,9 @@ function describeError(e: any): Record<string, any> {
 
 const SENSITIVE_HEADER_KEYS = new Set([
   "authorization",
+  "octo-authorization",
+  "ascend-authorization",
+  "uiplustoken",
   "x-api-key",
   "api-key",
   "apikey",
@@ -1485,7 +1488,10 @@ function fromModelsDevModel(provider: ModelsDev.Provider, model: ModelsDev.Model
 
   return {
     ...base,
-    variants: mapValues(ProviderTransform.variants(base), (v) => v),
+    variants: mapValues(
+      pickBy(model.variants ?? ProviderTransform.variants(base), (variant) => !variant.disabled),
+      (variant) => omit(variant, ["disabled"]),
+    ),
   }
 }
 
@@ -1738,7 +1744,11 @@ const layer: Layer.Layer<
               release_date: model.release_date ?? existingModel?.release_date ?? "",
               variants: {},
             }
-            const merged = mergeDeep(ProviderTransform.variants(parsedModel), model.variants ?? {})
+            // Explicit UI custom-model variants are an allowlist; legacy config overrides still merge.
+            const merged =
+              provider.options?.["__octo_custom_provider"] === true && model.variants !== undefined
+                ? model.variants
+                : mergeDeep(ProviderTransform.variants(parsedModel), model.variants ?? {})
             parsedModel.variants = mapValues(
               pickBy(merged, (v) => !v.disabled),
               (v) => omit(v, ["disabled"]),
@@ -1876,7 +1886,14 @@ const layer: Layer.Layer<
             )
               delete provider.models[modelID]
 
-            if (!model.variants || Object.keys(model.variants).length === 0) {
+            if (
+              (!model.variants || Object.keys(model.variants).length === 0) &&
+              !(
+                configProvider?.options?.["__octo_custom_provider"] === true &&
+                configProvider.models?.[modelID]?.variants !== undefined
+              ) &&
+              modelsDev[providerID]?.models[modelID]?.variants === undefined
+            ) {
               model.variants = mapValues(ProviderTransform.variants(model), (v) => v)
             }
 
@@ -2045,6 +2062,14 @@ const layer: Layer.Layer<
         options["fetch"] = async (input: any, init?: BunFetchRequestInit) => {
           const fetchFn = customFetch ?? fetch
           const opts = init ?? {}
+          if (model.api.npm === "@ai-sdk/openai-compatible") {
+            const headers = new Headers(opts.headers)
+            const authorization = headers.get("authorization")
+            if (authorization?.startsWith("Bearer ")) {
+              headers.set("Octo-Authorization", authorization)
+              opts.headers = headers
+            }
+          }
           const chunkAbortCtl = typeof chunkTimeout === "number" && chunkTimeout > 0 ? new AbortController() : undefined
 
           // ===== fetch-debug: capture LLM fetch lifecycle =====
@@ -2168,6 +2193,11 @@ const layer: Layer.Layer<
                 return { __error: `${label}: ${e instanceof Error ? e.message : String(e)}` }
               }
             }
+            fetchDebug.info(`fetch #${seq} request headers`, {
+              provider_id: model.providerID,
+              model_id: model.id,
+              headers: sanitizeHeaders(new Headers(opts.headers)),
+            })
             fetchDebug.info(`fetch #${seq} start`, {
               seq,
               provider_id: model.providerID,

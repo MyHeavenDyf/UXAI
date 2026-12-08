@@ -60,7 +60,12 @@ const HOLDBACK = "</thinking>".length - 1
 export type ThinkingSplitterEvent =
   | { type: "text"; delta: string }
   | { type: "text-rewrite"; text: string }
-  | { type: "thinking"; text: string }
+  | {
+      type: "thinking"
+      text: string
+      /** What triggered the migration — surfaced for console debugging in processor.ts. */
+      reason: "bare-close" | "explicit-close" | "unclosed-flush"
+    }
 
 type Tag = { kind: "open" | "close"; index: number; length: number }
 
@@ -88,9 +93,12 @@ export function createThinkingSplitter() {
   let thinkingBuf = ""
   let bareCloseUsed = false
 
-  const migrateThinking = (content: string): ThinkingSplitterEvent[] => {
+  const migrateThinking = (
+    content: string,
+    reason: "bare-close" | "explicit-close" | "unclosed-flush",
+  ): ThinkingSplitterEvent[] => {
     const trimmed = content.trim()
-    return trimmed ? [{ type: "thinking", text: trimmed }] : []
+    return trimmed ? [{ type: "thinking", text: trimmed, reason }] : []
   }
 
   const push = (delta: string): ThinkingSplitterEvent[] => {
@@ -117,7 +125,7 @@ export function createThinkingSplitter() {
           pending = pending.slice(tag.index + tag.length)
           committed = ""
           bareCloseUsed = true
-          events.push(...migrateThinking(pre))
+          events.push(...migrateThinking(pre, "bare-close"))
           events.push({ type: "text-rewrite", text: "" })
           continue
         }
@@ -144,7 +152,7 @@ export function createThinkingSplitter() {
       pending = pending.slice(close.index + close.length)
       thinkingBuf = ""
       mode = "text"
-      events.push(...migrateThinking(pre))
+      events.push(...migrateThinking(pre, "explicit-close"))
     }
   }
 
@@ -160,7 +168,7 @@ export function createThinkingSplitter() {
       // think mode for later parts of this message.
       thinkingBuf += pending
       pending = ""
-      events.push(...migrateThinking(thinkingBuf))
+      events.push(...migrateThinking(thinkingBuf, "unclosed-flush"))
       thinkingBuf = ""
     }
     committed = ""

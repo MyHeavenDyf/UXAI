@@ -62,15 +62,15 @@ function currentUserId(): string | null {
 }
 
 /**
- * WeLink 推送消息模板（服务端契约）——上传时作为 multipart 的 title/content 字段，
- * 服务端推送 WeLink 应用号消息展示。sessionTitle 由调用方解析（缺失/自动名回退
+ * 推送消息模板（服务端契约）——上传时作为 multipart 的 title/content 字段，
+ * 服务端推送 应用号消息展示。sessionTitle 由调用方解析（缺失/自动名回退
  * "New session"）；pageName 为上传页面原名（磁盘文件名，含 .html 扩展）。
  */
-export function welinkTitle(sessionTitle: string): string {
+export function notificationTitle(sessionTitle: string): string {
   return `您的Octo Agent应用【${sessionTitle}】生成任务已完成，请点击详情查看`
 }
 
-export function welinkContent(sessionTitle: string, pageName: string): string {
+export function notificationContent(sessionTitle: string, pageName: string): string {
   return `【对话】${sessionTitle} 【产物】${pageName}`
 }
 
@@ -89,13 +89,73 @@ export function welinkContent(sessionTitle: string, pageName: string): string {
  * 失败 {success:false, errorCode:400, errorMessage:"用户uuid不存在", content:null}。
  * 上传成功仅代表服务端受理，归档完成与否由 waitArchiveProcessed 轮询终态决定。
  */
-export async function uploadZipPackage(options: {
+export function uploadZipPackage(options: {
   name: string
   zipBlob: Blob
-  /** 会话标题（解析 + 回退后的展示名），供 WeLink 推送模板字段 */
+  /** 会话标题（解析 + 回退后的展示名），供 推送模板字段 */
   sessionTitle: string
-  /** 上传页面原名（磁盘文件名，含 .html 扩展），供 WeLink 推送 content 字段 */
   pageName: string
+}): Promise<AutoArchiveResult> {
+  return postArchivePackage({
+    title: notificationTitle(options.sessionTitle),
+    content: notificationContent(options.sessionTitle, options.pageName),
+    zip: { name: options.name, blob: options.zipBlob },
+  })
+}
+
+export async function sendFastuiDeliveryNotification(
+  sessionTitle: string,
+  log = (stage: string) => console.info("[Design 交付通知]", stage),
+): Promise<AutoArchiveResult> {
+  const loggedIn = isAssetLibraryLoggedIn()
+  log("08 进入发送函数，已登录=" + loggedIn)
+  if (!loggedIn) return { success: false, message: "未登录" }
+  const baseUrl = assetUploadBaseUrl()
+  log("08 服务地址已配置=" + Boolean(baseUrl))
+  if (!baseUrl) return { success: false, message: "未配置推送服务地址" }
+
+  const accounts: string[] = []
+  try {
+    const account = JSON.parse(localStorage.getItem("userInfo") ?? "null")?.account
+    if (typeof account === "string" && account.trim()) accounts.push(account.trim())
+  } catch {
+    log("08 userInfo 无法读取或解析，使用空收件人列表")
+  }
+
+  const signal = AbortSignal.timeout(UPLOAD_PACKAGE_TIMEOUT_MS)
+  try {
+    log("09 POST sendNotice，accountCount=" + accounts.length)
+    const response = await fetch(`${baseUrl}/userResearch/rest.root/report/asset/sendNotice`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: notificationTitle(sessionTitle), content: notificationContent(sessionTitle, ""), accounts }),
+      signal,
+    })
+    log("10 HTTP 状态=" + response.status)
+    if (!response.ok) return { success: false, message: `推送失败 (HTTP ${response.status})` }
+    const body = await response.json()
+    const accepted = body?.sucess ?? body?.success
+    const safeCode = (value: unknown) => /^-?\d{1,6}$/.test(String(value)) ? String(value) : "缺失或格式异常"
+    log("11 外层成功=" + (accepted === true) + " errorcode=" + safeCode(body?.errorcode ?? body?.errorCode))
+    if (accepted !== true) {
+      return { success: false, message: body?.errorMessage || "推送服务未受理通知" }
+    }
+    const notice = typeof body.content === "string" ? JSON.parse(body.content) : body.content
+    log("11 应用号业务码=" + safeCode(notice?.code))
+    if (String(notice?.code) !== "200") return { success: false, message: notice?.message || "应用号推送失败" }
+    return { success: true }
+  } catch (error) {
+    log(signal.aborted ? "10 请求超时" : error instanceof SyntaxError ? "11 响应 JSON 解析失败" : "10 请求或响应读取异常")
+    if (signal.aborted) return { success: false, message: "推送超时" }
+    if (error instanceof SyntaxError) return { success: false, message: "推送服务响应格式异常" }
+    return { success: false, message: "网络异常，请检查连接后重试" }
+  }
+}
+
+async function postArchivePackage(options: {
+  title: string
+  content: string
+  zip?: { name: string; blob: Blob }
 }): Promise<AutoArchiveResult> {
   if (!isAssetLibraryLoggedIn()) return { success: false, message: "未登录" }
   const uuid = currentUserId()
@@ -110,6 +170,7 @@ export async function uploadZipPackage(options: {
   form.append("title", welinkTitle(options.sessionTitle))
   form.append("content", welinkContent(options.sessionTitle, options.pageName))
 
+  const action = options.zip ? "上传" : "推送"
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), UPLOAD_PACKAGE_TIMEOUT_MS)
   try {
@@ -118,7 +179,7 @@ export async function uploadZipPackage(options: {
       body: form,
       signal: controller.signal,
     })
-    if (!res.ok) return { success: false, message: `上传失败 (HTTP ${res.status})` }
+    if (!res.ok) return { success: false, message: `${action}失败 (HTTP ${res.status})` }
     let body: { success?: boolean; errorCode?: number; errorMessage?: string | null; content?: unknown } | null = null
     try {
       body = (await res.json()) as { success?: boolean; errorCode?: number; errorMessage?: string | null; content?: unknown }
@@ -129,14 +190,15 @@ export async function uploadZipPackage(options: {
       return { success: false, message: "服务端响应格式不符合约定" }
     }
     if (!body.success) {
-      return { success: false, message: body.errorMessage || `上传失败 (errorCode=${body.errorCode ?? "?"})` }
+      return { success: false, message: body.errorMessage || `${action}失败 (errorCode=${body.errorCode ?? "?"})` }
     }
+    if (!options.zip) return { success: true }
     if (typeof body.content !== "number" || !Number.isFinite(body.content)) {
       return { success: false, message: "服务端响应缺少传送 id" }
     }
     return { success: true, id: body.content }
   } catch (err) {
-    if (err instanceof Error && err.name === "AbortError") return { success: false, message: "上传超时" }
+    if (err instanceof Error && err.name === "AbortError") return { success: false, message: `${action}超时` }
     return { success: false, message: "网络异常，请检查连接后重试" }
   } finally {
     clearTimeout(timer)

@@ -55,9 +55,17 @@ export type DesktopApi = {
   /** 这个(会话, 产物名)有没有 fastui 工程 —— 导出按钮与老卡片转换的判据,与预览同一个查找函数 */
   fastuiResolve?: (target: FastuiTarget) => Promise<{ ok: true; projectDir: string; name: string } | { ok: false; error: string }>
   /** 文件属于哪个 fastui 工程(往上找工程标记,不出工作区),SPEC-DES-008 §3.8 */
+  fastuiSourceSnapshot?: (target: FastuiTarget) => Promise<Array<{
+    name: string
+    projectDir: string
+    skill?: string
+    created: number
+    digest: string
+    count: number
+  }>>
   fastuiProjectOf?: (
     target: FastuiTarget & { filePath: string },
-  ) => Promise<{ ok: true; name: string; projectDir: string } | { ok: false }>
+  ) => Promise<{ ok: true; name: string; projectDir: string; skill?: string } | { ok: false }>
   /**
    * fastui 导出代码包(SPEC-DES-001 §8.6.2):主进程调 skill 的 export-zip.mjs,
    * 打一个跳过依赖链接、带 UTF-8 文件名 flag 的干净交付包。
@@ -97,6 +105,12 @@ export type DesktopApi = {
   /** 代码工作区「拉取/提交代码」：在 cwd 执行白名单 git 子命令；git 非零退出也 resolve（带 code/stdout/stderr），spawn 级失败才 reject */
   gitCommand?: (cwd: string, args: string[]) => Promise<{ ok: boolean; code: number; stdout: string; stderr: string }>
   openLink?: (url: string) => void
+  getMicAccess?: () => Promise<boolean>
+  askMicAccess?: () => Promise<boolean>
+  startAsr?: () => Promise<{ ok: boolean; error?: string }>
+  feedAsrChunk?: (chunk: ArrayBuffer) => Promise<void>
+  finishAsr?: (chunk?: ArrayBuffer) => Promise<void>
+  onAsrResult?: (cb: (event: { type: "transcript" | "error" | "closed"; sn?: number; sentenceType?: number; text?: string; translate?: string; message?: string }) => void) => () => void
   // jk-j60099994-replace-with-60062650-octoapp-make-electron-api-1-start
   /** 设备当前网卡 MAC 地址(个人助手 WS init 帧,需求 create-make-auto-push §6):非回环网卡,macOS 优先 en0;拿不到返回 null(渲染层不启动服务) */
   getMacAddress?: () => Promise<string | null>

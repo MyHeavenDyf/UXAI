@@ -1,3 +1,16 @@
+import { InternalCreateRejectedError, InternalCreateUnknownError, InternalRebootRejectedError } from "@/tool/internel_image_generate"
+import { StudioBoardOperationTable } from "./studio-board.sql"
+import { boardRebootBaseline, boardRebootFailedAgain } from "./studio-board-reboot"
+import { BoardSubmission } from "@opencode-ai/core/studio-board"
+import {
+  attachBoardGeneration,
+  previousBoardSubmission,
+  validateBoardSubmission,
+  boardRebootOperation,
+  boardPendingReboots,
+  finishBoardReboot,
+  BoardError,
+} from "./studio-board-service"
 import { executeJimengImageGenerate, summarizeJimengOutput } from "@/tool/jimeng_image_generate"
 import { historicalStudioModelUnavailableMessage, studioModelUnavailableMessage } from "@opencode-ai/core/studio/model-availability"
 import {
@@ -32,7 +45,7 @@ import {
 } from "@/tool/internel_style_template"
 import z from "zod"
 import * as Database from "@/storage/db"
-import { and, eq, inArray, lte } from "@/storage/db"
+import { and, eq, inArray, lte, or } from "@/storage/db"
 import { MessageV2 } from "@/session/message-v2"
 import { MessageID, PartID, SessionID } from "@/session/schema"
 import { Session } from "@/session/session"
@@ -61,6 +74,8 @@ import { generationHistorySnapshot, materializeStudioGeneration, studioCustomSiz
 type StudioProvider = "jimeng" | "internel"
 const STUDIO_GENERATION_POLL_TIMEOUT_MS = 60 * 60_000
 const STUDIO_GENERATION_ABNORMAL_MESSAGE = "生成耗时较长，状态异常，请刷新状态"
+const STUDIO_CREATION_LEASE_MS = 45_000
+const STUDIO_CREATION_UNKNOWN_MESSAGE = "上游受理结果未知，未取得任务编号。为避免重复生成，已暂停重试，请核对上游任务后处理。"
 type StudioPersistedTurn = {
   assistantInfo: MessageV2.Assistant
   toolPart: MessageV2.ToolPart & { state: MessageV2.ToolStateRunning }
@@ -97,6 +112,7 @@ type StudioGenerationPromptInput = StudioGenerationRequest & {
 
 export type StudioGenerationRequest = {
   sessionID?: string
+  board?: BoardSubmission
   capability: StudioCapability
   prompt: string
   displayPrompt?: string
@@ -349,6 +365,7 @@ function buildSubmittingAssistantText(input: StudioGenerationRequest) {
 }
 
 function submittingPromptRefine(input: StudioGenerationRequest): StudioPromptRefineResult {
+  if (input.board) return promptPassthroughRefine(input)
   const prompt = input.effectivePrompt?.trim() || input.refinedPrompt?.trim() || buildEffectivePrompt(input)
   return {
     assistantText: buildSubmittingAssistantText(input),
@@ -932,6 +949,7 @@ async function refineStudioPrompt(
   session: typeof SessionTable.$inferSelect,
   options?: { signal?: AbortSignal },
 ): Promise<StudioPromptRefineResult> {
+  if (session.studio_mode === "board") return promptPassthroughRefine(input)
   if (shouldPassthroughEditorPrompt(input)) return promptPassthroughRefine(input)
   if (shouldPassthroughReferenceImagePrompt(input)) return promptPassthroughRefine(input)
   const sessionID = SessionID.zod.parse(session.id)
@@ -1765,9 +1783,13 @@ function failGenerationCreation(input: {
 }
 
 function generationRequest(record: StudioGenerationRecord) {
-  const data = record.request as { input?: StudioGenerationRequest; task?: ImageGenerationTask }
+  const data = record.request as {
+    input?: StudioGenerationRequest
+    task?: ImageGenerationTask
+    creation?: { phase: "preparing" | "dispatching" }
+  }
   if (!data.input) throw new Error(`Studio generation ${record.id} has no request input.`)
-  return data as { input: StudioGenerationRequest; task?: ImageGenerationTask }
+  return { ...data, input: data.input }
 }
 
 function internalGenerationTask(record: StudioGenerationRecord): ImageGenerationTask {
@@ -1967,7 +1989,7 @@ function generationSnapshot(record: StudioGenerationRecord): StudioGenerationAcc
     progress: record.progress,
     order: record.queue_order ?? undefined,
     rawStatus: record.raw_status ?? undefined,
-    ...(record.status === "create_failed" || record.status === "failed"
+    ...(record.status === "create_failed" || record.status === "failed" || record.status === "abnormal"
       ? record.error
         ? { error: record.error }
         : {}
@@ -2534,18 +2556,63 @@ async function processGeneration(record: StudioGenerationRecord) {
   }
 }
 
-async function createProviderTask(input: StudioGenerationPromptInput, provider: StudioProvider) {
+async function createProviderTask(input: StudioGenerationPromptInput, provider: StudioProvider, id: string) {
   if (provider !== "internel") return
-  return createInternalGeneration({
-    capability: input.capability,
-    prompt: generationPrompt(input),
-    styleModel: isEditorGenerationCapability(input.capability) ? undefined : input.styleModel,
-    aspectRatio: isEditorGenerationCapability(input.capability) ? undefined : input.aspectRatio,
-    count: isEditorGenerationCapability(input.capability) ? undefined : input.count,
-    referenceImages: input.referenceImages,
-    sourceImage: input.sourceImage,
-    extra: input.extra,
-  })
+  return createInternalGeneration(
+    {
+      promptPolicy: input.board ? "direct" : undefined,
+      capability: input.capability,
+      prompt: generationPrompt(input),
+      styleModel: isEditorGenerationCapability(input.capability) ? undefined : input.styleModel,
+      aspectRatio: isEditorGenerationCapability(input.capability) ? undefined : input.aspectRatio,
+      count: isEditorGenerationCapability(input.capability) ? undefined : input.count,
+      referenceImages: input.referenceImages,
+      sourceImage: input.sourceImage,
+      extra: input.extra,
+    },
+    {
+      onDispatch() {
+        const record = loadGenerationRecord(id)
+        if (!record || record.status !== "creating") throw new Error("任务已停止创建")
+        const claimed = Database.use((db) =>
+          db
+            .update(StudioGenerationTable)
+            .set({
+              request: { ...record.request, creation: { phase: "dispatching" } },
+              next_poll_at: Date.now() + STUDIO_CREATION_LEASE_MS,
+              time_updated: Date.now(),
+            })
+            .where(and(eq(StudioGenerationTable.id, id), eq(StudioGenerationTable.status, "creating")))
+            .returning({ id: StudioGenerationTable.id })
+            .get(),
+        )
+        if (!claimed) throw new Error("任务已停止创建")
+      },
+      onAccepted(task) {
+        const record = loadGenerationRecord(id)
+        if (!record || (record.status !== "creating" && !(record.status === "abnormal" && !record.provider_task_id)))
+          throw new Error("任务已停止创建")
+        Database.use((db) =>
+          db
+            .update(StudioGenerationTable)
+            .set({
+              status: "creating",
+              provider_task_id: task.taskId,
+              request: { ...record.request, task },
+              error: null,
+              next_poll_at: Date.now() + STUDIO_CREATION_LEASE_MS,
+              poll_started_at: Date.now(),
+              time_updated: Date.now(),
+            })
+            .where(
+              and(eq(StudioGenerationTable.id, id), inArray(StudioGenerationTable.status, ["creating", "abnormal"])),
+            )
+            .run(),
+        )
+        if (record.status === "abnormal") restoreStudioSession({ record, task })
+      },
+    },
+  )
 }
 
 const workerTimers = new Map<string, ReturnType<typeof setInterval>>()
@@ -2577,13 +2644,85 @@ function isGenerationCancelled(record?: Pick<StudioGenerationRecord, "status" | 
 
 function failGenerationCreationByID(id: string, error: unknown) {
   const record = loadGenerationRecord(id)
-  if (!record || isGenerationCancelled(record)) return
+  if (!record || record.status !== "creating") return
+  settleGenerationCreation(record, error)
+}
+
+// Never replay a create request after it may have crossed the provider boundary.
+// Legacy rows have no phase marker, so their acceptance is conservatively unknown.
+function settleGenerationCreation(record: StudioGenerationRecord, error?: unknown) {
+  const taskId = record.provider_task_id ?? generationRequest(record).task?.taskId
+  if (taskId) {
+    Database.use((db) =>
+      db
+        .update(StudioGenerationTable)
+        .set({
+          status: "running",
+          provider_task_id: taskId,
+          next_poll_at: Date.now(),
+          poll_started_at: record.poll_started_at ?? Date.now(),
+          time_updated: Date.now(),
+        })
+        .where(and(eq(StudioGenerationTable.id, record.id), eq(StudioGenerationTable.status, "creating")))
+        .run(),
+    )
+    restoreStudioSession({ record, task: internalGenerationTask({ ...record, provider_task_id: taskId }) })
+    return
+  }
+  const unknown =
+    error instanceof InternalCreateUnknownError ||
+    (!(error instanceof InternalCreateRejectedError) && generationRequest(record).creation?.phase !== "preparing")
+  if (unknown) {
+    Database.use((db) =>
+      db
+        .update(StudioGenerationTable)
+        .set({
+          status: "abnormal",
+          error: STUDIO_CREATION_UNKNOWN_MESSAGE,
+          completed_at: null,
+          next_poll_at: Number.MAX_SAFE_INTEGER,
+          time_updated: Date.now(),
+        })
+        .where(and(eq(StudioGenerationTable.id, record.id), eq(StudioGenerationTable.status, "creating")))
+        .run(),
+    )
+    failStudioSession({
+      sessionID: record.session_id,
+      turn: loadPersistedTurn(record),
+      error: STUDIO_CREATION_UNKNOWN_MESSAGE,
+      studioStatus: "abnormal",
+    })
+    return
+  }
   failGenerationCreation({
-    id,
+    id: record.id,
     sessionID: record.session_id,
     turn: loadPersistedTurn(record),
-    error,
+    error: error ?? new Error("服务中断，任务尚未提交到上游，请重新提交"),
   })
+}
+
+function recoverGenerationCreation(id: string) {
+  const record = loadGenerationRecord(id)
+  if (!record || record.status !== "creating" || activeGenerationControllers.has(id)) return record
+  if (!creationLeaseExpired(record)) return record
+  return Database.transaction(
+    () => {
+      const current = loadGenerationRecord(id)
+      if (!current || current.status !== "creating" || !creationLeaseExpired(current)) return current
+      settleGenerationCreation(current)
+      return loadGenerationRecord(id)
+    },
+    { behavior: "immediate" },
+  )
+}
+
+function creationLeaseExpired(record: StudioGenerationRecord) {
+  return (
+    (record.next_poll_at === Number.MAX_SAFE_INTEGER
+      ? record.time_updated + STUDIO_CREATION_LEASE_MS
+      : record.next_poll_at) <= Date.now()
+  )
 }
 
 function shouldGenerateStudioDetailTitle(input: StudioGenerationPromptInput) {
@@ -2667,6 +2806,12 @@ async function runGenerationCreatePipeline(id: string) {
   const input = generationRequest(record).input
   const controller = new AbortController()
   activeGenerationControllers.set(id, controller)
+  const heartbeat = setInterval(Instance.bind(() => {
+    void Promise.resolve().then(() => Database.use((db) => db.update(StudioGenerationTable).set({
+      next_poll_at: Date.now() + STUDIO_CREATION_LEASE_MS,
+    }).where(and(eq(StudioGenerationTable.id, id), eq(StudioGenerationTable.status, "creating"))).run()))
+      .catch((error) => console.warn("[studio.service] creation lease renewal failed", { id, error }))
+  }), STUDIO_CREATION_LEASE_MS / 3)
   try {
     const promptRefine = await refineStudioPrompt(input, session, { signal: controller.signal })
     if (isGenerationCancelled(loadGenerationRecord(id))) return
@@ -2684,14 +2829,14 @@ async function runGenerationCreatePipeline(id: string) {
       db
         .update(StudioGenerationTable)
         .set({
-          request: stripUndefined({ input: generationInput }) as Record<string, unknown>,
+          request: stripUndefined({ input: generationInput, creation: { phase: "preparing" } }) as Record<string, unknown>,
           time_updated: Date.now(),
         })
         .where(and(eq(StudioGenerationTable.id, id), inArray(StudioGenerationTable.status, ["creating", "queued", "running"])))
         .run(),
     )
     if (isGenerationCancelled(loadGenerationRecord(id))) return
-    const created = await createProviderTask(generationInput, record.provider).then(
+    const created = await createProviderTask(generationInput, record.provider, id).then(
       (task) => ({ task }) as const,
       (error) => ({ error }) as const,
     )
@@ -2747,12 +2892,25 @@ async function runGenerationCreatePipeline(id: string) {
     if (isGenerationCancelled(loadGenerationRecord(id))) return
     failGenerationCreationByID(id, error)
   } finally {
+    clearInterval(heartbeat)
     activeGenerationControllers.delete(id)
   }
 }
 
 async function tickStudioGenerationWorker(directory: string) {
   const now = Date.now()
+  const interrupted = Database.use((db) => db.select({ id: StudioGenerationTable.id }).from(StudioGenerationTable).where(and(
+    eq(StudioGenerationTable.directory, directory),
+    eq(StudioGenerationTable.status, "creating"),
+    or(lte(StudioGenerationTable.next_poll_at, now), and(
+      eq(StudioGenerationTable.next_poll_at, Number.MAX_SAFE_INTEGER),
+      lte(StudioGenerationTable.time_updated, now - STUDIO_CREATION_LEASE_MS),
+    )),
+  )).all())
+  await Promise.all(interrupted.map(async (record) => {
+    await Promise.resolve().then(() => recoverGenerationCreation(record.id))
+      .catch((error) => console.warn("[studio.worker] creation recovery failed", { id: record.id, error }))
+  }))
   const records = Database.use((db) =>
     db
       .select()
@@ -2833,14 +2991,68 @@ export function createGeneration(input: StudioGenerationRequest): Promise<Studio
   return withStudioSubmission(input.sessionID ?? "", () => createGenerationImpl(input))
 }
 
-async function createGenerationImpl(input: StudioGenerationRequest): Promise<StudioGenerationAccepted> {
-  const unavailableModelMessage = input.capability === "image.generate" && studioModelUnavailableMessage(input.styleModel ?? "qwen")
-  if (unavailableModelMessage) throw new Error(unavailableModelMessage)
+async function createGenerationImpl(request: StudioGenerationRequest): Promise<StudioGenerationAccepted> {
+  const snapshot = request.board?.snapshot
+  const input: StudioGenerationRequest = snapshot
+    ? {
+        ...request,
+        imageTool: "internel",
+        prompt: snapshot.prompt.trim(),
+        sourceImage: snapshot.operation?.sourceImage,
+        refinedPrompt: undefined,
+        effectivePrompt: undefined,
+        styleModel: snapshot.settings.styleModel,
+        aspectRatio: snapshot.settings.aspectRatio,
+        count: snapshot.settings.count,
+        referenceImages: snapshot.references.filter((ref) => ref.role === "reference").map((ref) => ref.image),
+        extra: {
+          userIdx: request.extra?.userIdx,
+          skipPromptRefine: true,
+          ...(snapshot.operation?.capability === "image.outpaint" ? {
+            left: snapshot.operation.left,
+            right: snapshot.operation.right,
+            top: snapshot.operation.top,
+            bottom: snapshot.operation.bottom,
+          } : {}),
+          ...(snapshot.operation?.capability === "image.upscale" ? { mode: snapshot.operation.mode } : {}),
+          ...(snapshot.operation?.capability === "image.inpaint" ? {
+            generateMode: snapshot.operation.generateMode,
+            compositeImage: snapshot.operation.compositeImage,
+            hasDrawing: snapshot.operation.hasDrawing,
+          } : {}),
+          width: snapshot.settings.isCustom ? snapshot.settings.width : undefined,
+          height: snapshot.settings.isCustom ? snapshot.settings.height : undefined,
+          ...(request.capability === "video.generate" ? {
+            videoMode: snapshot.settings.videoMode,
+            videoInputMode: snapshot.settings.videoInputMode,
+            generateAudio: snapshot.settings.generateAudio,
+            duration: snapshot.settings.duration,
+            mode: snapshot.settings.quality === "480" ? "std" : "pro",
+            resolution: snapshot.settings.quality === "4k" ? "4k" : `${snapshot.settings.quality}p`,
+            firstFrame: snapshot.references.find((ref) => ref.role === "firstFrame")?.image,
+            lastFrame: snapshot.references.find((ref) => ref.role === "lastFrame")?.image,
+          } : {}),
+        },
+      }
+    : request
   const sessionID = SessionID.zod.parse(input.sessionID)
   const session = Database.use((db) => db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get())
   if (!session) throw new Error(`Studio session not found: ${sessionID}`)
   if (session.directory !== Instance.directory)
     throw new Error(`Studio session does not belong to the current directory: ${sessionID}`)
+  if (session.studio_mode === "board" && !input.board) throw new Error("画布任务必须携带卡片提交快照")
+  if (input.board) {
+    const prior = previousBoardSubmission(sessionID, input.board)
+    if (prior) {
+      return generationSnapshot(recoverGenerationCreation(prior)!)
+    }
+    const submission = validateBoardSubmission(sessionID, input.board)
+    if (input.capability !== (submission.card.operation?.capability ?? (submission.card.kind === "image" ? "image.generate" : "video.generate")))
+      throw new Error("卡片类型与生成能力不一致")
+    if (input.prompt.trim() !== submission.input.snapshot.prompt.trim()) throw new Error("提示词与提交快照不一致")
+  }
+  const unavailableModelMessage = input.capability === "image.generate" && studioModelUnavailableMessage(input.styleModel ?? "qwen")
+  if (unavailableModelMessage) throw new Error(unavailableModelMessage)
   const createdAt = Date.now()
   const id = Identifier.create("studio_gen", "ascending")
   assertCanGenerate(sessionID)
@@ -2854,48 +3066,58 @@ async function createGenerationImpl(input: StudioGenerationRequest): Promise<Stu
     effectivePrompt: promptRefine.effectivePrompt,
     promptRefineFallback: promptRefine.fallback,
   }
-  const turn = persistStudioSession({
-    generationID: id,
-    sessionID,
-    request: generationInput,
-    provider,
-    promptRefine,
-    createdAt,
+  Database.transaction(() => {
+    const turn = persistStudioSession({
+      generationID: id,
+      sessionID,
+      request: generationInput,
+      provider,
+      promptRefine,
+      createdAt,
+    })
+    if (!turn) throw new Error(`Unable to create Studio session turn: ${sessionID}`)
+    Database.use((db) =>
+      db
+        .insert(StudioGenerationTable)
+        .values({
+          id,
+          session_id: sessionID,
+          directory: session.directory,
+          assistant_message_id: turn.assistantInfo.id,
+          tool_part_id: turn.toolPart.id,
+          provider,
+          capability: input.capability,
+          status: "creating",
+          progress: 0,
+          request: stripUndefined({ input: generationInput, creation: { phase: "preparing" } }) as Record<string, unknown>,
+          next_poll_at: createdAt + STUDIO_CREATION_LEASE_MS,
+          time_created: createdAt,
+          time_updated: createdAt,
+        })
+        .run(),
+    )
+    if (input.board) attachBoardGeneration(sessionID, input.board, id)
   })
-  if (!turn) throw new Error(`Unable to create Studio session turn: ${sessionID}`)
-  Database.use((db) =>
-    db
-      .insert(StudioGenerationTable)
-      .values({
-        id,
-        session_id: sessionID,
-        directory: session.directory,
-        assistant_message_id: turn.assistantInfo.id,
-        tool_part_id: turn.toolPart.id,
-        provider,
-        capability: input.capability,
-        status: "creating",
-        progress: 0,
-        request: stripUndefined({ input: generationInput }) as Record<string, unknown>,
-        next_poll_at: Number.MAX_SAFE_INTEGER,
-        time_created: createdAt,
-        time_updated: createdAt,
-      })
-      .run(),
-  )
   const run = Instance.bind(() =>
     runGenerationCreatePipeline(id).catch((error) => failGenerationCreationByID(id, error)),
   )
   void run()
+  startStudioGenerationWorker()
   const record = loadGenerationRecord(id)
   if (!record) throw new Error(`Unable to load Studio generation: ${id}`)
   return generationSnapshot(record)
 }
 
 async function refreshGenerationOnce(id: string): Promise<StudioGenerationResult & { sessionID: string }> {
-  const record = loadGenerationRecord(id)
+  const record = recoverGenerationCreation(id)
   if (!record) throw new Error(`Studio generation not found: ${id}`)
+  const pending = generationRequest(record).input.board && boardPendingReboots(record.session_id).find((operation) => operation.generation_id === id)
+  if (pending) {
+    assertCanGenerate(record.session_id)
+    return reconcileBoardReboot(record, pending.id)
+  }
   if (record.status !== "abnormal") return getGeneration(id)
+  if (!record.provider_task_id) return getGeneration(id)
   assertCanGenerate(record.session_id)
   const task = internalGenerationTask(record)
   const query = await queryInternalGeneration(task).catch((error) => {
@@ -2932,18 +3154,55 @@ export function refreshGeneration(id: string): Promise<StudioGenerationResult & 
   return operation
 }
 
-export function rebootGeneration(id: string): Promise<StudioGenerationResult & { sessionID: string }> {
+export function rebootGeneration(
+  id: string,
+  operationID?: string,
+): Promise<StudioGenerationResult & { sessionID: string }> {
   const record = loadGenerationRecord(id)
-  return withStudioSubmission(record?.session_id ?? id, () => rebootGenerationImpl(id))
+  return withStudioSubmission(record?.session_id ?? id, () => rebootGenerationImpl(id, operationID))
 }
 
-async function rebootGenerationImpl(id: string): Promise<StudioGenerationResult & { sessionID: string }> {
+async function rebootGenerationImpl(
+  id: string,
+  operationID?: string,
+): Promise<StudioGenerationResult & { sessionID: string }> {
   if (rebootingGenerations.has(id)) throw new Error("该任务正在重新生成")
   rebootingGenerations.add(id)
   try {
     const record = loadGenerationRecord(id)
     if (!record) throw new Error(`Studio generation not found: ${id}`)
+    const data = generationRequest(record)
+    const unavailableModelMessage = historicalStudioModelUnavailableMessage({ capability: record.capability, request: record.request })
     assertCanGenerate(record.session_id)
+    if (data.input.board) {
+      if (!operationID || !z.string().uuid().safeParse(operationID).success)
+        throw new BoardError("画布重启需要有效的操作标识")
+      const previous = Database.use((db) =>
+        db.select().from(StudioBoardOperationTable).where(eq(StudioBoardOperationTable.id, operationID)).get(),
+      )
+      const canStart = record.status === "failed" && record.provider === "internel" && !!record.provider_task_id
+      if (!previous && canStart && unavailableModelMessage) throw new BoardError(unavailableModelMessage)
+      // Snapshot before sending; a failed preflight has not submitted a reboot and must not leave a lock.
+      const baseline =
+        !previous && canStart
+          ? boardRebootBaseline(
+              await queryInternalGeneration(internalGenerationTask(record)).catch(() => {
+                throw new BoardError("重启前状态读取失败，请重试")
+              }),
+            )
+          : undefined
+      // Completed retries replay before the failed-only check, without another provider call.
+      const operation = boardRebootOperation(
+        record.session_id,
+        id,
+        record.provider_task_id ?? "",
+        operationID,
+        canStart,
+        baseline,
+      )
+      if (operation === "replay") return getGeneration(id)
+      if (operation === "pending") return reconcileBoardReboot(record, operationID)
+    }
     if (record.status === "create_failed")
       throw new Error(`Studio generation was not created and cannot be rebooted: ${id}`)
     if (record.status !== "failed") throw new Error(`Only failed Studio generations can be rebooted: ${id}`)
@@ -2952,12 +3211,19 @@ async function rebootGenerationImpl(id: string): Promise<StudioGenerationResult 
     if (!record.provider_task_id)
       throw new Error(`Studio generation has no provider task id and cannot be rebooted: ${id}`)
 
-    const data = generationRequest(record)
-    const unavailableModelMessage = historicalStudioModelUnavailableMessage({ capability: record.capability, request: record.request })
     if (unavailableModelMessage) throw new Error(unavailableModelMessage)
     const reboot = await rebootInternalGeneration({
       taskId: record.provider_task_id,
       userIdx: data.input.extra && typeof data.input.extra.userIdx === "string" ? data.input.extra.userIdx : undefined,
+    }).catch((error: unknown) => {
+      if (data.input.board && operationID) {
+        if (error instanceof InternalRebootRejectedError) {
+          finishBoardReboot(operationID, error.message)
+          throw new BoardError(error.message)
+        }
+        throw new BoardError("重启请求结果尚未确认，请刷新状态核对", 409)
+      }
+      throw error
     })
     const task: ImageGenerationTask = {
       provider: "internel",
@@ -2968,60 +3234,133 @@ async function rebootGenerationImpl(id: string): Promise<StudioGenerationResult 
       input: data.task?.input ?? data.input,
       request: data.task?.request ?? {},
     }
-    const updatedAt = Date.now()
-    const claimed = Database.transaction(
-      (db) => {
-        const current = db
-          .select({ status: StudioGenerationTable.status, provider_task_id: StudioGenerationTable.provider_task_id })
-          .from(StudioGenerationTable)
-          .where(and(eq(StudioGenerationTable.id, id), eq(StudioGenerationTable.directory, Instance.directory)))
-          .get()
-        if (!current) return "missing" as const
-        if (current.status !== "failed") return "terminal" as const
-        if (!current.provider_task_id) return "missing_task" as const
-        db.update(StudioGenerationTable)
-          .set({
-            provider_task_id: task.taskId,
-            status: "running",
-            progress: 0,
-            queue_order: null,
-            raw_status: null,
-            error: null,
-            last_poll_error: null,
-            result: null,
-            request: stripUndefined({ input: data.input, task }) as Record<string, unknown>,
-            poll_started_at: updatedAt,
-            poll_attempts: 0,
-            completed_at: null,
-            next_poll_at: updatedAt,
-            time_updated: updatedAt,
-          })
-          .where(eq(StudioGenerationTable.id, id))
-          .run()
-        return "claimed" as const
-      },
-      { behavior: "immediate" },
-    )
-    if (claimed === "missing") throw new Error(`Studio generation not found: ${id}`)
-    if (claimed === "missing_task")
-      throw new Error(`Studio generation has no provider task id and cannot be rebooted: ${id}`)
-    if (claimed === "terminal") return getGeneration(id)
-    restoreStudioSession({ record, task })
-    startStudioGenerationWorker()
-    return getGeneration(id)
+    return restoreRebootedGeneration(record, task, operationID)
   } finally {
     rebootingGenerations.delete(id)
   }
 }
 
-export async function getGeneration(id: string): Promise<StudioGenerationResult & { sessionID: string }> {
-  const record = Database.use((db) =>
-    db
-      .select()
-      .from(StudioGenerationTable)
-      .where(and(eq(StudioGenerationTable.id, id), eq(StudioGenerationTable.directory, Instance.directory)))
-      .get(),
+async function reconcileBoardReboot(record: StudioGenerationRecord, operationID: string) {
+  const task = internalGenerationTask(record)
+  const query = await queryInternalGeneration(task).catch(() => {
+    throw new BoardError("上游状态查询失败，请稍后刷新状态核对", 409)
+  })
+  if (query.status === "failed") {
+    const operation = boardPendingReboots(record.session_id).find((item) => item.id === operationID)
+    const baseline =
+      operation?.execution_baseline ??
+      (operation && record.completed_at ? { capturedAt: record.completed_at, executions: [] } : null)
+    // An unchanged failed task cannot prove that a reboot with a lost response was rejected.
+    if (!boardRebootFailedAgain(query, baseline)) throw new BoardError("上游尚未确认重启结果，请稍后刷新状态核对", 409)
+    const updatedAt = Date.now()
+    const error = Number(query.rawStatus) === 4 ? "用户取消生成" : (query.error ?? "生成任务失败")
+    const session = prepareErroredStudioSession({
+      record,
+      error,
+      status: "failed",
+      rawStatus: query.rawStatus,
+      taskId: task.taskId,
+      updatedAt,
+    })
+    Database.transaction(
+      (db) => {
+        const pending = db
+          .select()
+          .from(StudioBoardOperationTable)
+          .where(and(eq(StudioBoardOperationTable.id, operationID), eq(StudioBoardOperationTable.status, "pending")))
+          .get()
+        if (!pending) return
+        const claimed = db
+          .update(StudioGenerationTable)
+          .set({
+            status: "failed",
+            error,
+            raw_status: String(query.rawStatus),
+            progress: query.progress,
+            last_poll_error: null,
+            queue_order: null,
+            result: null,
+            completed_at: updatedAt,
+            next_poll_at: Number.MAX_SAFE_INTEGER,
+            time_updated: updatedAt,
+          })
+          .where(
+            and(
+              eq(StudioGenerationTable.id, record.id),
+              eq(StudioGenerationTable.directory, Instance.directory),
+              eq(StudioGenerationTable.status, "failed"),
+              eq(StudioGenerationTable.provider_task_id, task.taskId),
+            ),
+          )
+          .returning({ id: StudioGenerationTable.id })
+          .get()
+        if (!claimed) throw new BoardError("任务状态已更新，请刷新状态核对", 409)
+        applyStudioSessionUpdate(session)
+        finishBoardReboot(operationID)
+      },
+      { behavior: "immediate" },
+    )
+    return getGeneration(record.id)
+  }
+  return restoreRebootedGeneration(record, task, operationID, query)
+}
+
+async function restoreRebootedGeneration(
+  record: StudioGenerationRecord,
+  task: ImageGenerationTask,
+  operationID?: string,
+  query?: ImageGenerationQuery,
+) {
+  const id = record.id
+  const data = generationRequest(record)
+  const updatedAt = Date.now()
+  const claimed = Database.transaction(
+    (db) => {
+      const current = db
+        .select({ status: StudioGenerationTable.status, provider_task_id: StudioGenerationTable.provider_task_id })
+        .from(StudioGenerationTable)
+        .where(and(eq(StudioGenerationTable.id, id), eq(StudioGenerationTable.directory, Instance.directory)))
+        .get()
+      if (!current) return "missing" as const
+      if (current.status !== "failed") return "terminal" as const
+      if (!current.provider_task_id) return "missing_task" as const
+      if (current.provider_task_id !== record.provider_task_id) return "terminal" as const
+      db.update(StudioGenerationTable)
+        .set({
+          provider_task_id: task.taskId,
+          status: query?.status === "queued" ? "queued" : "running",
+          progress: query?.progress ?? 0,
+          queue_order: query?.order ?? null,
+          raw_status: query ? String(query.rawStatus) : null,
+          error: null,
+          last_poll_error: null,
+          result: null,
+          request: stripUndefined({ input: data.input, task }) as Record<string, unknown>,
+          poll_started_at: updatedAt,
+          poll_attempts: 0,
+          completed_at: null,
+          next_poll_at: updatedAt,
+          time_updated: updatedAt,
+        })
+        .where(eq(StudioGenerationTable.id, id))
+        .run()
+      if (data.input.board && operationID) finishBoardReboot(operationID)
+      return "claimed" as const
+    },
+    { behavior: "immediate" },
   )
+  if (claimed === "missing") throw new Error(`Studio generation not found: ${id}`)
+  if (claimed === "missing_task")
+    throw new Error(`Studio generation has no provider task id and cannot be rebooted: ${id}`)
+  if (claimed === "terminal") return getGeneration(id)
+  restoreStudioSession({ record, task, query })
+  startStudioGenerationWorker()
+  if (query?.status === "succeeded") await completeGeneration(loadGenerationRecord(id)!, query)
+  return getGeneration(id)
+}
+
+export async function getGeneration(id: string): Promise<StudioGenerationResult & { sessionID: string }> {
+  const record = recoverGenerationCreation(id)
   // 会话删除会级联清理 studio_generation 行:此时历史详情面板仍在请求 /studio/generations/:id,
   // 直接抛 not found 会让前端右栏一直停在 loading。改为回退到历史表里保留的快照,
   // 文案/媒体/模型等字段足以支撑详情面板渲染;只有进度/错误等运行时字段用占位值。
@@ -3080,7 +3419,7 @@ export async function getGeneration(id: string): Promise<StudioGenerationResult 
     progress: record.progress,
     order: record.queue_order ?? undefined,
     rawStatus: record.raw_status ?? undefined,
-    ...(record.status === "create_failed" || record.status === "failed"
+    ...(record.status === "create_failed" || record.status === "failed" || record.status === "abnormal"
       ? record.error
         ? { error: record.error }
         : {}
@@ -3091,7 +3430,7 @@ export async function getGeneration(id: string): Promise<StudioGenerationResult 
 }
 
 export async function cancelGeneration(id: string): Promise<StudioGenerationResult & { sessionID: string }> {
-  const record = loadGenerationRecord(id)
+  const record = recoverGenerationCreation(id)
   if (!record) throw new Error(`Studio generation not found: ${id}`)
   if (record.status === "failed" && record.raw_status === "4") return getGeneration(id)
   if (record.status === "create_failed" && record.raw_status === "4") return getGeneration(id)
@@ -3102,6 +3441,8 @@ export async function cancelGeneration(id: string): Promise<StudioGenerationResu
   if (record.status === "create_failed")
     throw new Error(`Studio generation creation has already failed and cannot be cancelled: ${id}`)
   if (record.status === "failed") throw new Error(`Studio generation has already failed and cannot be cancelled: ${id}`)
+  if (record.status === "creating" && !record.provider_task_id && generationRequest(record).creation?.phase !== "preparing")
+    throw new Error("上游受理结果尚未确认，暂不能取消或重新提交，请等待任务编号返回")
   activeGenerationControllers.get(id)?.abort(new Error("Studio generation cancelled."))
   activeGenerationTitleControllers.get(id)?.controller.abort(new Error("Studio generation cancelled."))
   if (!record.provider_task_id) {

@@ -489,6 +489,15 @@ function createGlobalSync() {
     peek: children.peek,
     // bootstrap,
     updateConfig: updateConfigMutation.mutateAsync,
+    get configReady() {
+      return configQuery.isSuccess
+    },
+    refreshConfig: async () => {
+      // updateConfig onSuccess 的 invalidate 已触发重取;cancelRefetch:false 复用在途请求,避免重复 GET
+      const result = await configQuery.refetch({ throwOnError: true, cancelRefetch: false })
+      if (!result.data) throw new Error("Failed to load global config")
+      return result.data
+    },
     refreshSkills,
     replaceProviders: (providers: ProviderListResponse["all"]) => {
       queryClient.setQueriesData<ProviderListResponse>(

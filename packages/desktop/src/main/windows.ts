@@ -34,6 +34,18 @@ const rendererRoot = join(root, "../renderer")
 const rendererProtocol = "oc"
 const rendererHost = "renderer"
 const clipboardWritePermission = "clipboard-sanitized-write"
+const rendererAllowedPermissions = new Set([clipboardWritePermission])
+
+// media 仅放行音频采集(语音听写),不放开摄像头;Fail Closed:显式 audio 才允许
+// request handler 带 mediaTypes(数组):要求全部为 audio;
+// check handler 带 mediaType(单值,可能为 unknown):同样仅显式 audio 放行,未知类型一律拒绝
+const isAllowedRendererPermission = (permission: string, details: unknown) => {
+  if (rendererAllowedPermissions.has(permission)) return true
+  if (permission !== "media") return false
+  const media = details as { mediaTypes?: Array<"audio" | "video"> | null; mediaType?: "audio" | "video" | "unknown" }
+  if (Array.isArray(media.mediaTypes)) return media.mediaTypes.length > 0 && media.mediaTypes.every((type) => type === "audio")
+  return media.mediaType === "audio"
+}
 const apiBaseUrl = import.meta.env.VITE_OCTO_BASE_URL || process.env.VITE_OCTO_BASE_URL || "https://octo.hdesign.huawei.com"
 const webRequestAuthUrlPatterns = getWebRequestAuthUrlPatterns()
 
@@ -569,13 +581,13 @@ function loadWindow(win: BrowserWindow, html: string) {
 function allowClipboardWrite(win: BrowserWindow) {
   win.webContents.session.setPermissionRequestHandler((webContents, permission, callback, details) => {
     callback(
-      permission === clipboardWritePermission &&
+      isAllowedRendererPermission(permission, details) &&
         isTrustedRendererUrl(details.requestingUrl) &&
         webContents.id === win.webContents.id,
     )
   })
   win.webContents.session.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
-    if (permission !== clipboardWritePermission) return false
+    if (!isAllowedRendererPermission(permission, details)) return false
     if (webContents && webContents.id !== win.webContents.id) return false
     return isTrustedRendererUrl(details.requestingUrl) || isTrustedRendererUrl(requestingOrigin)
   })

@@ -1422,6 +1422,192 @@ describe("portable session", () => {
     { timeout: 30000 },
   )
 
+  test.each([undefined, "project"] as const)(
+    "packs Studio global input images and relocates references on import (%s)",
+    async (scope) => {
+      await using source = await tmpdir({ git: true })
+      await using target = await tmpdir({ git: true })
+      await using global = await tmpdir()
+      const exported = await provideTestInstance({
+        directory: source.path,
+        fn: async () => {
+          const session = await runSession((service) =>
+            service.create({ title: "Studio inputs", agent: "octo_studio" }),
+          )
+          const messageID = MessageID.ascending()
+          const relative = `make/${session.id}/upload-files/studio-inputs/参考 #1.png`
+          const directory = path.join(global.path, "sessions")
+          await Bun.write(path.join(directory, ".octo/artifacts", relative), "reference image")
+          await Bun.write(path.join(directory, ".octo/artifacts/make", session.id, "unused.jpg"), "not referenced")
+          const thumbnail = path.join(source.path, ".octo", session.id, "thumbnails/result.webp")
+          await Bun.write(thumbnail, "thumbnail")
+          const url = `http://127.0.0.1:53161/artifact/serve?${new URLSearchParams({ directory, sessionId: "artifacts", path: relative })}`
+          await runSession((service) =>
+            service.updateMessage({
+              id: messageID,
+              sessionID: session.id,
+              role: "user",
+              agent: "octo_studio",
+              time: { created: 1 },
+              model: { providerID: ProviderID.make("test"), modelID: ModelID.make("test") },
+            }),
+          )
+          await runSession((service) =>
+            service.updatePart({
+              id: PartID.ascending(),
+              messageID,
+              sessionID: session.id,
+              type: "file",
+              mime: "image/png",
+              filename: "参考 #1.png",
+              url,
+            }),
+          )
+          await runSession((service) =>
+            service.updatePart({
+              id: PartID.ascending(),
+              messageID,
+              sessionID: session.id,
+              type: "tool",
+              callID: "studio-reference",
+              tool: "image-generation-tool",
+              state: {
+                status: "completed",
+                input: { referenceImages: [url] },
+                output: JSON.stringify({
+                  referenceImages: [url],
+                  media: [{ id: `result-${session.id}`, kind: "image", url, remoteUrl: url }],
+                  thumbnailUrl: pathToFileURL(thumbnail).href,
+                  remoteUrl: "https://example.com/result.png",
+                }),
+                title: "图片生成",
+                metadata: {},
+                time: { start: 1, end: 2 },
+              },
+            }),
+          )
+          const archive = await AppRuntime.runPromise(
+            exportPortableSession({ sessionID: session.id, output: path.join(source.path, "studio.zip"), scope }).pipe(
+              Effect.provideService(Global.Service, Global.make({ octoConfig: global.path })),
+            ),
+          )
+          const original = await runSession((service) => service.messages({ sessionID: session.id }))
+          expect(original[0].parts.find((part) => part.type === "file")?.url).toBe(url)
+          return archive
+        },
+      })
+      const zip = await JSZip.loadAsync(await Bun.file(exported.output).arrayBuffer())
+      const manifest = JSON.parse(await zip.file("manifest.json")!.async("string"))
+      expect(manifest.files.some((file: { path: string }) => file.path.includes("unused.jpg"))).toBe(false)
+      expect(manifest.files.some((file: { path: string }) => file.path.startsWith("uploads/studio-media/"))).toBe(true)
+      expect(manifest.files.filter((file: { path: string }) => file.path === "thumbnails/result.webp")).toHaveLength(1)
+      await provideTestInstance({
+        directory: target.path,
+        fn: async () => {
+          const imported = await AppRuntime.runPromise(importPortableSession(exported.output, scope))
+          const messages = await runSession((service) => service.messages({ sessionID: imported.sessionID }))
+          const attachment = messages[0].parts.find((part) => part.type === "file")!
+          expect(attachment.url).toStartWith(
+            path.join(target.path, ".octo", imported.sessionID, "uploads/studio-media"),
+          )
+          expect(await Bun.file(attachment.url).text()).toBe("reference image")
+          const tool = messages[0].parts.find((part) => part.type === "tool")!
+          if (tool.state.status !== "completed") throw new Error("missing completed tool")
+          expect(tool.state.input.referenceImages).toEqual([attachment.url])
+          expect(JSON.parse(tool.state.output).referenceImages).toEqual([attachment.url])
+          expect(JSON.parse(tool.state.output).media[0].url).toBe(attachment.url)
+          expect(JSON.parse(tool.state.output).media[0].remoteUrl).toBe(attachment.url)
+          expect(JSON.parse(tool.state.output).remoteUrl).toBe("https://example.com/result.png")
+          expect(JSON.parse(tool.state.output).thumbnailUrl).toBe(
+            pathToFileURL(path.join(target.path, ".octo", imported.sessionID, "thumbnails/result.webp")).href,
+          )
+        },
+      })
+    },
+  )
+
+  test.each((["session", "project"] as const).flatMap((scope) => [
+    [scope, "source.png", false] as const,
+    [scope, `${"a".repeat(120)}.png`, false] as const,
+    [scope, "图 #1.png", false] as const,
+    [scope, "asset:name.png", false] as const,
+    [scope, `${"b".repeat(120)}.png`, true] as const,
+  ]))(
+    "imports legacy Windows Studio serve URLs using archived paths (%s, %s, prior=%s)",
+    async (scope, filename, prior) => {
+      await using source = await tmpdir({ git: true })
+      await using target = await tmpdir({ git: true })
+      const exported = await provideTestInstance({
+        directory: source.path,
+        fn: async () => {
+          const session = await runSession((service) =>
+            service.create({ title: "Legacy Studio", agent: "octo_studio" }),
+          )
+          const messageID = MessageID.ascending()
+          await Bun.write(path.join(source.path, ".octo", session.id, "uploads/source.png"), "legacy image")
+          await runSession((service) =>
+            service.updateMessage({
+              id: messageID,
+              sessionID: session.id,
+              role: "user",
+              agent: "octo_studio",
+              time: { created: 1 },
+              model: { providerID: ProviderID.make("test"), modelID: ModelID.make("test") },
+            }),
+          )
+          await runSession((service) =>
+            service.updatePart({
+              id: PartID.ascending(),
+              messageID,
+              sessionID: session.id,
+              type: "file",
+              mime: "image/png",
+              url: "https://example.com/source.png",
+            }),
+          )
+          return AppRuntime.runPromise(
+            exportPortableSession({ sessionID: session.id, output: path.join(source.path, "legacy.zip") }),
+          )
+        },
+      })
+      const zip = await JSZip.loadAsync(await Bun.file(exported.output).arrayBuffer())
+      const manifest = JSON.parse(await zip.file("manifest.json")!.async("string"))
+      const sessionID = manifest.rootSessionID
+      manifest.sourceDirectory = "C:\\Users\\Alice\\sessions"
+      manifest.sourcePlatform = "win32"
+      const relative =
+        scope === "project" ? `make/${sessionID}/upload-files/studio-inputs/${filename}` : `uploads/${filename}`
+      manifest.files[0].path = relative
+      if (scope === "project") {
+        manifest.files[0].scope = "project"
+      }
+      const original = prior ? relative.replace(filename, "original.png") : relative
+      if (prior) manifest.pathMappings = [{ sessionID, scope, from: original, to: relative }]
+      manifest.sessions[0].messages[0].parts[0].url = `http://127.0.0.1:53161/artifact/serve?${new URLSearchParams({
+        directory: manifest.sourceDirectory,
+        path: original,
+        ...(scope === "project" ? { scope } : { sessionId: sessionID }),
+      })}`
+      zip.file("manifest.json", JSON.stringify(manifest))
+      await Bun.write(exported.output, await zip.generateAsync({ type: "uint8array" }))
+      await provideTestInstance({
+        directory: target.path,
+        fn: async () => {
+          const imported = await AppRuntime.runPromise(importPortableSession(exported.output, scope))
+          const messages = await runSession((service) => service.messages({ sessionID: imported.sessionID }))
+          const file = messages[0].parts.find((part) => part.type === "file")!
+          const expected =
+            scope === "project"
+              ? path.join(target.path, relative)
+              : path.join(target.path, ".octo", imported.sessionID, relative)
+          if (filename === "source.png" || filename === "图 #1.png") expect(file.url).toBe(expected)
+          expect(file.url).toStartWith(target.path)
+          expect(await Bun.file(file.url).text()).toBe("legacy image")
+        },
+      })
+    },
+  )
+
   // 分享/文件导入的 octo_studio 会话没有 studio_generation 行，
   // 导入收尾必须把 tool parts 里的媒体物化进「我的资产」历史表。
   test("materializes imported studio session media into history", async () => {

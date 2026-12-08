@@ -50,17 +50,22 @@ function isRenderableImageUrl(url: string) {
   if (url.includes("visual.volcengineapi.com?Action=CVProcess&Version=2022-08-31")) return false
   if (isRenderableVideoUrl(url)) return false
   return /^https?:\/\/\S+|^data:image\/[a-z0-9.+-]+;base64,\S+$/i.test(url)
+    || isLocalMediaUrl(url) && /\.(?:png|jpe?g|gif|webp|svg|avif|bmp|ico)$/i.test(url)
+}
+
+function isLocalMediaUrl(url: string) {
+  return /^(?:file:\/\/|\/|[a-z]:[\\/]|\.octo[\\/])/i.test(url)
 }
 
 function isRenderableVideoUrl(url: string) {
   if (!url) return false
   if (/^data:video\/[a-z0-9.+-]+;base64,\S+$/i.test(url)) return true
-  if (!/^https?:\/\/\S+/i.test(url)) return false
+  if (!/^https?:\/\/\S+/i.test(url) && !isLocalMediaUrl(url)) return false
   return /\.(mp4|mov|webm)$/i.test(url.split(/[?#]/)[0] ?? "")
 }
 
 function isRenderableVideoAttachmentUrl(url: string) {
-  return /^https?:\/\/\S+/i.test(url) || /^data:video\/[a-z0-9.+-]+;base64,\S+$/i.test(url)
+  return /^https?:\/\/\S+/i.test(url) || /^data:video\/[a-z0-9.+-]+;base64,\S+$/i.test(url) || isRenderableVideoUrl(url)
 }
 
 function mediaKindForAttachment(url: string, mime?: string): "image" | "video" {
@@ -79,7 +84,7 @@ function collectDirectVideoUrls(value: unknown): string[] {
   if (!value) return []
   if (typeof value === "string") {
     const normalized = value.replaceAll("\\/", "/").trim().replace(/[,.，。]+$/, "")
-    return /^https?:\/\/\S+$/i.test(normalized) || /^data:video\/[a-z0-9.+-]+;base64,\S+$/i.test(normalized)
+    return /^https?:\/\/\S+$/i.test(normalized) || /^data:video\/[a-z0-9.+-]+;base64,\S+$/i.test(normalized) || isRenderableVideoUrl(normalized)
       ? [normalized]
       : []
   }
@@ -661,26 +666,37 @@ function buildResult(input: {
 }
 
 export function buildStudioTurns(input: { messages: Message[]; parts: Record<string, Part[]>; fallback?: StudioTurnFallback; currentSessionID?: string }): StudioTurnData[] {
+  const firstAssistant = input.messages.reduce((index, message) => {
+    if (message.role === "assistant" && !index.has(message.parentID)) index.set(message.parentID, message)
+    return index
+  }, new Map<string, Extract<Message, { role: "assistant" }>>())
   const messages = sortMessages(input.messages).filter((message) => {
     if (message.role !== "user") return true
-    const assistant = input.messages.find((item) => item.role === "assistant" && item.parentID === message.id)
+    const assistant = firstAssistant.get(message.id)
     return !(assistant && (input.parts[assistant.id] ?? []).some((part) => {
       const metadata = promptMetadata(part)
       return metadata?.kind === "guide" && metadata.visible === false
     }))
   })
+  const assistantForUser = new Map<string, Extract<Message, { role: "assistant" }>>()
+  // Reverse traversal preserves the first matching assistant *after* each user.
+  messages.reduceRight((next, message) => {
+    if (message.role === "assistant") next.set(message.parentID, message)
+    if (message.role === "user") {
+      const assistant = next.get(message.id)
+      if (assistant) assistantForUser.set(message.id, assistant)
+    }
+    return next
+  }, new Map<string, Extract<Message, { role: "assistant" }>>())
   const turns = messages
     .filter((message) => message.role === "user")
     .map((user) => {
-    const index = messages.findIndex((message) => message.id === user.id)
-    const assistant = messages.slice(index + 1).find((message) => message.role === "assistant" && message.parentID === user.id)
+    const assistant = assistantForUser.get(user.id)
+    const userTextParts = (input.parts[user.id] ?? []).filter(isTextPart)
     const userText =
-      input.parts[user.id]
-        ?.filter(isTextPart)
-        .map((part) => part.text)
+      userTextParts.map((part) => part.text)
         .join("\n")
         .trim() || ""
-    const userTextParts = (input.parts[user.id] ?? []).filter(isTextPart)
     const hideUserBubble = !userTextParts.length || userTextParts.some((part) =>
       isPromptExpansionGeneration({ promptExpansionSource: part.metadata?.studioPromptExpansionSource }))
     const assistantParts = assistant ? input.parts[assistant.id] ?? [] : []

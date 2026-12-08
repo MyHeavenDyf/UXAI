@@ -155,7 +155,7 @@ function parseCreateTaskResponse(text: string) {
     return JSON.parse(text) as CreateTaskResponse
   } catch {
     console.error("[studio.internel] create_task returned non-JSON response", text)
-    throw new Error(createTaskFailureMessage())
+    throw new InternalCreateUnknownError("上游响应不完整，受理结果未知，请勿重复提交")
   }
 }
 
@@ -710,7 +710,7 @@ export function summarizeInternalOutput(raw: unknown, bodyText = "") {
   }
 }
 
-function getTaskId(response: CreateTaskResponse): string {
+function getTaskId(response: CreateTaskResponse, Failure: new (message: string) => Error = Error): string {
   const taskId =
     response.task_id ??
     response.taskId ??
@@ -724,7 +724,7 @@ function getTaskId(response: CreateTaskResponse): string {
 
   if (taskId === undefined || taskId === null || taskId === "") {
     console.error("[studio.internel] create_task succeeded without task_id", response)
-    throw new Error(createTaskFailureMessage())
+    throw new Failure(createTaskFailureMessage())
   }
 
   return String(taskId)
@@ -784,6 +784,9 @@ function normalizeTaskStatus(response: QueryTaskResponse): ImageGenerationQuery[
   return "running"
 }
 
+export class InternalCreateRejectedError extends Error {}
+export class InternalCreateUnknownError extends Error {}
+
 async function createTask(
   createTaskUrl: string,
   createPayload: unknown,
@@ -791,36 +794,47 @@ async function createTask(
 ): Promise<CreateTaskResponse> {
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), createTimeoutMs)
-  const response = await fetch(createTaskUrl, {
+  // Keep the timeout active until the body has also arrived. Headers alone do not
+  // establish whether the upstream accepted a task.
+  const result = await fetch(createTaskUrl, {
     method: METHOD,
     headers: internalImageHeaders(),
     body: JSON.stringify(createPayload),
     signal: controller.signal,
-  }).catch((error) => {
-    console.error("[studio.internel] create_task network failed", {
-      url: createTaskUrl,
-      error: describeError(error),
-    })
-    throw new Error(createTaskFailureMessage())
-  }).finally(() => {
-    clearTimeout(timeout)
   })
-  const text = await response.text()
+    .then(async (response) => ({ response, text: await response.text() }))
+    .catch((error) => {
+      console.error("[studio.internel] create_task network failed", {
+        url: createTaskUrl,
+        error: describeError(error),
+      })
+      throw new InternalCreateUnknownError("上游受理结果未知，请核对任务状态，勿重复提交")
+    })
+    .finally(() => {
+      clearTimeout(timeout)
+    })
+  const response = result.response
+  const text = result.text
   if (!response.ok) {
     console.error("[studio.internel] create_task failed", {
       status: response.status,
       statusText: response.statusText,
       body: text,
     })
-    throw new Error(createTaskFailureMessage())
+    const rejected = response.status >= 400 && response.status < 500 && ![408, 409, 425, 429].includes(response.status)
+    throw new (rejected ? InternalCreateRejectedError : InternalCreateUnknownError)(
+      rejected ? createTaskFailureMessage() : "上游受理结果未知，请核对任务状态，勿重复提交",
+    )
   }
   const json = parseCreateTaskResponse(text)
+  if (!json || typeof json !== "object")
+    throw new InternalCreateUnknownError("上游响应不完整，受理结果未知，请勿重复提交")
   if (json.resp_code !== undefined && json.resp_code !== 200) {
     console.error("[studio.internel] create_task returned business failure", {
       resp_code: json.resp_code,
       resp_msg: json.resp_msg,
     })
-    throw new Error(createTaskFailureMessage(json))
+    throw new InternalCreateRejectedError(createTaskFailureMessage(json))
   }
   return json
 }
@@ -971,6 +985,8 @@ export async function cancelInternalGeneration(taskId: string): Promise<CancelTa
   return json
 }
 
+export class InternalRebootRejectedError extends Error {}
+
 export async function rebootInternalGeneration(input: {
   taskId: string
   userIdx?: string
@@ -1003,7 +1019,8 @@ export async function rebootInternalGeneration(input: {
   }).finally(() => clearTimeout(timeout))
   const text = await response.text()
   if (!response.ok) {
-    throw new Error(
+    const Failure = response.status >= 400 && response.status < 500 ? InternalRebootRejectedError : Error
+    throw new Failure(
       [
         "reboot_task failed.",
         `taskId=${input.taskId}`,
@@ -1015,7 +1032,7 @@ export async function rebootInternalGeneration(input: {
   }
   const json = parseJson(text) as RebootTaskResponse
   if (json.resp_code !== undefined && json.resp_code !== 200) {
-    throw new Error(
+    throw new InternalRebootRejectedError(
       [
         rebootTaskFailureMessage(json),
         `taskId=${input.taskId}`,
@@ -1270,6 +1287,7 @@ export function getInternalTargetSize(styleModel?: string, aspectRatio?: StudioA
 }
 
 function buildPrompt(input: ImageGenerateInput) {
+  if (input.promptPolicy === "direct") return input.prompt
   if (buildTemplateArgs(input)) return input.prompt
   const conversationContext =
     input.extra && typeof input.extra.conversationContext === "string" && input.extra.conversationContext.trim().length > 0
@@ -1369,7 +1387,11 @@ async function getSourceImageDataUrl(input: ImageGenerateInput) {
 async function buildTextToImageRequestBody(input: ImageGenerateInput, context: InternalRequestContext) {
   const template = buildTemplateArgs(input)
   const refImgList = (await Promise.all(
-    (input.referenceImages ?? []).map((item) => resolveImageInputDataUrl(item).catch(() => undefined)),
+    (input.referenceImages ?? []).map((item) =>
+      input.promptPolicy === "direct"
+        ? resolveImageInputDataUrl(item)
+        : resolveImageInputDataUrl(item).catch(() => undefined),
+    ),
   ))
     .filter((item): item is string => Boolean(item))
     .map((item) => ({
@@ -1758,7 +1780,10 @@ function compactRequestWithInputMedia(requestBody: JsonRecord, input: ImageGener
   return next
 }
 
-export async function createInternalGeneration(input: ImageGenerateInput): Promise<ImageGenerationTask> {
+export async function createInternalGeneration(
+  input: ImageGenerateInput,
+  lifecycle?: { onDispatch: () => void; onAccepted: (task: ImageGenerationTask) => void },
+): Promise<ImageGenerationTask> {
   const capability = input.capability
   const unavailableModelMessage = capability === "image.generate" && studioModelUnavailableMessage(input.styleModel ?? "qwen")
   if (unavailableModelMessage) throw new Error(unavailableModelMessage)
@@ -1804,9 +1829,20 @@ export async function createInternalGeneration(input: ImageGenerateInput): Promi
   )
 
   console.log("[studio.internel] request", JSON.stringify(redactImagePayload(debugRequest), null, 2))
+  lifecycle?.onDispatch()
   const createJson = await createTask(createTaskUrl, requestBody, createTimeoutMs)
-  const taskId = getTaskId(createJson)
+  const taskId = getTaskId(createJson, InternalCreateUnknownError)
   const persistedInput = normalizePersistedInput(input)
+  // Persist the accepted task before optional history enrichment can delay us.
+  lifecycle?.onAccepted({
+    provider: "internel",
+    model: requestTaskType,
+    capability,
+    toolAction,
+    taskId,
+    input: persistedInput,
+    request: compactRequestWithInputMedia(requestBody, persistedInput, capability),
+  })
   const historyArgs = await getHistoryTasks(historyUrl, userIdx, createTimeoutMs)
     .then((history) => history.find((item) => String(item.task_id ?? "") === String(taskId))?.args)
     .catch((error) => {

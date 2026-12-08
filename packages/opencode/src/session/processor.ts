@@ -148,6 +148,8 @@ export const layer: Layer.Layer<
           })
         } else if (ev.type === "text-rewrite") {
           current!.text = ev.text
+          // 思考迁移清零是「服务端主动缩短」：打上 thinking_cleared 标记
+          current!.metadata = { ...current!.metadata, thinking_cleared: true }
           yield* session.updatePart(current!)
         } else {
           const part: MessageV2.ReasoningPart = {
@@ -710,6 +712,14 @@ export const layer: Layer.Layer<
               ctx.currentText.time = { start: ctx.currentText.time?.start ?? end, end }
             }
             if (value.providerMetadata) ctx.currentText.metadata = value.providerMetadata
+            // 摘除思考迁移的 thinking_cleared 标记（仅流式清零时用于前端防覆盖旁路），不进持久化数据
+            if (ctx.currentText.metadata) {
+              const meta = ctx.currentText.metadata as Record<string, unknown>
+              if ("thinking_cleared" in meta) {
+                const { thinking_cleared: _stripped, ...rest } = meta
+                ctx.currentText.metadata = Object.keys(rest).length ? rest : undefined
+              }
+            }
             yield* session.updatePart(ctx.currentText)
             ctx.currentText = undefined
             return

@@ -1,8 +1,16 @@
 import { describe, expect, test } from "bun:test"
 import type { Message, Part } from "@opencode-ai/sdk/v2/client"
 import { getDefaultDimensions, getModelResolutionKey, isStudioGenerationStatusRegression, studioResultCardStatus, isPromptExpansionGeneration, studioRegenerationExtra } from "./studio-shared"
-import { buildStudioConversationContext, buildStudioTurns, parseToolMedia } from "./turns"
+import { buildStudioConversationContext, buildStudioTurns, parseToolMedia, parseToolImages, parseToolVideos } from "./turns"
 import type { StudioGenerationResult } from "./types"
+
+test("keeps imported local originals in legacy image and video outputs", () => {
+  const image = "/Users/new/sessions/.octo/ses_new/outputs/图 #1.png"
+  const video = "C:\\Users\\new\\sessions\\.octo\\ses_new\\outputs\\result.mp4"
+  expect(parseToolImages(JSON.stringify({ images: [image] }))).toEqual([image])
+  expect(parseToolVideos(JSON.stringify({ videos: [video] }))).toEqual([video])
+  expect(parseToolMedia(JSON.stringify({ media: [{ id: "image", kind: "image", url: image }] }))[0].url).toBe(image)
+})
 
 describe("Studio generation status merging", () => {
   test("rejects active states after a terminal state", () => {
@@ -116,7 +124,7 @@ const userMessage = (id: string, time = 1) =>
     model: { providerID: "openai", modelID: "gpt" },
   }) as Message
 
-const assistantMessage = (id: string, time = 1) =>
+const assistantMessage = (id: string, time = 1, parentID = "msg_0") =>
   ({
     id,
     sessionID: "ses_1",
@@ -124,7 +132,7 @@ const assistantMessage = (id: string, time = 1) =>
     time: { created: time },
     agent: "assistant",
     model: { providerID: "openai", modelID: "gpt" },
-    parentID: "msg_0",
+    parentID,
     modelID: "gpt",
     providerID: "openai",
     mode: "default",
@@ -315,9 +323,57 @@ const pendingResult = (status: StudioGenerationResult["status"] = "succeeded"): 
   }) as StudioGenerationResult
 
 describe("buildStudioTurns", () => {
+  test("matches the first assistant after a user, ignoring earlier and later alternatives", () => {
+    const user = userMessage("user", 2)
+    const before = assistantMessage("before", 1, user.id)
+    const first = assistantMessage("first", 3, user.id)
+    const last = assistantMessage("last", 4, user.id)
+    const turns = buildStudioTurns({
+      messages: [last, before, user, first],
+      parts: {
+        [user.id]: [textPart("u", user.id, "问题")],
+        [before.id]: [textPart("b", before.id, "之前")],
+        [first.id]: [textPart("f", first.id, "正确回复")],
+        [last.id]: [textPart("l", last.id, "之后")],
+      },
+    })
+    expect(turns).toHaveLength(1)
+    expect(turns[0].assistantText).toBe("正确回复")
+    expect(turns[0].isLatest).toBe(true)
+  })
+
+  test("hidden guides use the first assistant in original input order", () => {
+    const user = userMessage("user", 1)
+    const visible = assistantMessage("visible", 2, user.id)
+    const hidden = assistantMessage("hidden", 3, user.id)
+    const parts = {
+      [user.id]: [textPart("u", user.id, "问题")],
+      [visible.id]: [textPart("v", visible.id, "普通回复")],
+      [hidden.id]: [{
+        ...textPart("g", hidden.id, "推荐"),
+        metadata: { studioPromptRecommendation: { version: 1, kind: "guide", revision: 1, status: "armed", visible: false } },
+      } as Part],
+    }
+    expect(buildStudioTurns({ messages: [hidden, user, visible], parts })).toEqual([])
+    expect(buildStudioTurns({ messages: [visible, hidden, user], parts })[0].assistantText).toBe("普通回复")
+  })
+
+  test("same timestamps preserve ID ordering and missing assistants remain empty", () => {
+    const user = userMessage("b", 1)
+    const before = assistantMessage("a", 1, user.id)
+    const after = assistantMessage("c", 1, user.id)
+    const missing = userMessage("d", 1)
+    const turns = buildStudioTurns({
+      messages: [after, missing, before, user],
+      parts: { [after.id]: [textPart("p", after.id, "正确回复")] },
+    })
+    expect(turns.map((turn) => [turn.id, turn.assistantText, turn.isLatest]))
+      .toEqual([["studio_b", "正确回复", false], ["studio_d", "", true]])
+  })
+
   test("uses the persisted generation id for completed media", () => {
     const user = userMessage("msg_completed_user")
-    const assistant = assistantMessage("msg_completed_assistant", 2)
+    const assistant = assistantMessage("msg_completed_assistant", 2, user.id)
     const turns = buildStudioTurns({
       messages: [user, assistant],
       parts: {
@@ -340,7 +396,7 @@ describe("buildStudioTurns", () => {
 
   test("restores persisted editor entry turns", () => {
     const user = userMessage("msg_editor_user")
-    const assistant = assistantMessage("msg_editor_assistant", 2)
+    const assistant = assistantMessage("msg_editor_assistant", 2, user.id)
     const turns = buildStudioTurns({
       messages: [user, assistant],
       parts: {
@@ -362,9 +418,9 @@ describe("buildStudioTurns", () => {
 
   test("keeps multiple editor entry turns in order", () => {
     const user1 = userMessage("msg_editor_user_1", 1)
-    const assistant1 = assistantMessage("msg_editor_assistant_1", 2)
+    const assistant1 = assistantMessage("msg_editor_assistant_1", 2, user1.id)
     const user2 = userMessage("msg_editor_user_2", 3)
-    const assistant2 = assistantMessage("msg_editor_assistant_2", 4)
+    const assistant2 = assistantMessage("msg_editor_assistant_2", 4, user2.id)
     const turns = buildStudioTurns({
       messages: [user2, assistant2, user1, assistant1],
       parts: {
@@ -382,9 +438,9 @@ describe("buildStudioTurns", () => {
 
   test("keeps earlier turns when a second user message arrives", () => {
     const m1 = userMessage("msg_1")
-    const a1 = assistantMessage("msg_2")
+    const a1 = assistantMessage("msg_2", 1, m1.id)
     const m2 = userMessage("msg_3", 3)
-    const a2 = assistantMessage("msg_4", 4)
+    const a2 = assistantMessage("msg_4", 4, m2.id)
 
     const turns = buildStudioTurns({
       messages: [m1, a1, m2, a2],
@@ -411,9 +467,9 @@ describe("buildStudioTurns", () => {
 
   test("sorts messages before building turns", () => {
     const m1 = userMessage("msg_1", 1)
-    const a1 = assistantMessage("msg_2", 2)
+    const a1 = assistantMessage("msg_2", 2, m1.id)
     const m2 = userMessage("msg_3", 3)
-    const a2 = assistantMessage("msg_4", 4)
+    const a2 = assistantMessage("msg_4", 4, m2.id)
 
     const turns = buildStudioTurns({
       messages: [a2, m2, a1, m1],
@@ -432,7 +488,7 @@ describe("buildStudioTurns", () => {
 
   test("hides internal tool settings from studio center user text", () => {
     const m1 = userMessage("msg_1")
-    const a1 = assistantMessage("msg_2")
+    const a1 = assistantMessage("msg_2", 1, m1.id)
 
     const turns = buildStudioTurns({
       messages: [m1, a1],
@@ -535,7 +591,7 @@ describe("buildStudioTurns", () => {
 
   test("restores queued generation progress from running tool metadata", () => {
     const user = userMessage("msg_progress_user")
-    const assistant = assistantMessage("msg_progress_assistant", 2)
+    const assistant = assistantMessage("msg_progress_assistant", 2, user.id)
     const turns = buildStudioTurns({
       messages: [user, assistant],
       parts: {
@@ -561,7 +617,7 @@ describe("buildStudioTurns", () => {
 
   test("restores creating generation state from running tool metadata", () => {
     const user = userMessage("msg_progress_user")
-    const assistant = assistantMessage("msg_progress_assistant", 2)
+    const assistant = assistantMessage("msg_progress_assistant", 2, user.id)
     const turns = buildStudioTurns({
       messages: [user, assistant],
       parts: {
@@ -585,7 +641,7 @@ describe("buildStudioTurns", () => {
 
   test("preserves video capability after cancelling the first generation", () => {
     const user = userMessage("msg_video_user")
-    const assistant = assistantMessage("msg_video_assistant", 2)
+    const assistant = assistantMessage("msg_video_assistant", 2, user.id)
     const turns = buildStudioTurns({
       messages: [user, assistant],
       parts: {
@@ -605,7 +661,7 @@ describe("buildStudioTurns", () => {
 
   test("keeps image capability for failed image generations", () => {
     const user = userMessage("msg_image_user")
-    const assistant = assistantMessage("msg_image_assistant", 2)
+    const assistant = assistantMessage("msg_image_assistant", 2, user.id)
     const turns = buildStudioTurns({
       messages: [user, assistant],
       parts: {
@@ -622,7 +678,7 @@ describe("buildStudioTurns", () => {
 
   test("restores timeout exceptions with the fixed abnormal copy", () => {
     const user = userMessage("msg_abnormal_user")
-    const assistant = assistantMessage("msg_abnormal_assistant", 2)
+    const assistant = assistantMessage("msg_abnormal_assistant", 2, user.id)
     const turns = buildStudioTurns({
       messages: [user, assistant],
       parts: {
@@ -644,7 +700,7 @@ describe("buildStudioTurns", () => {
 
   test("uses display prompt for regenerated turns while keeping the effective generation prompt", () => {
     const user = userMessage("msg_regenerate_user")
-    const assistant = assistantMessage("msg_regenerate_assistant", 2)
+    const assistant = assistantMessage("msg_regenerate_assistant", 2, user.id)
     const turns = buildStudioTurns({
       messages: [user, assistant],
       parts: {
@@ -675,7 +731,7 @@ describe("buildStudioTurns", () => {
 
   test("uses the original user bubble as the detail prompt for legacy turns", () => {
     const user = userMessage("msg_legacy_detail_user")
-    const assistant = assistantMessage("msg_legacy_detail_assistant", 2)
+    const assistant = assistantMessage("msg_legacy_detail_assistant", 2, user.id)
     const turns = buildStudioTurns({
       messages: [user, assistant],
       parts: {
@@ -695,7 +751,7 @@ describe("buildStudioTurns", () => {
 
   test("preserves an empty detail prompt for frame-based video generation", () => {
     const user = userMessage("msg_empty_video_detail_user")
-    const assistant = assistantMessage("msg_empty_video_detail_assistant", 2)
+    const assistant = assistantMessage("msg_empty_video_detail_assistant", 2, user.id)
     const turns = buildStudioTurns({
       messages: [user, assistant],
       parts: {
@@ -718,7 +774,7 @@ describe("buildStudioTurns", () => {
 
   test("preserves an empty detail prompt for regenerated turns", () => {
     const user = userMessage("msg_empty_regenerate_detail_user")
-    const assistant = assistantMessage("msg_empty_regenerate_detail_assistant", 2)
+    const assistant = assistantMessage("msg_empty_regenerate_detail_assistant", 2, user.id)
     const turns = buildStudioTurns({
       messages: [user, assistant],
       parts: {
@@ -742,9 +798,9 @@ describe("buildStudioTurns", () => {
 
   test("preserves an empty detail prompt while generation is running or failed", () => {
     const runningUser = userMessage("msg_empty_running_detail_user", 1)
-    const runningAssistant = assistantMessage("msg_empty_running_detail_assistant", 2)
+    const runningAssistant = assistantMessage("msg_empty_running_detail_assistant", 2, runningUser.id)
     const failedUser = userMessage("msg_empty_failed_detail_user", 3)
-    const failedAssistant = assistantMessage("msg_empty_failed_detail_assistant", 4)
+    const failedAssistant = assistantMessage("msg_empty_failed_detail_assistant", 4, failedUser.id)
     const turns = buildStudioTurns({
       messages: [runningUser, runningAssistant, failedUser, failedAssistant],
       parts: {
@@ -776,7 +832,7 @@ describe("buildStudioTurns", () => {
 
   test("keeps a user-entered prompt that matches the frame-video default text", () => {
     const user = userMessage("msg_matching_default_detail_user")
-    const assistant = assistantMessage("msg_matching_default_detail_assistant", 2)
+    const assistant = assistantMessage("msg_matching_default_detail_assistant", 2, user.id)
     const turns = buildStudioTurns({
       messages: [user, assistant],
       parts: {
@@ -797,7 +853,7 @@ describe("buildStudioTurns", () => {
 
   test("restores create failure separately from generation failure", () => {
     const user = userMessage("msg_create_failed_user")
-    const assistant = assistantMessage("msg_create_failed_assistant", 2)
+    const assistant = assistantMessage("msg_create_failed_assistant", 2, user.id)
     const turns = buildStudioTurns({
       messages: [user, assistant],
       parts: {
@@ -821,7 +877,7 @@ describe("buildStudioTurns", () => {
 
   test("builds a continuity summary from the latest completed turn", () => {
     const m1 = userMessage("msg_1")
-    const a1 = assistantMessage("msg_2")
+    const a1 = assistantMessage("msg_2", 1, m1.id)
 
     const summary = buildStudioConversationContext({
       messages: [m1, a1],
@@ -845,9 +901,9 @@ describe("buildStudioTurns", () => {
 
   test("uses the last successful generation when the latest turn is not completed", () => {
     const m1 = userMessage("msg_1", 1)
-    const a1 = assistantMessage("msg_2", 2)
+    const a1 = assistantMessage("msg_2", 2, m1.id)
     const m2 = userMessage("msg_3", 3)
-    const a2 = assistantMessage("msg_4", 4)
+    const a2 = assistantMessage("msg_4", 4, m2.id)
 
     const summary = buildStudioConversationContext({
       messages: [m1, a1, m2, a2],
@@ -872,7 +928,7 @@ describe("buildStudioTurns", () => {
 
   test("marks internel tool results with the internel provider", () => {
     const m1 = userMessage("msg_1")
-    const a1 = assistantMessage("msg_2")
+    const a1 = assistantMessage("msg_2", 1, m1.id)
 
     const turns = buildStudioTurns({
       messages: [m1, a1],
@@ -889,7 +945,7 @@ describe("buildStudioTurns", () => {
 
   test("restores studio generation metadata from unified tool output", () => {
     const m1 = userMessage("msg_1")
-    const a1 = assistantMessage("msg_2")
+    const a1 = assistantMessage("msg_2", 1, m1.id)
 
     const turns = buildStudioTurns({
       messages: [m1, a1],
@@ -938,7 +994,7 @@ describe("buildStudioTurns", () => {
 
   test("restores mentions from a style-template generation", () => {
     const m1 = userMessage("msg_template_user")
-    const a1 = assistantMessage("msg_template_assistant", 2)
+    const a1 = assistantMessage("msg_template_assistant", 2, m1.id)
     const mention = "@人物\u200B制作一张海报"
     const turns = buildStudioTurns({
       messages: [m1, a1],
@@ -971,7 +1027,7 @@ describe("buildStudioTurns", () => {
 
   test("ignores request urls when extracting images from tool output", () => {
     const m1 = userMessage("msg_1")
-    const a1 = assistantMessage("msg_2")
+    const a1 = assistantMessage("msg_2", 1, m1.id)
 
     const turns = buildStudioTurns({
       messages: [m1, a1],
@@ -1002,7 +1058,7 @@ describe("buildStudioTurns", () => {
 
   test("extracts input thumbnails from image reference images", () => {
     const m1 = userMessage("msg_1")
-    const a1 = assistantMessage("msg_2")
+    const a1 = assistantMessage("msg_2", 1, m1.id)
 
     const turns = buildStudioTurns({
       messages: [m1, a1],
@@ -1034,7 +1090,7 @@ describe("buildStudioTurns", () => {
 
   test("extracts input thumbnails from video frames and dedupes references", () => {
     const m1 = userMessage("msg_1")
-    const a1 = assistantMessage("msg_2")
+    const a1 = assistantMessage("msg_2", 1, m1.id)
     const firstFrame = "/Users/me/project/.octo/artifacts/make/ses_1/studio-inputs/first-frame.png"
     const lastFrame = "/Users/me/project/.octo/artifacts/make/ses_1/studio-inputs/last-frame.png"
 
@@ -1066,7 +1122,7 @@ describe("buildStudioTurns", () => {
 
   test("extracts input thumbnail from edit source image", () => {
     const m1 = userMessage("msg_1")
-    const a1 = assistantMessage("msg_2")
+    const a1 = assistantMessage("msg_2", 1, m1.id)
 
     const turns = buildStudioTurns({
       messages: [m1, a1],
@@ -1097,7 +1153,7 @@ describe("buildStudioTurns", () => {
 
   test("does not extract input thumbnails from provider request only", () => {
     const m1 = userMessage("msg_1")
-    const a1 = assistantMessage("msg_2")
+    const a1 = assistantMessage("msg_2", 1, m1.id)
 
     const turns = buildStudioTurns({
       messages: [m1, a1],
@@ -1134,7 +1190,7 @@ describe("buildStudioTurns", () => {
 
   test("uses tool attachments when present", () => {
     const m1 = userMessage("msg_1")
-    const a1 = assistantMessage("msg_2")
+    const a1 = assistantMessage("msg_2", 1, m1.id)
 
     const turns = buildStudioTurns({
       messages: [m1, a1],
@@ -1151,7 +1207,7 @@ describe("buildStudioTurns", () => {
 
   test("keeps remove_bg png attachment as an image", () => {
     const m1 = userMessage("msg_1")
-    const a1 = assistantMessage("msg_2")
+    const a1 = assistantMessage("msg_2", 1, m1.id)
 
     const turns = buildStudioTurns({
       messages: [m1, a1],
@@ -1167,7 +1223,7 @@ describe("buildStudioTurns", () => {
 
   test("keeps remove_bg png tool output as an image", () => {
     const m1 = userMessage("msg_1")
-    const a1 = assistantMessage("msg_2")
+    const a1 = assistantMessage("msg_2", 1, m1.id)
 
     const turns = buildStudioTurns({
       messages: [m1, a1],
@@ -1192,7 +1248,7 @@ describe("buildStudioTurns", () => {
 
   test("keeps image mime authoritative when url contains mov", () => {
     const m1 = userMessage("msg_1")
-    const a1 = assistantMessage("msg_2")
+    const a1 = assistantMessage("msg_2", 1, m1.id)
 
     const turns = buildStudioTurns({
       messages: [m1, a1],
@@ -1207,9 +1263,9 @@ describe("buildStudioTurns", () => {
 
   test("recognizes video attachments by extension and mime", () => {
     const m1 = userMessage("msg_1")
-    const a1 = assistantMessage("msg_2")
+    const a1 = assistantMessage("msg_2", 1, m1.id)
     const m2 = userMessage("msg_3", 3)
-    const a2 = assistantMessage("msg_4", 4)
+    const a2 = assistantMessage("msg_4", 4, m2.id)
 
     const turns = buildStudioTurns({
       messages: [m1, a1, m2, a2],
@@ -1227,7 +1283,7 @@ describe("buildStudioTurns", () => {
 
   test("uses file content urls when attachments are omitted from tool state", () => {
     const m1 = userMessage("msg_1")
-    const a1 = assistantMessage("msg_2")
+    const a1 = assistantMessage("msg_2", 1, m1.id)
 
     const turns = buildStudioTurns({
       messages: [m1, a1],
@@ -1243,7 +1299,7 @@ describe("buildStudioTurns", () => {
 
   test("marks the latest running image tool turn", () => {
     const m1 = userMessage("msg_1")
-    const a1 = assistantMessage("msg_2")
+    const a1 = assistantMessage("msg_2", 1, m1.id)
 
     const turns = buildStudioTurns({
       messages: [m1, a1],
@@ -1282,7 +1338,7 @@ describe("Studio expansion button user bubbles", () => {
 
   test("restores button origin from a persisted generation request while retaining results", () => {
     const user = userMessage("msg_0")
-    const assistant = assistantMessage("msg_1", 2)
+    const assistant = assistantMessage("msg_1", 2, user.id)
     const turns = buildStudioTurns({ messages: [user, assistant], parts: {
       [user.id]: [textPart("text", user.id, "扩写正文")],
       [assistant.id]: [toolPart("tool", assistant.id, JSON.stringify({ images: ["https://example.com/generated.png"] }),
@@ -1309,7 +1365,7 @@ describe("Studio expansion button user bubbles", () => {
     expect(extra).toMatchObject({ skipPromptRefine: true, referenceImageNames: ["reference.webp"], userIdx: "account" })
     expect(original.promptExpansionSource.assistantMessageID).toBe("expansion-assistant")
     const user = userMessage("msg_0")
-    const assistant = assistantMessage("msg_1", 2)
+    const assistant = assistantMessage("msg_1", 2, user.id)
     const turns = buildStudioTurns({ messages: [user, assistant], parts: {
       [user.id]: [textPart("text", user.id, "再次生成")],
       [assistant.id]: [toolPart("tool", assistant.id, JSON.stringify({ images: ["https://example.com/regenerated.png"] }),

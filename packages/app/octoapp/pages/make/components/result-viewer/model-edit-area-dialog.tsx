@@ -7,6 +7,7 @@ import type { ArtifactFile } from '../../utils/artifact-file-api'
 import type { SkillConfig } from '../skill-config-types'
 import { sendTextToAgent, appendToMainComposer, submitMainComposer } from '../../utils/agent-events'
 import { tracker } from '@/utils/tracker'
+import { createVoiceInput, VoiceInputButton, VoiceWave } from '../voice-input'
 import { AssetModule } from '../model-edit-items/asset-module'
 import type { AssetConfig, ModelEditElement } from '../model-edit-items/types'
 import './model-edit-area-dialog.css'
@@ -17,6 +18,7 @@ type EditorRef = {
   getDocJSON: () => any
   clear: () => void
   insertText: (text: string) => void
+  focus: () => void
   isAlive: () => boolean
   closeMention: () => void
   updateMentionPath: (id: string, path: string) => void
@@ -66,6 +68,12 @@ export function ModelEditAreaDialog(props: {
   let dialogRef: HTMLDivElement | undefined
   let parentRef: HTMLDivElement | undefined
   let dragOverlay: HTMLDivElement | undefined
+
+  const voice = createVoiceInput({
+    getTarget: () => editorRef,
+    disabled: () => submitting() || !!props.disabled,
+    visible: () => Boolean(dialogRef && dialogRef.offsetParent !== null),
+  })
 
   onCleanup(() => { dragOverlay?.remove() })
 
@@ -199,7 +207,7 @@ export function ModelEditAreaDialog(props: {
       return { left: '50%', top: '50%', transform: 'translate(-50%, -50%)' }
     }
     const dialogWidth = 400
-    const dialogHeight = props.assetConfig ? 320 : 250
+    const dialogHeight = props.assetConfig ? 328 : 258
     const containerW = cRect.width
     const containerH = cRect.height
 
@@ -293,6 +301,8 @@ export function ModelEditAreaDialog(props: {
     if (isDisabled()) return
     const text = editorRef?.getText?.() || ''
     if (!text.trim()) return
+    // 确认提交后立即停止听写:麦克风与 ASR 会话随录音一并释放
+    voice.stop()
     const prefix = buildPrefix()
     const docJSON = editorRef?.getDocJSON?.()
     appendToMainComposer(prefix, docJSON)
@@ -312,7 +322,13 @@ export function ModelEditAreaDialog(props: {
         style={{ ...dialogPosition(), cursor: isDisabled() ? 'wait' : 'default' }}
       >
         <div class="model-edit-area-header" onMouseDown={startDrag}>
-          <span>修改选中区域</span>
+          <span class="model-edit-area-title">修改选中区域</span>
+          <div class="model-edit-area-header-wave">
+            <VoiceWave input={voice} class="w-full h-8 flex items-center justify-between" />
+          </div>
+          <div class="model-edit-area-header-voice" onMouseDown={(e) => e.stopPropagation()}>
+            <VoiceInputButton input={voice} disabled={submitting() || !!props.disabled} />
+          </div>
         </div>
         <Show when={props.assetConfig && assetDom() && (!props.assetConfig.showConfig || props.assetConfig.showConfig(assetDom()!))}>
           <div class="model-edit-area-asset">

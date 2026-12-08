@@ -7,6 +7,7 @@ import { AddonMenu } from "./components/addon-menu"
 import { DesignStrategyIcon } from "./components/addon-menu/icons"
 import { encodeAssetUrl, getAssetDisplayName, hasAssetParseSource, isAssetArchiveDocPath, joinUrl } from "./components/addon-menu/asset-library"
 import { showOctoToast } from "./components/octo-toast"
+import { createVoiceInput, VoiceInputButton, VoiceWave } from "./components/voice-input"
 import { type PanelSkill, type SkillConfig, lookupDisplayName } from "./components/skill-config-types"
 import { loadSkillsFromPanel } from "@/utils/skill-config"
 import { lastSessionUserMessage, syncSessionModel } from "@/pages/session/session-model-helpers"
@@ -54,9 +55,12 @@ import { useGlobalSync } from "@/context/global-sync"
 import { dropSessionCaches } from "@/context/global-sync/session-cache"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { SDKProvider, useSDK } from "@/context/sdk"
+import { Identifier } from "@/utils/id"
+import { captureSourceSnapshot, redactDeliveryError, type SourceBaseline } from "./utils/fastui-delivery-notice"
 import { SyncProvider, useSync } from "@/context/sync"
 
 import { LocalProvider, useLocal } from "@/context/local"
+import { getModelRequest } from "@/context/model-variant"
 import { useTabModel } from "@/hooks/use-tab-model"
 import { useLayout } from "@/context/layout"
 import { useMakeLayout, MAKE_CENTER_MIN, MAKE_RIGHT_MIN, MAKE_CRATIO_DEFAULT } from "@/context/make-layout"
@@ -142,7 +146,7 @@ import { scanPatternMatchFromMessages, scanModuleListFromMessages, isPatternSubC
 import { fastuiPreviewUrl, fastuiTargetOf, hasFastuiProject, isLocalPreviewUrl, parseFastuiPreview, absoluteLinkPath } from "./utils/fastui-export"
 import { isVisibleUserMessage, isHiddenCompactionTurn, isHiddenTaskPromptMessage } from "./utils/visible-message"
 import { createReportedSet } from "./utils/track-dedup"
-import { uploadZipPackage, codeArchiveDedupKey, pageArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
+import { uploadZipPackage, sendFastuiDeliveryNotification, codeArchiveDedupKey, pageArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
 import { assistantSend, isAssistantServiceRunning } from "@/utils/personal-assistant"
 import { extractReplyText, isTurnAborted } from "./utils/reply-text"
 import { isAssetLibraryLoggedIn } from "./utils/asset-upload"
@@ -163,6 +167,8 @@ const planTrackReported = createReportedSet("octo:make:design-plan-reported")
 // 自动归档：已上传产物去重（key = card.id，localStorage 持久化——InsightTurn 重挂载/
 // 刷新/切 session 后 auto-save effect 会重跑，防止同一产物重复上传）
 const autoArchiveReported = createReportedSet("octo:make:auto-archived")
+const fastuiNotificationReported = createReportedSet("octo:make:fastui-notification-reported")
+const fastuiNotificationsInFlight = new Set<string>()
 
 export default function MakePage() {
   const layout = useLayout()
@@ -211,6 +217,35 @@ function MakeContent() {
   const ml = useMakeLayout()
   const language = useLanguage()
   const settings = useSettings()
+  onMount(() => console.info("[Design 交付通知] 00 Design 已加载 Semi 分步日志"))
+  const baselines = new Map<string, SourceBaseline>()
+  async function prepareDelivery(sessionId: string, workspaceDir?: string) {
+    const snapshot = getDesktopApi()?.fastuiSourceSnapshot
+    if (!workspaceDir || !snapshot || !settings.general.cloudSyncPush()) return
+    const started = Date.now()
+    const projects = await captureSourceSnapshot(() => snapshot({ workspaceDir, sessionId }))
+    if (!projects) {
+      console.warn("[Design 交付通知] 00 读取源码基线失败或超时，跳过本轮磁盘比对")
+      return
+    }
+    const messageID = Identifier.ascending("message")
+    if (baselines.size >= 32) baselines.delete(baselines.keys().next().value!)
+    baselines.set(messageID, { started, projects })
+    console.info("[Design 交付通知]", sessionId + ":" + messageID, "00 源码基线工程数=" + projects.length)
+    return messageID
+  }
+  const fastuiNotification = {
+    baseline: (id: string) => baselines.get(id),
+    messages: async (sessionID: string) => {
+      const result = await sdk.client.session.messages({ sessionID })
+      if (!result.data) throw new Error("子任务消息不可用")
+      return result.data
+    },
+    // 只处理打开 Design 后完成的轮次，避免浏览历史对话时补发。
+    since: Date.now(),
+    enabled: () => settings.general.cloudSyncPush(),
+    send: handleFastuiNotification,
+  }
   const dialog = useDialog()
   const globalSync = useGlobalSync()
   const globalSDK = useGlobalSDK()
@@ -467,7 +502,7 @@ function MakeContent() {
   const activeModelKey = createMemo(() => {
     const m = currentModel()
     if (!m) return null
-    return { providerID: m.provider.id, modelID: m.id }
+    return { providerID: m.provider.id, modelID: m.id, variant: local.model.variant.current() }
   })
 
   // 当前 session 元数据（标题等）
@@ -975,6 +1010,7 @@ const sessionMessagesLoaded = createMemo(() => {
     onCleanup(() => window.removeEventListener(SUBMIT_COMPOSER_EVENT, handleSubmitEvent))
   })
 
+
   // 调试日志：打印当前 session 相关的 SSE 事件
   createEffect(() => {
     const sid = params.id
@@ -983,6 +1019,7 @@ const sessionMessagesLoaded = createMemo(() => {
       const e = evt.details
       const props = e.properties as Record<string, unknown> | undefined
       const eventSessionID = props?.sessionID as string | undefined
+
       const activePlanID = activePlanSessionId()
       const activePatternID = activePatternSessionId()
       const isCurrentPlanChild = !!activePlanID && planParentSessionId() === sid && eventSessionID === activePlanID
@@ -1920,8 +1957,8 @@ const sessionMessagesLoaded = createMemo(() => {
   const [slashState, setSlashState] = createSignal<{ query: string; cursor: number } | null>(null)
   const [slashIndex, setSlashIndex] = createSignal(0)
   let textareaRef!: HTMLTextAreaElement
-  let proseMirrorRef1: { getText: () => string; getMentions: () => MentionAttrs[]; getDocJSON: () => any; clear: () => void; insertText: (text: string) => void; replaceSlashCommand: (text: string) => void; insertMention: (selection: MentionSelection) => void; removeMention: (selection: MentionSelection) => void; updateMentionPath: (id: string, path: string) => void; isAlive: () => boolean; replaceDoc: (json: any) => void; appendDoc: (json: any, prefix?: string) => void; closeMention: () => void } | undefined
-  let proseMirrorRef2: { getText: () => string; getMentions: () => MentionAttrs[]; getDocJSON: () => any; clear: () => void; insertText: (text: string) => void; replaceSlashCommand: (text: string) => void; insertMention: (selection: MentionSelection) => void; removeMention: (selection: MentionSelection) => void; updateMentionPath: (id: string, path: string) => void; isAlive: () => boolean; replaceDoc: (json: any) => void; appendDoc: (json: any, prefix?: string) => void; closeMention: () => void } | undefined
+  let proseMirrorRef1: { getText: () => string; getMentions: () => MentionAttrs[]; getDocJSON: () => any; clear: () => void; insertText: (text: string) => void; replaceSlashCommand: (text: string) => void; insertMention: (selection: MentionSelection) => void; removeMention: (selection: MentionSelection) => void; updateMentionPath: (id: string, path: string) => void; isAlive: () => boolean; replaceDoc: (json: any) => void; appendDoc: (json: any, prefix?: string) => void; closeMention: () => void; focus: () => void } | undefined
+  let proseMirrorRef2: { getText: () => string; getMentions: () => MentionAttrs[]; getDocJSON: () => any; clear: () => void; insertText: (text: string) => void; replaceSlashCommand: (text: string) => void; insertMention: (selection: MentionSelection) => void; removeMention: (selection: MentionSelection) => void; updateMentionPath: (id: string, path: string) => void; isAlive: () => boolean; replaceDoc: (json: any) => void; appendDoc: (json: any, prefix?: string) => void; closeMention: () => void; focus: () => void } | undefined
 
   // ── Mention (@) Popover State ──
   const [mentionState, setMentionState] = createSignal<{ query: string; cursor: number } | null>(null)
@@ -2502,7 +2539,7 @@ const sessionMessagesLoaded = createMemo(() => {
       }
     }
     const modelKey = originalAvailable && original
-      ? { providerID: original.providerID, modelID: original.modelID }
+      ? { providerID: original.providerID, modelID: original.modelID, variant: original.variant }
       : activeModelKey()
     if (!modelKey) {
       showOctoToast({ title: "请先选择模型", variant: "warn" })
@@ -2531,6 +2568,7 @@ const sessionMessagesLoaded = createMemo(() => {
 
   const focusMode = layout.focusMode.get
   const hideChat = () => focusMode()
+  const showDivider = () => gridHasContent() && !hideChat() && !ml.rightCollapsed() && !ml.rightManuallyHidden()
 
   let gridEl: HTMLDivElement | undefined
 
@@ -2566,6 +2604,7 @@ const sessionMessagesLoaded = createMemo(() => {
   const [versionList, setVersionList] = createSignal<VersionEntry[]>([])
   const [currentVersionId, setCurrentVersionId] = createSignal<string | null>(null)
   const [resultViewMode, setResultViewMode] = createSignal<"tabs" | "files" | "plan">("files")
+  const [fileDropDivider, setFileDropDivider] = createSignal<HTMLDivElement>()
 
   createEffect(on(() => resultViewMode(), (mode) => {
     if (mode !== "tabs") layout.focusMode.set(false)
@@ -2679,6 +2718,33 @@ const sessionMessagesLoaded = createMemo(() => {
       showOctoToast({ title: "自动同步云端失败", description: result.message })
     }
   }
+
+  function handleFastuiNotification(sessionID: string, key: string) {
+    const log = (stage: string) => console.info("[Design 交付通知]", key, stage)
+    if (!fastuiNotification.enabled()) return log("07 跳过：推送已关闭")
+    if (fastuiNotificationReported.has(key)) return log("07 跳过：本轮已提交")
+    if (fastuiNotificationsInFlight.has(key)) return log("07 跳过：本轮正在发送")
+    log("07 去重通过")
+    fastuiNotificationsInFlight.add(key)
+    void (async () => {
+      try {
+        const sessionTitle = sessionDisplayTitle(archiveRootSid(sessionID))
+        const result = await sendFastuiDeliveryNotification(sessionTitle, log)
+        if (!result.success) {
+          console.warn("[Design 交付通知]", key, "12 通知失败，详情见页面提示")
+          showOctoToast({ title: "交付通知推送失败", description: redactDeliveryError(result.message) })
+          return
+        }
+        fastuiNotificationReported.add(key)
+        log("12 服务端已受理，本轮已记录")
+        showOctoToast({ title: "交付通知已提交", description: "代码交付完成" })
+      } catch (error) {
+        console.warn("[Design 交付通知]", key, "12 通知流程异常，详情见页面提示")
+        showOctoToast({ title: "交付通知推送失败", description: redactDeliveryError(error instanceof Error ? error.message : String(error)) })
+      } finally {
+        fastuiNotificationsInFlight.delete(key)
+      }
+    })()
 
   // ── 回复推送：本轮归档流程追踪（key = 主会话 root sid）──
   // 个人助手推送在主会话 idle 等「本轮发起的全部归档流程」终态后拼接 path 一次性发送
@@ -3331,6 +3397,7 @@ const sessionMessagesLoaded = createMemo(() => {
             arguments: skillPrompt,
             agent: "octo_make",
             model,
+            variant: modelKey.variant,
             parts: !prefixInjected && artifactFolderPrefix
               ? [{ type: "text" as const, text: artifactFolderPrefix, synthetic: true }]
               : undefined,
@@ -3345,7 +3412,7 @@ const sessionMessagesLoaded = createMemo(() => {
         await sdk.client.session.prompt({
           sessionID: mainSid,
           agent: "octo_make",
-          model: modelKey,
+          ...getModelRequest(modelKey),
           parts: [{ type: "text", text: promptText, metadata: { displayText: cmd } }],
         })
       }
@@ -3466,7 +3533,7 @@ const sessionMessagesLoaded = createMemo(() => {
 
       // 有输入直接发，无输入等用户提交
       if (userInput) {
-        sdk.client.session.prompt({ sessionID: childSession.id, agent: "ict_pattern", model: modelKey, parts: [{ type: "text", text: userInput }] })
+        sdk.client.session.prompt({ sessionID: childSession.id, agent: "ict_pattern", ...getModelRequest(modelKey), parts: [{ type: "text", text: userInput }] })
           .catch((err: any) => { console.error("[MakePage] prompt ict_pattern failed", err); setOptimisticPatternIntent(false); showOctoToast({ title: "发送失败", description: sessionErrorMessage(err, "请稍后重试"), variant: "error" }) })
       } else {
         requestAnimationFrame(() => textareaRef?.focus())
@@ -3659,7 +3726,7 @@ const sessionMessagesLoaded = createMemo(() => {
       sdk.client.session.prompt({
         sessionID: childSession.id,
         agent: "octo_make_plan",
-        model: modelKey,
+        ...getModelRequest(modelKey),
         parts: [{ type: "text", text: initialPrompt }],
       }).catch((err: any) => {
         console.error("[MakePage] prompt child agent failed", err)
@@ -4315,7 +4382,7 @@ const sessionMessagesLoaded = createMemo(() => {
   }
 
   /** 发送消息：组装上下文前缀（[Artifact Folder] 等），调用 session.prompt */
-  async function sendMessage(sessionId: string, text: string, modelKey: { providerID: string; modelID: string }, mentions?: MentionAttrs[], designSystem?: string, attachmentSnapshot?: Attachment[]) {
+  async function sendMessage(sessionId: string, text: string, modelKey: { providerID: string; modelID: string; variant?: string }, mentions?: MentionAttrs[], designSystem?: string, attachmentSnapshot?: Attachment[]) {
     try {
       // For file chips whose path is in tmps (new-conversation pending downloads), rename the
       // local file into the session's uploads directory and update the chip path before processing.
@@ -4609,11 +4676,13 @@ const sessionMessagesLoaded = createMemo(() => {
           })
 
           const ok = await executeSessionCommand({
+            messageID: await prepareDelivery(sessionId, baseDir),
             sessionID: sessionId,
             command: seg.cmd,
             arguments: seg.args,
             agent: sessionId === activePlanSessionId() ? "octo_make_plan" : "octo_make",
             model: modelStr,
+            variant: modelKey.variant,
             parts: cmdParts.length > 0 ? cmdParts : undefined,
           })
           if (!ok) failedCmds.push(seg.cmd)
@@ -4697,9 +4766,10 @@ const sessionMessagesLoaded = createMemo(() => {
       // fire-and-forget + .catch:sendMessage 立即返回,handleSubmit 的 finally 把 sending 重置,
       // 模型回复期间靠 effectiveBusy() (handleSubmit 入口处 early-return) 防重入。
       void sdk.client.session.prompt({
+        messageID: await prepareDelivery(sessionId, baseDir),
         sessionID: sessionId,
         agent: sessionId === activePlanSessionId() ? "octo_make_plan" : sessionId === activePatternSessionId() ? "ict_pattern" : "octo_make",
-        ...(modelKey ? { model: modelKey } : {}),
+        ...getModelRequest(modelKey),
         parts,
       }).catch(err => {
         console.error("[MakePage] prompt failed", err)
@@ -4887,7 +4957,7 @@ const sessionMessagesLoaded = createMemo(() => {
           await sdk.client.session.prompt({
             sessionID: childSession.id,
             agent: "octo_make_plan",
-            model: capturedModelKey,
+            ...getModelRequest(capturedModelKey),
             parts: [{ type: "text", text: initialPrompt }],
           })
           return
@@ -4918,7 +4988,7 @@ const sessionMessagesLoaded = createMemo(() => {
           navigate(`/make/${session.id}`)
           if (userInput2) {
             await sdk.client.session.prompt({
-              sessionID: patternChildSession.id, agent: "ict_pattern", model: capturedModelKey,
+              sessionID: patternChildSession.id, agent: "ict_pattern", ...getModelRequest(capturedModelKey),
               parts: [{ type: "text", text: userInput2 }],
             })
           }
@@ -6617,6 +6687,14 @@ const sessionMessagesLoaded = createMemo(() => {
 
   const inputDisabled = () => sending() || !activeModelKey() || !!questionRequest() || !!permissionRequest()
 
+  const voice = createVoiceInput({
+    getTarget: () => getAliveEditor(),
+    disabled: () => inputDisabled(),
+  })
+  createEffect(on(() => params.id, () => {
+    voice.stop()
+  }))
+
   return (
     <DataProvider data={sync.data} directory={sdk.directory || ""}>
       <div
@@ -6923,19 +7001,20 @@ onPreview={(url) => {
                     </div>
                     <div class="flex items-center justify-between px-4 pb-4 relative z-10 overflow-hidden">
                       <div class="flex items-center gap-1 min-w-0">
-                        <span class="hidden">
-                          <TemplatePicker
-                            onSelect={(content) => setPrompt((prev) => prev ? prev + "\n\n" + content : content)}
-                          />
-                        </span>
-                        <input
-                          ref={fileInputRef!}
-                          type="file"
-                          multiple
-                          class="hidden"
-                          accept="*/*"
-                          onChange={handleFileInputChange}
-                        />
+                        <Show when={!voice.recording()}>
+                          <span class="hidden">
+                           <TemplatePicker
+                             onSelect={(content) => setPrompt((prev) => prev ? prev + "\n\n" + content : content)}
+                           />
+                         </span>
+                         <input
+                           ref={fileInputRef!}
+                           type="file"
+                           multiple
+                           class="hidden"
+                           accept="*/*"
+                           onChange={handleFileInputChange}
+                         />
                         <AddonMenu
                           closeWhen={lastOpenedPopover() === "model"}
                           onOpen={() => setLastOpenedPopover("addon")}
@@ -7001,15 +7080,9 @@ onPreview={(url) => {
                               class: `${MODEL_TRIGGER_BASE_CLASS} overflow-hidden focus-visible:outline-none`,
                               "data-action": "prompt-model",
                             }}
-                           onClose={(cause) => {
-                              if (cause === "select") {
-                                const m = currentModel()
-                                if (m) {
-                                  console.log("[design] select model", m.id, m.provider.id)
-                                  tracker.interaction({ module: "design", name: "select-model", extend: JSON.stringify({ modelId: m.id, provider: m.provider.id }) })
-                                }
-                              }
-                            }}
+                           onModelSelect={(model) => {
+                             tracker.interaction({ module: "design", name: "select-model", extend: JSON.stringify({ modelId: model.modelId, provider: model.providerId }) })
+                           }}
                          >
                            <ModelTriggerLabel model={local.model} />
                           </ModelSelectorPopover>
@@ -7021,24 +7094,29 @@ onPreview={(url) => {
                                getDesktopApi()?.setDesignSystemSkillConfig?.(label ?? DESIGN_SYSTEM_NONE)?.catch((err) =>
                                  console.warn("[MakePage] setDesignSystemSkillConfig failed", err)
                                )
-                               tracker.interaction({ module: "design", name: "select-design-system", extend: JSON.stringify({ designSystem: label ?? "none" }) })
-                             }}
+                                tracker.interaction({ module: "design", name: "select-design-system", extend: JSON.stringify({ designSystem: label ?? "none" }) })
+                              }}
+                             />
+                         </Show>
+                      </div>
+                         <VoiceWave input={voice} />
+                            <div class="flex items-center gap-1 flex-shrink-0 relative">
+                           <VoiceInputButton input={voice} disabled={inputDisabled()} />
+                             <IconButton
+                               data-action="prompt-submit"
+                              type="submit"
+                              icon={effectiveBusy() ? "stop" : "arrow-up"}
+                              class="ml-1 size-8"
+                              onClick={effectiveBusy() ? () => void halt() : () => void handleSubmit()}
+                              disabled={!effectiveBusy() && (!prompt().trim() || inputDisabled())}
+                              aria-label={
+                                effectiveBusy()
+                                  ? "停止生成"
+                                  : undefined
+                              }
                             />
                           </div>
-  <IconButton
-                           data-action="prompt-submit"
-                          type="submit"
-                          icon={effectiveBusy() ? "stop" : "arrow-up"}
-                         class="size-8 flex-shrink-0"
-                         onClick={effectiveBusy() ? () => void halt() : () => void handleSubmit()}
-                         disabled={!effectiveBusy() && (!prompt().trim() || inputDisabled())}
-                         aria-label={
-                           effectiveBusy()
-                             ? "停止生成"
-                             : undefined
-                         }
-/>
-                    </div>
+                     </div>
                    </div>
                    <Show when={local.model.current()?.isExternal}>
                      <ComplianceNotice />
@@ -7155,6 +7233,7 @@ onPreview={(url) => {
                         onRegenerateMessage={() => handleRegenerateMessage(userMessages()[0])}
                         onArtifactSaved={recordArtifactInit}
                         onHtmlArtifactSaved={handleHtmlArtifactSaved}
+                        fastuiNotification={fastuiNotification}
                         onGtsLinkArtifact={handleGtsLinkArtifact}
                         onPageLinkArtifact={handlePageLinkArtifact}
                       />
@@ -7201,6 +7280,7 @@ onPreview={(url) => {
                             onRegenerateMessage={() => handleRegenerateMessage(msg)}
                             onArtifactSaved={recordArtifactInit}
                             onHtmlArtifactSaved={handleHtmlArtifactSaved}
+                            fastuiNotification={fastuiNotification}
                             onGtsLinkArtifact={handleGtsLinkArtifact}
                             onPageLinkArtifact={handlePageLinkArtifact}
                           />
@@ -7391,14 +7471,15 @@ onPreview={(url) => {
                        onUpdateMentionPath={handleAddonUpdateMentionPath}
                        onFileMentionInsert={(sel) => void compressMentionImageIfNeeded(sel)}
                     />
-                  <div class="flex items-center justify-between px-4 pb-4 relative z-10 overflow-hidden">
-                      <div class="flex items-center gap-1 min-w-0">
-                        <span class="hidden">
-                          <TemplatePicker
-                            onSelect={(content) => setPrompt((prev) => prev ? prev + "\n\n" + content : content)}
-                          />
-                        </span>
-                      <input
+                   <div class="flex items-center justify-between px-4 pb-4 relative z-10 overflow-hidden">
+                        <div class="flex items-center gap-1 min-w-0">
+                        <Show when={!voice.recording()}>
+                         <span class="hidden">
+                           <TemplatePicker
+                             onSelect={(content) => setPrompt((prev) => prev ? prev + "\n\n" + content : content)}
+                           />
+                         </span>
+                       <input
                         ref={fileInputRef!}
                         type="file"
                         multiple
@@ -7471,39 +7552,38 @@ onPreview={(url) => {
                            class: `${MODEL_TRIGGER_BASE_CLASS} overflow-hidden`,
                            "data-action": "prompt-model",
                          }}
-                         onClose={(cause) => {
-                            if (cause === "select") {
-                              const m = currentModel()
-                              if (m) {
-                                console.log("[design] select model", m.id, m.provider.id)
-                                tracker.interaction({ module: "design", name: "select-model", extend: JSON.stringify({ modelId: m.id, provider: m.provider.id }) })
-                              }
-                            }
-                          }}
+                         onModelSelect={(model) => {
+                           tracker.interaction({ module: "design", name: "select-model", extend: JSON.stringify({ modelId: model.modelId, provider: model.providerId }) })
+                         }}
                        >
                          <ModelTriggerLabel model={local.model} nameStyle="color: rgba(0, 0, 0, 0.9)" />
                        </ModelSelectorPopover>
-                       <DesignSystemSelector
-                         options={designSystemOptions()}
-                         selected={sessionDesignSystem()}
-                          displayOnly
-                        />
-                       </div>
- <IconButton
-                        data-action="prompt-submit"
-                       type="submit"
-                       icon={effectiveBusy() ? "stop" : "arrow-up"}
-                       variant="primary"
-                       class="size-8 flex-shrink-0"
-                       onClick={effectiveBusy() ? () => void halt() : () => void handleSubmit()}
-                       disabled={!effectiveBusy() && (!prompt().trim() || inputDisabled())}
-                       aria-label={
-                         effectiveBusy()
-                           ? "停止生成"
-                           : undefined
-                       }
-                     />
-                  </div>
+                        <DesignSystemSelector
+                          options={designSystemOptions()}
+                          selected={sessionDesignSystem()}
+                           displayOnly
+                         />
+                        </Show>
+                         </div>
+                         <VoiceWave input={voice} />
+                            <div class="flex items-center gap-1 flex-shrink-0 relative">
+                           <VoiceInputButton input={voice} disabled={inputDisabled()} />
+                           <IconButton
+                             data-action="prompt-submit"
+                            type="submit"
+                             icon={effectiveBusy() ? "stop" : "arrow-up"}
+                             variant="primary"
+                             class="ml-1 size-8"
+                            onClick={effectiveBusy() ? () => void halt() : () => void handleSubmit()}
+                            disabled={!effectiveBusy() && (!prompt().trim() || inputDisabled())}
+                            aria-label={
+                              effectiveBusy()
+                                ? "停止生成"
+                                : undefined
+                            }
+                          />
+                        </div>
+                   </div>
                 </div>
                 <Show when={local.model.current()?.isExternal}>
                   <ComplianceNotice />
@@ -7514,8 +7594,8 @@ onPreview={(url) => {
         </div>
 
         {/* ── 拖拽分隔线（Grid 中间列） ──── */}
-        <Show when={gridHasContent() && !hideChat() && !ml.rightCollapsed() && !ml.rightManuallyHidden()}>
-          <div class="octo-split-handle" style={{ position: "absolute", left: `${ml.centerW() - 4}px`, top: "0", bottom: "0", width: "8px", margin: "0", "z-index": 20 }} onMouseDown={handleDividerMouseDown} />
+        <Show when={showDivider()}>
+          <div class="octo-split-handle" style={{ position: "absolute", left: `${ml.centerW() - 4}px`, top: "0", bottom: "0", width: "8px", margin: "0", "z-index": 20 }} ref={setFileDropDivider} onMouseDown={handleDividerMouseDown} />
         </Show>
 
         {/* ── 右栏：ResultViewer + Version Panel ──── */}
@@ -7580,6 +7660,7 @@ onPreview={(url) => {
                 sessionId={params.id}
                 onOpenArtifact={(card) => handleOpenResult({ ...card, fromAttachment: false })}
                 viewMode={resultViewMode()}
+                fileDropDivider={showDivider() ? fileDropDivider() : undefined}
                 onViewModeChange={setResultViewMode}
                 onAddArtifactToSession={addArtifactToSession}
                 onRemoveAttachmentsByPath={removeAttachmentsByPath}

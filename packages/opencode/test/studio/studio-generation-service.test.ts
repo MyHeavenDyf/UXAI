@@ -58,7 +58,7 @@ describe("Studio generation service", () => {
           .rejects.toThrow("模型已下架或不可用")
         await expect(rebootGeneration(id)).rejects.toThrow("模型已下架或不可用")
         expect(Database.use((db) => db.select().from(StudioGenerationTable).where(eq(StudioGenerationTable.id, id)).get())).toEqual(before)
-        expect(Database.use((db) => db.select().from(StudioGenerationTable).all())).toHaveLength(1)
+        expect(Database.use((db) => db.select().from(StudioGenerationTable).where(eq(StudioGenerationTable.session_id, sessionID)).all())).toHaveLength(1)
         expect((await getGeneration(id)).styleModel).toBe(styleModel)
         const legacyRequest = {
           input: { capability: "image.generate", prompt: "旧任务，无 styleModel 字段" },

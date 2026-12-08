@@ -99,6 +99,7 @@ type PanelRow =
 
 interface Props {
   sessionId: string
+  fileDropDivider?: HTMLDivElement
   refreshKey?: number
   onOpenFile: (file: ArtifactFile) => void
   onAddToSession?: (file: ArtifactFile) => void
@@ -118,6 +119,7 @@ export function DesignFilesPanel(props: Props): JSX.Element {
   const projectScope = () => workspaceKind() === "code"
   const fileStore = createArtifactFileStore(props.sessionId)
   const [isDragOver, setIsDragOver] = createSignal(false)
+  let fileDropArea: HTMLDivElement | undefined
   const [emptyUploadOpen, setEmptyUploadOpen] = createSignal(false)
   let fileInputRef!: HTMLInputElement
   let folderInputRef!: HTMLInputElement
@@ -645,23 +647,36 @@ export function DesignFilesPanel(props: Props): JSX.Element {
   }
 
   function handleDragOver(e: DragEvent) {
+    if (e.currentTarget === props.fileDropDivider && !e.dataTransfer?.types.includes("Files")) return
     e.preventDefault()
     if (e.dataTransfer) e.dataTransfer.dropEffect = "copy"
     setIsDragOver(true)
   }
 
   function handleDragLeave(e: DragEvent) {
-    e.preventDefault()
-    const target = e.currentTarget as HTMLElement
-    if (!target) return
-    const rect = target.getBoundingClientRect()
-    if (e.clientX < rect.left || e.clientX >= rect.right ||
-        e.clientY < rect.top || e.clientY >= rect.bottom) {
-      setIsDragOver(false)
-    }
+    if (
+      e.relatedTarget instanceof Node &&
+      (fileDropArea?.contains(e.relatedTarget) || props.fileDropDivider?.contains(e.relatedTarget))
+    ) return
+    setIsDragOver(false)
   }
 
+  createEffect(() => {
+    const divider = props.fileDropDivider
+    if (!divider) return
+    divider.addEventListener("dragover", handleDragOver)
+    divider.addEventListener("dragleave", handleDragLeave)
+    divider.addEventListener("drop", handleDrop)
+    onCleanup(() => {
+      divider.removeEventListener("dragover", handleDragOver)
+      divider.removeEventListener("dragleave", handleDragLeave)
+      divider.removeEventListener("drop", handleDrop)
+      setIsDragOver(false)
+    })
+  })
+
   function handleDrop(e: DragEvent) {
+    if (e.currentTarget === props.fileDropDivider && !e.dataTransfer?.types.includes("Files")) return
     e.preventDefault()
     setIsDragOver(false)
 
@@ -975,6 +990,7 @@ export function DesignFilesPanel(props: Props): JSX.Element {
       <div ref={rowRef} class="flex flex-1 min-h-0 overflow-hidden">
         <div
           class="flex flex-col flex-1 min-w-0 overflow-hidden relative"
+          ref={fileDropArea}
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}

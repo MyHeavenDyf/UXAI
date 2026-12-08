@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test"
+import { getReasoningOptions, resolveModelVariant } from "../context/model-variant"
 import {
   hasModelsApiToken,
   modelsApiHeaders,
@@ -9,6 +10,92 @@ import {
 } from "./models-api"
 
 describe("modelsApiProviders", () => {
+  test("inherits backend levels only when the remote variants field is missing, including refresh", () => {
+    const backend = modelsApiProviders({ w3: { models: { legacy: { variants: {
+      low: { reasoningEffort: "low" }, high: { reasoningEffort: "high" },
+    } } } } })
+    const catalog = { w3: { models: { legacy: { reasoning: true } } } }
+    const model = modelsApiListForProviders(catalog, backend)[0]
+    expect(model.variants).toEqual(backend[0].models.legacy.variants)
+    expect(getReasoningOptions(Object.keys(model.variants ?? {}))).toEqual([
+      { label: "Low", variant: "low" }, { label: "High", variant: "high" },
+    ])
+    const refreshed = modelsApiProviders(catalog, backend)
+    expect(refreshed[0].models.legacy.variants).toEqual(model.variants)
+    expect(modelsApiListForProviders(catalog, refreshed)[0].variants).toEqual(model.variants)
+  })
+
+  test("explicit remote variants override backend levels, including empty and disabled-only lists", () => {
+    const backend = modelsApiProviders({ w3: { models: {
+      empty: { variants: { high: {} } },
+      disabled: { variants: { low: {}, high: {} } },
+      explicit: { variants: { low: {}, high: {}, max: {} } },
+    } } })
+    const catalog = { w3: { models: {
+      empty: { variants: {} },
+      disabled: { variants: { high: { disabled: true } } },
+      explicit: { variants: { none: { thinking: { type: "disabled" } }, high: { thinking: { type: "enabled" } } } },
+    } } }
+    const refreshed = modelsApiProviders(catalog, backend)
+    expect(refreshed[0].models.empty.variants).toEqual({})
+    expect(refreshed[0].models.disabled.variants).toEqual({})
+    expect(refreshed[0].models.explicit.variants).toEqual(catalog.w3.models.explicit.variants)
+    expect(modelsApiListForProviders(catalog, backend).map((model) => model.variants)).toEqual(
+      Object.values(refreshed[0].models).map((model) => model.variants),
+    )
+  })
+
+  test("does not borrow backend variants from another model or provider", () => {
+    const backend = modelsApiProviders({
+      w3: { models: { other: { variants: { high: {} } } } },
+      other: { models: { legacy: { variants: { low: {} } } } },
+    })
+    const catalog = { w3: { models: { legacy: { reasoning: true } } } }
+    expect(modelsApiListForProviders(catalog, backend)[0].variants).toBeUndefined()
+    expect(modelsApiProviders(catalog, backend)[0].models.legacy.variants).toBeUndefined()
+  })
+
+  test("removes disabled remote levels before menu selection and strips control fields", () => {
+    const variants = {
+      none: { thinking: { type: "disabled" } },
+      low: { disabled: true, reasoningEffort: "low" },
+      high: { disabled: false, thinking: { type: "enabled" } },
+    }
+    const catalog = { w3: { id: "w3", models: { model: { id: "model", reasoning: true, variants } } } }
+    const providers = modelsApiProviders(catalog)
+    const model = modelsApiListForProviders(catalog, providers)[0]
+    expect(providers[0].models.model.variants).toEqual({
+      none: { thinking: { type: "disabled" } },
+      high: { thinking: { type: "enabled" } },
+    })
+    expect(model.variants).toEqual(providers[0].models.model.variants)
+    expect(getReasoningOptions(Object.keys(model.variants ?? {}))).toEqual([
+      { label: "Off", variant: "none" },
+      { label: "High", variant: "high" },
+    ])
+    expect(
+      resolveModelVariant({ variants: Object.keys(model.variants ?? {}), selected: "low", configured: undefined }),
+    ).toBeUndefined()
+    expect(variants.low.disabled).toBe(true)
+    expect(variants.high.disabled).toBe(false)
+  })
+
+  test("keeps missing and empty remote variant configurations distinct", () => {
+    const provider = modelsApiProviders({
+      w3: {
+        models: {
+          legacy: { reasoning: true },
+          empty: { reasoning: true, variants: {} },
+          disabled: { reasoning: true, variants: { high: { disabled: true } } },
+        },
+      },
+    })[0]
+    expect(provider.models.legacy.variants).toBeUndefined()
+    expect(provider.models.empty.variants).toEqual({})
+    expect(provider.models.disabled.variants).toEqual({})
+    expect(getReasoningOptions(Object.keys(provider.models.disabled.variants ?? {}))).toEqual([])
+  })
+
   test("preserves catalog provider and model order regardless of connected provider order", () => {
     const catalog = {
       z: { name: "Zulu", models: { z: { name: "Zulu" }, a: { name: "Alpha" } } },

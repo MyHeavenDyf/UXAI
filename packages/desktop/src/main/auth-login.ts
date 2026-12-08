@@ -110,9 +110,13 @@ async function checkLoginStatus(loginCode: string) {
 }
 
 export function cancelLogin() {
-  if (pollingTimer) clearTimeout(pollingTimer)
+  pollingTimer && clearTimeout(pollingTimer)
   pollingTimer = undefined
   currentLoginCode = undefined
+}
+
+export function activeUiplusToken() {
+  return currentUiplusToken
 }
 
 export function stopTokenExpirationCheck() {

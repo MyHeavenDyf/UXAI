@@ -8,12 +8,14 @@ import { fileURLToPath } from "url"
 import { NamedError } from "@opencode-ai/core/util/error"
 import { Agent as AgentSvc } from "../../src/agent/agent"
 import { Bus } from "../../src/bus"
+import { GlobalBus } from "../../src/bus/global"
 import { Command } from "../../src/command"
 import { Config } from "@/config/config"
 import { LSP } from "@/lsp/lsp"
 import { MCP } from "../../src/mcp"
 import { Permission } from "../../src/permission"
 import { Plugin } from "../../src/plugin"
+import { configureModelsApi } from "@/plugin/model-headers"
 import { Provider as ProviderSvc } from "@/provider/provider"
 import { Env } from "../../src/env"
 import { ModelID, ProviderID } from "../../src/provider/schema"
@@ -47,7 +49,7 @@ import { Ripgrep } from "../../src/file/ripgrep"
 import { Format } from "../../src/format"
 import { provideTmpdirInstance, provideTmpdirServer } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
-import { reply, TestLLMServer } from "../lib/llm-server"
+import { httpError, reply, TestLLMServer } from "../lib/llm-server"
 import { ArtifactEventTable } from "../../src/tracking/delivery.sql"
 
 void Log.init({ print: false })
@@ -971,6 +973,79 @@ it.live(
       { git: true, config: providerCfg },
     ),
   3_000,
+)
+
+it.live(
+  "title model failure falls back to the session model",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+
+        // models API catalog re-shapes the "test" provider as a remote entry whose
+        // title_model is test-model-2; its api field routes requests to the test LLM
+        // server, so no provider config is needed after syncRemoteProviders replaces it
+        const catalog = Bun.serve({
+          port: 0,
+          fetch: () =>
+            Response.json({
+              test: {
+                id: "test",
+                name: "Test",
+                env: [],
+                api: llm.url,
+                npm: "@ai-sdk/openai-compatible",
+                title_model: ["test-model-2"],
+                models: {
+                  "test-model": { id: "test-model", name: "Test Model" },
+                  "test-model-2": { id: "test-model-2", name: "Test Model 2" },
+                },
+              },
+            }),
+        })
+        configureModelsApi({ url: catalog.url.toString() })
+        yield* Effect.addFinalizer(() =>
+          Effect.promise(async () => {
+            configureModelsApi({ source: "local" })
+            await catalog.stop(true)
+          }),
+        )
+
+        // title model keeps 500-ing: retries: 2 → 3 attempts, all served the error
+        for (let i = 0; i < 3; i++) {
+          yield* llm.pushMatch((hit) => hit.body.model === "test-model-2", httpError(500, "title model unavailable"))
+        }
+
+        const chat = yield* sessions.create({})
+        yield* user(chat.id, "hi")
+
+        const fiber = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
+
+        // fallback title request (session model) has no queued match → auto "ok"
+        const info = yield* Effect.promise(async () => {
+          const end = Date.now() + 20_000
+          while (Date.now() < end) {
+            const info = await Effect.runPromise(sessions.get(chat.id))
+            if (!Session.isDefaultTitle(info.title)) return info
+            await new Promise((done) => setTimeout(done, 50))
+          }
+          throw new Error("timed out waiting for fallback title")
+        })
+        expect(info.title).toBe("ok")
+
+        const titleHits = (yield* llm.hits).filter((hit) =>
+          JSON.stringify(hit.body).includes("生成一个中文标题"),
+        )
+        expect(titleHits.filter((hit) => hit.body.model === "test-model-2").length).toBe(3)
+        expect(titleHits.some((hit) => hit.body.model === "test-model")).toBe(true)
+
+        yield* prompt.cancel(chat.id)
+        yield* Fiber.await(fiber)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
 )
 
 // Cancel semantics
@@ -2536,6 +2611,406 @@ it.live(
           if (parent?.info.role === "user") {
             expect(parent.info.model.providerID).toBe(ProviderID.make("test"))
             expect(parent.info.model.modelID).toBe(ModelID.make("test-model"))
+          }
+        }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+// 回归:手动 /compact 必须先发 session.status(busy) 再发压缩消息事件。
+// 否则客户端(压缩 turn 渲染早于 busy 到达)会闪"上下文压缩未完成"兜底警告。
+// 订阅 GlobalBus:BusEvent(session.status)与 SyncEvent(message.updated)都在这里按
+// 发布顺序同步送达,Bus.Service 的 pubsub 只覆盖前者。
+it.live(
+  "compact command publishes busy status before the compaction message events",
+  () =>
+    provideTmpdirServer(
+      ({ llm }) =>
+        Effect.gen(function* () {
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          const chat = yield* sessions.create({})
+          yield* seed(chat.id, { finish: "stop" })
+          yield* llm.text(compactionSummary)
+
+          const events: string[] = []
+          const onEvent = (global: { payload?: { type?: string; properties?: { sessionID?: string; status?: { type?: string } }; syncEvent?: { type?: string; aggregateID?: string } } }) => {
+            const payload = global.payload
+            if (!payload) return
+            if (payload.type === "sync") {
+              if (payload.syncEvent?.aggregateID !== chat.id) return
+              events.push(payload.syncEvent.type ?? "sync")
+              return
+            }
+            if (payload.properties?.sessionID !== chat.id) return
+            // session.status 记录具体状态类型,断言首个状态事件就是 busy 本身
+            if (payload.type === "session.status") {
+              events.push(`session.status:${payload.properties.status?.type ?? "unknown"}`)
+              return
+            }
+            events.push(payload.type ?? "unknown")
+          }
+          GlobalBus.on("event", onEvent)
+
+          const result = yield* prompt.command({
+            sessionID: chat.id,
+            command: "compact",
+            arguments: "",
+          })
+          GlobalBus.off("event", onEvent)
+
+          expect(result.info.role).toBe("assistant")
+          const firstStatus = events.indexOf("session.status:busy")
+          const firstMessage = events.findIndex((type) => type?.startsWith("message.updated"))
+          expect(firstStatus).toBeGreaterThanOrEqual(0)
+          expect(firstMessage).toBeGreaterThanOrEqual(0)
+          expect(firstStatus).toBeLessThan(firstMessage)
+
+          const status = yield* SessionStatus.Service
+          expect((yield* status.get(chat.id)).type).toBe("idle")
+        }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+// 回归:小上下文手动 /compact 走"信号失真放行"分支时不报失败 —— 写成功收据
+// (summary 形态 + compaction_noop 标记)。收据不设锚点、不进锚定链、不构成折叠
+// 边界:filterCompacted 全量保留,后续压缩的 previousSummary 不被覆盖。
+// 改前该分支写中性通知(非 summary 无 error),客户端四态机只能落到黄色
+// "压缩未完成(可能已超时或中断)"兜底;首版修复(summary 无标记)会污染摘要链。
+it.live(
+  "compact command on a small context succeeds as no-op without folding history",
+  () =>
+    provideTmpdirServer(
+      ({ llm }) =>
+        Effect.gen(function* () {
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          const chat = yield* sessions.create({})
+          yield* seed(chat.id, { finish: "stop" })
+
+          const result = yield* prompt.command({
+            sessionID: chat.id,
+            command: "compact",
+            arguments: "",
+          })
+
+          expect(result.info.role).toBe("assistant")
+          if (result.info.role === "assistant") {
+            expect(result.info.summary).toBe(true)
+            expect(result.info.finish).toBe("stop")
+            expect(result.info.error).toBeUndefined()
+          }
+
+          const msgs = yield* sessions.messages({ sessionID: chat.id })
+          expect(msgs.some((m) => m.info.role === "assistant" && m.info.error)).toBe(false)
+          // 成功收据:summary 形态 + 嵌套 provider 命名空间的 compaction_noop 标记,
+          // 可被链路识别跳过;且该结构能通过 AI SDK 的 providerMetadata 校验
+          const receipt = msgs.find((m) => MessageV2.isNoopCompactionSummary(m))
+          expect(receipt).toBeDefined()
+          const receiptText = receipt?.parts.find((p) => p.type === "text") as
+            | { metadata?: Record<string, Record<string, unknown>> }
+            | undefined
+          expect(receiptText?.metadata?.["octo"]?.["compaction_noop"]).toBe(true)
+          // 不设锚点:不改变历史折叠边界
+          expect(compactedPart(msgs)?.tail_start_id).toBeUndefined()
+          // 全量保留:用与生产一致的 filterCompactedEffect(逆序流)验证,
+          // 而非对 sessions.messages() 的正序数组直接调纯函数
+          const before = msgs.map((m) => m.info.id).sort()
+          const after = (yield* MessageV2.filterCompactedEffect(chat.id)).map((m) => m.info.id).sort()
+          expect(after).toEqual(before)
+
+          // 压缩后的下一次发送必须能通过 AI SDK 的 ModelMessage[] 校验:
+          // 收据文本 part 的 metadata 会被 toModelMessages 原样转发为
+          // providerMetadata,平铺内部标记(compaction_noop: true)不满足嵌套
+          // provider 结构,zod 校验失败 → InvalidPromptError
+          yield* llm.text("next reply after no-op compact")
+          const followUp = yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            parts: [{ type: "text", text: "continue" }],
+          })
+          expect(followUp.info.role).toBe("assistant")
+          if (followUp.info.role === "assistant") {
+            expect(followUp.info.error).toBeUndefined()
+            expect(followUp.info.finish).toBe("stop")
+          }
+        }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+// 回归(P1 摘要链继承):真实压缩 A → 手动 no-op 收据 B → 第三次真实压缩,
+// 锚定摘要必须仍是 A(previous-summary 块包含 A 的唯一事实),而不是 B 的提示文本。
+// 无 compaction_noop 标记时 completedCompactions 会把 B 当作前次摘要,A 被
+// hidden 集合排除后其内容无处继承 —— 压缩链断裂。
+it.live(
+  "manual no-op receipt does not break the previous-summary chain",
+  () =>
+    provideTmpdirServer(
+      ({ llm }) =>
+        Effect.gen(function* () {
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          const chat = yield* sessions.create({})
+          // 第一轮:大上下文 → 真实压缩生成摘要 A(携带可检索的唯一事实)
+          yield* llm.text("assistant reply")
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            parts: [{ type: "text", text: `old context ${"x".repeat(80_000)}` }],
+          })
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            noReply: true,
+            parts: [{ type: "text", text: "hello" }],
+          })
+          yield* llm.text(compactionSummary.replace("- step one", "- step one with UNIQUE-DECISION-A"))
+          yield* prompt.command({ sessionID: chat.id, command: "compact", arguments: "" })
+
+          // 第二轮:小上下文手动压缩 → no-op 成功收据(不调 LLM)
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            noReply: true,
+            parts: [{ type: "text", text: "hi" }],
+          })
+          const noop = yield* prompt.command({ sessionID: chat.id, command: "compact", arguments: "" })
+          expect(noop.info.role).toBe("assistant")
+          if (noop.info.role === "assistant") {
+            expect(noop.info.summary).toBe(true)
+            expect(noop.info.error).toBeUndefined()
+          }
+
+          // 第三轮:再灌大上下文 → 真实压缩,捕获请求体断言锚定摘要为 A
+          yield* llm.text("assistant reply two")
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            parts: [{ type: "text", text: `more context ${"y".repeat(80_000)}` }],
+          })
+          yield* llm.text(compactionSummary)
+          yield* prompt.command({ sessionID: chat.id, command: "compact", arguments: "" })
+
+          const inputs = yield* llm.inputs
+          const anchored = inputs
+            .map((body) => JSON.stringify(body))
+            .filter((body) => body.includes("previous-summary"))
+          expect(anchored.length).toBeGreaterThan(0)
+          expect(anchored.at(-1)).toContain("UNIQUE-DECISION-A")
+        }),
+      { git: true, config: providerCfg },
+    ),
+  60_000,
+)
+
+// 回归(收据分步持久化的崩溃窗口):收据先以未完成形态写入(summary 无 finish)、
+// compaction_noop 标记 part 持久化后才落 finish。若中途崩溃只留下"未完成"收据,
+// 它不得被 completedCompactions / filterCompacted 当作真实摘要 —— 不构成折叠
+// 边界,后续压缩按全新摘要模式锚定,链路不受污染。
+it.live(
+  "unfinished no-op receipt from a crash window is not treated as a real summary",
+  () =>
+    provideTmpdirServer(
+      ({ llm }) =>
+        Effect.gen(function* () {
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          const chat = yield* sessions.create({})
+          yield* llm.text("assistant reply")
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            parts: [{ type: "text", text: `old context ${"x".repeat(80_000)}` }],
+          })
+
+          // 手工构造崩溃窗口中间态:压缩 user 标记 + summary 消息(无 finish)+
+          // 已持久化的 compaction_noop 标记 part
+          const marker = yield* sessions.updateMessage({
+            id: MessageID.ascending(),
+            role: "user",
+            model: ref,
+            sessionID: chat.id,
+            agent: "build",
+            time: { created: Date.now() },
+          })
+          yield* sessions.updatePart({
+            id: PartID.ascending(),
+            messageID: marker.id,
+            sessionID: chat.id,
+            type: "compaction",
+            auto: false,
+          })
+          const partial = {
+            id: MessageID.ascending(),
+            role: "assistant",
+            parentID: marker.id,
+            sessionID: chat.id,
+            mode: "compaction",
+            agent: "compaction",
+            summary: true,
+            cost: 0,
+            path: { cwd: "/tmp", root: "/tmp" },
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            modelID: ref.modelID,
+            providerID: ref.providerID,
+            time: { created: Date.now() },
+          } satisfies MessageV2.Assistant
+          yield* sessions.updateMessage(partial)
+          yield* sessions.updatePart({
+            id: PartID.ascending(),
+            messageID: partial.id,
+            sessionID: chat.id,
+            type: "text",
+            text: "No compaction was needed: the recalculated context fits the usable limit.",
+            metadata: { octo: { compaction_noop: true } },
+            time: { start: Date.now(), end: Date.now() },
+          } satisfies MessageV2.TextPart)
+
+          // 未完成收据不构成折叠边界:全部历史保留(生产逆序流验证)
+          const before = (yield* sessions.messages({ sessionID: chat.id })).map((m) => m.info.id).sort()
+          const after = (yield* MessageV2.filterCompactedEffect(chat.id)).map((m) => m.info.id).sort()
+          expect(after).toEqual(before)
+
+          // 后续真实压缩(loop 拾取待处理标记)不得把未完成收据当作前次摘要:
+          // 锚定链未被污染,走全新摘要模式(无 previous-summary 块)
+          yield* llm.text(compactionSummary)
+          const result = yield* prompt.loop({ sessionID: chat.id })
+          expect(result.info.role).toBe("assistant")
+          if (result.info.role === "assistant") expect(result.info.summary).toBe(true)
+
+          const inputs = yield* llm.inputs
+          const bodies = inputs.map((body) => JSON.stringify(body))
+          // 注意不能查 "previous-summary" 字面量:压缩 agent 的系统提示词本身提到该
+          // 标签。实际锚定块的标志是 buildPrompt 的引导句
+          expect(bodies.some((body) => body.includes("Here is the summary of the conversation before"))).toBe(false)
+        }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+// 回归(P1 状态所有权):压缩命令调用方被中断(HTTP 断开等)而 Runner 任务仍在
+// 运行时,compactCommand 的失败回收不得把 busy 覆盖成 idle —— 走 state.settle
+// 原子判定,有任务运行即无操作;任务跑完后由 runner 自行回 idle。
+it.live(
+  "interrupted compact command does not clobber busy while the task still runs",
+  () =>
+    provideTmpdirServer(
+      ({ llm }) =>
+        Effect.gen(function* () {
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          const status = yield* SessionStatus.Service
+          const chat = yield* sessions.create({})
+          yield* llm.text("assistant reply")
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            parts: [{ type: "text", text: `old context ${"x".repeat(80_000)}` }],
+          })
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            noReply: true,
+            parts: [{ type: "text", text: "hello" }],
+          })
+
+          // 摘要请求被 gate 扣住,保证中断发生在任务运行中
+          // (wait 按 hits 总数判定,须以当前计数为基线等待新请求到达)
+          const gate = defer<void>()
+          yield* llm.hold(compactionSummary, gate.promise)
+          const hitsBefore = (yield* llm.hits).length
+          const fiber = yield* Effect.forkChild(
+            prompt.command({ sessionID: chat.id, command: "compact", arguments: "" }),
+          )
+          yield* llm.wait(hitsBefore + 1)
+          expect((yield* status.get(chat.id)).type).toBe("busy")
+
+          // 调用方中断,任务仍在跑:busy 必须保持(所有权在任务)
+          yield* Fiber.interrupt(fiber)
+          expect((yield* status.get(chat.id)).type).toBe("busy")
+
+          // 放行后任务继续完成,runner 自行回 idle。
+          // 等待确定的任务完成信号(session.status idle 总线事件),不依赖固定 sleep
+          const finished = defer<void>()
+          const unsubscribe = yield* Bus.Service.use((bus) =>
+            bus.subscribeCallback(SessionStatus.Event.Status, (event) => {
+              if (event.properties.sessionID !== chat.id) return
+              if (event.properties.status.type === "idle") finished.resolve()
+            }),
+          )
+          gate.resolve()
+          const waited = yield* Effect.promise(() => finished.promise).pipe(
+            Effect.timeout("10 seconds"),
+            Effect.exit,
+          )
+          unsubscribe()
+          expect(Exit.isSuccess(waited)).toBe(true)
+          expect((yield* status.get(chat.id)).type).toBe("idle")
+        }),
+      { git: true, config: providerCfg },
+    ),
+  60_000,
+)
+
+// 回归:压缩失败后 session 不能卡 busy(否则客户端永久"生成中"、无法再发送)。
+// 大上下文迫使真实摘要请求发生,llm.fail 让其失败;runner 接管后的失败由其
+// onExit 回 idle,compactCommand 的 onExit 兜底 create/loop 启动前的失败,
+// 两条路径最终状态都必须是 idle。
+it.live(
+  "compact command failure does not leave the session stuck busy",
+  () =>
+    provideTmpdirServer(
+      ({ llm }) =>
+        Effect.gen(function* () {
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          const chat = yield* sessions.create({})
+          yield* llm.text("assistant reply")
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            parts: [{ type: "text", text: `old context ${"x".repeat(80_000)}` }],
+          })
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            noReply: true,
+            parts: [{ type: "text", text: "hello" }],
+          })
+          yield* llm.fail("boom")
+
+          const exit = yield* Effect.exit(
+            prompt.command({
+              sessionID: chat.id,
+              command: "compact",
+              arguments: "",
+            }),
+          )
+
+          const status = yield* SessionStatus.Service
+          expect((yield* status.get(chat.id)).type).toBe("idle")
+          // 失败要么以 Exit.failure 抛出,要么以带 error 的 assistant 消息返回:
+          // 两条路径都必须携带真实发生的错误(llm.fail 的 "boom"),证明失败
+          // 确实来自目标摘要请求,而非提前退出的空结果
+          if (Exit.isSuccess(exit)) {
+            expect(exit.value.info.role).toBe("assistant")
+            // 实际错误被处理器写入消息:llm.fail 使流中断,finish 落 "error" 且
+            // 带错误详情 —— 证明失败确实来自目标摘要请求,而非空结果提前退出
+            if (exit.value.info.role === "assistant") {
+              expect(exit.value.info.finish).toBe("error")
+              const message = (exit.value.info.error as { data?: { message?: string } } | undefined)?.data?.message
+              expect(typeof message).toBe("string")
+              expect(message!.length).toBeGreaterThan(0)
+            }
+          } else {
+            const failure = Cause.squash(exit.cause) as { message?: string } | undefined
+            expect(String(failure?.message ?? failure).length).toBeGreaterThan(0)
           }
         }),
       { git: true, config: providerCfg },

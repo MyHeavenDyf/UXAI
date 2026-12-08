@@ -1,5 +1,10 @@
 export type InitStep = { phase: "server_waiting" } | { phase: "sqlite_waiting" } | { phase: "done" }
 
+export type AsrResultEvent =
+  | { type: "transcript"; sn: number; sentenceType: number; text: string; translate?: string }
+  | { type: "error"; code?: string; message: string; recoverable: boolean }
+  | { type: "closed" }
+
 export type ServerReadyData = {
   url: string
   username: string | null
@@ -138,6 +143,12 @@ export type ElectronAPI = {
   }) => Promise<string | string[] | null>
   saveFilePicker: (opts?: { title?: string; defaultPath?: string }) => Promise<string | null>
   openLink: (url: string) => void
+  getMicAccess: () => Promise<boolean>
+  askMicAccess: () => Promise<boolean>
+  startAsr: () => Promise<{ ok: boolean; error?: string }>
+  feedAsrChunk: (chunk: ArrayBuffer) => Promise<void>
+  finishAsr: (chunk?: ArrayBuffer) => Promise<void>
+  onAsrResult: (cb: (event: AsrResultEvent) => void) => () => void
   openPath: (path: string, app?: string) => Promise<void>
   /** 设备当前网卡 MAC 地址(个人助手 WS init 帧用):非回环网卡,macOS 优先 en0;拿不到返回 null */
   getMacAddress: () => Promise<string | null>
@@ -161,9 +172,17 @@ export type ElectronAPI = {
     target: FastuiTarget,
   ) => Promise<{ ok: true; projectDir: string; name: string } | { ok: false; error: string }>
   /** 文件属于哪个 fastui 工程(往上找工程标记,不出工作区)—— 指向工程内文件的卡片据此按工程打开预览,SPEC-DES-008 §3.8 */
+  fastuiSourceSnapshot: (target: FastuiTarget) => Promise<Array<{
+    name: string
+    projectDir: string
+    skill?: string
+    created: number
+    digest: string
+    count: number
+  }>>
   fastuiProjectOf: (
     target: FastuiTarget & { filePath: string },
-  ) => Promise<{ ok: true; name: string; projectDir: string } | { ok: false }>
+  ) => Promise<{ ok: true; name: string; projectDir: string; skill?: string } | { ok: false }>
   /** fastui 导出代码包:调 skill 的 export-zip.mjs 打一个不含依赖的干净交付包,SPEC-DES-001 §8.6.2 */
   fastuiExportZip: (
     target: FastuiTarget,

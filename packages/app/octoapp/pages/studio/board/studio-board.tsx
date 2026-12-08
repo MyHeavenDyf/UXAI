@@ -1,0 +1,4923 @@
+import { Graph, Path, Point, Shape, type Edge, type Node } from "@antv/x6"
+import {
+  batch,
+  createEffect,
+  createMemo,
+  createUniqueId,
+  For,
+  getOwner,
+  onCleanup,
+  onMount,
+  runWithOwner,
+  Show,
+  untrack,
+} from "solid-js"
+import { selectBoardThumbnail, type BoardThumbnail } from "@opencode-ai/core/studio-board-thumbnail"
+import { boardEdit, undoBoardEdit, copyBoardCards, type BoardEdit } from "@opencode-ai/core/studio-board-edit"
+import { createStore, reconcile as reconcileStore } from "solid-js/store"
+import { render } from "solid-js/web"
+import {
+  type BoardSettings,
+  type BoardReference,
+  BoardSnapshot,
+  BoardDraft,
+  BOARD_MIN_ZOOM,
+  BOARD_MAX_ZOOM,
+  BOARD_UPSCALE_PROMPT,
+  BOARD_CUTOUT_PROMPT,
+  boardImageOperationName,
+  boardFrameSourceCount,
+  boardGenerationError,
+  boardReferenceActive,
+  boardEdgeRole,
+  BOARD_VIDEO_REFERENCE_LIMIT,
+  BOARD_CARD_LIMIT,
+  BOARD_TITLE_LIMIT,
+  boardCardMediaRef,
+  boardImageUploadError,
+  recoverBoardDraft,
+  type BoardSubmission,
+} from "@opencode-ai/core/studio-board"
+import { studioPermissionState } from "../studio-permission-store"
+import { defaultStudioStyleModel, studioModelUnavailableMessage } from "@opencode-ai/core/studio/model-availability"
+import { createBoardOperations } from "./studio-board-operations"
+import { isSeedreamStyleModel, referenceImageLimit, styleModelId } from "../data"
+import { originalMediaSrc, resolveStudioMediaUrl } from "../studio-media"
+import {
+  batchSaveStudioMedia,
+  prepareStudioMediaDownload,
+  saveStudioMediaDownload,
+  type StudioHDMode,
+  type StudioInpaintMode,
+} from "../studio-shared"
+import {
+  prepareStudioImageOperation,
+  prepareStudioOutpaintImage,
+  resizeStudioCompositeImage,
+} from "../studio-edit-image"
+import { STUDIO_OUTPAINT_PROMPT } from "@opencode-ai/core/studio-outpaint"
+import { createStudioOutpaint, type StudioOutpaintInput } from "../studio-outpaint-stage"
+import { createStudioInpaintDrawing, studioInpaintPrompt, type StudioInpaintInput } from "../studio-inpaint-canvas"
+import { tracker } from "@/utils/tracker"
+import { usePlatform } from "@/context/platform"
+import type { StudioGenerationResult, StudioImage } from "../types"
+import type { HistoryMedia } from "../studio-history-store"
+import { authTokenFromCredentials } from "@/utils/server"
+import { StudioFullscreenImage } from "../studio-fullscreen-image"
+import { createStudioDialogFocus } from "../studio-dialog-focus"
+import { StudioVideoPlayer } from "../studio-video-player"
+import {
+  boardResponse,
+  boardBackup,
+  readBoardBackup,
+  createBoardRequest,
+  BoardRequestError,
+  boardErrorMessage,
+  type BoardGenerationRequest,
+} from "./studio-board-api"
+import {
+  boardBusy,
+  boardFailed,
+  boardRebootable,
+  boardMedia,
+  boardCover,
+  boardDisplayedMedia,
+  boardReferences,
+  boardConnectionError,
+  boardWheelZoom,
+  boardDocumentJSON,
+  boardDocumentSnapshot,
+  boardNextCardPosition,
+  boardCanGenerate,
+  normalizeBoardSettings,
+  normalizeBoardDraft,
+  emptyBoard,
+  newBoardCard,
+  type BoardCard,
+  type BoardResults,
+} from "./studio-board-state"
+import { StudioBoardCardView } from "./studio-board-card"
+import { StudioBoardMediaToolbar } from "./studio-board-media-toolbar"
+import { StudioBoardVideo } from "./studio-board-video"
+import { StudioBoardComposer } from "./studio-board-composer"
+import { StudioBoardUpscale } from "./studio-board-upscale"
+import { StudioBoardInpaint } from "./studio-board-inpaint"
+import { StudioBoardOutpaint } from "./studio-board-outpaint"
+import { StudioBoardResults } from "./studio-board-results"
+import { StudioBoardHeader, type BoardSessionPage } from "./studio-board-header"
+import { StudioBoardTools } from "./studio-board-tools"
+import { StudioBoardIcon } from "./studio-board-icon"
+import { prepareBoardImageUpload } from "./studio-board-upload"
+import type { ThumbnailMap } from "../session-thumbnail"
+import "./studio-board.css"
+
+const WIDTH = 232
+const HEIGHT = 232
+const LINK_OVERLAYS =
+  ".studio-board-composer,.studio-board-tools,.studio-board-header,.studio-board-results,.studio-board-context,.studio-board-footer,.studio-board-assets-overlay,.studio-board-selection-tools"
+const hosts = new Map<string, HTMLElement>()
+const edgeStyle = {
+  zIndex: 0,
+  router: { name: "normal" },
+  connector: { name: "studio-board-bezier" },
+  attrs: {
+    line: { stroke: "#7b8190", strokeWidth: 1.5, sourceMarker: null, targetMarker: null },
+    wrap: { strokeWidth: 18 },
+  },
+}
+Graph.registerConnector(
+  "studio-board-bezier",
+  (source, target, _route, options) => {
+    const offset = Math.max(60, Math.abs(target.x - source.x) / 2)
+    const path = new Path()
+    path.appendSegment(Path.createSegment("M", source))
+    path.appendSegment(
+      Path.createSegment("C", source.x + offset, source.y, target.x - offset, target.y, target.x, target.y),
+    )
+    return options.raw ? path : path.serialize()
+  },
+  true,
+)
+Graph.registerConnectionPoint(
+  "studio-board-card-border",
+  (line, view, _magnet, _options, type) => {
+    const box = view.cell.getBBox()
+    // Titles live outside the node; edges terminate on the rounded media border.
+    return new Point(type === "source" ? box.right : box.left, box.center.y)
+  },
+  true,
+)
+function cardTerminal(cell: string, port: string) {
+  return { cell, port, connectionPoint: { name: "studio-board-card-border" } }
+}
+Shape.HTML.register({
+  shape: "studio-board-card",
+  width: WIDTH,
+  height: HEIGHT,
+  effect: [],
+  html: (cell) => hosts.get(cell.id) ?? document.createElement("div"),
+})
+
+export default function StudioBoard(props: {
+  directory: string
+  http: { url: string; username?: string; password?: string }
+  sessionID?: string
+  userIdx?: string
+  demo?: boolean
+  title?: string
+  initialCard?: BoardCard
+  thumbnails?: ThumbnailMap
+  loadSessions?: (cursor?: string) => Promise<BoardSessionPage>
+  loadThumbnails?: (sessions: BoardSessionPage["sessions"]) => void
+  onRenameSession?: (id: string, title: string) => Promise<void>
+  onSelectSession?: (id?: string) => void | Promise<void>
+  onThumbnail?: (id: string, result: StudioGenerationResult) => void
+  onBoardThumbnail?: (id: string, cover: BoardThumbnail) => void
+  onCanvasCover?: (id: string, media?: StudioImage) => void
+  createSession: (creationID: string) => Promise<string | undefined>
+  onSessionCreated: (id: string) => void
+  onExit: () => void
+  onBusy?: (sessionID: string, busy: boolean) => void
+  onRetryPermission: () => void
+}) {
+  const owner = getOwner()
+  const zoomMenuID = createUniqueId()
+  const modifier = usePlatform().os === "macos" || /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl"
+  const scope = { http: { ...props.http }, directory: props.directory }
+  const [state, setState] = createStore({
+    document: emptyBoard(),
+    results: {} as BoardResults,
+    selectedIDs: [] as string[],
+    sessionID: props.sessionID,
+    creationID: String(crypto.randomUUID()),
+    recovery: "",
+    savedDocumentJSON: boardDocumentJSON(emptyBoard()),
+    revision: 0,
+    ready: !!props.demo,
+    initializing: false,
+    loading: false,
+    saving: false,
+    exiting: false,
+    saveError: "",
+    error: "",
+    notice: "",
+    resultsCardID: "",
+    inspectGenerationID: "",
+    fullscreenMedia: undefined as StudioImage | undefined,
+    menuTab: "",
+    zoom: 1,
+    zoomMenu: false,
+    tool: "select" as "select" | "pan",
+    middlePan: false,
+    spacePan: false,
+    menu: undefined as
+      | {
+          x: number
+          y: number
+          point: { x: number; y: number }
+          sourceID?: string
+          previewID?: string
+          side?: "left" | "right"
+          role?: "reference" | "firstFrame" | "lastFrame"
+        }
+      | undefined,
+    anchor: { left: 0, top: 0, width: 544 },
+    mediaToolbarAnchor: { left: 0, top: 0 },
+    video: undefined as { cardID: string; source: BoardReference } | undefined,
+    upscaleCardID: "",
+    cutoutCardID: "",
+    inpaint: undefined as
+      | { cardID: string; generationID: string; mediaID: string; image: string; url: string }
+      | undefined,
+    inpaintMode: "qwen_image_edit" as StudioInpaintMode,
+    inpaintBrush: 40,
+    inpaintPrompt: "",
+    inpaintError: "",
+    inpaintAnchor: { left: 0, top: 0, width: 488 },
+    outpaint: undefined as { cardID: string; generationID: string; mediaID: string; url: string } | undefined,
+    outpaintPrompt: "",
+    outpaintError: "",
+    outpaintAnchor: { left: 0, top: 0, width: 440 },
+    upscaleMode: "restoration_8k" as StudioHDMode,
+    derivedPreparing: false,
+    uploadingImages: false,
+    submissionErrors: {} as Record<string, string>,
+    marquee: undefined as { x: number; y: number; width: number; height: number } | undefined,
+    historyCoverIDs: [] as string[],
+    suppressedFailureIDs: [] as string[],
+    guides: {} as { x?: number; y?: number },
+    draggingCard: false,
+    layoutMenu: false,
+    context: undefined as { x: number; y: number; point: { x: number; y: number }; blank: boolean } | undefined,
+    selectedGroupID: "",
+    renameGroupID: "",
+    groupTitle: "",
+    mini: false,
+    historyCount: 0,
+    undoing: false,
+    geometry: 0,
+    size: { width: 1000, height: 800 },
+    assetsOpen: false,
+    assetsLoading: false,
+    assetsError: "",
+    assets: [] as HistoryMedia[],
+    assetsCursor: undefined as string | undefined,
+  })
+  // Viewport changes are frequent; validate the unchanged card graph only once.
+  const documentContent = createMemo(() =>
+    boardDocumentSnapshot({ ...state.document, viewport: { x: 0, y: 0, zoom: 1 } }),
+  )
+  const documentJSON = createMemo(() =>
+    JSON.stringify({ ...documentContent(), viewport: { ...state.document.viewport } }),
+  )
+  const panning = () => state.tool === "pan" || state.middlePan || state.spacePan
+  const dirty = () => documentJSON() !== state.savedDocumentJSON
+  const operations = createBoardOperations()
+  const roots = new Map<string, () => void>()
+  const cardSizes = new Map<string, { width: number; height: number }>()
+  const tokens = new Map<string, number>()
+  const reboots = new Map<string, string>()
+  const pending = new Map<string, BoardGenerationRequest>()
+  const timers = new Map<string, ReturnType<typeof setTimeout>>()
+  const selected = createMemo(() =>
+    state.selectedIDs.length === 1 ? state.document.cards.find((card) => card.id === state.selectedIDs[0]) : undefined,
+  )
+  const references = createMemo(() =>
+    selected() ? boardReferences(state.document, selected()!.id, state.results) : [],
+  )
+  function referenceWarning(card: BoardCard) {
+    if (
+      state.document.draftEdges.some(
+        (edge) =>
+          edge.targetID === card.id &&
+          !edge.reference &&
+          edge.purpose !== "derivation" &&
+          boardReferenceActive(card.kind, card.draft.settings, boardEdgeRole(card.kind, card.draft.settings, edge)) &&
+          !state.document.cards.some(
+            (source) => source.id === edge.sourceID && !!boardDisplayedMedia(source, state.results),
+          ),
+      )
+    )
+      return "上游图片尚未就绪，请先完成上游生成"
+    const limit =
+      card.kind === "video" ? BOARD_VIDEO_REFERENCE_LIMIT : referenceImageLimit(card.draft.settings.styleModel)
+    if (boardReferences(state.document, card.id, state.results).length > limit)
+      return `当前模型最多支持 ${limit} 张参考图，请移除多余引用`
+  }
+  const showMentionEntry = () =>
+    selected()?.kind === "image" && isSeedreamStyleModel(selected()!.draft.settings.styleModel)
+  const busy = () =>
+    state.uploadingImages ||
+    state.derivedPreparing ||
+    operations.busy() ||
+    state.document.cards.some((card) => card.taskLinks.some((link) => boardBusy(state.results[link.generationID])))
+  const awaitingRecovery = () =>
+    state.initializing || state.loading || !state.ready || !!state.error || !!state.recovery
+  const request = createBoardRequest(scope.http, scope.directory)
+  const mediaURL = (value?: string) =>
+    value?.startsWith("/studio/board-demo/")
+      ? value
+      : resolveStudioMediaUrl({ value, sdkUrl: scope.http.url, directory: scope.directory })
+  const backupKey = (id = state.sessionID) => `studio.board.backup:${scope.http.url}:${scope.directory}:${id ?? "new"}`
+  const current = (card: BoardCard) => state.results[card.currentGenerationID ?? ""]
+  const locked = (card: BoardCard) => !!operations.state[card.id] || boardBusy(current(card))
+  const editingBlocked = (card: BoardCard) =>
+    state.exiting || state.undoing || awaitingRecovery() || locked(card) || state.derivedPreparing
+  const inpaintDrawing = createStudioInpaintDrawing({
+    source: () => state.inpaint?.url,
+    key: () => state.inpaint && `${state.inpaint.generationID}:${state.inpaint.mediaID}`,
+    brushSize: () => state.inpaintBrush,
+    busy: () => busy() || awaitingRecovery(),
+  })
+  createEffect(() => {
+    const edit = state.video
+    if (!edit) return
+    const card = selected()
+    const media =
+      card && boardMedia(card, state.results).find((item) => item.media === boardDisplayedMedia(card, state.results))
+    if (
+      card?.id !== edit.cardID ||
+      media?.generationID !== edit.source.generationID ||
+      media?.mediaID !== edit.source.mediaID
+    )
+      setState("video", undefined)
+  })
+  const outpaintEditor = createStudioOutpaint({
+    source: () => state.outpaint?.url,
+    key: () => state.outpaint && `${state.outpaint.generationID}:${state.outpaint.mediaID}`,
+    busy: () => busy() || awaitingRecovery() || !!state.saveError,
+    stage: { width: 768, height: 768 },
+  })
+  createEffect(() => {
+    const edit = state.outpaint
+    if (!edit) return
+    const card = selected()
+    const media =
+      card && boardMedia(card, state.results).find((item) => item.media === boardDisplayedMedia(card, state.results))
+    if (card?.id !== edit.cardID || media?.generationID !== edit.generationID || media?.mediaID !== edit.mediaID)
+      setState("outpaint", undefined)
+  })
+  createEffect(() => {
+    const edit = state.inpaint
+    if (!edit) return
+    const card = selected()
+    const media =
+      card && boardMedia(card, state.results).find((item) => item.media === boardDisplayedMedia(card, state.results))
+    if (card?.id !== edit.cardID || media?.generationID !== edit.generationID || media?.mediaID !== edit.mediaID)
+      setState("inpaint", undefined)
+  })
+  let board!: HTMLDivElement
+  let canvas!: HTMLDivElement
+  let zoomTools!: HTMLDivElement
+  let zoomTrigger!: HTMLButtonElement
+  let uploadInput: HTMLInputElement | undefined
+  let boardUploadInput!: HTMLInputElement
+  let uploadRole: "reference" | "firstFrame" | "lastFrame" = "reference"
+  let uploadCardID: string | undefined
+  let composer: HTMLDivElement | undefined
+  let assetsPanel: HTMLElement | undefined
+  createStudioDialogFocus(
+    () => assetsPanel,
+    () => state.assetsOpen,
+  )
+  let dropdown: HTMLDivElement | undefined
+  const menuButtons = new Map<string, HTMLDivElement>()
+  let graph: Graph | undefined
+  let disposed = false
+  let frame = 0
+  let groupsDirty = true
+  let geometryDirty = true
+  let wheelFrame = 0
+  let wheelZoom: number | undefined
+  let gesture: { zoom: number; scale: number; x: number; y: number } | undefined
+  let wheelPoint = { x: 0, y: 0 }
+  let saveTimer: ReturnType<typeof setTimeout> | undefined
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined
+  let saveChain = Promise.resolve()
+  let initialBackup: ReturnType<typeof boardBackup.parse> | undefined
+  let initialCard = props.initialCard && boardDocumentSnapshot({ ...emptyBoard(), cards: [props.initialCard] }).cards[0]
+  let creating: Promise<string | undefined> | undefined
+  let titleChange: Promise<void> | undefined
+  let stopFlow = () => {}
+  let temporaryEdge: Edge | undefined
+  let selectionStart: { x: number; y: number; selectedIDs: string[] } | undefined
+  const history: BoardEdit[] = []
+  const portStates = new WeakMap<Node, string>()
+  let clipboard: { document: ReturnType<typeof emptyBoard>; ids: string[]; count: number } | undefined
+  let drag:
+    | {
+        origin: { x: number; y: number }
+        positions: { id: string; x: number; y: number }[]
+        id: string
+        x: number
+        y: number
+        moved: boolean
+      }
+    | undefined
+  let linking:
+    | { id: string; side: "left" | "right"; port: string; x: number; y: number; moved: boolean; edge?: Edge }
+    | undefined
+  let suppressClick = false
+  let uploadPoint: { x: number; y: number } | undefined
+  let outpaintPositionID = ""
+  createEffect(() => {
+    const edit = state.outpaint
+    if (outpaintPositionID && outpaintPositionID !== edit?.cardID) {
+      const card = state.document.cards.find((card) => card.id === outpaintPositionID)
+      const node = graph?.getCellById(outpaintPositionID)
+      if (card && node?.isNode()) node.position(card.position.x, card.position.y)
+      outpaintPositionID = ""
+      updateAnchor()
+    }
+    if (!edit || !outpaintEditor.state.ready) return
+    const card = state.document.cards.find((card) => card.id === edit.cardID)
+    const node = graph?.getCellById(edit.cardID)
+    if (!card || !node?.isNode()) return
+    outpaintPositionID = card.id
+    node.position(
+      card.position.x + outpaintEditor.rect().x - outpaintEditor.image().x,
+      card.position.y + outpaintEditor.rect().y - outpaintEditor.image().y,
+    )
+    updateAnchor()
+  })
+
+  function notify(message: string) {
+    clearTimeout(noticeTimer)
+    setState("notice", message)
+    noticeTimer = setTimeout(() => setState("notice", ""), 1800)
+  }
+  async function downloadMedia(card: BoardCard) {
+    const media = boardDisplayedMedia(card, state.results)
+    if (!media) return
+    const source = mediaURL(originalMediaSrc(media))
+    if (!source) return
+    const prepared = await prepareStudioMediaDownload({
+      source,
+      fallbackMime: card.kind === "video" ? "video/mp4" : "image/png",
+    })
+    tracker.interaction({
+      module: "studio",
+      name: "download",
+      extend: JSON.stringify({ name: prepared.label, url: source }),
+    })
+    const result = await saveStudioMediaDownload({ source, ...prepared })
+    if (disposed) return
+    if (result.saved) notify("下载成功")
+    if (result.fallback) notify("部分文件无法保存，已转交浏览器下载，请注意浏览器下载列表")
+  }
+  function toggleUpscale() {
+    const card = selected()
+    if (!card || card.kind !== "image" || editingBlocked(card) || !boardDisplayedMedia(card, state.results)) return
+    setState("menuTab", "")
+    setState("inpaint", undefined)
+    setState("outpaint", undefined)
+    setState("video", undefined)
+    setState("upscaleCardID", state.upscaleCardID === card.id ? "" : card.id)
+    setState("upscaleMode", "restoration_8k")
+    updateAnchor()
+  }
+  function toggleInpaint() {
+    const card = selected()
+    if (!card || card.kind !== "image" || busy() || editingBlocked(card)) return
+    if (state.inpaint?.cardID === card.id) {
+      setState("inpaint", undefined)
+      return
+    }
+    const item = boardMedia(card, state.results).find((item) => item.media === boardDisplayedMedia(card, state.results))
+    const url = item && mediaURL(originalMediaSrc(item.media))
+    if (!item || !url) return
+    batch(() => {
+      setState("outpaint", undefined)
+      setState("video", undefined)
+      setState("upscaleCardID", "")
+      setState("menuTab", "")
+      setState("inpaintMode", "qwen_image_edit")
+      setState("inpaintBrush", 40)
+      setState("inpaintPrompt", "")
+      setState("inpaintError", "")
+      setState("inpaint", {
+        cardID: card.id,
+        generationID: item.generationID,
+        mediaID: item.mediaID,
+        image: originalMediaSrc(item.media),
+        url,
+      })
+    })
+    updateAnchor()
+  }
+  function generateInpaint() {
+    if (!state.inpaint || busy() || !inpaintDrawing.state.ready) return
+    inpaintDrawing.finish()
+    if (!inpaintDrawing.state.hasDrawing && !state.inpaintPrompt.trim()) return
+    try {
+      generateDerived("image.inpaint", {
+        prompt: state.inpaintPrompt.trim(),
+        mode: state.inpaintMode,
+        brushSize: state.inpaintBrush,
+        sourceImage: state.inpaint.image,
+        compositeImage: inpaintDrawing.composite(),
+        hasDrawing: inpaintDrawing.state.hasDrawing,
+      })
+    } catch (error) {
+      setState("inpaintError", boardErrorMessage(error))
+    }
+  }
+  function toggleOutpaint() {
+    const card = selected()
+    if (!card || card.kind !== "image" || busy() || editingBlocked(card)) return
+    if (state.outpaint?.cardID === card.id) {
+      setState("outpaint", undefined)
+      return
+    }
+    const item = boardMedia(card, state.results).find((item) => item.media === boardDisplayedMedia(card, state.results))
+    const url = item && mediaURL(originalMediaSrc(item.media))
+    if (!item || !url) return
+    batch(() => {
+      setState("upscaleCardID", "")
+      setState("inpaint", undefined)
+      setState("menuTab", "")
+      setState("video", undefined)
+      setState("outpaintPrompt", "")
+      setState("outpaintError", "")
+      setState("outpaint", { cardID: card.id, generationID: item.generationID, mediaID: item.mediaID, url })
+    })
+    updateAnchor()
+  }
+  function generateOutpaint() {
+    if (!state.outpaint || !outpaintEditor.canSubmit()) return
+    outpaintEditor.finish()
+    generateDerived("image.outpaint", undefined, outpaintEditor.input(state.outpaintPrompt))
+  }
+  function toggleVideo() {
+    const card = selected()
+    if (
+      !card ||
+      card.kind !== "image" ||
+      props.demo ||
+      busy() ||
+      editingBlocked(card) ||
+      state.saveError ||
+      studioPermissionState.status !== "ready" ||
+      !studioPermissionState.video
+    )
+      return
+    if (state.video?.cardID === card.id) {
+      setState("video", undefined)
+      return
+    }
+    const item = boardMedia(card, state.results).find((item) => item.media === boardDisplayedMedia(card, state.results))
+    if (!item) return
+    batch(() => {
+      setState("menuTab", "")
+      setState("upscaleCardID", "")
+      setState("inpaint", undefined)
+      setState("outpaint", undefined)
+      setState("video", {
+        cardID: card.id,
+        source: {
+          sourceID: card.id,
+          generationID: item.generationID,
+          mediaID: item.mediaID,
+          title: card.title,
+          image: originalMediaSrc(item.media),
+          role: "firstFrame",
+        },
+      })
+    })
+    updateAnchor()
+  }
+  async function uploadVideoFiles(files: File[]) {
+    const assets: BoardCard["draft"]["assets"] = []
+    setState("derivedPreparing", true)
+    await enqueueWrite(async () => {
+      const sessionID = await ensureSession()
+      if (disposed || !sessionID) throw new Error("无法创建画布会话")
+      const results = await Promise.allSettled(
+        files.map(async (file) => {
+          const data = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader()
+            reader.onload = () =>
+              typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("读取图片失败"))
+            reader.onerror = () => reject(new Error("读取图片失败"))
+            reader.readAsDataURL(file)
+          })
+          const id = crypto.randomUUID()
+          const uploaded = await request<{ path: string }>("/artifact/upload", "POST", {
+            sessionId: sessionID,
+            filename: `board-${id}.${file.type === "image/jpeg" ? "jpg" : file.type === "image/webp" ? "webp" : "png"}`,
+            content: data.slice(data.indexOf(",") + 1),
+          })
+          if (!uploaded.path) throw new Error("上传失败，未返回素材路径")
+          return { id, name: file.name, url: uploaded.path, role: "reference" as const }
+        }),
+      )
+      assets.push(...results.flatMap((result) => (result.status === "fulfilled" ? [result.value] : [])))
+      const failure = results.find((result) => result.status === "rejected")
+      if (failure) notify(boardErrorMessage(failure.reason))
+    }).finally(() => {
+      if (!disposed) setState("derivedPreparing", false)
+    })
+    return assets
+  }
+  function nextCardPosition(source: BoardCard) {
+    const bounds = state.document.cards.map((card) => {
+      const node = graph?.getCellById(card.id)
+      return {
+        id: card.id,
+        ...(node?.isNode()
+          ? node.getBBox()
+          : {
+              ...card.position,
+              ...(cardSizes.get(card.id) ?? { width: WIDTH, height: HEIGHT }),
+            }),
+      }
+    })
+    return boardNextCardPosition(bounds.find((rect) => rect.id === source.id)!, bounds)
+  }
+  function focusCreatedCard(card: BoardCard) {
+    select(card.id)
+    const node = graph?.getCellById(card.id)
+    if (!node?.isNode()) return
+    const point = graph!.localToClient(node.getBBox().center)
+    const bounds = board.getBoundingClientRect()
+    if (
+      point.x + (node.size().width * state.zoom) / 2 > bounds.right - 32 ||
+      point.y + (node.size().height * state.zoom) / 2 > bounds.bottom - 32 ||
+      point.x - (node.size().width * state.zoom) / 2 < bounds.left + 32 ||
+      point.y - (node.size().height * state.zoom) / 2 < bounds.top + 32
+    )
+      graph!.centerCell(node)
+  }
+  function regenerate(source: BoardCard) {
+    if (source.uploadedImage || source.mediaSource || busy() || editingBlocked(source) || state.saveError) return
+    const item = boardMedia(source, state.results).find(
+      (item) => item.media === boardDisplayedMedia(source, state.results),
+    )
+    const link = item && source.taskLinks.find((link) => link.generationID === item.generationID)
+    if (!link) {
+      notify("找不到原任务参数，请刷新后重试")
+      return
+    }
+    const snapshot = BoardSnapshot.parse(link.snapshot)
+    const error = boardGenerationError(source.kind, snapshot)
+    if (error) {
+      notify(error)
+      return
+    }
+    const card = newBoardCard(crypto.randomUUID(), source.kind, nextCardPosition(source))
+    card.operation = snapshot.operation
+    card.regeneration = {
+      sourceID: source.id,
+      generationID: link.generationID,
+      snapshot: BoardSnapshot.parse(snapshot),
+    }
+    card.draft = {
+      prompt: snapshot.prompt,
+      settings: { ...snapshot.settings },
+      assets: [],
+      references: snapshot.references.map((reference) => ({ ...reference })),
+    }
+    if (!props.demo && !snapshot.operation && !boardCanGenerate(card, studioPermissionState)) {
+      notify("请先加载模型权限或选择有权限的模型")
+      return
+    }
+    const name = card.operation
+      ? boardImageOperationName(card.operation.capability)
+      : card.kind === "image"
+        ? "图片"
+        : "视频"
+    card.title = `${name} ${String(
+      state.document.cards.filter((item) =>
+        card.operation
+          ? item.operation?.capability === card.operation.capability
+          : item.kind === card.kind && !item.operation,
+      ).length + 1,
+    ).padStart(2, "0")}`
+    setState("document", "cards", (cards) => [...cards, card])
+    mountCard(card)
+    focusCreatedCard(card)
+    void sendGeneration(card, snapshot)
+  }
+  function generateVideo(input: BoardCard, reference?: BoardReference) {
+    const source = selected()
+    if (
+      !source ||
+      state.video?.cardID !== source.id ||
+      busy() ||
+      editingBlocked(source) ||
+      state.saveError ||
+      !boardCanGenerate(input, studioPermissionState)
+    )
+      return
+    const card = newBoardCard(input.id, "video", nextCardPosition(source))
+    card.title = `视频 ${String(state.document.cards.filter((card) => card.kind === "video").length + 1).padStart(2, "0")}`
+    card.draft = {
+      prompt: input.draft.prompt.trim(),
+      settings: { ...input.draft.settings },
+      assets: input.draft.assets.map((asset) => ({ ...asset })),
+    }
+    const edge = reference
+      ? {
+          id: crypto.randomUUID(),
+          sourceID: reference.sourceID,
+          targetID: card.id,
+          role: reference.role,
+          reference: { ...reference },
+        }
+      : undefined
+    const document = {
+      ...state.document,
+      cards: [...state.document.cards, card],
+      draftEdges: edge ? [...state.document.draftEdges, edge] : [...state.document.draftEdges],
+    }
+    const error = boardGenerationError("video", {
+      ...card.draft,
+      references: boardReferences(document, card.id, state.results),
+    })
+    if (error) {
+      notify(error)
+      return
+    }
+    batch(() => {
+      setState("document", "cards", document.cards)
+      setState("document", "draftEdges", document.draftEdges)
+    })
+    mountCard(card)
+    if (edge)
+      graph?.addEdge({
+        ...edgeStyle,
+        id: edge.id,
+        source: cardTerminal(source.id, "output"),
+        target: cardTerminal(card.id, edge.role),
+      })
+    focusCreatedCard(card)
+    tracker.interaction({
+      module: "studio",
+      name: "video",
+      extend: JSON.stringify({ inputMode: card.draft.settings.videoInputMode, hasSourceImage: !!reference }),
+    })
+    void generate(card.id)
+  }
+  async function submitDerived(card: BoardCard, retry = false) {
+    if (!card.operation || disposed) return
+    operations.start(card.id, "creating")
+    setState("submissionErrors", card.id, "")
+    const snapshot = BoardSnapshot.parse({ ...card.draft, references: [], operation: card.operation })
+    await persistBoard(retry)
+    if (disposed || !state.sessionID) return
+    await submit({
+      sessionID: state.sessionID,
+      capability: card.operation.capability,
+      prompt: snapshot.prompt,
+      extra: { userIdx: props.userIdx },
+      board: { cardID: card.id, submissionID: crypto.randomUUID(), revision: state.revision, snapshot },
+    })
+  }
+  function retryDerived(card: BoardCard) {
+    if (busy() || editingBlocked(card) || !card.operation || card.currentGenerationID) return
+    void enqueueWrite(() => submitDerived(card, true)).catch((error: unknown) => {
+      operations.finish(card.id)
+      setState("submissionErrors", card.id, boardErrorMessage(error))
+      notify(boardErrorMessage(error))
+    })
+  }
+  function generateDerived(
+    capability: "image.upscale" | "image.cutout" | "image.inpaint" | "image.outpaint",
+    input?: StudioInpaintInput,
+    outpaint?: StudioOutpaintInput,
+  ) {
+    const source = selected()
+    if (!source || source.kind !== "image" || busy() || editingBlocked(source) || state.saveError) return
+    const item = boardMedia(source, state.results).find(
+      (item) => item.media === boardDisplayedMedia(source, state.results),
+    )
+    const url = item && mediaURL(originalMediaSrc(item.media))
+    if (!item || !url) return
+    if (capability === "image.inpaint" && !input) return
+    if (capability === "image.outpaint" && !outpaint) return
+    const mode = state.upscaleMode
+    const name = boardImageOperationName(capability)
+    const sourceRef = {
+      sourceID: source.id,
+      generationID: item.generationID,
+      mediaID: item.mediaID,
+      title: source.title,
+      image: originalMediaSrc(item.media),
+      role: "reference" as const,
+    }
+    const matches = () => {
+      const card = state.document.cards.find((card) => card.id === source.id)
+      const displayed =
+        card && boardMedia(card, state.results).find((item) => item.media === boardDisplayedMedia(card, state.results))
+      return (
+        !disposed &&
+        !state.exiting &&
+        (capability === "image.outpaint"
+          ? state.outpaint?.cardID
+          : capability === "image.inpaint"
+            ? state.inpaint?.cardID
+            : capability === "image.upscale"
+              ? state.upscaleCardID
+              : state.cutoutCardID) === source.id &&
+        displayed?.generationID === sourceRef.generationID &&
+        displayed.mediaID === sourceRef.mediaID
+      )
+    }
+    batch(() => {
+      if (capability === "image.cutout") {
+        setState("video", undefined)
+        setState("outpaint", undefined)
+        setState("inpaint", undefined)
+        setState("upscaleCardID", "")
+        setState("cutoutCardID", source.id)
+        setState("menuTab", "")
+      }
+      setState("derivedPreparing", true)
+      setState("inpaintError", "")
+      setState("outpaintError", "")
+    })
+    void enqueueWrite(async () => {
+      const expanded = outpaint ? await prepareStudioOutpaintImage(url, outpaint.extra) : undefined
+      const prepared = expanded ?? (await prepareStudioImageOperation(url, capability))
+      const composite = input ? await resizeStudioCompositeImage(input.compositeImage, prepared.sourceImage) : undefined
+      if (!matches()) return
+      const sessionID = props.demo ? undefined : await ensureSession()
+      if (!props.demo && !sessionID) throw new Error("无法创建画布会话")
+      const uploads = props.demo
+        ? []
+        : await Promise.allSettled(
+            [
+              { data: prepared.sourceImage, name: `${capability.replace("image.", "")}-source.jpg` },
+              ...(composite ? [{ data: composite, name: "inpaint-composite.png" }] : []),
+            ].map((image) =>
+              request<{ path: string }>("/artifact/upload", "POST", {
+                sessionId: sessionID,
+                filename: `${crypto.randomUUID()}-${image.name}`,
+                content: image.data.slice(image.data.indexOf(",") + 1),
+              }),
+            ),
+          )
+      const failed = uploads.find((upload) => upload.status === "rejected")
+      if (failed) throw failed.reason
+      const uploaded = uploads.flatMap((upload) => (upload.status === "fulfilled" ? [upload.value] : []))
+      if (!matches()) return
+      if (!props.demo && (!uploaded[0]?.path || (composite && !uploaded[1]?.path)))
+        throw new Error("上传失败，未返回素材路径")
+      const card = newBoardCard(crypto.randomUUID(), "image", nextCardPosition(source))
+      card.title = `${name} ${String(state.document.cards.filter((card) => card.operation?.capability === capability).length + 1).padStart(2, "0")}`
+      card.operation = {
+        ...(capability === "image.outpaint"
+          ? {
+              capability,
+              ...expanded!.metrics,
+              ratio: outpaint!.extra.ratio,
+            }
+          : capability === "image.inpaint"
+            ? {
+                capability,
+                generateMode: input!.mode,
+                brushSize: input!.brushSize,
+                hasDrawing: input!.hasDrawing,
+                compositeImage: uploaded[1]?.path ?? composite!,
+              }
+            : capability === "image.upscale"
+              ? { capability, mode }
+              : { capability }),
+        source: sourceRef,
+        sourceImage: uploaded[0]?.path ?? prepared.sourceImage,
+      }
+      card.draft.prompt = outpaint
+        ? outpaint.prompt || STUDIO_OUTPAINT_PROMPT
+        : input
+          ? studioInpaintPrompt(input)
+          : capability === "image.upscale"
+            ? BOARD_UPSCALE_PROMPT
+            : BOARD_CUTOUT_PROMPT
+      card.draft.settings = { ...card.draft.settings, aspectRatio: prepared.aspectRatio, count: 1 }
+      const edge = {
+        id: crypto.randomUUID(),
+        sourceID: source.id,
+        targetID: card.id,
+        role: "reference" as const,
+        purpose: "derivation" as const,
+      }
+      batch(() => {
+        setState("document", "cards", (cards) => [...cards, card])
+        setState("document", "draftEdges", (edges) => [...edges, edge])
+      })
+      mountCard(card)
+      graph?.addEdge({
+        ...edgeStyle,
+        id: edge.id,
+        source: cardTerminal(source.id, "output"),
+        target: cardTerminal(card.id, "reference"),
+      })
+      focusCreatedCard(card)
+      tracker.interaction({
+        module: "studio",
+        name: capability.replace("image.", ""),
+        extend: JSON.stringify({
+          ...(capability === "image.upscale" ? { mode } : {}),
+          ...(input
+            ? {
+                mode: input.mode,
+                brushSize: input.brushSize,
+                hasDrawing: input.hasDrawing,
+                hasCustomPrompt: !!input.prompt,
+              }
+            : {}),
+          ...(outpaint ? { aspectRatio: prepared.aspectRatio, hasCustomPrompt: !!outpaint.prompt } : {}),
+          hasSourceImage: true,
+          isUploadedImage: !!source.uploadedImage,
+        }),
+      })
+      if (props.demo) {
+        simulate(card.id, BoardSnapshot.parse({ ...card.draft, references: [], operation: card.operation }))
+        return
+      }
+      await submitDerived(card).catch((error: unknown) => {
+        operations.finish(card.id)
+        setState("submissionErrors", card.id, boardErrorMessage(error))
+        throw error
+      })
+    })
+      .catch((error: unknown) => {
+        if (!disposed) {
+          if (capability === "image.inpaint") setState("inpaintError", boardErrorMessage(error))
+          if (capability === "image.outpaint") setState("outpaintError", boardErrorMessage(error))
+          notify(boardErrorMessage(error, `${name}提交失败，请重试`))
+        }
+      })
+      .finally(() => {
+        if (!disposed) {
+          setState("derivedPreparing", false)
+          setState("cutoutCardID", "")
+        }
+      })
+  }
+  function remember(before: ReturnType<typeof emptyBoard>) {
+    const edit = boardEdit(before, boardDocumentSnapshot(state.document))
+    if (!edit.cards.length && !edit.edges && !edit.groups && !edit.cover) return
+    history.push(edit)
+    if (history.length > 30) history.shift()
+    setState("historyCount", history.length)
+  }
+  function change(work: () => void) {
+    if (state.undoing || awaitingRecovery()) return
+    const before = boardDocumentSnapshot(state.document)
+    batch(work)
+    remember(before)
+    updateAnchor()
+  }
+  function selectionBounds() {
+    state.geometry
+    const boxes = state.selectedIDs.flatMap((id) => {
+      const cell = graph?.getCellById(id)
+      return cell?.isNode() ? [cell.getBBox()] : []
+    })
+    if (!boxes.length) return
+    const x = Math.min(...boxes.map((box) => box.x))
+    const y = Math.min(...boxes.map((box) => box.y))
+    return {
+      x,
+      y,
+      width: Math.max(...boxes.map((box) => box.right)) - x,
+      height: Math.max(...boxes.map((box) => box.bottom)) - y,
+    }
+  }
+  const selectionAnchor = createMemo(() => {
+    const box = selectionBounds()
+    state.zoom
+    state.document.viewport
+    if (!box || !graph || !board) return { left: 0, top: 80 }
+    const point = graph.localToClient(box.x + box.width / 2, box.y)
+    const bounds = board.getBoundingClientRect()
+    return {
+      left: Math.max(120, Math.min(bounds.width - 120, point.x - bounds.left)),
+      top: Math.max(76, point.y - bounds.top - 52),
+    }
+  })
+  const groupNameAnchor = createMemo(() => {
+    state.geometry
+    state.document.viewport
+    const node = graph?.getCellById(`group:${state.renameGroupID}`)
+    if (!node?.isNode() || !board || !graph) return { left: 0, top: 0 }
+    const box = node.getBBox()
+    const point = graph.localToClient(box.x + 18, box.y - 22)
+    const bounds = board.getBoundingClientRect()
+    return { left: point.x - bounds.left, top: point.y - bounds.top }
+  })
+  createEffect(() => {
+    const id = state.renameGroupID
+    const node = graph?.getCellById(`group:${id}`)
+    if (!node?.isNode()) return
+    node.attr("label/visibility", "hidden")
+    onCleanup(() => node.attr("label/visibility", "visible"))
+  })
+  const minimapGeometry = createMemo(() => {
+    state.geometry
+    const cards = state.document.cards.map((card) => {
+      const cell = graph?.getCellById(card.id)
+      return cell?.isNode()
+        ? { id: card.id, ...cell.position(), ...cell.size() }
+        : { id: card.id, ...card.position, ...(cardSizes.get(card.id) ?? { width: WIDTH, height: HEIGHT }) }
+    })
+    return {
+      cards,
+      left: Math.min(...cards.map((card) => card.x)),
+      top: Math.min(...cards.map((card) => card.y)),
+      right: Math.max(...cards.map((card) => card.x + card.width)),
+      bottom: Math.max(...cards.map((card) => card.y + card.height)),
+    }
+  })
+  const minimap = createMemo(() => {
+    const geometry = minimapGeometry()
+    const viewport = state.document.viewport
+    const view = {
+      x: -viewport.x / viewport.zoom,
+      y: -viewport.y / viewport.zoom,
+      width: state.size.width / viewport.zoom,
+      height: state.size.height / viewport.zoom,
+    }
+    const x = Math.min(geometry.left, view.x) - 20
+    const y = Math.min(geometry.top, view.y) - 20
+    return {
+      cards: geometry.cards,
+      view,
+      x,
+      y,
+      width: Math.max(geometry.right, view.x + view.width) - x + 20,
+      height: Math.max(geometry.bottom, view.y + view.height) - y + 20,
+    }
+  })
+  const selectionRect = createMemo(() => {
+    const box = selectionBounds()
+    state.document.viewport
+    state.zoom
+    if (!box || !graph || !board) return { left: 0, top: 0, width: 0, height: 0 }
+    const point = graph.localToClient(box.x, box.y)
+    const bounds = board.getBoundingClientRect()
+    return {
+      left: point.x - bounds.left - 8,
+      top: point.y - bounds.top - 8,
+      width: box.width * state.zoom + 16,
+      height: box.height * state.zoom + 16,
+    }
+  })
+  function syncGroups() {
+    if (!graph) return
+    groupsDirty = false
+    graph
+      .getNodes()
+      .filter(
+        (node) => node.getData()?.boardGroup && !state.document.groups.some((group) => `group:${group.id}` === node.id),
+      )
+      .forEach((node) => graph!.removeCell(node))
+    state.document.groups.forEach((group) => {
+      if (drag?.id === `group:${group.id}`) return
+      const boxes = group.cardIDs.flatMap((id) => {
+        const cell = graph!.getCellById(id)
+        return cell?.isNode() ? [cell.getBBox()] : []
+      })
+      if (!boxes.length) return
+      const x = Math.min(...boxes.map((box) => box.x)) - 18
+      const y = Math.min(...boxes.map((box) => box.y)) - 18
+      const width = Math.max(...boxes.map((box) => box.right)) - x + 18
+      const height = Math.max(...boxes.map((box) => box.bottom)) - y + 18
+      const cell = graph!.getCellById(`group:${group.id}`)
+      const node = cell?.isNode()
+        ? cell
+        : graph!.addNode({
+            id: `group:${group.id}`,
+            shape: "rect",
+            zIndex: -1,
+            data: { boardGroup: group.id },
+            x,
+            y,
+            width,
+            height,
+            markup: [
+              { tagName: "rect", selector: "body" },
+              { tagName: "path", selector: "groupIcon" },
+              { tagName: "text", selector: "label" },
+            ],
+            attrs: {
+              body: { fill: "#fff", stroke: "transparent", rx: 6, ry: 6 },
+              groupIcon: {
+                d: "M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3",
+                fill: "none",
+                stroke: "#2f6bff",
+                strokeWidth: 1.7,
+                transform: "translate(0 -22) scale(0.5833)",
+              },
+              label: { text: group.title, fill: "#2f6bff", fontSize: 12, refX: 18, refY: -12, textAnchor: "start" },
+            },
+          })
+      if (node.position().x !== x || node.position().y !== y) node.position(x, y)
+      if (node.size().width !== width || node.size().height !== height) node.resize(width, height)
+      if (node.attr("label/text") !== group.title) node.attr("label/text", group.title)
+      const stroke = state.selectedGroupID === group.id ? "#1e7bff" : "transparent"
+      if (node.attr("body/stroke") !== stroke) node.attr("body/stroke", stroke)
+      if (node.attr("body/strokeWidth") !== 1.5) node.attr("body/strokeWidth", 1.5)
+    })
+  }
+  createEffect(() => {
+    state.selectedGroupID
+    state.document.groups.forEach((group) => {
+      group.id
+      group.title
+      group.cardIDs.join()
+    })
+    groupsDirty = true
+    updateAnchor()
+  })
+  function groupSelection() {
+    if (awaitingRecovery() || state.selectedIDs.length < 2) return
+    change(() => {
+      const id = crypto.randomUUID()
+      setState("document", "groups", (groups) => [
+        ...groups
+          .map((group) => ({
+            ...group,
+            cardIDs: group.cardIDs.filter((member) => !state.selectedIDs.includes(member)),
+          }))
+          .filter((group) => group.cardIDs.length),
+        { id, title: `编组 ${groups.length + 1}`, cardIDs: [...state.selectedIDs] },
+      ])
+      setState("selectedGroupID", id)
+    })
+    syncGroups()
+  }
+  function ungroup() {
+    if (awaitingRecovery()) return
+    change(() => {
+      setState("document", "groups", (groups) => groups.filter((group) => group.id !== state.selectedGroupID))
+      setState("selectedGroupID", "")
+    })
+    syncGroups()
+  }
+  function arrange(direction: "horizontal" | "vertical") {
+    if (awaitingRecovery()) return
+    const box = selectionBounds()
+    if (!box) return
+    const cards = state.document.cards
+      .filter((card) => state.selectedIDs.includes(card.id))
+      .sort((a, b) => (direction === "horizontal" ? a.position.x - b.position.x : a.position.y - b.position.y))
+    change(() =>
+      cards.forEach((card, index) => {
+        const offset = cards
+          .slice(0, index)
+          .reduce(
+            (sum, item) =>
+              sum +
+              (direction === "horizontal"
+                ? (cardSizes.get(item.id)?.width ?? WIDTH) + 40
+                : (cardSizes.get(item.id)?.height ?? HEIGHT) + 36),
+            0,
+          )
+        editCard(card.id, {
+          position: {
+            x: box.x + (direction === "horizontal" ? offset : 0),
+            y: box.y + (direction === "vertical" ? offset : 0),
+          },
+        })
+        const node = graph?.getCellById(card.id)
+        if (node?.isNode()) {
+          const position = state.document.cards.find((item) => item.id === card.id)!.position
+          node.position(position.x, position.y)
+        }
+      }),
+    )
+    syncGroups()
+    setState("layoutMenu", false)
+    changeZoom("fit")
+  }
+  function copySelection() {
+    if (!state.selectedIDs.length) return
+    if (
+      state.document.cards.some(
+        (card) =>
+          state.selectedIDs.includes(card.id) &&
+          (card.operation || card.regeneration) &&
+          !boardDisplayedMedia(card, state.results),
+      )
+    ) {
+      notify("请等待派生节点的结果就绪后再复制")
+      return
+    }
+    const document = boardDocumentSnapshot(state.document)
+    document.cards = document.cards.map((card) => {
+      if (!state.selectedIDs.includes(card.id) || card.uploadedImage || card.mediaSource) return card
+      const ref = boardCardMediaRef(card)
+      const image = boardDisplayedMedia(card, state.results)
+      return ref && image
+        ? {
+            ...card,
+            [card.operation || card.regeneration ? "mediaSource" : "initialMedia"]: {
+              ...ref,
+              sourceID: card.id,
+              title: card.title,
+              image: image.remoteUrl ?? image.url,
+              role: "reference" as const,
+            },
+          }
+        : card
+    })
+    clipboard = { document, ids: [...state.selectedIDs], count: 0 }
+    setState("context", undefined)
+    notify(`已复制 ${state.selectedIDs.length} 个节点`)
+  }
+  function paste(point?: { x: number; y: number }) {
+    if (!clipboard || awaitingRecovery() || state.undoing) return
+    if (state.document.cards.length + clipboard.ids.length > BOARD_CARD_LIMIT) {
+      notify("画布最多支持 500 张卡片")
+      return
+    }
+    clipboard.count++
+    const cards = clipboard.document.cards.filter((card) => clipboard!.ids.includes(card.id))
+    const content = copyBoardCards(
+      clipboard.document,
+      clipboard.ids,
+      point ?? {
+        x: Math.min(...cards.map((card) => card.position.x)) + clipboard.count * 40,
+        y: Math.min(...cards.map((card) => card.position.y)) + clipboard.count * 40,
+      },
+    )
+    change(() => {
+      setState("document", "cards", (cards) => [...cards, ...content.cards])
+      setState("document", "draftEdges", (edges) => [...edges, ...content.edges])
+      setState("document", "groups", (groups) => [...groups, ...content.groups])
+    })
+    rebuild()
+    setState(
+      "selectedIDs",
+      content.cards.map((card) => card.id),
+    )
+    setState("context", undefined)
+    notify(`已粘贴 ${content.cards.length} 个节点`)
+  }
+  function deleteSelection() {
+    if (awaitingRecovery() || state.undoing) return
+    const cards = state.document.cards.filter((card) => state.selectedIDs.includes(card.id))
+    if (
+      cards.some(
+        (card) =>
+          locked(card) ||
+          state.document.draftEdges.some(
+            (edge) =>
+              edge.sourceID === card.id && locked(state.document.cards.find((item) => item.id === edge.targetID)!),
+          ),
+      )
+    ) {
+      notify("请先确认活动任务结束")
+      return
+    }
+    change(() => cards.forEach((card) => removeCard(card.id, false)))
+    setState("context", undefined)
+    notify(`已删除 ${cards.length} 个节点`)
+  }
+  async function undo() {
+    if (!history.length || awaitingRecovery() || state.undoing || busy()) return
+    setState("undoing", true)
+    await Promise.resolve()
+      .then(async () => {
+        if (!props.demo) await save()
+        if (disposed) return
+        const edit = history[history.length - 1]
+        setState("document", undoBoardEdit(boardDocumentSnapshot(state.document), edit))
+        rebuild()
+        if (!props.demo) await save()
+        history.pop()
+        setState("historyCount", history.length)
+        setState("context", undefined)
+        notify("已撤销")
+      })
+      .catch((error: unknown) => notify(boardErrorMessage(error)))
+      .finally(() => {
+        if (!disposed) setState("undoing", false)
+      })
+  }
+  function setCanvasCover() {
+    const card = selected()
+    const ref = card && boardCardMediaRef(card)
+    if (!card || card.kind !== "image" || !ref || !boardDisplayedMedia(card, state.results)) return
+    change(() =>
+      setState("document", "canvasCover", { cardID: card.id, generationID: ref.generationID, mediaID: ref.mediaID }),
+    )
+    setState("context", undefined)
+    notify("已设为画布封面")
+  }
+  function addResults(card: BoardCard, refs: { generationID: string; mediaID: string; media: StudioImage }[]) {
+    if (awaitingRecovery() || state.document.cards.length + refs.length > BOARD_CARD_LIMIT) {
+      notify("画布最多支持 500 张卡片")
+      return
+    }
+    const size = cardSizes.get(card.id) ?? { width: WIDTH, height: HEIGHT }
+    const before = boardDocumentSnapshot(state.document)
+    refs.forEach((ref, index) => {
+      const right = { x: card.position.x + size.width + 90, y: card.position.y }
+      const position =
+        Array.from({ length: state.document.cards.length + 1 }, (_, row) => ({
+          x: right.x,
+          y: right.y + row * (size.height + 34),
+        })).find((point) =>
+          state.document.cards.every((item) => {
+            const bounds = cardSizes.get(item.id) ?? { width: WIDTH, height: HEIGHT }
+            return (
+              point.x + size.width <= item.position.x ||
+              point.x >= item.position.x + bounds.width ||
+              point.y + size.height <= item.position.y ||
+              point.y >= item.position.y + bounds.height
+            )
+          }),
+        ) ?? right
+      const result = newBoardCard(
+        crypto.randomUUID(),
+        card.kind,
+        refs.length === 1
+          ? position
+          : { x: card.position.x + index * (size.width + 30), y: card.position.y + size.height + 90 },
+      )
+      result.title = `${card.title} ${index + 1}`.slice(0, BOARD_TITLE_LIMIT)
+      result.mediaSource = {
+        sourceID: card.id,
+        generationID: ref.generationID,
+        mediaID: ref.mediaID,
+        title: card.title,
+        image: ref.media.remoteUrl ?? ref.media.url,
+        role: "reference",
+      }
+      setState("document", "cards", (cards) => [...cards, result])
+      mountCard(result)
+    })
+    remember(before)
+    if (refs.length > 1) {
+      setState("resultsCardID", "")
+      select("")
+      changeZoom("fit")
+    }
+    notify(`已添加 ${refs.length} 个节点至画布`)
+  }
+  async function downloadSelection(cards = state.document.cards.filter((card) => state.selectedIDs.includes(card.id))) {
+    setState("context", undefined)
+    const sources = cards.flatMap((card) => {
+      const media = boardDisplayedMedia(card, state.results)
+      const source = media && mediaURL(originalMediaSrc(media))
+      return source ? [{ source, kind: card.kind }] : []
+    })
+    await Promise.resolve()
+      .then(async () => {
+        const entries = await Array.from({ length: Math.ceil(sources.length / 4) }, (_, index) =>
+          sources.slice(index * 4, index * 4 + 4),
+        ).reduce(
+          async (previous, batch) => [
+            ...(await previous),
+            ...(await Promise.all(
+              batch.map(async (item) => ({
+                source: item.source,
+                ...(await prepareStudioMediaDownload({
+                  source: item.source,
+                  fallbackMime: item.kind === "video" ? "video/mp4" : "image/png",
+                })),
+              })),
+            )),
+          ],
+          Promise.resolve([] as { source: string; label: string; blob?: Blob }[]),
+        )
+        if (!entries.length || disposed) return
+        const result = await batchSaveStudioMedia({ entries })
+        if (disposed || result.cancelled) return
+        notify(
+          result.fallback
+            ? `已下载 ${result.saved} 个文件，另有 ${result.fallback} 个已转交浏览器下载`
+            : `已下载 ${result.saved} 个文件`,
+        )
+      })
+      .catch((error: unknown) => {
+        if (!disposed) notify(`下载失败：${boardErrorMessage(error)}`)
+      })
+  }
+  function openContext(x: number, y: number, blank: boolean) {
+    if (!graph || awaitingRecovery()) return
+    closeMenu()
+    setState({
+      resultsCardID: "",
+      menuTab: "",
+      context: {
+        x: Math.max(8, Math.min(board.clientWidth - 208, x - board.getBoundingClientRect().left)),
+        y: Math.max(64, Math.min(board.clientHeight - 268, y - board.getBoundingClientRect().top)),
+        point: graph.clientToLocal(x, y),
+        blank,
+      },
+    })
+    queueMicrotask(() => board.querySelector<HTMLButtonElement>(".studio-board-context button:not(:disabled)")?.focus())
+  }
+  async function openAssetLibrary(point?: { x: number; y: number }, more = false) {
+    if (awaitingRecovery() || state.assetsLoading) return
+    if (point) uploadPoint = point
+    closeMenu()
+    setState({ assetsOpen: true, assetsLoading: true, assetsError: "" })
+    await request<{ items: HistoryMedia[]; nextCursor?: string }>(
+      `/studio/history?kind=image&limit=48${more && state.assetsCursor ? `&cursor=${encodeURIComponent(state.assetsCursor)}` : ""}`,
+    )
+      .then((page) => {
+        if (disposed) return
+        setState("assets", (items) =>
+          more ? [...items, ...page.items.filter((item) => !items.some((old) => old.id === item.id))] : page.items,
+        )
+        setState("assetsCursor", page.nextCursor)
+      })
+      .catch((error: unknown) => {
+        if (!disposed) setState("assetsError", boardErrorMessage(error))
+      })
+      .finally(() => {
+        if (!disposed) setState("assetsLoading", false)
+      })
+  }
+  async function importAsset(item: HistoryMedia) {
+    if (state.assetsLoading || busy()) return
+    setState({ assetsLoading: true, assetsError: "" })
+    await Promise.resolve()
+      .then(async () => {
+        const source = mediaURL(item.url)
+        if (!source) throw new Error("素材地址不可用")
+        const headers =
+          scope.http.password && new URL(source, scope.http.url).origin === new URL(scope.http.url).origin
+            ? {
+                Authorization: `Basic ${authTokenFromCredentials({ username: scope.http.username, password: scope.http.password })}`,
+              }
+            : undefined
+        const response = await fetch(source, { headers })
+        if (!response.ok) throw new Error("素材读取失败，请重试")
+        const blob = await response.blob()
+        await uploadImages([
+          new File(
+            [blob],
+            `素材-${item.id}.${blob.type === "image/jpeg" ? "jpg" : blob.type === "image/webp" ? "webp" : "png"}`,
+            { type: blob.type },
+          ),
+        ])
+        if (!disposed) setState("assetsOpen", false)
+      })
+      .catch((error: unknown) => {
+        if (!disposed) setState("assetsError", boardErrorMessage(error))
+      })
+      .finally(() => {
+        if (!disposed) setState("assetsLoading", false)
+      })
+  }
+  const material = createMemo(() => {
+    const source = selected()
+    if (!source || source.kind !== "image" || (!source.uploadedImage && !source.mediaSource)) return
+    const card = newBoardCard(source.id, "image", source.position)
+    card.draft.settings.styleModel = defaultStudioStyleModel(studioPermissionState.seedream)
+    card.draft = source.continuation ?? card.draft
+    return card
+  })
+  const materialReferences = createMemo(() => {
+    const source = selected()
+    const ref = source && boardCardMediaRef(source)
+    const image = source && boardDisplayedMedia(source, state.results)
+    return source && ref && image
+      ? [
+          {
+            sourceID: source.id,
+            generationID: ref.generationID,
+            mediaID: ref.mediaID,
+            title: source.title,
+            image: image.remoteUrl ?? image.url,
+            role: "reference" as const,
+          },
+          ...(material()?.draft.assets ?? []).map((asset) => ({
+            sourceID: `upload:${asset.id}`,
+            generationID: "",
+            mediaID: asset.id,
+            title: asset.name,
+            image: asset.url,
+            role: asset.role,
+          })),
+        ]
+      : []
+  })
+  function materialDraft(draft: BoardCard["draft"]) {
+    const source = selected()
+    if (source && material() && !editingBlocked(source)) editCard(source.id, { continuation: draft })
+  }
+  async function uploadMaterial(files: File[]) {
+    const source = selected()
+    if (!source || !material() || !files.length || busy() || awaitingRecovery()) return
+    const draft = BoardDraft.parse(material()!.draft)
+    if (draft.assets.length + files.length + 1 > referenceImageLimit(draft.settings.styleModel)) {
+      notify("参考图数量超过模型上限")
+      return
+    }
+    const error = boardImageUploadError(files, 0)
+    if (error) {
+      notify(error)
+      return
+    }
+    setState("uploadingImages", true)
+    await enqueueWrite(async () => {
+      const sessionID = props.demo ? undefined : await ensureSession()
+      const assets = await Promise.all(
+        files.map(async (file) => {
+          const image = await prepareBoardImageUpload(file)
+          const response = props.demo
+            ? { path: image.url }
+            : await request<{ path: string }>("/artifact/upload", "POST", {
+                sessionId: sessionID,
+                filename: `board-${image.id}.${image.mime === "image/jpeg" ? "jpg" : image.mime === "image/webp" ? "webp" : "png"}`,
+                content: image.url.slice(image.url.indexOf(",") + 1),
+              })
+          if (!response.path) throw new Error("上传失败")
+          return { id: image.id, name: image.name, url: response.path, role: "reference" as const }
+        }),
+      )
+      if (disposed) return
+      editCard(source.id, { continuation: { ...draft, assets: [...draft.assets, ...assets] } })
+    })
+      .catch((error: unknown) => notify(boardErrorMessage(error)))
+      .finally(() => {
+        if (!disposed) setState("uploadingImages", false)
+      })
+  }
+  function continueMaterial() {
+    const source = selected()
+    const input = material()
+    if (
+      !source ||
+      !input ||
+      busy() ||
+      awaitingRecovery() ||
+      state.saveError ||
+      state.document.cards.length >= BOARD_CARD_LIMIT
+    )
+      return
+    const error = boardGenerationError("image", { ...input.draft, references: materialReferences() })
+    if (error) {
+      notify(error)
+      return
+    }
+    const before = boardDocumentSnapshot(state.document)
+    const card = newBoardCard(crypto.randomUUID(), "image", nextCardPosition(source))
+    card.draft = BoardDraft.parse(input.draft)
+    setState("document", "cards", (cards) => [...cards, card])
+    mountCard(card)
+    if (!connect(source.id, card.id, "reference", undefined, false)) {
+      removeCard(card.id, false)
+      return
+    }
+    remember(before)
+    focusCreatedCard(card)
+    void generate(card.id)
+  }
+  function updateAnchor() {
+    cancelAnimationFrame(frame)
+    frame = requestAnimationFrame(() => {
+      if (!graph || disposed) return
+      if (groupsDirty) syncGroups()
+      if (geometryDirty) {
+        geometryDirty = false
+        setState("geometry", (value) => value + 1)
+      }
+      setState("zoom", graph.zoom())
+      const node = selected() && graph.getCellById(selected()!.id)
+      if (!node?.isNode()) return
+      const bounds = board.getBoundingClientRect()
+      const point = graph.localToClient(node.getBBox().bottomCenter)
+      const width = Math.min(360, bounds.width - 32)
+      setState("anchor", {
+        left: Math.max(16, Math.min(bounds.width - width - 16, point.x - bounds.left - width / 2)),
+        top: Math.max(76, Math.min(bounds.height - (composer?.offsetHeight || 136) - 16, point.y - bounds.top + 16)),
+        width,
+      })
+      const bottomLeft = graph.localToClient(node.getBBox().bottomLeft)
+      const inpaintWidth = Math.min(488, bounds.width - 32)
+      setState("inpaintAnchor", {
+        left: Math.max(16, Math.min(bounds.width - inpaintWidth - 16, bottomLeft.x - bounds.left)),
+        top: Math.max(80, Math.min(bounds.height - 202, bottomLeft.y - bounds.top + 12)),
+        width: inpaintWidth,
+      })
+      const outpaintWidth = Math.min(440, bounds.width - 32)
+      setState("outpaintAnchor", {
+        left: Math.max(16, Math.min(bounds.width - outpaintWidth - 16, bottomLeft.x - bounds.left)),
+        top: Math.max(80, Math.min(bounds.height - 130, bottomLeft.y - bounds.top + 12)),
+        width: outpaintWidth,
+      })
+      const top = graph.localToClient(node.getBBox().topCenter)
+      const toolbarMargin = Math.min((selected()?.kind === "video" ? 176 : 581) / 2 + 16, bounds.width / 2)
+      setState("mediaToolbarAnchor", {
+        left: Math.max(toolbarMargin, Math.min(bounds.width - toolbarMargin, top.x - bounds.left)),
+        top: Math.max(116, top.y - bounds.top - 30),
+      })
+      updateDropdown()
+    })
+  }
+  function updateDropdown() {
+    const button = menuButtons.get(state.menuTab)
+    if (!dropdown || !composer || !button || disposed) return
+    const bounds = board.getBoundingClientRect()
+    const anchor = button.getBoundingClientRect()
+    const origin = composer.getBoundingClientRect()
+    dropdown.style.maxWidth = `${bounds.width - 32}px`
+    const menu = dropdown.firstElementChild
+    if (menu instanceof HTMLElement) menu.style.maxHeight = `${bounds.height - 100}px`
+    const popup = dropdown.getBoundingClientRect()
+    const above = anchor.top - popup.height - 8
+    const below = anchor.bottom + 8
+    const fitsVertically = above >= bounds.top + 80 || below + popup.height <= bounds.bottom - 16
+    const side =
+      origin.right + popup.width + 24 <= bounds.right
+        ? origin.right + 8
+        : origin.left - popup.width - 24 >= bounds.left
+          ? origin.left - popup.width - 8
+          : undefined
+    const left = !fitsVertically && side !== undefined ? side : anchor.left
+    const top =
+      above >= bounds.top + 80
+        ? above
+        : below + popup.height <= bounds.bottom - 16
+          ? below
+          : side !== undefined
+            ? anchor.top - popup.height / 2
+            : bounds.top + 80
+    dropdown.style.left = `${Math.max(bounds.left + 16, Math.min(bounds.right - popup.width - 16, left)) - origin.left}px`
+    dropdown.style.top = `${Math.max(bounds.top + 80, Math.min(bounds.bottom - popup.height - 16, top)) - origin.top}px`
+    dropdown.style.visibility = "visible"
+  }
+  function select(id: string, multiple = false) {
+    setState("selectedGroupID", "")
+    setState("layoutMenu", false)
+    setState("context", undefined)
+    if (state.resultsCardID !== id || multiple) setState("resultsCardID", "")
+    if (selected()?.id !== id || multiple) {
+      setState("upscaleCardID", "")
+      setState("cutoutCardID", "")
+      setState("video", undefined)
+      setState("inpaint", undefined)
+      setState("outpaint", undefined)
+    }
+    if (!multiple) setState("selectedIDs", id ? [id] : [])
+    if (multiple)
+      setState("selectedIDs", (ids) => (ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id]))
+    setState("menuTab", "")
+    updateAnchor()
+  }
+  function updateCard(id: string, change: Partial<BoardCard>) {
+    setState("document", "cards", (card) => card.id === id, change)
+    updatePorts([id])
+  }
+  function editCard(id: string, change: Partial<BoardCard>) {
+    if (awaitingRecovery()) return
+    updateCard(id, change)
+  }
+  function draftSetting<K extends keyof BoardSettings>(id: string, key: K, value: BoardSettings[K]) {
+    const card = state.document.cards.find((card) => card.id === id)
+    if (!card || editingBlocked(card)) return
+    setState("document", "cards", (card) => card.id === id, "draft", "settings", key, value)
+    updateAnchor()
+  }
+  function swapVideoFrames(card: BoardCard) {
+    if (editingBlocked(card)) return
+    const swap = (role: "reference" | "firstFrame" | "lastFrame") =>
+      role === "firstFrame" ? ("lastFrame" as const) : role === "lastFrame" ? ("firstFrame" as const) : role
+    batch(() => {
+      setState(
+        "document",
+        "cards",
+        (item) => item.id === card.id,
+        "draft",
+        "references",
+        (references) => references?.map((reference) => ({ ...reference, role: swap(reference.role) })),
+      )
+      setState(
+        "document",
+        "cards",
+        (item) => item.id === card.id,
+        "draft",
+        "assets",
+        (assets) => assets.map((asset) => ({ ...asset, role: swap(asset.role) })),
+      )
+      setState("document", "draftEdges", (edges) =>
+        edges.map((edge) =>
+          edge.targetID === card.id
+            ? {
+                ...edge,
+                role: swap(edge.role),
+                reference: edge.reference ? { ...edge.reference, role: swap(edge.reference.role) } : undefined,
+              }
+            : edge,
+        ),
+      )
+    })
+  }
+  function closeMenu() {
+    if (temporaryEdge) graph?.removeCell(temporaryEdge)
+    temporaryEdge = undefined
+    setState("menu", undefined)
+  }
+  function changeZoom(value: number | "in" | "out" | "fit") {
+    if (!graph || awaitingRecovery() || state.exiting || inpaintDrawing.state.drawing || outpaintEditor.state.dragging)
+      return
+    if (state.zoomMenu) {
+      setState("zoomMenu", false)
+      zoomTrigger.focus({ preventScroll: true })
+    }
+    if (value === "fit") {
+      graph.zoomToFit({
+        padding: { top: 100, right: 80, bottom: 260, left: 80 },
+        minScale: BOARD_MIN_ZOOM,
+        maxScale: 1,
+      })
+      return
+    }
+    graph.zoomTo(
+      Math.max(
+        BOARD_MIN_ZOOM,
+        Math.min(BOARD_MAX_ZOOM, typeof value === "number" ? value : graph.zoom() * (value === "in" ? 1.25 : 0.8)),
+      ),
+    )
+  }
+  createEffect(() => {
+    if (!state.zoomMenu) return
+    const dismiss = (event: Event) => {
+      if (event.target instanceof window.Node && !zoomTools.contains(event.target)) setState("zoomMenu", false)
+    }
+    document.addEventListener("pointerdown", dismiss, true)
+    document.addEventListener("focusin", dismiss, true)
+    onCleanup(() => {
+      document.removeEventListener("pointerdown", dismiss, true)
+      document.removeEventListener("focusin", dismiss, true)
+    })
+  })
+  function changeTool(tool: "select" | "pan") {
+    document.body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }))
+    closeMenu()
+    stopFlow()
+    selectionStart = undefined
+    batch(() => {
+      setState("tool", tool)
+      setState("marquee", undefined)
+      setState("draggingCard", false)
+      setState("guides", { x: undefined, y: undefined })
+    })
+    updatePanning()
+  }
+  function updatePanning() {
+    if (!graph) return
+    graph.options.panning.eventTypes = panning() ? ["leftMouseDown", "mouseWheelDown"] : ["mouseWheelDown"]
+    graph.enablePanning()
+  }
+  function holdPan(source: "middlePan" | "spacePan") {
+    if (state[source]) return
+    if (!state.middlePan && !state.spacePan) changeTool("select")
+    setState(source, true)
+    updatePanning()
+  }
+  function referenceRole(id: string): "reference" | "firstFrame" | "lastFrame" {
+    const target = state.document.cards.find((card) => card.id === id)
+    return target?.kind === "video" && target.draft.settings.videoInputMode !== "multi-reference"
+      ? "firstFrame"
+      : "reference"
+  }
+  function menuKeydown(event: KeyboardEvent, menu: HTMLElement, close: () => void) {
+    if (event.key === "Escape") {
+      event.preventDefault()
+      event.stopPropagation()
+      close()
+      board.focus({ preventScroll: true })
+      return
+    }
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return
+    event.preventDefault()
+    event.stopPropagation()
+    const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'))
+    const index = items.indexOf(document.activeElement as HTMLButtonElement)
+    items[
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? items.length - 1
+          : event.key === "ArrowUp"
+            ? (index + items.length - 1) % items.length
+            : (index + 1) % items.length
+    ]?.focus()
+  }
+  function linkTarget(x: number, y: number) {
+    if (!graph || !linking) return
+    if (document.elementsFromPoint(x, y).some((element) => element.closest(LINK_OVERLAYS))) return
+    const point = graph.clientToLocal(x, y)
+    return [...state.document.cards].reverse().find((card) => {
+      const cell = graph!.getCellById(card.id)
+      return card.id !== linking!.id && cell?.isNode() && cell.getBBox().containsPoint(point)
+    })
+  }
+  function linkDirection(target: BoardCard) {
+    const source = state.document.cards.find((card) => card.id === linking!.id)!
+    const center = (card: BoardCard) => card.position.x + (cardSizes.get(card.id)?.width ?? WIDTH) / 2
+    const forward = center(source) === center(target) ? linking!.side === "right" : center(source) < center(target)
+    const input = forward ? source.id : target.id
+    const output = forward ? target.id : source.id
+    const role =
+      output === linking!.id && ["firstFrame", "lastFrame"].includes(linking!.port)
+        ? (linking!.port as "firstFrame" | "lastFrame")
+        : referenceRole(output)
+    return { input, output, role }
+  }
+  function openMenu(
+    x: number,
+    y: number,
+    sourceID?: string,
+    previewID?: string,
+    side: "left" | "right" = "right",
+    role?: "reference" | "firstFrame" | "lastFrame",
+  ) {
+    if (!graph || awaitingRecovery()) return
+    const bounds = board.getBoundingClientRect()
+    setState("menu", {
+      x: Math.max(12, Math.min(bounds.width - 162, x - bounds.left + (sourceID ? (side === "left" ? -162 : 12) : 0))),
+      y: Math.max(76, Math.min(bounds.height - 120, y - bounds.top)),
+      point: graph.clientToLocal(x, y),
+      sourceID,
+      previewID,
+      side,
+      role,
+    })
+    queueMicrotask(() => board.querySelector<HTMLButtonElement>(".studio-board-create-menu button")?.focus())
+  }
+  function finishBlankEdge(edge: Edge) {
+    if (awaitingRecovery()) {
+      graph?.removeCell(edge)
+      return
+    }
+    if (!graph?.getCellById(edge.id) || edge.getTargetCellId() || state.menu?.previewID === edge.id) return
+    const sourceID = edge.getSourceCellId()
+
+    const point = graph!.localToClient(edge.getTargetPoint())
+    const bounds = board.getBoundingClientRect()
+    const invalid =
+      point.x < bounds.left ||
+      point.x > bounds.right ||
+      point.y < bounds.top ||
+      point.y > bounds.bottom ||
+      document
+        .elementsFromPoint(point.x, point.y)
+        .some((element) =>
+          element.closest(
+            ".x6-node, .studio-board-composer, .studio-board-tools, .studio-board-header, .studio-board-results",
+          ),
+        )
+    if (invalid) {
+      graph?.removeCell(edge)
+      return
+    }
+    temporaryEdge = edge
+    openMenu(point.x, point.y, sourceID, edge.id)
+    return
+  }
+  function connect(
+    sourceID: string,
+    targetID: string,
+    role: "reference" | "firstFrame" | "lastFrame" = "reference",
+    edge?: Edge,
+    record = true,
+  ) {
+    if (awaitingRecovery()) {
+      if (edge) graph?.removeCell(edge)
+      return false
+    }
+    const error = boardConnectionError(state.document, state.results, sourceID, targetID, role)
+    const target = state.document.cards.find((card) => card.id === targetID)
+    if (error || (target && editingBlocked(target))) {
+      if (edge) graph?.removeCell(edge)
+      notify(error ?? "请等待目标操作结束后修改引用")
+      return false
+    }
+    const connection =
+      edge ??
+      graph?.addEdge({
+        ...edgeStyle,
+        source: { cell: sourceID, port: "output" },
+        target: { cell: targetID, port: role },
+      })
+    if (!connection) return false
+    const before = record ? boardDocumentSnapshot(state.document) : undefined
+    connection.setSource(cardTerminal(sourceID, "output"))
+    connection.setTarget(cardTerminal(targetID, role))
+    setState("document", "draftEdges", (edges) => [...edges, { id: connection.id, sourceID, targetID, role }])
+    if (role !== "reference") draftSetting(targetID, "videoMode", "first_last_frame")
+    select(targetID)
+    notify(
+      `已连接：「${state.document.cards.find((card) => card.id === sourceID)?.title}」作为「${target?.title}」的参考图`,
+    )
+    if (before) remember(before)
+    return true
+  }
+  function addCard(kind: BoardCard["kind"] = "image", fromMenu = false) {
+    if (!graph || !state.ready || awaitingRecovery() || state.uploadingImages) return
+    if (kind === "video" && (props.demo || !studioPermissionState.video)) return
+    if (state.document.cards.length >= BOARD_CARD_LIMIT) {
+      notify("画布最多支持 500 张卡片")
+      return
+    }
+    const before = boardDocumentSnapshot(state.document)
+    const menu = fromMenu ? state.menu : undefined
+    const bounds = board.getBoundingClientRect()
+    const center =
+      menu?.point ?? graph.clientToLocal(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2)
+    const origin = {
+      x: menu?.sourceID ? center.x + (menu.side === "left" ? -24 - WIDTH : 24) : menu ? center.x : center.x - WIDTH / 2,
+      y: menu?.sourceID ? center.y - HEIGHT / 2 : menu ? center.y : center.y - HEIGHT / 2,
+    }
+    // Allow overlapping cards; only stagger nearly identical top-left positions.
+    const point = Array.from({ length: state.document.cards.length + 1 }, (_, index) => ({
+      x: origin.x + index * 24,
+      y: origin.y + index * 24,
+    })).find((item) =>
+      state.document.cards.every(
+        (card) => Math.abs(item.x - card.position.x) >= 12 || Math.abs(item.y - card.position.y) >= 12,
+      ),
+    )!
+    const card = newBoardCard(crypto.randomUUID(), kind, point)
+    if (kind === "video") card.draft.settings.videoInputMode = "first-last-frame"
+    card.title = `${kind === "image" ? "图片" : "视频"} ${String(state.document.cards.filter((item) => item.kind === kind).length + 1).padStart(2, "0")}`
+    if (kind === "image" && !props.demo && studioPermissionState.status === "ready")
+      card.draft.settings.styleModel = defaultStudioStyleModel(studioPermissionState.seedream)
+    setState("document", "cards", (cards) => [...cards, card])
+    mountCard(card)
+    graph.getCellById(card.id)?.toFront()
+    if (
+      menu?.sourceID &&
+      !connect(
+        menu.side === "left" ? card.id : menu.sourceID,
+        menu.side === "left" ? menu.sourceID : card.id,
+        menu.side === "left"
+          ? (menu.role ?? referenceRole(menu.sourceID))
+          : kind === "video"
+            ? "firstFrame"
+            : "reference",
+        undefined,
+        false,
+      )
+    ) {
+      removeCard(card.id, false)
+      closeMenu()
+      return
+    }
+    closeMenu()
+    changeTool("select")
+    select(card.id)
+    remember(before)
+    if (!props.demo && !state.saveError) void save(false).catch(() => {})
+  }
+  function removeEdge(id: string) {
+    if (awaitingRecovery()) return
+    const edge = state.document.draftEdges.find((item) => item.id === id)
+    if (!edge) return
+    const target = state.document.cards.find((card) => card.id === edge.targetID)
+    if (target && locked(target)) {
+      notify("请等待任务结束后修改引用")
+      return
+    }
+    stopFlow()
+    const before = boardDocumentSnapshot(state.document)
+    graph?.removeCell(id)
+    setState("document", "draftEdges", (edges) => edges.filter((item) => item.id !== id))
+    remember(before)
+  }
+  function removeCard(id: string, record = true) {
+    if (awaitingRecovery() || state.derivedPreparing) return
+    const card = state.document.cards.find((item) => item.id === id)
+    if (!card || locked(card)) {
+      notify("请先确认活动任务结束")
+      return
+    }
+    if (
+      state.document.draftEdges.some(
+        (edge) => edge.sourceID === id && locked(state.document.cards.find((item) => item.id === edge.targetID)!),
+      )
+    ) {
+      notify("下游任务进行中，请稍后移除来源")
+      return
+    }
+    const before = record ? boardDocumentSnapshot(state.document) : undefined
+    setState("selectedIDs", (ids) => ids.filter((item) => item !== id))
+    setState("document", "draftEdges", (edges) => edges.filter((edge) => edge.sourceID !== id && edge.targetID !== id))
+    graph?.removeCell(id)
+    roots.get(id)?.()
+    roots.delete(id)
+    cardSizes.delete(id)
+    hosts.delete(id)
+    setState("document", "cards", (cards) => cards.filter((item) => item.id !== id))
+    if (boardDocumentSnapshot(JSON.parse(state.savedDocumentJSON)).cards.some((card) => card.id === id))
+      setState("document", "removedCardIDs", (ids) => [...new Set([...ids, id])])
+    setState("document", "groups", (groups) =>
+      groups
+        .map((group) => ({ ...group, cardIDs: group.cardIDs.filter((member) => member !== id) }))
+        .filter((group) => group.cardIDs.length),
+    )
+    if (state.document.canvasCover?.cardID === id) setState("document", "canvasCover", undefined)
+    if (state.resultsCardID === id) setState("resultsCardID", "")
+    if (before) remember(before)
+    syncGroups()
+    closeMenu()
+  }
+  function updatePorts(ids?: string[]) {
+    state.document.cards
+      .filter((card) => !ids || ids.includes(card.id))
+      .forEach((card) => {
+        const node = graph?.getCellById(card.id)
+        if (!node?.isNode()) return
+        const key = [
+          card.kind,
+          !!card.uploadedImage,
+          !!card.mediaSource,
+          !!card.operation,
+          editingBlocked(card),
+          card.draft.settings.videoInputMode,
+          card.kind === "video" && boardFrameSourceCount(state.document, card.id, "firstFrame"),
+          card.kind === "video" && boardFrameSourceCount(state.document, card.id, "lastFrame"),
+        ].join("|")
+        if (portStates.get(node) === key) return
+        portStates.set(node, key)
+        if (card.kind === "image")
+          node.portProp("output", "attrs/circle", {
+            magnet: true,
+            opacity: 1,
+          })
+        node
+          .getPorts()
+          .filter((port) => port.id !== "output")
+          .forEach((port) => {
+            const blocked =
+              !!card.uploadedImage ||
+              !!card.mediaSource ||
+              !!card.operation ||
+              editingBlocked(card) ||
+              !boardReferenceActive(card.kind, card.draft.settings, port.id!) ||
+              (port.id !== "reference" && !!boardFrameSourceCount(state.document, card.id, port.id!))
+            node.portProp(port.id!, "attrs/circle", {
+              magnet: blocked ? false : "passive",
+              opacity: blocked ? 0.35 : 1,
+              display:
+                !card.uploadedImage &&
+                !card.mediaSource &&
+                boardReferenceActive(card.kind, card.draft.settings, port.id!)
+                  ? ""
+                  : "none",
+            })
+            node.portProp(
+              port.id!,
+              "attrs/plus/display",
+              !card.uploadedImage && !card.mediaSource && boardReferenceActive(card.kind, card.draft.settings, port.id!)
+                ? ""
+                : "none",
+            )
+          })
+      })
+    state.document.draftEdges.forEach((edge) => {
+      const cell = graph?.getCellById(edge.id)
+      const card = state.document.cards.find((card) => card.id === edge.targetID)
+      if (!cell?.isEdge() || !card) return
+      const role = boardEdgeRole(card.kind, card.draft.settings, edge)
+      if (cell.getTargetPortId() !== role) cell.setTarget(cardTerminal(card.id, role))
+      const active = boardReferenceActive(card.kind, card.draft.settings, role)
+      if (cell.isVisible() !== active) cell.setVisible(active)
+      const highlighted = state.selectedIDs.includes(edge.sourceID) || state.selectedIDs.includes(edge.targetID)
+      if (cell.attr("line/stroke") !== (highlighted ? "#2f6bff" : "#7b8190"))
+        cell.attr("line/stroke", highlighted ? "#2f6bff" : "#7b8190")
+      if (cell.attr("line/strokeWidth") !== (highlighted ? 2.5 : 1.5))
+        cell.attr("line/strokeWidth", highlighted ? 2.5 : 1.5)
+    })
+  }
+  function mountCard(card: BoardCard) {
+    if (!graph) return
+    const id = card.id
+    const host = document.createElement("div")
+    hosts.set(id, host)
+    roots.set(
+      id,
+      runWithOwner(owner, () =>
+        render(() => {
+          const item = () => state.document.cards.find((value) => value.id === id)!
+          return (
+            <Show when={item()}>
+              {(value) => (
+                <StudioBoardCardView
+                  card={value()}
+                  results={state.results}
+                  operation={operations.state[id]}
+                  selected={state.selectedIDs.includes(id)}
+                  locked={locked(value())}
+                  editingBlocked={editingBlocked(value())}
+                  historyCover={state.historyCoverIDs.includes(id)}
+                  failureSuppressed={state.suppressedFailureIDs.includes(value().currentGenerationID ?? "")}
+                  rebootBlocked={busy() || awaitingRecovery()}
+                  mediaURL={mediaURL}
+                  playerMount={() => board}
+                  canvasCover={state.document.canvasCover?.cardID === id}
+                  onRename={(title) => change(() => editCard(id, { title }))}
+                  onSize={(size) => {
+                    cardSizes.set(id, size)
+                    const node = graph?.getCellById(id)
+                    if (!node?.isNode()) return
+                    if (node.size().width === size.width && node.size().height === size.height) return
+                    node.resize(size.width, size.height)
+                    updateAnchor()
+                  }}
+                  onOperate={(action) => void operate(id, action)}
+                  onRefresh={() => void reconcile(id)}
+                  onRemove={() => removeCard(id)}
+                  submissionError={
+                    !value().currentGenerationID && !locked(value())
+                      ? state.submissionErrors[id] ||
+                        (value().operation
+                          ? `${boardImageOperationName(value().operation!.capability)}任务尚未提交，可重新提交`
+                          : undefined)
+                      : undefined
+                  }
+                  onRetry={() => (value().operation ? retryDerived(value()) : void generate(id, true))}
+                  inpaint={state.inpaint?.cardID === id ? inpaintDrawing : undefined}
+                  outpaint={state.outpaint?.cardID === id ? outpaintEditor : undefined}
+                  outpaintSource={state.outpaint?.cardID === id ? state.outpaint.url : undefined}
+                  zoom={state.zoom}
+                  onResults={() => {
+                    select(id)
+                    setState("resultsCardID", state.resultsCardID === id ? "" : id)
+                    setState("inspectGenerationID", "")
+                  }}
+                  onPlay={(current) =>
+                    board.querySelectorAll("video").forEach((video) => {
+                      if (video !== current) video.pause()
+                    })
+                  }
+                />
+              )}
+            </Show>
+          )
+        }, host),
+      )!,
+    )
+    const port = (position: "left" | "right") => ({
+      position: {
+        name: position,
+        args: {
+          dx: position === "left" ? -2 : 2,
+        },
+      },
+      markup: [
+        { tagName: "circle", selector: "circle" },
+        { tagName: "path", selector: "plus" },
+      ],
+      attrs: {
+        circle: {
+          r: 11,
+          magnet: position === "left" ? "passive" : false,
+          stroke: "#e1e1e1",
+          strokeWidth: 1,
+          fill: "#fff",
+        },
+        plus: {
+          d: "M -5.25 0 L 5.25 0 M 0 -5.25 L 0 5.25",
+          stroke: "#777",
+          strokeWidth: 0.875,
+          strokeLinecap: "round",
+          pointerEvents: "none",
+        },
+      },
+    })
+    graph.addNode({
+      id,
+      shape: "studio-board-card",
+      width: cardSizes.get(id)?.width ?? WIDTH,
+      height: cardSizes.get(id)?.height ?? HEIGHT,
+      x: card.position.x,
+      y: card.position.y,
+      zIndex: 1,
+      ports: {
+        groups: { input: port("left"), output: port("right"), firstFrame: port("left"), lastFrame: port("left") },
+        items:
+          card.kind === "image"
+            ? [
+                { id: "reference", group: "input" },
+                { id: "output", group: "output" },
+              ]
+            : [
+                { id: "reference", group: "input" },
+                { id: "firstFrame", group: "firstFrame", args: { y: "35%" } },
+                { id: "lastFrame", group: "lastFrame", args: { y: "65%" } },
+              ],
+      },
+    })
+    updatePorts([id])
+  }
+  function rebuild() {
+    stopFlow()
+    closeMenu()
+    graph?.clearCells()
+    roots.forEach((dispose, id) => {
+      dispose()
+      hosts.delete(id)
+    })
+    roots.clear()
+    state.document.cards.forEach(mountCard)
+    state.document.draftEdges.forEach((edge) =>
+      graph?.addEdge({
+        ...edgeStyle,
+        id: edge.id,
+        source: cardTerminal(edge.sourceID, "output"),
+        target: cardTerminal(edge.targetID, edge.role),
+      }),
+    )
+    updatePorts()
+    graph?.zoomTo(state.document.viewport.zoom)
+    graph?.translate(state.document.viewport.x, state.document.viewport.y)
+    syncGroups()
+    select("")
+  }
+  function mergeBoard(value: unknown, replace = false, submission?: BoardSubmission) {
+    const response = boardResponse.parse(value)
+    if (replace) {
+      const cards = new Set(response.document.cards.map((card) => card.id))
+      const generations = new Set(
+        response.document.cards.flatMap((card) => [
+          ...card.taskLinks.map((link) => link.generationID),
+          ...[card.mediaSource, card.initialMedia].flatMap((ref) => (ref ? [ref.generationID] : [])),
+        ]),
+      )
+      Object.keys(operations.state)
+        .filter((id) => !cards.has(id))
+        .forEach((id) => operations.finish(id))
+      reboots.forEach((_, id) => {
+        if (!cards.has(id)) reboots.delete(id)
+      })
+      pending.forEach((item, id) => {
+        const accepted = response.document.cards.some((card) =>
+          card.taskLinks.some((link) => link.submissionID === item.board.submissionID),
+        )
+        if (cards.has(id) && !accepted) return
+        pending.delete(id)
+        if (!reboots.has(id)) operations.finish(id)
+      })
+      tokens.forEach((token, id) => {
+        if (generations.has(id)) return
+        tokens.set(id, token + 1)
+        clearTimeout(timers.get(id))
+        timers.delete(id)
+      })
+      setState(
+        "results",
+        reconcileStore(Object.fromEntries(Object.entries(state.results).filter(([id]) => generations.has(id)))),
+      )
+      setState("suppressedFailureIDs", (ids) => ids.filter((id) => generations.has(id)))
+      setState("historyCoverIDs", (ids) => ids.filter((id) => cards.has(id)))
+      setState("savedDocumentJSON", boardDocumentJSON(response.document))
+      setState("revision", response.revision)
+      setState("document", normalizeBoardDraft(response.document))
+      rebuild()
+      response.pendingReboots.forEach((operation) => {
+        reboots.set(operation.cardID, operation.operationID)
+        operations.start(operation.cardID, "unknown")
+      })
+      return
+    }
+    const conflict = !submission || response.revision !== submission.revision + 1
+    batch(() => {
+      if (conflict) setState("saveError", "画板已被其他窗口更新，请重新加载后恢复修改")
+      if (!conflict) {
+        setState("savedDocumentJSON", boardDocumentJSON(response.document))
+        setState("revision", response.revision)
+      }
+      setState("document", "cards", (cards) =>
+        cards.map((card) => {
+          const remote = response.document.cards.find((item) => item.id === card.id)
+          return remote
+            ? { ...card, taskLinks: remote.taskLinks, currentGenerationID: remote.currentGenerationID }
+            : card
+        }),
+      )
+    })
+  }
+  function accept(result: StudioGenerationResult) {
+    if (disposed || (state.results[result.id]?.updatedAt ?? 0) > (result.updatedAt ?? 0)) return
+    if (
+      !state.document.cards.some(
+        (card) =>
+          card.mediaSource?.generationID === result.id ||
+          card.initialMedia?.generationID === result.id ||
+          card.taskLinks.some((link) => link.generationID === result.id),
+      )
+    )
+      return
+    const wasBusy = boardBusy(state.results[result.id])
+    setState("results", result.id, result)
+    state.document.cards
+      .filter((card) => card.taskLinks.some((link) => link.visible && link.generationID === result.id))
+      .forEach((card) => {
+        if (result.status === "succeeded" && result.images.some((image) => (image.kind ?? "image") !== card.kind))
+          notify("部分生成结果的媒体类型与卡片不匹配，已保留原任务并排除异常媒体")
+        const images = boardMedia(card, state.results)
+        const first = images.find((image) => image.generationID === result.id)
+        if (first && !card.cover)
+          updateCard(card.id, { cover: { generationID: first.generationID, mediaID: first.mediaID } })
+        if (
+          first &&
+          card.currentGenerationID === result.id &&
+          card.preview?.generationID !== result.id &&
+          (!card.preview || wasBusy)
+        )
+          updateCard(card.id, { preview: { generationID: first.generationID, mediaID: first.mediaID } })
+      })
+    updatePorts()
+  }
+  function poll(id: string) {
+    clearTimeout(timers.get(id))
+    const token = tokens.get(id) ?? 0
+    const tick = () =>
+      request<StudioGenerationResult>(`/studio/generations/${encodeURIComponent(id)}`)
+        .then((result) => {
+          if (disposed || tokens.get(id) !== token) return
+          accept(result)
+          if (boardBusy(result) && result.status !== "abnormal") timers.set(id, setTimeout(tick, 2000))
+        })
+        .catch((error: unknown) => {
+          if (!disposed && tokens.get(id) === token) {
+            notify(`状态读取失败：${boardErrorMessage(error)}`)
+            timers.set(id, setTimeout(tick, 5000))
+          }
+        })
+    tokens.set(id, token)
+    void tick()
+  }
+  async function ensureSession() {
+    if (state.sessionID) return state.sessionID
+    if (!creating)
+      creating = props
+        .createSession(state.creationID)
+        .then((id) => {
+          if (!id) throw new Error("创建画布会话失败")
+          if (disposed) return
+          const oldKey = backupKey()
+          setState("sessionID", id)
+          writeBackup()
+          localStorage.removeItem(oldKey)
+          props.onSessionCreated(id)
+          return id
+        })
+        .finally(() => {
+          creating = undefined
+        })
+    return creating
+  }
+  function writeBackup() {
+    if (props.demo || disposed || !state.ready || awaitingRecovery()) return Promise.resolve(false)
+    const key = backupKey()
+    const value = {
+      creationID: state.creationID,
+      revision: state.revision,
+      document: { ...documentContent(), viewport: { ...state.document.viewport } },
+      pending: [...pending.values()],
+      reboots: [...reboots].map(([cardID, operationID]) => ({ cardID, operationID })),
+      suppressed: state.suppressedFailureIDs,
+    }
+    return Promise.resolve()
+      .then(() => {
+        localStorage.setItem(key, JSON.stringify(value))
+        return true
+      })
+      .catch(() => {
+        notify("本地草稿备份失败，请及时保存")
+        return false
+      })
+  }
+  function enqueueWrite(work: () => Promise<void>) {
+    const operation = saveChain.catch(() => {}).then(work)
+    saveChain = operation.catch(() => {})
+    return operation
+  }
+  function save(retry = true) {
+    clearTimeout(saveTimer)
+    if (props.demo || !state.ready) return Promise.resolve()
+    return enqueueWrite(() => persistBoard(retry))
+  }
+  function rename(title: string) {
+    if (props.demo) return Promise.resolve()
+    const change = enqueueWrite(async () => {
+      const id = await ensureSession()
+      if (!id || disposed) throw new Error("创建画布会话失败")
+      if (props.onRenameSession) {
+        await props.onRenameSession(id, title)
+        return
+      }
+      await request(`/session/${encodeURIComponent(id)}`, "PATCH", { title })
+    })
+    titleChange = change
+    return change.finally(() => {
+      if (titleChange === change) titleChange = undefined
+    })
+  }
+  function leave(action: () => void | Promise<void>) {
+    if (state.exiting) return
+    const changingTitle = titleChange
+    setState("menuTab", "")
+    setState("exiting", true)
+    clearTimeout(saveTimer)
+    void enqueueWrite(async () => {
+      if (disposed) return
+      await changingTitle
+      if (awaitingRecovery() || props.demo || (!state.sessionID && !state.document.cards.length)) {
+        if (!props.demo && !state.sessionID && !awaitingRecovery()) localStorage.removeItem(backupKey())
+        await action()
+        return
+      }
+      if (pending.size || reboots.size) {
+        if ((await writeBackup()) && !disposed) await action()
+        return
+      }
+      await persistBoard(true)
+      if (!disposed) await action()
+    })
+      .catch((error: unknown) => notify(`无法离开画布：${boardErrorMessage(error)}`))
+      .finally(() => {
+        if (!disposed) setState("exiting", false)
+      })
+  }
+  async function persistBoard(retry = false) {
+    if (disposed) return
+    if (awaitingRecovery()) throw new Error("请先完成画板读取与草稿恢复")
+    // A lost submission response must be reconciled before any revision-changing write.
+    // Keep the dirty document and backup; reconciliation will resume autosave.
+    if (pending.size || reboots.size) throw new Error("请先核对未确认的生成操作，再保存画板")
+    if (state.saveError && !retry) throw new Error(state.saveError)
+    setState("saving", true)
+    await ensureSession()
+      .then(async (id) => {
+        if (!id || disposed) return
+        const document = boardDocumentSnapshot(state.document)
+        const response = boardResponse.parse(
+          await request(`/studio/sessions/${encodeURIComponent(id)}/board`, "PUT", {
+            revision: state.revision,
+            document,
+          }),
+        )
+        if (disposed) return
+        setState("savedDocumentJSON", boardDocumentJSON(response.document))
+        setState("document", "archivedCards", reconcileStore(response.document.archivedCards))
+        setState("document", "removedCardIDs", response.document.removedCardIDs)
+        setState("document", "restoreRequests", [])
+        setState("revision", response.revision)
+        setState("saveError", "")
+        writeBackup()
+      })
+      .catch((error: unknown) => {
+        if (!disposed) {
+          setState("saveError", boardErrorMessage(error))
+          writeBackup()
+        }
+        throw error
+      })
+      .finally(() => {
+        if (!disposed) setState("saving", false)
+      })
+  }
+  function restoreInitialBackup() {
+    const backup = initialBackup
+    if (!backup) return
+    initialBackup = undefined
+    setState("creationID", backup.creationID)
+    setState("suppressedFailureIDs", backup.suppressed)
+    if (state.sessionID && boardDocumentJSON(backup.document) !== state.savedDocumentJSON)
+      setState("recovery", boardDocumentJSON(backup.document))
+    backup.reboots.forEach((item) => {
+      if (!state.document.cards.some((card) => card.id === item.cardID) || reboots.has(item.cardID)) return
+      reboots.set(item.cardID, item.operationID)
+      operations.start(item.cardID, "unknown")
+    })
+    backup.pending.forEach((item) => {
+      if (!state.document.cards.some((card) => card.id === item.board.cardID)) return
+      if (
+        state.document.cards.some((card) =>
+          card.taskLinks.some((link) => link.submissionID === item.board.submissionID),
+        )
+      )
+        return
+      pending.set(item.board.cardID, item)
+      operations.start(item.board.cardID, "unknown")
+    })
+    if (pending.size) notify("有提交结果尚未确认，请点击对应卡片的刷新状态核对")
+  }
+  async function initialize() {
+    if (disposed || (props.demo && !initialCard) || state.initializing || state.loading) return
+    setState({ initializing: true, error: "" })
+    await Promise.resolve()
+      .then(async () => {
+        if (initialCard) {
+          const sessionID = props.demo ? undefined : await ensureSession()
+          if (disposed) return
+          const card = initialCard
+          const assets = await Promise.all(
+            card.draft.assets.map(async (asset) => {
+              if (props.demo) return asset
+              const match = /^data:(image\/(?:png|jpeg|webp));base64,(.+)$/.exec(asset.url)
+              if (!match) throw new Error("参考图需要是 PNG、JPEG 或 WebP 图片")
+              const uploaded = await request<{ path: string }>("/artifact/upload", "POST", {
+                sessionId: sessionID,
+                filename: `board-${asset.id}.${match[1] === "image/jpeg" ? "jpg" : match[1] === "image/webp" ? "webp" : "png"}`,
+                content: match[2],
+              })
+              if (!uploaded.path) throw new Error("上传失败，未返回素材路径")
+              return { ...asset, url: uploaded.path }
+            }),
+          )
+          if (disposed) return
+          setState("document", { ...emptyBoard(), cards: [{ ...card, draft: { ...card.draft, assets } }] })
+          rebuild()
+          setState("ready", true)
+          select(card.id)
+          const node = graph?.getCellById(card.id)
+          if (node) graph!.centerCell(node)
+          return
+        }
+        if (!initialBackup) initialBackup = await readBoardBackup(backupKey())
+        if (disposed) return
+        if (state.sessionID) {
+          await reload()
+          return
+        }
+        if (initialBackup && !window.confirm("发现尚未保存的画布草稿，是否恢复？")) initialBackup = undefined
+        if (initialBackup) {
+          setState("document", normalizeBoardDraft(initialBackup.document))
+          rebuild()
+          restoreInitialBackup()
+        }
+        setState("ready", true)
+      })
+      .catch((error: unknown) => {
+        if (!disposed) setState("error", boardErrorMessage(error))
+      })
+      .finally(() => {
+        if (!disposed) setState("initializing", false)
+      })
+    if (!disposed && !state.error && initialCard) {
+      const id = initialCard.id
+      initialCard = undefined
+      await generate(id)
+    }
+  }
+  async function reload(preserveDraft = false) {
+    if (!state.sessionID || state.loading) return
+    setState("menuTab", "")
+    await Promise.resolve()
+    const draft = preserveDraft ? documentJSON() : undefined
+    if (draft) setState("recovery", draft)
+    setState({ loading: true, error: "" })
+    await request(`/studio/sessions/${encodeURIComponent(state.sessionID)}/board`)
+      .then((response) => {
+        if (disposed) return
+        mergeBoard(response, true)
+        if (draft === state.savedDocumentJSON) setState("recovery", "")
+        setState({ ready: true, saveError: "" })
+        restoreInitialBackup()
+        ;[
+          ...new Set(
+            state.document.cards.flatMap((card) => [
+              ...card.taskLinks.map((link) => link.generationID),
+              ...[card.mediaSource, card.initialMedia].flatMap((ref) => (ref ? [ref.generationID] : [])),
+            ]),
+          ),
+        ].forEach(poll)
+      })
+      .catch((error: unknown) => {
+        if (!disposed) setState("error", boardErrorMessage(error))
+      })
+    if (!disposed) setState("loading", false)
+  }
+  async function reconcile(cardID: string) {
+    const item = pending.get(cardID)
+    if (item) {
+      await enqueueWrite(() => submit(item))
+      return
+    }
+    if (reboots.has(cardID)) {
+      await operate(cardID, "reboot", reboots.get(cardID))
+      return
+    }
+    const card = state.document.cards.find((value) => value.id === cardID)
+    if (!card?.currentGenerationID) return
+    const id = card.currentGenerationID
+    tokens.set(id, (tokens.get(id) ?? 0) + 1)
+    await request<StudioGenerationResult>(
+      `/studio/generations/${encodeURIComponent(id)}${state.results[id]?.status === "abnormal" ? "/refresh" : ""}`,
+      state.results[id]?.status === "abnormal" ? "POST" : "GET",
+    )
+      .then((result) => {
+        if (disposed) return
+        accept(result)
+        operations.finish(cardID)
+        poll(id)
+      })
+      .catch((error: unknown) => notify(boardErrorMessage(error)))
+  }
+  async function submit(body: BoardGenerationRequest) {
+    const submission = body.board
+    const cardID = submission.cardID
+    pending.set(cardID, body)
+    let accepted = false
+    writeBackup()
+    operations.start(cardID, "creating")
+    await request<StudioGenerationResult>("/studio/generations", "POST", body)
+      .then(async (result) => {
+        accepted = true
+        if (disposed || pending.get(cardID)?.board.submissionID !== submission.submissionID) return
+        await request(`/studio/sessions/${encodeURIComponent(body.sessionID)}/board`).then(
+          (value) =>
+            !disposed &&
+            pending.get(cardID)?.board.submissionID === submission.submissionID &&
+            mergeBoard(value, false, submission),
+        )
+        if (disposed || pending.get(cardID)?.board.submissionID !== submission.submissionID) return
+        pending.delete(cardID)
+        operations.finish(cardID)
+        accept(result)
+        poll(result.id)
+        writeBackup()
+      })
+      .catch((error: unknown) => {
+        if (disposed || pending.get(cardID)?.board.submissionID !== submission.submissionID) return
+        if (!accepted && error instanceof BoardRequestError && error.status >= 400 && error.status < 500) {
+          pending.delete(cardID)
+          operations.finish(cardID)
+          setState("suppressedFailureIDs", (ids) => ids.filter((id) => id !== submission.replacedGenerationID))
+        } else operations.start(cardID, "unknown")
+        writeBackup()
+        notify(boardErrorMessage(error))
+      })
+  }
+  function pickUpload(role: "reference" | "firstFrame" | "lastFrame") {
+    const card = selected()
+    if (!card || editingBlocked(card)) return
+    setState("menuTab", "")
+    uploadRole = role
+    uploadCardID = selected()?.id
+    if (!uploadInput) return
+    uploadInput.multiple = role === "reference"
+    uploadInput.click()
+  }
+  function pickBoardUpload() {
+    if (busy() || awaitingRecovery() || state.exiting || state.saveError) return
+    closeMenu()
+    setState("menuTab", "")
+    boardUploadInput.click()
+  }
+  async function uploadImages(files: File[]) {
+    if (!graph || !files.length || busy() || awaitingRecovery() || state.exiting || state.saveError) return
+    const error = boardImageUploadError(files, state.document.cards.length)
+    if (error) {
+      notify(error)
+      return
+    }
+    const bounds = board.getBoundingClientRect()
+    const origin = uploadPoint ?? graph.clientToLocal(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2)
+    uploadPoint = undefined
+    const before = boardDocumentSnapshot(state.document)
+    setState("uploadingImages", true)
+    notify("正在上传图片…")
+    await enqueueWrite(async () => {
+      const sessionID = props.demo ? undefined : await ensureSession()
+      if (disposed) return
+      if (!props.demo && !sessionID) throw new Error("无法创建画布会话")
+      const uploads = await Promise.allSettled(
+        files.map(async (file) => {
+          const image = await prepareBoardImageUpload(file)
+          if (disposed) throw new Error("画布已关闭")
+          if (props.demo) return image
+          const uploaded = await request<{ path: string }>("/artifact/upload", "POST", {
+            sessionId: sessionID,
+            filename: `board-${image.id}.${image.mime === "image/jpeg" ? "jpg" : image.mime === "image/webp" ? "webp" : "png"}`,
+            content: image.url.slice(image.url.indexOf(",") + 1),
+          })
+          if (!uploaded.path) throw new Error("上传失败，未返回素材路径")
+          return { ...image, url: uploaded.path }
+        }),
+      )
+      if (disposed) return
+      const cards: BoardCard[] = []
+      batch(() => {
+        uploads
+          .flatMap((upload) => (upload.status === "fulfilled" ? [upload.value] : []))
+          .forEach((image, index) => {
+            const card = newBoardCard(
+              crypto.randomUUID(),
+              "image",
+              boardNextCardPosition(
+                {
+                  x: origin.x - WIDTH / 2 + (index % 4) * (WIDTH + 40) - WIDTH - 120,
+                  y: origin.y - HEIGHT / 2 + Math.floor(index / 4) * (HEIGHT + 40),
+                  width: WIDTH,
+                },
+                state.document.cards.map((card) => ({
+                  ...card.position,
+                  ...(cardSizes.get(card.id) ?? { width: WIDTH, height: HEIGHT }),
+                })),
+              ),
+            )
+            card.title = image.name.slice(0, BOARD_TITLE_LIMIT)
+            card.uploadedImage = image
+            cards.push(card)
+            setState("document", "cards", (items) => [...items, card])
+            mountCard(card)
+          })
+        changeTool("select")
+        if (cards[0]) focusCreatedCard(cards[0])
+      })
+      if (cards.length) {
+        remember(before)
+        await writeBackup()
+        if (!props.demo) await persistBoard(false)
+      }
+      const failure = uploads.find((upload) => upload.status === "rejected")
+      notify(
+        failure
+          ? `已上传 ${cards.length} 张，${uploads.length - cards.length} 张失败：${boardErrorMessage(failure.reason)}`
+          : `已上传 ${cards.length} 张图片`,
+      )
+    })
+      .catch((error: unknown) => {
+        if (!disposed) notify(boardErrorMessage(error))
+      })
+      .finally(() => {
+        if (!disposed) setState("uploadingImages", false)
+      })
+  }
+  async function upload(files: File[]) {
+    const card = state.document.cards.find((item) => item.id === uploadCardID)
+    if (!card || editingBlocked(card) || !files.length) return
+    const role = uploadRole
+    const refs = boardReferences(state.document, card.id, state.results)
+    if (
+      files.some(
+        (file) => !["image/png", "image/jpeg", "image/webp"].includes(file.type) || file.size > 10 * 1024 * 1024,
+      )
+    ) {
+      notify("请选择 10MB 以内的 PNG、JPG 或 WebP 图片")
+      return
+    }
+    if (!boardReferenceActive(card.kind, card.draft.settings, role)) return
+    if (
+      role !== "reference" &&
+      boardFrameSourceCount(state.document, card.id, role) &&
+      !refs.some((ref) => ref.role === role)
+    ) {
+      notify("该帧引用不可用，请先移除后替换")
+      return
+    }
+    if (role !== "reference" && files.length > 1) {
+      notify("每个首尾帧槽位仅支持一张图片")
+      return
+    }
+    if (
+      files.length + refs.filter((ref) => role === "reference" || ref.role !== role).length >
+      (card.kind === "video" ? BOARD_VIDEO_REFERENCE_LIMIT : referenceImageLimit(card.draft.settings.styleModel))
+    ) {
+      notify("参考图数量超过当前模型上限")
+      return
+    }
+    operations.start(card.id, "uploading")
+    await enqueueWrite(async () => {
+      if (disposed) return
+      await Promise.resolve()
+        .then(async () => {
+          const sessionID = props.demo ? undefined : await ensureSession()
+          if (!props.demo && !sessionID) throw new Error("无法创建画布会话")
+          const uploads = await Promise.allSettled(
+            files.map(async (file) => {
+              const data = await new Promise<string>((resolve, reject) => {
+                const reader = new FileReader()
+                reader.onload = () =>
+                  typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("读取图片失败"))
+                reader.onerror = () => reject(new Error("读取图片失败"))
+                reader.readAsDataURL(file)
+              })
+              const id = crypto.randomUUID()
+              const persisted = props.demo
+                ? undefined
+                : await request<{ path: string }>("/artifact/upload", "POST", {
+                    sessionId: sessionID,
+                    filename: `board-${id}.${file.type === "image/jpeg" ? "jpg" : file.type === "image/webp" ? "webp" : "png"}`,
+                    content: data.slice(data.indexOf(",") + 1),
+                  })
+              if (!props.demo && !persisted?.path) throw new Error("上传失败，未返回素材路径")
+              return { id, name: file.name, url: persisted?.path ?? data, role }
+            }),
+          )
+          if (disposed) return
+          const assets = uploads.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []))
+          batch(() => {
+            setState(
+              "document",
+              "cards",
+              (item) => item.id === card.id,
+              "draft",
+              "assets",
+              (items) => [
+                ...items.filter((item) => role === "reference" || !assets.length || item.role !== role),
+                ...assets,
+              ],
+            )
+            if (role !== "reference" && assets.length) {
+              setState(
+                "document",
+                "cards",
+                (item) => item.id === card.id,
+                "draft",
+                "references",
+                (references) => references?.filter((reference) => reference.role !== role),
+              )
+              const removed = state.document.draftEdges.filter(
+                (edge) => edge.targetID === card.id && edge.role === role,
+              )
+              setState("document", "draftEdges", (edges) =>
+                edges.filter((edge) => !removed.some((item) => item.id === edge.id)),
+              )
+              removed.forEach((edge) => graph?.removeCell(edge.id))
+            }
+            if (role !== "reference" && assets.length)
+              setState(
+                "document",
+                "cards",
+                (item) => item.id === card.id,
+                "draft",
+                "settings",
+                "videoMode",
+                "first_last_frame",
+              )
+          })
+          const failure = uploads.find((result) => result.status === "rejected")
+          if (failure?.status === "rejected") throw failure.reason
+        })
+        .catch((error: unknown) => notify(boardErrorMessage(error)))
+      if (!disposed) {
+        operations.finish(card.id)
+        updateAnchor()
+      }
+    })
+  }
+  async function generate(cardID?: string, retry = false) {
+    // ImageSettings commits its local size inputs when the popup is disposed.
+    setState("menuTab", "")
+    await Promise.resolve()
+    const card = cardID ? state.document.cards.find((card) => card.id === cardID) : selected()
+    if (
+      disposed ||
+      state.exiting ||
+      !card ||
+      !!card.uploadedImage ||
+      !!card.mediaSource ||
+      busy() ||
+      !state.ready ||
+      awaitingRecovery() ||
+      (state.saveError && !retry) ||
+      !card.draft.prompt.trim()
+    )
+      return
+    const settings = card.draft.settings
+    const unavailableModelMessage = card.kind === "image" && studioModelUnavailableMessage(settings.styleModel)
+    if (unavailableModelMessage) {
+      notify(unavailableModelMessage)
+      return
+    }
+    if (!props.demo && !boardCanGenerate(card, studioPermissionState)) {
+      notify("请先加载模型权限或选择有权限的模型")
+      return
+    }
+    const refs = boardReferences(state.document, card.id, state.results)
+    const error = boardGenerationError(card.kind, {
+      prompt: card.draft.prompt,
+      settings: { ...settings, styleModel: styleModelId(settings.styleModel) ?? settings.styleModel },
+      references: refs,
+    })
+    if (error) {
+      notify(error)
+      return
+    }
+    if (
+      state.document.draftEdges
+        .filter(
+          (edge) =>
+            edge.targetID === card.id &&
+            boardReferenceActive(card.kind, settings, boardEdgeRole(card.kind, settings, edge)),
+        )
+        .some((edge) => {
+          const source = state.document.cards.find((item) => item.id === edge.sourceID)
+          return !source || (!edge.reference && !boardDisplayedMedia(source, state.results))
+        })
+    ) {
+      notify("参考图不可用，请重新选择封面")
+      return
+    }
+    const snapshot = BoardSnapshot.parse({ prompt: card.draft.prompt.trim(), settings, references: refs })
+    await sendGeneration(card, snapshot, retry)
+  }
+  async function sendGeneration(card: BoardCard, snapshot: BoardSnapshot, retry = false) {
+    setState("historyCoverIDs", (ids) => ids.filter((id) => id !== card.id))
+    if (props.demo) {
+      simulate(card.id, snapshot)
+      return
+    }
+    setState("submissionErrors", card.id, "")
+    operations.start(card.id, "creating")
+    const replacedGenerationID = boardFailed(current(card)) ? card.currentGenerationID : undefined
+    if (replacedGenerationID) setState("suppressedFailureIDs", (ids) => [...new Set([...ids, replacedGenerationID])])
+    await enqueueWrite(async () => {
+      await persistBoard(retry)
+      if (disposed) return
+      if (!state.sessionID) throw new Error("无法创建画布会话")
+      await submit({
+        sessionID: state.sessionID,
+        capability: snapshot.operation?.capability ?? (card.kind === "image" ? "image.generate" : "video.generate"),
+        prompt: snapshot.prompt,
+        extra: { userIdx: props.userIdx },
+        board: {
+          cardID: card.id,
+          submissionID: crypto.randomUUID(),
+          revision: state.revision,
+          snapshot,
+          replacedGenerationID,
+        },
+      })
+      if (!state.document.cards.find((item) => item.id === card.id)?.currentGenerationID && !pending.has(card.id))
+        setState("submissionErrors", card.id, "任务提交失败，可重新提交")
+    }).catch((error: unknown) => {
+      operations.finish(card.id)
+      setState("submissionErrors", card.id, boardErrorMessage(error))
+      setState("suppressedFailureIDs", (ids) => ids.filter((id) => id !== replacedGenerationID))
+      writeBackup()
+      notify(boardErrorMessage(error))
+    })
+  }
+  function simulate(cardID: string, snapshot: BoardSnapshot, reuseID?: string) {
+    const card = state.document.cards.find((item) => item.id === cardID)!
+    const id = reuseID ?? `demo_${crypto.randomUUID()}`
+    const token = (tokens.get(id) ?? 0) + 1
+    tokens.set(id, token)
+    if (!reuseID)
+      updateCard(cardID, {
+        currentGenerationID: id,
+        taskLinks: [
+          ...card.taskLinks.map((link) =>
+            boardFailed(current(card)) && link.generationID === card.currentGenerationID
+              ? { ...link, visible: false }
+              : link,
+          ),
+          { generationID: id, submissionID: crypto.randomUUID(), visible: true, snapshot },
+        ],
+      })
+    accept({
+      id,
+      status: "running",
+      capability: snapshot.operation?.capability ?? "image.generate",
+      prompt: snapshot.prompt,
+      provider: "internel",
+      taskId: id,
+      model: snapshot.settings.styleModel,
+      aspectRatio: snapshot.settings.aspectRatio,
+      images: [],
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      progress: 0,
+    })
+    const tick = () => {
+      if (disposed || tokens.get(id) !== token) return
+      const progress = Math.min(100, (state.results[id]?.progress ?? 0) + 5)
+      accept({
+        ...state.results[id],
+        progress,
+        updatedAt: Date.now(),
+        status: progress === 100 ? "succeeded" : "running",
+        images:
+          progress === 100
+            ? Array.from({ length: snapshot.settings.count }, (_, index) => ({
+                id: `${id}_${index}`,
+                kind: "image" as const,
+                url: `/studio/board-demo/${["landscape", "still-life", "architecture"][index % 3]}.svg`,
+              }))
+            : [],
+      })
+      if (progress < 100) timers.set(id, setTimeout(tick, 180))
+    }
+    timers.set(id, setTimeout(tick, 180))
+  }
+  async function operate(cardID: string, action: "cancel" | "reboot", previousOperationID?: string) {
+    if (action === "reboot") {
+      // Commit the popup's local inputs before the card becomes locked.
+      setState("menuTab", "")
+      await Promise.resolve()
+    }
+    if (disposed) return
+    const card = state.document.cards.find((item) => item.id === cardID)
+    const result = card && current(card)
+    if (
+      !card ||
+      !result ||
+      (operations.state[cardID] && !previousOperationID) ||
+      (action === "reboot" && !previousOperationID && awaitingRecovery()) ||
+      (action === "reboot" && !previousOperationID && (!boardRebootable(result) || busy()))
+    )
+      return
+    setState("historyCoverIDs", (ids) => ids.filter((id) => id !== cardID))
+    if (props.demo) {
+      tokens.set(result.id, (tokens.get(result.id) ?? 0) + 1)
+      clearTimeout(timers.get(result.id))
+      if (action === "cancel") {
+        accept({ ...result, status: "failed", rawStatus: 4, error: "用户取消生成", updatedAt: Date.now() })
+        return
+      }
+      simulate(cardID, card.taskLinks.find((link) => link.generationID === result.id)!.snapshot, result.id)
+      return
+    }
+    const operationID = action === "reboot" ? (previousOperationID ?? crypto.randomUUID()) : undefined
+    if (operationID) reboots.set(cardID, operationID)
+    operations.start(cardID, action === "cancel" ? "cancelling" : "rebooting")
+    writeBackup()
+    tokens.set(result.id, (tokens.get(result.id) ?? 0) + 1)
+    const token = tokens.get(result.id)
+    clearTimeout(timers.get(result.id))
+    await request<StudioGenerationResult>(
+      `/studio/generations/${encodeURIComponent(result.id)}/${action}${operationID ? `?operationID=${encodeURIComponent(operationID)}` : ""}`,
+      "POST",
+    )
+      .then((next) => {
+        if (disposed || tokens.get(result.id) !== token) return
+        reboots.delete(cardID)
+        accept(next)
+        operations.finish(cardID)
+        poll(result.id)
+        writeBackup()
+      })
+      .catch((error: unknown) => {
+        if (!disposed && tokens.get(result.id) === token) {
+          if (error instanceof BoardRequestError && error.status === 400) {
+            reboots.delete(cardID)
+            operations.finish(cardID)
+          } else operations.start(cardID, "unknown")
+          writeBackup()
+          notify(boardErrorMessage(error))
+        }
+      })
+  }
+  function flow(edge: Edge) {
+    stopFlow()
+    if (panning()) return
+    if (!state.document.draftEdges.some((item) => item.id === edge.id)) return
+    const view = graph?.findViewByCell(edge)
+    if (!view) return
+    view.container.classList.add("studio-board-edge-hover")
+    edge.attr("line/stroke", "#2f6bff")
+    const reset = () => {
+      view.container.classList.remove("studio-board-edge-hover")
+      const highlighted =
+        state.selectedIDs.includes(edge.getSourceCellId()) || state.selectedIDs.includes(edge.getTargetCellId())
+      edge.attr("line/stroke", highlighted ? "#2f6bff" : "#7b8190")
+    }
+    stopFlow = reset
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return
+    const path = view.container.querySelector<SVGPathElement>("path[data-selector=line], path.connection")
+    if (!path) return
+    const group = document.createElementNS("http://www.w3.org/2000/svg", "g")
+    group.style.pointerEvents = "none"
+    const dots = Array.from({ length: 24 }, (_, index) => {
+      const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle")
+      dot.setAttribute("r", String(2.3 - index / 35))
+      dot.setAttribute("fill", `rgb(${92 + index * 3}, ${110 - index}, 238)`)
+      dot.setAttribute("opacity", String((1 - index / 24) * 0.95))
+      group.append(dot)
+      return dot
+    })
+    view.container.append(group)
+    let animation = 0
+    const start = performance.now()
+    const draw = (now: number) => {
+      if (!path.isConnected) return
+      const length = path.getTotalLength()
+      const progress = ((now - start) / 1800) % 1
+      dots.forEach((dot, index) => {
+        const point = path.getPointAtLength(((progress - index / 140 + 1) % 1) * length)
+        dot.setAttribute("cx", String(point.x))
+        dot.setAttribute("cy", String(point.y))
+      })
+      animation = requestAnimationFrame(draw)
+    }
+    animation = requestAnimationFrame(draw)
+    stopFlow = () => {
+      cancelAnimationFrame(animation)
+      group.remove()
+      reset()
+    }
+  }
+  onMount(() => {
+    graph = new Graph({
+      container: canvas,
+      autoResize: true,
+      scaling: { min: BOARD_MIN_ZOOM, max: BOARD_MAX_ZOOM },
+      background: { color: "transparent" },
+      grid: { visible: false, size: 1 },
+      panning: { enabled: true, eventTypes: ["mouseWheelDown"] },
+      mousewheel: { enabled: false },
+      interacting: (view) => ({
+        edgeMovable: false,
+        arrowheadMovable: false,
+        nodeMovable: false,
+        magnetConnectable: !panning() && !awaitingRecovery(),
+      }),
+      connecting: {
+        allowBlank: true,
+        allowLoop: false,
+        allowNode: false,
+        allowEdge: false,
+        allowMulti: true,
+        snap: { radius: 24 },
+        connector: edgeStyle.connector,
+        createEdge: () => new Shape.Edge(edgeStyle),
+        validateMagnet: ({ cell, magnet }) =>
+          !panning() &&
+          !awaitingRecovery() &&
+          magnet.closest("[port]")?.getAttribute("port") === "output" &&
+          state.document.cards.some((card) => card.id === cell.id && card.kind === "image"),
+        validateConnection: ({ sourceCell, targetCell, sourcePort, targetPort }) =>
+          !awaitingRecovery() &&
+          (!targetCell ||
+            !!(
+              sourceCell &&
+              sourcePort === "output" &&
+              targetPort &&
+              state.document.cards.some((card) => card.id === targetCell.id && !editingBlocked(card)) &&
+              !boardConnectionError(state.document, state.results, sourceCell.id, targetCell.id, targetPort)
+            )),
+      },
+    })
+    // World geometry changes independently of viewport transforms. Pan and zoom
+    // only move screen anchors; they must not scan or rewrite all group nodes.
+    const geometryChanged = ({ node }: { node: Node }) => {
+      if (node.getData()?.boardGroup) return
+      geometryDirty = true
+      groupsDirty = true
+      updateAnchor()
+    }
+    graph.on("node:added", geometryChanged)
+    graph.on("node:removed", geometryChanged)
+    graph.on("node:change:position", geometryChanged)
+    graph.on("node:change:size", geometryChanged)
+    graph.on("node:mousedown", ({ node, e }) => {
+      if (panning() || e.button !== 0) return
+      if (e.target instanceof Element && e.target.closest("button, input, textarea, video, [contenteditable]")) return
+      const group = state.document.groups.find((group) => group.id === node.getData()?.boardGroup)
+      if (group) {
+        setState({ selectedIDs: [...group.cardIDs], selectedGroupID: group.id, resultsCardID: "" })
+      }
+      if (
+        !group &&
+        (state.selectedGroupID || !state.selectedIDs.includes(node.id)) &&
+        !e.shiftKey &&
+        !e.ctrlKey &&
+        !e.metaKey
+      )
+        select(node.id)
+      if (awaitingRecovery() || state.outpaint?.cardID === node.id) return
+      drag = {
+        id: node.id,
+        x: e.clientX,
+        y: e.clientY,
+        moved: false,
+        origin: node.position(),
+        positions: state.document.cards
+          .filter((card) => state.selectedIDs.includes(card.id))
+          .map((card) => ({ id: card.id, ...card.position })),
+      }
+    })
+    graph.on("node:click", ({ node, e }) => {
+      if (suppressClick || panning() || e.button !== 0) return
+      const group = state.document.groups.find((group) => group.id === node.getData()?.boardGroup)
+      if (group) {
+        setState({ selectedIDs: [...group.cardIDs], selectedGroupID: group.id, resultsCardID: "" })
+        updateAnchor()
+        return
+      }
+      select(node.id, e.shiftKey || e.ctrlKey || e.metaKey)
+    })
+    graph.on("node:mouseup", () => {
+      if (drag && !drag.moved) drag = undefined
+    })
+    graph.on("node:dblclick", ({ node, e }) => {
+      const group = state.document.groups.find((group) => group.id === node.getData()?.boardGroup)
+      if (!group || awaitingRecovery()) return
+      e.stopPropagation()
+      setState({ renameGroupID: group.id, groupTitle: group.title })
+      queueMicrotask(() => board.querySelector<HTMLInputElement>(".studio-board-group-name")?.select())
+    })
+    graph.on("node:contextmenu", ({ node, e }) => {
+      e.preventDefault()
+      const group = state.document.groups.find((group) => group.id === node.getData()?.boardGroup)
+      if (group) setState({ selectedIDs: [...group.cardIDs], selectedGroupID: group.id })
+      if (!group && !state.selectedIDs.includes(node.id)) select(node.id)
+      openContext(e.clientX, e.clientY, false)
+    })
+    graph.on("blank:click", ({ e }) => {
+      if (suppressClick || (e && e.button !== 0) || state.marquee || panning()) return
+      if (state.context) {
+        setState("context", undefined)
+        return
+      }
+      select("")
+      setState({ resultsCardID: "", zoomMenu: false })
+      closeMenu()
+    })
+    graph.on("blank:dblclick", ({ e }) => {
+      if (panning() || e.button !== 0) return
+      select("")
+      openMenu(e.clientX, e.clientY)
+    })
+    graph.on("blank:contextmenu", ({ e }) => {
+      e.preventDefault()
+      openContext(e.clientX, e.clientY, true)
+    })
+    const endDrag = () => {
+      setState("draggingCard", false)
+      setState("guides", { x: undefined, y: undefined })
+    }
+    graph.on("node:moving", ({ node }) => {
+      setState("draggingCard", true)
+      if (!drag || drag.id !== node.id) return
+      const position = node.position()
+      drag.positions
+        .filter((item) => item.id !== node.id)
+        .forEach((item) => {
+          const member = graph!.getCellById(item.id)
+          if (member?.isNode())
+            member.position(item.x + position.x - drag!.origin.x, item.y + position.y - drag!.origin.y)
+        })
+      updateAnchor()
+    })
+    graph.on("node:moved", ({ node }) => {
+      if (!drag) {
+        editCard(node.id, { position: node.position() })
+        endDrag()
+        updateAnchor()
+        return
+      }
+      if (drag.id !== node.id) return
+      const positions = drag.positions
+      drag = undefined
+      batch(() =>
+        positions.forEach((item) => {
+          const member = graph!.getCellById(item.id)
+          if (member?.isNode()) editCard(item.id, { position: member.position() })
+        }),
+      )
+      const before = boardDocumentSnapshot(state.document)
+      before.cards = before.cards.map((card) => {
+        const position = positions.find((item) => item.id === card.id)
+        return position ? { ...card, position: { x: position.x, y: position.y } } : card
+      })
+      remember(before)
+      suppressClick = true
+      setTimeout(() => {
+        suppressClick = false
+      }, 0)
+      endDrag()
+      updateAnchor()
+    })
+    const viewport = () => {
+      closeMenu()
+      setState("context", undefined)
+      if (!awaitingRecovery())
+        setState("document", "viewport", { x: graph!.translate().tx, y: graph!.translate().ty, zoom: graph!.zoom() })
+      updateAnchor()
+    }
+    graph.on("scale", viewport)
+    graph.on("translate", viewport)
+    graph.on("resize", updateAnchor)
+    graph.on("edge:connected", ({ edge }) => {
+      const sourceID = edge.getSourceCellId()
+      const targetID = edge.getTargetCellId()
+      if (!targetID) {
+        finishBlankEdge(edge)
+        return
+      }
+      connect(sourceID, targetID, edge.getTargetPortId() as "reference" | "firstFrame" | "lastFrame", edge)
+    })
+    // X6 omits edge:connected when the first drag movement already reaches the drop point.
+    graph.on("edge:mouseup", ({ edge }) =>
+      queueMicrotask(() => {
+        if (!disposed && !state.document.draftEdges.some((item) => item.id === edge.id)) finishBlankEdge(edge)
+      }),
+    )
+    graph.on("edge:click", ({ edge, e }) => {
+      if (
+        panning() ||
+        e.button !== 0 ||
+        !graph?.findViewByCell(edge)?.container.classList.contains("studio-board-edge-hover")
+      )
+        return
+      removeEdge(edge.id)
+    })
+    graph.on("edge:mouseenter", ({ edge }) => flow(edge))
+    graph.on("edge:mouseleave", () => stopFlow())
+    const wheel = (event: WheelEvent) => {
+      if (
+        awaitingRecovery() ||
+        state.exiting ||
+        state.fullscreenMedia ||
+        state.assetsOpen ||
+        board.querySelector(".studio-board-results.fullscreen") ||
+        inpaintDrawing.state.drawing ||
+        outpaintEditor.state.dragging
+      )
+        return
+      const zooming = event.ctrlKey || event.metaKey
+      if (zooming ? Math.abs(event.deltaY) < 0.1 : event.deltaX === 0 && event.deltaY === 0) return
+      event.preventDefault()
+      if (gesture) return
+      if (zooming) event.stopPropagation()
+      closeMenu()
+      setState("zoomMenu", false)
+      const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? board.clientHeight : 1)
+      if (!zooming) {
+        const position = graph!.translate()
+        graph!.translate(
+          position.tx - event.deltaX * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? board.clientWidth : 1),
+          position.ty - delta,
+        )
+        return
+      }
+      wheelZoom = boardWheelZoom(wheelZoom ?? graph!.zoom(), delta, 0, board.clientHeight)
+      wheelPoint = { x: event.clientX, y: event.clientY }
+      if (wheelFrame) return
+      wheelFrame = requestAnimationFrame(() => {
+        wheelFrame = 0
+        const next = wheelZoom ?? graph!.zoom()
+        // Without a scroller, X6 expects the zoom center in graph viewport coordinates.
+        const center = graph!.clientToGraph(wheelPoint.x, wheelPoint.y)
+        graph!.zoomTo(next, { center })
+        wheelZoom = undefined
+      })
+    }
+    const surfaceWheel = (event: WheelEvent) => {
+      if ((event.ctrlKey || event.metaKey) && Math.abs(event.deltaY) >= 0.1) event.preventDefault()
+      if (event.ctrlKey || event.metaKey || (event.target instanceof Element && canvas.contains(event.target)))
+        wheel(event)
+    }
+    board.addEventListener("wheel", surfaceWheel, { passive: false, capture: true })
+    const pinch = (event: Event) => {
+      if (event.type === "gestureend") {
+        event.preventDefault()
+        gesture = undefined
+        return
+      }
+      if (!("scale" in event) || typeof event.scale !== "number" || !Number.isFinite(event.scale) || event.scale <= 0)
+        return
+      event.preventDefault()
+      if (
+        awaitingRecovery() ||
+        state.exiting ||
+        state.fullscreenMedia ||
+        state.assetsOpen ||
+        board.querySelector(".studio-board-results.fullscreen")
+      ) {
+        gesture = undefined
+        return
+      }
+      const bounds = board.getBoundingClientRect()
+      if (event.type === "gesturestart") {
+        cancelAnimationFrame(wheelFrame)
+        wheelFrame = 0
+        wheelZoom = undefined
+        closeMenu()
+        gesture = {
+          zoom: graph!.zoom(),
+          scale: event.scale,
+          x: "clientX" in event && typeof event.clientX === "number" ? event.clientX : bounds.left + bounds.width / 2,
+          y: "clientY" in event && typeof event.clientY === "number" ? event.clientY : bounds.top + bounds.height / 2,
+        }
+        return
+      }
+      if (!gesture) return
+      graph!.zoomTo(Math.max(BOARD_MIN_ZOOM, Math.min(BOARD_MAX_ZOOM, (gesture.zoom * event.scale) / gesture.scale)), {
+        center: graph!.clientToGraph(gesture.x, gesture.y),
+      })
+    }
+    ;["gesturestart", "gesturechange", "gestureend"].forEach((type) =>
+      board.addEventListener(type, pinch, { passive: false }),
+    )
+    const dismissDropdown = (event: Event) => {
+      const target = event.target
+      if (
+        !state.menuTab ||
+        !(target instanceof Element) ||
+        dropdown?.contains(target) ||
+        Array.from(menuButtons.values()).some((button) => button.contains(target))
+      )
+        return
+      setState("menuTab", "")
+    }
+    const down = (event: PointerEvent) => {
+      if (state.fullscreenMedia || board.querySelector(".studio-video-player.fullscreen")) return
+      dismissDropdown(event)
+      if (!(event.target instanceof Element) || !event.target.closest(".studio-board-selection-tools"))
+        setState("layoutMenu", false)
+      if (event.button === 0 && event.target instanceof Element && !panning() && !awaitingRecovery()) {
+        const port = event.target.closest("[port]")
+        const id = port?.closest("[data-cell-id]")?.getAttribute("data-cell-id")
+        const card = state.document.cards.find((card) => card.id === id)
+        const name = port?.getAttribute("port")
+        if (
+          card &&
+          name &&
+          !editingBlocked(card) &&
+          !(name !== "output" && (card.uploadedImage || card.mediaSource || card.operation))
+        ) {
+          event.preventDefault()
+          event.stopPropagation()
+          closeMenu()
+          setState("context", undefined)
+          linking = {
+            id: card.id,
+            port: name,
+            side: name === "output" ? "right" : "left",
+            x: event.clientX,
+            y: event.clientY,
+            moved: false,
+          }
+          return
+        }
+      }
+      if (
+        event.target instanceof Element &&
+        event.target.closest(
+          "button, input, textarea, video, [contenteditable], .studio-board-create-menu, .studio-board-results",
+        )
+      )
+        return
+      closeMenu()
+      if (!(event.target instanceof Element) || !event.target.closest(".studio-board-graph")) return
+      board.focus({ preventScroll: true })
+      if (event.button === 1) {
+        holdPan("middlePan")
+        return
+      }
+      if (panning() || event.button !== 0 || awaitingRecovery() || event.target.closest(".x6-node, .x6-edge")) return
+      graph?.disablePanning()
+      const bounds = board.getBoundingClientRect()
+      selectionStart = {
+        x: event.clientX - bounds.left,
+        y: event.clientY - bounds.top,
+        selectedIDs: event.shiftKey || event.ctrlKey || event.metaKey ? [...state.selectedIDs] : [],
+      }
+    }
+    const move = (event: PointerEvent) => {
+      if (drag && graph) {
+        if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) return
+        drag.moved = true
+        setState("draggingCard", true)
+        closeMenu()
+        const current = drag
+        current.positions.forEach((item) => {
+          const node = graph!.getCellById(item.id)
+          if (node?.isNode())
+            node.position(
+              item.x + (event.clientX - current.x) / graph!.zoom(),
+              item.y + (event.clientY - current.y) / graph!.zoom(),
+            )
+        })
+        const node = graph.getCellById(current.id)
+        if (node?.isNode() && node.getData()?.boardGroup)
+          node.position(
+            current.origin.x + (event.clientX - current.x) / graph.zoom(),
+            current.origin.y + (event.clientY - current.y) / graph.zoom(),
+          )
+        updateAnchor()
+        return
+      }
+      if (linking && graph) {
+        if (!linking.moved && Math.hypot(event.clientX - linking.x, event.clientY - linking.y) < 6) return
+        linking.moved = true
+        const point = graph.clientToLocal(event.clientX, event.clientY)
+        if (!linking.edge)
+          linking.edge = graph.addEdge({
+            ...edgeStyle,
+            source: graph.clientToLocal(linking.x, linking.y),
+            target: point,
+            attrs: {
+              line: {
+                stroke: "#2f6bff",
+                strokeWidth: 2,
+                strokeDasharray: "6 4",
+                sourceMarker: null,
+                targetMarker: { name: "circle", r: 5, fill: "white" },
+              },
+            },
+          })
+        linking.edge.setTarget(point)
+        board
+          .querySelectorAll(".studio-board-link-target")
+          .forEach((element) => element.classList.remove("studio-board-link-target"))
+        const target = linkTarget(event.clientX, event.clientY)
+        if (target) {
+          const direction = linkDirection(target)
+          if (!boardConnectionError(state.document, state.results, direction.input, direction.output, direction.role)) {
+            const element = graph.findViewByCell(target.id)?.container
+            element?.classList.add("studio-board-link-target")
+            element
+              ?.querySelector(".studio-board-card-title")
+              ?.setAttribute("data-link-hint", direction.input === target.id ? "松开后作为输入" : "松开后作为输出")
+          }
+        }
+        return
+      }
+      if (!selectionStart) return
+      const bounds = board.getBoundingClientRect()
+      const x = event.clientX - bounds.left
+      const y = event.clientY - bounds.top
+      if (!state.marquee && Math.hypot(x - selectionStart.x, y - selectionStart.y) < 4) return
+      setState("marquee", {
+        x: Math.min(selectionStart.x, x),
+        y: Math.min(selectionStart.y, y),
+        width: Math.abs(x - selectionStart.x),
+        height: Math.abs(y - selectionStart.y),
+      })
+    }
+    const up = (event: PointerEvent) => {
+      if (drag && graph) {
+        const current = drag
+        if (current.moved) {
+          const node = graph.getCellById(current.id)
+          if (node?.isNode())
+            graph.trigger("node:moved", { node, e: event, x: node.position().x, y: node.position().y })
+        }
+        drag = undefined
+      }
+      if (linking && graph) {
+        const target = linking.moved ? linkTarget(event.clientX, event.clientY) : undefined
+        const direction = target && linkDirection(target)
+        const link = linking
+        linking = undefined
+        board
+          .querySelectorAll(".studio-board-link-target")
+          .forEach((element) => element.classList.remove("studio-board-link-target"))
+        suppressClick = true
+        setTimeout(() => {
+          suppressClick = false
+        }, 0)
+        if (direction) {
+          if (link.edge) graph.removeCell(link.edge)
+          connect(direction.input, direction.output, direction.role)
+          return
+        }
+        const bounds = board.getBoundingClientRect()
+        if (
+          event.clientX < bounds.left ||
+          event.clientX > bounds.right ||
+          event.clientY < bounds.top ||
+          event.clientY > bounds.bottom ||
+          (event.target instanceof Element && event.target.closest(LINK_OVERLAYS))
+        ) {
+          if (link.edge) graph.removeCell(link.edge)
+          return
+        }
+        const node = graph.getCellById(link.id)
+        if (!node?.isNode()) return
+        const point = link.moved
+          ? { x: event.clientX, y: event.clientY }
+          : graph.localToClient(
+              link.side === "left" ? node.getBBox().x - 50 / state.zoom : node.getBBox().right + 50 / state.zoom,
+              node.getBBox().center.y,
+            )
+        temporaryEdge =
+          link.edge ??
+          graph.addEdge({
+            ...edgeStyle,
+            source: node.getBBox().center,
+            target: graph.clientToLocal(point.x, point.y),
+            attrs: {
+              line: {
+                stroke: "#2f6bff",
+                strokeWidth: 2,
+                strokeDasharray: "6 4",
+                sourceMarker: null,
+                targetMarker: { name: "circle", r: 5, fill: "white" },
+              },
+            },
+          })
+        if (!link.edge)
+          temporaryEdge.setSource({
+            x: link.side === "left" ? node.getBBox().left : node.getBBox().right,
+            y: node.getBBox().center.y,
+          })
+        openMenu(
+          point.x,
+          point.y,
+          link.id,
+          temporaryEdge.id,
+          link.side,
+          link.port === "lastFrame" ? "lastFrame" : link.port === "firstFrame" ? "firstFrame" : undefined,
+        )
+        return
+      }
+      endDrag()
+      if (event.button === 1) setState("middlePan", false)
+      updatePanning()
+      if (!selectionStart) return
+      const rect = state.marquee
+      const bounds = board.getBoundingClientRect()
+      if (rect)
+        setState("selectedIDs", [
+          ...new Set([
+            ...selectionStart.selectedIDs,
+            ...graph!
+              .getNodes()
+              .filter((node) => {
+                const box = graph!.localToClient(node.getBBox())
+                return (
+                  state.document.cards.some((card) => card.id === node.id) &&
+                  box.x < bounds.left + rect.x + rect.width &&
+                  box.y < bounds.top + rect.y + rect.height &&
+                  box.right > bounds.left + rect.x &&
+                  box.bottom > bounds.top + rect.y
+                )
+              })
+              .map((node) => node.id),
+          ]),
+        ])
+      selectionStart = undefined
+      graph?.enablePanning()
+      setTimeout(() => setState("marquee", undefined), 0)
+      updateAnchor()
+    }
+    const cancel = () => {
+      gesture = undefined
+      if (linking?.edge) graph?.removeCell(linking.edge)
+      linking = undefined
+      if (drag?.moved && graph) {
+        const node = graph.getCellById(drag.id)
+        if (node?.isNode())
+          graph.trigger("node:moved", {
+            node,
+            e: new MouseEvent("mouseup"),
+            x: node.position().x,
+            y: node.position().y,
+          })
+      }
+      drag = undefined
+      board
+        .querySelectorAll(".studio-board-link-target")
+        .forEach((element) => element.classList.remove("studio-board-link-target"))
+      // Release X6's mouse-based drag handlers when a pointer gesture is interrupted.
+      document.body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }))
+      endDrag()
+      selectionStart = undefined
+      setState("middlePan", false)
+      setState("spacePan", false)
+      setState("marquee", undefined)
+      updatePanning()
+    }
+    const keyup = (event: KeyboardEvent) => {
+      if ((event.code !== "Space" && event.key !== " ") || !state.spacePan) return
+      if (!state.middlePan) document.body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }))
+      setState("spacePan", false)
+      updatePanning()
+    }
+    board.addEventListener("pointerdown", down, true)
+    board.addEventListener("focusin", dismissDropdown, true)
+    document.addEventListener("pointermove", move)
+    document.addEventListener("pointerup", up, true)
+    document.addEventListener("pointercancel", cancel, true)
+    document.addEventListener("keyup", keyup, true)
+    window.addEventListener("blur", cancel)
+    const observer = new ResizeObserver(() => {
+      setState("size", { width: board.clientWidth, height: board.clientHeight })
+      updateAnchor()
+    })
+    observer.observe(board)
+    if (!props.demo || initialCard) void initialize()
+    board.focus({ preventScroll: true })
+    onCleanup(() => {
+      disposed = true
+      stopFlow()
+      observer.disconnect()
+      cancelAnimationFrame(frame)
+      cancelAnimationFrame(wheelFrame)
+      clearTimeout(saveTimer)
+      clearTimeout(noticeTimer)
+      timers.forEach(clearTimeout)
+      board.removeEventListener("wheel", surfaceWheel, true)
+      ;["gesturestart", "gesturechange", "gestureend"].forEach((type) => board.removeEventListener(type, pinch))
+      board.removeEventListener("pointerdown", down, true)
+      board.removeEventListener("focusin", dismissDropdown, true)
+      document.removeEventListener("pointermove", move)
+      document.removeEventListener("pointerup", up, true)
+      document.removeEventListener("pointercancel", cancel, true)
+      document.removeEventListener("keyup", keyup, true)
+      window.removeEventListener("blur", cancel)
+      graph?.dispose()
+      roots.forEach((dispose, id) => {
+        dispose()
+        hosts.delete(id)
+      })
+      roots.clear()
+    })
+  })
+  createEffect(() => {
+    clearTimeout(saveTimer)
+    if (awaitingRecovery()) return
+    state.document.cards
+      .filter((card) => card.kind === "video")
+      .forEach((card) => {
+        const mode =
+          (card.draft.references ?? []).some((reference) =>
+            boardReferenceActive(
+              card.kind,
+              card.draft.settings,
+              boardEdgeRole(card.kind, card.draft.settings, { role: reference.role, reference }),
+            ),
+          ) ||
+          card.draft.assets.some((asset) => boardReferenceActive(card.kind, card.draft.settings, asset.role)) ||
+          state.document.draftEdges.some(
+            (edge) =>
+              edge.targetID === card.id &&
+              boardReferenceActive(card.kind, card.draft.settings, boardEdgeRole(card.kind, card.draft.settings, edge)),
+          )
+            ? "first_last_frame"
+            : "text"
+        if (card.draft.settings.videoMode !== mode) draftSetting(card.id, "videoMode", mode)
+      })
+    if (state.ready && !state.recovery) writeBackup()
+    if (
+      !props.demo &&
+      state.ready &&
+      !awaitingRecovery() &&
+      (state.sessionID || state.document.cards.length > 0) &&
+      dirty() &&
+      !state.saveError &&
+      !state.saving &&
+      !operations.busy()
+    ) {
+      saveTimer = setTimeout(() => {
+        void save(false).catch(() => {})
+      }, 500)
+    }
+  })
+  createEffect(() => {
+    if (state.menuTab === "references" && !showMentionEntry()) {
+      setState("menuTab", "")
+      return
+    }
+    if (!state.menuTab || !selected()) return
+    queueMicrotask(updateDropdown)
+    const observer = new ResizeObserver(updateDropdown)
+    if (dropdown) observer.observe(dropdown)
+    onCleanup(() => observer.disconnect())
+  })
+  createEffect(() => updatePorts())
+  createEffect(() => {
+    const id = state.sessionID
+    if (id) props.onBusy?.(id, busy())
+  })
+  const latestSuccess = createMemo(
+    () =>
+      Object.values(state.results)
+        .filter((result) => result.status === "succeeded" && result.images.length)
+        .sort(
+          (a, b) => (b.completedAt ?? b.updatedAt ?? b.createdAt) - (a.completedAt ?? a.updatedAt ?? a.createdAt),
+        )[0],
+  )
+  createEffect(() => {
+    if (!props.onBoardThumbnail || !state.sessionID || !state.ready || awaitingRecovery()) return
+    const cover = selectBoardThumbnail(state.document, (id) => state.results[id])
+    const sessionID = state.sessionID
+    untrack(() => props.onBoardThumbnail?.(sessionID, cover))
+  })
+  createEffect(() => {
+    const cover = state.document.canvasCover
+    if (!state.sessionID) return
+    const card = cover && state.document.cards.find((card) => card.id === cover.cardID)
+    const media =
+      card &&
+      cover &&
+      boardMedia(card, state.results).find(
+        (ref) => ref.generationID === cover.generationID && ref.mediaID === cover.mediaID,
+      )?.media
+    if (!cover || media) props.onCanvasCover?.(state.sessionID, media)
+  })
+  createEffect(() => {
+    const result = latestSuccess()
+    if (state.sessionID && result && !state.document.canvasCover) props.onThumbnail?.(state.sessionID, result)
+  })
+
+  return (
+    <div
+      ref={board}
+      inert={state.exiting || state.undoing}
+      class="studio-board"
+      data-tool={panning() ? "pan" : "select"}
+      data-grabbing={state.middlePan ? "" : undefined}
+      data-dragging={state.draggingCard ? "" : undefined}
+      tabindex={-1}
+      aria-label="Studio 画布"
+      onKeyDown={(event) => {
+        if (state.undoing) return
+        if (state.fullscreenMedia || board.querySelector(".studio-video-player.fullscreen")) return
+        if (state.assetsOpen) {
+          if (event.key === "Escape") setState("assetsOpen", false)
+          return
+        }
+        if (awaitingRecovery()) return
+        if (event.key === "Escape" && state.menuTab) {
+          setState("menuTab", "")
+          event.stopPropagation()
+          return
+        }
+        if (
+          event.isComposing ||
+          (event.target instanceof Element &&
+            event.target.closest(
+              "textarea, input, select, [contenteditable]:not([contenteditable=false]), [role=textbox]",
+            ))
+        )
+          return
+        if (event.key === "Escape") {
+          if (state.context) {
+            setState("context", undefined)
+            return
+          }
+          changeTool(state.tool)
+          setState("resultsCardID", "")
+          select("")
+        }
+        if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+          const key = event.key.toLowerCase()
+          if (["c", "v", "z"].includes(key)) {
+            event.preventDefault()
+            event.stopPropagation()
+            if (key === "c") copySelection()
+            if (key === "v") paste()
+            if (key === "z" && !event.shiftKey) void undo()
+            return
+          }
+        }
+        if ((event.ctrlKey || event.metaKey) && !event.altKey && ["+", "=", "-"].includes(event.key)) {
+          event.preventDefault()
+          event.stopPropagation()
+          changeZoom(event.key === "-" ? "out" : "in")
+          return
+        }
+        if (!event.ctrlKey && !event.metaKey && !event.altKey && (event.code === "Space" || event.key === " ")) {
+          if (event.target instanceof Element && event.target.closest("button, video, [role=menu]")) return
+          event.preventDefault()
+          holdPan("spacePan")
+          return
+        }
+        if (event.key === "Delete" || event.key === "Backspace") {
+          if (panning()) return
+          event.preventDefault()
+          deleteSelection()
+        }
+      }}
+    >
+      <div ref={canvas} class="studio-board-graph" />
+      <Show when={state.selectedIDs.length > 1 && !state.selectedGroupID}>
+        <div
+          class="studio-board-selection-box"
+          style={{
+            left: `${selectionRect().left}px`,
+            top: `${selectionRect().top}px`,
+            width: `${selectionRect().width}px`,
+            height: `${selectionRect().height}px`,
+          }}
+        />
+      </Show>
+      <Show when={state.selectedIDs.length > 1 || state.selectedGroupID}>
+        <div
+          class="studio-board-selection-tools"
+          role="toolbar"
+          aria-label="选区操作"
+          style={{ left: `${selectionAnchor().left}px`, top: `${selectionAnchor().top}px` }}
+        >
+          <button
+            type="button"
+            disabled={awaitingRecovery()}
+            onClick={() => (state.selectedGroupID ? ungroup() : groupSelection())}
+          >
+            <StudioBoardIcon name="group" />
+            {state.selectedGroupID ? "解除编组" : "创建编组"}
+          </button>
+          <span role="separator" />
+          <button
+            type="button"
+            disabled={awaitingRecovery()}
+            aria-haspopup="menu"
+            aria-expanded={state.layoutMenu}
+            onClick={() => {
+              setState("layoutMenu", (value) => !value)
+              if (state.layoutMenu)
+                queueMicrotask(() =>
+                  board.querySelector<HTMLButtonElement>(".studio-board-layout-menu button")?.focus(),
+                )
+            }}
+          >
+            <StudioBoardIcon name="arrange" />
+            <span>整理</span>
+            <StudioBoardIcon name="chevron" size={11} />
+          </button>
+          <Show when={state.layoutMenu}>
+            <div
+              class="studio-board-layout-menu"
+              role="menu"
+              aria-label="整理选区"
+              onKeyDown={(event) => menuKeydown(event, event.currentTarget, () => setState("layoutMenu", false))}
+            >
+              <button type="button" role="menuitem" onClick={() => arrange("horizontal")}>
+                <StudioBoardIcon name="horizontal" size={13} />
+                水平排列
+              </button>
+              <button type="button" role="menuitem" onClick={() => arrange("vertical")}>
+                <StudioBoardIcon name="vertical" size={13} />
+                垂直排列
+              </button>
+            </div>
+          </Show>
+        </div>
+      </Show>
+      <Show when={state.renameGroupID}>
+        <input
+          class="studio-board-group-name"
+          aria-label="编组名称"
+          maxlength={BOARD_TITLE_LIMIT}
+          value={state.groupTitle}
+          style={{
+            left: `${groupNameAnchor().left}px`,
+            top: `${groupNameAnchor().top}px`,
+            transform: `scale(${state.zoom})`,
+            "transform-origin": "top left",
+          }}
+          onInput={(event) => setState("groupTitle", event.currentTarget.value)}
+          onBlur={() => {
+            if (!state.renameGroupID) return
+            const title = state.groupTitle.trim().slice(0, BOARD_TITLE_LIMIT)
+            if (title)
+              change(() => setState("document", "groups", (group) => group.id === state.renameGroupID, "title", title))
+            setState("renameGroupID", "")
+          }}
+          onKeyDown={(event) => {
+            if (event.isComposing) return
+            if (event.key === "Enter") event.currentTarget.blur()
+            if (event.key === "Escape") {
+              event.stopPropagation()
+              setState("renameGroupID", "")
+            }
+          }}
+        />
+      </Show>
+      <Show when={state.context}>
+        {(context) => (
+          <div
+            class="studio-board-context"
+            role="menu"
+            aria-label="画布操作"
+            style={{ left: `${context().x}px`, top: `${context().y}px` }}
+            onPointerDown={(event) => event.stopPropagation()}
+            onKeyDown={(event) => {
+              if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return
+              event.preventDefault()
+              const buttons = Array.from(
+                event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
+              )
+              const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
+              buttons[
+                event.key === "Home"
+                  ? 0
+                  : event.key === "End"
+                    ? buttons.length - 1
+                    : (index + (event.key === "ArrowUp" ? buttons.length - 1 : 1)) % buttons.length
+              ]?.focus()
+            }}
+          >
+            <For
+              each={[
+                { label: "复制", shortcut: `${modifier}C`, disabled: !state.selectedIDs.length, action: copySelection },
+                {
+                  label: "粘贴",
+                  shortcut: `${modifier}V`,
+                  disabled: !clipboard,
+                  action: () => paste(context().blank ? context().point : undefined),
+                },
+                {
+                  label: "设置为封面",
+                  shortcut: "",
+                  divider: true,
+                  disabled:
+                    !selected() || selected()?.kind !== "image" || !boardDisplayedMedia(selected()!, state.results),
+                  action: setCanvasCover,
+                },
+                {
+                  label: "下载",
+                  shortcut: "",
+                  disabled: !state.selectedIDs.some((id) => {
+                    const card = state.document.cards.find((card) => card.id === id)
+                    return card && boardDisplayedMedia(card, state.results)
+                  }),
+                  action: () => void downloadSelection(),
+                },
+                {
+                  label: "撤销",
+                  shortcut: `${modifier}Z`,
+                  divider: true,
+                  disabled: !state.historyCount || busy() || state.undoing,
+                  action: () => void undo(),
+                },
+                {
+                  label: "删除",
+                  shortcut: "⌫",
+                  disabled: !state.selectedIDs.length || state.undoing,
+                  action: deleteSelection,
+                },
+              ]}
+            >
+              {(item) => (
+                <>
+                  <Show when={item.divider}>
+                    <hr />
+                  </Show>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    classList={{ danger: item.label === "删除" }}
+                    disabled={item.disabled || awaitingRecovery()}
+                    onClick={item.action}
+                  >
+                    <svg
+                      viewBox="0 0 24 24"
+                      width="14"
+                      height="14"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.7"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d={
+                          item.label === "复制"
+                            ? "M8 8h12v12H8z M4 16V4h12"
+                            : item.label === "粘贴"
+                              ? "M8 5H5v16h14V5h-3 M8 3h8v5H8z"
+                              : item.label === "设置为封面"
+                                ? "M3 4h18v16H3z M3 16l6-6 5 5 3-3 4 4"
+                                : item.label === "下载"
+                                  ? "M12 3v13 M7 11l5 5 5-5 M4 20h16"
+                                  : item.label === "撤销"
+                                    ? "M8 4L3 9l5 5 M3 9h10a7 7 0 017 7v3"
+                                    : "M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13"
+                        }
+                      />
+                    </svg>
+                    <span>{item.label}</span>
+                    <kbd>{item.shortcut}</kbd>
+                  </button>
+                </>
+              )}
+            </For>
+          </div>
+        )}
+      </Show>
+      <header class="studio-board-header">
+        <StudioBoardHeader
+          title={props.title ?? (props.demo ? "演示画布" : "未命名画布")}
+          sessionID={state.sessionID}
+          status={
+            state.saveError ||
+            (state.uploadingImages
+              ? "上传中…"
+              : state.saving
+                ? "保存中…"
+                : state.sessionID
+                  ? dirty()
+                    ? "未保存"
+                    : "已保存"
+                  : "尚未保存")
+          }
+          pending={dirty() || state.uploadingImages || state.saving || !state.sessionID}
+          failed={!!state.saveError}
+          disabled={state.exiting}
+          thumbnails={props.thumbnails}
+          mediaURL={mediaURL}
+          loadSessions={props.loadSessions}
+          loadThumbnails={props.loadThumbnails}
+          onSelect={
+            !props.demo && props.onSelectSession
+              ? (id) => {
+                  if (id === state.sessionID && id) return
+                  leave(() => props.onSelectSession?.(id))
+                }
+              : undefined
+          }
+          onRename={rename}
+          onExit={() => leave(props.onExit)}
+          onSave={() => void save().catch(() => {})}
+        />
+        <div class="studio-board-save" classList={{ "has-error": !!state.saveError }}>
+          <span>
+            {props.demo
+              ? "模拟生成 · 退出或刷新后不保留内容"
+              : state.saveError ||
+                (state.uploadingImages
+                  ? "上传中…"
+                  : state.saving
+                    ? "保存中…"
+                    : state.sessionID
+                      ? dirty()
+                        ? "未保存"
+                        : "已保存"
+                      : "尚未保存")}
+          </span>
+          <Show when={!props.demo}>
+            <button
+              type="button"
+              disabled={!state.ready || awaitingRecovery() || state.saving || busy()}
+              onClick={() => void save().catch(() => {})}
+            >
+              {state.saveError ? "重试保存" : "保存"}
+            </button>
+          </Show>
+          <Show
+            when={
+              state.saveError ||
+              Object.values(operations.state).some((operation) => operation === "unknown" || operation === "rebooting")
+            }
+          >
+            <button
+              type="button"
+              onClick={() => {
+                void reload(true)
+              }}
+            >
+              重新加载
+            </button>
+          </Show>
+        </div>
+      </header>
+      <Show when={state.recovery && state.ready && !state.loading && !state.error}>
+        <div class="studio-board-recovery" role="status">
+          发现本地未保存的修改，恢复输入与布局时保留服务端任务结果
+          <button
+            type="button"
+            onClick={() => {
+              const document = boardDocumentSnapshot(JSON.parse(state.recovery))
+              setState("document", normalizeBoardDraft(recoverBoardDraft(state.document, document)))
+              setState("recovery", "")
+              rebuild()
+            }}
+          >
+            恢复草稿
+          </button>
+          <button type="button" onClick={() => setState("recovery", "")}>
+            保留服务端版本
+          </button>
+        </div>
+      </Show>
+      <Show when={state.initializing || state.loading || state.error}>
+        <div class="studio-board-loading" role="status">
+          {state.error || "正在加载画板…"}
+          <Show when={state.error}>
+            <button type="button" onClick={() => void (state.ready ? reload() : initialize())}>
+              重试
+            </button>
+          </Show>
+        </div>
+      </Show>
+      <StudioBoardTools
+        tool={panning() ? "pan" : "select"}
+        disabled={!state.ready || awaitingRecovery() || state.uploadingImages}
+        uploadDisabled={busy() || state.exiting || !!state.saveError}
+        onUpload={pickBoardUpload}
+        onAssets={() => void openAssetLibrary()}
+        videoDisabled={!!props.demo || !studioPermissionState.video}
+        videoHint={
+          props.demo ? "演示模式暂不支持视频" : !studioPermissionState.video ? "暂无视频生成权限" : "新建视频卡片"
+        }
+        onSelect={changeTool}
+        onImage={() => addCard()}
+        onVideo={() => addCard("video")}
+      />
+      <Show when={!state.initializing && !state.loading && !state.error && !state.document.cards.length}>
+        <div class="studio-board-empty">
+          <span>✧ 双击画布开启创作</span>
+        </div>
+      </Show>
+      <Show when={state.menu}>
+        {(menu) => (
+          <div
+            class="studio-board-create-menu"
+            role="menu"
+            aria-label="添加节点"
+            style={{ left: `${menu().x}px`, top: `${menu().y}px` }}
+            onPointerDown={(event) => event.stopPropagation()}
+            onKeyDown={(event) => menuKeydown(event, event.currentTarget, closeMenu)}
+          >
+            <div class="studio-board-create-menu-title" role="presentation">
+              添加节点
+            </div>
+            <button type="button" role="menuitem" onClick={() => addCard("image", true)}>
+              <span class="studio-board-create-menu-icon" aria-hidden="true">
+                <img src="/studio/board-menu-image.svg" alt="" draggable={false} />
+              </span>
+              图片生成
+            </button>
+            <Show when={!props.demo && studioPermissionState.video && !(menu().sourceID && menu().side === "left")}>
+              <button type="button" role="menuitem" onClick={() => addCard("video", true)}>
+                <span class="studio-board-create-menu-icon" aria-hidden="true">
+                  <img src="/studio/board-menu-video.svg" alt="" draggable={false} />
+                </span>
+                视频生成
+              </button>
+            </Show>
+            <Show when={!menu().sourceID}>
+              <div class="studio-board-create-menu-title">添加素材</div>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  uploadPoint = menu().point
+                  pickBoardUpload()
+                }}
+              >
+                <span class="studio-board-create-menu-icon" aria-hidden="true">
+                  <img src="/studio/board-tool-upload.svg" alt="" />
+                </span>
+                本地上传
+              </button>
+              <button type="button" role="menuitem" onClick={() => void openAssetLibrary(menu().point)}>
+                <span class="studio-board-create-menu-icon" aria-hidden="true">
+                  <img src="/studio/board-tool-assets.svg" alt="" />
+                </span>
+                资产库
+              </button>
+            </Show>
+            <div class="studio-board-create-menu-end" aria-hidden="true" />
+          </div>
+        )}
+      </Show>
+      <Show when={selected()}>
+        {(card) => (
+          <Show
+            when={
+              !locked(card()) &&
+              (!boardFailed(current(card())) ||
+                state.historyCoverIDs.includes(card().id) ||
+                state.suppressedFailureIDs.includes(card().currentGenerationID ?? "")) &&
+              boardMedia(card(), state.results).length > 0
+            }
+          >
+            <StudioBoardMediaToolbar
+              kind={card().kind}
+              anchor={state.mediaToolbarAnchor}
+              hidden={state.draggingCard}
+              onDownload={() => void downloadMedia(card())}
+              regenerateBlocked={
+                !!card().uploadedImage ||
+                !!card().mediaSource ||
+                busy() ||
+                editingBlocked(card()) ||
+                !!state.saveError ||
+                !card().taskLinks.some((link) => link.generationID === boardCardMediaRef(card())?.generationID)
+              }
+              onRegenerate={() => regenerate(card())}
+              videoActive={state.video?.cardID === card().id}
+              videoBlocked={
+                !!props.demo ||
+                busy() ||
+                editingBlocked(card()) ||
+                !!state.saveError ||
+                studioPermissionState.status !== "ready" ||
+                !studioPermissionState.video
+              }
+              onVideo={toggleVideo}
+              upscaleActive={state.upscaleCardID === card().id}
+              upscaleBlocked={editingBlocked(card())}
+              onUpscale={toggleUpscale}
+              cutoutActive={state.cutoutCardID === card().id}
+              cutoutBlocked={busy() || editingBlocked(card()) || !!state.saveError}
+              onCutout={() => generateDerived("image.cutout")}
+              inpaintActive={state.inpaint?.cardID === card().id}
+              inpaintBlocked={busy() || editingBlocked(card()) || !!state.saveError}
+              onInpaint={toggleInpaint}
+              outpaintActive={state.outpaint?.cardID === card().id}
+              outpaintBlocked={busy() || editingBlocked(card()) || !!state.saveError}
+              onOutpaint={toggleOutpaint}
+            />
+          </Show>
+        )}
+      </Show>
+      <Show when={selected() && state.upscaleCardID === selected()!.id}>
+        <StudioBoardUpscale
+          anchor={state.anchor}
+          mode={state.upscaleMode}
+          hidden={state.draggingCard}
+          blocked={busy() || awaitingRecovery() || !!state.saveError}
+          preparing={state.derivedPreparing}
+          onMode={(mode) => setState("upscaleMode", mode)}
+          onGenerate={() => generateDerived("image.upscale")}
+        />
+      </Show>
+      <Show when={selected() && state.inpaint?.cardID === selected()!.id}>
+        <StudioBoardInpaint
+          anchor={state.inpaintAnchor}
+          drawing={inpaintDrawing}
+          mode={state.inpaintMode}
+          brushSize={state.inpaintBrush}
+          prompt={state.inpaintPrompt}
+          hidden={state.draggingCard}
+          blocked={busy() || awaitingRecovery() || !!state.saveError}
+          preparing={state.derivedPreparing}
+          error={state.inpaintError}
+          onMode={(mode) => setState("inpaintMode", mode)}
+          onBrush={(size) => setState("inpaintBrush", size)}
+          onPrompt={(prompt) => setState("inpaintPrompt", prompt)}
+          onCancel={() => setState("inpaint", undefined)}
+          onGenerate={generateInpaint}
+        />
+      </Show>
+      <Show when={state.video} keyed>
+        {(video) => (
+          <StudioBoardVideo
+            source={video.source}
+            anchor={state.anchor}
+            hidden={state.draggingCard}
+            blocked={busy() || awaitingRecovery() || !!state.saveError || state.exiting}
+            canGenerate={studioPermissionState.status === "ready" && studioPermissionState.video}
+            bounds={() => board}
+            mediaURL={mediaURL}
+            onUpload={uploadVideoFiles}
+            onGenerate={generateVideo}
+            onError={notify}
+            onRetryPermission={props.onRetryPermission}
+          />
+        )}
+      </Show>
+      {/* Keep card identity stable while popup cleanup commits its local inputs. */}
+      <Show
+        when={
+          material() &&
+          selected() &&
+          !state.resultsCardID &&
+          !state.video &&
+          !state.inpaint &&
+          !state.outpaint &&
+          !state.upscaleCardID &&
+          !state.cutoutCardID
+            ? selected()
+            : undefined
+        }
+        keyed
+      >
+        {(source) => (
+          <StudioBoardComposer
+            card={material()!}
+            document={state.document}
+            references={materialReferences()}
+            anchor={state.anchor}
+            hidden={state.draggingCard}
+            blocked={editingBlocked(source)}
+            canGenerate={
+              !!material()?.draft.prompt.trim() && !busy() && !state.saveError && materialReferences().length > 0
+            }
+            menusBlocked={awaitingRecovery()}
+            menuTab={state.menuTab}
+            showMentionEntry={isSeedreamStyleModel(material()!.draft.settings.styleModel)}
+            demo={props.demo}
+            mediaURL={mediaURL}
+            elements={{
+              composer: (element) => {
+                composer = element
+                updateAnchor()
+              },
+              uploadInput: (element) => {
+                uploadInput = element
+              },
+              dropdown: (element) => {
+                dropdown = element
+              },
+              menuButton: (tab, element) => menuButtons.set(tab, element),
+            }}
+            onUpload={(files) => void uploadMaterial(files)}
+            onDropUpload={(files) => void uploadMaterial(files)}
+            onPickUpload={pickUpload}
+            onSwapFrames={() => {}}
+            onRemoveReference={(reference) => {
+              if (reference.sourceID === source.id) {
+                notify("此素材是续创来源，将保留为参考图")
+                return
+              }
+              materialDraft({
+                ...material()!.draft,
+                assets: material()!.draft.assets.filter((asset) => asset.id !== reference.mediaID),
+              })
+            }}
+            onPrompt={(prompt) => materialDraft({ ...material()!.draft, prompt })}
+            onMenuTab={(tab) => setState("menuTab", tab)}
+            onStyleModel={(styleModel) => {
+              materialDraft({
+                ...material()!.draft,
+                settings: normalizeBoardSettings({ ...material()!.draft.settings, styleModel }),
+              })
+              setState("menuTab", "")
+            }}
+            onSetting={(key, value) =>
+              materialDraft({ ...material()!.draft, settings: { ...material()!.draft.settings, [key]: value } })
+            }
+            onMention={(index) =>
+              materialDraft({ ...material()!.draft, prompt: `${material()!.draft.prompt} @参考图${index + 1} ` })
+            }
+            onGenerate={continueMaterial}
+            onRetryPermission={props.onRetryPermission}
+          />
+        )}
+      </Show>
+      <Show when={selected() && state.outpaint?.cardID === selected()!.id}>
+        <StudioBoardOutpaint
+          anchor={state.outpaintAnchor}
+          editor={outpaintEditor}
+          prompt={state.outpaintPrompt}
+          hidden={state.draggingCard}
+          blocked={busy() || awaitingRecovery() || !!state.saveError}
+          preparing={state.derivedPreparing}
+          error={state.outpaintError}
+          onPrompt={(prompt) => setState("outpaintPrompt", prompt)}
+          onCancel={() => setState("outpaint", undefined)}
+          onGenerate={generateOutpaint}
+        />
+      </Show>
+      <Show
+        when={
+          selected() &&
+          !selected()!.uploadedImage &&
+          !selected()!.mediaSource &&
+          !selected()!.operation &&
+          state.upscaleCardID !== selected()!.id &&
+          state.cutoutCardID !== selected()!.id &&
+          state.inpaint?.cardID !== selected()!.id &&
+          state.outpaint?.cardID !== selected()!.id &&
+          state.video?.cardID !== selected()!.id
+            ? selected()
+            : undefined
+        }
+        keyed
+      >
+        {(card) => (
+          <StudioBoardComposer
+            card={card}
+            document={state.document}
+            references={references()}
+            currentImage={card.kind === "image" ? boardDisplayedMedia(card, state.results)?.remoteUrl ?? boardDisplayedMedia(card, state.results)?.url : undefined}
+            onUseCurrentImage={() => {
+              if (!editingBlocked(card))
+                setState("document", "cards", (item) => item.id === card.id, "draft", "references", undefined)
+            }}
+            anchor={state.anchor}
+            hidden={state.draggingCard || state.resultsCardID === card.id}
+            blocked={editingBlocked(card)}
+            canGenerate={
+              !!card.draft.prompt.trim() &&
+              !busy() &&
+              state.ready &&
+              !awaitingRecovery() &&
+              !state.saveError &&
+              !referenceWarning(card)
+            }
+            notice={referenceWarning(card)}
+            menusBlocked={awaitingRecovery()}
+            menuTab={state.menuTab}
+            showMentionEntry={showMentionEntry()}
+            demo={props.demo}
+            mediaURL={mediaURL}
+            elements={{
+              composer: (element) => {
+                composer = element
+                updateAnchor()
+              },
+              uploadInput: (element) => {
+                uploadInput = element
+              },
+              dropdown: (element) => {
+                dropdown = element
+              },
+              menuButton: (tab, element) => menuButtons.set(tab, element),
+            }}
+            onUpload={(files) => void upload(files)}
+            onDropUpload={(files, role) => {
+              uploadRole = role
+              uploadCardID = card.id
+              void upload(files)
+            }}
+            onPickUpload={pickUpload}
+            onSwapFrames={() => swapVideoFrames(card)}
+            onRemoveReference={(reference) => {
+              if (editingBlocked(card)) return
+              const edge = state.document.draftEdges.find(
+                (item) =>
+                  item.targetID === card.id &&
+                  item.sourceID === reference.sourceID &&
+                  boardEdgeRole(card.kind, card.draft.settings, item) === reference.role,
+              )
+              if (edge) removeEdge(edge.id)
+              setState(
+                "document",
+                "cards",
+                (item) => item.id === card.id,
+                "draft",
+                "references",
+                (items) =>
+                  items?.filter(
+                    (item) =>
+                      item.sourceID !== reference.sourceID ||
+                      item.generationID !== reference.generationID ||
+                      item.mediaID !== reference.mediaID ||
+                      boardEdgeRole(card.kind, card.draft.settings, { role: item.role, reference: item }) !==
+                        reference.role,
+                  ) ?? (reference.sourceID === card.id ? [] : undefined),
+              )
+              if (reference.sourceID.startsWith("upload:"))
+                setState(
+                  "document",
+                  "cards",
+                  (item) => item.id === card.id,
+                  "draft",
+                  "assets",
+                  (assets) => assets.filter((asset) => asset.id !== reference.mediaID),
+                )
+            }}
+            onPrompt={(value) => {
+              if (!editingBlocked(card))
+                setState("document", "cards", (item) => item.id === card.id, "draft", "prompt", value)
+            }}
+            onMenuTab={(tab) => setState("menuTab", tab)}
+            onStyleModel={(value) => {
+              if (editingBlocked(card)) return
+              setState(
+                "document",
+                "cards",
+                (item) => item.id === card.id,
+                "draft",
+                "settings",
+                reconcileStore(normalizeBoardSettings({ ...card.draft.settings, styleModel: value })),
+              )
+              setState("menuTab", "")
+            }}
+            onSetting={(key, value) => draftSetting(card.id, key, value)}
+            onMention={(index) => {
+              if (editingBlocked(card)) return
+              setState(
+                "document",
+                "cards",
+                (item) => item.id === card.id,
+                "draft",
+                "prompt",
+                (text) => `${text}${text ? " " : ""}@参考图${index + 1} `,
+              )
+              setState("menuTab", "")
+            }}
+            onGenerate={() => void generate()}
+            onRetryPermission={props.onRetryPermission}
+          />
+        )}
+      </Show>
+      <Show when={state.resultsCardID}>
+        {(id) => {
+          const card = () => state.document.cards.find((item) => item.id === id())
+          return (
+            <Show when={card()}>
+              {(item) => (
+                <StudioBoardResults
+                  card={item()}
+                  cards={state.document.cards}
+                  results={state.results}
+                  inspectGenerationID={state.inspectGenerationID}
+                  suppressedFailureIDs={state.suppressedFailureIDs}
+                  blocked={awaitingRecovery()}
+                  anchor={{
+                    left: Math.max(
+                      16,
+                      Math.min(state.size.width - 476, state.anchor.left + state.anchor.width / 2 - 230),
+                    ),
+                    top: Math.max(76, Math.min(state.size.height - 230, state.anchor.top + 4)),
+                    maxHeight: Math.max(
+                      160,
+                      state.size.height - Math.max(76, Math.min(state.size.height - 230, state.anchor.top + 4)) - 16,
+                    ),
+                  }}
+                  onAdd={(refs) => addResults(item(), refs)}
+                  onDownload={(refs) => {
+                    void downloadSelection(
+                      refs.map((ref) => ({
+                        ...newBoardCard(crypto.randomUUID(), item().kind),
+                        mediaSource: {
+                          sourceID: item().id,
+                          generationID: ref.generationID,
+                          mediaID: ref.mediaID,
+                          title: item().title,
+                          image: ref.media.remoteUrl ?? ref.media.url,
+                          role: "reference",
+                        },
+                      })),
+                    )
+                  }}
+                  mediaURL={mediaURL}
+                  onClose={() => setState("resultsCardID", "")}
+                  onInspect={(generationID) => setState("inspectGenerationID", generationID)}
+                  onPreview={(media) => {
+                    board.querySelectorAll("video").forEach((video) => video.pause())
+                    setState("fullscreenMedia", media)
+                  }}
+                  onCover={(cover) => {
+                    if (awaitingRecovery()) return
+                    setState("historyCoverIDs", (ids) => [...ids.filter((id) => id !== item().id), item().id])
+                    change(() => editCard(item().id, { cover, preview: cover }))
+                  }}
+                />
+              )}
+            </Show>
+          )
+        }}
+      </Show>
+      <Show when={state.assetsOpen}>
+        <div
+          class="studio-board-assets-overlay"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setState("assetsOpen", false)
+          }}
+        >
+          <section
+            ref={assetsPanel}
+            tabindex={-1}
+            class="studio-board-assets"
+            role="dialog"
+            aria-modal="true"
+            aria-label="资产库"
+          >
+            <header>
+              <strong>资产库</strong>
+              <span>从最近生成的图片中添加素材</span>
+              <button type="button" aria-label="关闭资产库" onClick={() => setState("assetsOpen", false)}>
+                ×
+              </button>
+            </header>
+            <Show when={state.assetsError}>
+              <p role="alert">
+                {state.assetsError}{" "}
+                <button type="button" onClick={() => void openAssetLibrary()}>
+                  重试
+                </button>
+              </p>
+            </Show>
+            <div class="studio-board-assets-grid">
+              <For each={state.assets}>
+                {(item) => (
+                  <button
+                    type="button"
+                    disabled={state.assetsLoading || busy()}
+                    aria-label="添加素材图片"
+                    onClick={() => void importAsset(item)}
+                  >
+                    <img src={mediaURL(item.thumbnailUrl ?? item.url)} alt="素材图片" loading="lazy" />
+                  </button>
+                )}
+              </For>
+            </div>
+            <Show when={state.assetsLoading}>
+              <p role="status">正在加载素材…</p>
+            </Show>
+            <Show when={!state.assetsLoading && !state.assets.length && !state.assetsError}>
+              <p>暂无图片素材，可通过本地上传添加。</p>
+            </Show>
+            <Show when={state.assetsCursor}>
+              <button
+                type="button"
+                disabled={state.assetsLoading}
+                onClick={() => void openAssetLibrary(undefined, true)}
+              >
+                加载更多
+              </button>
+            </Show>
+          </section>
+        </div>
+      </Show>
+      <Show when={state.fullscreenMedia} keyed>
+        {(media) => (
+          <Show
+            when={media.kind === "video"}
+            fallback={
+              <StudioFullscreenImage
+                src={mediaURL(originalMediaSrc(media)) ?? ""}
+                mount={() => board}
+                onClose={() => setState("fullscreenMedia", undefined)}
+              />
+            }
+          >
+            <StudioVideoPlayer
+              src={mediaURL(originalMediaSrc(media)) ?? ""}
+              poster={mediaURL(media.thumbnailUrl)}
+              mount={() => board}
+              inline
+              initialFullscreen
+              onExitFullscreen={() => setState("fullscreenMedia", undefined)}
+            />
+          </Show>
+        )}
+      </Show>
+      <Show when={state.marquee}>
+        {(rect) => (
+          <div
+            class="studio-board-marquee"
+            style={{
+              left: `${rect().x}px`,
+              top: `${rect().y}px`,
+              width: `${rect().width}px`,
+              height: `${rect().height}px`,
+            }}
+          />
+        )}
+      </Show>
+      <Show when={state.guides.x !== undefined}>
+        <div class="studio-board-guide vertical" style={{ left: `${state.guides.x}px` }} />
+      </Show>
+      <Show when={state.guides.y !== undefined}>
+        <div class="studio-board-guide horizontal" style={{ top: `${state.guides.y}px` }} />
+      </Show>
+      <Show when={state.notice}>
+        <div class="studio-board-notice" role="status">
+          {state.notice}
+        </div>
+      </Show>
+      <input
+        ref={boardUploadInput!}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        multiple
+        hidden
+        aria-label="上传画布图片"
+        onChange={(event) => {
+          const files = Array.from(event.currentTarget.files ?? [])
+          event.currentTarget.value = ""
+          void uploadImages(files)
+        }}
+      />
+      <footer class="studio-board-footer">
+        <div
+          ref={zoomTools}
+          class="studio-board-zoom"
+          onKeyDown={(event) => {
+            if (!state.zoomMenu) return
+            if (event.key === "Escape") {
+              event.preventDefault()
+              event.stopPropagation()
+              setState("zoomMenu", false)
+              zoomTrigger.focus({ preventScroll: true })
+              return
+            }
+            if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return
+            event.preventDefault()
+            event.stopPropagation()
+            const buttons = Array.from(
+              zoomTools.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'),
+            )
+            const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
+            buttons[
+              event.key === "Home"
+                ? 0
+                : event.key === "End"
+                  ? buttons.length - 1
+                  : event.key === "ArrowUp"
+                    ? index < 0
+                      ? buttons.length - 1
+                      : (index + buttons.length - 1) % buttons.length
+                    : (index + 1) % buttons.length
+            ]?.focus()
+          }}
+        >
+          <Show when={state.zoomMenu}>
+            <div id={zoomMenuID} class="studio-board-zoom-menu" role="menu" aria-label="画布缩放选项">
+              <button
+                type="button"
+                role="menuitem"
+                disabled={state.zoom >= BOARD_MAX_ZOOM}
+                onClick={() => changeZoom("in")}
+              >
+                <span>放大</span>
+                <kbd>{modifier} +</kbd>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={state.zoom <= BOARD_MIN_ZOOM}
+                onClick={() => changeZoom("out")}
+              >
+                <span>缩小</span>
+                <kbd>{modifier} -</kbd>
+              </button>
+              <button type="button" role="menuitem" onClick={() => changeZoom("fit")}>
+                显示画布所有元素
+              </button>
+              <div class="studio-board-zoom-menu-divider" role="separator" />
+              {[0.5, 1, 2].map((zoom) => (
+                <button type="button" role="menuitem" onClick={() => changeZoom(zoom)}>
+                  缩放至{zoom * 100}%
+                </button>
+              ))}
+            </div>
+          </Show>
+          <div class="studio-board-zoom-controls" role="group" aria-label="画布缩放">
+            <button
+              type="button"
+              aria-label="小地图"
+              title="小地图"
+              aria-pressed={state.mini}
+              onClick={() => setState("mini", (value) => !value)}
+            >
+              <svg
+                viewBox="0 0 24 24"
+                width="16"
+                height="16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="m3 5 6-2 6 2 6-2v16l-6 2-6-2-6 2zM9 3v16M15 5v16" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              aria-label="缩小画布"
+              title="缩小画布"
+              disabled={awaitingRecovery() || state.zoom <= BOARD_MIN_ZOOM}
+              onClick={() => changeZoom("out")}
+            >
+              <img src="/studio/board-zoom-out.svg" alt="" draggable={false} />
+            </button>
+            <span class="studio-board-zoom-divider" aria-hidden="true" />
+            <button
+              ref={zoomTrigger}
+              type="button"
+              class="studio-board-zoom-percentage"
+              aria-label="缩放选项"
+              title="缩放选项"
+              aria-haspopup="menu"
+              aria-expanded={state.zoomMenu}
+              aria-controls={zoomMenuID}
+              disabled={awaitingRecovery()}
+              onClick={() => {
+                closeMenu()
+                setState("menuTab", "")
+                setState("zoomMenu", (open) => !open)
+              }}
+            >
+              {Math.round(state.zoom * 100)}%
+            </button>
+            <span class="studio-board-zoom-divider" aria-hidden="true" />
+            <button
+              type="button"
+              aria-label="放大画布"
+              title="放大画布"
+              disabled={awaitingRecovery() || state.zoom >= BOARD_MAX_ZOOM}
+              onClick={() => changeZoom("in")}
+            >
+              <img src="/studio/board-zoom-in.svg" alt="" draggable={false} />
+            </button>
+          </div>
+        </div>
+        <Show when={state.mini}>
+          <div class="studio-board-minimap" aria-label="画布小地图">
+            <svg viewBox={`${minimap().x} ${minimap().y} ${minimap().width} ${minimap().height}`} aria-hidden="true">
+              <For each={minimap().cards}>
+                {(card) => <rect x={card.x} y={card.y} width={card.width} height={card.height} rx={6} fill="#e3e6ec" />}
+              </For>
+              <rect
+                x={minimap().view.x}
+                y={minimap().view.y}
+                width={minimap().view.width}
+                height={minimap().view.height}
+                fill="none"
+                stroke="#2f6bff"
+                stroke-width={1.5}
+                vector-effect="non-scaling-stroke"
+              />
+            </svg>
+          </div>
+        </Show>
+        <span class="studio-board-help">
+          按住空格或中键平移 · 滚轮 / 触控板平移 · 拖动空白框选 · Ctrl / ⌘ + 滚轮缩放 · Shift 多选 · 悬停连线后单击剪断
+        </span>
+      </footer>
+    </div>
+  )
+}

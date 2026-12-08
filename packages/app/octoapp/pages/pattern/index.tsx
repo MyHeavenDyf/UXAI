@@ -95,7 +95,7 @@ function PatternContent() {
   const activeModelKey = createMemo(() => {
     const m = currentModel()
     if (!m) return null
-    return { providerID: m.provider.id, modelID: m.id }
+    return { providerID: m.provider.id, modelID: m.id, variant: local.model.variant.current() }
   })
 
   const [sessionInfo, { refetch: refetchSession, mutate: mutateSession }] = createResource(
@@ -1204,13 +1204,8 @@ function PatternContent() {
     onSelectDesignSystem: setSelectedDesignSystem,
     designSystemLocked: hasContent(),
     model: local.model,
-    onModelClose: (cause: string) => {
-      if (cause === "select") {
-        const m = currentModel()
-        if (m) {
-          tracker.interaction({ module: "prototype", name: "select-model", extend: JSON.stringify({ modelId: m.id, provider: m.provider.id }) })
-        }
-      }
+    onModelSelect: (model: { modelId: string; providerId: string }) => {
+      tracker.interaction({ module: "prototype", name: "select-model", extend: JSON.stringify({ modelId: model.modelId, provider: model.providerId }) })
     },
     rows:undefined
   })

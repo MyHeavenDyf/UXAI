@@ -1,6 +1,7 @@
 import { createEffect, createMemo, onCleanup, on, untrack } from "solid-js"
 import { createStore } from "solid-js/store"
 import z from "zod"
+import { isStudioSnapshotCancelled } from "./studio-session-data"
 
 const summary = z.object({
   sessionID: z.string(),
@@ -147,7 +148,14 @@ export function createPromptRecommendation(input: {
     // Register before publishing a new summary so the automatic effect cannot start a duplicate load.
     synchronized.set(target, operation)
     return async () => {
-      const loaded = await input.reload(sessionID).then(() => true, () => false)
+      const loaded = await input.reload(sessionID).then(
+        () => true,
+        (error) => isStudioSnapshotCancelled(error) ? undefined : false,
+      )
+      if (loaded === undefined) {
+        if (synchronized.get(target) === operation) synchronized.delete(target)
+        return
+      }
       if (disposed || operation.visit !== visit() || synchronized.get(target) !== operation ||
         messageVersion(current()?.state?.recommendation) !== operation.version) return
       const latest = current()?.state?.recommendation
