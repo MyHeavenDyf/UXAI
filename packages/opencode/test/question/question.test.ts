@@ -1,6 +1,7 @@
 import { afterEach, expect } from "bun:test"
 import { Cause, Effect, Exit, Fiber, Layer } from "effect"
 import { Question } from "../../src/question"
+import { Bus } from "../../src/bus"
 import { Instance } from "../../src/project/instance"
 import { WithInstance } from "../../src/project/with-instance"
 import { InstanceRuntime } from "../../src/project/instance-runtime"
@@ -10,7 +11,9 @@ import { SessionID } from "../../src/session/schema"
 import { testEffect } from "../lib/effect"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 
-const it = testEffect(Layer.mergeAll(Question.defaultLayer, CrossSpawnSpawner.defaultLayer))
+// Bus.layer 与 Question.defaultLayer 内部引用的是同一导出实例,merge 后经
+// memoMap 去重共享——测试里才能 yield* Bus.Service 订阅到 Question 的事件
+const it = testEffect(Layer.mergeAll(Bus.layer, Question.defaultLayer, CrossSpawnSpawner.defaultLayer))
 
 const askEffect = Effect.fn("QuestionTest.ask")(function* (input: {
   sessionID: SessionID
@@ -250,6 +253,86 @@ it.instance(
 it.instance("reject - does nothing for unknown requestID", () => rejectEffect(QuestionID.make("que_unknown")), {
   git: true,
 })
+
+// 幽灵问题修复:中断路径必须广播 question.rejected,客户端 dock 才能清掉条目
+it.instance(
+  "ask - interrupted fiber publishes question.rejected (ghost cleanup)",
+  () =>
+    Effect.gen(function* () {
+      // 经 Bus.Service 订阅(与 Question 同一 instance 的 PubSub);模块级
+      // Bus.subscribe 走默认 runtime 的实例,收不到本实例的事件
+      const bus = yield* Bus.Service
+      const rejected: Array<{ sessionID: SessionID; requestID: QuestionID }> = []
+      const unsub = yield* bus.subscribeCallback(Question.Event.Rejected, (event) =>
+        rejected.push({ sessionID: event.properties.sessionID, requestID: event.properties.requestID }),
+      )
+
+      const fiber = yield* askEffect({
+        sessionID: SessionID.make("ses_ghost"),
+        questions: [
+          {
+            question: "Interrupt me?",
+            header: "Ghost",
+            options: [{ label: "A", description: "A" }],
+          },
+        ],
+      }).pipe(Effect.forkScoped)
+
+      const pending = yield* waitForPending(1)
+      yield* Fiber.interrupt(fiber)
+
+      // bus.publish 经 PubSub 异步分发,轮询等事件落地
+      for (let i = 0; i < 100 && rejected.length === 0; i++) {
+        yield* Effect.sleep("10 millis")
+      }
+      expect(rejected).toHaveLength(1)
+      expect(rejected[0].sessionID).toBe(SessionID.make("ses_ghost"))
+      expect(rejected[0].requestID).toBe(pending[0].id)
+      unsub()
+    }),
+  { git: true },
+)
+
+// 正常完成路径不该被 finalizer 重复广播(pending.delete 的守门语义)
+it.instance(
+  "ask - completed via reply publishes replied once and no rejected",
+  () =>
+    Effect.gen(function* () {
+      const bus = yield* Bus.Service
+      const rejected: Array<QuestionID> = []
+      const replied: Array<QuestionID> = []
+      const unsubRejected = yield* bus.subscribeCallback(Question.Event.Rejected, (event) =>
+        rejected.push(event.properties.requestID),
+      )
+      const unsubReplied = yield* bus.subscribeCallback(Question.Event.Replied, (event) =>
+        replied.push(event.properties.requestID),
+      )
+
+      const fiber = yield* askEffect({
+        sessionID: SessionID.make("ses_nodup"),
+        questions: [
+          {
+            question: "Answer me?",
+            header: "NoDup",
+            options: [{ label: "A", description: "A" }],
+          },
+        ],
+      }).pipe(Effect.forkScoped)
+
+      const pending = yield* waitForPending(1)
+      yield* replyEffect({ requestID: pending[0].id, answers: [["A"]] })
+      yield* Fiber.join(fiber)
+
+      for (let i = 0; i < 100 && replied.length === 0; i++) {
+        yield* Effect.sleep("10 millis")
+      }
+      expect(replied).toHaveLength(1)
+      expect(rejected).toHaveLength(0)
+      unsubRejected()
+      unsubReplied()
+    }),
+  { git: true },
+)
 
 // multiple questions tests
 

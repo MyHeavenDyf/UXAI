@@ -304,9 +304,10 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
   const nav = (event: KeyboardEvent) => {
     if (event.defaultPrevented) return
 
+    // Escape 不再触发 reject(与 insight 版同款修复):collab 语境下 reject =
+    // 终止整轮,误按代价过高;显式拒绝只保留 footer 按钮
     if (event.key === "Escape") {
       event.preventDefault()
-      void reject()
       return
     }
 
@@ -447,7 +448,7 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
       }
       footer={
         <>
-          <Button variant="ghost" size="large" disabled={sending()} onClick={reject} aria-keyshortcuts="Escape">
+          <Button variant="ghost" size="large" disabled={sending()} onClick={reject}>
             {language.t("ui.common.dismiss")}
           </Button>
           <div data-slot="question-footer-actions">

@@ -49,7 +49,7 @@ import { createSkillUsageTracker } from "@/utils/skill-usage-tracker"
 import { compressImageWithNotice, ImageCompressNotice } from "@/components/image-compress-notice"
 import { closePrototypePanels } from "./utils/prototype-utils"
 import { createStore, produce } from "solid-js/store"
-import { useLocation, useNavigate, useParams } from "@solidjs/router"
+import { useIsRouting, useLocation, useNavigate, useParams } from "@solidjs/router"
 import { useGlobalSync } from "@/context/global-sync"
 import { dropSessionCaches } from "@/context/global-sync/session-cache"
 import { useGlobalSDK } from "@/context/global-sdk"
@@ -203,6 +203,7 @@ function MakeContent() {
   useSharedSessionImportContext("design")
   const params = useParams<{ id?: string }>()
   const navigate = useNavigate()
+  const isRouting = useIsRouting()
   const location = useLocation()
   const command = useCommand()
   const sync = useSync()
@@ -252,7 +253,14 @@ function MakeContent() {
     // (e.g. deleted elsewhere) doesn't navigate to a missing session.
     void globalSDK.createClient({ directory: sdk.directory }).session.get({ sessionID: savedId })
       .then((result) => {
-        if (disposed || params.id) return
+        // 竞态三挡板(E2E 实测「提交首条消息后跳回旧会话」的根因修复):
+        // router 的 navigate 经 startTransition 异步提交路由状态且「后到者胜」,
+        // restore 的 replace 导航若在此窗口 resolve,会覆盖指往新会话的导航——
+        //   params.id  覆盖已提交的路由;
+        //   sending()  覆盖「首条消息/进入协作」正在 await session.create 的窗口;
+        //   isRouting() 覆盖 navigate 已发出、transition 尚未提交的窗口
+        //   (setIsRouting(true) 在 navigate() 内同步置位,读它没有陈旧问题)
+        if (disposed || params.id || sending() || isRouting()) return
         const info = result.data
         if (info?.id === savedId && isMakeSession(info)) navigate(`/make/${savedId}`, { replace: true })
         else layout.lastSessionPerTab.setMake(sdk.directory, "")

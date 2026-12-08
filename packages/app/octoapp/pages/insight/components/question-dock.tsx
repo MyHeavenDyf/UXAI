@@ -310,9 +310,11 @@ export function QuestionDockView(props: {
   const nav = (event: KeyboardEvent) => {
     if (event.defaultPrevented) return
 
+    // Escape 不再触发 reject:collab 语境下 reject = 终止整轮,误按一次代价过高
+    // (E2E 实测「点了 A 却终止流程」的可复现路径之一)。编辑态的 Esc 已由
+    // textarea 自身拦截(退出编辑);非编辑态一律吞掉,显式拒绝只保留 footer 按钮
     if (event.key === "Escape") {
       event.preventDefault()
-      reject()
       return
     }
 
@@ -431,7 +433,7 @@ export function QuestionDockView(props: {
         }
         footer={
           <>
-            <Button variant="ghost" size="large" disabled={sending()} onClick={reject} aria-keyshortcuts="Escape">
+            <Button variant="ghost" size="large" disabled={sending()} onClick={reject}>
               {props.labels.dismiss}
             </Button>
             <div data-slot="question-footer-actions">

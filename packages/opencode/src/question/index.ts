@@ -180,8 +180,17 @@ export const layer = Layer.effect(
 
       return yield* Effect.ensuring(
         Deferred.await(deferred),
-        Effect.sync(() => {
-          pending.delete(id)
+        Effect.gen(function* () {
+          // 正常完成(reply/reject)时条目已被移除且事件已广播;仍在本 map 里 =
+          // 中断路径(会话中止/实例 dispose/reload):必须补发 rejected,否则客户端
+          // 的 dock 会永久挂着这条「幽灵问题」——reply/reject 对已消失请求静默
+          // no-op,答不掉也关不掉,还会以最老问题身份抢占后续真实问题的展示位
+          if (pending.delete(id)) {
+            yield* bus.publish(Event.Rejected, {
+              sessionID: input.sessionID,
+              requestID: id,
+            })
+          }
           untrackPendingAsk(id)
         }),
       )
