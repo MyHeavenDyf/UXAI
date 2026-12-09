@@ -35,7 +35,7 @@ function sender(api: { readFileBuffer: (path: string) => Promise<ArrayBuffer> })
   const declaration = source.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === "sendQueuedItem")!
   const code = ts.transpileModule(declaration.getText(source).replace(/^export\s+/, ""), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
   const send = new Function(...Object.keys(dependencies), `${code}; return sendQueuedItem`)(...Object.values(dependencies)) as typeof sendQueuedItem
-  const sent: { sessionID: string; parts: ReturnType<typeof assembleInsightParts>["parts"]; tools?: Record<string, boolean> }[] = []
+  const sent: { sessionID: string; model?: { providerID: string; modelID: string }; variant?: string; parts: ReturnType<typeof assembleInsightParts>["parts"]; tools?: Record<string, boolean> }[] = []
   const sdk = { createClient: () => ({ session: { promptAsync: async (input: typeof sent[number]) => { sent.push(input) } } }) } as unknown as Parameters<typeof sendQueuedItem>[0]
   return { dependencies, toasts, sent, send: (item: Parameters<typeof sendQueuedItem>[2]) => send(sdk, "asset-session", item) }
 }
@@ -54,6 +54,18 @@ async function asset() {
 }
 
 describe("产品资产按地址发送", () => {
+  test("排队发送透传每条消息保存的推理等级，包括关闭推理", async () => {
+    const source = await asset()
+    const result = sender(source.api)
+    const model = { providerID: "provider", modelID: "model" }
+    await result.send({ directory: source.directory, text: "first", model, variant: "high" })
+    await result.send({ directory: source.directory, text: "second", model, variant: "none" })
+    expect(result.sent.map((item) => ({ model: item.model, variant: item.variant }))).toEqual([
+      { model, variant: "high" },
+      { model, variant: "none" },
+    ])
+  })
+
   test("普通发送与排队发送采用相同路径指令和显示元数据", async () => {
     const source = await asset()
     const queued = sender(source.api)
@@ -71,6 +83,7 @@ describe("产品资产按地址发送", () => {
     const dependencies = {
       ...queued.dependencies,
       projectDir: () => source.directory,
+      local: { model: { request: () => ({ model: undefined, variant: undefined }) } },
       globalSync: { data: { path: { home: undefined } } },
       assembleInsightParts: (value: Parameters<typeof assembleInsightParts>[0]) => { parts.push(assembleInsightParts(value).parts); throw stop },
     }

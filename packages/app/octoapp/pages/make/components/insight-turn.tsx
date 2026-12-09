@@ -31,6 +31,8 @@ import { kindFromMime, mimeFromFilename } from "./attachment-bar"
 import { isElectronDesktop, pathToLocalUrl } from "../utils/artifact-file-api"
 import { lookupDisplayName } from "./skill-config-types"
 import { absoluteLinkPath, fastuiPreviewUrl, fastuiProjectOfFile, parseFastuiPreview } from "../utils/fastui-export"
+import { fastuiDeliveryNotice, toolFilePath, usedDeliverySkill, type SourceBaseline, type TurnPart } from "../utils/fastui-delivery-notice"
+import { getDesktopApi } from "../lib/electron-api"
 
 function renderMentionText(text: string): JSX.Element {
   // 正则终止符用零宽空格 ​(不是普通 \s),这样 chip 名内的普通空格不会被截断。
@@ -371,7 +373,14 @@ function WaitingPill(props: {
 
 // ── Internal: ProducedFilesList ────────────────────────────
 
+const PRODUCED_FILES_MAX_VISIBLE = 3
+
 function ProducedFilesList(props: { files: Array<{ path: string; name: string }>; onOpenFile?: (path: string) => void }): JSX.Element {
+  const [expanded, setExpanded] = createSignal(false)
+  const hasOverflow = createMemo(() => props.files.length > PRODUCED_FILES_MAX_VISIBLE)
+  const visibleFiles = createMemo(() =>
+    expanded() || !hasOverflow() ? props.files : props.files.slice(0, PRODUCED_FILES_MAX_VISIBLE),
+  )
   return (
     <div class="mx-3">
       <div
@@ -382,10 +391,39 @@ function ProducedFilesList(props: { files: Array<{ path: string; name: string }>
           border: "1px solid rgba(0,0,0,0.1)",
         }}
       >
-        <div class="text-[11px]" style={{ color: "var(--octo-text-secondary)" }}>
-          涉及文件
+        <div class="flex items-center">
+          <span class="text-[11px]" style={{ color: "var(--octo-text-secondary)" }}>
+            涉及文件
+          </span>
+          <Show when={hasOverflow()}>
+            <button
+              type="button"
+              title={expanded() ? "收起" : `展开剩余 ${props.files.length - PRODUCED_FILES_MAX_VISIBLE} 项`}
+              onClick={() => setExpanded(!expanded())}
+              style={{
+                "margin-left": "auto",
+                display: "inline-flex",
+                "align-items": "center",
+                background: "none",
+                border: "none",
+                padding: "2px",
+                cursor: "pointer",
+                color: "var(--octo-text-disabled)",
+              }}
+            >
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 12 12"
+                fill="none"
+                style={{ transform: expanded() ? "rotate(-90deg)" : "rotate(90deg)", transition: "transform 0.15s" }}
+              >
+                <path d="M4 2l4 4-4 4" stroke="currentColor" stroke-width="1.5" fill="none" />
+              </svg>
+            </button>
+          </Show>
         </div>
-        <For each={props.files}>
+        <For each={visibleFiles()}>
           {(file) => (
             <button
               type="button"
@@ -431,7 +469,7 @@ function ReasoningCollapsed(props: { texts: string[]; duration: string }): JSX.E
           "text-align": "left",
         }}
       >
-        <span style={{ "flex-shrink": 0 }}>已深度思考</span>
+        <span style={{ "flex-shrink": 0 }}>思考过程</span>
         <Show when={props.duration}>
           <span style={{ "flex-shrink": 0, color: "#191919" }}>（用时{props.duration}）</span>
         </Show>
@@ -520,8 +558,18 @@ export function InsightTurn(props: {
   onArtifactSaved?: (filePath: string) => void
   /** html 类型产物自动落盘成功后回调（自动归档等后台流程的触发点； */
   onHtmlArtifactSaved?: (card: OutputCard, filePath: string, sessionID: string) => void
+  fastuiNotification?: {
+    baseline: (id: string) => SourceBaseline | undefined
+    messages: (id: string) => Promise<Array<{ info: { id: string; role: string; parentID?: string; time: { created: number } }; parts: { type: string }[] }>>
+    since: number
+    enabled: () => boolean
+    send: (sessionID: string, key: string) => void
+  }
   /** link 卡片 gts/gts-ep 监听（卡片名以 .gts/.gts-ep 结尾时归档指向的 html 文件）*/
   onGtsLinkArtifact?: (filePath: string, sessionID: string) => void
+  /** link 卡片 .page 监听（卡片名以 .page 结尾时归档 page 产物 ZIP——E 链专属通道；
+   *  sessionID 传主会话 id，对齐 busy→idle 生成的 ZIP 缓存 key）*/
+  onPageLinkArtifact?: (link: string, sessionID: string) => void
 }): JSX.Element {
   const data = useData()
   const i18n = useI18n()
@@ -797,9 +845,7 @@ export function InsightTurn(props: {
         const stateInput =
           typeof state.input === "object" && state.input !== null ? (state.input as Record<string, unknown>) : undefined
         const input = unwrapped?.input ?? stateInput
-        const filePath = input
-          ? ((input.path ?? input.filepath ?? input.filePath ?? "") as string)
-          : ""
+        const filePath = toolFilePath(input) ?? ""
         const stateStatus = state.status as string | undefined
         const stateError = state.error as string | undefined
         const hasOutput = typeof state.output === "string" && (state.output as string).length > 0
@@ -1362,6 +1408,131 @@ const stateStatus = state.status as string | undefined
   )
   const displayCards = createMemo(() => [...outputCards(), ...fastuiExtraCards()])
 
+  const noticeStages = new Set<string>()
+  type ChildMessages = ReturnType<NonNullable<typeof props.fastuiNotification>["messages"]>
+  const childRequests = new Map<string, ChildMessages>()
+  createEffect(() => {
+    const notification = props.fastuiNotification
+    const sessionID = props.sessionID
+    const messageID = props.messageID
+    const workspaceDir = props.projectDir
+    const turn = `${sessionID}:${messageID}`
+    const log = (stage: string) => {
+      const key = messageID + stage
+      if (noticeStages.has(key)) return
+      noticeStages.add(key)
+      console.info("[Design 交付通知]", turn, stage)
+    }
+    if (!notification) return log("01 跳过：未绑定通知回调")
+    if (sessionID !== props.mainSessionID) return log("01 子会话由主轮汇总")
+    const last = assistantMsgs().at(-1)
+    if (props.active) {
+      if (isLatestTurn()) log("01 等待对话结束")
+      return
+    }
+    if (!last?.time.completed || last.time.completed < notification.since) {
+      if (isLatestTurn()) log(last?.time.completed ? "01 跳过：完成时间早于页面打开时间" : "01 等待回复完成时间")
+      return
+    }
+    log("01 主轮已结束，finish=" + last.finish)
+    if (isCompactionTurn()) return log("02 跳过压缩")
+    if (isReplayTurn()) return log("02 跳过回放")
+    if (isAborted()) return log("02 用户中止")
+    if (assistantError()) return log("02 助手回复异常")
+    if (!notification.enabled()) return log("02 跳过：云同步&推送已关闭")
+    if (!workspaceDir) return log("02 跳过：缺少工作区")
+    if (last.finish !== "stop" && last.finish !== "end_turn") return log("02 跳过：结束状态：" + last.finish)
+    if (outputCards().some((card) => card.type === "html")) return log("02 跳过：走 HTML 归档")
+    const findProject = getDesktopApi()?.fastuiProjectOf
+    if (!findProject) return log("02 跳过：桌面工程识别接口不可用")
+
+    const startedAt = msgStore?.[sessionID]?.find((message) => message.id === messageID)?.time.created
+    if (startedAt === undefined) return log("02 跳过：缺少用户消息时间")
+    const childIDs = new Set(subtasks().filter((task) => task.status === "done" && task.subSessionID).map((task) => task.subSessionID))
+    const completed = last.time.completed
+    const baseline = isLatestTurn() ? notification.baseline(messageID) : undefined
+    const rootParts: TurnPart[] = [...(partStore?.[messageID] ?? []), ...assistantParts()]
+    const children = [...childIDs].map(id => ({
+      id,
+      cached: (msgStore?.[id] ?? []).map(info => ({ info, parts: [...(partStore?.[info.id] ?? [])] })),
+    }))
+    log("02 前置检查通过，已完成子任务数=" + childIDs.size)
+    let current = true
+    onCleanup(() => { current = false })
+
+    const collect = (id: string, records: TurnPart[]) => {
+      const previews = new Set<string>()
+      const parts = records.map(part => {
+        const output = part.type === "text" ? part.text : part.state?.status === "completed" ? part.state.output : ""
+        if (output?.includes("fastui://")) {
+          for (const card of parseAllArtifactsFromText(output)) {
+            const name = parseFastuiPreview(card.content)
+            if (name) previews.add(name)
+          }
+        }
+        const inner = unwrapMetaTool(part.tool ?? "", part.state?.input)
+        if (!inner || !part.state) return part
+        log("03 展开 execute_tool：" + inner.tool)
+        return { ...part, tool: inner.tool, state: { ...part.state, input: inner.input } }
+      })
+      return { sessionID: id, parts, previews: [...previews] }
+    }
+    const root = collect(sessionID, rootParts)
+    void (async () => {
+      const tasks = await Promise.all(children.map(async ({ id, cached }) => {
+        const requestKey = turn + ":" + completed + ":" + id
+        const request = childRequests.get(requestKey) ?? notification.messages(id)
+        childRequests.set(requestKey, request)
+        const remote = await request.catch(() => {
+          childRequests.delete(requestKey)
+          log("02 子任务补拉失败，使用缓存：" + id)
+          return []
+        })
+        const messages = [...cached, ...remote]
+        const users = new Set(messages.filter(({ info }) => info.role === "user" &&
+          info.time.created >= startedAt && info.time.created <= completed).map(({ info }) => info.id))
+        const merged = new Map<string, TurnPart>()
+        for (const { info, parts } of messages) {
+          const parent = "parentID" in info ? info.parentID : undefined
+          const inTurn = parent && users.size > 0
+            ? users.has(parent)
+            : info.time.created >= startedAt && info.time.created <= completed
+          if (!inTurn) continue
+          parts.forEach((part: TurnPart, index) => merged.set(part.id ?? info.id + ":" + index, part))
+        }
+        log(`02 子任务 ${id} 缓存消息=${cached.length} 补拉消息=${remote.length} 本轮记录=${merged.size}`)
+        return collect(id, [...merged.values()])
+      }))
+      if (!current) return
+      if (tasks.some(child => child.parts.some(part => part.type === "text" && part.text &&
+        parseAllArtifactsFromText(part.text).some(card => card.type === "html")))) {
+        log("02 跳过：子任务走 HTML 归档")
+        return
+      }
+      const sessions = [root, ...tasks]
+      log(sessions.some(usedDeliverySkill) ? "03 目标技能调用成功" : "03 未找到成功调用，检查已有工程归属")
+      const snapshot = getDesktopApi()?.fastuiSourceSnapshot
+      return fastuiDeliveryNotice({
+        log, sessionID, messageID, workspaceDir, sessions,
+        baseline,
+        snapshot: snapshot && ((sessionId, name) => snapshot({ workspaceDir, sessionId, name })),
+        resolveProject: async (ownerSessionID, filePath) => {
+          const result = await findProject({ workspaceDir, sessionId: ownerSessionID, filePath })
+          if (result.ok) return result
+          if (ownerSessionID === sessionID) return
+          log("05 子任务未定位到工程，改查主会话")
+          const root = await findProject({ workspaceDir, sessionId: sessionID, filePath })
+          if (root.ok) return root
+        },
+      })
+    })().then((notice) => {
+      if (!current) return log("06 本次检查已失效：轮次数据更新或组件卸载")
+      if (!notice) return log("06 跳过：未识别到目标工程源码变更")
+      log("06 工程判定通过，工程数=" + notice.projects.length)
+      notification.send(sessionID, notice.key)
+    }).catch(() => console.warn("[Design 交付通知]", turn, "05 工程查询或通知回调异常"))
+  })
+
   // 自动保存 artifact 到磁盘（生成时立即触发，不等待用户点击）
   createEffect(() => {
     const cards = outputCards()
@@ -1410,6 +1581,24 @@ const stateStatus = state.status as string | undefined
       if (autoSavedArtifacts.has(key)) continue
       autoSavedArtifacts.add(key)
       props.onGtsLinkArtifact?.(raw, props.sessionID)
+    }
+  })
+
+  // link 卡片 .page 监听：卡片名（extractLinkTitle 从 content 派生，"index.page.html"
+  // → "index.page"）以 .page 结尾时归档 page 产物 ZIP——legacy subtype 排除规则的\
+  // 非磁盘 html 打包，不依赖 projectDir）。卡片物化（轮次完成、非 aborted）时触发；
+  // 重挂载/刷新后重物化自愈（内容哈希去重防重传）。URL 链接（http/fastui:// 等）
+  // 跳过；内存级 autoSavedArtifacts（pagelink: 前缀）防同运行期重触发。
+  createEffect(() => {
+    for (const card of outputCards()) {
+      if (card.type !== "link") continue
+      if (!/\.page$/i.test(card.title)) continue
+      const raw = card.content.trim()
+      if (!raw || /^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) continue
+      const key = `pagelink:${card.id}`
+      if (autoSavedArtifacts.has(key)) continue
+      autoSavedArtifacts.add(key)
+      props.onPageLinkArtifact?.(raw, props.mainSessionID ?? props.sessionID)
     }
   })
 

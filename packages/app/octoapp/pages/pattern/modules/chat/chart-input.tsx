@@ -4,7 +4,7 @@ import { ModelSelectorPopover } from "@/components/dialog-select-model"
 import { DesignSystemPicker } from "./design-system-picker"
 import { useLocal } from "@/context/local"
 import { useLanguage } from "@/context/language"
-import type { JSX } from "solid-js"
+import type { ComponentProps, JSX } from "solid-js"
 import "../../assets/style/chat/chart_input.css"
 import { tracker } from "@/utils/tracker"
 
@@ -50,6 +50,8 @@ export type ChartInputProps = {
   model: ModelState
   /** 模型选择关闭回调 */
   onModelClose?: (cause: string) => void
+  /** 模型选择生效回调（不依赖菜单关闭） */
+  onModelSelect?: ComponentProps<typeof ModelSelectorPopover>["onModelSelect"]
 }
 
 export function ChartInput(props: ChartInputProps): JSX.Element {
@@ -108,6 +110,7 @@ export function ChartInput(props: ChartInputProps): JSX.Element {
               "data-action": "prompt-model",
             }}
             onClose={props.onModelClose}
+            onModelSelect={props.onModelSelect}
           >
             <span class="truncate">
               {props.model.current()?.name ?? "选择模型"}

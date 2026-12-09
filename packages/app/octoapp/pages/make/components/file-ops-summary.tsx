@@ -1,4 +1,4 @@
-import { createMemo, Show, For, type JSX } from "solid-js"
+import { createMemo, createSignal, Show, For, type JSX } from "solid-js"
 import type { ToolCallInfo } from "./tool-call-card"
 
 type FileOpKind = "read" | "write" | "edit"
@@ -57,8 +57,15 @@ function OpBadge(props: { op: FileOpKind }): JSX.Element {
   )
 }
 
+const FILE_OPS_MAX_VISIBLE = 3
+
 export function FileOpsSummary(props: { calls: ToolCallInfo[] }): JSX.Element {
   const entries = createMemo(() => deriveFileOps(props.calls))
+  const [expanded, setExpanded] = createSignal(false)
+  const hasOverflow = createMemo(() => entries().length > FILE_OPS_MAX_VISIBLE)
+  const visibleEntries = createMemo(() =>
+    expanded() || !hasOverflow() ? entries() : entries().slice(0, FILE_OPS_MAX_VISIBLE),
+  )
   const summary = createMemo(() => {
     let w = 0, e = 0, r = 0
     for (const entry of entries()) {
@@ -89,25 +96,50 @@ export function FileOpsSummary(props: { calls: ToolCallInfo[] }): JSX.Element {
           <path d="M2 4h8M2 6h8M2 8h5" stroke="currentColor" stroke-width="1.2" />
         </svg>
         <span>文件操作: {summary()}</span>
+        <Show when={hasOverflow()}>
+          <button
+            type="button"
+            title={expanded() ? "收起" : `展开剩余 ${entries().length - FILE_OPS_MAX_VISIBLE} 项`}
+            onClick={() => setExpanded(!expanded())}
+            style={{
+              "margin-left": "auto",
+              display: "inline-flex",
+              "align-items": "center",
+              background: "none",
+              border: "none",
+              padding: "2px",
+              cursor: "pointer",
+              color: "var(--octo-text-disabled)",
+            }}
+          >
+            <svg
+              width="12"
+              height="12"
+              viewBox="0 0 12 12"
+              fill="none"
+              style={{ transform: expanded() ? "rotate(-90deg)" : "rotate(90deg)", transition: "transform 0.15s" }}
+            >
+              <path d="M4 2l4 4-4 4" stroke="currentColor" stroke-width="1.5" fill="none" />
+            </svg>
+          </button>
+        </Show>
       </div>
-      <Show when={entries().length <= 5}>
-        <div class="flex flex-col gap-0.5">
-          <For each={entries()}>
-            {(entry) => (
-              <div class="flex items-center gap-1.5 text-[11px]" title={entry.path}>
-                <span class="truncate flex-1 min-w-0" style={{ color: "var(--octo-text-primary)" }}>
-                  {entry.name}
-                </span>
-                <div class="flex items-center gap-0.5">
-                  <For each={entry.ops}>
-                    {(op) => <OpBadge op={op} />}
-                  </For>
-                </div>
+      <div class="flex flex-col gap-0.5">
+        <For each={visibleEntries()}>
+          {(entry) => (
+            <div class="flex items-center gap-1.5 text-[11px]" title={entry.path}>
+              <span class="truncate flex-1 min-w-0" style={{ color: "var(--octo-text-primary)" }}>
+                {entry.name}
+              </span>
+              <div class="flex items-center gap-0.5">
+                <For each={entry.ops}>
+                  {(op) => <OpBadge op={op} />}
+                </For>
               </div>
-            )}
-          </For>
-        </div>
-      </Show>
+            </div>
+          )}
+        </For>
+      </div>
     </div>
   )
 }

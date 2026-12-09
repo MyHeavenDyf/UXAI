@@ -24,6 +24,7 @@ import sessionImportIcon from "@/pages/_shell/icons/session_import.svg"
 export type SessionGroupMapping = Record<string, { groupId: string; position: number }>
 
 export type SessionContextMenuProps = {
+  studioLayout?: boolean
   show: boolean
   x: number
   y: number
@@ -215,7 +216,7 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            <Show when={props.hasMessages}>
+            <Show when={props.hasMessages || props.studioLayout}>
               <button
                 data-slot="dropdown-menu-item"
                 class="flex items-center gap-2"
@@ -293,7 +294,7 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
               }}
             >
               <img src={trashPng} style={{ width: "14px", height: "14px", "flex-shrink": "0" }} alt="" draggable={false} />
-              <span data-slot="dropdown-menu-item-label">删除</span>
+              <span data-slot="dropdown-menu-item-label">{props.studioLayout ? props.session?.studio_mode === "board" ? "删除画布" : "删除对话" : "删除"}</span>
             </button>
             <Show when={props.groups}>
               <div style={{ height: "1px", background: "rgba(0,0,0,0.08)", margin: "2px 0" }} />
@@ -350,7 +351,7 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
                           </div>
                         }
                       >
-                        <For each={props.groups}>
+                        <For each={props.groups?.filter((group) => !props.studioLayout || !group.studio_mode || group.studio_mode === (props.session?.studio_mode ?? "conversation"))}>
                           {(group) => (
                             <button
                               data-slot="dropdown-menu-item"

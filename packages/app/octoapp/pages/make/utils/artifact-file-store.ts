@@ -111,8 +111,9 @@ function createFileListComputed(
     const groups = new Map<ArtifactFileKind, ArtifactFile[]>()
     if (groupMode() !== "kind") return groups
     for (const file of sorted) {
-      const existing = groups.get(file.kind) ?? []
-      groups.set(file.kind, [...existing, file])
+      const existing = groups.get(file.kind)
+      if (existing) existing.push(file)
+      else groups.set(file.kind, [file])
     }
     return groups
   })
@@ -129,8 +130,7 @@ function createFileListComputed(
     if (groupMode() !== "modified") return groups
     const thresholds = modifiedSectionThresholds(dayBoundary())
     for (const file of sorted) {
-      const section = modifiedSectionFor(file.mtime, thresholds)
-      groups[section] = [...groups[section], file]
+      groups[modifiedSectionFor(file.mtime, thresholds)].push(file)
     }
     return groups
   })
@@ -243,10 +243,10 @@ export function createArtifactFileStore(sessionId: string) {
     !allPageSelected() && pageFiles().some((f) => store.selected.has(f.path)),
   )
 
+  const uploadedPaths = createMemo(() => new Set(store.uploadedFiles.map((f) => f.path)))
+
   const selectedUploadedFiles = createMemo(() =>
-    Array.from(store.selected).filter((path) =>
-      store.uploadedFiles.some((f) => f.path === path),
-    ),
+    Array.from(store.selected).filter((path) => uploadedPaths().has(path)),
   )
 
   return {

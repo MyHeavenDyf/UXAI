@@ -289,33 +289,68 @@ export const layer = Layer.effect(
       }
       yield* elog.info("title model selected", titleModelLog)
       console.info("[TitleModel] selected", titleModelLog)
-      const msgs = onlySubtasks
-        ? [{ role: "user" as const, content: subtasks.map((p) => p.prompt).join("\n") }]
-        : yield* MessageV2.toModelMessagesEffect(titleContext, mdl, { stripMedia: true })
-      const text = yield* llm
-        .stream({
-          agent: ag,
-          user: firstInfo,
-          system: [],
-          small: true,
-          tools: {},
-          model: mdl,
-          sessionID: input.session.id,
-          retries: 2,
-          messages: [
-            {
-              role: "user",
-              content:
-                "请简短描述用户的需求，生成一个中文标题。直接输出标题本身，不要任何思考过程或解释；标题必须严格不超过10个字，超过10个字即为错误：\n",
-            },
-            ...msgs,
-          ],
-        })
-        .pipe(
-          Stream.filter((e): e is Extract<LLM.Event, { type: "text-delta" }> => e.type === "text-delta"),
-          Stream.map((e) => e.text),
-          Stream.mkString,
-        )
+      const generate = Effect.fn("SessionPrompt.ensureTitle.generate")(function* (m: Provider.Model) {
+        const msgs = onlySubtasks
+          ? [{ role: "user" as const, content: subtasks.map((p) => p.prompt).join("\n") }]
+          : yield* MessageV2.toModelMessagesEffect(titleContext, m, { stripMedia: true })
+        return yield* llm
+          .stream({
+            agent: ag,
+            user: firstInfo,
+            system: [],
+            small: true,
+            tools: {},
+            model: m,
+            sessionID: input.session.id,
+            retries: 2,
+            messages: [
+              {
+                role: "user",
+                content:
+                  "请简短描述用户的需求，生成一个中文标题。直接输出标题本身，不要任何思考过程或解释；标题必须严格不超过10个字，超过10个字即为错误：\n",
+              },
+              ...msgs,
+            ],
+          })
+          .pipe(
+            // streamText 把请求失败(RetryError 等)转成 fullStream 的 error 事件而非流失败,
+            // 转回 Effect 失败,否则失败被过滤丢弃、拿到空串,兜底逻辑永远感知不到
+            Stream.mapEffect((e) =>
+              e.type === "error"
+                ? Effect.fail(e.error instanceof Error ? e.error : new Error(String(e.error)))
+                : Effect.succeed(e),
+            ),
+            Stream.filter((e): e is Extract<LLM.Event, { type: "text-delta" }> => e.type === "text-delta"),
+            Stream.map((e) => e.text),
+            Stream.mkString,
+          )
+      })
+      // 标题模型请求失败（临时不可用等）：先报错不吞掉，再兜底改用会话当前模型重跑；标题模型即会话模型时无处可退，维持原失败路径
+      let usedModel = mdl
+      const text = yield* generate(mdl).pipe(
+        Effect.catchCause((cause) =>
+          Effect.gen(function* () {
+            yield* elog.error("title model failed", { ...titleModelLog, error: Cause.squash(cause) })
+            if (mdl.providerID === input.providerID && mdl.id === input.modelID) return yield* Effect.failCause(cause)
+            const fallbackMdl = yield* provider.getModel(input.providerID, input.modelID)
+            usedModel = fallbackMdl
+            const fallbackLog = {
+              sessionID: input.session.id,
+              fallbackProviderID: fallbackMdl.providerID,
+              fallbackModelID: fallbackMdl.id,
+            }
+            console.info("[TitleModel] fallback to session model", fallbackLog)
+            return yield* generate(fallbackMdl).pipe(
+              Effect.tapCause((cause2) =>
+                elog.error("title generation failed with session model", {
+                  ...fallbackLog,
+                  error: Cause.squash(cause2),
+                }),
+              ),
+            )
+          }),
+        ),
+      )
       const line = cleanTitleText(text)
       if (!line) return
       const applyTitle = (value: string) =>
@@ -330,7 +365,7 @@ export const layer = Layer.effect(
         sessionID: input.session.id,
         overlong: line,
         agent: ag,
-        model: mdl,
+        model: usedModel,
         user: firstInfo,
       }).pipe(
         Effect.catchCause((cause) =>
@@ -2367,14 +2402,32 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const trimmedArgs = input.arguments.trim()
       const displayText = trimmedArgs ? `/${input.command} ${trimmedArgs}` : `/${input.command}`
 
-      yield* compaction.create({
-        sessionID: input.sessionID,
-        agent: currentAgent,
-        model,
-        auto: false,
-        message: displayText,
-      })
-      return yield* loop({ sessionID: input.sessionID })
+      // 统一生命周期:busy 置位、消息创建、runner 接管、失败回收都在同一个
+      // onExit 保护的 Effect 内 —— busy 之后任何失败/中断(set/ create/ loop 启动
+      // 阶段)都能回收,接管后调用方中断时 settle 无操作不覆盖任务的 busy。busy
+      // 是 gen 内首条语句且先于 compaction.create:SSE 上 busy 事件先于压缩消息
+      // 事件到达,客户端渲染压缩 turn 时 active 已为 true,不闪"上下文压缩未完成"
+      // 兜底警告(时序根因见 session-command-compact.md)。
+      return yield* Effect.gen(function* () {
+        yield* status.set(input.sessionID, { type: "busy" })
+        yield* compaction.create({
+          sessionID: input.sessionID,
+          agent: currentAgent,
+          model,
+          auto: false,
+          message: displayText,
+        })
+        return yield* loop({ sessionID: input.sessionID })
+      }).pipe(
+        // 保险丝:create/loop 启动失败(runner 尚未接管生命周期)时回收 busy。走
+        // state.settle 原子判定而非无条件置 idle:调用方与 Runner 任务生命周期不
+        // 一致(调用方被中断而任务仍在跑)时,这里的无操作保证 busy 的所有权留在
+        // 任务手里,由其 onExit 回 idle;runner 从未启动则安全回收,防止 session
+        // 永久卡 busy。onExit(而非 onError)保持成功类型不并入 void。
+        Effect.onExit((exit) =>
+          Exit.isFailure(exit) ? state.settle(input.sessionID) : Effect.void
+        ),
+      )
     })
 
     const command = Effect.fn("SessionPrompt.command")(function* (input: CommandInput) {

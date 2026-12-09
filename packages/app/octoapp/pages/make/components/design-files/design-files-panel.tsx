@@ -1,16 +1,14 @@
 import {
   createEffect,
   createMemo,
-  For,
   Show,
-  Switch,
-  Match,
   onCleanup,
   createSignal,
   on,
   batch,
 } from "solid-js"
 import type { JSX } from "solid-js"
+import { Virtualizer } from "virtua/solid"
 import { Popover as Kobalte } from "@kobalte/core/popover"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useSDK } from "@/context/sdk"
@@ -23,8 +21,8 @@ import {
   createArtifactFileStore,
   type ArtifactFile,
   type ArtifactFileKind,
+  type ArtifactCategory,
   type ModifiedSection,
-  type GroupMode,
 } from "../../utils/artifact-file-store"
 import {
   fetchArtifactList,
@@ -88,8 +86,20 @@ function formatFileSize(size: number): string {
   return `${(size / (1024 * 1024 * 1024)).toFixed(1)} GB`
 }
 
+// Explorer 式两层数据模型:数据层全量列表常驻 store (排序/分组/全选仍基于完整列表),
+// 渲染层虚拟化 (virtua Virtualizer 只挂载可见行)。行布局用 grid 复刻原 table 的列宽。
+const ROW_COLUMNS = "48px minmax(0, 45fr) minmax(0, 30fr) minmax(0, 25fr) 60px"
+const HEADER_ROW_HEIGHT = 56
+const FILE_ROW_HEIGHT = 78
+
+// 展平后的面板行:分组头 + 文件行,供 Virtualizer 统一虚拟化
+type PanelRow =
+  | { type: "section"; key: string; title: string; collapsed: boolean; onToggle?: () => void }
+  | { type: "file"; key: string; file: ArtifactFile; category: ArtifactCategory; canDelete: boolean }
+
 interface Props {
   sessionId: string
+  fileDropDivider?: HTMLDivElement
   refreshKey?: number
   onOpenFile: (file: ArtifactFile) => void
   onAddToSession?: (file: ArtifactFile) => void
@@ -109,6 +119,7 @@ export function DesignFilesPanel(props: Props): JSX.Element {
   const projectScope = () => workspaceKind() === "code"
   const fileStore = createArtifactFileStore(props.sessionId)
   const [isDragOver, setIsDragOver] = createSignal(false)
+  let fileDropArea: HTMLDivElement | undefined
   const [emptyUploadOpen, setEmptyUploadOpen] = createSignal(false)
   let fileInputRef!: HTMLInputElement
   let folderInputRef!: HTMLInputElement
@@ -636,23 +647,36 @@ export function DesignFilesPanel(props: Props): JSX.Element {
   }
 
   function handleDragOver(e: DragEvent) {
+    if (e.currentTarget === props.fileDropDivider && !e.dataTransfer?.types.includes("Files")) return
     e.preventDefault()
     if (e.dataTransfer) e.dataTransfer.dropEffect = "copy"
     setIsDragOver(true)
   }
 
   function handleDragLeave(e: DragEvent) {
-    e.preventDefault()
-    const target = e.currentTarget as HTMLElement
-    if (!target) return
-    const rect = target.getBoundingClientRect()
-    if (e.clientX < rect.left || e.clientX >= rect.right ||
-        e.clientY < rect.top || e.clientY >= rect.bottom) {
-      setIsDragOver(false)
-    }
+    if (
+      e.relatedTarget instanceof Node &&
+      (fileDropArea?.contains(e.relatedTarget) || props.fileDropDivider?.contains(e.relatedTarget))
+    ) return
+    setIsDragOver(false)
   }
 
+  createEffect(() => {
+    const divider = props.fileDropDivider
+    if (!divider) return
+    divider.addEventListener("dragover", handleDragOver)
+    divider.addEventListener("dragleave", handleDragLeave)
+    divider.addEventListener("drop", handleDrop)
+    onCleanup(() => {
+      divider.removeEventListener("dragover", handleDragOver)
+      divider.removeEventListener("dragleave", handleDragLeave)
+      divider.removeEventListener("drop", handleDrop)
+      setIsDragOver(false)
+    })
+  })
+
   function handleDrop(e: DragEvent) {
+    if (e.currentTarget === props.fileDropDivider && !e.dataTransfer?.types.includes("Files")) return
     e.preventDefault()
     setIsDragOver(false)
 
@@ -909,6 +933,41 @@ export function DesignFilesPanel(props: Props): JSX.Element {
 
   const showHeader = createMemo(() => hasAnyFiles() || !fileStore.isTopLevel())
 
+  // 把分组/排序后的完整列表展平为 [分组头, 文件行] 序列;切换分组模式、排序、折叠时整体重算。
+  // 列表内容与选中态解耦——勾选复选框不会触发展平重建,可见行无需重挂。
+  const flatRows = createMemo(() => {
+    const rows: PanelRow[] = []
+    const pushGroup = (computed: typeof fileStore.generated, category: ArtifactCategory, canDelete: boolean) => {
+      if (fileStore.store.groupMode === "kind") {
+        for (const [kind, files] of computed.kindGroupEntries()) {
+          rows.push({ type: "section", key: `s:${category}:kind:${kind}`, title: language.t(kindToI18nKey(kind)), collapsed: false })
+          for (const file of files) rows.push({ type: "file", key: `f:${category}:${file.path}`, file, category, canDelete })
+        }
+        return
+      }
+      const groups = computed.modifiedGroups()
+      for (const section of computed.visibleModifiedSections()) {
+        rows.push({ type: "section", key: `s:${category}:modified:${section}`, title: language.t(modifiedSectionToI18nKey(section)), collapsed: false })
+        for (const file of groups[section]) rows.push({ type: "file", key: `f:${category}:${file.path}`, file, category, canDelete })
+      }
+    }
+
+    if (fileStore.isTopLevel()) {
+      if (projectScope()) {
+        pushGroup(fileStore.generated, "generated", false)
+        return rows
+      }
+      rows.push({ type: "section", key: "s:top:generated", title: "生成文件", collapsed: fileStore.store.collapsedGenerated, onToggle: () => fileStore.toggleGeneratedSection() })
+      if (!fileStore.store.collapsedGenerated) pushGroup(fileStore.generated, "generated", false)
+      rows.push({ type: "section", key: "s:top:uploaded", title: "上传文件", collapsed: fileStore.store.collapsedUploaded, onToggle: () => fileStore.toggleUploadedSection() })
+      if (!fileStore.store.collapsedUploaded) pushGroup(fileStore.uploaded, "uploaded", true)
+      return rows
+    }
+    const category = fileStore.store.currentCategory
+    if (category) pushGroup(category === "generated" ? fileStore.generated : fileStore.uploaded, category, !projectScope() && category === "uploaded")
+    return rows
+  })
+
   return (
     <div class="flex flex-col h-full overflow-hidden" style={{ background: "var(--octo-surface-page)" }}>
       <Show when={showHeader()}>
@@ -931,6 +990,7 @@ export function DesignFilesPanel(props: Props): JSX.Element {
       <div ref={rowRef} class="flex flex-1 min-h-0 overflow-hidden">
         <div
           class="flex flex-col flex-1 min-w-0 overflow-hidden relative"
+          ref={fileDropArea}
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
@@ -1184,171 +1244,102 @@ export function DesignFilesPanel(props: Props): JSX.Element {
           </Show>
 
           <Show when={hasAnyFiles()}>
-            <table class="w-full text-[14px] leading-[22px]" style={{ "border-collapse": "separate", "border-spacing": "0", "table-layout": "fixed" }}>
-              <thead>
-                <tr style={{ background: "rgba(0, 0, 0, 0.03)", height: "56px" }}>
-                  <th style={{ width: "48px", "min-width": "48px", "max-width": "48px", padding: "12px 16px", "box-sizing": "border-box", "vertical-align": "middle", "border-top-left-radius": "8px", "text-align": "left" }}>
-                    <input
-                      type="checkbox"
-                      checked={fileStore.allPageSelected()}
-                      ref={(el) => { el.indeterminate = fileStore.somePageSelected() }}
-                      onChange={handleSelectAllPage}
-                      style={{
-                        width: "16px",
-                        height: "16px",
-                        "border-radius": "2px",
-                        border: "1px solid rgba(147, 147, 147, 1)",
-                        cursor: "pointer",
-                        "accent-color": "#0a59f7",
-                        "vertical-align": "middle",
-                      }}
-                    />
-                  </th>
-                  <th class="px-4 py-2 text-left" style={{ width: "45%" }}>
-                    <span class="flex items-center gap-1" style={{ color: "rgba(0, 0, 0, 0.9)", "font-weight": "normal" }}>
-                      {language.t("designFiles.columnName")}
-                    </span>
-                  </th>
-                  <th class="px-4 py-2 text-left" style={{ width: "30%" }}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (fileStore.store.sortKey === "kind") {
-                          fileStore.setSortDir(fileStore.store.sortDir === "asc" ? "desc" : "asc")
-                        } else {
-                          fileStore.setSortKey("kind")
-                          fileStore.setSortDir("asc")
-                        }
-                      }}
-                      class="flex items-center gap-1 hover:text-text-interactive-base transition-colors"
-                      style={{ color: "rgba(0, 0, 0, 0.9)", "font-weight": "normal" }}
-                    >
-                      {language.t("designFiles.columnKind")}
-                    </button>
-                  </th>
-                  <th class="px-4 py-2 text-left" style={{ width: "25%" }}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (fileStore.store.sortKey === "mtime") {
-                          fileStore.setSortDir(fileStore.store.sortDir === "asc" ? "desc" : "asc")
-                        } else {
-                          fileStore.setSortKey("mtime")
-                          fileStore.setSortDir("desc")
-                        }
-                      }}
-                      class="flex items-center gap-1 hover:text-text-interactive-base transition-colors"
-                      style={{ color: "rgba(0, 0, 0, 0.9)", "font-weight": "normal", "min-width": "0" }}
-                    >
-                      <span style={{ "white-space": "nowrap", overflow: "hidden", "text-overflow": "ellipsis" }}>{language.t("designFiles.columnModified")}</span>
-                      <IconSortArrow size={14} dir={fileStore.store.sortDir} active={fileStore.store.sortKey === "mtime"} />
-                    </button>
-                  </th>
-                  <th class="px-4 py-2" style={{ width: "60px", "border-top-right-radius": "8px" }}></th>
-                </tr>
-              </thead>
-              <tbody>
-                <Show when={fileStore.isTopLevel() && projectScope()}>
-                  <KindGroupRows
-                    kindGroupEntries={() => fileStore.generated.kindGroupEntries()}
-                    modifiedGroups={() => fileStore.generated.modifiedGroups()}
-                    visibleModifiedSections={() => fileStore.generated.visibleModifiedSections()}
-                    groupMode={fileStore.store.groupMode}
-                    sectionKey="generated"
-                    selected={fileStore.store.selected}
-                    onToggleSelection={(file) => fileStore.toggleFileSelection(file.path)}
-                    onPreview={handlePreview}
-                    onOpen={handleOpenFile}
-                    onDownload={handleDownload}
-                    onFolderDownload={handleFolderDownload}
-                    onOpenInExplorer={handleOpenInExplorer}
-                    onNavigateFolder={(folder) => fileStore.navigateToFolder(folder, "generated")}
-                    onAddToSession={props.onAddToSession}
+            <div
+              class="w-full text-[14px] leading-[22px]"
+              style={{
+                display: "grid",
+                "grid-template-columns": ROW_COLUMNS,
+                "align-items": "center",
+                background: "rgba(0, 0, 0, 0.03)",
+                height: `${HEADER_ROW_HEIGHT}px`,
+                "box-sizing": "border-box",
+                "border-radius": "8px 8px 0 0",
+              }}
+            >
+              <div style={{ width: "48px", "min-width": "48px", "max-width": "48px", padding: "12px 16px", "box-sizing": "border-box" }}>
+                <input
+                  type="checkbox"
+                  checked={fileStore.allPageSelected()}
+                  ref={(el) => { el.indeterminate = fileStore.somePageSelected() }}
+                  onChange={handleSelectAllPage}
+                  style={{
+                    width: "16px",
+                    height: "16px",
+                    "border-radius": "2px",
+                    border: "1px solid rgba(147, 147, 147, 1)",
+                    cursor: "pointer",
+                    "accent-color": "#0a59f7",
+                    "vertical-align": "middle",
+                  }}
+                />
+              </div>
+              <div class="px-4" style={{ color: "rgba(0, 0, 0, 0.9)", "font-weight": "normal" }}>
+                <span class="flex items-center gap-1">{language.t("designFiles.columnName")}</span>
+              </div>
+              <div class="px-4">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (fileStore.store.sortKey === "kind") {
+                      fileStore.setSortDir(fileStore.store.sortDir === "asc" ? "desc" : "asc")
+                    } else {
+                      fileStore.setSortKey("kind")
+                      fileStore.setSortDir("asc")
+                    }
+                  }}
+                  class="flex items-center gap-1 hover:text-text-interactive-base transition-colors"
+                  style={{ color: "rgba(0, 0, 0, 0.9)", "font-weight": "normal" }}
+                >
+                  {language.t("designFiles.columnKind")}
+                </button>
+              </div>
+              <div class="px-4">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (fileStore.store.sortKey === "mtime") {
+                      fileStore.setSortDir(fileStore.store.sortDir === "asc" ? "desc" : "asc")
+                    } else {
+                      fileStore.setSortKey("mtime")
+                      fileStore.setSortDir("desc")
+                    }
+                  }}
+                  class="flex items-center gap-1 hover:text-text-interactive-base transition-colors"
+                  style={{ color: "rgba(0, 0, 0, 0.9)", "font-weight": "normal", "min-width": "0" }}
+                >
+                  <span style={{ "white-space": "nowrap", overflow: "hidden", "text-overflow": "ellipsis" }}>{language.t("designFiles.columnModified")}</span>
+                  <IconSortArrow size={14} dir={fileStore.store.sortDir} active={fileStore.store.sortKey === "mtime"} />
+                </button>
+              </div>
+              <div style={{ width: "60px" }}></div>
+            </div>
+
+            <Virtualizer data={flatRows()} startMargin={HEADER_ROW_HEIGHT} overscan={6} itemSize={FILE_ROW_HEIGHT}>
+              {(row) =>
+                row.type === "section" ? (
+                  <SectionRow
+                    title={row.title}
+                    collapsed={row.collapsed}
+                    onToggle={row.onToggle}
+                  />
+                ) : (
+                  <FileRow
+                    file={row.file}
+                    selected={fileStore.store.selected.has(row.file.path)}
+                    onToggleSelection={() => fileStore.toggleFileSelection(row.file.path)}
+                    onPreview={() => handlePreview(row.file)}
+                    onOpen={() => handleOpenFile(row.file)}
+                    onDelete={row.canDelete ? () => handleDelete(row.file) : undefined}
+                    onDownload={row.file.isFolder ? () => handleFolderDownload(row.file) : () => handleDownload(row.file)}
+                    onOpenInExplorer={() => handleOpenInExplorer(row.file)}
+                    onNavigateFolder={row.file.isFolder ? () => fileStore.navigateToFolder(row.file, row.category) : undefined}
+                    onAddToSession={props.onAddToSession && !row.file.isFolder ? () => props.onAddToSession!(row.file) : undefined}
                     requestAddToSession={request}
                     language={language}
                   />
-                </Show>
-
-                <Show when={fileStore.isTopLevel() && !projectScope()}>
-                  <SectionRow
-                    title="生成文件"
-                    count={fileStore.store.generatedFiles.length}
-                    collapsed={fileStore.store.collapsedGenerated}
-                    onToggle={() => fileStore.toggleGeneratedSection()}
-                  />
-                  <Show when={!fileStore.store.collapsedGenerated}>
-                    <KindGroupRows
-                      kindGroupEntries={() => fileStore.generated.kindGroupEntries()}
-                      modifiedGroups={() => fileStore.generated.modifiedGroups()}
-                      visibleModifiedSections={() => fileStore.generated.visibleModifiedSections()}
-                      groupMode={fileStore.store.groupMode}
-                      sectionKey="generated"
-                      selected={fileStore.store.selected}
-                      onToggleSelection={(file) => fileStore.toggleFileSelection(file.path)}
-                      onPreview={handlePreview}
-                      onOpen={handleOpenFile}
-                      onDownload={handleDownload}
-                      onFolderDownload={handleFolderDownload}
-                      onOpenInExplorer={handleOpenInExplorer}
-                      onNavigateFolder={(folder) => fileStore.navigateToFolder(folder, "generated")}
-                      onAddToSession={props.onAddToSession}
-                      requestAddToSession={request}
-                      language={language}
-                    />
-                  </Show>
-
-                  <SectionRow
-                    title="上传文件"
-                    count={fileStore.store.uploadedFiles.length}
-                    collapsed={fileStore.store.collapsedUploaded}
-                    onToggle={() => fileStore.toggleUploadedSection()}
-                  />
-                  <Show when={!fileStore.store.collapsedUploaded}>
-                    <KindGroupRows
-                      kindGroupEntries={() => fileStore.uploaded.kindGroupEntries()}
-                      modifiedGroups={() => fileStore.uploaded.modifiedGroups()}
-                      visibleModifiedSections={() => fileStore.uploaded.visibleModifiedSections()}
-                      groupMode={fileStore.store.groupMode}
-                      sectionKey="uploaded"
-                      selected={fileStore.store.selected}
-                      onToggleSelection={(file) => fileStore.toggleFileSelection(file.path)}
-                      onPreview={handlePreview}
-                      onOpen={handleOpenFile}
-                      onDelete={handleDelete}
-                      onDownload={handleDownload}
-                      onFolderDownload={handleFolderDownload}
-                      onOpenInExplorer={handleOpenInExplorer}
-                      onNavigateFolder={(folder) => fileStore.navigateToFolder(folder, "uploaded")}
-                      onAddToSession={props.onAddToSession}
-                      requestAddToSession={request}
-                      language={language}
-                    />
-                  </Show>
-                </Show>
-
-                <Show when={!fileStore.isTopLevel()}>
-                  <KindGroupRows
-                    kindGroupEntries={() => fileStore.store.currentCategory === "generated" ? fileStore.generated.kindGroupEntries() : fileStore.uploaded.kindGroupEntries()}
-                    modifiedGroups={() => fileStore.store.currentCategory === "generated" ? fileStore.generated.modifiedGroups() : fileStore.uploaded.modifiedGroups()}
-                    visibleModifiedSections={() => fileStore.store.currentCategory === "generated" ? fileStore.generated.visibleModifiedSections() : fileStore.uploaded.visibleModifiedSections()}
-                    groupMode={fileStore.store.groupMode}
-                    sectionKey=""
-                    selected={fileStore.store.selected}
-                    onToggleSelection={(file) => fileStore.toggleFileSelection(file.path)}
-                    onPreview={handlePreview}
-                    onOpen={handleOpenFile}
-                    onDelete={!projectScope() && fileStore.store.currentCategory === "uploaded" ? handleDelete : undefined}
-                    onDownload={handleDownload}
-                    onFolderDownload={handleFolderDownload}
-                    onOpenInExplorer={handleOpenInExplorer}
-                    onNavigateFolder={(folder) => fileStore.navigateToFolder(folder, fileStore.store.currentCategory!)}
-                    onAddToSession={props.onAddToSession}
-                    requestAddToSession={request}
-                    language={language}
-                  />
-                </Show>
-              </tbody>
-            </table>
+                )
+              }
+            </Virtualizer>
           </Show>
           </ScrollView>
         </div>
@@ -1383,16 +1374,34 @@ export function DesignFilesPanel(props: Props): JSX.Element {
 
 function SectionRow(props: {
   title: string
-  count: number
   collapsed: boolean
-  onToggle: () => void
+  onToggle?: () => void
 }): JSX.Element {
   return (
-    <tr class="df-section-row" style={{ background: "var(--octo-surface-page)" }}>
-      <td colSpan={5} class="px-2" style={{ height: "54px", "box-sizing": "border-box", "vertical-align": "middle", "box-shadow": props.collapsed ? "inset 0 -1px 0 rgba(0, 0, 0, 0.1)" : "none" }}>
+    <div
+      class="df-section-row"
+      style={{
+        background: "var(--octo-surface-page)",
+        height: "54px",
+        "box-sizing": "border-box",
+        display: "flex",
+        "align-items": "center",
+        padding: "0 8px",
+        "border-bottom": props.onToggle ? "none" : "1px solid rgba(0, 0, 0, 0.1)",
+        "box-shadow": props.onToggle && props.collapsed ? "inset 0 -1px 0 rgba(0, 0, 0, 0.1)" : "none",
+      }}
+    >
+      <Show
+        when={props.onToggle}
+        fallback={
+          <div class="flex items-center gap-2 w-full" style={{ color: "rgba(0, 0, 0, 0.6)", "font-size": "14px", "line-height": "22px" }}>
+            <span class="font-medium">{props.title}</span>
+          </div>
+        }
+      >
         <button
           type="button"
-          onClick={props.onToggle}
+          onClick={() => props.onToggle?.()}
           class="flex items-center gap-2 w-full"
           style={{ color: "rgba(0, 0, 0, 0.9)", "font-size": "14px", "line-height": "22px" }}
         >
@@ -1404,115 +1413,8 @@ function SectionRow(props: {
           </span>
           <span class="font-medium">{props.title}</span>
         </button>
-      </td>
-    </tr>
-  )
-}
-
-function KindGroupRows(props: {
-  kindGroupEntries: () => Array<[ArtifactFileKind, ArtifactFile[]]>
-  modifiedGroups: () => Record<ModifiedSection, ArtifactFile[]>
-  visibleModifiedSections: () => ModifiedSection[]
-  groupMode: GroupMode
-  sectionKey: string
-  selected: Set<string>
-  onToggleSelection: (file: ArtifactFile) => void
-  onPreview: (file: ArtifactFile) => void
-  onOpen: (file: ArtifactFile) => void
-  onDelete?: (file: ArtifactFile) => void
-  onDownload?: (file: ArtifactFile) => void
-  onFolderDownload?: (file: ArtifactFile) => void
-  onOpenInExplorer: (file: ArtifactFile) => void
-  onNavigateFolder?: (folder: ArtifactFile) => void
-  onAddToSession?: (file: ArtifactFile) => void
-  requestAddToSession: (action: () => void) => void
-  language: ReturnType<typeof useLanguage>
-}): JSX.Element {
-  return (
-    <Switch>
-      <Match when={props.groupMode === "kind"}>
-        <For each={props.kindGroupEntries()}>
-          {([kind, _files]) => {
-            const files = createMemo(() => {
-              const entries = props.kindGroupEntries()
-              const entry = entries.find(([k]) => k === kind)
-              return entry ? entry[1] : []
-            })
-            return (
-              <>
-                <tr class="df-section-row" style={{ background: "var(--octo-surface-page)", height: "54px" }}>
-                  <td colSpan={5} class="px-2 py-1" style={{ "border-bottom": "1px solid rgba(0, 0, 0, 0.1)" }}>
-                    <div
-                      class="flex items-center gap-2 w-full"
-                      style={{ color: "rgba(0, 0, 0, 0.6)", "font-size": "14px", "line-height": "22px" }}
-                    >
-                      <span class="font-medium">{props.language.t(kindToI18nKey(kind))}</span>
-                    </div>
-                  </td>
-                </tr>
-                <For each={files()}>
-                  {(file) => (
-                    <FileRow
-                      file={file}
-                      selected={props.selected.has(file.path)}
-                      onToggleSelection={() => props.onToggleSelection(file)}
-                      onPreview={() => props.onPreview(file)}
-                      onOpen={() => props.onOpen(file)}
-                      onDelete={props.onDelete ? () => props.onDelete!(file) : undefined}
-                      onDownload={file.isFolder ? (props.onFolderDownload ? () => props.onFolderDownload!(file) : undefined) : () => props.onDownload?.(file)}
-                      onOpenInExplorer={() => props.onOpenInExplorer(file)}
-                      onNavigateFolder={props.onNavigateFolder && file.isFolder ? () => props.onNavigateFolder!(file) : undefined}
-                      onAddToSession={props.onAddToSession && !file.isFolder ? () => props.onAddToSession!(file) : undefined}
-                      requestAddToSession={props.requestAddToSession}
-                      language={props.language}
-                    />
-                  )}
-                </For>
-              </>
-            )
-          }}
-        </For>
-      </Match>
-      <Match when={props.groupMode === "modified"}>
-        <For each={props.visibleModifiedSections()}>
-          {(section) => {
-            const files = createMemo(() => props.modifiedGroups()[section])
-            return (
-              <>
-                <tr class="df-section-row" style={{ background: "var(--octo-surface-page)", height: "54px" }}>
-                  <td colSpan={5} class="px-2 py-1" style={{ "border-bottom": "1px solid rgba(0, 0, 0, 0.1)" }}>
-                    <div
-                      class="flex items-center gap-2 w-full"
-                      style={{ color: "rgba(0, 0, 0, 0.6)", "font-size": "14px", "line-height": "22px" }}
-                    >
-                      <span class="font-medium">{props.language.t(modifiedSectionToI18nKey(section))}</span>
-                    </div>
-                  </td>
-                </tr>
-                <For each={files()}>
-                  {(file) => (
-                    <FileRow
-                      file={file}
-                      selected={props.selected.has(file.path)}
-                      onToggleSelection={() => props.onToggleSelection(file)}
-                      onPreview={() => props.onPreview(file)}
-                      onOpen={() => props.onOpen(file)}
-                      onDelete={props.onDelete ? () => props.onDelete!(file) : undefined}
-                      onDownload={file.isFolder ? (props.onFolderDownload ? () => props.onFolderDownload!(file) : undefined) : () => props.onDownload?.(file)}
-                      onOpenInExplorer={() => props.onOpenInExplorer(file)}
-                      onNavigateFolder={props.onNavigateFolder && file.isFolder ? () => props.onNavigateFolder!(file) : undefined}
-                      onAddToSession={props.onAddToSession && !file.isFolder ? () => props.onAddToSession!(file) : undefined}
-                      requestAddToSession={props.requestAddToSession}
-                      language={props.language}
-                    />
-                  )}
-                </For>
-              </>
-            )
-          }}
-        </For>
-      </Match>
-    </Switch>
+      </Show>
+    </div>
   )
 }
 
@@ -1534,12 +1436,15 @@ function FileRow(props: {
   const [imageError, setImageError] = createSignal(false)
 
   return (
-    <>
-    <tr
+    <div
       class="transition-colors cursor-pointer"
       style={{
+        display: "grid",
+        "grid-template-columns": ROW_COLUMNS,
+        "align-items": "center",
         background: props.selected ? "rgba(10, 89, 247, 0.05)" : "transparent",
         height: "78px",
+        "border-bottom": "1px solid rgba(0, 0, 0, 0.1)",
       }}
       onMouseEnter={(e) => {
         if (!props.selected) e.currentTarget.style.background = "rgba(10, 89, 247, 0.05)"
@@ -1558,7 +1463,7 @@ function FileRow(props: {
         }
       }}
     >
-      <td style={{ width: "48px", "min-width": "48px", "max-width": "48px", padding: "12px 16px", "box-sizing": "border-box", "vertical-align": "middle", "border-bottom": "1px solid rgba(0, 0, 0, 0.1)" }}>
+      <div style={{ width: "48px", "min-width": "48px", "max-width": "48px", padding: "12px 16px", "box-sizing": "border-box" }}>
         <input
           type="checkbox"
           checked={props.selected}
@@ -1574,8 +1479,8 @@ function FileRow(props: {
             "accent-color": "#0a59f7",
           }}
         />
-      </td>
-      <td class="px-4 truncate max-w-[200px]" title={props.file.name} style={{ color: "rgba(0, 0, 0, 0.9)", "vertical-align": "middle", "border-bottom": "1px solid rgba(0, 0, 0, 0.1)" }}>
+      </div>
+      <div class="px-4 truncate" title={props.file.name} style={{ color: "rgba(0, 0, 0, 0.9)" }}>
           <div class="flex items-center" style={{ gap: "10px" }}>
             {(() => {
               if ((props.file.kind === "image" || props.file.kind === "svg") && !imageError()) {
@@ -1585,6 +1490,8 @@ function FileRow(props: {
                     src={imgSrc}
                     width={32}
                     height={32}
+                    loading="lazy"
+                    decoding="async"
                     style={{ "object-fit": "cover", "border-radius": "4px", "flex-shrink": "0" }}
                     alt={props.file.name}
                     onError={() => setImageError(true)}
@@ -1603,14 +1510,14 @@ function FileRow(props: {
               </Show>
             </div>
           </div>
-        </td>
-      <td class="px-4 text-[14px] leading-[22px]" style={{ color: "rgba(0, 0, 0, 0.9)", "vertical-align": "middle", "border-bottom": "1px solid rgba(0, 0, 0, 0.1)" }}>
+        </div>
+      <div class="px-4 text-[14px] leading-[22px]" style={{ color: "rgba(0, 0, 0, 0.9)" }}>
         {props.language.t(kindToI18nKey(props.file.kind))}
-      </td>
-      <td class="px-4 text-[14px] leading-[22px]" style={{ color: "rgba(0,0,0,0.9)", "vertical-align": "middle", "border-bottom": "1px solid rgba(0, 0, 0, 0.1)", "white-space": "nowrap", overflow: "hidden", "text-overflow": "ellipsis" }}>
+      </div>
+      <div class="px-4 text-[14px] leading-[22px]" style={{ color: "rgba(0,0,0,0.9)", "white-space": "nowrap", overflow: "hidden", "text-overflow": "ellipsis" }}>
         {formatTimestamp(props.file.mtime, props.language.t)}
-      </td>
-      <td class="w-[60px] px-4" style={{ "vertical-align": "middle", "border-bottom": "1px solid rgba(0, 0, 0, 0.1)" }}>
+      </div>
+      <div class="px-4">
         <Kobalte open={showMenu()} onOpenChange={setShowMenu} modal={false} placement="bottom-end" gutter={4}>
           <Kobalte.Trigger
             as="button"
@@ -1700,8 +1607,7 @@ function FileRow(props: {
             </Kobalte.Content>
           </Kobalte.Portal>
         </Kobalte>
-      </td>
-    </tr>
-    </>
+      </div>
+    </div>
   )
 }

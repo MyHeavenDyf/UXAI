@@ -14,6 +14,7 @@ export type Group = {
   directory: string
   namespace: SessionGroupNamespace
   name: string
+  studio_mode?: "conversation" | "board"
   position: number
   time_created: number
   time_updated: number
@@ -36,6 +37,7 @@ export interface Interface {
     directory: string
     namespace: SessionGroupNamespace
     name: string
+    studio_mode?: "conversation" | "board"
   }) => Effect.Effect<Group, never>
   readonly rename: (id: string, name: string) => Effect.Effect<void, never>
   readonly remove: (id: string) => Effect.Effect<void, never>
@@ -55,6 +57,7 @@ function fromRow(row: typeof SessionGroupTable.$inferSelect): Group {
     directory: row.directory,
     namespace: row.namespace as SessionGroupNamespace,
     name: row.name,
+    studio_mode: row.studio_mode ?? undefined,
     position: row.position,
     time_created: row.time_created,
     time_updated: row.time_updated,
@@ -113,6 +116,7 @@ export const layer = Layer.effect(
                 directory: input.directory,
                 namespace: input.namespace,
                 name: input.name,
+                studio_mode: input.namespace === "studio" ? input.studio_mode ?? "conversation" : null,
                 position: minPos - 1,
                 time_created: now,
                 time_updated: now,
@@ -126,6 +130,7 @@ export const layer = Layer.effect(
             directory: input.directory,
             namespace: input.namespace,
             name: input.name,
+            studio_mode: input.namespace === "studio" ? input.studio_mode ?? "conversation" : undefined,
             position: minPos - 1,
             time_created: now,
             time_updated: now,

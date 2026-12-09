@@ -8,7 +8,7 @@
 // insight 自包含:不 import make 目录下的组件;图标用 design-files-icons(拷贝自 make)。
 // 颜色/圆角统一走 --octo-* 主题变量。
 
-import { createEffect, createMemo, createSignal, For, Show, Switch, Match, on, batch } from "solid-js"
+import { createEffect, createMemo, createSignal, For, Show, Switch, Match, on, onCleanup, batch } from "solid-js"
 import type { JSX } from "solid-js"
 import { Popover as Kobalte } from "@kobalte/core/popover"
 import { useSDK } from "@/context/sdk"
@@ -123,6 +123,7 @@ function showFolderUploadResult(folderName: string, okCount: number, total: numb
 }
 
 export function InsightFileManager(props: {
+  fileDropDivider?: HTMLDivElement
   refreshKey?: number
   onOpenFile: (file: InsightFileEntry) => void
   onAddToSession?: (file: InsightFile) => void
@@ -135,6 +136,7 @@ export function InsightFileManager(props: {
     <Show when={params.id} fallback={<NoSessionEmpty />} keyed>
       {(sessionId) => (
         <FileManagerInner
+          fileDropDivider={props.fileDropDivider}
           sessionId={sessionId}
           refreshKey={props.refreshKey}
           onOpenFile={props.onOpenFile}
@@ -149,6 +151,7 @@ export function InsightFileManager(props: {
 }
 
 function FileManagerInner(props: {
+  fileDropDivider?: HTMLDivElement
   sessionId: string
   refreshKey?: number
   onOpenFile: (file: InsightFileEntry) => void
@@ -163,6 +166,7 @@ function FileManagerInner(props: {
   const fileStore = createInsightFileStore()
   const store = () => fileStore.store
   const [isDragOver, setIsDragOver] = createSignal(false)
+  let fileDropArea: HTMLDivElement | undefined
   let fileInputRef!: HTMLInputElement
   let folderInputRef!: HTMLInputElement
 
@@ -451,12 +455,25 @@ function FileManagerInner(props: {
     setIsDragOver(true)
   }
   function handleDragLeave(e: DragEvent) {
-    e.preventDefault()
-    const t = e.currentTarget as HTMLElement
-    if (!t) return
-    const r = t.getBoundingClientRect()
-    if (e.clientX < r.left || e.clientX >= r.right || e.clientY < r.top || e.clientY >= r.bottom) setIsDragOver(false)
+    if (
+      e.relatedTarget instanceof Node &&
+      (fileDropArea?.contains(e.relatedTarget) || props.fileDropDivider?.contains(e.relatedTarget))
+    ) return
+    setIsDragOver(false)
   }
+  createEffect(() => {
+    const divider = props.fileDropDivider
+    if (!divider) return
+    divider.addEventListener("dragover", handleDragOver)
+    divider.addEventListener("dragleave", handleDragLeave)
+    divider.addEventListener("drop", handleDrop)
+    onCleanup(() => {
+      divider.removeEventListener("dragover", handleDragOver)
+      divider.removeEventListener("dragleave", handleDragLeave)
+      divider.removeEventListener("drop", handleDrop)
+      setIsDragOver(false)
+    })
+  })
   function handleDrop(e: DragEvent) {
     e.preventDefault()
     setIsDragOver(false)
@@ -758,6 +775,7 @@ function FileManagerInner(props: {
       {/* §10.2 删掉右侧预览面板后,这里不再是"列表 + 预览"的横向双栏,直接由列表铺满剩余高度。 */}
       <div
         class="flex flex-col flex-1 min-h-0 overflow-hidden relative"
+        ref={fileDropArea}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}

@@ -219,6 +219,12 @@ export const dict = {
   "provider.custom.field.apiKey.editDescription": "Optional. Leave empty to keep the existing API key.",
   "provider.custom.models.label": "Models",
   "provider.custom.models.imageInput": "Image input",
+  "provider.custom.models.reasoning": "Reasoning support",
+  "provider.custom.models.variants": "Reasoning variants (JSON)",
+  "provider.custom.models.variants.description":
+    "Configure parameters actually supported by the API. none/off, low, high, and max/xhigh map to Off, Low, High, and Max. Only listed levels are enabled; {} disables all levels. Leave blank to keep existing settings or use built-in variants.",
+  "provider.custom.error.variants":
+    "Enter a JSON object with an object for each variant. If provided, disabled must be a boolean.",
   "provider.apiKey.missing": "Configure an API Key in provider settings first",
   "provider.apiKey.configure": "Configure API Key",
   "provider.custom.models.limit.context": "Context limit (tokens)",

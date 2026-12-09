@@ -229,6 +229,10 @@
   background: transparent;
 }
 
+.studio-composer-toolbar-more-audio .studio-composer-toolbar-more-item-icon {
+  margin-right: 2px;
+}
+
 .studio-composer-toolbar-more-audio .studio-composer-audio-track {
   margin-left: auto;
 }
@@ -1716,4 +1720,36 @@
 .studio-conversation-turn {
   content-visibility: auto;
   contain-intrinsic-size: auto 560px;
+}
+
+.studio-session-load-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px 16px;
+  color: var(--text-weak);
+  font-size: 13px;
+}
+
+.studio-session-load-state-error {
+  color: var(--text-base);
+}
+
+.studio-session-load-state-inline {
+  justify-content: flex-start;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--background-weak);
+}
+
+.studio-session-load-state button {
+  flex-shrink: 0;
+  color: var(--text-interactive-base);
+  cursor: pointer;
+}
+
+.studio-session-load-state button:disabled {
+  cursor: default;
+  opacity: 0.5;
 }

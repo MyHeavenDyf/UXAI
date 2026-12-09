@@ -32,7 +32,7 @@ export { setPendingGroup, consumePendingGroup, clearPendingGroup }
 export type MakeGroupsContextValue = {
   namespace: string
   groups: MakeGroup[]
-  addGroup: (name: string) => Promise<string | undefined>
+  addGroup: (name: string, studio_mode?: "conversation" | "board") => Promise<string | undefined>
   renameGroup: (id: string, name: string) => Promise<void>
   removeGroup: (id: string) => Promise<void>
   moveGroup: (sourceId: string, targetId: string, position: "before" | "after") => Promise<void>

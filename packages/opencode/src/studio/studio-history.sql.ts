@@ -12,6 +12,7 @@ export const StudioHistoryTable = sqliteTable(
     generation_id: text().notNull(),
     media_index: integer().notNull(),
     kind: text().$type<"image" | "video">().notNull(),
+    source: text().$type<"conversation" | "board">(),
     url: text().notNull(),
     thumbnail_url: text(),
     thumbnail_status: text(),
