@@ -2745,6 +2745,7 @@ const sessionMessagesLoaded = createMemo(() => {
         fastuiNotificationsInFlight.delete(key)
       }
     })()
+  }
 
   // ── 回复推送：本轮归档流程追踪（key = 主会话 root sid）──
   // 个人助手推送在主会话 idle 等「本轮发起的全部归档流程」终态后拼接 path 一次性发送
