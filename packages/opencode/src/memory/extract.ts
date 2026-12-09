@@ -103,17 +103,8 @@ export function parseActions(text: string | null | undefined): ParseResult {
       continue
     }
     const global = data.scope === "global"
-    // 全局动作必须携带来源(非空字符串数组);缺失/非法按无效条目丢弃。
-    // 存在性/角色/时间资格在 extract 内按批次上下文校验(见全局来源校验)
-    const sources = data.sourceMessageIds
-    if (
-      global &&
-      !(Array.isArray(sources) && sources.length > 0 && sources.every((s) => typeof s === "string" && s.length > 0))
-    ) {
-      skipped++
-      continue
-    }
-    const sourceMessageIds = global ? (sources as string[]) : undefined
+    // sourceMessageIds 协议已移除(限制级回退到 001589d55):模型无需输出来源,
+    // 字段出现也被忽略——真实模型只需输出 scope 字段即可入库
     const topic = typeof data.topic === "string" ? data.topic.trim() : ""
     const action = typeof data.action === "string" ? data.action : ""
     if (action === "delete") {
@@ -121,9 +112,7 @@ export function parseActions(text: string | null | undefined): ParseResult {
         skipped++
         continue
       }
-      results.push(
-        global ? { action: "delete", topic, scope: "global", sourceMessageIds } : { action: "delete", topic },
-      )
+      results.push(global ? { action: "delete", topic, scope: "global" } : { action: "delete", topic })
       continue
     }
     if (action === "merge") {
@@ -136,7 +125,7 @@ export function parseActions(text: string | null | undefined): ParseResult {
         else
           results.push(
             global
-              ? { action: "merge", from, into, content, summary, scope: "global", sourceMessageIds }
+              ? { action: "merge", from, into, content, summary, scope: "global" }
               : { action: "merge", from, into, content, summary },
           )
       } else skipped++
@@ -159,7 +148,7 @@ export function parseActions(text: string | null | undefined): ParseResult {
     }
     results.push(
       global
-        ? { action: action as "create" | "update", type, topic, content, summary, scope: "global", sourceMessageIds }
+        ? { action: action as "create" | "update", type, topic, content, summary, scope: "global" }
         : { action: action as "create" | "update", type, topic, content, summary },
     )
   }
@@ -296,54 +285,20 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   const globalEpoch = persist.readEpochForTest(persist.GLOBAL_SCOPE_ID)
 
   // ---------------------------------------------------------------------------
-  // 全局记忆激活水位与逐消息资格(P1-1/P1-3,fail-closed):
-  // - 水位状态非 valid(missing/invalid)→ 本批次禁止一切全局记忆写入
-  // - 逐消息资格:用户消息且创建时间 ≥ 水位;批次内含激活前历史消息
-  //   (全部或混合)→ 整组保守禁写——模型提供的来源 ID 只能辅助校验,
-  //   无法证明内容语义来源,混合批次的信息隔离无法可靠保证,
-  //   隐私正确性优先(混合批次仅出现在存量会话首次回填,游标推进后自然恢复)
+  // 全局记忆激活水位(限制级回退到 001589d55,fail-open):
+  // - 水位状态保留 SinceState 判别读取(诊断口径),守卫语义 fail-open——
+  //   缺失/损坏/符号链接视为无水位(since=0),不拦截全局写入
+  // - 批次级守卫:批次源消息的 max time.created(version)早于水位 → 全局组
+  //   整组丢弃(纯存量回填);新旧混合批次放行(模型可从新消息提取全局记忆)
   // ---------------------------------------------------------------------------
   const sinceState = persist.readSinceState(persist.GLOBAL_SCOPE_ID)
-  const since = sinceState.status === "valid" ? sinceState.since : undefined
-  const eligibleSourceIds = new Set<string>()
-  let hasPreActivation = false
-  for (const m of batch.messages) {
-    if (since !== undefined && m.info.time.created < since) hasPreActivation = true
-    if (m.info.role === "user" && since !== undefined && m.info.time.created >= since) eligibleSourceIds.add(m.info.id)
-  }
-  // 本批次全局记忆是否可能落盘(决定摘要注入与来源清单口径)
-  const globalPossible = input.globalEnabled !== false && sinceState.status === "valid" && !hasPreActivation
+  const since = sinceState.status === "valid" ? sinceState.since : 0
 
-  // 全局记忆来源清单:可验证的用户消息 ID + 资格标记 + 片段(已脱敏)。
-  // 全局动作必须在 sourceMessageIds 中引用标记「可作全局记忆来源」的 ID,
-  // 程序侧按同口径校验(存在 + 用户消息 + 时间资格)
-  const firstText = (m: MessageV2.WithParts) => {
-    for (const p of m.parts) {
-      if (p.type === "text") return p.text
-    }
-    return ""
-  }
-  const manifestText =
-    input.globalEnabled === false
-      ? ""
-      : globalPossible
-        ? [
-            "本批次用户消息清单(全局记忆操作必须在 sourceMessageIds 中引用标记「可作全局记忆来源」的消息 ID):",
-            ...batch.messages
-              .filter((m) => m.info.role === "user")
-              .map((m) =>
-                `- ${m.info.id}: 可作全局记忆来源 ${persist.redactSecrets(firstText(m)).slice(0, 60)}`.trimEnd(),
-              ),
-          ].join("\n")
-        : sinceState.status !== "valid"
-          ? "全局记忆激活水位不可用(缺失或损坏):本批次禁止输出任何 scope=global 的操作。"
-          : "本批次包含激活水位之前的历史消息:禁止输出任何 scope=global 的操作,也不得将历史信息通过总结、合并、改写等方式变相写入全局记忆。"
-
-  // 构建 LLM 输入:会话消息 + 已有记忆(项目 + 全局双摘要)+ 来源清单 + 提取指令。
+  // 构建 LLM 输入:会话消息 + 已有记忆(项目 + 全局双摘要)+ 提取指令。
   // 提取模型必须看到两边现状才能跨 scope 去重/update/delete/merge——
   // 这是共用一次提取调用(全局记忆与项目记忆同批提取)的核心收益。
   const existing = persist.existingDigest(input.scopeID)
-  const existingGlobal = globalPossible ? persist.existingDigest(persist.GLOBAL_SCOPE_ID) : undefined
+  const existingGlobal = input.globalEnabled !== false ? persist.existingDigest(persist.GLOBAL_SCOPE_ID) : undefined
   const modelMsgs = yield* MessageV2.toModelMessagesEffect(textOnly, mdl, { stripMedia: true })
   const instructionMessage: ModelMessage = {
     role: "user",
@@ -352,7 +307,6 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
         ? `你的全局记忆(所有项目共享;已在其中的信息项目记忆与全局记忆都不要重复创建,变化/过时的用带 "scope":"global" 的 update/delete 修正):\n${existingGlobal}`
         : "",
       existing ? `当前项目已有记忆(据此去重,不要重复创建;变化/过时的用 update/delete/merge 修正):\n${existing}` : "",
-      manifestText,
       "按系统提示的规则提取上述对话中的记忆。只输出 JSON 数组;无值得记忆的新信息时输出 []。",
     ]
       .filter(Boolean)
@@ -460,48 +414,22 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   const projectActions = parsed.actions.filter((a) => a.scope !== "global")
   // 全局组静默丢弃(主动丢弃:非错误,计入 skipped,游标照常推进;诊断不含记忆正文):
   // - global 开关关闭(项目记忆不受影响)
-  // - 水位状态非 valid(missing/invalid,fail-closed:不得降级为放行)
-  // - 批次含激活前历史消息(全部存量,或新旧混合 → 保守禁令)
+  // - 批次级水位守卫(001589d55 限制级):批次源消息全部早于激活水位
+  //   (纯存量回填)→ 整组丢弃;混合批次放行
   let globalDropped = 0
   if (globalActions.length > 0 && input.globalEnabled === false) {
     globalDropped = globalActions.length
     yield* report("global-disabled", "advanced(全局记忆已关闭,全局动作丢弃)", { globalActions: globalDropped })
     globalActions = []
   }
-  if (globalActions.length > 0 && sinceState.status !== "valid") {
+  if (globalActions.length > 0 && version < since) {
     globalDropped = globalActions.length
-    yield* report("since-invalid", "advanced(激活水位缺失/损坏,全局记忆禁写)", {
+    yield* report("pre-activation", "advanced(批次消息全部早于激活水位,全局记忆禁写)", {
       globalActions: globalDropped,
-      sinceState: sinceState.status === "invalid" ? sinceState.reason : "missing",
+      since,
+      version,
     })
     globalActions = []
-  }
-  if (globalActions.length > 0 && hasPreActivation) {
-    globalDropped = globalActions.length
-    yield* report("pre-activation", "advanced(批次含激活水位之前的历史消息,全局记忆禁写)", {
-      globalActions: globalDropped,
-      since: since,
-      batchMessages: batch.messages.length,
-    })
-    globalActions = []
-  }
-  // 来源校验(sourceMessageIds 语义校验,逐动作;仅全局记忆可能的批次执行):
-  // 伪造、缺失(格式层已拦截)或引用不具备资格的消息 → 该动作拒绝写入,
-  // 计入 skipped 并记录拒绝原因;其余动作照常(项目记忆不受影响)
-  const sourceRejections: persist.Rejection[] = []
-  if (globalActions.length > 0) {
-    globalActions = globalActions.filter((a) => {
-      const ids = a.sourceMessageIds ?? []
-      const ok = ids.length > 0 && ids.every((id) => eligibleSourceIds.has(id))
-      if (ok) return true
-      sourceRejections.push({
-        index: -1,
-        action: a.action,
-        topic: (a as { topic?: string }).topic ?? (a as { from?: string }).from ?? "?",
-        reason: "invalid-source",
-      })
-      return false
-    })
   }
 
   // 双组顺序持久化:先项目后全局(固定顺序,两次持锁互不嵌套,无死锁可能)。
@@ -510,7 +438,7 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   // configGuard 在**锁内临界区**执行(经 inLockGuard 传入 applyActions):
   // 关闭开关/实例销毁在真实持锁状态下检查,无 TOCTOU 窗口
   let applied = 0
-  const rejections: persist.Rejection[] = [...sourceRejections]
+  const rejections: persist.Rejection[] = []
   if (projectActions.length > 0) {
     const projectResult = yield* Effect.promise(() =>
       persist.applyActionsDetailed(input.scopeID, projectActions, version, batchEpoch, input.configGuard),
@@ -587,7 +515,6 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
     applied,
     skipped,
     globalDropped,
-    sourceRejected: sourceRejections.length,
     rejections,
     version,
     paths: persist.paths(input.scopeID),

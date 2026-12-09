@@ -23,16 +23,13 @@ export const GLOBAL_SCOPE_ID = memoryScopeSchema.make("global")
 
 // 记忆操作:LLM 提取的结构化输出,由程序执行持久化。
 // scope 为正交维度:"global" 写入全局记忆(跨所有项目共享);缺省为项目记忆。
-// sourceMessageIds(仅 global):模型引用的支持该操作的本批次用户消息 ID,
-// 程序侧按同口径校验(存在 + 用户消息 + 创建时间不早于激活水位)——
-// 只作辅助校验,隐私隔离由程序层批次资格判定保证(混合批次保守禁写)。
 type MemoryActionShape =
   | { action: "create"; type: string; topic: string; content: string; summary: string }
   | { action: "update"; type: string; topic: string; content: string; summary: string }
   | { action: "delete"; topic: string }
   | { action: "merge"; from: string; into: string; content: string; summary: string }
 
-export type MemoryAction = MemoryActionShape & { scope?: "global"; sourceMessageIds?: string[] }
+export type MemoryAction = MemoryActionShape & { scope?: "global" }
 
 export type MemoryRow = {
   topic: string

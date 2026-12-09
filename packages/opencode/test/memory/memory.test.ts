@@ -995,78 +995,33 @@ describe("global memory(全局记忆,跨项目共享)", () => {
     expect(fs.existsSync(path.join(memoryDir, "global", ".since.abcd1234.tmp"))).toBe(false)
   })
 
-  test("parseActions: sourceMessageIds 格式校验(缺失/非法丢弃,合法保留)", async () => {
-    const { parseActions } = await import("@/memory/extract")
-    // 个人动作携带合法来源数组 → 保留在动作上
-    const ok = parseActions(
-      JSON.stringify([
-        { action: "create", scope: "global", type: "user", topic: "lang_pref", content: "中文", summary: "s", sourceMessageIds: ["msg_a", "msg_b"] },
-        { action: "delete", scope: "global", topic: "old_pref", sourceMessageIds: ["msg_c"] },
-      ]),
-    )
-    expect(ok.status).toBe("ok")
-    if (ok.status === "ok") {
-      expect(ok.actions[0]).toMatchObject({ topic: "lang_pref", scope: "global", sourceMessageIds: ["msg_a", "msg_b"] })
-      expect(ok.actions[1]).toMatchObject({ action: "delete", topic: "old_pref", sourceMessageIds: ["msg_c"] })
-      expect(ok.skipped).toBe(0)
-    }
-    // 缺失 / 空数组 / 非数组 / 非字符串元素 → 无效条目丢弃
-    const bad = parseActions(
-      JSON.stringify([
-        { action: "create", scope: "global", type: "user", topic: "no_source", content: "x", summary: "s" },
-        { action: "create", scope: "global", type: "user", topic: "empty_source", content: "x", summary: "s", sourceMessageIds: [] },
-        { action: "create", scope: "global", type: "user", topic: "not_array", content: "x", summary: "s", sourceMessageIds: "msg_a" },
-        { action: "create", scope: "global", type: "user", topic: "bad_elem", content: "x", summary: "s", sourceMessageIds: ["ok", 42] },
-        { action: "delete", scope: "global", topic: "del_no_source" },
-      ]),
-    )
-    expect(bad.status).toBe("ok")
-    if (bad.status === "ok") {
-      expect(bad.actions).toEqual([])
-      expect(bad.skipped).toBe(5)
-    }
-    // 项目动作不要求来源(向后兼容),带了也忽略
-    const project = parseActions(
-      JSON.stringify([{ action: "create", type: "feedback", topic: "pkg", content: "pnpm", summary: "s" }]),
-    )
-    expect(project.status).toBe("ok")
-    if (project.status === "ok") {
-      expect((project.actions[0] as { sourceMessageIds?: string[] }).sourceMessageIds).toBeUndefined()
-    }
-  })
 
   test("parseActions: scope 白名单(缺省=project,global 合法,其它值无效)", async () => {
     const { parseActions } = await import("@/memory/extract")
     const globalActions = parseActions(JSON.stringify([
-      { action: "create", scope: "global", type: "user", topic: "lang_pref", content: "中文回复", summary: "s", sourceMessageIds: ["msg_src_1"] },
-      { action: "delete", scope: "global", topic: "old_pref", sourceMessageIds: ["msg_src_2"] },
+      { action: "create", scope: "global", type: "user", topic: "lang_pref", content: "中文回复", summary: "s" },
+      { action: "delete", scope: "global", topic: "old_pref" },
     ]))
     expect(globalActions.status).toBe("ok")
     if (globalActions.status === "ok") {
       expect(globalActions.actions).toEqual([
-        { action: "create", scope: "global", type: "user", topic: "lang_pref", content: "中文回复", summary: "s", sourceMessageIds: ["msg_src_1"] },
-        { action: "delete", scope: "global", topic: "old_pref", sourceMessageIds: ["msg_src_2"] },
+        { action: "create", scope: "global", type: "user", topic: "lang_pref", content: "中文回复", summary: "s" },
+        { action: "delete", scope: "global", topic: "old_pref" },
       ])
       expect(globalActions.skipped).toBe(0)
     }
-    const project = parseActions(JSON.stringify([
-      { action: "create", type: "feedback", topic: "pkg", content: "pnpm", summary: "s" },
-      { action: "merge", from: "a", into: "b", content: "x", summary: "y" },
+    // sourceMessageIds 协议已移除(001589d55 限制级):字段出现被忽略,不要求不校验
+    const legacy = parseActions(JSON.stringify([
+      {
+        action: "create", scope: "global", type: "user", topic: "with_legacy_source",
+        content: "x", summary: "s", sourceMessageIds: ["whatever", 42],
+      },
     ]))
-    expect(project.status).toBe("ok")
-    if (project.status === "ok") {
-      // 无 scope 字段:动作不带 scope(向后兼容)
-      expect(project.actions.every((a) => a.scope === undefined)).toBe(true)
-    }
-    // 非法 scope 值按无效条目丢弃(计入 skipped)
-    const invalid = parseActions(JSON.stringify([
-      { action: "create", scope: "global", type: "user", topic: "bad_scope", content: "x", summary: "s" },
-      { action: "create", type: "user", topic: "ok_one", content: "x", summary: "s" },
-    ]))
-    expect(invalid.status).toBe("ok")
-    if (invalid.status === "ok") {
-      expect(invalid.actions.map((a) => (a as { topic?: string }).topic)).toEqual(["ok_one"])
-      expect(invalid.skipped).toBe(1)
+    expect(legacy.status).toBe("ok")
+    if (legacy.status === "ok") {
+      expect(legacy.actions.length).toBe(1)
+      expect((legacy.actions[0] as { sourceMessageIds?: unknown }).sourceMessageIds).toBeUndefined()
+      expect(legacy.skipped).toBe(0)
     }
   })
 
