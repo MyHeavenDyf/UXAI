@@ -4069,7 +4069,7 @@ test.each(["uploaded", "success", "cancel", "swap", "replace", "multi-reference"
       expect(value.container.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("")
       expect(value.container.querySelector<HTMLImageElement>(".studio-composer-video-image")?.src).toBe(sourceURL)
       expect(button(value.container, "上传尾帧").disabled).toBe(false)
-      expect(button(value.container, "发送新任务").disabled).toBe(true)
+      expect(button(value.container, "发送新任务").disabled).toBe(false)
       expect(value.stored.document.cards).toEqual([source])
       const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
       prompt.value = "镜头向远方推进"

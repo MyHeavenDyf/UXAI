@@ -84,6 +84,8 @@ import {
   boardDisplayedMedia,
   boardReferences,
   boardConnectionError,
+  boardConnectionRole,
+  boardVideoInputReady,
   boardWheelZoom,
   boardDocumentJSON,
   boardDocumentSnapshot,
@@ -1775,12 +1777,6 @@ export default function StudioBoard(props: {
     setState(source, true)
     updatePanning()
   }
-  function referenceRole(id: string): "reference" | "firstFrame" | "lastFrame" {
-    const target = state.document.cards.find((card) => card.id === id)
-    return target?.kind === "video" && target.draft.settings.videoInputMode !== "multi-reference"
-      ? "firstFrame"
-      : "reference"
-  }
   function menuKeydown(event: KeyboardEvent, menu: HTMLElement, close: () => void) {
     if (event.key === "Escape") {
       event.preventDefault()
@@ -1822,7 +1818,7 @@ export default function StudioBoard(props: {
     const role =
       output === linking!.id && ["firstFrame", "lastFrame"].includes(linking!.port)
         ? (linking!.port as "firstFrame" | "lastFrame")
-        : referenceRole(output)
+        : boardConnectionRole(state.document, output)
     return { input, output, role }
   }
   function openMenu(
@@ -1953,10 +1949,8 @@ export default function StudioBoard(props: {
         menu.side === "left" ? card.id : menu.sourceID,
         menu.side === "left" ? menu.sourceID : card.id,
         menu.side === "left"
-          ? (menu.role ?? referenceRole(menu.sourceID))
-          : kind === "video"
-            ? "firstFrame"
-            : "reference",
+          ? (menu.role ?? boardConnectionRole(state.document, menu.sourceID))
+          : boardConnectionRole(state.document, card.id),
         undefined,
         false,
       )
@@ -2876,7 +2870,7 @@ export default function StudioBoard(props: {
       !state.ready ||
       awaitingRecovery() ||
       (state.saveError && !retry) ||
-      !card.draft.prompt.trim()
+      (card.kind !== "video" && !card.draft.prompt.trim())
     )
       return
     const settings = card.draft.settings
@@ -4480,12 +4474,12 @@ export default function StudioBoard(props: {
             hidden={state.draggingCard || state.resultsCardID === card.id}
             blocked={editingBlocked(card)}
             canGenerate={
-              !!card.draft.prompt.trim() &&
               !busy() &&
               state.ready &&
               !awaitingRecovery() &&
               !state.saveError &&
-              !referenceWarning(card)
+              !referenceWarning(card) &&
+              boardVideoInputReady(card, references())
             }
             notice={referenceWarning(card)}
             menusBlocked={awaitingRecovery()}
