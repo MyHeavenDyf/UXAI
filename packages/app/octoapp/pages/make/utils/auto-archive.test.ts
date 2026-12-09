@@ -11,11 +11,11 @@ import {
   extractDecompressPath,
   interpretDecompressStatus,
   loadArchivePolls,
+  notificationContent,
+  notificationTitle,
   pageArchiveDedupKey,
   saveArchivePolls,
   uploadZipPackage,
-  welinkContent,
-  welinkTitle,
 } from "./auto-archive"
 
 describe("uploadZipPackage（自动归档直连上传守卫）", () => {
@@ -62,15 +62,15 @@ describe("uploadZipPackage（自动归档直连上传守卫）", () => {
   })
 })
 
-describe("welinkTitle/welinkContent（WeLink 推送消息模板）", () => {
+describe("notificationTitle/notificationContent（通知推送消息模板，归档与 fastui 交付通知共用）", () => {
   test("title 模板插值（会话标题含中文/占位名）", () => {
-    expect(welinkTitle("落地页设计")).toBe("您的Octo Agent应用【落地页设计】生成任务已完成，请点击详情查看")
-    expect(welinkTitle("New session")).toBe("您的Octo Agent应用【New session】生成任务已完成，请点击详情查看")
+    expect(notificationTitle("落地页设计")).toBe("您的Octo Agent应用【落地页设计】生成任务已完成，请点击详情查看")
+    expect(notificationTitle("New session")).toBe("您的Octo Agent应用【New session】生成任务已完成，请点击详情查看")
   })
 
   test("content 模板：页面原名含 .html 扩展（不剥后缀）", () => {
-    expect(welinkContent("落地页设计", "落地页.html")).toBe("【对话】落地页设计 【产物】落地页.html")
-    expect(welinkContent("New session", "a.html")).toBe("【对话】New session 【产物】a.html")
+    expect(notificationContent("落地页设计", "落地页.html")).toBe("【对话】落地页设计 【产物】落地页.html")
+    expect(notificationContent("New session", "a.html")).toBe("【对话】New session 【产物】a.html")
   })
 })
 
