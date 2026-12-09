@@ -412,28 +412,7 @@ export function boardDraftReferences(
         role: asset.role,
       })),
   ])
-  if (
-    target.kind !== "image" ||
-    target.draft.references !== undefined ||
-    target.operation ||
-    document.draftEdges.some((edge) => edge.targetID === targetID && edge.purpose !== "derivation")
-  )
-    return references
-  const ref = boardCardMediaRef(target)
-  const image = ref && coverURL(target)
-  return ref && image
-    ? uniqueBoardReferences([
-        {
-          sourceID: target.id,
-          generationID: ref.generationID,
-          mediaID: ref.mediaID,
-          title: target.title,
-          image,
-          role: "reference",
-        },
-        ...references,
-      ])
-    : references
+  return references
 }
 
 export function boardFrameSourceCount(document: BoardDocument, cardID: string, role: string) {

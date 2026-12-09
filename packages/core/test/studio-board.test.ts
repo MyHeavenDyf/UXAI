@@ -346,20 +346,22 @@ test("regeneration references survive serialization without graph sources and re
 })
 
 
-test("image drafts use current media, combine uploads and preserve explicit empty replay inputs", () => {
+test("image drafts do not auto-reference the current media and keep explicit replay inputs", () => {
   const card = newBoardCard("current", "image")
   card.cover = { generationID: "task", mediaID: "cover" }
   card.preview = { generationID: "task", mediaID: "preview" }
   const document = { ...emptyBoard(), cards: [card] }
   const current = { sourceID: card.id, generationID: "task", mediaID: "preview", title: card.title,
     image: "https://example.test/current.png", role: "reference" as const }
-  expect(boardDraftReferences(document, card.id, () => current.image)).toEqual([current])
+  expect(boardDraftReferences(document, card.id, () => current.image)).toEqual([])
   card.draft.assets.push({ id: "extra", name: "extra.png", url: "https://example.test/extra.png", role: "reference" })
-  expect(boardDraftReferences(document, card.id, () => current.image).map(ref => ref.mediaID)).toEqual(["preview", "extra"])
+  expect(boardDraftReferences(document, card.id, () => current.image).map(ref => ref.mediaID)).toEqual(["extra"])
   card.draft.references = []
   expect(boardDraftReferences(document, card.id, () => current.image).map(ref => ref.mediaID)).toEqual(["extra"])
   card.draft.assets = []
   expect(boardDraftReferences(document, card.id, () => current.image)).toEqual([])
+  card.draft.references = [current]
+  expect(boardDraftReferences(document, card.id, () => current.image)).toEqual([current])
   card.draft.references = undefined
   document.draftEdges.push({ id: "pending", sourceID: "not-ready", targetID: card.id, role: "reference" })
   expect(boardDraftReferences(document, card.id, () => undefined)).toEqual([])

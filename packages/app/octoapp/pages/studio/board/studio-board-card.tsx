@@ -74,13 +74,7 @@ export function StudioBoardCardView(props: {
   const size = createMemo(() =>
     props.outpaint?.state.ready
       ? { width: props.outpaint.rect().width, height: props.outpaint.rect().height }
-      : shownMedia()
-        ? boardCardSize(media.width, media.height)
-        : boardCardSize(
-            ...(props.card.draft.settings.isCustom
-              ? ([props.card.draft.settings.width, props.card.draft.settings.height] as const)
-              : (props.card.draft.settings.aspectRatio.split(":").map(Number) as [number, number])),
-          ),
+      : boardCardSize(media.width, media.height),
   )
   const rename = () => {
     if (!media.renaming) return

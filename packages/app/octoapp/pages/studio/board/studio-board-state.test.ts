@@ -46,13 +46,13 @@ test("new cards skip occupied space to the right using measured bounds and keep 
 })
 
 test("card geometry preserves the actual media ratio with a bounded landscape width and portrait height", () => {
-  expect(boardCardSize()).toEqual({ width: 232, height: 232 })
-  expect(boardCardSize(1200, 800)).toEqual({ width: 232, height: 800 * (232 / 1200) })
-  expect(boardCardSize(800, 1200)).toEqual({ width: 800 * (170 / 1200), height: 170 })
-  expect(boardCardSize(1920, 1080)).toEqual({ width: 232, height: 1080 * (232 / 1920) })
-  expect(boardCardSize(0, 1080)).toEqual({ width: 232, height: 232 })
-  expect(boardCardSize(Number.NaN, 1080)).toEqual({ width: 232, height: 232 })
-  expect(boardCardSize(undefined, 1080)).toEqual({ width: 232, height: 232 })
+  expect(boardCardSize()).toEqual({ width: 300, height: 300 })
+  expect(boardCardSize(1200, 800)).toEqual({ width: 300, height: 800 * (300 / 1200) })
+  expect(boardCardSize(800, 1200)).toEqual({ width: 146.66666666666666, height: 219.99999999999997 })
+  expect(boardCardSize(1920, 1080)).toEqual({ width: 300, height: 1080 * (300 / 1920) })
+  expect(boardCardSize(0, 1080)).toEqual({ width: 300, height: 300 })
+  expect(boardCardSize(Number.NaN, 1080)).toEqual({ width: 300, height: 300 })
+  expect(boardCardSize(undefined, 1080)).toEqual({ width: 300, height: 300 })
 })
 
 test.each([
