@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { createMemoryList, ensureSuccess, type MemoryEntry } from "./settings-memory-list"
+import { createMemoryList, ensureSuccess, type MemoryEntry, type MemoryScope } from "./settings-memory-list"
 
 const entry = (topic: string, overrides?: Partial<MemoryEntry>): MemoryEntry => ({
   topic,
@@ -25,22 +25,24 @@ function deferred<T>(): Deferred<T> {
 // settle 掉当次操作的 promise 后,后续阶段(乐观写入/finally/resync)要等微任务;用宏任务兜底冲刷
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
-function harness(seed: MemoryEntry[] = [], initialDirectory = "A") {
+function harness(seed: MemoryEntry[] = [], initialDirectory = "A", initialScope: MemoryScope = "project") {
   let directory = initialDirectory
-  const loadCalls: Array<{ directory: string; deferred: Deferred<MemoryEntry[]> }> = []
-  const removeCalls: Array<{ directory: string; topic: string; deferred: Deferred<void> }> = []
+  let scope = initialScope
+  const loadCalls: Array<{ directory: string; scope: MemoryScope; deferred: Deferred<MemoryEntry[]> }> = []
+  const removeCalls: Array<{ directory: string; scope: MemoryScope; topic: string; deferred: Deferred<void> }> = []
   const errors: string[] = []
 
   const list = createMemoryList({
     directory: () => directory,
-    load: (dir) => {
+    scope: () => scope,
+    load: (dir, loadScope) => {
       const next = deferred<MemoryEntry[]>()
-      loadCalls.push({ directory: dir, deferred: next })
+      loadCalls.push({ directory: dir, scope: loadScope, deferred: next })
       return next.promise
     },
-    remove: (dir, topic) => {
+    remove: (dir, removeScope, topic) => {
       const next = deferred<void>()
-      removeCalls.push({ directory: dir, topic, deferred: next })
+      removeCalls.push({ directory: dir, scope: removeScope, topic, deferred: next })
       return next.promise
     },
     onError: (message) => errors.push(message),
@@ -48,6 +50,7 @@ function harness(seed: MemoryEntry[] = [], initialDirectory = "A") {
 
   list.store.entries = seed
   list.store.directory = initialDirectory
+  list.store.scope = initialScope
 
   return {
     list,
@@ -56,6 +59,9 @@ function harness(seed: MemoryEntry[] = [], initialDirectory = "A") {
     errors,
     switchTo(next: string) {
       directory = next
+    },
+    switchScope(next: MemoryScope) {
+      scope = next
     },
   }
 }
@@ -114,6 +120,47 @@ describe("createMemoryList", () => {
     h.loadCalls[0]!.deferred.resolve([entry("a"), entry("stale")])
     await first
     expect(h.list.store.entries.map((e) => e.topic)).toEqual(["b"])
+    expect(h.errors).toEqual([])
+  })
+
+  test("scope tab switch (project→personal) reloads immediately; stale project response is ignored", async () => {
+    const h = harness([], "A")
+    const projectFlow = h.list.refresh()
+
+    h.switchScope("personal")
+    const personalFlow = h.list.refresh()
+    expect(h.loadCalls.length).toBe(2)
+    expect(h.loadCalls[1]!.scope).toBe("personal")
+    expect(h.list.store.scope).toBe("personal")
+    expect(h.list.store.entries).toEqual([])
+
+    h.loadCalls[1]!.deferred.resolve([entry("identity_role")])
+    await personalFlow
+    expect(h.list.store.entries.map((e) => e.topic)).toEqual(["identity_role"])
+
+    // 旧 project scope 的响应晚到:不得覆盖 personal 列表
+    h.loadCalls[0]!.deferred.resolve([entry("stale_project")])
+    await projectFlow
+    expect(h.list.store.entries.map((e) => e.topic)).toEqual(["identity_role"])
+    expect(h.errors).toEqual([])
+  })
+
+  test("remove on personal scope carries the scope credential; completion after tab switch is inert", async () => {
+    const h = harness([entry("identity_role")], "A", "personal")
+    const flow = h.list.remove("identity_role")
+    expect(h.removeCalls[0]).toMatchObject({ directory: "A", scope: "personal", topic: "identity_role" })
+
+    h.switchScope("project")
+    const load = h.list.refresh()
+    h.loadCalls[0]!.deferred.resolve([entry("pkg_manager")])
+    await load
+    expect(h.list.store.entries.map((e) => e.topic)).toEqual(["pkg_manager"])
+
+    // personal 的删除晚于切回 project 完成:不得改动 project 列表、不触发 resync
+    h.removeCalls[0]!.deferred.resolve()
+    await flow
+    expect(h.list.store.entries.map((e) => e.topic)).toEqual(["pkg_manager"])
+    expect(h.loadCalls.length).toBe(1)
     expect(h.errors).toEqual([])
   })
 
