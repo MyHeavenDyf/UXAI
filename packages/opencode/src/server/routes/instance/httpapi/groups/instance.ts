@@ -25,9 +25,9 @@ export const VcsDiffQuery = Schema.Struct({
   mode: Vcs.Mode,
 })
 
-// 记忆管理作用域:缺省 project(当前实例目录派生)| global(跨项目全局记忆)
+// 记忆管理作用域:缺省 project(当前实例目录派生)| personal(跨项目个人记忆)
 export const MemoryScopeQuery = Schema.Struct({
-  scope: Schema.optional(Schema.Literals(["project", "global"])),
+  scope: Schema.optional(Schema.Literals(["project", "personal"])),
 })
 
 export class ApiVcsApplyError extends Schema.ErrorClass<ApiVcsApplyError>("VcsApplyError")(
@@ -176,8 +176,7 @@ export const InstanceApi = HttpApi.make("instance")
           OpenApi.annotations({
             identifier: "app.skills.available",
             summary: "List skills available to an agent",
-            description:
-              "Return the skills available to the given agent — the same filter used for <available_skills> in the prompt. Reflects the latest state after POST /skill/refresh.",
+            description: "Return the skills available to the given agent — the same filter used for <available_skills> in the prompt. Reflects the latest state after POST /skill/refresh.",
           }),
         ),
         HttpApiEndpoint.get("lsp", InstancePaths.lsp, {
@@ -206,7 +205,7 @@ export const InstanceApi = HttpApi.make("instance")
             identifier: "memory.list",
             summary: "List memories",
             description:
-              "List all auto-extracted memories for the current project scope (default) or the global cross-project scope (scope=global), sorted by update time. Secrets are redacted.",
+              "List all auto-extracted memories for the current project scope (default) or the personal cross-project scope (scope=personal), sorted by update time. Secrets are redacted.",
           }),
         ),
         HttpApiEndpoint.delete("memoryRemove", "/memory/topic/:topic", {
@@ -219,7 +218,7 @@ export const InstanceApi = HttpApi.make("instance")
             identifier: "memory.remove",
             summary: "Remove a memory",
             description:
-              "Delete a single memory topic from the current project scope (default) or the global cross-project scope (scope=global). Tombstoned so it cannot revive.",
+              "Delete a single memory topic from the current project scope (default) or the personal cross-project scope (scope=personal). Tombstoned so it cannot revive.",
           }),
         ),
         HttpApiEndpoint.delete("memoryClear", "/memory", {
@@ -230,7 +229,7 @@ export const InstanceApi = HttpApi.make("instance")
             identifier: "memory.clear",
             summary: "Clear memories",
             description:
-              "Delete all memory topics of the current project scope (default) or the global cross-project scope (scope=global). Returns true on success; returns false (HTTP 200) when clearing failed, e.g. on storage IO errors — data may remain. Callers must treat false as failure.",
+              "Delete all memory topics of the current project scope (default) or the personal cross-project scope (scope=personal). Returns true on success; returns false (HTTP 200) when clearing failed, e.g. on storage IO errors — data may remain. Callers must treat false as failure.",
           }),
         ),
       )

@@ -4,7 +4,7 @@
 // 作用域绑定:所有状态挂在 (directory, scope) 上。请求以发起时的 directory + scope +
 // 请求序号为凭证,完成时凭证失效(序号变化或 scope 已切换)即丢弃,过期响应不得写入
 // 当前 store;删除请求显式携带发起时的 directory 与 scope,保证展示数据与实际请求
-// 作用域一致。global scope 的数据全局共享,但请求仍经当前实例发出(directory
+// 作用域一致。personal scope 的数据全局共享,但请求仍经当前实例发出(directory
 // 只决定路由到哪个实例,不决定数据归属)。
 //
 // 互斥:删除是低频操作,一次只允许一个在途删除,且与同 scope 刷新互斥,
@@ -20,12 +20,12 @@ export type MemoryEntry = {
   time_updated: number
 }
 
-export type MemoryScope = "project" | "global"
+export type MemoryScope = "project" | "personal"
 
 export type MemoryListInput = {
   /** 当前项目作用域(路由到哪个实例);请求以调用时刻的取值为准 */
   directory: () => string
-  /** 记忆作用域:project(当前目录派生)| global(跨项目共享) */
+  /** 记忆作用域:project(当前目录派生)| personal(跨项目共享) */
   scope: () => MemoryScope
   load: (directory: string, scope: MemoryScope) => Promise<MemoryEntry[]>
   remove: (directory: string, scope: MemoryScope, topic: string) => Promise<void>

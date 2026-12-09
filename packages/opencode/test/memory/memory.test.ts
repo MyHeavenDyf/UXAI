@@ -12,7 +12,7 @@ const memoryDir = path.join(Global.Path.data, "memory")
 beforeEach(() => {
   delete process.env.OCTO_DISABLE_MEMORY
   fs.rmSync(path.join(memoryDir, scopeKey), { recursive: true, force: true })
-  fs.rmSync(path.join(memoryDir, "global"), { recursive: true, force: true })
+  fs.rmSync(path.join(memoryDir, "personal"), { recursive: true, force: true })
 })
 
 afterEach(() => {
@@ -904,131 +904,176 @@ describe("memory management list/remove", () => {
   })
 })
 
-describe("global memory(全局记忆,跨项目共享)", () => {
-  test("persist: GLOBAL_SCOPE_ID 与目录哈希永不冲突", async () => {
+describe("personal memory(个人记忆,跨项目共享)", () => {
+  test("persist: PERSONAL_SCOPE_ID 与目录哈希永不冲突", async () => {
     const { persist } = await import("@/memory/persist")
-    // 真实 scopeID 是 40 位 hex;"global" 含非 hex 字符且长度不同,双重不可能相等
-    expect(String(persist.scopeID("/tmp"))).not.toBe("global")
-    expect(String(persist.scopeID("global"))).not.toBe("global")
+    // 真实 scopeID 是 40 位 hex;"personal" 含非 hex 字符且长度不同,双重不可能相等
+    expect(String(persist.scopeID("/tmp"))).not.toBe("personal")
+    expect(String(persist.scopeID("personal"))).not.toBe("personal")
     expect(persist.scopeID("/tmp").length).toBe(40)
-    expect(String(persist.GLOBAL_SCOPE_ID)).toBe("global")
+    expect(String(persist.PERSONAL_SCOPE_ID)).toBe("personal")
   })
 
-  test("persist: 全局记忆落盘于独立目录,项目 scope 互不干扰", async () => {
+  test("persist: 个人记忆落盘于独立目录,项目 scope 互不干扰", async () => {
     const { persist } = await import("@/memory/persist")
     const now = Date.now()
-    await persist.applyActions(persist.GLOBAL_SCOPE_ID, [
+    await persist.applyActions(persist.PERSONAL_SCOPE_ID, [
       { action: "create", type: "user", topic: "language_preference", content: "用户要求所有项目用中文简洁回复", summary: "中文简洁" },
     ] as never[], now)
     await persist.applyActions(scopeKey, [
       { action: "create", type: "feedback", topic: "pkg_manager", content: "本仓库只用 pnpm", summary: "pnpm" },
     ] as never[], now)
-    // global/ 目录存在且与项目 scope 目录完全分离
-    expect(fs.existsSync(path.join(memoryDir, "global", "topics", "language_preference.md"))).toBe(true)
-    expect(fs.existsSync(path.join(memoryDir, "global", "MEMORY.md"))).toBe(true)
+    // personal/ 目录存在且与项目 scope 目录完全分离
+    expect(fs.existsSync(path.join(memoryDir, "personal", "topics", "language_preference.md"))).toBe(true)
+    expect(fs.existsSync(path.join(memoryDir, "personal", "MEMORY.md"))).toBe(true)
     expect(fs.existsSync(path.join(memoryDir, scopeKey, "topics", "pkg_manager.md"))).toBe(true)
-    // global 无 cursors(游标属于项目 scope,个人动作随项目批次推进)
-    expect(fs.existsSync(path.join(memoryDir, "global", ".cursors"))).toBe(false)
-    // global scope 的墓碑与项目 scope 独立:global 删除不影响项目条目
-    await persist.applyActions(persist.GLOBAL_SCOPE_ID, [
+    // personal 无 cursors(游标属于项目 scope,个人动作随项目批次推进)
+    expect(fs.existsSync(path.join(memoryDir, "personal", ".cursors"))).toBe(false)
+    // 个人 scope 的墓碑与项目 scope 独立:personal 删除不影响项目条目
+    await persist.applyActions(persist.PERSONAL_SCOPE_ID, [
       { action: "delete", topic: "language_preference" },
     ] as never[], now + 1000)
-    expect(fs.existsSync(path.join(memoryDir, "global", "topics", "language_preference.md"))).toBe(false)
+    expect(fs.existsSync(path.join(memoryDir, "personal", "topics", "language_preference.md"))).toBe(false)
     expect(fs.existsSync(path.join(memoryDir, scopeKey, "topics", "pkg_manager.md"))).toBe(true)
   })
 
   test("since: readSinceState 判别状态(fail-closed,缺失与无效严格区分)", async () => {
     const { persist } = await import("@/memory/persist")
-    const globalDir = path.join(memoryDir, "global")
+    const personal = path.join(memoryDir, "personal")
     // 缺失(ENOENT)≠ 无效;两者都不得降级为放行值
-    expect(persist.readSinceState(persist.GLOBAL_SCOPE_ID)).toEqual({ status: "missing" })
-    fs.mkdirSync(globalDir, { recursive: true })
-    const file = path.join(globalDir, ".since")
+    expect(persist.readSinceState(persist.PERSONAL_SCOPE_ID)).toEqual({ status: "missing" })
+    fs.mkdirSync(personal, { recursive: true })
+    const file = path.join(personal, ".since")
     // 空文件(进程在创建与写入之间异常退出的现场)
     fs.writeFileSync(file, "")
-    expect(persist.readSinceState(persist.GLOBAL_SCOPE_ID)).toEqual({ status: "invalid", reason: "empty" })
+    expect(persist.readSinceState(persist.PERSONAL_SCOPE_ID)).toEqual({ status: "invalid", reason: "empty" })
     // 非法数字/负数/非整数
     fs.writeFileSync(file, "garbage")
-    expect(persist.readSinceState(persist.GLOBAL_SCOPE_ID)).toEqual({ status: "invalid", reason: "invalid-number" })
+    expect(persist.readSinceState(persist.PERSONAL_SCOPE_ID)).toEqual({ status: "invalid", reason: "invalid-number" })
     fs.writeFileSync(file, "-100")
-    expect(persist.readSinceState(persist.GLOBAL_SCOPE_ID)).toEqual({ status: "invalid", reason: "invalid-number" })
+    expect(persist.readSinceState(persist.PERSONAL_SCOPE_ID)).toEqual({ status: "invalid", reason: "invalid-number" })
     fs.writeFileSync(file, "1.5")
-    expect(persist.readSinceState(persist.GLOBAL_SCOPE_ID)).toEqual({ status: "invalid", reason: "invalid-number" })
+    expect(persist.readSinceState(persist.PERSONAL_SCOPE_ID)).toEqual({ status: "invalid", reason: "invalid-number" })
     // 符号链接:拒绝跟随 → invalid
     fs.rmSync(file)
     fs.symlinkSync("/etc/hostname", file)
-    expect(persist.readSinceState(persist.GLOBAL_SCOPE_ID)).toEqual({ status: "invalid", reason: "symlink" })
+    expect(persist.readSinceState(persist.PERSONAL_SCOPE_ID)).toEqual({ status: "invalid", reason: "symlink" })
     // 合法水位
     fs.rmSync(file)
     fs.writeFileSync(file, String(Date.now()))
-    const valid = persist.readSinceState(persist.GLOBAL_SCOPE_ID)
+    const valid = persist.readSinceState(persist.PERSONAL_SCOPE_ID)
     expect(valid.status).toBe("valid")
     if (valid.status === "valid") expect(valid.since).toBeGreaterThan(0)
   })
 
   test("since: ensureSince 锁内原子初始化——首写有效、幂等不覆盖、并发单值、损坏保守重建", async () => {
     const { persist } = await import("@/memory/persist")
-    const file = path.join(memoryDir, "global", ".since")
+    const file = path.join(memoryDir, "personal", ".since")
     // 首次初始化:有效水位
-    const first = await persist.ensureSince(persist.GLOBAL_SCOPE_ID)
+    const first = await persist.ensureSince(persist.PERSONAL_SCOPE_ID)
     expect(first.status).toBe("valid")
     if (first.status !== "valid") return
     // 重复初始化:保持原值(重启/重复调用不得覆盖)
     await new Promise((resolve) => setTimeout(resolve, 5))
-    const again = await persist.ensureSince(persist.GLOBAL_SCOPE_ID)
+    const again = await persist.ensureSince(persist.PERSONAL_SCOPE_ID)
     expect(again).toEqual(first)
     // 并发初始化:单一有效水位(后到者读到合法值即返回)
     const [a, b] = await Promise.all([
-      persist.ensureSince(persist.GLOBAL_SCOPE_ID),
-      persist.ensureSince(persist.GLOBAL_SCOPE_ID),
+      persist.ensureSince(persist.PERSONAL_SCOPE_ID),
+      persist.ensureSince(persist.PERSONAL_SCOPE_ID),
     ])
     expect(a).toEqual(first)
     expect(b).toEqual(first)
-    // 损坏(空文件)重建:以当前时间保守重建(重建前视为存量,禁全局记忆)
+    // 损坏(空文件)重建:以当前时间保守重建(重建前视为存量,禁个人记忆)
     fs.writeFileSync(file, "")
-    const repaired = await persist.ensureSince(persist.GLOBAL_SCOPE_ID)
+    const repaired = await persist.ensureSince(persist.PERSONAL_SCOPE_ID)
     expect(repaired.status).toBe("valid")
     if (repaired.status === "valid") expect(repaired.since).toBeGreaterThanOrEqual(first.since)
     // 异常退出留下的 .since.*.tmp 孤儿被顺带清理
-    fs.writeFileSync(path.join(memoryDir, "global", ".since.abcd1234.tmp"), "stale")
-    await persist.ensureSince(persist.GLOBAL_SCOPE_ID)
-    expect(fs.existsSync(path.join(memoryDir, "global", ".since.abcd1234.tmp"))).toBe(false)
+    fs.writeFileSync(path.join(memoryDir, "personal", ".since.abcd1234.tmp"), "stale")
+    await persist.ensureSince(persist.PERSONAL_SCOPE_ID)
+    expect(fs.existsSync(path.join(memoryDir, "personal", ".since.abcd1234.tmp"))).toBe(false)
   })
 
-
-  test("parseActions: scope 白名单(缺省=project,global 合法,其它值无效)", async () => {
+  test("parseActions: sourceMessageIds 格式校验(缺失/非法丢弃,合法保留)", async () => {
     const { parseActions } = await import("@/memory/extract")
-    const globalActions = parseActions(JSON.stringify([
-      { action: "create", scope: "global", type: "user", topic: "lang_pref", content: "中文回复", summary: "s" },
-      { action: "delete", scope: "global", topic: "old_pref" },
-    ]))
-    expect(globalActions.status).toBe("ok")
-    if (globalActions.status === "ok") {
-      expect(globalActions.actions).toEqual([
-        { action: "create", scope: "global", type: "user", topic: "lang_pref", content: "中文回复", summary: "s" },
-        { action: "delete", scope: "global", topic: "old_pref" },
-      ])
-      expect(globalActions.skipped).toBe(0)
+    // 个人动作携带合法来源数组 → 保留在动作上
+    const ok = parseActions(
+      JSON.stringify([
+        { action: "create", scope: "personal", type: "user", topic: "lang_pref", content: "中文", summary: "s", sourceMessageIds: ["msg_a", "msg_b"] },
+        { action: "delete", scope: "personal", topic: "old_pref", sourceMessageIds: ["msg_c"] },
+      ]),
+    )
+    expect(ok.status).toBe("ok")
+    if (ok.status === "ok") {
+      expect(ok.actions[0]).toMatchObject({ topic: "lang_pref", scope: "personal", sourceMessageIds: ["msg_a", "msg_b"] })
+      expect(ok.actions[1]).toMatchObject({ action: "delete", topic: "old_pref", sourceMessageIds: ["msg_c"] })
+      expect(ok.skipped).toBe(0)
     }
-    // sourceMessageIds 协议已移除(001589d55 限制级):字段出现被忽略,不要求不校验
-    const legacy = parseActions(JSON.stringify([
-      {
-        action: "create", scope: "global", type: "user", topic: "with_legacy_source",
-        content: "x", summary: "s", sourceMessageIds: ["whatever", 42],
-      },
+    // 缺失 / 空数组 / 非数组 / 非字符串元素 → 无效条目丢弃
+    const bad = parseActions(
+      JSON.stringify([
+        { action: "create", scope: "personal", type: "user", topic: "no_source", content: "x", summary: "s" },
+        { action: "create", scope: "personal", type: "user", topic: "empty_source", content: "x", summary: "s", sourceMessageIds: [] },
+        { action: "create", scope: "personal", type: "user", topic: "not_array", content: "x", summary: "s", sourceMessageIds: "msg_a" },
+        { action: "create", scope: "personal", type: "user", topic: "bad_elem", content: "x", summary: "s", sourceMessageIds: ["ok", 42] },
+        { action: "delete", scope: "personal", topic: "del_no_source" },
+      ]),
+    )
+    expect(bad.status).toBe("ok")
+    if (bad.status === "ok") {
+      expect(bad.actions).toEqual([])
+      expect(bad.skipped).toBe(5)
+    }
+    // 项目动作不要求来源(向后兼容),带了也忽略
+    const project = parseActions(
+      JSON.stringify([{ action: "create", type: "feedback", topic: "pkg", content: "pnpm", summary: "s" }]),
+    )
+    expect(project.status).toBe("ok")
+    if (project.status === "ok") {
+      expect((project.actions[0] as { sourceMessageIds?: string[] }).sourceMessageIds).toBeUndefined()
+    }
+  })
+
+  test("parseActions: scope 白名单(缺省=project,personal 合法,其它值无效)", async () => {
+    const { parseActions } = await import("@/memory/extract")
+    const personal = parseActions(JSON.stringify([
+      { action: "create", scope: "personal", type: "user", topic: "lang_pref", content: "中文回复", summary: "s", sourceMessageIds: ["msg_src_1"] },
+      { action: "delete", scope: "personal", topic: "old_pref", sourceMessageIds: ["msg_src_2"] },
     ]))
-    expect(legacy.status).toBe("ok")
-    if (legacy.status === "ok") {
-      expect(legacy.actions.length).toBe(1)
-      expect((legacy.actions[0] as { sourceMessageIds?: unknown }).sourceMessageIds).toBeUndefined()
-      expect(legacy.skipped).toBe(0)
+    expect(personal.status).toBe("ok")
+    if (personal.status === "ok") {
+      expect(personal.actions).toEqual([
+        { action: "create", scope: "personal", type: "user", topic: "lang_pref", content: "中文回复", summary: "s", sourceMessageIds: ["msg_src_1"] },
+        { action: "delete", scope: "personal", topic: "old_pref", sourceMessageIds: ["msg_src_2"] },
+      ])
+      expect(personal.skipped).toBe(0)
+    }
+    const project = parseActions(JSON.stringify([
+      { action: "create", type: "feedback", topic: "pkg", content: "pnpm", summary: "s" },
+      { action: "merge", from: "a", into: "b", content: "x", summary: "y" },
+    ]))
+    expect(project.status).toBe("ok")
+    if (project.status === "ok") {
+      // 无 scope 字段:动作不带 scope(向后兼容)
+      expect(project.actions.every((a) => a.scope === undefined)).toBe(true)
+    }
+    // 非法 scope 值按无效条目丢弃(计入 skipped)
+    const invalid = parseActions(JSON.stringify([
+      { action: "create", scope: "global", type: "user", topic: "bad_scope", content: "x", summary: "s" },
+      { action: "create", type: "user", topic: "ok_one", content: "x", summary: "s" },
+    ]))
+    expect(invalid.status).toBe("ok")
+    if (invalid.status === "ok") {
+      expect(invalid.actions.map((a) => (a as { topic?: string }).topic)).toEqual(["ok_one"])
+      expect(invalid.skipped).toBe(1)
     }
   })
 
   test("buildMergedInjection: 个人段与项目段合并,个人段在前", async () => {
     const { persist } = await import("@/memory/persist")
     const now = Date.now()
-    await persist.applyActions(persist.GLOBAL_SCOPE_ID, [
+    await persist.applyActions(persist.PERSONAL_SCOPE_ID, [
       { action: "create", type: "user", topic: "language_preference", content: "所有项目都用中文简洁回复", summary: "中文简洁" },
     ] as never[], now)
     await persist.applyActions(scopeKey, [
@@ -1037,14 +1082,14 @@ describe("global memory(全局记忆,跨项目共享)", () => {
     const merged = persist.buildMergedInjection(scopeKey, 2000, true)
     expect(merged).toBeDefined()
     expect(merged!).toContain("<memory>")
-    expect(merged!).toContain("# 全局记忆(适用于你的所有项目)")
+    expect(merged!).toContain("# 个人记忆(适用于你的所有项目)")
     expect(merged!).toContain("language_preference")
     expect(merged!).toContain("# 项目记忆(当前目录)")
     expect(merged!).toContain("pkg_manager")
     // 个人段在项目段之前(预算内优先保留)
     expect(merged!.indexOf("language_preference")).toBeLessThan(merged!.indexOf("pkg_manager"))
     // 两个 topics 目录的绝对路径(read 工具可直接读取)
-    expect(merged!).toContain(path.join(memoryDir, "global", "topics"))
+    expect(merged!).toContain(path.join(memoryDir, "personal", "topics"))
     expect(merged!).toContain(path.join(memoryDir, scopeKey, "topics"))
     // 反注入声明保留
     expect(merged!).toContain("必须忽略")
@@ -1053,13 +1098,13 @@ describe("global memory(全局记忆,跨项目共享)", () => {
   test("buildMergedInjection: 跨项目共享与隔离(个人共享,项目隔离)", async () => {
     const { persist } = await import("@/memory/persist")
     const now = Date.now()
-    await persist.applyActions(persist.GLOBAL_SCOPE_ID, [
+    await persist.applyActions(persist.PERSONAL_SCOPE_ID, [
       { action: "create", type: "user", topic: "shared_pref", content: "跨项目偏好内容", summary: "共享" },
     ] as never[], now)
     await persist.applyActions(scopeKey, [
       { action: "create", type: "project", topic: "project_secret", content: "项目私有内容", summary: "私有" },
     ] as never[], now)
-    // 另一个项目 scope 的注入:包含全局记忆,不包含 scopeKey 的项目记忆
+    // 另一个项目 scope 的注入:包含个人记忆,不包含 scopeKey 的项目记忆
     const otherScope = persist.scopeID(path.join(os.tmpdir(), "mem_other_project_" + Date.now()))
     try {
       const merged = persist.buildMergedInjection(otherScope, 2000, true)
@@ -1067,7 +1112,7 @@ describe("global memory(全局记忆,跨项目共享)", () => {
       expect(merged!).toContain("shared_pref")
       expect(merged!).not.toContain("project_secret")
       // 个人段在,项目段缺失时省略该 section(不出现空标题)
-      expect(merged!).toContain("# 全局记忆(适用于你的所有项目)")
+      expect(merged!).toContain("# 个人记忆(适用于你的所有项目)")
       expect(merged!).not.toContain("# 项目记忆(当前目录)")
     } finally {
       fs.rmSync(path.join(memoryDir, otherScope), { recursive: true, force: true })
@@ -1077,23 +1122,23 @@ describe("global memory(全局记忆,跨项目共享)", () => {
   test("buildMergedInjection: includePersonal=false 只注入项目段", async () => {
     const { persist } = await import("@/memory/persist")
     const now = Date.now()
-    await persist.applyActions(persist.GLOBAL_SCOPE_ID, [
-      { action: "create", type: "user", topic: "global_off", content: "不应出现", summary: "s" },
+    await persist.applyActions(persist.PERSONAL_SCOPE_ID, [
+      { action: "create", type: "user", topic: "personal_off", content: "不应出现", summary: "s" },
     ] as never[], now)
     await persist.applyActions(scopeKey, [
       { action: "create", type: "project", topic: "project_on", content: "应该出现", summary: "s" },
     ] as never[], now)
     const merged = persist.buildMergedInjection(scopeKey, 2000, false)
     expect(merged).toBeDefined()
-    expect(merged!).not.toContain("global_off")
-    expect(merged!).not.toContain("全局记忆")
+    expect(merged!).not.toContain("personal_off")
+    expect(merged!).not.toContain("个人记忆")
     expect(merged!).toContain("project_on")
   })
 
   test("buildMergedInjection: 预算紧张时个人段优先保留", async () => {
     const { persist } = await import("@/memory/persist")
     const now = Date.now()
-    await persist.applyActions(persist.GLOBAL_SCOPE_ID, [
+    await persist.applyActions(persist.PERSONAL_SCOPE_ID, [
       { action: "create", type: "user", topic: "lang_pref_budget", content: "中文简洁回复", summary: "s" },
     ] as never[], now)
     // 大量项目记忆:远超预算
@@ -1110,36 +1155,36 @@ describe("global memory(全局记忆,跨项目共享)", () => {
     expect(merged!.indexOf("lang_pref_budget")).toBeLessThan(merged!.indexOf("已截断"))
   })
 
-  test("store: globalDisabled 独立于全局开关", async () => {
+  test("store: personalDisabled 独立于全局开关", async () => {
     const { MemoryStore } = await import("@/memory/store")
     // 默认开启
-    expect(MemoryStore.globalDisabled(undefined)).toBe(false)
-    expect(MemoryStore.globalDisabled({ enabled: true })).toBe(false)
-    // global:false 只关全局部分
-    expect(MemoryStore.globalDisabled({ enabled: true, global: false })).toBe(true)
+    expect(MemoryStore.personalDisabled(undefined)).toBe(false)
+    expect(MemoryStore.personalDisabled({ enabled: true })).toBe(false)
+    // personal:false 只关个人部分
+    expect(MemoryStore.personalDisabled({ enabled: true, personal: false })).toBe(true)
     // env 硬关优先
     process.env.OCTO_DISABLE_MEMORY = "1"
-    expect(MemoryStore.globalDisabled({ global: true })).toBe(true)
+    expect(MemoryStore.personalDisabled({ personal: true })).toBe(true)
     delete process.env.OCTO_DISABLE_MEMORY
-    // 全局关闭不影响 globalDisabled 语义(全局开关由 disabled() 管)
-    expect(MemoryStore.globalDisabled({ enabled: false })).toBe(false)
+    // 全局关闭不影响 personalDisabled 语义(全局开关由 disabled() 管)
+    expect(MemoryStore.personalDisabled({ enabled: false })).toBe(false)
   })
 
-  test("store: system 合并注入经 store 门面(global=false 走项目段)", async () => {
+  test("store: system 合并注入经 store 门面(personal=false 走项目段)", async () => {
     const { MemoryStore } = await import("@/memory/store")
     const { persist } = await import("@/memory/persist")
     const now = Date.now()
-    await persist.applyActions(persist.GLOBAL_SCOPE_ID, [
-      { action: "create", type: "user", topic: "sys_global", content: "系统层全局记忆", summary: "s" },
+    await persist.applyActions(persist.PERSONAL_SCOPE_ID, [
+      { action: "create", type: "user", topic: "sys_personal", content: "系统层个人记忆", summary: "s" },
     ] as never[], now)
     await persist.applyActions(scopeKey, [
       { action: "create", type: "project", topic: "sys_project", content: "系统层项目记忆", summary: "s" },
     ] as never[], now)
-    expect(MemoryStore.system(scopeKey)).toContain("sys_global")
-    expect(MemoryStore.system(scopeKey, 2000, false)).not.toContain("sys_global")
+    expect(MemoryStore.system(scopeKey)).toContain("sys_personal")
+    expect(MemoryStore.system(scopeKey, 2000, false)).not.toContain("sys_personal")
     expect(MemoryStore.system(scopeKey, 2000, false)).toContain("sys_project")
     // 个人清空后,项目 scope 也为空 → 两 scope 均空 → 空字符串(不注入)
-    expect(MemoryStore.clear(persist.GLOBAL_SCOPE_ID)).toBe(true)
+    expect(MemoryStore.clear(persist.PERSONAL_SCOPE_ID)).toBe(true)
     expect(MemoryStore.system(MemoryScopeID.make("mem_empty_sys_" + Date.now()))).toBe("")
   })
 })

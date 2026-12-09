@@ -10,8 +10,8 @@ import type { LLM } from "@/session/llm"
 import type { Config } from "@/config/config"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { extract } from "./extract"
-import { GLOBAL_SCOPE_ID, ensureSince, scopeID } from "./persist"
-import { disabled as memoryDisabled, globalDisabled } from "./store"
+import { PERSONAL_SCOPE_ID, ensureSince, scopeID } from "./persist"
+import { disabled as memoryDisabled, personalDisabled } from "./store"
 import { InstanceState } from "@/effect/instance-state"
 import { registerDisposer } from "@/effect/instance-registry"
 import * as Log from "@opencode-ai/core/util/log"
@@ -78,35 +78,35 @@ export function start(
     // 覆盖 env 硬关翻转(OCTO_DISABLE_MEMORY 进程内可变,Flag 实时读)
     // 与未来可能出现的就地配置变更路径。
     let latestConfigEnabled = true
-    let latestGlobalEnabled = true
+    let latestPersonalEnabled = true
     // off 纪元(单调失效令牌):观测到 开→关 转换时递增。在途任务持 run
     // 开始时的纪元快照,提交/锁内校验发现纪元已变 → 拒绝——在途期间被
     // 关闭又重新开启的旧任务不得写入(重新开启不回退纪元)。
     // 关闭期间的消息由游标保留 + 下次自然重提重新捕获,不会丢失。
-    let offEpochMemory = 0
     let offEpochGlobal = 0
+    let offEpochPersonal = 0
 
     // 刷新同步守卫状态:读最新 config(config 变更经 update()→invalidate(),
     // 此刻 get() 返回新值),更新缓存并记录 开→关 转换
     const refreshConfigState = Effect.fnUntraced(function* () {
       const cfg = (yield* services.config.get()).memory
       const configEnabled = !memoryDisabled(cfg)
-      const globalOn = !globalDisabled(cfg)
-      if (latestConfigEnabled && !configEnabled) offEpochMemory++
-      if (latestGlobalEnabled && !globalOn) offEpochGlobal++
+      const personalOn = !personalDisabled(cfg)
+      if (latestConfigEnabled && !configEnabled) offEpochGlobal++
+      if (latestPersonalEnabled && !personalOn) offEpochPersonal++
       latestConfigEnabled = configEnabled
-      latestGlobalEnabled = globalOn
+      latestPersonalEnabled = personalOn
       return cfg
     })
 
-    // 激活水位:全局记忆只从首次运行(部署)之后的新消息积累——存量会话的
-    // 回填重提不产生全局记忆。worker 启动即写入(先于本实例任何新消息产生,
-    // 首个新批次不被误伤);锁内原子完成、幂等。memory 或 global 关闭时
-    // 不写(零扰动,不产生不必要的全局存储写入)。
+    // 激活水位:个人记忆只从首次运行(部署)之后的新消息积累——存量会话的
+    // 回填重提不产生个人记忆。worker 启动即写入(先于本实例任何新消息产生,
+    // 首个新批次不被误伤);锁内原子完成、幂等。memory 或 personal 关闭时
+    // 不写(零扰动,不产生不必要的个人存储写入)。
     if (!Flag.OCTO_DISABLE_MEMORY) {
       yield* refreshConfigState()
-      if (latestConfigEnabled && latestGlobalEnabled) {
-        yield* Effect.promise(() => ensureSince(GLOBAL_SCOPE_ID)).pipe(Effect.catchDefect(() => Effect.void))
+      if (latestConfigEnabled && latestPersonalEnabled) {
+        yield* Effect.promise(() => ensureSince(PERSONAL_SCOPE_ID)).pipe(Effect.catchDefect(() => Effect.void))
       }
     }
     const runs = new Map<string, RunState>()
@@ -160,7 +160,7 @@ export function start(
         if (Flag.OCTO_DISABLE_MEMORY) return
         const cfg = yield* refreshConfigState()
         if (memoryDisabled(cfg)) return
-        const epochSnapshot = { memory: offEpochMemory, global: offEpochGlobal }
+        const epochSnapshot = { global: offEpochGlobal, personal: offEpochPersonal }
         const session = yield* services.sessions
           .get(sessionID as never)
           .pipe(Effect.catch(() => Effect.succeed(undefined)))
@@ -172,20 +172,20 @@ export function start(
         if (session.parentID) return
         // 记忆作用域独立于全局 projectID:按会话目录派生,会话/项目身份不受 memory 影响
         const scope = scopeID(session.directory)
-        // 迟启用路径:启动时 global 关闭则未写水位;首次运行补写
-        // (该批消息早于水位,全局动作会被守卫丢弃——一次性边界,下一批起正常)
-        if (latestGlobalEnabled) {
-          yield* Effect.promise(() => ensureSince(GLOBAL_SCOPE_ID)).pipe(Effect.catchDefect(() => Effect.void))
+        // 迟启用路径:启动时 personal 关闭则未写水位;首次运行补写
+        // (该批消息早于水位,个人动作会被守卫丢弃——一次性边界,下一批起正常)
+        if (latestPersonalEnabled) {
+          yield* Effect.promise(() => ensureSince(PERSONAL_SCOPE_ID)).pipe(Effect.catchDefect(() => Effect.void))
         }
         log.info("extracting memory", { sessionID, scope })
 
-        // 统一守卫封装(P1-2):记忆总开关、全局记忆开关、env 硬关、实例存活、off 纪元
+        // 统一守卫封装(P1-2):全局开关、个人开关、env 硬关、实例存活、off 纪元
         // 组合为单一判断源,commit/锁内两处共用,杜绝不同调用路径不一致。
-        // 全局记忆守卫在记忆总开关守卫之上叠加全局记忆开关——全局关闭时两组都不得写入。
+        // personal 守卫在全局守卫之上叠加个人开关——全局关闭时两组都不得写入。
         const canCommitMemory = () =>
-          instanceAlive && !Flag.OCTO_DISABLE_MEMORY && latestConfigEnabled && offEpochMemory === epochSnapshot.memory
-        const canCommitGlobalMemory = () =>
-          canCommitMemory() && latestGlobalEnabled && offEpochGlobal === epochSnapshot.global
+          instanceAlive && !Flag.OCTO_DISABLE_MEMORY && latestConfigEnabled && offEpochGlobal === epochSnapshot.global
+        const canCommitPersonalMemory = () =>
+          canCommitMemory() && latestPersonalEnabled && offEpochPersonal === epochSnapshot.personal
 
         // 完全静默:失败(failure)与缺陷(defect)都不许打断调度——
         // extract 内部对非法 memory.model 会 Effect.die,若不接住 defect,
@@ -199,13 +199,13 @@ export function start(
           sessions: services.sessions,
           memoryModel: cfg?.model,
           timeoutMs,
-          globalEnabled: latestGlobalEnabled,
+          personalEnabled: latestPersonalEnabled,
           // 提交守卫(LLM 完成后、写入前的快速路径)
           commitGuard: canCommitMemory,
           // 项目组锁内守卫(真实持锁状态下检查)
           configGuard: canCommitMemory,
-          // 全局组锁内守卫(记忆开关 + 全局开关 + 纪元)
-          globalGuard: canCommitGlobalMemory,
+          // 个人组锁内守卫(全局 + 个人 + 纪元)
+          personalGuard: canCommitPersonalMemory,
           // 持久化前权威刷新:LLM 返回后重读配置并更新同步缓存
           refreshGuards: () =>
             Effect.runPromise(refreshConfigState())
