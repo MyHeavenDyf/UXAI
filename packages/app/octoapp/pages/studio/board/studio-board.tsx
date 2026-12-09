@@ -108,11 +108,12 @@ import { StudioBoardHeader, type BoardSessionPage } from "./studio-board-header"
 import { StudioBoardTools } from "./studio-board-tools"
 import { StudioBoardIcon } from "./studio-board-icon"
 import { prepareBoardImageUpload } from "./studio-board-upload"
+import { studioImageDimensionError, studioImageFileError } from "../studio-upload-validation"
 import type { ThumbnailMap } from "../session-thumbnail"
 import "./studio-board.css"
 
-const WIDTH = 232
-const HEIGHT = 232
+const WIDTH = 300
+const HEIGHT = 300
 const LINK_OVERLAYS =
   ".studio-board-composer,.studio-board-tools,.studio-board-header,.studio-board-results,.studio-board-context,.studio-board-footer,.studio-board-assets-overlay,.studio-board-selection-tools"
 const hosts = new Map<string, HTMLElement>()
@@ -1585,10 +1586,10 @@ export default function StudioBoard(props: {
       if (!node?.isNode()) return
       const bounds = board.getBoundingClientRect()
       const point = graph.localToClient(node.getBBox().bottomCenter)
-      const width = Math.min(360, bounds.width - 32)
+      const width = Math.min(544, bounds.width - 32)
       setState("anchor", {
         left: Math.max(16, Math.min(bounds.width - width - 16, point.x - bounds.left - width / 2)),
-        top: Math.max(76, Math.min(bounds.height - (composer?.offsetHeight || 136) - 16, point.y - bounds.top + 16)),
+        top: Math.max(76, Math.min(bounds.height - (composer?.offsetHeight || 164) - 16, point.y - bounds.top + 16)),
         width,
       })
       const bottomLeft = graph.localToClient(node.getBBox().bottomLeft)
@@ -2754,12 +2755,9 @@ export default function StudioBoard(props: {
     if (!card || editingBlocked(card) || !files.length) return
     const role = uploadRole
     const refs = boardReferences(state.document, card.id, state.results)
-    if (
-      files.some(
-        (file) => !["image/png", "image/jpeg", "image/webp"].includes(file.type) || file.size > 10 * 1024 * 1024,
-      )
-    ) {
-      notify("请选择 10MB 以内的 PNG、JPG 或 WebP 图片")
+    const fileError = files.map((file) => studioImageFileError(file)).find(Boolean)
+    if (fileError) {
+      notify(fileError)
       return
     }
     if (!boardReferenceActive(card.kind, card.draft.settings, role)) return
@@ -2789,25 +2787,26 @@ export default function StudioBoard(props: {
         .then(async () => {
           const sessionID = props.demo ? undefined : await ensureSession()
           if (!props.demo && !sessionID) throw new Error("无法创建画布会话")
-          const uploads = await Promise.allSettled(
+          const images = await Promise.all(
             files.map(async (file) => {
-              const data = await new Promise<string>((resolve, reject) => {
-                const reader = new FileReader()
-                reader.onload = () =>
-                  typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("读取图片失败"))
-                reader.onerror = () => reject(new Error("读取图片失败"))
-                reader.readAsDataURL(file)
-              })
-              const id = crypto.randomUUID()
+              const image = await prepareBoardImageUpload(file)
+              const dimensionError = studioImageDimensionError(image.width, image.height)
+              if (dimensionError) throw new Error(dimensionError)
+              return image
+            }),
+          )
+          if (disposed) return
+          const uploads = await Promise.allSettled(
+            images.map(async (image) => {
               const persisted = props.demo
                 ? undefined
                 : await request<{ path: string }>("/artifact/upload", "POST", {
                     sessionId: sessionID,
-                    filename: `board-${id}.${file.type === "image/jpeg" ? "jpg" : file.type === "image/webp" ? "webp" : "png"}`,
-                    content: data.slice(data.indexOf(",") + 1),
+                    filename: `board-${image.id}.${image.mime === "image/jpeg" ? "jpg" : image.mime === "image/webp" ? "webp" : "png"}`,
+                    content: image.url.slice(image.url.indexOf(",") + 1),
                   })
               if (!props.demo && !persisted?.path) throw new Error("上传失败，未返回素材路径")
-              return { id, name: file.name, url: persisted?.path ?? data, role }
+              return { ...image, url: persisted?.path ?? image.url, role }
             }),
           )
           if (disposed) return
@@ -4477,11 +4476,6 @@ export default function StudioBoard(props: {
             card={card}
             document={state.document}
             references={references()}
-            currentImage={card.kind === "image" ? boardDisplayedMedia(card, state.results)?.remoteUrl ?? boardDisplayedMedia(card, state.results)?.url : undefined}
-            onUseCurrentImage={() => {
-              if (!editingBlocked(card))
-                setState("document", "cards", (item) => item.id === card.id, "draft", "references", undefined)
-            }}
             anchor={state.anchor}
             hidden={state.draggingCard || state.resultsCardID === card.id}
             blocked={editingBlocked(card)}
@@ -4543,7 +4537,7 @@ export default function StudioBoard(props: {
                       item.mediaID !== reference.mediaID ||
                       boardEdgeRole(card.kind, card.draft.settings, { role: item.role, reference: item }) !==
                         reference.role,
-                  ) ?? (reference.sourceID === card.id ? [] : undefined),
+                  ),
               )
               if (reference.sourceID.startsWith("upload:"))
                 setState(

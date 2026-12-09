@@ -32,8 +32,8 @@ export function boardCardSize(width?: number, height?: number) {
     width <= 0 ||
     height <= 0
   )
-    return { width: 232, height: 232 }
-  const scale = width >= height ? 232 / width : 170 / height
+    return { width: 300, height: 300 }
+  const scale = width >= height ? 300 / width : 220 / height
   return { width: width * scale, height: height * scale }
 }
 

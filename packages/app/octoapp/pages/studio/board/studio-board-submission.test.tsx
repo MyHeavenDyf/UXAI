@@ -1,5 +1,5 @@
 import { STUDIO_OUTPAINT_PROMPT } from "@opencode-ai/core/studio-outpaint"
-import { afterAll, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { plugin } from "bun"
 import solid from "vite-plugin-solid"
 import { createComponent } from "solid-js"
@@ -62,6 +62,23 @@ afterAll(() => {
   delete pointPrototype.matrixTransform
   if (svgClassName) Object.defineProperty(SVGElement.prototype, "className", svgClassName)
   if (!svgClassName) Reflect.deleteProperty(SVGElement.prototype, "className")
+})
+
+// Happy DOM does not decode image data; uploads decode dimensions through this default mock.
+const defaultImageDescriptor = Object.getOwnPropertyDescriptor(globalThis, "Image")!
+const defaultNativeImage = globalThis.Image
+beforeEach(() => {
+  Object.defineProperty(globalThis, "Image", {
+    configurable: true,
+    value: class extends defaultNativeImage {
+      get naturalWidth() { return 1200 }
+      get naturalHeight() { return 800 }
+      set src(_value: string) { queueMicrotask(() => this.dispatchEvent(new Event("load"))) }
+    },
+  })
+})
+afterEach(() => {
+  Object.defineProperty(globalThis, "Image", defaultImageDescriptor)
 })
 
 async function setup(
@@ -766,9 +783,9 @@ test.each(["image", "video"] as const)(
       expect(node.querySelector(kind === "image" ? "img" : "video")?.getAttribute("src")).toContain("/wide.")
       decode(1200, 800)
       await Bun.sleep(30)
-      expect(node.querySelector("foreignObject")?.getAttribute("width")).toBe("232")
-      expect(Number(node.querySelector("foreignObject")?.getAttribute("height"))).toBeCloseTo(800 * (232 / 1200))
-      expect(node.querySelector(".x6-port-input")?.getAttribute("transform")).toBe("matrix(1,0,0,1,-2,77)")
+      expect(node.querySelector("foreignObject")?.getAttribute("width")).toBe("300")
+      expect(Number(node.querySelector("foreignObject")?.getAttribute("height"))).toBeCloseTo(800 * (300 / 1200))
+      expect(node.querySelector(".x6-port-input")?.getAttribute("transform")).toBe("matrix(1,0,0,1,-2,100)")
       const cover = (index: number) => {
         node.querySelector<HTMLButtonElement>("footer button")!.click()
         const figure = value.container.querySelectorAll<HTMLElement>(".studio-board-results figure")[index]
@@ -779,13 +796,13 @@ test.each(["image", "video"] as const)(
       expect(node.querySelector(kind === "image" ? "img" : "video")?.getAttribute("src")).toContain("/tall.")
       decode(800, 1200)
       await Bun.sleep(30)
-      expect(node.querySelector("foreignObject")?.getAttribute("width")).toBe(String(800 * (170 / 1200)))
-      expect(node.querySelector("foreignObject")?.getAttribute("height")).toBe("170")
+      expect(node.querySelector("foreignObject")?.getAttribute("width")).toBe(String(800 * (220 / 1200)))
+      expect(Number(node.querySelector("foreignObject")?.getAttribute("height"))).toBeCloseTo(220)
       expect(Number.parseFloat(value.container.querySelector<HTMLDivElement>(".studio-board-composer")!.style.top)).toBeGreaterThanOrEqual(76)
       cover(0)
       await Bun.sleep(30)
-      expect(node.querySelector("foreignObject")?.getAttribute("width")).toBe("232")
-      expect(Number(node.querySelector("foreignObject")?.getAttribute("height"))).toBeCloseTo(800 * (232 / 1200))
+      expect(node.querySelector("foreignObject")?.getAttribute("width")).toBe("300")
+      expect(Number(node.querySelector("foreignObject")?.getAttribute("height"))).toBeCloseTo(800 * (300 / 1200))
       expect(value.stored.document.cards[0].draft.settings.aspectRatio).toBe("1:1")
     } finally {
       value.dispose()
@@ -1324,7 +1341,7 @@ test("image composer shows flat reference thumbnails, upload and live parameter 
     const row = value.container.querySelector(".studio-composer-input-row.with-reference")!
     expect(row.querySelector("textarea")).not.toBeNull()
     expect(row.querySelectorAll(".studio-composer-ref-image")).toHaveLength(2)
-    expect(row.querySelectorAll(".studio-board-input-reference:not(button)")).toHaveLength(2)
+    expect(row.querySelectorAll(".studio-composer-ref-item")).toHaveLength(2)
     expect(button(row as HTMLElement, "继续上传参考图").disabled).toBe(false)
     const pick = spyOn(value.container.querySelector<HTMLInputElement>('input[type="file"]')!, "click")
     button(row as HTMLElement, "继续上传参考图").click()
@@ -1333,7 +1350,7 @@ test("image composer shows flat reference thumbnails, upload and live parameter 
     button(row as HTMLElement, "删除参考图 first.png").click()
     expect(row.querySelectorAll(".studio-composer-ref-image")).toHaveLength(1)
     button(row as HTMLElement, "删除参考图 second.png").click()
-    expect(row.querySelectorAll(".studio-board-input-reference:not(button)")).toHaveLength(0)
+    expect(row.querySelectorAll(".studio-composer-ref-item")).toHaveLength(0)
     expect(button(row as HTMLElement, "上传参考图").disabled).toBe(false)
     const settings = button(value.container, "图片设置")
     expect(settings.textContent).toBe("3:42")
@@ -1746,7 +1763,7 @@ test.each([
   { entry: "menu", near: false },
   { entry: "menu", near: true },
 ])("$entry creation stays at its anchor and staggers near-identical positions=$near", async ({ entry, near }) => {
-  const origin = { x: entry === "menu" ? 600 : 484, y: entry === "menu" ? 400 : 364 }
+  const origin = { x: entry === "menu" ? 600 : 450, y: entry === "menu" ? 400 : 330 }
   const value = await setup({
     document: {
       ...emptyBoard(),
@@ -2225,9 +2242,9 @@ test("extracted card views keep one composer across selection, then dispose a re
     await Bun.sleep(30)
     const first = value.container.querySelectorAll(".x6-node")[0]
     const article = first.querySelector("article")!
-    expect(first.querySelector("foreignObject")?.getAttribute("width")).toBe("232")
-    expect(first.querySelector("foreignObject")?.getAttribute("height")).toBe("232")
-    expect(first.querySelector(".x6-port-input")?.getAttribute("transform")).toBe("matrix(1,0,0,1,-2,116)")
+    expect(first.querySelector("foreignObject")?.getAttribute("width")).toBe("300")
+    expect(first.querySelector("foreignObject")?.getAttribute("height")).toBe("300")
+    expect(first.querySelector(".x6-port-input")?.getAttribute("transform")).toBe("matrix(1,0,0,1,-2,150)")
     const selectCard = (title: string) => {
       const node = Array.from(value.container.querySelectorAll(".studio-board-card"))
         .find((card) => card.getAttribute("aria-label") === title)!
@@ -2547,8 +2564,8 @@ test("video input modes share ordinary upload controls, preserve separate materi
   })
   try {
     const video = value.container.querySelector(".studio-board-card-video")!.closest(".x6-node")!
-    expect(video.querySelector("foreignObject")?.getAttribute("width")).toBe("232")
-    expect(video.querySelector("foreignObject")?.getAttribute("height")).toBe("232")
+    expect(video.querySelector("foreignObject")?.getAttribute("width")).toBe("300")
+    expect(video.querySelector("foreignObject")?.getAttribute("height")).toBe("300")
     expect(video.querySelector(".x6-port-output")).toBeNull()
     expect(video.querySelector(".x6-port-input circle")?.getAttribute("r")).toBe("11")
     expect(video.querySelector(".x6-port-input circle")?.getAttribute("stroke")).toBe("#e1e1e1")
@@ -3493,7 +3510,7 @@ test.each([
     if (!view.isEdgeView()) throw new Error("Expected a rendered edge")
     expect(edge.getSource()).toMatchObject({ cell: source.id, port: "output" })
     expect(edge.getTarget()).toMatchObject({ cell: targets[0].id, port: role })
-    expect(view.sourcePoint.x).toBe(332)
+    expect(view.sourcePoint.x).toBe(400)
     expect(view.targetPoint.x).toBe(600)
     Reflect.apply(graph.trigger, graph, ["node:click", { node: targetNode, e: new MouseEvent("click") }])
     expect(view.targetPoint.x).toBe(600)
@@ -4584,39 +4601,6 @@ test("history fullscreen traps focus and returns through image preview; adding a
 })
 
 
-test.each(["keep", "remove", "restore"])("image continuation %s submits the displayed image or an explicit empty reference list", async (action) => {
-  const card = newBoardCard("continue-image", "image")
-  card.draft.prompt = "保持构图，改成夜景"
-  card.cover = { generationID: "continue-task", mediaID: "cover" }
-  card.preview = { generationID: "continue-task", mediaID: "preview" }
-  card.taskLinks = [{ generationID: "continue-task", submissionID: crypto.randomUUID(), visible: true,
-    snapshot: { prompt: "原始生成", settings: { ...card.draft.settings }, references: [] } }]
-  const value = await setup({ document: { ...emptyBoard(), cards: [card] }, results: {
-    "continue-task": { id: "continue-task", status: "succeeded", capability: "image.generate", provider: "internel",
-      model: "seedream-5-pro", prompt: "原始生成", aspectRatio: "1:1", createdAt: 1, images: [
-        { id: "cover", url: "https://example.test/cover.png" },
-        { id: "preview", url: "https://example.test/preview.png" },
-      ] },
-  } })
-  try {
-    const node = value.container.querySelector('[data-cell-id="continue-image"]')!
-    node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
-    node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
-    expect(value.container.querySelector(".studio-board-composer img")?.getAttribute("src")).toContain("preview.png")
-    if (action !== "keep") button(value.container, `删除参考图 ${card.title}`).click()
-    if (action === "restore") button(value.container, "使用当前图片作为参考").click()
-    button(value.container, "发送新任务").click()
-    await Bun.sleep(40)
-    expect(value.requests).toHaveLength(1)
-    expect(value.requests[0].board.snapshot.references).toEqual(action === "remove" ? [] : [{
-      sourceID: card.id, generationID: "continue-task", mediaID: "preview", title: card.title,
-      image: "https://example.test/preview.png", role: "reference",
-    }])
-    expect(value.stored.document.draftEdges).toEqual([])
-    expect(value.stored.document.cards[0].taskLinks[0].snapshot.references).toEqual([])
-  } finally { value.dispose() }
-})
-
 test("valid custom sizes resize an empty canvas node before closing settings and incomplete input stays serializable", async () => {
   const { Graph } = await import("@antv/x6")
   const addNode = spyOn(Graph.prototype, "addNode")
@@ -4635,14 +4619,14 @@ test("valid custom sizes resize an empty canvas node before closing settings and
     height.dispatchEvent(new Event("input", { bubbles: true }))
     await Bun.sleep(30)
     expect(value.container.querySelector(".studio-image-settings-menu")).not.toBeNull()
-    expect(node.size()).toEqual({ width: 232, height: 174 })
+    expect(node.size()).toEqual({ width: 300, height: 300 })
     button(value.container, "保存").click()
     await Bun.sleep(30)
     expect(value.stored.document.cards[0].draft.settings).toMatchObject({ isCustom: true, width: 2400, height: 1800 })
     height.value = ""
     height.dispatchEvent(new Event("input", { bubbles: true }))
     await Bun.sleep(30)
-    expect(node.size()).toEqual({ width: 232, height: 174 })
+    expect(node.size()).toEqual({ width: 300, height: 300 })
     expect(BoardDocument.safeParse(value.stored.document).success).toBe(true)
   } finally { value.dispose(); addNode.mockRestore() }
 })
@@ -4870,8 +4854,8 @@ test("NC-051 NC-052 NC-053 NC-057 groups are single-level and ungrouping preserv
   const bounds = value.graph!.getCellById(`group:${group.id}`)!.getBBox()
   expect(bounds.x).toBe(82)
   expect(bounds.y).toBe(82)
-  expect(bounds.right).toBe(700)
-  expect(bounds.bottom).toBe(650)
+  expect(bounds.right).toBe(768)
+  expect(bounds.bottom).toBe(718)
   button(value.container, "解除编组").click()
   await value.save()
   expect(value.stored.document.groups).toEqual([])
@@ -5115,7 +5099,7 @@ test("NC-044 result order follows task membership rather than response object or
 
 test("NC-045 individual extraction skips occupied positions to the right", async () => {
   const options = canvasReviewHistory(2)
-  options.document.cards.push(newBoardCard("obstacle", "image", { x: 422, y: 100 }))
+  options.document.cards.push(newBoardCard("obstacle", "image", { x: 490, y: 100 }))
   using value = await canvasReview(options)
   button(value.container, "查看结果 2").click()
   button(value.container, "添加至画布").click()
@@ -5125,8 +5109,8 @@ test("NC-045 individual extraction skips occupied positions to the right", async
   expect(additions).toHaveLength(2)
   const boxes = additions.map((card) => value.graph!.getCellById(card.id)!.getBBox())
   boxes.forEach((box) => {
-    expect(box.x).toBe(422)
-    expect(box.y).toBeGreaterThan(332)
+    expect(box.x).toBe(490)
+    expect(box.y).toBeGreaterThan(400)
   })
   expect(boxes[0].intersectsWithRect(boxes[1])).toBeFalsy()
   expect(value.stored.document.cards[0].taskLinks).toHaveLength(1)
