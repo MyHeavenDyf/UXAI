@@ -6,6 +6,8 @@ import type { AssetFile } from '../addon-menu/asset-library'
 import { renderConfigItem, checkKeyConflicts } from '../model-edit-items/registry'
 import { IconModule } from '../model-edit-items/icon-module'
 import { AssetModule } from '../model-edit-items/asset-module'
+import { CollapseBubble } from './model-edit-collapse-bubble'
+import { IconShrink, IconProperty } from '../../icons'
 import { getDesktopApi } from '../../lib/electron-api'
 import { useSDK } from '@/context/sdk'
 import './manual-edit-panel.css'
@@ -33,6 +35,11 @@ export function ModelEditPanel(props: {
   onExit: () => void
   floatingStyle?: { left: number; top: number }
   onFloatingPositionChange?: (pos: { left: number; top: number }) => void
+  /** 收起状态（collapsible 模式下有效） */
+  collapsed?: boolean
+  /** 开启收起功能：右上角按钮由关闭改为收起（insight 等旧宿主不传，保持关闭行为） */
+  collapsible?: boolean
+  onCollapseChange?: (collapsed: boolean) => void
 }): JSX.Element {
   const sdk = useSDK()
   const [submitting, setSubmitting] = createSignal(false)
@@ -224,6 +231,17 @@ export function ModelEditPanel(props: {
   }
 
   return (
+    <Show
+      when={!props.collapsed}
+      fallback={
+        <CollapseBubble
+          icon={<IconProperty size={20} />}
+          style={{ top: '16px', right: '16px' }}
+          disabled={isDisabled()}
+          onExpand={() => props.onCollapseChange?.(false)}
+        />
+      }
+    >
     <aside
       ref={panelRef}
       class={`manual-edit-right${props.floatingStyle ? ' manual-edit-floating' : ''}`}
@@ -247,18 +265,36 @@ export function ModelEditPanel(props: {
             </span>
           </Show>
           <span class="manual-edit-titlebar-spacer" />
-          <button
-            type="button"
-            class="manual-edit-titlebar-close"
-            aria-label="Close panel"
-            title="Close panel"
-            disabled={isDisabled()}
-            onClick={props.onExit}
+          <Show
+            when={props.collapsible}
+            fallback={
+              <button
+                type="button"
+                class="manual-edit-titlebar-close"
+                aria-label="Close panel"
+                title="Close panel"
+                disabled={isDisabled()}
+                onClick={props.onExit}
+              >
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+                  <path d="M12 4L4 12M4 4L12 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </button>
+            }
           >
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-              <path d="M12 4L4 12M4 4L12 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-          </button>
+            <button
+              type="button"
+              class="manual-edit-titlebar-collapse"
+              aria-label="Collapse panel"
+              title="收起"
+              disabled={isDisabled()}
+              onClick={() => props.onCollapseChange?.(true)}
+            >
+              <div class="manual-edit-titlebar-collapse-bg">
+                <IconShrink size={16} />
+              </div>
+            </button>
+          </Show>
         </div>
 
         <div class="manual-edit-scroll octo-thin-scroll">
@@ -372,5 +408,6 @@ export function ModelEditPanel(props: {
         </div>
       </section>
     </aside>
+    </Show>
   )
 }

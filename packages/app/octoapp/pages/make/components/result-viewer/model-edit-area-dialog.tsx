@@ -9,6 +9,8 @@ import { sendTextToAgent, appendToMainComposer, submitMainComposer } from '../..
 import { tracker } from '@/utils/tracker'
 import { createVoiceInput, VoiceInputButton, VoiceWave } from '../voice-input'
 import { AssetModule } from '../model-edit-items/asset-module'
+import { CollapseBubble } from './model-edit-collapse-bubble'
+import { IconShrink, IconMessage } from '../../icons'
 import type { AssetConfig, ModelEditElement } from '../model-edit-items/types'
 import './model-edit-area-dialog.css'
 
@@ -59,6 +61,13 @@ export function ModelEditAreaDialog(props: {
   maskBgColor?: string
   /** 容器用 position:fixed 而非 absolute（prototype 浮层需脱离面板定位到视口） */
   fixedPosition?: boolean
+  /** 收起状态（collapsible 模式下有效） */
+  collapsed?: boolean
+  /** 开启收起功能：标题栏最右侧显示收起图标（旧 manual-edit / prototype 宿主不传） */
+  collapsible?: boolean
+  onCollapseChange?: (collapsed: boolean) => void
+  /** 收起气泡锚点（相对容器右上角的 right/top 偏移，由宿主根据属性面板状态计算） */
+  collapseAnchor?: { right: number; top: number }
 }): JSX.Element {
   const [submitting, setSubmitting] = createSignal(false)
   const [hasText, setHasText] = createSignal(false)
@@ -165,6 +174,11 @@ export function ModelEditAreaDialog(props: {
   createEffect(on(() => props.closeMentionTrigger, (n) => {
     if (n && n > 0) editorRef?.closeMention?.()
   }))
+
+  // 从收起气泡展开时，弹窗恢复到元素下方的原始位置（清除拖拽偏移）
+  createEffect(on(() => props.collapsed, (collapsed, prev) => {
+    if (prev && !collapsed) setDragPos({ left: null, top: null })
+  }, { defer: true }))
 
   const isDisabled = () => submitting() || !!props.disabled
 
@@ -316,11 +330,25 @@ export function ModelEditAreaDialog(props: {
   return (
     <div ref={parentRef} style={{ position: props.fixedPosition ? 'fixed' : 'absolute', inset: 0, 'pointer-events': 'none', cursor: isDisabled() ? 'wait' : 'default', ...(props.fixedPosition ? { 'z-index': 200 } : {}) }}>
       {maskPieces()}
-      <div
-        ref={dialogRef}
-        class="model-edit-area-dialog"
-        style={{ ...dialogPosition(), cursor: isDisabled() ? 'wait' : 'default' }}
+      <Show
+        when={!props.collapsed}
+        fallback={
+          <CollapseBubble
+            icon={<IconMessage size={20} />}
+            style={{
+              right: `${props.collapseAnchor?.right ?? 77}px`,
+              top: `${props.collapseAnchor?.top ?? 16}px`,
+            }}
+            disabled={isDisabled()}
+            onExpand={() => props.onCollapseChange?.(false)}
+          />
+        }
       >
+        <div
+          ref={dialogRef}
+          class="model-edit-area-dialog"
+          style={{ ...dialogPosition(), cursor: isDisabled() ? 'wait' : 'default' }}
+        >
         <div class="model-edit-area-header" onMouseDown={startDrag}>
           <span class="model-edit-area-title">修改选中区域</span>
           <div class="model-edit-area-header-wave">
@@ -329,6 +357,21 @@ export function ModelEditAreaDialog(props: {
           <div class="model-edit-area-header-voice" onMouseDown={(e) => e.stopPropagation()}>
             <VoiceInputButton input={voice} disabled={submitting() || !!props.disabled} />
           </div>
+          <Show when={props.collapsible}>
+            <button
+              type="button"
+              class="model-edit-area-header-shrink"
+              aria-label="收起"
+              title="收起"
+              disabled={isDisabled()}
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={() => props.onCollapseChange?.(true)}
+            >
+              <div class="model-edit-area-header-shrink-bg">
+                <IconShrink size={16} />
+              </div>
+            </button>
+          </Show>
         </div>
         <Show when={props.assetConfig && assetDom() && (!props.assetConfig.showConfig || props.assetConfig.showConfig(assetDom()!))}>
           <div class="model-edit-area-asset">
@@ -390,6 +433,7 @@ export function ModelEditAreaDialog(props: {
           </button>
         </div>
       </div>
+      </Show>
     </div>
   )
 }
