@@ -79,8 +79,8 @@ export function notificationContent(sessionTitle: string, pageName: string): str
  *
  * multipart 表单：uuid = localStorage.userInfo.userId，isNotice = 固定 "false"（服务端
  * 契约，是否发应用号通知由服务端语义决定），zipPackage = ZIP 文件流
- * （filename 经 sanitizeAssetFileName 兜底清洁），title/content = WeLink 推送消息
- * （welinkTitle/welinkContent 模板拼接，消息文本不做 sanitize）。
+ * （filename 经 sanitizeAssetFileName 兜底清洁），title/content = 通知推送消息
+ * （notificationTitle/notificationContent 模板拼接，消息文本不做 sanitize）。
  * 不手动设置 Content-Type——fetch + FormData 由浏览器生成
  * `multipart/form-data; boundary=...`，手动写死（无 boundary）会导致服务端无法解析。
  *
@@ -166,9 +166,9 @@ async function postArchivePackage(options: {
   const form = new FormData()
   form.append("uuid", uuid)
   form.append("isNotice", "false")
-  form.append("zipPackage", options.zipBlob, sanitizeAssetFileName(options.name))
-  form.append("title", welinkTitle(options.sessionTitle))
-  form.append("content", welinkContent(options.sessionTitle, options.pageName))
+  if (options.zip) form.append("zipPackage", options.zip.blob, sanitizeAssetFileName(options.zip.name))
+  form.append("title", options.title)
+  form.append("content", options.content)
 
   const action = options.zip ? "上传" : "推送"
   const controller = new AbortController()
