@@ -82,7 +82,7 @@ export const SettingsMemory: Component = () => {
   const projectDir = useProjectDir()
 
   const [query, setQuery] = createSignal("")
-  // 记忆作用域页签:project(当前目录派生)| personal(跨项目共享,全局唯一)
+  // 记忆作用域页签:project(当前目录派生)| global(跨项目共享,全局唯一)
   const [scope, setScope] = createSignal<MemoryScope>("project")
 
   const memoryInfo = createMemo(() => memoryInfoOf(globalSync.data.config))
@@ -177,7 +177,7 @@ export const SettingsMemory: Component = () => {
         </div>
 
         <div class="flex flex-col gap-1 min-h-0 flex-1">
-          {/* 作用域页签:project(当前目录派生)/ personal(跨项目共享,任何项目看到的都是同一份) */}
+          {/* 作用域页签:project(当前目录派生)/ global(跨项目共享,任何项目看到的都是同一份) */}
           <div data-memory-scope-tabs style={{ display: "flex", gap: "8px", "flex-shrink": 0, "padding-bottom": "4px" }}>
             <button
               data-action="settings-memory-scope-project"
@@ -187,11 +187,11 @@ export const SettingsMemory: Component = () => {
               {language.t("settings.memory.scope.project")}
             </button>
             <button
-              data-action="settings-memory-scope-personal"
-              style={scopeTab(scope() === "personal")}
-              onClick={() => setScope("personal")}
+              data-action="settings-memory-scope-global"
+              style={scopeTab(scope() === "global")}
+              onClick={() => setScope("global")}
             >
-              {language.t("settings.memory.scope.personal")}
+              {language.t("settings.memory.scope.global")}
             </button>
           </div>
           <div
@@ -245,8 +245,8 @@ export const SettingsMemory: Component = () => {
               fallback={
                 <div class="flex flex-col items-center justify-center py-12 text-center">
                   <span class="text-14-regular text-text-weak">
-                    {scope() === "personal"
-                      ? language.t("settings.memory.list.empty.personal")
+                    {scope() === "global"
+                      ? language.t("settings.memory.list.empty.global")
                       : language.t("settings.memory.list.empty")}
                   </span>
                   <Show when={query().trim()}>

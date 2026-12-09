@@ -107,20 +107,22 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
       return yield* format.status()
     })
 
-    // 记忆管理作用域解析:缺省 project(当前实例目录派生)| personal(全局个人记忆)
-    const memoryScope = Effect.fn("InstanceHttpApi.memory.scope")(function* (scope?: "project" | "personal") {
-      if (scope === "personal") return MemoryStore.PERSONAL_SCOPE_ID
+    // 记忆管理作用域解析:缺省 project(当前实例目录派生)| global(全局记忆)
+    const memoryScope = Effect.fn("InstanceHttpApi.memory.scope")(function* (scope?: "project" | "global") {
+      if (scope === "global") return MemoryStore.GLOBAL_SCOPE_ID
       const ctx = yield* InstanceState.context
       return MemoryStore.scopeID(ctx.directory)
     })
 
-    const listMemory = Effect.fn("InstanceHttpApi.memory.list")(function* (ctx: { query: { scope?: "project" | "personal" } }) {
+    const listMemory = Effect.fn("InstanceHttpApi.memory.list")(function* (ctx: {
+      query: { scope?: "project" | "global" }
+    }) {
       return MemoryStore.list(yield* memoryScope(ctx.query.scope))
     })
 
     const removeMemory = Effect.fn("InstanceHttpApi.memory.remove")(function* (ctx: {
       params: { topic: string }
-      query: { scope?: "project" | "personal" }
+      query: { scope?: "project" | "global" }
     }) {
       const scope = yield* memoryScope(ctx.query.scope)
       const result = yield* Effect.promise(() => MemoryStore.remove(scope, ctx.params.topic))
@@ -137,7 +139,9 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
       return true
     })
 
-    const clearMemory = Effect.fn("InstanceHttpApi.memory.clear")(function* (ctx: { query: { scope?: "project" | "personal" } }) {
+    const clearMemory = Effect.fn("InstanceHttpApi.memory.clear")(function* (ctx: {
+      query: { scope?: "project" | "global" }
+    }) {
       return MemoryStore.clear(yield* memoryScope(ctx.query.scope))
     })
 

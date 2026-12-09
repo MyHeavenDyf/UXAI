@@ -6,8 +6,8 @@ export const Info = Schema.Struct({
   enabled: Schema.optional(Schema.Boolean).annotate({
     description: "Enable cross-session auto memory (default: true)",
   }),
-  personal: Schema.optional(Schema.Boolean).annotate({
-    description: "Enable personal (cross-project) memory in addition to project memory (default: true)",
+  global: Schema.optional(Schema.Boolean).annotate({
+    description: "Enable global (cross-project) memory in addition to project memory (default: true)",
   }),
   model: Schema.optional(Schema.String).annotate({
     description: "Model for memory extraction in the format provider/model. Defaults to the title model.",

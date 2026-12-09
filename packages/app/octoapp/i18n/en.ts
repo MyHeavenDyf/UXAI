@@ -1084,9 +1084,9 @@ export const dict = {
   "settings.memory.action.remove": "Remove this memory",
   "settings.memory.action.removed": "Memory removed",
   "settings.memory.scope.project": "Project memories",
-  "settings.memory.scope.personal": "Personal (all projects)",
-  "settings.memory.list.empty.personal":
-    "No personal memories yet; they are extracted automatically when you state cross-project preferences in conversations.",
+  "settings.memory.scope.global": "Global (all projects)",
+  "settings.memory.list.empty.global":
+    "No global memories yet; they are extracted automatically when you state cross-project preferences in conversations.",
 
   // jk-j60099994-replace-with-dyf-bridge-i18n-en-start
   // jk-j60099994-replace-with-dyf-bridge-i18n-en-end

@@ -123,32 +123,32 @@ describe("createMemoryList", () => {
     expect(h.errors).toEqual([])
   })
 
-  test("scope tab switch (project→personal) reloads immediately; stale project response is ignored", async () => {
+  test("scope tab switch (project→global) reloads immediately; stale project response is ignored", async () => {
     const h = harness([], "A")
     const projectFlow = h.list.refresh()
 
-    h.switchScope("personal")
-    const personalFlow = h.list.refresh()
+    h.switchScope("global")
+    const globalFlow = h.list.refresh()
     expect(h.loadCalls.length).toBe(2)
-    expect(h.loadCalls[1]!.scope).toBe("personal")
-    expect(h.list.store.scope).toBe("personal")
+    expect(h.loadCalls[1]!.scope).toBe("global")
+    expect(h.list.store.scope).toBe("global")
     expect(h.list.store.entries).toEqual([])
 
     h.loadCalls[1]!.deferred.resolve([entry("identity_role")])
-    await personalFlow
+    await globalFlow
     expect(h.list.store.entries.map((e) => e.topic)).toEqual(["identity_role"])
 
-    // 旧 project scope 的响应晚到:不得覆盖 personal 列表
+    // 旧 project scope 的响应晚到:不得覆盖全局列表
     h.loadCalls[0]!.deferred.resolve([entry("stale_project")])
     await projectFlow
     expect(h.list.store.entries.map((e) => e.topic)).toEqual(["identity_role"])
     expect(h.errors).toEqual([])
   })
 
-  test("remove on personal scope carries the scope credential; completion after tab switch is inert", async () => {
-    const h = harness([entry("identity_role")], "A", "personal")
+  test("remove on global scope carries the scope credential; completion after tab switch is inert", async () => {
+    const h = harness([entry("identity_role")], "A", "global")
     const flow = h.list.remove("identity_role")
-    expect(h.removeCalls[0]).toMatchObject({ directory: "A", scope: "personal", topic: "identity_role" })
+    expect(h.removeCalls[0]).toMatchObject({ directory: "A", scope: "global", topic: "identity_role" })
 
     h.switchScope("project")
     const load = h.list.refresh()
@@ -156,7 +156,7 @@ describe("createMemoryList", () => {
     await load
     expect(h.list.store.entries.map((e) => e.topic)).toEqual(["pkg_manager"])
 
-    // personal 的删除晚于切回 project 完成:不得改动 project 列表、不触发 resync
+    // global 的删除晚于切回 project 完成:不得改动 project 列表、不触发 resync
     h.removeCalls[0]!.deferred.resolve()
     await flow
     expect(h.list.store.entries.map((e) => e.topic)).toEqual(["pkg_manager"])

@@ -12,10 +12,10 @@ export function disabled(cfg?: ConfigMemory.Info) {
   return Flag.OCTO_DISABLE_MEMORY || cfg?.enabled === false
 }
 
-// 个人记忆开关:仅个人部分(提取 + 注入)受影响,项目记忆照常。
-// 默认开启;personal:false 时个人动作丢弃、注入只含项目段。
-export function personalDisabled(cfg?: ConfigMemory.Info) {
-  return Flag.OCTO_DISABLE_MEMORY || cfg?.personal === false
+// 全局记忆开关:仅全局部分(提取 + 注入)受影响,项目记忆照常。
+// 默认开启;global:false 时全局动作丢弃、注入只含项目段。
+export function globalDisabled(cfg?: ConfigMemory.Info) {
+  return Flag.OCTO_DISABLE_MEMORY || cfg?.global === false
 }
 
 // 动态预算:索引不得超过模型上下文窗口的 1/8
@@ -24,10 +24,10 @@ export function effectiveBudget(base: number, contextLimit?: number) {
   return Math.max(MIN_BUDGET_TOKENS, Math.min(base, Math.floor(contextLimit / 8)))
 }
 
-// 注入:合并个人记忆(所有项目)+ 项目记忆(当前目录)两段(只读,主 Agent 不维护)。
-// personal 显式 false(memory.personal=false / env 硬关)时只注入项目段。
-export function system(scopeID: MemoryScopeID, budget?: number, personal?: boolean) {
-  return persist.buildMergedInjection(scopeID, budget ?? DEFAULT_BUDGET_TOKENS, personal !== false) ?? ""
+// 注入:合并全局记忆(所有项目)+ 项目记忆(当前目录)两段(只读,主 Agent 不维护)。
+// global 显式 false(memory.global=false / env 硬关)时只注入项目段。
+export function system(scopeID: MemoryScopeID, budget?: number, global?: boolean) {
+  return persist.buildMergedInjection(scopeID, budget ?? DEFAULT_BUDGET_TOKENS, global !== false) ?? ""
 }
 
 // 列表:当前 scope 全部有效记忆(设置界面展示;敏感内容已脱敏)
@@ -49,7 +49,7 @@ export function clear(scopeID: MemoryScopeID) {
 // 记忆作用域 ID(独立于全局 projectID):供注入点按会话目录派生
 export const scopeID = persist.scopeID
 
-// 个人记忆作用域(全局唯一保留 ID):路由/管理面按此管理个人记忆
-export const PERSONAL_SCOPE_ID = persist.PERSONAL_SCOPE_ID
+// 全局记忆作用域(全局唯一保留 ID):路由/管理面按此管理全局记忆
+export const GLOBAL_SCOPE_ID = persist.GLOBAL_SCOPE_ID
 
 export * as MemoryStore from "./store"

@@ -2775,13 +2775,13 @@ export class Memory extends HeyApiClient {
   /**
    * Clear memories
    *
-   * Delete all memory topics of the current project scope (default) or the personal cross-project scope (scope=personal). Returns true on success; returns false (HTTP 200) when clearing failed, e.g. on storage IO errors — data may remain. Callers must treat false as failure.
+   * Delete all memory topics of the current project scope (default) or the global cross-project scope (scope=global). Returns true on success; returns false (HTTP 200) when clearing failed, e.g. on storage IO errors — data may remain. Callers must treat false as failure.
    */
   public clear<ThrowOnError extends boolean = false>(
     parameters?: {
       directory?: string
       workspace?: string
-      scope?: "project" | "personal"
+      scope?: "project" | "global"
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -2807,13 +2807,13 @@ export class Memory extends HeyApiClient {
   /**
    * List memories
    *
-   * List all auto-extracted memories for the current project scope (default) or the personal cross-project scope (scope=personal), sorted by update time. Secrets are redacted.
+   * List all auto-extracted memories for the current project scope (default) or the global cross-project scope (scope=global), sorted by update time. Secrets are redacted.
    */
   public list<ThrowOnError extends boolean = false>(
     parameters?: {
       directory?: string
       workspace?: string
-      scope?: "project" | "personal"
+      scope?: "project" | "global"
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -2839,14 +2839,14 @@ export class Memory extends HeyApiClient {
   /**
    * Remove a memory
    *
-   * Delete a single memory topic from the current project scope (default) or the personal cross-project scope (scope=personal). Tombstoned so it cannot revive.
+   * Delete a single memory topic from the current project scope (default) or the global cross-project scope (scope=global). Tombstoned so it cannot revive.
    */
   public remove<ThrowOnError extends boolean = false>(
     parameters: {
       topic: string
       directory?: string
       workspace?: string
-      scope?: "project" | "personal"
+      scope?: "project" | "global"
     },
     options?: Options<never, ThrowOnError>,
   ) {

@@ -1264,7 +1264,7 @@ export type Config = {
   }
   memory?: {
     enabled?: boolean
-    personal?: boolean
+    global?: boolean
     model?: string
     budget_tokens?: number
     extraction_interval_seconds?: number
@@ -5168,7 +5168,7 @@ export type MemoryClearData = {
   query?: {
     directory?: string
     workspace?: string
-    scope?: "project" | "personal"
+    scope?: "project" | "global"
   }
   url: "/memory"
 }
@@ -5188,7 +5188,7 @@ export type MemoryListData = {
   query?: {
     directory?: string
     workspace?: string
-    scope?: "project" | "personal"
+    scope?: "project" | "global"
   }
   url: "/memory"
 }
@@ -5216,7 +5216,7 @@ export type MemoryRemoveData = {
   query?: {
     directory?: string
     workspace?: string
-    scope?: "project" | "personal"
+    scope?: "project" | "global"
   }
   url: "/memory/topic/{topic}"
 }

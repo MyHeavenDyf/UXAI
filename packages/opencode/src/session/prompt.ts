@@ -510,13 +510,19 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         abort: options.abortSignal!,
         messageID: input.processor.message.id,
         callID: options.toolCallId,
-        extra: { model: input.model, bypassAgentCheck: input.bypassAgentCheck, promptOps, ...sessionExtras.get(input.session.id) },
+        extra: {
+          model: input.model,
+          bypassAgentCheck: input.bypassAgentCheck,
+          promptOps,
+          ...sessionExtras.get(input.session.id),
+        },
         agent: input.agent.name,
         onExecute: artifactTracking
-          ? (decoded) => ToolCalls.safely(() => {
-              ToolCalls.parameters(input.processor.message.id, options.toolCallId, decoded)
-              ToolCalls.executing(input.processor.message.id, options.toolCallId)
-            }).pipe(Effect.asVoid)
+          ? (decoded) =>
+              ToolCalls.safely(() => {
+                ToolCalls.parameters(input.processor.message.id, options.toolCallId, decoded)
+                ToolCalls.executing(input.processor.message.id, options.toolCallId)
+              }).pipe(Effect.asVoid)
           : undefined,
         messages: input.messages,
         metadata: (val) =>
@@ -533,15 +539,19 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               },
             }
           }),
-        ask: (req) => ToolCalls.permission(input.processor.message.id, options.toolCallId,
-          permission
-            .ask({
-              ...req,
-              sessionID: input.session.id,
-              tool: { messageID: input.processor.message.id, callID: options.toolCallId },
-              ruleset: Permission.merge(input.agent.permission, input.session.permission ?? []),
-            })
-            .pipe(Effect.orDie)),
+        ask: (req) =>
+          ToolCalls.permission(
+            input.processor.message.id,
+            options.toolCallId,
+            permission
+              .ask({
+                ...req,
+                sessionID: input.session.id,
+                tool: { messageID: input.processor.message.id, callID: options.toolCallId },
+                ruleset: Permission.merge(input.agent.permission, input.session.permission ?? []),
+              })
+              .pipe(Effect.orDie),
+          ),
       })
 
       const artifactTracking = yield* Effect.try({
@@ -560,8 +570,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const cfg = yield* config.get()
       const userMcpKeys = Object.keys(cfg.mcp ?? {}).filter((k) => !BuiltinMCP.BUILTIN_MCP_KEYS.has(k))
       const mcpTools = yield* mcp.toolsForAgent(input.agent.mcp, userMcpKeys)
-      const metaBlocked =
-        toolSearch && Object.keys(mcpTools).some((key) => ToolSearch.RESERVED_METATOOL_NAMES.has(key))
+      const metaBlocked = toolSearch && Object.keys(mcpTools).some((key) => ToolSearch.RESERVED_METATOOL_NAMES.has(key))
       if (metaBlocked) {
         yield* elog.warn("tool search degraded: MCP tool collides with meta-tool name", {
           agent: input.agent.name,
@@ -570,12 +579,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             .join(","),
         })
       }
-      const mcpDisabled = toolSearch && !metaBlocked
-        ? Permission.disabled(
-            Object.keys(mcpTools),
-            Permission.merge(input.agent.permission, input.session.permission ?? []),
-          )
-        : undefined
+      const mcpDisabled =
+        toolSearch && !metaBlocked
+          ? Permission.disabled(
+              Object.keys(mcpTools),
+              Permission.merge(input.agent.permission, input.session.permission ?? []),
+            )
+          : undefined
       yield* elog.info("mcp tools assembled", {
         agent: input.agent.name,
         agentMcp: input.agent.mcp,
@@ -587,18 +597,19 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       // 内置工具进桶。defer 集合从 registry 实际可见清单派生,天然继承模型级工具
       // 过滤(gpt 的 apply_patch/edit/write 互斥、insight 专属工具的 agent 过滤)。
       // Studio 生图轮例外:生图工具保持直传(见 isStudioImageGeneration 注释)。
-      const deferBuiltin = toolSearch && !metaBlocked
-        ? new Set(
-            items
-              .map((item) => item.id)
-              .filter(
-                (id) =>
-                  !ToolSearch.CORE_DIRECT_TOOLS.has(id) &&
-                  !ToolSearch.RESERVED_METATOOL_NAMES.has(id) &&
-                  !(isStudioImageGeneration(input.agent, input.tools) && STUDIO_IMAGE_TOOLS.has(id)),
-              ),
-          )
-        : undefined
+      const deferBuiltin =
+        toolSearch && !metaBlocked
+          ? new Set(
+              items
+                .map((item) => item.id)
+                .filter(
+                  (id) =>
+                    !ToolSearch.CORE_DIRECT_TOOLS.has(id) &&
+                    !ToolSearch.RESERVED_METATOOL_NAMES.has(id) &&
+                    !(isStudioImageGeneration(input.agent, input.tools) && STUDIO_IMAGE_TOOLS.has(id)),
+                ),
+            )
+          : undefined
       const builtinDisabled = deferBuiltin
         ? Permission.disabled(
             items.map((item) => item.id),
@@ -612,12 +623,19 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           schema.required = [...new Set([...(schema.required ?? []), "artifactFiles"])]
         }
         const execute = (requestedArgs: any, options: ToolExecutionOptions) => {
-            // Session parts may freeze SDK input while before-hooks await I/O.
-            // Keep the tracked request snapshot separate from mutable execution arguments.
-            const args = artifactTracking ? structuredClone(requestedArgs) : requestedArgs
-            return run.promise(
-              ToolCalls.observe({ messageID: input.processor.message.id, sessionID: input.session.id,
-                callID: options.toolCallId, tool: item.id, args: requestedArgs }, Effect.gen(function* () {
+          // Session parts may freeze SDK input while before-hooks await I/O.
+          // Keep the tracked request snapshot separate from mutable execution arguments.
+          const args = artifactTracking ? structuredClone(requestedArgs) : requestedArgs
+          return run.promise(
+            ToolCalls.observe(
+              {
+                messageID: input.processor.message.id,
+                sessionID: input.session.id,
+                callID: options.toolCallId,
+                tool: item.id,
+                args: requestedArgs,
+              },
+              Effect.gen(function* () {
                 const ctx = context(args, options)
                 yield* plugin.trigger(
                   "tool.execute.before",
@@ -653,8 +671,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   yield* input.processor.completeToolCall(options.toolCallId, output)
                 }
                 return output
-              }), options.abortSignal),
-            )
+              }),
+              options.abortSignal,
+            ),
+          )
         }
         if (deferBuiltin?.has(item.id) && !builtinDisabled?.has(item.id) && input.tools?.[item.id] !== false) {
           deferred[item.id] = { name: item.id, description: item.description, schema, execute }
@@ -668,10 +688,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       }
 
       for (const [key, item] of Object.entries(mcpTools)) {
-        const provider = Object.keys(cfg.mcp ?? {}).sort((a, b) => b.length - a.length)
+        const provider = Object.keys(cfg.mcp ?? {})
+          .sort((a, b) => b.length - a.length)
           .find((name) => key.startsWith(name.replace(/[^a-zA-Z0-9_-]/g, "_") + "_"))
         descriptors[key] = {
-          kind: "mcp", provider,
+          kind: "mcp",
+          provider,
           // Remote servers negotiate HTTP/SSE at connection time; do not guess a transport from "remote".
           transport: provider && record(cfg.mcp?.[provider]).type === "local" ? "stdio" : undefined,
         }
@@ -683,96 +705,109 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         const wrapped = (requestedArgs: any, opts: ToolExecutionOptions) => {
           const args = artifactTracking ? structuredClone(requestedArgs) : requestedArgs
           return run.promise(
-            ToolCalls.observe({ messageID: input.processor.message.id, sessionID: input.session.id,
-              callID: opts.toolCallId, tool: key, args: requestedArgs }, Effect.gen(function* () {
-              const ctx = context(args, opts)
-              yield* plugin.trigger(
-                "tool.execute.before",
-                { tool: key, sessionID: ctx.sessionID, callID: opts.toolCallId },
-                { args },
-              )
-              yield* ToolCalls.safely(() => ToolCalls.parameters(ctx.messageID, opts.toolCallId, args))
-              const result: Awaited<ReturnType<NonNullable<typeof execute>>> = yield* Effect.gen(function* () {
-                yield* ctx.ask({ permission: key, metadata: {}, patterns: ["*"], always: ["*"] })
-                yield* ToolCalls.safely(() => ToolCalls.executing(ctx.messageID, opts.toolCallId))
-                return yield* Effect.promise(() => execute(args, opts))
-              }).pipe(
-                Effect.withSpan("Tool.execute", {
-                  attributes: {
-                    "tool.name": key,
-                    "tool.call_id": opts.toolCallId,
-                    "session.id": ctx.sessionID,
-                    "message.id": input.processor.message.id,
-                  },
-                }),
-              )
-              yield* plugin.trigger(
-                "tool.execute.after",
-                { tool: key, sessionID: ctx.sessionID, callID: opts.toolCallId, args },
-                result,
-              )
-              yield* ToolCalls.safely(() => ToolCalls.update(ctx.messageID, opts.toolCallId, {
-                executionStage: "result", mcpResult: resultFacts(key, provider, result),
-              }))
+            ToolCalls.observe(
+              {
+                messageID: input.processor.message.id,
+                sessionID: input.session.id,
+                callID: opts.toolCallId,
+                tool: key,
+                args: requestedArgs,
+              },
+              Effect.gen(function* () {
+                const ctx = context(args, opts)
+                yield* plugin.trigger(
+                  "tool.execute.before",
+                  { tool: key, sessionID: ctx.sessionID, callID: opts.toolCallId },
+                  { args },
+                )
+                yield* ToolCalls.safely(() => ToolCalls.parameters(ctx.messageID, opts.toolCallId, args))
+                const result: Awaited<ReturnType<NonNullable<typeof execute>>> = yield* Effect.gen(function* () {
+                  yield* ctx.ask({ permission: key, metadata: {}, patterns: ["*"], always: ["*"] })
+                  yield* ToolCalls.safely(() => ToolCalls.executing(ctx.messageID, opts.toolCallId))
+                  return yield* Effect.promise(() => execute(args, opts))
+                }).pipe(
+                  Effect.withSpan("Tool.execute", {
+                    attributes: {
+                      "tool.name": key,
+                      "tool.call_id": opts.toolCallId,
+                      "session.id": ctx.sessionID,
+                      "message.id": input.processor.message.id,
+                    },
+                  }),
+                )
+                yield* plugin.trigger(
+                  "tool.execute.after",
+                  { tool: key, sessionID: ctx.sessionID, callID: opts.toolCallId, args },
+                  result,
+                )
+                yield* ToolCalls.safely(() =>
+                  ToolCalls.update(ctx.messageID, opts.toolCallId, {
+                    executionStage: "result",
+                    mcpResult: resultFacts(key, provider, result),
+                  }),
+                )
 
-              const textParts: string[] = []
-              const attachments: Omit<MessageV2.FilePart, "id" | "sessionID" | "messageID">[] = []
-              for (const contentItem of result.content) {
-                if (contentItem.type === "text") textParts.push(contentItem.text)
-                else if (contentItem.type === "image") {
-                  attachments.push({
-                    type: "file",
-                    mime: contentItem.mimeType,
-                    url: `data:${contentItem.mimeType};base64,${contentItem.data}`,
-                  })
-                } else if (contentItem.type === "resource") {
-                  const { resource } = contentItem
-                  if (resource.text) textParts.push(resource.text)
-                  if (resource.blob) {
+                const textParts: string[] = []
+                const attachments: Omit<MessageV2.FilePart, "id" | "sessionID" | "messageID">[] = []
+                for (const contentItem of result.content) {
+                  if (contentItem.type === "text") textParts.push(contentItem.text)
+                  else if (contentItem.type === "image") {
                     attachments.push({
                       type: "file",
-                      mime: resource.mimeType ?? "application/octet-stream",
-                      url: `data:${resource.mimeType ?? "application/octet-stream"};base64,${resource.blob}`,
-                      filename: resource.uri,
+                      mime: contentItem.mimeType,
+                      url: `data:${contentItem.mimeType};base64,${contentItem.data}`,
                     })
+                  } else if (contentItem.type === "resource") {
+                    const { resource } = contentItem
+                    if (resource.text) textParts.push(resource.text)
+                    if (resource.blob) {
+                      attachments.push({
+                        type: "file",
+                        mime: resource.mimeType ?? "application/octet-stream",
+                        url: `data:${resource.mimeType ?? "application/octet-stream"};base64,${resource.blob}`,
+                        filename: resource.uri,
+                      })
+                    }
                   }
                 }
-              }
 
-              const artifactDelivery = yield* Effect.sync(() => {
-                if (!ArtifactStore.enabled(input.processor.message.id)) return
-                return mcpFacts(
-                  Object.keys(cfg.mcp ?? {})
-                    .sort((a, b) => b.length - a.length)
-                    .find((name) => key.startsWith(name.replace(/[^a-zA-Z0-9_-]/g, "_") + "_")) ?? "unknown",
-                  key, result,
-                )
-              }).pipe(Effect.catchDefect(() => Effect.logWarning("[octo:artifact] MCP fact capture failed")))
-              const truncated = yield* truncate.output(textParts.join("\n\n"), {}, input.agent)
-              const metadata = {
-                ...result.metadata,
-                ...(artifactDelivery ? { artifactDelivery } : {}),
-                truncated: truncated.truncated,
-                ...(truncated.truncated && { outputPath: truncated.outputPath }),
-              }
+                const artifactDelivery = yield* Effect.sync(() => {
+                  if (!ArtifactStore.enabled(input.processor.message.id)) return
+                  return mcpFacts(
+                    Object.keys(cfg.mcp ?? {})
+                      .sort((a, b) => b.length - a.length)
+                      .find((name) => key.startsWith(name.replace(/[^a-zA-Z0-9_-]/g, "_") + "_")) ?? "unknown",
+                    key,
+                    result,
+                  )
+                }).pipe(Effect.catchDefect(() => Effect.logWarning("[octo:artifact] MCP fact capture failed")))
+                const truncated = yield* truncate.output(textParts.join("\n\n"), {}, input.agent)
+                const metadata = {
+                  ...result.metadata,
+                  ...(artifactDelivery ? { artifactDelivery } : {}),
+                  truncated: truncated.truncated,
+                  ...(truncated.truncated && { outputPath: truncated.outputPath }),
+                }
 
-              const output = {
-                title: "",
-                metadata,
-                output: truncated.content,
-                attachments: attachments.map((attachment) => ({
-                  ...attachment,
-                  id: PartID.ascending(),
-                  sessionID: ctx.sessionID,
-                  messageID: input.processor.message.id,
-                })),
-                content: result.content,
-              }
-              if (opts.abortSignal?.aborted) {
-                yield* input.processor.completeToolCall(opts.toolCallId, output)
-              }
-              return output
-            }), opts.abortSignal),
+                const output = {
+                  title: "",
+                  metadata,
+                  output: truncated.content,
+                  attachments: attachments.map((attachment) => ({
+                    ...attachment,
+                    id: PartID.ascending(),
+                    sessionID: ctx.sessionID,
+                    messageID: input.processor.message.id,
+                  })),
+                  content: result.content,
+                }
+                if (opts.abortSignal?.aborted) {
+                  yield* input.processor.completeToolCall(opts.toolCallId, output)
+                }
+                return output
+              }),
+              opts.abortSignal,
+            ),
           )
         }
         if (toolSearch && !metaBlocked && !mcpDisabled?.has(key) && input.tools?.[key] !== false) {
@@ -869,7 +904,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       })
       const studioImageGeneration = isStudioImageGeneration(input.agent, input.lastUser.tools)
       const activeTools = studioImageGeneration
-        ? Object.fromEntries(Object.entries(tools).filter(([name]) => name === "invalid" || STUDIO_IMAGE_TOOLS.has(name)))
+        ? Object.fromEntries(
+            Object.entries(tools).filter(([name]) => name === "invalid" || STUDIO_IMAGE_TOOLS.has(name)),
+          )
         : tools
       const format = input.lastUser.format ?? { type: "text" as const }
       if (format.type === "json_schema") {
@@ -882,8 +919,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       yield* plugin.trigger("experimental.chat.messages.transform", {}, { messages: input.messages })
       const memCfg = (yield* config.get()).memory
       // 跨会话记忆注入:主 agent 顶层会话才注入(统一开关 + hidden/subagent/子会话跳过)。
-      // 注入为合并块:个人记忆(所有项目,scope=personal 提取)+ 项目记忆(当前目录);
-      // memory.personal=false 时只注入项目段。索引预算按模型上下文动态收缩
+      // 注入为合并块:全局记忆(所有项目,scope=global 提取)+ 项目记忆(当前目录);
+      // memory.global=false 时只注入项目段。索引预算按模型上下文动态收缩
       // (不超过窗口 1/8,下限 300 tokens,个人段优先保留)。
       const memory =
         !MemoryStore.disabled(memCfg) &&
@@ -898,7 +935,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 memCfg?.budget_tokens ?? MemoryStore.DEFAULT_BUDGET_TOKENS,
                 input.model.limit?.context,
               ),
-              !MemoryStore.personalDisabled(memCfg),
+              !MemoryStore.globalDisabled(memCfg),
             )
           : ""
       const [skills, env, instructions, modelMsgs] = yield* Effect.all([
@@ -962,7 +999,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const lastUser = messages.findLast((message) => message.info.role === "user")?.info
       const lastAssistant = messages.findLast((message) => message.info.role === "assistant")?.info
       if (!lastUser || lastUser.role !== "user") throw new Error("Compacted context has no user message")
-      if (!lastAssistant || lastAssistant.role !== "assistant") throw new Error("Compacted context has no assistant message")
+      if (!lastAssistant || lastAssistant.role !== "assistant")
+        throw new Error("Compacted context has no assistant message")
       const agent = yield* agents.get(lastUser.agent)
       if (!agent) throw new Error(`Compacted context agent not found: ${lastUser.agent}`)
       const request = yield* prepareRequest({
@@ -1912,9 +1950,14 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
         yield* revert.cleanup(session)
         const message = yield* createUserMessage(input)
-        yield* Effect.sync(() => ArtifactStore.begin({
-          messageID: message.info.id, sessionID: input.sessionID, directory: session.directory, extra: input.extra,
-        })).pipe(Effect.catchDefect(() => Effect.logWarning("[octo:artifact] turn registration failed")))
+        yield* Effect.sync(() =>
+          ArtifactStore.begin({
+            messageID: message.info.id,
+            sessionID: input.sessionID,
+            directory: session.directory,
+            extra: input.extra,
+          }),
+        ).pipe(Effect.catchDefect(() => Effect.logWarning("[octo:artifact] turn registration failed")))
         yield* sessions.touch(input.sessionID)
 
         // SPEC-INS-029:前端注入式技能激活的事件上报。insight 的 @技能走 synthetic 注入 SKILL.md
@@ -2046,9 +2089,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             // 上下文构成明细(system/tools)供压缩服务做「no-op 跳过」与「地板预检」判定
             const contextTokens = yield* estimateCompactedContext({ sessionID, session, model }).pipe(
               Effect.catchCause((cause) =>
-                elog.warn("failed to estimate compacted context", { error: Cause.squash(cause) }).pipe(
-                  Effect.as(undefined),
-                ),
+                elog
+                  .warn("failed to estimate compacted context", { error: Cause.squash(cause) })
+                  .pipe(Effect.as(undefined)),
               ),
             )
             const result = yield* compaction.process({
@@ -2303,9 +2346,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               // (halt-overflow,finish 未落)不在此列,仍走 overflow 压缩。
               const noopPart =
                 handle.message.finish !== undefined
-                  ? lastUserMsg?.parts.find(
-                      (part) => "metadata" in part && part.metadata?.["compaction_noop"] === true,
-                    )
+                  ? lastUserMsg?.parts.find((part) => "metadata" in part && part.metadata?.["compaction_noop"] === true)
                   : undefined
               if (noopPart && "metadata" in noopPart) {
                 yield* sessions.updatePart({
@@ -2360,9 +2401,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const defaultAgent = yield* agents.defaultAgent()
       const currentAgent = msgs.findLast((m) => m.info.role === "user")?.info.agent ?? defaultAgent
 
-      const model = input.model
-        ? Provider.parseModel(input.model)
-        : yield* lastModel(input.sessionID)
+      const model = input.model ? Provider.parseModel(input.model) : yield* lastModel(input.sessionID)
 
       const trimmedArgs = input.arguments.trim()
       const displayText = trimmedArgs ? `/${input.command} ${trimmedArgs}` : `/${input.command}`
