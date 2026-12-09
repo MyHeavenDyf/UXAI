@@ -98,3 +98,21 @@ describe("导入会话后定位侧栏项目", () => {
     expect(SRC).toMatch(/itemRect\.top >= containerRect\.top \+ 46 && itemRect\.bottom <= containerRect\.bottom/)
   })
 })
+
+// 回归防线:session.created/updated/deleted SSE 事件的应用延迟必须分路径。
+// 此前固定 1s 去抖:服务端分页侧栏(make/insight)的 flushSessionEvents 是纯本地
+// store 合并、无网络往返,却同样等 1s——用户在会话 A 生成中切到会话 B 发消息,
+// B 的 touch(排序归零 + 时间刷新)事件已即时到达,但重排要 1s 后才生效:期间 B
+// 停在旧位置(排在 A 下面),随后"闪"到顶部。修复:分页路径用 50ms(约三帧,
+// 足以合并同一突发内的事件),非分页路径走 refetch()(网络往返,首轮 MCP 初始化
+// 可能突发大量 session.updated)维持 1s 批量去抖。
+describe("session 事件去抖分路径(分页侧栏即时重排)", () => {
+  test("延迟按 useServerPagination() 分支:本地合并 50ms,网络 refetch 1000ms", () => {
+    expect(SRC).toMatch(/\}, useServerPagination\(\) \? 50 : 1000\)/)
+  })
+
+  test("分页分支仍走 flushSessionEvents(本地合并),非分页分支仍走 refetch(网络)", () => {
+    expect(SRC).toMatch(/if \(useServerPagination\(\)\) \{\s*flushSessionEvents\(\)/)
+    expect(SRC).toMatch(/pendingSessionEvents\.length = 0\s*await refetch\(\)/)
+  })
+})

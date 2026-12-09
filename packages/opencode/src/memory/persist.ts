@@ -591,6 +591,45 @@ export function existingDigest(scopeID: MemoryScopeID, maxChars = 4000): string 
   }
 }
 
+// ---------------------------------------------------------------------------
+// 列表视图:设置界面/SDK 的记忆管理列表(与注入同源,敏感内容二次脱敏)
+// ---------------------------------------------------------------------------
+
+// UI 展示行:time_updated 取文件 mtime(version 只是批次序号,不是真实时钟)
+export type MemoryListItem = {
+  topic: string
+  type: string
+  content: string
+  summary: string
+  time_updated: number
+}
+
+export function list(scopeID: MemoryScopeID): MemoryListItem[] {
+  try {
+    const dir = topicsDir(scopeID)
+    return readRows(scopeID)
+      .map((row) => {
+        let time_updated = row.time_updated
+        try {
+          time_updated = Math.round(fs.statSync(path.join(dir, `${row.topic}.md`)).mtimeMs)
+        } catch {}
+        return {
+          topic: row.topic,
+          type: row.type,
+          content: redactSecrets(row.content),
+          summary: redactSecrets(row.summary),
+          version: row.version,
+          time_updated,
+        }
+      })
+      // 同批次写入 mtime 相同:按版本/主题名决胜,保证输出顺序确定
+      .sort((a, b) => b.time_updated - a.time_updated || b.version - a.version || a.topic.localeCompare(b.topic))
+      .map(({ topic, type, content, summary, time_updated }) => ({ topic, type, content, summary, time_updated }))
+  } catch {
+    return []
+  }
+}
+
 // 作用域内全部落盘路径(调试埋点/排查用)
 export function paths(scopeID: MemoryScopeID) {
   return {

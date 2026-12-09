@@ -23,9 +23,20 @@ export function system(scopeID: MemoryScopeID, budget?: number) {
   return persist.buildInjection(scopeID, budget ?? DEFAULT_BUDGET_TOKENS) ?? ""
 }
 
-// 清空项目记忆
+// 列表:当前 scope 全部有效记忆(设置界面展示;敏感内容已脱敏)
+export function list(scopeID: MemoryScopeID) {
+  return persist.list(scopeID)
+}
+
+// 删除单条:走 applyActions delete 写墓碑,防止迟到的提取批次复活该记忆
+// 返回 { applied, rejections }:applied 为 0 表示 topic 不存在或非法
+export function remove(scopeID: MemoryScopeID, topic: string) {
+  return persist.applyActionsDetailed(scopeID, [{ action: "delete", topic }], Date.now())
+}
+
+// 清空项目记忆(返回是否成功,调用方决定重试/报错)
 export function clear(scopeID: MemoryScopeID) {
-  persist.clear(scopeID)
+  return persist.clear(scopeID)
 }
 
 // 记忆作用域 ID(独立于全局 projectID):供注入点按会话目录派生

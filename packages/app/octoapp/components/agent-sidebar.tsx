@@ -835,6 +835,11 @@ export function AgentSidebar(props: AgentSidebarProps) {
         pendingSessionEvents.push(event)
         if (event.info.directory === resolvedDir()) loadEvents?.push(event)
       }
+      // 去抖分路径:服务端分页侧栏(make/insight)的 flushSessionEvents 是纯本地
+      // store 合并,无网络往返——固定 1s 会让"发送消息/touch 后会话归位顶部"滞后
+      // 一秒,先停在旧位置再"闪"上去;50ms(约三帧)足够合并同一突发内的事件,
+      // 又让重排即时可见。非分页路径走 refetch()(网络往返,首轮 MCP 初始化可能
+      // 突发大量 session.updated),维持 1s 批量去抖。
       refetchTimer = setTimeout(async () => {
         if (useServerPagination()) {
           flushSessionEvents()
@@ -852,7 +857,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
             if (!userScrolled) scrollToSession(id)
           }
         }
-      }, 1000)
+      }, useServerPagination() ? 50 : 1000)
     }
   })
   onCleanup(unsub)

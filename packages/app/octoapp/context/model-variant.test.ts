@@ -1,7 +1,153 @@
 import { describe, expect, test } from "bun:test"
-import { cycleModelVariant, getConfiguredAgentVariant, resolveModelVariant } from "./model-variant"
+import {
+  cycleModelVariant,
+  getConfiguredAgentVariant,
+  getLegacyModelVariant,
+  getModelRequest,
+  getModelVariantPreference,
+  getReasoningLabel,
+  getReasoningOptions,
+  resolveModelVariant,
+} from "./model-variant"
 
 describe("model variant", () => {
+  test("migrating one model does not block the next model's old preference", () => {
+    const a = { providerID: "provider", modelID: "a" }
+    const b = { providerID: "provider", modelID: "b" }
+    const first = getLegacyModelVariant({ current: a, saved: a, variant: "high" })
+    expect(first).toBe("high")
+    const second = getLegacyModelVariant({
+      current: b,
+      saved: b,
+      variant: "low",
+      previousPreference: first,
+      previousPreferenceIsLegacy: true,
+    })
+    expect(second).toBe("low")
+    expect(getModelVariantPreference(second, first)).toBe("low")
+    expect(getModelVariantPreference(first, second)).toBe("high")
+    expect(
+      getLegacyModelVariant({
+        current: b,
+        saved: b,
+        variant: "low",
+        previousPreference: "max",
+        previousPreferenceIsLegacy: false,
+      }),
+    ).toBeUndefined()
+    expect(
+      getLegacyModelVariant({
+        current: b,
+        saved: b,
+        variant: "low",
+        modelPreference: "none",
+        previousPreference: first,
+        previousPreferenceIsLegacy: true,
+      }),
+    ).toBeUndefined()
+  })
+
+  test("migrates an old session choice only for its matching model", () => {
+    const model = { providerID: "provider", modelID: "model" }
+    const migrated = getLegacyModelVariant({ current: model, saved: model, variant: "high" })
+    expect(migrated).toBe("high")
+    expect(getModelVariantPreference(undefined, undefined, migrated)).toBe("high")
+    expect(resolveModelVariant({ variants: ["none", "high"], selected: migrated })).toBe("high")
+    expect(
+      getLegacyModelVariant({ current: { ...model, modelID: "other" }, saved: model, variant: "high" }),
+    ).toBeUndefined()
+    expect(
+      getLegacyModelVariant({ current: { ...model, providerID: "other" }, saved: model, variant: "high" }),
+    ).toBeUndefined()
+    expect(getLegacyModelVariant({ current: model, variant: "high" })).toBeUndefined()
+  })
+
+  test("legacy migration does not overwrite new preferences or turn an old default into a choice", () => {
+    const model = { providerID: "provider", modelID: "model" }
+    const old = { current: model, saved: model, variant: "high" }
+    expect(getLegacyModelVariant({ ...old, modelPreference: "none" })).toBeUndefined()
+    expect(getLegacyModelVariant({ ...old, previousPreference: "low" })).toBeUndefined()
+    expect(getLegacyModelVariant({ ...old, variant: null })).toBeUndefined()
+    expect(getLegacyModelVariant({ ...old, variant: undefined })).toBeUndefined()
+    expect(getLegacyModelVariant({ ...old, variant: "none" })).toBe("none")
+    expect(getModelVariantPreference("none", "low", "high")).toBe("none")
+    expect(getModelVariantPreference(undefined, "low", "high")).toBe("low")
+  })
+
+  test("resolution and cycling only choose levels that appear in the menu", () => {
+    const variants = ["minimal", "low", "medium", "high", "xhigh"]
+    expect(resolveModelVariant({ variants, selected: "none" })).toBe("low")
+    expect(resolveModelVariant({ variants, selected: "medium" })).toBe("low")
+    expect(resolveModelVariant({ variants, selected: "minimal" })).toBe("low")
+    expect(cycleModelVariant({ variants, selected: "low" })).toBe("high")
+    expect(cycleModelVariant({ variants, selected: "high" })).toBe("xhigh")
+    expect(cycleModelVariant({ variants, selected: "xhigh" })).toBe("low")
+    expect(resolveModelVariant({ variants: ["medium", "minimal"], selected: "none" })).toBeUndefined()
+    expect(cycleModelVariant({ variants: ["medium", "minimal"], selected: "none" })).toBeUndefined()
+    const menu = getReasoningOptions(variants).map((option) => option.variant)
+    for (const selected of ["none", "minimal", "low", "medium", "high", "max", "xhigh"]) {
+      expect(menu).toContain(resolveModelVariant({ variants, selected }))
+      expect(menu).toContain(cycleModelVariant({ variants, selected }))
+    }
+  })
+
+  test("maps menu choices only to variants advertised by the model", () => {
+    expect(getReasoningOptions(["none", "low", "medium", "high", "xhigh"])).toEqual([
+      { label: "Off", variant: "none" },
+      { label: "Low", variant: "low" },
+      { label: "High", variant: "high" },
+      { label: "Max", variant: "xhigh" },
+    ])
+    expect(getReasoningOptions(["high", "max", "xhigh"])).toEqual([
+      { label: "High", variant: "high" },
+      { label: "Max", variant: "max" },
+    ])
+    expect(getReasoningOptions([])).toEqual([])
+  })
+
+  test("does not render unconfigured reasoning levels for an Off/High model", () => {
+    expect(getReasoningOptions(["none", "high"])).toEqual([
+      { label: "Off", variant: "none" },
+      { label: "High", variant: "high" },
+    ])
+  })
+
+  test("never displays an unspecified default reasoning level", () => {
+    expect(getReasoningLabel(undefined)).toBe("不可调节")
+    expect(getReasoningLabel("none")).toBe("Off")
+    expect(getReasoningLabel("off")).toBe("Off")
+    expect(getReasoningLabel("xhigh")).toBe("Max")
+    expect(getReasoningLabel("max")).toBe("Max")
+    expect(getReasoningLabel("medium")).toBe("Medium")
+  })
+
+  test("sends an explicit Off variant instead of falling back to the agent effort", () => {
+    const option = getReasoningOptions(["none", "low", "high"]).find((item) => item.label === "Off")!
+    const variant = resolveModelVariant({
+      variants: ["none", "low", "high"],
+      selected: option.variant,
+      configured: "high",
+    })
+    expect(getModelRequest({ providerID: "provider", modelID: "model", variant })).toEqual({
+      model: { providerID: "provider", modelID: "model" },
+      variant: "none",
+    })
+  })
+
+  test("falls back when the next model does not support the previous effort", () => {
+    const variant = resolveModelVariant({ variants: ["high", "max"], selected: "xhigh", configured: "high" })
+    expect(getModelRequest({ providerID: "other", modelID: "other-model", variant }).variant).toBe("max")
+    expect(resolveModelVariant({ variants: [], selected: "xhigh", configured: undefined })).toBeUndefined()
+  })
+
+  test("captures request effort before the selection is changed", () => {
+    const selection = { providerID: "provider", modelID: "model", variant: "high" }
+    const request = getModelRequest(selection)
+    selection.variant = "low"
+    expect(request).toEqual({ model: { providerID: "provider", modelID: "model" }, variant: "high" })
+    expect(getModelRequest(undefined)).toEqual({ model: undefined, variant: undefined })
+  })
+
   test("resolves configured agent variant when model matches", () => {
     const value = getConfiguredAgentVariant({
       agent: {
@@ -44,43 +190,72 @@ describe("model variant", () => {
     expect(value).toBe("high")
   })
 
-  test("lets an explicit default override the configured variant", () => {
+  test("uses the lowest available level when Off is unavailable instead of the agent default", () => {
     const value = resolveModelVariant({
       variants: ["low", "high", "xhigh"],
       selected: null,
       configured: "xhigh",
     })
 
-    expect(value).toBeUndefined()
+    expect(value).toBe("low")
   })
 
-  test("cycles from configured variant to next", () => {
+  test("cycles from the effective lowest level without using an agent default", () => {
     const value = cycleModelVariant({
       variants: ["low", "high", "xhigh"],
       selected: undefined,
       configured: "high",
     })
 
-    expect(value).toBe("xhigh")
+    expect(value).toBe("high")
   })
 
-  test("wraps from configured last variant to first", () => {
+  test("wraps from the selected last variant to first without an unspecified default", () => {
     const value = cycleModelVariant({
       variants: ["low", "high", "xhigh"],
-      selected: undefined,
+      selected: "xhigh",
       configured: "xhigh",
     })
 
     expect(value).toBe("low")
   })
 
-  test("cycles from an explicit default to the first variant", () => {
+  test("cycles from Off fallback to the next available variant", () => {
     const value = cycleModelVariant({
       variants: ["low", "high", "xhigh"],
       selected: null,
       configured: "xhigh",
     })
 
-    expect(value).toBe("low")
+    expect(value).toBe("high")
+  })
+
+  test("new conversations use Off regardless of agent configuration", () => {
+    const preference = getModelVariantPreference(undefined, undefined)
+    expect(preference).toBe("none")
+    expect(
+      resolveModelVariant({ variants: ["max", "high", "none", "low"], selected: preference, configured: "max" }),
+    ).toBe("none")
+    expect(resolveModelVariant({ variants: ["low", "off", "high"], selected: preference })).toBe("off")
+  })
+
+  test("finds the nearest level deterministically and prefers lower effort on a tie", () => {
+    expect(resolveModelVariant({ variants: ["max", "low"], selected: "high" })).toBe("low")
+    expect(resolveModelVariant({ variants: ["high", "max"], selected: "none" })).toBe("high")
+    expect(resolveModelVariant({ variants: ["none", "high"], selected: "low" })).toBe("none")
+    expect(resolveModelVariant({ variants: ["high", "max"], selected: "xhigh" })).toBe("max")
+    expect(resolveModelVariant({ variants: ["low", "high", "max"], selected: "off" })).toBe("low")
+  })
+
+  test("model fallback preserves the original preference when switching back", () => {
+    const preference = getModelVariantPreference("max", undefined)
+    expect(resolveModelVariant({ variants: ["none", "high", "max"], selected: preference })).toBe("max")
+    expect(resolveModelVariant({ variants: ["none", "low"], selected: preference })).toBe("low")
+    expect(resolveModelVariant({ variants: [], selected: preference })).toBeUndefined()
+    expect(resolveModelVariant({ variants: ["none", "high", "max"], selected: preference })).toBe("max")
+    // Explicit model preferences win over the last choice made on another model.
+    expect(getModelVariantPreference("max", "low")).toBe("max")
+    expect(getModelVariantPreference(undefined, "low")).toBe("low")
+    expect(getModelVariantPreference(undefined, "max")).toBe("max")
   })
 })

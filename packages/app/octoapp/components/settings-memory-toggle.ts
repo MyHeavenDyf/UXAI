@@ -3,15 +3,10 @@
 import { createSignal } from "solid-js"
 import type { Config } from "@opencode-ai/sdk/v2/client"
 
-// SDK 的 Config 类型尚未同步 memory 字段(服务端 Config.Info 已支持),本地扩展补齐
-export type MemoryInfo = {
-  enabled?: boolean
-  model?: string
-  budget_tokens?: number
-  extraction_interval_seconds?: number
-}
+// SDK 的 Config 类型已包含 memory 字段(服务端 Config.Info 同步);这里只保留读取与默认语义
+export type MemoryInfo = NonNullable<Config["memory"]>
 
-export const memoryInfoOf = (config: Config) => (config as Config & { memory?: MemoryInfo }).memory
+export const memoryInfoOf = (config: Config) => config.memory
 
 // 后端 memory.enabled 默认开启(Schema.optional,disabled() 仅在显式 false 时生效)
 export const memoryEnabledOf = (info: MemoryInfo | undefined) => info?.enabled !== false

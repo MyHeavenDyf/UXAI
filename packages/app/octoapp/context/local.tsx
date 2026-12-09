@@ -6,7 +6,14 @@ import { createStore } from "solid-js/store"
 import { useModels } from "@/context/models"
 import { useProviders } from "@/hooks/use-providers"
 import { Persist, persisted } from "@/utils/persist"
-import { cycleModelVariant, getConfiguredAgentVariant, resolveModelVariant } from "./model-variant"
+import {
+  cycleModelVariant,
+  getConfiguredAgentVariant,
+  getLegacyModelVariant,
+  getModelRequest,
+  getModelVariantPreference,
+  resolveModelVariant,
+} from "./model-variant"
 import { createModelSelection } from "./model-selection"
 import { useSDK } from "./sdk"
 import { useSync } from "./sync"
@@ -124,7 +131,11 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     const scope = createMemo<State | undefined>(() => {
       const session = id()
       if (!session) return store.draft ?? lastState.get(draftKey(sdk.directory))
-      return saved.session[session] ?? lastState.get(handoffKey(sdk.directory, session)) ?? handoff.get(handoffKey(sdk.directory, session))
+      return (
+        saved.session[session] ??
+        lastState.get(handoffKey(sdk.directory, session)) ??
+        handoff.get(handoffKey(sdk.directory, session))
+      )
     })
 
     createEffect(() => {
@@ -245,7 +256,36 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       })
     }
 
-    const selected = () => scope()?.variant
+    const legacyVariant = () => {
+      const item = current()
+      const key = item ? { providerID: item.provider.id, modelID: item.id } : undefined
+      return getLegacyModelVariant({
+        modelPreference: key ? models.variant.get(key) : undefined,
+        previousPreference: models.variant.preferred(),
+        previousPreferenceIsLegacy: models.variant.isLegacyPreference(),
+        current: key,
+        saved: scope()?.model,
+        variant: scope()?.variant === undefined ? scope()?.model?.variant : scope()?.variant,
+      })
+    }
+
+    createEffect(() => {
+      if (!models.ready() || !savedReady()) return
+      const item = current()
+      const preference = legacyVariant()
+      if (!item || preference === undefined) return
+      batch(() => {
+        models.variant.migrate({ providerID: item.provider.id, modelID: item.id }, preference)
+      })
+    })
+
+    const selected = () => {
+      const item = current()
+      return getModelVariantPreference(
+        (item ? models.variant.get({ providerID: item.provider.id, modelID: item.id }) : undefined) ?? legacyVariant(),
+        models.variant.preferred(),
+      )
+    }
 
     const snapshot = () => {
       const model = current()
@@ -277,6 +317,12 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     const model = {
       ready: models.ready,
       current,
+      request() {
+        const item = current()
+        return getModelRequest(
+          item ? { providerID: item.provider.id, modelID: item.id, variant: model.variant.current() } : undefined,
+        )
+      },
       recent,
       list: models.list,
       cycle(direction: 1 | -1) {
@@ -332,25 +378,29 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         set(value: string | undefined) {
           batch(() => {
             const model = current()
+            if (!model) return
+            const preference = value ?? "none"
+            models.variant.set({ providerID: model.provider.id, modelID: model.id }, preference)
+            models.variant.prefer(preference)
             setStore("last", {
               type: "variant",
               agent: agent.current()?.name,
-              model: model ? { providerID: model.provider.id, modelID: model.id } : null,
-              variant: value ?? null,
+              model: { providerID: model.provider.id, modelID: model.id },
+              variant: preference,
             })
-            write({ variant: value ?? null })
+            write({ variant: preference })
           })
         },
         cycle() {
           const items = this.list()
           if (items.length === 0) return
-          this.set(
-            cycleModelVariant({
-              variants: items,
-              selected: this.selected(),
-              configured: this.configured(),
-            }),
-          )
+          const next = cycleModelVariant({
+            variants: items,
+            selected: this.selected(),
+            configured: this.configured(),
+          })
+          if (next === undefined) return
+          this.set(next)
         },
       },
     }

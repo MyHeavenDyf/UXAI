@@ -279,6 +279,23 @@ export function HtmlRenderer(props: {
   const [pendingModelEditClose, setPendingModelEditClose] = createSignal(false)
   const [pendingLocalEditClose, setPendingLocalEditClose] = createSignal(false)
 
+  // modelEdit 收起状态（panel=属性面板, area=修改选中区域弹窗）
+  const [modelEditCollapsed, setModelEditCollapsed] = createStore({ panel: false, area: false })
+
+  createEffect(() => {
+    if (!props.modelEditing || !modelEditTarget()) setModelEditCollapsed({ panel: false, area: false })
+  })
+
+  // 修改选中区域收起气泡的锚点（相对容器右上角 right/top）：
+  //   属性面板收起 → 面板气泡(right16/top16/45px)左侧 16px，顶部对齐
+  //   属性面板展开未被拖拽 → 面板(right12/宽268)左侧 16px，顶部对齐
+  //   属性面板展开且被拖动 → 页面右上角 16px（例外：锚点不跟随拖拽位置漂移）
+  const modelEditAreaCollapseAnchor = createMemo(() => {
+    if (modelEditCollapsed.panel) return { right: 77, top: 16 }
+    if (modelEditPanelPosition()) return { right: 16, top: 16 }
+    return { right: 296, top: 12 }
+  })
+
   const [panelStateCache, setPanelStateCache] = createStore<Record<string, Record<string, string>>>({})
 
   const panelStatePath = () => {
@@ -2634,6 +2651,13 @@ onFloatingPositionChange={setEditPanelPosition}
               onDownloadProductAsset={props.onDownloadProductAsset}
               onUpdateMentionPath={props.onUpdateMentionPath}
               floatingStyle={modelEditPanelPosition() ?? undefined}
+              collapsible
+              collapsed={modelEditCollapsed.panel}
+              onCollapseChange={(collapsed) => {
+                setModelEditCollapsed('panel', collapsed)
+                // 展开时恢复到未拖拽时的初始（右侧停靠）位置
+                if (!collapsed) setModelEditPanelPosition(null)
+              }}
               onSubmitStart={() => setPendingModelEditClose(true)}
               onSave={async (current) => {
                 await writePanelState()
@@ -2682,6 +2706,10 @@ onFloatingPositionChange={setEditPanelPosition}
               onMentionActiveChange={setMentionPanelOpen}
               closeMentionTrigger={closeMentionTrigger()}
               promptCallback={props.modelEditConfig?.promptCallback}
+              collapsible
+              collapsed={modelEditCollapsed.area}
+              onCollapseChange={(collapsed) => setModelEditCollapsed('area', collapsed)}
+              collapseAnchor={modelEditAreaCollapseAnchor()}
             />
           </Show>
 <Show when={props.commenting && commentHoverTarget() && commentHoverTarget()!.commentId !== editingComment()?.id}>

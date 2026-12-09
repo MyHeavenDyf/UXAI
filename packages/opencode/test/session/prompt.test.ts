@@ -15,6 +15,7 @@ import { LSP } from "@/lsp/lsp"
 import { MCP } from "../../src/mcp"
 import { Permission } from "../../src/permission"
 import { Plugin } from "../../src/plugin"
+import { configureModelsApi } from "@/plugin/model-headers"
 import { Provider as ProviderSvc } from "@/provider/provider"
 import { Env } from "../../src/env"
 import { ModelID, ProviderID } from "../../src/provider/schema"
@@ -48,7 +49,7 @@ import { Ripgrep } from "../../src/file/ripgrep"
 import { Format } from "../../src/format"
 import { provideTmpdirInstance, provideTmpdirServer } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
-import { reply, TestLLMServer } from "../lib/llm-server"
+import { httpError, reply, TestLLMServer } from "../lib/llm-server"
 import { ArtifactEventTable } from "../../src/tracking/delivery.sql"
 
 void Log.init({ print: false })
@@ -972,6 +973,79 @@ it.live(
       { git: true, config: providerCfg },
     ),
   3_000,
+)
+
+it.live(
+  "title model failure falls back to the session model",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+
+        // models API catalog re-shapes the "test" provider as a remote entry whose
+        // title_model is test-model-2; its api field routes requests to the test LLM
+        // server, so no provider config is needed after syncRemoteProviders replaces it
+        const catalog = Bun.serve({
+          port: 0,
+          fetch: () =>
+            Response.json({
+              test: {
+                id: "test",
+                name: "Test",
+                env: [],
+                api: llm.url,
+                npm: "@ai-sdk/openai-compatible",
+                title_model: ["test-model-2"],
+                models: {
+                  "test-model": { id: "test-model", name: "Test Model" },
+                  "test-model-2": { id: "test-model-2", name: "Test Model 2" },
+                },
+              },
+            }),
+        })
+        configureModelsApi({ url: catalog.url.toString() })
+        yield* Effect.addFinalizer(() =>
+          Effect.promise(async () => {
+            configureModelsApi({ source: "local" })
+            await catalog.stop(true)
+          }),
+        )
+
+        // title model keeps 500-ing: retries: 2 → 3 attempts, all served the error
+        for (let i = 0; i < 3; i++) {
+          yield* llm.pushMatch((hit) => hit.body.model === "test-model-2", httpError(500, "title model unavailable"))
+        }
+
+        const chat = yield* sessions.create({})
+        yield* user(chat.id, "hi")
+
+        const fiber = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
+
+        // fallback title request (session model) has no queued match → auto "ok"
+        const info = yield* Effect.promise(async () => {
+          const end = Date.now() + 20_000
+          while (Date.now() < end) {
+            const info = await Effect.runPromise(sessions.get(chat.id))
+            if (!Session.isDefaultTitle(info.title)) return info
+            await new Promise((done) => setTimeout(done, 50))
+          }
+          throw new Error("timed out waiting for fallback title")
+        })
+        expect(info.title).toBe("ok")
+
+        const titleHits = (yield* llm.hits).filter((hit) =>
+          JSON.stringify(hit.body).includes("生成一个中文标题"),
+        )
+        expect(titleHits.filter((hit) => hit.body.model === "test-model-2").length).toBe(3)
+        expect(titleHits.some((hit) => hit.body.model === "test-model")).toBe(true)
+
+        yield* prompt.cancel(chat.id)
+        yield* Fiber.await(fiber)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
 )
 
 // Cancel semantics
@@ -2596,6 +2670,56 @@ it.live(
           const status = yield* SessionStatus.Service
           expect((yield* status.get(chat.id)).type).toBe("idle")
         }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+// 回归:轮次结束(busy→idle)必须补发 session.updated 并 bump time_updated,
+// 同时把手动拖拽写入的 sort_order 归零。侧栏「最近」按 (sort_order asc,
+// time_updated desc) 排序,sort_order 不同时时间永远不参与比较——仅 bump time
+// 无法让会话回到顶部,必须同时归零。触发点在 SessionRunState 的 onIdle,对正常
+// 退出/报错/中断一律生效;载荷与 Session.touch 共用 touchPatch。
+it.live(
+  "session turn end publishes session.updated with a bumped time.updated and reset sort_order",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* () {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({ title: "Pinned" })
+        yield* seed(chat.id, { finish: "stop" })
+        // 模拟手动拖拽后该会话持有的具体 sort_order
+        yield* sessions.setSortOrder({ sessionID: chat.id, sortOrder: 5 })
+        const before = yield* sessions.get(chat.id)
+        expect(before.sort_order).toBe(5)
+        // 保证 touch 用的 Date.now() 严格晚于创建时间(Windows 时钟粒度兜底)
+        yield* Effect.sleep(25)
+
+        const updated: Array<{ time?: number; sort_order?: number }> = []
+        const onEvent = (global: {
+          payload?: {
+            type?: string
+            properties?: { sessionID?: string; info?: { time?: { updated?: number }; sort_order?: number } }
+          }
+        }) => {
+          const payload = global.payload
+          if (payload?.type !== "session.updated") return
+          if (payload.properties?.sessionID !== chat.id) return
+          updated.push({ time: payload.properties.info?.time?.updated, sort_order: payload.properties.info?.sort_order })
+        }
+        GlobalBus.on("event", onEvent)
+
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        GlobalBus.off("event", onEvent)
+
+        expect(result.info.role).toBe("assistant")
+        // onIdle 在 run 的 deferred 完成前执行,loop 返回时 touch 必已落库
+        const after = yield* sessions.get(chat.id)
+        expect(after.time.updated).toBeGreaterThan(before.time.updated)
+        expect(after.sort_order).toBe(0)
+        expect(updated).toContainEqual({ time: after.time.updated, sort_order: 0 })
+      }),
       { git: true, config: providerCfg },
     ),
   30_000,
