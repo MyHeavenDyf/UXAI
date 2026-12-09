@@ -952,9 +952,9 @@ export const dict = {
   "settings.memory.action.remove": "删除该记忆",
   "settings.memory.action.removed": "已删除该记忆",
   "settings.memory.scope.project": "项目记忆",
-  "settings.memory.scope.personal": "个人记忆(所有项目)",
+  "settings.memory.scope.personal": "全局记忆(所有项目)",
   "settings.memory.list.empty.personal":
-    "暂无个人记忆;当你在对话中表达跨项目的偏好(如『以后所有项目都…』)时会自动提取。",
+    "暂无全局记忆;当你在对话中表达跨项目的偏好(如『以后所有项目都…』)时会自动提取。",
 
   // jk-j60099994-replace-with-dyf-bridge-i18n-zh-start
   // jk-j60099994-replace-with-dyf-bridge-i18n-zh-end
