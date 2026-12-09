@@ -1,0 +1,150 @@
+import { Hono } from "hono"
+import { describeRoute, validator, resolver } from "hono-openapi"
+import z from "zod"
+import { Effect, Schema } from "effect"
+import { HTTPException } from "hono/http-exception"
+import { Schedule } from "@/schedule/schedule"
+import { ScheduleID } from "@/schedule/schema"
+import { NotFoundError } from "@/storage/storage"
+import { lazy } from "@/util/lazy"
+import { jsonRequest } from "./trace"
+import { errors } from "../../error"
+
+const ModelSchema = z.object({
+  providerID: z.string(),
+  modelID: z.string(),
+  variant: z.string().optional(),
+})
+
+const TaskSchema = z.object({
+  id: z.string(),
+  directory: z.string(),
+  name: z.string().nullable(),
+  prompt: z.string(),
+  schedule_kind: z.enum(["once", "interval", "cron"]),
+  schedule: z.string(),
+  timezone: z.string().nullable(),
+  session_target: z.literal("isolated"),
+  source: z.enum(["agent", "user"]),
+  source_session_id: z.string().nullable(),
+  permission: z
+    .array(z.object({ permission: z.string(), pattern: z.string(), action: z.enum(["allow", "deny", "ask"]) }))
+    .nullable(),
+  agent: z.string().nullable(),
+  model: ModelSchema.nullable(),
+  status: z.enum(["enabled", "paused"]),
+  next_run_at: z.number(),
+  last_run_at: z.number().nullable(),
+  expires_at: z.number().nullable(),
+  timeout_ms: z.number(),
+  time_created: z.number(),
+  time_updated: z.number(),
+})
+
+const CreatePayloadSchema = z.object({
+  name: z.string().optional().meta({ description: "Display name; defaults to a slice of the prompt" }),
+  prompt: z.string().meta({ description: "Self-contained prompt to execute at each scheduled run" }),
+  schedule_kind: z.enum(["once", "interval", "cron"]).meta({
+    description: "once = single future run; interval = every N seconds (min 60); cron = 5-field local-timezone expression",
+  }),
+  schedule: z
+    .string()
+    .meta({ description: 'once: epoch-ms; interval: seconds, e.g. "3600"; cron: e.g. "*/5 * * * *"' }),
+  agent: z.string().optional().meta({ description: "Agent name for the run" }),
+  model: ModelSchema.optional().meta({ description: "Model override for the run" }),
+  timeout_ms: z.number().optional().meta({ description: "Per-run timeout in ms; defaults to 900000" }),
+})
+
+export const ScheduleRoutes = lazy(() =>
+  new Hono()
+    .get(
+      "/",
+      describeRoute({
+        summary: "List scheduled tasks",
+        description: "List all scheduled tasks for the current directory.",
+        operationId: "schedule.list",
+        responses: {
+          200: {
+            description: "Scheduled tasks",
+            content: {
+              "application/json": {
+                schema: resolver(z.object({ tasks: z.array(TaskSchema) })),
+              },
+            },
+          },
+          ...errors(400),
+        },
+      }),
+      async (c) =>
+        jsonRequest("ScheduleRoutes.list", c, function* () {
+          const svc = yield* Schedule.Service
+          const tasks = yield* svc.list()
+          return { tasks }
+        }),
+    )
+    .post(
+      "/",
+      describeRoute({
+        summary: "Create scheduled task",
+        description: "Create a scheduled task that runs a prompt on a schedule. Each run executes in a fresh headless session.",
+        operationId: "schedule.create",
+        responses: {
+          200: {
+            description: "Created scheduled task",
+            content: {
+              "application/json": {
+                schema: resolver(TaskSchema),
+              },
+            },
+          },
+          ...errors(400),
+        },
+      }),
+      validator("json", CreatePayloadSchema),
+      async (c) => {
+        const body = c.req.valid("json")
+        return jsonRequest("ScheduleRoutes.create", c, function* () {
+          const svc = yield* Schedule.Service
+          const { model, ...rest } = body
+          return yield* svc
+            .create({
+              ...rest,
+              ...(model ? { model: Schema.decodeUnknownSync(Schedule.Model)(model) } : {}),
+              source: "user",
+              permission: Schedule.HEADLESS_DENY,
+            })
+            .pipe(Effect.mapError((err) => new HTTPException(400, { message: err.message })))
+        })
+      },
+    )
+    .delete(
+      "/:id",
+      describeRoute({
+        summary: "Delete scheduled task",
+        description: "Delete a scheduled task by id.",
+        operationId: "schedule.remove",
+        responses: {
+          200: {
+            description: "Deleted",
+            content: {
+              "application/json": {
+                schema: resolver(z.object({ ok: z.boolean() })),
+              },
+            },
+          },
+          ...errors(400, 404),
+        },
+      }),
+      validator("param", z.object({ id: z.string() })),
+      async (c) => {
+        const params = c.req.valid("param")
+        return jsonRequest("ScheduleRoutes.remove", c, function* () {
+          if (!params.id.startsWith("sch_"))
+            return yield* Effect.fail(new NotFoundError({ message: `Scheduled task not found: ${params.id}` }))
+          const svc = yield* Schedule.Service
+          yield* svc.remove(ScheduleID.descending(params.id))
+          return { ok: true }
+        })
+      },
+    ),
+)

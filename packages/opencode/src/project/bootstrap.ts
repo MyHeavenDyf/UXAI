@@ -18,6 +18,9 @@ import { Config } from "@/config/config"
 import { Service } from "./bootstrap-service"
 import { startStudioGenerationWorker } from "@/studio/studio-service"
 import { start as startMemoryWorker } from "@/memory/worker"
+import { start as startScheduleWorker } from "@/schedule/worker"
+import { Schedule } from "@/schedule/schedule"
+import { SessionPrompt } from "@/session/prompt"
 import { Instance } from "./instance"
 
 export { Service } from "./bootstrap-service"
@@ -35,6 +38,8 @@ export const layer = Layer.effect(
     const agentSvc = yield* Agent.Service
     const providerSvc = yield* Provider.Service
     const llmSvc = yield* LLM.Service
+    const promptSvc = yield* SessionPrompt.Service
+    const scheduleSvc = yield* Schedule.Service
     const file = yield* File.Service
     const fileWatcher = yield* FileWatcher.Service
     const format = yield* Format.Service
@@ -71,6 +76,15 @@ export const layer = Layer.effect(
         llm: llmSvc,
         config,
       }).pipe(Effect.catchCause((cause) => Effect.logWarning("memory worker failed to start", { cause })))
+      // Schedule Worker:定时任务调度(claim → headless 子会话执行)。
+      // 同 memory worker:启动失败只告警、绝不阻断实例加载;tick loop 与
+      // 在途 run fork 进 worker 专属 Scope,实例销毁即中断。
+      yield* startScheduleWorker({
+        bus,
+        schedule: scheduleSvc,
+        sessions: sessionSvc,
+        prompts: promptSvc,
+      }).pipe(Effect.catchCause((cause) => Effect.logWarning("schedule worker failed to start", { cause })))
     }).pipe(Effect.withSpan("InstanceBootstrap"))
 
     return Service.of({ run })
@@ -94,6 +108,8 @@ export const defaultLayer: Layer.Layer<Service> = layer.pipe(
     ShareNext.defaultLayer,
     Snapshot.defaultLayer,
     Vcs.defaultLayer,
+    SessionPrompt.defaultLayer,
+    Schedule.defaultLayer,
   ]),
 )
 

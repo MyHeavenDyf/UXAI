@@ -272,6 +272,57 @@ describe("HttpApi server", () => {
     }
   })
 
+  test("Scheduled task routes work on both HTTP stacks", async () => {
+    await using tmp = await tmpdir({ git: true })
+    const effect = app()
+    const hono = Server.Legacy().app
+    const headers = { "x-opencode-directory": tmp.path, "content-type": "application/json" }
+    for (const client of [hono, effect]) {
+      const created = await client.request("http://localhost/schedule", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ name: "parity", prompt: "say hi", schedule_kind: "interval", schedule: "3600" }),
+      })
+      expect(created.status).toBe(200)
+      const task = (await created.json()) as { id: string; status: string; next_run_at: number }
+      expect(task.id.startsWith("sch_")).toBe(true)
+      expect(task.status).toBe("enabled")
+      expect(task.next_run_at).toBeGreaterThan(Date.now())
+
+      const invalid = await client.request("http://localhost/schedule", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ prompt: "too fast", schedule_kind: "interval", schedule: "5" }),
+      })
+      expect(invalid.status).toBe(400)
+
+      const list = await client.request("http://localhost/schedule", { headers })
+      expect(list.status).toBe(200)
+      const tasks = (await list.json()) as { tasks: { id: string }[] }
+      expect(tasks.tasks.some((item) => item.id === task.id)).toBe(true)
+
+      const removed = await client.request(`http://localhost/schedule/${task.id}`, { method: "DELETE", headers })
+      expect(removed.status).toBe(200)
+      const after = await client.request("http://localhost/schedule", { headers })
+      expect((((await after.json()) as { tasks: unknown[] }).tasks)).toHaveLength(0)
+
+      const missing = await client.request("http://localhost/schedule/sch_missing00", { method: "DELETE", headers })
+      expect(missing.status).toBe(404)
+    }
+  })
+
+  test("Scheduled task OpenAPI paths and parameters match both stacks", async () => {
+    const hono = await Server.openapiHono()
+    const effect = effectOpenApi()
+    const routes = ["GET /schedule", "POST /schedule", "DELETE /schedule/{id}"]
+    for (const route of routes) {
+      expect(openApiRouteKeys(hono)).toContain(route)
+      expect(openApiRouteKeys(effect)).toContain(route)
+      expect(openApiParameters(hono)[route]).toEqual(openApiParameters(effect)[route])
+      if (route.startsWith("POST")) expect(openApiRequestBodies(hono)[route]).toEqual(openApiRequestBodies(effect)[route])
+    }
+  })
+
   test("Studio prompt recommendation contracts match both HTTP stacks", async () => {
     const hono = await Server.openapiHono()
     const effect = effectOpenApi()

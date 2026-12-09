@@ -5,13 +5,6 @@ export type ClientOptions = {
 }
 
 export type Event =
-  | EventSkillUsed
-  | EventTuiPromptAppend
-  | EventTuiCommandExecute
-  | EventTuiToastShow1
-  | EventTuiSessionSelect
-  | EventServerConnected
-  | EventGlobalDisposed
   | EventServerInstanceDisposed
   | EventFileEdited
   | EventFileWatcherUpdated
@@ -24,6 +17,7 @@ export type Event =
   | EventSessionError
   | EventInstallationUpdated
   | EventInstallationUpdateAvailable
+  | EventSkillUsed
   | EventQuestionAsked
   | EventQuestionReplied
   | EventQuestionRejected
@@ -32,6 +26,12 @@ export type Event =
   | EventSessionIdle
   | EventSessionCompacted
   | EventSessionCompactionEstimated
+  | EventScheduleRunStarted
+  | EventScheduleRunFinished
+  | EventTuiPromptAppend
+  | EventTuiCommandExecute
+  | EventTuiToastShow1
+  | EventTuiSessionSelect
   | EventMcpToolsChanged
   | EventMcpBrowserOpenFailed
   | EventCommandExecuted
@@ -79,6 +79,11 @@ export type Event =
   | EventSessionNextCompactionStarted
   | EventSessionNextCompactionDelta
   | EventSessionNextCompactionEnded
+  | EventScheduleCreated
+  | EventScheduleDeleted
+  | EventSchedulePaused
+  | EventServerConnected
+  | EventGlobalDisposed
 
 export type OAuth = {
   type: "oauth"
@@ -104,61 +109,6 @@ export type WellKnownAuth = {
 }
 
 export type Auth = OAuth | ApiAuth | WellKnownAuth
-
-export type EventTuiPromptAppend = {
-  id: string
-  type: "tui.prompt.append"
-  properties: {
-    text: string
-  }
-}
-
-export type EventTuiCommandExecute = {
-  id: string
-  type: "tui.command.execute"
-  properties: {
-    command:
-      | "session.list"
-      | "session.new"
-      | "session.share"
-      | "session.interrupt"
-      | "session.compact"
-      | "session.page.up"
-      | "session.page.down"
-      | "session.line.up"
-      | "session.line.down"
-      | "session.half.page.up"
-      | "session.half.page.down"
-      | "session.first"
-      | "session.last"
-      | "prompt.clear"
-      | "prompt.submit"
-      | "agent.cycle"
-      | string
-  }
-}
-
-export type EventTuiToastShow = {
-  id: string
-  type: "tui.toast.show"
-  properties: {
-    title?: string
-    message: string
-    variant: "info" | "success" | "warning" | "error"
-    duration?: number
-  }
-}
-
-export type EventTuiSessionSelect = {
-  id: string
-  type: "tui.session.select"
-  properties: {
-    /**
-     * Session ID to navigate to
-     */
-    sessionID: string
-  }
-}
 
 export type PermissionRequest = {
   id: string
@@ -341,6 +291,61 @@ export type SessionStatus =
   | {
       type: "busy"
     }
+
+export type EventTuiPromptAppend = {
+  id: string
+  type: "tui.prompt.append"
+  properties: {
+    text: string
+  }
+}
+
+export type EventTuiCommandExecute = {
+  id: string
+  type: "tui.command.execute"
+  properties: {
+    command:
+      | "session.list"
+      | "session.new"
+      | "session.share"
+      | "session.interrupt"
+      | "session.compact"
+      | "session.page.up"
+      | "session.page.down"
+      | "session.line.up"
+      | "session.line.down"
+      | "session.half.page.up"
+      | "session.half.page.down"
+      | "session.first"
+      | "session.last"
+      | "prompt.clear"
+      | "prompt.submit"
+      | "agent.cycle"
+      | string
+  }
+}
+
+export type EventTuiToastShow = {
+  id: string
+  type: "tui.toast.show"
+  properties: {
+    title?: string
+    message: string
+    variant: "info" | "success" | "warning" | "error"
+    duration?: number
+  }
+}
+
+export type EventTuiSessionSelect = {
+  id: string
+  type: "tui.session.select"
+  properties: {
+    /**
+     * Session ID to navigate to
+     */
+    sessionID: string
+  }
+}
 
 export type Project = {
   id: string
@@ -789,18 +794,40 @@ export type Prompt = {
   agents?: Array<PromptAgentAttachment>
 }
 
+export type ScheduleModel = {
+  providerID: string
+  modelID: string
+  variant?: string
+}
+
+export type ScheduleTask = {
+  id: string
+  directory: string
+  name?: string
+  prompt: string
+  schedule_kind: "once" | "interval" | "cron"
+  schedule: string
+  timezone?: string
+  session_target: "isolated"
+  source: "agent" | "user"
+  source_session_id?: string
+  permission?: PermissionRuleset
+  agent?: string
+  model?: ScheduleModel
+  status: "enabled" | "paused"
+  next_run_at: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  last_run_at?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  expires_at?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  timeout_ms: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  time_created: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  time_updated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+}
+
 export type GlobalEvent = {
   directory: string
   project?: string
   workspace?: string
   payload:
-    | EventSkillUsed
-    | EventTuiPromptAppend
-    | EventTuiCommandExecute
-    | EventTuiToastShow
-    | EventTuiSessionSelect
-    | EventServerConnected
-    | EventGlobalDisposed
     | EventServerInstanceDisposed
     | EventFileEdited
     | EventFileWatcherUpdated
@@ -813,6 +840,7 @@ export type GlobalEvent = {
     | EventSessionError
     | EventInstallationUpdated
     | EventInstallationUpdateAvailable
+    | EventSkillUsed
     | EventQuestionAsked
     | EventQuestionReplied
     | EventQuestionRejected
@@ -821,6 +849,12 @@ export type GlobalEvent = {
     | EventSessionIdle
     | EventSessionCompacted
     | EventSessionCompactionEstimated
+    | EventScheduleRunStarted
+    | EventScheduleRunFinished
+    | EventTuiPromptAppend
+    | EventTuiCommandExecute
+    | EventTuiToastShow
+    | EventTuiSessionSelect
     | EventMcpToolsChanged
     | EventMcpBrowserOpenFailed
     | EventCommandExecuted
@@ -868,6 +902,11 @@ export type GlobalEvent = {
     | EventSessionNextCompactionStarted
     | EventSessionNextCompactionDelta
     | EventSessionNextCompactionEnded
+    | EventScheduleCreated
+    | EventScheduleDeleted
+    | EventSchedulePaused
+    | EventServerConnected
+    | EventGlobalDisposed
     | SyncEventMessageUpdated
     | SyncEventMessageRemoved
     | SyncEventMessagePartUpdated
@@ -901,6 +940,9 @@ export type GlobalEvent = {
     | SyncEventSessionNextCompactionStarted
     | SyncEventSessionNextCompactionDelta
     | SyncEventSessionNextCompactionEnded
+    | SyncEventScheduleCreated
+    | SyncEventScheduleDeleted
+    | SyncEventSchedulePaused
 }
 
 /**
@@ -1864,6 +1906,21 @@ export type WorkspaceUpgradeError = {
   }
 }
 
+export type ScheduleCreatePayload = {
+  name?: string
+  prompt: string
+  schedule_kind: "once" | "interval" | "cron"
+  schedule: string
+  agent?: string
+  model?: ScheduleModel
+  timeout_ms?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+}
+
+export type ScheduleInvalidError = {
+  _tag: "ScheduleInvalidError"
+  message: string
+}
+
 export type Session9 = {
   id: string
   slug: string
@@ -1906,6 +1963,29 @@ export type Session9 = {
   }
   sort_order: number | "NaN" | "Infinity" | "-Infinity"
   pinned: boolean
+}
+
+export type ScheduleTask2 = {
+  id: string
+  directory: string
+  name?: string
+  prompt: string
+  schedule_kind: "once" | "interval" | "cron"
+  schedule: string
+  timezone?: string
+  session_target: "isolated"
+  source: "agent" | "user"
+  source_session_id?: string
+  permission?: PermissionRuleset
+  agent?: string
+  model?: ScheduleModel
+  status: "enabled" | "paused"
+  next_run_at: number | "NaN" | "Infinity" | "-Infinity"
+  last_run_at?: number | "NaN" | "Infinity" | "-Infinity"
+  expires_at?: number | "NaN" | "Infinity" | "-Infinity"
+  timeout_ms: number | "NaN" | "Infinity" | "-Infinity"
+  time_created: number | "NaN" | "Infinity" | "-Infinity"
+  time_updated: number | "NaN" | "Infinity" | "-Infinity"
 }
 
 export type SyncEventSessionUpdated11 = {
@@ -2484,27 +2564,39 @@ export type SyncEventSessionNextCompactionEnded = {
   }
 }
 
-export type EventSkillUsed = {
+export type SyncEventScheduleCreated = {
+  type: "sync"
+  name: "schedule.created.1"
   id: string
-  type: "skill.used"
-  properties: {
-    skillName: string
+  seq: number
+  aggregateID: "taskID"
+  data: {
+    taskID: string
+    info: ScheduleTask
   }
 }
 
-export type EventServerConnected = {
+export type SyncEventScheduleDeleted = {
+  type: "sync"
+  name: "schedule.deleted.1"
   id: string
-  type: "server.connected"
-  properties: {
-    [key: string]: unknown
+  seq: number
+  aggregateID: "taskID"
+  data: {
+    taskID: string
+    info: ScheduleTask
   }
 }
 
-export type EventGlobalDisposed = {
+export type SyncEventSchedulePaused = {
+  type: "sync"
+  name: "schedule.paused.1"
   id: string
-  type: "global.disposed"
-  properties: {
-    [key: string]: unknown
+  seq: number
+  aggregateID: "taskID"
+  data: {
+    taskID: string
+    reason: "expired" | "completed"
   }
 }
 
@@ -2620,6 +2712,14 @@ export type EventInstallationUpdateAvailable = {
   }
 }
 
+export type EventSkillUsed = {
+  id: string
+  type: "skill.used"
+  properties: {
+    skillName: string
+  }
+}
+
 export type EventQuestionAsked = {
   id: string
   type: "question.asked"
@@ -2682,6 +2782,26 @@ export type EventSessionCompactionEstimated = {
     limit: number
     providerID: string
     modelID: string
+  }
+}
+
+export type EventScheduleRunStarted = {
+  id: string
+  type: "schedule.run.started"
+  properties: {
+    taskID: string
+    runID: string
+  }
+}
+
+export type EventScheduleRunFinished = {
+  id: string
+  type: "schedule.run.finished"
+  properties: {
+    taskID: string
+    runID: string
+    status: "success" | "error" | "skipped"
+    error?: string
   }
 }
 
@@ -3233,6 +3353,49 @@ export type EventSessionNextCompactionEnded = {
     sessionID: string
     text: string
     include?: string
+  }
+}
+
+export type EventScheduleCreated = {
+  id: string
+  type: "schedule.created"
+  properties: {
+    taskID: string
+    info: ScheduleTask
+  }
+}
+
+export type EventScheduleDeleted = {
+  id: string
+  type: "schedule.deleted"
+  properties: {
+    taskID: string
+    info: ScheduleTask
+  }
+}
+
+export type EventSchedulePaused = {
+  id: string
+  type: "schedule.paused"
+  properties: {
+    taskID: string
+    reason: "expired" | "completed"
+  }
+}
+
+export type EventServerConnected = {
+  id: string
+  type: "server.connected"
+  properties: {
+    [key: string]: unknown
+  }
+}
+
+export type EventGlobalDisposed = {
+  id: string
+  type: "global.disposed"
+  properties: {
+    [key: string]: unknown
   }
 }
 
@@ -10535,6 +10698,100 @@ export type WorkspaceUpgradeRunResponses = {
 }
 
 export type WorkspaceUpgradeRunResponse = WorkspaceUpgradeRunResponses[keyof WorkspaceUpgradeRunResponses]
+
+export type ScheduleListData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/schedule"
+}
+
+export type ScheduleListErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type ScheduleListError = ScheduleListErrors[keyof ScheduleListErrors]
+
+export type ScheduleListResponses = {
+  /**
+   * Scheduled tasks
+   */
+  200: {
+    tasks: Array<ScheduleTask>
+  }
+}
+
+export type ScheduleListResponse = ScheduleListResponses[keyof ScheduleListResponses]
+
+export type ScheduleCreateData = {
+  body?: ScheduleCreatePayload
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/schedule"
+}
+
+export type ScheduleCreateErrors = {
+  /**
+   * BadRequest | ScheduleInvalidError
+   */
+  400: BadRequestError | ScheduleInvalidError
+}
+
+export type ScheduleCreateError = ScheduleCreateErrors[keyof ScheduleCreateErrors]
+
+export type ScheduleCreateResponses = {
+  /**
+   * Created scheduled task
+   */
+  200: ScheduleTask
+}
+
+export type ScheduleCreateResponse = ScheduleCreateResponses[keyof ScheduleCreateResponses]
+
+export type ScheduleRemoveData = {
+  body?: never
+  path: {
+    id: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/schedule/{id}"
+}
+
+export type ScheduleRemoveErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * Not found
+   */
+  404: NotFoundError
+}
+
+export type ScheduleRemoveError = ScheduleRemoveErrors[keyof ScheduleRemoveErrors]
+
+export type ScheduleRemoveResponses = {
+  /**
+   * Deleted
+   */
+  200: {
+    ok: boolean
+  }
+}
+
+export type ScheduleRemoveResponse = ScheduleRemoveResponses[keyof ScheduleRemoveResponses]
 
 export type PtyConnectData = {
   body?: never

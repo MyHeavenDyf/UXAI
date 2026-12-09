@@ -173,6 +173,13 @@ import type {
   QuestionRejectResponses,
   QuestionReplyErrors,
   QuestionReplyResponses,
+  ScheduleCreateErrors,
+  ScheduleCreatePayload,
+  ScheduleCreateResponses,
+  ScheduleListErrors,
+  ScheduleListResponses,
+  ScheduleRemoveErrors,
+  ScheduleRemoveResponses,
   SessionAbortErrors,
   SessionAbortResponses,
   SessionChildrenErrors,
@@ -2783,7 +2790,7 @@ export class Memory extends HeyApiClient {
   /**
    * Clear memories
    *
-   * Delete all memory topics of the current project scope.
+   * Delete all memory topics of the current project scope. Returns true on success; returns false (HTTP 200) when clearing failed, e.g. on storage IO errors — data may remain. Callers must treat false as failure.
    */
   public clear<ThrowOnError extends boolean = false>(
     parameters?: {
@@ -8214,6 +8221,107 @@ export class WorkspaceUpgrade extends HeyApiClient {
   }
 }
 
+export class Schedule extends HeyApiClient {
+  /**
+   * List scheduled tasks
+   *
+   * List all scheduled tasks for the current directory.
+   */
+  public list<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<ScheduleListResponses, ScheduleListErrors, ThrowOnError>({
+      url: "/schedule",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Create scheduled task
+   *
+   * Create a scheduled task that runs a prompt on a schedule. Each run executes in a fresh headless session.
+   */
+  public create<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      scheduleCreatePayload?: ScheduleCreatePayload
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { key: "scheduleCreatePayload", map: "body" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<ScheduleCreateResponses, ScheduleCreateErrors, ThrowOnError>({
+      url: "/schedule",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Delete scheduled task
+   *
+   * Delete a scheduled task by id.
+   */
+  public remove<ThrowOnError extends boolean = false>(
+    parameters: {
+      id: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "id" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).delete<ScheduleRemoveResponses, ScheduleRemoveErrors, ThrowOnError>({
+      url: "/schedule/{id}",
+      ...options,
+      ...params,
+    })
+  }
+}
+
 export class OpencodeClient extends HeyApiClient {
   public static readonly __registry = new HeyApiRegistry<OpencodeClient>()
 
@@ -8390,5 +8498,10 @@ export class OpencodeClient extends HeyApiClient {
   private _workspaceUpgrade?: WorkspaceUpgrade
   get workspaceUpgrade(): WorkspaceUpgrade {
     return (this._workspaceUpgrade ??= new WorkspaceUpgrade({ client: this.client }))
+  }
+
+  private _schedule?: Schedule
+  get schedule(): Schedule {
+    return (this._schedule ??= new Schedule({ client: this.client }))
   }
 }

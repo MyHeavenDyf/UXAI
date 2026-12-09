@@ -1,0 +1,20 @@
+Create a scheduled task that runs a prompt automatically on a schedule, each time in a fresh headless session.
+
+When to use:
+- The user asks for something to happen periodically ("every morning check X", "hourly run the tests and report failures") or at a specific future time ("tomorrow at 9am do Y")
+
+When NOT to use:
+- One-off work that should happen right now — just do it yourself
+- Waiting on a condition you can poll yourself within this conversation
+
+Schedule kinds:
+- "cron": standard 5-field cron expression in the user's local timezone (minute hour day-of-month month day-of-week), e.g. "*/5 * * * *" (every 5 minutes), "0 9 * * 1-5" (weekdays at 9am)
+- "interval": run every N seconds, minimum 60, e.g. "3600" for hourly
+- "once": run a single time at a future epoch-milliseconds timestamp
+
+Usage notes:
+1. The tool asks the user for confirmation with a plain-language summary before creating the task. Derive the schedule from what the user said; do not invent a frequency they did not mention.
+2. The stored prompt runs unattended in a fresh session with no access to this conversation. It must be fully self-contained: include exact paths, the commands to run, and exactly what to report back.
+3. Prefer off-round minutes for cron expressions (e.g. "7 9 * * *" instead of "0 9 * * *") to avoid fleet-wide spikes at exactly 9:00.
+4. Recurring tasks automatically expire after 30 days. One-shot tasks stop after their single run.
+5. Use schedule_list to show the user existing tasks, and schedule_delete to remove one.

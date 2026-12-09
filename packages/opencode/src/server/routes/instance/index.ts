@@ -8,6 +8,7 @@ import z from "zod"
 import { Format } from "@/format"
 import { ArtifactRoutes } from "./artifact"
 import { CommentRoutes } from "./comment"
+import { ScheduleRoutes } from "./schedule"
 import { TuiRoutes } from "./tui"
 import { Instance } from "@/project/instance"
 import { InstanceRuntime } from "@/project/instance-runtime"
@@ -221,6 +222,7 @@ export const InstanceRoutes = (upgrade: UpgradeWebSocket, opts?: CorsOptions): H
     .route("/mcp", McpRoutes())
     .route("/tui", TuiRoutes())
     .route("/studio", StudioRoutes())
+    .route("/schedule", ScheduleRoutes())
     .post(
       "/instance/dispose",
       describeRoute({
