@@ -35,3 +35,35 @@
 .model-edit-group-body .cc-input-url {
   width: 100%;
 }
+
+/* 收起按钮（collapsible 模式）：自包含样式，背景尺寸由内层 bg div（22x22）控制，
+   不依赖 manual-edit-titlebar-close 的尺寸规则（停靠 24px / 拖拽后 16px），避免背景被压成图标大小 */
+.manual-edit-titlebar-collapse {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  color: var(--octo-text-secondary, #6b7280);
+  font-size: 16px;
+}
+
+.manual-edit-titlebar-collapse:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.manual-edit-titlebar-collapse-bg {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+}
+
+.manual-edit-titlebar-collapse:hover:not(:disabled) .manual-edit-titlebar-collapse-bg {
+  background: rgba(25, 25, 25, 0.05);
+}
