@@ -170,11 +170,19 @@ export function OctoSidebar() {
       sectionIcon={() => <img src="/insightIcon.svg" alt="" style={{ width: "20px", height: "20px" }} />}
       collapsed={insightCollapsed()}
       onToggleCollapse={() => setInsightCollapsed(v => !v)}
-      activeNav={location.pathname === "/skills" ? "skill_market" : activeNav()}
+      activeNav={
+        location.pathname === "/skills"
+          ? "skill_market"
+          : location.pathname === "/schedule"
+            ? "schedule"
+            : activeNav()
+      }
       onNavClick={(key) => {
         if (key === "skill_market") {
           layout.sidebarSource.set("cowork")
           navigate("/skills")
+        } else if (key === "schedule") {
+          navigate("/schedule")
         } else {
           setActiveNav(v => v === key ? null : key)
         }

@@ -10,7 +10,9 @@ import {
   IconDesignSystem, IconDesignSystem1,
   IconPractice, IconPractice1,
   IconSettings, IconSettings1,
+  IconSchedule, IconSchedule1,
 } from "@/pages/_shell/icons"
+import { ScheduleBadge } from "@/components/schedule-badge"
 
 type IconName = ComponentProps<typeof Icon>["name"]
 
@@ -119,21 +121,23 @@ export function SidebarSectionHeader(props: {
 
 // ── NAV_ITEMS config ──
 const DEFAULT_NAV_ITEMS = [
+  { key: "schedule", label: "定时任务", Icon: IconSchedule, IconActive: IconSchedule1, trailingIcon: ScheduleBadge },
   { key: "design_system", label: "设计系统", Icon: IconDesignSystem, IconActive: IconDesignSystem1 /*, trailingIcon: NavTrailingBetaIcon */ },
   { key: "skill_market", label: "技能库", Icon: IconSkill, IconActive: IconSkill1 },
   { key: "knowledge_base", label: "资产库", Icon: IconAsset, IconActive: IconAsset1 },
   { key: "best_practice", label: "优秀实践", Icon: IconPractice, IconActive: IconPractice1 /*, trailingIcon: NavTrailingIcon */ },
 ] as const
 
-const NAV_TARGET: Record<string, "skills" | "assets" | "design_system" | "best_practices"> = {
+const NAV_TARGET: Record<string, "skills" | "assets" | "design_system" | "best_practices" | "schedule"> = {
   skill_market: "skills",
   knowledge_base: "assets",
   design_system: "design_system",
   best_practice: "best_practices",
+  schedule: "schedule",
 }
 
 export type SidebarShellProps = ParentProps & {
-  onNavigation?: (target: "project" | "skills" | "assets" | "design_system" | "best_practices" | "settings" | "update") => void
+  onNavigation?: (target: "project" | "skills" | "assets" | "design_system" | "best_practices" | "schedule" | "settings" | "update") => void
   /** Show ProjectInfo at top. Default true. */
   showProjectInfo?: boolean
   /** Show bottom nav (技能库 etc). Default true. */
