@@ -315,6 +315,7 @@ export function ModelEditPanel(props: {
                   wrapHtmlContent={props.context?.wrapHtmlContent}
                   onContentChange={props.context?.onContentChange}
                   onRefreshNeeded={props.context?.onRefreshNeeded}
+                  custom={props.context?.custom}
                 />
               </div>
             </div>

@@ -130,6 +130,8 @@ export type IconConfirmArgs = {
   wrapHtmlContent?: (html: string) => string
   onContentChange?: (content: string) => Promise<void>
   onRefreshNeeded?: () => void
+  /** 宿主注入的上下文（含 isStaticPage 等） */
+  custom?: Record<string, unknown>
 }
 
 export type IconConfig = {
