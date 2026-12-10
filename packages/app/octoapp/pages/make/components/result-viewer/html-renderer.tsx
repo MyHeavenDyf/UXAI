@@ -27,6 +27,7 @@ import { DialogArchiveSuccess } from "@/components/dialog-archive-success"
 import { createArchiveZip, capturePageScreenshot, transformCommentsForArchive, buildArchivePath, createDeliverable, uploadCover, uploadVersion, getArchiveBaseUrl, getNextAvailableFileName } from "../../utils/archive-utils"
 import { createPrototypeArchiveZip } from "../../utils/archive-prototype"
 import { dirname, basename, joinPath } from "../../utils/references"
+import { hasExecutableScript } from "../../utils/is-static-html"
 import { isLocalPreviewUrl, parseFastuiPreview } from "../../utils/fastui-export"
 import { createFastuiPreviewController, type FastuiPreviewError, type FastuiPreviewState } from "../../utils/fastui-preview"
 import type { ManualEditTarget, ManualEditPatch, ManualEditStyles } from "../../edit-mode/source-patches"
@@ -279,6 +280,13 @@ export function HtmlRenderer(props: {
   const [pendingModelEditClose, setPendingModelEditClose] = createSignal(false)
   const [pendingLocalEditClose, setPendingLocalEditClose] = createSignal(false)
 
+  // 静态页面判定（modelEdit direct 模式专用）：
+  //   null = 待运行时判定（源码含脚本，观察窗未出结果；按动态处理，保存走 prompt 降级）
+  //   false = 静态（源码无脚本，或 bridge 观察窗内无脚本变更）
+  //   true  = 动态（bridge 观察到脚本发起的结构性 DOM 变更）
+  // iframe 每次 load 重置现测；直接写回 HTML 仅对静态页面生效。
+  const [pageDynamic, setPageDynamic] = createSignal<boolean | null>(null)
+
   // modelEdit 收起状态（panel=属性面板, area=修改选中区域弹窗）
   const [modelEditCollapsed, setModelEditCollapsed] = createStore({ panel: false, area: false })
 
@@ -330,6 +338,8 @@ export function HtmlRenderer(props: {
 
   const handleIframeLoad = () => {
     if (!iframeRef) return
+    // 每次加载现测静态性：源码无可执行脚本 → 必然静态；有脚本 → 待 bridge 运行时判定
+    setPageDynamic(hasExecutableScript(props.content) ? null : false)
     // fastui 预览:地址挂上之后的 load 才算真正出了页面(SPEC-DES-004 §3.6)
     if (fastuiName() !== null) fastuiPreview.frameLoaded(!!iframeRef.getAttribute("src"))
     if (!shouldUseExternalUrl()) resourceTracker.observe(iframeRef)
@@ -390,7 +400,7 @@ export function HtmlRenderer(props: {
       cleanBridgeContent: (html: string) => cleanBridgeContent(html),
       applyPatch: (html: string, patch: ManualEditPatch) => applyManualEditPatch(html, patch),
       wrapHtmlContent: (html: string) => wrapHtmlContent(html, props.content),
-      custom: props.modelEditConfig?.customContext?.() ?? {},
+      custom: { ...(props.modelEditConfig?.customContext?.() ?? {}), isStaticPage: pageDynamic() === false },
     }
   })
   const [inspectPanelPosition, setInspectPanelPosition] = createSignal<{ left: number; top: number } | null>(null)
@@ -1681,6 +1691,20 @@ createEffect(() => {
     }
   }
 
+  window.addEventListener("message", handleMessage)
+  onCleanup(() => window.removeEventListener("message", handleMessage))
+})
+
+
+onMount(() => {
+  const handleMessage = (e: MessageEvent) => {
+    const iframe = iframeRef
+    if (!iframe) return
+    if (e.source !== iframe.contentWindow) return
+    const d = e.data
+    if (!d || typeof d !== "object") return
+    if (d.type === "od:page-dynamic") setPageDynamic(d.dynamic === true)
+  }
   window.addEventListener("message", handleMessage)
   onCleanup(() => window.removeEventListener("message", handleMessage))
 })
