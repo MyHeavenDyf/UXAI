@@ -646,7 +646,7 @@ export function InsightTurn(props: {
           <SessionTurn
             sessionID={props.sessionID}
             messageID={props.messageID}
-            showThinkingOnlyWhileReasoning
+            hideThinkingPlaceholder
             actions={{ onCopy: () => trackInsight("message-copy", { sessionId: props.sessionID }) }}
             status={props.status}
             active={props.active || (props.status.type === "retry" && isLatestTurn())}

@@ -151,7 +151,7 @@ export function SessionTurn(
     messages?: MessageType[]
     actions?: UserActions
     showReasoningSummaries?: boolean
-    showThinkingOnlyWhileReasoning?: boolean
+    hideThinkingPlaceholder?: boolean
     shellToolDefaultOpen?: boolean
     editToolDefaultOpen?: boolean
     active?: boolean
@@ -373,17 +373,8 @@ export function SessionTurn(
   const assistantVisible = createMemo(() => assistantDerived().visible)
   const reasoningHeading = createMemo(() => assistantDerived().reason)
   const showThinking = createMemo(() => {
-    if (!working() || !!error()) return false
+    if (props.hideThinkingPlaceholder || !working() || !!error()) return false
     if (status().type === "retry") return false
-    if (props.showThinkingOnlyWhileReasoning) {
-      return visibleAssistantMessages().some(
-        (message) =>
-          message.time.completed === undefined &&
-          list(data.store.part?.[message.id], emptyParts).some(
-            (part) => part.type === "reasoning" && part.time.end === undefined && !!part.text?.trim(),
-          ),
-      )
-    }
     if (showReasoningSummaries()) return assistantVisible() === 0
     return true
   })
