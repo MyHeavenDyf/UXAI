@@ -1023,7 +1023,7 @@ test("SPEC-DES-012: critic_batch is only a task candidate for octo_design/octo_c
   })
 })
 
-// 工具面白名单:只读三件套 + 唯一结果文件的写权限,其余一律关死。
+// 黑名单写法:关掉不该用的工具,写权限只放行唯一结果文件;基础设施工具不能被连带关掉。
 test("SPEC-DES-012: critic_batch reads freely and writes only deep/deep-N.json", async () => {
   await using tmp = await tmpdir()
   await WithInstance.provide({
@@ -1037,8 +1037,20 @@ test("SPEC-DES-012: critic_batch reads freely and writes only deep/deep-N.json",
       expect(evalPerm(batch, "read")).toBe("allow")
       expect(evalPerm(batch, "glob")).toBe("allow")
       expect(evalPerm(batch, "grep")).toBe("allow")
-      // 白名单("*": "deny")之外的工具一律关死,这里抽几个代表性的锁住
-      for (const p of ["bash", "task", "skill", "question", "todowrite", "webfetch", "websearch", "extract_document"]) {
+      // 显式关掉的工具(生图工具同样关掉,与其他 agent 一致)
+      for (const p of [
+        "bash",
+        "task",
+        "skill",
+        "question",
+        "todowrite",
+        "webfetch",
+        "websearch",
+        "lsp",
+        "jimeng_image_generate",
+        "internel_image_generate",
+        "extract_document",
+      ]) {
         expect(evalPerm(batch, p)).toBe("deny")
       }
       const off = Permission.disabled(
@@ -1046,6 +1058,10 @@ test("SPEC-DES-012: critic_batch reads freely and writes only deep/deep-N.json",
         batch!.permission,
       )
       expect([...off].sort()).toEqual(["bash", "question", "skill", "task", "webfetch"])
+      // 回归锁:llm.ts resolveTools 按权限过滤全部工具名。工具渐进式披露(OCTO_TOOL_SEARCH)下 read/write
+      // 只能经 search_tools/execute_tool 调用;invalid 负责调错工具时兜底纠错 —— 都不能被连带关掉
+      // (曾用 "*": "deny" 白名单,会导致内网子代理一个工具都用不了)
+      expect(Permission.disabled(["search_tools", "execute_tool", "invalid"], batch!.permission).size).toBe(0)
       // edit 权限的 pattern 是相对 worktree 的路径;worktree 外/非 git 时为长相对路径,Windows 反斜杠由 Wildcard 归一
       for (const ok of [
         "review/quick/deep/deep-1.json",
@@ -1064,7 +1080,7 @@ test("SPEC-DES-012: critic_batch reads freely and writes only deep/deep-N.json",
       ]) {
         expect(evalPermPattern(batch, "edit", bad)).toBe("deny")
       }
-      // 外部目录维持 defaults 口径(ask + 白名单),不因 "*": "deny" 被一并关死
+      // 外部目录沿用 defaults 口径(ask + 白名单)
       expect(evalPerm(batch, "external_directory")).toBe("ask")
     },
   })

@@ -445,8 +445,7 @@ export const layer = Layer.effect(
           },
           // SPEC-DES-012:DMG 深评的一批 —— 读 skill 生成的自包含批次文件(deep-batches/batch-N.md)
           // 和其中列的截图,按文件里的规则审,把结果写到 deep/deep-N.json。价值是并发 + 每批独立上下文。
-          // 工具面白名单:只读三件套 + 唯一一个结果文件的写权限;不给 bash(retrieve.mjs 是可选步骤,
-          // 判例已在批次文件内)、task(最末一层)、skill、question 及其余默认放行的工具。
+          // 写权限只放行唯一一个结果文件;不给 bash、task(最末一层)、skill、question 等。
           critic_batch: {
             name: "critic_batch",
             description:
@@ -455,10 +454,11 @@ export const layer = Layer.effect(
             permission: Permission.merge(
               defaults,
               Permission.fromConfig({
-                "*": "deny",
-                read: "allow",
-                glob: "allow",
-                grep: "allow",
+                // 黑名单写法(同 insight_reader):只关不该用的,其余沿用 defaults。不用 "*": "deny" 白名单——
+                // llm.ts resolveTools 按权限过滤全部工具名,白名单会连带关掉基础设施工具:工具渐进式披露
+                // (OCTO_TOOL_SEARCH,内网开启)的 search_tools/execute_tool(read/write 只能经它们调用)、
+                // 调错工具时兜底纠错的 invalid,以及 external_directory。
+                //
                 // write/edit/apply_patch 共用 "edit" 权限键;pattern 是相对 worktree 的路径
                 // (worktree 外或非 git 目录时为长相对路径/绝对路径,Wildcard 的 * 跨 /,两条都能覆盖)。
                 // 第二条兜底「快检输出目录就是 worktree 根」时的 deep/deep-N.json。
@@ -467,11 +467,18 @@ export const layer = Layer.effect(
                   "**/deep/deep-*.json": "allow",
                   "deep/deep-*.json": "allow",
                 },
-                // "*": "deny" 会连带关掉 external_directory,按 defaults 原样补回(同 explore)
-                external_directory: {
-                  "*": "ask",
-                  ...Object.fromEntries(whitelistedDirs.map((dir) => [dir, "allow"])),
-                },
+                // retrieve.mjs 是批次文件里的可选步骤,判例已在文件内,不给 bash
+                bash: "deny",
+                task: "deny",
+                skill: "deny",
+                question: "deny",
+                todowrite: "deny",
+                webfetch: "deny",
+                websearch: "deny",
+                lsp: "deny",
+                // 生图工具对所有 agent 默认可见,各 agent 都显式关掉(同 octo_design 等)
+                jimeng_image_generate: "deny",
+                internel_image_generate: "deny",
               }),
               user,
             ),
