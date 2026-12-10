@@ -109,6 +109,48 @@ async function checkLoginStatus(loginCode: string) {
   }
 }
 
+// 通用能力：当前登录用户的令牌，给主进程里以用户身份调内网服务的模块用（如按列表同步远程 Skill，见 remote-skills.ts）。
+// 开启登录时：已登录返回令牌，未登录返回 null；没开启登录的版本返回环境变量 OCTO_USER_TOKEN（本机联调用测试令牌，没设就是 undefined）。
+const authTokenListeners = new Set<(token: string | undefined) => void>()
+export function currentUserToken() {
+  if (!loginRequired) return process.env.OCTO_USER_TOKEN || undefined
+  return currentUiplusToken ?? null
+}
+/**
+ * 通用能力：当前登录用户的工号、姓名（统一登录门户方案下，内网服务不认令牌，调用方把 account / name 拼在请求的查询串上）。
+ * 开启登录时从页面的 localStorage.userInfo 读（登录后门户写入），未登录返回 null；
+ * 没开启登录的版本用环境变量 OCTO_USER_ACCOUNT / OCTO_USER_NAME（本机联调），没设就是 undefined（匿名）。
+ */
+export async function currentUserFields(): Promise<{ account: string; name?: string } | null | undefined> {
+  if (!loginRequired) {
+    const account = process.env.OCTO_USER_ACCOUNT?.trim()
+    return account ? { account, name: process.env.OCTO_USER_NAME?.trim() || undefined } : undefined
+  }
+  if (!currentUiplusToken || !currentMainWindow || currentMainWindow.isDestroyed()) return null
+  try {
+    const raw = await currentMainWindow.webContents.executeJavaScript('localStorage.getItem("userInfo")') as unknown
+    const info = typeof raw === "string" ? JSON.parse(raw) as unknown : undefined
+    if (!isRecord(info) || typeof info.account !== "string" || !info.account) return null
+    return { account: info.account, name: typeof info.nickName === "string" && info.nickName ? info.nickName : undefined }
+  } catch {
+    return null
+  }
+}
+/** 登录、启动时校验通过、令牌刷新、退出登录时通知（订阅方随即用新身份重新同步）。 */
+export function onAuthTokenChange(fn: (token: string | undefined) => void) {
+  authTokenListeners.add(fn)
+  return () => authTokenListeners.delete(fn)
+}
+function notifyAuthToken() {
+  for (const fn of authTokenListeners) {
+    try {
+      fn(currentUiplusToken)
+    } catch (error) {
+      console.error("[Auth] token listener failed", error)
+    }
+  }
+}
+
 export function cancelLogin() {
   pollingTimer && clearTimeout(pollingTimer)
   pollingTimer = undefined
@@ -125,11 +167,13 @@ export function stopTokenExpirationCheck() {
   loginExpiringSent = false
 }
 
-export function stopTokenRefresh() {
+export function stopTokenRefresh(notify = true) {
   if (tokenRefreshTimer) clearInterval(tokenRefreshTimer)
   tokenRefreshTimer = undefined
+  const had = currentUiplusToken !== undefined
   currentUiplusToken = undefined
   currentMainWindow = undefined
+  if (had && notify) notifyAuthToken()
 }
 
 async function refreshToken() {
@@ -142,12 +186,14 @@ async function refreshToken() {
   if (!token) return
   currentUiplusToken = token
   currentMainWindow.webContents.send("auth:token-refreshed", { uiplusToken: token })
+  notifyAuthToken()
 }
 
 function startTokenRefresh(uiplusToken: string, mainWindow: BrowserWindow) {
-  stopTokenRefresh()
+  stopTokenRefresh(false)
   currentUiplusToken = uiplusToken
   currentMainWindow = mainWindow
+  notifyAuthToken()
   tokenRefreshTimer = setInterval(() => {
     void refreshToken().catch((error) => console.error("[Auth] token refresh failed", error))
   }, tokenRefreshInterval)

@@ -247,9 +247,25 @@ export type ElectronAPI = {
   onLoginPollError: (cb: (data: { message: string }) => void) => () => void
   onTokenExpired: (cb: (data: { message: string }) => void) => () => void
   onTokenRefreshed: (cb: (data: { uiplusToken: string }) => void) => () => void
+  /** 远程 Skill 同步后 skill_config.json 变了 */
+  onSkillConfigChanged: (cb: () => void) => () => void
   onLoginExpiring: (cb: (data: { message: string }) => void) => () => void
   stopTokenExpirationCheck: () => void
   checkAuthReady: () => Promise<AuthStartupState>
+  /** 内嵌网页的本机工作区：按命名空间 / 键读写 <配置目录>/workspaces/<ns>/<key>/（files 为 相对路径 → base64） */
+  workspace: (req: {
+    op: "read" | "stat" | "write" | "remove"
+    ns: string
+    key: string
+    files?: Record<string, string>
+    meta?: unknown
+  }) => Promise<unknown>
+  /** 结果页外部动作（<配置目录>/result-actions.json） */
+  resultActions: () => Promise<
+    Array<{ id: string; label: string; tooltip?: string; url: string; types?: string[]; match?: string; width?: number; height?: number }>
+  >
+  /** 原型 HTML 内联本地样式表成单文件 */
+  inlineResultHtml: (htmlPath: string) => Promise<string>
   // jk-j60099994-replace-with-types-2-start
   // jk-j60099994-replace-with-types-2-end
   getSkillsConfig: () => Promise<SkillsConfig>

@@ -16,6 +16,8 @@ import { BrowserWindow, Notification, app, clipboard, dialog, ipcMain, shell, ne
 import type { IpcMainEvent, IpcMainInvokeEvent } from "electron"
 import log from "electron-log/main.js"
 import { registerAsrIpc } from "./asr"
+import { handleWorkspaceRequest, type WorkspaceRequest } from "./workspaces"
+import { inlineHtml, resultActions } from "./result-actions"
 
 // jk-j60099994-replace-with-60062650-main-skills-ipc-1-start
 // jk-j60099994-replace-with-60062650-main-skills-ipc-1-end
@@ -377,6 +379,11 @@ export function registerIpcHandlers(deps: Deps) {
   ipcMain.handle("auth:cancel-login", () => deps.cancelLogin())
   ipcMain.on("auth:stop-token-check", () => deps.stopTokenExpirationCheck())
   ipcMain.handle("auth:check-ready", () => deps.checkAuthReady())
+  // 内嵌网页的本机工作区（通用：只按命名空间 / 键读写目录，见 workspaces.ts）
+  ipcMain.handle("workspace", (_event: IpcMainInvokeEvent, req: WorkspaceRequest) => handleWorkspaceRequest(req))
+  // 结果页外部动作（通用：按配置显示按钮、把原型内联成单文件交给平台网页，见 result-actions.ts）
+  ipcMain.handle("result-actions:list", () => resultActions())
+  ipcMain.handle("result-actions:inline-html", (_event: IpcMainInvokeEvent, htmlPath: string) => inlineHtml(String(htmlPath)))
 
   // fastui 预览(SPEC-DES-004):卡片只记产物,点击时由主进程当场给地址 ——
   // 服务活着且应答就复用,否则当场挑端口起服务。约定为「返回结果对象、永不 throw」。

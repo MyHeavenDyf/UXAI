@@ -126,6 +126,8 @@ export type OutputCard = {
   truncated?: boolean
   createdAt: Date
   fromAttachment?: boolean  // 会话区点击附件打开 → 隐藏历史按钮(对齐 insight design 风格)
+  /** true：打开成不可关闭的标签（随标签一起持久化） */
+  pinned?: boolean
 }
 
 export type UserAttachment = {
@@ -596,8 +598,8 @@ export function InsightTurn(props: {
       return metadata?.displayText?.trim() ?? ""
     }
     
-    // 否则查找第一个 text part
-    const textPart = parts.find((p) => p.type === "text")
+    // 否则查找第一个 text part（synthetic 是程序加的、只给模型看的内容，不显示成用户说的话）
+    const textPart = parts.find((p) => p.type === "text" && !(p as { synthetic?: boolean }).synthetic)
     if (!textPart?.text) return ""
     
     const raw = textPart.text

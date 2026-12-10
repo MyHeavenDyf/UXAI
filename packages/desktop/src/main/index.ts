@@ -41,9 +41,12 @@ const APP_IDS: Record<string, string> = {
 const TEST_ONBOARDING = process.env.OCTO_TEST_ONBOARDING === "1"
 const appId = app.isPackaged ? APP_IDS[CHANNEL] : "ai.octo.desktop.dev"
 const onboardingTestRoot = setupOnboardingTestEnv()
-app.setName(app.isPackaged ? APP_NAMES[CHANNEL] : "Octo AI Dev")
-app.setAppUserModelId(appId)
-app.setPath("userData", onboardingTestRoot ? join(onboardingTestRoot, "desktop") : join(app.getPath("appData"), appId))
+// alpha 验证环境：OCTO_ISOLATED_ROOT 存在时，配置/数据/缓存/应用数据全部落在该目录，
+// 与 beta 的 ~/.config/octo、~/.local/share/opencode、应用数据目录及单实例锁互不影响。
+const isolatedRoot = setupIsolatedEnv()
+app.setName(isolatedRoot ? "Octo AI Alpha" : app.isPackaged ? APP_NAMES[CHANNEL] : "Octo AI Dev")
+app.setAppUserModelId(isolatedRoot ? "ai.octo.desktop.alpha" : appId)
+app.setPath("userData", onboardingTestRoot ? join(onboardingTestRoot, "desktop") : isolatedRoot ? join(isolatedRoot, "desktop") : join(app.getPath("appData"), appId))
 if (onboardingTestRoot) app.setPath("sessionData", join(onboardingTestRoot, "session"))
 const logger = initLogging()
 const { autoUpdater } = pkg
@@ -63,6 +66,7 @@ import {
 // jk-j60099994-replace-with-60062650-desktop-main-index-3-start
 // jk-j60099994-replace-with-60062650-desktop-main-index-3-end
 import { registerIpcHandlers, sendDeepLinks, sendMenuCommand, sendSqliteMigrationProgress } from "./ipc"
+import { startRemoteSkillSync } from "./remote-skills"
 import { parseSharedSessionLink } from "./shared-session"
 import * as FastuiDevServer from "./fastui-devserver"
 import * as FastuiExport from "./fastui-export"
@@ -162,6 +166,20 @@ function setupOnboardingTestEnv() {
   process.env.XDG_CONFIG_HOME = join(root, "config")
   process.env.XDG_CACHE_HOME = join(root, "cache")
   process.env.XDG_STATE_HOME = join(root, "state")
+  return root
+}
+
+// 目录结构仿照家目录（.config/octo/skill 等），使 agent.ts 中 "**/.config/octo/skill/**" 的读权限规则仍然生效。
+function setupIsolatedEnv() {
+  const root = process.env.OCTO_ISOLATED_ROOT
+  if (!root || TEST_ONBOARDING) return
+  process.env.XDG_CONFIG_HOME = join(root, ".config")
+  process.env.XDG_DATA_HOME = join(root, ".local", "share")
+  process.env.XDG_STATE_HOME = join(root, ".local", "state")
+  process.env.XDG_CACHE_HOME = join(root, ".cache")
+  ;[".config", ".local/share", ".local/state", ".cache", "desktop"].forEach((dir) =>
+    mkdirSync(join(root, dir), { recursive: true }),
+  )
   return root
 }
 
@@ -270,6 +288,8 @@ function setupApp() {
       migrateLegacyOctoConfig({ rescueDir: join(userDataPath, "xdg-config", "octo") })
       deploySkillsJson()
       deployBuiltinSkills()
+      // 按配置的列表接口同步远程 Skill（如设计系统平台发布的规范 Skill）；没配置时什么也不做
+      startRemoteSkillSync(() => BrowserWindow.getAllWindows().forEach((win) => win.webContents.send("skill-config:changed")))
       deployProtoTools()
       await deployResourceLibraryScripts()
       deployRipgrep()

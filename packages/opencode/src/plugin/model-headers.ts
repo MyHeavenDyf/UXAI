@@ -35,6 +35,14 @@ export function configureModelsApi(input: { source?: string; url?: string; token
   } catch {}
 }
 
+/**
+ * 当前登录用户的凭证（桌面端每次请求带来的 uiplustoken / 工号）。通用能力：Skill 脚本以当前用户身份调内网服务时用，
+ * 由 shell 工具放进子进程环境变量 OCTO_USER_TOKEN / OCTO_USER_ACCOUNT（见 tool/shell.ts），不进模型上下文。
+ */
+export function currentUserCredential(): { token?: string; account?: string } {
+  return { token: modelsApi?.token || undefined, account: modelsApi?.account || undefined }
+}
+
 export function configureModelsApiHeaders(headers: Record<string, string | undefined>) {
   if (!headers["x-opencode-models-api-source"] && !headers["x-opencode-models-api-url"]) return
   configureModelsApi({

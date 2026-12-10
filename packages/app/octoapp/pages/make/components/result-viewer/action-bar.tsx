@@ -38,6 +38,7 @@ import type { ActionBarButton, SubtypeHandlerContext, ButtonPosition } from "../
 import { usePixsoTransport, type UploadZipOptions, type PixsoAction } from "@/utils/useZipTransport"
 import type { VersionEntry } from "../../utils/history-store"
 import { HistoryPanel } from "./history-panel"
+import { ResultExternalActions } from "./result-external-actions"
 import { useSDK } from "@/context/sdk"
 import { useSync } from "@/context/sync"
 import { useLocal } from "@/context/local"
@@ -1088,6 +1089,7 @@ export function ActionBar(props: {
               onFilesRefresh={props.onFilesRefresh}
             />
           )}
+          <ResultExternalActions tab={props.tab} />
           {showAssessment() && (
             <AssessmentDropdown tab={props.tab} skillConfig={props.skillConfig} disabled={props.disabled} onActivate={props.onAssessmentActivate} />
           )}

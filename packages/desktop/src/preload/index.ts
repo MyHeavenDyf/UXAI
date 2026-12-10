@@ -228,6 +228,12 @@ const api: ElectronAPI = {
     ipcRenderer.on("auth:token-refreshed", handler)
     return () => ipcRenderer.removeListener("auth:token-refreshed", handler)
   },
+  // 远程 Skill 同步装好 / 卸下了 Skill（skill_config.json 变了）：页面重新读
+  onSkillConfigChanged: (cb) => {
+    const handler = () => cb()
+    ipcRenderer.on("skill-config:changed", handler)
+    return () => ipcRenderer.removeListener("skill-config:changed", handler)
+  },
   onTokenExpired: (cb) => {
     const handler = (_: unknown, data: Parameters<typeof cb>[0]) => cb(data)
     ipcRenderer.on("auth:token-expired", handler)
@@ -240,6 +246,9 @@ const api: ElectronAPI = {
   },
   stopTokenExpirationCheck: () => ipcRenderer.send("auth:stop-token-check"),
   checkAuthReady: () => ipcRenderer.invoke("auth:check-ready"),
+  workspace: (req) => ipcRenderer.invoke("workspace", req),
+  resultActions: () => ipcRenderer.invoke("result-actions:list"),
+  inlineResultHtml: (htmlPath) => ipcRenderer.invoke("result-actions:inline-html", htmlPath),
   // jk-j60099994-replace-with-index-1-end
   getProxyConfig: () => ipcRenderer.invoke("get-proxy-config"),
   configureProxy: (account, password, noProxy, proxyHost, proxyOptionId) =>

@@ -51,6 +51,7 @@ import { compressImageWithNotice, ImageCompressNotice } from "@/components/image
 import { closePrototypePanels } from "./utils/prototype-utils"
 import { createStore, produce } from "solid-js/store"
 import { useLocation, useNavigate, useParams } from "@solidjs/router"
+import { bindAgentSession, bridgedSession, sessionOfKey, takeAgentSessionIntent } from "../../utils/agent-session-bridge"
 import { useGlobalSync } from "@/context/global-sync"
 import { dropSessionCaches } from "@/context/global-sync/session-cache"
 import { useGlobalSDK } from "@/context/global-sdk"
@@ -209,6 +210,73 @@ function MakeContent() {
   const params = useParams<{ id?: string }>()
   const navigate = useNavigate()
   const location = useLocation()
+  // ── 内嵌页请求「用指定 Agent 打开会话」（通用桥接，见 utils/agent-session-bridge.ts）：按 key 找回或新建会话 ──
+  createEffect(on(() => [sdk.directory, location.pathname] as const, async ([dir]) => {
+    if (!dir) return
+    const intent = takeAgentSessionIntent()
+    if (!intent) return
+    let sid = sessionOfKey(intent.key)
+    if (sid) {
+      const got = await sdk.client.session.get({ sessionID: sid, directory: dir }).catch(() => undefined)
+      if (!got?.data) sid = undefined
+    }
+    // 会话里还没有用户消息（新建的，或上次打开后没说过话的）才发开场提示，避免重复
+    let isNew = false
+    if (sid) {
+      const msgs = await sdk.client.session.messages({ sessionID: sid, directory: dir, limit: 5 }).catch(() => undefined)
+      const list = (msgs?.data ?? []) as Array<{ info?: { role?: string } }>
+      if (msgs?.data && !list.some((m) => m.info?.role === "user")) isNew = true
+    }
+    if (!sid) {
+      const created = await sdk.client.session.create({ directory: dir, agent: intent.agent }).catch(() => undefined)
+      sid = (created?.data as Session | undefined)?.id
+      if (!sid) {
+        showOctoToast({ title: "打开会话失败", description: "请稍后再试", variant: "error" })
+        return
+      }
+      await sdk.client.session.update({ sessionID: sid, title: intent.title }).catch(() => {})
+      isNew = true
+    }
+    bindAgentSession(intent, sid)
+    navigate(`/make/${sid}`)
+    // 会话里还没有用户消息时：把意图里的开场提示当作用户的第一条消息发出去（和手动发送走同一条路径，@Skill 照常加在前面）。
+    // 已经聊过的会话不重复发。编辑器、模型就绪前每 200ms 查一次，最多等 10 秒。
+    if (isNew && intent.prompt) sendBridgePromptWhenReady(sid, intent.prompt)
+  }))
+  // 进入内嵌页打开的会话：意图里带了预览页时，右侧打开它（如设计系统草稿预览，Agent 改完后网页自己刷新）
+  createEffect(on(() => params.id, (sid) => {
+    const preview = bridgedSession(sid)?.preview
+    if (!sid || !preview) return
+    // 切换会话时右侧标签会先被重置，稍后再打开
+    setTimeout(() => {
+      if (params.id !== sid) return
+      void handleOpenResult({ id: `bridge-preview-${sid}`, title: preview.title, type: "link", content: preview.url, createdAt: new Date(), ...(preview.pinned ? { pinned: true } : {}) } as OutputCard)
+    }, 400)
+  }))
+  /** 会话固定 Skill 的隐藏说明（只给模型看）：pinned = 当前固定的 Skill，dropped = 刚取消 / 换掉的 Skill */
+  function sessionSkillNote(pinned?: string, dropped?: string) {
+    const label = (name: string) => lookupDisplayName(skillConfig().skill, name) ?? name
+    const notes: string[] = []
+    if (dropped && dropped !== pinned) notes.push(`从这条消息起不再使用 Skill「${label(dropped)}」（${dropped}），之前按它加载的规则忽略。`)
+    if (pinned) notes.push(`本会话固定使用 Skill「${label(pinned)}」（${pinned}）：生成或修改界面时按它的规则执行；如果上下文里已经看不到它的内容（例如对话被压缩过，或还没加载过），先用 skill 工具加载 ${pinned}。与它无关的问题照常回答。`)
+    return notes.length ? `<session_skill>\n${notes.join("\n")}\n</session_skill>` : undefined
+  }
+  // 内嵌页打开会话时的开场指令：作为隐藏（synthetic）消息发出，聊天里不显示用户气泡，Agent 直接开始回复。
+  // 底座要求一轮对话由一条用户消息触发，所以仍是一条用户消息，只是内容全部标成 synthetic。
+  function sendBridgePromptWhenReady(sid: string, prompt: string, tries = 50) {
+    const modelKey = activeModelKey()
+    if (params.id === sid && modelKey && !sending()) {
+      const b = bridgedSession(sid)
+      const note = sessionSkillNote(b?.skill)
+      const parts: TextPartInput[] = [{ type: "text", text: prompt, synthetic: true, ...(b?.metadata ? { metadata: b.metadata } : {}) }]
+      if (note) parts.push({ type: "text", text: note, synthetic: true })
+      void sdk.client.session.prompt({ sessionID: sid, agent: b?.agent ?? "octo_make", ...getModelRequest(modelKey), parts }).catch((err) => {
+        showOctoToast({ title: "发送失败", description: err instanceof Error ? err.message : String(err), variant: "error" })
+      })
+      return
+    }
+    if (tries > 0) setTimeout(() => sendBridgePromptWhenReady(sid, prompt, tries - 1), 200)
+  }
   const command = useCommand()
   const sync = useSync()
   const layout = useLayout()
@@ -2094,6 +2162,11 @@ const sessionMessagesLoaded = createMemo(() => {
       loadSkillConfig()
     }
   })
+  // 远程 Skill 同步装好 / 卸下了 Skill（如设计系统平台发布了新版本）：重新读，下拉跟着更新
+  onMount(() => {
+    const off = (window as unknown as { api?: { onSkillConfigChanged?: (cb: () => void) => () => void } }).api?.onSkillConfigChanged?.(() => void loadSkillConfig())
+    onCleanup(() => off?.())
+  })
 
   // 自动注入技能 chip（panel.octo_make 中 autoInject: true 的技能）
   // 仅用于新建 session 对话框（编辑器为空时注入，每次编辑器挂载注入一次）
@@ -2122,17 +2195,36 @@ const sessionMessagesLoaded = createMemo(() => {
     return preset && designSystemOptions().includes(preset) ? preset : null
   })
 
-  // 存量对话页展示：创建会话时选中的设计系统 —— handleSubmit 发送时把选中项写入首条
-  // 用户消息 text part 的 metadata.designSystem，
+  // 会话内的设计系统（通用能力：会话里也能切换下拉）。handleSubmit 每次发送都把当时的选择写进用户消息
+  // text part 的 metadata.designSystem（Skill 名，或 DESIGN_SYSTEM_NONE）。
+  // 当前值 = 本会话里尚未发送的改选，否则取最近一条带记录的用户消息。
+  const [sessionDesignSystemChoice, setSessionDesignSystemChoice] =
+    createSignal<{ sid: string; label: string | null } | undefined>(undefined)
+  /** 会话里最近一次发送时记录的选择；undefined = 还没有任何记录 */
+  const sessionDesignSystemSent = createMemo((): string | null | undefined => {
+    const sid = params.id
+    if (!sid) return undefined
+    const users = sortMessages(
+      ((sync.data.message?.[sid] ?? []) as Message[]).filter((m) => isVisibleUserMessage(m, sync.data.part[m.id])),
+    )
+    for (let i = users.length - 1; i >= 0; i--) {
+      const parts = (sync.data.part?.[users[i].id] ?? []) as Array<{ type?: string; metadata?: { designSystem?: string } }>
+      const hit = parts.find((p) => p.type === "text" && p.metadata && "designSystem" in p.metadata)
+      if (!hit) continue
+      const v = hit.metadata?.designSystem
+      return v && v !== DESIGN_SYSTEM_NONE ? v : null
+    }
+    return undefined
+  })
+  /** 会话里有没有发过用户消息 */
+  const hasUserMessages = (sid: string | undefined) =>
+    !!sid && ((sync.data.message?.[sid] ?? []) as Message[]).some((m) => isVisibleUserMessage(m, sync.data.part[m.id]))
   const sessionDesignSystem = createMemo(() => {
     const sid = params.id
     if (!sid) return null
-    const firstUser = sortMessages(
-      ((sync.data.message?.[sid] ?? []) as Message[]).filter((m) => isVisibleUserMessage(m, sync.data.part[m.id])),
-    )[0]
-    if (!firstUser) return null
-    const parts = (sync.data.part?.[firstUser.id] ?? []) as Array<{ type?: string; metadata?: { designSystem?: string } }>
-    return parts.find((p) => p.type === "text" && p.metadata?.designSystem)?.metadata?.designSystem ?? null
+    const pick = sessionDesignSystemChoice()
+    if (pick && pick.sid === sid) return pick.label
+    return sessionDesignSystemSent() ?? null
   })
 
   // ── Slash Command List ──
@@ -4170,8 +4262,13 @@ const sessionMessagesLoaded = createMemo(() => {
     }
   }
 
+  /** 不可关闭的标签：看标签数据自身的 pinned（打开时写入，随标签持久化 / 恢复），不依赖标签 id 或内存里的意图 */
+  function isPinnedTab(id: string) {
+    return !!tabStore.tabs().find((t) => t.id === id)?.pinned
+  }
   /** 关闭 tab：关闭最后一个时切换到 files 视图 */
   function handleCloseTab(id: string) {
+    if (isPinnedTab(id)) return
     const tab = tabStore.tabs().find((t) => t.id === id)
     if (tab) {
       tracker.interaction({ module: "design", name: "close-tab", extend: JSON.stringify({ type: tab.type }) })
@@ -4261,7 +4358,7 @@ const sessionMessagesLoaded = createMemo(() => {
   }
 
   /** 发送消息：组装上下文前缀（[Artifact Folder] 等），调用 session.prompt */
-  async function sendMessage(sessionId: string, text: string, modelKey: { providerID: string; modelID: string; variant?: string }, mentions?: MentionAttrs[], designSystem?: string, attachmentSnapshot?: Attachment[]) {
+  async function sendMessage(sessionId: string, text: string, modelKey: { providerID: string; modelID: string; variant?: string }, mentions?: MentionAttrs[], designSystem?: string, attachmentSnapshot?: Attachment[], hiddenNote?: string) {
     try {
       // For file chips whose path is in tmps (new-conversation pending downloads), rename the
       // local file into the session's uploads directory and update the chip path before processing.
@@ -4330,7 +4427,10 @@ const sessionMessagesLoaded = createMemo(() => {
           }
           // chip 在输入框里渲染成 displayName,但 getText 返回的是 @skillName(getDocTextWithMentions 用 attrs.name)。
           // 这里把 displayText 里的 @skillName 同步替换成 @displayName,聊天记录里显示的就跟输入框一致。
-          if (sel.label && sel.label !== sel.name) {
+          // 程序自动加的 Skill 引用（hidden）：照常加载，但聊天记录里只显示用户自己输入的内容
+          if ((sel as { hidden?: boolean }).hidden) {
+            displayText = displayText.replace(`​@${sel.name}​ `, "").replace(`@${sel.name}`, "").trim()
+          } else if (sel.label && sel.label !== sel.name) {
             displayText = displayText.replace(`@${sel.name}`, () => `@${sel.label}`)
           }
         } else {
@@ -4511,6 +4611,7 @@ const sessionMessagesLoaded = createMemo(() => {
         const fullDisplayText = displayText
         let isFirstSkillCommand = true
         let artifactFolderInjected = false
+        let hiddenNoteInjected = false
         
         // 添加本地文件清单
         const manifestPart = localManifest.length > 0 
@@ -4529,6 +4630,11 @@ const sessionMessagesLoaded = createMemo(() => {
           if (artifactFolderPrefix && !artifactFolderInjected) {
             cmdParts.unshift({ type: "text", text: artifactFolderPrefix, synthetic: true })
             artifactFolderInjected = true
+          }
+          // 会话固定 Skill 的说明：只给模型看（synthetic），不显示在聊天记录里；一条消息只带一次
+          if (hiddenNote && !hiddenNoteInjected) {
+            cmdParts.push({ type: "text", text: hiddenNote, synthetic: true })
+            hiddenNoteInjected = true
           }
           
           // If this command is a skill from @mention, add metadata for chip display
@@ -4604,7 +4710,10 @@ const sessionMessagesLoaded = createMemo(() => {
       const textPart: TextPartInput = {
         type: "text",
         text: promptText,
-        ...(displayText || designSystem ? { metadata: { ...(displayText ? { displayText } : {}), ...(designSystem ? { designSystem } : {}) } } : {}),
+        // 内嵌页打开的会话：metadata 带上意图给的信息（如在编辑哪个设计系统），不带生成用的设计系统选择
+        ...(bridgedSession(sessionId)
+          ? { metadata: { ...(displayText ? { displayText } : {}), ...bridgedSession(sessionId)!.metadata } }
+          : displayText || designSystem ? { metadata: { ...(displayText ? { displayText } : {}), ...(designSystem ? { designSystem } : {}) } } : {}),
       }
       
       console.log("[sendMessage] textPart:", textPart)
@@ -4629,6 +4738,8 @@ const sessionMessagesLoaded = createMemo(() => {
       })
       
       const parts: Array<TextPartInput | FilePartInput> = [textPart]
+      // 会话固定 Skill 的说明：只给模型看（synthetic），不显示在聊天记录里
+      if (hiddenNote) parts.push({ type: "text", text: hiddenNote, synthetic: true })
       if (manifestPart) parts.push(manifestPart)
       parts.push(...fileParts)
       
@@ -4647,7 +4758,7 @@ const sessionMessagesLoaded = createMemo(() => {
       void sdk.client.session.prompt({
         messageID: await prepareDelivery(sessionId, baseDir),
         sessionID: sessionId,
-        agent: sessionId === activePlanSessionId() ? "octo_make_plan" : sessionId === activePatternSessionId() ? "ict_pattern" : "octo_make",
+        agent: sessionId === activePlanSessionId() ? "octo_make_plan" : sessionId === activePatternSessionId() ? "ict_pattern" : bridgedSession(sessionId)?.agent ?? "octo_make",
         ...getModelRequest(modelKey),
         parts,
       }).catch(err => {
@@ -4698,19 +4809,34 @@ const sessionMessagesLoaded = createMemo(() => {
     }
 
    
-    let designSystem: string | undefined
-    if (!hasSessionView()) {
-      const selected = designSystemSelected()
-      if (selected) {
-        designSystem = selected
-        if (!mentions.some(m => m.type === "skill" && m.name === selected)) {
-          text = `​@${selected}​ ` + text
-          mentions = [{ type: 'skill', name: selected, label: selected, id: selected, path: "" }, ...mentions]
-          tracker.interaction({ module: "design", name: "send-design-system", extend: JSON.stringify({ designSystem: selected }) })
-        }
+    // 设计系统 = 一个 Skill（下拉里的每一项都是 Skill 名，由 skill_config.json 的 designSystemSkills 登记）。
+    // 新会话的第一条、或会话里改选之后的第一条消息，在前面加 @Skill 让 Agent 加载它；之后的消息不重复加。
+    // 每条消息都在 metadata.designSystem 里记下当时的选择（没选 = DESIGN_SYSTEM_NONE），会话里切换时据此判断。
+    // 内嵌页打开的会话（如设计系统管理会话）：第一条消息前加意图里的 @Skill；不参与设计系统下拉
+    const bridged = hasSessionView() ? bridgedSession(params.id) : undefined
+    if (bridged?.skill && sessionDesignSystemSent() === undefined && !hasUserMessages(params.id) && !mentions.some(m => m.type === "skill" && m.name === bridged.skill)) {
+      text = `​@${bridged.skill}​ ` + text
+      mentions = [{ type: 'skill', name: bridged.skill, label: lookupDisplayName(skillConfig().skill, bridged.skill) ?? bridged.skill, id: bridged.skill, path: "", hidden: true } as MentionAttrs, ...mentions]
+    }
+    const selectedDs = bridged ? null : hasSessionView() ? sessionDesignSystem() : designSystemSelected()
+    const sentBefore = bridged ? undefined : hasSessionView() ? sessionDesignSystemSent() : undefined
+    const designSystem: string = selectedDs ?? DESIGN_SYSTEM_NONE
+    if (selectedDs && selectedDs !== sentBefore) {
+      if (!mentions.some(m => m.type === "skill" && m.name === selectedDs)) {
+        const label = lookupDisplayName(skillConfig().skill, selectedDs) ?? selectedDs
+        text = `​@${selectedDs}​ ` + text
+        mentions = [{ type: 'skill', name: selectedDs, label, id: selectedDs, path: "", hidden: true } as MentionAttrs, ...mentions]
       }
+      tracker.interaction({ module: "design", name: sentBefore === undefined ? "send-design-system" : "switch-design-system", extend: JSON.stringify({ designSystem: selectedDs }) })
+    } else if (!selectedDs && sentBefore) {
+      // 会话里从某个 Skill 切到「不使用」：已加载的 Skill 卸不掉，下面的隐藏说明会告诉 Agent 从这条起不再按它执行
+      tracker.interaction({ module: "design", name: "switch-design-system", extend: JSON.stringify({ designSystem: "none" }) })
     }
     
+    // 会话固定 Skill（通用能力）：会话选中了某个 Skill 时，每条消息都带一段只给模型看的说明（不进用户消息原文、不显示），
+    // 这样对话被压缩后 Agent 也知道要按它执行、必要时重新加载；切换或取消时同样用这段说明告诉 Agent。
+    const hiddenNote = sessionSkillNote(bridged?.skill ?? selectedDs ?? undefined, sentBefore ?? undefined)
+
     if (effectiveBusy() || !activeModelKey()) return
 
     if (hasImageAttachments() && !ensureMultimodalModel()) {
@@ -4934,7 +5060,7 @@ const sessionMessagesLoaded = createMemo(() => {
             setPatternBlockMatching(false)
             // 不清空 lastEnriched*MsgId：跳过历史中已处理过的旧 <pattern-match>/<module-list>，
             // 仅当 agent 本轮输出新的 match/module-list 时才重新触发匹配弹窗
-            await sendMessage(existingChildId, text, capturedModelKey, mentions, designSystem)
+            await sendMessage(existingChildId, text, capturedModelKey, mentions, designSystem, undefined, hiddenNote)
           } else {
             // 首次进入：创建新的 ict_pattern 子 session
             lastEnrichedPatternMatchMsgId = null
@@ -4951,12 +5077,12 @@ const sessionMessagesLoaded = createMemo(() => {
               setPatternSubPhase("match")
               setPatternMatches(null)
               sync.session.sync(patternChildSession.id).catch(() => {})
-              await sendMessage(patternChildSession.id, text, capturedModelKey, mentions, designSystem)
+              await sendMessage(patternChildSession.id, text, capturedModelKey, mentions, designSystem, undefined, hiddenNote)
             }
           }
         }
       } else {
-        await sendMessage(sid, text, capturedModelKey, mentions, designSystem, attachmentSnapshot)
+        await sendMessage(sid, text, capturedModelKey, mentions, designSystem, attachmentSnapshot, hiddenNote)
       }
     } catch (err) {
       console.error("[MakePage] handleSubmit failed", err)
@@ -6063,6 +6189,7 @@ const sessionMessagesLoaded = createMemo(() => {
         const existingUrl = tabStore.tabs().find(t => t.type === "html" && t.filePath === linkContent)
         if (existingUrl) {
           tabStore.activate(existingUrl.id)
+          if (card.pinned) tabStore.pin(existingUrl.id)
           tracker.interaction({ module: "design", name: "preview-link", extend: JSON.stringify({ type: "url", reused: true }) })
           return
         }
@@ -6077,6 +6204,7 @@ const sessionMessagesLoaded = createMemo(() => {
           artifactIdentifier: card.artifactIdentifier,
           createdAt: card.createdAt,
           fromAttachment,
+          ...(card.pinned ? { pinned: true } : {}),
         })
         tracker.interaction({ module: "design", name: "preview-link", extend: JSON.stringify({ type: "url" }) })
         return
@@ -6967,6 +7095,7 @@ onPreview={(url) => {
                           </ModelSelectorPopover>
                            <DesignSystemSelector
                              options={designSystemOptions()}
+                             nameOf={(label) => lookupDisplayName(skillConfig().skill, label) ?? label}
                              selected={designSystemSelected()}
                              onSelect={(label) => {
                                setDesignSystemChoice(label)
@@ -7439,7 +7568,8 @@ onPreview={(url) => {
                        </ModelSelectorPopover>
                         <DesignSystemSelector
                           options={designSystemOptions()}
-                          selected={sessionDesignSystem()}
+                          nameOf={(label) => lookupDisplayName(skillConfig().skill, label) ?? label}
+                          selected={bridgedSession(params.id)?.lockedSkill ?? sessionDesignSystem()}
                            displayOnly
                          />
                         </Show>
@@ -7535,6 +7665,7 @@ onPreview={(url) => {
                   tabStore.activate(id)
                 }}
                 onClose={handleCloseTab}
+                isClosable={(id) => !isPinnedTab(id)}
                 onContentChange={handleContentChange}
                 sessionId={params.id}
                 onOpenArtifact={(card) => handleOpenResult({ ...card, fromAttachment: false })}

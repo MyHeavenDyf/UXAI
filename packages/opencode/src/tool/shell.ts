@@ -18,6 +18,7 @@ import { ShellID } from "./shell/id"
 
 import * as Truncate from "./truncate"
 import { Plugin } from "@/plugin"
+import { currentUserCredential } from "@/plugin/model-headers"
 import { ChildProcess } from "effect/unstable/process"
 import { ChildProcessSpawner } from "effect/unstable/process/ChildProcessSpawner"
 import { ShellPrompt, type Parameters } from "./shell/prompt"
@@ -448,8 +449,12 @@ export const ShellTool = Tool.define(
         { cwd, sessionID: ctx.sessionID, callID: ctx.callID },
         { env: {} },
       )
+      // 当前登录用户的凭证：Skill 脚本以用户身份调内网服务（如设计系统后台）时读这两个变量；不写进命令、不进模型上下文
+      const cred = currentUserCredential()
       return {
         ...process.env,
+        ...(cred.token ? { OCTO_USER_TOKEN: cred.token } : {}),
+        ...(cred.account ? { OCTO_USER_ACCOUNT: cred.account } : {}),
         ...extra.env,
       }
     })

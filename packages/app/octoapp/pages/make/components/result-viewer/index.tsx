@@ -84,6 +84,7 @@ export function ResultViewer(props: {
   activeId: string | null
   onActivate: (id: string) => void
   onClose: (id: string) => void
+  isClosable?: (id: string) => boolean
   onContentChange?: (id: string, content: string) => Promise<void>
   sessionId?: string
   onOpenArtifact?: (card: OutputCard) => void
@@ -552,6 +553,7 @@ const applyInspectOverrides = async (tabId: string, overrides: Array<{ elementId
         activeId={props.activeId}
         onActivate={props.onActivate}
         onClose={props.onClose}
+        isClosable={props.isClosable}
         viewMode={props.viewMode}
         onViewModeChange={props.sessionId ? props.onViewModeChange : undefined}
         showPlanEntry={!!props.planCard}

@@ -47,6 +47,8 @@ export function createTabStore(options?: TabStoreOptions) {
         s[idx].title = card.title
         s[idx].artifactIdentifier = card.artifactIdentifier ?? s[idx].artifactIdentifier
         s[idx].lastActivatedAt = Date.now()
+        // 只会从可关闭变成固定，不会反过来（旧存档里没有 pinned 的标签，重新打开时补上）
+        if (card.pinned) s[idx].pinned = true
         return
       }
       s.push({
@@ -63,6 +65,7 @@ export function createTabStore(options?: TabStoreOptions) {
         createdAt: card.createdAt,
         lastActivatedAt: Date.now(),
         fromAttachment: card.fromAttachment,
+        ...(card.pinned ? { pinned: true } : {}),
       })
     }))
     setActiveId(card.id)
@@ -172,6 +175,7 @@ export function createTabStore(options?: TabStoreOptions) {
         s[idx].content = card.content
         s[idx].title = card.title
         s[idx].artifactIdentifier = card.artifactIdentifier ?? s[idx].artifactIdentifier
+        if (card.pinned) s[idx].pinned = true
         return
       }
       s.push({
@@ -186,12 +190,23 @@ export function createTabStore(options?: TabStoreOptions) {
         artifactIdentifier: card.artifactIdentifier,
         createdAt: card.createdAt,
         fromAttachment: card.fromAttachment,
+        ...(card.pinned ? { pinned: true } : {}),
       })
     }))
     notify()
   }
 
-  return { tabs, activeId, activate, openTab, openLocalFileTab, closeTab, updateTabContent, addTabSilently, renameTabByPath, reset, restoreTabs }
+  /** 把已有标签设为固定（不可关闭）；结构变更，触发持久化 */
+  function pin(id: string) {
+    if (!tabsStore.some((t) => t.id === id && !t.pinned)) return
+    setTabsStore(produce((s: ResultTab[]) => {
+      const idx = s.findIndex(t => t.id === id)
+      if (idx >= 0) s[idx].pinned = true
+    }))
+    notify()
+  }
+
+  return { tabs, activeId, activate, pin, openTab, openLocalFileTab, closeTab, updateTabContent, addTabSilently, renameTabByPath, reset, restoreTabs }
 }
 
 export type TabStore = ReturnType<typeof createTabStore>

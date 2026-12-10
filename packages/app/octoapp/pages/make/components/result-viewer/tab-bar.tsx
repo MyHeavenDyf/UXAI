@@ -10,6 +10,8 @@ export function TabBar(props: {
   activeId: string | null
   onActivate: (id: string) => void
   onClose: (id: string) => void
+  /** 返回 false 的标签不显示关闭按钮；标签自身 pinned 时一律不显示 */
+  isClosable?: (id: string) => boolean
   viewMode?: "tabs" | "files" | "plan"
   onViewModeChange?: (mode: "tabs" | "files" | "plan") => void
   /** 设计规划入口 — plan artifact 存在时显示,点击切换到 plan 模式 */
@@ -111,6 +113,7 @@ export function TabBar(props: {
                 }}
               >
                 <span class="truncate min-w-0 text-left outline-none">{tab.title}</span>
+                <Show when={!tab.pinned && props.isClosable?.(tab.id) !== false}>
                 <button
                   type="button"
                   class="octo-tab-close"
@@ -121,6 +124,7 @@ export function TabBar(props: {
                 >
                   <IconTabClose size={16} />
                 </button>
+                </Show>
               </div>
             )
           }}
