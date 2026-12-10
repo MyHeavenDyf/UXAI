@@ -1,7 +1,8 @@
-import { type Component, createSignal, For, Show } from "solid-js"
+import { type Component, createMemo, createSignal, For, Show } from "solid-js"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { Dialog } from "@opencode-ai/ui/dialog"
 import { useGlobalSDK } from "@/context/global-sdk"
+import { useModels } from "@/context/models"
 import { showToast } from "@opencode-ai/ui/toast"
 
 // 新建定时任务对话框(基础样式):标签列 + 控件列的横向表单。
@@ -19,8 +20,8 @@ const KINDS = [
 const DAY_LABELS = ["一", "二", "三", "四", "五", "六", "日"]
 
 const inputStyle = "w-full px-3 py-2 text-xs rounded-lg border border-black/10 outline-none focus:border-[#0A59F7] transition-colors"
-const rowClass = "grid grid-cols-[84px_minmax(0,1fr)] gap-4 items-start"
-const labelClass = "text-xs pt-[9px] select-none"
+const rowClass = "grid grid-cols-[auto_minmax(0,1fr)] gap-4 items-start"
+const labelClass = "text-xs pt-[9px] select-none whitespace-nowrap"
 const labelStyle = { color: "rgba(0,0,0,0.6)", "line-height": "20px" } as const
 
 function FieldLabel(props: { text: string; required?: boolean }) {
@@ -37,9 +38,11 @@ function FieldLabel(props: { text: string; required?: boolean }) {
 export const ScheduleCreateDialog: Component<{ directory: string; onCreated: () => void }> = (props) => {
   const dialog = useDialog()
   const globalSDK = useGlobalSDK()
+  const models = useModels()
   const [kind, setKind] = createSignal<(typeof KINDS)[number]["value"]>("weekly")
   const [name, setName] = createSignal("")
   const [prompt, setPrompt] = createSignal("")
+  const [model, setModel] = createSignal("")
   const [time, setTime] = createSignal("09:30")
   const [days, setDays] = createSignal<number[]>([1])
   const [day, setDay] = createSignal(15)
@@ -49,6 +52,11 @@ export const ScheduleCreateDialog: Component<{ directory: string; onCreated: () 
   const [submitting, setSubmitting] = createSignal(false)
   const [error, setError] = createSignal("")
 
+  // 可见模型列表(与默认模型选择弹窗同源);空值 = 使用默认模型
+  const visibleModels = createMemo(() =>
+    models.list().filter((m) => models.visible({ modelID: m.id, providerID: m.provider.id })),
+  )
+
   const toggleDay = (value: number) => {
     setDays((prev) => (prev.includes(value) ? prev.filter((item) => item !== value) : [...prev, value].sort((a, b) => a - b)))
   }
@@ -57,10 +65,12 @@ export const ScheduleCreateDialog: Component<{ directory: string; onCreated: () 
     if (!prompt().trim() || submitting()) return
     setSubmitting(true)
     setError("")
+    const [providerID, modelID] = model() ? model().split("/") : [undefined, undefined]
     const payload = {
       name: name().trim() || undefined,
       prompt: prompt().trim(),
       schedule_kind: kind(),
+      ...(providerID && modelID ? { model: { providerID, modelID } } : {}),
       ...(kind() === "daily" || kind() === "weekly" || kind() === "monthly" ? { time: time() } : {}),
       ...(kind() === "weekly" ? { days: days() } : {}),
       ...(kind() === "monthly" ? { day: day() } : {}),
@@ -90,13 +100,23 @@ export const ScheduleCreateDialog: Component<{ directory: string; onCreated: () 
         </div>
 
         <div class={rowClass}>
-          <FieldLabel text="执行内容" required />
+          <FieldLabel text="你希望定时任务做什么" required />
           <textarea
             class={`${inputStyle} h-[72px] resize-none`}
-            placeholder="到点在无人值守的新会话中运行,请写清楚:路径、命令、汇报什么"
+            placeholder="描述任务内容。到点在无人值守的新会话中运行,请写清楚:路径、命令、汇报什么"
             value={prompt()}
             onInput={(e) => setPrompt(e.currentTarget.value)}
           />
+        </div>
+
+        <div class={rowClass}>
+          <FieldLabel text="模型选择" />
+          <select class={inputStyle} value={model()} onChange={(e) => setModel(e.currentTarget.value)}>
+            <option value="">默认模型</option>
+            <For each={visibleModels()}>
+              {(m) => <option value={`${m.provider.id}/${m.id}`}>{m.provider.name} / {m.name}</option>}
+            </For>
+          </select>
         </div>
 
         <div class={rowClass}>
