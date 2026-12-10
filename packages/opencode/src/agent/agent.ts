@@ -493,7 +493,9 @@ export const layer = Layer.effect(
                   "*": "ask",
                   "**/.config/octo/skill/**": "allow",
                 },
-                task: "deny",
+                // SPEC-DES-012:路由派 DMG 评审时在 octo_design / octo_code 之间不确定,两边同样只放行
+                // critic_batch(SPEC-DES-013 的 octo_critic 落地后随之移走)
+                task: { "*": "deny", critic_batch: "allow" },
                 todowrite: "deny",
                 websearch: "deny",
                 jimeng_image_generate: "deny",
