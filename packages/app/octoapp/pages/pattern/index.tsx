@@ -281,6 +281,15 @@ function PatternContent() {
     return result.sort((a, b) => (a.time?.created ?? 0) - (b.time?.created ?? 0))
   })
 
+  createEffect(() => {
+    const id = params.id
+    if (!id || !sessionSynced()) return
+    // Workflow messages can live in child sessions; restore their selection to the root session.
+    const message = userMessages().findLast((message): message is UserMessage => message.role === "user" && !!message.model)
+    if (!message) return
+    syncSessionModel(local, { ...message, sessionID: id, agent: AGENT_NAME })
+  })
+
   const [sessionErrors, setSessionErrors] = createSignal<Record<string, ProtoError>>({})
   // per-session 暂停计时（需求确认 / 线框审查等待期间不计时）
   const [pauseMs, setPauseMs] = createSignal<Record<string, number>>({})
@@ -673,6 +682,7 @@ function PatternContent() {
         const session = result.data as Session | undefined
         if (!session) return
         tracker.interaction({ module: "prototype", name: "new-session" })
+        local.session.promote(dir, session.id)
         navigate(`/pattern/${session.id}`)
         sid = session.id
       }
