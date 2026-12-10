@@ -4,8 +4,9 @@ import type { ModelID, ProviderID } from "@/provider/schema"
 import type { SessionID } from "@/session/schema"
 import { Timestamps } from "@/storage/schema.sql"
 import type { ScheduleID, ScheduleRunID } from "./schema"
+import type { ScheduleSpec } from "./cron"
 
-export type ScheduleKind = "once" | "interval" | "cron"
+export type ScheduleKind = "once" | "daily" | "weekly" | "monthly" | "interval" | "cron"
 export type ScheduleSource = "agent" | "user"
 export type ScheduleStatus = "enabled" | "paused"
 export type ScheduleRunStatus = "running" | "success" | "error" | "skipped"
@@ -18,7 +19,8 @@ export const ScheduleTaskTable = sqliteTable(
     name: text(),
     prompt: text().notNull(),
     schedule_kind: text().$type<ScheduleKind>().notNull(),
-    schedule: text().notNull(),
+    // Structured spec JSON: once {run_at} | daily {time} | weekly {days,time} | monthly {day,time}
+    schedule: text({ mode: "json" }).$type<ScheduleSpec>().notNull(),
     timezone: text(),
     session_target: text().$type<"isolated">().notNull().default("isolated"),
     source: text().$type<ScheduleSource>().notNull(),

@@ -16,13 +16,22 @@ const ModelSchema = z.object({
   variant: z.string().optional(),
 })
 
+const ScheduleSpecSchema = z.union([
+  z.object({ kind: z.literal("once"), run_at: z.number() }),
+  z.object({ kind: z.literal("daily"), time: z.string() }),
+  z.object({ kind: z.literal("weekly"), days: z.array(z.number()), time: z.string() }),
+  z.object({ kind: z.literal("monthly"), day: z.number(), time: z.string() }),
+  z.object({ kind: z.literal("interval"), seconds: z.number() }),
+  z.object({ kind: z.literal("cron"), expr: z.string() }),
+])
+
 const TaskSchema = z.object({
   id: z.string(),
   directory: z.string(),
   name: z.string().nullable(),
   prompt: z.string(),
-  schedule_kind: z.enum(["once", "interval", "cron"]),
-  schedule: z.string(),
+  schedule_kind: z.enum(["once", "daily", "weekly", "monthly", "interval", "cron"]),
+  schedule: ScheduleSpecSchema,
   timezone: z.string().nullable(),
   session_target: z.literal("isolated"),
   source: z.enum(["agent", "user"]),
@@ -44,13 +53,17 @@ const TaskSchema = z.object({
 const CreatePayloadSchema = z.object({
   name: z.string().optional().meta({ description: "Display name; defaults to a slice of the prompt" }),
   prompt: z.string().meta({ description: "Self-contained prompt to execute at each scheduled run" }),
-  schedule_kind: z.enum(["once", "interval", "cron"]).meta({
-    description: "once = single future run; interval = every N seconds (min 60); cron = 5-field local-timezone expression",
+  schedule_kind: z.enum(["once", "daily", "weekly", "monthly", "interval", "cron"]).meta({
+    description:
+      "daily/weekly/monthly are recommended (require time, plus days for weekly / day for monthly); once (run_at), interval (seconds) and cron (expr) are free-form",
   }),
-  schedule: z
-    .string()
-    .meta({ description: 'once: epoch-ms; interval: seconds, e.g. "3600"; cron: e.g. "*/5 * * * *"' }),
-  agent: z.string().optional().meta({ description: "Agent name for the run" }),
+  time: z.string().optional().meta({ description: 'HH:MM local timezone; required for daily/weekly/monthly' }),
+  days: z.array(z.number()).optional().meta({ description: "1=Monday … 7=Sunday; required for weekly" }),
+  day: z.number().optional().meta({ description: "1-31, months lacking the day are skipped; required for monthly" }),
+  run_at: z.string().optional().meta({ description: "ISO 8601 datetime; required for once" }),
+  seconds: z.number().optional().meta({ description: "Seconds between runs, minimum 60; required for interval" }),
+  expr: z.string().optional().meta({ description: '5-field cron expression; required for cron' }),
+  agent: z.string().optional().meta({ description: "Agent name for the run; decides which surface shows the run session" }),
   model: ModelSchema.optional().meta({ description: "Model override for the run" }),
   timeout_ms: z.number().optional().meta({ description: "Per-run timeout in ms; defaults to 900000" }),
 })

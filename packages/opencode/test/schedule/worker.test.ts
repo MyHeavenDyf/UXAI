@@ -42,6 +42,9 @@ const forceDue = (id: ScheduleID) =>
     db.update(ScheduleTaskTable).set({ next_run_at: Date.now() - 1000 }).where(eq(ScheduleTaskTable.id, id)).run(),
   )
 
+const dailyTask = (schedule: Schedule.Interface, prompt: string, name?: string) =>
+  schedule.create({ name, prompt, schedule_kind: "daily", time: "23:59", source: "user" })
+
 const runTick = (schedule: Schedule.Interface) =>
   Effect.gen(function* () {
     const sessions = yield* Session.Service
@@ -57,19 +60,14 @@ describe("schedule.worker", () => {
   it.instance("claims a due task, executes it and advances next_run_at", () =>
     Effect.gen(function* () {
       const schedule = yield* Schedule.Service
-      const info = yield* schedule.create({
-        name: "tick-test",
-        prompt: "hello",
-        schedule_kind: "interval",
-        schedule: "60",
-        source: "user",
-      })
+      const info = yield* dailyTask(schedule, "hello", "tick-test")
       forceDue(info.id)
 
       yield* runTick(schedule)
 
       const after = task(info.id)
       expect(after?.last_run_at).toBeGreaterThan(0)
+      // daily 23:59:下次执行必然在未来(今天 23:59 或明天)
       expect(after?.next_run_at).toBeGreaterThan(Date.now())
       const taskRuns = runs(info.id)
       expect(taskRuns).toHaveLength(1)
@@ -81,12 +79,7 @@ describe("schedule.worker", () => {
   it.instance("skips a claim while a previous run is still running", () =>
     Effect.gen(function* () {
       const schedule = yield* Schedule.Service
-      const info = yield* schedule.create({
-        prompt: "hello",
-        schedule_kind: "interval",
-        schedule: "60",
-        source: "user",
-      })
+      const info = yield* dailyTask(schedule, "hello")
       forceDue(info.id)
       Database.use((db) =>
         db
@@ -111,7 +104,7 @@ describe("schedule.worker", () => {
       const info = yield* schedule.create({
         prompt: "once only",
         schedule_kind: "once",
-        schedule: String(Date.now() + 60_000),
+        run_at: new Date(Date.now() + 60_000).toISOString(),
         source: "user",
       })
       forceDue(info.id)
@@ -126,12 +119,7 @@ describe("schedule.worker", () => {
   it.instance("expires tasks past their expires_at", () =>
     Effect.gen(function* () {
       const schedule = yield* Schedule.Service
-      const info = yield* schedule.create({
-        prompt: "expired",
-        schedule_kind: "interval",
-        schedule: "3600",
-        source: "user",
-      })
+      const info = yield* dailyTask(schedule, "expired")
       Database.use((db) =>
         db
           .update(ScheduleTaskTable)
@@ -152,15 +140,15 @@ describe("schedule.worker", () => {
       const schedule = yield* Schedule.Service
       const shortTimeout = yield* schedule.create({
         prompt: "crashed",
-        schedule_kind: "interval",
-        schedule: "3600",
+        schedule_kind: "daily",
+        time: "23:59",
         source: "user",
         timeout_ms: 1000,
       })
       const defaultTimeout = yield* schedule.create({
         prompt: "slow but alive",
-        schedule_kind: "interval",
-        schedule: "3600",
+        schedule_kind: "daily",
+        time: "23:59",
         source: "user",
       })
       Database.use((db) => {

@@ -10,8 +10,13 @@ import { ScheduleID } from "@/schedule/schema"
 export const CreatePayload = Schema.Struct({
   name: Schema.optional(Schema.String),
   prompt: Schema.String,
-  schedule_kind: Schema.Literals(["once", "interval", "cron"]),
-  schedule: Schema.String,
+  schedule_kind: Schema.Literals(["once", "daily", "weekly", "monthly", "interval", "cron"]),
+  time: Schema.optional(Schema.String),
+  days: Schema.optional(Schema.mutable(Schema.Array(Schema.Number))),
+  day: Schema.optional(Schema.Number),
+  run_at: Schema.optional(Schema.String),
+  seconds: Schema.optional(Schema.Number),
+  expr: Schema.optional(Schema.String),
   agent: Schema.optional(Schema.String),
   model: Schema.optional(Schedule.Model),
   timeout_ms: Schema.optional(Schema.Number),
@@ -48,7 +53,7 @@ export const ScheduleApi = HttpApi.make("schedule")
             identifier: "schedule.create",
             summary: "Create scheduled task",
             description:
-              "Create a scheduled task that runs a prompt on a schedule. Each run executes in a fresh headless session.",
+              "Create a scheduled task that runs a prompt on a schedule. Recommended kinds: daily / weekly / monthly (explicit time of day, plus days for weekly or day for monthly); once (run_at), interval (seconds) and cron (expr) are free-form. Each run executes in a fresh headless session.",
           }),
         ),
       )

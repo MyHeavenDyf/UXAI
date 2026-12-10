@@ -3,7 +3,7 @@ import { Effect, Schema } from "effect"
 import { Session } from "@/session/session"
 import { Schedule } from "@/schedule/schedule"
 import { ScheduleID } from "@/schedule/schema"
-import { describeSchedule, next as nextOccurrence, validateSpec } from "@/schedule/cron"
+import { type ScheduleSpec, buildSpec, describe, nextRun, validateSpec } from "@/schedule/cron"
 import DESCRIPTION_CREATE from "./schedule_create.txt"
 import DESCRIPTION_DELETE from "./schedule_delete.txt"
 import DESCRIPTION_LIST from "./schedule_list.txt"
@@ -14,13 +14,27 @@ const CreateParameters = Schema.Struct({
     description:
       "The full, self-contained prompt to execute at each scheduled run. It runs unattended in a fresh session with no access to this conversation, so include exact paths and what to report back.",
   }),
-  schedule_kind: Schema.Literals(["once", "interval", "cron"]).annotate({
+  schedule_kind: Schema.Literals(["once", "daily", "weekly", "monthly", "interval", "cron"]).annotate({
     description:
-      'once = run once at a future epoch-ms timestamp; interval = run every N seconds (minimum 60); cron = 5-field expression in the user\'s local timezone',
+      "daily / weekly / monthly are the recommended day-level schedules (require time, and days for weekly / day for monthly); once requires run_at; interval (seconds >= 60) and cron (5-field expression) are free-form schedules",
   }),
-  schedule: Schema.String.annotate({
-    description:
-      'once: epoch-ms timestamp, e.g. "1765292400000"; interval: seconds, e.g. "3600"; cron: 5-field expression, e.g. "*/5 * * * *" or "0 9 * * 1-5"',
+  time: Schema.optional(Schema.String).annotate({
+    description: 'Required for daily/weekly/monthly: time of day as "HH:MM" in the user\'s local timezone, e.g. "09:30"',
+  }),
+  days: Schema.optional(Schema.mutable(Schema.Array(Schema.Number))).annotate({
+    description: "Required for weekly: days of week as integers, 1=Monday … 7=Sunday, e.g. [1,3,5] for Mon/Wed/Fri",
+  }),
+  day: Schema.optional(Schema.Number).annotate({
+    description: "Required for monthly: day of month 1-31 (months lacking the day are skipped)",
+  }),
+  run_at: Schema.optional(Schema.String).annotate({
+    description: 'Required for once: ISO 8601 datetime, e.g. "2026-12-11T09:00:00" (local timezone when no offset)',
+  }),
+  seconds: Schema.optional(Schema.Number).annotate({
+    description: "Required for interval: seconds between runs, minimum 60",
+  }),
+  expr: Schema.optional(Schema.String).annotate({
+    description: 'Required for cron: 5-field expression in the user\'s local timezone, e.g. "*/5 * * * *"',
   }),
   agent: Schema.optional(Schema.String).annotate({
     description: "Agent name to run the task with; defaults to the current conversation's agent",
@@ -37,11 +51,12 @@ export const ScheduleCreateTool = Tool.define(
       params: Schema.Schema.Type<typeof CreateParameters>,
       ctx: Tool.Context,
     ) {
-      const problem = validateSpec(params.schedule_kind, params.schedule)
+      const problem = validateSpec(params.schedule_kind, params)
       if (problem) return yield* Effect.fail(new Error(problem))
-      const first = nextOccurrence(params.schedule_kind, params.schedule, Date.now())
-      if (first === undefined) return yield* Effect.fail(new Error(`Schedule never fires: ${params.schedule}`))
-      const summary = describeSchedule(params.schedule_kind, params.schedule)
+      const spec = buildSpec(params.schedule_kind, params)
+      const first = nextRun(spec, Date.now())
+      if (first === undefined) return yield* Effect.fail(new Error("Schedule never fires"))
+      const summary = describe(spec)
       yield* ctx.ask({
         permission: "schedule",
         patterns: [summary],
@@ -58,7 +73,12 @@ export const ScheduleCreateTool = Tool.define(
         name: params.name,
         prompt: params.prompt,
         schedule_kind: params.schedule_kind,
-        schedule: params.schedule,
+        time: params.time,
+        days: params.days,
+        day: params.day,
+        run_at: params.run_at,
+        seconds: params.seconds,
+        expr: params.expr,
         // Default to the creating conversation's agent so runs land in the
         // same agent's session list (e.g. insight) and inherit its context.
         agent: params.agent ?? parent.agent ?? undefined,
@@ -118,7 +138,7 @@ export const ScheduleDeleteTool = Tool.define(
         metadata: {
           name: task.name,
           prompt: task.prompt,
-          schedule: describeSchedule(task.schedule_kind, task.schedule),
+          schedule: describe(task.schedule),
         },
       })
       yield* schedule.remove(id)
@@ -152,7 +172,7 @@ export const ScheduleListTool = Tool.define(
       const lines = tasks.map((task) => {
         const next =
           task.status === "enabled" ? new Date(task.next_run_at).toISOString() : "not scheduled (paused/completed)"
-        return `- ${task.id} | ${task.name} | ${describeSchedule(task.schedule_kind, task.schedule)} | status: ${task.status} | next run: ${next}`
+        return `- ${task.id} | ${task.name} | ${describe(task.schedule)} | status: ${task.status} | next run: ${next}`
       })
       return {
         title: `Scheduled tasks (${tasks.length})`,

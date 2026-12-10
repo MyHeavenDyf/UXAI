@@ -2,6 +2,8 @@
 
 一个能力,两条入口:**对话中创建**(模型调用 `schedule_create` / `schedule_delete` / `schedule_list` 工具,带用户确认)与 **HTTP API 手动创建**。两条路径写同一份 `schedule_task` 记录,由同一个 per-directory 调度器执行。
 
+**调度规格**:推荐使用**每天 / 每周 / 每月**(必须显式给出时间,每周须给星期几、每月须给几号);另有三种自由形态:`once`(单次)、`interval`(每隔 N 秒)、`cron`(5 字段表达式)。所有时间均按**本地时区**解释。
+
 ## 基础约定
 
 | 项 | 说明 |
@@ -10,55 +12,72 @@
 | 鉴权 | 设置了 `OPENCODE_SERVER_PASSWORD` 时走 HTTP Basic(用户名固定 `opencode`,密码为该环境变量值);未设置则无鉴权(启动时会警告) |
 | 实例路由 | 请求头 `x-opencode-directory: /绝对路径`(或查询参数 `?directory=`)——**任务归属于该目录**;不传则路由到默认实例 |
 
+## 调度规格(schedule_kind 与必填字段)
+
+| kind | 必填字段 | 语义 | 自动过期 |
+|---|---|---|---|
+| `daily` | `time`(HH:MM) | 每天指定时刻执行 | 90 天 |
+| `weekly` | `days`(1=周一…7=周日的数组)+ `time` | 每周指定几天执行 | 182 天 |
+| `monthly` | `day`(1-31)+ `time` | 每月指定几号执行(短月缺该日时跳过当月) | 365 天 |
+| `once` | `run_at`(ISO 8601) | 单次执行,完成后任务转 `paused`(保留) | — |
+| `interval` | `seconds`(最小 60) | 自由间隔,每隔 N 秒 | 30 天 |
+| `cron` | `expr`(5 字段表达式) | 自由 cron:`分 时 日 月 周`,支持 `*`、`*/n`、`a-b`、逗号列表 | 90 天 |
+
+缺失必填字段会被 400 拒绝并给出明确提示(如 `weekly schedule requires days (1=Monday … 7=Sunday)`)。
+
 ## HTTP API
 
 ### 创建 `POST /schedule`
 
 ```bash
+# 每周一、三、五 09:30 执行
 curl -X POST http://localhost:4096/schedule \
   -H 'content-type: application/json' \
   -H 'x-opencode-directory: /Users/myheaven/Documents/test' \
   -d '{
-    "name": "构建检查",
+    "name": "每周构建检查",
     "prompt": "运行 bun typecheck,汇报失败的文件和错误摘要",
-    "schedule_kind": "cron",
-    "schedule": "7 * * * *"
+    "schedule_kind": "weekly",
+    "days": [1, 3, 5],
+    "time": "09:30"
   }'
+
+# 每月 15 号 09:00
+curl -X POST http://localhost:4096/schedule ... \
+  -d '{"prompt":"月度审计...","schedule_kind":"monthly","day":15,"time":"09:00"}'
+
+# 每天 08:00
+curl -X POST http://localhost:4096/schedule ... \
+  -d '{"prompt":"每日简报...","schedule_kind":"daily","time":"08:00"}'
+
+# 单次(必须未来时间)
+curl -X POST http://localhost:4096/schedule ... \
+  -d '{"prompt":"明天提醒...","schedule_kind":"once","run_at":"2026-12-11T09:00:00"}'
 ```
 
-请求体字段:
+其余可选字段:
 
-| 字段 | 必填 | 说明 |
-|---|---|---|
-| `prompt` | ✅ | 任务本体。**必须自包含**:到点在新会话中无交互执行,要写清路径、要跑的命令、汇报什么 |
-| `schedule_kind` | ✅ | `once` / `interval` / `cron` |
-| `schedule` | ✅ | 语义随 kind 变化,见下 |
-| `name` |  | 展示名,默认取 prompt 前 60 字符 |
-| `agent` |  | 执行会话的 agent——**决定执行会话显示在哪个 surface**(`octo_make` → Design,`octo_insight` → Insight);不传用服务端默认 |
-| `model` |  | `{providerID, modelID}` 模型覆盖 |
-| `timeout_ms` |  | 单次执行超时,默认 `900000`(15 分钟) |
-
-`schedule` 三种形态:
-
-| kind | 格式 | 示例 | 行为 |
-|---|---|---|---|
-| `once` | 未来 epoch **毫秒**时间戳字符串 | `"1765292400000"` | 执行一次后任务转 `paused`(保留记录) |
-| `interval` | 秒数字符串,**最小 60** | `"3600"` | 固定间隔循环 |
-| `cron` | 5 字段(分 时 日 月 周),**本地时区**,支持 `*`、`*/n`、`a-b`、逗号列表 | `"*/5 * * * *"`、`"0 9 * * 1-5"` | cron 循环 |
+| 字段 | 说明 |
+|---|---|
+| `name` | 展示名,默认取 prompt 前 60 字符 |
+| `agent` | 执行会话的 agent——**决定执行会话显示在哪个 surface**(`octo_make` → Design,`octo_insight` → Insight);不传用服务端默认 |
+| `model` | `{providerID, modelID}` 模型覆盖 |
+| `timeout_ms` | 单次执行超时,默认 `900000`(15 分钟) |
+| `prompt` | **必填**,任务本体。必须自包含(到点在新会话中无交互执行:写清路径、要跑的命令、汇报什么) |
 
 成功 `200`,返回完整任务对象:
 
 ```json
 {
   "id": "sch_da5f23f58ffe3kOx4NyyjHrlm",
-  "name": "构建检查",
+  "name": "每周构建检查",
   "prompt": "运行 bun typecheck,汇报失败的文件和错误摘要",
-  "schedule_kind": "cron",
-  "schedule": "7 * * * *",
+  "schedule_kind": "weekly",
+  "schedule": { "kind": "weekly", "days": [1, 3, 5], "time": "09:30" },
   "source": "user",
   "status": "enabled",
   "next_run_at": 1765292400000,
-  "expires_at": 1767884400000,
+  "expires_at": 1772598000000,
   "timeout_ms": 900000,
   "agent": null,
   "directory": "/Users/myheaven/Documents/test",
@@ -70,7 +89,7 @@ curl -X POST http://localhost:4096/schedule \
 校验失败 `400`:
 
 ```json
-{ "_tag": "ScheduleInvalidError", "message": "Interval must be integer seconds >= 60: 30" }
+{ "_tag": "ScheduleInvalidError", "message": "weekly schedule requires days (1=Monday … 7=Sunday)" }
 ```
 
 ### 列表 `GET /schedule`
@@ -83,7 +102,7 @@ curl http://localhost:4096/schedule \
 响应(按创建时间倒序,只含当前目录的任务):
 
 ```json
-{ "tasks": [ { "id": "sch_...", "name": "构建检查", "status": "enabled", "next_run_at": 1765292400000, "...": "..." } ] }
+{ "tasks": [ { "id": "sch_...", "name": "每周构建检查", "schedule_kind": "weekly", "schedule": { "kind": "weekly", "days": [1,3,5], "time": "09:30" }, "status": "enabled", "next_run_at": 1765292400000, "...": "..." } ] }
 ```
 
 ### 删除 `DELETE /schedule/:id`
@@ -108,13 +127,14 @@ const client = createOpencodeClient({
   directory: "/Users/myheaven/Documents/test", // 自动注入 x-opencode-directory
 })
 
-// 创建
+// 每周一三五 09:30
 const task = await client.schedule.create({
   scheduleCreatePayload: {
-    name: "构建检查",
+    name: "每周构建检查",
     prompt: "运行 bun typecheck,汇报失败项",
-    schedule_kind: "interval",
-    schedule: "3600",
+    schedule_kind: "weekly",
+    days: [1, 3, 5],
+    time: "09:30",
   },
 })
 
@@ -136,7 +156,7 @@ import { createQuery, useMutation, useQueryClient } from "@tanstack/solid-query"
 import { createSignal, For, Show, onCleanup } from "solid-js"
 import type { ScheduleTask } from "@opencode-ai/sdk/v2/client"
 
-const KIND_OPTIONS = ["interval", "cron", "once"] as const
+const KIND_OPTIONS = ["daily", "weekly", "monthly", "once", "interval", "cron"] as const
 
 // 定时任务管理面板:列表 + 创建 + 删除 + 事件驱动实时刷新
 export function SchedulePanel() {
@@ -158,10 +178,16 @@ export function SchedulePanel() {
   const [form, setForm] = createSignal({
     name: "",
     prompt: "",
-    schedule_kind: "interval" as (typeof KIND_OPTIONS)[number],
-    schedule: "3600",
+    schedule_kind: "weekly" as (typeof KIND_OPTIONS)[number],
+    time: "09:30",
+    days: [1, 3, 5],
+    day: 15,
+    run_at: "",
+    seconds: 3600,
+    expr: "",
   })
 
+  // 按 kind 决定要提交哪些显式字段;缺字段服务端会 400 并给出明确提示
   const create = useMutation(() => ({
     mutationFn: () =>
       sdk.client.schedule.create({
@@ -169,7 +195,14 @@ export function SchedulePanel() {
           name: form().name || undefined,
           prompt: form().prompt,
           schedule_kind: form().schedule_kind,
-          schedule: form().schedule,
+          ...(form().schedule_kind === "daily" || form().schedule_kind === "weekly" || form().schedule_kind === "monthly"
+            ? { time: form().time }
+            : {}),
+          ...(form().schedule_kind === "weekly" ? { days: form().days } : {}),
+          ...(form().schedule_kind === "monthly" ? { day: form().day } : {}),
+          ...(form().schedule_kind === "once" ? { run_at: form().run_at } : {}),
+          ...(form().schedule_kind === "interval" ? { seconds: form().seconds } : {}),
+          ...(form().schedule_kind === "cron" ? { expr: form().expr } : {}),
           // 继承当前 surface 的 agent,执行会话会出现在本 surface 的会话列表里
           // agent: "octo_make",
         },
@@ -208,11 +241,50 @@ export function SchedulePanel() {
           >
             <For each={KIND_OPTIONS}>{(kind) => <option value={kind}>{kind}</option>}</For>
           </select>
-          <input
-            placeholder="3600 / '*/5 * * * *' / epoch-ms"
-            value={form().schedule}
-            onInput={(e) => setForm("schedule", e.currentTarget.value)}
-          />
+          <Show when={form().schedule_kind !== "once" && form().schedule_kind !== "interval" && form().schedule_kind !== "cron"}>
+            <input
+              placeholder="09:30"
+              value={form().time}
+              onInput={(e) => setForm("time", e.currentTarget.value)}
+            />
+          </Show>
+          <Show when={form().schedule_kind === "weekly"}>
+            <input
+              placeholder="1,3,5(周一=1…周日=7)"
+              value={form().days.join(",")}
+              onInput={(e) => setForm("days", e.currentTarget.value.split(",").map(Number).filter(Boolean))}
+            />
+          </Show>
+          <Show when={form().schedule_kind === "monthly"}>
+            <input
+              type="number"
+              placeholder="15"
+              value={form().day}
+              onInput={(e) => setForm("day", Number(e.currentTarget.value))}
+            />
+          </Show>
+          <Show when={form().schedule_kind === "once"}>
+            <input
+              placeholder="2026-12-11T09:00:00"
+              value={form().run_at}
+              onInput={(e) => setForm("run_at", e.currentTarget.value)}
+            />
+          </Show>
+          <Show when={form().schedule_kind === "interval"}>
+            <input
+              type="number"
+              placeholder="3600"
+              value={form().seconds}
+              onInput={(e) => setForm("seconds", Number(e.currentTarget.value))}
+            />
+          </Show>
+          <Show when={form().schedule_kind === "cron"}>
+            <input
+              placeholder="*/5 * * * *"
+              value={form().expr}
+              onInput={(e) => setForm("expr", e.currentTarget.value)}
+            />
+          </Show>
         </div>
         <Show when={create.isError}>
           <span class="text-critical">{String((create.error as Error)?.message ?? "创建失败")}</span>
@@ -229,7 +301,12 @@ export function SchedulePanel() {
               <div class="min-w-0">
                 <div class="truncate">{task.name ?? task.prompt.slice(0, 60)}</div>
                 <div class="text-text-weak">
-                  {task.schedule_kind} · {task.schedule} ·{" "}
+                  {task.schedule.kind === "daily" && `每天 ${task.schedule.time}`}
+                  {task.schedule.kind === "weekly" && `每周${task.schedule.days.join("、")} ${task.schedule.time}`}
+                  {task.schedule.kind === "monthly" && `每月 ${task.schedule.day} 号 ${task.schedule.time}`}
+                  {task.schedule.kind === "once" && `单次 ${new Date(task.schedule.run_at).toLocaleString()}`}
+                  {task.schedule.kind === "interval" && `每 ${task.schedule.seconds} 秒`}
+                  {task.schedule.kind === "cron" && `cron "${task.schedule.expr}"`} ·{" "}
                   {task.status === "enabled"
                     ? `下次 ${new Date(task.next_run_at).toLocaleString()}`
                     : "已暂停"}
@@ -261,7 +338,16 @@ export function SchedulePanel() {
 - **执行**:每 1 秒 tick;到点在新的 headless 会话中执行 prompt(标题 `Scheduled: <name>`),会话归属由 `agent` 决定
 - **并发**:上一轮未跑完 → 本轮记 `skipped` 跳过
 - **漏跑**:错过的触发只补跑最近一次(catch-up-once),不逐个补
-- **过期**:循环任务 30 天自动转 `paused`;`once` 跑完即转 `paused`
+- **过期**:按 kind 自动过期(daily 90 天 / weekly 182 天 / monthly 365 天 / interval 30 天 / cron 90 天);`once` 跑完即转 `paused`
 - **超时**:单次执行默认 15 分钟,超时记 error
 - **可靠性**:claim 用 IMMEDIATE 事务原子抢占,多进程共享同一数据库也不会双发;执行会话与 run 记录在任务删除后保留
 - **安全**:对话创建的任务冻结创建会话的权限快照,运行会话 deny `schedule` / `question` / `plan` 权限(headless 无交互、防止任务自我增殖)
+
+## 对话路径
+
+在任意 surface 的对话里直接用自然语言创建,例如:
+- "帮我创建一个定时任务,**每周一三五早上 9 点半**统计一次 .ts 文件数量并汇报"
+- "**每天 8 点**跑一次构建检查"
+- "**下个月 1 号 9 点**做一次数据归档"
+
+模型会调用 `schedule_create` 工具并弹出确认(平实复述调度,如"每周一、三、五 09:30")。**如果没说清时间或星期几/几号,模型会先追问,不会自行猜测**。说"删掉它"即可通过 `schedule_delete` 删除。

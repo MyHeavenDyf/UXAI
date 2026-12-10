@@ -8255,7 +8255,7 @@ export class Schedule extends HeyApiClient {
   /**
    * Create scheduled task
    *
-   * Create a scheduled task that runs a prompt on a schedule. Each run executes in a fresh headless session.
+   * Create a scheduled task that runs a prompt on a schedule. Recommended kinds: daily / weekly / monthly (explicit time of day, plus days for weekly or day for monthly); once (run_at), interval (seconds) and cron (expr) are free-form. Each run executes in a fresh headless session.
    */
   public create<ThrowOnError extends boolean = false>(
     parameters?: {

@@ -1,8 +1,134 @@
 import type { ScheduleKind } from "./schedule.sql"
 
-// Minimal 5-field cron parser (minute hour day-of-month month day-of-week),
-// evaluated in the local timezone with vixie-cron semantics: when both DOM and
-// DOW are restricted, a day matches when *either* field matches. Supports
+// Structured schedule specs. The recommended surface is day-level recurrence
+// (daily / weekly / monthly) with an explicit local time of day; interval and
+// cron stay available as free-form schedules for finer or custom timing. The
+// 5-field cron engine below computes next-run times from the mapped expression.
+
+export type ScheduleSpec =
+  | { kind: "once"; run_at: number } // epoch ms
+  | { kind: "daily"; time: string } // "09:00" local
+  | { kind: "weekly"; days: number[]; time: string } // 1=周一 … 7=周日
+  | { kind: "monthly"; day: number; time: string } // 1-31(短月缺该日时跳过当月)
+  | { kind: "interval"; seconds: number } // free-form: every N seconds (min 60)
+  | { kind: "cron"; expr: string } // free-form: 5-field cron expression
+
+const DAY_NAMES = ["一", "二", "三", "四", "五", "六", "日"]
+
+/** Auto-expiry windows per kind: roughly a season of runs for day-level
+ *  schedules, shorter for interval polling. undefined = one-shot (no expiry). */
+export function expiryFor(kind: ScheduleKind): number | undefined {
+  if (kind === "daily") return 90 * 24 * 60 * 60 * 1000
+  if (kind === "weekly") return 182 * 24 * 60 * 60 * 1000
+  if (kind === "monthly") return 365 * 24 * 60 * 60 * 1000
+  if (kind === "interval") return 30 * 24 * 60 * 60 * 1000
+  if (kind === "cron") return 90 * 24 * 60 * 60 * 1000
+  return undefined
+}
+
+function parseTime(time: string) {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(time.trim())
+  if (!match) return undefined
+  const hour = Number(match[1])
+  const minute = Number(match[2])
+  if (hour > 23 || minute > 59) return undefined
+  return { hour, minute, normalized: `${hour.toString().padStart(2, "0")}:${match[2]}` }
+}
+
+/** Validate explicit schedule fields; returns an error message or undefined. */
+export function validateSpec(
+  kind: ScheduleKind,
+  fields: { time?: string; days?: number[]; day?: number; run_at?: string; seconds?: number; expr?: string },
+): string | undefined {
+  if (kind === "once") {
+    if (!fields.run_at) return "once schedule requires run_at (ISO 8601 datetime)"
+    const at = Date.parse(fields.run_at)
+    if (Number.isNaN(at)) return `run_at must be an ISO 8601 datetime: ${fields.run_at}`
+    if (at <= Date.now()) return `run_at must be in the future: ${fields.run_at}`
+    return
+  }
+  if (kind === "interval") {
+    if (fields.seconds === undefined) return "interval schedule requires seconds (minimum 60)"
+    if (!Number.isInteger(fields.seconds) || fields.seconds < 60)
+      return `interval seconds must be an integer >= 60: ${fields.seconds}`
+    return
+  }
+  if (kind === "cron") {
+    if (!fields.expr) return "cron schedule requires expr (5-field expression, local timezone)"
+    try {
+      if (nextRunAt(fields.expr, Date.now()) === undefined) return `Cron expression never fires: ${fields.expr}`
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err)
+    }
+    return
+  }
+  if (kind === "monthly") {
+    if (fields.day === undefined) return "monthly schedule requires day (1-31)"
+    if (!Number.isInteger(fields.day) || fields.day < 1 || fields.day > 31)
+      return `monthly day must be an integer 1-31: ${fields.day}`
+  }
+  if (kind === "weekly") {
+    if (!fields.days || fields.days.length === 0) return "weekly schedule requires days (1=Monday … 7=Sunday)"
+    if (fields.days.some((day) => !Number.isInteger(day) || day < 1 || day > 7))
+      return `weekly days must be integers 1-7: ${fields.days.join(",")}`
+  }
+  if (!fields.time) return `${kind} schedule requires time (HH:MM, local timezone)`
+  if (!parseTime(fields.time)) return `time must be HH:MM with 00-23 hours: ${fields.time}`
+}
+
+/** Build the stored spec from validated fields. */
+export function buildSpec(
+  kind: ScheduleKind,
+  fields: { time?: string; days?: number[]; day?: number; run_at?: string; seconds?: number; expr?: string },
+): ScheduleSpec {
+  if (kind === "once") return { kind, run_at: Date.parse(fields.run_at!) }
+  if (kind === "interval") return { kind, seconds: fields.seconds! }
+  if (kind === "cron") return { kind, expr: fields.expr!.trim() }
+  const time = parseTime(fields.time!)!.normalized
+  if (kind === "daily") return { kind, time }
+  if (kind === "weekly") return { kind, days: [...new Set(fields.days!)].sort((a, b) => a - b), time }
+  return { kind, day: fields.day!, time }
+}
+
+/** Map a spec to a 5-field cron expression (local timezone). */
+function toCron(
+  spec:
+    | { kind: "daily"; time: string }
+    | { kind: "weekly"; days: number[]; time: string }
+    | { kind: "monthly"; day: number; time: string },
+) {
+  const { hour, minute } = parseTime(spec.time)!
+  if (spec.kind === "daily") return `${minute} ${hour} * * *`
+  if (spec.kind === "weekly") {
+    // API uses 1=周一…7=周日; cron uses 0=Sunday (or 7). Map 7 → 0.
+    const dows = spec.days.map((day) => (day === 7 ? 0 : day)).join(",")
+    return `${minute} ${hour} * * ${dows}`
+  }
+  return `${minute} ${hour} ${spec.day} * *`
+}
+
+/** Next fire time for a spec strictly after `from`; undefined when done. */
+export function nextRun(spec: ScheduleSpec, from: number): number | undefined {
+  if (spec.kind === "once") return spec.run_at > from ? spec.run_at : undefined
+  if (spec.kind === "interval") return from + spec.seconds * 1000
+  if (spec.kind === "cron") return nextRunAt(spec.expr, from)
+  return nextRunAt(toCron(spec), from)
+}
+
+/** Plain-language summary for confirmations and list output. */
+export function describe(spec: ScheduleSpec): string {
+  if (spec.kind === "once") return `单次 ${new Date(spec.run_at).toLocaleString()}`
+  if (spec.kind === "daily") return `每天 ${spec.time}`
+  if (spec.kind === "weekly") return `每周${spec.days.map((day) => DAY_NAMES[day - 1]).join("、")} ${spec.time}`
+  if (spec.kind === "monthly") return `每月 ${spec.day} 号 ${spec.time}`
+  if (spec.kind === "interval") return `每 ${spec.seconds} 秒`
+  return `cron "${spec.expr}"`
+}
+
+// ---------------------------------------------------------------------------
+// Minimal 5-field cron engine (minute hour day-of-month month day-of-week),
+// evaluated in the local timezone with vixie-cron semantics: when both DOM
+// and DOW are restricted, a day matches when *either* field matches. Supports
 // `*`, `*/n`, `a`, `a-b`, `a-b/n` and comma lists. Names (MON/JAN), `L`/`W`/`?`
 // and seconds are intentionally not supported.
 
@@ -85,8 +211,8 @@ export function nextRunAt(expr: string, from: number): number | undefined {
   const cron = parse(expr)
   // Earliest possible match: the first minute boundary strictly after `from`.
   const date = new Date(Math.floor(from / 60000) * 60000 + 60000)
-  // Cap the search at 366 days so never-matching expressions terminate.
-  const cap = from + 366 * 24 * 60 * 60 * 1000
+  // Cap the search at 400 days so never-matching expressions terminate.
+  const cap = from + 400 * 24 * 60 * 60 * 1000
   while (date.getTime() <= cap) {
     if (!cron.month.has(date.getMonth() + 1)) {
       date.setDate(1)
@@ -109,62 +235,4 @@ export function nextRunAt(expr: string, from: number): number | undefined {
     return date.getTime()
   }
   return undefined
-}
-
-/** Next fire time for any schedule kind, strictly after `from`. */
-export function next(kind: ScheduleKind, schedule: string, from: number): number | undefined {
-  if (kind === "once") {
-    const at = Number(schedule)
-    return Number.isFinite(at) && at > from ? at : undefined
-  }
-  if (kind === "interval") {
-    const seconds = Number(schedule)
-    if (!Number.isInteger(seconds) || seconds < 1) throw new Error(`Invalid interval seconds: ${schedule}`)
-    return from + seconds * 1000
-  }
-  return nextRunAt(schedule, from)
-}
-
-/** Validate a schedule spec at creation time; returns an error message or undefined. */
-export function validateSpec(kind: ScheduleKind, schedule: string): string | undefined {
-  if (kind === "once") {
-    const at = Number(schedule)
-    if (!Number.isFinite(at) || at <= Date.now()) return `One-shot schedule must be a future epoch-ms timestamp: ${schedule}`
-    return
-  }
-  if (kind === "interval") {
-    const seconds = Number(schedule)
-    if (!Number.isInteger(seconds) || seconds < 60) return `Interval must be integer seconds >= 60: ${schedule}`
-    return
-  }
-  if (!nextRunAt(schedule, Date.now())) return `Cron expression never fires: ${schedule}`
-}
-
-const pad = (value: number) => value.toString().padStart(2, "0")
-
-/** Human-readable summary used for confirmations and tool output. */
-export function describe(expr: string): string {
-  const fields = expr.trim().split(/\s+/)
-  if (fields.length !== 5) return `cron "${expr}"`
-  const minute = fields[0]
-  const hour = fields[1]
-  const dom = fields[2]
-  const month = fields[3]
-  const dow = fields[4]
-  if (minute.startsWith("*/") && hour === "*" && dom === "*" && month === "*" && dow === "*")
-    return `every ${Number(minute.slice(2))} minutes`
-  if (hour.startsWith("*/") && dom === "*" && month === "*" && dow === "*" && /^\d+$/.test(minute))
-    return `every ${Number(hour.slice(2))} hours at :${pad(Number(minute))}`
-  if (dom === "*" && month === "*" && /^\d+$/.test(minute) && /^\d+$/.test(hour)) {
-    if (dow === "1-5") return `weekdays at ${Number(hour)}:${pad(Number(minute))}`
-    if (dow === "0,6" || dow === "6,0") return `weekends at ${Number(hour)}:${pad(Number(minute))}`
-    if (dow === "*") return `daily at ${Number(hour)}:${pad(Number(minute))}`
-  }
-  return `cron "${expr}"`
-}
-
-export function describeSchedule(kind: ScheduleKind, schedule: string) {
-  if (kind === "once") return `once at ${new Date(Number(schedule)).toLocaleString()}`
-  if (kind === "interval") return `every ${Number(schedule)} seconds`
-  return describe(schedule)
 }

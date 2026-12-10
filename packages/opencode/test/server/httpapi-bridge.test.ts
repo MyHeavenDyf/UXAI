@@ -281,18 +281,30 @@ describe("HttpApi server", () => {
       const created = await client.request("http://localhost/schedule", {
         method: "POST",
         headers,
-        body: JSON.stringify({ name: "parity", prompt: "say hi", schedule_kind: "interval", schedule: "3600" }),
+        body: JSON.stringify({
+          name: "parity",
+          prompt: "say hi",
+          schedule_kind: "weekly",
+          days: [1, 3, 5],
+          time: "09:30",
+        }),
       })
       expect(created.status).toBe(200)
-      const task = (await created.json()) as { id: string; status: string; next_run_at: number }
+      const task = (await created.json()) as {
+        id: string
+        status: string
+        next_run_at: number
+        schedule: { kind: string; days: number[]; time: string }
+      }
       expect(task.id.startsWith("sch_")).toBe(true)
       expect(task.status).toBe("enabled")
       expect(task.next_run_at).toBeGreaterThan(Date.now())
+      expect(task.schedule).toEqual({ kind: "weekly", days: [1, 3, 5], time: "09:30" })
 
       const invalid = await client.request("http://localhost/schedule", {
         method: "POST",
         headers,
-        body: JSON.stringify({ prompt: "too fast", schedule_kind: "interval", schedule: "5" }),
+        body: JSON.stringify({ prompt: "no time", schedule_kind: "daily" }),
       })
       expect(invalid.status).toBe(400)
 

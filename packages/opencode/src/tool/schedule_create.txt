@@ -1,20 +1,32 @@
 Create a scheduled task that runs a prompt automatically on a schedule, each time in a fresh headless session.
 
 When to use:
-- The user asks for something to happen periodically ("every morning check X", "hourly run the tests and report failures") or at a specific future time ("tomorrow at 9am do Y")
+- The user asks for something to happen on a schedule: "每天/每周/每月 ..." (daily / weekly / monthly), a specific one-shot time, or a custom recurrence
 
 When NOT to use:
 - One-off work that should happen right now — just do it yourself
 - Waiting on a condition you can poll yourself within this conversation
 
+CRITICAL — the user must state the schedule explicitly. Before calling this tool, you must know from the user:
+1. Which recurrence: daily, weekly, monthly (recommended), once (one-shot), interval, or cron (free-form)
+2. For daily/weekly/monthly: the time of day (time, "HH:MM", local timezone)
+3. For weekly: which day(s) of the week (days, 1=Monday … 7=Sunday)
+4. For monthly: which day of the month (day, 1-31; months lacking the day are skipped)
+5. For once: the exact future datetime (run_at, ISO 8601)
+6. For interval: the number of seconds (minimum 60). For cron: a 5-field expression
+
+If any of these is missing or ambiguous ("定期"、" sometime"、"每天" without a time), ASK the user first — never invent or default a schedule the user did not state.
+
 Schedule kinds:
-- "cron": standard 5-field cron expression in the user's local timezone (minute hour day-of-month month day-of-week), e.g. "*/5 * * * *" (every 5 minutes), "0 9 * * 1-5" (weekdays at 9am)
-- "interval": run every N seconds, minimum 60, e.g. "3600" for hourly
-- "once": run a single time at a future epoch-milliseconds timestamp
+- "daily": runs every day at `time` (local timezone)
+- "weekly": runs on `days` (1=Monday … 7=Sunday) at `time`
+- "monthly": runs on `day` (1-31) at `time`
+- "once": runs a single time at `run_at` (ISO 8601), then the task is kept as paused
+- "interval": free-form, runs every `seconds` (minimum 60)
+- "cron": free-form, 5-field expression (minute hour day-of-month month day-of-week) in the local timezone, e.g. "*/5 * * * *", "0 9 * * 1-5"
 
 Usage notes:
-1. The tool asks the user for confirmation with a plain-language summary before creating the task. Derive the schedule from what the user said; do not invent a frequency they did not mention.
+1. The tool asks the user for confirmation with a plain-language summary before creating the task.
 2. The stored prompt runs unattended in a fresh session with no access to this conversation. It must be fully self-contained: include exact paths, the commands to run, and exactly what to report back.
-3. Prefer off-round minutes for cron expressions (e.g. "7 9 * * *" instead of "0 9 * * *") to avoid fleet-wide spikes at exactly 9:00.
-4. Recurring tasks automatically expire after 30 days. One-shot tasks stop after their single run.
-5. Use schedule_list to show the user existing tasks, and schedule_delete to remove one.
+3. Auto-expiry: daily 90 days, weekly 182 days, monthly 365 days, interval 30 days, cron 90 days. One-shot tasks stop after their single run.
+4. Use schedule_list to show the user existing tasks, and schedule_delete to remove one.

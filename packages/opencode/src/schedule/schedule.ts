@@ -10,9 +10,10 @@ import { Effect, Layer, Context, Schema, Types } from "effect"
 import { desc, eq } from "drizzle-orm"
 import { zod } from "@/util/effect-zod"
 import { optionalOmitUndefined, withStatics } from "@/util/schema"
-import { next as nextOccurrence, validateSpec } from "./cron"
+import { type ScheduleSpec, buildSpec, describe, expiryFor, nextRun, validateSpec } from "./cron"
 import { ScheduleID, ScheduleRunID } from "./schema"
-import { ScheduleTaskTable, type ScheduleKind, type ScheduleSource, type ScheduleStatus } from "./schedule.sql"
+import { ScheduleTaskTable, type ScheduleSource, type ScheduleStatus } from "./schedule.sql"
+import type { ScheduleKind } from "./schedule.sql"
 
 export class InvalidError extends Schema.TaggedErrorClass<InvalidError>()("ScheduleInvalidError", {
   message: Schema.String,
@@ -26,13 +27,22 @@ export const Model = Schema.Struct({
   variant: Schema.optional(Schema.String),
 }).annotate({ identifier: "ScheduleModel" })
 
+export const ScheduleSpecSchema = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("once"), run_at: Schema.Number }),
+  Schema.Struct({ kind: Schema.Literal("daily"), time: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("weekly"), days: Schema.Array(Schema.Number), time: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("monthly"), day: Schema.Number, time: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("interval"), seconds: Schema.Number }),
+  Schema.Struct({ kind: Schema.Literal("cron"), expr: Schema.String }),
+]).annotate({ identifier: "ScheduleSpec" })
+
 export const Info = Schema.Struct({
   id: ScheduleID,
   directory: Schema.String,
   name: optionalOmitUndefined(Schema.NullOr(Schema.String)),
   prompt: Schema.String,
-  schedule_kind: Schema.Literals(["once", "interval", "cron"]),
-  schedule: Schema.String,
+  schedule_kind: Schema.Literals(["once", "daily", "weekly", "monthly", "interval", "cron"]),
+  schedule: ScheduleSpecSchema,
   timezone: optionalOmitUndefined(Schema.NullOr(Schema.String)),
   session_target: Schema.Literal("isolated"),
   source: Schema.Literals(["agent", "user"]),
@@ -52,11 +62,21 @@ export const Info = Schema.Struct({
   .pipe(withStatics((s) => ({ zod: zod(s) })))
 export type Info = Types.DeepMutable<Schema.Schema.Type<typeof Info>>
 
+// Explicit schedule fields: which ones are required depends on schedule_kind —
+// validateSpec enforces per-kind (time for daily/weekly/monthly, days for
+// weekly, day for monthly, run_at for once, seconds for interval, expr for
+// cron). Both the agent tool and the HTTP API surface these fields directly so
+// users must state them explicitly.
 export const CreateInput = Schema.Struct({
   name: Schema.optional(Schema.String),
   prompt: Schema.String,
-  schedule_kind: Schema.Literals(["once", "interval", "cron"]),
-  schedule: Schema.String,
+  schedule_kind: Schema.Literals(["once", "daily", "weekly", "monthly", "interval", "cron"]),
+  time: Schema.optional(Schema.String),
+  days: Schema.optional(Schema.mutable(Schema.Array(Schema.Number))),
+  day: Schema.optional(Schema.Number),
+  run_at: Schema.optional(Schema.String),
+  seconds: Schema.optional(Schema.Number),
+  expr: Schema.optional(Schema.String),
   agent: Schema.optional(Schema.String),
   model: Schema.optional(Model),
   timeout_ms: Schema.optional(Schema.Number),
@@ -177,14 +197,17 @@ export const HEADLESS_DENY: Permission.Ruleset = [
   { permission: "plan_exit", pattern: "*", action: "deny" },
 ]
 
-const EXPIRY_MS = 30 * 24 * 60 * 60 * 1000
 const DEFAULT_TIMEOUT_MS = 900_000
 
 /** Next fire time for a task after `from`; undefined when the task is done
- *  (one-shot) or its cron can never match again. */
+ *  (one-shot) or its schedule can never match again. */
 export function computeNextRun(row: TaskRow, from: number): number | undefined {
-  if (row.schedule_kind === "once") return undefined
-  return nextOccurrence(row.schedule_kind, row.schedule, from)
+  return nextRun(row.schedule, from)
+}
+
+/** Plain-language summary of a stored task's schedule. */
+export function describeTask(row: Pick<TaskRow, "schedule">): string {
+  return describe(row.schedule)
 }
 
 export interface Interface {
@@ -203,19 +226,20 @@ export const layer: Layer.Layer<Service, never, SyncEvent.Service> = Layer.effec
     const sync = yield* SyncEvent.Service
 
     const create = Effect.fn("Schedule.create")(function* (input: CreateInput) {
-      const problem = validateSpec(input.schedule_kind, input.schedule)
+      const problem = validateSpec(input.schedule_kind, input)
       if (problem) return yield* new InvalidError({ message: problem })
       const directory = yield* InstanceState.directory
       const now = Date.now()
-      const first = nextOccurrence(input.schedule_kind, input.schedule, now)
-      if (first === undefined) return yield* new InvalidError({ message: `Schedule never fires: ${input.schedule}` })
+      const spec = buildSpec(input.schedule_kind, input)
+      const first = nextRun(spec, now)
+      if (first === undefined) return yield* new InvalidError({ message: "Schedule never fires" })
       const info: Info = {
         id: ScheduleID.descending(),
         directory,
         name: input.name ?? input.prompt.slice(0, 60),
         prompt: input.prompt,
         schedule_kind: input.schedule_kind,
-        schedule: input.schedule,
+        schedule: spec,
         session_target: "isolated",
         source: input.source,
         source_session_id: input.source_session_id,
@@ -224,7 +248,7 @@ export const layer: Layer.Layer<Service, never, SyncEvent.Service> = Layer.effec
         model: input.model,
         status: "enabled",
         next_run_at: first,
-        expires_at: input.schedule_kind === "once" ? undefined : now + EXPIRY_MS,
+        expires_at: expiryFor(input.schedule_kind) === undefined ? undefined : now + expiryFor(input.schedule_kind)!,
         timeout_ms: input.timeout_ms ?? DEFAULT_TIMEOUT_MS,
         time_created: now,
         time_updated: now,

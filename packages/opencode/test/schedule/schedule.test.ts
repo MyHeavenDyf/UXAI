@@ -18,54 +18,97 @@ const row = (id: ScheduleID) =>
   Database.use((db) => db.select().from(ScheduleTaskTable).where(eq(ScheduleTaskTable.id, id)).get())
 
 describe("schedule", () => {
-  it.instance("create persists a cron task with future next run and 30-day expiry", () =>
+  it.instance("create persists a daily task with normalized spec and future next run", () =>
     Effect.gen(function* () {
       const svc = yield* Schedule.Service
       const info = yield* svc.create({
-        name: "check builds",
+        name: "daily build check",
         prompt: "run bun typecheck and report failures",
-        schedule_kind: "cron",
-        schedule: "*/5 * * * *",
+        schedule_kind: "daily",
+        time: "9:05",
         source: "user",
       })
       expect(info.id.startsWith("sch_")).toBe(true)
+      // 09:05 已过则顺延到明天;永远在未来
       expect(info.next_run_at).toBeGreaterThan(Date.now())
-      expect(info.expires_at).toBeGreaterThan(Date.now() + 29 * 24 * 60 * 60 * 1000)
+      expect(info.schedule).toEqual({ kind: "daily", time: "09:05" })
+      // daily 自动过期 90 天
+      expect(info.expires_at).toBeGreaterThan(Date.now() + 89 * 24 * 60 * 60 * 1000)
       expect(info.permission?.length).toBeGreaterThan(0)
 
       const stored = row(info.id)
       expect(stored?.prompt).toBe("run bun typecheck and report failures")
       expect(stored?.status).toBe("enabled")
-      expect(stored?.directory).toBe(info.directory)
+      expect(stored?.schedule).toEqual({ kind: "daily", time: "09:05" })
     }),
   )
 
-  it.instance("create rejects invalid specs with typed errors", () =>
+  it.instance("create supports weekly and monthly with explicit day fields", () =>
     Effect.gen(function* () {
       const svc = yield* Schedule.Service
-      const interval = yield* svc
-        .create({ prompt: "x", schedule_kind: "interval", schedule: "30", source: "user" })
-        .pipe(Effect.flip)
-      expect(interval instanceof Schedule.InvalidError).toBe(true)
-      expect(interval.message).toContain(">= 60")
+      const weekly = yield* svc.create({
+        prompt: "weekly report",
+        schedule_kind: "weekly",
+        days: [5, 1, 5],
+        time: "09:30",
+        source: "user",
+      })
+      expect(weekly.schedule).toEqual({ kind: "weekly", days: [1, 5], time: "09:30" })
+      expect(weekly.expires_at).toBeGreaterThan(Date.now() + 181 * 24 * 60 * 60 * 1000)
 
-      const once = yield* svc
-        .create({ prompt: "x", schedule_kind: "once", schedule: String(Date.now() - 1000), source: "user" })
-        .pipe(Effect.flip)
-      expect(once instanceof Schedule.InvalidError).toBe(true)
+      const monthly = yield* svc.create({
+        prompt: "monthly audit",
+        schedule_kind: "monthly",
+        day: 15,
+        time: "09:30",
+        source: "user",
+      })
+      expect(monthly.schedule).toEqual({ kind: "monthly", day: 15, time: "09:30" })
+      expect(monthly.expires_at).toBeGreaterThan(Date.now() + 364 * 24 * 60 * 60 * 1000)
+    }),
+  )
 
-      const cron = yield* svc
-        .create({ prompt: "x", schedule_kind: "cron", schedule: "0 0 30 2 *", source: "user" })
+  it.instance("create rejects incomplete or invalid specs with typed errors", () =>
+    Effect.gen(function* () {
+      const svc = yield* Schedule.Service
+      const missingTime = yield* svc
+        .create({ prompt: "x", schedule_kind: "daily", source: "user" })
         .pipe(Effect.flip)
-      expect(cron instanceof Schedule.InvalidError).toBe(true)
+      expect(missingTime instanceof Schedule.InvalidError).toBe(true)
+      expect(missingTime.message).toContain("requires time")
+
+      const missingDays = yield* svc
+        .create({ prompt: "x", schedule_kind: "weekly", time: "09:00", source: "user" })
+        .pipe(Effect.flip)
+      expect(missingDays.message).toContain("requires days")
+
+      const badDay = yield* svc
+        .create({ prompt: "x", schedule_kind: "monthly", day: 32, time: "09:00", source: "user" })
+        .pipe(Effect.flip)
+      expect(badDay.message).toContain("1-31")
+
+      const pastOnce = yield* svc
+        .create({ prompt: "x", schedule_kind: "once", run_at: "2020-01-01T09:00:00", source: "user" })
+        .pipe(Effect.flip)
+      expect(pastOnce.message).toContain("future")
+
+      const tooFast = yield* svc
+        .create({ prompt: "x", schedule_kind: "interval", seconds: 30, source: "user" })
+        .pipe(Effect.flip)
+      expect(tooFast.message).toContain(">= 60")
+
+      const neverCron = yield* svc
+        .create({ prompt: "x", schedule_kind: "cron", expr: "0 0 30 2 *", source: "user" })
+        .pipe(Effect.flip)
+      expect(neverCron.message).toContain("never fires")
     }),
   )
 
   it.instance("list returns tasks for the current directory only", () =>
     Effect.gen(function* () {
       const svc = yield* Schedule.Service
-      yield* svc.create({ prompt: "a", schedule_kind: "interval", schedule: "3600", source: "user" })
-      yield* svc.create({ prompt: "b", schedule_kind: "interval", schedule: "7200", source: "user" })
+      yield* svc.create({ prompt: "a", schedule_kind: "daily", time: "08:00", source: "user" })
+      yield* svc.create({ prompt: "b", schedule_kind: "weekly", days: [1], time: "09:00", source: "user" })
       const tasks = yield* svc.list()
       expect(tasks).toHaveLength(2)
       expect(tasks.every((task) => task.prompt === "a" || task.prompt === "b")).toBe(true)
@@ -77,8 +120,8 @@ describe("schedule", () => {
       const svc = yield* Schedule.Service
       const info = yield* svc.create({
         prompt: "a",
-        schedule_kind: "interval",
-        schedule: "3600",
+        schedule_kind: "daily",
+        time: "08:00",
         source: "user",
       })
       Database.use((db) =>
@@ -104,8 +147,8 @@ describe("schedule", () => {
       const svc = yield* Schedule.Service
       const info = yield* svc.create({
         prompt: "a",
-        schedule_kind: "interval",
-        schedule: "3600",
+        schedule_kind: "daily",
+        time: "08:00",
         source: "user",
       })
       yield* svc.pause({ id: info.id, reason: "expired" })

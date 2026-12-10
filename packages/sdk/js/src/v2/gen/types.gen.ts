@@ -794,6 +794,34 @@ export type Prompt = {
   agents?: Array<PromptAgentAttachment>
 }
 
+export type ScheduleSpec =
+  | {
+      kind: "once"
+      run_at: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    }
+  | {
+      kind: "daily"
+      time: string
+    }
+  | {
+      kind: "weekly"
+      days: Array<number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN">
+      time: string
+    }
+  | {
+      kind: "monthly"
+      day: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      time: string
+    }
+  | {
+      kind: "interval"
+      seconds: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    }
+  | {
+      kind: "cron"
+      expr: string
+    }
+
 export type ScheduleModel = {
   providerID: string
   modelID: string
@@ -805,8 +833,8 @@ export type ScheduleTask = {
   directory: string
   name?: string
   prompt: string
-  schedule_kind: "once" | "interval" | "cron"
-  schedule: string
+  schedule_kind: "once" | "daily" | "weekly" | "monthly" | "interval" | "cron"
+  schedule: ScheduleSpec
   timezone?: string
   session_target: "isolated"
   source: "agent" | "user"
@@ -1909,8 +1937,13 @@ export type WorkspaceUpgradeError = {
 export type ScheduleCreatePayload = {
   name?: string
   prompt: string
-  schedule_kind: "once" | "interval" | "cron"
-  schedule: string
+  schedule_kind: "once" | "daily" | "weekly" | "monthly" | "interval" | "cron"
+  time?: string
+  days?: Array<number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN">
+  day?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  run_at?: string
+  seconds?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  expr?: string
   agent?: string
   model?: ScheduleModel
   timeout_ms?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
@@ -1965,13 +1998,41 @@ export type Session9 = {
   pinned: boolean
 }
 
+export type ScheduleSpec1 =
+  | {
+      kind: "once"
+      run_at: number | "NaN" | "Infinity" | "-Infinity"
+    }
+  | {
+      kind: "daily"
+      time: string
+    }
+  | {
+      kind: "weekly"
+      days: Array<number | "NaN" | "Infinity" | "-Infinity">
+      time: string
+    }
+  | {
+      kind: "monthly"
+      day: number | "NaN" | "Infinity" | "-Infinity"
+      time: string
+    }
+  | {
+      kind: "interval"
+      seconds: number | "NaN" | "Infinity" | "-Infinity"
+    }
+  | {
+      kind: "cron"
+      expr: string
+    }
+
 export type ScheduleTask2 = {
   id: string
   directory: string
   name?: string
   prompt: string
-  schedule_kind: "once" | "interval" | "cron"
-  schedule: string
+  schedule_kind: "once" | "daily" | "weekly" | "monthly" | "interval" | "cron"
+  schedule: ScheduleSpec1
   timezone?: string
   session_target: "isolated"
   source: "agent" | "user"
