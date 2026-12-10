@@ -4,11 +4,12 @@ import { Dialog } from "@opencode-ai/ui/dialog"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { showToast } from "@opencode-ai/ui/toast"
 
-// 新建定时任务对话框:重复频率 + 按频率显隐的显式字段(时间/星期/几号/单次时间/间隔/表达式),
+// 新建定时任务对话框(基础样式):标签列 + 控件列的横向表单。
+// 重复频率 + 按频率显隐的显式字段(时间/星期/几号/单次时间/间隔/表达式),
 // 缺必填字段由服务端 400 校验并回显错误信息。
 const KINDS = [
-  { value: "daily", label: "每天" },
   { value: "weekly", label: "每周" },
+  { value: "daily", label: "每天" },
   { value: "monthly", label: "每月" },
   { value: "once", label: "单次" },
   { value: "interval", label: "间隔" },
@@ -18,13 +19,25 @@ const KINDS = [
 const DAY_LABELS = ["一", "二", "三", "四", "五", "六", "日"]
 
 const inputStyle = "w-full px-3 py-2 text-xs rounded-lg border border-black/10 outline-none focus:border-[#0A59F7] transition-colors"
-const labelStyle = "text-xs font-medium"
-const fieldGap = "flex flex-col gap-4"
+const rowClass = "grid grid-cols-[84px_minmax(0,1fr)] gap-4 items-start"
+const labelClass = "text-xs pt-[9px] select-none"
+const labelStyle = { color: "rgba(0,0,0,0.6)", "line-height": "20px" } as const
+
+function FieldLabel(props: { text: string; required?: boolean }) {
+  return (
+    <span class={labelClass} style={labelStyle}>
+      {props.text}
+      <Show when={props.required}>
+        <span style={{ color: "#DC2626", "margin-left": "2px" }}>*</span>
+      </Show>
+    </span>
+  )
+}
 
 export const ScheduleCreateDialog: Component<{ directory: string; onCreated: () => void }> = (props) => {
   const dialog = useDialog()
   const globalSDK = useGlobalSDK()
-  const [kind, setKind] = createSignal<(typeof KINDS)[number]["value"]>("daily")
+  const [kind, setKind] = createSignal<(typeof KINDS)[number]["value"]>("weekly")
   const [name, setName] = createSignal("")
   const [prompt, setPrompt] = createSignal("")
   const [time, setTime] = createSignal("09:30")
@@ -70,33 +83,33 @@ export const ScheduleCreateDialog: Component<{ directory: string; onCreated: () 
 
   return (
     <Dialog title="新建定时任务">
-      <div class={`w-[420px] max-w-full ${fieldGap}`}>
-        <div class="flex flex-col gap-1.5">
-          <span class={labelStyle}>任务名称(可选)</span>
+      <div class="w-full flex flex-col gap-4 px-1 py-1">
+        <div class={rowClass}>
+          <FieldLabel text="任务名称" />
           <input class={inputStyle} placeholder="例如:每周构建检查" value={name()} onInput={(e) => setName(e.currentTarget.value)} />
         </div>
 
-        <div class="flex flex-col gap-1.5">
-          <span class={labelStyle}>执行内容 *</span>
+        <div class={rowClass}>
+          <FieldLabel text="执行内容" required />
           <textarea
-            class={`${inputStyle} h-[80px] resize-none`}
-            placeholder="要执行的 prompt。到点在无人值守的新会话中运行,请写清楚:路径、命令、汇报什么"
+            class={`${inputStyle} h-[72px] resize-none`}
+            placeholder="到点在无人值守的新会话中运行,请写清楚:路径、命令、汇报什么"
             value={prompt()}
             onInput={(e) => setPrompt(e.currentTarget.value)}
           />
         </div>
 
-        <div class="flex flex-col gap-1.5">
-          <span class={labelStyle}>重复频率 *</span>
-          <div class="flex gap-1.5 flex-wrap">
+        <div class={rowClass}>
+          <FieldLabel text="重复频率" required />
+          <div class="flex gap-1.5 flex-wrap pt-[2px]">
             <For each={KINDS}>
               {(item) => (
                 <button
                   type="button"
-                  class="px-3 py-1.5 text-xs rounded-lg transition-colors"
+                  class="px-3 h-[30px] text-xs rounded-lg transition-colors"
                   style={{
-                    background: kind() === item.value ? "rgba(10, 89, 247, 0.08)" : "rgba(0,0,0,0.04)",
-                    color: kind() === item.value ? "#0A59F7" : "rgba(0,0,0,0.7)",
+                    background: kind() === item.value ? "#0A59F7" : "rgba(0,0,0,0.04)",
+                    color: kind() === item.value ? "#ffffff" : "rgba(0,0,0,0.7)",
                     "font-weight": kind() === item.value ? 500 : 400,
                   }}
                   onClick={() => setKind(item.value)}
@@ -109,24 +122,29 @@ export const ScheduleCreateDialog: Component<{ directory: string; onCreated: () 
         </div>
 
         <Show when={kind() === "daily" || kind() === "weekly" || kind() === "monthly"}>
-          <div class="flex flex-col gap-1.5">
-            <span class={labelStyle}>执行时间(本地时区)*</span>
-            <input type="time" class={inputStyle} value={time()} onInput={(e) => setTime(e.currentTarget.value)} />
+          <div class={rowClass}>
+            <FieldLabel text="执行时间" required />
+            <div class="flex items-center gap-2">
+              <input type="time" class={inputStyle} value={time()} onInput={(e) => setTime(e.currentTarget.value)} />
+              <span class="text-xs shrink-0" style={labelStyle}>
+                本地时区
+              </span>
+            </div>
           </div>
         </Show>
 
         <Show when={kind() === "weekly"}>
-          <div class="flex flex-col gap-1.5">
-            <span class={labelStyle}>星期 *</span>
-            <div class="flex gap-1.5 flex-wrap">
+          <div class={rowClass}>
+            <FieldLabel text="星期" required />
+            <div class="flex gap-1.5 pt-[2px]">
               <For each={[1, 2, 3, 4, 5, 6, 7]}>
                 {(value) => (
                   <button
                     type="button"
-                    class="size-7 text-xs rounded-lg transition-colors"
+                    class="size-[30px] text-xs rounded-lg transition-colors"
                     style={{
-                      background: days().includes(value) ? "rgba(10, 89, 247, 0.08)" : "rgba(0,0,0,0.04)",
-                      color: days().includes(value) ? "#0A59F7" : "rgba(0,0,0,0.7)",
+                      background: days().includes(value) ? "#0A59F7" : "rgba(0,0,0,0.04)",
+                      color: days().includes(value) ? "#ffffff" : "rgba(0,0,0,0.7)",
                       "font-weight": days().includes(value) ? 500 : 400,
                     }}
                     onClick={() => toggleDay(value)}
@@ -140,43 +158,58 @@ export const ScheduleCreateDialog: Component<{ directory: string; onCreated: () 
         </Show>
 
         <Show when={kind() === "monthly"}>
-          <div class="flex flex-col gap-1.5">
-            <span class={labelStyle}>每月几号(短月缺该日自动跳过)*</span>
-            <input
-              type="number"
-              min={1}
-              max={31}
-              class={inputStyle}
-              value={day()}
-              onInput={(e) => setDay(Number(e.currentTarget.value))}
-            />
+          <div class={rowClass}>
+            <FieldLabel text="每月几号" required />
+            <div class="flex items-center gap-2">
+              <input
+                type="number"
+                min={1}
+                max={31}
+                class={inputStyle}
+                value={day()}
+                onInput={(e) => setDay(Number(e.currentTarget.value))}
+              />
+              <span class="text-xs shrink-0" style={labelStyle}>
+                短月缺该日自动跳过
+              </span>
+            </div>
           </div>
         </Show>
 
         <Show when={kind() === "once"}>
-          <div class="flex flex-col gap-1.5">
-            <span class={labelStyle}>执行时间(须为未来时间)*</span>
-            <input type="datetime-local" class={inputStyle} value={runAt()} onInput={(e) => setRunAt(e.currentTarget.value)} />
+          <div class={rowClass}>
+            <FieldLabel text="执行时间" required />
+            <div class="flex items-center gap-2">
+              <input type="datetime-local" class={inputStyle} value={runAt()} onInput={(e) => setRunAt(e.currentTarget.value)} />
+              <span class="text-xs shrink-0" style={labelStyle}>
+                须为未来时间
+              </span>
+            </div>
           </div>
         </Show>
 
         <Show when={kind() === "interval"}>
-          <div class="flex flex-col gap-1.5">
-            <span class={labelStyle}>间隔秒数(最小 60)*</span>
-            <input
-              type="number"
-              min={60}
-              class={inputStyle}
-              value={seconds()}
-              onInput={(e) => setSeconds(Number(e.currentTarget.value))}
-            />
+          <div class={rowClass}>
+            <FieldLabel text="间隔秒数" required />
+            <div class="flex items-center gap-2">
+              <input
+                type="number"
+                min={60}
+                class={inputStyle}
+                value={seconds()}
+                onInput={(e) => setSeconds(Number(e.currentTarget.value))}
+              />
+              <span class="text-xs shrink-0" style={labelStyle}>
+                最小 60
+              </span>
+            </div>
           </div>
         </Show>
 
         <Show when={kind() === "cron"}>
-          <div class="flex flex-col gap-1.5">
-            <span class={labelStyle}>Cron 表达式(分 时 日 月 周,本地时区)*</span>
-            <input class={inputStyle} value={expr()} onInput={(e) => setExpr(e.currentTarget.value)} />
+          <div class={rowClass}>
+            <FieldLabel text="Cron 表达式" required />
+            <input class={inputStyle} placeholder="分 时 日 月 周" value={expr()} onInput={(e) => setExpr(e.currentTarget.value)} />
           </div>
         </Show>
 
@@ -187,12 +220,12 @@ export const ScheduleCreateDialog: Component<{ directory: string; onCreated: () 
         </Show>
 
         <div class="flex justify-end gap-2 pt-1">
-          <button type="button" class="px-3 py-1.5 text-xs rounded-lg" style={{ background: "rgba(0,0,0,0.04)" }} onClick={() => dialog.close()}>
+          <button type="button" class="px-3 h-[30px] text-xs rounded-lg" style={{ background: "rgba(0,0,0,0.04)" }} onClick={() => dialog.close()}>
             取消
           </button>
           <button
             type="button"
-            class="px-3 py-1.5 text-xs font-medium rounded-lg transition-colors disabled:opacity-50"
+            class="px-3 h-[30px] text-xs font-medium rounded-lg transition-colors disabled:opacity-50"
             style={{ background: "#0A59F7", color: "#fff" }}
             disabled={!prompt().trim() || submitting()}
             onClick={() => void submit()}
