@@ -25,3 +25,18 @@ export function hasExecutableScript(html: string): boolean {
   }
   return false
 }
+
+/**
+ * 判定 iframe 渲染后的 body 是否偏离源码。
+ *
+ * 调用方需先 cleanBridgeContent(snapshot) 清掉 data-od-* 痕迹再传入。
+ */
+export function renderedDiffersFromSource(sourceHtml: string, snapshotHtml: string): boolean {
+  return parseBodyHtml(sourceHtml) !== parseBodyHtml(snapshotHtml)
+}
+
+function parseBodyHtml(html: string): string {
+  if (!html) return ''
+  const doc = new DOMParser().parseFromString(html, 'text/html')
+  return doc.body ? doc.body.innerHTML : ''
+}
