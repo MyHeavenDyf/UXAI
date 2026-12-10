@@ -17,6 +17,7 @@ import PROMPT_OCTO_INSIGHT from "./prompt/octo_insight.txt"
 import PROMPT_INSIGHT_READER from "./prompt/insight_reader.txt"
 import PROMPT_OCTO_MAKE from "./prompt/octo_make.txt"
 import PROMPT_OCTO_DESIGN from "./prompt/octo_design.txt"
+import PROMPT_CRITIC_BATCH from "./prompt/critic_batch.txt"
 import PROMPT_OCTO_CODE from "./prompt/octo_code.txt"
 import PROMPT_OCTO_STUDIO from "./prompt/octo_studio.txt"
 import PROMPT_OCTO_PATTERN_INTENT from "./prompt/octo_pattern_intent.txt"
@@ -137,7 +138,8 @@ export const layer = Layer.effect(
           // 「最后匹配规则 pattern === "*" 且 deny」时隐藏工具,故本条不会关掉其他 agent 的 task 本身。
           // plan 同理:上游 plan agent 是 CLI 主会话模式,mode 改 "all" 接入 octo_make 路由后,
           // 只允许路由显式 allow,不进其他 agent 的候选清单。
-          task: { insight_reader: "deny", plan: "deny" },
+          // critic_batch 同理(SPEC-DES-012):只给 octo_design 派 DMG 深评批次,不进 general 等的候选。
+          task: { insight_reader: "deny", plan: "deny", critic_batch: "deny" },
           external_directory: {
             "*": "ask",
             ...Object.fromEntries(whitelistedDirs.map((dir) => [dir, "allow"])),
@@ -418,7 +420,9 @@ export const layer = Layer.effect(
                   "*": "ask",
                   "**/.config/octo/skill/**": "allow",
                 },
-                task: "deny",
+                // SPEC-DES-012:只放行 DMG 深评批次子代理;同一条回复里的多个 task 并发执行。
+                // 候选收敛同 octo_make(findLast 语义,allow 必须排在 "*": "deny" 之后,勿调换顺序)
+                task: { "*": "deny", critic_batch: "allow" },
                 todowrite: "deny",
                 websearch: "deny",
                 jimeng_image_generate: "deny",
@@ -438,6 +442,43 @@ export const layer = Layer.effect(
             hidden: true,
             skills: ["html-prototype"],
             mcp: ["pixso"],
+          },
+          // SPEC-DES-012:DMG 深评的一批 —— 读 skill 生成的自包含批次文件(deep-batches/batch-N.md)
+          // 和其中列的截图,按文件里的规则审,把结果写到 deep/deep-N.json。价值是并发 + 每批独立上下文。
+          // 工具面白名单:只读三件套 + 唯一一个结果文件的写权限;不给 bash(retrieve.mjs 是可选步骤,
+          // 判例已在批次文件内)、task(最末一层)、skill、question 及其余默认放行的工具。
+          critic_batch: {
+            name: "critic_batch",
+            description:
+              "执行 DMG 评审的一批深评——读给定的批次文件和其中列出的截图，按文件里的规则审查，把结果 JSON 写到文件指定的位置。任务里须给出批次文件的绝对路径。",
+            prompt: PROMPT_CRITIC_BATCH,
+            permission: Permission.merge(
+              defaults,
+              Permission.fromConfig({
+                "*": "deny",
+                read: "allow",
+                glob: "allow",
+                grep: "allow",
+                // write/edit/apply_patch 共用 "edit" 权限键;pattern 是相对 worktree 的路径
+                // (worktree 外或非 git 目录时为长相对路径/绝对路径,Wildcard 的 * 跨 /,两条都能覆盖)。
+                // 第二条兜底「快检输出目录就是 worktree 根」时的 deep/deep-N.json。
+                edit: {
+                  "*": "deny",
+                  "**/deep/deep-*.json": "allow",
+                  "deep/deep-*.json": "allow",
+                },
+                // "*": "deny" 会连带关掉 external_directory,按 defaults 原样补回(同 explore)
+                external_directory: {
+                  "*": "ask",
+                  ...Object.fromEntries(whitelistedDirs.map((dir) => [dir, "allow"])),
+                },
+              }),
+              user,
+            ),
+            options: {},
+            mode: "subagent",
+            native: false,
+            hidden: true,
           },
           octo_code: {
             name: "octo_code",
