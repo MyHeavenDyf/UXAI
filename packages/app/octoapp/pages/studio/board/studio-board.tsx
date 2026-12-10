@@ -20,7 +20,6 @@ import {
   type BoardSettings,
   type BoardReference,
   BoardSnapshot,
-  BoardDraft,
   BOARD_MIN_ZOOM,
   BOARD_MAX_ZOOM,
   BOARD_UPSCALE_PROMPT,
@@ -1469,111 +1468,6 @@ export default function StudioBoard(props: {
         if (!disposed) setState("assetsLoading", false)
       })
   }
-  const material = createMemo(() => {
-    const source = selected()
-    if (!source || source.kind !== "image" || (!source.uploadedImage && !source.mediaSource)) return
-    const card = newBoardCard(source.id, "image", source.position)
-    card.draft.settings.styleModel = defaultStudioStyleModel(studioPermissionState.seedream)
-    card.draft = source.continuation ?? card.draft
-    return card
-  })
-  const materialReferences = createMemo(() => {
-    const source = selected()
-    const ref = source && boardCardMediaRef(source)
-    const image = source && boardDisplayedMedia(source, state.results)
-    return source && ref && image
-      ? [
-          {
-            sourceID: source.id,
-            generationID: ref.generationID,
-            mediaID: ref.mediaID,
-            title: source.title,
-            image: image.remoteUrl ?? image.url,
-            role: "reference" as const,
-          },
-          ...(material()?.draft.assets ?? []).map((asset) => ({
-            sourceID: `upload:${asset.id}`,
-            generationID: "",
-            mediaID: asset.id,
-            title: asset.name,
-            image: asset.url,
-            role: asset.role,
-          })),
-        ]
-      : []
-  })
-  function materialDraft(draft: BoardCard["draft"]) {
-    const source = selected()
-    if (source && material() && !editingBlocked(source)) editCard(source.id, { continuation: draft })
-  }
-  async function uploadMaterial(files: File[]) {
-    const source = selected()
-    if (!source || !material() || !files.length || busy() || awaitingRecovery()) return
-    const draft = BoardDraft.parse(material()!.draft)
-    if (draft.assets.length + files.length + 1 > referenceImageLimit(draft.settings.styleModel)) {
-      notify("参考图数量超过模型上限")
-      return
-    }
-    const error = boardImageUploadError(files, 0)
-    if (error) {
-      notify(error)
-      return
-    }
-    setState("uploadingImages", true)
-    await enqueueWrite(async () => {
-      const sessionID = props.demo ? undefined : await ensureSession()
-      const assets = await Promise.all(
-        files.map(async (file) => {
-          const image = await prepareBoardImageUpload(file)
-          const response = props.demo
-            ? { path: image.url }
-            : await request<{ path: string }>("/artifact/upload", "POST", {
-                sessionId: sessionID,
-                filename: `board-${image.id}.${image.mime === "image/jpeg" ? "jpg" : image.mime === "image/webp" ? "webp" : "png"}`,
-                content: image.url.slice(image.url.indexOf(",") + 1),
-              })
-          if (!response.path) throw new Error("上传失败")
-          return { id: image.id, name: image.name, url: response.path, role: "reference" as const }
-        }),
-      )
-      if (disposed) return
-      editCard(source.id, { continuation: { ...draft, assets: [...draft.assets, ...assets] } })
-    })
-      .catch((error: unknown) => notify(boardErrorMessage(error)))
-      .finally(() => {
-        if (!disposed) setState("uploadingImages", false)
-      })
-  }
-  function continueMaterial() {
-    const source = selected()
-    const input = material()
-    if (
-      !source ||
-      !input ||
-      busy() ||
-      awaitingRecovery() ||
-      state.saveError ||
-      state.document.cards.length >= BOARD_CARD_LIMIT
-    )
-      return
-    const error = boardGenerationError("image", { ...input.draft, references: materialReferences() })
-    if (error) {
-      notify(error)
-      return
-    }
-    const before = boardDocumentSnapshot(state.document)
-    const card = newBoardCard(crypto.randomUUID(), "image", nextCardPosition(source))
-    card.draft = BoardDraft.parse(input.draft)
-    setState("document", "cards", (cards) => [...cards, card])
-    mountCard(card)
-    if (!connect(source.id, card.id, "reference", undefined, false)) {
-      removeCard(card.id, false)
-      return
-    }
-    remember(before)
-    focusCreatedCard(card)
-    void generate(card.id)
-  }
   function updateAnchor() {
     cancelAnimationFrame(frame)
     frame = requestAnimationFrame(() => {
@@ -2157,7 +2051,7 @@ export default function StudioBoard(props: {
       position: {
         name: position,
         args: {
-          dx: position === "left" ? -2 : 2,
+          dx: position === "left" ? -21 : 21,
         },
       },
       markup: [
@@ -2166,7 +2060,7 @@ export default function StudioBoard(props: {
       ],
       attrs: {
         circle: {
-          r: 11,
+          r: 13,
           magnet: position === "left" ? "passive" : false,
           stroke: "#e1e1e1",
           strokeWidth: 1,
@@ -4352,85 +4246,6 @@ export default function StudioBoard(props: {
             onUpload={uploadVideoFiles}
             onGenerate={generateVideo}
             onError={notify}
-            onRetryPermission={props.onRetryPermission}
-          />
-        )}
-      </Show>
-      {/* Keep card identity stable while popup cleanup commits its local inputs. */}
-      <Show
-        when={
-          material() &&
-          selected() &&
-          !state.resultsCardID &&
-          !state.video &&
-          !state.inpaint &&
-          !state.outpaint &&
-          !state.upscaleCardID &&
-          !state.cutoutCardID
-            ? selected()
-            : undefined
-        }
-        keyed
-      >
-        {(source) => (
-          <StudioBoardComposer
-            card={material()!}
-            document={state.document}
-            references={materialReferences()}
-            anchor={state.anchor}
-            hidden={state.draggingCard}
-            blocked={editingBlocked(source)}
-            canGenerate={
-              !!material()?.draft.prompt.trim() && !busy() && !state.saveError && materialReferences().length > 0
-            }
-            menusBlocked={awaitingRecovery()}
-            menuTab={state.menuTab}
-            showMentionEntry={isSeedreamStyleModel(material()!.draft.settings.styleModel)}
-            demo={props.demo}
-            mediaURL={mediaURL}
-            elements={{
-              composer: (element) => {
-                composer = element
-                updateAnchor()
-              },
-              uploadInput: (element) => {
-                uploadInput = element
-              },
-              dropdown: (element) => {
-                dropdown = element
-              },
-              menuButton: (tab, element) => menuButtons.set(tab, element),
-            }}
-            onUpload={(files) => void uploadMaterial(files)}
-            onDropUpload={(files) => void uploadMaterial(files)}
-            onPickUpload={pickUpload}
-            onSwapFrames={() => {}}
-            onRemoveReference={(reference) => {
-              if (reference.sourceID === source.id) {
-                notify("此素材是续创来源，将保留为参考图")
-                return
-              }
-              materialDraft({
-                ...material()!.draft,
-                assets: material()!.draft.assets.filter((asset) => asset.id !== reference.mediaID),
-              })
-            }}
-            onPrompt={(prompt) => materialDraft({ ...material()!.draft, prompt })}
-            onMenuTab={(tab) => setState("menuTab", tab)}
-            onStyleModel={(styleModel) => {
-              materialDraft({
-                ...material()!.draft,
-                settings: normalizeBoardSettings({ ...material()!.draft.settings, styleModel }),
-              })
-              setState("menuTab", "")
-            }}
-            onSetting={(key, value) =>
-              materialDraft({ ...material()!.draft, settings: { ...material()!.draft.settings, [key]: value } })
-            }
-            onMention={(index) =>
-              materialDraft({ ...material()!.draft, prompt: `${material()!.draft.prompt} @参考图${index + 1} ` })
-            }
-            onGenerate={continueMaterial}
             onRetryPermission={props.onRetryPermission}
           />
         )}

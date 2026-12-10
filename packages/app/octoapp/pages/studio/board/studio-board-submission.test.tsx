@@ -462,7 +462,7 @@ test("homepage reference upload failure can retry without duplicating the sessio
   } finally { value.dispose() }
 })
 
-test.each([1, 10])("uploading %s images creates persistent independent cards without generation and exposes continuation editing", async (count) => {
+test.each([1, 10])("uploading %s images creates persistent independent cards without generation or an input area", async (count) => {
   const originalImage = Object.getOwnPropertyDescriptor(globalThis, "Image")!
   const NativeImage = globalThis.Image
   // Happy DOM does not decode image data; exercise file reading, upload and card registration with decoded dimensions.
@@ -500,7 +500,7 @@ test.each([1, 10])("uploading %s images creates persistent independent cards wit
       expect(card.currentGenerationID).toBeUndefined()
     })
     expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(count)
-    expect(!!value.container.querySelector(".studio-board-composer")).toBe(true)
+    expect(!!value.container.querySelector(".studio-board-composer")).toBe(false)
     expect(button(value.container, "再次生成").disabled).toBe(true)
     expect(button(value.container, "下载").disabled).toBe(false)
     expect(value.container.querySelector(".studio-board-card footer button")).toBeNull()
@@ -511,7 +511,7 @@ test.each([1, 10])("uploading %s images creates persistent independent cards wit
     const node = value.container.querySelector(`[data-cell-id="${uploadedID}"]`)!
     node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
     node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
-    expect(!!value.container.querySelector(".studio-board-composer")).toBe(true)
+    expect(!!value.container.querySelector(".studio-board-composer")).toBe(false)
     expect(button(value.container, "再次生成").disabled).toBe(true)
     button(value.container, "新建图片卡片").click()
     expect(value.container.querySelector(".studio-board-composer")).not.toBeNull()
@@ -785,7 +785,7 @@ test.each(["image", "video"] as const)(
       await Bun.sleep(30)
       expect(node.querySelector("foreignObject")?.getAttribute("width")).toBe("300")
       expect(Number(node.querySelector("foreignObject")?.getAttribute("height"))).toBeCloseTo(800 * (300 / 1200))
-      expect(node.querySelector(".x6-port-input")?.getAttribute("transform")).toBe("matrix(1,0,0,1,-2,100)")
+      expect(node.querySelector(".x6-port-input")?.getAttribute("transform")).toBe("matrix(1,0,0,1,-21,100)")
       const cover = (index: number) => {
         node.querySelector<HTMLButtonElement>("footer button")!.click()
         const figure = value.container.querySelectorAll<HTMLElement>(".studio-board-results figure")[index]
@@ -2244,7 +2244,7 @@ test("extracted card views keep one composer across selection, then dispose a re
     const article = first.querySelector("article")!
     expect(first.querySelector("foreignObject")?.getAttribute("width")).toBe("300")
     expect(first.querySelector("foreignObject")?.getAttribute("height")).toBe("300")
-    expect(first.querySelector(".x6-port-input")?.getAttribute("transform")).toBe("matrix(1,0,0,1,-2,150)")
+    expect(first.querySelector(".x6-port-input")?.getAttribute("transform")).toBe("matrix(1,0,0,1,-21,150)")
     const selectCard = (title: string) => {
       const node = Array.from(value.container.querySelectorAll(".studio-board-card"))
         .find((card) => card.getAttribute("aria-label") === title)!
@@ -2567,7 +2567,7 @@ test("video input modes share ordinary upload controls, preserve separate materi
     expect(video.querySelector("foreignObject")?.getAttribute("width")).toBe("300")
     expect(video.querySelector("foreignObject")?.getAttribute("height")).toBe("300")
     expect(video.querySelector(".x6-port-output")).toBeNull()
-    expect(video.querySelector(".x6-port-input circle")?.getAttribute("r")).toBe("11")
+    expect(video.querySelector(".x6-port-input circle")?.getAttribute("r")).toBe("13")
     expect(video.querySelector(".x6-port-input circle")?.getAttribute("stroke")).toBe("#e1e1e1")
     const select = () => {
       const node = value.container.querySelector('.studio-board-card[aria-label="视频"]')!.closest(".x6-node")!
@@ -3898,7 +3898,7 @@ test.each([
           // Cancelling a transient expansion must leave the original card untouched.
           button(value.container, "取消").click()
           expect(value.container.querySelector(".studio-board-outpaint-stage")).toBeNull()
-          expect(!!value.container.querySelector(".studio-board-composer")).toBe(true)
+          expect(!!value.container.querySelector(".studio-board-composer")).toBe(scenario !== "uploaded")
           button(value.container, "扩图").click()
           await Bun.sleep(20)
           button(value.container, "1:1").click()
@@ -4005,7 +4005,9 @@ test.each([
       expect(value.container.querySelector(".studio-board-composer")).toBeNull()
       node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
       node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
-      expect(value.container.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe(scenario === "uploaded" ? "" : source.draft.prompt)
+      expect(value.container.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe(
+        scenario === "uploaded" ? undefined : source.draft.prompt,
+      )
       const restored = { ...options, reject: undefined, document: structuredClone(value.stored.document), revision: value.stored.revision }
       value.dispose()
       value = await setup(restored)
@@ -4399,7 +4401,7 @@ test("the editor retains exactly thirty undo operations within the current open 
   } finally { value.dispose() }
 }, 15000)
 
-test("history extraction creates a read-only result asset and selecting it opens continuation editing", async () => {
+test("history extraction creates a read-only result asset without an input area", async () => {
   const source = newBoardCard("extract-source", "image")
   source.cover = { generationID: "extract-task", mediaID: "extract-image" }
   source.taskLinks = [{ generationID: "extract-task", submissionID: "submitted", visible: true,
@@ -4423,7 +4425,7 @@ test("history extraction creates a read-only result asset and selecting it opens
     const extracted = value.container.querySelector(`[data-cell-id="${asset.id}"]`)!
     extracted.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
     extracted.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
-    expect(!!value.container.querySelector(".studio-board-composer")).toBe(true)
+    expect(!!value.container.querySelector(".studio-board-composer")).toBe(false)
     expect(button(value.container, "再次生成").disabled).toBe(true)
     expect(value.requests).toHaveLength(0)
   } finally { value.dispose() }

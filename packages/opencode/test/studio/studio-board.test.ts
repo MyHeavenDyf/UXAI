@@ -518,7 +518,7 @@ test.each(["firstFrame", "lastFrame"] as const)(
   },
 )
 
-test("video mode changes save inactive frame edges and validate only active references", async () => {
+test("video mode changes carry frame edges into references and restore their roles", async () => {
   await using dir = await tmpdir()
   await provideTestInstance({
     directory: dir.path,
@@ -547,15 +547,31 @@ test("video mode changes save inactive frame edges and validate only active refe
       board.document.cards[1].draft.settings.videoInputMode = "multi-reference"
       const saved = saveBoard(id, board.revision, board.document)
       expect(saved.document.draftEdges).toHaveLength(1)
-      const snapshot = { prompt: target.draft.prompt, settings: saved.document.cards[1].draft.settings, references: [] }
-      expect(() =>
+      const reference = {
+        sourceID: source.id,
+        generationID: "source-task",
+        mediaID: "image-1",
+        title: source.title,
+        image: "https://example.test/image.png",
+        role: "reference" as const,
+      }
+      const snapshot = { prompt: target.draft.prompt, settings: saved.document.cards[1].draft.settings, references: [reference] }
+      expect(
         validateBoardSubmission(id, {
           cardID: target.id,
           submissionID: crypto.randomUUID(),
           revision: saved.revision,
           snapshot,
+        }).input.snapshot.references,
+      ).toEqual([reference])
+      expect(() =>
+        validateBoardSubmission(id, {
+          cardID: target.id,
+          submissionID: crypto.randomUUID(),
+          revision: saved.revision,
+          snapshot: { ...snapshot, references: [] },
         }),
-      ).not.toThrow()
+      ).toThrow("参考图已变化")
       saved.document.cards[1].draft.settings.videoInputMode = "first-last-frame"
       const restored = saveBoard(id, saved.revision, saved.document)
       expect(boardDraftReferences(restored.document, target.id, () => "https://example.test/image.png")).toMatchObject([
@@ -1471,9 +1487,7 @@ test("copied generation cards keep initial media without importing its task hist
     const document = { ...emptyBoard(), cards: [card] }
     saveBoard(id, 0, document)
     const submission = { cardID: card.id, revision: 1, submissionID: crypto.randomUUID(),
-      snapshot: { prompt: card.draft.prompt, settings: card.draft.settings, references: [{
-        ...card.initialMedia, sourceID: card.id, title: card.title,
-      }] } }
+      snapshot: { prompt: card.draft.prompt, settings: card.draft.settings, references: [] } }
     expect(validateBoardSubmission(id, submission).card.taskLinks).toEqual([])
     task(id, "own-task", "succeeded")
     attachBoardGeneration(id, submission, "own-task")
@@ -1485,7 +1499,7 @@ test("copied generation cards keep initial media without importing its task hist
 })
 
 
-test("current-image continuation validates the displayed media and persists explicit text-only drafts", async () => {
+test("image drafts do not auto-reference the displayed media and persist explicit text-only drafts", async () => {
   await using dir = await tmpdir()
   await provideTestInstance({ directory: dir.path, fn: async () => {
     const id = session("board")
@@ -1502,14 +1516,11 @@ test("current-image continuation validates the displayed media and persists expl
     saveBoard(id, 2, document)
     const reference = { sourceID: card.id, generationID: "continue-source", mediaID: "image-1", title: card.title,
       image: "https://example.test/image.png", role: "reference" as const }
-    const submission = { ...original, revision: 3, submissionID: crypto.randomUUID(), snapshot: { ...original.snapshot, references: [reference] } }
-    expect(validateBoardSubmission(id, submission).input.snapshot.references).toEqual([reference])
-    expect(() => validateBoardSubmission(id, { ...submission, snapshot: { ...submission.snapshot, references: [] } })).toThrow("参考图已变化")
-    expect(() => validateBoardSubmission(id, { ...submission, snapshot: { ...submission.snapshot,
-      references: [{ ...reference, image: "https://example.test/forged.png" }] } })).toThrow("参考图已变化")
-    document.cards[0].draft.references = []
-    saveBoard(id, 3, document)
-    expect(validateBoardSubmission(id, { ...submission, revision: 4, snapshot: original.snapshot }).input.snapshot.references).toEqual([])
+    const textOnly = { ...original, revision: 3, submissionID: crypto.randomUUID() }
+    expect(() =>
+      validateBoardSubmission(id, { ...textOnly, snapshot: { ...original.snapshot, references: [reference] } }),
+    ).toThrow("参考图已变化")
+    expect(validateBoardSubmission(id, textOnly).input.snapshot.references).toEqual([])
     expect(getBoard(id).document.cards[0].taskLinks[0].snapshot.references).toEqual([])
     await flushStudioHistoryMaintenance(dir.path)
   } })

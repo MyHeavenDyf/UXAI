@@ -1,4 +1,4 @@
-﻿"用例编号","模块","优先级","前置条件","测试步骤","预期结果","待评审依赖","脚本类型","测试脚本","测试名称过滤","执行命令","剩余人工验收","执行状态"
+"用例编号","模块","优先级","前置条件","测试步骤","预期结果","待评审依赖","脚本类型","测试脚本","测试名称过滤","执行命令","剩余人工验收","执行状态"
 "NC-001","入口与画布管理","P1","隔离测试项目；真实 Studio 首页与已保存画布；具备对话和画布访问权限","首次进入 Studio，切换“对话/画布”页签","默认页签符合 D1；切换本身不创建会话或生成任务","D1","人工验收脚本","packages/app/script/studio-canvas/browser.spec.ts
 packages/app/script/studio-canvas/run.ts --manual/--record","","cd packages/app && bun run script/studio-canvas/run.ts --case 001","在真实 Studio 首页核对默认对话、页签切换、会话及任务计数。D1 待评审。","浏览器/人工验收待完成"
 "NC-002","入口与画布管理","P0","隔离测试项目；真实 Studio 首页与已保存画布；具备对话和画布访问权限","点击“新建画布”","进入独立空画布，展示点阵与“双击画布开启创作”；无示例节点和生成任务","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
@@ -93,7 +93,7 @@ packages/app/script/studio-canvas/run.ts --manual/--record","dom: NC-044","cd pa
 "NC-045","多图历史与全屏查看","P1","包含 1/2/4 张及多个成功任务的节点；历史结果媒体可读取","单张“添加至画布”，连续添加且右侧已有障碍","原节点保留；新素材在右侧约 90px 起纵向寻找空位，不覆盖已有节点","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: NC-045","cd packages/app && bun run script/studio-canvas/run.ts --case 045","","本轮自动化验收通过"
 "NC-046","多图历史与全屏查看","P1","包含 1/2/4 张及多个成功任务的节点；历史结果媒体可读取","执行“全部添加至画布”","各结果拆成独立素材节点，在原节点下方横排；收起历史与选区并适应视野","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
 packages/app/script/studio-canvas/run.ts --manual/--record","dom: history fullscreen traps focus","cd packages/app && bun run script/studio-canvas/run.ts --case 046","浏览器核对下方横排实际位置与适应视野。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
-"NC-047","多图历史与全屏查看","P0","包含 1/2/4 张及多个成功任务的节点；历史结果媒体可读取","拆出生成结果后尝试取消、重启、续创","仅引用媒体，不取得原任务控制权；续创使用新下游节点","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+"NC-047","多图历史与全屏查看","P0","包含 1/2/4 张及多个成功任务的节点；历史结果媒体可读取","拆出生成结果后尝试取消、重启","仅引用媒体，不取得原任务控制权；素材卡不提供输入区或下游生成","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
 packages/opencode/test/studio/studio-board.test.ts","dom: history extraction creates
 server: result assets reference","cd packages/app && bun run script/studio-canvas/run.ts --case 047","","本轮自动化验收通过"
 "NC-048","多图历史与全屏查看","P1","包含 1/2/4 张及多个成功任务的节点；历史结果媒体可读取","历史进入全屏网格，点单图，再逐级关闭","网格→单图→网格→关闭层级正确；原画布和当前图不被误改","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx","dom: history fullscreen traps focus","cd packages/app && bun run script/studio-canvas/run.ts --case 048","","本轮自动化验收通过"
@@ -157,10 +157,10 @@ packages/app/script/studio-canvas/run.ts --manual/--record","review: NC-074","cd
 packages/app/script/studio-canvas/run.ts --manual/--record","dom: board upload retains successful|exit waits for every reference upload","cd packages/app && bun run script/studio-canvas/run.ts --case 075","实机取消系统文件框，核对无副作用。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
 "NC-076","素材封面与下载","P1","真实图片、透明图、中文文件名、损坏及边界文件；素材历史；499/500 节点数据集","打开资产库，切换分页、重试、选择素材导入","展示当前目录可用图片历史；选择真实素材；载入失败可重试，取消不创建节点","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
 packages/app/script/studio-canvas/run.ts --manual/--record","dom: NC-076","cd packages/app && bun run script/studio-canvas/run.ts --case 076","真实素材选入与当前目录隔离需联调；已自动覆盖分页、失败重试、去重和取消。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
-"NC-077","素材封面与下载","P0","真实图片、透明图、中文文件名、损坏及边界文件；素材历史；499/500 节点数据集","选中上传素材或历史拆出素材，编辑提示词后续创","原素材保留；显式创建下游及引用并生成，不改写原素材为任务节点","D9","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
+"NC-077","素材封面与下载","P0","真实图片、透明图、中文文件名、损坏及边界文件；素材历史；499/500 节点数据集","选中上传素材或历史拆出素材","原素材保留；不显示输入区、不创建下游生成，不改写原素材为任务节点","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
 packages/opencode/test/studio/studio-board.test.ts
-packages/app/script/studio-canvas/run.ts --manual/--record","dom: history extraction creates|image continuation
-server: current-image continuation","cd packages/app && bun run script/studio-canvas/run.ts --case 077","D9 待评审，原素材续创的完整下游流程需浏览器确认。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+packages/app/script/studio-canvas/run.ts --manual/--record","dom: without an input area
+server: uploaded cards persist","cd packages/app && bun run script/studio-canvas/run.ts --case 077","素材卡只作为参考素材，不提供输入区、不创建下游生成。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
 "NC-078","素材封面与下载","P0","真实图片、透明图、中文文件名、损坏及边界文件；素材历史；499/500 节点数据集","将当前图片设为画布封面，之后切图、继续生成、重进画布","画布仅一个手动封面；固定到所选媒体；首页、列表、切换菜单一致","","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
 packages/opencode/test/studio/studio-board.test.ts
 packages/app/script/studio-canvas/run.ts --manual/--record","dom: NC-078
@@ -175,8 +175,10 @@ packages/app/script/studio-canvas/run.ts --manual/--record","title: without rewr
 "NC-083","真实生成与任务生命周期","P0","隔离生成测试服务；可控任务阶段、网络失败、重复及迟到响应；不使用付费模型运行单测","连续点击发送、重复提交同一 submissionID、模拟响应丢失","同一次提交只创建一个真实任务；核对使用原标识，避免重复调用模型","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
 packages/opencode/test/studio/studio-board.test.ts","dom: homepage image generation imports|uncertainty defers card writes
 server: baselines reconcile without duplicate provider calls","cd packages/app && bun run script/studio-canvas/run.ts --case 083","","本轮自动化验收通过"
-"NC-084","真实生成与任务生命周期","P0","隔离生成测试服务；可控任务阶段、网络失败、重复及迟到响应；不使用付费模型运行单测","已有成功图但无输入边的普通节点再次发送","按 D9 不隐式把自身当前图加入参考；已有成功结果继续保留","D9","自动化及人工","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
-packages/app/script/studio-canvas/run.ts --manual/--record","dom: image continuation remove","cd packages/app && bun run script/studio-canvas/run.ts --case 084","D9 未确认：当前代码存在默认携带当前图续创行为，不能直接判定符合原评审稿。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
+"NC-084","真实生成与任务生命周期","P0","隔离生成测试服务；可控任务阶段、网络失败、重复及迟到响应；不使用付费模型运行单测","已有成功图但无输入边的普通节点再次发送","不隐式把自身当前图加入参考；已有成功结果继续保留","","自动化及人工","packages/core/test/studio-board.test.ts
+packages/opencode/test/studio/studio-board.test.ts
+packages/app/script/studio-canvas/run.ts --manual/--record","rules: image drafts do not auto-reference
+server: image drafts do not auto-reference","cd packages/app && bun run script/studio-canvas/run.ts --case 084","D9 已确认：不自动引用自身当前图。","本轮自动化检查通过；剩余人工/真实环境验收待完成"
 "NC-085","真实生成与任务生命周期","P1","隔离生成测试服务；可控任务阶段、网络失败、重复及迟到响应；不使用付费模型运行单测","覆盖创建中、排队、生成中、成功、失败、状态未知","阶段、进度、操作入口准确；无真实进度时不编造；状态未知不当作普通失败","","自动化","packages/app/octoapp/pages/studio/board/studio-board-submission.test.tsx
 packages/app/octoapp/pages/studio/studio-generation-presentation.test.ts","dom: card uses real task status
 presentation: .*","cd packages/app && bun run script/studio-canvas/run.ts --case 085","","本轮自动化验收通过"

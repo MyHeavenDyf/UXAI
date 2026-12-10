@@ -462,8 +462,7 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
             throw new BoardError(`${name}卡片缺少来源连线`)
         }
       }
-      if (card.continuation?.references?.length) throw new BoardError("素材续创不能包含固定任务引用")
-      ;[...card.draft.assets, ...(card.continuation?.assets ?? [])].forEach((asset) => {
+      card.draft.assets.forEach((asset) => {
         const resolved = path.resolve(Instance.directory, asset.url)
         if (!resolved.startsWith(uploads + path.sep)) throw new BoardError("上传素材不属于当前会话")
         if (card.kind === "image" && asset.role !== "reference") throw new BoardError("图片卡片不能设置视频帧")

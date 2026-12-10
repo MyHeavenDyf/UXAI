@@ -114,7 +114,7 @@ export const BoardDraft = z.object({
   prompt: z.string().max(20000),
   settings: BoardSettings,
   assets: z.array(BoardAsset).max(10).default([]),
-  // Undefined uses the current image when there are no inputs; [] explicitly opts out.
+  // Only explicit references are submitted; the card's own media is never auto-referenced.
   references: z.array(BoardReference).max(10).optional(),
 })
 export function boardImageUploadError(files: readonly { type: string; size: number }[], cardCount: number) {
@@ -138,7 +138,6 @@ export const BoardCard = z.object({
   uploadedImage: BoardUploadedImage.optional(),
   mediaSource: BoardReference.optional(),
   initialMedia: BoardReference.optional(),
-  continuation: BoardDraft.optional(),
   operation: BoardImageOperation.optional(),
   regeneration: z
     .object({
@@ -214,7 +213,6 @@ export function recoverBoardDraft(remote: BoardDocument, local: BoardDocument): 
         ? {
             ...card,
             draft: draft.draft,
-            continuation: draft.continuation,
             position: draft.position,
             title: draft.title,
             cover: draft.cover ?? card.cover,
@@ -388,10 +386,10 @@ export function boardDraftReferences(
         if (edge.reference)
           return [{ ...edge.reference, role: boardEdgeRole(target.kind, target.draft.settings, edge) }]
         const source = document.cards.find((card) => card.id === edge.sourceID)
-        const ref = source && boardCardMediaRef(source)
-        if (!source || !ref) return []
+        if (!source) return []
         const image = coverURL(source)
-        return image
+        const ref = boardCardMediaRef(source)
+        return ref && image
           ? [
               {
                 sourceID: source.id,
