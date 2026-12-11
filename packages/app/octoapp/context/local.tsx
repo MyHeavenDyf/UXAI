@@ -12,6 +12,9 @@ import {
   getLegacyModelVariant,
   getModelRequest,
   getModelVariantPreference,
+  getSessionVariantPreference,
+  getSessionVariantMemory,
+  getSessionVariantSnapshot,
   resolveModelVariant,
 } from "./model-variant"
 import { createModelSelection } from "./model-selection"
@@ -24,6 +27,7 @@ type State = {
   agent?: string
   model?: ModelKey
   variant?: string | null
+  variantByModel?: Record<string, string>
 }
 
 type Saved = {
@@ -57,6 +61,7 @@ const clone = (value: State | undefined) => {
   return {
     ...value,
     model: value.model ? { ...value.model } : undefined,
+    variantByModel: value.variantByModel ? { ...value.variantByModel } : undefined,
   } satisfies State
 }
 
@@ -207,9 +212,11 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           })
           const prev = scope()
           const next = {
+            ...prev,
+            variantByModel: getSessionVariantMemory(prev),
             agent: item.name,
             model: item.model ?? prev?.model,
-            variant: item.variant ?? prev?.variant,
+            variant: prev?.variant ?? selected(),
           } satisfies State
           const session = id()
           if (session) {
@@ -281,24 +288,31 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
 
     const selected = () => {
       const item = current()
-      return getModelVariantPreference(
-        (item ? models.variant.get({ providerID: item.provider.id, modelID: item.id }) : undefined) ?? legacyVariant(),
-        models.variant.preferred(),
-      )
+      return getSessionVariantPreference({
+        model: item ? { providerID: item.provider.id, modelID: item.id } : undefined,
+        state: scope(),
+        fallback: id() ? "none" : getModelVariantPreference(
+          (item ? models.variant.get({ providerID: item.provider.id, modelID: item.id }) : undefined) ?? legacyVariant(),
+          models.variant.preferred(),
+        ),
+      })
     }
 
     const snapshot = () => {
       const model = current()
       return {
+        ...scope(),
+        ...getSessionVariantSnapshot(scope(), selected()),
         agent: agent.current()?.name,
         model: model ? { providerID: model.provider.id, modelID: model.id } : undefined,
-        variant: selected(),
       } satisfies State
     }
 
     const write = (next: Partial<State>) => {
       const state = {
         ...(scope() ?? { agent: agent.current()?.name }),
+        variantByModel: getSessionVariantMemory(scope()),
+        variant: scope()?.variant ?? selected(),
         ...next,
       } satisfies State
 
@@ -388,7 +402,13 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
               model: { providerID: model.provider.id, modelID: model.id },
               variant: preference,
             })
-            write({ variant: preference })
+            write({
+              variant: preference,
+              variantByModel: {
+                ...getSessionVariantMemory(scope()),
+                [`${model.provider.id}/${model.id}`]: preference,
+              },
+            })
           })
         },
         cycle() {
@@ -437,6 +457,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             agent: msg.agent,
             model: msg.model,
             variant: msg.model?.variant ?? null,
+            variantByModel: getSessionVariantMemory({ model: msg.model, variant: msg.model?.variant ?? null }),
           })
         },
       },

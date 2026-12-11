@@ -27,6 +27,7 @@ import { DialogArchiveSuccess } from "@/components/dialog-archive-success"
 import { createArchiveZip, capturePageScreenshot, transformCommentsForArchive, buildArchivePath, createDeliverable, uploadCover, uploadVersion, getArchiveBaseUrl, getNextAvailableFileName } from "../../utils/archive-utils"
 import { createPrototypeArchiveZip } from "../../utils/archive-prototype"
 import { dirname, basename, joinPath } from "../../utils/references"
+import { hasExecutableScript, renderedDiffersFromSource } from "../../utils/is-static-html"
 import { isLocalPreviewUrl, parseFastuiPreview } from "../../utils/fastui-export"
 import { createFastuiPreviewController, type FastuiPreviewError, type FastuiPreviewState } from "../../utils/fastui-preview"
 import type { ManualEditTarget, ManualEditPatch, ManualEditStyles } from "../../edit-mode/source-patches"
@@ -279,6 +280,28 @@ export function HtmlRenderer(props: {
   const [pendingModelEditClose, setPendingModelEditClose] = createSignal(false)
   const [pendingLocalEditClose, setPendingLocalEditClose] = createSignal(false)
 
+  // 静态页面判定（modelEdit direct 模式专用）：
+  //   null = 待运行时判定（源码含脚本，观察窗未出结果；按动态处理，保存走 prompt 降级）
+  //   false = 静态（源码无脚本，或 bridge 观察窗内无脚本变更）
+  //   true  = 动态（bridge 观察到脚本发起的结构性 DOM 变更）
+  // iframe 每次 load 重置现测；直接写回 HTML 仅对静态页面生效。
+  const [pageDynamic, setPageDynamic] = createSignal<boolean | null>(null)
+
+  // bridge 观察窗判静态后的二次验证：比对"渲染后 body"与"源码 body"，
+  // 补解析期 inline 脚本（readyState=loading 阶段执行，observer 为排除 parser 噪音不可见）
+  // 与 document.write 的判定缺口——解析期渲染必然造成 DOM ≠ 源码。
+  const verifyStaticByDiff = async () => {
+    try {
+      const snapshot = await getIframeSnapshot()
+      const clean = cleanBridgeContent(snapshot)
+      // 源码侧同样清理：旧版写回产物中的历史 bridge 残留若只清理快照一侧会导致恒不等 → 永久误判动态。
+      // 两侧对称清理后收敛：可剥的残留两侧都剥，剥不掉的两侧都留，比对自洽。
+      setPageDynamic(renderedDiffersFromSource(cleanBridgeContent(props.content), clean))
+    } catch {
+      setPageDynamic(true) // 验证异常 → 保守判动态（保存走 prompt 降级）
+    }
+  }
+
   // modelEdit 收起状态（panel=属性面板, area=修改选中区域弹窗）
   const [modelEditCollapsed, setModelEditCollapsed] = createStore({ panel: false, area: false })
 
@@ -330,6 +353,8 @@ export function HtmlRenderer(props: {
 
   const handleIframeLoad = () => {
     if (!iframeRef) return
+    // 每次加载现测静态性：源码无可执行脚本 → 必然静态；有脚本 → 待 bridge 运行时判定
+    setPageDynamic(hasExecutableScript(props.content) ? null : false)
     // fastui 预览:地址挂上之后的 load 才算真正出了页面(SPEC-DES-004 §3.6)
     if (fastuiName() !== null) fastuiPreview.frameLoaded(!!iframeRef.getAttribute("src"))
     if (!shouldUseExternalUrl()) resourceTracker.observe(iframeRef)
@@ -390,7 +415,7 @@ export function HtmlRenderer(props: {
       cleanBridgeContent: (html: string) => cleanBridgeContent(html),
       applyPatch: (html: string, patch: ManualEditPatch) => applyManualEditPatch(html, patch),
       wrapHtmlContent: (html: string) => wrapHtmlContent(html, props.content),
-      custom: props.modelEditConfig?.customContext?.() ?? {},
+      custom: { ...(props.modelEditConfig?.customContext?.() ?? {}), isStaticPage: pageDynamic() === false },
     }
   })
   const [inspectPanelPosition, setInspectPanelPosition] = createSignal<{ left: number; top: number } | null>(null)
@@ -1681,6 +1706,24 @@ createEffect(() => {
     }
   }
 
+  window.addEventListener("message", handleMessage)
+  onCleanup(() => window.removeEventListener("message", handleMessage))
+})
+
+
+onMount(() => {
+  const handleMessage = (e: MessageEvent) => {
+    const iframe = iframeRef
+    if (!iframe) return
+    if (e.source !== iframe.contentWindow) return
+    const d = e.data
+    if (!d || typeof d !== "object") return
+    if (d.type === "od:page-dynamic") {
+      // 动态：直接采信（粘性）。静态：二次验证（DOM vs 源码比对）后才采信
+      if (d.dynamic === true) setPageDynamic(true)
+      else void verifyStaticByDiff()
+    }
+  }
   window.addEventListener("message", handleMessage)
   onCleanup(() => window.removeEventListener("message", handleMessage))
 })

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect } from "bun:test"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { Effect, Layer } from "effect"
+import { Effect, Exit, Fiber, Layer, Scope } from "effect"
 import { eq } from "drizzle-orm"
 import { Database } from "@/storage/db"
 import { SessionTable } from "../../src/session/session.sql"
@@ -216,8 +216,11 @@ function providerCfg(url: string, memory: Record<string, unknown> = { enabled: t
 
 // preload 对整个测试进程设置了 OCTO_DISABLE_MEMORY=1;记忆 e2e 需要真实开启,
 // 用例内删除该变量,结束后恢复,不影响其他测试文件。
+// personal scope 全进程共享(Global.Path.data/memory/personal):每个用例前清空,
+// 保证个人记忆用例相互独立。
 beforeEach(() => {
   delete process.env.OCTO_DISABLE_MEMORY
+  fs.rmSync(path.join(Global.Path.data, "memory", "personal"), { recursive: true, force: true })
 })
 
 afterEach(() => {
@@ -271,7 +274,7 @@ const findHit = (inputs: Record<string, unknown>[], needle: string) => {
   return hit!
 }
 
-const user = Effect.fn("memoryE2E.user")(function* (sessionID: SessionID, text: string) {
+const user = Effect.fn("memoryE2E.user")(function* (sessionID: SessionID, text: string, created: number = Date.now()) {
   const session = yield* Session.Service
   const msg = yield* session.updateMessage({
     id: MessageID.ascending(),
@@ -279,7 +282,7 @@ const user = Effect.fn("memoryE2E.user")(function* (sessionID: SessionID, text: 
     sessionID,
     agent: "build",
     model: ref,
-    time: { created: Date.now() },
+    time: { created },
   })
   yield* session.updatePart({
     id: PartID.ascending(),
@@ -291,7 +294,7 @@ const user = Effect.fn("memoryE2E.user")(function* (sessionID: SessionID, text: 
   return msg
 })
 
-const assistant = Effect.fn("memoryE2E.assistant")(function* (sessionID: SessionID, parentID: MessageID) {
+const assistant = Effect.fn("memoryE2E.assistant")(function* (sessionID: SessionID, parentID: MessageID, created: number = Date.now()) {
   const session = yield* Session.Service
   const msg: MessageV2.Assistant = {
     id: MessageID.ascending(),
@@ -305,7 +308,7 @@ const assistant = Effect.fn("memoryE2E.assistant")(function* (sessionID: Session
     tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
     modelID: ref.modelID,
     providerID: ref.providerID,
-    time: { created: Date.now() },
+    time: { created },
     finish: "end_turn",
   }
   yield* session.updateMessage(msg)
@@ -1705,3 +1708,587 @@ prodIt.live(
     }),
   120_000,
 )
+
+
+describe("memory e2e: personal memory(个人记忆,跨项目)", () => {
+  // 会话内首条用户消息 ID(prompt 流程创建,排队提取回复时用于 sourceMessageIds)
+  const firstUserId = (sessionID: SessionID) =>
+    Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const msgs = yield* sessions.messages({ sessionID })
+      const u = msgs.find((m) => m.info.role === "user")
+      return (u?.info as { id?: string } | undefined)?.id
+    })
+
+  // 以当前进程 pid 为持有者伪造 personal 锁(活进程不被接管,提取在锁上等待),
+  // 用于模拟「等待持久化锁期间」的窗口;测试自行删锁模拟释放
+  const holdPersonalLock = () => {
+    const dir = path.join(Global.Path.data, "memory", "personal")
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, ".lock"), `${process.pid}-held-by-test`)
+    return path.join(dir, ".lock")
+  }
+
+  it.live(
+    "同批提取分流(项目+个人,个人须携带合法来源)→ 双 scope 落盘 → 新会话注入两段 → 跨项目共享",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            yield* bootWorker()
+            const prompt = yield* SessionPrompt.Service
+            const sessions = yield* Session.Service
+
+            // 主回复;提取回复需携带真实用户消息 ID(sourceMessageIds),
+            // 在回合结束后按实际消息 ID 两段式排队(worker 节流窗口内完成)
+            yield* llm.text("好的,都记住了")
+
+            const chat1 = yield* sessions.create({ title: "personal-e2e-1" })
+            yield* prompt.prompt({
+              sessionID: chat1.id,
+              agent: "build",
+              noReply: true,
+              parts: [{ type: "text", text: "请记住:这个项目只用 pnpm;另外以后所有项目都请用中文简洁回复" }],
+            })
+            yield* prompt.loop({ sessionID: chat1.id })
+            const sourceId = yield* firstUserId(chat1.id)
+            expect(sourceId).toBeDefined()
+            yield* llm.text(
+              JSON.stringify([
+                {
+                  action: "create",
+                  type: "feedback",
+                  topic: "pkg_manager",
+                  content: "本仓库包管理只用 pnpm,禁止 npm",
+                  summary: "包管理器偏好",
+                },
+                {
+                  action: "create",
+                  scope: "personal",
+                  type: "user",
+                  topic: "language_preference",
+                  content: "用户要求所有项目都用中文简洁回复",
+                  summary: "中文简洁回复",
+                  sourceMessageIds: [sourceId!],
+                },
+              ]),
+            )
+
+            // 双组落盘:项目 scope 与 personal scope 各自的 topic 文件;
+            // worker 启动时写入激活水位,chat1 消息在其后(纯新批次)→ personal 正常入库
+            const memoryDir = path.join(Global.Path.data, "memory", persist.scopeID(chat1.directory))
+            const personalDir = path.join(Global.Path.data, "memory", "personal")
+            expect(yield* waitForFile(path.join(memoryDir, "topics", "pkg_manager.md"))).toBe(true)
+            expect(yield* waitForFile(path.join(personalDir, "topics", "language_preference.md"))).toBe(true)
+            // personal 无 cursors(游标属于项目 scope,个人动作随项目批次推进)
+            expect(fs.existsSync(path.join(personalDir, ".cursors"))).toBe(false)
+            // 游标推进在项目 scope 下
+            expect(yield* waitForFile(path.join(memoryDir, ".cursors", chat1.id))).toBe(true)
+
+            // 提取请求携带来源清单(manifest:用户消息 ID + 资格标记)
+            const extractionHit = (yield* llm.inputs).find((body) => stringify(body).includes("提取上述对话中的记忆"))
+            expect(extractionHit).toBeDefined()
+            expect(stringify(extractionHit!)).toContain("可作个人记忆来源")
+            expect(stringify(extractionHit!)).toContain(sourceId!)
+
+            // 新会话注入:两段都出现,个人段在前
+            yield* llm.text("第二条回复")
+            const chat2 = yield* sessions.create({ title: "personal-e2e-2" })
+            yield* prompt.prompt({
+              sessionID: chat2.id,
+              agent: "build",
+              noReply: true,
+              parts: [{ type: "text", text: "个人混合探针:回复语言和包管理有什么讲究?" }],
+            })
+            yield* prompt.loop({ sessionID: chat2.id })
+
+            const system = systemOf(findHit(yield* llm.inputs, "个人混合探针"))
+            expect(system).toContain("<memory>")
+            expect(system).toContain("# 个人记忆(适用于你的所有项目)")
+            expect(system).toContain("language_preference")
+            expect(system).toContain("用户要求所有项目都用中文简洁回复")
+            expect(system).toContain("# 项目记忆(当前目录)")
+            expect(system).toContain("pkg_manager")
+            // 个人段在项目段之前(预算内优先保留)
+            expect(system.indexOf("language_preference")).toBeLessThan(system.indexOf("pkg_manager"))
+            // 两个 topics 目录的绝对路径(read 工具可直达)
+            expect(system).toContain(path.join(personalDir, "topics"))
+            expect(system).toContain(path.join(memoryDir, "topics"))
+
+            // 会话 2 的提取请求携带双 digest(项目 + 个人,跨 scope 去重依据;
+            // 摘要头部特征串区分,避免匹配系统提示词自身的『你的个人记忆』字样)
+            const secondExtraction = yield* waitForInput(
+              llm,
+              (body) =>
+                body.includes("提取上述对话中的记忆") &&
+                body.includes("你的个人记忆(所有项目共享") &&
+                body.includes("language_preference") &&
+                body.includes("pkg_manager"),
+            )
+            expect(secondExtraction).toBeDefined()
+
+            // 跨项目共享与隔离:另一个项目 scope 的合并注入包含个人段、不含本项目记忆
+            const otherScope = persist.scopeID(path.join(os.tmpdir(), "mem_other_" + Date.now()))
+            const cross = persist.buildMergedInjection(otherScope, 2000, true)!
+            expect(cross).toContain("language_preference")
+            expect(cross).not.toContain("pkg_manager")
+          }),
+        { git: true, config: (url) => providerCfg(url, { enabled: true, extraction_interval_seconds: 1 }) },
+      ),
+    60_000,
+  )
+
+  it.live(
+    "P1-1:激活水位逐消息资格——全旧/新旧混合批次禁写个人记忆,纯新批次须合法来源",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            const agents = yield* AgentSvc.Service
+            const provider = yield* ProviderSvc.Service
+            const llmSvc = yield* LLM.Service
+            const personalTopics = path.join(Global.Path.data, "memory", "personal", "topics")
+
+            // 先激活水位(模拟部署时刻),此后构造各形态批次
+            const sinceState = yield* Effect.promise(() => persist.ensureSince(persist.PERSONAL_SCOPE_ID))
+            expect(sinceState.status).toBe("valid")
+            const since = sinceState.status === "valid" ? sinceState.since : Date.now()
+
+            // 场景 A:全部历史消息(创建时间早于水位)——项目组正常、个人组禁写
+            const chatA = yield* sessions.create({ title: "p1-all-old" })
+            const aOld = yield* user(chatA.id, "记住:所有项目都用中文回复", since - 60_000)
+            const aOldEnd = yield* assistant(chatA.id, aOld.id, since - 59_000)
+            yield* llm.text(
+              JSON.stringify([
+                { action: "create", type: "project", topic: "all_old_project", content: "存量项目决策", summary: "s" },
+                {
+                  action: "create", scope: "personal", type: "user", topic: "all_old_personal",
+                  content: "存量个人偏好", summary: "s", sourceMessageIds: [aOld.id as string],
+                },
+              ]),
+            )
+            const rA = yield* extract({ sessionID: chatA.id, scopeID: persist.scopeID(chatA.directory), agent: agents, provider, llm: llmSvc, sessions })
+            expect(rA.applied).toBe(1) // 仅项目组
+            expect(rA.skipped).toBe(1) // 个人组主动丢弃
+            expect(fs.existsSync(path.join(personalTopics, "all_old_personal.md"))).toBe(false)
+            expect(fs.existsSync(path.join(Global.Path.data, "memory", persist.scopeID(chatA.directory), "topics", "all_old_project.md"))).toBe(true)
+            // 项目记忆正常处理历史消息;丢弃是终态(游标推进,不重试)
+            expect(persist.readCursor(persist.scopeID(chatA.directory), chatA.id)).toBe(aOldEnd.id)
+
+            // 场景 B:新旧混合批次——来源引用合法新消息也整组禁写(保守禁令:
+            // 模型来源 ID 无法证明内容语义来源,混合批次不可靠)
+            const chatB = yield* sessions.create({ title: "p1-mixed" })
+            const bOld = yield* user(chatB.id, "存量轮次:老偏好", since - 60_000)
+            yield* assistant(chatB.id, bOld.id, since - 59_000)
+            const bNew = yield* user(chatB.id, "记住:所有项目都用英文回复", since + 60_000)
+            const bNewEnd = yield* assistant(chatB.id, bNew.id, since + 61_000)
+            yield* llm.text(
+              JSON.stringify([
+                { action: "create", type: "project", topic: "mixed_project", content: "混合批次项目决策", summary: "s" },
+                {
+                  action: "create", scope: "personal", type: "user", topic: "mixed_personal",
+                  content: "混合批次个人偏好", summary: "s", sourceMessageIds: [bNew.id as string],
+                },
+              ]),
+            )
+            const rB = yield* extract({ sessionID: chatB.id, scopeID: persist.scopeID(chatB.directory), agent: agents, provider, llm: llmSvc, sessions })
+            expect(rB.applied).toBe(1)
+            expect(rB.skipped).toBe(1)
+            expect(fs.existsSync(path.join(personalTopics, "mixed_personal.md"))).toBe(false)
+            expect(fs.existsSync(path.join(Global.Path.data, "memory", persist.scopeID(chatB.directory), "topics", "mixed_project.md"))).toBe(true)
+            expect(persist.readCursor(persist.scopeID(chatB.directory), chatB.id)).toBe(bNewEnd.id)
+
+            // 场景 C:纯新批次 + 合法来源(引用本批次用户消息)→ 个人组正常入库
+            const chatC = yield* sessions.create({ title: "p1-new-ok" })
+            const cNew = yield* user(chatC.id, "记住:所有项目都用中文回复", since + 120_000)
+            yield* assistant(chatC.id, cNew.id, since + 121_000)
+            yield* llm.text(
+              JSON.stringify([
+                { action: "create", type: "project", topic: "new_ok_project", content: "新项目决策", summary: "s" },
+                {
+                  action: "create", scope: "personal", type: "user", topic: "new_ok_personal",
+                  content: "新个人偏好", summary: "s", sourceMessageIds: [cNew.id as string],
+                },
+              ]),
+            )
+            const rC = yield* extract({ sessionID: chatC.id, scopeID: persist.scopeID(chatC.directory), agent: agents, provider, llm: llmSvc, sessions })
+            expect(rC.applied).toBe(2)
+            expect(fs.existsSync(path.join(personalTopics, "new_ok_personal.md"))).toBe(true)
+
+            // 场景 C2:纯新批次 + 伪造来源 ID → 该个人动作拒绝(项目不受影响)
+            const chatC2 = yield* sessions.create({ title: "p1-new-fabricated" })
+            const c2 = yield* user(chatC2.id, "记住:所有项目都用中文回复", since + 130_000)
+            yield* assistant(chatC2.id, c2.id, since + 131_000)
+            yield* llm.text(
+              JSON.stringify([
+                { action: "create", type: "project", topic: "fabricated_project", content: "x", summary: "s" },
+                {
+                  action: "create", scope: "personal", type: "user", topic: "fabricated_personal",
+                  content: "x", summary: "s", sourceMessageIds: ["msg_fabricated_999"],
+                },
+              ]),
+            )
+            const rC2 = yield* extract({ sessionID: chatC2.id, scopeID: persist.scopeID(chatC2.directory), agent: agents, provider, llm: llmSvc, sessions })
+            expect(rC2.applied).toBe(1)
+            expect(rC2.skipped).toBe(1)
+            expect(fs.existsSync(path.join(personalTopics, "fabricated_personal.md"))).toBe(false)
+
+            // 场景 C3:纯新批次 + 缺失来源 → 格式层判为无效条目(全部无效 → 游标保留可重试),
+            // 补上合法来源重提后入库
+            const chatC3 = yield* sessions.create({ title: "p1-missing-source" })
+            const c3 = yield* user(chatC3.id, "记住:所有项目都用中文回复", since + 140_000)
+            yield* assistant(chatC3.id, c3.id, since + 141_000)
+            yield* llm.text(
+              JSON.stringify([
+                { action: "create", scope: "personal", type: "user", topic: "missing_source_personal", content: "x", summary: "s" },
+              ]),
+            )
+            const rC3 = yield* extract({ sessionID: chatC3.id, scopeID: persist.scopeID(chatC3.directory), agent: agents, provider, llm: llmSvc, sessions })
+            expect(rC3.outcome).toBe("all-invalid")
+            expect(persist.readCursor(persist.scopeID(chatC3.directory), chatC3.id)).toBeUndefined()
+            // 同批消息重试(游标未推进):补上合法用户消息来源 → 入库
+            yield* llm.text(
+              JSON.stringify([
+                { action: "create", scope: "personal", type: "user", topic: "missing_source_personal", content: "x", summary: "s", sourceMessageIds: [c3.id as string] },
+              ]),
+            )
+            const rC3b = yield* extract({ sessionID: chatC3.id, scopeID: persist.scopeID(chatC3.directory), agent: agents, provider, llm: llmSvc, sessions })
+            expect(rC3b.outcome).toBe("applied")
+            expect(rC3b.applied).toBe(1)
+            expect(fs.existsSync(path.join(personalTopics, "missing_source_personal.md"))).toBe(true)
+
+            // 场景 C4:来源引用助手消息(非用户消息)→ 拒绝写入(终态:游标推进)
+            const chatC4 = yield* sessions.create({ title: "p1-assistant-source" })
+            const c4 = yield* user(chatC4.id, "记住:所有项目都用中文回复", since + 150_000)
+            const c4End = yield* assistant(chatC4.id, c4.id, since + 151_000)
+            yield* llm.text(
+              JSON.stringify([
+                { action: "create", scope: "personal", type: "user", topic: "assistant_source_personal", content: "x", summary: "s", sourceMessageIds: [c4End.id as string] },
+              ]),
+            )
+            const rC4 = yield* extract({ sessionID: chatC4.id, scopeID: persist.scopeID(chatC4.directory), agent: agents, provider, llm: llmSvc, sessions })
+            expect(rC4.applied).toBe(0)
+            expect(rC4.skipped).toBe(1)
+            expect(fs.existsSync(path.join(personalTopics, "assistant_source_personal.md"))).toBe(false)
+            expect(persist.readCursor(persist.scopeID(chatC4.directory), chatC4.id)).toBe(c4End.id)
+          }),
+        { git: true, config: (url) => providerCfg(url) },
+      ),
+    60_000,
+  )
+
+  it.live(
+    "P1-3:水位损坏/缺失/符号链接时 fail-closed——个人记忆禁写,项目记忆不受影响",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            const agents = yield* AgentSvc.Service
+            const provider = yield* ProviderSvc.Service
+            const llmSvc = yield* LLM.Service
+            const personalTopics = path.join(Global.Path.data, "memory", "personal", "topics")
+            const sinceFile = path.join(Global.Path.data, "memory", "personal", ".since")
+
+            const runCase = (title: string, setup: () => void, personalTopic: string) =>
+              Effect.gen(function* () {
+                const chat = yield* sessions.create({ title })
+                const u = yield* user(chat.id, "记住:所有项目都用中文回复")
+                const end = yield* assistant(chat.id, u.id)
+                yield* llm.text(
+                  JSON.stringify([
+                    { action: "create", type: "project", topic: `${personalTopic}_proj`, content: "x", summary: "s" },
+                    {
+                      action: "create", scope: "personal", type: "user", topic: personalTopic,
+                      content: "x", summary: "s", sourceMessageIds: [u.id as string],
+                    },
+                  ]),
+                )
+                const r = yield* extract({ sessionID: chat.id, scopeID: persist.scopeID(chat.directory), agent: agents, provider, llm: llmSvc, sessions })
+                // 个人组禁写(水位 fail-closed),项目组正常,丢弃为终态(游标推进)
+                expect(r.applied).toBe(1)
+                expect(r.skipped).toBe(1)
+                expect(fs.existsSync(path.join(personalTopics, `${personalTopic}.md`))).toBe(false)
+                expect(fs.existsSync(path.join(Global.Path.data, "memory", persist.scopeID(chat.directory), "topics", `${personalTopic}_proj.md`))).toBe(true)
+                expect(persist.readCursor(persist.scopeID(chat.directory), chat.id)).toBe(end.id)
+                return u
+              })
+
+            // 损坏:非法内容
+            fs.mkdirSync(path.dirname(sinceFile), { recursive: true })
+            fs.writeFileSync(sinceFile, "garbage")
+            yield* runCase("p1-invalid-content", () => {}, "invalid_content_personal")
+
+            // 损坏:空文件(进程创建与写入之间异常退出的现场)
+            fs.writeFileSync(sinceFile, "")
+            yield* runCase("p1-invalid-empty", () => {}, "invalid_empty_personal")
+
+            // 损坏:符号链接(拒绝跟随)
+            fs.rmSync(sinceFile)
+            fs.symlinkSync("/etc/hostname", sinceFile)
+            yield* runCase("p1-invalid-symlink", () => {}, "invalid_symlink_personal")
+
+            // 缺失:整目录不存在(worker 未初始化的直连提取)
+            fs.rmSync(path.dirname(sinceFile), { recursive: true, force: true })
+            yield* runCase("p1-missing", () => {}, "missing_personal")
+          }),
+        { git: true, config: (url) => providerCfg(url) },
+      ),
+    60_000,
+  )
+
+  it.live(
+    "P1-2:守卫组合与实时性——全局关闭拒两组、仅个人关闭拒个人组、持久化前刷新、锁等待期间翻转",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            const agents = yield* AgentSvc.Service
+            const provider = yield* ProviderSvc.Service
+            const llmSvc = yield* LLM.Service
+            const personalTopics = path.join(Global.Path.data, "memory", "personal", "topics")
+
+            // 先建立合法水位,保证批次为纯新
+            const sinceState = yield* Effect.promise(() => persist.ensureSince(persist.PERSONAL_SCOPE_ID))
+            expect(sinceState.status).toBe("valid")
+
+            const actions = (userMsgId: string) =>
+              JSON.stringify([
+                { action: "create", type: "project", topic: "guard_project", content: "x", summary: "s" },
+                {
+                  action: "create", scope: "personal", type: "user", topic: "guard_personal",
+                  content: "x", summary: "s", sourceMessageIds: [userMsgId],
+                },
+              ])
+
+            // G1:全局守卫关闭(configGuard/personalGuard 均 false)→ 两组全部拒绝,
+            // 游标保留;守卫恢复后重试成功(关闭→重新开启不丢消息)
+            const chatG1 = yield* sessions.create({ title: "p2-global-off" })
+            const g1u = yield* user(chatG1.id, "记住:所有项目都用中文回复")
+            yield* assistant(chatG1.id, g1u.id)
+            yield* llm.text(actions(g1u.id as string))
+            const rG1 = yield* extract({
+              sessionID: chatG1.id, scopeID: persist.scopeID(chatG1.directory), agent: agents, provider, llm: llmSvc, sessions,
+              configGuard: () => false,
+              personalGuard: () => false,
+            })
+            expect(rG1.outcome).toBe("commit-guard-rejected")
+            expect(rG1.applied).toBe(0)
+            expect(persist.readCursor(persist.scopeID(chatG1.directory), chatG1.id)).toBeUndefined()
+            expect(fs.existsSync(path.join(personalTopics, "guard_personal.md"))).toBe(false)
+            // 重试(守卫恢复):同一批消息重新入库
+            yield* llm.text(actions(g1u.id as string))
+            const rG1b = yield* extract({
+              sessionID: chatG1.id, scopeID: persist.scopeID(chatG1.directory), agent: agents, provider, llm: llmSvc, sessions,
+            })
+            expect(rG1b.applied).toBe(2)
+            expect(fs.existsSync(path.join(personalTopics, "guard_personal.md"))).toBe(true)
+
+            // G2:仅个人守卫关闭 → 项目组正常写入、个人组拒绝
+            const chatG2 = yield* sessions.create({ title: "p2-personal-off" })
+            const g2u = yield* user(chatG2.id, "记住:所有项目都用中文回复")
+            const g2End = yield* assistant(chatG2.id, g2u.id)
+            yield* llm.text(actions(g2u.id as string).replace("guard_personal", "guard2_personal").replace("guard_project", "guard2_project"))
+            const rG2 = yield* extract({
+              sessionID: chatG2.id, scopeID: persist.scopeID(chatG2.directory), agent: agents, provider, llm: llmSvc, sessions,
+              personalGuard: () => false,
+            })
+            expect(rG2.applied).toBe(1)
+            expect(fs.existsSync(path.join(personalTopics, "guard2_personal.md"))).toBe(false)
+            expect(fs.existsSync(path.join(Global.Path.data, "memory", persist.scopeID(chatG2.directory), "topics", "guard2_project.md"))).toBe(true)
+            expect(persist.readCursor(persist.scopeID(chatG2.directory), chatG2.id)).toBe(g2End.id)
+
+            // G3:持久化前刷新(refreshGuards)在 LLM 返回后关闭 personal → 个人组拒绝
+            const chatG3 = yield* sessions.create({ title: "p2-refresh-flip" })
+            const g3u = yield* user(chatG3.id, "记住:所有项目都用中文回复")
+            yield* assistant(chatG3.id, g3u.id)
+            yield* llm.text(actions(g3u.id as string).replace("guard_personal", "guard3_personal").replace("guard_project", "guard3_project"))
+            let personalOn = true
+            const rG3 = yield* extract({
+              sessionID: chatG3.id, scopeID: persist.scopeID(chatG3.directory), agent: agents, provider, llm: llmSvc, sessions,
+              refreshGuards: () => {
+                personalOn = false
+                return Promise.resolve()
+              },
+              personalGuard: () => personalOn,
+            })
+            expect(rG3.applied).toBe(1)
+            expect(fs.existsSync(path.join(personalTopics, "guard3_personal.md"))).toBe(false)
+
+            // G4:等待持久化锁期间翻转——个人组在锁上等待时关闭,
+            // 锁释放后锁内守卫拒绝(锁内检查发生在获得锁之后)
+            const chatG4 = yield* sessions.create({ title: "p2-lockwait-flip" })
+            const g4u = yield* user(chatG4.id, "记住:所有项目都用中文回复")
+            yield* assistant(chatG4.id, g4u.id)
+            yield* llm.text(actions(g4u.id as string).replace("guard_personal", "guard4_personal").replace("guard_project", "guard4_project"))
+            const lockPath = holdPersonalLock()
+            let personalOn4 = true
+            const scope = yield* Scope.make()
+            const fiber = yield* Effect.forkIn(scope)(
+              extract({
+                sessionID: chatG4.id, scopeID: persist.scopeID(chatG4.directory), agent: agents, provider, llm: llmSvc, sessions,
+                personalGuard: () => personalOn4,
+              }).pipe(Effect.exit),
+            )
+            // 提取进行中:LLM 已返回、项目组已落盘、个人组在 personal 锁上等待
+            yield* Effect.sleep(300)
+            personalOn4 = false
+            fs.rmSync(lockPath, { force: true })
+            const exit = yield* Fiber.join(fiber)
+            yield* Scope.close(scope, Exit.void)
+            expect(Exit.isSuccess(exit)).toBe(true)
+            const rG4 = Exit.isSuccess(exit) ? exit.value : undefined
+            expect(rG4?.applied).toBe(1)
+            expect(fs.existsSync(path.join(personalTopics, "guard4_personal.md"))).toBe(false)
+            expect(fs.existsSync(path.join(Global.Path.data, "memory", persist.scopeID(chatG4.directory), "topics", "guard4_project.md"))).toBe(true)
+          }),
+        { git: true, config: (url) => providerCfg(url) },
+      ),
+    60_000,
+  )
+
+  it.live(
+    "P1-2(worker 路径):个人组等待锁期间 env 硬关 → 锁释放后锁内守卫拒绝个人写入",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            yield* bootWorker()
+            const prompt = yield* SessionPrompt.Service
+            const sessions = yield* Session.Service
+            const personalTopics = path.join(Global.Path.data, "memory", "personal", "topics")
+
+            // 预先持有 personal 锁:个人组持久化将在锁上等待
+            const lockPath = holdPersonalLock()
+
+            yield* llm.text("好的")
+            const chat = yield* sessions.create({ title: "p2-worker-envflip" })
+            yield* prompt.prompt({
+              sessionID: chat.id,
+              agent: "build",
+              noReply: true,
+              parts: [{ type: "text", text: "记住:这个项目用 pnpm;以后所有项目都请用中文简洁回复" }],
+            })
+            yield* prompt.loop({ sessionID: chat.id })
+            const sourceId = yield* firstUserId(chat.id)
+            yield* llm.text(
+              JSON.stringify([
+                { action: "create", type: "feedback", topic: "envflip_project", content: "x", summary: "s" },
+                {
+                  action: "create", scope: "personal", type: "user", topic: "envflip_personal",
+                  content: "x", summary: "s", sourceMessageIds: [sourceId!],
+                },
+              ]),
+            )
+
+            // 等提取请求发出(LLM 已消费回复,项目组已落盘,个人组在锁上等待)
+            expect(
+              yield* waitForInput(llm, (body) => body.includes("提取上述对话中的记忆") && body.includes("所有项目都请用中文简洁回复")),
+            ).toBeDefined()
+            const projectTopic = path.join(Global.Path.data, "memory", persist.scopeID(chat.directory), "topics", "envflip_project.md")
+            expect(yield* waitForFile(projectTopic)).toBe(true)
+
+            // 锁等待期间 env 硬关(Flag 实时读取,锁内守卫即时生效)
+            process.env.OCTO_DISABLE_MEMORY = "1"
+            yield* Effect.sleep(200)
+            fs.rmSync(lockPath, { force: true })
+
+            // 锁释放后:个人组被锁内守卫拒绝(env 硬关优先级最高)
+            yield* Effect.sleep(1500)
+            expect(fs.existsSync(path.join(personalTopics, "envflip_personal.md"))).toBe(false)
+            delete process.env.OCTO_DISABLE_MEMORY
+          }),
+        { git: true, config: (url) => providerCfg(url, { enabled: true, extraction_interval_seconds: 1 }) },
+      ),
+    60_000,
+  )
+
+  it.live(
+    "memory.personal=false:个人动作丢弃、个人摘要与来源清单不注入、系统提示只有项目段",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            const prompt = yield* SessionPrompt.Service
+            const agents = yield* AgentSvc.Service
+            const provider = yield* ProviderSvc.Service
+            const llmSvc = yield* LLM.Service
+
+            // 预置一条个人记忆:验证提取上下文与注入都排除它
+            yield* Effect.promise(() =>
+              persist.applyActions(
+                persist.PERSONAL_SCOPE_ID,
+                [
+                  {
+                    action: "create",
+                    type: "user",
+                    topic: "seeded_personal",
+                    content: "预置的个人记忆不应出现",
+                    summary: "预置",
+                  },
+                ],
+                Date.now(),
+              ),
+            )
+
+            const chat = yield* sessions.create({ title: "personal-off" })
+            const u = yield* user(chat.id, "记住:所有项目都用中文回复")
+            yield* assistant(chat.id, u.id)
+            // 模型仍然输出了带来源的 personal 动作(开关在程序侧拦截,不依赖模型自觉)
+            yield* llm.text(
+              JSON.stringify([
+                {
+                  action: "create",
+                  scope: "personal",
+                  type: "user",
+                  topic: "off_personal",
+                  content: "不应入库的个人偏好",
+                  summary: "x",
+                  sourceMessageIds: [u.id as string],
+                },
+                { action: "create", type: "project", topic: "off_project", content: "正常项目记忆", summary: "y" },
+              ]),
+            )
+            const result = yield* extract({
+              sessionID: chat.id,
+              scopeID: persist.scopeID(chat.directory),
+              agent: agents,
+              provider,
+              llm: llmSvc,
+              sessions,
+              personalEnabled: false,
+            })
+            expect(result.applied).toBe(1)
+            expect(fs.existsSync(path.join(Global.Path.data, "memory", "personal", "topics", "off_personal.md"))).toBe(false)
+
+            // 提取上下文不含个人摘要与来源清单(预置的 seeded_personal 不得进入提取请求;
+            // 系统提示词本身含协议描述,用清单头部特征串区分)
+            const extractionHit = (yield* llm.inputs).find((body) => stringify(body).includes("提取上述对话中的记忆"))
+            expect(extractionHit).toBeDefined()
+            expect(stringify(extractionHit!)).not.toContain("你的个人记忆(所有项目共享")
+            expect(stringify(extractionHit!)).not.toContain("seeded_personal")
+            expect(stringify(extractionHit!)).not.toContain("本批次用户消息清单")
+
+            // 注入只含项目段(合并层排除个人段)
+            yield* llm.text("ok")
+            yield* prompt.prompt({
+              sessionID: chat.id,
+              agent: "build",
+              noReply: true,
+              parts: [{ type: "text", text: "个人关闭探针:今天聊点什么?" }],
+            })
+            yield* prompt.loop({ sessionID: chat.id })
+            const system = systemOf(findHit(yield* llm.inputs, "个人关闭探针"))
+            expect(system).toContain("<memory>")
+            expect(system).toContain("off_project")
+            expect(system).not.toContain("个人记忆")
+            expect(system).not.toContain("seeded_personal")
+          }),
+        { git: true, config: (url) => providerCfg(url, { enabled: true, personal: false }) },
+      ),
+    60_000,
+  )
+})

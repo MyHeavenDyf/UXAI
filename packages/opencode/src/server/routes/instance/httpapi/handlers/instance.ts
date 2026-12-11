@@ -107,14 +107,23 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
       return yield* format.status()
     })
 
-    const listMemory = Effect.fn("InstanceHttpApi.memory.list")(function* () {
+    // 记忆管理作用域解析:缺省 project(当前实例目录派生)| personal(全局个人记忆)
+    const memoryScope = Effect.fn("InstanceHttpApi.memory.scope")(function* (scope?: "project" | "personal") {
+      if (scope === "personal") return MemoryStore.PERSONAL_SCOPE_ID
       const ctx = yield* InstanceState.context
-      return MemoryStore.list(MemoryStore.scopeID(ctx.directory))
+      return MemoryStore.scopeID(ctx.directory)
     })
 
-    const removeMemory = Effect.fn("InstanceHttpApi.memory.remove")(function* (ctx: { params: { topic: string } }) {
-      const directory = (yield* InstanceState.context).directory
-      const result = yield* Effect.promise(() => MemoryStore.remove(MemoryStore.scopeID(directory), ctx.params.topic))
+    const listMemory = Effect.fn("InstanceHttpApi.memory.list")(function* (ctx: { query: { scope?: "project" | "personal" } }) {
+      return MemoryStore.list(yield* memoryScope(ctx.query.scope))
+    })
+
+    const removeMemory = Effect.fn("InstanceHttpApi.memory.remove")(function* (ctx: {
+      params: { topic: string }
+      query: { scope?: "project" | "personal" }
+    }) {
+      const scope = yield* memoryScope(ctx.query.scope)
+      const result = yield* Effect.promise(() => MemoryStore.remove(scope, ctx.params.topic))
       if (result.applied === 0) {
         const reason = result.rejections[0]?.reason
         return yield* Effect.fail(
@@ -128,9 +137,8 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
       return true
     })
 
-    const clearMemory = Effect.fn("InstanceHttpApi.memory.clear")(function* () {
-      const ctx = yield* InstanceState.context
-      return MemoryStore.clear(MemoryStore.scopeID(ctx.directory))
+    const clearMemory = Effect.fn("InstanceHttpApi.memory.clear")(function* (ctx: { query: { scope?: "project" | "personal" } }) {
+      return MemoryStore.clear(yield* memoryScope(ctx.query.scope))
     })
 
     return handlers
