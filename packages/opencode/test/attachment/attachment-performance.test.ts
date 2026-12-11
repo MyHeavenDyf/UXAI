@@ -3,6 +3,7 @@ import { Effect } from "effect"
 import os from "node:os"
 import path from "node:path"
 import { readdir, stat } from "node:fs/promises"
+import { createHash } from "node:crypto"
 import { tmpdir } from "../fixture/fixture"
 import { WithInstance } from "../../src/project/with-instance"
 import { Session } from "../../src/session/session"
@@ -19,6 +20,49 @@ const distribution = (values: number[]) => ({
   p50_ms: percentile(values, 0.5),
   p95_ms: percentile(values, 0.95),
 })
+
+test("100MB streaming reads verify content with bounded blocks and record RSS", async () => {
+  await using tmp = await tmpdir()
+  const store = createAttachmentStore({ root: tmp.path })
+  const asset = await store.put(Buffer.alloc(100 * 1024 * 1024, 23))
+  Bun.gc(true)
+  const baseline = process.memoryUsage().rss
+  let peak = baseline
+  const started = performance.now()
+  const content = await store.openRead(asset.id)
+  const verifiedAt = performance.now()
+  const reader = content.stream().getReader()
+  const hash = createHash("sha256")
+  let length = 0
+  let maxBlock = 0
+  while (true) {
+    const chunk = await reader.read()
+    if (chunk.done) break
+    length += chunk.value.length
+    maxBlock = Math.max(maxBlock, chunk.value.length)
+    hash.update(chunk.value)
+    peak = Math.max(peak, process.memoryUsage().rss)
+  }
+  expect(length).toBe(100 * 1024 * 1024)
+  expect(hash.digest("hex")).toBe(asset.sha256)
+  expect(maxBlock).toBeLessThanOrEqual(64 * 1024)
+  console.log(
+    "ATTACHMENT_STREAM_BENCHMARK",
+    JSON.stringify({
+      bytes: length,
+      verification_ms: verifiedAt - started,
+      full_read_ms: performance.now() - started,
+      max_block_bytes: maxBlock,
+      baseline_rss_bytes: baseline,
+      sampled_peak_rss_bytes: peak,
+      sampled_rss_growth_bytes: peak - baseline,
+      max_rss_runtime_raw: process.resourceUsage().maxRSS,
+      platform: process.platform,
+      arch: process.arch,
+      bun: Bun.version,
+    }),
+  )
+}, 60_000)
 
 test("100/800/3000 message pagination records repeated local read latency and response sizes", async () => {
   await using tmp = await tmpdir({ git: true })

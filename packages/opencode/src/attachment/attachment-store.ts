@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto"
 import { lstat, mkdir, open, readFile, realpath, rename, unlink } from "node:fs/promises"
 import path from "node:path"
-import { createReadStream } from "node:fs"
+import { constants, createReadStream } from "node:fs"
 
 const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
 const hashPattern = /^[a-f0-9]{64}$/
@@ -68,6 +68,74 @@ export function createAttachmentStore(input: { root: string; maxBytes?: number }
     if ((await fileDigest(filename)) !== hash) throw new Error(`Attachment integrity check failed: ${assetID}`)
   }
 
+  // Verify and stream from the same open file, so a concurrent rename cannot change the response.
+  const openRead = async (assetID: string) => {
+    const hash = attachmentHash(assetID)
+    const filename = await locate(attachmentStorageKey(hash))
+    const link = await lstat(filename)
+    if (!link.isFile() || link.isSymbolicLink()) throw new Error("Unsafe attachment blob")
+    const handle = await open(filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+    let closed = false
+    let started = false
+    const close = async () => {
+      if (closed) return
+      closed = true
+      await handle.close()
+    }
+    try {
+      const stat = await handle.stat()
+      if (!stat.isFile() || stat.dev !== link.dev || stat.ino !== link.ino) throw new Error("Unsafe attachment blob")
+      if (stat.size > maxBytes) throw new Error("Attachment exceeds size limit")
+      const digest = createHash("sha256")
+      const block = Buffer.allocUnsafe(64 * 1024)
+      let verified = 0
+      while (verified < stat.size) {
+        const chunk = await handle.read(block, 0, Math.min(block.length, stat.size - verified), verified)
+        if (!chunk.bytesRead) throw new Error("Attachment changed during verification")
+        digest.update(block.subarray(0, chunk.bytesRead))
+        verified += chunk.bytesRead
+      }
+      const after = await handle.stat()
+      if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || digest.digest("hex") !== hash)
+        throw new Error(`Attachment integrity check failed: ${assetID}`)
+      const stream = (start = 0, end = stat.size) => {
+        if (closed || started) throw new Error("Attachment read handle already consumed")
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || end > stat.size)
+          throw new Error("Invalid attachment byte range")
+        started = true
+        let offset = start
+        return new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            try {
+              if (offset >= end) {
+                await close()
+                controller.close()
+                return
+              }
+              const block = Buffer.allocUnsafe(Math.min(64 * 1024, end - offset))
+              const chunk = await handle.read(block, 0, block.length, offset)
+              if (!chunk.bytesRead) throw new Error("Attachment changed during response")
+              offset += chunk.bytesRead
+              controller.enqueue(block.subarray(0, chunk.bytesRead))
+              if (offset >= end) {
+                await close()
+                controller.close()
+              }
+            } catch (error) {
+              await close()
+              controller.error(error)
+            }
+          },
+          cancel: close,
+        })
+      }
+      return { size: stat.size, stream, close }
+    } catch (error) {
+      await close()
+      throw error
+    }
+  }
+
   const put = async (value: Uint8Array) => {
     if (value.byteLength > maxBytes) throw new Error("Attachment exceeds size limit")
     // Own the bytes across await boundaries; callers may reuse or mutate their input buffer.
@@ -110,7 +178,7 @@ export function createAttachmentStore(input: { root: string; maxBytes?: number }
 
   const quarantine = async (assetID: string) => {
     const hash = attachmentHash(assetID)
-    await read(assetID)
+    await verify(assetID)
     await rename(await locate(attachmentStorageKey(hash)), path.join(await directory("migration/quarantine"), hash))
   }
   const restore = async (assetID: string) => {
@@ -123,5 +191,5 @@ export function createAttachmentStore(input: { root: string; maxBytes?: number }
     await rename(source, await locate(attachmentStorageKey(hash)))
     await read(assetID)
   }
-  return { put, read, verify, locate, quarantine, restore, maxBytes }
+  return { put, read, openRead, verify, locate, quarantine, restore, maxBytes }
 }

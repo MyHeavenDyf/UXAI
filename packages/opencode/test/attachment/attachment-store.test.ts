@@ -28,6 +28,53 @@ describe("attachment blob store", () => {
     expect(await store.read((await pending).id)).toEqual(Buffer.from("original"))
   })
 
+  test("verified streams emit bounded binary blocks and serve ranges from the opened file", async () => {
+    await using tmp = await tmpdir()
+    const store = createAttachmentStore({ root: tmp.path })
+    const bytes = Buffer.alloc(256 * 1024 + 17)
+    for (const index of bytes.keys()) bytes[index] = index % 251
+    const asset = await store.put(bytes)
+    const opened = await store.openRead(asset.id)
+    expect(opened.size).toBe(bytes.length)
+    const reader = opened.stream().getReader()
+    const chunks: Uint8Array[] = []
+    while (true) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      expect(chunk.value.length).toBeLessThanOrEqual(64 * 1024)
+      chunks.push(chunk.value)
+    }
+    expect(Buffer.concat(chunks)).toEqual(bytes)
+    await opened.close()
+    const range = await store.openRead(asset.id)
+    // The verified file descriptor remains valid if GC moves its path before delivery.
+    await store.quarantine(asset.id)
+    expect(new Uint8Array(await new Response(range.stream(65000, 140000)).arrayBuffer())).toEqual(
+      new Uint8Array(bytes.subarray(65000, 140000)),
+    )
+    await store.restore(asset.id)
+  })
+
+  test("stream cancellation and no-body responses release their handles; empty streams close", async () => {
+    await using tmp = await tmpdir()
+    const store = createAttachmentStore({ root: tmp.path })
+    const asset = await store.put(Buffer.alloc(256 * 1024))
+    const opened = await store.openRead(asset.id)
+    const reader = opened.stream().getReader()
+    expect((await reader.read()).done).toBe(false)
+    await reader.cancel()
+    expect(() => opened.stream()).toThrow("consumed")
+    const head = await store.openRead(asset.id)
+    await head.close()
+    expect(() => head.stream()).toThrow("consumed")
+    const empty = await store.openRead((await store.put(new Uint8Array())).id)
+    expect(await new Response(empty.stream()).text()).toBe("")
+    expect(() => empty.stream()).toThrow("consumed")
+    const invalid = await store.openRead(asset.id)
+    expect(() => invalid.stream(-1, 2)).toThrow("range")
+    await invalid.close()
+  })
+
   test("limits size before writing and validates configuration", async () => {
     await using tmp = await tmpdir()
     const store = createAttachmentStore({ root: tmp.path, maxBytes: 2 })
@@ -44,9 +91,11 @@ describe("attachment blob store", () => {
     const filename = await store.locate(asset.storage_key)
     await writeFile(filename, "damaged")
     await expect(store.read(asset.id)).rejects.toThrow("integrity")
+    await expect(store.openRead(asset.id)).rejects.toThrow("integrity")
     await expect(store.put(Buffer.from("original"))).rejects.toThrow("integrity")
     await unlink(filename)
     await expect(store.read(asset.id)).rejects.toThrow()
+    await expect(store.openRead(asset.id)).rejects.toThrow()
   })
 
   test("rejects traversal, arbitrary IDs and mismatched shards", async () => {
@@ -77,5 +126,6 @@ describe("attachment blob store", () => {
     await writeFile(path.join(outside.path, "secret"), "safe")
     await symlink(path.join(outside.path, "secret"), filename)
     await expect(store.read(asset.id)).rejects.toThrow("Unsafe")
+    await expect(store.openRead(asset.id)).rejects.toThrow("Unsafe")
   })
 })

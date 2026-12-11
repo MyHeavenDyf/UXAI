@@ -29,4 +29,12 @@ OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER=true bunx --bun bun@1.3.13 test test/a
 
 ## 尚未通过的性能验收
 
+新增独立下载读取基准（macOS x64、Bun1.3.13，命令在opencode包中运行）：
+
+```sh
+OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER=true bunx --bun bun@1.3.13 test test/attachment/attachment-performance.test.ts --test-name-pattern '100MB streaming'
+```
+
+100MiB资产在同一文件句柄上完成SHA256校验后分块读取，最大块65,536B；校验275.85ms，总763.41ms，输出字节数和SHA256均正确。预先写入fixture并GC后的RSS基线486,789,120B，逐块采样最大491,110,400B，增长4,321,280B；进程resourceUsage.maxRSS原始值491,151,360。日志`/private/tmp/octo-attachment-stream-performance.log`，1测试通过0失败。数值包含既有运行时内存；采样不保证捕获瞬时峰值，也未包含HTTP适配层/浏览器消费，不能与早先整套测试进程的绝对RSS直接比较。
+
 HTTP/UI首屏P50/P95、100张不同图片、多会话共享、视频读取吞吐与Range内存、缩略图生成时间、真正的持续内存峰值、SQLite长期迁移负载及三平台相同基准未完成。当前报告不构成P7 Gate通过。

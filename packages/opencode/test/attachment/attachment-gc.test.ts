@@ -86,6 +86,31 @@ test("GC checks actual Parts even with missing indexes and quarantines unreferen
           expect(recovery.recovered).toContain(orphan.id)
           expect(recovery.failed).toEqual([])
           expect((yield* Effect.promise(() => store.read(orphan.id))).toString()).toContain("GC orphan")
+          for (const uploadFirst of [true, false]) {
+            const bytes = Buffer.from(`GC racing upload ${session.id}:${uploadFirst}`)
+            const asset = yield* Effect.promise(() => manager.ingestBytes(bytes, "application/octet-stream"))
+            Database.use((db) =>
+              db
+                .update(AttachmentAssetTable)
+                .set({
+                  updated_at: Date.now() - 14 * 24 * 60 * 60 * 1000,
+                })
+                .where(eq(AttachmentAssetTable.id, asset.id))
+                .run(),
+            )
+            const delayed = createAttachmentGC({ root: attachmentRoot() })
+            yield* Effect.promise(() =>
+              Promise.all(
+                uploadFirst
+                  ? [manager.ingestBytes(bytes, "application/octet-stream"), delayed.collect({ dryRun: false })]
+                  : [delayed.collect({ dryRun: false }), manager.ingestBytes(bytes, "application/octet-stream")],
+              ),
+            )
+            manager.grant(asset.id, session.id)
+            expect(
+              (yield* Effect.promise(() => manager.read({ assetID: asset.id, sessionID: session.id }))).bytes,
+            ).toEqual(bytes)
+          }
           yield* sessions.remove(session.id)
         }).pipe(Effect.provide(Session.defaultLayer)),
       ),
@@ -150,6 +175,11 @@ test("Studio generations protect inputs and results; history protects originals 
           expect(after).toContain(result!.id)
           expect(after).not.toContain(original!.id)
           expect(after).not.toContain(preview!.id)
+          const uploaded = yield* Effect.promise(() =>
+            manager.ingestBytes(Buffer.from(`${session.id}:input`), "application/octet-stream"),
+          )
+          expect(uploaded.id).toBe(input!.id)
+          expect(uploaded.status).toBe("ready")
           const store = createAttachmentStore({ root: attachmentRoot() })
           expect((yield* Effect.promise(() => store.read(original!.id))).toString()).toContain(":original")
           expect((yield* Effect.promise(() => store.read(preview!.id))).toString()).toContain(":preview")

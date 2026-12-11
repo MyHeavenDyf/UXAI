@@ -124,7 +124,7 @@ export async function attachmentResponse(
   )
   if (!session) return new Response(null, { status: 404 })
   const content = await createAttachmentManager({ root: attachmentRoot() })
-    .read({ assetID, sessionID: session.id })
+    .openRead({ assetID, sessionID: session.id })
     .catch((error: unknown) => {
       log.warn("attachment content unavailable", {
         assetID,
@@ -134,7 +134,12 @@ export async function attachmentResponse(
       return undefined
     })
   if (!content) return new Response(null, { status: 404 })
-  return attachmentContentResponse(request, content.asset, content.bytes)
+  const plan = attachmentContentPlan(request, content.asset, content.content.size)
+  if (!plan.body) {
+    await content.content.close()
+    return new Response(null, plan)
+  }
+  return new Response(content.content.stream(plan.start, plan.end), plan)
 }
 
 export function attachmentContentResponse(
@@ -142,6 +147,11 @@ export function attachmentContentResponse(
   asset: { sha256: string; mime: string },
   bytes: Uint8Array,
 ) {
+  const plan = attachmentContentPlan(request, asset, bytes.length)
+  return new Response(plan.body ? bytes.slice(plan.start, plan.end) : null, plan)
+}
+
+function attachmentContentPlan(request: Request, asset: { sha256: string; mime: string }, size: number) {
   const etag = `"${asset.sha256}"`
   const headers = new Headers({
     "Content-Type": asset.mime,
@@ -157,14 +167,14 @@ export function attachmentContentResponse(
       .map((value) => value.trim())
       .some((value) => value === etag || value === "*")
   ) {
-    return new Response(null, { status: 304, headers })
+    return { status: 304, headers, body: false, start: 0, end: 0 }
   }
   const range = request.headers.get("range")
   const ifRange = request.headers.get("if-range")
   if (range && (!ifRange || ifRange === etag)) {
     const match = /^bytes=(\d*)-(\d*)$/.exec(range)
-    const start = match?.[1] ? Number(match[1]) : Math.max(0, bytes.length - Number(match?.[2]))
-    const end = match?.[1] && match[2] ? Math.min(Number(match[2]), bytes.length - 1) : bytes.length - 1
+    const start = match?.[1] ? Number(match[1]) : Math.max(0, size - Number(match?.[2]))
+    const end = match?.[1] && match[2] ? Math.min(Number(match[2]), size - 1) : size - 1
     if (
       !match ||
       (!match[1] && !match[2]) ||
@@ -172,15 +182,15 @@ export function attachmentContentResponse(
       !Number.isSafeInteger(end) ||
       start < 0 ||
       start > end ||
-      start >= bytes.length
+      start >= size
     ) {
-      headers.set("Content-Range", `bytes */${bytes.length}`)
-      return new Response(null, { status: 416, headers })
+      headers.set("Content-Range", `bytes */${size}`)
+      return { status: 416, headers, body: false, start: 0, end: 0 }
     }
-    headers.set("Content-Range", `bytes ${start}-${end}/${bytes.length}`)
+    headers.set("Content-Range", `bytes ${start}-${end}/${size}`)
     headers.set("Content-Length", String(end - start + 1))
-    return new Response(request.method === "HEAD" ? null : bytes.slice(start, end + 1), { status: 206, headers })
+    return { status: 206, headers, body: request.method !== "HEAD", start, end: end + 1 }
   }
-  headers.set("Content-Length", String(bytes.length))
-  return new Response(request.method === "HEAD" ? null : bytes.slice(), { headers })
+  headers.set("Content-Length", String(size))
+  return { status: 200, headers, body: request.method !== "HEAD", start: 0, end: size }
 }
