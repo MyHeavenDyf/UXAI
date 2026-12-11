@@ -25,6 +25,9 @@ import type {
   ArtifactUploadFolderErrors,
   ArtifactUploadFolderResponses,
   ArtifactUploadResponses,
+  AttachmentContentResponses,
+  AttachmentHeadErrors,
+  AttachmentHeadResponses,
   Auth as Auth3,
   AuthRemoveErrors,
   AuthRemoveResponses,
@@ -1214,6 +1217,62 @@ export class Artifact extends HeyApiClient {
     )
     return (options?.client ?? this.client).get<ArtifactServeResponses, ArtifactServeErrors, ThrowOnError>({
       url: "/artifact/serve",
+      ...options,
+      ...params,
+    })
+  }
+}
+
+export class Attachment extends HeyApiClient {
+  public content<ThrowOnError extends boolean = false>(
+    parameters: {
+      assetID: string
+      directory?: string
+      workspace?: string
+      sessionID: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "assetID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "sessionID" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<AttachmentContentResponses, unknown, ThrowOnError>({
+      url: "/attachment/{assetID}/content",
+      ...options,
+      ...params,
+    })
+  }
+
+  public head<ThrowOnError extends boolean = false>(
+    parameters: {
+      assetID: string
+      sessionID: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "assetID" },
+            { in: "query", key: "sessionID" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).head<AttachmentHeadResponses, AttachmentHeadErrors, ThrowOnError>({
+      url: "/attachment/{assetID}/content",
       ...options,
       ...params,
     })
@@ -8251,6 +8310,11 @@ export class OpencodeClient extends HeyApiClient {
   private _artifact?: Artifact
   get artifact(): Artifact {
     return (this._artifact ??= new Artifact({ client: this.client }))
+  }
+
+  private _attachment?: Attachment
+  get attachment(): Attachment {
+    return (this._attachment ??= new Attachment({ client: this.client }))
   }
 
   private _comment?: Comment

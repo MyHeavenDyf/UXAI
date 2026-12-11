@@ -3,6 +3,7 @@ import { HttpApi } from "effect/unstable/httpapi"
 import { BusEvent } from "@/bus/bus-event"
 import { SyncEvent } from "@/sync"
 import { ArtifactApi } from "./groups/artifact"
+import { AttachmentApi } from "./groups/attachment"
 import { CommentApi } from "./groups/comment"
 import { ConfigApi } from "./groups/config"
 import { ControlApi } from "./groups/control"
@@ -40,6 +41,7 @@ export const RootHttpApi = HttpApi.make("opencode-root")
 
 export const InstanceHttpApi = HttpApi.make("opencode-instance")
   .addHttpApi(ArtifactApi)
+  .addHttpApi(AttachmentApi)
   .addHttpApi(CommentApi)
   .addHttpApi(ConfigApi)
   .addHttpApi(ExperimentalApi)

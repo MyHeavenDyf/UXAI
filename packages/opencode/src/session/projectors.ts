@@ -7,6 +7,9 @@ import { MessageV2 } from "./message-v2"
 import { SessionTable, MessageTable, PartTable } from "./session.sql"
 import { Log } from "@opencode-ai/core/util/log"
 import nextProjectors from "./projectors-next"
+import { createAttachmentManager } from "@/attachment/attachment"
+import { attachmentRoot } from "@/attachment/attachment-path"
+import { AttachmentReferenceTable } from "@/attachment/attachment.sql"
 
 const log = Log.create({ service: "session.projector" })
 
@@ -135,6 +138,22 @@ export default [
         })
         .onConflictDoUpdate({ target: PartTable.id, set: { data: rest } })
         .run()
+      db.delete(AttachmentReferenceTable).where(eq(AttachmentReferenceTable.part_id, id)).run()
+      const files =
+        data.part.type === "file"
+          ? [data.part]
+          : data.part.type === "tool" && data.part.state.status === "completed"
+            ? (data.part.state.attachments ?? [])
+            : []
+      for (const file of files) {
+        if (!file.assetID) continue
+        createAttachmentManager({ root: attachmentRoot() }).reference({
+          assetID: file.assetID,
+          sessionID,
+          messageID,
+          partID: id,
+        })
+      }
     } catch (err) {
       if (!foreign(err)) throw err
       log.warn("ignored late part update", { partID: id, messageID, sessionID })

@@ -33,6 +33,7 @@ import { ProviderRoutes } from "./provider"
 import { EventRoutes } from "./event"
 import { SyncRoutes } from "./sync"
 import { StudioRoutes } from "./studio"
+import { AttachmentRoutes } from "./attachment"
 import { InstanceMiddleware } from "./middleware"
 import { jsonRequest, runRequest } from "./trace"
 import { ExperimentalHttpApiServer } from "./httpapi/server"
@@ -221,6 +222,7 @@ export const InstanceRoutes = (upgrade: UpgradeWebSocket, opts?: CorsOptions): H
     .route("/mcp", McpRoutes())
     .route("/tui", TuiRoutes())
     .route("/studio", StudioRoutes())
+    .route("/attachment", AttachmentRoutes())
     .post(
       "/instance/dispose",
       describeRoute({

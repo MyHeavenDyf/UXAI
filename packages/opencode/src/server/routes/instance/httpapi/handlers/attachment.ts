@@ -1,0 +1,25 @@
+import { Effect } from "effect"
+import { HttpApiBuilder } from "effect/unstable/httpapi"
+import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
+import { InstanceHttpApi } from "../api"
+import { attachmentResponse } from "../../attachment-response"
+import { InstanceRef } from "@/effect/instance-ref"
+
+export const attachmentHandlers = HttpApiBuilder.group(InstanceHttpApi, "attachment", (handlers) => {
+  const content = (ctx: { params: { assetID: string }; query: { sessionID: string } }) =>
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest
+      const instance = yield* InstanceRef
+      if (!instance) return HttpServerResponse.empty({ status: 500 })
+      const response = yield* Effect.promise(() =>
+        attachmentResponse(
+          new Request(new URL(request.url, "http://localhost"), { method: request.method, headers: request.headers }),
+          ctx.params.assetID,
+          ctx.query.sessionID,
+          instance,
+        ),
+      )
+      return HttpServerResponse.fromWeb(response)
+    })
+  return handlers.handle("content", content).handle("head", content)
+})

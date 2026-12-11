@@ -8,6 +8,8 @@ import { MessageV2 } from "../../src/session/message-v2"
 import { MessageID, PartID, type SessionID } from "../../src/session/schema"
 import * as Log from "@opencode-ai/core/util/log"
 import { disposeAllInstances, tmpdir } from "../fixture/fixture"
+import { Database } from "../../src/storage/db"
+import { PartTable } from "../../src/session/session.sql"
 
 void Log.init({ print: false })
 
@@ -116,15 +118,20 @@ describe("session messages endpoint", () => {
         const session = await svc.create({})
         const ids = await fill(session.id, 17)
         const url = `data:image/png;base64,${Buffer.alloc(300_000, 1).toString("base64")}`
-        await svc.updatePart({
-          id: PartID.ascending(),
-          sessionID: session.id,
-          messageID: ids[0],
-          type: "file",
-          mime: "image/png",
-          filename: "legacy.png",
-          url,
-        })
+        // Historical fixture bypasses new-write ingest to exercise the old persisted format.
+        Database.use((db) =>
+          db
+            .insert(PartTable)
+            .values({
+              id: PartID.ascending(),
+              session_id: session.id,
+              message_id: ids[0],
+              time_created: Date.now(),
+              time_updated: Date.now(),
+              data: { type: "file", mime: "image/png", filename: "legacy.png", url } as typeof PartTable.$inferInsert.data,
+            })
+            .run(),
+        )
         for (const limit of [16, 17, 0]) {
           const response = await Server.Default().app.request(`/session/${session.id}/message?limit=${limit}`)
           expect(response.status).toBe(200)

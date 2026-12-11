@@ -75,3 +75,12 @@
 - UI测试需要--conditions=browser；不带该条件时Solid服务端解析报client-only错误，不能记为断言通过。
 - SDK生成首次默认环境因WAL checkpoint失败退出；随后使用独立临时XDG目录成功生成，后续所有生成均使用隔离目录。
 - 内容HTTP API正并行实现与测试。所有未通过Gate保持未完成。
+
+## 第五轮：内容HTTP与生产写入入口
+
+- Hono/Effect新增GET/HEAD内容接口，project/directory/session/reference授权，ETag/304、Range206/416、If-Range、nosniff。真实HTTP+响应测试3通过38断言。当前完整Buffer读取，尚未流式/thumbnail/upload，P2 Gate仍未完成。
+- SyncEvent新写入Part事件先ingest二进制，事件及Part保存asset引用；projector事务内更新引用，避免Part已写但引用未建立。Tool completed附件采用同一入口。
+- 模型转换在请求副本解析资产引用，保持持久化Part不变。FilePart和输入schema新增可选assetID并重生成SDK。
+- 历史400KB fixture改为直接插入旧格式数据库，继续验证旧消息读取；它不应调用新版上传校验。保留原有全部读取断言。
+- attachment/历史HTTP/model转换合跑51通过0失败145断言；新增持久化引用断言与内容API合跑6通过0失败58断言。
+- UI资产预览适配尚在进行。Fork/import/事件重放的跨session资产授权、历史迁移、Portable V2、GC以及新入口完整扫描均仍待完成，不能认定P3或后续阶段完成。

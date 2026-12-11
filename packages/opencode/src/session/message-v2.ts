@@ -28,6 +28,9 @@ import { NonNegativeInt, withStatics } from "@/util/schema"
 import { namedSchemaError } from "@/util/named-schema-error"
 import * as EffectLogger from "@opencode-ai/core/effect/logger"
 import * as Log from "@opencode-ai/core/util/log"
+import { createAttachmentManager } from "@/attachment/attachment"
+import { attachmentRoot } from "@/attachment/attachment-path"
+import { resolveModelFilePart } from "@/attachment/attachment-resolver"
 
 /** Error shape thrown by Bun's fetch() when gzip/br decompression fails mid-stream */
 interface FetchDecompressionError extends Error {
@@ -192,6 +195,7 @@ export const FilePart = Schema.Struct({
   mime: Schema.String,
   filename: Schema.optional(Schema.String),
   url: Schema.String,
+  assetID: Schema.optional(Schema.String),
   source: Schema.optional(_FilePartSource),
 })
   .annotate({ identifier: "FilePart" })
@@ -513,6 +517,7 @@ export const FilePartInput = Schema.Struct({
   mime: Schema.String,
   filename: Schema.optional(Schema.String),
   url: Schema.String,
+  assetID: Schema.optional(Schema.String),
   source: Schema.optional(_FilePartSource),
 })
   .annotate({ identifier: "FilePartInput" })
@@ -831,7 +836,32 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
     return { type: "json", value: output as never }
   }
 
-  for (const msg of input) {
+  for (const stored of input) {
+    const manager = createAttachmentManager({ root: attachmentRoot() })
+    const msg = {
+      ...stored,
+      parts: yield* Effect.promise(() =>
+        Promise.all(
+          stored.parts.map(async (part) => {
+            if (options?.stripMedia) return part
+            if (part.type === "file") return resolveModelFilePart(manager, part)
+            if (part.type !== "tool" || part.state.status !== "completed" || !part.state.attachments?.length)
+              return part
+            return {
+              ...part,
+              state: {
+                ...part.state,
+                attachments: await Promise.all(
+                  part.state.attachments.map((file) =>
+                    resolveModelFilePart(manager, { ...file, sessionID: stored.info.sessionID }),
+                  ),
+                ),
+              },
+            }
+          }),
+        ),
+      ),
+    }
     if (msg.parts.length === 0) continue
 
     if (msg.info.role === "user") {

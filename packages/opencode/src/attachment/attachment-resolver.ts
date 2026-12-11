@@ -1,0 +1,51 @@
+import type { MessageV2 } from "../session/message-v2"
+import { createAttachmentManager } from "./attachment"
+import { attachmentHash } from "./attachment-store"
+import { attachmentRoot } from "./attachment-path"
+
+export async function ingestAttachmentEvent<T>(type: string, data: T): Promise<T> {
+  if (type !== "message.part.updated") return data
+  const event = data as { part: MessageV2.Part }
+  const manager = createAttachmentManager({ root: attachmentRoot() })
+  if (event.part.type === "file") return { ...data, part: await ingestFilePart(manager, event.part) }
+  if (event.part.type !== "tool" || event.part.state.status !== "completed" || !event.part.state.attachments?.length)
+    return data
+  return {
+    ...data,
+    part: {
+      ...event.part,
+      state: {
+        ...event.part.state,
+        attachments: await Promise.all(event.part.state.attachments.map((part) => ingestFilePart(manager, part))),
+      },
+    },
+  }
+}
+
+/** Prepare a new file without mutating the caller or storing binary data in the Part. */
+export async function ingestFilePart(manager: ReturnType<typeof createAttachmentManager>, part: MessageV2.FilePart) {
+  if (!part.url.startsWith("data:")) {
+    if (part.assetID || part.url.startsWith("asset://")) {
+      const id = part.assetID ?? part.url.slice("asset://".length)
+      attachmentHash(id)
+      if (part.url !== `asset://${id}`) throw new Error("Attachment reference mismatch")
+      return { ...part, assetID: id }
+    }
+    return part
+  }
+  const asset = await manager.ingest(part.url)
+  if (asset.mime !== part.mime.toLowerCase()) throw new Error("Attachment MIME mismatch")
+  return { ...part, assetID: asset.id, url: `asset://${asset.id}` }
+}
+
+/** Resolve only for the model request. This copy must never be written back to storage. */
+export async function resolveModelFilePart(
+  manager: ReturnType<typeof createAttachmentManager>,
+  part: MessageV2.FilePart,
+) {
+  if (!part.assetID && !part.url.startsWith("asset://")) return part
+  const assetID = part.assetID ?? part.url.slice("asset://".length)
+  if (part.url !== `asset://${assetID}`) throw new Error("Attachment reference mismatch")
+  const result = await manager.read({ assetID, sessionID: part.sessionID })
+  return { ...part, url: `data:${result.asset.mime};base64,${result.bytes.toString("base64")}` }
+}
