@@ -171,3 +171,12 @@
 - 写入校验改为分块SHA256，减少整份临时/目标文件的读取Buffer。内存仍偏高，未宣称性能验收完成。
 - 性能+store测试9通过0失败；详细机器、耗时、样本数、响应大小、磁盘及内存限制见attachment-performance-report.md。
 - 端到端UI、视频、缩略图、多不同附件、完整峰值及Windows/Linux性能仍待验收。
+
+## 第十六轮：真实MCP资源与工具附件
+
+- 发现MCP Resource blob原来只产生Binary content文字，未把内容作为附件传入。现转为File Part并保留ResourceSource URI，经统一ingest存为asset引用；不再重复添加原始不透明URI文件。
+- 新增真实MCP Streamable HTTP协议服务器与Prompt集成，覆盖connect、resources/read、tools/list、tools/call，验证Resource图片与Tool图片均持久化为资产引用，工具结果后对话完成。
+- 测试初次未显式建立MCP连接，已修正；后续工具响应被中文标题请求消耗，通过对实际含工具声明的模型请求匹配测试响应解决，未修改生产标题行为或降低附件断言。
+- 最终真实MCP集成1通过0失败10断言；日志/private/tmp/octo-mcp-resource-tool-attachment.log；OpenCode类型检查通过。
+- MCP audio内容也纳入统一附件入口（此前只处理image），实际音频codec/供应商兼容尚未验收。
+- Studio Provider/历史资源所有权、音视频全量回归、MCP执行重放与跨版本协议仍待完成，P6 Gate不宣称通过。
