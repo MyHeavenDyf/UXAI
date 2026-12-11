@@ -10,6 +10,7 @@ import { WithInstance } from "../../src/project/with-instance"
 import { Session } from "../../src/session/session"
 import { ModelID, ProviderID } from "../../src/provider/schema"
 import { MessageV2 } from "../../src/session/message-v2"
+import { attachmentRoot } from "../../src/attachment/attachment-path"
 import { ingestFilePart, resolveModelFilePart } from "../../src/attachment/attachment-resolver"
 
 test("references authorize reads, stay idempotent and cascade without deleting shared bytes", async () => {
@@ -39,10 +40,23 @@ test("references authorize reads, stay idempotent and cascade without deleting s
             mime: "text/plain",
             url: "data:text/plain;base64,aGVsbG8=",
           })
-    const persisted = MessageV2.parts(messageID).find((part) => part.id === partID)
-    expect(persisted?.type).toBe("file")
-    expect(persisted?.type === "file" && persisted.url.startsWith("asset://ast_")).toBe(true)
-    expect(persisted?.type === "file" && persisted.assetID).toBeTruthy()
+          const persisted = MessageV2.parts(messageID).find((part) => part.id === partID)
+          expect(persisted?.type).toBe("file")
+          expect(persisted?.type === "file" && persisted.url.startsWith("asset://ast_")).toBe(true)
+          expect(persisted?.type === "file" && persisted.assetID).toBeTruthy()
+          const unrelated = yield* sessions.create({})
+          if (persisted?.type !== "file") throw new Error("Expected persisted file")
+          const foreign = { ...persisted, sessionID: unrelated.id }
+          const globalManager = createAttachmentManager({ root: attachmentRoot() })
+          yield* Effect.promise(async () => {
+            await expect(ingestFilePart(globalManager, foreign)).rejects.toThrow("not found")
+          })
+          const forked = yield* sessions.fork({ sessionID: session.id })
+          const forkedMessage = Array.from(MessageV2.stream(forked.id))[0]!
+          const forkedFile = forkedMessage.parts.find((part) => part.type === "file")
+          expect(forkedFile?.type === "file" && forkedFile.assetID).toBe(persisted.assetID)
+          yield* sessions.remove(forked.id)
+          yield* sessions.remove(unrelated.id)
           const manager = createAttachmentManager({ root: tmp.path + "/attachments" })
           const asset = yield* Effect.promise(() => manager.ingest("data:text/plain;base64,aGVsbG8="))
           const context = { assetID: asset.id, sessionID: session.id, messageID, partID }
@@ -55,14 +69,21 @@ test("references authorize reads, stay idempotent and cascade without deleting s
           ).toHaveLength(1)
           const result = yield* Effect.promise(() => manager.read(context))
           expect(result.bytes.toString()).toBe("hello")
-    const original = { id: partID, sessionID: session.id, messageID, type: "file" as const, mime: "text/plain", url: "data:text/plain;base64,aGVsbG8=" }
-    const ingested = yield* Effect.promise(() => ingestFilePart(manager, original))
-    expect(ingested.assetID).toBe(asset.id)
-    expect(ingested.url).toBe(`asset://${asset.id}`)
-    const modelPart = yield* Effect.promise(() => resolveModelFilePart(manager, ingested))
-    expect(modelPart.url).toBe(original.url)
-    expect(ingested.url).toBe(`asset://${asset.id}`)
-    expect(original.url).toBe("data:text/plain;base64,aGVsbG8=")
+          const original = {
+            id: partID,
+            sessionID: session.id,
+            messageID,
+            type: "file" as const,
+            mime: "text/plain",
+            url: "data:text/plain;base64,aGVsbG8=",
+          }
+          const ingested = yield* Effect.promise(() => ingestFilePart(manager, original))
+          expect(ingested.assetID).toBe(asset.id)
+          expect(ingested.url).toBe(`asset://${asset.id}`)
+          const modelPart = yield* Effect.promise(() => resolveModelFilePart(manager, ingested))
+          expect(modelPart.url).toBe(original.url)
+          expect(ingested.url).toBe(`asset://${asset.id}`)
+          expect(original.url).toBe("data:text/plain;base64,aGVsbG8=")
           yield* sessions.remove(session.id)
           yield* Effect.promise(async () => {
             await expect(manager.read(context)).rejects.toThrow("not found")

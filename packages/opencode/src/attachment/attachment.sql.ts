@@ -44,3 +44,20 @@ export const AttachmentReferenceTable = sqliteTable(
     uniqueIndex("attachment_reference_part_asset_idx").on(table.part_id, table.asset_id),
   ],
 )
+
+/** Upload grants bridge the interval between an authorized upload and its first message Part. */
+export const AttachmentUploadTable = sqliteTable(
+  "attachment_upload",
+  {
+    id: text().primaryKey(),
+    asset_id: text()
+      .notNull()
+      .references(() => AttachmentAssetTable.id, { onDelete: "cascade" }),
+    session_id: text()
+      .$type<typeof SessionTable.$inferSelect.id>()
+      .notNull()
+      .references(() => SessionTable.id, { onDelete: "cascade" }),
+    created_at: integer().notNull(),
+  },
+  (table) => [uniqueIndex("attachment_upload_asset_session_idx").on(table.asset_id, table.session_id)],
+)

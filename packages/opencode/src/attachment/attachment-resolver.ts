@@ -16,7 +16,11 @@ export async function ingestAttachmentEvent<T>(type: string, data: T): Promise<T
       ...event.part,
       state: {
         ...event.part.state,
-        attachments: await Promise.all(event.part.state.attachments.map((part) => ingestFilePart(manager, part))),
+        attachments: await Promise.all(
+          event.part.state.attachments.map((part) =>
+            ingestFilePart(manager, { ...part, sessionID: event.part.sessionID }),
+          ),
+        ),
       },
     },
   }
@@ -29,12 +33,14 @@ export async function ingestFilePart(manager: ReturnType<typeof createAttachment
       const id = part.assetID ?? part.url.slice("asset://".length)
       attachmentHash(id)
       if (part.url !== `asset://${id}`) throw new Error("Attachment reference mismatch")
+      await manager.read({ assetID: id, sessionID: part.sessionID })
       return { ...part, assetID: id }
     }
     return part
   }
   const asset = await manager.ingest(part.url)
   if (asset.mime !== part.mime.toLowerCase()) throw new Error("Attachment MIME mismatch")
+  manager.grant(asset.id, part.sessionID)
   return { ...part, assetID: asset.id, url: `asset://${asset.id}` }
 }
 

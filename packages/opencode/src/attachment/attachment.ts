@@ -1,15 +1,23 @@
 import { randomUUID } from "node:crypto"
-import { and, eq } from "drizzle-orm"
+import { and, eq, or, exists } from "drizzle-orm"
 import { Database } from "../storage/db"
 import { MessageTable, PartTable } from "../session/session.sql"
 import type { MessageID, PartID, SessionID } from "../session/schema"
-import { AttachmentAssetTable, AttachmentReferenceTable } from "./attachment.sql"
+import { AttachmentAssetTable, AttachmentReferenceTable, AttachmentUploadTable } from "./attachment.sql"
 import { createAttachmentStore, attachmentHash } from "./attachment-store"
 import { decodeAttachmentDataURL } from "./attachment-data"
 
 /** Files are verified before metadata commits. A failed DB operation leaves a recoverable orphan, never a broken reference. */
 export function createAttachmentManager(input: { root: string; maxBytes?: number }) {
   const store = createAttachmentStore(input)
+  const grant = (assetID: string, sessionID: SessionID) =>
+    Database.use((db) => {
+      attachmentHash(assetID)
+      db.insert(AttachmentUploadTable)
+        .values({ id: randomUUID(), asset_id: assetID, session_id: sessionID, created_at: Date.now() })
+        .onConflictDoNothing()
+        .run()
+    })
   const ingest = async (url: string) => {
     const content = decodeAttachmentDataURL(url, store.maxBytes)
     const blob = await store.put(content.bytes)
@@ -75,12 +83,34 @@ export function createAttachmentManager(input: { root: string; maxBytes?: number
       db
         .select({ asset: AttachmentAssetTable })
         .from(AttachmentAssetTable)
-        .innerJoin(AttachmentReferenceTable, eq(AttachmentReferenceTable.asset_id, AttachmentAssetTable.id))
         .where(
           and(
             eq(AttachmentAssetTable.id, context.assetID),
             eq(AttachmentAssetTable.status, "ready"),
-            eq(AttachmentReferenceTable.session_id, context.sessionID),
+            or(
+              exists(
+                db
+                  .select()
+                  .from(AttachmentReferenceTable)
+                  .where(
+                    and(
+                      eq(AttachmentReferenceTable.asset_id, AttachmentAssetTable.id),
+                      eq(AttachmentReferenceTable.session_id, context.sessionID),
+                    ),
+                  ),
+              ),
+              exists(
+                db
+                  .select()
+                  .from(AttachmentUploadTable)
+                  .where(
+                    and(
+                      eq(AttachmentUploadTable.asset_id, AttachmentAssetTable.id),
+                      eq(AttachmentUploadTable.session_id, context.sessionID),
+                    ),
+                  ),
+              ),
+            ),
           ),
         )
         .get(),
@@ -89,7 +119,7 @@ export function createAttachmentManager(input: { root: string; maxBytes?: number
     return { asset: asset.asset, bytes: await store.read(context.assetID) }
   }
 
-  return { ingest, reference, read }
+  return { ingest, reference, read, grant }
 }
 
 export * as Attachment from "./attachment"

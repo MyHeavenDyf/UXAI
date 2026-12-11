@@ -40,7 +40,11 @@ test("asset schema upgrades and reopens without changing historical messages", a
   migrate(upgraded, resumableMigrations(upgraded, entries))
   expect(upgraded.$client.query("SELECT data FROM message WHERE id='m'").get()).toEqual({ data: original })
   expect(
-    upgraded.$client.query("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'attachment_%'").all(),
+    upgraded.$client
+      .query(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('attachment_asset','attachment_reference')",
+      )
+      .all(),
   ).toHaveLength(2)
   expect(() =>
     upgraded.$client.run("INSERT INTO attachment_reference VALUES ('r','missing','s','m','missing',1)"),
