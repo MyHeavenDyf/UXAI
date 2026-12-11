@@ -1,0 +1,91 @@
+import { expect, test } from "bun:test"
+import { Effect } from "effect"
+import { eq } from "drizzle-orm"
+import { tmpdir } from "../fixture/fixture"
+import { WithInstance } from "../../src/project/with-instance"
+import { Session } from "../../src/session/session"
+import { MessageID, PartID } from "../../src/session/schema"
+import { ModelID, ProviderID } from "../../src/provider/schema"
+import { Database } from "../../src/storage/db"
+import {
+  AttachmentAssetTable,
+  AttachmentReferenceTable,
+  AttachmentUploadTable,
+} from "../../src/attachment/attachment.sql"
+import { MessageV2 } from "../../src/session/message-v2"
+import { createAttachmentManager } from "../../src/attachment/attachment"
+import { createAttachmentGC } from "../../src/attachment/attachment-gc"
+import { createAttachmentStore } from "../../src/attachment/attachment-store"
+import { attachmentRoot } from "../../src/attachment/attachment-path"
+
+test("GC checks actual Parts even with missing indexes and quarantines unreferenced bytes recoverably", async () => {
+  await using tmp = await tmpdir({ git: true })
+  await WithInstance.provide({
+    directory: tmp.path,
+    fn: () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const session = yield* sessions.create({})
+          const messageID = MessageID.ascending()
+          yield* sessions.updateMessage({
+            id: messageID,
+            sessionID: session.id,
+            role: "user",
+            time: { created: 1 },
+            agent: "test",
+            model: { modelID: ModelID.make("test"), providerID: ProviderID.make("test") },
+          })
+          yield* sessions.updatePart({
+            id: PartID.ascending(),
+            messageID,
+            sessionID: session.id,
+            type: "file",
+            mime: "text/plain",
+            url: "data:text/plain;base64,aGVsbG8=",
+          })
+          const active = MessageV2.parts(messageID).find((part) => part.type === "file")!
+          if (active.type !== "file" || !active.assetID) throw new Error("Missing fixture asset")
+          Database.use((db) => {
+            db.delete(AttachmentReferenceTable).where(eq(AttachmentReferenceTable.session_id, session.id)).run()
+            db.delete(AttachmentUploadTable).where(eq(AttachmentUploadTable.session_id, session.id)).run()
+          })
+          const manager = createAttachmentManager({ root: attachmentRoot() })
+          const orphan = yield* Effect.promise(() =>
+            manager.ingestBytes(Buffer.from("GC orphan " + session.id), "application/octet-stream"),
+          )
+          const gc = createAttachmentGC({ root: attachmentRoot(), graceMs: 1 })
+          const now = Date.now() + 100
+          const candidates = yield* Effect.promise(() => gc.collect({ now }))
+          expect(candidates).toContain(orphan.id)
+          expect(candidates).not.toContain(active.assetID)
+          yield* Effect.promise(() => gc.collect({ now, dryRun: false }))
+          const store = createAttachmentStore({ root: attachmentRoot() })
+          yield* Effect.promise(async () => {
+            await expect(store.read(orphan.id)).rejects.toThrow()
+          })
+          expect(
+            Database.use((db) =>
+              db.select().from(AttachmentAssetTable).where(eq(AttachmentAssetTable.id, orphan.id)).get(),
+            )?.status,
+          ).toBe("failed")
+          yield* Effect.promise(() => gc.restore(orphan.id))
+          expect((yield* Effect.promise(() => store.read(orphan.id))).toString()).toContain("GC orphan")
+          expect((yield* Effect.promise(() => store.read(active.assetID!))).toString()).toBe("hello")
+          Database.use((db) =>
+            db
+              .update(AttachmentAssetTable)
+              .set({ status: "pending" })
+              .where(eq(AttachmentAssetTable.id, orphan.id))
+              .run(),
+          )
+          yield* Effect.promise(() => store.quarantine(orphan.id))
+          const recovery = yield* Effect.promise(() => gc.recover())
+          expect(recovery.recovered).toContain(orphan.id)
+          expect(recovery.failed).toEqual([])
+          expect((yield* Effect.promise(() => store.read(orphan.id))).toString()).toContain("GC orphan")
+          yield* sessions.remove(session.id)
+        }).pipe(Effect.provide(Session.defaultLayer)),
+      ),
+  })
+})

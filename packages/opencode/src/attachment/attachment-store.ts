@@ -94,5 +94,20 @@ export function createAttachmentStore(input: { root: string; maxBytes?: number }
     }
   }
 
-  return { put, read, locate, maxBytes }
+  const quarantine = async (assetID: string) => {
+    const hash = attachmentHash(assetID)
+    await read(assetID)
+    await rename(await locate(attachmentStorageKey(hash)), path.join(await directory("migration/quarantine"), hash))
+  }
+  const restore = async (assetID: string) => {
+    const hash = attachmentHash(assetID)
+    const source = path.join(await directory("migration/quarantine"), hash)
+    const stat = await lstat(source)
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > maxBytes)
+      throw new Error("Unsafe quarantined attachment")
+    if (digest(await readFile(source)) !== hash) throw new Error("Quarantined attachment integrity failure")
+    await rename(source, await locate(attachmentStorageKey(hash)))
+    await read(assetID)
+  }
+  return { put, read, locate, quarantine, restore, maxBytes }
 }

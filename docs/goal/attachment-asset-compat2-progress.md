@@ -136,3 +136,12 @@
 - 历史Part读取增加Schema校验；非法Part日志包含session/message/part和字段路径，返回明确占位，不覆盖原始数据库。同页正常消息全部保留。
 - 历史HTTP+分页合跑55通过0失败164断言；OpenCode类型检查通过。
 - 尚需：上传传输层提前限流/流式写入、MIME更多格式检测、客户端切换上传接口、服务端存储失败与输入错误状态细分；当前仍未满足完整P2/P3 Gate。
+
+## 第十二轮：可恢复GC核心
+
+- 新增GC默认dry-run，以资产年龄、引用表、近期上传授权和实际Part JSON联合判断；不依赖ref_count。实际文件仍被Part引用但索引缺失时也保护。
+- 执行模式在immediate事务中预留pending状态，二次检查引用，将managed Blob移入migration/quarantine；不永久删除原始字节，支持恢复。
+- 增加pending状态中断恢复，校验原位置或隔离区Blob后恢复ready；失败逐条返回原因而不删除数据。
+- grant操作改为事务并检查ready，防GC预留后建立新的上传授权。
+- GC与store测试7通过0失败38断言；初次typecheck暴露Node驱动run返回void，与Bun不同，已改用RETURNING跨驱动写法后重验。
+- 尚未完成：手动管理入口、无元数据孤儿扫描、自动回收策略、Studio Provider统一、GC与上传的进程级故障注入/跨平台完整验证，P6 Gate仍未完成。

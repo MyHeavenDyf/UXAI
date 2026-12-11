@@ -11,13 +11,22 @@ import { decodeAttachmentDataURL, validateAttachmentBytes } from "./attachment-d
 export function createAttachmentManager(input: { root: string; maxBytes?: number }) {
   const store = createAttachmentStore(input)
   const grant = (assetID: string, sessionID: SessionID) =>
-    Database.use((db) => {
-      attachmentHash(assetID)
-      db.insert(AttachmentUploadTable)
-        .values({ id: randomUUID(), asset_id: assetID, session_id: sessionID, created_at: Date.now() })
-        .onConflictDoNothing()
-        .run()
-    })
+    Database.transaction(
+      (db) => {
+        attachmentHash(assetID)
+        const asset = db
+          .select()
+          .from(AttachmentAssetTable)
+          .where(and(eq(AttachmentAssetTable.id, assetID), eq(AttachmentAssetTable.status, "ready")))
+          .get()
+        if (!asset) throw new Error("Attachment asset not ready")
+        db.insert(AttachmentUploadTable)
+          .values({ id: randomUUID(), asset_id: assetID, session_id: sessionID, created_at: Date.now() })
+          .onConflictDoNothing()
+          .run()
+      },
+      { behavior: "immediate" },
+    )
   const ingestBytes = async (bytes: Uint8Array, value: string) => {
     const mime = validateAttachmentBytes(bytes, value)
     const blob = await store.put(bytes)
