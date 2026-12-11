@@ -11,16 +11,22 @@ export function decodeAttachmentDataURL(url: string, maxBytes = 100 * 1024 * 102
   }
   const bytes = Buffer.from(encoded, "base64")
   if (bytes.toString("base64") !== encoded) throw new Error("Invalid attachment base64 content")
-  const mime = match[1]!.toLowerCase()
+  const mime = validateAttachmentBytes(bytes, match[1]!)
+  return { bytes, mime }
+}
+
+export function validateAttachmentBytes(bytes: Uint8Array, value: string) {
+  const mime = value.toLowerCase()
+  if (!/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/.test(mime)) throw new Error("Invalid attachment MIME")
   if (
     mime === "image/png" &&
     bytes.length &&
-    !bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+    !Buffer.from(bytes.subarray(0, 8)).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
   ) {
     throw new Error("Attachment MIME mismatch")
   }
   if (mime === "image/jpeg" && bytes.length && !(bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255)) {
     throw new Error("Attachment MIME mismatch")
   }
-  return { bytes, mime }
+  return mime
 }

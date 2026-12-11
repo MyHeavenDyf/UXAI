@@ -4140,6 +4140,32 @@ export type AttachmentHeadResponses = {
 
 export type AttachmentHeadResponse = AttachmentHeadResponses[keyof AttachmentHeadResponses]
 
+export type AttachmentUploadData = {
+  body?: Blob | File
+  path?: never
+  query: {
+    directory?: string
+    workspace?: string
+    sessionID: string
+    mime: string
+  }
+  url: "/attachment/upload"
+}
+
+export type AttachmentUploadResponses = {
+  /**
+   * Success
+   */
+  200: {
+    assetID: string
+    url: string
+    mime: string
+    size: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }
+}
+
+export type AttachmentUploadResponse = AttachmentUploadResponses[keyof AttachmentUploadResponses]
+
 export type CommentDeleteData = {
   body?: never
   path?: never

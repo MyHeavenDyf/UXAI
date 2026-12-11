@@ -43,6 +43,43 @@ test("HTTP content endpoint requires current workspace session and asset referen
           manager.reference({ assetID: asset.id, sessionID: session.id, messageID, partID })
           const app = Server.Default().app
           yield* Effect.promise(async () => {
+            const upload = `/attachment/upload?sessionID=${session.id}&mime=application%2Foctet-stream&directory=${encodeURIComponent(tmp.path)}`
+            const uploaded = await app.request(upload, {
+              method: "POST",
+              headers: { "content-type": "application/octet-stream" },
+              body: Buffer.from([0, 255, 1]),
+            })
+            expect(uploaded.status).toBe(200)
+            const result = (await uploaded.json()) as { assetID: string; url: string }
+            expect(result.url).toBe(`asset://${result.assetID}`)
+            const repeat = await app.request(upload, {
+              method: "POST",
+              headers: { "content-type": "application/octet-stream" },
+              body: Buffer.from([0, 255, 1]),
+            })
+            expect(await repeat.json()).toMatchObject({ assetID: result.assetID })
+            const uploadedContent = await app.request(
+              `/attachment/${result.assetID}/content?sessionID=${session.id}&directory=${encodeURIComponent(tmp.path)}`,
+            )
+            expect(new Uint8Array(await uploadedContent.arrayBuffer())).toEqual(new Uint8Array([0, 255, 1]))
+            expect(
+              (
+                await app.request(upload.replace("mime=application%2Foctet-stream", "mime=image%2Fpng"), {
+                  method: "POST",
+                  headers: { "content-type": "application/octet-stream" },
+                  body: "not png",
+                })
+              ).status,
+            ).toBe(400)
+            expect(
+              (
+                await app.request(upload.replace(session.id, "ses_missing"), {
+                  method: "POST",
+                  headers: { "content-type": "application/octet-stream" },
+                  body: "not allowed",
+                })
+              ).status,
+            ).toBe(404)
             const url = `/attachment/${asset.id}/content?sessionID=${session.id}&directory=${encodeURIComponent(tmp.path)}`
             const full = await app.request(url)
             expect(full.status).toBe(200)
@@ -51,7 +88,13 @@ test("HTTP content endpoint requires current workspace session and asset referen
             expect(head.status).toBe(200)
             expect(await head.text()).toBe("")
             expect((await app.request(url, { headers: { range: "bytes=1-3" } })).status).toBe(206)
-            expect((await app.request(`/attachment/${asset.id}/content?sessionID=${other.id}&directory=${encodeURIComponent(tmp.path)}`)).status).toBe(404)
+            expect(
+              (
+                await app.request(
+                  `/attachment/${asset.id}/content?sessionID=${other.id}&directory=${encodeURIComponent(tmp.path)}`,
+                )
+              ).status,
+            ).toBe(404)
             expect(
               (
                 await app.request(

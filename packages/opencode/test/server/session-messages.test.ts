@@ -76,6 +76,42 @@ async function fill(sessionID: SessionID, count: number, time = (i: number) => D
 }
 
 describe("session messages endpoint", () => {
+  test("isolates malformed historical attachments without dropping the page or changing stored data", async () => {
+    await using tmp = await tmpdir({ git: true })
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const session = await svc.create({})
+        const ids = await fill(session.id, 3)
+        const id = PartID.ascending()
+        Database.use((db) =>
+          db
+            .insert(PartTable)
+            .values({
+              id,
+              session_id: session.id,
+              message_id: ids[1],
+              time_created: 1,
+              time_updated: 1,
+              data: { type: "file" },
+            })
+            .run(),
+        )
+        const response = await Server.Default().app.request(`/session/${session.id}/message?limit=3`)
+        expect(response.status).toBe(200)
+        const messages = (await response.json()) as MessageV2.WithParts[]
+        expect(messages.map((message) => message.info.id)).toEqual(ids)
+        expect(messages[1]!.parts).toContainEqual(
+          expect.objectContaining({ id, type: "text", metadata: { attachment_unavailable: true } }),
+        )
+        expect(Database.use((db) => db.select().from(PartTable).all()).find((part) => part.id === id)?.data).toEqual({
+          type: "file",
+        })
+        await svc.remove(session.id)
+      },
+    })
+  })
+
   test("keeps legacy negative token statistics readable on the final page", async () => {
     await using tmp = await tmpdir({ git: true })
     await WithInstance.provide({
@@ -128,7 +164,12 @@ describe("session messages endpoint", () => {
               message_id: ids[0],
               time_created: Date.now(),
               time_updated: Date.now(),
-              data: { type: "file", mime: "image/png", filename: "legacy.png", url } as typeof PartTable.$inferInsert.data,
+              data: {
+                type: "file",
+                mime: "image/png",
+                filename: "legacy.png",
+                url,
+              } as typeof PartTable.$inferInsert.data,
             })
             .run(),
         )

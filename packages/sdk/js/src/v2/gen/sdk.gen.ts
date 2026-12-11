@@ -28,6 +28,7 @@ import type {
   AttachmentContentResponses,
   AttachmentHeadErrors,
   AttachmentHeadResponses,
+  AttachmentUploadResponses,
   Auth as Auth3,
   AuthRemoveErrors,
   AuthRemoveResponses,
@@ -1275,6 +1276,43 @@ export class Attachment extends HeyApiClient {
       url: "/attachment/{assetID}/content",
       ...options,
       ...params,
+    })
+  }
+
+  public upload<ThrowOnError extends boolean = false>(
+    parameters: {
+      directory?: string
+      workspace?: string
+      sessionID: string
+      mime: string
+      body?: Blob | File
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "sessionID" },
+            { in: "query", key: "mime" },
+            { key: "body", map: "body" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<AttachmentUploadResponses, unknown, ThrowOnError>({
+      bodySerializer: null,
+      url: "/attachment/upload",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/octet-stream",
+        ...options?.headers,
+        ...params.headers,
+      },
     })
   }
 }

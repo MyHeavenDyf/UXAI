@@ -14,6 +14,16 @@ export const AttachmentApi = HttpApi.make("attachment-api").add(
     .add(
       HttpApiEndpoint.get("content", "/attachment/:assetID/content", options),
       HttpApiEndpoint.head("head", "/attachment/:assetID/content", options),
+      HttpApiEndpoint.post("upload", "/attachment/upload", {
+        query: Schema.Struct({ sessionID: Schema.String, mime: Schema.String }),
+        payload: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+        success: Schema.Struct({
+          assetID: Schema.String,
+          url: Schema.String,
+          mime: Schema.String,
+          size: Schema.Number,
+        }),
+      }),
     )
     .middleware(InstanceContextMiddleware)
     .middleware(WorkspaceRoutingMiddleware)

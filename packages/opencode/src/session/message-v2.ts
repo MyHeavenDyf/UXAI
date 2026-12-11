@@ -732,10 +732,32 @@ const part = (row: typeof PartTable.$inferSelect) => {
     sessionID: row.session_id,
     messageID: row.message_id,
   } as Part
-  if (result.type !== "step-finish") return result
+  const readable =
+    result.type !== "step-finish"
+      ? result
+      : {
+          ...result,
+          tokens: readableTokens(result.tokens, {
+            sessionID: row.session_id,
+            messageID: row.message_id,
+            partID: row.id,
+          }),
+        }
+  const checked = Part.zod.safeParse(readable)
+  if (checked.success) return readable
+  historyLog.warn("invalid historical message part", {
+    sessionID: row.session_id,
+    messageID: row.message_id,
+    partID: row.id,
+    issues: checked.error.issues.map((issue) => ({ path: issue.path.join("."), code: issue.code })),
+  })
   return {
-    ...result,
-    tokens: readableTokens(result.tokens, { sessionID: row.session_id, messageID: row.message_id, partID: row.id }),
+    id: row.id,
+    sessionID: row.session_id,
+    messageID: row.message_id,
+    type: "text" as const,
+    text: "[附件或消息片段不可用；原始数据已保留]",
+    metadata: { attachment_unavailable: true },
   }
 }
 

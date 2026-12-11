@@ -127,3 +127,12 @@
 - 使用仓库现有Flock，以数据库路径为key对跨进程/跨实例批次串行化，保持每次20条及既有字节预算。
 - 普通测试默认禁用自动worker以免修改fixture，后台行为另用真实作用域测试显式启动；验证异步迁移和scope关闭后停止。worker+legacy测试2通过0失败12断言。
 - 尚未完成当前会话优先调度、file://历史路径、统计管理接口、整库WAL备份/降级保护；P4仍不视为完成。
+
+## 第十一轮：二进制上传与异常Part隔离
+
+- Hono/Effect新增POST /attachment/upload，application/octet-stream正文，sessionID+mime查询参数；验证当前project/directory/session后写二进制并授予会话访问权，返回asset引用。SDK已隔离重生成。
+- Manager增加ingestBytes，避免上传必须先转Base64。Data URL仍是旧格式及模型兼容路径，不写入新Part正文。
+- 上传HTTP回归覆盖二进制往返、重复上传复用assetID、错误PNG拒绝、未知session拒绝；attachment+内容接口合跑18通过0失败127断言。
+- 历史Part读取增加Schema校验；非法Part日志包含session/message/part和字段路径，返回明确占位，不覆盖原始数据库。同页正常消息全部保留。
+- 历史HTTP+分页合跑55通过0失败164断言；OpenCode类型检查通过。
+- 尚需：上传传输层提前限流/流式写入、MIME更多格式检测、客户端切换上传接口、服务端存储失败与输入错误状态细分；当前仍未满足完整P2/P3 Gate。

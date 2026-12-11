@@ -2,7 +2,7 @@ import { Effect } from "effect"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { InstanceHttpApi } from "../api"
-import { attachmentResponse } from "../../attachment-response"
+import { attachmentResponse, attachmentUploadResponse } from "../../attachment-response"
 import { InstanceRef } from "@/effect/instance-ref"
 
 export const attachmentHandlers = HttpApiBuilder.group(InstanceHttpApi, "attachment", (handlers) => {
@@ -21,5 +21,18 @@ export const attachmentHandlers = HttpApiBuilder.group(InstanceHttpApi, "attachm
       )
       return HttpServerResponse.fromWeb(response)
     })
-  return handlers.handle("content", content).handle("head", content)
+  return handlers
+    .handle("content", content)
+    .handle("head", content)
+    .handle("upload", (ctx) =>
+      Effect.gen(function* () {
+        const instance = yield* InstanceRef
+        if (!instance) return HttpServerResponse.empty({ status: 500 })
+        return HttpServerResponse.fromWeb(
+          yield* Effect.promise(() =>
+            attachmentUploadResponse(ctx.payload, ctx.query.sessionID, ctx.query.mime, instance),
+          ),
+        )
+      }),
+    )
 })

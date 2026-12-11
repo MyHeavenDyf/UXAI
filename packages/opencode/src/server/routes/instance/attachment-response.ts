@@ -9,6 +9,37 @@ import * as Log from "@opencode-ai/core/util/log"
 
 const log = Log.create({ service: "attachment.http" })
 
+export async function attachmentUploadResponse(
+  bytes: Uint8Array,
+  sessionID: string,
+  mime: string,
+  instance = Instance.current,
+) {
+  if (bytes.length > 100 * 1024 * 1024) return new Response(null, { status: 413 })
+  const session = Database.use((db) =>
+    db
+      .select({ id: SessionTable.id })
+      .from(SessionTable)
+      .where(
+        and(
+          eq(SessionTable.id, SessionID.make(sessionID)),
+          eq(SessionTable.project_id, instance.project.id),
+          eq(SessionTable.directory, instance.directory),
+        ),
+      )
+      .get(),
+  )
+  if (!session) return new Response(null, { status: 404 })
+  const manager = createAttachmentManager({ root: attachmentRoot() })
+  const asset = await manager.ingestBytes(bytes, mime).catch((error: unknown) => {
+    log.warn("attachment upload failed", { sessionID, error: error instanceof Error ? error.message : String(error) })
+    return undefined
+  })
+  if (!asset) return Response.json({ message: "Attachment upload failed" }, { status: 400 })
+  manager.grant(asset.id, session.id)
+  return Response.json({ assetID: asset.id, url: `asset://${asset.id}`, mime: asset.mime, size: asset.size })
+}
+
 /** Shared transport behavior for Hono and Effect; authorization always precedes content reads. */
 export async function attachmentResponse(
   request: Request,

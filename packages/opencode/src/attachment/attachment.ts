@@ -5,7 +5,7 @@ import { MessageTable, PartTable } from "../session/session.sql"
 import type { MessageID, PartID, SessionID } from "../session/schema"
 import { AttachmentAssetTable, AttachmentReferenceTable, AttachmentUploadTable } from "./attachment.sql"
 import { createAttachmentStore, attachmentHash } from "./attachment-store"
-import { decodeAttachmentDataURL } from "./attachment-data"
+import { decodeAttachmentDataURL, validateAttachmentBytes } from "./attachment-data"
 
 /** Files are verified before metadata commits. A failed DB operation leaves a recoverable orphan, never a broken reference. */
 export function createAttachmentManager(input: { root: string; maxBytes?: number }) {
@@ -18,16 +18,16 @@ export function createAttachmentManager(input: { root: string; maxBytes?: number
         .onConflictDoNothing()
         .run()
     })
-  const ingest = async (url: string) => {
-    const content = decodeAttachmentDataURL(url, store.maxBytes)
-    const blob = await store.put(content.bytes)
+  const ingestBytes = async (bytes: Uint8Array, value: string) => {
+    const mime = validateAttachmentBytes(bytes, value)
+    const blob = await store.put(bytes)
     const now = Date.now()
     return Database.use((db) => {
       db.insert(AttachmentAssetTable)
         .values({
           ...blob,
-          mime: content.mime,
-          extension: content.mime === "image/png" ? "png" : content.mime === "image/jpeg" ? "jpg" : "bin",
+          mime,
+          extension: mime === "image/png" ? "png" : mime === "image/jpeg" ? "jpg" : "bin",
           status: "ready",
           created_at: now,
           updated_at: now,
@@ -38,6 +38,10 @@ export function createAttachmentManager(input: { root: string; maxBytes?: number
       if (!asset || asset.status !== "ready") throw new Error("Attachment metadata unavailable")
       return asset
     })
+  }
+  const ingest = async (url: string) => {
+    const content = decodeAttachmentDataURL(url, store.maxBytes)
+    return ingestBytes(content.bytes, content.mime)
   }
 
   const reference = (context: { assetID: string; sessionID: SessionID; messageID: MessageID; partID: PartID }) => {
@@ -119,7 +123,7 @@ export function createAttachmentManager(input: { root: string; maxBytes?: number
     return { asset: asset.asset, bytes: await store.read(context.assetID) }
   }
 
-  return { ingest, reference, read, grant }
+  return { ingest, ingestBytes, reference, read, grant }
 }
 
 export * as Attachment from "./attachment"
