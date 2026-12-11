@@ -1,0 +1,48 @@
+# 统一附件资产管理改造进度
+
+## 基线与数据保护
+
+- 任务书：`统一附件资产管理与历史数据兼容改造.md`，保留原文。
+- 开发分支：`fix/attachment-asset-compat2`。
+- 基线：`85f6ccfd36da7a7254f78cf7ce1ce45786eb32f1`，已将本地 dev 快进到此 origin/dev。
+- 首次 fetch 成功；后续远程复核遇到 curl 52 空响应、curl 28 连接超时，仍需再次确认远程没有更新。
+- 开始恢复 Goal 时工作区只有未跟踪的 docs/goal；没有覆盖、丢弃或 stash 用户修改。
+- 不访问或修改真实历史数据库；所有复现使用临时 fixture。
+
+## 阶段 Gate
+
+| 阶段 | 状态 | 证据与剩余工作 |
+| --- | --- | --- |
+| P0 | 进行中 | 已读任务书与仓库规则；梳理数据流及构造 HTTP 回归 fixture |
+| P1 | 未完成 | 分页、异常隔离及客户端重试待实现验证 |
+| P2 | 未完成 | 资产存储、元数据、引用、授权 API 待实现 |
+| P3 | 未完成 | 新消息入口及模型上下文解析待实现 |
+| P4 | 未完成 | 渐进迁移、持久状态、回滚待实现 |
+| P5 | 未完成 | UI、Portable V1/V2、能力协商待实现 |
+| P6 | 未完成 | Studio/MCP、引用与 GC 待实现 |
+| P7 | 未完成 | 全量测试、类型、构建、性能、跨平台与回滚待验证 |
+
+## 初步观察（尚不作为根因结论）
+
+- `session/prompt.ts`：本地图片和 MCP image/resource blob 均构造 Data URL。
+- `session/message-v2.ts`：hydrate 直接组装持久化 Part；模型转换读取 Data URL。
+- Effect session messages：有后续游标时返回 raw JSON，无后续游标时返回 schema 编码对象；两条序列化路径需要对照验证。
+- `session/portable.ts`：现为 version 1，已有 manifest/files/blob 机制，应扩展复用。
+- `packages/core/src/global.ts`：数据目录现为 XDG opencode，附件路径设计不得移动原数据库。
+
+## 验收纪律
+
+没有执行的测试不记为通过。原故障 Session 位于另一台机器的路径，需用合成数据验证，并将真实环境验收保持为未完成。Goal 仅在任务书全部强制 Gate 有证据后标记完成。
+
+## 第一轮实现与验证
+
+- 远程复核：HTTP/1.1 fetch 已成功，核对 HEAD 与 origin/dev。
+- 已证实：仅 400KB Data URL 不会触发 16/17 边界错误（16、17、limit=0 均 200）。
+- 已证实：17 条 fixture 中含负数 assistant tokens 时最后一页 HTTP 400；修复前测试失败于 status=400。
+- 修复：历史 assistant/step-finish token 异常只修正读取投影并记录上下文与异常数值，不覆写原始数据库。
+- 客户端修复：SDK错误、非2xx及非数组payload必须抛错，防止失败结果写为消息空列表。
+- OpenCode 回归：Bun 1.3.13，53通过/0失败，140断言（session-messages + messages-pagination）。
+- App 回归：14通过/0失败，29断言（message-page + optimistic/pagination）；App typecheck通过。
+- OpenCode typecheck通过。
+- 首轮运行遭遇沙箱 FSEvents 初始化失败，随后使用现有 OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER=true 禁用无关文件监听运行，断言实际执行通过；不将首次失败计作通过。
+- P2 blob store 开发中；P0/P1 尚有异常Part隔离、错误UI和800条分页等未完成，不视为阶段Gate通过。

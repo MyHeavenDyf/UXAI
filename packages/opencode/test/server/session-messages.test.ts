@@ -74,6 +74,69 @@ async function fill(sessionID: SessionID, count: number, time = (i: number) => D
 }
 
 describe("session messages endpoint", () => {
+  test("keeps legacy negative token statistics readable on the final page", async () => {
+    await using tmp = await tmpdir({ git: true })
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const session = await svc.create({})
+        const ids = await fill(session.id, 16)
+        await svc.updateMessage({
+          id: MessageID.ascending(),
+          sessionID: session.id,
+          role: "assistant",
+          parentID: ids[0],
+          time: { created: Date.now() + 100 },
+          providerID: "test",
+          modelID: "test",
+          agent: "test",
+          mode: "test",
+          path: { cwd: tmp.path, root: tmp.path },
+          cost: 0,
+          tokens: { input: -12, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+        } as MessageV2.Assistant)
+        for (const limit of [17, 16, 0]) {
+          const response = await Server.Default().app.request(`/session/${session.id}/message?limit=${limit}`)
+          expect(response.status).toBe(200)
+          const body = (await response.json()) as MessageV2.WithParts[]
+          expect(body).toHaveLength(limit === 16 ? 16 : 17)
+          const assistant = body.find((message) => message.info.role === "assistant")
+          expect(assistant?.info.role === "assistant" && assistant.info.tokens.input).toBe(0)
+        }
+        await svc.remove(session.id)
+      },
+    })
+  })
+
+  test("reads a 400KB image at the 16/17 pagination boundary", async () => {
+    await using tmp = await tmpdir({ git: true })
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const session = await svc.create({})
+        const ids = await fill(session.id, 17)
+        const url = `data:image/png;base64,${Buffer.alloc(300_000, 1).toString("base64")}`
+        await svc.updatePart({
+          id: PartID.ascending(),
+          sessionID: session.id,
+          messageID: ids[0],
+          type: "file",
+          mime: "image/png",
+          filename: "legacy.png",
+          url,
+        })
+        for (const limit of [16, 17, 0]) {
+          const response = await Server.Default().app.request(`/session/${session.id}/message?limit=${limit}`)
+          expect(response.status).toBe(200)
+          const body = (await response.json()) as MessageV2.WithParts[]
+          expect(body).toHaveLength(limit === 16 ? 16 : 17)
+          if (limit !== 16) expect(body[0].parts.some((part) => part.type === "file" && part.url === url)).toBe(true)
+        }
+        await svc.remove(session.id)
+      },
+    })
+  })
+
   test("returns cursor headers for older pages", async () => {
     await using tmp = await tmpdir({ git: true })
     await withoutWatcher(() =>

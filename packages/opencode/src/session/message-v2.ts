@@ -27,6 +27,7 @@ import { zod, ZodOverride } from "@/util/effect-zod"
 import { NonNegativeInt, withStatics } from "@/util/schema"
 import { namedSchemaError } from "@/util/named-schema-error"
 import * as EffectLogger from "@opencode-ai/core/effect/logger"
+import * as Log from "@opencode-ai/core/util/log"
 
 /** Error shape thrown by Bun's fetch() when gzip/br decompression fails mid-stream */
 interface FetchDecompressionError extends Error {
@@ -685,20 +686,53 @@ export const cursor = {
   },
 }
 
-const info = (row: typeof MessageTable.$inferSelect) =>
-  ({
+const historyLog = Log.create({ service: "session.history" })
+
+// Some older providers reported negative usage. Repair the read projection only;
+// keep the original database record available for diagnosis and rollback.
+function readableTokens(
+  tokens: Assistant["tokens"],
+  context: { sessionID: string; messageID: string; partID?: string },
+) {
+  const invalid = Object.entries({ ...tokens, ...tokens.cache }).filter(
+    ([, value]) => typeof value === "number" && (!Number.isSafeInteger(value) || value < 0),
+  )
+  if (!invalid.length) return tokens
+  historyLog.warn("invalid legacy token statistics", { ...context, fields: Object.fromEntries(invalid) })
+  const count = (value: number) => (Number.isSafeInteger(value) && value >= 0 ? value : 0)
+  return {
+    ...tokens,
+    ...(tokens.total === undefined ? {} : { total: count(tokens.total) }),
+    input: count(tokens.input),
+    output: count(tokens.output),
+    reasoning: count(tokens.reasoning),
+    cache: { read: count(tokens.cache.read), write: count(tokens.cache.write) },
+  }
+}
+
+const info = (row: typeof MessageTable.$inferSelect) => {
+  const result = {
     ...row.data,
     id: row.id,
     sessionID: row.session_id,
-  }) as Info
+  } as Info
+  if (result.role !== "assistant") return result
+  return { ...result, tokens: readableTokens(result.tokens, { sessionID: row.session_id, messageID: row.id }) }
+}
 
-const part = (row: typeof PartTable.$inferSelect) =>
-  ({
+const part = (row: typeof PartTable.$inferSelect) => {
+  const result = {
     ...row.data,
     id: row.id,
     sessionID: row.session_id,
     messageID: row.message_id,
-  }) as Part
+  } as Part
+  if (result.type !== "step-finish") return result
+  return {
+    ...result,
+    tokens: readableTokens(result.tokens, { sessionID: row.session_id, messageID: row.message_id, partID: row.id }),
+  }
+}
 
 const older = (row: Cursor) =>
   or(lt(MessageTable.time_created, row.time), and(eq(MessageTable.time_created, row.time), lt(MessageTable.id, row.id)))
@@ -1081,15 +1115,7 @@ export function parts(message_id: MessageID) {
   const rows = Database.use((db) =>
     db.select().from(PartTable).where(eq(PartTable.message_id, message_id)).orderBy(PartTable.id).all(),
   )
-  return rows.map(
-    (row) =>
-      ({
-        ...row.data,
-        id: row.id,
-        sessionID: row.session_id,
-        messageID: row.message_id,
-      }) as Part,
-  )
+  return rows.map(part)
 }
 
 export function get(input: { sessionID: SessionID; messageID: MessageID }): WithParts {
@@ -1121,9 +1147,7 @@ export function isNoopCompactionSummary(msg: WithParts) {
     !!msg.info.summary &&
     !!msg.info.finish &&
     !msg.info.error &&
-    msg.parts.some(
-      (part) => part.type === "text" && part.metadata?.["octo"]?.["compaction_noop"] === true,
-    )
+    msg.parts.some((part) => part.type === "text" && part.metadata?.["octo"]?.["compaction_noop"] === true)
   )
 }
 
