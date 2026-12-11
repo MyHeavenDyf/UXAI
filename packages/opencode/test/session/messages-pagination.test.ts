@@ -123,6 +123,36 @@ async function addCompactionPart(sessionID: SessionID, messageID: MessageID, tai
 }
 
 describe("MessageV2.page", () => {
+  test("loads 800 messages with a 50-message first page and 150-message history pages without gaps or duplicates", async () => {
+    await WithInstance.provide({
+      directory: root,
+      fn: async () => {
+        const session = await svc.create({})
+        // Equal timestamp groups exercise the ID tie-breaker at each page boundary.
+        const ids = await fill(session.id, 800, (index) => 1_700_000_000_000 + Math.floor(index / 20))
+        const collected: MessageID[] = []
+        const cursors = new Set<string>()
+        let before: string | undefined
+        for (let count = 0; count < 10; count++) {
+          const page = MessageV2.page({ sessionID: session.id, limit: count === 0 ? 50 : 150, before })
+          expect(page.items.every((item) => item.parts.length === 1)).toBe(true)
+          collected.unshift(...page.items.map((item) => item.info.id))
+          if (!page.more) {
+            expect(page.cursor).toBeUndefined()
+            break
+          }
+          expect(page.cursor).toBeDefined()
+          expect(cursors.has(page.cursor!)).toBe(false)
+          cursors.add(page.cursor!)
+          before = page.cursor
+        }
+        expect(collected).toEqual(ids)
+        expect(new Set(collected).size).toBe(800)
+        expect(cursors.size).toBe(5)
+        await svc.remove(session.id)
+      },
+    })
+  })
   test("returns sync result", async () => {
     await WithInstance.provide({
       directory: root,

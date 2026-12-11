@@ -1,4 +1,5 @@
 import "./octo-tokens.css"
+import { MessageHistoryStatus } from "@/components/message-history-status"
 import type { Message, Part, Session, SessionStatus, UserMessage } from "@opencode-ai/sdk/v2/client"
 import { DataProvider } from "@opencode-ai/ui/context/data"
 import { unwrapMetaTool } from "@opencode-ai/ui/message-part"
@@ -3061,6 +3062,7 @@ function InsightContent() {
                     class="py-3 flex flex-col gap-0 w-full mx-auto"
                     style={{ "max-width": "800px" }}
                   >
+                    <MessageHistoryStatus sessionID={params.id ?? ""} />
                     <For each={userMessageIDs()}>
                       {(msgID) => (
                         <InsightTurn

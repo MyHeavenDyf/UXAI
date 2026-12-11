@@ -213,8 +213,8 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       return globalSync.child(directory)
     }
     const absolute = (path: string) => (current()[0].path.directory + "/" + path).replace("//", "/")
-    const initialMessagePageSize = 800
-    const historyMessagePageSize = 2000
+    const initialMessagePageSize = 50
+    const historyMessagePageSize = 150
     const inflight = new Map<string, Promise<void>>()
     const inflightDiff = new Map<string, Promise<void>>()
     const inflightTodo = new Map<string, Promise<void>>()
@@ -226,6 +226,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       cursor: {} as Record<string, string | undefined>,
       complete: {} as Record<string, boolean>,
       loading: {} as Record<string, boolean>,
+      failed: {} as Record<string, { before?: string; limit: number; message: string } | undefined>,
     })
 
     const getSession = (sessionID: string) => {
@@ -295,6 +296,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
             delete draft.cursor[key]
             delete draft.complete[key]
             delete draft.loading[key]
+            delete draft.failed[key]
           }
         }),
       )
@@ -386,6 +388,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
             busy,
           })
           batch(() => {
+            setMeta("failed", key, undefined)
             input.setStore("message", input.sessionID, reconcile(message, { key: "id" }))
             // Fix 3: busy session 期间不整体替换 parts,改为 merge:
             // 保留本地更长的 delta 累积文本,避免服务端快照(可能落后于 streaming)覆盖
@@ -428,6 +431,16 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
               complete: next.complete,
             })
           })
+        })
+        .catch((error: unknown) => {
+          if (tracked(input.directory, input.sessionID)) {
+            setMeta("failed", key, {
+              before: input.before,
+              limit: input.limit,
+              message: error instanceof Error ? error.message : "Message request failed",
+            })
+          }
+          throw error
         })
         .finally(() => {
           setMeta(
@@ -643,6 +656,25 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
           )
         },
         history: {
+          error(sessionID: string) {
+            return meta.failed[keyFor(sdk.directory, sessionID)]?.message
+          },
+          async retry(sessionID: string) {
+            const directory = sdk.directory
+            const failed = meta.failed[keyFor(directory, sessionID)]
+            if (!failed) return
+            const [, setStore] = globalSync.child(directory)
+            touch(directory, setStore, sessionID)
+            await loadMessages({
+              directory,
+              client: sdk.client,
+              setStore,
+              sessionID,
+              limit: failed.limit,
+              before: failed.before,
+              mode: failed.before ? "prepend" : "replace",
+            })
+          },
           more(sessionID: string) {
             const store = current()[0]
             const key = keyFor(sdk.directory, sessionID)

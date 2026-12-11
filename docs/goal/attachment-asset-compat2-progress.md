@@ -64,3 +64,14 @@
 - test/attachment目前12通过、0失败，53断言。
 - 尚未完成HTTP授权边界：Manager为内部接口，reference不能直接暴露给任意客户端；需在route层验证当前workspace/session及上传授权。
 - P1分页UI和800条分页回归并行进行；其他未完成Gate继续保留。
+
+## 第四轮：分页UI、路径和引用解析
+
+- Octo首屏50条/历史150条；Make与Insight加入加载历史、错误提示、原页重试，失败保留消息与游标。
+- 800条真实SQLite分页回归包含相同时间戳跨页、无重复遗漏及游标终止。
+- 附件路径统一由attachmentRoot解析：macOS Application Support、Windows LocalAppData、Linux XDG/default，支持OCTO_ATTACHMENT_DIR绝对路径及桌面fallback XDG隔离，不改变数据库路径。
+- FilePart与输入schema增加可选assetID。新增ingest/模型请求解析函数，验证原Part不被修改，尚未接入生产持久化与模型链路，不能视为P3完成。
+- 后端attachment+pagination合跑61通过、0失败、197断言。
+- UI测试需要--conditions=browser；不带该条件时Solid服务端解析报client-only错误，不能记为断言通过。
+- SDK生成首次默认环境因WAL checkpoint失败退出；随后使用独立临时XDG目录成功生成，后续所有生成均使用隔离目录。
+- 内容HTTP API正并行实现与测试。所有未通过Gate保持未完成。

@@ -89,6 +89,7 @@ import { importFileToWorktree } from "../insight/utils/worktree-import"
 import { isBlockedLocalFile, isPreviewableMedia } from "../insight/utils/output-type"
 import { encodeFilePath } from "@/context/file/path"
 import { InsightTurn, type OutputCard, type OutputCardType, type DeltaLogEntry, type UserAttachment } from "./components/insight-turn"
+import { MessageHistoryStatus } from "@/components/message-history-status"
 import { TurnAnchorNav } from "./components/turn-anchor-nav"
 import { type ToolCallInfo, toolFamily } from "./components/tool-call-card"
 import { MakeQuestionDock } from "./components/make-question-dock"
@@ -6721,6 +6722,7 @@ const sessionMessagesLoaded = createMemo(() => {
               </div>
               </div>
             </Show>
+              <MessageHistoryStatus sessionID={params.id ?? ""} />
               <Show when={hasSessionView()} fallback={
                 <Show when={sessionMessagesLoaded()} fallback={
                 <div class="size-full flex items-center justify-center">
