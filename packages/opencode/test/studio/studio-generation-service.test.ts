@@ -384,6 +384,259 @@ describe("Studio generation service", () => {
     })
   })
 
+  // 历史置入预填：GET 详情返回生成时的参考图 URL（URL 瘦身后 task.input 的三方 URL 优先），
+  // 编辑能力的输入是操作源图而非参考图，置入走只读路径，不返回。
+  describe("referenceImageUrls on generation results", () => {
+    async function insertGenerationWithInput(id: string, request: Record<string, unknown>) {
+      const now = Date.now()
+      const sessionID = SessionID.descending()
+      Database.use((db) =>
+        db
+          .insert(SessionTable)
+          .values({
+            id: sessionID,
+            project_id: Instance.project.id,
+            slug: sessionID,
+            directory: Instance.directory,
+            title: "Studio referenceImageUrls test",
+            version: "test",
+            agent: "octo_studio",
+            time_created: now,
+            time_updated: now,
+          })
+          .run(),
+      )
+      Database.use((db) =>
+        db
+          .insert(StudioGenerationTable)
+          .values({
+            id,
+            session_id: sessionID,
+            directory: Instance.directory,
+            assistant_message_id: MessageID.ascending(),
+            tool_part_id: PartID.ascending(),
+            provider: "internel",
+            capability: (request.input as { capability: "image.generate" | "image.cutout" | "video.generate" }).capability,
+            status: "succeeded",
+            progress: 100,
+            request,
+            result: {
+              id,
+              status: "succeeded",
+              capability: (request.input as { capability: "image.generate" | "image.cutout" | "video.generate" }).capability,
+              prompt: "一只猫在奔跑",
+              provider: "internel",
+              model: "internel_raw_model",
+              aspectRatio: "3:4",
+              images: [{ id: `${id}-0`, kind: "image", url: "https://example.com/image.png" }],
+            },
+            next_poll_at: Number.MAX_SAFE_INTEGER,
+            completed_at: now,
+            time_created: now,
+            time_updated: now,
+          })
+          .run(),
+      )
+      return sessionID
+    }
+
+    test("prefers compacted task input URLs", async () => {
+      await using directory = await tmpdir()
+      await provideTestInstance({
+        directory: directory.path,
+        fn: async () => {
+          const sessionID = await insertGenerationWithInput("gen-refs-compact", {
+            input: {
+              capability: "image.generate",
+              prompt: "一只猫在奔跑",
+              referenceImages: ["data:image/png;base64,AAAA", "https://example.com/original.png"],
+            },
+            task: {
+              taskId: "task-refs",
+              input: {
+                capability: "image.generate",
+                prompt: "一只猫在奔跑",
+                referenceImages: ["https://provider.test/ref-a.png", "https://provider.test/ref-b.png"],
+              },
+            },
+          })
+          try {
+            const result = await getGeneration("gen-refs-compact")
+            expect(result.referenceImageUrls).toEqual(["https://provider.test/ref-a.png", "https://provider.test/ref-b.png"])
+          } finally {
+            Database.use((db) => {
+              db.delete(StudioGenerationTable).where(eq(StudioGenerationTable.id, "gen-refs-compact")).run()
+              db.delete(SessionTable).where(eq(SessionTable.id, sessionID)).run()
+            })
+          }
+        },
+      })
+    })
+
+    test("falls back to creation input without task and omits the field when empty", async () => {
+      await using directory = await tmpdir()
+      await provideTestInstance({
+        directory: directory.path,
+        fn: async () => {
+          const sessionID = await insertGenerationWithInput("gen-refs-fallback", {
+            input: {
+              capability: "image.generate",
+              prompt: "一只猫在奔跑",
+              referenceImages: ["https://example.com/original.png"],
+            },
+          })
+          try {
+            expect((await getGeneration("gen-refs-fallback")).referenceImageUrls).toEqual(["https://example.com/original.png"])
+          } finally {
+            Database.use((db) => {
+              db.delete(StudioGenerationTable).where(eq(StudioGenerationTable.id, "gen-refs-fallback")).run()
+              db.delete(SessionTable).where(eq(SessionTable.id, sessionID)).run()
+            })
+          }
+          const sessionID2 = await insertGenerationWithInput("gen-refs-none", {
+            input: { capability: "image.generate", prompt: "一只猫在奔跑", referenceImages: [] },
+          })
+          try {
+            expect((await getGeneration("gen-refs-none")).referenceImageUrls).toBeUndefined()
+          } finally {
+            Database.use((db) => {
+              db.delete(StudioGenerationTable).where(eq(StudioGenerationTable.id, "gen-refs-none")).run()
+              db.delete(SessionTable).where(eq(SessionTable.id, sessionID2)).run()
+            })
+          }
+        },
+      })
+    })
+
+    test("omits referenceImageUrls for editor capabilities", async () => {
+      await using directory = await tmpdir()
+      await provideTestInstance({
+        directory: directory.path,
+        fn: async () => {
+          const sessionID = await insertGenerationWithInput("gen-refs-editor", {
+            input: {
+              capability: "image.cutout",
+              prompt: "对当前图片进行抠图",
+              sourceImage: "https://example.com/source.png",
+            },
+            task: {
+              taskId: "task-cut",
+              input: {
+                capability: "image.cutout",
+                prompt: "对当前图片进行抠图",
+                sourceImage: "https://example.com/source.png",
+              },
+            },
+          })
+          try {
+            expect((await getGeneration("gen-refs-editor")).referenceImageUrls).toBeUndefined()
+          } finally {
+            Database.use((db) => {
+              db.delete(StudioGenerationTable).where(eq(StudioGenerationTable.id, "gen-refs-editor")).run()
+              db.delete(SessionTable).where(eq(SessionTable.id, sessionID)).run()
+            })
+          }
+        },
+      })
+    })
+
+    // 瘦身未命中时保留的是创建时的原始值：data:/blob: 无法在画布中长期使用且会撑大文档，
+    // 本地上传路径可由前端 resolveStudioMediaUrl 解析，必须保留。
+    test("drops data and blob URLs but keeps local upload paths", async () => {
+      await using directory = await tmpdir()
+      await provideTestInstance({
+        directory: directory.path,
+        fn: async () => {
+          const sessionID = await insertGenerationWithInput("gen-refs-local", {
+            input: {
+              capability: "image.generate",
+              prompt: "一只猫在奔跑",
+              referenceImages: [
+                "data:image/png;base64,AAAA",
+                "blob:http://localhost:4444/session-frame",
+                ".octo/session/uploads/reference.webp",
+                "https://example.com/remote.png",
+              ],
+            },
+          })
+          try {
+            expect((await getGeneration("gen-refs-local")).referenceImageUrls).toEqual([
+              ".octo/session/uploads/reference.webp",
+              "https://example.com/remote.png",
+            ])
+          } finally {
+            Database.use((db) => {
+              db.delete(StudioGenerationTable).where(eq(StudioGenerationTable.id, "gen-refs-local")).run()
+              db.delete(SessionTable).where(eq(SessionTable.id, sessionID)).run()
+            })
+          }
+        },
+      })
+    })
+
+    // 首尾帧模式下 referenceImages 本身已含首尾帧，与会话视图同口径去重。
+    test("collects video frames before references and deduplicates them", async () => {
+      await using directory = await tmpdir()
+      await provideTestInstance({
+        directory: directory.path,
+        fn: async () => {
+          const sessionID = await insertGenerationWithInput("gen-refs-frames", {
+            input: { capability: "video.generate", prompt: "一只猫在奔跑" },
+            task: {
+              taskId: "task-frames",
+              input: {
+                capability: "video.generate",
+                prompt: "一只猫在奔跑",
+                referenceImages: ["https://provider.test/first.png", "https://provider.test/last.png"],
+                extra: {
+                  firstFrame: "https://provider.test/first.png",
+                  lastFrame: "https://provider.test/last.png",
+                },
+              },
+            },
+          })
+          try {
+            expect((await getGeneration("gen-refs-frames")).referenceImageUrls).toEqual([
+              "https://provider.test/first.png",
+              "https://provider.test/last.png",
+            ])
+          } finally {
+            Database.use((db) => {
+              db.delete(StudioGenerationTable).where(eq(StudioGenerationTable.id, "gen-refs-frames")).run()
+              db.delete(SessionTable).where(eq(SessionTable.id, sessionID)).run()
+            })
+          }
+          const sessionID2 = await insertGenerationWithInput("gen-refs-multi", {
+            input: { capability: "video.generate", prompt: "一只猫在奔跑" },
+            task: {
+              taskId: "task-multi",
+              input: {
+                capability: "video.generate",
+                prompt: "一只猫在奔跑",
+                referenceImages: [
+                  "https://provider.test/ref-a.png",
+                  "https://provider.test/ref-b.png",
+                  "https://provider.test/ref-a.png",
+                ],
+              },
+            },
+          })
+          try {
+            expect((await getGeneration("gen-refs-multi")).referenceImageUrls).toEqual([
+              "https://provider.test/ref-a.png",
+              "https://provider.test/ref-b.png",
+            ])
+          } finally {
+            Database.use((db) => {
+              db.delete(StudioGenerationTable).where(eq(StudioGenerationTable.id, "gen-refs-multi")).run()
+              db.delete(SessionTable).where(eq(SessionTable.id, sessionID2)).run()
+            })
+          }
+        },
+      })
+    })
+  })
+
   // 自定义尺寸生成不携带 aspectRatio（result 落库时回退 3:4），会话视图从工具入参的
   // extra.width/height 推导 isCustom 与像素尺寸。生成详情接口必须同口径补齐，否则
   // 「我的资产」详情的比例显示成 3:4、分辨率显示成 3:4 默认档，与会话详情不一致。

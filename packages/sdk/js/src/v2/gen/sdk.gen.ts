@@ -252,6 +252,8 @@ import type {
   StudioBoardCoversResponses,
   StudioBoardGetErrors,
   StudioBoardGetResponses,
+  StudioBoardImportErrors,
+  StudioBoardImportResponses,
   StudioBoardSaveErrors,
   StudioBoardSaveResponses,
   StudioEditorEntriesCreateErrors,
@@ -6519,6 +6521,51 @@ export class Board extends HeyApiClient {
     )
     return (options?.client ?? this.client).put<StudioBoardSaveResponses, StudioBoardSaveErrors, ThrowOnError>({
       url: "/studio/sessions/{sessionID}/board",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Import an asset generation into a board card
+   */
+  public import<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      revision?: number
+      cardID?: string
+      submissionID?: string
+      generationID?: string
+      mediaID?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "revision" },
+            { in: "body", key: "cardID" },
+            { in: "body", key: "submissionID" },
+            { in: "body", key: "generationID" },
+            { in: "body", key: "mediaID" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<StudioBoardImportResponses, StudioBoardImportErrors, ThrowOnError>({
+      url: "/studio/sessions/{sessionID}/board/imports",
       ...options,
       ...params,
       headers: {

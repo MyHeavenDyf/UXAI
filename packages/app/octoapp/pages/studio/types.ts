@@ -77,6 +77,8 @@ export type StudioGenerationResult = {
   duration?: string
   videoQualityMode?: "480" | "720" | "1080" | "4k"
   images: StudioImage[]
+  // 生成任务持久化的参考图 URL（含视频首尾帧），编辑能力不返回，用于资产库置入预填。
+  referenceImageUrls?: string[]
   progress?: number
   order?: number
   rawStatus?: number | string

@@ -8,11 +8,12 @@ import { SessionTable } from "@/session/session.sql"
 import { Session } from "@/session/session"
 import { createGeneration, cancelGeneration, rebootGeneration, refreshGeneration } from "@/studio/studio-service"
 import { StudioGenerationTable } from "@/studio/studio-generation.sql"
-import { listStudioHistoryMedia, flushStudioHistoryMaintenance } from "@/studio/studio-history-service"
+import { backfillStudioHistory, listStudioHistoryMedia, flushStudioHistoryMaintenance, materializeStudioGeneration } from "@/studio/studio-history-service"
 import { StudioBoardOperationTable, StudioBoardTable } from "@/studio/studio-board.sql"
 import { boardRebootBaseline, boardRebootFailedAgain } from "@/studio/studio-board-reboot"
 import {
   getBoard,
+  importBoardGeneration,
   saveBoard,
   validateBoardSubmission,
   attachBoardGeneration,
@@ -518,7 +519,7 @@ test.each(["firstFrame", "lastFrame"] as const)(
   },
 )
 
-test("video mode changes save inactive frame edges and validate only active references", async () => {
+test("video mode changes carry frame edges into references and restore their roles", async () => {
   await using dir = await tmpdir()
   await provideTestInstance({
     directory: dir.path,
@@ -547,15 +548,31 @@ test("video mode changes save inactive frame edges and validate only active refe
       board.document.cards[1].draft.settings.videoInputMode = "multi-reference"
       const saved = saveBoard(id, board.revision, board.document)
       expect(saved.document.draftEdges).toHaveLength(1)
-      const snapshot = { prompt: target.draft.prompt, settings: saved.document.cards[1].draft.settings, references: [] }
-      expect(() =>
+      const reference = {
+        sourceID: source.id,
+        generationID: "source-task",
+        mediaID: "image-1",
+        title: source.title,
+        image: "https://example.test/image.png",
+        role: "reference" as const,
+      }
+      const snapshot = { prompt: target.draft.prompt, settings: saved.document.cards[1].draft.settings, references: [reference] }
+      expect(
         validateBoardSubmission(id, {
           cardID: target.id,
           submissionID: crypto.randomUUID(),
           revision: saved.revision,
           snapshot,
+        }).input.snapshot.references,
+      ).toEqual([reference])
+      expect(() =>
+        validateBoardSubmission(id, {
+          cardID: target.id,
+          submissionID: crypto.randomUUID(),
+          revision: saved.revision,
+          snapshot: { ...snapshot, references: [] },
         }),
-      ).not.toThrow()
+      ).toThrow("参考图已变化")
       saved.document.cards[1].draft.settings.videoInputMode = "first-last-frame"
       const restored = saveBoard(id, saved.revision, saved.document)
       expect(boardDraftReferences(restored.document, target.id, () => "https://example.test/image.png")).toMatchObject([
@@ -1471,9 +1488,7 @@ test("copied generation cards keep initial media without importing its task hist
     const document = { ...emptyBoard(), cards: [card] }
     saveBoard(id, 0, document)
     const submission = { cardID: card.id, revision: 1, submissionID: crypto.randomUUID(),
-      snapshot: { prompt: card.draft.prompt, settings: card.draft.settings, references: [{
-        ...card.initialMedia, sourceID: card.id, title: card.title,
-      }] } }
+      snapshot: { prompt: card.draft.prompt, settings: card.draft.settings, references: [] } }
     expect(validateBoardSubmission(id, submission).card.taskLinks).toEqual([])
     task(id, "own-task", "succeeded")
     attachBoardGeneration(id, submission, "own-task")
@@ -1485,7 +1500,7 @@ test("copied generation cards keep initial media without importing its task hist
 })
 
 
-test("current-image continuation validates the displayed media and persists explicit text-only drafts", async () => {
+test("image drafts do not auto-reference the displayed media and persist explicit text-only drafts", async () => {
   await using dir = await tmpdir()
   await provideTestInstance({ directory: dir.path, fn: async () => {
     const id = session("board")
@@ -1502,15 +1517,110 @@ test("current-image continuation validates the displayed media and persists expl
     saveBoard(id, 2, document)
     const reference = { sourceID: card.id, generationID: "continue-source", mediaID: "image-1", title: card.title,
       image: "https://example.test/image.png", role: "reference" as const }
-    const submission = { ...original, revision: 3, submissionID: crypto.randomUUID(), snapshot: { ...original.snapshot, references: [reference] } }
-    expect(validateBoardSubmission(id, submission).input.snapshot.references).toEqual([reference])
-    expect(() => validateBoardSubmission(id, { ...submission, snapshot: { ...submission.snapshot, references: [] } })).toThrow("参考图已变化")
-    expect(() => validateBoardSubmission(id, { ...submission, snapshot: { ...submission.snapshot,
-      references: [{ ...reference, image: "https://example.test/forged.png" }] } })).toThrow("参考图已变化")
-    document.cards[0].draft.references = []
-    saveBoard(id, 3, document)
-    expect(validateBoardSubmission(id, { ...submission, revision: 4, snapshot: original.snapshot }).input.snapshot.references).toEqual([])
+    const textOnly = { ...original, revision: 3, submissionID: crypto.randomUUID() }
+    expect(() =>
+      validateBoardSubmission(id, { ...textOnly, snapshot: { ...original.snapshot, references: [reference] } }),
+    ).toThrow("参考图已变化")
+    expect(validateBoardSubmission(id, textOnly).input.snapshot.references).toEqual([])
     expect(getBoard(id).document.cards[0].taskLinks[0].snapshot.references).toEqual([])
+    await flushStudioHistoryMaintenance(dir.path)
+  } })
+})
+
+test("asset import copies a succeeded generation of another session onto a blank draft card that then behaves as a normal generation card", async () => {
+  await using dir = await tmpdir()
+  await provideTestInstance({ directory: dir.path, fn: async () => {
+    const id = session("board")
+    const origin = session("conversation")
+    task(origin, "asset-source", "succeeded")
+    const source = Database.use((db) => db.select().from(StudioGenerationTable).where(eq(StudioGenerationTable.id, "asset-source")).get())!
+    const card = newBoardCard("imported-asset", "image")
+    saveBoard(id, 0, { ...emptyBoard(), cards: [card] })
+
+    const imported = importBoardGeneration(id, {
+      revision: 1, cardID: card.id, submissionID: crypto.randomUUID(), generationID: "asset-source", mediaID: "image-1",
+    })
+    expect(imported.revision).toBe(2)
+    const copy = Database.use((db) => db.select().from(StudioGenerationTable).where(eq(StudioGenerationTable.id, imported.generationID)).get())!
+    expect(copy.session_id).toBe(id)
+    expect(copy.status).toBe("succeeded")
+    expect(copy.result).toMatchObject({ images: [{ id: "image-1" }] })
+    // 副本不对应任何对话消息，不能复用原任务的消息标识。
+    expect(copy.assistant_message_id).not.toBe(source.assistant_message_id)
+    expect(copy.tool_part_id).not.toBe(source.tool_part_id)
+    expect(getBoard(id).document.cards[0]).toMatchObject({
+      currentGenerationID: imported.generationID,
+      taskLinks: [{ generationID: imported.generationID, visible: true, snapshot: { prompt: "原始输入", references: [] } }],
+    })
+
+    // 置入之后：设置封面、编辑草稿、追加新任务、基于副本“再次生成”都通过保存校验。
+    const document = getBoard(id).document
+    document.cards[0].cover = { generationID: imported.generationID, mediaID: "image-1" }
+    document.cards[0].draft.prompt = "新提示词"
+    saveBoard(id, 2, document)
+    task(id, "next-task", "succeeded")
+    const submission = { cardID: card.id, revision: 3, submissionID: crypto.randomUUID(),
+      snapshot: { prompt: "新提示词", settings: document.cards[0].draft.settings, references: [] } }
+    validateBoardSubmission(id, submission)
+    attachBoardGeneration(id, submission, "next-task")
+    const link = getBoard(id).document.cards[0].taskLinks[0]
+    const again = newBoardCard("imported-again", "image")
+    again.regeneration = { sourceID: card.id, generationID: link.generationID, snapshot: link.snapshot }
+    again.draft = { prompt: link.snapshot.prompt, settings: link.snapshot.settings, assets: [] }
+    saveBoard(id, 4, { ...getBoard(id).document, cards: [...getBoard(id).document.cards, again] })
+    expect(getBoard(id).document.cards[0].taskLinks.map((item) => item.generationID)).toEqual([imported.generationID, "next-task"])
+
+    // 保存画布仍然拒绝直接引用别的会话的生成任务。
+    const foreign = newBoardCard("foreign-asset", "image")
+    foreign.cover = { generationID: "asset-source", mediaID: "image-1" }
+    expect(() => saveBoard(id, 5, { ...getBoard(id).document, cards: [...getBoard(id).document.cards, foreign] })).toThrow("媒体不属于当前卡片")
+
+    // 副本不会被资产库补录成一条重复的资产。
+    backfillStudioHistory(Instance.directory)
+    expect(listStudioHistoryMedia(Instance.directory).items.some((item) => item.generationID === imported.generationID)).toBe(false)
+    await flushStudioHistoryMaintenance(dir.path)
+  } })
+})
+
+test("asset import rejects stale revisions and non-blank cards, and falls back to the asset history once the source session is gone", async () => {
+  await using dir = await tmpdir()
+  await provideTestInstance({ directory: dir.path, fn: async () => {
+    const id = session("board")
+    const origin = session("conversation")
+    // 历史表的任务 ID 取自结果里的 id，真实记录都带该字段，这里写入完整结构。
+    Database.use((db) =>
+      db
+        .insert(StudioGenerationTable)
+        .values({
+          id: "asset-source-2",
+          session_id: origin,
+          directory: Instance.directory,
+          assistant_message_id: MessageID.ascending(),
+          tool_part_id: PartID.ascending(),
+          provider: "internel",
+          capability: "image.generate",
+          status: "succeeded",
+          request: { input: { prompt: "原始输入" } },
+          result: { id: "asset-source-2", images: [{ id: "image-1", url: "https://example.test/image.png" }] },
+          next_poll_at: Number.MAX_SAFE_INTEGER,
+          time_created: Date.now(),
+          time_updated: Date.now(),
+        })
+        .run(),
+    )
+    materializeStudioGeneration(Instance.directory, "asset-source-2")
+    Database.use((db) => db.delete(StudioGenerationTable).where(eq(StudioGenerationTable.id, "asset-source-2")).run())
+    const card = newBoardCard("imported-asset-2", "image")
+    saveBoard(id, 0, { ...emptyBoard(), cards: [card] })
+    const request = { cardID: card.id, submissionID: crypto.randomUUID(), generationID: "asset-source-2", mediaID: "image-1" }
+    expect(() => importBoardGeneration(id, { ...request, revision: 9 })).toThrow("画板已被其他窗口更新")
+    expect(() => importBoardGeneration(id, { ...request, revision: 1, cardID: "missing-card" })).toThrow("置入目标必须是空白的图片草稿卡片")
+    expect(() => importBoardGeneration(id, { ...request, revision: 1, mediaID: "missing-media" })).toThrow("引用媒体不可用")
+
+    const imported = importBoardGeneration(id, { ...request, revision: 1 })
+    expect(getBoard(id).document.cards[0].taskLinks[0].snapshot.prompt).toBe("原始输入")
+    // 已经置入过的卡片不再是空白草稿，不能重复置入。
+    expect(() => importBoardGeneration(id, { ...request, revision: imported.revision })).toThrow("置入目标必须是空白的图片草稿卡片")
     await flushStudioHistoryMaintenance(dir.path)
   } })
 })

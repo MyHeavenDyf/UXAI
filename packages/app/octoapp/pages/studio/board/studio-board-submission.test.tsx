@@ -114,7 +114,7 @@ async function setup(
     backupValue?: string
     backupReadFailures?: number
     uploadResponses?: Promise<Response>[]
-    historyPages?: { items: { id: string; url: string }[]; nextCursor?: string }[]
+    historyPages?: { items: { id: string; url: string; generationID?: string; kind?: "image" | "video"; sessionID?: string; mediaIndex?: number; createdAt?: number }[]; nextCursor?: string }[]
     historyFailures?: number
     unmountOnExit?: boolean
     header?: Pick<Parameters<typeof StudioBoard>[0], "title" | "loadSessions" | "onRenameSession" | "onSelectSession" | "onThumbnail" | "onBoardThumbnail" | "thumbnails">
@@ -294,6 +294,29 @@ async function setup(
               ? "/test/.octo/test-board/uploads/composite.png" : "/test/.octo/test-board/uploads/frame.png" })
           )
         }
+        // 资产库置入用到的图片下载：参考图与修图产物都返回一张 PNG。
+        if (/^\/(reference-|cut\.png)/.test(path)) return new Response(new Blob(["image"], { type: "image/png" }))
+        // 资产库置入接口：与真实服务端一致，把任务副本挂到已保存的空白草稿卡片上并把画布版本加一。
+        if (path === "/studio/sessions/test-board/board/imports" && init?.method === "POST") {
+          const body = JSON.parse(String(init.body)) as { revision: number; cardID: string; submissionID: string }
+          if (body.revision !== stored.revision) return Response.json({ error: "画板已被其他窗口更新" }, { status: 409 })
+          const card = stored.document.cards.find((item) => item.id === body.cardID)!
+          card.currentGenerationID = "imported-copy"
+          card.taskLinks.push({
+            generationID: "imported-copy",
+            submissionID: body.submissionID,
+            visible: true,
+            snapshot: { prompt: "雨夜城市街景", settings: { ...card.draft.settings, styleModel: "seedream-5-pro" }, references: [] },
+          })
+          stored.revision++
+          return Response.json({ sessionID: "test-board", revision: stored.revision, document: stored.document, generationID: "imported-copy" })
+        }
+        if (path === "/studio/generations/imported-copy")
+          return Response.json({
+            ...options.results?.["gen-one"],
+            id: "imported-copy",
+            images: [{ id: "img-one", url: "https://example.test/one.png", remoteUrl: "https://example.test/one.png" }],
+          })
         return Response.json({})
       },
       { preconnect: globalThis.fetch.preconnect },
@@ -462,7 +485,7 @@ test("homepage reference upload failure can retry without duplicating the sessio
   } finally { value.dispose() }
 })
 
-test.each([1, 10])("uploading %s images creates persistent independent cards without generation and exposes continuation editing", async (count) => {
+test.each([1, 10])("uploading %s images creates persistent independent cards without generation or an input area", async (count) => {
   const originalImage = Object.getOwnPropertyDescriptor(globalThis, "Image")!
   const NativeImage = globalThis.Image
   // Happy DOM does not decode image data; exercise file reading, upload and card registration with decoded dimensions.
@@ -500,7 +523,7 @@ test.each([1, 10])("uploading %s images creates persistent independent cards wit
       expect(card.currentGenerationID).toBeUndefined()
     })
     expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(count)
-    expect(!!value.container.querySelector(".studio-board-composer")).toBe(true)
+    expect(!!value.container.querySelector(".studio-board-composer")).toBe(false)
     expect(button(value.container, "再次生成").disabled).toBe(true)
     expect(button(value.container, "下载").disabled).toBe(false)
     expect(value.container.querySelector(".studio-board-card footer button")).toBeNull()
@@ -511,7 +534,7 @@ test.each([1, 10])("uploading %s images creates persistent independent cards wit
     const node = value.container.querySelector(`[data-cell-id="${uploadedID}"]`)!
     node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
     node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
-    expect(!!value.container.querySelector(".studio-board-composer")).toBe(true)
+    expect(!!value.container.querySelector(".studio-board-composer")).toBe(false)
     expect(button(value.container, "再次生成").disabled).toBe(true)
     button(value.container, "新建图片卡片").click()
     expect(value.container.querySelector(".studio-board-composer")).not.toBeNull()
@@ -665,7 +688,7 @@ test.each(["image", "video"] as const)("%s card uses real task status without ch
     const title = () => container.querySelector(".studio-board-card-task-title")?.textContent
     expect(toolbar().textContent).toContain("当前排队 5 人")
     expect(container.textContent).not.toContain("预计")
-    expect(title()).toBe("正在创作中…")
+    expect(title()).toBe("正在创作中")
     setState("result", "order", 0)
     expect(toolbar().textContent).toContain("当前排队 0 人")
     expect(conversation.querySelector(".studio-result-queue-count")?.textContent).toBe("当前排队 0 人")
@@ -785,7 +808,7 @@ test.each(["image", "video"] as const)(
       await Bun.sleep(30)
       expect(node.querySelector("foreignObject")?.getAttribute("width")).toBe("300")
       expect(Number(node.querySelector("foreignObject")?.getAttribute("height"))).toBeCloseTo(800 * (300 / 1200))
-      expect(node.querySelector(".x6-port-input")?.getAttribute("transform")).toBe("matrix(1,0,0,1,-2,100)")
+      expect(node.querySelector(".x6-port-input")?.getAttribute("transform")).toBe("matrix(1,0,0,1,-21,100)")
       const cover = (index: number) => {
         node.querySelector<HTMLButtonElement>("footer button")!.click()
         const figure = value.container.querySelectorAll<HTMLElement>(".studio-board-results figure")[index]
@@ -1962,7 +1985,7 @@ test("zoom controls expose presets and fit, close accessibly and omit unsupporte
   }
 })
 
-test("board tools keep selection as the default without a menu and ignore shortcuts while typing", async () => {
+test("board tools switch tools from the operation menu and ignore shortcuts while typing", async () => {
   const value = await setup()
   try {
     const board = value.container.querySelector<HTMLElement>(".studio-board")!
@@ -1970,10 +1993,19 @@ test("board tools keep selection as the default without a menu and ignore shortc
     expect(button(value.container, "素材库").disabled).toBe(false)
     expect(button(value.container, "上传素材").disabled).toBe(false)
     expect(board.dataset.tool).toBe("select")
-    const trigger = button(value.container, "选择工具")
+    const trigger = button(value.container, "操作工具")
     trigger.click()
     await Bun.sleep(0)
+    expect(value.container.querySelector('[aria-label="操作工具选项"]')).not.toBeNull()
+    expect(board.dataset.tool).toBe("select")
+    button(value.container, "平移画布").click()
+    await Bun.sleep(0)
     expect(value.container.querySelector('[aria-label="操作工具选项"]')).toBeNull()
+    expect(board.dataset.tool).toBe("pan")
+    expect(trigger.querySelector("img")?.getAttribute("src")).toBe("/studio/board-tool-pan.svg")
+    trigger.click()
+    button(value.container, "选择").click()
+    await Bun.sleep(0)
     expect(board.dataset.tool).toBe("select")
     button(value.container, "新建图片卡片").click()
     const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
@@ -1995,6 +2027,9 @@ test("board tools keep selection as the default without a menu and ignore shortc
     await Bun.sleep(30)
     expect(value.container.querySelectorAll(".studio-board-card-video")).toHaveLength(1)
     trigger.click()
+    expect(value.container.querySelector('[aria-label="操作工具选项"]')).not.toBeNull()
+    expect(value.container.querySelectorAll(".studio-board-card.selected")).toHaveLength(1)
+    board.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
     expect(value.container.querySelector('[aria-label="操作工具选项"]')).toBeNull()
     expect(value.container.querySelectorAll(".studio-board-card.selected")).toHaveLength(1)
   } finally {
@@ -2160,6 +2195,24 @@ test.each([
   } finally { value.dispose() }
 })
 
+test.each(["space", "middle"])("holding %s is temporary and keeps the pan tool chosen from the operation menu", async (hold) => {
+  const value = await setup()
+  try {
+    const board = value.container.querySelector<HTMLElement>(".studio-board")!
+    const canvas = value.container.querySelector(".studio-board-graph")!
+    button(value.container, "操作工具").click()
+    button(value.container, "平移画布").click()
+    expect(board.dataset.tool).toBe("pan")
+    if (hold === "space") board.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true }))
+    else canvas.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 1 }))
+    expect(board.dataset.tool).toBe("pan")
+    if (hold === "space") document.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", bubbles: true }))
+    else document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 1 }))
+    expect(board.dataset.tool).toBe("pan")
+    expect(value.container.querySelector(".studio-board-tool-current img")?.getAttribute("src")).toBe("/studio/board-tool-pan.svg")
+  } finally { value.dispose() }
+})
+
 test.each(["pointerup", "pointercancel", "blur"])(
   "board selection marquee cleans up on %s without enabling left panning",
   async (end) => {
@@ -2244,7 +2297,7 @@ test("extracted card views keep one composer across selection, then dispose a re
     const article = first.querySelector("article")!
     expect(first.querySelector("foreignObject")?.getAttribute("width")).toBe("300")
     expect(first.querySelector("foreignObject")?.getAttribute("height")).toBe("300")
-    expect(first.querySelector(".x6-port-input")?.getAttribute("transform")).toBe("matrix(1,0,0,1,-2,150)")
+    expect(first.querySelector(".x6-port-input")?.getAttribute("transform")).toBe("matrix(1,0,0,1,-21,150)")
     const selectCard = (title: string) => {
       const node = Array.from(value.container.querySelectorAll(".studio-board-card"))
         .find((card) => card.getAttribute("aria-label") === title)!
@@ -2567,7 +2620,7 @@ test("video input modes share ordinary upload controls, preserve separate materi
     expect(video.querySelector("foreignObject")?.getAttribute("width")).toBe("300")
     expect(video.querySelector("foreignObject")?.getAttribute("height")).toBe("300")
     expect(video.querySelector(".x6-port-output")).toBeNull()
-    expect(video.querySelector(".x6-port-input circle")?.getAttribute("r")).toBe("11")
+    expect(video.querySelector(".x6-port-input circle")?.getAttribute("r")).toBe("13")
     expect(video.querySelector(".x6-port-input circle")?.getAttribute("stroke")).toBe("#e1e1e1")
     const select = () => {
       const node = value.container.querySelector('.studio-board-card[aria-label="视频"]')!.closest(".x6-node")!
@@ -3898,7 +3951,7 @@ test.each([
           // Cancelling a transient expansion must leave the original card untouched.
           button(value.container, "取消").click()
           expect(value.container.querySelector(".studio-board-outpaint-stage")).toBeNull()
-          expect(!!value.container.querySelector(".studio-board-composer")).toBe(true)
+          expect(!!value.container.querySelector(".studio-board-composer")).toBe(scenario !== "uploaded")
           button(value.container, "扩图").click()
           await Bun.sleep(20)
           button(value.container, "1:1").click()
@@ -4005,7 +4058,9 @@ test.each([
       expect(value.container.querySelector(".studio-board-composer")).toBeNull()
       node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
       node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
-      expect(value.container.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe(scenario === "uploaded" ? "" : source.draft.prompt)
+      expect(value.container.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe(
+        scenario === "uploaded" ? undefined : source.draft.prompt,
+      )
       const restored = { ...options, reject: undefined, document: structuredClone(value.stored.document), revision: value.stored.revision }
       value.dispose()
       value = await setup(restored)
@@ -4069,7 +4124,7 @@ test.each(["uploaded", "success", "cancel", "swap", "replace", "multi-reference"
       expect(value.container.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("")
       expect(value.container.querySelector<HTMLImageElement>(".studio-composer-video-image")?.src).toBe(sourceURL)
       expect(button(value.container, "上传尾帧").disabled).toBe(false)
-      expect(button(value.container, "发送新任务").disabled).toBe(true)
+      expect(button(value.container, "发送新任务").disabled).toBe(false)
       expect(value.stored.document.cards).toEqual([source])
       const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
       prompt.value = "镜头向远方推进"
@@ -4399,7 +4454,7 @@ test("the editor retains exactly thirty undo operations within the current open 
   } finally { value.dispose() }
 }, 15000)
 
-test("history extraction creates a read-only result asset and selecting it opens continuation editing", async () => {
+test("history extraction creates a read-only result asset without an input area", async () => {
   const source = newBoardCard("extract-source", "image")
   source.cover = { generationID: "extract-task", mediaID: "extract-image" }
   source.taskLinks = [{ generationID: "extract-task", submissionID: "submitted", visible: true,
@@ -4423,7 +4478,7 @@ test("history extraction creates a read-only result asset and selecting it opens
     const extracted = value.container.querySelector(`[data-cell-id="${asset.id}"]`)!
     extracted.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
     extracted.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
-    expect(!!value.container.querySelector(".studio-board-composer")).toBe(true)
+    expect(!!value.container.querySelector(".studio-board-composer")).toBe(false)
     expect(button(value.container, "再次生成").disabled).toBe(true)
     expect(value.requests).toHaveLength(0)
   } finally { value.dispose() }
@@ -5118,8 +5173,11 @@ test("NC-045 individual extraction skips occupied positions to the right", async
 
 test("NC-076 asset library retries paginates deduplicates and cancels without creating nodes", async () => {
   using value = await canvasReview({ historyFailures: 1, historyPages: [
-    { items: [{ id: "one", url: "https://example.test/one.png" }], nextCursor: "page-2" },
-    { items: [{ id: "one", url: "https://example.test/one.png" }, { id: "two", url: "https://example.test/two.png" }] },
+    { items: [{ id: "one", url: "https://example.test/one.png", generationID: "gen-one", kind: "image", sessionID: "s1", mediaIndex: 0, createdAt: 1 }], nextCursor: "page-2" },
+    { items: [
+      { id: "one", url: "https://example.test/one.png", generationID: "gen-one", kind: "image", sessionID: "s1", mediaIndex: 0, createdAt: 1 },
+      { id: "two", url: "https://example.test/two.png", generationID: "gen-two", kind: "image", sessionID: "s1", mediaIndex: 0, createdAt: 2 },
+    ] },
   ] })
   button(value.container, "素材库").click()
   await Bun.sleep(20)
@@ -5135,4 +5193,88 @@ test("NC-076 asset library retries paginates deduplicates and cancels without cr
   expect(value.container.querySelector(".studio-board-assets")).toBeNull()
   expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(2)
   expect(value.requests).toEqual([])
+})
+
+test("asset library image import becomes a normal generation card that shows the image, keeps its task parameters and generates on the same card", async () => {
+  using value = await canvasReview({ historyPages: [
+    { items: [{ id: "img-one", url: "https://example.test/one.png", generationID: "gen-one", kind: "image", sessionID: "s1", mediaIndex: 0, createdAt: 1 }] },
+  ], results: {
+    "gen-one": {
+      id: "gen-one",
+      status: "succeeded",
+      capability: "image.generate",
+      provider: "internel",
+      model: "seedream-5-pro",
+      styleModel: "seedream-5-pro",
+      prompt: "雨夜城市街景",
+      aspectRatio: "3:4",
+      referenceImageUrls: ["https://provider.test/reference-a.png", "https://provider.test/reference-b.png"],
+      images: [{ id: "img-one", url: "https://example.test/one.png", remoteUrl: "https://example.test/one.png" }],
+      createdAt: 1,
+    },
+  } })
+  button(value.container, "素材库").click()
+  await Bun.sleep(20)
+  value.container.querySelector<HTMLButtonElement>(".studio-board-assets-grid button")!.click()
+  await Bun.sleep(150)
+  const card = value.stored.document.cards[2]
+  // 置入后的卡片是当前会话的普通生成卡片：任务记录指向服务端登记的副本，封面是选中的那张图。
+  expect(card.uploadedImage).toBeUndefined()
+  expect(card.mediaSource).toBeUndefined()
+  expect(card.draft.references).toBeUndefined()
+  expect(card.taskLinks).toMatchObject([
+    { generationID: "imported-copy", visible: true, snapshot: { prompt: "雨夜城市街景", settings: { styleModel: "seedream-5-pro" } } },
+  ])
+  expect(card.currentGenerationID).toBe("imported-copy")
+  expect(card.cover).toEqual({ generationID: "imported-copy", mediaID: "img-one" })
+  expect(value.container.querySelector(`[data-cell-id="${card.id}"]`)!.innerHTML).toContain("one.png")
+  // 输入区回填原任务的提示词、风格模型，以及上传到当前会话的参考图。
+  expect(card.draft.prompt).toBe("雨夜城市街景")
+  expect(card.draft.settings.styleModel).toBe("seedream-5-pro")
+  expect(card.draft.assets).toHaveLength(2)
+  expect(card.draft.assets.every((asset) => asset.url.startsWith("/test/.octo/test-board/uploads/") && asset.role === "reference")).toBe(true)
+  expect(value.container.querySelector<HTMLTextAreaElement>(".studio-board-composer textarea")?.value).toBe("雨夜城市街景")
+  expect(value.container.querySelectorAll(".studio-composer-ref-item")).toHaveLength(2)
+  expect(button(value.container, "再次生成").disabled).toBe(false)
+  expect(value.container.querySelector(".studio-board-assets")).toBeNull()
+  // 点击发送在原卡片上生成，不新建卡片。
+  button(value.container, "发送新任务").click()
+  await Bun.sleep(40)
+  expect(value.requests).toHaveLength(1)
+  expect(value.requests[0].board.cardID).toBe(card.id)
+  expect(value.requests[0].board.snapshot).toMatchObject({ prompt: "雨夜城市街景" })
+  expect(value.stored.document.cards).toHaveLength(3)
+})
+
+test("asset library editor import creates an uploaded image card without an input area", async () => {
+  using value = await canvasReview({ historyPages: [
+    { items: [{ id: "img-cut", url: "https://example.test/cut.png", generationID: "gen-cut", kind: "image", sessionID: "s1", mediaIndex: 0, createdAt: 1 }] },
+  ], results: {
+    "gen-cut": {
+      id: "gen-cut",
+      status: "succeeded",
+      capability: "image.cutout",
+      provider: "internel",
+      model: "internel",
+      prompt: "对当前图片进行抠图",
+      aspectRatio: "3:4",
+      images: [{ id: "img-cut", url: "https://example.test/cut.png", remoteUrl: "https://example.test/cut.png" }],
+      createdAt: 1,
+    },
+  } })
+  button(value.container, "素材库").click()
+  await Bun.sleep(20)
+  value.container.querySelector<HTMLButtonElement>(".studio-board-assets-grid button")!.click()
+  await Bun.sleep(120)
+  const card = value.stored.document.cards[2]
+  expect(card.uploadedImage).toMatchObject({ url: "/test/.octo/test-board/uploads/frame.png" })
+  expect(card.taskLinks).toEqual([])
+  expect(card.cover).toBeUndefined()
+  expect(card.draft.prompt).toBe("")
+  const imported = value.container.querySelector(`[data-cell-id="${card.id}"]`)!
+  imported.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+  imported.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+  await Bun.sleep(20)
+  expect(value.container.querySelector(".studio-board-composer")).toBeNull()
+  expect(button(value.container, "再次生成").disabled).toBe(true)
 })

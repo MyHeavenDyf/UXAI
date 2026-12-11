@@ -383,6 +383,20 @@ export const StudioApi = HttpApi.make("studio")
         }).annotateMerge(
           OpenApi.annotations({ identifier: "studio.board.save", summary: "Save Studio board with revision check" }),
         ),
+        HttpApiEndpoint.post("importBoardGeneration", `${StudioPaths.board}/imports`, {
+          params: { sessionID: Schema.String },
+          payload: Schema.Struct({
+            revision: Schema.Int,
+            cardID: Schema.String,
+            submissionID: Schema.String,
+            generationID: Schema.String,
+            mediaID: Schema.String,
+          }),
+          success: Schema.Unknown,
+          error: [ApiStudioGenerationError, ...boardErrors],
+        }).annotateMerge(
+          OpenApi.annotations({ identifier: "studio.board.import", summary: "Import an asset generation into a board card" }),
+        ),
         HttpApiEndpoint.post("boardCovers", `${root}/boards/covers`, {
           payload: Schema.Struct({ sessionIDs: Schema.Array(Schema.String).check(Schema.isMaxLength(50)) }),
           success: Schema.Unknown,

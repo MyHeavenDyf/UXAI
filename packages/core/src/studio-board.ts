@@ -114,7 +114,7 @@ export const BoardDraft = z.object({
   prompt: z.string().max(20000),
   settings: BoardSettings,
   assets: z.array(BoardAsset).max(10).default([]),
-  // Undefined uses the current image when there are no inputs; [] explicitly opts out.
+  // Only explicit references are submitted; the card's own media is never auto-referenced.
   references: z.array(BoardReference).max(10).optional(),
 })
 export function boardImageUploadError(files: readonly { type: string; size: number }[], cardCount: number) {
@@ -138,7 +138,6 @@ export const BoardCard = z.object({
   uploadedImage: BoardUploadedImage.optional(),
   mediaSource: BoardReference.optional(),
   initialMedia: BoardReference.optional(),
-  continuation: BoardDraft.optional(),
   operation: BoardImageOperation.optional(),
   regeneration: z
     .object({
@@ -214,7 +213,6 @@ export function recoverBoardDraft(remote: BoardDocument, local: BoardDocument): 
         ? {
             ...card,
             draft: draft.draft,
-            continuation: draft.continuation,
             position: draft.position,
             title: draft.title,
             cover: draft.cover ?? card.cover,
@@ -300,7 +298,9 @@ export function boardEdgeRole(
   settings: BoardSettings,
   edge: Pick<BoardEdge, "role" | "reference">,
 ) {
-  return kind === "video" && edge.reference && settings.videoInputMode === "multi-reference" ? "reference" : edge.role
+  // In multi-reference mode every frame slot collapses to a plain reference, whether the
+  // edge is pinned to a frozen reference or still follows the live upstream cover.
+  return kind === "video" && settings.videoInputMode === "multi-reference" ? "reference" : edge.role
 }
 
 export function boardGenerationError(kind: BoardCard["kind"], snapshot: BoardSnapshot) {
@@ -354,7 +354,7 @@ export function boardGenerationError(kind: BoardCard["kind"], snapshot: BoardSna
   )
     return "请先添加首帧图片"
   if (kind === "video" && settings.quality === "4k" && settings.count !== 1) return "4K 视频仅支持一次生成一份"
-  if (!snapshot.prompt.trim()) return "请输入提示词"
+  if (!snapshot.prompt.trim() && kind !== "video") return "请输入提示词"
 }
 
 export function boardDraftReferences(
@@ -386,9 +386,10 @@ export function boardDraftReferences(
         if (edge.reference)
           return [{ ...edge.reference, role: boardEdgeRole(target.kind, target.draft.settings, edge) }]
         const source = document.cards.find((card) => card.id === edge.sourceID)
+        if (!source) return []
         const image = coverURL(source)
-        const ref = source && boardCardMediaRef(source)
-        return source && ref && image
+        const ref = boardCardMediaRef(source)
+        return ref && image
           ? [
               {
                 sourceID: source.id,
@@ -396,7 +397,7 @@ export function boardDraftReferences(
                 mediaID: ref.mediaID,
                 title: source.title,
                 image,
-                role: edge.role,
+                role: boardEdgeRole(target.kind, target.draft.settings, edge),
               },
             ]
           : []
