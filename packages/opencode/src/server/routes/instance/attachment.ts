@@ -5,7 +5,7 @@ export function AttachmentRoutes() {
   return new Hono()
     .post("/upload", async (c) =>
       attachmentUploadResponse(
-        new Uint8Array(await c.req.arrayBuffer()),
+        c.req.raw,
         c.req.query("sessionID") ?? "",
         c.req.query("mime") ?? "application/octet-stream",
       ),

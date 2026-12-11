@@ -20,12 +20,11 @@ export function validateAttachmentBytes(bytes: Uint8Array, value: string) {
   if (!/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/.test(mime)) throw new Error("Invalid attachment MIME")
   if (
     mime === "image/png" &&
-    bytes.length &&
     !Buffer.from(bytes.subarray(0, 8)).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
   ) {
     throw new Error("Attachment MIME mismatch")
   }
-  if (mime === "image/jpeg" && bytes.length && !(bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255)) {
+  if (mime === "image/jpeg" && !(bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255)) {
     throw new Error("Attachment MIME mismatch")
   }
   return mime

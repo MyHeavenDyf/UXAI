@@ -5,17 +5,61 @@ import { SessionID } from "@/session/schema"
 import { Instance } from "@/project/instance"
 import { createAttachmentManager } from "@/attachment/attachment"
 import { attachmentRoot } from "@/attachment/attachment-path"
+import { validateAttachmentBytes } from "@/attachment/attachment-data"
 import * as Log from "@opencode-ai/core/util/log"
 
 const log = Log.create({ service: "attachment.http" })
 
+export class AttachmentBodyError extends Error {
+  constructor(readonly status: 400 | 413) {
+    super(status === 413 ? "Attachment exceeds size limit" : "Invalid attachment body")
+  }
+}
+
+/** Count actual streamed bytes: Content-Length may be missing or dishonest. */
+export async function readAttachmentBody(request: Request, maxBytes = 100 * 1024 * 1024) {
+  const declared = request.headers.get("content-length")
+  if (declared !== null && (!/^\d+$/.test(declared) || !Number.isSafeInteger(Number(declared)))) {
+    await request.body?.cancel().catch(() => undefined)
+    throw new AttachmentBodyError(400)
+  }
+  if (declared !== null && Number(declared) > maxBytes) {
+    await request.body?.cancel().catch(() => undefined)
+    throw new AttachmentBodyError(413)
+  }
+  if (!request.body) return new Uint8Array()
+  const reader = request.body.getReader()
+  const chunks: Uint8Array[] = []
+  let length = 0
+  const abort = () => {
+    void reader.cancel().catch(() => undefined)
+  }
+  request.signal.addEventListener("abort", abort, { once: true })
+  try {
+    while (true) {
+      if (request.signal.aborted) throw new AttachmentBodyError(400)
+      const chunk = await reader.read()
+      if (request.signal.aborted) throw new AttachmentBodyError(400)
+      if (chunk.done) break
+      length += chunk.value.byteLength
+      if (length > maxBytes) throw new AttachmentBodyError(413)
+      chunks.push(chunk.value)
+    }
+    if (declared !== null && length !== Number(declared)) throw new AttachmentBodyError(400)
+    return Buffer.concat(chunks, length)
+  } finally {
+    request.signal.removeEventListener("abort", abort)
+    await reader.cancel().catch(() => undefined)
+    reader.releaseLock()
+  }
+}
+
 export async function attachmentUploadResponse(
-  bytes: Uint8Array,
+  request: Request,
   sessionID: string,
   mime: string,
   instance = Instance.current,
 ) {
-  if (bytes.length > 100 * 1024 * 1024) return new Response(null, { status: 413 })
   const session = Database.use((db) =>
     db
       .select({ id: SessionTable.id })
@@ -30,13 +74,30 @@ export async function attachmentUploadResponse(
       .get(),
   )
   if (!session) return new Response(null, { status: 404 })
+  const bytes = await readAttachmentBody(request).catch(
+    (error: unknown) => new Response(null, { status: error instanceof AttachmentBodyError ? error.status : 400 }),
+  )
+  if (bytes instanceof Response) return bytes
+  const valid = (() => {
+    try {
+      return validateAttachmentBytes(bytes, mime)
+    } catch {
+      return undefined
+    }
+  })()
+  if (!valid) return Response.json({ message: "Invalid attachment content" }, { status: 400 })
   const manager = createAttachmentManager({ root: attachmentRoot() })
-  const asset = await manager.ingestBytes(bytes, mime).catch((error: unknown) => {
-    log.warn("attachment upload failed", { sessionID, error: error instanceof Error ? error.message : String(error) })
-    return undefined
-  })
-  if (!asset) return Response.json({ message: "Attachment upload failed" }, { status: 400 })
-  manager.grant(asset.id, session.id)
+  const asset = await manager
+    .ingestBytes(bytes, valid)
+    .then((asset) => {
+      manager.grant(asset.id, session.id)
+      return asset
+    })
+    .catch((error: unknown) => {
+      log.warn("attachment upload failed", { sessionID, error: error instanceof Error ? error.message : String(error) })
+      return undefined
+    })
+  if (!asset) return Response.json({ message: "Attachment upload failed" }, { status: 500 })
   return Response.json({ assetID: asset.id, url: `asset://${asset.id}`, mime: asset.mime, size: asset.size })
 }
 

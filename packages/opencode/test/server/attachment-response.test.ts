@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test"
-import { attachmentContentResponse } from "../../src/server/routes/instance/attachment-response"
-import { Effect } from "effect"
+import { attachmentContentResponse, readAttachmentBody } from "../../src/server/routes/instance/attachment-response"
+import { ConfigProvider, Effect, Layer } from "effect"
+import { HttpRouter } from "effect/unstable/http"
+import { ExperimentalHttpApiServer } from "../../src/server/routes/instance/httpapi/server"
 import { Session } from "../../src/session/session"
 import { MessageID, PartID } from "../../src/session/schema"
 import { ModelID, ProviderID } from "../../src/provider/schema"
@@ -41,74 +43,234 @@ test("HTTP content endpoint requires current workspace session and asset referen
           const manager = createAttachmentManager({ root: attachmentRoot() })
           const asset = yield* Effect.promise(() => manager.ingest("data:text/plain;base64,aGVsbG8="))
           manager.reference({ assetID: asset.id, sessionID: session.id, messageID, partID })
-          const app = Server.Default().app
           yield* Effect.promise(async () => {
-            const upload = `/attachment/upload?sessionID=${session.id}&mime=application%2Foctet-stream&directory=${encodeURIComponent(tmp.path)}`
-            const uploaded = await app.request(upload, {
-              method: "POST",
-              headers: { "content-type": "application/octet-stream" },
-              body: Buffer.from([0, 255, 1]),
-            })
-            expect(uploaded.status).toBe(200)
-            const result = (await uploaded.json()) as { assetID: string; url: string }
-            expect(result.url).toBe(`asset://${result.assetID}`)
-            const repeat = await app.request(upload, {
-              method: "POST",
-              headers: { "content-type": "application/octet-stream" },
-              body: Buffer.from([0, 255, 1]),
-            })
-            expect(await repeat.json()).toMatchObject({ assetID: result.assetID })
-            const uploadedContent = await app.request(
-              `/attachment/${result.assetID}/content?sessionID=${session.id}&directory=${encodeURIComponent(tmp.path)}`,
+            const effect = HttpRouter.toWebHandler(
+              ExperimentalHttpApiServer.routes.pipe(
+                Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({}))),
+              ),
+              { disableLogger: true },
             )
-            expect(new Uint8Array(await uploadedContent.arrayBuffer())).toEqual(new Uint8Array([0, 255, 1]))
-            expect(
-              (
-                await app.request(upload.replace("mime=application%2Foctet-stream", "mime=image%2Fpng"), {
+            try {
+              for (const app of [
+                Server.Default().app,
+                {
+                  request: (url: string, init?: RequestInit) =>
+                    effect.handler(
+                      new Request(new URL(url, "http://localhost"), init),
+                      ExperimentalHttpApiServer.context,
+                    ),
+                },
+              ]) {
+                const upload = `/attachment/upload?sessionID=${session.id}&mime=application%2Foctet-stream&directory=${encodeURIComponent(tmp.path)}`
+                expect(
+                  (
+                    await app.request(upload, {
+                      method: "POST",
+                      headers: {
+                        "content-type": "application/octet-stream",
+                        "content-length": String(100 * 1024 * 1024 + 1),
+                      },
+                      body: "small body claiming an excessive length",
+                    })
+                  ).status,
+                ).toBe(413)
+                const uploaded = await app.request(upload, {
                   method: "POST",
                   headers: { "content-type": "application/octet-stream" },
-                  body: "not png",
+                  body: Buffer.from([0, 255, 1]),
                 })
-              ).status,
-            ).toBe(400)
-            expect(
-              (
-                await app.request(upload.replace(session.id, "ses_missing"), {
+                expect(uploaded.status).toBe(200)
+                const result = (await uploaded.json()) as { assetID: string; url: string }
+                expect(result.url).toBe(`asset://${result.assetID}`)
+                const repeat = await app.request(upload, {
                   method: "POST",
                   headers: { "content-type": "application/octet-stream" },
-                  body: "not allowed",
+                  body: Buffer.from([0, 255, 1]),
                 })
-              ).status,
-            ).toBe(404)
-            const url = `/attachment/${asset.id}/content?sessionID=${session.id}&directory=${encodeURIComponent(tmp.path)}`
-            const full = await app.request(url)
-            expect(full.status).toBe(200)
-            expect(await full.text()).toBe("hello")
-            const head = await app.request(url, { method: "HEAD" })
-            expect(head.status).toBe(200)
-            expect(await head.text()).toBe("")
-            expect((await app.request(url, { headers: { range: "bytes=1-3" } })).status).toBe(206)
-            expect(
-              (
-                await app.request(
-                  `/attachment/${asset.id}/content?sessionID=${other.id}&directory=${encodeURIComponent(tmp.path)}`,
+                expect(await repeat.json()).toMatchObject({ assetID: result.assetID })
+                const uploadedContent = await app.request(
+                  `/attachment/${result.assetID}/content?sessionID=${session.id}&directory=${encodeURIComponent(tmp.path)}`,
                 )
-              ).status,
-            ).toBe(404)
-            expect(
-              (
-                await app.request(
-                  `/attachment/${asset.id}/content?sessionID=${session.id}&directory=${encodeURIComponent("/different-workspace")}`,
-                )
-              ).status,
-            ).toBe(404)
-            expect((await app.request(`/attachment/ast_invalid/content?sessionID=${session.id}`)).status).toBe(400)
+                expect(new Uint8Array(await uploadedContent.arrayBuffer())).toEqual(new Uint8Array([0, 255, 1]))
+                expect(
+                  (
+                    await app.request(upload.replace("mime=application%2Foctet-stream", "mime=image%2Fpng"), {
+                      method: "POST",
+                      headers: { "content-type": "application/octet-stream" },
+                      body: "not png",
+                    })
+                  ).status,
+                ).toBe(400)
+                expect(
+                  (
+                    await app.request(upload.replace(session.id, "ses_missing"), {
+                      method: "POST",
+                      headers: { "content-type": "application/octet-stream" },
+                      body: "not allowed",
+                    })
+                  ).status,
+                ).toBe(404)
+                const url = `/attachment/${asset.id}/content?sessionID=${session.id}&directory=${encodeURIComponent(tmp.path)}`
+                const full = await app.request(url)
+                expect(full.status).toBe(200)
+                expect(await full.text()).toBe("hello")
+                const head = await app.request(url, { method: "HEAD" })
+                expect(head.status).toBe(200)
+                expect(await head.text()).toBe("")
+                expect((await app.request(url, { headers: { range: "bytes=1-3" } })).status).toBe(206)
+                expect(
+                  (
+                    await app.request(
+                      `/attachment/${asset.id}/content?sessionID=${other.id}&directory=${encodeURIComponent(tmp.path)}`,
+                    )
+                  ).status,
+                ).toBe(404)
+                expect(
+                  (
+                    await app.request(
+                      `/attachment/${asset.id}/content?sessionID=${session.id}&directory=${encodeURIComponent("/different-workspace")}`,
+                    )
+                  ).status,
+                ).toBe(404)
+                expect((await app.request(`/attachment/ast_invalid/content?sessionID=${session.id}`)).status).toBe(400)
+                const originalRoot = process.env.OCTO_ATTACHMENT_DIR
+                await Bun.write(`${tmp.path}/blocked-attachment-store`, "This is a file, not a storage directory")
+                process.env.OCTO_ATTACHMENT_DIR = `${tmp.path}/blocked-attachment-store`
+                try {
+                  expect(
+                    (
+                      await app.request(upload, {
+                        method: "POST",
+                        headers: { "content-type": "application/octet-stream" },
+                        body: "valid input with unavailable storage",
+                      })
+                    ).status,
+                  ).toBe(500)
+                } finally {
+                  if (originalRoot === undefined) delete process.env.OCTO_ATTACHMENT_DIR
+                  else process.env.OCTO_ATTACHMENT_DIR = originalRoot
+                }
+              }
+            } finally {
+              await effect.dispose()
+            }
           })
           yield* sessions.remove(session.id)
           yield* sessions.remove(other.id)
         }).pipe(Effect.provide(Session.defaultLayer)),
       ),
   })
+})
+
+test("upload byte limit stops chunked and dishonest bodies and cancels the source", async () => {
+  for (const declared of [undefined, "1"]) {
+    let cancelled = false
+    let pulled = 0
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          pulled++
+          controller.enqueue(new Uint8Array(4))
+        },
+        cancel() {
+          cancelled = true
+        },
+      },
+      { highWaterMark: 0 },
+    )
+    const request = new Request("http://localhost/upload", {
+      method: "POST",
+      body,
+      headers: declared ? { "content-length": declared } : {},
+    })
+    await expect(readAttachmentBody(request, 5)).rejects.toMatchObject({ status: 413 })
+    expect(pulled).toBe(2)
+    expect(cancelled).toBe(true)
+    expect(body.locked).toBe(false)
+  }
+  let pulled = false
+  const body = new ReadableStream<Uint8Array>(
+    {
+      pull() {
+        pulled = true
+      },
+    },
+    { highWaterMark: 0 },
+  )
+  await expect(
+    readAttachmentBody(
+      new Request("http://localhost/upload", {
+        method: "POST",
+        body,
+        headers: { "content-length": "6" },
+      }),
+      5,
+    ),
+  ).rejects.toMatchObject({ status: 413 })
+  expect(pulled).toBe(false)
+})
+
+test("upload body accepts exact bounds and rejects length mismatch, stream failure and abort", async () => {
+  expect(
+    await readAttachmentBody(
+      new Request("http://localhost/upload", {
+        method: "POST",
+        body: "hello",
+        headers: { "content-length": "5" },
+      }),
+      5,
+    ),
+  ).toEqual(Buffer.from("hello"))
+  await expect(
+    readAttachmentBody(
+      new Request("http://localhost/upload", {
+        method: "POST",
+        body: "hello",
+        headers: { "content-length": "3" },
+      }),
+      5,
+    ),
+  ).rejects.toMatchObject({ status: 400 })
+  await expect(
+    readAttachmentBody(
+      new Request("http://localhost/upload", {
+        method: "POST",
+        body: "hello",
+        headers: { "content-length": "invalid" },
+      }),
+      5,
+    ),
+  ).rejects.toMatchObject({ status: 400 })
+  await expect(
+    readAttachmentBody(
+      new Request("http://localhost/upload", {
+        method: "POST",
+        body: new ReadableStream({
+          start(controller) {
+            controller.error(new Error("network lost"))
+          },
+        }),
+      }),
+      5,
+    ),
+  ).rejects.toThrow("network lost")
+  const abort = new AbortController()
+  let cancelled = false
+  const reading = readAttachmentBody(
+    new Request("http://localhost/upload", {
+      method: "POST",
+      signal: abort.signal,
+      body: new ReadableStream({
+        cancel() {
+          cancelled = true
+        },
+      }),
+    }),
+    5,
+  )
+  abort.abort()
+  await expect(reading).rejects.toMatchObject({ status: 400 })
+  expect(cancelled).toBe(true)
 })
 
 const asset = { mime: "video/mp4", sha256: "a".repeat(64) }

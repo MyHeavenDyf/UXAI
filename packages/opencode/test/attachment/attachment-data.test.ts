@@ -18,6 +18,8 @@ test("rejects malformed, noncanonical and mislabeled image input", () => {
     "data:text/plain;base64,YR==",
     "data:image/png;base64,YQ==",
     "data:image/jpeg;base64,YQ==",
+    "data:image/png;base64,",
+    "data:image/jpeg;base64,",
   ]) {
     expect(() => decodeAttachmentDataURL(url)).toThrow()
   }

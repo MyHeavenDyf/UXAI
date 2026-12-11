@@ -24,14 +24,13 @@ export const attachmentHandlers = HttpApiBuilder.group(InstanceHttpApi, "attachm
   return handlers
     .handle("content", content)
     .handle("head", content)
-    .handle("upload", (ctx) =>
+    .handleRaw("upload", (ctx) =>
       Effect.gen(function* () {
         const instance = yield* InstanceRef
         if (!instance) return HttpServerResponse.empty({ status: 500 })
+        const request = yield* HttpServerRequest.toWeb(ctx.request).pipe(Effect.orDie)
         return HttpServerResponse.fromWeb(
-          yield* Effect.promise(() =>
-            attachmentUploadResponse(ctx.payload, ctx.query.sessionID, ctx.query.mime, instance),
-          ),
+          yield* Effect.promise(() => attachmentUploadResponse(request, ctx.query.sessionID, ctx.query.mime, instance)),
         )
       }),
     )
