@@ -677,7 +677,10 @@ export const studioHandlers = HttpApiBuilder.group(InstanceHttpApi, "studio", (h
         boardRequest(() => saveBoard(ctx.params.sessionID, ctx.payload.revision, ctx.payload.document)),
       )
       .handle("importBoardGeneration", (ctx) =>
-        boardRequest(() => importBoardGeneration(ctx.params.sessionID, ctx.payload)),
+        boardRequest(() => importBoardGeneration(ctx.params.sessionID, {
+          ...ctx.payload,
+          assets: ctx.payload.assets?.map((asset) => ({ ...asset })),
+        })),
       )
       .handleRaw("initializeRecommendation", () => recommendation("initialize"))
       .handleRaw("submitExpansion", () => recommendation("submit"))

@@ -19,6 +19,7 @@ import { render } from "solid-js/web"
 import {
   type BoardSettings,
   type BoardReference,
+  BoardDraft,
   BoardSnapshot,
   BOARD_MIN_ZOOM,
   BOARD_MAX_ZOOM,
@@ -76,6 +77,7 @@ import {
   BoardRequestError,
   boardErrorMessage,
   type BoardGenerationRequest,
+  type BoardImportRequest,
 } from "./studio-board-api"
 import {
   boardBusy,
@@ -265,6 +267,8 @@ export default function StudioBoard(props: {
     size: { width: 1000, height: 800 },
     assetsOpen: false,
     assetsLoading: false,
+    importing: false,
+    pendingImport: undefined as BoardImportRequest | undefined,
     assetsError: "",
     assets: [] as HistoryMedia[],
     assetsCursor: undefined as string | undefined,
@@ -313,6 +317,8 @@ export default function StudioBoard(props: {
   const showMentionEntry = () =>
     selected()?.kind === "image" && isSeedreamStyleModel(selected()!.draft.settings.styleModel)
   const busy = () =>
+    state.importing ||
+    !!state.pendingImport ||
     state.uploadingImages ||
     state.derivedPreparing ||
     operations.busy() ||
@@ -328,7 +334,13 @@ export default function StudioBoard(props: {
   const current = (card: BoardCard) => state.results[card.currentGenerationID ?? ""]
   const locked = (card: BoardCard) => !!operations.state[card.id] || boardBusy(current(card))
   const editingBlocked = (card: BoardCard) =>
-    state.exiting || state.undoing || awaitingRecovery() || locked(card) || state.derivedPreparing
+    state.exiting ||
+    state.undoing ||
+    awaitingRecovery() ||
+    locked(card) ||
+    state.derivedPreparing ||
+    state.importing ||
+    !!state.pendingImport
   const inpaintDrawing = createStudioInpaintDrawing({
     source: () => state.inpaint?.url,
     key: () => state.inpaint && `${state.inpaint.generationID}:${state.inpaint.mediaID}`,
@@ -969,7 +981,7 @@ export default function StudioBoard(props: {
     setState("historyCount", history.length)
   }
   function change(work: () => void) {
-    if (state.undoing || awaitingRecovery()) return
+    if (state.undoing || awaitingRecovery() || state.importing || state.pendingImport) return
     const before = boardDocumentSnapshot(state.document)
     batch(work)
     remember(before)
@@ -1234,7 +1246,7 @@ export default function StudioBoard(props: {
     notify(`已复制 ${state.selectedIDs.length} 个节点`)
   }
   function paste(point?: { x: number; y: number }) {
-    if (!clipboard || awaitingRecovery() || state.undoing) return
+    if (!clipboard || awaitingRecovery() || state.undoing || state.importing || state.pendingImport) return
     if (state.document.cards.length + clipboard.ids.length > BOARD_CARD_LIMIT) {
       notify("画布最多支持 500 张卡片")
       return
@@ -1263,7 +1275,7 @@ export default function StudioBoard(props: {
     notify(`已粘贴 ${content.cards.length} 个节点`)
   }
   function deleteSelection() {
-    if (awaitingRecovery() || state.undoing) return
+    if (awaitingRecovery() || state.undoing || state.importing || state.pendingImport) return
     const cards = state.document.cards.filter((card) => state.selectedIDs.includes(card.id))
     if (
       cards.some(
@@ -1441,17 +1453,16 @@ export default function StudioBoard(props: {
       })
   }
   // 资产库置入。修图产物（变清晰/抠图/重绘/扩图）不是普通生图的产物：下载后作为上传图片卡片置入，
-  // 没有输入区，也不能再次生成。一般生图资产由服务端把原任务的副本登记到当前会话并挂到新建的
-  // 空白草稿卡片上（画布只能引用本会话的任务，且任务记录只能由服务端写入），此后与画布里
-  // 生成过的普通卡片完全一致：显示图片、可再次生成、输入区回填原任务参数、发送后结果累加。
+  // 没有输入区，也不能再次生成。普通生图先准备全部参考图，再原子提交任务副本和完整卡片。
   async function importAsset(item: HistoryMedia) {
-    if (state.assetsLoading || busy()) return
+    if (state.assetsLoading || busy() || awaitingRecovery() || state.exiting || state.saveError) return
     setState({ assetsLoading: true, assetsError: "" })
     await Promise.resolve()
       .then(async () => {
         const result = await request<StudioGenerationResult>(`/studio/generations/${encodeURIComponent(item.generationID)}`)
         const media = result.images.find((image) => image.id === item.id)
         if (!media) throw new Error("素材媒体不可用，请重试")
+        if (disposed) return
         if (isEditorGenerationCapability(result.capability)) {
           const blob = await fetchAssetBlob(item.url)
           await uploadImages([new File([blob], `素材-${item.id}.${extension(blob.type)}`, { type: blob.type })])
@@ -1459,49 +1470,109 @@ export default function StudioBoard(props: {
           return
         }
         if (state.document.cards.length >= BOARD_CARD_LIMIT) throw new Error("画布最多支持 500 张卡片")
-        const before = boardDocumentSnapshot(state.document)
-        const card = newBoardCard(crypto.randomUUID(), "image", assetCardPosition())
-        setState("document", "cards", (cards) => [...cards, card])
-        mountCard(card)
-        // 卡片必须先保存，服务端才会把它当作已有卡片并为其写入任务记录。
-        await enqueueWrite(() => persistBoard(false))
-        if (disposed || !state.sessionID) return
-        const imported = boardImportResponse.parse(
-          await request(`/studio/sessions/${encodeURIComponent(state.sessionID)}/board/imports`, "POST", {
+        setState("importing", true)
+        await enqueueWrite(async () => {
+          // Save existing edits, never a placeholder card. Keep all revision-changing
+          // writes serialized through preparation and the final import request.
+          await persistBoard(false)
+          if (disposed || !state.sessionID) return
+          const assets = await uploadReferenceImages(result.referenceImageUrls ?? [], result.styleModel ?? result.model)
+          if (disposed) return
+          const body = boardImportRequest.parse({
             revision: state.revision,
-            cardID: card.id,
+            cardID: crypto.randomUUID(),
             submissionID: crypto.randomUUID(),
             generationID: item.generationID,
             mediaID: media.id,
-          }),
-        )
-        batch(() => {
-          setState("savedDocumentJSON", boardDocumentJSON(imported.document))
-          setState("revision", imported.revision)
-          setState("document", "cards", (cards) =>
-            cards.map((item) => {
-              const remote = imported.document.cards.find((value) => value.id === item.id)
-              return remote ? { ...item, taskLinks: remote.taskLinks, currentGenerationID: remote.currentGenerationID } : item
-            }),
-          )
+            position: assetCardPosition(),
+            assets,
+          })
+          setState("pendingImport", body)
+          if (!(await writeBackup())) {
+            setState("pendingImport", undefined)
+            throw new Error("无法备份导入操作，请重试")
+          }
+          if (!disposed) await commitImport(body)
         })
-        accept({ ...result, id: imported.generationID, images: [media] })
-        const snapshot = state.document.cards.find((item) => item.id === card.id)!.taskLinks[0].snapshot
-        const assets = await uploadReferenceImages(result.referenceImageUrls ?? [], snapshot.settings.styleModel)
-        if (disposed) return
-        editCard(card.id, { draft: { prompt: snapshot.prompt, settings: snapshot.settings, assets } })
-        remember(before)
-        writeBackup()
-        focusCreatedCard(card)
-        await enqueueWrite(() => persistBoard(false))
-        if (!disposed) setState("assetsOpen", false)
       })
       .catch((error: unknown) => {
         if (!disposed) setState("assetsError", boardErrorMessage(error))
       })
       .finally(() => {
-        if (!disposed) setState("assetsLoading", false)
+        if (!disposed) setState({ assetsLoading: false, importing: false })
       })
+  }
+  async function commitImport(body: BoardImportRequest) {
+    if (!state.sessionID || disposed) return
+    const before = boardDocumentSnapshot(state.document)
+    await request(`/studio/sessions/${encodeURIComponent(state.sessionID)}/board/imports`, "POST", body)
+      .then(async (value) => {
+        const imported = boardImportResponse.parse(value)
+        if (disposed) return
+        batch(() => {
+          setState("pendingImport", undefined)
+          setState("savedDocumentJSON", boardDocumentJSON(imported.document))
+          setState("revision", imported.revision)
+          setState("document", { ...imported.document, viewport: { ...state.document.viewport } })
+          setState("assetsOpen", false)
+          setState("assetsError", "")
+        })
+        rebuild()
+        const card = state.document.cards.find((card) => card.id === body.cardID)
+        if (card) {
+          remember(before)
+          focusCreatedCard(card)
+          poll(imported.generationID)
+        }
+        await writeBackup()
+      })
+      .catch(async (error: unknown) => {
+        if (disposed) return
+        // Only a definitive rejection can release the write barrier. A failed
+        // response may hide a committed transaction; replay the same ID to reconcile.
+        if (error instanceof BoardRequestError && error.status >= 400 && error.status < 500)
+          setState("pendingImport", undefined)
+        await writeBackup()
+        notify(state.pendingImport ? "素材导入结果尚未确认，请核对导入结果" : boardErrorMessage(error))
+        throw error
+      })
+  }
+  function reconcileImport() {
+    const body = state.pendingImport
+    if (!body || state.importing || awaitingRecovery()) return
+    setState("importing", true)
+    void enqueueWrite(() => commitImport(body))
+      .catch((error: unknown) => notify(boardErrorMessage(error)))
+      .finally(() => !disposed && setState("importing", false))
+  }
+  function restoreContinuation() {
+    const source = selected()
+    if (!source?.continuation || editingBlocked(source) || busy() || state.saveError) return
+    if (state.document.cards.length >= BOARD_CARD_LIMIT) {
+      notify("画布最多支持 500 张卡片，历史草稿已保留")
+      return
+    }
+    if (!boardDisplayedMedia(source, state.results)) {
+      notify("来源图片不可用，历史草稿已保留")
+      return
+    }
+    if (source.continuation.assets.length + 1 > referenceImageLimit(source.continuation.settings.styleModel)) {
+      notify("历史草稿参考图数量超过模型上限，草稿已保留")
+      return
+    }
+    const before = boardDocumentSnapshot(state.document)
+    const card = newBoardCard(crypto.randomUUID(), "image", nextCardPosition(source))
+    card.draft = BoardDraft.parse(source.continuation)
+    setState("document", "cards", (cards) => [...cards, card])
+    mountCard(card)
+    if (!connect(source.id, card.id, "reference", undefined, false)) {
+      removeCard(card.id, false)
+      return
+    }
+    editCard(source.id, { continuation: undefined })
+    remember(before)
+    focusCreatedCard(card)
+    void writeBackup()
   }
   function extension(mime: string) {
     return mime === "image/jpeg" ? "jpg" : mime === "image/webp" ? "webp" : "png"
@@ -1520,24 +1591,29 @@ export default function StudioBoard(props: {
       return response.blob()
     })
   }
-  // 参考图必须是当前会话的上传文件才能提交：原任务的参考图逐张下载后上传，下载失败的跳过。
+  // Preserve order and fail the whole preparation rather than silently changing generation inputs.
   async function uploadReferenceImages(urls: string[], styleModel: string) {
+    if (urls.length > referenceImageLimit(styleModel)) throw new Error("原任务参考图数量超过当前模型上限，无法完整导入")
     const assets: BoardCard["draft"]["assets"] = []
-    for (const url of urls.slice(0, referenceImageLimit(styleModel))) {
-      const image = await fetchAssetBlob(url)
+    for (const [index, url] of urls.entries()) {
+      const asset = await fetchAssetBlob(url)
         .then((blob) => prepareBoardImageUpload(new File([blob], `参考图-${crypto.randomUUID()}`, { type: blob.type })))
-        .catch(() => undefined)
-      if (!image || disposed) continue
-      const path = props.demo
-        ? image.url
-        : await request<{ path: string }>("/artifact/upload", "POST", {
-            sessionId: state.sessionID,
-            filename: `board-${image.id}.${extension(image.mime)}`,
-            content: image.url.slice(image.url.indexOf(",") + 1),
-          })
-          .then((uploaded) => uploaded.path)
-          .catch(() => undefined)
-      if (path) assets.push({ id: image.id, name: image.name, url: path, role: "reference" })
+        .then(async (image) => {
+          if (disposed) throw new Error("画布已关闭")
+          const uploaded = props.demo
+            ? { path: image.url }
+            : await request<{ path: string }>("/artifact/upload", "POST", {
+                sessionId: state.sessionID,
+                filename: `board-${image.id}.${extension(image.mime)}`,
+                content: image.url.slice(image.url.indexOf(",") + 1),
+              })
+          if (!uploaded.path) throw new Error("上传失败，未返回素材路径")
+          return { id: image.id, name: image.name, url: uploaded.path, role: "reference" as const }
+        })
+        .catch((error: unknown) => {
+          throw new Error(`参考图 ${index + 1} 导入失败：${boardErrorMessage(error)}`)
+        })
+      assets.push(asset)
     }
     return assets
   }
@@ -1655,7 +1731,7 @@ export default function StudioBoard(props: {
     updatePorts([id])
   }
   function editCard(id: string, change: Partial<BoardCard>) {
-    if (awaitingRecovery()) return
+    if (awaitingRecovery() || state.importing || state.pendingImport) return
     updateCard(id, change)
   }
   function draftSetting<K extends keyof BoardSettings>(id: string, key: K, value: BoardSettings[K]) {
@@ -1897,7 +1973,7 @@ export default function StudioBoard(props: {
     return true
   }
   function addCard(kind: BoardCard["kind"] = "image", fromMenu = false) {
-    if (!graph || !state.ready || awaitingRecovery() || state.uploadingImages) return
+    if (!graph || !state.ready || awaitingRecovery() || state.uploadingImages || state.importing || state.pendingImport) return
     if (kind === "video" && (props.demo || !studioPermissionState.video)) return
     if (state.document.cards.length >= BOARD_CARD_LIMIT) {
       notify("画布最多支持 500 张卡片")
@@ -2358,6 +2434,7 @@ export default function StudioBoard(props: {
       revision: state.revision,
       document: { ...documentContent(), viewport: { ...state.document.viewport } },
       pending: [...pending.values()],
+      pendingImport: state.pendingImport,
       reboots: [...reboots].map(([cardID, operationID]) => ({ cardID, operationID })),
       suppressed: state.suppressedFailureIDs,
     }
@@ -2399,6 +2476,10 @@ export default function StudioBoard(props: {
   }
   function leave(action: () => void | Promise<void>) {
     if (state.exiting) return
+    if (state.importing) {
+      notify("正在导入素材，请稍候")
+      return
+    }
     const changingTitle = titleChange
     setState("menuTab", "")
     setState("exiting", true)
@@ -2411,7 +2492,7 @@ export default function StudioBoard(props: {
         await action()
         return
       }
-      if (pending.size || reboots.size) {
+      if (pending.size || reboots.size || state.pendingImport) {
         if ((await writeBackup()) && !disposed) await action()
         return
       }
@@ -2428,7 +2509,7 @@ export default function StudioBoard(props: {
     if (awaitingRecovery()) throw new Error("请先完成画板读取与草稿恢复")
     // A lost submission response must be reconciled before any revision-changing write.
     // Keep the dirty document and backup; reconciliation will resume autosave.
-    if (pending.size || reboots.size) throw new Error("请先核对未确认的生成操作，再保存画板")
+    if (pending.size || reboots.size || state.pendingImport) throw new Error("请先核对未确认的生成或导入操作，再保存画板")
     if (state.saveError && !retry) throw new Error(state.saveError)
     setState("saving", true)
     await ensureSession()
@@ -2467,6 +2548,19 @@ export default function StudioBoard(props: {
     initialBackup = undefined
     setState("creationID", backup.creationID)
     setState("suppressedFailureIDs", backup.suppressed)
+    const imported = backup.pendingImport
+    if (imported) {
+      const accepted = state.document.cards.some((card) =>
+        card.taskLinks.some((link) => link.submissionID === imported.submissionID),
+      )
+      if (!accepted) setState("pendingImport", imported)
+      // Import backups are taken after saving all edits, before the atomic commit.
+      // Do not offer the pre-import document as a newer editable draft.
+      if (state.revision === backup.revision || (accepted && state.revision === backup.revision + 1)) {
+        writeBackup()
+        return
+      }
+    }
     if (state.sessionID && boardDocumentJSON(backup.document) !== state.savedDocumentJSON)
       setState("recovery", boardDocumentJSON(backup.document))
     backup.reboots.forEach((item) => {
@@ -3161,7 +3255,7 @@ export default function StudioBoard(props: {
         !e.metaKey
       )
         select(node.id)
-      if (awaitingRecovery() || state.outpaint?.cardID === node.id) return
+      if (awaitingRecovery() || state.importing || state.pendingImport || state.outpaint?.cardID === node.id) return
       drag = {
         id: node.id,
         x: e.clientX,
@@ -3188,7 +3282,7 @@ export default function StudioBoard(props: {
     })
     graph.on("node:dblclick", ({ node, e }) => {
       const group = state.document.groups.find((group) => group.id === node.getData()?.boardGroup)
-      if (!group || awaitingRecovery()) return
+      if (!group || awaitingRecovery() || state.importing || state.pendingImport) return
       e.stopPropagation()
       setState({ renameGroupID: group.id, groupTitle: group.title })
       queueMicrotask(() => board.querySelector<HTMLInputElement>(".studio-board-group-name")?.select())
@@ -3737,7 +3831,9 @@ export default function StudioBoard(props: {
       dirty() &&
       !state.saveError &&
       !state.saving &&
-      !operations.busy()
+      !operations.busy() &&
+      !state.importing &&
+      !state.pendingImport
     ) {
       saveTimer = setTimeout(() => {
         void save(false).catch(() => {})
@@ -4148,6 +4244,22 @@ export default function StudioBoard(props: {
           </Show>
         </div>
       </header>
+      <Show when={state.pendingImport}>
+        <div class="studio-board-recovery" role="status">
+          素材导入结果尚未确认，核对前已暂停编辑和保存
+          <button type="button" disabled={state.importing || awaitingRecovery()} onClick={reconcileImport}>
+            核对导入结果
+          </button>
+        </div>
+      </Show>
+      <Show when={selected()?.continuation && !editingBlocked(selected()!)}>
+        <div class="studio-board-recovery" role="status">
+          此素材保留了旧版续创草稿，可恢复为独立的生成卡片
+          <button type="button" disabled={busy() || !!state.saveError} onClick={restoreContinuation}>
+            恢复历史续创草稿
+          </button>
+        </div>
+      </Show>
       <Show when={state.recovery && state.ready && !state.loading && !state.error}>
         <div class="studio-board-recovery" role="status">
           发现本地未保存的修改，恢复输入与布局时保留服务端任务结果
@@ -4180,7 +4292,7 @@ export default function StudioBoard(props: {
       <StudioBoardTools
         tool={panning() ? "pan" : "select"}
         open={state.toolMenu}
-        disabled={!state.ready || awaitingRecovery() || state.uploadingImages}
+        disabled={!state.ready || awaitingRecovery() || state.uploadingImages || state.importing || !!state.pendingImport}
         uploadDisabled={busy() || state.exiting || !!state.saveError}
         onUpload={pickBoardUpload}
         onAssets={() => void openAssetLibrary()}

@@ -5,7 +5,7 @@ import solid from "vite-plugin-solid"
 import { createComponent } from "solid-js"
 import { render } from "solid-js/web"
 import { createStore } from "solid-js/store"
-import { BoardDocument, BoardSnapshot, BOARD_CUTOUT_PROMPT, BOARD_UPSCALE_PROMPT, emptyBoard, newBoardCard, type BoardSubmission } from "@opencode-ai/core/studio-board"
+import { BoardDocument, BoardImport, BoardSnapshot, BOARD_CUTOUT_PROMPT, BOARD_UPSCALE_PROMPT, emptyBoard, newBoardCard, type BoardSubmission } from "@opencode-ai/core/studio-board"
 import { STUDIO_STYLE_MODEL_CONFIG, defaultStudioStyleModel } from "@opencode-ai/core/studio/model-availability"
 import { styleModelLabel } from "../data"
 import { clearStudioPermissionCache, ensureStudioPermission } from "../studio-permission-store"
@@ -116,6 +116,7 @@ async function setup(
     uploadResponses?: Promise<Response>[]
     historyPages?: { items: { id: string; url: string; generationID?: string; kind?: "image" | "video"; sessionID?: string; mediaIndex?: number; createdAt?: number }[]; nextCursor?: string }[]
     historyFailures?: number
+    importFailure?: "reject" | "lost" | "network"
     unmountOnExit?: boolean
     header?: Pick<Parameters<typeof StudioBoard>[0], "title" | "loadSessions" | "onRenameSession" | "onSelectSession" | "onThumbnail" | "onBoardThumbnail" | "thumbnails">
   } = {},
@@ -127,6 +128,7 @@ async function setup(
   const bindings: string[] = []
   const exits: string[] = []
   const uploads: string[] = []
+  const imports: ReturnType<typeof BoardImport.parse>[] = []
   const loads: string[] = []
   const downloads: string[] = []
   const historyRequests: string[] = []
@@ -296,11 +298,19 @@ async function setup(
         }
         // 资产库置入用到的图片下载：参考图与修图产物都返回一张 PNG。
         if (/^\/(reference-|cut\.png)/.test(path)) return new Response(new Blob(["image"], { type: "image/png" }))
-        // 资产库置入接口：与真实服务端一致，把任务副本挂到已保存的空白草稿卡片上并把画布版本加一。
+        // Atomic import, including idempotent response-loss reconciliation.
         if (path === "/studio/sessions/test-board/board/imports" && init?.method === "POST") {
-          const body = JSON.parse(String(init.body)) as { revision: number; cardID: string; submissionID: string }
+          const body = BoardImport.parse(JSON.parse(String(init.body)))
+          imports.push(body)
+          if (options.importFailure === "reject") return Response.json({ error: "引用媒体不可用" }, { status: 400 })
+          if (options.importFailure === "network") throw new TypeError("网络中断")
+          if (stored.document.cards.some((card) => card.taskLinks.some((link) => link.submissionID === body.submissionID)))
+            return Response.json({ sessionID: "test-board", ...stored, generationID: "imported-copy" })
           if (body.revision !== stored.revision) return Response.json({ error: "画板已被其他窗口更新" }, { status: 409 })
-          const card = stored.document.cards.find((item) => item.id === body.cardID)!
+          const card = newBoardCard(body.cardID, "image", body.position)
+          card.draft = { prompt: "雨夜城市街景", settings: { ...card.draft.settings, styleModel: "seedream-5-pro" }, assets: body.assets }
+          card.cover = { generationID: "imported-copy", mediaID: "img-one" }
+          card.preview = card.cover
           card.currentGenerationID = "imported-copy"
           card.taskLinks.push({
             generationID: "imported-copy",
@@ -308,7 +318,9 @@ async function setup(
             visible: true,
             snapshot: { prompt: "雨夜城市街景", settings: { ...card.draft.settings, styleModel: "seedream-5-pro" }, references: [] },
           })
+          stored.document.cards.push(card)
           stored.revision++
+          if (options.importFailure === "lost") throw new TypeError("响应丢失")
           return Response.json({ sessionID: "test-board", revision: stored.revision, document: stored.document, generationID: "imported-copy" })
         }
         if (path === "/studio/generations/imported-copy")
@@ -417,6 +429,7 @@ async function setup(
     bindings,
     exits,
     uploads,
+    imports,
     loads,
     downloads,
     historyRequests,
@@ -5277,4 +5290,115 @@ test("asset library editor import creates an uploaded image card without an inpu
   await Bun.sleep(20)
   expect(value.container.querySelector(".studio-board-composer")).toBeNull()
   expect(button(value.container, "再次生成").disabled).toBe(true)
+})
+
+function assetImportFixture() {
+  return {
+    historyPages: [{ items: [{ id: "img-one", url: "https://example.test/one.png", generationID: "gen-one", kind: "image" as const }] }],
+    results: { "gen-one": {
+      id: "gen-one", status: "succeeded" as const, capability: "image.generate" as const,
+      provider: "internel" as const, model: "seedream-5-pro", styleModel: "seedream-5-pro",
+      prompt: "雨夜城市街景", aspectRatio: "3:4" as const, createdAt: 1,
+      referenceImageUrls: ["https://provider.test/reference-a.png", "https://provider.test/reference-b.png"],
+      images: [{ id: "img-one", url: "https://example.test/one.png" }],
+    } },
+  }
+}
+
+async function clickAsset(value: Awaited<ReturnType<typeof canvasReview>>) {
+  button(value.container, "素材库").click()
+  await Bun.sleep(20)
+  value.container.querySelector<HTMLButtonElement>(".studio-board-assets-grid button")!.click()
+  await Bun.sleep(150)
+}
+
+test.each(["download", "upload", "missing-path", "limit"] as const)("asset import aborts without a card when reference preparation fails: %s", async (failure) => {
+  const fixture = assetImportFixture()
+  if (failure === "limit") fixture.results["gen-one"].referenceImageUrls = Array.from({ length: 11 }, (_, i) => `https://provider.test/reference-${i}.png`)
+  using value = await canvasReview({ ...fixture,
+    ...(failure === "download" ? { media: { "https://provider.test/reference-b.png": new Response("unavailable", { status: 503 }) } } : {}),
+    ...(failure === "upload" ? { uploadResponses: [Promise.resolve(Response.json({ error: "上传不可用" }, { status: 503 }))] } : {}),
+    ...(failure === "missing-path" ? { uploadResponses: [Promise.resolve(Response.json({}))] } : {}),
+  })
+  await clickAsset(value)
+  expect(value.container.textContent).toContain(failure === "limit" ? "超过当前模型上限" : "参考图")
+  expect(value.container.textContent).toContain(failure === "limit" ? "无法完整导入" : "导入失败")
+  expect(value.stored.document.cards).toHaveLength(2)
+  expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(2)
+  expect(value.imports).toEqual([])
+  expect(value.saves.every((save) => save.document.cards.length === 2)).toBe(true)
+})
+
+test("asset import definitive rejection leaves no blank card or pending operation", async () => {
+  using value = await canvasReview({ ...assetImportFixture(), importFailure: "reject" })
+  await clickAsset(value)
+  expect(value.container.textContent).toContain("引用媒体不可用")
+  expect(value.stored.document.cards).toHaveLength(2)
+  expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(2)
+  expect(JSON.parse(localStorage.getItem("studio.board.backup:http://board.test:/test:test-board")!).pendingImport).toBeUndefined()
+})
+
+test("asset import response loss blocks writes and replays the same submission without duplication", async () => {
+  using value = await canvasReview({ ...assetImportFixture(), importFailure: "lost" })
+  await clickAsset(value)
+  expect(value.stored.document.cards).toHaveLength(3)
+  expect(value.stored.document.cards[2].draft.assets).toHaveLength(2)
+  expect(value.stored.document.cards[2].draft.prompt).toBe("雨夜城市街景")
+  expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(2)
+  const revision = value.stored.revision
+  button(value.container, "新建图片卡片").click()
+  value.key("Delete")
+  await Bun.sleep(550)
+  expect(value.stored.revision).toBe(revision)
+  expect(value.saves.every((save) => save.document.cards.length === 2)).toBe(true)
+  expect(value.container.textContent).toContain("核对前已暂停编辑和保存")
+  button(value.container, "核对导入结果").click()
+  await Bun.sleep(80)
+  expect(value.imports).toHaveLength(2)
+  expect(value.imports[1]).toEqual(value.imports[0])
+  expect(value.stored.revision).toBe(revision)
+  expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(3)
+  expect(value.container.textContent).not.toContain("核对前已暂停编辑和保存")
+})
+
+test.each([false, true])("asset import backup recovers after reopening (server committed: %s)", async (committed) => {
+  const value = await canvasReview({ ...assetImportFixture(), importFailure: committed ? "lost" : "network" })
+  await clickAsset(value)
+  const backupValue = localStorage.getItem("studio.board.backup:http://board.test:/test:test-board")!
+  const stored = structuredClone(value.stored)
+  const body = value.imports[0]
+  value.dispose()
+  using reopened = await canvasReview({ ...assetImportFixture(), ...stored, backupValue })
+  expect(reopened.container.textContent).not.toContain("发现本地未保存的修改")
+  if (!committed) {
+    expect(reopened.container.textContent).toContain("核对前已暂停编辑和保存")
+    button(reopened.container, "核对导入结果").click()
+    await Bun.sleep(80)
+    expect(reopened.imports[0]).toEqual(body)
+  }
+  expect(reopened.stored.document.cards).toHaveLength(3)
+  expect(reopened.stored.document.cards[2].draft.prompt).toBe("雨夜城市街景")
+  expect(reopened.stored.document.cards[2].draft.assets).toHaveLength(2)
+  expect(reopened.container.querySelectorAll(".studio-board-card")).toHaveLength(3)
+})
+
+test("legacy material continuation can be restored without auto-generating and undone without losing its inputs", async () => {
+  const card = newBoardCard("legacy", "image")
+  card.uploadedImage = { id: "photo", name: "photo.png", url: "/test/.octo/test-board/uploads/photo.png", mime: "image/png", width: 10, height: 10 }
+  card.continuation = { prompt: "续创 @参考图2", settings: { ...card.draft.settings, aspectRatio: "3:4" },
+    assets: [{ id: "extra", name: "extra.png", url: "/test/.octo/test-board/uploads/extra.png", role: "reference" }] }
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [card] } })
+  value.select(card.id)
+  expect(value.container.textContent).toContain("恢复历史续创草稿")
+  button(value.container, "恢复历史续创草稿").click()
+  await value.save()
+  expect(value.stored.document.cards).toHaveLength(2)
+  expect(value.stored.document.cards[1].draft).toEqual(card.continuation)
+  expect(value.stored.document.cards[0].continuation).toBeUndefined()
+  expect(value.stored.document.draftEdges).toMatchObject([{ sourceID: "legacy", targetID: value.stored.document.cards[1].id, role: "reference" }])
+  expect(value.requests).toEqual([])
+  value.key("z", true)
+  await Bun.sleep(80)
+  expect(value.stored.document.cards).toHaveLength(1)
+  expect(value.stored.document.cards[0].continuation).toEqual(card.continuation)
 })

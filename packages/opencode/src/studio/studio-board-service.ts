@@ -3,6 +3,8 @@ import z from "zod"
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 import {
   BoardDocument,
+  BoardImport,
+  BoardDraft,
   BoardReference,
   BoardSettings,
   BoardSnapshot,
@@ -14,6 +16,9 @@ import {
   emptyBoard,
   boardCardMediaRef,
   BOARD_IMAGE_MAX_BYTES,
+  BOARD_CARD_LIMIT,
+  newBoardCard,
+  boardReferenceLimit,
 } from "@opencode-ai/core/studio-board"
 import { selectBoardThumbnail } from "@opencode-ai/core/studio-board-thumbnail"
 import { sniffAttachmentMime } from "@/util/media"
@@ -467,7 +472,8 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
             throw new BoardError(`${name}卡片缺少来源连线`)
         }
       }
-      card.draft.assets.forEach((asset) => {
+      if (card.continuation?.references?.length) throw new BoardError("素材续创不能包含固定任务引用")
+      ;[...card.draft.assets, ...(card.continuation?.assets ?? [])].forEach((asset) => {
         const resolved = path.resolve(Instance.directory, asset.url)
         if (!resolved.startsWith(uploads + path.sep)) throw new BoardError("上传素材不属于当前会话")
         if (card.kind === "image" && asset.role !== "reference") throw new BoardError("图片卡片不能设置视频帧")
@@ -744,41 +750,61 @@ function importSource(generationID: string, mediaID: string) {
 }
 
 // 资产库置入：把别的会话里已成功的生成任务在当前画布会话登记一份副本（只含选中的媒体），
-// 并挂到空白草稿卡片上。副本属于当前会话，因此满足画布只能引用本会话任务的校验，
+// 与完整卡片草稿一起提交。副本属于当前会话，因此满足画布只能引用本会话任务的校验，
 // 卡片此后与普通生成卡片完全一致。任务历史只能由服务端写入，保存画布时无法添加。
 export function importBoardGeneration(
   sessionID: string,
-  input: {
-    revision: number
-    cardID: string
-    submissionID: string
-    generationID: string
-    mediaID: string
-  },
+  value: z.input<typeof BoardImport>,
 ) {
+  const input = BoardImport.parse(value)
   return Database.transaction((db) => {
     const board = getBoard(sessionID)
+    // Replays must be checked before revision/card validation: a lost response has
+    // already changed both. Do not resurrect a card deleted after a successful import.
+    const previous = db.select().from(StudioBoardSubmissionTable)
+      .where(eq(StudioBoardSubmissionTable.id, input.submissionID)).get()
+    if (previous) {
+      const generation = db.select().from(StudioGenerationTable)
+        .where(eq(StudioGenerationTable.id, previous.generation_id)).get()
+      const original = (generation?.request as { boardImport?: unknown } | undefined)?.boardImport
+      if (previous.session_id !== sessionID || previous.card_id !== input.cardID ||
+        JSON.stringify(original) !== JSON.stringify(input))
+        throw new BoardError("提交标识已使用", 409)
+      return { ...board, generationID: previous.generation_id }
+    }
     if (board.revision !== input.revision) throw new BoardError("画板已被其他窗口更新，请重新加载后恢复修改", 409)
-    const card = board.document.cards.find((item) => item.id === input.cardID)
-    if (!card || card.kind !== "image" || card.uploadedImage || card.mediaSource || card.taskLinks.length)
+    const existing = board.document.cards.find((item) => item.id === input.cardID)
+    if (!existing && board.document.cards.length >= BOARD_CARD_LIMIT) throw new BoardError("画布最多支持 500 张卡片")
+    if (!existing && board.document.removedCardIDs.includes(input.cardID)) throw new BoardError("置入目标卡片已被删除")
+    const card = existing ?? (input.position && newBoardCard(input.cardID, "image", input.position))
+    if (!card || card.kind !== "image" || card.uploadedImage || card.mediaSource || card.initialMedia ||
+      card.operation || card.regeneration || card.taskLinks.length)
       throw new BoardError("置入目标必须是空白的图片草稿卡片")
     const source = importSource(input.generationID, input.mediaID)
     const image = source.image
     if (!image || image.kind === "video") throw new BoardError("引用媒体不可用，请选择有效结果")
-    if (
-      db
-        .select({ id: StudioBoardSubmissionTable.id })
-        .from(StudioBoardSubmissionTable)
-        .where(eq(StudioBoardSubmissionTable.id, input.submissionID))
-        .get()
-    )
-      throw new BoardError("提交标识已使用", 409)
+    if (source.capability !== "image.generate") throw new BoardError("请选择普通生图素材")
+    const uploads = path.resolve(Instance.directory, ".octo", sessionID, "uploads")
+    input.assets.forEach((asset) => {
+      const resolved = path.resolve(Instance.directory, asset.url)
+      if (asset.role !== "reference" || !resolved.startsWith(uploads + path.sep) ||
+        !existsSync(resolved) || !realpathSync(resolved).startsWith(realpathSync(uploads) + path.sep))
+        throw new BoardError("上传素材不属于当前会话")
+      const stat = statSync(resolved)
+      if (!stat.isFile() || !stat.size || stat.size > BOARD_IMAGE_MAX_BYTES ||
+        !["image/png", "image/jpeg", "image/webp"].includes(sniffAttachmentMime(readFileSync(resolved), "")))
+        throw new BoardError("请选择 10MB 以内的 PNG、JPG 或 WebP 图片")
+    })
 
-    const settings = BoardSettings.safeParse({
+    const parsed = BoardSettings.safeParse({
+      ...source.input,
       styleModel: source.styleModel,
       aspectRatio: source.aspectRatio,
       count: source.count,
     })
+    const draft = BoardDraft.parse({ prompt: source.prompt, settings: parsed.success ? parsed.data : {}, assets: input.assets })
+    if (input.assets.length > boardReferenceLimit(draft.settings.styleModel))
+      throw new BoardError("参考图数量超过模型上限")
     const generationID = crypto.randomUUID()
     const now = Date.now()
     db.insert(StudioGenerationTable)
@@ -795,6 +821,7 @@ export function importBoardGeneration(
         progress: 100,
         request: {
           input: { ...source.input, importedFrom: { generationID: input.generationID, mediaID: image.id } },
+          boardImport: input,
         },
         result: {
           id: generationID,
@@ -817,11 +844,14 @@ export function importBoardGeneration(
 
     const document: BoardDocument = {
       ...board.document,
-      cards: board.document.cards.map((item) =>
+      cards: (existing ? board.document.cards : [...board.document.cards, card]).map((item) =>
         item.id !== input.cardID
           ? item
           : {
               ...item,
+              draft,
+              cover: { generationID, mediaID: image.id },
+              preview: { generationID, mediaID: image.id },
               currentGenerationID: generationID,
               taskLinks: [
                 ...item.taskLinks,
@@ -830,18 +860,20 @@ export function importBoardGeneration(
                   submissionID: input.submissionID,
                   visible: true,
                   snapshot: BoardSnapshot.parse({
-                    prompt: source.prompt,
-                    settings: settings.success ? settings.data : {},
-                    references: [],
+                    prompt: draft.prompt,
+                    settings: draft.settings,
+                    references: boardDraftReferences({ ...emptyBoard(), cards: [{ ...card, draft }] }, card.id, () => undefined),
                   }),
                 },
               ],
             },
       ),
     }
-    db.update(StudioBoardTable)
-      .set({ document, revision: board.revision + 1, updated_at: now })
-      .where(eq(StudioBoardTable.session_id, SessionID.make(sessionID)))
+    db.insert(StudioBoardTable)
+      .values({ session_id: SessionID.make(sessionID), directory: Instance.directory,
+        document, revision: board.revision + 1, updated_at: now })
+      .onConflictDoUpdate({ target: StudioBoardTable.session_id,
+        set: { document, revision: board.revision + 1, updated_at: now } })
       .run()
     db.insert(StudioBoardSubmissionTable)
       .values({

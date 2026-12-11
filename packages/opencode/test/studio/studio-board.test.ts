@@ -1582,6 +1582,72 @@ test("asset import copies a succeeded generation of another session onto a blank
   } })
 })
 
+test("atomic asset import persists a complete card, rejects preparation errors and replays without duplicates", async () => {
+  await using dir = await tmpdir()
+  await provideTestInstance({ directory: dir.path, fn: async () => {
+    const id = session("board")
+    const origin = session("conversation")
+    task(origin, "atomic-source", "succeeded")
+    // Ordinary client saves the existing board, not a placeholder card.
+    saveBoard(id, 0, emptyBoard())
+    const file = path.join(dir.path, ".octo", id, "uploads", "reference.png")
+    await Bun.write(file, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWZkAAAAASUVORK5CYII=", "base64"))
+    const body = { revision: 1, cardID: "atomic-card", submissionID: crypto.randomUUID(),
+      generationID: "atomic-source", mediaID: "image-1", position: { x: 120, y: 240 },
+      assets: [{ id: "ref", name: "reference.png", url: file, role: "reference" as const }] }
+    expect(() => importBoardGeneration(id, { ...body, mediaID: "missing" })).toThrow("引用媒体不可用")
+    expect(() => importBoardGeneration(id, { ...body, assets: [{ ...body.assets[0], url: path.join(dir.path, "foreign.png") }] })).toThrow("上传素材不属于当前会话")
+    expect(getBoard(id).document.cards).toEqual([])
+    expect(getBoard(id).revision).toBe(1)
+    expect(Database.use((db) => db.select().from(StudioGenerationTable).where(eq(StudioGenerationTable.session_id, id)).all())).toHaveLength(0)
+    const imported = importBoardGeneration(id, body)
+    const stored = getBoard(id)
+    expect(stored.revision).toBe(2)
+    expect(stored.document.cards[0]).toMatchObject({ position: body.position,
+      draft: { prompt: "原始输入", assets: body.assets },
+      cover: { generationID: imported.generationID, mediaID: "image-1" },
+      preview: { generationID: imported.generationID, mediaID: "image-1" } })
+    expect(stored.document.cards[0].taskLinks[0].snapshot.references).toEqual([{
+      sourceID: "upload:ref", generationID: "", mediaID: "ref", title: "reference.png", image: file, role: "reference",
+    }])
+    expect(importBoardGeneration(id, body)).toEqual({ ...stored, generationID: imported.generationID })
+    expect(() => importBoardGeneration(id, { ...body, mediaID: "different" })).toThrow("提交标识已使用")
+    expect(() => importBoardGeneration(origin, body)).toThrow("画布会话不存在")
+    expect(Database.use((db) => db.select().from(StudioGenerationTable).where(eq(StudioGenerationTable.session_id, id)).all())).toHaveLength(1)
+    // Replaying an old success must not restore a subsequently deleted card.
+    saveBoard(id, 2, { ...stored.document, cards: [] })
+    expect(importBoardGeneration(id, body).document.cards).toEqual([])
+    expect(getBoard(id).revision).toBe(3)
+    const fresh = session("board")
+    expect(() => importBoardGeneration(fresh, body)).toThrow("提交标识已使用")
+    const initial = importBoardGeneration(fresh, { ...body, revision: 0, submissionID: crypto.randomUUID(), assets: [] })
+    expect(getBoard(fresh).revision).toBe(1)
+    expect(getBoard(fresh).document.cards[0].currentGenerationID).toBe(initial.generationID)
+    await flushStudioHistoryMaintenance(dir.path)
+  } })
+})
+
+test("legacy continuation persists on uploaded cards and remains subject to upload ownership validation", async () => {
+  await using dir = await tmpdir()
+  await provideTestInstance({ directory: dir.path, fn: async () => {
+    const id = session("board")
+    const card = newBoardCard("legacy-upload", "image")
+    const file = path.join(dir.path, ".octo", id, "uploads", "legacy.png")
+    await Bun.write(file, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWZkAAAAASUVORK5CYII=", "base64"))
+    card.uploadedImage = { id: "legacy", name: "legacy.png", url: file, mime: "image/png", width: 1, height: 1 }
+    card.continuation = { prompt: "保留续创", settings: card.draft.settings,
+      assets: [{ id: "ref", name: "ref.png", url: file, role: "reference" }] }
+    saveBoard(id, 0, { ...emptyBoard(), cards: [card] })
+    expect(getBoard(id).document.cards[0].continuation).toEqual(card.continuation)
+    const document = getBoard(id).document
+    document.cards[0].position.x = 100
+    saveBoard(id, 1, document)
+    expect(getBoard(id).document.cards[0].continuation).toEqual(card.continuation)
+    document.cards[0].continuation!.assets[0].url = "foreign.png"
+    expect(() => saveBoard(id, 2, document)).toThrow("上传素材不属于当前会话")
+  } })
+})
+
 test("asset import rejects stale revisions and non-blank cards, and falls back to the asset history once the source session is gone", async () => {
   await using dir = await tmpdir()
   await provideTestInstance({ directory: dir.path, fn: async () => {
@@ -1619,8 +1685,9 @@ test("asset import rejects stale revisions and non-blank cards, and falls back t
 
     const imported = importBoardGeneration(id, { ...request, revision: 1 })
     expect(getBoard(id).document.cards[0].taskLinks[0].snapshot.prompt).toBe("原始输入")
-    // 已经置入过的卡片不再是空白草稿，不能重复置入。
-    expect(() => importBoardGeneration(id, { ...request, revision: imported.revision })).toThrow("置入目标必须是空白的图片草稿卡片")
+    // The original request is replayable even though its revision is now stale.
+    expect(importBoardGeneration(id, { ...request, revision: 1 }).generationID).toBe(imported.generationID)
+    expect(() => importBoardGeneration(id, { ...request, submissionID: crypto.randomUUID(), revision: imported.revision })).toThrow("置入目标必须是空白的图片草稿卡片")
     await flushStudioHistoryMaintenance(dir.path)
   } })
 })

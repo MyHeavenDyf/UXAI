@@ -8525,6 +8525,16 @@ export type StudioBoardImportData = {
     submissionID: string
     generationID: string
     mediaID: string
+    position?: {
+      x: number
+      y: number
+    }
+    assets?: Array<{
+      id: string
+      name: string
+      url: string
+      role: "reference" | "firstFrame" | "lastFrame"
+    }>
   }
   path: {
     sessionID: string

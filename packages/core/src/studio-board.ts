@@ -117,6 +117,16 @@ export const BoardDraft = z.object({
   // Only explicit references are submitted; the card's own media is never auto-referenced.
   references: z.array(BoardReference).max(10).optional(),
 })
+// Position is optional for older clients importing into an already saved blank card.
+export const BoardImport = z.object({
+  revision: z.number().int().nonnegative(),
+  cardID: z.string().min(1),
+  submissionID: z.string().min(1),
+  generationID: z.string().min(1),
+  mediaID: z.string().min(1),
+  position: point.optional(),
+  assets: z.array(BoardAsset).max(10).default([]),
+})
 export function boardImageUploadError(files: readonly { type: string; size: number }[], cardCount: number) {
   if (files.length > BOARD_UPLOAD_LIMIT) return "一次最多上传 10 张图片"
   if (files.length + cardCount > BOARD_CARD_LIMIT) return "画布最多支持 500 张卡片"
@@ -138,6 +148,8 @@ export const BoardCard = z.object({
   uploadedImage: BoardUploadedImage.optional(),
   mediaSource: BoardReference.optional(),
   initialMedia: BoardReference.optional(),
+  // Read/write compatibility: never discard unsent drafts from the old material composer.
+  continuation: BoardDraft.optional(),
   operation: BoardImageOperation.optional(),
   regeneration: z
     .object({
@@ -213,6 +225,7 @@ export function recoverBoardDraft(remote: BoardDocument, local: BoardDocument): 
         ? {
             ...card,
             draft: draft.draft,
+            continuation: draft.continuation ?? card.continuation,
             position: draft.position,
             title: draft.title,
             cover: draft.cover ?? card.cover,

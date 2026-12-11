@@ -4,6 +4,7 @@ const editable = (card: BoardCard) => ({
   title: card.title,
   position: card.position,
   draft: card.draft,
+  continuation: card.continuation,
   cover: card.cover,
   preview: card.preview,
 })
@@ -89,6 +90,7 @@ export function copyBoardCards(
     card.uploadedImage = source.uploadedImage
     card.mediaSource = source.mediaSource
     card.initialMedia = source.initialMedia
+    card.continuation = source.continuation && structuredClone(source.continuation)
     if (!card.uploadedImage && !card.mediaSource && !source.operation && !source.regeneration)
       card.draft = structuredClone(source.draft)
     return card

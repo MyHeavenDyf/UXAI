@@ -1,4 +1,4 @@
-import { BoardSubmission } from "@opencode-ai/core/studio-board"
+import { BoardImport, BoardSubmission } from "@opencode-ai/core/studio-board"
 import {
   BoardError,
   getBoard,
@@ -265,16 +265,7 @@ export const StudioRoutes = lazy(() =>
           },
         },
       }),
-      validator(
-        "json",
-        z.object({
-          revision: z.number().int().nonnegative(),
-          cardID: z.string().min(1),
-          submissionID: z.string().min(1),
-          generationID: z.string().min(1),
-          mediaID: z.string().min(1),
-        }),
-      ),
+      validator("json", BoardImport),
       (c) => {
         return Promise.resolve()
           .then(() => c.json(importBoardGeneration(c.req.param("sessionID"), c.req.valid("json"))))
