@@ -51,6 +51,7 @@ import { Tooltip } from "./tooltip"
 import { IconButton } from "./icon-button"
 import { Spinner } from "./spinner"
 import { TextShimmer } from "./text-shimmer"
+import { openingReasoning } from "./opening-reasoning"
 import { AnimatedCountList } from "./tool-count-summary"
 import { ToolStatusTitle } from "./tool-status-title"
 import { patchFiles } from "./apply-patch-file"
@@ -734,6 +735,7 @@ export function AssistantParts(props: {
   turnDurationMs?: number
   working?: boolean
   showReasoningSummaries?: boolean
+  showOpeningReasoning?: boolean
   shellToolDefaultOpen?: boolean
   editToolDefaultOpen?: boolean
 }) {
@@ -748,16 +750,25 @@ export function AssistantParts(props: {
       ),
   )
 
+  const entries = createMemo(() =>
+    props.messages.flatMap((message) =>
+      list(data.store.part?.[message.id], emptyParts).map((part) => ({
+        messageID: message.id,
+        part,
+      })),
+    ),
+  )
+  const opening = createMemo(() =>
+    props.showOpeningReasoning && (props.showReasoningSummaries ?? true)
+      ? openingReasoning(entries().map((entry) => entry.part))
+      : [],
+  )
+  const openingIDs = createMemo(() => new Set(opening().map((part) => part.id)))
   const grouped = createMemo(
     () =>
       groupParts(
-        props.messages.flatMap((message) =>
-          list(data.store.part?.[message.id], emptyParts)
-            .filter((part) => renderable(part, props.showReasoningSummaries ?? true))
-            .map((part) => ({
-              messageID: message.id,
-              part,
-            })),
+        entries().filter(
+          (entry) => !openingIDs().has(entry.part.id) && renderable(entry.part, props.showReasoningSummaries ?? true),
         ),
       ),
     [] as PartGroup[],
@@ -766,7 +777,7 @@ export function AssistantParts(props: {
 
   const last = createMemo(() => grouped().at(-1)?.key)
 
-  return (
+  const body = (
     <Index each={grouped()}>
       {(entryAccessor) => {
         const entryType = createMemo(() => entryAccessor().type)
@@ -827,6 +838,28 @@ export function AssistantParts(props: {
         )
       }}
     </Index>
+  )
+
+  return (
+    <>
+      <Show when={opening()[0]}>
+        {(first) => (
+          <ReasoningPartDisplay
+            part={first()}
+            message={msgs().get(first().messageID)!}
+            opening={{
+              parts: opening(),
+              streaming: opening().some(
+                (part) => part.time.end === undefined && msgs().get(part.messageID)?.time.completed === undefined,
+              ),
+              expandWithoutAnswer:
+                !props.working && !entries().some(({ part }) => part.type === "text" && part.text.trim()),
+            }}
+          />
+        )}
+      </Show>
+      {body}
+    </>
   )
 }
 
@@ -1664,13 +1697,19 @@ PART_MAPPING["text"] = function TextPartDisplay(props) {
   )
 }
 
-PART_MAPPING["reasoning"] = function ReasoningPartDisplay(props) {
+function ReasoningPartDisplay(
+  props: MessagePartProps & {
+    opening?: { parts: readonly ReasoningPart[]; streaming: boolean; expandWithoutAnswer: boolean }
+  },
+) {
   const data = useData()
   const part = () => props.part as ReasoningPart
   const streaming = createMemo(
-    () => props.message.role === "assistant" && typeof (props.message as AssistantMessage).time.completed !== "number",
+    () =>
+      props.opening?.streaming ??
+      (props.message.role === "assistant" && typeof props.message.time.completed !== "number"),
   )
-  const text = () => part().text.trim()
+  const text = () => props.opening?.parts.map((part) => part.text.trim()).join("\n\n") ?? part().text.trim()
   const [open, setOpen] = createSignal(false)
 
   // 当生成完成且同一条消息无正文 part 时（模型把回答输出在思维链内），自动展开。
@@ -1680,15 +1719,15 @@ PART_MAPPING["reasoning"] = function ReasoningPartDisplay(props) {
     return parts.some((p) => p.type === "text" && (p as { text?: string }).text?.trim())
   })
   createEffect(() => {
-    if (!streaming() && !hasTextSibling()) setOpen(true)
+    if (!streaming() && (props.opening?.expandWithoutAnswer ?? !hasTextSibling())) setOpen(true)
   })
 
   const duration = createMemo(() => {
     if (props.message.role !== "assistant") return ""
-    const msg = props.message as AssistantMessage
-    const completed = msg.time.completed
+    const start = props.opening?.parts[0]?.time.start ?? props.message.time.created
+    const completed = props.opening ? props.opening.parts.at(-1)?.time.end : props.message.time.completed
     if (typeof completed !== "number") return ""
-    const secs = Math.round((completed - msg.time.created) / 1000)
+    const secs = Math.round((completed - start) / 1000)
     if (secs <= 0) return ""
     if (secs < 60) return `${secs}s`
     const m = Math.floor(secs / 60)
@@ -1701,7 +1740,14 @@ PART_MAPPING["reasoning"] = function ReasoningPartDisplay(props) {
       <div data-component="reasoning-part" data-streaming={streaming() || undefined}>
         <Show
           when={!streaming()}
-          fallback={<PacedMarkdown text={text()} cacheKey={part().id} streaming={streaming()} />}
+          fallback={
+            <>
+              <Show when={props.opening}>
+                <TextShimmer text="深度思考" />
+              </Show>
+              <PacedMarkdown text={text()} cacheKey={part().id} streaming={streaming()} />
+            </>
+          }
         >
           <button data-slot="reasoning-part-header" onClick={() => setOpen((v) => !v)}>
             <span data-slot="reasoning-part-title">已深度思考</span>
@@ -1720,6 +1766,8 @@ PART_MAPPING["reasoning"] = function ReasoningPartDisplay(props) {
     </Show>
   )
 }
+
+PART_MAPPING["reasoning"] = ReasoningPartDisplay
 
 ToolRegistry.register({
   name: "read",
