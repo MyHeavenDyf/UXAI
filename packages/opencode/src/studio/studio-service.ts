@@ -202,6 +202,8 @@ export type StudioGenerationResult = {
   request?: unknown
   response?: unknown
   rawBody?: string
+  // 生成任务持久化的参考图 URL（含视频首尾帧），编辑能力不返回，用于资产库置入预填。
+  referenceImageUrls?: string[]
   error?: string
   createdAt: number
   progress: number
@@ -276,6 +278,7 @@ export type StudioGenerationAccepted = Pick<
   | "height"
   | "taskId"
   | "images"
+  | "referenceImageUrls"
   | "progress"
   | "order"
   | "rawStatus"
@@ -331,6 +334,23 @@ function isEditorGenerationCapability(capability: StudioCapability) {
     capability === "image.inpaint" ||
     capability === "image.outpaint"
   )
+}
+
+// 历史置入预填用的参考图 URL 列表，顺序为首帧、尾帧、其余参考图（去重）。
+// 编辑能力（变清晰/抠图/重绘/扩图）的输入是操作源图而非参考图，置入走只读路径，不返回。
+// 优先取 task.input（URL 瘦身方案落库的三方 URL 版），回退 input（创建时的原始值）。
+// 首尾帧模式下 referenceImages 本身已含首尾帧，与会话视图 buildStudioInputImages 同口径去重。
+function generationReferenceImageUrls(
+  capability: StudioCapability,
+  data: ReturnType<typeof generationRequest>,
+): { referenceImageUrls?: string[] } {
+  if (isEditorGenerationCapability(capability)) return {}
+  const source = data.task?.input ?? data.input
+  const urls = [
+    ...(capability === "video.generate" ? [source.extra?.firstFrame, source.extra?.lastFrame] : []),
+    ...(source.referenceImages ?? []),
+  ].filter((url): url is string => typeof url === "string" && !/^(data|blob):/i.test(url.trim()))
+  return urls.length ? { referenceImageUrls: Array.from(new Set(urls)) } : {}
 }
 
 function buildAssistantText(input: StudioGenerationRequest) {
@@ -1965,6 +1985,9 @@ function generationSnapshot(record: StudioGenerationRecord): StudioGenerationAcc
   const result = record.result as StudioGenerationResult | undefined
   return {
     id: record.id,
+    // 生成任务的持久化参考图（三方 URL 版优先，含视频首尾帧），供资产库置入预填。
+    // 编辑能力（变清晰/抠图/重绘/扩图）的输入是操作源图而非参考图，置入走只读路径，不返回。
+    ...generationReferenceImageUrls(record.capability, data),
     sessionID: record.session_id,
     status: record.status,
     capability: record.capability,

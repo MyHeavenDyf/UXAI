@@ -283,7 +283,7 @@
   width: 46px;
   box-sizing: border-box;
   border-radius: 12px;
-  outline: 1px solid #f3f5f7;
+  outline: 1px solid #f3f3f3;
   background: #fff;
   box-shadow: 0 8px 24px #00000014;
   z-index: 3;
@@ -1766,33 +1766,6 @@
   color: #1e7bff;
   font-size: 13px;
 }
-.studio-board-tools {
-  left: 16px;
-  width: 38px;
-  padding: 5px;
-  gap: 2px;
-  border-radius: 12px;
-  box-shadow: 0 2px 12px rgba(20, 30, 60, 0.1);
-}
-.studio-board-tools > button {
-  width: 28px;
-  height: 30px;
-  border-radius: 8px;
-}
-.studio-board-tools > button::before {
-  content: "";
-  width: 16px;
-  height: 16px;
-  background: currentColor;
-  mask: var(--tool-icon) center / contain no-repeat;
-}
-.studio-board-tools > button > img {
-  display: none;
-}
-.studio-board-tools img {
-  width: 16px;
-  height: 16px;
-}
 .studio-board-footer {
   left: 16px;
   bottom: 16px;
@@ -1814,11 +1787,6 @@
 }
 .studio-board-save:not(.has-error) {
   display: none;
-}
-.studio-board-tools .studio-board-tool-current,
-.studio-board-tools button:not(:disabled):hover {
-  background: #eef2ff;
-  color: #2f6bff;
 }
 .studio-board .studio-composer-input-row {
   display: flex;

@@ -114,7 +114,7 @@ async function setup(
     backupValue?: string
     backupReadFailures?: number
     uploadResponses?: Promise<Response>[]
-    historyPages?: { items: { id: string; url: string }[]; nextCursor?: string }[]
+    historyPages?: { items: { id: string; url: string; generationID?: string; kind?: "image" | "video"; sessionID?: string; mediaIndex?: number; createdAt?: number }[]; nextCursor?: string }[]
     historyFailures?: number
     unmountOnExit?: boolean
     header?: Pick<Parameters<typeof StudioBoard>[0], "title" | "loadSessions" | "onRenameSession" | "onSelectSession" | "onThumbnail" | "onBoardThumbnail" | "thumbnails">
@@ -294,6 +294,29 @@ async function setup(
               ? "/test/.octo/test-board/uploads/composite.png" : "/test/.octo/test-board/uploads/frame.png" })
           )
         }
+        // 资产库置入用到的图片下载：参考图与修图产物都返回一张 PNG。
+        if (/^\/(reference-|cut\.png)/.test(path)) return new Response(new Blob(["image"], { type: "image/png" }))
+        // 资产库置入接口：与真实服务端一致，把任务副本挂到已保存的空白草稿卡片上并把画布版本加一。
+        if (path === "/studio/sessions/test-board/board/imports" && init?.method === "POST") {
+          const body = JSON.parse(String(init.body)) as { revision: number; cardID: string; submissionID: string }
+          if (body.revision !== stored.revision) return Response.json({ error: "画板已被其他窗口更新" }, { status: 409 })
+          const card = stored.document.cards.find((item) => item.id === body.cardID)!
+          card.currentGenerationID = "imported-copy"
+          card.taskLinks.push({
+            generationID: "imported-copy",
+            submissionID: body.submissionID,
+            visible: true,
+            snapshot: { prompt: "雨夜城市街景", settings: { ...card.draft.settings, styleModel: "seedream-5-pro" }, references: [] },
+          })
+          stored.revision++
+          return Response.json({ sessionID: "test-board", revision: stored.revision, document: stored.document, generationID: "imported-copy" })
+        }
+        if (path === "/studio/generations/imported-copy")
+          return Response.json({
+            ...options.results?.["gen-one"],
+            id: "imported-copy",
+            images: [{ id: "img-one", url: "https://example.test/one.png", remoteUrl: "https://example.test/one.png" }],
+          })
         return Response.json({})
       },
       { preconnect: globalThis.fetch.preconnect },
@@ -1962,7 +1985,7 @@ test("zoom controls expose presets and fit, close accessibly and omit unsupporte
   }
 })
 
-test("board tools keep selection as the default without a menu and ignore shortcuts while typing", async () => {
+test("board tools switch tools from the operation menu and ignore shortcuts while typing", async () => {
   const value = await setup()
   try {
     const board = value.container.querySelector<HTMLElement>(".studio-board")!
@@ -1970,10 +1993,19 @@ test("board tools keep selection as the default without a menu and ignore shortc
     expect(button(value.container, "素材库").disabled).toBe(false)
     expect(button(value.container, "上传素材").disabled).toBe(false)
     expect(board.dataset.tool).toBe("select")
-    const trigger = button(value.container, "选择工具")
+    const trigger = button(value.container, "操作工具")
     trigger.click()
     await Bun.sleep(0)
+    expect(value.container.querySelector('[aria-label="操作工具选项"]')).not.toBeNull()
+    expect(board.dataset.tool).toBe("select")
+    button(value.container, "平移画布").click()
+    await Bun.sleep(0)
     expect(value.container.querySelector('[aria-label="操作工具选项"]')).toBeNull()
+    expect(board.dataset.tool).toBe("pan")
+    expect(trigger.querySelector("img")?.getAttribute("src")).toBe("/studio/board-tool-pan.svg")
+    trigger.click()
+    button(value.container, "选择").click()
+    await Bun.sleep(0)
     expect(board.dataset.tool).toBe("select")
     button(value.container, "新建图片卡片").click()
     const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
@@ -1995,6 +2027,9 @@ test("board tools keep selection as the default without a menu and ignore shortc
     await Bun.sleep(30)
     expect(value.container.querySelectorAll(".studio-board-card-video")).toHaveLength(1)
     trigger.click()
+    expect(value.container.querySelector('[aria-label="操作工具选项"]')).not.toBeNull()
+    expect(value.container.querySelectorAll(".studio-board-card.selected")).toHaveLength(1)
+    board.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
     expect(value.container.querySelector('[aria-label="操作工具选项"]')).toBeNull()
     expect(value.container.querySelectorAll(".studio-board-card.selected")).toHaveLength(1)
   } finally {
@@ -2157,6 +2192,24 @@ test.each([
     expect(board.dataset.tool).toBe("select")
     expect(board.hasAttribute("data-grabbing")).toBe(false)
     expect(value.container.querySelector(".studio-board-tool-current img")?.getAttribute("src")).toBe("/studio/board-tool-select.svg")
+  } finally { value.dispose() }
+})
+
+test.each(["space", "middle"])("holding %s is temporary and keeps the pan tool chosen from the operation menu", async (hold) => {
+  const value = await setup()
+  try {
+    const board = value.container.querySelector<HTMLElement>(".studio-board")!
+    const canvas = value.container.querySelector(".studio-board-graph")!
+    button(value.container, "操作工具").click()
+    button(value.container, "平移画布").click()
+    expect(board.dataset.tool).toBe("pan")
+    if (hold === "space") board.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true }))
+    else canvas.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 1 }))
+    expect(board.dataset.tool).toBe("pan")
+    if (hold === "space") document.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", bubbles: true }))
+    else document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 1 }))
+    expect(board.dataset.tool).toBe("pan")
+    expect(value.container.querySelector(".studio-board-tool-current img")?.getAttribute("src")).toBe("/studio/board-tool-pan.svg")
   } finally { value.dispose() }
 })
 
@@ -5120,8 +5173,11 @@ test("NC-045 individual extraction skips occupied positions to the right", async
 
 test("NC-076 asset library retries paginates deduplicates and cancels without creating nodes", async () => {
   using value = await canvasReview({ historyFailures: 1, historyPages: [
-    { items: [{ id: "one", url: "https://example.test/one.png" }], nextCursor: "page-2" },
-    { items: [{ id: "one", url: "https://example.test/one.png" }, { id: "two", url: "https://example.test/two.png" }] },
+    { items: [{ id: "one", url: "https://example.test/one.png", generationID: "gen-one", kind: "image", sessionID: "s1", mediaIndex: 0, createdAt: 1 }], nextCursor: "page-2" },
+    { items: [
+      { id: "one", url: "https://example.test/one.png", generationID: "gen-one", kind: "image", sessionID: "s1", mediaIndex: 0, createdAt: 1 },
+      { id: "two", url: "https://example.test/two.png", generationID: "gen-two", kind: "image", sessionID: "s1", mediaIndex: 0, createdAt: 2 },
+    ] },
   ] })
   button(value.container, "素材库").click()
   await Bun.sleep(20)
@@ -5137,4 +5193,88 @@ test("NC-076 asset library retries paginates deduplicates and cancels without cr
   expect(value.container.querySelector(".studio-board-assets")).toBeNull()
   expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(2)
   expect(value.requests).toEqual([])
+})
+
+test("asset library image import becomes a normal generation card that shows the image, keeps its task parameters and generates on the same card", async () => {
+  using value = await canvasReview({ historyPages: [
+    { items: [{ id: "img-one", url: "https://example.test/one.png", generationID: "gen-one", kind: "image", sessionID: "s1", mediaIndex: 0, createdAt: 1 }] },
+  ], results: {
+    "gen-one": {
+      id: "gen-one",
+      status: "succeeded",
+      capability: "image.generate",
+      provider: "internel",
+      model: "seedream-5-pro",
+      styleModel: "seedream-5-pro",
+      prompt: "雨夜城市街景",
+      aspectRatio: "3:4",
+      referenceImageUrls: ["https://provider.test/reference-a.png", "https://provider.test/reference-b.png"],
+      images: [{ id: "img-one", url: "https://example.test/one.png", remoteUrl: "https://example.test/one.png" }],
+      createdAt: 1,
+    },
+  } })
+  button(value.container, "素材库").click()
+  await Bun.sleep(20)
+  value.container.querySelector<HTMLButtonElement>(".studio-board-assets-grid button")!.click()
+  await Bun.sleep(150)
+  const card = value.stored.document.cards[2]
+  // 置入后的卡片是当前会话的普通生成卡片：任务记录指向服务端登记的副本，封面是选中的那张图。
+  expect(card.uploadedImage).toBeUndefined()
+  expect(card.mediaSource).toBeUndefined()
+  expect(card.draft.references).toBeUndefined()
+  expect(card.taskLinks).toMatchObject([
+    { generationID: "imported-copy", visible: true, snapshot: { prompt: "雨夜城市街景", settings: { styleModel: "seedream-5-pro" } } },
+  ])
+  expect(card.currentGenerationID).toBe("imported-copy")
+  expect(card.cover).toEqual({ generationID: "imported-copy", mediaID: "img-one" })
+  expect(value.container.querySelector(`[data-cell-id="${card.id}"]`)!.innerHTML).toContain("one.png")
+  // 输入区回填原任务的提示词、风格模型，以及上传到当前会话的参考图。
+  expect(card.draft.prompt).toBe("雨夜城市街景")
+  expect(card.draft.settings.styleModel).toBe("seedream-5-pro")
+  expect(card.draft.assets).toHaveLength(2)
+  expect(card.draft.assets.every((asset) => asset.url.startsWith("/test/.octo/test-board/uploads/") && asset.role === "reference")).toBe(true)
+  expect(value.container.querySelector<HTMLTextAreaElement>(".studio-board-composer textarea")?.value).toBe("雨夜城市街景")
+  expect(value.container.querySelectorAll(".studio-composer-ref-item")).toHaveLength(2)
+  expect(button(value.container, "再次生成").disabled).toBe(false)
+  expect(value.container.querySelector(".studio-board-assets")).toBeNull()
+  // 点击发送在原卡片上生成，不新建卡片。
+  button(value.container, "发送新任务").click()
+  await Bun.sleep(40)
+  expect(value.requests).toHaveLength(1)
+  expect(value.requests[0].board.cardID).toBe(card.id)
+  expect(value.requests[0].board.snapshot).toMatchObject({ prompt: "雨夜城市街景" })
+  expect(value.stored.document.cards).toHaveLength(3)
+})
+
+test("asset library editor import creates an uploaded image card without an input area", async () => {
+  using value = await canvasReview({ historyPages: [
+    { items: [{ id: "img-cut", url: "https://example.test/cut.png", generationID: "gen-cut", kind: "image", sessionID: "s1", mediaIndex: 0, createdAt: 1 }] },
+  ], results: {
+    "gen-cut": {
+      id: "gen-cut",
+      status: "succeeded",
+      capability: "image.cutout",
+      provider: "internel",
+      model: "internel",
+      prompt: "对当前图片进行抠图",
+      aspectRatio: "3:4",
+      images: [{ id: "img-cut", url: "https://example.test/cut.png", remoteUrl: "https://example.test/cut.png" }],
+      createdAt: 1,
+    },
+  } })
+  button(value.container, "素材库").click()
+  await Bun.sleep(20)
+  value.container.querySelector<HTMLButtonElement>(".studio-board-assets-grid button")!.click()
+  await Bun.sleep(120)
+  const card = value.stored.document.cards[2]
+  expect(card.uploadedImage).toMatchObject({ url: "/test/.octo/test-board/uploads/frame.png" })
+  expect(card.taskLinks).toEqual([])
+  expect(card.cover).toBeUndefined()
+  expect(card.draft.prompt).toBe("")
+  const imported = value.container.querySelector(`[data-cell-id="${card.id}"]`)!
+  imported.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+  imported.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+  await Bun.sleep(20)
+  expect(value.container.querySelector(".studio-board-composer")).toBeNull()
+  expect(button(value.container, "再次生成").disabled).toBe(true)
 })

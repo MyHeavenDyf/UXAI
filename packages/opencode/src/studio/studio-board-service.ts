@@ -4,6 +4,8 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 import {
   BoardDocument,
   BoardReference,
+  BoardSettings,
+  BoardSnapshot,
   BoardSubmission,
   boardEdgeError,
   boardDraftReferences,
@@ -18,10 +20,13 @@ import { sniffAttachmentMime } from "@/util/media"
 import { and, eq, inArray, sql, Database } from "@/storage/db"
 import * as Log from "@opencode-ai/core/util/log"
 import { SessionTable } from "@/session/session.sql"
-import { SessionID } from "@/session/schema"
+import { MessageID, PartID, SessionID } from "@/session/schema"
 import { Instance } from "@/project/instance"
 import { StudioBoardTable, StudioBoardSubmissionTable, StudioBoardOperationTable } from "./studio-board.sql"
 import { StudioGenerationTable } from "./studio-generation.sql"
+import { StudioHistoryExcludedTable } from "./studio-history.sql"
+import { generationHistorySnapshot } from "./studio-history-service"
+import type { StudioCapability } from "./image-provider"
 
 const log = Log.create({ service: "studio.board" })
 
@@ -683,6 +688,174 @@ export function attachBoardGeneration(sessionID: string, input: BoardSubmission,
         generation_id: generationID,
       })
       .run()
+  })
+}
+
+type ImportedMedia = { id: string; kind?: string; url: string; remoteUrl?: string }
+
+// 资产库置入的来源：优先读同目录下仍存在的生成任务，原会话删除后回退到资产库的历史快照。
+function importSource(generationID: string, mediaID: string) {
+  const row = Database.use((db) =>
+    db
+      .select()
+      .from(StudioGenerationTable)
+      .where(
+        and(
+          eq(StudioGenerationTable.id, generationID),
+          eq(StudioGenerationTable.directory, Instance.directory),
+          eq(StudioGenerationTable.status, "succeeded"),
+        ),
+      )
+      .get(),
+  )
+  if (row) {
+    const input = (row.request as { input?: Record<string, unknown> }).input ?? {}
+    const image = ((row.result as { images?: ImportedMedia[] } | undefined)?.images ?? []).find(
+      (item) => item.id === mediaID,
+    )
+    return {
+      provider: row.provider,
+      capability: row.capability,
+      prompt: typeof input.prompt === "string" ? input.prompt : "",
+      styleModel: typeof input.styleModel === "string" ? input.styleModel : undefined,
+      aspectRatio: typeof input.aspectRatio === "string" ? input.aspectRatio : undefined,
+      count: input.count,
+      input,
+      image,
+    }
+  }
+  const history = generationHistorySnapshot(Instance.directory, generationID)
+  const provider = history?.provider === "jimeng" ? ("jimeng" as const) : ("internel" as const)
+  const capability = (history?.capability ?? "image.generate") as StudioCapability
+  const prompt = history?.prompt ?? ""
+  const styleModel = history?.styleModel
+  const aspectRatio = history?.aspectRatio
+  return {
+    provider,
+    capability,
+    prompt,
+    styleModel,
+    aspectRatio,
+    count: undefined,
+    // 历史快照不保留原始请求参数，按快照里有的字段重建。
+    input: { capability, prompt, styleModel, aspectRatio },
+    image: history?.images.find((item) => item.id === mediaID),
+  }
+}
+
+// 资产库置入：把别的会话里已成功的生成任务在当前画布会话登记一份副本（只含选中的媒体），
+// 并挂到空白草稿卡片上。副本属于当前会话，因此满足画布只能引用本会话任务的校验，
+// 卡片此后与普通生成卡片完全一致。任务历史只能由服务端写入，保存画布时无法添加。
+export function importBoardGeneration(
+  sessionID: string,
+  input: {
+    revision: number
+    cardID: string
+    submissionID: string
+    generationID: string
+    mediaID: string
+  },
+) {
+  return Database.transaction((db) => {
+    const board = getBoard(sessionID)
+    if (board.revision !== input.revision) throw new BoardError("画板已被其他窗口更新，请重新加载后恢复修改", 409)
+    const card = board.document.cards.find((item) => item.id === input.cardID)
+    if (!card || card.kind !== "image" || card.uploadedImage || card.mediaSource || card.taskLinks.length)
+      throw new BoardError("置入目标必须是空白的图片草稿卡片")
+    const source = importSource(input.generationID, input.mediaID)
+    const image = source.image
+    if (!image || image.kind === "video") throw new BoardError("引用媒体不可用，请选择有效结果")
+    if (
+      db
+        .select({ id: StudioBoardSubmissionTable.id })
+        .from(StudioBoardSubmissionTable)
+        .where(eq(StudioBoardSubmissionTable.id, input.submissionID))
+        .get()
+    )
+      throw new BoardError("提交标识已使用", 409)
+
+    const settings = BoardSettings.safeParse({
+      styleModel: source.styleModel,
+      aspectRatio: source.aspectRatio,
+      count: source.count,
+    })
+    const generationID = crypto.randomUUID()
+    const now = Date.now()
+    db.insert(StudioGenerationTable)
+      .values({
+        id: generationID,
+        session_id: SessionID.make(sessionID),
+        directory: Instance.directory,
+        // 副本不对应任何对话消息：使用全新 ID，避免缩略图回写等功能改到原会话的消息。
+        assistant_message_id: MessageID.ascending(),
+        tool_part_id: PartID.ascending(),
+        provider: source.provider,
+        capability: source.capability,
+        status: "succeeded",
+        progress: 100,
+        request: {
+          input: { ...source.input, importedFrom: { generationID: input.generationID, mediaID: image.id } },
+        },
+        result: {
+          id: generationID,
+          status: "succeeded",
+          capability: source.capability,
+          prompt: source.prompt,
+          images: [image],
+        },
+        next_poll_at: Number.MAX_SAFE_INTEGER,
+        completed_at: now,
+        time_created: now,
+        time_updated: now,
+      })
+      .run()
+    // 副本不是新的资产：登记到补录排除名单，避免资产库补录时出现同一张图的重复条目。
+    db.insert(StudioHistoryExcludedTable)
+      .values({ media_id: `imported-${generationID}`, directory: Instance.directory, generation_id: generationID })
+      .onConflictDoNothing()
+      .run()
+
+    const document: BoardDocument = {
+      ...board.document,
+      cards: board.document.cards.map((item) =>
+        item.id !== input.cardID
+          ? item
+          : {
+              ...item,
+              currentGenerationID: generationID,
+              taskLinks: [
+                ...item.taskLinks,
+                {
+                  generationID,
+                  submissionID: input.submissionID,
+                  visible: true,
+                  snapshot: BoardSnapshot.parse({
+                    prompt: source.prompt,
+                    settings: settings.success ? settings.data : {},
+                    references: [],
+                  }),
+                },
+              ],
+            },
+      ),
+    }
+    db.update(StudioBoardTable)
+      .set({ document, revision: board.revision + 1, updated_at: now })
+      .where(eq(StudioBoardTable.session_id, SessionID.make(sessionID)))
+      .run()
+    db.insert(StudioBoardSubmissionTable)
+      .values({
+        id: input.submissionID,
+        session_id: SessionID.make(sessionID),
+        card_id: input.cardID,
+        generation_id: generationID,
+      })
+      .run()
+    db.update(SessionTable)
+      .set({ time_updated: now })
+      .where(eq(SessionTable.id, SessionID.make(sessionID)))
+      .run()
+    return { sessionID, revision: board.revision + 1, document, generationID }
   })
 }
 
