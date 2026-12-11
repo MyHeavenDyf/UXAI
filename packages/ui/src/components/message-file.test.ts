@@ -21,6 +21,11 @@ describe("message-file", () => {
     expect(attached(file())).toBe(false)
   })
 
+  test("asset references are attachments rather than inline file mentions", () => {
+    expect(attached(file({ assetID: `ast_${"a".repeat(64)}`, url: `asset://ast_${"a".repeat(64)}` }))).toBe(true)
+    expect(attached(file({ url: `asset://ast_${"b".repeat(64)}` }))).toBe(true)
+  })
+
   test("treats only non-attachment source ranges as inline references", () => {
     expect(
       inline(

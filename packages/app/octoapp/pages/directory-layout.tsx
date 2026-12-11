@@ -1,4 +1,5 @@
 import { DataProvider } from "@opencode-ai/ui/context"
+import { useAttachmentContent } from "@/hooks/use-attachment-content"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import { useLocation, useNavigate, useParams } from "@solidjs/router"
 import { createEffect, createMemo, on, type ParentProps, Show } from "solid-js"
@@ -14,6 +15,7 @@ function DirectoryDataProvider(props: ParentProps<{ directory: string; preserveP
   const navigate = useNavigate()
   const params = useParams()
   const sync = useSync()
+  const attachmentContent = useAttachmentContent()
   const server = useServer()
   const slug = createMemo(() => base64Encode(props.directory))
 
@@ -47,6 +49,7 @@ function DirectoryDataProvider(props: ParentProps<{ directory: string; preserveP
   return (
     <DataProvider
       data={sync.data}
+      attachmentContent={attachmentContent}
       directory={props.directory}
       onNavigateToSession={(sessionID: string) => navigate(`/${slug()}/chat/${sessionID}`)}
       onSessionHref={(sessionID: string) => `/${slug()}/chat/${sessionID}`}

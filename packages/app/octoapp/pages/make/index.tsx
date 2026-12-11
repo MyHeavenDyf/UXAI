@@ -90,6 +90,7 @@ import { isBlockedLocalFile, isPreviewableMedia } from "../insight/utils/output-
 import { encodeFilePath } from "@/context/file/path"
 import { InsightTurn, type OutputCard, type OutputCardType, type DeltaLogEntry, type UserAttachment } from "./components/insight-turn"
 import { MessageHistoryStatus } from "@/components/message-history-status"
+import { useAttachmentContent } from "@/hooks/use-attachment-content"
 import { TurnAnchorNav } from "./components/turn-anchor-nav"
 import { type ToolCallInfo, toolFamily } from "./components/tool-call-card"
 import { MakeQuestionDock } from "./components/make-question-dock"
@@ -212,6 +213,7 @@ function MakeContent() {
   const location = useLocation()
   const command = useCommand()
   const sync = useSync()
+  const attachmentContent = useAttachmentContent()
   const layout = useLayout()
   const ml = useMakeLayout()
   const language = useLanguage()
@@ -6576,7 +6578,7 @@ const sessionMessagesLoaded = createMemo(() => {
   }))
 
   return (
-    <DataProvider data={sync.data} directory={sdk.directory || ""}>
+    <DataProvider data={sync.data} directory={sdk.directory || ""} attachmentContent={attachmentContent}>
       <div
         class="octo-make octo-split bg-background-base"
         data-focus={hideChat() ? "true" : undefined}

@@ -100,3 +100,11 @@
 - 真实临时数据库：22条旧附件、1条非法；20+2分批，重新构造实例继续、失败隔离、幂等、暂停、重试、原文回滚均执行。故意损坏Blob后仍可从保留原文安全回滚。
 - test/attachment：14通过0失败80断言。
 - 尚未启用生产后台自动迁移；并发跨worker互斥、file://旧路径、迁移总数统计、WAL一致备份/整库降级仍需实现，P4 Gate仍未完成。
+
+## 第八轮：附件UI鉴权与资源清理
+
+- 接手中断的UI改动：DataProvider注入鉴权读取回调，Octo各入口提供当前server凭据和directory；公共消息及Make/Insight缩略图通过Blob URL展示asset引用，失败显示占位。
+- 新增loadAttachmentURL生命周期处理：AbortController、迟到响应隔离、revokeObjectURL，保留旧Data URL兼容。
+- 真实HTTP集成覆盖Basic凭据、session授权、directory编码、404及非法asset引用；测试服务器显式处理浏览器CORS预检，修正HappyDOM Response不适用于Bun.serve的测试环境问题。最终1测试8断言通过。
+- UI资源清理/文件类型测试6通过0失败14断言；App与UI类型检查通过。
+- 尚未完成：所有视频/音频/工具产物预览入口的全局覆盖，缩略图缓存、文件下载、Portable兼容；P5 Gate仍未完成。
