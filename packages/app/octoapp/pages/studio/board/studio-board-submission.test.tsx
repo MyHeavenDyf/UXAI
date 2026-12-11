@@ -688,7 +688,7 @@ test.each(["image", "video"] as const)("%s card uses real task status without ch
     const title = () => container.querySelector(".studio-board-card-task-title")?.textContent
     expect(toolbar().textContent).toContain("当前排队 5 人")
     expect(container.textContent).not.toContain("预计")
-    expect(title()).toBe("正在创作中…")
+    expect(title()).toBe("正在创作中")
     setState("result", "order", 0)
     expect(toolbar().textContent).toContain("当前排队 0 人")
     expect(conversation.querySelector(".studio-result-queue-count")?.textContent).toBe("当前排队 0 人")
