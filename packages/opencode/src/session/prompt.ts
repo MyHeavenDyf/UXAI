@@ -754,7 +754,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               const attachments: Omit<MessageV2.FilePart, "id" | "sessionID" | "messageID">[] = []
               for (const contentItem of result.content) {
                 if (contentItem.type === "text") textParts.push(contentItem.text)
-                else if (contentItem.type === "image") {
+                else if (contentItem.type === "image" || contentItem.type === "audio") {
                   attachments.push({
                     type: "file",
                     mime: contentItem.mimeType,
@@ -1577,15 +1577,17 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 } else if ("blob" in c && c.blob) {
                   const mime = "mimeType" in c ? c.mimeType : part.mime
                   pieces.push({
+                    ...part,
+                    id: undefined,
                     messageID: info.id,
                     sessionID: input.sessionID,
-                    type: "text",
-                    synthetic: true,
-                    text: `[Binary content: ${mime}]`,
+                    type: "file",
+                    mime: mime ?? "application/octet-stream",
+                    url: `data:${mime ?? "application/octet-stream"};base64,${c.blob}`,
                   })
                 }
               }
-              pieces.push({ ...part, messageID: info.id, sessionID: input.sessionID })
+              if (!pieces.some((piece) => piece.type === "file")) pieces.push({ ...part, messageID: info.id, sessionID: input.sessionID })
             } else {
               const error = Cause.squash(exit.cause)
               log.error("failed to read MCP resource", { error, clientName, uri })

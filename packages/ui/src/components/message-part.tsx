@@ -57,6 +57,7 @@ import { patchFiles } from "./apply-patch-file"
 import { animate } from "motion"
 import { useLocation } from "@solidjs/router"
 import { attached, inline, kind } from "./message-file"
+import { useAttachmentURL } from "./attachment-url"
 
 function ShellSubmessage(props: { text: string; animate?: boolean }) {
   let widthRef: HTMLSpanElement | undefined
@@ -1223,6 +1224,7 @@ export function UserMessageDisplay(props: { message: UserMessage; parts: PartTyp
             {(file) => {
               const type = kind(file)
               const name = file.filename ?? i18n.t("ui.message.attachment.alt")
+              const content = useAttachmentURL(() => file)
 
               return (
                 <div
@@ -1231,7 +1233,8 @@ export function UserMessageDisplay(props: { message: UserMessage; parts: PartTyp
                   data-clickable={type === "image" ? "true" : undefined}
                   title={type === "file" ? name : undefined}
                   onClick={() => {
-                    if (type === "image") openImagePreview(file.url, name)
+                    const url = content.url()
+                    if (type === "image" && url) openImagePreview(url, name)
                   }}
                 >
                   <Show
@@ -1243,7 +1246,9 @@ export function UserMessageDisplay(props: { message: UserMessage; parts: PartTyp
                       </div>
                     }
                   >
-                    <img data-slot="user-message-attachment-image" src={file.url} alt={name} />
+                    <Show when={!content.failed()} fallback={<span role="status">Attachment unavailable</span>}>
+                      <img data-slot="user-message-attachment-image" src={content.url()} alt={name} loading="lazy" />
+                    </Show>
                   </Show>
                 </div>
               )

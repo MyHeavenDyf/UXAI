@@ -86,6 +86,7 @@ export const PortableScopeQuery = Schema.Struct({
   operationID: Schema.optional(Schema.String),
 })
 export const PortableExportPayload = Schema.Struct({
+  compatibility: Schema.optional(Schema.Literal("v1")),
   ...PortablePathPayload.fields,
   ...PortableScopeQuery.fields,
 })

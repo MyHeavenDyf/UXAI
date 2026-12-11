@@ -41,6 +41,8 @@ process.env["OPENCODE_EXPERIMENTAL_EVENT_SYSTEM"] = "true"
 const testHome = path.join(dir, "home")
 await fs.mkdir(testHome, { recursive: true })
 process.env["OPENCODE_TEST_HOME"] = testHome
+// Production starts migration in the background. Tests trigger batches explicitly to avoid fixture races.
+process.env["OCTO_DISABLE_ATTACHMENT_MIGRATION"] = "true"
 
 // Set test managed config directory to isolate tests from system managed settings
 const testManagedConfigDir = path.join(dir, "managed")

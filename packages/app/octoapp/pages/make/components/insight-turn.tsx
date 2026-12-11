@@ -1,5 +1,6 @@
 import type { AssistantMessage, Message } from "@opencode-ai/sdk/v2/client"
 import type { SessionStatus } from "@opencode-ai/sdk/v2"
+import { useAttachmentURL } from "@opencode-ai/ui/attachment-url"
 import { useData, useI18n } from "@opencode-ai/ui/context"
 import { Markdown } from "@opencode-ai/ui/markdown"
 import { MessageDivider, unwrapMetaTool } from "@opencode-ai/ui/message-part"
@@ -7,17 +8,47 @@ import { Button } from "@opencode-ai/ui/button"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { createEffect, createMemo, createResource, createSignal, on, onCleanup, Show, For, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
-import { IconCardTable, IconCardMindmap, IconCardJson, IconCardFile, IconCardMarkdown, IconCardHtml, IconCardDeck, IconCardSvg, IconCardReact, IconCardDiagram, IconUndo, IconTrash, IconEdit, IconWarn, IconCopy, IconCheckmark, IconRedo } from "../icons"
+import {
+  IconCardTable,
+  IconCardMindmap,
+  IconCardJson,
+  IconCardFile,
+  IconCardMarkdown,
+  IconCardHtml,
+  IconCardDeck,
+  IconCardSvg,
+  IconCardReact,
+  IconCardDiagram,
+  IconUndo,
+  IconTrash,
+  IconEdit,
+  IconWarn,
+  IconCopy,
+  IconCheckmark,
+  IconRedo,
+} from "../icons"
 import { createArtifactParser, isTruncatedHtml, repairTruncatedHtml } from "../utils/artifact-parser"
 import { splitOnQuestionForms, type FormSegment, type QuestionForm } from "../utils/question-form"
-import { collectRevertedFiles, buildRevertDraft, revertSkillsFromConfig, revertDocToClipboard, writeRichClipboard, type RevertDraftPart } from "../utils/restore-draft"
-import { dedupeArtifactCards, matchStreamingArtifacts, parseAllArtifactsFromText, scanArtifactHeaders } from "../utils/artifact-cards"
+import {
+  collectRevertedFiles,
+  buildRevertDraft,
+  revertSkillsFromConfig,
+  revertDocToClipboard,
+  writeRichClipboard,
+  type RevertDraftPart,
+} from "../utils/restore-draft"
+import {
+  dedupeArtifactCards,
+  matchStreamingArtifacts,
+  parseAllArtifactsFromText,
+  scanArtifactHeaders,
+} from "../utils/artifact-cards"
 import { isHiddenCompactionTurn } from "../utils/visible-message"
 import { autoSaveArtifact, SAVEABLE_ARTIFACT_TYPES } from "../utils/artifact-auto-save"
 import { QuickBriefFormView } from "./quick-brief-form"
-import './quick-brief-form.css'
-import './insight-turn-meta.css'
-import './revert-panel.css'
+import "./quick-brief-form.css"
+import "./insight-turn-meta.css"
+import "./revert-panel.css"
 import { createReportedSet } from "../utils/track-dedup"
 import { useWorkspaceKind } from "@/hooks/use-workspace-kind"
 import { tracker } from "@/utils/tracker"
@@ -31,7 +62,13 @@ import { kindFromMime, mimeFromFilename } from "./attachment-bar"
 import { isElectronDesktop, pathToLocalUrl } from "../utils/artifact-file-api"
 import { lookupDisplayName } from "./skill-config-types"
 import { absoluteLinkPath, fastuiPreviewUrl, fastuiProjectOfFile, parseFastuiPreview } from "../utils/fastui-export"
-import { fastuiDeliveryNotice, toolFilePath, usedDeliverySkill, type SourceBaseline, type TurnPart } from "../utils/fastui-delivery-notice"
+import {
+  fastuiDeliveryNotice,
+  toolFilePath,
+  usedDeliverySkill,
+  type SourceBaseline,
+  type TurnPart,
+} from "../utils/fastui-delivery-notice"
 import { getDesktopApi } from "../lib/electron-api"
 
 function renderMentionText(text: string): JSX.Element {
@@ -43,11 +80,7 @@ function renderMentionText(text: string): JSX.Element {
     <>
       {parts.map((part) => {
         if (part.startsWith("@") && part.length > 1) {
-          return (
-            <span style={{ "margin-left": "8px", "margin-right": "8px" }}>
-              {part}
-            </span>
-          )
+          return <span style={{ "margin-left": "8px", "margin-right": "8px" }}>{part}</span>
         }
         return part
       })}
@@ -70,7 +103,10 @@ export function MakeErrorNotice(props: { title?: JSX.Element; children?: JSX.Ele
     >
       <div class="flex items-start gap-2">
         <svg viewBox="0 0 14 14" width="14" height="14" fill="none" class="mt-1 shrink-0" aria-hidden="true">
-          <path d="M5.79 2.1a1.4 1.4 0 0 1 2.42 0l4.24 7.35a1.4 1.4 0 0 1-1.21 2.1H2.76a1.4 1.4 0 0 1-1.21-2.1L5.79 2.1Z" fill="#E02128" />
+          <path
+            d="M5.79 2.1a1.4 1.4 0 0 1 2.42 0l4.24 7.35a1.4 1.4 0 0 1-1.21 2.1H2.76a1.4 1.4 0 0 1-1.21-2.1L5.79 2.1Z"
+            fill="#E02128"
+          />
           <path d="M7 4.3v3.15M7 9.38v.17" stroke="white" stroke-width="1.05" stroke-linecap="round" />
         </svg>
         <div class="min-w-0 flex-1">
@@ -101,10 +137,23 @@ export type DeltaLogEntry = {
 }
 
 export type OutputCardType =
-  | "table" | "mindmap" | "markdown" | "file" | "json" | "html"
-  | "deck" | "svg" | "markdown-document" | "code-snippet"
-  | "react-component" | "diagram"
-  | "image" | "video" | "audio" | "pdf" | "text"
+  | "table"
+  | "mindmap"
+  | "markdown"
+  | "file"
+  | "json"
+  | "html"
+  | "deck"
+  | "svg"
+  | "markdown-document"
+  | "code-snippet"
+  | "react-component"
+  | "diagram"
+  | "image"
+  | "video"
+  | "audio"
+  | "pdf"
+  | "text"
   | "design-plan"
   | "link"
 
@@ -125,7 +174,7 @@ export type OutputCard = {
   designSystemId?: string | null
   truncated?: boolean
   createdAt: Date
-  fromAttachment?: boolean  // 会话区点击附件打开 → 隐藏历史按钮(对齐 insight design 风格)
+  fromAttachment?: boolean // 会话区点击附件打开 → 隐藏历史按钮(对齐 insight design 风格)
 }
 
 export type UserAttachment = {
@@ -138,9 +187,7 @@ export type UserAttachment = {
 
 function isMarkdownTable(text: string): boolean {
   if (/\|[\s]*[-:]+[-:\s|]*\|/.test(text)) return true
-  const tableLines = text
-    .split("\n")
-    .filter((l) => l.trim().startsWith("|") && (l.match(/\|/g) ?? []).length >= 3)
+  const tableLines = text.split("\n").filter((l) => l.trim().startsWith("|") && (l.match(/\|/g) ?? []).length >= 3)
   return tableLines.length >= 2
 }
 
@@ -168,18 +215,30 @@ function getTextPartTime(part: Record<string, unknown>): number {
 
 function CardTypeIcon(props: { type: OutputCardType }): JSX.Element {
   switch (props.type) {
-    case "table": return <IconCardTable size={16} />
-    case "mindmap": return <IconCardMindmap size={16} />
-    case "json": return <IconCardJson size={16} />
-    case "file": return <IconCardFile size={16} />
-    case "markdown": return <IconCardMarkdown size={16} />
-    case "html": return <IconCardHtml size={16} />
-    case "deck": return <IconCardDeck size={16} />
-    case "svg": return <IconCardSvg size={16} />
-    case "markdown-document": return <IconCardMarkdown size={16} />
-    case "code-snippet": return <IconCardFile size={16} />
-    case "react-component": return <IconCardReact size={16} />
-    case "diagram": return <IconCardDiagram size={16} />
+    case "table":
+      return <IconCardTable size={16} />
+    case "mindmap":
+      return <IconCardMindmap size={16} />
+    case "json":
+      return <IconCardJson size={16} />
+    case "file":
+      return <IconCardFile size={16} />
+    case "markdown":
+      return <IconCardMarkdown size={16} />
+    case "html":
+      return <IconCardHtml size={16} />
+    case "deck":
+      return <IconCardDeck size={16} />
+    case "svg":
+      return <IconCardSvg size={16} />
+    case "markdown-document":
+      return <IconCardMarkdown size={16} />
+    case "code-snippet":
+      return <IconCardFile size={16} />
+    case "react-component":
+      return <IconCardReact size={16} />
+    case "diagram":
+      return <IconCardDiagram size={16} />
   }
 }
 
@@ -237,7 +296,7 @@ function WaitingPill(props: {
     const parts = props.parts
     const toolParts = parts.filter((p) => p.type === "tool")
     const hasText = parts.some((p) => p.type === "text")
-    const hasReasoning = props.deltaLog.some(e => e.sessionID !== props.sessionID && e.field === "reasoning")
+    const hasReasoning = props.deltaLog.some((e) => e.sessionID !== props.sessionID && e.field === "reasoning")
     if (hasReasoning) return "深度思考中"
     if (hasText) return "生成中"
     if (toolParts.length === 0) return "思考中"
@@ -249,14 +308,12 @@ function WaitingPill(props: {
 
   const accumulatedText = createMemo(() => {
     if (!props.messageID) return { reasoning: "", artifact: "" }
-    
+
     let reasoningContent = ""
     let artifactContent = ""
-    
+
     const parts = props.partStore?.[props.messageID] ?? []
-    const textPart = [...parts]
-      .reverse()
-      .find((p) => p.type === "text") as { type: "text"; text?: string } | undefined
+    const textPart = [...parts].reverse().find((p) => p.type === "text") as { type: "text"; text?: string } | undefined
     if (textPart?.text) {
       const parser = createArtifactParser()
       for (const ev of parser.feed(textPart.text)) {
@@ -266,16 +323,16 @@ function WaitingPill(props: {
         if (ev.type === "artifact:chunk") artifactContent += ev.delta
       }
     }
-    
+
     const childReasoningDeltas = props.deltaLog
-      .filter(entry => entry.sessionID !== props.sessionID && entry.field === "reasoning")
+      .filter((entry) => entry.sessionID !== props.sessionID && entry.field === "reasoning")
       .slice(-30)
     for (const entry of childReasoningDeltas) {
       reasoningContent += entry.delta
     }
-    
+
     const childTextDeltas = props.deltaLog
-      .filter(entry => entry.sessionID !== props.sessionID && entry.field === "text")
+      .filter((entry) => entry.sessionID !== props.sessionID && entry.field === "text")
       .slice(-50)
     for (const entry of childTextDeltas) {
       if (/<artifact/i.test(entry.delta)) {
@@ -288,8 +345,8 @@ function WaitingPill(props: {
         }
       }
     }
-    
-    const runningSubtasks = props.subtasks.filter(t => t.status === "running" && t.subSessionID)
+
+    const runningSubtasks = props.subtasks.filter((t) => t.status === "running" && t.subSessionID)
     for (const subtask of runningSubtasks) {
       const subMessages = props.msgStore?.[subtask.subSessionID] ?? []
       for (const msg of subMessages) {
@@ -300,9 +357,9 @@ function WaitingPill(props: {
             reasoningContent += (part as { text: string }).text + "\n"
           }
         }
-        const subTextPart = [...subParts]
-          .reverse()
-          .find((p) => p.type === "text") as { type: "text"; text?: string } | undefined
+        const subTextPart = [...subParts].reverse().find((p) => p.type === "text") as
+          | { type: "text"; text?: string }
+          | undefined
         if (subTextPart?.text) {
           const subParser = createArtifactParser()
           for (const ev of subParser.feed(subTextPart.text)) {
@@ -314,7 +371,7 @@ function WaitingPill(props: {
         }
       }
     }
-    
+
     return { reasoning: reasoningContent.trim(), artifact: artifactContent.trim() }
   })
 
@@ -335,12 +392,12 @@ function WaitingPill(props: {
   return (
     <div
       class="mx-3"
-        style={{
-          "border-radius": "var(--octo-radius-md)",
-          background: "var(--octo-brand-a3)",
-          border: "1.5px dashed var(--octo-brand-a25)",
-        }}
-      >
+      style={{
+        "border-radius": "var(--octo-radius-md)",
+        background: "var(--octo-brand-a3)",
+        border: "1.5px dashed var(--octo-brand-a25)",
+      }}
+    >
       <div class="px-3 py-2 flex items-center gap-2">
         <div
           class="w-1.5 h-1.5 rounded-full animate-pulse"
@@ -354,7 +411,9 @@ function WaitingPill(props: {
       </div>
       <Show when={displayText().length > 0}>
         <div
-          ref={(el) => { contentRef = el }}
+          ref={(el) => {
+            contentRef = el
+          }}
           class="px-3 pb-2"
           style={{
             "max-height": "120px",
@@ -364,7 +423,9 @@ function WaitingPill(props: {
             color: "var(--octo-text-primary)",
           }}
         >
-          <pre class="whitespace-pre-wrap word-break-word" style={{ margin: "0" }}>{displayText()}</pre>
+          <pre class="whitespace-pre-wrap word-break-word" style={{ margin: "0" }}>
+            {displayText()}
+          </pre>
         </div>
       </Show>
     </div>
@@ -375,7 +436,10 @@ function WaitingPill(props: {
 
 const PRODUCED_FILES_MAX_VISIBLE = 3
 
-function ProducedFilesList(props: { files: Array<{ path: string; name: string }>; onOpenFile?: (path: string) => void }): JSX.Element {
+function ProducedFilesList(props: {
+  files: Array<{ path: string; name: string }>
+  onOpenFile?: (path: string) => void
+}): JSX.Element {
   const [expanded, setExpanded] = createSignal(false)
   const hasOverflow = createMemo(() => props.files.length > PRODUCED_FILES_MAX_VISIBLE)
   const visibleFiles = createMemo(() =>
@@ -436,7 +500,9 @@ function ProducedFilesList(props: { files: Array<{ path: string; name: string }>
                 <rect x="2" y="1" width="8" height="10" rx="1" stroke="currentColor" stroke-width="1" />
                 <path d="M5 4h3M5 6h3M5 8h2" stroke="currentColor" stroke-width="0.7" />
               </svg>
-              <span class="truncate" style={{ color: "var(--octo-text-primary)" }}>{file.name}</span>
+              <span class="truncate" style={{ color: "var(--octo-text-primary)" }}>
+                {file.name}
+              </span>
             </button>
           )}
         </For>
@@ -484,7 +550,14 @@ function ReasoningCollapsed(props: { texts: string[]; duration: string }): JSX.E
           }}
         >
           <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
-            <path d="M3 4.5l3 3 3-3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+            <path
+              d="M3 4.5l3 3 3-3"
+              stroke="currentColor"
+              stroke-width="1.2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              fill="none"
+            />
           </svg>
         </span>
       </button>
@@ -507,7 +580,9 @@ function ReasoningCollapsed(props: { texts: string[]; duration: string }): JSX.E
                 <Show when={i() > 0}>
                   <div class="my-1.5" style={{ "border-top": "1px dashed rgba(0,0,0,0.08)" }} />
                 </Show>
-                <div class="whitespace-pre-wrap" style={{ "user-select": "text" }}>{text}</div>
+                <div class="whitespace-pre-wrap" style={{ "user-select": "text" }}>
+                  {text}
+                </div>
               </>
             )}
           </For>
@@ -560,7 +635,14 @@ export function InsightTurn(props: {
   onHtmlArtifactSaved?: (card: OutputCard, filePath: string, sessionID: string) => void
   fastuiNotification?: {
     baseline: (id: string) => SourceBaseline | undefined
-    messages: (id: string) => Promise<Array<{ info: { id: string; role: string; parentID?: string; time: { created: number } }; parts: { type: string }[] }>>
+    messages: (
+      id: string,
+    ) => Promise<
+      Array<{
+        info: { id: string; role: string; parentID?: string; time: { created: number } }
+        parts: { type: string }[]
+      }>
+    >
     since: number
     enabled: () => boolean
     send: (sessionID: string, key: string) => void
@@ -589,17 +671,17 @@ export function InsightTurn(props: {
 
     // 优先查找带有 metadata.displayText 的 text part（用于 @mention 显示）
     const displayTextPart = parts.find(
-      (p) => p.type === "text" && (p as { metadata?: { displayText?: string } }).metadata?.displayText
+      (p) => p.type === "text" && (p as { metadata?: { displayText?: string } }).metadata?.displayText,
     )
     if (displayTextPart) {
       const metadata = (displayTextPart as { metadata?: { displayText?: string } }).metadata
       return metadata?.displayText?.trim() ?? ""
     }
-    
+
     // 否则查找第一个 text part
     const textPart = parts.find((p) => p.type === "text")
     if (!textPart?.text) return ""
-    
+
     const raw = textPart.text
     const sepIdx = raw.lastIndexOf("\n---\n")
     if (sepIdx !== -1) return raw.slice(sepIdx + 5).trim()
@@ -609,14 +691,23 @@ export function InsightTurn(props: {
   // FilePart entries (images with S3 URL)
   const userFileParts = createMemo(() => {
     const parts = partStore?.[props.messageID] ?? []
-    return parts.filter((p) => p.type === "file" && (p as { filename?: string }).filename) as Array<{ type: "file"; mime?: string; filename?: string; url?: string }>
+    return parts.filter((p) => p.type === "file" && (p as { filename?: string }).filename) as Array<{
+      type: "file"
+      mime?: string
+      filename?: string
+      url?: string
+    }>
   })
 
   // Synthetic [附件] manifest (local file references)
   const userInputManifest = createMemo((): Array<{ filename: string; path: string }> => {
     const parts = partStore?.[props.messageID] ?? []
     const block = parts.find(
-      (p) => p.type === "text" && (p as { synthetic?: boolean }).synthetic && typeof (p as { text?: string }).text === "string" && (p as { text?: string }).text!.startsWith("[附件]")
+      (p) =>
+        p.type === "text" &&
+        (p as { synthetic?: boolean }).synthetic &&
+        typeof (p as { text?: string }).text === "string" &&
+        (p as { text?: string }).text!.startsWith("[附件]"),
     )
     if (!block) return []
     return parseUploadedFiles((block as { text: string }).text)
@@ -630,13 +721,19 @@ export function InsightTurn(props: {
     const locals = userInputManifest()
     const desktop = isElectronDesktop()
     return [
-      ...files.map(f => ({ filename: f.filename ?? "file", url: f.url as string | undefined, mime: f.mime, isLocal: false, path: undefined })),
-      ...locals.map(l => {
+      ...files.map((f) => ({
+        filename: f.filename ?? "file",
+        url: f.url as string | undefined,
+        mime: f.mime,
+        isLocal: false,
+        path: undefined,
+      })),
+      ...locals.map((l) => {
         const mime = mimeFromFilename(l.filename)
         const isImage = mime.startsWith("image/")
         return {
           filename: l.filename,
-          url: (desktop && isImage) ? pathToLocalUrl(l.path) : undefined,
+          url: desktop && isImage ? pathToLocalUrl(l.path) : undefined,
           mime,
           isLocal: true,
           path: l.path,
@@ -696,18 +793,18 @@ export function InsightTurn(props: {
   const isReplayTurn = createMemo(() => isHiddenCompactionTurn(partStore?.[props.messageID] ?? []))
 
   // 压缩完成 = 摘要 assistant 消息(summary: true)已 finish 且无 error,与标准 session-turn 判定一致
-  const compacted = createMemo(() =>
-    isCompactionTurn() && assistantMsgs().some((m) => m.summary === true && !!m.finish && !m.error),
+  const compacted = createMemo(
+    () => isCompactionTurn() && assistantMsgs().some((m) => m.summary === true && !!m.finish && !m.error),
   )
 
-  const compactionFailed = createMemo(() =>
-    isCompactionTurn() && !compacted() && assistantMsgs().some((m) => !!m.error),
+  const compactionFailed = createMemo(
+    () => isCompactionTurn() && !compacted() && assistantMsgs().some((m) => !!m.error),
   )
 
   // 兜底:压缩 turn 不再活跃(已不是最新 turn 或 session 已 idle)但既未成功也无 error 标记
   // —— 典型场景是模型超时/中断导致 processor 未产出 summary 消息,assistantMsgs 为空。
-  const compactionStalled = createMemo(() =>
-    isCompactionTurn() && !compacted() && !compactionFailed() && (!isLatestTurn() || !props.active),
+  const compactionStalled = createMemo(
+    () => isCompactionTurn() && !compacted() && !compactionFailed() && (!isLatestTurn() || !props.active),
   )
 
   const isAborted = createMemo(() => {
@@ -724,13 +821,18 @@ export function InsightTurn(props: {
       if (!err) continue
       if (err.name === "MessageAbortedError") continue
       const data = err.data as Record<string, unknown> | undefined
-      const message = typeof data?.message === "string" ? data.message : typeof err.message === "string" ? err.message as string : ""
+      const message =
+        typeof data?.message === "string"
+          ? data.message
+          : typeof err.message === "string"
+            ? (err.message as string)
+            : ""
       return { name: err.name as string, message }
     }
     return null
   })
-  const assistantError = createMemo(() => isCompactionTurn() ? null : messageError())
-  const compactionError = createMemo(() => isCompactionTurn() ? messageError() : null)
+  const assistantError = createMemo(() => (isCompactionTurn() ? null : messageError()))
+  const compactionError = createMemo(() => (isCompactionTurn() ? messageError() : null))
 
   const assistantParts = createMemo(() => {
     const msgs = assistantMsgs()
@@ -767,7 +869,9 @@ export function InsightTurn(props: {
     // ict_pattern agent：输出中的非标签文字（标签外的额外说明、或弱模型未按格式输出的纯文字）
     // 一律作为"思考过程"展示，prose 只保留引导提示语
     if (isPatternAgentTurn()) {
-      const textPart = [...parts].reverse().find((p) => p.type === "text") as { type: "text"; text?: string } | undefined
+      const textPart = [...parts].reverse().find((p) => p.type === "text") as
+        | { type: "text"; text?: string }
+        | undefined
       if (textPart?.text) {
         const cleaned = textPart.text
           .replace(/<pattern-match[^>]*>[\s\S]*?<\/pattern-match>/gi, "")
@@ -810,30 +914,27 @@ export function InsightTurn(props: {
     if (completed < start) return ""
     const secs = Math.round((completed - start) / 1000)
     if (secs < 0) return ""
-    const duration = secs < 60
-      ? `${secs} 秒`
-      : `${Math.floor(secs / 60)} 分 ${secs % 60} 秒`
+    const duration = secs < 60 ? `${secs} 秒` : `${Math.floor(secs / 60)} 分 ${secs % 60} 秒`
 
     let agent = lastMsg.agent
-    if (agent === 'octo_ai' || agent === 'octo_make' || agent === 'octo_make_plan' || agent === 'octo_design') agent = 'Octo_Design'
-    if (agent === 'octo_code') agent = 'Octo_Code'
-    if (agent === 'plan') agent = 'Octo_Plan'
+    if (agent === "octo_ai" || agent === "octo_make" || agent === "octo_make_plan" || agent === "octo_design")
+      agent = "Octo_Design"
+    if (agent === "octo_code") agent = "Octo_Code"
+    if (agent === "plan") agent = "Octo_Plan"
     const agentLabel = agent ? agent[0]?.toUpperCase() + agent.slice(1) : ""
     const modelLabel = (() => {
       const match = data.store.provider?.all?.find((p) => p.id === lastMsg.providerID)
       return match?.models?.[lastMsg.modelID]?.name ?? lastMsg.modelID ?? ""
     })()
     const interruptedLabel = isAborted() ? i18n.t("ui.message.interrupted") : ""
-    return [agentLabel, modelLabel, duration, interruptedLabel]
-      .filter(Boolean)
-      .join(" · ")
+    return [agentLabel, modelLabel, duration, interruptedLabel].filter(Boolean).join(" · ")
   })
 
   // ── NEW: tool calls ──
   const toolCalls = createMemo((): ToolCallInfo[] => {
     const parts = assistantParts()
     const skillData = props.skillConfig?.skill
-    
+
     return parts
       .filter((p) => p.type === "tool")
       .map((p) => {
@@ -850,24 +951,31 @@ export function InsightTurn(props: {
         const stateError = state.error as string | undefined
         const hasOutput = typeof state.output === "string" && (state.output as string).length > 0
         const metadata = state.metadata as Record<string, unknown> | undefined
-        const isCancelled = stateStatus === "error" && (stateError === "Cancelled" || stateError === "Tool execution aborted")
+        const isCancelled =
+          stateStatus === "error" && (stateError === "Cancelled" || stateError === "Tool execution aborted")
         const isErrorFromStatus = stateStatus === "error" && !isCancelled
         const isErrorFromMetadata = metadata?.exit !== undefined && (metadata.exit as number) !== 0
         const isError = isErrorFromStatus || isErrorFromMetadata
         const isCompleted = stateStatus === "completed"
 
         const toolName =
-          unwrapped?.tool ?? ((raw.tool as string) ?? (raw.name as string) ?? (state.name as string) ?? "unknown")
-        
+          unwrapped?.tool ?? (raw.tool as string) ?? (raw.name as string) ?? (state.name as string) ?? "unknown"
+
         // 查找 displayName（仅对 skill 工具）
         let displayName: string | undefined
         if (toolName === "skill" && input && typeof input.name === "string") {
           displayName = lookupDisplayName(skillData, input.name as string)
         }
-        
+
         return {
           name: toolName,
-          status: isCompleted ? ("done" as const) : isCancelled ? ("error" as const) : isError ? ("error" as const) : ("running" as const),
+          status: isCompleted
+            ? ("done" as const)
+            : isCancelled
+              ? ("error" as const)
+              : isError
+                ? ("error" as const)
+                : ("running" as const),
           input: input ?? undefined,
           output: hasOutput ? (state.output as string) : undefined,
           filePath: filePath || undefined,
@@ -889,9 +997,7 @@ export function InsightTurn(props: {
       .map((p) => {
         const state = (p.state as Record<string, unknown> | undefined) ?? {}
         const input = state.input as { name?: string } | undefined
-        const displayName = input?.name
-          ? lookupDisplayName(skillData, input.name)
-          : undefined
+        const displayName = input?.name ? lookupDisplayName(skillData, input.name) : undefined
         return {
           name: "skill",
           status: "done" as const,
@@ -903,16 +1009,11 @@ export function InsightTurn(props: {
       })
   })
 
-  const skillToolCalls = createMemo(() => [
-    ...userSkillToolCalls(),
-    ...toolCalls().filter((c) => c.name === "skill"),
-  ])
+  const skillToolCalls = createMemo(() => [...userSkillToolCalls(), ...toolCalls().filter((c) => c.name === "skill")])
 
-  const otherToolCalls = createMemo(() =>
-    toolCalls().filter((c) => c.name !== "skill" && !/task/i.test(c.name))
-  )
+  const otherToolCalls = createMemo(() => toolCalls().filter((c) => c.name !== "skill" && !/task/i.test(c.name)))
 
-  // 子任务产物去重键：identifier 
+  // 子任务产物去重键：identifier
   // 纯 identifier 比较会把不同路径的无 id 卡全部碰撞成 "" 吞掉（只留第一条）
   function subtaskArtifactSeen(
     outputs: Array<{ identifier: string; content: string }>,
@@ -936,14 +1037,16 @@ export function InsightTurn(props: {
       if (typeof toolName !== "string" || !/task/i.test(toolName) || !input) continue
 
       const metadata = state.metadata as Record<string, unknown> | undefined
-      const subSessionID = (metadata?.sessionId as string)
-        ?? (typeof state.output === "string" ? (state.output as string).match(/task_id:\s*(\S+)/)?.[1] : undefined)
+      const subSessionID =
+        (metadata?.sessionId as string) ??
+        (typeof state.output === "string" ? (state.output as string).match(/task_id:\s*(\S+)/)?.[1] : undefined)
 
-const stateStatus = state.status as string | undefined
+      const stateStatus = state.status as string | undefined
       const stateError = state.error as string | undefined
       const outputStr = typeof state.output === "string" ? (state.output as string) : ""
       const hasOutput = outputStr.length > 0
-      const isCancelled = stateStatus === "error" && (stateError === "Cancelled" || stateError === "Tool execution aborted")
+      const isCancelled =
+        stateStatus === "error" && (stateError === "Cancelled" || stateError === "Tool execution aborted")
       const isErrorFromStatus = stateStatus === "error" && !isCancelled
       const isErrorFromMetadata = metadata?.exit !== undefined && (metadata.exit as number) !== 0
       const isError = isErrorFromStatus || isErrorFromMetadata
@@ -959,8 +1062,10 @@ const stateStatus = state.status as string | undefined
             artifactOutputs.push({ identifier: a.artifactIdentifier ?? "", title: a.title, content: a.content })
           }
         }
-        if (artifactOutputs.length === 0
-            && /<(?:div|section|style|nav|header|main|article|form|table|html)\b/i.test(outputStr)) {
+        if (
+          artifactOutputs.length === 0 &&
+          /<(?:div|section|style|nav|header|main|article|form|table|html)\b/i.test(outputStr)
+        ) {
           artifactOutputs.push({ identifier: "degraded", title: "HTML 片段", content: outputStr })
         }
         tasks.push({
@@ -985,7 +1090,10 @@ const stateStatus = state.status as string | undefined
             artifactOutputs.push({ identifier: a.artifactIdentifier ?? "", title: a.title, content: a.content })
           }
         }
-        if (artifactOutputs.length === 0 && /<(?:div|section|style|nav|header|footer|main|article|form|table)\b/i.test(resultContent)) {
+        if (
+          artifactOutputs.length === 0 &&
+          /<(?:div|section|style|nav|header|footer|main|article|form|table)\b/i.test(resultContent)
+        ) {
           artifactOutputs.push({ identifier: "raw-fragment", title: "HTML 片段", content: resultContent })
         }
         const proseOnly = resultContent.replace(/<artifact[\s\S]*?<\/artifact>/gi, "").trim()
@@ -1017,16 +1125,28 @@ const stateStatus = state.status as string | undefined
                 if (parsed.length > 0) {
                   for (const a of parsed) {
                     if (!subtaskArtifactSeen(artifactOutputs, a.artifactIdentifier, a.content)) {
-                      artifactOutputs.push({ identifier: a.artifactIdentifier ?? "", title: a.title, content: a.content })
+                      artifactOutputs.push({
+                        identifier: a.artifactIdentifier ?? "",
+                        title: a.title,
+                        content: a.content,
+                      })
                     }
                   }
                 } else if (/<html|<!doctype/i.test(content)) {
                   const filePath = (spInputData.filePath ?? spInputData.path ?? "") as string
-                  const id = filePath.split(/[/\\]/).pop()?.replace(/\.html?$/i, "") ?? "component"
+                  const id =
+                    filePath
+                      .split(/[/\\]/)
+                      .pop()
+                      ?.replace(/\.html?$/i, "") ?? "component"
                   if (!subtaskArtifactSeen(artifactOutputs, id, content)) {
                     artifactOutputs.push({
                       identifier: id,
-                      title: filePath.split(/[/\\]/).pop()?.replace(/\.html?$/i, "") ?? "HTML 片段",
+                      title:
+                        filePath
+                          .split(/[/\\]/)
+                          .pop()
+                          ?.replace(/\.html?$/i, "") ?? "HTML 片段",
                       content,
                     })
                   }
@@ -1052,9 +1172,7 @@ const stateStatus = state.status as string | undefined
   // ── NEW: prose text (stripped of artifacts, using parser for partial-tag safety) ──
   const proseText = createMemo(() => {
     const parts = assistantParts()
-    const textPart = [...parts]
-      .reverse()
-      .find((p) => p.type === "text") as { type: "text"; text?: string } | undefined
+    const textPart = [...parts].reverse().find((p) => p.type === "text") as { type: "text"; text?: string } | undefined
     if (!textPart?.text) return ""
     // pattern 模式结构化标签 <pattern-match> / <module-list> 的 JSON 由
     // pattern-sub-scanner 解析用于 IntentConfirmCard，不应作为 prose 显示。
@@ -1126,9 +1244,7 @@ const stateStatus = state.status as string | undefined
   const streamingArtifacts = createMemo((): OutputCard[] => {
     if (!showGenerating()) return []
     const parts = assistantParts()
-    const textPart = [...parts]
-      .reverse()
-      .find((p) => p.type === "text") as { type: "text"; text?: string } | undefined
+    const textPart = [...parts].reverse().find((p) => p.type === "text") as { type: "text"; text?: string } | undefined
     if (!textPart?.text) return []
 
     const text = textPart.text
@@ -1173,10 +1289,16 @@ const stateStatus = state.status as string | undefined
   // 切换 session/message 时清空 local state。
   // <Show> 包裹的 InsightTurn 在 userMessages().length > 0 保持 truthy 时会被复用,
   // 不重置 local state 会导致 B session 的 streaming cards 泄漏到 A session 的视图。
-  createEffect(on(() => [props.sessionID, props.messageID] as const, () => {
-    setHasSeenCount(0)
-    setLastSeenCards([])
-  }, { defer: true }))
+  createEffect(
+    on(
+      () => [props.sessionID, props.messageID] as const,
+      () => {
+        setHasSeenCount(0)
+        setLastSeenCards([])
+      },
+      { defer: true },
+    ),
+  )
 
   // Track whether we've seen artifacts during streaming (effect, not memo)
   // Fix 5: 不在 showGenerating() flip 时重置缓存。
@@ -1203,18 +1325,18 @@ const stateStatus = state.status as string | undefined
   // WaitingPill 会出现两块「生成中」指示。msgStore 尚无子会话消息（sync 未完成或
   // 失败）时保留本 turn 指示，保证任何时刻都有状态反馈。
   const childTurnActive = createMemo(() =>
-    subtasks().some(
-      (t) => t.status === "running" && t.subSessionID && (msgStore?.[t.subSessionID]?.length ?? 0) > 0,
-    ),
+    subtasks().some((t) => t.status === "running" && t.subSessionID && (msgStore?.[t.subSessionID]?.length ?? 0) > 0),
   )
 
   // ── NEW: produced files ──
   const producedFiles = createMemo(() => {
     const calls = toolCalls()
     return calls
-      .filter((c) =>
-        (c.name.toLowerCase().includes("write") || c.name.toLowerCase().includes("edit"))
-        && c.filePath && c.status === "done"
+      .filter(
+        (c) =>
+          (c.name.toLowerCase().includes("write") || c.name.toLowerCase().includes("edit")) &&
+          c.filePath &&
+          c.status === "done",
       )
       .map((c) => ({ path: c.filePath!, name: c.filePath!.split(/[/\\]/).pop()! }))
       .filter((f, i, arr) => arr.findIndex((x) => x.path === f.path) === i)
@@ -1224,8 +1346,9 @@ const stateStatus = state.status as string | undefined
   const revertArtifacts = createMemo((): Array<{ path: string; created: boolean }> => {
     if (!props.onRevertToMessage) return []
     const messages = msgStore?.[props.sessionID] ?? []
-    const revertID = (data.store.session as Array<{ id: string; revert?: { messageID: string } }> | undefined)
-      ?.find((s) => s.id === props.sessionID)?.revert?.messageID
+    const revertID = (data.store.session as Array<{ id: string; revert?: { messageID: string } }> | undefined)?.find(
+      (s) => s.id === props.sessionID,
+    )?.revert?.messageID
     const live = revertID ? messages.filter((m) => m.id < revertID) : messages
     const idx = live.findIndex((m) => m.id === props.messageID)
     if (idx === -1) return []
@@ -1270,7 +1393,6 @@ const stateStatus = state.status as string | undefined
       setRevertPending(false)
     }
   }
-
 
   const [copied, setCopied] = createSignal(false)
   let copyTimer: ReturnType<typeof setTimeout> | undefined
@@ -1331,7 +1453,7 @@ const stateStatus = state.status as string | undefined
   // 只有 <artifact> 标签才会生成卡片
   const outputCards = createMemo((): OutputCard[] => {
     if (isAborted()) return []
-    
+
     const parts = assistantParts()
     if (parts.length === 0 && !showGenerating()) return []
     if (showGenerating()) return []
@@ -1381,7 +1503,9 @@ const stateStatus = state.status as string | undefined
         setFastuiExtraCards([])
         return
       }
-      const present = new Set(cards.map((c) => (c.type === "link" ? parseFastuiPreview(c.content) : null)).filter(Boolean))
+      const present = new Set(
+        cards.map((c) => (c.type === "link" ? parseFastuiPreview(c.content) : null)).filter(Boolean),
+      )
       // 文件卡片只看磁盘路径:fastui:// 与 http(s) 等带协议的链接不是文件
       const linkPaths = cards
         .filter((c) => c.type === "link" && !/^[a-z][a-z0-9+.-]*:\/\//i.test(c.content.trim()))
@@ -1400,7 +1524,13 @@ const stateStatus = state.status as string | undefined
         for (const name of names) {
           if (!name || present.has(name)) continue
           present.add(name)
-          extra.push({ id: `card-${props.messageID}-fastui-${name}`, title: name, type: "link", content: fastuiPreviewUrl(name), createdAt })
+          extra.push({
+            id: `card-${props.messageID}-fastui-${name}`,
+            title: name,
+            type: "link",
+            content: fastuiPreviewUrl(name),
+            createdAt,
+          })
         }
         setFastuiExtraCards(extra)
       })
@@ -1448,21 +1578,27 @@ const stateStatus = state.status as string | undefined
 
     const startedAt = msgStore?.[sessionID]?.find((message) => message.id === messageID)?.time.created
     if (startedAt === undefined) return log("02 跳过：缺少用户消息时间")
-    const childIDs = new Set(subtasks().filter((task) => task.status === "done" && task.subSessionID).map((task) => task.subSessionID))
+    const childIDs = new Set(
+      subtasks()
+        .filter((task) => task.status === "done" && task.subSessionID)
+        .map((task) => task.subSessionID),
+    )
     const completed = last.time.completed
     const baseline = isLatestTurn() ? notification.baseline(messageID) : undefined
     const rootParts: TurnPart[] = [...(partStore?.[messageID] ?? []), ...assistantParts()]
-    const children = [...childIDs].map(id => ({
+    const children = [...childIDs].map((id) => ({
       id,
-      cached: (msgStore?.[id] ?? []).map(info => ({ info, parts: [...(partStore?.[info.id] ?? [])] })),
+      cached: (msgStore?.[id] ?? []).map((info) => ({ info, parts: [...(partStore?.[info.id] ?? [])] })),
     }))
     log("02 前置检查通过，已完成子任务数=" + childIDs.size)
     let current = true
-    onCleanup(() => { current = false })
+    onCleanup(() => {
+      current = false
+    })
 
     const collect = (id: string, records: TurnPart[]) => {
       const previews = new Set<string>()
-      const parts = records.map(part => {
+      const parts = records.map((part) => {
         const output = part.type === "text" ? part.text : part.state?.status === "completed" ? part.state.output : ""
         if (output?.includes("fastui://")) {
           for (const card of parseAllArtifactsFromText(output)) {
@@ -1479,33 +1615,49 @@ const stateStatus = state.status as string | undefined
     }
     const root = collect(sessionID, rootParts)
     void (async () => {
-      const tasks = await Promise.all(children.map(async ({ id, cached }) => {
-        const requestKey = turn + ":" + completed + ":" + id
-        const request = childRequests.get(requestKey) ?? notification.messages(id)
-        childRequests.set(requestKey, request)
-        const remote = await request.catch(() => {
-          childRequests.delete(requestKey)
-          log("02 子任务补拉失败，使用缓存：" + id)
-          return []
-        })
-        const messages = [...cached, ...remote]
-        const users = new Set(messages.filter(({ info }) => info.role === "user" &&
-          info.time.created >= startedAt && info.time.created <= completed).map(({ info }) => info.id))
-        const merged = new Map<string, TurnPart>()
-        for (const { info, parts } of messages) {
-          const parent = "parentID" in info ? info.parentID : undefined
-          const inTurn = parent && users.size > 0
-            ? users.has(parent)
-            : info.time.created >= startedAt && info.time.created <= completed
-          if (!inTurn) continue
-          parts.forEach((part: TurnPart, index) => merged.set(part.id ?? info.id + ":" + index, part))
-        }
-        log(`02 子任务 ${id} 缓存消息=${cached.length} 补拉消息=${remote.length} 本轮记录=${merged.size}`)
-        return collect(id, [...merged.values()])
-      }))
+      const tasks = await Promise.all(
+        children.map(async ({ id, cached }) => {
+          const requestKey = turn + ":" + completed + ":" + id
+          const request = childRequests.get(requestKey) ?? notification.messages(id)
+          childRequests.set(requestKey, request)
+          const remote = await request.catch(() => {
+            childRequests.delete(requestKey)
+            log("02 子任务补拉失败，使用缓存：" + id)
+            return []
+          })
+          const messages = [...cached, ...remote]
+          const users = new Set(
+            messages
+              .filter(
+                ({ info }) => info.role === "user" && info.time.created >= startedAt && info.time.created <= completed,
+              )
+              .map(({ info }) => info.id),
+          )
+          const merged = new Map<string, TurnPart>()
+          for (const { info, parts } of messages) {
+            const parent = "parentID" in info ? info.parentID : undefined
+            const inTurn =
+              parent && users.size > 0
+                ? users.has(parent)
+                : info.time.created >= startedAt && info.time.created <= completed
+            if (!inTurn) continue
+            parts.forEach((part: TurnPart, index) => merged.set(part.id ?? info.id + ":" + index, part))
+          }
+          log(`02 子任务 ${id} 缓存消息=${cached.length} 补拉消息=${remote.length} 本轮记录=${merged.size}`)
+          return collect(id, [...merged.values()])
+        }),
+      )
       if (!current) return
-      if (tasks.some(child => child.parts.some(part => part.type === "text" && part.text &&
-        parseAllArtifactsFromText(part.text).some(card => card.type === "html")))) {
+      if (
+        tasks.some((child) =>
+          child.parts.some(
+            (part) =>
+              part.type === "text" &&
+              part.text &&
+              parseAllArtifactsFromText(part.text).some((card) => card.type === "html"),
+          ),
+        )
+      ) {
         log("02 跳过：子任务走 HTML 归档")
         return
       }
@@ -1513,7 +1665,11 @@ const stateStatus = state.status as string | undefined
       log(sessions.some(usedDeliverySkill) ? "03 目标技能调用成功" : "03 未找到成功调用，检查已有工程归属")
       const snapshot = getDesktopApi()?.fastuiSourceSnapshot
       return fastuiDeliveryNotice({
-        log, sessionID, messageID, workspaceDir, sessions,
+        log,
+        sessionID,
+        messageID,
+        workspaceDir,
+        sessions,
         baseline,
         snapshot: snapshot && ((sessionId, name) => snapshot({ workspaceDir, sessionId, name })),
         resolveProject: async (ownerSessionID, filePath) => {
@@ -1525,19 +1681,21 @@ const stateStatus = state.status as string | undefined
           if (root.ok) return root
         },
       })
-    })().then((notice) => {
-      if (!current) return log("06 本次检查已失效：轮次数据更新或组件卸载")
-      if (!notice) return log("06 跳过：未识别到目标工程源码变更")
-      log("06 工程判定通过，工程数=" + notice.projects.length)
-      notification.send(sessionID, notice.key)
-    }).catch(() => console.warn("[Design 交付通知]", turn, "05 工程查询或通知回调异常"))
+    })()
+      .then((notice) => {
+        if (!current) return log("06 本次检查已失效：轮次数据更新或组件卸载")
+        if (!notice) return log("06 跳过：未识别到目标工程源码变更")
+        log("06 工程判定通过，工程数=" + notice.projects.length)
+        notification.send(sessionID, notice.key)
+      })
+      .catch(() => console.warn("[Design 交付通知]", turn, "05 工程查询或通知回调异常"))
   })
 
   // 自动保存 artifact 到磁盘（生成时立即触发，不等待用户点击）
   createEffect(() => {
     const cards = outputCards()
     if (!props.projectDir) return
-    
+
     for (const card of cards) {
       if (card.filePath && card.filePath.includes(".octo/artifacts")) continue
       const key = card.id
@@ -1547,20 +1705,22 @@ const stateStatus = state.status as string | undefined
 
       autoSavedArtifacts.add(key)
 
-      autoSaveArtifact(props.mainSessionID ?? props.sessionID, card, props.projectDir!, workspaceKind()).then((filePath) => {
-        // 创建与 skip-existing 都返回路径：经伪 tab 补 init 基线（已有历史则内部跳过），
-        // 使产物版本体系不依赖 tab 打开（回退恢复/删除需要）
-        if (filePath === undefined) autoSavedArtifacts.delete(key)
-        if (filePath) {
-          props.onArtifactSaved?.(filePath)
-          // html 产物触发自动归档
-          if (card.type === "html") props.onHtmlArtifactSaved?.(card, filePath, props.sessionID)
-        }
-        props.onFilesRefresh?.()
-      }).catch(err => {
-        autoSavedArtifacts.delete(key)
-        console.error("[InsightTurn] autoSave failed:", err, "card:", card.id)
-      })
+      autoSaveArtifact(props.mainSessionID ?? props.sessionID, card, props.projectDir!, workspaceKind())
+        .then((filePath) => {
+          // 创建与 skip-existing 都返回路径：经伪 tab 补 init 基线（已有历史则内部跳过），
+          // 使产物版本体系不依赖 tab 打开（回退恢复/删除需要）
+          if (filePath === undefined) autoSavedArtifacts.delete(key)
+          if (filePath) {
+            props.onArtifactSaved?.(filePath)
+            // html 产物触发自动归档
+            if (card.type === "html") props.onHtmlArtifactSaved?.(card, filePath, props.sessionID)
+          }
+          props.onFilesRefresh?.()
+        })
+        .catch((err) => {
+          autoSavedArtifacts.delete(key)
+          console.error("[InsightTurn] autoSave failed:", err, "card:", card.id)
+        })
     }
   })
 
@@ -1632,140 +1792,197 @@ const stateStatus = state.status as string | undefined
       {/* 用户消息气泡（右侧对齐）+ hover 回退图标 / 确认面板 — task 子会话的 task prompt 不是用户输入,不显示气泡 */}
       <Show when={!isReplayTurn() && !props.hideUserBubble && (userText() || userAttachments().length > 0)}>
         <div class="octo-revert-zone px-3">
-        <div class="flex flex-col items-end gap-4">
-          <Show when={userAttachments().length > 0}>
-            <div class="flex flex-col items-end gap-4">
-              <For each={userAttachments()}>
-                {(att) => (
-                  <Show
-                    when={att.url && att.mime?.startsWith("image/")}
-                    fallback={
-                    <div
-                      title="点击预览"
-                      onClick={() => props.onOpenAttachment?.(att)}
-                      class="break-words flex items-center"
-                      style={{
-                        background: "rgba(0,0,0,0.05)",
-                        padding: "8px 12px",
-                        "border-radius": "8px",
-                        color: "rgba(0,0,0,0.9)",
-                        "font-size": "14px",
-                        "line-height": "22px",
-                        gap: "6px",
-                        display: "inline-flex",
-                        "max-width": "200px",
-                        cursor: "pointer",
-                      }}
-                    >
-                      {getFileIcon(kindFromMime(att.mime ?? "application/octet-stream"), att.filename)({ size: 24 })}
-                      <span class="truncate">{att.filename}</span>
-                    </div>
+          <div class="flex flex-col items-end gap-4">
+            <Show when={userAttachments().length > 0}>
+              <div class="flex flex-col items-end gap-4">
+                <For each={userAttachments()}>
+                  {(att) => {
+                    const content = useAttachmentURL(() => ({ url: att.url ?? "", sessionID: props.sessionID }))
+                    const open = () => {
+                      const url = content.url()
+                      if (url || !att.url) props.onOpenAttachment?.({ ...att, url })
                     }
-                  >
-                  <div
-                    title="点击预览"
-                    onClick={() => props.onOpenAttachment?.(att)}
-                    style={{ width: "80px", height: "80px", "border-radius": "8px", overflow: "hidden", "flex-shrink": "0", "background-color": "rgba(0,0,0,0.05)", cursor: "pointer" }}
-                  >
-                    <img
-                      src={att.url}
-                      alt={att.filename}
-                      style={{ width: "100%", height: "100%", "object-fit": "cover" }}
-                    />
-                  </div>
-                  </Show>
-                )}
-              </For>
-            </div>
-          </Show>
-          <Show when={userText()}>
-            <ExpandableBubble
-              class="break-words"
-              style={{
-                background: "var(--octo-brand-a8)",
-                padding: "12px 16px",
-                "border-radius": "16px 16px 2px 16px",
-                color: "#191919",
-                "font-size": "14px",
-                "line-height": "22px",
-                "white-space": "pre-wrap",
-                display: "inline-block",
-                "max-width": "85%",
-              }}
-            >
-              {renderMentionText(userText())}
-            </ExpandableBubble>
-          </Show>
-        </div>
-        <Show when={!props.revertPanelOpen}>
-          <div class="octo-revert-icon-row">
-            <Tooltip value={copied() ? "已复制" : "复制消息"} placement="bottom" gutter={4} arrow flip={false}>
-              <button
-                type="button"
-                class="octo-revert-icon-btn"
-                aria-label="复制消息"
-                onClick={() => void handleCopyMessage()}
-              >
-                {copied() ? <IconCheckmark size={16} /> : <IconCopy size={16} />}
-              </button>
-            </Tooltip>
-            <Show when={props.onRevertToMessage && props.showRevert}>
-              <Tooltip value="回退到本轮对话前" placement="bottom" gutter={4} arrow flip={false}>
-                <button
-                  type="button"
-                  class="octo-revert-icon-btn"
-                  disabled={!props.canRevert}
-                  aria-label="回退到本轮对话前"
-                  onClick={() => props.onRevertPanelOpenChange?.(true)}
-                >
-                  <IconUndo size={16} />
-                </button>
-              </Tooltip>
-            </Show>
-          </div>
-        </Show>
-        <Show when={props.revertPanelOpen}>
-          <div
-            style={{
-              width: "100%",
-              "border-radius": "12px",
-              background: "rgba(0,0,0,0.03)",
-              padding: "16px",
-              "margin-top": "8px",
-              "box-sizing": "border-box",
-            }}
-          >
-            <div class="flex items-start" style={{ gap: "8px" }}>
-              <IconWarn size={14} style={{ "flex-shrink": "0", "margin-top": "3px" }} />
-              <div>
-                <div style={{ color: "rgba(0,0,0,0.9)", "font-size": "14px", "line-height": "22px" }}>确定要回退到此步骤并重新开始吗?</div>
-                <div style={{ color: "rgba(0,0,0,0.6)", "font-size": "12px", "line-height": "20px" }}>此操作将回退到上一次问答, 同时会删除当期会话所有内容。</div>
-              </div>
-            </div>
-            <Show when={revertArtifacts().length > 0}>
-              <div style={{ width: "100%", height: "1px", background: "rgba(0,0,0,0.1)", margin: "16px 0" }} />
-              <div class="flex flex-col" style={{ gap: "8px" }}>
-                <For each={revertArtifacts()}>
-                  {(artifact) => (
-                    <div class="flex items-center justify-between" style={{ gap: "8px" }}>
-                      <div class="flex items-center" style={{ gap: "6px", "min-width": "0" }}>
-                        {artifact.created ? <IconTrash size={14} /> : <IconEdit size={14} />}
-                        <span class="truncate" title={artifact.path} style={{ "text-decoration": "line-through", color: "rgba(0,0,0,0.6)", "font-size": "14px", "line-height": "22px" }}>
-                          {artifact.path.split(/[/\\]/).pop()}
-                        </span>
-                      </div>
-                      <span style={{ color: "rgba(0,0,0,0.6)", "font-size": "14px", "line-height": "22px", "flex-shrink": "0" }}>{artifact.created ? "将被删除" : "将被修改"}</span>
-                    </div>
-                  )}
+                    return (
+                      <Show
+                        when={att.url && att.mime?.startsWith("image/")}
+                        fallback={
+                          <div
+                            title="点击预览"
+                            onClick={open}
+                            class="break-words flex items-center"
+                            style={{
+                              background: "rgba(0,0,0,0.05)",
+                              padding: "8px 12px",
+                              "border-radius": "8px",
+                              color: "rgba(0,0,0,0.9)",
+                              "font-size": "14px",
+                              "line-height": "22px",
+                              gap: "6px",
+                              display: "inline-flex",
+                              "max-width": "200px",
+                              cursor: "pointer",
+                            }}
+                          >
+                            {getFileIcon(
+                              kindFromMime(att.mime ?? "application/octet-stream"),
+                              att.filename,
+                            )({ size: 24 })}
+                            <span class="truncate">{att.filename}</span>
+                          </div>
+                        }
+                      >
+                        <div
+                          title="点击预览"
+                          onClick={open}
+                          style={{
+                            width: "80px",
+                            height: "80px",
+                            "border-radius": "8px",
+                            overflow: "hidden",
+                            "flex-shrink": "0",
+                            "background-color": "rgba(0,0,0,0.05)",
+                            cursor: "pointer",
+                          }}
+                        >
+                          <img
+                            src={content.url()}
+                            alt={att.filename}
+                            style={{ width: "100%", height: "100%", "object-fit": "cover" }}
+                          />
+                          <Show when={content.failed()}>
+                            <span role="status">附件不可用</span>
+                          </Show>
+                        </div>
+                      </Show>
+                    )
+                  }}
                 </For>
               </div>
             </Show>
-            <div class="flex items-center justify-end" style={{ gap: "8px", "margin-top": "16px" }}>
-              <Button variant="secondary" size="small" disabled={revertPending()} onClick={() => props.onRevertPanelOpenChange?.(false)}>取消</Button>
-              <Button variant="primary" size="small" disabled={revertPending()} onClick={() => void handleRevertConfirm()}>{revertPending() ? "回退中…" : "确定"}</Button>
-            </div>
+            <Show when={userText()}>
+              <ExpandableBubble
+                class="break-words"
+                style={{
+                  background: "var(--octo-brand-a8)",
+                  padding: "12px 16px",
+                  "border-radius": "16px 16px 2px 16px",
+                  color: "#191919",
+                  "font-size": "14px",
+                  "line-height": "22px",
+                  "white-space": "pre-wrap",
+                  display: "inline-block",
+                  "max-width": "85%",
+                }}
+              >
+                {renderMentionText(userText())}
+              </ExpandableBubble>
+            </Show>
           </div>
-        </Show>
+          <Show when={!props.revertPanelOpen}>
+            <div class="octo-revert-icon-row">
+              <Tooltip value={copied() ? "已复制" : "复制消息"} placement="bottom" gutter={4} arrow flip={false}>
+                <button
+                  type="button"
+                  class="octo-revert-icon-btn"
+                  aria-label="复制消息"
+                  onClick={() => void handleCopyMessage()}
+                >
+                  {copied() ? <IconCheckmark size={16} /> : <IconCopy size={16} />}
+                </button>
+              </Tooltip>
+              <Show when={props.onRevertToMessage && props.showRevert}>
+                <Tooltip value="回退到本轮对话前" placement="bottom" gutter={4} arrow flip={false}>
+                  <button
+                    type="button"
+                    class="octo-revert-icon-btn"
+                    disabled={!props.canRevert}
+                    aria-label="回退到本轮对话前"
+                    onClick={() => props.onRevertPanelOpenChange?.(true)}
+                  >
+                    <IconUndo size={16} />
+                  </button>
+                </Tooltip>
+              </Show>
+            </div>
+          </Show>
+          <Show when={props.revertPanelOpen}>
+            <div
+              style={{
+                width: "100%",
+                "border-radius": "12px",
+                background: "rgba(0,0,0,0.03)",
+                padding: "16px",
+                "margin-top": "8px",
+                "box-sizing": "border-box",
+              }}
+            >
+              <div class="flex items-start" style={{ gap: "8px" }}>
+                <IconWarn size={14} style={{ "flex-shrink": "0", "margin-top": "3px" }} />
+                <div>
+                  <div style={{ color: "rgba(0,0,0,0.9)", "font-size": "14px", "line-height": "22px" }}>
+                    确定要回退到此步骤并重新开始吗?
+                  </div>
+                  <div style={{ color: "rgba(0,0,0,0.6)", "font-size": "12px", "line-height": "20px" }}>
+                    此操作将回退到上一次问答, 同时会删除当期会话所有内容。
+                  </div>
+                </div>
+              </div>
+              <Show when={revertArtifacts().length > 0}>
+                <div style={{ width: "100%", height: "1px", background: "rgba(0,0,0,0.1)", margin: "16px 0" }} />
+                <div class="flex flex-col" style={{ gap: "8px" }}>
+                  <For each={revertArtifacts()}>
+                    {(artifact) => (
+                      <div class="flex items-center justify-between" style={{ gap: "8px" }}>
+                        <div class="flex items-center" style={{ gap: "6px", "min-width": "0" }}>
+                          {artifact.created ? <IconTrash size={14} /> : <IconEdit size={14} />}
+                          <span
+                            class="truncate"
+                            title={artifact.path}
+                            style={{
+                              "text-decoration": "line-through",
+                              color: "rgba(0,0,0,0.6)",
+                              "font-size": "14px",
+                              "line-height": "22px",
+                            }}
+                          >
+                            {artifact.path.split(/[/\\]/).pop()}
+                          </span>
+                        </div>
+                        <span
+                          style={{
+                            color: "rgba(0,0,0,0.6)",
+                            "font-size": "14px",
+                            "line-height": "22px",
+                            "flex-shrink": "0",
+                          }}
+                        >
+                          {artifact.created ? "将被删除" : "将被修改"}
+                        </span>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </Show>
+              <div class="flex items-center justify-end" style={{ gap: "8px", "margin-top": "16px" }}>
+                <Button
+                  variant="secondary"
+                  size="small"
+                  disabled={revertPending()}
+                  onClick={() => props.onRevertPanelOpenChange?.(false)}
+                >
+                  取消
+                </Button>
+                <Button
+                  variant="primary"
+                  size="small"
+                  disabled={revertPending()}
+                  onClick={() => void handleRevertConfirm()}
+                >
+                  {revertPending() ? "回退中…" : "确定"}
+                </Button>
+              </div>
+            </div>
+          </Show>
         </div>
       </Show>
 
@@ -1781,7 +1998,9 @@ const stateStatus = state.status as string | undefined
             }}
           >
             <span class="w-1.5 h-1.5 rounded-full animate-pulse" style={{ background: "#3b82f6" }} />
-            <span class="text-sm" style={{ color: "#6e737a" }}>正在压缩上下文…</span>
+            <span class="text-sm" style={{ color: "#6e737a" }}>
+              正在压缩上下文…
+            </span>
           </div>
         </Show>
         <Show when={compacted()}>
@@ -1812,429 +2031,521 @@ const stateStatus = state.status as string | undefined
       </Show>
 
       <Show when={!isCompactionTurn()}>
-      {/* 思考过程 */}
-      <Show when={reasoningTexts().length > 0}>
-        <Show when={showGenerating()} fallback={
-          <div class="mx-3">
-            <ReasoningCollapsed
-              texts={reasoningTexts()}
-              duration={reasoningDuration()}
-            />
-          </div>
-        }>
-          <div class="mx-3" style={{ "padding-left": "12px", "border-left": "1px solid rgba(0,0,0,0.08)" }}>
-            <div
-              class="overflow-auto"
-              style={{
-                color: "#777",
-                "font-size": "12px",
-                "line-height": "18px",
-                "max-height": "300px",
-              }}
-            >
-              <For each={reasoningTexts()}>
-                {(text, i) => (
-                  <>
-                    <Show when={i() > 0}>
-                      <div class="my-1.5" style={{ "border-top": "1px dashed rgba(0,0,0,0.08)" }} />
-                    </Show>
-                    <div class="whitespace-pre-wrap" style={{ "user-select": "text" }}>{text}</div>
-                  </>
-                )}
-              </For>
-            </div>
-          </div>
-        </Show>
-      </Show>
-
-      {/* AI 文字回复（proseText 已剥离 artifact 内容，使用 segments 渲染） */}
-      <Show when={proseSegments().length > 0}>
-        <div
-          class="px-4"
-          style={{ color: "#191919", "font-size": "14px", "line-height": "22px", "user-select": "text" }}
-        >
-          <For each={proseSegments()}>
-            {(seg) => {
-              if (seg.kind === "text") {
-                if (seg.text.trim().length === 0) return null
-                return (
-                  <Markdown
-                    text={seg.text}
-                    onOpenLocalFile={props.onOpenLocalFile}
-                    projectDir={props.projectDir}
-                  />
-                )
-              }
-              if (seg.kind === "form") {
-                return (
-                  <QuickBriefFormView
-                    form={seg.form}
-                    interactive={!props.active && props.status.type !== "busy"}
-                    submitted={formSubmitted()}
-                    onSubmit={props.onFormSubmit}
-                  />
-                )
-              }
-            }}
-          </For>
-        </div>
-      </Show>
-
-      {/* 工具调用区域 */}
-      <Show when={skillToolCalls().length > 0 || otherToolCalls().length > 0 || subtasks().length > 0}>
-        <div style={{ display: "flex", "flex-direction": "column", gap: "8px" }}>
-        {/* 技能调用（单独显示在最前面） */}
-        <Show when={skillToolCalls().length > 0}>
-          <ToolCallGroupCard calls={skillToolCalls()} />
-        </Show>
-
-        {/* 其他工具调用 */}
-        <Show when={otherToolCalls().length > 0}>
-          <ToolCallGroupCard calls={otherToolCalls()} />
-        </Show>
-
-        {/* 子任务进度（Task tool 调用的子 agent 会话） */}
-        <For each={subtasks()}>
-          {(task) => {
-          // Initialize expand state if not exists (defaults to true = expanded)
-          if (subtaskExpandState[task.subSessionID] === undefined) {
-            setSubtaskExpandState(task.subSessionID, true)
-          }
-          const expanded = () => subtaskExpandState[task.subSessionID] ?? true
-          const hasContent = task.textParts.length > 0 || task.artifactOutputs.length > 0
-          // 子会话消息已同步并内联渲染时,产物/文本由子会话 turn 完整展示,卡片只留头部防重复;
-          // 子会话 sync 失败时 msgStore 为空,自动降级回本卡片内的展示
-          const childInline = () => (msgStore?.[task.subSessionID]?.length ?? 0) > 0
-          const showExpandable = () => hasContent && !childInline()
-          return (
-            <div class="mx-3" style={{ "border-radius": "8px", border: "1px solid rgba(0,0,0,0.1)", background: "var(--octo-surface-page)" }}>
-              {/* Header */}
-              <button
-                type="button"
-                onClick={() => setSubtaskExpandState(task.subSessionID, !expanded())}
-                class="w-full px-2.5 py-1.5 flex items-center gap-2 text-xs text-left"
-                style={{ background: "transparent" }}
-              >
-                <Show when={showExpandable()}>
-                  <svg width="12" height="12" viewBox="0 0 12 12" fill="none"
-                    style={{ transform: expanded() ? "rotate(90deg)" : "rotate(0deg)", transition: "transform 0.15s", color: "var(--octo-text-disabled)" }}>
-                    <path d="M4 2l4 4-4 4" stroke="currentColor" stroke-width="1.5" fill="none" />
-                  </svg>
-                </Show>
-                <svg width="14" height="14" viewBox="0 0 14 14" fill="none" style={{ color: "var(--octo-brand, #3b82f6)" }}>
-                  <path d="M2 3h10M2 7h10M2 11h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-                </svg>
-                <span class="truncate flex-1 min-w-0" style={{ color: "var(--octo-text-primary)", "font-weight": 500 }}>{task.taskDescription}</span>
-                <Show when={task.status === "running"}>
-                  <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium" style={{ background: "rgba(59,130,246,0.1)", color: "#3b82f6" }}>
-                    <span class="w-1.5 h-1.5 rounded-full animate-pulse" style={{ background: "#3b82f6" }} />
-                    运行中
-                  </span>
-                </Show>
-                <Show when={task.status === "done"}>
-                  <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium" style={{ background: "rgba(34,197,94,0.1)", color: "#22c55e" }}>
-                    完成
-                  </span>
-                </Show>
-                <Show when={task.status === "cancelled"}>
-                  <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium" style={{ background: "rgba(156,163,175,0.1)", color: "#6b7280" }}>
-                    已中止
-                  </span>
-                </Show>
-                <Show when={task.status === "error"}>
-                  <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium" style={{ background: "rgba(0,0,0,0.05)", color: "rgba(0,0,0,0.6)" }}>
-                    错误
-                  </span>
-                </Show>
-                {/* childInline 时产物由子会话 turn 完整展示,卡片头不再显示输出计数 */}
-                <Show when={task.artifactOutputs.length > 0 && !childInline()}>
-                  <span class="text-[11px]" style={{ color: "var(--octo-text-disabled)" }}>
-                    {task.artifactOutputs.length} 输出
-                  </span>
-                </Show>
-              </button>
-              {/* Expandable content */}
-              <Show when={expanded() && showExpandable()}>
-                <div style={{ "border-top": "1px solid var(--octo-border-default)" }}>
-                  {/* Sub-agent text responses */}
-                  <Show when={task.textParts.length > 0}>
-                    <div class="px-2.5 py-1.5 text-xs leading-relaxed max-h-[120px] overflow-auto" style={{ color: "var(--octo-text-secondary)", "user-select": "text" }}>
-                      <For each={task.textParts}>
-                        {(text) => <div class="mb-1 whitespace-pre-wrap">{text}</div>}
-                      </For>
-                    </div>
-                  </Show>
-                  {/* Artifact outputs — clickable preview cards */}
-                  <Show when={task.artifactOutputs.length > 0}>
-                    <div class="px-2.5 py-1.5 flex flex-col gap-1.5" style={{ "border-top": task.textParts.length > 0 ? "1px solid var(--octo-border-default)" : "none" }}>
-                      <div class="text-[10px] mb-1" style={{ color: "var(--octo-text-disabled)" }}>输出结果</div>
-                      <For each={task.artifactOutputs}>
-                        {(artifact) => {
-                          const outputCard: OutputCard = {
-                            id: "subtask-" + task.subSessionID + "-" + artifact.identifier,
-                            title: artifact.title,
-                            type: "html",
-                            content: artifact.content,
-                            artifactIdentifier: artifact.identifier || undefined,
-                            createdAt: new Date(task.completedAt ?? Date.now()),
-                          }
-                          return (
-                            <button
-                              type="button"
-                              onClick={() => props.onOpenResult(outputCard)}
-                              class="px-2 py-1.5 rounded text-xs text-left w-full transition-all"
-                              style={{ background: "var(--octo-brand-a3)", "border-radius": "8px", border: "1px solid var(--octo-brand-a8)", color: "var(--octo-text-primary)" }}
-                              onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--octo-brand)" }}
-                              onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--octo-brand-a8)" }}
-                            >
-                              <div class="flex" style={{ gap: "12px" }}>
-                                <span class="flex-shrink-0 flex items-center">
-                                  <img src={cardTypeIconSrc("html")} width={28} height={28} alt="" />
-                                </span>
-                                <div class="flex flex-col min-w-0 flex-1">
-                                  <span class="font-medium truncate" style={{ "font-size": "12px", "line-height": "22px", color: "rgb(25,25,25)" }}>{artifact.title}</span>
-                                  <div class="text-xs truncate" style={{ color: "rgb(25,25,25)", "line-height": "22px" }}>
-                                    {artifact.content.replace(/<[^>]+>/g, "").slice(0, 80)}{artifact.content.length > 80 ? "…" : ""}
-                                  </div>
-                                </div>
-                              </div>
-                            </button>
-                          )
-                        }}
-                      </For>
-                    </div>
-                  </Show>
-                </div>
-              </Show>
-            </div>
-          )
-        }}
-      </For>
-
-      {/* 文件操作摘要（生成完成后） */}
-      <Show when={!showGenerating() && otherToolCalls().length > 0}>
-        <div>
-          <FileOpsSummary calls={otherToolCalls()} />
-        </div>
-      </Show>
-
-      {/* 产出文件列表 */}
-      <Show when={!showGenerating() && producedFiles().length > 0}>
-        <ProducedFilesList files={producedFiles()} onOpenFile={props.onOpenLocalFile} />
-      </Show>
-        </div>
-      </Show>
-
-      {/* 错误提示 */}
-      <Show when={assistantError()}>
-        <MakeErrorNotice
-          class="mx-3"
-          title={
-            assistantError()!.name === "ProviderAuthError"
-              ? "认证失败"
-              : assistantError()!.name === "ContextOverflowError"
-                ? "上下文超出提示"
-                : "生成出错"
-          }
-        >
+        {/* 思考过程 */}
+        <Show when={reasoningTexts().length > 0}>
           <Show
-            when={assistantError()!.name === "ContextOverflowError"}
+            when={showGenerating()}
             fallback={
-              <Show when={assistantError()!.message}>
-                <div style={{ "user-select": "text" }}>{assistantError()!.message}</div>
-              </Show>
+              <div class="mx-3">
+                <ReasoningCollapsed texts={reasoningTexts()} duration={reasoningDuration()} />
+              </div>
             }
           >
-            <div style={{ "user-select": "text" }}>系统的单次处理能力已满。</div>
-            <div>
-              请进行“
-              <button
-                type="button"
-                class="border-0 bg-transparent p-0 cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
-                style={{ color: "#0a59f7", font: "inherit" }}
-                disabled={props.compactDisabled}
-                onClick={props.onCompact}
+            <div class="mx-3" style={{ "padding-left": "12px", "border-left": "1px solid rgba(0,0,0,0.08)" }}>
+              <div
+                class="overflow-auto"
+                style={{
+                  color: "#777",
+                  "font-size": "12px",
+                  "line-height": "18px",
+                  "max-height": "300px",
+                }}
               >
-                上下文压缩
-              </button>
-              ”，或新建对话。
-            </div>
-          </Show>
-        </MakeErrorNotice>
-      </Show>
-
-      {/* 输出卡片（生成完成后，支持多个） */}
-      <For each={displayCards()}>
-        {(capturedCard) => (
-          <div
-            title={capturedCard.type === "link" ? capturedCard.content : undefined}
-            style={{
-              "border-radius": "12px",
-              padding: "16px 20px",
-              "margin-left": "12px",
-              "margin-right": "12px",
-              background: "linear-gradient(90deg, rgba(245,248,255,1) 0%, rgba(255,255,255,1) 50%)",
-              border: capturedCard.truncated ? "1px solid rgba(234,179,8,0.3)" : "1px solid rgba(0,0,0,0.1)",
-            }}
-          >
-            <button
-              type="button"
-              onClick={() => props.onOpenResult(capturedCard)}
-              class="w-full text-left transition-all"
-              style={{ background: "transparent" }}
-            >
-              <div class="flex items-center" style={{ gap: "12px" }}>
-                <span class="flex-shrink-0 flex items-center">
-                  <img src={cardTypeIconSrc(capturedCard.type)} width={28} height={28} alt="" />
-                </span>
-                <div class="flex flex-col min-w-0 flex-1" style={{ gap: "0" }}>
-                  <span class="truncate" style={{ color: "rgb(25,25,25)", "font-size": "14px", "line-height": "22px", "font-weight": 500 }}>{capturedCard.title}</span>
-                  <span style={{ color: "#777", "font-size": "12px", "line-height": "22px" }}>{formatTime(capturedCard.createdAt)}</span>
-                </div>
+                <For each={reasoningTexts()}>
+                  {(text, i) => (
+                    <>
+                      <Show when={i() > 0}>
+                        <div class="my-1.5" style={{ "border-top": "1px dashed rgba(0,0,0,0.08)" }} />
+                      </Show>
+                      <div class="whitespace-pre-wrap" style={{ "user-select": "text" }}>
+                        {text}
+                      </div>
+                    </>
+                  )}
+                </For>
               </div>
-            </button>
-          </div>
-        )}
-      </For>
-
-      {/* 中断提示 — 始终在最底部 */}
-      <Show when={isAborted()}>
-        <div data-slot="session-turn-compaction">
-          <MessageDivider label={i18n.t("ui.message.interrupted")} />
-        </div>
-      </Show>
-
-      {/* 回复完成后常驻的复制行（左下角，与最后内容间距 = turn gap-4 16px）。
-          meta 悬浮行（agent · model · 耗时 · 中断）锚定在复制行上方 = 最后内容与复制按钮之间 */}
-      <Show when={turnMeta() || replyCopyable() || regeneratable()}>
-        <div class="octo-reply-copy-row">
-          <Show when={turnMeta()}>
-            <div class="octo-make-turn-meta-wrapper">
-              <span class="octo-make-turn-meta">{turnMeta()}</span>
             </div>
           </Show>
-          <Show when={replyCopyable()}>
-            <Tooltip value={replyCopied() ? "已复制" : "复制回复"} placement="bottom" gutter={4} arrow flip={false}>
-              <button
-                type="button"
-                class="octo-revert-icon-btn"
-                aria-label="复制回复"
-                onClick={() => void handleCopyReply()}
-              >
-                {replyCopied() ? <IconCheckmark size={16} /> : <IconCopy size={16} />}
-              </button>
-            </Tooltip>
-          </Show>
-          <Show when={regeneratable()}>
-            <Tooltip value="点击将重新生成内容，此会话后的内容都将被覆盖，请谨慎操作。" placement="bottom" gutter={4} arrow flip={false}>
-              <button
-                type="button"
-                class="octo-revert-icon-btn"
-                disabled={regenPending()}
-                aria-label="重新生成"
-                onClick={() => void handleRegenerate()}
-              >
-                <IconRedo size={16} />
-              </button>
-            </Tooltip>
-          </Show>
-        </div>
-      </Show>
+        </Show>
 
-      {/* 生成中状态指示（子会话 turn 已内联渲染时隐藏，避免双「生成中」） */}
-      <Show when={showGenerating() && !childTurnActive()}>
-        <WaitingPill
-          parts={assistantParts()}
-          partStore={partStore}
-          messageID={latestAssistantMessageID()}
-          sessionID={props.sessionID}
-          deltaLog={props.deltaLog ?? []}
-          msgStore={msgStore}
-          subtasks={subtasks()}
-        />
-      </Show>
+        {/* AI 文字回复（proseText 已剥离 artifact 内容，使用 segments 渲染） */}
+        <Show when={proseSegments().length > 0}>
+          <div
+            class="px-4"
+            style={{ color: "#191919", "font-size": "14px", "line-height": "22px", "user-select": "text" }}
+          >
+            <For each={proseSegments()}>
+              {(seg) => {
+                if (seg.kind === "text") {
+                  if (seg.text.trim().length === 0) return null
+                  return (
+                    <Markdown text={seg.text} onOpenLocalFile={props.onOpenLocalFile} projectDir={props.projectDir} />
+                  )
+                }
+                if (seg.kind === "form") {
+                  return (
+                    <QuickBriefFormView
+                      form={seg.form}
+                      interactive={!props.active && props.status.type !== "busy"}
+                      submitted={formSubmitted()}
+                      onSubmit={props.onFormSubmit}
+                    />
+                  )
+                }
+              }}
+            </For>
+          </div>
+        </Show>
 
-      {/* 生成中的 artifact 卡片（带进度指示，支持多个）— 始终在底部 */}
-      <For each={stableStreamingCards()}>
-        {(genCard) => {
-          const isPartial = genCard.content.length === 0
-          return (
+        {/* 工具调用区域 */}
+        <Show when={skillToolCalls().length > 0 || otherToolCalls().length > 0 || subtasks().length > 0}>
+          <div style={{ display: "flex", "flex-direction": "column", gap: "8px" }}>
+            {/* 技能调用（单独显示在最前面） */}
+            <Show when={skillToolCalls().length > 0}>
+              <ToolCallGroupCard calls={skillToolCalls()} />
+            </Show>
+
+            {/* 其他工具调用 */}
+            <Show when={otherToolCalls().length > 0}>
+              <ToolCallGroupCard calls={otherToolCalls()} />
+            </Show>
+
+            {/* 子任务进度（Task tool 调用的子 agent 会话） */}
+            <For each={subtasks()}>
+              {(task) => {
+                // Initialize expand state if not exists (defaults to true = expanded)
+                if (subtaskExpandState[task.subSessionID] === undefined) {
+                  setSubtaskExpandState(task.subSessionID, true)
+                }
+                const expanded = () => subtaskExpandState[task.subSessionID] ?? true
+                const hasContent = task.textParts.length > 0 || task.artifactOutputs.length > 0
+                // 子会话消息已同步并内联渲染时,产物/文本由子会话 turn 完整展示,卡片只留头部防重复;
+                // 子会话 sync 失败时 msgStore 为空,自动降级回本卡片内的展示
+                const childInline = () => (msgStore?.[task.subSessionID]?.length ?? 0) > 0
+                const showExpandable = () => hasContent && !childInline()
+                return (
+                  <div
+                    class="mx-3"
+                    style={{
+                      "border-radius": "8px",
+                      border: "1px solid rgba(0,0,0,0.1)",
+                      background: "var(--octo-surface-page)",
+                    }}
+                  >
+                    {/* Header */}
+                    <button
+                      type="button"
+                      onClick={() => setSubtaskExpandState(task.subSessionID, !expanded())}
+                      class="w-full px-2.5 py-1.5 flex items-center gap-2 text-xs text-left"
+                      style={{ background: "transparent" }}
+                    >
+                      <Show when={showExpandable()}>
+                        <svg
+                          width="12"
+                          height="12"
+                          viewBox="0 0 12 12"
+                          fill="none"
+                          style={{
+                            transform: expanded() ? "rotate(90deg)" : "rotate(0deg)",
+                            transition: "transform 0.15s",
+                            color: "var(--octo-text-disabled)",
+                          }}
+                        >
+                          <path d="M4 2l4 4-4 4" stroke="currentColor" stroke-width="1.5" fill="none" />
+                        </svg>
+                      </Show>
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 14 14"
+                        fill="none"
+                        style={{ color: "var(--octo-brand, #3b82f6)" }}
+                      >
+                        <path
+                          d="M2 3h10M2 7h10M2 11h10"
+                          stroke="currentColor"
+                          stroke-width="1.5"
+                          stroke-linecap="round"
+                        />
+                      </svg>
+                      <span
+                        class="truncate flex-1 min-w-0"
+                        style={{ color: "var(--octo-text-primary)", "font-weight": 500 }}
+                      >
+                        {task.taskDescription}
+                      </span>
+                      <Show when={task.status === "running"}>
+                        <span
+                          class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium"
+                          style={{ background: "rgba(59,130,246,0.1)", color: "#3b82f6" }}
+                        >
+                          <span class="w-1.5 h-1.5 rounded-full animate-pulse" style={{ background: "#3b82f6" }} />
+                          运行中
+                        </span>
+                      </Show>
+                      <Show when={task.status === "done"}>
+                        <span
+                          class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium"
+                          style={{ background: "rgba(34,197,94,0.1)", color: "#22c55e" }}
+                        >
+                          完成
+                        </span>
+                      </Show>
+                      <Show when={task.status === "cancelled"}>
+                        <span
+                          class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium"
+                          style={{ background: "rgba(156,163,175,0.1)", color: "#6b7280" }}
+                        >
+                          已中止
+                        </span>
+                      </Show>
+                      <Show when={task.status === "error"}>
+                        <span
+                          class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium"
+                          style={{ background: "rgba(0,0,0,0.05)", color: "rgba(0,0,0,0.6)" }}
+                        >
+                          错误
+                        </span>
+                      </Show>
+                      {/* childInline 时产物由子会话 turn 完整展示,卡片头不再显示输出计数 */}
+                      <Show when={task.artifactOutputs.length > 0 && !childInline()}>
+                        <span class="text-[11px]" style={{ color: "var(--octo-text-disabled)" }}>
+                          {task.artifactOutputs.length} 输出
+                        </span>
+                      </Show>
+                    </button>
+                    {/* Expandable content */}
+                    <Show when={expanded() && showExpandable()}>
+                      <div style={{ "border-top": "1px solid var(--octo-border-default)" }}>
+                        {/* Sub-agent text responses */}
+                        <Show when={task.textParts.length > 0}>
+                          <div
+                            class="px-2.5 py-1.5 text-xs leading-relaxed max-h-[120px] overflow-auto"
+                            style={{ color: "var(--octo-text-secondary)", "user-select": "text" }}
+                          >
+                            <For each={task.textParts}>
+                              {(text) => <div class="mb-1 whitespace-pre-wrap">{text}</div>}
+                            </For>
+                          </div>
+                        </Show>
+                        {/* Artifact outputs — clickable preview cards */}
+                        <Show when={task.artifactOutputs.length > 0}>
+                          <div
+                            class="px-2.5 py-1.5 flex flex-col gap-1.5"
+                            style={{
+                              "border-top": task.textParts.length > 0 ? "1px solid var(--octo-border-default)" : "none",
+                            }}
+                          >
+                            <div class="text-[10px] mb-1" style={{ color: "var(--octo-text-disabled)" }}>
+                              输出结果
+                            </div>
+                            <For each={task.artifactOutputs}>
+                              {(artifact) => {
+                                const outputCard: OutputCard = {
+                                  id: "subtask-" + task.subSessionID + "-" + artifact.identifier,
+                                  title: artifact.title,
+                                  type: "html",
+                                  content: artifact.content,
+                                  artifactIdentifier: artifact.identifier || undefined,
+                                  createdAt: new Date(task.completedAt ?? Date.now()),
+                                }
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() => props.onOpenResult(outputCard)}
+                                    class="px-2 py-1.5 rounded text-xs text-left w-full transition-all"
+                                    style={{
+                                      background: "var(--octo-brand-a3)",
+                                      "border-radius": "8px",
+                                      border: "1px solid var(--octo-brand-a8)",
+                                      color: "var(--octo-text-primary)",
+                                    }}
+                                    onMouseEnter={(e) => {
+                                      e.currentTarget.style.borderColor = "var(--octo-brand)"
+                                    }}
+                                    onMouseLeave={(e) => {
+                                      e.currentTarget.style.borderColor = "var(--octo-brand-a8)"
+                                    }}
+                                  >
+                                    <div class="flex" style={{ gap: "12px" }}>
+                                      <span class="flex-shrink-0 flex items-center">
+                                        <img src={cardTypeIconSrc("html")} width={28} height={28} alt="" />
+                                      </span>
+                                      <div class="flex flex-col min-w-0 flex-1">
+                                        <span
+                                          class="font-medium truncate"
+                                          style={{ "font-size": "12px", "line-height": "22px", color: "rgb(25,25,25)" }}
+                                        >
+                                          {artifact.title}
+                                        </span>
+                                        <div
+                                          class="text-xs truncate"
+                                          style={{ color: "rgb(25,25,25)", "line-height": "22px" }}
+                                        >
+                                          {artifact.content.replace(/<[^>]+>/g, "").slice(0, 80)}
+                                          {artifact.content.length > 80 ? "…" : ""}
+                                        </div>
+                                      </div>
+                                    </div>
+                                  </button>
+                                )
+                              }}
+                            </For>
+                          </div>
+                        </Show>
+                      </div>
+                    </Show>
+                  </div>
+                )
+              }}
+            </For>
+
+            {/* 文件操作摘要（生成完成后） */}
+            <Show when={!showGenerating() && otherToolCalls().length > 0}>
+              <div>
+                <FileOpsSummary calls={otherToolCalls()} />
+              </div>
+            </Show>
+
+            {/* 产出文件列表 */}
+            <Show when={!showGenerating() && producedFiles().length > 0}>
+              <ProducedFilesList files={producedFiles()} onOpenFile={props.onOpenLocalFile} />
+            </Show>
+          </div>
+        </Show>
+
+        {/* 错误提示 */}
+        <Show when={assistantError()}>
+          <MakeErrorNotice
+            class="mx-3"
+            title={
+              assistantError()!.name === "ProviderAuthError"
+                ? "认证失败"
+                : assistantError()!.name === "ContextOverflowError"
+                  ? "上下文超出提示"
+                  : "生成出错"
+            }
+          >
+            <Show
+              when={assistantError()!.name === "ContextOverflowError"}
+              fallback={
+                <Show when={assistantError()!.message}>
+                  <div style={{ "user-select": "text" }}>{assistantError()!.message}</div>
+                </Show>
+              }
+            >
+              <div style={{ "user-select": "text" }}>系统的单次处理能力已满。</div>
+              <div>
+                请进行“
+                <button
+                  type="button"
+                  class="border-0 bg-transparent p-0 cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
+                  style={{ color: "#0a59f7", font: "inherit" }}
+                  disabled={props.compactDisabled}
+                  onClick={props.onCompact}
+                >
+                  上下文压缩
+                </button>
+                ”，或新建对话。
+              </div>
+            </Show>
+          </MakeErrorNotice>
+        </Show>
+
+        {/* 输出卡片（生成完成后，支持多个） */}
+        <For each={displayCards()}>
+          {(capturedCard) => (
             <div
-              title={genCard.type === "link" ? genCard.content : undefined}
+              title={capturedCard.type === "link" ? capturedCard.content : undefined}
               style={{
                 "border-radius": "12px",
                 padding: "16px 20px",
                 "margin-left": "12px",
                 "margin-right": "12px",
                 background: "linear-gradient(90deg, rgba(245,248,255,1) 0%, rgba(255,255,255,1) 50%)",
-                border: "1px dashed var(--octo-brand-a25)",
+                border: capturedCard.truncated ? "1px solid rgba(234,179,8,0.3)" : "1px solid rgba(0,0,0,0.1)",
               }}
             >
-              <div class="flex items-center" style={{ gap: "12px" }}>
-                <span class="flex-shrink-0 flex items-center">
-                  <img src={cardTypeIconSrc(genCard.type)} width={28} height={28} alt="" />
-                </span>
-                <div class="flex flex-col min-w-0 flex-1" style={{ gap: "0" }}>
-                  <span class="truncate" style={{ color: "rgb(25,25,25)", "font-size": "14px", "line-height": "22px", "font-weight": 500 }}>{genCard.title}</span>
-                  <span style={{ color: "#777", "font-size": "12px", "line-height": "22px" }}>
-                    {isPartial ? "等待内容…" : "生成中…"}
+              <button
+                type="button"
+                onClick={() => props.onOpenResult(capturedCard)}
+                class="w-full text-left transition-all"
+                style={{ background: "transparent" }}
+              >
+                <div class="flex items-center" style={{ gap: "12px" }}>
+                  <span class="flex-shrink-0 flex items-center">
+                    <img src={cardTypeIconSrc(capturedCard.type)} width={28} height={28} alt="" />
+                  </span>
+                  <div class="flex flex-col min-w-0 flex-1" style={{ gap: "0" }}>
+                    <span
+                      class="truncate"
+                      style={{ color: "rgb(25,25,25)", "font-size": "14px", "line-height": "22px", "font-weight": 500 }}
+                    >
+                      {capturedCard.title}
+                    </span>
+                    <span style={{ color: "#777", "font-size": "12px", "line-height": "22px" }}>
+                      {formatTime(capturedCard.createdAt)}
+                    </span>
+                  </div>
+                </div>
+              </button>
+            </div>
+          )}
+        </For>
+
+        {/* 中断提示 — 始终在最底部 */}
+        <Show when={isAborted()}>
+          <div data-slot="session-turn-compaction">
+            <MessageDivider label={i18n.t("ui.message.interrupted")} />
+          </div>
+        </Show>
+
+        {/* 回复完成后常驻的复制行（左下角，与最后内容间距 = turn gap-4 16px）。
+          meta 悬浮行（agent · model · 耗时 · 中断）锚定在复制行上方 = 最后内容与复制按钮之间 */}
+        <Show when={turnMeta() || replyCopyable() || regeneratable()}>
+          <div class="octo-reply-copy-row">
+            <Show when={turnMeta()}>
+              <div class="octo-make-turn-meta-wrapper">
+                <span class="octo-make-turn-meta">{turnMeta()}</span>
+              </div>
+            </Show>
+            <Show when={replyCopyable()}>
+              <Tooltip value={replyCopied() ? "已复制" : "复制回复"} placement="bottom" gutter={4} arrow flip={false}>
+                <button
+                  type="button"
+                  class="octo-revert-icon-btn"
+                  aria-label="复制回复"
+                  onClick={() => void handleCopyReply()}
+                >
+                  {replyCopied() ? <IconCheckmark size={16} /> : <IconCopy size={16} />}
+                </button>
+              </Tooltip>
+            </Show>
+            <Show when={regeneratable()}>
+              <Tooltip
+                value="点击将重新生成内容，此会话后的内容都将被覆盖，请谨慎操作。"
+                placement="bottom"
+                gutter={4}
+                arrow
+                flip={false}
+              >
+                <button
+                  type="button"
+                  class="octo-revert-icon-btn"
+                  disabled={regenPending()}
+                  aria-label="重新生成"
+                  onClick={() => void handleRegenerate()}
+                >
+                  <IconRedo size={16} />
+                </button>
+              </Tooltip>
+            </Show>
+          </div>
+        </Show>
+
+        {/* 生成中状态指示（子会话 turn 已内联渲染时隐藏，避免双「生成中」） */}
+        <Show when={showGenerating() && !childTurnActive()}>
+          <WaitingPill
+            parts={assistantParts()}
+            partStore={partStore}
+            messageID={latestAssistantMessageID()}
+            sessionID={props.sessionID}
+            deltaLog={props.deltaLog ?? []}
+            msgStore={msgStore}
+            subtasks={subtasks()}
+          />
+        </Show>
+
+        {/* 生成中的 artifact 卡片（带进度指示，支持多个）— 始终在底部 */}
+        <For each={stableStreamingCards()}>
+          {(genCard) => {
+            const isPartial = genCard.content.length === 0
+            return (
+              <div
+                title={genCard.type === "link" ? genCard.content : undefined}
+                style={{
+                  "border-radius": "12px",
+                  padding: "16px 20px",
+                  "margin-left": "12px",
+                  "margin-right": "12px",
+                  background: "linear-gradient(90deg, rgba(245,248,255,1) 0%, rgba(255,255,255,1) 50%)",
+                  border: "1px dashed var(--octo-brand-a25)",
+                }}
+              >
+                <div class="flex items-center" style={{ gap: "12px" }}>
+                  <span class="flex-shrink-0 flex items-center">
+                    <img src={cardTypeIconSrc(genCard.type)} width={28} height={28} alt="" />
+                  </span>
+                  <div class="flex flex-col min-w-0 flex-1" style={{ gap: "0" }}>
+                    <span
+                      class="truncate"
+                      style={{ color: "rgb(25,25,25)", "font-size": "14px", "line-height": "22px", "font-weight": 500 }}
+                    >
+                      {genCard.title}
+                    </span>
+                    <span style={{ color: "#777", "font-size": "12px", "line-height": "22px" }}>
+                      {isPartial ? "等待内容…" : "生成中…"}
+                    </span>
+                  </div>
+                  <span
+                    class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium"
+                    style={{ background: "rgba(59,130,246,0.1)", color: "#3b82f6" }}
+                  >
+                    <span class="w-1.5 h-1.5 rounded-full animate-pulse" style={{ background: "#3b82f6" }} />
+                    {isPartial ? "排队中" : "生成中"}
                   </span>
                 </div>
-                <span
-                  class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium"
-                  style={{ background: "rgba(59,130,246,0.1)", color: "#3b82f6" }}
-                >
-                  <span class="w-1.5 h-1.5 rounded-full animate-pulse" style={{ background: "#3b82f6" }} />
-                  {isPartial ? "排队中" : "生成中"}
-                </span>
               </div>
-            </div>
-          )
-        }}
-      </For>
+            )
+          }}
+        </For>
 
-      {/* 已执行时间 — 仅在最新 turn 有生成中卡片时显示 */}
-      <Show when={showGenerating() && stableStreamingCards().length > 0 && props.elapsedText}>
-        <div class="mx-3">
-          <span class="text-xs tabular-nums" style={{ color: "#6e737a" }}>
-            已执行 {props.elapsedText}
-          </span>
-        </div>
-      </Show>
+        {/* 已执行时间 — 仅在最新 turn 有生成中卡片时显示 */}
+        <Show when={showGenerating() && stableStreamingCards().length > 0 && props.elapsedText}>
+          <div class="mx-3">
+            <span class="text-xs tabular-nums" style={{ color: "#6e737a" }}>
+              已执行 {props.elapsedText}
+            </span>
+          </div>
+        </Show>
 
-      {/* 阻塞提示 — 渐进式显示（question 状态或工具执行时不显示；retry 时立即显示重试提示） */}
-      <Show when={showGenerating() && !props.hasQuestionRequest && !props.hasRunningTool && (props.status.type === "retry" || (!!props.blockTime && props.blockTime >= 60))}>
-        {(() => {
-          const bt = props.blockTime ?? 0
-          const accent = props.status.type === "retry" || bt >= 180
-          return (
-            <div class="mx-3 px-4 py-2 flex items-center justify-between" style={{
-              "border-radius": "var(--octo-radius-md)",
-              border: accent ? "1px solid rgba(255, 177, 46, 0.3)" : "1px solid rgba(200, 200, 200, 0.2)",
-              background: accent ? "rgba(255, 177, 46, 0.08)" : "rgba(200, 200, 200, 0.05)",
-            }}>
-              <span class="text-sm" style={{ color: accent ? "#b34700" : "#6e737a" }}>
-                {props.status.type === "retry"
-                  ? `连接中断，正在重试（第 ${props.status.attempt} 次）...`
-                  : bt >= 180
-                    ? `模型超过 ${formatBlockTime(bt)} 没有响应，建议重新请求`
-                    : "模型响应较慢，请耐心等待..."
-                }
-              </span>
-              <Show when={bt >= 180 && props.onAbort}>
-                <Button
-                  variant="secondary"
-                  size="small"
-                  onClick={props.onAbort}
-                  class="text-sm"
-                >
-                  中止对话
-                </Button>
-              </Show>
-            </div>
-          )
-        })()}
-      </Show>
+        {/* 阻塞提示 — 渐进式显示（question 状态或工具执行时不显示；retry 时立即显示重试提示） */}
+        <Show
+          when={
+            showGenerating() &&
+            !props.hasQuestionRequest &&
+            !props.hasRunningTool &&
+            (props.status.type === "retry" || (!!props.blockTime && props.blockTime >= 60))
+          }
+        >
+          {(() => {
+            const bt = props.blockTime ?? 0
+            const accent = props.status.type === "retry" || bt >= 180
+            return (
+              <div
+                class="mx-3 px-4 py-2 flex items-center justify-between"
+                style={{
+                  "border-radius": "var(--octo-radius-md)",
+                  border: accent ? "1px solid rgba(255, 177, 46, 0.3)" : "1px solid rgba(200, 200, 200, 0.2)",
+                  background: accent ? "rgba(255, 177, 46, 0.08)" : "rgba(200, 200, 200, 0.05)",
+                }}
+              >
+                <span class="text-sm" style={{ color: accent ? "#b34700" : "#6e737a" }}>
+                  {props.status.type === "retry"
+                    ? `连接中断，正在重试（第 ${props.status.attempt} 次）...`
+                    : bt >= 180
+                      ? `模型超过 ${formatBlockTime(bt)} 没有响应，建议重新请求`
+                      : "模型响应较慢，请耐心等待..."}
+                </span>
+                <Show when={bt >= 180 && props.onAbort}>
+                  <Button variant="secondary" size="small" onClick={props.onAbort} class="text-sm">
+                    中止对话
+                  </Button>
+                </Show>
+              </div>
+            )
+          })()}
+        </Show>
       </Show>
     </div>
   )

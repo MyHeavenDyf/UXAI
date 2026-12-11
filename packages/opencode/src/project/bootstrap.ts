@@ -19,6 +19,7 @@ import { Service } from "./bootstrap-service"
 import { startStudioGenerationWorker } from "@/studio/studio-service"
 import { start as startMemoryWorker } from "@/memory/worker"
 import { Instance } from "./instance"
+import { makeAttachmentWorker } from "@/attachment/attachment-worker"
 
 export { Service } from "./bootstrap-service"
 export type { Interface } from "./bootstrap-service"
@@ -44,10 +45,14 @@ export const layer = Layer.effect(
     const shareNext = yield* ShareNext.Service
     const snapshot = yield* Snapshot.Service
     const vcs = yield* Vcs.Service
+    const attachmentWorker = yield* makeAttachmentWorker()
 
     const run = Effect.gen(function* () {
       const ctx = yield* InstanceState.context
       yield* Effect.logInfo("bootstrapping", { directory: ctx.directory })
+      if (process.env.OCTO_DISABLE_ATTACHMENT_MIGRATION !== "true") {
+        yield* InstanceState.get(attachmentWorker)
+      }
       // everything depends on config so eager load it for nice traces
       yield* config.get()
       // Plugin can mutate config so it has to be initialized before anything else.

@@ -1,4 +1,5 @@
 import "./assets/style/pattern-tokens.css"
+import { useAttachmentContent } from "@/hooks/use-attachment-content"
 import type { Message, Session, SessionStatus, UserMessage, FilePartInput } from "@opencode-ai/sdk/v2/client"
 import { DataProvider } from "@opencode-ai/ui/context/data"
 import { createAutoScroll } from "@opencode-ai/ui/hooks"
@@ -83,6 +84,7 @@ function PatternContent() {
   const navigate = useNavigate()
   const sdk = useSDK()
   const sync = useSync()
+  const attachmentContent = useAttachmentContent()
   const layout = useLayout()
   const local = useLocal()
   useTabModel("pattern")
@@ -1221,7 +1223,7 @@ function PatternContent() {
   })
 
   return (
-    <DataProvider data={sync.data} directory={sdk.directory || ""}>
+    <DataProvider data={sync.data} directory={sdk.directory || ""} attachmentContent={attachmentContent}>
       <Toast.Region />
       <div
         class="octo-prototype octo-split bg-background-base"

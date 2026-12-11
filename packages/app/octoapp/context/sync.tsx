@@ -15,6 +15,7 @@ import { useSDK } from "./sdk"
 import type { Message, Part } from "@opencode-ai/sdk/v2/client"
 import { SESSION_CACHE_LIMIT, dropSessionCaches, pickSessionCacheEvictions } from "./global-sync/session-cache"
 import { diffs as list, message as clean } from "@/utils/diffs"
+import { requireMessagePage } from "./message-page"
 
 const SKIP_PARTS = new Set(["patch", "step-start", "step-finish"])
 
@@ -22,7 +23,12 @@ function sortParts(parts: Part[]) {
   return parts.filter((part) => !!part?.id).sort((a, b) => cmp(a.id, b.id))
 }
 
-function runInflight(map: Map<string, Promise<void>>, key: string, task: () => Promise<void>, opts?: { force?: boolean }) {
+function runInflight(
+  map: Map<string, Promise<void>>,
+  key: string,
+  task: () => Promise<void>,
+  opts?: { force?: boolean },
+) {
   const pending = map.get(key)
   if (pending && !opts?.force) return pending
   // force 不能直接复用 pending:普通同步命中缓存会提前返回,force 语义被吞掉
@@ -207,8 +213,8 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       return globalSync.child(directory)
     }
     const absolute = (path: string) => (current()[0].path.directory + "/" + path).replace("//", "/")
-    const initialMessagePageSize = 800
-    const historyMessagePageSize = 2000
+    const initialMessagePageSize = 50
+    const historyMessagePageSize = 150
     const inflight = new Map<string, Promise<void>>()
     const inflightDiff = new Map<string, Promise<void>>()
     const inflightTodo = new Map<string, Promise<void>>()
@@ -220,6 +226,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       cursor: {} as Record<string, string | undefined>,
       complete: {} as Record<string, boolean>,
       loading: {} as Record<string, boolean>,
+      failed: {} as Record<string, { before?: string; limit: number; message: string } | undefined>,
     })
 
     const getSession = (sessionID: string) => {
@@ -289,6 +296,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
             delete draft.cursor[key]
             delete draft.complete[key]
             delete draft.loading[key]
+            delete draft.failed[key]
           }
         }),
       )
@@ -312,9 +320,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       // LRU 驱逐同样不能删 busy session 的缓存(streaming 中被驱逐会出现与
       // trim cleanup 相同的 InsightTurn 清空问题),此处传入 preserve 保护。
       const [store] = globalSync.child(directory, { bootstrap: false })
-      const preserve = Object.keys(store.session_status).filter(
-        (sid) => store.session_status[sid]?.type === "busy",
-      )
+      const preserve = Object.keys(store.session_status).filter((sid) => store.session_status[sid]?.type === "busy")
       const stale = pickSessionCacheEvictions({
         seen: seenFor(directory),
         keep: sessionID,
@@ -330,10 +336,16 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       limit: number
       before?: string
     }) => {
-      const messages = await retry(() =>
-        input.client.session.messages({ sessionID: input.sessionID, limit: input.limit, before: input.before }),
-      )
-      const items = (messages.data ?? []).filter((x) => !!x?.info?.id)
+      const messages = await retry(async () => {
+        const result = await input.client.session.messages({
+          sessionID: input.sessionID,
+          limit: input.limit,
+          before: input.before,
+        })
+        requireMessagePage(result, input.sessionID)
+        return result
+      })
+      const items = requireMessagePage(messages, input.sessionID).filter((x) => !!x?.info?.id)
       const session = items.map((x) => clean(x.info)).sort((a, b) => cmp(a.id, b.id))
       const part = items.map((message) => ({ id: message.info.id, part: sortParts(message.parts) }))
       const cursor = messages.response.headers.get("x-next-cursor") ?? undefined
@@ -376,6 +388,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
             busy,
           })
           batch(() => {
+            setMeta("failed", key, undefined)
             input.setStore("message", input.sessionID, reconcile(message, { key: "id" }))
             // Fix 3: busy session 期间不整体替换 parts,改为 merge:
             // 保留本地更长的 delta 累积文本,避免服务端快照(可能落后于 streaming)覆盖
@@ -419,6 +432,16 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
             })
           })
         })
+        .catch((error: unknown) => {
+          if (tracked(input.directory, input.sessionID)) {
+            setMeta("failed", key, {
+              before: input.before,
+              limit: input.limit,
+              message: error instanceof Error ? error.message : "Message request failed",
+            })
+          }
+          throw error
+        })
         .finally(() => {
           setMeta(
             produce((draft) => {
@@ -454,60 +477,65 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
         })
       }
 
-      return runInflight(inflight, key, async () => {
-        const pending = getSessionPrefetchPromise(directory, sessionID)
-        if (pending) {
-          await pending
-          const seeded = getSessionPrefetch(directory, sessionID)
-          if (seeded && store.message[sessionID] !== undefined && meta.limit[key] === undefined) {
-            batch(() => {
-              setMeta("limit", key, seeded.limit)
-              setMeta("cursor", key, seeded.cursor)
-              setMeta("complete", key, seeded.complete)
-              setMeta("loading", key, false)
-            })
+      return runInflight(
+        inflight,
+        key,
+        async () => {
+          const pending = getSessionPrefetchPromise(directory, sessionID)
+          if (pending) {
+            await pending
+            const seeded = getSessionPrefetch(directory, sessionID)
+            if (seeded && store.message[sessionID] !== undefined && meta.limit[key] === undefined) {
+              batch(() => {
+                setMeta("limit", key, seeded.limit)
+                setMeta("cursor", key, seeded.cursor)
+                setMeta("complete", key, seeded.complete)
+                setMeta("loading", key, false)
+              })
+            }
           }
-        }
 
-        const hasSession = Binary.search(store.session, sessionID, (s) => s.id).found
-        const cached = store.message[sessionID] !== undefined && meta.limit[key] !== undefined
-        if (cached && hasSession && !opts?.force) return
+          const hasSession = Binary.search(store.session, sessionID, (s) => s.id).found
+          const cached = store.message[sessionID] !== undefined && meta.limit[key] !== undefined
+          if (cached && hasSession && !opts?.force) return
 
-        // meta.limit 是上次 loadMessages 的快照,SSE 增长不更新它;
-        const limit = Math.max(meta.limit[key] ?? 0, initialMessagePageSize)
-        const sessionReq =
-          hasSession && !opts?.force
-            ? Promise.resolve()
-            : retry(() => client.session.get({ sessionID })).then((session) => {
-                if (!tracked(directory, sessionID)) return
-                const data = session.data
-                if (!data) return
-                setStore(
-                  "session",
-                  produce((draft) => {
-                    const match = Binary.search(draft, sessionID, (s) => s.id)
-                    if (match.found) {
-                      draft[match.index] = data
-                      return
-                    }
-                    draft.splice(match.index, 0, data)
-                  }),
-                )
-              })
+          // meta.limit 是上次 loadMessages 的快照,SSE 增长不更新它;
+          const limit = Math.max(meta.limit[key] ?? 0, initialMessagePageSize)
+          const sessionReq =
+            hasSession && !opts?.force
+              ? Promise.resolve()
+              : retry(() => client.session.get({ sessionID })).then((session) => {
+                  if (!tracked(directory, sessionID)) return
+                  const data = session.data
+                  if (!data) return
+                  setStore(
+                    "session",
+                    produce((draft) => {
+                      const match = Binary.search(draft, sessionID, (s) => s.id)
+                      if (match.found) {
+                        draft[match.index] = data
+                        return
+                      }
+                      draft.splice(match.index, 0, data)
+                    }),
+                  )
+                })
 
-        const messagesReq =
-          cached && !opts?.force
-            ? Promise.resolve()
-            : loadMessages({
-                directory,
-                client,
-                setStore,
-                sessionID,
-                limit,
-              })
+          const messagesReq =
+            cached && !opts?.force
+              ? Promise.resolve()
+              : loadMessages({
+                  directory,
+                  client,
+                  setStore,
+                  sessionID,
+                  limit,
+                })
 
-        await Promise.all([sessionReq, messagesReq])
-      }, opts)
+          await Promise.all([sessionReq, messagesReq])
+        },
+        opts,
+      )
     }
 
     // SSE 重连(server.connected)后补拉已加载会话:断连窗口内的事件不会重放,
@@ -628,6 +656,25 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
           )
         },
         history: {
+          error(sessionID: string) {
+            return meta.failed[keyFor(sdk.directory, sessionID)]?.message
+          },
+          async retry(sessionID: string) {
+            const directory = sdk.directory
+            const failed = meta.failed[keyFor(directory, sessionID)]
+            if (!failed) return
+            const [, setStore] = globalSync.child(directory)
+            touch(directory, setStore, sessionID)
+            await loadMessages({
+              directory,
+              client: sdk.client,
+              setStore,
+              sessionID,
+              limit: failed.limit,
+              before: failed.before,
+              mode: failed.before ? "prepend" : "replace",
+            })
+          },
           more(sessionID: string) {
             const store = current()[0]
             const key = keyFor(sdk.directory, sessionID)

@@ -278,6 +278,7 @@ function makeHttp(mcpLayer: Layer.Layer<MCP.Service> = mcp) {
 const it = testEffect(makeHttp())
 const itMcp = testEffect(makeHttp(mcpWithTools))
 const itMcpCollide = testEffect(makeHttp(mcpColliding))
+const itMcpResource = testEffect(makeHttp(MCP.defaultLayer))
 const unix = process.platform !== "win32" ? it.live : it.live.skip
 
 // Config that registers a custom "test" provider with a "test-model" model
@@ -338,6 +339,53 @@ function providerCfg(url: string) {
     },
   }
 }
+
+itMcpResource.live("real MCP resource image bytes become asset-backed prompt Parts", () => Effect.gen(function* () {
+  const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL1sAAAAASUVORK5CYII="
+  const server = yield* Effect.acquireRelease(Effect.sync(() => Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(request) {
+      if (request.method !== "POST") return new Response(null, { status: 405 })
+      const body = await request.json() as { id?: number | string; method: string; params?: { protocolVersion?: string } }
+      if (body.id === undefined) return new Response(null, { status: 202 })
+      const response = (result: unknown) => Response.json({ jsonrpc: "2.0", id: body.id, result })
+      if (body.method === "initialize") return response({ protocolVersion: body.params?.protocolVersion ?? "2024-11-05", capabilities: { resources: {}, tools: {} }, serverInfo: { name: "attachment-fixture", version: "1" } })
+      if (body.method === "resources/list") return response({ resources: [{ uri: "fixture://image", name: "image.png", mimeType: "image/png" }] })
+      if (body.method === "resources/read") return response({ contents: [{ uri: "fixture://image", mimeType: "image/png", blob: image }] })
+      if (body.method === "tools/list") return response({ tools: [{ name: "picture", description: "Return image", inputSchema: { type: "object", properties: {} } }] })
+      if (body.method === "tools/call") return response({ content: [{ type: "image", mimeType: "image/png", data: image }] })
+      return response({ tools: [] })
+    },
+  })), (server) => Effect.sync(() => server.stop(true)))
+  yield* provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const mcp = yield* MCP.Service
+    yield* mcp.connect("fixture")
+    expect((yield* mcp.status()).fixture).toMatchObject({ status: "connected" })
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const chat = yield* sessions.create({ permission: [{ permission: "*", pattern: "*", action: "allow" }] })
+    yield* prompt.prompt({ sessionID: chat.id, agent: "build", model: ref, noReply: true,
+      parts: [{ type: "file", mime: "image/png", filename: "image.png", url: "fixture://image", source: { type: "resource", clientName: "fixture", uri: "fixture://image", text: { value: "image", start: 0, end: 5 } } }],
+    })
+    const messages = yield* sessions.messages({ sessionID: chat.id })
+    const files = messages.flatMap((message) => message.parts).filter((part) => part.type === "file")
+    expect(files).toHaveLength(1)
+    expect(files[0]!.url).toMatch(/^asset:\/\/ast_[a-f0-9]{64}$/)
+    expect(files[0]!.source).toMatchObject({ type: "resource", uri: "fixture://image" })
+    expect(JSON.stringify(messages)).not.toContain(image)
+    yield* llm.toolMatch((hit) => JSON.stringify(hit.body.tools ?? []).includes("fixture_picture"), "fixture_picture", {})
+    yield* llm.textMatch((hit) => JSON.stringify(hit.body.tools ?? []).includes("fixture_picture"), "Image received")
+    yield* prompt.loop({ sessionID: chat.id })
+    const finalMessages = yield* sessions.messages({ sessionID: chat.id })
+    const completed = finalMessages.flatMap((message) => message.parts).find((part) => part.type === "tool" && part.tool === "fixture_picture")
+    expect(completed?.type === "tool" && completed.state.status).toBe("completed")
+    if (completed?.type !== "tool" || completed.state.status !== "completed") throw new Error("Missing MCP picture result")
+    expect(completed.state.attachments).toHaveLength(1)
+    expect(completed.state.attachments![0]!.url).toMatch(/^asset:\/\/ast_[a-f0-9]{64}$/)
+    expect(JSON.stringify(completed)).not.toContain(image)
+    expect(finalMessages.flatMap((message) => message.parts).some((part) => part.type === "text" && part.text.includes("Image received"))).toBe(true)
+  }), { git: true, config: (url) => ({ ...providerCfg(url), mcp: { fixture: { type: "remote", url: server.url.href, oauth: false } } }) })
+}), 30_000)
 
 const user = Effect.fn("test.user")(function* (sessionID: SessionID, text: string) {
   const session = yield* Session.Service
@@ -457,6 +505,32 @@ it.live("loop calls LLM and returns assistant message", () =>
     }),
     { git: true, config: providerCfg },
   ),
+)
+
+it.live("asset-backed images reach the model request without reverting persisted Parts to base64", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const chat = yield* sessions.create({ title: "Image attachment" })
+    const url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL1sAAAAASUVORK5CYII="
+    yield* prompt.prompt({ sessionID: chat.id, agent: "build", model: ref, noReply: true,
+      parts: [{ type: "text", text: "Describe both images" }, ...["one.png", "two.png"].map((filename) => ({ type: "file" as const, filename, mime: "image/png", url }))],
+    })
+    yield* llm.text("Two images received")
+    yield* prompt.loop({ sessionID: chat.id })
+    const hits = yield* llm.hits
+    const request = JSON.stringify(hits.at(-1)?.body)
+    expect(request).toContain("image_url")
+    expect(request).toContain(url)
+    expect(request).not.toContain("asset://")
+    const messages = yield* sessions.messages({ sessionID: chat.id })
+    const files = messages.flatMap((message) => message.parts).filter((part) => part.type === "file")
+    expect(files).toHaveLength(2)
+    expect(files.every((file) => file.url.startsWith("asset://") && !!file.assetID)).toBe(true)
+  }), { git: true, config: (url) => {
+    const config = providerCfg(url)
+    return { ...config, provider: { ...config.provider, test: { ...config.provider.test, models: { ...config.provider.test.models, "test-model": { ...config.provider.test.models["test-model"], attachment: true, modalities: { input: ["text", "image"], output: ["text"] } } } } } }
+  } }),
 )
 
 it.live("prompt emits v2 prompted and synthetic events", () =>
@@ -926,7 +1000,8 @@ it.live(
           const end = Date.now() + 5_000
           while (Date.now() < end) {
             const msgs = await Effect.runPromise(MessageV2.filterCompactedEffect(chat.id))
-            const assistant = msgs.findLast((item) => item.info.role === "assistant" && item.info.agent === "build")
+            // Legacy "build" is resolved to the Octo agent name before persisting assistant messages.
+            const assistant = msgs.findLast((item) => item.info.role === "assistant" && item.info.agent === "octo_ai")
             const tool = assistant?.parts.find(
               (part): part is MessageV2.ToolPart => part.type === "tool" && part.tool === "task",
             )
@@ -2315,7 +2390,9 @@ it.live(
             const err = Cause.squash(exit.cause)
             expect(NamedError.Unknown.isInstance(err)).toBe(true)
             if (NamedError.Unknown.isInstance(err)) {
-              expect(err.data.message).toContain("build")
+              const resolved = yield* AgentSvc.Service.use((agents) => agents.get("build"))
+              expect(resolved?.name).toBe("octo_ai")
+              expect(err.data.message).toContain(resolved!.name)
             }
           }
         }),

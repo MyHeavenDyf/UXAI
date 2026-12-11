@@ -74,6 +74,7 @@ import { tuiHandlers } from "./handlers/tui"
 import { v2Handlers } from "./handlers/v2"
 import { workspaceHandlers } from "./handlers/workspace"
 import { studioHandlers } from "./handlers/studio"
+import { attachmentHandlers } from "./handlers/attachment"
 import { studioGlobalHandlers } from "./handlers/studio-global"
 import { insightHandlers } from "./handlers/insight"
 import { workspaceUpgradeHandlers } from "./handlers/workspace-upgrade"
@@ -142,6 +143,7 @@ const instanceApiRoutes = HttpApiBuilder.layer(InstanceHttpApi).pipe(
     tuiHandlers,
     workspaceHandlers,
     studioHandlers,
+    attachmentHandlers,
     insightHandlers,
     workspaceUpgradeHandlers,
   ]),

@@ -1,4 +1,6 @@
 import "./octo-tokens.css"
+import { useAttachmentContent } from "@/hooks/use-attachment-content"
+import { MessageHistoryStatus } from "@/components/message-history-status"
 import type { Message, Part, Session, SessionStatus, UserMessage } from "@opencode-ai/sdk/v2/client"
 import { DataProvider } from "@opencode-ai/ui/context/data"
 import { unwrapMetaTool } from "@opencode-ai/ui/message-part"
@@ -258,6 +260,7 @@ function InsightContent() {
   const navigate = useNavigate()
   const sdk = useSDK()
   const sync = useSync()
+  const attachmentContent = useAttachmentContent()
   const routeSession = createMemo(() => (routeParams.id ? sync.session.get(routeParams.id) : undefined))
   const isChildSession = createMemo(() => !!routeSession()?.parentID)
   const activeSessionID = createMemo(() => (isChildSession() ? undefined : routeSession()?.id))
@@ -2821,7 +2824,7 @@ function InsightContent() {
   // (session-load.ts `roots: true`),子会话仅当轮 SSE session.created 才进 store —— 刷新或重开后回看
   // 历史 turn,子会话查不到 → 判定返回 false → 当成根会话放行。别改回那种依赖 store 的写法。
   return (
-    <DataProvider data={sync.data} directory={projectDir() || ""}>
+    <DataProvider data={sync.data} directory={projectDir() || ""} attachmentContent={attachmentContent}>
       <div class="size-full flex overflow-hidden relative">
         {/* 左侧会话栏(SPEC-INS-010 §11:侧栏归 insight,单独第一列,不混入对话↔面板的 flex) */}
         {/* top 槽注入 UXAI 自家的项目/产品切换器(走 ProjectInfo → DialogProjectOnboarding,
@@ -3061,6 +3064,7 @@ function InsightContent() {
                     class="py-3 flex flex-col gap-0 w-full mx-auto"
                     style={{ "max-width": "800px" }}
                   >
+                    <MessageHistoryStatus sessionID={params.id ?? ""} />
                     <For each={userMessageIDs()}>
                       {(msgID) => (
                         <InsightTurn

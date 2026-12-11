@@ -1,0 +1,211 @@
+# 统一附件资产管理改造进度
+
+## 基线与数据保护
+
+- 任务书：`统一附件资产管理与历史数据兼容改造.md`，保留原文。
+- 开发分支：`fix/attachment-asset-compat2`。
+- 基线：`85f6ccfd36da7a7254f78cf7ce1ce45786eb32f1`，已将本地 dev 快进到此 origin/dev。
+- 首次 fetch 成功；后续远程复核遇到 curl 52 空响应、curl 28 连接超时，仍需再次确认远程没有更新。
+- 开始恢复 Goal 时工作区只有未跟踪的 docs/goal；没有覆盖、丢弃或 stash 用户修改。
+- 不访问或修改真实历史数据库；所有复现使用临时 fixture。
+
+## 阶段 Gate
+
+| 阶段 | 状态 | 证据与剩余工作 |
+| --- | --- | --- |
+| P0 | 进行中 | 已读任务书与仓库规则；梳理数据流及构造 HTTP 回归 fixture |
+| P1 | 未完成 | 分页、异常隔离及客户端重试待实现验证 |
+| P2 | 未完成 | 资产存储、元数据、引用、授权 API 待实现 |
+| P3 | 未完成 | 新消息入口及模型上下文解析待实现 |
+| P4 | 未完成 | 渐进迁移、持久状态、回滚待实现 |
+| P5 | 未完成 | UI、Portable V1/V2、能力协商待实现 |
+| P6 | 未完成 | Studio/MCP、引用与 GC 待实现 |
+| P7 | 未完成 | 全量测试、类型、构建、性能、跨平台与回滚待验证 |
+
+## 初步观察（尚不作为根因结论）
+
+- `session/prompt.ts`：本地图片和 MCP image/resource blob 均构造 Data URL。
+- `session/message-v2.ts`：hydrate 直接组装持久化 Part；模型转换读取 Data URL。
+- Effect session messages：有后续游标时返回 raw JSON，无后续游标时返回 schema 编码对象；两条序列化路径需要对照验证。
+- `session/portable.ts`：现为 version 1，已有 manifest/files/blob 机制，应扩展复用。
+- `packages/core/src/global.ts`：数据目录现为 XDG opencode，附件路径设计不得移动原数据库。
+
+## 验收纪律
+
+没有执行的测试不记为通过。原故障 Session 位于另一台机器的路径，需用合成数据验证，并将真实环境验收保持为未完成。Goal 仅在任务书全部强制 Gate 有证据后标记完成。
+
+## 第一轮实现与验证
+
+- 远程复核：HTTP/1.1 fetch 已成功，核对 HEAD 与 origin/dev。
+- 已证实：仅 400KB Data URL 不会触发 16/17 边界错误（16、17、limit=0 均 200）。
+- 已证实：17 条 fixture 中含负数 assistant tokens 时最后一页 HTTP 400；修复前测试失败于 status=400。
+- 修复：历史 assistant/step-finish token 异常只修正读取投影并记录上下文与异常数值，不覆写原始数据库。
+- 客户端修复：SDK错误、非2xx及非数组payload必须抛错，防止失败结果写为消息空列表。
+- OpenCode 回归：Bun 1.3.13，53通过/0失败，140断言（session-messages + messages-pagination）。
+- App 回归：14通过/0失败，29断言（message-page + optimistic/pagination）；App typecheck通过。
+- OpenCode typecheck通过。
+- 首轮运行遭遇沙箱 FSEvents 初始化失败，随后使用现有 OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER=true 禁用无关文件监听运行，断言实际执行通过；不将首次失败计作通过。
+- P2 blob store 开发中；P0/P1 尚有异常Part隔离、错误UI和800条分页等未完成，不视为阶段Gate通过。
+
+## 第二轮：P2 基础层
+
+- 新增独立 Blob Store：SHA256资产ID和分片key、原子临时写、fsync、内容去重、跨实例并发、输入快照、完整性校验、大小限制、路径和symlink防护。
+- 新增严格 Data URL 解码：限制解码前尺寸、校验Base64规范编码、PNG/JPEG签名检查。其他MIME的完整内容探测仍需扩充。
+- 按仓库命令生成 `20261211051925_attachment_assets` 数据库迁移，含资产表、引用表、外键和索引，不迁移数据库路径。
+- 迁移测试使用真实临时磁盘数据库，重复升级保留历史消息原文，并拒绝无效引用。测试初次遗漏生产环境启用的 foreign_keys pragma，已对齐生产设置后验证，保留外键断言。
+- Bun 1.3.13：test/attachment 共9通过、0失败、41断言。
+- 尚未完成：全局附件路径、Manager与引用事务、授权API、缩略图/Range、入口接入及后续阶段；本轮不代表P2 Gate完成。
+
+## 第三轮：资产管理与引用
+
+- Manager已实现 ingest、reference、按session引用读取。先完整验证Blob，再插入元数据；数据库失败只留下可恢复孤儿，不发布引用。
+- 引用事务校验Part、Message与Session关系，重复引用幂等；读取要求ready资产及匹配session引用。
+- 真实SQLite和磁盘测试验证10并发ingest复用元数据、未授权session拒绝读取、无效Part拒绝引用、删除会话释放引用且保留资产。
+- test/attachment目前12通过、0失败，53断言。
+- 尚未完成HTTP授权边界：Manager为内部接口，reference不能直接暴露给任意客户端；需在route层验证当前workspace/session及上传授权。
+- P1分页UI和800条分页回归并行进行；其他未完成Gate继续保留。
+
+## 第四轮：分页UI、路径和引用解析
+
+- Octo首屏50条/历史150条；Make与Insight加入加载历史、错误提示、原页重试，失败保留消息与游标。
+- 800条真实SQLite分页回归包含相同时间戳跨页、无重复遗漏及游标终止。
+- 附件路径统一由attachmentRoot解析：macOS Application Support、Windows LocalAppData、Linux XDG/default，支持OCTO_ATTACHMENT_DIR绝对路径及桌面fallback XDG隔离，不改变数据库路径。
+- FilePart与输入schema增加可选assetID。新增ingest/模型请求解析函数，验证原Part不被修改，尚未接入生产持久化与模型链路，不能视为P3完成。
+- 后端attachment+pagination合跑61通过、0失败、197断言。
+- UI测试需要--conditions=browser；不带该条件时Solid服务端解析报client-only错误，不能记为断言通过。
+- SDK生成首次默认环境因WAL checkpoint失败退出；随后使用独立临时XDG目录成功生成，后续所有生成均使用隔离目录。
+- 内容HTTP API正并行实现与测试。所有未通过Gate保持未完成。
+
+## 第五轮：内容HTTP与生产写入入口
+
+- Hono/Effect新增GET/HEAD内容接口，project/directory/session/reference授权，ETag/304、Range206/416、If-Range、nosniff。真实HTTP+响应测试3通过38断言。当前完整Buffer读取，尚未流式/thumbnail/upload，P2 Gate仍未完成。
+- SyncEvent新写入Part事件先ingest二进制，事件及Part保存asset引用；projector事务内更新引用，避免Part已写但引用未建立。Tool completed附件采用同一入口。
+- 模型转换在请求副本解析资产引用，保持持久化Part不变。FilePart和输入schema新增可选assetID并重生成SDK。
+- 历史400KB fixture改为直接插入旧格式数据库，继续验证旧消息读取；它不应调用新版上传校验。保留原有全部读取断言。
+- attachment/历史HTTP/model转换合跑51通过0失败145断言；新增持久化引用断言与内容API合跑6通过0失败58断言。
+- UI资产预览适配尚在进行。Fork/import/事件重放的跨session资产授权、历史迁移、Portable V2、GC以及新入口完整扫描均仍待完成，不能认定P3或后续阶段完成。
+
+## 第六轮：跨会话写入授权与Fork
+
+- 发现直接提交已知assetID可建立其他会话引用的风险；新引用输入必须先通过本会话已有引用/上传授权验证。
+- 新增attachment_upload会话授权表和迁移，原始数据ingest后建立授权，删除会话时级联释放。Fork先验证来源会话读取授权，再授予目标会话访问权，复用同一Blob。
+- 回归覆盖跨会话引用拒绝及Fork共享资产，manager测试3通过0失败22断言。
+- 并行代理因账户用量限制中断，已保留其尚未提交的UI与历史迁移草稿。Portable代理未产出实现；这些仍为未验收工作，不能报告完成。
+
+## 第七轮：历史迁移与回滚核心
+
+- 接手中断草稿，实现持久化迁移原文、迁移结果、状态、错误及游标；显式runBatch/pause/resume/retry/rollback接口。
+- 选择器只扫描File/Tool附件字段，排除失败及已回滚记录，避免文本中出现data:造成反复扫描或优先会话被失败记录堵住。
+- 迁移先写文件再事务更新Part与引用；并发修改原Part时拒绝覆盖。
+- 真实临时数据库：22条旧附件、1条非法；20+2分批，重新构造实例继续、失败隔离、幂等、暂停、重试、原文回滚均执行。故意损坏Blob后仍可从保留原文安全回滚。
+- test/attachment：14通过0失败80断言。
+- 尚未启用生产后台自动迁移；并发跨worker互斥、file://旧路径、迁移总数统计、WAL一致备份/整库降级仍需实现，P4 Gate仍未完成。
+
+## 第八轮：附件UI鉴权与资源清理
+
+- 接手中断的UI改动：DataProvider注入鉴权读取回调，Octo各入口提供当前server凭据和directory；公共消息及Make/Insight缩略图通过Blob URL展示asset引用，失败显示占位。
+- 新增loadAttachmentURL生命周期处理：AbortController、迟到响应隔离、revokeObjectURL，保留旧Data URL兼容。
+- 真实HTTP集成覆盖Basic凭据、session授权、directory编码、404及非法asset引用；测试服务器显式处理浏览器CORS预检，修正HappyDOM Response不适用于Bun.serve的测试环境问题。最终1测试8断言通过。
+- UI资源清理/文件类型测试6通过0失败14断言；App与UI类型检查通过。
+- 尚未完成：所有视频/音频/工具产物预览入口的全局覆盖，缩略图缓存、文件下载、Portable兼容；P5 Gate仍未完成。
+
+## 第九轮：Portable V2资产打包
+
+- manifest接受V1/V2，默认新导出V2；资产元数据与blobs/<sha256>打包，同资产去重。
+- readBundle在创建会话前验证assetID/hash/blob路径/大小/完整性和重复ID；导入使用校验后的Blob建立本地资产与目标会话授权，再写Part。
+- 增加显式compatibility:"v1"导出参数并同步Hono/Effect/SDK，将资产恢复为Data URL供旧客户端读取。新版普通消息API不走该降级路径。
+- 新增真实往返测试：V2去重、V1降级、两者导入、篡改Blob拒绝，1通过8断言。
+- 首轮完整Portable文件75测试：68通过7失败（本机HTTP监听被沙箱阻止）；授权本机监听后完整重跑正在进行，不将失败标为通过。
+- OpenCode类型检查通过，SDK使用临时隔离XDG目录重生成成功。
+- 尚未完成分享预览服务的真实V2验收、客户端能力协商、旧客户端升级降级保护及全量跨平台分享验收，P5 Gate仍未完成。
+- 完整Portable重跑结果：75通过0失败，101.48秒；日志 `/private/tmp/octo-portable-compat-test.log`。保留首次环境失败记录。
+
+## 第十轮：后台迁移生命周期
+
+- 生产bootstrap创建InstanceState管理的迁移worker，启动延迟1秒、每5秒最多一批，不等待全库扫描完成。
+- worker按实例作用域自动中断；批处理传递AbortSignal，事务提交前检查关闭/取消，未完成文件写入只可能留下可恢复孤儿。
+- 使用仓库现有Flock，以数据库路径为key对跨进程/跨实例批次串行化，保持每次20条及既有字节预算。
+- 普通测试默认禁用自动worker以免修改fixture，后台行为另用真实作用域测试显式启动；验证异步迁移和scope关闭后停止。worker+legacy测试2通过0失败12断言。
+- 尚未完成当前会话优先调度、file://历史路径、统计管理接口、整库WAL备份/降级保护；P4仍不视为完成。
+
+## 第十一轮：二进制上传与异常Part隔离
+
+- Hono/Effect新增POST /attachment/upload，application/octet-stream正文，sessionID+mime查询参数；验证当前project/directory/session后写二进制并授予会话访问权，返回asset引用。SDK已隔离重生成。
+- Manager增加ingestBytes，避免上传必须先转Base64。Data URL仍是旧格式及模型兼容路径，不写入新Part正文。
+- 上传HTTP回归覆盖二进制往返、重复上传复用assetID、错误PNG拒绝、未知session拒绝；attachment+内容接口合跑18通过0失败127断言。
+- 历史Part读取增加Schema校验；非法Part日志包含session/message/part和字段路径，返回明确占位，不覆盖原始数据库。同页正常消息全部保留。
+- 历史HTTP+分页合跑55通过0失败164断言；OpenCode类型检查通过。
+- 尚需：上传传输层提前限流/流式写入、MIME更多格式检测、客户端切换上传接口、服务端存储失败与输入错误状态细分；当前仍未满足完整P2/P3 Gate。
+
+## 第十二轮：可恢复GC核心
+
+- 新增GC默认dry-run，以资产年龄、引用表、近期上传授权和实际Part JSON联合判断；不依赖ref_count。实际文件仍被Part引用但索引缺失时也保护。
+- 执行模式在immediate事务中预留pending状态，二次检查引用，将managed Blob移入migration/quarantine；不永久删除原始字节，支持恢复。
+- 增加pending状态中断恢复，校验原位置或隔离区Blob后恢复ready；失败逐条返回原因而不删除数据。
+- grant操作改为事务并检查ready，防GC预留后建立新的上传授权。
+- GC与store测试7通过0失败38断言；初次typecheck暴露Node驱动run返回void，与Bun不同，已改用RETURNING跨驱动写法后重验。
+- 尚未完成：手动管理入口、无元数据孤儿扫描、自动回收策略、Studio Provider统一、GC与上传的进程级故障注入/跨平台完整验证，P6 Gate仍未完成。
+
+## 第十三轮：历史本地文件与优先迁移
+
+- 迁移扫描支持File/Tool中的本地二进制file://引用；text/plain本地路径仍按既有文本引用语义保留。
+- 文件读取拒绝远程主机、URL参数/fragment、符号链接和非普通文件，按打开句柄stat限大小，固定长度读取并检查读期间变化。原始文件不移动、不删除。
+- 成功文件写成asset引用；缺失文件保留原URL并记录ENOENT，不阻断其他附件。迁移与本地文件回归2通过18断言；含worker合跑3通过21断言。
+- 消息分页触发当前session优先迁移；worker优先批次清空后再全库扫描，切换会话时旧批次完成不会清除新优先级。
+- 普通新写入的file://不统一强制读取：Portable恢复消息早于恢复文件，贸然在该入口读会破坏导入；本轮仅在历史迁移显式启用localFiles，生产Prompt既有读取流程保持。后续仍需完成所有新本地二进制入口的直接存储接入。
+- OpenCode类型检查通过。历史缺失文件的UI提示、批次字节统计纳入本地文件实际大小、迁移统计接口和跨平台UNC策略仍需补齐，P4/P7未完成。
+
+## 第十四轮：跨模块回归与同步事件修复
+
+- 广泛回归首次沙箱监听失败后授权重跑，暴露63失败：SyncEvent对所有事件无条件包装Promise破坏V2同步执行器，产生AsyncFiberError。现仅对含Data URL/asset引用的File或Tool附件进行异步处理，普通事件保留同步路径。
+- 修复后Prompt/model/Studio history/Portable Studio合跑132通过2失败；两项失败为上游测试按旧名build查找持久化Agent/可用名称，而现有Agent实现始终映射build→octo_ai（agent.ts既有逻辑）。尝试显式build配置不能绕过该映射，已撤回该fixture改动。
+- 测试按真实别名校验octo_ai，任务运行metadata各字段断言全部保留；错误清单测试同时断言实际别名解析结果。两项及新增图片测试合跑3通过0失败12断言。
+- 新增真实HTTP模型适配集成：两张有效PNG以asset引用存储，实际OpenAI-compatible请求包含图片Data URL而不含asset://；模型调用后数据库读取仍为asset引用。该测试通过5断言。
+- OpenCode类型检查通过。尚未完成所有供应商/真实外部模型、MCP全量及性能验收；未将本轮记作最终验收。
+- 临时日志：/private/tmp/octo-attachment-cross-module-approved.log（失败证据）、octo-attachment-cross-module-fixed.log（132/2）、octo-attachment-prompt-focused.log（3/0）。
+
+## 第十五轮：可重复性能基准
+
+- 新增100/800/3000消息的真实SQLite基准，各25样本P50/P95，游标完整性逐条校验；本地50条读取P95为0.73～1.26ms。
+- 新增100MiB文件完整校验与去重，及100次2.6MB真实PNG并发上传（并发10）基准；没有额外活动Blob和临时文件。
+- 写入校验改为分块SHA256，减少整份临时/目标文件的读取Buffer。内存仍偏高，未宣称性能验收完成。
+- 性能+store测试9通过0失败；详细机器、耗时、样本数、响应大小、磁盘及内存限制见attachment-performance-report.md。
+- 端到端UI、视频、缩略图、多不同附件、完整峰值及Windows/Linux性能仍待验收。
+
+## 第十六轮：真实MCP资源与工具附件
+
+- 发现MCP Resource blob原来只产生Binary content文字，未把内容作为附件传入。现转为File Part并保留ResourceSource URI，经统一ingest存为asset引用；不再重复添加原始不透明URI文件。
+- 新增真实MCP Streamable HTTP协议服务器与Prompt集成，覆盖connect、resources/read、tools/list、tools/call，验证Resource图片与Tool图片均持久化为资产引用，工具结果后对话完成。
+- 测试初次未显式建立MCP连接，已修正；后续工具响应被中文标题请求消耗，通过对实际含工具声明的模型请求匹配测试响应解决，未修改生产标题行为或降低附件断言。
+- 最终真实MCP集成1通过0失败10断言；日志/private/tmp/octo-mcp-resource-tool-attachment.log；OpenCode类型检查通过。
+- MCP audio内容也纳入统一附件入口（此前只处理image），实际音频codec/供应商兼容尚未验收。
+- Studio Provider/历史资源所有权、音视频全量回归、MCP执行重放与跨版本协议仍待完成，P6 Gate不宣称通过。
+
+## 第十七轮：维护CLI与WAL一致备份
+
+- 新增attachment CLI：status/migrate/pause/resume/retry/rollback/gc/recover/restore/integrity/backup，实际CLI已在隔离XDG和内存数据库中执行status成功。
+- status显示实际数据库/资产路径、持久状态、Part分组统计和最多100条失败原因，不输出原始Base64。GC默认dry-run，仅--apply进入隔离执行。
+- 备份通过SQLite VACUUM INTO创建一致快照并验证integrity_check；私有临时目录+0600权限，原子发布且拒绝覆盖输出。首次预建空文件方案在本SQLite版本失败，已改为私有临时目录生成并重验。
+- 真实磁盘WAL测试覆盖已提交内容、快照完整性及重复备份不覆盖；维护状态/必填参数测试共2通过0失败13断言。OpenCode类型检查通过。
+- 操作说明见attachment-operations.md。整库自动降级、完整Blob灾备和三平台发布演练未完成，不认为P4/P7 Gate通过。
+
+## 第十八轮：Studio 跨会话生命周期保护
+
+- GC 增加 Studio 历史原图/缩略图与生成任务输入/结果的实际引用检查。历史表独立于会话存在，删除会话后仍保护历史媒体；删除历史后才进入延迟隔离回收。
+- 新增真实数据库测试，覆盖任务尚未物化的输入/结果、删除会话后的原图和预览、删除历史后的释放与隔离恢复。GC 测试共2通过0失败23断言。
+- 这一步修复回收安全边界；Studio Provider 元数据统一、资产内容读取授权和前端展示接入仍需完成，不宣称P6 Gate通过。
+
+## 第十九轮：上传读取阶段限流与错误分类
+
+- Hono 与 Effect 上传共用按块计数的请求体读取；Effect 使用 handleRaw，避免框架先将整个请求体解析为内存数组。Content-Length 超限提前拒绝，缺失/虚报长度仍按实际字节限100MiB并取消源流。
+- 长度不符、流失败、中止与无效MIME返回400；文件写入或授权失败返回500。空PNG/JPEG不再被当作有效图片，空通用二进制仍可上传。
+- 两套路由真实集成覆盖超限请求、幂等上传、会话隔离、真实磁盘目录故障与内容读取；另覆盖分块超限时停止继续读取/取消、精确边界和中止。测试7通过0失败89断言，类型检查通过。
+- 首次受限环境集成触发macOS FSEvents错误；在允许文件监听的环境重跑通过。上传仍有有界内存缓冲，流式落盘及客户端全部上传入口替换未完成，不宣称P2/P3/P7 Gate通过。
+
+## 第二十轮：校验后分块下载与回收重传修复
+
+- 下载改为在同一个只读文件句柄上按64KiB校验SHA256，再按64KiB响应；拒绝符号链接/替换的inode，保留Range/HEAD/ETag行为。取消、空文件、HEAD/304/416及读错误均关闭句柄，不再为HTTP响应读取/复制整份Blob。
+- 回归发现GC隔离后的同内容重新上传会因旧failed元数据而失败。现校验上传后恢复ready，并通过与GC相同的跨进程锁协调落盘和隔离；进入锁等待前复制调用方字节，避免外部修改。
+- 新增真实文件句柄测试（校验后路径被隔离仍读取正确字节、范围、取消、缺失/损坏/符号链接）及两种启动顺序下GC/上传并发测试。Store/Manager/GC/两套路由合跑18通过0失败173断言；类型检查通过。
+- 单独100MiB流式读取基准通过：校验275.85ms，总763.41ms，块上限65,536B，采样RSS增长4,321,280B。报告明确为store层采样，不作为完整HTTP/UI或进程绝对峰值验收。
+- 剩余完整上传流式落盘、Studio统一展示、迁移/降级和三平台Gate仍未完成。

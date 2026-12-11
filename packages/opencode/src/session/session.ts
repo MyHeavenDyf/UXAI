@@ -1,4 +1,6 @@
 import { Slug } from "@opencode-ai/core/util/slug"
+import { createAttachmentManager } from "@/attachment/attachment"
+import { attachmentRoot } from "@/attachment/attachment-path"
 import path from "path"
 import { BusEvent } from "@/bus/bus-event"
 import { Bus } from "@/bus"
@@ -187,15 +189,17 @@ export const Info = Schema.Struct({
   title: Schema.String,
   agent: optionalOmitUndefined(Schema.String),
   studio_mode: optionalOmitUndefined(Schema.Literals(["conversation", "board"])),
-  category: optionalOmitUndefined(Schema.Union([
-    Schema.Literal("dev"),
-    Schema.Literal("design"),
-    Schema.Literal("prototype"),
-    Schema.Literal("analysis"),
-    Schema.Literal("creative"),
-    Schema.Literal("planning"),
-    Schema.Literal("subagent"),
-  ])),
+  category: optionalOmitUndefined(
+    Schema.Union([
+      Schema.Literal("dev"),
+      Schema.Literal("design"),
+      Schema.Literal("prototype"),
+      Schema.Literal("analysis"),
+      Schema.Literal("creative"),
+      Schema.Literal("planning"),
+      Schema.Literal("subagent"),
+    ]),
+  ),
   model: optionalOmitUndefined(Model),
   version: Schema.String,
   time: Time,
@@ -382,8 +386,7 @@ export const getUsage = (input: {
   const estimatedInputTokens = safe(input.estimated?.input ?? 0)
   const estimatedOutputTokens = safe(input.estimated?.output ?? 0)
   const usedEstimate =
-    (reportedInputTokens === 0 && estimatedInputTokens > 0) ||
-    (reportedOutputTokens === 0 && estimatedOutputTokens > 0)
+    (reportedInputTokens === 0 && estimatedInputTokens > 0) || (reportedOutputTokens === 0 && estimatedOutputTokens > 0)
   const inputTokens = reportedInputTokens || estimatedInputTokens
   const outputTokens = reportedOutputTokens || estimatedOutputTokens
   if (input.estimated && usedEstimate) {
@@ -668,7 +671,11 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
           yield* Effect.tryPromise({
             try: () => gcStudioHistoryThumbnails(session.directory, [sessionID]),
             catch: (e) => e,
-          }).pipe(Effect.catch((e) => Effect.sync(() => log.error("studio thumbnail gc failed after session delete", { sessionID, error: e }))))
+          }).pipe(
+            Effect.catch((e) =>
+              Effect.sync(() => log.error("studio thumbnail gc failed after session delete", { sessionID, error: e })),
+            ),
+          )
         }
       } catch (e) {
         log.error(e)
@@ -790,6 +797,18 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
           if (p.type === "compaction" && p.tail_start_id) {
             p.tail_start_id = idMap.get(p.tail_start_id)
           }
+          const files =
+            p.type === "file"
+              ? [p]
+              : p.type === "tool" && p.state.status === "completed"
+                ? (p.state.attachments ?? [])
+                : []
+          for (const file of files) {
+            if (!file.assetID) continue
+            const manager = createAttachmentManager({ root: attachmentRoot() })
+            yield* Effect.promise(() => manager.read({ assetID: file.assetID!, sessionID: original.id }))
+            manager.grant(file.assetID, session.id)
+          }
           yield* updatePart(p)
         }
       }
@@ -817,7 +836,10 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
       yield* patch(input.sessionID, { permission: input.permission, time: { updated: Date.now() } })
     })
 
-    const setSortOrder = Effect.fn("Session.setSortOrder")(function* (input: { sessionID: SessionID; sortOrder: number }) {
+    const setSortOrder = Effect.fn("Session.setSortOrder")(function* (input: {
+      sessionID: SessionID
+      sortOrder: number
+    }) {
       yield* patch(input.sessionID, { sort_order: input.sortOrder })
     })
 

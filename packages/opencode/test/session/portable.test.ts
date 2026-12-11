@@ -33,6 +33,44 @@ const runSession = <A>(fn: (service: Session.Interface) => Effect.Effect<A, unkn
 const runTodo = <A>(fn: (service: Todo.Interface) => Effect.Effect<A>) => AppRuntime.runPromise(Todo.Service.use(fn))
 
 describe("portable session", () => {
+  test("V2 deduplicates asset blobs and V1 compatibility export restores attachments on import", async () => {
+    await using source = await tmpdir({ git: true })
+    await using target = await tmpdir({ git: true })
+    const outputs = await provideTestInstance({ directory: source.path, fn: async () => {
+      const session = await runSession((svc) => svc.create({ title: "Asset export", agent: "octo_make" }))
+      const messageID = MessageID.ascending()
+      await runSession((svc) => svc.updateMessage({ id: messageID, sessionID: session.id, role: "user", agent: "octo_make", time: { created: 1 }, model: { modelID: ModelID.make("test"), providerID: ProviderID.make("test") } }))
+      for (const filename of ["one.bin", "two.bin"]) await runSession((svc) => svc.updatePart({ id: PartID.ascending(), sessionID: session.id, messageID, type: "file", mime: "application/octet-stream", filename, url: "data:application/octet-stream;base64,aGVsbG8=" }))
+      return Promise.all([AppRuntime.runPromise(exportPortableSession({ sessionID: session.id, output: path.join(source.path, "v2.zip") })), AppRuntime.runPromise(exportPortableSession({ sessionID: session.id, output: path.join(source.path, "v1.zip"), compatibility: "v1" }))])
+    } })
+    const v2 = await JSZip.loadAsync(await Bun.file(outputs[0]!.output).arrayBuffer())
+    const manifest = JSON.parse(await v2.file("manifest.json")!.async("string"))
+    expect(manifest.version).toBe(2)
+    expect(manifest.assets).toHaveLength(1)
+    expect(manifest.sessions[0].messages[0].parts.every((part: { url: string }) => part.url.startsWith("asset://"))).toBe(true)
+    const v1 = await JSZip.loadAsync(await Bun.file(outputs[1]!.output).arrayBuffer())
+    const legacy = JSON.parse(await v1.file("manifest.json")!.async("string"))
+    expect(legacy.version).toBe(1)
+    expect(legacy.sessions[0].messages[0].parts.every((part: { url: string }) => part.url.startsWith("data:"))).toBe(true)
+    await provideTestInstance({ directory: target.path, fn: async () => {
+      for (const output of outputs) {
+        const imported = await AppRuntime.runPromise(importPortableSession(output.output))
+        const messages = await runSession((svc) => svc.messages({ sessionID: imported.sessionID }))
+        expect(messages[0]!.parts.filter((part) => part.type === "file" && part.url.startsWith("asset://"))).toHaveLength(2)
+      }
+      v2.file(manifest.assets[0].blob, "tampered")
+      const invalid = path.join(target.path, "tampered.zip")
+      await Bun.write(invalid, await v2.generateAsync({ type: "uint8array" }))
+      await expect(AppRuntime.runPromise(importPortableSession(invalid))).rejects.toThrow("integrity")
+      const duplicate = await JSZip.loadAsync(await Bun.file(outputs[0]!.output).arrayBuffer())
+      manifest.assets.push({ ...manifest.assets[0] })
+      duplicate.file("manifest.json", JSON.stringify(manifest))
+      const duplicatePath = path.join(target.path, "duplicate.zip")
+      await Bun.write(duplicatePath, await duplicate.generateAsync({ type: "uint8array" }))
+      await expect(AppRuntime.runPromise(importPortableSession(duplicatePath))).rejects.toThrow("Duplicate")
+    } })
+  })
+
   test.each(["markdown", "module", "upload"])("preserves Insight %s resource references after private import", async (kind) => {
     await using source = await tmpdir({ git: true })
     await using target = await tmpdir({ git: true })

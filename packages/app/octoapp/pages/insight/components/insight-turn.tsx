@@ -4,6 +4,7 @@ import { SessionTurn } from "@opencode-ai/ui/session-turn"
 import { MessageDivider } from "@opencode-ai/ui/message-part"
 import { useData, useI18n, I18nProvider, type UiI18n } from "@opencode-ai/ui/context"
 import { DataProvider } from "@opencode-ai/ui/context/data"
+import { useAttachmentURL } from "@opencode-ai/ui/attachment-url"
 import { displayAssetParts } from "../utils/asset-references"
 import { createEffect, createMemo, For, Show } from "solid-js"
 import type { JSX } from "solid-js"
@@ -34,15 +35,15 @@ export type OutputCard = {
   title: string
   type: OutputCardType
   source: "inline" | "uri" | "path"
-  content?: string          // inline 必填;uri/path 模式下可空(fetch/读盘后填到 tab cache)
-  uri?: string              // uri 模式必填(MCP resource_link.uri)
-  mimeType?: string         // uri 模式必填(影响渲染路由)
-  fileName?: string         // uri 模式来自 resource_link.name
-  filePath?: string         // path 模式必填(write 工具目标路径,见 output-renderers.md §2.6)
-  description?: string      // uri 模式来自 resource_link.description,卡片副标题
-  size?: number            // 字节数:仅文件管理开页签时带入(InsightFileEntry.size),供归档前置判定超限;其余来源无
+  content?: string // inline 必填;uri/path 模式下可空(fetch/读盘后填到 tab cache)
+  uri?: string // uri 模式必填(MCP resource_link.uri)
+  mimeType?: string // uri 模式必填(影响渲染路由)
+  fileName?: string // uri 模式来自 resource_link.name
+  filePath?: string // path 模式必填(write 工具目标路径,见 output-renderers.md §2.6)
+  description?: string // uri 模式来自 resource_link.description,卡片副标题
+  size?: number // 字节数:仅文件管理开页签时带入(InsightFileEntry.size),供归档前置判定超限;其余来源无
   createdAt: Date
-  fromAttachment?: boolean  // 会话区点击附件打开 → ActionBar 走 design 风格(刷新/复制/下载/历史/全屏),不加归档/本地打开等
+  fromAttachment?: boolean // 会话区点击附件打开 → ActionBar 走 design 风格(刷新/复制/下载/历史/全屏),不加归档/本地打开等
 }
 
 export type UserAttachment = {
@@ -119,9 +120,14 @@ function InsightCompactionTurn(props: { sessionID: string; messageID: string; ac
       (message): message is AssistantMessage => message.role === "assistant" && message.parentID === props.messageID,
     ),
   )
-  const text = createMemo(() => parts().find((part) => part.type === "text")?.text?.trim() || "/compact")
+  const text = createMemo(
+    () =>
+      parts()
+        .find((part) => part.type === "text")
+        ?.text?.trim() || "/compact",
+  )
   const compacted = createMemo(() => messages().some(isSuccessfulCompaction))
-  const failure = createMemo(() => compacted() ? undefined : messages().find((message) => message.error)?.error)
+  const failure = createMemo(() => (compacted() ? undefined : messages().find((message) => message.error)?.error))
   const failureMessage = createMemo(() => {
     const message = failure()?.data?.message
     return typeof message === "string" ? message : undefined
@@ -133,8 +139,14 @@ function InsightCompactionTurn(props: { sessionID: string; messageID: string; ac
         <div
           class="break-words"
           style={{
-            background: "var(--octo-brand-a8)", padding: "12px 16px", "border-radius": "16px 16px 2px 16px",
-            color: "#191919", "font-size": "14px", "line-height": "22px", "white-space": "pre-wrap", "max-width": "85%",
+            background: "var(--octo-brand-a8)",
+            padding: "12px 16px",
+            "border-radius": "16px 16px 2px 16px",
+            color: "#191919",
+            "font-size": "14px",
+            "line-height": "22px",
+            "white-space": "pre-wrap",
+            "max-width": "85%",
           }}
         >
           {text()}
@@ -147,25 +159,33 @@ function InsightCompactionTurn(props: { sessionID: string; messageID: string; ac
         </div>
       </Show>
       <Show when={compacted()}>
-        <div data-slot="session-turn-compaction"><MessageDivider label={i18n.t("ui.messagePart.compaction")} /></div>
+        <div data-slot="session-turn-compaction">
+          <MessageDivider label={i18n.t("ui.messagePart.compaction")} />
+        </div>
       </Show>
       <Show when={failure()}>
         <MakeErrorNotice class="mx-3" title="上下文压缩失败">
-          <Show when={failureMessage()}><div class="select-text">{failureMessage()}</div></Show>
+          <Show when={failureMessage()}>
+            <div class="select-text">{failureMessage()}</div>
+          </Show>
         </MakeErrorNotice>
       </Show>
       <Show when={!compacted() && !failure() && !props.active}>
-        <div class="mx-3 px-4 py-2 text-sm" style={{
-          "border-radius": "var(--octo-radius-md)",
-          border: "1px solid rgba(234, 179, 8, 0.3)",
-          background: "rgba(255, 247, 224, 1)",
-          color: "#7a4f00",
-        }}>上下文压缩未完成（可能已超时或中断）</div>
+        <div
+          class="mx-3 px-4 py-2 text-sm"
+          style={{
+            "border-radius": "var(--octo-radius-md)",
+            border: "1px solid rgba(234, 179, 8, 0.3)",
+            background: "rgba(255, 247, 224, 1)",
+            color: "#7a4f00",
+          }}
+        >
+          上下文压缩未完成（可能已超时或中断）
+        </div>
       </Show>
     </>
   )
 }
-
 
 export function InsightTurn(props: {
   sessionID: string
@@ -197,12 +217,16 @@ export function InsightTurn(props: {
   const data = useData()
   const i18n = useI18n()
   const shownParts = createMemo(() => displayAssetParts(data.store.part[props.messageID] ?? []))
-  const displayParts = new Proxy(data.store.part, { get: (_parts, key) => key === props.messageID ? shownParts() : Reflect.get(data.store.part, key) })
-  const displayData = new Proxy(data.store, { get: (_store, key) => key === "part" ? displayParts : Reflect.get(data.store, key) })
+  const displayParts = new Proxy(data.store.part, {
+    get: (_parts, key) => (key === props.messageID ? shownParts() : Reflect.get(data.store.part, key)),
+  })
+  const displayData = new Proxy(data.store, {
+    get: (_store, key) => (key === "part" ? displayParts : Reflect.get(data.store, key)),
+  })
 
   // 取该用户消息之后的第一条 assistant 消息
   const assistantMsg = createMemo((): AssistantMessage | undefined => {
-    const messages = ((data.store.message as Record<string, Message[]>)?.[props.sessionID] ?? [])
+    const messages = (data.store.message as Record<string, Message[]>)?.[props.sessionID] ?? []
     const idx = messages.findIndex((m) => m.id === props.messageID)
     if (idx === -1) return undefined
     for (let i = idx + 1; i < messages.length; i++) {
@@ -233,10 +257,12 @@ export function InsightTurn(props: {
   // 本 turn user 消息的全部 part(附件清单文本块 + 图片 FilePart 都从这里取)。
   const turnParts = createMemo(
     () =>
-      (data.store.part as Record<
-        string,
-        Array<{ type: string; text?: string; synthetic?: boolean; mime?: string; url?: string; filename?: string }>
-      >)?.[props.messageID] ?? [],
+      (
+        data.store.part as Record<
+          string,
+          Array<{ type: string; text?: string; synthetic?: boolean; mime?: string; url?: string; filename?: string }>
+        >
+      )?.[props.messageID] ?? [],
   )
   const isCompactionTurn = createMemo(() => turnParts().some((part) => part.type === "compaction"))
 
@@ -266,7 +292,8 @@ export function InsightTurn(props: {
     const seen = new Set<string>()
     const out: Array<{ filename: string; url: string }> = []
     for (const p of turnParts()) {
-      if (p.type !== "file" || typeof p.mime !== "string" || !p.mime.startsWith("image/") || typeof p.url !== "string") continue
+      if (p.type !== "file" || typeof p.mime !== "string" || !p.mime.startsWith("image/") || typeof p.url !== "string")
+        continue
       if (seen.has(p.url)) continue
       seen.add(p.url)
       out.push({ filename: p.filename ?? "image", url: p.url })
@@ -284,7 +311,7 @@ export function InsightTurn(props: {
   // event-reducer 的 Binary.search 按 string ID 插入,历史 session 旧 ID 格式与当前
   // Identifier.ascending() 不兼容,新消息可能插到数组前面而非末尾,reverse().find() 会误命中旧 user。
   const isLatestTurn = createMemo(() => {
-    const messages = ((data.store.message as Record<string, Message[]>)?.[props.sessionID] ?? [])
+    const messages = (data.store.message as Record<string, Message[]>)?.[props.sessionID] ?? []
     let lastUser: Message | undefined
     let lastUserTime = -1
     for (const m of messages) {
@@ -384,9 +411,7 @@ export function InsightTurn(props: {
 
     // ── 路径 B:自由文本嗅探(规则收紧版,spec §2.1)──
     const textParts = parts.filter((p) => p.type === "text" && typeof p.text === "string")
-    const summary = textParts.length === 0
-      ? ""
-      : ((textParts[textParts.length - 1]?.text ?? "").slice(0, 80))
+    const summary = textParts.length === 0 ? "" : (textParts[textParts.length - 1]?.text ?? "").slice(0, 80)
     console.log("[octo:detect] start", {
       msgID: props.messageID,
       partsCount: parts.length,
@@ -603,115 +628,174 @@ export function InsightTurn(props: {
 
   return (
     <div class="flex flex-col mb-4" data-turn-id={props.messageID}>
-      <Show when={isCompactionTurn()} fallback={<>
-      {/* 用户附件(贴合用户气泡上方,右对齐)——非图片走文件卡片,图片走缩略图,替代在气泡里暴露裸路径/URL */}
-      <Show when={inputAttachments().length > 0 || inputImages().length > 0}>
-        <div class="octo-input-attachments">
-          <For each={inputAttachments()}>
-            {(f) => (
-              <button
-                type="button"
-                class="octo-input-attachment-card"
-                title="点击预览"
-                onClick={() => props.onOpenAttachment?.({ filename: f.filename, isLocal: true, path: f.path })}
-                style={{ cursor: "pointer", font: "inherit" }}
-              >
-                <img class="octo-input-attachment-card__icon" src={fileTypeIconUrl(f.filename)} width={24} height={24} alt="" aria-hidden="true" />
-                <span class="octo-input-attachment-card__name">{f.filename}</span>
-              </button>
-            )}
-          </For>
-          <For each={inputImages()}>
-            {(img) => (
-              <button
-                type="button"
-                title={img.filename}
-                onClick={() => props.onOpenAttachment?.({ filename: img.filename, url: img.url, isLocal: false })}
-                style={{ width: "48px", height: "48px", padding: 0, border: "none", background: "transparent", cursor: "pointer", "flex-shrink": "0", "border-radius": "8px", overflow: "hidden" }}
-              >
-                <img
-                  src={img.url}
-                  alt={img.filename}
-                  style={{ width: "100%", height: "100%", "object-fit": "cover" }}
-                />
-              </button>
-            )}
-          </For>
-        </div>
-      </Show>
-
-      {/* I18nProvider 薄包一层:仅覆盖工具标题键(TOOL_TITLE_OVERRIDES),把过程展示换成人话 */}
-      <DataProvider data={displayData} directory={data.directory} onNavigateToSession={data.navigateToSession} onSessionHref={data.sessionHref}>
-        <I18nProvider value={withInsightToolTitles(i18n)}>
-          <SessionTurn
-            sessionID={props.sessionID}
-            messageID={props.messageID}
-            hideThinkingPlaceholder
-            actions={{ onCopy: () => trackInsight("message-copy", { sessionId: props.sessionID }) }}
-            status={props.status}
-            active={props.active || (props.status.type === "retry" && isLatestTurn())}
-            classes={{ root: "px-3" }}
-            renderContextOverflow={() => <MakeErrorNotice title="上下文超出提示">
-              <div class="select-text">系统的单次处理能力已满。</div>
-              <div>
-                请进行“<button type="button" class="border-0 bg-transparent p-0 cursor-pointer disabled:cursor-not-allowed disabled:opacity-60" style={{ color: "#0a59f7", font: "inherit" }} disabled={props.compactDisabled} onClick={props.onCompact}>上下文压缩</button>”，或新建对话。
+      <Show
+        when={isCompactionTurn()}
+        fallback={
+          <>
+            {/* 用户附件(贴合用户气泡上方,右对齐)——非图片走文件卡片,图片走缩略图,替代在气泡里暴露裸路径/URL */}
+            <Show when={inputAttachments().length > 0 || inputImages().length > 0}>
+              <div class="octo-input-attachments">
+                <For each={inputAttachments()}>
+                  {(f) => (
+                    <button
+                      type="button"
+                      class="octo-input-attachment-card"
+                      title="点击预览"
+                      onClick={() => props.onOpenAttachment?.({ filename: f.filename, isLocal: true, path: f.path })}
+                      style={{ cursor: "pointer", font: "inherit" }}
+                    >
+                      <img
+                        class="octo-input-attachment-card__icon"
+                        src={fileTypeIconUrl(f.filename)}
+                        width={24}
+                        height={24}
+                        alt=""
+                        aria-hidden="true"
+                      />
+                      <span class="octo-input-attachment-card__name">{f.filename}</span>
+                    </button>
+                  )}
+                </For>
+                <For each={inputImages()}>
+                  {(img) => {
+                    const content = useAttachmentURL(() => ({ ...img, sessionID: props.sessionID }))
+                    return (
+                      <button
+                        type="button"
+                        title={img.filename}
+                        onClick={() => {
+                          const url = content.url()
+                          if (url) props.onOpenAttachment?.({ filename: img.filename, url, isLocal: false })
+                        }}
+                        style={{
+                          width: "48px",
+                          height: "48px",
+                          padding: 0,
+                          border: "none",
+                          background: "transparent",
+                          cursor: "pointer",
+                          "flex-shrink": "0",
+                          "border-radius": "8px",
+                          overflow: "hidden",
+                        }}
+                      >
+                        <img
+                          src={content.url()}
+                          alt={img.filename}
+                          style={{ width: "100%", height: "100%", "object-fit": "cover" }}
+                        />
+                        <Show when={content.failed()}>
+                          <span role="status">附件不可用</span>
+                        </Show>
+                      </button>
+                    )
+                  }}
+                </For>
               </div>
-            </MakeErrorNotice>}
-          />
-        </I18nProvider>
-      </DataProvider>
+            </Show>
 
-      <Show when={showGenerating()}>
-        <div
-          class="mx-3 mb-3 p-3"
-          style={{
-            "border-radius": "var(--octo-radius-md)",
-            border: "1.5px dashed var(--octo-brand-a25)",
-            background: "var(--octo-brand-a3)",
-          }}
-        >
-          <span class="text-sm" style={{ color: "var(--octo-text-secondary)" }}>⏳ 正在生成…</span>
-        </div>
-      </Show>
+            {/* I18nProvider 薄包一层:仅覆盖工具标题键(TOOL_TITLE_OVERRIDES),把过程展示换成人话 */}
+            <DataProvider
+              data={displayData}
+              directory={data.directory}
+              attachmentContent={data.attachmentContent}
+              onNavigateToSession={data.navigateToSession}
+              onSessionHref={data.sessionHref}
+            >
+              <I18nProvider value={withInsightToolTitles(i18n)}>
+                <SessionTurn
+                  sessionID={props.sessionID}
+                  messageID={props.messageID}
+                  hideThinkingPlaceholder
+                  actions={{ onCopy: () => trackInsight("message-copy", { sessionId: props.sessionID }) }}
+                  status={props.status}
+                  active={props.active || (props.status.type === "retry" && isLatestTurn())}
+                  classes={{ root: "px-3" }}
+                  renderContextOverflow={() => (
+                    <MakeErrorNotice title="上下文超出提示">
+                      <div class="select-text">系统的单次处理能力已满。</div>
+                      <div>
+                        请进行“
+                        <button
+                          type="button"
+                          class="border-0 bg-transparent p-0 cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
+                          style={{ color: "#0a59f7", font: "inherit" }}
+                          disabled={props.compactDisabled}
+                          onClick={props.onCompact}
+                        >
+                          上下文压缩
+                        </button>
+                        ”，或新建对话。
+                      </div>
+                    </MakeErrorNotice>
+                  )}
+                />
+              </I18nProvider>
+            </DataProvider>
 
-      {/* 内网知识库引用列表(SPEC-INS-030):行内 [[n]](url) 由上游 Markdown 渲染,这里补底部来源清单 */}
-      <Show when={kbSources().length > 0}>
-        <KnowledgeReferences sources={kbSources()} sessionId={props.sessionID} />
-      </Show>
+            <Show when={showGenerating()}>
+              <div
+                class="mx-3 mb-3 p-3"
+                style={{
+                  "border-radius": "var(--octo-radius-md)",
+                  border: "1.5px dashed var(--octo-brand-a25)",
+                  background: "var(--octo-brand-a3)",
+                }}
+              >
+                <span class="text-sm" style={{ color: "var(--octo-text-secondary)" }}>
+                  ⏳ 正在生成…
+                </span>
+              </div>
+            </Show>
 
-      {/* 紧凑预览入口卡(spec: output-renderers.md §6.B)
+            {/* 内网知识库引用列表(SPEC-INS-030):行内 [[n]](url) 由上游 Markdown 渲染,这里补底部来源清单 */}
+            <Show when={kbSources().length > 0}>
+              <KnowledgeReferences sources={kbSources()} sessionId={props.sessionID} />
+            </Show>
+
+            {/* 紧凑预览入口卡(spec: output-renderers.md §6.B)
           - 对话区已由上游 <Markdown> 原样渲染代码段 / markdown 表格,完整可读
           - 入口卡是"附加预览能力",不替代对话内容
           - 类型差异化文案:html 称"可视化",内容为导图 shape 的 json 称"思维导图"(§4.4) */}
-      <For each={outputCards()}>
-        {(card) => (
-          <OutputEntryCard
-            card={card}
-            onClick={() => props.onOpenResult(card)}
-            onRetry={() => {
-              tracker.interaction({ module: "insight", name: "result-retry", extend: JSON.stringify({ tabType: card.type, source: "materialize" }) })
-              retryMaterialize(card)
-            }}
-          />
-        )}
-      </For>
+            <For each={outputCards()}>
+              {(card) => (
+                <OutputEntryCard
+                  card={card}
+                  onClick={() => props.onOpenResult(card)}
+                  onRetry={() => {
+                    tracker.interaction({
+                      module: "insight",
+                      name: "result-retry",
+                      extend: JSON.stringify({ tabType: card.type, source: "materialize" }),
+                    })
+                    retryMaterialize(card)
+                  }}
+                />
+              )}
+            </For>
 
-      {/* 长任务卡片(spec: docs/specs/ui/task-card.md §5) */}
-      <Show when={props.taskCards.length > 0}>
-        <For each={props.taskCards}>
-          {(task) => (
-            <TaskCardView
-              card={task}
-              busy={props.active}
-              onRefresh={props.onTaskRefresh}
-              onStop={props.onTaskStop}
-              onOpenResult={props.onTaskOpenResult}
-            />
-          )}
-        </For>
-      </Show>
-      </>}>
-        <InsightCompactionTurn sessionID={props.sessionID} messageID={props.messageID} active={props.status.type !== "idle" && isLatestTurn()} />
+            {/* 长任务卡片(spec: docs/specs/ui/task-card.md §5) */}
+            <Show when={props.taskCards.length > 0}>
+              <For each={props.taskCards}>
+                {(task) => (
+                  <TaskCardView
+                    card={task}
+                    busy={props.active}
+                    onRefresh={props.onTaskRefresh}
+                    onStop={props.onTaskStop}
+                    onOpenResult={props.onTaskOpenResult}
+                  />
+                )}
+              </For>
+            </Show>
+          </>
+        }
+      >
+        <InsightCompactionTurn
+          sessionID={props.sessionID}
+          messageID={props.messageID}
+          active={props.status.type !== "idle" && isLatestTurn()}
+        />
       </Show>
     </div>
   )

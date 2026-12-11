@@ -1,7 +1,7 @@
 import type { FilePart } from "@opencode-ai/sdk/v2"
 
 export function attached(part: FilePart) {
-  return part.url.startsWith("data:")
+  return !!part.assetID || part.url.startsWith("asset://") || part.url.startsWith("data:")
 }
 
 export function inline(part: FilePart) {

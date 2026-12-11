@@ -558,6 +558,7 @@ export type FilePart = {
   mime: string
   filename?: string
   url: string
+  assetID?: string
   source?: FilePartSource
 }
 
@@ -1723,6 +1724,7 @@ export type FilePartInput = {
   mime: string
   filename?: string
   url: string
+  assetID?: string
   source?: FilePartSource
 }
 
@@ -4089,6 +4091,81 @@ export type ArtifactServeResponses = {
 
 export type ArtifactServeResponse = ArtifactServeResponses[keyof ArtifactServeResponses]
 
+export type AttachmentContentData = {
+  body?: never
+  path: {
+    assetID: string
+  }
+  query: {
+    directory?: string
+    workspace?: string
+    sessionID: string
+  }
+  url: "/attachment/{assetID}/content"
+}
+
+export type AttachmentContentResponses = {
+  /**
+   * Success
+   */
+  200: Blob | File
+}
+
+export type AttachmentContentResponse = AttachmentContentResponses[keyof AttachmentContentResponses]
+
+export type AttachmentHeadData = {
+  body?: never
+  path: {
+    assetID: string
+  }
+  query: {
+    sessionID: string
+  }
+  url: "/attachment/{assetID}/content"
+}
+
+export type AttachmentHeadErrors = {
+  /**
+   * Unauthorized
+   */
+  401: unknown
+}
+
+export type AttachmentHeadResponses = {
+  /**
+   * Success
+   */
+  200: Blob | File
+}
+
+export type AttachmentHeadResponse = AttachmentHeadResponses[keyof AttachmentHeadResponses]
+
+export type AttachmentUploadData = {
+  body?: Blob | File
+  path?: never
+  query: {
+    directory?: string
+    workspace?: string
+    sessionID: string
+    mime: string
+  }
+  url: "/attachment/upload"
+}
+
+export type AttachmentUploadResponses = {
+  /**
+   * Success
+   */
+  200: {
+    assetID: string
+    url: string
+    mime: string
+    size: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }
+}
+
+export type AttachmentUploadResponse = AttachmentUploadResponses[keyof AttachmentUploadResponses]
+
 export type CommentDeleteData = {
   body?: never
   path?: never
@@ -6295,6 +6372,7 @@ export type SessionPortableImportResponse = SessionPortableImportResponses[keyof
 
 export type SessionPortableExportData = {
   body?: {
+    compatibility?: "v1"
     path: string
     scope?: "project"
     operationID?: string

@@ -192,6 +192,7 @@ export const SessionRoutes = lazy(() =>
       validator("json", z.object({
         path: z.string().min(1),
         scope: z.literal("project").optional(),
+        compatibility: z.literal("v1").optional(),
         operationID: z.string().optional(),
       })),
       async (c) =>
@@ -199,6 +200,7 @@ export const SessionRoutes = lazy(() =>
           return yield* exportPortableSession({
             sessionID: c.req.valid("param").sessionID,
             output: c.req.valid("json").path,
+            compatibility: c.req.valid("json").compatibility,
             scope: c.req.valid("json").scope,
             operationID: c.req.valid("json").operationID,
           })

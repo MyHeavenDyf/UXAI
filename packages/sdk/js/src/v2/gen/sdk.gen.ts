@@ -25,6 +25,10 @@ import type {
   ArtifactUploadFolderErrors,
   ArtifactUploadFolderResponses,
   ArtifactUploadResponses,
+  AttachmentContentResponses,
+  AttachmentHeadErrors,
+  AttachmentHeadResponses,
+  AttachmentUploadResponses,
   Auth as Auth3,
   AuthRemoveErrors,
   AuthRemoveResponses,
@@ -1218,6 +1222,99 @@ export class Artifact extends HeyApiClient {
       url: "/artifact/serve",
       ...options,
       ...params,
+    })
+  }
+}
+
+export class Attachment extends HeyApiClient {
+  public content<ThrowOnError extends boolean = false>(
+    parameters: {
+      assetID: string
+      directory?: string
+      workspace?: string
+      sessionID: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "assetID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "sessionID" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<AttachmentContentResponses, unknown, ThrowOnError>({
+      url: "/attachment/{assetID}/content",
+      ...options,
+      ...params,
+    })
+  }
+
+  public head<ThrowOnError extends boolean = false>(
+    parameters: {
+      assetID: string
+      sessionID: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "assetID" },
+            { in: "query", key: "sessionID" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).head<AttachmentHeadResponses, AttachmentHeadErrors, ThrowOnError>({
+      url: "/attachment/{assetID}/content",
+      ...options,
+      ...params,
+    })
+  }
+
+  public upload<ThrowOnError extends boolean = false>(
+    parameters: {
+      directory?: string
+      workspace?: string
+      sessionID: string
+      mime: string
+      body?: Blob | File
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "sessionID" },
+            { in: "query", key: "mime" },
+            { key: "body", map: "body" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<AttachmentUploadResponses, unknown, ThrowOnError>({
+      bodySerializer: null,
+      url: "/attachment/upload",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/octet-stream",
+        ...options?.headers,
+        ...params.headers,
+      },
     })
   }
 }
@@ -4215,6 +4312,7 @@ export class Session2 extends HeyApiClient {
       sessionID: string
       directory?: string
       workspace?: string
+      compatibility?: "v1"
       path?: string
       scope?: "project"
       operationID?: string
@@ -4229,6 +4327,7 @@ export class Session2 extends HeyApiClient {
             { in: "path", key: "sessionID" },
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
+            { in: "body", key: "compatibility" },
             { in: "body", key: "path" },
             { in: "body", key: "scope" },
             { in: "body", key: "operationID" },
@@ -8298,6 +8397,11 @@ export class OpencodeClient extends HeyApiClient {
   private _artifact?: Artifact
   get artifact(): Artifact {
     return (this._artifact ??= new Artifact({ client: this.client }))
+  }
+
+  private _attachment?: Attachment
+  get attachment(): Attachment {
+    return (this._attachment ??= new Attachment({ client: this.client }))
   }
 
   private _comment?: Comment

@@ -22,8 +22,18 @@ import { planPortablePaths, rewritePortableDocument } from "./portable-paths"
 import { isExcludedPortableFile, loadPortableFileBlacklist } from "./portable-exclusions"
 import { materializeStudioSessionParts } from "@/studio/studio-history-service"
 import { Provider } from "@/provider/provider"
+import { createAttachmentManager } from "@/attachment/attachment"
+import { attachmentRoot } from "@/attachment/attachment-path"
 
-const bundleVersion = 1 as const
+const bundleVersion = 2 as const
+const PortableAsset = Schema.Struct({
+  id: Schema.String,
+  mime: Schema.String,
+  size: NonNegativeInt,
+  sha256: Schema.String,
+  blob: Schema.String,
+})
+type PortableAsset = typeof PortableAsset.Type
 const manifestName = "manifest.json"
 const sessionDirectory = ".octo"
 
@@ -64,7 +74,8 @@ const SessionEntry = Schema.Struct({
 
 const Manifest = Schema.Struct({
   format: Schema.Literal("octo-session"),
-  version: Schema.Literal(bundleVersion),
+  version: Schema.Literals([1, 2]),
+  assets: Schema.optional(Schema.Array(PortableAsset)),
   exportedAt: NonNegativeInt,
   rootSessionID: SessionID,
   sourceDirectory: Schema.String,
@@ -103,7 +114,8 @@ type FileEntry = {
 
 type Manifest = {
   format: "octo-session"
-  version: typeof bundleVersion
+  version: 1 | 2
+  assets?: PortableAsset[]
   exportedAt: number
   rootSessionID: SessionID
   sourceDirectory: string
@@ -150,7 +162,7 @@ function reportPortableProgress(operationID: string | undefined, progress: Porta
 }
 
 const asRecord = (input: unknown) =>
-  input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : undefined
+  input && typeof input === "object" && !Array.isArray(input) ? (input as Record<string, unknown>) : undefined
 
 function clampLegacyTokenCounts(input: unknown) {
   const tokens = asRecord(input)
@@ -326,27 +338,48 @@ function collectFiles(
           root: path.join(sourceDirectory, sessionDirectory, "design", "history", entry.info.id),
         },
       ]),
-      insight || scope === "project" ? [{ scope: "project" as const, sessionID: entries[0].info.id, root: sourceDirectory }] : [],
+      insight || scope === "project"
+        ? [{ scope: "project" as const, sessionID: entries[0].info.id, root: sourceDirectory }]
+        : [],
     ].flat()
-    const owned = new Map(insight ? yield* Effect.forEach(
-      locations.filter((location) => location.scope !== "project"),
-      (location) => Effect.promise(async () => [location.root, await listFiles(location.root, false, blacklist)] as const),
-      { concurrency: 2 },
-    ) : [])
+    const owned = new Map(
+      insight
+        ? yield* Effect.forEach(
+            locations.filter((location) => location.scope !== "project"),
+            (location) =>
+              Effect.promise(async () => [location.root, await listFiles(location.root, false, blacklist)] as const),
+            { concurrency: 2 },
+          )
+        : [],
+    )
     const files = yield* Effect.forEach(
       locations,
       (location) =>
         Effect.promise(async () => {
-          const files = (insight && location.scope === "project"
-            ? await collectInsightSharedFiles({ root: sourceDirectory, sessions: entries, list: (directory) => listFiles(directory, true, blacklist) })
-            : owned.get(location.root) ?? await listFiles(location.root, location.scope === "project", blacklist))
-            .filter((file) => path.resolve(file) !== output && !isExcludedPortableFile(file, blacklist) &&
-              (location.scope !== "project" || isProjectFile(path.relative(location.root, file), true)))
+          const files = (
+            insight && location.scope === "project"
+              ? await collectInsightSharedFiles({
+                  root: sourceDirectory,
+                  sessions: entries,
+                  list: (directory) => listFiles(directory, true, blacklist),
+                })
+              : (owned.get(location.root) ?? (await listFiles(location.root, location.scope === "project", blacklist)))
+          ).filter(
+            (file) =>
+              path.resolve(file) !== output &&
+              !isExcludedPortableFile(file, blacklist) &&
+              (location.scope !== "project" || isProjectFile(path.relative(location.root, file), true)),
+          )
           const dependencies = await collectPortableDependencies({
-            root: location.root, files, read, blacklist,
+            root: location.root,
+            files,
+            read,
+            blacklist,
             ...(insight ? { markdown: true } : {}),
             ...(insight && location.scope === "project" ? { entries: [...files, ...[...owned.values()].flat()] } : {}),
-            trustedRoots: ["skill", "skills"].map((dir) => path.join(global.octoConfig, dir, "ict-react-coder", "scripts", "preview", "assets")),
+            trustedRoots: ["skill", "skills"].map((dir) =>
+              path.join(global.octoConfig, dir, "ict-react-coder", "scripts", "preview", "assets"),
+            ),
           })
           return [
             ...files.map((file) => ({ file, source: file })),
@@ -449,6 +482,7 @@ export const exportPortableSession = Effect.fn("SessionPortable.export")(functio
   operationID?: string
   progressRange?: readonly [number, number]
   progressType?: PortableProgress["type"]
+  compatibility?: "v1"
 }) {
   const range = input.progressRange ?? [0, 100]
   const update = (progress: PortableProgress) =>
@@ -468,9 +502,19 @@ export const exportPortableSession = Effect.fn("SessionPortable.export")(functio
   const models = Object.fromEntries(
     entries
       .flatMap((entry) => entry.messages)
-      .flatMap((message) => (message.info.role === "assistant" ? [{ providerID: message.info.providerID, modelID: message.info.modelID }] : []))
-      .filter((model, index, all) => all.findIndex((item) => item.providerID === model.providerID && item.modelID === model.modelID) === index)
-      .map((model) => [`${model.providerID}/${model.modelID}`, providers[model.providerID]?.models?.[model.modelID]?.name ?? model.modelID]),
+      .flatMap((message) =>
+        message.info.role === "assistant"
+          ? [{ providerID: message.info.providerID, modelID: message.info.modelID }]
+          : [],
+      )
+      .filter(
+        (model, index, all) =>
+          all.findIndex((item) => item.providerID === model.providerID && item.modelID === model.modelID) === index,
+      )
+      .map((model) => [
+        `${model.providerID}/${model.modelID}`,
+        providers[model.providerID]?.models?.[model.modelID]?.name ?? model.modelID,
+      ]),
   )
   update({ type: "export", stage: "正在扫描文件", percent: 8, completed: 0 })
   const zip = new JSZip()
@@ -481,7 +525,7 @@ export const exportPortableSession = Effect.fn("SessionPortable.export")(functio
   const blacklist = yield* Effect.promise(() => loadPortableFileBlacklist())
   const manifest: Manifest = {
     format: "octo-session",
-    version: bundleVersion,
+    version: input.compatibility === "v1" ? 1 : bundleVersion,
     exportedAt: Date.now(),
     rootSessionID: input.sessionID,
     sourceDirectory: context.directory,
@@ -506,6 +550,41 @@ export const exportPortableSession = Effect.fn("SessionPortable.export")(functio
     try: () => normalizeBundlePaths(manifest, zip),
     catch: (error) => new PortableValidationError({ message: error instanceof Error ? error.message : String(error) }),
   })
+  const assets = new Map<string, PortableAsset>()
+  const manager = createAttachmentManager({ root: attachmentRoot() })
+  for (const entry of manifest.sessions) {
+    for (const message of entry.messages) {
+      for (const part of message.parts) {
+        const files =
+          part.type === "file"
+            ? [part]
+            : part.type === "tool" && part.state.status === "completed"
+              ? (part.state.attachments ?? [])
+              : []
+        for (const file of files) {
+          if (!file.assetID && !file.url.startsWith("asset://")) continue
+          const assetID = file.assetID ?? file.url.slice("asset://".length)
+          const content = yield* Effect.promise(() => manager.read({ assetID, sessionID: entry.info.id }))
+          if (input.compatibility === "v1") {
+            file.url = `data:${content.asset.mime};base64,${content.bytes.toString("base64")}`
+            delete file.assetID
+            continue
+          }
+          if (assets.has(assetID)) continue
+          const blob = `blobs/${content.asset.sha256}`
+          zip.file(blob, content.bytes)
+          assets.set(assetID, {
+            id: assetID,
+            mime: content.asset.mime,
+            size: content.asset.size,
+            sha256: content.asset.sha256,
+            blob,
+          })
+        }
+      }
+    }
+  }
+  if (manifest.version === 2) manifest.assets = [...assets.values()]
   zip.file(manifestName, JSON.stringify(manifest, null, 2))
   const archive = yield* Effect.promise(() =>
     zip.generateAsync({ type: "uint8array", compression: "DEFLATE" }, (metadata) =>
@@ -550,8 +629,14 @@ export const sharePortableSession = Effect.fn("SessionPortable.share")(function*
   const sharePageURL = process.env.OCTO_SHARE_PAGE_URL?.trim()
   const missing = [!uploadURL && "OCTO_SHARE_API_URL", !sharePageURL && "OCTO_SHARE_PAGE_URL"].filter(Boolean)
   if (missing.length) return yield* Effect.fail(new Error(`分享配置缺失：请配置环境变量 ${missing.join("、")}`))
-  if (![uploadURL, sharePageURL].every((value) => value && URL.canParse(value) && ["http:", "https:"].includes(new URL(value).protocol))) {
-    return yield* Effect.fail(new Error("分享配置错误：OCTO_SHARE_API_URL 和 OCTO_SHARE_PAGE_URL 必须是有效的 HTTP(S) 地址"))
+  if (
+    ![uploadURL, sharePageURL].every(
+      (value) => value && URL.canParse(value) && ["http:", "https:"].includes(new URL(value).protocol),
+    )
+  ) {
+    return yield* Effect.fail(
+      new Error("分享配置错误：OCTO_SHARE_API_URL 和 OCTO_SHARE_PAGE_URL 必须是有效的 HTTP(S) 地址"),
+    )
   }
   const output = path.join(tmpdir(), `octo-session-${randomUUID()}.zip`)
 
@@ -569,51 +654,82 @@ export const sharePortableSession = Effect.fn("SessionPortable.share")(function*
     const result = yield* Effect.tryPromise({
       try: async () => {
         const token = Object.entries(input.headers ?? {}).find(([name]) => name.toLowerCase() === "uiplustoken")?.[1]
-        const cookie = Object.entries(input.headers ?? {}).find(([name]) => name.toLowerCase() === "x-opencode-share-cookie")?.[1]
+        const cookie = Object.entries(input.headers ?? {}).find(
+          ([name]) => name.toLowerCase() === "x-opencode-share-cookie",
+        )?.[1]
         const headers = { ...(token ? { uiplustoken: token } : {}), ...(cookie ? { Cookie: cookie } : {}) }
         const form = new FormData()
         form.append(
           "file",
           new Blob([new Uint8Array(await readFile(exported.output))], { type: "application/zip" }),
-          `${Array.from((info.title || "session").replace(/[<>:"/\\|?*]/g, "-").trim()).slice(0, 10).join("").trim() || "session"}.zip`,
+          `${
+            Array.from((info.title || "session").replace(/[<>:"/\\|?*]/g, "-").trim())
+              .slice(0, 10)
+              .join("")
+              .trim() || "session"
+          }.zip`,
         )
-        form.append("description", Array.from(info.title || "").slice(0, 10).join(""))
-        console.info("[octo:share] upload request", JSON.stringify({
-          sessionID: input.sessionID,
-          uploadURL: `${new URL(uploadURL!).origin}${new URL(uploadURL!).pathname}`,
-          method: "POST",
-          fields: ["file", "description"],
-          authHeaders: Object.keys(headers ?? {}),
-          tokenSuffix: token ? token.slice(-6) : null,
-        }))
+        form.append(
+          "description",
+          Array.from(info.title || "")
+            .slice(0, 10)
+            .join(""),
+        )
+        console.info(
+          "[octo:share] upload request",
+          JSON.stringify({
+            sessionID: input.sessionID,
+            uploadURL: `${new URL(uploadURL!).origin}${new URL(uploadURL!).pathname}`,
+            method: "POST",
+            fields: ["file", "description"],
+            authHeaders: Object.keys(headers ?? {}),
+            tokenSuffix: token ? token.slice(-6) : null,
+          }),
+        )
         const response = await fetch(uploadURL!, {
           method: "POST",
           headers,
           body: form,
         })
         const body = await response.text()
-        const payload: unknown = await Promise.resolve().then(() => JSON.parse(body)).catch(() => undefined)
-        console.info("[octo:share] upload response", JSON.stringify({
-          sessionID: input.sessionID,
-          status: response.status,
-          redirected: response.redirected,
-          contentType: response.headers.get("content-type"),
-          bodyLength: body.length,
-          body: payload === undefined ? "[非 JSON 响应]" : JSON.stringify(payload, (key, value) =>
-            /token|cookie|authorization|password|secret|accesskey/i.test(key) ? "[REDACTED]" : value,
-          ).slice(0, 8192),
-        }))
+        const payload: unknown = await Promise.resolve()
+          .then(() => JSON.parse(body))
+          .catch(() => undefined)
+        console.info(
+          "[octo:share] upload response",
+          JSON.stringify({
+            sessionID: input.sessionID,
+            status: response.status,
+            redirected: response.redirected,
+            contentType: response.headers.get("content-type"),
+            bodyLength: body.length,
+            body:
+              payload === undefined
+                ? "[非 JSON 响应]"
+                : JSON.stringify(payload, (key, value) =>
+                    /token|cookie|authorization|password|secret|accesskey/i.test(key) ? "[REDACTED]" : value,
+                  ).slice(0, 8192),
+          }),
+        )
         if (!response.ok) throw new Error(`Share upload failed: ${response.status}`)
         if (payload === undefined) throw new Error("分享上传接口未返回有效 JSON，请检查接口地址及登录状态")
         if (payload && typeof payload === "object" && "success" in payload && payload.success === false) {
-          const message = "errorMessage" in payload && typeof payload.errorMessage === "string" ? payload.errorMessage : "未知错误"
-          throw new Error(message.toLowerCase() === "unlogin" ? "登录已失效或未登录，请重新登录后分享（unLogin）" : `分享上传失败：${message}`)
+          const message =
+            "errorMessage" in payload && typeof payload.errorMessage === "string" ? payload.errorMessage : "未知错误"
+          throw new Error(
+            message.toLowerCase() === "unlogin"
+              ? "登录已失效或未登录，请重新登录后分享（unLogin）"
+              : `分享上传失败：${message}`,
+          )
         }
         return Schema.decodeUnknownSync(ShareUploadResponse)(payload)
       },
       catch: (cause) => {
         const error = cause instanceof Error ? cause : new Error(String(cause))
-        console.error("[octo:share] upload failed", JSON.stringify({ sessionID: input.sessionID, message: error.message }))
+        console.error(
+          "[octo:share] upload failed",
+          JSON.stringify({ sessionID: input.sessionID, message: error.message }),
+        )
         return error
       },
     })
@@ -637,10 +753,7 @@ type ReferencePaths = {
   relocate?: (value: string, rewrite: (value: string) => string) => string
 }
 
-function rewritePath(
-  value: string,
-  input: ReferencePaths,
-) {
+function rewritePath(value: string, input: ReferencePaths) {
   const fileUrl = value.startsWith("file://")
   const normalize = (input: string) => {
     const normalized = input.replaceAll("\\", "/")
@@ -680,30 +793,26 @@ function rewritePath(
   return fileUrl ? pathToFileURL(rewritten).href : rewritten
 }
 
-function rewriteFilePart(
-  part: MessageV2.FilePart,
-  input: ReferencePaths,
-) {
+function rewriteFilePart(part: MessageV2.FilePart, input: ReferencePaths) {
   return {
     ...part,
     url: input.relocate ? input.relocate(part.url, (value) => rewritePath(value, input)) : rewritePath(part.url, input),
     source:
       part.source?.type === "file" || part.source?.type === "symbol"
-        ? { ...part.source, path: input.relocate ? input.relocate(part.source.path, (value) => rewritePath(value, input)) : rewritePath(part.source.path, input) }
+        ? {
+            ...part.source,
+            path: input.relocate
+              ? input.relocate(part.source.path, (value) => rewritePath(value, input))
+              : rewritePath(part.source.path, input),
+          }
         : part.source,
   }
 }
 
-function rewriteReferences(
-  value: unknown,
-  input: ReferencePaths,
-): unknown {
+function rewriteReferences(value: unknown, input: ReferencePaths): unknown {
   if (typeof value === "string") {
     const rewrite = (value: string) => {
-      const sessions = [...input.sessionIDs].reduce(
-        (result, [oldID, newID]) => result.replaceAll(oldID, newID),
-        value,
-      )
+      const sessions = [...input.sessionIDs].reduce((result, [oldID, newID]) => result.replaceAll(oldID, newID), value)
       const sources = [
         input.sourceDirectory,
         input.sourceDirectory.replaceAll("\\", "/"),
@@ -719,10 +828,7 @@ function rewriteReferences(
   return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, rewriteReferences(entry, input)]))
 }
 
-function rewritePartReferences(
-  part: MessageV2.Part,
-  input: ReferencePaths,
-) {
+function rewritePartReferences(part: MessageV2.Part, input: ReferencePaths) {
   return rewriteReferences(part, input) as MessageV2.Part
 }
 
@@ -832,7 +938,13 @@ async function normalizeBundlePaths(manifest: Manifest, zip: JSZip, maxLength?: 
     if (Array.isArray(value)) return value.map(references)
     if (!value || typeof value !== "object") return value
     const result = Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, references(entry)]))
-    if ("url" in value && typeof value.url === "string" && typeof result.url === "string" && result.url !== value.url && typeof result.filename === "string") {
+    if (
+      "url" in value &&
+      typeof value.url === "string" &&
+      typeof result.url === "string" &&
+      result.url !== value.url &&
+      typeof result.filename === "string"
+    ) {
       if (result.url.startsWith("file://") && !URL.canParse(result.url)) return result
       const filename = result.url.startsWith("file://") ? new URL(result.url).pathname : result.url
       return { ...result, filename: path.posix.basename(filename.replaceAll("\\", "/")) }
@@ -895,10 +1007,33 @@ function readBundle(file: string, maxLength?: number, progress?: (value: Portabl
         const manifest = decodeManifest(JSON.parse(await manifestFile.async("string")))
         await normalizeBundlePaths(manifest, zip, maxLength)
         const blobs = new Map<string, Uint8Array>()
+        const assetIDs = new Set<string>()
+        for (const asset of manifest.assets ?? []) {
+          if (assetIDs.has(asset.id)) throw new Error("Duplicate portable asset ID")
+          assetIDs.add(asset.id)
+          if (
+            manifest.version !== 2 ||
+            !/^ast_[a-f0-9]{64}$/.test(asset.id) ||
+            asset.id !== `ast_${asset.sha256}` ||
+            asset.blob !== `blobs/${asset.sha256}` ||
+            asset.size > 100 * 1024 * 1024
+          )
+            throw new Error("Invalid portable asset metadata")
+          const file = zip.file(asset.blob)
+          if (!file) throw new Error("Missing portable asset blob")
+          const bytes = await file.async("uint8array")
+          if (bytes.length !== asset.size || digest(bytes) !== asset.sha256)
+            throw new Error("Portable asset integrity failure")
+          blobs.set(asset.blob, bytes)
+        }
         for (const [index, entry] of manifest.files.entries()) {
           const cached = blobs.get(entry.blob)
-          const content = cached ?? await zip.file(entry.blob)!.async("uint8array")
-          if (content.byteLength !== entry.size || (!cached && digest(content) !== entry.sha256) || entry.blob !== `blobs/${entry.sha256}`) {
+          const content = cached ?? (await zip.file(entry.blob)!.async("uint8array"))
+          if (
+            content.byteLength !== entry.size ||
+            (!cached && digest(content) !== entry.sha256) ||
+            entry.blob !== `blobs/${entry.sha256}`
+          ) {
             throw new Error(`Portable session file failed validation: ${entry.path}`)
           }
           if (!cached) blobs.set(entry.blob, content)
@@ -987,31 +1122,39 @@ async function sharedFileTarget(directory: string, file: FileEntry) {
 
 function importFiles(manifest: Manifest, scope?: "project" | "session") {
   if (scope === "session" && manifest.files.some((file) => file.scope === "project")) {
-    const attachments = new Set(manifest.sessions.flatMap((session) => session.messages.filter((message) => message.info.role === "user").flatMap((message) =>
-      message.parts.flatMap((part) => {
-        // Non-image uploads are recorded as a synthetic manifest, not FileParts.
-        if (part.type === "text" && part.synthetic && /^\[附件\]\r?\n/.test(part.text)) {
-          return part.text.split(/\r?\n/).flatMap((line) => {
-            const match = /^- .+?: (.+)$/.exec(line)
-            return match ? [match[1]] : []
-          })
-        }
-        const files = part.type === "file" ? [part] : []
-        return files.flatMap((file) => [
-          file.url,
-          ...(file.source?.type === "file" || file.source?.type === "symbol" ? [file.source.path] : []),
-        ])
-      }),
-    )).map((value) => {
-      if (!value.startsWith("file://")) return value.replaceAll("\\", "/")
-      try {
-        const url = new URL(value)
-        const decoded = decodeURIComponent(url.pathname)
-        return url.hostname ? `//${url.hostname}${decoded}` : decoded.replace(/^\/([A-Za-z]:\/)/, "$1")
-      } catch {
-        return value
-      }
-    }))
+    const attachments = new Set(
+      manifest.sessions
+        .flatMap((session) =>
+          session.messages
+            .filter((message) => message.info.role === "user")
+            .flatMap((message) =>
+              message.parts.flatMap((part) => {
+                // Non-image uploads are recorded as a synthetic manifest, not FileParts.
+                if (part.type === "text" && part.synthetic && /^\[附件\]\r?\n/.test(part.text)) {
+                  return part.text.split(/\r?\n/).flatMap((line) => {
+                    const match = /^- .+?: (.+)$/.exec(line)
+                    return match ? [match[1]] : []
+                  })
+                }
+                const files = part.type === "file" ? [part] : []
+                return files.flatMap((file) => [
+                  file.url,
+                  ...(file.source?.type === "file" || file.source?.type === "symbol" ? [file.source.path] : []),
+                ])
+              }),
+            ),
+        )
+        .map((value) => {
+          if (!value.startsWith("file://")) return value.replaceAll("\\", "/")
+          try {
+            const url = new URL(value)
+            const decoded = decodeURIComponent(url.pathname)
+            return url.hostname ? `//${url.hostname}${decoded}` : decoded.replace(/^\/([A-Za-z]:\/)/, "$1")
+          } catch {
+            return value
+          }
+        }),
+    )
     const files = new Map<string, FileEntry>()
     const paths = new Map<string, FileEntry>()
     const add = (file: FileEntry) => {
@@ -1043,7 +1186,8 @@ function importFiles(manifest: Manifest, scope?: "project" | "session") {
   }
   if (scope !== "project") return { files: manifest.files, paths: new Map<string, FileEntry>() }
   const shared = new Map(
-    manifest.files.filter((file) => file.scope === "project")
+    manifest.files
+      .filter((file) => file.scope === "project")
       .map((file) => [path.posix.normalize(`${file.directory}/${file.path}`.replaceAll("\\", "/")), file]),
   )
   const files = [...manifest.files]
@@ -1056,10 +1200,7 @@ function importFiles(manifest: Manifest, scope?: "project" | "session") {
     const existing = shared.get(target)
     if (existing) {
       if (existing.sha256 !== file.sha256) {
-        console.warn(
-          "[octo:import] skipped file",
-          JSON.stringify({ path: target, reason: "shared-content-conflict" }),
-        )
+        console.warn("[octo:import] skipped file", JSON.stringify({ path: target, reason: "shared-content-conflict" }))
       }
       continue
     }
@@ -1087,7 +1228,9 @@ export const importPortableSession = Effect.fn("SessionPortable.import")(functio
   )
   if (bundle.manifest.sessions.some((entry) => entry.info.studio_mode === "board"))
     return yield* new PortableValidationError({ message: "画布暂不支持导入" })
-  const insight = bundle.manifest.sessions.find((entry) => entry.info.id === bundle.manifest.rootSessionID)?.info.agent === "octo_insight"
+  const insight =
+    bundle.manifest.sessions.find((entry) => entry.info.id === bundle.manifest.rootSessionID)?.info.agent ===
+    "octo_insight"
   const plan = importFiles(bundle.manifest, insight ? "session" : scope)
   const files = plan.files
   const sessionIDs = new Map<string, SessionID>()
@@ -1115,23 +1258,42 @@ export const importPortableSession = Effect.fn("SessionPortable.import")(functio
     }
 
     // Protect relocated references from generic prefix rewriting, including same-directory imports.
-    const paths = new Map([...plan.paths].flatMap(([relative, entry]) => {
-      const source = `${bundle.manifest.sourceDirectory.replaceAll("\\", "/").replace(/\/+$/, "")}/${relative}`
-      const url = new URL(source.startsWith("//") ? `file://${source.slice(2).split("/")[0]}/` : "file:///")
-      url.pathname = source.startsWith("//") ? source.slice(source.indexOf("/", 2)) : source.startsWith("/") ? source : `/${source}`
-      const target = path.join(context.directory, sessionDirectory, sessionIDs.get(entry.sessionID)!, entry.directory, entry.path)
-      return [
-        [source.replaceAll("\\", "/"), target.replaceAll("\\", "/")] as const,
-        [source.replaceAll("/", "\\"), target.replaceAll("\\", "/")] as const,
-        [url.href, pathToFileURL(target).href] as const,
-        [target, target] as const,
-        [target.replaceAll("\\", "/"), target.replaceAll("\\", "/")] as const,
-        [pathToFileURL(target).href, pathToFileURL(target).href] as const,
-      ]
-    }))
+    const paths = new Map(
+      [...plan.paths].flatMap(([relative, entry]) => {
+        const source = `${bundle.manifest.sourceDirectory.replaceAll("\\", "/").replace(/\/+$/, "")}/${relative}`
+        const url = new URL(source.startsWith("//") ? `file://${source.slice(2).split("/")[0]}/` : "file:///")
+        url.pathname = source.startsWith("//")
+          ? source.slice(source.indexOf("/", 2))
+          : source.startsWith("/")
+            ? source
+            : `/${source}`
+        const target = path.join(
+          context.directory,
+          sessionDirectory,
+          sessionIDs.get(entry.sessionID)!,
+          entry.directory,
+          entry.path,
+        )
+        return [
+          [source.replaceAll("\\", "/"), target.replaceAll("\\", "/")] as const,
+          [source.replaceAll("/", "\\"), target.replaceAll("\\", "/")] as const,
+          [url.href, pathToFileURL(target).href] as const,
+          [target, target] as const,
+          [target.replaceAll("\\", "/"), target.replaceAll("\\", "/")] as const,
+          [pathToFileURL(target).href, pathToFileURL(target).href] as const,
+        ]
+      }),
+    )
     const pattern = paths.size
-      ? new RegExp("(" + [...paths.keys()].sort((a, b) => b.length - a.length)
-        .map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") + ")(?=$|[\\s\"'`<>\\[\\](){}?,;:!#，。；：！？]|\\.(?=\\s|$))", "g")
+      ? new RegExp(
+          "(" +
+            [...paths.keys()]
+              .sort((a, b) => b.length - a.length)
+              .map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+              .join("|") +
+            ")(?=$|[\\s\"'`<>\\[\\](){}?,;:!#，。；：！？]|\\.(?=\\s|$))",
+          "g",
+        )
       : undefined
     const relocatePaths: ReferencePaths["relocate"] = pattern
       ? (value, rewrite) =>
@@ -1143,13 +1305,20 @@ export const importPortableSession = Effect.fn("SessionPortable.import")(functio
     // Older Studio bundles may contain encoded localhost serve URLs. Match
     // against actual archived files, including project files that keep old IDs.
     const studio = bundle.manifest.sessions.some((entry) => entry.info.agent === "octo_studio")
-    const studioKey = (value: string) => bundle.manifest.sourcePlatform === "win32"
-      ? value.replaceAll("\\", "/").toLowerCase() : value.replaceAll("\\", "/")
-    const studioSource = (file: { scope?: string; sessionID: string }, relative: string) => path.posix.join(
-      bundle.manifest.sourceDirectory.replaceAll("\\", "/"),
-      ...(file.scope === "project" ? [] : file.scope === "design-history"
-        ? [sessionDirectory, "design", "history", file.sessionID] : [sessionDirectory, file.sessionID]), relative,
-    )
+    const studioKey = (value: string) =>
+      bundle.manifest.sourcePlatform === "win32"
+        ? value.replaceAll("\\", "/").toLowerCase()
+        : value.replaceAll("\\", "/")
+    const studioSource = (file: { scope?: string; sessionID: string }, relative: string) =>
+      path.posix.join(
+        bundle.manifest.sourceDirectory.replaceAll("\\", "/"),
+        ...(file.scope === "project"
+          ? []
+          : file.scope === "design-history"
+            ? [sessionDirectory, "design", "history", file.sessionID]
+            : [sessionDirectory, file.sessionID]),
+        relative,
+      )
     const studioPaths = new Map(
       (studio ? bundle.manifest.files : []).flatMap((file) => {
         const source = studioSource(file, path.posix.join(file.directory, file.path))
@@ -1175,10 +1344,7 @@ export const importPortableSession = Effect.fn("SessionPortable.import")(functio
                 file.directory,
                 file.path,
               )
-        return [
-          [studioKey(source), target] as const,
-          [studioKey(target), target] as const,
-        ]
+        return [[studioKey(source), target] as const, [studioKey(target), target] as const]
       }),
     )
     // Work backwards: A -> B at export and B -> C at import must both resolve
@@ -1202,19 +1368,24 @@ export const importPortableSession = Effect.fn("SessionPortable.import")(functio
     // Insight keeps formerly shared files under the imported session. Rewrite
     // references in owned documents as well as in chat messages, preserving
     // cross-session relative paths and avoiding changes to shared blob bytes.
-    const originals = new Map(bundle.manifest.files.map((file) => [
-      `${file.sessionID}\0${file.scope ?? "session"}\0${file.directory}\0${file.path}\0${file.blob}`, file,
-    ]))
+    const originals = new Map(
+      bundle.manifest.files.map((file) => [
+        `${file.sessionID}\0${file.scope ?? "session"}\0${file.directory}\0${file.path}\0${file.blob}`,
+        file,
+      ]),
+    )
     const insightDocument = (file: FileEntry, target: string, content: Uint8Array) => {
-      if (!insight || !plan.paths.size || !/\.(?:html?|css|[cm]?js|jsx|tsx?|json|svg|md|txt)$/i.test(file.path)) return content
+      if (!insight || !plan.paths.size || !/\.(?:html?|css|[cm]?js|jsx|tsx?|json|svg|md|txt)$/i.test(file.path))
+        return content
       const key = `${file.sessionID}\0${file.scope ?? "session"}\0${file.directory}\0${file.path}\0${file.blob}`
       const projectKey = `${file.sessionID}\0project\0.\0${file.path.replace(/^(?:uploads|outputs)\//, "")}\0${file.blob}`
       const original = originals.get(key) ?? originals.get(projectKey)
       if (!original) return content
       const sourceRoot = bundle.manifest.sourceDirectory.replaceAll("\\", "/").replace(/\/+$/, "")
-      const source = original.scope === "project"
-        ? path.posix.join(sourceRoot, original.directory, original.path)
-        : path.posix.join(sourceRoot, sessionDirectory, file.sessionID, original.directory, original.path)
+      const source =
+        original.scope === "project"
+          ? path.posix.join(sourceRoot, original.directory, original.path)
+          : path.posix.join(sourceRoot, sessionDirectory, file.sessionID, original.directory, original.path)
       const sourceBase = path.posix.dirname(source)
       const text = Buffer.from(content).toString("utf8")
       const rewritten = rewritePortableDocument(text, source, (value, base) => {
@@ -1224,7 +1395,15 @@ export const importPortableSession = Effect.fn("SessionPortable.import")(functio
         const raw = match[1]
         const url = /^file:\/\//i.test(raw) && URL.canParse(raw) ? new URL(raw) : undefined
         if (/^file:/i.test(raw) && !url) return value
-        const decoded = (() => { try { return decodeURIComponent(url ? `${url.hostname ? `//${url.hostname}` : ""}${url.pathname}`.replace(/^\/([a-z]:\/)/i, "$1") : raw) } catch { return undefined } })()
+        const decoded = (() => {
+          try {
+            return decodeURIComponent(
+              url ? `${url.hostname ? `//${url.hostname}` : ""}${url.pathname}`.replace(/^\/([a-z]:\/)/i, "$1") : raw,
+            )
+          } catch {
+            return undefined
+          }
+        })()
         if (!decoded) return value
         const normalized = decoded.replaceAll("\\", "/")
         const absolute = path.posix.isAbsolute(normalized) || /^[a-z]:\//i.test(normalized)
@@ -1237,13 +1416,27 @@ export const importPortableSession = Effect.fn("SessionPortable.import")(functio
         const entry = plan.paths.get(relative)
         if (!entry) return value
         // Documents use the outputs copy so relative links between project files remain valid.
-        const destination = path.join(context.directory, sessionDirectory, sessionIDs.get(entry.sessionID)!, "outputs", relative)
+        const destination = path.join(
+          context.directory,
+          sessionDirectory,
+          sessionIDs.get(entry.sessionID)!,
+          "outputs",
+          relative,
+        )
         if (url) return pathToFileURL(destination).href + (match[2] ?? "")
-        const mapped = absolute ? destination.replaceAll("\\", "/") : path.relative(path.dirname(target), destination).replaceAll("\\", "/")
+        const mapped = absolute
+          ? destination.replaceAll("\\", "/")
+          : path.relative(path.dirname(target), destination).replaceAll("\\", "/")
         // Keep module specifiers relative, and write URL paths rather than raw
         // filenames so spaces, #, ?, and % retain their resource-name meaning.
-        const relativePath = !absolute && /^\.\.?\//.test(normalized) && !mapped.startsWith(".") ? `./${mapped}` : mapped
-        return relativePath.split("/").map((part, index) => absolute && index === 0 && /^[a-z]:$/i.test(part) ? part : encodeURIComponent(part)).join("/") + (match[2] ?? "")
+        const relativePath =
+          !absolute && /^\.\.?\//.test(normalized) && !mapped.startsWith(".") ? `./${mapped}` : mapped
+        return (
+          relativePath
+            .split("/")
+            .map((part, index) => (absolute && index === 0 && /^[a-z]:$/i.test(part) ? part : encodeURIComponent(part)))
+            .join("/") + (match[2] ?? "")
+        )
       })
       return rewritten === text ? content : new TextEncoder().encode(rewritten)
     }
@@ -1300,6 +1493,26 @@ export const importPortableSession = Effect.fn("SessionPortable.import")(functio
             relocate,
           })
           studioSessionParts.get(sessionID)?.push(remapped)
+          const attachments =
+            remapped.type === "file"
+              ? [remapped]
+              : remapped.type === "tool" && remapped.state.status === "completed"
+                ? (remapped.state.attachments ?? [])
+                : []
+          for (const attachment of attachments) {
+            if (!attachment.assetID && !attachment.url.startsWith("asset://")) continue
+            const assetID = attachment.assetID ?? attachment.url.slice("asset://".length)
+            const asset = bundle.manifest.assets?.find((item) => item.id === assetID)
+            if (!asset || attachment.url !== `asset://${assetID}` || attachment.mime !== asset.mime)
+              throw new Error("Portable asset reference is missing or inconsistent")
+            const manager = createAttachmentManager({ root: attachmentRoot() })
+            const ingested = yield* Effect.promise(() =>
+              manager.ingest(
+                `data:${asset.mime};base64,${Buffer.from(bundle.blobs.get(asset.blob)!).toString("base64")}`,
+              ),
+            )
+            manager.grant(ingested.id, sessionID)
+          }
           yield* sessions.updatePart(remapped)
         }
         completedMessages += 1
@@ -1378,16 +1591,18 @@ export const importPortableSession = Effect.fn("SessionPortable.import")(functio
             )
           : path.join(context.directory, sessionDirectory, sessionID, fileEntry.directory, fileEntry.path)
       yield* Effect.promise(() =>
-        Filesystem.write(target, insightDocument(fileEntry, target, bundle.blobs.get(fileEntry.blob)!)).catch((error) => {
-          console.warn(
-            "[octo:import] skipped file",
-            JSON.stringify({
-              path: fileEntry.path,
-              reason: "write-failed",
-              error: error instanceof Error ? error.message : String(error),
-            }),
-          )
-        }),
+        Filesystem.write(target, insightDocument(fileEntry, target, bundle.blobs.get(fileEntry.blob)!)).catch(
+          (error) => {
+            console.warn(
+              "[octo:import] skipped file",
+              JSON.stringify({
+                path: fileEntry.path,
+                reason: "write-failed",
+                error: error instanceof Error ? error.message : String(error),
+              }),
+            )
+          },
+        ),
       )
       completedBytes += fileEntry.size
       update({

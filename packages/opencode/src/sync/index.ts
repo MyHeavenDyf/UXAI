@@ -15,6 +15,7 @@ import type { DeepMutable } from "@/util/schema"
 import { makeRuntime } from "@/effect/run-service"
 import { serviceUse } from "@/effect/service-use"
 import { InstanceState } from "@/effect/instance-state"
+import { ingestAttachmentEvent, attachmentEventNeedsIngest } from "@/attachment/attachment-resolver"
 
 // Keep `Event["data"]` mutable because projectors mutate the persisted shape
 // when writing to the database. Bus payloads (`Properties`) stay readonly —
@@ -129,6 +130,9 @@ export const layer = Layer.effect(Service)(
     })
 
     const run: Interface["run"] = Effect.fn("SyncEvent.run")(function* (def, data, options) {
+      const prepared = attachmentEventNeedsIngest(def.type, data)
+        ? yield* Effect.promise(() => ingestAttachmentEvent(def.type, data))
+        : data
       const agg = (data as Record<string, string>)[def.aggregate]
       // This should never happen: we've enforced it via typescript in
       // the definition
@@ -161,7 +165,7 @@ export const layer = Layer.effect(Service)(
             .get()
           const seq = row?.seq != null ? row.seq + 1 : 0
 
-          const event = { id, seq, aggregateID: agg, data }
+          const event = { id, seq, aggregateID: agg, data: prepared }
           process(def, event, { publish, context })
         },
         {
