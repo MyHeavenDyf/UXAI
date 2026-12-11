@@ -73,14 +73,78 @@ const CreatePayloadSchema = z.object({
 
 export const ScheduleRoutes = lazy(() =>
   new Hono()
-    .get("/history", (c) =>
-      jsonRequest("ScheduleRoutes.history", c, function* () {
-        return yield* Schedule.history()
+    .get(
+      "/history",
+      describeRoute({
+        summary: "List scheduled task run history",
+        description: "Recent runs of scheduled tasks for the current directory, newest first (limit 200).",
+        operationId: "schedule.history",
+        responses: {
+          200: {
+            description: "Run history",
+            content: {
+              "application/json": {
+                schema: resolver(
+                  z.array(
+                    z.object({
+                      id: z.string(),
+                      name: z.string().nullable(),
+                      status: z.string(),
+                      started_at: z.number(),
+                      session_id: z.string().nullable(),
+                    }),
+                  ),
+                ),
+              },
+            },
+          },
+        },
       }),
+      (c) =>
+        jsonRequest("ScheduleRoutes.history", c, function* () {
+          return yield* Schedule.history()
+        }),
     )
     .patch("/:id/status", validator("json", z.object({ enabled: z.boolean() })), (c) =>
       jsonRequest("ScheduleRoutes.setEnabled", c, function* () {
         return yield* Schedule.setEnabled(ScheduleID.descending(c.req.param("id")), c.req.valid("json").enabled).pipe(
+          Effect.mapError((err) => new HTTPException(400, { message: err.message })),
+        )
+      }),
+    )
+    .post(
+      "/:id/run",
+      describeRoute({
+        summary: "Run a scheduled task now",
+        description:
+          "Trigger an out-of-band run of an enabled task immediately. The next scheduled occurrence is unaffected.",
+        operationId: "schedule.runNow",
+        responses: {
+          200: {
+            description: "Run triggered",
+            content: {
+              "application/json": {
+                schema: resolver(z.object({ ok: z.boolean() })),
+              },
+            },
+          },
+          ...errors(400),
+        },
+      }),
+      (c) =>
+        jsonRequest("ScheduleRoutes.runNow", c, function* () {
+          if (!c.req.param("id").startsWith("sch_"))
+            return yield* Effect.fail(new HTTPException(400, { message: `Scheduled task not found: ${c.req.param("id")}` }))
+          return yield* Schedule.runNow(ScheduleID.descending(c.req.param("id"))).pipe(
+            Effect.mapError((err) => new HTTPException(400, { message: err.message })),
+          )
+        }),
+    )
+    .patch("/:id/name", validator("json", z.object({ name: z.string() })), (c) =>
+      jsonRequest("ScheduleRoutes.rename", c, function* () {
+        if (!c.req.param("id").startsWith("sch_"))
+          return yield* Effect.fail(new HTTPException(400, { message: `Scheduled task not found: ${c.req.param("id")}` }))
+        return yield* Schedule.rename(ScheduleID.descending(c.req.param("id")), c.req.valid("json").name).pipe(
           Effect.mapError((err) => new HTTPException(400, { message: err.message })),
         )
       }),

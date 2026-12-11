@@ -96,6 +96,41 @@ export const ScheduleContent: Component = () => {
     ))
   }
 
+  // 立即运行:把 next_run_at 提前到当前时刻,由 worker 在 ≤1s 内经正常
+  // claim 路径执行(不重复造执行逻辑);触发后 schedule.run.* 事件会驱动刷新。
+  const triggerRun = async (task: ScheduleTask) => {
+    const directory = projectDir()
+    if (!directory) return
+    const result = await globalSDK
+      .createClient({ directory, throwOnError: true })
+      .schedule.runNow({ id: task.id })
+      .catch(failure)
+    if (result && typeof result === "object" && "data" in result && result.data)
+      showToast({ title: "已触发运行" })
+  }
+
+  const rename = (task: ScheduleTask) => {
+    const directory = projectDir()
+    if (!directory) return
+    dialog.show(() => (
+      <RenameTaskDialog
+        task={task}
+        onConfirm={async (name) => {
+          const client = globalSDK.createClient({ directory })
+          const result = await client.schedule.rename({ id: task.id, name }).catch(() => undefined)
+          const err = (result as { error?: { message?: string } } | undefined)?.error
+          if (!result?.data || err) {
+            showToast({ title: "重命名失败", description: err?.message })
+            return
+          }
+          showToast({ title: `已重命名为「${name}」` })
+          refresh(directory)
+          dialog.close()
+        }}
+      />
+    ))
+  }
+
   const remove = (task: ScheduleTask) => {
     const directory = projectDir()
     if (!directory) return
@@ -286,7 +321,13 @@ export const ScheduleContent: Component = () => {
                               >
                                 {(task) => (
                                   <>
-                                    <DropdownMenu.Item disabled aria-label="立即运行（暂未接入）">
+                                    <DropdownMenu.Item
+                                      disabled={task().status !== "enabled"}
+                                      aria-label={
+                                        task().status === "enabled" ? "立即运行" : "任务已暂停，启用后可立即运行"
+                                      }
+                                      onSelect={() => void triggerRun(task())}
+                                    >
                                       <svg
                                         aria-hidden="true"
                                         width="16"
@@ -301,7 +342,7 @@ export const ScheduleContent: Component = () => {
                                       </svg>
                                       立即运行
                                     </DropdownMenu.Item>
-                                    <DropdownMenu.Item disabled aria-label="重命名（暂未接入）">
+                                    <DropdownMenu.Item onSelect={() => rename(task())}>
                                       <Icon name="edit" size="small" />
                                       重命名
                                     </DropdownMenu.Item>
@@ -372,6 +413,42 @@ const ConfirmRemoveDialog: Component<{ onConfirm: () => void }> = (props) => {
             class="h-8 min-w-[88px] rounded-full px-4"
             style={{ background: "#0a59f7", color: "#fff" }}
             onClick={() => props.onConfirm()}
+          >
+            确定
+          </button>
+        </div>
+      </div>
+    </Dialog>
+  )
+}
+
+const RenameTaskDialog: Component<{ task: ScheduleTask; onConfirm: (name: string) => void }> = (props) => {
+  const dialog = useDialog()
+  const [name, setName] = createSignal(props.task.name ?? "")
+  return (
+    <Dialog fit title="重命名定时任务" class="schedule-remove-dialog">
+      <div class="flex flex-col gap-6 px-6 pb-6">
+        <input
+          aria-label="任务名称"
+          class="schedule-rename-field h-8 w-full rounded-lg px-3 text-sm outline-none"
+          value={name()}
+          onInput={(e) => setName(e.currentTarget.value)}
+        />
+        <div class="flex justify-end gap-2">
+          <button
+            type="button"
+            class="h-8 min-w-[88px] rounded-full px-4"
+            style={{ background: "#f3f3f3" }}
+            onClick={() => dialog.close()}
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            class="h-8 min-w-[88px] rounded-full px-4 transition-colors disabled:opacity-50"
+            style={{ background: "#0a59f7", color: "#fff" }}
+            disabled={!name().trim()}
+            onClick={() => props.onConfirm(name().trim())}
           >
             确定
           </button>

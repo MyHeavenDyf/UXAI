@@ -313,6 +313,31 @@ describe("HttpApi server", () => {
       const tasks = (await list.json()) as { tasks: { id: string }[] }
       expect(tasks.tasks.some((item) => item.id === task.id)).toBe(true)
 
+      const triggered = await client.request(`http://localhost/schedule/${task.id}/run`, { method: "POST", headers })
+      expect(triggered.status).toBe(200)
+      expect(await triggered.json()).toEqual({ ok: true })
+
+      const renamed = await client.request(`http://localhost/schedule/${task.id}/name`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ name: "renamed parity" }),
+      })
+      expect(renamed.status).toBe(200)
+      expect(await renamed.json()).toEqual({ ok: true })
+
+      const blankRename = await client.request(`http://localhost/schedule/${task.id}/name`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ name: "   " }),
+      })
+      expect(blankRename.status).toBe(400)
+
+      const missingRun = await client.request("http://localhost/schedule/sch_missing00/run", {
+        method: "POST",
+        headers,
+      })
+      expect(missingRun.status).toBe(400)
+
       const removed = await client.request(`http://localhost/schedule/${task.id}`, { method: "DELETE", headers })
       expect(removed.status).toBe(200)
       const after = await client.request("http://localhost/schedule", { headers })
@@ -326,7 +351,14 @@ describe("HttpApi server", () => {
   test("Scheduled task OpenAPI paths and parameters match both stacks", async () => {
     const hono = await Server.openapiHono()
     const effect = effectOpenApi()
-    const routes = ["GET /schedule", "POST /schedule", "DELETE /schedule/{id}"]
+    const routes = [
+      "GET /schedule",
+      "POST /schedule",
+      "POST /schedule/{id}/run",
+      "PATCH /schedule/{id}/status",
+      "PATCH /schedule/{id}/name",
+      "DELETE /schedule/{id}",
+    ]
     for (const route of routes) {
       expect(openApiRouteKeys(hono)).toContain(route)
       expect(openApiRouteKeys(effect)).toContain(route)
@@ -414,6 +446,7 @@ describe("HttpApi server", () => {
       "GET /api/session/{sessionID}/context",
       "GET /api/session/{sessionID}/message",
       "GET /artifact/serve",
+      "GET /global/update-readiness",
       "GET /insight/files",
       "GET /insight/sessions",
       "GET /studio/generations/{generationID}",
@@ -427,6 +460,8 @@ describe("HttpApi server", () => {
       "POST /studio/generations/{generationID}/cancel",
       "POST /studio/generations/{generationID}/reboot",
       "POST /studio/generations/{generationID}/refresh",
+      "POST /workspace-upgrade/preview",
+      "POST /workspace-upgrade/run",
     ])
   })
 

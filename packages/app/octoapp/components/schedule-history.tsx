@@ -1,4 +1,5 @@
 import { createMemo, createSignal, For, Show } from "solid-js"
+import { useNavigate } from "@solidjs/router"
 import type { ScheduleHistoryResponse } from "@opencode-ai/sdk/v2/client"
 import { ScheduleSelect } from "./schedule-select"
 
@@ -17,6 +18,7 @@ const formatClock = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: 
 const compareTaskNames = new Intl.Collator("zh-CN-u-co-pinyin", { numeric: true }).compare
 
 export function ScheduleHistory(props: { runs: ScheduleHistoryResponse }) {
+  const navigate = useNavigate()
   const [statusFilter, setStatusFilter] = createSignal("all")
   const [taskFilter, setTaskFilter] = createSignal("")
   const [grouping, setGrouping] = createSignal("day")
@@ -25,7 +27,16 @@ export function ScheduleHistory(props: { runs: ScheduleHistoryResponse }) {
       .flatMap((run) => {
         if (!isRunStatus(run.status) || typeof run.started_at !== "number" || !Number.isFinite(run.started_at))
           return []
-        return [{ ...run, status: run.status, started_at: run.started_at, name: run.name || "未命名任务" }]
+        return [
+          {
+            ...run,
+            status: run.status,
+            started_at: run.started_at,
+            name: run.name || "未命名任务",
+            // run 行作为审计记录保留,对应会话可能已被删除;null 视为不可跳转。
+            session_id: run.session_id ?? undefined,
+          },
+        ]
       })
       .sort((a, b) => b.started_at - a.started_at || compareTaskNames(a.name, b.name)),
   )
@@ -141,23 +152,37 @@ export function ScheduleHistory(props: { runs: ScheduleHistoryResponse }) {
                         style={{ background: run.status === "error" ? "#c9c9c9" : "rgba(0,0,0,0.1)" }}
                       />
                     )}
-                    <div class="flex min-w-0 flex-col gap-1.5">
+                    <button
+                      type="button"
+                      class="flex min-w-0 flex-1 flex-col items-stretch gap-1.5 rounded-lg py-1 pl-2 text-left"
+                      style={{ cursor: run.session_id ? "pointer" : "default" }}
+                      classList={{ "hover:bg-[rgba(0,0,0,0.03)]": !!run.session_id, "pr-2": !!run.session_id }}
+                      disabled={!run.session_id}
+                      onClick={() => run.session_id && navigate(`/insight/${run.session_id}`)}
+                      title={run.session_id ? "查看执行会话" : "执行会话已被删除"}
+                    >
                       <div class="flex flex-wrap items-center gap-2">
                         <span>{run.name}</span>
                         <Show when={run.status !== "success"} fallback={<span class="sr-only">执行成功</span>}>
                           <span
                             class="rounded-full px-2 text-[12px] leading-5"
-                            style={{ color: statuses[run.status].color, background: statuses[run.status].background }}
+                            style={{
+                              color: statuses[run.status].color,
+                              background: statuses[run.status].background,
+                            }}
                           >
                             {statuses[run.status].label}
                           </span>
                         </Show>
                       </div>
-                      <time dateTime={new Date(run.started_at).toISOString()} style={{ color: "rgba(0,0,0,0.6)" }}>
+                      <time
+                        dateTime={new Date(run.started_at).toISOString()}
+                        style={{ color: "rgba(0,0,0,0.6)" }}
+                      >
                         定时触发 {grouping() === "day" ? "" : `${formatDate.format(run.started_at)} `}
                         {formatClock.format(run.started_at)}
                       </time>
-                    </div>
+                    </button>
                   </li>
                 )}
               </For>

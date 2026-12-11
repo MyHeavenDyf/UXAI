@@ -181,6 +181,10 @@ import type {
   ScheduleListResponses,
   ScheduleRemoveErrors,
   ScheduleRemoveResponses,
+  ScheduleRenameErrors,
+  ScheduleRenameResponses,
+  ScheduleRunNowErrors,
+  ScheduleRunNowResponses,
   ScheduleSetEnabledErrors,
   ScheduleSetEnabledResponses,
   SessionAbortErrors,
@@ -8247,6 +8251,77 @@ export class Schedule extends HeyApiClient {
       url: "/schedule/history",
       ...options,
       ...params,
+    })
+  }
+
+  /**
+   * Run a scheduled task now
+   *
+   * Trigger an out-of-band run of an enabled task immediately. The next scheduled occurrence is unaffected.
+   */
+  public runNow<ThrowOnError extends boolean = false>(
+    parameters: {
+      id: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "id" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<ScheduleRunNowResponses, ScheduleRunNowErrors, ThrowOnError>({
+      url: "/schedule/{id}/run",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Rename a scheduled task
+   *
+   * Update the display name of a scheduled task. The name must be a non-empty string.
+   */
+  public rename<ThrowOnError extends boolean = false>(
+    parameters: {
+      id: string
+      directory?: string
+      workspace?: string
+      name?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "id" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "name" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).patch<ScheduleRenameResponses, ScheduleRenameErrors, ThrowOnError>({
+      url: "/schedule/{id}/name",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
     })
   }
 

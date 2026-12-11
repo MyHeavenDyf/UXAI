@@ -3,6 +3,7 @@ import { Effect } from "effect"
 import { eq } from "drizzle-orm"
 import { Schedule } from "@/schedule/schedule"
 import { ScheduleID, ScheduleRunID } from "@/schedule/schema"
+import { SessionID } from "@/session/schema"
 import { ScheduleRunTable, ScheduleTaskTable } from "@/schedule/schedule.sql"
 import { Database } from "@/storage/db"
 import { disposeAllInstances } from "../fixture/fixture"
@@ -153,6 +154,117 @@ describe("schedule", () => {
       })
       yield* svc.pause({ id: info.id, reason: "expired" })
       expect(row(info.id)?.status).toBe("paused")
+    }),
+  )
+
+  it.instance("runNow pulls the next run forward to now for enabled tasks", () =>
+    Effect.gen(function* () {
+      const svc = yield* Schedule.Service
+      const info = yield* svc.create({
+        prompt: "a",
+        schedule_kind: "daily",
+        time: "08:00",
+        source: "user",
+      })
+      expect(row(info.id)?.next_run_at).toBeGreaterThan(Date.now())
+      const result = yield* Schedule.runNow(info.id)
+      expect(result.ok).toBe(true)
+      const after = row(info.id)
+      expect(after?.next_run_at).toBeLessThanOrEqual(Date.now())
+      expect(after?.status).toBe("enabled")
+    }),
+  )
+
+  it.instance("runNow rejects paused, expired, running and unknown tasks", () =>
+    Effect.gen(function* () {
+      const svc = yield* Schedule.Service
+      const info = yield* svc.create({
+        prompt: "a",
+        schedule_kind: "daily",
+        time: "08:00",
+        source: "user",
+      })
+      yield* svc.pause({ id: info.id, reason: "expired" })
+      const paused = yield* Schedule.runNow(info.id).pipe(Effect.flip)
+      expect(paused.message).toContain("已暂停")
+
+      Database.use((db) =>
+        db
+          .update(ScheduleTaskTable)
+          .set({ status: "enabled", expires_at: 1 })
+          .where(eq(ScheduleTaskTable.id, info.id))
+          .run(),
+      )
+      const expired = yield* Schedule.runNow(info.id).pipe(Effect.flip)
+      expect(expired.message).toContain("计划时间已过")
+
+      Database.use((db) =>
+        db
+          .update(ScheduleTaskTable)
+          .set({ expires_at: Date.now() + 60_000 })
+          .where(eq(ScheduleTaskTable.id, info.id))
+          .run(),
+      )
+      Database.use((db) =>
+        db
+          .insert(ScheduleRunTable)
+          .values({ id: ScheduleRunID.ascending(), task_id: info.id, status: "running", started_at: Date.now() })
+          .run(),
+      )
+      const running = yield* Schedule.runNow(info.id).pipe(Effect.flip)
+      expect(running.message).toContain("正在执行")
+
+      const missing = yield* Schedule.runNow(ScheduleID.descending()).pipe(Effect.flip)
+      expect(missing.message).toContain("任务不存在")
+    }),
+  )
+
+  it.instance("rename updates the stored name and rejects empty or unknown input", () =>
+    Effect.gen(function* () {
+      const svc = yield* Schedule.Service
+      const info = yield* svc.create({
+        prompt: "a",
+        schedule_kind: "daily",
+        time: "08:00",
+        source: "user",
+      })
+      const result = yield* Schedule.rename(info.id, "  周报  ")
+      expect(result.ok).toBe(true)
+      expect(row(info.id)?.name).toBe("周报")
+
+      const blank = yield* Schedule.rename(info.id, "   ").pipe(Effect.flip)
+      expect(blank.message).toContain("不能为空")
+
+      const missing = yield* Schedule.rename(ScheduleID.descending(), "x").pipe(Effect.flip)
+      expect(missing.message).toContain("任务不存在")
+    }),
+  )
+
+  it.instance("history returns each run's session_id, null when the session is gone", () =>
+    Effect.gen(function* () {
+      const svc = yield* Schedule.Service
+      const info = yield* svc.create({
+        name: "hist",
+        prompt: "a",
+        schedule_kind: "daily",
+        time: "08:00",
+        source: "user",
+      })
+      const sessionID = SessionID.descending()
+      Database.use((db) =>
+        db
+          .insert(ScheduleRunTable)
+          .values([
+            { id: ScheduleRunID.ascending(), task_id: info.id, status: "success", started_at: 10, session_id: sessionID },
+            { id: ScheduleRunID.ascending(), task_id: info.id, status: "error", started_at: 5, session_id: null },
+          ])
+          .run(),
+      )
+      const runs = yield* Schedule.history()
+      const mine = runs.filter((run) => run.name === "hist")
+      expect(mine).toHaveLength(2)
+      expect(mine.find((run) => run.started_at === 10)?.session_id).toBe(sessionID)
+      expect(mine.find((run) => run.started_at === 5)?.session_id).toBeNull()
     }),
   )
 })

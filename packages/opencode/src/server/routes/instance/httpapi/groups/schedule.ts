@@ -39,9 +39,38 @@ export const ScheduleApi = HttpApi.make("schedule")
               name: Schema.NullOr(Schema.String),
               status: Schema.String,
               started_at: Schema.Number,
+              session_id: Schema.NullOr(Schema.String),
             }),
           ),
         }).annotateMerge(OpenApi.annotations({ identifier: "schedule.history" })),
+      )
+      .add(
+        HttpApiEndpoint.post("runNow", "/schedule/:id/run", {
+          params: Schema.Struct({ id: ScheduleID }),
+          success: Schema.Struct({ ok: Schema.Boolean }),
+          error: [Schedule.InvalidError.pipe(HttpApiSchema.status(400))],
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "schedule.runNow",
+            summary: "Run a scheduled task now",
+            description:
+              "Trigger an out-of-band run of an enabled task immediately. The next scheduled occurrence is unaffected.",
+          }),
+        ),
+      )
+      .add(
+        HttpApiEndpoint.patch("rename", "/schedule/:id/name", {
+          params: Schema.Struct({ id: ScheduleID }),
+          payload: Schema.Struct({ name: Schema.String }),
+          success: Schema.Struct({ ok: Schema.Boolean }),
+          error: [Schedule.InvalidError.pipe(HttpApiSchema.status(400))],
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "schedule.rename",
+            summary: "Rename a scheduled task",
+            description: "Update the display name of a scheduled task. The name must be a non-empty string.",
+          }),
+        ),
       )
       .add(
         HttpApiEndpoint.patch("setEnabled", "/schedule/:id/status", {

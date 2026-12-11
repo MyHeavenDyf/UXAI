@@ -115,9 +115,58 @@ curl -X DELETE http://localhost:4096/schedule/sch_da5f23f58ffe3kOx4NyyjHrlm \
 - 成功 `200` → `{"ok": true}`;未知 id → `404`
 - **删除即停止调度**;已产生的执行会话与 `schedule_run` 执行记录**保留作为审计**(会话仍在对应 surface 的会话列表中可见)
 
+### 启用/暂停 `PATCH /schedule/:id/status`
+
+```bash
+curl -X PATCH http://localhost:4096/schedule/sch_da5f23f58ffe3kOx4NyyjHrlm/status \
+  -H 'x-opencode-directory: /Users/myheaven/Documents/test' \
+  -H 'content-type: application/json' \
+  -d '{"enabled": false}'
+```
+
+- 成功 `200` → `{"ok": true}`;重新启用时重算 `next_run_at`,计划已过 → `400`
+
+### 立即运行 `POST /schedule/:id/run`
+
+```bash
+curl -X POST http://localhost:4096/schedule/sch_da5f23f58ffe3kOx4NyyjHrlm/run \
+  -H 'x-opencode-directory: /Users/myheaven/Documents/test'
+```
+
+- 成功 `200` → `{"ok": true}`;worker 在 ≤1s 内经正常 claim 路径执行(事务防并发双跑)
+- 语义是**计划外补跑**:触发后 `next_run_at` 按"严格晚于当前时刻"重算,不影响既定的下次调度;`once` 任务触发即视为已消费
+- 暂停/过期/执行中的任务 → `400`(message 说明原因)
+
+### 重命名 `PATCH /schedule/:id/name`
+
+```bash
+curl -X PATCH http://localhost:4096/schedule/sch_da5f23f58ffe3kOx4NyyjHrlm/name \
+  -H 'x-opencode-directory: /Users/myheaven/Documents/test' \
+  -H 'content-type: application/json' \
+  -d '{"name": "每周构建检查 v2"}'
+```
+
+- 成功 `200` → `{"ok": true}`;名称两端空白会被裁剪,裁剪后为空 → `400`
+
+### 执行历史 `GET /schedule/history`
+
+```bash
+curl http://localhost:4096/schedule/history \
+  -H 'x-opencode-directory: /Users/myheaven/Documents/test'
+```
+
+响应(按开始时间倒序,最多 200 条):
+
+```json
+[ { "id": "sru_...", "name": "每周构建检查", "status": "success", "started_at": 1765292400000, "session_id": "ses_..." } ]
+```
+
+- `session_id` 指向该次执行创建的会话(可跳转查看);执行会话被删除后为 `null`,记录本身保留作审计
+
 ## JS SDK
 
-SDK 已重新生成(`@opencode-ai/sdk/v2/client`),三个方法挂在 `client.schedule` 下:
+SDK 已重新生成(`@opencode-ai/sdk/v2/client`),方法挂在 `client.schedule` 下:
+`create` / `list` / `remove` / `setEnabled` / `runNow` / `rename` / `history`。
 
 ```ts
 import { createOpencodeClient } from "@opencode-ai/sdk/v2/client"
@@ -140,6 +189,15 @@ const task = await client.schedule.create({
 
 // 列表
 const { tasks } = await client.schedule.list()
+
+// 立即补跑一次(不影响既定调度)
+await client.schedule.runNow({ id: "sch_da5f23f58ffe3kOx4NyyjHrlm" })
+
+// 重命名
+await client.schedule.rename({ id: "sch_da5f23f58ffe3kOx4NyyjHrlm", name: "每周构建检查 v2" })
+
+// 执行历史(含 session_id,可跳转查看执行会话)
+const runs = await client.schedule.history()
 
 // 删除
 await client.schedule.remove({ id: "sch_da5f23f58ffe3kOx4NyyjHrlm" })

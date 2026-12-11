@@ -7,7 +7,7 @@ import { ModelID, ProviderID } from "@/provider/schema"
 import { SessionID } from "@/session/schema"
 import { SyncEvent } from "@/sync"
 import { Effect, Layer, Context, Schema, Types } from "effect"
-import { desc, eq } from "drizzle-orm"
+import { and, desc, eq } from "drizzle-orm"
 import { zod } from "@/util/effect-zod"
 import { optionalOmitUndefined, withStatics } from "@/util/schema"
 import { type ScheduleSpec, buildSpec, describe, expiryFor, nextRun, validateSpec } from "./cron"
@@ -219,6 +219,9 @@ export const history = Effect.fn("Schedule.history")(function* () {
         name: ScheduleTaskTable.name,
         status: ScheduleRunTable.status,
         started_at: ScheduleRunTable.started_at,
+        // Null when the run's session was deleted: run rows stay as the audit
+        // trail, so the UI must not assume a navigable target exists.
+        session_id: ScheduleRunTable.session_id,
       })
       .from(ScheduleRunTable)
       .innerJoin(ScheduleTaskTable, eq(ScheduleRunTable.task_id, ScheduleTaskTable.id))
@@ -241,6 +244,48 @@ export const setEnabled = Effect.fn("Schedule.setEnabled")(function* (id: Schedu
     db
       .update(ScheduleTaskTable)
       .set({ status: enabled ? "enabled" : "paused", next_run_at: next, time_updated: now })
+      .where(eq(ScheduleTaskTable.id, id))
+      .run(),
+  )
+  return { ok: true }
+})
+
+/** Trigger an out-of-band run of an enabled task: the due time is brought
+ *  forward to now so the worker's next tick (≤1s) claims it through the exact
+ *  same transactional path as a scheduled fire. claim() recomputes next_run_at
+ *  strictly after now, so the manual run never shadows the upcoming scheduled
+ *  occurrence — it fires in addition to it. */
+export const runNow = Effect.fn("Schedule.runNow")(function* (id: ScheduleID) {
+  const directory = yield* InstanceState.directory
+  const row = Database.use((db) => db.select().from(ScheduleTaskTable).where(eq(ScheduleTaskTable.id, id)).get())
+  if (!row || row.directory !== directory) return yield* new InvalidError({ message: "任务不存在" })
+  if (row.status !== "enabled") return yield* new InvalidError({ message: "任务已暂停，请先启用" })
+  const now = Date.now()
+  if (row.expires_at && row.expires_at <= now) return yield* new InvalidError({ message: "计划时间已过，请重新创建任务" })
+  const running = Database.use((db) =>
+    db
+      .select({ id: ScheduleRunTable.id })
+      .from(ScheduleRunTable)
+      .where(and(eq(ScheduleRunTable.task_id, id), eq(ScheduleRunTable.status, "running")))
+      .get(),
+  )
+  if (running) return yield* new InvalidError({ message: "任务正在执行中" })
+  Database.use((db) =>
+    db.update(ScheduleTaskTable).set({ next_run_at: now, time_updated: now }).where(eq(ScheduleTaskTable.id, id)).run(),
+  )
+  return { ok: true }
+})
+
+export const rename = Effect.fn("Schedule.rename")(function* (id: ScheduleID, name: string) {
+  const directory = yield* InstanceState.directory
+  const row = Database.use((db) => db.select().from(ScheduleTaskTable).where(eq(ScheduleTaskTable.id, id)).get())
+  if (!row || row.directory !== directory) return yield* new InvalidError({ message: "任务不存在" })
+  const trimmed = name.trim()
+  if (!trimmed) return yield* new InvalidError({ message: "任务名称不能为空" })
+  Database.use((db) =>
+    db
+      .update(ScheduleTaskTable)
+      .set({ name: trimmed, time_updated: Date.now() })
       .where(eq(ScheduleTaskTable.id, id))
       .run(),
   )

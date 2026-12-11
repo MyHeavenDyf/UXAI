@@ -36,5 +36,7 @@ export const scheduleHandlers = HttpApiBuilder.group(InstanceHttpApi, "schedule"
       .handle("remove", remove)
       .handle("history", () => Schedule.history())
       .handle("setEnabled", (ctx) => Schedule.setEnabled(ctx.params.id, ctx.payload.enabled))
+      .handle("runNow", (ctx) => Schedule.runNow(ctx.params.id))
+      .handle("rename", (ctx) => Schedule.rename(ctx.params.id, ctx.payload.name))
   }),
 ).pipe(Layer.provide(Schedule.defaultLayer))
