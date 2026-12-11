@@ -55,3 +55,12 @@
 - 迁移测试使用真实临时磁盘数据库，重复升级保留历史消息原文，并拒绝无效引用。测试初次遗漏生产环境启用的 foreign_keys pragma，已对齐生产设置后验证，保留外键断言。
 - Bun 1.3.13：test/attachment 共9通过、0失败、41断言。
 - 尚未完成：全局附件路径、Manager与引用事务、授权API、缩略图/Range、入口接入及后续阶段；本轮不代表P2 Gate完成。
+
+## 第三轮：资产管理与引用
+
+- Manager已实现 ingest、reference、按session引用读取。先完整验证Blob，再插入元数据；数据库失败只留下可恢复孤儿，不发布引用。
+- 引用事务校验Part、Message与Session关系，重复引用幂等；读取要求ready资产及匹配session引用。
+- 真实SQLite和磁盘测试验证10并发ingest复用元数据、未授权session拒绝读取、无效Part拒绝引用、删除会话释放引用且保留资产。
+- test/attachment目前12通过、0失败，53断言。
+- 尚未完成HTTP授权边界：Manager为内部接口，reference不能直接暴露给任意客户端；需在route层验证当前workspace/session及上传授权。
+- P1分页UI和800条分页回归并行进行；其他未完成Gate继续保留。
