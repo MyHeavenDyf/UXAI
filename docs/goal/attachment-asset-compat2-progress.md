@@ -46,3 +46,12 @@
 - OpenCode typecheck通过。
 - 首轮运行遭遇沙箱 FSEvents 初始化失败，随后使用现有 OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER=true 禁用无关文件监听运行，断言实际执行通过；不将首次失败计作通过。
 - P2 blob store 开发中；P0/P1 尚有异常Part隔离、错误UI和800条分页等未完成，不视为阶段Gate通过。
+
+## 第二轮：P2 基础层
+
+- 新增独立 Blob Store：SHA256资产ID和分片key、原子临时写、fsync、内容去重、跨实例并发、输入快照、完整性校验、大小限制、路径和symlink防护。
+- 新增严格 Data URL 解码：限制解码前尺寸、校验Base64规范编码、PNG/JPEG签名检查。其他MIME的完整内容探测仍需扩充。
+- 按仓库命令生成 `20261211051925_attachment_assets` 数据库迁移，含资产表、引用表、外键和索引，不迁移数据库路径。
+- 迁移测试使用真实临时磁盘数据库，重复升级保留历史消息原文，并拒绝无效引用。测试初次遗漏生产环境启用的 foreign_keys pragma，已对齐生产设置后验证，保留外键断言。
+- Bun 1.3.13：test/attachment 共9通过、0失败、41断言。
+- 尚未完成：全局附件路径、Manager与引用事务、授权API、缩略图/Range、入口接入及后续阶段；本轮不代表P2 Gate完成。
