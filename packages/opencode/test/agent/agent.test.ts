@@ -976,7 +976,7 @@ test("octo_design/octo_code subagents carry design/code toolset", async () => {
       expect(evalPerm(design, "edit")).toBe("ask")
       expect(evalPerm(code, "write")).toBe("allow")
       expect(evalPerm(code, "edit")).toBe("ask")
-      // 防套娃 + 子代理默认不与用户交互
+      // 防套娃 + 子代理默认不与用户交互(两者都只放行 critic_batch,见 SPEC-DES-012 用例)
       expect(evalPerm(design, "task")).toBe("deny")
       expect(evalPerm(code, "task")).toBe("deny")
       // question 唯一例外:skill 在子会话内加载执行,需要用户确认的 skill(fastui 等)
@@ -988,6 +988,100 @@ test("octo_design/octo_code subagents carry design/code toolset", async () => {
       // pixso MCP 绑定随设计职责移交 design
       expect(design?.mcp).toEqual(["pixso"])
       expect(code?.mcp).toBeUndefined()
+    },
+  })
+})
+
+// ── SPEC-DES-012:DMG 深评按批次派子代理 ─────────────────────────────────────
+
+// 执行 skill 的 octo_design / octo_code(路由在两者间不确定)task 候选只收敛到 critic_batch;
+// critic_batch 不进其他 agent 的候选。
+test("SPEC-DES-012: critic_batch is only a task candidate for octo_design/octo_code", async () => {
+  await using tmp = await tmpdir()
+  await WithInstance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const design = await load(tmp.path, (svc) => svc.get("octo_design"))
+      const code = await load(tmp.path, (svc) => svc.get("octo_code"))
+      const make = await load(tmp.path, (svc) => svc.get("octo_make"))
+      const general = await load(tmp.path, (svc) => svc.get("general"))
+      const insight = await load(tmp.path, (svc) => svc.get("octo_insight"))
+      for (const agent of [design, code]) {
+        expect(evalPermPattern(agent, "task", "critic_batch")).toBe("allow")
+        expect(evalPermPattern(agent, "task", "general")).toBe("deny")
+        expect(evalPermPattern(agent, "task", "explore")).toBe("deny")
+        expect(evalPermPattern(agent, "task", "octo_design")).toBe("deny")
+        expect(evalPermPattern(agent, "task", "octo_code")).toBe("deny")
+        expect(evalPermPattern(agent, "task", "insight_reader")).toBe("deny")
+        // 顺序锁:allow 排在 "*": "deny" 之后,task 工具本身可见
+        expect(Permission.disabled(["task"], agent!.permission).has("task")).toBe(false)
+      }
+      expect(evalPermPattern(make, "task", "critic_batch")).toBe("deny")
+      expect(evalPermPattern(general, "task", "critic_batch")).toBe("deny")
+      expect(evalPermPattern(insight, "task", "critic_batch")).toBe("deny")
+    },
+  })
+})
+
+// 黑名单写法:关掉不该用的工具,写权限只放行唯一结果文件;基础设施工具不能被连带关掉。
+test("SPEC-DES-012: critic_batch reads freely and writes only deep/deep-N.json", async () => {
+  await using tmp = await tmpdir()
+  await WithInstance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const batch = await load(tmp.path, (svc) => svc.get("critic_batch"))
+      expect(batch).toBeDefined()
+      expect(batch?.mode).toBe("subagent")
+      expect(batch?.hidden).toBe(true)
+      expect(batch?.description).toContain("批次文件")
+      expect(evalPerm(batch, "read")).toBe("allow")
+      expect(evalPerm(batch, "glob")).toBe("allow")
+      expect(evalPerm(batch, "grep")).toBe("allow")
+      // 显式关掉的工具(生图工具同样关掉,与其他 agent 一致)
+      for (const p of [
+        "bash",
+        "task",
+        "skill",
+        "question",
+        "todowrite",
+        "webfetch",
+        "websearch",
+        "lsp",
+        "jimeng_image_generate",
+        "internel_image_generate",
+        "extract_document",
+      ]) {
+        expect(evalPerm(batch, p)).toBe("deny")
+      }
+      const off = Permission.disabled(
+        ["read", "glob", "grep", "write", "bash", "task", "skill", "question", "webfetch"],
+        batch!.permission,
+      )
+      expect([...off].sort()).toEqual(["bash", "question", "skill", "task", "webfetch"])
+      // 回归锁:llm.ts resolveTools 按权限过滤全部工具名。工具渐进式披露(OCTO_TOOL_SEARCH)下 read/write
+      // 只能经 search_tools/execute_tool 调用;invalid 负责调错工具时兜底纠错 —— 都不能被连带关掉
+      // (曾用 "*": "deny" 白名单,会导致内网子代理一个工具都用不了)
+      expect(Permission.disabled(["search_tools", "execute_tool", "invalid"], batch!.permission).size).toBe(0)
+      // edit 权限的 pattern 是相对 worktree 的路径;worktree 外/非 git 时为长相对路径,Windows 反斜杠由 Wildcard 归一
+      for (const ok of [
+        "review/quick/deep/deep-1.json",
+        "deep/deep-4.json",
+        "private/tmp/ws/.octo/ses_1/outputs/quick/deep/deep-2.json",
+        "../../ws/pages/p1/quick/deep/deep-3.json",
+        "review\\quick\\deep\\deep-1.json",
+      ]) {
+        expect(evalPermPattern(batch, "edit", ok)).toBe("allow")
+      }
+      for (const bad of [
+        "approval.html",
+        "review/quick/findings.json",
+        "review/quick/deep-batches/batch-1.md",
+        "review/quick/cross-deep.json",
+      ]) {
+        expect(evalPermPattern(batch, "edit", bad)).toBe("deny")
+      }
+      // 外部目录沿用 defaults 口径(ask + 白名单)
+      expect(evalPerm(batch, "external_directory")).toBe("ask")
     },
   })
 })
