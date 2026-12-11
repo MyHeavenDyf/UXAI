@@ -176,10 +176,13 @@ import type {
   ScheduleCreateErrors,
   ScheduleCreatePayload,
   ScheduleCreateResponses,
+  ScheduleHistoryResponses,
   ScheduleListErrors,
   ScheduleListResponses,
   ScheduleRemoveErrors,
   ScheduleRemoveResponses,
+  ScheduleSetEnabledErrors,
+  ScheduleSetEnabledResponses,
   SessionAbortErrors,
   SessionAbortResponses,
   SessionChildrenErrors,
@@ -8222,6 +8225,65 @@ export class WorkspaceUpgrade extends HeyApiClient {
 }
 
 export class Schedule extends HeyApiClient {
+  public history<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<ScheduleHistoryResponses, unknown, ThrowOnError>({
+      url: "/schedule/history",
+      ...options,
+      ...params,
+    })
+  }
+
+  public setEnabled<ThrowOnError extends boolean = false>(
+    parameters: {
+      id: string
+      directory?: string
+      workspace?: string
+      enabled?: boolean
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "id" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "enabled" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).patch<ScheduleSetEnabledResponses, ScheduleSetEnabledErrors, ThrowOnError>({
+      url: "/schedule/{id}/status",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
   /**
    * List scheduled tasks
    *

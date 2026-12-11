@@ -57,19 +57,34 @@ const CreatePayloadSchema = z.object({
     description:
       "daily/weekly/monthly are recommended (require time, plus days for weekly / day for monthly); once (run_at), interval (seconds) and cron (expr) are free-form",
   }),
-  time: z.string().optional().meta({ description: 'HH:MM local timezone; required for daily/weekly/monthly' }),
+  time: z.string().optional().meta({ description: "HH:MM local timezone; required for daily/weekly/monthly" }),
   days: z.array(z.number()).optional().meta({ description: "1=Monday … 7=Sunday; required for weekly" }),
   day: z.number().optional().meta({ description: "1-31, months lacking the day are skipped; required for monthly" }),
   run_at: z.string().optional().meta({ description: "ISO 8601 datetime; required for once" }),
   seconds: z.number().optional().meta({ description: "Seconds between runs, minimum 60; required for interval" }),
-  expr: z.string().optional().meta({ description: '5-field cron expression; required for cron' }),
-  agent: z.string().optional().meta({ description: "Agent name for the run; decides which surface shows the run session" }),
+  expr: z.string().optional().meta({ description: "5-field cron expression; required for cron" }),
+  agent: z
+    .string()
+    .optional()
+    .meta({ description: "Agent name for the run; decides which surface shows the run session" }),
   model: ModelSchema.optional().meta({ description: "Model override for the run" }),
   timeout_ms: z.number().optional().meta({ description: "Per-run timeout in ms; defaults to 900000" }),
 })
 
 export const ScheduleRoutes = lazy(() =>
   new Hono()
+    .get("/history", (c) =>
+      jsonRequest("ScheduleRoutes.history", c, function* () {
+        return yield* Schedule.history()
+      }),
+    )
+    .patch("/:id/status", validator("json", z.object({ enabled: z.boolean() })), (c) =>
+      jsonRequest("ScheduleRoutes.setEnabled", c, function* () {
+        return yield* Schedule.setEnabled(ScheduleID.descending(c.req.param("id")), c.req.valid("json").enabled).pipe(
+          Effect.mapError((err) => new HTTPException(400, { message: err.message })),
+        )
+      }),
+    )
     .get(
       "/",
       describeRoute({
@@ -99,7 +114,8 @@ export const ScheduleRoutes = lazy(() =>
       "/",
       describeRoute({
         summary: "Create scheduled task",
-        description: "Create a scheduled task that runs a prompt on a schedule. Each run executes in a fresh headless session.",
+        description:
+          "Create a scheduled task that runs a prompt on a schedule. Each run executes in a fresh headless session.",
         operationId: "schedule.create",
         responses: {
           200: {

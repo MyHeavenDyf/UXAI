@@ -5,6 +5,13 @@ export type ClientOptions = {
 }
 
 export type Event =
+  | EventSkillUsed
+  | EventTuiPromptAppend
+  | EventTuiCommandExecute
+  | EventTuiToastShow1
+  | EventTuiSessionSelect
+  | EventServerConnected
+  | EventGlobalDisposed
   | EventServerInstanceDisposed
   | EventFileEdited
   | EventFileWatcherUpdated
@@ -17,7 +24,6 @@ export type Event =
   | EventSessionError
   | EventInstallationUpdated
   | EventInstallationUpdateAvailable
-  | EventSkillUsed
   | EventQuestionAsked
   | EventQuestionReplied
   | EventQuestionRejected
@@ -28,10 +34,6 @@ export type Event =
   | EventSessionCompactionEstimated
   | EventScheduleRunStarted
   | EventScheduleRunFinished
-  | EventTuiPromptAppend
-  | EventTuiCommandExecute
-  | EventTuiToastShow1
-  | EventTuiSessionSelect
   | EventMcpToolsChanged
   | EventMcpBrowserOpenFailed
   | EventCommandExecuted
@@ -82,8 +84,6 @@ export type Event =
   | EventScheduleCreated
   | EventScheduleDeleted
   | EventSchedulePaused
-  | EventServerConnected
-  | EventGlobalDisposed
 
 export type OAuth = {
   type: "oauth"
@@ -109,6 +109,61 @@ export type WellKnownAuth = {
 }
 
 export type Auth = OAuth | ApiAuth | WellKnownAuth
+
+export type EventTuiPromptAppend = {
+  id: string
+  type: "tui.prompt.append"
+  properties: {
+    text: string
+  }
+}
+
+export type EventTuiCommandExecute = {
+  id: string
+  type: "tui.command.execute"
+  properties: {
+    command:
+      | "session.list"
+      | "session.new"
+      | "session.share"
+      | "session.interrupt"
+      | "session.compact"
+      | "session.page.up"
+      | "session.page.down"
+      | "session.line.up"
+      | "session.line.down"
+      | "session.half.page.up"
+      | "session.half.page.down"
+      | "session.first"
+      | "session.last"
+      | "prompt.clear"
+      | "prompt.submit"
+      | "agent.cycle"
+      | string
+  }
+}
+
+export type EventTuiToastShow = {
+  id: string
+  type: "tui.toast.show"
+  properties: {
+    title?: string
+    message: string
+    variant: "info" | "success" | "warning" | "error"
+    duration?: number
+  }
+}
+
+export type EventTuiSessionSelect = {
+  id: string
+  type: "tui.session.select"
+  properties: {
+    /**
+     * Session ID to navigate to
+     */
+    sessionID: string
+  }
+}
 
 export type PermissionRequest = {
   id: string
@@ -291,61 +346,6 @@ export type SessionStatus =
   | {
       type: "busy"
     }
-
-export type EventTuiPromptAppend = {
-  id: string
-  type: "tui.prompt.append"
-  properties: {
-    text: string
-  }
-}
-
-export type EventTuiCommandExecute = {
-  id: string
-  type: "tui.command.execute"
-  properties: {
-    command:
-      | "session.list"
-      | "session.new"
-      | "session.share"
-      | "session.interrupt"
-      | "session.compact"
-      | "session.page.up"
-      | "session.page.down"
-      | "session.line.up"
-      | "session.line.down"
-      | "session.half.page.up"
-      | "session.half.page.down"
-      | "session.first"
-      | "session.last"
-      | "prompt.clear"
-      | "prompt.submit"
-      | "agent.cycle"
-      | string
-  }
-}
-
-export type EventTuiToastShow = {
-  id: string
-  type: "tui.toast.show"
-  properties: {
-    title?: string
-    message: string
-    variant: "info" | "success" | "warning" | "error"
-    duration?: number
-  }
-}
-
-export type EventTuiSessionSelect = {
-  id: string
-  type: "tui.session.select"
-  properties: {
-    /**
-     * Session ID to navigate to
-     */
-    sessionID: string
-  }
-}
 
 export type Project = {
   id: string
@@ -856,6 +856,13 @@ export type GlobalEvent = {
   project?: string
   workspace?: string
   payload:
+    | EventSkillUsed
+    | EventTuiPromptAppend
+    | EventTuiCommandExecute
+    | EventTuiToastShow
+    | EventTuiSessionSelect
+    | EventServerConnected
+    | EventGlobalDisposed
     | EventServerInstanceDisposed
     | EventFileEdited
     | EventFileWatcherUpdated
@@ -868,7 +875,6 @@ export type GlobalEvent = {
     | EventSessionError
     | EventInstallationUpdated
     | EventInstallationUpdateAvailable
-    | EventSkillUsed
     | EventQuestionAsked
     | EventQuestionReplied
     | EventQuestionRejected
@@ -879,10 +885,6 @@ export type GlobalEvent = {
     | EventSessionCompactionEstimated
     | EventScheduleRunStarted
     | EventScheduleRunFinished
-    | EventTuiPromptAppend
-    | EventTuiCommandExecute
-    | EventTuiToastShow
-    | EventTuiSessionSelect
     | EventMcpToolsChanged
     | EventMcpBrowserOpenFailed
     | EventCommandExecuted
@@ -933,8 +935,6 @@ export type GlobalEvent = {
     | EventScheduleCreated
     | EventScheduleDeleted
     | EventSchedulePaused
-    | EventServerConnected
-    | EventGlobalDisposed
     | SyncEventMessageUpdated
     | SyncEventMessageRemoved
     | SyncEventMessagePartUpdated
@@ -1934,6 +1934,11 @@ export type WorkspaceUpgradeError = {
   }
 }
 
+export type ScheduleInvalidError = {
+  _tag: "ScheduleInvalidError"
+  message: string
+}
+
 export type ScheduleCreatePayload = {
   name?: string
   prompt: string
@@ -1947,11 +1952,6 @@ export type ScheduleCreatePayload = {
   agent?: string
   model?: ScheduleModel
   timeout_ms?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
-}
-
-export type ScheduleInvalidError = {
-  _tag: "ScheduleInvalidError"
-  message: string
 }
 
 export type Session9 = {
@@ -2661,6 +2661,30 @@ export type SyncEventSchedulePaused = {
   }
 }
 
+export type EventSkillUsed = {
+  id: string
+  type: "skill.used"
+  properties: {
+    skillName: string
+  }
+}
+
+export type EventServerConnected = {
+  id: string
+  type: "server.connected"
+  properties: {
+    [key: string]: unknown
+  }
+}
+
+export type EventGlobalDisposed = {
+  id: string
+  type: "global.disposed"
+  properties: {
+    [key: string]: unknown
+  }
+}
+
 export type EventServerInstanceDisposed = {
   id: string
   type: "server.instance.disposed"
@@ -2770,14 +2794,6 @@ export type EventInstallationUpdateAvailable = {
   type: "installation.update-available"
   properties: {
     version: string
-  }
-}
-
-export type EventSkillUsed = {
-  id: string
-  type: "skill.used"
-  properties: {
-    skillName: string
   }
 }
 
@@ -3441,22 +3457,6 @@ export type EventSchedulePaused = {
   properties: {
     taskID: string
     reason: "expired" | "completed"
-  }
-}
-
-export type EventServerConnected = {
-  id: string
-  type: "server.connected"
-  properties: {
-    [key: string]: unknown
-  }
-}
-
-export type EventGlobalDisposed = {
-  id: string
-  type: "global.disposed"
-  properties: {
-    [key: string]: unknown
   }
 }
 
@@ -10759,6 +10759,64 @@ export type WorkspaceUpgradeRunResponses = {
 }
 
 export type WorkspaceUpgradeRunResponse = WorkspaceUpgradeRunResponses[keyof WorkspaceUpgradeRunResponses]
+
+export type ScheduleHistoryData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/schedule/history"
+}
+
+export type ScheduleHistoryResponses = {
+  /**
+   * Success
+   */
+  200: Array<{
+    id: string
+    name: string
+    status: string
+    started_at: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }>
+}
+
+export type ScheduleHistoryResponse = ScheduleHistoryResponses[keyof ScheduleHistoryResponses]
+
+export type ScheduleSetEnabledData = {
+  body?: {
+    enabled: boolean
+  }
+  path: {
+    id: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/schedule/{id}/status"
+}
+
+export type ScheduleSetEnabledErrors = {
+  /**
+   * ScheduleInvalidError
+   */
+  400: ScheduleInvalidError
+}
+
+export type ScheduleSetEnabledError = ScheduleSetEnabledErrors[keyof ScheduleSetEnabledErrors]
+
+export type ScheduleSetEnabledResponses = {
+  /**
+   * Success
+   */
+  200: {
+    ok: boolean
+  }
+}
+
+export type ScheduleSetEnabledResponse = ScheduleSetEnabledResponses[keyof ScheduleSetEnabledResponses]
 
 export type ScheduleListData = {
   body?: never

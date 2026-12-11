@@ -1,12 +1,18 @@
-import { type Component, For, Show, createEffect, onCleanup } from "solid-js"
+import { type Component, For, Show, createEffect, createResource, createSignal, onCleanup } from "solid-js"
+import { useNavigate } from "@solidjs/router"
 import { createStore } from "solid-js/store"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { Dialog } from "@opencode-ai/ui/dialog"
+import { DropdownMenu } from "@opencode-ai/ui/dropdown-menu"
+import { Icon } from "@opencode-ai/ui/icon"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useProjectDir } from "@/hooks/use-project-dir"
 import type { ScheduleTask } from "@opencode-ai/sdk/v2/client"
 import { ScheduleCreateDialog } from "@/components/schedule-create-dialog"
+import { ScheduleHistory } from "@/components/schedule-history"
 import { showToast } from "@opencode-ai/ui/toast"
+import "./schedule-remove-dialog.css"
+import "./schedule-task-menu.css"
 
 // 定时任务管理页:列表当前工作区的任务,支持新建/删除,
 // schedule.* 事件实时刷新(任务生命周期 + 每次执行推进 next_run_at/last_run_at)。
@@ -15,7 +21,7 @@ const DAY_LABELS = ["一", "二", "三", "四", "五", "六", "日"]
 function describeSchedule(schedule: ScheduleTask["schedule"]): string {
   switch (schedule.kind) {
     case "daily":
-      return `每天 ${schedule.time}`
+      return `每天 ${schedule.time.replace(/^0/, "")}`
     case "weekly":
       return `每周${schedule.days.map((day) => DAY_LABELS[Number(day) - 1] ?? "").join("、")} ${schedule.time}`
     case "monthly":
@@ -29,19 +35,44 @@ function describeSchedule(schedule: ScheduleTask["schedule"]): string {
   }
 }
 
-const formatTime = (ms: number | string) => new Date(Number(ms)).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" })
-
 export const ScheduleContent: Component = () => {
   const dialog = useDialog()
   const globalSDK = useGlobalSDK()
   const projectDir = useProjectDir()
   const [state, setState] = createStore<{ tasks: ScheduleTask[]; loaded: boolean }>({ tasks: [], loaded: false })
 
+  const navigate = useNavigate()
+  const [historyTab, setHistoryTab] = createSignal(false)
+  const [version, bump] = createSignal(0)
+  const [history] = createResource(
+    () => historyTab() && !!projectDir() && { directory: projectDir()!, version: version() },
+    async (key) =>
+      (await globalSDK.createClient({ directory: key.directory, throwOnError: true }).schedule.history()).data,
+  )
+  const templates = [
+    { name: "行业资讯精简周报", prompt: "整理本周行业资讯，列出关键动态、来源和影响。" },
+    { name: "竞品动态推送", prompt: "整理近期竞品动态，汇总产品更新和重要变化并注明来源。" },
+  ]
+  const failure = (error: unknown) =>
+    showToast({ title: "操作失败", description: error instanceof Error ? error.message : String(error) })
+  const toggle = async (item: { name: string; prompt: string }, task?: ScheduleTask) => {
+    const directory = projectDir()
+    if (!directory) return
+    const client = globalSDK.createClient({ directory, throwOnError: true })
+    if (task) await client.schedule.setEnabled({ id: task.id, enabled: task.status !== "enabled" })
+    else
+      await client.schedule.create({
+        scheduleCreatePayload: { ...item, schedule_kind: "daily", time: "09:20", agent: "octo_insight" },
+      })
+    refresh(directory)
+  }
   const refresh = (directory: string) => {
     const client = globalSDK.createClient({ directory })
     void client.schedule
       .list()
       .then((result: { data?: { tasks?: ScheduleTask[] } }) => {
+        if (directory !== projectDir()) return
+        bump((v) => v + 1)
         setState({ tasks: result.data?.tasks ?? [], loaded: true })
       })
       .catch(() => setState("loaded", true))
@@ -57,10 +88,12 @@ export const ScheduleContent: Component = () => {
     onCleanup(off)
   })
 
-  const openCreate = () => {
+  const openCreate = (preset?: { name: string; prompt: string }) => {
     const directory = projectDir()
     if (!directory) return
-    dialog.show(() => <ScheduleCreateDialog directory={directory} onCreated={() => refresh(directory)} />)
+    dialog.show(() => (
+      <ScheduleCreateDialog directory={directory} preset={preset} onCreated={() => refresh(directory)} />
+    ))
   }
 
   const remove = (task: ScheduleTask) => {
@@ -68,13 +101,12 @@ export const ScheduleContent: Component = () => {
     if (!directory) return
     dialog.show(() => (
       <ConfirmRemoveDialog
-        task={task}
         onConfirm={async () => {
           const client = globalSDK.createClient({ directory })
           const result = await client.schedule.remove({ id: task.id }).catch(() => undefined)
           const err = (result as { error?: { message?: string } } | undefined)?.error
-          if (err) {
-            showToast({ title: "删除失败", description: err.message })
+          if (!result?.data || err) {
+            showToast({ title: "删除失败", description: err?.message })
             return
           }
           showToast({ title: `已删除「${task.name ?? task.prompt.slice(0, 20)}」` })
@@ -86,115 +118,262 @@ export const ScheduleContent: Component = () => {
   }
 
   return (
-    <div class="h-full overflow-y-auto" style={{ background: "#fff" }}>
-      <div class="max-w-[720px] mx-auto px-6 py-6 flex flex-col gap-4">
-        <div class="flex items-center justify-between">
-          <div class="flex flex-col gap-1">
-            <h1 class="text-lg font-semibold" style={{ color: "var(--octo-text-primary)" }}>
-              定时任务
-            </h1>
-            <p class="text-xs" style={{ color: "var(--octo-text-secondary)" }}>
-              管理当前工作区的定时任务,到点自动在无值守会话中执行
-            </p>
-          </div>
+    <main class="h-full overflow-y-auto text-[#191919]" style={{ "background-color": "#fff" }}>
+      <header
+        class="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 px-6 pt-6 pb-4"
+        style={{
+          "font-family": '"HarmonyOS Sans SC", var(--font-family-sans, system-ui), sans-serif',
+          color: "rgba(0, 0, 0, 0.9)",
+        }}
+      >
+        <div class="flex min-w-0 flex-col gap-1">
+          <h1 class="text-[24px] leading-8 font-bold">定时任务</h1>
+          <p class="text-[14px] leading-[22px]">按计划自动执行任务，在任意对话中描述你想定期做的事，即可快速创建</p>
+        </div>
+        <div class="ml-auto flex shrink-0 items-center gap-2 text-[14px] leading-[22px]">
           <button
             type="button"
-            class="px-3 py-1.5 text-xs font-medium rounded-lg transition-colors"
-            style={{ background: "#0A59F7", color: "#fff" }}
-            onClick={openCreate}
+            class="inline-flex h-8 min-w-[88px] items-center justify-center whitespace-nowrap rounded-full bg-[#f3f3f3] px-4 text-[rgba(25,25,25,0.9)]"
+            onClick={() => openCreate()}
           >
-            新建任务
+            手动创建
+          </button>
+          <button
+            type="button"
+            class="inline-flex h-8 min-w-[116px] items-center justify-center whitespace-nowrap rounded-full bg-[#0a59f7] px-4"
+            style={{ color: "#fff" }}
+            onClick={async () => {
+              const result = await globalSDK
+                .createClient({ directory: projectDir(), throwOnError: true })
+                .session.create({ agent: "octo_insight" })
+                .catch(failure)
+              if (result && typeof result === "object" && "data" in result && result.data)
+                navigate(`/insight/${result.data.id}`)
+            }}
+          >
+            在对话中创建
           </button>
         </div>
-
-        <Show when={!state.loaded}>
-          <div class="flex flex-col gap-3">
-            <div class="h-[84px] rounded-lg animate-pulse" style={{ background: "rgba(0,0,0,0.06)" }} />
-            <div class="h-[84px] rounded-lg animate-pulse" style={{ background: "rgba(0,0,0,0.06)" }} />
-          </div>
-        </Show>
-
-        <Show when={state.loaded && state.tasks.length === 0}>
-          <div class="flex flex-col items-center gap-2 py-16">
-            <span class="text-sm" style={{ color: "var(--octo-text-primary)" }}>
-              暂无定时任务
-            </span>
-            <span class="text-xs" style={{ color: "var(--octo-text-secondary)" }}>
-              点击右上角「新建任务」,或在对话中直接让 AI 帮你创建
-            </span>
-          </div>
-        </Show>
-
-        <div class="flex flex-col gap-3">
-          <For each={state.tasks}>
-            {(task) => (
-              <div class="flex flex-col gap-2.5 px-4 py-3.5 rounded-lg" style={{ background: "rgba(0,0,0,0.02)" }}>
-                <div class="flex items-center gap-2">
-                  <span class="text-sm font-medium truncate flex-1 min-w-0" style={{ color: "var(--octo-text-primary)" }}>
-                    {task.name ?? task.prompt.slice(0, 40)}
-                  </span>
-                  <span
-                    class="shrink-0 px-2 py-0.5 text-xs rounded-md"
-                    style={{
-                      background: task.status === "enabled" ? "rgba(10, 89, 247, 0.08)" : "rgba(0,0,0,0.06)",
-                      color: task.status === "enabled" ? "#0A59F7" : "rgba(0,0,0,0.5)",
-                    }}
-                  >
-                    {task.status === "enabled" ? "启用中" : "已暂停"}
-                  </span>
-                  <button
-                    type="button"
-                    class="shrink-0 px-2 py-1 text-xs rounded-md transition-colors"
-                    style={{ color: "rgba(0,0,0,0.45)" }}
-                    onMouseEnter={(e) => (e.currentTarget.style.color = "#DC2626")}
-                    onMouseLeave={(e) => (e.currentTarget.style.color = "rgba(0,0,0,0.45)")}
-                    onClick={() => remove(task)}
-                  >
-                    删除
-                  </button>
-                </div>
-                <div class="text-xs flex flex-col gap-1" style={{ color: "var(--octo-text-secondary)" }}>
-                  <span>{describeSchedule(task.schedule)}</span>
-                  <span>
-                    {task.status === "enabled"
-                      ? `下次执行:${formatTime(task.next_run_at)}${task.last_run_at ? ` · 上次执行:${formatTime(task.last_run_at)}` : ""}`
-                      : task.schedule_kind === "once"
-                        ? "已完成"
-                        : "已暂停"}
-                  </span>
-                  <span class="truncate" title={task.prompt}>
-                    {task.prompt}
-                  </span>
-                </div>
-              </div>
+      </header>
+      <section
+        class="mx-auto mt-7 mb-6 w-[calc(100%_-_48px)] max-w-[1200px]"
+        style={{ "font-family": '"HarmonyOS Sans SC", var(--font-family-sans, system-ui), sans-serif' }}
+      >
+        <div class="flex gap-8 mb-8">
+          <For each={["已配置", "执行历史"]}>
+            {(label, i) => (
+              <button
+                type="button"
+                aria-pressed={historyTab() === !!i()}
+                class="relative flex h-[34px] items-start text-[16px] leading-6"
+                style={{ color: historyTab() === !!i() ? "#0a59f7" : "rgba(0, 0, 0, 0.6)" }}
+                onClick={() => setHistoryTab(!!i())}
+              >
+                {label}
+                <Show when={historyTab() === !!i()}>
+                  <span aria-hidden="true" class="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[#0a59f7]" />
+                </Show>
+              </button>
             )}
           </For>
         </div>
-      </div>
-    </div>
+        <Show when={historyTab()}>
+          <Show when={!history.error} fallback={<p role="alert">执行历史加载失败</p>}>
+            <Show when={!history.loading || history.latest} fallback={<p role="status">加载中…</p>}>
+              <ScheduleHistory runs={history.latest ?? []} />
+            </Show>
+          </Show>
+        </Show>
+        <Show when={!historyTab()}>
+          <div
+            class="rounded-[16px] p-4 flex flex-col gap-3"
+            style={{ "box-shadow": "inset 0 0 0 1px rgba(0, 0, 0, 0.1)" }}
+          >
+            <Show when={state.loaded} fallback="加载中…">
+              <For
+                each={[
+                  ...state.tasks.map((task) => ({
+                    item: { name: task.name || task.prompt, prompt: task.prompt },
+                    task,
+                    template: templates.some((t) => t.name === task.name && t.prompt === task.prompt),
+                  })),
+                  ...templates
+                    .filter((t) => !state.tasks.some((task) => task.name === t.name && task.prompt === t.prompt))
+                    .map((item) => ({ item, task: undefined, template: true })),
+                ]}
+              >
+                {(row) => {
+                  const [busy, setBusy] = createSignal(false)
+                  return (
+                    <div
+                      class="flex min-h-14 items-center justify-between gap-4 rounded-lg px-4 py-2 text-[14px] leading-[22px]"
+                      style={{ background: "rgba(25, 25, 25, 0.03)", color: "rgba(0, 0, 0, 0.9)" }}
+                    >
+                      <div class="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
+                        <span class="min-w-0 truncate" title={row.item.prompt}>
+                          {row.item.name}
+                        </span>
+                        <span class="inline-flex items-center gap-2" style={{ color: "rgba(0, 0, 0, 0.6)" }}>
+                          <svg
+                            aria-hidden="true"
+                            class="shrink-0"
+                            width="14"
+                            height="14"
+                            viewBox="0 0 14 14"
+                            fill="none"
+                            stroke="currentColor"
+                          >
+                            <circle cx="7" cy="7" r="6" />
+                            <path d="M7 3v4l2.5 2.5" stroke-linecap="round" />
+                          </svg>
+                          {row.task ? describeSchedule(row.task.schedule) : "每天 9:20"}
+                        </span>
+                        <Show when={row.template}>
+                          <span
+                            class="rounded-full px-2 text-[12px] leading-5"
+                            style={{ background: "rgba(0, 0, 0, 0.05)" }}
+                          >
+                            任务模板
+                          </span>
+                        </Show>
+                        <Show when={row.task && !row.template}>
+                          <span
+                            class="inline-flex items-center gap-2"
+                            style={{ color: "rgba(0, 0, 0, 0.6)" }}
+                            title="WeLink 尚未接入，任务结果保存在执行会话中"
+                          >
+                            <svg
+                              aria-hidden="true"
+                              class="shrink-0"
+                              width="14"
+                              height="14"
+                              viewBox="0 0 14 14"
+                              fill="none"
+                              stroke="currentColor"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                            >
+                              <path d="M12.5 6.5a5.5 5.5 0 0 1-5.5 5.5H2l.8-2.2a5.5 5.5 0 1 1 9.7-3.3Z" />
+                              <path d="M4.6 6.5h.2m2.1 0h.2m2.1 0h.2" stroke-width="1.25" />
+                            </svg>
+                            <span>
+                              发送至WeLink <span class="text-[12px]">（暂未接入）</span>
+                            </span>
+                          </span>
+                        </Show>
+                      </div>
+                      <div class="flex shrink-0 items-center gap-2.5">
+                        <DropdownMenu placement="bottom-start" gutter={4}>
+                          <DropdownMenu.Trigger
+                            aria-label="更多操作"
+                            class="schedule-task-menu-trigger grid size-6 place-items-center"
+                          >
+                            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+                              <circle cx="3" cy="8" r="1" />
+                              <circle cx="8" cy="8" r="1" />
+                              <circle cx="13" cy="8" r="1" />
+                            </svg>
+                          </DropdownMenu.Trigger>
+                          <DropdownMenu.Portal>
+                            <DropdownMenu.Content class="schedule-task-menu">
+                              <Show
+                                when={row.task}
+                                fallback={
+                                  <DropdownMenu.Item onSelect={() => openCreate(row.item)}>
+                                    使用模板创建
+                                  </DropdownMenu.Item>
+                                }
+                              >
+                                {(task) => (
+                                  <>
+                                    <DropdownMenu.Item disabled aria-label="立即运行（暂未接入）">
+                                      <svg
+                                        aria-hidden="true"
+                                        width="16"
+                                        height="16"
+                                        viewBox="0 0 16 16"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        stroke-linejoin="round"
+                                      >
+                                        <circle cx="8" cy="8" r="6.8" />
+                                        <path d="m6.5 5 4.5 3-4.5 3z" />
+                                      </svg>
+                                      立即运行
+                                    </DropdownMenu.Item>
+                                    <DropdownMenu.Item disabled aria-label="重命名（暂未接入）">
+                                      <Icon name="edit" size="small" />
+                                      重命名
+                                    </DropdownMenu.Item>
+                                    <DropdownMenu.Item onSelect={() => remove(task())}>
+                                      <Icon name="trash" size="small" />
+                                      删除
+                                    </DropdownMenu.Item>
+                                  </>
+                                )}
+                              </Show>
+                            </DropdownMenu.Content>
+                          </DropdownMenu.Portal>
+                        </DropdownMenu>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-label={row.item.name}
+                          aria-checked={row.task?.status === "enabled"}
+                          disabled={busy()}
+                          class="relative h-5 w-[38px] shrink-0 rounded-[12px] transition-colors disabled:cursor-wait"
+                          style={{ background: row.task?.status === "enabled" ? "#0a59f7" : "#aaa" }}
+                          onClick={async () => {
+                            setBusy(true)
+                            await toggle(row.item, row.task).catch(failure)
+                            setBusy(false)
+                          }}
+                        >
+                          <span
+                            aria-hidden="true"
+                            class="absolute top-0.5 left-0.5 size-4 rounded-full transition-transform"
+                            style={{
+                              background: "#fff",
+                              "box-shadow": "0 0 4px rgba(0, 0, 0, 0.4)",
+                              transform: row.task?.status === "enabled" ? "translateX(18px)" : "none",
+                            }}
+                          />
+                        </button>
+                      </div>
+                    </div>
+                  )
+                }}
+              </For>
+            </Show>
+          </div>
+        </Show>
+      </section>
+    </main>
   )
 }
 
-const ConfirmRemoveDialog: Component<{ task: ScheduleTask; onConfirm: () => void }> = (props) => {
+const ConfirmRemoveDialog: Component<{ onConfirm: () => void }> = (props) => {
   const dialog = useDialog()
   return (
-    <Dialog title="删除定时任务">
-      <div class="w-[360px] max-w-full flex flex-col gap-4">
-        <p class="text-xs leading-5" style={{ color: "var(--octo-text-secondary)" }}>
-          确定删除「{props.task.name ?? props.task.prompt.slice(0, 30)}」?删除后停止调度,
-          已产生的执行记录与会话将保留。
-        </p>
+    <Dialog fit title="确定删除定时任务" class="schedule-remove-dialog">
+      <div class="flex flex-col gap-6 px-6 pb-6">
+        <p>删除后，定时任务将不可恢复</p>
         <div class="flex justify-end gap-2">
-          <button type="button" class="px-3 py-1.5 text-xs rounded-lg" style={{ background: "rgba(0,0,0,0.04)" }} onClick={() => dialog.close()}>
+          <button
+            type="button"
+            class="h-8 min-w-[88px] rounded-full px-4"
+            style={{ background: "#f3f3f3" }}
+            onClick={() => dialog.close()}
+          >
             取消
           </button>
           <button
             type="button"
-            class="px-3 py-1.5 text-xs font-medium rounded-lg"
-            style={{ background: "#DC2626", color: "#fff" }}
+            class="h-8 min-w-[88px] rounded-full px-4"
+            style={{ background: "#0a59f7", color: "#fff" }}
             onClick={() => props.onConfirm()}
           >
-            删除
+            确定
           </button>
         </div>
       </div>

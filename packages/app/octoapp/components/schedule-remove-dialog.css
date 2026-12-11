@@ -1,0 +1,30 @@
+[data-component="dialog"] [data-slot="dialog-content"].schedule-remove-dialog {
+  width: min(400px, calc(100vw - 32px));
+  align-self: center;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.18);
+  color: rgba(0, 0, 0, 0.9);
+  font-family: "HarmonyOS Sans SC", var(--font-family-sans, system-ui), sans-serif;
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.schedule-remove-dialog [data-slot="dialog-header"] {
+  padding: 24px;
+  gap: 8px;
+}
+
+.schedule-remove-dialog [data-slot="dialog-header"] [data-slot="dialog-title"] {
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 24px;
+  color: inherit;
+}
+
+.schedule-remove-dialog [data-slot="dialog-header"] [data-slot="dialog-close-button"] {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+}

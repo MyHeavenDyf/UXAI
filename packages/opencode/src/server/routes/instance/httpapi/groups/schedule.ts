@@ -32,6 +32,26 @@ export const ScheduleApi = HttpApi.make("schedule")
   .add(
     HttpApiGroup.make("schedule")
       .add(
+        HttpApiEndpoint.get("history", "/schedule/history", {
+          success: Schema.Array(
+            Schema.Struct({
+              id: Schema.String,
+              name: Schema.NullOr(Schema.String),
+              status: Schema.String,
+              started_at: Schema.Number,
+            }),
+          ),
+        }).annotateMerge(OpenApi.annotations({ identifier: "schedule.history" })),
+      )
+      .add(
+        HttpApiEndpoint.patch("setEnabled", "/schedule/:id/status", {
+          params: Schema.Struct({ id: ScheduleID }),
+          payload: Schema.Struct({ enabled: Schema.Boolean }),
+          success: Schema.Struct({ ok: Schema.Boolean }),
+          error: [Schedule.InvalidError.pipe(HttpApiSchema.status(400))],
+        }).annotateMerge(OpenApi.annotations({ identifier: "schedule.setEnabled" })),
+      )
+      .add(
         HttpApiEndpoint.get("list", SchedulePaths.list, {
           success: described(Schema.Struct({ tasks: Schema.Array(Schedule.Info) }), "Scheduled tasks"),
           error: [HttpApiError.BadRequest],

@@ -1,0 +1,38 @@
+[data-component="dialog"] [data-slot="dialog-content"].schedule-create-dialog {
+  width: min(612px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  align-self: center;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.18);
+  color: rgba(0, 0, 0, 0.9);
+  font-family: "HarmonyOS Sans SC", var(--font-family-sans, system-ui), sans-serif;
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.schedule-create-dialog [data-slot="dialog-header"] {
+  padding: 24px 24px 16px;
+}
+
+.schedule-create-dialog [data-slot="dialog-header"] [data-slot="dialog-title"] {
+  font: inherit;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 24px;
+  color: inherit;
+}
+
+.schedule-create-dialog [data-slot="dialog-header"] [data-slot="dialog-close-button"] {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+}
+
+.schedule-create-dialog .schedule-create-field {
+  border: 1px solid rgba(0, 0, 0, 0.1);
+}
+
+.schedule-create-dialog .schedule-create-field:focus-within {
+  border-color: #0a59f7;
+}

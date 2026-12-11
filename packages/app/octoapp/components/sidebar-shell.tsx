@@ -238,16 +238,32 @@ export function SidebarShell(props: SidebarShellProps) {
         <Show when={props.showProjectInfo !== false}>
           <ProjectInfo onOpen={() => props.onNavigation?.("project")} />
         </Show>
-        <div class="relative">
+        <div class="relative mb-2 flex h-9 items-center gap-2">
           <button
             type="button"
-            class="flex items-center gap-3 w-full mb-[8px] rounded-lg text-left transition-colors hover:bg-[rgba(25,25,25,0.06)]"
+            class="flex min-w-0 flex-1 items-center gap-2 rounded-full text-left font-medium transition-colors hover:bg-[rgba(25,25,25,0.06)]"
             style={{ height: "36px", padding: "0 12px", color: "#191919", "font-size": "12px", "line-height": "20px" }}
             onClick={props.onNewClick}
           >
             <Icon name={props.newButtonIcon ?? "plus"} size="normal" class="shrink-0" />
             <span>{props.newButtonText ?? "新建对话"}</span>
           </button>
+          <Show when={props.showBottomNav !== false && !props.newButtonSuffix && navItems()?.some(item => item.key === "schedule" && !item.hidden)}>
+            <span
+              aria-hidden="true"
+              style={{ display: "block", flex: "0 0 1px", height: "16px", "align-self": "center", background: "rgba(0, 0, 0, 0.1)" }}
+            />
+            <button type="button" class="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg px-3 text-xs leading-5 font-medium hover:bg-black/5"
+              aria-current={props.activeNav === "schedule" ? "page" : undefined}
+              style={{color:props.activeNav==="schedule"?"#0a59f7":"rgba(0,0,0,.9)",background:props.activeNav==="schedule"?"rgba(10,89,247,.08)":undefined}}
+              onClick={() => { props.onNavigation?.("schedule"); props.onNavClick?.("schedule") }}>
+              <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" class="shrink-0">
+                <circle cx="10" cy="10" r="6.6" />
+                <path d="M10 5.6v4.6l3 2.8M3.3 4.7l2-2M14.7 2.7l2 2M5.8 15.4l-1.6 1.8M14.2 15.4l1.6 1.8" />
+              </svg>
+              <span>定时任务</span>
+            </button>
+          </Show>
           <Show when={props.newButtonSuffix}>
             <div class="absolute right-0 top-0 flex items-center" style={{ height: "36px" }}>
               {props.newButtonSuffix?.()}
@@ -310,7 +326,7 @@ export function SidebarShell(props: SidebarShellProps) {
           {(item) => {
             const isActive = () => props.activeNav === item.key && !settingsActive()
             return (
-              <Show when={!item.hidden}>
+              <Show when={!item.hidden && (item.key !== "schedule" || !!props.newButtonSuffix)}>
                 <button
                   type="button"
                   onClick={() => {

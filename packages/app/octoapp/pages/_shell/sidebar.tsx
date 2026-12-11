@@ -164,7 +164,7 @@ export function OctoSidebar() {
 
   return (
     <SidebarShell
-      newButtonText="新建"
+      newButtonText="新建对话"
       onNewClick={newSession}
       sectionTitle="Octo Insight"
       sectionIcon={() => <img src="/insightIcon.svg" alt="" style={{ width: "20px", height: "20px" }} />}

@@ -1,0 +1,170 @@
+import { createMemo, createSignal, For, Show } from "solid-js"
+import type { ScheduleHistoryResponse } from "@opencode-ai/sdk/v2/client"
+import { ScheduleSelect } from "./schedule-select"
+
+const statuses = {
+  running: { label: "执行中", icon: "rgba(0,0,0,0.6)", color: "#1f55b5", background: "rgba(208,216,253,0.5)" },
+  success: { label: "执行成功", icon: "#0a59f7", color: "#0a59f7", background: "transparent" },
+  error: { label: "执行失败", icon: "rgba(0,0,0,0.6)", color: "#c7000b", background: "#fee7e8" },
+}
+
+function isRunStatus(value: string): value is keyof typeof statuses {
+  return value === "running" || value === "success" || value === "error"
+}
+
+const formatDate = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long", day: "numeric" })
+const formatClock = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })
+const compareTaskNames = new Intl.Collator("zh-CN-u-co-pinyin", { numeric: true }).compare
+
+export function ScheduleHistory(props: { runs: ScheduleHistoryResponse }) {
+  const [statusFilter, setStatusFilter] = createSignal("all")
+  const [taskFilter, setTaskFilter] = createSignal("")
+  const [grouping, setGrouping] = createSignal("day")
+  const runs = createMemo(() =>
+    props.runs
+      .flatMap((run) => {
+        if (!isRunStatus(run.status) || typeof run.started_at !== "number" || !Number.isFinite(run.started_at))
+          return []
+        return [{ ...run, status: run.status, started_at: run.started_at, name: run.name || "未命名任务" }]
+      })
+      .sort((a, b) => b.started_at - a.started_at || compareTaskNames(a.name, b.name)),
+  )
+  const taskOptions = createMemo(() => [
+    { value: "", label: "全部任务" },
+    ...[...new Set(runs().map((run) => run.name))].sort(compareTaskNames).map((name) => ({ value: name, label: name })),
+  ])
+  const groups = createMemo(() => {
+    const groups = new Map<string, ReturnType<typeof runs>>()
+    for (const run of runs()) {
+      if (statusFilter() !== "all" && run.status !== statusFilter()) continue
+      if (taskFilter() && run.name !== taskFilter()) continue
+      const date = new Date(run.started_at)
+      if (grouping() === "week") date.setDate(date.getDate() - ((date.getDay() + 6) % 7))
+      const label =
+        grouping() === "month"
+          ? `${date.getFullYear()}年${date.getMonth() + 1}月`
+          : `${formatDate.format(date)}${grouping() === "week" ? " 起的一周" : ""}`
+      const group = groups.get(label)
+      if (group) group.push(run)
+      else groups.set(label, [run])
+    }
+    return [...groups]
+  })
+
+  return (
+    <div class="flex flex-col gap-6 text-[14px] leading-[22px]" style={{ color: "rgba(0, 0, 0, 0.9)" }}>
+      <div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2">
+        <ScheduleSelect
+          label="执行状态"
+          options={[
+            { value: "all", label: "全部" },
+            ...Object.entries(statuses).map(([value, status]) => ({ value, label: status.label })),
+          ]}
+          value={statusFilter()}
+          onChange={setStatusFilter}
+        />
+        <ScheduleSelect label="任务筛选" options={taskOptions()} value={taskFilter()} onChange={setTaskFilter} />
+        <div class="flex w-[192px] items-center rounded-full p-0.5" style={{ background: "#f3f3f3" }}>
+          <For
+            each={[
+              { value: "day", label: "按天" },
+              { value: "week", label: "按周" },
+              { value: "month", label: "按月" },
+            ]}
+          >
+            {(item) => (
+              <button
+                type="button"
+                class="h-7 flex-1 rounded-full px-3 whitespace-nowrap"
+                aria-pressed={grouping() === item.value}
+                style={{ background: grouping() === item.value ? "#fff" : "transparent" }}
+                onClick={() => setGrouping(item.value)}
+              >
+                {item.label}
+              </button>
+            )}
+          </For>
+        </div>
+      </div>
+      <For
+        each={groups()}
+        fallback={
+          <p role="status" style={{ color: "rgba(0,0,0,0.6)" }}>
+            {runs().length ? "没有符合筛选条件的记录" : "暂无执行记录"}
+          </p>
+        }
+      >
+        {([label, items]) => (
+          <div class="flex flex-col gap-3">
+            <h2 class="font-medium">{label}</h2>
+            <ol class="flex flex-col gap-3">
+              <For each={items}>
+                {(run, index) => (
+                  <li
+                    class="relative flex gap-3"
+                    style={{ "min-height": index() < items.length - 1 ? "68px" : "50px" }}
+                    data-run-status={run.status}
+                  >
+                    <div
+                      aria-hidden="true"
+                      class="flex size-[22px] shrink-0 items-center justify-center"
+                      style={{ color: statuses[run.status].icon }}
+                    >
+                      <svg
+                        width="16"
+                        height="16"
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      >
+                        {run.status === "running" ? (
+                          <path d="M8 1.5v2m0 9v2M1.5 8h2m9 0h2M3.4 3.4l1.4 1.4m6.4 6.4 1.4 1.4m0-9.2-1.4 1.4m-6.4 6.4-1.4 1.4" />
+                        ) : run.status === "success" ? (
+                          <>
+                            <circle cx="8" cy="8" r="7.33" fill="currentColor" stroke="none" />
+                            <path d="m4.7 8.1 2.2 2.2 4.4-4.4" stroke="#fff" />
+                          </>
+                        ) : (
+                          <>
+                            <circle cx="8" cy="8" r="6.7" />
+                            <path d="M8 4.7v3.7m0 2.5v.1" />
+                          </>
+                        )}
+                      </svg>
+                    </div>
+                    {index() < items.length - 1 && (
+                      <span
+                        aria-hidden="true"
+                        class="absolute left-[10.5px] top-[22px] h-[46px] w-px"
+                        style={{ background: run.status === "error" ? "#c9c9c9" : "rgba(0,0,0,0.1)" }}
+                      />
+                    )}
+                    <div class="flex min-w-0 flex-col gap-1.5">
+                      <div class="flex flex-wrap items-center gap-2">
+                        <span>{run.name}</span>
+                        <Show when={run.status !== "success"} fallback={<span class="sr-only">执行成功</span>}>
+                          <span
+                            class="rounded-full px-2 text-[12px] leading-5"
+                            style={{ color: statuses[run.status].color, background: statuses[run.status].background }}
+                          >
+                            {statuses[run.status].label}
+                          </span>
+                        </Show>
+                      </div>
+                      <time dateTime={new Date(run.started_at).toISOString()} style={{ color: "rgba(0,0,0,0.6)" }}>
+                        定时触发 {grouping() === "day" ? "" : `${formatDate.format(run.started_at)} `}
+                        {formatClock.format(run.started_at)}
+                      </time>
+                    </div>
+                  </li>
+                )}
+              </For>
+            </ol>
+          </div>
+        )}
+      </For>
+    </div>
+  )
+}

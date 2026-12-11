@@ -12,7 +12,7 @@ import { zod } from "@/util/effect-zod"
 import { optionalOmitUndefined, withStatics } from "@/util/schema"
 import { type ScheduleSpec, buildSpec, describe, expiryFor, nextRun, validateSpec } from "./cron"
 import { ScheduleID, ScheduleRunID } from "./schema"
-import { ScheduleTaskTable, type ScheduleSource, type ScheduleStatus } from "./schedule.sql"
+import { ScheduleRunTable, ScheduleTaskTable, type ScheduleSource, type ScheduleStatus } from "./schedule.sql"
 import type { ScheduleKind } from "./schedule.sql"
 
 export class InvalidError extends Schema.TaggedErrorClass<InvalidError>()("ScheduleInvalidError", {
@@ -210,6 +210,43 @@ export function describeTask(row: Pick<TaskRow, "schedule">): string {
   return describe(row.schedule)
 }
 
+export const history = Effect.fn("Schedule.history")(function* () {
+  const directory = yield* InstanceState.directory
+  return Database.use((db) =>
+    db
+      .select({
+        id: ScheduleRunTable.id,
+        name: ScheduleTaskTable.name,
+        status: ScheduleRunTable.status,
+        started_at: ScheduleRunTable.started_at,
+      })
+      .from(ScheduleRunTable)
+      .innerJoin(ScheduleTaskTable, eq(ScheduleRunTable.task_id, ScheduleTaskTable.id))
+      .where(eq(ScheduleTaskTable.directory, directory))
+      .orderBy(desc(ScheduleRunTable.started_at))
+      .limit(200)
+      .all(),
+  )
+})
+
+export const setEnabled = Effect.fn("Schedule.setEnabled")(function* (id: ScheduleID, enabled: boolean) {
+  const directory = yield* InstanceState.directory
+  const row = Database.use((db) => db.select().from(ScheduleTaskTable).where(eq(ScheduleTaskTable.id, id)).get())
+  if (!row || row.directory !== directory) return yield* new InvalidError({ message: "任务不存在" })
+  const now = Date.now()
+  const next = enabled ? computeNextRun(row, now) : row.next_run_at
+  if (next === undefined || (enabled && row.expires_at && row.expires_at <= now))
+    return yield* new InvalidError({ message: "计划时间已过，请重新创建任务" })
+  Database.use((db) =>
+    db
+      .update(ScheduleTaskTable)
+      .set({ status: enabled ? "enabled" : "paused", next_run_at: next, time_updated: now })
+      .where(eq(ScheduleTaskTable.id, id))
+      .run(),
+  )
+  return { ok: true }
+})
+
 export interface Interface {
   readonly create: (input: CreateInput) => Effect.Effect<Info, InvalidError>
   readonly get: (taskID: ScheduleID) => Effect.Effect<Info, NotFound>
@@ -258,7 +295,9 @@ export const layer: Layer.Layer<Service, never, SyncEvent.Service> = Layer.effec
     })
 
     const get = Effect.fn("Schedule.get")(function* (taskID: ScheduleID) {
-      const row = Database.use((db) => db.select().from(ScheduleTaskTable).where(eq(ScheduleTaskTable.id, taskID)).get())
+      const row = Database.use((db) =>
+        db.select().from(ScheduleTaskTable).where(eq(ScheduleTaskTable.id, taskID)).get(),
+      )
       if (!row) return yield* Effect.fail(new NotFoundError({ message: `Scheduled task not found: ${taskID}` }))
       return fromRow(row)
     })
@@ -276,7 +315,9 @@ export const layer: Layer.Layer<Service, never, SyncEvent.Service> = Layer.effec
     })
 
     const remove = Effect.fn("Schedule.remove")(function* (taskID: ScheduleID) {
-      const row = Database.use((db) => db.select().from(ScheduleTaskTable).where(eq(ScheduleTaskTable.id, taskID)).get())
+      const row = Database.use((db) =>
+        db.select().from(ScheduleTaskTable).where(eq(ScheduleTaskTable.id, taskID)).get(),
+      )
       if (!row) return yield* Effect.fail(new NotFoundError({ message: `Scheduled task not found: ${taskID}` }))
       yield* sync.run(Event.Deleted, { taskID, info: fromRow(row) })
     })
