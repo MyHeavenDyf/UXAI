@@ -180,3 +180,11 @@
 - 最终真实MCP集成1通过0失败10断言；日志/private/tmp/octo-mcp-resource-tool-attachment.log；OpenCode类型检查通过。
 - MCP audio内容也纳入统一附件入口（此前只处理image），实际音频codec/供应商兼容尚未验收。
 - Studio Provider/历史资源所有权、音视频全量回归、MCP执行重放与跨版本协议仍待完成，P6 Gate不宣称通过。
+
+## 第十七轮：维护CLI与WAL一致备份
+
+- 新增attachment CLI：status/migrate/pause/resume/retry/rollback/gc/recover/restore/integrity/backup，实际CLI已在隔离XDG和内存数据库中执行status成功。
+- status显示实际数据库/资产路径、持久状态、Part分组统计和最多100条失败原因，不输出原始Base64。GC默认dry-run，仅--apply进入隔离执行。
+- 备份通过SQLite VACUUM INTO创建一致快照并验证integrity_check；私有临时目录+0600权限，原子发布且拒绝覆盖输出。首次预建空文件方案在本SQLite版本失败，已改为私有临时目录生成并重验。
+- 真实磁盘WAL测试覆盖已提交内容、快照完整性及重复备份不覆盖；维护状态/必填参数测试共2通过0失败13断言。OpenCode类型检查通过。
+- 操作说明见attachment-operations.md。整库自动降级、完整Blob灾备和三平台发布演练未完成，不认为P4/P7 Gate通过。

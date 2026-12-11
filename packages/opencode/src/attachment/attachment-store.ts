@@ -123,5 +123,5 @@ export function createAttachmentStore(input: { root: string; maxBytes?: number }
     await rename(source, await locate(attachmentStorageKey(hash)))
     await read(assetID)
   }
-  return { put, read, locate, quarantine, restore, maxBytes }
+  return { put, read, verify, locate, quarantine, restore, maxBytes }
 }
