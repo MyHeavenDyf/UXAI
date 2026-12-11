@@ -163,3 +163,11 @@
 - 新增真实HTTP模型适配集成：两张有效PNG以asset引用存储，实际OpenAI-compatible请求包含图片Data URL而不含asset://；模型调用后数据库读取仍为asset引用。该测试通过5断言。
 - OpenCode类型检查通过。尚未完成所有供应商/真实外部模型、MCP全量及性能验收；未将本轮记作最终验收。
 - 临时日志：/private/tmp/octo-attachment-cross-module-approved.log（失败证据）、octo-attachment-cross-module-fixed.log（132/2）、octo-attachment-prompt-focused.log（3/0）。
+
+## 第十五轮：可重复性能基准
+
+- 新增100/800/3000消息的真实SQLite基准，各25样本P50/P95，游标完整性逐条校验；本地50条读取P95为0.73～1.26ms。
+- 新增100MiB文件完整校验与去重，及100次2.6MB真实PNG并发上传（并发10）基准；没有额外活动Blob和临时文件。
+- 写入校验改为分块SHA256，减少整份临时/目标文件的读取Buffer。内存仍偏高，未宣称性能验收完成。
+- 性能+store测试9通过0失败；详细机器、耗时、样本数、响应大小、磁盘及内存限制见attachment-performance-report.md。
+- 端到端UI、视频、缩略图、多不同附件、完整峰值及Windows/Linux性能仍待验收。

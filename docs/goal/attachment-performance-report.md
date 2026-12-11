@@ -1,0 +1,32 @@
+# 附件改造性能验证（持续更新）
+
+## 本地基准
+
+环境：darwin/x64，Intel Core i7-10700K 3.80GHz，Bun 1.3.13。真实临时SQLite及本地文件，非生产数据库；测试期间禁用无关文件监听。结果仅代表本次机器和运行，不代表Windows/Linux或UI首屏端到端耗时。
+
+命令（packages/opencode）：
+
+```sh
+OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER=true bunx --bun bun@1.3.13 test test/attachment/attachment-performance.test.ts test/attachment/attachment-store.test.ts
+```
+
+日志：`/private/tmp/octo-attachment-performance-optimized.log`。9测试通过，0失败。
+
+| 历史消息数 | 首页条数 | 重复样本 | 本地读取P50 | P95 | JSON大小 |
+| --- | --- | --- | --- | --- | --- |
+| 100 | 50 | 25 | 0.909ms | 1.261ms | 18,302B |
+| 800 | 50 | 25 | 0.627ms | 0.828ms | 18,401B |
+| 3000 | 50 | 25 | 0.597ms | 0.726ms | 18,501B |
+
+三个规模均另外执行50/150游标遍历，逐一核对全部ID和顺序，没有重复或遗漏。表中是MessageV2.page本地查询+hydrate耗时，不含HTTP/SDK/浏览器渲染；第一页冷启动及端到端仍需单独测量。
+
+## 二进制与图片
+
+- 100MiB文件：首写744.52ms；重复写入3个样本，P50 434.63ms、P95 472.62ms；SHA256及字节相等验证通过，活动Blob数量1。
+- 真实PNG fixture 2,688,401B，100次上传，并发10：P50 96.22ms、P95 166.07ms；活动文件仅2,688,401B，额外重复Blob为0，temp目录为空。
+- 原写入校验读取整份临时/目标文件，现改为流式SHA256；调用方输入仍会复制以隔离异步期间的修改，读API/模型转换仍有完整Buffer。
+- 100MiB用例结束时进程RSS 947,806,208B（约904MiB）；Bun resourceUsage.maxRSS原始值947,806,208。该值包含整个测试进程和其他用例内存，不作为单次上传精确峰值。峰值采样、并发大文件及流式内容读取尚需补齐。
+
+## 尚未通过的性能验收
+
+HTTP/UI首屏P50/P95、100张不同图片、多会话共享、视频读取吞吐与Range内存、缩略图生成时间、真正的持续内存峰值、SQLite长期迁移负载及三平台相同基准未完成。当前报告不构成P7 Gate通过。

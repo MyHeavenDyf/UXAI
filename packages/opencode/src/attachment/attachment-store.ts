@@ -1,9 +1,15 @@
 import { createHash, randomUUID } from "node:crypto"
 import { lstat, mkdir, open, readFile, realpath, rename, unlink } from "node:fs/promises"
 import path from "node:path"
+import { createReadStream } from "node:fs"
 
 const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
 const hashPattern = /^[a-f0-9]{64}$/
+async function fileDigest(filename: string) {
+  const hash = createHash("sha256")
+  for await (const chunk of createReadStream(filename)) hash.update(chunk)
+  return hash.digest("hex")
+}
 
 export function attachmentStorageKey(sha256: string) {
   if (!hashPattern.test(sha256)) throw new Error("Invalid attachment SHA256")
@@ -53,6 +59,14 @@ export function createAttachmentStore(input: { root: string; maxBytes?: number }
     if (digest(bytes) !== sha256) throw new Error(`Attachment integrity check failed: ${assetID}`)
     return bytes
   }
+  const verify = async (assetID: string) => {
+    const hash = attachmentHash(assetID)
+    const filename = await locate(attachmentStorageKey(hash))
+    const stat = await lstat(filename)
+    if (!stat.isFile() || stat.isSymbolicLink()) throw new Error("Unsafe attachment blob")
+    if (stat.size > maxBytes) throw new Error("Attachment exceeds size limit")
+    if ((await fileDigest(filename)) !== hash) throw new Error(`Attachment integrity check failed: ${assetID}`)
+  }
 
   const put = async (value: Uint8Array) => {
     if (value.byteLength > maxBytes) throw new Error("Attachment exceeds size limit")
@@ -67,7 +81,7 @@ export function createAttachmentStore(input: { root: string; maxBytes?: number }
       return undefined
     })
     if (existing) {
-      await read(id)
+      await verify(id)
       return { id, sha256, storage_key, size: bytes.byteLength }
     }
     const temporary = path.join(await directory("temp"), randomUUID())
@@ -79,13 +93,13 @@ export function createAttachmentStore(input: { root: string; maxBytes?: number }
       } finally {
         await handle.close()
       }
-      if (digest(await readFile(temporary)) !== sha256) throw new Error("Attachment temporary write integrity failure")
+      if ((await fileDigest(temporary)) !== sha256) throw new Error("Attachment temporary write integrity failure")
       await rename(temporary, filename).catch(async (error: NodeJS.ErrnoException) => {
         // Windows can reject replacing an already-created destination during a concurrent put.
         if (error.code !== "EEXIST" && error.code !== "EPERM") throw error
-        await read(id)
+        await verify(id)
       })
-      await read(id)
+      await verify(id)
       return { id, sha256, storage_key, size: bytes.byteLength }
     } finally {
       await unlink(temporary).catch((error: NodeJS.ErrnoException) => {
