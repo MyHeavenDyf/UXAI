@@ -154,3 +154,12 @@
 - 消息分页触发当前session优先迁移；worker优先批次清空后再全库扫描，切换会话时旧批次完成不会清除新优先级。
 - 普通新写入的file://不统一强制读取：Portable恢复消息早于恢复文件，贸然在该入口读会破坏导入；本轮仅在历史迁移显式启用localFiles，生产Prompt既有读取流程保持。后续仍需完成所有新本地二进制入口的直接存储接入。
 - OpenCode类型检查通过。历史缺失文件的UI提示、批次字节统计纳入本地文件实际大小、迁移统计接口和跨平台UNC策略仍需补齐，P4/P7未完成。
+
+## 第十四轮：跨模块回归与同步事件修复
+
+- 广泛回归首次沙箱监听失败后授权重跑，暴露63失败：SyncEvent对所有事件无条件包装Promise破坏V2同步执行器，产生AsyncFiberError。现仅对含Data URL/asset引用的File或Tool附件进行异步处理，普通事件保留同步路径。
+- 修复后Prompt/model/Studio history/Portable Studio合跑132通过2失败；两项失败为上游测试按旧名build查找持久化Agent/可用名称，而现有Agent实现始终映射build→octo_ai（agent.ts既有逻辑）。尝试显式build配置不能绕过该映射，已撤回该fixture改动。
+- 测试按真实别名校验octo_ai，任务运行metadata各字段断言全部保留；错误清单测试同时断言实际别名解析结果。两项及新增图片测试合跑3通过0失败12断言。
+- 新增真实HTTP模型适配集成：两张有效PNG以asset引用存储，实际OpenAI-compatible请求包含图片Data URL而不含asset://；模型调用后数据库读取仍为asset引用。该测试通过5断言。
+- OpenCode类型检查通过。尚未完成所有供应商/真实外部模型、MCP全量及性能验收；未将本轮记作最终验收。
+- 临时日志：/private/tmp/octo-attachment-cross-module-approved.log（失败证据）、octo-attachment-cross-module-fixed.log（132/2）、octo-attachment-prompt-focused.log（3/0）。

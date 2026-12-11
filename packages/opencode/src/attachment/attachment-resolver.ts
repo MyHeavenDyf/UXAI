@@ -4,6 +4,19 @@ import { attachmentHash } from "./attachment-store"
 import { attachmentRoot } from "./attachment-path"
 import { readLegacyAttachmentFile } from "./attachment-legacy-file"
 
+export function attachmentEventNeedsIngest(type: string, data: unknown) {
+  if (type !== "message.part.updated" || !data || typeof data !== "object" || !("part" in data)) return false
+  const part = data.part as MessageV2.Part | undefined
+  if (!part) return false
+  const files =
+    part.type === "file"
+      ? [part]
+      : part.type === "tool" && part.state.status === "completed"
+        ? (part.state.attachments ?? [])
+        : []
+  return files.some((file) => !!file.assetID || file.url?.startsWith("data:") || file.url?.startsWith("asset://"))
+}
+
 export async function ingestAttachmentEvent<T>(type: string, data: T): Promise<T> {
   if (type !== "message.part.updated") return data
   const event = data as { part: MessageV2.Part }

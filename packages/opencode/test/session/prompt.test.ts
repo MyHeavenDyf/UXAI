@@ -459,6 +459,32 @@ it.live("loop calls LLM and returns assistant message", () =>
   ),
 )
 
+it.live("asset-backed images reach the model request without reverting persisted Parts to base64", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const chat = yield* sessions.create({ title: "Image attachment" })
+    const url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL1sAAAAASUVORK5CYII="
+    yield* prompt.prompt({ sessionID: chat.id, agent: "build", model: ref, noReply: true,
+      parts: [{ type: "text", text: "Describe both images" }, ...["one.png", "two.png"].map((filename) => ({ type: "file" as const, filename, mime: "image/png", url }))],
+    })
+    yield* llm.text("Two images received")
+    yield* prompt.loop({ sessionID: chat.id })
+    const hits = yield* llm.hits
+    const request = JSON.stringify(hits.at(-1)?.body)
+    expect(request).toContain("image_url")
+    expect(request).toContain(url)
+    expect(request).not.toContain("asset://")
+    const messages = yield* sessions.messages({ sessionID: chat.id })
+    const files = messages.flatMap((message) => message.parts).filter((part) => part.type === "file")
+    expect(files).toHaveLength(2)
+    expect(files.every((file) => file.url.startsWith("asset://") && !!file.assetID)).toBe(true)
+  }), { git: true, config: (url) => {
+    const config = providerCfg(url)
+    return { ...config, provider: { ...config.provider, test: { ...config.provider.test, models: { ...config.provider.test.models, "test-model": { ...config.provider.test.models["test-model"], attachment: true, modalities: { input: ["text", "image"], output: ["text"] } } } } } }
+  } }),
+)
+
 it.live("prompt emits v2 prompted and synthetic events", () =>
   provideTmpdirServer(
     Effect.fnUntraced(function* () {
@@ -926,7 +952,8 @@ it.live(
           const end = Date.now() + 5_000
           while (Date.now() < end) {
             const msgs = await Effect.runPromise(MessageV2.filterCompactedEffect(chat.id))
-            const assistant = msgs.findLast((item) => item.info.role === "assistant" && item.info.agent === "build")
+            // Legacy "build" is resolved to the Octo agent name before persisting assistant messages.
+            const assistant = msgs.findLast((item) => item.info.role === "assistant" && item.info.agent === "octo_ai")
             const tool = assistant?.parts.find(
               (part): part is MessageV2.ToolPart => part.type === "tool" && part.tool === "task",
             )
@@ -2315,7 +2342,9 @@ it.live(
             const err = Cause.squash(exit.cause)
             expect(NamedError.Unknown.isInstance(err)).toBe(true)
             if (NamedError.Unknown.isInstance(err)) {
-              expect(err.data.message).toContain("build")
+              const resolved = yield* AgentSvc.Service.use((agents) => agents.get("build"))
+              expect(resolved?.name).toBe("octo_ai")
+              expect(err.data.message).toContain(resolved!.name)
             }
           }
         }),
