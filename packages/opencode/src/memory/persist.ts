@@ -739,7 +739,7 @@ export function buildMergedInjection(
 // 提取上下文:后台提取模型可见的已有记忆摘要(去重/更新/删除/合并的依据)
 // ---------------------------------------------------------------------------
 
-export function existingDigest(scopeID: MemoryScopeID, maxChars = 4000): string | undefined {
+export function existingDigest(scopeID: MemoryScopeID, maxChars = 2000): string | undefined {
   try {
     const rows = readRows(scopeID)
     if (rows.length === 0) return undefined
