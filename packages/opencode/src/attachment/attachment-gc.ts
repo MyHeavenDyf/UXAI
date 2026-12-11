@@ -1,7 +1,9 @@
-import { and, eq, lt, sql } from "drizzle-orm"
+import { and, eq, lt, or, sql } from "drizzle-orm"
 import { Flock } from "@opencode-ai/core/util/flock"
 import { Database } from "../storage/db"
 import { PartTable } from "../session/session.sql"
+import { StudioHistoryTable } from "../studio/studio-history.sql"
+import { StudioGenerationTable } from "../studio/studio-generation.sql"
 import { AttachmentAssetTable, AttachmentReferenceTable, AttachmentUploadTable } from "./attachment.sql"
 import { createAttachmentStore } from "./attachment-store"
 
@@ -11,6 +13,35 @@ export function createAttachmentGC(input: { root: string; graceMs?: number }) {
   const protectedAsset = (assetID: string, cutoff: number) =>
     Database.use((db) => {
       if (db.select().from(AttachmentReferenceTable).where(eq(AttachmentReferenceTable.asset_id, assetID)).get())
+        return true
+      // Studio history intentionally outlives its session. Its original and preview remain owners
+      // even after message references and upload grants have been removed by FK cascades.
+      if (
+        db
+          .select({ id: StudioHistoryTable.id })
+          .from(StudioHistoryTable)
+          .where(
+            or(
+              eq(StudioHistoryTable.url, `asset://${assetID}`),
+              eq(StudioHistoryTable.thumbnail_url, `asset://${assetID}`),
+            ),
+          )
+          .get()
+      )
+        return true
+      // A generation can own inputs/results before a completed result is materialized in history.
+      if (
+        db
+          .select({ id: StudioGenerationTable.id })
+          .from(StudioGenerationTable)
+          .where(
+            sql`
+          EXISTS (SELECT 1 FROM json_tree(${StudioGenerationTable.request}) WHERE key IN ('assetID', 'url', 'thumbnailUrl') AND (value = ${assetID} OR value = ${`asset://${assetID}`}))
+          OR EXISTS (SELECT 1 FROM json_tree(${StudioGenerationTable.result}) WHERE key IN ('assetID', 'url', 'thumbnailUrl') AND (value = ${assetID} OR value = ${`asset://${assetID}`}))
+        `,
+          )
+          .get()
+      )
         return true
       if (
         db

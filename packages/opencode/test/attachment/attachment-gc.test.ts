@@ -17,6 +17,8 @@ import { createAttachmentManager } from "../../src/attachment/attachment"
 import { createAttachmentGC } from "../../src/attachment/attachment-gc"
 import { createAttachmentStore } from "../../src/attachment/attachment-store"
 import { attachmentRoot } from "../../src/attachment/attachment-path"
+import { StudioHistoryTable } from "../../src/studio/studio-history.sql"
+import { StudioGenerationTable } from "../../src/studio/studio-generation.sql"
 
 test("GC checks actual Parts even with missing indexes and quarantines unreferenced bytes recoverably", async () => {
   await using tmp = await tmpdir({ git: true })
@@ -85,6 +87,81 @@ test("GC checks actual Parts even with missing indexes and quarantines unreferen
           expect(recovery.failed).toEqual([])
           expect((yield* Effect.promise(() => store.read(orphan.id))).toString()).toContain("GC orphan")
           yield* sessions.remove(session.id)
+        }).pipe(Effect.provide(Session.defaultLayer)),
+      ),
+  })
+})
+
+test("Studio generations protect inputs and results; history protects originals and previews after session deletion", async () => {
+  await using tmp = await tmpdir({ git: true })
+  await WithInstance.provide({
+    directory: tmp.path,
+    fn: () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const session = yield* sessions.create({})
+          const manager = createAttachmentManager({ root: attachmentRoot() })
+          const assets = yield* Effect.promise(() =>
+            Promise.all(
+              ["original", "preview", "input", "result"].map((name) =>
+                manager.ingestBytes(Buffer.from(`${session.id}:${name}`), "application/octet-stream"),
+              ),
+            ),
+          )
+          const [original, preview, input, result] = assets
+          Database.use((db) => {
+            db.insert(StudioHistoryTable)
+              .values({
+                id: session.id,
+                session_id: session.id,
+                directory: tmp.path,
+                generation_id: session.id,
+                media_index: 0,
+                kind: "image",
+                url: `asset://${original!.id}`,
+                thumbnail_url: `asset://${preview!.id}`,
+                created_at: Date.now(),
+              })
+              .run()
+            db.insert(StudioGenerationTable)
+              .values({
+                id: session.id,
+                session_id: session.id,
+                directory: tmp.path,
+                assistant_message_id: MessageID.ascending(),
+                tool_part_id: PartID.ascending(),
+                provider: "internel",
+                capability: "image.generate",
+                status: "succeeded",
+                request: { images: [{ url: `asset://${input!.id}` }] },
+                result: { images: [{ assetID: result!.id }] },
+                next_poll_at: 0,
+              })
+              .run()
+          })
+          const gc = createAttachmentGC({ root: attachmentRoot(), graceMs: 1 })
+          const now = Date.now() + 100
+          const before = yield* Effect.promise(() => gc.collect({ now, dryRun: false }))
+          for (const asset of assets) expect(before).not.toContain(asset.id)
+          yield* sessions.remove(session.id)
+          const after = yield* Effect.promise(() => gc.collect({ now, dryRun: false }))
+          expect(after).toContain(input!.id)
+          expect(after).toContain(result!.id)
+          expect(after).not.toContain(original!.id)
+          expect(after).not.toContain(preview!.id)
+          const store = createAttachmentStore({ root: attachmentRoot() })
+          expect((yield* Effect.promise(() => store.read(original!.id))).toString()).toContain(":original")
+          expect((yield* Effect.promise(() => store.read(preview!.id))).toString()).toContain(":preview")
+          Database.use((db) => db.delete(StudioHistoryTable).where(eq(StudioHistoryTable.id, session.id)).run())
+          const released = yield* Effect.promise(() => gc.collect({ now, dryRun: false }))
+          expect(released).toContain(original!.id)
+          expect(released).toContain(preview!.id)
+          yield* Effect.promise(async () => {
+            await expect(store.read(original!.id)).rejects.toThrow()
+            await gc.restore(original!.id)
+            expect((await store.read(original!.id)).toString()).toContain(":original")
+          })
         }).pipe(Effect.provide(Session.defaultLayer)),
       ),
   })
