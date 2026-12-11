@@ -6346,6 +6346,7 @@ export type SessionPortableImportResponse = SessionPortableImportResponses[keyof
 
 export type SessionPortableExportData = {
   body?: {
+    compatibility?: "v1"
     path: string
     scope?: "project"
     operationID?: string

@@ -108,3 +108,14 @@
 - 真实HTTP集成覆盖Basic凭据、session授权、directory编码、404及非法asset引用；测试服务器显式处理浏览器CORS预检，修正HappyDOM Response不适用于Bun.serve的测试环境问题。最终1测试8断言通过。
 - UI资源清理/文件类型测试6通过0失败14断言；App与UI类型检查通过。
 - 尚未完成：所有视频/音频/工具产物预览入口的全局覆盖，缩略图缓存、文件下载、Portable兼容；P5 Gate仍未完成。
+
+## 第九轮：Portable V2资产打包
+
+- manifest接受V1/V2，默认新导出V2；资产元数据与blobs/<sha256>打包，同资产去重。
+- readBundle在创建会话前验证assetID/hash/blob路径/大小/完整性和重复ID；导入使用校验后的Blob建立本地资产与目标会话授权，再写Part。
+- 增加显式compatibility:"v1"导出参数并同步Hono/Effect/SDK，将资产恢复为Data URL供旧客户端读取。新版普通消息API不走该降级路径。
+- 新增真实往返测试：V2去重、V1降级、两者导入、篡改Blob拒绝，1通过8断言。
+- 首轮完整Portable文件75测试：68通过7失败（本机HTTP监听被沙箱阻止）；授权本机监听后完整重跑正在进行，不将失败标为通过。
+- OpenCode类型检查通过，SDK使用临时隔离XDG目录重生成成功。
+- 尚未完成分享预览服务的真实V2验收、客户端能力协商、旧客户端升级降级保护及全量跨平台分享验收，P5 Gate仍未完成。
+- 完整Portable重跑结果：75通过0失败，101.48秒；日志 `/private/tmp/octo-portable-compat-test.log`。保留首次环境失败记录。

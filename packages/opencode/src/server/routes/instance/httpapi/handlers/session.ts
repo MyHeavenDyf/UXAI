@@ -116,6 +116,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       return yield* exportPortableSession({
         sessionID: ctx.params.sessionID,
         output: ctx.payload.path,
+        compatibility: ctx.payload.compatibility,
         scope: ctx.payload.scope,
         operationID: ctx.payload.operationID,
       }).pipe(

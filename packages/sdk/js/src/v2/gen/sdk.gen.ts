@@ -4272,6 +4272,7 @@ export class Session2 extends HeyApiClient {
       sessionID: string
       directory?: string
       workspace?: string
+      compatibility?: "v1"
       path?: string
       scope?: "project"
       operationID?: string
@@ -4286,6 +4287,7 @@ export class Session2 extends HeyApiClient {
             { in: "path", key: "sessionID" },
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
+            { in: "body", key: "compatibility" },
             { in: "body", key: "path" },
             { in: "body", key: "scope" },
             { in: "body", key: "operationID" },
