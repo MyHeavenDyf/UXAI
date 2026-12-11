@@ -7,6 +7,7 @@ import { AttachmentMigrationTable, AttachmentMigrationStateTable } from "./attac
 import { AttachmentReferenceTable } from "./attachment.sql"
 import { createAttachmentManager } from "./attachment"
 import { ingestFilePart } from "./attachment-resolver"
+import { Flock } from "@opencode-ai/core/util/flock"
 
 /** Durable bounded migration. Original JSON stays in SQLite until an explicit future retention policy. */
 export function createAttachmentMigration(input: { root: string; maxBytes?: number }) {
@@ -36,7 +37,7 @@ export function createAttachmentMigration(input: { root: string; maxBytes?: numb
         .run(),
     )
   }
-  const runBatch = async (sessionID?: SessionID) => {
+  const batch = async (sessionID?: SessionID, signal?: AbortSignal) => {
     const current = state()
     if (current.paused) return { processed: 0, bytes: 0, paused: true }
     const rows = Database.use((db) =>
@@ -67,6 +68,7 @@ export function createAttachmentMigration(input: { root: string; maxBytes?: numb
     let bytes = 0
     let processed = 0
     for (const row of rows) {
+      signal?.throwIfAborted()
       if (state().paused) break
       const size = JSON.stringify(row.data).length
       if (bytes + size > 32 * 1024 * 1024 && processed > 0) break
@@ -102,6 +104,7 @@ export function createAttachmentMigration(input: { root: string; maxBytes?: numb
         const { id, sessionID: sid, messageID, ...data } = migrated
         Database.transaction(
           (db) => {
+            signal?.throwIfAborted()
             const latest = db.select().from(PartTable).where(eq(PartTable.id, row.id)).get()
             if (!latest || JSON.stringify(latest.data) !== JSON.stringify(row.data))
               throw new Error("Part changed during attachment migration")
@@ -192,5 +195,7 @@ export function createAttachmentMigration(input: { root: string; maxBytes?: numb
       { behavior: "immediate" },
     )
   }
+  const runBatch = (sessionID?: SessionID, signal?: AbortSignal) =>
+    Flock.withLock(`attachment-migration:${Database.Path}`, () => batch(sessionID, signal), { signal })
   return { runBatch, pause, resume, retry, rollback, state }
 }
