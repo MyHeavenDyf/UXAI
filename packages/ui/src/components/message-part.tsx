@@ -51,7 +51,7 @@ import { Tooltip } from "./tooltip"
 import { IconButton } from "./icon-button"
 import { Spinner } from "./spinner"
 import { TextShimmer } from "./text-shimmer"
-import { openingReasoning } from "./opening-reasoning"
+import { openingReasoning, openingReasoningElapsed } from "./opening-reasoning"
 import { AnimatedCountList } from "./tool-count-summary"
 import { ToolStatusTitle } from "./tool-status-title"
 import { patchFiles } from "./apply-patch-file"
@@ -1724,10 +1724,19 @@ function ReasoningPartDisplay(
 
   const duration = createMemo(() => {
     if (props.message.role !== "assistant") return ""
-    const start = props.opening?.parts[0]?.time.start ?? props.message.time.created
-    const completed = props.opening ? props.opening.parts.at(-1)?.time.end : props.message.time.completed
-    if (typeof completed !== "number") return ""
-    const secs = Math.round((completed - start) / 1000)
+    const time = props.message.time
+    const sourceID = props.opening?.parts[0]?.metadata?.leadingTextPartID
+    const source = typeof sourceID === "string"
+      ? data.store.part?.[props.message.id]?.find((part) => part.type === "text" && part.id === sourceID)
+      : undefined
+    const elapsed = props.opening
+      ? openingReasoningElapsed(props.opening.parts, time, source?.type === "text" ? source.time?.start : undefined)
+      : typeof time.completed === "number"
+        ? time.completed - time.created
+        : undefined
+    if (elapsed === undefined) return ""
+    if (props.opening && elapsed < 1000) return "<1s"
+    const secs = Math.round(elapsed / 1000)
     if (secs <= 0) return ""
     if (secs < 60) return `${secs}s`
     const m = Math.floor(secs / 60)

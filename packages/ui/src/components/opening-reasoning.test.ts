@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { ReasoningPart, TextPart, ToolPart } from "@opencode-ai/sdk/v2"
-import { openingReasoning } from "./opening-reasoning"
+import { openingReasoning, openingReasoningElapsed } from "./opening-reasoning"
 
 const message = { messageID: "assistant", sessionID: "session" }
 
@@ -42,5 +42,19 @@ describe("openingReasoning", () => {
     }
     expect(openingReasoning([tool, text("t1"), reasoning("r1", "t1")])).toEqual([])
     expect(openingReasoning([text("t1"), reasoning("r1")])).toEqual([])
+  })
+})
+
+describe("openingReasoningElapsed", () => {
+  test("measures extracted reasoning from the source text start instead of the split timestamp", () => {
+    const part = { ...reasoning("r1", "t1"), time: { start: 5100, end: 5100 } }
+    expect(openingReasoningElapsed([part], { created: 100 }, 1100)).toBe(4000)
+    expect(openingReasoningElapsed([part], { created: 100 })).toBe(5000)
+  })
+
+  test("uses native reasoning timestamps and falls back to message completion if necessary", () => {
+    const part = { ...reasoning("r1"), time: { start: 1100, end: 1600 } }
+    expect(openingReasoningElapsed([part], { created: 100, completed: 2000 })).toBe(500)
+    expect(openingReasoningElapsed([reasoning("r1")], { created: 0, completed: 2001 })).toBe(2000)
   })
 })

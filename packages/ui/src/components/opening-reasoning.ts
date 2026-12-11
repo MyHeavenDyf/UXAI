@@ -21,3 +21,19 @@ export function openingReasoning(parts: readonly Part[]): ReasoningPart[] {
 
   return opening
 }
+
+export function openingReasoningElapsed(
+  parts: readonly ReasoningPart[],
+  messageTime: { created: number; completed?: number },
+  sourceTextStartedAt?: number,
+) {
+  const first = parts[0]
+  const end = parts.at(-1)?.time.end ?? messageTime.completed
+  if (!first || end === undefined) return
+
+  // Extracted thinking receives its timestamps only when the text stream is split.
+  const start = first.metadata?.leadingTextPartID
+    ? (sourceTextStartedAt ?? messageTime.created)
+    : first.time.start
+  return Math.max(0, end - start)
+}
