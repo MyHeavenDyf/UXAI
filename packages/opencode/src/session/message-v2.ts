@@ -31,6 +31,7 @@ import * as Log from "@opencode-ai/core/util/log"
 import { createAttachmentManager } from "@/attachment/attachment"
 import { attachmentRoot } from "@/attachment/attachment-path"
 import { resolveModelFilePart } from "@/attachment/attachment-resolver"
+import { prioritizeAttachmentMigration } from "@/attachment/attachment-priority"
 
 /** Error shape thrown by Bun's fetch() when gzip/br decompression fails mid-stream */
 interface FetchDecompressionError extends Error {
@@ -1113,6 +1114,7 @@ export function toModelMessages(
 }
 
 export function page(input: { sessionID: SessionID; limit: number; before?: string }) {
+  prioritizeAttachmentMigration(input.sessionID)
   const before = input.before ? cursor.decode(input.before) : undefined
   const where = before
     ? and(eq(MessageTable.session_id, input.sessionID), older(before))

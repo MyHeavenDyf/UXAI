@@ -2,6 +2,7 @@ import type { MessageV2 } from "../session/message-v2"
 import { createAttachmentManager } from "./attachment"
 import { attachmentHash } from "./attachment-store"
 import { attachmentRoot } from "./attachment-path"
+import { readLegacyAttachmentFile } from "./attachment-legacy-file"
 
 export async function ingestAttachmentEvent<T>(type: string, data: T): Promise<T> {
   if (type !== "message.part.updated") return data
@@ -27,7 +28,16 @@ export async function ingestAttachmentEvent<T>(type: string, data: T): Promise<T
 }
 
 /** Prepare a new file without mutating the caller or storing binary data in the Part. */
-export async function ingestFilePart(manager: ReturnType<typeof createAttachmentManager>, part: MessageV2.FilePart) {
+export async function ingestFilePart(
+  manager: ReturnType<typeof createAttachmentManager>,
+  part: MessageV2.FilePart,
+  options?: { localFiles: boolean },
+) {
+  if (options?.localFiles && part.url.startsWith("file:") && part.mime !== "text/plain") {
+    const asset = await manager.ingestBytes(await readLegacyAttachmentFile(part.url, manager.maxBytes), part.mime)
+    manager.grant(asset.id, part.sessionID)
+    return { ...part, assetID: asset.id, url: `asset://${asset.id}` }
+  }
   if (!part.url.startsWith("data:")) {
     if (part.assetID || part.url.startsWith("asset://")) {
       const id = part.assetID ?? part.url.slice("asset://".length)

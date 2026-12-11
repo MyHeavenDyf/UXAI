@@ -47,7 +47,7 @@ export function createAttachmentMigration(input: { root: string; maxBytes?: numb
         .where(
           and(
             sessionID ? eq(PartTable.session_id, sessionID) : gt(PartTable.id, current.cursor as PartID),
-            sql`((json_extract(${PartTable.data}, '$.type') = 'file' AND json_extract(${PartTable.data}, '$.url') LIKE 'data:%') OR (json_extract(${PartTable.data}, '$.type') = 'tool' AND json_extract(${PartTable.data}, '$.state.status') = 'completed' AND EXISTS (SELECT 1 FROM json_each(${PartTable.data}, '$.state.attachments') WHERE json_extract(value, '$.url') LIKE 'data:%')))`,
+            sql`((json_extract(${PartTable.data}, '$.type') = 'file' AND (json_extract(${PartTable.data}, '$.url') LIKE 'data:%' OR (json_extract(${PartTable.data}, '$.url') LIKE 'file:%' AND json_extract(${PartTable.data}, '$.mime') != 'text/plain'))) OR (json_extract(${PartTable.data}, '$.type') = 'tool' AND json_extract(${PartTable.data}, '$.state.status') = 'completed' AND EXISTS (SELECT 1 FROM json_each(${PartTable.data}, '$.state.attachments') WHERE json_extract(value, '$.url') LIKE 'data:%' OR (json_extract(value, '$.url') LIKE 'file:%' AND json_extract(value, '$.mime') != 'text/plain'))))`,
             notExists(
               db
                 .select()
@@ -87,7 +87,7 @@ export function createAttachmentMigration(input: { root: string; maxBytes?: numb
         const part = { ...row.data, id: row.id, sessionID: row.session_id, messageID: row.message_id } as MessageV2.Part
         const migrated =
           part.type === "file"
-            ? await ingestFilePart(manager, part)
+            ? await ingestFilePart(manager, part, { localFiles: true })
             : part.type === "tool" && part.state.status === "completed"
               ? {
                   ...part,
@@ -95,7 +95,11 @@ export function createAttachmentMigration(input: { root: string; maxBytes?: numb
                     ...part.state,
                     attachments: await Promise.all(
                       (part.state.attachments ?? []).map((file) =>
-                        ingestFilePart(manager, { ...file, sessionID: row.session_id, messageID: row.message_id }),
+                        ingestFilePart(
+                          manager,
+                          { ...file, sessionID: row.session_id, messageID: row.message_id },
+                          { localFiles: true },
+                        ),
                       ),
                     ),
                   },

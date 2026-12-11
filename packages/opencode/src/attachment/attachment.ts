@@ -132,7 +132,7 @@ export function createAttachmentManager(input: { root: string; maxBytes?: number
     return { asset: asset.asset, bytes: await store.read(context.assetID) }
   }
 
-  return { ingest, ingestBytes, reference, read, grant }
+  return { ingest, ingestBytes, reference, read, grant, maxBytes: store.maxBytes }
 }
 
 export * as Attachment from "./attachment"
