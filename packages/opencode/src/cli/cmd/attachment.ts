@@ -9,6 +9,7 @@ import { backupAttachmentDatabase } from "@/attachment/attachment-backup"
 import { AttachmentMigrationTable } from "@/attachment/attachment-migration.sql"
 import { AttachmentAssetTable } from "@/attachment/attachment.sql"
 import { PartID, SessionID } from "@/session/schema"
+import { scanAttachmentOrphans } from "@/attachment/attachment-audit"
 
 const actions = [
   "status",
@@ -22,6 +23,7 @@ const actions = [
   "restore",
   "integrity",
   "backup",
+  "scan",
 ] as const
 export async function attachmentMaintenance(
   action: (typeof actions)[number],
@@ -38,6 +40,7 @@ export async function attachmentMaintenance(
   const root = input.root ?? attachmentRoot()
   const migration = createAttachmentMigration({ root })
   const gc = createAttachmentGC({ root })
+  if (action === "scan") return scanAttachmentOrphans(root)
   if (action === "backup") {
     if (!input.output) throw new Error("--output is required")
     return backupAttachmentDatabase(input.output)

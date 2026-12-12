@@ -7,6 +7,31 @@ import { attachmentMaintenance } from "../../src/cli/cmd/attachment"
 import { createAttachmentManager } from "../../src/attachment/attachment"
 import { createAttachmentStore } from "../../src/attachment/attachment-store"
 import { unlink } from "node:fs/promises"
+import { Database } from "../../src/storage/db"
+
+test("orphan scan reports verified untracked blobs without deleting or registering them", async () => {
+  await using tmp = await tmpdir()
+  const store = createAttachmentStore({ root: tmp.path })
+  expect(await attachmentMaintenance("scan", { root: tmp.path })).toMatchObject({ scanned: 0, orphans: [] })
+  const orphan = await store.put(Buffer.from("untracked audit fixture"))
+  const tracked = await createAttachmentManager({ root: tmp.path }).ingestBytes(
+    Buffer.from("tracked audit fixture"),
+    "text/plain",
+  )
+  expect(await attachmentMaintenance("scan", { root: tmp.path })).toEqual({
+    scanned: 2,
+    orphans: [orphan.id],
+    failures: [],
+  })
+  expect(await store.read(orphan.id)).toEqual(Buffer.from("untracked audit fixture"))
+  await Bun.write(await store.locate(orphan.storage_key), "damaged")
+  const damaged = await attachmentMaintenance("scan", { root: tmp.path })
+  expect(damaged).toMatchObject({ scanned: 2, orphans: [] })
+  if (!("failures" in damaged) || !Array.isArray(damaged.failures)) throw new Error("Missing scan failures")
+  expect(damaged.failures).toHaveLength(1)
+  expect(await store.read(tracked.id)).toEqual(Buffer.from("tracked audit fixture"))
+  Database.use((db) => db.run(sql`DELETE FROM attachment_asset WHERE id = ${tracked.id}`))
+})
 
 test("integrity reports corrupt and missing assets without stopping or rewriting user bytes", async () => {
   await using tmp = await tmpdir()
