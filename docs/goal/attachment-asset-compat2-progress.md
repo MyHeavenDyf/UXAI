@@ -439,3 +439,9 @@
 - 历史Tool附件及新Tool附件由Promise.all改为Array.fromAsync逐项入库，避免同一Tool的多个大文件同时读取和复制；保持附件顺序。迁移每份附件前检查AbortSignal。
 - 增加包含两份17MiB本地附件的真实Tool Part迁移，验证URL全部转资产、文件名顺序保留，并通过真实Part.zod Schema。迁移/Manager合跑5通过0失败56断言，日志`/private/tmp/octo-tool-attachment-final.log`，OpenCode类型检查通过。
 - 首次校验测试误用Effect Schema的parse方法，按现有zod桥接修正并重跑；未删除Schema断言。该项减少并发解码，不代表已测出进程内存峰值或全部性能Gate通过。
+
+## 第五十八轮：客户端同次发送顺序上传
+
+- 普通消息、草稿命令和直接命令复用顺序映射上传，同次发送不再同时读取/发送多份大Blob，保持输入顺序；后续附件仍通过公共上传函数检查取消。
+- 延迟传输测试验证两份附件峰值在途上传数1、最终两份附件均提交；发送组6通过0失败48断言，日志`/private/tmp/octo-client-upload-sequential.log`。
+- 初次类型检查暴露混合Text/Agent/File映射返回类型推断问题，改为统一async返回后App类型检查通过。此测试量化并发数，不代表测量浏览器/服务端内存峰值；全部性能Gate仍未完成。

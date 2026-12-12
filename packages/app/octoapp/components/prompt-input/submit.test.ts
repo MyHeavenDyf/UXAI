@@ -291,6 +291,35 @@ test("ordinary draft uploads binary before sending asset references", async () =
   await expect(sendFollowupDraft(failed)).rejects.toThrow("upload unavailable")
   expect(calls).toEqual(["upload", "prompt"])
   expect(JSON.stringify(input.draft)).toBe(original)
+  const sequence: string[] = []
+  let active = 0
+  let peak = 0
+  const multiple = {
+    ...input,
+    draft: { ...input.draft, prompt: [...input.draft.prompt, ...input.draft.prompt] },
+    client: {
+      ...input.client,
+      attachment: {
+        upload: async () => {
+          active++
+          peak = Math.max(peak, active)
+          await Bun.sleep(1)
+          const marker = sequence.length.toString()
+          sequence.push(marker)
+          active--
+          return { data: { assetID: id, url: `asset://${id}`, mime: "application/octet-stream" } }
+        },
+      },
+      session: {
+        promptAsync: async (value: { parts: { type: string }[] }) => {
+          expect(value.parts.filter((part) => part.type === "file")).toHaveLength(2)
+        },
+      },
+    },
+  } as unknown as Parameters<typeof sendFollowupDraft>[0]
+  expect(await sendFollowupDraft(multiple)).toBe(true)
+  expect(peak).toBe(1)
+  expect(sequence).toHaveLength(2)
   const command = {
     ...input,
     sync: { ...input.sync, data: { command: [{ name: "test" }] } },

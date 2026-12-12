@@ -21,6 +21,7 @@ import { setCursorPosition } from "./editor-dom"
 import { tracker } from "@/utils/tracker"
 import { formatServerError } from "@/utils/server-errors"
 import { readDraftAttachmentURL } from "@/utils/draft-attachment-store"
+import { mapSequential } from "@/utils/map-sequential"
 
 type PendingPrompt = {
   abort: AbortController
@@ -131,16 +132,14 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
         agent: input.draft.agent,
         model: `${input.draft.model.providerID}/${input.draft.model.modelID}`,
         variant: input.draft.variant,
-        parts: await Promise.all(
-          images.map((attachment) =>
-            upload({
-              id: Identifier.ascending("part"),
-              type: "file" as const,
-              mime: attachment.mime,
-              url: attachment.dataUrl,
-              filename: attachment.filename,
-            }),
-          ),
+        parts: await mapSequential(images, (attachment) =>
+          upload({
+            id: Identifier.ascending("part"),
+            type: "file" as const,
+            mime: attachment.mime,
+            url: attachment.dataUrl,
+            filename: attachment.filename,
+          }),
         ),
       })
       return true
@@ -213,7 +212,7 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
       agent: input.draft.agent,
       model: input.draft.model,
       messageID,
-      parts: await Promise.all(requestParts.map((part) => (part.type === "file" ? upload(part) : part))),
+      parts: await mapSequential(requestParts, async (part) => (part.type === "file" ? await upload(part) : part)),
       variant: input.draft.variant,
     })
     return true
@@ -559,16 +558,14 @@ export function createPromptSubmit(input: PromptSubmitInput) {
         pending.set(session.id, { abort: controller, cleanup: () => undefined })
         const upload = promptFileUploader(client, session.id, sessionDirectory, controller.signal)
         void (async () => {
-          const parts = await Promise.all(
-            images.map((attachment) =>
-              upload({
-                id: Identifier.ascending("part"),
-                type: "file",
-                mime: attachment.mime,
-                url: attachment.dataUrl,
-                filename: attachment.filename,
-              }),
-            ),
+          const parts = await mapSequential(images, (attachment) =>
+            upload({
+              id: Identifier.ascending("part"),
+              type: "file",
+              mime: attachment.mime,
+              url: attachment.dataUrl,
+              filename: attachment.filename,
+            }),
           )
           controller.signal.throwIfAborted()
           return client.session.command({
