@@ -476,4 +476,4 @@
 
 - V1导出/导入递归清理thumbnailAssetID，包括Tool嵌入JSON字符串；保留原URL及旧文件兼容视图，不将源机器资产ID当作目标机器可读引用。V2继续携带/校验Blob并重建会话授权。
 - 同一Studio资产的真实V1/V2导出导入专项1通过0失败8断言，日志`/private/tmp/octo-portable-thumbnail-v1-v2.log`；OpenCode类型检查通过。
-- 完整Portable、Portable Studio媒体及缩略图回归已启动，日志`/private/tmp/octo-portable-thumbnail-full.log`，最终结果待收取，未提前计为通过。
+- 完整Portable、Portable Studio媒体及缩略图回归已完成：99通过0失败416断言，76.25秒，日志`/private/tmp/octo-portable-thumbnail-full.log`。
