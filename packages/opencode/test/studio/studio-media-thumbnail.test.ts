@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import path from "node:path"
+import { mkdir, readdir } from "node:fs/promises"
 import { eq } from "@/storage/db"
 import * as Database from "@/storage/db"
 import { Instance } from "@/project/instance"
@@ -157,6 +158,20 @@ describe("Studio media thumbnails", () => {
   test("validates the lightweight WebP container header", () => {
     expect(studioThumbnailWebpAllowed(webp)).toBe(true)
     expect(studioThumbnailWebpAllowed(Buffer.from("not-webp"))).toBe(false)
+  })
+
+  test("failed thumbnail replacement preserves the target and removes its temporary file", async () => {
+    await withGeneration(image, async ({ generationID, sessionID }) => {
+      const directory = path.join(Instance.directory, ".octo", sessionID, "thumbnails")
+      const target = path.join(directory, `${generationID}-0.webp`)
+      await mkdir(target, { recursive: true })
+      await Bun.write(path.join(target, "keep.txt"), "preserve existing target")
+      await expect(
+        saveStudioMediaThumbnail({ generationID, mediaIndex: 0, content: webp.toString("base64") }),
+      ).rejects.toThrow()
+      expect(await Bun.file(path.join(target, "keep.txt")).text()).toBe("preserve existing target")
+      expect((await readdir(directory)).filter((name) => name.endsWith(".tmp"))).toEqual([])
+    })
   })
 
   test("rejects noncanonical thumbnail base64 even when permissive decoding would produce a WebP header", async () => {

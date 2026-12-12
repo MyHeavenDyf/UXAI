@@ -772,13 +772,16 @@ async function materializeStudioMediaThumbnail(input: { generationID: string; me
     if (!studioThumbnailWebpAllowed(bytes)) throw terminal("Studio thumbnail is not a valid WebP file.")
     const temporary = `${target}.${randomUUID()}.tmp`
     await mkdir(path.dirname(target), { recursive: true })
-    await writeFile(temporary, bytes)
-    if (!(await validStoredThumbnail(temporary))) {
-      await unlink(temporary).catch(() => undefined)
-      throw terminal("Generated Studio thumbnail failed validation.")
+    try {
+      await writeFile(temporary, bytes, { flag: "wx", mode: 0o600 })
+      if (!(await validStoredThumbnail(temporary))) throw terminal("Generated Studio thumbnail failed validation.")
+      // Preserve the previous target if replacement fails; never unlink it in advance.
+      await rename(temporary, target)
+    } finally {
+      await unlink(temporary).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error
+      })
     }
-    await unlink(target).catch(() => undefined)
-    await rename(temporary, target)
   }
   if (!commitMediaThumbnail(record, relativePath)) {
     await unlink(target).catch(() => undefined)
