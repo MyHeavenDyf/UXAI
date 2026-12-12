@@ -159,7 +159,24 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
       agent: input.draft.agent,
       model: input.draft.model,
       messageID,
-      parts: requestParts,
+      parts: await Promise.all(
+        requestParts.map(async (part) => {
+          if (part.type !== "file" || !part.url.startsWith("data:")) return part
+          const body = await fetch(part.url).then((response) => response.blob())
+          if (body.size > 100 * 1024 * 1024) throw new Error("Attachment exceeds size limit")
+          const uploaded = await input.client.attachment.upload(
+            {
+              directory: input.draft.sessionDirectory,
+              sessionID: input.draft.sessionID,
+              mime: part.mime,
+              body,
+            },
+            { throwOnError: true },
+          )
+          if (!uploaded.data) throw new Error("Attachment upload returned no asset")
+          return { ...part, assetID: uploaded.data.assetID, url: uploaded.data.url, mime: uploaded.data.mime }
+        }),
+      ),
       variant: input.draft.variant,
     })
     return true
@@ -237,23 +254,28 @@ export function createPromptSubmit(input: PromptSubmitInput) {
 
     input.onAbort?.()
 
-    const incompleteAssistant = (sync.data.message[sessionID] ?? [])
-      .filter((m) => m.role === "assistant" && typeof m.time.completed !== "number")
+    const incompleteAssistant = (sync.data.message[sessionID] ?? []).filter(
+      (m) => m.role === "assistant" && typeof m.time.completed !== "number",
+    )
 
     const optimisticIdle = () =>
       batch(() => {
         setStore("session_status", sessionID, { type: "idle" })
         const now = Date.now()
         for (const msg of incompleteAssistant) {
-          setStore("message", sessionID, produce((messages: Message[]) => {
-            const result = Binary.search(messages, msg.id, (m: Message) => m.id)
-            if (!result.found) return
-            const m = messages[result.index]
-            m.time = { ...m.time, completed: now }
-            if (m.role === "assistant") {
-              m.error = { name: "MessageAbortedError" as const, data: { message: "aborted by user" } }
-            }
-          }))
+          setStore(
+            "message",
+            sessionID,
+            produce((messages: Message[]) => {
+              const result = Binary.search(messages, msg.id, (m: Message) => m.id)
+              if (!result.found) return
+              const m = messages[result.index]
+              m.time = { ...m.time, completed: now }
+              if (m.role === "assistant") {
+                m.error = { name: "MessageAbortedError" as const, data: { message: "aborted by user" } }
+              }
+            }),
+          )
         }
       })
 
@@ -265,9 +287,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       optimisticIdle()
       return Promise.resolve()
     }
-    return sdk.client.session
-      .abort({ sessionID })
-      .then(optimisticIdle, optimisticIdle)
+    return sdk.client.session.abort({ sessionID }).then(optimisticIdle, optimisticIdle)
   }
 
   const restoreCommentItems = (items: CommentItem[]) => {

@@ -327,3 +327,9 @@
 - 新增attachmentUploader，按现有服务器凭证/平台fetch发送Blob到上传接口；携带目录和session，检查100MiB输入上限、MIME、返回资产ID/URL和大小，支持AbortSignal，不将密码放入URL。
 - 真实Node HTTP服务验证原始二进制字节和授权/目录/session；与内容读取合跑2通过0失败15断言。初次类型检查暴露可选password未收窄，改为显式传递已收窄字段后App类型检查通过。
 - 这是发送流程接入前的共用传输层；尚未切换Prompt界面上传行为。下一步需处理新会话建立、命令/普通发送及失败输入恢复，P3 Gate仍未完成。
+
+## 第四十轮：普通草稿发送使用资产上传
+
+- sendFollowupDraft普通消息在worktree等待成功后，逐附件通过当前SDK客户端的attachment.upload发送Blob，使用明确session/directory，再将asset引用送入promptAsync；错误沿既有catch移除乐观消息并交由外层恢复输入。原始草稿与乐观预览保留。
+- SDK上传复用既有客户端的凭证和传输配置。新增发送顺序/原始二进制/正确session与directory/最终引用断言；发送组5通过0失败17断言，日志`/private/tmp/octo-submit-binary.log`；App类型检查通过。
+- 附件选择阶段仍保存Data URL，发送时转Blob；自定义命令两条发送路径尚未接入，本轮不宣称客户端全部切换或P3通过。下一步需补上传失败恢复专项与命令接入。

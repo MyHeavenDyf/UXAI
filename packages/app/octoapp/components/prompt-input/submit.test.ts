@@ -2,6 +2,7 @@ import { beforeAll, beforeEach, describe, expect, mock, test } from "bun:test"
 import type { Prompt } from "@/context/prompt"
 
 let createPromptSubmit: typeof import("./submit").createPromptSubmit
+let sendFollowupDraft: typeof import("./submit").sendFollowupDraft
 
 const createdClients: string[] = []
 const createdSessions: string[] = []
@@ -199,6 +200,51 @@ beforeAll(async () => {
 
   const mod = await import("./submit")
   createPromptSubmit = mod.createPromptSubmit
+  sendFollowupDraft = mod.sendFollowupDraft
+})
+
+test("ordinary draft uploads binary before sending asset references", async () => {
+  const id = `ast_${"c".repeat(64)}`
+  const calls: string[] = []
+  const input = {
+    client: {
+      attachment: {
+        upload: async (value: { body: Blob; sessionID: string; directory: string }) => {
+          calls.push("upload")
+          expect(value.sessionID).toBe("ses_binary")
+          expect(value.directory).toBe("/repo")
+          expect(new Uint8Array(await value.body.arrayBuffer())).toEqual(new Uint8Array([0, 255, 7]))
+          return { data: { assetID: id, url: `asset://${id}`, mime: "application/octet-stream" } }
+        },
+      },
+      session: {
+        promptAsync: async (value: { parts: Array<{ type: string; url?: string; assetID?: string }> }) => {
+          calls.push("prompt")
+          expect(value.parts.find((part) => part.type === "file")).toMatchObject({ url: `asset://${id}`, assetID: id })
+        },
+      },
+    },
+    globalSync: { child: () => [{}, () => {}] },
+    sync: { data: { command: [] }, session: { optimistic: { add: () => {}, remove: () => {} } } },
+    draft: {
+      sessionID: "ses_binary",
+      sessionDirectory: "/repo",
+      agent: "test",
+      model: { modelID: "test", providerID: "test" },
+      context: [],
+      prompt: [
+        {
+          type: "image",
+          id: "binary",
+          filename: "binary.bin",
+          mime: "application/octet-stream",
+          dataUrl: "data:application/octet-stream;base64,AP8H",
+        },
+      ],
+    },
+  } as unknown as Parameters<typeof sendFollowupDraft>[0]
+  expect(await sendFollowupDraft(input)).toBe(true)
+  expect(calls).toEqual(["upload", "prompt"])
 })
 
 beforeEach(() => {
