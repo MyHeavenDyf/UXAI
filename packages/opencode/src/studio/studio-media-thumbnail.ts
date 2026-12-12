@@ -762,7 +762,13 @@ async function materializeStudioMediaThumbnail(input: { generationID: string; me
   if (!(await validStoredThumbnail(target))) {
     if (input.content.length > Math.ceil((MAX_THUMBNAIL_BYTES * 4) / 3) + 8)
       throw terminal("Studio thumbnail exceeds the maximum size.")
-    const bytes = Buffer.from(input.content, "base64")
+    const bytes = (() => {
+      try {
+        return decodeAttachmentDataURL(`data:image/webp;base64,${input.content}`, MAX_THUMBNAIL_BYTES).bytes
+      } catch {
+        throw terminal("Studio thumbnail base64 is invalid or exceeds the maximum size.")
+      }
+    })()
     if (!studioThumbnailWebpAllowed(bytes)) throw terminal("Studio thumbnail is not a valid WebP file.")
     const temporary = `${target}.${randomUUID()}.tmp`
     await mkdir(path.dirname(target), { recursive: true })

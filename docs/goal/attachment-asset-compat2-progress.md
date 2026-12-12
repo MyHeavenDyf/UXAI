@@ -309,3 +309,9 @@
 - 强化真实授权测试：当前generation与history同时存在时删除上传grant，读取仍拒绝，证明历史行不能绕过当前任务会话授权；随后删除会话/generation，按历史归属恢复读取。历史回退的负数mediaIndex同样拒绝。
 - 缩略图、历史服务和Portable Studio媒体3文件合跑46通过0失败191断言，日志`/private/tmp/octo-studio-unified-auth-regression.log`；OpenCode类型检查通过。
 - 首次未加入上述断言前的同组46通过189断言也保留日志`/private/tmp/octo-studio-unified-regression.log`。本轮证据不替代尚未实现的统一缩略图写入及前端资产消费。
+
+## 第三十七轮：Studio缩略图上传统一解码
+
+- 缩略图上传由宽松Buffer.from(base64)改用统一decodeAttachmentDataURL，解码前限大小并校验规范Base64；保留WebP容器校验与已有产物幂等语义。非法输入作为terminal失败处理。
+- 新增有效WebP Base64后附非法字符/换行以及纯非法内容的实际保存测试，验证拒绝且任务failed；缩略图组18通过0失败54断言，日志`/private/tmp/octo-studio-thumbnail-input.log`，OpenCode类型检查通过。
+- 本轮统一输入解码，文件仍按现有Studio路径写入；统一缩略图资产存储/前端消费仍待实现，不宣称P6通过。

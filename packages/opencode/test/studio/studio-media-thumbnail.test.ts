@@ -159,6 +159,25 @@ describe("Studio media thumbnails", () => {
     expect(studioThumbnailWebpAllowed(Buffer.from("not-webp"))).toBe(false)
   })
 
+  test("rejects noncanonical thumbnail base64 even when permissive decoding would produce a WebP header", async () => {
+    for (const content of [webp.toString("base64") + "!", webp.toString("base64") + "\n", "!!!!"]) {
+      await withGeneration(image, async ({ generationID }) => {
+        await expect(saveStudioMediaThumbnail({ generationID, mediaIndex: 0, content })).rejects.toThrow(
+          "thumbnail base64 is invalid",
+        )
+        expect(
+          Database.use((db) =>
+            db
+              .select()
+              .from(StudioMediaThumbnailTable)
+              .where(eq(StudioMediaThumbnailTable.generation_id, generationID))
+              .get(),
+          )?.status,
+        ).toBe("failed")
+      })
+    }
+  })
+
   test("loads a persisted data image as the browser source", async () => {
     await withGeneration(image, async ({ generationID }) => {
       const source = await loadStudioThumbnailSource({ generationID, mediaIndex: 0 })
