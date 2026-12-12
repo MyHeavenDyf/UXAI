@@ -86,6 +86,11 @@ OCTO_DSH_BIN=…/dsh/lib/bin.js OCTO_TOOL_BRIDGE_TEST=1 \
 
 未执行（需要 provider 凭据或专用环境）：TTFT / token 吞吐 / 工具延迟、Electron E2E、压力测试、故障注入、跨后端 benchmark 对比。
 
+## 4.1 构建副作用（已处置）
+
+- **`bun.lock`**：构建过程中的 `bun install` 改写了 lock（新增 `packages/octo-*` 工作区条目，并裁剪 `@tauri-apps/*`、`@standard-community/*`、`opentui-spinner/@opentui/solid` 等**本机未安装的可选依赖**条目）。裁剪结果与平台相关，**不提交**，已 `git checkout -- bun.lock` 还原；lock 刷新需单独变更评审（否则可能影响 Windows/arm64 的可选依赖解析）。
+- **生成 SDK**：`turbo build` 重新生成了 `packages/sdk/js/src/v2/gen/*`，差异为**纯新增**（阶段 8 的 `/experimental/runtime/*` 路由此前未进入已提交的生成物，R-35）。已按唯一受认可路径 `packages/sdk/js/script/build.ts` 复跑确认**两次生成结果一致**（本轮未出现 R-43 的顺序抖动），并提交（`7c7678229`）。
+
 ## 5. 未完成 / 阻塞项
 
 1. **Electron E2E**：本机无桌面运行条件，未执行（桌面单测 212 pass）。
