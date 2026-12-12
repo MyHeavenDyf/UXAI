@@ -87,6 +87,26 @@
 - 持久化只有 JSONL 一个生产 provider；派生 FTS 索引在 base profile 默认不落盘。
 - 版本：CLI `0.2.2-rc.5`，多数子包 `latest` 仍为 `0.0.1-rc.1`（D-019）；会话格式 `SESSION_FORMAT_VERSION = 4`。
 
+## 阶段 1 · S1 实测补充（2026-12-12）
+
+> 详细记录见 `SPIKES.md` 的「S1 方案 A/B/C 结论」与 `INTEGRATION_ADR.md` 能力矩阵。
+
+| 事实 | 结论 | 证据 |
+|---|---|---|
+| `sdk` 协议面 | 8 方法可用；`session/cancel` 等 11 个探测方法全部 `-32603 unknown DeepSeek Harness SDK runtime method` | `~/dsh-spikes/S1/a/run/probe.json` |
+| 事件 | `session.event` 带单调 `seq`（实测 0…17）；信封 `{sessionId, event}`，事件 `{type, seq, time, data}`；**无 offset** | 同上 |
+| 附件 | **persist-before-event 成立**：`<dshHome>/attachments/v1/objects/c4/<sha256>` 先落盘；事件图片块只有 `{attachmentId:"sha256:…", mediaType, width, height, bytes, name}`，**全部事件序列化后不含 base64** | 同上 |
+| 失败语义 | 无凭据时失败**只写入 `assistant/attempt` 的 finish reason**（`code: MISSING_CREDENTIAL`），`session/wait` 仍 resolve、`session.status` 走 `running → idle` → **Adapter 必须从事件解析失败** | 同上 |
+| 标题 | `sdk` profile 下 `session/title` 的 `source.kind = "fallback"` | 同上 |
+| 上下文注入 | 4 条 `user/message`：`user` / `runtime-context`（cwd、sandbox、approval、root agent、send_message+list_agents）/ 技能目录（office×4）/ `time-context`（系统时区，无 `timeZone` 选项） | 同上 |
+| 工具面 | `request/header` 带 **30 个工具**；`config = {provider, model, maxTokens:256000, reasoningEffort:"high"}`；`request/context.contextWindow = 1000000` | 同上 |
+| 持久化布局 | `sessions/<slug-cwd>/<id>/session.v4.jsonl.zstd` + `session.lock`；`storages/session_projcache/sessions/<id>.json`；`storages/workspace.json`；`attachments/v1/{objects,tmp}`；`.credentials.yaml`；`profiles/<name>/…` | 同上 |
+| **自建插件** | **可行**：纯 ESM 具名导出 `name` + `apply`（无 default export），`corepack pnpm@11.28.5 add file:…` 装入 profile 后成功挂载；`ctx` 上 17 个关键服务全部 present | `~/dsh-spikes/S1/b/boot-probe.err` |
+| controller API（进程内） | `sessionController`: `cancel create prompt list search fork events page follow observeEvent observeProjections projections control controlState state selectModel modelCatalog initializeDefaultModel rename promote promotions wait updateQueue resolveAgent commands attachment agents fileApplications openPath …`；`workspaceController`: `create delete config feed follow rename pinSession unpinSession archiveSession unarchiveSession insertSessionBefore …`；`typertGateway`: `invoke invokePrepared invokeRpc stream openStream openWireStream dispatchRpc prepareInvocation …`；`sessions`: `create get list fork flush enter detachEntered projections registerMessageProjection …`；`sessionPersistence`: `create open stat list exists flush acquireLease acquireWriteLease appendLines readStoredLog decodeStoredLog encodeEventBatch repair truncateTornTail rollbackAppend materialize listGenerations …` | 同上 |
+| **插入 controller 不改变 SDK 协议面** | `s1-b-probe.mjs` 仍得到 `unknown … method: session/cancel` → 控制面必须由自建插件暴露 | `~/dsh-spikes/S1/b/probe-b.json` |
+| `acp` profile | `session/new` `list` `resume` `close` `set_config_option` `prompt` **`cancel`** `update` `request_permission`；**失败以 JSON-RPC 错误返回**；`promptCapabilities.image=false`（依赖 `llm.resolveModelInfo(...).inputModalities`）；更新由**已提交**事件派生（`agent_thought_chunk`/`agent_message_chunk`/`tool_call`/`tool_call_update`/usage），**无 token 级增量、无 seq/offset、无 transcript replay、无 elicitation**；`session/list` 需 `close` flush 后可见；`set_config_option` 必须传 `["provider","model"]` | `~/dsh-spikes/S1/c/run/probe-c.json` + `packages/acp/acp/{README.md,src/updates.ts,src/content.ts}` |
+| `serverInfo.version` | `sdk` 与 `acp` 均返回 **`0.0.1`**（不是 DSH 版本）→ 不能用于版本协商 | 两份 probe |
+
 ## 相对任务书 / 初稿的偏差汇总
 
 见 `DECISIONS.md` D-020（npm/协议侧）与 D-021（源码侧）。

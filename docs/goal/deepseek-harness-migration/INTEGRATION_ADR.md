@@ -36,49 +36,63 @@ DSH 规定受支持的 Node 应用只能通过命名 profile 启动，进程内�
 | C | `acp` profile：自动化专用 JSON-RPC |
 | D | 在 A/B 基础上受控 patch / fork 补协议 |
 
-## 能力矩阵（S1 填写）
+## 能力矩阵（S1 实测 + 源码，2026-12-12）
 
-| 能力 | A | B | C | D | 备注 |
+填写口径：`可用` / `降级（说明）` / `不可用`；证据列给出脚本或源码位置。
+
+| 能力 | A `sdk` stdio | B 自建 profile + controller + 自建插件 | C `acp` stdio | D 受控 patch | 证据 |
 |---|---|---|---|---|---|
-| C1 会话级取消 / 中断 | | | | | |
-| C2 会话 list / fork / 删除 | | | | | |
-| C3 会话内切模型 / 子 Agent 选模型 | | | | | |
-| C4 审批持久规则 + 跨重启恢复 | | | | | |
-| C5 事件游标与重放 | | | | | |
-| C6 动态工具注册 / 配置免重启 | | | | | |
-| C7 MCP OAuth | | | | | |
-| C8 标题生成 | | | | | |
-
-填写要求：每格填 `可用` / `降级（说明）` / `不可用`，并附证据（命令、日志、包版本）。
+| C1 会话级取消 / 中断 | **不可用**：协议无 cancel，11 个探测方法全部 `-32603 unknown … method`；只能 `close()` 杀进程（96 ms） | **可用**：`ctx.sessionController.cancel`（进程内；只取消已 attach 的 Agent、保留 inbox、拒绝 subagent 子 session；冷 session 不可取消） | **可用**：`session/cancel` / `$/cancel_request`（prompt 在途时取消该 prompt，无在途时取消自主工作，未知 session 为 no-op） | 同 B | A：`s1-a-probe.mjs`；B：`boot-probe.err` 反射 + `commands.ts:519,526-540`；C：`s1-c-probe.mjs` + `acp/README.md` |
+| C2 会话 list / fork / 删除 | **不可用**：无 list / fork / delete | **部分可用**：`sessionController.list` `search` `fork` + `sessions.fork` ✅；**session 删除未见**（`workspaceController.delete` 是 workspace 级）→ 需自建或直接操作持久化 | **部分可用**：`session/list`（分页 + `cwd` 过滤）✅、`session/resume` ✅；fork **操作**不支持（但 fork 出现在 list/resume，含 `parentSession`）、删除不支持 | 同 B | B：`boot-probe.err`；C：`acp/README.md`「Unsupported surfaces」 |
+| C3 会话内切模型 / 子 Agent 选模型 | **不可用**：路由在 `initialize` 固定 | **可用**：`sessionController.selectModel` / `modelCatalog` / `initializeDefaultModel` | **可用**：`session/set_config_option`（`model` + `reasoning_effort`；**必须传编码值** `["provider","model"]`，实测传裸模型名报 `Invalid params: unknown model option`） | 同 B | A：`server.ts:215-255,572-596`；B/C：实测 |
+| C4 审批持久规则 + 跨重启恢复 | **降级**：SDK 侧仅 `allowed-once / rejected / cancelled` 且不持久；但 `approval/policy` 是**持久 session 事件**（实测 seq=2 `{"policy":"ask"}`） | **可用**：`ctx.approval` + `approval/policy` 持久事件（最后一条为会话覆盖）；可在此之上自建「always」持久规则 | **降级**：`session/request_permission` 为一次性 allow/reject，无持久「always」 | 同 B | A：`s1-a-probe.mjs` 事件；B：`user-approval/src/index.ts:31-46,59-72`；C：`acp/README.md` |
+| C5 事件游标与重放 | **降级**：线协议通知无 offset；但事件带单调 `seq`（实测 0…17）且持久化 handle 支持 `read(offset, length)` → 可自建游标 | **可用**：`sessionController.events` / `follow`（opening snapshot + gap-free 帧）/ `observeEvent` / `projections` + `sessionPersistence.readStoredLog` | **降级**：无 seq / 无 offset / 无 transcript replay（实测 `hasSeq=false`） | 同 B | A/B：`docs/subsystems/persistence.md` + 实测；C：实测 |
+| C6 动态工具注册 / 配置免重启 | **降级**：`sdk` profile 关闭 HMR（`sdk-app/cordis.patch.yml`），patch 需重启 | **降级**：同 A（`plugin-manager` 在树内，但 HMR 关闭） | **未验证** | 同 B | `sdk-app/cordis.patch.yml` |
+| C7 MCP OAuth | **不可用** | **不可用**（DSH MCP 无 OAuth / 无 needs-auth，需自建） | **不可用**（同） | 同 B | `mcp-manager/README.md:178,192` |
+| C8 标题生成 | **降级**：`session-title-llm` disabled；实测 `session/title` 的 `source.kind = "fallback"` | **可用**：自建 profile 可启用 `session-title-llm` 或自建标题服务 | **未验证**（ACP 不暴露标题） | 同 B | A：实测 seq=14 |
 
 ## 评估维度
 
 | 维度 | A | B | C | D |
 |---|---|---|---|---|
-| 实现成本 | | | | |
-| 升级到下一 DSH 版本的成本 | | | | |
-| 打包与签名可行性 | | | | |
-| 与 DSH 官方约束的偏离程度 | | | | |
-| 性能（首 token、事件吞吐） | | | | |
-| 风险 | | | | |
+| 实现成本 | 最低（官方 client 现成） | **中**：需自建 `octo-runtime` 插件（模板 `sdk-jsonrpc-server` + `server.ts` 605 行）+ 2 行 patch + profile 依赖安装 | 低（官方 `@deepseek-ai/dsh-subagent-acp` / `@agentclientprotocol/sdk`） | 高（需维护 fork/patch，违反「默认不 fork」） |
+| 升级到下一 DSH 版本的成本 | 低（协议稳定面小） | **中**：patch 行数 × 上行 id 漂移；`--dump-config` 可做漂移检查；插件依赖 DSH 内部服务形状（`sessionController` / `typertGateway` / `sessionPersistence`） | 低 | 高 |
+| 打包与签名可行性 | 需随包 Node 24 + dsh + pnpm（R-03/R-22） | 同 A，另需随包 profile `node_modules`（含自建插件） | 同 A | 同 A + patch 维护 |
+| 与 DSH 官方约束的偏离程度 | 无（官方嵌入路径） | **低**：仍在「命名 profile + 有序 patch 文件」支持面内；自建插件是官方扩展点（`docs/cookbook/extension-cookbook.md` 以 acp 为例） | 无 | 高（patch 协议本身） |
+| 性能（首 token、事件吞吐） | 事件全量（`session.event`） | 事件全量 + 进程内控制面（省一层协议） | 已提交块（无 token 级增量） | 同 B |
+| 风险 | **取消/列表/切模型不可用 → 触发 No-Go 判据 2** | 插件依赖 DSH 内部 API（developer preview 破坏性变更）；profile 依赖安装链路 | **流式体验退化 + 无 seq/重放 + 图片能力依赖模型声明 + 无 elicitation** | 维护成本与上游冲突 |
 
-## 结论（待填）
+## 结论
 
-- 选定方案：
+- **选定方案：B（自建 profile = `sdk` 模板 + `insert` `session-controller` / `workspace-controller` + 自建 `octo-runtime` 插件）**，决策编号 **D-007**。
 - 理由：
+  1. 唯一同时满足「控制面完整（取消 / list / fork / search / 会话内切模型 / 审批）+ 事件高保真（`session.event` 全量、单调 `seq`、持久化可按 offset 重放）+ 不加载浏览器应用」的形态。
+  2. 自建插件可行性已实测：纯 ESM 具名导出插件经 `file:` 依赖装入 profile 后成功挂载，`ctx` 上 `agents / sessions / sessionController / workspaceController / typert / typertGateway / remoteAccess / attachments / llm / sessionPersistence / sessionQuery / sessionProjections / fileUploads / workspaceRegistry / approval / tools / compaction` **全部 present**。
+  3. 插入 controller **不会**改变 SDK 协议面（实测 `session/cancel` 仍为 unknown method）→ 控制面必须由自建插件暴露；这正是 B 的核心工作量，也是 A 的致命缺口。
+  4. 方案 C 虽然控制面最省事，但事件只有「已提交块」（无 token 级流式、无 retry/raw delta、无 seq/重放），且图片能力取决于模型声明、无 elicitation → 会造成**用户可见的流式体验退化**并迫使渲染层 reducer 重写。
+  5. 方案 A 触发 No-Go 判据 2（取消不可用）；方案 D 违反「默认不 fork」且维护成本最高。
 - 降级项与用户可见行为：
-- patch 边界（若涉及）：
-- 上游 PR 计划：
-- 复审条件（何时重新评估）：
+  - **session 删除**在 controller 面不可得 → 阶段 4 决定（自建软删除标记或直接操作持久化，需与迁移/回滚方案一起设计）。
+  - **冷 session 不可取消**（`sessionController.cancel` 只作用于已 attach 的 Agent）→ 产品侧需定义「未 attach 会话的取消」语义（先 attach 再取消，或直接拒绝并提示）。
+  - **子 session 取消**走 `subagents/interruptByUser`（`packages/subagent/subagent/src/index.ts:503`）。
+  - **MCP OAuth 不可用**（C7）→ 阶段 6 自建。
+  - **动态工具注册需重启**（C6）→ 与现状一致，可接受。
+- patch 边界：仅 2 行 `insert`（`session-controller`、`workspace-controller`）+ 1 行自建插件；不修改 DSH 源码、不 fork；升级时用 `dsh --profile <name> --dump-config` 做行 id 漂移检查。
+- 上游 PR 计划：若自建插件需要的能力在 controller 层缺失（如 session 删除），优先向上游提 PR（`sessionController` 增加 delete），其次考虑受控 patch（需 ADR）。
+- 控制面通道形态（阶段 2 定稿）：(i) 保留 SDK stdio 数据面 + 自建控制面通道；或 (ii) `disabled: true` 关闭 `sdk-jsonrpc-server` 整体替换为自建 server 插件。
+- 复审条件：
+  - DSH 升级后 `--dump-config` 出现行 id 漂移或 controller 硬依赖变化；
+  - 自建插件依赖的服务形状（`sessionController` / `typertGateway` / `sessionPersistence`）发生破坏性变更；
+  - S5 证明 profile `node_modules` 无法随桌面端稳定分发（则需回退评估 C 或 A+降级）。
 
 ## No-Go 评估（附录 C）
 
 | 判据 | 结论 | 证据 |
 |---|---|---|
-| 1. 无法在 macOS ARM64 / Windows x64 Electron 稳定运行与分发 | | |
-| 2. 会话级取消不可用且补齐成本不可接受 | | |
-| 3. 持久化无法满足零丢失 / 可回滚 / 历史可继续 | | |
-| 4. 模型生态无法在可接受成本内适配 | | |
-| 5. 许可、供应链或安全要求无法满足 | | |
+| 1. 无法在 macOS ARM64 / Windows x64 Electron 稳定运行与分发 | **未判定（待 S5）** | 本机为 **darwin-x64**（R-33），Windows 不可用；S5 尚未执行 |
+| 2. 会话级取消不可用且补齐成本不可接受 | **不成立** | 方案 B 进程内 `sessionController.cancel` 可用（`boot-probe.err` 反射 + `commands.ts:519,526-540`）；方案 C 亦可用 |
+| 3. 持久化无法满足零丢失 / 可回滚 / 历史可继续 | **未判定（待 S2）** | JSONL v4 + zstd + 单写者锁 + `append`/`flush` 语义已核验（A-8、`docs/subsystems/persistence.md`）；耐久/崩溃/回滚实测待 S2 |
+| 4. 模型生态无法在可接受成本内适配 | **未判定（待 S3）** | 现状模型目录已离线化且快照只含 1 个 provider `w3`（R-05/R-20）；`LlmAdapter` + `ctx.llm.registerAdapter` 是官方扩展点 |
+| 5. 许可、供应链或安全要求无法满足 | **暂不成立（待阶段 6 复核）** | `native/system` 为 BSD-3-Clause；遥测默认外发需 `DSH_TELEMETRY_DISABLED`（R-12）；沙箱 win32 仅 partial（R-15） |
 
-**阶段 1 出口结论：** 通过 / 降级继续 / 终止（**自主评审**签署：记录日期、依据、遗留风险）
+**阶段 1 出口结论：** 待 S2–S6 完成后填写（通过 / 降级继续 / 终止），并完成**自主评审**（日期、依据、遗留风险）。

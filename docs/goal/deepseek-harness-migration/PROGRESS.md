@@ -1,6 +1,6 @@
 # 进度
 
-**更新时间：** 2026-12-12（阶段 0 完成，已提交；阶段 1 开始）
+**更新时间：** 2026-12-12（阶段 0 已提交 `0e50a003e`；阶段 1 进行中，S1 已完成）
 **当前阶段：** 阶段 1（可行性验证与集成形态）
 **当前分支：** `exp/harness-base-switch`
 **基线提交：** `ea7f75d0a`（= `origin/dev`；工作区对 tracked 文件**零改动**，仅新增 `docs/goal/`）
@@ -12,7 +12,7 @@
 | 阶段 | 状态 | 结论 / 备注 |
 |---|---|---|
 | 0 代码审计与基线 | **已完成（自主评审通过）** | 交付物齐备（架构图、依赖图、定制点、能力映射、回归清单、性能基线、风险清单）；测试 3383 用例/142 既有失败；构建 7/9（两处既有缺陷）；性能基线（进程级）已测 |
-| 1 可行性验证与集成形态 | 进行中 | S1 方案 A 探针脚本就绪（`~/dsh-spikes/S1/a/s1-a-probe.mjs`）；方案 B 的 `--dump-config` 预跑已完成（`sdk` profile 满足 controller 的 13 个硬依赖）；S2–S6 待跑；ADR 与 No-Go 待填 |
+| 1 可行性验证与集成形态 | 进行中（**S1 已完成**） | A/B/C 三形态实跑完成；**D-007 选定方案 B**（`sdk` 模板 + 2 行 controller patch + 自建 `octo-runtime` 插件）；自建插件挂载已实测；ADR 能力矩阵与 No-Go（判据 2 不成立）已填；**S2–S6 待跑** |
 | 2 契约层与 Runtime Adapter | 未开始 | 含 D-005 分期的「历史读取契约容错」4 项、R-30 双后端契约一致性测试、R-35 SDK 重新生成 |
 | 3 模型、工具与上下文 | 未开始 | |
 | 4 Session、Persistence 与历史迁移 | 未开始 | 含 D-005 分期的「读取宽容化 + v2 错误隔离」与附件资产层 |
@@ -22,7 +22,23 @@
 | 8 产品层全面接入 | 未开始 | |
 | 9 测试、性能与发布验收 | 未开始 | 含 `publish.yml` 仓库名 gating 修复（行 36/73/117/216）、按发布链路顺序构建（R-36） |
 
-## 本阶段子任务（阶段 0）
+## 本阶段子任务（阶段 1）
+
+| # | 子任务 | 状态 |
+|---|---|---|
+| 1.1 | S1 方案 A（`sdk` stdio）实跑 | **已完成**（`~/dsh-spikes/S1/a/run/probe.json`） |
+| 1.2 | S1 方案 B（自建 profile + controller + 自建插件）实跑 | **已完成**（`~/dsh-spikes/S1/b/`） |
+| 1.3 | S1 方案 C（`acp` stdio）实跑 | **已完成**（`~/dsh-spikes/S1/c/run/probe-c.json`） |
+| 1.4 | `INTEGRATION_ADR.md` 能力矩阵 + 评估维度 + 结论 + No-Go | **已完成**（判据 2 不成立；1/3/4 待 S5/S2/S3） |
+| 1.5 | D-007 决策 | **已定**（方案 B） |
+| 1.6 | S2 持久化选型 | 待执行 |
+| 1.7 | S3 模型适配 | 待执行 |
+| 1.8 | S4 压缩实现 | 待执行 |
+| 1.9 | S5 Electron 打包与分发 | 待执行（本机 darwin-x64，ARM64/Windows 需 CI，R-33） |
+| 1.10 | S6 取消与恢复 | 待执行（依赖 S1，已具备 controller 取消） |
+| 1.11 | 阶段 1 自主评审与出口结论 | 待 S2–S6 完成后 |
+
+## 本阶段子任务（阶段 0，已完成）
 
 | # | 子任务 | 状态 |
 |---|---|---|
@@ -50,8 +66,8 @@
 
 ## 未完成事项
 
-- 阶段 0 提交（`feat(harness): 阶段 0 — 代码审计与基线`）。
-- 阶段 1：S1 方案 A 探针实跑、S1 方案 B 实跑（controller 注入后能否启动）、S2–S6、ADR 与 No-Go 评估。
+- 阶段 1：S2（持久化耐久/单写者/崩溃修复/回滚）、S3（模型适配）、S4（压缩）、S5（Electron 打包分发）、S6（取消与恢复）；阶段 1 自主评审与出口结论。
+- 阶段 2：`octo-runtime` 插件协议与控制面通道形态（i / ii）；D-005 读取契约容错；R-30 双后端契约一致性测试；R-35 SDK 重新生成。
 
 ## 代码变更
 
@@ -78,16 +94,20 @@
 - `perf.sh` 第一版在 zsh `set -u` 下因单条 `local a=… b=$a` 报 `parameter not set`、且 `pkill` 清理不可靠导致挂起 → 重写为「启动前校验端口空闲 + 按监听 pid 确定性回收」，重跑得到干净数据。
 - `turbo build` 副作用修改了 tracked 文件 `packages/sdk/js/src/v2/gen/types.gen.ts` → 已 `git checkout` 还原，并把「生成物与 schema 不同步」登记为 R-35。
 
-## 下一阶段任务（阶段 1）
+## 下一阶段任务（阶段 1 剩余）
 
-1. 执行 S1 方案 A 探针（`~/dsh-spikes/S1/a/s1-a-probe.mjs`）：握手、8 方法协议面、未知方法（含 `session/cancel`）、`session/wait`/`resume` 对未知 session 的行为、working-directory 惰性创建、`session/prompt` 入队回执、附件 persist-before-event、事件 `seq` 与是否含 base64、无凭据失败形态、`close()` 阶梯。
-2. S1 方案 B：以 `sdk` 为模板播种 profile（`--from-default-profile sdk`）+ `insert` `session-controller` / `workspace-controller`（草案 `~/dsh-spikes/S1/b/octo-controllers.cordis.yml`），实跑验证能否无 Web 应用启动、controller 是否 pending、`@Remote` 的 `cancel` / `list` / `fork` / `events` / `follow` 与进程内 `TypertGatewayService.invoke` 是否可用。
-3. S2–S5 并行（持久化 / 模型适配 / 压缩 / Electron 打包），S6 依赖 S1；S5 必须写明 ARM64 与 Windows 只能靠 CI/专用机器（R-33）。
-4. 填 `INTEGRATION_ADR.md` C1–C8 矩阵与评估维度，逐条评估附录 C 五条 No-Go 判据，**自主评审**并记录。
+1. **S2 持久化**：基于 A-8 的 JSONL v4 + zstd + 单写者锁布局，实测耐久（`append` vs `flush` 边界）、单写者冲突、崩溃修复（`openTurnClosers` / `interruptedTurnClosers`）、fork（`inheritedEventCount`）、格式演进（v0→v4 迁移链）、回滚；给出 D-008 结论。
+2. **S3 模型适配**：`LlmAdapter` + `ctx.llm.registerAdapter` 桥接 AI SDK v6；先覆盖快照内的 `w3`（OpenAI 兼容）与 config/插件来源，保留 `BUNDLED_PROVIDERS` 可激活；给出 D-009。
+3. **S4 压缩**：读 `docs/subsystems/compaction.md` 与 `packages/compaction/*`，评估 octo `CompactionEngine` provider 包装现有 1684 行实现的等价性；给出 D-010。
+4. **S5 Electron 打包**：Node/pnpm 随包、体积与冷启动增量、签名公证、原生模块；**必须写明 ARM64 与 Windows 只能靠 CI/专用机器**（R-33）；给出 D-011。
+5. **S6 取消与恢复**：基于 `sessionController.cancel` + `subagents/interruptByUser` 实测取消语义（冷 session、子 session、保留 inbox），给出 D-013。
+6. 阶段 1 自主评审 + 出口结论（通过 / 降级继续 / 终止）。
 
 ## Git 状态
 
 ```text
-## exp/harness-base-switch...origin/dev
-?? docs/goal/
+## exp/harness-base-switch...origin/dev  [ahead 1]
+?? docs/goal/统一附件资产管理与历史数据兼容改造.md   # 用户既有未跟踪文档（D-022）
 ```
+
+阶段 0 提交：`0e50a003e feat(harness): 阶段 0 — 代码审计与基线`

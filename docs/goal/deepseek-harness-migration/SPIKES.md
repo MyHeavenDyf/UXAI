@@ -353,6 +353,168 @@ console.log(result.sessionId, result.finalResponse, result.finishReason)
 
 ---
 
+## S1 方案 A 结论（2026-12-12，阶段 1）
+
+- DSH 版本 / commit：`@deepseek-ai/dsh@0.2.2-rc.5` / `dsh-v0.2.2-rc.5` / `9c2670d3bce5275e0d1610272958121af87787bb`（npm 包，非源码构建）
+- 执行人：底座集成（自主执行）
+- 结论：**Pass（协议面与附件/事件语义全部确认）**；C4/C6/C7 未在本轮覆盖（见「未解决项」）
+- 关键证据：脚本 `~/dsh-spikes/S1/a/s1-a-probe.mjs`；原始结果 `~/dsh-spikes/S1/a/run/probe.json`；运行日志 `~/dsh-spikes/S1/a/probe-run.log`。环境：Node `v24.19.0`、独立 `dshHome=~/dsh-spikes/S1/a/run/dsh-home`、独立工作区、**传入 `env` 整体替换父环境**（仅 `PATH`/`HOME`/`TMPDIR`/`NODE_ENV` + `DSH_TELEMETRY_DISABLED=1`）、**未注入 `DEEPSEEK_API_KEY`**。
+
+### A-1 握手与身份
+
+- `initialize` 成功（2051 ms，含 dsh 子进程冷启动）；`serverInfo = { name: "deepseek-harness-sdk-runtime", version: "0.0.1" }`。
+- **注意**：`serverInfo.version` 是 SDK server 自身常量 `0.0.1`，**不是 DSH 版本**，因此**无法用于版本协商或兼容性判断**；版本一致性只能靠 client 与 `@deepseek-ai/dsh` 的 manifest 版本字符串相等校验（`packages/sdk/client/src/launch.ts:57-68`）。
+
+### A-2 协议面（8 方法之外的都不可用）
+
+| 探测 | 结果 |
+|---|---|
+| `session/cancel`、`session/interrupt`、`session/close`、`session/create`、`session/list`、`session/fork`、`session/delete`、`session/events`、`session/selectModel`、`session/permission`、`protocol/version` | 全部 `JsonRpcResponseError` **code -32603**，`unknown DeepSeek Harness SDK runtime method: <method>` |
+| 取消尝试（`session/cancel` on 真实 session） | 同上 → **协议层无取消**，只能放弃一轮或 `close()` |
+| `session/wait`（未知 session） | `-32603` `unknown SDK session: ses_unknown_1`（不创建） |
+| `session/resume`（未知 session） | `-32603` `session "ses_unknown_2" not found`（不创建） |
+| `session/working-directory/get`（未知 session） | **成功并惰性创建 session**，返回工作目录（10 ms） |
+| `session/working-directory/set` | 成功（278 ms），返回校验后的绝对路径 |
+| `session/prompt`（text + image） | 成功，**只返回入队回执 `messageId`（uuid）**，1004 ms |
+| `session/wait`（prompt 之后） | 成功（1 ms，本轮已结束） |
+| `close()` | 成功，**96 ms**（协议 `shutdown` → stdin-EOF → SIGTERM → SIGKILL 阶梯未触发升级） |
+
+### A-3 事件与重放（C5）
+
+- 18 条 `session.event`，**`seq` 0…17 严格单调**；通知信封键 = `{ sessionId, event }`，事件键 = `{ type, seq, time, data }`；**线协议无 offset**（与 D-020 一致）。
+- 事件序列（实测顺序）：`permission/preset` → `sandbox/mode` → `approval/policy` → `agent/inbox/spliced` → `turn/start` → `agent/inbox/spliced` → `step/start` → `system/message` → `user/message`×4 → `request/header` → `request/context` → `session/title` → `assistant/attempt` → `step/end` → `turn/end`；另有 2 条 `session.status`（`running` → `idle`）。
+- **重放可行**：事件自带 `seq`，且持久化 handle 支持 `read(offset, length)`（`docs/subsystems/persistence.md`）→ Adapter 可用 seq 游标补齐，不必 patch 协议。
+- `approval/policy` 事件内容 `{"policy":"ask"}`（seq=2）→ **审批策略是持久 session 事件**（与 D-021 一致）。
+
+### A-4 附件（C-附件，persist-before-event 已证实）
+
+- prompt 含内联 base64 图片块后，`<dshHome>/attachments/v1/objects/c4/c414cd0e…ce77`（70 B = 1×1 PNG）**在事件之前落盘**；另有 `attachments/v1/tmp/`。
+- 事件中的图片块为**纯引用**：`{"type":"image","attachment":{"attachmentId":"sha256:c414…","mediaType":"image/png","width":1,"height":1,"bytes":70,"name":"probe-1x1.png"}}`；**序列化后的全部 18 条事件中不含 base64**（探针 `containsBase64Payload=false`、`containsAttachmentRef=true`）。
+- 结论：DSH 附件模型即 D-005 所需资产层形态（内容寻址 + 事件只存引用）。
+
+### A-5 上下文注入与工具面（对阶段 3/5 的输入）
+
+- 4 条 `user/message`：`source.kind` 分别为 `user`（我们的 prompt）、`runtime-context`（工作目录 / 沙箱策略 / 审批可用性 / root agent 身份 / `send_message`+`list_agents` 提示）、技能目录（`<available_skills>`：`office`、`office-docx`、`office-pptx`、`office-xlsx`）、`time-context`（系统时区 `Asia/Shanghai`；**无 `timeZone` 客户端选项**，取系统时区）。
+- `request/header` 携带 **30 个工具**：`ask_user_question, bash, create_goal, edit, get_goal, glob, grep, job_kill, job_list, job_output, list_agents, plugin_manager, present, read, read_image, schedule_create, schedule_edit, schedule_list, schedule_view, send_message, skill, subagent, subagent_fork, todo_write, update_goal, wait_agent, web_fetch, workflow, working_directory, write`；`config = {provider:"deepseek-official", model:"deepseek-v4-flash", maxTokens:256000, reasoningEffort:"high"}`，`adapterDefaults = {reasoningEffort:true, maxTokens:true}`。
+- `request/context = {provider, model, contextWindow: 1000000}`（对应 `DSH_CONTEXT_WINDOW ?? 1000000`）。
+
+### A-6 无凭据时的失败形态（重要）
+
+- `assistant/attempt` 事件内 `stream` 末帧为 `{"type":"finish","reason":{"kind":"error","failure":{"message":"llm-deepseek: no API key for provider route \"deepseek-official\"; store DEEPSEEK_API_KEY through the credentials service …, or export DEEPSEEK_API_KEY in the launching environment","code":"MISSING_CREDENTIAL"}}}`。
+- **客户端侧没有任何错误通知**：`session/wait` 正常 resolve、`session.status` 走 `running → idle`。→ Adapter 必须**从事件流解析失败**（`assistant/attempt` 的 finish reason），不能依赖 RPC 错误。
+
+### A-7 标题生成（C8）
+
+- `session/title` 事件 `{"title":"S1 probe: describe the attached","messageSeqs":[8],"source":{"kind":"fallback"}}` → `sdk` profile 下模型生成标题被禁用，退化为**首 prompt 截断 fallback**。
+
+### A-8 持久化布局（对 S2 / 阶段 4 的输入）
+
+```text
+<dshHome>/sessions/<slugified-cwd>/<sessionId>/session.v4.jsonl.zstd   # 会话事件日志（v4，zstd 压缩）
+<dshHome>/sessions/<slugified-cwd>/<sessionId>/session.lock            # 单写者锁
+<dshHome>/storages/session_projcache/sessions/<sessionId>.json         # 派生投影缓存
+<dshHome>/storages/workspace.json
+<dshHome>/attachments/v1/{objects,tmp}
+<dshHome>/.credentials.yaml                                            # 凭据（本次为空）
+<dshHome>/profiles/sdk/{cordis.yml,cordis.patch.yml,package.json,pnpm-workspace.yaml}
+```
+
+- 未解决项：
+  - **C4 审批**未覆盖（需要触发需审批的工具；本轮无凭据导致模型未发起工具调用）。待补一个小 spike：用 patch 注入一个必然触发审批的只读工具或用 fake LLM adapter。
+  - **C6 动态工具注册 / 免重启**未覆盖（需比较两次启动的 `request/header.tools`）。
+  - **C7 MCP OAuth** 未在运行时触发（源码已确认无 OAuth；运行时验证可在后续补）。
+  - `serverInfo.version = 0.0.1` 的语义需向上游确认（是否计划改为真实版本）。
+- 后续动作：C4/C6/C7 在 S1 方案 B 或补充 spike 中完成（负责人：底座集成；期限：阶段 1 出口前）。
+- 对 No-Go 判据的影响：**判据 2（会话级取消）**——方案 A **确认不可用**（协议无 cancel，仅能放弃一轮或 `close()` 杀进程）；判据 3（持久化）——JSONL v4 + zstd + 单写者锁，语义已在 A-8 记录，待 S2 深入；判据 4（模型生态）——`llm-deepseek` 缺失凭据时以 durable 事件记录失败，Adapter 需从事件解析。
+
+---
+
+## S1 方案 B 结论（2026-12-12，阶段 1）
+
+- DSH 版本 / commit：同 A（npm `0.2.2-rc.5`）
+- 执行人：底座集成（自主执行）
+- 结论：**Pass —— 方案 B 完全可行，且是唯一同时满足「控制面完整 + 事件高保真 + 无浏览器应用」的形态**
+- 关键证据：
+  - `~/dsh-spikes/S1/b/prep.sh` → `dumps/{sdk,sdk-minimal,web,headless,acp}.config.yml`、`dumps/schema.json`、`dsh-home/profiles/octo{,2}/`
+  - 自定义 profile：`node lib/bin.js --profile octo2 --from-default-profile sdk --dump-config` → `package.json.dsh.profile.bundles = ["@deepseek-ai/dsh-base","@deepseek-ai/dsh-sdk-app"]`
+  - patch：`~/dsh-spikes/S1/b/dsh-home/profiles/octo2/cordis.patch.yml`（`insert` `session-controller` + `workspace-controller` + `octo-probe`）
+  - 组合树：`dumps/octo2-patched.config.yml`（117 行，含两行 controller）
+  - SDK 协议回归：`~/dsh-spikes/S1/a/s1-b-probe.mjs` → `~/dsh-spikes/S1/b/probe-b.json`（initialize / working-directory / prompt / 18 条事件 seq 0…17 / wait / close 全部正常；`session/cancel` 仍为 `unknown … method`）
+  - **自建插件可行性**：`~/dsh-spikes/S1/b/octo-probe-plugin/`（纯 ESM，具名导出 `name` + `apply`，无 default export）→ `corepack pnpm@11.28.5 add file:…` 装入 profile → `boot-probe.err` 输出 `[octo-probe] apply called`
+
+### B-1 自建插件挂载成功，且 ctx 上服务齐全
+
+```text
+[octo-probe] apply called
+[octo-probe] t+3s present=agents,sessions,sessionController,workspaceController,typert,typertGateway,
+  remoteAccess,attachments,llm,sessionPersistence,sessionQuery,sessionProjections,fileUploads,
+  workspaceRegistry,approval,tools,compaction
+[octo-probe] t+3s missing=（空）
+```
+
+### B-2 进程内可用的控制面 API（实测反射结果）
+
+| 服务 | 方法（节选） |
+|---|---|
+| `sessionController` | `cancel` `create` `prompt` `list` `search` `fork` `events` `page` `follow` `observeEvent` `observeProjections` `projections` `control` `controlState` `state` `selectModel` `modelCatalog` `initializeDefaultModel` `rename` `promote` `promotions` `wait` `updateQueue` `resolveAgent` `commands` `attachment` `agents` `fileApplications` `openPath` `openWorkspacePath` `revealPath` `verifyDesktopPath` `canOpenPath` `historyController` `stateController` `webController` `workspaceDesktop` `workspacePathApplications` `listState` `listWorkSliceMs` |
+| `workspaceController` | `create` `delete` `config` `feed` `follow` `rename` `pinSession` `unpinSession` `archiveSession` `unarchiveSession` `insertSessionBefore` `insertBefore` `initializeDefault` `commands` |
+| `typertGateway` | `invoke` `invokePrepared` `invokeRpc` `stream` `openStream` `openWireStream` `dispatchRpc` `prepareInvocation` `resolveDescriptor` `resolveParameter` `resolveReceiverContext` + remote-event 管线（`registerRemoteEvents` / `openRemoteEvents` / `consumeRemoteEvents` / `deliverRemoteEvent` / `settleRemoteEvent` …） |
+| `sessions` | `create` `get` `list` `fork` `flush` `enter` `detachEntered` `announce` `emitDisposed` `projections` `registerMessageProjection` `messageProjections` `store` `prepare` `counter` `liveEntryFor` |
+| `sessionPersistence` | `create` `open` `stat` `list` `exists` `flush` `acquireLease` `acquireWriteLease` `appendLines` `readStoredLog` `decodeStoredLog` `encodeEventBatch` `repair` `truncateTornTail` `rollbackAppend` `materialize` `compression` `listGenerations` `findLog` `locate` `publishStoredMigration` … |
+
+→ **C1（取消）/ C2（list·fork·search）/ C3（会话内切模型）/ C5（events·follow·page·projections）在进程内全部可得**，无需 HTTP、无需浏览器应用。
+
+### B-3 关键限制（实测）
+
+- **插入 controller 不会改变 SDK 协议面**：`s1-b-probe.mjs` 仍得到 `unknown DeepSeek Harness SDK runtime method: session/cancel` → **必须由自建插件暴露控制面**（SDK server 只实现 8 个方法）。
+- 两种落地方式（阶段 2 定稿）：
+  - (i) **保留 SDK stdio 数据面 + 自建控制面通道**（插件开 loopback WS/HTTP，或复用 `typertGateway.invoke` 的进程内调用）；
+  - (ii) **patch `disabled: true` 关掉 `sdk-jsonrpc-server`，整体换成自建 server 插件**（模板：`@deepseek-ai/dsh-sdk-jsonrpc-server`，`packages/sdk/server/src/index.ts:45` + `server.ts` 605 行）。
+- 自建插件必须**只写 stderr**（sdk profile 的 stdout 专用于协议帧）。
+- profile 依赖安装走 pnpm（`corepack pnpm@11.28.5 add file:…` 已验证），分发时需随包携带 profile 的 `node_modules` 或离线 store（R-22）。
+
+- 未解决项：控制面通道的最终形态（i / ii）留到阶段 2；`octo-runtime` 插件的完整协议设计属阶段 2。
+- 后续动作：阶段 2 设计 `octo-runtime` 插件协议（负责人：底座集成）。
+- 对 No-Go 判据的影响：**判据 2（会话级取消）由「不可用」转为「可用」**——`sessionController.cancel` 进程内可达。
+
+---
+
+## S1 方案 C 结论（2026-12-12，阶段 1）
+
+- DSH 版本 / commit：同 A
+- 结论：**降级（能力足够但事件保真度不足）**
+- 关键证据：`~/dsh-spikes/S1/c/s1-c-probe.mjs`（`@agentclientprotocol/sdk@1.4.0`）→ `~/dsh-spikes/S1/c/run/probe-c.json`；源码 `packages/acp/acp/{README.md,src/index.ts,src/updates.ts,src/content.ts}`；`dumps/acp.config.yml`（101 行，含 `attachment-local`、`session-persistence-jsonl`、`api-gateway`）
+
+### C-1 实测结果
+
+| 调用 | 结果 |
+|---|---|
+| `initialize` | `agentInfo={name:"deepseek-harness-acp", version:"0.0.1"}`；`agentCapabilities.mcpCapabilities.http=true`；**`promptCapabilities = {image:false, audio:false, embeddedContext:false}`**；`sessionCapabilities = {close:{}, list:{}, resume:{}}`；`authMethods=[]` |
+| `session/new` | 139 ms；返回 `sessionId` + `configOptions`（`model` select：`["deepseek-official","deepseek-v4-flash"]`；`reasoning_effort` select：`off/low/high/max`） |
+| `session/prompt`（无凭据） | **122 ms 内以 JSON-RPC 错误失败**：`RequestError -32603 Internal error: turn failed: llm-deepseek: no API key …`（与 sdk「只在事件里记录失败」不同，**ACP 直接把失败作为 RPC 错误**） |
+| `session/cancel` | 接受（1 ms）；本轮无在途工作（prompt 已失败） |
+| `session/update` | **0 条**（turn 在产生更新前失败）→ 更新形状未能运行时验证 |
+| `session/list` | close 前 `[]`；**close 后返回 1 条** `{sessionId, cwd}` → 关闭时 flush 持久化后即可列出 |
+| `session/set_config_option` | 我方传 `value:"deepseek-v4-flash"` 报 `Invalid params: unknown model option` → **必须传编码值** `["deepseek-official","deepseek-v4-flash"]` |
+| `session/close` | 3 ms |
+
+### C-2 源码确认的能力与限制（`packages/acp/acp/README.md`）
+
+- **支持**：`session/new` `session/list` `session/resume` `session/close` `session/set_config_option`（model + reasoning_effort）`session/prompt` **`session/cancel` / `$/cancel_request`** `session/update` `session/request_permission`；单连接多会话；持久化 list/resume/close 跨重启；fork 出现在 list/resume（含 `parentSession`），`origin: subagent` 排除。
+- **不支持**：`session/load`、删除、fork 操作、额外目录、SSE/ACP-transport MCP、modes、commands、plans、terminals、客户端文件系统操作、**elicitation（用户提问）**。
+- **事件保真度**：`updates.ts` 从**已提交**的 DSH 事件派生 `agent_thought_chunk` / `agent_message_chunk` / `tool_call` / `tool_call_update` / usage → **按已提交消息块推送，不是 token 级增量**；raw provider deltas、retry attempts、DSH presentation data **不上线**。
+- **图片**：`supportsAcpImagePrompts`（`content.ts:89-104`）要求 `attachments` + `llm` + `attachments.imageLimits.mediaTypes` 含图片 + **`llm.resolveModelInfo(provider, model).inputModalities` 含 `image`**；本轮 `deepseek-v4-flash` 判定为 false → **图片能力取决于具体模型声明**。
+- 官方客户端：`@deepseek-ai/dsh-subagent-acp`（npm `next=0.2.2-rc.5`，`latest` 仍是 `0.0.1-rc.1`——同 D-019 陷阱）。
+
+### C-3 判定
+
+- 控制面（取消/列表/恢复/关闭/会话内切模型/权限）**优于方案 A**，且有现成官方客户端，**成本最低**。
+- 但**事件保真度不足**：无 token 级流式、无 retry/raw delta、无事件 seq/offset（`hasSeq=false`），且 `promptCapabilities.image=false`（依赖模型声明）、无 elicitation。渲染层当前依赖细粒度事件（增量文本、工具状态、reasoning），改为「已提交块」会显著改变产品体验并需要重写 reducer。
+- 未解决项：`session/update` 的实际形状（需一次成功 turn 才能观察）；图片能力在目标模型上的实际取值。
+- 对 No-Go 判据的影响：判据 2（取消）**满足**；但会引入「流式体验退化」的新风险，不作为首选。
+
+---
+
 ## 汇总门禁表（阶段 1 出口）
 
 | Spike | 结论 | 对 No-Go 判据的影响 | 后续动作 |

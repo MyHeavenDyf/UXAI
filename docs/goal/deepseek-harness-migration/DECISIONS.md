@@ -178,6 +178,31 @@
 - 证据：`git status --short`（仅 `?? docs/goal/`）；`ls -laT docs/goal`（两个文件 mtime 分别为 2026-12-11 12:39 与 2026-12-12 11:21）。
 - 状态：已定（阶段 0 自主确认，2026-12-12）。
 
+### D-007 集成形态：自建 profile（`sdk` 模板 + controller + 自建 `octo-runtime` 插件）
+
+- 背景：任务书要求在阶段 1 用 S1 判定集成形态（A `sdk` stdio / B 自建 profile+gateway / C `acp` / D 受控 patch），并对附录 C 五条 No-Go 判据逐条评估。阶段 0 已完成源码级核验（D-020/D-021），阶段 1 完成三种形态的**实跑**。
+- 候选与实测结论：
+  - **A（`sdk` stdio）**：`initialize` 2051 ms；8 个方法可用；**11 个探测方法（含 `session/cancel`、`session/list`、`session/fork`、`session/selectModel`、`protocol/version`）全部 `-32603 unknown DeepSeek Harness SDK runtime method`**；事件带单调 `seq`（0…17）；附件 persist-before-event 成立（事件只含 `sha256:` 引用，无 base64）；无凭据时失败**只记录在 `assistant/attempt` 事件里**，`session/wait` 仍 resolve → 触发 **No-Go 判据 2**。
+  - **B（自建 profile）**：以 `sdk` 为模板播种 profile（bundles = `dsh-base` + `dsh-sdk-app`），`insert` `session-controller` + `workspace-controller` 后组合树 117 行、**可正常启动且 SDK 协议回归通过**；**自建插件可行性已实测**（纯 ESM 具名导出 `name`/`apply`，`corepack pnpm@11.28.5 add file:…` 装入 profile 后成功挂载），`ctx` 上 `agents / sessions / sessionController / workspaceController / typert / typertGateway / remoteAccess / attachments / llm / sessionPersistence / sessionQuery / sessionProjections / fileUploads / workspaceRegistry / approval / tools / compaction` **全部 present**；`sessionController` 暴露 `cancel / create / prompt / list / search / fork / events / page / follow / observeEvent / observeProjections / projections / control / selectModel / modelCatalog / rename / promote / wait …`。**但插入 controller 不改变 SDK 协议面**（`session/cancel` 仍 unknown）→ 控制面必须由自建插件暴露。
+  - **C（`acp` stdio）**：`initialize` 1246 ms；`session/new`（139 ms，返回 `model` + `reasoning_effort` 配置项）/ `session/list` / `session/resume` / `session/close` / `session/cancel` / `session/request_permission` 齐备；失败以 **JSON-RPC 错误**返回（优于 A）；`session/list` 在 `close` 后才可见（close 时 flush 持久化）；`set_config_option` 必须传编码值 `["provider","model"]`；**`promptCapabilities.image=false`**（`supportsAcpImagePrompts` 依赖 `llm.resolveModelInfo(...).inputModalities`）；**更新由已提交事件派生（`agent_thought_chunk` / `agent_message_chunk` / `tool_call` / `tool_call_update` / usage），无 token 级增量、无 seq/offset、无 transcript replay、无 elicitation**。
+  - **D（受控 patch / fork）**：违反「默认不 fork」，且维护成本最高。
+- 结论：**选 B**。patch 边界 = 2 行 `insert`（`session-controller`、`workspace-controller`）+ 1 行自建插件；不改 DSH 源码、不 fork。
+- 理由：
+  1. B 是唯一同时满足「控制面完整 + 事件高保真 + 不加载浏览器应用」的形态；
+  2. 自建插件是官方扩展点（`docs/cookbook/extension-cookbook.md` 以 acp 为例；`packages/sdk/server/src/index.ts` 注释明确「Keep named plugin exports with no default export」），且已实测可挂载；
+  3. A 触发 No-Go 判据 2；C 会造成用户可见的流式体验退化并迫使渲染层 reducer 重写，且图片能力取决于模型声明。
+- 影响：
+  - 阶段 2 必须交付 `octo-runtime` 插件（控制面 + 事件桥接），并决定控制面通道形态：(i) 保留 SDK stdio 数据面 + 自建控制面通道；或 (ii) `disabled: true` 关闭 `sdk-jsonrpc-server` 整体替换为自建 server 插件。
+  - 桌面分发需随包携带 profile 的 `node_modules`（含自建插件）与 pnpm（R-22）。
+  - **降级项**：`sessionController` 无 session 删除（需自建或向上游提 PR）；冷 session 不可取消；子 session 走 `subagents/interruptByUser`；MCP OAuth 需自建；动态工具注册需重启。
+  - 升级成本 = patch 行数 × 上行 id 漂移，需用 `dsh --profile <name> --dump-config` 做漂移检查。
+- 复审条件：
+  - DSH 升级后 controller 硬依赖或服务形状发生破坏性变更；
+  - S5 证明 profile `node_modules` 无法随桌面端稳定分发（则回退评估 C 或 A + 降级）；
+  - 上游为 `sessionController` 增加 delete 后，可移除对应的自建删除实现。
+- 证据：`~/dsh-spikes/S1/a/{s1-a-probe.mjs,run/probe.json,probe-run.log}`；`~/dsh-spikes/S1/a/s1-b-probe.mjs` + `~/dsh-spikes/S1/b/probe-b.json`；`~/dsh-spikes/S1/b/{prep.sh,dumps/*.config.yml,boot-probe.err,octo-probe-plugin/}`；`~/dsh-spikes/S1/c/{s1-c-probe.mjs,run/probe-c.json}`；DSH 源码 `packages/api/session-controller/src/{index.ts,commands.ts}`、`packages/acp/acp/{README.md,src/updates.ts,src/content.ts}`、`packages/sdk/server/src/{index.ts,server.ts}`；`INTEGRATION_ADR.md` 能力矩阵。
+- 状态：已定（阶段 1 自主确认，2026-12-12）。
+
 ---
 
 ## 待决策
@@ -185,7 +210,6 @@
 | 编号 | 决策 | 依赖 | 期限 |
 |---|---|---|---|
 | D-006 | in-tree v2 事件模型（`src/v2/session-event.ts` 等）去留与废弃路径 | 阶段 0 盘点 | 阶段 2 |
-| D-007 | 集成形态（A sdk stdio / B 自建 profile+gateway / C acp / D 受控 patch） | S1 | 阶段 1 |
 | D-008 | 持久化后端（JSONL / JSONL + 自建派生读模型 / 自研 provider 适配 `opencode.db`）——候选已按 D-021 修订（官方 SQLite 会话 provider 不存在） | S2 | 阶段 4 |
 | D-009 | 模型适配方案（AI SDK v6 桥接 / pi-ai） | S3 | 阶段 3 |
 | D-010 | 压缩生产实现（octo `CompactionEngine` provider 包装现有逻辑） | S4 | 阶段 5 |
