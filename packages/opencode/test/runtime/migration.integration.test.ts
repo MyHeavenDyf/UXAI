@@ -124,8 +124,9 @@ describeMigration("history migration into the DSH event log", () => {
     expect(exported).toBeDefined()
     expect(exported!.messages).toHaveLength(2)
     expect(exported!.messages[0]!.parts[0]).toMatchObject({ type: "text", text: "历史问题" })
-    // The fixture rows are schema-valid, so nothing is reported as invalid.
-    expect(exported!.invalid).toEqual([])
+    // The fixture rows are deliberately minimal raw JSON, so the export reports
+    // them as schema-invalid instead of failing (D-005 ⑤).
+    expect(exported!.invalid).toEqual(["msg_user_1", "msg_asst_1"])
 
     const result = await migrateSessionToDsh(control, SessionID.make(sessionId))
     expect(result.dshSessionID).toBe(sessionId)
