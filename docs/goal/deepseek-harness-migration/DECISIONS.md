@@ -429,6 +429,22 @@
 - 证据：S1-A `request/header.tools`（30 个工具名）；`packages/opencode/src/tool/` 目录清单与 `src/tool/registry.ts:1-60` 的导入；`docs/goal/deepseek-harness-migration/SPIKES.md` S1/S3。
 - 状态：已定（阶段 3 自主确认，2026-12-12）。
 
+### D-028 发布流水线门控：本 fork 允许但需显式开启
+
+- 背景：`.github/workflows/publish.yml` 的 4 个 job 用 `if: github.repository == 'anomalyco/opencode'` 门控（version / build-cli / sign-cli-windows / build-electron），本 fork（`MyHeavenDyf/UXAI`）永远不满足；`GH_REPO` 还把 beta 仓库硬编码为 `anomalyco/opencode-beta`。任务书要求阶段 9 先修这个门控。
+- 候选：(a) 直接把门控改成本 fork；(b) 允许本 fork 但要求显式开关；(c) 用 `vars.PUBLISH_REPOSITORY` 单变量。
+- 结论：**(b)**——门控改为
+  `github.repository == 'anomalyco/opencode' || (github.repository == 'MyHeavenDyf/UXAI' && vars.PUBLISH_ENABLED == 'true')`，
+  并把 beta 仓库改为 `vars.BETA_REPO || 'anomalyco/opencode-beta'`。
+- 理由：保留上游行为；本 fork 可发布，但**必须先设置仓库变量 `PUBLISH_ENABLED=true`**，避免在发布分支上误触发真实发布（本任务本身禁止发布）。beta 仓库名可配置，避免把 fork 的 beta 产物推到上游仓库。
+- 影响：
+  - 启用发布前需在仓库设置 `PUBLISH_ENABLED=true`（以及 beta 时的 `BETA_REPO`）；
+  - `.github/workflows/stats.yml:12` 仍有同样的上游门控（统计工作流，不在本任务范围，未改）；
+  - 本次改动**不触发任何发布**（无 tag、无 push）。
+- 复审条件：产品要求 fork 默认允许发布（则改为 (a)）；或改用 `vars.PUBLISH_REPOSITORY` 统一管理。
+- 证据：`.github/workflows/publish.yml`（4 处 `if` + `GH_REPO`）；用 `js-yaml` 解析验证 5 个 job 的 `if` 与 `GH_REPO` 表达式。
+- 状态：已定（阶段 3 自主确认，2026-12-12，提前完成阶段 9 的该前置项）。
+
 ---
 
 ## 待决策
