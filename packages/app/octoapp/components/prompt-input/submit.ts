@@ -52,10 +52,16 @@ const draftText = (prompt: Prompt) => prompt.map((part) => ("content" in part ? 
 
 const draftImages = (prompt: Prompt) => prompt.filter((part): part is ImageAttachmentPart => part.type === "image")
 
-function promptFileUploader(client: FollowupSendInput["client"], sessionID: string, directory: string) {
+function promptFileUploader(
+  client: FollowupSendInput["client"],
+  sessionID: string,
+  directory: string,
+  signal?: AbortSignal,
+) {
   return async (part: FilePartInput) => {
+    signal?.throwIfAborted()
     if (!part.url.startsWith("data:")) return part
-    const body = await fetch(part.url).then((response) => response.blob())
+    const body = await fetch(part.url, { signal }).then((response) => response.blob())
     if (body.size > 100 * 1024 * 1024) throw new Error("Attachment exceeds size limit")
     const uploaded = await client.attachment.upload(
       {
@@ -64,8 +70,9 @@ function promptFileUploader(client: FollowupSendInput["client"], sessionID: stri
         mime: part.mime,
         body,
       },
-      { throwOnError: true },
+      { throwOnError: true, signal },
     )
+    signal?.throwIfAborted()
     if (!uploaded.data) throw new Error("Attachment upload returned no asset")
     return { ...part, assetID: uploaded.data.assetID, url: uploaded.data.url, mime: uploaded.data.mime }
   }
@@ -74,7 +81,16 @@ function promptFileUploader(client: FollowupSendInput["client"], sessionID: stri
 export async function sendFollowupDraft(input: FollowupSendInput) {
   const text = draftText(input.draft.prompt)
   const images = draftImages(input.draft.prompt)
-  const upload = promptFileUploader(input.client, input.draft.sessionID, input.draft.sessionDirectory)
+  const controller = new AbortController()
+  const upload = promptFileUploader(
+    input.client,
+    input.draft.sessionID,
+    input.draft.sessionDirectory,
+    controller.signal,
+  )
+  const clearPending = () => {
+    if (pending.get(input.draft.sessionID)?.abort === controller) pending.delete(input.draft.sessionID)
+  }
   const [, setStore] = input.globalSync.child(input.draft.sessionDirectory)
 
   const setBusy = () => {
@@ -103,6 +119,7 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
         return false
       }
 
+      pending.set(input.draft.sessionID, { abort: controller, cleanup: setIdle })
       await input.client.session.command({
         sessionID: input.draft.sessionID,
         command: cmd,
@@ -126,6 +143,8 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
     } catch (err) {
       setIdle()
       throw err
+    } finally {
+      clearPending()
     }
   }
 
@@ -178,6 +197,13 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
       return false
     }
 
+    pending.set(input.draft.sessionID, {
+      abort: controller,
+      cleanup: () => {
+        setIdle()
+        remove()
+      },
+    })
     await input.client.session.promptAsync({
       sessionID: input.draft.sessionID,
       agent: input.draft.agent,
@@ -193,6 +219,8 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
       remove()
     })
     throw err
+  } finally {
+    clearPending()
   }
 }
 

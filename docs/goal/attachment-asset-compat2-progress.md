@@ -358,3 +358,9 @@
 - 修复后4文件27通过0失败100断言，日志`/private/tmp/octo-attachment-client-regression-fixed.log`；失败证据`/private/tmp/octo-attachment-client-regression.log`。
 - UI Blob URL取消/释放测试2通过0失败6断言；UI/App类型检查通过。初次UI测试受Bun临时目录限制，允许临时缓存后按UI包实际无happydom依赖运行通过。
 - 这些是当前模块级兼容回归，附件选择阶段内存改造、上传取消和完整浏览器端到端Gate仍未完成。
+
+## 第四十五轮：草稿上传关联停止控制器
+
+- sendFollowupDraft普通/命令在worktree等待后将上传阶段登记到既有pending停止表，信号传入Data URL到Blob读取和SDK上传，并在上传后检查取消状态，避免服务端延迟返回后继续提交。
+- 完成/失败通过控制器身份检查清理登记，避免旧请求finally误删新登记；既有停止操作可终止此阶段。直接命令独立分支尚未接入取消。
+- 既有发送组6通过0失败33断言，日志`/private/tmp/octo-upload-abort-regression.log`，App类型检查通过。真实点击停止/延迟上传取消的专项仍需补齐，当前不宣称取消验收通过。
