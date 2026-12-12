@@ -1,7 +1,7 @@
 # 进度
 
 **更新时间：** 2026-12-12（阶段 0 已提交 `0e50a003e`；阶段 1 完成，自主评审「降级继续」）
-**当前阶段：** 阶段 7 主体完成（剩 7.13/7.14）/ 阶段 5 遗留 CompactionEngine / 阶段 8 剩余接入
+**当前阶段：** 阶段 9 首轮验收完成（有条件通过，见 `PHASE9_REPORT.md`）；剩余：R-45 plan 工具接线、R-47 Studio/资产库、R-46 分页与标准 prompt 路由、阶段 5 CompactionEngine、阶段 9 未执行项（Electron E2E / 压力 / 故障注入 / benchmark）
 **当前分支：** `exp/harness-base-switch`
 **基线提交：** `ea7f75d0a`（= `origin/dev`；工作区对 tracked 文件**零改动**，仅新增 `docs/goal/`）
 **DSH 版本：** `@deepseek-ai/dsh@0.2.2-rc.5` / tag `dsh-v0.2.2-rc.5` / commit `9c2670d3bce5275e0d1610272958121af87787bb`（D-018 已锁定）
@@ -20,7 +20,7 @@
 | 6 Skill、MCP、插件与安全 | **已完成** | 审批持久（D-038）、Skill 根映射（D-039）、MCP+OAuth（D-040）、插件映射（D-041）、沙箱与安全评审（D-042） |
 | 7 多 Agent 与长程任务 | 进行中（主体完成） | D-043（agent preset 委派 + 能力面）、D-044（跨进程 task registry + plan/checkpoint/milestone/验收/恢复/并行/验证/修复）；**剩余**：step 自动执行器接入 DSH 委派、端到端模型委派验证 |
 | 8 产品层全面接入 | 进行中（第一步完成） | **runtime 开关 + 双后端 HTTP/SSE 接线已完成**（D-034，3 项路由测试通过）；待做：DSH 会话接入既有 session 列表/消息视图、Studio/资产库适配 |
-| 9 测试、性能与发布验收 | 未开始 | 含 `publish.yml` 仓库名 gating 修复（行 36/73/117/216）、按发布链路顺序构建（R-36） |
+| 9 测试、性能与发布验收 | **进行中（首轮验收完成，有条件通过）** | 见 `PHASE9_REPORT.md`：构建 8/9（唯一失败 console-app，D-047 处置）；分块回归 3383→3469 用例、失败 142→138、**无本分支引入的确定性失败**；其他包与基线一致；性能无退化。**未执行**：Electron E2E、压力、故障注入、含 provider 的 benchmark；R-44/R-45/R-46/R-47 与阶段 5 CompactionEngine 仍未关闭 → **暂不可宣称可发布** |
 
 ## 本阶段子任务（阶段 6）
 

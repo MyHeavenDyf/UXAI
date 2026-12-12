@@ -755,6 +755,23 @@
 - 证据：`packages/opencode/src/runtime/memory.ts`；`packages/opencode/test/runtime/session-view.test.ts`；`packages/desktop/src/main/{runtime-env.ts,runtime-env.test.ts,server.ts}`。
 - 状态：已定（阶段 8 自主确认，2026--12-12）。
 
+### D-047 R-34 处置：console-app 缺资源不进发布门禁（阶段 9）
+
+- 背景：`packages/console/app/src/routes/index.tsx:4` 仍 `import video from "../asset/lander/opencode-min.mp4"`，而该文件在 `25f734e784`（"fix: remove"）被清空删除；落地页 `index.tsx:165-168` 仍在渲染 `<video src={video} poster={videoPoster}>`。
+- 复核（2026-12-12，本分支与 `origin/dev` 一致）：
+  - `git show origin/dev:packages/console/app/src/routes/index.tsx | sed -n '1,6p'` → **import 仍在**；
+  - `git ls-tree -r --name-only origin/dev -- packages/console/app/src/asset/lander | grep -i mp4` → **无任何 mp4**；
+  - `git show --stat 25f734e784` → 两个 mp4 被置空删除（`opencode-min.mp4` 10.4 MB、`opencode-comparison-min.mp4` 16.9 MB）。
+  → 结论：**既有缺陷，与本分支无关**。
+- 结论：**不修改**。理由：
+  1. 修复需要产品决策——恢复 10 MB 落地页视频，还是删除落地页的视频区块（改变营销页视觉）；两者都不是底座切换的范围；
+  2. `packages/console/app` 是 Cloudflare/SST 部署的营销站，**不在 CI 测试工作流**（`.github/workflows/test.yml` / `pr-standards.yml` 中的 `console` 命中均为 `console.log` 字样），也**不在桌面发布链路**（desktop 依赖 `opencode#build`，与 console-app 无关）；
+  3. 阶段 9 的发布门禁因此定义为**按发布链路逐包构建**（`opencode` → `desktop` → `app` / `sdk` / `ui` / `storybook` / `enterprise`），console-app 的失败显式记录、不掩盖。
+- 影响：根 `turbo build --continue` 仍会是 8/9；发布清单必须写明 console-app 未构建。
+- 复审条件：产品侧决定恢复资源或移除视频区块；或 console-app 进入发布链路。
+- 证据：`~/dsh-spikes/phase9/build/turbo-build-continue.log`；上述三条 git 命令输出；`docs/goal/deepseek-harness-migration/RISK_REGISTER.md` R-34。
+- 状态：已定（阶段 9 自主确认，2026-12-12）。
+
 ---
 
 ## 待决策

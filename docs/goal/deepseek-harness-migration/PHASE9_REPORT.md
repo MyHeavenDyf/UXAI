@@ -1,0 +1,101 @@
+# 阶段 9 报告：全面测试、性能与发布验收
+
+**日期：** 2026-12-12
+**分支：** `exp/harness-base-switch`（领先 `origin/dev` 42 个提交；**未推送、未合并、未发布**）
+**验证主机：** macOS `Darwin 25.6.0` **x86_64**（Intel，非 arm64、非 Windows；R-33）
+**运行脚本：** `~/dsh-spikes/phase9/run-all.sh`（顺序执行：构建 → opencode 分块回归 → 其他包 → 性能；日志 `~/dsh-spikes/phase9/run-all.log`）
+**对比工具：** `~/dsh-spikes/phase9/compare-suites.ts`（按 `文件 :: 用例名` 对比基线 junit）
+
+> 说明：阶段 8 期间并行跑两个 bun 套件曾导致一次 SIGABRT，因此阶段 9 全程**串行**执行。
+
+## 1. 构建（发布链路）
+
+| 项 | 结果 |
+|---|---|
+| `bun turbo build --continue`（仓库根） | **8 successful / 9 total**，唯一失败 `@opencode-ai/console-app#build` |
+| 失败原因 | `src/routes/index.tsx:4` 仍 import 已在 `25f734e784` 删除的 `../asset/lander/opencode-min.mp4`（R-34） |
+| 处置 | **D-047**：既有缺陷、与本分支无关；console-app 不在 CI 测试工作流与桌面发布链路；发布门禁按发布链路逐包构建，console-app 失败显式记录 |
+
+证据：`~/dsh-spikes/phase9/build/turbo-build-continue.log`（`Tasks: 8 successful, 9 total` / `Failed: @opencode-ai/console-app#build`）。
+
+## 2. opencode 分块全量回归（每目录独立进程）
+
+| 项 | 基线（阶段 0） | 阶段 9 | 变化 |
+|---|---|---|---|
+| junit 覆盖的 chunk | 41 | 41（root chunk 见 §2.3） | — |
+| 用例数 | 3383 | **3469**（+ root 21 = 3490） | **+86**（本分支新增 runtime / permission / server 测试） |
+| 失败出现次数 | 142 | **138** | **−4** |
+
+### 2.1 新增失败（2 项，均已单独复跑）
+
+| 用例 | 单独运行 | 判定 |
+|---|---|---|
+| `test/server/httpapi-provider.test.ts :: matches legacy OAuth authorize response shapes` | **1 pass / 0 fail**（16.6s） | 已知不稳定用例（满载下偶发 30s 超时），非本分支回归 |
+| `test/config/config.test.ts :: updates global config and omits empty shell key in jsonc` | **3/3 pass**（`-t` 过滤单独运行） | config chunk 整体不稳定：同一 chunk 三次运行的失败集合互不相同（7 / 8 / 7 个，且名单不同）；`git diff --stat origin/dev -- packages/opencode/src/config` **为空**（本分支未改 config 实现）→ 归类为 R-29「结果对运行形态敏感」 |
+
+### 2.2 消失的基线失败（6 项）
+
+- `test/server/httpapi-session.test.ts :: returns path validation details as 400 …`
+- `test/server/httpapi-bridge.test.ts :: Studio board OpenAPI paths and parameters match both stacks`
+- `test/server/httpapi-bridge.test.ts :: matches generated OpenAPI route parameters`
+  → 阶段 2 双后端契约修复（D-024）的效果
+- `test/mcp/oauth-browser.test.ts :: BrowserOpenFailed event is published when open() throws`
+- `test/session/prompt.test.ts :: cancel interrupts loop queued behind shell`
+- `test/session/prompt.test.ts :: interrupt propagates abort signal to read tool via file part (text/plain)`
+
+### 2.3 root chunk（脚本配置问题，非回归）
+
+阶段 9 的分块脚本派生自 `run-chunks.sh`，其 root 步骤把 **`test` 整个目录**作为目标 → 等于单进程全量运行 → **SIGABRT（exit 134）**、无 junit（R-26 已知现象）。基线的 `root.junit.xml`（21 用例）来自 `run-chunks2.sh`，它**显式列出根级文件**。按显式文件重跑：
+
+```
+bunx --bun bun@1.3.13 test --timeout 30000 test/permission-task.test.ts
+→ 21 pass / 0 fail / 45 expect() calls（exit 0）
+```
+
+### 2.4 真实 DSH 集成（`OCTO_DSH_BIN` 门控，单独运行）
+
+```
+OCTO_DSH_BIN=…/dsh/lib/bin.js OCTO_TOOL_BRIDGE_TEST=1 \
+  bunx --bun bun@1.3.13 test --timeout 240000 test/runtime
+→ 82 pass / 8 skip / 0 fail（316 expect() calls，19 个文件）
+```
+
+覆盖：Adapter 契约、控制面、模型桥 / 工具桥 / MCP 桥 / agent 桥、profile 物化、压缩链路、Memory 物化、迁移与回滚、派生读模型、长程任务（plan / registry / 跨进程证据脚本）、**产品会话列表与消息视图（D-045）**、agent preset 委派（D-043）。
+
+## 3. 其他包
+
+| 包 | 阶段 9 | 基线 |
+|---|---|---|
+| core（全量） | 207 tests / **2 fail** | 207 / 2 |
+| core（CI studio 子集） | 42 / 0 | 42 / 0 |
+| ui（CI） | 32 / 0 | 32 / 0 |
+| app（CI src） | 328 / 0 | 328 / 0 |
+| app（voice CI） | 14 / 0 | 14 / 0 |
+| app（studio CI） | 315 / 0 | 315 / 0 |
+| desktop（raw） | **212 / 0** | 205 / 0（+7 = 新增 `runtime-env.test.ts`） |
+
+证据：`~/dsh-spikes/phase9/other/summary.tsv`。
+
+## 4. 性能（进程级，5 次冷启动；隔离的 XDG/DB）
+
+| 指标 | 基线中位数 | 阶段 9 中位数 | 结论 |
+|---|---|---|---|
+| 冷启动到 ready | 5531 ms（3546–5654） | **3645 ms**（3438–6002） | 无退化 |
+| ready 时 RSS | 468 MB | 475 MB | +1.6%，在基线区间内 |
+| 会话操作后 RSS | 939 MB（最大 1209 MB） | 1065 MB（最大 1235 MB） | 中位数偏高但未超基线最大值，记为观察项 |
+
+未执行（需要 provider 凭据或专用环境）：TTFT / token 吞吐 / 工具延迟、Electron E2E、压力测试、故障注入、跨后端 benchmark 对比。
+
+## 5. 未完成 / 阻塞项
+
+1. **Electron E2E**：本机无桌面运行条件，未执行（桌面单测 212 pass）。
+2. **压力测试与故障注入**：未执行。
+3. **含 provider 的 benchmark 对比**：未执行（无模型凭据）。
+4. **R-34**：console-app 缺资源，需产品决策（D-047）。
+5. **R-44 / R-45 / R-46 / R-47** 仍未关闭（端到端模型委派、plan 工具接线、分页与标准 prompt 路由、Studio/资产库）。
+6. **R-26**：单进程全量仍会 SIGABRT；CI 需沿用分块运行方式。
+7. 阶段 5 遗留：自研 `CompactionEngine`。
+
+## 6. 结论
+
+**有条件通过（未达成「可发布版本」）**：发布链路构建通过（8/9，唯一失败为既有且已处置的 console-app）、分块全量回归无本分支引入的确定性失败（2 项新增失败均单独运行通过且与本分支改动无关）、其他包与基线一致、性能无退化。但任务书阶段 9 的 Electron E2E、压力测试、故障注入与含 provider 的 benchmark **未执行**，且 R-44/R-45/R-46/R-47 与阶段 5 的 CompactionEngine 仍未关闭——在这些项完成或由产品显式接受之前，**不应宣称可发布**。
