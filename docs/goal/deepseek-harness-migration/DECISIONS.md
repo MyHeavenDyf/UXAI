@@ -445,6 +445,24 @@
 - 证据：`.github/workflows/publish.yml`（4 处 `if` + `GH_REPO`）；用 `js-yaml` 解析验证 5 个 job 的 `if` 与 `GH_REPO` 表达式。
 - 状态：已定（阶段 3 自主确认，2026-12-12，提前完成阶段 9 的该前置项）。
 
+### D-029 工具桥设计（阶段 3.4 / 阶段 6 实现依据）
+
+- 背景：D-027 决定 OctoAgent 专有工具通过工具桥接入。实现前需要确认 DSH 工具注册契约与参数格式。
+- 已核验的 DSH 契约（`packages/core/tools/src/contracts.ts`、`index.ts:128-175`）：
+  - 注册：`ctx.tools.register(definition, options?) → disposer`；`register` 会校验 `output` 必须是对象且含 `schema`（`JsonSchemaNode`）与 `render(args, value): ContentBlock[]`（`presentationMeta` 可选且必须是函数）、`timeoutMs` 类型，并拒绝保留名 `run_code`；**同名重复注册抛错**（按 scope 区分）。
+  - `ToolDefinition extends ToolSchema`：`name` / `description` / `parameters`（**JSON Schema 对象**，`packages/llm/llm/src/types.ts:517-528`）+ `output` + `execute(args, exec): Promise<unknown>`（只返回声明的 canonical JSON 值）+ 可选 `projectContent` / `finalizeContent` / `timeoutMs`。
+  - 执行上下文 `exec`（`ToolRunContext`）提供调用身份、取消信号与上下文延迟；实现必须转发 `exec.signal`。
+  - 模型只看到 `name` / `description` / `parameters`（`schemas()` 白名单），`timeoutMs` 不发给模型。
+- 设计：
+  - **OctoAgent 侧**：`/runtime/tool/list` 返回 `[{ name, description, parameters }]`（直接复用我们工具的 `inputSchema` JSON Schema）；`/runtime/tool/execute` 接收 `{ name, args, sessionId }`，用现有 `ToolRegistry` 执行并返回 `{ value, content }`。
+  - **DSH 侧插件**（`packages/octo-tool-bridge`）：对每个工具 `ctx.tools.register({ name, description, parameters, output: { schema: <宽松 JSON Schema>, render: (args, value) => [{ type: 'text', text: JSON.stringify(value) }] }, execute: async (args, exec) => POST 桥并返回 value })`。
+  - **会话上下文缺口（主要设计问题）**：OctoAgent 工具依赖 `ToolContext`（sessionID / messageID / agent / permission / abort）。DSH 会话与 opencode 会话不是同一实体，工具桥必须决定：为 DSH 会话在 opencode 侧维护**影子会话**（阶段 4 的会话映射），或只接入**无会话依赖**的工具（`websearch` / `knowledge_search` / `insight_report_search` / `extract_document` / `load_components_docs` / `internel_style_template` 等）。
+  - **权限语义**：DSH 审批只有 `allowed-once / rejected / cancelled`；OctoAgent 是 `Permission.Ruleset` + always。工具桥必须在阶段 6 统一（不能在桥里绕过 DSH 审批）。
+- 结论：先接入**无会话依赖**的专有工具（阶段 3.4），有会话依赖的工具（`get_session_identity`、图片生成、`tool-search` 渐进披露等）随阶段 4 的会话映射一起接入。
+- 复审条件：DSH 提供官方的外部工具注册扩展点；或影子会话方案被阶段 4 的会话映射取代。
+- 证据：`packages/core/tools/src/contracts.ts:20-70`、`packages/core/tools/src/index.ts:128-175`、`packages/llm/llm/src/types.ts:517-528`、`packages/core/tools/README.md`（`defineTool` 示例）。
+- 状态：已定（阶段 3 自主确认，2026-12-12）。
+
 ---
 
 ## 待决策
