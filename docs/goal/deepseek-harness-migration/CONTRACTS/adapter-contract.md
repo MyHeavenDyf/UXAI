@@ -17,12 +17,13 @@
 |---|---|---|
 | 进程 | **独立 Node 24 子进程**（不是 Electron `utilityProcess`） | Electron 42 不在 DSH 原生插件指纹白名单（S5、R-37） |
 | profile | `octo` = `sdk` 模板 + `insert` `session-controller` / `workspace-controller` + 自建 `octo-runtime` 插件 | D-007；S1-B 实测可启动且 SDK 协议回归通过 |
-| 数据面 | 官方 `@deepseek-ai/dsh-sdk-client`（stdio JSON-RPC，8 方法 + 通知） | D-025 |
-| 控制面 | `octo-runtime` 自建 **loopback HTTP + bearer token**（每次启动生成），进程内直连 `ctx.sessionController` / `ctx.sessions` / `ctx.sessionPersistence` | D-025；S1-B 反射确认服务齐全 |
+| 数据面 | **自实现原始 JSON-RPC stdio 客户端**（`src/runtime/transport.ts`，8 方法 + 通知；不引入 DSH 依赖） | D-026 |
+| 控制面 | `octo-runtime` 自建 **loopback HTTP + bearer token**（每次启动生成），进程内直连 `ctx.sessionController` / `ctx.sessions` / `ctx.sessionPersistence`；握手经 stderr 单行 JSON | D-025/D-026；S1-B 反射确认服务齐全 |
 | 隔离 | 独立 `dshHome`；`env` **整体替换父环境**；`DSH_TELEMETRY_DISABLED=1`（非空即关闭外发） | S1 探针；R-12 |
 | 版本 | client 与 `@deepseek-ai/dsh` **版本字符串必须相等**；`serverInfo.version` 恒为 `0.0.1`，**不可用于协商** | `launch.ts:57-68`；S1-A/S1-C；R-39 |
 | stdout | DSH 进程 stdout 专用于协议帧；插件与日志一律 stderr | `sdk` profile 约束；R-31 |
 | 依赖 | profile 的 `node_modules` 随包预装（构建期 `corepack pnpm@11.28.5`） | S5；R-22 |
+| Node 预检 | 启动前 `assertNodeRuntime`：拒绝 Bun node shim 与 < 24.9.0 | D-026；实测 `bunx --bun` 的 node shim 会导致 `Unsupported/no-context` |
 
 ## 3. 接口（按已验证能力修订）
 
@@ -125,7 +126,20 @@ interface AgentRuntime {
 | 冷 session 取消 | `session/not-found (not attached)` | `NoActiveTurn`（409） |
 | 传输 | `TransportClosedError`（含退出码与 stderr 尾部） | `RuntimeUnavailable` + 自动重启策略 |
 
-## 7. 待补充
+## 7. 控制面路由（已实现）
+
+`GET /health`｜`GET /session/list`｜`GET /session/search`｜`POST /session/cancel`｜`POST /session/fork`｜`POST /session/rename`｜`POST /session/select-model`｜`GET /session/model-catalog`｜`GET /session/state`｜`GET /session/events?sessionId&fromSeq&limit`（持久化重放）｜`GET /session/persistence`｜`GET /stream`（SSE：实时 `agent/assistant-stream` 帧）
+
+错误映射：`session/not-found` → 404、`session/busy` / `agent-preset/conflict` → 409、非法请求 → 400、其余 500；Adapter 归一为 `RuntimeError{ kind: protocol | not-found | busy | unavailable | control | unknown }`。
+
+## 8. 契约测试（已落地）
+
+- `packages/opencode/test/runtime/events.test.ts`（事件映射，含未知类型保留为 `raw`）
+- `packages/opencode/test/runtime/transport.test.ts`（分片、JSON-RPC 错误、server→client 请求、退出时拒绝挂起请求）
+- `packages/opencode/test/runtime/integration.test.ts`（**真实 DSH**，需 `OCTO_DSH_BIN`；未设置自动跳过）：health、实时 delta + 提交 + 按 seq 重放、list、冷 session 取消 404、在途取消 → `turn.ended{aborted}`
+- 测试用假 LLM 插件：`test/runtime/fixtures/fake-llm-plugin`（脚本化文本/工具响应，满足 `TEST_PLAN.md` §1 的 fake/replay 要求）
+
+## 9. 待补充
 
 - [ ] 生命周期状态机（spawn → handshake → ready → draining → disposed；崩溃重启与退避）
 - [ ] 控制面 HTTP 的具体方法与 schema（`octo-runtime`）

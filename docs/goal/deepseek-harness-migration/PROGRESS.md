@@ -31,12 +31,13 @@
 | 2.3 | D-005 ③ 客户端失败页不再写成空会话 | **已完成**（`sync.tsx` 错误态 + `history.error()`） |
 | 2.4 | D-005 ④ 回归测试 | **已完成**（4/4 通过；反向验证可复现原 400） |
 | 2.5 | R-30 ③ 分页 `Access-Control-Expose-Headers` 双后端一致 | **已完成**（基线失败 15 → 14） |
-| 2.6 | `octo-runtime` 插件协议与控制面通道形态 | **已决策 D-025**（SDK stdio 数据面 + 自建 loopback 控制面）；插件实现待阶段 2/3 |
-| 2.7 | Adapter 契约 + 事件映射表（`CONTRACTS/`） | **已完成 v0.2**（按 S1–S6 实测重写；含 R-42 实时流式缺口） |
+| 2.6 | `octo-runtime` 插件与控制面 | **已完成**（`packages/octo-runtime` + 12 条路由 + SSE 实时流；D-025/D-026） |
+| 2.7 | Adapter 契约 + 事件映射表（`CONTRACTS/`） | **已完成 v0.2**；Adapter 实现与契约测试已落地（16 pass） |
 | 2.8 | R-30 双后端契约一致性（路由集合 / 参数 schema / 分页头） | **部分完成**（3 条基线失败已修复，D-024；CORS 预检与 UI fallback 等仍开放） |
 | 2.9 | R-35 生成 SDK 重新生成并纳入提交 | **已完成**（仅新增 `memory.batch_tokens`，事件成员集合不变） |
 | 2.10 | D-006：标记 in-tree v2 事件模型 deprecated | **已完成**（`src/v2/**` 全部模块加 @deprecated 横幅） |
 | 2.11 | 测试基线更新 | **已完成**：`test/server` 242 pass / 12 fail（基线 251/15），无新增失败 |
+| 2.12 | Adapter 契约测试（单元 + 真实 DSH 集成） | **已完成**：`test/runtime` 16 pass（含 5 个集成）；无 DSH 时 11 pass / 7 skip |
 
 ## 本阶段子任务（阶段 1）
 

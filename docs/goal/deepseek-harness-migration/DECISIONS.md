@@ -385,6 +385,26 @@
 - 证据：S1-B `~/dsh-spikes/S1/b/boot-probe.err`（服务面反射）、`~/dsh-spikes/S1/b/probe-b.json`（插入 controller 后 `session/cancel` 仍 unknown）；`packages/sdk/server/src/{index.ts:45-104,server.ts:113-143}`（(ii) 的依赖面）；`INTEGRATION_ADR.md` 能力矩阵。
 - 状态：已定（阶段 2 自主确认，2026-12-12）。
 
+### D-026 控制面与数据面的实现修订（阶段 2 落地）
+
+- 背景：D-025 决定「官方 SDK stdio 数据面 + 自建 loopback 控制面」。实现时需要确定数据面是否引入 `@deepseek-ai/dsh-sdk-client` 依赖。
+- 结论：
+  1. **数据面使用自实现的原始 JSON-RPC stdio 客户端**（`packages/opencode/src/runtime/transport.ts`），**不引入** `@deepseek-ai/dsh-sdk-client` 依赖。
+  2. **启动前校验 Node 运行时**（`assertNodeRuntime`）：拒绝 Bun 的 `node` shim 与低于 24.9.0 的版本，避免 DSH 抛 `Unsupported/no-context`（实测：`bunx --bun` 会把 Bun 的 node shim 放在 PATH 首位，报告 node 26.3.0，DSH 原生插件加载失败）。
+  3. 控制面路由固定为：`GET /health`、`GET /session/list`、`GET /session/search`、`POST /session/cancel`、`POST /session/fork`、`POST /session/rename`、`POST /session/select-model`、`GET /session/model-catalog`、`GET /session/state`、`GET /session/events`（按 seq 从持久化重放）、`GET /session/persistence`、`GET /stream`（SSE，实时 `agent/assistant-stream`）。
+  4. 错误映射：`session/not-found` → 404、`session/busy` / `agent-preset/conflict` → 409、非法请求 → 400、其余 500；Adapter 侧再归一为 `RuntimeError{kind}`。
+- 理由：
+  - 不引入 DSH 依赖可保持「业务层与 opencode 包不依赖 DSH 包」的边界，也避免 client 与 dsh 版本字符串必须相等的耦合；
+  - SDK 协议只有 8 个方法 + 通知，分帧与错误处理简单（已用单元测试覆盖分片、错误、退出、server→client 请求）；
+  - Node 预检把「环境不满足」变成显式错误，而不是运行时的原生插件加载失败。
+- 影响：
+  - `packages/octo-runtime`（DSH 插件）与 `packages/opencode/src/runtime`（Adapter）已落地；
+  - 测试：`test/runtime` 11 个单元测试 + 5 个真实 DSH 集成测试（需 `OCTO_DSH_BIN`；未设置时自动跳过）；
+  - 集成测试会**临时创建 profile**（`dsh-base` + `dsh-sdk-app` + 2 行 controller + octo-runtime + 测试用假 LLM 插件），插件通过 symlink 指向仓库目录，无需 pnpm 安装。
+- 复审条件：SDK 协议发生不兼容变更（需重跑 `test/runtime` 并更新传输层）；或官方 client 提供了控制面能力（可替换自建控制面）。
+- 证据：`packages/octo-runtime/index.js`；`packages/opencode/src/runtime/{transport,control,process,adapter,events}.ts`；`packages/opencode/test/runtime/{events,transport,integration}.test.ts`；实测输出「16 pass / 0 fail（含 5 个集成测试）」与「无 DSH 时 11 pass / 7 skip」。
+- 状态：已定（阶段 2 自主确认，2026-12-12）。
+
 ---
 
 ## 待决策
