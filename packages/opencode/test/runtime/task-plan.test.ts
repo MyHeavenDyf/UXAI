@@ -1,0 +1,206 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { TaskPlan } from "../../src/runtime/task-plan"
+import { resetDatabase } from "../fixture/db"
+
+describe("durable task plan", () => {
+  beforeEach(async () => {
+    await resetDatabase()
+  })
+
+  afterEach(async () => {
+    await resetDatabase()
+  })
+
+  test("runs dependent steps in order and accepts the plan", async () => {
+    const plan = TaskPlan.create({
+      title: "release",
+      steps: [
+        { id: "build", title: "build" },
+        { id: "test", title: "test", dependsOn: ["build"] },
+        { id: "publish", title: "publish", dependsOn: ["test"], sideEffect: true },
+      ],
+    })
+    expect(plan.acceptance).toBe("pending")
+    expect(plan.steps.map((step) => step.stepId)).toEqual(["build", "test", "publish"])
+
+    const order: string[] = []
+    const status = await TaskPlan.run(plan.planId, async (step) => {
+      order.push(step.stepId)
+      return { result: { step: step.stepId }, verification: { passed: true } }
+    })
+
+    expect(order).toEqual(["build", "test", "publish"])
+    expect(status.acceptance).toBe("accepted")
+    expect(status.counts.succeeded).toBe(3)
+    expect(status.steps.every((step) => step.verification?.passed === true)).toBe(true)
+  })
+
+  test("never runs a step twice and refuses a completed side-effect step", async () => {
+    const plan = TaskPlan.create({ title: "once", steps: [{ id: "deploy", title: "deploy", sideEffect: true }] })
+
+    const first = TaskPlan.claim(plan.planId, "deploy")
+    expect(first.ok).toBe(true)
+    // A second claim while running must fail: single writer per step.
+    expect(TaskPlan.claim(plan.planId, "deploy")).toEqual({ ok: false, reason: "already-running" })
+
+    TaskPlan.complete(plan.planId, "deploy", { result: { url: "https://example" } })
+    expect(TaskPlan.claim(plan.planId, "deploy")).toEqual({ ok: false, reason: "already-finished" })
+
+    let executions = 0
+    const status = await TaskPlan.run(plan.planId, async () => {
+      executions += 1
+      return {}
+    })
+    expect(executions).toBe(0)
+    expect(status.acceptance).toBe("accepted")
+  })
+
+  test("keeps independent branches running when one step fails", async () => {
+    const plan = TaskPlan.create({
+      title: "partial",
+      steps: [
+        { id: "a", title: "a" },
+        { id: "b", title: "b" },
+        { id: "after-a", title: "after a", dependsOn: ["a"] },
+      ],
+    })
+
+    const status = await TaskPlan.run(plan.planId, async (step) => {
+      if (step.stepId === "a") throw new Error("boom")
+      return {}
+    })
+
+    expect(status.counts.succeeded).toBe(1)
+    expect(status.counts.failed).toBe(1)
+    // The dependent step is blocked, never executed.
+    expect(status.steps.find((step) => step.stepId === "after-a")).toMatchObject({ status: "queued", blocked: true })
+    expect(status.acceptance).toBe("partial")
+  })
+
+  test("repairs a failing step until its attempts run out", async () => {
+    const plan = TaskPlan.create({ title: "repair", steps: [{ id: "flaky", title: "flaky", maxAttempts: 3 }] })
+
+    const status = await TaskPlan.run(plan.planId, async () => {
+      throw new Error("still broken")
+    })
+
+    const step = status.steps[0]!
+    expect(step.attempts).toBe(3)
+    expect(step.status).toBe("failed")
+    expect(step.lastError).toBe("still broken")
+    expect(status.acceptance).toBe("rejected")
+  })
+
+  test("a failed verification is a failure, not a success", async () => {
+    const plan = TaskPlan.create({ title: "verify", steps: [{ id: "check", title: "check" }] })
+    TaskPlan.claim(plan.planId, "check")
+    const status = TaskPlan.complete(plan.planId, "check", {
+      result: { output: "looks wrong" },
+      verification: { passed: false, detail: "output did not match" },
+    })
+    expect(status.steps[0]).toMatchObject({ status: "failed", lastError: "verification failed: output did not match" })
+    expect(status.acceptance).toBe("rejected")
+  })
+
+  test("records checkpoints and milestones", () => {
+    const plan = TaskPlan.create({ title: "progress", steps: [{ id: "long", title: "long" }] })
+    TaskPlan.claim(plan.planId, "long")
+    TaskPlan.checkpoint(plan.planId, "long", { done: 10 })
+    TaskPlan.checkpoint(plan.planId, "long", { done: 20 })
+    const milestones = TaskPlan.milestone(plan.planId, "half-way", { percent: 50 })
+
+    const status = TaskPlan.status(plan.planId)
+    expect(status.steps[0]!.checkpoints).toHaveLength(2)
+    expect(milestones).toHaveLength(1)
+    expect(status.milestones[0]).toMatchObject({ name: "half-way" })
+  })
+
+  test("resumes an interrupted plan without repeating side effects", async () => {
+    const plan = TaskPlan.create({
+      title: "resume",
+      steps: [
+        { id: "read", title: "read" },
+        { id: "write", title: "write", sideEffect: true },
+      ],
+    })
+    TaskPlan.claim(plan.planId, "read")
+    TaskPlan.claim(plan.planId, "write")
+
+    // Simulate a crash: both steps are still "running" in the durable store.
+    const resumed = TaskPlan.resume(plan.planId)
+    expect(resumed.requeued).toEqual(["read"])
+    expect(resumed.blocked).toEqual(["write"])
+
+    // The side-effect step is not ready and cannot be claimed without force.
+    expect(TaskPlan.ready(plan.planId).map((step) => step.stepId)).toEqual(["read"])
+    expect(TaskPlan.claim(plan.planId, "write")).toEqual({ ok: false, reason: "resume-blocked" })
+
+    const executions: string[] = []
+    const status = await TaskPlan.run(plan.planId, async (step) => {
+      executions.push(step.stepId)
+      return {}
+    })
+    expect(executions).toEqual(["read"])
+    expect(status.acceptance).toBe("pending")
+
+    // An explicit force lets the operator re-run the interrupted side effect.
+    expect(TaskPlan.claim(plan.planId, "write", { force: true }).ok).toBe(true)
+    TaskPlan.complete(plan.planId, "write", {})
+    expect(TaskPlan.status(plan.planId).acceptance).toBe("accepted")
+  })
+
+  test("runs independent steps in parallel up to the concurrency limit", async () => {
+    const plan = TaskPlan.create({
+      title: "parallel",
+      steps: [
+        { id: "one", title: "one" },
+        { id: "two", title: "two" },
+        { id: "three", title: "three" },
+      ],
+    })
+
+    let inFlight = 0
+    let peak = 0
+    const status = await TaskPlan.run(
+      plan.planId,
+      async () => {
+        inFlight += 1
+        peak = Math.max(peak, inFlight)
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        inFlight -= 1
+        return {}
+      },
+      { concurrency: 2 },
+    )
+
+    expect(peak).toBe(2)
+    expect(status.acceptance).toBe("accepted")
+  })
+
+  test("rejects invalid plans", () => {
+    expect(() => TaskPlan.create({ title: "empty", steps: [] })).toThrow("at least one step")
+    expect(() =>
+      TaskPlan.create({ title: "dupe", steps: [{ id: "a", title: "a" }, { id: "a", title: "a" }] }),
+    ).toThrow("unique")
+    expect(() => TaskPlan.create({ title: "unknown", steps: [{ id: "a", title: "a", dependsOn: ["b"] }] })).toThrow(
+      "unknown step",
+    )
+    expect(() =>
+      TaskPlan.create({
+        title: "cycle",
+        steps: [
+          { id: "a", title: "a", dependsOn: ["b"] },
+          { id: "b", title: "b", dependsOn: ["a"] },
+        ],
+      }),
+    ).toThrow("cycle")
+  })
+
+  test("cancels a plan", () => {
+    const plan = TaskPlan.create({ title: "cancel", steps: [{ id: "a", title: "a" }, { id: "b", title: "b" }] })
+    TaskPlan.claim(plan.planId, "a")
+    const status = TaskPlan.cancel(plan.planId)
+    expect(status.counts.cancelled).toBe(2)
+    expect(status.acceptance).toBe("cancelled")
+  })
+})

@@ -4,6 +4,8 @@ import { AgentRuntime } from "./adapter"
 import { startModelBridge, type ModelBridge } from "./model-bridge"
 import { startToolBridge, type ToolBridge } from "./tool-bridge"
 import { startMcpBridge, type McpBridge } from "./mcp-bridge"
+import { listRuntimeAgents, startAgentBridge, type AgentBridge } from "./agent-bridge"
+import { startTaskBridge, type TaskBridge } from "./task-bridge"
 import { extractForRuntimeSession } from "./memory"
 import { RuntimeSessionMap } from "./session-map"
 import { ensureProfile } from "./profile"
@@ -19,6 +21,8 @@ export type RuntimeStatus = {
   modelBridge?: string
   toolBridge?: string
   mcpBridge?: string
+  agentBridge?: string
+  taskBridge?: string
 }
 
 let runtime: AgentRuntime | undefined
@@ -27,6 +31,8 @@ let lastError: string | undefined
 let modelBridge: ModelBridge | undefined
 let toolBridge: ToolBridge | undefined
 let mcpBridge: McpBridge | undefined
+let agentBridge: AgentBridge | undefined
+let taskBridge: TaskBridge | undefined
 
 /** The runtime switch: only `OPENCODE_RUNTIME=dsh` routes work to DeepSeek Harness. */
 export function runtimeEnabled() {
@@ -44,6 +50,8 @@ export function runtimeStatus(): RuntimeStatus {
     ...(modelBridge === undefined ? {} : { modelBridge: modelBridge.url }),
     ...(toolBridge === undefined ? {} : { toolBridge: toolBridge.url }),
     ...(mcpBridge === undefined ? {} : { mcpBridge: mcpBridge.url }),
+    ...(agentBridge === undefined ? {} : { agentBridge: agentBridge.url }),
+    ...(taskBridge === undefined ? {} : { taskBridge: taskBridge.url }),
   }
 }
 
@@ -87,9 +95,18 @@ export async function getRuntime(): Promise<AgentRuntime> {
       const root = repoRoot()
       const directory = process.cwd()
 
+      // Multi-agent delegation (phase 7): OctoAgent agents become DSH agent
+      // presets, so the `subagent` tool can delegate to them by name.
+      const delegable = (await listRuntimeAgents(directory)).filter(
+        (agent) => !agent.hidden && typeof agent.prompt === "string" && agent.prompt.length > 0,
+      )
+
       await ensureProfile({
         dshHome,
         profile,
+        ...(delegable.length === 0
+          ? {}
+          : { agentPresets: { default: delegable[0]!.name, allowed: delegable.map((agent) => agent.name) } }),
         skillDirs: [
           path.join(Global.Path.octoConfig, "skill"),
           path.join(directory, ".opencode", "skill"),
@@ -101,6 +118,13 @@ export async function getRuntime(): Promise<AgentRuntime> {
           { name: "@octo-agent-ai/dsh-model-bridge-plugin", path: path.join(root, "packages", "octo-model-bridge") },
           { name: "@octo-agent-ai/dsh-tool-bridge-plugin", path: path.join(root, "packages", "octo-tool-bridge") },
           { name: "@octo-agent-ai/dsh-mcp-bridge-plugin", path: path.join(root, "packages", "octo-mcp-bridge") },
+          { name: "@octo-agent-ai/dsh-agent-presets-plugin", path: path.join(root, "packages", "octo-agent-presets") },
+          {
+            name: "@octo-agent-ai/dsh-agent-persona-plugin",
+            path: path.join(root, "packages", "octo-agent-persona"),
+            // Only mounted as a child of an agent preset, never as a top-level row.
+            mountOnly: true,
+          },
         ],
         mcpManager: true,
         security: { defaultPreset: "workspace-write" },
@@ -111,6 +135,8 @@ export async function getRuntime(): Promise<AgentRuntime> {
       modelBridge = await startModelBridge({ directory, token: bridgeToken })
       toolBridge = await startToolBridge({ directory, token: bridgeToken })
       mcpBridge = await startMcpBridge({ directory, token: bridgeToken })
+      agentBridge = await startAgentBridge({ directory, token: bridgeToken })
+      taskBridge = await startTaskBridge({ token: bridgeToken })
 
       const started = await AgentRuntime.start({
         dshBin,
@@ -128,6 +154,10 @@ export async function getRuntime(): Promise<AgentRuntime> {
           OCTO_TOOL_BRIDGE_TOKEN: bridgeToken,
           OCTO_MCP_BRIDGE_URL: mcpBridge.url,
           OCTO_MCP_BRIDGE_TOKEN: bridgeToken,
+          OCTO_AGENT_BRIDGE_URL: agentBridge.url,
+          OCTO_AGENT_BRIDGE_TOKEN: bridgeToken,
+          OCTO_TASK_BRIDGE_URL: taskBridge.url,
+          OCTO_TASK_BRIDGE_TOKEN: bridgeToken,
         },
       })
       // Memory adaptation (D-037): extract on DSH session idle, using the
@@ -163,6 +193,10 @@ export async function stopRuntime() {
   await modelBridge?.close()
   await toolBridge?.close()
   await mcpBridge?.close()
+  await agentBridge?.close()
+  await taskBridge?.close()
+  taskBridge = undefined
+  agentBridge = undefined
   mcpBridge = undefined
   modelBridge = undefined
   toolBridge = undefined

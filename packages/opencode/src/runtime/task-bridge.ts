@@ -1,0 +1,112 @@
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+import { TaskPlan } from "./task-plan"
+import { TaskRegistry, type TaskStatus } from "./task-registry"
+
+export type TaskBridgeOptions = { token: string; host?: string; port?: number }
+export type TaskBridge = { url: string; close: () => Promise<void> }
+
+function json(res: ServerResponse, status: number, body: unknown) {
+  const payload = JSON.stringify(body ?? null)
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": Buffer.byteLength(payload) })
+  res.end(payload)
+}
+
+async function readBody(req: IncomingMessage) {
+  const chunks: Buffer[] = []
+  for await (const chunk of req) chunks.push(chunk as Buffer)
+  const text = Buffer.concat(chunks).toString("utf8")
+  return text.trim() ? (JSON.parse(text) as Record<string, unknown>) : {}
+}
+
+/**
+ * Loopback bridge exposing the durable task registry and plan orchestrator
+ * (phase 7) to the DSH runtime and the product layer.
+ *
+ * Plans live in OctoAgent's database, not in the DSH process, so a plan keeps
+ * its steps, checkpoints, milestones and acceptance state across runtime
+ * restarts and can be resumed from another process.
+ */
+export async function startTaskBridge(options: TaskBridgeOptions): Promise<TaskBridge> {
+  const host = options.host ?? "127.0.0.1"
+
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", `http://${req.headers.host ?? host}`)
+    if (req.headers.authorization !== `Bearer ${options.token}`) {
+      json(res, 401, { error: { message: "missing or invalid bearer token" } })
+      return
+    }
+
+    const run = async () => {
+      const planId = url.searchParams.get("planId") ?? ""
+      const route = `${req.method} ${url.pathname}`
+
+      if (route === "GET /runtime/task/list") {
+        const status = url.searchParams.get("status")
+        json(res, 200, { tasks: TaskRegistry.list(status ? (status as TaskStatus) : undefined) })
+        return
+      }
+      if (route === "POST /runtime/task/plan/create") {
+        const body = await readBody(req)
+        json(res, 200, TaskPlan.create(body as never))
+        return
+      }
+      if (route === "GET /runtime/task/plan/status") {
+        json(res, 200, TaskPlan.status(planId))
+        return
+      }
+      if (route === "GET /runtime/task/plan/ready") {
+        json(res, 200, { steps: TaskPlan.ready(planId, { force: url.searchParams.get("force") === "true" }) })
+        return
+      }
+      if (route === "POST /runtime/task/plan/claim") {
+        const body = await readBody(req)
+        json(res, 200, TaskPlan.claim(String(body.planId), String(body.stepId), { force: body.force === true }))
+        return
+      }
+      if (route === "POST /runtime/task/plan/complete") {
+        const body = await readBody(req)
+        json(res, 200, TaskPlan.complete(String(body.planId), String(body.stepId), body as never))
+        return
+      }
+      if (route === "POST /runtime/task/plan/fail") {
+        const body = await readBody(req)
+        json(res, 200, TaskPlan.fail(String(body.planId), String(body.stepId), String(body.error ?? "unknown error")))
+        return
+      }
+      if (route === "POST /runtime/task/plan/checkpoint") {
+        const body = await readBody(req)
+        json(res, 200, { checkpoints: TaskPlan.checkpoint(String(body.planId), String(body.stepId), body.data) })
+        return
+      }
+      if (route === "POST /runtime/task/plan/milestone") {
+        const body = await readBody(req)
+        json(res, 200, {
+          milestones: TaskPlan.milestone(String(body.planId), String(body.name), body.data as Record<string, unknown> | undefined),
+        })
+        return
+      }
+      if (route === "POST /runtime/task/plan/resume") {
+        const body = await readBody(req)
+        json(res, 200, TaskPlan.resume(String(body.planId)))
+        return
+      }
+      if (route === "POST /runtime/task/plan/cancel") {
+        const body = await readBody(req)
+        json(res, 200, TaskPlan.cancel(String(body.planId)))
+        return
+      }
+
+      json(res, 404, { error: { message: `unknown task-bridge route: ${route}` } })
+    }
+
+    void run().catch((error) => {
+      if (!res.headersSent) json(res, 500, { error: { message: error instanceof Error ? error.message : String(error) } })
+      else res.end()
+    })
+  })
+
+  await new Promise<void>((resolve) => server.listen(options.port ?? 0, host, () => resolve()))
+  const address = server.address()
+  const port = typeof address === "object" && address ? address.port : (options.port ?? 0)
+  return { url: `http://${host}:${port}`, close: () => new Promise<void>((resolve) => server.close(() => resolve())) }
+}

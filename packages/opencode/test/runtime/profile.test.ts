@@ -20,9 +20,13 @@ describe("runtime profile materialization", () => {
     const result = await ensureProfile({
       dshHome: path.join(root, "dsh-home"),
       profile: "octo",
-      plugins: [{ name: "@octo-agent-ai/dsh-runtime-plugin", path: pluginDir }],
+      plugins: [
+        { name: "@octo-agent-ai/dsh-runtime-plugin", path: pluginDir },
+        { name: "@octo-agent-ai/dsh-agent-persona-plugin", path: pluginDir, mountOnly: true },
+      ],
       skillDirs: ["/tmp/octo-skill", "/tmp/project/.opencode/skill"],
       mcpManager: true,
+      agentPresets: { default: "octo_make", allowed: ["octo_make", "octo_code"] },
       security: { defaultPreset: "workspace-write" },
       compaction: { thresholdRatio: 0.85, retainRatio: 0.25, headroomTokens: 16000, auto: true },
     })
@@ -44,6 +48,18 @@ describe("runtime profile materialization", () => {
     expect(patch).toContain("- id: permission")
     expect(patch).toContain("defaultPreset: workspace-write")
     expect(patch).not.toContain("danger-full-access")
+    // Multi-agent delegation (phase 7): the preset registry is inserted and the
+    // delegation tool advertises OctoAgent's agents.
+    expect(patch).toContain("id: agent-preset-registry")
+    expect(patch).toContain("name: '@deepseek-ai/dsh-agent-preset-registry'")
+    expect(patch).toContain('default: "octo_make"')
+    expect(patch).toContain("- id: tool-subagent")
+    expect(patch).toContain('      - "octo_code"')
+    // A mount-only package is linked but never composed at the top level.
+    expect(patch).not.toContain("id: octo-agent-ai-dsh-agent-persona-plugin")
+    expect(
+      (await stat(path.join(result.profileDir, "node_modules", "@octo-agent-ai", "dsh-agent-persona-plugin"))).isDirectory(),
+    ).toBe(true)
     expect(patch).toContain("- id: compaction-basic")
     expect(patch).toContain("thresholdRatio: 0.85")
     expect(patch).toContain("retainRatio: 0.25")

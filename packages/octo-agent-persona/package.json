@@ -1,0 +1,9 @@
+{
+  "name": "@octo-agent-ai/dsh-agent-persona-plugin",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "license": "MIT",
+  "description": "OctoAgent agent persona for DeepSeek Harness agent presets (installs one OctoAgent agent prompt as the child's system prompt)."
+}

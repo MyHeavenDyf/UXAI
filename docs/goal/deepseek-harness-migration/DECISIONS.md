@@ -674,6 +674,51 @@
 - 证据：`packages/opencode/src/runtime/{profile.ts,process.ts,service.ts}`；`packages/opencode/test/runtime/{profile.test.ts,process-env.test.ts,service.integration.test.ts}`；`docs/goal/deepseek-harness-migration/SECURITY_REVIEW.md` §3。
 - 状态：已定（阶段 6 自主确认，2026-12-12）。
 
+### D-043 多 Agent 委派：OctoAgent Agent → DSH Agent Preset（阶段 7.1–7.3）
+
+- 背景：DSH 的委派面是 `ctx.subagents` provider（base 已挂 `spawn` / `fork`）与 `tool-subagent`；子 Agent 的「人设」只能通过 **agent preset**（Cordis 插件组合）注入。`agent-preset-registry` 与 preset 感知的 `tool-subagent` 只在 `web-app` bundle 声明，sdk profile 需要显式 `insert` / patch。OctoAgent 自己有 agent 注册表（`octo_make` / `octo_design` / `octo_code` 等，含 hidden）。
+- 结论：
+  1. profile 物化时 `insert` `agent-preset-registry`（`default` = 第一个可委派 agent），并 patch `tool-subagent` 行（`provider: spawn`、`toolName: subagent`、`allowedAgentPresets: [<可委派 agent id>]`）——patch 行会整体替换 config，因此重复 base 行的 `provider`/`toolName`。
+  2. 新增 `packages/octo-agent-presets` 插件：从 agent 桥读取 OctoAgent agent 目录（**含完整 prompt**），为每个「非 hidden 且有 prompt」的 agent 注册一个 DSH preset，其唯一子插件是 `packages/octo-agent-persona`（`mountOnly`，只作为 preset 子插件挂载）。
+  3. `octo-agent-persona` 用 `ctx.systemPrompt.section({ complete: true, interpolate: false })` 把该 agent 的 prompt 装成子 Agent 的**完整系统提示词**（sdk profile 无其它 complete section，不会冲突；`interpolate: false` 防止 OctoAgent prompt 里的花括号被变量插值破坏）。
+  4. 控制面新增 `GET /agents/presets`（`ctx.agentPresets.list()`，含 `broken` 诊断）与 `GET /capabilities`（`subagents` / `agentTeams` / `jobs` / `agentPresets` / `mcpManager` 是否挂载）。
+- 验证（真实 DSH）：
+  - service 集成断言 preset 列表包含 `octo_make` 且**无 `broken`**（preset 激活失败会以 `broken` 上报，因此该断言同时证明 persona 子插件成功挂载）；
+  - `GET /capabilities` 断言 `subagents` / `agentTeams` / `jobs` / `agentPresets` / `mcpManager` 全部为 true（阶段 7 的 provider / team / jobs 面确认可用）；
+  - profile 单元测试断言 registry 行、`tool-subagent` allowlist，以及 persona 包**只链接不作为顶层行**。
+- 缺口（如实记录）：
+  - **未做端到端「模型真实委派」验证**：`subagent` 工具带 `agent_preset` 的实际子 Agent 运行需要真实 provider/model 调用，本轮未执行；preset 挂载与能力面已验证（R-44）。
+  - `allowedAgentPresets` 在 profile 物化时是**静态快照**；运行期新增的 agent 不会自动进入 allowlist（需要重新物化 profile）。
+- 复审条件：需要端到端委派验证（接真实 provider）；或需要运行期动态 allowlist（改由插件动态注册工具参数）。
+- 证据：`packages/opencode/src/runtime/{profile.ts,service.ts,agent-bridge.ts,control.ts}`；`packages/octo-agent-presets/index.js`；`packages/octo-agent-persona/index.js`；`packages/octo-runtime/index.js`（`/agents/presets`、`/capabilities`）；`packages/opencode/test/runtime/{profile.test.ts,service.integration.test.ts}`；DSH `packages/preset/agent-preset-registry/src/{index.ts,definition.ts}`、`packages/subagent/tool-subagent/src/preset-selection.ts`。
+- 状态：已定（阶段 7 自主确认，2026-12-12）。
+
+### D-044 长程任务：跨进程 Task Registry + Plan / Checkpoint / Milestone / 验收（阶段 7.4–7.12）
+
+- 背景：DSH 的 `jobs` 是**进程内**的、`goal` 生命周期绑定单个 session，DSH 的 `plan/` 只是 plan-mode（引导式），**没有跨进程可恢复的任务计划**；任务书要求「跨进程恢复长程任务」「不重复执行已完成的副作用任务」「最终结果具备明确验收状态」。
+- 结论：在 OctoAgent 侧建立**持久**编排层（真相源仍是 DSH JSONL，任务表是派生控制数据）：
+  1. `runtime_task` 表（`src/runtime/task-registry.sql.ts` + Drizzle 迁移 `migration/20261212080000_runtime_task`）：`queued/running/succeeded/failed/cancelled`、payload/result/error、时间戳。
+  2. `TaskRegistry.claim(id, from, to)`：**compare-and-set**（`UPDATE … WHERE id=? AND status=?` + `RETURNING`），保证同一 step 只有一个执行者。
+  3. `src/runtime/task-plan.ts`（`TaskPlan`）：plan = 一个 `plan` 任务 + 若干 `plan.step` 任务（id = `<planId>:<stepId>`，稳定且不可重复）：
+     - 依赖与**环检测**、入参校验（空计划 / 重复 id / 未知依赖直接拒绝）；
+     - `claim`（依赖未完成 → `blocked`；已 running → `already-running`；已结束 → `already-finished`）；
+     - `complete`（**验证不通过按失败处理**，进入修复路径）；`fail`（`attempts < maxAttempts` 时**重新排队**并保留 `lastError` 作为修复上下文，否则终态 failed）；
+     - `checkpoint`（每 step 持久化进度）、`milestone`（plan 级里程碑）；
+     - `resume`（中断的 step 重新排队；**副作用 step 重新排队但保持 `resumeBlocked`**，必须 `force` 才能再次执行 → 不重复执行副作用）；
+     - `cancel`；`run(executor, { concurrency, force, signal })`（并行执行、失败分支只阻塞其依赖链）；
+     - `status` 给出**明确验收状态**：`pending` / `accepted`（全部成功）/ `partial`（部分成功）/ `rejected`（无成功）/ `cancelled`；被失败依赖阻塞的 step 不再让计划停留在 pending。
+  4. `src/runtime/task-bridge.ts` + 控制面 `/tasks/*`：把 registry 与 plan 操作暴露给 DSH 与产品层（计划状态在 OctoAgent 库中，DSH 重启不丢）。
+- 验证：
+  - 单元（`test/runtime/task-plan.test.ts` 10 项 + `task-registry.test.ts` 4 项）：顺序依赖与验收、**不重复执行**（running/finished 拒领）、部分失败与阻塞、修复重试至耗尽、验证失败即失败、checkpoint/milestone、中断恢复与副作用保护、并发上限、非法计划拒绝、取消；
+  - 控制面集成：通过 DSH 控制面创建计划 → 依赖未完成时拒领 → claim/checkpoint/milestone/complete → `acceptance: accepted`；
+  - **跨进程证据脚本** `script/verify-task-durability.ts`（真实文件 DB）：关闭句柄后用独立 SQLite 句柄读回，确认计划/步骤/检查点/里程碑落盘，`resume` 后副作用 step 处于 `resumeBlocked` 且**不带 force 无法再次领取**。
+- 缺口（如实记录）：
+  - **step 的自动执行器尚未接入 DSH 委派**：`TaskPlan.run` 接受注入的 executor，控制面提供 claim/complete 手动驱动；「由 DSH subagent 自动执行 plan step」的接线未做（阶段 7 剩余项）。
+  - 计划查询目前扫描 `runtime_task` 全表按 `planId` 过滤（步骤量级小，可接受；规模化需加索引列）。
+- 复审条件：需要自动委派执行（则实现 DSH 侧 step executor）；或计划步骤数量达到需要专用索引的量级。
+- 证据：`packages/opencode/src/runtime/{task-registry.sql.ts,task-registry.ts,task-plan.ts,task-bridge.ts,service.ts,control.ts}`；`packages/opencode/migration/20261212080000_runtime_task/`；`packages/opencode/test/runtime/{task-registry.test.ts,task-plan.test.ts,service.integration.test.ts}`；`packages/opencode/script/verify-task-durability.ts`。
+- 状态：已定（阶段 7 自主确认，2026-12-12）。
+
 ---
 
 ## 待决策

@@ -133,6 +133,80 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     expect(injected).toContain("octo-demo")
   }, 240_000)
 
+  test("exposes the OctoAgent agent catalog for delegation", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const runtime = await getRuntime()
+    const catalog = await runtime.control.agents()
+    expect(catalog.agents.length).toBeGreaterThan(0)
+    const names = catalog.agents.map((agent) => String(agent.name))
+    expect(names).toContain("octo_make")
+    const make = catalog.agents.find((agent) => agent.name === "octo_make")
+    expect(make?.hasPrompt).toBe(true)
+  }, 120_000)
+
+  test("mounts DSH's delegation, team and job surfaces", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const runtime = await getRuntime()
+    const capabilities = await runtime.control.capabilities()
+    expect(capabilities).toMatchObject({
+      subagents: true,
+      agentTeams: true,
+      jobs: true,
+      agentPresets: true,
+      mcpManager: true,
+    })
+  }, 120_000)
+
+  test("drives a durable plan through the DSH control plane", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const runtime = await getRuntime()
+
+    const created = await runtime.control.planCreate({
+      title: "control-plane plan",
+      steps: [
+        { id: "collect", title: "collect" },
+        { id: "apply", title: "apply", dependsOn: ["collect"], sideEffect: true },
+      ],
+    })
+    expect(created.acceptance).toBe("pending")
+
+    expect((await runtime.control.planClaim(created.planId, "apply")).ok).toBe(false)
+    expect((await runtime.control.planClaim(created.planId, "collect")).ok).toBe(true)
+    await runtime.control.planCheckpoint(created.planId, "collect", { files: 3 })
+    await runtime.control.planMilestone(created.planId, "collected")
+    const afterCollect = (await runtime.control.planComplete(created.planId, "collect", {
+      result: { files: 3 },
+      verification: { passed: true },
+    })) as { acceptance: string; steps: Array<{ stepId: string; checkpoints: unknown[] }> }
+    expect(afterCollect.steps.find((step) => step.stepId === "collect")?.checkpoints).toHaveLength(1)
+
+    expect((await runtime.control.planClaim(created.planId, "apply")).ok).toBe(true)
+    const final = (await runtime.control.planComplete(created.planId, "apply", { result: { applied: true } })) as {
+      acceptance: string
+    }
+    expect(final.acceptance).toBe("accepted")
+
+    const tasks = await runtime.control.tasks()
+    expect(tasks.tasks.length).toBeGreaterThan(0)
+  }, 120_000)
+
+  test("registers OctoAgent agents as DSH agent presets for delegation", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const runtime = await getRuntime()
+
+    let presets: Array<{ id: string; broken?: string }> = []
+    for (let attempt = 0; attempt < 20; attempt++) {
+      presets = (await runtime.control.agentPresets()).presets
+      if (presets.length > 0) break
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    }
+
+    expect(presets.map((preset) => preset.id)).toContain("octo_make")
+    // A preset that failed to mount is reported as `broken`; delegation to it
+    // would silently fall back to the harness persona.
+    expect(presets.filter((preset) => preset.broken !== undefined)).toEqual([])
+  }, 120_000)
+
   test("registers OctoAgent MCP servers into DSH's mcp-manager", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
     const runtime = await getRuntime()

@@ -8,6 +8,11 @@ export type ProfilePlugin = {
   path: string
   /** Row id; defaults to a slug of the package name. */
   id?: string
+  /**
+   * Link the package into the profile without a top-level row. Used by
+   * packages that are only mounted as children of an agent preset (phase 7).
+   */
+  mountOnly?: boolean
 }
 
 export type EnsureProfileOptions = {
@@ -22,6 +27,11 @@ export type EnsureProfileOptions = {
   skillDirs?: string[]
   /** Mount DSH's `mcp-manager` (only declared in the web-app bundle by default). */
   mcpManager?: boolean
+  /**
+   * Multi-agent delegation (phase 7): mount DSH's agent-preset registry and
+   * expose OctoAgent's agents as selectable delegation presets.
+   */
+  agentPresets?: { default: string; allowed: string[] }
   /**
    * Security posture (phase 6): pin the permission preset table so the
    * approval-free `danger-full-access` preset cannot be selected, and set the
@@ -87,7 +97,20 @@ export async function ensureProfile(options: EnsureProfileOptions): Promise<{ pr
   }
 
   for (const plugin of options.plugins) {
+    if (plugin.mountOnly) continue
     rows.push(`    - id: ${plugin.id ?? slug(plugin.name)}`, `      name: '${plugin.name}'`, "")
+  }
+
+  if (options.agentPresets) {
+    // `dsh-agent-preset-registry` and preset-aware `tool-subagent` rows are only
+    // declared by the web-app bundle; the sdk profile needs them explicitly.
+    rows.push(
+      "    - id: agent-preset-registry",
+      "      name: '@deepseek-ai/dsh-agent-preset-registry'",
+      "      config:",
+      `        default: ${JSON.stringify(options.agentPresets.default)}`,
+      "",
+    )
   }
   for (const row of options.extraPatchRows ?? []) rows.push(row)
 
@@ -124,6 +147,20 @@ export async function ensureProfile(options: EnsureProfileOptions): Promise<{ pr
     )
   }
 
+  if (options.agentPresets) {
+    // A patch row replaces the whole config of `tool-subagent`, so the base
+    // row's `provider` / `toolName` are repeated here.
+    rows.push(
+      "- id: tool-subagent",
+      "  config:",
+      "    provider: spawn",
+      "    toolName: subagent",
+      "    allowedAgentPresets:",
+      ...options.agentPresets.allowed.map((id) => `      - ${JSON.stringify(id)}`),
+      "",
+    )
+  }
+
   if (options.compaction) {
     // D-035: OctoAgent's compaction policy mapped onto DSH's compaction-basic
     // configuration surface. Fields DSH cannot express (summary prompt, shrink
@@ -141,13 +178,6 @@ export async function ensureProfile(options: EnsureProfileOptions): Promise<{ pr
 
   const patch = rows.join("\n")
   await writeFile(path.join(profileDir, "cordis.patch.yml"), patch)
-
-  if (options.mcpManager) {
-    // `dsh-mcp-manager` is only declared by the web-app bundle; the sdk profile
-    // needs it explicitly, and it requires the credentials provider for
-    // `${credential:...}` templates.
-    rows.push("    - id: mcp-manager", "      name: '@deepseek-ai/dsh-mcp-manager'", "      inject: [credentials]", "")
-  }
 
   for (const plugin of options.plugins) {
     const target = path.join(profileDir, "node_modules", ...plugin.name.split("/"))

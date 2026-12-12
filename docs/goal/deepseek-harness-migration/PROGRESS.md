@@ -1,7 +1,7 @@
 # 进度
 
 **更新时间：** 2026-12-12（阶段 0 已提交 `0e50a003e`；阶段 1 完成，自主评审「降级继续」）
-**当前阶段：** 阶段 5 进行中 / 阶段 8 开关已就绪（并行推进）
+**当前阶段：** 阶段 7 主体完成（剩 7.13/7.14）/ 阶段 5 遗留 CompactionEngine / 阶段 8 剩余接入
 **当前分支：** `exp/harness-base-switch`
 **基线提交：** `ea7f75d0a`（= `origin/dev`；工作区对 tracked 文件**零改动**，仅新增 `docs/goal/`）
 **DSH 版本：** `@deepseek-ai/dsh@0.2.2-rc.5` / tag `dsh-v0.2.2-rc.5` / commit `9c2670d3bce5275e0d1610272958121af87787bb`（D-018 已锁定）
@@ -18,7 +18,7 @@
 | 4 Session、Persistence 与历史迁移 | 进行中 | 已完成：历史迁移器（D-032）、影子会话映射、v2 错误隔离与导出校验、派生读模型首版、批量迁移与回滚；待做：附件资产层、搜索/洞察/分享预览读模型 |
 | 5 Context、Compaction 与 Memory | 进行中 | **压缩链路已打通**（`/compact` → `compaction/start|summary|end` + `surfaceOp: replace`，D-033）；待做：`octo-compaction`、语义等价评审、Memory 适配、token meter 对齐 |
 | 6 Skill、MCP、插件与安全 | **已完成** | 审批持久（D-038）、Skill 根映射（D-039）、MCP+OAuth（D-040）、插件映射（D-041）、沙箱与安全评审（D-042） |
-| 7 多 Agent 与长程任务 | 未开始 | |
+| 7 多 Agent 与长程任务 | 进行中（主体完成） | D-043（agent preset 委派 + 能力面）、D-044（跨进程 task registry + plan/checkpoint/milestone/验收/恢复/并行/验证/修复）；**剩余**：step 自动执行器接入 DSH 委派、端到端模型委派验证 |
 | 8 产品层全面接入 | 进行中（第一步完成） | **runtime 开关 + 双后端 HTTP/SSE 接线已完成**（D-034，3 项路由测试通过）；待做：DSH 会话接入既有 session 列表/消息视图、Studio/资产库适配 |
 | 9 测试、性能与发布验收 | 未开始 | 含 `publish.yml` 仓库名 gating 修复（行 36/73/117/216）、按发布链路顺序构建（R-36） |
 
@@ -31,6 +31,25 @@
 | 6.3 | MCP 映射（内置 + 配置）与 OAuth 自建 | **已完成**（D-040：`octo-mcp-bridge` 注册 + bearer 注入 + 授权 seam；3 单元 + 集成断言） |
 | 6.4 | 插件体系映射 | **已完成**（D-041：tool.definition / tool.execute.before+after / chat.params / chat.headers 在桥边界应用） |
 | 6.5 | 沙箱与安全评审 | **已完成**（D-042 + SECURITY_REVIEW §3：遥测强制关闭、移除 danger-full-access、审批兜底；有条件通过） |
+
+## 本阶段子任务（阶段 7）
+
+| # | 子任务 | 状态 |
+|---|---|---|
+| 7.1 | Subagent Provider | **已完成**（DSH `subagents` spawn/fork 已挂载；`GET /capabilities` 断言 `subagents: true`） |
+| 7.2 | Agent Delegation | **已完成**（D-043：OctoAgent agent → DSH agent preset，`tool-subagent` 暴露 `allowedAgentPresets`；集成断言 preset 存在且无 `broken`） |
+| 7.3 | Agent Teams | **已完成**（`agentTeams` 能力断言为 true；base 已挂 `agent-team` + `tool-agent-team`） |
+| 7.4 | Task Registry | **已完成**（D-044：`runtime_task` 表 + compare-and-set `claim`） |
+| 7.5 | Task Plan | **已完成**（依赖、环检测、ready/claim/complete/fail/status） |
+| 7.6 | Milestone | **已完成**（plan 级持久里程碑） |
+| 7.7 | Checkpoint | **已完成**（step 级持久检查点，跨重启可读） |
+| 7.8 | Background Jobs | **已完成**（DSH `jobs` 能力断言；跨进程由 task registry 承载） |
+| 7.9 | 任务恢复 | **已完成**（`resume`；副作用 step 重新排队但 `resumeBlocked`，需 `force`） |
+| 7.10 | 并行执行 | **已完成**（`run({ concurrency })`，单元断言并发峰值） |
+| 7.11 | 任务结果验证 | **已完成**（`verification`；不通过按失败处理并进入修复） |
+| 7.12 | 任务失败修复 | **已完成**（`maxAttempts` 重试，保留 `lastError` 修复上下文） |
+| 7.13 | step 自动执行器（plan step → DSH subagent） | 待执行 |
+| 7.14 | 端到端模型委派验证（真实 provider） | 待执行 |
 
 ## 本阶段子任务（阶段 8，已完成部分）
 

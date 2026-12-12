@@ -1,0 +1,385 @@
+import { TaskRegistry, type RuntimeTask, type TaskStatus } from "./task-registry"
+
+export type PlanStepSpec = {
+  /** Unique within the plan; also the step's stable task id suffix. */
+  id: string
+  title: string
+  prompt?: string
+  /** OctoAgent agent (DSH agent preset) the step is delegated to. */
+  agent?: string
+  dependsOn?: string[]
+  /**
+   * A step whose execution changes the outside world. An interrupted
+   * side-effect step is never re-run automatically: it is requeued but stays
+   * blocked until a caller claims it with `force`.
+   */
+  sideEffect?: boolean
+  /** Total attempts allowed, including the first one. Defaults to 1 (no repair). */
+  maxAttempts?: number
+}
+
+export type Verification = { passed: boolean; detail?: string }
+
+export type PlanStep = {
+  stepId: string
+  taskId: string
+  spec: PlanStepSpec
+  status: TaskStatus
+  /** Derived: a queued step whose dependency failed or was cancelled. */
+  blocked: boolean
+  attempts: number
+  maxAttempts: number
+  lastError?: string
+  checkpoints: unknown[]
+  result?: Record<string, unknown>
+  verification?: Verification
+  /** True when a side-effect step was interrupted and must be confirmed before it runs again. */
+  resumeBlocked: boolean
+}
+
+export type PlanAcceptance = "pending" | "accepted" | "rejected" | "partial" | "cancelled"
+
+export type PlanStatus = {
+  planId: string
+  title?: string
+  sessionID?: string
+  steps: PlanStep[]
+  milestones: Array<{ name: string; data?: Record<string, unknown>; at: number }>
+  counts: Record<TaskStatus, number>
+  acceptance: PlanAcceptance
+}
+
+export type ClaimResult =
+  | { ok: true; step: PlanStep }
+  | { ok: false; reason: "not-found" | "blocked" | "already-running" | "already-finished" | "resume-blocked" | "not-running" }
+
+const PLAN_KIND = "plan"
+const STEP_KIND = "plan.step"
+
+const stepTaskId = (planId: string, stepId: string) => `${planId}:${stepId}`
+
+function planPayload(task: RuntimeTask) {
+  return (task.payload ?? {}) as { milestones?: PlanStatus["milestones"] }
+}
+
+function stepPayload(task: RuntimeTask) {
+  return (task.payload ?? {}) as {
+    planId?: string
+    spec?: PlanStepSpec
+    order?: number
+    attempts?: number
+    lastError?: string
+    checkpoints?: unknown[]
+    verification?: Verification
+    resumeBlocked?: boolean
+  }
+}
+
+function validate(steps: PlanStepSpec[]) {
+  if (steps.length === 0) throw new Error("a plan needs at least one step")
+  const ids = new Set(steps.map((step) => step.id))
+  if (ids.size !== steps.length) throw new Error("plan step ids must be unique")
+  for (const step of steps) {
+    for (const dependency of step.dependsOn ?? []) {
+      if (!ids.has(dependency)) throw new Error(`step "${step.id}" depends on unknown step "${dependency}"`)
+      if (dependency === step.id) throw new Error(`step "${step.id}" cannot depend on itself`)
+    }
+  }
+  // Cycle detection: a plan with a dependency cycle can never become ready.
+  const byId = new Map(steps.map((step) => [step.id, step]))
+  const visiting = new Set<string>()
+  const visited = new Set<string>()
+  const walk = (id: string) => {
+    if (visited.has(id)) return
+    if (visiting.has(id)) throw new Error(`plan has a dependency cycle through "${id}"`)
+    visiting.add(id)
+    for (const dependency of byId.get(id)?.dependsOn ?? []) walk(dependency)
+    visiting.delete(id)
+    visited.add(id)
+  }
+  for (const step of steps) walk(step.id)
+}
+
+function toStep(task: RuntimeTask, planSteps: Map<string, PlanStep>): PlanStep {
+  const payload = stepPayload(task)
+  const spec = payload.spec ?? { id: task.id, title: task.title ?? task.id }
+  const dependencies = spec.dependsOn ?? []
+  const blocked =
+    task.status === "queued" &&
+    dependencies.some((dependency) => {
+      const status = planSteps.get(dependency)?.status
+      return status === "failed" || status === "cancelled"
+    })
+  return {
+    stepId: spec.id,
+    taskId: task.id,
+    spec,
+    status: task.status,
+    blocked,
+    attempts: payload.attempts ?? 0,
+    maxAttempts: spec.maxAttempts ?? 1,
+    ...(payload.lastError === undefined ? {} : { lastError: payload.lastError }),
+    checkpoints: payload.checkpoints ?? [],
+    ...(task.result === undefined ? {} : { result: task.result }),
+    ...(payload.verification === undefined ? {} : { verification: payload.verification }),
+    resumeBlocked: payload.resumeBlocked === true,
+  }
+}
+
+function loadSteps(planId: string) {
+  const tasks = TaskRegistry.list().filter((task) => task.kind === STEP_KIND && stepPayload(task).planId === planId)
+  const ordered = [...tasks].sort(
+    (a, b) => (stepPayload(a).order ?? 0) - (stepPayload(b).order ?? 0) || a.id.localeCompare(b.id),
+  )
+  const map = new Map<string, PlanStep>()
+  for (const task of ordered) map.set(stepPayload(task).spec?.id ?? task.id, toStep(task, map))
+  return map
+}
+
+function requirePlan(planId: string) {
+  const plan = TaskRegistry.get(planId)
+  if (!plan || plan.kind !== PLAN_KIND) throw new Error(`unknown plan "${planId}"`)
+  return plan
+}
+
+function requireStep(planId: string, stepId: string) {
+  const task = TaskRegistry.get(stepTaskId(planId, stepId))
+  if (!task || task.kind !== STEP_KIND) throw new Error(`unknown step "${stepId}" in plan "${planId}"`)
+  return task
+}
+
+/**
+ * Durable multi-step plan (phase 7).
+ *
+ * DSH's `jobs` are in-process and its `goal` lives inside one session, so a
+ * long-running plan cannot rely on them across restarts. This module keeps the
+ * whole plan — steps, dependencies, checkpoints, milestones, verification and
+ * acceptance — in the cross-process task registry, and enforces the two rules
+ * that make resumption safe:
+ *
+ * - a step is claimed with a compare-and-set, so it never runs twice;
+ * - an interrupted side-effect step is requeued but stays blocked until a
+ *   caller explicitly forces it.
+ */
+export const TaskPlan = {
+  create(input: { title: string; sessionID?: string; steps: PlanStepSpec[] }): PlanStatus {
+    validate(input.steps)
+    const plan = TaskRegistry.create({
+      kind: PLAN_KIND,
+      title: input.title,
+      ...(input.sessionID === undefined ? {} : { sessionID: input.sessionID }),
+      payload: { milestones: [] },
+    })
+    for (const [order, spec] of input.steps.entries()) {
+      TaskRegistry.create({
+        id: stepTaskId(plan.id, spec.id),
+        kind: STEP_KIND,
+        title: spec.title,
+        ...(input.sessionID === undefined ? {} : { sessionID: input.sessionID }),
+        payload: { planId: plan.id, spec, order, attempts: 0, checkpoints: [] },
+      })
+    }
+    return TaskPlan.status(plan.id)
+  },
+
+  status(planId: string): PlanStatus {
+    const plan = requirePlan(planId)
+    const map = loadSteps(planId)
+    const steps = [...map.values()]
+    const counts: Record<TaskStatus, number> = { queued: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0 }
+    for (const step of steps) counts[step.status] += 1
+
+    // A queued step whose dependency failed can never run: it does not keep the
+    // plan pending. A step awaiting an operator decision (resume-blocked) does.
+    const outstanding = steps.some((step) => step.status === "running" || (step.status === "queued" && !step.blocked))
+    const acceptance: PlanAcceptance =
+      steps.length === 0
+        ? "pending"
+        : counts.cancelled === steps.length
+          ? "cancelled"
+          : outstanding
+            ? "pending"
+            : counts.succeeded === steps.length
+              ? "accepted"
+              : counts.succeeded > 0
+                ? "partial"
+                : "rejected"
+
+    return {
+      planId,
+      ...(plan.title === undefined ? {} : { title: plan.title }),
+      ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }),
+      steps,
+      milestones: planPayload(plan).milestones ?? [],
+      counts,
+      acceptance,
+    }
+  },
+
+  /**
+   * Queued steps whose dependencies all succeeded. A step that was interrupted
+   * while performing a side effect is only ready when `force` is set.
+   */
+  ready(planId: string, options: { force?: boolean } = {}) {
+    const map = loadSteps(planId)
+    return [...map.values()].filter(
+      (step) =>
+        step.status === "queued" &&
+        !step.blocked &&
+        (options.force === true || !step.resumeBlocked) &&
+        (step.spec.dependsOn ?? []).every((dependency) => map.get(dependency)?.status === "succeeded"),
+    )
+  },
+
+  claim(planId: string, stepId: string, options: { force?: boolean } = {}): ClaimResult {
+    requirePlan(planId)
+    const task = requireStep(planId, stepId)
+    const map = loadSteps(planId)
+    const step = map.get(stepId)!
+    if (step.blocked) return { ok: false, reason: "blocked" }
+    if ((step.spec.dependsOn ?? []).some((dependency) => map.get(dependency)?.status !== "succeeded")) {
+      return { ok: false, reason: "blocked" }
+    }
+    if (step.resumeBlocked && options.force !== true) return { ok: false, reason: "resume-blocked" }
+    if (task.status === "running") return { ok: false, reason: "already-running" }
+    if (task.status === "succeeded" || task.status === "cancelled") return { ok: false, reason: "already-finished" }
+    if (task.status === "failed") return { ok: false, reason: "already-finished" }
+    if (!TaskRegistry.claim(task.id, "queued", "running")) {
+      const current = TaskRegistry.get(task.id)
+      return { ok: false, reason: current?.status === "running" ? "already-running" : "already-finished" }
+    }
+    const payload = stepPayload(task)
+    if (payload.resumeBlocked === true) {
+      // The forced claim clears the block so a second crash is again detectable.
+      TaskRegistry.update(task.id, { payload: { ...payload, resumeBlocked: false } })
+    }
+    return { ok: true, step: loadSteps(planId).get(stepId)! }
+  },
+
+  complete(planId: string, stepId: string, input: { result?: Record<string, unknown>; verification?: Verification }): PlanStatus {
+    const task = requireStep(planId, stepId)
+    if (task.status !== "running") throw new Error(`step "${stepId}" is not running`)
+    const payload = stepPayload(task)
+    const verification = input.verification
+    if (verification && verification.passed !== true) {
+      return TaskPlan.fail(planId, stepId, `verification failed${verification.detail ? `: ${verification.detail}` : ""}`, verification)
+    }
+    TaskRegistry.update(task.id, {
+      status: "succeeded",
+      result: input.result ?? {},
+      payload: { ...payload, ...(verification ? { verification } : {}) },
+    })
+    return TaskPlan.status(planId)
+  },
+
+  /** Record a failure; the step is requeued for repair while attempts remain. */
+  fail(planId: string, stepId: string, error: string, verification?: Verification): PlanStatus {
+    const task = requireStep(planId, stepId)
+    const payload = stepPayload(task)
+    const spec = payload.spec ?? { id: stepId, title: stepId }
+    const attempts = (payload.attempts ?? 0) + 1
+    const maxAttempts = spec.maxAttempts ?? 1
+    const repairable = attempts < maxAttempts
+    TaskRegistry.update(task.id, {
+      status: repairable ? "queued" : "failed",
+      error: repairable ? undefined : error,
+      payload: {
+        ...payload,
+        attempts,
+        lastError: error,
+        ...(verification ? { verification } : {}),
+      },
+    })
+    return TaskPlan.status(planId)
+  },
+
+  /** Persist progress of a running step so a resumed run can continue from it. */
+  checkpoint(planId: string, stepId: string, data: unknown) {
+    const task = requireStep(planId, stepId)
+    const payload = stepPayload(task)
+    const checkpoints = [...(payload.checkpoints ?? []), { at: Date.now(), data }].slice(-50)
+    TaskRegistry.update(task.id, { payload: { ...payload, checkpoints } })
+    return checkpoints
+  },
+
+  milestone(planId: string, name: string, data?: Record<string, unknown>) {
+    const plan = requirePlan(planId)
+    const payload = planPayload(plan)
+    const milestones = [...(payload.milestones ?? []), { name, ...(data ? { data } : {}), at: Date.now() }]
+    TaskRegistry.update(planId, { payload: { ...payload, milestones } })
+    return milestones
+  },
+
+  /**
+   * Requeue steps that were running when the process died. Side-effect steps
+   * are requeued but stay blocked until a caller forces them, so an
+   * interrupted external action is never repeated silently.
+   */
+  resume(planId: string) {
+    requirePlan(planId)
+    const requeued: string[] = []
+    const blocked: string[] = []
+    for (const step of loadSteps(planId).values()) {
+      if (step.status !== "running") continue
+      const task = TaskRegistry.get(step.taskId)!
+      const payload = stepPayload(task)
+      const sideEffect = step.spec.sideEffect === true
+      TaskRegistry.update(task.id, {
+        status: "queued",
+        payload: { ...payload, ...(sideEffect ? { resumeBlocked: true } : {}) },
+      })
+      if (sideEffect) blocked.push(step.stepId)
+      else requeued.push(step.stepId)
+    }
+    return { requeued, blocked, status: TaskPlan.status(planId) }
+  },
+
+  cancel(planId: string) {
+    requirePlan(planId)
+    for (const step of loadSteps(planId).values()) {
+      if (step.status === "queued" || step.status === "running") {
+        TaskRegistry.update(step.taskId, { status: "cancelled" })
+      }
+    }
+    TaskRegistry.update(planId, { status: "cancelled" })
+    return TaskPlan.status(planId)
+  },
+
+  /**
+   * Drive the plan to a settled state: ready steps are claimed and executed
+   * with at most `concurrency` in flight. Independent branches keep running
+   * when another branch fails; only steps that depend on a failure are blocked.
+   */
+  async run(
+    planId: string,
+    executor: (step: PlanStep) => Promise<{ result?: Record<string, unknown>; verification?: Verification }>,
+    options: { concurrency?: number; signal?: AbortSignal; force?: boolean } = {},
+  ) {
+    const concurrency = Math.max(1, options.concurrency ?? 1)
+    for (;;) {
+      if (options.signal?.aborted) break
+      const inFlight = [...loadSteps(planId).values()].filter((step) => step.status === "running").length
+      const ready = TaskPlan.ready(planId, { force: options.force }).slice(0, Math.max(0, concurrency - inFlight))
+      if (ready.length === 0) {
+        if (inFlight === 0) break
+        await new Promise((resolve) => setTimeout(resolve, 25))
+        continue
+      }
+      await Promise.all(
+        ready.map(async (step) => {
+          const claimed = TaskPlan.claim(planId, step.stepId, { force: options.force })
+          if (!claimed.ok) return
+          try {
+            const outcome = await executor(claimed.step)
+            TaskPlan.complete(planId, step.stepId, outcome)
+          } catch (error) {
+            TaskPlan.fail(planId, step.stepId, error instanceof Error ? error.message : String(error))
+          }
+        }),
+      )
+    }
+    return TaskPlan.status(planId)
+  },
+}
+
+export * as RuntimeTaskPlan from "./task-plan"

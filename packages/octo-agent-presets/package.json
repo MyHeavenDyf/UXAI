@@ -1,0 +1,9 @@
+{
+  "name": "@octo-agent-ai/dsh-agent-presets-plugin",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "license": "MIT",
+  "description": "Registers OctoAgent's agents as DeepSeek Harness agent presets so the `subagent` tool can delegate to them."
+}

@@ -52,6 +52,11 @@
 | R-43 | **SDK 生成顺序不稳定**：同一份 spec 连续两次用 `packages/sdk/js/script/build.ts` 生成，`Event` / `GlobalEvent` union 的成员顺序会变化（成员集合与语义完全相同）→ 每次 `turbo build` 都可能弄脏 `packages/sdk/js/src/v2/gen/types.gen.ts` | 中 | 构建后工作区不干净；CI 若用 `git diff --exit-code` 校验生成物会随机失败 | 阶段 9 在 CI 用**归一化比较**（排序后比较类型集合与成员集合）替代逐字节比较；或固定生成器排序（需评估 `@hey-api/openapi-ts` 配置）；本分支保留已提交的生成结果（语义含 `memory.batch_tokens`） | 契约/发布 | 开放 |
 
 
+| R-44 | **多 Agent 委派未做端到端模型验证**：preset 注册与挂载已验证（`GET /agents/presets` 无 `broken`、`GET /capabilities` 全 true），但 `subagent` 工具带 `agent_preset` 的**真实子 Agent 运行**需要真实 provider/model 调用，本轮未执行；且 `allowedAgentPresets` 是 profile 物化时的静态快照，运行期新增 agent 不会自动进入 allowlist | 中 | 委派链路的「人设是否真的生效」缺少运行时证据；动态新增 agent 的委派目标可能缺失 | 阶段 7 剩余项 7.14：接真实 provider 跑一次 `subagent` + `agent_preset` 委派并断言子 Agent 系统提示词来自 OctoAgent agent；allowlist 动态化需要时改为插件注册工具参数 | 多 Agent | 开放 |
+
+| R-45 | **长程任务的 step 尚未自动委派执行**：`TaskPlan.run` 接受注入 executor，当前由控制面 claim/complete 驱动；「plan step → DSH subagent」的自动执行器未实现 | 中 | 计划可持久、可恢复、可验收，但无法无人值守地把 step 派发给子 Agent | 阶段 7 剩余项 7.13：实现 DSH 侧 step executor（通过控制面/插件触发委派并回写 complete/fail），保持 claim 的单写者语义 | 多 Agent/长程任务 | 开放 |
+
+
 ## 关闭记录
 
 （无）

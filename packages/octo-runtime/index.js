@@ -66,6 +66,34 @@ function authorized(req, token) {
   return header === `Bearer ${token}`
 }
 
+/** Proxy one call to OctoAgent's durable task bridge (phase 7). */
+async function taskBridge(method, route, body) {
+  const base = process.env.OCTO_TASK_BRIDGE_URL
+  const token = process.env.OCTO_TASK_BRIDGE_TOKEN
+  if (!base || !token) throw Object.assign(new Error('OCTO_TASK_BRIDGE_URL / OCTO_TASK_BRIDGE_TOKEN are not set'), { code: 'INVALID_REQUEST' })
+  const response = await fetch(base + route, {
+    method,
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  })
+  const text = await response.text()
+  const parsed = text.length > 0 ? JSON.parse(text) : null
+  if (!response.ok) throw Object.assign(new Error(parsed?.error?.message ?? `task bridge ${route} failed`), { code: 'TASK_BRIDGE' })
+  return parsed
+}
+
+/** Proxy one call to OctoAgent's agent catalog bridge (phase 7 delegation). */
+async function agentBridge(method, route) {
+  const base = process.env.OCTO_AGENT_BRIDGE_URL
+  const token = process.env.OCTO_AGENT_BRIDGE_TOKEN
+  if (!base || !token) throw Object.assign(new Error('OCTO_AGENT_BRIDGE_URL / OCTO_AGENT_BRIDGE_TOKEN are not set'), { code: 'INVALID_REQUEST' })
+  const response = await fetch(base + route, { method, headers: { authorization: `Bearer ${token}` } })
+  const text = await response.text()
+  const parsed = text.length > 0 ? JSON.parse(text) : null
+  if (!response.ok) throw Object.assign(new Error(parsed?.error?.message ?? `agent bridge ${route} failed`), { code: 'AGENT_BRIDGE' })
+  return parsed
+}
+
 /** Proxy one call to OctoAgent's MCP bridge (configuration + OAuth seam). */
 async function mcpBridge(method, route, body) {
   const base = process.env.OCTO_MCP_BRIDGE_URL
@@ -308,6 +336,19 @@ export function apply(ctx, config = {}) {
       }
     },
     'GET /session/persistence': async () => ({ sessions: await ctx.sessionPersistence.list() }),
+    // Which multi-agent surfaces this composition actually mounted (phase 7).
+    'GET /capabilities': async () => ({
+      subagents: ctx.get('subagents') !== undefined,
+      agentTeams: ctx.get('agentTeams') !== undefined,
+      jobs: ctx.get('jobs') !== undefined,
+      agentPresets: ctx.get('agentPresets') !== undefined,
+      mcpManager: ctx.get('mcpManager') !== undefined,
+    }),
+    'GET /agents': async () => agentBridge('GET', '/runtime/agent/list'),
+    'GET /agents/presets': async () => {
+      const registry = ctx.get('agentPresets')
+      return { presets: registry === undefined ? [] : await registry.list() }
+    },
     'GET /mcp/servers': async () => {
       const manager = ctx.get('mcpManager')
       return { servers: manager === undefined ? [] : manager.list() }
@@ -315,6 +356,23 @@ export function apply(ctx, config = {}) {
     'GET /mcp/auth/state': async (url) => mcpBridge('GET', `/runtime/mcp/auth/state?name=${encodeURIComponent(url.searchParams.get('name') ?? '')}`),
     'POST /mcp/auth/start': async (_url, body) => mcpBridge('POST', '/runtime/mcp/auth/start', { name: body.name }),
     'POST /mcp/auth/finish': async (_url, body) => mcpBridge('POST', '/runtime/mcp/auth/finish', { name: body.name, code: body.code }),
+    // Durable task registry + plan orchestrator (phase 7). The plan state lives
+    // in OctoAgent's database, so it survives a DSH restart.
+    'GET /tasks/list': async (url) => taskBridge('GET', `/runtime/task/list${url.search}`),
+    'POST /tasks/plan/create': async (_url, body) => taskBridge('POST', '/runtime/task/plan/create', body),
+    'GET /tasks/plan/status': async (url) => taskBridge('GET', `/runtime/task/plan/status?planId=${encodeURIComponent(url.searchParams.get('planId') ?? '')}`),
+    'GET /tasks/plan/ready': async (url) =>
+      taskBridge(
+        'GET',
+        `/runtime/task/plan/ready?planId=${encodeURIComponent(url.searchParams.get('planId') ?? '')}&force=${url.searchParams.get('force') === 'true'}`,
+      ),
+    'POST /tasks/plan/claim': async (_url, body) => taskBridge('POST', '/runtime/task/plan/claim', body),
+    'POST /tasks/plan/complete': async (_url, body) => taskBridge('POST', '/runtime/task/plan/complete', body),
+    'POST /tasks/plan/fail': async (_url, body) => taskBridge('POST', '/runtime/task/plan/fail', body),
+    'POST /tasks/plan/checkpoint': async (_url, body) => taskBridge('POST', '/runtime/task/plan/checkpoint', body),
+    'POST /tasks/plan/milestone': async (_url, body) => taskBridge('POST', '/runtime/task/plan/milestone', body),
+    'POST /tasks/plan/resume': async (_url, body) => taskBridge('POST', '/runtime/task/plan/resume', body),
+    'POST /tasks/plan/cancel': async (_url, body) => taskBridge('POST', '/runtime/task/plan/cancel', body),
     'POST /migrate/session': async (_url, body) => migrateSession(ctx, body),
   }
 

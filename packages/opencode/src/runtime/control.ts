@@ -87,6 +87,65 @@ export class ControlPlane {
     return this.request<{ sessions: unknown[] }>("GET", "/session/persistence")
   }
 
+  /** OctoAgent agent catalog (delegation targets) exposed to the runtime. */
+  agents() {
+    return this.request<{ agents: Array<Record<string, unknown>> }>("GET", "/agents")
+  }
+
+  /** Multi-agent surfaces mounted by the running composition (phase 7). */
+  capabilities() {
+    return this.request<Record<string, boolean>>("GET", "/capabilities")
+  }
+
+  /** Durable task registry and plan orchestrator (phase 7). */
+  tasks(status?: string) {
+    return this.request<{ tasks: unknown[] }>("GET", `/tasks/list${status ? `?status=${encodeURIComponent(status)}` : ""}`)
+  }
+
+  planCreate(input: { title: string; sessionID?: string; steps: unknown[] }) {
+    return this.request<{ planId: string; acceptance: string }>("POST", "/tasks/plan/create", input)
+  }
+
+  planStatus(planId: string) {
+    return this.request<{ planId: string; acceptance: string; steps: unknown[] }>(
+      "GET",
+      `/tasks/plan/status?planId=${encodeURIComponent(planId)}`,
+    )
+  }
+
+  planClaim(planId: string, stepId: string, force = false) {
+    return this.request<{ ok: boolean; reason?: string }>("POST", "/tasks/plan/claim", { planId, stepId, force })
+  }
+
+  planComplete(planId: string, stepId: string, input: { result?: Record<string, unknown>; verification?: { passed: boolean; detail?: string } }) {
+    return this.request("POST", "/tasks/plan/complete", { planId, stepId, ...input })
+  }
+
+  planFail(planId: string, stepId: string, error: string) {
+    return this.request("POST", "/tasks/plan/fail", { planId, stepId, error })
+  }
+
+  planCheckpoint(planId: string, stepId: string, data: unknown) {
+    return this.request("POST", "/tasks/plan/checkpoint", { planId, stepId, data })
+  }
+
+  planMilestone(planId: string, name: string, data?: Record<string, unknown>) {
+    return this.request("POST", "/tasks/plan/milestone", { planId, name, ...(data ? { data } : {}) })
+  }
+
+  planResume(planId: string) {
+    return this.request<{ requeued: string[]; blocked: string[] }>("POST", "/tasks/plan/resume", { planId })
+  }
+
+  planCancel(planId: string) {
+    return this.request("POST", "/tasks/plan/cancel", { planId })
+  }
+
+  /** DSH agent presets registered from OctoAgent's agent catalog (phase 7). */
+  agentPresets() {
+    return this.request<{ presets: Array<{ id: string; broken?: string }> }>("GET", "/agents/presets")
+  }
+
   /** DSH MCP manager view (configured + registered servers and their status). */
   mcpServers() {
     return this.request<{ servers: unknown[] }>("GET", "/mcp/servers")
