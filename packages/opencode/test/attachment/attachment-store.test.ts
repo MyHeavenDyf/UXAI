@@ -82,6 +82,10 @@ describe("attachment blob store", () => {
     expect(await readdir(tmp.path)).toEqual([])
     expect(() => createAttachmentStore({ root: tmp.path, maxBytes: -1 })).toThrow("size limit")
     expect((await store.put(new Uint8Array(2))).size).toBe(2)
+    const large = await createAttachmentStore({ root: tmp.path }).put(Buffer.alloc(3))
+    await expect(store.read(large.id)).rejects.toThrow("size limit")
+    await expect(store.verify(large.id)).rejects.toThrow("size limit")
+    await expect(store.openRead(large.id)).rejects.toThrow("size limit")
   })
 
   test("detects corruption and missing blobs without silently replacing them", async () => {
@@ -127,5 +131,6 @@ describe("attachment blob store", () => {
     await symlink(path.join(outside.path, "secret"), filename)
     await expect(store.read(asset.id)).rejects.toThrow("Unsafe")
     await expect(store.openRead(asset.id)).rejects.toThrow("Unsafe")
+    await expect(store.verify(asset.id)).rejects.toThrow("Unsafe")
   })
 })

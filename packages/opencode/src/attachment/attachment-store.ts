@@ -52,20 +52,31 @@ export function createAttachmentStore(input: { root: string; maxBytes?: number }
   const read = async (assetID: string) => {
     const sha256 = attachmentHash(assetID)
     const filename = await locate(attachmentStorageKey(sha256))
-    const stat = await lstat(filename)
-    if (!stat.isFile() || stat.isSymbolicLink()) throw new Error("Unsafe attachment blob")
-    if (stat.size > maxBytes) throw new Error("Attachment exceeds size limit")
-    const bytes = await readFile(filename)
-    if (digest(bytes) !== sha256) throw new Error(`Attachment integrity check failed: ${assetID}`)
-    return bytes
+    const link = await lstat(filename)
+    if (!link.isFile() || link.isSymbolicLink()) throw new Error("Unsafe attachment blob")
+    const handle = await open(filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+    try {
+      const stat = await handle.stat()
+      if (!stat.isFile()) throw new Error("Unsafe attachment blob")
+      if (stat.size > maxBytes) throw new Error("Attachment exceeds size limit")
+      const bytes = Buffer.alloc(stat.size)
+      let offset = 0
+      while (offset < bytes.length) {
+        const chunk = await handle.read(bytes, offset, bytes.length - offset, offset)
+        if (!chunk.bytesRead) throw new Error("Attachment changed during read")
+        offset += chunk.bytesRead
+      }
+      const after = await handle.stat()
+      if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || digest(bytes) !== sha256)
+        throw new Error(`Attachment integrity check failed: ${assetID}`)
+      return bytes
+    } finally {
+      await handle.close()
+    }
   }
   const verify = async (assetID: string) => {
-    const hash = attachmentHash(assetID)
-    const filename = await locate(attachmentStorageKey(hash))
-    const stat = await lstat(filename)
-    if (!stat.isFile() || stat.isSymbolicLink()) throw new Error("Unsafe attachment blob")
-    if (stat.size > maxBytes) throw new Error("Attachment exceeds size limit")
-    if ((await fileDigest(filename)) !== hash) throw new Error(`Attachment integrity check failed: ${assetID}`)
+    const content = await openRead(assetID)
+    await content.close()
   }
 
   // Verify and stream from the same open file, so a concurrent rename cannot change the response.
@@ -84,7 +95,7 @@ export function createAttachmentStore(input: { root: string; maxBytes?: number }
     }
     try {
       const stat = await handle.stat()
-      if (!stat.isFile() || stat.dev !== link.dev || stat.ino !== link.ino) throw new Error("Unsafe attachment blob")
+      if (!stat.isFile()) throw new Error("Unsafe attachment blob")
       if (stat.size > maxBytes) throw new Error("Attachment exceeds size limit")
       const digest = createHash("sha256")
       const block = Buffer.allocUnsafe(64 * 1024)
