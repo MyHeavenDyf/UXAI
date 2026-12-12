@@ -21,6 +21,10 @@ const storedSessions: Record<string, Array<{ id: string; title?: string }>> = {}
 const promoted: Array<{ directory: string; sessionID: string }> = []
 const sentShell: string[] = []
 const syncedDirectories: string[] = []
+const directCommands: { name: string }[] = []
+const directCalls: string[] = []
+const restoredDrafts: Prompt[] = []
+let failUpload = false
 
 let params: { id?: string } = {}
 let selected = "/repo/worktree-a"
@@ -31,6 +35,22 @@ const promptValue: Prompt = [{ type: "text", content: "ls", start: 0, end: 2 }]
 const clientFor = (directory: string) => {
   createdClients.push(directory)
   return {
+    attachment: {
+      upload: async (value: { body: Blob; sessionID: string; directory: string }) => {
+        directCalls.push("upload")
+        if (failUpload) throw new Error("direct upload failed")
+        expect(value.directory).toBe("/repo/main")
+        expect(value.sessionID).toBe("session-1")
+        expect(new Uint8Array(await value.body.arrayBuffer())).toEqual(new Uint8Array([0, 255, 7]))
+        return {
+          data: {
+            assetID: `ast_${"d".repeat(64)}`,
+            url: `asset://ast_${"d".repeat(64)}`,
+            mime: "application/octet-stream",
+          },
+        }
+      },
+    },
     session: {
       create: async () => {
         createdSessions.push(directory)
@@ -47,7 +67,11 @@ const clientFor = (directory: string) => {
       },
       prompt: async () => ({ data: undefined }),
       promptAsync: async () => ({ data: undefined }),
-      command: async () => ({ data: undefined }),
+      command: async (value: { parts: { url: string }[] }) => {
+        directCalls.push("command")
+        expect(value.parts[0]?.url).toBe(`asset://ast_${"d".repeat(64)}`)
+        return { data: undefined }
+      },
       abort: async () => ({ data: undefined }),
     },
     worktree: {
@@ -108,7 +132,9 @@ beforeAll(async () => {
     usePrompt: () => ({
       current: () => promptValue,
       reset: () => undefined,
-      set: () => undefined,
+      set: (value: Prompt) => {
+        restoredDrafts.push(value)
+      },
       context: {
         add: () => undefined,
         remove: () => undefined,
@@ -141,7 +167,7 @@ beforeAll(async () => {
 
   mock.module("@/context/sync", () => ({
     useSync: () => ({
-      data: { command: [] },
+      data: { command: directCommands },
       session: {
         optimistic: {
           add: (value: {
@@ -282,6 +308,11 @@ test("ordinary draft uploads binary before sending asset references", async () =
 })
 
 beforeEach(() => {
+  directCommands.length = 0
+  directCalls.length = 0
+  restoredDrafts.length = 0
+  failUpload = false
+  promptValue.splice(0, promptValue.length, { type: "text", content: "ls", start: 0, end: 2 })
   createdClients.length = 0
   createdSessions.length = 0
   enabledAutoAccept.length = 0
@@ -297,6 +328,49 @@ beforeEach(() => {
 })
 
 describe("prompt submit worktree selection", () => {
+  test("direct command uploads first and restores its draft when upload fails", async () => {
+    for (const failed of [false, true]) {
+      params = { id: "session-1" }
+      failUpload = failed
+      directCommands.splice(0, directCommands.length, { name: "test" })
+      directCalls.length = 0
+      restoredDrafts.length = 0
+      promptValue.splice(0, promptValue.length, { type: "text", content: "/test", start: 0, end: 5 })
+      const image = {
+        type: "image" as const,
+        id: "binary",
+        filename: "file.bin",
+        mime: "application/octet-stream",
+        dataUrl: "data:application/octet-stream;base64,AP8H",
+      }
+      promptValue.push(image)
+      const submit = createPromptSubmit({
+        info: () => ({ id: "session-1" }),
+        imageAttachments: () => [image],
+        commentCount: () => 0,
+        autoAccept: () => false,
+        mode: () => "normal",
+        working: () => false,
+        editor: () => undefined,
+        queueScroll: () => undefined,
+        promptLength: () => 5,
+        addToHistory: () => undefined,
+        resetHistoryNavigation: () => undefined,
+        setMode: () => undefined,
+        setPopover: () => undefined,
+        onSubmit: () => undefined,
+      })
+      await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+      for (
+        let attempt = 0;
+        attempt < 100 && (failed ? restoredDrafts.length === 0 : !directCalls.includes("command"));
+        attempt++
+      )
+        await Bun.sleep(5)
+      expect(directCalls).toEqual(failed ? ["upload"] : ["upload", "command"])
+      if (failed) expect(restoredDrafts.at(-1)).toEqual(promptValue)
+    }
+  })
   test("reads the latest worktree accessor value per submit", async () => {
     const submit = createPromptSubmit({
       info: () => undefined,

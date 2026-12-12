@@ -345,3 +345,9 @@
 - 抽出promptFileUploader，普通消息、草稿命令、createPromptSubmit直接命令共用相同SDK上传和session/directory参数。直接命令以异步链先上传再提交，统一进入既有catch恢复输入。
 - App类型检查通过；既有发送组5通过0失败26断言，日志`/private/tmp/octo-submit-direct-assets.log`。当前已有专项覆盖普通/草稿命令，直接命令分支的独立交互与失败恢复专项仍需补齐，不能用既有测试替代完整客户端验收。
 - 附件选择阶段Data URL内存表示、上传取消和端到端场景仍未完成，P3保持未完成。
+
+## 第四十三轮：直接命令成功与失败恢复专项
+
+- 在既有UI上下文fixture中实际调用createPromptSubmit.handleSubmit，覆盖直接命令携带二进制附件的成功/失败两条分支。确认原始字节、当前session和directory、先上传后命令、命令参数为asset引用。
+- 上传失败时只产生upload调用、不产生command调用，并通过usePrompt.set恢复与原草稿相等的内容。使用有界异步等待收取直接命令异步链结果，未降低断言。
+- 发送组6通过0失败33断言，日志`/private/tmp/octo-direct-command-upload-test.log`；App类型检查通过。该测试使用现有上下文fixture，不作为真实浏览器/真实后端端到端证明；附件选择、取消上传与完整P3仍待完成。
