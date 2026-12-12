@@ -6,8 +6,36 @@ import { backupAttachmentDatabase } from "../../src/attachment/attachment-backup
 import { attachmentMaintenance } from "../../src/cli/cmd/attachment"
 import { createAttachmentManager } from "../../src/attachment/attachment"
 import { createAttachmentStore } from "../../src/attachment/attachment-store"
-import { unlink } from "node:fs/promises"
+import { mkdir, symlink, unlink } from "node:fs/promises"
 import { Database } from "../../src/storage/db"
+
+test("orphan scan rejects linked roots and reports linked shards and blobs without reading outside bytes", async () => {
+  await using tmp = await tmpdir()
+  await using outside = await tmpdir()
+  await using linked = await tmpdir()
+  const external = outside.path + "/secret"
+  await Bun.write(external, "outside bytes must remain untouched")
+  await mkdir(tmp.path + "/blobs/aa", { recursive: true })
+  await symlink(outside.path, tmp.path + "/blobs/bb", process.platform === "win32" ? "junction" : "dir")
+  const hash = "aa" + "b".repeat(62)
+  await symlink(external, tmp.path + "/blobs/aa/" + hash)
+  await Bun.write(tmp.path + "/blobs/unexpected", "not a shard")
+  const result = await attachmentMaintenance("scan", { root: tmp.path })
+  expect(result).toMatchObject({ scanned: 0, orphans: [] })
+  if (!("failures" in result) || !Array.isArray(result.failures)) throw new Error("Missing scan report")
+  expect(
+    result.failures
+      .map((failure) => {
+        if (!("path" in failure)) throw new Error("Invalid scan failure")
+        return failure.path
+      })
+      .sort(),
+  ).toEqual([`aa/${hash}`, "bb", "unexpected"].sort())
+  expect(await Bun.file(external).text()).toBe("outside bytes must remain untouched")
+  await symlink(outside.path, linked.path + "/blobs", process.platform === "win32" ? "junction" : "dir")
+  await expect(attachmentMaintenance("scan", { root: linked.path })).rejects.toThrow("Unsafe attachment blob directory")
+  expect(await Bun.file(external).text()).toBe("outside bytes must remain untouched")
+})
 
 test("orphan scan reports verified untracked blobs without deleting or registering them", async () => {
   await using tmp = await tmpdir()
