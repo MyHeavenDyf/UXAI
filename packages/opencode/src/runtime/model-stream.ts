@@ -45,6 +45,7 @@ export class StreamChunkMapper {
   private nextIndex = 0
   private readonly blocks = new Map<string, { index: number; kind: "text" | "reasoning" | "tool-call"; buffer: string; name?: string }>()
   private hasToolCall = false
+  private terminated = false
 
   push(part: unknown): DshStreamChunk[] {
     const value = asRecord(part) as Part
@@ -138,12 +139,14 @@ export class StreamChunkMapper {
         const usage = asRecord(value.totalUsage ?? value.usage)
         if (Object.keys(usage).length > 0) out.push({ type: "usage", usage: normalizeUsage(usage) })
         out.push({ type: "finish", reason: toFinishReason(value.finishReason, this.hasToolCall) })
+        this.terminated = true
         return out
       }
       case "error": {
         const error = value.error
         const message = error instanceof Error ? error.message : String(error)
         out.push({ type: "finish", reason: { kind: "error", failure: { message, code: "MODEL_ERROR" } } })
+        this.terminated = true
         return out
       }
       default:
@@ -151,7 +154,11 @@ export class StreamChunkMapper {
     }
   }
 
-  /** Close any block the provider left open and emit the terminal finish chunk. */
+  /**
+   * Close any block the provider left open and emit the terminal finish chunk.
+   * A stream that already produced a terminal chunk (finish or error) keeps it:
+   * DSH expects exactly one terminal finish per model call.
+   */
   finish(reason: unknown = "stop"): DshStreamChunk[] {
     const out: DshStreamChunk[] = []
     for (const id of [...this.blocks.keys()]) {
@@ -166,7 +173,9 @@ export class StreamChunkMapper {
             : { type: block.kind, text: block.buffer },
       })
     }
+    if (this.terminated) return out
     out.push({ type: "finish", reason: toFinishReason(reason, this.hasToolCall) })
+    this.terminated = true
     return out
   }
 }

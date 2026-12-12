@@ -14,7 +14,7 @@
 | 0 代码审计与基线 | **已完成（自主评审通过）** | 交付物齐备（架构图、依赖图、定制点、能力映射、回归清单、性能基线、风险清单）；测试 3383 用例/142 既有失败；构建 7/9（两处既有缺陷）；性能基线（进程级）已测 |
 | 1 可行性验证与集成形态 | **已完成（自主评审：降级继续）** | S1–S6 全部完成；D-007（方案 B）、D-008（JSONL 真相源）、D-009（octo-model）、D-010（octo-compaction）、D-011（独立 Node 分发）、D-013（取消语义）；No-Go：判据 2/3/4 不成立、5 待阶段 6、**1 未判定（Electron 42 不受支持 + 体积 840 MB）** |
 | 2 契约层与 Runtime Adapter | **已完成** | D-005 ①–④（D-023）、双后端契约修复（D-024）、SDK 重新生成（R-35）、v2 废弃标记（D-006）、`octo-runtime` 插件 + Adapter + 契约测试（D-025/D-026） |
-| 3 模型、工具与上下文 | 进行中 | 模型桥（D-009）**已完成**；工具桥首版（D-027/D-029）**已完成**；上下文（系统提示词/记忆注入/token meter）待做；provider 兼容性矩阵待做 |
+| 3 模型、工具与上下文 | **主体完成** | 模型桥（D-009）、工具桥首版（D-027/D-029）、上下文对齐（D-030）、provider 兼容性矩阵 6 类（D-031）均已完成；剩余：token meter 对齐（阶段 5）、多模态图片内联 |
 | 4 Session、Persistence 与历史迁移 | 未开始 | 含 D-005 分期的「读取宽容化 + v2 错误隔离」与附件资产层 |
 | 5 Context、Compaction 与 Memory | 未开始 | |
 | 6 Skill、MCP、插件与安全 | 未开始 | |
@@ -30,8 +30,8 @@
 | 3.2 | 模型目录 / 模态 / 上下文窗口 / reasoning 声明 | **已完成**（`/runtime/model/catalog`、`/runtime/model/resolve`） |
 | 3.3 | 工具策略与缺口清单 | **已定 D-027**（DSH 内置 30 工具 + 专有工具走工具桥） |
 | 3.4 | 工具桥（`ctx.tools` 代理工具 + `/runtime/tool/*`） | **已完成首版**（`packages/octo-tool-bridge` + `src/runtime/tool-bridge.ts`；4 个端点测试通过） |
-| 3.5 | 上下文：系统提示词 / 记忆注入 / token meter 对齐 | 待执行 |
-| 3.6 | provider 兼容性矩阵（流式 / reasoning / tool call / 多模态 / usage / prompt cache） | 待执行 |
+| 3.5 | 上下文：系统提示词 / 记忆注入 | **已完成**（`src/runtime/context.ts` + 模型桥注入，D-030）；token meter 对齐待阶段 5 |
+| 3.6 | provider 兼容性矩阵 | **已完成 6 类**（流式 / reasoning / tool call / length / usage / 错误，D-031）；多模态待图片内联 |
 
 ## 本阶段子任务（阶段 2）
 

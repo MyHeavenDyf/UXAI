@@ -98,6 +98,16 @@ describe("AI SDK → DSH stream chunk mapping", () => {
     ])
   })
 
+  test("finish() keeps an already emitted terminal chunk", () => {
+    const mapper = new StreamChunkMapper()
+    mapper.push({ type: "text-start", id: "t1" })
+    mapper.push({ type: "text-delta", id: "t1", text: "partial" })
+    const terminal = mapper.push({ type: "error", error: new Error("boom") })
+    expect(terminal).toHaveLength(1)
+    // No second terminal chunk; the dangling block is still closed.
+    expect(mapper.finish()).toEqual([{ type: "block-end", index: 0, block: { type: "text", text: "partial" } }])
+  })
+
   test("finish reasons and usage normalization", () => {
     expect(toFinishReason("stop", false)).toEqual({ kind: "stop" })
     expect(toFinishReason("tool-calls", false)).toEqual({ kind: "tool-calls" })

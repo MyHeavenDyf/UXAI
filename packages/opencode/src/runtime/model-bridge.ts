@@ -6,6 +6,7 @@ import { AppRuntime } from "@/effect/app-runtime"
 import { WithInstance } from "@/project/with-instance"
 import { ModelID, ProviderID } from "@/provider/schema"
 import { StreamChunkMapper } from "./model-stream"
+import { buildRuntimeContext } from "./context"
 
 export type ModelBridgeOptions = {
   /** Directory whose instance (config/auth/providers) serves the model calls. */
@@ -27,6 +28,8 @@ type BridgeRequest = {
   maxTokens?: number
   reasoningEffort?: string
   attribution?: Record<string, string>
+  /** OctoAgent agent whose prompt/memory/skills are injected. */
+  agent?: string
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -211,6 +214,15 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
           },
         })
 
+        // OctoAgent context (agent prompt / environment / instructions / memory /
+        // skills) is prepended to DSH's own system message (decision D-030).
+        const context = await buildRuntimeContext({
+          directory: options.directory,
+          model,
+          ...(body.agent === undefined ? {} : { agent: String(body.agent) }),
+        })
+        const octoSystem = context.system.map((block) => ({ role: "system" as const, content: block }))
+
         const transformOptions = ProviderTransform.options({ model, sessionID: "runtime-bridge" })
         const result = streamText({
           model: wrapLanguageModel({
@@ -228,7 +240,7 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
               },
             ],
           }),
-          messages: toModelMessages(body.messages ?? [], body.system),
+          messages: [...octoSystem, ...toModelMessages(body.messages ?? [], body.system)] as never,
           tools: toTools(body.tools),
           temperature: body.temperature ?? (model.capabilities.temperature ? ProviderTransform.temperature(model) : undefined),
           topP: ProviderTransform.topP(model),

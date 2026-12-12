@@ -463,6 +463,37 @@
 - 证据：`packages/core/tools/src/contracts.ts:20-70`、`packages/core/tools/src/index.ts:128-175`、`packages/llm/llm/src/types.ts:517-528`、`packages/core/tools/README.md`（`defineTool` 示例）。
 - 状态：已定（阶段 3 自主确认，2026-12-12）。
 
+### D-030 上下文对齐：OctoAgent 系统提示词块置于 DSH 系统消息之前
+
+- 背景：DSH 自己组装系统提示词（persona、runtime-context 快照、技能目录、time-context），OctoAgent 另有 agent 提示词、环境块、项目指令、跨会话记忆与技能注入（`session/prompt.ts:918-945,1068`）。阶段 3 需要让 DSH runtime 的模型请求携带 OctoAgent 的上下文。
+- 候选：(a) 用 DSH patch 覆盖 `system-prompt.personaPrefix`；(b) 在**模型桥**里注入 OctoAgent 上下文；(c) 在 DSH 进程内重写提示词模块。
+- 结论：**(b)**——`src/runtime/context.ts` 的 `buildRuntimeContext` 组合 agent 提示词（无 agent 提示词时回落到 `SystemPrompt.provider(model)`，与 `prompt.ts:1068` 一致）、`SystemPrompt.environment(model)`、`Instruction.system()`、`MemoryStore.system(scopeID, budget, personal)`、`SystemPrompt.skills(agent)`；模型桥把这些块作为 `system` 消息**放在 DSH 自己的系统消息之前**。
+- 理由：模型桥已经拥有真实的模型请求组装权，注入点最靠后也最准确；不需要 patch DSH，也不必在 DSH 进程内复制依赖 Bun/SQLite 的记忆与配置栈。
+- 影响：
+  - 记忆注入遵循现有规则：hidden/subagent agent 与 `memory` 配置关闭时跳过；
+  - agent 选择目前来自请求体 `agent`（缺省用 `Agent.defaultAgent()`）；**DSH 会话 → OctoAgent agent 的映射在阶段 4 的影子会话中正式化**；
+  - 顺序语义：OctoAgent 块在前（agent 身份与项目规则优先），DSH 的 persona/runtime-context 仍会送达模型；
+  - 端到端验证：stub provider 收到的请求含多条 system 消息，且包含 `You are powered by the model named …` 与环境块。
+- 复审条件：产品要求 DSH persona 优先；或 agent 映射需要按会话动态切换（阶段 4）。
+- 证据：`packages/opencode/src/runtime/{context.ts,model-bridge.ts}`；`packages/opencode/test/runtime/model-bridge.integration.test.ts`（断言 system 消息数量与内容）；`session/prompt.ts:918-945,1068`。
+- 状态：已定（阶段 3 自主确认，2026-12-12）。
+
+### D-031 provider 兼容性矩阵：以桥级测试固化六类能力
+
+- 背景：阶段 3 要求 provider 兼容性矩阵（流式 / reasoning / tool calling / 多模态 / usage / prompt cache）。
+- 结论：用**桥级矩阵测试**（`test/runtime/model-matrix.test.ts`，opt-in）覆盖六类能力，stub OpenAI 兼容 provider 按 model id 切换行为：
+  1. 流式文本（`block-start`/`text-delta`/`finish{stop}`）；
+  2. reasoning（`reasoning` 块 + `reasoning-delta`）；
+  3. tool calling（`tool-call` 块、原始 JSON arguments、`finish{tool-calls}`）；
+  4. `length` → `finish{max-tokens}`；
+  5. usage（含 `totalTokens`，缓存字段按 provider 能力出现）；
+  6. provider 错误（HTTP 429）→ `finish{error}`。
+- 过程中发现并修复的真实缺陷：`StreamChunkMapper.finish()` 在流已产生终止块（`finish` 或 `error`）后仍会追加一个 `finish{stop}`，导致 **DSH 收到两个终止块且最后一个是 stop**（掩盖了 `max-tokens` 与错误）。修复为「已终止则只关闭悬挂块，不再追加终止块」，并补了单元测试。
+- 影响：矩阵为 opt-in（`OCTO_MODEL_MATRIX_TEST=1`），避免与其他 runtime 测试争用隔离环境；多模态（图片）仍待接入（图片块目前由插件内联为 data URL，尚未实现）。
+- 复审条件：接入图片内联后补多模态用例；或新增 provider 家族需要额外断言。
+- 证据：`packages/opencode/test/runtime/model-matrix.test.ts`（6 pass）；`packages/opencode/test/runtime/model-stream.test.ts`（9 pass，含「已终止不重复」用例）。
+- 状态：已定（阶段 3 自主确认，2026-12-12）。
+
 ---
 
 ## 待决策

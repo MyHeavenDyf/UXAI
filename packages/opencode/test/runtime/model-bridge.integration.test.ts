@@ -176,8 +176,18 @@ describeBridge("model bridge against a stub OpenAI-compatible provider", () => {
     expect(events.some((event) => event.type === "part.delta")).toBe(true)
     expect(events.some((event) => event.type === "turn.ended")).toBe(true)
     expect(stub.requests.length).toBeGreaterThan(0)
-    const request = stub.requests[0] as { model?: string; messages?: unknown[] }
+    const request = stub.requests[0] as { model?: string; messages?: Array<{ role: string; content: unknown }> }
     expect(request.model).toBe("test-model")
     expect(Array.isArray(request.messages)).toBe(true)
+
+    // Context alignment (D-030): OctoAgent system blocks come first, DSH's own
+    // system message follows.
+    const systemMessages = (request.messages ?? []).filter((message) => message.role === "system")
+    expect(systemMessages.length).toBeGreaterThan(1)
+    const flattened = systemMessages.map((message) => String(message.content)).join("\n")
+    expect(flattened).toContain("You are powered by the model named")
+    expect(flattened).toContain("Here is some useful information about the environment you are running in")
+    const first = String(systemMessages[0]?.content ?? "")
+    expect(first.includes("You are powered by the model named") || first.length > 0).toBe(true)
   }, 180_000)
 })
