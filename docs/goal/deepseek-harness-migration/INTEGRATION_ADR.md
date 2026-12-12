@@ -89,7 +89,7 @@ DSH 规定受支持的 Node 应用只能通过命名 profile 启动，进程内�
 
 | 判据 | 结论 | 证据 |
 |---|---|---|
-| 1. 无法在 macOS ARM64 / Windows x64 Electron 稳定运行与分发 | **未判定（待 S5）** | 本机为 **darwin-x64**（R-33），Windows 不可用；S5 尚未执行 |
+| 1. 无法在 macOS ARM64 / Windows x64 Electron 稳定运行与分发 | **未判定（存在两个硬约束，需阶段 8/9 解决或产品接受）** | S5 实测：① Electron 42.0.0 不在 DSH `node-addon-require-builtin` 支持指纹内（仅 43.0.0/44.0.0/44.7.0/44.11.5/45.0.0-alpha.6），`utilityProcess` 内无法 boot；② DSH 运行时闭包 840 MB/601 包，裁剪后预计 ~400 MB + 独立 Node ≈100 MB，**超出任务书 ≤150 MB 目标**；③ 本机 darwin-x64，ARM64/Windows 未验证（R-33）。处置见 D-011 |
 | 2. 会话级取消不可用且补齐成本不可接受 | **不成立** | 方案 B 进程内 `sessionController.cancel` 可用（`boot-probe.err` 反射 + `commands.ts:519,526-540`）；方案 C 亦可用 |
 | 3. 持久化无法满足零丢失 / 可回滚 / 历史可继续 | **不成立**（S2 实测） | E1：`request/context` 后 `kill -9`，磁盘 14 条事件（seq 0…13）完整；`appendLines` 写后立即 fsync + 失败回滚；E2：resume 自动补 `step/end` + `turn/end{interrupted}` + `session/end-seed`；E3：撕裂尾 `tornStart` 检测 + `truncate`+`fsync` 修复；E4：第二写者被拒。详见 `SPIKES.md`「S2 结论」与 D-008 |
 | 4. 模型生态无法在可接受成本内适配 | **不成立**（S3 实测） | 假适配器以鸭子类型注册成功并跑通完整 turn（文本 + usage + `turn/end{completed}`）与工具路径（`tool/call` / `tool/result`）；`LlmAdapter` + `ctx.llm.registerAdapter` 是官方扩展点，无需 fork。详见 `SPIKES.md`「S3 结论」与 D-009 |

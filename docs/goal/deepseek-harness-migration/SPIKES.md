@@ -631,15 +631,99 @@ console.log(result.sessionId, result.finalResponse, result.finishReason)
 
 ---
 
+## S4 结论（2026-12-12，阶段 1）
+
+- 结论：**降级 —— 压缩能力可映射到 `CompactionEngine`，但选择/裁剪逻辑必须按 DSH 表面模型重写，现有 4.6k 行测试只能作为语义基线**
+- 关键证据：`docs/subsystems/compaction.md`；`packages/compaction/compaction/src/index.ts:88-200`；`packages/compaction/{compaction-basic,compaction-tool-result-pruner,compaction-image-offload}`；`packages/session/session-checkpoint-policy`
+
+### S4-1 seam 形状
+
+- `ctx.compaction` 是**抽象 Service**（`class CompactionEngine extends Service`，`constructor(ctx)`，一个 context 只能加载一个实现），三个抽象方法：
+  - `compactIfNeeded(agent, trigger, signal)`——`trigger` 为「正常压力」或「provider 确认的上下文溢出」；
+  - `compactNow(agent, signal, sourceCommandId?)`——手动压缩，需**先同步开启 idle task**，再选区、写 `compaction/start`；
+  - `compactRegion(start, end, agent, signal?)`——按**表面位置**（不是数值 seq 序）强制压缩，两端必须 `toolPairingBalancedBefore/After` 平衡。
+- **耐久生命周期**：`compaction/start{turn}`（锁；`turn=null` 表示手动）→ 摘要 → `compaction/summary{summary, rawOutput?, llmStreamCall?, shadowedRange, shadowedSeqs, shadowedTokenCount, provider, model, maxTokens?, usage?}` → 一条带 `surfaceOp:{op:'replace', startSeq, endSeq}` 的 `user/message` → `compaction/end{turn, error?}`。锁包住整个操作，**中途崩溃会留下可检测的孤儿锁**（有 start 无 end）。
+- 恢复：事件 `compaction/summary-error`（waterfall）允许在摘要失败时同步记录对已选输入的持久变更后再重试。
+- 相关 seam：`ctx.toolResultPruner`（`compaction-tool-result-pruner`）、`compaction-image-offload`（`image/offload` 事件，携带 `seq` + `imageIndexes`）。
+- 唯一实现是 `compaction-basic`；`ctx.tokenMeter` 在 `packages/llm/token-meter`。
+
+### S4-2 与 OctoAgent 现状的差距
+
+| 维度 | 现状（`session/compaction.ts` 1684 行 + `overflow.ts` + `compaction-summary.ts`） | DSH 要求 |
+|---|---|---|
+| 操作对象 | `MessageV2` parts（v1 JSON） | **表面位置 / seq**（`SessionEvent` 派生历史） |
+| 写回方式 | 生成新 message/part 行 | `compaction/*` 事件 + 一条 `surfaceOp: replace` 的 `user/message` |
+| 并发控制 | 现有锁（内存/表） | 事件日志锁（start/end 配对，孤儿可检测） |
+| 摘要调用 | 现有 LLM 调用 | 必须走 `ctx.llm.stream()`，并在 `llmStreamCall: true` 时记录完整 `rawOutput` |
+| 边界校验 | 现有规则 | `toolPairingBalancedBefore/After`（工具调用与结果必须成对） |
+
+- 结论：**不是薄包装**。触发策略、选区、裁剪、摘要提示词可以复用思路与参数，但必须在新模型上重写；现有 4.6k 行压缩测试只能作为**语义基线**（等价性需逐条评审）。
+- 未解决项：现有「工具结果裁剪 / 图片 offload」与 `toolResultPruner` / `image-offload` 的语义差异；多轮压缩与超限恢复在新模型下的行为。
+- 后续动作：阶段 5 实现 `octo-compaction`（`CompactionEngine` 子类），先跑通 `compaction-basic` 再替换（D-010）。
+- 对 No-Go 判据的影响：无直接判据；登记为阶段 5 的主要工作量风险。
+
+---
+
+## S5 结论（2026-12-12，阶段 1）
+
+- 结论：**降级 —— 可分发，但存在两个硬约束：Electron 版本不在 DSH 支持指纹内、运行闭包体积远超任务书目标**
+- 关键证据：`~/dsh-spikes/S1/a/s5-electron-boot.mjs`（用 Electron 的 Node 启动 DSH）；`packages/desktop/node_modules/electron`（42.0.0）；`~/dsh-spikes/S1/a` 的 `node_modules` 体积测量
+
+### S5-1 Electron 内运行 DSH：**当前不可行**
+
+```text
+code: 'Unsupported/no-context'
+error: 'unsupported Electron runtime fingerprint: Node 24.15.0, V8 14.8.178.14-electron.0
+        (supported Electron versions: 43.0.0, 44.0.0, 44.7.0, 44.11.5, 45.0.0-alpha.6)'
+diagnostics: { mode: 'napi', product: 'require-builtin', node: '24.15.0', napi_version: 10,
+               platform: 'darwin', arch: 'x64', has_v8_context: false, status: 'Unsupported/no-context' }
+```
+
+- Electron 42.0.0 内置 **Node 24.15.0 / V8 14.8.178.14-electron.0**（满足 DSH `engines.node >= 24.9.0`），但 DSH 的 `node-addon-require-builtin`（原生插件加载）**只支持 Electron 43.0.0 / 44.0.0 / 44.7.0 / 44.11.5 / 45.0.0-alpha.6** → **在 Electron 42 的 `utilityProcess` 内无法启动 DSH**。
+- `--version` 与 `--dump-config` 可以运行（不加载原生插件），完整 boot 失败。
+- 用**独立 Node 24.19.0** 启动则完全正常（本阶段全部探针均如此）。
+
+### S5-2 体积
+
+| 项 | 实测 |
+|---|---|
+| DSH 运行时闭包（`@deepseek-ai/dsh` + sdk-client + sdk-protocol 的 prod 依赖） | **840 MB（未压缩），601 个包** |
+| 最大占用 | `@deepseek-ai/libreoffice-kit-darwin-x64` 163 MB、`libreoffice-kit-wasm` 145 MB、`sherpa-onnx-darwin-x64` 36 MB、`openai` 34 MB、`experimental-inspector` 28 MB、`node-pty` 26 MB、`client-ui-sidebar-documentpreview` 23 MB、`dsh-web-frontend` 20 MB、`sharp-libvips-darwin-x64` 19 MB、`@anthropic-ai/sdk` 14 MB、`@google/genai` 13 MB |
+| 冷启动 | dsh 子进程 spawn → `initialize` 完成 **2051 ms**（S1-A） |
+
+- 可裁剪项（profile 层不 insert / disable）：`office-kit` + `tool-office` + `skill-office` + `workspace-dependencies`（约 308 MB）、`web`/前端（约 43 MB）、`experimental-inspector`（28 MB）→ 预计可降到 **~400 MB**；其余为 `@deepseek-ai/dsh` 自身依赖，需上游或自定义打包才能进一步裁剪。
+- 任务书第 9 章目标「安装包体积增量 ≤ 150 MB」**当前无法满足**（即使裁剪后仍约 400 MB + 独立 Node ≈ 100 MB）。
+
+### S5-3 结论与后续
+
+- **必须用独立 Node 24 运行时承载 DSH 进程**（普通子进程，不是 `utilityProcess`），除非升级 Electron 到 44.x。
+- profile 依赖安装需要 pnpm（已验证 `corepack pnpm@11.28.5 add file:…`）；分发时应**预装 profile 的 `node_modules` 并随包携带**，避免用户机器上跑 pnpm。
+- 原生模块：`native/system`（BSD-3-Clause）平台包 `darwin-arm64/darwin-x64/linux-arm64/linux-x64`；本机只验证了 **darwin-x64**（R-33）。
+- 未解决项：ARM64 / Windows 的实际运行与签名公证（需 CI/专用机器）；裁剪后的实际体积；Electron 升级到 44.x 的桌面端回归成本。
+- 对 No-Go 判据的影响：**判据 1 不能判定为「不成立」**——存在两个硬约束（Electron 42 不受支持、体积超目标），需要在阶段 8/9 解决或由产品接受（见 D-011）。
+
+---
+
 ## 汇总门禁表（阶段 1 出口）
 
 | Spike | 结论 | 对 No-Go 判据的影响 | 后续动作 |
 |---|---|---|---|
-| S1 集成形态 | | 判据 2 | |
-| S2 持久化选型 | | 判据 3 | |
-| S3 模型适配 | | 判据 4 | |
-| S4 压缩实现 | | 判据 3 | |
-| S5 Electron 打包 | | 判据 1 | |
-| S6 取消与恢复 | | 判据 2、3 | |
+| S1 集成形态 | **Pass**（A/B/C 三形态实跑；**D-007 选 B**） | 判据 2：**不成立**（B/C 均有取消） | 阶段 2 实现 `octo-runtime` 插件 |
+| S2 持久化选型 | **Pass**（E1 耐久 / E2 崩溃修复 / E3 撕裂尾 / E4 单写者；**D-008**） | 判据 3：**不成立** | 阶段 4 迁移器 + 自建读模型 |
+| S3 模型适配 | **Pass**（假适配器跑通完整 turn 与工具路径；**D-009**） | 判据 4：**不成立** | 阶段 3 实现 `octo-model` |
+| S4 压缩实现 | **降级**（需按表面模型重写；**D-010**） | 无直接判据；阶段 5 主要工作量风险 | 阶段 5 先跑通 `compaction-basic` 再替换 |
+| S5 Electron 打包 | **降级**（Electron 42 不受支持 + 体积 840 MB；**D-011**） | 判据 1：**未判定**（两个硬约束） | 阶段 8/9：独立 Node 分发、裁剪体积、CI 补 ARM64/Windows |
+| S6 取消与恢复 | **Pass**（`cancel → accepted`，`turn/end{aborted,user}`，部分输出保留，inbox 保留；**D-013**） | 判据 2：**不成立** | 阶段 2 暴露 cancel；产品定义冷 session / 子 session 行为 |
 
-全部填写并完成**自主评审**（记录日期、依据、遗留风险）后，在 `DECISIONS.md` 记录「阶段 1 通过 / 降级继续 / 终止」结论。
+**阶段 1 自主评审（2026-12-12）**
+
+- 结论：**降级继续**（不终止）。S1–S6 全部完成并留有可复现证据；附录 C 五条判据中 2/3/4 **不成立**，5 **暂不成立**（待阶段 6 安全评审），1 **未判定**。
+- 依据：见各 spike 结论与 `INTEGRATION_ADR.md`；关键决策 D-007（方案 B）、D-008（JSONL 真相源）、D-009（自建模型适配器）、D-010（自建压缩引擎）、D-011（独立 Node 分发）、D-013（取消语义）。
+- 遗留风险（进入阶段 2 时必须携带）：
+  - **R-33 / 判据 1**：本机仅 darwin-x64；ARM64 与 Windows 无证据；Electron 42 不在 DSH 支持指纹内 → 必须独立 Node 分发；
+  - **体积**：DSH 闭包 840 MB（裁剪后 ~400 MB）+ Node ≈100 MB，超出任务书 ≤150 MB 目标 → 需产品接受或阶段 8/9 进一步裁剪；
+  - **C4 审批通道**未运行时验证（`bash` 在 `workspace-write` 下未触发审批）→ 阶段 6 必须构造必然审批的操作；
+  - **C6 动态工具注册**需重启（与现状一致）；
+  - **C7 MCP OAuth** 需自建；
+  - 方案 B 的控制面通道形态（i / ii）留到阶段 2 定稿。
+- 不在本阶段处理：DSH 上游 PR、Electron 升级、turbo/CI 改造。

@@ -268,6 +268,42 @@
 - 证据：`~/dsh-spikes/S1/a/s6-raw.mjs` 输出（`sessionController.cancel -> {"accepted":true}`、`turn/end{aborted,user}`、部分文本 14 字符）；`packages/api/session-controller/src/commands.ts:519-541`；`packages/subagent/subagent/src/index.ts:503`；`SPIKES.md`「S6 结论」。
 - 状态：已定（阶段 1 自主确认，2026-12-12）。
 
+### D-010 压缩：自建 `octo-compaction`（`CompactionEngine` 子类），先跑通 `compaction-basic` 再替换
+
+- 背景：现有压缩实现 1684 行 + 4.6k 行测试；DSH 提供 `ctx.compaction` 抽象 Service 与唯一实现 `compaction-basic`。
+- 候选：(a) 直接用 `compaction-basic`；(b) 自建 `CompactionEngine` 子类包装现有逻辑；(c) 保留现有压缩、不迁移。
+- 结论：**(b)，且分两步**：阶段 5 先以 `compaction-basic` 打通链路（事件、锁、surfaceOp 替换、token meter），再实现 `octo-compaction` 接管触发策略、选区与摘要提示词。
+- 理由：S4 核验显示 `CompactionEngine` 操作的是**表面位置 / seq**，写回方式是 `compaction/*` 事件 + 一条 `surfaceOp:{op:'replace'}` 的 `user/message`，并要求 `toolPairingBalancedBefore/After` 边界平衡、摘要必须走 `ctx.llm.stream()`（`llmStreamCall: true` 时记录完整 `rawOutput`）、锁用 start/end 配对（崩溃留孤儿锁）。现有实现基于 `MessageV2` parts，**无法薄包装**。
+- 影响：
+  - 现有 4.6k 行压缩测试只能作为**语义基线**，等价性需逐条评审（不得直接复用断言）。
+  - 需覆盖：多轮压缩、超限恢复、工具结果裁剪（`ctx.toolResultPruner`）、图片 offload（`compaction-image-offload` 的 `image/offload` 事件）、`compaction/summary-error` 恢复瀑布、孤儿锁检测。
+  - 阶段 5 验收以「压缩 Benchmark + 语义等价评审」为准，不以行数或测试复用率衡量。
+- 复审条件：DSH 改变 `CompactionEngine` 抽象方法或事件负载；`compaction-basic` 已满足产品需求（则可只保留 (a)）。
+- 证据：`docs/subsystems/compaction.md`；`packages/compaction/compaction/src/index.ts:88-200`；`SPIKES.md`「S4 结论」。
+- 状态：已定（阶段 1 自主确认，2026-12-12）。
+
+### D-011 DSH runtime 分发：独立 Node 24 子进程 + 预装 profile 依赖（不依赖 Electron 的 Node）
+
+- 背景：S5 实测两个硬约束：① Electron 42.0.0（Node 24.15.0 / V8 14.8.178.14-electron.0）**不在 DSH `node-addon-require-builtin` 的支持指纹内**（仅 43.0.0 / 44.0.0 / 44.7.0 / 44.11.5 / 45.0.0-alpha.6），完整 boot 失败；② DSH 运行时闭包 **840 MB / 601 包**（未压缩）。
+- 候选：
+  - (a) 在 Electron `utilityProcess` 内运行 DSH（需升级 Electron 到 44.x）；
+  - (b) **随包分发独立 Node 24 运行时，以普通子进程运行 DSH**；
+  - (c) 受控 patch DSH 的 Electron 指纹校验。
+- 结论：**(b)** 作为基线方案；**(a) 作为阶段 8 的优化选项**（升级 Electron 44.x 可省掉独立 Node）；**(c) 不采用**（违反默认不 fork，需 ADR）。
+- 理由：
+  - (b) 已在全部探针中验证可行（独立 Node 24.19.0 启动 dsh，握手 2051 ms，完整 turn 正常）；
+  - (a) 需要桌面端大版本升级与回归，风险与周期都高于随包一个 Node；
+  - (c) 会与上游指纹校验长期冲突。
+- 影响：
+  - 桌面端必须新增「DSH runtime 进程管理」：启动/守护/重启/退出清理、独立 `dshHome`、端口与凭据隔离；现有 sidecar（`utilityProcess`）继续承载 opencode server，两者并存。
+  - **体积**：DSH 闭包 840 MB（裁剪 `office-kit`/`web`/前端/`experimental-inspector` 后预计 ~400 MB）+ 独立 Node ≈ 100 MB → **显著超出任务书「安装包体积增量 ≤ 150 MB」目标**；必须由产品接受增量，或在阶段 8/9 给出进一步裁剪（可能需要上游支持按 profile 裁剪依赖）。
+  - profile 依赖**预装并随包携带**（`node_modules`），避免用户机器上执行 pnpm；构建链路需接入 `corepack pnpm@11.28.5`（R-22）。
+  - 签名/公证范围需覆盖新增的 Node 二进制与 DSH 原生模块（`native/system` BSD-3-Clause）。
+  - **ARM64 / Windows 未验证**（本机 darwin-x64，R-33）→ 阶段 9 前必须由 CI 或专用机器补证。
+- 复审条件：Electron 升级到 DSH 支持的版本并通过桌面回归（则可切换到 (a)）；上游提供按 profile 裁剪依赖的官方方式（体积可降到目标内）；DSH 放宽 Electron 指纹校验。
+- 证据：`~/dsh-spikes/S1/a/s5-electron-boot.mjs` 输出（`Unsupported/no-context` + 支持版本列表）；`packages/desktop/node_modules/electron`（42.0.0，`ELECTRON_RUN_AS_NODE=1` 实测 Node 24.15.0）；`~/dsh-spikes/S1/a/node_modules` 体积测量（840 MB / 601 包，含 top 占用清单）；`SPIKES.md`「S5 结论」。
+- 状态：已定（阶段 1 自主确认，2026-12-12）。
+
 ---
 
 ## 待决策
@@ -275,8 +311,6 @@
 | 编号 | 决策 | 依赖 | 期限 |
 |---|---|---|---|
 | D-006 | in-tree v2 事件模型（`src/v2/session-event.ts` 等）去留与废弃路径 | 阶段 0 盘点 | 阶段 2 |
-| D-010 | 压缩生产实现（octo `CompactionEngine` provider 包装现有逻辑） | S4 | 阶段 5 |
-| D-011 | DSH runtime 分发方式与 `dshHome` 布局 | S5 | 阶段 8 |
 | D-012 | 是否停止跟进 OpenCode 上游（当前无 upstream remote，fork 基线 `6ff833a22` ≈ v1.14.41，上游已到 v1.18.31） | 阶段 4 后 | 阶段 4 |
 | D-014 | 审批持久规则与跨重启恢复方案 | S1、S6 | 阶段 6 |
 | D-015 | MCP OAuth 实现路径 | S1 | 阶段 6 |
