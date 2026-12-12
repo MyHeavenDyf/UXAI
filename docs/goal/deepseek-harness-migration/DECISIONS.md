@@ -530,6 +530,23 @@
 - 证据：`packages/opencode/test/runtime/compaction.integration.test.ts`（1 pass / 7 断言：三类事件齐全、`summary` 存在、`surfaceOp.op === "replace"`）；`packages/opencode/src/runtime/adapter.ts`（`query`）；`docs/subsystems/compaction.md`。
 - 状态：已定（阶段 5 自主确认，2026-12-12）。
 
+### D-034 runtime 开关与产品层接线（阶段 8 第一步）
+
+- 背景：任务书的切换策略要求「开发验证 → 内部试运行（提供 Runtime 选择开关）→ 灰度 → 正式切换」。在此之前 DSH runtime 只存在于 Adapter 与测试中，产品层没有任何入口。
+- 结论：
+  - 新增访问时求值的 Flag：`OPENCODE_RUNTIME`（`dsh` 才启用）、`OPENCODE_RUNTIME_DSH_BIN`、`_DSH_HOME`、`_PROFILE`（默认 `octo`）、`_NODE_BIN`、`_PROVIDER`、`_MODEL`；
+  - `src/runtime/service.ts` 按需启动并复用单个 DSH 进程，缺配置时抛出明确错误（不静默降级）；
+  - 产品层新增**实验性**路由（两套后端都实现，路径与参数 OpenAPI 对齐）：
+    `GET /experimental/runtime/status`、`GET /experimental/runtime/sessions`、`GET /experimental/runtime/session/:sessionID/messages`、`POST …/prompt`、`POST …/cancel`、`GET …/events`（SSE）。
+- 理由：现有 session/message 契约完全不动，新增路由是**加法**，开启开关不可能回归现有 runtime；双后端都实现以免 dev/local（默认 effect-httpapi）与 prod/latest（hono）行为不一致。
+- 影响：
+  - 接线过程中发现并修复：Hono 侧若不补 `describeRoute`、不用 `SessionID.zod` 声明路径参数，会直接打破 `httpapi-bridge` 的**路由集合与参数 parity 断言**（effect 侧由 `httpapi/public.ts` 的参数 pattern 表补 `^ses.*`）。
+  - 当前是「实验性入口」：DSH 会话尚未与产品层 session 列表/消息视图统一（读模型已就绪，UI 接线属阶段 8 后续）。
+  - `test/server` 复跑两次均为 12 fail（与基线一致）；`provider HttpApi > matches legacy OAuth authorize response shapes` 在满载下偶发 30s 超时（单独运行 13.5s 通过）——记为负载敏感用例（R-29）。
+- 复审条件：产品要求 DSH 会话出现在现有 session 列表（则需把读模型接入既有路由，而非新增路由）；或开关默认开启（需先完成阶段 9 验收）。
+- 证据：`packages/core/src/flag/flag.ts`；`packages/opencode/src/runtime/service.ts`；`packages/opencode/src/server/routes/instance/{runtime.ts,httpapi/groups/runtime.ts,httpapi/handlers/runtime.ts}`；`packages/opencode/test/runtime/routes.test.ts`（3 pass）。
+- 状态：已定（阶段 8 自主确认，2026-12-12）。
+
 ---
 
 ## 待决策

@@ -1,7 +1,7 @@
 # 进度
 
 **更新时间：** 2026-12-12（阶段 0 已提交 `0e50a003e`；阶段 1 完成，自主评审「降级继续」）
-**当前阶段：** 阶段 5（Context、Compaction 与 Memory）— 进行中
+**当前阶段：** 阶段 5 进行中 / 阶段 8 开关已就绪（并行推进）
 **当前分支：** `exp/harness-base-switch`
 **基线提交：** `ea7f75d0a`（= `origin/dev`；工作区对 tracked 文件**零改动**，仅新增 `docs/goal/`）
 **DSH 版本：** `@deepseek-ai/dsh@0.2.2-rc.5` / tag `dsh-v0.2.2-rc.5` / commit `9c2670d3bce5275e0d1610272958121af87787bb`（D-018 已锁定）
@@ -19,8 +19,18 @@
 | 5 Context、Compaction 与 Memory | 进行中 | **压缩链路已打通**（`/compact` → `compaction/start|summary|end` + `surfaceOp: replace`，D-033）；待做：`octo-compaction`、语义等价评审、Memory 适配、token meter 对齐 |
 | 6 Skill、MCP、插件与安全 | 未开始 | |
 | 7 多 Agent 与长程任务 | 未开始 | |
-| 8 产品层全面接入 | 未开始 | |
+| 8 产品层全面接入 | 进行中（第一步完成） | **runtime 开关 + 双后端 HTTP/SSE 接线已完成**（D-034，3 项路由测试通过）；待做：DSH 会话接入既有 session 列表/消息视图、Studio/资产库适配 |
 | 9 测试、性能与发布验收 | 未开始 | 含 `publish.yml` 仓库名 gating 修复（行 36/73/117/216）、按发布链路顺序构建（R-36） |
+
+## 本阶段子任务（阶段 8，已完成部分）
+
+| # | 子任务 | 状态 |
+|---|---|---|
+| 8.1 | runtime 开关（Flag + 按需启动服务） | **已完成** |
+| 8.2 | 产品层实验性路由（status/sessions/messages/prompt/cancel/events SSE），双后端 | **已完成** |
+| 8.3 | 双后端 OpenAPI parity（describeRoute + SessionID.zod） | **已完成** |
+| 8.4 | DSH 会话接入既有 session 列表 / 消息视图 | 待执行 |
+| 8.5 | Studio / 资产库 / Electron 适配 | 待执行 |
 
 ## 本阶段子任务（阶段 5）
 
