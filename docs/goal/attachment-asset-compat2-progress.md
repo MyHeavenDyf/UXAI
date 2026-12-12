@@ -234,3 +234,10 @@
 - 在packages/app执行`bun run build`，Vite生产构建退出码0，产物位于packages/app/dist；完整日志`/private/tmp/octo-attachment-app-build.log`。构建未修改受版本管理的源码。
 - 日志存在CSS属性、静态/动态混合导入及重复wasm sourcemap产物警告，未将其隐藏或记为无警告通过。
 - 本次仅证明前端生产构建成功；原生二进制、桌面打包、Windows/Linux运行及完整发布验收仍未完成。原生构建脚本会清空现有dist，后续需先保护既有构建产物再执行。
+
+## 第二十五轮：macOS原生构建及附件命令启动
+
+- 先将原dist/node移至独立临时目录保护，再以`bun run script/build.ts --single --skip-install`执行macOS x64构建，包含重新构建的内嵌前端。显式移除OCTO_RELEASE，使用验证版本并隔离XDG数据/配置/缓存目录，没有发布操作。
+- 构建退出码0；内嵌前端32.80秒完成，生成dist/opencode-darwin-x64/bin/opencode并通过脚本的--version检查。原dist/node已放回原位置；没有受版本管理的源码变化。
+- 实际运行编译后程序的`attachment status`退出码0，在隔离目录完成数据库迁移并返回路径和空迁移状态，未使用用户历史库。日志`/private/tmp/octo-attachment-native-build.log`和`/private/tmp/octo-attachment-native-status.log`；隔离根路径记录在`/private/tmp/octo-native-attachment-root.txt`。
+- 此项证明macOS x64原生构建与维护命令启动；桌面封装、Windows/Linux运行、真实历史库升级与全量验收仍未完成。
