@@ -361,6 +361,30 @@
 - 证据：`test/server/httpapi-bridge.test.ts`（22 pass / 1 fail，剩余 1 条为既有的 Studio board 双栈行为差异）；`src/server/routes/global.ts`、`src/server/routes/instance/httpapi/groups/session.ts:530-534`、`src/server/routes/instance/session.ts:227`。
 - 状态：已定（阶段 2 自主确认，2026-12-12）。
 
+### D-025 控制面通道：SDK stdio 数据面 + `octo-runtime` 自建 loopback 控制面
+
+- 背景：D-007 选定方案 B（`sdk` 模板 + 2 行 controller patch + 自建插件）。S1-B 实测：**插入 controller 不改变 SDK 协议面**（`session/cancel` 仍为 `unknown … method`），因此控制面必须由自建插件暴露。需要决定通道形态。
+- 候选：
+  - (i) **保留官方 SDK stdio 数据面（`@deepseek-ai/dsh-sdk-client`）+ 自建控制面通道**；
+  - (ii) patch `disabled: true` 关闭 `sdk-jsonrpc-server`，由自建 server 插件接管 stdio，在 `transport.onRequest` 里先处理自有方法、其余委托 `HarnessSdkJsonRpcServer.handleRequest`；
+  - (iii) 用 `typertGateway` 的 HTTP/WS 传输暴露 controller 的 `@Remote` 方法。
+- 结论：**(i)**，控制面为 **`octo-runtime` 插件自建的 loopback HTTP 通道 + 每次启动生成的 bearer token**（仅 127.0.0.1，随机端口）；(ii) 与 (iii) 不采用。
+- 理由：
+  - (i) 只依赖**公开且有文档的 API**（SDK client + 我们自己拥有的通道），DSH 是明示破坏性变更的 developer preview，升级风险最低；
+  - (ii) 需要依赖 `HarnessSdkJsonRpcServer`（`packages/sdk/server/src/server.ts:113-143` 的构造与 `handleRequest`）、自行提供 `sdkSessionActivation`、复刻 `initialize` 的 loader await 与 `shutdown` 退出语义——**把 Adapter 绑死在 DSH 内部类上**；
+  - (iii) 会引入 DSH 的 Typert 传输栈与 Remote 描述符解析，复杂度和升级面都更大，而进程内直接调用 `ctx.sessionController.*` / `ctx.sessions.*` / `ctx.sessionPersistence.*` 已经足够（S1-B 反射确认）。
+- 影响：
+  - `octo-runtime` 插件（纯 ESM，具名导出 `name` / `inject` / `apply`，**只写 stderr**）职责：① 暴露控制面 HTTP（cancel / list / search / fork / selectModel / modelCatalog / events / follow / projections / session 状态 / 持久化 stat·list·read）；② 进程内直接调用 `ctx.sessionController` 等服务；③ 启动时把监听端口与 token 通过 **stderr 首行**（或约定的握手文件）告知父进程。
+  - 父进程（Adapter）负责：spawn（**独立 Node 24**，D-011）、`DSH_HOME` 隔离、`env` 整体替换 + `DSH_TELEMETRY_DISABLED=1`、读取握手、生命周期与崩溃重启、token 保管。
+  - 端口与 token 必须在每次启动时重新生成；token 通过 env 传入（仅本机 loopback 使用）。
+  - 安全评审要点：loopback 绑定校验、token 不落日志、进程退出即失效。
+- 复审条件：
+  - 安全评审要求「不监听任何 socket」→ 改为 **stdio fd 3** 通道（父进程 `stdio: ['pipe','pipe','pipe','pipe']`，插件从 fd 3 读写）；
+  - DSH 把 controller 能力纳入官方 SDK 协议（则可去掉自建控制面）；
+  - 控制面方法数量增长到需要双向流（则评估 WebSocket）。
+- 证据：S1-B `~/dsh-spikes/S1/b/boot-probe.err`（服务面反射）、`~/dsh-spikes/S1/b/probe-b.json`（插入 controller 后 `session/cancel` 仍 unknown）；`packages/sdk/server/src/{index.ts:45-104,server.ts:113-143}`（(ii) 的依赖面）；`INTEGRATION_ADR.md` 能力矩阵。
+- 状态：已定（阶段 2 自主确认，2026-12-12）。
+
 ---
 
 ## 待决策
