@@ -37,6 +37,27 @@ function textBlocks(content: unknown, sessionID: string, messageID: string, time
   return parts
 }
 
+function toolInput(raw: unknown): Record<string, unknown> {
+  if (typeof raw !== "string") return asRecord(raw)
+  try {
+    const parsed = JSON.parse(raw)
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : { raw }
+  } catch {
+    return { raw }
+  }
+}
+
+function contentToText(content: unknown) {
+  if (!Array.isArray(content)) return typeof content === "string" ? content : ""
+  return content
+    .map((block) => {
+      const value = asRecord(block)
+      return value.type === "text" || value.type === "reasoning" ? String(value.text ?? "") : ""
+    })
+    .filter(Boolean)
+    .join("\n")
+}
+
 /** DSH message ids are free-form; the product contract expects OctoAgent's `msg_` prefix. */
 function messageIDOf(raw: unknown, fallback: string) {
   const id = typeof raw === "string" && raw.length > 0 ? raw : fallback
@@ -62,6 +83,81 @@ export function toWithParts(
   let providerID = "unknown"
   let modelID = "unknown"
   let parentID = messageIDOf(undefined, "dsh_root")
+  /**
+   * Tool calls DSH logs as standalone events. They are buffered and attached to
+   * the assistant message of the turn they belong to; a call that is never
+   * followed by one is flushed into a synthetic assistant row.
+   */
+  type PendingTool = {
+    callId: string
+    name: string
+    input: Record<string, unknown>
+    start: number
+    part?: { state: unknown }
+    result?: { output: string; isError: boolean; time: number }
+  }
+  const pending: PendingTool[] = []
+  const tools = new Map<string, PendingTool>()
+
+  const assistantRow = (id: string, time: number, source: Record<string, unknown>) => {
+    const row: MessageV2.WithParts = {
+      info: {
+        id,
+        sessionID,
+        role: "assistant",
+        time: { created: time, completed: time },
+        parentID,
+        providerID: typeof source.provider === "string" ? source.provider : providerID,
+        modelID: typeof source.model === "string" ? source.model : modelID,
+        // DSH carries no equivalent of these fields; the projection fills the
+        // schema-required ones with neutral values.
+        mode: "dsh",
+        agent: "runtime",
+        path: { cwd: directory, root: directory },
+        cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      } as unknown as MessageV2.Info,
+      parts: [],
+    }
+    out.push(row)
+    return row
+  }
+
+  const stateOf = (tool: PendingTool) => {
+    if (!tool.result) return { status: "running", input: tool.input, time: { start: tool.start } }
+    if (tool.result.isError) {
+      return {
+        status: "error",
+        input: tool.input,
+        error: tool.result.output,
+        time: { start: tool.start, end: tool.result.time },
+      }
+    }
+    return {
+      status: "completed",
+      input: tool.input,
+      output: tool.result.output,
+      title: tool.name,
+      metadata: {},
+      time: { start: tool.start, end: tool.result.time },
+    }
+  }
+
+  const flush = (row: MessageV2.WithParts) => {
+    for (const tool of pending.splice(0)) {
+      const part = {
+        id: `prt_${row.info.id}_tool_${tool.callId}`,
+        sessionID,
+        messageID: row.info.id,
+        type: "tool",
+        callID: tool.callId,
+        tool: tool.name,
+        state: stateOf(tool),
+      } as unknown as MessageV2.Part
+      row.parts.push(part)
+      tool.part = part as unknown as { state: unknown }
+    }
+  }
 
   for (const raw of events) {
     const event = raw as DshEvent
@@ -76,6 +172,7 @@ export function toWithParts(
     }
 
     if (event.type === "user/message") {
+      if (pending.length > 0) flush(assistantRow(messageIDOf(undefined, `tools_${event.seq ?? out.length}`), time, {}))
       const id = messageIDOf(data.id, `user_${event.seq ?? out.length}`)
       parentID = id
       out.push({
@@ -95,28 +192,36 @@ export function toWithParts(
     if (event.type === "assistant/message") {
       const message = asRecord(data.message)
       const id = messageIDOf(message.id, `assistant_${event.seq ?? out.length}`)
-      const source = asRecord(message.source)
-      out.push({
-        info: {
-          id,
-          sessionID,
-          role: "assistant",
-          time: { created: time, completed: time },
-          parentID,
-          providerID: typeof source.provider === "string" ? source.provider : providerID,
-          modelID: typeof source.model === "string" ? source.model : modelID,
-          // DSH carries no equivalent of these fields; the projection fills the
-          // schema-required ones with neutral values.
-          mode: "dsh",
-          agent: "runtime",
-          path: { cwd: directory, root: directory },
-          cost: 0,
-          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-        } as unknown as MessageV2.Info,
-        parts: textBlocks(message.content, sessionID, id, time),
-      })
+      const row = assistantRow(id, time, asRecord(message.source))
+      row.parts = textBlocks(message.content, sessionID, id, time)
+      flush(row)
+      continue
+    }
+
+    if (event.type === "tool/call") {
+      const callId = String(data.callId ?? `call_${event.seq ?? out.length}`)
+      const tool: PendingTool = {
+        callId,
+        name: String(data.name ?? "tool"),
+        input: toolInput(data.arguments),
+        start: time,
+      }
+      pending.push(tool)
+      tools.set(callId, tool)
+      continue
+    }
+
+    if (event.type === "tool/result") {
+      const message = asRecord(data.message)
+      const tool = tools.get(String(message.toolCallId ?? ""))
+      if (!tool) continue
+      const result = { output: contentToText(message.content), isError: message.isError === true, time }
+      tool.result = result
+      if (tool.part) tool.part.state = stateOf(tool)
     }
   }
+
+  if (pending.length > 0) flush(assistantRow(messageIDOf(undefined, `tools_${out.length}`), Date.now(), {}))
 
   return out
 }

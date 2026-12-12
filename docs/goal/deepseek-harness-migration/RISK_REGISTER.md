@@ -57,7 +57,10 @@
 | R-45 | **长程任务的 step 尚未自动委派执行**：`TaskPlan.run` 接受注入 executor，当前由控制面 claim/complete 驱动；「plan step → DSH subagent」的自动执行器未实现 | 中 | 计划可持久、可恢复、可验收，但无法无人值守地把 step 派发给子 Agent | 阶段 7 剩余项 7.13：实现 DSH 侧 step executor（通过控制面/插件触发委派并回写 complete/fail），保持 claim 的单写者语义 | 多 Agent/长程任务 | 开放 |
 
 
-| R-46 | **DSH 会话的产品视图仍有缺口**（阶段 8.4）：① 工具调用（`tool/call` / `tool/result`）未投影为 message part，消息视图只有 text / reasoning；② 运行时会话不支持 `limit` / `before` 分页（返回全量历史）；③ 向 DSH 会话发消息仍走实验性 `/runtime/session/:id/prompt`，标准 `POST /session/:id/message` 流式契约未映射；④ 列表每次最多刷新 10 个会话投影，其余标题回落 | 中 | UI 能列出、读取 DSH 会话，但工具过程不可见、长历史无分页、无法用标准发送路径 | 阶段 8.5 / 9：补 ToolPart 投影（对齐 `read-model.ts` 的 tool 视图）、为运行时会话加分页、把 prompt + SSE 事件映射到标准契约；投影刷新改为后台增量 | 产品接入 | 开放 |
+| R-46 | **DSH 会话的产品视图仍有缺口**（阶段 8.4）：① ~~工具调用未投影~~ **已关闭**（D-046：tool part 三态投影，单元验证）；② 运行时会话不支持 `limit` / `before` 分页（返回全量历史）；③ 向 DSH 会话发消息仍走实验性 `/runtime/session/:id/prompt`，标准 `POST /session/:id/message` 流式契约未映射；④ 列表每次最多刷新 10 个会话投影，其余标题回落 | 中 | UI 能列出、读取 DSH 会话并看到工具过程，但长历史无分页、无法用标准发送路径 | 阶段 9 前：为运行时会话加分页、把 prompt + SSE 事件映射到标准契约；投影刷新改为后台增量 | 产品接入 | 开放 |
+
+
+| R-47 | **Studio 与资产库未接入 DSH 会话**（阶段 8.5）：Studio 历史媒体走 in-tree `MessageV2` 存储（`src/studio/studio-history-service.ts` 读 DB 中的 part），资产库按 `.octo/<sessionId>/outputs` 的目录约定列举（`src/server/routes/instance/artifact.ts`），而 DSH 会话的 part 不在 OctoAgent 库中、产物也不写入该目录约定 | 中 | 产品 UI 在 DSH 后端下看不到 Studio 历史与资产；会话列表/消息视图已可用（D-045），但 Studio/资产库仍只对 in-tree 会话生效 | 阶段 8.5 剩余：为 DSH 会话提供媒体/产物物化（把 DSH 附件与工具产物落到 `.octo/<影子 id>/outputs` 或等价约定），或让 Studio 历史读模型走 `session-view` 投影；在此之前必须在产品层显式提示「该会话来自 DSH 后端，Studio/资产库不可用」 | 产品接入 | 开放 |
 
 
 ## 关闭记录

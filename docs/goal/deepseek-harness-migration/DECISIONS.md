@@ -740,6 +740,21 @@
 - 证据：`packages/opencode/src/runtime/{session-view.ts,memory.ts}`；`packages/opencode/src/server/routes/instance/session.ts`；`packages/opencode/src/server/routes/instance/httpapi/handlers/session.ts`；`packages/opencode/test/runtime/{session-view.test.ts,service.integration.test.ts}`。
 - 状态：已定（阶段 8 自主确认，2026-12-12）。
 
+### D-046 工具调用投影 + Electron 主进程 runtime 接入（阶段 8.4 收口 / 8.5 Electron）
+
+- 背景：
+  1. R-46①：DSH 的 `tool/call` / `tool/result` 是独立事件，产品消息视图只投影了 text / reasoning，工具过程不可见；
+  2. 阶段 8.5：桌面端 sidecar 通过 `utilityProcess.fork` 运行在 **Electron 42 的 Node** 内，而 DSH 不支持该指纹（R-37），必须以独立 Node 子进程承载（D-011）。
+- 结论：
+  1. **工具 part 投影**：`toWithParts` 缓冲 `tool/call`，挂到**同一轮的 assistant 消息**上（该轮没有 assistant 消息时刷入合成 assistant 行）；`tool/result` 把状态置为 `completed`（`output`/`title`/`metadata`/`time`）或 `error`；无结果的调用保持 `running`；`arguments` 非 JSON 时回落 `{ raw }`。投影行仍通过两端共用的 `inspectMessages`。
+  2. **Electron 主进程**：`packages/desktop/src/main/runtime-env.ts` 的 `resolveRuntimeEnv` 只在 `OPENCODE_RUNTIME=dsh`（显式 opt-in）时启用，解析 `OPENCODE_RUNTIME_DSH_BIN`（显式值优先，否则 `<resources>/dsh/lib/bin.js`，**不存在则不启用**）、`OPENCODE_RUNTIME_DSH_HOME`（默认 `<userData>/dsh`，**隔离的 dshHome**）、`OPENCODE_RUNTIME_PROFILE`（默认 `octo`）、`OPENCODE_RUNTIME_NODE_BIN`（显式 → 捆绑 Node → PATH 上的 `node`；**拒绝 Electron 自身可执行文件**）、provider/model（缺失则不启用）；`createSidecarEnv` 合并结果并记录启用/未启用原因。运行期 Node 版本仍由 `assertNodeRuntime` 在 spawn 前校验。
+- 验证：
+  - 工具 part：单元 4 项（含 completed / error / running 三态与 `inspectMessages` 无 invalid）；`test/runtime` **82 pass / 8 skip / 0 fail**；
+  - Electron：`packages/desktop` `runtime-env.test.ts` **7 pass**（默认关闭、捆绑解析、显式覆盖、捆绑 Node、拒绝 Electron 可执行文件、缺运行时、缺 provider/model）；`packages/desktop` typecheck 通过。
+- 缺口：R-46 的分页、标准 prompt 路由、投影刷新上限仍未做；Studio 与资产库未接入 DSH 会话（R-47）。
+- 证据：`packages/opencode/src/runtime/memory.ts`；`packages/opencode/test/runtime/session-view.test.ts`；`packages/desktop/src/main/{runtime-env.ts,runtime-env.test.ts,server.ts}`。
+- 状态：已定（阶段 8 自主确认，2026--12-12）。
+
 ---
 
 ## 待决策

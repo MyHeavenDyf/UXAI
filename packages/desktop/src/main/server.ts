@@ -12,6 +12,7 @@ import { maskProxyUrl, proxyConfigFile } from "./proxy-config"
 import { resolveProxyEnv, type ResolvedProxyEnv } from "./proxy-resolve"
 import { bundledRipgrepPath, bundledPluginSdkPath } from "./migrate"
 import { getStore } from "./store"
+import { resolveRuntimeEnv } from "./runtime-env"
 import type { DesktopStorage } from "./storage"
 import type { SqliteMigrationProgress } from "../preload/types"
 
@@ -100,7 +101,7 @@ export async function spawnLocalServer(
   const sidecar = join(dirname(fileURLToPath(import.meta.url)), "sidecar.js")
   const child = utilityProcess.fork(sidecar, [], {
     cwd: process.cwd(),
-    env: createSidecarEnv(proxyEnv),
+    env: createSidecarEnv(proxyEnv, options.userDataPath),
     serviceName: SIDECAR_SERVICE_NAME,
     stdio: "pipe",
     // utilityProcess 默认 V8 堆预算仅 ~250MB(2026-10-15 用户侧长会话上下文物化尖峰
@@ -258,7 +259,7 @@ export async function checkHealth(url: string, password?: string | null): Promis
   }
 }
 
-function createSidecarEnv(proxyEnv: ResolvedProxyEnv | null): Record<string, string> {
+function createSidecarEnv(proxyEnv: ResolvedProxyEnv | null, userDataPath: string): Record<string, string> {
   const env = Object.fromEntries(
     Object.entries(process.env).flatMap(([key, value]) => (value === undefined ? [] : [[key, String(value)]])),
   )
@@ -329,6 +330,18 @@ function createSidecarEnv(proxyEnv: ResolvedProxyEnv | null): Record<string, str
   // (内网 registry 不可达时 npm 重试退避会卡 instance bootstrap ~5 分钟),直接本地拷贝。
   const bundledSdk = bundledPluginSdkPath()
   if (bundledSdk) env.OPENCODE_PLUGIN_SDK_DIR = bundledSdk
+
+  // DeepSeek Harness 底座开关(阶段 8.5,显式 opt-in)。sidecar 以独立 Node 子进程
+  // 承载 DSH(Electron 42 不在 DSH 指纹白名单,D-011/R-37);运行时不完整时保持
+  // in-tree 后端,不在启动期失败。
+  const runtime = resolveRuntimeEnv({
+    userDataPath,
+    env: process.env,
+    resourcesPath: process.resourcesPath,
+    electronExecPath: process.execPath,
+  })
+  if (runtime.enabled) Object.assign(env, runtime.env)
+  console.log("[server:createSidecarEnv] dsh runtime", { enabled: runtime.enabled, reason: runtime.reason })
 
   // jk-j60099994-replace-with-dyf-bridge-server-config-start
   // jk-j60099994-replace-with-dyf-bridge-server-config-end

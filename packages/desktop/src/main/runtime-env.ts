@@ -1,0 +1,83 @@
+import { join } from "node:path"
+import { existsSync } from "node:fs"
+
+/**
+ * DeepSeek Harness runtime environment for the desktop sidecar (phase 8.5).
+ *
+ * The runtime never runs inside Electron's Node: Electron 42 is outside DSH's
+ * supported runtime fingerprints (decision D-011, risk R-37), so the sidecar
+ * starts DSH as an independent Node child process. This module resolves the
+ * environment the sidecar needs and refuses to enable the switch when the
+ * pieces are missing, so a packaged build falls back to the in-tree runtime
+ * instead of failing at startup.
+ */
+export type RuntimeEnvOptions = {
+  /** Electron `userData` directory; the isolated DSH home lives below it. */
+  userDataPath: string
+  /** Environment to read explicit overrides from (defaults to `process.env`). */
+  env?: NodeJS.ProcessEnv
+  /** Electron `process.resourcesPath`, where a bundled runtime would live. */
+  resourcesPath?: string
+  /** Electron's own executable; never usable as the DSH Node runtime. */
+  electronExecPath?: string
+  /** Injectable existence check for tests. */
+  exists?: (path: string) => boolean
+}
+
+export type RuntimeEnvResult = {
+  enabled: boolean
+  /** Entries to merge into the sidecar environment; empty when disabled. */
+  env: Record<string, string>
+  /** Why the switch stayed off; undefined when enabled. */
+  reason?: string
+}
+
+const BUNDLED_DSH_BIN = ["dsh", "lib", "bin.js"] as const
+const BUNDLED_NODE_BIN = ["node", "bin", "node"] as const
+
+export function resolveRuntimeEnv(options: RuntimeEnvOptions): RuntimeEnvResult {
+  const env = options.env ?? process.env
+  const exists = options.exists ?? existsSync
+
+  // The desktop app never switches backend implicitly: the switch is opt-in.
+  if (env.OPENCODE_RUNTIME !== "dsh") return { enabled: false, env: {}, reason: "OPENCODE_RUNTIME is not set to dsh" }
+
+  const dshBin = env.OPENCODE_RUNTIME_DSH_BIN ?? (options.resourcesPath ? join(options.resourcesPath, ...BUNDLED_DSH_BIN) : undefined)
+  if (!dshBin) return { enabled: false, env: {}, reason: "no DSH entry point (set OPENCODE_RUNTIME_DSH_BIN)" }
+  if (!env.OPENCODE_RUNTIME_DSH_BIN && !exists(dshBin)) {
+    return { enabled: false, env: {}, reason: `bundled DSH entry point is missing: ${dshBin}` }
+  }
+
+  // Electron's Node cannot host DSH; an explicit override wins, then a bundled
+  // Node, then whatever `node` resolves to on PATH (the runtime verifies the
+  // version before spawning).
+  const nodeBin =
+    env.OPENCODE_RUNTIME_NODE_BIN ??
+    env.OCTO_NODE_BIN ??
+    (options.resourcesPath && exists(join(options.resourcesPath, ...BUNDLED_NODE_BIN))
+      ? join(options.resourcesPath, ...BUNDLED_NODE_BIN)
+      : "node")
+  if (options.electronExecPath && nodeBin === options.electronExecPath) {
+    return { enabled: false, env: {}, reason: "the DSH Node runtime must not be Electron's own executable" }
+  }
+
+  const provider = env.OPENCODE_RUNTIME_PROVIDER
+  const model = env.OPENCODE_RUNTIME_MODEL
+  if (!provider || !model) {
+    return { enabled: false, env: {}, reason: "OPENCODE_RUNTIME_PROVIDER / OPENCODE_RUNTIME_MODEL are not set" }
+  }
+
+  return {
+    enabled: true,
+    env: {
+      OPENCODE_RUNTIME: "dsh",
+      OPENCODE_RUNTIME_DSH_BIN: dshBin,
+      // Isolated DSH home: never the user's real harness data directory.
+      OPENCODE_RUNTIME_DSH_HOME: env.OPENCODE_RUNTIME_DSH_HOME ?? join(options.userDataPath, "dsh"),
+      OPENCODE_RUNTIME_PROFILE: env.OPENCODE_RUNTIME_PROFILE ?? "octo",
+      OPENCODE_RUNTIME_NODE_BIN: nodeBin,
+      OPENCODE_RUNTIME_PROVIDER: provider,
+      OPENCODE_RUNTIME_MODEL: model,
+    },
+  }
+}

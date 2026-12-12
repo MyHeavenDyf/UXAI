@@ -1,0 +1,88 @@
+import { describe, expect, test } from "bun:test"
+import { join } from "node:path"
+
+import { resolveRuntimeEnv } from "./runtime-env"
+
+const base = {
+  userDataPath: "/data/octo",
+  resourcesPath: "/app/Resources",
+  electronExecPath: "/app/OctoAgent.app/Contents/MacOS/OctoAgent",
+  exists: (path: string) => path === join("/app/Resources", "dsh", "lib", "bin.js"),
+}
+
+const enabled = {
+  OPENCODE_RUNTIME: "dsh",
+  OPENCODE_RUNTIME_PROVIDER: "octo",
+  OPENCODE_RUNTIME_MODEL: "model",
+}
+
+describe("desktop runtime environment", () => {
+  test("stays off unless the switch is explicitly enabled", () => {
+    const result = resolveRuntimeEnv({ ...base, env: { OPENCODE_RUNTIME_PROVIDER: "octo" } })
+    expect(result.enabled).toBe(false)
+    expect(result.env).toEqual({})
+    expect(result.reason).toContain("OPENCODE_RUNTIME")
+  })
+
+  test("resolves the bundled runtime into an isolated DSH home", () => {
+    const result = resolveRuntimeEnv({ ...base, env: enabled })
+    expect(result.enabled).toBe(true)
+    expect(result.env).toEqual({
+      OPENCODE_RUNTIME: "dsh",
+      OPENCODE_RUNTIME_DSH_BIN: join("/app/Resources", "dsh", "lib", "bin.js"),
+      OPENCODE_RUNTIME_DSH_HOME: join("/data/octo", "dsh"),
+      OPENCODE_RUNTIME_PROFILE: "octo",
+      // No bundled Node in this fixture, so the runtime verifies PATH's node.
+      OPENCODE_RUNTIME_NODE_BIN: "node",
+      OPENCODE_RUNTIME_PROVIDER: "octo",
+      OPENCODE_RUNTIME_MODEL: "model",
+    })
+  })
+
+  test("prefers explicit overrides", () => {
+    const result = resolveRuntimeEnv({
+      ...base,
+      env: {
+        ...enabled,
+        OPENCODE_RUNTIME_DSH_BIN: "/custom/dsh/bin.js",
+        OPENCODE_RUNTIME_DSH_HOME: "/custom/home",
+        OPENCODE_RUNTIME_PROFILE: "custom",
+        OPENCODE_RUNTIME_NODE_BIN: "/usr/local/bin/node",
+      },
+    })
+    expect(result.env.OPENCODE_RUNTIME_DSH_BIN).toBe("/custom/dsh/bin.js")
+    expect(result.env.OPENCODE_RUNTIME_DSH_HOME).toBe("/custom/home")
+    expect(result.env.OPENCODE_RUNTIME_PROFILE).toBe("custom")
+    expect(result.env.OPENCODE_RUNTIME_NODE_BIN).toBe("/usr/local/bin/node")
+  })
+
+  test("uses a bundled Node when it exists", () => {
+    const result = resolveRuntimeEnv({
+      ...base,
+      exists: (path) => path === join("/app/Resources", "dsh", "lib", "bin.js") || path === join("/app/Resources", "node", "bin", "node"),
+      env: enabled,
+    })
+    expect(result.env.OPENCODE_RUNTIME_NODE_BIN).toBe(join("/app/Resources", "node", "bin", "node"))
+  })
+
+  test("refuses to run DSH on Electron's own executable", () => {
+    const result = resolveRuntimeEnv({
+      ...base,
+      env: { ...enabled, OPENCODE_RUNTIME_NODE_BIN: base.electronExecPath },
+    })
+    expect(result.enabled).toBe(false)
+    expect(result.reason).toContain("Electron")
+  })
+
+  test("stays off when the bundled runtime is missing", () => {
+    const result = resolveRuntimeEnv({ ...base, exists: () => false, env: enabled })
+    expect(result.enabled).toBe(false)
+    expect(result.reason).toContain("missing")
+  })
+
+  test("stays off without a provider and model", () => {
+    const result = resolveRuntimeEnv({ ...base, env: { OPENCODE_RUNTIME: "dsh" } })
+    expect(result.enabled).toBe(false)
+    expect(result.reason).toContain("PROVIDER")
+  })
+})

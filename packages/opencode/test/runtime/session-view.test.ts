@@ -49,6 +49,47 @@ describe("DSH event log → product message rows", () => {
     expect(info.modelID).toBe("m1")
   })
 
+  test("projects tool calls and results as tool parts", () => {
+    const rows = toWithParts(
+      [
+        events[1]!,
+        { type: "tool/call", seq: 4, time: 40, data: { callId: "c1", name: "bash", arguments: '{"command":"ls"}' } },
+        {
+          type: "tool/result",
+          seq: 5,
+          time: 50,
+          data: { message: { toolCallId: "c1", content: [{ type: "text", text: "file.txt" }] } },
+        },
+        { type: "tool/call", seq: 6, time: 60, data: { callId: "c2", name: "websearch", arguments: "not json" } },
+        {
+          type: "tool/result",
+          seq: 7,
+          time: 70,
+          data: { message: { toolCallId: "c2", isError: true, content: [{ type: "text", text: "boom" }] } },
+        },
+        { type: "tool/call", seq: 8, time: 80, data: { callId: "c3", name: "read", arguments: "{}" } },
+        events[2]!,
+      ],
+      "ses_view",
+      { directory: "/tmp/ws" },
+    )
+
+    expect(inspectMessages(rows).invalid).toEqual([])
+    const assistant = rows.at(-1)!
+    const tools = assistant.parts.filter((part) => part.type === "tool") as Array<{
+      callID: string
+      tool: string
+      state: { status: string; output?: string; error?: string; input: Record<string, unknown> }
+    }>
+    // Calls logged before the assistant message are attached to it, so the
+    // product renders the tool run inside the assistant turn.
+    expect(tools.map((part) => part.tool)).toEqual(["bash", "websearch", "read"])
+    expect(tools[0]?.state).toMatchObject({ status: "completed", output: "file.txt", input: { command: "ls" } })
+    expect(tools[1]?.state).toMatchObject({ status: "error", error: "boom", input: { raw: "not json" } })
+    // A call without a result is still running.
+    expect(tools[2]?.state.status).toBe("running")
+  })
+
   test("keeps the user turn when no request header was logged", () => {
     const rows = toWithParts([events[1]!], "ses_view")
     expect(rows).toHaveLength(1)
