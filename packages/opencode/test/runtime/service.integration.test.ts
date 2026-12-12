@@ -157,7 +157,7 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     expect(typeof info!.projectID).toBe("string")
     expect(info!.time.updated).toBeGreaterThan(0)
 
-    expect((await getRuntimeSessionInfo(mapping!.octoSessionID))?.id).toBe(mapping!.octoSessionID)
+    expect(String((await getRuntimeSessionInfo(mapping!.octoSessionID))?.id)).toBe(mapping!.octoSessionID)
 
     const messages = (await getRuntimeSessionMessages(mapping!.octoSessionID)) ?? []
     expect(messages.length).toBeGreaterThanOrEqual(2)
