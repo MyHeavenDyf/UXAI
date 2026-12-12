@@ -403,3 +403,9 @@
 - 附件条与预览弹窗按需读取引用，复用loadAttachmentURL取消/迟到保护与Object URL释放。乐观消息的UI附件解析也识别本地草稿引用，由App内容reader读取Blob，不请求后端解析本地引用。
 - App/UI类型检查通过，最新选择/组装/发送/HTTP客户端合跑通过，日志`/private/tmp/octo-binary-selection-regression.log`。真实IndexedDB刷新恢复已有浏览器测试；完整选择→预览→刷新→真实发送的浏览器组合验收仍需补齐。
 - 草稿Blob保留策略/自动清理和缺失附件更明确的UI提示仍待实现，不宣称P3/P5完整通过。
+
+## 第五十二轮：真实浏览器二进制草稿组合链路
+
+- 扩展Chrome测试：真实IndexedDB写入→页面刷新→JSON引用解析→Blob URL读取/撤销→实际attachmentUploader发送HTTP→取得asset引用→显式删除/缺失提示。临时HTTP服务验证session/directory及原始字节，不使用传输mock。
+- 浏览器1测试通过5断言，App类型检查通过；使用已缓存Bun1.3.13二进制执行draft-attachment-store.browser.test.ts。
+- 此fixture的三字节载荷用于验证二进制完整性，未验证图片解码；HTTP接收端为测试服务，未运行完整应用UI/实际附件后端或模型。完整选择/预览UI、真实后端和跨平台Gate仍未完成。
