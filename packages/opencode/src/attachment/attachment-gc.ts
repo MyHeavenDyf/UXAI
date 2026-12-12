@@ -1,4 +1,4 @@
-import { and, eq, lt, or, sql } from "drizzle-orm"
+import { and, eq, gt, lt, or, sql } from "drizzle-orm"
 import { Flock } from "@opencode-ai/core/util/flock"
 import { Database } from "../storage/db"
 import { PartTable } from "../session/session.sql"
@@ -65,16 +65,33 @@ export function createAttachmentGC(input: { root: string; graceMs?: number }) {
   const collect = (options: { dryRun?: boolean; now?: number } = {}) =>
     Flock.withLock(`attachment-gc:${Database.Path}`, async () => {
       const cutoff = (options.now ?? Date.now()) - (input.graceMs ?? 7 * 24 * 60 * 60 * 1000)
-      const rows = Database.use((db) =>
-        db
-          .select()
-          .from(AttachmentAssetTable)
-          .where(and(eq(AttachmentAssetTable.status, "ready"), lt(AttachmentAssetTable.updated_at, cutoff)))
-          .limit(100)
-          .all(),
-      )
+      function* rows() {
+        let cursor = ""
+        while (true) {
+          const page = Database.use((db) =>
+            db
+              .select()
+              .from(AttachmentAssetTable)
+              .where(
+                and(
+                  eq(AttachmentAssetTable.status, "ready"),
+                  lt(AttachmentAssetTable.updated_at, cutoff),
+                  gt(AttachmentAssetTable.id, cursor),
+                ),
+              )
+              .orderBy(AttachmentAssetTable.id)
+              .limit(100)
+              .all(),
+          )
+          if (!page.length) return
+          cursor = page[page.length - 1]!.id
+          yield* page
+          if (page.length < 100) return
+        }
+      }
       const candidates: string[] = []
-      for (const asset of rows) {
+      for (const asset of rows()) {
+        if (candidates.length >= 100) break
         const reserved = Database.transaction(
           (db) => {
             if (protectedAsset(asset.id, cutoff)) return false

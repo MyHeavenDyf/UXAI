@@ -241,3 +241,9 @@
 - 构建退出码0；内嵌前端32.80秒完成，生成dist/opencode-darwin-x64/bin/opencode并通过脚本的--version检查。原dist/node已放回原位置；没有受版本管理的源码变化。
 - 实际运行编译后程序的`attachment status`退出码0，在隔离目录完成数据库迁移并返回路径和空迁移状态，未使用用户历史库。日志`/private/tmp/octo-attachment-native-build.log`和`/private/tmp/octo-attachment-native-status.log`；隔离根路径记录在`/private/tmp/octo-native-attachment-root.txt`。
 - 此项证明macOS x64原生构建与维护命令启动；桌面封装、Windows/Linux运行、真实历史库升级与全量验收仍未完成。
+
+## 第二十六轮：GC扫描不被保留资产阻塞
+
+- 修复GC固定读取前100个旧资产导致后续孤儿永久无法进入候选的问题。现在按ID游标分块扫描，每页100行，单次最多处理100个可回收候选；保留原事务内预留、实际引用二次检查和隔离恢复机制。
+- 扩充真实数据库回归：101个较早且受Studio历史保护的资产排在无引用资产之前，确认受保护资产全部保留、后续孤儿仍被识别并隔离恢复。GC回归2通过0失败28断言；OpenCode类型检查通过。
+- 本轮扫描只处理已有元数据资产；无元数据Blob孤儿扫描与全量生命周期验收仍未完成。

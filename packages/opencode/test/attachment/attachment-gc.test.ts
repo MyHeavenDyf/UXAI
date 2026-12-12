@@ -57,10 +57,42 @@ test("GC checks actual Parts even with missing indexes and quarantines unreferen
             manager.ingestBytes(Buffer.from("GC orphan " + session.id), "application/octet-stream"),
           )
           const gc = createAttachmentGC({ root: attachmentRoot(), graceMs: 1 })
+          // More than a page of old, retained Studio assets must not hide later orphan candidates.
+          const retained = Array.from({ length: 101 }, (_, index) => `ast_${index.toString(16).padStart(64, "0")}`)
+          Database.use((db) =>
+            retained.forEach((id) => {
+              db.insert(AttachmentAssetTable)
+                .values({
+                  id,
+                  sha256: id.slice(4),
+                  mime: "application/octet-stream",
+                  size: 0,
+                  storage_key: `blobs/00/${id.slice(4)}`,
+                  extension: "bin",
+                  status: "ready",
+                  created_at: 0,
+                  updated_at: 0,
+                })
+                .run()
+              db.insert(StudioHistoryTable)
+                .values({
+                  id,
+                  session_id: session.id,
+                  directory: tmp.path,
+                  generation_id: session.id,
+                  media_index: 0,
+                  kind: "image",
+                  url: `asset://${id}`,
+                  created_at: 0,
+                })
+                .run()
+            }),
+          )
           const now = Date.now() + 100
           const candidates = yield* Effect.promise(() => gc.collect({ now }))
           expect(candidates).toContain(orphan.id)
           expect(candidates).not.toContain(active.assetID)
+          expect(candidates.some((id) => retained.includes(id))).toBe(false)
           yield* Effect.promise(() => gc.collect({ now, dryRun: false }))
           const store = createAttachmentStore({ root: attachmentRoot() })
           yield* Effect.promise(async () => {
@@ -111,6 +143,12 @@ test("GC checks actual Parts even with missing indexes and quarantines unreferen
               (yield* Effect.promise(() => manager.read({ assetID: asset.id, sessionID: session.id }))).bytes,
             ).toEqual(bytes)
           }
+          Database.use((db) =>
+            retained.forEach((id) => {
+              db.delete(StudioHistoryTable).where(eq(StudioHistoryTable.id, id)).run()
+              db.delete(AttachmentAssetTable).where(eq(AttachmentAssetTable.id, id)).run()
+            }),
+          )
           yield* sessions.remove(session.id)
         }).pipe(Effect.provide(Session.defaultLayer)),
       ),
