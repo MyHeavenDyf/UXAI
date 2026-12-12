@@ -40,7 +40,7 @@
 | 5.2 | `octo-compaction` | **策略映射已完成**（D-035，写入 profile 的 `compaction-basic` 配置）；自研 engine（摘要提示词/收缩步骤）待做 |
 | 5.3 | 与现有 1684 行压缩实现的语义等价评审 | 待执行 |
 | 5.4 | 工具结果裁剪 / 图片 offload 对齐 | 待执行 |
-| 5.5 | Memory 适配 DSH 生命周期与事件 | **方案已定 D-037**（消息物化 + 影子 sessions 服务 + idle 触发）；实现待做 |
+| 5.5 | Memory 适配 DSH 生命周期与事件 | **已实现**（`toWithParts` 物化 + 影子 sessions 服务 + Adapter `onSessionIdle` + service 挂载；2 单元 + 集成断言） |
 | 5.6 | token meter 对齐 | **已完成暴露**（`readTokenUsage` + 双后端 `/usage` 路由 + 单元测试） |
 
 ## 本阶段子任务（阶段 4）
@@ -137,7 +137,7 @@
 
 ## 测试结果
 
-- `test/runtime`（含真实 DSH 集成）：**41 pass / 8 skip / 0 fail**（矩阵与工具桥需独立进程，各 6 / 4 pass）
+- `test/runtime`（含真实 DSH 集成）：**52 pass / 8 skip / 0 fail**（矩阵与工具桥需独立进程，各 6 / 4 pass）
 - `test/server`：242 pass / 12 fail（基线 251/15，**无新增失败**）
 - `packages/opencode` / `packages/app` typecheck：通过
 

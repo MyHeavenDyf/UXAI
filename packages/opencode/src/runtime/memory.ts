@@ -1,0 +1,152 @@
+import { Effect } from "effect"
+import { Flag } from "@opencode-ai/core/flag/flag"
+import { Agent } from "@/agent/agent"
+import { Config } from "@/config/config"
+import { AppRuntime } from "@/effect/app-runtime"
+import { extract, type ExtractResult } from "@/memory/extract"
+import { MemoryStore } from "@/memory/store"
+import * as Persist from "@/memory/persist"
+import { WithInstance } from "@/project/with-instance"
+import { Provider } from "@/provider/provider"
+import { LLM } from "@/session/llm"
+import type { MessageV2 } from "@/session/message-v2"
+import type { ControlPlane } from "./control"
+
+type DshEvent = { type?: string; seq?: number; time?: number; data?: Record<string, unknown> }
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {}
+}
+
+function textBlocks(content: unknown, sessionID: string, messageID: string, time: number) {
+  if (!Array.isArray(content)) return []
+  const parts: MessageV2.Part[] = []
+  let index = 0
+  for (const raw of content) {
+    const block = asRecord(raw)
+    if (block.type !== "text" && block.type !== "reasoning") continue
+    parts.push({
+      id: `${messageID}_p${index++}`,
+      sessionID,
+      messageID,
+      type: block.type === "reasoning" ? "reasoning" : "text",
+      text: String(block.text ?? ""),
+      time: { start: time, end: time },
+    } as unknown as MessageV2.Part)
+  }
+  return parts
+}
+
+/**
+ * Materialize a DSH event log into OctoAgent `MessageV2.WithParts` rows.
+ *
+ * Memory extraction reads OctoAgent messages through `Session.messages`, so a
+ * DSH session has to be projected into that shape before the existing extractor
+ * can consume it (decision D-037).
+ */
+export function toWithParts(events: readonly unknown[], sessionID: string): MessageV2.WithParts[] {
+  const out: MessageV2.WithParts[] = []
+  let providerID = "unknown"
+  let modelID = "unknown"
+
+  for (const raw of events) {
+    const event = raw as DshEvent
+    const data = asRecord(event.data)
+    const time = typeof event.time === "number" ? event.time : Date.now()
+
+    if (event.type === "request/header") {
+      const config = asRecord(asRecord(data.header).config)
+      if (typeof config.provider === "string") providerID = config.provider
+      if (typeof config.model === "string") modelID = config.model
+      continue
+    }
+
+    if (event.type === "user/message") {
+      const id = String(data.id ?? `user_${event.seq ?? out.length}`)
+      out.push({
+        info: {
+          id,
+          sessionID,
+          role: "user",
+          time: { created: time },
+          agent: "memory",
+          model: { providerID, modelID },
+        } as unknown as MessageV2.Info,
+        parts: textBlocks(data.content, sessionID, id, time),
+      })
+      continue
+    }
+
+    if (event.type === "assistant/message") {
+      const message = asRecord(data.message)
+      const id = String(message.id ?? `assistant_${event.seq ?? out.length}`)
+      const source = asRecord(message.source)
+      out.push({
+        info: {
+          id,
+          sessionID,
+          role: "assistant",
+          time: { created: time, completed: time },
+          providerID: typeof source.provider === "string" ? source.provider : providerID,
+          modelID: typeof source.model === "string" ? source.model : modelID,
+        } as unknown as MessageV2.Info,
+        parts: textBlocks(message.content, sessionID, id, time),
+      })
+    }
+  }
+
+  return out
+}
+
+/**
+ * Run OctoAgent's memory extraction for a DSH session.
+ *
+ * The extractor keeps its own guards (`OCTO_DISABLE_MEMORY`, config switch) and
+ * cursor semantics; only the message source is replaced by a shadow service
+ * backed by the DSH event log.
+ */
+export async function extractForRuntimeSession(input: {
+  control: ControlPlane
+  dshSessionID: string
+  directory: string
+}): Promise<ExtractResult | { outcome: "disabled" }> {
+  if (Flag.OCTO_DISABLE_MEMORY) return { outcome: "disabled" }
+
+  const page = await input.control.events(input.dshSessionID, 0, 100_000)
+  const messages = toWithParts(page.events, input.dshSessionID)
+  if (messages.length < 2) return { parsed: 0, applied: 0, outcome: "no-messages" }
+
+  return WithInstance.provide({
+    directory: input.directory,
+    fn: () =>
+      AppRuntime.runPromise(
+        Effect.gen(function* () {
+          const agents = yield* Agent.Service
+          const provider = yield* Provider.Service
+          const llm = yield* LLM.Service
+          const config = yield* Config.Service
+          const cfg = yield* config.get()
+          if (MemoryStore.disabled(cfg.memory)) return { parsed: 0, applied: 0, outcome: "disabled" } as ExtractResult
+
+          const shadowSessions = {
+            messages: (_input: { sessionID: string }) => Effect.succeed(messages),
+          }
+
+          return yield* extract({
+            sessionID: input.dshSessionID,
+            scopeID: Persist.scopeID(input.directory),
+            agent: agents,
+            provider,
+            llm,
+            sessions: shadowSessions as never,
+            memoryModel: cfg.memory?.model,
+            batchTokens: cfg.memory?.batch_tokens,
+            personalEnabled: !MemoryStore.personalDisabled(cfg.memory),
+            commitGuard: () => !Flag.OCTO_DISABLE_MEMORY,
+            configGuard: () => !Flag.OCTO_DISABLE_MEMORY,
+            personalGuard: () => !Flag.OCTO_DISABLE_MEMORY,
+          })
+        }),
+      ),
+  })
+}

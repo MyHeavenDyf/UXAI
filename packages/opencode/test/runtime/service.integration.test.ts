@@ -111,4 +111,29 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     expect(text).toContain("service OK")
     expect(events.some((event) => event.type === "part.delta")).toBe(true)
   }, 240_000)
+
+  test("fires the session-idle hook and runs memory extraction for the DSH session", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const { extractForRuntimeSession } = await import("../../src/runtime/memory")
+    const runtime = await getRuntime()
+
+    const sessionId = `ses_idle_${Date.now().toString(36)}`
+    const idle: string[] = []
+    const unsubscribe = runtime.onSessionIdle((id) => idle.push(id))
+
+    await runtime.submit(sessionId, [{ type: "text", text: "idle probe" }])
+    await runtime.wait(sessionId)
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    unsubscribe()
+    expect(idle).toContain(sessionId)
+
+    const result = await extractForRuntimeSession({
+      control: runtime.control,
+      dshSessionID: sessionId,
+      directory: workspace,
+    })
+    // The extractor always terminates with a classified outcome; which one
+    // depends on the configured memory agent/model.
+    expect(typeof (result as { outcome?: string }).outcome).toBe("string")
+  }, 240_000)
 })

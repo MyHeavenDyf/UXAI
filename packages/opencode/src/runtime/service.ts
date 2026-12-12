@@ -3,6 +3,8 @@ import { Flag } from "@opencode-ai/core/flag/flag"
 import { AgentRuntime } from "./adapter"
 import { startModelBridge, type ModelBridge } from "./model-bridge"
 import { startToolBridge, type ToolBridge } from "./tool-bridge"
+import { extractForRuntimeSession } from "./memory"
+import { RuntimeSessionMap } from "./session-map"
 import { ensureProfile } from "./profile"
 
 export type RuntimeStatus = {
@@ -111,6 +113,18 @@ export async function getRuntime(): Promise<AgentRuntime> {
           OCTO_TOOL_BRIDGE_TOKEN: bridgeToken,
         },
       })
+      // Memory adaptation (D-037): extract on DSH session idle, using the
+      // shadow mapping for the OctoAgent directory and the event log for
+      // messages. Failures stay silent, matching the in-tree worker.
+      started.onSessionIdle((sessionID) => {
+        const mapping = RuntimeSessionMap.get(sessionID)
+        void extractForRuntimeSession({
+          control: started.control,
+          dshSessionID: sessionID,
+          directory: mapping?.directory ?? directory,
+        }).catch(() => {})
+      })
+
       runtime = started
       lastError = undefined
       return started

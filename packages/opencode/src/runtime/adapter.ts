@@ -53,6 +53,7 @@ export class AgentRuntime {
   /** Control-plane client (loopback HTTP) for migrations, listing and replay. */
   readonly control: ControlPlane
   private readonly listeners = new Map<string, Set<(event: RuntimeEvent) => void>>()
+  private readonly idleHandlers = new Set<(sessionId: string) => void>()
   private streamAbort: AbortController | undefined
   private streamTask: Promise<void> | undefined
 
@@ -191,6 +192,12 @@ export class AgentRuntime {
     }
   }
 
+  /** Observe every session transitioning to idle (used by memory extraction). */
+  onSessionIdle(handler: (sessionId: string) => void): Unsubscribe {
+    this.idleHandlers.add(handler)
+    return () => this.idleHandlers.delete(handler)
+  }
+
   subscribe(sessionId: string, listener: (event: RuntimeEvent) => void): Unsubscribe {
     const set = this.listeners.get(sessionId) ?? new Set()
     set.add(listener)
@@ -219,6 +226,15 @@ export class AgentRuntime {
     if (method === "session.status") {
       const event = fromStatusNotification(params)
       this.emit(event.sessionId, event)
+      if (event.type === "session.status" && event.status === "idle") {
+        for (const handler of this.idleHandlers) {
+          try {
+            handler(event.sessionId)
+          } catch {
+            // an idle observer must never break the runtime stream
+          }
+        }
+      }
       return
     }
     if (method !== "session.event") return
