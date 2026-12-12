@@ -137,6 +137,8 @@ export function createAttachmentMigration(input: { root: string; maxBytes?: numb
           { behavior: "immediate" },
         )
       } catch (error) {
+        // Shutdown is resumable work, not a corrupt attachment. Keep pending and the old cursor.
+        if (signal?.aborted) throw error
         Database.use((db) =>
           db
             .update(AttachmentMigrationTable)

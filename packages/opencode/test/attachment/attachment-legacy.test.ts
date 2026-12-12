@@ -12,6 +12,80 @@ import { AttachmentMigrationTable } from "../../src/attachment/attachment-migrat
 import { createAttachmentMigration } from "../../src/attachment/attachment-migration"
 import { createAttachmentStore, attachmentStorageKey } from "../../src/attachment/attachment-store"
 import { pathToFileURL } from "node:url"
+import { Flock } from "@opencode-ai/core/util/flock"
+import { testEffect } from "../lib/effect"
+import { TestInstance } from "../fixture/fixture"
+
+const it = testEffect(Session.defaultLayer)
+
+it.instance("interrupted pending migration resumes automatically without marking the attachment failed", () =>
+  Effect.gen(function* () {
+    const directory = (yield* TestInstance).directory
+    const sessions = yield* Session.Service
+    const session = yield* sessions.create({})
+    const messageID = MessageID.ascending()
+    yield* sessions.updateMessage({
+      id: messageID,
+      sessionID: session.id,
+      role: "user",
+      time: { created: 1 },
+      agent: "test",
+      model: { modelID: ModelID.make("test"), providerID: ProviderID.make("test") },
+    })
+    const partID = PartID.ascending()
+    const original = { type: "file" as const, mime: "text/plain", url: "data:text/plain;base64,aGVsbG8=" }
+    Database.use((db) =>
+      db
+        .insert(PartTable)
+        .values({
+          id: partID,
+          session_id: session.id,
+          message_id: messageID,
+          data: original,
+          time_created: 1,
+          time_updated: 1,
+        })
+        .run(),
+    )
+    yield* Effect.promise(async () => {
+      const migration = createAttachmentMigration({ root: directory + "/assets" })
+      const cursor = migration.state().cursor
+      const entered = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      // Hold the real upload/GC lock to interrupt deterministically after original JSON is saved.
+      const blocker = Flock.withLock(`attachment-gc:${Database.Path}`, async () => {
+        entered.resolve()
+        await release.promise
+      })
+      await entered.promise
+      const abort = new AbortController()
+      const running = migration.runBatch(session.id, abort.signal)
+      const record = () =>
+        Database.use((db) =>
+          db.select().from(AttachmentMigrationTable).where(eq(AttachmentMigrationTable.part_id, partID)).get(),
+        )
+      try {
+        for (let attempt = 0; attempt < 100 && !record(); attempt++) await Bun.sleep(10)
+        expect(record()?.status).toBe("pending")
+        abort.abort(new Error("test instance shutdown"))
+      } finally {
+        release.resolve()
+        await blocker
+      }
+      await expect(running).rejects.toThrow("test instance shutdown")
+      expect(record()?.status).toBe("pending")
+      expect(record()?.error).toBeNull()
+      expect(migration.state().cursor).toBe(cursor)
+      expect(Database.use((db) => db.select().from(PartTable).where(eq(PartTable.id, partID)).get())?.data).toEqual(
+        original,
+      )
+      const restarted = createAttachmentMigration({ root: directory + "/assets" })
+      expect((await restarted.runBatch(session.id)).processed).toBe(1)
+      expect(record()?.status).toBe("migrated")
+    })
+    yield* sessions.remove(session.id)
+  }),
+)
 
 test("legacy batches persist progress, isolate failures, resume, and roll back exact original JSON", async () => {
   await using tmp = await tmpdir({ git: true })
