@@ -405,6 +405,30 @@
 - 证据：`packages/octo-runtime/index.js`；`packages/opencode/src/runtime/{transport,control,process,adapter,events}.ts`；`packages/opencode/test/runtime/{events,transport,integration}.test.ts`；实测输出「16 pass / 0 fail（含 5 个集成测试）」与「无 DSH 时 11 pass / 7 skip」。
 - 状态：已定（阶段 2 自主确认，2026-12-12）。
 
+### D-027 工具策略：先用 DSH 内置工具，OctoAgent 专有工具走「工具桥」增量接入
+
+- 背景：阶段 3 需要恢复完整 Agent 执行能力。DSH `sdk` profile 实测提供 **30 个工具**（`request/header.tools`，S1-A）：`ask_user_question, bash, create_goal, edit, get_goal, glob, grep, job_kill, job_list, job_output, list_agents, plugin_manager, present, read, read_image, schedule_create, schedule_edit, schedule_list, schedule_view, send_message, skill, subagent, subagent_fork, todo_write, update_goal, wait_agent, web_fetch, workflow, working_directory, write`。OctoAgent 现有内置工具（`packages/opencode/src/tool/`）：`apply_patch, edit, extract_document, get_session_identity, glob, grep, insight_report_search, internel_image_generate, internel_style_template, invalid, jimeng_image_generate, knowledge_search, lsp, mcp-exa, plan, question, read, shell, skill, task, todo, tool-search, webfetch, websearch, write, load_components_docs`（另有插件工具与 MCP 工具）。
+- 对照结论：
+
+  | 类别 | 工具 | 处置 |
+  |---|---|---|
+  | 直接等价 | `read` `write` `edit` `glob` `grep` `bash`(shell) `web_fetch`(webfetch) `skill` `todo_write`(todo) `ask_user_question`(question) `subagent`(task) `working_directory` | 用 DSH 内置 |
+  | DSH 独有能力 | `create_goal/get_goal/update_goal` `job_*` `schedule_*` `list_agents/send_message/wait_agent` `subagent_fork` `present` `workflow` `plugin_manager` `read_image` | 直接启用（阶段 7 评估 Agent Teams / 长程任务） |
+  | OctoAgent 专有（DSH 无等价） | `apply_patch` `lsp` `websearch` `plan` `tool-search`（渐进披露）`knowledge_search` `insight_report_search` `extract_document` `get_session_identity` `jimeng_image_generate` `internel_image_generate` `internel_style_template` `load_components_docs` `mcp-exa` `invalid` | **工具桥**（见下） |
+
+- 结论：
+  1. **阶段 3 先以 DSH 内置工具 + 模型桥**跑通完整 Agent 执行（读/写/改/搜索/执行/子代理/技能/待办/提问）。
+  2. OctoAgent 专有工具通过**工具桥**增量接入：DSH 插件用 `ctx.tools` 注册代理工具，执行时回调 OctoAgent 侧的 loopback HTTP（与模型桥同构），由 OctoAgent 用现有 `ToolRegistry` 执行。**不在 DSH 进程内重写这些工具**（它们依赖 Bun、SQLite、实例配置与权限体系）。
+  3. `tool-search`（渐进披露）在 DSH 无等价（`ToolSchema.deferLoading` 是 DSH 侧概念，需评估是否可复用）。
+- 理由：先让 runtime 可用、可验证，再按工具价值增量接入；避免在 DSH 进程内复制一套依赖 Bun 的工具栈。
+- 影响：
+  - 阶段 3 验收以「DSH 内置工具 + 模型桥可完成真实任务」为准；专有工具缺口进入阶段 6 的工具桥任务清单。
+  - 工具桥需要：DSH 侧 `ctx.tools` 注册（名称/描述/JSON Schema 来自 OctoAgent 的工具定义）、OctoAgent 侧 `/runtime/tool/list` 与 `/runtime/tool/execute`、审批与权限语义对齐（DSH 审批只有 `allowed-once/rejected/cancelled`，OctoAgent 有 ruleset + always）、工具结果裁剪与 `toolResultPruner`。
+  - **权限模型差异**必须在阶段 6 统一：OctoAgent 的 `Permission.Ruleset` 与 DSH 的 `permission-presets` + `approval/policy` 不是同一套语义。
+- 复审条件：DSH 提供官方的「外部工具注册」扩展点（可省掉自建工具桥）；或专有工具在 DSH 侧重写成本低于桥接。
+- 证据：S1-A `request/header.tools`（30 个工具名）；`packages/opencode/src/tool/` 目录清单与 `src/tool/registry.ts:1-60` 的导入；`docs/goal/deepseek-harness-migration/SPIKES.md` S1/S3。
+- 状态：已定（阶段 3 自主确认，2026-12-12）。
+
 ---
 
 ## 待决策
