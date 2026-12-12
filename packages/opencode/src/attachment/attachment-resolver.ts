@@ -30,10 +30,8 @@ export async function ingestAttachmentEvent<T>(type: string, data: T): Promise<T
       ...event.part,
       state: {
         ...event.part.state,
-        attachments: await Promise.all(
-          event.part.state.attachments.map((part) =>
-            ingestFilePart(manager, { ...part, sessionID: event.part.sessionID }),
-          ),
+        attachments: await Array.fromAsync(event.part.state.attachments, (part) =>
+          ingestFilePart(manager, { ...part, sessionID: event.part.sessionID }),
         ),
       },
     },
@@ -77,5 +75,9 @@ export async function resolveModelFilePart(
   const assetID = part.assetID ?? part.url.slice("asset://".length)
   if (part.url !== `asset://${assetID}`) throw new Error("Attachment reference mismatch")
   const result = await manager.read({ assetID, sessionID: part.sessionID })
-  return { ...part, mime: result.asset.mime, url: `data:${result.asset.mime};base64,${result.bytes.toString("base64")}` }
+  return {
+    ...part,
+    mime: result.asset.mime,
+    url: `data:${result.asset.mime};base64,${result.bytes.toString("base64")}`,
+  }
 }

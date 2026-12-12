@@ -15,6 +15,7 @@ import { pathToFileURL } from "node:url"
 import { Flock } from "@opencode-ai/core/util/flock"
 import { testEffect } from "../lib/effect"
 import { TestInstance } from "../fixture/fixture"
+import { MessageV2 } from "../../src/session/message-v2"
 
 const it = testEffect(Session.defaultLayer)
 
@@ -231,6 +232,48 @@ test("legacy batches persist progress, isolate failures, resume, and roll back e
             Database.use((db) => db.select().from(PartTable).where(eq(PartTable.id, large[1]!)).get())?.data,
           ).toMatchObject({ type: "file", url: pathToFileURL(tmp.path + `/${large[1]}.bin`).href })
           expect((yield* Effect.promise(() => resumed.runBatch(session.id))).processed).toBe(1)
+          const toolID = PartID.ascending()
+          Database.use((db) =>
+            db
+              .insert(PartTable)
+              .values({
+                id: toolID,
+                session_id: session.id,
+                message_id: messageID,
+                time_created: 1,
+                time_updated: 1,
+                data: {
+                  type: "tool",
+                  tool: "fixture",
+                  callID: "migration-tool",
+                  state: {
+                    status: "completed",
+                    input: {},
+                    output: "media",
+                    title: "media",
+                    metadata: {},
+                    time: { start: 1, end: 2 },
+                    attachments: large.map((id, index) => ({
+                      type: "file",
+                      id: PartID.ascending(),
+                      sessionID: session.id,
+                      messageID,
+                      mime: "application/octet-stream",
+                      filename: `${index}.bin`,
+                      url: pathToFileURL(tmp.path + `/${id}.bin`).href,
+                    })),
+                  },
+                } as typeof PartTable.$inferInsert.data,
+              })
+              .run(),
+          )
+          expect((yield* Effect.promise(() => resumed.runBatch(session.id))).processed).toBe(1)
+          const migratedTool = Database.use((db) => db.select().from(PartTable).where(eq(PartTable.id, toolID)).get())!
+          expect(JSON.stringify(migratedTool.data)).not.toContain("file:")
+          expect(JSON.stringify(migratedTool.data)).toContain("asset://")
+          const tool = MessageV2.Part.zod.parse({ ...migratedTool.data, id: toolID, sessionID: session.id, messageID })
+          if (tool.type !== "tool" || tool.state.status !== "completed") throw new Error("Tool not migrated")
+          expect(tool.state.attachments?.map((file) => file.filename)).toEqual(["0.bin", "1.bin"])
           yield* sessions.remove(session.id)
         }).pipe(Effect.provide(Session.defaultLayer)),
       ),

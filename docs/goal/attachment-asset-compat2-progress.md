@@ -433,3 +433,9 @@
 - Chrome测试实际构造100MiB File并提交IndexedDB，刷新页面后分块读取全部字节并核验内容，显式删除后验证不存在；草稿引用JSON仅42字节。
 - Chrome158.0.8127.108单次样本：写入99.6ms，恢复/全量核对/删除931.8ms。浏览器组合测试1通过7断言；App类型检查通过，日志`/private/tmp/octo-browser-draft-100mib.log`。详细范围见性能报告。
 - 不把单样本当P95，不把分块读取当峰值内存测量；真实后端大文件上传、完整UI和跨平台Gate仍未完成。
+
+## 第五十七轮：多附件Tool入库顺序与迁移内存
+
+- 历史Tool附件及新Tool附件由Promise.all改为Array.fromAsync逐项入库，避免同一Tool的多个大文件同时读取和复制；保持附件顺序。迁移每份附件前检查AbortSignal。
+- 增加包含两份17MiB本地附件的真实Tool Part迁移，验证URL全部转资产、文件名顺序保留，并通过真实Part.zod Schema。迁移/Manager合跑5通过0失败56断言，日志`/private/tmp/octo-tool-attachment-final.log`，OpenCode类型检查通过。
+- 首次校验测试误用Effect Schema的parse方法，按现有zod桥接修正并重跑；未删除Schema断言。该项减少并发解码，不代表已测出进程内存峰值或全部性能Gate通过。

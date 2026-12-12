@@ -106,15 +106,14 @@ export function createAttachmentMigration(input: { root: string; maxBytes?: numb
                   ...part,
                   state: {
                     ...part.state,
-                    attachments: await Promise.all(
-                      (part.state.attachments ?? []).map((file) =>
-                        ingestFilePart(
-                          manager,
-                          { ...file, sessionID: row.session_id, messageID: row.message_id },
-                          { localFiles: true },
-                        ),
-                      ),
-                    ),
+                    attachments: await Array.fromAsync(part.state.attachments ?? [], (file) => {
+                      signal?.throwIfAborted()
+                      return ingestFilePart(
+                        manager,
+                        { ...file, sessionID: row.session_id, messageID: row.message_id },
+                        { localFiles: true },
+                      )
+                    }),
                   },
                 }
               : part
