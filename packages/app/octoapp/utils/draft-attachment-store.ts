@@ -1,0 +1,38 @@
+/** Blob persistence is separate from prompt JSON, so drafts do not embed binary Base64. */
+export function createDraftAttachmentStore(name = "octo-draft-attachments") {
+  const run = async (mode: IDBTransactionMode, action: (store: IDBObjectStore) => IDBRequest) => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open(name, 1)
+      request.onupgradeneeded = () => request.result.createObjectStore("files")
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    try {
+      return await new Promise<unknown>((resolve, reject) => {
+        const transaction = db.transaction("files", mode)
+        const request = action(transaction.objectStore("files"))
+        // Resolve only after commit, not after the request alone has succeeded.
+        transaction.oncomplete = () => resolve(request.result)
+        transaction.onabort = () => reject(transaction.error ?? new Error("Draft attachment transaction aborted"))
+        transaction.onerror = () => reject(transaction.error ?? request.error)
+      })
+    } finally {
+      db.close()
+    }
+  }
+  return {
+    async put(id: string, file: Blob) {
+      if (!id || file.size > 100 * 1024 * 1024) throw new Error("Invalid draft attachment")
+      await run("readwrite", (store) => store.put(file, id))
+    },
+    async get(id: string) {
+      const value = await run("readonly", (store) => store.get(id))
+      if (value === undefined) return
+      if (!(value instanceof Blob)) throw new Error("Invalid stored draft attachment")
+      return value
+    },
+    async remove(id: string) {
+      await run("readwrite", (store) => store.delete(id))
+    },
+  }
+}

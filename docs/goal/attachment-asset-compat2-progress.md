@@ -382,3 +382,9 @@
 - 核对prompt持久化实现后确认不能直接将Data URL替换为临时Blob URL：刷新会失效，必须同时设计二进制草稿存储与恢复。该迁移尚未实现，不能宣称选择阶段内存改造完成。
 - attachmentMime入口先拒绝超过100MiB的File，再进行MIME分类/抽样，避免超限图片/PDF直接进入FileReader构建Base64。沿用现有选择失败提示。
 - 使用小文件并覆盖size元数据验证图片/PDF/通用二进制/文本四类超限均在slice前拒绝，精确边界仍可通过；此fixture用于逻辑边界，不作为真实100MiB内存性能证据。选择组8通过0失败13断言，App类型检查通过。
+
+## 第四十九轮：二进制草稿持久化基础
+
+- 新增独立IndexedDB Blob存储put/get/remove，prompt JSON可仅保存引用；写入等待事务complete后返回，出错/abort拒绝，操作结束关闭数据库。输入限制100MiB，读取检查Blob类型。
+- 独立无头Chrome、临时HTTP源的真实IndexedDB测试验证二进制字节/MIME在页面刷新后保持一致，并验证显式删除。1通过0失败，App类型检查通过；运行命令在app包：`bunx --bun bun@1.3.13 test ./octoapp/utils/draft-attachment-store.browser.test.ts`。该测试要求已安装Chrome及本地监听能力，不代表其他平台已运行。
+- 存储尚未接入选择/预览/发送及历史草稿恢复，当前界面仍为Data URL；后续需完成引用生命周期、失败占位及清理，不宣称选择阶段改造完成。
