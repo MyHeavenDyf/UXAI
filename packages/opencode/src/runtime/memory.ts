@@ -26,7 +26,7 @@ function textBlocks(content: unknown, sessionID: string, messageID: string, time
     const block = asRecord(raw)
     if (block.type !== "text" && block.type !== "reasoning") continue
     parts.push({
-      id: `${messageID}_p${index++}`,
+      id: `prt_${messageID}_${index++}`,
       sessionID,
       messageID,
       type: block.type === "reasoning" ? "reasoning" : "text",
@@ -37,17 +37,31 @@ function textBlocks(content: unknown, sessionID: string, messageID: string, time
   return parts
 }
 
+/** DSH message ids are free-form; the product contract expects OctoAgent's `msg_` prefix. */
+function messageIDOf(raw: unknown, fallback: string) {
+  const id = typeof raw === "string" && raw.length > 0 ? raw : fallback
+  return id.startsWith("msg") ? id : `msg_${id}`
+}
+
 /**
  * Materialize a DSH event log into OctoAgent `MessageV2.WithParts` rows.
  *
- * Memory extraction reads OctoAgent messages through `Session.messages`, so a
- * DSH session has to be projected into that shape before the existing extractor
- * can consume it (decision D-037).
+ * Memory extraction reads OctoAgent messages through `Session.messages`, and
+ * the product reads them through `GET /session/:id/message` (phase 8.4), so a
+ * DSH session has to be projected into rows that satisfy the `MessageV2`
+ * schema — including the assistant-only fields (`parentID`, `path`, `cost`,
+ * `tokens`) the DSH log does not carry.
  */
-export function toWithParts(events: readonly unknown[], sessionID: string): MessageV2.WithParts[] {
+export function toWithParts(
+  events: readonly unknown[],
+  sessionID: string,
+  options: { directory?: string } = {},
+): MessageV2.WithParts[] {
   const out: MessageV2.WithParts[] = []
+  const directory = options.directory ?? process.cwd()
   let providerID = "unknown"
   let modelID = "unknown"
+  let parentID = messageIDOf(undefined, "dsh_root")
 
   for (const raw of events) {
     const event = raw as DshEvent
@@ -62,14 +76,15 @@ export function toWithParts(events: readonly unknown[], sessionID: string): Mess
     }
 
     if (event.type === "user/message") {
-      const id = String(data.id ?? `user_${event.seq ?? out.length}`)
+      const id = messageIDOf(data.id, `user_${event.seq ?? out.length}`)
+      parentID = id
       out.push({
         info: {
           id,
           sessionID,
           role: "user",
           time: { created: time },
-          agent: "memory",
+          agent: "runtime",
           model: { providerID, modelID },
         } as unknown as MessageV2.Info,
         parts: textBlocks(data.content, sessionID, id, time),
@@ -79,7 +94,7 @@ export function toWithParts(events: readonly unknown[], sessionID: string): Mess
 
     if (event.type === "assistant/message") {
       const message = asRecord(data.message)
-      const id = String(message.id ?? `assistant_${event.seq ?? out.length}`)
+      const id = messageIDOf(message.id, `assistant_${event.seq ?? out.length}`)
       const source = asRecord(message.source)
       out.push({
         info: {
@@ -87,8 +102,16 @@ export function toWithParts(events: readonly unknown[], sessionID: string): Mess
           sessionID,
           role: "assistant",
           time: { created: time, completed: time },
+          parentID,
           providerID: typeof source.provider === "string" ? source.provider : providerID,
           modelID: typeof source.model === "string" ? source.model : modelID,
+          // DSH carries no equivalent of these fields; the projection fills the
+          // schema-required ones with neutral values.
+          mode: "dsh",
+          agent: "runtime",
+          path: { cwd: directory, root: directory },
+          cost: 0,
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
         } as unknown as MessageV2.Info,
         parts: textBlocks(message.content, sessionID, id, time),
       })

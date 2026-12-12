@@ -133,6 +133,46 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     expect(injected).toContain("octo-demo")
   }, 240_000)
 
+  test("surfaces DSH sessions in the product session list and message view", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const { listRuntimeSessionInfos, getRuntimeSessionInfo, getRuntimeSessionMessages, mergeRuntimeSessions } =
+      await import("../../src/runtime/session-view")
+    const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
+    const { inspectMessages } = await import("../../src/server/routes/instance/message-inspect")
+    const runtime = await getRuntime()
+
+    const dshSessionID = `ses_view_${Date.now().toString(36)}`
+    await runtime.submit(dshSessionID, [{ type: "text", text: "view probe" }])
+    await runtime.wait(dshSessionID)
+
+    const infos = await listRuntimeSessionInfos()
+    const mapping = RuntimeSessionMap.get(dshSessionID)
+    expect(mapping).toBeDefined()
+    const info = infos.find((entry) => entry.id === mapping!.octoSessionID)
+    expect(info).toBeDefined()
+    // The product sees an ordinary session row: OctoAgent id format, project,
+    // directory and timestamps.
+    expect(info!.id.startsWith("ses")).toBe(true)
+    expect(typeof info!.title).toBe("string")
+    expect(typeof info!.projectID).toBe("string")
+    expect(info!.time.updated).toBeGreaterThan(0)
+
+    expect((await getRuntimeSessionInfo(mapping!.octoSessionID))?.id).toBe(mapping!.octoSessionID)
+
+    const messages = (await getRuntimeSessionMessages(mapping!.octoSessionID)) ?? []
+    expect(messages.length).toBeGreaterThanOrEqual(2)
+    expect(inspectMessages(messages).invalid).toEqual([])
+    const text = messages.flatMap((message) => message.parts.map((part) => ("text" in part ? part.text : ""))).join("\n")
+    expect(text).toContain("view probe")
+    expect(text).toContain("service OK")
+
+    // Merging with the in-tree list keeps both and never duplicates a session.
+    const inTree = [{ id: mapping!.octoSessionID, time: { updated: 1 } }]
+    const merged = await mergeRuntimeSessions(inTree)
+    expect(merged.filter((entry) => entry.id === mapping!.octoSessionID)).toHaveLength(1)
+    expect(merged.length).toBe(infos.length)
+  }, 240_000)
+
   test("exposes the OctoAgent agent catalog for delegation", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
     const runtime = await getRuntime()

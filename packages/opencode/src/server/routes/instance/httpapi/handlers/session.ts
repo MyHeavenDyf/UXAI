@@ -53,6 +53,8 @@ import {
   UpdatePayload,
 } from "../groups/session"
 import { inspectMessages, invalidMessagesHeaders } from "../../message-inspect"
+import { runtimeEnabled } from "@/runtime/service"
+import { getRuntimeSessionInfo, getRuntimeSessionMessages, mergeRuntimeSessions } from "@/runtime/session-view"
 import * as SessionError from "./session-errors"
 import { ApiBadRequestError, notFound } from "../errors"
 
@@ -93,7 +95,16 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         category: ctx.query.category,
       })
       log.info("list:success", { count: Array.isArray(result) ? result.length : "n/a" })
-      return result
+      // Phase 8.4: DSH sessions join the same list (parity with the Hono backend).
+      if (!runtimeEnabled()) return result
+      return yield* Effect.promise(() =>
+        mergeRuntimeSessions(result, {
+          directory: ctx.query.scope === "project" ? undefined : ctx.query.directory,
+          search: ctx.query.search,
+          roots: ctx.query.roots,
+          limit: ctx.query.limit,
+        }),
+      )
     })
 
     const status = Effect.fn("SessionHttpApi.status")(function* () {
@@ -160,6 +171,10 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     })
 
     const get = Effect.fn("SessionHttpApi.get")(function* (ctx: { params: { sessionID: SessionID } }) {
+      if (runtimeEnabled()) {
+        const info = yield* Effect.promise(() => getRuntimeSessionInfo(ctx.params.sessionID))
+        if (info) return info
+      }
       return yield* SessionError.mapStorageNotFound(session.get(ctx.params.sessionID))
     })
 
@@ -189,6 +204,14 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
           try: () => MessageV2.cursor.decode(before),
           catch: () => new HttpApiError.BadRequest({}),
         })
+      }
+      if (runtimeEnabled()) {
+        // Phase 8.4: a DSH session's history is projected from its event log.
+        const runtimeMessages = yield* Effect.promise(() => getRuntimeSessionMessages(ctx.params.sessionID))
+        if (runtimeMessages) {
+          const inspected = inspectMessages(runtimeMessages)
+          return HttpServerResponse.jsonUnsafe(inspected.valid, { headers: invalidMessagesHeaders(inspected.invalid) })
+        }
       }
       yield* SessionError.mapStorageNotFound(session.get(ctx.params.sessionID))
       if (ctx.query.limit === undefined || ctx.query.limit === 0) {

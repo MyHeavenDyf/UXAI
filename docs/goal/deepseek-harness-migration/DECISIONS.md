@@ -719,6 +719,27 @@
 - 证据：`packages/opencode/src/runtime/{task-registry.sql.ts,task-registry.ts,task-plan.ts,task-bridge.ts,service.ts,control.ts}`；`packages/opencode/migration/20261212080000_runtime_task/`；`packages/opencode/test/runtime/{task-registry.test.ts,task-plan.test.ts,service.integration.test.ts}`；`packages/opencode/script/verify-task-durability.ts`。
 - 状态：已定（阶段 7 自主确认，2026-12-12）。
 
+### D-045 DSH 会话接入既有 session 列表 / 消息视图（阶段 8.4）
+
+- 背景：产品层通过既有契约读取会话（`GET /session`、`GET /session/:id`、`GET /session/:id/message`），返回 `Session.Info` 与 `MessageV2.WithParts`。DSH 的 session id 形如 `session-1`，**不满足 OctoAgent `SessionID`（`ses` 前缀）**，且 DSH 事件日志里没有 assistant 行的 `parentID` / `path` / `cost` / `tokens` 等必填字段。
+- 结论：
+  1. 新增 `src/runtime/session-view.ts`：**产品面向的 id 用影子映射里的 `octo_session_id`**（`RuntimeSessionMap`，缺失时铸造 `ses_…` 并落盘），DSH id 只在内部使用；
+  2. 列表项投影为 `Session.Info`：`projectID` 用 `Project.fromDirectory(directory)` 解析（失败回落 `ProjectID.global`）、`slug = dsh-<dshId>`、`time.created/updated`、`parentID` 取父会话的影子 id；**跳过 DSH 的 blank session**（无任何 turn，DSH 保留它用于复用）；标题来自派生读模型（`session/title` 事件），必要时刷新投影（每次列表最多刷新 10 个，避免全量读日志）；
+  3. 消息投影复用 `toWithParts`，并**补齐 schema 必填字段**（`parentID` = 最近一条 user 消息、`mode: "dsh"`、`agent`、`path {cwd,root}`、`cost: 0`、`tokens` 全 0），id 归一化为 `msg_` / `prt_` 前缀；
+  4. 三个路由在 `runtimeEnabled()` 时叠加 DSH 数据，**双后端同一实现**：Hono 与 Effect HttpApi 都调用 `mergeRuntimeSessions` / `getRuntimeSessionInfo` / `getRuntimeSessionMessages`，并同样走 `inspectMessages` 隔离（`X-Opencode-Invalid-Messages`）。
+- 验证：
+  - 单元（`test/runtime/session-view.test.ts` 3 项）：投影行**通过 `inspectMessages`（即两端后端共用的响应 schema 校验）**、assistant 必填字段、缺 `request/header` 时仍可用；
+  - 集成（真实 DSH）：跑一轮对话后，DSH 会话出现在 `listRuntimeSessionInfos()`（`ses` 前缀 id、projectID、directory、时间戳），`getRuntimeSessionInfo` 可取单条，`getRuntimeSessionMessages` 返回 ≥2 条且文本含用户输入与模型输出，**`inspectMessages` 无 invalid**；与 in-tree 列表合并后不重复；
+  - `test/runtime` **81 pass / 8 skip / 0 fail**；`test/server` **12 fail（与基线一致，无新增）**；typecheck 通过。
+- 缺口（如实记录，R-46）：
+  - **工具调用未投影为 message part**：`tool/call` / `tool/result` 事件暂未进入消息视图（只有 text / reasoning）；
+  - **运行时会话不支持分页**：`limit` / `before` 对 DSH 会话无效（返回全量历史）；
+  - **未接线标准 prompt 路由**：向 DSH 会话发消息仍走实验性 `/runtime/session/:id/prompt`，`POST /session/:id/message` 的流式契约尚未映射；
+  - 列表每次最多刷新 10 个会话的投影，未刷新者标题回落到映射标题/默认值。
+- 复审条件：需要工具调用在消息视图可见（补 ToolPart 投影）；或需要标准 prompt 路由映射（阶段 8.5/9）。
+- 证据：`packages/opencode/src/runtime/{session-view.ts,memory.ts}`；`packages/opencode/src/server/routes/instance/session.ts`；`packages/opencode/src/server/routes/instance/httpapi/handlers/session.ts`；`packages/opencode/test/runtime/{session-view.test.ts,service.integration.test.ts}`。
+- 状态：已定（阶段 8 自主确认，2026-12-12）。
+
 ---
 
 ## 待决策

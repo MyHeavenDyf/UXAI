@@ -32,6 +32,8 @@ import { zod, zodObject } from "@/util/effect-zod"
 import { Bus } from "@/bus"
 import { NamedError } from "@opencode-ai/core/util/error"
 import { jsonRequest, runRequest } from "./trace"
+import { runtimeEnabled } from "@/runtime/service"
+import { getRuntimeSessionInfo, getRuntimeSessionMessages, mergeRuntimeSessions } from "@/runtime/session-view"
 
 const log = Log.create({ service: "server" })
 
@@ -84,22 +86,31 @@ export const SessionRoutes = lazy(() =>
       ),
       async (c) => {
         const query = c.req.valid("query")
-        return c.json(
-          await runRequest(
-            "SessionRoutes.list",
-            c,
-            Session.Service.use((svc) =>
-              svc.list({
-                directory: query.scope === "project" ? undefined : query.directory,
-                path: query.path,
-                roots: queryBoolean(query.roots),
-                start: query.start,
-                search: query.search,
-                limit: query.limit,
-                category: query.category,
-              }),
-            ),
+        const sessions = await runRequest(
+          "SessionRoutes.list",
+          c,
+          Session.Service.use((svc) =>
+            svc.list({
+              directory: query.scope === "project" ? undefined : query.directory,
+              path: query.path,
+              roots: queryBoolean(query.roots),
+              start: query.start,
+              search: query.search,
+              limit: query.limit,
+              category: query.category,
+            }),
           ),
+        )
+        // Phase 8.4: DSH sessions join the same list, in the same shape, so the
+        // product does not have to know which backend owns a session.
+        if (!runtimeEnabled()) return c.json(sessions)
+        return c.json(
+          await mergeRuntimeSessions(sessions, {
+            directory: query.scope === "project" ? undefined : query.directory,
+            search: query.search,
+            roots: queryBoolean(query.roots),
+            limit: query.limit,
+          }),
         )
       },
     )
@@ -288,6 +299,10 @@ export const SessionRoutes = lazy(() =>
       ),
       async (c) => {
         const sessionID = c.req.valid("param").sessionID
+        if (runtimeEnabled()) {
+          const info = await getRuntimeSessionInfo(sessionID)
+          if (info) return c.json(info)
+        }
         return jsonRequest("SessionRoutes.get", c, function* () {
           const session = yield* Session.Service
           return yield* session.get(sessionID)
@@ -858,6 +873,18 @@ export const SessionRoutes = lazy(() =>
       async (c) => {
         const query = c.req.valid("query")
         const sessionID = c.req.valid("param").sessionID
+        if (runtimeEnabled()) {
+          // Phase 8.4: a DSH session's history is projected from its event log
+          // and isolated the same way stored rows are.
+          const runtimeMessages = await getRuntimeSessionMessages(sessionID)
+          if (runtimeMessages) {
+            const inspected = inspectMessages(runtimeMessages)
+            for (const [name, value] of Object.entries(invalidMessagesHeaders(inspected.invalid))) {
+              c.header(name, value)
+            }
+            return c.json(inspected.valid)
+          }
+        }
         if (query.limit === undefined || query.limit === 0) {
           const messages = await runRequest(
             "SessionRoutes.messages",
