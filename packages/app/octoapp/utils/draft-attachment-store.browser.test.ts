@@ -93,6 +93,34 @@ test("draft binary survives reload, supports Blob previews and uploads before ex
         uploaded: `asset://${assetID}`,
       })
       expect(Buffer.concat(received)).toEqual(expected)
+      const write = await page.evaluate<{ milliseconds: number; referenceBytes: number }>(`(async () => {
+        const { createDraftAttachmentStore, draftAttachmentURL } = await import('/store.js');
+        const start = performance.now();
+        const file = new File([new Uint8Array(100 * 1024 * 1024).fill(23)], 'large.bin', {type:'application/octet-stream'});
+        await createDraftAttachmentStore().put('large-fixture', file);
+        return {milliseconds:performance.now()-start, referenceBytes:new TextEncoder().encode(JSON.stringify({url:draftAttachmentURL('large-fixture')})).length};
+      })()`)
+      await page.reload()
+      const large = await page.evaluate<{
+        size: number
+        bytes: number
+        valid: boolean
+        removed: boolean
+        milliseconds: number
+      }>(`(async () => {
+        const { createDraftAttachmentStore, draftAttachmentURL, readDraftAttachmentURL } = await import('/store.js');
+        const start = performance.now();
+        const blob = await readDraftAttachmentURL(draftAttachmentURL('large-fixture'));
+        const reader = blob.stream().getReader();
+        let bytes = 0, valid = true;
+        while (true) { const chunk = await reader.read(); if (chunk.done) break; bytes += chunk.value.length; valid = valid && chunk.value.every(value => value === 23); }
+        const store = createDraftAttachmentStore();
+        await store.remove('large-fixture');
+        return {size:blob.size, bytes, valid, removed:(await store.get('large-fixture')) === undefined, milliseconds:performance.now()-start};
+      })()`)
+      expect(large).toMatchObject({ size: 100 * 1024 * 1024, bytes: 100 * 1024 * 1024, valid: true, removed: true })
+      expect(write.referenceBytes).toBeLessThan(128)
+      console.log("DRAFT_BLOB_100MIB_BROWSER", JSON.stringify({ write, read: large, browser: browser.version() }))
     } finally {
       await browser.close()
     }

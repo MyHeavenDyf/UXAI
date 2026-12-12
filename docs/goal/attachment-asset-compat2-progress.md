@@ -427,3 +427,9 @@
 - 在packages/app对选择/预览/发送接入后的当前代码执行`bun run build`，退出码0，Vite生产构建33.83秒。日志`/private/tmp/octo-binary-draft-production-build.log`，保留资源路径/分包等构建警告，未改为静默。
 - 最新附件选择、请求组装、普通/命令发送与取消、HTTP传输、预览状态和现有语言6文件合跑30通过0失败184断言，日志`/private/tmp/octo-binary-draft-client-all.log`。
 - 本轮确认最新模块集成可编译及既有回归通过；大文件浏览器性能、完整应用真实后端端到端、Blob保留/清理与三平台验收仍未完成，不宣称Goal完成。
+
+## 第五十六轮：真实100MiB浏览器草稿恢复
+
+- Chrome测试实际构造100MiB File并提交IndexedDB，刷新页面后分块读取全部字节并核验内容，显式删除后验证不存在；草稿引用JSON仅42字节。
+- Chrome158.0.8127.108单次样本：写入99.6ms，恢复/全量核对/删除931.8ms。浏览器组合测试1通过7断言；App类型检查通过，日志`/private/tmp/octo-browser-draft-100mib.log`。详细范围见性能报告。
+- 不把单样本当P95，不把分块读取当峰值内存测量；真实后端大文件上传、完整UI和跨平台Gate仍未完成。
