@@ -364,6 +364,10 @@ describe("HttpApi server", () => {
       "POST /studio/generations/{generationID}/cancel",
       "POST /studio/generations/{generationID}/reboot",
       "POST /studio/generations/{generationID}/refresh",
+      // workspace-upgrade is implemented only in the Effect HttpApi tree
+      // (`httpapi/groups/workspace-upgrade.ts`); there is no legacy Hono route.
+      "POST /workspace-upgrade/preview",
+      "POST /workspace-upgrade/run",
     ])
   })
 

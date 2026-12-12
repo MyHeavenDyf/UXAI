@@ -348,6 +348,19 @@
   - `packages/opencode` 与 `packages/app` 的 `bun typecheck` 均通过。
 - 状态：已定（阶段 2 自主确认，2026-12-12）。
 
+### D-024 双后端 OpenAPI 契约漂移修复（路由集合 + 参数 schema）
+
+- 背景：R-30 记录了阶段 0 实测的 Effect HttpApi 与 legacy Hono 契约漂移：3 条未登记的 Effect 独有路由、2 处参数 schema 不一致。`test/server/httpapi-bridge.test.ts` 的两条断言因此在基线上失败。
+- 处置（按 `packages/opencode/src/server/routes/instance/AGENTS.md`「优先修源 schema」）：
+  1. `GET /global/update-readiness`：legacy Hono **已实现但没有 `describeRoute`**，因此不在生成的 OpenAPI 里 → 补上 `describeRoute`（summary/description/operationId + 与 Effect 端一致的 `z.object({ ready: z.boolean(), reason: z.string().optional() })`），使两套 spec 都记录该路由。
+  2. `POST /workspace-upgrade/preview` / `POST /workspace-upgrade/run`：确认**只有 Effect 树实现**（`httpapi/groups/workspace-upgrade.ts`），属于测试注释所说的「intentionally have no legacy Hono counterpart」→ 按注释要求把这两条登记进断言白名单（断言仍然是「集合完全相等」，未放宽）。
+  3. `POST /session/{sessionID}/portable-share` 的 `scope`：Effect 发 `enum:["project"]`，Hono 发 `const:"project"` → **改 Hono**（`z.literal` → `z.enum(["project"])`）。SDK 由 Effect spec 生成（`packages/sdk/js/script/build.ts:12` 默认 `httpapi`），因此改 Hono 不影响生成 SDK。
+  4. `GET /session/portable-progress/{operationID}`：Hono 有 `minLength: 1`，Effect 没有 → **加强 Effect**（`Schema.String.check(Schema.isMinLength(1))`），不削弱 legacy 校验，SDK 类型不变。
+- 影响：`test/server` 全量由 240 pass / 14 fail 变为 **242 pass / 12 fail**（基线 15 fail → 12 fail），**无新增失败**；`packages/opencode` typecheck 通过。
+- 复审条件：SDK 生成源改为 Hono spec（则需反过来对齐）；或上游/产品要求 workspace-upgrade 也提供 legacy 路由。
+- 证据：`test/server/httpapi-bridge.test.ts`（22 pass / 1 fail，剩余 1 条为既有的 Studio board 双栈行为差异）；`src/server/routes/global.ts`、`src/server/routes/instance/httpapi/groups/session.ts:530-534`、`src/server/routes/instance/session.ts:227`。
+- 状态：已定（阶段 2 自主确认，2026-12-12）。
+
 ---
 
 ## 待决策

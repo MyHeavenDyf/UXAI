@@ -77,7 +77,25 @@ async function streamEvents(c: Context, subscribe: (q: AsyncQueue<string | null>
 
 export const GlobalRoutes = lazy(() =>
   new Hono()
-    .get("/update-readiness", async (c) => c.json(await AppRuntime.runPromise(getUpdateReadiness)))
+    .get(
+      "/update-readiness",
+      describeRoute({
+        summary: "Get update readiness",
+        description: "Report whether the installation can update right now.",
+        operationId: "global.updateReadiness",
+        responses: {
+          200: {
+            description: "Update readiness",
+            content: {
+              "application/json": {
+                schema: resolver(z.object({ ready: z.boolean(), reason: z.string().optional() })),
+              },
+            },
+          },
+        },
+      }),
+      async (c) => c.json(await AppRuntime.runPromise(getUpdateReadiness)),
+    )
     .get(
       "/health",
       describeRoute({

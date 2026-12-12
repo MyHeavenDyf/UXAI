@@ -528,7 +528,9 @@ export const SessionApi = HttpApi.make("session")
           }),
         ),
         HttpApiEndpoint.get("portableProgress", SessionPaths.portableProgress, {
-          params: { operationID: Schema.String },
+          // Legacy Hono validates `z.string().min(1)`; keep the same constraint so both
+          // stacks emit identical OpenAPI parameters.
+          params: { operationID: Schema.String.check(Schema.isMinLength(1)) },
           success: described(PortableProgressResult, "Portable session transfer progress"),
         }).annotateMerge(
           OpenApi.annotations({

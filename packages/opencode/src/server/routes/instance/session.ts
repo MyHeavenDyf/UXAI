@@ -224,7 +224,7 @@ export const SessionRoutes = lazy(() =>
         },
       }),
       validator("param", z.object({ sessionID: SessionID.zod })),
-      validator("query", z.object({ scope: z.literal("project").optional(), operationID: z.string().optional() })),
+      validator("query", z.object({ scope: z.enum(["project"]).optional(), operationID: z.string().optional() })),
       async (c) =>
         jsonRequest("SessionRoutes.portableShare", c, function* () {
           return yield* sharePortableSession({
