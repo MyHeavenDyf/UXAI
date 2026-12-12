@@ -303,3 +303,9 @@
 - 当前生成任务仍存在时继续执行会话授权，不将历史回退用于绕过该授权。历史目录不匹配、非法索引及非图片引用拒绝。
 - 真实测试删除会话及生成任务后逐字节读取历史资产，再改变历史所属目录确认拒绝。缩略图17通过0失败46断言，日志`/private/tmp/octo-studio-history-assets.log`；OpenCode类型检查通过。
 - 缩略图写入统一存储、Studio资产URL前端消费及分享链路仍需完成，P6 Gate保持未完成。
+
+## 第三十六轮：Studio历史回退授权及跨模块验证
+
+- 强化真实授权测试：当前generation与history同时存在时删除上传grant，读取仍拒绝，证明历史行不能绕过当前任务会话授权；随后删除会话/generation，按历史归属恢复读取。历史回退的负数mediaIndex同样拒绝。
+- 缩略图、历史服务和Portable Studio媒体3文件合跑46通过0失败191断言，日志`/private/tmp/octo-studio-unified-auth-regression.log`；OpenCode类型检查通过。
+- 首次未加入上述断言前的同组46通过189断言也保留日志`/private/tmp/octo-studio-unified-regression.log`。本轮证据不替代尚未实现的统一缩略图写入及前端资产消费。

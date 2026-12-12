@@ -23,6 +23,7 @@ import { provideTestInstance, tmpdir } from "../fixture/fixture"
 import { createAttachmentManager } from "@/attachment/attachment"
 import { attachmentRoot } from "@/attachment/attachment-path"
 import { StudioHistoryTable } from "@/studio/studio-history.sql"
+import { AttachmentUploadTable } from "@/attachment/attachment.sql"
 
 const image =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lbMcWQAAAABJRU5ErkJggg=="
@@ -199,10 +200,16 @@ describe("Studio media thumbnails", () => {
             created_at: Date.now(),
           })
           .run()
-        db.delete(SessionTable).where(eq(SessionTable.id, sessionID)).run()
+        db.delete(AttachmentUploadTable).where(eq(AttachmentUploadTable.session_id, sessionID)).run()
       })
+      // A materialized history row must not bypass a still-existing generation's session grant.
+      await expect(loadStudioThumbnailSource({ generationID, mediaIndex: 0 })).rejects.toThrow(
+        "unavailable in this session",
+      )
+      Database.use((db) => db.delete(SessionTable).where(eq(SessionTable.id, sessionID)).run())
       const historical = await loadStudioThumbnailSource({ generationID, mediaIndex: 0 })
       expect(historical.bytes).toEqual(source.bytes)
+      await expect(loadStudioThumbnailSource({ generationID, mediaIndex: -1 })).rejects.toThrow("index is invalid")
       Database.use((db) =>
         db
           .update(StudioHistoryTable)
