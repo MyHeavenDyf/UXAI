@@ -245,6 +245,40 @@ test("ordinary draft uploads binary before sending asset references", async () =
   } as unknown as Parameters<typeof sendFollowupDraft>[0]
   expect(await sendFollowupDraft(input)).toBe(true)
   expect(calls).toEqual(["upload", "prompt"])
+  const original = JSON.stringify(input.draft)
+  const failed = {
+    ...input,
+    client: {
+      ...input.client,
+      attachment: {
+        upload: async () => {
+          throw new Error("upload unavailable")
+        },
+      },
+    },
+  } as unknown as Parameters<typeof sendFollowupDraft>[0]
+  await expect(sendFollowupDraft(failed)).rejects.toThrow("upload unavailable")
+  expect(calls).toEqual(["upload", "prompt"])
+  expect(JSON.stringify(input.draft)).toBe(original)
+  const command = {
+    ...input,
+    sync: { ...input.sync, data: { command: [{ name: "test" }] } },
+    client: {
+      ...input.client,
+      session: {
+        command: async (value: { parts: Array<{ url: string }> }) => {
+          calls.push("command")
+          expect(value.parts[0]?.url).toBe(`asset://${id}`)
+        },
+      },
+    },
+    draft: {
+      ...input.draft,
+      prompt: [{ type: "text", content: "/test args", start: 0, end: 10 }, ...input.draft.prompt],
+    },
+  } as unknown as Parameters<typeof sendFollowupDraft>[0]
+  expect(await sendFollowupDraft(command)).toBe(true)
+  expect(calls).toEqual(["upload", "prompt", "upload", "command"])
 })
 
 beforeEach(() => {

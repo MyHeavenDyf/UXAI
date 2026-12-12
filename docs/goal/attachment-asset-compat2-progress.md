@@ -333,3 +333,9 @@
 - sendFollowupDraft普通消息在worktree等待成功后，逐附件通过当前SDK客户端的attachment.upload发送Blob，使用明确session/directory，再将asset引用送入promptAsync；错误沿既有catch移除乐观消息并交由外层恢复输入。原始草稿与乐观预览保留。
 - SDK上传复用既有客户端的凭证和传输配置。新增发送顺序/原始二进制/正确session与directory/最终引用断言；发送组5通过0失败17断言，日志`/private/tmp/octo-submit-binary.log`；App类型检查通过。
 - 附件选择阶段仍保存Data URL，发送时转Blob；自定义命令两条发送路径尚未接入，本轮不宣称客户端全部切换或P3通过。下一步需补上传失败恢复专项与命令接入。
+
+## 第四十一轮：草稿命令上传与失败保持
+
+- sendFollowupDraft内部普通消息和自定义命令复用同一附件上传函数；命令附件也先上传为当前会话资产再提交命令。上传位于既有try/catch和worktree等待之后。
+- 增加上传失败不继续prompt请求、原草稿JSON保持不变，以及命令上传先于命令提交的断言；发送组5通过0失败26断言，日志`/private/tmp/octo-submit-command-assets.log`，App类型检查通过。
+- createPromptSubmit直接命令分支仍需接入；附件选择阶段Data URL内存表示、取消上传与端到端交互验证仍未完成，P3保持未完成。

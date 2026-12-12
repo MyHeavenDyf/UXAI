@@ -1,4 +1,4 @@
-import type { Message, Session } from "@opencode-ai/sdk/v2/client"
+import type { FilePartInput, Message, Session } from "@opencode-ai/sdk/v2/client"
 import { showToast } from "@opencode-ai/ui/toast"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import { Binary } from "@opencode-ai/core/util/binary"
@@ -55,6 +55,22 @@ const draftImages = (prompt: Prompt) => prompt.filter((part): part is ImageAttac
 export async function sendFollowupDraft(input: FollowupSendInput) {
   const text = draftText(input.draft.prompt)
   const images = draftImages(input.draft.prompt)
+  const upload = async (part: FilePartInput) => {
+    if (!part.url.startsWith("data:")) return part
+    const body = await fetch(part.url).then((response) => response.blob())
+    if (body.size > 100 * 1024 * 1024) throw new Error("Attachment exceeds size limit")
+    const uploaded = await input.client.attachment.upload(
+      {
+        directory: input.draft.sessionDirectory,
+        sessionID: input.draft.sessionID,
+        mime: part.mime,
+        body,
+      },
+      { throwOnError: true },
+    )
+    if (!uploaded.data) throw new Error("Attachment upload returned no asset")
+    return { ...part, assetID: uploaded.data.assetID, url: uploaded.data.url, mime: uploaded.data.mime }
+  }
   const [, setStore] = input.globalSync.child(input.draft.sessionDirectory)
 
   const setBusy = () => {
@@ -90,13 +106,17 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
         agent: input.draft.agent,
         model: `${input.draft.model.providerID}/${input.draft.model.modelID}`,
         variant: input.draft.variant,
-        parts: images.map((attachment) => ({
-          id: Identifier.ascending("part"),
-          type: "file" as const,
-          mime: attachment.mime,
-          url: attachment.dataUrl,
-          filename: attachment.filename,
-        })),
+        parts: await Promise.all(
+          images.map((attachment) =>
+            upload({
+              id: Identifier.ascending("part"),
+              type: "file" as const,
+              mime: attachment.mime,
+              url: attachment.dataUrl,
+              filename: attachment.filename,
+            }),
+          ),
+        ),
       })
       return true
     } catch (err) {
@@ -159,24 +179,7 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
       agent: input.draft.agent,
       model: input.draft.model,
       messageID,
-      parts: await Promise.all(
-        requestParts.map(async (part) => {
-          if (part.type !== "file" || !part.url.startsWith("data:")) return part
-          const body = await fetch(part.url).then((response) => response.blob())
-          if (body.size > 100 * 1024 * 1024) throw new Error("Attachment exceeds size limit")
-          const uploaded = await input.client.attachment.upload(
-            {
-              directory: input.draft.sessionDirectory,
-              sessionID: input.draft.sessionID,
-              mime: part.mime,
-              body,
-            },
-            { throwOnError: true },
-          )
-          if (!uploaded.data) throw new Error("Attachment upload returned no asset")
-          return { ...part, assetID: uploaded.data.assetID, url: uploaded.data.url, mime: uploaded.data.mime }
-        }),
-      ),
+      parts: await Promise.all(requestParts.map((part) => (part.type === "file" ? upload(part) : part))),
       variant: input.draft.variant,
     })
     return true
