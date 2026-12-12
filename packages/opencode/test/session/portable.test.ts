@@ -10,6 +10,8 @@ import { AppRuntime } from "@/effect/app-runtime"
 import { eq } from "@/storage/db"
 import * as Database from "@/storage/db"
 import { MessageV2 } from "@/session/message-v2"
+import { createAttachmentManager } from "@/attachment/attachment"
+import { attachmentRoot } from "@/attachment/attachment-path"
 import {
   exportPortableSession,
   importPortableSession,
@@ -33,238 +35,536 @@ const runSession = <A>(fn: (service: Session.Interface) => Effect.Effect<A, unkn
 const runTodo = <A>(fn: (service: Todo.Interface) => Effect.Effect<A>) => AppRuntime.runPromise(Todo.Service.use(fn))
 
 describe("portable session", () => {
+  test("V2 carries embedded Studio thumbnail assets and grants the imported session", async () => {
+    await using source = await tmpdir({ git: true })
+    await using target = await tmpdir({ git: true })
+    const bytes = Buffer.from([82, 73, 70, 70, 4, 0, 0, 0, 87, 69, 66, 80])
+    const exported = await provideTestInstance({
+      directory: source.path,
+      fn: async () => {
+        const session = await runSession((svc) => svc.create({ title: "Studio asset", agent: "octo_studio" }))
+        const messageID = MessageID.ascending()
+        await runSession((svc) =>
+          svc.updateMessage({
+            id: messageID,
+            sessionID: session.id,
+            role: "user",
+            agent: "octo_studio",
+            time: { created: 1 },
+            model: { modelID: ModelID.make("test"), providerID: ProviderID.make("test") },
+          }),
+        )
+        const manager = createAttachmentManager({ root: attachmentRoot() })
+        const asset = await manager.ingestBytes(bytes, "image/webp")
+        manager.grant(asset.id, session.id)
+        await runSession((svc) =>
+          svc.updatePart({
+            id: PartID.ascending(),
+            sessionID: session.id,
+            messageID,
+            type: "tool",
+            tool: "studio",
+            callID: "thumbnail",
+            state: {
+              status: "completed",
+              input: {},
+              output: JSON.stringify({
+                media: [{ kind: "image", url: "https://example.com/original.png", thumbnailAssetID: asset.id }],
+              }),
+              title: "Studio",
+              metadata: {},
+              time: { start: 1, end: 2 },
+            },
+          }),
+        )
+        return {
+          assetID: asset.id,
+          output: (
+            await AppRuntime.runPromise(
+              exportPortableSession({ sessionID: session.id, output: path.join(source.path, "studio-assets.zip") }),
+            )
+          ).output,
+        }
+      },
+    })
+    const zip = await JSZip.loadAsync(await Bun.file(exported.output).arrayBuffer())
+    const manifest = JSON.parse(await zip.file("manifest.json")!.async("string"))
+    expect(manifest.assets).toHaveLength(1)
+    expect(Buffer.from(await zip.file(manifest.assets[0].blob)!.async("uint8array"))).toEqual(bytes)
+    await provideTestInstance({
+      directory: target.path,
+      fn: async () => {
+        const imported = await AppRuntime.runPromise(importPortableSession(exported.output))
+        const content = await createAttachmentManager({ root: attachmentRoot() }).read({
+          assetID: exported.assetID,
+          sessionID: imported.sessionID,
+        })
+        expect(content.bytes).toEqual(bytes)
+        const messages = await runSession((svc) => svc.messages({ sessionID: imported.sessionID }))
+        const tool = messages.flatMap((message) => message.parts).find((part) => part.type === "tool")
+        expect(tool?.type === "tool" && tool.state.status === "completed" ? tool.state.attachments : []).toBeUndefined()
+      },
+    })
+  })
   test("V2 deduplicates asset blobs and V1 compatibility export restores attachments on import", async () => {
     await using source = await tmpdir({ git: true })
     await using target = await tmpdir({ git: true })
-    const outputs = await provideTestInstance({ directory: source.path, fn: async () => {
-      const session = await runSession((svc) => svc.create({ title: "Asset export", agent: "octo_make" }))
-      const messageID = MessageID.ascending()
-      await runSession((svc) => svc.updateMessage({ id: messageID, sessionID: session.id, role: "user", agent: "octo_make", time: { created: 1 }, model: { modelID: ModelID.make("test"), providerID: ProviderID.make("test") } }))
-      for (const filename of ["one.bin", "two.bin"]) await runSession((svc) => svc.updatePart({ id: PartID.ascending(), sessionID: session.id, messageID, type: "file", mime: "application/octet-stream", filename, url: "data:application/octet-stream;base64,aGVsbG8=" }))
-      return Promise.all([AppRuntime.runPromise(exportPortableSession({ sessionID: session.id, output: path.join(source.path, "v2.zip") })), AppRuntime.runPromise(exportPortableSession({ sessionID: session.id, output: path.join(source.path, "v1.zip"), compatibility: "v1" }))])
-    } })
+    const outputs = await provideTestInstance({
+      directory: source.path,
+      fn: async () => {
+        const session = await runSession((svc) => svc.create({ title: "Asset export", agent: "octo_make" }))
+        const messageID = MessageID.ascending()
+        await runSession((svc) =>
+          svc.updateMessage({
+            id: messageID,
+            sessionID: session.id,
+            role: "user",
+            agent: "octo_make",
+            time: { created: 1 },
+            model: { modelID: ModelID.make("test"), providerID: ProviderID.make("test") },
+          }),
+        )
+        for (const filename of ["one.bin", "two.bin"])
+          await runSession((svc) =>
+            svc.updatePart({
+              id: PartID.ascending(),
+              sessionID: session.id,
+              messageID,
+              type: "file",
+              mime: "application/octet-stream",
+              filename,
+              url: "data:application/octet-stream;base64,aGVsbG8=",
+            }),
+          )
+        return Promise.all([
+          AppRuntime.runPromise(
+            exportPortableSession({ sessionID: session.id, output: path.join(source.path, "v2.zip") }),
+          ),
+          AppRuntime.runPromise(
+            exportPortableSession({
+              sessionID: session.id,
+              output: path.join(source.path, "v1.zip"),
+              compatibility: "v1",
+            }),
+          ),
+        ])
+      },
+    })
     const v2 = await JSZip.loadAsync(await Bun.file(outputs[0]!.output).arrayBuffer())
     const manifest = JSON.parse(await v2.file("manifest.json")!.async("string"))
     expect(manifest.version).toBe(2)
     expect(manifest.assets).toHaveLength(1)
-    expect(manifest.sessions[0].messages[0].parts.every((part: { url: string }) => part.url.startsWith("asset://"))).toBe(true)
+    expect(
+      manifest.sessions[0].messages[0].parts.every((part: { url: string }) => part.url.startsWith("asset://")),
+    ).toBe(true)
     const v1 = await JSZip.loadAsync(await Bun.file(outputs[1]!.output).arrayBuffer())
     const legacy = JSON.parse(await v1.file("manifest.json")!.async("string"))
     expect(legacy.version).toBe(1)
-    expect(legacy.sessions[0].messages[0].parts.every((part: { url: string }) => part.url.startsWith("data:"))).toBe(true)
-    await provideTestInstance({ directory: target.path, fn: async () => {
-      for (const output of outputs) {
-        const imported = await AppRuntime.runPromise(importPortableSession(output.output))
-        const messages = await runSession((svc) => svc.messages({ sessionID: imported.sessionID }))
-        expect(messages[0]!.parts.filter((part) => part.type === "file" && part.url.startsWith("asset://"))).toHaveLength(2)
-      }
-      v2.file(manifest.assets[0].blob, "tampered")
-      const invalid = path.join(target.path, "tampered.zip")
-      await Bun.write(invalid, await v2.generateAsync({ type: "uint8array" }))
-      await expect(AppRuntime.runPromise(importPortableSession(invalid))).rejects.toThrow("integrity")
-      const duplicate = await JSZip.loadAsync(await Bun.file(outputs[0]!.output).arrayBuffer())
-      manifest.assets.push({ ...manifest.assets[0] })
-      duplicate.file("manifest.json", JSON.stringify(manifest))
-      const duplicatePath = path.join(target.path, "duplicate.zip")
-      await Bun.write(duplicatePath, await duplicate.generateAsync({ type: "uint8array" }))
-      await expect(AppRuntime.runPromise(importPortableSession(duplicatePath))).rejects.toThrow("Duplicate")
-    } })
+    expect(legacy.sessions[0].messages[0].parts.every((part: { url: string }) => part.url.startsWith("data:"))).toBe(
+      true,
+    )
+    await provideTestInstance({
+      directory: target.path,
+      fn: async () => {
+        for (const output of outputs) {
+          const imported = await AppRuntime.runPromise(importPortableSession(output.output))
+          const messages = await runSession((svc) => svc.messages({ sessionID: imported.sessionID }))
+          expect(
+            messages[0]!.parts.filter((part) => part.type === "file" && part.url.startsWith("asset://")),
+          ).toHaveLength(2)
+        }
+        v2.file(manifest.assets[0].blob, "tampered")
+        const invalid = path.join(target.path, "tampered.zip")
+        await Bun.write(invalid, await v2.generateAsync({ type: "uint8array" }))
+        await expect(AppRuntime.runPromise(importPortableSession(invalid))).rejects.toThrow("integrity")
+        const duplicate = await JSZip.loadAsync(await Bun.file(outputs[0]!.output).arrayBuffer())
+        manifest.assets.push({ ...manifest.assets[0] })
+        duplicate.file("manifest.json", JSON.stringify(manifest))
+        const duplicatePath = path.join(target.path, "duplicate.zip")
+        await Bun.write(duplicatePath, await duplicate.generateAsync({ type: "uint8array" }))
+        await expect(AppRuntime.runPromise(importPortableSession(duplicatePath))).rejects.toThrow("Duplicate")
+      },
+    })
   })
 
-  test.each(["markdown", "module", "upload"])("preserves Insight %s resource references after private import", async (kind) => {
-    await using source = await tmpdir({ git: true })
-    await using target = await tmpdir({ git: true })
-    const exported = await provideTestInstance({ directory: source.path, fn: async () => {
-      const session = await runSession((svc) => svc.create({ title: "Resource references", agent: "octo_insight" }))
-      if (kind === "markdown") {
-        await Bun.write(path.join(source.path, ".octo", session.id, "outputs/report.md"), "![图](../../../shared/chart%20space%23100%25.png?v=1#preview)")
-        await Bun.write(path.join(source.path, "shared/chart space#100%.png"), "image")
-      }
-      if (kind === "module") {
-        await Bun.write(path.join(source.path, ".octo", session.id, "outputs/index.html"), '<script type="module">import "../../../shared/utils.js?v=1#ready";</script>')
-        await Bun.write(path.join(source.path, "shared/utils.js"), "export const ready = true")
-      }
-      if (kind === "upload") {
-        await Bun.write(path.join(source.path, "incoming/page.html"), '<link rel="stylesheet" href="./style.css"><img src="./image.png">')
-        await Bun.write(path.join(source.path, "incoming/image.png"), "image")
-        await Bun.write(path.join(source.path, "incoming/style.css"), 'body { background: url("./image.png") }')
-        const messageID = MessageID.ascending()
-        await runSession((svc) => svc.updateMessage({
-          id: messageID, sessionID: session.id, role: "user", agent: "octo_insight", time: { created: 1 },
-          model: { modelID: ModelID.make("test"), providerID: ProviderID.make("test") },
-        }))
-        await runSession((svc) => svc.updatePart({
-          id: PartID.ascending(), sessionID: session.id, messageID, type: "file", filename: "page.html", mime: "text/html",
-          url: pathToFileURL(path.join(source.path, "incoming/page.html")).href,
-        }))
-      }
-      return AppRuntime.runPromise(exportPortableSession({ sessionID: session.id, output: path.join(source.path, "bundle.zip"), scope: "project" }))
-    } })
-    await provideTestInstance({ directory: target.path, fn: async () => {
-      const imported = await AppRuntime.runPromise(importPortableSession(exported.output, "project"))
-      const outputs = path.join(target.path, ".octo", imported.sessionID, "outputs")
-      if (kind === "markdown") {
-        const text = await Bun.file(path.join(outputs, "report.md")).text()
-        expect(text).toBe("![图](./shared/chart%20space%23100%25.png?v=1#preview)")
-        expect(await Bun.file(new URL("./shared/chart%20space%23100%25.png", pathToFileURL(path.join(outputs, "report.md")))).text()).toBe("image")
-      }
-      if (kind === "module") {
-        const text = await Bun.file(path.join(outputs, "index.html")).text()
-        expect(text).toBe('<script type="module">import "./shared/utils.js?v=1#ready";</script>')
-        expect(await Bun.file(path.join(outputs, "shared/utils.js")).text()).toBe("export const ready = true")
-      }
-      if (kind === "upload") {
-        const messages = await runSession((svc) => svc.messages({ sessionID: imported.sessionID }))
-        const attachment = messages[0].parts.find((part) => part.type === "file")
-        expect(attachment?.url).toBe(pathToFileURL(path.join(target.path, ".octo", imported.sessionID, "uploads/incoming/page.html")).href)
-        const text = await Bun.file(new URL(attachment!.url)).text()
-        expect(text).toBe('<link rel="stylesheet" href="../../outputs/incoming/style.css"><img src="../../outputs/incoming/image.png">')
-        expect(await Bun.file(new URL("../../outputs/incoming/image.png", attachment!.url)).text()).toBe("image")
-        expect(await Bun.file(new URL("../../outputs/incoming/style.css", attachment!.url)).text()).toContain('url("./image.png")')
-      }
-    } })
-  })
+  test.each(["markdown", "module", "upload"])(
+    "preserves Insight %s resource references after private import",
+    async (kind) => {
+      await using source = await tmpdir({ git: true })
+      await using target = await tmpdir({ git: true })
+      const exported = await provideTestInstance({
+        directory: source.path,
+        fn: async () => {
+          const session = await runSession((svc) => svc.create({ title: "Resource references", agent: "octo_insight" }))
+          if (kind === "markdown") {
+            await Bun.write(
+              path.join(source.path, ".octo", session.id, "outputs/report.md"),
+              "![图](../../../shared/chart%20space%23100%25.png?v=1#preview)",
+            )
+            await Bun.write(path.join(source.path, "shared/chart space#100%.png"), "image")
+          }
+          if (kind === "module") {
+            await Bun.write(
+              path.join(source.path, ".octo", session.id, "outputs/index.html"),
+              '<script type="module">import "../../../shared/utils.js?v=1#ready";</script>',
+            )
+            await Bun.write(path.join(source.path, "shared/utils.js"), "export const ready = true")
+          }
+          if (kind === "upload") {
+            await Bun.write(
+              path.join(source.path, "incoming/page.html"),
+              '<link rel="stylesheet" href="./style.css"><img src="./image.png">',
+            )
+            await Bun.write(path.join(source.path, "incoming/image.png"), "image")
+            await Bun.write(path.join(source.path, "incoming/style.css"), 'body { background: url("./image.png") }')
+            const messageID = MessageID.ascending()
+            await runSession((svc) =>
+              svc.updateMessage({
+                id: messageID,
+                sessionID: session.id,
+                role: "user",
+                agent: "octo_insight",
+                time: { created: 1 },
+                model: { modelID: ModelID.make("test"), providerID: ProviderID.make("test") },
+              }),
+            )
+            await runSession((svc) =>
+              svc.updatePart({
+                id: PartID.ascending(),
+                sessionID: session.id,
+                messageID,
+                type: "file",
+                filename: "page.html",
+                mime: "text/html",
+                url: pathToFileURL(path.join(source.path, "incoming/page.html")).href,
+              }),
+            )
+          }
+          return AppRuntime.runPromise(
+            exportPortableSession({
+              sessionID: session.id,
+              output: path.join(source.path, "bundle.zip"),
+              scope: "project",
+            }),
+          )
+        },
+      })
+      await provideTestInstance({
+        directory: target.path,
+        fn: async () => {
+          const imported = await AppRuntime.runPromise(importPortableSession(exported.output, "project"))
+          const outputs = path.join(target.path, ".octo", imported.sessionID, "outputs")
+          if (kind === "markdown") {
+            const text = await Bun.file(path.join(outputs, "report.md")).text()
+            expect(text).toBe("![图](./shared/chart%20space%23100%25.png?v=1#preview)")
+            expect(
+              await Bun.file(
+                new URL("./shared/chart%20space%23100%25.png", pathToFileURL(path.join(outputs, "report.md"))),
+              ).text(),
+            ).toBe("image")
+          }
+          if (kind === "module") {
+            const text = await Bun.file(path.join(outputs, "index.html")).text()
+            expect(text).toBe('<script type="module">import "./shared/utils.js?v=1#ready";</script>')
+            expect(await Bun.file(path.join(outputs, "shared/utils.js")).text()).toBe("export const ready = true")
+          }
+          if (kind === "upload") {
+            const messages = await runSession((svc) => svc.messages({ sessionID: imported.sessionID }))
+            const attachment = messages[0].parts.find((part) => part.type === "file")
+            expect(attachment?.url).toBe(
+              pathToFileURL(path.join(target.path, ".octo", imported.sessionID, "uploads/incoming/page.html")).href,
+            )
+            const text = await Bun.file(new URL(attachment!.url)).text()
+            expect(text).toBe(
+              '<link rel="stylesheet" href="../../outputs/incoming/style.css"><img src="../../outputs/incoming/image.png">',
+            )
+            expect(await Bun.file(new URL("../../outputs/incoming/image.png", attachment!.url)).text()).toBe("image")
+            expect(await Bun.file(new URL("../../outputs/incoming/style.css", attachment!.url)).text()).toContain(
+              'url("./image.png")',
+            )
+          }
+        },
+      })
+    },
+  )
 
   test("uploads only Insight-owned files and used shared dependencies when generating a share link", async () => {
     const uploads: string[][] = []
-    const server = Bun.serve({ port: 0, fetch: async (request) => {
-      const form = await request.formData()
-      const file = form.get("file")
-      if (!(file instanceof Blob)) return new Response("missing file", { status: 400 })
-      const zip = await JSZip.loadAsync(await file.arrayBuffer())
-      const manifest = JSON.parse(await zip.file("manifest.json")!.async("string")) as { files: { path: string }[] }
-      uploads.push(manifest.files.map((item) => item.path).sort())
-      return Response.json({ success: true, content: { uniqueId: "insight-only" } })
-    } })
-    const previous = { OCTO_SHARE_API_URL: process.env.OCTO_SHARE_API_URL, OCTO_SHARE_PAGE_URL: process.env.OCTO_SHARE_PAGE_URL }
+    const server = Bun.serve({
+      port: 0,
+      fetch: async (request) => {
+        const form = await request.formData()
+        const file = form.get("file")
+        if (!(file instanceof Blob)) return new Response("missing file", { status: 400 })
+        const zip = await JSZip.loadAsync(await file.arrayBuffer())
+        const manifest = JSON.parse(await zip.file("manifest.json")!.async("string")) as { files: { path: string }[] }
+        uploads.push(manifest.files.map((item) => item.path).sort())
+        return Response.json({ success: true, content: { uniqueId: "insight-only" } })
+      },
+    })
+    const previous = {
+      OCTO_SHARE_API_URL: process.env.OCTO_SHARE_API_URL,
+      OCTO_SHARE_PAGE_URL: process.env.OCTO_SHARE_PAGE_URL,
+    }
     process.env.OCTO_SHARE_API_URL = `http://127.0.0.1:${server.port}/upload`
     process.env.OCTO_SHARE_PAGE_URL = "https://share.example/session"
     try {
       await using source = await tmpdir({ git: true })
-      await provideTestInstance({ directory: source.path, fn: async () => {
-        const session = await runSession((svc) => svc.create({ title: "Insight share", agent: "octo_insight" }))
-        await Bun.write(path.join(source.path, ".octo", session.id, "outputs/report.md"), "![图表](../../../chart.png)")
-        await Bun.write(path.join(source.path, "chart.png"), "image")
-        await Bun.write(path.join(source.path, "design.html"), "unrelated")
-        for (const scope of [undefined, "project"] as const) {
-          const result = await AppRuntime.runPromise(sharePortableSession({ sessionID: session.id, scope }))
-          expect(result.url).toContain("uniqueId=insight-only")
-        }
-      } })
-      expect(uploads).toEqual([["chart.png", "outputs/report.md"], ["chart.png", "outputs/report.md"]])
+      await provideTestInstance({
+        directory: source.path,
+        fn: async () => {
+          const session = await runSession((svc) => svc.create({ title: "Insight share", agent: "octo_insight" }))
+          await Bun.write(
+            path.join(source.path, ".octo", session.id, "outputs/report.md"),
+            "![图表](../../../chart.png)",
+          )
+          await Bun.write(path.join(source.path, "chart.png"), "image")
+          await Bun.write(path.join(source.path, "design.html"), "unrelated")
+          for (const scope of [undefined, "project"] as const) {
+            const result = await AppRuntime.runPromise(sharePortableSession({ sessionID: session.id, scope }))
+            expect(result.url).toContain("uniqueId=insight-only")
+          }
+        },
+      })
+      expect(uploads).toEqual([
+        ["chart.png", "outputs/report.md"],
+        ["chart.png", "outputs/report.md"],
+      ])
     } finally {
       server.stop(true)
       for (const [name, value] of Object.entries(previous)) {
-        if (value === undefined) { delete process.env[name]; continue }
+        if (value === undefined) {
+          delete process.env[name]
+          continue
+        }
         process.env[name] = value
       }
     }
   })
 
-  test.each([undefined, "project"] as const)("limits Insight exports to owned files and explicit shared references (scope: %s)", async (scope) => {
-    await using source = await tmpdir({ git: true })
-    await using target = await tmpdir({ git: true })
-    const exported = await provideTestInstance({ directory: source.path, fn: async () => {
-      const session = await runSession((svc) => svc.create({ title: "Insight report", agent: "octo_insight" }))
-      const child = await runSession((svc) => svc.create({ title: "Child report", parentID: session.id, agent: "octo_insight" }))
-      await Bun.write(path.join(source.path, ".octo", session.id, "outputs/report.md"), "![图表](../../../shared/chart.svg)\n[附录](../../../references/appendix.md)")
-      await Bun.write(path.join(source.path, ".octo", session.id, "uploads/own.txt"), "private upload")
-      await Bun.write(path.join(source.path, ".octo", child.id, "outputs/child.html"), '<img src="../../../shared/child.png">')
-      await Bun.write(path.join(source.path, "references/appendix.md"), "![附图](../shared/appendix.png)")
-      for (const file of [
-        "shared/chart.svg", "shared/child.png", "shared/appendix.png", "shared/unused.png", "references/request.pdf",
-        "references/not-mentioned.pdf", "attachments/nested/data.csv", "child-upload.txt", "design.html", "design-project/package.json",
-        "design-project/index.html", ".octo/another-session/outputs/unrelated.txt",
-      ]) await Bun.write(path.join(source.path, file), "contents")
-      // The referenced PDF sits next to a project marker; it must not expand the folder.
-      await Bun.write(path.join(source.path, "references/package.json"), "{}")
-      for (const info of [session, child]) {
-        const messageID = MessageID.ascending()
-        await runSession((svc) => svc.updateMessage({
-          id: messageID, sessionID: info.id, role: "user", agent: "octo_insight", time: { created: Date.now() },
-          model: { modelID: ModelID.make("test"), providerID: ProviderID.make("test") },
-        }))
-        await runSession((svc) => svc.updatePart({
-          id: PartID.ascending(), sessionID: info.id, messageID, type: "text", synthetic: true,
-          text: info.id === session.id ? "[引用文件] 用户明确引用\n- 资料: references/request.pdf\n- 数据目录: attachments\n- 缺失: missing.pdf" : "[附件]\n- 子会话附件: child-upload.txt",
-        }))
-        await runSession((svc) => svc.updatePart({
-          id: PartID.ascending(), sessionID: info.id, messageID, type: "text",
-          text: `工作目录是 ${source.path}。\n[工作区](<${source.path}>)\n这里提到 design.html 但没有引用它。`,
-        }))
-        await runSession((svc) => svc.updatePart({
-          id: PartID.ascending(), sessionID: info.id, messageID, type: "tool", callID: "list-workspace", tool: "bash",
-          state: { status: "completed", input: { command: "ls", workdir: source.path }, output: "design.html\ndesign-project/index.html",
-            title: "List workspace", metadata: {}, time: { start: 1, end: 2 } },
-        }))
+  test.each([undefined, "project"] as const)(
+    "limits Insight exports to owned files and explicit shared references (scope: %s)",
+    async (scope) => {
+      await using source = await tmpdir({ git: true })
+      await using target = await tmpdir({ git: true })
+      const exported = await provideTestInstance({
+        directory: source.path,
+        fn: async () => {
+          const session = await runSession((svc) => svc.create({ title: "Insight report", agent: "octo_insight" }))
+          const child = await runSession((svc) =>
+            svc.create({ title: "Child report", parentID: session.id, agent: "octo_insight" }),
+          )
+          await Bun.write(
+            path.join(source.path, ".octo", session.id, "outputs/report.md"),
+            "![图表](../../../shared/chart.svg)\n[附录](../../../references/appendix.md)",
+          )
+          await Bun.write(path.join(source.path, ".octo", session.id, "uploads/own.txt"), "private upload")
+          await Bun.write(
+            path.join(source.path, ".octo", child.id, "outputs/child.html"),
+            '<img src="../../../shared/child.png">',
+          )
+          await Bun.write(path.join(source.path, "references/appendix.md"), "![附图](../shared/appendix.png)")
+          for (const file of [
+            "shared/chart.svg",
+            "shared/child.png",
+            "shared/appendix.png",
+            "shared/unused.png",
+            "references/request.pdf",
+            "references/not-mentioned.pdf",
+            "attachments/nested/data.csv",
+            "child-upload.txt",
+            "design.html",
+            "design-project/package.json",
+            "design-project/index.html",
+            ".octo/another-session/outputs/unrelated.txt",
+          ])
+            await Bun.write(path.join(source.path, file), "contents")
+          // The referenced PDF sits next to a project marker; it must not expand the folder.
+          await Bun.write(path.join(source.path, "references/package.json"), "{}")
+          for (const info of [session, child]) {
+            const messageID = MessageID.ascending()
+            await runSession((svc) =>
+              svc.updateMessage({
+                id: messageID,
+                sessionID: info.id,
+                role: "user",
+                agent: "octo_insight",
+                time: { created: Date.now() },
+                model: { modelID: ModelID.make("test"), providerID: ProviderID.make("test") },
+              }),
+            )
+            await runSession((svc) =>
+              svc.updatePart({
+                id: PartID.ascending(),
+                sessionID: info.id,
+                messageID,
+                type: "text",
+                synthetic: true,
+                text:
+                  info.id === session.id
+                    ? "[引用文件] 用户明确引用\n- 资料: references/request.pdf\n- 数据目录: attachments\n- 缺失: missing.pdf"
+                    : "[附件]\n- 子会话附件: child-upload.txt",
+              }),
+            )
+            await runSession((svc) =>
+              svc.updatePart({
+                id: PartID.ascending(),
+                sessionID: info.id,
+                messageID,
+                type: "text",
+                text: `工作目录是 ${source.path}。\n[工作区](<${source.path}>)\n这里提到 design.html 但没有引用它。`,
+              }),
+            )
+            await runSession((svc) =>
+              svc.updatePart({
+                id: PartID.ascending(),
+                sessionID: info.id,
+                messageID,
+                type: "tool",
+                callID: "list-workspace",
+                tool: "bash",
+                state: {
+                  status: "completed",
+                  input: { command: "ls", workdir: source.path },
+                  output: "design.html\ndesign-project/index.html",
+                  title: "List workspace",
+                  metadata: {},
+                  time: { start: 1, end: 2 },
+                },
+              }),
+            )
+          }
+          return AppRuntime.runPromise(
+            exportPortableSession({ sessionID: session.id, output: path.join(source.path, "insight.zip"), scope }),
+          )
+        },
+      })
+      const zip = await JSZip.loadAsync(await Bun.file(exported.output).arrayBuffer())
+      const manifest = JSON.parse(await zip.file("manifest.json")!.async("string")) as {
+        sessions: unknown[]
+        files: { scope: string; path: string }[]
       }
-      return AppRuntime.runPromise(exportPortableSession({ sessionID: session.id, output: path.join(source.path, "insight.zip"), scope }))
-    } })
-    const zip = await JSZip.loadAsync(await Bun.file(exported.output).arrayBuffer())
-    const manifest = JSON.parse(await zip.file("manifest.json")!.async("string")) as { sessions: unknown[]; files: { scope: string; path: string }[] }
-    expect(manifest.sessions).toHaveLength(2)
-    expect(manifest.files.filter((file) => file.scope === "project").map((file) => file.path).sort()).toEqual([
-      "attachments/nested/data.csv", "child-upload.txt", "references/appendix.md", "references/request.pdf",
-      "shared/appendix.png", "shared/chart.svg", "shared/child.png",
-    ])
-    expect(manifest.files.filter((file) => file.scope === "session").map((file) => file.path).sort()).toEqual([
-      "outputs/child.html", "outputs/report.md", "uploads/own.txt",
-    ])
-    await provideTestInstance({ directory: target.path, fn: async () => {
-      const imported = await AppRuntime.runPromise(importPortableSession(exported.output, "project"))
-      const privateRoot = path.join(target.path, ".octo", imported.sessionID, "outputs")
-      expect(await Bun.file(path.join(privateRoot, "shared/chart.svg")).text()).toBe("contents")
-      expect(await Bun.file(path.join(privateRoot, "report.md")).text()).toContain("![图表](./shared/chart.svg)")
-      expect(await Bun.file(path.join(target.path, "shared/chart.svg")).exists()).toBe(false)
-      expect(await Bun.file(path.join(target.path, "design.html")).exists()).toBe(false)
-    } })
-  })
+      expect(manifest.sessions).toHaveLength(2)
+      expect(
+        manifest.files
+          .filter((file) => file.scope === "project")
+          .map((file) => file.path)
+          .sort(),
+      ).toEqual([
+        "attachments/nested/data.csv",
+        "child-upload.txt",
+        "references/appendix.md",
+        "references/request.pdf",
+        "shared/appendix.png",
+        "shared/chart.svg",
+        "shared/child.png",
+      ])
+      expect(
+        manifest.files
+          .filter((file) => file.scope === "session")
+          .map((file) => file.path)
+          .sort(),
+      ).toEqual(["outputs/child.html", "outputs/report.md", "uploads/own.txt"])
+      await provideTestInstance({
+        directory: target.path,
+        fn: async () => {
+          const imported = await AppRuntime.runPromise(importPortableSession(exported.output, "project"))
+          const privateRoot = path.join(target.path, ".octo", imported.sessionID, "outputs")
+          expect(await Bun.file(path.join(privateRoot, "shared/chart.svg")).text()).toBe("contents")
+          expect(await Bun.file(path.join(privateRoot, "report.md")).text()).toContain("![图表](./shared/chart.svg)")
+          expect(await Bun.file(path.join(target.path, "shared/chart.svg")).exists()).toBe(false)
+          expect(await Bun.file(path.join(target.path, "design.html")).exists()).toBe(false)
+        },
+      })
+    },
+  )
 
-  test.each([undefined, "session", "project"] as const)("imports Insight files privately from old shared archives even when scope is %s", async (scope) => {
-    await using source = await tmpdir({ git: true })
-    await using target = await tmpdir({ git: true })
-    const exported = await provideTestInstance({ directory: source.path, fn: async () => {
-      const session = await runSession((svc) => svc.create({ title: "Private Insight", agent: "octo_insight" }))
-      const messageID = MessageID.ascending()
-      await runSession((svc) => svc.updateMessage({
-        id: messageID, sessionID: session.id, role: "user", agent: "octo_insight", time: { created: 1 },
-        model: { modelID: ModelID.make("test"), providerID: ProviderID.make("test") },
-      }))
-      await runSession((svc) => svc.updatePart({
-        id: PartID.ascending(), sessionID: session.id, messageID, type: "text", synthetic: true,
-        text: `[附件]\n- 资料: ${path.join(source.path, "brief.pdf")}`,
-      }))
-      await Bun.write(path.join(source.path, "brief.pdf"), "attachment")
-      await Bun.write(path.join(source.path, "chart.png"), "image")
-      await Bun.write(path.join(source.path, ".octo", session.id, "uploads/private.txt"), "private upload")
-      await Bun.write(path.join(source.path, ".octo", session.id, "outputs/report.md"), `![图](../../../chart.png)\n[附件](${path.join(source.path, "brief.pdf")})`)
-      return AppRuntime.runPromise(exportPortableSession({ sessionID: session.id, output: path.join(source.path, "bundle.zip"), scope: "project" }))
-    } })
-    await provideTestInstance({ directory: target.path, fn: async () => {
-      const imported = await AppRuntime.runPromise(importPortableSession(exported.output, scope))
-      const root = path.join(target.path, ".octo", imported.sessionID)
-      expect(await Bun.file(path.join(root, "uploads/private.txt")).text()).toBe("private upload")
-      expect(await Bun.file(path.join(root, "uploads/brief.pdf")).text()).toBe("attachment")
-      expect(await Bun.file(path.join(root, "outputs/chart.png")).text()).toBe("image")
-      const report = await Bun.file(path.join(root, "outputs/report.md")).text()
-      expect(report).toContain("![图](./chart.png)")
-      expect(report).toContain(path.join(root, "outputs/brief.pdf").replaceAll("\\", "/"))
-      const messages = await runSession((svc) => svc.messages({ sessionID: imported.sessionID }))
-      expect(messages[0].parts[0]).toMatchObject({ text: `[附件]\n- 资料: ${path.join(root, "uploads/brief.pdf").replaceAll("\\", "/")}` })
-      expect(await Bun.file(path.join(target.path, "chart.png")).exists()).toBe(false)
-      expect(await Bun.file(path.join(target.path, "brief.pdf")).exists()).toBe(false)
-      expect(await Bun.file(path.join(target.path, "private.txt")).exists()).toBe(false)
-    } })
-  })
+  test.each([undefined, "session", "project"] as const)(
+    "imports Insight files privately from old shared archives even when scope is %s",
+    async (scope) => {
+      await using source = await tmpdir({ git: true })
+      await using target = await tmpdir({ git: true })
+      const exported = await provideTestInstance({
+        directory: source.path,
+        fn: async () => {
+          const session = await runSession((svc) => svc.create({ title: "Private Insight", agent: "octo_insight" }))
+          const messageID = MessageID.ascending()
+          await runSession((svc) =>
+            svc.updateMessage({
+              id: messageID,
+              sessionID: session.id,
+              role: "user",
+              agent: "octo_insight",
+              time: { created: 1 },
+              model: { modelID: ModelID.make("test"), providerID: ProviderID.make("test") },
+            }),
+          )
+          await runSession((svc) =>
+            svc.updatePart({
+              id: PartID.ascending(),
+              sessionID: session.id,
+              messageID,
+              type: "text",
+              synthetic: true,
+              text: `[附件]\n- 资料: ${path.join(source.path, "brief.pdf")}`,
+            }),
+          )
+          await Bun.write(path.join(source.path, "brief.pdf"), "attachment")
+          await Bun.write(path.join(source.path, "chart.png"), "image")
+          await Bun.write(path.join(source.path, ".octo", session.id, "uploads/private.txt"), "private upload")
+          await Bun.write(
+            path.join(source.path, ".octo", session.id, "outputs/report.md"),
+            `![图](../../../chart.png)\n[附件](${path.join(source.path, "brief.pdf")})`,
+          )
+          return AppRuntime.runPromise(
+            exportPortableSession({
+              sessionID: session.id,
+              output: path.join(source.path, "bundle.zip"),
+              scope: "project",
+            }),
+          )
+        },
+      })
+      await provideTestInstance({
+        directory: target.path,
+        fn: async () => {
+          const imported = await AppRuntime.runPromise(importPortableSession(exported.output, scope))
+          const root = path.join(target.path, ".octo", imported.sessionID)
+          expect(await Bun.file(path.join(root, "uploads/private.txt")).text()).toBe("private upload")
+          expect(await Bun.file(path.join(root, "uploads/brief.pdf")).text()).toBe("attachment")
+          expect(await Bun.file(path.join(root, "outputs/chart.png")).text()).toBe("image")
+          const report = await Bun.file(path.join(root, "outputs/report.md")).text()
+          expect(report).toContain("![图](./chart.png)")
+          expect(report).toContain(path.join(root, "outputs/brief.pdf").replaceAll("\\", "/"))
+          const messages = await runSession((svc) => svc.messages({ sessionID: imported.sessionID }))
+          expect(messages[0].parts[0]).toMatchObject({
+            text: `[附件]\n- 资料: ${path.join(root, "uploads/brief.pdf").replaceAll("\\", "/")}`,
+          })
+          expect(await Bun.file(path.join(target.path, "chart.png")).exists()).toBe(false)
+          expect(await Bun.file(path.join(target.path, "brief.pdf")).exists()).toBe(false)
+          expect(await Bun.file(path.join(target.path, "private.txt")).exists()).toBe(false)
+        },
+      })
+    },
+  )
 
   test.each(["octo_make", "octo_studio"])("preserves shared-directory export behavior for %s", async (agent) => {
     await using source = await tmpdir({ git: true })
-    const exported = await provideTestInstance({ directory: source.path, fn: async () => {
-      const session = await runSession((svc) => svc.create({ title: "Shared project", agent }))
-      await Bun.write(path.join(source.path, "index.html"), "page")
-      await Bun.write(path.join(source.path, "shared/data.json"), "{}")
-      return AppRuntime.runPromise(exportPortableSession({ sessionID: session.id, output: path.join(source.path, "shared.zip"), scope: "project" }))
-    } })
+    const exported = await provideTestInstance({
+      directory: source.path,
+      fn: async () => {
+        const session = await runSession((svc) => svc.create({ title: "Shared project", agent }))
+        await Bun.write(path.join(source.path, "index.html"), "page")
+        await Bun.write(path.join(source.path, "shared/data.json"), "{}")
+        return AppRuntime.runPromise(
+          exportPortableSession({
+            sessionID: session.id,
+            output: path.join(source.path, "shared.zip"),
+            scope: "project",
+          }),
+        )
+      },
+    })
     const zip = await JSZip.loadAsync(await Bun.file(exported.output).arrayBuffer())
     const manifest = JSON.parse(await zip.file("manifest.json")!.async("string")) as { files: { path: string }[] }
     expect(manifest.files.map((file) => file.path)).toContain("index.html")
@@ -274,27 +574,52 @@ describe("portable session", () => {
   test("clamps negative token counts from legacy archives", async () => {
     await using source = await tmpdir({ git: true })
     await using target = await tmpdir({ git: true })
-    const exported = await provideTestInstance({ directory: source.path, fn: async () => {
-      const session = await runSession((service) => service.create({ title: "Legacy token counts" }))
-      const user = await runSession((service) => service.updateMessage({
-        id: MessageID.ascending(), sessionID: session.id, role: "user", agent: "octo_make",
-        time: { created: 1 }, model: { modelID: ModelID.make("test"), providerID: ProviderID.make("test") },
-      }))
-      const assistant = await runSession((service) => service.updateMessage({
-        id: MessageID.ascending(), sessionID: session.id, role: "assistant", parentID: user.id,
-        agent: "octo_make", mode: "octo_make", modelID: ModelID.make("test"), providerID: ProviderID.make("test"),
-        time: { created: 2, completed: 3 }, path: { cwd: source.path, root: source.path }, cost: 0,
-        tokens: { input: 10, output: 20, reasoning: 30, cache: { read: 40, write: 50 } },
-      }))
-      await runSession((service) => service.updatePart({
-        id: PartID.ascending(), messageID: assistant.id, sessionID: session.id, type: "step-finish",
-        reason: "stop", cost: 0,
-        tokens: { input: 10, output: 20, reasoning: 30, cache: { read: 40, write: 50 } },
-      }))
-      return AppRuntime.runPromise(
-        exportPortableSession({ sessionID: session.id, output: path.join(source.path, "legacy-tokens.zip") }),
-      )
-    } })
+    const exported = await provideTestInstance({
+      directory: source.path,
+      fn: async () => {
+        const session = await runSession((service) => service.create({ title: "Legacy token counts" }))
+        const user = await runSession((service) =>
+          service.updateMessage({
+            id: MessageID.ascending(),
+            sessionID: session.id,
+            role: "user",
+            agent: "octo_make",
+            time: { created: 1 },
+            model: { modelID: ModelID.make("test"), providerID: ProviderID.make("test") },
+          }),
+        )
+        const assistant = await runSession((service) =>
+          service.updateMessage({
+            id: MessageID.ascending(),
+            sessionID: session.id,
+            role: "assistant",
+            parentID: user.id,
+            agent: "octo_make",
+            mode: "octo_make",
+            modelID: ModelID.make("test"),
+            providerID: ProviderID.make("test"),
+            time: { created: 2, completed: 3 },
+            path: { cwd: source.path, root: source.path },
+            cost: 0,
+            tokens: { input: 10, output: 20, reasoning: 30, cache: { read: 40, write: 50 } },
+          }),
+        )
+        await runSession((service) =>
+          service.updatePart({
+            id: PartID.ascending(),
+            messageID: assistant.id,
+            sessionID: session.id,
+            type: "step-finish",
+            reason: "stop",
+            cost: 0,
+            tokens: { input: 10, output: 20, reasoning: 30, cache: { read: 40, write: 50 } },
+          }),
+        )
+        return AppRuntime.runPromise(
+          exportPortableSession({ sessionID: session.id, output: path.join(source.path, "legacy-tokens.zip") }),
+        )
+      },
+    })
     const zip = await JSZip.loadAsync(await Bun.file(exported.output).arrayBuffer())
     const manifest = JSON.parse(await zip.file("manifest.json")!.async("string"))
     manifest.sessions[0].messages[1].info.tokens.input = -504
@@ -303,17 +628,20 @@ describe("portable session", () => {
     zip.file("manifest.json", JSON.stringify(manifest))
     await Bun.write(exported.output, await zip.generateAsync({ type: "uint8array" }))
 
-    await provideTestInstance({ directory: target.path, fn: async () => {
-      const result = await AppRuntime.runPromise(importPortableSession(exported.output))
-      const messages = await runSession((service) => service.messages({ sessionID: result.sessionID }))
-      expect(messages[1].info.role).toBe("assistant")
-      if (messages[1].info.role !== "assistant") return
-      expect(messages[1].info.tokens).toEqual({ input: 0, output: 20, reasoning: 30, cache: { read: 40, write: 0 } })
-      expect(messages[1].parts[0]).toMatchObject({
-        type: "step-finish",
-        tokens: { input: 10, output: 0, reasoning: 30, cache: { read: 40, write: 50 } },
-      })
-    } })
+    await provideTestInstance({
+      directory: target.path,
+      fn: async () => {
+        const result = await AppRuntime.runPromise(importPortableSession(exported.output))
+        const messages = await runSession((service) => service.messages({ sessionID: result.sessionID }))
+        expect(messages[1].info.role).toBe("assistant")
+        if (messages[1].info.role !== "assistant") return
+        expect(messages[1].info.tokens).toEqual({ input: 0, output: 20, reasoning: 30, cache: { read: 40, write: 0 } })
+        expect(messages[1].parts[0]).toMatchObject({
+          type: "step-finish",
+          tokens: { input: 10, output: 0, reasoning: 30, cache: { read: 40, write: 50 } },
+        })
+      },
+    })
   })
 
   test.each([
@@ -346,154 +674,243 @@ describe("portable session", () => {
     await using source = await tmpdir({ git: true })
     await using target = await tmpdir({ git: true })
     const html = '<script type="module" src="/src/entry.ts"></script>'
-    const exported = await provideTestInstance({ directory: source.path, fn: async () => {
-      const session = await runSession((svc) => svc.create({ title: "Website-root dependency" }))
-      await Bun.write(path.join(source.path, "unrelated/index.html"), html)
-      await Bun.write(path.join(source.path, "src/entry.ts"), "export const ready = true")
-      return AppRuntime.runPromise(exportPortableSession({
-        sessionID: session.id,
-        output: path.join(source.path, "bundle.zip"),
-        scope: "project",
-      }))
-    } })
+    const exported = await provideTestInstance({
+      directory: source.path,
+      fn: async () => {
+        const session = await runSession((svc) => svc.create({ title: "Website-root dependency" }))
+        await Bun.write(path.join(source.path, "unrelated/index.html"), html)
+        await Bun.write(path.join(source.path, "src/entry.ts"), "export const ready = true")
+        return AppRuntime.runPromise(
+          exportPortableSession({
+            sessionID: session.id,
+            output: path.join(source.path, "bundle.zip"),
+            scope: "project",
+          }),
+        )
+      },
+    })
     const zip = await JSZip.loadAsync(await Bun.file(exported.output).arrayBuffer())
     const manifest = JSON.parse(await zip.file("manifest.json")!.async("string")) as {
       files: { path: string; blob: string }[]
     }
     expect(manifest.files.map((file) => file.path).sort()).toEqual(["src/entry.ts", "unrelated/index.html"])
-    expect(await zip.file(manifest.files.find((file) => file.path === "unrelated/index.html")!.blob)!.async("string")).toBe(html)
-    await provideTestInstance({ directory: target.path, fn: async () => {
-      await AppRuntime.runPromise(importPortableSession(exported.output, "project"))
-      expect(await Bun.file(path.join(target.path, "unrelated/index.html")).text()).toBe(html)
-      expect(await Bun.file(path.join(target.path, "src/entry.ts")).text()).toBe("export const ready = true")
-    } })
+    expect(
+      await zip.file(manifest.files.find((file) => file.path === "unrelated/index.html")!.blob)!.async("string"),
+    ).toBe(html)
+    await provideTestInstance({
+      directory: target.path,
+      fn: async () => {
+        await AppRuntime.runPromise(importPortableSession(exported.output, "project"))
+        expect(await Bun.file(path.join(target.path, "unrelated/index.html")).text()).toBe(html)
+        expect(await Bun.file(path.join(target.path, "src/entry.ts")).text()).toBe("export const ready = true")
+      },
+    })
   })
 
-  test.each(["busy", "retry"] as const)("rejects sharing a %s session without blocking ordinary export", async (type) => {
-    await using source = await tmpdir({ git: true })
-    await provideTestInstance({ directory: source.path, fn: async () => {
-      const session = await runSession((svc) => svc.create({ title: "Busy session" }))
-      await AppRuntime.runPromise(SessionStatus.Service.use((status) => status.set(session.id,
-        type === "busy" ? { type } : { type, attempt: 1, message: "Retrying", next: Date.now() + 1000 },
-      )))
-      await expect(AppRuntime.runPromise(sharePortableSession({ sessionID: session.id })))
-        .rejects.toThrow("对话正在进行中，请等待结束后再分享")
-      const exported = await AppRuntime.runPromise(exportPortableSession({
-        sessionID: session.id,
-        output: path.join(source.path, "bundle.zip"),
-      }))
-      expect(await Bun.file(exported.output).exists()).toBe(true)
-    } })
-  })
+  test.each(["busy", "retry"] as const)(
+    "rejects sharing a %s session without blocking ordinary export",
+    async (type) => {
+      await using source = await tmpdir({ git: true })
+      await provideTestInstance({
+        directory: source.path,
+        fn: async () => {
+          const session = await runSession((svc) => svc.create({ title: "Busy session" }))
+          await AppRuntime.runPromise(
+            SessionStatus.Service.use((status) =>
+              status.set(
+                session.id,
+                type === "busy" ? { type } : { type, attempt: 1, message: "Retrying", next: Date.now() + 1000 },
+              ),
+            ),
+          )
+          await expect(AppRuntime.runPromise(sharePortableSession({ sessionID: session.id }))).rejects.toThrow(
+            "对话正在进行中，请等待结束后再分享",
+          )
+          const exported = await AppRuntime.runPromise(
+            exportPortableSession({
+              sessionID: session.id,
+              output: path.join(source.path, "bundle.zip"),
+            }),
+          )
+          expect(await Bun.file(exported.output).exists()).toBe(true)
+        },
+      })
+    },
+  )
 
-  test.each(["creating", "queued", "running"] as const)("rejects sharing a Studio session while generation is %s", async (status) => {
-    await using source = await tmpdir({ git: true })
-    await provideTestInstance({ directory: source.path, fn: async () => {
-      const session = await runSession((service) => service.create({ title: "Studio generation", agent: "octo_studio" }))
-      const now = Date.now()
-      Database.use((db) =>
-        db.insert(StudioGenerationTable).values({
-          id: `studio_gen_${status}`,
-          session_id: session.id,
+  test.each(["creating", "queued", "running"] as const)(
+    "rejects sharing a Studio session while generation is %s",
+    async (status) => {
+      await using source = await tmpdir({ git: true })
+      await provideTestInstance({
+        directory: source.path,
+        fn: async () => {
+          const session = await runSession((service) =>
+            service.create({ title: "Studio generation", agent: "octo_studio" }),
+          )
+          const now = Date.now()
+          Database.use((db) =>
+            db
+              .insert(StudioGenerationTable)
+              .values({
+                id: `studio_gen_${status}`,
+                session_id: session.id,
+                directory: source.path,
+                assistant_message_id: MessageID.ascending(),
+                tool_part_id: PartID.ascending(),
+                provider: "internel",
+                capability: "image.generate",
+                status,
+                request: { input: { prompt: "test", capability: "image.generate" } },
+                next_poll_at: Number.MAX_SAFE_INTEGER,
+                time_created: now,
+                time_updated: now,
+              })
+              .run(),
+          )
+          await expect(AppRuntime.runPromise(sharePortableSession({ sessionID: session.id }))).rejects.toThrow(
+            "对话正在进行中，请等待结束后再分享",
+          )
+        },
+      })
+    },
+  )
+
+  test.each(["missing", "unavailable"] as const)(
+    "does not exclude files when remote blacklist is %s and uncached",
+    async (mode) => {
+      await using source = await tmpdir({ git: true })
+      const previous = process.env.OCTO_PORTABLE_BLACKLIST_URL
+      const server =
+        mode === "unavailable" ? Bun.serve({ port: 0, fetch: () => new Response(null, { status: 503 }) }) : undefined
+      process.env.OCTO_PORTABLE_BLACKLIST_URL = server ? `http://127.0.0.1:${server.port}/blacklist.json` : ""
+      try {
+        const exported = await provideTestInstance({
           directory: source.path,
-          assistant_message_id: MessageID.ascending(),
-          tool_part_id: PartID.ascending(),
-          provider: "internel",
-          capability: "image.generate",
-          status,
-          request: { input: { prompt: "test", capability: "image.generate" } },
-          next_poll_at: Number.MAX_SAFE_INTEGER,
-          time_created: now,
-          time_updated: now,
-        }).run(),
-      )
-      await expect(AppRuntime.runPromise(sharePortableSession({ sessionID: session.id })))
-        .rejects.toThrow("对话正在进行中，请等待结束后再分享")
-    } })
-  })
+          fn: async () => {
+            const session = await runSession((svc) => svc.create({ title: "Empty blacklist fallback" }))
+            await Bun.write(path.join(source.path, ".octo", session.id, "outputs", "app.asar"), "archive bytes")
+            return AppRuntime.runPromise(
+              exportPortableSession({ sessionID: session.id, output: path.join(source.path, "bundle.zip") }),
+            )
+          },
+        })
+        const zip = await JSZip.loadAsync(await Bun.file(exported.output).arrayBuffer())
+        const manifest = JSON.parse(await zip.file("manifest.json")!.async("string")) as {
+          files: { path: string }[]
+          exclusions: string[]
+        }
+        expect(manifest.files.map((file) => file.path)).toEqual(["outputs/app.asar"])
+        expect(manifest.exclusions).not.toContain("*.asar files and archive contents")
+      } finally {
+        if (previous === undefined) delete process.env.OCTO_PORTABLE_BLACKLIST_URL
+        else process.env.OCTO_PORTABLE_BLACKLIST_URL = previous
+        server?.stop(true)
+      }
+    },
+  )
 
-  test.each(["missing", "unavailable"] as const)("does not exclude files when remote blacklist is %s and uncached", async (mode) => {
-    await using source = await tmpdir({ git: true })
-    const previous = process.env.OCTO_PORTABLE_BLACKLIST_URL
-    const server = mode === "unavailable" ? Bun.serve({ port: 0, fetch: () => new Response(null, { status: 503 }) }) : undefined
-    process.env.OCTO_PORTABLE_BLACKLIST_URL = server ? `http://127.0.0.1:${server.port}/blacklist.json` : ""
-    try {
-      const exported = await provideTestInstance({ directory: source.path, fn: async () => {
-        const session = await runSession((svc) => svc.create({ title: "Empty blacklist fallback" }))
-        await Bun.write(path.join(source.path, ".octo", session.id, "outputs", "app.asar"), "archive bytes")
-        return AppRuntime.runPromise(exportPortableSession({ sessionID: session.id, output: path.join(source.path, "bundle.zip") }))
-      } })
-      const zip = await JSZip.loadAsync(await Bun.file(exported.output).arrayBuffer())
-      const manifest = JSON.parse(await zip.file("manifest.json")!.async("string")) as { files: { path: string }[]; exclusions: string[] }
-      expect(manifest.files.map((file) => file.path)).toEqual(["outputs/app.asar"])
-      expect(manifest.exclusions).not.toContain("*.asar files and archive contents")
-    } finally {
-      if (previous === undefined) delete process.env.OCTO_PORTABLE_BLACKLIST_URL
-      else process.env.OCTO_PORTABLE_BLACKLIST_URL = previous
-      server?.stop(true)
-    }
-  })
-
-  test.each([undefined, "project"] as const)("excludes ASAR archives without excluding unpacked files (scope: %s)", async (scope) => {
-    await using source = await tmpdir({ git: true })
-    const previous = process.env.OCTO_PORTABLE_BLACKLIST_URL
-    const server = Bun.serve({ port: 0, fetch: () => Response.json({ version: 1, excludedExtensions: [".asar"] }) })
-    process.env.OCTO_PORTABLE_BLACKLIST_URL = `http://127.0.0.1:${server.port}/portable-blacklist.json`
-    try {
-    const exported = await provideTestInstance({ directory: source.path, fn: async () => {
-      const session = await runSession((svc) => svc.create({ title: "ASAR blacklist" }))
-      const root = path.join(source.path, ".octo", session.id, "outputs")
-      await Bun.write(path.join(root, "app.asar"), "archive bytes")
-      await Bun.write(path.join(root, "UPPER.ASAR"), "archive bytes")
-      await Bun.write(path.join(root, "virtual.asar", "entry.js"), "must not traverse archive contents")
-      await Bun.write(path.join(root, "app.asar.unpacked", "native.node"), "native bytes")
-      await Bun.write(path.join(root, "index.html"), '<script src="./virtual.asar/entry.js"></script><script src="./app.asar"></script>')
-      await Bun.write(path.join(source.path, ".octo", "design", "history", session.id, "old.asar"), "archive bytes")
-      await Bun.write(path.join(source.path, "project.asar"), "archive bytes")
-      await Bun.write(path.join(source.path, "project.asar.unpacked", "library.dll"), "library bytes")
-      return AppRuntime.runPromise(exportPortableSession({ sessionID: session.id, output: path.join(source.path, "bundle.zip"), scope }))
-    } })
-    const zip = await JSZip.loadAsync(await Bun.file(exported.output).arrayBuffer())
-    const manifest = JSON.parse(await zip.file("manifest.json")!.async("string")) as { files: { path: string; blob: string }[]; exclusions: string[] }
-    expect(manifest.files.map((file) => file.path).sort()).toEqual(scope === "project"
-      ? ["outputs/app.asar.unpacked/native.node", "outputs/index.html", "project.asar.unpacked/library.dll"]
-      : ["outputs/app.asar.unpacked/native.node", "outputs/index.html"])
-    expect(manifest.exclusions).toContain("*.asar files and archive contents")
-    expect(await zip.file(manifest.files.find((file) => file.path.endsWith("native.node"))!.blob)!.async("string")).toBe("native bytes")
-    } finally {
-      if (previous === undefined) delete process.env.OCTO_PORTABLE_BLACKLIST_URL
-      else process.env.OCTO_PORTABLE_BLACKLIST_URL = previous
-      server.stop(true)
-    }
-  })
+  test.each([undefined, "project"] as const)(
+    "excludes ASAR archives without excluding unpacked files (scope: %s)",
+    async (scope) => {
+      await using source = await tmpdir({ git: true })
+      const previous = process.env.OCTO_PORTABLE_BLACKLIST_URL
+      const server = Bun.serve({ port: 0, fetch: () => Response.json({ version: 1, excludedExtensions: [".asar"] }) })
+      process.env.OCTO_PORTABLE_BLACKLIST_URL = `http://127.0.0.1:${server.port}/portable-blacklist.json`
+      try {
+        const exported = await provideTestInstance({
+          directory: source.path,
+          fn: async () => {
+            const session = await runSession((svc) => svc.create({ title: "ASAR blacklist" }))
+            const root = path.join(source.path, ".octo", session.id, "outputs")
+            await Bun.write(path.join(root, "app.asar"), "archive bytes")
+            await Bun.write(path.join(root, "UPPER.ASAR"), "archive bytes")
+            await Bun.write(path.join(root, "virtual.asar", "entry.js"), "must not traverse archive contents")
+            await Bun.write(path.join(root, "app.asar.unpacked", "native.node"), "native bytes")
+            await Bun.write(
+              path.join(root, "index.html"),
+              '<script src="./virtual.asar/entry.js"></script><script src="./app.asar"></script>',
+            )
+            await Bun.write(
+              path.join(source.path, ".octo", "design", "history", session.id, "old.asar"),
+              "archive bytes",
+            )
+            await Bun.write(path.join(source.path, "project.asar"), "archive bytes")
+            await Bun.write(path.join(source.path, "project.asar.unpacked", "library.dll"), "library bytes")
+            return AppRuntime.runPromise(
+              exportPortableSession({ sessionID: session.id, output: path.join(source.path, "bundle.zip"), scope }),
+            )
+          },
+        })
+        const zip = await JSZip.loadAsync(await Bun.file(exported.output).arrayBuffer())
+        const manifest = JSON.parse(await zip.file("manifest.json")!.async("string")) as {
+          files: { path: string; blob: string }[]
+          exclusions: string[]
+        }
+        expect(manifest.files.map((file) => file.path).sort()).toEqual(
+          scope === "project"
+            ? ["outputs/app.asar.unpacked/native.node", "outputs/index.html", "project.asar.unpacked/library.dll"]
+            : ["outputs/app.asar.unpacked/native.node", "outputs/index.html"],
+        )
+        expect(manifest.exclusions).toContain("*.asar files and archive contents")
+        expect(
+          await zip.file(manifest.files.find((file) => file.path.endsWith("native.node"))!.blob)!.async("string"),
+        ).toBe("native bytes")
+      } finally {
+        if (previous === undefined) delete process.env.OCTO_PORTABLE_BLACKLIST_URL
+        else process.env.OCTO_PORTABLE_BLACKLIST_URL = previous
+        server.stop(true)
+      }
+    },
+  )
 
   // octo-agent SPEC-DES-009:fastui / chart 工程标记要随包走(接收方靠它在本机接手),运行时目录不走
-  test.each([undefined, "project"] as const)("carries the fastui project marker but not its runtime directory (scope: %s)", async (scope) => {
-    await using source = await tmpdir({ git: true })
-    await using target = await tmpdir({ git: true })
-    const exported = await provideTestInstance({ directory: source.path, fn: async () => {
-      const session = await runSession((svc) => svc.create({ title: "fastui marker" }))
-      const project = scope === "project" ? path.join(source.path, "alpha") : path.join(source.path, ".octo", session.id, "outputs", "alpha")
-      await Bun.write(path.join(project, ".octo-fastui.json"), JSON.stringify({ schema: 1, name: "alpha" }))
-      await Bun.write(path.join(project, ".octo-fastui", "devserver.json"), JSON.stringify({ pid: 4242, port: 8090 }))
-      await Bun.write(path.join(project, ".octo-fastui", "octo-fastui.log"), "log")
-      await Bun.write(path.join(project, "package.json"), "{}")
-      if (scope === "project") await Bun.write(path.join(project, ".env"), "SECRET=1")
-      return AppRuntime.runPromise(exportPortableSession({ sessionID: session.id, output: path.join(source.path, "bundle.zip"), scope }))
-    } })
-    const zip = await JSZip.loadAsync(await Bun.file(exported.output).arrayBuffer())
-    const manifest = JSON.parse(await zip.file("manifest.json")!.async("string")) as { files: { path: string }[] }
-    const prefix = scope === "project" ? "alpha" : "outputs/alpha"
-    expect(manifest.files.map((file) => file.path).filter((file) => file.includes("alpha")).sort()).toEqual([
-      `${prefix}/.octo-fastui.json`,
-      `${prefix}/package.json`,
-    ])
-    const imported = await provideTestInstance({ directory: target.path, fn: () => AppRuntime.runPromise(importPortableSession(exported.output, scope)) })
-    const marker = scope === "project"
-      ? path.join(target.path, "alpha", ".octo-fastui.json")
-      : path.join(target.path, ".octo", imported.sessionID, "outputs", "alpha", ".octo-fastui.json")
-    expect(await Bun.file(marker).exists()).toBe(true)
-  })
+  test.each([undefined, "project"] as const)(
+    "carries the fastui project marker but not its runtime directory (scope: %s)",
+    async (scope) => {
+      await using source = await tmpdir({ git: true })
+      await using target = await tmpdir({ git: true })
+      const exported = await provideTestInstance({
+        directory: source.path,
+        fn: async () => {
+          const session = await runSession((svc) => svc.create({ title: "fastui marker" }))
+          const project =
+            scope === "project"
+              ? path.join(source.path, "alpha")
+              : path.join(source.path, ".octo", session.id, "outputs", "alpha")
+          await Bun.write(path.join(project, ".octo-fastui.json"), JSON.stringify({ schema: 1, name: "alpha" }))
+          await Bun.write(
+            path.join(project, ".octo-fastui", "devserver.json"),
+            JSON.stringify({ pid: 4242, port: 8090 }),
+          )
+          await Bun.write(path.join(project, ".octo-fastui", "octo-fastui.log"), "log")
+          await Bun.write(path.join(project, "package.json"), "{}")
+          if (scope === "project") await Bun.write(path.join(project, ".env"), "SECRET=1")
+          return AppRuntime.runPromise(
+            exportPortableSession({ sessionID: session.id, output: path.join(source.path, "bundle.zip"), scope }),
+          )
+        },
+      })
+      const zip = await JSZip.loadAsync(await Bun.file(exported.output).arrayBuffer())
+      const manifest = JSON.parse(await zip.file("manifest.json")!.async("string")) as { files: { path: string }[] }
+      const prefix = scope === "project" ? "alpha" : "outputs/alpha"
+      expect(
+        manifest.files
+          .map((file) => file.path)
+          .filter((file) => file.includes("alpha"))
+          .sort(),
+      ).toEqual([`${prefix}/.octo-fastui.json`, `${prefix}/package.json`])
+      const imported = await provideTestInstance({
+        directory: target.path,
+        fn: () => AppRuntime.runPromise(importPortableSession(exported.output, scope)),
+      })
+      const marker =
+        scope === "project"
+          ? path.join(target.path, "alpha", ".octo-fastui.json")
+          : path.join(target.path, ".octo", imported.sessionID, "outputs", "alpha", ".octo-fastui.json")
+      expect(await Bun.file(marker).exists()).toBe(true)
+    },
+  )
 
   test.each(["session", "project"] as const)(
     "imports legacy colon filenames and rewrites page/chat references (%s)",
@@ -539,14 +956,19 @@ describe("portable session", () => {
         "assets:README.md",
       )
       manifest.sessions[0].messages[0].parts.push({
-        id: PartID.ascending(), messageID: manifest.sessions[0].messages[0].info.id, sessionID: manifest.rootSessionID,
-        type: "file", mime: "text/markdown", filename: "assets:README.md",
+        id: PartID.ascending(),
+        messageID: manifest.sessions[0].messages[0].info.id,
+        sessionID: manifest.rootSessionID,
+        type: "file",
+        mime: "text/markdown",
+        filename: "assets:README.md",
         url: pathToFileURL(path.join(source.path, ".octo", manifest.rootSessionID, "outputs", "assets:README.md")).href,
       })
       for (const file of manifest.files) {
         file.path = file.path.replace("assets_README.md", "assets:README.md")
         if (!file.path.endsWith("index.html")) continue
-        const text = '<a href="./assets:README.md">Readme</a><a href="./assets%3AREADME.md">Encoded</a><script>const example = `unrelated?\nfirst line\nsecond line`;</script>'
+        const text =
+          '<a href="./assets:README.md">Readme</a><a href="./assets%3AREADME.md">Encoded</a><script>const example = `unrelated?\nfirst line\nsecond line`;</script>'
         file.size = Buffer.byteLength(text)
         file.sha256 = createHash("sha256").update(text).digest("hex")
         file.blob = `blobs/${file.sha256}`
@@ -567,7 +989,10 @@ describe("portable session", () => {
           expect(messages[0].parts[0]).toMatchObject({
             text: path.join(root, "assets~003a~README.md").replaceAll("\\", "/"),
           })
-          expect(messages[0].parts[1]).toMatchObject({ filename: "assets~003a~README.md", url: pathToFileURL(path.join(root, "assets~003a~README.md")).href })
+          expect(messages[0].parts[1]).toMatchObject({
+            filename: "assets~003a~README.md",
+            url: pathToFileURL(path.join(root, "assets~003a~README.md")).href,
+          })
           if (scope === "project")
             expect(await Bun.file(path.join(target.path, "assets~003a~README.md")).text()).toBe("readme")
         },
@@ -589,14 +1014,20 @@ describe("portable session", () => {
         fn: async () => {
           const session = await runSession((svc) => svc.create({ title: "Mac filenames" }))
           return AppRuntime.runPromise(
-            exportPortableSession({ sessionID: session.id, output: path.join(source.path, "session.zip"), scope: "project" }),
+            exportPortableSession({
+              sessionID: session.id,
+              output: path.join(source.path, "session.zip"),
+              scope: "project",
+            }),
           )
         },
       })
       const zip = await JSZip.loadAsync(await Bun.file(exported.output).arrayBuffer())
       const manifest = JSON.parse(await zip.file("manifest.json")!.async("string"))
       expect(manifest.files.map((file: { path: string }) => file.path)).not.toContain("assets:README.md")
-      expect(manifest.pathMappings).toEqual(expect.arrayContaining([expect.objectContaining({ from: "assets:README.md", to: "assets~003a~README.md" })]))
+      expect(manifest.pathMappings).toEqual(
+        expect.arrayContaining([expect.objectContaining({ from: "assets:README.md", to: "assets~003a~README.md" })]),
+      )
       await provideTestInstance({
         directory: target.path,
         fn: () => AppRuntime.runPromise(importPortableSession(exported.output, "project")),
@@ -648,47 +1079,60 @@ describe("portable session", () => {
     async (scope) => {
       await using source = await tmpdir({ git: true })
       await using target = await tmpdir({ git: true })
-      const exported = await provideTestInstance({ directory: source.path, fn: async () => {
-        const root = await runSession((svc) => svc.create({ title: "Pinned root" }))
-        const child = await runSession((svc) => svc.create({ parentID: root.id, title: "Pinned child" }))
-        for (const sessionID of [root.id, child.id]) {
-          await runSession((svc) => svc.setPinned({ sessionID, pinned: true }))
-        }
-        const archive = await AppRuntime.runPromise(exportPortableSession({ sessionID: root.id, output: path.join(source.path, "pinned.zip") }))
-        expect((await runSession((svc) => svc.get(root.id))).pinned).toBe(true)
-        expect((await runSession((svc) => svc.get(child.id))).pinned).toBe(true)
-        return archive
-      } })
+      const exported = await provideTestInstance({
+        directory: source.path,
+        fn: async () => {
+          const root = await runSession((svc) => svc.create({ title: "Pinned root" }))
+          const child = await runSession((svc) => svc.create({ parentID: root.id, title: "Pinned child" }))
+          for (const sessionID of [root.id, child.id]) {
+            await runSession((svc) => svc.setPinned({ sessionID, pinned: true }))
+          }
+          const archive = await AppRuntime.runPromise(
+            exportPortableSession({ sessionID: root.id, output: path.join(source.path, "pinned.zip") }),
+          )
+          expect((await runSession((svc) => svc.get(root.id))).pinned).toBe(true)
+          expect((await runSession((svc) => svc.get(child.id))).pinned).toBe(true)
+          return archive
+        },
+      })
       const zip = await JSZip.loadAsync(await Bun.file(exported.output).arrayBuffer())
       const manifest = JSON.parse(await zip.file("manifest.json")!.async("string")) as {
         sessions: { info: { pinned: boolean } }[]
       }
       // Existing archives may still contain pinned=true; import must ignore that local UI preference.
       expect(manifest.sessions.map((entry) => entry.info.pinned)).toEqual([true, true])
-      await provideTestInstance({ directory: target.path, fn: async () => {
-        const result = await AppRuntime.runPromise(importPortableSession(exported.output, scope))
-        const root = await runSession((svc) => svc.get(result.sessionID))
-        const children = await runSession((svc) => svc.children(root.id))
-        expect(root.pinned).toBe(false)
-        expect(children).toHaveLength(1)
-        expect(children[0].pinned).toBe(false)
-      } })
+      await provideTestInstance({
+        directory: target.path,
+        fn: async () => {
+          const result = await AppRuntime.runPromise(importPortableSession(exported.output, scope))
+          const root = await runSession((svc) => svc.get(result.sessionID))
+          const children = await runSession((svc) => svc.children(root.id))
+          expect(root.pinned).toBe(false)
+          expect(children).toHaveLength(1)
+          expect(children[0].pinned).toBe(false)
+        },
+      })
     },
   )
 
   test("does not inherit the source model for root or child sessions", async () => {
     await using source = await tmpdir({ git: true })
     await using target = await tmpdir({ git: true })
-    const exported = await provideTestInstance({ directory: source.path, fn: async () => {
-      const root = await runSession((svc) => svc.create({ title: "Model root" }))
-      await runSession((svc) => svc.create({
-        parentID: root.id,
-        title: "Model child",
-      }))
-      return AppRuntime.runPromise(
-        exportPortableSession({ sessionID: root.id, output: path.join(source.path, "models.zip") }),
-      )
-    } })
+    const exported = await provideTestInstance({
+      directory: source.path,
+      fn: async () => {
+        const root = await runSession((svc) => svc.create({ title: "Model root" }))
+        await runSession((svc) =>
+          svc.create({
+            parentID: root.id,
+            title: "Model child",
+          }),
+        )
+        return AppRuntime.runPromise(
+          exportPortableSession({ sessionID: root.id, output: path.join(source.path, "models.zip") }),
+        )
+      },
+    })
     const zip = await JSZip.loadAsync(await Bun.file(exported.output).arrayBuffer())
     const manifest = JSON.parse(await zip.file("manifest.json")!.async("string")) as {
       sessions: { info: { model?: { providerID: string; id: string } } }[]
@@ -698,14 +1142,17 @@ describe("portable session", () => {
     })
     zip.file("manifest.json", JSON.stringify(manifest))
     await Bun.write(exported.output, await zip.generateAsync({ type: "uint8array" }))
-    await provideTestInstance({ directory: target.path, fn: async () => {
-      const result = await AppRuntime.runPromise(importPortableSession(exported.output))
-      const root = await runSession((svc) => svc.get(result.sessionID))
-      const children = await runSession((svc) => svc.children(root.id))
-      expect(root.model).toBeUndefined()
-      expect(children).toHaveLength(1)
-      expect(children[0].model).toBeUndefined()
-    } })
+    await provideTestInstance({
+      directory: target.path,
+      fn: async () => {
+        const result = await AppRuntime.runPromise(importPortableSession(exported.output))
+        const root = await runSession((svc) => svc.get(result.sessionID))
+        const children = await runSession((svc) => svc.children(root.id))
+        expect(root.model).toBeUndefined()
+        expect(children).toHaveLength(1)
+        expect(children[0].model).toBeUndefined()
+      },
+    })
   })
 
   test("keeps the complete shared directory and HTML references unchanged despite missing resources in another page", async () => {
@@ -715,21 +1162,35 @@ describe("portable session", () => {
     await Bun.write(path.join(source.path, "register.html"), html)
     await Bun.write(path.join(source.path, "output/login.html"), html)
     await Bun.write(path.join(source.path, "outputs/resource/icon/icon.svg"), "<svg/>")
-    const exported = await provideTestInstance({ directory: source.path, fn: async () => {
-      const session = await runSession((svc) => svc.create({ title: "Register" }))
-      return AppRuntime.runPromise(exportPortableSession({ sessionID: session.id, output: path.join(source.path, "session.zip"), scope: "project" }))
-    } })
+    const exported = await provideTestInstance({
+      directory: source.path,
+      fn: async () => {
+        const session = await runSession((svc) => svc.create({ title: "Register" }))
+        return AppRuntime.runPromise(
+          exportPortableSession({
+            sessionID: session.id,
+            output: path.join(source.path, "session.zip"),
+            scope: "project",
+          }),
+        )
+      },
+    })
     const zip = await JSZip.loadAsync(await Bun.file(exported.output).arrayBuffer())
     const manifest = JSON.parse(await zip.file("manifest.json")!.async("string"))
     expect(manifest.files.map((file: { path: string }) => file.path).sort()).toEqual([
-      "output/login.html", "outputs/resource/icon/icon.svg", "register.html",
+      "output/login.html",
+      "outputs/resource/icon/icon.svg",
+      "register.html",
     ])
     for (const file of manifest.files as { path: string; blob: string }[]) {
       expect(await zip.file(file.blob)!.async("string")).toBe(file.path.endsWith(".html") ? html : "<svg/>")
     }
-    await provideTestInstance({ directory: target.path, fn: async () => {
-      await AppRuntime.runPromise(importPortableSession(exported.output, "project"))
-    } })
+    await provideTestInstance({
+      directory: target.path,
+      fn: async () => {
+        await AppRuntime.runPromise(importPortableSession(exported.output, "project"))
+      },
+    })
     expect(await Bun.file(path.join(target.path, "register.html")).text()).toBe(html)
     expect(await Bun.file(path.join(target.path, "output/login.html")).text()).toBe(html)
     expect(await Bun.file(path.join(target.path, "outputs/resource/icon/icon.svg")).text()).toBe("<svg/>")
@@ -744,26 +1205,43 @@ describe("portable session", () => {
     await Bun.write(path.join(assets, "library/babel.min.js"), "window.Babel = {}")
     await Bun.write(path.join(assets, "font/Regular.woff2"), "font bytes")
     await Bun.write(path.join(assets, "library/unused.js"), "not referenced")
-    const exported = await provideTestInstance({ directory: source.path, fn: async () => {
-      const session = await runSession((svc) => svc.create({ title: "Linked preview assets" }))
-      const preview = path.join(source.path, ".octo", session.id, "outputs", "preview")
-      await Bun.write(path.join(preview, "index.page.html"), '<script src="assets/library/babel.min.js"></script><style>@font-face { src: url("assets/font/Regular.woff2") }</style>')
-      await symlink(assets, path.join(preview, "assets"), process.platform === "win32" ? "junction" : "dir")
-      return AppRuntime.runPromise(exportPortableSession({ sessionID: session.id, output: path.join(source.path, "session.zip") }).pipe(
-        Effect.provideService(Global.Service, Global.make({ octoConfig: resources.path })),
-      ))
-    } })
+    const exported = await provideTestInstance({
+      directory: source.path,
+      fn: async () => {
+        const session = await runSession((svc) => svc.create({ title: "Linked preview assets" }))
+        const preview = path.join(source.path, ".octo", session.id, "outputs", "preview")
+        await Bun.write(
+          path.join(preview, "index.page.html"),
+          '<script src="assets/library/babel.min.js"></script><style>@font-face { src: url("assets/font/Regular.woff2") }</style>',
+        )
+        await symlink(assets, path.join(preview, "assets"), process.platform === "win32" ? "junction" : "dir")
+        return AppRuntime.runPromise(
+          exportPortableSession({ sessionID: session.id, output: path.join(source.path, "session.zip") }).pipe(
+            Effect.provideService(Global.Service, Global.make({ octoConfig: resources.path })),
+          ),
+        )
+      },
+    })
     const zip = await JSZip.loadAsync(await Bun.file(exported.output).arrayBuffer())
     const manifest = JSON.parse(await zip.file("manifest.json")!.async("string"))
     expect(manifest.files.map((file: { path: string }) => file.path).sort()).toEqual([
-      "outputs/preview/assets/font/Regular.woff2", "outputs/preview/assets/library/babel.min.js", "outputs/preview/index.page.html",
+      "outputs/preview/assets/font/Regular.woff2",
+      "outputs/preview/assets/library/babel.min.js",
+      "outputs/preview/index.page.html",
     ])
-    await provideTestInstance({ directory: target.path, fn: async () => {
-      const privateSession = await AppRuntime.runPromise(importPortableSession(exported.output, "session"))
-      expect(await Bun.file(path.join(target.path, ".octo", privateSession.sessionID, "outputs/preview/assets/library/babel.min.js")).text()).toBe("window.Babel = {}")
-      await AppRuntime.runPromise(importPortableSession(exported.output, "project"))
-      expect(await Bun.file(path.join(target.path, "preview/assets/font/Regular.woff2")).text()).toBe("font bytes")
-    } })
+    await provideTestInstance({
+      directory: target.path,
+      fn: async () => {
+        const privateSession = await AppRuntime.runPromise(importPortableSession(exported.output, "session"))
+        expect(
+          await Bun.file(
+            path.join(target.path, ".octo", privateSession.sessionID, "outputs/preview/assets/library/babel.min.js"),
+          ).text(),
+        ).toBe("window.Babel = {}")
+        await AppRuntime.runPromise(importPortableSession(exported.output, "project"))
+        expect(await Bun.file(path.join(target.path, "preview/assets/font/Regular.woff2")).text()).toBe("font bytes")
+      },
+    })
   })
 
   test("exports external dashboard dependencies without trusted roots and imports them as regular files", async () => {
@@ -774,107 +1252,204 @@ describe("portable session", () => {
     await Bun.write(path.join(resources.path, "index.js"), 'import "./chunk.js";')
     await Bun.write(path.join(resources.path, "chunk.js"), "window.ready = true")
     await Bun.write(path.join(resources.path, "unused.txt"), "not referenced")
-    const exported = await provideTestInstance({ directory: source.path, fn: async () => {
-      const session = await runSession((svc) => svc.create({ title: "External dashboard assets" }))
-      await Bun.write(path.join(source.path, "ecommerce-dashboard/index.html"), html)
-      await symlink(resources.path, path.join(source.path, "ecommerce-dashboard/assets"), process.platform === "win32" ? "junction" : "dir")
-      return AppRuntime.runPromise(exportPortableSession({ sessionID: session.id, scope: "project", output: path.join(source.path, "bundle.zip") }))
-    } })
+    const exported = await provideTestInstance({
+      directory: source.path,
+      fn: async () => {
+        const session = await runSession((svc) => svc.create({ title: "External dashboard assets" }))
+        await Bun.write(path.join(source.path, "ecommerce-dashboard/index.html"), html)
+        await symlink(
+          resources.path,
+          path.join(source.path, "ecommerce-dashboard/assets"),
+          process.platform === "win32" ? "junction" : "dir",
+        )
+        return AppRuntime.runPromise(
+          exportPortableSession({
+            sessionID: session.id,
+            scope: "project",
+            output: path.join(source.path, "bundle.zip"),
+          }),
+        )
+      },
+    })
     const zip = await JSZip.loadAsync(await Bun.file(exported.output).arrayBuffer())
     const manifest = JSON.parse(await zip.file("manifest.json")!.async("string")) as { files: { path: string }[] }
     expect(manifest.files.map((file) => file.path).sort()).toEqual([
-      "ecommerce-dashboard/assets/chunk.js", "ecommerce-dashboard/assets/index.js", "ecommerce-dashboard/index.html",
+      "ecommerce-dashboard/assets/chunk.js",
+      "ecommerce-dashboard/assets/index.js",
+      "ecommerce-dashboard/index.html",
     ])
-    await provideTestInstance({ directory: target.path, fn: async () => {
-      await AppRuntime.runPromise(importPortableSession(exported.output, "project"))
-      expect(await Bun.file(path.join(target.path, "ecommerce-dashboard/index.html")).text()).toBe(html)
-      expect(await Bun.file(path.join(target.path, "ecommerce-dashboard/assets/index.js")).text()).toBe('import "./chunk.js";')
-      expect(await Bun.file(path.join(target.path, "ecommerce-dashboard/assets/chunk.js")).text()).toBe("window.ready = true")
-      expect((await lstat(path.join(target.path, "ecommerce-dashboard/assets/index.js"))).isSymbolicLink()).toBe(false)
-    } })
+    await provideTestInstance({
+      directory: target.path,
+      fn: async () => {
+        await AppRuntime.runPromise(importPortableSession(exported.output, "project"))
+        expect(await Bun.file(path.join(target.path, "ecommerce-dashboard/index.html")).text()).toBe(html)
+        expect(await Bun.file(path.join(target.path, "ecommerce-dashboard/assets/index.js")).text()).toBe(
+          'import "./chunk.js";',
+        )
+        expect(await Bun.file(path.join(target.path, "ecommerce-dashboard/assets/chunk.js")).text()).toBe(
+          "window.ready = true",
+        )
+        expect((await lstat(path.join(target.path, "ecommerce-dashboard/assets/index.js"))).isSymbolicLink()).toBe(
+          false,
+        )
+      },
+    })
   })
 
   test("imports a shared archive privately into its source directory without rewriting paths twice", async () => {
     await using source = await tmpdir({ git: true })
-    await provideTestInstance({ directory: source.path, fn: async () => {
-      const session = await runSession((svc) => svc.create({ title: "Same directory" }))
-      await Bun.write(path.join(source.path, "index.html"), "<h1>page</h1>")
-      const messageID = MessageID.ascending()
-      await runSession((svc) => svc.updateMessage({
-        id: messageID, sessionID: session.id, role: "user", time: { created: Date.now() }, agent: "build",
-        model: { providerID: ProviderID.make("test"), modelID: ModelID.make("test") },
-      }))
-      await runSession((svc) => svc.updatePart({
-        id: PartID.ascending(), messageID, sessionID: session.id, type: "text",
-        text: `${path.join(source.path, "index.html")}:12\n${path.join(source.path, "index.html")}，完成\n${path.join(source.path, "index.html")}.bak`,
-      }))
-      const archive = await AppRuntime.runPromise(exportPortableSession({ sessionID: session.id, output: path.join(source.path, "session.zip"), scope: "project" }))
-      const imported = await AppRuntime.runPromise(importPortableSession(archive.output, "session"))
-      const messages = await runSession((svc) => svc.messages({ sessionID: imported.sessionID }))
-      const restored = path.join(source.path, ".octo", imported.sessionID, "outputs", "index.html").replaceAll("\\", "/")
-      expect(messages[0].parts[0]).toMatchObject({ text: `${restored}:12\n${restored}，完成\n${path.join(source.path, "index.html").replaceAll("\\", "/")}.bak` })
-      expect(await Bun.file(path.join(source.path, "index.html")).text()).toBe("<h1>page</h1>")
-    } })
+    await provideTestInstance({
+      directory: source.path,
+      fn: async () => {
+        const session = await runSession((svc) => svc.create({ title: "Same directory" }))
+        await Bun.write(path.join(source.path, "index.html"), "<h1>page</h1>")
+        const messageID = MessageID.ascending()
+        await runSession((svc) =>
+          svc.updateMessage({
+            id: messageID,
+            sessionID: session.id,
+            role: "user",
+            time: { created: Date.now() },
+            agent: "build",
+            model: { providerID: ProviderID.make("test"), modelID: ModelID.make("test") },
+          }),
+        )
+        await runSession((svc) =>
+          svc.updatePart({
+            id: PartID.ascending(),
+            messageID,
+            sessionID: session.id,
+            type: "text",
+            text: `${path.join(source.path, "index.html")}:12\n${path.join(source.path, "index.html")}，完成\n${path.join(source.path, "index.html")}.bak`,
+          }),
+        )
+        const archive = await AppRuntime.runPromise(
+          exportPortableSession({
+            sessionID: session.id,
+            output: path.join(source.path, "session.zip"),
+            scope: "project",
+          }),
+        )
+        const imported = await AppRuntime.runPromise(importPortableSession(archive.output, "session"))
+        const messages = await runSession((svc) => svc.messages({ sessionID: imported.sessionID }))
+        const restored = path
+          .join(source.path, ".octo", imported.sessionID, "outputs", "index.html")
+          .replaceAll("\\", "/")
+        expect(messages[0].parts[0]).toMatchObject({
+          text: `${restored}:12\n${restored}，完成\n${path.join(source.path, "index.html").replaceAll("\\", "/")}.bak`,
+        })
+        expect(await Bun.file(path.join(source.path, "index.html")).text()).toBe("<h1>page</h1>")
+      },
+    })
   })
 
   test("relocates Windows shared file paths and encoded URLs into private directories", async () => {
     await using source = await tmpdir({ git: true })
     await using target = await tmpdir({ git: true })
     const windows = "C:\\Users\\Alice\\项目 空间"
-    const archive = await provideTestInstance({ directory: source.path, fn: async () => {
-      const session = await runSession((svc) => svc.create({ title: "Windows shared files" }))
-      await Bun.write(path.join(source.path, "index.html"), "<h1>page</h1>")
-      await Bun.write(path.join(source.path, "需求.txt"), "attachment")
-      const messageID = MessageID.ascending()
-      await runSession((svc) => svc.updateMessage({
-        id: messageID, sessionID: session.id, role: "user", time: { created: Date.now() }, agent: "build",
-        model: { providerID: ProviderID.make("test"), modelID: ModelID.make("test") },
-      }))
-      const url = new URL("file:///C:/")
-      url.pathname = "/C:/Users/Alice/项目 空间/需求.txt"
-      await runSession((svc) => svc.updatePart({
-        id: PartID.ascending(), messageID, sessionID: session.id, type: "file", filename: "需求.txt", mime: "text/plain", url: url.href,
-      }))
-      url.pathname = "/C:/Users/Alice/项目 空间/index.html"
-      await runSession((svc) => svc.updatePart({
-        id: PartID.ascending(), messageID, sessionID: session.id, type: "text",
-        text: `${windows}\\index.html\n[页面](${url.href})`,
-      }))
-      return AppRuntime.runPromise(exportPortableSession({ sessionID: session.id, output: path.join(source.path, "session.zip"), scope: "project" }))
-    } })
+    const archive = await provideTestInstance({
+      directory: source.path,
+      fn: async () => {
+        const session = await runSession((svc) => svc.create({ title: "Windows shared files" }))
+        await Bun.write(path.join(source.path, "index.html"), "<h1>page</h1>")
+        await Bun.write(path.join(source.path, "需求.txt"), "attachment")
+        const messageID = MessageID.ascending()
+        await runSession((svc) =>
+          svc.updateMessage({
+            id: messageID,
+            sessionID: session.id,
+            role: "user",
+            time: { created: Date.now() },
+            agent: "build",
+            model: { providerID: ProviderID.make("test"), modelID: ModelID.make("test") },
+          }),
+        )
+        const url = new URL("file:///C:/")
+        url.pathname = "/C:/Users/Alice/项目 空间/需求.txt"
+        await runSession((svc) =>
+          svc.updatePart({
+            id: PartID.ascending(),
+            messageID,
+            sessionID: session.id,
+            type: "file",
+            filename: "需求.txt",
+            mime: "text/plain",
+            url: url.href,
+          }),
+        )
+        url.pathname = "/C:/Users/Alice/项目 空间/index.html"
+        await runSession((svc) =>
+          svc.updatePart({
+            id: PartID.ascending(),
+            messageID,
+            sessionID: session.id,
+            type: "text",
+            text: `${windows}\\index.html\n[页面](${url.href})`,
+          }),
+        )
+        return AppRuntime.runPromise(
+          exportPortableSession({
+            sessionID: session.id,
+            output: path.join(source.path, "session.zip"),
+            scope: "project",
+          }),
+        )
+      },
+    })
     const zip = await JSZip.loadAsync(await Bun.file(archive.output).arrayBuffer())
     const manifest = JSON.parse(await zip.file("manifest.json")!.async("string"))
     manifest.sourceDirectory = windows
     zip.file("manifest.json", JSON.stringify(manifest))
     await Bun.write(archive.output, await zip.generateAsync({ type: "uint8array" }))
-    await provideTestInstance({ directory: target.path, fn: async () => {
-      const imported = await AppRuntime.runPromise(importPortableSession(archive.output, "session"))
-      const root = path.join(target.path, ".octo", imported.sessionID)
-      const messages = await runSession((svc) => svc.messages({ sessionID: imported.sessionID }))
-      expect(messages[0].parts.find((part) => part.type === "file")).toMatchObject({ url: pathToFileURL(path.join(root, "uploads", "需求.txt")).href })
-      expect(messages[0].parts.find((part) => part.type === "text")).toMatchObject({
-        text: `${path.join(root, "outputs", "index.html").replaceAll("\\", "/")}\n[页面](${pathToFileURL(path.join(root, "outputs", "index.html")).href})`,
-      })
-      expect(await Bun.file(path.join(root, "uploads", "需求.txt")).text()).toBe("attachment")
-      expect(await Bun.file(path.join(root, "outputs", "需求.txt")).text()).toBe("attachment")
-    } })
+    await provideTestInstance({
+      directory: target.path,
+      fn: async () => {
+        const imported = await AppRuntime.runPromise(importPortableSession(archive.output, "session"))
+        const root = path.join(target.path, ".octo", imported.sessionID)
+        const messages = await runSession((svc) => svc.messages({ sessionID: imported.sessionID }))
+        expect(messages[0].parts.find((part) => part.type === "file")).toMatchObject({
+          url: pathToFileURL(path.join(root, "uploads", "需求.txt")).href,
+        })
+        expect(messages[0].parts.find((part) => part.type === "text")).toMatchObject({
+          text: `${path.join(root, "outputs", "index.html").replaceAll("\\", "/")}\n[页面](${pathToFileURL(path.join(root, "outputs", "index.html")).href})`,
+        })
+        expect(await Bun.file(path.join(root, "uploads", "需求.txt")).text()).toBe("attachment")
+        expect(await Bun.file(path.join(root, "outputs", "需求.txt")).text()).toBe("attachment")
+      },
+    })
   })
 
   test.each([false, true])("preflights shared/private destination collisions (conflict: %s)", async (conflict) => {
     await using source = await tmpdir({ git: true })
     await using target = await tmpdir({ git: true })
-    const archive = await provideTestInstance({ directory: source.path, fn: async () => {
-      const session = await runSession((svc) => svc.create({ title: "Mixed files" }))
-      await Bun.write(path.join(source.path, "index.html"), "shared page")
-      await Bun.write(path.join(source.path, ".octo", session.id, "outputs", "index.html"), conflict ? "private page" : "shared page")
-      return AppRuntime.runPromise(exportPortableSession({ sessionID: session.id, output: path.join(source.path, "session.zip"), scope: "project" }))
-    } })
-    await provideTestInstance({ directory: target.path, fn: async () => {
-      const imported = await AppRuntime.runPromise(importPortableSession(archive.output, "session"))
-      expect(imported.files).toBe(1)
-      expect(await Bun.file(path.join(target.path, ".octo", imported.sessionID, "outputs", "index.html")).text())
-        .toBe(conflict ? "private page" : "shared page")
-    } })
+    const archive = await provideTestInstance({
+      directory: source.path,
+      fn: async () => {
+        const session = await runSession((svc) => svc.create({ title: "Mixed files" }))
+        await Bun.write(path.join(source.path, "index.html"), "shared page")
+        await Bun.write(
+          path.join(source.path, ".octo", session.id, "outputs", "index.html"),
+          conflict ? "private page" : "shared page",
+        )
+        return AppRuntime.runPromise(
+          exportPortableSession({
+            sessionID: session.id,
+            output: path.join(source.path, "session.zip"),
+            scope: "project",
+          }),
+        )
+      },
+    })
+    await provideTestInstance({
+      directory: target.path,
+      fn: async () => {
+        const imported = await AppRuntime.runPromise(importPortableSession(archive.output, "session"))
+        expect(imported.files).toBe(1)
+        expect(
+          await Bun.file(path.join(target.path, ".octo", imported.sessionID, "outputs", "index.html")).text(),
+        ).toBe(conflict ? "private page" : "shared page")
+      },
+    })
   })
 
   test.each([
@@ -882,119 +1457,200 @@ describe("portable session", () => {
     { sourceScope: undefined, targetScope: "project" },
     { sourceScope: "project", targetScope: "session" },
     { sourceScope: "project", targetScope: "project" },
-  ] as const)("restores artifacts, attachments and references across layouts: %j", async ({ sourceScope, targetScope }) => {
-    await using source = await tmpdir({ git: true })
-    await using target = await tmpdir({ git: true })
-    const archive = await provideTestInstance({ directory: source.path, fn: async () => {
-      const session = await runSession((svc) => svc.create({ title: "Layout compatibility" }))
-      const outputs = sourceScope ? source.path : path.join(source.path, ".octo", session.id, "outputs")
-      const uploads = sourceScope ? source.path : path.join(source.path, ".octo", session.id, "uploads")
-      await Bun.write(path.join(outputs, "index.html"), '<link href="assets/theme.css">')
-      await Bun.write(path.join(outputs, "assets", "theme.css"), "body { color: blue }")
-      await Bun.write(path.join(uploads, "资料 空间", "需求.txt"), "uploaded attachment")
-      await Bun.write(path.join(uploads, "guide.pdf"), "uploaded document")
-      const messageID = MessageID.ascending()
-      await runSession((svc) => svc.updateMessage({
-        id: messageID, sessionID: session.id, role: "user", time: { created: Date.now() }, agent: "build",
-        model: { providerID: ProviderID.make("test"), modelID: ModelID.make("test") },
-      }))
-      await runSession((svc) => svc.updatePart({
-        id: PartID.ascending(), messageID, sessionID: session.id, type: "file", filename: "需求.txt", mime: "text/plain",
-        url: pathToFileURL(path.join(uploads, "资料 空间", "需求.txt")).href,
-      }))
-      await runSession((svc) => svc.updatePart({
-        id: PartID.ascending(), messageID, sessionID: session.id, type: "text",
-        text: `查看 [页面](${pathToFileURL(path.join(outputs, "index.html")).href})；附件：${path.join(uploads, "资料 空间", "需求.txt")}`,
-      }))
-      await runSession((svc) => svc.updatePart({
-        id: PartID.ascending(), messageID, sessionID: session.id, type: "text", synthetic: true,
-        text: `[附件]\n- guide.pdf: ${path.join(uploads, "guide.pdf")}`,
-      }))
-      return AppRuntime.runPromise(exportPortableSession({ sessionID: session.id, output: path.join(source.path, "session.zip"), scope: sourceScope }))
-    } })
-    // Importing privately must not overwrite or expose unrelated files in the target project root.
-    if (targetScope === "session") await Bun.write(path.join(target.path, "index.html"), "unrelated file")
-    await provideTestInstance({ directory: target.path, fn: async () => {
-      const imported = await AppRuntime.runPromise(importPortableSession(archive.output, targetScope))
-      const privateRoot = path.join(target.path, ".octo", imported.sessionID)
-      const outputs = targetScope === "session" ? path.join(privateRoot, "outputs") : target.path
-      const uploads = targetScope === "session" || !sourceScope ? path.join(privateRoot, "uploads") : target.path
-      expect(await Bun.file(path.join(outputs, "index.html")).text()).toBe('<link href="assets/theme.css">')
-      expect(await Bun.file(path.join(outputs, "assets", "theme.css")).text()).toBe("body { color: blue }")
-      expect(await Bun.file(path.join(uploads, "资料 空间", "需求.txt")).text()).toBe("uploaded attachment")
-      expect(await Bun.file(path.join(uploads, "guide.pdf")).text()).toBe("uploaded document")
-      const messages = await runSession((svc) => svc.messages({ sessionID: imported.sessionID }))
-      expect(messages[0].parts.find((part) => part.type === "file")).toMatchObject({
-        url: pathToFileURL(path.join(uploads, "资料 空间", "需求.txt")).href,
+  ] as const)(
+    "restores artifacts, attachments and references across layouts: %j",
+    async ({ sourceScope, targetScope }) => {
+      await using source = await tmpdir({ git: true })
+      await using target = await tmpdir({ git: true })
+      const archive = await provideTestInstance({
+        directory: source.path,
+        fn: async () => {
+          const session = await runSession((svc) => svc.create({ title: "Layout compatibility" }))
+          const outputs = sourceScope ? source.path : path.join(source.path, ".octo", session.id, "outputs")
+          const uploads = sourceScope ? source.path : path.join(source.path, ".octo", session.id, "uploads")
+          await Bun.write(path.join(outputs, "index.html"), '<link href="assets/theme.css">')
+          await Bun.write(path.join(outputs, "assets", "theme.css"), "body { color: blue }")
+          await Bun.write(path.join(uploads, "资料 空间", "需求.txt"), "uploaded attachment")
+          await Bun.write(path.join(uploads, "guide.pdf"), "uploaded document")
+          const messageID = MessageID.ascending()
+          await runSession((svc) =>
+            svc.updateMessage({
+              id: messageID,
+              sessionID: session.id,
+              role: "user",
+              time: { created: Date.now() },
+              agent: "build",
+              model: { providerID: ProviderID.make("test"), modelID: ModelID.make("test") },
+            }),
+          )
+          await runSession((svc) =>
+            svc.updatePart({
+              id: PartID.ascending(),
+              messageID,
+              sessionID: session.id,
+              type: "file",
+              filename: "需求.txt",
+              mime: "text/plain",
+              url: pathToFileURL(path.join(uploads, "资料 空间", "需求.txt")).href,
+            }),
+          )
+          await runSession((svc) =>
+            svc.updatePart({
+              id: PartID.ascending(),
+              messageID,
+              sessionID: session.id,
+              type: "text",
+              text: `查看 [页面](${pathToFileURL(path.join(outputs, "index.html")).href})；附件：${path.join(uploads, "资料 空间", "需求.txt")}`,
+            }),
+          )
+          await runSession((svc) =>
+            svc.updatePart({
+              id: PartID.ascending(),
+              messageID,
+              sessionID: session.id,
+              type: "text",
+              synthetic: true,
+              text: `[附件]\n- guide.pdf: ${path.join(uploads, "guide.pdf")}`,
+            }),
+          )
+          return AppRuntime.runPromise(
+            exportPortableSession({
+              sessionID: session.id,
+              output: path.join(source.path, "session.zip"),
+              scope: sourceScope,
+            }),
+          )
+        },
       })
-      // A private source retains its private references even when also exposed in the shared tree.
-      const page = !sourceScope ? path.join(privateRoot, "outputs", "index.html") : path.join(outputs, "index.html")
-      expect(messages[0].parts.find((part) => part.type === "text")).toMatchObject({
-        text: `查看 [页面](${pathToFileURL(page).href})；附件：${path.join(uploads, "资料 空间", "需求.txt").replaceAll("\\", "/")}`,
+      // Importing privately must not overwrite or expose unrelated files in the target project root.
+      if (targetScope === "session") await Bun.write(path.join(target.path, "index.html"), "unrelated file")
+      await provideTestInstance({
+        directory: target.path,
+        fn: async () => {
+          const imported = await AppRuntime.runPromise(importPortableSession(archive.output, targetScope))
+          const privateRoot = path.join(target.path, ".octo", imported.sessionID)
+          const outputs = targetScope === "session" ? path.join(privateRoot, "outputs") : target.path
+          const uploads = targetScope === "session" || !sourceScope ? path.join(privateRoot, "uploads") : target.path
+          expect(await Bun.file(path.join(outputs, "index.html")).text()).toBe('<link href="assets/theme.css">')
+          expect(await Bun.file(path.join(outputs, "assets", "theme.css")).text()).toBe("body { color: blue }")
+          expect(await Bun.file(path.join(uploads, "资料 空间", "需求.txt")).text()).toBe("uploaded attachment")
+          expect(await Bun.file(path.join(uploads, "guide.pdf")).text()).toBe("uploaded document")
+          const messages = await runSession((svc) => svc.messages({ sessionID: imported.sessionID }))
+          expect(messages[0].parts.find((part) => part.type === "file")).toMatchObject({
+            url: pathToFileURL(path.join(uploads, "资料 空间", "需求.txt")).href,
+          })
+          // A private source retains its private references even when also exposed in the shared tree.
+          const page = !sourceScope ? path.join(privateRoot, "outputs", "index.html") : path.join(outputs, "index.html")
+          expect(messages[0].parts.find((part) => part.type === "text")).toMatchObject({
+            text: `查看 [页面](${pathToFileURL(page).href})；附件：${path.join(uploads, "资料 空间", "需求.txt").replaceAll("\\", "/")}`,
+          })
+          if (targetScope === "project")
+            expect(await Bun.file(path.join(target.path, "资料 空间", "需求.txt")).text()).toBe("uploaded attachment")
+          if (targetScope !== "session") return
+          expect(await Bun.file(path.join(target.path, "index.html")).text()).toBe("unrelated file")
+          const again = await AppRuntime.runPromise(importPortableSession(archive.output, targetScope))
+          expect(again.sessionID).not.toBe(imported.sessionID)
+          expect(await Bun.file(path.join(target.path, ".octo", again.sessionID, "outputs", "index.html")).text()).toBe(
+            '<link href="assets/theme.css">',
+          )
+        },
       })
-      if (targetScope === "project") expect(await Bun.file(path.join(target.path, "资料 空间", "需求.txt")).text()).toBe("uploaded attachment")
-      if (targetScope !== "session") return
-      expect(await Bun.file(path.join(target.path, "index.html")).text()).toBe("unrelated file")
-      const again = await AppRuntime.runPromise(importPortableSession(archive.output, targetScope))
-      expect(again.sessionID).not.toBe(imported.sessionID)
-      expect(await Bun.file(path.join(target.path, ".octo", again.sessionID, "outputs", "index.html")).text())
-        .toBe('<link href="assets/theme.css">')
-    } })
-  })
+    },
+  )
 
-  test.each([false, true])("preflights duplicate shared attachment names across imported sessions (conflict: %s)", async (conflict) => {
-    await using source = await tmpdir({ git: true })
-    await using target = await tmpdir({ git: true })
-    const archive = await provideTestInstance({ directory: source.path, fn: async () => {
-      const root = await runSession((svc) => svc.create({ title: "Root" }))
-      const child = await runSession((svc) => svc.create({ parentID: root.id, title: "Child" }))
-      await Bun.write(path.join(source.path, ".octo", root.id, "uploads", "brief.txt"), "root attachment")
-      await Bun.write(path.join(source.path, ".octo", child.id, "uploads", "brief.txt"), conflict ? "child attachment" : "root attachment")
-      return AppRuntime.runPromise(exportPortableSession({ sessionID: root.id, output: path.join(source.path, "session.zip") }))
-    } })
-    await provideTestInstance({ directory: target.path, fn: async () => {
-      const imported = await AppRuntime.runPromise(importPortableSession(archive.output, "project"))
-      expect(imported.files).toBe(3)
-      expect(await Bun.file(path.join(target.path, "brief.txt")).text()).toBe("root attachment")
-      expect(await runSession((svc) => svc.list({ directory: target.path }))).toHaveLength(2)
-    } })
-  })
+  test.each([false, true])(
+    "preflights duplicate shared attachment names across imported sessions (conflict: %s)",
+    async (conflict) => {
+      await using source = await tmpdir({ git: true })
+      await using target = await tmpdir({ git: true })
+      const archive = await provideTestInstance({
+        directory: source.path,
+        fn: async () => {
+          const root = await runSession((svc) => svc.create({ title: "Root" }))
+          const child = await runSession((svc) => svc.create({ parentID: root.id, title: "Child" }))
+          await Bun.write(path.join(source.path, ".octo", root.id, "uploads", "brief.txt"), "root attachment")
+          await Bun.write(
+            path.join(source.path, ".octo", child.id, "uploads", "brief.txt"),
+            conflict ? "child attachment" : "root attachment",
+          )
+          return AppRuntime.runPromise(
+            exportPortableSession({ sessionID: root.id, output: path.join(source.path, "session.zip") }),
+          )
+        },
+      })
+      await provideTestInstance({
+        directory: target.path,
+        fn: async () => {
+          const imported = await AppRuntime.runPromise(importPortableSession(archive.output, "project"))
+          expect(imported.files).toBe(3)
+          expect(await Bun.file(path.join(target.path, "brief.txt")).text()).toBe("root attachment")
+          expect(await runSession((svc) => svc.list({ directory: target.path }))).toHaveLength(2)
+        },
+      })
+    },
+  )
 
-  test.each([undefined, "project"] as const)("restores private uploads without changing chat references (target scope: %s)", async (scope) => {
-    await using source = await tmpdir({ git: true })
-    await using target = await tmpdir({ git: true })
-    const archive = await provideTestInstance({ directory: source.path, fn: async () => {
-      const session = await runSession((svc) => svc.create({ title: "Uploaded attachment" }))
-      const messageID = MessageID.ascending()
-      await runSession((svc) => svc.updateMessage({
-        id: messageID, sessionID: session.id, role: "user", time: { created: Date.now() }, agent: "build",
-        model: { providerID: ProviderID.make("test"), modelID: ModelID.make("test") },
-      }))
-      await Bun.write(path.join(source.path, ".octo", session.id, "uploads", "资料", "说明.txt"), "attachment")
-      await runSession((svc) => svc.updatePart({
-        id: PartID.ascending(), messageID, sessionID: session.id, type: "file", filename: "说明.txt", mime: "text/plain",
-        url: pathToFileURL(path.join(source.path, ".octo", session.id, "uploads", "资料", "说明.txt")).href,
-      }))
-      return AppRuntime.runPromise(exportPortableSession({ sessionID: session.id, output: path.join(source.path, "session.zip") }))
-    } })
-    await provideTestInstance({ directory: target.path, fn: async () => {
-      const imported = await AppRuntime.runPromise(importPortableSession(archive.output, scope))
-      const attachment = path.join(target.path, ".octo", imported.sessionID, "uploads", "资料", "说明.txt")
-      expect(await Bun.file(attachment).text()).toBe("attachment")
-      expect(await Bun.file(path.join(target.path, "资料", "说明.txt")).exists()).toBe(scope === "project")
-      const messages = await runSession((svc) => svc.messages({ sessionID: imported.sessionID }))
-      expect(messages[0].parts[0]).toMatchObject({ type: "file", url: pathToFileURL(attachment).href })
-      if (scope !== "project") return
-      expect(await Bun.file(path.join(target.path, "资料", "说明.txt")).text()).toBe("attachment")
-      // Reimporting identical attachments reuses the shared file instead of overwriting it.
-      await AppRuntime.runPromise(importPortableSession(archive.output, scope))
-      await Bun.write(path.join(target.path, "资料", "说明.txt"), "existing file")
-      const count = (await runSession((svc) => svc.list({ directory: target.path }))).length
-      await expect(AppRuntime.runPromise(importPortableSession(archive.output, scope))).resolves.toMatchObject({ sessions: 1 })
-      expect(await Bun.file(path.join(target.path, "资料", "说明.txt")).text()).toBe("existing file")
-      expect((await runSession((svc) => svc.list({ directory: target.path }))).length).toBe(count + 1)
-    } })
-  })
+  test.each([undefined, "project"] as const)(
+    "restores private uploads without changing chat references (target scope: %s)",
+    async (scope) => {
+      await using source = await tmpdir({ git: true })
+      await using target = await tmpdir({ git: true })
+      const archive = await provideTestInstance({
+        directory: source.path,
+        fn: async () => {
+          const session = await runSession((svc) => svc.create({ title: "Uploaded attachment" }))
+          const messageID = MessageID.ascending()
+          await runSession((svc) =>
+            svc.updateMessage({
+              id: messageID,
+              sessionID: session.id,
+              role: "user",
+              time: { created: Date.now() },
+              agent: "build",
+              model: { providerID: ProviderID.make("test"), modelID: ModelID.make("test") },
+            }),
+          )
+          await Bun.write(path.join(source.path, ".octo", session.id, "uploads", "资料", "说明.txt"), "attachment")
+          await runSession((svc) =>
+            svc.updatePart({
+              id: PartID.ascending(),
+              messageID,
+              sessionID: session.id,
+              type: "file",
+              filename: "说明.txt",
+              mime: "text/plain",
+              url: pathToFileURL(path.join(source.path, ".octo", session.id, "uploads", "资料", "说明.txt")).href,
+            }),
+          )
+          return AppRuntime.runPromise(
+            exportPortableSession({ sessionID: session.id, output: path.join(source.path, "session.zip") }),
+          )
+        },
+      })
+      await provideTestInstance({
+        directory: target.path,
+        fn: async () => {
+          const imported = await AppRuntime.runPromise(importPortableSession(archive.output, scope))
+          const attachment = path.join(target.path, ".octo", imported.sessionID, "uploads", "资料", "说明.txt")
+          expect(await Bun.file(attachment).text()).toBe("attachment")
+          expect(await Bun.file(path.join(target.path, "资料", "说明.txt")).exists()).toBe(scope === "project")
+          const messages = await runSession((svc) => svc.messages({ sessionID: imported.sessionID }))
+          expect(messages[0].parts[0]).toMatchObject({ type: "file", url: pathToFileURL(attachment).href })
+          if (scope !== "project") return
+          expect(await Bun.file(path.join(target.path, "资料", "说明.txt")).text()).toBe("attachment")
+          // Reimporting identical attachments reuses the shared file instead of overwriting it.
+          await AppRuntime.runPromise(importPortableSession(archive.output, scope))
+          await Bun.write(path.join(target.path, "资料", "说明.txt"), "existing file")
+          const count = (await runSession((svc) => svc.list({ directory: target.path }))).length
+          await expect(AppRuntime.runPromise(importPortableSession(archive.output, scope))).resolves.toMatchObject({
+            sessions: 1,
+          })
+          expect(await Bun.file(path.join(target.path, "资料", "说明.txt")).text()).toBe("existing file")
+          expect((await runSession((svc) => svc.list({ directory: target.path }))).length).toBe(count + 1)
+        },
+      })
+    },
+  )
 
   test("includes shared workspace files once, preserves references, and keeps ordinary exports isolated", async () => {
     await using source = await tmpdir({ git: true })
@@ -1096,7 +1752,9 @@ describe("portable session", () => {
     await provideTestInstance({
       directory: target.path,
       fn: async () => {
-        await expect(AppRuntime.runPromise(importPortableSession(archive.output))).resolves.toMatchObject({ sessions: 1 })
+        await expect(AppRuntime.runPromise(importPortableSession(archive.output))).resolves.toMatchObject({
+          sessions: 1,
+        })
         expect(await Bun.file(path.join(target.path, "assets/index.html")).text()).toBe("existing artifact")
       },
     })
@@ -1104,7 +1762,9 @@ describe("portable session", () => {
     await provideTestInstance({
       directory: outside.path,
       fn: async () => {
-        await expect(AppRuntime.runPromise(importPortableSession(archive.output))).resolves.toMatchObject({ sessions: 1 })
+        await expect(AppRuntime.runPromise(importPortableSession(archive.output))).resolves.toMatchObject({
+          sessions: 1,
+        })
         expect(await Bun.file(path.join(outside.path, "index.html")).exists()).toBe(false)
       },
     })
@@ -1112,23 +1772,32 @@ describe("portable session", () => {
 
   test("logs the upload response before validation and redacts credentials", async () => {
     const logging = spyOn(console, "info")
-    const server = Bun.serve({ port: 0, fetch: () => Response.json({
-      success: false,
-      content: { agentDeliverableId: 313 },
-      errorMessage: "请先登录",
-      token: "secret-token-value",
-      nested: { Cookie: "secret-cookie-value" },
-    }) })
+    const server = Bun.serve({
+      port: 0,
+      fetch: () =>
+        Response.json({
+          success: false,
+          content: { agentDeliverableId: 313 },
+          errorMessage: "请先登录",
+          token: "secret-token-value",
+          nested: { Cookie: "secret-cookie-value" },
+        }),
+    })
     const previousUpload = process.env.OCTO_SHARE_API_URL
     const previousPage = process.env.OCTO_SHARE_PAGE_URL
     process.env.OCTO_SHARE_API_URL = `http://127.0.0.1:${server.port}/upload`
     process.env.OCTO_SHARE_PAGE_URL = "https://share.example/session"
     try {
       await using source = await tmpdir({ git: true })
-      await provideTestInstance({ directory: source.path, fn: async () => {
-        const session = await runSession((svc) => svc.create({ title: "Upload diagnostics" }))
-        await expect(AppRuntime.runPromise(sharePortableSession({ sessionID: session.id }))).rejects.toThrow("请先登录")
-      } })
+      await provideTestInstance({
+        directory: source.path,
+        fn: async () => {
+          const session = await runSession((svc) => svc.create({ title: "Upload diagnostics" }))
+          await expect(AppRuntime.runPromise(sharePortableSession({ sessionID: session.id }))).rejects.toThrow(
+            "请先登录",
+          )
+        },
+      })
       const output = logging.mock.calls.map((call) => call.join(" ")).join("\n")
       expect(output).toContain("[octo:share] upload response")
       expect(output).toContain("agentDeliverableId")
@@ -1170,20 +1839,31 @@ describe("portable session", () => {
     process.env.OCTO_SHARE_PAGE_URL = "https://share.example/session"
     try {
       await using source = await tmpdir({ git: true })
-      await provideTestInstance({ directory: source.path, fn: async () => {
-        for (const agent of ["octo_insight", "octo_make", "octo_studio"]) {
-          for (const title of ["分享标题".repeat(30), "a".repeat(9) + "😀后续内容", "短标题", "  "]) {
-            const session = await runSession((service) => service.create({ title, agent }))
-            await AppRuntime.runPromise(sharePortableSession({ sessionID: session.id }))
+      await provideTestInstance({
+        directory: source.path,
+        fn: async () => {
+          for (const agent of ["octo_insight", "octo_make", "octo_studio"]) {
+            for (const title of ["分享标题".repeat(30), "a".repeat(9) + "😀后续内容", "短标题", "  "]) {
+              const session = await runSession((service) => service.create({ title, agent }))
+              await AppRuntime.runPromise(sharePortableSession({ sessionID: session.id }))
+            }
+            expect(uploads.splice(0)).toEqual([
+              {
+                name: "分享标题".repeat(2) + "分享.zip",
+                description: "分享标题".repeat(2) + "分享",
+                title: "分享标题".repeat(30),
+              },
+              {
+                name: "a".repeat(9) + "😀.zip",
+                description: "a".repeat(9) + "😀",
+                title: "a".repeat(9) + "😀后续内容",
+              },
+              { name: "短标题.zip", description: "短标题", title: "短标题" },
+              { name: "session.zip", description: "  ", title: "  " },
+            ])
           }
-          expect(uploads.splice(0)).toEqual([
-            { name: "分享标题".repeat(2) + "分享.zip", description: "分享标题".repeat(2) + "分享", title: "分享标题".repeat(30) },
-            { name: "a".repeat(9) + "😀.zip", description: "a".repeat(9) + "😀", title: "a".repeat(9) + "😀后续内容" },
-            { name: "短标题.zip", description: "短标题", title: "短标题" },
-            { name: "session.zip", description: "  ", title: "  " },
-          ])
-        }
-      } })
+        },
+      })
     } finally {
       server.stop(true)
       if (previousUpload === undefined) delete process.env.OCTO_SHARE_API_URL
@@ -1210,15 +1890,19 @@ describe("portable session", () => {
         const zip = await JSZip.loadAsync(await file.arrayBuffer())
         const manifest = JSON.parse(await zip.file("manifest.json")!.async("string"))
         expect(manifest.sessions).toHaveLength(2)
-        expect(manifest.sessions).toEqual(expect.arrayContaining([
-          expect.objectContaining({ info: expect.objectContaining({ id: manifest.rootSessionID }) }),
-          expect.objectContaining({ info: expect.objectContaining({ parentID: manifest.rootSessionID }) }),
-        ]))
+        expect(manifest.sessions).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ info: expect.objectContaining({ id: manifest.rootSessionID }) }),
+            expect.objectContaining({ info: expect.objectContaining({ parentID: manifest.rootSessionID }) }),
+          ]),
+        )
         expect(manifest.files).toHaveLength(2)
-        expect(manifest.files).toEqual(expect.arrayContaining([
-          expect.objectContaining({ scope: "project", path: "shared.html" }),
-          expect.objectContaining({ scope: "project", path: "output/login.html" }),
-        ]))
+        expect(manifest.files).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ scope: "project", path: "shared.html" }),
+            expect.objectContaining({ scope: "project", path: "output/login.html" }),
+          ]),
+        )
         uploads.push({
           fileName: file.name,
           description: String(form.get("description") ?? ""),
@@ -1239,13 +1923,17 @@ describe("portable session", () => {
         fn: async () => {
           const session = await runSession((service) => service.create({ title: "Shared session" }))
           await AppRuntime.runPromise(SessionStatus.Service.use((status) => status.set(session.id, { type: "busy" })))
-          await expect(AppRuntime.runPromise(sharePortableSession({ sessionID: session.id })))
-            .rejects.toThrow("对话正在进行中，请等待结束后再分享")
+          await expect(AppRuntime.runPromise(sharePortableSession({ sessionID: session.id }))).rejects.toThrow(
+            "对话正在进行中，请等待结束后再分享",
+          )
           expect(uploads).toHaveLength(0)
           await AppRuntime.runPromise(SessionStatus.Service.use((status) => status.set(session.id, { type: "idle" })))
           await runSession((service) => service.create({ parentID: session.id, title: "Child session" }))
           await Bun.write(path.join(source.path, "shared.html"), "<h1>Shared</h1>")
-          await Bun.write(path.join(source.path, "output/login.html"), '<img src="./outputs/resource/icon/missing.svg">')
+          await Bun.write(
+            path.join(source.path, "output/login.html"),
+            '<img src="./outputs/resource/icon/missing.svg">',
+          )
           return AppRuntime.runPromise(
             sharePortableSession({
               sessionID: session.id,
@@ -1397,7 +2085,9 @@ describe("portable session", () => {
               summary: { additions: 0, deletions: 0, files: 0 },
             }),
           )
-          const exported = await AppRuntime.runPromise(exportPortableSession({ sessionID: root.id, output: exportTarget }))
+          const exported = await AppRuntime.runPromise(
+            exportPortableSession({ sessionID: root.id, output: exportTarget }),
+          )
           return { root, child, messageID, exported }
         },
       })
@@ -1443,9 +2133,7 @@ describe("portable session", () => {
       ).toEqual({ asset: "keep" })
       expect(await Bun.file(path.join(target.path, ".octo", imported.root.id, ".octo-fastui.json")).text()).toBe("{}")
       expect(
-        await Bun.file(
-          path.join(target.path, ".octo", "design", "history", imported.root.id, "theme.json"),
-        ).json(),
+        await Bun.file(path.join(target.path, ".octo", "design", "history", imported.root.id, "theme.json")).json(),
       ).toEqual({ theme: "portable" })
 
       await provideTestInstance({
@@ -1564,13 +2252,15 @@ describe("portable session", () => {
     },
   )
 
-  test.each((["session", "project"] as const).flatMap((scope) => [
-    [scope, "source.png", false] as const,
-    [scope, `${"a".repeat(120)}.png`, false] as const,
-    [scope, "图 #1.png", false] as const,
-    [scope, "asset:name.png", false] as const,
-    [scope, `${"b".repeat(120)}.png`, true] as const,
-  ]))(
+  test.each(
+    (["session", "project"] as const).flatMap((scope) => [
+      [scope, "source.png", false] as const,
+      [scope, `${"a".repeat(120)}.png`, false] as const,
+      [scope, "图 #1.png", false] as const,
+      [scope, "asset:name.png", false] as const,
+      [scope, `${"b".repeat(120)}.png`, true] as const,
+    ]),
+  )(
     "imports legacy Windows Studio serve URLs using archived paths (%s, %s, prior=%s)",
     async (scope, filename, prior) => {
       await using source = await tmpdir({ git: true })
@@ -1648,91 +2338,107 @@ describe("portable session", () => {
 
   // 分享/文件导入的 octo_studio 会话没有 studio_generation 行，
   // 导入收尾必须把 tool parts 里的媒体物化进「我的资产」历史表。
-  test("materializes imported studio session media into history", async () => {
-    await using source = await tmpdir({ git: true })
-    await using target = await tmpdir({ git: true })
-    const archive = path.join(source.path, "studio-session.zip")
-    await provideTestInstance({ directory: source.path, fn: async () => {
-      const session = await runSession((service) => service.create({ title: "分享的 Studio 对话", agent: "octo_studio" }))
-      const messageID = MessageID.ascending()
-      await runSession((service) =>
-        service.updateMessage({
-          id: messageID,
-          sessionID: session.id,
-          role: "user",
-          time: { created: Date.now() },
-          agent: "octo_studio",
-          model: { providerID: ProviderID.make("octo_studio"), modelID: ModelID.make("octo_studio") },
-        }),
-      )
-      await runSession((service) =>
-        service.updatePart({
-          id: PartID.ascending(),
-          messageID,
-          sessionID: session.id,
-          type: "tool",
-          callID: `studio_${messageID}`,
-          tool: "image-generation-tool",
-          state: {
-            status: "completed",
-            input: { effectivePrompt: "分享图片", displayPrompt: "分享图片" },
-            output: JSON.stringify({
-              ok: true,
-              provider: "internel",
-              capability: "image.generate",
-              model: "test-model",
-              media: [
-                {
-                  id: "img-shared-0",
-                  kind: "image",
-                  url: "https://example.com/shared.png",
-                  remoteUrl: "https://example.com/shared.png",
-                  width: 1024,
-                  height: 1024,
-                },
-              ],
+  test(
+    "materializes imported studio session media into history",
+    async () => {
+      await using source = await tmpdir({ git: true })
+      await using target = await tmpdir({ git: true })
+      const archive = path.join(source.path, "studio-session.zip")
+      await provideTestInstance({
+        directory: source.path,
+        fn: async () => {
+          const session = await runSession((service) =>
+            service.create({ title: "分享的 Studio 对话", agent: "octo_studio" }),
+          )
+          const messageID = MessageID.ascending()
+          await runSession((service) =>
+            service.updateMessage({
+              id: messageID,
+              sessionID: session.id,
+              role: "user",
+              time: { created: Date.now() },
+              agent: "octo_studio",
+              model: { providerID: ProviderID.make("octo_studio"), modelID: ModelID.make("octo_studio") },
             }),
-            title: "图片生成",
-            metadata: { studio: { generationID: "gen-shared", status: "succeeded", progress: 100 } },
-            time: { start: 1_000, end: 2_000 },
-          },
-        }),
-      )
-      return AppRuntime.runPromise(exportPortableSession({ sessionID: session.id, output: archive }))
-    } })
-    try {
-      await provideTestInstance({ directory: target.path, fn: async () => {
-        const before = Date.now()
-        const imported = await AppRuntime.runPromise(importPortableSession(archive))
-        const items = listStudioHistoryMedia(target.path).items
-        expect(items).toHaveLength(1)
-        expect(items[0]).toMatchObject({
-          id: "img-shared-0",
-          sessionID: imported.sessionID,
-          generationID: "gen-shared",
-          kind: "image",
-          url: "https://example.com/shared.png",
-          prompt: "分享图片",
-        })
-        // 分享导入的素材时间取导入成功时刻，不沿用包里 part 的原始生成时间。
-        expect(items[0]!.createdAt).toBeGreaterThanOrEqual(before)
-        expect(items[0]!.createdAt).toBeLessThanOrEqual(Date.now())
-
-        // 重复导入同一分享：媒体 id 幂等去重，时间刷新为本次导入时间。
-        Database.use((db) =>
-          db.update(StudioHistoryTable).set({ created_at: 1_000 }).where(eq(StudioHistoryTable.directory, target.path)).run()
-        )
-        const reimportedAt = Date.now()
-        await AppRuntime.runPromise(importPortableSession(archive))
-        const refreshed = listStudioHistoryMedia(target.path).items
-        expect(refreshed).toHaveLength(1)
-        expect(refreshed[0]!.createdAt).toBeGreaterThanOrEqual(reimportedAt)
-      } })
-    } finally {
-      Database.use((db) => {
-        db.delete(StudioHistoryTable).where(eq(StudioHistoryTable.directory, target.path)).run()
-        db.delete(StudioHistoryExcludedTable).where(eq(StudioHistoryExcludedTable.directory, target.path)).run()
+          )
+          await runSession((service) =>
+            service.updatePart({
+              id: PartID.ascending(),
+              messageID,
+              sessionID: session.id,
+              type: "tool",
+              callID: `studio_${messageID}`,
+              tool: "image-generation-tool",
+              state: {
+                status: "completed",
+                input: { effectivePrompt: "分享图片", displayPrompt: "分享图片" },
+                output: JSON.stringify({
+                  ok: true,
+                  provider: "internel",
+                  capability: "image.generate",
+                  model: "test-model",
+                  media: [
+                    {
+                      id: "img-shared-0",
+                      kind: "image",
+                      url: "https://example.com/shared.png",
+                      remoteUrl: "https://example.com/shared.png",
+                      width: 1024,
+                      height: 1024,
+                    },
+                  ],
+                }),
+                title: "图片生成",
+                metadata: { studio: { generationID: "gen-shared", status: "succeeded", progress: 100 } },
+                time: { start: 1_000, end: 2_000 },
+              },
+            }),
+          )
+          return AppRuntime.runPromise(exportPortableSession({ sessionID: session.id, output: archive }))
+        },
       })
-    }
-  }, { timeout: 30000 })
+      try {
+        await provideTestInstance({
+          directory: target.path,
+          fn: async () => {
+            const before = Date.now()
+            const imported = await AppRuntime.runPromise(importPortableSession(archive))
+            const items = listStudioHistoryMedia(target.path).items
+            expect(items).toHaveLength(1)
+            expect(items[0]).toMatchObject({
+              id: "img-shared-0",
+              sessionID: imported.sessionID,
+              generationID: "gen-shared",
+              kind: "image",
+              url: "https://example.com/shared.png",
+              prompt: "分享图片",
+            })
+            // 分享导入的素材时间取导入成功时刻，不沿用包里 part 的原始生成时间。
+            expect(items[0]!.createdAt).toBeGreaterThanOrEqual(before)
+            expect(items[0]!.createdAt).toBeLessThanOrEqual(Date.now())
+
+            // 重复导入同一分享：媒体 id 幂等去重，时间刷新为本次导入时间。
+            Database.use((db) =>
+              db
+                .update(StudioHistoryTable)
+                .set({ created_at: 1_000 })
+                .where(eq(StudioHistoryTable.directory, target.path))
+                .run(),
+            )
+            const reimportedAt = Date.now()
+            await AppRuntime.runPromise(importPortableSession(archive))
+            const refreshed = listStudioHistoryMedia(target.path).items
+            expect(refreshed).toHaveLength(1)
+            expect(refreshed[0]!.createdAt).toBeGreaterThanOrEqual(reimportedAt)
+          },
+        })
+      } finally {
+        Database.use((db) => {
+          db.delete(StudioHistoryTable).where(eq(StudioHistoryTable.directory, target.path)).run()
+          db.delete(StudioHistoryExcludedTable).where(eq(StudioHistoryExcludedTable.directory, target.path)).run()
+        })
+      }
+    },
+    { timeout: 30000 },
+  )
 })

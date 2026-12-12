@@ -17,7 +17,12 @@ import { SessionStatus } from "./status"
 import { Todo } from "./todo"
 import { collectPortableDependencies } from "./portable-dependencies"
 import { collectInsightSharedFiles } from "./portable-insight-files"
-import { collectPortableStudioMedia, mapPortableStudioMedia, portableStudioMediaPath } from "./portable-studio-media"
+import {
+  collectPortableStudioMedia,
+  mapPortableStudioMedia,
+  portableStudioMediaPath,
+  portableStudioThumbnailAssets,
+} from "./portable-studio-media"
 import { planPortablePaths, rewritePortableDocument } from "./portable-paths"
 import { isExcludedPortableFile, loadPortableFileBlacklist } from "./portable-exclusions"
 import { materializeStudioSessionParts } from "@/studio/studio-history-service"
@@ -559,8 +564,21 @@ export const exportPortableSession = Effect.fn("SessionPortable.export")(functio
           part.type === "file"
             ? [part]
             : part.type === "tool" && part.state.status === "completed"
-              ? (part.state.attachments ?? [])
+              ? [...(part.state.attachments ?? [])]
               : []
+        if (manifest.version === 2) {
+          for (const assetID of portableStudioThumbnailAssets(part)) {
+            files.push({
+              type: "file",
+              id: part.id,
+              sessionID: entry.info.id,
+              messageID: message.info.id,
+              mime: "image/webp",
+              assetID,
+              url: `asset://${assetID}`,
+            })
+          }
+        }
         for (const file of files) {
           if (!file.assetID && !file.url.startsWith("asset://")) continue
           const assetID = file.assetID ?? file.url.slice("asset://".length)
@@ -1497,8 +1515,21 @@ export const importPortableSession = Effect.fn("SessionPortable.import")(functio
             remapped.type === "file"
               ? [remapped]
               : remapped.type === "tool" && remapped.state.status === "completed"
-                ? (remapped.state.attachments ?? [])
+                ? [...(remapped.state.attachments ?? [])]
                 : []
+          for (const assetID of portableStudioThumbnailAssets(remapped)) {
+            const asset = bundle.manifest.assets?.find((item) => item.id === assetID)
+            if (!asset) continue // V1 retains its legacy thumbnail file view.
+            attachments.push({
+              type: "file",
+              id: remapped.id,
+              sessionID,
+              messageID,
+              mime: asset.mime,
+              assetID,
+              url: `asset://${assetID}`,
+            })
+          }
           for (const attachment of attachments) {
             if (!attachment.assetID && !attachment.url.startsWith("asset://")) continue
             const assetID = attachment.assetID ?? attachment.url.slice("asset://".length)

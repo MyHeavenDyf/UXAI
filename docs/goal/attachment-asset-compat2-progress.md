@@ -465,3 +465,9 @@
 - 新增实际保存后按历史资产ID读取统一Blob并核对WebP字节/MIME、旧URL不变的测试。测试暴露历史generation结果缺少id时归属为空，物化现在在缺失/空id时回退任务row.id；已有非空产物id保持。
 - 首轮新增测试失败导致fixture历史残留并连带两项历史断言失败；修复归属后重跑48通过0失败221断言，日志`/private/tmp/octo-studio-managed-thumbnail-recovered.log`；OpenCode类型检查通过。失败证据保留`/private/tmp/octo-studio-managed-thumbnail-final.log`。
 - 当前仍有旧路径兼容副本，尚未切换Studio前端直接资产消费、Portable相关资产归属传递及全部原图来源；不宣称P6完成。
+
+## 第六十二轮：Portable V2携带嵌入缩略图资产
+
+- 识别Tool嵌入JSON中的thumbnailAssetID，V2导出通过原会话授权读取Blob并纳入去重资产清单；导入校验清单后为实际引用该资产的会话入库/授权，不向持久化Tool追加伪File Part。
+- 新增真实导出zip→核对Blob字节→导入→按新会话授权读取测试，1通过0失败4断言，日志`/private/tmp/octo-portable-studio-thumbnail-asset.log`；OpenCode类型检查通过。
+- 遍历附件集合使用副本，避免收集缩略图时修改原Tool attachments。V1仍依赖旧缩略图文件视图；其资产元数据回退清理/重建及完整分享回归下一步补齐，不宣称Portable全部验收完成。

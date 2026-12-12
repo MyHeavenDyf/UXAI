@@ -5,6 +5,29 @@ import type { MessageV2 } from "./message-v2"
 import type { SessionID } from "./schema"
 import { isExcludedPortableFile } from "./portable-exclusions"
 
+/** Embedded Tool JSON carries managed thumbnail references outside File Parts. */
+export function portableStudioThumbnailAssets(value: unknown): string[] {
+  if (typeof value === "string") {
+    if (!/^\s*[\[{]/.test(value)) return []
+    try {
+      return portableStudioThumbnailAssets(JSON.parse(value))
+    } catch {
+      return []
+    }
+  }
+  if (Array.isArray(value)) return value.flatMap(portableStudioThumbnailAssets)
+  if (!value || typeof value !== "object") return []
+  return [
+    ...new Set(
+      Object.entries(value).flatMap(([key, item]) =>
+        key === "thumbnailAssetID" && typeof item === "string" && /^ast_[a-f0-9]{64}$/.test(item)
+          ? [item]
+          : portableStudioThumbnailAssets(item),
+      ),
+    ),
+  ]
+}
+
 /** Local serve URLs are file locators, not remote assets to download. */
 export function portableStudioMediaPath(value: string) {
   if (!/^(?:https?|file):/i.test(value)) return value.replaceAll("\\", "/")
