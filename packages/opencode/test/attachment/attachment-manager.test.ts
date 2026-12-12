@@ -84,6 +84,16 @@ test("references authorize reads, stay idempotent and cascade without deleting s
           expect(modelPart.url).toBe(original.url)
           expect(ingested.url).toBe(`asset://${asset.id}`)
           expect(original.url).toBe("data:text/plain;base64,aGVsbG8=")
+          yield* Effect.promise(async () => {
+            await expect(ingestFilePart(manager, { ...ingested, mime: "image/png" })).rejects.toThrow("MIME mismatch")
+            const normalized = await ingestFilePart(manager, { ...ingested, mime: "TEXT/PLAIN" })
+            expect(normalized.mime).toBe("text/plain")
+            const historical = { ...ingested, mime: "image/png" }
+            const resolved = await resolveModelFilePart(manager, historical)
+            expect(resolved.mime).toBe("text/plain")
+            expect(resolved.url).toBe(original.url)
+            expect(historical.mime).toBe("image/png")
+          })
           yield* sessions.remove(session.id)
           yield* Effect.promise(async () => {
             await expect(manager.read(context)).rejects.toThrow("not found")

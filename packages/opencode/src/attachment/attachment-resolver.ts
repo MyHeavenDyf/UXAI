@@ -56,8 +56,9 @@ export async function ingestFilePart(
       const id = part.assetID ?? part.url.slice("asset://".length)
       attachmentHash(id)
       if (part.url !== `asset://${id}`) throw new Error("Attachment reference mismatch")
-      await manager.read({ assetID: id, sessionID: part.sessionID })
-      return { ...part, assetID: id }
+      const content = await manager.read({ assetID: id, sessionID: part.sessionID })
+      if (content.asset.mime !== part.mime.toLowerCase()) throw new Error("Attachment MIME mismatch")
+      return { ...part, assetID: id, mime: content.asset.mime }
     }
     return part
   }
@@ -76,5 +77,5 @@ export async function resolveModelFilePart(
   const assetID = part.assetID ?? part.url.slice("asset://".length)
   if (part.url !== `asset://${assetID}`) throw new Error("Attachment reference mismatch")
   const result = await manager.read({ assetID, sessionID: part.sessionID })
-  return { ...part, url: `data:${result.asset.mime};base64,${result.bytes.toString("base64")}` }
+  return { ...part, mime: result.asset.mime, url: `data:${result.asset.mime};base64,${result.bytes.toString("base64")}` }
 }
