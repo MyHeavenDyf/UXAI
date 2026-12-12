@@ -203,6 +203,33 @@
 - 证据：`~/dsh-spikes/S1/a/{s1-a-probe.mjs,run/probe.json,probe-run.log}`；`~/dsh-spikes/S1/a/s1-b-probe.mjs` + `~/dsh-spikes/S1/b/probe-b.json`；`~/dsh-spikes/S1/b/{prep.sh,dumps/*.config.yml,boot-probe.err,octo-probe-plugin/}`；`~/dsh-spikes/S1/c/{s1-c-probe.mjs,run/probe-c.json}`；DSH 源码 `packages/api/session-controller/src/{index.ts,commands.ts}`、`packages/acp/acp/{README.md,src/updates.ts,src/content.ts}`、`packages/sdk/server/src/{index.ts,server.ts}`；`INTEGRATION_ADR.md` 能力矩阵。
 - 状态：已定（阶段 1 自主确认，2026-12-12）。
 
+### D-008 持久化后端：DSH JSONL（v4 + zstd）为真相源 + 自建派生读模型
+
+- 背景：任务书原候选含「官方 SQLite provider，首次 open 导入 JSONL」，阶段 0 已证伪（D-021：唯一生产实现是 JSONL，`storage-sqlite` 是 KV 后端，`session-query-sqlite` 是可丢弃派生索引）。S2 需要在「零丢失 / 可回滚 / 历史可继续」三条上给出实测结论。
+- 候选：
+  1. **DSH JSONL provider**（`@deepseek-ai/dsh-session-persistence-jsonl`）；
+  2. JSONL + 自建派生读模型（参考 `session-query-sqlite` 的 `_reconcile` 思路）；
+  3. 自研 `SessionPersistence` provider 适配现有 `opencode.db`（drizzle / WAL）。
+- 结论：**1 + 2**——以 DSH JSONL 事件日志为**唯一真相源**，在现有 `opencode.db` 中**自建派生读模型**（列表 / 搜索 / 分类 / 洞察 / 分享预览 / Studio），由事件日志驱动；**阶段 4 不自研 `SessionPersistence` provider**，除非出现硬需求（见复审条件）。
+- 理由（S2 实测）：
+  - **零丢失**：`appendLines()` 写入后立即 `handle.sync()`（fsync），失败回滚（`truncate` + `sync`）；模型请求前、工具副作用前有语义 checkpoint（`session-checkpoint-policy`），checkpoint 失败 fail-closed；E1 在 `request/context` 后 `kill -9`，磁盘上 14 条事件（seq 0…13）完整可读。
+  - **可回滚 / 可恢复**：撕裂尾可检测（`tornStart`）并在 resume 时 `truncate` + `fsync` 修复（E3）；崩溃后 resume 自动补 `step/end` + `turn/end{reason:{kind:"interrupted"}}` + `session/end-seed`（E2）；工具未完成时区分 `TOOL_NOT_STARTED` / `TOOL_OUTCOME_UNKNOWN` 并要求「不要盲目重试」。
+  - **历史可继续**：`session/resume` 成功且不重放旧更新；格式迁移链 v0→v4 存在。
+  - **单写者**：第二个写者被拒（`-32603 already owned by an active write handle`）——语义清晰，但需要改造现有并发写模型。
+  - 自研 provider 风险高：必须自行保证 flush 耐久语义、撕裂尾修复、格式演进与单写者锁，且要长期跟随 DSH 的 seam 演进。
+- 影响：
+  - 阶段 4 迁移器：把 `message`/`part` JSON（**不是** v2 `session_message` 投影，R-24）转换为 DSH v4 事件日志；迁移前用现有 `VACUUM INTO` 模式备份；迁移必须单写者串行。
+  - 现有直接读 `opencode.db` 的模块（Studio、session list/search、insight、share-preview、artifact）必须改为**读派生投影**；写入路径统一到事件日志（当前 `cli/cmd/import.ts:173-211`、`storage/json-migration.ts` 绕过事件系统）。
+  - **多进程写模型改造**：server / CLI / desktop sidecar 只能有一个 session 写者；需要明确的 ownership 与错误呈现。
+  - **session 删除**需自建（`sessionPersistence` 无 delete），必须遵守写锁并可回滚。
+  - 「已确认消息零丢失」的产品定义需与 checkpoint 边界对齐（模型请求前 / 工具副作用前 / 下一请求边界）。
+- 复审条件：
+  - 需要把 `opencode.db` 作为唯一存储（例如合规要求单库备份）→ 重新评估候选 3；
+  - DSH 升级改变 JSONL 格式或 seam 语义（`SESSION_FORMAT_VERSION` 变化）→ 重跑 S2；
+  - 自建读模型的对账成本不可接受（需要 DSH 的 FTS/查询能力）→ 评估启用 `session-query-sqlite` 落盘。
+- 证据：`~/dsh-spikes/S2/{s2-probe.mjs,read-log.mjs,run/s2.json}`；DSH 源码 `packages/session/session-persistence-jsonl/src/index.ts:1264-1465`（原子发布 / append+fsync / rollback / repair）、`packages/session/session-checkpoint-policy/src/index.ts:26-60`、`packages/core/session/src/repair.ts:53-120`、`packages/core/session/src/{types.ts:435,fork.ts:24,index.ts:716-731}`、`docs/subsystems/persistence.md`；`SPIKES.md`「S2 结论」。
+- 状态：已定（阶段 1 自主确认，2026-12-12）。
+
 ---
 
 ## 待决策
@@ -210,7 +237,6 @@
 | 编号 | 决策 | 依赖 | 期限 |
 |---|---|---|---|
 | D-006 | in-tree v2 事件模型（`src/v2/session-event.ts` 等）去留与废弃路径 | 阶段 0 盘点 | 阶段 2 |
-| D-008 | 持久化后端（JSONL / JSONL + 自建派生读模型 / 自研 provider 适配 `opencode.db`）——候选已按 D-021 修订（官方 SQLite 会话 provider 不存在） | S2 | 阶段 4 |
 | D-009 | 模型适配方案（AI SDK v6 桥接 / pi-ai） | S3 | 阶段 3 |
 | D-010 | 压缩生产实现（octo `CompactionEngine` provider 包装现有逻辑） | S4 | 阶段 5 |
 | D-011 | DSH runtime 分发方式与 `dshHome` 布局 | S5 | 阶段 8 |

@@ -515,6 +515,59 @@ console.log(result.sessionId, result.finalResponse, result.finishReason)
 
 ---
 
+## S2 结论（2026-12-12，阶段 1）
+
+- DSH 版本 / commit：同 S1（npm `0.2.2-rc.5`）
+- 执行人：底座集成（自主执行）
+- 结论：**Pass（JSONL v4 后端满足「已确认消息零丢失 / 可回滚 / 历史可继续对话」的三项核心要求）**
+- 关键证据：
+  - 编排脚本 `~/dsh-spikes/S2/s2-probe.mjs`（**必须用 node 运行**：Bun 作为父进程 spawn dsh 会触发 `node-addon-require-builtin unsupported`）；结果 `~/dsh-spikes/S2/run/s2.json`
+  - 日志读取器 `~/dsh-spikes/S2/read-log.mjs` + `zstd-bundle.mjs`（由锁定 tag 的 `session-persistence-jsonl/src/zstd.ts` 打包）
+  - 源码：`packages/session/session-persistence-jsonl/src/index.ts`、`packages/session/session-checkpoint-policy/src/index.ts`、`packages/core/session/src/repair.ts`、`packages/core/session/src/fork.ts`、`docs/subsystems/persistence.md`
+
+### S2-1 布局与格式（实测）
+
+- `<dshHome>/sessions/<slug(cwd)>/<sessionId>/session.v4.jsonl.zstd`：**拼接 zstd 帧**容器（本次实测 5–6 帧），首帧为 header 行 `{"type":"session","version":4,"id":…,"createdAt":…,"cwd":…,"isSeeded":false,"delegationDepth":0}`，其后每帧一批事件行。
+- 同目录 `session.lock`（跨进程内核写锁）；`<dshHome>/storages/session_projcache/sessions/<id>.json`（派生投影缓存）。
+- 磁盘上的 18 条事件与线协议收到的 18 条 `session.event` **完全一致**（seq 0…17）。
+
+### S2-2 耐久边界（E1，`kill -9`）
+
+- 在收到 `request/context`（seq 13）后立刻 `SIGKILL` 子进程（退出信号 `SIGKILL`），磁盘日志为 **14 条事件（seq 0…13）**，最后一条正是 `request/context`。
+- → **模型请求前缀在派发前已 durable**，与 `session-checkpoint-policy` 的 `afterCheckpoint`（`await ctx.sessions.flush(session)` 后才 `yield* next()`）一致；工具调用在记录 call 之后、执行 body 之前 checkpoint；checkpoint 失败 **fail-closed**（下游 adapter / 工具体不被调用）。
+- 实现层：`appendLines()` **写入后立即 `handle.sync()`（fsync）**，失败时 `rollbackAppend()`（`truncate` + `sync`）回滚，避免重复 seq；新建会话用 **temp-write → fsync → `link()` 发布 → 目录 fsync** 保证崩溃可见性。
+- → 结论：**在 JSONL provider 上，`append` 即耐久**（seam 文档所说「append best-effort、flush 才是屏障」是**契约层**表述，允许其他后端缓冲；本 provider 不缓冲）。若将来自研 provider，必须自行保证 flush 语义。
+
+### S2-3 崩溃修复（E2，resume）
+
+- 崩溃后 `session/resume` 成功（`{}`），**不重放旧更新（0 条通知）**，日志新增 3 条：`14:step/end`、`15:turn/end`（`data = {"turn":1,"reason":{"kind":"interrupted"}}`）、`16:session/end-seed`。
+- → **interrupted turn closers 生效**；`repair.ts` 的 `openTurnClosers` 会为未匹配的工具调用补合成结果，并区分 `TOOL_NOT_STARTED` / `TOOL_OUTCOME_UNKNOWN`，模型可见文案明确要求「不要盲目重试，先确认外部状态」。
+- `session/end-seed`（`packages/core/session/src/types.ts:435`、`fork.ts:24`、`index.ts:716-731`）是**种子历史边界标记**，用于区分「已结束生命周期的未匹配开标记」，不是活跃信号。
+
+### S2-4 撕裂尾（E3）
+
+- 把日志文件**截断 25 字节**（制造不完整的最后一帧）→ 读取器得到 `frameCount=4`、`tornStart=13305`、可读 16 条事件。
+- 随后 `session/resume` 成功，日志恢复为 `13386 B / 5 帧 / 17 事件 / tornStart=null` → **撕裂尾被丢弃并补齐尾部**（`repair()` = `truncate` + `fsync`）。
+- 反例（记录在案）：向文件追加**随机字节**会被判为 `corrupt Zstandard session log: invalid frame magic at byte N`（**损坏**而非撕裂尾）→ 真实磁盘损坏不会被静默吞掉。
+
+### S2-5 单写者（E4）
+
+- 两个进程同时 `session/resume` 同一 session：先者成功 `{}`，后者 `-32603 session "…" is already owned by an active write handle`。
+- → 与 `SessionAlreadyOwnedError` 语义一致；**现有 `opencode.db` 的多进程并发写模型必须改造**（server / CLI / desktop sidecar 只能有一个写者）。
+
+### S2-6 源码确认但未运行时验证
+
+- **fork**：`inheritedEventCount` 作为存储元数据随 header 保存（不进可重放日志）；`fork.ts` 在边界后追加 `session/end-seed{inherited:true}`；SDK 协议无 fork 方法（需走 `sessions.fork` / `sessionController.fork`）。
+- **格式演进**：`session-format-v0-to-v1`、`v1-to-v2`、`v2-to-v3`、`v3-to-v4` 四个迁移包存在；`session/end-seed` 在 v0→v1 有专门 disposition。
+- **读模型**：`session-query-sqlite` 是可丢弃的派生 FTS5 索引（base profile 里 `openAt: never` + `:memory:`）；`session-projection` / `session-projection-cache` 提供投影。
+- **删除**：`sessionPersistence` 反射面**没有 delete**（只有 `create/open/stat/list/exists/flush/…`）→ session 删除需自建（必须遵守写锁）。
+
+- 未解决项：fork 与格式迁移的运行时验证；`session-query-sqlite` 的对账（`_reconcile`）行为；自研读模型与 DSH 投影的职责划分。
+- 后续动作：阶段 4 设计「JSONL 事件日志为真相源 + 自建派生读模型」，并把 `opencode.db` 现有读模型（列表/搜索/洞察/分享预览）改写为投影。
+- 对 No-Go 判据的影响：**判据 3（持久化）不成立**——零丢失（append 即 fsync + 请求前 checkpoint）、可回滚（撕裂尾修复 + 崩溃补 closers + 格式迁移链）、历史可继续（resume 不重放但可继续对话）。
+
+---
+
 ## 汇总门禁表（阶段 1 出口）
 
 | Spike | 结论 | 对 No-Go 判据的影响 | 后续动作 |

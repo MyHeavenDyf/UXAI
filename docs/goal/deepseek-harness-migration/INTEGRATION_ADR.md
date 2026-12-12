@@ -91,7 +91,7 @@ DSH 规定受支持的 Node 应用只能通过命名 profile 启动，进程内�
 |---|---|---|
 | 1. 无法在 macOS ARM64 / Windows x64 Electron 稳定运行与分发 | **未判定（待 S5）** | 本机为 **darwin-x64**（R-33），Windows 不可用；S5 尚未执行 |
 | 2. 会话级取消不可用且补齐成本不可接受 | **不成立** | 方案 B 进程内 `sessionController.cancel` 可用（`boot-probe.err` 反射 + `commands.ts:519,526-540`）；方案 C 亦可用 |
-| 3. 持久化无法满足零丢失 / 可回滚 / 历史可继续 | **未判定（待 S2）** | JSONL v4 + zstd + 单写者锁 + `append`/`flush` 语义已核验（A-8、`docs/subsystems/persistence.md`）；耐久/崩溃/回滚实测待 S2 |
+| 3. 持久化无法满足零丢失 / 可回滚 / 历史可继续 | **不成立**（S2 实测） | E1：`request/context` 后 `kill -9`，磁盘 14 条事件（seq 0…13）完整；`appendLines` 写后立即 fsync + 失败回滚；E2：resume 自动补 `step/end` + `turn/end{interrupted}` + `session/end-seed`；E3：撕裂尾 `tornStart` 检测 + `truncate`+`fsync` 修复；E4：第二写者被拒。详见 `SPIKES.md`「S2 结论」与 D-008 |
 | 4. 模型生态无法在可接受成本内适配 | **未判定（待 S3）** | 现状模型目录已离线化且快照只含 1 个 provider `w3`（R-05/R-20）；`LlmAdapter` + `ctx.llm.registerAdapter` 是官方扩展点 |
 | 5. 许可、供应链或安全要求无法满足 | **暂不成立（待阶段 6 复核）** | `native/system` 为 BSD-3-Clause；遥测默认外发需 `DSH_TELEMETRY_DISABLED`（R-12）；沙箱 win32 仅 partial（R-15） |
 
