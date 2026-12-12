@@ -20,6 +20,8 @@ import {
   studioThumbnailWebpAllowed,
 } from "../../src/studio/studio-media-thumbnail"
 import { provideTestInstance, tmpdir } from "../fixture/fixture"
+import { createAttachmentManager } from "@/attachment/attachment"
+import { attachmentRoot } from "@/attachment/attachment-path"
 
 const image =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lbMcWQAAAABJRU5ErkJggg=="
@@ -121,13 +123,15 @@ describe("Studio media thumbnails", () => {
 
   test("does not trust a remote URL as an already materialized thumbnail", () => {
     expect(
-      prepareStudioThumbnailMedia([{
-        id: "image",
-        kind: "image",
-        url: "https://example.com/original.png",
-        thumbnailUrl: "https://example.com/provider-thumbnail.png",
-        thumbnailStatus: "ready",
-      }])[0],
+      prepareStudioThumbnailMedia([
+        {
+          id: "image",
+          kind: "image",
+          url: "https://example.com/original.png",
+          thumbnailUrl: "https://example.com/provider-thumbnail.png",
+          thumbnailStatus: "ready",
+        },
+      ])[0],
     ).toMatchObject({ thumbnailUrl: undefined, thumbnailStatus: "pending" })
   })
 
@@ -161,10 +165,40 @@ describe("Studio media thumbnails", () => {
     })
   })
 
+  test("loads authorized asset images and rejects a generation pointing at an ungranted asset", async () => {
+    await withGeneration(image, async ({ generationID, sessionID }) => {
+      const manager = createAttachmentManager({ root: attachmentRoot() })
+      const asset = await manager.ingest(image)
+      Database.use((db) =>
+        db
+          .update(StudioGenerationTable)
+          .set({
+            result: { images: [{ id: "asset-image", kind: "image", url: `asset://${asset.id}` }] },
+          })
+          .where(eq(StudioGenerationTable.id, generationID))
+          .run(),
+      )
+      await expect(loadStudioThumbnailSource({ generationID, mediaIndex: 0 })).rejects.toThrow(
+        "unavailable in this session",
+      )
+      manager.grant(asset.id, sessionID)
+      const source = await loadStudioThumbnailSource({ generationID, mediaIndex: 0 })
+      expect(source.contentType).toBe("image/png")
+      expect(source.bytes).toEqual(Buffer.from(image.split(",")[1]!, "base64"))
+    })
+  })
+
   test("rejects malformed base64 and mislabeled image sources through the shared attachment validator", async () => {
-    for (const source of ["data:image/png;base64,!!!!", "data:image/png;base64,YQ==", "data:image/png;base64,", image + "!"]) {
+    for (const source of [
+      "data:image/png;base64,!!!!",
+      "data:image/png;base64,YQ==",
+      "data:image/png;base64,",
+      image + "!",
+    ]) {
       await withGeneration(source, async ({ generationID }) => {
-        await expect(loadStudioThumbnailSource({ generationID, mediaIndex: 0 })).rejects.toThrow("Thumbnail data URL is invalid")
+        await expect(loadStudioThumbnailSource({ generationID, mediaIndex: 0 })).rejects.toThrow(
+          "Thumbnail data URL is invalid",
+        )
       })
     }
   })
@@ -181,11 +215,16 @@ describe("Studio media thumbnails", () => {
         content: webp.toString("base64"),
       })
       expect(saved.thumbnailUrl).toContain(generationID)
-      expect(Database.use((db) => db
-        .select()
-        .from(StudioMediaThumbnailTable)
-        .where(eq(StudioMediaThumbnailTable.generation_id, generationID))
-        .get()?.status)).toBe("succeeded")
+      expect(
+        Database.use(
+          (db) =>
+            db
+              .select()
+              .from(StudioMediaThumbnailTable)
+              .where(eq(StudioMediaThumbnailTable.generation_id, generationID))
+              .get()?.status,
+        ),
+      ).toBe("succeeded")
     })
   })
 
@@ -193,39 +232,54 @@ describe("Studio media thumbnails", () => {
     await withGeneration(image, async ({ generationID }) => {
       expect(enqueueStudioMediaThumbnails(generationID)).toBe(1)
       expect(enqueueStudioMediaThumbnails(generationID)).toBe(0)
-      expect(Database.use((db) => db
-        .select()
-        .from(StudioMediaThumbnailTable)
-        .where(eq(StudioMediaThumbnailTable.generation_id, generationID))
-        .all().length)).toBe(1)
+      expect(
+        Database.use(
+          (db) =>
+            db
+              .select()
+              .from(StudioMediaThumbnailTable)
+              .where(eq(StudioMediaThumbnailTable.generation_id, generationID))
+              .all().length,
+        ),
+      ).toBe(1)
     })
   })
 
   test("requeues a legacy running task when the session is opened", async () => {
     await withGeneration(image, async ({ generationID, sessionID }) => {
       const now = Date.now()
-      Database.use((db) => db.insert(StudioMediaThumbnailTable).values({
-        id: Identifier.create("studio_thumb", "ascending"),
-        generation_id: generationID,
-        session_id: sessionID,
-        directory: Instance.directory,
-        media_index: 0,
-        kind: "image",
-        source_url: image,
-        status: "running",
-        attempts: 0,
-        next_retry_at: 0,
-        lease_owner: "dead-worker",
-        lease_expires_at: now - 1,
-        time_created: now,
-        time_updated: now,
-      }).run())
+      Database.use((db) =>
+        db
+          .insert(StudioMediaThumbnailTable)
+          .values({
+            id: Identifier.create("studio_thumb", "ascending"),
+            generation_id: generationID,
+            session_id: sessionID,
+            directory: Instance.directory,
+            media_index: 0,
+            kind: "image",
+            source_url: image,
+            status: "running",
+            attempts: 0,
+            next_retry_at: 0,
+            lease_owner: "dead-worker",
+            lease_expires_at: now - 1,
+            time_created: now,
+            time_updated: now,
+          })
+          .run(),
+      )
       await ensureStudioSessionThumbnails(sessionID)
-      expect(Database.use((db) => db
-        .select()
-        .from(StudioMediaThumbnailTable)
-        .where(eq(StudioMediaThumbnailTable.generation_id, generationID))
-        .get()?.status)).toBe("queued")
+      expect(
+        Database.use(
+          (db) =>
+            db
+              .select()
+              .from(StudioMediaThumbnailTable)
+              .where(eq(StudioMediaThumbnailTable.generation_id, generationID))
+              .get()?.status,
+        ),
+      ).toBe("queued")
     })
   })
 
@@ -237,14 +291,16 @@ describe("Studio media thumbnails", () => {
         db.update(StudioGenerationTable)
           .set({
             result: {
-              images: [{
-                id: `${generationID}-0`,
-                kind: "image",
-                url: image,
-                remoteUrl: image,
-                thumbnailStatus: "ready",
-                thumbnailUrl,
-              }],
+              images: [
+                {
+                  id: `${generationID}-0`,
+                  kind: "image",
+                  url: image,
+                  remoteUrl: image,
+                  thumbnailStatus: "ready",
+                  thumbnailUrl,
+                },
+              ],
             },
           })
           .where(eq(StudioGenerationTable.id, generationID))
@@ -263,11 +319,15 @@ describe("Studio media thumbnails", () => {
       const media = Array.isArray(generation?.result?.images) ? generation.result.images[0] : undefined
       expect(media).toMatchObject({ thumbnailStatus: "pending" })
       expect(media?.thumbnailUrl).toBeUndefined()
-      expect(Database.use((db) =>
-        db.select().from(StudioMediaThumbnailTable)
-          .where(eq(StudioMediaThumbnailTable.generation_id, generationID))
-          .get(),
-      )).toMatchObject({ status: "queued", thumbnail_path: null })
+      expect(
+        Database.use((db) =>
+          db
+            .select()
+            .from(StudioMediaThumbnailTable)
+            .where(eq(StudioMediaThumbnailTable.generation_id, generationID))
+            .get(),
+        ),
+      ).toMatchObject({ status: "queued", thumbnail_path: null })
     })
   })
 
@@ -290,11 +350,15 @@ describe("Studio media thumbnails", () => {
       const media = Array.isArray(generation?.result?.images) ? generation.result.images[0] : undefined
       expect(media).toMatchObject({ thumbnailStatus: "pending" })
       expect(media?.thumbnailUrl).toBeUndefined()
-      expect(Database.use((db) =>
-        db.select().from(StudioMediaThumbnailTable)
-          .where(eq(StudioMediaThumbnailTable.generation_id, generationID))
-          .get(),
-      )).toMatchObject({
+      expect(
+        Database.use((db) =>
+          db
+            .select()
+            .from(StudioMediaThumbnailTable)
+            .where(eq(StudioMediaThumbnailTable.generation_id, generationID))
+            .get(),
+        ),
+      ).toMatchObject({
         status: "queued",
         thumbnail_path: null,
         error: "Browser failed to decode the stored thumbnail.",
@@ -307,37 +371,45 @@ describe("Studio media thumbnails", () => {
     await withGeneration(image, async ({ generationID }) => {
       enqueueStudioMediaThumbnails(generationID)
       await expect(saveStudioMediaThumbnail({ generationID, mediaIndex: 0, content: "invalid" })).rejects.toThrow()
-      expect(Database.use((db) => db
-        .select()
-        .from(StudioGenerationTable)
-        .where(eq(StudioGenerationTable.id, generationID))
-        .get()?.status)).toBe("succeeded")
+      expect(
+        Database.use(
+          (db) =>
+            db.select().from(StudioGenerationTable).where(eq(StudioGenerationTable.id, generationID)).get()?.status,
+        ),
+      ).toBe("succeeded")
     })
   })
 
   test("persists a browser WebP idempotently for video", async () => {
-    await withGeneration("https://example.com/video.mp4", async ({ generationID }) => {
-      const content = webp.toString("base64")
-      const first = await saveStudioMediaThumbnail({ generationID, mediaIndex: 0, content })
-      const second = await saveStudioMediaThumbnail({ generationID, mediaIndex: 0, content })
-      expect(second.thumbnailUrl).toBe(first.thumbnailUrl)
-      const generation = Database.use((db) => db
-        .select()
-        .from(StudioGenerationTable)
-        .where(eq(StudioGenerationTable.id, generationID))
-        .get())
-      const media = generation?.result?.images
-      expect(Array.isArray(media) ? media[0] : undefined).toMatchObject({
-        thumbnailStatus: "ready",
-        thumbnailUrl: first.thumbnailUrl,
-      })
-      expect(Database.use((db) => db
-        .select()
-        .from(StudioMediaThumbnailTable)
-        .where(eq(StudioMediaThumbnailTable.generation_id, generationID))
-        .all().length)).toBe(1)
-      expect(generation?.status).toBe("succeeded")
-    }, "video")
+    await withGeneration(
+      "https://example.com/video.mp4",
+      async ({ generationID }) => {
+        const content = webp.toString("base64")
+        const first = await saveStudioMediaThumbnail({ generationID, mediaIndex: 0, content })
+        const second = await saveStudioMediaThumbnail({ generationID, mediaIndex: 0, content })
+        expect(second.thumbnailUrl).toBe(first.thumbnailUrl)
+        const generation = Database.use((db) =>
+          db.select().from(StudioGenerationTable).where(eq(StudioGenerationTable.id, generationID)).get(),
+        )
+        const media = generation?.result?.images
+        expect(Array.isArray(media) ? media[0] : undefined).toMatchObject({
+          thumbnailStatus: "ready",
+          thumbnailUrl: first.thumbnailUrl,
+        })
+        expect(
+          Database.use(
+            (db) =>
+              db
+                .select()
+                .from(StudioMediaThumbnailTable)
+                .where(eq(StudioMediaThumbnailTable.generation_id, generationID))
+                .all().length,
+          ),
+        ).toBe(1)
+        expect(generation?.status).toBe("succeeded")
+      },
+      "video",
+    )
   })
 
   test("keeps every media ready when thumbnails are saved concurrently", async () => {

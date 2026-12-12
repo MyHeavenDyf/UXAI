@@ -290,3 +290,9 @@
 - Studio缩略图Data URL入口复用decodeAttachmentDataURL，按50MiB上限在分配解码Buffer前校验大小、严格Base64与PNG/JPEG签名。确定性非法输入记为terminal失败，避免无限重试；保留现有远程Provider下载路径。
 - 新增非法Base64、伪造PNG、空图片及有效图片后附非法字符的实际generation源读取测试；缩略图组16通过0失败41断言，OpenCode类型检查通过。
 - 该步统一输入验证，不代表Studio存储已统一；原图/缩略图资产写入、历史独立授权与前端消费仍需实现，P6不宣称通过。
+
+## 第三十四轮：Studio缩略图读取统一资产
+
+- loadStudioThumbnailSource识别asset://，通过统一manager读取并执行生成任务会话授权、内容哈希与50MiB读取上限；要求图片MIME和非空内容。继续保留远程Provider下载分支，不将asset URL发送到远程fetch。
+- 真实generation测试先引用未授权资产并确认拒绝，再授权后读取并逐字节对比原图。缩略图组17通过0失败44断言，日志`/private/tmp/octo-studio-asset-source.log`，OpenCode类型检查通过。
+- 已接入当前会话资产读取；会话删除后历史独立授权、缩略图写入统一存储及前端消费仍待实现，P6 Gate保持未完成。

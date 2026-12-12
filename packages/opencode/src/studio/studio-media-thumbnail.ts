@@ -11,6 +11,8 @@ import { Instance } from "@/project/instance"
 import { Identifier } from "@/id/id"
 import { sniffAttachmentMime } from "@/util/media"
 import { decodeAttachmentDataURL } from "@/attachment/attachment-data"
+import { createAttachmentManager } from "@/attachment/attachment"
+import { attachmentRoot } from "@/attachment/attachment-path"
 import { StudioGenerationTable } from "./studio-generation.sql"
 import { StudioMediaThumbnailTable } from "./studio-media-thumbnail.sql"
 import { markStudioHistoryThumbnailFailed, updateStudioHistoryThumbnail } from "./studio-history-service"
@@ -317,28 +319,30 @@ export async function ensureStudioSessionThumbnails(sessionID: string) {
                 media_index: mediaIndex,
               }),
             )
-          ) return { media: { ...item, thumbnailStatus: "ready" as const }, missing: false, requeued: 0 }
-          const requeued = Database.use((db) =>
-            db
-              .update(StudioMediaThumbnailTable)
-              .set({
-                status: "queued",
-                attempts: 0,
-                next_retry_at: Date.now(),
-                thumbnail_path: null,
-                error: null,
-                lease_owner: null,
-                lease_expires_at: null,
-                time_updated: Date.now(),
-              })
-              .where(
-                and(
-                  eq(StudioMediaThumbnailTable.generation_id, record.id),
-                  eq(StudioMediaThumbnailTable.media_index, mediaIndex),
-                ),
-              )
-              .returning({ id: StudioMediaThumbnailTable.id })
-              .all().length,
+          )
+            return { media: { ...item, thumbnailStatus: "ready" as const }, missing: false, requeued: 0 }
+          const requeued = Database.use(
+            (db) =>
+              db
+                .update(StudioMediaThumbnailTable)
+                .set({
+                  status: "queued",
+                  attempts: 0,
+                  next_retry_at: Date.now(),
+                  thumbnail_path: null,
+                  error: null,
+                  lease_owner: null,
+                  lease_expires_at: null,
+                  time_updated: Date.now(),
+                })
+                .where(
+                  and(
+                    eq(StudioMediaThumbnailTable.generation_id, record.id),
+                    eq(StudioMediaThumbnailTable.media_index, mediaIndex),
+                  ),
+                )
+                .returning({ id: StudioMediaThumbnailTable.id })
+                .all().length,
           )
           return {
             media: { ...item, thumbnailUrl: undefined, thumbnailStatus: "pending" as const },
@@ -568,7 +572,22 @@ export async function loadStudioThumbnailSource(input: {
     () => controller.abort(new Error("Thumbnail source download timed out.")),
     DOWNLOAD_TIMEOUT_MS,
   )
-  return downloadImage(found.media.remoteUrl ?? found.media.url, controller.signal)
+  const source = found.media.remoteUrl ?? found.media.url
+  const loading = source.startsWith("asset://")
+    ? (async () => {
+        controller.signal.throwIfAborted()
+        const content = await createAttachmentManager({ root: attachmentRoot(), maxBytes: MAX_IMAGE_BYTES })
+          .read({ assetID: source.slice("asset://".length), sessionID: found.generation.session_id })
+          .catch(() => {
+            throw terminal("Studio attachment source is unavailable in this session.")
+          })
+        controller.signal.throwIfAborted()
+        if (!content.asset.mime.startsWith("image/") || !content.bytes.length)
+          throw terminal("Studio attachment source is not an image.")
+        return { bytes: content.bytes, contentType: sniffAttachmentMime(content.bytes, content.asset.mime) }
+      })()
+    : downloadImage(source, controller.signal)
+  return loading
     .then((result) => {
       console.info("[studio.thumbnail] image source loaded", {
         generationID: input.generationID,
@@ -662,9 +681,7 @@ export async function invalidateStudioMediaThumbnail(input: { generationID: stri
       const next = {
         ...current,
         images: current.images.map((item, index) =>
-          index === input.mediaIndex
-            ? { ...item, thumbnailUrl: undefined, thumbnailStatus: "pending" as const }
-            : item,
+          index === input.mediaIndex ? { ...item, thumbnailUrl: undefined, thumbnailStatus: "pending" as const } : item,
         ),
       }
       const now = Date.now()
