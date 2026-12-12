@@ -29,6 +29,7 @@ import { FileRoutes } from "./file"
 import { ConfigRoutes } from "./config"
 import { MemoryRoutes } from "./memory"
 import { ExperimentalRoutes } from "./experimental"
+import { RuntimeRoutes } from "./runtime"
 import { ProviderRoutes } from "./provider"
 import { EventRoutes } from "./event"
 import { SyncRoutes } from "./sync"
@@ -213,6 +214,7 @@ export const InstanceRoutes = (upgrade: UpgradeWebSocket, opts?: CorsOptions): H
     .route("/config", ConfigRoutes())
     .route("/memory", MemoryRoutes())
     .route("/experimental", ExperimentalRoutes())
+    .route("/experimental/runtime", RuntimeRoutes())
     .route("/session", SessionRoutes())
     .route("/session-group", SessionGroupRoutes())
     .route("/permission", PermissionRoutes())

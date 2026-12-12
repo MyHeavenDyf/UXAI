@@ -97,6 +97,31 @@ export const Flag = {
   OPENCODE_EXPERIMENTAL_WORKSPACES: OPENCODE_EXPERIMENTAL || truthy("OPENCODE_EXPERIMENTAL_WORKSPACES"),
   OPENCODE_EXPERIMENTAL_EVENT_SYSTEM: OPENCODE_EXPERIMENTAL || truthy("OPENCODE_EXPERIMENTAL_EVENT_SYSTEM"),
 
+  // Runtime switch (phase 8): `dsh` routes agent work to the DeepSeek Harness
+  // runtime behind the Runtime Adapter; anything else keeps the in-tree runtime.
+  // Evaluated at access time so tests and the CLI can toggle it at runtime.
+  get OPENCODE_RUNTIME() {
+    return process.env["OPENCODE_RUNTIME"]
+  },
+  get OPENCODE_RUNTIME_DSH_BIN() {
+    return process.env["OPENCODE_RUNTIME_DSH_BIN"]
+  },
+  get OPENCODE_RUNTIME_DSH_HOME() {
+    return process.env["OPENCODE_RUNTIME_DSH_HOME"]
+  },
+  get OPENCODE_RUNTIME_PROFILE() {
+    return process.env["OPENCODE_RUNTIME_PROFILE"]
+  },
+  get OPENCODE_RUNTIME_NODE_BIN() {
+    return process.env["OPENCODE_RUNTIME_NODE_BIN"]
+  },
+  get OPENCODE_RUNTIME_PROVIDER() {
+    return process.env["OPENCODE_RUNTIME_PROVIDER"]
+  },
+  get OPENCODE_RUNTIME_MODEL() {
+    return process.env["OPENCODE_RUNTIME_MODEL"]
+  },
+
   // Evaluated at access time (not module load) because tests, the CLI, and
   // external tooling set these env vars at runtime.
   get OPENCODE_DISABLE_PROJECT_CONFIG() {
