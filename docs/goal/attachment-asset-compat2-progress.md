@@ -388,3 +388,4 @@
 - 新增独立IndexedDB Blob存储put/get/remove，prompt JSON可仅保存引用；写入等待事务complete后返回，出错/abort拒绝，操作结束关闭数据库。输入限制100MiB，读取检查Blob类型。
 - 独立无头Chrome、临时HTTP源的真实IndexedDB测试验证二进制字节/MIME在页面刷新后保持一致，并验证显式删除。1通过0失败，App类型检查通过；运行命令在app包：`bunx --bun bun@1.3.13 test ./octoapp/utils/draft-attachment-store.browser.test.ts`。该测试要求已安装Chrome及本地监听能力，不代表其他平台已运行。
 - 存储尚未接入选择/预览/发送及历史草稿恢复，当前界面仍为Data URL；后续需完成引用生命周期、失败占位及清理，不宣称选择阶段改造完成。
+- 新浏览器测试首次类型检查发现字符串形式page.evaluate返回类型推断为void；增加结果类型参数后重新执行App类型检查通过。真实浏览器运行结果不受此类型注解影响。

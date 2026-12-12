@@ -29,7 +29,7 @@ test("draft binary survives a page reload and is explicitly removable in real In
       })()`)
       await page.reload()
       expect(
-        await page.evaluate(`(async () => {
+        await page.evaluate<{ type: string; bytes: number[]; removed: boolean }>(`(async () => {
         const { createDraftAttachmentStore } = await import('/store.js');
         const store = createDraftAttachmentStore();
         const blob = await store.get('fixture');
