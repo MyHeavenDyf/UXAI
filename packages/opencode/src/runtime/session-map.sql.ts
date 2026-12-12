@@ -1,0 +1,25 @@
+import { sqliteTable, text, integer, index } from "drizzle-orm/sqlite-core"
+
+/**
+ * Shadow-session mapping between a DeepSeek Harness session and its OctoAgent
+ * counterpart (phase 4).
+ *
+ * The DSH event log is the source of truth for conversation history; this table
+ * only records which OctoAgent session identity, directory and agent a DSH
+ * session belongs to, so the tool bridge, read models and the product layer can
+ * resolve a DSH session without guessing.
+ */
+export const RuntimeSessionMapTable = sqliteTable(
+  "runtime_session_map",
+  {
+    dsh_session_id: text().notNull().primaryKey(),
+    octo_session_id: text().notNull(),
+    directory: text().notNull(),
+    agent: text(),
+    title: text(),
+    created_at: integer().notNull(),
+    updated_at: integer().notNull(),
+    migrated: integer({ mode: "boolean" }).notNull().default(false),
+  },
+  (table) => [index("runtime_session_map_octo_idx").on(table.octo_session_id)],
+)

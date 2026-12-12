@@ -117,19 +117,23 @@ describeMigration("history migration into the DSH event log", () => {
 
   test("exports the legacy rows read-only and imports them into DSH", async () => {
     const { exportSessionHistory } = await import("../../src/runtime/history-export")
+    const { migrateSessionToDsh } = await import("../../src/runtime/migrate-session")
+    const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
     const { SessionID } = await import("@/session/schema")
     const exported = exportSessionHistory(SessionID.make(sessionId))
     expect(exported).toBeDefined()
     expect(exported!.messages).toHaveLength(2)
     expect(exported!.messages[0]!.parts[0]).toMatchObject({ type: "text", text: "历史问题" })
 
-    const result = await control.migrate(
-      { id: exported!.id, directory: exported!.directory, createdAt: exported!.createdAt },
-      exported!.messages,
-    )
-    expect(result.sessionId).toBe(sessionId)
+    const result = await migrateSessionToDsh(control, SessionID.make(sessionId))
+    expect(result.dshSessionID).toBe(sessionId)
     expect(result.turns).toBe(1)
     expect(result.events).toBeGreaterThan(8)
+
+    // The shadow mapping resolves the DSH session back to its OctoAgent identity.
+    const mapping = RuntimeSessionMap.get(sessionId)
+    expect(mapping).toMatchObject({ dshSessionID: sessionId, octoSessionID: sessionId, migrated: true })
+    expect(mapping?.directory).toBe(paths.workspace)
 
     const events = await control.events(sessionId, 0, 200)
     const types = (events.events as Array<{ type: string }>).map((event) => event.type)
