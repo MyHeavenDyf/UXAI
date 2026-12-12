@@ -13,6 +13,7 @@ describeMigration("history migration into the DSH event log", () => {
   let control: import("../../src/runtime").ControlPlane
   let paths: { root: string; dshHome: string; workspace: string }
   const sessionId = `ses_migrate_${Date.now().toString(36)}`
+  const secondSessionId = `ses_migrate2_${Date.now().toString(36)}`
 
   beforeAll(async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "octo-migrate-"))
@@ -73,6 +74,15 @@ describeMigration("history migration into the DSH event log", () => {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [sessionId, "legacy-project", "legacy", paths.workspace, "历史会话", "old", "octo_make", 1000, 2000],
       )
+      raw.run(
+        `INSERT INTO session (id, project_id, slug, directory, title, version, agent, time_created, time_updated)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [secondSessionId, "legacy-project", "legacy2", paths.workspace, "第二个历史会话", "old", "octo_make", 1500, 2500],
+      )
+      raw.run(`INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?)`,
+        ["msg_user_2", secondSessionId, 1500, 1500, JSON.stringify({ role: "user", time: { created: 1500 } })])
+      raw.run(`INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?)`,
+        ["prt_user_2", "msg_user_2", secondSessionId, 1500, 1500, JSON.stringify({ type: "text", text: "第二个问题" })])
       raw.run(`INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?)`,
         ["msg_user_1", sessionId, 1000, 1000, JSON.stringify({ role: "user", time: { created: 1000 } })])
       raw.run(`INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?)`,
@@ -154,5 +164,59 @@ describeMigration("history migration into the DSH event log", () => {
     await runtime.resume(sessionId)
     const state = await control.state(sessionId)
     expect(state.active).toBe(true)
+  }, 180_000)
+
+  test("refreshes the derived read model and builds message views", async () => {
+    const { refreshSessionProjection, getProjection, listProjections, buildMessageViews } = await import(
+      "../../src/runtime/read-model"
+    )
+    const projection = await refreshSessionProjection(control, {
+      dshSessionID: sessionId,
+      octoSessionID: sessionId,
+      directory: paths.workspace,
+      migrated: true,
+    })
+    expect(projection.messageCount).toBe(2)
+    expect(projection.toolCallCount).toBe(1)
+    expect(projection.lastSeq).toBeGreaterThan(8)
+    expect(getProjection(sessionId)?.messageCount).toBe(2)
+    expect(listProjections().some((entry) => entry.dshSessionID === sessionId)).toBe(true)
+
+    const page = await control.events(sessionId, 0, 200)
+    const views = buildMessageViews(page.events)
+    expect(views.map((view) => view.role)).toEqual(["user", "assistant", "tool"])
+    expect(views[0]!.text).toBe("历史问题")
+    expect(views[2]!.tool?.output).toBe("file contents")
+  }, 120_000)
+
+  test("batch migration skips already migrated sessions", async () => {
+    const { migrateSessions } = await import("../../src/runtime/migrate-batch")
+    const { SessionID } = await import("@/session/schema")
+    const result = await migrateSessions(control, [SessionID.make(sessionId), SessionID.make(secondSessionId)])
+    expect(result.failed).toEqual([])
+    expect(result.skipped).toEqual([sessionId])
+    expect(result.migrated).toEqual([secondSessionId])
+  }, 180_000)
+
+  test("rollback removes the DSH log, mapping and projection, and re-migration works", async () => {
+    const { rollbackSession } = await import("../../src/runtime/migrate-batch")
+    const { migrateSessionToDsh } = await import("../../src/runtime/migrate-session")
+    const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
+    const { getProjection } = await import("../../src/runtime/read-model")
+    const { SessionID } = await import("@/session/schema")
+
+    const outcome = await rollbackSession({ dshHome: paths.dshHome, dshSessionID: secondSessionId })
+    expect(outcome.removed).toBe(true)
+    expect(RuntimeSessionMap.get(secondSessionId)).toBeUndefined()
+    expect(getProjection(secondSessionId)).toBeUndefined()
+
+    const persisted = await control.persistence()
+    expect(
+      (persisted.sessions as Array<{ header: { id: string } }>).some((entry) => entry.header.id === secondSessionId),
+    ).toBe(false)
+
+    const again = await migrateSessionToDsh(control, SessionID.make(secondSessionId))
+    expect(again.dshSessionID).toBe(secondSessionId)
+    expect(RuntimeSessionMap.get(secondSessionId)?.migrated).toBe(true)
   }, 180_000)
 })

@@ -1,0 +1,59 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { buildMessageViews, projectEvents } from "../../src/runtime/read-model"
+import { resetDatabase } from "../fixture/db"
+
+const events = [
+  { type: "permission/preset", seq: 0, time: 10, data: { preset: "workspace-write" } },
+  { type: "turn/start", seq: 1, time: 20, data: { turn: 1 } },
+  { type: "user/message", seq: 2, time: 30, data: { id: "msg_u", role: "user", content: [{ type: "text", text: "问题" }] } },
+  { type: "assistant/message", seq: 3, time: 40, data: { turn: 1, step: 1, message: { id: "msg_a", role: "assistant", content: [{ type: "text", text: "回答" }, { type: "tool-call", id: "call_1", name: "read", arguments: "{}" }] } } },
+  { type: "tool/call", seq: 4, time: 50, data: { callId: "call_1", name: "read", arguments: "{}" } },
+  { type: "tool/result", seq: 5, time: 60, data: { message: { toolCallId: "call_1", content: [{ type: "text", text: "文件内容" }], isError: false } } },
+  { type: "session/title", seq: 6, time: 70, data: { title: "会话标题" } },
+  { type: "turn/end", seq: 7, time: 80, data: { turn: 1, reason: { kind: "completed" } } },
+]
+
+describe("runtime read model", () => {
+  beforeEach(async () => {
+    await resetDatabase()
+  })
+
+  afterEach(async () => {
+    await resetDatabase()
+  })
+
+  test("projects counts, title and last seq", () => {
+    expect(projectEvents(events)).toEqual({
+      lastSeq: 7,
+      messageCount: 2,
+      toolCallCount: 1,
+      title: "会话标题",
+      updatedAt: 80,
+    })
+  })
+
+  test("projects an empty log", () => {
+    expect(projectEvents([])).toEqual({ lastSeq: 0, messageCount: 0, toolCallCount: 0, updatedAt: 0 })
+  })
+
+  test("builds message views and attaches tool output", () => {
+    const views = buildMessageViews(events)
+    expect(views.map((view) => view.role)).toEqual(["user", "assistant", "tool"])
+    expect(views[0]).toMatchObject({ id: "msg_u", text: "问题", seq: 2 })
+    expect(views[1]).toMatchObject({ id: "msg_a", text: "回答", seq: 3 })
+    expect(views[2]!.tool).toEqual({
+      callId: "call_1",
+      name: "read",
+      arguments: "{}",
+      output: "文件内容",
+      isError: false,
+    })
+  })
+
+  test("ignores tool results without a matching call", () => {
+    const views = buildMessageViews([
+      { type: "tool/result", seq: 1, time: 1, data: { message: { toolCallId: "missing", content: [] } } },
+    ])
+    expect(views).toEqual([])
+  })
+})
