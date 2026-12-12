@@ -161,6 +161,14 @@ describe("Studio media thumbnails", () => {
     })
   })
 
+  test("rejects malformed base64 and mislabeled image sources through the shared attachment validator", async () => {
+    for (const source of ["data:image/png;base64,!!!!", "data:image/png;base64,YQ==", "data:image/png;base64,", image + "!"]) {
+      await withGeneration(source, async ({ generationID }) => {
+        await expect(loadStudioThumbnailSource({ generationID, mediaIndex: 0 })).rejects.toThrow("Thumbnail data URL is invalid")
+      })
+    }
+  })
+
   test("resolves a legacy completed-part result id to its generation", async () => {
     await withGeneration(image, async ({ generationID, toolPartID }) => {
       enqueueStudioMediaThumbnails(generationID)

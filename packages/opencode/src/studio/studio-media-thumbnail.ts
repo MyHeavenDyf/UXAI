@@ -10,6 +10,7 @@ import { SyncEvent } from "@/sync"
 import { Instance } from "@/project/instance"
 import { Identifier } from "@/id/id"
 import { sniffAttachmentMime } from "@/util/media"
+import { decodeAttachmentDataURL } from "@/attachment/attachment-data"
 import { StudioGenerationTable } from "./studio-generation.sql"
 import { StudioMediaThumbnailTable } from "./studio-media-thumbnail.sql"
 import { markStudioHistoryThumbnailFailed, updateStudioHistoryThumbnail } from "./studio-history-service"
@@ -493,12 +494,13 @@ export async function studioThumbnailResponseBytes(response: Response, maximumBy
 
 async function downloadImage(source: string, signal: AbortSignal) {
   if (source.startsWith("data:image/")) {
-    const match = source.match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/is)
-    if (!match) throw terminal("Thumbnail data URL is invalid.")
-    const bytes = Buffer.from(match[2], "base64")
-    if (bytes.byteLength === 0 || bytes.byteLength > MAX_IMAGE_BYTES)
-      throw terminal("Thumbnail source exceeds the maximum download size.")
-    return { bytes, contentType: sniffAttachmentMime(bytes, match[1].toLowerCase()) }
+    try {
+      const content = decodeAttachmentDataURL(source, MAX_IMAGE_BYTES)
+      if (!content.bytes.length) throw terminal("Thumbnail data URL is empty.")
+      return { bytes: content.bytes, contentType: sniffAttachmentMime(content.bytes, content.mime) }
+    } catch {
+      throw terminal("Thumbnail data URL is invalid or exceeds the maximum download size.")
+    }
   }
   let url = validateRemoteUrl(source)
   for (let redirect = 0; redirect <= MAX_REDIRECTS; redirect++) {

@@ -284,3 +284,9 @@
 
 - 新增真实符号链接fixture：blobs根目录链接拒绝；链接分片、合法哈希名的链接文件和异常分片分别列入failures，不计入scanned，不返回孤儿资产。检查外部文件字节原样保留。
 - 维护组5通过0失败29断言，OpenCode类型检查通过。这证明当前平台静态链接边界；并发恶意替换目录、Windows/Linux实际文件锁及路径安全运行仍需验收。
+
+## 第三十三轮：Studio图片源复用统一输入校验
+
+- Studio缩略图Data URL入口复用decodeAttachmentDataURL，按50MiB上限在分配解码Buffer前校验大小、严格Base64与PNG/JPEG签名。确定性非法输入记为terminal失败，避免无限重试；保留现有远程Provider下载路径。
+- 新增非法Base64、伪造PNG、空图片及有效图片后附非法字符的实际generation源读取测试；缩略图组16通过0失败41断言，OpenCode类型检查通过。
+- 该步统一输入验证，不代表Studio存储已统一；原图/缩略图资产写入、历史独立授权与前端消费仍需实现，P6不宣称通过。
