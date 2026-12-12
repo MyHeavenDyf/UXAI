@@ -4,11 +4,20 @@ import { Tooltip } from "@opencode-ai/ui/tooltip"
 import type { ImageAttachmentPart } from "@/context/prompt"
 import { useDraftAttachmentPreview } from "@/hooks/use-draft-attachment-preview"
 import { ImagePreview } from "@opencode-ai/ui/image-preview"
+import { useLanguage } from "@/context/language"
 
 export function PromptAttachmentPreview(props: { attachment: ImageAttachmentPart }) {
+  const language = useLanguage()
   const preview = useDraftAttachmentPreview(() => props.attachment.dataUrl)
   return (
-    <Show when={preview.url()} fallback={<div role="status">{props.attachment.filename}</div>}>
+    <Show
+      when={preview.url()}
+      fallback={
+        <div role={preview.failed() ? "alert" : "status"}>
+          {language.t(preview.failed() ? "prompt.attachment.unavailable" : "prompt.attachment.loading")}
+        </div>
+      }
+    >
       <ImagePreview src={preview.url()!} alt={props.attachment.filename} />
     </Show>
   )
@@ -29,6 +38,7 @@ const removeClass =
 const nameClass = "absolute bottom-0 left-0 right-0 px-1 py-0.5 bg-black/50 rounded-b-md"
 
 export const PromptImageAttachments: Component<PromptImageAttachmentsProps> = (props) => {
+  const language = useLanguage()
   return (
     <Show when={props.attachments.length > 0}>
       <div class="flex flex-wrap gap-2 px-3 pt-3">
@@ -39,19 +49,28 @@ export const PromptImageAttachments: Component<PromptImageAttachmentsProps> = (p
               <Tooltip value={attachment.filename} placement="top" contentClass="break-all">
                 <div class="relative group">
                   <Show
-                    when={attachment.mime.startsWith("image/")}
+                    when={!preview.failed()}
                     fallback={
-                      <div class={fallbackClass}>
-                        <Icon name="folder" class="size-6 text-text-weak" />
+                      <div role="alert" class={fallbackClass} title={language.t("prompt.attachment.unavailable")}>
+                        <span class="text-10-regular p-1">{language.t("prompt.attachment.unavailable")}</span>
                       </div>
                     }
                   >
-                    <img
-                      src={preview.url()}
-                      alt={attachment.filename}
-                      class={imageClass}
-                      onClick={() => props.onOpen(attachment)}
-                    />
+                    <Show
+                      when={attachment.mime.startsWith("image/")}
+                      fallback={
+                        <div class={fallbackClass}>
+                          <Icon name="folder" class="size-6 text-text-weak" />
+                        </div>
+                      }
+                    >
+                      <img
+                        src={preview.url()}
+                        alt={attachment.filename}
+                        class={imageClass}
+                        onClick={() => props.onOpen(attachment)}
+                      />
+                    </Show>
                   </Show>
                   <button
                     type="button"

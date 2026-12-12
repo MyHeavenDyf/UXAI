@@ -369,6 +369,8 @@ export const dict = {
   "prompt.context.removeFile": "从上下文移除文件",
   "prompt.action.attachFile": "附加文件",
   "prompt.attachment.remove": "移除附件",
+  "prompt.attachment.unavailable": "附件不可用，请重新选择文件。",
+  "prompt.attachment.loading": "正在加载附件…",
   "prompt.action.send": "发送",
   "prompt.action.stop": "停止",
   "prompt.toast.pasteUnsupported.title": "不支持的附件",

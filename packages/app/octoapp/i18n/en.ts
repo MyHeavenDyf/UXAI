@@ -355,6 +355,8 @@ export const dict = {
   "prompt.context.removeFile": "Remove file from context",
   "prompt.action.attachFile": "Add files",
   "prompt.attachment.remove": "Remove attachment",
+  "prompt.attachment.unavailable": "Attachment unavailable. Select the file again.",
+  "prompt.attachment.loading": "Loading attachment…",
   "prompt.action.send": "Send",
   "prompt.action.stop": "Stop",
 

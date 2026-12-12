@@ -7,7 +7,10 @@ export function useDraftAttachmentPreview(source: () => string) {
   const [state, setState] = createStore<{ url?: string; failed: boolean }>({ failed: false })
   createEffect(() => {
     const url = source()
-    if (!url.startsWith("draft-attachment://")) return
+    if (!url.startsWith("draft-attachment://")) {
+      setState({ url: undefined, failed: false })
+      return
+    }
     onCleanup(loadAttachmentURL(() => readDraftAttachmentURL(url), setState))
   })
   return { url: () => (source().startsWith("draft-attachment://") ? state.url : source()), failed: () => state.failed }
