@@ -321,3 +321,9 @@
 - 临时缩略图以wx/0600写入，校验后直接rename，不再提前unlink目标；finally清理临时文件。替换失败时保留原目标，不留下临时文件。
 - 真实故障fixture在目标路径放置带保留内容的目录，触发替换失败，验证内容原样保留且没有.tmp残留。缩略图组19通过0失败57断言，日志`/private/tmp/octo-studio-thumbnail-atomic.log`，OpenCode类型检查通过。
 - 本轮为写入安全修复；统一资产存储及其余P6/P7验收仍未完成。
+
+## 第三十九轮：客户端二进制上传基础函数
+
+- 新增attachmentUploader，按现有服务器凭证/平台fetch发送Blob到上传接口；携带目录和session，检查100MiB输入上限、MIME、返回资产ID/URL和大小，支持AbortSignal，不将密码放入URL。
+- 真实Node HTTP服务验证原始二进制字节和授权/目录/session；与内容读取合跑2通过0失败15断言。初次类型检查暴露可选password未收窄，改为显式传递已收窄字段后App类型检查通过。
+- 这是发送流程接入前的共用传输层；尚未切换Prompt界面上传行为。下一步需处理新会话建立、命令/普通发送及失败输入恢复，P3 Gate仍未完成。

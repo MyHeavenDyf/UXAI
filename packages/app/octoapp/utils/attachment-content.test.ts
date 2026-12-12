@@ -1,7 +1,55 @@
 import { expect, test } from "bun:test"
-import { attachmentContentReader } from "./attachment-content"
+import { attachmentContentReader, attachmentUploader } from "./attachment-content"
 import { createServer } from "node:http"
 import { once } from "node:events"
+
+test("uploads raw binary with workspace, session and server authorization", async () => {
+  const id = `ast_${"b".repeat(64)}`
+  const received: Buffer[] = []
+  const server = createServer(async (request, response) => {
+    response.setHeader("Access-Control-Allow-Origin", "*")
+    if (request.method === "OPTIONS") {
+      response
+        .writeHead(204, {
+          "Access-Control-Allow-Methods": "POST",
+          "Access-Control-Allow-Headers": "Authorization, Content-Type",
+        })
+        .end()
+      return
+    }
+    const url = new URL(request.url!, "http://localhost")
+    expect(url.pathname).toBe("/attachment/upload")
+    expect(url.searchParams.get("sessionID")).toBe("ses_upload")
+    expect(url.searchParams.get("directory")).toBe("/中文 repo")
+    expect(url.search).not.toContain("secret")
+    expect(request.headers.authorization).toBe(`Basic ${btoa("user:secret")}`)
+    for await (const chunk of request) received.push(Buffer.from(chunk))
+    response
+      .writeHead(200, { "Content-Type": "application/json" })
+      .end(JSON.stringify({ assetID: id, url: `asset://${id}`, mime: "application/octet-stream", size: 3 }))
+  })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  const address = server.address()
+  if (!address || typeof address === "string") throw new Error("Missing server address")
+  try {
+    const upload = attachmentUploader({
+      baseURL: `http://127.0.0.1:${address.port}`,
+      directory: "/中文 repo",
+      username: "user",
+      password: "secret",
+    })
+    expect(
+      await upload(new Blob([new Uint8Array([0, 255, 7])]), "ses_upload", "application/octet-stream"),
+    ).toMatchObject({ assetID: id, url: `asset://${id}`, size: 3 })
+    expect(Buffer.concat(received)).toEqual(Buffer.from([0, 255, 7]))
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()))
+      server.closeAllConnections()
+    })
+  }
+})
 
 test("reads bytes through session-authorized HTTP with existing server credentials", async () => {
   const assetID = `ast_${"a".repeat(64)}`
