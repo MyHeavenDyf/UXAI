@@ -4,6 +4,37 @@ import { tmpdir } from "../fixture/fixture"
 import { init } from "#db"
 import { backupAttachmentDatabase } from "../../src/attachment/attachment-backup"
 import { attachmentMaintenance } from "../../src/cli/cmd/attachment"
+import { createAttachmentManager } from "../../src/attachment/attachment"
+import { createAttachmentStore } from "../../src/attachment/attachment-store"
+import { unlink } from "node:fs/promises"
+
+test("integrity reports corrupt and missing assets without stopping or rewriting user bytes", async () => {
+  await using tmp = await tmpdir()
+  const manager = createAttachmentManager({ root: tmp.path })
+  const store = createAttachmentStore({ root: tmp.path })
+  const good = await manager.ingestBytes(Buffer.from("good maintenance asset"), "text/plain")
+  const corrupt = await manager.ingestBytes(Buffer.from("corrupt maintenance asset"), "text/plain")
+  const missing = await manager.ingestBytes(Buffer.from("missing maintenance asset"), "text/plain")
+  for (let index = 0; index < 101; index++)
+    await manager.ingestBytes(Buffer.from(`paged integrity fixture ${index}`), "text/plain")
+  const damaged = await store.locate(corrupt.storage_key)
+  await Bun.write(damaged, "retain these damaged bytes for recovery")
+  await unlink(await store.locate(missing.storage_key))
+  const result = await attachmentMaintenance("integrity", { root: tmp.path })
+  expect(result).toMatchObject({ ready: 104 })
+  if (!("failures" in result) || !Array.isArray(result.failures)) throw new Error("Missing integrity report")
+  expect(
+    result.failures
+      .map((failure) => {
+        if (!("id" in failure)) throw new Error("Unexpected integrity failure shape")
+        return failure.id
+      })
+      .sort(),
+  ).toEqual([corrupt.id, missing.id].sort())
+  expect(await store.read(good.id)).toEqual(Buffer.from("good maintenance asset"))
+  expect(await Bun.file(damaged).text()).toBe("retain these damaged bytes for recovery")
+  expect(await Bun.file(await store.locate(missing.storage_key)).exists()).toBe(false)
+})
 
 test("SQLite backup includes committed WAL data, verifies integrity, and never overwrites a snapshot", async () => {
   await using tmp = await tmpdir()

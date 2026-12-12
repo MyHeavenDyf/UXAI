@@ -267,3 +267,9 @@
 - Portable Studio媒体、Insight文件、路径、依赖和排除规则另5文件：54通过0失败141断言。日志`/private/tmp/octo-attachment-portable-extra-node.log`。
 - 初次补充组52通过2失败：bunx --bun环境将子进程node替换为Bun，使两个“无Bun的Node运行”断言失败。保留原测试及断言，以固定Bun实际可执行文件直接启动测试、PATH前置/usr/local/bin真实Node后全部通过。失败证据保留在`/private/tmp/octo-attachment-portable-extra.log`。
 - 本轮仅为上述具体用例的当前版本回归证据，不替代尚未完成的远程分享预览、Studio统一资产接入及跨平台验收。
+
+## 第三十轮：分页完整性巡检
+
+- integrity维护命令由一次读取全部资产元数据改为按ID游标分页，每页100条ready资产，逐项校验并继续收集故障。
+- 104份真实资产测试覆盖跨页遍历、损坏/缺失资产分别报告、正常内容仍可读取、损坏字节保持原样且不自动重建缺失文件；加WAL备份和维护参数合跑3通过0失败18断言。
+- 首次类型检查发现维护动作联合返回类型需要区分id/partID，测试增加明确形状检查后类型检查通过。未减少断言或跳过失败项。无元数据孤儿扫描及其他未完成Gate保持待办。

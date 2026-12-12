@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm"
+import { and, eq, gt, sql } from "drizzle-orm"
 import { cmd } from "./cmd"
 import { Database } from "@/storage/db"
 import { attachmentRoot } from "@/attachment/attachment-path"
@@ -89,15 +89,29 @@ export async function attachmentMaintenance(
   }
   if (action === "integrity") {
     const store = createAttachmentStore({ root })
-    const assets = Database.use((db) => db.select().from(AttachmentAssetTable).all())
     const failures: { id: string; error: string }[] = []
-    for (const asset of assets) {
-      if (asset.status !== "ready") continue
-      await store.verify(asset.id).catch((error: unknown) => {
-        failures.push({ id: asset.id, error: error instanceof Error ? error.message : String(error) })
-      })
+    let cursor = ""
+    let ready = 0
+    while (true) {
+      const assets = Database.use((db) =>
+        db
+          .select({ id: AttachmentAssetTable.id })
+          .from(AttachmentAssetTable)
+          .where(and(eq(AttachmentAssetTable.status, "ready"), gt(AttachmentAssetTable.id, cursor)))
+          .orderBy(AttachmentAssetTable.id)
+          .limit(100)
+          .all(),
+      )
+      if (!assets.length) break
+      for (const asset of assets) {
+        await store.verify(asset.id).catch((error: unknown) => {
+          failures.push({ id: asset.id, error: error instanceof Error ? error.message : String(error) })
+        })
+        ready++
+      }
+      cursor = assets[assets.length - 1]!.id
     }
-    return { ready: assets.filter((asset) => asset.status === "ready").length, failures }
+    return { ready, failures }
   }
   const batches = input.batches ?? 1
   if (!Number.isSafeInteger(batches) || batches < 1 || batches > 1000)
