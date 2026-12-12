@@ -4,7 +4,9 @@ import { expect } from "bun:test"
 import { Cause, Effect, Exit, Fiber, Layer } from "effect"
 import { dynamicTool, jsonSchema } from "ai"
 import path from "path"
-import { fileURLToPath } from "url"
+import { fileURLToPath, pathToFileURL } from "url"
+import { createAttachmentManager } from "@/attachment/attachment"
+import { attachmentRoot } from "@/attachment/attachment-path"
 import { NamedError } from "@opencode-ai/core/util/error"
 import { Agent as AgentSvc } from "../../src/agent/agent"
 import { Bus } from "../../src/bus"
@@ -505,6 +507,34 @@ it.live("loop calls LLM and returns assistant message", () =>
     }),
     { git: true, config: providerCfg },
   ),
+)
+
+it.live("local binary prompt files are stored as readable assets and reused by reference", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ dir }) {
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const chat = yield* sessions.create({ title: "Local attachment" })
+    const bytes = Buffer.from([0, 255, 1, 200, 19])
+    const filename = path.join(dir, "binary.bin")
+    yield* Effect.promise(() => Bun.write(filename, bytes))
+    yield* prompt.prompt({ sessionID: chat.id, agent: "build", model: ref, noReply: true,
+      parts: [{ type: "file", filename: "binary.bin", mime: "application/octet-stream", url: pathToFileURL(filename).href }],
+    })
+    const messages = yield* sessions.messages({ sessionID: chat.id })
+    const file = messages.flatMap((message) => message.parts).find((part) => part.type === "file")
+    if (!file || file.type !== "file" || !file.assetID) throw new Error("Missing local attachment asset")
+    expect(file.url).toBe(`asset://${file.assetID}`)
+    const stored = yield* Effect.promise(() => createAttachmentManager({ root: attachmentRoot() })
+      .read({ assetID: file.assetID!, sessionID: chat.id }))
+    expect(stored.bytes).toEqual(bytes)
+    yield* prompt.prompt({ sessionID: chat.id, agent: "build", model: ref, noReply: true,
+      parts: [{ type: "file", filename: file.filename, mime: file.mime, url: file.url, assetID: file.assetID }],
+    })
+    const reused = (yield* sessions.messages({ sessionID: chat.id })).flatMap((message) => message.parts)
+      .filter((part) => part.type === "file")
+    expect(reused).toHaveLength(2)
+    expect(reused.every((part) => part.assetID === file.assetID && part.url === file.url)).toBe(true)
+  }), { git: true, config: providerCfg }),
 )
 
 it.live("asset-backed images reach the model request without reverting persisted Parts to base64", () =>

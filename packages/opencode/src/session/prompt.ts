@@ -1,4 +1,7 @@
 import path from "path"
+import { createAttachmentManager } from "@/attachment/attachment"
+import { attachmentRoot } from "@/attachment/attachment-path"
+import { readLegacyAttachmentFile } from "@/attachment/attachment-legacy-file"
 import { ArtifactStore } from "@/tracking/store"
 import { ToolCalls } from "@/tracking/calls"
 import { resultFacts } from "@/tracking/call-data"
@@ -1766,6 +1769,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 ]
               }
 
+              const manager = createAttachmentManager({ root: attachmentRoot() })
+              const asset = yield* Effect.promise(async () => {
+                const asset = await manager.ingestBytes(await readLegacyAttachmentFile(part.url, manager.maxBytes), mime)
+                manager.grant(asset.id, input.sessionID)
+                return asset
+              })
               return [
                 {
                   messageID: info.id,
@@ -1779,9 +1788,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   messageID: info.id,
                   sessionID: input.sessionID,
                   type: "file",
-                  url:
-                    `data:${mime};base64,` +
-                    Buffer.from(yield* fsys.readFile(filepath).pipe(Effect.catch(Effect.die))).toString("base64"),
+                  url: `asset://${asset.id}`,
+                  assetID: asset.id,
                   mime,
                   filename: part.filename!,
                   source: part.source,
