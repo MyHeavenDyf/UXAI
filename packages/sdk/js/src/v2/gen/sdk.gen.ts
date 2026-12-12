@@ -173,6 +173,13 @@ import type {
   QuestionRejectResponses,
   QuestionReplyErrors,
   QuestionReplyResponses,
+  RuntimeCancelResponses,
+  RuntimeEventsResponses,
+  RuntimeMessagesResponses,
+  RuntimePromptResponses,
+  RuntimeSessionsResponses,
+  RuntimeStatusResponses,
+  RuntimeUsageResponses,
   SessionAbortErrors,
   SessionAbortResponses,
   SessionChildrenErrors,
@@ -8267,6 +8274,202 @@ export class WorkspaceUpgrade extends HeyApiClient {
   }
 }
 
+export class Runtime extends HeyApiClient {
+  public status<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<RuntimeStatusResponses, unknown, ThrowOnError>({
+      url: "/experimental/runtime/status",
+      ...options,
+      ...params,
+    })
+  }
+
+  public sessions<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<RuntimeSessionsResponses, unknown, ThrowOnError>({
+      url: "/experimental/runtime/sessions",
+      ...options,
+      ...params,
+    })
+  }
+
+  public messages<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<RuntimeMessagesResponses, unknown, ThrowOnError>({
+      url: "/experimental/runtime/session/{sessionID}/messages",
+      ...options,
+      ...params,
+    })
+  }
+
+  public usage<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<RuntimeUsageResponses, unknown, ThrowOnError>({
+      url: "/experimental/runtime/session/{sessionID}/usage",
+      ...options,
+      ...params,
+    })
+  }
+
+  public prompt<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      parts?: Array<{
+        [key: string]: unknown
+      }>
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "parts" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<RuntimePromptResponses, unknown, ThrowOnError>({
+      url: "/experimental/runtime/session/{sessionID}/prompt",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  public cancel<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<RuntimeCancelResponses, unknown, ThrowOnError>({
+      url: "/experimental/runtime/session/{sessionID}/cancel",
+      ...options,
+      ...params,
+    })
+  }
+
+  public events<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).sse.get<RuntimeEventsResponses, unknown, ThrowOnError>({
+      url: "/experimental/runtime/session/{sessionID}/events",
+      ...options,
+      ...params,
+    })
+  }
+}
+
 export class OpencodeClient extends HeyApiClient {
   public static readonly __registry = new HeyApiRegistry<OpencodeClient>()
 
@@ -8443,5 +8646,10 @@ export class OpencodeClient extends HeyApiClient {
   private _workspaceUpgrade?: WorkspaceUpgrade
   get workspaceUpgrade(): WorkspaceUpgrade {
     return (this._workspaceUpgrade ??= new WorkspaceUpgrade({ client: this.client }))
+  }
+
+  private _runtime?: Runtime
+  get runtime(): Runtime {
+    return (this._runtime ??= new Runtime({ client: this.client }))
   }
 }

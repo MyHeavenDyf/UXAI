@@ -1866,6 +1866,15 @@ export type WorkspaceUpgradeError = {
   }
 }
 
+export type RuntimeStatus = {
+  enabled: boolean
+  started: boolean
+  pid?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  error?: string
+  profile?: string
+  dshHome?: string
+}
+
 export type Session9 = {
   id: string
   slug: string
@@ -10582,6 +10591,169 @@ export type WorkspaceUpgradeRunResponses = {
 }
 
 export type WorkspaceUpgradeRunResponse = WorkspaceUpgradeRunResponses[keyof WorkspaceUpgradeRunResponses]
+
+export type RuntimeStatusData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/status"
+}
+
+export type RuntimeStatusResponses = {
+  /**
+   * Runtime switch status
+   */
+  200: RuntimeStatus
+}
+
+export type RuntimeStatusResponse = RuntimeStatusResponses[keyof RuntimeStatusResponses]
+
+export type RuntimeSessionsData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/sessions"
+}
+
+export type RuntimeSessionsResponses = {
+  /**
+   * DSH sessions
+   */
+  200: {
+    items: Array<{
+      [key: string]: unknown
+    }>
+  }
+}
+
+export type RuntimeSessionsResponse = RuntimeSessionsResponses[keyof RuntimeSessionsResponses]
+
+export type RuntimeMessagesData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/messages"
+}
+
+export type RuntimeMessagesResponses = {
+  /**
+   * Message views
+   */
+  200: {
+    messages: Array<{
+      [key: string]: unknown
+    }>
+  }
+}
+
+export type RuntimeMessagesResponse = RuntimeMessagesResponses[keyof RuntimeMessagesResponses]
+
+export type RuntimeUsageData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/usage"
+}
+
+export type RuntimeUsageResponses = {
+  /**
+   * DSH token usage projection
+   */
+  200: {
+    usage: {
+      [key: string]: unknown
+    }
+  }
+}
+
+export type RuntimeUsageResponse = RuntimeUsageResponses[keyof RuntimeUsageResponses]
+
+export type RuntimePromptData = {
+  body?: {
+    parts: Array<{
+      [key: string]: unknown
+    }>
+  }
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/prompt"
+}
+
+export type RuntimePromptResponses = {
+  /**
+   * Durable enqueue receipt
+   */
+  200: {
+    messageId: string
+  }
+}
+
+export type RuntimePromptResponse = RuntimePromptResponses[keyof RuntimePromptResponses]
+
+export type RuntimeCancelData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/cancel"
+}
+
+export type RuntimeCancelResponses = {
+  /**
+   * Cancellation acknowledgement
+   */
+  200: {
+    accepted: boolean
+  }
+}
+
+export type RuntimeCancelResponse = RuntimeCancelResponses[keyof RuntimeCancelResponses]
+
+export type RuntimeEventsData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/events"
+}
+
+export type RuntimeEventsResponses = {
+  /**
+   * Success
+   */
+  200: string
+}
+
+export type RuntimeEventsResponse = RuntimeEventsResponses[keyof RuntimeEventsResponses]
 
 export type PtyConnectData = {
   body?: never
