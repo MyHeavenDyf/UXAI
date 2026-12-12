@@ -87,6 +87,11 @@ export class ControlPlane {
     return this.request<{ sessions: unknown[] }>("GET", "/session/persistence")
   }
 
+  /** Import an exported OctoAgent session into the DSH event log (phase 4). */
+  migrate(session: unknown, messages: unknown[]) {
+    return this.request<{ sessionId: string; events: number; turns: number }>("POST", "/migrate/session", { session, messages })
+  }
+
   /**
    * Subscribe to the live control-plane stream (`agent/assistant-stream` frames).
    * The SDK wire protocol carries committed events only, so live token deltas

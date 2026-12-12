@@ -494,6 +494,26 @@
 - 证据：`packages/opencode/test/runtime/model-matrix.test.ts`（6 pass）；`packages/opencode/test/runtime/model-stream.test.ts`（9 pass，含「已终止不重复」用例）。
 - 状态：已定（阶段 3 自主确认，2026-12-12）。
 
+### D-032 历史迁移的 v4 事件格式约束（实测得出）
+
+- 背景：阶段 4 的迁移器把 OctoAgent 的 `message`/`part` 行转换为 DSH v4 事件日志。实现中通过真实 DSH 校验迭代出三条**必须满足**的格式约束（否则 DSH 拒绝读取或拒绝 resume）。
+- 约束（证据均来自 DSH 源码与实测错误）：
+  1. **surface 事件必须带 `surfaceOp`**：`system/message`、`developer/message`、`user/message`、`assistant/message`、`tool/result` 属于 surface-eligible 类型，缺少标记会抛 `SessionFormatError: <type> surfaceOp requires an object`（`packages/core/session/src/surface.ts:48-56,302-325`）。迁移时统一写 `surfaceOp: "append"`（顶层事件字段，不在 `data` 内）。
+  2. **`tool/call` 必须先由 assistant 消息「广告」**：前一条 `assistant/message` 的 `content` 必须包含 `{ type: "tool-call", id, name, arguments }`，且 `tool/call` 事件的 `callId`/`name`/`arguments` 必须与之**完全一致**；`tool/result` 的 `message.toolCallId` 必须匹配（`packages/session/session-format-v3-to-v4/src/relationships.ts:150-180`）。否则抛 `tool/call <id> has no advertised tool lifecycle`。
+  3. **已结算的 `assistant/message` 必须带 `turn`/`step` 与 `stream` 数组**：`assertAssistantSettlementShape`（`packages/core/session/src/index.ts:286-298`）要求 `turn`/`step` 为非负安全整数且 `Array.isArray(data.stream)`；迁移历史没有原始 attempt stream，写空数组。否则 resume 时抛 `seed assistant/message at index N has invalid settlement fields`。
+- 迁移器设计（已实现）：
+  - OctoAgent 侧 `src/runtime/history-export.ts` **只读**导出 `session` + `message`/`part`（以 `message`/`part` JSON 为源，不用 v2 投影，R-24）；
+  - DSH 侧 `packages/octo-runtime` 的 `POST /migrate/session` 通过 `ctx.sessionPersistence.create/append/flush` 写入（格式、耐久与单写者由 DSH 负责，D-008）；
+  - 事件顺序：`permission/preset` → `sandbox/mode` → `approval/policy` → 每轮 `turn/start` → `step/start` → `user/message`… → `assistant/message`（含 `tool-call` 块）→ `tool/call` → `tool/result` → `step/end` → `turn/end{completed}`；
+  - 附件（`file` part）暂不迁移（需要资产层，阶段 4 后续）。
+- 影响：
+  - 迁移是**只读源 + 新写目标**，源库不被修改，天然可回滚（不切换即可）；
+  - 影子会话映射（DSH session ↔ OctoAgent session）尚未建立，迁移后的会话在 OctoAgent 侧需要读模型投影才能展示（阶段 4 后续）；
+  - 端到端验证：迁移后 `/session/events` 可重放、`/session/persistence` 可见、**`session/resume` 成功且 session active**。
+- 复审条件：DSH 升级改变 v4 格式或校验；或迁移需要保留原始 attempt stream（则从 `part` 的 tool/text 增量重建 `stream`）。
+- 证据：`packages/octo-runtime/index.js`（`migrateSession`）；`packages/opencode/src/runtime/history-export.ts`；`packages/opencode/test/runtime/migration.integration.test.ts`（1 pass / 14 断言：导出 2 条消息、迁移 1 轮、事件类型齐全、persistence 可见、resume 成功）。
+- 状态：已定（阶段 4 自主确认，2026-12-12）。
+
 ---
 
 ## 待决策

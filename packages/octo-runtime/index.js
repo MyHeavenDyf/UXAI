@@ -75,6 +75,152 @@ function sessionIdOf(value) {
  * @param {import('@deepseek-ai/cordis').Context} ctx
  * @param {{ token?: string, host?: string, port?: number }} [config]
  */
+
+/**
+ * Import an exported OctoAgent session into the DSH event log.
+ *
+ * The caller (OctoAgent) reads its own `message`/`part` rows read-only and
+ * sends the neutral export here; this side writes through
+ * `ctx.sessionPersistence` so format, durability and single-writer rules stay
+ * owned by DSH (decision D-008).
+ */
+async function migrateSession(ctx, body) {
+  const session = body?.session
+  if (!session || typeof session.id !== 'string') throw Object.assign(new Error('session.id is required'), { code: 'INVALID_REQUEST' })
+  const messages = Array.isArray(body.messages) ? body.messages : []
+
+  const events = []
+  let seq = 0
+  // Message-producing events are surface-eligible and MUST carry a surfaceOp
+  // marker (`packages/core/session/src/surface.ts:48-56,302-325`).
+  const SURFACE_TYPES = new Set(['system/message', 'developer/message', 'user/message', 'assistant/message', 'tool/result'])
+  const push = (type, data) => {
+    events.push({ type, seq: seq++, time: Date.now(), data, ...(SURFACE_TYPES.has(type) ? { surfaceOp: 'append' } : {}) })
+  }
+
+  push('permission/preset', { preset: 'workspace-write' })
+  push('sandbox/mode', { mode: 'workspace-write' })
+  push('approval/policy', { policy: 'ask' })
+
+  let turn = 0
+  let pendingUser = []
+  const flushTurn = (assistant) => {
+    if (pendingUser.length === 0 && !assistant) return
+    turn += 1
+    const step = 1
+    push('turn/start', { turn })
+    push('step/start', { turn, step })
+    for (const message of pendingUser) push('user/message', message)
+    pendingUser = []
+    if (assistant) {
+      // A settled assistant message must carry turn/step and a `stream` array
+      // (`packages/core/session/src/index.ts:286-298`); migrated history has no
+      // raw attempt stream, so an empty array is recorded.
+      push('assistant/message', {
+        turn,
+        step,
+        message: assistant.message,
+        stream: [],
+        ...(assistant.usage ? { usage: assistant.usage } : {}),
+      })
+      for (const tool of assistant.tools) {
+        push('tool/call', { turn, step, callId: tool.callId, name: tool.name, arguments: tool.arguments })
+        push('tool/result', { turn, step, message: tool.result })
+      }
+    }
+    push('step/end', { turn, step })
+    push('turn/end', { turn, reason: { kind: 'completed' } })
+  }
+
+  for (const entry of messages) {
+    const info = entry?.info ?? {}
+    const parts = Array.isArray(entry?.parts) ? entry.parts : []
+    if (info.role === 'user') {
+      pendingUser.push({
+        role: 'user',
+        id: String(info.id ?? ''),
+        source: { kind: 'user' },
+        content: toContentBlocks(parts),
+      })
+      continue
+    }
+    if (info.role !== 'assistant') continue
+    const tools = []
+    const content = []
+    for (const part of parts) {
+      if (part?.type === 'tool') {
+        const state = part.state ?? {}
+        const callId = String(part.callID ?? part.callId ?? '')
+        const name = String(part.tool ?? '')
+        const args = typeof state.input === 'string' ? state.input : JSON.stringify(state.input ?? {})
+        // The v4 format requires the tool call to be advertised by a
+        // `tool-call` content block on the preceding assistant/message, with
+        // byte-identical name/arguments (`session-format-v3-to-v4/relationships.ts:150-180`).
+        content.push({ type: 'tool-call', id: callId, name, arguments: args })
+        tools.push({
+          callId,
+          name,
+          arguments: args,
+          result: {
+            role: 'tool',
+            id: `${String(info.id ?? '')}_${String(part.id ?? '')}`,
+            source: { kind: 'tool', callId },
+            toolCallId: callId,
+            content: [{ type: 'text', text: typeof state.output === 'string' ? state.output : JSON.stringify(state.output ?? '') }],
+            isError: state.status === 'error',
+          },
+        })
+        continue
+      }
+      const block = toContentBlock(part)
+      if (block) content.push(block)
+    }
+    flushTurn({
+      message: {
+        role: 'assistant',
+        id: String(info.id ?? ''),
+        source: { kind: 'model', provider: String(info.providerID ?? 'unknown'), model: String(info.modelID ?? 'unknown') },
+        content,
+      },
+      usage: info.tokens ? { inputTokens: 0, outputTokens: 0 } : undefined,
+      tools,
+    })
+  }
+  flushTurn(undefined)
+
+  const header = {
+    version: 4,
+    id: session.id,
+    createdAt: Number(session.createdAt ?? Date.now()),
+    ...(session.directory ? { cwd: String(session.directory) } : {}),
+    isSeeded: false,
+    delegationDepth: 0,
+  }
+  const handle = await ctx.sessionPersistence.create(header)
+  try {
+    await handle.append(events)
+    await handle.flush()
+  } finally {
+    await handle.close()
+  }
+  return { sessionId: session.id, events: events.length, turns: turn }
+}
+
+function toContentBlock(part) {
+  if (part?.type === 'text') return { type: 'text', text: String(part.text ?? '') }
+  if (part?.type === 'reasoning') return { type: 'reasoning', text: String(part.text ?? '') }
+  return undefined
+}
+
+function toContentBlocks(parts) {
+  const blocks = []
+  for (const part of parts) {
+    const block = toContentBlock(part)
+    if (block) blocks.push(block)
+  }
+  return blocks
+}
+
 export function apply(ctx, config = {}) {
   const token = config.token ?? process.env.OCTO_RUNTIME_TOKEN
   if (!token) {
@@ -146,6 +292,7 @@ export function apply(ctx, config = {}) {
       }
     },
     'GET /session/persistence': async () => ({ sessions: await ctx.sessionPersistence.list() }),
+    'POST /migrate/session': async (_url, body) => migrateSession(ctx, body),
   }
 
   const server = createServer((req, res) => {

@@ -50,7 +50,8 @@ type SessionEventNotification = { sessionId: string; event: unknown }
  */
 export class AgentRuntime {
   private readonly process: DshProcess
-  private readonly control: ControlPlane
+  /** Control-plane client (loopback HTTP) for migrations, listing and replay. */
+  readonly control: ControlPlane
   private readonly listeners = new Map<string, Set<(event: RuntimeEvent) => void>>()
   private streamAbort: AbortController | undefined
   private streamTask: Promise<void> | undefined
