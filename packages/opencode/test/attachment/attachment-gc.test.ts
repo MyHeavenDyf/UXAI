@@ -183,7 +183,8 @@ test("Studio generations protect inputs and results; history protects originals 
                 media_index: 0,
                 kind: "image",
                 url: `asset://${original!.id}`,
-                thumbnail_url: `asset://${preview!.id}`,
+            thumbnail_url: ".octo/history/thumbnail.webp",
+            thumbnail_asset_id: preview!.id,
                 created_at: Date.now(),
               })
               .run()

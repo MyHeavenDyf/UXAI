@@ -24,6 +24,7 @@ export function createAttachmentGC(input: { root: string; graceMs?: number }) {
             or(
               eq(StudioHistoryTable.url, `asset://${assetID}`),
               eq(StudioHistoryTable.thumbnail_url, `asset://${assetID}`),
+              eq(StudioHistoryTable.thumbnail_asset_id, assetID),
             ),
           )
           .get()

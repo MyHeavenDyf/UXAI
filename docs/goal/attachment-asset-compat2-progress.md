@@ -451,3 +451,10 @@
 - 顺序Tool入库改造后，合跑prompt、legacy迁移、Manager授权与attachment HTTP接口4文件：86通过0失败479断言，86.09秒。日志`/private/tmp/octo-model-mcp-sequential-regression.log`。
 - 该组包含现有本地HTTP模型图片请求、实际MCP资源/工具协议集成，以及最新迁移和授权行为；不当作所有外部供应商或完整UI端到端证明。
 - 更新文档顶部阶段表，分别列出当前已实现能力与剩余Gate，保留P0～P7全部未完成状态；初始化观察明确标为历史记录。原故障Session、Studio完整统一、Windows/Linux实际运行等仍未通过，不宣称Goal完成。
+
+## 第六十轮：Studio历史缩略图独立资产归属
+
+- 为studio_history新增可空thumbnail_asset_id外键及索引，由仓库Drizzle生成迁移20261212061015_studio_thumbnail_asset_reference；保留现有thumbnail_url和所有历史值。
+- GC将该字段作为独立引用检查。真实fixture使用旧式缩略图路径加资产ID，删除会话后仍保护缩略图资产，删除历史后释放，保持隔离恢复行为。
+- schema升级、GC和Studio历史3文件合跑29通过0失败163断言，日志`/private/tmp/octo-studio-thumbnail-ownership.log`；OpenCode类型检查通过。
+- 本轮建立安全归属基础，生产缩略图写入尚未填写该字段；下一步接入统一存储和兼容URL视图，不宣称Studio统一完成。

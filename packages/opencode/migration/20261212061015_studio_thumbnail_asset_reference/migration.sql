@@ -1,0 +1,2 @@
+ALTER TABLE `studio_history` ADD `thumbnail_asset_id` text REFERENCES attachment_asset(id);--> statement-breakpoint
+CREATE INDEX `studio_history_thumbnail_asset_idx` ON `studio_history` (`thumbnail_asset_id`);

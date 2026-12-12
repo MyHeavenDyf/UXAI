@@ -1,5 +1,6 @@
 import { index, integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import { Timestamps } from "@/storage/schema.sql"
+import { AttachmentAssetTable } from "@/attachment/attachment.sql"
 
 // 主键为 (directory, id)：不同项目目录下 provider 返回的媒体 id 可能相同，
 // 若只用 id 作为主键，跨目录会互相覆盖，且墓碑无法按目录隔离。
@@ -15,6 +16,7 @@ export const StudioHistoryTable = sqliteTable(
     source: text().$type<"conversation" | "board">(),
     url: text().notNull(),
     thumbnail_url: text(),
+    thumbnail_asset_id: text().references(() => AttachmentAssetTable.id, { onDelete: "restrict" }),
     thumbnail_status: text(),
     width: integer(),
     height: integer(),
@@ -46,6 +48,7 @@ export const StudioHistoryTable = sqliteTable(
     index("studio_history_directory_kind_created_idx").on(table.directory, table.kind, table.created_at),
     index("studio_history_session_idx").on(table.session_id),
     index("studio_history_generation_idx").on(table.generation_id),
+    index("studio_history_thumbnail_asset_idx").on(table.thumbnail_asset_id),
   ],
 )
 
