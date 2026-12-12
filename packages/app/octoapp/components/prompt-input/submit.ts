@@ -20,6 +20,7 @@ import { buildRequestParts } from "./build-request-parts"
 import { setCursorPosition } from "./editor-dom"
 import { tracker } from "@/utils/tracker"
 import { formatServerError } from "@/utils/server-errors"
+import { readDraftAttachmentURL } from "@/utils/draft-attachment-store"
 
 type PendingPrompt = {
   abort: AbortController
@@ -60,8 +61,11 @@ function promptFileUploader(
 ) {
   return async (part: FilePartInput) => {
     signal?.throwIfAborted()
-    if (!part.url.startsWith("data:")) return part
-    const body = await fetch(part.url, { signal }).then((response) => response.blob())
+    if (!part.url.startsWith("data:") && !part.url.startsWith("draft-attachment://")) return part
+    const body = part.url.startsWith("draft-attachment://")
+      ? await readDraftAttachmentURL(part.url)
+      : await fetch(part.url, { signal }).then((response) => response.blob())
+    signal?.throwIfAborted()
     if (body.size > 100 * 1024 * 1024) throw new Error("Attachment exceeds size limit")
     const uploaded = await client.attachment.upload(
       {

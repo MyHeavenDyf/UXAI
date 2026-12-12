@@ -29,16 +29,18 @@ test("draft binary survives a page reload and is explicitly removable in real In
       })()`)
       await page.reload()
       expect(
-        await page.evaluate<{ type: string; bytes: number[]; removed: boolean }>(`(async () => {
-        const { createDraftAttachmentStore } = await import('/store.js');
+        await page.evaluate<{ type: string; bytes: number[]; removed: boolean; missing: boolean }>(`(async () => {
+        const { createDraftAttachmentStore, draftAttachmentURL, readDraftAttachmentURL } = await import('/store.js');
         const store = createDraftAttachmentStore();
-        const blob = await store.get('fixture');
+        const reference = JSON.parse(JSON.stringify({url:draftAttachmentURL('fixture')}));
+        const blob = await readDraftAttachmentURL(reference.url);
         const result = {type:blob.type, bytes:Array.from(new Uint8Array(await blob.arrayBuffer()))};
         await store.remove('fixture');
         result.removed = (await store.get('fixture')) === undefined;
+        result.missing = await readDraftAttachmentURL(reference.url).then(() => false, error => error.message.includes('Select the file again'));
         return result;
       })()`),
-      ).toEqual({ type: "image/png", bytes: [0, 255, 7], removed: true })
+      ).toEqual({ type: "image/png", bytes: [0, 255, 7], removed: true, missing: true })
     } finally {
       await browser.close()
     }

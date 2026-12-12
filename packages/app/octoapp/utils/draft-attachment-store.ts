@@ -1,3 +1,16 @@
+export function draftAttachmentURL(id: string) {
+  if (!/^[a-z0-9_-]+$/i.test(id)) throw new Error("Invalid draft attachment ID")
+  return `draft-attachment://${id}`
+}
+
+export async function readDraftAttachmentURL(url: string) {
+  const id = url.slice("draft-attachment://".length)
+  if (url !== draftAttachmentURL(id)) throw new Error("Invalid draft attachment reference")
+  const blob = await createDraftAttachmentStore().get(id)
+  if (!blob) throw new Error("Draft attachment is missing. Select the file again.")
+  return blob
+}
+
 /** Blob persistence is separate from prompt JSON, so drafts do not embed binary Base64. */
 export function createDraftAttachmentStore(name = "octo-draft-attachments") {
   const run = async (mode: IDBTransactionMode, action: (store: IDBObjectStore) => IDBRequest) => {
