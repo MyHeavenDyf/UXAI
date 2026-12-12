@@ -15,7 +15,7 @@
 | 1 可行性验证与集成形态 | **已完成（自主评审：降级继续）** | S1–S6 全部完成；D-007（方案 B）、D-008（JSONL 真相源）、D-009（octo-model）、D-010（octo-compaction）、D-011（独立 Node 分发）、D-013（取消语义）；No-Go：判据 2/3/4 不成立、5 待阶段 6、**1 未判定（Electron 42 不受支持 + 体积 840 MB）** |
 | 2 契约层与 Runtime Adapter | **已完成** | D-005 ①–④（D-023）、双后端契约修复（D-024）、SDK 重新生成（R-35）、v2 废弃标记（D-006）、`octo-runtime` 插件 + Adapter + 契约测试（D-025/D-026） |
 | 3 模型、工具与上下文 | **已完成** | 模型桥（D-009）、工具桥首版（D-027/D-029）、上下文对齐（D-030）、provider 兼容性矩阵 6 类（D-031）均已完成；剩余：token meter 对齐（阶段 5）、多模态图片内联 |
-| 4 Session、Persistence 与历史迁移 | 进行中 | **历史迁移器首版已完成并端到端验证**（只读导出 → DSH 事件日志 → 可重放/可 resume，D-032）；待做：影子会话映射、自建派生读模型、读取宽容化与 v2 错误隔离、附件资产层 |
+| 4 Session、Persistence 与历史迁移 | 进行中 | 已完成：历史迁移器（D-032）、影子会话映射、v2 错误隔离与导出校验；待做：自建派生读模型、附件资产层、迁移回滚与批量编排 |
 | 5 Context、Compaction 与 Memory | 未开始 | |
 | 6 Skill、MCP、插件与安全 | 未开始 | |
 | 7 多 Agent 与长程任务 | 未开始 | |
@@ -30,9 +30,9 @@
 | 4.2 | 迁移写入（`ctx.sessionPersistence` create/append/flush） | **已完成**（`POST /migrate/session`） |
 | 4.3 | v4 格式约束（surfaceOp / tool 广告 / settlement 字段） | **已实测并实现**（D-032） |
 | 4.4 | 迁移端到端验证（重放 + persistence + resume） | **已完成**（1 pass / 14 断言） |
-| 4.5 | 影子会话映射（DSH session ↔ OctoAgent session） | 待执行 |
+| 4.5 | 影子会话映射（DSH session ↔ OctoAgent session） | **已完成**（`runtime_session_map` 表 + 迁移 + 存储 + 编排，3 单元 + 集成断言） |
 | 4.6 | 自建派生读模型（列表/搜索/洞察/分享预览） | 待执行 |
-| 4.7 | 读取宽容化 + v2 错误隔离（D-005 阶段 4 项） | 待执行 |
+| 4.7 | 读取宽容化 + v2 错误隔离（D-005 阶段 4 项） | **已完成**（v2 逐行容错 + 导出校验 invalid 列表） |
 | 4.8 | 附件资产层（内容寻址 + `FilePart.assetID`） | 待执行 |
 
 ## 本阶段子任务（阶段 3）
@@ -115,6 +115,10 @@
 - 无代码变更。`git diff origin/dev` 为空；工作区仅有未跟踪的 `docs/goal/`（按 **D-022** 只提交本任务产出，保留用户既有的 `docs/goal/统一附件资产管理与历史数据兼容改造.md` 为未跟踪）。
 
 ## 测试结果
+
+- `test/runtime`（含真实 DSH 集成）：**34 pass / 8 skip / 0 fail**（矩阵与工具桥需独立进程，各 6 / 4 pass）
+- `test/server`：242 pass / 12 fail（基线 251/15，**无新增失败**）
+- `packages/opencode` / `packages/app` typecheck：通过
 
 - `bun turbo typecheck`（仓库根，12 个包）：**12 successful / 12 total，exit 0**（`~/dsh-spikes/baseline/turbo-typecheck.log`）。
 - `packages/opencode` `bun typecheck`：无错误输出（`~/dsh-spikes/baseline/opencode-typecheck.log`）。
