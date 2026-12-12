@@ -8,6 +8,10 @@
       "dependsOn": [],
       "outputs": ["dist/**"]
     },
+    "@octo-agent-ai/desktop#build": {
+      "dependsOn": ["opencode#build"],
+      "outputs": ["out/**"]
+    },
     "opencode#test": {
       "dependsOn": ["^build"],
       "outputs": [],

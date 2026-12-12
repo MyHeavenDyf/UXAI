@@ -363,6 +363,14 @@
         "typescript": "catalog:",
       },
     },
+    "packages/octo-model-bridge": {
+      "name": "@octo-agent-ai/dsh-model-bridge-plugin",
+      "version": "0.0.0",
+    },
+    "packages/octo-runtime": {
+      "name": "@octo-agent-ai/dsh-runtime-plugin",
+      "version": "0.0.0",
+    },
     "packages/opencode": {
       "name": "opencode",
       "version": "1.14.41",
@@ -1552,6 +1560,10 @@
     "@npmcli/run-script": ["@npmcli/run-script@10.0.4", "", { "dependencies": { "@npmcli/node-gyp": "^5.0.0", "@npmcli/package-json": "^7.0.0", "@npmcli/promise-spawn": "^9.0.0", "node-gyp": "^12.1.0", "proc-log": "^6.0.0" } }, "sha512-mGUWr1uMnf0le2TwfOZY4SFxZGXGfm4Jtay/nwAa2FLNAKXUoUwaGwBMNH36UHPtinWfTSJ3nqFQr0091CxVGg=="],
 
     "@octo-agent-ai/desktop": ["@octo-agent-ai/desktop@workspace:packages/desktop"],
+
+    "@octo-agent-ai/dsh-model-bridge-plugin": ["@octo-agent-ai/dsh-model-bridge-plugin@workspace:packages/octo-model-bridge"],
+
+    "@octo-agent-ai/dsh-runtime-plugin": ["@octo-agent-ai/dsh-runtime-plugin@workspace:packages/octo-runtime"],
 
     "@octokit/auth-app": ["@octokit/auth-app@8.0.1", "", { "dependencies": { "@octokit/auth-oauth-app": "^9.0.1", "@octokit/auth-oauth-user": "^6.0.0", "@octokit/request": "^10.0.2", "@octokit/request-error": "^7.0.0", "@octokit/types": "^14.0.0", "toad-cache": "^3.7.0", "universal-github-app-jwt": "^2.2.0", "universal-user-agent": "^7.0.0" } }, "sha512-P2J5pB3pjiGwtJX4WqJVYCtNkcZ+j5T2Wm14aJAEIC3WJOrv12jvBley3G1U/XI8q9o1A7QMG54LiFED2BiFlg=="],
 
