@@ -370,3 +370,9 @@
 - 调用createPromptSubmit.abort实际停止处理函数，验证sendFollowupDraft上传登记的信号被置为aborted。使用可控延迟传输在取消后仍返回成功，验证不会继续prompt请求，原草稿保持不变。
 - 测试立即订阅异步失败，避免真正传输在abort时立即拒绝造成未处理拒绝；现有上下文fixture补全停止操作所需todo/message状态。
 - 发送组6通过0失败37断言，日志`/private/tmp/octo-upload-stop-late.log`；App类型检查通过。本轮是处理函数级交互证据，真实浏览器端到端、直接命令取消与选择阶段内存改造仍需完成。
+
+## 第四十七轮：直接命令上传停止控制
+
+- 直接命令上传登记到pending控制表，信号传递到共用上传函数，并在附件全部返回后再次检查取消；finally按控制器身份清理，避免覆盖后续请求登记。
+- 专项从成功/失败扩展为成功/失败/延迟取消三种模式；调用实际submit.abort，确认信号已取消、忽略取消的迟到上传不触发command且草稿恢复。发送组6通过0失败44断言，日志`/private/tmp/octo-direct-command-cancel.log`。
+- 初次类型检查发现测试异步赋值变量被静态收窄为undefined，改用读取函数取得异步状态后App类型检查通过。真实浏览器端到端与附件选择阶段内存改造仍待完成。

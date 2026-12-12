@@ -25,6 +25,9 @@ const directCommands: { name: string }[] = []
 const directCalls: string[] = []
 const restoredDrafts: Prompt[] = []
 let failUpload = false
+let directUploadWait: Promise<void> | undefined
+let directSignal: AbortSignal | undefined
+const getDirectSignal = () => directSignal
 
 let params: { id?: string } = {}
 let selected = "/repo/worktree-a"
@@ -36,8 +39,13 @@ const clientFor = (directory: string) => {
   createdClients.push(directory)
   return {
     attachment: {
-      upload: async (value: { body: Blob; sessionID: string; directory: string }) => {
+      upload: async (
+        value: { body: Blob; sessionID: string; directory: string },
+        options?: { signal?: AbortSignal },
+      ) => {
         directCalls.push("upload")
+        directSignal = options?.signal
+        await directUploadWait
         if (failUpload) throw new Error("direct upload failed")
         expect(value.directory).toBe("/repo/main")
         expect(value.sessionID).toBe("session-1")
@@ -339,6 +347,8 @@ beforeEach(() => {
   directCalls.length = 0
   restoredDrafts.length = 0
   failUpload = false
+  directUploadWait = undefined
+  directSignal = undefined
   promptValue.splice(0, promptValue.length, { type: "text", content: "ls", start: 0, end: 2 })
   createdClients.length = 0
   createdSessions.length = 0
@@ -356,9 +366,13 @@ beforeEach(() => {
 
 describe("prompt submit worktree selection", () => {
   test("direct command uploads first and restores its draft when upload fails", async () => {
-    for (const failed of [false, true]) {
+    for (const mode of ["success", "failure", "cancel"]) {
+      const failed = mode !== "success"
+      const release = Promise.withResolvers<void>()
+      directUploadWait = mode === "cancel" ? release.promise : undefined
+      directSignal = undefined
       params = { id: "session-1" }
-      failUpload = failed
+      failUpload = mode === "failure"
       directCommands.splice(0, directCommands.length, { name: "test" })
       directCalls.length = 0
       restoredDrafts.length = 0
@@ -388,6 +402,13 @@ describe("prompt submit worktree selection", () => {
         onSubmit: () => undefined,
       })
       await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+      if (mode === "cancel") {
+        for (let attempt = 0; attempt < 100 && !directSignal; attempt++) await Bun.sleep(5)
+        expect(directSignal).toBeDefined()
+        await submit.abort()
+        expect(getDirectSignal()?.aborted).toBe(true)
+        release.resolve()
+      }
       for (
         let attempt = 0;
         attempt < 100 && (failed ? restoredDrafts.length === 0 : !directCalls.includes("command"));

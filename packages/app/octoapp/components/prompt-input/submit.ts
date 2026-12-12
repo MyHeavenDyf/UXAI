@@ -551,7 +551,9 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       const customCommand = sync.data.command.find((c) => c.name === commandName)
       if (customCommand) {
         clearInput()
-        const upload = promptFileUploader(client, session.id, sessionDirectory)
+        const controller = new AbortController()
+        pending.set(session.id, { abort: controller, cleanup: () => undefined })
+        const upload = promptFileUploader(client, session.id, sessionDirectory, controller.signal)
         void (async () => {
           const parts = await Promise.all(
             images.map((attachment) =>
@@ -564,6 +566,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
               }),
             ),
           )
+          controller.signal.throwIfAborted()
           return client.session.command({
             sessionID: session.id,
             command: commandName,
@@ -573,13 +576,17 @@ export function createPromptSubmit(input: PromptSubmitInput) {
             variant,
             parts,
           })
-        })().catch((err) => {
-          showToast({
-            title: language.t("prompt.toast.commandSendFailed.title"),
-            description: formatServerError(err, language.t, language.t("common.requestFailed")),
+        })()
+          .catch((err) => {
+            showToast({
+              title: language.t("prompt.toast.commandSendFailed.title"),
+              description: formatServerError(err, language.t, language.t("common.requestFailed")),
+            })
+            restoreInput()
           })
-          restoreInput()
-        })
+          .finally(() => {
+            if (pending.get(session.id)?.abort === controller) pending.delete(session.id)
+          })
         return
       }
     }
