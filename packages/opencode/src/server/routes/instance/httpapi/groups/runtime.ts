@@ -6,6 +6,7 @@ export const RuntimePaths = {
   status: "/experimental/runtime/status",
   sessions: "/experimental/runtime/sessions",
   messages: "/experimental/runtime/session/:sessionID/messages",
+  usage: "/experimental/runtime/session/:sessionID/usage",
   prompt: "/experimental/runtime/session/:sessionID/prompt",
   cancel: "/experimental/runtime/session/:sessionID/cancel",
   events: "/experimental/runtime/session/:sessionID/events",
@@ -38,6 +39,10 @@ export const RuntimeApi = HttpApi.make("runtime").add(
       HttpApiEndpoint.get("messages", RuntimePaths.messages, {
         params: { sessionID: Schema.String },
         success: described(Schema.Struct({ messages: Schema.Array(UnknownRecord) }), "Message views"),
+      }),
+      HttpApiEndpoint.get("usage", RuntimePaths.usage, {
+        params: { sessionID: Schema.String },
+        success: described(Schema.Struct({ usage: Schema.NullOr(UnknownRecord) }), "DSH token usage projection"),
       }),
       HttpApiEndpoint.post("prompt", RuntimePaths.prompt, {
         params: { sessionID: Schema.String },

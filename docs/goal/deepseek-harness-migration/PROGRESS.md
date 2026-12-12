@@ -37,11 +37,11 @@
 | # | 子任务 | 状态 |
 |---|---|---|
 | 5.1 | 压缩链路打通（`compaction-basic` + slash command） | **已完成**（1 pass / 7 断言，D-033） |
-| 5.2 | `octo-compaction`（`CompactionEngine` 子类） | 待执行 |
+| 5.2 | `octo-compaction` | **策略映射已完成**（D-035，写入 profile 的 `compaction-basic` 配置）；自研 engine（摘要提示词/收缩步骤）待做 |
 | 5.3 | 与现有 1684 行压缩实现的语义等价评审 | 待执行 |
 | 5.4 | 工具结果裁剪 / 图片 offload 对齐 | 待执行 |
-| 5.5 | Memory 适配 DSH 生命周期与事件 | 待执行 |
-| 5.6 | token meter 对齐 | 待执行 |
+| 5.5 | Memory 适配 DSH 生命周期与事件 | **方案已定 D-037**（消息物化 + 影子 sessions 服务 + idle 触发）；实现待做 |
+| 5.6 | token meter 对齐 | **已完成暴露**（`readTokenUsage` + 双后端 `/usage` 路由 + 单元测试） |
 
 ## 本阶段子任务（阶段 4）
 

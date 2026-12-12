@@ -4,7 +4,7 @@ import z from "zod"
 import { describeRoute, resolver, validator } from "hono-openapi"
 import { SessionID } from "@/session/schema"
 import { getRuntime, runtimeEnabled, runtimeStatus } from "@/runtime/service"
-import { buildMessageViews } from "@/runtime/read-model"
+import { buildMessageViews, readTokenUsage } from "@/runtime/read-model"
 
 /**
  * Experimental product-layer surface for the DeepSeek Harness runtime (phase 8).
@@ -52,6 +52,20 @@ export const RuntimeRoutes = () =>
         const runtime = await getRuntime()
         const page = await runtime.control.events(sessionID, Number(c.req.query("fromSeq") ?? "0"), 1000)
         return c.json({ messages: buildMessageViews(page.events) })
+      },
+    )
+    .get(
+      "/session/:sessionID/usage",
+      describeRoute({
+        summary: "DSH token usage projection",
+        operationId: "runtime.usage",
+        responses: { 200: { description: "Token usage", content: { "application/json": { schema: resolver(z.record(z.string(), z.unknown())) } } } },
+      }),
+      validator("param", z.object({ sessionID: SessionID.zod })),
+      async (c) => {
+        const { sessionID } = c.req.valid("param")
+        const runtime = await getRuntime()
+        return c.json({ usage: (await readTokenUsage(runtime.control, sessionID)) ?? null })
       },
     )
     .post(

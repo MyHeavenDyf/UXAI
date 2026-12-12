@@ -4,7 +4,7 @@ import * as Queue from "effect/Queue"
 import { HttpServerResponse } from "effect/unstable/http"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import * as Sse from "effect/unstable/encoding/Sse"
-import { buildMessageViews } from "@/runtime/read-model"
+import { buildMessageViews, readTokenUsage } from "@/runtime/read-model"
 import { getRuntime, runtimeEnabled, runtimeStatus } from "@/runtime/service"
 import { InstanceHttpApi } from "../api"
 
@@ -32,6 +32,13 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
           const runtime = yield* Effect.promise(() => getRuntime())
           const page = yield* Effect.promise(() => runtime.control.events(ctx.params.sessionID, 0, 1000))
           return { messages: [...buildMessageViews(page.events)] as unknown as Array<Record<string, unknown>> }
+        }),
+      )
+      .handle("usage", (ctx) =>
+        Effect.gen(function* () {
+          const runtime = yield* Effect.promise(() => getRuntime())
+          const usage = yield* Effect.promise(() => readTokenUsage(runtime.control, ctx.params.sessionID))
+          return { usage: usage ?? null }
         }),
       )
       .handle("prompt", (ctx) =>

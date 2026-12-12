@@ -582,6 +582,21 @@
 - 证据：`packages/opencode/src/runtime/{profile.ts,service.ts}`；`packages/opencode/test/runtime/{profile.test.ts,service.integration.test.ts}`（2 + 1 项通过）。
 - 状态：已定（阶段 5/8 自主确认，2026-12-12）。
 
+### D-037 token meter 对齐与 Memory 适配方案（阶段 5）
+
+- token meter：
+  - DSH 的 `ctx.tokenMeter` 把用量聚合进**会话投影** `projections.values.tokenUsage`（`uncachedInputTokens` / `outputTokens` / `cacheReadTokens` / `cacheWriteTokens`），控制面 `/session/list` 已返回；
+  - 新增 `readTokenUsage(control, sessionId)` 与产品层路由 `GET /experimental/runtime/session/:sessionID/usage`（**两套后端都实现**，保持 parity），把 DSH 用量暴露给产品层；
+  - 与 OctoAgent 现有 `MessageV2` usage（`tokens.input/output/reasoning/cache`）的字段口径差异：DSH 的 `uncachedInputTokens` 不含缓存命中，OctoAgent 的 `input` 语义需按 D-005/§4.3 对齐说明——**本步只做暴露，不改写既有计费展示**。
+- Memory：
+  - 现有 `MemoryExtract.extract` 通过 `input.sessions.messages({ sessionID })` 读取 **OctoAgent 会话消息**；DSH 会话在 opencode 侧没有对应消息行，因此**不能直接复用**；
+  - 可行接缝：把 DSH 事件经读模型物化为 `MessageV2.WithParts`（`buildMessageViews` 已有简化视图，需补 `info`/`parts` 形状），并向 `extract` 注入一个只实现 `messages()` 的**影子 sessions 服务**（复用阶段 4.5 的 `runtime_session_map` 做身份解析）；
+  - 触发点：Adapter 收到 `session.status → idle` 时触发一次提取（与现有 `session.idle` 语义一致），并复用现有守卫（`OCTO_DISABLE_MEMORY`、实例存活、配置开关）。
+  - **本步只定方案**（实现列入阶段 5 剩余），因为需要先把消息物化与游标语义（`persist.readCursor` 按 messageID）对齐。
+- 复审条件：产品要求 DSH 会话的记忆与现有会话完全一致（则必须实现物化 + 影子服务）；或 DSH 提供会话消息导出 API。
+- 证据：`packages/opencode/src/runtime/read-model.ts`（`readTokenUsage`）；`src/server/routes/instance/{runtime.ts,httpapi/groups/runtime.ts,httpapi/handlers/runtime.ts}`；`src/memory/extract.ts:195-240`（`sessions.messages` 依赖）；`src/memory/worker.ts:193-213`（守卫与调用形态）。
+- 状态：token meter 暴露已实现；Memory 适配方案已定（实现待做）。
+
 ---
 
 ## 待决策

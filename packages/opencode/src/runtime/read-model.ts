@@ -185,6 +185,36 @@ export async function refreshSessionProjection(
   return toProjection({ ...row, title: row.title, agent: row.agent } as typeof RuntimeSessionProjectionTable.$inferSelect)
 }
 
+export type TokenUsage = {
+  uncachedInputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+}
+
+/**
+ * Read DSH's token-meter projection for one session.
+ *
+ * DSH's `ctx.tokenMeter` aggregates into the session projection
+ * (`projections.values.tokenUsage`), which is the alignment point for
+ * OctoAgent's own usage accounting (phase 5).
+ */
+export async function readTokenUsage(control: ControlPlane, dshSessionID: string): Promise<TokenUsage | undefined> {
+  const list = await control.listSessions()
+  const item = (list.items as Array<Record<string, unknown>>).find((entry) => entry.sessionId === dshSessionID)
+  if (!item) return undefined
+  const projections = asRecord(item.projections)
+  const values = asRecord(projections.values)
+  const usage = asRecord(values.tokenUsage)
+  if (Object.keys(usage).length === 0) return undefined
+  return {
+    uncachedInputTokens: Number(usage.uncachedInputTokens ?? 0),
+    outputTokens: Number(usage.outputTokens ?? 0),
+    cacheReadTokens: Number(usage.cacheReadTokens ?? 0),
+    cacheWriteTokens: Number(usage.cacheWriteTokens ?? 0),
+  }
+}
+
 export function getProjection(dshSessionID: string) {
   const row = Database.use((db) =>
     db.select().from(RuntimeSessionProjectionTable).where(eq(RuntimeSessionProjectionTable.dsh_session_id, dshSessionID)).get(),

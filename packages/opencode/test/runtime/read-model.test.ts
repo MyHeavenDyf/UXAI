@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { buildMessageViews, projectEvents } from "../../src/runtime/read-model"
+import { buildMessageViews, projectEvents, readTokenUsage } from "../../src/runtime/read-model"
 import { resetDatabase } from "../fixture/db"
 
 const events = [
@@ -48,6 +48,30 @@ describe("runtime read model", () => {
       output: "文件内容",
       isError: false,
     })
+  })
+
+  test("reads the DSH token-meter projection", async () => {
+    const control = {
+      listSessions: async () => ({
+        items: [
+          {
+            sessionId: "ses_1",
+            projections: {
+              values: {
+                tokenUsage: { uncachedInputTokens: 120, outputTokens: 34, cacheReadTokens: 8, cacheWriteTokens: 2 },
+              },
+            },
+          },
+        ],
+      }),
+    }
+    expect(await readTokenUsage(control as never, "ses_1")).toEqual({
+      uncachedInputTokens: 120,
+      outputTokens: 34,
+      cacheReadTokens: 8,
+      cacheWriteTokens: 2,
+    })
+    expect(await readTokenUsage(control as never, "ses_missing")).toBeUndefined()
   })
 
   test("ignores tool results without a matching call", () => {
