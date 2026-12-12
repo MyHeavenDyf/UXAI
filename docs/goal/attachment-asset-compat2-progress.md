@@ -260,3 +260,10 @@
 - 新写入asset引用除会话授权/URL一致外，增加MIME与资产元数据核对；合法大小写归一化，伪造类型拒绝。
 - 模型请求副本同时使用资产元数据的MIME与Data URL，避免历史Part错误MIME和实际内容不一致；原始历史对象不修改。
 - 新断言覆盖伪造拒绝、大小写归一化、历史副本修正和原对象保持；Manager测试3通过0失败27断言，OpenCode类型检查通过。
+
+## 第二十九轮：最新Portable与Studio历史回归
+
+- 对最新读取/MIME改造重跑portable.test.ts和studio-history-service.test.ts：101通过0失败468断言，84.74秒。覆盖现有V2去重、V1兼容导出导入及Studio历史行为。日志`/private/tmp/octo-attachment-portable-latest.log`。
+- Portable Studio媒体、Insight文件、路径、依赖和排除规则另5文件：54通过0失败141断言。日志`/private/tmp/octo-attachment-portable-extra-node.log`。
+- 初次补充组52通过2失败：bunx --bun环境将子进程node替换为Bun，使两个“无Bun的Node运行”断言失败。保留原测试及断言，以固定Bun实际可执行文件直接启动测试、PATH前置/usr/local/bin真实Node后全部通过。失败证据保留在`/private/tmp/octo-attachment-portable-extra.log`。
+- 本轮仅为上述具体用例的当前版本回归证据，不替代尚未完成的远程分享预览、Studio统一资产接入及跨平台验收。
