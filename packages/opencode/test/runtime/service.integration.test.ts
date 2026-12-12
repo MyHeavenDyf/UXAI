@@ -51,6 +51,12 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
 
     workspace = path.join(root, "ws")
     await mkdir(workspace, { recursive: true })
+    // OctoAgent project skill root mapped into DSH's skill-filesystem provider.
+    await mkdir(path.join(workspace, ".opencode", "skill", "octo-demo"), { recursive: true })
+    await writeFile(
+      path.join(workspace, ".opencode", "skill", "octo-demo", "SKILL.md"),
+      ["---", "name: octo-demo", "description: Demo skill for the runtime switch.", "---", "", "# Demo", ""].join("\n"),
+    )
     await writeFile(
       path.join(workspace, "opencode.json"),
       JSON.stringify({
@@ -110,6 +116,13 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     const text = (committed?.message?.content ?? []).map((block) => block.text ?? "").join("")
     expect(text).toContain("service OK")
     expect(events.some((event) => event.type === "part.delta")).toBe(true)
+
+    // The OctoAgent skill root is visible to the DSH runtime (phase 6).
+    const injected = events
+      .filter((event) => event.type === "message.committed")
+      .map((event) => JSON.stringify((event as { message?: unknown }).message ?? ""))
+      .join("\n")
+    expect(injected).toContain("octo-demo")
   }, 240_000)
 
   test("fires the session-idle hook and runs memory extraction for the DSH session", async () => {

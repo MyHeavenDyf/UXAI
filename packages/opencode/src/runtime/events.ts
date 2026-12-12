@@ -41,13 +41,15 @@ export function fromSessionEvent(sessionId: string, event: unknown): RuntimeEven
     case "assistant/message":
     case "developer/message":
     case "system/message": {
-      const message = asRecord(data.message)
+      // `user/message` carries the message as the event data itself; the other
+      // message events nest it under `message` next to turn/step metadata.
+      const message = asRecord(data.message ?? data)
       return {
         type: "message.committed",
         sessionId,
         seq,
         role: String(message.role ?? record.type),
-        message: data.message ?? null,
+        message: data.message ?? data,
       }
     }
     case "tool/call":

@@ -25,6 +25,19 @@ describe("runtime event mapping", () => {
     })
   })
 
+  test("maps a user message whose data is the message itself", () => {
+    const event = fromSessionEvent("ses_1", {
+      type: "user/message",
+      seq: 8,
+      time: 1,
+      data: { id: "msg_u", role: "user", source: { kind: "user" }, content: [{ type: "text", text: "hi" }] },
+    })
+    expect(event.type).toBe("message.committed")
+    if (event.type !== "message.committed") throw new Error("unexpected event")
+    expect(event.role).toBe("user")
+    expect((event.message as { id: string }).id).toBe("msg_u")
+  })
+
   test("maps committed messages and keeps the role", () => {
     const event = fromSessionEvent("ses_1", {
       type: "assistant/message",

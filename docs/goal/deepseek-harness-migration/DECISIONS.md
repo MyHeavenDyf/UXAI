@@ -608,6 +608,20 @@
 - 证据：`packages/opencode/src/permission/index.ts`（reply 的 always 分支落盘 + 日志）；`packages/opencode/test/permission/{persist.test.ts,next.test.ts}`；`src/project/project.ts:255-258`（global project 回落）。
 - 状态：已定（阶段 6 自主确认，2026-12-12）。
 
+### D-039 Skill 根目录映射：OctoAgent 技能对 DSH 可见（阶段 6.2）
+
+- 背景：OctoAgent 的技能来自 `~/.config/octo/skill`（统一目录，depth-1 `<name>/SKILL.md`）、项目 `.opencode/skill(s)`、`.claude/skills`、`.agents/skills`，并由 `skill_config.json` 过滤；DSH `skill-filesystem` 的默认根只有项目 `.dsh/skills`（rank 100）、`.agents/skills`（200）与用户根（400/500），**不包含** `.opencode/skill(s)`、`.claude/skills` 与 octo 全局目录。
+- 结论：profile 物化时为 `skill-filesystem` 写入 `customSkillDirs`（rank 300，介于项目根与用户根之间）：
+  `~/.config/octo/skill`、`<cwd>/.opencode/skill`、`<cwd>/.opencode/skills`、`<cwd>/.claude/skills`。
+- 验证：service 集成测试在 workspace 写入 `.opencode/skill/octo-demo/SKILL.md`，跑一轮对话后断言**注入的运行时上下文包含 `octo-demo`**（2 pass）。
+- 缺口（阶段 6 后续）：
+  - `skill_config.json` 的 `import`/`type`/`agent` 过滤在 DSH 无等价（需要自建 skill provider 或过滤插件）；
+  - DSH 的技能注入是「目录摘要 + `skill` 工具按需加载」，与我方 `skill.used` 追踪、Studio policy 的对齐尚未做；
+  - 全局 `~/.config/octo/skill` 在测试中未覆盖（避免读用户真实配置）。
+- 复审条件：需要按 `skill_config.json` 过滤（则自建 skill provider 插件）；或 DSH 提供 provider 级过滤配置。
+- 证据：`packages/opencode/src/runtime/{profile.ts,service.ts}`（`skillDirs`）；`packages/opencode/test/runtime/{profile.test.ts,service.integration.test.ts}`；DSH `packages/skill/skill-filesystem/src/index.ts:48-75,251-260`。
+- 状态：已定（阶段 6 自主确认，2026-12-12）。
+
 ---
 
 ## 待决策

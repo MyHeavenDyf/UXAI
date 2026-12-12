@@ -6,6 +6,7 @@ import { startToolBridge, type ToolBridge } from "./tool-bridge"
 import { extractForRuntimeSession } from "./memory"
 import { RuntimeSessionMap } from "./session-map"
 import { ensureProfile } from "./profile"
+import { Global } from "@opencode-ai/core/global"
 
 export type RuntimeStatus = {
   enabled: boolean
@@ -85,6 +86,12 @@ export async function getRuntime(): Promise<AgentRuntime> {
       await ensureProfile({
         dshHome,
         profile,
+        skillDirs: [
+          path.join(Global.Path.octoConfig, "skill"),
+          path.join(directory, ".opencode", "skill"),
+          path.join(directory, ".opencode", "skills"),
+          path.join(directory, ".claude", "skills"),
+        ],
         plugins: [
           { name: "@octo-agent-ai/dsh-runtime-plugin", path: path.join(root, "packages", "octo-runtime") },
           { name: "@octo-agent-ai/dsh-model-bridge-plugin", path: path.join(root, "packages", "octo-model-bridge") },

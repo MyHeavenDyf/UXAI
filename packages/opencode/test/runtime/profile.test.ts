@@ -21,6 +21,7 @@ describe("runtime profile materialization", () => {
       dshHome: path.join(root, "dsh-home"),
       profile: "octo",
       plugins: [{ name: "@octo-agent-ai/dsh-runtime-plugin", path: pluginDir }],
+      skillDirs: ["/tmp/octo-skill", "/tmp/project/.opencode/skill"],
       compaction: { thresholdRatio: 0.85, retainRatio: 0.25, headroomTokens: 16000, auto: true },
     })
 
@@ -32,6 +33,9 @@ describe("runtime profile materialization", () => {
     expect(patch).toContain("name: '@deepseek-ai/dsh-api-session-controller'")
     expect(patch).toContain("id: workspace-controller")
     expect(patch).toContain("id: octo-agent-ai-dsh-runtime-plugin")
+    expect(patch).toContain("- id: skill-filesystem")
+    expect(patch).toContain("customSkillDirs:")
+    expect(patch).toContain('"/tmp/octo-skill"')
     expect(patch).toContain("- id: compaction-basic")
     expect(patch).toContain("thresholdRatio: 0.85")
     expect(patch).toContain("retainRatio: 0.25")

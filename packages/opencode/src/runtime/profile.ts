@@ -18,6 +18,8 @@ export type EnsureProfileOptions = {
   plugins: ProfilePlugin[]
   /** Extra patch rows appended verbatim (already-formatted YAML list items). */
   extraPatchRows?: string[]
+  /** OctoAgent skill roots exposed to DSH's `skill-filesystem` provider. */
+  skillDirs?: string[]
   /** Compaction policy applied to DSH's `compaction-basic` row. */
   compaction?: {
     thresholdRatio?: number
@@ -73,6 +75,15 @@ export async function ensureProfile(options: EnsureProfileOptions): Promise<{ pr
     rows.push(`    - id: ${plugin.id ?? slug(plugin.name)}`, `      name: '${plugin.name}'`, "")
   }
   for (const row of options.extraPatchRows ?? []) rows.push(row)
+
+  if (options.skillDirs && options.skillDirs.length > 0) {
+    // OctoAgent keeps skills in `~/.config/octo/skill` plus project
+    // `.opencode/skill(s)` / `.claude/skills`; DSH's default roots only cover
+    // `.dsh/skills` and `.agents/skills`, so they are added as custom roots.
+    rows.push("- id: skill-filesystem", "  config:", "    customSkillDirs:")
+    for (const dir of options.skillDirs) rows.push(`      - ${JSON.stringify(dir)}`)
+    rows.push("")
+  }
 
   if (options.compaction) {
     // D-035: OctoAgent's compaction policy mapped onto DSH's compaction-basic

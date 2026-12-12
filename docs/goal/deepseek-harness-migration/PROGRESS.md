@@ -27,7 +27,7 @@
 | # | 子任务 | 状态 |
 |---|---|---|
 | 6.1 | 审批持久规则 + 跨重启恢复 | **已完成**（D-038，R-19 关闭） |
-| 6.2 | Skill 根目录映射（`~/.config/octo/skill` + 项目技能） | 待执行 |
+| 6.2 | Skill 根目录映射（`~/.config/octo/skill` + 项目技能） | **已完成**（D-039，profile 写入 `customSkillDirs`；集成测试断言注入上下文含项目技能） |
 | 6.3 | MCP 映射（内置 + 配置）与 OAuth 自建 | 待执行 |
 | 6.4 | 插件体系映射 | 待执行 |
 | 6.5 | 沙箱与安全评审（含 DSH 遥测关闭、Windows 降级） | 待执行 |
@@ -147,7 +147,8 @@
 
 ## 测试结果
 
-- `test/runtime`（含真实 DSH 集成）：**52 pass / 8 skip / 0 fail**（矩阵与工具桥需独立进程，各 6 / 4 pass）
+- `test/runtime`（含真实 DSH 集成）：**53 pass / 8 skip / 0 fail**（矩阵与工具桥需独立进程，各 6 / 4 pass）
+- `test/permission` + `permission-task`：**113 pass / 0 fail**（含新增的审批持久化回归）
 - `test/server`：242 pass / 12 fail（基线 251/15，**无新增失败**）
 - `packages/opencode` / `packages/app` typecheck：通过
 
