@@ -351,3 +351,10 @@
 - 在既有UI上下文fixture中实际调用createPromptSubmit.handleSubmit，覆盖直接命令携带二进制附件的成功/失败两条分支。确认原始字节、当前session和directory、先上传后命令、命令参数为asset引用。
 - 上传失败时只产生upload调用、不产生command调用，并通过usePrompt.set恢复与原草稿相等的内容。使用有界异步等待收取直接命令异步链结果，未降低断言。
 - 发送组6通过0失败33断言，日志`/private/tmp/octo-direct-command-upload-test.log`；App类型检查通过。该测试使用现有上下文fixture，不作为真实浏览器/真实后端端到端证明；附件选择、取消上传与完整P3仍待完成。
+
+## 第四十四轮：客户端合跑与编码替身隔离修复
+
+- 合跑附件选择、请求组装、发送和真实HTTP读写暴露公共encode模块替身只导出base64Encode，污染后续读取测试需要的base64Decode。移除不必要替身，使用真实公共编码实现，全部原断言保留。
+- 修复后4文件27通过0失败100断言，日志`/private/tmp/octo-attachment-client-regression-fixed.log`；失败证据`/private/tmp/octo-attachment-client-regression.log`。
+- UI Blob URL取消/释放测试2通过0失败6断言；UI/App类型检查通过。初次UI测试受Bun临时目录限制，允许临时缓存后按UI包实际无happydom依赖运行通过。
+- 这些是当前模块级兼容回归，附件选择阶段内存改造、上传取消和完整浏览器端到端Gate仍未完成。
