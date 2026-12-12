@@ -409,3 +409,9 @@
 - 扩展Chrome测试：真实IndexedDB写入→页面刷新→JSON引用解析→Blob URL读取/撤销→实际attachmentUploader发送HTTP→取得asset引用→显式删除/缺失提示。临时HTTP服务验证session/directory及原始字节，不使用传输mock。
 - 浏览器1测试通过5断言，App类型检查通过；使用已缓存Bun1.3.13二进制执行draft-attachment-store.browser.test.ts。
 - 此fixture的三字节载荷用于验证二进制完整性，未验证图片解码；HTTP接收端为测试服务，未运行完整应用UI/实际附件后端或模型。完整选择/预览UI、真实后端和跨平台Gate仍未完成。
+
+## 第五十三轮：有效图片刷新后解码验证
+
+- 将上述浏览器组合fixture由三字节载荷升级为有效PNG File；刷新后从IndexedDB引用恢复，经Blob URL执行实际Image.decode，断言自然尺寸1×1，再核对预览读取和实际HTTP上传的完整PNG字节。
+- 同时保留删除/缺失提示与会话/目录断言。真实Chrome测试1通过5断言，App类型检查通过。
+- 本轮补足图片解码证据，接收端仍为测试HTTP服务，未替代完整应用选择组件、实际后端/模型和三平台Gate。

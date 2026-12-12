@@ -15,6 +15,8 @@ test("draft binary survives reload, supports Blob previews and uploads before ex
   const code = await storeOutput.text()
   const uploadCode = await uploadOutput.text()
   const received: Buffer[] = []
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL1sAAAAASUVORK5CYII="
+  const expected = Buffer.from(png, "base64")
   const assetID = `ast_${"e".repeat(64)}`
   const server = createServer(async (request, response) => {
     if (request.method === "POST") {
@@ -25,7 +27,7 @@ test("draft binary survives reload, supports Blob previews and uploads before ex
       for await (const chunk of request) received.push(Buffer.from(chunk))
       response
         .writeHead(200, { "Content-Type": "application/json" })
-        .end(JSON.stringify({ assetID, url: `asset://${assetID}`, mime: "image/png", size: 3 }))
+        .end(JSON.stringify({ assetID, url: `asset://${assetID}`, mime: "image/png", size: expected.length }))
       return
     }
     if (request.url === "/upload.js") {
@@ -47,7 +49,8 @@ test("draft binary survives reload, supports Blob previews and uploads before ex
       await page.goto(`http://127.0.0.1:${address.port}`)
       await page.evaluate(`(async () => {
         const { createDraftAttachmentStore } = await import('/store.js');
-        await createDraftAttachmentStore().put('fixture', new Blob([new Uint8Array([0,255,7])], {type:'image/png'}));
+        const bytes = Uint8Array.from(atob('${png}'), value => value.charCodeAt(0));
+        await createDraftAttachmentStore().put('fixture', new File([bytes], 'fixture.png', {type:'image/png'}));
       })()`)
       await page.reload()
       expect(
@@ -58,6 +61,7 @@ test("draft binary survives reload, supports Blob previews and uploads before ex
           missing: boolean
           uploaded: string
           preview: number[]
+          dimensions: number[]
         }>(`(async () => {
         const { createDraftAttachmentStore, draftAttachmentURL, readDraftAttachmentURL } = await import('/store.js');
         const store = createDraftAttachmentStore();
@@ -65,7 +69,11 @@ test("draft binary survives reload, supports Blob previews and uploads before ex
         const blob = await readDraftAttachmentURL(reference.url);
         const result = {type:blob.type, bytes:Array.from(new Uint8Array(await blob.arrayBuffer()))};
         const preview = URL.createObjectURL(blob);
-        try { result.preview = Array.from(new Uint8Array(await (await fetch(preview)).arrayBuffer())); }
+        try {
+          const image = new Image(); image.src = preview; await image.decode();
+          result.dimensions = [image.naturalWidth, image.naturalHeight];
+          result.preview = Array.from(new Uint8Array(await (await fetch(preview)).arrayBuffer()));
+        }
         finally { URL.revokeObjectURL(preview); }
         const { attachmentUploader } = await import('/upload.js');
         const upload = attachmentUploader({baseURL:location.origin, directory:'/browser workspace'});
@@ -77,13 +85,14 @@ test("draft binary survives reload, supports Blob previews and uploads before ex
       })()`),
       ).toEqual({
         type: "image/png",
-        bytes: [0, 255, 7],
+        bytes: Array.from(expected),
         removed: true,
         missing: true,
-        preview: [0, 255, 7],
+        preview: Array.from(expected),
+        dimensions: [1, 1],
         uploaded: `asset://${assetID}`,
       })
-      expect(Buffer.concat(received)).toEqual(Buffer.from([0, 255, 7]))
+      expect(Buffer.concat(received)).toEqual(expected)
     } finally {
       await browser.close()
     }
