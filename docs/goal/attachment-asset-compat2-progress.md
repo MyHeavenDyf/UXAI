@@ -364,3 +364,9 @@
 - sendFollowupDraft普通/命令在worktree等待后将上传阶段登记到既有pending停止表，信号传入Data URL到Blob读取和SDK上传，并在上传后检查取消状态，避免服务端延迟返回后继续提交。
 - 完成/失败通过控制器身份检查清理登记，避免旧请求finally误删新登记；既有停止操作可终止此阶段。直接命令独立分支尚未接入取消。
 - 既有发送组6通过0失败33断言，日志`/private/tmp/octo-upload-abort-regression.log`，App类型检查通过。真实点击停止/延迟上传取消的专项仍需补齐，当前不宣称取消验收通过。
+
+## 第四十六轮：延迟上传停止与迟到结果专项
+
+- 调用createPromptSubmit.abort实际停止处理函数，验证sendFollowupDraft上传登记的信号被置为aborted。使用可控延迟传输在取消后仍返回成功，验证不会继续prompt请求，原草稿保持不变。
+- 测试立即订阅异步失败，避免真正传输在abort时立即拒绝造成未处理拒绝；现有上下文fixture补全停止操作所需todo/message状态。
+- 发送组6通过0失败37断言，日志`/private/tmp/octo-upload-stop-late.log`；App类型检查通过。本轮是处理函数级交互证据，真实浏览器端到端、直接命令取消与选择阶段内存改造仍需完成。

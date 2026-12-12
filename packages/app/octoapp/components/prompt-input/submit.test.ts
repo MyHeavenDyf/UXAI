@@ -163,7 +163,7 @@ beforeAll(async () => {
 
   mock.module("@/context/sync", () => ({
     useSync: () => ({
-      data: { command: directCommands },
+      data: { command: directCommands, message: {} },
       session: {
         optimistic: {
           add: (value: {
@@ -187,6 +187,7 @@ beforeAll(async () => {
 
   mock.module("@/context/global-sync", () => ({
     useGlobalSync: () => ({
+      todo: { set: () => undefined },
       child: (directory: string) => {
         syncedDirectories.push(directory)
         storedSessions[directory] ??= []
@@ -301,6 +302,36 @@ test("ordinary draft uploads binary before sending asset references", async () =
   } as unknown as Parameters<typeof sendFollowupDraft>[0]
   expect(await sendFollowupDraft(command)).toBe(true)
   expect(calls).toEqual(["upload", "prompt", "upload", "command"])
+  params = { id: "ses_binary" }
+  const stop = createPromptSubmit({} as Parameters<typeof createPromptSubmit>[0])
+  const entered = Promise.withResolvers<AbortSignal>()
+  const finish = Promise.withResolvers<{ data: { assetID: string; url: string; mime: string } }>()
+  const delayed = {
+    ...input,
+    client: {
+      ...input.client,
+      attachment: {
+        upload: async (_value: unknown, options: { signal: AbortSignal }) => {
+          entered.resolve(options.signal)
+          return finish.promise
+        },
+      },
+    },
+  } as unknown as Parameters<typeof sendFollowupDraft>[0]
+  const running = sendFollowupDraft(delayed)
+  // Observe rejection immediately so a real transport may reject as soon as abort is signalled.
+  const outcome = running.then(
+    () => "sent",
+    (error: unknown) => error,
+  )
+  const signal = await entered.promise
+  await stop.abort()
+  expect(signal.aborted).toBe(true)
+  // A transport ignoring abort must still not trigger a prompt after returning late.
+  finish.resolve({ data: { assetID: id, url: `asset://${id}`, mime: "application/octet-stream" } })
+  expect(await outcome).toBeInstanceOf(Error)
+  expect(calls).toEqual(["upload", "prompt", "upload", "command"])
+  expect(JSON.stringify(input.draft)).toBe(original)
 })
 
 beforeEach(() => {
