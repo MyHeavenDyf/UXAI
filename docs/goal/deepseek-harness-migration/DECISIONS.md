@@ -304,13 +304,29 @@
 - 证据：`~/dsh-spikes/S1/a/s5-electron-boot.mjs` 输出（`Unsupported/no-context` + 支持版本列表）；`packages/desktop/node_modules/electron`（42.0.0，`ELECTRON_RUN_AS_NODE=1` 实测 Node 24.15.0）；`~/dsh-spikes/S1/a/node_modules` 体积测量（840 MB / 601 包，含 top 占用清单）；`SPIKES.md`「S5 结论」。
 - 状态：已定（阶段 1 自主确认，2026-12-12）。
 
+### D-006 in-tree v2 事件模型：废弃，DSH Session Event Log 成为唯一真相源
+
+- 背景：仓库内同时存在 v1（`MessageV2` + `message`/`part` JSON 列）与 v2（`src/v2/session-event.ts`、`session.next.*`、`SessionMessageTable`）。阶段 0 量化了耦合：`session → v2(13)`、`server → v2(8)`、`v2 → session(3)`（**循环依赖**）；v2 `session_message` 是**丢失 Delta 的投影**；事件日志表 `event`/`event_sequence` 仅在 `OPENCODE_EXPERIMENTAL_WORKSPACES` 下写入（R-24）。
+- 候选：(a) 保留 v2 并与 DSH 事件模型并存；(b) 废弃 v2，v1 仅作为**迁移源**与过渡期读模型；(c) 废弃 v1，保留 v2 作为过渡读模型。
+- 结论：**(b)**——DSH Session Event Log 是唯一真相源；in-tree v2 事件模型**进入废弃路径**（阶段 2 标记 deprecated、阶段 4 移除）；v1 `MessageV2` 在过渡期保留为**只读历史来源**与产品层契约的映射对象，**不得新增 v2 写入路径**。
+- 理由：
+  - 迁移后若保留 v2 写入，等于三套模型并存（R-08），且 v2 投影已丢失 Delta，无法作为历史来源；
+  - v1 是当前产品层（HTTP + SSE + 生成 SDK）与大量模块（Studio/server/tool/memory/share）的既有依赖，必须作为**迁移源与过渡读模型**保留到阶段 4/8 完成；
+  - DSH 事件日志已验证具备：单调 `seq`、可按 offset 读、崩溃修复、格式迁移链（S2）。
+- 影响：
+  - 阶段 2：Adapter 把 DSH 事件**映射**为现有产品层事件（保持 HTTP + SSE + 生成 SDK 契约不变，D-004）；禁止业务模块直接 import DSH 类型。
+  - 阶段 4：迁移器以 `message`/`part` JSON 为源写入 DSH v4 事件日志；`src/v2/**` 与 `SessionMessageTable` 读路径在迁移完成后删除（需先确认无外部消费者）。
+  - 过渡期必须存在**双写/双读**的明确边界：读模型从事件日志派生，写路径只有一条（事件日志）。
+- 复审条件：发现 `src/v2/**` 有不可替代的外部消费者（SDK/插件）；或产品层契约无法由 DSH 事件映射（则需在 Adapter 层合成事件，而非恢复 v2）。
+- 证据：`ARCHITECTURE.md` §1.5（`session → v2(13)`、`server → v2(8)`、`v2 → session(3)`）；`PHASE0_REPORT.md` §4.6/§4.7；R-08/R-24；`SPIKES.md`「S2 结论」（DSH 事件日志能力）。
+- 状态：已定（阶段 1 出口自主确认，2026-12-12，作为阶段 2 的前置决策）。
+
 ---
 
 ## 待决策
 
 | 编号 | 决策 | 依赖 | 期限 |
 |---|---|---|---|
-| D-006 | in-tree v2 事件模型（`src/v2/session-event.ts` 等）去留与废弃路径 | 阶段 0 盘点 | 阶段 2 |
 | D-012 | 是否停止跟进 OpenCode 上游（当前无 upstream remote，fork 基线 `6ff833a22` ≈ v1.14.41，上游已到 v1.18.31） | 阶段 4 后 | 阶段 4 |
 | D-014 | 审批持久规则与跨重启恢复方案 | S1、S6 | 阶段 6 |
 | D-015 | MCP OAuth 实现路径 | S1 | 阶段 6 |

@@ -547,6 +547,16 @@ DIAG: { "message": "configure exploded", "stack": ["... workspace.test.ts:480:23
 | R-12 | 开放 → 缓解中：遥测默认 `FEEDBACK_ONLY` 外发 `https://dsh-otel-collector.deepseeksvc.com/v1/logs`；非空 `DSH_TELEMETRY_DISABLED` 即整体退出 → runtime 必须默认设置；heap snapshot 设施在核心**不存在** |
 | R-15 | 开放 → 缓解中：平台链已核验（darwin `seatbelt` full / win32 `windows-acl` **partial**） |
 
+**阶段 1 新增（R-37…R-41）**
+
+| 编号 | 摘要 | 等级 |
+|---|---|---|
+| R-37 | DSH 的 Electron 指纹白名单不含 **Electron 42.0.0** → `utilityProcess` 内无法 boot | 高 |
+| R-38 | DSH 运行时闭包 **840 MB / 601 包**，裁剪后 ~400 MB + 独立 Node ≈100 MB，超出 ≤150 MB 目标 | 高 |
+| R-39 | `serverInfo.version` / `agentInfo.version` 恒为 `0.0.1` → 无版本协商 | 中 |
+| R-40 | 审批通道未运行时验证（`workspace-write` 下 `bash` 未触发审批） | 中 |
+| R-41 | 单写者模型与现有并发写冲突（第二个写者 `-32603 already owned`） | 高 |
+
 **关闭**：无。
 
 ## 9. 阶段 0 验收对照
