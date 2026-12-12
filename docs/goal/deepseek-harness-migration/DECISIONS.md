@@ -514,6 +514,22 @@
 - 证据：`packages/octo-runtime/index.js`（`migrateSession`）；`packages/opencode/src/runtime/history-export.ts`；`packages/opencode/test/runtime/migration.integration.test.ts`（1 pass / 14 断言：导出 2 条消息、迁移 1 轮、事件类型齐全、persistence 可见、resume 成功）。
 - 状态：已定（阶段 4 自主确认，2026-12-12）。
 
+### D-033 压缩：先以 `compaction-basic` 打通链路（阶段 5 第一步）
+
+- 背景：D-010 决定分两步——先以 DSH 的 `compaction-basic` 打通压缩链路（事件、锁、surfaceOp 替换、token meter），再实现 `octo-compaction` 接管触发策略、选区与摘要提示词。
+- 阶段 5 第一步已验证（真实 DSH + 模型桥 + stub provider）：
+  - 通过 SDK 的 slash command 入口触发：`session/query` 发送 `[{ type: "text", text: "/compact" }]`，返回 `{ kind: "command" }`；
+  - 事件日志出现完整生命周期：`compaction/start` → `compaction/summary`（含 `summary`）→ `compaction/end`；
+  - 出现带 `surfaceOp: { op: "replace", startSeq, endSeq }` 的 `user/message`（唯一的 surface 变更）；
+  - 摘要调用经模型桥完成（stub provider 收到请求）。
+- 结论：`compaction-basic` 在我们的 profile（`sdk` 模板 + controller + octo-runtime + 模型桥）下**可用**，压缩链路已打通；`octo-compaction` 的目标是替换**触发策略 / 选区 / 摘要提示词**，而不是重写事件与锁语义。
+- 影响：
+  - Adapter 新增 `query()`（SDK 的普通输入与 slash command 入口）；
+  - 阶段 5 后续：`octo-compaction`（`CompactionEngine` 子类）、与现有 1684 行实现的**语义等价评审**、工具结果裁剪（`ctx.toolResultPruner`）与图片 offload（`compaction-image-offload`）对齐、多轮压缩与超限恢复。
+- 复审条件：现有压缩语义评审发现 `compaction-basic` 的选区/摘要不可接受（则必须实现 `octo-compaction`）；或 DSH 改变 `CompactionEngine` 抽象。
+- 证据：`packages/opencode/test/runtime/compaction.integration.test.ts`（1 pass / 7 断言：三类事件齐全、`summary` 存在、`surfaceOp.op === "replace"`）；`packages/opencode/src/runtime/adapter.ts`（`query`）；`docs/subsystems/compaction.md`。
+- 状态：已定（阶段 5 自主确认，2026-12-12）。
+
 ---
 
 ## 待决策

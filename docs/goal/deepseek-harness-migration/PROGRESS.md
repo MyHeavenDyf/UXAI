@@ -1,7 +1,7 @@
 # 进度
 
 **更新时间：** 2026-12-12（阶段 0 已提交 `0e50a003e`；阶段 1 完成，自主评审「降级继续」）
-**当前阶段：** 阶段 4（Session、Persistence 与历史迁移）— 进行中
+**当前阶段：** 阶段 5（Context、Compaction 与 Memory）— 进行中
 **当前分支：** `exp/harness-base-switch`
 **基线提交：** `ea7f75d0a`（= `origin/dev`；工作区对 tracked 文件**零改动**，仅新增 `docs/goal/`）
 **DSH 版本：** `@deepseek-ai/dsh@0.2.2-rc.5` / tag `dsh-v0.2.2-rc.5` / commit `9c2670d3bce5275e0d1610272958121af87787bb`（D-018 已锁定）
@@ -16,11 +16,22 @@
 | 2 契约层与 Runtime Adapter | **已完成** | D-005 ①–④（D-023）、双后端契约修复（D-024）、SDK 重新生成（R-35）、v2 废弃标记（D-006）、`octo-runtime` 插件 + Adapter + 契约测试（D-025/D-026） |
 | 3 模型、工具与上下文 | **已完成** | 模型桥（D-009）、工具桥首版（D-027/D-029）、上下文对齐（D-030）、provider 兼容性矩阵 6 类（D-031）均已完成；剩余：token meter 对齐（阶段 5）、多模态图片内联 |
 | 4 Session、Persistence 与历史迁移 | 进行中 | 已完成：历史迁移器（D-032）、影子会话映射、v2 错误隔离与导出校验、派生读模型首版、批量迁移与回滚；待做：附件资产层、搜索/洞察/分享预览读模型 |
-| 5 Context、Compaction 与 Memory | 未开始 | |
+| 5 Context、Compaction 与 Memory | 进行中 | **压缩链路已打通**（`/compact` → `compaction/start|summary|end` + `surfaceOp: replace`，D-033）；待做：`octo-compaction`、语义等价评审、Memory 适配、token meter 对齐 |
 | 6 Skill、MCP、插件与安全 | 未开始 | |
 | 7 多 Agent 与长程任务 | 未开始 | |
 | 8 产品层全面接入 | 未开始 | |
 | 9 测试、性能与发布验收 | 未开始 | 含 `publish.yml` 仓库名 gating 修复（行 36/73/117/216）、按发布链路顺序构建（R-36） |
+
+## 本阶段子任务（阶段 5）
+
+| # | 子任务 | 状态 |
+|---|---|---|
+| 5.1 | 压缩链路打通（`compaction-basic` + slash command） | **已完成**（1 pass / 7 断言，D-033） |
+| 5.2 | `octo-compaction`（`CompactionEngine` 子类） | 待执行 |
+| 5.3 | 与现有 1684 行压缩实现的语义等价评审 | 待执行 |
+| 5.4 | 工具结果裁剪 / 图片 offload 对齐 | 待执行 |
+| 5.5 | Memory 适配 DSH 生命周期与事件 | 待执行 |
+| 5.6 | token meter 对齐 | 待执行 |
 
 ## 本阶段子任务（阶段 4）
 

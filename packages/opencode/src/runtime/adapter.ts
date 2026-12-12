@@ -100,6 +100,22 @@ export class AgentRuntime {
     }
   }
 
+  /**
+   * Submit content through the SDK's ordinary-input and slash-command entry
+   * (`session/query`). Native commands such as `/compact` settle with a
+   * `session.query.completed` notification.
+   */
+  async query(sessionId: string, contentBlocks: unknown[]) {
+    try {
+      return await this.process.transport.request<{ kind: string } & Record<string, unknown>>("session/query", {
+        sessionId,
+        contentBlocks,
+      })
+    } catch (error) {
+      throw classify(error)
+    }
+  }
+
   async wait(sessionId: string) {
     try {
       await this.process.transport.request("session/wait", { sessionId })
