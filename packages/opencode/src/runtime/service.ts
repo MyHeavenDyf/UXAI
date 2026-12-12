@@ -1,5 +1,9 @@
+import path from "node:path"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { AgentRuntime } from "./adapter"
+import { startModelBridge, type ModelBridge } from "./model-bridge"
+import { startToolBridge, type ToolBridge } from "./tool-bridge"
+import { ensureProfile } from "./profile"
 
 export type RuntimeStatus = {
   enabled: boolean
@@ -8,11 +12,15 @@ export type RuntimeStatus = {
   error?: string
   profile?: string
   dshHome?: string
+  modelBridge?: string
+  toolBridge?: string
 }
 
 let runtime: AgentRuntime | undefined
 let starting: Promise<AgentRuntime> | undefined
 let lastError: string | undefined
+let modelBridge: ModelBridge | undefined
+let toolBridge: ToolBridge | undefined
 
 /** The runtime switch: only `OPENCODE_RUNTIME=dsh` routes work to DeepSeek Harness. */
 export function runtimeEnabled() {
@@ -27,6 +35,8 @@ export function runtimeStatus(): RuntimeStatus {
     ...(lastError === undefined ? {} : { error: lastError }),
     ...(Flag.OPENCODE_RUNTIME_PROFILE === undefined ? {} : { profile: Flag.OPENCODE_RUNTIME_PROFILE }),
     ...(Flag.OPENCODE_RUNTIME_DSH_HOME === undefined ? {} : { dshHome: Flag.OPENCODE_RUNTIME_DSH_HOME }),
+    ...(modelBridge === undefined ? {} : { modelBridge: modelBridge.url }),
+    ...(toolBridge === undefined ? {} : { toolBridge: toolBridge.url }),
   }
 }
 
@@ -34,6 +44,25 @@ function requireEnv(value: string | undefined, name: string) {
   if (!value) throw new Error(`${name} must be set when OPENCODE_RUNTIME=dsh`)
   return value
 }
+
+function repoRoot() {
+  return path.resolve(import.meta.dir, "..", "..", "..", "..")
+}
+
+/**
+ * Compaction policy mapped from OctoAgent's own implementation
+ * (`session/overflow.ts` `COMPACTION_THRESHOLD = 0.85`, `session/compaction.ts`
+ * preserve-recent share 0.25 and `SUMMARY_RESERVE_MIN = 16_000`) onto DSH's
+ * `compaction-basic` configuration surface (decision D-035).
+ */
+export const OCTO_COMPACTION_POLICY = {
+  thresholdRatio: 0.85,
+  retainRatio: 0.25,
+  headroomTokens: 16_000,
+  compactionRetries: 1,
+  maxOverflowRetries: 1,
+  auto: true,
+} as const
 
 /** Start the runtime on first use; subsequent calls reuse the same process. */
 export async function getRuntime(): Promise<AgentRuntime> {
@@ -43,14 +72,44 @@ export async function getRuntime(): Promise<AgentRuntime> {
 
   starting = (async () => {
     try {
+      const dshBin = requireEnv(Flag.OPENCODE_RUNTIME_DSH_BIN, "OPENCODE_RUNTIME_DSH_BIN")
+      const dshHome = requireEnv(Flag.OPENCODE_RUNTIME_DSH_HOME, "OPENCODE_RUNTIME_DSH_HOME")
+      const profile = Flag.OPENCODE_RUNTIME_PROFILE ?? "octo"
+      const provider = requireEnv(Flag.OPENCODE_RUNTIME_PROVIDER, "OPENCODE_RUNTIME_PROVIDER")
+      const model = requireEnv(Flag.OPENCODE_RUNTIME_MODEL, "OPENCODE_RUNTIME_MODEL")
+      const root = repoRoot()
+      const directory = process.cwd()
+
+      await ensureProfile({
+        dshHome,
+        profile,
+        plugins: [
+          { name: "@octo-agent-ai/dsh-runtime-plugin", path: path.join(root, "packages", "octo-runtime") },
+          { name: "@octo-agent-ai/dsh-model-bridge-plugin", path: path.join(root, "packages", "octo-model-bridge") },
+          { name: "@octo-agent-ai/dsh-tool-bridge-plugin", path: path.join(root, "packages", "octo-tool-bridge") },
+        ],
+        compaction: OCTO_COMPACTION_POLICY,
+      })
+
+      const bridgeToken = `octo-bridge-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`
+      modelBridge = await startModelBridge({ directory, token: bridgeToken })
+      toolBridge = await startToolBridge({ directory, token: bridgeToken })
+
       const started = await AgentRuntime.start({
-        dshBin: requireEnv(Flag.OPENCODE_RUNTIME_DSH_BIN, "OPENCODE_RUNTIME_DSH_BIN"),
-        dshHome: requireEnv(Flag.OPENCODE_RUNTIME_DSH_HOME, "OPENCODE_RUNTIME_DSH_HOME"),
-        profile: Flag.OPENCODE_RUNTIME_PROFILE ?? "octo",
+        dshBin,
+        dshHome,
+        profile,
         nodeBin: Flag.OPENCODE_RUNTIME_NODE_BIN,
-        cwd: process.cwd(),
-        provider: requireEnv(Flag.OPENCODE_RUNTIME_PROVIDER, "OPENCODE_RUNTIME_PROVIDER"),
-        model: requireEnv(Flag.OPENCODE_RUNTIME_MODEL, "OPENCODE_RUNTIME_MODEL"),
+        cwd: directory,
+        provider,
+        model,
+        env: {
+          OCTO_MODEL_BRIDGE_URL: modelBridge.url,
+          OCTO_MODEL_BRIDGE_TOKEN: bridgeToken,
+          OCTO_MODEL_BRIDGE_PROVIDERS: provider,
+          OCTO_TOOL_BRIDGE_URL: toolBridge.url,
+          OCTO_TOOL_BRIDGE_TOKEN: bridgeToken,
+        },
       })
       runtime = started
       lastError = undefined
@@ -70,4 +129,8 @@ export async function stopRuntime() {
   const current = runtime
   runtime = undefined
   await current?.dispose()
+  await modelBridge?.close()
+  await toolBridge?.close()
+  modelBridge = undefined
+  toolBridge = undefined
 }

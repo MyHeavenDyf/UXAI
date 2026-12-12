@@ -547,6 +547,41 @@
 - 证据：`packages/core/src/flag/flag.ts`；`packages/opencode/src/runtime/service.ts`；`packages/opencode/src/server/routes/instance/{runtime.ts,httpapi/groups/runtime.ts,httpapi/handlers/runtime.ts}`；`packages/opencode/test/runtime/routes.test.ts`（3 pass）。
 - 状态：已定（阶段 8 自主确认，2026-12-12）。
 
+### D-035 压缩策略映射：OctoAgent 策略 → `compaction-basic` 配置（阶段 5）
+
+- 背景：D-010/D-033 决定先以 `compaction-basic` 打通链路。`compaction-basic` 暴露策略配置（`thresholdRatio` / `headroomTokens` / `retainRatio`|`retainTokens` / `summarizationProvider|Model` / `maxTokens` / `compactionRetries` / `maxOverflowRetries` / `modelPolicies[]` / `auto`），但**没有摘要提示词覆盖**。
+- 结论：把 OctoAgent 现有策略映射到该配置面（`src/runtime/service.ts` 的 `OCTO_COMPACTION_POLICY`，写入 profile patch 的 `compaction-basic` 行）：
+  | OctoAgent | 值 | DSH 字段 |
+  |---|---|---|
+  | `session/overflow.ts` `COMPACTION_THRESHOLD` | `0.85` | `thresholdRatio` |
+  | `session/compaction.ts` 保留近期上下文占比 `usable * 0.25` | `0.25` | `retainRatio` |
+  | `SUMMARY_RESERVE_MIN` | `16_000` | `headroomTokens` |
+  | 单次压缩内多级收缩（`SUMMARY_SHRINK_STEPS`） | 不可表达 | — |
+  | `SUMMARY_RESERVE_SHARE = 0.15`（按窗口比例） | 不可表达（DSH 为绝对值） | — |
+  | 保留近期 token 的 `[2_000, 15_000]` 夹取 | 不可表达 | — |
+  | 摘要提示词 / 工具输出裁剪 2000 字符 | 不可表达（`compaction-basic` 无提示词配置） | — |
+- 影响：
+  - 触发阈值与保留比例已按我方策略生效；**摘要提示词、收缩步骤、比例型预留与夹取仍是缺口**，需要自研 `CompactionEngine` 才能补齐（阶段 5 后续）。
+  - 语义等价评审的结论：**部分等价**（阈值/保留/重试可对齐；摘要与裁剪语义不同），必须保留我方压缩测试作为语义基线。
+- 复审条件：产品要求摘要提示词与裁剪语义完全一致（则实现自研 engine）；或 DSH 为 `compaction-basic` 增加提示词/比例配置。
+- 证据：`packages/opencode/src/runtime/{service.ts,profile.ts}`；`packages/opencode/test/runtime/profile.test.ts`（断言 patch 含 `thresholdRatio: 0.85` 等）；`session/overflow.ts:5`；`session/compaction.ts:52-89`；`packages/compaction/compaction-basic/src/types.ts`。
+- 状态：已定（阶段 5 自主确认，2026-12-12）。
+
+### D-036 profile 物化：产品只需环境变量即可启动 runtime
+
+- 背景：D-007 的方案 B 依赖「命名 profile + patch 行」，但仓库里此前没有 profile 模板，测试都是手工搭 profile。产品要可发布，必须能仅凭环境变量启动。
+- 结论：`src/runtime/profile.ts` 的 `ensureProfile` 负责物化 profile：
+  - `package.json`（bundles = `dsh-base` + `dsh-sdk-app`）；
+  - `cordis.patch.yml`：插入 `session-controller`、`workspace-controller`、三个 OctoAgent 插件行，以及 `compaction-basic` 的策略配置（D-035）；
+  - `node_modules` 中为 OctoAgent 插件建立符号链接（发布时由安装步骤提供真实包）。
+- `service.ts` 在启动前调用 `ensureProfile`，并**同时启动模型桥与工具桥**，把 `OCTO_MODEL_BRIDGE_URL/TOKEN`、`OCTO_TOOL_BRIDGE_URL/TOKEN`、`OCTO_MODEL_BRIDGE_PROVIDERS` 注入子进程环境。
+- 影响：
+  - 端到端验证（`test/runtime/service.integration.test.ts`）：仅设置 `OPENCODE_RUNTIME=dsh` 与 5 个环境变量，runtime 成功启动、profile 物化、两个桥就绪，**完整跑通一轮对话**（提交消息含 stub provider 的 `service OK`，且有实时 `part.delta`）。
+  - 发布形态仍需：随包 Node 24（D-011）、DSH 运行时闭包、profile 依赖（当前用符号链接，生产应为已安装包）。
+- 复审条件：profile 需要按用户/工作区定制；或插件改为 npm 安装而非链接。
+- 证据：`packages/opencode/src/runtime/{profile.ts,service.ts}`；`packages/opencode/test/runtime/{profile.test.ts,service.integration.test.ts}`（2 + 1 项通过）。
+- 状态：已定（阶段 5/8 自主确认，2026-12-12）。
+
 ---
 
 ## 待决策

@@ -1,0 +1,114 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { createServer, type Server } from "node:http"
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
+
+const DSH_BIN = process.env.OCTO_DSH_BIN
+const describeService = DSH_BIN ? describe : describe.skip
+
+describeService("runtime service starts the DSH runtime from env alone", () => {
+  let stub: Server
+  let stubPort = 0
+  let workspace: string
+  const previousCwd = process.cwd()
+  const previousEnv = { ...process.env }
+
+  beforeAll(async () => {
+    const requests: unknown[] = []
+    stub = createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of req) chunks.push(chunk as Buffer)
+      requests.push(chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {})
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" })
+      const send = (payload: unknown) => res.write(`data: ${JSON.stringify(payload)}\n\n`)
+      send({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant" } }] })
+      send({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta: { content: "service OK" } }] })
+      send({
+        id: "c",
+        object: "chat.completion.chunk",
+        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+        usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
+      })
+      res.write("data: [DONE]\n\n")
+      res.end()
+    })
+    await new Promise<void>((resolve) => stub.listen(0, "127.0.0.1", () => resolve()))
+    const address = stub.address()
+    stubPort = typeof address === "object" && address ? address.port : 0
+
+    const root = await mkdtemp(path.join(os.tmpdir(), "octo-service-"))
+    const isolated = path.join(root, "isolated")
+    for (const dir of ["data", "config", "state", "cache", "home"]) {
+      await mkdir(path.join(isolated, dir), { recursive: true })
+    }
+    process.env.XDG_DATA_HOME = path.join(isolated, "data")
+    process.env.XDG_CONFIG_HOME = path.join(isolated, "config")
+    process.env.XDG_STATE_HOME = path.join(isolated, "state")
+    process.env.XDG_CACHE_HOME = path.join(isolated, "cache")
+    process.env.OPENCODE_TEST_HOME = path.join(isolated, "home")
+    process.env.OPENCODE_DB = path.join(isolated, "data", "opencode.db")
+
+    workspace = path.join(root, "ws")
+    await mkdir(workspace, { recursive: true })
+    await writeFile(
+      path.join(workspace, "opencode.json"),
+      JSON.stringify({
+        $schema: "https://opencode.ai/config.json",
+        provider: {
+          "octo-service": {
+            npm: "@ai-sdk/openai-compatible",
+            name: "Octo Service",
+            options: { baseURL: `http://127.0.0.1:${stubPort}/v1`, apiKey: "service-key" },
+            models: { "service-model": { name: "Service Model" } },
+          },
+        },
+      }),
+    )
+    process.chdir(workspace)
+
+    process.env.OPENCODE_RUNTIME = "dsh"
+    process.env.OPENCODE_RUNTIME_DSH_BIN = DSH_BIN!
+    process.env.OPENCODE_RUNTIME_DSH_HOME = path.join(root, "dsh-home")
+    process.env.OPENCODE_RUNTIME_PROFILE = "octo"
+    process.env.OPENCODE_RUNTIME_NODE_BIN = process.env.OCTO_NODE_BIN ?? "/usr/local/bin/node"
+    process.env.OPENCODE_RUNTIME_PROVIDER = "octo-service"
+    process.env.OPENCODE_RUNTIME_MODEL = "service-model"
+    process.env.PATH = "/usr/local/bin:/usr/bin:/bin"
+  }, 180_000)
+
+  afterAll(async () => {
+    const { stopRuntime } = await import("../../src/runtime/service")
+    await stopRuntime().catch(() => {})
+    process.chdir(previousCwd)
+    process.env = previousEnv
+    await new Promise<void>((resolve) => stub.close(() => resolve()))
+  })
+
+  test("materializes the profile, starts bridges and runs a turn", async () => {
+    const { getRuntime, runtimeStatus } = await import("../../src/runtime/service")
+    const runtime = await getRuntime()
+
+    const status = runtimeStatus()
+    expect(status.enabled).toBe(true)
+    expect(status.started).toBe(true)
+    expect(status.modelBridge).toContain("http://127.0.0.1:")
+    expect(status.toolBridge).toContain("http://127.0.0.1:")
+
+    const sessionId = `ses_service_${Date.now().toString(36)}`
+    const events: Array<{ type: string }> = []
+    const unsubscribe = runtime.subscribe(sessionId, (event) => events.push(event as { type: string }))
+    await runtime.submit(sessionId, [{ type: "text", text: "service probe" }])
+    await runtime.wait(sessionId)
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    unsubscribe()
+
+    const committed = events.find(
+      (event) => event.type === "message.committed" && (event as { role?: string }).role === "assistant",
+    ) as { message?: { content?: Array<{ text?: string }> } } | undefined
+    expect(committed).toBeDefined()
+    const text = (committed?.message?.content ?? []).map((block) => block.text ?? "").join("")
+    expect(text).toContain("service OK")
+    expect(events.some((event) => event.type === "part.delta")).toBe(true)
+  }, 240_000)
+})

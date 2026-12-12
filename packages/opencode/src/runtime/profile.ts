@@ -1,0 +1,110 @@
+import { mkdir, readFile, symlink, writeFile } from "node:fs/promises"
+import path from "node:path"
+
+export type ProfilePlugin = {
+  /** Package name as written in the patch row. */
+  name: string
+  /** Local directory that provides the package (symlinked into the profile). */
+  path: string
+  /** Row id; defaults to a slug of the package name. */
+  id?: string
+}
+
+export type EnsureProfileOptions = {
+  dshHome: string
+  profile: string
+  /** Bundles the profile layers over; defaults to base + sdk-app. */
+  bundles?: string[]
+  plugins: ProfilePlugin[]
+  /** Extra patch rows appended verbatim (already-formatted YAML list items). */
+  extraPatchRows?: string[]
+  /** Compaction policy applied to DSH's `compaction-basic` row. */
+  compaction?: {
+    thresholdRatio?: number
+    retainRatio?: number
+    headroomTokens?: number
+    compactionRetries?: number
+    maxOverflowRetries?: number
+    auto?: boolean
+  }
+}
+
+const DEFAULT_BUNDLES = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-sdk-app"]
+
+const slug = (name: string) => name.replace(/^@/, "").replace(/[^a-zA-Z0-9]+/g, "-")
+
+/**
+ * Materialize the OctoAgent DSH profile inside `dshHome`.
+ *
+ * The profile is the only supported composition surface (decision D-007): a
+ * named profile plus ordered patch rows. This writes the profile package, its
+ * patch layer and the `node_modules` links for OctoAgent's own plugins, so a
+ * shipped build can start the runtime with `OPENCODE_RUNTIME=dsh` alone.
+ */
+export async function ensureProfile(options: EnsureProfileOptions): Promise<{ profileDir: string; patch: string }> {
+  const profileDir = path.join(options.dshHome, "profiles", options.profile)
+  await mkdir(path.join(profileDir, "node_modules"), { recursive: true })
+
+  await writeFile(
+    path.join(profileDir, "package.json"),
+    JSON.stringify(
+      {
+        name: `dsh-profile-${options.profile}`,
+        private: true,
+        dependencies: {},
+        dsh: { profile: { bundles: options.bundles ?? DEFAULT_BUNDLES } },
+      },
+      null,
+      2,
+    ),
+  )
+  await writeFile(path.join(profileDir, "cordis.yml"), "[]\n")
+
+  const rows: string[] = [
+    "- insert:",
+    "    - id: session-controller",
+    "      name: '@deepseek-ai/dsh-api-session-controller'",
+    "",
+    "    - id: workspace-controller",
+    "      name: '@deepseek-ai/dsh-api-workspace-controller'",
+    "",
+  ]
+  for (const plugin of options.plugins) {
+    rows.push(`    - id: ${plugin.id ?? slug(plugin.name)}`, `      name: '${plugin.name}'`, "")
+  }
+  for (const row of options.extraPatchRows ?? []) rows.push(row)
+
+  if (options.compaction) {
+    // D-035: OctoAgent's compaction policy mapped onto DSH's compaction-basic
+    // configuration surface. Fields DSH cannot express (summary prompt, shrink
+    // steps, ratio-based summary reserve) stay documented gaps.
+    const config = options.compaction
+    rows.push("- id: compaction-basic", "  config:")
+    if (config.thresholdRatio !== undefined) rows.push(`    thresholdRatio: ${config.thresholdRatio}`)
+    if (config.retainRatio !== undefined) rows.push(`    retainRatio: ${config.retainRatio}`)
+    if (config.headroomTokens !== undefined) rows.push(`    headroomTokens: ${config.headroomTokens}`)
+    if (config.compactionRetries !== undefined) rows.push(`    compactionRetries: ${config.compactionRetries}`)
+    if (config.maxOverflowRetries !== undefined) rows.push(`    maxOverflowRetries: ${config.maxOverflowRetries}`)
+    if (config.auto !== undefined) rows.push(`    auto: ${config.auto}`)
+    rows.push("")
+  }
+
+  const patch = rows.join("\n")
+  await writeFile(path.join(profileDir, "cordis.patch.yml"), patch)
+
+  for (const plugin of options.plugins) {
+    const target = path.join(profileDir, "node_modules", ...plugin.name.split("/"))
+    await mkdir(path.dirname(target), { recursive: true })
+    try {
+      await symlink(plugin.path, target)
+    } catch {
+      // an existing link or directory is fine; the profile keeps working
+    }
+  }
+
+  return { profileDir, patch }
+}
+
+export async function readProfilePatch(dshHome: string, profile: string) {
+  return readFile(path.join(dshHome, "profiles", profile, "cordis.patch.yml"), "utf8")
+}
