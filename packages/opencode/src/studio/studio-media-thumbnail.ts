@@ -13,6 +13,9 @@ import { sniffAttachmentMime } from "@/util/media"
 import { decodeAttachmentDataURL } from "@/attachment/attachment-data"
 import { createAttachmentManager } from "@/attachment/attachment"
 import { attachmentRoot } from "@/attachment/attachment-path"
+import { createAttachmentStore } from "@/attachment/attachment-store"
+import { AttachmentAssetTable } from "@/attachment/attachment.sql"
+import { StudioHistoryTable } from "./studio-history.sql"
 import { StudioGenerationTable } from "./studio-generation.sql"
 import { StudioMediaThumbnailTable } from "./studio-media-thumbnail.sql"
 import { markStudioHistoryThumbnailFailed, updateStudioHistoryThumbnail } from "./studio-history-service"
@@ -563,6 +566,39 @@ export async function loadStudioThumbnailSource(input: {
   mediaIndex: number
   signal?: AbortSignal
 }) {
+  if (!generationRecord(input.generationID)) {
+    if (!Number.isInteger(input.mediaIndex) || input.mediaIndex < 0)
+      throw terminal("Studio thumbnail media index is invalid.")
+    const history = Database.use((db) =>
+      db
+        .select()
+        .from(StudioHistoryTable)
+        .where(
+          and(
+            eq(StudioHistoryTable.directory, Instance.directory),
+            eq(StudioHistoryTable.generation_id, input.generationID),
+            eq(StudioHistoryTable.media_index, input.mediaIndex),
+          ),
+        )
+        .get(),
+    )
+    if (!history || history.kind !== "image" || !history.url.startsWith("asset://"))
+      throw terminal("Studio history asset source not found.")
+    input.signal?.throwIfAborted()
+    const id = history.url.slice("asset://".length)
+    const asset = Database.use((db) =>
+      db
+        .select()
+        .from(AttachmentAssetTable)
+        .where(and(eq(AttachmentAssetTable.id, id), eq(AttachmentAssetTable.status, "ready")))
+        .get(),
+    )
+    if (!asset || !asset.mime.startsWith("image/")) throw terminal("Studio history image asset is unavailable.")
+    const bytes = await createAttachmentStore({ root: attachmentRoot(), maxBytes: MAX_IMAGE_BYTES }).read(id)
+    input.signal?.throwIfAborted()
+    if (!bytes.length) throw terminal("Studio history image asset is empty.")
+    return { bytes, contentType: sniffAttachmentMime(bytes, asset.mime) }
+  }
   const found = generationMedia(input.generationID, input.mediaIndex)
   if (isVideo(found.media)) throw terminal("Studio thumbnail source target is not an image.")
   const controller = new AbortController()

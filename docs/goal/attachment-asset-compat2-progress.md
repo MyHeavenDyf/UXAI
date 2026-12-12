@@ -296,3 +296,10 @@
 - loadStudioThumbnailSource识别asset://，通过统一manager读取并执行生成任务会话授权、内容哈希与50MiB读取上限；要求图片MIME和非空内容。继续保留远程Provider下载分支，不将asset URL发送到远程fetch。
 - 真实generation测试先引用未授权资产并确认拒绝，再授权后读取并逐字节对比原图。缩略图组17通过0失败44断言，日志`/private/tmp/octo-studio-asset-source.log`，OpenCode类型检查通过。
 - 已接入当前会话资产读取；会话删除后历史独立授权、缩略图写入统一存储及前端消费仍待实现，P6 Gate保持未完成。
+
+## 第三十五轮：删除会话后的Studio历史图片源
+
+- 生成任务不存在时，缩略图源读取回退到当前Instance.directory下精确generation/mediaIndex的Studio历史行，仅支持该行原图asset URL；通过资产ready状态、图片MIME、大小及内容哈希读取，不依赖已级联删除的会话授权。
+- 当前生成任务仍存在时继续执行会话授权，不将历史回退用于绕过该授权。历史目录不匹配、非法索引及非图片引用拒绝。
+- 真实测试删除会话及生成任务后逐字节读取历史资产，再改变历史所属目录确认拒绝。缩略图17通过0失败46断言，日志`/private/tmp/octo-studio-history-assets.log`；OpenCode类型检查通过。
+- 缩略图写入统一存储、Studio资产URL前端消费及分享链路仍需完成，P6 Gate保持未完成。

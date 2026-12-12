@@ -22,6 +22,7 @@ import {
 import { provideTestInstance, tmpdir } from "../fixture/fixture"
 import { createAttachmentManager } from "@/attachment/attachment"
 import { attachmentRoot } from "@/attachment/attachment-path"
+import { StudioHistoryTable } from "@/studio/studio-history.sql"
 
 const image =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lbMcWQAAAABJRU5ErkJggg=="
@@ -185,6 +186,32 @@ describe("Studio media thumbnails", () => {
       const source = await loadStudioThumbnailSource({ generationID, mediaIndex: 0 })
       expect(source.contentType).toBe("image/png")
       expect(source.bytes).toEqual(Buffer.from(image.split(",")[1]!, "base64"))
+      Database.use((db) => {
+        db.insert(StudioHistoryTable)
+          .values({
+            id: generationID,
+            session_id: sessionID,
+            directory: Instance.directory,
+            generation_id: generationID,
+            media_index: 0,
+            kind: "image",
+            url: `asset://${asset.id}`,
+            created_at: Date.now(),
+          })
+          .run()
+        db.delete(SessionTable).where(eq(SessionTable.id, sessionID)).run()
+      })
+      const historical = await loadStudioThumbnailSource({ generationID, mediaIndex: 0 })
+      expect(historical.bytes).toEqual(source.bytes)
+      Database.use((db) =>
+        db
+          .update(StudioHistoryTable)
+          .set({ directory: Instance.directory + "/other" })
+          .where(eq(StudioHistoryTable.id, generationID))
+          .run(),
+      )
+      await expect(loadStudioThumbnailSource({ generationID, mediaIndex: 0 })).rejects.toThrow("not found")
+      Database.use((db) => db.delete(StudioHistoryTable).where(eq(StudioHistoryTable.id, generationID)).run())
     })
   })
 
