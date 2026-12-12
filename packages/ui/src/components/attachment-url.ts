@@ -29,7 +29,9 @@ export function loadAttachmentURL(
 export function useAttachmentURL(part: () => { url: string; assetID?: string; sessionID: string }) {
   const data = useData()
   const [state, setState] = createStore({ url: undefined as string | undefined, failed: false })
-  const asset = createMemo(() => !!part().assetID || part().url.startsWith("asset://"))
+  const asset = createMemo(
+    () => !!part().assetID || part().url.startsWith("asset://") || part().url.startsWith("draft-attachment://"),
+  )
   createEffect(() => {
     const current = part()
     if (!asset()) return

@@ -396,3 +396,10 @@
 - 真实Chrome测试验证引用JSON序列化和刷新后原始字节/MIME恢复，删除后明确缺失提示；1通过0失败。发送组6通过0失败44断言，日志`/private/tmp/octo-draft-reference-submit.log`；App类型检查通过。
 - 并行bunx启动导致临时安装缓存损坏，串行重试仍无法启动；最终直接使用已缓存@oven/bun-darwin-x64@1.3.13二进制完成浏览器测试，未更换版本或跳过断言。
 - 选择/预览入口尚未切换，当前用户界面仍产生Data URL；下一步须接入持久化引用与可释放预览，并处理缺失附件占位。
+
+## 第五十一轮：选择与预览切换二进制草稿引用
+
+- Prompt选择入口先将带归一化MIME的File Blob写入IndexedDB，事务提交后加入draft-attachment引用，不再调用FileReader.readAsDataURL。持久化失败不加入悬空附件；保留旧Data URL草稿读取/发送兼容。
+- 附件条与预览弹窗按需读取引用，复用loadAttachmentURL取消/迟到保护与Object URL释放。乐观消息的UI附件解析也识别本地草稿引用，由App内容reader读取Blob，不请求后端解析本地引用。
+- App/UI类型检查通过，最新选择/组装/发送/HTTP客户端合跑通过，日志`/private/tmp/octo-binary-selection-regression.log`。真实IndexedDB刷新恢复已有浏览器测试；完整选择→预览→刷新→真实发送的浏览器组合验收仍需补齐。
+- 草稿Blob保留策略/自动清理和缺失附件更明确的UI提示仍待实现，不宣称P3/P5完整通过。

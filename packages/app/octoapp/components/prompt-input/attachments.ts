@@ -7,23 +7,7 @@ import { uuid } from "@/utils/uuid"
 import { getCursorPosition } from "./editor-dom"
 import { attachmentMime } from "./files"
 import { normalizePaste, pasteMode } from "./paste"
-
-function dataUrl(file: File, mime: string) {
-  return new Promise<string>((resolve) => {
-    const reader = new FileReader()
-    reader.addEventListener("error", () => resolve(""))
-    reader.addEventListener("load", () => {
-      const value = typeof reader.result === "string" ? reader.result : ""
-      const idx = value.indexOf(",")
-      if (idx === -1) {
-        resolve(value)
-        return
-      }
-      resolve(`data:${mime};base64,${value.slice(idx + 1)}`)
-    })
-    reader.readAsDataURL(file)
-  })
-}
+import { createDraftAttachmentStore, draftAttachmentURL } from "@/utils/draft-attachment-store"
 
 type PromptAttachmentsInput = {
   editor: () => HTMLDivElement | undefined
@@ -56,15 +40,24 @@ export function createPromptAttachments(input: PromptAttachmentsInput) {
     const editor = input.editor()
     if (!editor) return false
 
-    const url = await dataUrl(file, mime)
-    if (!url) return false
+    const id = uuid()
+    const saved = await createDraftAttachmentStore()
+      .put(id, file.slice(0, file.size, mime))
+      .then(
+        () => true,
+        () => false,
+      )
+    if (!saved) {
+      if (toast) warn()
+      return false
+    }
 
     const attachment: ImageAttachmentPart = {
       type: "image",
-      id: uuid(),
+      id,
       filename: file.name,
       mime,
-      dataUrl: url,
+      dataUrl: draftAttachmentURL(id),
     }
     const cursor = prompt.cursor() ?? getCursorPosition(editor)
     prompt.set([...prompt.current(), attachment], cursor)

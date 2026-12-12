@@ -52,10 +52,9 @@ import {
 import { createPromptSubmit, type FollowupDraft } from "./prompt-input/submit"
 import { PromptPopover, type AtOption, type SlashCommand } from "./prompt-input/slash-popover"
 import { PromptContextItems } from "./prompt-input/context-items"
-import { PromptImageAttachments } from "./prompt-input/image-attachments"
+import { PromptImageAttachments, PromptAttachmentPreview } from "./prompt-input/image-attachments"
 import { PromptDragOverlay } from "./prompt-input/drag-overlay"
 import { promptPlaceholder } from "./prompt-input/placeholder"
-import { ImagePreview } from "@opencode-ai/ui/image-preview"
 import { useQueries } from "@tanstack/solid-query"
 import { loadAgentsQuery, loadProvidersQuery } from "@/context/global-sync/bootstrap"
 
@@ -126,7 +125,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   createEffect(
     on(
       () => {
-        const connectedStr = providers.connected().map((p) => p.id).sort().join(",")
+        const connectedStr = providers
+          .connected()
+          .map((p) => p.id)
+          .sort()
+          .join(",")
         const model = local.model.current()
         return {
           connected: connectedStr,
@@ -1116,7 +1119,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   })
 
   const variants = createMemo(() =>
-    getReasoningOptions(local.model.variant.list()).flatMap((option) => option.variant ? [option.variant] : []),
+    getReasoningOptions(local.model.variant.list()).flatMap((option) => (option.variant ? [option.variant] : [])),
   )
   const accepting = createMemo(() => {
     const id = params.id
@@ -1395,9 +1398,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         />
         <PromptImageAttachments
           attachments={imageAttachments()}
-          onOpen={(attachment) =>
-            dialog.show(() => <ImagePreview src={attachment.dataUrl} alt={attachment.filename} />)
-          }
+          onOpen={(attachment) => dialog.show(() => <PromptAttachmentPreview attachment={attachment} />)}
           onRemove={removeAttachment}
           removeLabel={language.t("prompt.attachment.remove")}
         />
@@ -1467,205 +1468,215 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                 "linear-gradient(to top, var(--surface-raised-stronger-non-alpha) calc(100% - 20px), transparent)",
             }}
           />
-
         </div>
         <Show when={store.mode === "normal" || store.mode === "shell"}>
           <div class="flex items-center gap-2 min-w-0 mt-auto">
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            accept={ACCEPTED_FILE_TYPES.join(",")}
-            class="hidden"
-            onChange={(e) => {
-              const list = e.currentTarget.files
-              if (list) void addAttachments(Array.from(list))
-              e.currentTarget.value = ""
-            }}
-          />
-          <div
-            aria-hidden={store.mode !== "normal"}
-            style={{
-              "pointer-events": buttonsSpring() > 0.5 ? "auto" : "none",
-            }}
-          >
-            <TooltipKeybind
-              placement="top"
-              title={language.t("prompt.action.attachFile")}
-              keybind={command.keybind("file.attach")}
-            >
-              <Button
-                data-action="prompt-attach"
-                type="button"
-                variant="ghost"
-                class="size-8 p-0"
-                style={buttons()}
-                onClick={pick}
-                disabled={store.mode !== "normal" || props.disabled}
-                tabIndex={store.mode === "normal" ? undefined : -1}
-                aria-label={language.t("prompt.action.attachFile")}
-              >
-                <Icon name="plus" class="size-5" />
-              </Button>
-            </TooltipKeybind>
-          </div>
-          <div class="flex items-center gap-1.5 min-w-0 flex-1 relative">
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept={ACCEPTED_FILE_TYPES.join(",")}
+              class="hidden"
+              onChange={(e) => {
+                const list = e.currentTarget.files
+                if (list) void addAttachments(Array.from(list))
+                e.currentTarget.value = ""
+              }}
+            />
             <div
-              class="h-7 flex items-center gap-1.5 min-w-0 absolute inset-0"
+              aria-hidden={store.mode !== "normal"}
               style={{
-                padding: "0 0px 0 8px",
-                ...shell(),
+                "pointer-events": buttonsSpring() > 0.5 ? "auto" : "none",
               }}
             >
-              <Icon name="console" />
-              <span class="truncate text-13-medium text-text-base">{language.t("prompt.mode.shell")}</span>
-              <div class="flex-1" />
-              <Button
-                variant="ghost"
-                class="text-text-base"
-                onClick={() => {
-                  setStore("mode", "normal")
+              <TooltipKeybind
+                placement="top"
+                title={language.t("prompt.action.attachFile")}
+                keybind={command.keybind("file.attach")}
+              >
+                <Button
+                  data-action="prompt-attach"
+                  type="button"
+                  variant="ghost"
+                  class="size-8 p-0"
+                  style={buttons()}
+                  onClick={pick}
+                  disabled={store.mode !== "normal" || props.disabled}
+                  tabIndex={store.mode === "normal" ? undefined : -1}
+                  aria-label={language.t("prompt.action.attachFile")}
+                >
+                  <Icon name="plus" class="size-5" />
+                </Button>
+              </TooltipKeybind>
+            </div>
+            <div class="flex items-center gap-1.5 min-w-0 flex-1 relative">
+              <div
+                class="h-7 flex items-center gap-1.5 min-w-0 absolute inset-0"
+                style={{
+                  padding: "0 0px 0 8px",
+                  ...shell(),
                 }}
               >
-                {language.t("common.cancel")}
-              </Button>
-            </div>
-            <div class="flex items-center gap-1.5 min-w-0 flex-1 h-7">
-              <Show when={!agentsLoading() && local.agent.current()?.name !== "octo_ai"}>
-                <div
-                  data-component="prompt-agent-control"
-                  style={agentsShouldFadeIn() ? { animation: "fade-in 0.3s" } : undefined}
+                <Icon name="console" />
+                <span class="truncate text-13-medium text-text-base">{language.t("prompt.mode.shell")}</span>
+                <div class="flex-1" />
+                <Button
+                  variant="ghost"
+                  class="text-text-base"
+                  onClick={() => {
+                    setStore("mode", "normal")
+                  }}
                 >
-                  <TooltipKeybind
-                    placement="top"
-                    gutter={4}
-                    title={language.t("command.agent.cycle")}
-                    keybind={command.keybind("agent.cycle")}
-                  >
-                    <Select
-                      size="normal"
-                      options={agentNames()}
-                      current={local.agent.current()?.name ?? ""}
-                      onSelect={(value) => {
-                        local.agent.set(value)
-                        restoreFocus()
-                      }}
-                      class="capitalize max-w-[160px] text-text-base"
-                      valueClass="truncate text-13-regular text-text-base"
-                      triggerStyle={control()}
-                      triggerProps={{ "data-action": "prompt-agent" }}
-                      variant="ghost"
-                    />
-                  </TooltipKeybind>
-                </div>
-              </Show>
-              <Show when={!providersLoading()}>
-                <Show when={store.mode !== "shell"}>
+                  {language.t("common.cancel")}
+                </Button>
+              </div>
+              <div class="flex items-center gap-1.5 min-w-0 flex-1 h-7">
+                <Show when={!agentsLoading() && local.agent.current()?.name !== "octo_ai"}>
                   <div
-                    data-component="prompt-model-control"
-                    style={providersShouldFadeIn() ? { animation: "fade-in 0.3s" } : undefined}
+                    data-component="prompt-agent-control"
+                    style={agentsShouldFadeIn() ? { animation: "fade-in 0.3s" } : undefined}
                   >
-                    <Show
-                      when={providers.paid().length > 0}
-                      fallback={
+                    <TooltipKeybind
+                      placement="top"
+                      gutter={4}
+                      title={language.t("command.agent.cycle")}
+                      keybind={command.keybind("agent.cycle")}
+                    >
+                      <Select
+                        size="normal"
+                        options={agentNames()}
+                        current={local.agent.current()?.name ?? ""}
+                        onSelect={(value) => {
+                          local.agent.set(value)
+                          restoreFocus()
+                        }}
+                        class="capitalize max-w-[160px] text-text-base"
+                        valueClass="truncate text-13-regular text-text-base"
+                        triggerStyle={control()}
+                        triggerProps={{ "data-action": "prompt-agent" }}
+                        variant="ghost"
+                      />
+                    </TooltipKeybind>
+                  </div>
+                </Show>
+                <Show when={!providersLoading()}>
+                  <Show when={store.mode !== "shell"}>
+                    <div
+                      data-component="prompt-model-control"
+                      style={providersShouldFadeIn() ? { animation: "fade-in 0.3s" } : undefined}
+                    >
+                      <Show
+                        when={providers.paid().length > 0}
+                        fallback={
+                          <TooltipKeybind
+                            placement="top"
+                            gutter={4}
+                            title={language.t("command.model.choose")}
+                            keybind={command.keybind("model.choose")}
+                          >
+                            <DialogSelectModelUnpaid model={local.model}>
+                              <Button
+                                data-action="prompt-model"
+                                as="div"
+                                variant="ghost"
+                                size="normal"
+                                class="min-w-0 max-w-[320px] text-13-regular text-text-base group focus-visible:outline-none"
+                                style={control()}
+                              >
+                                <span class="truncate" style="color: rgba(0, 0, 0, 0.9)">
+                                  {local.model.current()?.name ?? language.t("dialog.model.select.title")}
+                                </span>
+                                <Icon
+                                  class="shrink-0 transition-transform duration-150 group-aria-[expanded=true]:-rotate-180"
+                                  name="chevron-down"
+                                  size="small"
+                                  style="color: #000"
+                                />
+                              </Button>
+                            </DialogSelectModelUnpaid>
+                          </TooltipKeybind>
+                        }
+                      >
                         <TooltipKeybind
                           placement="top"
                           gutter={4}
                           title={language.t("command.model.choose")}
                           keybind={command.keybind("model.choose")}
                         >
-                          <DialogSelectModelUnpaid model={local.model}>
-                            <Button
-                              data-action="prompt-model"
-                              as="div"
-                              variant="ghost"
-                              size="normal"
-                              class="min-w-0 max-w-[320px] text-13-regular text-text-base group focus-visible:outline-none"
-                              style={control()}
-                            >
-                              <span class="truncate" style="color: rgba(0, 0, 0, 0.9)">
-                                {local.model.current()?.name ?? language.t("dialog.model.select.title")}
-                              </span>
-                              <Icon class="shrink-0 transition-transform duration-150 group-aria-[expanded=true]:-rotate-180" name="chevron-down" size="small" style="color: #000"/>
-                            </Button>
-                          </DialogSelectModelUnpaid>
+                          <ModelSelectorPopover
+                            model={local.model}
+                            triggerAs={Button}
+                            triggerProps={{
+                              variant: "ghost",
+                              size: "normal",
+                              style: control(),
+                              class:
+                                "min-w-0 max-w-[320px] text-13-regular text-text-base group !h-8 !px-3 gap-0.5 bg-[rgba(0,0,0,0.05)] hover:!bg-[rgba(0,0,0,0.1)] active:!bg-[rgba(0,0,0,0.15)] focus-visible:outline-none",
+                              "data-action": "prompt-model",
+                            }}
+                            onClose={restoreFocus}
+                          >
+                            <span class="truncate" style="color: rgba(0, 0, 0, 0.9)">
+                              {local.model.current()?.name ?? language.t("dialog.model.select.title")}
+                            </span>
+                            <Icon
+                              class="shrink-0 transition-transform duration-150 group-aria-[expanded=true]:-rotate-180"
+                              name="chevron-down"
+                              size="small"
+                              style="color: #000"
+                            />
+                          </ModelSelectorPopover>
                         </TooltipKeybind>
-                      }
-                    >
-                      <TooltipKeybind
-                        placement="top"
-                        gutter={4}
-                        title={language.t("command.model.choose")}
-                        keybind={command.keybind("model.choose")}
-                      >
-                        <ModelSelectorPopover
-                          model={local.model}
-                          triggerAs={Button}
-                          triggerProps={{
-                            variant: "ghost",
-                            size: "normal",
-                            style: control(),
-                            class: "min-w-0 max-w-[320px] text-13-regular text-text-base group !h-8 !px-3 gap-0.5 bg-[rgba(0,0,0,0.05)] hover:!bg-[rgba(0,0,0,0.1)] active:!bg-[rgba(0,0,0,0.15)] focus-visible:outline-none",
-                            "data-action": "prompt-model",
-                          }}
-                          onClose={restoreFocus}
-                        >
-                          <span class="truncate" style="color: rgba(0, 0, 0, 0.9)">
-                            {local.model.current()?.name ?? language.t("dialog.model.select.title")}
-                          </span>
-                          <Icon class="shrink-0 transition-transform duration-150 group-aria-[expanded=true]:-rotate-180" name="chevron-down" size="small" style="color: #000"/>
-                        </ModelSelectorPopover>
-                      </TooltipKeybind>
-                    </Show>
-                  </div>
-                  <Show when={variants().length > 1}>
-                    <div
-                      data-component="prompt-variant-control"
-                      style={providersShouldFadeIn() ? { animation: "fade-in 0.3s" } : undefined}
-                    >
-                      <TooltipKeybind
-                        placement="top"
-                        gutter={4}
-                        title={language.t("command.model.variant.cycle")}
-                        keybind={command.keybind("model.variant.cycle")}
-                      >
-                        <Select
-                          size="normal"
-                          options={variants()}
-                          current={local.model.variant.current()}
-                          label={getReasoningLabel}
-                          onSelect={(value) => {
-                            local.model.variant.set(value)
-                            restoreFocus()
-                          }}
-                          class="capitalize max-w-[160px] text-text-base"
-                          valueClass="truncate text-13-regular text-text-base"
-                          triggerStyle={control()}
-                          triggerProps={{ "data-action": "prompt-model-variant" }}
-                          variant="ghost"
-                        />
-                      </TooltipKeybind>
+                      </Show>
                     </div>
+                    <Show when={variants().length > 1}>
+                      <div
+                        data-component="prompt-variant-control"
+                        style={providersShouldFadeIn() ? { animation: "fade-in 0.3s" } : undefined}
+                      >
+                        <TooltipKeybind
+                          placement="top"
+                          gutter={4}
+                          title={language.t("command.model.variant.cycle")}
+                          keybind={command.keybind("model.variant.cycle")}
+                        >
+                          <Select
+                            size="normal"
+                            options={variants()}
+                            current={local.model.variant.current()}
+                            label={getReasoningLabel}
+                            onSelect={(value) => {
+                              local.model.variant.set(value)
+                              restoreFocus()
+                            }}
+                            class="capitalize max-w-[160px] text-text-base"
+                            valueClass="truncate text-13-regular text-text-base"
+                            triggerStyle={control()}
+                            triggerProps={{ "data-action": "prompt-model-variant" }}
+                            variant="ghost"
+                          />
+                        </TooltipKeybind>
+                      </div>
+                    </Show>
                   </Show>
                 </Show>
-              </Show>
+              </div>
+            </div>
+            <div class="flex items-center gap-1">
+              <Tooltip placement="top" inactive={!working() && blank()} value={tip()}>
+                <IconButton
+                  data-action="prompt-submit"
+                  type="submit"
+                  disabled={!stopping() && (props.disabled || (!working() && blank()))}
+                  tabIndex={store.mode === "normal" ? undefined : -1}
+                  icon={stopping() ? "stop" : store.mode === "shell" ? "arrow-undo-down" : "arrow-up"}
+                  variant="primary"
+                  class="size-8"
+                  aria-label={stopping() ? language.t("prompt.action.stop") : language.t("prompt.action.send")}
+                />
+              </Tooltip>
             </div>
           </div>
-          <div class="flex items-center gap-1">
-            <Tooltip placement="top" inactive={!working() && blank()} value={tip()}>
-              <IconButton
-                data-action="prompt-submit"
-                type="submit"
-                disabled={!stopping() && (props.disabled || (!working() && blank()))}
-                tabIndex={store.mode === "normal" ? undefined : -1}
-                icon={stopping() ? "stop" : store.mode === "shell" ? "arrow-undo-down" : "arrow-up"}
-                variant="primary"
-                class="size-8"
-                aria-label={stopping() ? language.t("prompt.action.stop") : language.t("prompt.action.send")}
-              />
-            </Tooltip>
-          </div>
-        </div>
         </Show>
       </DockShellForm>
     </div>

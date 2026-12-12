@@ -2,6 +2,17 @@ import { Component, For, Show } from "solid-js"
 import { Icon } from "@opencode-ai/ui/icon"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import type { ImageAttachmentPart } from "@/context/prompt"
+import { useDraftAttachmentPreview } from "@/hooks/use-draft-attachment-preview"
+import { ImagePreview } from "@opencode-ai/ui/image-preview"
+
+export function PromptAttachmentPreview(props: { attachment: ImageAttachmentPart }) {
+  const preview = useDraftAttachmentPreview(() => props.attachment.dataUrl)
+  return (
+    <Show when={preview.url()} fallback={<div role="status">{props.attachment.filename}</div>}>
+      <ImagePreview src={preview.url()!} alt={props.attachment.filename} />
+    </Show>
+  )
+}
 
 type PromptImageAttachmentsProps = {
   attachments: ImageAttachmentPart[]
@@ -22,38 +33,41 @@ export const PromptImageAttachments: Component<PromptImageAttachmentsProps> = (p
     <Show when={props.attachments.length > 0}>
       <div class="flex flex-wrap gap-2 px-3 pt-3">
         <For each={props.attachments}>
-          {(attachment) => (
-            <Tooltip value={attachment.filename} placement="top" contentClass="break-all">
-              <div class="relative group">
-                <Show
-                  when={attachment.mime.startsWith("image/")}
-                  fallback={
-                    <div class={fallbackClass}>
-                      <Icon name="folder" class="size-6 text-text-weak" />
-                    </div>
-                  }
-                >
-                  <img
-                    src={attachment.dataUrl}
-                    alt={attachment.filename}
-                    class={imageClass}
-                    onClick={() => props.onOpen(attachment)}
-                  />
-                </Show>
-                <button
-                  type="button"
-                  onClick={() => props.onRemove(attachment.id)}
-                  class={removeClass}
-                  aria-label={props.removeLabel}
-                >
-                  <Icon name="close" class="size-3 text-text-weak" />
-                </button>
-                <div class={nameClass}>
-                  <span class="text-10-regular text-white truncate block">{attachment.filename}</span>
+          {(attachment) => {
+            const preview = useDraftAttachmentPreview(() => attachment.dataUrl)
+            return (
+              <Tooltip value={attachment.filename} placement="top" contentClass="break-all">
+                <div class="relative group">
+                  <Show
+                    when={attachment.mime.startsWith("image/")}
+                    fallback={
+                      <div class={fallbackClass}>
+                        <Icon name="folder" class="size-6 text-text-weak" />
+                      </div>
+                    }
+                  >
+                    <img
+                      src={preview.url()}
+                      alt={attachment.filename}
+                      class={imageClass}
+                      onClick={() => props.onOpen(attachment)}
+                    />
+                  </Show>
+                  <button
+                    type="button"
+                    onClick={() => props.onRemove(attachment.id)}
+                    class={removeClass}
+                    aria-label={props.removeLabel}
+                  >
+                    <Icon name="close" class="size-3 text-text-weak" />
+                  </button>
+                  <div class={nameClass}>
+                    <span class="text-10-regular text-white truncate block">{attachment.filename}</span>
+                  </div>
                 </div>
-              </div>
-            </Tooltip>
-          )}
+              </Tooltip>
+            )
+          }}
         </For>
       </div>
     </Show>
