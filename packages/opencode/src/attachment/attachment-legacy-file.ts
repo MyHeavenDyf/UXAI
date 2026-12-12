@@ -3,13 +3,22 @@ import { lstat, open } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 
 /** Local legacy references are read only from regular files, bounded before allocation. */
-export async function readLegacyAttachmentFile(value: string, maxBytes: number) {
+async function legacyAttachmentFile(value: string) {
   const url = new URL(value)
   if (url.protocol !== "file:" || (url.hostname && url.hostname !== "localhost") || url.search || url.hash)
     throw new Error("Unsupported legacy attachment file URL")
   const filename = fileURLToPath(url)
   const link = await lstat(filename)
   if (!link.isFile() || link.isSymbolicLink()) throw new Error("Legacy attachment is not a regular file")
+  return { filename, size: link.size }
+}
+
+export async function legacyAttachmentSize(value: string) {
+  return (await legacyAttachmentFile(value)).size
+}
+
+export async function readLegacyAttachmentFile(value: string, maxBytes: number) {
+  const { filename } = await legacyAttachmentFile(value)
   const handle = await open(filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
   try {
     const stat = await handle.stat()

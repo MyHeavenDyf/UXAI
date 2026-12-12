@@ -202,6 +202,35 @@ test("legacy batches persist progress, isolate failures, resume, and roll back e
               db.select().from(AttachmentMigrationTable).where(eq(AttachmentMigrationTable.part_id, missing)).get(),
             )?.error,
           ).toContain("ENOENT")
+          const large = [PartID.ascending(), PartID.ascending()]
+          for (const id of large) {
+            const filename = tmp.path + `/${id}.bin`
+            yield* Effect.promise(() => Bun.write(filename, Buffer.alloc(17 * 1024 * 1024, 7)))
+            Database.use((db) =>
+              db
+                .insert(PartTable)
+                .values({
+                  id,
+                  session_id: session.id,
+                  message_id: messageID,
+                  time_created: 1,
+                  time_updated: 1,
+                  data: {
+                    type: "file",
+                    mime: "application/octet-stream",
+                    url: pathToFileURL(filename).href,
+                  } as typeof PartTable.$inferInsert.data,
+                })
+                .run(),
+            )
+          }
+          const bounded = yield* Effect.promise(() => resumed.runBatch(session.id))
+          expect(bounded.processed).toBe(1)
+          expect(bounded.bytes).toBeGreaterThanOrEqual(17 * 1024 * 1024)
+          expect(
+            Database.use((db) => db.select().from(PartTable).where(eq(PartTable.id, large[1]!)).get())?.data,
+          ).toMatchObject({ type: "file", url: pathToFileURL(tmp.path + `/${large[1]}.bin`).href })
+          expect((yield* Effect.promise(() => resumed.runBatch(session.id))).processed).toBe(1)
           yield* sessions.remove(session.id)
         }).pipe(Effect.provide(Session.defaultLayer)),
       ),

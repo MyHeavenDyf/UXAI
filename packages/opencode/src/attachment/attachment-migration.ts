@@ -8,6 +8,7 @@ import { AttachmentReferenceTable } from "./attachment.sql"
 import { createAttachmentManager } from "./attachment"
 import { ingestFilePart } from "./attachment-resolver"
 import { Flock } from "@opencode-ai/core/util/flock"
+import { legacyAttachmentSize } from "./attachment-legacy-file"
 
 /** Durable bounded migration. Original JSON stays in SQLite until an explicit future retention policy. */
 export function createAttachmentMigration(input: { root: string; maxBytes?: number }) {
@@ -70,7 +71,20 @@ export function createAttachmentMigration(input: { root: string; maxBytes?: numb
     for (const row of rows) {
       signal?.throwIfAborted()
       if (state().paused) break
-      const size = JSON.stringify(row.data).length
+      const part = { ...row.data, id: row.id, sessionID: row.session_id, messageID: row.message_id } as MessageV2.Part
+      const files =
+        part.type === "file"
+          ? [part]
+          : part.type === "tool" && part.state.status === "completed"
+            ? (part.state.attachments ?? [])
+            : []
+      const localSizes = await Promise.all(
+        files
+          .filter((file) => file.url.startsWith("file:") && file.mime !== "text/plain")
+          .map((file) => legacyAttachmentSize(file.url).catch(() => 0)),
+      )
+      // Failed stat is handled by ingest below, preserving per-Part failure reporting.
+      const size = Buffer.byteLength(JSON.stringify(row.data)) + localSizes.reduce((sum, size) => sum + size, 0)
       if (bytes + size > 32 * 1024 * 1024 && processed > 0) break
       const existing = Database.use((db) =>
         db.select().from(AttachmentMigrationTable).where(eq(AttachmentMigrationTable.part_id, row.id)).get(),
@@ -84,7 +98,6 @@ export function createAttachmentMigration(input: { root: string; maxBytes?: numb
           .run(),
       )
       try {
-        const part = { ...row.data, id: row.id, sessionID: row.session_id, messageID: row.message_id } as MessageV2.Part
         const migrated =
           part.type === "file"
             ? await ingestFilePart(manager, part, { localFiles: true })
