@@ -1,0 +1,233 @@
+import { ControlPlane, ControlPlaneError } from "./control"
+import { fromAssistantStreamFrame, fromSessionEvent, fromStatusNotification, type RuntimeEvent } from "./events"
+import { startDsh, type DshProcess, type DshProcessOptions } from "./process"
+
+export type RuntimeStartOptions = DshProcessOptions & {
+  provider: string
+  model: string
+  reasoningEffort?: string
+  maxTokens?: number
+  approvalRequests?: boolean
+}
+
+export type SubmitReceipt = { messageId: string }
+export type Unsubscribe = () => void
+
+export class RuntimeError extends Error {
+  readonly kind: "protocol" | "not-found" | "busy" | "unavailable" | "control" | "unknown"
+  readonly code?: number | string
+
+  constructor(kind: RuntimeError["kind"], message: string, code?: number | string) {
+    super(message)
+    this.name = "RuntimeError"
+    this.kind = kind
+    this.code = code
+  }
+}
+
+function classify(error: unknown): RuntimeError {
+  if (error instanceof ControlPlaneError) {
+    if (error.status === 404) return new RuntimeError("not-found", error.message, error.code)
+    if (error.status === 409) return new RuntimeError("busy", error.message, error.code)
+    return new RuntimeError("control", error.message, error.code)
+  }
+  const message = error instanceof Error ? error.message : String(error)
+  const code = (error as { code?: number } | undefined)?.code
+  if (message.includes("unknown DeepSeek Harness SDK runtime method")) return new RuntimeError("protocol", message, code)
+  if (message.includes("unknown SDK session") || message.includes("not found")) return new RuntimeError("not-found", message, code)
+  if (message.includes("already owned by an active write handle")) return new RuntimeError("busy", message, code)
+  if (message.includes("dsh runtime exited") || message.includes("not running")) return new RuntimeError("unavailable", message, code)
+  return new RuntimeError("unknown", message, code)
+}
+
+type SessionEventNotification = { sessionId: string; event: unknown }
+
+/**
+ * Phase-2 Runtime Adapter: owns the DSH child process, the SDK stdio data plane
+ * and the loopback control plane, and normalizes DSH events into runtime events.
+ *
+ * Business modules must never import DSH packages; they use this adapter only.
+ */
+export class AgentRuntime {
+  private readonly process: DshProcess
+  private readonly control: ControlPlane
+  private readonly listeners = new Map<string, Set<(event: RuntimeEvent) => void>>()
+  private streamAbort: AbortController | undefined
+  private streamTask: Promise<void> | undefined
+
+  private constructor(process: DshProcess) {
+    this.process = process
+    this.control = new ControlPlane(process.control)
+    process.transport.onNotification((method, params) => this.onNotification(method, params))
+    process.transport.onRequest(async (method) => {
+      // server→client requests are answered by the host; phase 2 fails closed.
+      if (method === "approval/request") return { outcome: "cancelled" }
+      if (method === "user-question/ask") return { cancelled: true }
+      throw new Error(`unsupported runtime request: ${method}`)
+    })
+  }
+
+  static async start(options: RuntimeStartOptions): Promise<AgentRuntime> {
+    const process = await startDsh(options)
+    const runtime = new AgentRuntime(process)
+    await process.transport.request("initialize", {
+      cwd: options.cwd,
+      provider: options.provider,
+      model: options.model,
+      ...(options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort }),
+      ...(options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens }),
+      ...(options.approvalRequests ? { approvalRequests: true } : {}),
+    })
+    runtime.startControlStream()
+    return runtime
+  }
+
+  get pid() {
+    return this.process.pid
+  }
+
+  async health() {
+    return this.control.health()
+  }
+
+  /** Queue one prompt; the SDK returns a durable enqueue receipt, not the turn result. */
+  async submit(sessionId: string, contentBlocks: unknown[]): Promise<SubmitReceipt> {
+    try {
+      return await this.process.transport.request<SubmitReceipt>("session/prompt", { sessionId, contentBlocks })
+    } catch (error) {
+      throw classify(error)
+    }
+  }
+
+  async wait(sessionId: string) {
+    try {
+      await this.process.transport.request("session/wait", { sessionId })
+    } catch (error) {
+      throw classify(error)
+    }
+  }
+
+  async resume(sessionId: string) {
+    try {
+      await this.process.transport.request("session/resume", { sessionId })
+    } catch (error) {
+      throw classify(error)
+    }
+  }
+
+  async setWorkingDirectory(sessionId: string, path: string) {
+    try {
+      return await this.process.transport.request<{ cwd: string }>("session/working-directory/set", { sessionId, path })
+    } catch (error) {
+      throw classify(error)
+    }
+  }
+
+  async getWorkingDirectory(sessionId: string) {
+    try {
+      return await this.process.transport.request<{ cwd: string }>("session/working-directory/get", { sessionId })
+    } catch (error) {
+      throw classify(error)
+    }
+  }
+
+  /** Session-level cancellation (control plane); cold sessions fail with `not-found`. */
+  async cancel(sessionId: string) {
+    try {
+      return await this.control.cancel(sessionId)
+    } catch (error) {
+      throw classify(error)
+    }
+  }
+
+  async list(cursor?: string) {
+    try {
+      return await this.control.listSessions(cursor)
+    } catch (error) {
+      throw classify(error)
+    }
+  }
+
+  async fork(sessionId: string, atSeq?: number) {
+    try {
+      return await this.control.fork(sessionId, atSeq)
+    } catch (error) {
+      throw classify(error)
+    }
+  }
+
+  async selectModel(sessionId: string, provider: string, model: string, reasoningEffort?: string) {
+    try {
+      return await this.control.selectModel(sessionId, provider, model, reasoningEffort)
+    } catch (error) {
+      throw classify(error)
+    }
+  }
+
+  /** Replay durable events from a logical sequence offset (no wire offset exists). */
+  async replay(sessionId: string, fromSeq = 0, limit = 500) {
+    try {
+      const page = await this.control.events(sessionId, fromSeq, limit)
+      return page.events.map((event) => fromSessionEvent(sessionId, event))
+    } catch (error) {
+      throw classify(error)
+    }
+  }
+
+  subscribe(sessionId: string, listener: (event: RuntimeEvent) => void): Unsubscribe {
+    const set = this.listeners.get(sessionId) ?? new Set()
+    set.add(listener)
+    this.listeners.set(sessionId, set)
+    return () => {
+      const current = this.listeners.get(sessionId)
+      if (!current) return
+      current.delete(listener)
+      if (current.size === 0) this.listeners.delete(sessionId)
+    }
+  }
+
+  private emit(sessionId: string, event: RuntimeEvent) {
+    const set = this.listeners.get(sessionId)
+    if (!set) return
+    for (const listener of set) {
+      try {
+        listener(event)
+      } catch {
+        // a broken listener must not break the runtime stream
+      }
+    }
+  }
+
+  private onNotification(method: string, params: Record<string, unknown>) {
+    if (method === "session.status") {
+      const event = fromStatusNotification(params)
+      this.emit(event.sessionId, event)
+      return
+    }
+    if (method !== "session.event") return
+    const notification = params as unknown as SessionEventNotification
+    this.emit(notification.sessionId, fromSessionEvent(notification.sessionId, notification.event))
+  }
+
+  private startControlStream() {
+    this.streamAbort = new AbortController()
+    this.streamTask = (async () => {
+      try {
+        for await (const frame of this.control.stream(this.streamAbort!.signal)) {
+          if (frame.event !== "assistant-stream") continue
+          const payload = frame.data as { sessionId?: string; frame?: unknown }
+          const event = fromAssistantStreamFrame(String(payload.sessionId ?? ""), payload.frame)
+          if (event) this.emit(event.sessionId, event)
+        }
+      } catch {
+        // stream teardown on dispose; reconnect policy belongs to phase 3
+      }
+    })()
+  }
+
+  async dispose() {
+    this.streamAbort?.abort()
+    await this.streamTask?.catch(() => {})
+    await this.process.dispose()
+  }
+}

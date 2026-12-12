@@ -1,0 +1,85 @@
+import { describe, expect, test } from "bun:test"
+import { EventEmitter } from "node:events"
+import { DshTransport } from "../../src/runtime/transport"
+
+class FakeStream extends EventEmitter {
+  encoding = ""
+  setEncoding(encoding: string) {
+    this.encoding = encoding
+  }
+}
+
+function fakeChild() {
+  const stdout = new FakeStream()
+  const written: string[] = []
+  const child = Object.assign(new EventEmitter(), {
+    stdout,
+    stdin: {
+      write: (chunk: string) => {
+        written.push(chunk)
+        return true
+      },
+    },
+  })
+  return { child: child as never, stdout, written }
+}
+
+describe("DshTransport", () => {
+  test("resolves requests and emits notifications", async () => {
+    const { child, stdout, written } = fakeChild()
+    const transport = new DshTransport(child)
+    const notifications: Array<[string, Record<string, unknown>]> = []
+    transport.onNotification((method, params) => notifications.push([method, params]))
+
+    const pending = transport.request<{ ok: boolean }>("initialize", { cwd: "/tmp" })
+    expect(JSON.parse(written[0]!)).toMatchObject({ jsonrpc: "2.0", id: 1, method: "initialize", params: { cwd: "/tmp" } })
+
+    stdout.emit("data", JSON.stringify({ jsonrpc: "2.0", method: "session.status", params: { sessionId: "s", status: "running" } }) + "\n")
+    stdout.emit("data", JSON.stringify({ jsonrpc: "2.0", id: 1, result: { ok: true } }) + "\n")
+
+    expect(await pending).toEqual({ ok: true })
+    expect(notifications).toEqual([["session.status", { sessionId: "s", status: "running" }]])
+  })
+
+  test("rejects on JSON-RPC errors and keeps the code", async () => {
+    const { child, stdout } = fakeChild()
+    const transport = new DshTransport(child)
+    const pending = transport.request("session/cancel", { sessionId: "s" })
+    stdout.emit(
+      "data",
+      JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32603, message: "unknown DeepSeek Harness SDK runtime method: session/cancel" } }) + "\n",
+    )
+    await expect(pending).rejects.toThrow("unknown DeepSeek Harness SDK runtime method")
+  })
+
+  test("handles frames split across chunks", async () => {
+    const { child, stdout } = fakeChild()
+    const transport = new DshTransport(child)
+    const pending = transport.request<number>("session/wait", { sessionId: "s" })
+    const payload = JSON.stringify({ jsonrpc: "2.0", id: 1, result: 42 })
+    stdout.emit("data", payload.slice(0, 10))
+    stdout.emit("data", payload.slice(10) + "\n")
+    expect(await pending).toBe(42)
+  })
+
+  test("answers server→client requests through the registered handler", async () => {
+    const { child, stdout, written } = fakeChild()
+    const transport = new DshTransport(child)
+    transport.onRequest(async (method) => {
+      if (method === "approval/request") return { outcome: "cancelled" }
+      throw new Error(`unsupported runtime request: ${method}`)
+    })
+    stdout.emit("data", JSON.stringify({ jsonrpc: "2.0", id: 7, method: "approval/request", params: { toolName: "bash" } }) + "\n")
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(JSON.parse(written.at(-1)!)).toEqual({ jsonrpc: "2.0", id: 7, result: { outcome: "cancelled" } })
+  })
+
+  test("fails pending requests when the runtime exits", async () => {
+    const { child } = fakeChild()
+    const transport = new DshTransport(child)
+    const pending = transport.request("session/wait", { sessionId: "s" })
+    ;(child as unknown as EventEmitter).emit("exit", 1, null)
+    await expect(pending).rejects.toThrow("dsh runtime exited")
+    expect(transport.isClosed).toBe(true)
+  })
+})

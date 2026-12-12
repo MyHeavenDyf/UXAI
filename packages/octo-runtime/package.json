@@ -1,0 +1,9 @@
+{
+  "name": "@octo-agent-ai/dsh-runtime-plugin",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "license": "MIT",
+  "description": "OctoAgent control-plane plugin for DeepSeek Harness (loopback HTTP + live assistant-stream forwarding)."
+}

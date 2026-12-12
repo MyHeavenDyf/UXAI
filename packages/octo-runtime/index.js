@@ -1,0 +1,220 @@
+/**
+ * OctoAgent control-plane plugin for DeepSeek Harness.
+ *
+ * The SDK stdio transport only exposes eight client→server methods (no cancel /
+ * list / fork / model switch), so the control plane is served here over a
+ * loopback HTTP channel owned by this plugin (decision D-025). Live token-level
+ * deltas are only available in-process through `agent/assistant-stream`, so this
+ * plugin also forwards those frames over SSE (risk R-42).
+ *
+ * Rules:
+ * - stdout belongs to the SDK JSON-RPC transport: this plugin writes to stderr only.
+ * - the channel binds 127.0.0.1 with an ephemeral port and requires a bearer token.
+ *
+ * @module @octo-agent-ai/dsh-runtime-plugin
+ */
+
+import { createServer } from 'node:http'
+
+export const name = 'octo-runtime'
+export const inject = ['sessionController', 'sessions', 'sessionPersistence']
+
+const HANDSHAKE_PREFIX = '[octo-runtime] control-plane '
+
+function log(...parts) {
+  process.stderr.write('[octo-runtime] ' + parts.join(' ') + '\n')
+}
+
+function json(res, status, body) {
+  const payload = JSON.stringify(body ?? null)
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(payload),
+  })
+  res.end(payload)
+}
+
+function statusForError(error) {
+  if (error?.code === 'INVALID_REQUEST') return 400
+  if (error?.code === 'session/not-found') return 404
+  if (error?.code === 'session/busy' || error?.code === 'agent-preset/conflict') return 409
+  return 500
+}
+
+function errorPayload(error) {
+  return {
+    error: {
+      name: error?.name ?? 'Error',
+      message: String(error?.message ?? error),
+      code: error?.code ?? undefined,
+    },
+  }
+}
+
+async function readBody(req) {
+  const chunks = []
+  for await (const chunk of req) chunks.push(chunk)
+  if (chunks.length === 0) return {}
+  const text = Buffer.concat(chunks).toString('utf8')
+  if (!text.trim()) return {}
+  return JSON.parse(text)
+}
+
+function authorized(req, token) {
+  if (!token) return false
+  const header = req.headers.authorization ?? ''
+  return header === `Bearer ${token}`
+}
+
+function sessionIdOf(value) {
+  if (typeof value !== 'string' || value.length === 0) throw Object.assign(new Error('sessionId is required'), { code: 'INVALID_REQUEST' })
+  return value
+}
+
+/**
+ * @param {import('@deepseek-ai/cordis').Context} ctx
+ * @param {{ token?: string, host?: string, port?: number }} [config]
+ */
+export function apply(ctx, config = {}) {
+  const token = config.token ?? process.env.OCTO_RUNTIME_TOKEN
+  if (!token) {
+    log('OCTO_RUNTIME_TOKEN is not set; control plane disabled')
+    return
+  }
+  const host = config.host ?? '127.0.0.1'
+  const requestedPort = config.port ?? 0
+
+  /** @type {Set<{ res: import('node:http').ServerResponse, sessionId?: string }>} */
+  const subscribers = new Set()
+
+  const broadcast = (event, data, sessionId) => {
+    const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
+    for (const subscriber of subscribers) {
+      if (subscriber.sessionId && sessionId && subscriber.sessionId !== sessionId) continue
+      try {
+        subscriber.res.write(frame)
+      } catch {
+        subscribers.delete(subscriber)
+      }
+    }
+  }
+
+  // R-42: the wire protocol carries committed events only; live deltas exist
+  // solely as this process-local, agent-scoped event.
+  ctx.on('agent/assistant-stream', ({ agent, frame }) => {
+    broadcast('assistant-stream', { sessionId: agent?.session?.id, frame }, agent?.session?.id)
+  })
+
+  const routes = {
+    'GET /health': async () => ({
+      ok: true,
+      pid: process.pid,
+      node: process.versions.node,
+      uptimeMs: Math.round(process.uptime() * 1000),
+    }),
+    'GET /session/list': async (url) => ctx.sessionController.list({ cursor: url.searchParams.get('cursor') ?? undefined }),
+    'GET /session/search': async (url) => ctx.sessionController.search({ query: url.searchParams.get('q') ?? '' }),
+    'POST /session/cancel': async (_url, body) => ctx.sessionController.cancel({ sessionId: sessionIdOf(body.sessionId) }),
+    'POST /session/fork': async (_url, body) =>
+      ctx.sessionController.fork({
+        sessionId: sessionIdOf(body.sessionId),
+        ...(typeof body.atSeq === 'number' ? { atSeq: body.atSeq } : {}),
+        ...(typeof body.allowMigration === 'boolean' ? { allowMigration: body.allowMigration } : {}),
+      }),
+    'POST /session/rename': async (_url, body) =>
+      ctx.sessionController.rename({ sessionId: sessionIdOf(body.sessionId), title: String(body.title ?? '') }),
+    'POST /session/select-model': async (_url, body) =>
+      ctx.sessionController.selectModel({
+        sessionId: sessionIdOf(body.sessionId),
+        provider: String(body.provider ?? ''),
+        model: String(body.model ?? ''),
+        ...(body.reasoningEffort === undefined ? {} : { reasoningEffort: body.reasoningEffort }),
+      }),
+    'GET /session/model-catalog': async () => ctx.sessionController.modelCatalog(),
+    'GET /session/state': async (url, _body, signal) =>
+      ctx.sessionController.state({ sessionId: sessionIdOf(url.searchParams.get('sessionId')) }, signal),
+    'GET /session/events': async (url) => {
+      const sessionId = sessionIdOf(url.searchParams.get('sessionId'))
+      const fromSeq = Number(url.searchParams.get('fromSeq') ?? '0')
+      const limit = Number(url.searchParams.get('limit') ?? '500')
+      const handle = await ctx.sessionPersistence.open(sessionId, 'read')
+      try {
+        const result = await handle.read(Number.isFinite(fromSeq) ? fromSeq : 0, Number.isFinite(limit) ? limit : 500)
+        return { events: result.events, eventState: result.eventState }
+      } finally {
+        await handle.close()
+      }
+    },
+    'GET /session/persistence': async () => ({ sessions: await ctx.sessionPersistence.list() }),
+  }
+
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`)
+    if (!authorized(req, token)) {
+      json(res, 401, { error: { name: 'Unauthorized', message: 'missing or invalid bearer token' } })
+      return
+    }
+
+    if (req.method === 'GET' && url.pathname === '/stream') {
+      const sessionId = url.searchParams.get('sessionId') ?? undefined
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-transform',
+        connection: 'keep-alive',
+      })
+      res.write(': connected\n\n')
+      const subscriber = { res, sessionId }
+      subscribers.add(subscriber)
+      const heartbeat = setInterval(() => {
+        try {
+          res.write(': ping\n\n')
+        } catch {
+          clearInterval(heartbeat)
+          subscribers.delete(subscriber)
+        }
+      }, 15_000)
+      req.on('close', () => {
+        clearInterval(heartbeat)
+        subscribers.delete(subscriber)
+      })
+      return
+    }
+
+    const key = `${req.method} ${url.pathname}`
+    const handler = routes[key]
+    if (!handler) {
+      json(res, 404, { error: { name: 'NotFound', message: `unknown control-plane route: ${key}` } })
+      return
+    }
+
+    void (async () => {
+      try {
+        const body = req.method === 'POST' ? await readBody(req) : {}
+        const controller = new AbortController()
+        req.on('close', () => controller.abort())
+        json(res, 200, await handler(url, body, controller.signal))
+      } catch (error) {
+        const status = statusForError(error)
+        log('request failed', key, String(error?.message ?? error))
+        json(res, status, errorPayload(error))
+      }
+    })()
+  })
+
+  server.listen(requestedPort, host, () => {
+    const address = server.address()
+    const port = typeof address === 'object' && address ? address.port : requestedPort
+    process.stderr.write(HANDSHAKE_PREFIX + JSON.stringify({ url: `http://${host}:${port}`, token }) + '\n')
+    log('listening on', `http://${host}:${port}`)
+  })
+
+  ctx.effect(() => () => {
+    for (const subscriber of subscribers) {
+      try {
+        subscriber.res.end()
+      } catch {}
+    }
+    subscribers.clear()
+    server.close()
+  }, 'octo-runtime.control-plane')
+}

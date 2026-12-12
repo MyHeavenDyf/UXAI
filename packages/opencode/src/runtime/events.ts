@@ -1,0 +1,105 @@
+/** Normalized runtime events produced by the Adapter from DSH session events and live frames. */
+
+export type RuntimeEvent =
+  | { type: "session.status"; sessionId: string; status: "running" | "idle" }
+  | { type: "turn.started"; sessionId: string; seq: number; turn: number }
+  | { type: "turn.ended"; sessionId: string; seq: number; turn: number; reason: unknown }
+  | { type: "step.started"; sessionId: string; seq: number; turn: number; step: number }
+  | { type: "step.ended"; sessionId: string; seq: number; turn: number; step: number }
+  | { type: "message.committed"; sessionId: string; seq: number; role: string; message: unknown }
+  | { type: "tool.called"; sessionId: string; seq: number; callId: string; name: string; arguments: string }
+  | { type: "tool.result"; sessionId: string; seq: number; callId: string; message: unknown }
+  | { type: "session.title"; sessionId: string; seq: number; title: string }
+  | { type: "approval.policy"; sessionId: string; seq: number; policy: string }
+  | { type: "raw"; sessionId: string; seq: number; eventType: string; data: unknown }
+  | { type: "part.delta"; sessionId: string; attemptId: string; revision: number; index: number; chunk: unknown }
+  | { type: "attempt.start"; sessionId: string; attemptId: string; turn: number; step: number }
+  | { type: "attempt.end"; sessionId: string; attemptId: string }
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {}
+}
+
+/**
+ * Map one durable DSH session event (`{ type, seq, time, data }`) into a runtime event.
+ * Unknown event types are preserved as `raw` so no information is lost (event-mapping.md §3).
+ */
+export function fromSessionEvent(sessionId: string, event: unknown): RuntimeEvent {
+  const record = asRecord(event)
+  const seq = typeof record.seq === "number" ? record.seq : -1
+  const data = asRecord(record.data)
+  switch (record.type) {
+    case "turn/start":
+      return { type: "turn.started", sessionId, seq, turn: Number(data.turn ?? 0) }
+    case "turn/end":
+      return { type: "turn.ended", sessionId, seq, turn: Number(data.turn ?? 0), reason: data.reason ?? null }
+    case "step/start":
+      return { type: "step.started", sessionId, seq, turn: Number(data.turn ?? 0), step: Number(data.step ?? 0) }
+    case "step/end":
+      return { type: "step.ended", sessionId, seq, turn: Number(data.turn ?? 0), step: Number(data.step ?? 0) }
+    case "user/message":
+    case "assistant/message":
+    case "developer/message":
+    case "system/message": {
+      const message = asRecord(data.message)
+      return {
+        type: "message.committed",
+        sessionId,
+        seq,
+        role: String(message.role ?? record.type),
+        message: data.message ?? null,
+      }
+    }
+    case "tool/call":
+      return {
+        type: "tool.called",
+        sessionId,
+        seq,
+        callId: String(data.callId ?? ""),
+        name: String(data.name ?? ""),
+        arguments: String(data.arguments ?? ""),
+      }
+    case "tool/result": {
+      const message = asRecord(data.message)
+      return { type: "tool.result", sessionId, seq, callId: String(message.toolCallId ?? data.callId ?? ""), message: data.message ?? null }
+    }
+    case "session/title":
+      return { type: "session.title", sessionId, seq, title: String(data.title ?? "") }
+    case "approval/policy":
+      return { type: "approval.policy", sessionId, seq, policy: String(data.policy ?? "") }
+    default:
+      return { type: "raw", sessionId, seq, eventType: String(record.type ?? "unknown"), data: record.data ?? null }
+  }
+}
+
+/**
+ * Map one live `agent/assistant-stream` frame (control-plane SSE) into a runtime event.
+ * Frames are `{ type: "start" | "chunk" | "end", attemptId, revision, index, chunk? }`.
+ */
+export function fromAssistantStreamFrame(sessionId: string, frame: unknown): RuntimeEvent | undefined {
+  const record = asRecord(frame)
+  const attemptId = String(record.attemptId ?? "")
+  if (record.type === "start") {
+    return { type: "attempt.start", sessionId, attemptId, turn: Number(record.turn ?? 0), step: Number(record.step ?? 0) }
+  }
+  if (record.type === "end") return { type: "attempt.end", sessionId, attemptId }
+  if (record.type === "chunk") {
+    return {
+      type: "part.delta",
+      sessionId,
+      attemptId,
+      revision: Number(record.revision ?? 0),
+      index: Number(record.index ?? 0),
+      chunk: record.chunk ?? null,
+    }
+  }
+  return undefined
+}
+
+export function fromStatusNotification(params: Record<string, unknown>): RuntimeEvent {
+  return {
+    type: "session.status",
+    sessionId: String(params.sessionId ?? ""),
+    status: params.status === "running" ? "running" : "idle",
+  }
+}

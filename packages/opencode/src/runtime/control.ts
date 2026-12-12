@@ -1,0 +1,121 @@
+import type { ControlPlaneHandshake } from "./process"
+
+export class ControlPlaneError extends Error {
+  readonly status: number
+  readonly code: string | undefined
+
+  constructor(message: string, status: number, code?: string) {
+    super(message)
+    this.name = "ControlPlaneError"
+    this.status = status
+    this.code = code
+  }
+}
+
+export type ControlFrame = { event: string; data: unknown }
+
+/** Loopback HTTP client for the `@octo-agent-ai/dsh-runtime-plugin` control plane. */
+export class ControlPlane {
+  constructor(private readonly handshake: ControlPlaneHandshake) {}
+
+  private headers(extra?: Record<string, string>) {
+    return {
+      authorization: `Bearer ${this.handshake.token}`,
+      "content-type": "application/json",
+      ...extra,
+    }
+  }
+
+  async request<T = unknown>(method: "GET" | "POST", route: string, body?: unknown): Promise<T> {
+    const response = await fetch(this.handshake.url + route, {
+      method,
+      headers: this.headers(),
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    })
+    const text = await response.text()
+    const parsed = text.length > 0 ? (JSON.parse(text) as unknown) : null
+    if (!response.ok) {
+      const error = (parsed as { error?: { message?: string; code?: string } } | null)?.error
+      throw new ControlPlaneError(error?.message ?? `control-plane ${method} ${route} failed`, response.status, error?.code)
+    }
+    return parsed as T
+  }
+
+  health() {
+    return this.request<{ ok: boolean; pid: number; node: string; uptimeMs: number }>("GET", "/health")
+  }
+
+  listSessions(cursor?: string) {
+    return this.request<{ items: unknown[] }>("GET", `/session/list${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`)
+  }
+
+  cancel(sessionId: string) {
+    return this.request<{ accepted: true }>("POST", "/session/cancel", { sessionId })
+  }
+
+  fork(sessionId: string, atSeq?: number) {
+    return this.request<{ sessionId: string }>("POST", "/session/fork", { sessionId, ...(atSeq === undefined ? {} : { atSeq }) })
+  }
+
+  rename(sessionId: string, title: string) {
+    return this.request("POST", "/session/rename", { sessionId, title })
+  }
+
+  selectModel(sessionId: string, provider: string, model: string, reasoningEffort?: string) {
+    return this.request("POST", "/session/select-model", { sessionId, provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) })
+  }
+
+  modelCatalog() {
+    return this.request("GET", "/session/model-catalog")
+  }
+
+  state(sessionId: string) {
+    return this.request<{ cursor: number; active: boolean; running: boolean; queue: unknown[]; pendingInput: unknown[] }>(
+      "GET",
+      `/session/state?sessionId=${encodeURIComponent(sessionId)}`,
+    )
+  }
+
+  events(sessionId: string, fromSeq = 0, limit = 500) {
+    return this.request<{ events: unknown[]; eventState: unknown }>(
+      "GET",
+      `/session/events?sessionId=${encodeURIComponent(sessionId)}&fromSeq=${fromSeq}&limit=${limit}`,
+    )
+  }
+
+  persistence() {
+    return this.request<{ sessions: unknown[] }>("GET", "/session/persistence")
+  }
+
+  /**
+   * Subscribe to the live control-plane stream (`agent/assistant-stream` frames).
+   * The SDK wire protocol carries committed events only, so live token deltas
+   * come from here (risk R-42).
+   */
+  async *stream(signal?: AbortSignal, sessionId?: string): AsyncGenerator<ControlFrame> {
+    const response = await fetch(
+      this.handshake.url + "/stream" + (sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ""),
+      { headers: { authorization: `Bearer ${this.handshake.token}` }, signal },
+    )
+    if (!response.ok || !response.body) throw new ControlPlaneError(`control-plane stream failed`, response.status)
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ""
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) return
+      buffer += decoder.decode(value, { stream: true })
+      let index = buffer.indexOf("\n\n")
+      while (index >= 0) {
+        const raw = buffer.slice(0, index)
+        buffer = buffer.slice(index + 2)
+        index = buffer.indexOf("\n\n")
+        if (raw.startsWith(":")) continue
+        const eventLine = raw.split("\n").find((line) => line.startsWith("event: "))
+        const dataLine = raw.split("\n").find((line) => line.startsWith("data: "))
+        if (!eventLine || !dataLine) continue
+        yield { event: eventLine.slice("event: ".length), data: JSON.parse(dataLine.slice("data: ".length)) }
+      }
+    }
+  }
+}
