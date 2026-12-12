@@ -230,6 +230,44 @@
 - 证据：`~/dsh-spikes/S2/{s2-probe.mjs,read-log.mjs,run/s2.json}`；DSH 源码 `packages/session/session-persistence-jsonl/src/index.ts:1264-1465`（原子发布 / append+fsync / rollback / repair）、`packages/session/session-checkpoint-policy/src/index.ts:26-60`、`packages/core/session/src/repair.ts:53-120`、`packages/core/session/src/{types.ts:435,fork.ts:24,index.ts:716-731}`、`docs/subsystems/persistence.md`；`SPIKES.md`「S2 结论」。
 - 状态：已定（阶段 1 自主确认，2026-12-12）。
 
+### D-009 模型适配：自建 `octo-model` 插件（AI SDK v6 → DSH `LlmAdapter`）
+
+- 背景：DSH 官方只有 `llm-deepseek` / `llm-pi-ai` 适配器；OctoAgent 现有 `provider/provider.ts`（2629 行）+ `transform.ts`（1369 行）+ 24 个 `BUNDLED_PROVIDERS`；且本 fork 的模型目录**已离线化**（构建期快照只含 1 个 provider `w3`，R-05/R-20）。S3 用假适配器验证了 `LlmAdapter` 契约。
+- 候选：
+  - (a) 用 `llm-pi-ai` 覆盖全部 provider；
+  - (b) **自建 `octo-model` 插件**：把现有 AI SDK v6 provider 层桥接到 `LlmAdapter`；
+  - (c) fork DSH 的 `llm-deepseek` 并扩展。
+- 结论：**(b)**。
+- 理由：
+  - `ctx.llm.registerAdapter(providers, adapter)` 是官方扩展点，**不需要 fork**（D-003）；S3 实测**鸭子类型即可注册**（无 `instanceof` 校验），`stream()` 是唯一抽象方法。
+  - 假适配器已跑通完整 turn（文本 + usage + `turn/end{completed}`）与工具路径（`tool/call` / `tool/result`），证明契约可满足。
+  - 模型目录必须自建（离线化），正好由 `octo-model` 的 `listModels` / `resolveModel` 承担；`inputModalities` 直接决定附件图片能力（`supportsAcpImagePrompts`）。
+  - (a) 需要把 24 个 provider 的语义塞进 pi-ai 的抽象，语义损耗与调试成本高；(c) 违反「默认不 fork」。
+- 影响：
+  - `octo-model` 必须实现：`providerInfo`（id 必须等于 provider、name 非空）、`listModels`、`resolveModel`（`context.contextWindow` / `inputModalities` / `reasoning` / `defaultMaxTokens` / `systemPromptUpdate` / `toolUpdate`）、`prepareCall`、**`stream`**（`StreamChunk`：`block-start` / `text-delta` / `reasoning-delta` / `tool-call-delta` / `block-end` / `usage` / `finish`），并遵守 `options.signal`。
+  - **每个 provider HTTP 请求必须带 `attributionHeaders()`**。
+  - `finish.reason` 必须正确映射（`stop` / `tool-calls` / `max-tokens` / `aborted` / `error`）——假适配器每轮返回 tool-call 会导致**无限 turn**（实测 `session/wait` 超时）。
+  - 保留 `BUNDLED_PROVIDERS` 与 `ProviderTransform` 的可激活能力（**不得缩小范围**）；适配层需覆盖「快照内 provider（`w3`）+ config/插件来源」。
+  - 假适配器同时解锁无凭据的 TTFT / 工具延迟 / 压缩 / 取消测试（`TEST_PLAN.md` §1 要求）。
+- 复审条件：AI SDK v6 的 `fullStream` 无法无损映射到 `StreamChunk`（如 reasoning/tool-call 增量或 prompt cache 口径）；DSH 升级改变 `LlmAdapter` 契约。
+- 证据：`~/dsh-spikes/S1/b/octo-fake-llm/index.js`；`~/dsh-spikes/S1/b/probe-s3.json`；`~/dsh-spikes/S1/a/s6-raw.mjs`；DSH 源码 `packages/llm/llm/src/index.ts:223-470`、`packages/llm/llm/src/types.ts:496-508`；`docs/cookbook/adding-an-llm-adapter.md`；`SPIKES.md`「S3 结论」。
+- 状态：已定（阶段 1 自主确认，2026-12-12）。
+
+### D-013 取消 / 中断：使用 `sessionController.cancel`，冷 session 与子 session 走降级
+
+- 背景：SDK 协议无 cancel（S1-A）；S1-B 证明 controller 层有 cancel；S6 实测其语义。
+- 候选：(a) 只能放弃一轮 / `close()` 杀进程；(b) `ctx.sessionController.cancel`；(c) 受控 patch 协议加 cancel。
+- 结论：**(b)**，并明确降级语义：
+  - 正常路径：`octo-runtime` 插件暴露 `cancel` → `ctx.sessionController.cancel({ sessionId })`；实测返回 `{"accepted":true}`，慢速模型流被中断，**已提交的部分输出保留**，`turn/end` 的 `reason = {"kind":"aborted","reason":{"kind":"user"}}`，会话回到 `idle` 且**保留 inbox**（`keepInbox: true`）→ 可继续对话。
+  - **冷 session（未 attach）**：抛 `session/not-found (not attached)` → 产品侧先 attach 再取消，或直接返回「当前无进行中的任务」；不得静默成功。
+  - **subagent 子 session**：controller 拒绝（`apiSessionSubagentOwnershipError`）→ 走 `subagents/interruptByUser`。
+  - 取消**不是回滚**：工具副作用与已提交输出保留；未完成工具由 `repair` 语义标记 `TOOL_OUTCOME_UNKNOWN`，模型侧文案要求「不要盲目重试」。
+- 理由：唯一能在不 fork 的前提下获得真实会话级取消的路径，且语义（保留 inbox、提交部分输出、标记 aborted/user）符合现有产品「取消后仍可继续对话」的预期。
+- 影响：Adapter 必须把「取消中 / 已取消 / 部分输出已提交」映射为产品层事件；渲染层需要能显示被中断的 turn；`octo-runtime` 需要 attach 语义（何时 attach、冷 session 如何提示）。
+- 复审条件：DSH 改变 `cancel` 的 `keepInbox` 语义或对未 attach session 的行为；产品要求「取消即回滚」（当前不支持，需 ADR）。
+- 证据：`~/dsh-spikes/S1/a/s6-raw.mjs` 输出（`sessionController.cancel -> {"accepted":true}`、`turn/end{aborted,user}`、部分文本 14 字符）；`packages/api/session-controller/src/commands.ts:519-541`；`packages/subagent/subagent/src/index.ts:503`；`SPIKES.md`「S6 结论」。
+- 状态：已定（阶段 1 自主确认，2026-12-12）。
+
 ---
 
 ## 待决策
@@ -237,11 +275,9 @@
 | 编号 | 决策 | 依赖 | 期限 |
 |---|---|---|---|
 | D-006 | in-tree v2 事件模型（`src/v2/session-event.ts` 等）去留与废弃路径 | 阶段 0 盘点 | 阶段 2 |
-| D-009 | 模型适配方案（AI SDK v6 桥接 / pi-ai） | S3 | 阶段 3 |
 | D-010 | 压缩生产实现（octo `CompactionEngine` provider 包装现有逻辑） | S4 | 阶段 5 |
 | D-011 | DSH runtime 分发方式与 `dshHome` 布局 | S5 | 阶段 8 |
 | D-012 | 是否停止跟进 OpenCode 上游（当前无 upstream remote，fork 基线 `6ff833a22` ≈ v1.14.41，上游已到 v1.18.31） | 阶段 4 后 | 阶段 4 |
-| D-013 | 取消/中断降级方案与用户可见行为 | S1、S6 | 阶段 2 |
 | D-014 | 审批持久规则与跨重启恢复方案 | S1、S6 | 阶段 6 |
 | D-015 | MCP OAuth 实现路径 | S1 | 阶段 6 |
 | D-016 | 跨进程 Task Registry 与 DSH goal / team / jobs 的边界 | 阶段 7 | 阶段 7 |

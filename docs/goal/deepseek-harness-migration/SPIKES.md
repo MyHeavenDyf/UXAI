@@ -568,6 +568,69 @@ console.log(result.sessionId, result.finalResponse, result.finishReason)
 
 ---
 
+## S3 结论（2026-12-12，阶段 1）
+
+- DSH 版本 / commit：同 S1
+- 结论：**Pass —— `LlmAdapter` 契约可用「鸭子类型」注册，自建适配器可行（已用假适配器跑通完整 turn）**
+- 关键证据：
+  - 假适配器插件 `~/dsh-spikes/S1/b/octo-fake-llm/index.js`（纯 ESM，`inject = ['llm','sessionController']`，`ctx.llm.registerAdapter(['octo-fake'], adapter)`）
+  - 探针 `~/dsh-spikes/S1/a/s3-probe.mjs` → `~/dsh-spikes/S1/b/probe-s3.json`；原始 S6 探针 `~/dsh-spikes/S1/a/s6-raw.mjs`
+
+### S3-1 适配器契约（实测）
+
+- 注册**不需要** `instanceof LlmAdapter`（`packages/llm/llm/src/index.ts:409-470` 只调用 `providerInfo` / `providerRetryPolicy` 等方法）；必须实现：
+  - `providerInfo(provider) → {id, name}`（`id` 必须等于 provider，`name` 非空，否则 `INVALID_ADAPTER`）；
+  - `listModels(provider)`（目录驱动入口需要；返回空数组时 GUI 无可选模型）；
+  - `resolveModel(provider, model, signal) → LlmResolvedModelInfo`（可带 `context.contextWindow`、`inputModalities`、`reasoning`、`defaultMaxTokens`、`systemPromptUpdate`、`toolUpdate`）；
+  - `prepareCall(provider, model, signal) → {model, stream}`；
+  - **`stream(options) → AsyncIterable<StreamChunk>`（唯一抽象方法）**，必须遵守 `options.signal`；
+  - 可选 `providerRetryPolicy` / `imageRequestPricing` / `imageRequestTarget`。
+- `StreamChunk` 联合（`packages/llm/llm/src/types.ts:496-508`）：`block-start{index, blockType}` / `text-delta{index, text}` / `reasoning-delta{index, text}` / `tool-call-delta{index, id, name?, argumentsDelta}` / `block-end{index, block}` / `usage{usage}` / `finish{reason, replayState?}`；`FinishReason` = `stop | tool-calls | max-tokens | aborted{failure} | error{failure}`。
+- **实测结果（s3-text）**：完整 turn 成功——`assistant/message`（`content:[{type:'text',text:'OK from fake adapter'}]`，`source:{kind:'model',provider:'octo-fake',model:'fake-1'}`，`usage:{inputTokens:10,outputTokens:20,totalTokens:30}`）→ `step/end` → `turn/end{reason:{kind:'completed'}}`，`session.status` `running → idle`，`session/wait` resolve。
+- **实测结果（s3-tool）**：`tool/call{turn,step,callId,name,arguments}` → `tool/result{message:{role:'tool',source:{kind:'tool',callId},toolCallId,content,isError}}` 正常产生；工具真实执行（`working_directory` 返回工作区路径）。假适配器每轮都返回同一 tool call，因此会**无限循环**（`session/wait` 30s 超时）——这本身说明 **turn 结束由模型是否返回非 tool-calls 决定**，Adapter 必须正确映射 `finish.reason`。
+- 适配器收到的 `GenerateOptions`（stderr 记录）：`provider/model/reasoningEffort/temperature/maxTokens/system/messages(roles)/tools(names)/signal`；loop 构建的请求**首条为 system role**，工具 schema 完整传入（30 个工具）。
+- **每个 provider HTTP 请求必须带 `attributionHeaders()`**（`LlmAdapter` 文档注释）→ 桥接 AI SDK 时需在 fetch 层注入。
+
+### S3-2 对 OctoAgent 的含义
+
+- 现有 `provider/provider.ts`（2629 行）+ `transform.ts`（1369 行）+ 24 个 `BUNDLED_PROVIDERS` 需要被桥接到 `StreamChunk` 语义；**模型目录必须自建**（本 fork 已离线化，构建期快照只含 `w3`，R-05/R-20）。
+- `inputModalities` 直接决定 ACP/附件图片能力（`supportsAcpImagePrompts` 读 `llm.resolveModelInfo`）→ 桥接层必须正确声明模态。
+- 假适配器证明：**无凭据也能跑完整 turn**，因此阶段 3/9 的 TTFT、工具延迟、压缩、取消测试都可以用 replay/fake 适配器复现（满足 `TEST_PLAN.md` §1 的要求）。
+
+- 未解决项：AI SDK v6 `fullStream` → `StreamChunk` 的完整映射（reasoning、tool-call 增量、usage 口径、prompt cache 字段）；`replayState` 的语义；`toolHistory` / `toolUpdate`（渐进披露）。
+- 后续动作：阶段 3 实现 `octo-model` 插件（D-009）。
+- 对 No-Go 判据的影响：**判据 4（模型生态）不成立**——适配器是官方扩展点且已实测可注册可流式。
+
+---
+
+## S6 结论（2026-12-12，阶段 1）
+
+- 结论：**Pass —— 会话级取消在 controller 层可用，语义清晰**
+- 关键证据：`~/dsh-spikes/S1/a/s6-raw.mjs`（原始 stdio 客户端 + 假适配器慢速流 + 插件内 `ctx.sessionController.cancel`）
+
+### S6-1 实测
+
+| 项 | 结果 |
+|---|---|
+| 触发 | 插件在**第一次模型流开始后 1200 ms** 调用 `ctx.sessionController.cancel({ sessionId })` |
+| 返回 | `[octo-fake] sessionController.cancel -> {"accepted":true}` |
+| 效果 | 慢速流（400 字符 / 2 字符每片 / 150 ms）被中断；提交了**部分输出**（`assistant/message` 内容为 14 个字符）；随后 `step/end` → `turn/end`，`reason = {"kind":"aborted","reason":{"kind":"user"}}` |
+| 会话状态 | `session.status` `running → idle`；会话仍可继续对话 |
+| inbox | `cancel` 使用 `keepInbox: true`（`commands.ts:538`）→ **排队中的用户消息不会被丢弃** |
+
+### S6-2 约束（源码 + 实测）
+
+- **冷 session 不可取消**：`ctx.agents.get(sessionId) === undefined` → 抛 `RemoteError('session/not-found', 'session "…" not found (not attached)')`。
+- **subagent 子 session 被拒绝**：`hasApiSessionSubagentOwner` → `apiSessionSubagentOwnershipError`；子 session 必须走 `subagents/interruptByUser`（`packages/subagent/subagent/src/index.ts:503`）。
+- **SDK 协议无 cancel**（S1-A）→ 必须由 `octo-runtime` 插件暴露。
+- 取消**不是**回滚：已提交的部分输出与工具副作用保留；未完成的工具调用由 `repair` 语义处理（`TOOL_OUTCOME_UNKNOWN`）。
+
+- 未解决项：取消与「审批等待中」「压缩中」「子 agent 运行中」的交互；取消后的重试语义（是否允许自动重试）。
+- 后续动作：阶段 2 在 `octo-runtime` 暴露 `cancel`；产品侧定义冷 session 与子 session 的用户可见行为（D-013）。
+- 对 No-Go 判据的影响：**判据 2 不成立**（与 S1-B 一致）。
+
+---
+
 ## 汇总门禁表（阶段 1 出口）
 
 | Spike | 结论 | 对 No-Go 判据的影响 | 后续动作 |
