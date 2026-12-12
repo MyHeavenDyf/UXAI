@@ -1,0 +1,93 @@
+# 进度
+
+**更新时间：** 2026-12-12（阶段 0 完成，已提交；阶段 1 开始）
+**当前阶段：** 阶段 1（可行性验证与集成形态）
+**当前分支：** `exp/harness-base-switch`
+**基线提交：** `ea7f75d0a`（= `origin/dev`；工作区对 tracked 文件**零改动**，仅新增 `docs/goal/`）
+**DSH 版本：** `@deepseek-ai/dsh@0.2.2-rc.5` / tag `dsh-v0.2.2-rc.5` / commit `9c2670d3bce5275e0d1610272958121af87787bb`（D-018 已锁定）
+**验证主机：** macOS `Darwin 25.6.0` **x86_64**（Intel i7-10700K，16 核 / 32 GiB），非 arm64、非 Windows（R-33）
+
+## 阶段状态
+
+| 阶段 | 状态 | 结论 / 备注 |
+|---|---|---|
+| 0 代码审计与基线 | **已完成（自主评审通过）** | 交付物齐备（架构图、依赖图、定制点、能力映射、回归清单、性能基线、风险清单）；测试 3383 用例/142 既有失败；构建 7/9（两处既有缺陷）；性能基线（进程级）已测 |
+| 1 可行性验证与集成形态 | 进行中 | S1 方案 A 探针脚本就绪（`~/dsh-spikes/S1/a/s1-a-probe.mjs`）；方案 B 的 `--dump-config` 预跑已完成（`sdk` profile 满足 controller 的 13 个硬依赖）；S2–S6 待跑；ADR 与 No-Go 待填 |
+| 2 契约层与 Runtime Adapter | 未开始 | 含 D-005 分期的「历史读取契约容错」4 项、R-30 双后端契约一致性测试、R-35 SDK 重新生成 |
+| 3 模型、工具与上下文 | 未开始 | |
+| 4 Session、Persistence 与历史迁移 | 未开始 | 含 D-005 分期的「读取宽容化 + v2 错误隔离」与附件资产层 |
+| 5 Context、Compaction 与 Memory | 未开始 | |
+| 6 Skill、MCP、插件与安全 | 未开始 | |
+| 7 多 Agent 与长程任务 | 未开始 | |
+| 8 产品层全面接入 | 未开始 | |
+| 9 测试、性能与发布验收 | 未开始 | 含 `publish.yml` 仓库名 gating 修复（行 36/73/117/216）、按发布链路顺序构建（R-36） |
+
+## 本阶段子任务（阶段 0）
+
+| # | 子任务 | 状态 |
+|---|---|---|
+| 0.1 | 复核 DSH 事实基线（npm + tarball 源码 + git tag） | 已完成（D-018/D-019/D-020） |
+| 0.2 | 锁定 DSH 版本与 commit | 已完成（D-018） |
+| 0.3 | 梳理 Agent Runtime 完整调用链（代码级证据） | 已完成（`PHASE0_REPORT.md` §3.2） |
+| 0.4 | 模块归属与耦合点 | 已完成（§3.3、§3.4、§3.5） |
+| 0.5 | 持久化数据结构与迁移目录 | 已完成（§4） |
+| 0.6 | 可重复测试基线（各包目录内运行） | **已完成**：opencode 分块 267/267 文件（3383 用例 / 142 失败）；core 207/2、core CI 子集 42/0、ui 32/0、app 328+14+315/0、desktop 205/0 |
+| 0.7 | 功能迁移清单 | 已完成（§7） |
+| 0.8 | 性能基线 | **已完成（进程级）**：5 次隔离冷启动（冷启动中位数 5531 ms、ready RSS ≈457 MiB、请求后 RSS 791–1181 MiB、`/session` 12.2 ms、SSE 首字节 14.5 ms）；TTFT/吞吐/工具延迟/并发/8h 内存因无 provider 凭据**未执行**（§6.2） |
+| 0.9 | 风险清单更新 | 已完成（R-18…R-36） |
+| 0.10 | 阶段 0 报告 | **已完成**（§1–§9 全部填充） |
+| 0.11 | D-005 附件资产改造是否并入本分支 | **已决策**（D-005：只并入读取容错最小修复，资产层放阶段 4） |
+| 0.12 | 构建基线 | **已完成**：typecheck 12/12；`turbo build --continue` 7/9（console-app 缺 mp4、desktop 因任务顺序竞争）；desktop 单独顺序构建 exit 0（§5.4） |
+
+## 已完成事项
+
+- 创建基线分支 `exp/harness-base-switch`（基于 `origin/dev` @ `ea7f75d0a`）。
+- 完成 DSH 底座事实调研与本仓库现状盘点。
+- 产出任务书 V1.0；V1.1 原文缺失，按 D-017 处理。
+- 建立本任务文档骨架与阶段 1 spike 任务卡（`SPIKES.md`），并按 D-020/D-021 修正 S1/S2/S4 检查项。
+- **阶段 0（本次）**：DSH 版本锁定（D-018）、npm dist-tag 陷阱（D-019）、协议事实偏差（D-020）、DSH 源码级偏差与集成约束（D-021）、任务书 V1.1 缺失处理（D-017）、产品层契约不变确认（D-004）、四份代码审计、`bun turbo typecheck` 基线（12/12 包通过）、S1 spike 依赖安装验证（pnpm 11.28.5 成功、npm 失败）、**D-005 决策**（含「历史消息 400」缺陷的代码级根因复核）。
+- 修正文档中的两处事实表述：`dshBin` 启动选项**存在**且 client 与 `@deepseek-ai/dsh` 要求**版本字符串完全相等**（此前「无 bundled-runtime resolution」措辞易被误读为无 `dshBin`）；协议方法数与 server→client 请求类型按 `protocol-0.2.2-rc.5-types.d.ts` 逐条对齐。
+
+## 未完成事项
+
+- 阶段 0 提交（`feat(harness): 阶段 0 — 代码审计与基线`）。
+- 阶段 1：S1 方案 A 探针实跑、S1 方案 B 实跑（controller 注入后能否启动）、S2–S6、ADR 与 No-Go 评估。
+
+## 代码变更
+
+- 无代码变更。`git diff origin/dev` 为空；工作区仅有未跟踪的 `docs/goal/`（按 **D-022** 只提交本任务产出，保留用户既有的 `docs/goal/统一附件资产管理与历史数据兼容改造.md` 为未跟踪）。
+
+## 测试结果
+
+- `bun turbo typecheck`（仓库根，12 个包）：**12 successful / 12 total，exit 0**（`~/dsh-spikes/baseline/turbo-typecheck.log`）。
+- `packages/opencode` `bun typecheck`：无错误输出（`~/dsh-spikes/baseline/opencode-typecheck.log`）。
+- `packages/opencode` 单进程全量 `bun test`：**SIGABRT（exit 134）**，31/267 文件后中止，无汇总（R-26）。
+- `packages/opencode` **分块基线（267/267 文件，3383 用例，142 失败，0 error）**：失败分类 A 模型目录离线 46 / B 宿主机配置 11 / C 双后端契约漂移 15 / D 测试隔离缺陷 20 / E fork 行为漂移 15 / F 时序敏感 10 / G 其它 25。汇总：`~/dsh-spikes/baseline/chunks/aggregate.md`。
+- 其他包：core 全量 207/2 失败、core CI 子集 42/0、ui 32/0、app `test:ci` 328/0、voice 14/0、studio 315/0、desktop 205/0（`~/dsh-spikes/baseline/other/summary.tsv`）。
+- 全部失败均为 `origin/dev@ea7f75d0a` 既有失败（本分支对 tracked 文件零改动）。
+- 构建基线：typecheck 12/12；`turbo build --continue` **7/9**（失败：console-app 缺 `opencode-min.mp4`、desktop 因 `turbo.json` `build.dependsOn: []` 与 `opencode#build` 的 `rm -rf dist` 竞争）；**desktop 单独顺序构建 exit 0**（§5.4、R-34/R-36）。SDK 生成物与 schema 不同步（缺 `memory.batch_tokens`），已还原（R-35）。
+- 性能基线（`~/dsh-spikes/baseline/perf/results.tsv`，darwin-x64，5 次隔离冷启动）：冷启动 min 3546 / 中位 **5531** / max 5654 ms；ready RSS 中位 457 MiB；请求后 RSS 791–1181 MiB；`GET /session` 中位 12.2 ms；SSE 首字节中位 14.5 ms；空库 `opencode.db` 4 096 B + WAL ≈404 KB。TTFT/吞吐/工具延迟/并发/8h 内存**未执行**。
+
+## 遇到的问题 / 修复情况
+
+- `npm install` DSH 依赖失败（ERESOLVE）→ 改用 `corepack pnpm@11.28.5 install --ignore-scripts` 成功（599 包）。登记为 R-22。
+- 任务书 V1.1 原文缺失 → D-017 决定以「V1.0 + 迁移文档包」为规范基线。
+- 基线脚本缺陷：第一版 `run-chunks.sh` 的根目录块传入 `test`（会单进程重跑全量并再次 SIGABRT）→ 中止该脚本，改为 `run-chunks2.sh` 按路径显式传入根目录测试文件。
+- 单进程全量与分块结果不一致（如 `test/file/watcher.test.ts` 全量 1 失败 / 分块 5 失败）→ 记录为时序敏感/不稳定用例，阶段 9 需单独 triage。
+- `control-plane`/`prompt` 的 20 个 ENOENT 失败 → 用单文件复现 + 临时插桩定位为**测试隔离缺陷**（临时目录删除后后台 fiber 仍以其为 `cwd`）；插桩与临时文件已全部还原，`git status` 仅剩 `?? docs/goal/`（R-32）。
+- `perf.sh` 第一版在 zsh `set -u` 下因单条 `local a=… b=$a` 报 `parameter not set`、且 `pkill` 清理不可靠导致挂起 → 重写为「启动前校验端口空闲 + 按监听 pid 确定性回收」，重跑得到干净数据。
+- `turbo build` 副作用修改了 tracked 文件 `packages/sdk/js/src/v2/gen/types.gen.ts` → 已 `git checkout` 还原，并把「生成物与 schema 不同步」登记为 R-35。
+
+## 下一阶段任务（阶段 1）
+
+1. 执行 S1 方案 A 探针（`~/dsh-spikes/S1/a/s1-a-probe.mjs`）：握手、8 方法协议面、未知方法（含 `session/cancel`）、`session/wait`/`resume` 对未知 session 的行为、working-directory 惰性创建、`session/prompt` 入队回执、附件 persist-before-event、事件 `seq` 与是否含 base64、无凭据失败形态、`close()` 阶梯。
+2. S1 方案 B：以 `sdk` 为模板播种 profile（`--from-default-profile sdk`）+ `insert` `session-controller` / `workspace-controller`（草案 `~/dsh-spikes/S1/b/octo-controllers.cordis.yml`），实跑验证能否无 Web 应用启动、controller 是否 pending、`@Remote` 的 `cancel` / `list` / `fork` / `events` / `follow` 与进程内 `TypertGatewayService.invoke` 是否可用。
+3. S2–S5 并行（持久化 / 模型适配 / 压缩 / Electron 打包），S6 依赖 S1；S5 必须写明 ARM64 与 Windows 只能靠 CI/专用机器（R-33）。
+4. 填 `INTEGRATION_ADR.md` C1–C8 矩阵与评估维度，逐条评估附录 C 五条 No-Go 判据，**自主评审**并记录。
+
+## Git 状态
+
+```text
+## exp/harness-base-switch...origin/dev
+?? docs/goal/
+```

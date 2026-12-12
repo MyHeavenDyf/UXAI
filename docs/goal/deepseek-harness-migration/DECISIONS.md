@@ -1,0 +1,203 @@
+# 决策日志
+
+格式：**背景 / 候选 / 结论 / 影响 / 复审条件**。状态：`已定` / `待决策` / `已推翻`。
+
+---
+
+## 已定
+
+### D-001 基线分支
+
+- 背景：需要在不影响 `dev` 的前提下开展长程改造。
+- 结论：使用 `exp/harness-base-switch`，基于 `origin/dev` @ `ea7f75d0a`。
+- 影响：任务书 V1.0 建议的 `feat/deepseek-harness-runtime-migration` 不再使用。
+- 复审条件：无。
+
+### D-002 采用任务书 V1.1
+
+- 背景：V1.0 隐含「DSH 可作为稳定 SDK 嵌入」的前提未经验证；现状盘点、契约、度量、工程管理不足。
+- 结论：以 V1.1 为准，V1.0 保留作历史参考。
+- 影响：阶段 1 增加 spike 与 No-Go 门禁；阶段 8 增加 Studio 中立化；多处「建设」改为「映射 + 补缺」。
+- 复审条件：阶段 1 结论可能推翻部分范围。
+
+### D-003 默认不 Fork DSH
+
+- 背景：DSH 处于 developer preview，破坏性变更预期明确。
+- 结论：扩展顺序为 patch 文件（profile 组合）→ 自建插件 → 上游 PR → 受控 patch（需 ADR 批准）。禁止无记录地长期维护改动过的 DSH 核心源码。
+- 影响：任何 patch 必须记录原因、影响面、升级合并责任、移除条件。
+- 复审条件：阶段 1 若判定必须 patch 才能满足关键能力，需新决策记录并经人工评审。
+
+### D-004 产品层契约保持不变
+
+- 背景：渲染层 `packages/app/octoapp` 有 110 处 `@opencode-ai/sdk/v2/client` + 32 处 `/v2` 导入，事件扇出由生成 `Event` union 驱动；server 约 20k 行。
+- 候选：(a) 保持 HTTP + SSE + 生成 SDK 契约，Runtime Adapter 置于其后；(b) 新建统一 IPC Runtime Contract 并改造渲染层。
+- 结论：(a)。SDK 重新生成仍走 `packages/sdk/js/script/build.ts`。
+- 理由：渲染层事件 reducer 与 part 分类是硬编码契约，重写风险远高于适配；Adapter 可以合成/映射缺失事件。
+- 影响：阶段 8 为「适配」而非「重写」；Studio board 的裸 fetch 契约与 `studio-session-data.ts` 镜像 store 需单独收敛。
+- 复审条件：阶段 2 若发现契约无法兼容（例如事件语义冲突），需重新决策并评估渲染层改造范围。
+- 证据：`docs/goal/deepseek-harness-migration/PHASE0_REPORT.md` §3（耦合点清单）；`packages/sdk/js/script/build.ts`（54 行，Effect HttpApi → openapi.json → `@hey-api/openapi-ts`）。
+- 状态：已定（阶段 0 自主确认，2026-12-12）。
+
+### D-017 任务书 V1.1 文件缺失时的规范基线
+
+- 背景：`README.md` / `EXECUTION_PROMPT.md` / `DECISIONS.md` 均引用 `docs/goal/OctoAgent 基于 DeepSeek Harness 的底座切换长程开发任务书 V1.1.md`，但仓库中只存在 **V1.0**（`docs/goal/OctoAgent 基于 DeepSeek Harness 的底座切换长程开发任务书.md`，1478 行，标题写明「版本：V1.0」）。全仓检索 `附录 C` / `13.3` 仅命中迁移文档包（`SPIKES.md`、`INTEGRATION_ADR.md`、`EXECUTION_PROMPT.md`、`README.md`），未命中任何任务书正文。
+- 候选：(a) 停下等待补充 V1.1；(b) 以 V1.0 正文 + 迁移文档包中已落地的 V1.1 派生内容（阶段划分、S1–S6 spike 卡、C1–C8 能力清单、附录 C 五条 No-Go 判据、13.3 人工决策清单）作为规范基线，并在所有引用处标注来源。
+- 结论：(b)。
+- 理由：V1.1 相对 V1.0 的增量内容已经以结构化形式落在 `SPIKES.md`（S1–S6）、`INTEGRATION_ADR.md`（附录 C 五条判据 + 四方案）、`EXECUTION_PROMPT.md`（13.3 决策清单、阶段要点）中，足以执行；缺失的只是散文正文。等待补充会违反「禁止提问/不得因困难而停」。
+- 影响：所有阶段验收以「V1.0 正文 + 迁移文档包」为准；附录 C 判据以 `INTEGRATION_ADR.md` 的五条为准；13.3 决策清单以 `EXECUTION_PROMPT.md` §1 为准。若后续补入 V1.1 原文，需做一次差异复核（尤其第 9 章性能数值与第 12 章 patch 边界）。
+- 复审条件：V1.1 原文出现时。
+- 证据：`ls docs/goal/`（仅 2 个 md + 1 个目录）；`grep -rl "附录 C" --include="*.md" .` 输出仅 3 个迁移文档；`docs/goal/OctoAgent 基于 DeepSeek Harness 的底座切换长程开发任务书.md:3` 「**版本：** V1.0」。
+
+### D-018 锁定 DSH 版本
+
+- 背景：阶段 0 要求锁定 DSH 版本（npm 版本 + commit），所有 spike 与实现必须使用同一版本。
+- 候选：(a) npm `latest` = `0.2.2-rc.5`；(b) npm `alpha` = `0.3.0-alpha.1`（= 仓库 master HEAD）；(c) 旧 `0.2.1-rc.5`。
+- 结论：锁定 **`@deepseek-ai/dsh@0.2.2-rc.5`**，对应 git tag `dsh-v0.2.2-rc.5` = commit `9c2670d3bce5275e0d1610272958121af87787bb`。
+- 理由：`latest` 与 `next` dist-tag 均指向 `0.2.2-rc.5`，是官方当前推荐版本；`0.3.0-alpha.1` 为 alpha，破坏性变更风险更高且未进入 `latest`；DSH 仍处 developer preview，锁版本是 R-01 的唯一有效缓解。
+- 影响：所有 spike、Adapter、插件、随包 runtime 必须固定 `0.2.2-rc.5`；升级必须走「升级窗口 + 回归门禁」，并重跑受影响的 spike。
+- 复审条件：出现 P0 级缺陷只能在更高版本修复，或阶段 1 结论要求更高版本能力（如 C1 取消在更新版本中已提供）。
+- 证据（2026-12-12 实测）：
+  - `npm view @deepseek-ai/dsh version engines license dist-tags --json` → `{"version":"0.2.2-rc.5","engines":{"node":">=24.9.0"},"license":"MIT","dist-tags":{"latest":"0.2.2-rc.5","next":"0.2.2-rc.5","alpha":"0.3.0-alpha.1"}}`（`~/dsh-spikes/phase0/evidence/npm-dsh.json`）。
+  - `git ls-remote --tags https://github.com/deepseek-ai/deepseek-harness.git` → `9c2670d3bce5275e0d1610272958121af87787bb refs/tags/dsh-v0.2.2-rc.5`；master HEAD = `741a7ae1a55f760398cf93ae3fd9dbd97cb07e90`（= tag `dsh-v0.3.0-alpha.1`）。
+  - 仓库根 `package.json`：`packageManager: pnpm@11.28.5`、`engines.node: >=24.9.0`、`license: MIT`（`~/dsh-spikes/phase0/evidence/dsh-root-package.json`）。
+  - 本机 Node `v24.19.0` 满足 `>=24.9.0`；本机 pnpm `11.17.0` **低于** DSH 固定的 `11.28.5`（spike 安装需 `corepack`/`pnpm dlx` 指定版本，见 R-03）。
+
+### D-019 npm dist-tag 陷阱：SDK 客户端/协议包必须显式固定版本
+
+- 背景：`@deepseek-ai/dsh-sdk-client` 与 `@deepseek-ai/dsh-sdk-protocol` 的 `latest` dist-tag 仍指向 **旧版 `0.0.1-rc.1`**，而与 CLI `0.2.2-rc.5` 匹配的版本只发布在 **`next`** dist-tag 下。
+- 候选：(a) 按 `npm i @deepseek-ai/dsh-sdk-client` 默认安装；(b) 显式固定 `@deepseek-ai/dsh-sdk-client@0.2.2-rc.5` 与 `@deepseek-ai/dsh-sdk-protocol@0.2.2-rc.5`。
+- 结论：(b)，并在仓库中以精确版本（`exact`，根 `bunfig.toml` 已 `install.exact = true`）写入依赖与随包 runtime 清单。
+- 理由：两版协议能力差异极大，直接决定集成形态可行性：
+  - `0.0.1-rc.1`：client→server 仅 **3** 个方法（`initialize` / `session/prompt` / `shutdown`）；无 `profile` / `dshHome` / `patches` / `dshBin` 启动选项（必须显式 `command` + `args`）；无审批、无用户提问。
+  - `0.2.2-rc.5`：client→server **8** 个方法；支持 `profile`（默认 `sdk`）、`patches`、`dshHome`、`dshBin`、`approvalRequests`、`onUserQuestion`、`client.onRequest()`。
+- 影响：SPIKES.md 方案 A 的示例代码只在 `0.2.2-rc.5` 下成立；若误装 `latest` 会得到完全不同的协议面，spike 结论将失效。阶段 1 起所有脚本必须写死版本。
+- 复审条件：上游把 `latest` 推进到 `>=0.2.2-rc.5` 之后。
+- 证据：`npm view @deepseek-ai/dsh-sdk-client version dist-tags --json` → `{"version":"0.0.1-rc.1","dist-tags":{"latest":"0.0.1-rc.1","next":"0.2.2-rc.5","alpha":"0.3.0-alpha.1"}}`（`~/dsh-spikes/phase0/evidence/npm-sdk-client.json`）；两份协议类型对比见 `~/dsh-spikes/phase0/evidence/protocol-0.0.1-rc.1-types.d.ts` 与 `protocol-0.2.2-rc.5-types.d.ts`。
+
+### D-020 DSH 协议事实偏差（相对任务书/SPIKES 描述）
+
+- 背景：阶段 0 要求复核 DSH 事实基线并记录偏差。
+- 结论：以下为**已复核确认**与**偏差**（证据均来自 npm tarball 源文件，2026-12-12）：
+  - 确认：`sdk` 协议**无 cancel / session-close 方法**；放弃一轮只能 `close()` 关闭 runtime 进程（`client.d.ts` / README「No runtime cancellation request」）。
+  - 确认：**无协议版本协商**（`0.0.1-rc.1` README 明示；`0.2.2-rc.5` 的 `InitializeResult` 仍只有 `serverInfo{name,version}`）。
+  - 确认：**无「随包/内置 runtime 自动解析」**——DSH CLI 自身不解析 bundled runtime；TS 客户端要么显式给 `dshBin`，要么由 `installedDshBin()` 解析**同版本** `@deepseek-ai/dsh` 的 `bin.dsh`，且 `resolveDshBinFromManifests`（`packages/sdk/client/src/launch.ts:57-68`）要求两者**版本字符串完全相等**否则抛错。→ 桌面分发必须自带 runtime 且与 client 严格同版本。
+  - 确认：`session.event` 通知**不带 offset/序号**，客户端订阅过滤为客户端侧（`subscribeSessionTree` 为 client-side scoping），**无重放**。
+  - 确认：审批结果仅 `allowed-once | rejected | cancelled`，**不持久**；未安装 `onRequest` 处理器时审批 fail-closed 为 `unavailable`。
+  - 确认：路由（provider/model）在 `initialize` 固定；`DeepSeekHarnessOptions` 只有 `cwd/provider/model/reasoningEffort/maxTokens/approvalRequests`。
+  - **偏差 1**：任务书称协议有「7 个 client→server 方法」，`0.2.2-rc.5` 实为 **8** 个（`initialize`、`session/prompt`、`session/query`、`session/resume`、`session/wait`、`session/working-directory/get`、`session/working-directory/set`、`shutdown`）。
+  - **偏差 2**：`SPIKES.md` 提到验证 `timeZone` 与 `session/resume` 的 `permissionMode`——`0.2.2-rc.5` 的 `HarnessClientOptions` **无 `timeZone`**，`SessionResumeParams` **只有 `sessionId`**（无 `permissionMode`）。这两项应从 spike 检查项中删除或改为「确认不存在」。
+  - **偏差 3**：server→client 请求有两类而非一类：`approval/request`（`HarnessSdkClientRequestMap`）与 `user-question/ask`（`HarnessSdkHostRequestMap`），且 `user-question.cancelled` 是**通知**而非请求；另有 `session.query.completed` 通知（含 `finalResponse` / `finishReason`）。
+  - **新增能力（任务书未记录）**：`session/query` 支持原生 slash command；prompt 支持内联 base64 图片块（`SdkEncodedImageBlock`，由 runtime 准入到其 durable attachment store）。
+- 影响：SPIKES.md S1 检查项需按上述偏差修订；`session/query` + `session.query.completed` 使「命令式交互」在 SDK 路径可用；内联图片准入意味着附件二进制会进入 DSH attachment store（与「附件二进制不入事件日志」原则需在阶段 4 对齐）。
+- 复审条件：DSH 版本升级；S1 实跑结果与类型定义不一致时以实跑为准。
+- 证据：`~/dsh-spikes/phase0/evidence/protocol-0.2.2-rc.5-types.d.ts`（`HarnessSdkRequestMap` L196-229、`HarnessSdkNotificationMap` L181-194、`HarnessSdkClientRequestMap` L247-252、`HarnessSdkHostRequestMap` L57-62、`SessionResumeParams` L116-119）；`client-0.2.2-rc.5-types.ts`（`HarnessClientOptions` L24-55、`DeepSeekHarnessOptions` L58-71）；`protocol-0.0.1-rc.1-types.d.ts`（3 方法对照）。复现命令：`npm pack @deepseek-ai/dsh-sdk-client@0.2.2-rc.5 @deepseek-ai/dsh-sdk-protocol@0.2.2-rc.5 && tar xzf …`。
+
+### D-021 DSH 源码级事实偏差与集成约束（`dsh-v0.2.2-rc.5` 仓库全量核验）
+
+- 背景：D-020 只覆盖 npm 侧协议类型；阶段 0 还需核验任务书/CAPABILITY_MAP 中关于 profile、持久化、压缩、审批、沙箱、子代理、MCP、遥测等**源码级**声明，以免阶段 1 spike 基于错误前提。
+- 结论（均为 `~/dsh-spikes/S1/deepseek-harness` @ `9c2670d3bce5275e0d1610272958121af87787bb` 实测，路径为仓库相对路径）：
+  - **偏差 A（profile 名）**：`sdk-preset` **不存在**；官方模板仅 `acp` / `web` / `headless` / `sdk` / `sdk-minimal`（`packages/util/official-bundles/src/bundles.ts:10-26`）。自定义 profile 名可用（`apps/cli/src/args.ts:96,168`）；`desktop` profile 由 Electron 独占，CLI 直接拒绝（`args.ts:83-85`）。
+  - **偏差 B（启动参数）**：`startupWaitMs`（5000）**不存在**；SDK 客户端只有 `initializeTimeoutMs`，默认 `10_000`（`packages/sdk/client/src/launch.ts:11-12,151`）。
+  - **偏差 C（持久化）**：**唯一的 `SessionPersistence` 生产实现是 JSONL**（`packages/session/session-persistence-jsonl/src/index.ts:291`，全仓 `extends SessionPersistence` 仅此一处 + 测试替身）。`storage-sqlite` 是 KV facet 后端；`session-query-sqlite` 是**可丢弃的派生 FTS5 读模型**（`schema.ts:1,16-24,127`），base profile 里 `openAt: never` + `:memory:`（`packages/bundle/base/cordis.patch.yml:157-161`）。**任务书「官方 SQLite provider / 首次 open 导入 JSONL」不成立**；「首次打开导入」实际语义是派生索引的增量对账（`session-query-sqlite/src/index.ts:405-470`）与 JSONL 历史 generation 打开时的迁移准备（`session-persistence-jsonl/src/index.ts:388,572-600,690,715`）。
+  - **偏差 D（tokenMeter 位置）**：`ctx.tokenMeter` 在 `packages/llm/token-meter/src/index.ts:80-99`，**不在 core**。
+  - **偏差 E（MCP OAuth）**：DSH MCP **当前没有 OAuth 流程**（`packages/mcp/mcp-manager/README.md:178,192`：授权挑战表现为普通连接失败，无 needs-auth / token 存储 / 交互登录；`needs-auth` 状态仅预留）。OctoAgent 的 MCP OAuth 必须自建（D-015）。
+  - **偏差 F（heap snapshot）**：harness 核心**不提供** heap-snapshot 设施；仅实验性 inspector 的 Worker 侧 Node inspector 适配器，Host 桥接能力显式返回 `undefined`（`packages/experimental/inspector/src/host/cdp/heap-profiler.ts:1-11`）。性能基线只能用 `process.memoryUsage()` / `getHeapStatistics()`。
+  - **偏差 G（outputSchema 层级）**：`outputSchema` 是 subagent 服务/请求级字段与 provider 能力位（`packages/subagent/subagent/src/types.ts:136,183`；in-process `true`、out-of-process `false`），**不是** `tool-subagent` 的模型可见参数（后者 Config 仅 `provider`/`toolName`/`modelSelection`/`modelDiscovery`/`agentOptions`/`agentPreset`/`maxDepth`，`packages/subagent/tool-subagent/src/index.ts:81-98`）。
+  - **命名 nuance（仍确认）**：委派深度在持久化头中叫 `delegationDepth`（`packages/core/session/src/types.ts:128`），运行时 `AgentOptions` 字段叫 `subagentDepth`，二者取 `max`（`packages/subagent/subagent/src/depth.ts:11-16,35`）。
+  - **集成约束 1（唯一受支持的组合方式）**：扩展只能是「命名 `dsh` profile + 有序 patch 文件」，**不支持**另一个可执行入口 / 内联应用树 / 直接进程内挂载插件（`docs/architecture.md:43,45`；`AGENTS.md:13`；门禁 `scripts/verify-application-entrypoints.ts:27-29,110,120-126,156`）。含义：DSH 的门禁只约束其自身仓库，但**官方支持面**排除「把 DSH 当库在进程内挂插件」。因此方案 B（自建 profile + gateway）在支持面内，方案「进程内嵌 DSH runtime」不在。
+  - **集成约束 2（patch 语义）**：patch 按行 id **整体替换 config**（不合并）或 `insert` 新行；层序为 profile bundles → profile patch → `$DSH_HOME/cordis.patch.yml` → `--patch` overlays → telemetry 开关；profile 根 `cordis.yml` 被强制重写为空 `[]`（`docs/architecture.md:25`；`apps/cli/src/profile-boot.ts:81-85,217,334`）。`dsh --profile <name> --dump-config` 可打印可覆盖的每一行（`docs/architecture.md:31-37`）。
+  - **集成约束 3（Session/Workspace 控制器默认缺席）**：`@deepseek-ai/dsh-api-session-controller` 与 `-workspace-controller` **只在 `web-app` bundle 声明**（`packages/bundle/web-app/cordis.patch.yml:117-118,158-159`）。非 web 嵌入（headless / sdk / acp / 自建 profile）默认**没有** `ctx.sessionController` / `ctx.workspaceController`；要用必须在自写 patch 中 `insert`，并满足 `session-controller` 的 13 个硬依赖（`packages/api/session-controller/src/index.ts:136-150`：含 `workspaceRegistry`、`fileUploads`、`attachments`、`sessionQuery`、`typertGateway` 等；缺 `workspaceRegistry`/`fileUploads` 会一直 pending）。`sdk-app` 已补 `connection`/`file-upload`/`workspace`（`packages/bundle/sdk-app/cordis.patch.yml:61-68`），可作模板。
+  - **关键正面发现 1（取消在 controller 层可用）**：SDK JSON-RPC 协议无 cancel，但 **`ctx.sessionController.cancel` 存在**（`packages/api/session-controller/src/commands.ts:519,526-540`），语义为「只取消已 attach 的 Agent、保留 inbox（`keepInbox: true`）、拒绝 subagent 子 session」。子 session 中断走 `subagents/interruptByUser`（`packages/subagent/subagent/src/index.ts:503`）。含义：D-013 的降级方案取决于集成形态——若走 session-controller（HTTP/gateway 路径）可获得真实取消；若走纯 `sdk` stdio JSON-RPC 则只能放弃一轮。这直接影响 D-007。
+  - **关键正面发现 2（事件带 seq，可实现重放）**：线协议通知不带 offset，但 `SessionEvent` 自带单调 `seq`（`packages/core/session/src/types.ts:510-512`）、`inheritedEventCount`（`:150-155`）与 `seed`（`:151-153`）；未知事件类型若无 `ignorable: true` 必须拒绝重建（`:513-523`）。含义：Adapter 可基于持久化实现游标与重放，C5 判据可满足。`session-controller` 另有 `follow`（opening snapshot + gap-free 事件帧，`index.ts:609`）、`observeEvent`（`:553`）、`events`（`:542`，`page` 已 deprecated）。
+  - **关键正面发现 3（附件 seam 与「二进制不入事件」一致）**：`AttachmentStore`（`packages/attachment/attachment/src/index.ts:77-277`）强制 **persist-before-event**；本地 CAS provider 落 `<DSH_HOME>/attachments/v1/{objects,file-objects,files}`，图片 id 为 `sha256:<hex>`（`attachment-local/src/store.ts:24-28,52-56`、`file-store.ts:75-83`）；`admitPromptContent` 在创建任何 message 之前把图片 part 提升为 durable ref（`index.ts:135`）。**Session 事件与模型可见 attachment block 只含引用与元数据，绝不含 base64 / object URL / 临时路径**（`docs/subsystems/attachment.md:5-7`）。含义：DSH 的附件模型正是 D-005 需要的资产层形态，阶段 4 可直接映射而非另造。
+  - **关键正面发现 4（进程内调用不需要 HTTP）**：`TypertGatewayService.invoke/stream`（`packages/api/gateway/src/index.ts:424,453`）只需 `typert` + `remoteAccess`（`:215`），HTTP `/api` 与 WS mux 是 `ctx.inject` 可选注入。
+  - **关键正面发现 5（模型适配是官方扩展点）**：`LlmAdapter` 为抽象基类（`packages/llm/llm/src/index.ts:223,317`），通过 `ctx.llm.registerAdapter(providers, adapter)` 注册（`:416`，重复注册抛 `DUPLICATE_ADAPTER`，`replace` 原子换路由 `:324-342`），必须带 `attributionHeaders()`（`:218-221`）；cookbook 明示第三方可加（`docs/cookbook/adding-an-llm-adapter.md:19`）。含义：AI SDK v6 桥接可作为**自建插件**落地，不需要 fork（D-003 成立）。
+  - **关键正面发现 6（审批可持久）**：`approval/policy` 是**持久 session 事件**，「最后一条为会话覆盖」（`packages/interaction/user-approval/src/index.ts:31-46,59-72`）；无审批通道时工具管线 fail-closed（`packages/core/tools/src/pipeline.ts:445-448,476-477`）。含义：R-19（现有 always 不落盘）可用 DSH 事件模型补齐。
+  - **安全项（必须处理）**：遥测默认 `FEEDBACK_ONLY` 且外发端点为 `https://dsh-otel-collector.deepseeksvc.com/v1/logs`（`packages/bundle/base/cordis.patch.yml:202-232`）；**非空 `DSH_TELEMETRY_DISABLED`（含 `'0'`/`'false'`）即整体退出**（`:206-217`、`apps/cli/src/profile-boot.ts:334`）。OctoAgent runtime 必须默认设置该变量（或 patch 掉 `session-telemetry-otel` 行）。
+  - **供应链项**：`native/system`（`@deepseek-ai/node-addon-system`，含 `landlock-run`）为 **BSD-3-Clause**（其余 380/385 个清单为 MIT）；平台包 `darwin-arm64/darwin-x64/linux-arm64/linux-x64`；消费者含 `sandbox-local`、`session-persistence-jsonl`、`bash-sandbox`、`ssh-helper-runtime`、`webworker-runtime`、`apps/desktop`。
+  - **沙箱平台结论**：平台链 linux `bwrap→landlock`、darwin `seatbelt`、win32 `windows-acl`（`packages/sandbox/sandbox-local/src/index.ts:178-185`）；强制完整性 `bwrap/landlock/seatbelt = full`、**`windows-acl = partial`**（`:196-207`）；无可用后端时拒绝裸跑（`packages/sandbox/sandbox/src/index.ts:150-157`）；策略 per-call（`read-only`/`workspace-write`/`danger-full-access`，`:31-35,77-80`）。
+  - **稳定性**：developer preview，明示会有破坏性变更（`README.md:13`）；公共 API 预稳定（`AGENTS.md:5`）；Session 数据不可丢弃（`docs/session-format-status.md`）。会话格式 `SESSION_FORMAT_VERSION = 4`（`packages/core/session/src/types.ts:90`），`latestFinalizedVersion = latestReleasedVersion = 4`（`docs/session-format-status.md:31-49`）。
+- 影响：
+  - `CAPABILITY_MAP.md` 已按本决策重写；`SPIKES.md` S1 检查项须删除 `sdk-preset` / `startupWaitMs` / `timeZone` / `permissionMode`，并新增「session-controller cancel 是否可用」「事件 seq 重放」「attachment persist-before-event」三项。
+  - D-007（集成形态）候选需重评：纯 `sdk` stdio JSON-RPC 无取消；`session-controller` 路径有取消但需自建 profile + 13 个硬依赖。
+  - D-008（持久化后端）候选需删除「官方 SQLite provider / 首次 open 导入 JSONL」。
+  - D-005（附件资产）方向得到 DSH 附件模型的正向支撑。
+  - 阶段 9 发布检查必须包含「`DSH_TELEMETRY_DISABLED` 已设置」与「BSD-3-Clause 原生模块已列入第三方清单与签名/公证范围」。
+- 复审条件：DSH 版本升级；S1 实跑结果与源码不一致时以实跑为准。
+- 证据：`~/dsh-spikes/S1/deepseek-harness`（`git -C … rev-parse HEAD` = `9c2670d3bce5275e0d1610272958121af87787bb`，`git describe --tags` = `dsh-v0.2.2-rc.5`）；复现命令 `git clone --depth 1 --branch dsh-v0.2.2-rc.5 https://github.com/deepseek-ai/deepseek-harness.git`。逐条 file:line 见本条正文与 `CAPABILITY_MAP.md`。
+- 状态：已定（阶段 0 自主确认，2026-12-12）。
+
+### D-005 附件资产改造范围与「历史消息 400」缺陷的处置
+
+- 背景：
+  - `docs/goal/统一附件资产管理与历史数据兼容改造.md` 定义了 P0–P5 的独立改造program；分支 `fix/attachment-asset-compat` 相对 `dev` **无提交、无远端**；`packages/opencode/src/attachment/` 为空目录；`FilePart` 无 `assetID`，附件以 base64 data URL 内联在 `part.data`。
+  - 该文档 P0-01/P0-02 声称「历史会话消息接口返回 HTTP 400」，并猜测根因是 base64 data URL 体积。阶段 0 做了代码级复核（只读，未触碰真实用户数据）。
+- 阶段 0 复核结论（证据均为 `packages/opencode/src` 相对路径）：
+  - **缺陷仍然存在，但根因不是体积**：`GET /session/:id/message` 与 `GET /session/:id/message/:msgID` 的响应体在 Effect HttpApi 后端会做 `Schema.encodeUnknownEffect`（`server/routes/instance/httpapi/groups/session.ts:272-294` 声明 `success`）；编码失败抛 `HttpApiSchemaError`，其 `HttpServerRespondable` 实现返回**空 body 的 400**（`node_modules/effect/dist/unstable/httpapi/HttpApiError.js:20-22,396-421`）；本仓兜底中间件对 `HttpServerRespondable` defect 显式放行（`httpapi/middleware/error.ts:54-63`）。
+  - **分页不对称解释了「limit=16 → 200 / limit=17 → 400」**：`httpapi/handlers/session.ts:202` 在**无 next cursor** 时 `return page.items`（走 schema 编码），而 `:210-216` 在**有 cursor** 时用 `HttpServerResponse.jsonUnsafe`（绕过编码）。因此「最后一页 / 全量读取」才会因脏数据 400，与图片体积无因果关系。
+  - **写入路径无任何 schema 校验**：`session/session.ts:678-692` → `sync/index.ts:131-171,270-339` → `session/projectors.ts:92-110,124-142` 直接把 JSON 落库；读取侧 `session/message-v2.ts:688-730,1029-1064` 也无 decode（断言成 `Info`/`Part`）。→ 历史脏行（缺必填字段、负/非整数 token、未知 part `type`、未知 error `name`、`cost` 非有限数等）可以长期存在。
+  - **客户端把失败当空会话**：`packages/app/octoapp/context/sync.tsx:333-346`（`messages.data ?? []`，无 status/error 判断）、`:363-421`（无 `.catch`）。
+  - **v2 读路径是另一类风险（500 而非 400）**：`src/v2/session.ts:116-119,232,264` 用 `Schema.decodeUnknownSync` 严格解码。
+  - **默认后端放大影响**：`packages/core/src/flag/flag.ts:16,94-96` 中 `HTTPAPI_DEFAULT_ON_CHANNELS = {dev, beta, local}`，dev/beta/local 默认走 Effect HttpApi；`prod/latest` 走 legacy Hono（`routes/instance/session.ts:857-886` 直接 `c.json`，响应不校验）。
+  - **体积假设不成立**：`FilePart.url` / `TextPart.text` / `ToolStateCompleted.output` 均为无长度约束的 `Schema.String`（`session/message-v2.ts:188-198`），服务端无响应体上限，压缩中间件只做 gzip。
+  - **未验证项**：具体哪一条历史行违反 schema 需读取真实用户 DB 才能定位——**本任务禁止读写真实用户 DB/会话/附件**，因此该定位留待产品侧用合成 fixture 或用户授权后复核。
+- 候选：
+  - (a) 把 P0–P5 附件资产 program 整体并入本分支；
+  - (b) 完全不处理，留作风险；
+  - (c) **只并入「读取路径容错 + 错误可观测」的最小修复**（不改变公开 schema 声明、不迁移数据），并把迁移所需的资产层（资产表 + 内容寻址存储 + 双读单写 + `FilePart.assetID`）作为阶段 4 的 `octo-attachment` 范围，映射到 DSH attachment seam；P1–P5 中与底座切换无关的产品改造不并入本分支。
+  - (d) 现在（阶段 0）就改读取路径。
+- 结论：**(c)**，并明确分期：
+  - **阶段 2（契约层）** 交付：① `messages` / `message` handler 改为「响应体不做运行时强校验 + 单条异常隔离并记录 messageID/partID」（与已有 cursor 分支的 `jsonUnsafe` 行为对齐，保留 OpenAPI/SDK 的响应 schema 声明以免类型退化），并顺带修正 effect 后端分页响应头缺失 `Link` / `X-Next-Cursor` 的 expose（`test/server/httpapi-session.test.ts:727`，见 R-30）；② `httpapi/middleware/error.ts` 显式识别 `HttpApiSchemaError`，输出 `kind`（`Body`/`Query`/`Params`）与 cause 的错误日志；③ 客户端 `sync.tsx` 对非 2xx / 空 body 进入错误态，禁止把失败页写成 `[]`；④ 新增回归测试（缺 `tokens.reasoning` / 负 token / 未知 part type 的 fixture，断言无 cursor 与全量读取均 200 且坏消息被隔离，并断言两套后端行为一致）。
+  - **阶段 4（持久化与历史迁移）** 交付：⑤ `session/message-v2.ts:688-730` 读取侧宽容模式（decode 失败保留原样 + `log.warn`），作为迁移脚本的公共入口；⑥ `src/v2/session.ts:116-119,232,264` 的严格解码同样错误隔离。
+  - **资产层**（阶段 4 `octo-attachment`）：资产表 + 内容寻址存储 + 双读单写 + `FilePart.assetID`，形态对齐 DSH attachment seam（persist-before-event、事件只存引用、id = `sha256:<hex>`，见 D-021）。
+  - **硬约束**：迁移必须保证**旧形态（data URL）与新形态（资产引用）都能通过 `MessageV2.WithParts` 的 encode**，否则会引入新的 400。
+  - **不并入本分支**：P1–P5 中与底座切换无关的产品改造（资产库 UI 改造、用户自定义存储目录迁移工具等），由其独立 goal 文档跟踪。
+- 理由：
+  - 「历史会话可读」是迁移的硬性验收项；该缺陷会让历史会话在最后一页/全量读取时整页失败，且迁移脚本若严格解码历史行会以同样方式失败。
+  - 修复面小且位于读取/契约层，不改数据、不改公开 schema 声明、不影响迁移形态决策；放在阶段 2/4 与其所属层一致，避免阶段 0（纯审计）范围膨胀。
+  - 完整 P0–P5 program 与底座切换无耦合，强行并入会显著扩大本分支范围与评审面。
+- 影响：
+  - 阶段 2 增加 4 项读取契约子任务，阶段 4 增加 2 项读取宽容化子任务 + 资产层。
+  - 阶段 4 的迁移器必须以 `message`/`part` JSON 为源并使用宽容解码入口（与 R-24 一致）。
+  - 客户端行为变化：历史读取失败将从「静默空会话」变为「显式错误态」，属用户可见行为变化，需在发布说明中记录。
+- 复审条件：产品侧用真实（授权）数据定位到具体脏行类型后，若发现需要放宽 `MessageV2` schema 本身（而非仅读取容错），需重新决策。
+- 证据：`server/routes/instance/httpapi/handlers/session.ts:180-228`；`server/routes/instance/httpapi/groups/session.ts:272-294`；`server/routes/instance/httpapi/middleware/error.ts:54-63`；`session/message-v2.ts:188-198,278-288,316-328,412-425,470-481,555-595,662-669,688-730,1029-1064`；`session/session.ts:678-692`；`sync/index.ts:131-171,270-339`；`session/projectors.ts:92-110,124-142`；`src/v2/session.ts:116-119,232,264`；`packages/app/octoapp/context/sync.tsx:327-346,363-421`；`packages/core/src/flag/flag.ts:16,94-96`；现有测试 `test/server/session-messages.test.ts:77-167`、`test/server/httpapi-session.test.ts:323-325,402-422,462-480`（**无任何用例覆盖响应编码失败、含大 data URL 的 part 读取、客户端非 2xx 处理**）。
+- 状态：已定（阶段 0 自主确认，2026-12-12）。
+
+### D-022 阶段提交的文件范围（不提交用户既有未跟踪文档）
+
+- 背景：`docs/goal/` 整个目录在 `origin/dev` 上未被跟踪。其中 `docs/goal/统一附件资产管理与历史数据兼容改造.md`（mtime 2026-12-11 12:39）是**本任务开始前就存在的用户文档**，其余（任务书 V1.0 与 `deepseek-harness-migration/`）是本任务产出。
+- 候选：
+  - (a) `git add docs/goal` 全部提交；
+  - (b) 只提交本任务产出（任务书 + `deepseek-harness-migration/**`），保留附件文档为未跟踪；
+  - (c) 把附件文档也纳入并顺手整理。
+- 结论：**(b)**。
+- 理由：不得把用户的既有未跟踪工作悄悄纳入本分支提交（可能与用户自己的分支/提交计划冲突）；本任务的结论文档已通过 D-005 引用该文档的内容与行号，引用不依赖它被跟踪。
+- 影响：阶段提交后 `git status` 仍会显示 `?? docs/goal/统一附件资产管理与历史数据兼容改造.md`；发布检查需确认这不是「漏提交」，并在 `PROGRESS.md` 记录。
+- 复审条件：用户明确要求把该文档纳入本分支时，改为 (a)。
+- 证据：`git status --short`（仅 `?? docs/goal/`）；`ls -laT docs/goal`（两个文件 mtime 分别为 2026-12-11 12:39 与 2026-12-12 11:21）。
+- 状态：已定（阶段 0 自主确认，2026-12-12）。
+
+---
+
+## 待决策
+
+| 编号 | 决策 | 依赖 | 期限 |
+|---|---|---|---|
+| D-006 | in-tree v2 事件模型（`src/v2/session-event.ts` 等）去留与废弃路径 | 阶段 0 盘点 | 阶段 2 |
+| D-007 | 集成形态（A sdk stdio / B 自建 profile+gateway / C acp / D 受控 patch） | S1 | 阶段 1 |
+| D-008 | 持久化后端（JSONL / JSONL + 自建派生读模型 / 自研 provider 适配 `opencode.db`）——候选已按 D-021 修订（官方 SQLite 会话 provider 不存在） | S2 | 阶段 4 |
+| D-009 | 模型适配方案（AI SDK v6 桥接 / pi-ai） | S3 | 阶段 3 |
+| D-010 | 压缩生产实现（octo `CompactionEngine` provider 包装现有逻辑） | S4 | 阶段 5 |
+| D-011 | DSH runtime 分发方式与 `dshHome` 布局 | S5 | 阶段 8 |
+| D-012 | 是否停止跟进 OpenCode 上游（当前无 upstream remote，fork 基线 `6ff833a22` ≈ v1.14.41，上游已到 v1.18.31） | 阶段 4 后 | 阶段 4 |
+| D-013 | 取消/中断降级方案与用户可见行为 | S1、S6 | 阶段 2 |
+| D-014 | 审批持久规则与跨重启恢复方案 | S1、S6 | 阶段 6 |
+| D-015 | MCP OAuth 实现路径 | S1 | 阶段 6 |
+| D-016 | 跨进程 Task Registry 与 DSH goal / team / jobs 的边界 | 阶段 7 | 阶段 7 |
+
+---
+
+## 已推翻
+
+（无）

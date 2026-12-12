@@ -1,0 +1,367 @@
+# 阶段 1 Spike 任务卡（S1–S6）
+
+**所属阶段：** 阶段 1（可行性验证与集成形态决策）
+**前置：** 阶段 0 完成（DSH 版本已锁定、现状盘点与基线已建立）
+**产出：** 每张卡的结论 + 证据，写入 `INTEGRATION_ADR.md`、`DECISIONS.md`、`RISK_REGISTER.md`、`CAPABILITY_MAP.md`
+**门禁：** S1–S6 全部完成且附录 C「No-Go 与降级判据」逐条评估通过，方可进入阶段 2
+
+---
+
+## 0. 通用规则
+
+1. **不动用户数据**：所有 spike 使用独立 `dshHome`、独立测试工作区、独立数据库文件；禁止读写真实用户会话与附件。
+2. **不污染仓库**：DSH 源码克隆、pnpm 安装、spike 代码放在仓库外的临时目录（建议 `~/dsh-spikes/<S-id>/`）；仓库内只提交结论文档与必要脚本。
+3. **环境失败 ≠ 通过**：沙箱 DNS、权限、临时目录等问题导致的失败必须如实记录并重试，不得记为通过（沿用 `docs/goal/附件资产改造进度.md` 的做法）。
+4. **结论必须有证据**：每条结论附命令、日志摘录、包版本、DSH commit / npm 版本、复现步骤。
+5. **版本锁定**：所有 spike 使用阶段 0 锁定的同一 DSH 版本；升级版本必须重跑受影响的 spike。
+6. **依赖顺序**：S1 最先；S6 依赖 S1 结论；S2–S5 可并行。
+7. **失败即记录**：任何 spike 判定为 Fail 或降级，必须同时写入风险登记与后续动作，不得只写结论。
+
+### 结论记录模板（每张卡一份，追加到本文档末尾）
+
+```markdown
+### S<n> 结论（YYYY-MM-DD）
+
+- DSH 版本 / commit：
+- 执行人：
+- 结论：Pass / 降级 / Fail
+- 关键证据：（命令 + 日志摘录 + 文件路径）
+- 未解决项：
+- 后续动作：（负责人 + 期限）
+- 对 No-Go 判据的影响：
+```
+
+---
+
+## S1 集成形态（最高优先级）
+
+**工期建议：** 3–5 天　**负责人角色：** 底座集成负责人
+**要回答的问题：** DSH 能否以可接受的成本嵌入 OctoAgent，并提供任务书要求的六项关键能力？
+
+### 关键能力清单（必须逐项给出 可用 / 降级 / 不可用）
+
+| 编号 | 能力 | 任务书出处 |
+|---|---|---|
+| C1 | 会话级取消 / 中断 | 5.3、6.3、8.2、6.1 工具取消、7.3 任务取消 |
+| C2 | 会话 list / fork / 删除 | 5.3 |
+| C3 | 会话内切换模型、子 Agent 选模型 | 6.7、6.11 |
+| C4 | 审批持久规则 + 跨重启恢复 | 6.4 |
+| C5 | 事件游标与重放（断线补齐） | 5.3、6.3 |
+| C6 | 动态工具注册 / 配置变更免重启 | 6.1、6.9 |
+| C7 | MCP OAuth | 6.9 |
+| C8 | 标题生成 | 6.11 |
+
+### 准备
+
+```sh
+mkdir -p ~/dsh-spikes/S1 && cd ~/dsh-spikes/S1
+node -v                     # 记录版本；DSH npm 要求 >= 24.9.0（engines.node）
+corepack pnpm@11.28.5 -v    # DSH 固定 pnpm 11.28.5；npm install 会 ERESOLVE（R-22）
+npm view @deepseek-ai/dsh version
+npm view @deepseek-ai/dsh-sdk-client version          # 注意 latest 陷阱（D-019）
+npm view @deepseek-ai/dsh-sdk-protocol version        # 同上
+git clone --depth 1 --branch dsh-v0.2.2-rc.5 https://github.com/deepseek-ai/deepseek-harness.git
+cd deepseek-harness && git rev-parse HEAD             # 期望 9c2670d3bce5275e0d1610272958121af87787bb
+corepack pnpm@11.28.5 install --ignore-scripts        # 本机 pnpm 11.17.0 不满足要求
+```
+
+> 阶段 0 已完成的源码级核验（D-021）使以下检查项**由「验证是否存在」改为「实跑确认行为」**：
+> `sdk-preset` profile 不存在；`startupWaitMs` 不存在（只有 `initializeTimeoutMs`，默认 10 000）；`session/resume` 无 `permissionMode`；`HarnessClientOptions` 无 `timeZone`；DSH MCP 无 OAuth 流程；持久化只有 JSONL 一个生产 provider。spike 中若再出现「已确认不存在」的项，直接记录为「与 D-021 一致」。
+
+### 方案 A：`sdk` stdio（基线，必做）
+
+```sh
+mkdir -p ~/dsh-spikes/S1/a && cd ~/dsh-spikes/S1/a
+npm init -y
+corepack pnpm@11.28.5 add @deepseek-ai/dsh@0.2.2-rc.5 @deepseek-ai/dsh-sdk-client@0.2.2-rc.5 @deepseek-ai/dsh-sdk-protocol@0.2.2-rc.5
+```
+
+> 版本必须**显式固定**（D-019）：`@deepseek-ai/dsh-sdk-client` / `-protocol` 的 `latest` 仍是 `0.0.1-rc.1`（3 个方法、无 `profile`/`dshHome`/`patches`/`dshBin`）。
+
+最小验证脚本（按 `@deepseek-ai/dsh-sdk-client` README）：
+
+```ts
+import { DeepSeekHarness } from "@deepseek-ai/dsh-sdk-client"
+
+await using harness = new DeepSeekHarness({
+  profile: "sdk",
+  dshHome: "/absolute/path/to/isolated-dsh-home",
+  patches: ["./automation.cordis.yml"],
+  provider: "deepseek-official",
+  model: "deepseek-v4-flash",
+})
+const result = await harness.run("say hi")
+console.log(result.sessionId, result.finalResponse, result.finishReason)
+```
+
+逐项验证：
+
+- **C1**：调用 `harness.run()` 后尝试取消；**预期**协议无 cancel 方法（源码 `packages/sdk/server/src/server.ts:501-541` 只有 8 个方法，`default` 分支报错），只能 `close()` 杀进程；记录 `session.status` 与进程退出行为；验证杀进程后同进程其他会话是否一并终止。**对照**：session-controller 层有 `cancel`（见方案 B），本项必须实测两种形态的差异。
+- **C2**：确认协议无 list / fork / delete；验证能否通过直接读持久化存储实现 list（注意单写者所有权 `SessionAlreadyOwnedError`）。
+- **C3**：在 `initialize` 之后尝试切换模型；确认路由固定（`server.ts:215-255,572-596`）；**确认 `session/resume` 只有 `sessionId`（无 `permissionMode`）**。
+- **C4**：`approvalRequests: true` + `harness.client.onRequest()` 处理 `approval/request`；验证结果仅 `allowed-once | rejected | cancelled`；杀进程后重启，验证待审批请求是否丢失。**对照**：DSH 内部 `approval/policy` 是持久 session 事件（`packages/interaction/user-approval/src/index.ts:31-46,59-72`），需确认该事件是否在 sdk 路径可读可写。
+- **C5**：`harness.client.subscribeSessionTree(id)` 收集 `session.event`；断线重连后验证能否从某 offset 补齐（**预期**：线协议通知无 offset）。**关键**：事件本身带单调 `seq`（`packages/core/session/src/types.ts:510-512`）且有 `inheritedEventCount` / `seed`，需实测「按 seq 从持久化补齐」的可行性与代价。
+- **C6**：通过 patch 增删工具，验证是否必须重启（`sdk` profile 关闭 HMR，`packages/bundle/sdk-app/cordis.patch.yml`）。
+- **C7**：尝试 MCP OAuth 授权流程；**预期 Fail**（`packages/mcp/mcp-manager/README.md:178,192` 明示无 OAuth / 无 needs-auth）；记录自建 OAuth 的最小落点（credential-record + authorization seam + `needs-auth` 状态）。
+- **C8**：验证 `sdk` profile 是否禁用模型生成标题（源码已确认 `session-title-llm` disabled）。
+- **附件（新增）**：发送带内联 base64 图片块的 prompt，验证 **persist-before-event**（图片在 user event 追加前落到 `<dshHome>/attachments/v1`）与「事件/模型可见 block 只含引用不含 base64」（`docs/subsystems/attachment.md:5-7`）；记录 `attachmentId` 形态（`sha256:<hex>`）与限额。
+- 附加：`onUserQuestion` 回调、`session/wait`、`setWorkingDirectory`、`session/query`（slash command）+ `session.query.completed`、`initializeTimeoutMs`（默认 10 000）、错误类型（`JsonRpcResponseError` / `RequestTimeoutError` / `SdkProtocolError` / `TransportClosedError`）、`maxTokensAsSuccess`（sdk 默认 true）、stdout 纯净性、插件污染 stdout 的风险。
+
+### 方案 B：自建 profile + gateway + 自定义 RPC
+
+目标：验证「profile + patch 文件」组合下能否获得 `@Remote` 能力（`prompt`、`cancel`、`interruptByUser`、`selectModel`、`fork`、`list`）而**不加载浏览器应用**。
+
+> 阶段 0 源码结论（D-021 + 阶段 0 追加核验）：
+> - 唯一受支持的组合方式是「命名 profile + 有序 patch 文件」；**直接进程内挂载插件不是官方支持面**（`docs/architecture.md:43,45`）。
+> - `dsh-api-session-controller` 与 `-workspace-controller` **只在 `web-app` bundle 声明**（`packages/bundle/web-app/cordis.patch.yml:117-118,158-159`），自建 profile 必须 `insert` 这两行。
+> - `session-controller` 有 **13 个硬依赖**（`packages/api/session-controller/src/index.ts:136-150`：`agentDefaultModel` `agents` `attachments` `fileUploads` `fs` `llm` `remoteAccess` `sessions` `sessionProjections` `sessionQuery` `typert` `typertGateway` `workspaceRegistry`），缺 `workspaceRegistry` 或 `fileUploads` 会一直 pending。
+> - **好消息（阶段 0 追加）**：`typert` / `typert-loader` / `typert-gateway`（`@deepseek-ai/dsh-api-gateway`）/ `api-remote-access` **已在 base bundle**（`packages/bundle/base/cordis.patch.yml:46-58`）；`connection` / `file-upload` / `workspace` **已在 sdk-app**（`packages/bundle/sdk-app/cordis.patch.yml:61-68`）；`attachment-local`（`:146`）、`session-query-sqlite`（`:157`）、`session-projection`（`:172`）、`agent-default-model`（`:90`）、`llm`（`:34`）亦在 base。→ **方案 B 很可能只需在 `sdk` profile 上 `insert` 两行 controller**，无需自造传输层。
+> - `TypertGatewayService.invoke/stream`（`packages/api/gateway/src/index.ts:424,453`）只需 `typert` + `remoteAccess`（`:215`），HTTP `/api` 与 WS mux 是可选注入 → **进程内调用不需要 HTTP**。
+> - patch 语法（`packages/bundle/sdk-app/cordis.patch.yml`）：`- id: X`（整体替换该行 config）/ `disabled: true` / `- insert:` 追加行（`id` + `name` + 可选 `inject` / `config`，值可用 `!!js` 表达式）；层序 bundles → profile patch → `$DSH_HOME/cordis.patch.yml` → `--patch` → telemetry 开关。
+> - profile 目录 = `$DSH_HOME/profiles/<name>`，根 `cordis.yml` 会被强制重写为空 `[]`（`apps/cli/src/profile-boot.ts:81-85,198`）；`dsh --profile <name> --from-default-profile <template>` 可从官方模板播种；`dsh plugin --profile <name> add <pkg>` 走 pnpm（→ 打包需 pnpm，R-22）。
+> - 候选 patch 草案已写好：`~/dsh-spikes/S1/b/octo-controllers.cordis.yml`（**必须用 `--dump-config` 实跑校验后再定稿**）。
+
+**阶段 0 预跑结果（`zsh ~/dsh-spikes/S1/b/prep.sh`，2026-12-12，DSH `0.2.2-rc.5`，`DSH_HOME=~/dsh-spikes/S1/b/dsh-home`）**
+
+| 项 | 结果 |
+|---|---|
+| `node ~/…/dsh/lib/bin.js --version` | `0.2.2-rc.5`，exit 0 |
+| `--profile sdk --dump-config` | exit 0，13847 B，stderr 0 |
+| `--profile sdk-minimal / web / headless / acp --dump-config` | 全部 exit 0（4818 / 46373 / 12671 / 12333 B） |
+| `--profile sdk --dump-default-config` | exit 0 |
+| `--profile sdk --dump-config-schema` | **exit 1**（stderr 仅一条 warning：`config/activationSkills/items: regular-expression syntax or Unicode semantics require native validation`；stdout 仍写出 699251 B）→ 记录为工具行为，阶段 1 复核 |
+| `--profile octo --from-default-profile sdk-minimal --dump-config` | exit 0；生成 `$DSH_HOME/profiles/octo/{cordis.yml,cordis.patch.yml,package.json,pnpm-workspace.yaml}`，`package.json.dsh.profile.bundles = ["@deepseek-ai/dsh-sdk-minimal"]`，`cordis.patch.yml` 为空数组 `[]` |
+
+**`sdk` profile 组合树（115 行）已包含 session-controller 的全部 13 个硬依赖**（按行 id / 包名核对 `~/dsh-spikes/S1/b/dumps/sdk.config.yml`）：
+
+| inject | `sdk` dump 中的提供方 |
+|---|---|
+| `agentDefaultModel` | `agent-default-model` → `@deepseek-ai/dsh-agent-default-model`（:57） |
+| `agents` | `agent` → `@deepseek-ai/dsh-agent`（:53） |
+| `attachments` | `attachment-local` → `@deepseek-ai/dsh-attachment-local`（:88） |
+| `fileUploads` | `file-upload` → `@deepseek-ai/dsh-client-file-upload`（:413） |
+| `fs` | `fs-sandbox` → `@deepseek-ai/dsh-fs-sandbox`（:374） |
+| `llm` | `llm` → `@deepseek-ai/dsh-llm`（:18） |
+| `remoteAccess` | `remote-access` → `@deepseek-ai/dsh-api-remote-access`（:32） |
+| `sessions` | `session` → `@deepseek-ai/dsh-session`（:22） |
+| `sessionProjections` | `session-projection` → `@deepseek-ai/dsh-session-projection`（:99） |
+| `sessionQuery` | `session-query-sqlite` → `@deepseek-ai/dsh-session-query-sqlite`（:90） |
+| `typert` | `typert` → `@deepseek-ai/dsh-typert-registry`（:26） |
+| `typertGateway` | `typert-gateway` → `@deepseek-ai/dsh-api-gateway`（:30） |
+| `workspaceRegistry` | `workspace` → `@deepseek-ai/dsh-workspace`（:415） |
+
+`sdk` dump **不含** `session-controller` / `workspace-controller`；`web` dump 含（:465 `session-controller`、:471 `workspace-files`、:485 `workspace-controller`）。
+
+→ **方案 B 的最小形态很可能是「以 `sdk` 为模板播种自定义 profile + `insert` 两行 controller」**，无需自造传输层；阶段 1 必须实跑验证（能否启动、controller 是否 pending、`@Remote` 是否可调用）。注意模板应选 `sdk`（叠 base、含 connection/file-upload/workspace），不是 `sdk-minimal`。
+
+步骤：
+
+1. 准备脚本 `~/dsh-spikes/S1/b/prep.sh`：导出 `sdk` / `sdk-minimal` / `web` / `headless` / `acp` 的 `--dump-config`、`sdk` 的 `--dump-default-config` 与 `--dump-config-schema`，并用 `--from-default-profile sdk-minimal` 播种自定义 profile `octo`，逐个 dump 中 grep controller/gateway 行。
+2. 在 `sdk` 模板上 `insert` `session-controller` + `workspace-controller`（草案），验证：能否无 Web 应用启动（`webStartup` 是否被间接依赖）；13 个 inject 是否全部满足（否则该行一直 pending）。
+3. 验证：能否无 Web 应用启动；`@Remote` 方法是否可被外部客户端调用；**`cancel` 是否提供会话级取消**（`packages/api/session-controller/src/commands.ts:519,526-540`：只取消已 attach 的 Agent、保留 inbox、拒绝 subagent 子 session）；`list`/`search`/`fork`/`events`/`follow`/`projections` 是否可用；冷 session 不可取消的约束如何处理。
+4. 验证自定义 JSON-RPC / WebSocket 服务插件的可行性（需要自建 DSH 插件包并 `dsh plugin --profile octo add`），以及 stdout 纯净性约束（`verify-application-entrypoints` 与 `sdk` 的 stdout 约定）。
+5. 记录与官方 profile 的差异、升级时的合并成本（patch 行数 × 上游行 id 漂移）。
+
+### 方案 C：`acp` profile
+
+1. `dsh --profile acp` 启动，读取 `packages/bundle/acp-app/README.md`。
+2. 验证 ACP 规范是否提供会话取消、会话列表、模型选择；映射到 C1–C8。
+3. 记录与 DSH 内部语义（turn/step、事件、审批）的映射成本。
+
+### 方案 D：受控 patch / fork 补协议
+
+1. 在方案 A 或 B 基础上，评估补齐 C1（cancel）、C2（list/fork）、C4（审批持久）所需的最小改动：涉及哪些包、改动量、是否触及核心。
+2. 评估上游 PR 可行性与升级合并成本。
+3. 给出「patch 边界」建议（12.2）。
+
+### 判定标准
+
+- **Pass**：存在一个方案能以可接受成本提供 C1（会话级取消），且 C2–C8 均可实现或可降级。
+- **降级**：C1 需通过 patch 或降级方案（进程级取消 + 状态恢复）实现，且风险可控。
+- **Fail**：C1 完全不可用且补齐成本不可接受 → 触发附录 C 终止判据第 2 条。
+
+### 产出
+
+- `INTEGRATION_ADR.md`：四方案对比表 + C1–C8 能力矩阵 + 结论 + 降级方案 + patch 边界。
+- `CAPABILITY_MAP.md`：更新「待验证」项。
+- `RISK_REGISTER.md`：新增集成形态相关风险。
+
+---
+
+## S2 持久化选型
+
+**工期建议：** 2–3 天　**负责人角色：** 数据迁移负责人
+**要回答的问题：** 会话事件用什么后端存？能否满足「已确认消息零丢失 + 可回滚 + 历史可继续对话 + 读模型不退化」？
+
+### 候选
+
+1. DSH JSONL provider（`@deepseek-ai/dsh-session-persistence-jsonl`）——**唯一生产实现**（D-021 偏差 C）。
+2. ~~`@deepseek-ai/dsh-session-persistence-sqlite`（首次 open 导入 JSONL，含派生表）~~ —— **该包不存在**：`storage-sqlite` 是 KV facet 后端，`session-query-sqlite` 是**可丢弃的派生 FTS5 读模型**（base profile 里 `openAt: never` + `:memory:`）。候选改为「JSONL + 自建派生读模型（可参考 `session-query-sqlite` 的对账思路 `_reconcile`）」。
+3. 自研 `SessionPersistence` provider 适配现有 `opencode.db`（drizzle / WAL）。
+
+### 步骤
+
+1. 阅读 `docs/subsystems/session.md`、`docs/architecture.md:128`（JSONL generation 不可变发布）、`packages/session/{session-persistence,session-persistence-jsonl,session-checkpoint-policy}`、`packages/core/session/src/repair.ts`（`openTurnClosers` / `interruptedTurnClosers`）、`packages/session-query/session-query-sqlite`（派生索引与 `_reconcile`）、`packages/storage/storage-sqlite`（KV 后端，**非**会话持久化）。
+
+2. 三种后端各跑一遍：创建会话 → 多轮 turn + 工具调用 → `flush` → 重启恢复 → fork → `stat`/`list`。
+3. **耐久测试**：在 turn 中途 `kill -9`（分别在 append 未 flush、flush 中、turn 未闭合三种时刻），验证：撕裂尾部处理、interrupted turn closers 修复、已 flush 事件是否零丢失。
+4. **单写者测试**：两个进程/两个 handle 同时 `open(id,'write')`，验证 `SessionAlreadyOwnedError` 行为；模拟迁移器与运行时并发。
+5. **读模型性能**：造 1k / 10k 会话、每会话 200–2000 事件，测 `list` / `stat` 延迟与启动时间；确认不发生日志体全量扫描。
+6. **共存测试**：与现有 `opencode.db` 同目录 / 同文件共存的可行性与锁冲突（WAL、busy_timeout）。
+7. **格式演进**：验证 generation 不可变发布、`vN→vN+1` 迁移链、未知事件（`ignorable` 与否）的拒绝策略。
+8. **体积**：对比 JSONL(zstd) 与 SQLite 的磁盘占用与单会话打开耗时。
+
+### 判定标准
+
+- **Pass**：至少一个后端满足零丢失（已 flush）、可回滚、单写者可控、读模型不退化。
+- **降级**：需自研 provider，但工作量与风险可控（记录工期估算）。
+- **Fail**：三者均无法满足耐久或读模型要求 → 触发终止判据第 3 条。
+
+### 产出
+
+- `CONTRACTS/persistence-semantics.md`：选型、所有权、耐久定义（「已确认」判定）、崩溃修复语义、读模型与缓存失效、格式演进。
+- `DECISIONS.md`：持久化选型决策。
+- 迁移影响评估（写入 `MIGRATION_REPORT.md` 草案）。
+
+---
+
+## S3 模型适配
+
+**工期建议：** 3–5 天　**负责人角色：** 模型适配负责人
+**要回答的问题：** 如何在 DSH 上保留 OctoAgent 的模型生态（AI SDK v6 + 约 20 provider + models.dev + `ProviderTransform`）？
+
+### 步骤
+
+1. 阅读 `docs/subsystems/llm-streaming.md`、`packages/llm/{llm,llm-deepseek,llm-pi-ai,llm-retry}` 的适配器接口。
+2. 方案 a：写一个 DSH `LlmAdapter`，内部桥接现有 `packages/opencode/src/session/llm.ts`（`streamText` + `wrapLanguageModel`）与 `provider/provider.ts`（`getLanguage`）+ `provider/transform.ts`。验证：流式、reasoning、tool calling（含 `experimental_repairToolCall`）、多模态、usage 统计、prompt cache、provider 特定 options、小模型/标题模型。
+3. 方案 b：评估 `dsh-llm-pi-ai` 覆盖的 provider 集合与能力差距（尤其 GLM / Qwen / OpenAI 兼容 / 自定义供应商、鉴权插件 codex / copilot / azure / cloudflare）。
+4. 性能与成本：测量适配层开销（首 token、每 token 延迟）、prompt cache 前缀稳定性（工具 schema 变化是否破坏缓存）、token 统计一致性。
+5. 路由与故障切换：DSH 路由在 turn 开始时快照；验证 OctoAgent 路由/故障切换如何叠加（是否需要插件层实现）。
+6. 重试：对比 `session/retry.ts`（初始 2s、指数退避、jitter、最多 5 次）与 `dsh-llm-retry`。
+
+### 判定标准
+
+- **Pass**：现有模型全部可跑通对话 + 工具调用 + 流式，且无明显性能/成本退化。
+- **降级**：个别 provider 需降级或延后（列清单与影响）。
+- **Fail**：模型生态无法在可接受成本内适配 → 触发终止判据第 4 条。
+
+### 产出
+
+- `DECISIONS.md`：模型适配方案决策。
+- 适配层接口草案（`CONTRACTS/` 或 `ARCHITECTURE.md`）。
+- provider 兼容性矩阵（纳入 `TEST_PLAN.md`）。
+
+---
+
+## S4 压缩生产实现
+
+**工期建议：** 3–5 天　**负责人角色：** 上下文/压缩负责人
+**要回答的问题：** 能否以现有压缩逻辑实现 DSH `CompactionEngine` provider，并保持 4.6k 行压缩测试的等价语义？
+
+### 步骤
+
+1. 阅读 `docs/subsystems/compaction.md`、`packages/compaction/{compaction,compaction-basic,compaction-tool-result-pruner,compaction-image-offload}`、`packages/llm/token-meter`（**`ctx.tokenMeter` 在 llm 下，不在 core**，D-021 偏差 D）。
+2. 梳理现有实现的可复用边界：`session/compaction.ts`（1684 行：prune / process / create、阈值 `PRUNE_MINIMUM`/`PRUNE_PROTECT`、`preserveRecentBudget`、`targetBudget`、`clipTailToolOutputs`、`validateSummary`、`refinePreviousSummary`、`finishClipOnly`、`writeContinueMessage`、`writeSkillRereadNotice`）、`overflow.ts`（`COMPACTION_THRESHOLD=0.85`、`MAX_COMPACTION_ATTEMPTS=3`、preflight）、`compaction-summary.ts`（`REQUIRED_HEADINGS`、validate、repair）。
+3. 实现 provider 骨架，映射到 `compactIfNeeded` / `compactNow` / `compactRegion`，并对接 `ctx.tokenMeter`、`ctx.toolResultPruner`、image offload、`toolPairingBalancedBefore/After`。
+4. 事件语义验证：`compaction/start` → `compaction/summary` → `user/message`（`surfaceOp: replace`）→ `compaction/end` 的顺序与孤儿锁检测；压缩后 system head 重建；多次压缩与超限恢复；noop 路径（现有实现写入带嵌套 provider metadata 的 assistant text part，需确认在新模型下如何表达）。
+5. 摘要提纯与结构校验在新事件模型下的落点。
+6. 用 fake/replay LLM 跑通现有 `test/session/compaction.test.ts`（3894 行）与 `revert-compact.test.ts`（759 行）的等价语义；记录差异清单（哪些断言需改写、为什么）。
+
+### 判定标准
+
+- **Pass**：provider 可用，关键行为与现有实现等价，测试差异可解释。
+- **降级**：部分能力（如摘要提纯、clip-only 路径）需降级或延后。
+- **Fail**：现有压缩能力无法在 DSH 事件模型下表达 → 触发终止判据第 3 条（数据/上下文安全）。
+
+### 产出
+
+- `DECISIONS.md`：压缩生产实现决策。
+- 压缩 Benchmark 草案（纳入 `BENCHMARK/`）。
+- 测试差异清单（纳入 `TEST_PLAN.md`）。
+
+---
+
+## S5 Electron 打包与运行环境
+
+**工期建议：** 2–4 天　**负责人角色：** 发布/桌面负责人
+**要回答的问题：** DSH runtime 能否随 OctoAgent 桌面端稳定分发、签名、公证并满足性能目标？
+
+### 步骤
+
+1. **Node 版本**：在 Electron 42 主进程与 `utilityProcess` 中打印 `process.versions.node`，对照 DSH 要求（npm `engines.node >= 24.9.0`；开发要求 24.22.3+/26.13.1+）。本机 Node 为 v24.19.0，需记录差异。
+2. **运行方式**：验证 `utilityProcess.fork` / `child_process.spawn` 启动 `dshBin`（`@deepseek-ai/dsh` 的 `lib/bin.js`）的可行性。**注意**：client 未给 `dshBin` 时会用 `installedDshBin()` 解析同版本依赖，且 `resolveDshBinFromManifests` 要求 client 与 `@deepseek-ai/dsh` **版本字符串完全相等**（`packages/sdk/client/src/launch.ts:57-68`）→ 桌面分发需自带 runtime 并与 client 严格同版本。
+3. **分发方式**：评估 (a) 随包分发 Node 24 + `dsh` + pnpm；(b) 依赖 Electron 内置 Node；(c) 打包为单文件可执行。记录体积、许可、签名影响。
+4. **打包链路**：在现有 `prebuild.ts → build-node.ts → virtual:opencode-server → electron-vite → electron-builder` 上接入 DSH runtime；更新 `extraResources`；验证 macOS（dmg+zip、hardenedRuntime、notarize、entitlements）与 Windows（nsis、签名脚本）。
+5. **原生模块**：确认 DSH 原生依赖（如 Linux landlock；macOS/Windows 沙箱后端）在两个目标平台的可用性与降级行为。
+6. **性能**：测量冷启动增量（目标 ≤ 300 ms）、安装包体积增量（目标 ≤ 150 MB）、内存占用。
+7. **隔离**：确认独立 `dshHome`、端口分配、与 DSH 官方桌面/CLI 同时安装时互不干扰。
+8. **自动更新**：验证 runtime 随应用更新的一致性（版本不匹配时的行为）。
+9. **发布流水线**：确认 `.github/workflows/publish.yml` 的 Electron 任务当前被 `if: github.repository == 'anomalyco/opencode'` 门控，评估重建方案（阶段 9 前置）。
+
+### 判定标准
+
+- **Pass**：两个平台可构建、签名、公证、启动、运行基本对话；体积与启动增量在目标内或可接受。
+- **降级**：体积/启动超出目标但可接受（记录数值与理由）。
+- **Fail**：无法在目标平台稳定运行或无法签名分发 → 触发终止判据第 1 条。
+
+### 产出
+
+- `DECISIONS.md`：runtime 分发方式与 `dshHome` 布局决策。
+- `ARCHITECTURE.md`：进程与目录布局。
+- `RELEASE_CHECKLIST.md`：新增 DSH 相关发布检查项。
+- `RISK_REGISTER.md`：打包、签名、沙箱、升级一致性风险。
+
+---
+
+## S6 取消与恢复语义
+
+**工期建议：** 2–3 天　**负责人角色：** 底座集成负责人（依赖 S1 结论）
+**要回答的问题：** 在选定形态下，取消/中断/崩溃后的行为是什么？会不会重复执行副作用？
+
+### 场景（每个都要有可复现脚本与预期结果）
+
+| 编号 | 场景 | 预期 |
+|---|---|---|
+| X1 | 流式输出中取消 | 已输出前缀如何落盘（`assistant/message` + `interrupted`），UI 如何显示 |
+| X2 | 工具执行中取消 | 工具结果缺失时的 closers 行为；外部副作用状态 |
+| X3 | 审批等待中杀进程 | 重启后行为（失败关闭 / 恢复待审批） |
+| X4 | 副作用工具执行中杀进程 | 重启后是否重放；幂等键是否生效 |
+| X5 | turn 未闭合时杀进程 | interrupted turn closers；会话可继续对话 |
+| X6 | 多会话并发时取消一个 | 其他会话是否受影响（方案 A 预期受影响） |
+| X7 | 压缩过程中杀进程 | 孤儿压缩锁检测与恢复 |
+| X8 | 迁移过程中杀进程 | 迁移可重入 / 可回滚 |
+
+### 步骤
+
+1. 基于 S1 选定形态搭建测试运行时，使用带外部副作用的测试工具（写文件 + 外部计数器服务）。
+2. 逐场景执行，记录事件日志、磁盘状态、外部副作用次数。
+3. 设计幂等键规范草案（生成规则、作用域、保留期）与外部状态查询接口。
+4. 给出降级方案与用户可见行为说明（例如「取消 = 结束当前进程并从最近检查点恢复」）。
+
+### 判定标准
+
+- **Pass**：无重复副作用；中断后会话可继续；行为可向用户解释。
+- **降级**：存在需要用户介入的场景（如 X3、X4），但有明确提示与恢复路径。
+- **Fail**：存在不可控的重复副作用 → 触发终止判据第 2/3 条。
+
+### 产出
+
+- `CONTRACTS/persistence-semantics.md`：崩溃与恢复语义。
+- 工具幂等规范草案（纳入 `CONTRACTS/`）。
+- `RISK_REGISTER.md`：副作用与恢复风险。
+- 用户可见行为说明草案（纳入发布说明）。
+
+---
+
+## 汇总门禁表（阶段 1 出口）
+
+| Spike | 结论 | 对 No-Go 判据的影响 | 后续动作 |
+|---|---|---|---|
+| S1 集成形态 | | 判据 2 | |
+| S2 持久化选型 | | 判据 3 | |
+| S3 模型适配 | | 判据 4 | |
+| S4 压缩实现 | | 判据 3 | |
+| S5 Electron 打包 | | 判据 1 | |
+| S6 取消与恢复 | | 判据 2、3 | |
+
+全部填写并完成**自主评审**（记录日期、依据、遗留风险）后，在 `DECISIONS.md` 记录「阶段 1 通过 / 降级继续 / 终止」结论。
