@@ -471,3 +471,9 @@
 - 识别Tool嵌入JSON中的thumbnailAssetID，V2导出通过原会话授权读取Blob并纳入去重资产清单；导入校验清单后为实际引用该资产的会话入库/授权，不向持久化Tool追加伪File Part。
 - 新增真实导出zip→核对Blob字节→导入→按新会话授权读取测试，1通过0失败4断言，日志`/private/tmp/octo-portable-studio-thumbnail-asset.log`；OpenCode类型检查通过。
 - 遍历附件集合使用副本，避免收集缩略图时修改原Tool attachments。V1仍依赖旧缩略图文件视图；其资产元数据回退清理/重建及完整分享回归下一步补齐，不宣称Portable全部验收完成。
+
+## 第六十三轮：Portable V1缩略图元数据回退
+
+- V1导出/导入递归清理thumbnailAssetID，包括Tool嵌入JSON字符串；保留原URL及旧文件兼容视图，不将源机器资产ID当作目标机器可读引用。V2继续携带/校验Blob并重建会话授权。
+- 同一Studio资产的真实V1/V2导出导入专项1通过0失败8断言，日志`/private/tmp/octo-portable-thumbnail-v1-v2.log`；OpenCode类型检查通过。
+- 完整Portable、Portable Studio媒体及缩略图回归已启动，日志`/private/tmp/octo-portable-thumbnail-full.log`，最终结果待收取，未提前计为通过。

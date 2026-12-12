@@ -22,6 +22,7 @@ import {
   mapPortableStudioMedia,
   portableStudioMediaPath,
   portableStudioThumbnailAssets,
+  stripPortableStudioThumbnailAssets,
 } from "./portable-studio-media"
 import { planPortablePaths, rewritePortableDocument } from "./portable-paths"
 import { isExcludedPortableFile, loadPortableFileBlacklist } from "./portable-exclusions"
@@ -560,6 +561,10 @@ export const exportPortableSession = Effect.fn("SessionPortable.export")(functio
   for (const entry of manifest.sessions) {
     for (const message of entry.messages) {
       for (const part of message.parts) {
+        if (manifest.version === 1) {
+          const cleaned = stripPortableStudioThumbnailAssets(part)
+          if (cleaned && typeof cleaned === "object") Object.assign(part, cleaned)
+        }
         const files =
           part.type === "file"
             ? [part]
@@ -1510,6 +1515,10 @@ export const importPortableSession = Effect.fn("SessionPortable.import")(functio
             targetDirectory: context.directory,
             relocate,
           })
+          if (bundle.manifest.version === 1) {
+            const cleaned = stripPortableStudioThumbnailAssets(remapped)
+            if (cleaned && typeof cleaned === "object") Object.assign(remapped, cleaned)
+          }
           studioSessionParts.get(sessionID)?.push(remapped)
           const attachments =
             remapped.type === "file"

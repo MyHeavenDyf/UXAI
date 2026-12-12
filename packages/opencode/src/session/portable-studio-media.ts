@@ -28,6 +28,27 @@ export function portableStudioThumbnailAssets(value: unknown): string[] {
   ]
 }
 
+/** V1 has no managed asset inventory; retain its portable file URLs without source-machine IDs. */
+export function stripPortableStudioThumbnailAssets(value: unknown): unknown {
+  if (typeof value === "string") {
+    if (!/^\s*[\[{]/.test(value)) return value
+    try {
+      const parsed: unknown = JSON.parse(value)
+      const mapped = stripPortableStudioThumbnailAssets(parsed)
+      return JSON.stringify(parsed) === JSON.stringify(mapped) ? value : JSON.stringify(mapped)
+    } catch {
+      return value
+    }
+  }
+  if (Array.isArray(value)) return value.map(stripPortableStudioThumbnailAssets)
+  if (!value || typeof value !== "object") return value
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => key !== "thumbnailAssetID")
+      .map(([key, item]) => [key, stripPortableStudioThumbnailAssets(item)]),
+  )
+}
+
 /** Local serve URLs are file locators, not remote assets to download. */
 export function portableStudioMediaPath(value: string) {
   if (!/^(?:https?|file):/i.test(value)) return value.replaceAll("\\", "/")

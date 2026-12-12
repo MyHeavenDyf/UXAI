@@ -79,6 +79,15 @@ describe("portable session", () => {
         )
         return {
           assetID: asset.id,
+          legacy: (
+            await AppRuntime.runPromise(
+              exportPortableSession({
+                sessionID: session.id,
+                output: path.join(source.path, "studio-assets-v1.zip"),
+                compatibility: "v1",
+              }),
+            )
+          ).output,
           output: (
             await AppRuntime.runPromise(
               exportPortableSession({ sessionID: session.id, output: path.join(source.path, "studio-assets.zip") }),
@@ -91,9 +100,17 @@ describe("portable session", () => {
     const manifest = JSON.parse(await zip.file("manifest.json")!.async("string"))
     expect(manifest.assets).toHaveLength(1)
     expect(Buffer.from(await zip.file(manifest.assets[0].blob)!.async("uint8array"))).toEqual(bytes)
+    const legacyZip = await JSZip.loadAsync(await Bun.file(exported.legacy).arrayBuffer())
+    const legacyManifest = JSON.parse(await legacyZip.file("manifest.json")!.async("string"))
+    expect(legacyManifest.version).toBe(1)
+    expect(JSON.stringify(legacyManifest)).not.toContain("thumbnailAssetID")
+    expect(JSON.stringify(legacyManifest)).toContain("https://example.com/original.png")
     await provideTestInstance({
       directory: target.path,
       fn: async () => {
+        const legacy = await AppRuntime.runPromise(importPortableSession(exported.legacy))
+        const legacyMessages = await runSession((svc) => svc.messages({ sessionID: legacy.sessionID }))
+        expect(JSON.stringify(legacyMessages)).not.toContain("thumbnailAssetID")
         const imported = await AppRuntime.runPromise(importPortableSession(exported.output))
         const content = await createAttachmentManager({ root: attachmentRoot() }).read({
           assetID: exported.assetID,
