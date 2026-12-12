@@ -1,0 +1,9 @@
+{
+  "name": "@octo-agent-ai/dsh-model-bridge-plugin",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "license": "MIT",
+  "description": "OctoAgent model bridge plugin for DeepSeek Harness (AI SDK v6 provider layer over loopback NDJSON)."
+}

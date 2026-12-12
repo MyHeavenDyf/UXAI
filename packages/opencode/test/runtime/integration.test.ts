@@ -132,20 +132,39 @@ describeRuntime("AgentRuntime against a real DSH runtime", () => {
   })
 
   test("cancels an in-flight turn and keeps the session usable", async () => {
+    // A dedicated runtime with a slow scripted stream makes the cancel land
+    // mid-turn deterministically (the shared runtime streams in ~50 ms).
+    const slow = await AgentRuntime.start({
+      dshBin: DSH_BIN!,
+      nodeBin: process.env.OCTO_NODE_BIN ?? "/usr/local/bin/node",
+      profile: PROFILE,
+      dshHome: paths.dshHome,
+      cwd: paths.workspace,
+      provider: "octo-fake",
+      model: "fake-1",
+      env: {
+        PATH: "/usr/local/bin:/usr/bin:/bin",
+        OCTO_FAKE_SCRIPT: JSON.stringify({ mode: "text", text: "z".repeat(200), chunkSize: 2, delayMs: 120 }),
+      },
+    })
     const cancelSession = `ses_cancel_${Date.now().toString(36)}`
     const events: RuntimeEvent[] = []
-    const unsubscribe = runtime.subscribe(cancelSession, (event) => events.push(event))
+    const unsubscribe = slow.subscribe(cancelSession, (event) => events.push(event))
 
-    await runtime.submit(cancelSession, [{ type: "text", text: "cancel probe" }])
-    await new Promise((resolve) => setTimeout(resolve, 150))
-    await runtime.cancel(cancelSession)
-    await new Promise((resolve) => setTimeout(resolve, 1500))
-    unsubscribe()
+    try {
+      await slow.submit(cancelSession, [{ type: "text", text: "cancel probe" }])
+      await new Promise((resolve) => setTimeout(resolve, 400))
+      await slow.cancel(cancelSession)
+      await new Promise((resolve) => setTimeout(resolve, 2000))
 
-    const ended = events.find((event) => event.type === "turn.ended")
-    expect(ended).toBeDefined()
-    if (ended && ended.type === "turn.ended") {
-      expect(ended.reason).toMatchObject({ kind: "aborted" })
+      const ended = events.find((event) => event.type === "turn.ended")
+      expect(ended).toBeDefined()
+      if (ended && ended.type === "turn.ended") {
+        expect(ended.reason).toMatchObject({ kind: "aborted" })
+      }
+    } finally {
+      unsubscribe()
+      await slow.dispose()
     }
-  }, 120_000)
+  }, 180_000)
 })

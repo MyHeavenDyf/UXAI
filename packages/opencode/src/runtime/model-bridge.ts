@@ -1,0 +1,277 @@
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+import { jsonSchema, streamText, tool, wrapLanguageModel, type ModelMessage, type Tool } from "ai"
+import { Provider } from "@/provider/provider"
+import { ProviderTransform } from "@/provider/transform"
+import { AppRuntime } from "@/effect/app-runtime"
+import { WithInstance } from "@/project/with-instance"
+import { ModelID, ProviderID } from "@/provider/schema"
+import { StreamChunkMapper } from "./model-stream"
+
+export type ModelBridgeOptions = {
+  /** Directory whose instance (config/auth/providers) serves the model calls. */
+  directory: string
+  token: string
+  host?: string
+  port?: number
+}
+
+export type ModelBridge = { url: string; close: () => Promise<void> }
+
+type BridgeRequest = {
+  provider: string
+  model: string
+  messages: unknown[]
+  tools?: Array<{ name: string; description?: string; parameters?: Record<string, unknown> }>
+  system?: string
+  temperature?: number
+  maxTokens?: number
+  reasoningEffort?: string
+  attribution?: Record<string, string>
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {}
+}
+
+function json(res: ServerResponse, status: number, body: unknown) {
+  const payload = JSON.stringify(body ?? null)
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": Buffer.byteLength(payload) })
+  res.end(payload)
+}
+
+async function readBody(req: IncomingMessage) {
+  const chunks: Buffer[] = []
+  for await (const chunk of req) chunks.push(chunk as Buffer)
+  const text = Buffer.concat(chunks).toString("utf8")
+  return text.trim() ? (JSON.parse(text) as BridgeRequest) : ({} as BridgeRequest)
+}
+
+function toModelInfo(model: Provider.Model) {
+  return {
+    provider: model.providerID,
+    id: model.id,
+    name: model.name,
+    contextWindow: model.limit.context,
+    outputLimit: model.limit.output,
+    inputModalities: model.capabilities.attachment ? ["text", "image"] : ["text"],
+    reasoning: model.capabilities.reasoning,
+    toolCall: model.capabilities.toolcall,
+    temperature: model.capabilities.temperature,
+  }
+}
+
+/** DSH `RequestMessage` → AI SDK `ModelMessage`. */
+function toModelMessages(messages: unknown[], system?: string): ModelMessage[] {
+  const out: ModelMessage[] = []
+  if (system) out.push({ role: "system", content: system })
+  for (const raw of messages) {
+    const message = asRecord(raw)
+    const role = String(message.role ?? "user")
+    const content = Array.isArray(message.content) ? message.content : []
+    if (role === "system") {
+      const text = content
+        .map((block) => (asRecord(block).type === "text" ? String(asRecord(block).text ?? "") : ""))
+        .join("")
+      out.push({ role: "system", content: text })
+      continue
+    }
+    if (role === "tool") {
+      const results = content.map((block) => {
+        const value = asRecord(block)
+        const text = value.type === "text" ? String(value.text ?? "") : JSON.stringify(value)
+        return {
+          type: "tool-result" as const,
+          toolCallId: String(message.toolCallId ?? value.toolCallId ?? ""),
+          toolName: String(message.toolName ?? value.toolName ?? ""),
+          output: { type: "text" as const, value: text },
+        }
+      })
+      out.push({ role: "tool", content: results })
+      continue
+    }
+    if (role === "assistant") {
+      const parts: Array<Record<string, unknown>> = []
+      for (const block of content) {
+        const value = asRecord(block)
+        if (value.type === "text") parts.push({ type: "text", text: String(value.text ?? "") })
+        if (value.type === "reasoning") parts.push({ type: "reasoning", text: String(value.text ?? "") })
+        if (value.type === "tool-call") {
+          parts.push({
+            type: "tool-call",
+            toolCallId: String(value.id ?? ""),
+            toolName: String(value.name ?? ""),
+            input: safeJson(String(value.arguments ?? "{}")),
+          })
+        }
+      }
+      out.push({ role: "assistant", content: parts as never })
+      continue
+    }
+    const parts: Array<Record<string, unknown>> = []
+    for (const block of content) {
+      const value = asRecord(block)
+      if (value.type === "text") parts.push({ type: "text", text: String(value.text ?? "") })
+      if (value.type === "image") {
+        // Images are attachment references on the DSH side; the plugin inlines
+        // them as data URLs before calling the bridge (phase 3 follow-up).
+        const attachment = asRecord(value.attachment)
+        const data = attachment.dataUrl ?? attachment.url
+        if (typeof data === "string") parts.push({ type: "image", image: data })
+      }
+    }
+    out.push({ role: "user", content: parts as never })
+  }
+  return out
+}
+
+function safeJson(value: string): unknown {
+  try {
+    return JSON.parse(value)
+  } catch {
+    return {}
+  }
+}
+
+function toTools(tools: BridgeRequest["tools"]): Record<string, Tool> {
+  const out: Record<string, Tool> = {}
+  for (const definition of tools ?? []) {
+    out[definition.name] = tool({
+      description: definition.description ?? "",
+      inputSchema: jsonSchema((definition.parameters ?? { type: "object", properties: {} }) as never),
+    }) as unknown as Tool
+  }
+  return out
+}
+
+/**
+ * Loopback HTTP bridge that lets the DSH runtime call back into OctoAgent's
+ * provider layer (AI SDK v6) and receive Harness `StreamChunk`s as NDJSON.
+ *
+ * The DSH plugin cannot load OctoAgent's provider stack (it needs Bun, the
+ * SQLite database and the instance config), so the model call is executed here
+ * and the plugin only adapts the transport.
+ */
+export async function startModelBridge(options: ModelBridgeOptions): Promise<ModelBridge> {
+  const host = options.host ?? "127.0.0.1"
+
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", `http://${req.headers.host ?? host}`)
+    if (req.headers.authorization !== `Bearer ${options.token}`) {
+      json(res, 401, { error: { message: "missing or invalid bearer token" } })
+      return
+    }
+
+    const run = async () => {
+      if (req.method === "GET" && url.pathname === "/runtime/model/catalog") {
+        const providers = await WithInstance.provide({
+          directory: options.directory,
+          fn: () => AppRuntime.runPromise(Provider.Service.use((provider) => provider.list())),
+        })
+        json(res, 200, {
+          providers: Object.values(providers).map((info) => ({
+            id: info.id,
+            name: info.name,
+            models: Object.values(info.models).map(toModelInfo),
+          })),
+        })
+        return
+      }
+
+      if (req.method === "GET" && url.pathname === "/runtime/model/resolve") {
+        const providerID = url.searchParams.get("provider") ?? ""
+        const modelID = url.searchParams.get("model") ?? ""
+        const model = await WithInstance.provide({
+          directory: options.directory,
+          fn: () =>
+            AppRuntime.runPromise(
+              Provider.Service.use((provider) => provider.getModel(ProviderID.make(providerID), ModelID.make(modelID))),
+            ),
+        })
+        json(res, 200, toModelInfo(model))
+        return
+      }
+
+      if (req.method === "POST" && url.pathname === "/runtime/model/stream") {
+        const body = await readBody(req)
+        const abort = new AbortController()
+        req.on("close", () => abort.abort())
+
+        const { model, language } = await WithInstance.provide({
+          directory: options.directory,
+          fn: async () => {
+            const resolved = await AppRuntime.runPromise(
+              Provider.Service.use((provider) =>
+                provider.getModel(ProviderID.make(body.provider), ModelID.make(body.model)),
+              ),
+            )
+            const languageModel = await AppRuntime.runPromise(
+              Provider.Service.use((provider) => provider.getLanguage(resolved)),
+            )
+            return { model: resolved, language: languageModel }
+          },
+        })
+
+        const transformOptions = ProviderTransform.options({ model, sessionID: "runtime-bridge" })
+        const result = streamText({
+          model: wrapLanguageModel({
+            model: language,
+            middleware: [
+              {
+                specificationVersion: "v3" as const,
+                async transformParams(args) {
+                  if (args.type === "stream") {
+                    // @ts-expect-error the AI SDK prompt is mutable here, matching session/llm.ts
+                    args.params.prompt = ProviderTransform.message(args.params.prompt, model, transformOptions)
+                  }
+                  return args.params
+                },
+              },
+            ],
+          }),
+          messages: toModelMessages(body.messages ?? [], body.system),
+          tools: toTools(body.tools),
+          temperature: body.temperature ?? (model.capabilities.temperature ? ProviderTransform.temperature(model) : undefined),
+          topP: ProviderTransform.topP(model),
+          topK: ProviderTransform.topK(model),
+          maxOutputTokens: body.maxTokens ?? ProviderTransform.maxOutputTokens(model),
+          providerOptions: ProviderTransform.providerOptions(model, transformOptions),
+          abortSignal: abort.signal,
+          headers: { ...model.headers, ...(body.attribution ?? {}) },
+          maxRetries: 0,
+        })
+
+        res.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store" })
+        const mapper = new StreamChunkMapper()
+        try {
+          for await (const part of result.fullStream) {
+            for (const chunk of mapper.push(part)) res.write(JSON.stringify(chunk) + "\n")
+          }
+          for (const chunk of mapper.finish()) res.write(JSON.stringify(chunk) + "\n")
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          res.write(JSON.stringify({ type: "finish", reason: { kind: "error", failure: { message, code: "MODEL_ERROR" } } }) + "\n")
+        }
+        res.end()
+        return
+      }
+
+      json(res, 404, { error: { message: `unknown model-bridge route: ${req.method} ${url.pathname}` } })
+    }
+
+    void run().catch((error) => {
+      if (!res.headersSent) json(res, 500, { error: { message: error instanceof Error ? error.message : String(error) } })
+      else res.end()
+    })
+  })
+
+  await new Promise<void>((resolve) => server.listen(options.port ?? 0, host, () => resolve()))
+  const address = server.address()
+  const port = typeof address === "object" && address ? address.port : (options.port ?? 0)
+
+  return {
+    url: `http://${host}:${port}`,
+    async close() {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    },
+  }
+}

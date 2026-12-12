@@ -1,0 +1,112 @@
+import { describe, expect, test } from "bun:test"
+import { StreamChunkMapper, normalizeUsage, toFinishReason } from "../../src/runtime/model-stream"
+
+describe("AI SDK → DSH stream chunk mapping", () => {
+  test("maps a text block with stable index", () => {
+    const mapper = new StreamChunkMapper()
+    const chunks = [
+      ...mapper.push({ type: "text-start", id: "t1" }),
+      ...mapper.push({ type: "text-delta", id: "t1", text: "he" }),
+      ...mapper.push({ type: "text-delta", id: "t1", text: "llo" }),
+      ...mapper.push({ type: "text-end", id: "t1" }),
+    ]
+    expect(chunks).toEqual([
+      { type: "block-start", index: 0, blockType: "text" },
+      { type: "text-delta", index: 0, text: "he" },
+      { type: "text-delta", index: 0, text: "llo" },
+      { type: "block-end", index: 0, block: { type: "text", text: "hello" } },
+    ])
+  })
+
+  test("maps reasoning blocks separately from text", () => {
+    const mapper = new StreamChunkMapper()
+    const chunks = [
+      ...mapper.push({ type: "reasoning-start", id: "r1" }),
+      ...mapper.push({ type: "reasoning-delta", id: "r1", text: "think" }),
+      ...mapper.push({ type: "reasoning-end", id: "r1" }),
+      ...mapper.push({ type: "text-start", id: "t1" }),
+      ...mapper.push({ type: "text-delta", id: "t1", text: "ok" }),
+      ...mapper.push({ type: "text-end", id: "t1" }),
+    ]
+    expect(chunks.map((chunk) => chunk.type)).toEqual([
+      "block-start",
+      "reasoning-delta",
+      "block-end",
+      "block-start",
+      "text-delta",
+      "block-end",
+    ])
+    expect(chunks[0]).toMatchObject({ blockType: "reasoning", index: 0 })
+    expect(chunks[3]).toMatchObject({ blockType: "text", index: 1 })
+  })
+
+  test("maps streamed tool input into a tool-call block with raw JSON arguments", () => {
+    const mapper = new StreamChunkMapper()
+    const chunks = [
+      ...mapper.push({ type: "tool-input-start", id: "call_1", toolName: "bash" }),
+      ...mapper.push({ type: "tool-input-delta", id: "call_1", delta: '{"command":' }),
+      ...mapper.push({ type: "tool-input-delta", id: "call_1", delta: '"ls"}' }),
+      ...mapper.push({ type: "tool-input-end", id: "call_1" }),
+    ]
+    expect(chunks).toEqual([
+      { type: "block-start", index: 0, blockType: "tool-call" },
+      { type: "tool-call-delta", index: 0, id: "call_1", name: "bash", argumentsDelta: '{"command":' },
+      { type: "tool-call-delta", index: 0, id: "call_1", name: "bash", argumentsDelta: '"ls"}' },
+      { type: "block-end", index: 0, block: { type: "tool-call", id: "call_1", name: "bash", arguments: '{"command":"ls"}' } },
+    ])
+  })
+
+  test("maps a complete tool-call part that skipped input streaming", () => {
+    const mapper = new StreamChunkMapper()
+    const chunks = mapper.push({ type: "tool-call", toolCallId: "call_2", toolName: "read", input: { path: "a" } })
+    expect(chunks).toEqual([
+      { type: "block-start", index: 0, blockType: "tool-call" },
+      { type: "tool-call-delta", index: 0, id: "call_2", name: "read", argumentsDelta: '{"path":"a"}' },
+      { type: "block-end", index: 0, block: { type: "tool-call", id: "call_2", name: "read", arguments: '{"path":"a"}' } },
+    ])
+  })
+
+  test("emits usage and a tool-calls finish reason", () => {
+    const mapper = new StreamChunkMapper()
+    mapper.push({ type: "tool-input-start", id: "call_1", toolName: "bash" })
+    mapper.push({ type: "tool-input-end", id: "call_1" })
+    const chunks = mapper.push({
+      type: "finish",
+      finishReason: "stop",
+      totalUsage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+    })
+    expect(chunks).toEqual([
+      { type: "usage", usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } },
+      { type: "finish", reason: { kind: "tool-calls" } },
+    ])
+  })
+
+  test("maps error parts to an error finish", () => {
+    const mapper = new StreamChunkMapper()
+    expect(mapper.push({ type: "error", error: new Error("boom") })).toEqual([
+      { type: "finish", reason: { kind: "error", failure: { message: "boom", code: "MODEL_ERROR" } } },
+    ])
+  })
+
+  test("finish() closes dangling blocks and emits a terminal chunk", () => {
+    const mapper = new StreamChunkMapper()
+    mapper.push({ type: "text-start", id: "t1" })
+    mapper.push({ type: "text-delta", id: "t1", text: "partial" })
+    expect(mapper.finish("length")).toEqual([
+      { type: "block-end", index: 0, block: { type: "text", text: "partial" } },
+      { type: "finish", reason: { kind: "max-tokens" } },
+    ])
+  })
+
+  test("finish reasons and usage normalization", () => {
+    expect(toFinishReason("stop", false)).toEqual({ kind: "stop" })
+    expect(toFinishReason("tool-calls", false)).toEqual({ kind: "tool-calls" })
+    expect(toFinishReason("length", false)).toEqual({ kind: "max-tokens" })
+    expect(toFinishReason("content-filter", false)).toMatchObject({ kind: "error" })
+    expect(normalizeUsage({ promptTokens: 3, completionTokens: 4 })).toEqual({
+      inputTokens: 3,
+      outputTokens: 4,
+      totalTokens: 7,
+    })
+  })
+})
