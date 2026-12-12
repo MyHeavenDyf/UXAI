@@ -1,0 +1,9 @@
+{
+  "name": "@octo-agent-ai/dsh-tool-bridge-plugin",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "license": "MIT",
+  "description": "OctoAgent tool bridge plugin for DeepSeek Harness (proxies ctx.tools calls into OctoAgent's tool registry)."
+}
