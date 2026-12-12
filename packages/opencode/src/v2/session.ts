@@ -20,6 +20,9 @@ import { SessionEvent } from "./session-event"
 import { V2Schema } from "./schema"
 import { optionalOmitUndefined } from "@/util/schema"
 import { Modelv2 } from "./model"
+import * as Log from "@opencode-ai/core/util/log"
+
+const log = Log.create({ service: "v2-session" })
 
 export const Delivery = Schema.Literals(["immediate", "deferred"]).annotate({
   identifier: "Session.Delivery",
@@ -121,10 +124,15 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/v2
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const decodeMessage = Schema.decodeUnknownSync(SessionMessage.Message)
-
-    const decode = (row: typeof SessionMessageTable.$inferSelect) =>
-      decodeMessage({ ...row.data, id: row.id, type: row.type })
+    // D-005 ⑥：v2 读路径原先用 decodeUnknownSync，历史脏行会让整页读取抛错（500）。
+    // 改为逐行容错：无法解码的行被跳过并记录，不影响其余行。
+    const decodeMessage = Schema.decodeUnknownOption(SessionMessage.Message)
+    const decode = (row: { data: unknown; id: string; type: string }) => {
+      const decoded = decodeMessage({ ...(row.data as object), id: row.id, type: row.type })
+      if (Option.isSome(decoded)) return [decoded.value]
+      log.warn("v2 session message failed schema decode; skipped", { id: row.id, type: row.type })
+      return []
+    }
 
     function fromRow(row: typeof SessionTable.$inferSelect): Info {
       return new Info({
@@ -237,7 +245,7 @@ export const layer = Layer.effect(
           const rows = input.limit === undefined ? query.all() : query.limit(input.limit).all()
           return direction === "previous" ? rows.toReversed() : rows
         })
-        return rows.map((row) => decode(row))
+        return rows.flatMap((row) => decode(row))
       }),
       context: Effect.fn("V2Session.context")(function* (sessionID) {
         const rows = Database.use((db) => {
@@ -269,7 +277,7 @@ export const layer = Layer.effect(
             .orderBy(asc(SessionMessageTable.time_created), asc(SessionMessageTable.id))
             .all()
         })
-        return rows.map((row) => decode(row))
+        return rows.flatMap((row) => decode(row))
       }),
       prompt: Effect.fn("V2Session.prompt")(function* (_input) {
         return {} as any

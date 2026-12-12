@@ -1,7 +1,9 @@
 import { asc, eq } from "drizzle-orm"
+import { Schema } from "effect"
+import * as Log from "@opencode-ai/core/util/log"
 import { Database } from "@/storage/db"
 import { MessageTable, PartTable, SessionTable } from "@/session/session.sql"
-import type { MessageV2 } from "@/session/message-v2"
+import { MessageV2 } from "@/session/message-v2"
 import type { SessionID } from "@/session/schema"
 
 /** Neutral, read-only export of one OctoAgent session for DSH migration. */
@@ -11,7 +13,12 @@ export type ExportedSession = {
   createdAt: number
   title?: string
   messages: Array<{ info: MessageV2.Info; parts: MessageV2.Part[] }>
+  /** Message ids that no longer match the current `MessageV2` schema. */
+  invalid: string[]
 }
+
+const log = Log.create({ service: "runtime-history-export" })
+const encodeWithParts = Schema.encodeUnknownResult(MessageV2.WithParts)
 
 /**
  * Read one session's `message` / `part` rows **without writing anything**.
@@ -50,14 +57,30 @@ export function exportSessionHistory(sessionID: SessionID): ExportedSession | un
     else partsByMessage.set(row.message_id, [part])
   }
 
+  const messages = messageRows.map((row) => ({
+    info: { ...row.data, id: row.id, sessionID: row.session_id } as MessageV2.Info,
+    parts: partsByMessage.get(row.id) ?? [],
+  }))
+
+  // The read path itself stores raw JSON, so rows can violate the current
+  // schema. Report them instead of failing the export (D-005 ⑤).
+  const invalid: string[] = []
+  for (const message of messages) {
+    if (encodeWithParts(message)._tag === "Success") continue
+    invalid.push(message.info.id)
+    log.warn("exported message does not match the current schema", {
+      sessionID: session.id,
+      messageID: message.info.id,
+      partTypes: message.parts.map((part) => part.type),
+    })
+  }
+
   return {
     id: session.id,
     directory: session.directory,
     createdAt: session.time_created,
     ...(session.title ? { title: session.title } : {}),
-    messages: messageRows.map((row) => ({
-      info: { ...row.data, id: row.id, sessionID: row.session_id } as MessageV2.Info,
-      parts: partsByMessage.get(row.id) ?? [],
-    })),
+    messages,
+    invalid,
   }
 }
