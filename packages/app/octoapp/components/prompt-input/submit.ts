@@ -52,17 +52,15 @@ const draftText = (prompt: Prompt) => prompt.map((part) => ("content" in part ? 
 
 const draftImages = (prompt: Prompt) => prompt.filter((part): part is ImageAttachmentPart => part.type === "image")
 
-export async function sendFollowupDraft(input: FollowupSendInput) {
-  const text = draftText(input.draft.prompt)
-  const images = draftImages(input.draft.prompt)
-  const upload = async (part: FilePartInput) => {
+function promptFileUploader(client: FollowupSendInput["client"], sessionID: string, directory: string) {
+  return async (part: FilePartInput) => {
     if (!part.url.startsWith("data:")) return part
     const body = await fetch(part.url).then((response) => response.blob())
     if (body.size > 100 * 1024 * 1024) throw new Error("Attachment exceeds size limit")
-    const uploaded = await input.client.attachment.upload(
+    const uploaded = await client.attachment.upload(
       {
-        directory: input.draft.sessionDirectory,
-        sessionID: input.draft.sessionID,
+        directory,
+        sessionID,
         mime: part.mime,
         body,
       },
@@ -71,6 +69,12 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
     if (!uploaded.data) throw new Error("Attachment upload returned no asset")
     return { ...part, assetID: uploaded.data.assetID, url: uploaded.data.url, mime: uploaded.data.mime }
   }
+}
+
+export async function sendFollowupDraft(input: FollowupSendInput) {
+  const text = draftText(input.draft.prompt)
+  const images = draftImages(input.draft.prompt)
+  const upload = promptFileUploader(input.client, input.draft.sessionID, input.draft.sessionDirectory)
   const [, setStore] = input.globalSync.child(input.draft.sessionDirectory)
 
   const setBusy = () => {
@@ -519,29 +523,35 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       const customCommand = sync.data.command.find((c) => c.name === commandName)
       if (customCommand) {
         clearInput()
-        client.session
-          .command({
+        const upload = promptFileUploader(client, session.id, sessionDirectory)
+        void (async () => {
+          const parts = await Promise.all(
+            images.map((attachment) =>
+              upload({
+                id: Identifier.ascending("part"),
+                type: "file",
+                mime: attachment.mime,
+                url: attachment.dataUrl,
+                filename: attachment.filename,
+              }),
+            ),
+          )
+          return client.session.command({
             sessionID: session.id,
             command: commandName,
             arguments: args.join(" "),
             agent,
             model: `${model.providerID}/${model.modelID}`,
             variant,
-            parts: images.map((attachment) => ({
-              id: Identifier.ascending("part"),
-              type: "file" as const,
-              mime: attachment.mime,
-              url: attachment.dataUrl,
-              filename: attachment.filename,
-            })),
+            parts,
           })
-          .catch((err) => {
-            showToast({
-              title: language.t("prompt.toast.commandSendFailed.title"),
-              description: formatServerError(err, language.t, language.t("common.requestFailed")),
-            })
-            restoreInput()
+        })().catch((err) => {
+          showToast({
+            title: language.t("prompt.toast.commandSendFailed.title"),
+            description: formatServerError(err, language.t, language.t("common.requestFailed")),
           })
+          restoreInput()
+        })
         return
       }
     }

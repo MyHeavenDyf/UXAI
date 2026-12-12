@@ -339,3 +339,9 @@
 - sendFollowupDraft内部普通消息和自定义命令复用同一附件上传函数；命令附件也先上传为当前会话资产再提交命令。上传位于既有try/catch和worktree等待之后。
 - 增加上传失败不继续prompt请求、原草稿JSON保持不变，以及命令上传先于命令提交的断言；发送组5通过0失败26断言，日志`/private/tmp/octo-submit-command-assets.log`，App类型检查通过。
 - createPromptSubmit直接命令分支仍需接入；附件选择阶段Data URL内存表示、取消上传与端到端交互验证仍未完成，P3保持未完成。
+
+## 第四十二轮：直接命令复用二进制上传
+
+- 抽出promptFileUploader，普通消息、草稿命令、createPromptSubmit直接命令共用相同SDK上传和session/directory参数。直接命令以异步链先上传再提交，统一进入既有catch恢复输入。
+- App类型检查通过；既有发送组5通过0失败26断言，日志`/private/tmp/octo-submit-direct-assets.log`。当前已有专项覆盖普通/草稿命令，直接命令分支的独立交互与失败恢复专项仍需补齐，不能用既有测试替代完整客户端验收。
+- 附件选择阶段Data URL内存表示、上传取消和端到端场景仍未完成，P3保持未完成。
