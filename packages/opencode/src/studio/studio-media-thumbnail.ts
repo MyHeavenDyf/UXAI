@@ -144,7 +144,7 @@ function syncCompletedMessage(record: StudioMediaThumbnailRecord, result: Studio
   })
 }
 
-function commitMediaThumbnail(record: StudioMediaThumbnailRecord, relativePath: string) {
+function commitMediaThumbnail(record: StudioMediaThumbnailRecord, relativePath: string, assetID: string) {
   const result = Database.transaction(
     (db) => {
       const generation = db
@@ -158,7 +158,7 @@ function commitMediaThumbnail(record: StudioMediaThumbnailRecord, relativePath: 
         ...current,
         images: current.images.map((item, index) =>
           index === record.media_index
-            ? { ...item, thumbnailUrl: relativePath, thumbnailStatus: "ready" as const }
+            ? { ...item, thumbnailUrl: relativePath, thumbnailAssetID: assetID, thumbnailStatus: "ready" as const }
             : item,
         ),
       }
@@ -191,6 +191,7 @@ function commitMediaThumbnail(record: StudioMediaThumbnailRecord, relativePath: 
   syncCompletedMessage(record, result)
   updateStudioHistoryThumbnail(record.directory, record.generation_id, record.media_index, {
     thumbnailUrl: relativePath,
+    thumbnailAssetID: assetID,
     thumbnailStatus: "ready",
   })
   return true
@@ -783,7 +784,10 @@ async function materializeStudioMediaThumbnail(input: { generationID: string; me
       })
     }
   }
-  if (!commitMediaThumbnail(record, relativePath)) {
+  const manager = createAttachmentManager({ root: attachmentRoot(), maxBytes: MAX_THUMBNAIL_BYTES })
+  const asset = await manager.ingestBytes(await readFile(target), "image/webp")
+  manager.grant(asset.id, record.session_id)
+  if (!commitMediaThumbnail(record, relativePath, asset.id)) {
     await unlink(target).catch(() => undefined)
     throw terminal("Studio generation was removed before its thumbnail completed.")
   }

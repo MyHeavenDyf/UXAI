@@ -61,7 +61,10 @@ export type StudioHistoryPage = {
 // 解析逗号分隔的筛选 query（resolution/ratio），供 Hono 与 HttpApi 两个入口共用。
 export function splitHistoryFilter(value?: string): string[] | undefined {
   if (!value) return undefined
-  const parts = value.split(",").map((item) => item.trim()).filter(Boolean)
+  const parts = value
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean)
   return parts.length > 0 ? parts : undefined
 }
 
@@ -69,14 +72,19 @@ export function splitHistoryFilter(value?: string): string[] | undefined {
 // 会话视图（octoapp turns.ts）按此推导 isCustom 与像素尺寸，生成详情接口与导入物化
 // 必须同口径，否则「我的资产」详情会把自定义尺寸误显示成默认比例档（如 3:4）。
 export function studioCustomSizeFields(input: unknown): { isCustom?: boolean; width?: number; height?: number } {
-  const record = input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : undefined
+  const record =
+    input && typeof input === "object" && !Array.isArray(input) ? (input as Record<string, unknown>) : undefined
   if (!record) return {}
-  const extra = record.extra && typeof record.extra === "object" && !Array.isArray(record.extra) ? record.extra as Record<string, unknown> : undefined
-  const target = record.target_size && typeof record.target_size === "object" && !Array.isArray(record.target_size)
-    ? record.target_size as Record<string, unknown>
-    : undefined
+  const extra =
+    record.extra && typeof record.extra === "object" && !Array.isArray(record.extra)
+      ? (record.extra as Record<string, unknown>)
+      : undefined
+  const target =
+    record.target_size && typeof record.target_size === "object" && !Array.isArray(record.target_size)
+      ? (record.target_size as Record<string, unknown>)
+      : undefined
   const num = (src: Record<string, unknown> | undefined, key: string): number | undefined =>
-    src && typeof src[key] === "number" ? src[key] as number : undefined
+    src && typeof src[key] === "number" ? (src[key] as number) : undefined
   const width = num(target, "width") ?? num(record, "width") ?? num(extra, "width")
   const height = num(target, "height") ?? num(record, "height") ?? num(extra, "height")
   return {
@@ -147,9 +155,9 @@ function mediaRatio(aspectRatio?: string, width?: number, height?: number): stri
 // model: result.model 优先,fallback 到 input.styleModel,与 studio-service 快照逻辑一致。
 // backfill 修复存量行时与物化共用同一份解析，保证两条路径写入的值一致。
 function historyTextFields(result: Record<string, unknown> | undefined, input: unknown) {
-  const inputRecord = input && typeof input === "object" ? input as Record<string, unknown> : undefined
+  const inputRecord = input && typeof input === "object" ? (input as Record<string, unknown>) : undefined
   const stringField = (src: Record<string, unknown> | undefined, key: string): string | undefined =>
-    src && typeof src[key] === "string" ? src[key] as string : undefined
+    src && typeof src[key] === "string" ? (src[key] as string) : undefined
   const styleModel = stringField(inputRecord, "styleModel")
   return {
     prompt: stringField(inputRecord, "prompt"),
@@ -191,24 +199,26 @@ function extractMediaFromResult(
     const url = remoteUrl ?? (typeof img.url === "string" ? img.url : "")
     if (!url) return []
     const kind: "image" | "video" = img.kind === "video" ? "video" : "image"
-    return [{
-      id: typeof img.id === "string" ? img.id : `${generationID}-${mediaIndex}`,
-      sessionID: sessionId,
-      generationID,
-      mediaIndex,
-      kind,
-      url,
-      thumbnailUrl: typeof img.thumbnailUrl === "string" ? img.thumbnailUrl : undefined,
-      thumbnailStatus: typeof img.thumbnailStatus === "string" ? img.thumbnailStatus : undefined,
-      width: typeof img.width === "number" ? img.width : resultWidth,
-      height: typeof img.height === "number" ? img.height : resultHeight,
-      resolution: kind === "video" ? videoResolution(input, result.videoQualityMode) : undefined,
-      aspectRatio,
-      capability,
-      duration,
-      createdAt,
-      ...text,
-    }]
+    return [
+      {
+        id: typeof img.id === "string" ? img.id : `${generationID}-${mediaIndex}`,
+        sessionID: sessionId,
+        generationID,
+        mediaIndex,
+        kind,
+        url,
+        thumbnailUrl: typeof img.thumbnailUrl === "string" ? img.thumbnailUrl : undefined,
+        thumbnailStatus: typeof img.thumbnailStatus === "string" ? img.thumbnailStatus : undefined,
+        width: typeof img.width === "number" ? img.width : resultWidth,
+        height: typeof img.height === "number" ? img.height : resultHeight,
+        resolution: kind === "video" ? videoResolution(input, result.videoQualityMode) : undefined,
+        aspectRatio,
+        capability,
+        duration,
+        createdAt,
+        ...text,
+      },
+    ]
   })
 }
 
@@ -242,7 +252,7 @@ function toRow(item: StudioHistoryMediaItem, directory: string) {
     video_mode: item.videoMode ?? null,
     video_quality_mode: item.videoQualityMode ?? null,
     tool_action: item.toolAction ?? null,
-    is_custom: item.isCustom === undefined ? null : (item.isCustom ? 1 : 0),
+    is_custom: item.isCustom === undefined ? null : item.isCustom ? 1 : 0,
   }
 }
 
@@ -288,20 +298,34 @@ function upsertMedia(directory: string, items: StudioHistoryMediaItem[]): number
         db
           .select({ id: StudioHistoryExcludedTable.media_id })
           .from(StudioHistoryExcludedTable)
-          .where(and(
-            eq(StudioHistoryExcludedTable.directory, directory),
-            inArray(StudioHistoryExcludedTable.media_id, chunk.map((item) => item.id)),
-          ))
+          .where(
+            and(
+              eq(StudioHistoryExcludedTable.directory, directory),
+              inArray(
+                StudioHistoryExcludedTable.media_id,
+                chunk.map((item) => item.id),
+              ),
+            ),
+          )
           .all()
           .map((row) => row.id),
       )
       const writable = chunk.filter((item) => !blocked.has(item.id))
       if (writable.length === 0) return 0
-      const modes = new Map(db.select({ id: SessionTable.id, mode: SessionTable.studio_mode })
-        .from(SessionTable).where(and(eq(SessionTable.directory, directory), inArray(SessionTable.id, [...new Set(writable.map((item) => SessionID.make(item.sessionID)))]))).all()
-        .map((row) => [row.id as string, row.mode ?? "conversation"]))
-      db
-        .insert(StudioHistoryTable)
+      const modes = new Map(
+        db
+          .select({ id: SessionTable.id, mode: SessionTable.studio_mode })
+          .from(SessionTable)
+          .where(
+            and(
+              eq(SessionTable.directory, directory),
+              inArray(SessionTable.id, [...new Set(writable.map((item) => SessionID.make(item.sessionID)))]),
+            ),
+          )
+          .all()
+          .map((row) => [row.id as string, row.mode ?? "conversation"]),
+      )
+      db.insert(StudioHistoryTable)
         .values(writable.map((item) => toRow({ ...item, source: modes.get(item.sessionID) ?? item.source }, directory)))
         .onConflictDoUpdate({
           target: [StudioHistoryTable.directory, StudioHistoryTable.id],
@@ -347,16 +371,20 @@ function generationMedia(directory: string, generationID: string): StudioHistory
     db
       .select()
       .from(StudioGenerationTable)
-      .where(and(
-        eq(StudioGenerationTable.id, generationID),
-        eq(StudioGenerationTable.directory, directory),
-        eq(StudioGenerationTable.status, "succeeded"),
-      ))
+      .where(
+        and(
+          eq(StudioGenerationTable.id, generationID),
+          eq(StudioGenerationTable.directory, directory),
+          eq(StudioGenerationTable.status, "succeeded"),
+        ),
+      )
       .all(),
   )
   return rows.flatMap((row) =>
     extractMediaFromResult(
-      row.result as Record<string, unknown> | undefined,
+      row.result
+        ? { ...row.result, id: typeof row.result.id === "string" && row.result.id ? row.result.id : row.id }
+        : undefined,
       row.session_id,
       row.completed_at ?? row.time_created,
       row.request.input,
@@ -397,15 +425,15 @@ export type StudioGenerationHistorySnapshot = {
   }>
 }
 
-export function generationHistorySnapshot(directory: string, generationID: string): StudioGenerationHistorySnapshot | undefined {
+export function generationHistorySnapshot(
+  directory: string,
+  generationID: string,
+): StudioGenerationHistorySnapshot | undefined {
   const rows = Database.use((db) =>
     db
       .select()
       .from(StudioHistoryTable)
-      .where(and(
-        eq(StudioHistoryTable.directory, directory),
-        eq(StudioHistoryTable.generation_id, generationID),
-      ))
+      .where(and(eq(StudioHistoryTable.directory, directory), eq(StudioHistoryTable.generation_id, generationID)))
       .orderBy(asc(StudioHistoryTable.media_index))
       .all(),
   )
@@ -457,21 +485,24 @@ export function updateStudioHistoryThumbnail(
   directory: string,
   generationID: string,
   mediaIndex: number,
-  input: { thumbnailUrl?: string | null; thumbnailStatus: string; preserveUrl?: boolean },
+  input: { thumbnailUrl?: string | null; thumbnailAssetID?: string; thumbnailStatus: string; preserveUrl?: boolean },
 ) {
   Database.use((db) =>
     db
       .update(StudioHistoryTable)
       .set({
         ...(input.preserveUrl ? {} : { thumbnail_url: input.thumbnailUrl ?? null }),
+        ...(input.thumbnailAssetID ? { thumbnail_asset_id: input.thumbnailAssetID } : {}),
         thumbnail_status: input.thumbnailStatus,
         time_updated: Date.now(),
       })
-      .where(and(
-        eq(StudioHistoryTable.directory, directory),
-        eq(StudioHistoryTable.generation_id, generationID),
-        eq(StudioHistoryTable.media_index, mediaIndex),
-      ))
+      .where(
+        and(
+          eq(StudioHistoryTable.directory, directory),
+          eq(StudioHistoryTable.generation_id, generationID),
+          eq(StudioHistoryTable.media_index, mediaIndex),
+        ),
+      )
       .run(),
   )
 }
@@ -507,24 +538,30 @@ function repairLegacyVideoResolutions(directory: string) {
         result: StudioGenerationTable.result,
       })
       .from(StudioHistoryTable)
-      .leftJoin(StudioGenerationTable, and(
-        eq(StudioGenerationTable.id, StudioHistoryTable.generation_id),
-        eq(StudioGenerationTable.directory, StudioHistoryTable.directory),
-      ))
-      .where(and(
-        eq(StudioHistoryTable.directory, directory),
-        eq(StudioHistoryTable.kind, "video"),
-        // 只挑还没写入分辨率的行：缺失时用请求/结果/历史档位补齐；修完后即离开候选集。
-        isNull(StudioHistoryTable.resolution),
-        isNotNull(StudioHistoryTable.video_quality_mode),
-      ))
+      .leftJoin(
+        StudioGenerationTable,
+        and(
+          eq(StudioGenerationTable.id, StudioHistoryTable.generation_id),
+          eq(StudioGenerationTable.directory, StudioHistoryTable.directory),
+        ),
+      )
+      .where(
+        and(
+          eq(StudioHistoryTable.directory, directory),
+          eq(StudioHistoryTable.kind, "video"),
+          // 只挑还没写入分辨率的行：缺失时用请求/结果/历史档位补齐；修完后即离开候选集。
+          isNull(StudioHistoryTable.resolution),
+          isNotNull(StudioHistoryTable.video_quality_mode),
+        ),
+      )
       .all()
     const updates = rows.flatMap((row) => {
       const resolution = videoResolution(row.request?.input, row.result?.videoQualityMode ?? row.mode) ?? null
       return resolution ? [{ id: row.id, resolution }] : []
     })
     if (updates.length === 0) return
-    const latest = db.select({ updated: sql<number | null>`max(${StudioHistoryTable.time_updated})` })
+    const latest = db
+      .select({ updated: sql<number | null>`max(${StudioHistoryTable.time_updated})` })
       .from(StudioHistoryTable)
       .where(eq(StudioHistoryTable.directory, directory))
       .get()
@@ -555,27 +592,27 @@ function repairLegacyRatios(directory: string) {
         ratio: StudioHistoryTable.ratio,
       })
       .from(StudioHistoryTable)
-      .where(and(
-        eq(StudioHistoryTable.directory, directory),
-        or(
-          isNull(StudioHistoryTable.ratio),
-          and(
-            isNotNull(StudioHistoryTable.aspect_ratio),
-            sql`${StudioHistoryTable.ratio} <> ${StudioHistoryTable.aspect_ratio}`,
-          ),
-          and(
-            isNull(StudioHistoryTable.aspect_ratio),
-            isNotNull(StudioHistoryTable.width),
+      .where(
+        and(
+          eq(StudioHistoryTable.directory, directory),
+          or(
+            isNull(StudioHistoryTable.ratio),
+            and(
+              isNotNull(StudioHistoryTable.aspect_ratio),
+              sql`${StudioHistoryTable.ratio} <> ${StudioHistoryTable.aspect_ratio}`,
+            ),
+            and(isNull(StudioHistoryTable.aspect_ratio), isNotNull(StudioHistoryTable.width)),
           ),
         ),
-      ))
+      )
       .all()
     const updates = rows.flatMap((row) => {
       const ratio = mediaRatio(row.aspectRatio ?? undefined, row.width ?? undefined, row.height ?? undefined) ?? null
       return ratio === row.ratio ? [] : [{ id: row.id, ratio }]
     })
     if (updates.length === 0) return
-    const latest = db.select({ updated: sql<number | null>`max(${StudioHistoryTable.time_updated})` })
+    const latest = db
+      .select({ updated: sql<number | null>`max(${StudioHistoryTable.time_updated})` })
       .from(StudioHistoryTable)
       .where(eq(StudioHistoryTable.directory, directory))
       .get()
@@ -620,10 +657,13 @@ export function backfillStudioHistory(directory: string) {
         result: StudioGenerationTable.result,
       })
       .from(StudioHistoryTable)
-      .innerJoin(StudioGenerationTable, and(
-        eq(StudioGenerationTable.id, StudioHistoryTable.generation_id),
-        eq(StudioGenerationTable.directory, StudioHistoryTable.directory),
-      ))
+      .innerJoin(
+        StudioGenerationTable,
+        and(
+          eq(StudioGenerationTable.id, StudioHistoryTable.generation_id),
+          eq(StudioGenerationTable.directory, StudioHistoryTable.directory),
+        ),
+      )
       .where(eq(StudioHistoryTable.directory, directory))
       .all()
     const updates = rows.flatMap((row) => {
@@ -639,19 +679,19 @@ export function backfillStudioHistory(directory: string) {
         video_mode: text.videoMode ?? null,
         video_quality_mode: text.videoQualityMode ?? null,
         tool_action: text.toolAction ?? null,
-        is_custom: text.isCustom === undefined ? null : (text.isCustom ? 1 : 0),
+        is_custom: text.isCustom === undefined ? null : text.isCustom ? 1 : 0,
       }
       // 分辨率只对视频重算；图片行的旧宽高标签不影响筛选（筛选强制 kind=video），保持原值。
-      const resolution = row.kind === "video"
-        ? (videoResolution(row.request?.input, row.result?.videoQualityMode) ?? null)
-        : row.resolution
+      const resolution =
+        row.kind === "video"
+          ? (videoResolution(row.request?.input, row.result?.videoQualityMode) ?? null)
+          : row.resolution
       const textChanged = (Object.keys(columns) as (keyof typeof columns)[]).some((key) => columns[key] !== row[key])
-      return !textChanged && resolution === row.resolution
-        ? []
-        : [{ id: row.id, set: { resolution, ...columns } }]
+      return !textChanged && resolution === row.resolution ? [] : [{ id: row.id, set: { resolution, ...columns } }]
     })
     if (updates.length === 0) return
-    const latest = db.select({ updated: sql<number | null>`max(${StudioHistoryTable.time_updated})` })
+    const latest = db
+      .select({ updated: sql<number | null>`max(${StudioHistoryTable.time_updated})` })
       .from(StudioHistoryTable)
       .where(eq(StudioHistoryTable.directory, directory))
       .get()
@@ -671,27 +711,31 @@ export function backfillStudioHistory(directory: string) {
     db
       .select()
       .from(StudioGenerationTable)
-      .where(and(
-        eq(StudioGenerationTable.directory, directory),
-        eq(StudioGenerationTable.status, "succeeded"),
-        notInArray(
-          StudioGenerationTable.id,
-          db
-            .select({ generation_id: StudioHistoryTable.generation_id })
-            .from(StudioHistoryTable)
-            .where(eq(StudioHistoryTable.directory, directory)),
+      .where(
+        and(
+          eq(StudioGenerationTable.directory, directory),
+          eq(StudioGenerationTable.status, "succeeded"),
+          notInArray(
+            StudioGenerationTable.id,
+            db
+              .select({ generation_id: StudioHistoryTable.generation_id })
+              .from(StudioHistoryTable)
+              .where(eq(StudioHistoryTable.directory, directory)),
+          ),
+          notInArray(
+            StudioGenerationTable.id,
+            db
+              .select({ generation_id: StudioHistoryExcludedTable.generation_id })
+              .from(StudioHistoryExcludedTable)
+              .where(
+                and(
+                  eq(StudioHistoryExcludedTable.directory, directory),
+                  sql`${StudioHistoryExcludedTable.generation_id} IS NOT NULL`,
+                ),
+              ),
+          ),
         ),
-        notInArray(
-          StudioGenerationTable.id,
-          db
-            .select({ generation_id: StudioHistoryExcludedTable.generation_id })
-            .from(StudioHistoryExcludedTable)
-            .where(and(
-              eq(StudioHistoryExcludedTable.directory, directory),
-              sql`${StudioHistoryExcludedTable.generation_id} IS NOT NULL`,
-            )),
-        ),
-      ))
+      )
       .all(),
   )
   const items = rows.flatMap((row) =>
@@ -725,7 +769,7 @@ function scheduleStudioHistoryMaintenance(directory: string) {
           console.error("[studio.history] background maintenance failed", {
             directory,
             error: error instanceof Error ? error.message : error,
-          })
+          }),
         )
         .then(() => resolve())
     }, 0)
@@ -803,10 +847,8 @@ export function listStudioHistoryMedia(directory: string, query: StudioHistoryQu
     const conditions = [eq(StudioHistoryTable.directory, directory)]
     if (query.kind) conditions.push(eq(StudioHistoryTable.kind, query.kind))
     if (query.source) conditions.push(eq(StudioHistoryTable.source, query.source))
-    if (query.resolutions?.length) conditions.push(
-      eq(StudioHistoryTable.kind, "video"),
-      inArray(StudioHistoryTable.resolution, query.resolutions),
-    )
+    if (query.resolutions?.length)
+      conditions.push(eq(StudioHistoryTable.kind, "video"), inArray(StudioHistoryTable.resolution, query.resolutions))
     if (query.ratios?.length) conditions.push(inArray(StudioHistoryTable.ratio, query.ratios))
     conditions.push(
       notInArray(
@@ -852,11 +894,13 @@ export function snapshotSessionMedia(directory: string, sessionID: string): numb
     db
       .select()
       .from(StudioGenerationTable)
-      .where(and(
-        eq(StudioGenerationTable.directory, directory),
-        eq(StudioGenerationTable.session_id, sessionID as SessionID),
-        eq(StudioGenerationTable.status, "succeeded"),
-      ))
+      .where(
+        and(
+          eq(StudioGenerationTable.directory, directory),
+          eq(StudioGenerationTable.session_id, sessionID as SessionID),
+          eq(StudioGenerationTable.status, "succeeded"),
+        ),
+      )
       .all(),
   )
 
@@ -878,7 +922,11 @@ export function snapshotSessionMedia(directory: string, sessionID: string): numb
 // 成功时刻——「我的资产」里视作刚刚生成，不沿用包里的原始生成时间；重复导入同一
 // 分享时按媒体 id 幂等去重，时间刷新为最新一次导入时间；导入前清掉这些媒体的删除
 // 墓碑——重新导入是显式恢复动作，删除后再次导入应回到「我的资产」。
-export function materializeStudioSessionParts(directory: string, sessionID: SessionID, parts: MessageV2.Part[]): number {
+export function materializeStudioSessionParts(
+  directory: string,
+  sessionID: SessionID,
+  parts: MessageV2.Part[],
+): number {
   const importedAt = Date.now()
   const items = parts.flatMap((part) => {
     if (part.type !== "tool" || part.state.status !== "completed") return []
@@ -902,7 +950,10 @@ export function materializeStudioSessionParts(directory: string, sessionID: Sess
       input,
     )
   })
-  unexcludeMedia(directory, items.map((item) => item.id))
+  unexcludeMedia(
+    directory,
+    items.map((item) => item.id),
+  )
   return upsertMedia(directory, items)
 }
 
@@ -910,18 +961,24 @@ export function materializeStudioSessionParts(directory: string, sessionID: Sess
 // 只作用于导入路径（materializeStudioSessionParts），backfill/snapshot 对本地
 // generation 的防复活语义不受影响。
 function unexcludeMedia(directory: string, mediaIds: string[]): number {
-  return chunked(mediaIds).reduce((removed, part) =>
-    removed + Database.use((db) =>
-      db
-        .delete(StudioHistoryExcludedTable)
-        .where(and(
-          eq(StudioHistoryExcludedTable.directory, directory),
-          inArray(StudioHistoryExcludedTable.media_id, part),
-        ))
-        .returning({ media_id: StudioHistoryExcludedTable.media_id })
-        .all()
-        .length,
-    ), 0)
+  return chunked(mediaIds).reduce(
+    (removed, part) =>
+      removed +
+      Database.use(
+        (db) =>
+          db
+            .delete(StudioHistoryExcludedTable)
+            .where(
+              and(
+                eq(StudioHistoryExcludedTable.directory, directory),
+                inArray(StudioHistoryExcludedTable.media_id, part),
+              ),
+            )
+            .returning({ media_id: StudioHistoryExcludedTable.media_id })
+            .all().length,
+      ),
+    0,
+  )
 }
 
 // 重新打开已导入的分享对话时，app 侧分享缓存命中会跳过服务端导入，「我的资产」里
@@ -929,7 +986,11 @@ function unexcludeMedia(directory: string, mediaIds: string[]): number {
 // 物化（清墓碑 + 幂等 upsert）；/studio/history/snapshot 端点在生成快照之外调用它。
 export function rematerializeStudioSessionMedia(directory: string, sessionID: string): number {
   const parts = Database.use((db) =>
-    db.select().from(PartTable).where(eq(PartTable.session_id, SessionID.make(sessionID))).all(),
+    db
+      .select()
+      .from(PartTable)
+      .where(eq(PartTable.session_id, SessionID.make(sessionID)))
+      .all(),
   ).map((row) => ({ ...row.data, id: row.id, sessionID: row.session_id, messageID: row.message_id }) as MessageV2.Part)
   return materializeStudioSessionParts(directory, SessionID.make(sessionID), parts)
 }
@@ -972,11 +1033,12 @@ function importedToolImages(
 
 // historyTextFields 只读 input.prompt；工具入参里的有效提示词在 effectivePrompt/refinedPrompt。
 function importedToolInput(input: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
-  const prompt = typeof input?.effectivePrompt === "string"
-    ? input.effectivePrompt
-    : typeof input?.refinedPrompt === "string"
-      ? input.refinedPrompt
-      : undefined
+  const prompt =
+    typeof input?.effectivePrompt === "string"
+      ? input.effectivePrompt
+      : typeof input?.refinedPrompt === "string"
+        ? input.refinedPrompt
+        : undefined
   return prompt !== undefined ? { ...input, prompt } : input
 }
 
@@ -1015,19 +1077,18 @@ export async function deleteStudioHistoryMedia(directory: string, mediaIds: stri
         return generation_id ? [{ media_id, directory, generation_id }] : []
       })
       if (values.length === 0) continue
-      tx
-        .insert(StudioHistoryExcludedTable)
-        .values(values)
-        .onConflictDoNothing()
-        .run()
+      tx.insert(StudioHistoryExcludedTable).values(values).onConflictDoNothing().run()
     }
-    return chunked(unique).reduce((deleted, part) =>
-      deleted + tx
-        .delete(StudioHistoryTable)
-        .where(and(eq(StudioHistoryTable.directory, directory), inArray(StudioHistoryTable.id, part)))
-        .returning({ id: StudioHistoryTable.id })
-        .all()
-        .length, 0)
+    return chunked(unique).reduce(
+      (deleted, part) =>
+        deleted +
+        tx
+          .delete(StudioHistoryTable)
+          .where(and(eq(StudioHistoryTable.directory, directory), inArray(StudioHistoryTable.id, part)))
+          .returning({ id: StudioHistoryTable.id })
+          .all().length,
+      0,
+    )
   })
   // 只 GC 受影响会话（作用域小、很快），在响应返回前完成，保证删除接口的确定性。
   await gcStudioHistoryThumbnails(directory, affectedSessions)
@@ -1039,21 +1100,22 @@ export async function deleteStudioHistoryMedia(directory: string, mediaIds: stri
 // 只清理 `thumbnails` 子目录，绝不触碰 comments/uploads 等其他会话数据。
 function sessionThumbnailsOrphaned(directory: string, sessionID: string): boolean {
   return Database.use((db) => {
-    if (db
-      .select({ id: SessionTable.id })
-      .from(SessionTable)
-      .where(and(eq(SessionTable.directory, directory), eq(SessionTable.id, sessionID as SessionID)))
-      .get()) return false
-    return db
-      .select({ id: StudioHistoryTable.id })
-      .from(StudioHistoryTable)
-      .where(and(
-        eq(StudioHistoryTable.directory, directory),
-        eq(StudioHistoryTable.session_id, sessionID),
-      ))
-      .limit(1)
-      .all()
-      .length === 0
+    if (
+      db
+        .select({ id: SessionTable.id })
+        .from(SessionTable)
+        .where(and(eq(SessionTable.directory, directory), eq(SessionTable.id, sessionID as SessionID)))
+        .get()
+    )
+      return false
+    return (
+      db
+        .select({ id: StudioHistoryTable.id })
+        .from(StudioHistoryTable)
+        .where(and(eq(StudioHistoryTable.directory, directory), eq(StudioHistoryTable.session_id, sessionID)))
+        .limit(1)
+        .all().length === 0
+    )
   })
 }
 
@@ -1072,7 +1134,13 @@ export async function gcStudioHistoryThumbnails(directory: string, sessions?: It
   for (const sessionID of targets) {
     const thumbnails = path.join(octoDir, sessionID, "thumbnails")
     // 先看目录是否存在（大多数会话没有 thumbnails），避免对每个会话都查一次库。
-    if (!(await stat(thumbnails).then(() => true, () => false))) continue
+    if (
+      !(await stat(thumbnails).then(
+        () => true,
+        () => false,
+      ))
+    )
+      continue
     if (!sessionThumbnailsOrphaned(directory, sessionID)) continue
     await rm(thumbnails, { recursive: true, force: true })
     removed++
@@ -1084,28 +1152,31 @@ export async function gcStudioHistoryThumbnails(directory: string, sessions?: It
 // 墓碑失去意义即可清理。deleteStudioHistoryMedia 只为历史表中真实存在的媒体写墓碑，
 // 因此 generation_id 恒非空；SQL 的 `NOT IN` 遇 NULL 不匹配，空值行自然被保守保留。
 export function pruneStudioHistoryExcluded(directory: string): number {
-  return Database.use((db) =>
-    db
-      .delete(StudioHistoryExcludedTable)
-      .where(and(
-        eq(StudioHistoryExcludedTable.directory, directory),
-        notInArray(
-          StudioHistoryExcludedTable.generation_id,
-          db
-            .select({ id: StudioGenerationTable.id })
-            .from(StudioGenerationTable)
-            .where(eq(StudioGenerationTable.directory, directory)),
-        ),
-      ))
-      .returning({ media_id: StudioHistoryExcludedTable.media_id })
-      .all()
-      .length,
+  return Database.use(
+    (db) =>
+      db
+        .delete(StudioHistoryExcludedTable)
+        .where(
+          and(
+            eq(StudioHistoryExcludedTable.directory, directory),
+            notInArray(
+              StudioHistoryExcludedTable.generation_id,
+              db
+                .select({ id: StudioGenerationTable.id })
+                .from(StudioGenerationTable)
+                .where(eq(StudioGenerationTable.directory, directory)),
+            ),
+          ),
+        )
+        .returning({ media_id: StudioHistoryExcludedTable.media_id })
+        .all().length,
   )
 }
 
 export function listStudioHistoryExcludedIds(directory: string): string[] {
   return Database.use((db) =>
-    db.select({ media_id: StudioHistoryExcludedTable.media_id })
+    db
+      .select({ media_id: StudioHistoryExcludedTable.media_id })
       .from(StudioHistoryExcludedTable)
       .where(eq(StudioHistoryExcludedTable.directory, directory))
       .all(),

@@ -38,7 +38,7 @@ export function createAttachmentGC(input: { root: string; graceMs?: number }) {
           .where(
             sql`
           EXISTS (SELECT 1 FROM json_tree(${StudioGenerationTable.request}) WHERE key IN ('assetID', 'url', 'thumbnailUrl') AND (value = ${assetID} OR value = ${`asset://${assetID}`}))
-          OR EXISTS (SELECT 1 FROM json_tree(${StudioGenerationTable.result}) WHERE key IN ('assetID', 'url', 'thumbnailUrl') AND (value = ${assetID} OR value = ${`asset://${assetID}`}))
+          OR EXISTS (SELECT 1 FROM json_tree(${StudioGenerationTable.result}) WHERE key IN ('assetID', 'thumbnailAssetID', 'url', 'thumbnailUrl') AND (value = ${assetID} OR value = ${`asset://${assetID}`}))
         `,
           )
           .get()

@@ -458,3 +458,10 @@
 - GC将该字段作为独立引用检查。真实fixture使用旧式缩略图路径加资产ID，删除会话后仍保护缩略图资产，删除历史后释放，保持隔离恢复行为。
 - schema升级、GC和Studio历史3文件合跑29通过0失败163断言，日志`/private/tmp/octo-studio-thumbnail-ownership.log`；OpenCode类型检查通过。
 - 本轮建立安全归属基础，生产缩略图写入尚未填写该字段；下一步接入统一存储和兼容URL视图，不宣称Studio统一完成。
+
+## 第六十一轮：Studio缩略图登记统一资产
+
+- 缩略图物化后使用统一manager入库并建立session grant；generation结果保存thumbnailAssetID，历史行保存thumbnail_asset_id，GC检查两类归属。保留原thumbnailUrl及旧文件作为兼容视图，避免破坏现有前端与分享URL。
+- 新增实际保存后按历史资产ID读取统一Blob并核对WebP字节/MIME、旧URL不变的测试。测试暴露历史generation结果缺少id时归属为空，物化现在在缺失/空id时回退任务row.id；已有非空产物id保持。
+- 首轮新增测试失败导致fixture历史残留并连带两项历史断言失败；修复归属后重跑48通过0失败221断言，日志`/private/tmp/octo-studio-managed-thumbnail-recovered.log`；OpenCode类型检查通过。失败证据保留`/private/tmp/octo-studio-managed-thumbnail-final.log`。
+- 当前仍有旧路径兼容副本，尚未切换Studio前端直接资产消费、Portable相关资产归属传递及全部原图来源；不宣称P6完成。

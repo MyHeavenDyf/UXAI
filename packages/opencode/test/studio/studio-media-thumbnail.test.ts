@@ -25,6 +25,7 @@ import { createAttachmentManager } from "@/attachment/attachment"
 import { attachmentRoot } from "@/attachment/attachment-path"
 import { StudioHistoryTable } from "@/studio/studio-history.sql"
 import { AttachmentUploadTable } from "@/attachment/attachment.sql"
+import { materializeStudioGeneration } from "@/studio/studio-history-service"
 
 const image =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lbMcWQAAAABJRU5ErkJggg=="
@@ -158,6 +159,30 @@ describe("Studio media thumbnails", () => {
   test("validates the lightweight WebP container header", () => {
     expect(studioThumbnailWebpAllowed(webp)).toBe(true)
     expect(studioThumbnailWebpAllowed(Buffer.from("not-webp"))).toBe(false)
+  })
+
+  test("saved thumbnails share the attachment store while keeping the legacy URL and history owner", async () => {
+    await withGeneration(image, async ({ generationID, sessionID }) => {
+      materializeStudioGeneration(Instance.directory, generationID)
+      const saved = await saveStudioMediaThumbnail({ generationID, mediaIndex: 0, content: webp.toString("base64") })
+      expect(saved.thumbnailUrl).toContain(`.octo/${sessionID}/thumbnails/`)
+      const history = Database.use((db) =>
+        db
+          .select()
+          .from(StudioHistoryTable)
+          .where(eq(StudioHistoryTable.id, `${generationID}-0`))
+          .get(),
+      )
+      if (!history?.thumbnail_asset_id) throw new Error("Missing managed thumbnail owner")
+      const content = await createAttachmentManager({ root: attachmentRoot() }).read({
+        assetID: history.thumbnail_asset_id,
+        sessionID,
+      })
+      expect(content.bytes).toEqual(webp)
+      expect(content.asset.mime).toBe("image/webp")
+      expect(history.thumbnail_url).toBe(saved.thumbnailUrl)
+      Database.use((db) => db.delete(StudioHistoryTable).where(eq(StudioHistoryTable.id, history.id)).run())
+    })
   })
 
   test("failed thumbnail replacement preserves the target and removes its temporary file", async () => {
