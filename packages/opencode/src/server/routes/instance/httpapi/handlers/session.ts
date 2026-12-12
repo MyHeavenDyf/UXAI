@@ -52,6 +52,7 @@ import {
   SummarizePayload,
   UpdatePayload,
 } from "../groups/session"
+import { inspectMessages, invalidMessagesHeaders } from "../../message-inspect"
 import * as SessionError from "./session-errors"
 import { ApiBadRequestError, notFound } from "../errors"
 
@@ -191,7 +192,9 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       }
       yield* SessionError.mapStorageNotFound(session.get(ctx.params.sessionID))
       if (ctx.query.limit === undefined || ctx.query.limit === 0) {
-        return yield* session.messages({ sessionID: ctx.params.sessionID })
+        const all = yield* session.messages({ sessionID: ctx.params.sessionID })
+        const inspected = inspectMessages(all)
+        return HttpServerResponse.jsonUnsafe(inspected.valid, { headers: invalidMessagesHeaders(inspected.invalid) })
       }
 
       const page = MessageV2.page({
@@ -199,7 +202,10 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         limit: ctx.query.limit,
         before: ctx.query.before,
       })
-      if (!page.cursor) return page.items
+      const inspected = inspectMessages(page.items)
+      if (!page.cursor) {
+        return HttpServerResponse.jsonUnsafe(inspected.valid, { headers: invalidMessagesHeaders(inspected.invalid) })
+      }
 
       const request = yield* HttpServerRequest.HttpServerRequest
       // toURL() honors the Host + x-forwarded-proto headers, so the Link
@@ -207,11 +213,11 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       const url = Option.getOrElse(HttpServerRequest.toURL(request), () => new URL(request.url, "http://localhost"))
       url.searchParams.set("limit", ctx.query.limit.toString())
       url.searchParams.set("before", page.cursor)
-      return HttpServerResponse.jsonUnsafe(page.items, {
+      return HttpServerResponse.jsonUnsafe(inspected.valid, {
         headers: {
-          "Access-Control-Expose-Headers": "Link, X-Next-Cursor",
           Link: `<${url.toString()}>; rel="next"`,
           "X-Next-Cursor": page.cursor,
+          ...invalidMessagesHeaders(inspected.invalid),
         },
       })
     })
@@ -219,12 +225,16 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     const message = Effect.fn("SessionHttpApi.message")(function* (ctx: {
       params: { sessionID: SessionID; messageID: MessageID }
     }) {
-      return yield* SessionError.mapStorageNotFound(
+      const item = yield* SessionError.mapStorageNotFound(
         Effect.try({
           try: () => MessageV2.get({ sessionID: ctx.params.sessionID, messageID: ctx.params.messageID }),
           catch: (error) => error,
         }).pipe(Effect.catch((error) => (NotFoundError.isInstance(error) ? Effect.fail(error) : Effect.die(error)))),
       )
+      // A single read keeps the stored row verbatim (there is no page to
+      // protect) and only reports that it failed validation.
+      const inspected = inspectMessages([item])
+      return HttpServerResponse.jsonUnsafe(item, { headers: invalidMessagesHeaders(inspected.invalid) })
     })
 
     const create = Effect.fn("SessionHttpApi.create")(function* (ctx: { payload?: Session.CreateInput }) {

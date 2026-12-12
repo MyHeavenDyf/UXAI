@@ -220,6 +220,9 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       cursor: {} as Record<string, string | undefined>,
       complete: {} as Record<string, boolean>,
       loading: {} as Record<string, boolean>,
+      // 读取失败必须进入显式错误态：历史消息接口可能整页失败（HTTP 400 空 body），
+      // 之前失败页会被当成 `[]` 写成空会话（D-005 / R-25）。
+      error: {} as Record<string, string | undefined>,
     })
 
     const getSession = (sessionID: string) => {
@@ -333,15 +336,29 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       const messages = await retry(() =>
         input.client.session.messages({ sessionID: input.sessionID, limit: input.limit, before: input.before }),
       )
-      const items = (messages.data ?? []).filter((x) => !!x?.info?.id)
+      // 失败页绝不能当成空会话：非 2xx / 空 body / SDK 错误一律抛出，
+      // 由 loadMessages 写入错误态。
+      const status = messages.response?.status
+      if (messages.error !== undefined && messages.error !== null) {
+        throw new Error(`session messages failed (${status ?? "unknown"}): ${JSON.stringify(messages.error).slice(0, 400)}`)
+      }
+      if (messages.response && !messages.response.ok) {
+        throw new Error(`session messages failed with HTTP ${status}`)
+      }
+      if (!Array.isArray(messages.data)) {
+        throw new Error(`session messages returned no array body (HTTP ${status ?? "unknown"})`)
+      }
+      const items = messages.data.filter((x) => !!x?.info?.id)
       const session = items.map((x) => clean(x.info)).sort((a, b) => cmp(a.id, b.id))
       const part = items.map((message) => ({ id: message.info.id, part: sortParts(message.parts) }))
       const cursor = messages.response.headers.get("x-next-cursor") ?? undefined
+      const invalid = messages.response.headers.get("x-opencode-invalid-messages")
       return {
         session,
         part,
         cursor,
         complete: !cursor,
+        invalid: invalid ? invalid.split(",").filter(Boolean) : [],
       }
     }
 
@@ -363,6 +380,13 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       await fetchMessages(input)
         .then((page) => {
           if (!tracked(input.directory, input.sessionID)) return
+          if (page.invalid.length > 0) {
+            // 服务端已隔离无法通过 schema 校验的历史行；保留已读内容但记录下来。
+            console.warn("[sync] invalid historical messages isolated by the server", {
+              sessionID: input.sessionID,
+              messageIDs: page.invalid,
+            })
+          }
           const next = mergeOptimisticPage(page, getOptimistic(input.directory, input.sessionID))
           for (const messageID of next.confirmed) {
             clearOptimistic(input.directory, input.sessionID, messageID)
@@ -410,6 +434,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
             setMeta("limit", key, message.length)
             setMeta("cursor", key, next.cursor)
             setMeta("complete", key, next.complete)
+            setMeta("error", key, undefined)
             setSessionPrefetch({
               directory: input.directory,
               sessionID: input.sessionID,
@@ -418,6 +443,13 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
               complete: next.complete,
             })
           })
+        })
+        .catch((error: unknown) => {
+          // 读取失败进入错误态：绝不把失败页写成空会话。
+          if (!tracked(input.directory, input.sessionID)) return
+          const message = error instanceof Error ? error.message : String(error)
+          console.error("[sync] failed to load session messages", { sessionID: input.sessionID, error: message })
+          setMeta("error", key, message)
         })
         .finally(() => {
           setMeta(
@@ -639,6 +671,10 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
           loading(sessionID: string) {
             const key = keyFor(sdk.directory, sessionID)
             return meta.loading[key] ?? false
+          },
+          error(sessionID: string) {
+            const key = keyFor(sdk.directory, sessionID)
+            return meta.error[key]
           },
           async loadMore(sessionID: string, count?: number) {
             const directory = sdk.directory

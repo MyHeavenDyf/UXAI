@@ -8,6 +8,7 @@ import { Session } from "@/session/session"
 import { exportPortableSession, getPortableProgress, importPortableSession, sharePortableSession } from "@/session/portable"
 import { previewSession, PreviewPage } from "@/session/share-preview"
 import { MessageV2 } from "@/session/message-v2"
+import { inspectMessages, invalidMessagesHeaders } from "./message-inspect"
 import { SessionPrompt } from "@/session/prompt"
 import { configureModelsApiHeaders } from "@/plugin/model-headers"
 import { SessionRunState } from "@/session/run-state"
@@ -867,7 +868,13 @@ export const SessionRoutes = lazy(() =>
               return yield* session.messages({ sessionID })
             }),
           )
-          return c.json(messages)
+          // Isolate rows that no longer match the schema so one bad historical
+          // message cannot break the page (parity with the Effect backend).
+          const inspected = inspectMessages(messages)
+          for (const [name, value] of Object.entries(invalidMessagesHeaders(inspected.invalid))) {
+            c.header(name, value)
+          }
+          return c.json(inspected.valid)
         }
 
         const page = await MessageV2.page({
@@ -875,15 +882,20 @@ export const SessionRoutes = lazy(() =>
           limit: query.limit,
           before: query.before,
         })
+        const inspected = inspectMessages(page.items)
         if (page.cursor) {
           const url = new URL(c.req.url)
           url.searchParams.set("limit", query.limit.toString())
           url.searchParams.set("before", page.cursor)
-          c.header("Access-Control-Expose-Headers", "Link, X-Next-Cursor")
+          // `Access-Control-Expose-Headers` comes from the router CORS config
+          // so both HTTP stacks expose the same header set.
           c.header("Link", `<${url.toString()}>; rel="next"`)
           c.header("X-Next-Cursor", page.cursor)
         }
-        return c.json(page.items)
+        for (const [name, value] of Object.entries(invalidMessagesHeaders(inspected.invalid))) {
+          c.header(name, value)
+        }
+        return c.json(inspected.valid)
       },
     )
     .get(
@@ -922,6 +934,12 @@ export const SessionRoutes = lazy(() =>
           sessionID: params.sessionID,
           messageID: params.messageID,
         })
+        // A single read keeps the stored row verbatim and only reports that it
+        // failed validation (parity with the Effect backend).
+        const inspected = inspectMessages([message])
+        for (const [name, value] of Object.entries(invalidMessagesHeaders(inspected.invalid))) {
+          c.header(name, value)
+        }
         return c.json(message)
       },
     )

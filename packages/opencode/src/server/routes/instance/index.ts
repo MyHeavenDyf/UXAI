@@ -68,7 +68,10 @@ export const InstanceRoutes = (upgrade: UpgradeWebSocket, opts?: CorsOptions): H
     },
     allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
     allowHeaders: ["Content-Type", "Authorization", "x-opencode-directory", "Accept", "Origin"],
-    exposeHeaders: ["Content-Length", "X-Request-Id"],
+    // Keep this list identical to the Effect HttpApi backend
+    // (`httpapi/server.ts`) so both stacks expose the same response headers;
+    // pagination and invalid-row reporting must be readable by browser clients.
+    exposeHeaders: ["Content-Length", "X-Request-Id", "Link", "X-Next-Cursor", "X-Opencode-Invalid-Messages"],
     maxAge: 600,
     credentials: true,
   }))

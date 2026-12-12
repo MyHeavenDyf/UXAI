@@ -5,6 +5,7 @@ import { NamedError } from "@opencode-ai/core/util/error"
 import * as Log from "@opencode-ai/core/util/log"
 import { Cause, Effect } from "effect"
 import { HttpRouter, HttpServerError, HttpServerRespondable, HttpServerResponse } from "effect/unstable/http"
+import { HttpApiError } from "effect/unstable/httpapi"
 
 const log = Log.create({ service: "server" })
 
@@ -49,6 +50,31 @@ export const errorLayer = HttpRouter.middleware<{ handles: unknown }>()((effect)
           })
           return Effect.succeed(response)
         }
+      }
+
+      // `HttpApiSchemaError` renders as an empty 400 through
+      // `HttpServerRespondable`, which hides the real cause. Classify it
+      // explicitly: a response-body encoding failure is a server defect and
+      // must surface as a JSON 500 with the failing `kind`; query/params
+      // decode failures stay client errors (400) but are still logged.
+      const schemaError = cause.reasons
+        .filter(Cause.isDieReason)
+        .map((reason) => reason.defect)
+        .find((defect) => HttpApiError.HttpApiSchemaError.is(defect))
+      if (schemaError) {
+        const kind = (schemaError as { kind?: string }).kind ?? "unknown"
+        log.error("httpapi:schema-error", { kind, cause: Cause.pretty(cause) })
+        if (kind === "Body") {
+          return Effect.succeed(
+            HttpServerResponse.jsonUnsafe(
+              new NamedError.Unknown({
+                message: `response body failed schema encoding (${kind})`,
+              }).toObject(),
+              { status: 500 },
+            ),
+          )
+        }
+        return Effect.failCause(cause)
       }
 
       const defect = cause.reasons.filter(Cause.isDieReason).find((reason) => {

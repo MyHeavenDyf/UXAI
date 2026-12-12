@@ -102,7 +102,11 @@ const cors = (corsOptions?: CorsOptions) =>
       allowedOrigins: (origin) => isAllowedCorsOrigin(origin, corsOptions),
       allowedMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
       allowedHeaders: ["Content-Type", "Authorization", "x-opencode-directory", "Accept", "Origin"],
-      exposedHeaders: ["Content-Length", "X-Request-Id"],
+      // Must stay identical to the legacy Hono instance router
+      // (`routes/instance/index.ts`): the middleware overwrites a handler's
+      // `Access-Control-Expose-Headers`, so pagination and invalid-row headers
+      // have to be exposed here.
+      exposedHeaders: ["Content-Length", "X-Request-Id", "Link", "X-Next-Cursor", "X-Opencode-Invalid-Messages"],
       credentials: true,
       maxAge: 86_400,
     }),

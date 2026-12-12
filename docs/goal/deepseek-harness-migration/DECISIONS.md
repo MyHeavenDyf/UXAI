@@ -321,6 +321,33 @@
 - 证据：`ARCHITECTURE.md` §1.5（`session → v2(13)`、`server → v2(8)`、`v2 → session(3)`）；`PHASE0_REPORT.md` §4.6/§4.7；R-08/R-24；`SPIKES.md`「S2 结论」（DSH 事件日志能力）。
 - 状态：已定（阶段 1 出口自主确认，2026-12-12，作为阶段 2 的前置决策）。
 
+### D-023 历史消息读取容错：整页不失败 + 坏行隔离 + 显式上报
+
+- 背景：D-005 判定「历史会话读取可整页失败（HTTP 400 空 body）」为活跃缺陷，并把它分期到阶段 2（读取契约容错）与阶段 4（读取宽容化 / 资产层）。
+- 候选：
+  - (a) 放宽 `MessageV2` schema（会改变 OpenAPI/SDK 契约，类型退化）；
+  - (b) 响应体不做运行时强校验 + **跳过**未通过校验的行 + 响应头列出被跳过的 messageID + 错误日志；
+  - (c) 响应体不做运行时强校验但**保留**坏行原样返回（仅日志）。
+- 结论：**(b) 用于 `GET /session/:id/message`（分页与全量）；单条 `GET /session/:id/message/:msgID` 采用 (c)**（保留原样 + 响应头 + 日志）。两套后端（Effect HttpApi 与 legacy Hono）行为一致。
+- 理由：
+  - 整页失败是当前最严重的用户可见问题（历史会话空白），必须消除；
+  - 坏行若原样混在列表里，渲染层 reducer 可能因未知 `type` / 缺必填字段而整页崩溃，**隔离才是真正的容错**；
+  - 单条读取没有「页」需要保护，保留原样可以让客户端/迁移工具拿到原始数据；
+  - 不放宽 schema，OpenAPI 与生成 SDK 的类型保持不变。
+- 影响：
+  - 新增共享模块 `packages/opencode/src/server/routes/instance/message-inspect.ts`（`inspectMessages` / `invalidMessagesHeaders` / `X-Opencode-Invalid-Messages`），两套后端共用；
+  - 响应体改用 `HttpServerResponse.jsonUnsafe` / `c.json`（不做响应编码）；声明的 endpoint schema 不变；
+  - 客户端 `packages/app/octoapp/context/sync.tsx`：非 2xx / 空 body / SDK error **进入显式错误态**（`history.error(sessionID)`），**不再把失败页写成 `[]`**；读到 `X-Opencode-Invalid-Messages` 时告警；
+  - `httpapi/middleware/error.ts` 显式识别 `HttpApiSchemaError`：`kind === "Body"`（响应编码失败）返回**带 JSON body 的 500**，`Query`/`Params` 保持 400 但记录 `kind` 与 cause；
+  - CORS `exposedHeaders` 两套后端统一为 `["Content-Length","X-Request-Id","Link","X-Next-Cursor","X-Opencode-Invalid-Messages"]`，并移除 legacy 路由级覆盖（Effect 的 CORS 中间件会覆盖 handler 的同名头）→ **顺带修复了基线失败 `session HttpApi > matches legacy paginated message link headers`**（server 块基线失败 15 → 14）。
+- 复审条件：产品要求「坏行必须可见而不是被跳过」（则改为 (c) + UI 标记）；或迁移后确认历史数据全部可校验（则可收紧为强校验）。
+- 证据：
+  - 新增回归测试 `packages/opencode/test/server/history-message-tolerance.test.ts`（两套后端 × 2 场景，4/4 通过）；
+  - **反向验证**：临时 `git stash` 掉源码改动后，同一测试在 effect 后端得到 `Expected: 200 / Received: 400`（复现原缺陷），hono 后端因未隔离而失败；恢复改动后 4/4 通过；
+  - `test/server` 全量：240 pass / 14 fail（基线 15 fail，减少的正是被修复的分页头用例，**无新增失败**）；
+  - `packages/opencode` 与 `packages/app` 的 `bun typecheck` 均通过。
+- 状态：已定（阶段 2 自主确认，2026-12-12）。
+
 ---
 
 ## 待决策
