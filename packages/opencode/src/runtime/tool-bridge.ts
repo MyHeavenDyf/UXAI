@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { Effect, Schema } from "effect"
 import { AppRuntime } from "@/effect/app-runtime"
 import { WithInstance } from "@/project/with-instance"
+import { Plugin } from "@/plugin"
 import { ToolRegistry } from "@/tool/registry"
 import * as Tool from "@/tool/tool"
 import { toJsonSchema } from "@/util/effect-zod"
@@ -109,7 +110,22 @@ export async function startToolBridge(options: ToolBridgeOptions): Promise<ToolB
               ask: () => Effect.void,
             }
 
-            const output = await Effect.runPromise(def.execute(decoded as never, ctx))
+            // Plugin mapping (phase 6): apply the same before/after hooks the
+            // in-tree session loop applies around tool execution
+            // (`src/session/prompt.ts:1141,1220`).
+            const plugin = await AppRuntime.runPromise(Plugin.Service.use((service) => Effect.succeed(service)))
+            const before = { args: decoded as Record<string, unknown> }
+            await AppRuntime.runPromise(
+              plugin.trigger("tool.execute.before", { tool: name, sessionID: sessionId, callID: `${name}-bridge` }, before),
+            )
+            const output = await Effect.runPromise(def.execute(before.args as never, ctx))
+            await AppRuntime.runPromise(
+              plugin.trigger(
+                "tool.execute.after",
+                { tool: name, sessionID: sessionId, callID: `${name}-bridge`, args: before.args },
+                output,
+              ),
+            )
             return { title: output.title, metadata: output.metadata, output: output.output }
           },
         })

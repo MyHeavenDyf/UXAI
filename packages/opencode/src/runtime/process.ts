@@ -69,6 +69,11 @@ export async function assertNodeRuntime(nodeBin: string): Promise<string> {
   return parsed.node!
 }
 
+/** Exported for tests: the exact environment the DSH child process receives. */
+export function runtimeChildEnv(options: DshProcessOptions, token: string): NodeJS.ProcessEnv {
+  return baseEnv(options, token)
+}
+
 function baseEnv(options: DshProcessOptions, token: string): NodeJS.ProcessEnv {
   return {
     PATH: process.env.PATH ?? "/usr/bin:/bin",

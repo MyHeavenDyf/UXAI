@@ -22,6 +22,12 @@ export type EnsureProfileOptions = {
   skillDirs?: string[]
   /** Mount DSH's `mcp-manager` (only declared in the web-app bundle by default). */
   mcpManager?: boolean
+  /**
+   * Security posture (phase 6): pin the permission preset table so the
+   * approval-free `danger-full-access` preset cannot be selected, and set the
+   * default preset for new sessions.
+   */
+  security?: { defaultPreset?: "read-only" | "workspace-write" }
   /** Compaction policy applied to DSH's `compaction-basic` row. */
   compaction?: {
     thresholdRatio?: number
@@ -92,6 +98,30 @@ export async function ensureProfile(options: EnsureProfileOptions): Promise<{ pr
     rows.push("- id: skill-filesystem", "  config:", "    customSkillDirs:")
     for (const dir of options.skillDirs) rows.push(`      - ${JSON.stringify(dir)}`)
     rows.push("")
+  }
+
+  if (options.security) {
+    // A patch row replaces the whole config of the target id, so this table
+    // intentionally omits `danger-full-access` (sandbox full + approval never).
+    // On Windows the sandbox backend is only `partial` (`windows-acl`), so every
+    // remaining preset keeps `approval: ask` as the fallback (decision D-042).
+    rows.push(
+      "- id: permission",
+      "  config:",
+      "    presets:",
+      "      read-only:",
+      "        sandbox: read-only",
+      "        approval: ask",
+      "        name: read-only",
+      "        description: Read-only access; every write requires approval.",
+      "      workspace-write:",
+      "        sandbox: workspace-write",
+      "        approval: ask",
+      "        name: workspace-write",
+      "        description: Write inside the workspace; wider operations require approval.",
+      `    defaultPreset: ${options.security.defaultPreset ?? "workspace-write"}`,
+      "",
+    )
   }
 
   if (options.compaction) {

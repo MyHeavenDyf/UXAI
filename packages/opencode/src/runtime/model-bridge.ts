@@ -1,5 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+import { Effect } from "effect"
 import { jsonSchema, streamText, tool, wrapLanguageModel, type ModelMessage, type Tool } from "ai"
+import { Plugin } from "@/plugin"
 import { Provider } from "@/provider/provider"
 import { ProviderTransform } from "@/provider/transform"
 import { AppRuntime } from "@/effect/app-runtime"
@@ -30,6 +32,8 @@ type BridgeRequest = {
   attribution?: Record<string, string>
   /** OctoAgent agent whose prompt/memory/skills are injected. */
   agent?: string
+  /** DSH session id, forwarded to plugin hooks. */
+  sessionId?: string
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -224,6 +228,45 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
         const octoSystem = context.system.map((block) => ({ role: "system" as const, content: block }))
 
         const transformOptions = ProviderTransform.options({ model, sessionID: "runtime-bridge" })
+
+        // Plugin mapping (phase 6): apply the same `chat.params` / `chat.headers`
+        // hooks the in-tree LLM path applies (`src/session/llm.ts:168-205`).
+        const hookResult = await WithInstance.provide({
+          directory: options.directory,
+          fn: () =>
+            AppRuntime.runPromise(
+              Effect.gen(function* () {
+                const plugin = yield* Plugin.Service
+                const provider = yield* Provider.Service
+                const item = yield* provider.getProvider(ProviderID.make(body.provider))
+                const message = {
+                  id: body.sessionId ?? "runtime-bridge",
+                  role: "user",
+                  sessionID: body.sessionId ?? "runtime-bridge",
+                  agent: context.agent,
+                  model: { providerID: model.providerID, modelID: model.id },
+                  time: { created: Date.now() },
+                }
+                const params = yield* plugin.trigger(
+                  "chat.params",
+                  { sessionID: message.sessionID, agent: context.agent, model, provider: item, message },
+                  {
+                    temperature: model.capabilities.temperature ? ProviderTransform.temperature(model) : undefined,
+                    topP: ProviderTransform.topP(model),
+                    topK: ProviderTransform.topK(model),
+                    maxOutputTokens: body.maxTokens ?? ProviderTransform.maxOutputTokens(model),
+                    options: transformOptions,
+                  },
+                )
+                const { headers } = yield* plugin.trigger(
+                  "chat.headers",
+                  { sessionID: message.sessionID, agent: context.agent, model, provider: item, message },
+                  { headers: {} as Record<string, string> },
+                )
+                return { params, headers }
+              }),
+            ),
+        })
         const result = streamText({
           model: wrapLanguageModel({
             model: language,
@@ -242,13 +285,13 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
           }),
           messages: [...octoSystem, ...toModelMessages(body.messages ?? [], body.system)] as never,
           tools: toTools(body.tools),
-          temperature: body.temperature ?? (model.capabilities.temperature ? ProviderTransform.temperature(model) : undefined),
-          topP: ProviderTransform.topP(model),
-          topK: ProviderTransform.topK(model),
-          maxOutputTokens: body.maxTokens ?? ProviderTransform.maxOutputTokens(model),
-          providerOptions: ProviderTransform.providerOptions(model, transformOptions),
+          temperature: hookResult.params.temperature,
+          topP: hookResult.params.topP,
+          topK: hookResult.params.topK,
+          maxOutputTokens: hookResult.params.maxOutputTokens,
+          providerOptions: ProviderTransform.providerOptions(model, hookResult.params.options),
           abortSignal: abort.signal,
-          headers: { ...model.headers, ...(body.attribution ?? {}) },
+          headers: { ...model.headers, ...(body.attribution ?? {}), ...hookResult.headers },
           maxRetries: 0,
         })
 

@@ -22,6 +22,8 @@ describe("runtime profile materialization", () => {
       profile: "octo",
       plugins: [{ name: "@octo-agent-ai/dsh-runtime-plugin", path: pluginDir }],
       skillDirs: ["/tmp/octo-skill", "/tmp/project/.opencode/skill"],
+      mcpManager: true,
+      security: { defaultPreset: "workspace-write" },
       compaction: { thresholdRatio: 0.85, retainRatio: 0.25, headroomTokens: 16000, auto: true },
     })
 
@@ -36,6 +38,12 @@ describe("runtime profile materialization", () => {
     expect(patch).toContain("- id: skill-filesystem")
     expect(patch).toContain("customSkillDirs:")
     expect(patch).toContain('"/tmp/octo-skill"')
+    expect(patch).toContain("id: mcp-manager")
+    expect(patch).toContain("name: '@deepseek-ai/dsh-mcp-manager'")
+    // Security posture: the approval-free preset must not exist.
+    expect(patch).toContain("- id: permission")
+    expect(patch).toContain("defaultPreset: workspace-write")
+    expect(patch).not.toContain("danger-full-access")
     expect(patch).toContain("- id: compaction-basic")
     expect(patch).toContain("thresholdRatio: 0.85")
     expect(patch).toContain("retainRatio: 0.25")

@@ -103,6 +103,7 @@ export async function getRuntime(): Promise<AgentRuntime> {
           { name: "@octo-agent-ai/dsh-mcp-bridge-plugin", path: path.join(root, "packages", "octo-mcp-bridge") },
         ],
         mcpManager: true,
+        security: { defaultPreset: "workspace-write" },
         compaction: OCTO_COMPACTION_POLICY,
       })
 

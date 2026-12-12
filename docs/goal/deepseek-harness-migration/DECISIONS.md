@@ -643,6 +643,37 @@
 - 证据：`packages/opencode/src/runtime/{mcp-bridge.ts,profile.ts,service.ts,control.ts}`；`packages/octo-mcp-bridge/index.js`；`packages/octo-runtime/index.js`（`/mcp/*` 路由）；`packages/opencode/test/runtime/{mcp-bridge.test.ts,service.integration.test.ts}`；DSH `packages/mcp/mcp-manager/src/index.ts:83-100,269-303`。
 - 状态：已定（阶段 6 自主确认，2026-12-12）。
 
+### D-041 插件体系映射：在桥边界应用我方插件 hook（阶段 6.4）
+
+- 背景：OctoAgent 的插件体系是进程内 TS API（`packages/plugin` 18 个 hook + 14 个内置插件）；DSH 是 Cordis 插件体系，两者不兼容。DSH runtime 通过**模型桥 / 工具桥**跨越进程边界，因此插件落点选在桥上。
+- 结论：在桥边界应用与 in-tree 相同语义的 hook：
+  | hook | 落点 | 依据 |
+  |---|---|---|
+  | `tool.definition` | 工具桥 `/runtime/tool/list`（改写 description / parameters） | `src/tool/registry.ts:358` |
+  | `tool.execute.before` | 工具桥 `/runtime/tool/execute`（改写 args） | `src/session/prompt.ts:1141` |
+  | `tool.execute.after` | 工具桥 `/runtime/tool/execute`（改写 title / output / metadata） | `src/session/prompt.ts:1220` |
+  | `chat.params` | 模型桥（temperature / topP / topK / maxOutputTokens / options） | `src/session/llm.ts:168-188` |
+  | `chat.headers` | 模型桥（合并到 provider 请求头） | `src/session/llm.ts:186-205` |
+- 不适用 / 未映射：`event`、`config`、`auth`、`provider`、`chat.message`、`permission.ask`、`command.execute.before`、`shell.env`、`experimental.*`（依赖 in-tree 会话/权限/命令模型；DSH 侧由 controller 与 approval 管线承担）。`tool`（插件自定义工具）已通过工具桥的 allow-list 之外机制未覆盖——插件注册的工具需要显式加入 `DEFAULT_TOOL_ALLOWLIST` 或改用 DSH 工具注册。
+- 影响：
+  - 插件在 DSH runtime 中**仍然生效**（参数/头部/工具定义/工具前后置），无需重写为 Cordis 插件；
+  - 验证：工具桥 4 项、模型桥集成与 provider 矩阵（6 项）全部通过，无回归。
+- 复审条件：需要 `shell.env` / `permission.ask` 等会话级 hook 在 DSH 生效（则需要更深的会话映射，阶段 4.5 的影子会话）。
+- 证据：`packages/opencode/src/runtime/{tool-bridge.ts,model-bridge.ts}`；`packages/opencode/test/runtime/{tool-bridge.test.ts,model-matrix.test.ts,service.integration.test.ts}`。
+- 状态：已定（阶段 6 自主确认，2026-12-12）。
+
+### D-042 沙箱与安全姿态（阶段 6.5）
+
+- 结论：
+  1. **遥测强制关闭**：子进程环境固定 `DSH_TELEMETRY_DISABLED=1`，且环境整体替换父进程（不继承），测试断言父环境变量不泄漏。
+  2. **权限预设收紧**：profile 物化整体替换 `permission` 行，只保留 `read-only` 与 `workspace-write`（均 `approval: ask`），**移除 `danger-full-access`（approval: never）**，`defaultPreset: workspace-write`；因此 Windows 的 partial 沙箱（`windows-acl`）始终有审批兜底。
+  3. **审批持久**：`always` 授权按项目落盘并跨重启恢复（D-038）。
+  4. **凭据**：MCP 以我方 `McpAuth` 为权威（D-040）；控制面 loopback + 每次启动生成的 bearer token（D-025/D-026）。
+- 验证：profile 测试断言 patch **不含** `danger-full-access` 且含 `defaultPreset: workspace-write`；`process-env` 测试断言遥测关闭与不继承；service 集成测试确认 runtime 在该姿态下正常启动并完成一轮对话（3 pass）。
+- 未决（阶段 9 前）：事件日志脱敏、保留期与删除权（DSH 无 session 删除）、第三方许可清单、ARM64/Windows 实机验证。
+- 证据：`packages/opencode/src/runtime/{profile.ts,process.ts,service.ts}`；`packages/opencode/test/runtime/{profile.test.ts,process-env.test.ts,service.integration.test.ts}`；`docs/goal/deepseek-harness-migration/SECURITY_REVIEW.md` §3。
+- 状态：已定（阶段 6 自主确认，2026-12-12）。
+
 ---
 
 ## 待决策

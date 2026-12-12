@@ -17,7 +17,7 @@
 | 3 模型、工具与上下文 | **已完成** | 模型桥（D-009）、工具桥首版（D-027/D-029）、上下文对齐（D-030）、provider 兼容性矩阵 6 类（D-031）均已完成；剩余：token meter 对齐（阶段 5）、多模态图片内联 |
 | 4 Session、Persistence 与历史迁移 | 进行中 | 已完成：历史迁移器（D-032）、影子会话映射、v2 错误隔离与导出校验、派生读模型首版、批量迁移与回滚；待做：附件资产层、搜索/洞察/分享预览读模型 |
 | 5 Context、Compaction 与 Memory | 进行中 | **压缩链路已打通**（`/compact` → `compaction/start|summary|end` + `surfaceOp: replace`，D-033）；待做：`octo-compaction`、语义等价评审、Memory 适配、token meter 对齐 |
-| 6 Skill、MCP、插件与安全 | 进行中 | **审批持久规则已完成**（D-038，R-19 关闭；113 pass / 0 fail）；待做：Skill 根目录映射、MCP 映射与 OAuth 自建、插件体系、沙箱与安全评审 |
+| 6 Skill、MCP、插件与安全 | **已完成** | 审批持久（D-038）、Skill 根映射（D-039）、MCP+OAuth（D-040）、插件映射（D-041）、沙箱与安全评审（D-042） |
 | 7 多 Agent 与长程任务 | 未开始 | |
 | 8 产品层全面接入 | 进行中（第一步完成） | **runtime 开关 + 双后端 HTTP/SSE 接线已完成**（D-034，3 项路由测试通过）；待做：DSH 会话接入既有 session 列表/消息视图、Studio/资产库适配 |
 | 9 测试、性能与发布验收 | 未开始 | 含 `publish.yml` 仓库名 gating 修复（行 36/73/117/216）、按发布链路顺序构建（R-36） |
@@ -29,8 +29,8 @@
 | 6.1 | 审批持久规则 + 跨重启恢复 | **已完成**（D-038，R-19 关闭） |
 | 6.2 | Skill 根目录映射（`~/.config/octo/skill` + 项目技能） | **已完成**（D-039，profile 写入 `customSkillDirs`；集成测试断言注入上下文含项目技能） |
 | 6.3 | MCP 映射（内置 + 配置）与 OAuth 自建 | **已完成**（D-040：`octo-mcp-bridge` 注册 + bearer 注入 + 授权 seam；3 单元 + 集成断言） |
-| 6.4 | 插件体系映射 | 待执行 |
-| 6.5 | 沙箱与安全评审（含 DSH 遥测关闭、Windows 降级） | 待执行 |
+| 6.4 | 插件体系映射 | **已完成**（D-041：tool.definition / tool.execute.before+after / chat.params / chat.headers 在桥边界应用） |
+| 6.5 | 沙箱与安全评审 | **已完成**（D-042 + SECURITY_REVIEW §3：遥测强制关闭、移除 danger-full-access、审批兜底；有条件通过） |
 
 ## 本阶段子任务（阶段 8，已完成部分）
 
