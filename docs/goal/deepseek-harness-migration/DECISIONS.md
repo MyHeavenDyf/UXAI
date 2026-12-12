@@ -597,6 +597,17 @@
 - 证据：`packages/opencode/src/runtime/read-model.ts`（`readTokenUsage`）；`src/server/routes/instance/{runtime.ts,httpapi/groups/runtime.ts,httpapi/handlers/runtime.ts}`；`src/memory/extract.ts:195-240`（`sessions.messages` 依赖）；`src/memory/worker.ts:193-213`（守卫与调用形态）。
 - 状态：token meter 暴露已实现；Memory 适配方案已定（实现待做）。
 
+### D-038 审批持久规则：「always」授权落盘（R-19 关闭）
+
+- 背景：R-19 记录「权限 always 授权当前不落盘」（`permission/index.ts:260-266` 仅内存 `approved.push`；全仓仅 `:160` 读 `PermissionTable`），实例销毁即丢失。任务书阶段 6 要求「审批持久规则 + 跨重启恢复」。
+- 结论：在 `Permission.reply` 的 `always` 分支落盘——把更新后的 `approved` 规则集写入 `PermissionTable`（按 `project_id` upsert），保留既有读取路径，因此**实例重建后授权自动恢复**。
+- 影响：
+  - 新增回归测试 `test/permission/persist.test.ts`：第一次实例 ask → reply always → 销毁全部实例 → 同目录第二次实例 ask **不再询问**（1 pass）。
+  - 既有 `test/permission/next.test.ts` 需要**每测重置数据库**：这些测试共享 `ProjectID.global`（`project.ts:257` 在无法派生 id 时回落到全局 id），而持久化后前一个测试的 always 授权会泄漏到后一个测试，导致「timed out waiting for N pending」。已加 `beforeEach(resetDatabase)`（**只增加隔离，未删测试、未降低断言**），79 项全部通过；`test/permission` + `permission-task` 合计 **113 pass / 0 fail**。
+- 复审条件：产品要求 always 授权按会话而非按项目持久；或需要「撤销已持久授权」的产品入口（当前无 UI 入口，仅数据层）。
+- 证据：`packages/opencode/src/permission/index.ts`（reply 的 always 分支落盘 + 日志）；`packages/opencode/test/permission/{persist.test.ts,next.test.ts}`；`src/project/project.ts:255-258`（global project 回落）。
+- 状态：已定（阶段 6 自主确认，2026-12-12）。
+
 ---
 
 ## 待决策

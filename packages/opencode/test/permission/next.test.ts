@@ -1,4 +1,4 @@
-import { afterEach, test, expect } from "bun:test"
+import { afterEach, beforeEach, test, expect } from "bun:test"
 import os from "os"
 import { Cause, Effect, Exit, Fiber, Layer } from "effect"
 import { Bus } from "../../src/bus"
@@ -16,11 +16,18 @@ import {
   tmpdirScoped,
 } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
+import { resetDatabase } from "../fixture/db"
 import { MessageID, SessionID } from "../../src/session/schema"
 
 const bus = Bus.layer
 const env = Layer.mergeAll(Permission.layer.pipe(Layer.provide(bus)), bus, CrossSpawnSpawner.defaultLayer)
 const it = testEffect(env)
+
+// Durable "always" approvals (R-19) persist per project, and these tests share
+// the global project id, so each test starts from a clean database.
+beforeEach(async () => {
+  await resetDatabase()
+})
 
 afterEach(async () => {
   await disposeAllInstances()

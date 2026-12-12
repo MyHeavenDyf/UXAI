@@ -265,6 +265,22 @@ export const layer = Layer.effect(
         })
       }
 
+      // R-19: "always" approvals used to live only in memory, so they were lost
+      // on instance disposal. Persist the updated ruleset for the project so the
+      // grant survives restarts (phase 6 requirement: durable approval rules).
+      const projectID = (yield* InstanceState.context).project.id
+      Database.use((db) =>
+        db
+          .insert(PermissionTable)
+          .values({ project_id: projectID, data: approved, time_created: Date.now(), time_updated: Date.now() })
+          .onConflictDoUpdate({
+            target: PermissionTable.project_id,
+            set: { data: approved, time_updated: Date.now() },
+          })
+          .run(),
+      )
+      log.info("persisted always-approval", { projectID, permission: existing.info.permission, patterns: existing.info.always })
+
       for (const [id, item] of pending.entries()) {
         if (item.info.sessionID !== existing.info.sessionID) continue
         const ok = item.info.patterns.every(
