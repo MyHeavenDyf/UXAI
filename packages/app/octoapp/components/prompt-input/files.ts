@@ -51,6 +51,7 @@ function textBytes(bytes: Uint8Array) {
 }
 
 export async function attachmentMime(file: File) {
+  if (file.size > 100 * 1024 * 1024) return
   const type = kind(file.type)
   if (IMAGE_MIMES.has(type)) return type
   if (type === "application/pdf") return type

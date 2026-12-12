@@ -3,6 +3,19 @@ import { attachmentMime } from "./files"
 import { pasteMode } from "./paste"
 
 describe("attachmentMime", () => {
+  test("rejects oversized selections before MIME sampling or Data URL conversion", async () => {
+    for (const type of ["image/png", "application/pdf", "application/octet-stream", "text/plain"]) {
+      const file = new File(["small fixture"], "large.dat", { type })
+      Object.defineProperty(file, "size", { value: 100 * 1024 * 1024 + 1 })
+      file.slice = () => {
+        throw new Error("Oversized file contents must not be read")
+      }
+      expect(await attachmentMime(file)).toBeUndefined()
+    }
+    const boundary = new File(["fixture"], "boundary.pdf", { type: "application/pdf" })
+    Object.defineProperty(boundary, "size", { value: 100 * 1024 * 1024 })
+    expect(await attachmentMime(boundary)).toBe("application/pdf")
+  })
   test("keeps PDFs when the browser reports the mime", async () => {
     const file = new File(["%PDF-1.7"], "guide.pdf", { type: "application/pdf" })
     expect(await attachmentMime(file)).toBe("application/pdf")
