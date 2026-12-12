@@ -66,6 +66,22 @@ function authorized(req, token) {
   return header === `Bearer ${token}`
 }
 
+/** Proxy one call to OctoAgent's MCP bridge (configuration + OAuth seam). */
+async function mcpBridge(method, route, body) {
+  const base = process.env.OCTO_MCP_BRIDGE_URL
+  const token = process.env.OCTO_MCP_BRIDGE_TOKEN
+  if (!base || !token) throw Object.assign(new Error('OCTO_MCP_BRIDGE_URL / OCTO_MCP_BRIDGE_TOKEN are not set'), { code: 'INVALID_REQUEST' })
+  const response = await fetch(base + route, {
+    method,
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  })
+  const text = await response.text()
+  const parsed = text.length > 0 ? JSON.parse(text) : null
+  if (!response.ok) throw Object.assign(new Error(parsed?.error?.message ?? `mcp bridge ${route} failed`), { code: 'MCP_BRIDGE' })
+  return parsed
+}
+
 function sessionIdOf(value) {
   if (typeof value !== 'string' || value.length === 0) throw Object.assign(new Error('sessionId is required'), { code: 'INVALID_REQUEST' })
   return value
@@ -292,6 +308,13 @@ export function apply(ctx, config = {}) {
       }
     },
     'GET /session/persistence': async () => ({ sessions: await ctx.sessionPersistence.list() }),
+    'GET /mcp/servers': async () => {
+      const manager = ctx.get('mcpManager')
+      return { servers: manager === undefined ? [] : manager.list() }
+    },
+    'GET /mcp/auth/state': async (url) => mcpBridge('GET', `/runtime/mcp/auth/state?name=${encodeURIComponent(url.searchParams.get('name') ?? '')}`),
+    'POST /mcp/auth/start': async (_url, body) => mcpBridge('POST', '/runtime/mcp/auth/start', { name: body.name }),
+    'POST /mcp/auth/finish': async (_url, body) => mcpBridge('POST', '/runtime/mcp/auth/finish', { name: body.name, code: body.code }),
     'POST /migrate/session': async (_url, body) => migrateSession(ctx, body),
   }
 

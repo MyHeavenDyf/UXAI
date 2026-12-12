@@ -3,6 +3,7 @@ import { Flag } from "@opencode-ai/core/flag/flag"
 import { AgentRuntime } from "./adapter"
 import { startModelBridge, type ModelBridge } from "./model-bridge"
 import { startToolBridge, type ToolBridge } from "./tool-bridge"
+import { startMcpBridge, type McpBridge } from "./mcp-bridge"
 import { extractForRuntimeSession } from "./memory"
 import { RuntimeSessionMap } from "./session-map"
 import { ensureProfile } from "./profile"
@@ -17,6 +18,7 @@ export type RuntimeStatus = {
   dshHome?: string
   modelBridge?: string
   toolBridge?: string
+  mcpBridge?: string
 }
 
 let runtime: AgentRuntime | undefined
@@ -24,6 +26,7 @@ let starting: Promise<AgentRuntime> | undefined
 let lastError: string | undefined
 let modelBridge: ModelBridge | undefined
 let toolBridge: ToolBridge | undefined
+let mcpBridge: McpBridge | undefined
 
 /** The runtime switch: only `OPENCODE_RUNTIME=dsh` routes work to DeepSeek Harness. */
 export function runtimeEnabled() {
@@ -40,6 +43,7 @@ export function runtimeStatus(): RuntimeStatus {
     ...(Flag.OPENCODE_RUNTIME_DSH_HOME === undefined ? {} : { dshHome: Flag.OPENCODE_RUNTIME_DSH_HOME }),
     ...(modelBridge === undefined ? {} : { modelBridge: modelBridge.url }),
     ...(toolBridge === undefined ? {} : { toolBridge: toolBridge.url }),
+    ...(mcpBridge === undefined ? {} : { mcpBridge: mcpBridge.url }),
   }
 }
 
@@ -96,13 +100,16 @@ export async function getRuntime(): Promise<AgentRuntime> {
           { name: "@octo-agent-ai/dsh-runtime-plugin", path: path.join(root, "packages", "octo-runtime") },
           { name: "@octo-agent-ai/dsh-model-bridge-plugin", path: path.join(root, "packages", "octo-model-bridge") },
           { name: "@octo-agent-ai/dsh-tool-bridge-plugin", path: path.join(root, "packages", "octo-tool-bridge") },
+          { name: "@octo-agent-ai/dsh-mcp-bridge-plugin", path: path.join(root, "packages", "octo-mcp-bridge") },
         ],
+        mcpManager: true,
         compaction: OCTO_COMPACTION_POLICY,
       })
 
       const bridgeToken = `octo-bridge-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`
       modelBridge = await startModelBridge({ directory, token: bridgeToken })
       toolBridge = await startToolBridge({ directory, token: bridgeToken })
+      mcpBridge = await startMcpBridge({ directory, token: bridgeToken })
 
       const started = await AgentRuntime.start({
         dshBin,
@@ -118,6 +125,8 @@ export async function getRuntime(): Promise<AgentRuntime> {
           OCTO_MODEL_BRIDGE_PROVIDERS: provider,
           OCTO_TOOL_BRIDGE_URL: toolBridge.url,
           OCTO_TOOL_BRIDGE_TOKEN: bridgeToken,
+          OCTO_MCP_BRIDGE_URL: mcpBridge.url,
+          OCTO_MCP_BRIDGE_TOKEN: bridgeToken,
         },
       })
       // Memory adaptation (D-037): extract on DSH session idle, using the
@@ -152,6 +161,8 @@ export async function stopRuntime() {
   await current?.dispose()
   await modelBridge?.close()
   await toolBridge?.close()
+  await mcpBridge?.close()
+  mcpBridge = undefined
   modelBridge = undefined
   toolBridge = undefined
 }

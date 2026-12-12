@@ -20,6 +20,8 @@ export type EnsureProfileOptions = {
   extraPatchRows?: string[]
   /** OctoAgent skill roots exposed to DSH's `skill-filesystem` provider. */
   skillDirs?: string[]
+  /** Mount DSH's `mcp-manager` (only declared in the web-app bundle by default). */
+  mcpManager?: boolean
   /** Compaction policy applied to DSH's `compaction-basic` row. */
   compaction?: {
     thresholdRatio?: number
@@ -71,6 +73,13 @@ export async function ensureProfile(options: EnsureProfileOptions): Promise<{ pr
     "      name: '@deepseek-ai/dsh-api-workspace-controller'",
     "",
   ]
+  if (options.mcpManager) {
+    // `dsh-mcp-manager` is only declared by the web-app bundle; the sdk profile
+    // needs it explicitly, and it requires the credentials provider for
+    // `${credential:...}` templates.
+    rows.push("    - id: mcp-manager", "      name: '@deepseek-ai/dsh-mcp-manager'", "      inject: [credentials]", "")
+  }
+
   for (const plugin of options.plugins) {
     rows.push(`    - id: ${plugin.id ?? slug(plugin.name)}`, `      name: '${plugin.name}'`, "")
   }
@@ -102,6 +111,13 @@ export async function ensureProfile(options: EnsureProfileOptions): Promise<{ pr
 
   const patch = rows.join("\n")
   await writeFile(path.join(profileDir, "cordis.patch.yml"), patch)
+
+  if (options.mcpManager) {
+    // `dsh-mcp-manager` is only declared by the web-app bundle; the sdk profile
+    // needs it explicitly, and it requires the credentials provider for
+    // `${credential:...}` templates.
+    rows.push("    - id: mcp-manager", "      name: '@deepseek-ai/dsh-mcp-manager'", "      inject: [credentials]", "")
+  }
 
   for (const plugin of options.plugins) {
     const target = path.join(profileDir, "node_modules", ...plugin.name.split("/"))

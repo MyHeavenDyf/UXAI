@@ -87,6 +87,23 @@ export class ControlPlane {
     return this.request<{ sessions: unknown[] }>("GET", "/session/persistence")
   }
 
+  /** DSH MCP manager view (configured + registered servers and their status). */
+  mcpServers() {
+    return this.request<{ servers: unknown[] }>("GET", "/mcp/servers")
+  }
+
+  mcpAuthState(name: string) {
+    return this.request("GET", `/mcp/auth/state?name=${encodeURIComponent(name)}`)
+  }
+
+  mcpAuthStart(name: string) {
+    return this.request<{ authorizationUrl: string; oauthState: string }>("POST", "/mcp/auth/start", { name })
+  }
+
+  mcpAuthFinish(name: string, code: string) {
+    return this.request("POST", "/mcp/auth/finish", { name, code })
+  }
+
   /** Import an exported OctoAgent session into the DSH event log (phase 4). */
   migrate(session: unknown, messages: unknown[]) {
     return this.request<{ sessionId: string; events: number; turns: number }>("POST", "/migrate/session", { session, messages })

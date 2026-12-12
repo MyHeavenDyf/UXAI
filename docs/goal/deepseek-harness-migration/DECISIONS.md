@@ -622,6 +622,27 @@
 - 证据：`packages/opencode/src/runtime/{profile.ts,service.ts}`（`skillDirs`）；`packages/opencode/test/runtime/{profile.test.ts,service.integration.test.ts}`；DSH `packages/skill/skill-filesystem/src/index.ts:48-75,251-260`。
 - 状态：已定（阶段 6 自主确认，2026-12-12）。
 
+### D-040 MCP 映射与 OAuth 路径（阶段 6.3）
+
+- 背景：DSH `mcp-manager` 只支持 `stdio` 与 `streamable-http`，且**没有 OAuth**——授权挑战表现为普通连接失败，无 needs-auth、无 token 存储、无交互登录（`packages/mcp/mcp-manager/README.md:178,192`；Dev Note 指出 OAuth 应落在 credential-record 与 authorization seam 上，并保留 `needs-auth` 状态）。
+- 结论：
+  1. **映射**：新增 `packages/octo-mcp-bridge` 插件，把 OctoAgent 的 MCP 服务器（内置 + 配置）注册进 `ctx.mcpManager`；profile 物化时显式 `insert` `mcp-manager` 行（它只在 `web-app` bundle 声明），并 `inject: [credentials]`。
+     - `local` → `stdio`（command/args/env）；`remote` → `streamable-http`（url/headers）；
+     - DSH entry schema 要求显式 `toolCallTimeoutMs` / `closeTimeoutMs`，按我方 `timeout` 推导（缺省 5000；`startupTimeoutMs = max(30000, timeout)`）。
+  2. **OAuth 路径（自建）**：以 OctoAgent 的 `McpAuth` 凭据记录为权威，桥暴露授权 seam：
+     - `GET /runtime/mcp/auth/state?name=` → `{ hasTokens, expired }`（`McpAuth.get` + `isTokenExpired`）；
+     - `POST /runtime/mcp/auth/start` → 复用我方 `MCP.startAuth`（返回 `authorizationUrl` + `oauthState`）；
+     - `POST /runtime/mcp/auth/finish` → 复用我方 `MCP.finishAuth`；
+     - 插件每 5s 轮询配置与 token，**token 出现后用 `Authorization: Bearer …` 重新注册**该服务器（dispose + register），从而在没有 DSH OAuth 的情况下完成授权闭环。
+  3. 控制面新增 `GET /mcp/servers`（`ctx.mcpManager.list()`）与 `/mcp/auth/*` 代理，产品层可观测「needs-auth」并驱动授权。
+- 影响：
+  - 端到端验证：service 集成测试配置一个 `octo-test-mcp`（remote），断言 DSH `mcp-manager` 列表中出现该服务器、`auth/state` 返回 `hasTokens: false`（3 pass）。
+  - 单元测试覆盖 `toDshEntry`：stdio 映射、remote + bearer 注入、禁用与不支持类型跳过（3 pass）。
+  - 缺口：DSH 无 `needs-auth` 状态，插件目前以「注册 + 轮询 token」近似；我方 `skill_config`/`mcp` 的 per-agent 工具裁剪（`toolsForAgent`）在 DSH 侧未对齐；SSE transport 的 MCP 服务器 DSH 不支持（会跳过）。
+- 复审条件：DSH 提供 OAuth/needs-auth；或需要 per-agent MCP 工具裁剪（则需自建 mcp-client 插件）。
+- 证据：`packages/opencode/src/runtime/{mcp-bridge.ts,profile.ts,service.ts,control.ts}`；`packages/octo-mcp-bridge/index.js`；`packages/octo-runtime/index.js`（`/mcp/*` 路由）；`packages/opencode/test/runtime/{mcp-bridge.test.ts,service.integration.test.ts}`；DSH `packages/mcp/mcp-manager/src/index.ts:83-100,269-303`。
+- 状态：已定（阶段 6 自主确认，2026-12-12）。
+
 ---
 
 ## 待决策

@@ -61,6 +61,14 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
       path.join(workspace, "opencode.json"),
       JSON.stringify({
         $schema: "https://opencode.ai/config.json",
+        mcp: {
+          // Built-ins are disabled for the test; one OctoAgent server is mapped
+          // into DSH's mcp-manager (phase 6).
+          "uxr-tool": { type: "remote", url: "http://127.0.0.1:1/mcp", enabled: false },
+          pixso: { type: "remote", url: "http://127.0.0.1:1/mcp", enabled: false },
+          "octo-d2c": { type: "local", command: ["true"], enabled: false },
+          "octo-test-mcp": { type: "remote", url: "http://127.0.0.1:1/mcp", enabled: true, timeout: 2000 },
+        },
         provider: {
           "octo-service": {
             npm: "@ai-sdk/openai-compatible",
@@ -123,6 +131,23 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
       .map((event) => JSON.stringify((event as { message?: unknown }).message ?? ""))
       .join("\n")
     expect(injected).toContain("octo-demo")
+  }, 240_000)
+
+  test("registers OctoAgent MCP servers into DSH's mcp-manager", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const runtime = await getRuntime()
+
+    // The bridge plugin polls every 5s; give it one cycle.
+    let servers: Array<{ name: string }> = []
+    for (let attempt = 0; attempt < 20; attempt++) {
+      servers = (await runtime.control.mcpServers()).servers as Array<{ name: string }>
+      if (servers.some((server) => server.name === "octo-test-mcp")) break
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    }
+    expect(servers.some((server) => server.name === "octo-test-mcp")).toBe(true)
+
+    const state = await runtime.control.mcpAuthState("octo-test-mcp")
+    expect(state).toMatchObject({ name: "octo-test-mcp", hasTokens: false })
   }, 240_000)
 
   test("fires the session-idle hook and runs memory extraction for the DSH session", async () => {
