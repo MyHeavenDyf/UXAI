@@ -1,32 +1,24 @@
-import { createEffect, onCleanup } from "solid-js"
-import { createStore } from "solid-js/store"
-import { loadAttachmentURL } from "@opencode-ai/ui/attachment-url"
 import { attachmentContentReader } from "@/utils/attachment-content"
 import { useServer } from "@/context/server"
 import { usePlatform } from "@/context/platform"
 import type { HistoryMedia } from "./studio-history-store"
 import { resolveStudioThumbnailUrl } from "./studio-media"
 import { StudioMediaThumbnail } from "./studio-media-thumbnail"
+import { useStudioHistoryAsset } from "./studio-history-asset"
 
 export function StudioHistoryThumbnail(props: { item: HistoryMedia; directory: string; sdkUrl: string }) {
   const server = useServer()
   const platform = usePlatform()
-  const [state, setState] = createStore<{ url?: string; failed: boolean }>({ failed: false })
-  createEffect(() => {
-    const assetID = props.item.thumbnailAssetID
-    if (!assetID) {
-      setState({ url: undefined, failed: false })
-      return
-    }
-    const read = attachmentContentReader({
-      baseURL: props.sdkUrl,
-      directory: props.directory,
-      username: server.current?.http.username,
-      password: server.current?.http.password,
-      fetch: platform.fetch,
-    })
-    const historyID = props.item.id
-    onCleanup(loadAttachmentURL((signal) => read({ assetID, url: `asset://${assetID}`, historyID }, signal), setState))
+  const state = useStudioHistoryAsset({
+    item: () => props.item,
+    read: (part, signal) =>
+      attachmentContentReader({
+        baseURL: props.sdkUrl,
+        directory: props.directory,
+        username: server.current?.http.username,
+        password: server.current?.http.password,
+        fetch: platform.fetch,
+      })(part, signal),
   })
   const legacy = () =>
     props.item.thumbnailUrl

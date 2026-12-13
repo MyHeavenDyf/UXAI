@@ -516,3 +516,9 @@
 - StudioImage保留thumbnailAssetID，thumbnailMediaSrc仅在合法资产ID且ready时接受Blob缩略图；其他Blob值仍回退原图。详情/全屏仍使用原有兼容视图，后续继续接入。
 - 媒体规则和实际历史HTTP客户端合跑15通过0失败71断言，日志`/private/tmp/octo-history-gallery-assets.log`；首次类型检查发现FileManagerMedia字符串duration不适合直接展开到StudioImage，改为显式图片字段映射后App类型检查通过。
 - 当前证明网格代码和传输/选择规则，完整图库视觉与删除会话后浏览器端到端验收仍需完成，P6不宣称通过。
+
+## 第七十轮：图库预览状态生命周期
+
+- StudioHistoryThumbnail复用独立useStudioHistoryAsset状态逻辑，保持现有授权传输和旧URL回退；组件不再各自管理异步Blob状态。
+- 新测试覆盖切换历史条目取消旧请求、迟到Blob不发布、成功URL释放、切回无资产旧条目清除状态，以及404失败不留下Blob URL从而允许兼容回退。状态/媒体规则15通过0失败62断言，App类型检查通过。
+- 测试使用可控异步读取验证生命周期，真实HTTP已有前轮传输测试；此处不冒充完整图库DOM或真实浏览器视觉验收，P6/P7剩余Gate保持未完成。
