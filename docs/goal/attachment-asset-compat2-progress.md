@@ -502,3 +502,10 @@
 - 两套真实路由fixture验证历史记录无会话时GET字节、HEAD长度、206范围、304缓存及未知历史404；HTTP组5通过0失败92断言，日志`/private/tmp/octo-history-asset-http.log`。独立跨目录/错误资产拒绝仍由前轮授权测试覆盖。
 - 按仓库脚本在隔离XDG目录重新生成SDK，新增historyContent/historyHead；日志`/private/tmp/octo-sdk-history-assets-build.log`。OpenCode/App类型检查通过。
 - Studio前端尚未调用新入口，后续需接入历史缩略图元数据并验证显示与会话删除恢复，不宣称P6完成。
+
+## 第六十八轮：历史元数据与客户端读取传输
+
+- Effect历史列表Schema增加thumbnailAssetID，前端历史列表映射和FileManagerMedia保留该字段；重新生成SDK，避免响应序列化丢失已物化的归属信息。Hono历史列表原有unknown响应保留此字段。
+- attachmentContentReader支持historyID，使用历史授权HTTP路径及现有服务器凭证、目录，不再附sessionID；普通会话读取仍要求有效owner并维持旧路径。
+- 真实HTTP客户端组2通过0失败18断言，新增历史读取字节、路径及无session参数核对；OpenCode/App类型检查通过，SDK生成在隔离XDG目录执行，日志`/private/tmp/octo-sdk-studio-history-meta.log`。
+- 图库组件尚未切换为此读取函数，下一步需按缩略图资产ID加载并释放Blob预览，P6仍未完成。

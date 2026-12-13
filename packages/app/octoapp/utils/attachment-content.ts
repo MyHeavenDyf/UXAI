@@ -16,7 +16,11 @@ export function attachmentUploader(input: {
     url.searchParams.set("sessionID", sessionID)
     url.searchParams.set("mime", mime)
     const headers = new Headers({ "Content-Type": "application/octet-stream" })
-    if (input.password) headers.set("Authorization", `Basic ${authTokenFromCredentials({ username: input.username, password: input.password })}`)
+    if (input.password)
+      headers.set(
+        "Authorization",
+        `Basic ${authTokenFromCredentials({ username: input.username, password: input.password })}`,
+      )
     const response = await (input.fetch ?? globalThis.fetch)(
       new Request(url, { method: "POST", headers, body: file, signal }),
     )
@@ -47,11 +51,17 @@ export function attachmentContentReader(input: {
   password?: string
   fetch?: typeof globalThis.fetch
 }) {
-  return async (part: { url: string; assetID?: string; sessionID: string }, signal: AbortSignal) => {
+  return async (
+    part: { url: string; assetID?: string; sessionID?: string; historyID?: string },
+    signal: AbortSignal,
+  ) => {
     const id = part.assetID ?? part.url.slice("asset://".length)
     if (!/^ast_[a-f0-9]{64}$/.test(id) || part.url !== `asset://${id}`) throw new Error("Invalid attachment reference")
-    const url = new URL(`${input.baseURL.replace(/\/$/, "")}/attachment/${id}/content`)
-    url.searchParams.set("sessionID", part.sessionID)
+    if (!part.historyID && !part.sessionID) throw new Error("Missing attachment owner")
+    const url = new URL(
+      `${input.baseURL.replace(/\/$/, "")}/attachment/${id}${part.historyID ? `/history/${encodeURIComponent(part.historyID)}` : ""}/content`,
+    )
+    if (!part.historyID) url.searchParams.set("sessionID", part.sessionID!)
     url.searchParams.set("directory", input.directory)
     const headers = new Headers()
     if (input.password)

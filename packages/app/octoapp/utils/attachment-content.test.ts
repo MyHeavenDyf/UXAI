@@ -69,7 +69,7 @@ test("reads bytes through session-authorized HTTP with existing server credentia
       response.writeHead(401).end()
       return
     }
-    if (url.searchParams.get("sessionID") !== "ses_allowed") {
+    if (url.searchParams.get("sessionID") !== "ses_allowed" && !url.pathname.includes("/history/row_history/")) {
       response.writeHead(404).end()
       return
     }
@@ -102,6 +102,13 @@ test("reads bytes through session-authorized HTTP with existing server credentia
       read({ assetID, url: "asset://../../etc/passwd", sessionID: "ses_allowed" }, new AbortController().signal),
     ).rejects.toThrow("Invalid attachment")
     expect(requests).toHaveLength(2)
+    const historical = await read(
+      { assetID, url: `asset://${assetID}`, historyID: "row_history" },
+      new AbortController().signal,
+    )
+    expect(new Uint8Array(await historical.arrayBuffer())).toEqual(new Uint8Array([0, 255, 7]))
+    expect(requests[2]!.pathname).toBe(`/attachment/${assetID}/history/row_history/content`)
+    expect(requests[2]!.searchParams.has("sessionID")).toBe(false)
   } finally {
     await new Promise<void>((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()))

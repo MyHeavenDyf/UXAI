@@ -93,6 +93,7 @@ export type FileManagerMedia = {
   mediaIndex: number
   url: string
   thumbnailUrl?: string
+  thumbnailAssetID?: string
   thumbnailStatus?: StudioImage["thumbnailStatus"]
   kind: "image" | "video"
   width?: number

@@ -1,7 +1,10 @@
 import type { OpencodeClient } from "@opencode-ai/sdk/v2/client"
 import type { FileManagerMedia } from "./studio-file-manager"
 
-export type HistoryMedia = Omit<FileManagerMedia, "sessionID"> & { sessionID: string; source?: "conversation" | "board" }
+export type HistoryMedia = Omit<FileManagerMedia, "sessionID"> & {
+  sessionID: string
+  source?: "conversation" | "board"
+}
 
 type ApiMediaItem = {
   source?: "conversation" | "board"
@@ -12,6 +15,7 @@ type ApiMediaItem = {
   kind: "image" | "video"
   url: string
   thumbnailUrl?: string
+  thumbnailAssetID?: string
   thumbnailStatus?: string
   width?: number
   height?: number
@@ -30,6 +34,7 @@ function mapApiItem(item: ApiMediaItem): HistoryMedia {
     mediaIndex: item.mediaIndex,
     url: item.url,
     thumbnailUrl: item.thumbnailUrl,
+    thumbnailAssetID: item.thumbnailAssetID,
     thumbnailStatus: item.thumbnailStatus as FileManagerMedia["thumbnailStatus"],
     kind: item.kind,
     width: item.width,

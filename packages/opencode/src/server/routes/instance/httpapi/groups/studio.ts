@@ -4,9 +4,17 @@ import { Authorization } from "../middleware/authorization"
 import { InstanceContextMiddleware } from "../middleware/instance-context"
 import { WorkspaceRoutingMiddleware } from "../middleware/workspace-routing"
 import { described } from "./metadata"
-import { InitializePayload, ExpansionPayload, RecommendationState, RecommendationResponse, RecommendationErrorBody } from "@/studio/prompt-recommendation-schema"
+import {
+  InitializePayload,
+  ExpansionPayload,
+  RecommendationState,
+  RecommendationResponse,
+  RecommendationErrorBody,
+} from "@/studio/prompt-recommendation-schema"
 
-const recommendationErrors = [400, 404, 409, 413, 429, 503].map((httpApiStatus) => RecommendationErrorBody.annotate({ httpApiStatus }))
+const recommendationErrors = [400, 404, 409, 413, 429, 503].map((httpApiStatus) =>
+  RecommendationErrorBody.annotate({ httpApiStatus }),
+)
 
 const root = "/studio"
 
@@ -112,9 +120,17 @@ const StudioTemplatePublishBaseFields = {
   creator_user_id: Schema.String,
   example_images: Schema.Array(StudioTemplateImagePayload),
   permission_type: Schema.Union([Schema.Literal("all_users"), Schema.Literal("specified_users")]),
-  prompt_setting: Schema.Union([Schema.Literal("required"), Schema.Literal("optional"), Schema.Literal("not_supported")]),
+  prompt_setting: Schema.Union([
+    Schema.Literal("required"),
+    Schema.Literal("optional"),
+    Schema.Literal("not_supported"),
+  ]),
   reference_image_count: Schema.Union([Schema.Literal(0), Schema.Literal(1), Schema.Literal(2), Schema.Literal(3)]),
-  reference_image_setting: Schema.Union([Schema.Literal("fixed"), Schema.Literal("optional"), Schema.Literal("not_supported")]),
+  reference_image_setting: Schema.Union([
+    Schema.Literal("fixed"),
+    Schema.Literal("optional"),
+    Schema.Literal("not_supported"),
+  ]),
   title: Schema.String,
   usage_instructions: Schema.String,
 }
@@ -159,9 +175,17 @@ export const StudioTemplateUpdatePayload = Schema.Union([
 
 export const StudioTemplateListQuery = Schema.Struct({
   user_id: Schema.String,
-  only_public: Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(1)),
+  only_public: Schema.NumberFromString.check(
+    Schema.isInt(),
+    Schema.isGreaterThanOrEqualTo(0),
+    Schema.isLessThanOrEqualTo(1),
+  ),
   page: Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1)),
-  page_size: Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(20), Schema.isLessThanOrEqualTo(20)),
+  page_size: Schema.NumberFromString.check(
+    Schema.isInt(),
+    Schema.isGreaterThanOrEqualTo(20),
+    Schema.isLessThanOrEqualTo(20),
+  ),
 })
 
 export const StudioTemplateDetailQuery = Schema.Struct({
@@ -212,12 +236,7 @@ export const StudioGenerationPayload = Schema.Struct({
 
 export const StudioEditorEntryPayload = Schema.Struct({
   sessionID: Schema.String,
-  capability: Schema.Literals([
-    "image.upscale",
-    "image.cutout",
-    "image.inpaint",
-    "image.outpaint",
-  ]),
+  capability: Schema.Literals(["image.upscale", "image.cutout", "image.inpaint", "image.outpaint"]),
   entryID: Schema.String,
 })
 
@@ -232,11 +251,9 @@ const StudioGenerationImage = Schema.Struct({
   kind: Schema.optional(Schema.Union([Schema.Literal("image"), Schema.Literal("video")])),
   url: Schema.String,
   thumbnailUrl: Schema.optional(Schema.String),
-  thumbnailStatus: Schema.optional(Schema.Union([
-    Schema.Literal("pending"),
-    Schema.Literal("ready"),
-    Schema.Literal("failed"),
-  ])),
+  thumbnailStatus: Schema.optional(
+    Schema.Union([Schema.Literal("pending"), Schema.Literal("ready"), Schema.Literal("failed")]),
+  ),
   remoteUrl: Schema.optional(Schema.String),
   width: Schema.optional(Schema.Number),
   height: Schema.optional(Schema.Number),
@@ -261,14 +278,16 @@ const StudioGenerationResult = Schema.Struct({
   detailPrompt: Schema.optional(Schema.String),
   detailTitle: Schema.optional(Schema.String),
   provider: Schema.Union([Schema.Literal("jimeng"), Schema.Literal("internel")]),
-  toolAction: Schema.optional(Schema.Union([
-    Schema.Literal("generate_image"),
-    Schema.Literal("generate_video"),
-    Schema.Literal("super_resolution"),
-    Schema.Literal("cutout"),
-    Schema.Literal("inpainting"),
-    Schema.Literal("outpainting"),
-  ])),
+  toolAction: Schema.optional(
+    Schema.Union([
+      Schema.Literal("generate_image"),
+      Schema.Literal("generate_video"),
+      Schema.Literal("super_resolution"),
+      Schema.Literal("cutout"),
+      Schema.Literal("inpainting"),
+      Schema.Literal("outpainting"),
+    ]),
+  ),
   taskType: Schema.optional(Schema.String),
   task_type: Schema.optional(Schema.String),
   taskId: Schema.optional(Schema.String),
@@ -282,7 +301,9 @@ const StudioGenerationResult = Schema.Struct({
   height: Schema.optional(Schema.Number),
   videoMode: Schema.optional(Schema.Union([Schema.Literal("text"), Schema.Literal("first_last_frame")])),
   duration: Schema.optional(Schema.String),
-  videoQualityMode: Schema.optional(Schema.Union([Schema.Literal("480"), Schema.Literal("720"), Schema.Literal("1080"), Schema.Literal("4k")])),
+  videoQualityMode: Schema.optional(
+    Schema.Union([Schema.Literal("480"), Schema.Literal("720"), Schema.Literal("1080"), Schema.Literal("4k")]),
+  ),
   images: Schema.Array(StudioGenerationImage),
   progress: Schema.Number,
   order: Schema.optional(Schema.Number),
@@ -305,6 +326,7 @@ export const StudioHistoryMediaItemSchema = Schema.Struct({
   kind: Schema.Union([Schema.Literal("image"), Schema.Literal("video")]),
   url: Schema.String,
   thumbnailUrl: Schema.optional(Schema.String),
+  thumbnailAssetID: Schema.optional(Schema.String),
   thumbnailStatus: Schema.optional(Schema.String),
   width: Schema.optional(Schema.Number),
   height: Schema.optional(Schema.Number),
@@ -346,11 +368,7 @@ export const StudioHistoryListQuery = Schema.Struct({
   sort: Schema.optional(Schema.Union([Schema.Literal("desc"), Schema.Literal("asc")])),
   cursor: Schema.optional(Schema.String),
   limit: Schema.optional(
-    Schema.NumberFromString.check(
-      Schema.isInt(),
-      Schema.isGreaterThanOrEqualTo(1),
-      Schema.isLessThanOrEqualTo(200),
-    ),
+    Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(200)),
   ),
 })
 
@@ -387,24 +405,70 @@ export const StudioApi = HttpApi.make("studio")
           payload: Schema.Struct({ sessionIDs: Schema.Array(Schema.String).check(Schema.isMaxLength(50)) }),
           success: Schema.Unknown,
           error: [ApiStudioGenerationError, ...boardErrors],
-        }).annotateMerge(OpenApi.annotations({ identifier: "studio.board.covers", summary: "Read Studio board cover summaries" })),
+        }).annotateMerge(
+          OpenApi.annotations({ identifier: "studio.board.covers", summary: "Read Studio board cover summaries" }),
+        ),
       )
       .add(
         HttpApiEndpoint.post("initializeRecommendation", "/studio/prompt-recommendations", {
-          payload: InitializePayload, success: RecommendationResponse, error: recommendationErrors,
-        }).annotateMerge(OpenApi.annotations({ identifier: "studio.prompt-recommendations.initialize", summary: "Initialize Studio prompt recommendation" })),
-        HttpApiEndpoint.post("dismissRecommendation", "/studio/sessions/:sessionID/prompt-recommendations/:guidePartID/dismiss", {
-          params: { sessionID: Schema.String, guidePartID: Schema.String }, success: RecommendationResponse, error: recommendationErrors,
-        }).annotateMerge(OpenApi.annotations({ identifier: "studio.prompt-recommendations.dismiss", summary: "Dismiss unused Studio prompt recommendation" })),
+          payload: InitializePayload,
+          success: RecommendationResponse,
+          error: recommendationErrors,
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "studio.prompt-recommendations.initialize",
+            summary: "Initialize Studio prompt recommendation",
+          }),
+        ),
+        HttpApiEndpoint.post(
+          "dismissRecommendation",
+          "/studio/sessions/:sessionID/prompt-recommendations/:guidePartID/dismiss",
+          {
+            params: { sessionID: Schema.String, guidePartID: Schema.String },
+            success: RecommendationResponse,
+            error: recommendationErrors,
+          },
+        ).annotateMerge(
+          OpenApi.annotations({
+            identifier: "studio.prompt-recommendations.dismiss",
+            summary: "Dismiss unused Studio prompt recommendation",
+          }),
+        ),
         HttpApiEndpoint.post("submitExpansion", "/studio/prompt-expansions", {
-          payload: ExpansionPayload, success: RecommendationResponse.annotate({ httpApiStatus: 202 }), error: recommendationErrors,
-        }).annotateMerge(OpenApi.annotations({ identifier: "studio.prompt-expansions.create", summary: "Submit Studio prompt expansion" })),
+          payload: ExpansionPayload,
+          success: RecommendationResponse.annotate({ httpApiStatus: 202 }),
+          error: recommendationErrors,
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "studio.prompt-expansions.create",
+            summary: "Submit Studio prompt expansion",
+          }),
+        ),
         HttpApiEndpoint.get("getRecommendationState", "/studio/sessions/:sessionID/prompt-recommendation", {
-          params: { sessionID: Schema.String }, query: { guidePartID: Schema.optional(Schema.String) }, success: RecommendationState, error: recommendationErrors,
-        }).annotateMerge(OpenApi.annotations({ identifier: "studio.prompt-recommendations.get", summary: "Read Studio prompt recommendation" })),
-        HttpApiEndpoint.post("cancelExpansion", "/studio/sessions/:sessionID/prompt-expansions/:assistantMessageID/cancel", {
-          params: { sessionID: Schema.String, assistantMessageID: Schema.String }, success: RecommendationResponse, error: recommendationErrors,
-        }).annotateMerge(OpenApi.annotations({ identifier: "studio.prompt-expansions.cancel", summary: "Cancel Studio prompt expansion" })),
+          params: { sessionID: Schema.String },
+          query: { guidePartID: Schema.optional(Schema.String) },
+          success: RecommendationState,
+          error: recommendationErrors,
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "studio.prompt-recommendations.get",
+            summary: "Read Studio prompt recommendation",
+          }),
+        ),
+        HttpApiEndpoint.post(
+          "cancelExpansion",
+          "/studio/sessions/:sessionID/prompt-expansions/:assistantMessageID/cancel",
+          {
+            params: { sessionID: Schema.String, assistantMessageID: Schema.String },
+            success: RecommendationResponse,
+            error: recommendationErrors,
+          },
+        ).annotateMerge(
+          OpenApi.annotations({
+            identifier: "studio.prompt-expansions.cancel",
+            summary: "Cancel Studio prompt expansion",
+          }),
+        ),
       )
       .add(
         HttpApiEndpoint.get("listPromptTags", StudioPaths.promptTags, {
@@ -447,7 +511,8 @@ export const StudioApi = HttpApi.make("studio")
           OpenApi.annotations({
             identifier: "studio.template-publish.create",
             summary: "Publish Studio template",
-            description: "Publishes a Studio style template or preset recipe using the internal Studio style template API.",
+            description:
+              "Publishes a Studio style template or preset recipe using the internal Studio style template API.",
           }),
         ),
         HttpApiEndpoint.put("updateTemplate", StudioPaths.templateUpdate, {
@@ -460,7 +525,8 @@ export const StudioApi = HttpApi.make("studio")
           OpenApi.annotations({
             identifier: "studio.template-update.update",
             summary: "Update Studio template",
-            description: "Updates a Studio style template or preset recipe using the internal Studio style template API.",
+            description:
+              "Updates a Studio style template or preset recipe using the internal Studio style template API.",
           }),
         ),
         HttpApiEndpoint.delete("deleteTemplate", StudioPaths.templateDelete, {
@@ -528,7 +594,11 @@ export const StudioApi = HttpApi.make("studio")
         HttpApiEndpoint.post("createEditorEntry", StudioPaths.editorEntries, {
           payload: StudioEditorEntryPayload,
           success: described(StudioEditorEntryResult, "Studio editor entry result"),
-          error: [HttpApiError.BadRequest, ApiStudioGenerationError, RecommendationErrorBody.annotate({ httpApiStatus: 409 })],
+          error: [
+            HttpApiError.BadRequest,
+            ApiStudioGenerationError,
+            RecommendationErrorBody.annotate({ httpApiStatus: 409 }),
+          ],
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "studio.editor-entries.create",
@@ -553,7 +623,12 @@ export const StudioApi = HttpApi.make("studio")
           params: { generationID: Schema.String },
           query: { operationID: Schema.optional(Schema.String) },
           success: described(StudioGenerationResult, "Rebooted Studio generation"),
-          error: [HttpApiError.BadRequest, ApiStudioGenerationError, ...boardErrors, RecommendationErrorBody.annotate({ httpApiStatus: 409 })],
+          error: [
+            HttpApiError.BadRequest,
+            ApiStudioGenerationError,
+            ...boardErrors,
+            RecommendationErrorBody.annotate({ httpApiStatus: 409 }),
+          ],
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "studio.generations.reboot",
@@ -639,7 +714,12 @@ export const StudioApi = HttpApi.make("studio")
         HttpApiEndpoint.post("refreshGeneration", StudioPaths.generationRefresh, {
           params: { generationID: Schema.String },
           success: described(StudioGenerationResult, "Refreshed Studio generation"),
-          error: [HttpApiError.BadRequest, ApiStudioGenerationError, ...boardErrors, RecommendationErrorBody.annotate({ httpApiStatus: 409 })],
+          error: [
+            HttpApiError.BadRequest,
+            ApiStudioGenerationError,
+            ...boardErrors,
+            RecommendationErrorBody.annotate({ httpApiStatus: 409 }),
+          ],
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "studio.generations.refresh",
@@ -668,7 +748,8 @@ export const StudioApi = HttpApi.make("studio")
           OpenApi.annotations({
             identifier: "studio.history.snapshot",
             summary: "Snapshot session media to history",
-            description: "Copies a session's media to the history table before session deletion, and re-materializes imported session parts so re-opening a share restores assets deleted from history.",
+            description:
+              "Copies a session's media to the history table before session deletion, and re-materializes imported session parts so re-opening a share restores assets deleted from history.",
           }),
         ),
         HttpApiEndpoint.post("deleteHistoryMedia", StudioPaths.historyDelete, {
@@ -679,7 +760,8 @@ export const StudioApi = HttpApi.make("studio")
           OpenApi.annotations({
             identifier: "studio.history.delete",
             summary: "Delete Studio history media",
-            description: "Permanently removes history media entries. The underlying session generation data and files are not deleted.",
+            description:
+              "Permanently removes history media entries. The underlying session generation data and files are not deleted.",
           }),
         ),
         HttpApiEndpoint.get("listExcludedHistoryIds", StudioPaths.historyExcluded, {
@@ -699,7 +781,8 @@ export const StudioApi = HttpApi.make("studio")
           OpenApi.annotations({
             identifier: "studio.history.revision",
             summary: "Get Studio history revision",
-            description: "Returns a lightweight fingerprint of a directory's Studio history so clients can skip refetching unchanged data.",
+            description:
+              "Returns a lightweight fingerprint of a directory's Studio history so clients can skip refetching unchanged data.",
           }),
         ),
       )

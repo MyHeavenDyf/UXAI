@@ -10219,6 +10219,7 @@ export type StudioHistoryListResponses = {
       kind: "image" | "video"
       url: string
       thumbnailUrl?: string
+      thumbnailAssetID?: string
       thumbnailStatus?: string
       width?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
       height?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
