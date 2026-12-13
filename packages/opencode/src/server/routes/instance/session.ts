@@ -33,7 +33,13 @@ import { Bus } from "@/bus"
 import { NamedError } from "@opencode-ai/core/util/error"
 import { jsonRequest, runRequest } from "./trace"
 import { runtimeEnabled } from "@/runtime/service"
-import { getRuntimeSessionInfo, getRuntimeSessionMessages, mergeRuntimeSessions } from "@/runtime/session-view"
+import {
+  getRuntimeSessionInfo,
+  getRuntimeSessionMessages,
+  mergeRuntimeSessions,
+  pageRuntimeSessionMessages,
+  promptRuntimeSession,
+} from "@/runtime/session-view"
 
 const log = Log.create({ service: "server" })
 
@@ -874,11 +880,24 @@ export const SessionRoutes = lazy(() =>
         const query = c.req.valid("query")
         const sessionID = c.req.valid("param").sessionID
         if (runtimeEnabled()) {
-          // Phase 8.4: a DSH session's history is projected from its event log
-          // and isolated the same way stored rows are.
-          const runtimeMessages = await getRuntimeSessionMessages(sessionID)
-          if (runtimeMessages) {
-            const inspected = inspectMessages(runtimeMessages)
+          // Phase 8.4 / R-46: a DSH session's history is projected from its
+          // event log, paged with the same cursor semantics, and isolated the
+          // same way stored rows are.
+          const full = query.limit === undefined || query.limit === 0 ? await getRuntimeSessionMessages(sessionID) : undefined
+          const paged = full
+            ? { items: full }
+            : query.limit === undefined || query.limit === 0
+              ? undefined
+              : await pageRuntimeSessionMessages(sessionID, { limit: query.limit, before: query.before })
+          if (paged) {
+            if ("cursor" in paged && paged.cursor) {
+              const url = new URL(c.req.url)
+              url.searchParams.set("limit", String(query.limit))
+              url.searchParams.set("before", paged.cursor)
+              c.header("Link", `<${url.toString()}>; rel="next"`)
+              c.header("X-Next-Cursor", paged.cursor)
+            }
+            const inspected = inspectMessages(paged.items)
             for (const [name, value] of Object.entries(invalidMessagesHeaders(inspected.invalid))) {
               c.header(name, value)
             }
@@ -1117,12 +1136,18 @@ export const SessionRoutes = lazy(() =>
       ),
       validator("json", zodObject(SessionPrompt.PromptInput).omit({ sessionID: true })),
       async (c) => {
+        const sessionID = c.req.valid("param").sessionID
+        const body = c.req.valid("json")
+        if (runtimeEnabled()) {
+          // R-46: a DSH session answers the standard prompt contract by
+          // submitting to the runtime and returning the assistant message.
+          const message = await promptRuntimeSession(sessionID, body.parts as never)
+          if (message) return c.json(message)
+        }
         c.status(200)
         c.header("Content-Type", "application/json")
         return stream(c, async (stream) => {
           configureModelsApiHeaders(Object.fromEntries(c.req.raw.headers.entries()))
-          const sessionID = c.req.valid("param").sessionID
-          const body = c.req.valid("json")
           const msg = await runRequest(
             "SessionRoutes.prompt",
             c,

@@ -215,6 +215,52 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     expect(merged.length).toBe(infos.length)
   }, 240_000)
 
+  test("pages a DSH session's history and answers the standard prompt contract", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const { listRuntimeSessionInfos, pageRuntimeSessionMessages, promptRuntimeSession, getRuntimeSessionMessages } =
+      await import("../../src/runtime/session-view")
+    const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
+    const runtime = await getRuntime()
+
+    const dshSessionID = `ses_page_${Date.now().toString(36)}`
+    await runtime.submit(dshSessionID, [{ type: "text", text: "first probe" }])
+    await runtime.wait(dshSessionID)
+
+    // The standard prompt contract (R-46): submit through the product shape and
+    // get the assistant message back.
+    const infos = await listRuntimeSessionInfos()
+    const mapping = RuntimeSessionMap.get(dshSessionID)
+    expect(mapping).toBeDefined()
+    expect(infos.some((info) => info.id === mapping!.octoSessionID)).toBe(true)
+
+    const message = await promptRuntimeSession(mapping!.octoSessionID, [{ type: "text", text: "second probe" }])
+    expect(message?.info.role).toBe("assistant")
+    const text = (message?.parts ?? []).map((part) => ("text" in part ? part.text : "")).join("")
+    expect(text).toContain("service OK")
+
+    const all = (await getRuntimeSessionMessages(mapping!.octoSessionID)) ?? []
+    expect(all.length).toBeGreaterThanOrEqual(4)
+
+    // Paging walks backwards with an opaque cursor, never repeats a row and
+    // ends without a cursor. Rows created in the same millisecond are ordered
+    // by id, so the page order is checked by time, not by event order.
+    const seen: string[] = []
+    const times: number[] = []
+    let cursor: string | undefined
+    for (let page = 0; page < 10; page++) {
+      const result = await pageRuntimeSessionMessages(mapping!.octoSessionID, { limit: 1, before: cursor })
+      expect(result).toBeDefined()
+      seen.push(...result!.items.map((row) => row.info.id))
+      times.push(...result!.items.map((row) => row.info.time.created))
+      cursor = result!.cursor
+      if (!cursor) break
+    }
+    expect(seen.length).toBe(all.length)
+    expect(new Set(seen).size).toBe(all.length)
+    expect([...seen].sort()).toEqual(all.map((row) => row.info.id).sort())
+    expect(times.every((time, index) => index === 0 || time <= times[index - 1]!)).toBe(true)
+  }, 240_000)
+
   test("exposes the OctoAgent agent catalog for delegation", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
     const runtime = await getRuntime()

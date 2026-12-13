@@ -6,7 +6,7 @@ import { Project } from "@/project/project"
 import { ProjectID } from "@/project/schema"
 import { SessionID } from "@/session/schema"
 import type { Session } from "@/session/session"
-import type { MessageV2 } from "@/session/message-v2"
+import { MessageV2 } from "@/session/message-v2"
 import { toWithParts } from "./memory"
 import { getProjection, refreshSessionProjection } from "./read-model"
 import { RuntimeSessionMap } from "./session-map"
@@ -164,6 +164,66 @@ export async function getRuntimeSessionMessages(octoSessionID: string): Promise<
   const runtime = await getRuntime()
   const page = await runtime.control.events(mapping.dshSessionID, 0, 100_000)
   return toWithParts(page.events, octoSessionID, { directory: mapping.directory })
+}
+
+const timeOf = (row: MessageV2.WithParts) => row.info.time.created
+
+/**
+ * One page of a DSH session's history, with the same cursor semantics as the
+ * in-tree reader: `before` is an opaque cursor over `(time, id)`, the page holds
+ * the newest `limit` rows older than it, and `cursor` points at the oldest row
+ * of the page when older rows remain.
+ */
+export async function pageRuntimeSessionMessages(
+  octoSessionID: string,
+  input: { limit: number; before?: string },
+): Promise<{ items: MessageV2.WithParts[]; cursor?: string } | undefined> {
+  const rows = await getRuntimeSessionMessages(octoSessionID)
+  if (!rows) return undefined
+  const ordered = [...rows].sort((a, b) => timeOf(a) - timeOf(b) || a.info.id.localeCompare(b.info.id))
+  const boundary = input.before ? MessageV2.cursor.decode(input.before) : undefined
+  const older = boundary
+    ? ordered.filter((row) => timeOf(row) < boundary.time || (timeOf(row) === boundary.time && row.info.id < boundary.id))
+    : ordered
+  const more = older.length > input.limit
+  const items = more ? older.slice(older.length - input.limit) : older
+  const tail = items[0]
+  return {
+    items,
+    ...(more && tail ? { cursor: MessageV2.cursor.encode({ id: tail.info.id, time: timeOf(tail) }) } : {}),
+  }
+}
+
+/** OctoAgent prompt parts → DSH content blocks (text only; attachments stay a documented gap). */
+export function toContentBlocks(parts: readonly { type?: string; text?: string; filename?: string; url?: string }[]) {
+  return parts.flatMap((part) => {
+    if (part.type === "text" && typeof part.text === "string") return [{ type: "text", text: part.text }]
+    if (part.type === "file") return [{ type: "text", text: `[attachment: ${part.filename ?? part.url ?? "file"}]` }]
+    return []
+  })
+}
+
+/**
+ * Run one prompt through the standard `POST /session/:id/message` contract for
+ * a DSH session: submit to the runtime, wait for the turn, and return the
+ * assistant message the product expects (`{ info, parts }`).
+ */
+export async function promptRuntimeSession(
+  octoSessionID: string,
+  parts: readonly { type?: string; text?: string; filename?: string; url?: string }[],
+) {
+  const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
+  if (!mapping) return undefined
+  const runtime = await getRuntime()
+  const blocks = toContentBlocks(parts)
+  if (blocks.length === 0) throw new Error("a DSH prompt needs at least one text part")
+  await runtime.submit(mapping.dshSessionID, blocks)
+  await runtime.wait(mapping.dshSessionID)
+
+  const rows = (await getRuntimeSessionMessages(octoSessionID)) ?? []
+  const assistant = rows.filter((row) => row.info.role === "assistant").at(-1)
+  if (!assistant) throw new Error("the DSH turn produced no assistant message")
+  return { info: assistant.info, parts: assistant.parts }
 }
 
 export * as RuntimeSessionView from "./session-view"

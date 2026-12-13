@@ -797,6 +797,19 @@
 - 证据：`packages/opencode/test/runtime/service.integration.test.ts`（`delegates to an OctoAgent agent preset end to end`）；`packages/octo-agent-presets/index.js`、`packages/octo-agent-persona/index.js`。
 - 状态：已定（阶段 7 自主确认，2026-12-13）。
 
+### D-050 运行时会话分页与标准 prompt 契约（阶段 8.4 收口，R-46②③）
+
+- 背景：R-46 记录 DSH 会话历史不支持 `limit`/`before` 分页，且标准 `POST /session/:id/message` 未映射（只能走实验性 `/runtime/session/:id/prompt`）。复核 in-tree 契约后确认：prompt 路由**不是 SSE**，而是等待整轮结束后写出**一条** `{ info, parts }`（Hono `session.ts` 的 `stream(... write(JSON.stringify(msg)))`；Effect 侧 `HttpServerResponse.stream` 单条 JSON）。
+- 结论：
+  1. **分页**：`pageRuntimeSessionMessages(octoSessionID, { limit, before })` 复用 in-tree 的 `MessageV2.cursor`（`(time, id)` 的 base64url 游标）语义——返回**早于游标的最新 `limit` 条**，`cursor` 指向本页最旧一条且仅当更早还有数据时存在；同毫秒的行按 id 排序。两端后端都据此设置 `Link` / `X-Next-Cursor`，并同样走 `inspectMessages` 隔离。
+  2. **标准 prompt**：`promptRuntimeSession(octoSessionID, parts)` —— OctoAgent part → DSH content block（text 直传；file part 降级为 `[attachment: …]` 文本，**多模态内联仍是已知缺口**）→ `runtime.submit` → `runtime.wait` → 读回事件日志并返回**最后一条 assistant 行**的 `{ info, parts }`；非运行时会话返回 `undefined`，两端后端回落 in-tree。
+- 验证：
+  - 集成（真实 DSH）：`promptRuntimeSession` 返回 assistant 消息且文本含模型输出；分页以 `limit: 1` 逐页回溯，**行数 = 全量、无重复、时间非递增、末页无 cursor**；
+  - `test/runtime` **85 pass / 8 skip / 0 fail**；`test/server` **12 fail（与基线一致，无新增）**；typecheck 通过。
+- 仍开放：R-46④ 列表投影刷新上限（每次最多 10 个会话）；多模态附件内联；prompt 期间的实时增量仍走控制面 SSE（`/runtime/session/:id/events`），未映射到产品 `/event` 总线。
+- 证据：`packages/opencode/src/runtime/session-view.ts`；`packages/opencode/src/server/routes/instance/session.ts`；`packages/opencode/src/server/routes/instance/httpapi/handlers/session.ts`；`packages/opencode/test/runtime/service.integration.test.ts`。
+- 状态：已定（阶段 8 自主确认，2026-12-13）。
+
 ---
 
 ## 待决策

@@ -54,7 +54,13 @@ import {
 } from "../groups/session"
 import { inspectMessages, invalidMessagesHeaders } from "../../message-inspect"
 import { runtimeEnabled } from "@/runtime/service"
-import { getRuntimeSessionInfo, getRuntimeSessionMessages, mergeRuntimeSessions } from "@/runtime/session-view"
+import {
+  getRuntimeSessionInfo,
+  getRuntimeSessionMessages,
+  mergeRuntimeSessions,
+  pageRuntimeSessionMessages,
+  promptRuntimeSession,
+} from "@/runtime/session-view"
 import * as SessionError from "./session-errors"
 import { ApiBadRequestError, notFound } from "../errors"
 
@@ -206,11 +212,29 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         })
       }
       if (runtimeEnabled()) {
-        // Phase 8.4: a DSH session's history is projected from its event log.
+        // Phase 8.4 / R-46: a DSH session's history is projected from its event
+        // log and paged with the same cursor semantics as stored rows.
         const runtimeMessages = yield* Effect.promise(() => getRuntimeSessionMessages(ctx.params.sessionID))
-        if (runtimeMessages) {
-          const inspected = inspectMessages(runtimeMessages)
-          return HttpServerResponse.jsonUnsafe(inspected.valid, { headers: invalidMessagesHeaders(inspected.invalid) })
+        const paged =
+          runtimeMessages ??
+          (ctx.query.limit === undefined || ctx.query.limit === 0
+            ? undefined
+            : yield* Effect.promise(() =>
+                pageRuntimeSessionMessages(ctx.params.sessionID, { limit: ctx.query.limit!, before: ctx.query.before }),
+              ))
+        if (paged) {
+          const rows = Array.isArray(paged) ? paged : paged.items
+          const inspected = inspectMessages(rows)
+          const headers = invalidMessagesHeaders(inspected.invalid)
+          const cursor = Array.isArray(paged) ? undefined : paged.cursor
+          if (!cursor) return HttpServerResponse.jsonUnsafe(inspected.valid, { headers })
+          const request = yield* HttpServerRequest.HttpServerRequest
+          const url = Option.getOrElse(HttpServerRequest.toURL(request), () => new URL(request.url, "http://localhost"))
+          url.searchParams.set("limit", String(ctx.query.limit))
+          url.searchParams.set("before", cursor)
+          return HttpServerResponse.jsonUnsafe(inspected.valid, {
+            headers: { Link: `<${url.toString()}>; rel="next"`, "X-Next-Cursor": cursor, ...headers },
+          })
         }
       }
       yield* SessionError.mapStorageNotFound(session.get(ctx.params.sessionID))
@@ -385,6 +409,13 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof PromptPayload.Type
     }) {
       configureModelsApiHeaders((yield* HttpServerRequest.HttpServerRequest).headers)
+      if (runtimeEnabled()) {
+        // R-46: a DSH session answers the standard prompt contract.
+        const message = yield* Effect.promise(() =>
+          promptRuntimeSession(ctx.params.sessionID, (ctx.payload.parts ?? []) as never),
+        )
+        if (message) return HttpServerResponse.jsonUnsafe(message)
+      }
       const instance = yield* InstanceState.context
       const workspace = yield* InstanceState.workspaceID
       return HttpServerResponse.stream(
