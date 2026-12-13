@@ -1049,6 +1049,15 @@ function readBundle(file: string, maxLength?: number, progress?: (value: Portabl
             throw new Error("Portable asset integrity failure")
           blobs.set(asset.blob, bytes)
         }
+        if (manifest.version === 2) {
+          for (const session of manifest.sessions) {
+            for (const message of session.messages) {
+              for (const assetID of portableStudioThumbnailAssets(message.parts)) {
+                if (!assetIDs.has(assetID)) throw new Error("Portable Studio thumbnail asset is missing")
+              }
+            }
+          }
+        }
         for (const [index, entry] of manifest.files.entries()) {
           const cached = blobs.get(entry.blob)
           const content = cached ?? (await zip.file(entry.blob)!.async("uint8array"))
@@ -1528,7 +1537,10 @@ export const importPortableSession = Effect.fn("SessionPortable.import")(functio
                 : []
           for (const assetID of portableStudioThumbnailAssets(remapped)) {
             const asset = bundle.manifest.assets?.find((item) => item.id === assetID)
-            if (!asset) continue // V1 retains its legacy thumbnail file view.
+            if (!asset) {
+              if (bundle.manifest.version === 2) throw new Error("Portable Studio thumbnail asset is missing")
+              continue // V1 retains its legacy thumbnail file view.
+            }
             attachments.push({
               type: "file",
               id: remapped.id,

@@ -120,6 +120,17 @@ describe("portable session", () => {
         const messages = await runSession((svc) => svc.messages({ sessionID: imported.sessionID }))
         const tool = messages.flatMap((message) => message.parts).find((part) => part.type === "tool")
         expect(tool?.type === "tool" && tool.state.status === "completed" ? tool.state.attachments : []).toBeUndefined()
+        const before = await runSession((svc) => svc.list())
+        manifest.assets = []
+        zip.file("manifest.json", JSON.stringify(manifest))
+        const missing = path.join(target.path, "missing-thumbnail.zip")
+        await Bun.write(missing, await zip.generateAsync({ type: "uint8array" }))
+        await expect(AppRuntime.runPromise(importPortableSession(missing))).rejects.toThrow(
+          "thumbnail asset is missing",
+        )
+        expect((await runSession((svc) => svc.list())).map((session) => session.id).sort()).toEqual(
+          before.map((session) => session.id).sort(),
+        )
       },
     })
   })

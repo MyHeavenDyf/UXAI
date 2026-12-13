@@ -477,3 +477,9 @@
 - V1导出/导入递归清理thumbnailAssetID，包括Tool嵌入JSON字符串；保留原URL及旧文件兼容视图，不将源机器资产ID当作目标机器可读引用。V2继续携带/校验Blob并重建会话授权。
 - 同一Studio资产的真实V1/V2导出导入专项1通过0失败8断言，日志`/private/tmp/octo-portable-thumbnail-v1-v2.log`；OpenCode类型检查通过。
 - 完整Portable、Portable Studio媒体及缩略图回归已完成：99通过0失败416断言，76.25秒，日志`/private/tmp/octo-portable-thumbnail-full.log`。
+
+## 第六十四轮：缺失嵌入缩略图资产提前拒绝
+
+- V2包解析后核对所有嵌入thumbnailAssetID均在已验证资产清单中，缺失在创建导入会话前拒绝；导入逐Part处保留防御检查。V1继续使用已清理资产ID的文件兼容视图。
+- 真实zip故障测试删除资产清单，确认错误明确且目标既有会话ID集合不变；同一V1/V2往返专项1通过0失败10断言，日志`/private/tmp/octo-portable-missing-thumbnail.log`，OpenCode类型检查通过。
+- 本轮为V2包一致性及导入安全检查，不替代Studio前端资产消费及其余未完成Gate。
