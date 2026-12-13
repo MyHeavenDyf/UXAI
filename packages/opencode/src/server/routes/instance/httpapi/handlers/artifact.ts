@@ -7,6 +7,8 @@ import { File } from "@/file"
 import * as InstanceState from "@/effect/instance-state"
 import path from "path"
 import { injectArtifactBridges } from "./artifact-bridge"
+import { runtimeEnabled } from "@/runtime/service"
+import { materializeRuntimeSessionAssets } from "@/runtime/session-view"
 import { decodeHtmlBytes } from "@opencode-ai/core/bridge-scripts"
 import {
   collectArtifactFiles,
@@ -261,6 +263,12 @@ export const artifactHandlers = HttpApiBuilder.group(InstanceHttpApi, "artifact"
     const list = Effect.fn("ArtifactHttpApi.list")(function* (ctx: { query: { sessionId?: string; category?: "generated" | "uploaded"; path?: string; recursive?: boolean; scope?: "project" } }) {
       const sessionId = ctx.query.sessionId ?? ""
       const projectScope = ctx.query.scope === "project"
+      if (runtimeEnabled() && sessionId !== "") {
+        // R-47: materialize a DSH session's durable attachments before listing
+        // (parity with the Hono backend); a non-runtime session is a no-op.
+        const directory = (yield* InstanceState.context).directory
+        yield* Effect.promise(() => materializeRuntimeSessionAssets(sessionId, directory).catch(() => undefined))
+      }
       if (!projectScope && sessionId === "") {
         yield* new HttpApiError.BadRequest({})
       }

@@ -59,7 +59,7 @@
 | 8.2 | 产品层实验性路由（status/sessions/messages/prompt/cancel/events SSE），双后端 | **已完成** |
 | 8.3 | 双后端 OpenAPI parity（describeRoute + SessionID.zod） | **已完成** |
 | 8.4 | DSH 会话接入既有 session 列表 / 消息视图 | **已完成**（D-045 投影；D-046 工具 part；D-050 分页 + 标准 prompt 契约；双后端同一实现；剩余见 R-46④⑤⑥） |
-| 8.5 | Studio / 资产库 / Electron 适配 | **部分完成**：Electron 主进程 runtime env 已完成（D-046，7 项单测）；Studio / 资产库未接入 DSH 会话（R-47） |
+| 8.5 | Studio / 资产库 / Electron 适配 | **部分完成**：Electron 主进程 runtime env（D-046，7 项单测）；**资产库已接入**（D-051：DSH 附件物化 + 双后端 list 前置物化，集成验证）；Studio 历史媒体未接入（R-47 剩余） |
 
 ## 本阶段子任务（阶段 5）
 
@@ -166,7 +166,7 @@
 
 ## 测试结果
 
-- `test/runtime`（含真实 DSH 集成）：**85 pass / 8 skip / 0 fail**（矩阵与工具桥需独立进程，各 6 / 4 pass）
+- `test/runtime`（含真实 DSH 集成）：**86 pass / 8 skip / 0 fail**（矩阵与工具桥需独立进程，各 6 / 4 pass）
 - `test/permission` + `permission-task`：**113 pass / 0 fail**（含新增的审批持久化回归）
 - `test/server`：242 pass / 12 fail（基线 251/15，**无新增失败**）
 - `packages/opencode` / `packages/app` typecheck：通过

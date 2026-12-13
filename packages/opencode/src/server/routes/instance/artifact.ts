@@ -9,6 +9,8 @@ import { Effect, Option } from "effect"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import { Instance } from "@/project/instance"
 import { expandPathsToZipEntries, createZipArchive } from "./httpapi/handlers/artifact"
+import { runtimeEnabled } from "@/runtime/service"
+import { materializeRuntimeSessionAssets } from "@/runtime/session-view"
 import {
   collectArtifactFiles,
   getKind,
@@ -69,8 +71,14 @@ export const ArtifactRoutes = lazy(() =>
             message: "sessionId is required unless scope=project",
           }),
       ),
-      async (c) =>
-        jsonRequest("ArtifactRoutes.list", c, function* () {
+      async (c) => {
+        // R-47: a DSH session's durable attachments are materialized into the
+        // asset layout before listing; a non-runtime session is a no-op.
+        if (runtimeEnabled()) {
+          const sessionId = c.req.valid("query").sessionId
+          if (sessionId) await materializeRuntimeSessionAssets(sessionId, Instance.directory).catch(() => {})
+        }
+        return jsonRequest("ArtifactRoutes.list", c, function* () {
           const { sessionId, path: subPath, category, scope, recursive } = c.req.valid("query")
           const fs = yield* AppFileSystem.Service
           const projectScope = scope === "project"
@@ -139,7 +147,8 @@ export const ArtifactRoutes = lazy(() =>
           }
 
           return { files }
-        }),
+        })
+      },
     )
     .get(
       "/content",

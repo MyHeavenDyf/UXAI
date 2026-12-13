@@ -810,6 +810,19 @@
 - 证据：`packages/opencode/src/runtime/session-view.ts`；`packages/opencode/src/server/routes/instance/session.ts`；`packages/opencode/src/server/routes/instance/httpapi/handlers/session.ts`；`packages/opencode/test/runtime/service.integration.test.ts`。
 - 状态：已定（阶段 8 自主确认，2026-12-13）。
 
+### D-051 DSH 会话附件物化到资产库（阶段 8.5，R-47 资产库部分关闭）
+
+- 背景：资产库按 `<workspace>/.octo/<sessionId>/outputs` 的目录约定列举（`src/server/routes/instance/artifact.ts`），而 DSH 的图片/文件附件存放在 `dshHome` 的**持久附件存储**中，只在事件日志里以 durable ref（`{ type: 'image'|'file', attachment: { attachmentId, mediaType?, name?, bytes } }`）出现 → DSH 会话在资产库里恒为空。
+- 结论：
+  1. `octo-runtime` 新增 `GET /session/attachments?sessionId=`：读会话事件日志（user / assistant / tool result 的 content block），收集 attachment ref，并用 `ctx.attachments.imageHostPath()` / `fileHostPath()` 解析成**宿主路径**返回；
+  2. OctoAgent 侧 `materializeRuntimeSessionAssets(octoSessionID, directory)`：把附件复制到 `<directory>/.octo/<octoSessionID>/outputs/`（文件名清洗、按 mediaType 补扩展名、**已存在则跳过** → 幂等）；
+  3. 两个后端的 `GET /artifact/list` 在 `runtimeEnabled()` 且带 `sessionId` 时**先物化再列举**（非运行时会话为 no-op，失败静默）；
+  4. 顺带补齐 R-46⑤ 的一部分：`toContentBlocks` 把 **data URL 的图片 file part** 映射为 SDK encoded-image block（`{ type:'image', mimeType, data }`），由 DSH 准入为 durable ref；其它 file part 仍降级为文本占位。
+- 验证（真实 DSH）：提交一张 1×1 PNG 的 prompt → DSH 准入为 durable 附件 → 物化后 `.octo/<影子 id>/outputs/probe.png` 存在且大小 > 0；重复物化结果一致（幂等）。`test/runtime` **86 pass / 8 skip / 0 fail**；`test/server` **12 fail（与基线一致）**；typecheck 通过。
+- 仍开放：**Studio 历史媒体未接入**（`StudioHistoryTable` 由 in-tree part 回填，DSH 会话不写该索引）；非图片附件仍降级为文本占位。
+- 证据：`packages/octo-runtime/index.js`（`/session/attachments`、`contentBlocksOf`）；`packages/opencode/src/runtime/{session-view.ts,control.ts}`；`packages/opencode/src/server/routes/instance/{artifact.ts,httpapi/handlers/artifact.ts}`；`packages/opencode/test/runtime/service.integration.test.ts`；DSH `packages/attachment/attachment/src/{index.ts,types.ts}`、`packages/sdk/server/src/server.ts:53-70`。
+- 状态：已定（阶段 8 自主确认，2026-12-13）。
+
 ---
 
 ## 待决策

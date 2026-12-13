@@ -110,6 +110,14 @@ async function mcpBridge(method, route, body) {
   return parsed
 }
 
+/** Content blocks carried by one session event (user, assistant and tool results). */
+function contentBlocksOf(event) {
+  const data = event?.data ?? {}
+  const message = data.message ?? data
+  const content = message?.content
+  return Array.isArray(content) ? content.filter((block) => block && typeof block === 'object') : []
+}
+
 function sessionIdOf(value) {
   if (typeof value !== 'string' || value.length === 0) throw Object.assign(new Error('sessionId is required'), { code: 'INVALID_REQUEST' })
   return value
@@ -336,6 +344,39 @@ export function apply(ctx, config = {}) {
       }
     },
     'GET /session/persistence': async () => ({ sessions: await ctx.sessionPersistence.list() }),
+    // Durable attachments referenced by one session's event log, resolved to
+    // host paths so OctoAgent can materialize them into its asset library.
+    'GET /session/attachments': async (url) => {
+      const sessionId = sessionIdOf(url.searchParams.get('sessionId'))
+      const store = ctx.get('attachments')
+      const handle = await ctx.sessionPersistence.open(sessionId, 'read')
+      /** @type {Array<Record<string, unknown>>} */
+      const found = []
+      try {
+        const result = await handle.read(0, 100_000)
+        for (const event of result.events) {
+          for (const block of contentBlocksOf(event)) {
+            const attachment = block.attachment
+            if (!attachment || typeof attachment !== 'object') continue
+            const kind = block.type === 'file' ? 'file' : 'image'
+            const hostPath =
+              kind === 'file' ? store?.fileHostPath(attachment) : store?.imageHostPath(attachment)
+            if (typeof hostPath !== 'string') continue
+            found.push({
+              kind,
+              attachmentId: String(attachment.attachmentId ?? ''),
+              name: typeof attachment.name === 'string' ? attachment.name : undefined,
+              mediaType: typeof attachment.mediaType === 'string' ? attachment.mediaType : undefined,
+              bytes: Number(attachment.bytes ?? 0),
+              hostPath,
+            })
+          }
+        }
+      } finally {
+        await handle.close()
+      }
+      return { attachments: found }
+    },
     // Tool definitions visible to the model (bridged OctoAgent tools + plan tools).
     'GET /tools': async () => {
       const tools = ctx.get('tools')

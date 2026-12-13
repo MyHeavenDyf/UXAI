@@ -1,3 +1,5 @@
+import { copyFile, mkdir, stat } from "node:fs/promises"
+import path from "node:path"
 import { Effect } from "effect"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { AppRuntime } from "@/effect/app-runtime"
@@ -194,13 +196,71 @@ export async function pageRuntimeSessionMessages(
   }
 }
 
-/** OctoAgent prompt parts → DSH content blocks (text only; attachments stay a documented gap). */
-export function toContentBlocks(parts: readonly { type?: string; text?: string; filename?: string; url?: string }[]) {
-  return parts.flatMap((part) => {
+const IMAGE_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"])
+
+/**
+ * OctoAgent prompt parts → DSH content blocks.
+ *
+ * Text passes through; an image file part whose `url` is a data URL becomes an
+ * SDK encoded-image block, which the runtime admits into its durable attachment
+ * store (R-46⑤). Any other file part degrades to a text placeholder.
+ */
+export function toContentBlocks(
+  parts: readonly { type?: string; text?: string; filename?: string; url?: string; mime?: string }[],
+): Array<Record<string, unknown>> {
+  return parts.flatMap((part): Array<Record<string, unknown>> => {
     if (part.type === "text" && typeof part.text === "string") return [{ type: "text", text: part.text }]
-    if (part.type === "file") return [{ type: "text", text: `[attachment: ${part.filename ?? part.url ?? "file"}]` }]
+    if (part.type === "file") {
+      const mime = part.mime ?? ""
+      const match = typeof part.url === "string" ? /^data:([^;]+);base64,(.*)$/s.exec(part.url) : null
+      if (match && IMAGE_MIME_TYPES.has(match[1]!)) {
+        return [
+          {
+            type: "image",
+            mimeType: match[1]!,
+            data: match[2]!,
+            ...(part.filename === undefined ? {} : { name: part.filename }),
+          },
+        ]
+      }
+      return [{ type: "text", text: `[attachment: ${part.filename ?? mime ?? "file"}]` }]
+    }
     return []
   })
+}
+
+const ASSET_DIR = ".octo"
+const OUTPUTS_DIR = "outputs"
+
+function assetName(attachment: { kind: string; attachmentId: string; name?: string; mediaType?: string }) {
+  const extension = attachment.mediaType?.split("/")[1]
+  const base = (attachment.name ?? `${attachment.kind}-${attachment.attachmentId}`).replace(/[^a-zA-Z0-9._-]/g, "_")
+  return extension && !base.endsWith(`.${extension}`) ? `${base}.${extension}` : base
+}
+
+/**
+ * Materialize a DSH session's durable attachments into OctoAgent's asset
+ * layout (`<directory>/.octo/<sessionId>/outputs`), which is what the existing
+ * asset library lists (R-47). Idempotent: an already materialized file is kept.
+ */
+export async function materializeRuntimeSessionAssets(octoSessionID: string, directory: string) {
+  const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
+  if (!mapping) return undefined
+  const runtime = await getRuntime()
+  const { attachments } = await runtime.control.sessionAttachments(mapping.dshSessionID)
+  const target = path.join(directory, ASSET_DIR, octoSessionID, OUTPUTS_DIR)
+  await mkdir(target, { recursive: true })
+
+  const files: Array<{ name: string; path: string; bytes: number }> = []
+  for (const attachment of attachments) {
+    const name = assetName(attachment)
+    const destination = path.join(target, name)
+    const existing = await stat(destination).catch(() => undefined)
+    if (!existing) await copyFile(attachment.hostPath, destination)
+    const size = existing?.size ?? (await stat(destination)).size
+    files.push({ name, path: destination, bytes: size })
+  }
+  return { directory: target, files }
 }
 
 /**
@@ -210,7 +270,7 @@ export function toContentBlocks(parts: readonly { type?: string; text?: string; 
  */
 export async function promptRuntimeSession(
   octoSessionID: string,
-  parts: readonly { type?: string; text?: string; filename?: string; url?: string }[],
+  parts: readonly { type?: string; text?: string; filename?: string; url?: string; mime?: string }[],
 ) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined

@@ -151,6 +151,13 @@ export class ControlPlane {
     return this.request<{ presets: Array<{ id: string; broken?: string }> }>("GET", "/agents/presets")
   }
 
+  /** Durable attachments referenced by a DSH session's event log. */
+  sessionAttachments(sessionID: string) {
+    return this.request<{
+      attachments: Array<{ kind: string; attachmentId: string; name?: string; mediaType?: string; bytes: number; hostPath: string }>
+    }>("GET", `/session/attachments?sessionId=${encodeURIComponent(sessionID)}`)
+  }
+
   /** DSH MCP manager view (configured + registered servers and their status). */
   mcpServers() {
     return this.request<{ servers: unknown[] }>("GET", "/mcp/servers")

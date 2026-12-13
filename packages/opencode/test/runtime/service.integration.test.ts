@@ -261,6 +261,36 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     expect(times.every((time, index) => index === 0 || time <= times[index - 1]!)).toBe(true)
   }, 240_000)
 
+  test("materializes a DSH session's attachments into the asset library", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const { listRuntimeSessionInfos, materializeRuntimeSessionAssets } = await import("../../src/runtime/session-view")
+    const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
+    const { stat } = await import("node:fs/promises")
+    const nodePath = await import("node:path")
+    const runtime = await getRuntime()
+
+    // 1×1 PNG; DSH admits it into its durable attachment store.
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    const dshSessionID = `ses_asset_${Date.now().toString(36)}`
+    await runtime.submit(dshSessionID, [{ type: "image", mimeType: "image/png", data: png, name: "probe.png" }])
+    await runtime.wait(dshSessionID)
+
+    await listRuntimeSessionInfos()
+    const mapping = RuntimeSessionMap.get(dshSessionID)
+    expect(mapping).toBeDefined()
+
+    const materialized = await materializeRuntimeSessionAssets(mapping!.octoSessionID, workspace)
+    expect(materialized?.files.length).toBeGreaterThan(0)
+    const file = materialized!.files[0]!
+    expect(file.name).toContain("probe")
+    expect(file.path).toContain(nodePath.join(".octo", mapping!.octoSessionID, "outputs"))
+    expect((await stat(file.path)).size).toBeGreaterThan(0)
+
+    // Materialization is idempotent.
+    const again = await materializeRuntimeSessionAssets(mapping!.octoSessionID, workspace)
+    expect(again?.files.map((entry) => entry.path)).toEqual(materialized!.files.map((entry) => entry.path))
+  }, 240_000)
+
   test("exposes the OctoAgent agent catalog for delegation", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
     const runtime = await getRuntime()
