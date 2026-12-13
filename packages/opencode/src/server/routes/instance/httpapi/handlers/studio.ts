@@ -27,6 +27,8 @@ import {
   studioHistoryRevision,
 } from "@/studio/studio-history-service"
 import * as InstanceState from "@/effect/instance-state"
+import { runtimeEnabled } from "@/runtime/service"
+import { syncRuntimeStudioMedia } from "@/runtime/session-view"
 import { Instance, type InstanceContext } from "@/project/instance"
 import { WorkspaceContext } from "@/control-plane/workspace-context"
 import { fetchPromptTags } from "@/tool/internel_image_generate"
@@ -574,8 +576,11 @@ export const studioHandlers = HttpApiBuilder.group(InstanceHttpApi, "studio", (h
     }) {
       const instance = yield* InstanceState.context
       return yield* Effect.tryPromise({
-        try: () => Instance.restore(instance, () => Promise.resolve(
-          listStudioHistoryMedia(instance.directory, {
+        try: () =>
+          Instance.restore(instance, async () => {
+            // R-47: DSH sessions' image attachments join the Studio history index.
+            if (runtimeEnabled()) await syncRuntimeStudioMedia(instance.directory).catch(() => {})
+            return listStudioHistoryMedia(instance.directory, {
             kind: ctx.query.kind,
             source: ctx.query.source,
             resolutions: splitHistoryFilter(ctx.query.resolution),
@@ -583,8 +588,8 @@ export const studioHandlers = HttpApiBuilder.group(InstanceHttpApi, "studio", (h
             sort: ctx.query.sort,
             cursor: ctx.query.cursor,
             limit: ctx.query.limit,
+            })
           }),
-        )),
         catch: (error) =>
           new ApiStudioGenerationError({
             name: "StudioGenerationError",

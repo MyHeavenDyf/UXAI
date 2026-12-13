@@ -1,4 +1,5 @@
-import { copyFile, mkdir, stat } from "node:fs/promises"
+import { copyFile, mkdir, readFile, stat } from "node:fs/promises"
+import { realpathSync } from "node:fs"
 import path from "node:path"
 import { Effect } from "effect"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
@@ -9,6 +10,7 @@ import { ProjectID } from "@/project/schema"
 import { SessionID } from "@/session/schema"
 import type { Session } from "@/session/session"
 import { MessageV2 } from "@/session/message-v2"
+import { materializeStudioSessionParts } from "@/studio/studio-history-service"
 import { toWithParts } from "./memory"
 import { getProjection, refreshSessionProjection } from "./read-model"
 import { RuntimeSessionMap } from "./session-map"
@@ -284,6 +286,80 @@ export async function promptRuntimeSession(
   const assistant = rows.filter((row) => row.info.role === "assistant").at(-1)
   if (!assistant) throw new Error("the DSH turn produced no assistant message")
   return { info: assistant.info, parts: assistant.parts }
+}
+
+/**
+ * Write a DSH session's image attachments into the Studio history index
+ * (R-47). The existing import path (`materializeStudioSessionParts`) is reused:
+ * each attachment becomes one completed tool part carrying a data-URL file
+ * attachment, exactly like an imported session's media.
+ */
+export async function materializeRuntimeStudioMedia(directory: string, octoSessionID: string) {
+  const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
+  if (!mapping) return 0
+  const runtime = await getRuntime()
+  const { attachments } = await runtime.control.sessionAttachments(mapping.dshSessionID)
+  const images = attachments.filter((attachment) => attachment.kind === "image" && (attachment.mediaType ?? "").startsWith("image/"))
+  if (images.length === 0) return 0
+
+  const messageID = `msg_dsh_media_${mapping.dshSessionID}`
+  const now = Date.now()
+  const parts = await Promise.all(
+    images.map(async (attachment) => {
+      const bytes = await readFile(attachment.hostPath)
+      return {
+        id: `prt_dsh_media_${attachment.attachmentId}`,
+        sessionID: octoSessionID,
+        messageID,
+        type: "tool",
+        callID: `dsh_media_${attachment.attachmentId}`,
+        tool: "dsh-attachment",
+        state: {
+          status: "completed",
+          input: {},
+          output: "{}",
+          title: attachment.name ?? "DSH attachment",
+          metadata: {},
+          time: { start: now, end: now },
+          attachments: [
+            {
+              id: `prt_dsh_file_${attachment.attachmentId}`,
+              sessionID: octoSessionID,
+              messageID,
+              type: "file",
+              mime: attachment.mediaType,
+              url: `data:${attachment.mediaType};base64,${bytes.toString("base64")}`,
+              ...(attachment.name === undefined ? {} : { filename: attachment.name }),
+            },
+          ],
+        },
+      } as unknown as MessageV2.Part
+    }),
+  )
+
+  return materializeStudioSessionParts(directory, SessionID.make(octoSessionID), parts)
+}
+
+/** Materialize Studio media for the DSH sessions of one directory (best effort, bounded). */
+export async function syncRuntimeStudioMedia(directory: string, limit = 20) {
+  // DSH reports the resolved session cwd, which on macOS differs from the
+  // caller's path by the `/var` → `/private/var` symlink.
+  const real = (value: string) => {
+    try {
+      return realpathSync(value)
+    } catch {
+      return value
+    }
+  }
+  const target = real(directory)
+  const mappings = RuntimeSessionMap.list()
+    .filter((mapping) => mapping.directory === directory || real(mapping.directory) === target)
+    .slice(-limit)
+  let written = 0
+  for (const mapping of mappings) {
+    written += await materializeRuntimeStudioMedia(directory, mapping.octoSessionID).catch(() => 0)
+  }
+  return written
 }
 
 export * as RuntimeSessionView from "./session-view"

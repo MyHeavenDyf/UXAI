@@ -14,6 +14,8 @@ import { lazy } from "@/util/lazy"
 import { cancelGeneration, createEditorEntry, createGeneration, createPromptGen, createStyleDescriptionGenStream, deleteTemplate, getGeneration, getTemplateDetail, listTemplates, publishTemplate, rebootGeneration, refreshGeneration, searchTemplateUsers, updateTemplate } from "@/studio/studio-service"
 import { deleteStudioHistoryMedia, listStudioHistoryExcludedIds, listStudioHistoryMedia, rematerializeStudioSessionMedia, snapshotSessionMedia, splitHistoryFilter, studioHistoryRevision } from "@/studio/studio-history-service"
 import { Instance } from "@/project/instance"
+import { runtimeEnabled } from "@/runtime/service"
+import { syncRuntimeStudioMedia } from "@/runtime/session-view"
 import { fetchPromptTags } from "@/tool/internel_image_generate"
 import { errors } from "../../error"
 import { configureModelsApiHeaders } from "@/plugin/model-headers"
@@ -591,6 +593,8 @@ export const StudioRoutes = lazy(() =>
     validator("query", StudioHistoryListQuery),
     async (c) => {
       const query = c.req.valid("query")
+      // R-47: DSH sessions' image attachments join the Studio history index.
+      if (runtimeEnabled()) await syncRuntimeStudioMedia(Instance.directory).catch(() => {})
       return c.json(
         listStudioHistoryMedia(Instance.directory, {
           kind: query.kind,

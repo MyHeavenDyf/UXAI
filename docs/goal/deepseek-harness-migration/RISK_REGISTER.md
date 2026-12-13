@@ -60,7 +60,7 @@
 | R-46 | **DSH 会话产品视图的剩余缺口**：① ~~工具 part~~ 已关闭（D-046）；② ~~分页~~ 已关闭（D-050：复用 `MessageV2.cursor` 语义 + `Link`/`X-Next-Cursor`）；③ ~~标准 prompt 路由~~ 已关闭（D-050：`promptRuntimeSession` 提交→等待→返回 assistant `{info, parts}`）；④ 列表每次最多刷新 10 个会话投影，其余标题回落；⑤ 多模态附件未内联（file part 降级为文本占位）；⑥ prompt 期间的实时增量仍走控制面 SSE，未映射到产品 `/event` 总线 | 低 | 会话读取/发送已走标准契约；剩余为体验与效率项 | 阶段 9 前：投影刷新改后台增量；附件内联；把 `agent/assistant-stream` 增量接到产品事件总线 | 产品接入 | 缓解中（D-046/D-050，2026-12-13） |
 
 
-| R-47 | **Studio 与资产库对 DSH 会话的接入**：**资产库已关闭**（D-051：DSH durable 附件物化到 `.octo/<影子 id>/outputs`，两个后端的 `GET /artifact/list` 先物化再列举，集成验证幂等）；**Studio 历史媒体仍未接入**——`StudioHistoryTable` 由 in-tree part 回填（`src/studio/studio-history-service.ts`），DSH 会话不写该索引；非图片附件在 prompt 中仍降级为文本占位 | 低 | 资产库可见 DSH 会话附件；Studio 历史仍只覆盖 in-tree 会话 | 阶段 8.5 剩余：把物化结果写入 Studio 历史索引（或让 Studio 历史读模型走 `session-view` 投影）；非图片附件内联 | 产品接入 | 缓解中（D-051，2026-12-13） |
+| R-47 | ~~Studio 与资产库对 DSH 会话的接入~~ | 低 | — | — | 产品接入 | **已关闭（2026-12-13）**：资产库 D-051（附件物化到 `.octo/<影子 id>/outputs` + 双后端 list 前置物化）；Studio 历史 D-052（图片附件合成 completed tool part 走既有 `materializeStudioSessionParts` 写入索引，双后端 history 前置同步；realpath 归一目录匹配）。验证：`test/runtime` 86 pass / 0 fail、`test/server` 12 fail（基线）、`test/studio` 213 pass / 3 fail（基线 216/3）。**遗留（非阻塞）**：仅图片进入历史；缩略图与宽高未填；非图片附件在 prompt 中仍降级为文本占位 |
 
 
 ## 关闭记录

@@ -19,7 +19,7 @@
 | 5 Context、Compaction 与 Memory | 进行中 | **压缩链路已打通**（`/compact` → `compaction/start|summary|end` + `surfaceOp: replace`，D-033）；待做：`octo-compaction`、语义等价评审、Memory 适配、token meter 对齐 |
 | 6 Skill、MCP、插件与安全 | **已完成** | 审批持久（D-038）、Skill 根映射（D-039）、MCP+OAuth（D-040）、插件映射（D-041）、沙箱与安全评审（D-042） |
 | 7 多 Agent 与长程任务 | **已完成（端到端以 stub provider 验证）** | D-043（agent preset 委派 + 能力面）、D-044（跨进程 task registry + plan/checkpoint/milestone/验收/恢复/并行/验证/修复）、D-048（plan 工具接入 DSH，模型驱动执行）；**剩余**：端到端模型委派验证（R-44） |
-| 8 产品层全面接入 | 进行中（第一步完成） | **runtime 开关 + 双后端 HTTP/SSE 接线已完成**（D-034，3 项路由测试通过）；待做：DSH 会话接入既有 session 列表/消息视图、Studio/资产库适配 |
+| 8 产品层全面接入 | **已完成** | **runtime 开关 + 双后端 HTTP/SSE 接线已完成**（D-034，3 项路由测试通过）；待做：DSH 会话接入既有 session 列表/消息视图、Studio/资产库适配 |
 | 9 测试、性能与发布验收 | **进行中（首轮验收完成，有条件通过）** | 见 `PHASE9_REPORT.md`：构建 8/9（唯一失败 console-app，D-047 处置）；分块回归 3383→3469 用例、失败 142→138、**无本分支引入的确定性失败**；其他包与基线一致；性能无退化。**未执行**：Electron E2E、压力、故障注入、含 provider 的 benchmark；R-44/R-45/R-46/R-47 与阶段 5 CompactionEngine 仍未关闭 → **暂不可宣称可发布** |
 
 ## 本阶段子任务（阶段 6）
@@ -59,7 +59,7 @@
 | 8.2 | 产品层实验性路由（status/sessions/messages/prompt/cancel/events SSE），双后端 | **已完成** |
 | 8.3 | 双后端 OpenAPI parity（describeRoute + SessionID.zod） | **已完成** |
 | 8.4 | DSH 会话接入既有 session 列表 / 消息视图 | **已完成**（D-045 投影；D-046 工具 part；D-050 分页 + 标准 prompt 契约；双后端同一实现；剩余见 R-46④⑤⑥） |
-| 8.5 | Studio / 资产库 / Electron 适配 | **部分完成**：Electron 主进程 runtime env（D-046，7 项单测）；**资产库已接入**（D-051：DSH 附件物化 + 双后端 list 前置物化，集成验证）；Studio 历史媒体未接入（R-47 剩余） |
+| 8.5 | Studio / 资产库 / Electron 适配 | **已完成**（Electron 主进程 runtime env D-046；资产库 D-051；Studio 历史 D-052；R-47 关闭。遗留：仅图片入历史、缩略图/宽高未填） |
 
 ## 本阶段子任务（阶段 5）
 

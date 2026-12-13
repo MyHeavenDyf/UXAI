@@ -823,6 +823,18 @@
 - 证据：`packages/octo-runtime/index.js`（`/session/attachments`、`contentBlocksOf`）；`packages/opencode/src/runtime/{session-view.ts,control.ts}`；`packages/opencode/src/server/routes/instance/{artifact.ts,httpapi/handlers/artifact.ts}`；`packages/opencode/test/runtime/service.integration.test.ts`；DSH `packages/attachment/attachment/src/{index.ts,types.ts}`、`packages/sdk/server/src/server.ts:53-70`。
 - 状态：已定（阶段 8 自主确认，2026-12-13）。
 
+### D-052 DSH 会话媒体写入 Studio 历史索引（阶段 8.5，R-47 关闭）
+
+- 背景：Studio 历史（`StudioHistoryTable`）由 in-tree 的 `studio_generation` 与导入会话的 **tool part** 回填（`materializeStudioSessionParts`），DSH 会话两者都没有 → 历史恒为空。既有导入路径已经证明：只要提供「已完成 tool part + `state.attachments`（data URL 的 file part）」即可写入历史索引。
+- 结论：
+  1. `materializeRuntimeStudioMedia(directory, octoSessionID)`：取该会话的 durable 附件（控制面 `/session/attachments`），**仅图片**，读宿主路径字节构造 `data:<mime>;base64,…`，为每个附件合成一个 completed tool part（`callID = dsh_media_<attachmentId>`，**跨次稳定 → 幂等**），交给既有 `materializeStudioSessionParts` 写入；
+  2. `syncRuntimeStudioMedia(directory, limit=20)`：按目录遍历 DSH 会话映射并逐个物化（best-effort、失败静默）；**目录匹配做 realpath 归一**——DSH 报告的是解析后的 cwd，macOS 上与调用方路径差一个 `/var → /private/var` 符号链接（首次实现因此匹配到 0 个会话，已修）；
+  3. 两个后端的 `GET /studio/history` 在 `runtimeEnabled()` 时先同步再列举。
+- 验证（真实 DSH）：提交 1×1 PNG → 资产物化 → `syncRuntimeStudioMedia` 写入 > 0 → `listStudioHistoryMedia` 出现 `sessionID = <影子 id>`、`url` 以 `data:image/png` 开头、`kind = image` 的条目。`test/runtime` **86 pass / 8 skip / 0 fail**；`test/server` **12 fail（与基线一致）**；`test/studio` **213 pass / 3 fail（与基线 216/3 一致）**；typecheck 通过。
+- 缺口：仅图片附件进入历史（非图片附件仍降级为文本占位）；缩略图/宽高未填（DSH ref 有 width/height，后续可补）。
+- 证据：`packages/opencode/src/runtime/session-view.ts`；`packages/opencode/src/server/routes/instance/{studio.ts,httpapi/handlers/studio.ts}`；`packages/opencode/test/runtime/service.integration.test.ts`；`packages/opencode/src/studio/studio-history-service.ts`（`materializeStudioSessionParts` / `importedToolImages`）。
+- 状态：已定（阶段 8 自主确认，2026-12-13）。
+
 ---
 
 ## 待决策

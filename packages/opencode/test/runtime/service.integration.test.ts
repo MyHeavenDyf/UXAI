@@ -289,6 +289,16 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     // Materialization is idempotent.
     const again = await materializeRuntimeSessionAssets(mapping!.octoSessionID, workspace)
     expect(again?.files.map((entry) => entry.path)).toEqual(materialized!.files.map((entry) => entry.path))
+
+    // R-47: the same attachment joins the Studio history index (R-47).
+    const { syncRuntimeStudioMedia } = await import("../../src/runtime/session-view")
+    const { listStudioHistoryMedia } = await import("../../src/studio/studio-history-service")
+    expect(await syncRuntimeStudioMedia(workspace)).toBeGreaterThan(0)
+    const history = listStudioHistoryMedia(workspace, { limit: 50 })
+    const item = history.items.find((entry) => entry.sessionID === mapping!.octoSessionID)
+    expect(item).toBeDefined()
+    expect(item!.url.startsWith("data:image/png")).toBe(true)
+    expect(item!.kind).toBe("image")
   }, 240_000)
 
   test("exposes the OctoAgent agent catalog for delegation", async () => {
