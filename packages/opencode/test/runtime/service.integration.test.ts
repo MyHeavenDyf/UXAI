@@ -385,6 +385,10 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
       jobs: true,
       agentPresets: true,
       mcpManager: true,
+      // Phase 5: the compaction backend and its shrink steps are mounted.
+      compaction: true,
+      toolResultPruner: true,
+      tokenMeter: true,
     })
   }, 120_000)
 

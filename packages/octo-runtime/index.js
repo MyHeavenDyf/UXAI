@@ -391,6 +391,10 @@ export function apply(ctx, config = {}) {
       jobs: ctx.get('jobs') !== undefined,
       agentPresets: ctx.get('agentPresets') !== undefined,
       mcpManager: ctx.get('mcpManager') !== undefined,
+      // Compaction chain (phase 5): backend, shrink steps and token meter.
+      compaction: ctx.get('compaction') !== undefined,
+      toolResultPruner: ctx.get('toolResultPruner') !== undefined,
+      tokenMeter: ctx.get('tokenMeter') !== undefined,
     }),
     'GET /agents': async () => agentBridge('GET', '/runtime/agent/list'),
     'GET /agents/presets': async () => {

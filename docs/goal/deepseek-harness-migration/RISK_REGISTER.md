@@ -63,6 +63,9 @@
 | R-47 | ~~Studio 与资产库对 DSH 会话的接入~~ | 低 | — | — | 产品接入 | **已关闭（2026-12-13）**：资产库 D-051（附件物化到 `.octo/<影子 id>/outputs` + 双后端 list 前置物化）；Studio 历史 D-052（图片附件合成 completed tool part 走既有 `materializeStudioSessionParts` 写入索引，双后端 history 前置同步；realpath 归一目录匹配）。验证：`test/runtime` 86 pass / 0 fail、`test/server` 12 fail（基线）、`test/studio` 213 pass / 3 fail（基线 216/3）。**遗留（非阻塞）**：仅图片进入历史；缩略图与宽高未填；非图片附件在 prompt 中仍降级为文本占位 |
 
 
+| R-48 | **压缩摘要提示词与比例型预留不可等价**（阶段 5）：`compaction-basic` 的摘要指令是常量、无 hook，配置键封闭；DSH 只有固定 `headroomTokens`，没有比例型摘要预留。已决定不自研 `CompactionEngine`（D-053） | 低 | 压缩后的摘要措辞/结构与 OctoAgent in-tree 不同；预留比例按固定 16000 token 近似 | 需要时：向 DSH 提 summarizer 指令 hook 的上游 PR；或产品接受当前摘要结构 | 上下文/压缩 | 开放（已处置，D-053） |
+
+
 ## 关闭记录
 
 （无）

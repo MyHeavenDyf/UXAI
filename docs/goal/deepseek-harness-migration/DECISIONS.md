@@ -835,6 +835,23 @@
 - 证据：`packages/opencode/src/runtime/session-view.ts`；`packages/opencode/src/server/routes/instance/{studio.ts,httpapi/handlers/studio.ts}`；`packages/opencode/test/runtime/service.integration.test.ts`；`packages/opencode/src/studio/studio-history-service.ts`（`materializeStudioSessionParts` / `importedToolImages`）。
 - 状态：已定（阶段 8 自主确认，2026-12-13）。
 
+### D-053 阶段 5 收口：CompactionEngine 不自研，记录不可等价项（阶段 5）
+
+- 背景：D-035 把 OctoAgent 的压缩策略映射到 DSH `compaction-basic`（阈值 0.85 / 保留 0.25 / 预留 16000 / 重试 1），并记录三处不可表达：**摘要提示词**、**收缩步骤**、**比例型摘要预留**。任务书阶段 5 要求「自研 `CompactionEngine` 或正式记录不可等价项的处置」。
+- 复核（2026-12-13）：
+  1. **收缩步骤其实已具备**：`dsh-base` 已挂 `compaction-tool-result-pruner`（`thresholdChars: 8192 / headChars: 4096 / tailChars: 1024`，在压缩触发时先裁剪超大工具结果，可能直接解除压力而跳过摘要）与 `compaction-image-offload`（图片超预算时替换为占位并重试）——即 OctoAgent「先收缩再摘要」的语义已有对应实现；
+  2. **摘要提示词确实不可表达**：`compaction-basic` 的 `COMPACTION_INSTRUCTION` 是 `summarizer.ts` 内的**常量**，包内唯一的扩展点是 `compaction/summary-error` waterfall（用于失败恢复，不改提示词）；配置键集合是封闭的（`validateKeys` 会拒绝未知键）；
+  3. **比例型摘要预留不可表达**：DSH 只有固定 `headroomTokens`。
+- 结论：**不自研 `CompactionEngine`**。理由：
+  - 自研需要完整实现 `CompactionEngine` 的三个抽象方法（`compactIfNeeded` / `compactNow` / `compactRegion`）以及 durable checkpoint 标记、surface region 平衡、LLM 摘要与重试——相当于 fork `compaction-basic`（`index.ts` + `region.ts` + `summarizer.ts` 数百行），用未验证的新后端替换一个已验证的后端；
+  - 剩余差异是**摘要措辞与预留比例**，属于摘要质量而非产品契约（压缩链路的事件形状、surfaceOp、读模型、token meter 均已对齐，D-033/D-037）；
+  - 收益/风险不对称：自研只换来提示词一致，风险是压缩这一高风险路径整体回归。
+- 影响：阶段 5 判定为**已完成（以「等价 + 显式记录差异」方式）**；控制面 `GET /capabilities` 新增 `compaction` / `toolResultPruner` / `tokenMeter` 三项作为运行时证据。
+- 验证：集成断言三项能力均为 true（`13 pass / 0 fail`，含既有压缩集成测试）；`test/runtime` 全量见本轮提交。
+- 复审条件：产品要求摘要结构与 OctoAgent 完全一致；或 DSH 提供 summarizer 指令 hook / 比例型预留配置。
+- 证据：`packages/octo-runtime/index.js`（`/capabilities`）；`packages/opencode/test/runtime/{service.integration.test.ts,compaction.integration.test.ts}`；DSH `packages/bundle/base/cordis.patch.yml:352-356,435-446`、`packages/compaction/compaction-basic/src/{config.ts,summarizer.ts}`、`packages/compaction/compaction/src/index.ts:121-200`。
+- 状态：已定（阶段 5 自主确认，2026-12-13）。
+
 ---
 
 ## 待决策
