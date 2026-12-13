@@ -11,6 +11,8 @@ import { createAttachmentManager } from "../../src/attachment/attachment"
 import { attachmentRoot } from "../../src/attachment/attachment-path"
 import { Server } from "../../src/server/server"
 import { tmpdir } from "../fixture/fixture"
+import { Database, eq } from "../../src/storage/db"
+import { StudioHistoryTable } from "../../src/studio/studio-history.sql"
 
 test("HTTP content endpoint requires current workspace session and asset reference", async () => {
   await using tmp = await tmpdir({ git: true })
@@ -43,6 +45,23 @@ test("HTTP content endpoint requires current workspace session and asset referen
           const manager = createAttachmentManager({ root: attachmentRoot() })
           const asset = yield* Effect.promise(() => manager.ingest("data:text/plain;base64,aGVsbG8="))
           manager.reference({ assetID: asset.id, sessionID: session.id, messageID, partID })
+          // Persisted history after its session was deleted (history deliberately has no session FK).
+          Database.use((db) =>
+            db
+              .insert(StudioHistoryTable)
+              .values({
+                id: session.id,
+                session_id: "ses_deleted_fixture",
+                directory: tmp.path,
+                generation_id: session.id,
+                media_index: 0,
+                kind: "image",
+                url: "https://example.com/original",
+                thumbnail_asset_id: asset.id,
+                created_at: 1,
+              })
+              .run(),
+          )
           yield* Effect.promise(async () => {
             const effect = HttpRouter.toWebHandler(
               ExperimentalHttpApiServer.routes.pipe(
@@ -61,6 +80,21 @@ test("HTTP content endpoint requires current workspace session and asset referen
                     ),
                 },
               ]) {
+                const historyURL = `/attachment/${asset.id}/history/${session.id}/content?directory=${encodeURIComponent(tmp.path)}`
+                const historical = await app.request(historyURL)
+                expect(historical.status).toBe(200)
+                expect(await historical.text()).toBe("hello")
+                expect((await app.request(historyURL, { method: "HEAD" })).headers.get("Content-Length")).toBe("5")
+                const range = await app.request(historyURL, { headers: { range: "bytes=1-3" } })
+                expect(range.status).toBe(206)
+                expect(await range.text()).toBe("ell")
+                expect(
+                  (await app.request(historyURL, { headers: { "if-none-match": historical.headers.get("etag")! } }))
+                    .status,
+                ).toBe(304)
+                expect(
+                  (await app.request(historyURL.replace(`/history/${session.id}/`, "/history/unknown/"))).status,
+                ).toBe(404)
                 const upload = `/attachment/upload?sessionID=${session.id}&mime=application%2Foctet-stream&directory=${encodeURIComponent(tmp.path)}`
                 expect(
                   (
@@ -155,6 +189,7 @@ test("HTTP content endpoint requires current workspace session and asset referen
               await effect.dispose()
             }
           })
+          Database.use((db) => db.delete(StudioHistoryTable).where(eq(StudioHistoryTable.id, session.id)).run())
           yield* sessions.remove(session.id)
           yield* sessions.remove(other.id)
         }).pipe(Effect.provide(Session.defaultLayer)),

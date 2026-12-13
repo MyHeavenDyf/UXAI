@@ -4091,6 +4091,55 @@ export type ArtifactServeResponses = {
 
 export type ArtifactServeResponse = ArtifactServeResponses[keyof ArtifactServeResponses]
 
+export type AttachmentHistoryContentData = {
+  body?: never
+  path: {
+    assetID: string
+    historyID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/attachment/{assetID}/history/{historyID}/content"
+}
+
+export type AttachmentHistoryContentResponses = {
+  /**
+   * Success
+   */
+  200: Blob | File
+}
+
+export type AttachmentHistoryContentResponse =
+  AttachmentHistoryContentResponses[keyof AttachmentHistoryContentResponses]
+
+export type AttachmentHistoryHeadData = {
+  body?: never
+  path: {
+    assetID: string
+    historyID: string
+  }
+  query?: never
+  url: "/attachment/{assetID}/history/{historyID}/content"
+}
+
+export type AttachmentHistoryHeadErrors = {
+  /**
+   * Unauthorized
+   */
+  401: unknown
+}
+
+export type AttachmentHistoryHeadResponses = {
+  /**
+   * Success
+   */
+  200: Blob | File
+}
+
+export type AttachmentHistoryHeadResponse = AttachmentHistoryHeadResponses[keyof AttachmentHistoryHeadResponses]
+
 export type AttachmentContentData = {
   body?: never
   path: {

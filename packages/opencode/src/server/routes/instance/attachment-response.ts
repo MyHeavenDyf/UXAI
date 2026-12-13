@@ -6,9 +6,27 @@ import { Instance } from "@/project/instance"
 import { createAttachmentManager } from "@/attachment/attachment"
 import { attachmentRoot } from "@/attachment/attachment-path"
 import { validateAttachmentBytes } from "@/attachment/attachment-data"
+import { openStudioHistoryAsset } from "@/attachment/attachment-studio"
 import * as Log from "@opencode-ai/core/util/log"
 
 const log = Log.create({ service: "attachment.http" })
+
+export async function attachmentHistoryResponse(
+  request: Request,
+  assetID: string,
+  historyID: string,
+  instance = Instance.current,
+) {
+  if (!/^ast_[a-f0-9]{64}$/.test(assetID) || !historyID) return new Response(null, { status: 400 })
+  const opened = await openStudioHistoryAsset({ assetID, historyID }, instance).catch(() => undefined)
+  if (!opened) return new Response(null, { status: 404 })
+  const plan = attachmentContentPlan(request, opened.asset, opened.content.size)
+  if (!plan.body) {
+    await opened.content.close()
+    return new Response(null, plan)
+  }
+  return new Response(opened.content.stream(plan.start, plan.end), plan)
+}
 
 export class AttachmentBodyError extends Error {
   constructor(readonly status: 400 | 413) {

@@ -495,3 +495,10 @@
 - 新增openStudioHistoryAsset，以当前Instance目录、精确历史ID和资产ID匹配历史原图/缩略图归属，要求资产ready后使用同一验证句柄分块读取；不依赖已删除会话的grant。
 - 在真实删除会话的GC fixture中读取原图/缩略图字节，拒绝有元数据但无该历史归属的资产、未知历史ID和其他目录。GC/授权组2通过0失败33断言，日志`/private/tmp/octo-studio-history-open-asset.log`，OpenCode类型检查通过。
 - HTTP接口、SDK及Studio前端尚未调用此基础入口，下一步需完整接入并保持Hono/Effect一致；本轮不宣称前端直接资产消费完成。
+
+## 第六十七轮：历史资产HTTP与SDK入口
+
+- Hono/Effect同时增加GET/HEAD `/attachment/:assetID/history/:historyID/content`，使用独立历史归属授权及已校验流，复用MIME/Range/ETag/HEAD响应逻辑，不要求已删除会话ID。
+- 两套真实路由fixture验证历史记录无会话时GET字节、HEAD长度、206范围、304缓存及未知历史404；HTTP组5通过0失败92断言，日志`/private/tmp/octo-history-asset-http.log`。独立跨目录/错误资产拒绝仍由前轮授权测试覆盖。
+- 按仓库脚本在隔离XDG目录重新生成SDK，新增historyContent/historyHead；日志`/private/tmp/octo-sdk-history-assets-build.log`。OpenCode/App类型检查通过。
+- Studio前端尚未调用新入口，后续需接入历史缩略图元数据并验证显示与会话删除恢复，不宣称P6完成。

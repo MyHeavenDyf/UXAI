@@ -28,6 +28,9 @@ import type {
   AttachmentContentResponses,
   AttachmentHeadErrors,
   AttachmentHeadResponses,
+  AttachmentHistoryContentResponses,
+  AttachmentHistoryHeadErrors,
+  AttachmentHistoryHeadResponses,
   AttachmentUploadResponses,
   Auth as Auth3,
   AuthRemoveErrors,
@@ -1225,6 +1228,64 @@ export class Artifact extends HeyApiClient {
 }
 
 export class Attachment extends HeyApiClient {
+  public historyContent<ThrowOnError extends boolean = false>(
+    parameters: {
+      assetID: string
+      historyID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "assetID" },
+            { in: "path", key: "historyID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<AttachmentHistoryContentResponses, unknown, ThrowOnError>({
+      url: "/attachment/{assetID}/history/{historyID}/content",
+      ...options,
+      ...params,
+    })
+  }
+
+  public historyHead<ThrowOnError extends boolean = false>(
+    parameters: {
+      assetID: string
+      historyID: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "assetID" },
+            { in: "path", key: "historyID" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).head<
+      AttachmentHistoryHeadResponses,
+      AttachmentHistoryHeadErrors,
+      ThrowOnError
+    >({
+      url: "/attachment/{assetID}/history/{historyID}/content",
+      ...options,
+      ...params,
+    })
+  }
+
   public content<ThrowOnError extends boolean = false>(
     parameters: {
       assetID: string
