@@ -17,6 +17,8 @@ import { createAttachmentManager } from "../../src/attachment/attachment"
 import { createAttachmentGC } from "../../src/attachment/attachment-gc"
 import { createAttachmentStore } from "../../src/attachment/attachment-store"
 import { attachmentRoot } from "../../src/attachment/attachment-path"
+import { openStudioHistoryAsset } from "../../src/attachment/attachment-studio"
+import { Instance } from "../../src/project/instance"
 import { StudioHistoryTable } from "../../src/studio/studio-history.sql"
 import { StudioGenerationTable } from "../../src/studio/studio-generation.sql"
 
@@ -183,8 +185,8 @@ test("Studio generations protect inputs and results; history protects originals 
                 media_index: 0,
                 kind: "image",
                 url: `asset://${original!.id}`,
-            thumbnail_url: ".octo/history/thumbnail.webp",
-            thumbnail_asset_id: preview!.id,
+                thumbnail_url: ".octo/history/thumbnail.webp",
+                thumbnail_asset_id: preview!.id,
                 created_at: Date.now(),
               })
               .run()
@@ -219,6 +221,24 @@ test("Studio generations protect inputs and results; history protects originals 
           )
           expect(uploaded.id).toBe(input!.id)
           expect(uploaded.status).toBe("ready")
+          yield* Effect.promise(async () => {
+            for (const asset of [original!, preview!]) {
+              const read = await openStudioHistoryAsset({ historyID: session.id, assetID: asset.id })
+              expect(await new Response(read.content.stream()).text()).toContain(session.id)
+            }
+            await expect(openStudioHistoryAsset({ historyID: session.id, assetID: uploaded.id })).rejects.toThrow(
+              "not found in Studio history",
+            )
+            await expect(openStudioHistoryAsset({ historyID: "unknown", assetID: original!.id })).rejects.toThrow(
+              "not found in Studio history",
+            )
+            await expect(
+              openStudioHistoryAsset(
+                { historyID: session.id, assetID: original!.id },
+                { ...Instance.current, directory: tmp.path + "/other" },
+              ),
+            ).rejects.toThrow("not found in Studio history")
+          })
           const store = createAttachmentStore({ root: attachmentRoot() })
           expect((yield* Effect.promise(() => store.read(original!.id))).toString()).toContain(":original")
           expect((yield* Effect.promise(() => store.read(preview!.id))).toString()).toContain(":preview")
