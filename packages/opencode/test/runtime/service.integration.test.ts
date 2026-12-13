@@ -184,6 +184,35 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     expect(make?.hasPrompt).toBe(true)
   }, 120_000)
 
+  test("registers the durable plan tools for model-driven execution", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const runtime = await getRuntime()
+
+    let names: string[] = []
+    for (let attempt = 0; attempt < 20; attempt++) {
+      names = (await runtime.control.tools()).tools.map((tool) => tool.name)
+      if (names.includes("octo_plan_create")) break
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    }
+
+    // The model drives the plan: claim a step, delegate it with the `subagent`
+    // tool, then record the outcome (phase 7.13 / R-45).
+    for (const tool of [
+      "octo_plan_create",
+      "octo_plan_status",
+      "octo_plan_ready",
+      "octo_plan_claim",
+      "octo_plan_complete",
+      "octo_plan_fail",
+      "octo_plan_checkpoint",
+      "octo_plan_milestone",
+      "octo_plan_resume",
+      "octo_plan_cancel",
+    ]) {
+      expect(names).toContain(tool)
+    }
+  }, 120_000)
+
   test("mounts DSH's delegation, team and job surfaces", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
     const runtime = await getRuntime()

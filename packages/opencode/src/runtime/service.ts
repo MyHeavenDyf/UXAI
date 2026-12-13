@@ -119,6 +119,7 @@ export async function getRuntime(): Promise<AgentRuntime> {
           { name: "@octo-agent-ai/dsh-tool-bridge-plugin", path: path.join(root, "packages", "octo-tool-bridge") },
           { name: "@octo-agent-ai/dsh-mcp-bridge-plugin", path: path.join(root, "packages", "octo-mcp-bridge") },
           { name: "@octo-agent-ai/dsh-agent-presets-plugin", path: path.join(root, "packages", "octo-agent-presets") },
+          { name: "@octo-agent-ai/dsh-task-bridge-plugin", path: path.join(root, "packages", "octo-task-bridge") },
           {
             name: "@octo-agent-ai/dsh-agent-persona-plugin",
             path: path.join(root, "packages", "octo-agent-persona"),

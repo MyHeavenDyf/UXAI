@@ -92,6 +92,11 @@ export class ControlPlane {
     return this.request<{ agents: Array<Record<string, unknown>> }>("GET", "/agents")
   }
 
+  /** Tool names visible to the DSH model (bridged tools + plan tools). */
+  tools() {
+    return this.request<{ tools: Array<{ name: string }> }>("GET", "/tools")
+  }
+
   /** Multi-agent surfaces mounted by the running composition (phase 7). */
   capabilities() {
     return this.request<Record<string, boolean>>("GET", "/capabilities")

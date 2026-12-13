@@ -336,6 +336,13 @@ export function apply(ctx, config = {}) {
       }
     },
     'GET /session/persistence': async () => ({ sessions: await ctx.sessionPersistence.list() }),
+    // Tool definitions visible to the model (bridged OctoAgent tools + plan tools).
+    'GET /tools': async () => {
+      const tools = ctx.get('tools')
+      return {
+        tools: tools === undefined ? [] : tools.definitions().map((definition) => ({ name: definition.name })),
+      }
+    },
     // Which multi-agent surfaces this composition actually mounted (phase 7).
     'GET /capabilities': async () => ({
       subagents: ctx.get('subagents') !== undefined,

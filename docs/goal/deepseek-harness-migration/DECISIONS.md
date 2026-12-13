@@ -772,6 +772,19 @@
 - 证据：`~/dsh-spikes/phase9/build/turbo-build-continue.log`；上述三条 git 命令输出；`docs/goal/deepseek-harness-migration/RISK_REGISTER.md` R-34。
 - 状态：已定（阶段 9 自主确认，2026-12-12）。
 
+### D-048 长程任务的模型驱动执行：plan 工具接入 DSH（阶段 7.13，关闭 R-45）
+
+- 背景：R-45 要求把 plan step 自动派发给 DSH 子 Agent。复核 DSH 委派 API 后确认硬约束：`ctx.subagents.startActivation(spec)` 要求 `spec.parent` 是**精确的 live parent Agent**（`packages/subagent/subagent/src/index.ts:275-277` 会校验 `ctx.agents.get(spec.parent.id) === spec.parent`），因此**无法从 turn 之外**（控制面 / 后台执行器）发起委派。
+- 结论：把执行权交给模型本身——新增 `packages/octo-task-bridge` 插件，向 `ctx.tools` 注册 10 个持久计划工具：`octo_plan_create` / `status` / `ready` / `claim` / `complete` / `fail` / `checkpoint` / `milestone` / `resume` / `cancel`，全部代理到 OctoAgent 的 task bridge（计划状态在 OctoAgent 库中，DSH 重启不丢）。DSH agent 的执行回路变为：**claim → 用 `subagent` + `agent_preset` 委派 → complete/fail**，`claim` 的 compare-and-set 仍保证同一 step 只有一个执行者，副作用 step 中断后仍需 `force`。
+- 影响：
+  - 控制面新增 `GET /tools`（`ctx.tools.definitions()` 的工具名），产品层可观测模型可见工具；
+  - 不引入任何 turn 之外的隐式委派，符合 DSH 的 agent 生命周期约束。
+- 验证：service 集成断言 10 个 `octo_plan_*` 工具在 DSH 中注册（轮询至出现，`9 pass / 0 fail`）；`test/runtime` **83 pass / 8 skip / 0 fail**；typecheck 通过。既有控制面 plan 集成测试继续覆盖 claim/complete/acceptance 语义。
+- 缺口：端到端「模型真实委派执行一个 step」仍需真实 provider（R-44 未关闭）；工具描述已写明执行回路，但未做模型行为验证。
+- 复审条件：DSH 提供 turn 外的委派入口；或需要在无人值守场景自动执行（则需要常驻 agent）。
+- 证据：`packages/octo-task-bridge/index.js`；`packages/opencode/src/runtime/{service.ts,control.ts}`；`packages/octo-runtime/index.js`（`GET /tools`）；`packages/opencode/test/runtime/service.integration.test.ts`；DSH `packages/subagent/subagent/src/index.ts:264-292`、`packages/core/tools/src/index.ts:128-151,305-307`。
+- 状态：已定（阶段 7 自主确认，2026-12-13）。
+
 ---
 
 ## 待决策

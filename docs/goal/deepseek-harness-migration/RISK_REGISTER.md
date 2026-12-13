@@ -54,7 +54,7 @@
 
 | R-44 | **多 Agent 委派未做端到端模型验证**：preset 注册与挂载已验证（`GET /agents/presets` 无 `broken`、`GET /capabilities` 全 true），但 `subagent` 工具带 `agent_preset` 的**真实子 Agent 运行**需要真实 provider/model 调用，本轮未执行；且 `allowedAgentPresets` 是 profile 物化时的静态快照，运行期新增 agent 不会自动进入 allowlist | 中 | 委派链路的「人设是否真的生效」缺少运行时证据；动态新增 agent 的委派目标可能缺失 | 阶段 7 剩余项 7.14：接真实 provider 跑一次 `subagent` + `agent_preset` 委派并断言子 Agent 系统提示词来自 OctoAgent agent；allowlist 动态化需要时改为插件注册工具参数 | 多 Agent | 开放 |
 
-| R-45 | **长程任务的 step 尚未自动委派执行**：`TaskPlan.run` 接受注入 executor，当前由控制面 claim/complete 驱动；「plan step → DSH subagent」的自动执行器未实现 | 中 | 计划可持久、可恢复、可验收，但无法无人值守地把 step 派发给子 Agent | 阶段 7 剩余项 7.13：实现 DSH 侧 step executor（通过控制面/插件触发委派并回写 complete/fail），保持 claim 的单写者语义 | 多 Agent/长程任务 | 开放 |
+| R-45 | ~~长程任务的 step 尚未自动委派执行~~ | 中 | — | — | 多 Agent/长程任务 | **已关闭（阶段 7.13，2026-12-13，D-048）**：DSH 委派要求 live parent Agent，无法 turn 外发起；改为向 DSH 注册 10 个 `octo_plan_*` 工具，由模型 claim → `subagent` + `agent_preset` 委派 → complete/fail，claim 的 compare-and-set 与副作用 `force` 语义不变。集成断言工具已注册（`test/runtime` 83 pass / 0 fail）。**仍开放**：端到端模型真实委派验证（R-44） |
 
 
 | R-46 | **DSH 会话的产品视图仍有缺口**（阶段 8.4）：① ~~工具调用未投影~~ **已关闭**（D-046：tool part 三态投影，单元验证）；② 运行时会话不支持 `limit` / `before` 分页（返回全量历史）；③ 向 DSH 会话发消息仍走实验性 `/runtime/session/:id/prompt`，标准 `POST /session/:id/message` 流式契约未映射；④ 列表每次最多刷新 10 个会话投影，其余标题回落 | 中 | UI 能列出、读取 DSH 会话并看到工具过程，但长历史无分页、无法用标准发送路径 | 阶段 9 前：为运行时会话加分页、把 prompt + SSE 事件映射到标准契约；投影刷新改为后台增量 | 产品接入 | 开放 |

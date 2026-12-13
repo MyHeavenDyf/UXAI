@@ -18,7 +18,7 @@
 | 4 Session、Persistence 与历史迁移 | 进行中 | 已完成：历史迁移器（D-032）、影子会话映射、v2 错误隔离与导出校验、派生读模型首版、批量迁移与回滚；待做：附件资产层、搜索/洞察/分享预览读模型 |
 | 5 Context、Compaction 与 Memory | 进行中 | **压缩链路已打通**（`/compact` → `compaction/start|summary|end` + `surfaceOp: replace`，D-033）；待做：`octo-compaction`、语义等价评审、Memory 适配、token meter 对齐 |
 | 6 Skill、MCP、插件与安全 | **已完成** | 审批持久（D-038）、Skill 根映射（D-039）、MCP+OAuth（D-040）、插件映射（D-041）、沙箱与安全评审（D-042） |
-| 7 多 Agent 与长程任务 | 进行中（主体完成） | D-043（agent preset 委派 + 能力面）、D-044（跨进程 task registry + plan/checkpoint/milestone/验收/恢复/并行/验证/修复）；**剩余**：step 自动执行器接入 DSH 委派、端到端模型委派验证 |
+| 7 多 Agent 与长程任务 | **已完成（除端到端模型验证）** | D-043（agent preset 委派 + 能力面）、D-044（跨进程 task registry + plan/checkpoint/milestone/验收/恢复/并行/验证/修复）、D-048（plan 工具接入 DSH，模型驱动执行）；**剩余**：端到端模型委派验证（R-44） |
 | 8 产品层全面接入 | 进行中（第一步完成） | **runtime 开关 + 双后端 HTTP/SSE 接线已完成**（D-034，3 项路由测试通过）；待做：DSH 会话接入既有 session 列表/消息视图、Studio/资产库适配 |
 | 9 测试、性能与发布验收 | **进行中（首轮验收完成，有条件通过）** | 见 `PHASE9_REPORT.md`：构建 8/9（唯一失败 console-app，D-047 处置）；分块回归 3383→3469 用例、失败 142→138、**无本分支引入的确定性失败**；其他包与基线一致；性能无退化。**未执行**：Electron E2E、压力、故障注入、含 provider 的 benchmark；R-44/R-45/R-46/R-47 与阶段 5 CompactionEngine 仍未关闭 → **暂不可宣称可发布** |
 
@@ -48,7 +48,7 @@
 | 7.10 | 并行执行 | **已完成**（`run({ concurrency })`，单元断言并发峰值） |
 | 7.11 | 任务结果验证 | **已完成**（`verification`；不通过按失败处理并进入修复） |
 | 7.12 | 任务失败修复 | **已完成**（`maxAttempts` 重试，保留 `lastError` 修复上下文） |
-| 7.13 | step 自动执行器（plan step → DSH subagent） | 待执行 |
+| 7.13 | step 自动执行器（plan step → DSH subagent） | **已完成**（D-048：`octo-task-bridge` 注册 10 个 `octo_plan_*` 工具，模型驱动 claim → subagent 委派 → complete/fail；R-45 关闭） |
 | 7.14 | 端到端模型委派验证（真实 provider） | 待执行 |
 
 ## 本阶段子任务（阶段 8，已完成部分）
@@ -166,7 +166,7 @@
 
 ## 测试结果
 
-- `test/runtime`（含真实 DSH 集成）：**82 pass / 8 skip / 0 fail**（矩阵与工具桥需独立进程，各 6 / 4 pass）
+- `test/runtime`（含真实 DSH 集成）：**83 pass / 8 skip / 0 fail**（矩阵与工具桥需独立进程，各 6 / 4 pass）
 - `test/permission` + `permission-task`：**113 pass / 0 fail**（含新增的审批持久化回归）
 - `test/server`：242 pass / 12 fail（基线 251/15，**无新增失败**）
 - `packages/opencode` / `packages/app` typecheck：通过
