@@ -10,18 +10,57 @@ const describeService = DSH_BIN ? describe : describe.skip
 describeService("runtime service starts the DSH runtime from env alone", () => {
   let stub: Server
   let stubPort = 0
+  /** Every model request the runtime sent to the stub provider. */
+  const stubRequests: Array<Record<string, unknown>> = []
   let workspace: string
   const previousCwd = process.cwd()
   const previousEnv = { ...process.env }
 
   beforeAll(async () => {
-    const requests: unknown[] = []
     stub = createServer(async (req, res) => {
       const chunks: Buffer[] = []
       for await (const chunk of req) chunks.push(chunk as Buffer)
-      requests.push(chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {})
+      const body = (chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {}) as Record<string, unknown>
+      stubRequests.push(body)
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" })
       const send = (payload: unknown) => res.write(`data: ${JSON.stringify(payload)}\n\n`)
+
+      // A prompt marked `delegate-probe` makes the model call DSH's `subagent`
+      // tool with an OctoAgent agent preset; every other turn answers plainly.
+      if (JSON.stringify(body).includes("delegate-probe")) {
+        send({
+          id: "c",
+          object: "chat.completion.chunk",
+          choices: [
+            {
+              index: 0,
+              delta: {
+                role: "assistant",
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call_delegate",
+                    type: "function",
+                    function: {
+                      name: "subagent",
+                      arguments: JSON.stringify({
+                        description: "delegation probe",
+                        prompt: "child task",
+                        agent_preset: "octo_make",
+                      }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        })
+        send({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] })
+        res.write("data: [DONE]\n\n")
+        res.end()
+        return
+      }
+
       send({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant" } }] })
       send({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta: { content: "service OK" } }] })
       send({
@@ -183,6 +222,40 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     const make = catalog.agents.find((agent) => agent.name === "octo_make")
     expect(make?.hasPrompt).toBe(true)
   }, 120_000)
+
+  test("delegates to an OctoAgent agent preset end to end", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const runtime = await getRuntime()
+
+    const catalog = await runtime.control.agents()
+    const make = catalog.agents.find((agent) => agent.name === "octo_make") as { prompt?: string } | undefined
+    expect(make?.prompt).toBeTypeOf("string")
+    // A distinctive slice of the OctoAgent agent prompt; DSH has no other way
+    // to produce it than the preset's persona plugin.
+    const persona = make!.prompt!.replace(/\s+/g, " ").trim().slice(0, 60)
+    expect(persona.length).toBeGreaterThan(20)
+
+    const sessionId = `ses_delegate_${Date.now().toString(36)}`
+    await runtime.submit(sessionId, [{ type: "text", text: "delegate-probe" }])
+    await runtime.wait(sessionId)
+
+    // The child session is created under the parent, and its model request
+    // carries the OctoAgent persona as the system prompt.
+    let child: Record<string, unknown> | undefined
+    for (let attempt = 0; attempt < 40 && !child; attempt++) {
+      const list = await runtime.control.listSessions()
+      child = (list.items as Array<Record<string, unknown>>).find((item) => item.parentSessionId === sessionId)
+      if (!child) await new Promise((resolve) => setTimeout(resolve, 500))
+    }
+    expect(child).toBeDefined()
+
+    let personaSeen = false
+    for (let attempt = 0; attempt < 40 && !personaSeen; attempt++) {
+      personaSeen = stubRequests.some((request) => JSON.stringify(request).includes(persona))
+      if (!personaSeen) await new Promise((resolve) => setTimeout(resolve, 500))
+    }
+    expect(personaSeen).toBe(true)
+  }, 240_000)
 
   test("registers the durable plan tools for model-driven execution", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
