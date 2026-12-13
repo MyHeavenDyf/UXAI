@@ -52,7 +52,7 @@
 | R-43 | **SDK 生成顺序不稳定**：同一份 spec 连续两次用 `packages/sdk/js/script/build.ts` 生成，`Event` / `GlobalEvent` union 的成员顺序会变化（成员集合与语义完全相同）→ 每次 `turbo build` 都可能弄脏 `packages/sdk/js/src/v2/gen/types.gen.ts` | 中 | 构建后工作区不干净；CI 若用 `git diff --exit-code` 校验生成物会随机失败 | 阶段 9 在 CI 用**归一化比较**（排序后比较类型集合与成员集合）替代逐字节比较；或固定生成器排序（需评估 `@hey-api/openapi-ts` 配置）；本分支保留已提交的生成结果（语义含 `memory.batch_tokens`） | 契约/发布 | 开放 |
 
 
-| R-44 | **多 Agent 委派未做端到端模型验证**：preset 注册与挂载已验证（`GET /agents/presets` 无 `broken`、`GET /capabilities` 全 true），但 `subagent` 工具带 `agent_preset` 的**真实子 Agent 运行**需要真实 provider/model 调用，本轮未执行；且 `allowedAgentPresets` 是 profile 物化时的静态快照，运行期新增 agent 不会自动进入 allowlist | 中 | 委派链路的「人设是否真的生效」缺少运行时证据；动态新增 agent 的委派目标可能缺失 | 阶段 7 剩余项 7.14：接真实 provider 跑一次 `subagent` + `agent_preset` 委派并断言子 Agent 系统提示词来自 OctoAgent agent；allowlist 动态化需要时改为插件注册工具参数 | 多 Agent | 开放 |
+| R-44 | **多 Agent 委派的端到端验证与动态 allowlist**：端到端委派已用受控 stub provider 验证（D-049：子会话创建 + OctoAgent persona 注入子 Agent 模型请求），**真实 provider 仍未验证**；`allowedAgentPresets` 是 profile 物化时的静态快照，运行期新增 agent 不会自动进入 allowlist | 低 | 委派链路与 persona 注入已有运行时证据；动态新增 agent 的委派目标可能缺失 | 需要真实 provider 时补一次模型侧验证；allowlist 动态化需要时改为插件动态注册工具参数 | 多 Agent | 缓解中（D-049，2026-12-13） |
 
 | R-45 | ~~长程任务的 step 尚未自动委派执行~~ | 中 | — | — | 多 Agent/长程任务 | **已关闭（阶段 7.13，2026-12-13，D-048）**：DSH 委派要求 live parent Agent，无法 turn 外发起；改为向 DSH 注册 10 个 `octo_plan_*` 工具，由模型 claim → `subagent` + `agent_preset` 委派 → complete/fail，claim 的 compare-and-set 与副作用 `force` 语义不变。集成断言工具已注册（`test/runtime` 83 pass / 0 fail）。**仍开放**：端到端模型真实委派验证（R-44） |
 

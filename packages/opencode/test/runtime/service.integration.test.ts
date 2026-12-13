@@ -12,6 +12,8 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
   let stubPort = 0
   /** Every model request the runtime sent to the stub provider. */
   const stubRequests: Array<Record<string, unknown>> = []
+  /** The delegate-probe turn may only request one subagent; later turns answer. */
+  let delegated = false
   let workspace: string
   const previousCwd = process.cwd()
   const previousEnv = { ...process.env }
@@ -27,7 +29,8 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
 
       // A prompt marked `delegate-probe` makes the model call DSH's `subagent`
       // tool with an OctoAgent agent preset; every other turn answers plainly.
-      if (JSON.stringify(body).includes("delegate-probe")) {
+      if (!delegated && JSON.stringify(body).includes("delegate-probe")) {
+        delegated = true
         send({
           id: "c",
           object: "chat.completion.chunk",

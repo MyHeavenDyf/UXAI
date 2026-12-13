@@ -785,6 +785,18 @@
 - 证据：`packages/octo-task-bridge/index.js`；`packages/opencode/src/runtime/{service.ts,control.ts}`；`packages/octo-runtime/index.js`（`GET /tools`）；`packages/opencode/test/runtime/service.integration.test.ts`；DSH `packages/subagent/subagent/src/index.ts:264-292`、`packages/core/tools/src/index.ts:128-151,305-307`。
 - 状态：已定（阶段 7 自主确认，2026-12-13）。
 
+### D-049 端到端委派验证：`subagent` + `agent_preset` 真实跑通（阶段 7.14，收窄 R-44）
+
+- 背景：R-44 记录「preset 注册与能力面已验证，但 `subagent` 工具带 `agent_preset` 的真实子 Agent 运行未验证」。真实 provider 凭据不可用，但委派链路本身可以用**受控 stub provider** 端到端验证。
+- 结论：在 `service.integration.test.ts` 的 stub provider 上增加一条分支——**首个**包含 `delegate-probe` 的请求返回 `subagent` 工具调用（`{ description, prompt: "child task", agent_preset: "octo_make" }`），其余请求返回普通文本（只委派一次，避免无限委派循环）。测试随后断言：
+  1. DSH 创建了 `parentSessionId === <父会话>` 的**子会话**（`control.listSessions()`）；
+  2. stub provider 收到的**某个模型请求包含 OctoAgent `octo_make` agent prompt 的片段**——DSH 自身不可能产生该文本，因此这同时证明 preset 的 persona 插件（`complete: true` 系统提示词）**真的注入到了子 Agent 的模型请求**。
+- 验证：`test/runtime/service.integration.test.ts` **10 pass / 0 fail**；`test/runtime` **84 pass / 8 skip / 0 fail**（330 断言）；typecheck 通过。
+- 过程中发现并规避的真实陷阱：若 stub 对每轮都返回委派工具调用，父会话会在工具结果返回后**再次**请求委派 → 无限子 Agent 循环（首版实现 240s 超时并把 runtime 拖入 shutdown）。已改为「只委派一次」。
+- 仍开放（R-44 剩余）：`allowedAgentPresets` 是 profile 物化时的**静态快照**，运行期新增 agent 不会进入 allowlist；本验证使用 stub provider 而非真实模型。
+- 证据：`packages/opencode/test/runtime/service.integration.test.ts`（`delegates to an OctoAgent agent preset end to end`）；`packages/octo-agent-presets/index.js`、`packages/octo-agent-persona/index.js`。
+- 状态：已定（阶段 7 自主确认，2026-12-13）。
+
 ---
 
 ## 待决策
