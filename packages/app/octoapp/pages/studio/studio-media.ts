@@ -35,8 +35,13 @@ function localMediaPath(value: string) {
   if (!value.startsWith("file:")) return value
   try {
     const url = new URL(value)
-    return `${url.hostname ? `//${url.hostname}` : ""}${decodeURIComponent(url.pathname)}`.replace(/^\/([a-z]:\/)/i, "$1")
-  } catch { return }
+    return `${url.hostname ? `//${url.hostname}` : ""}${decodeURIComponent(url.pathname)}`.replace(
+      /^\/([a-z]:\/)/i,
+      "$1",
+    )
+  } catch {
+    return
+  }
 }
 
 export function resolveStudioMediaUrl(input: {
@@ -87,6 +92,12 @@ export function isStudioThumbnailUrl(value?: string) {
 }
 
 export function thumbnailMediaSrc(image: StudioImage): string | undefined {
+  if (
+    image.thumbnailStatus === "ready" &&
+    /^ast_[a-f0-9]{64}$/.test(image.thumbnailAssetID ?? "") &&
+    image.thumbnailUrl?.startsWith("blob:")
+  )
+    return image.thumbnailUrl
   if (image.thumbnailStatus === "ready" && isStudioThumbnailUrl(image.thumbnailUrl)) return image.thumbnailUrl
   if (image.kind !== "video") return originalMediaSrc(image)
   return undefined

@@ -509,3 +509,10 @@
 - attachmentContentReader支持historyID，使用历史授权HTTP路径及现有服务器凭证、目录，不再附sessionID；普通会话读取仍要求有效owner并维持旧路径。
 - 真实HTTP客户端组2通过0失败18断言，新增历史读取字节、路径及无session参数核对；OpenCode/App类型检查通过，SDK生成在隔离XDG目录执行，日志`/private/tmp/octo-sdk-studio-history-meta.log`。
 - 图库组件尚未切换为此读取函数，下一步需按缩略图资产ID加载并释放Blob预览，P6仍未完成。
+
+## 第六十九轮：Studio历史图库直接读取资产缩略图
+
+- 历史图库网格增加StudioHistoryThumbnail，按historyID/thumbnailAssetID及目录使用现有服务器凭证读取资产Blob，复用loadAttachmentURL请求取消、迟到结果防护与Object URL释放；旧thumbnailUrl继续作为加载中/失败回退。
+- StudioImage保留thumbnailAssetID，thumbnailMediaSrc仅在合法资产ID且ready时接受Blob缩略图；其他Blob值仍回退原图。详情/全屏仍使用原有兼容视图，后续继续接入。
+- 媒体规则和实际历史HTTP客户端合跑15通过0失败71断言，日志`/private/tmp/octo-history-gallery-assets.log`；首次类型检查发现FileManagerMedia字符串duration不适合直接展开到StudioImage，改为显式图片字段映射后App类型检查通过。
+- 当前证明网格代码和传输/选择规则，完整图库视觉与删除会话后浏览器端到端验收仍需完成，P6不宣称通过。

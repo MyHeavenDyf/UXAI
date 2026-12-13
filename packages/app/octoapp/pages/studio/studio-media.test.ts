@@ -10,14 +10,42 @@ import {
   thumbnailMediaSrc,
 } from "./studio-media"
 
+test("managed Blob thumbnail is preferred only with a valid asset identity", () => {
+  const image = {
+    id: "managed",
+    kind: "image" as const,
+    url: "https://example.com/original.png",
+    thumbnailStatus: "ready" as const,
+    thumbnailUrl: "blob:http://localhost/managed",
+    thumbnailAssetID: `ast_${"a".repeat(64)}`,
+  }
+  expect(thumbnailMediaSrc(image)).toBe(image.thumbnailUrl)
+  expect(thumbnailMediaSrc({ ...image, thumbnailAssetID: undefined })).toBe(image.url)
+  expect(thumbnailMediaSrc({ ...image, thumbnailAssetID: "invalid" })).toBe(image.url)
+})
+
 describe("Studio media URL selection", () => {
   test.each([
     ["/Users/new/sessions/.octo/ses_new/outputs/图 #1.png", "/Users/new/sessions", "outputs/图 #1.png", undefined],
-    ["C:\\Users\\new\\sessions\\.octo\\ses_new\\outputs\\result.mp4", "C:\\Users\\new\\sessions", "outputs/result.mp4", undefined],
-    ["file:///Users/new/sessions/.octo/ses_new/outputs/image%20%231.png", "/Users/new/sessions", "outputs/image #1.png", undefined],
+    [
+      "C:\\Users\\new\\sessions\\.octo\\ses_new\\outputs\\result.mp4",
+      "C:\\Users\\new\\sessions",
+      "outputs/result.mp4",
+      undefined,
+    ],
+    [
+      "file:///Users/new/sessions/.octo/ses_new/outputs/image%20%231.png",
+      "/Users/new/sessions",
+      "outputs/image #1.png",
+      undefined,
+    ],
     ["/Users/new/sessions/make/ses_old/result.png", "/Users/new/sessions", "make/ses_old/result.png", "project"],
   ])("resolves imported original media for rendering (%s)", (value, directory, relative, scope) => {
-    const image = resolveStudioMedia({ image: { id: "local", url: value!, remoteUrl: value! }, sdkUrl: "http://127.0.0.1:4096", directory: directory! })
+    const image = resolveStudioMedia({
+      image: { id: "local", url: value!, remoteUrl: value! },
+      sdkUrl: "http://127.0.0.1:4096",
+      directory: directory!,
+    })
     const url = new URL(originalMediaSrc(image))
     expect(url.origin).toBe("http://127.0.0.1:4096")
     expect(url.pathname).toBe("/artifact/serve")
@@ -28,8 +56,13 @@ describe("Studio media URL selection", () => {
 
   test("keeps remote originals while resolving file URL thumbnails without double-encoding", () => {
     const image = resolveStudioMedia({
-      image: { id: "remote", url: "https://example.com/image.png", thumbnailUrl: "file:///Users/new/sessions/.octo/ses_new/thumbnails/image%20%231.webp" },
-      sdkUrl: "http://127.0.0.1:4096", directory: "/Users/new/sessions",
+      image: {
+        id: "remote",
+        url: "https://example.com/image.png",
+        thumbnailUrl: "file:///Users/new/sessions/.octo/ses_new/thumbnails/image%20%231.webp",
+      },
+      sdkUrl: "http://127.0.0.1:4096",
+      directory: "/Users/new/sessions",
     })
     expect(originalMediaSrc(image)).toBe("https://example.com/image.png")
     expect(new URL(image.thumbnailUrl!).searchParams.get("path")).toBe("thumbnails/image #1.webp")
@@ -52,36 +85,47 @@ describe("Studio media URL selection", () => {
   })
 
   test("rebases a cached thumbnail URL onto the current server port", () => {
-    const cached = "http://127.0.0.1:10859/artifact/serve?directory=%2Fconfig%2Focto%2Fsessions&sessionId=ses_1&path=thumbnails%2Fstudio_gen_1-0.webp"
+    const cached =
+      "http://127.0.0.1:10859/artifact/serve?directory=%2Fconfig%2Focto%2Fsessions&sessionId=ses_1&path=thumbnails%2Fstudio_gen_1-0.webp"
     expect(studioThumbnailStorageValue(cached)).toBe(".octo/ses_1/thumbnails/studio_gen_1-0.webp")
-    expect(resolveStudioMediaUrl({
-      value: cached,
-      sdkUrl: "http://127.0.0.1:37770",
-      directory: "/config/octo/sessions",
-    })).toStartWith("http://127.0.0.1:37770/artifact/serve?")
-    expect(resolveStudioThumbnailUrl({
-      value: cached,
-      sdkUrl: "http://127.0.0.1:37770",
-      directory: "/config/octo/sessions",
-    })).toStartWith("http://127.0.0.1:37770/artifact/serve?")
+    expect(
+      resolveStudioMediaUrl({
+        value: cached,
+        sdkUrl: "http://127.0.0.1:37770",
+        directory: "/config/octo/sessions",
+      }),
+    ).toStartWith("http://127.0.0.1:37770/artifact/serve?")
+    expect(
+      resolveStudioThumbnailUrl({
+        value: cached,
+        sdkUrl: "http://127.0.0.1:37770",
+        directory: "/config/octo/sessions",
+      }),
+    ).toStartWith("http://127.0.0.1:37770/artifact/serve?")
   })
 
   test("keeps existing remote, data, blob, and non-thumbnail artifact behavior", () => {
     const input = { sdkUrl: "http://127.0.0.1:37770", directory: "/config/octo/sessions" }
-    expect(resolveStudioMediaUrl({ ...input, value: "https://example.com/original.png" }))
-      .toBe("https://example.com/original.png")
-    expect(resolveStudioMediaUrl({ ...input, value: "https://example.com/artifact/serve?sessionId=artifacts&path=image.png" }))
-      .toBe("https://example.com/artifact/serve?sessionId=artifacts&path=image.png")
-    expect(resolveStudioMediaUrl({ ...input, value: "data:image/png;base64,QUJD" }))
-      .toBe("data:image/png;base64,QUJD")
-    expect(resolveStudioMediaUrl({ ...input, value: "blob:http://127.0.0.1:10859/asset" }))
-      .toBe("blob:http://127.0.0.1:10859/asset")
-    expect(resolveStudioMediaUrl({ ...input, value: ".octo/ses_1/uploads/source.png" }))
-      .toContain("path=uploads%2Fsource.png")
-    expect(resolveStudioThumbnailUrl({ ...input, value: "https://example.com/original.png" }))
-      .toBe("https://example.com/original.png")
-    expect(studioThumbnailStorageValue("https://example.com/original.png"))
-      .toBe("https://example.com/original.png")
+    expect(resolveStudioMediaUrl({ ...input, value: "https://example.com/original.png" })).toBe(
+      "https://example.com/original.png",
+    )
+    expect(
+      resolveStudioMediaUrl({
+        ...input,
+        value: "https://example.com/artifact/serve?sessionId=artifacts&path=image.png",
+      }),
+    ).toBe("https://example.com/artifact/serve?sessionId=artifacts&path=image.png")
+    expect(resolveStudioMediaUrl({ ...input, value: "data:image/png;base64,QUJD" })).toBe("data:image/png;base64,QUJD")
+    expect(resolveStudioMediaUrl({ ...input, value: "blob:http://127.0.0.1:10859/asset" })).toBe(
+      "blob:http://127.0.0.1:10859/asset",
+    )
+    expect(resolveStudioMediaUrl({ ...input, value: ".octo/ses_1/uploads/source.png" })).toContain(
+      "path=uploads%2Fsource.png",
+    )
+    expect(resolveStudioThumbnailUrl({ ...input, value: "https://example.com/original.png" })).toBe(
+      "https://example.com/original.png",
+    )
+    expect(studioThumbnailStorageValue("https://example.com/original.png")).toBe("https://example.com/original.png")
   })
 
   test("rebases an imported Studio input onto the current directory and port", () => {
@@ -112,12 +156,14 @@ describe("Studio media URL selection", () => {
 
   test("rejects a remote thumbnail value but keeps displaying the original image", () => {
     expect(isStudioThumbnailUrl("https://example.com/original.png")).toBe(false)
-    expect(thumbnailMediaSrc({
-      id: "image",
-      url: "https://example.com/original.png",
-      thumbnailUrl: "https://example.com/original.png",
-      thumbnailStatus: "ready",
-    })).toBe("https://example.com/original.png")
+    expect(
+      thumbnailMediaSrc({
+        id: "image",
+        url: "https://example.com/original.png",
+        thumbnailUrl: "https://example.com/original.png",
+        thumbnailStatus: "ready",
+      }),
+    ).toBe("https://example.com/original.png")
   })
 
   test("uses the original image until a local thumbnail is ready", () => {
