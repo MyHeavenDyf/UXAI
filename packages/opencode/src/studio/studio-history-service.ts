@@ -18,6 +18,7 @@ export type StudioHistoryMediaItem = {
   source?: "conversation" | "board"
   url: string
   thumbnailUrl?: string
+  thumbnailAssetID?: string
   thumbnailStatus?: string
   width?: number
   height?: number
@@ -208,6 +209,7 @@ function extractMediaFromResult(
         kind,
         url,
         thumbnailUrl: typeof img.thumbnailUrl === "string" ? img.thumbnailUrl : undefined,
+        thumbnailAssetID: typeof img.thumbnailAssetID === "string" ? img.thumbnailAssetID : undefined,
         thumbnailStatus: typeof img.thumbnailStatus === "string" ? img.thumbnailStatus : undefined,
         width: typeof img.width === "number" ? img.width : resultWidth,
         height: typeof img.height === "number" ? img.height : resultHeight,
@@ -233,6 +235,7 @@ function toRow(item: StudioHistoryMediaItem, directory: string) {
     source: item.source ?? null,
     url: item.url,
     thumbnail_url: item.thumbnailUrl ?? null,
+    thumbnail_asset_id: item.thumbnailAssetID ?? null,
     thumbnail_status: item.thumbnailStatus ?? null,
     width: item.width ?? null,
     height: item.height ?? null,
@@ -266,6 +269,7 @@ function toItem(row: StudioHistoryRow): StudioHistoryMediaItem {
     source: row.source ?? undefined,
     url: row.url,
     thumbnailUrl: row.thumbnail_url ?? undefined,
+    thumbnailAssetID: row.thumbnail_asset_id ?? undefined,
     thumbnailStatus: row.thumbnail_status ?? undefined,
     width: row.width ?? undefined,
     height: row.height ?? undefined,
@@ -336,6 +340,7 @@ function upsertMedia(directory: string, items: StudioHistoryMediaItem[]): number
             source: sql`coalesce(excluded.source, studio_history.source)`,
             url: sql`excluded.url`,
             thumbnail_url: sql`excluded.thumbnail_url`,
+            thumbnail_asset_id: sql`coalesce(excluded.thumbnail_asset_id, studio_history.thumbnail_asset_id)`,
             thumbnail_status: sql`excluded.thumbnail_status`,
             width: sql`excluded.width`,
             height: sql`excluded.height`,
@@ -419,6 +424,7 @@ export type StudioGenerationHistorySnapshot = {
     kind: "image" | "video"
     url: string
     thumbnailUrl?: string
+    thumbnailAssetID?: string
     thumbnailStatus?: string
     width?: number
     height?: number
@@ -468,6 +474,7 @@ export function generationHistorySnapshot(
       kind: item.kind,
       url: item.url,
       thumbnailUrl: item.thumbnailUrl,
+      thumbnailAssetID: item.thumbnailAssetID,
       thumbnailStatus: item.thumbnailStatus,
       width: item.width,
       height: item.height,

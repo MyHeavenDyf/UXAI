@@ -25,7 +25,8 @@ import { Session } from "@/session/session"
 import { SessionStatus } from "@/session/status"
 import { Todo } from "@/session/todo"
 import { StudioGenerationTable } from "@/studio/studio-generation.sql"
-import { listStudioHistoryMedia } from "@/studio/studio-history-service"
+import { listStudioHistoryMedia, generationHistorySnapshot } from "@/studio/studio-history-service"
+import { createAttachmentGC } from "@/attachment/attachment-gc"
 import { StudioHistoryExcludedTable, StudioHistoryTable } from "@/studio/studio-history.sql"
 import { provideTestInstance, tmpdir } from "../fixture/fixture"
 
@@ -117,9 +118,20 @@ describe("portable session", () => {
           sessionID: imported.sessionID,
         })
         expect(content.bytes).toEqual(bytes)
+        const history = Database.use((db) =>
+          db.select().from(StudioHistoryTable).where(eq(StudioHistoryTable.thumbnail_asset_id, exported.assetID)).get(),
+        )
+        if (!history) throw new Error("Imported thumbnail history owner missing")
+        expect(generationHistorySnapshot(target.path, history.generation_id)?.images[0]?.thumbnailAssetID).toBe(
+          exported.assetID,
+        )
         const messages = await runSession((svc) => svc.messages({ sessionID: imported.sessionID }))
         const tool = messages.flatMap((message) => message.parts).find((part) => part.type === "tool")
         expect(tool?.type === "tool" && tool.state.status === "completed" ? tool.state.attachments : []).toBeUndefined()
+        await runSession((svc) => svc.remove(imported.sessionID))
+        expect(
+          await createAttachmentGC({ root: attachmentRoot(), graceMs: 1 }).collect({ now: Date.now() + 100 }),
+        ).not.toContain(exported.assetID)
         const before = await runSession((svc) => svc.list())
         manifest.assets = []
         zip.file("manifest.json", JSON.stringify(manifest))
@@ -131,6 +143,7 @@ describe("portable session", () => {
         expect((await runSession((svc) => svc.list())).map((session) => session.id).sort()).toEqual(
           before.map((session) => session.id).sort(),
         )
+        Database.use((db) => db.delete(StudioHistoryTable).where(eq(StudioHistoryTable.id, history.id)).run())
       },
     })
   })

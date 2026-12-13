@@ -483,3 +483,9 @@
 - V2包解析后核对所有嵌入thumbnailAssetID均在已验证资产清单中，缺失在创建导入会话前拒绝；导入逐Part处保留防御检查。V1继续使用已清理资产ID的文件兼容视图。
 - 真实zip故障测试删除资产清单，确认错误明确且目标既有会话ID集合不变；同一V1/V2往返专项1通过0失败10断言，日志`/private/tmp/octo-portable-missing-thumbnail.log`，OpenCode类型检查通过。
 - 本轮为V2包一致性及导入安全检查，不替代Studio前端资产消费及其余未完成Gate。
+
+## 第六十五轮：导入历史物化与快照资产归属
+
+- 修复Studio历史重建丢失thumbnailAssetID：解析媒体、历史行写入/读取、幂等upsert和generationHistorySnapshot均传递资产ID。旧结果未带ID时coalesce保留已知归属，避免回填清空保护引用。
+- Portable真实往返专项扩展至核对历史快照并删除导入会话后执行GC，确认缩略图仍受历史保护；1通过0失败12断言，日志`/private/tmp/octo-portable-history-thumbnail-owner.log`。
+- Studio历史/缩略图/GC合跑48通过0失败221断言，日志`/private/tmp/octo-studio-owner-materialization-regression.log`；OpenCode类型检查通过。Studio前端直接资产消费及其余未完成Gate仍待推进。
