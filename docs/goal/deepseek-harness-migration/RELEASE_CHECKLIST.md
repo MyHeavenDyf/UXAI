@@ -62,3 +62,40 @@
 - 结论：发布 / 暂缓
 - 遗留风险：
 ```
+
+## 9. 阶段 9 验收状态（2026-12-13，第二轮，追加记录）
+
+> 本节由阶段 9 追加，**不替换**上面第 1–8 章的签署项；签署仍需逐项完成。
+
+### 9.1 门禁映射
+
+| 门禁 | 命令 / 证据 | 第二轮结果 |
+|---|---|---|
+| 构建 | `bun turbo build --continue`（`~/dsh-spikes/phase9b/build/`） | **8/9**，唯一失败 `@opencode-ai/console-app#build`（R-34 / D-047） |
+| opencode 分块回归 | `~/dsh-spikes/phase9b/run-chunks.sh` + `resume.sh`（每目录独立进程；root 显式列出根级文件） | 41 个 junit：**3441 用例 / 138 失败**；基线 3383 / 142；**新增失败 0**、消失 4 |
+| 真实 DSH 集成 | `OCTO_DSH_BIN=… OCTO_TOOL_BRIDGE_TEST=1 … test test/runtime` | **86 pass / 8 skip / 0 fail** |
+| 其他包 | `~/dsh-spikes/phase9b/other.sh` | core 207/2、core-studio 42/0、ui 32/0、app 328/0、app-voice 14/0、app-studio 315/0、desktop 212/0（与基线一致） |
+| 性能 | `~/dsh-spikes/phase9b/perf.sh`（5 次冷启动，空闲机器复测） | 冷启动中位数 **5759 ms**（基线 5531）；ready RSS 494 MB（基线 468）；操作后 1083 MB（基线中位 939 / 最大 1209）→ 无显著退化，记为观察项 |
+| typecheck | 各包 `bun typecheck` | 通过 |
+| 生成 SDK | `packages/sdk/js/script/build.ts` | 已提交 `7c7678229`；两次生成一致 |
+
+### 9.2 环境异常（非本分支回归，已复核）
+
+- `tool` 分块首轮 **Bun panic**（`Illegal instruction`，RSS 2.69 GB，"This indicates a bug in Bun, not your code"）→ 重跑 **357 用例 / 3 失败**（与基线一致）。
+- `snapshot` 分块 **SIGABRT（exit 134）**、无 junit；**在阶段 9 首轮状态的提交 `d206b3483` 上同样复现**（`git checkout d206b3483 -- packages/opencode packages/octo-runtime` 后重跑仍 134）→ 归类为环境/工具链问题，不计为本分支回归；该分块在首轮曾 53 用例全通过。
+
+### 9.3 仍未执行（发布前必须执行或由产品显式接受）
+
+- Electron E2E（本机无桌面运行条件）
+- 压力测试 / 8 小时稳定性
+- 故障注入清单
+- 含 provider 的 benchmark（TTFT / token 吞吐 / 工具延迟）
+- macOS ARM64 与 Windows x64 的构建与签名公证（R-33）
+- 安装包体积与冷启动增量的正式测量（R-38）
+
+### 9.4 已知差异（需产品确认）
+
+- R-34：console-app 缺 `opencode-min.mp4`（`origin/dev` 既有）→ 不进发布门禁，修复需产品决策
+- R-44：真实 provider 未验证端到端委派；`allowedAgentPresets` 为静态快照
+- R-46：列表投影刷新上限、实时增量未接产品 `/event`、非图片附件降级
+- R-48 / D-053：压缩摘要提示词与比例型预留不可等价（已决定不自研引擎）

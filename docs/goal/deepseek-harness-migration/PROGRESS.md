@@ -20,7 +20,7 @@
 | 6 Skill、MCP、插件与安全 | **已完成** | 审批持久（D-038）、Skill 根映射（D-039）、MCP+OAuth（D-040）、插件映射（D-041）、沙箱与安全评审（D-042） |
 | 7 多 Agent 与长程任务 | **已完成（端到端以 stub provider 验证）** | D-043（agent preset 委派 + 能力面）、D-044（跨进程 task registry + plan/checkpoint/milestone/验收/恢复/并行/验证/修复）、D-048（plan 工具接入 DSH，模型驱动执行）；**剩余**：端到端模型委派验证（R-44） |
 | 8 产品层全面接入 | **已完成** | **runtime 开关 + 双后端 HTTP/SSE 接线已完成**（D-034，3 项路由测试通过）；待做：DSH 会话接入既有 session 列表/消息视图、Studio/资产库适配 |
-| 9 测试、性能与发布验收 | **进行中（首轮验收完成，有条件通过）** | 见 `PHASE9_REPORT.md`：构建 8/9（唯一失败 console-app，D-047 处置）；分块回归 3383→3469 用例、失败 142→138、**无本分支引入的确定性失败**；其他包与基线一致；性能无退化。**未执行**：Electron E2E、压力、故障注入、含 provider 的 benchmark；R-44/R-45/R-46/R-47 与阶段 5 CompactionEngine 仍未关闭 → **暂不可宣称可发布** |
+| 9 测试、性能与发布验收 | **进行中（两轮验收完成，有条件通过）** | 见 `PHASE9_REPORT.md`（含第二轮）：构建 8/9（唯一失败 console-app，D-047 处置）；第二轮分块回归 3441 用例 / 138 失败（基线 3383 / 142）、**新增失败 0**；真实 DSH 集成 86 pass / 0 fail；其他包与基线一致；性能无显著退化；`tool` Bun panic 与 `snapshot` SIGABRT 均为环境问题（已在首轮状态提交上复核）。**未执行**：Electron E2E、压力、故障注入、含 provider 的 benchmark；R-44/R-45/R-46/R-47 与阶段 5 CompactionEngine 仍未关闭 → **暂不可宣称可发布** |
 
 ## 本阶段子任务（阶段 6）
 

@@ -104,3 +104,25 @@ OCTO_DSH_BIN=…/dsh/lib/bin.js OCTO_TOOL_BRIDGE_TEST=1 \
 ## 6. 结论
 
 **有条件通过（未达成「可发布版本」）**：发布链路构建通过（8/9，唯一失败为既有且已处置的 console-app）、分块全量回归无本分支引入的确定性失败（2 项新增失败均单独运行通过且与本分支改动无关）、其他包与基线一致、性能无退化。但任务书阶段 9 的 Electron E2E、压力测试、故障注入与含 provider 的 benchmark **未执行**，且 R-44/R-45/R-46/R-47 与阶段 5 的 CompactionEngine 仍未关闭——在这些项完成或由产品显式接受之前，**不应宣称可发布**。
+
+## 7. 第二轮验收（2026-12-13，阶段 5/7/8 收口后）
+
+脚本：`~/dsh-spikes/phase9/run-all2.sh`（构建）+ `~/dsh-spikes/phase9b/resume.sh`（恢复）；对比：`compare-suites.ts phase9b`。
+
+| 项 | 结果 |
+|---|---|
+| 构建 | **8/9**，唯一失败 console-app（R-34 / D-047） |
+| 分块回归 | 41 个 junit：**3441 用例 / 138 失败**（基线 3383 / 142）；**新增失败 0**、消失 4 |
+| 真实 DSH 集成 | **86 pass / 8 skip / 0 fail** |
+| 其他包 | 与基线一致（core 207/2、ui 32/0、app 328/0、app-voice 14/0、app-studio 315/0、desktop 212/0） |
+| 性能（空闲机器复测） | 冷启动中位数 5759 ms（基线 5531）；ready RSS 494 MB；操作后 1083 MB → 无显著退化 |
+| typecheck | 通过 |
+
+### 7.1 环境异常（已复核，非本分支回归）
+
+- `tool` 分块首轮 **Bun panic**（`Illegal instruction`，RSS 2.69 GB）→ 重跑 **357 / 3**（与基线一致）。
+- `snapshot` 分块 **SIGABRT**、无 junit；**在阶段 9 首轮状态的提交 `d206b3483` 上同样复现** → 环境/工具链问题（首轮该分块 53 用例全通过）。
+
+### 7.2 结论更新
+
+第二轮仍未执行：Electron E2E、压力测试、故障注入、含 provider 的 benchmark、ARM64/Windows 构建与签名公证。因此结论维持 **有条件通过（未达成可发布版本）**；`RELEASE_CHECKLIST.md` 第 1–8 章的签署项与第 9.3 节未执行项全部完成或由产品显式接受之前，不宣称可发布。
