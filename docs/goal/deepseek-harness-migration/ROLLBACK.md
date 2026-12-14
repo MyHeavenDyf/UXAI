@@ -72,6 +72,7 @@ rm -rf "$HOME/Library/Application Support/<appId>/dsh"
 
 ## 5. 回滚后验证
 
+- [x] **打包 .app 演练（2026-12-15）**：`OPENCODE_RUNTIME=in-tree` 启动 `dist/mac/Octo Agent Dev.app`，侧车日志 `dsh runtime { reason: 'OPENCODE_RUNTIME=in-tree selects the legacy in-tree loop' }`，环境固定 `OPENCODE_RUNTIME=in-tree`；UI 正常渲染（`oc://renderer/index.html#/make`）；`pgrep -f "dsh/lib/bin.js"` 只有 8h soak 自己的进程，**未启动 DSH 子进程**
 - [ ] `GET /runtime/status` → `{"mode":"in-tree","enabled":false}`
 - [ ] 旧会话列表可见、能打开、能继续对话
 - [ ] 新建会话可 prompt（in-tree 模型链路）
