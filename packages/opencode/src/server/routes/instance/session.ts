@@ -46,6 +46,7 @@ import {
   editRuntimePart,
   forkRuntimeSession,
   isRuntimeSession,
+  submitKeyFrom,
   revertRuntimeSession,
   unrevertRuntimeSession,
   promptRuntimeSession,
@@ -1236,7 +1237,12 @@ export const SessionRoutes = lazy(() =>
           const ignored = unsupportedPromptFields(body as Record<string, unknown>)
           if (ignored.length > 0) log.warn("runtime.unsupported_prompt_field", { sessionID, fields: ignored })
           await selectRuntimeModel(sessionID, body as never)
-          const message = await promptRuntimeSession(sessionID, body.parts as never)
+          const key = submitKeyFrom(c.req.header("x-opencode-idempotency-key"), (body as { messageID?: unknown }).messageID)
+          const message = await promptRuntimeSession(
+            sessionID,
+            body.parts as never,
+            key === undefined ? {} : { idempotencyKey: key },
+          )
           if (message) {
             c.header(RUNTIME_HEADER, "dsh")
             return c.json(message)
@@ -1288,8 +1294,14 @@ export const SessionRoutes = lazy(() =>
           if (ignored.length > 0) log.warn("runtime.unsupported_prompt_field", { sessionID, fields: ignored })
           await selectRuntimeModel(sessionID, body as never)
           // P0-05: a DSH session never falls back to the in-tree loop. A failed
-          // enqueue surfaces as an error instead of a fake 204.
-          await submitRuntimePromptAsync(sessionID, body.parts as never)
+          // enqueue surfaces as an error instead of a fake 204; a retried request
+          // with the same idempotency key reuses the first receipt.
+          const key = submitKeyFrom(c.req.header("x-opencode-idempotency-key"), (body as { messageID?: unknown }).messageID)
+          await submitRuntimePromptAsync(
+            sessionID,
+            body.parts as never,
+            key === undefined ? {} : { idempotencyKey: key },
+          )
           c.header(RUNTIME_HEADER, "dsh")
           return c.body(null, 204)
         }

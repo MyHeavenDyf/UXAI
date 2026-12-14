@@ -394,13 +394,14 @@ export async function materializeRuntimeSessionAssets(octoSessionID: string, dir
 export async function promptRuntimeSession(
   octoSessionID: string,
   parts: readonly { type?: string; text?: string; filename?: string; url?: string; mime?: string }[],
+  options: { idempotencyKey?: string } = {},
 ) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
   const runtime = await getRuntime(mapping.directory)
   const blocks = await toContentBlocksWithAttachments(parts, runtime.control)
   if (blocks.length === 0) throw new Error("a DSH prompt needs at least one text part")
-  await runtime.submit(mapping.dshSessionID, blocks)
+  await runtime.submit(mapping.dshSessionID, blocks, options.idempotencyKey)
   await runtime.wait(mapping.dshSessionID)
 
   const rows = (await getRuntimeSessionMessages(octoSessionID)) ?? []
@@ -531,19 +532,30 @@ export async function abortRuntimeSession(octoSessionID: string) {
 }
 
 /**
+ * Idempotency key for a prompt submit (P0-05): the client header wins, else the
+ * prompt's own `messageID` (a retried request carries the same id).
+ */
+export function submitKeyFrom(header: string | null | undefined, messageID?: unknown) {
+  const value = header?.trim()
+  if (value) return value
+  return typeof messageID === "string" && messageID.length > 0 ? `message:${messageID}` : undefined
+}
+
+/**
  * Queue a prompt without waiting for the turn (the async prompt contract).
  * Returns `undefined` when the id is not a runtime session.
  */
 export async function submitRuntimePromptAsync(
   octoSessionID: string,
   parts: readonly { type?: string; text?: string; filename?: string; url?: string; mime?: string }[],
+  options: { idempotencyKey?: string } = {},
 ) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
   const runtime = await getRuntime(mapping.directory)
   const blocks = await toContentBlocksWithAttachments(parts, runtime.control)
   if (blocks.length === 0) throw new Error("a DSH prompt needs at least one text part")
-  await runtime.submit(mapping.dshSessionID, blocks)
+  await runtime.submit(mapping.dshSessionID, blocks, options.idempotencyKey)
   return true
 }
 

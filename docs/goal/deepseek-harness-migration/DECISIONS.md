@@ -1084,6 +1084,17 @@
 - 证据：上述文件；`packages/desktop/src/main/runtime-env.test.ts`（8 项，新增「无 provider/model 仍启用」「随包 plugin root」）。
 - 状态：已定（阶段 9 发布阻塞，2026-12-14）。
 
+### D-072 幂等提交（P0-05 剩余项）
+
+- 背景：P0-05 已禁止 DSH 异步提交失败后静默回落到旧 Loop，但评审还要求「幂等提交 ID 与明确错误状态，异常时查询实际入队结果」——同一请求重试时不得重复入队。
+- 结论：
+  - `AgentRuntime.submit(sessionId, blocks, idempotencyKey?)`：提供 key 时经 `createSubmitCache` 缓存/合并（TTL 10 分钟）。并发的重试共享同一个 in-flight 提交；成功后的重复请求直接拿到同一 receipt；失败不缓存（重试会真正重试）。
+  - key 来源：请求头 `x-opencode-idempotency-key` 优先，否则用请求体里的 `messageID`（`message:<id>`）；`promptRuntimeSession` / `submitRuntimePromptAsync` 把 key 传到适配器。
+  - 双后端（Hono / Effect）都读取同一个头，行为一致。
+- 影响：网络超时/重复点击不会产生第二段 turn；调用方仍可省略 key（行为与之前一致）。
+- 证据：`packages/opencode/src/runtime/submit-cache.ts`；`adapter.ts`（receipts）；`session-view.ts`（`submitKeyFrom`）；两个路由文件；`test/runtime/submit-cache.test.ts`（4 项：重复 key、并发合并、失败不缓存、过期重提交）；`test/runtime/prompt-async.test.ts`（key 来源）。
+- 状态：已定（阶段 9 评审整改，2026-12-14）。
+
 ---
 
 ## 待决策

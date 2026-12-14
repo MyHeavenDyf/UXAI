@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { RuntimeSessionMap } from "../../src/runtime/session-map"
-import { isRuntimeSession, runtimeDirectoryForDSH, submitRuntimePromptAsync } from "../../src/runtime/session-view"
+import { isRuntimeSession, runtimeDirectoryForDSH, submitKeyFrom, submitRuntimePromptAsync } from "../../src/runtime/session-view"
 import { resetDatabase } from "../fixture/db"
 
 const previous = process.env.OPENCODE_RUNTIME
@@ -20,6 +20,14 @@ describe("runtime session routing", () => {
     RuntimeSessionMap.upsert({ dshSessionID: "session-dir", octoSessionID: "ses_dir", directory: "/tmp/workspace-a", migrated: false })
     expect(runtimeDirectoryForDSH("session-dir")).toBe("/tmp/workspace-a")
     expect(runtimeDirectoryForDSH("session-unknown")).toBeUndefined()
+  })
+
+  test("a prompt submit has a stable idempotency key (P0-05)", () => {
+    expect(submitKeyFrom("req-123")).toBe("req-123")
+    expect(submitKeyFrom("  req-456  ")).toBe("req-456")
+    // A retried request without the header still carries the same message id.
+    expect(submitKeyFrom(undefined, "msg_1")).toBe("message:msg_1")
+    expect(submitKeyFrom(undefined, undefined)).toBeUndefined()
   })
 
   test("only mapped sessions are runtime sessions", () => {

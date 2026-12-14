@@ -73,6 +73,7 @@ import {
   revertRuntimeSession,
   unrevertRuntimeSession,
   selectRuntimeModel,
+  submitKeyFrom,
   unsupportedPromptFields,
   RUNTIME_HEADER,
   submitRuntimePromptAsync,
@@ -496,8 +497,16 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         const ignored = unsupportedPromptFields(ctx.payload as Record<string, unknown>)
         if (ignored.length > 0) yield* Effect.logWarning("runtime.unsupported_prompt_field", { sessionID: ctx.params.sessionID, fields: ignored })
         yield* Effect.promise(() => selectRuntimeModel(ctx.params.sessionID, ctx.payload as never))
+        const key = submitKeyFrom(
+          (yield* HttpServerRequest.HttpServerRequest).headers["x-opencode-idempotency-key"],
+          (ctx.payload as { messageID?: unknown }).messageID,
+        )
         const message = yield* Effect.promise(() =>
-          promptRuntimeSession(ctx.params.sessionID, (ctx.payload.parts ?? []) as never),
+          promptRuntimeSession(
+            ctx.params.sessionID,
+            (ctx.payload.parts ?? []) as never,
+            key === undefined ? {} : { idempotencyKey: key },
+          ),
         )
         if (message) return HttpServerResponse.jsonUnsafe(message, { headers: { [RUNTIME_HEADER]: "dsh" } })
       }
@@ -528,8 +537,19 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         const ignored = unsupportedPromptFields(ctx.payload as Record<string, unknown>)
         if (ignored.length > 0) yield* Effect.logWarning("runtime.unsupported_prompt_field", { sessionID: ctx.params.sessionID, fields: ignored })
         yield* Effect.promise(() => selectRuntimeModel(ctx.params.sessionID, ctx.payload as never))
-        // P0-05: no silent fallback for DSH sessions; a failed enqueue is an error.
-        yield* Effect.promise(() => submitRuntimePromptAsync(ctx.params.sessionID, (ctx.payload.parts ?? []) as never))
+        // P0-05: no silent fallback for DSH sessions; a failed enqueue is an
+        // error, and a retried request with the same key reuses its receipt.
+        const key = submitKeyFrom(
+          (yield* HttpServerRequest.HttpServerRequest).headers["x-opencode-idempotency-key"],
+          (ctx.payload as { messageID?: unknown }).messageID,
+        )
+        yield* Effect.promise(() =>
+          submitRuntimePromptAsync(
+            ctx.params.sessionID,
+            (ctx.payload.parts ?? []) as never,
+            key === undefined ? {} : { idempotencyKey: key },
+          ),
+        )
         return HttpApiSchema.NoContent.make()
       }
       yield* promptSvc.prompt({ ...ctx.payload, sessionID: ctx.params.sessionID }).pipe(

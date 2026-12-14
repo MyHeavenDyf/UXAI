@@ -2,6 +2,7 @@ import { ControlPlane, ControlPlaneError } from "./control"
 import { Approvals } from "./approval"
 import { fromAssistantStreamFrame, fromSessionEvent, fromStatusNotification, type RuntimeEvent } from "./events"
 import { startDsh, type DshProcess, type DshProcessOptions } from "./process"
+import { createSubmitCache } from "./submit-cache"
 
 export type RuntimeStartOptions = DshProcessOptions & {
   provider: string
@@ -58,6 +59,8 @@ export class AgentRuntime {
   /** Per-session serialization: DSH allows one writer per session (R-41). */
   private readonly sessionLocks = new Map<string, Promise<void>>()
   private readonly idleHandlers = new Set<(sessionId: string) => void>()
+  /** Idempotent submits: a retried request must not enqueue the turn twice (P0-05). */
+  private readonly receipts = createSubmitCache<SubmitReceipt>({ ttlMs: 10 * 60_000 })
   private streamAbort: AbortController | undefined
   private streamTask: Promise<void> | undefined
 
@@ -137,8 +140,21 @@ export class AgentRuntime {
     await this.resume(sessionId)
   }
 
-  /** Queue one prompt; the SDK returns a durable enqueue receipt, not the turn result. */
-  async submit(sessionId: string, contentBlocks: unknown[]): Promise<SubmitReceipt> {
+  /**
+   * Queue one prompt; the SDK returns a durable enqueue receipt, not the turn
+   * result.
+   *
+   * When the caller supplies an idempotency key the receipt is cached, so a
+   * retried HTTP request (timeout, duplicate click, client retry) reuses the
+   * first enqueue instead of submitting the turn twice (P0-05).
+   */
+  async submit(sessionId: string, contentBlocks: unknown[], idempotencyKey?: string): Promise<SubmitReceipt> {
+    const enqueue = () => this.enqueue(sessionId, contentBlocks)
+    if (idempotencyKey === undefined) return enqueue()
+    return this.receipts.run(`${sessionId}:${idempotencyKey}`, enqueue)
+  }
+
+  private async enqueue(sessionId: string, contentBlocks: unknown[]): Promise<SubmitReceipt> {
     // Concurrent submits on one session are serialized: resuming and prompting
     // at the same time makes DSH answer "SDK session is already open or opening".
     return this.withSessionLock(sessionId, async () => {
