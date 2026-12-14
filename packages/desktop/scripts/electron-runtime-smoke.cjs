@@ -20,9 +20,26 @@ const { tmpdir } = require("node:os")
 const { join } = require("node:path")
 
 const PACKAGED = process.env.OCTO_SMOKE_PACKAGED === "1"
-const DSH_BIN = process.env.OCTO_DSH_BIN || (PACKAGED ? join(process.resourcesPath, "dsh", "lib", "bin.js") : undefined)
+// `process.resourcesPath` is Electron's own resources in dev, so packaged mode
+// also accepts `OCTO_RESOURCES_PATH` (the app's `Contents/Resources`). The
+// manifest, when present, is authoritative for the entry points (D-081/D-092).
+const RESOURCES = process.env.OCTO_RESOURCES_PATH || process.resourcesPath
+const manifest = (() => {
+  try {
+    return require(join(RESOURCES, "runtime-manifest.json"))
+  } catch {
+    return undefined
+  }
+})()
+const DSH_BIN =
+  process.env.OCTO_DSH_BIN ||
+  (PACKAGED
+    ? join(RESOURCES, manifest?.dsh?.bin ?? "dsh/node_modules/@deepseek-ai/dsh/lib/bin.js")
+    : undefined)
 const NODE_BIN =
-  process.env.OCTO_NODE_BIN || (PACKAGED ? join(process.resourcesPath, "node", "bin", "node") : "/usr/local/bin/node")
+  process.env.OCTO_NODE_BIN ||
+  (PACKAGED ? join(RESOURCES, manifest?.node?.bin ?? "node/bin/node") : "/usr/local/bin/node")
+const PLUGIN_ROOT = PACKAGED ? join(RESOURCES, "runtime-plugins") : undefined
 const REPO = process.env.OCTO_REPO
 const HANDSHAKE_PREFIX = "[octo-runtime] control-plane "
 
@@ -55,7 +72,8 @@ function materializeProfile(root) {
       "",
     ].join("\n"),
   )
-  symlinkSync(join(REPO, "packages", "octo-runtime"), join(profile, "node_modules", "@octo-agent-ai", "dsh-runtime-plugin"))
+  const plugin = PLUGIN_ROOT === undefined ? join(REPO, "packages", "octo-runtime") : join(PLUGIN_ROOT, "octo-runtime")
+  symlinkSync(plugin, join(profile, "node_modules", "@octo-agent-ai", "dsh-runtime-plugin"))
   const workspace = join(root, "ws")
   mkdirSync(workspace, { recursive: true })
   return { dshHome, profile: "octo-electron-smoke", workspace }
@@ -67,7 +85,10 @@ async function main() {
   if (PACKAGED && !existsSync(DSH_BIN)) throw new Error(`bundled DSH entry point is missing: ${DSH_BIN}`)
   if (PACKAGED && !existsSync(NODE_BIN)) throw new Error(`bundled Node runtime is missing: ${NODE_BIN}`)
   if (NODE_BIN === process.execPath) throw new Error("the DSH Node runtime must not be Electron's own executable")
-  if (!REPO) throw new Error("OCTO_REPO must be set")
+  if (!REPO && !PACKAGED) throw new Error("OCTO_REPO must be set")
+  if (PACKAGED && !existsSync(join(PLUGIN_ROOT, "octo-runtime"))) {
+    throw new Error(`bundled octo-runtime plugin is missing: ${join(PLUGIN_ROOT, "octo-runtime")}`)
+  }
 
   const root = mkdtempSync(join(tmpdir(), "octo-electron-smoke-"))
   const paths = materializeProfile(root)
@@ -108,6 +129,9 @@ async function main() {
   const sessions = await (await fetch(`${handshake.url}/session/list`, { headers })).json()
   const unauthorized = await fetch(`${handshake.url}/health`)
 
+  result.dshVersion = manifest?.dsh?.version
+  result.nodeVersion = manifest?.node?.version
+  result.pluginSource = PLUGIN_ROOT === undefined ? "repo" : PLUGIN_ROOT
   result.dshPid = child.pid
   result.controlPlane = handshake.url
   result.health = health

@@ -1326,6 +1326,12 @@
   - 产品可通过 profile 默认 preset（`delegable[0]`）选择最常见的顶层 Agent；
   - 待 DSH 暴露会话创建时 preset 选择（或 SDK 支持 `agentPreset`）后解除（记录为上游依赖）。
 - 签收范围：仅 macOS x64、当前 SDK 路径；不影响委派与定时任务的策略等价性。复审条件：DSH `session/prompt` 支持 preset 参数或 Host 创建 provider 在 SDK 组合中可用。
+- 候选修复与取舍（可行性评估，2026-12-14）：
+  1. **Host 预创建 + 全面改走控制面 prompt**：`sessionController.create(id, { setup: ctx => agentPresets.mount(ctx, preset) })` 可在创建时绑定 preset；但既有实测表明预创建后 SDK `session/prompt` 无法 attach（`already exists`，`session/resume` 报 `already owned by an active write handle`）。要采用必须把 adapter 的 `session/prompt`/receipt/幂等/resume 全部迁到控制面 `sessionController.prompt`，并重验 fork、事件投影、SSE、UI E2E——属于独立变更，需要自己的全量回归与 8h soak，不能与本次验收同批。
+  2. **懒创建后、首轮前 select**：`session/prompt` 入队即启动首轮，没有暴露“创建完成、轮次未开始”的 Hook；`agentPresets.select` 是 Remote，只能对已知 live Agent 调用，存在竞态。
+  3. **每个产品 Agent 一个 DSH profile/进程**：内存 ×N，破坏“每 Workspace 一个 runtime”与跨 agent fork，否决。
+  4. **上游协议增加 `agentPreset`**：最干净的解法，但需 DSH 变更，超出本分支控制。
+- 处置：本次保持签收；把候选 1 作为“若产品要求顶层严格工具隔离”的后续独立工作项（含新回归 + 8h soak）；候选 4 作为上游依赖跟踪。
 - 证据：`packages/octo-agent-presets/index.js`、`packages/octo-agent-tools/index.js`、`packages/opencode/src/runtime/{session-view,context,model-bridge}.ts`；`test/runtime/service.integration.test.ts`（preset 工具策略）。
 - 状态：已签收（2026-12-14）。
 
