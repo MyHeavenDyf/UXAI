@@ -78,6 +78,8 @@ import { studioGlobalHandlers } from "./handlers/studio-global"
 import { insightHandlers } from "./handlers/insight"
 import { workspaceUpgradeHandlers } from "./handlers/workspace-upgrade"
 import { runtimeHandlers } from "./handlers/runtime"
+import { scheduleHandlers } from "./handlers/schedule"
+import { Schedule } from "@/schedule/schedule"
 import { instanceContextLayer, instanceRouterMiddleware } from "./middleware/instance-context"
 import { workspaceRouterMiddleware, workspaceRoutingLayer } from "./middleware/workspace-routing"
 import { disposeMiddleware } from "./lifecycle"
@@ -150,6 +152,7 @@ const instanceApiRoutes = HttpApiBuilder.layer(InstanceHttpApi).pipe(
     insightHandlers,
     workspaceUpgradeHandlers,
     runtimeHandlers,
+    scheduleHandlers,
   ]),
 )
 
@@ -210,6 +213,7 @@ export function createRoutes(corsOptions?: CorsOptions) {
       Snapshot.defaultLayer,
       SyncEvent.defaultLayer,
       Skill.defaultLayer,
+      Schedule.defaultLayer,
       Todo.defaultLayer,
       Comment.defaultLayer,
       ToolRegistry.defaultLayer,
