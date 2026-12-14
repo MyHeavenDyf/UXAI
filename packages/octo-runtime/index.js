@@ -393,10 +393,20 @@ export function apply(ctx, config = {}) {
       return { attachments: found }
     },
     // Tool definitions visible to the model (bridged OctoAgent tools + plan tools).
-    'GET /tools': async () => {
+    // With `agentPreset`, the list is computed in that preset's scope, so the
+    // OctoAgent agent's tool policy can be inspected (sixth review R-53).
+    'GET /tools': async (url) => {
       const tools = ctx.get('tools')
-      return {
-        tools: tools === undefined ? [] : tools.definitions().map((definition) => ({ name: definition.name })),
+      if (tools === undefined) return { tools: [] }
+      const preset = url.searchParams.get('agentPreset')
+      if (!preset) return { tools: tools.definitions().map((definition) => ({ name: definition.name })) }
+      const registry = ctx.get('agentPresets')
+      if (registry === undefined) throw Object.assign(new Error('agent presets are not composed'), { code: 'UNSUPPORTED' })
+      const scope = await registry.acquireScope(preset)
+      try {
+        return { tools: tools.definitions(scope.key).map((definition) => ({ name: definition.name })) }
+      } finally {
+        await scope[Symbol.asyncDispose]?.()
       }
     },
     // Which multi-agent surfaces this composition actually mounted (phase 7).

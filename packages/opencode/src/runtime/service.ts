@@ -314,6 +314,11 @@ export async function getRuntime(directory: string = process.cwd()): Promise<Age
             // Only mounted as a child of an agent preset, never as a top-level row.
             mountOnly: true,
           },
+          {
+            name: "@octo-agent-ai/dsh-agent-tools-plugin",
+            path: path.join(root, "octo-agent-tools"),
+            mountOnly: true,
+          },
         ],
         mcpManager: true,
         security: { defaultPreset: "workspace-write" },

@@ -20,6 +20,7 @@ export const name = 'octo-agent-presets'
 export const inject = ['agentPresets']
 
 const PERSONA_PLUGIN = '@octo-agent-ai/dsh-agent-persona-plugin'
+const TOOLS_PLUGIN = '@octo-agent-ai/dsh-agent-tools-plugin'
 const POLL_INTERVAL_MS = 30_000
 
 function log(...parts) {
@@ -69,7 +70,14 @@ export function apply(ctx) {
           name: agent.name,
           ...(agent.description ? { description: agent.description } : {}),
           order: index,
-          plugins: [{ name: PERSONA_PLUGIN, config: { agent: agent.name, prompt: agent.prompt } }],
+          plugins: [
+            { name: PERSONA_PLUGIN, config: { agent: agent.name, prompt: agent.prompt } },
+            // Tool visibility follows the OctoAgent agent's whole-tool deny/allow
+            // rules (path-scoped rules stay in the approval pipeline).
+            ...(Array.isArray(agent.permission) && agent.permission.length > 0
+              ? [{ name: TOOLS_PLUGIN, config: { agent: agent.name, permission: agent.permission } }]
+              : []),
+          ],
         })
         log('registered preset', agent.name)
       } catch (error) {

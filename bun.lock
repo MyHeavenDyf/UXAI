@@ -371,6 +371,10 @@
       "name": "@octo-agent-ai/dsh-agent-presets-plugin",
       "version": "0.0.0",
     },
+    "packages/octo-agent-tools": {
+      "name": "@octo-agent-ai/dsh-agent-tools-plugin",
+      "version": "0.0.0",
+    },
     "packages/octo-mcp-bridge": {
       "name": "@octo-agent-ai/dsh-mcp-bridge-plugin",
       "version": "0.0.0",
@@ -1584,6 +1588,8 @@
     "@octo-agent-ai/dsh-agent-persona-plugin": ["@octo-agent-ai/dsh-agent-persona-plugin@workspace:packages/octo-agent-persona"],
 
     "@octo-agent-ai/dsh-agent-presets-plugin": ["@octo-agent-ai/dsh-agent-presets-plugin@workspace:packages/octo-agent-presets"],
+
+    "@octo-agent-ai/dsh-agent-tools-plugin": ["@octo-agent-ai/dsh-agent-tools-plugin@workspace:packages/octo-agent-tools"],
 
     "@octo-agent-ai/dsh-mcp-bridge-plugin": ["@octo-agent-ai/dsh-mcp-bridge-plugin@workspace:packages/octo-mcp-bridge"],
 

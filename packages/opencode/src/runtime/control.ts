@@ -92,9 +92,12 @@ export class ControlPlane {
     return this.request<{ agents: Array<Record<string, unknown>> }>("GET", "/agents")
   }
 
-  /** Tool names visible to the DSH model (bridged tools + plan tools). */
-  tools() {
-    return this.request<{ tools: Array<{ name: string }> }>("GET", "/tools")
+  /** Tool names visible to the DSH model; with a preset, that preset's scope. */
+  tools(agentPreset?: string) {
+    return this.request<{ tools: Array<{ name: string }> }>(
+      "GET",
+      agentPreset === undefined ? "/tools" : `/tools?agentPreset=${encodeURIComponent(agentPreset)}`,
+    )
   }
 
   /** Multi-agent surfaces mounted by the running composition (phase 7). */

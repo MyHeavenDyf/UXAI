@@ -1,0 +1,9 @@
+{
+  "name": "@octo-agent-ai/dsh-agent-tools-plugin",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "license": "MIT",
+  "description": "Maps OctoAgent agent permission rules onto DeepSeek Harness tool restrictions for agent presets."
+}

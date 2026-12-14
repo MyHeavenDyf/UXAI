@@ -103,6 +103,7 @@ const runtimePlugins = [
   "octo-agent-presets",
   "octo-task-bridge",
   "octo-agent-persona",
+  "octo-agent-tools",
 ]
 const runtimePluginsDest = path.join(distNodeDir, "runtime-plugins")
 fs.rmSync(runtimePluginsDest, { recursive: true, force: true })

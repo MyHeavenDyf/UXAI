@@ -262,6 +262,34 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     }
   }, 120_000)
 
+  test("applies the OctoAgent agent tool policy to presets (R-53)", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const runtime = await getRuntime()
+    const names = async (preset?: string) =>
+      (await runtime.control.tools(preset)).tools.map((tool) => tool.name)
+
+    // Preset plugins activate asynchronously (tool bridge registration), so wait
+    // until the restriction is visible.
+    let make = await names("octo_make")
+    for (let attempt = 0; attempt < 30 && make.includes("websearch"); attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      make = await names("octo_make")
+    }
+    const global = await names()
+
+    // The global surface has these tools; the octo_make preset removes them
+    // because its OctoAgent policy denies them as whole tools.
+    expect(global).toContain("websearch")
+    expect(global).toContain("todo_write")
+    expect(global).toContain("edit")
+    expect(make).not.toContain("websearch")
+    expect(make).not.toContain("todo_write")
+    expect(make).not.toContain("edit")
+    // A tool with pattern-scoped rules (`task` → specific subagent types) is not
+    // masked at the tool level, so octo_make delegation still works.
+    expect(make).toContain("subagent")
+  }, 120_000)
+
   test("injects the product agent persona into the DSH model request (P0-03)", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
     const { createRuntimeSession, promptRuntimeSession } = await import("../../src/runtime/session-view")

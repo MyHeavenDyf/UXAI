@@ -75,7 +75,7 @@
 
 | R-52 | ~~Session CRUD 未完整迁移~~ | 中 | — | — | 产品接入 | **已关闭（D-089，2026-12-14）**：能力矩阵 + archive/pin/reorder/todo/children/diff/delete 双后端实现；delete 通过停止 runtime + 删除日志实现；仅 `unshare/sharePreview/init/summarize/shell/update.permission` 仍明确 501（矩阵列出） |
 
-| R-53 | **Schedule 的 Agent/Permission 仍有 preset 差异（第六轮后大幅收窄）**：Persona/prompt 按产品映射注入（D-079/D-082）；headless permission 以冻结规则为权威、未 allow 一律拒绝且不等 UI（D-087）；`user-question/ask` 已接入产品 Question dock（D-080）。工具面已核对（集成测试断言 bash/read/write/edit/glob/grep/todo_write/subagent + websearch/knowledge_search/extract_document 均可见）；仍不等价：DSH 内部会话 preset 为 profile 默认值，**各 Agent 的工具/权限策略差异**未逐项对齐（工具存在 ≠ 该 Agent 被允许使用） | 中 | 依赖 preset 内置工具的定时任务可能缺工具 | 需要 DSH 暴露会话级 agentPreset 选择；或在 preset 中补齐等价的工具集合并做逐工具对比 | 安全评审/多 Agent | 缓解中（D-079/D-082/D-087，2026-12-14） |
+| R-53 | **顶层会话仍用 profile 默认 preset（委派 preset 已对齐）**：Agent persona/prompt 按映射注入（D-079/D-082），headless permission 权威（D-087），`user-question` 已接入（D-080）；**preset 作用域的工具策略已按 OctoAgent 整工具规则映射**（D-091，`/tools?agentPreset` 可核对）。剩余：SDK 首次 prompt 惰性建会话、无 preset 参数，顶层无法在首轮前选择产品 Agent 的 preset，工具策略仍取 profile 默认 | 中 | 顶层会话的工具权限与该 Agent 在 OctoAgent 中不完全一致 | 需要 DSH 暴露“创建会话时指定 preset”或按 session 选择；短期在产品文案中说明，委派子任务已等价 | 安全评审/多 Agent | 缓解中（D-091，2026-12-14） |
 
 | R-54 | ~~幂等 Receipt 的跨进程首次并发窗口~~ | 低 | — | — | 底座集成 | **已关闭（D-090，2026-12-14）**：IMMEDIATE 事务内 check-and-insert，只有一方入队；pending 占位不自动过期（at-most-once，明确不是 exactly-once） |
 

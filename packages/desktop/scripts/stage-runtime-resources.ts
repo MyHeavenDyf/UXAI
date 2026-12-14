@@ -112,6 +112,7 @@ const pluginRoots = [
   "octo-agent-presets",
   "octo-task-bridge",
   "octo-agent-persona",
+  "octo-agent-tools",
 ]
 const pluginSource = join(DESKTOP, "..")
 const bundledPlugins = pluginRoots.filter((name) => existsSync(join(pluginSource, name, "index.js")))

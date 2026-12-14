@@ -42,6 +42,9 @@ export async function listRuntimeAgents(directory: string): Promise<RuntimeAgent
             promptChars: agent.prompt?.length ?? 0,
             prompt: agent.prompt ?? null,
             model: agent.model ? { providerID: agent.model.providerID, modelID: agent.model.modelID } : null,
+            // Whole-tool permission rules are mapped to DSH tool restrictions by
+            // the agent-tools preset plugin (sixth review R-53).
+            permission: agent.permission ?? [],
           }))
         }),
       ),

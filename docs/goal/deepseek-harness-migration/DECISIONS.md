@@ -1286,6 +1286,18 @@
 - 证据：`packages/opencode/src/runtime/{submit-receipt,adapter}.ts`。
 - 状态：已定（2026-12-14）。
 
+### D-091 第六轮 R-53：OctoAgent Agent 工具策略映射到 DSH Preset
+
+- 背景：此前 preset 只注入 persona，DSH preset 的工具面等于部署默认；OctoAgent 各 Agent 的整工具 deny/allow 没有被执行。
+- 结论：
+  - 新增插件 `@octo-agent-ai/dsh-agent-tools-plugin`（`packages/octo-agent-tools`）：作为 preset 的子插件，读取该 Agent 的 permission ruleset，对 **整工具规则**（`pattern: "*"`）计算 deny/allow，并调用 `ctx.tools.restrict()`；带参数模式的规则（如 `task` 仅允许特定子代理类型、`edit` 路径规则）不映射为工具掩码，继续由审批链执行。
+  - `octo-agent-presets` 为每个可委派 Agent 同时挂载 persona + tools；agent-bridge 的目录新增 `permission` 字段。
+  - 控制面 `GET /tools?agentPreset=<id>` 通过 `agentPresets.acquireScope` 读取该 preset 作用域的工具集合，用于核对。
+- 验证（真实 DSH）：全局工具面含 `websearch/todo_write/edit`；`octo_make` 作用域三者均被移除，且 `subagent` 保留（task 为参数模式规则，不掩码）。
+- 剩余（R-53 收窄）：**顶层会话**由 SDK 首次 prompt 惰性创建，路径没有 preset 参数；在首轮前无法选择会话级 preset，因此顶层仍是 profile 默认 preset（persona 已注入）。彻底对齐需要 DSH 暴露“创建时指定 preset”或允许按 session 选择。
+- 证据：`packages/octo-agent-tools/index.js`；`packages/octo-agent-presets/index.js`；`packages/octo-runtime/index.js`；`packages/opencode/src/runtime/agent-bridge.ts`；`test/runtime/service.integration.test.ts`（“applies the OctoAgent agent tool policy to presets”）。
+- 状态：已定（2026-12-14）。
+
 ---
 
 ## 待决策
