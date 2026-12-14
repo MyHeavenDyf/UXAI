@@ -580,3 +580,9 @@
 - 在提示处理集成测试中启动真实本机MCP JSON-RPC服务，分别返回Resources读取Blob和Tool image内容；执行Session Prompt并检查最终存储：资源FilePart及completed ToolPart附件均使用`asset://`和`assetID`，消息JSON不含原Base64。
 - 固定Bun 1.3.13专项1通过0失败10断言，耗时约17秒。沙箱首次运行无法绑定随机回环端口；在授权环境重跑同一命令通过。
 - 此证据覆盖两条MCP实际写入链路和持久化结果，不覆盖全部MCP音频/各Resource MIME及真实外部MCP服务器；P3/P6/P7整体Gate仍未通过。
+
+## 第八十轮：模型上下文附件双读单写实路由验证
+
+- 真实提示词/模型HTTP fixture提交两个相同Data URL图片，经资产内容读取后发出含`image_url`和原Base64内容的模型请求；随后重新读取数据库消息，两个FilePart均只含asset URI/assetID。证明模型请求解码只作用于临时请求副本，持久化仍为独立资产。
+- 固定Bun 1.3.13专项1通过0失败5断言，耗时约5.6秒；仅在授权本机HTTP监听后运行。
+- 本轮验证图片模型请求路径，不覆盖图像供应商真实云端契约、视频/音频模型或100MiB极限性能；P3/P7 Gate仍未完成。
