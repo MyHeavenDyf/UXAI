@@ -106,6 +106,11 @@ await symlink(
   path.join(profileDir, "node_modules", "@octo-agent-ai", "dsh-model-bridge-plugin"),
 )
 
+// The soak is a long-running process; fetch-debug and other INFO logs would
+// dominate stdout and memory (R-56). Keep only warnings/errors from the logger.
+const Log = await import("@opencode-ai/core/util/log")
+await Log.init({ print: true, level: "ERROR" })
+
 const { startModelBridge } = await import("../src/runtime/model-bridge")
 const bridge = await startModelBridge({ directory: workspace, token: "measure-token" })
 const { AgentRuntime } = await import("../src/runtime")
