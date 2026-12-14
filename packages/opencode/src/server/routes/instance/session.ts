@@ -33,6 +33,7 @@ import { Bus } from "@/bus"
 import { NamedError } from "@opencode-ai/core/util/error"
 import { jsonRequest, runRequest } from "./trace"
 import { runtimeEnabled } from "@/runtime/service"
+import { Instance } from "@/project/instance"
 import {
   abortRuntimeSession,
   createRuntimeSession,
@@ -411,7 +412,7 @@ export const SessionRoutes = lazy(() =>
         if (runtimeEnabled()) {
           // Default runtime (phase 9): the session is created in DSH and mapped
           // to a product session id; no silent fallback to the in-tree loop.
-          const created = await createRuntimeSession({ title: body.title, agent: body.agent })
+          const created = await createRuntimeSession({ directory: Instance.directory, title: body.title, agent: body.agent })
           c.header(RUNTIME_HEADER, "dsh")
           return c.json(created)
         }

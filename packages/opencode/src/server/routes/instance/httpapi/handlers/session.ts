@@ -291,8 +291,9 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     const create = Effect.fn("SessionHttpApi.create")(function* (ctx: { payload?: Session.CreateInput }) {
       if (runtimeEnabled()) {
         // Default runtime (phase 9): create in DSH and map to a product id.
+        const directory = (yield* InstanceState.context).directory
         const created = yield* Effect.promise(() =>
-          createRuntimeSession({ title: ctx.payload?.title, agent: ctx.payload?.agent }),
+          createRuntimeSession({ directory, title: ctx.payload?.title, agent: ctx.payload?.agent }),
         )
         return HttpServerResponse.jsonUnsafe(created, { headers: { [RUNTIME_HEADER]: "dsh" } })
       }
