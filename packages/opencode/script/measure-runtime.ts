@@ -9,7 +9,7 @@
  * system temp directory; no user data, config or database is read or written.
  */
 import { createServer } from "node:http"
-import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { execFileSync } from "node:child_process"
 import os from "node:os"
 import path from "node:path"
@@ -53,6 +53,7 @@ const root = await mkdtemp(path.join(os.tmpdir(), "octo-measure-"))
 const dshHome = path.join(root, "dsh-home")
 const workspace = path.join(root, "ws")
 await mkdir(workspace, { recursive: true })
+await chmod(root, 0o700)
 await writeFile(
   path.join(workspace, "opencode.json"),
   JSON.stringify({
@@ -135,6 +136,8 @@ const rssKb = (pid: number | undefined) => {
   }
 }
 
+let failed: unknown
+try {
 // ── start latency ────────────────────────────────────────────────────────────
 const latencies: number[] = []
 for (let run = 0; run < 5; run++) {
@@ -178,8 +181,14 @@ if (SOAK_MINUTES > 0) {
   }
   console.log("SOAK", JSON.stringify({ minutes: SOAK_MINUTES, turns, failures, restarts, peakRssKb }))
 }
+} catch (error) {
+  failed = error
+  console.error("MEASURE_FAILED", error instanceof Error ? error.message : String(error))
+}
 
-await bridge.close()
+await bridge.close().catch(() => {})
 await new Promise<void>((resolve) => stub.close(() => resolve()))
+await rm(root, { recursive: true, force: true }).catch(() => {})
+await rm(isolated, { recursive: true, force: true }).catch(() => {})
 // The host keeps background handles alive; exit explicitly once the work is done.
-process.exit(0)
+process.exit(failed === undefined ? 0 : 1)

@@ -10,15 +10,18 @@
  *   OCTO_BENCH_MODEL      model id to route to
  *   OCTO_BENCH_PROVIDER_ID optional provider id in the generated config (default octo-bench)
  *   OCTO_BENCH_RUNS       optional number of turns (default 5)
- *   OCTO_BENCH_PROMPT     optional prompt text
+ *   OCTO_BENCH_PROMPT     optional prompt text (text scenario)
+ *   OCTO_BENCH_SCENARIO   optional scenario: text | tool | multi-turn (default text)
  *
  * Run (from packages/opencode):
  *   OCTO_DSH_BIN=<dsh>/lib/bin.js bunx --bun bun@1.3.13 run script/benchmark-provider.ts
  *
  * Isolation: fresh `dshHome`, workspace and database under the system temp
- * directory; the API key is never printed.
+ * directory; the API key is never printed, the workspace that holds it is
+ * created with mode 0700 and every temporary directory is removed on exit.
+ * The process exits non-zero when the benchmark fails.
  */
-import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 
@@ -33,7 +36,12 @@ if (!BASE_URL || !API_KEY || !MODEL) {
 
 const PROVIDER_ID = process.env.OCTO_BENCH_PROVIDER_ID ?? "octo-bench"
 const RUNS = Number(process.env.OCTO_BENCH_RUNS ?? "5")
-const PROMPT = process.env.OCTO_BENCH_PROMPT ?? "Reply with the single word: ready"
+const SCENARIO = (process.env.OCTO_BENCH_SCENARIO ?? "text") as "text" | "tool" | "multi-turn"
+const PROMPT =
+  process.env.OCTO_BENCH_PROMPT ??
+  (SCENARIO === "tool"
+    ? "Call the get_session_identity tool exactly once, then report what it returned."
+    : "Reply with the single word: ready")
 const PROFILE = "octo-bench"
 
 const isolated = await mkdtemp(path.join(os.tmpdir(), "octo-bench-env-"))
@@ -51,6 +59,9 @@ const root = await mkdtemp(path.join(os.tmpdir(), "octo-bench-"))
 const dshHome = path.join(root, "dsh-home")
 const workspace = path.join(root, "ws")
 await mkdir(workspace, { recursive: true })
+// The workspace config holds the API key: keep it owner-only.
+await chmod(root, 0o700)
+await chmod(workspace, 0o700)
 await writeFile(
   path.join(workspace, "opencode.json"),
   JSON.stringify({
@@ -138,12 +149,28 @@ const percentile = (values: number[], p: number) => {
   return sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))]!
 }
 
+const stats = (values: number[]) =>
+  values.length === 0
+    ? null
+    : {
+        samples: values.length,
+        p50: percentile(values, 50),
+        p95: percentile(values, 95),
+        mean: Math.round(values.reduce((sum, value) => sum + value, 0) / values.length),
+        min: Math.min(...values),
+        max: Math.max(...values),
+      }
+
 const ttft: number[] = []
 const turnMs: number[] = []
 const toolMs: number[] = []
+const sessionIds: string[] = []
+let failed: unknown
+
 try {
   for (let run = 0; run < RUNS; run++) {
-    const sessionId = `ses_bench_${run}_${Date.now().toString(36)}`
+    const sessionId = `ses_bench_${SCENARIO}_${run}_${Date.now().toString(36)}`
+    sessionIds.push(sessionId)
     let firstDelta: number | undefined
     const toolStarted = new Map<string, number>()
     const unsubscribe = runtime.subscribe(sessionId, (event) => {
@@ -155,29 +182,60 @@ try {
       }
     })
     const began = Date.now()
-    await runtime.submit(sessionId, [{ type: "text", text: PROMPT }])
-    await runtime.wait(sessionId)
+    const turns = SCENARIO === "multi-turn" ? 3 : 1
+    for (let turn = 0; turn < turns; turn++) {
+      await runtime.submit(sessionId, [{ type: "text", text: turns === 1 ? PROMPT : `${PROMPT} (turn ${turn + 1})` }])
+      await runtime.wait(sessionId)
+    }
     turnMs.push(Date.now() - began)
     if (firstDelta !== undefined) ttft.push(firstDelta - began)
     unsubscribe()
   }
 
-  const usage = await readTokenUsage(runtime.control, `ses_bench_0_`).catch(() => undefined)
+  // Token usage is read per **actual** session id (review §2.3.1).
+  const usages = await Promise.all(sessionIds.map((id) => readTokenUsage(runtime.control, id).catch(() => undefined)))
+  const usage = { uncachedInputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
+  for (const item of usages) {
+    if (item === undefined) continue
+    usage.uncachedInputTokens += item.uncachedInputTokens
+    usage.outputTokens += item.outputTokens
+    usage.cacheReadTokens += item.cacheReadTokens
+    usage.cacheWriteTokens += item.cacheWriteTokens
+  }
+
   console.log(
     "BENCHMARK",
     JSON.stringify({
       provider: PROVIDER_ID,
       model: MODEL,
+      scenario: SCENARIO,
       runs: RUNS,
-      ttftMs: ttft.length > 0 ? { p50: percentile(ttft, 50), p95: percentile(ttft, 95) } : null,
-      turnMs: { p50: percentile(turnMs, 50), p95: percentile(turnMs, 95) },
-      toolMs: toolMs.length > 0 ? { calls: toolMs.length, p50: percentile(toolMs, 50), p95: percentile(toolMs, 95) } : null,
-      ...(usage ? { usage } : {}),
+      sessions: sessionIds.length,
+      hardware: {
+        platform: `${os.platform()} ${os.arch()}`,
+        cpu: os.cpus()[0]?.model ?? "unknown",
+        cores: os.cpus().length,
+        totalMemGb: Math.round(os.totalmem() / 1024 ** 3),
+      },
+      params: { prompt: PROMPT, turnsPerRun: SCENARIO === "multi-turn" ? 3 : 1 },
+      ttftMs: stats(ttft),
+      turnMs: stats(turnMs),
+      toolMs: toolMs.length > 0 ? { calls: toolMs.length, ...stats(toolMs)! } : null,
+      usage,
+      finishedAt: new Date().toISOString(),
     }),
   )
+} catch (error) {
+  failed = error
+  console.error("BENCHMARK_FAILED", error instanceof Error ? error.message : String(error))
 } finally {
-  await runtime.dispose()
-  await tools.close()
-  await bridge.close()
-  process.exit(0)
+  await runtime.dispose().catch(() => {})
+  await tools.close().catch(() => {})
+  await bridge.close().catch(() => {})
+  // Remove every temporary directory, including the one holding the API key.
+  await rm(root, { recursive: true, force: true }).catch(() => {})
+  await rm(isolated, { recursive: true, force: true }).catch(() => {})
 }
+
+// A failed benchmark must not look successful.
+process.exit(failed === undefined ? 0 : 1)
