@@ -574,3 +574,9 @@
 - 对Make/Insight历史图片数据透传及Studio普通生成历史资产身份补全后的传输层执行真实本机HTTP回归，覆盖上传二进制、目录编码、现有服务凭证、Session授权读取及未授权拒绝。
 - 附件客户端HTTP测试2通过0失败18断言。首次沙箱回环端口绑定被拒，授权后在同一固定Bun版本重跑通过；未把首次环境失败记为测试失败或通过。
 - 该证据验证附件传输和会话授权边界；Make/Insight完整DOM渲染、Studio实际图像预览/生成浏览器E2E及剩余平台/发布Gate仍未完成。
+
+## 第七十九轮：真实MCP资源与工具图片持久化验收
+
+- 在提示处理集成测试中启动真实本机MCP JSON-RPC服务，分别返回Resources读取Blob和Tool image内容；执行Session Prompt并检查最终存储：资源FilePart及completed ToolPart附件均使用`asset://`和`assetID`，消息JSON不含原Base64。
+- 固定Bun 1.3.13专项1通过0失败10断言，耗时约17秒。沙箱首次运行无法绑定随机回环端口；在授权环境重跑同一命令通过。
+- 此证据覆盖两条MCP实际写入链路和持久化结果，不覆盖全部MCP音频/各Resource MIME及真实外部MCP服务器；P3/P6/P7整体Gate仍未通过。
