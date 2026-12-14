@@ -85,6 +85,8 @@ export class AgentRuntime {
           }),
         }
       }
+      // P1-08: the product question dock is not wired to the runtime yet; the
+      // request is explicitly declined instead of pretending it was answered.
       if (method === "user-question/ask") return { cancelled: true }
       throw new Error(`unsupported runtime request: ${method}`)
     })
