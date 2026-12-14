@@ -205,7 +205,8 @@ const directModelEditConfig: ModelEditConfig = {
     }
   },
 
-  saveCallback: async ({ getIframeSnapshot, cleanBridgeContent, wrapHtmlContent, onContentChange, onRefreshNeeded }) => {
+  saveCallback: async ({ getIframeSnapshot, cleanBridgeContent, wrapHtmlContent, onContentChange, onRefreshNeeded, custom, dom, prev, current, filePath }) => {
+    if (custom.isStaticPage === false) return buildModelEditPrompt(dom, prev, current, filePath)
     const html = await getIframeSnapshot()
     const clean = cleanBridgeContent(html)
     const wrapped = wrapHtmlContent(clean)
@@ -214,7 +215,8 @@ const directModelEditConfig: ModelEditConfig = {
     return ''
   },
 
-  deleteCallback: async ({ dom, getIframeSnapshot, applyPatch, cleanBridgeContent, wrapHtmlContent, onContentChange, onRefreshNeeded }) => {
+  deleteCallback: async ({ dom, getIframeSnapshot, applyPatch, cleanBridgeContent, wrapHtmlContent, onContentChange, onRefreshNeeded, custom, filePath }) => {
+    if (custom.isStaticPage === false) return buildModelDeletePrompt(dom, filePath)
     const html = await getIframeSnapshot()
     const result = applyPatch(html, { id: dom.dataOdId, kind: 'remove-element' })
     if (result.ok) {
@@ -259,10 +261,24 @@ const directModelEditConfig: ModelEditConfig = {
       sizes: ['12', '14', '16', '20', '24', '32', '36', '40'],
       acceptedFileTypes: '.svg,.png,.jpg,.jpeg',
     },
-    onConfirm: async ({ prev, current, dom, filePath, postMessageToIframe, writeFileBuffer, sessionDir, getIframeSnapshot, cleanBridgeContent, wrapHtmlContent, onContentChange, onRefreshNeeded }: IconConfirmArgs) => {
+    onConfirm: async ({ prev, current, dom, filePath, postMessageToIframe, writeFileBuffer, sessionDir, getIframeSnapshot, cleanBridgeContent, wrapHtmlContent, onContentChange, onRefreshNeeded, custom }: IconConfirmArgs) => {
       const id = dom.dataOdId
       const tag = dom.tagName
       let iconSrc = current.src ?? ''
+
+      if (custom?.isStaticPage === false) {
+        return [
+          `[文件路径: ${filePath}]`,
+          '',
+          '请把以下元素的图标替换为新图标:',
+          `标签: <${dom.tagName}>`,
+          ...(dom.className ? [`类名: ${dom.className}`] : []),
+          `选择器: ${dom.selector}（该元素可能是动态生成的）`,
+          `当前HTML: ${dom.htmlHint}`,
+          `新图标: ${current.name ?? ''}${current.id ? `（icon id: ${current.id}）` : ''}，尺寸 ${current.size ?? '24'}，样式 ${current.style ?? 'outline'}，颜色 ${current.color ?? ''}`,
+          ...(current.src ? [`图标文件: ${current.src}`] : []),
+        ].join('\n')
+      }
 
       // 1. 下载 SVG 到 uploads（在线/lucide 图标有 svgContent）
       if (current.svgContent && writeFileBuffer && sessionDir) {

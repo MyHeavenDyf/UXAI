@@ -604,6 +604,8 @@ export function IconModule(props: {
   wrapHtmlContent?: (html: string) => string
   onContentChange?: (content: string) => Promise<void>
   onRefreshNeeded?: () => void
+  /** 宿主上下文（透传给 iconConfig.onConfirm 的 custom） */
+  custom?: Record<string, unknown>
 }): JSX.Element {
   const [popupOpen, setPopupOpen] = createSignal(false)
   const [iconValue, setIconValue] = createSignal<IconState>({})
@@ -650,6 +652,7 @@ export function IconModule(props: {
       wrapHtmlContent: props.wrapHtmlContent,
       onContentChange: props.onContentChange,
       onRefreshNeeded: props.onRefreshNeeded,
+      custom: props.custom,
     })
     if (prompt) {
       props.onSubmitStart()

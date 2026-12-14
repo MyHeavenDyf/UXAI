@@ -649,8 +649,8 @@ export const COMMENT_BRIDGE_SCRIPT = `<script data-od-comment-bridge>(function()
 })();</script>`
 
 export function injectCommentBridge(doc: string): string {
-  // Inject outline CSS in <head>
-  const styleTag = '<style>' + COMMENT_OUTLINE_CSS + '</style>'
+  // Inject outline CSS in <head>（data-od- 标记是 cleanBridgeContent 识别的前提，缺失会残留进保存文件）
+  const styleTag = '<style data-od-comment-bridge-style>' + COMMENT_OUTLINE_CSS + '</style>'
   doc = insertAfterOpenTag(doc, "head", styleTag) ?? insertAfterOpenTag(doc, "body", styleTag) ?? doc
 
   // Inject bridge script before </body>
