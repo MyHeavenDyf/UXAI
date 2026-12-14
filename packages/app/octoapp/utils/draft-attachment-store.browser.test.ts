@@ -3,7 +3,7 @@ import { chromium } from "@playwright/test"
 import { createServer } from "node:http"
 import { once } from "node:events"
 
-test("draft binary survives reload, supports Blob previews and uploads before explicit removal", async () => {
+test("draft binary survives reload, supports Blob previews and uploads before reference cleanup", async () => {
   const bundle = await Bun.build({
     entrypoints: [import.meta.dirname + "/draft-attachment-store.ts", import.meta.dirname + "/attachment-content.ts"],
     target: "browser",
@@ -63,7 +63,7 @@ test("draft binary survives reload, supports Blob previews and uploads before ex
           preview: number[]
           dimensions: number[]
         }>(`(async () => {
-        const { createDraftAttachmentStore, draftAttachmentURL, readDraftAttachmentURL } = await import('/store.js');
+        const { createDraftAttachmentStore, draftAttachmentURL, readDraftAttachmentURL, removeDraftAttachmentURLs } = await import('/store.js');
         const store = createDraftAttachmentStore();
         const reference = JSON.parse(JSON.stringify({url:draftAttachmentURL('fixture')}));
         const blob = await readDraftAttachmentURL(reference.url);
@@ -78,7 +78,7 @@ test("draft binary survives reload, supports Blob previews and uploads before ex
         const { attachmentUploader } = await import('/upload.js');
         const upload = attachmentUploader({baseURL:location.origin, directory:'/browser workspace'});
         result.uploaded = (await upload(blob, 'ses_browser', blob.type)).url;
-        await store.remove('fixture');
+        await removeDraftAttachmentURLs([reference.url, 'draft-attachment://../invalid', 'data:image/png;base64,AAAA']);
         result.removed = (await store.get('fixture')) === undefined;
         result.missing = await readDraftAttachmentURL(reference.url).then(() => false, error => error.message.includes('Select the file again'));
         return result;

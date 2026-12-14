@@ -11,6 +11,19 @@ export async function readDraftAttachmentURL(url: string) {
   return blob
 }
 
+export async function removeDraftAttachmentURLs(urls: string[]) {
+  const ids = urls.flatMap((url) => {
+    const prefix = "draft-attachment://"
+    if (!url.startsWith(prefix)) return []
+    const id = url.slice(prefix.length)
+    if (!/^[a-z0-9_-]+$/i.test(id)) return []
+    if (url !== draftAttachmentURL(id)) return []
+    return [id]
+  })
+  if (!ids.length) return
+  await createDraftAttachmentStore().removeMany(ids)
+}
+
 /** Blob persistence is separate from prompt JSON, so drafts do not embed binary Base64. */
 export function createDraftAttachmentStore(name = "octo-draft-attachments") {
   const run = async (mode: IDBTransactionMode, action: (store: IDBObjectStore) => IDBRequest) => {
@@ -46,6 +59,13 @@ export function createDraftAttachmentStore(name = "octo-draft-attachments") {
     },
     async remove(id: string) {
       await run("readwrite", (store) => store.delete(id))
+    },
+    async removeMany(ids: string[]) {
+      if (!ids.length) return
+      await run("readwrite", (store) => {
+        const requests = ids.map((id) => store.delete(id))
+        return requests.at(-1)!
+      })
     },
   }
 }

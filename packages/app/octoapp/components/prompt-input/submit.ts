@@ -20,7 +20,7 @@ import { buildRequestParts } from "./build-request-parts"
 import { setCursorPosition } from "./editor-dom"
 import { tracker } from "@/utils/tracker"
 import { formatServerError } from "@/utils/server-errors"
-import { readDraftAttachmentURL } from "@/utils/draft-attachment-store"
+import { readDraftAttachmentURL, removeDraftAttachmentURLs } from "@/utils/draft-attachment-store"
 import { mapSequential } from "@/utils/map-sequential"
 
 type PendingPrompt = {
@@ -86,6 +86,8 @@ function promptFileUploader(
 export async function sendFollowupDraft(input: FollowupSendInput) {
   const text = draftText(input.draft.prompt)
   const images = draftImages(input.draft.prompt)
+  const removeDrafts = () =>
+    removeDraftAttachmentURLs(images.map((image) => image.dataUrl)).catch(() => undefined)
   const controller = new AbortController()
   const upload = promptFileUploader(
     input.client,
@@ -142,6 +144,7 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
           }),
         ),
       })
+      await removeDrafts()
       return true
     } catch (err) {
       setIdle()
@@ -215,6 +218,7 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
       parts: await mapSequential(requestParts, async (part) => (part.type === "file" ? await upload(part) : part)),
       variant: input.draft.variant,
     })
+    await removeDrafts()
     return true
   } catch (err) {
     batch(() => {
@@ -538,6 +542,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
           model,
           command: text,
         })
+        .then(() => removeDraftAttachmentURLs(images.map((image) => image.dataUrl)).catch(() => undefined))
         .catch((err) => {
           showToast({
             title: language.t("prompt.toast.shellSendFailed.title"),
@@ -576,6 +581,9 @@ export function createPromptSubmit(input: PromptSubmitInput) {
             model: `${model.providerID}/${model.modelID}`,
             variant,
             parts,
+          }).then(async (result) => {
+            await removeDraftAttachmentURLs(images.map((image) => image.dataUrl)).catch(() => undefined)
+            return result
           })
         })()
           .catch((err) => {

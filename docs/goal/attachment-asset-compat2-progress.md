@@ -18,7 +18,7 @@
 | P2 | Gate未完成 | Blob存储、元数据/引用、授权流式上传与Range下载、完整性/孤儿巡检，以及PNG/JPEG/GIF/BMP/WebP/PDF/ZIP/WAV/MP3/MP4签名校验已实现；其他格式探测及通用缩略图基础设施仍待完成 |
 | P3 | Gate未完成 | 新Part/Tool/MCP、本地二进制、模型临时解析及Prompt二进制草稿发送已接入；全部附件来源无Base64持久化审计、真实UI/后端端到端和供应商覆盖待完成 |
 | P4 | Gate未完成 | 分批/优先迁移、暂停续跑、失败记录、精确回滚、WAL快照已实现；真实历史升级、整库Blob灾备及自动降级策略仍待完成 |
-| P5 | Gate未完成 | 消息资产预览、二进制草稿、Portable V1/V2已实现并回归；远程分享预览能力协商及完整媒体UI待完成 |
+| P5 | Gate未完成 | 消息资产预览、二进制草稿（成功发送/明确移除后回收本地Blob）、Portable V1/V2已实现并回归；远程分享预览能力协商及完整媒体UI待完成 |
 | P6 | Gate未完成 | MCP实际媒体、Fork/删除引用、可恢复GC、Studio统一缩略图写入及网格/详情/全屏历史预览已接入；原图来源、兼容副本清理和全生命周期验收仍待完成 |
 | P7 | Gate未完成 | 已有相关模块测试、类型检查、前端/本机原生构建、真实Chrome与性能样本；最终全量回归、Windows/Linux运行、峰值性能和完整发布回滚仍待完成 |
 
@@ -541,3 +541,10 @@
 - 资产入库复用已有签名探测逻辑，校验PNG/JPEG/GIF/BMP/WebP/PDF/ZIP/WAV/MP3/MP4；这些MIME声明必须匹配内容。请求声明`application/octet-stream`时，命中已知签名会规范为真实MIME，未知二进制保持原声明。流式上传只缓存16字节探测头，不重新整文件读入内存。
 - 新增伪造PDF/音频/视频MIME拒绝，以及通用二进制的PNG/WAV/MP3/MP4签名识别。附件数据/存储/管理、Studio WebP缩略图和Portable Studio媒体5文件合跑37通过0失败181断言，日志`/private/tmp/octo-attachment-mime-complete.log`；OpenCode类型检查通过，日志`/private/tmp/octo-attachment-mime-typecheck.log`。
 - 签名覆盖仍不是所有Office、容器和编解码格式的完整探测；不影响既有扩展名逻辑，但相关安全验收及P2/P7 Gate仍未通过。
+
+## 第七十四轮：回收已发送的浏览器草稿附件
+
+- 明确移除输入框附件时清理对应IndexedDB Blob；普通消息、快捷命令和Shell命令成功后批量清理本次发送的本地draft-attachment引用。失败或中止仍保留Blob供恢复/重试，未发送和排队草稿不做启动期清理。
+- 清理函数只接受规范draft-attachment URL，忽略其他URL及畸形引用，并在单个IndexedDB事务中批量删除。
+- App prompt发送回归6通过0失败48断言，日志`/private/tmp/octo-draft-cleanup-submit-final.log`；Chrome真实IndexedDB重载、读取、上传、合法/无效引用清理和100MiB流读取回归1通过0失败7断言，Chrome 158.0.8127.108，日志`/private/tmp/octo-draft-cleanup-chrome-retry.log`；App类型检查通过，日志`/private/tmp/octo-draft-cleanup-typecheck-final.log`。
+- 浏览器首次测试被沙箱阻止在随机回环端口绑定，批准后独立重跑通过；除成功发送路径依靠prompt发送回归及浏览器存储实测外，尚未运行完整App UI上传/发送/重启E2E，P5/P7 Gate继续未完成。

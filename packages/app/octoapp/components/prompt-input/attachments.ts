@@ -7,7 +7,11 @@ import { uuid } from "@/utils/uuid"
 import { getCursorPosition } from "./editor-dom"
 import { attachmentMime } from "./files"
 import { normalizePaste, pasteMode } from "./paste"
-import { createDraftAttachmentStore, draftAttachmentURL } from "@/utils/draft-attachment-store"
+import {
+  createDraftAttachmentStore,
+  draftAttachmentURL,
+  removeDraftAttachmentURLs,
+} from "@/utils/draft-attachment-store"
 
 type PromptAttachmentsInput = {
   editor: () => HTMLDivElement | undefined
@@ -80,8 +84,10 @@ export function createPromptAttachments(input: PromptAttachmentsInput) {
 
   const removeAttachment = (id: string) => {
     const current = prompt.current()
+    const removed = current.find((part) => part.type === "image" && part.id === id)
     const next = current.filter((part) => part.type !== "image" || part.id !== id)
     prompt.set(next, prompt.cursor())
+    if (removed?.type === "image") void removeDraftAttachmentURLs([removed.dataUrl]).catch(() => undefined)
   }
 
   const handlePaste = async (event: ClipboardEvent) => {
