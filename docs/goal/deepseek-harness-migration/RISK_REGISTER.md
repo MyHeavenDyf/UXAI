@@ -75,7 +75,7 @@
 
 | R-52 | **Session CRUD 仍未完整迁移（第五轮 P1-09）**：Delete / Archive / Pin / Reorder / Share Preview / Shell / Init / Summarize / Todo / Children / Diff 等 DSH 会话路径仍返回 501 或未实现；Fork、Portable Export/Share、Revert + Overlay 只覆盖了其中一部分 | 中 | 产品侧删除/归档等操作不可用或与 in-tree 行为不一致 | 建立双后端 Capability Matrix（按 operation 标注 native / overlay / unsupported），Hono 与 Effect 同步；删除需要 DSH 暴露会话删除或受控的文件级清理（当前不做文件级删除，避免破坏 live agent） | 产品接入 | 开放（2026-12-14） |
 
-| R-53 | **Schedule 的 Permission 语义未完全等价（第五轮 P0-03）**：Agent persona/prompt 已按产品映射注入（D-079）；`user-question/ask` 已接入产品 Question dock（D-080）；但 DSH 内部会话 preset 仍是 profile 默认值（preset 自带的内置工具/模板差异未对齐），`row.permission` 的 headless deny 快照未映射到 DSH（使用 DSH approval 预设 + 产品审批 UI） | 中 | 依赖 preset 内置工具的定时任务可能缺工具；无人值守任务的权限边界与交互式不同 | 需要 DSH 暴露会话级 `agentPreset` 选择（或 `ctx.agents.create({agentPreset})` 与 SDK attach 配合）；headless deny 转换为 DSH approval 预设 | 安全评审/多 Agent | 缓解中（D-079/D-080，2026-12-14） |
+| R-53 | **Schedule 的 Agent/Permission 仍有 preset 差异（第六轮后大幅收窄）**：Persona/prompt 按产品映射注入（D-079/D-082）；headless permission 以冻结规则为权威、未 allow 一律拒绝且不等 UI（D-087）；`user-question/ask` 已接入产品 Question dock（D-080）。仍不等价：DSH 内部会话 preset 为 profile 默认值，preset 自带的内置工具/模板差异未逐项验证 | 中 | 依赖 preset 内置工具的定时任务可能缺工具 | 需要 DSH 暴露会话级 agentPreset 选择；或在 preset 中补齐等价的工具集合并做逐工具对比 | 安全评审/多 Agent | 缓解中（D-079/D-082/D-087，2026-12-14） |
 
 | R-54 | **幂等 Receipt 的跨进程窗口**：receipt 已持久化（D-078），但「同 key 首次提交」在两个进程并发时仍可能都入队（单 server 部署不可达）；不同 payload 已返回 409 | 低 | 多进程部署或主备切换时重复提交 | 单写者部署假设；如需多进程，用 DB 唯一约束 + 先占位后提交（placeholder → receipt） | 底座集成 | 缓解中（D-078，2026-12-14） |
 

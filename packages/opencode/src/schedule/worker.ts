@@ -191,6 +191,7 @@ const runTask = Effect.fn("ScheduleWorker.runTask")(function* (
             title,
             parts,
             ...(row.agent ? { agent: row.agent } : {}),
+            ...(row.permission ? { permission: row.permission } : {}),
             ...(row.model
               ? {
                   model: {

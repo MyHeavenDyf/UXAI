@@ -1,5 +1,7 @@
 import { abortRuntimeSession, createRuntimeSession, promptRuntimeSession, selectRuntimeModel } from "./session-view"
 import { getRuntime, runtimeDefaultAgent } from "./service"
+import { Approvals } from "./approval"
+import type { Ruleset } from "@/permission"
 import * as Log from "@opencode-ai/core/util/log"
 
 const log = Log.create({ service: "runtime-entry" })
@@ -13,6 +15,8 @@ export type EntryPromptInput = {
   agent?: string
   model?: { providerID: string; modelID: string; variant?: string }
   timeoutMs?: number
+  /** Frozen headless permission rules (schedule rows). */
+  permission?: Ruleset
 }
 
 /**
@@ -44,6 +48,9 @@ export async function runBackgroundEntry(input: EntryPromptInput): Promise<{ ses
     title: input.title,
     ...(input.agent === undefined ? {} : { agent: input.agent }),
   })
+  // A scheduled run must not wait for a human: the frozen rules decide every
+  // approval, and anything not explicitly allowed is rejected (fail closed).
+  if (input.permission !== undefined) Approvals.registerPolicy(created.id, input.permission)
   if (input.model !== undefined) {
     await selectRuntimeModel(created.id, {
       model: { providerID: input.model.providerID, modelID: input.model.modelID },
@@ -51,10 +58,17 @@ export async function runBackgroundEntry(input: EntryPromptInput): Promise<{ ses
     })
   }
 
+  const finish = () => {
+    if (input.permission !== undefined) Approvals.clearPolicy(created.id)
+  }
   const turn = promptRuntimeSession(created.id, input.parts)
   if (input.timeoutMs === undefined || input.timeoutMs <= 0) {
-    await turn
-    return { sessionID: created.id }
+    try {
+      await turn
+      return { sessionID: created.id }
+    } finally {
+      finish()
+    }
   }
 
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -68,6 +82,7 @@ export async function runBackgroundEntry(input: EntryPromptInput): Promise<{ ses
     await Promise.race([turn, timeout])
   } finally {
     if (timer !== undefined) clearTimeout(timer)
+    finish()
   }
   return { sessionID: created.id }
 }

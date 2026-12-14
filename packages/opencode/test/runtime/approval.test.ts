@@ -92,6 +92,19 @@ describe("DSH approvals (P0-06)", () => {
     await expect(decision).resolves.toBe("cancelled")
   }, 60_000)
 
+  test("an unattended policy allows only explicit tools and never asks the UI", async () => {
+    Approvals.registerPolicy("dsh-approval", [
+      { permission: "read", pattern: "*", action: "allow" },
+      { permission: "bash", pattern: "*", action: "deny" },
+    ])
+    await expect(Approvals.request({ sessionId: "dsh-approval", toolName: "read" })).resolves.toBe("allowed-once")
+    await expect(Approvals.request({ sessionId: "dsh-approval", toolName: "bash" })).resolves.toBe("rejected")
+    // A tool with no rule must not wait for a human either.
+    await expect(Approvals.request({ sessionId: "dsh-approval", toolName: "edit" })).resolves.toBe("rejected")
+    expect(await listPending(directory)).toHaveLength(0)
+    Approvals.clearPolicy("dsh-approval")
+  }, 60_000)
+
   test("an approval for an unmapped session is cancelled without asking", async () => {
     await expect(Approvals.request({ sessionId: "dsh-unknown", toolName: "bash" })).resolves.toBe("cancelled")
     expect(await listPending(directory)).toHaveLength(0)

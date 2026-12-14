@@ -1241,6 +1241,17 @@
 - 证据：`~/dsh-spikes/e2e/e2e.mjs`；运行日志 `SUMMARY {"passed":12,"total":12}`（根目录 `octo-e2e-run-TFFcWK`）。
 - 状态：已定（2026-12-14）。
 
+### D-087 第六轮 P0-05：Schedule headless permission 映射到 DSH 审批
+
+- 问题：`runBackgroundEntry` 只传 agent/model/timeout，`row.permission` 的冻结 deny 规则没有到达 DSH；无人值守任务可能等待 UI 审批。
+- 结论：
+  - 新增 `Approvals.registerPolicy(dshSessionID, ruleset)`：对定时任务的 DSH 会话，规则集是**权威**的——`allow` → `allowed-once`，`deny`/未命中 → `rejected`，**不进入产品 UI 等待**；运行结束清除策略。
+  - `runBackgroundEntry` 接收 `permission`，创建会话后注册、finally 清除；`schedule/worker` 传入 `row.permission`。
+  - 无法映射的语义（例如 DSH preset 自带工具的差异）继续记录在 R-53；未显式 allow 的一律 fail closed。
+- 测试：`approval.test.ts`（allow/deny/未命中，且 `Permission.list()` 为空）；定时任务集成测试仍通过；`test/runtime` 161 用例 0 fail（584 断言）。
+- 证据：`packages/opencode/src/runtime/{approval,entry}.ts`；`packages/opencode/src/schedule/worker.ts`。
+- 状态：已定（2026-12-14）。
+
 ---
 
 ## 待决策

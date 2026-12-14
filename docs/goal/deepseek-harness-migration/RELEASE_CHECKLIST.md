@@ -138,5 +138,5 @@ submit 控制面判定 + 会话级串行锁、长程任务启动自恢复 + 真�
 | UI E2E（隔离环境、真实 Electron、打包资源 + 真实模型） | **12/12 PASS**：启动、隔离工作区、server 连接、DSH 会话创建/列出/打开、composer、真实回答渲染、不重复、刷新保留 | `~/dsh-spikes/e2e/e2e.mjs`；D-086 |
 | 分块回归（私有 bun） | **43 块 / 3,429 用例 / 135 失败，无新增确定性失败** | `~/dsh-spikes/phase9f`：runtime 168/0、server 257/12（基线 12）、mcp 8（基线 8）、memory 1（基线 1）、plugin 3（基线 3）；config 多出 1 条 31s 超时，单独复跑通过；file/format 较基线修复 |
 
-**仍未完成（不得宣布最终交付）**：P0-03 的 DSH preset 内置工具差异 / headless permission 映射（R-53）、P1-05 多 Workspace 真实 DSH E2E、P1-06 Session CRUD 能力矩阵（R-52）、P1-10 8h RSS 复测（R-56）、R-56 的 8h RSS 复测。UI E2E（选择模型 → 输入 → 真实回答）已通过。
+**仍未完成（不得宣布最终交付）**：P0-03/P1-07 的 DSH preset 内置工具差异（R-53）、P1-05 多 Workspace 真实 DSH E2E、P1-06 Session CRUD 能力矩阵（R-52）、P1-10 的 8h RSS 复测（R-56）。UI E2E（选择模型 → 输入 → 真实回答）已通过。
 

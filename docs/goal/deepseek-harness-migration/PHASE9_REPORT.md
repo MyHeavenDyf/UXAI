@@ -294,7 +294,7 @@ SOAK {"minutes":480,"turns":74049,"failures":0,"restarts":493,"peakRssKb":130652
 | P0-02 stage/verify 未接入构建链 | **已整改**（D-081） | `prebuild`（`OCTO_REQUIRE_RUNTIME_RESOURCES=1`）、`package*`、`release.ts` 均执行 stage/verify；版本固定 `0.2.2-rc.5`、arch 校验、Node `realpath`、asar 排除 runtime 资源；`verify-runtime-resources: ok` |
 | P0-03 Model Bridge 未传 Session ID | **已整改**（D-082） | 插件转发 `options.sessionId`；真实 provider 集成：design 请求含「你是一位资深设计师…」，insight 请求含「你是专业的用户研究分析师…」且不含 design 人格 |
 | P0-04 Verification 可绕过/自报 | **已整改**（D-083） | 默认每步 verify；sideEffect 禁止 `verify:false`；通过 verdict 必须有 command+exit0 / detail / evidence；反例测试齐全 |
-| P0-05 Schedule headless Permission | **部分整改**（R-53） | `user-question/ask` 已接入产品 Question dock（D-080）；`row.permission` headless deny 仍未映射到 DSH，使用 DSH approval 预设 + 产品审批 UI |
+| P0-05 Schedule headless Permission | **已整改**（D-080/D-087） | `user-question/ask` 接入产品 Question dock；`row.permission` 冻结规则成为定时任务的权威策略（allow→allowed-once，其余→rejected，不等 UI），运行后清除 |
 
 ### 13.2 P1
 
@@ -306,7 +306,7 @@ SOAK {"minutes":480,"turns":74049,"failures":0,"restarts":493,"peakRssKb":130652
 | P1-04 Receipt 崩溃窗口 | **已整改（有明确语义）**（D-085） | 入队前占位；pending 返回 `idempotency/pending` 不重复入队；明确不是 exactly-once |
 | P1-05 多 Workspace 真实 E2E | **未做** | 双 Workspace 隔离已有单测（不同 pid / 目录路由），缺真实 DSH 双工作区 E2E |
 | P1-06 Session CRUD | **未做**（R-52） | 仍 501 |
-| P1-07 Persona ≠ Preset | **已记录**（R-53） | Persona/上下文已等价注入；DSH preset 内置工具差异仍未对齐 |
+| P1-07 Persona ≠ Preset | **已记录**（R-53） | Persona/上下文与 headless 权限已等价处理；DSH preset 内置工具差异仍未逐项对齐 |
 | P1-08 Node 软链 / 重复打包 | **已整改**（D-081） | `realpathSync`；asar 排除；`extraResources` 单一来源 |
 | P1-09 当前 HEAD 回归 | **已完成** | 见 13.3 |
 | P1-10 8h RSS | **未复测**（R-56） | 已登记；需关闭 fetch-debug 后复测 |
