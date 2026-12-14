@@ -18,6 +18,9 @@ export const Info = Schema.Struct({
   extraction_interval_seconds: Schema.optional(PositiveInt).annotate({
     description: "Minimum interval between extractions per session (default: 5)",
   }),
+  batch_tokens: Schema.optional(PositiveInt).annotate({
+    description: "Token budget (4 chars/token estimate) for one extraction batch input (default: 4000)",
+  }),
 }).pipe(withStatics((s) => ({ zod: zod(s) })))
 
 export type Info = Schema.Schema.Type<typeof Info>

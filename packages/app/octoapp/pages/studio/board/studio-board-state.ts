@@ -4,6 +4,7 @@ import {
   BOARD_MAX_ZOOM,
   boardEdgeError,
   boardDraftReferences,
+  boardFrameSourceCount,
   boardReferenceActive,
   type BoardCard,
   type BoardReference,
@@ -152,6 +153,28 @@ export function boardReferences(document: BoardDocument, targetID: string, resul
     return image?.remoteUrl ?? image?.url
   })
 }
+export function boardConnectionRole(document: BoardDocument, id: string): "reference" | "firstFrame" | "lastFrame" {
+  const target = document.cards.find((card) => card.id === id)
+  if (target?.kind !== "video" || target.draft.settings.videoInputMode === "multi-reference") return "reference"
+  // First-last-frame video: fill the first free slot so a second upstream connection lands
+  // on the last frame instead of colliding with the already occupied first frame.
+  return boardFrameSourceCount(document, id, "firstFrame") ? "lastFrame" : "firstFrame"
+}
+
+export function boardVideoInputReady(card: BoardCard, references: BoardReference[]) {
+  if (card.kind !== "video") return !!card.draft.prompt.trim()
+  const multi = card.draft.settings.videoInputMode === "multi-reference"
+  // First-last-frame mode forbids a last frame without a first frame, matching conversation rules.
+  if (
+    !multi &&
+    references.some((ref) => ref.role === "lastFrame") &&
+    !references.some((ref) => ref.role === "firstFrame")
+  )
+    return false
+  // A video may send without a prompt when it has usable references / frames.
+  return !!card.draft.prompt.trim() || references.length > 0
+}
+
 export function boardConnectionError(
   document: BoardDocument,
   results: BoardResults,

@@ -1,5 +1,11 @@
 import { BoardSubmission } from "@opencode-ai/core/studio-board"
-import { BoardError, getBoard, saveBoard, boardCovers } from "@/studio/studio-board-service"
+import {
+  BoardError,
+  getBoard,
+  importBoardGeneration,
+  saveBoard,
+  boardCovers,
+} from "@/studio/studio-board-service"
 import { Hono } from "hono"
 import { describeRoute, resolver, validator } from "hono-openapi"
 import { streamSSE } from "hono/streaming"
@@ -238,6 +244,40 @@ export const StudioRoutes = lazy(() =>
           .then(() =>
             c.json(saveBoard(c.req.param("sessionID"), c.req.valid("json").revision, c.req.valid("json").document)),
           )
+          .catch((error: unknown) => {
+            if (error instanceof BoardError)
+              return c.json({ name: "StudioBoardError", data: { message: error.message } }, error.status)
+            if (error instanceof z.ZodError)
+              return c.json({ name: "StudioBoardError", data: { message: "画板数据格式无效" } }, 400)
+            throw error
+          })
+      },
+    )
+    .post(
+      "/sessions/:sessionID/board/imports",
+      describeRoute({
+        operationId: "studio.board.import",
+        parameters: [{ in: "path", name: "sessionID", required: true, schema: { type: "string", pattern: "^ses.*" } }],
+        responses: {
+          200: {
+            description: "Studio board with the imported generation attached",
+            content: { "application/json": { schema: resolver(z.unknown()) } },
+          },
+        },
+      }),
+      validator(
+        "json",
+        z.object({
+          revision: z.number().int().nonnegative(),
+          cardID: z.string().min(1),
+          submissionID: z.string().min(1),
+          generationID: z.string().min(1),
+          mediaID: z.string().min(1),
+        }),
+      ),
+      (c) => {
+        return Promise.resolve()
+          .then(() => c.json(importBoardGeneration(c.req.param("sessionID"), c.req.valid("json"))))
           .catch((error: unknown) => {
             if (error instanceof BoardError)
               return c.json({ name: "StudioBoardError", data: { message: error.message } }, error.status)

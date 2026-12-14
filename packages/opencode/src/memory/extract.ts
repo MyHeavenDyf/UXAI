@@ -8,8 +8,11 @@ import { Session } from "@/session/session"
 import { Agent } from "@/agent/agent"
 import { Provider } from "@/provider/provider"
 import { ProviderID, ModelID } from "@/provider/schema"
+import * as Log from "@opencode-ai/core/util/log"
 import * as persist from "./persist"
 import { MemoryDebug } from "./debug"
+
+const log = Log.create({ service: "memory.extract" })
 
 // 提取结果:LLM 输出的结构化操作 + 程序校验过滤后的可执行操作
 export interface ExtractResult {
@@ -22,10 +25,16 @@ export interface ExtractResult {
   outcome?: string
 }
 
-// 提取 LLM 调用硬超时:挂起的模型流会永久占用 worker 并发槽(资源耗尽),
-// 超时归入 model-error 终态(游标保留,等待下次 idle 重试)。
-// 测试经 input.timeoutMs 注入短值,走同一条代码路径。
-const LLM_TIMEOUT_MS = 120_000
+// 提取 LLM 调用超时策略(session 主对话无任何超时,这里只做两道看门狗):
+// 1) 空闲超时:模型流超过 IDLE_TIMEOUT_MS 无任何事件(reasoning delta 等也算
+//    活跃信号,看门狗挂在过滤前的原始事件流上)→ 判定挂起,快速失败——
+//    挂起的流会永久占用 worker 并发槽,必须能退出
+// 2) 总时长上限:防「每隔很久吐一个字」类病态慢滴流无限占槽;慢但持续
+//    输出的流不受影响(旧 120s 总时长超时会砍断慢模型的正常流)
+// 两者都归入 model-error 终态(游标保留,等待下次 idle 重试)。
+// 测试经 input.timeoutMs 注入短的总时长,走同一条代码路径。
+const IDLE_TIMEOUT_MS = 120_000
+const TOTAL_TIMEOUT_MS = 600_000
 
 // ---------------------------------------------------------------------------
 // 分批提取预算(独立于注入预算):控制单次提取 LLM 输入的上限,
@@ -36,8 +45,10 @@ const BATCH_MAX_MESSAGES = 40
 // 首次回填(无 Cursor 的历史 Session)消息上限:只处理最近的 N 条,
 // 更早的历史不再回填——避免巨量旧会话一次性涌入
 const BACKFILL_MAX_MESSAGES = 100
-// 每批 Token 估算上限(4 chars/token):超过即在本条前截断
-const BATCH_TOKEN_BUDGET = 8_000
+// 每批 Token 估算上限(4 chars/token):超过即在本条前截断。
+// 默认 4000:中文在常见 tokenizer 下 ≈ 1 字/token,8000 估算意味着
+// 20k+ 真实 prefill token,慢模型单次提取过慢;可通过 memory.batch_tokens 调大
+const BATCH_TOKEN_BUDGET = 4_000
 
 type Batch = { messages: MessageV2.WithParts[]; truncated: boolean; skipped: number }
 
@@ -45,7 +56,11 @@ type Batch = { messages: MessageV2.WithParts[]; truncated: boolean; skipped: num
 // - 首 提(cursor 无)时先按 BACKFILL_MAX_MESSAGES 截断(只取最近)
 // - 再按 BATCH_MAX_MESSAGES 与 Token 预算切批
 // 返回本批消息 + 是否还有剩余(供游标推进语义:批内推进,余量下次 idle 续提)
-function takeBatch(newMessages: MessageV2.WithParts[], isFirstBackfill: boolean): Batch {
+function takeBatch(
+  newMessages: MessageV2.WithParts[],
+  isFirstBackfill: boolean,
+  tokenBudget: number,
+): Batch {
   let pool = newMessages
   let skipped = 0
   if (isFirstBackfill && newMessages.length > BACKFILL_MAX_MESSAGES) {
@@ -59,7 +74,7 @@ function takeBatch(newMessages: MessageV2.WithParts[], isFirstBackfill: boolean)
     const msgTokens = m.parts
       .filter((p) => p.type === "text")
       .reduce((sum, p) => sum + (p.type === "text" ? Token.estimate(p.text) : 0), 0)
-    if (tokens + msgTokens > BATCH_TOKEN_BUDGET && picked.length > 0) break
+    if (tokens + msgTokens > tokenBudget && picked.length > 0) break
     picked.push(m)
     tokens += msgTokens
   }
@@ -185,8 +200,10 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   llm: LLM.Interface
   sessions: Session.Interface
   memoryModel?: string
-  /** 测试注入:LLM 调用超时(ms),默认 120s */
+  /** 测试注入:LLM 调用总时长超时(ms);默认 10min,另有 120s 空闲看门狗 */
   timeoutMs?: number
+  /** 单批 Token 估算上限(4 chars/token);缺省 BATCH_TOKEN_BUDGET(4000),可经 memory.batch_tokens 配置 */
+  batchTokens?: number
   /** 提交守卫(同步,LLM 完成后立即):env 硬关/实例销毁 即时拦截 */
   commitGuard?: () => boolean
   /** 持久化临界区守卫(锁内同步调用):返回 false 整批拒绝 */
@@ -220,7 +237,7 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   // 每次 idle 重读全部历史 → 永远无法完成(死循环)。
   // 策略:每次 idle 处理一个批次;下一批等下次 idle/trailing 自然续提。
   // ---------------------------------------------------------------------------
-  const batch = takeBatch(newMessages, cursor === undefined)
+  const batch = takeBatch(newMessages, cursor === undefined, input.batchTokens ?? BATCH_TOKEN_BUDGET)
 
   // 解析提取 agent
   const ag = yield* input.agent.get("memory")
@@ -259,6 +276,9 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   const lastMsg = batch.messages[batch.messages.length - 1]
 
   // 终态埋点辅助:不抛错、不改变流程,任何失败只 warn
+  // LLM 输入尺寸统计:输入组装完成后填充,自动注入此后所有 report dump
+  // (model-error 时可直接看到发给提取模型的上下文到底多大)
+  let contextStats: Record<string, unknown> | undefined
   const report = (outcome: string, cursorState: string, detail: Record<string, unknown>) =>
     MemoryDebug.dumpExtract({
       sessionID: input.sessionID,
@@ -266,7 +286,12 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
       scope: input.scopeID,
       outcome,
       cursor: cursorState,
-      detail: { newMessages: newMessages.length, textMessages: textOnly.length, ...detail },
+      detail: {
+        newMessages: newMessages.length,
+        textMessages: textOnly.length,
+        ...(contextStats ? { context: contextStats } : {}),
+        ...detail,
+      },
     }).pipe(
       Effect.catchDefect(() => Effect.void),
       Effect.catch(() => Effect.void),
@@ -360,8 +385,28 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   }
   const messages2: ModelMessage[] = [...modelMsgs, instructionMessage]
 
-  // LLM 调用(与 title() 同款:无工具、无子会话),硬超时防挂起流占用并发槽;
-  // 超时/失败 → 游标保留,终态 model-error
+  // LLM 输入尺寸统计(注入后续 dump 与失败日志):system = agent prompt(memory.txt),
+  // input = messages2(批次正文 + 项目/个人已有记忆摘要 + 来源清单 + 提取指令)。
+  // token 为 4 chars/token 估算口径(与批次预算同口径);中文实际 ≈ 1 字/token,
+  // qwen 类 tokenizer 下真实 token 数约为估算值的 2-3 倍。
+  const inputText = messages2
+    .map((m) =>
+      typeof m.content === "string" ? m.content : m.content.flatMap((p) => (p.type === "text" ? [p.text] : [])).join(""),
+    )
+    .join("\n")
+  contextStats = {
+    messageCount: messages2.length,
+    batchMessages: batch.messages.length,
+    systemChars: ag.prompt?.length ?? 0,
+    inputChars: inputText.length,
+    inputTokensEstimate: Token.estimate(inputText),
+    digestChars: { project: existing?.length ?? 0, personal: existingPersonal?.length ?? 0 },
+  }
+
+  // LLM 调用(与 title() 同款:无工具、无子会话);两道看门狗(空闲 + 总时长,
+  // 见文件头常量注释)。超时/失败 → 游标保留,终态 model-error。失败详情
+  // (底层 API 的 400/404 具体报错,或哪道看门狗触发)带进日志与 dump。
+  let streamError: string | undefined
   const text = yield* Effect.gen(function* () {
     return yield* input.llm
       .stream({
@@ -383,18 +428,44 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
         retries: 1,
       })
       .pipe(
+        // 空闲看门狗(过滤前:reasoning delta 等任何事件都算活跃,只有真挂起才触发)
+        Stream.timeoutOrElse({
+          duration: IDLE_TIMEOUT_MS,
+          orElse: () =>
+            Stream.fail(
+              new Error(
+                `idle-timeout: ${IDLE_TIMEOUT_MS / 1000}s 内无任何模型流事件(疑似挂起,快速失败释放并发槽)`,
+              ),
+            ),
+        }),
         Stream.filter((e): e is Extract<LLM.Event, { type: "text-delta" }> => e.type === "text-delta"),
         Stream.map((e) => e.text),
         Stream.mkString,
       )
   }).pipe(
-    // 挂起的模型流按超时中断(fiber interruption 传播到底层 fetch)
-    Effect.timeout(input.timeoutMs ?? LLM_TIMEOUT_MS),
-    Effect.catchDefect(() => Effect.succeed(null)),
-    Effect.catch(() => Effect.succeed(null)),
+    // 总时长兜底(fiber interruption 传播到底层 fetch):慢但持续输出的流靠
+    // 空闲看门狗兜住,不会撞这里;只有病态慢滴流才会
+    Effect.timeout(input.timeoutMs ?? TOTAL_TIMEOUT_MS),
+    Effect.catchDefect((d) => {
+      streamError = d instanceof Error ? `${d.name}: ${d.message}` : String(d)
+      return Effect.succeed(null)
+    }),
+    Effect.catch((e) => {
+      streamError = e instanceof Error ? `${e.name}: ${e.message}` : String(e)
+      return Effect.succeed(null)
+    }),
   )
   if (text === null) {
-    yield* report("model-error", "kept(游标未推进,等待下次重试)", { reason: "LLM 调用失败或超时(120s)" })
+    log.warn("memory extraction llm failed", {
+      sessionID: input.sessionID,
+      model: mdlName,
+      error: streamError,
+      ...(contextStats ?? {}),
+    })
+    yield* report("model-error", "kept(游标未推进,等待下次重试)", {
+      reason: `LLM 调用失败或超时(空闲 ${IDLE_TIMEOUT_MS / 1000}s / 总时长 ${TOTAL_TIMEOUT_MS / 60_000}min)`,
+      error: streamError,
+    })
     return { parsed: 0, applied: 0, outcome: "model-error", error: "model" } as ExtractResult
   }
 

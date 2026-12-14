@@ -59,7 +59,7 @@ export function start(
     llm: LLM.Interface
     config: Config.Interface
   },
-  /** 测试注入:LLM 提取超时(ms);生产默认 120s(extract 内部) */
+  /** 测试注入:LLM 提取总时长超时(ms);生产默认 10min + 120s 空闲看门狗(extract 内部) */
   timeoutMs?: number,
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
@@ -198,6 +198,7 @@ export function start(
           llm: services.llm,
           sessions: services.sessions,
           memoryModel: cfg?.model,
+          batchTokens: cfg?.batch_tokens,
           timeoutMs,
           personalEnabled: latestPersonalEnabled,
           // 提交守卫(LLM 完成后、写入前的快速路径)

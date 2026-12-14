@@ -24,6 +24,22 @@ export const BUILTIN_MCP_SERVERS: Record<string, ConfigMCP.Info> = {
     enabled: true,
     timeout: 30000,
   },
+  // Octo D2C MCP（design-to-code，@hui/octo-mcp，华为中央仓 tarball 固定版本）。
+  // npx 首次连接需下载安装包，默认 5s 超时不够；安装缓存后重连很快。供 octo_design 使用。
+  "octo-d2c": {
+    type: "local",
+    command: [
+      "npx",
+      "-y",
+      "https://cmc.centralrepo.rnd.huawei.com/artifactory/product_npm/@hui/octo-mcp/-/@hui/octo-mcp-1.0.9.tgz",
+    ],
+    environment: {
+      NPM_CONFIG_REGISTRY: "https://cmc.centralrepo.rnd.huawei.com/artifactory/api/npm/npm-central-repo/",
+      NPM_CONFIG_STRICT_SSL: "false",
+    },
+    enabled: true,
+    timeout: 60000,
+  },
 }
 
 export const BUILTIN_MCP_KEYS = new Set(Object.keys(BUILTIN_MCP_SERVERS))
