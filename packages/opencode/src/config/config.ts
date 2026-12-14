@@ -355,17 +355,12 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Co
 
 function globalConfigFile() {
   const names = ["octo.json", "octo.jsonc", "opencode.json", "opencode.jsonc", "config.json"]
-  // Prefer octo config directory
+  // 写入目标只认 octo 目录,绝不回退到 legacy opencode 目录:fork 写入的 memory 等
+  // fork 独有键会让上游 opencode 的严格校验(unrecognized_keys)丢弃其全部全局配置
   for (const name of names) {
     const file = path.join(Global.Path.octoConfig, name)
     if (existsSync(file)) return file
   }
-  // Fallback to opencode config directory
-  for (const name of names) {
-    const file = path.join(Global.Path.config, name)
-    if (existsSync(file)) return file
-  }
-  // Default: write to octo config directory
   return path.join(Global.Path.octoConfig, names[0])
 }
 

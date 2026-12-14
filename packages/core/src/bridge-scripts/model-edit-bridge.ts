@@ -349,7 +349,7 @@ function me_runBridge() {
       if (oldEl) {
         var template = document.createElement('div'); template.innerHTML = d.html;
         var newEl = template.firstElementChild;
-        if (newEl) { newEl.setAttribute('data-od-id', d.elementId); if (d.attrs) { for (var k in d.attrs) { if (d.attrs[k]) newEl.setAttribute(k, d.attrs[k]); } } oldEl.parentNode.replaceChild(newEl, oldEl); }
+        if (newEl) { newEl.setAttribute('data-od-id', d.elementId); if (d.attrs) { for (var k in d.attrs) { if (d.attrs[k]) newEl.setAttribute(k, d.attrs[k]); } } oldEl.parentNode.replaceChild(newEl, oldEl); me_dynTakeRecords(); }
       } else me_forwardToNestedIframes(d);
       return;
     }
@@ -370,6 +370,85 @@ function me_runBridge() {
   if (typeof MutationObserver !== 'undefined' && document.body) {
     me_observer = new MutationObserver(function() { me_injectNestedIframes(); });
     me_observer.observe(document.body, { childList: true, subtree: true });
+  }
+
+  // ===== 静态页面判定（仅顶层文档；写回快照只覆盖顶层文档，嵌套 iframe 不上报） =====
+  // direct 模式（快照写回 HTML）只对"DOM ≈ 源文件"的静态页面成立。此处全时监测脚本发起的
+  // 结构性 DOM 变更（childList 增删节点 / characterData），判定页面是否由 JS 动态渲染：
+  //   - load 后 3 秒内无脚本变更 → 上报 { dynamic: false }（静态初始判定），observer 继续保留
+  //   - 之后任何时刻（含用户交互触发，如点击按钮后 JS 插入内容）出现脚本结构性变更 → 立即上报
+  //     { dynamic: true }（粘性，本页面实例内不再翻转；reload 后重测）
+  // 排除项：
+  //   - 纯属性变更不监听（bridge 的实时预览/高亮/滚动恢复全走属性）
+  //   - 带 data-od- 前缀属性的注入节点（各 bridge 的 script/style/pin/iframe 标记，L1 marker 过滤）
+  //   - readyState === 'loading'（parser 阶段）投递的 records——HTML parser 追加节点不算脚本行为
+  //   - bridge 自身"原地结构变更"（od:replace-element / 旧 edit bridge 的 od:edit-text /
+  //     comment pin 等）在操作后调用 window.__odTakeDynamicRecords 丢弃自己的 records（L2 drain）
+  var me_dynObserver = null;
+  var me_dynDynamic = false;
+  var me_dynVerdictSent = false;
+  function me_dynReport(dynamic) {
+    try { window.parent.postMessage({ type: 'od:page-dynamic', dynamic: dynamic }, '*'); } catch (e) {}
+  }
+  function me_dynHasBridgeMark(node) {
+    var attrs = node.attributes;
+    if (!attrs) return true;
+    for (var i = 0; i < attrs.length; i++) {
+      if (attrs[i].name.indexOf('data-od-') === 0) return true;
+    }
+    return false;
+  }
+  function me_dynInBridgeSubtree(node) {
+    var el = node && node.parentElement;
+    while (el && el !== document.documentElement) {
+      if (me_dynHasBridgeMark(el)) return true;
+      el = el.parentElement;
+    }
+    return false;
+  }
+  function me_dynTakeRecords() {
+    if (me_dynObserver) { try { me_dynObserver.takeRecords(); } catch (e) {} }
+  }
+  function me_dynCheck(mutations) {
+    if (me_dynDynamic) return;
+    if (document.readyState === 'loading') return; // parser 追加的节点不算脚本行为
+    for (var i = 0; i < mutations.length; i++) {
+      var m = mutations[i];
+      if (m.type === 'characterData') {
+        if (!me_dynInBridgeSubtree(m.target)) { me_dynDynamic = true; break; }
+        continue;
+      }
+      if (m.type !== 'childList') continue;
+      var j, n, hit = false;
+      for (j = 0; j < m.addedNodes.length; j++) {
+        n = m.addedNodes[j];
+        if (n.nodeType === 1) { if (!me_dynHasBridgeMark(n)) { hit = true; break; } }
+        else if (n.nodeType === 3 || n.nodeType === 4) { hit = true; break; }
+      }
+      if (!hit) {
+        for (j = 0; j < m.removedNodes.length; j++) {
+          n = m.removedNodes[j];
+          if (n.nodeType === 1) { if (!me_dynHasBridgeMark(n)) { hit = true; break; } }
+          else if (n.nodeType === 3 || n.nodeType === 4) { hit = true; break; }
+        }
+      }
+      if (hit) { me_dynDynamic = true; break; }
+    }
+    if (me_dynDynamic) me_dynReport(true);
+  }
+  if (me_depth === 0 && typeof MutationObserver !== 'undefined' && document.documentElement) {
+    me_dynObserver = new MutationObserver(me_dynCheck);
+    me_dynObserver.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    // L2 共享防护：供其它 bridge 在自身"原地结构变更"后丢弃 records（可选链，检测未注入时无害）
+    try { window.__odTakeDynamicRecords = me_dynTakeRecords; } catch (e) {}
+    function me_dynVerdict() {
+      if (!me_dynDynamic && !me_dynVerdictSent) {
+        me_dynVerdictSent = true;
+        me_dynReport(false);
+      }
+    }
+    if (document.readyState === 'complete') setTimeout(me_dynVerdict, 3000);
+    else window.addEventListener('load', function() { setTimeout(me_dynVerdict, 3000); });
   }
 }
 

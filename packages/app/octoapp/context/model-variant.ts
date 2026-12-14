@@ -45,6 +45,46 @@ export function getModelVariantPreference(model: string | undefined, previous: s
   return model ?? previous ?? legacy ?? "none"
 }
 
+export function getSessionVariantPreference(input: {
+  model: AgentModel | undefined
+  state?: {
+    variant?: string | null
+    variantByModel?: Record<string, string>
+    model?: AgentModel & { variant?: string }
+  }
+  fallback?: string
+}) {
+  const key = input.model ? `${input.model.providerID}/${input.model.modelID}` : undefined
+  const remembered = key ? input.state?.variantByModel?.[key] : undefined
+  if (remembered !== undefined) return remembered
+  if (input.state?.variant !== undefined) return input.state.variant ?? "none"
+  if (input.state?.model?.variant !== undefined) return input.state.model.variant
+  return input.fallback ?? "none"
+}
+
+export function getSessionVariantMemory(
+  state:
+    | {
+        model?: AgentModel & { variant?: string }
+        variant?: string | null
+        variantByModel?: Record<string, string>
+      }
+    | undefined,
+) {
+  const memory = { ...state?.variantByModel }
+  if (!state?.model || state.variantByModel !== undefined) return memory
+  const key = `${state.model.providerID}/${state.model.modelID}`
+  const variant = state.variant === undefined ? state.model.variant : (state.variant ?? "none")
+  return variant === undefined ? memory : { ...memory, [key]: variant }
+}
+
+export function getSessionVariantSnapshot(state: Parameters<typeof getSessionVariantMemory>[0], fallback: string) {
+  return {
+    variant: state?.variant === undefined ? fallback : (state.variant ?? "none"),
+    variantByModel: getSessionVariantMemory(state),
+  }
+}
+
 export function getLegacyModelVariant(input: {
   modelPreference?: string
   previousPreference?: string

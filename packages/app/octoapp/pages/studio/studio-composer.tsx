@@ -8,6 +8,7 @@ import { tracker } from "@/utils/tracker"
 import { STUDIO_ASPECT_RATIOS, STUDIO_CAPABILITIES, STUDIO_STYLE_MODELS, capabilityLabel, isSeedreamStyleModel, styleModelLabel } from "./data"
 import { getDefaultDimensions, getStudioImageAreaLimits, getStudioImageDimensionRange, isStudioCustomSizeValid, STUDIO_VIDEO_ASPECT_RATIOS, STUDIO_VIDEO_INPUT_MODES, STUDIO_VIDEO_MODES, SUPPORTED_STUDIO_CAPABILITIES, workspaceModeForCapability, type StudioVideoDuration, type StudioVideoFrameSlot, type StudioVideoInputMode, type StudioVideoMode, type StudioVideoQualityMode } from "./studio-shared"
 import { MaterialMenu, type MaterialWordBook } from "./MaterialMenu"
+import { appendTagToPrompt, removeTagFromPrompt } from "./material-tags"
 import { StudioStyleTemplateMenu, type StudioStyleTemplateListInput, type StudioStyleTemplateListItem, type StudioStyleTemplateListResult } from "./studio-style-template-menu"
 import {
   STUDIO_STYLE_TEMPLATE_DESCRIPTION_FIELDS,
@@ -1690,6 +1691,7 @@ export function StudioComposer(props: {
                       classList={{ active: props.openMenu === "settings" }}
                       onClick={() => { tracker.interaction({ module: "studio", name: "toolbar-settings-open" }); props.onOpenMenu("settings") }}
                     >
+                      <img src="/studio/IconParameter.svg" alt="" class="studio-composer-toolbar-more-item-icon" />
                       <span>视频设置</span>
                     </button>
                   </Show>
@@ -1704,6 +1706,7 @@ export function StudioComposer(props: {
                         disabled={isBusy()}
                         onClick={toggleVideoGenerateAudio}
                       >
+                        <img src="/studio/IconAudio.svg" alt="" class="studio-composer-toolbar-more-item-icon" />
                         <span class="studio-composer-audio-label">音频生成</span>
                         <Show when={props.videoGenerateAudio}>
                           <span
@@ -1788,7 +1791,16 @@ export function StudioComposer(props: {
           </Show>
           <Show when={isImageGeneration() && props.openMenu === "material" && props.wordBook}>
             <div class="studio-composer-dropdown-anchor" ref={(el) => anchorRefs.set("material", el)}>
-              <MaterialMenu wordBook={props.wordBook!} onSelectTag={(tag) => props.onPrompt(props.prompt ? props.prompt + "，" + tag : tag)} />
+              <MaterialMenu
+                wordBook={props.wordBook!}
+                onSelectTag={(tag, remove) => {
+                  if (remove) {
+                    props.onPrompt(removeTagFromPrompt(props.prompt, tag))
+                    return
+                  }
+                  props.onPrompt(appendTagToPrompt(props.prompt, tag))
+                }}
+              />
             </div>
           </Show>
           <Show when={isVideoGeneration() && props.openMenu === "settings"}>
@@ -2558,33 +2570,6 @@ export function ImageSettings(props: {
       // 都不合法，不处理
     }
     // 都合法，不处理
-  }
-
-  function clampJimengSize(field: "w" | "h") {
-    let w = width(), h = height()
-    if (!w || !h) return
-    // Clamp area
-    const area = w * h
-    if (area < areaLimits()!.min) {
-      const scale = Math.sqrt(areaLimits()!.min / area)
-      w = Math.round(w * scale)
-      h = Math.round(h * scale)
-    } else if (area > areaLimits()!.max) {
-      const scale = Math.sqrt(areaLimits()!.max / area)
-      w = Math.round(w * scale)
-      h = Math.round(h * scale)
-    }
-    // Clamp ratio
-    const ratio = w / h
-    if (ratio < 1 / 16) {
-      w = Math.round(h / 16)
-    } else if (ratio > 16) {
-      h = Math.round(w / 16)
-    }
-    setWidth(w)
-    setHeight(h)
-    props.onCustomWidth(w)
-    props.onCustomHeight(h)
   }
 
   function selectRatio(r: StudioAspectRatio) {

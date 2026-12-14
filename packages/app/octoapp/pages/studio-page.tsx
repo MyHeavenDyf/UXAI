@@ -154,6 +154,7 @@ import { promptMetadata, recommendationActivity, recommendationMessagesCurrent }
 import { createRecommendationSettings, type RecommendationImageSettings } from "./studio/studio-recommendation-settings"
 import { createRecommendationMode, createRecommendationSwitch } from "./studio/studio-recommendation-mode"
 import { createStudioDraftCapture, restoreStudioDraft } from "./studio/studio-draft-restore"
+import { studioImageDataSizeError, studioImageExtensionError, studioImageFileError, studioImageDimensionError } from "./studio/studio-upload-validation"
 import { createPromptRecommendation } from "./studio/studio-prompt-recommendation"
 import { createExpansionReview, generateExpansion, type ExpansionReviews } from "./studio/studio-prompt-expansion-review"
 import { createStudioSessionData, isStudioSnapshotCancelled } from "./studio/studio-session-data"
@@ -2743,22 +2744,21 @@ function StudioPageContent() {
       return
     }
     const isJimeng = imageTool() === "jimeng"
-    const allowedExts = isJimeng ? ["png", "jpg", "jpeg"] : (ALLOWED_IMAGE_EXTENSIONS as readonly string[])
-    const ext = studioImageExtension(asset.mime)
-    if (!allowedExts.includes(ext)) {
-      showFloatingNotice("info", `上传失败：${isJimeng ? "仅支持 .png、.jpg、.jpeg 格式文件。" : "仅支持 .png、.jpg、.jpeg、.webp 格式文件。"}`)
+    const extensionError = studioImageExtensionError(asset.mime, { jimeng: isJimeng })
+    if (extensionError) {
+      showFloatingNotice("info", extensionError)
       return
     }
-    const maxSize = isJimeng ? 15 * 1024 * 1024 : 8 * 1024 * 1024
-    const maxSizeLabel = isJimeng ? "15MB" : "8MB"
-    if (dataUrlByteSize(asset.dataUrl) > maxSize) {
-      showFloatingNotice("info", `上传失败：图片文件大小不能超过 ${maxSizeLabel}。`)
+    const sizeError = studioImageDataSizeError(dataUrlByteSize(asset.dataUrl), { jimeng: isJimeng })
+    if (sizeError) {
+      showFloatingNotice("info", sizeError)
       return
     }
     const dimensions = await readStudioAssetDimensions(asset)
     if (!canRestore()) return
-    if (dimensions.width > 7500 || dimensions.height > 7500) {
-      showFloatingNotice("info", "上传失败：图片最大尺寸不能超过 7500px。")
+    const dimensionError = studioImageDimensionError(dimensions.width, dimensions.height)
+    if (dimensionError) {
+      showFloatingNotice("info", dimensionError)
       return
     }
     tracker.interaction({ module: "studio", name: "add-attachment", extend: JSON.stringify({ count: 1 }) })
@@ -2795,7 +2795,7 @@ function StudioPageContent() {
     const images = [...assets(), ...items]
     const error = images.length > 3 ? "最多上传 3 张参考图。"
       : images.some((asset) => !/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(asset.dataUrl)) ? "参考图需要是本地 PNG、JPEG 或 WebP 图片。"
-      : images.some((asset) => dataUrlByteSize(asset.dataUrl) > 10 * 1024 * 1024) ? "单张参考图不能超过 10MiB。"
+      : images.some((asset) => dataUrlByteSize(asset.dataUrl) > 8 * 1024 * 1024) ? "单张参考图不能超过 8MB。"
       : images.reduce((size, asset) => size + dataUrlByteSize(asset.dataUrl), 0) > 20 * 1024 * 1024 ? "参考图总大小不能超过 20MiB。"
       : undefined
     if (error) {
@@ -2810,8 +2810,9 @@ function StudioPageContent() {
     if (recommendationActive()) {
       const images = files.filter((file) => file.type.startsWith("image/"))
       if (!images.length) return
-      if (images.length + assets().length > 3 || images.some((file) => file.size > 10 * 1024 * 1024)) {
-        showFloatingNotice("info", "最多上传 3 张参考图，单张不能超过 10MiB。")
+      const sizeError = images.map((file) => studioImageFileError(file)).find(Boolean)
+      if (images.length + assets().length > 3 || sizeError) {
+        showFloatingNotice("info", "最多上传 3 张参考图，单张不能超过 8MB。")
         return
       }
       void Promise.all(images.map(readStudioAsset)).then((items) => {
@@ -2826,30 +2827,23 @@ function StudioPageContent() {
     const imageFiles = files.filter((item) => item.type.startsWith("image/"))
     if (!imageFiles.length) return
     const limit = effectiveMaxReferenceImages()
-    const selectedFiles = limit === 1 ? imageFiles.slice(0, 1) : imageFiles.slice(0, Math.max(limit - assets().length, 0))
-    if (!selectedFiles.length) {
+    if (imageFiles.length + assets().length > limit) {
       showFloatingNotice("info", `上传失败：最多上传 ${limit} 张参考图。`)
       return
     }
-    const isJimeng = imageTool() === "jimeng"
-    const allowedExts = isJimeng ? ["png", "jpg", "jpeg"] : (ALLOWED_IMAGE_EXTENSIONS as readonly string[])
-    const invalidExtFile = selectedFiles.find((file) => !allowedExts.includes(file.name.split(".").pop()?.toLowerCase() ?? ""))
-    if (invalidExtFile) {
-      showFloatingNotice("info", `上传失败：${isJimeng ? "仅支持 .png、.jpg、.jpeg 格式文件。" : "仅支持 .png、.jpg、.jpeg、.webp 格式文件。"}`)
+    const jimeng = { jimeng: imageTool() === "jimeng" }
+    const fileError = imageFiles.map((file) => studioImageFileError(file, jimeng)).find(Boolean)
+    if (fileError) {
+      showFloatingNotice("info", fileError)
       return
     }
-    const maxSize = isJimeng ? 15 * 1024 * 1024 : 8 * 1024 * 1024
-    const maxSizeLabel = isJimeng ? "15MB" : "8MB"
-    if (selectedFiles.some((file) => file.size > maxSize)) {
-      showFloatingNotice("info", `上传失败：图片文件大小不能超过 ${maxSizeLabel}。`)
-      return
-    }
-    tracker.interaction({ module: "studio", name: "add-attachment", extend: JSON.stringify({ count: selectedFiles.length }) })
-    Promise.all(selectedFiles.map((file) => readStudioAsset(file).then((asset) => readStudioAssetDimensions(asset).then((dimensions) => ({ asset, dimensions })))))
+    tracker.interaction({ module: "studio", name: "add-attachment", extend: JSON.stringify({ count: imageFiles.length }) })
+    Promise.all(imageFiles.map((file) => readStudioAsset(file).then((asset) => readStudioAssetDimensions(asset).then((dimensions) => ({ asset, dimensions })))))
       .then((items) => {
         if (!canRestore()) return
-        if (items.some((item) => item.dimensions.width > 7500 || item.dimensions.height > 7500)) {
-          showFloatingNotice("info", "上传失败：图片最大尺寸不能超过 7500px。")
+        const dimensionError = items.map((item) => studioImageDimensionError(item.dimensions.width, item.dimensions.height)).find(Boolean)
+        if (dimensionError) {
+          showFloatingNotice("info", dimensionError)
           return
         }
         setAssets((current) => limit === 1 ? [items[0].asset] : [...current, ...items.map((item) => item.asset)].slice(0, limit))
@@ -5032,7 +5026,7 @@ function StudioPageContent() {
         const matched = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(image.dataUrl)
         return matched ? { mime: matched[1], base64: matched[2] } : undefined
       })
-      if (submittedAssets.some((asset) => dataUrlByteSize(asset.dataUrl) > 10 * 1024 * 1024)) { showFloatingNotice("info", "单张参考图不能超过 10MiB。"); return }
+      if (submittedAssets.some((asset) => dataUrlByteSize(asset.dataUrl) > 8 * 1024 * 1024)) { showFloatingNotice("info", "单张参考图不能超过 8MB。"); return }
       if (submittedAssets.reduce((size, asset) => size + dataUrlByteSize(asset.dataUrl), 0) > 20 * 1024 * 1024) { showFloatingNotice("info", "参考图总大小不能超过 20MiB。"); return }
       if (images.some((image) => !image)) { showFloatingNotice("info", "参考图需要是本地 PNG、JPEG 或 WebP 图片。"); return }
       expansionReview.dismiss()
@@ -6194,7 +6188,7 @@ function StudioPageContent() {
         </Show>
       </Show>
       <input ref={fileInputRef!} type="file" accept=".png,.jpg,.jpeg,.webp" multiple class="hidden" onChange={handleFileChange} />
-      <input ref={videoFrameInputRef!} type="file" accept="image/png,image/jpeg" class="hidden" onChange={handleVideoFrameFileChange} />
+      <input ref={videoFrameInputRef!} type="file" accept=".png,.jpg,.jpeg" class="hidden" onChange={handleVideoFrameFileChange} />
       <Show when={videoRiskDialogOpen()}>
         <StudioVideoRiskDialog onCancel={cancelVideoRiskDialog} onConfirm={confirmVideoRiskDialog} />
       </Show>

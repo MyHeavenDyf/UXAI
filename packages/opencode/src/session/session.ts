@@ -517,6 +517,23 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Se
 
 export type Patch = Types.DeepMutable<SyncEvent.Event<typeof Event.Updated>["data"]["info"]>
 
+/**
+ * 活跃 touch 的 patch 载荷:bump time.updated 之外,把非置顶会话的 sort_order
+ * 归零。侧栏「最近」按 (sort_order asc, time_updated desc) 排序,手动拖拽会给
+ * 会话写入 0..N 的具体 sort_order,此后仅 bump time 永远追不上去(比较器先比
+ * sort_order,时间只在 sort_order 并列时才参与)。归零让被 touch 的会话回到
+ * "活跃层"(与 sort_order=0 的会话并列、靠更新的时间取胜),未被 touch 的手动
+ * 排序保持不动;置顶会话的槽位归 pinned 域自管(sort_order -1/0..N + pinned),
+ * 不归零,避免发消息打乱置顶区的手动顺序。服务内 Session.touch 与服务外的
+ * 调用方(run-state 的 onIdle 轮次结束 touch)共用同一语义。
+ */
+export function touchPatch(sessionID: SessionID): Patch {
+  const at = Date.now()
+  return CategoryQuery.getWithCategory(sessionID)?.pinned
+    ? { time: { updated: at } }
+    : { time: { updated: at }, sort_order: 0 }
+}
+
 const db = <T>(fn: (d: Parameters<typeof Database.use>[0] extends (trx: infer D) => any ? D : never) => T) =>
   Effect.sync(() => Database.use(fn))
 
@@ -782,7 +799,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
     const patch = (sessionID: SessionID, info: Patch) => sync.run(Event.Updated, { sessionID, info })
 
     const touch = Effect.fn("Session.touch")(function* (sessionID: SessionID) {
-      yield* patch(sessionID, { time: { updated: Date.now() } })
+      yield* patch(sessionID, touchPatch(sessionID))
     })
 
     const setTitle = Effect.fn("Session.setTitle")(function* (input: { sessionID: SessionID; title: string }) {

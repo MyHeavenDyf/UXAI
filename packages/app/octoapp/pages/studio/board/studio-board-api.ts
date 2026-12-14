@@ -11,6 +11,15 @@ export const boardResponse = z.object({
     .array(z.object({ cardID: z.string(), generationID: z.string(), operationID: z.string().uuid() }))
     .default([]),
 })
+// 资产库置入：服务端把原生成任务的副本登记到当前会话并挂到空白草稿卡片上。
+export const boardImportRequest = z.object({
+  revision: z.number().int().nonnegative(),
+  cardID: z.string().min(1),
+  submissionID: z.string().min(1),
+  generationID: z.string().min(1),
+  mediaID: z.string().min(1),
+})
+export const boardImportResponse = boardResponse.extend({ generationID: z.string() })
 export const boardGenerationRequest = z.object({
   sessionID: z.string().min(1),
   capability: z.enum(["image.generate", "video.generate", "image.upscale", "image.cutout", "image.inpaint", "image.outpaint"]),

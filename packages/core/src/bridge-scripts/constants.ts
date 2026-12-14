@@ -983,6 +983,8 @@ window.addEventListener('message',function(ev){
       }else{
         el.textContent=d.value;
       }
+      // bridge 自身原地结构变更：丢弃静态页面判定 observer 的 records
+      if(window.__odTakeDynamicRecords)window.__odTakeDynamicRecords();
     } else { eb_forwardToNestedIframes(d); }
     return;
   }

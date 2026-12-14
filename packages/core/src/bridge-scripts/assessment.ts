@@ -415,7 +415,8 @@ export const ASSESSMENT_BRIDGE_SCRIPT = `<script data-od-assessment-bridge>(func
 })();</script>`
 
 export function injectAssessmentBridge(doc: string): string {
-  const styleTag = '<style>' + ASSESSMENT_PIN_CSS + '</style>'
+  // data-od- 标记是 cleanBridgeContent 识别的前提，缺失会残留进保存文件
+  const styleTag = '<style data-od-assessment-bridge-style>' + ASSESSMENT_PIN_CSS + '</style>'
   doc = insertAfterOpenTag(doc, "head", styleTag) ?? insertAfterOpenTag(doc, "body", styleTag) ?? doc
 
   return insertBeforeCloseTag(doc, "body", ASSESSMENT_BRIDGE_SCRIPT) ?? doc + ASSESSMENT_BRIDGE_SCRIPT
