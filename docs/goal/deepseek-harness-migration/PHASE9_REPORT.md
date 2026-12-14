@@ -209,3 +209,24 @@ DELEGATION {"preset":"octo_make","subagentCalls":2,
 ```
 
 → 真实模型通过 `subagent` + `agent_preset` 委派成功，子会话挂在父会话下，preset 名册无 `broken`，allowlist 无漂移。**R-44 关闭**。
+
+## 9. 第三轮评审整改（2026-12-14）
+
+评审文档：`docs/review/DeepSeek_Harness_第三轮代码评审结论与修改意见.md`；采纳分析：`docs/review/第三轮评审意见采纳分析.md`。
+
+| 评审项 | 处置 | 证据 |
+|---|---|---|
+| §3.1 P0 DSH 成为默认 Runtime | **已落地**（D-062）：默认 dsh，`OPENCODE_RUNTIME=in-tree` 显式回落；不静默回落；创建/同步 prompt/异步 prompt/abort 全部走 DSH；`x-opencode-runtime` 追踪头 | `test/runtime` mode 单测 + 默认运行时集成 |
+| §2.3 Benchmark 四缺陷 + 场景拆分 | **已修复**：真实 session id 统计 token、失败非零退出、临时目录与凭据清理（0700 + finally 删除）、text/tool/multi-turn 场景、结构化报告 | 复跑：tool 场景 2 次工具调用、toolMs p50 2022 ms |
+| §2.4 读模型游标/并发 | **已修复**：5000/页游标追平、单飞去重、并发上限 4、列表默认后台刷新 | `projection-refresh` 3 项（12k 事件分 3 页、二次只读尾部、并发只跑一次） |
+| §2.5 submit 恢复判定 | **已修复**：按控制面 `agentAvailable` 判定 resume + 会话级串行锁（并发 resume+prompt 曾报 "already open or opening"） | resilience 5 pass（含两条并发用例） |
+| §3.3 长程任务自主恢复 | **已落地**：启动即 resume 中断步骤（副作用步骤保持阻塞）+ 向所属会话自动提交继续 prompt（`OCTO_TASK_AUTO_CONTINUE`）；**真实跨进程测试**（独立 OS 进程 SIGKILL → 新进程恢复） | `task-recovery` 1 pass |
+| §3.2 非图片附件 | **已落地**：控制面 `POST /attachments/admit` + prompt 侧映射为 durable file ref | service 集成（事件日志含 `"type":"file"`） |
+| §3.4 实时事件 | **已落地（总线级）**（D-063）：与读模型同投影发布 `message.updated` / `message.part.updated`；token 级增量与 UI 验证仍缺 | service 集成（总线订阅断言 id 一致） |
+| §2.2 / §3.5 Electron 冒烟 | **部分落地**：随包模式（`OCTO_SMOKE_PACKAGED=1`，缺失即失败）、断言非 Electron Node、子进程退出清理；正式安装包验收仍缺 | dev 模式 `ok:true`（子进程 node 24.19.0 ≠ Electron 24.15.0，退出清理通过）；packaged 模式按预期报缺失 |
+| §3.6 文档与数据一致性 | **已统一**：本报告、发布清单、任务书第十七章；ARM64/Windows 明确「本阶段不发布」 | — |
+| Studio 影响（用户要求最小化） | Studio 历史同步**每目录 30s 节流**（`force` 可绕过） | service 集成 |
+
+**最新验证（2026-12-14）**：`test/runtime` **111 pass / 8 skip / 0 fail**（420 断言）；`test/server` **257 用例 / 12 fail**（与基线一致，`origin/dev` 同口径 16）；根 `turbo build --continue` **9/9**（新增 `opencode#build → @opencode-ai/app#build` 顺序依赖后稳定）。
+
+**仍未执行**：renderer/UI 级 Electron E2E、8 小时稳定性、真实负载压力、token 级增量桥接、正式安装包（签名/公证/安装/升级/回滚）。

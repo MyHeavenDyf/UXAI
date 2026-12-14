@@ -16,6 +16,10 @@
       "dependsOn": ["@opencode-ai/sdk#build"],
       "outputs": ["dist/**"]
     },
+    "opencode#build": {
+      "dependsOn": ["@opencode-ai/app#build"],
+      "outputs": ["dist/**"]
+    },
     "opencode#test": {
       "dependsOn": ["^build"],
       "outputs": [],

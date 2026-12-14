@@ -898,7 +898,7 @@
 - 结论：**暂不接入**，保持「控制面 SSE + 投影读模型」的现状；不宣称产品 UI 已有实时增量。缓解：UI 可在 `turn.ended` 后重取消息，或直接订阅 `/runtime/session/:id/events`。
 - 复审条件：具备 UI 级 E2E 验证能力；或实现跨读取稳定的 part 身份（把投影 part id 固化到映射表）。
 - 证据：`packages/opencode/src/runtime/{events.ts,memory.ts,session-view.ts}`；`packages/opencode/src/server/routes/instance/event.ts`；`src/studio/studio-service.ts:1409-1417`。
-- 状态：已定（阶段 8 自主确认，2026-12-14）。
+- 状态：**已被 D-063 取代**（2026-12-14：改为先落地、总线级验证）。
 
 ### D-058 用户决策（2026-12-14）与 R-34 处置
 
@@ -967,6 +967,18 @@
 - 仍开放（评审 P0 其余项）：模型/Agent/Reasoning/工具参数的完整透传校验；旧 loop 的移除（当前作为显式回滚路径保留）；产品 UI 与 Studio 的默认行为验收。
 - 证据：`packages/opencode/src/runtime/{service.ts,session-view.ts}`；`packages/opencode/src/server/routes/instance/{session.ts,httpapi/handlers/session.ts}`；`packages/opencode/test/{preload.ts,runtime/mode.test.ts,runtime/service.integration.test.ts}`。
 - 状态：已定（用户决策 + 阶段 9 自主实现，2026-12-14）。
+
+### D-063 实时事件桥接到产品总线（评审 §3.4，用户决策：先落地、总线级验证）
+
+- 背景：D-057 曾因「投影 part id 每次现算、实时增量无法与后续读取对齐」且「无 UI 级验证」而暂缓；用户决定**在无 UI E2E 的前提下先行落地，只做总线级验证**。
+- 结论：
+  1. `message.committed` 运行时事件**携带原始 DSH 事件**；桥接层用**与历史读模型完全相同的投影**（`toWithParts`）生成行，因此事件里的 message/part id 与后续 `GET /session/:id/message` 返回的**完全一致**（稳定身份，无需额外持久化）；
+  2. 向产品 Bus 发布 `message.updated` 与 `message.part.updated`（**只发总线事件，不写 in-tree sync 行**，避免让假定 DB 行存在的消费者出错）；
+  3. `AgentRuntime.onAnyEvent()` 提供全局监听；`service` 启动后挂载桥接。
+- 验证（总线级）：订阅 Bus → 创建会话并跑一轮 → 断言收到两类事件，且 id 集合与读模型一致（service 集成 15 pass / 0 fail）。
+- 仍开放：**token 级增量**（`part.delta`）未桥接；renderer/UI 级验证未做（无桌面自动化条件）。
+- 证据：`packages/opencode/src/runtime/{events.ts,adapter.ts,event-bridge.ts,service.ts}`；`packages/opencode/test/runtime/service.integration.test.ts`。
+- 状态：已定（用户决策 + 阶段 9 自主实现，2026-12-14）。**取代 D-057**（D-057 的「暂不接入」结论作废）。
 
 ---
 
