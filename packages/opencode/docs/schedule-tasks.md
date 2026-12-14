@@ -158,10 +158,11 @@ curl http://localhost:4096/schedule/history \
 响应(按开始时间倒序,最多 200 条):
 
 ```json
-[ { "id": "sru_...", "name": "每周构建检查", "status": "success", "started_at": 1765292400000, "session_id": "ses_..." } ]
+[ { "id": "sru_...", "name": "每周构建检查", "status": "success", "started_at": 1765292400000, "session_id": "ses_...", "agent": "octo_insight" } ]
 ```
 
 - `session_id` 指向该次执行创建的会话(可跳转查看);执行会话被删除后为 `null`,记录本身保留作审计
+- `agent` 为任务的 agent,决定执行会话在哪个 surface;前端据此路由跳转(`octo_make` → `/make`,其余 → `/insight`)
 
 ## JS SDK
 
@@ -196,7 +197,7 @@ await client.schedule.runNow({ id: "sch_da5f23f58ffe3kOx4NyyjHrlm" })
 // 重命名
 await client.schedule.rename({ id: "sch_da5f23f58ffe3kOx4NyyjHrlm", name: "每周构建检查 v2" })
 
-// 执行历史(含 session_id,可跳转查看执行会话)
+// 执行历史(含 session_id 与任务 agent,可跳转到对应 surface 的执行会话)
 const runs = await client.schedule.history()
 
 // 删除

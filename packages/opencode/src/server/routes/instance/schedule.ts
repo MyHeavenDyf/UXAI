@@ -92,6 +92,9 @@ export const ScheduleRoutes = lazy(() =>
                       status: z.string(),
                       started_at: z.number(),
                       session_id: z.string().nullable(),
+                      agent: z.string().nullable().meta({
+                        description: "Task's agent; routes the run-session jump to its surface (octo_make → Design, octo_insight → Insight)",
+                      }),
                     }),
                   ),
                 ),

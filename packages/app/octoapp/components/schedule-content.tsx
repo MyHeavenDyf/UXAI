@@ -1,4 +1,4 @@
-import { type Component, For, Show, createEffect, createResource, createSignal, onCleanup } from "solid-js"
+import { type Component, For, Show, createEffect, createMemo, createResource, createSignal, onCleanup } from "solid-js"
 import { useNavigate } from "@solidjs/router"
 import { createStore } from "solid-js/store"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
@@ -6,7 +6,9 @@ import { Dialog } from "@opencode-ai/ui/dialog"
 import { DropdownMenu } from "@opencode-ai/ui/dropdown-menu"
 import { Icon } from "@opencode-ai/ui/icon"
 import { useGlobalSDK } from "@/context/global-sdk"
+import { useLayout } from "@/context/layout"
 import { useProjectDir } from "@/hooks/use-project-dir"
+import { INSIGHT_AGENT, MAKE_AGENT } from "@/constants/agent"
 import type { ScheduleTask } from "@opencode-ai/sdk/v2/client"
 import { ScheduleCreateDialog } from "@/components/schedule-create-dialog"
 import { ScheduleHistory } from "@/components/schedule-history"
@@ -38,8 +40,18 @@ function describeSchedule(schedule: ScheduleTask["schedule"]): string {
 export const ScheduleContent: Component = () => {
   const dialog = useDialog()
   const globalSDK = useGlobalSDK()
+  const layout = useLayout()
   const projectDir = useProjectDir()
   const [state, setState] = createStore<{ tasks: ScheduleTask[]; loaded: boolean }>({ tasks: [], loaded: false })
+
+  // /schedule 的侧栏由 sidebarSource 分发(octo.tsx SidebarDispatchLayout):make=Design,
+  // 其余=Insight。创建入口继承当前 surface 的 agent,执行会话才会出现在本 surface 的
+  // 会话列表(docs/schedule-tasks.md:agent 决定执行会话显示在哪个 surface)。
+  const surface = createMemo(() =>
+    layout.sidebarSource.get() === "make"
+      ? { agent: MAKE_AGENT, conversationRoute: "/make" }
+      : { agent: INSIGHT_AGENT, conversationRoute: "/insight" },
+  )
 
   const navigate = useNavigate()
   const [historyTab, setHistoryTab] = createSignal(false)
@@ -62,7 +74,7 @@ export const ScheduleContent: Component = () => {
     if (task) await client.schedule.setEnabled({ id: task.id, enabled: task.status !== "enabled" })
     else
       await client.schedule.create({
-        scheduleCreatePayload: { ...item, schedule_kind: "daily", time: "09:20", agent: "octo_insight" },
+        scheduleCreatePayload: { ...item, schedule_kind: "daily", time: "09:20", agent: surface().agent },
       })
     refresh(directory)
   }
@@ -92,7 +104,12 @@ export const ScheduleContent: Component = () => {
     const directory = projectDir()
     if (!directory) return
     dialog.show(() => (
-      <ScheduleCreateDialog directory={directory} preset={preset} onCreated={() => refresh(directory)} />
+      <ScheduleCreateDialog
+        directory={directory}
+        preset={preset}
+        agent={surface().agent}
+        onCreated={() => refresh(directory)}
+      />
     ))
   }
 
@@ -180,10 +197,10 @@ export const ScheduleContent: Component = () => {
             onClick={async () => {
               const result = await globalSDK
                 .createClient({ directory: projectDir(), throwOnError: true })
-                .session.create({ agent: "octo_insight" })
+                .session.create({ agent: surface().agent })
                 .catch(failure)
               if (result && typeof result === "object" && "data" in result && result.data)
-                navigate(`/insight/${result.data.id}`)
+                navigate(`${surface().conversationRoute}/${result.data.id}`)
             }}
           >
             在对话中创建

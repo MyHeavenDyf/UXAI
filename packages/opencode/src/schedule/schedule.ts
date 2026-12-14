@@ -222,6 +222,9 @@ export const history = Effect.fn("Schedule.history")(function* () {
         // Null when the run's session was deleted: run rows stay as the audit
         // trail, so the UI must not assume a navigable target exists.
         session_id: ScheduleRunTable.session_id,
+        // Task's agent decides the run session's surface (octo_make → Design,
+        // octo_insight → Insight); the UI uses it to route the history jump.
+        agent: ScheduleTaskTable.agent,
       })
       .from(ScheduleRunTable)
       .innerJoin(ScheduleTaskTable, eq(ScheduleRunTable.task_id, ScheduleTaskTable.id))

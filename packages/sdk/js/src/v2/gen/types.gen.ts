@@ -10827,6 +10827,7 @@ export type ScheduleHistoryResponses = {
     status: string
     started_at: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
     session_id: string
+    agent: string
   }>
 }
 

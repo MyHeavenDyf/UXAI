@@ -4,6 +4,7 @@ import { Dialog } from "@opencode-ai/ui/dialog"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { usePlatform } from "@/context/platform"
 import { useModels } from "@/context/models"
+import { INSIGHT_AGENT } from "@/constants/agent"
 import { showToast } from "@opencode-ai/ui/toast"
 import { ScheduleSelect } from "./schedule-select"
 import "./schedule-create-dialog.css"
@@ -41,6 +42,9 @@ function FieldLabel(props: { text: string; required?: boolean }) {
 export const ScheduleCreateDialog: Component<{
   directory: string
   preset?: { name: string; prompt: string }
+  // 执行会话的 agent,决定任务落在哪个 surface(octo_insight → Insight,
+  // octo_make → Design);缺省 Insight,与调用方 schedule-content 的 surface 推导保持一致。
+  agent?: string
   onCreated: () => void
 }> = (props) => {
   const dialog = useDialog()
@@ -80,7 +84,7 @@ export const ScheduleCreateDialog: Component<{
       name: name().trim() || undefined,
       prompt: prompt().trim(),
       schedule_kind: kind(),
-      agent: "octo_insight",
+      agent: props.agent ?? INSIGHT_AGENT,
       ...(providerID && modelID ? { model: { providerID, modelID } } : {}),
       ...(kind() === "daily" || kind() === "weekly" || kind() === "monthly" ? { time: time() } : {}),
       ...(kind() === "weekly" ? { days: days() } : {}),

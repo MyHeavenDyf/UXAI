@@ -240,7 +240,7 @@ describe("schedule", () => {
     }),
   )
 
-  it.instance("history returns each run's session_id, null when the session is gone", () =>
+  it.instance("history returns each run's session_id and the task's agent for surface routing", () =>
     Effect.gen(function* () {
       const svc = yield* Schedule.Service
       const info = yield* svc.create({
@@ -249,6 +249,7 @@ describe("schedule", () => {
         schedule_kind: "daily",
         time: "08:00",
         source: "user",
+        agent: "octo_make",
       })
       const sessionID = SessionID.descending()
       Database.use((db) =>
@@ -265,6 +266,7 @@ describe("schedule", () => {
       expect(mine).toHaveLength(2)
       expect(mine.find((run) => run.started_at === 10)?.session_id).toBe(sessionID)
       expect(mine.find((run) => run.started_at === 5)?.session_id).toBeNull()
+      expect(mine.every((run) => run.agent === "octo_make")).toBe(true)
     }),
   )
 })
