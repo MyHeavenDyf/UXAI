@@ -36,6 +36,7 @@ import {
   pathToLocalUrl,
   type FolderUploadFile,
 } from "../../utils/artifact-file-api"
+import { artifactRefreshKey, shouldResetSessionView } from "../../utils/artifact-refresh"
 import { showOctoToast } from "../../components/octo-toast"
 import { Spinner } from "@opencode-ai/ui/spinner"
 import { Dialog } from "@opencode-ai/ui/dialog"
@@ -191,28 +192,40 @@ export function DesignFilesPanel(props: Props): JSX.Element {
     overlay.addEventListener("mouseup", onUp)
   }
 
-  // session 切换重置 + 导航/分类变化重拉。代码工作区列表与 session 无关,跳过重置 (统一界面,不随会话切换)
-  createEffect(on(
-    [() => props.sessionId, () => fileStore.store.currentPath, () => fileStore.store.currentCategory],
-    ([sessionId], prev) => {
-      if (prev && prev[0] !== sessionId && !projectScope()) {
-        batch(() => {
-          fileStore.navigateToTopLevel()
-          fileStore.clearKindFilter()
-          fileStore.setGeneratedFiles([])
-          fileStore.setUploadedFiles([])
-          fileStore.setPreviewFile(null)
-        })
-      }
-      void refresh()
-    }
-  ))
+  // session 切换重置 + 导航/分类变化重拉。
+  // Project scope 的资源身份不含 sessionId:切换会话不重扫项目文件树;但目录/分类/项目目录变化仍刷新。
+  // Session scope 保留会话切换时的数据清理与重载。
+  const resourceKey = () => artifactRefreshKey({
+    directory: sdk.directory,
+    projectScope: projectScope(),
+    sessionId: props.sessionId,
+    path: fileStore.store.currentPath,
+    category: fileStore.store.currentCategory,
+  })
+  let lastSessionId = props.sessionId
 
+  createEffect(on(resourceKey, () => {
+    const sessionChanged = shouldResetSessionView(lastSessionId, props.sessionId, projectScope())
+    lastSessionId = props.sessionId
+    if (sessionChanged) {
+      batch(() => {
+        fileStore.navigateToTopLevel()
+        fileStore.clearKindFilter()
+        fileStore.setGeneratedFiles([])
+        fileStore.setUploadedFiles([])
+        fileStore.setPreviewFile(null)
+      })
+    }
+    void refresh()
+  }))
+
+  // refreshKey 仅响应后续变化;首次挂载由上面的主 Effect 负责,避免首屏重复请求。
   createEffect(on(
     () => props.refreshKey,
     () => {
       void refresh()
-    }
+    },
+    { defer: true },
   ))
 
   // git remote -v 有输出(是代码仓且已关联远程)才启用拉取/提交按钮;非代码仓/无远程/spawn 失败均禁用

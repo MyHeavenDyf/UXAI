@@ -83,6 +83,25 @@ export type ArtifactFileInfo = {
   mime: string
 }
 
+// 递归扫描(如 @ 文件列表的全量索引)默认跳过依赖/构建/缓存目录:
+// 这些目录可能包含数万条目,会把单次列表拖到数十秒。非递归的目录浏览不受影响,
+// 用户仍可逐级进入查看。这里只作用于递归遍历,不改变根目录列表的可见性语义。
+export const RECURSIVE_SCAN_EXCLUDED_DIRS: ReadonlySet<string> = new Set([
+  "node_modules",
+  "dist",
+  "build",
+  "coverage",
+  "out",
+  "target",
+  "vendor",
+  "__pycache__",
+  "venv",
+])
+
+export function isRecursiveScanExcludedDir(name: string): boolean {
+  return name.startsWith(".") || RECURSIVE_SCAN_EXCLUDED_DIRS.has(name)
+}
+
 const ARTIFACT_SCAN_CONCURRENCY = 8
 
 function collectArtifactEntry(
@@ -98,6 +117,7 @@ function collectArtifactEntry(
     const stat = yield* fs.stat(fullPath).pipe(Effect.catch(() => Effect.succeed(null)))
     if (!stat) return []
     if (stat.type === "Directory") {
+      if (isRecursiveScanExcludedDir(name)) return []
       const nested: ArtifactFileInfo[] = []
       yield* collectArtifactFiles(fs, fullPath, relativePath, sessionId, nested)
       return nested

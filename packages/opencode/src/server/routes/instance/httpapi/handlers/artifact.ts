@@ -12,6 +12,7 @@ import {
   collectArtifactFiles,
   getKind,
   getMime,
+  isRecursiveScanExcludedDir,
   sanitizePath,
   SESSION_BASE_DIR,
   OUTPUTS_DIR,
@@ -239,6 +240,7 @@ export const artifactHandlers = HttpApiBuilder.group(InstanceHttpApi, "artifact"
           if (!stat) continue
           const isFolder = stat.type === "Directory"
           if (isFolder) {
+            if (isRecursiveScanExcludedDir(name)) continue
             yield* collectFilesRecursive(fullPath, relativePath, sessionId, files, limit)
           } else {
             const sizeNum = typeof stat.size === "bigint" ? Number(stat.size) : (stat.size ?? 0)
@@ -296,6 +298,7 @@ export const artifactHandlers = HttpApiBuilder.group(InstanceHttpApi, "artifact"
 
             const isFolder = stat.type === "Directory"
             if (recursive && isFolder) {
+              if (isRecursiveScanExcludedDir(name)) continue
               yield* collectFilesRecursive(fullPath, relativePath, stampedSessionId, files, MAX_PROJECT_RECURSIVE_FILES)
             } else {
               const sizeNum = isFolder ? 0 : (typeof stat.size === "bigint" ? Number(stat.size) : (stat.size ?? 0))
