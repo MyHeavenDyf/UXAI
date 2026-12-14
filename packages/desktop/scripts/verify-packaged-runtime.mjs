@@ -43,6 +43,18 @@ const plugin = path.join(resources, "runtime-plugins", "octo-runtime")
 for (const [label, target] of [["dsh", dsh], ["node", node], ["plugin", plugin]]) {
   if (!existsSync(target)) throw new Error(`missing packaged ${label}: ${target}`)
 }
+// Licence assets must travel with the closed runtime (THIRD_PARTY_NOTICES.md).
+const licenseAssets = {
+  nodeLicense: path.join(resources, manifest.licenses?.node ?? "licenses/NODE-LICENSE.txt"),
+  dshLicense: path.join(resources, manifest.licenses?.dsh ?? "dsh/LICENSE"),
+  lgpl: path.join(resources, "licenses", "LGPL-3.0.txt"),
+  mpl: path.join(resources, "licenses", "MPL-2.0.txt"),
+  notices: path.join(resources, manifest.licenses?.notices ?? "THIRD_PARTY_NOTICES.md"),
+  inventory: path.join(resources, manifest.licenses?.packages ?? "THIRD_PARTY_PACKAGES.md"),
+}
+for (const [label, target] of Object.entries(licenseAssets)) {
+  if (!existsSync(target)) throw new Error(`missing packaged licence asset ${label}: ${target}`)
+}
 
 const root = mkdtempSync(path.join(tmpdir(), "octo-packaged-runtime-"))
 const dshHome = path.join(root, "dsh-home")
@@ -121,9 +133,15 @@ const result = {
   healthOk: health.ok === true,
   sessionItems: Array.isArray(sessions.items) ? sessions.items.length : -1,
   rejectsMissingToken: unauthorized.status === 401,
+  licenseAssets: Object.keys(licenseAssets).length,
   controlPlane: handshake.url,
 }
-result.ok = result.usesPackagedNode && result.healthOk && result.sessionItems >= 0 && result.rejectsMissingToken
+result.ok =
+  result.usesPackagedNode &&
+  result.healthOk &&
+  result.sessionItems >= 0 &&
+  result.rejectsMissingToken &&
+  result.licenseAssets === 6
 
 child.kill("SIGTERM")
 await new Promise((resolve) => setTimeout(resolve, 500))

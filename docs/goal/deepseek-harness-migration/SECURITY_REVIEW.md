@@ -1,6 +1,6 @@
 # 安全与数据治理评审
 
-**状态：** 阶段 6 首次评审已完成（2026-12-12），阶段 9 发布前复评。
+**状态：** 阶段 6 首次评审（2026-12-12）+ 阶段 9 发布前复评（2026-12-15）均已完成；结论见 §5。
 
 ## 1. 评审范围
 
@@ -91,6 +91,28 @@
 - [ ] ARM64 / Windows 的实际运行与签名公证（本机仅 darwin-x64，R-33）
 
 **结论：有条件通过**（上述未决项在阶段 9 前处置）。
+
+## 5. 阶段 9 发布前复评（2026-12-15，自主评审）
+
+**范围：** 随包 DSH/Node/插件闭包、控制面、凭据、日志、许可、数据目录。
+**结论：通过（macOS x64 内部发布范围；R-33）**。
+
+| 检查项 | 结果 | 证据 |
+|---|---|---|
+| 控制面鉴权 | 通过：仅绑定 127.0.0.1 + bearer token；无 token 返回 401；token 每进程随机（`OCTO_RUNTIME_TOKEN`） | `PACKAGED_RUNTIME {rejectsMissingToken:true}`、`octo-runtime/index.js` |
+| 遥测外发 | 通过：`DSH_TELEMETRY_DISABLED=1` 强制注入 | `runtime-env.ts`、smoke/verify 脚本 |
+| 凭据 | 通过：真实 provider 凭据只经环境变量/隔离全局配置，未写入 DB 或仓库；分支 diff 无 key/私钥（`sk-*`/AKIA/PRIVATE KEY 扫描为空）；fetch-debug 对 key/token/secret/password/auth 脱敏 | `provider.ts:145-170`、`git diff origin/dev...HEAD` |
+| 事件日志脱敏 | **接受（与旧底座等价）**：DSH 事件日志保存 prompt/工具输出原文，与旧 `message`/`part` 表一致；未新增外发面。产品级密钥脱敏仍是后续能力（R-60） | `session-persistence`、对比旧表 |
+| 删除与保留期 | 通过：DSH 会话 delete 已实现（停 runtime → 删日志/映射/投影/任务/资产，D-089）；回滚指南说明不可逆点 | `deleteRuntimeSession`、`ROLLBACK.md` |
+| 许可 | 通过（附法务复核建议）：599 包清单 + 汇总；Node/DSH/LGPL/GPL/MPL 文本随包；LGPL 动态库可替换、源码地址给出 | `THIRD_PARTY_NOTICES.md`、`THIRD_PARTY_PACKAGES.md`、`Resources/licenses/` |
+| 数据目录 | 通过：DSH 数据在 `userData/dsh`，与产品库分离；测试全隔离 XDG/DB；`runtime/` 暂存目录 gitignored | `runtime-env.ts`、`.gitignore` |
+| 沙箱/权限 | 通过（与阶段 6 一致）：`workspace-write` + `ask`；headless 定时任务用冻结规则 | D-042/D-087 |
+| 供应链 | 部分：版本锁定 DSH 0.2.2-rc.5 + Node 24.19.0，包装脚本校验架构与版本；未做 SBOM/签名（用户范围） | `stage-runtime-resources.ts` |
+
+**遗留：**
+1. 事件日志中的 provider key 脱敏属于产品能力（旧底座同样没有），记 R-60，低。
+2. 许可建议对外分发前法务复核（LGPL/MPL 履行方式），记 R-59，低。
+3. 签名/公证、Windows/ARM64 不在本次范围（R-33/R-58）。
 
 ## 4. 评审记录模板
 

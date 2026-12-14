@@ -11,8 +11,8 @@
 
 **可发布产物**（unsigned）：
 - `packages/desktop/dist/mac/Octo Agent Dev.app`（1.6 GB）
-- `packages/desktop/dist/octo-desktop-mac-x64.zip`（519 MB）
-- `packages/desktop/dist/octo-desktop-mac-x64.dmg`（722 MB，`hdiutil` 生成；挂载验证含 DSH / Node / 8 插件）
+- `packages/desktop/dist/octo-desktop-mac-x64.zip`（573 MB）
+- `packages/desktop/dist/octo-desktop-mac-x64.dmg`（733 MB，`hdiutil` 生成；挂载验证含 DSH / Node / 8 插件 / 许可文本）
 - 内含 DSH 0.2.2-rc.5、Node 24.19.0、8 个 OctoAgent 插件与 `runtime-manifest.json`；用随包 Node 启动随包 DSH 成功（`--version` = 0.2.2-rc.5）。
 
 **风险/限制**：
@@ -75,8 +75,8 @@ SUMMARY {"passed":12,"total":12}
 - `app.asar` 246 MB（未重复包含 DSH）
 - 随包 Node → 随包 DSH：`--version` → `0.2.2-rc.5`
 - 随包 runtime 控制面：`node scripts/verify-packaged-runtime.mjs`（packages/desktop）→
-  `PACKAGED_RUNTIME {"node":"24.19.0","dsh":"0.2.2-rc.5","usesPackagedNode":true,"healthOk":true,"sessionItems":0,"rejectsMissingToken":true,"ok":true}`
-  （随包 Node + 随包 DSH + 随包 `octo-runtime` 插件；无 token 返回 401）
+  `PACKAGED_RUNTIME {"node":"24.19.0","dsh":"0.2.2-rc.5","usesPackagedNode":true,"healthOk":true,"sessionItems":0,"rejectsMissingToken":true,"licenseAssets":6,"ok":true}`
+  （随包 Node + 随包 DSH + 随包 `octo-runtime` 插件；无 token 返回 401；6 项许可资产齐全）
 
 ## 4. 能力矩阵（DSH 会话）
 

@@ -17,7 +17,7 @@
 | 分块回归 | `~/dsh-spikes/phase9g/run-chunks.sh`（私有 bun 1.3.13） | **43 块 / 3,549 用例 / 132 失败**（基线 3,441 / 138） |
 | Electron UI E2E | `~/dsh-spikes/e2e/e2e.mjs`（随包资源 + 真实 provider） | **12/12 PASS** |
 | 打包 | `CSC_IDENTITY_AUTO_DISCOVERY=false bun run package:dev -- --dir` | `.app` / `.zip` / `.dmg`，随包 DSH 可启动 |
-| 随包 runtime | `node scripts/verify-packaged-runtime.mjs` | **ok:true**（随包 Node 24.19.0 + DSH 0.2.2-rc.5 + octo-runtime；控制面握手/health/401） |
+| 随包 runtime | `node scripts/verify-packaged-runtime.mjs` | **ok:true**（随包 Node 24.19.0 + DSH 0.2.2-rc.5 + octo-runtime；控制面握手/health/401；6 项许可资产） |
 | 8h soak | `script/measure-runtime.ts --soak-minutes 480` | **运行中**（§7） |
 
 ## 2. 汇总

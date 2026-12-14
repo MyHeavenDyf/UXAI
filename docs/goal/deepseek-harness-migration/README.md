@@ -27,7 +27,9 @@
 | `ROLLBACK.md` | 回滚指南：in-tree 开关、数据保全、清理与验证 | 阶段 4、9 |
 | `FINAL_ACCEPTANCE.md` | 最终验收：范围、证据、能力矩阵、soak、未关闭风险 | 阶段 9 |
 | `TELEMETRY.md` | 日志、运行时状态、事件追踪与 fetch-debug | 阶段 7–9 |
-| `SECURITY_REVIEW.md` | 安全与数据治理评审 | 阶段 6、9 |
+| `SECURITY_REVIEW.md` | 安全与数据治理评审（含阶段 9 复评） | 阶段 6、9 |
+| `THIRD_PARTY_NOTICES.md` | 随包第三方许可与义务（LGPL/MPL/Node/DSH） | 阶段 9 |
+| `THIRD_PARTY_PACKAGES.md` | 599 包许可证清单（生成物） | 阶段 9 |
 | `RELEASE_CHECKLIST.md` | 发布前检查清单 | 阶段 9 |
 
 ## 使用规则

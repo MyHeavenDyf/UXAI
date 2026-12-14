@@ -56,10 +56,13 @@ const getBase = (): Configuration => ({
       process.platform === "darwin"
         ? path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, "Contents", "Resources")
         : path.join(context.appOutDir, "resources")
-    for (const dir of ["dsh", "node"]) {
+    for (const dir of ["dsh", "node", "licenses"]) {
       cpSync(path.join(runtime, dir), path.join(resources, dir), { recursive: true, verbatimSymlinks: true })
     }
     copyFileSync(path.join(runtime, "runtime-manifest.json"), path.join(resources, "runtime-manifest.json"))
+    for (const name of ["THIRD_PARTY_NOTICES.md", "THIRD_PARTY_PACKAGES.md"]) {
+      copyFileSync(path.join(runtime, name), path.join(resources, name))
+    }
     console.log(`[electron-builder] copied DSH/Node runtime into ${path.join(resources, "dsh")}`)
   },
   releaseInfo: { releaseNotes },
@@ -75,6 +78,7 @@ const getBase = (): Configuration => ({
     "!resources/dsh/**",
     "!resources/node/**",
     "!resources/runtime-manifest.json",
+    "!resources/licenses/**",
   ],
   // jk-j60099994-replace-with-dyf-bridge-builder-files-end
   extraResources: [

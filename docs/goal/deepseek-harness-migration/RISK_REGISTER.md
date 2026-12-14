@@ -87,6 +87,11 @@
 
 | R-58 | **electron-builder 的 DMG 步骤在本机失败**：`package:dev` 产出 zip 后，`dmg-builder@1.2.0` 的 dmgbuild 进程以 `ERR_ELECTRON_BUILDER_CANNOT_EXECUTE` 退出（macOS 26.6.2 x64，提示 python3.14 helper 无法执行） | 中 | 无法用标准命令产出 DMG；CI 环境可能同样失败 | 已用 `hdiutil create` 从 `.app` 生成 DMG 并挂载验证；发布脚本在 macOS 26 上改为优先 zip + hdiutil；升级 dmg-builder 或固定 macOS 版本后复审 | 发布/桌面 | 开放（2026-12-14） |
 
+### 阶段 9 复评新增
+
+| R-59 | **随包 LGPL/MPL 组件的许可履行**：`@img/sharp-libvips-darwin-x64`（LGPL-3.0-or-later，动态库）、`libreoffice-kit`（MPL-2.0）随包分发 | 低 | 对外分发时被要求提供源码/许可文本 | 已随包提供 LGPL/GPL/MPL/Node/DSH 文本与 599 包清单；LGPL 为可替换动态库并给出源码地址；建议对外分发前法务复核 | 法务/发布 | 已缓解（2026-12-15） |
+| R-60 | **事件日志中的敏感信息**：DSH 事件日志保存 prompt/工具输出原文（与旧 `message`/`part` 表一致），未做产品级密钥脱敏 | 低 | 用户把密钥粘贴进对话时随日志落盘 | 与旧底座行为等价，未新增外发面；fetch-debug 已脱敏；后续可加产品级 `redactSecrets` | 安全/产品 | 开放（低，2026-12-15） |
+
 ## 关闭记录
 
 （无）
