@@ -320,7 +320,7 @@ SOAK {"minutes":480,"turns":74049,"failures":0,"restarts":493,"peakRssKb":130652
   - `config +1`（31s 超时，单跑通过）、`session +1`（shell/cancel 时序抖动，单跑多次通过）、`studio +1`（进程恢复用例单独通过）
   - 修复：`agent 2→0`、`control-plane 16→10`、`format 1→0`、`mcp 8→7`、`tool 3→2`
 - 8h soak（旧 HEAD 树）：74,049 turn / 0 fail / 493 重启 / 峰值 RSS 1.25 GB（R-56）。
-- 8h soak 复测（HEAD `c26fd4ca0`）：23:03 CST 启动，日志级别 ERROR（抑制 fetch-debug），`/tmp/soak8h-r3.log`；每分钟 RSS 采样 `/tmp/soak8h-r3-rss.tsv`（首样本 DSH 365 MB / 宿主 979 MB），结果待运行结束回填。
+- 8h soak 复测（HEAD `c26fd4ca0`）：23:03 CST 启动，日志级别 ERROR（抑制 fetch-debug），`/tmp/soak8h-r3.log`；每分钟 RSS + 每 5 分钟 `vmmap` 物理占用采样（`script/soak-monitor.sh` 同一逻辑，输出 `/tmp/soak8h-r3-{rss,footprint}.tsv`），结果待运行结束回填。
 
 ### 13.4 Electron UI E2E（打包资源 + 真实模型，12/12 PASS）
 
