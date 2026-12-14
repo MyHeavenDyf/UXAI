@@ -14,6 +14,8 @@ const prefixes = {
   workspace: "wrk",
   entry: "ent",
   account: "act",
+  schedule: "sch",
+  schedule_run: "run",
 } as const
 
 export function schema(prefix: keyof typeof prefixes) {

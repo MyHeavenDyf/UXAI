@@ -26,6 +26,8 @@ export type Event =
   | EventSessionIdle
   | EventSessionCompacted
   | EventSessionCompactionEstimated
+  | EventScheduleRunStarted
+  | EventScheduleRunFinished
   | EventTuiPromptAppend
   | EventTuiCommandExecute
   | EventTuiToastShow1
@@ -77,6 +79,9 @@ export type Event =
   | EventSessionNextCompactionStarted
   | EventSessionNextCompactionDelta
   | EventSessionNextCompactionEnded
+  | EventScheduleCreated
+  | EventScheduleDeleted
+  | EventSchedulePaused
   | EventServerConnected
   | EventGlobalDisposed
 
@@ -789,6 +794,63 @@ export type Prompt = {
   agents?: Array<PromptAgentAttachment>
 }
 
+export type ScheduleSpec =
+  | {
+      kind: "once"
+      run_at: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    }
+  | {
+      kind: "daily"
+      time: string
+    }
+  | {
+      kind: "weekly"
+      days: Array<number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN">
+      time: string
+    }
+  | {
+      kind: "monthly"
+      day: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      time: string
+    }
+  | {
+      kind: "interval"
+      seconds: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    }
+  | {
+      kind: "cron"
+      expr: string
+    }
+
+export type ScheduleModel = {
+  providerID: string
+  modelID: string
+  variant?: string
+}
+
+export type ScheduleTask = {
+  id: string
+  directory: string
+  name?: string
+  prompt: string
+  schedule_kind: "once" | "daily" | "weekly" | "monthly" | "interval" | "cron"
+  schedule: ScheduleSpec
+  timezone?: string
+  session_target: "isolated"
+  source: "agent" | "user"
+  source_session_id?: string
+  permission?: PermissionRuleset
+  agent?: string
+  model?: ScheduleModel
+  status: "enabled" | "paused"
+  next_run_at: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  last_run_at?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  expires_at?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  timeout_ms: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  time_created: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  time_updated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+}
+
 export type GlobalEvent = {
   directory: string
   project?: string
@@ -815,6 +877,8 @@ export type GlobalEvent = {
     | EventSessionIdle
     | EventSessionCompacted
     | EventSessionCompactionEstimated
+    | EventScheduleRunStarted
+    | EventScheduleRunFinished
     | EventTuiPromptAppend
     | EventTuiCommandExecute
     | EventTuiToastShow
@@ -866,6 +930,9 @@ export type GlobalEvent = {
     | EventSessionNextCompactionStarted
     | EventSessionNextCompactionDelta
     | EventSessionNextCompactionEnded
+    | EventScheduleCreated
+    | EventScheduleDeleted
+    | EventSchedulePaused
     | EventServerConnected
     | EventGlobalDisposed
     | SyncEventMessageUpdated
@@ -901,6 +968,9 @@ export type GlobalEvent = {
     | SyncEventSessionNextCompactionStarted
     | SyncEventSessionNextCompactionDelta
     | SyncEventSessionNextCompactionEnded
+    | SyncEventScheduleCreated
+    | SyncEventScheduleDeleted
+    | SyncEventSchedulePaused
 }
 
 /**
@@ -1269,6 +1339,7 @@ export type Config = {
     model?: string
     budget_tokens?: number
     extraction_interval_seconds?: number
+    batch_tokens?: number
   }
   experimental?: {
     disable_paste_summary?: boolean
@@ -1865,6 +1936,26 @@ export type WorkspaceUpgradeError = {
   }
 }
 
+export type ScheduleInvalidError = {
+  _tag: "ScheduleInvalidError"
+  message: string
+}
+
+export type ScheduleCreatePayload = {
+  name?: string
+  prompt: string
+  schedule_kind: "once" | "daily" | "weekly" | "monthly" | "interval" | "cron"
+  time?: string
+  days?: Array<number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN">
+  day?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  run_at?: string
+  seconds?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  expr?: string
+  agent?: string
+  model?: ScheduleModel
+  timeout_ms?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+}
+
 export type Session9 = {
   id: string
   slug: string
@@ -1907,6 +1998,57 @@ export type Session9 = {
   }
   sort_order: number | "NaN" | "Infinity" | "-Infinity"
   pinned: boolean
+}
+
+export type ScheduleSpec1 =
+  | {
+      kind: "once"
+      run_at: number | "NaN" | "Infinity" | "-Infinity"
+    }
+  | {
+      kind: "daily"
+      time: string
+    }
+  | {
+      kind: "weekly"
+      days: Array<number | "NaN" | "Infinity" | "-Infinity">
+      time: string
+    }
+  | {
+      kind: "monthly"
+      day: number | "NaN" | "Infinity" | "-Infinity"
+      time: string
+    }
+  | {
+      kind: "interval"
+      seconds: number | "NaN" | "Infinity" | "-Infinity"
+    }
+  | {
+      kind: "cron"
+      expr: string
+    }
+
+export type ScheduleTask2 = {
+  id: string
+  directory: string
+  name?: string
+  prompt: string
+  schedule_kind: "once" | "daily" | "weekly" | "monthly" | "interval" | "cron"
+  schedule: ScheduleSpec1
+  timezone?: string
+  session_target: "isolated"
+  source: "agent" | "user"
+  source_session_id?: string
+  permission?: PermissionRuleset
+  agent?: string
+  model?: ScheduleModel
+  status: "enabled" | "paused"
+  next_run_at: number | "NaN" | "Infinity" | "-Infinity"
+  last_run_at?: number | "NaN" | "Infinity" | "-Infinity"
+  expires_at?: number | "NaN" | "Infinity" | "-Infinity"
+  timeout_ms: number | "NaN" | "Infinity" | "-Infinity"
+  time_created: number | "NaN" | "Infinity" | "-Infinity"
+  time_updated: number | "NaN" | "Infinity" | "-Infinity"
 }
 
 export type SyncEventSessionUpdated11 = {
@@ -2485,6 +2627,42 @@ export type SyncEventSessionNextCompactionEnded = {
   }
 }
 
+export type SyncEventScheduleCreated = {
+  type: "sync"
+  name: "schedule.created.1"
+  id: string
+  seq: number
+  aggregateID: "taskID"
+  data: {
+    taskID: string
+    info: ScheduleTask
+  }
+}
+
+export type SyncEventScheduleDeleted = {
+  type: "sync"
+  name: "schedule.deleted.1"
+  id: string
+  seq: number
+  aggregateID: "taskID"
+  data: {
+    taskID: string
+    info: ScheduleTask
+  }
+}
+
+export type SyncEventSchedulePaused = {
+  type: "sync"
+  name: "schedule.paused.1"
+  id: string
+  seq: number
+  aggregateID: "taskID"
+  data: {
+    taskID: string
+    reason: "expired" | "completed"
+  }
+}
+
 export type EventServerInstanceDisposed = {
   id: string
   type: "server.instance.disposed"
@@ -2667,6 +2845,26 @@ export type EventSessionCompactionEstimated = {
     limit: number
     providerID: string
     modelID: string
+  }
+}
+
+export type EventScheduleRunStarted = {
+  id: string
+  type: "schedule.run.started"
+  properties: {
+    taskID: string
+    runID: string
+  }
+}
+
+export type EventScheduleRunFinished = {
+  id: string
+  type: "schedule.run.finished"
+  properties: {
+    taskID: string
+    runID: string
+    status: "success" | "error" | "skipped"
+    error?: string
   }
 }
 
@@ -3218,6 +3416,33 @@ export type EventSessionNextCompactionEnded = {
     sessionID: string
     text: string
     include?: string
+  }
+}
+
+export type EventScheduleCreated = {
+  id: string
+  type: "schedule.created"
+  properties: {
+    taskID: string
+    info: ScheduleTask
+  }
+}
+
+export type EventScheduleDeleted = {
+  id: string
+  type: "schedule.deleted"
+  properties: {
+    taskID: string
+    info: ScheduleTask
+  }
+}
+
+export type EventSchedulePaused = {
+  id: string
+  type: "schedule.paused"
+  properties: {
+    taskID: string
+    reason: "expired" | "completed"
   }
 }
 
@@ -10581,6 +10806,225 @@ export type WorkspaceUpgradeRunResponses = {
 }
 
 export type WorkspaceUpgradeRunResponse = WorkspaceUpgradeRunResponses[keyof WorkspaceUpgradeRunResponses]
+
+export type ScheduleHistoryData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/schedule/history"
+}
+
+export type ScheduleHistoryResponses = {
+  /**
+   * Success
+   */
+  200: Array<{
+    id: string
+    name: string
+    status: string
+    started_at: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    session_id: string
+  }>
+}
+
+export type ScheduleHistoryResponse = ScheduleHistoryResponses[keyof ScheduleHistoryResponses]
+
+export type ScheduleRunNowData = {
+  body?: never
+  path: {
+    id: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/schedule/{id}/run"
+}
+
+export type ScheduleRunNowErrors = {
+  /**
+   * ScheduleInvalidError
+   */
+  400: ScheduleInvalidError
+}
+
+export type ScheduleRunNowError = ScheduleRunNowErrors[keyof ScheduleRunNowErrors]
+
+export type ScheduleRunNowResponses = {
+  /**
+   * Success
+   */
+  200: {
+    ok: boolean
+  }
+}
+
+export type ScheduleRunNowResponse = ScheduleRunNowResponses[keyof ScheduleRunNowResponses]
+
+export type ScheduleRenameData = {
+  body?: {
+    name: string
+  }
+  path: {
+    id: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/schedule/{id}/name"
+}
+
+export type ScheduleRenameErrors = {
+  /**
+   * ScheduleInvalidError
+   */
+  400: ScheduleInvalidError
+}
+
+export type ScheduleRenameError = ScheduleRenameErrors[keyof ScheduleRenameErrors]
+
+export type ScheduleRenameResponses = {
+  /**
+   * Success
+   */
+  200: {
+    ok: boolean
+  }
+}
+
+export type ScheduleRenameResponse = ScheduleRenameResponses[keyof ScheduleRenameResponses]
+
+export type ScheduleSetEnabledData = {
+  body?: {
+    enabled: boolean
+  }
+  path: {
+    id: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/schedule/{id}/status"
+}
+
+export type ScheduleSetEnabledErrors = {
+  /**
+   * ScheduleInvalidError
+   */
+  400: ScheduleInvalidError
+}
+
+export type ScheduleSetEnabledError = ScheduleSetEnabledErrors[keyof ScheduleSetEnabledErrors]
+
+export type ScheduleSetEnabledResponses = {
+  /**
+   * Success
+   */
+  200: {
+    ok: boolean
+  }
+}
+
+export type ScheduleSetEnabledResponse = ScheduleSetEnabledResponses[keyof ScheduleSetEnabledResponses]
+
+export type ScheduleListData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/schedule"
+}
+
+export type ScheduleListErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type ScheduleListError = ScheduleListErrors[keyof ScheduleListErrors]
+
+export type ScheduleListResponses = {
+  /**
+   * Scheduled tasks
+   */
+  200: {
+    tasks: Array<ScheduleTask>
+  }
+}
+
+export type ScheduleListResponse = ScheduleListResponses[keyof ScheduleListResponses]
+
+export type ScheduleCreateData = {
+  body?: ScheduleCreatePayload
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/schedule"
+}
+
+export type ScheduleCreateErrors = {
+  /**
+   * BadRequest | ScheduleInvalidError
+   */
+  400: BadRequestError | ScheduleInvalidError
+}
+
+export type ScheduleCreateError = ScheduleCreateErrors[keyof ScheduleCreateErrors]
+
+export type ScheduleCreateResponses = {
+  /**
+   * Created scheduled task
+   */
+  200: ScheduleTask
+}
+
+export type ScheduleCreateResponse = ScheduleCreateResponses[keyof ScheduleCreateResponses]
+
+export type ScheduleRemoveData = {
+  body?: never
+  path: {
+    id: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/schedule/{id}"
+}
+
+export type ScheduleRemoveErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * Not found
+   */
+  404: NotFoundError
+}
+
+export type ScheduleRemoveError = ScheduleRemoveErrors[keyof ScheduleRemoveErrors]
+
+export type ScheduleRemoveResponses = {
+  /**
+   * Deleted
+   */
+  200: {
+    ok: boolean
+  }
+}
+
+export type ScheduleRemoveResponse = ScheduleRemoveResponses[keyof ScheduleRemoveResponses]
 
 export type PtyConnectData = {
   body?: never

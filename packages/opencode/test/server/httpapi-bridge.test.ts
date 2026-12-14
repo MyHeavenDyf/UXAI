@@ -272,6 +272,101 @@ describe("HttpApi server", () => {
     }
   })
 
+  test("Scheduled task routes work on both HTTP stacks", async () => {
+    await using tmp = await tmpdir({ git: true })
+    const effect = app()
+    const hono = Server.Legacy().app
+    const headers = { "x-opencode-directory": tmp.path, "content-type": "application/json" }
+    for (const client of [hono, effect]) {
+      const created = await client.request("http://localhost/schedule", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          name: "parity",
+          prompt: "say hi",
+          schedule_kind: "weekly",
+          days: [1, 3, 5],
+          time: "09:30",
+        }),
+      })
+      expect(created.status).toBe(200)
+      const task = (await created.json()) as {
+        id: string
+        status: string
+        next_run_at: number
+        schedule: { kind: string; days: number[]; time: string }
+      }
+      expect(task.id.startsWith("sch_")).toBe(true)
+      expect(task.status).toBe("enabled")
+      expect(task.next_run_at).toBeGreaterThan(Date.now())
+      expect(task.schedule).toEqual({ kind: "weekly", days: [1, 3, 5], time: "09:30" })
+
+      const invalid = await client.request("http://localhost/schedule", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ prompt: "no time", schedule_kind: "daily" }),
+      })
+      expect(invalid.status).toBe(400)
+
+      const list = await client.request("http://localhost/schedule", { headers })
+      expect(list.status).toBe(200)
+      const tasks = (await list.json()) as { tasks: { id: string }[] }
+      expect(tasks.tasks.some((item) => item.id === task.id)).toBe(true)
+
+      const triggered = await client.request(`http://localhost/schedule/${task.id}/run`, { method: "POST", headers })
+      expect(triggered.status).toBe(200)
+      expect(await triggered.json()).toEqual({ ok: true })
+
+      const renamed = await client.request(`http://localhost/schedule/${task.id}/name`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ name: "renamed parity" }),
+      })
+      expect(renamed.status).toBe(200)
+      expect(await renamed.json()).toEqual({ ok: true })
+
+      const blankRename = await client.request(`http://localhost/schedule/${task.id}/name`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ name: "   " }),
+      })
+      expect(blankRename.status).toBe(400)
+
+      const missingRun = await client.request("http://localhost/schedule/sch_missing00/run", {
+        method: "POST",
+        headers,
+      })
+      expect(missingRun.status).toBe(400)
+
+      const removed = await client.request(`http://localhost/schedule/${task.id}`, { method: "DELETE", headers })
+      expect(removed.status).toBe(200)
+      const after = await client.request("http://localhost/schedule", { headers })
+      expect((((await after.json()) as { tasks: unknown[] }).tasks)).toHaveLength(0)
+
+      const missing = await client.request("http://localhost/schedule/sch_missing00", { method: "DELETE", headers })
+      expect(missing.status).toBe(404)
+    }
+  })
+
+  test("Scheduled task OpenAPI paths and parameters match both stacks", async () => {
+    const hono = await Server.openapiHono()
+    const effect = effectOpenApi()
+    const routes = [
+      "GET /schedule",
+      "POST /schedule",
+      "POST /schedule/{id}/run",
+      "PATCH /schedule/{id}/status",
+      "PATCH /schedule/{id}/name",
+      "DELETE /schedule/{id}",
+    ]
+    for (const route of routes) {
+      expect(openApiRouteKeys(hono)).toContain(route)
+      expect(openApiRouteKeys(effect)).toContain(route)
+      expect(openApiParameters(hono)[route]).toEqual(openApiParameters(effect)[route])
+      if (route.startsWith("POST")) expect(openApiRequestBodies(hono)[route]).toEqual(openApiRequestBodies(effect)[route])
+    }
+  })
+
   test("Studio prompt recommendation contracts match both HTTP stacks", async () => {
     const hono = await Server.openapiHono()
     const effect = effectOpenApi()
@@ -351,6 +446,7 @@ describe("HttpApi server", () => {
       "GET /api/session/{sessionID}/context",
       "GET /api/session/{sessionID}/message",
       "GET /artifact/serve",
+      "GET /global/update-readiness",
       "GET /insight/files",
       "GET /insight/sessions",
       "GET /studio/generations/{generationID}",
@@ -364,6 +460,8 @@ describe("HttpApi server", () => {
       "POST /studio/generations/{generationID}/cancel",
       "POST /studio/generations/{generationID}/reboot",
       "POST /studio/generations/{generationID}/refresh",
+      "POST /workspace-upgrade/preview",
+      "POST /workspace-upgrade/run",
     ])
   })
 
