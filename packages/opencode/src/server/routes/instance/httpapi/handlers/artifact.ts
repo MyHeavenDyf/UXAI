@@ -4,6 +4,7 @@ import { HttpServerResponse } from "effect/unstable/http"
 import { InstanceHttpApi } from "../api"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import { File } from "@/file"
+import { Config } from "@/config/config"
 import * as InstanceState from "@/effect/instance-state"
 import path from "path"
 import { injectArtifactBridges } from "./artifact-bridge"
@@ -217,6 +218,7 @@ export const artifactHandlers = HttpApiBuilder.group(InstanceHttpApi, "artifact"
   Effect.gen(function* () {
     const fs = yield* AppFileSystem.Service
     const fileSvc = yield* File.Service
+    const configSvc = yield* Config.Service
 
     const list = Effect.fn("ArtifactHttpApi.list")(function* (ctx: { query: { sessionId?: string; category?: "generated" | "uploaded"; path?: string; recursive?: boolean; scope?: "project" } }) {
       const sessionId = ctx.query.sessionId ?? ""
@@ -228,6 +230,8 @@ export const artifactHandlers = HttpApiBuilder.group(InstanceHttpApi, "artifact"
       const subPath = ctx.query.path ?? ""
       const recursive = ctx.query.recursive ?? false
       const instanceCtx = yield* InstanceState.context
+      const config = yield* configSvc.get()
+      const excludeDirs = new Set(config.artifact?.recursive_exclude ?? [])
 
       if (projectScope) {
         // ── 代码类型工作区(项目级):session 只隔离对话,不隔离产物。 ──
@@ -250,7 +254,7 @@ export const artifactHandlers = HttpApiBuilder.group(InstanceHttpApi, "artifact"
               subPath ? sanitizePath(subPath) : "",
               stampedSessionId,
               files,
-              { limit: DEFAULT_MAX_RECURSIVE_FILES },
+              { limit: DEFAULT_MAX_RECURSIVE_FILES, excludeDirs },
             )
             return { files, truncated: stats.truncated }
           }
@@ -319,7 +323,7 @@ export const artifactHandlers = HttpApiBuilder.group(InstanceHttpApi, "artifact"
 
           const isFolder = stat.type === "Directory"
           if (recursive && isFolder) {
-            const result = yield* collectArtifactFiles(fs, fullPath, relativePath, sessionId, files)
+            const result = yield* collectArtifactFiles(fs, fullPath, relativePath, sessionId, files, { excludeDirs })
             if (result.truncated) truncated = true
           } else {
             const sizeNum = isFolder ? 0 : (typeof stat.size === "bigint" ? Number(stat.size) : (stat.size ?? 0))
@@ -352,7 +356,7 @@ export const artifactHandlers = HttpApiBuilder.group(InstanceHttpApi, "artifact"
 
         if (recursive) {
           const baseRelativePath = subPath ? `uploads/${sanitizePath(subPath)}` : "uploads"
-          const result = yield* collectArtifactFiles(fs, targetDir, baseRelativePath, sessionId, files)
+          const result = yield* collectArtifactFiles(fs, targetDir, baseRelativePath, sessionId, files, { excludeDirs })
           truncated = result.truncated
         } else {
           const entries = yield* fs.readDirectory(targetDir).pipe(Effect.catch(() => Effect.succeed([])))

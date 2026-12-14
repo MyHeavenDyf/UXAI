@@ -1228,6 +1228,9 @@ export type Config = {
   watcher?: {
     ignore?: Array<string>
   }
+  artifact?: {
+    recursive_exclude?: Array<string>
+  }
   snapshot?: boolean
   plugin?: Array<
     | string

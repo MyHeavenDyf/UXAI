@@ -86,29 +86,26 @@ export type ArtifactFileInfo = {
   mime: string
 }
 
-// 递归扫描(如 @ 文件列表的全量索引)默认跳过依赖/构建/缓存目录:
-// 这些目录可能包含数万条目,会把单次列表拖到数十秒。非递归的目录浏览不受影响,
-// 用户仍可逐级进入查看。这里只作用于递归遍历,不改变根目录列表的可见性语义。
+// 递归扫描(如 @ 文件列表的全量索引)默认只跳过明确属于依赖/缓存/版本控制的目录。
+// dist/build/out/target 等构建产物目录不默认排除——它们可能包含用户要引用的交付文件;
+// 需要排除时通过配置 artifact.recursive_exclude 追加。非递归的目录浏览始终不受影响。
 export const RECURSIVE_SCAN_EXCLUDED_DIRS: ReadonlySet<string> = new Set([
   "node_modules",
-  "dist",
-  "build",
-  "coverage",
-  "out",
-  "target",
+  "bower_components",
   "vendor",
-  "__pycache__",
   "venv",
+  "__pycache__",
 ])
 
-export function isRecursiveScanExcludedDir(name: string): boolean {
-  return name.startsWith(".") || RECURSIVE_SCAN_EXCLUDED_DIRS.has(name)
+export function isRecursiveScanExcludedDir(name: string, extra?: ReadonlySet<string>): boolean {
+  return name.startsWith(".") || RECURSIVE_SCAN_EXCLUDED_DIRS.has(name) || (extra?.has(name) ?? false)
 }
 
 // 递归的硬性上限:防止损坏/循环目录结构或超大仓库把单次列表拖死。
 export const DEFAULT_MAX_RECURSIVE_DEPTH = 24
 export const DEFAULT_MAX_RECURSIVE_FILES = 500
 export const DEFAULT_MAX_RECURSIVE_DIRS = 2000
+export const DEFAULT_MAX_RECURSIVE_DURATION_MS = 5000
 
 export type ArtifactScanStats = {
   fileCount: number
@@ -123,12 +120,18 @@ export type ArtifactCollectResult = {
   truncated: boolean
   directoryCount: number
   errorCount: number
+  durationMs: number
 }
 
 const ARTIFACT_SCAN_CONCURRENCY = 8
 
-type ScanOptions = { maxDepth: number; maxDirs: number }
-type ScanState = { truncated: boolean; directoryCount: number; errorCount: number }
+type ScanOptions = {
+  maxDepth: number
+  maxDirs: number
+  maxDurationMs: number
+  excludeDirs?: ReadonlySet<string>
+}
+type ScanState = { truncated: boolean; directoryCount: number; errorCount: number; startedAt: number }
 
 function collectArtifactEntry(
   fs: AppFileSystem.Interface,
@@ -152,7 +155,7 @@ function collectArtifactEntry(
     )
     if (!stat) return []
     if (stat.type === "Directory") {
-      if (isRecursiveScanExcludedDir(name)) return []
+      if (isRecursiveScanExcludedDir(name, options.excludeDirs)) return []
       // 到达深度上限时已无法继续扫描,标记截断,由调用方透传给客户端。
       if (depth >= options.maxDepth) {
         state.truncated = true
@@ -189,6 +192,11 @@ function collectArtifactFilesAt(
   state: ScanState,
 ): Effect.Effect<void> {
   return Effect.gen(function* () {
+    // 耗时保护:达到时间预算后停止继续深入,并标记截断。
+    if (Date.now() - state.startedAt >= options.maxDurationMs) {
+      state.truncated = true
+      return
+    }
     if (state.directoryCount >= options.maxDirs) {
       state.truncated = true
       return
@@ -219,10 +227,10 @@ export function collectArtifactFiles(
   baseRelativePath: string,
   sessionId: string,
   files: ArtifactFileInfo[],
-  options?: { maxDepth?: number; maxDirs?: number },
+  options?: { maxDepth?: number; maxDirs?: number; maxDurationMs?: number; excludeDirs?: ReadonlySet<string> },
 ): Effect.Effect<ArtifactCollectResult> {
   return Effect.gen(function* () {
-    const state: ScanState = { truncated: false, directoryCount: 0, errorCount: 0 }
+    const state: ScanState = { truncated: false, directoryCount: 0, errorCount: 0, startedAt: Date.now() }
     yield* collectArtifactFilesAt(
       fs,
       dir,
@@ -233,10 +241,17 @@ export function collectArtifactFiles(
       {
         maxDepth: options?.maxDepth ?? DEFAULT_MAX_RECURSIVE_DEPTH,
         maxDirs: options?.maxDirs ?? DEFAULT_MAX_RECURSIVE_DIRS,
+        maxDurationMs: options?.maxDurationMs ?? DEFAULT_MAX_RECURSIVE_DURATION_MS,
+        excludeDirs: options?.excludeDirs,
       },
       state,
     )
-    return { truncated: state.truncated, directoryCount: state.directoryCount, errorCount: state.errorCount }
+    return {
+      truncated: state.truncated,
+      directoryCount: state.directoryCount,
+      errorCount: state.errorCount,
+      durationMs: Date.now() - state.startedAt,
+    }
   })
 }
 
@@ -248,13 +263,15 @@ export function collectProjectArtifactFiles(
   baseRelativePath: string,
   sessionId: string,
   files: ArtifactFileInfo[],
-  options?: { limit?: number; maxDepth?: number; maxDirs?: number },
+  options?: { limit?: number; maxDepth?: number; maxDirs?: number; maxDurationMs?: number; excludeDirs?: ReadonlySet<string> },
 ): Effect.Effect<ArtifactScanStats> {
   return Effect.gen(function* () {
     const started = Date.now()
     const limit = options?.limit ?? DEFAULT_MAX_RECURSIVE_FILES
     const maxDepth = options?.maxDepth ?? DEFAULT_MAX_RECURSIVE_DEPTH
     const maxDirs = options?.maxDirs ?? DEFAULT_MAX_RECURSIVE_DIRS
+    const maxDurationMs = options?.maxDurationMs ?? DEFAULT_MAX_RECURSIVE_DURATION_MS
+    const excludeDirs = options?.excludeDirs
     const initial = files.length
     let directoryCount = 0
     let statCount = 0
@@ -265,6 +282,11 @@ export function collectProjectArtifactFiles(
       Effect.gen(function* () {
         if (truncated || depth > maxDepth) {
           if (depth > maxDepth) truncated = true
+          return
+        }
+        // 耗时保护:达到时间预算后停止继续深入,并标记截断。
+        if (Date.now() - started >= maxDurationMs) {
+          truncated = true
           return
         }
         if (directoryCount >= maxDirs) {
@@ -284,7 +306,7 @@ export function collectProjectArtifactFiles(
             truncated = true
             return
           }
-          if (isRecursiveScanExcludedDir(name)) continue
+          if (isRecursiveScanExcludedDir(name, excludeDirs)) continue
           const fullPath = path.join(currentDir, name)
           const relativePath = relative ? `${relative}/${name}` : name
           statCount++
@@ -326,7 +348,7 @@ export function collectProjectArtifactFiles(
       durationMs: Date.now() - started,
       truncated,
     }
-    log.debug("recursive scan", { dir, limit, maxDepth, maxDirs, ...stats })
+    log.debug("recursive scan", { dir, limit, maxDepth, maxDirs, maxDurationMs, ...stats })
     return stats
   })
 }
