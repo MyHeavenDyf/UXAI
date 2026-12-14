@@ -17,11 +17,18 @@ const enabled = {
 }
 
 describe("desktop runtime environment", () => {
-  test("stays off unless the switch is explicitly enabled", () => {
-    const result = resolveRuntimeEnv({ ...base, env: { OPENCODE_RUNTIME_PROVIDER: "octo" } })
-    expect(result.enabled).toBe(false)
-    expect(result.env).toEqual({})
-    expect(result.reason).toContain("OPENCODE_RUNTIME")
+  test("is enabled by default and only an explicit opt-out disables it", () => {
+    const result = resolveRuntimeEnv({ ...base, env: { OPENCODE_RUNTIME_PROVIDER: "octo", OPENCODE_RUNTIME_MODEL: "model" } })
+    expect(result.enabled).toBe(true)
+
+    for (const value of ["in-tree", "legacy", "off", "false", "0"]) {
+      const disabled = resolveRuntimeEnv({
+        ...base,
+        env: { OPENCODE_RUNTIME: value, OPENCODE_RUNTIME_PROVIDER: "octo", OPENCODE_RUNTIME_MODEL: "model" },
+      })
+      expect(disabled.enabled).toBe(false)
+      expect(disabled.reason).toContain(value)
+    }
   })
 
   test("resolves the bundled runtime into an isolated DSH home", () => {

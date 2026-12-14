@@ -32,6 +32,8 @@ export type RuntimeEnvResult = {
   reason?: string
 }
 
+const IN_TREE_VALUES = new Set(["in-tree", "intree", "legacy", "off", "false", "0"])
+
 const BUNDLED_DSH_BIN = ["dsh", "lib", "bin.js"] as const
 const BUNDLED_NODE_BIN = ["node", "bin", "node"] as const
 
@@ -39,8 +41,12 @@ export function resolveRuntimeEnv(options: RuntimeEnvOptions): RuntimeEnvResult 
   const env = options.env ?? process.env
   const exists = options.exists ?? existsSync
 
-  // The desktop app never switches backend implicitly: the switch is opt-in.
-  if (env.OPENCODE_RUNTIME !== "dsh") return { enabled: false, env: {}, reason: "OPENCODE_RUNTIME is not set to dsh" }
+  // DeepSeek Harness is the default backend (D-062); the legacy in-tree loop is
+  // an explicit compatibility / rollback switch.
+  const mode = env.OPENCODE_RUNTIME?.trim().toLowerCase()
+  if (mode !== undefined && IN_TREE_VALUES.has(mode)) {
+    return { enabled: false, env: {}, reason: `OPENCODE_RUNTIME=${mode} selects the legacy in-tree loop` }
+  }
 
   const dshBin = env.OPENCODE_RUNTIME_DSH_BIN ?? (options.resourcesPath ? join(options.resourcesPath, ...BUNDLED_DSH_BIN) : undefined)
   if (!dshBin) return { enabled: false, env: {}, reason: "no DSH entry point (set OPENCODE_RUNTIME_DSH_BIN)" }
