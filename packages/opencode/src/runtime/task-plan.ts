@@ -382,4 +382,29 @@ export const TaskPlan = {
   },
 }
 
+/** Plans that still have queued or running steps. */
+export function pendingPlans() {
+  return TaskRegistry.list()
+    .filter((task) => task.kind === PLAN_KIND)
+    .map((task) => TaskPlan.status(task.id))
+    .filter((status) => status.steps.some((step) => step.status === "queued" || step.status === "running"))
+}
+
+/**
+ * Startup recovery (review §3.3): every plan whose steps were running when the
+ * process died is resumed — safe steps are requeued, side-effect steps stay
+ * blocked until a caller forces them. Returns what was touched so the caller
+ * can log it and, if enabled, ask the owning session to continue.
+ */
+export function recoverInterruptedPlans() {
+  const resumed: Array<{ planId: string; requeued: string[]; blocked: string[] }> = []
+  for (const plan of TaskRegistry.list().filter((task) => task.kind === PLAN_KIND)) {
+    const status = TaskPlan.status(plan.id)
+    if (!status.steps.some((step) => step.status === "running")) continue
+    const result = TaskPlan.resume(plan.id)
+    resumed.push({ planId: plan.id, requeued: result.requeued, blocked: result.blocked })
+  }
+  return { plans: TaskRegistry.list().filter((task) => task.kind === PLAN_KIND).length, resumed }
+}
+
 export * as RuntimeTaskPlan from "./task-plan"

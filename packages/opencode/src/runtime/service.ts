@@ -10,6 +10,10 @@ import { extractForRuntimeSession } from "./memory"
 import { RuntimeSessionMap } from "./session-map"
 import { ensureProfile } from "./profile"
 import { Global } from "@opencode-ai/core/global"
+import * as Log from "@opencode-ai/core/util/log"
+import { recoverInterruptedPlans, TaskPlan } from "./task-plan"
+
+const log = Log.create({ service: "runtime" })
 
 export type RuntimeStatus = {
   enabled: boolean
@@ -197,6 +201,28 @@ export async function getRuntime(): Promise<AgentRuntime> {
           directory: mapping?.directory ?? directory,
         }).catch(() => {})
       })
+
+      // Long-running task recovery (review §3.3): plans whose steps were
+      // running when the process died are resumed on startup — safe steps are
+      // requeued, side-effect steps stay blocked until they are forced — and the
+      // owning session is asked to continue, so no user "continue" is needed.
+      const recovery = recoverInterruptedPlans()
+      if (recovery.resumed.length > 0) {
+        log.info("recovered interrupted task plans", { resumed: recovery.resumed })
+        if (process.env.OCTO_TASK_AUTO_CONTINUE !== "0") {
+          for (const entry of recovery.resumed) {
+            const plan = TaskPlan.status(entry.planId)
+            if (!plan.sessionID) continue
+            const text =
+              `检测到未完成的任务计划 ${plan.planId}（${plan.title ?? "未命名"}）。` +
+              `请先用 octo_plan_status 查看状态，再用 octo_plan_claim 领取可执行步骤继续执行；` +
+              `副作用步骤需要显式确认（force）后再执行。`
+            void started
+              .submit(plan.sessionID, [{ type: "text", text }])
+              .catch((error) => log.warn("task auto-continue submit failed", { planId: plan.planId, error: String(error) }))
+          }
+        }
+      }
 
       runtime = started
       lastError = undefined

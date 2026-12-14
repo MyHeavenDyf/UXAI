@@ -47,7 +47,11 @@ export async function startTaskBridge(options: TaskBridgeOptions): Promise<TaskB
       }
       if (route === "POST /runtime/task/plan/create") {
         const body = await readBody(req)
-        json(res, 200, TaskPlan.create(body as never))
+        // The plan records the DSH session that owns it, so startup recovery can
+        // ask that session to continue (review §3.3).
+        const sessionID = typeof body.sessionId === "string" ? body.sessionId : undefined
+        const input = body as { title: string; steps: unknown[] }
+        json(res, 200, TaskPlan.create({ title: input.title, steps: input.steps as never, ...(sessionID === undefined ? {} : { sessionID }) }))
         return
       }
       if (route === "GET /runtime/task/plan/status") {

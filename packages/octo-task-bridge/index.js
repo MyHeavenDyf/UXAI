@@ -165,7 +165,15 @@ export function apply(ctx) {
           }
           return bridgeRequest(base, token, 'GET', `${definition.route}?${query.toString()}`, undefined, exec?.signal)
         }
-        return bridgeRequest(base, token, 'POST', definition.route, args ?? {}, exec?.signal)
+        const sessionId = exec?.agent?.session?.id ?? exec?.sessionId
+        return bridgeRequest(
+          base,
+          token,
+          'POST',
+          definition.route,
+          { ...(args ?? {}), ...(sessionId === undefined ? {} : { sessionId }) },
+          exec?.signal,
+        )
       },
     })
     log('registered tool', definition.name)
