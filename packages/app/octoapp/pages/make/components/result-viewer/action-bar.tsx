@@ -876,12 +876,19 @@ export function ActionBar(props: {
   const shareLoggedIn = () => !!localStorage.getItem("uiplusToken")
   const showShare = () => !!props.tab.filePath
   const [shareOpen, setShareOpen] = createSignal(false)
+  const [shareAnchor, setShareAnchor] = createSignal<{ top: number; bottom: number; left: number; right: number } | null>(null)
+  let shareBtnRef: HTMLButtonElement | undefined
   const shareName = () => shareFileName({ type: props.tab.type, filePath: props.tab.filePath, content: props.tab.content }, props.tab.title)
 
   const handleShareToggle = () => {
     if (!shareLoggedIn()) return
-    tracker.interaction({ module: "design", name: "share-artifact", extend: JSON.stringify({ type: props.tab.type }) })
-    setShareOpen(true)
+    const opening = !shareOpen()
+    if (opening && shareBtnRef) {
+      const r = shareBtnRef.getBoundingClientRect()
+      setShareAnchor({ top: r.top, bottom: r.bottom, left: r.left, right: r.right })
+      tracker.interaction({ module: "design", name: "share-artifact", extend: JSON.stringify({ type: props.tab.type }) })
+    }
+    setShareOpen(opening)
   }
 
   const createShareLink = async () => {
@@ -1213,6 +1220,7 @@ export function ActionBar(props: {
           {showShare() && (
             <Tooltip placement="top" value="分享">
               <button
+                ref={shareBtnRef}
                 type="button"
                 class="octo-action-btn"
                 classList={{ "octo-viewport-btn-active": shareOpen(), "octo-action-btn-disabled": !shareLoggedIn() || !!props.disabled }}
@@ -1306,12 +1314,15 @@ export function ActionBar(props: {
         ignoreRef={() => historyBtnRef}
       />
     </Show>
-    <DialogShareArtifact
-      open={shareOpen()}
-      onClose={() => setShareOpen(false)}
-      fileName={shareName()}
-      createLink={createShareLink}
-    />
+    <Show when={shareOpen() && shareAnchor()}>
+      <DialogShareArtifact
+        anchorRect={shareAnchor()!}
+        onClose={() => setShareOpen(false)}
+        fileName={shareName()}
+        createLink={createShareLink}
+        ignoreRef={() => shareBtnRef}
+      />
+    </Show>
     </>
   )
 }
