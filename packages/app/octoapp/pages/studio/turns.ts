@@ -716,7 +716,7 @@ export function buildStudioTurns(input: { messages: Message[]; parts: Record<str
           ? expansionPreviewParts(assistantParts, recommendationPart.id) : undefined,
         recommendation: { kind: recommendation.kind, status: recommendation.status,
           tags: recommendation.kind === "result" ? recommendation.tags : undefined, assistantMessageID: assistant?.id },
-        inputImages: (input.parts[user.id] ?? []).flatMap((part) => part.type === "file" && part.mime.startsWith("image/") ? [{ id: part.id, url: part.url }] : []),
+        inputImages: (input.parts[user.id] ?? []).flatMap((part) => part.type === "file" && part.mime.startsWith("image/") ? [{ id: part.id, url: part.url, assetID: part.assetID, sessionID: input.currentSessionID }] : []),
       } satisfies StudioTurnData
     }
     const entry = editorEntry(tools)

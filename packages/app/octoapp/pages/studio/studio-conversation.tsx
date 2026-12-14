@@ -22,13 +22,14 @@ import {
 } from "./studio-template-creator"
 import { FloatingNotice } from "@/components/floating-notice"
 import { useLanguage } from "@/context/language"
-import type { StudioCapability, StudioGenerationResult, StudioGenerationStatus, StudioImage } from "./types"
+import type { StudioCapability, StudioGenerationResult, StudioGenerationStatus, StudioImage, StudioInputImage } from "./types"
 import { StudioMediaThumbnail } from "./studio-media-thumbnail"
 import { originalMediaSrc, resolveStudioMediaUrl } from "./studio-media"
 import { StudioDownloadIcon } from "./studio-download-icon"
 import { StudioPromptExpansionReviewView } from "./studio-prompt-expansion-review-view"
 import { StudioPromptExpansionPreview } from "./studio-prompt-expansion-preview"
 import { studioTurnAnchorID } from "./studio-turn-anchor"
+import { useAttachmentURL } from "@opencode-ai/ui/attachment-url"
 
 const INPUT_IMAGE_PREVIEW_SIZE = 125
 const INPUT_IMAGE_PREVIEW_GAP = 10
@@ -116,6 +117,7 @@ export function StudioConversation(props: {
   mentionImages: Record<string, string>
   sdkUrl: string
   directory: string
+  sessionID?: string
   busy: boolean
   actionBusy: boolean
   cancellingGenerationIDs: ReadonlySet<string>
@@ -152,46 +154,7 @@ export function StudioConversation(props: {
                 <div class="studio-user-input-images">
                   <For each={turn.inputImages}>
                     {(image) => (
-                      <Show when={studioInputImageSrc({
-                        url: image.url,
-                        sdkUrl: props.sdkUrl,
-                        directory: props.directory,
-                      })}>
-                        {(src) => (
-                          <button
-                            type="button"
-                            class="studio-user-input-image-button"
-                            onMouseEnter={(event) => setInputImagePreview({
-                              src: src(),
-                              ...inputImagePreviewPosition(event.currentTarget.getBoundingClientRect()),
-                            })}
-                            onMouseLeave={() => setInputImagePreview(undefined)}
-                            onFocus={(event) => setInputImagePreview({
-                              src: src(),
-                              ...inputImagePreviewPosition(event.currentTarget.getBoundingClientRect()),
-                            })}
-                            onBlur={(event) => {
-                              if (event.currentTarget.matches(":hover")) return
-                              setInputImagePreview(undefined)
-                            }}
-                            onClick={(event) => {
-                              tracker.interaction({ module: "studio", name: "use-input-image" })
-                              props.onUseInputImage(src())
-                              event.currentTarget.blur()
-                            }}
-                          >
-                            <img
-                              class="studio-user-input-image"
-                              src={src()}
-                              alt=""
-                              onDragStart={(event) => {
-                                event.dataTransfer?.setData("application/x-octo-studio-image", src())
-                                if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy"
-                              }}
-                            />
-                          </button>
-                        )}
-                      </Show>
+                      <StudioInputImagePreview image={image} sessionID={props.sessionID} sdkUrl={props.sdkUrl} directory={props.directory} onPreview={(src, rect) => setInputImagePreview({ src, ...inputImagePreviewPosition(rect) })} onPreviewEnd={() => setInputImagePreview(undefined)} onUse={props.onUseInputImage} />
                     )}
                   </For>
                 </div>
@@ -299,6 +262,50 @@ export function StudioConversation(props: {
         </Show>
       </Portal>
     </>
+  )
+}
+
+function StudioInputImagePreview(props: {
+  image: StudioInputImage
+  sessionID?: string
+  sdkUrl: string
+  directory: string
+  onPreview: (src: string, rect: DOMRect) => void
+  onPreviewEnd: () => void
+  onUse: (src: string) => void
+}) {
+  const attachment = useAttachmentURL(() => ({
+    url: props.image.url,
+    assetID: props.image.assetID,
+    sessionID: props.image.sessionID ?? props.sessionID ?? "",
+  }))
+  const src = () => props.image.assetID || props.image.url.startsWith("asset://")
+    ? attachment.url()
+    : studioInputImageSrc({ url: props.image.url, sdkUrl: props.sdkUrl, directory: props.directory })
+
+  return (
+    <Show when={src()}>
+      {(value) => (
+        <button
+          type="button"
+          class="studio-user-input-image-button"
+          onMouseEnter={(event) => props.onPreview(value(), event.currentTarget.getBoundingClientRect())}
+          onMouseLeave={props.onPreviewEnd}
+          onFocus={(event) => props.onPreview(value(), event.currentTarget.getBoundingClientRect())}
+          onBlur={(event) => { if (!event.currentTarget.matches(":hover")) props.onPreviewEnd() }}
+          onClick={(event) => {
+            tracker.interaction({ module: "studio", name: "use-input-image" })
+            props.onUse(value())
+            event.currentTarget.blur()
+          }}
+        >
+          <img class="studio-user-input-image" src={value()} alt="" onDragStart={(event) => {
+            event.dataTransfer?.setData("application/x-octo-studio-image", value())
+            if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy"
+          }} />
+        </button>
+      )}
+    </Show>
   )
 }
 

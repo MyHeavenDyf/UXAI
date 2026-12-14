@@ -38,6 +38,8 @@ export type StudioImage = {
 export type StudioInputImage = {
   id: string
   url: string
+  assetID?: string
+  sessionID?: string
 }
 
 export type StudioGenerationRequest = {

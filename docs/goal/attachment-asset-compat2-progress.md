@@ -548,3 +548,10 @@
 - 清理函数只接受规范draft-attachment URL，忽略其他URL及畸形引用，并在单个IndexedDB事务中批量删除。
 - App prompt发送回归6通过0失败48断言，日志`/private/tmp/octo-draft-cleanup-submit-final.log`；Chrome真实IndexedDB重载、读取、上传、合法/无效引用清理和100MiB流读取回归1通过0失败7断言，Chrome 158.0.8127.108，日志`/private/tmp/octo-draft-cleanup-chrome-retry.log`；App类型检查通过，日志`/private/tmp/octo-draft-cleanup-typecheck-final.log`。
 - 浏览器首次测试被沙箱阻止在随机回环端口绑定，批准后独立重跑通过；除成功发送路径依靠prompt发送回归及浏览器存储实测外，尚未运行完整App UI上传/发送/重启E2E，P5/P7 Gate继续未完成。
+
+## 第七十五轮：Studio历史输入图片资产读取
+
+- Studio历史会话重建用户输入图片时保留`assetID`和`sessionID`；预览、拖拽复用及点击复用通过共享`useAttachmentURL`读取受权Blob，`asset://`不再流入DOM。
+- 提示词扩展确认后再次生成时，对资产引用经附件读取接口取回Blob并转Data URL；历史URL图片仍沿用原始引用，不额外改变远程图读取路径。
+- 新增Studio历史图片资产引用/会话归属回归测试。turns测试65通过0失败184断言，App类型检查通过，`git diff --check`通过。
+- 本轮覆盖Studio消息历史输入图，不代表Studio/MCP全链路或删除会话后历史图库验收完成；P5/P6/P7仍有强制Gate未完成。

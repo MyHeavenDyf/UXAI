@@ -1317,6 +1317,29 @@ describe("buildStudioTurns", () => {
 
 
 describe("Studio expansion button user bubbles", () => {
+  test("retains asset references and session scope for Studio history images", () => {
+    const user = userMessage("msg_asset_user")
+    const assistant = assistantMessage("msg_asset_assistant", 2, user.id)
+    const turns = buildStudioTurns({
+      messages: [user, assistant],
+      currentSessionID: user.sessionID,
+      parts: {
+        [user.id]: [
+          textPart("asset_text", user.id, "扩写并生成"),
+          { id: "asset_file", messageID: user.id, sessionID: user.sessionID, type: "file", url: "asset://ast_image_1", assetID: "ast_image_1", mime: "image/png", filename: "reference.png" } as Part,
+        ],
+        [assistant.id]: [{
+          id: "recommendation", messageID: assistant.id, sessionID: user.sessionID, type: "text", text: "建议内容",
+          metadata: { studioPromptRecommendation: { version: 1, revision: 1, kind: "result", guidePartID: "guide", status: "completed" } },
+        } as Part],
+      },
+    })
+
+    expect(turns[0]?.inputImages).toEqual([{
+      id: "asset_file", url: "asset://ast_image_1", assetID: "ast_image_1", sessionID: user.sessionID,
+    }])
+  })
+
   test("hides a persisted button-generated user message before assistant parts arrive", () => {
     const user = userMessage("msg_0")
     const parts: Part[] = [{

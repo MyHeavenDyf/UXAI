@@ -34,6 +34,7 @@ import { DialogSettings } from "@/components/dialog-settings"
 import { useAvailableUpdate } from "@/components/update-checker"
 import { showFloatingNotice } from "@/components/floating-notice"
 import { useProjectDir } from "@/hooks/use-project-dir"
+import { useAttachmentContent } from "@/hooks/use-attachment-content"
 import { sessionTitle } from "@/utils/session-title"
 import { pickNextSession, sessionErrorMessage, sortedActiveSessions } from "@/utils/session-delete"
 import { useSessionDelete } from "@/hooks/use-session-delete"
@@ -341,6 +342,7 @@ export default function StudioPage() {
 
 function StudioPageContent() {
   const params = useParams<{ id?: string; dir?: string }>()
+  const attachmentContent = useAttachmentContent()
   const navigate = useNavigate()
   const location = useLocation()
   const globalSDK = useGlobalSDK()
@@ -2532,6 +2534,13 @@ function StudioPageContent() {
     const response = await fetch(resolveStudioImageFetchUrl(url))
     if (!response.ok) throw new Error(`Unable to load selected image. status=${response.status}`)
     const blob = await response.blob()
+    if (!blob.type.startsWith("image/")) throw new Error(`Selected media is not an image. content-type=${blob.type || "unknown"}`)
+    return readBlobAsDataUrl(blob)
+  }
+
+  async function resolveStudioInputImageDataUrl(image: StudioInputImage) {
+    if (!image.assetID && !image.url.startsWith("asset://")) return image.url
+    const blob = await attachmentContent({ ...image, sessionID: image.sessionID ?? params.id ?? "" }, new AbortController().signal)
     if (!blob.type.startsWith("image/")) throw new Error(`Selected media is not an image. content-type=${blob.type || "unknown"}`)
     return readBlobAsDataUrl(blob)
   }
@@ -5310,7 +5319,11 @@ function StudioPageContent() {
     styleModel: styleModel(),
     settings: recommendationSettings.image(),
     notify: (message) => showFloatingNotice("info", message),
-    generate: (request) => runGeneration({ ...request, detailTitle: buildStudioDisplayPrompt(request.prompt) }),
+    generate: async (request) => runGeneration({
+      ...request,
+      referenceImages: await Promise.all((turn.inputImages ?? []).map(resolveStudioInputImageDataUrl)),
+      detailTitle: buildStudioDisplayPrompt(request.prompt),
+    }),
   })
 
   function exitRecommendation() {
@@ -5802,6 +5815,7 @@ function StudioPageContent() {
             <Show when={displayTurns().length > 0 || pendingResult() || sending() || isBusy()} fallback={params.id && sessionLoadState.phase !== "ready" ? null : <StudioIntro />}>
               <StudioConversation
                 result={result()}
+                sessionID={params.id}
                 turns={stableDisplayTurns()}
                 mentionImages={mentionImagesMap()}
                 sdkUrl={globalSDK.url}
