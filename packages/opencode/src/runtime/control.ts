@@ -162,6 +162,15 @@ export class ControlPlane {
     return this.request<{ presets: Array<{ id: string; broken?: string }> }>("GET", "/agents/presets")
   }
 
+  /** Admit one base64 file into DSH's durable attachment store. */
+  admitAttachment(input: { data: string; name?: string }) {
+    return this.request<{ attachment: { attachmentId: string; name: string; bytes: number } }>(
+      "POST",
+      "/attachments/admit",
+      input,
+    )
+  }
+
   /** Durable attachments referenced by a DSH session's event log. */
   sessionAttachments(sessionID: string) {
     return this.request<{

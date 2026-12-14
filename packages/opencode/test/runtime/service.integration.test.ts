@@ -293,6 +293,29 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     expect(times.every((time, index) => index === 0 || time <= times[index - 1]!)).toBe(true)
   }, 240_000)
 
+  test("admits a non-image attachment into the DSH attachment store", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const { createRuntimeSession, promptRuntimeSession } = await import("../../src/runtime/session-view")
+    const runtime = await getRuntime()
+
+    const created = await createRuntimeSession({ directory: workspace, title: "attachment probe" })
+    const message = await promptRuntimeSession(created.id, [
+      { type: "text", text: "read this file" },
+      {
+        type: "file",
+        mime: "text/plain",
+        filename: "notes.txt",
+        url: `data:text/plain;base64,${Buffer.from("hello attachment").toString("base64")}`,
+      },
+    ])
+    expect(message?.info.role).toBe("assistant")
+
+    const page = await runtime.control.events(created.id, 0, 10_000)
+    expect(JSON.stringify(page.events)).toContain('"type":"file"')
+    const attachments = await runtime.control.sessionAttachments(created.id)
+    expect(attachments.attachments.some((attachment) => attachment.kind === "file")).toBe(true)
+  }, 240_000)
+
   test("materializes a DSH session's attachments into the asset library", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
     const { listRuntimeSessionInfos, materializeRuntimeSessionAssets } = await import("../../src/runtime/session-view")

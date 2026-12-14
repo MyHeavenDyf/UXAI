@@ -279,6 +279,45 @@ export async function pageRuntimeSessionMessages(
 const IMAGE_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"])
 
 /**
+ * OctoAgent prompt parts → DSH content blocks, admitting non-image files into
+ * DSH's durable attachment store first (review §3.2). Falls back to a text
+ * placeholder when a part cannot be admitted.
+ */
+export async function toContentBlocksWithAttachments(
+  parts: readonly { type?: string; text?: string; filename?: string; url?: string; mime?: string }[],
+  control: { admitAttachment: (input: { data: string; name?: string }) => Promise<{ attachment: unknown }> },
+): Promise<Array<Record<string, unknown>>> {
+  const blocks: Array<Record<string, unknown>> = []
+  for (const part of parts) {
+    if (part.type === "text" && typeof part.text === "string") {
+      blocks.push({ type: "text", text: part.text })
+      continue
+    }
+    if (part.type !== "file") continue
+    const match = typeof part.url === "string" ? /^data:([^;]*);base64,(.*)$/s.exec(part.url) : null
+    const mime = part.mime ?? match?.[1] ?? ""
+    if (match && IMAGE_MIME_TYPES.has(mime)) {
+      blocks.push({ type: "image", mimeType: mime, data: match[2]!, ...(part.filename === undefined ? {} : { name: part.filename }) })
+      continue
+    }
+    if (match) {
+      try {
+        const admitted = await control.admitAttachment({
+          data: match[2]!,
+          ...(part.filename === undefined ? {} : { name: part.filename }),
+        })
+        blocks.push({ type: "file", attachment: admitted.attachment })
+        continue
+      } catch {
+        // fall through to the placeholder below
+      }
+    }
+    blocks.push({ type: "text", text: `[attachment: ${part.filename ?? mime ?? "file"}]` })
+  }
+  return blocks
+}
+
+/**
  * OctoAgent prompt parts → DSH content blocks.
  *
  * Text passes through; an image file part whose `url` is a data URL becomes an
@@ -355,7 +394,7 @@ export async function promptRuntimeSession(
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
   const runtime = await getRuntime()
-  const blocks = toContentBlocks(parts)
+  const blocks = await toContentBlocksWithAttachments(parts, runtime.control)
   if (blocks.length === 0) throw new Error("a DSH prompt needs at least one text part")
   await runtime.submit(mapping.dshSessionID, blocks)
   await runtime.wait(mapping.dshSessionID)
@@ -471,7 +510,7 @@ export async function submitRuntimePromptAsync(
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
   const runtime = await getRuntime()
-  const blocks = toContentBlocks(parts)
+  const blocks = await toContentBlocksWithAttachments(parts, runtime.control)
   if (blocks.length === 0) throw new Error("a DSH prompt needs at least one text part")
   await runtime.submit(mapping.dshSessionID, blocks)
   return true

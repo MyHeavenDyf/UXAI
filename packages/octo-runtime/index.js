@@ -346,6 +346,21 @@ export function apply(ctx, config = {}) {
     'GET /session/persistence': async () => ({ sessions: await ctx.sessionPersistence.list() }),
     // Durable attachments referenced by one session's event log, resolved to
     // host paths so OctoAgent can materialize them into its asset library.
+    // Admit one base64 file into DSH's durable attachment store (non-image
+    // attachments for prompts; review §3.2).
+    'POST /attachments/admit': async (_url, body) => {
+      const store = ctx.get('attachments')
+      if (store === undefined) throw Object.assign(new Error('this composition mounts no attachment store'), { code: 'INVALID_REQUEST' })
+      if (typeof body.data !== 'string' || body.data.length === 0) {
+        throw Object.assign(new Error('attachments/admit requires base64 data'), { code: 'INVALID_REQUEST' })
+      }
+      return {
+        attachment: await store.admitEncodedFile({
+          data: body.data,
+          ...(typeof body.name === 'string' ? { name: body.name } : {}),
+        }),
+      }
+    },
     'GET /session/attachments': async (url) => {
       const sessionId = sessionIdOf(url.searchParams.get('sessionId'))
       const store = ctx.get('attachments')
