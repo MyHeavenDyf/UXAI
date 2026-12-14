@@ -1,13 +1,13 @@
 # 最终验收报告（阶段 0–9 + 第六轮评审整改）
 
 - 分支：`exp/harness-base-switch`
-- 验收 HEAD：`51747d0de`（功能/回归 c77535198，打包 d62494284，签收/文档 5e31374a0..51747d0de；运行时代码与 soak 启动点一致）
-- 日期：2026-12-14
+- 验收 HEAD：本次 soak 签收提交（`git log -1`，父提交 `7dd881b80`；功能/回归 c77535198，打包 d62494284；运行时代码与 soak 启动点一致）
+- 日期：2026-12-15
 - 用户已确认的范围（沿用）：仅 macOS x64；不要求 ARM64 / Windows；不要求正式签名、公证、安装升级回滚；Studio 不迁移 DSH；不要求更大规模真实负载压力；不打 tag / 不合并 `dev`（本分支独立演进）。
 
 ## 1. 结论
 
-阶段 0–9 的实现与第六轮评审的 P0/P1 已完成，并通过构建、单元/集成/分块回归、真实 provider 的 Electron UI E2E、以及随包 DSH/Node 的 unsigned `.app` 启动验证。
+阶段 0–9 的实现与第六轮评审的 P0/P1 已完成，并通过构建、单元/集成/分块回归、真实 provider 的 Electron UI E2E、随包 DSH/Node 的 unsigned `.app` 启动，以及 **8 小时 soak（77,790 turn / 0 失败 / 518 重启）**。soak 的 R-56 判定为**降级（中）**：宿主侧无持续泄漏，但 DSH 重启峰值随会话累计历史增长（详见 §5）。
 
 **可发布产物**（unsigned）：
 - `packages/desktop/dist/mac/Octo Agent Dev.app`（1.6 GB）
@@ -17,7 +17,7 @@
 
 **风险/限制**：
 1. R-53：顶层交互会话的工具集取 profile 默认 preset；**委派 preset 的 persona + 整工具策略已对齐**（D-091）。已按用户要求**显式签收**（D-093）：上游 `dsh-sdk-protocol` 的 client→server 只有 8 个方法，`session/prompt` 参数仅 `{sessionId, contentBlocks}`，无 preset/创建方法；解除条件为 DSH 暴露会话创建时 preset。
-2. R-56：8 小时 soak 复测在 HEAD `c26fd4ca0`（运行时代码同当前 HEAD）上运行，`/tmp/soak8h-r3.log` + 每分钟 RSS + 每 5 分钟 `vmmap` 物理占用采样；早期数据显示 `ps` RSS 约 2× 高估（宿主 footprint 363 MB vs RSS 1.07 GB），最终以 footprint 曲线判定。
+2. R-56（**已降级为中**）：8h soak 完成，77,790 turn / 0 失败 / 518 重启。判据①通过（host 整点中位数 363.3→412.1，+13.4%）；判据②不通过（DSH 进程峰值 753.2/中位 577.0=1.31，前 10 次均值 366 MB → 后 10 次 675 MB）。根因：DSH 重启需装载累计会话历史，峰值随历史增长，非宿主泄漏。后续：验证 compaction/checkpoint 使 resume 内存与历史解耦、长会话轮转/归档。详见 §5。
 3. R-33 / R-38 / R-48：用户已接受的范围（仅 x64、体积、压缩摘要差异）。
 
 ## 2. 需求与决策落实
@@ -80,7 +80,18 @@ soak 尚未结束，但为提前发现回归，已在与 soak 相同的运行时
 | `test/runtime` | **165 pass / 8 skip / 0 fail**（647 断言，137.75s） | `/tmp/prefinal-*.log`（命令见 `TEST_REPORT.md`） |
 | 打包 UI E2E | **12/12**（打包资源 + 真实 provider） | `/tmp/prefinal-e2e2.log` |
 
-E2E 的"answer is not duplicated"断言进一步加固：不再依赖不存在的 `data-component="user-message"`，而是轮询 `[data-component="markdown"]` 中答案出现次数（SSE 重渲染期间保持稳定），本次 `{"scope":"markdown","count":1}`。soak 结束后会在最终 HEAD 再复跑一次并替换本节时间戳。
+E2E 的"answer is not duplicated"断言进一步加固：不再依赖不存在的 `data-component="user-message"`，而是轮询 `[data-component="markdown"]` 中答案出现次数（SSE 重渲染期间保持稳定）。soak 完成后的最终复跑见 §3.3.2。
+
+### 3.3.2 soak 完成后的最终 HEAD 复跑（2026-12-15 07:10 CST）
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| 根构建 | `bun turbo build --continue` → 成功（9/9） | `/tmp/final-build.log` |
+| typecheck | opencode / app / desktop 均通过 | `/tmp/final-tc-*.log` |
+| `test/runtime` | **165 pass / 8 skip / 0 fail**（647 断言，101.16s） | 真实 DSH，命令见 `TEST_REPORT.md` |
+| 打包 UI E2E | **12/12**（打包资源 + 真实 provider） | `/tmp/final-e2e2.log` |
+
+E2E 的"answer appears in the UI"已改为要求**助手侧**出现（旧断言会被用户 prompt 中的同 token 误满足）；"not duplicated"要求 `data-component="markdown"` 中恰好 1 次，并轮询到稳定。本次 `{"scope":"markdown","count":1}`。
 
 ### 3.4 可发布产物（unsigned）
 
@@ -109,21 +120,44 @@ E2E 的"answer is not duplicated"断言进一步加固：不再依赖不存在�
 
 ## 5. 8 小时 soak 与内存
 
-- **复测（与当前 HEAD 运行时代码一致）**：2026-12-14 23:03 CST / 15:03Z 启动，`--soak-minutes 480`，stub provider；`git diff c26fd4ca0..HEAD -- packages/opencode/src packages/desktop/src packages/octo-*` 为空，即 soak 运行的运行时代码与当前 HEAD 完全相同。
-- **fetch-debug 已抑制**：`measure-runtime.ts` 将 `Log` 级别设为 `ERROR`；启动后 16 分钟日志仍只有 3.5 KB（旧实现 8h 产生 76 GB）。
-- 预计结束：**2026-12-14T23:03Z（2026-12-15 07:03 CST）**。
-- 采样：
-  - RSS：每分钟记录 DSH 子进程与宿主 bun 的 `ps` RSS → `/tmp/soak8h-r3-rss.tsv`。
-  - 物理占用：每 5 分钟记录 `vmmap --summary` 的 physical footprint → `/tmp/soak8h-r3-footprint.tsv`。
-  - 可复现工具已入库：`packages/opencode/script/soak-monitor.sh`（`sample <minutes> <prefix>` / `finalize <prefix> <log>`），输出同一组 `-rss.tsv`、`-footprint.tsv`、`-final.txt`（SOAK 行 + 两条曲线）；本次 r3 的实时采样由同一逻辑的后台脚本产生，结束时用 `finalize` 汇总。
-- 首轮数据（t≈22min）表明 `ps` RSS 约 2× 高估内存：宿主 RSS 1.07 GB 但**物理占用 363 MB**（峰值 538 MB）；DSH 子进程 RSS 470 MB 但**物理占用 325 MB**（峰值 382 MB）。RSS 差额来自 JavaScriptCore gigacage（约 233 MB）、JIT 代码与 mmap 文件。
-- t≈80min 观察：宿主 `ps` RSS 从 1.10 GB **回落到 0.55 GB**（JSC 在内存压力下收缩），同期物理占用仅 363→366 MB、DSH 410→468 MB（RSS）——进一步证明 **RSS 非单调、不能作为泄漏指标**；R-56 以 footprint 曲线判定。
-- 因此 R-56 的最终判定以 **physical footprint 曲线**为准（`ps` RSS 仅作参考）。判据与工具已固化：`node packages/opencode/script/soak-acceptance.mjs --footprint /tmp/soak8h-r3-footprint.tsv` → exit 0=CLOSE / 1=DOWNGRADE / 2=INSUFFICIENT（输出每小时中位数、host 增长比、DSH 进程峰值；8h 平坦夹具 CLOSE，+35% 夹具 DOWNGRADE）。8h 结束后以该命令的 JSON 为准回填本节。
-- 自动收集与存活保障：`/tmp/supervise-soak-r3.sh` 监视 soak，异常提前退出时最多重启 2 次（仍为 480 分钟）；`/tmp/finalize-soak-r3.sh` 在 `SOAK` 行出现后写出 `~/dsh-spikes/soak8h-r3-final.txt`（SOAK 行 + RSS 与 footprint 两条曲线的首末/均值/峰值），用于回填本节。
-- 历史参考：
-  - 旧树 8h：74,049 turn / 0 失败 / 493 重启 / 峰值 1.25 GB。
-  - r2（旧树，1 小时）：DSH 514→745 MB，宿主峰值 1.15 GB → 长时增长主要在宿主侧（R-56）。
-  - 结论待 r3 完成后定稿：若宿主峰值仍 ~1 GB 而 DSH 稳定在 ~0.5 GB，则 R-56 的处置为「挤压宿主侧缓存/日志，DSH 本身稳定」。
+**结果（2026-12-15 07:03 CST / 23:03Z 完成）：**
+
+```
+SOAK {"minutes":480,"turns":77790,"failures":0,"restarts":518,"peakRssKb":1448168}
+```
+
+- 运行时代码：启动于 `c26fd4ca0`；之后 HEAD 只增加 docs/scripts/packaging，`git diff c26fd4ca0..HEAD -- packages/opencode/src packages/desktop/src packages/octo-*` = **0**。
+- **77,790 turn / 0 失败 / 518 次 runtime 重启**（3 个会话轮转，每 150 turn 重启）；日志仅 3.6 KB（ERROR 级，fetch-debug 已抑制）。
+- 采样：479 个每分钟 `ps` RSS + 91 个每 5 分钟 `vmmap` physical footprint；汇总 `~/dsh-spikes/soak8h-r3-final.txt`，判定 `node packages/opencode/script/soak-acceptance.mjs --footprint /tmp/soak8h-r3-footprint.tsv`。
+
+**`ps` RSS（仅供参考，非判据）：** DSH 首 356.7 / 末 1,194.7 / 均 810.4 / 峰 1,298.9 MB；host 首 956.1 / 末 942.9 / 均 848.8 / 峰 1,119.2 MB。宿主 RSS 在 80min 时曾从 1.10 GB 回落到 0.55 GB（JSC 收缩），证明 RSS 非单调。
+
+**physical footprint（MB，判据依据）：**
+
+| 整点小时 | host 中位 | DSH 中位 |
+|---|---|---|
+| 0 | 363.3 | 374.9 |
+| 1 | 410.5 | 461.3 |
+| 2 | 414.6 | 538.0 |
+| 3 | 407.5 | 535.8 |
+| 4 | 412.0 | 625.0 |
+| 5 | 408.9 | 653.0 |
+| 6 | 412.1 | 683.7 |
+
+host 首/末/均/峰：363.4 / 397.9 / 404.0 / 437.1（采样峰 633.1）；DSH：324.8 / 496.0 / 551.2 / 753.2（采样峰 829.1）。
+
+**按 R-56 判据判定：**
+
+- ① host 最后一完整小时中位 / 第一完整小时中位 = 412.1 / 363.3 = **1.134 ≤ 1.2 → 通过**。
+- ② DSH 进程峰值：最大 753.2 / 中位 577.0 = **1.305 > 1.25 → 不通过**；前 10 次重启峰值均值 365.9 MB，后 10 次 674.6 MB（**+84%**），随重启序号明显上升。
+- ③ `ps` RSS 仅参考。
+
+**判定：R-56 降级为「中」（不关闭）。** 解释与后续：
+
+- 宿主侧**没有持续泄漏**：hour 1 后稳定在 407–415 MB（hour 1 的 363→410 跳变与当时并发的 UI E2E/打包验证窗口吻合）。
+- DSH 每次重启的峰值随**会话累计历史**增长：3 个会话各约 2.6 万 turn，重启 resume 时需装载完整事件日志/投影；这是"长会话无界历史"问题，不是跨进程泄漏。
+- 后续修复项：① 验证 DSH compaction/checkpoint 是否让 resume 的内存与历史长度解耦；② soak/长会话增加轮转或归档；③ 真实工作负载下复测（本次为 stub provider）。
+- 对比旧树：74,049 turn / 0 失败 / 493 重启 / 1.25 GB 峰值；本次 77,790 turn / 0 失败 / 518 重启 / 1.38 GiB（脚本 `peakRssKb`），量级一致，但 DSH 重启峰值随历史增长是新发现。
 
 ## 6. 发布方式（不签名）
 

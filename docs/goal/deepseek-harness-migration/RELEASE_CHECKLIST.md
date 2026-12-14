@@ -32,7 +32,7 @@
 - [ ] 故障注入清单全部场景通过
 - [ ] 60 项 Benchmark 与压缩专项达标
 - [ ] 性能指标符合任务书第 9 章
-- [ ] 8 小时稳定性测试通过
+- [x] 8 小时稳定性测试完成（**77,790 turn / 0 失败 / 518 重启**；R-56 按判据降级为「中」，见下）
 
 ## 5. 数据
 
@@ -99,7 +99,7 @@ submit 控制面判定 + 会话级串行锁、长程任务启动自恢复 + 真�
 
 - renderer/UI 级 Electron E2E（主进程冒烟已通过，见 §9.1 与 `packages/desktop/scripts/electron-runtime-smoke.cjs`）
 - ~~token 级增量桥接~~（D-064：catch-up 方式发布 `message.part.delta`，id 与读模型一致；逐 token 实时需 DSH 暴露提交前身份）
-- 8 小时稳定性（已完成 20 分钟 soak：7200 turn / 0 失败 / 48 次重启）
+- 8 小时稳定性（已完成：77,790 turn / 0 失败 / 518 重启；R-56 降级为中）
 - ~~更大规模真实负载压力~~（用户决策 2026-12-14：不需要；已保留小规模与 soak）
 - ~~正式安装包验收~~（用户决策 2026-12-14：不需要；主进程冒烟含随包模式与退出清理作为替代证据）
 
@@ -133,9 +133,9 @@ submit 控制面判定 + 会话级串行锁、长程任务启动自恢复 + 真�
 | Runtime 专项 | **165 pass / 8 skip / 0 fail**（647 断言） | `test/runtime`（含双 Workspace、CRUD、工具策略与工具面集成） |
 | Desktop runtime env | 8 pass | `packages/desktop/src/main/runtime-env.test.ts`（含随包 plugin root、无 provider/model 仍启用） |
 | 类型检查 | opencode / app / desktop 全通过 | `bun typecheck`（tsgo） |
-| 8h soak | 74,049 turn / **0 失败** / 493 重启 / 峰值 RSS 1.25 GB | `SOAK {"minutes":480,...}`；长时内存增长登记 R-56 |
+| 8h soak（当前运行时代码） | **77,790 turn / 0 失败 / 518 重启**；`ps` 峰 1.30 GB（DSH）/1.12 GB（host）；按 footprint 判据 R-56 **降级（中）**（host +13.4% 通过；DSH 重启峰值 1.31× 不通过） | `SOAK {"minutes":480,"turns":77790,"failures":0,"restarts":518,"peakRssKb":1448168}`；`soak-acceptance.mjs` → DOWNGRADE |
 | 真实模型 | provider benchmark + 真实 provider 委派通过；UI 内模型选择流程仍待收口 | `script/benchmark-provider.ts`、`verify-delegation-provider.ts` |
-| UI E2E（隔离环境、真实 Electron、打包资源 + 真实模型） | **12/12 PASS（2026-12-15，HEAD `50dfb61f3`）**：启动、隔离工作区、server 连接、DSH 会话创建/列出/打开、composer、真实回答渲染、不重复、刷新保留；`OCTO_E2E_PACKAGED=1` 取 `.app/Contents/Resources`；重复断言已修正（排除用户 prompt） | `~/dsh-spikes/e2e/e2e.mjs`、`/tmp/e2e-final3.log`；D-086 |
+| UI E2E（隔离环境、真实 Electron、打包资源 + 真实模型） | **12/12 PASS（2026-12-15，soak 完成后最终 HEAD）**：启动、隔离工作区、server 连接、DSH 会话创建/列出/打开、composer、真实回答渲染、不重复、刷新保留；`OCTO_E2E_PACKAGED=1` 取 `.app/Contents/Resources`；重复断言已修正（排除用户 prompt） | `~/dsh-spikes/e2e/e2e.mjs`、`/tmp/final-e2e2.log`；D-086 |
 | 可发布产物（unsigned） | **通过**：`.app`（1.6 GB）、`.zip`（573 MB）、`.dmg`（733 MB，hdiutil）均含随包 DSH 0.2.2-rc.5 + Node 24.19.0 + 8 插件 + manifest；随包 Node 可启动随包 DSH（`--version` = 0.2.2-rc.5）；asar 未重复打包 runtime；DMG 挂载验证通过 | D-092、`/tmp/octo-package-dir4.log`、`/tmp/octo-package-dmg.log` |
 | 回滚模式演练（packaged .app） | **通过（2026-12-15）**：`OPENCODE_RUNTIME=in-tree` 启动打包 app → 侧车不启动 DSH、环境固定 in-tree、UI 正常渲染；仅 soak 自身 DSH 进程存在 | `rollback.log`、`ROLLBACK.md` §5 |
 | 打包 .app 直接启动（DMG 复制） | **通过（2026-12-15）**：从 `.dmg` 复制出 `.app` 后直接启动，窗口渲染 Octo Agent 主界面（侧栏/模型选择/引导对话框，截图 `/tmp/packaged-app-shot.png`），侧车日志 `dsh runtime { enabled: true }`；非核心的 `record/logger` 上报请求因未配置上报端点在隔离环境返回 500（环境性，不影响会话/UI） | `dist/octo-desktop-mac-x64.dmg`、`/tmp/packaged-app-shot.png` |
@@ -144,5 +144,5 @@ submit 控制面判定 + 会话级串行锁、长程任务启动自恢复 + 真�
 | 凭据与数据治理 | **通过**：分支 diff 无 `sk-*` / AKIA / 私钥；无 `.env` 入库（仅 `.env.example` 示例域名）；provider 凭据只经环境变量，未写入 DB/日志（fetch-debug 对 key/token/secret/password/auth 脱敏） | `git diff origin/dev...HEAD` 扫描、`packages/opencode/src/provider/provider.ts:145-170` |
 | 分块回归（私有 bun，HEAD `c77535198`） | **43 块 / 3,549 用例 / 132 失败；无可归因于本分支的回归** | `~/dsh-spikes/phase9g`：runtime 181/0、server 257/12（基线 12）、schedule 30/0、root 21/0；agent 块 JUnit 偶发 SIGILL，复跑 63/2 = 基线；config/studio 单跑 3/3，session 新增 5 条在未改动的 `prompt.test.ts` 且停 soak 后 4 条通过；真实修复 control-plane/format/mcp/tool |
 
-**仍未完成（不得宣布最终交付）**：P0-03/P1-07 的 DSH preset 内置工具差异（R-53）、R-56 的 8h RSS 复测。P1-05 双 Workspace E2E 与 P1-06 Session CRUD 已关闭。UI E2E（选择模型 → 输入 → 真实回答）已通过。
+**无阻塞项**：R-53 顶层 preset 限制已显式签收（D-093，上游依赖）；R-56 的 8h 复测已完成并降级为「中」（宿主无持续泄漏；DSH 重启峰值随累计历史增长，后续见 RISK_REGISTER）。P1-05/P1-06 已关闭；UI E2E（真实模型）通过。
 

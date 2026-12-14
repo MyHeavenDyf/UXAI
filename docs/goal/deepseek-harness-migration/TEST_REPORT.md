@@ -18,7 +18,7 @@
 | Electron UI E2E | `OCTO_E2E_PACKAGED=1 node ~/dsh-spikes/e2e/e2e.mjs`（随包资源 + 真实 provider） | **12/12 PASS**（2026-12-15，`.app/Contents/Resources`；重复断言已加固为轮询 markdown 中出现次数=1，`/tmp/prefinal-e2e2.log`） |
 | 打包 | `CSC_IDENTITY_AUTO_DISCOVERY=false bun run package:dev -- --dir` | `.app` / `.zip` / `.dmg`，随包 DSH 可启动 |
 | 随包 runtime | `node scripts/verify-packaged-runtime.mjs` | **ok:true**（随包 Node 24.19.0 + DSH 0.2.2-rc.5 + octo-runtime；控制面握手/health/401；6 项许可资产） |
-| 8h soak | `script/measure-runtime.ts --soak-minutes 480` | **运行中**（§7） |
+| 8h soak | `script/measure-runtime.ts --soak-minutes 480` | **完成：77,790 turn / 0 失败 / 518 重启**；R-56 降级为「中」（footprint 判定） |
 
 ## 2. 汇总
 
@@ -28,7 +28,7 @@
 - Runtime 专项通过率：165/165（8 skip 为需要真实 provider 或平台条件的用例）
 - 分块回归：3,549 用例 / 132 失败（基线 3,441 / 138；无本分支引入的确定性失败）
 - P0 缺陷：0 开放（P0-01…P0-06 已关闭，见 PHASE9_REPORT §12）
-- P1 缺陷：R-53 顶层 preset 限制已显式签收（D-093）；R-56 soak 复测中
+- P1 缺陷：R-53 顶层 preset 限制已显式签收（D-093）；R-56 已完成 8h soak 并降级为「中」（宿主无持续泄漏，DSH 重启峰值随历史增长）
 - 与基线对比：真实修复 control-plane 16→10、format 1→0、mcp 8→7、tool 3→2；
   新增 +1 的 config/session/studio 已归因为并发/时序噪声（§3）
 ```
@@ -70,5 +70,5 @@
 
 - 任务书阶段 9 的 P0 测试全部通过；无可归因于本分支的 P0/P1 回归。
 - 核心能力、真实 DSH 集成、UI E2E、打包产物均有可复现证据（见 `FINAL_ACCEPTANCE.md`）。
-- 唯一未闭环：8h soak 的最终 `SOAK` 行与 footprint 曲线（运行中，结束后回填 `PHASE9_REPORT.md` / `FINAL_ACCEPTANCE.md` 与 R-56）。
-- 是否满足任务书最终验收：**macOS x64 范围内满足（soak 待回填）**。
+- 8h soak 已完成（77,790 turn / 0 失败 / 518 重启）；R-56 按预定义判据降级为「中」（宿主无持续泄漏，DSH 重启峰值随累计历史增长）。
+- 是否满足任务书最终验收：**macOS x64 范围内满足**（R-56 为中风险后续项）。

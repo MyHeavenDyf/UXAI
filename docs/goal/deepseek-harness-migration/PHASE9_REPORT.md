@@ -314,7 +314,7 @@ SOAK {"minutes":480,"turns":74049,"failures":0,"restarts":493,"peakRssKb":130652
 | P1-07 Persona ≠ Preset | **已签收（R-53/D-093）** | 委派 preset 的 persona + 整工具策略已对齐（D-091）；顶层会话因 SDK 无创建时 preset 参数而取 profile 默认，按用户要求显式签收 |
 | P1-08 Node 软链 / 重复打包 | **已整改**（D-081） | `realpathSync`；asar 排除；`extraResources` 单一来源 |
 | P1-09 当前 HEAD 回归 | **已完成** | 见 13.3 |
-| P1-10 8h RSS | **复测中**（R-56） | fetch-debug 已抑制；早期数据：`ps` RSS 约 2× 高估，宿主物理占用 363 MB / DSH 325 MB；以 5 分钟 footprint 采样判定 8h 是否平台化 |
+| P1-10 8h RSS | **已完成（R-56 降级为中）** | 77,790 turn / 0 失败 / 518 重启；host 整点中位 +13.4% 通过、DSH 重启峰值 1.31× 不通过；宿主无持续泄漏，DSH 峰值随累计历史增长 |
 
 ### 13.3 当前 HEAD 回归（第六轮）
 
@@ -327,8 +327,11 @@ SOAK {"minutes":480,"turns":74049,"failures":0,"restarts":493,"peakRssKb":130652
   - `snapshot` 块在基线与本轮都以 exit 134 中断（0 用例），无数据可比（R-26/R-49 的报告器问题）
   - 新增失败（各 +1，均为并发/时序噪声）：`config` 用例单跑 **3/3 通过**、`studio` 进程恢复用例单跑 **3/3 通过**；`session` 的 5 条新增失败位于**本分支未改动**的 `test/session/prompt.test.ts`（`git diff origin/dev` 为空），且是 50ms/200ms 时序断言——`cancel interrupts` 3/3、`interrupt propagates` 2/2、`queued callers` 停 soak 后 5/5、`BusyError` 停 soak 后通过；`loop waits while shell runs` 在高负载（load≈4）下可复现失败，代码与测试相对 `origin/dev` 均未改
   - 真实修复（同用例数）：`control-plane 16→10`、`format 1→0`、`mcp 8→7`、`tool 3→2`
-- 8h soak（旧 HEAD 树）：74,049 turn / 0 fail / 493 重启 / 峰值 RSS 1.25 GB（R-56）。
-- 8h soak 复测（HEAD `c26fd4ca0`）：23:03 CST 启动，日志级别 ERROR（抑制 fetch-debug），`/tmp/soak8h-r3.log`；每分钟 RSS + 每 5 分钟 `vmmap` 物理占用采样（`script/soak-monitor.sh` 同一逻辑，输出 `/tmp/soak8h-r3-{rss,footprint}.tsv`），结果待运行结束回填。
+- **8h soak 完成（当前运行时代码，`c26fd4ca0` 启动）**：**77,790 turn / 0 失败 / 518 重启**；日志 3.6 KB（ERROR 级，fetch-debug 已抑制）。`PS RSS` 峰 1.30 GB（DSH）/ 1.12 GB（host），按 footprint 判定：
+  - ① host 整点中位数 363.3 → 412.1（+13.4%，≤20%）**通过**；
+  - ② DSH 进程峰值 753.2 / 中位 577.0 = 1.31（>1.25）**不通过**；前 10 次重启均值 366 MB → 后 10 次 675 MB（+84%）；
+  - 判定：**R-56 降级为「中」**。host 侧 hour 1 后稳定在 407–415 MB（无持续泄漏）；DSH 重启峰值随 3 个会话累计历史（各约 2.6 万 turn）增长，属"长会话无界历史"而非跨进程泄漏。后续：验证 compaction/checkpoint 使 resume 内存与历史解耦、长会话轮转/归档。
+  - 工具：`script/soak-monitor.sh finalize` + `script/soak-acceptance.mjs`（exit 1 = DOWNGRADE，JSON 见 `/tmp/soak-acceptance.json`）。
 
 ### 13.4 Electron UI E2E（打包资源 + 真实模型，12/12 PASS）
 

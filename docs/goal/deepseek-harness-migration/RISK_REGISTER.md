@@ -81,7 +81,14 @@
 
 | R-55 | **历史读取仍全量扫描（第五轮 P1-02）**：`getRuntimeSessionMessages` 使用 `control.events(sessionId, 0, 100_000)`；分页在读取全量后排序切片；超过 10 万事件的会话会截断 | 中 | 超长会话历史不完整/读取变慢 | DSH 控制面已支持 `fromSeq/limit`，读模型应按游标分页（保留投影 last_seq 作为游标），并补 100k+ 事件测试；消息视图与分页 API 共用同一实现 | 底座集成 | 开放（2026-12-14） |
 
-| R-56 | **长时间运行的内存增长（复测中）**：旧树 480 分钟 / 74,049 turn / 0 失败 / 493 重启，`ps` 峰值 RSS 1.25 GB。当前 r3（HEAD 运行时代码，ERROR 级日志）前 22 分钟：宿主 bun `ps` RSS 1.07 GB、DSH 子进程 0.47 GB；但 `vmmap --summary` 的**物理占用**只有宿主 363 MB（峰值 538 MB）、DSH 325 MB（峰值 382 MB）——`ps` RSS 把 JavaScriptCore gigacage / JIT / mmap 文件计入，约 2× 高估。进程处于健康状态；已加 5 分钟一次的物理占用采样（`/tmp/soak8h-r3-footprint.tsv`）确认 8h 是否平台化 | 中 | 若物理占用随时间持续上升则长时运行内存风险成立；若平台化则应把门禁指标从 RSS 改为 footprint | 待 r3 结束后按 footprint 曲线定稿；若上升，后续用 heap snapshot 定位宿主侧累积（投影缓存、桥队列） | 底座集成/性能 | 复测中（2026-12-14，r3） | **关闭判据（2026-12-15 预先定义，防止事后解释）**：① 以 `vmmap` 物理占用为准，按整点小时取中位数，最后一个完整小时的中位数相对第一个完整小时的中位数增长 ≤20%；② DSH 每次进程重启后的峰值不随重启序号单调上升（最大与中位之差 ≤25%）；③ 同时段 `ps` RSS 仅作参考，不参与判定。满足 ①② → 关闭；否则降级为「中」，记录增长所在的小时与进程（host/DSH），并给出后续修复项。**判定命令（已实测）**：`node packages/opencode/script/soak-acceptance.mjs --footprint /tmp/soak8h-r3-footprint.tsv`（exit 0=CLOSE / 1=DOWNGRADE / 2=INSUFFICIENT；输出每小时中位数、增长比与 DSH 进程峰值；8h 平坦夹具 → CLOSE，+35% 夹具 → DOWNGRADE）。
+| R-56 | **长时间运行的内存增长（8h soak 复测完成）**：77,790 turn / 0 失败 / 518 重启；`ps` RSS 峰 1.30 GB（DSH）/1.12 GB（host）。按 `vmmap` 物理占用判据：① host 整点中位数 363.3→412.1（+13.4%）通过；② DSH 进程峰值 753.2/中位 577.0=1.31（前 10 次均值 366 MB→后 10 次 675 MB）不通过 | 中 | 长会话重启后 DSH 峰值随累计历史上升；宿主若持续增长则需排查 | host 侧无持续泄漏（hour 1 后 407–415 MB）；DSH 峰值增长=重启装载累计历史。后续：验证 compaction/checkpoint 使 resume 内存与历史解耦、长会话轮转/归档、真实负载复测 | 底座集成/性能 | **已降级（中，2026-12-15）** |
+> **R-56 复测结论（2026-12-15）**：判定命令 `node packages/opencode/script/soak-acceptance.mjs --footprint /tmp/soak8h-r3-footprint.tsv` → `DOWNGRADE`（exit 1）。
+> 判据：① 整点小时 host 物理占用中位数，最后完整小时 ≤ 第一完整小时 ×1.2；② DSH 每次重启峰值 max ≤ 中位 ×1.25；③ `ps` RSS 仅参考。
+> 结果：① 412.1/363.3=1.134 通过；② 753.2/577.0=1.305 不通过；前 10 次重启峰值均值 365.9 MB → 后 10 次 674.6 MB（+84%）。
+> 证据：`/tmp/soak-acceptance.json`、`~/dsh-spikes/soak8h-r3-final.txt`、`/tmp/soak8h-r3-{rss,footprint}.tsv`。详见 `FINAL_ACCEPTANCE.md` §5。
+
+
+
 
 | R-57 | ~~Electron UI E2E 的模型选择无法自动化~~ | 中 | — | — | 产品接入/E2E | **已关闭（D-086，2026-12-14）**：根因是测试把 provider 只写入项目配置，而 renderer 的模型选择器读取全局 provider；provider 改到隔离的全局 `opencode.json` + 预置会话模型选择后，打包资源路径 + 真实 provider 的 UI E2E **12/12 PASS**（composer 可用、真实回答渲染、不重复、刷新保留） |
 

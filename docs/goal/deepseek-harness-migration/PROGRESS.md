@@ -1,7 +1,7 @@
 # 进度
 
 **更新时间：** 2026-12-14（第六轮整改 + 最终验收；分支 `exp/harness-base-switch`，已推送）
-**当前阶段：** **阶段 0–9 全部完成**（macOS x64 范围）；最终验收见 `FINAL_ACCEPTANCE.md`。唯一未闭环：8h soak 复测（运行中，R-56）。R-53 顶层 preset 限制已显式签收（D-093）。未打 tag、未合并 `dev`、未签名发布（用户决定）。
+**当前阶段：** **阶段 0–9 全部完成**（macOS x64 范围）；最终验收见 `FINAL_ACCEPTANCE.md`。8h soak 已完成（77,790 turn / 0 失败 / 518 重启），R-56 按判据降级为「中」（后续项见 RISK_REGISTER）。R-53 顶层 preset 限制已显式签收（D-093）。未打 tag、未合并 `dev`、未签名发布（用户决定）。
 **当前分支：** `exp/harness-base-switch`
 **基线提交：** `ea7f75d0a`（= `origin/dev`；工作区对 tracked 文件**零改动**，仅新增 `docs/goal/`）
 **DSH 版本：** `@deepseek-ai/dsh@0.2.2-rc.5` / tag `dsh-v0.2.2-rc.5` / commit `9c2670d3bce5275e0d1610272958121af87787bb`（D-018 已锁定）
@@ -20,7 +20,7 @@
 | 6 Skill、MCP、插件与安全 | **已完成** | 审批持久（D-038）、Skill 根映射（D-039）、MCP+OAuth（D-040）、插件映射（D-041）、沙箱与安全评审（D-042） |
 | 7 多 Agent 与长程任务 | **已完成（stub + 真实 provider 均已验证）** | D-043（agent preset 委派 + 能力面）、D-044（跨进程 task registry + plan/checkpoint/milestone/验收/恢复/并行/验证/修复）、D-048（plan 工具接入 DSH，模型驱动执行）；**剩余**：端到端模型委派验证（R-44） |
 | 8 产品层全面接入 | **已完成** | runtime 开关 + 双后端 HTTP/SSE（D-034）；DSH 会话接入 session 列表/消息视图（D-045/D-089）；UI E2E 12/12；Studio 保持 in-tree（用户决定） |
-| 9 测试、性能与发布验收 | **已完成（8h soak 复测中）** | 见 `PHASE9_REPORT.md` §13 与 `FINAL_ACCEPTANCE.md`：`test/runtime` **165 pass / 8 skip / 0 fail**、分块回归 3,549/132（基线 3,441/138）、UI E2E **12/12**、根构建 **9/9**、unsigned `.app/.zip/.dmg` 可启动随包 DSH；8h soak 运行中（R-56），无 Windows/ARM64/签名（用户范围） |
+| 9 测试、性能与发布验收 | **已完成** | 见 `PHASE9_REPORT.md` §13 与 `FINAL_ACCEPTANCE.md`：`test/runtime` **165 pass / 8 skip / 0 fail**、分块回归 3,549/132（基线 3,441/138）、UI E2E **12/12**、根构建 **9/9**、unsigned `.app/.zip/.dmg` 可启动随包 DSH；8h soak 运行中（R-56），无 Windows/ARM64/签名（用户范围） |
 
 ## 本阶段子任务（阶段 6）
 
