@@ -26,6 +26,7 @@
 | `MIGRATION_REPORT.md` | 历史数据迁移范围、映射、校验、回滚、结果 | 阶段 4、9 |
 | `ROLLBACK.md` | 回滚指南：in-tree 开关、数据保全、清理与验证 | 阶段 4、9 |
 | `FINAL_ACCEPTANCE.md` | 最终验收：范围、证据、能力矩阵、soak、未关闭风险 | 阶段 9 |
+| `TELEMETRY.md` | 日志、运行时状态、事件追踪与 fetch-debug | 阶段 7–9 |
 | `SECURITY_REVIEW.md` | 安全与数据治理评审 | 阶段 6、9 |
 | `RELEASE_CHECKLIST.md` | 发布前检查清单 | 阶段 9 |
 
