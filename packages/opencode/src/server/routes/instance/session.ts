@@ -1242,7 +1242,14 @@ export const SessionRoutes = lazy(() =>
             sessionID,
             body.parts as never,
             key === undefined ? {} : { idempotencyKey: key },
-          )
+          ).catch((error: { code?: string }) => {
+            if (error.code === "idempotency/conflict") return "conflict" as const
+            throw error
+          })
+          if (message === "conflict") {
+            c.header(RUNTIME_HEADER, "dsh")
+            return c.json({ error: { name: "IdempotencyConflict", code: "idempotency/conflict" } }, 409)
+          }
           if (message) {
             c.header(RUNTIME_HEADER, "dsh")
             return c.json(message)
@@ -1297,11 +1304,18 @@ export const SessionRoutes = lazy(() =>
           // enqueue surfaces as an error instead of a fake 204; a retried request
           // with the same idempotency key reuses the first receipt.
           const key = submitKeyFrom(c.req.header("x-opencode-idempotency-key"), (body as { messageID?: unknown }).messageID)
-          await submitRuntimePromptAsync(
+          const accepted = await submitRuntimePromptAsync(
             sessionID,
             body.parts as never,
             key === undefined ? {} : { idempotencyKey: key },
-          )
+          ).catch((error: { code?: string }) => {
+            if (error.code === "idempotency/conflict") return "conflict" as const
+            throw error
+          })
+          if (accepted === "conflict") {
+            c.header(RUNTIME_HEADER, "dsh")
+            return c.json({ error: { name: "IdempotencyConflict", code: "idempotency/conflict" } }, 409)
+          }
           c.header(RUNTIME_HEADER, "dsh")
           return c.body(null, 204)
         }

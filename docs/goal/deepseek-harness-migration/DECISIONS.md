@@ -1147,6 +1147,25 @@
 - 证据：上述文件；`packages/opencode/test/runtime/multi-workspace.test.ts`、`service.integration.test.ts`、`packages/desktop/src/main/runtime-env.test.ts`；UI E2E 已通过「启动、隔离工作区、server 连接、经 API 创建 DSH 会话、侧栏列出并打开会话」。
 - 状态：已定（2026-12-14）。
 
+### D-078 第五轮评审 P1-07：幂等 Receipt 持久化 + 冲突语义
+
+- 背景：`createSubmitCache` 是进程内 Map，server 重启后同 key 会重复入队；同 key 不同 payload 没有冲突检测。
+- 结论：
+  - 新表 `submit_receipt(session_id, key, payload_hash, receipt, created_at)`（迁移 `20261214120110_submit_receipt`）。
+  - `AgentRuntime.submit`：有 key 时先查持久 receipt——hash 相同直接复用（跨重启幂等），hash 不同抛 `idempotency/conflict`；未命中则走进程内 single-flight，成功后写库并按 10 分钟 TTL 清理。
+  - 双后端 prompt/prompt_async 把冲突映射为 **409** `{error:{name:"IdempotencyConflict",code:"idempotency/conflict"}}`。
+  - 仍存在的窗口：同一 key 在两个进程同时首次提交时可能各入队一次（单 server 部署下不可达），已在 R-54 记录。
+- 证据：`packages/opencode/src/runtime/{submit-receipt.sql.ts,submit-receipt.ts,adapter.ts}`；`test/runtime/submit-receipt.test.ts`（3 项）。
+- 状态：已定（2026-12-14）。
+
+### D-079 第五轮评审 P0-03：Schedule 非默认 Agent fail closed
+
+- 背景：DSH SDK 会话路径不能选择会话级 agent preset（`agentPresets.select` 需要 live Agent，而 SDK 惰性创建的会话在首轮 prompt 前不存在）。静默用默认 preset 执行 `octo_insight`/`octo_design` 定时任务会改变其行为。
+- 结论：`runBackgroundEntry` 在 `agent` 与 runtime 的 profile 默认 preset 不一致时**直接失败**（运行行记为 error，错误信息说明原因与 `OCTO_SCHEDULE_ALLOW_DEFAULT_AGENT=1` 的显式豁免），不再静默降级。默认 preset 由 `runtimeDefaultAgent(directory)` 提供，调用前确保 runtime 已启动。
+- 仍缺口（R-53）：会话级 agent preset 选择与 `row.permission`（headless deny）到 DSH 策略的等价映射；需要 DSH 暴露会话级选择或控制面 `ctx.agents.create({agentPreset})` 与 SDK attach 的配合。
+- 证据：`packages/opencode/src/runtime/entry.ts`、`service.ts`；定时任务集成测试仍通过（未指定 agent 的行不受影响）。
+- 状态：已定（2026-12-14）。
+
 ---
 
 ## 待决策

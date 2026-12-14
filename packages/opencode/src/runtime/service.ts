@@ -43,6 +43,8 @@ export type RuntimeStatus = {
 type RuntimeEntry = {
   directory: string
   profile: string
+  /** Profile default agent preset (the only preset a top-level SDK session gets). */
+  defaultAgent?: string
   runtime: AgentRuntime
   bridges: {
     model: ModelBridge
@@ -404,6 +406,7 @@ export async function getRuntime(directory: string = process.cwd()): Promise<Age
       const entry: RuntimeEntry = {
         directory: key,
         profile,
+        ...(delegable.length === 0 ? {} : { defaultAgent: delegable[0]!.name }),
         runtime: started,
         bridges: { model: modelBridge, tool: toolBridge, mcp: mcpBridge, agent: agentBridge, task: taskBridge },
         lastUsed: Date.now(),
@@ -439,6 +442,11 @@ export async function stopRuntime(directory?: string) {
     await entry.bridges.agent.close().catch(() => {})
     await entry.bridges.task.close().catch(() => {})
   }
+}
+
+/** The profile's default agent preset for a workspace (undefined when unknown). */
+export function runtimeDefaultAgent(directory: string) {
+  return runtimes.get(path.resolve(directory))?.defaultAgent
 }
 
 /** Mark a workspace busy for the duration of a turn (P1-04 LRU protection). */

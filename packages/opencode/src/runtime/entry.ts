@@ -1,4 +1,8 @@
 import { abortRuntimeSession, createRuntimeSession, promptRuntimeSession, selectRuntimeModel } from "./session-view"
+import { getRuntime, runtimeDefaultAgent } from "./service"
+import * as Log from "@opencode-ai/core/util/log"
+
+const log = Log.create({ service: "runtime-entry" })
 
 export type EntryPart = { type?: string; text?: string; filename?: string; url?: string; mime?: string }
 
@@ -21,6 +25,27 @@ export type EntryPromptInput = {
  * leaving it running after the run row has been marked errored.
  */
 export async function runBackgroundEntry(input: EntryPromptInput): Promise<{ sessionID: string }> {
+  if (input.agent !== undefined) {
+    // DSH's SDK session path always starts with the profile's default agent
+    // preset; a per-session preset selection is not exposed (fifth review
+    // P0-03). Running a scheduled `octo_insight`/`octo_design` task under the
+    // default preset would silently change its behaviour, so fail closed unless
+    // the deployment explicitly accepts that.
+    await getRuntime(input.directory)
+    const preferred = runtimeDefaultAgent(input.directory)
+    const accepted = preferred === input.agent || process.env.OCTO_SCHEDULE_ALLOW_DEFAULT_AGENT === "1"
+    if (!accepted) {
+      throw new Error(
+        `background entry requested agent "${input.agent}" but the DSH runtime only starts sessions with the ` +
+          `default preset "${preferred ?? "unknown"}"; set OCTO_SCHEDULE_ALLOW_DEFAULT_AGENT=1 to accept the default ` +
+          `agent for scheduled runs`,
+      )
+    }
+    if (preferred !== input.agent) {
+      log.warn("background entry runs under the default agent preset", { requested: input.agent, preset: preferred })
+    }
+  }
+
   const created = await createRuntimeSession({
     directory: input.directory,
     title: input.title,

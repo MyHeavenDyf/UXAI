@@ -506,8 +506,17 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
             ctx.params.sessionID,
             (ctx.payload.parts ?? []) as never,
             key === undefined ? {} : { idempotencyKey: key },
-          ),
+          ).catch((error: { code?: string }) => {
+            if (error.code === "idempotency/conflict") return "conflict" as const
+            throw error
+          }),
         )
+        if (message === "conflict") {
+          return HttpServerResponse.jsonUnsafe(
+            { error: { name: "IdempotencyConflict", code: "idempotency/conflict" } },
+            { status: 409, headers: { [RUNTIME_HEADER]: "dsh" } },
+          )
+        }
         if (message) return HttpServerResponse.jsonUnsafe(message, { headers: { [RUNTIME_HEADER]: "dsh" } })
       }
       const instance = yield* InstanceState.context
@@ -543,13 +552,22 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
           (yield* HttpServerRequest.HttpServerRequest).headers["x-opencode-idempotency-key"],
           (ctx.payload as { messageID?: unknown }).messageID,
         )
-        yield* Effect.promise(() =>
+        const submitted = yield* Effect.promise(() =>
           submitRuntimePromptAsync(
             ctx.params.sessionID,
             (ctx.payload.parts ?? []) as never,
             key === undefined ? {} : { idempotencyKey: key },
-          ),
+          ).catch((error: { code?: string }) => {
+            if (error.code === "idempotency/conflict") return "conflict" as const
+            throw error
+          }),
         )
+        if (submitted === "conflict") {
+          return HttpServerResponse.jsonUnsafe(
+            { error: { name: "IdempotencyConflict", code: "idempotency/conflict" } },
+            { status: 409, headers: { [RUNTIME_HEADER]: "dsh" } },
+          )
+        }
         return HttpApiSchema.NoContent.make()
       }
       yield* promptSvc.prompt({ ...ctx.payload, sessionID: ctx.params.sessionID }).pipe(

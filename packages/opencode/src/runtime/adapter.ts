@@ -3,6 +3,8 @@ import { Approvals } from "./approval"
 import { fromAssistantStreamFrame, fromSessionEvent, fromStatusNotification, type RuntimeEvent } from "./events"
 import { startDsh, type DshProcess, type DshProcessOptions } from "./process"
 import { createSubmitCache } from "./submit-cache"
+import { createHash } from "node:crypto"
+import { SubmitReceiptStore } from "./submit-receipt"
 
 export type RuntimeStartOptions = DshProcessOptions & {
   provider: string
@@ -154,7 +156,25 @@ export class AgentRuntime {
     this.sessions.add(sessionId)
     const enqueue = () => this.enqueue(sessionId, contentBlocks)
     if (idempotencyKey === undefined) return enqueue()
-    return this.receipts.run(`${sessionId}:${idempotencyKey}`, enqueue)
+
+    // Durable receipts (fifth review P1-07): a retry after a server restart must
+    // reuse the first enqueue, and the same key with a different payload is a
+    // conflict rather than a second submission.
+    const payloadHash = createHash("sha256").update(JSON.stringify(contentBlocks)).digest("hex")
+    const stored = SubmitReceiptStore.get(sessionId, idempotencyKey)
+    if (stored) {
+      if (stored.hash !== payloadHash) {
+        throw Object.assign(new Error("idempotency key reused with a different payload"), {
+          code: "idempotency/conflict",
+        })
+      }
+      return stored.receipt as SubmitReceipt
+    }
+
+    const receipt = await this.receipts.run(`${sessionId}:${idempotencyKey}`, enqueue)
+    SubmitReceiptStore.set(sessionId, idempotencyKey, payloadHash, receipt)
+    SubmitReceiptStore.prune(10 * 60_000)
+    return receipt
   }
 
   private async enqueue(sessionId: string, contentBlocks: unknown[]): Promise<SubmitReceipt> {
