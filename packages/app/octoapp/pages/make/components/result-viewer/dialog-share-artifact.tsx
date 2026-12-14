@@ -10,8 +10,8 @@ const RING_CENTER = SPINNER_SIZE / 2
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS
 const DOT_ANGLES = Array.from({ length: 8 }, (_, i) => (i * Math.PI) / 4)
 
-/** 弹出框宽度：24 padding ×2 + 422 输入框 + 8 间距 + 复制按钮 */
-const POPUP_WIDTH = 538
+/** 弹出框宽度：24 padding ×2 + 422 输入框 + 8 间距 + 复制按钮 + 提示行单行余量 */
+const POPUP_WIDTH = 552
 const POPUP_GAP = 4
 const VIEWPORT_PADDING = 8
 
@@ -246,7 +246,7 @@ export function DialogShareArtifact(props: {
           text-overflow: ellipsis;
           white-space: nowrap;
           outline: none;
-          flex: 1 1 auto;
+          flex: 0 1 422px;
           min-width: 0;
         }
         .dialog-share-copy {
@@ -268,15 +268,14 @@ export function DialogShareArtifact(props: {
           background: #0a55eb;
         }
         .dialog-share-hint {
-          display: flex;
-          align-items: center;
-          gap: 4px;
           margin: 16px 0 0;
           color: rgba(0, 0, 0, 0.6);
           font-size: 14px;
+          line-height: 22px;
         }
         .dialog-share-hint img {
-          flex-shrink: 0;
+          vertical-align: -3px;
+          margin-right: 4px;
         }
         .dialog-share-hint-em {
           color: #0A59F7;
