@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { Part, ToolPart } from "@opencode-ai/sdk/v2"
-import { insightCall, insightStatus, insightToolGroups } from "./insight-tool-groups"
+import { belongsToSubtask, insightCall, insightStatus, insightToolGroups } from "./insight-tool-groups"
 
 const message = { messageID: "answer", sessionID: "session" }
 function tool(id: string, name: string, input = {}): ToolPart {
@@ -49,5 +49,25 @@ test("distinguishes cancellation, command exit codes and successful empty output
   expect(insightStatus({ ...tool("doc", "extract_document"), state: missing })).toBe("failed")
   expect(insightStatus({ ...tool("search", "glob"), state })).toBe("done")
   expect(insightStatus({ ...part, state: { ...state, metadata: { exit: 1 } } })).toBe("failed")
+  expect(insightStatus({ ...part, state: { ...state, metadata: { exit: null, timedOut: true } } })).toBe("failed")
+  expect(insightStatus({ ...part, state: { ...state, metadata: { exit: null, aborted: true } } })).toBe("cancelled")
+  const legacy = { ...state, metadata: { exit: null } }
+  expect(insightStatus({ ...part, state: legacy })).toBe("failed")
+  const output = "(no output)\n\n<shell_metadata>\nUser aborted the command\n</shell_metadata>"
+  expect(insightStatus({ ...part, state: { ...legacy, output } })).toBe("cancelled")
   expect(insightStatus({ ...part, state: { status: "error", time, input: {}, error: "Cancelled" } })).toBe("cancelled")
+})
+
+test("resumed tasks isolate records by prompt ID and fall back to execution time for old calls", () => {
+  const state = { status: "completed" as const, title: "", input: {}, time: { start: 10, end: 20 }, output: "" }
+  const task = (childMessageID?: string): ToolPart => ({
+    ...tool("task", "task"),
+    state: { ...state, metadata: { sessionId: "child", childMessageID } },
+  })
+  const reply = { parentID: "first", time: { created: 15 } }
+  expect(belongsToSubtask(task("first"), reply)).toBe(true)
+  expect(belongsToSubtask(task("second"), reply)).toBe(false)
+  expect(belongsToSubtask(task(), reply)).toBe(true)
+  expect(belongsToSubtask(task(), { ...reply, time: { created: 9 } })).toBe(false)
+  expect(belongsToSubtask(task(), { ...reply, time: { created: 21 } })).toBe(false)
 })

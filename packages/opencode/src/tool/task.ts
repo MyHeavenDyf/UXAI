@@ -117,10 +117,12 @@ export const TaskTool = Tool.define(
         providerID: msg.info.providerID,
       }
 
+      const messageID = MessageID.ascending()
       yield* ctx.metadata({
         title: params.description,
         metadata: {
           sessionId: nextSession.id,
+          childMessageID: messageID,
           model,
         },
       })
@@ -129,7 +131,6 @@ export const TaskTool = Tool.define(
       if (!ops) return yield* Effect.fail(new Error("TaskTool requires promptOps in ctx.extra"))
       const runCancel = yield* EffectBridge.make()
 
-      const messageID = MessageID.ascending()
       yield* ToolCalls.safely(() => ToolCalls.inherit(ctx.messageID, ctx.callID, messageID))
       yield* Effect.sync(() => ArtifactStore.inherit(ctx.messageID, messageID, nextSession.id, nextSession.directory))
         .pipe(Effect.catchDefect(() => Effect.logWarning("[octo:artifact] child attribution failed")))
@@ -166,6 +167,7 @@ export const TaskTool = Tool.define(
               title: params.description,
               metadata: {
                 sessionId: nextSession.id,
+                childMessageID: messageID,
                 model,
               },
               output: [

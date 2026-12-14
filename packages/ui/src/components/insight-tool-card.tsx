@@ -3,7 +3,7 @@ import { createMemo, createResource, For, Index, Match, Show, Switch, type JSX }
 import { useData } from "../context"
 import { BashOutput } from "./bash-output"
 import { Icon } from "./icon"
-import { insightCall, insightStatus } from "./insight-tool-groups"
+import { belongsToSubtask, insightCall, insightStatus } from "./insight-tool-groups"
 
 const states = { failed: "失败", running: "运行中", cancelled: "已取消", done: "完成" }
 const nativeDetails = new Set(["edit", "write", "apply_patch", "websearch", "webfetch", "glob", "grep", "list"])
@@ -37,7 +37,7 @@ function Header(props: { calls: ToolPart[]; open: boolean; toggle: () => void })
   )
 }
 
-function Subtask(props: { id?: string; output: string; sync: CardProps["syncSubtask"] }) {
+function Subtask(props: { id?: string; call: ToolPart; output: string; sync: CardProps["syncSubtask"] }) {
   const data = useData()
   const [loaded, { refetch }] = createResource(
     () => props.id,
@@ -50,7 +50,7 @@ function Subtask(props: { id?: string; output: string; sync: CardProps["syncSubt
   const records = createMemo(() => {
     if (!props.id) return []
     return (data.store.message[props.id] ?? [])
-      .filter((message) => message.role === "assistant" && !message.summary)
+      .filter((message) => message.role === "assistant" && !message.summary && belongsToSubtask(props.call, message))
       .flatMap((message) => data.store.part[message.id] ?? [])
       .filter((part) => part.type === "tool" || (part.type === "text" && part.text.trim()))
   })
@@ -118,7 +118,7 @@ function Details(props: { call: ToolPart } & Pick<CardProps, "renderTool" | "syn
           <BashOutput command={String(call().input.command ?? metadata()?.command ?? "")} output={output()} />
         </Match>
         <Match when={call().name === "task"}>
-          <Subtask id={child()} output={output()} sync={props.syncSubtask} />
+          <Subtask id={child()} call={props.call} output={output()} sync={props.syncSubtask} />
         </Match>
         <Match when={nativeDetails.has(call().name) && props.call.state.status !== "error"}>
           {props.renderTool(props.call)}

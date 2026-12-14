@@ -1,4 +1,4 @@
-import type { Part, ToolPart } from "@opencode-ai/sdk/v2"
+import type { AssistantMessage, Part, ToolPart } from "@opencode-ai/sdk/v2"
 import { unwrapMetaTool } from "./message-part-meta"
 
 const labels: Record<string, string> = {
@@ -47,7 +47,26 @@ export function insightStatus(part: ToolPart) {
   // Document extraction reports missing files and parse failures in a completed result.
   if (state.metadata?.error && insightCall(part).name === "extract_document") return "failed"
   const exit = state.metadata?.exit
+  if (insightCall(part).name === "bash") {
+    if (state.metadata?.aborted === true) return "cancelled"
+    if (state.metadata?.timedOut === true) return "failed"
+    // Older shell results only distinguish termination in the trailing metadata block.
+    if (exit === null) {
+      return /<shell_metadata>\s*User aborted the command\s*<\/shell_metadata>\s*$/.test(state.output)
+        ? "cancelled"
+        : "failed"
+    }
+  }
   return (typeof exit === "number" && exit !== 0) || state.metadata?.isError === true ? "failed" : "done"
+}
+
+export function belongsToSubtask(call: ToolPart, message: Pick<AssistantMessage, "parentID" | "time">) {
+  const state = call.state
+  if (state.status === "pending") return false
+  const id = state.metadata?.childMessageID
+  if (typeof id === "string") return message.parentID === id
+  // Older calls only have the parent tool's execution window.
+  return message.time.created >= state.time.start && (state.status === "running" || message.time.created <= state.time.end)
 }
 
 type Ref = { messageID: string; partID: string }

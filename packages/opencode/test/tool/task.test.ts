@@ -224,6 +224,8 @@ describe("tool.task", () => {
       expect(kids).toHaveLength(1)
       expect(kids[0]?.id).toBe(child.id)
       expect(result.metadata.sessionId).toBe(child.id)
+      expect(result.metadata.childMessageID).toBeDefined()
+      expect(seen?.messageID).toBe(result.metadata.childMessageID)
       expect(result.output).toContain(`task_id: ${child.id}`)
       expect(seen?.sessionID).toBe(child.id)
     }),
