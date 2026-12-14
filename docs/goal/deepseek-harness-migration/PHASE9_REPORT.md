@@ -149,6 +149,20 @@ ELECTRON_SMOKE {"electron":"42.0.0","node":"24.15.0","ok":true,"dshPid":8568,
 → D-011（独立 Node 子进程）在真实 Electron 42 下成立；DSH 子进程用的是真实 Node 24.19.0，不是 Electron 的 Node，也不是 Bun shim。
 **仍缺**：renderer/UI 级 E2E、打包产物与自动更新路径。
 
-### 7.4 结论更新
+
+### 7.5 运行时测量与 soak（2026-12-14）
+
+脚本：`packages/opencode/script/measure-runtime.ts`（隔离 XDG/DB + stub provider + 模型桥）。
+
+| 指标 | 结果 |
+|---|---|
+| DSH 运行时启动延迟（5 次，两轮） | 中位数 **1373 ms / 1492 ms**（单次范围 1365–3093 ms） |
+| **20 分钟 soak** | **7200 turn / 0 失败 / 48 次运行时重启**；DSH 子进程 RSS 峰值 **491 MB** |
+| 体积 | DSH 开发安装闭包 **840 MB**（libreoffice-kit 308 MB、sherpa-onnx 36 MB、openai 34 MB、inspector 28 MB、node-pty 26 MB、web 前端 43 MB）+ 系统 Node 234 MB |
+
+→ soak 期间无失败、无泄漏迹象（RSS 峰值 491 MB 与单次启动后的量级一致）；用户已接受体积（R-38）与压缩摘要差异（R-48）。
+**仍缺**：8 小时稳定性、真实负载压力、含 provider 的 benchmark（脚本已就绪，见 D-060）。
+
+### 7.6 结论更新
 
 仍未执行：renderer/UI 级 Electron E2E、含 provider 的 benchmark、ARM64/Windows 构建与签名公证、8 小时稳定性与真实负载压力（已完成的故障注入与小规模压力见 §7.2，Electron 主进程冒烟见 §7.3）。因此结论维持 **有条件通过（未达成可发布版本）**；`RELEASE_CHECKLIST.md` 第 1–8 章的签署项与第 9.3 节未执行项全部完成或由产品显式接受之前，不宣称可发布。
