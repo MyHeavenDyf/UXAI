@@ -1314,6 +1314,21 @@
 - 证据：`packages/desktop/{electron-builder.config.ts,scripts/stage-runtime-resources.ts,scripts/verify-runtime-resources.ts}`；`/tmp/octo-package-dir4.log`。
 - 状态：已定（2026-12-14）。
 
+### D-093 顶层会话 preset 限制：显式签收（R-53 收口）
+
+- 事实：DSH 的 `session/prompt` 线协议只接受 `{sessionId, contentBlocks}`；会话由 SDK 在首轮 prompt 时惰性创建，创建时没有 `agentPreset` 参数。`agentPresets.select(agent, preset)` 需要 live Agent，无法在首轮前对未知会话调用。Host 侧只有 schedule 子系统有“创建时指定 agentPreset”的 provider，本 profile 未挂载。
+- 已对齐的部分：
+  - 顶层会话的 **persona / 系统提示 / 技能 / 记忆上下文**按产品 Agent 注入（D-079/D-082）；
+  - **审批**（含 headless 定时任务的冻结规则）由产品语义决定（D-067/D-087）；
+  - **委派 preset**（`subagent` + `agent_preset`）的 persona 与**整工具策略**已映射（D-091）。
+- 残留（显式签收，不再作为改代码项）：顶层会话的工具可用集取 **profile 默认 preset**；若某 Agent 依赖其专属工具拒绝/允许（如 `octo_make` 禁止 websearch），顶层会话不会自动套用。缓解：
+  - 需要严格工具隔离的 Agent 通过 `subagent` 委派执行（已等价）；
+  - 产品可通过 profile 默认 preset（`delegable[0]`）选择最常见的顶层 Agent；
+  - 待 DSH 暴露会话创建时 preset 选择（或 SDK 支持 `agentPreset`）后解除（记录为上游依赖）。
+- 签收范围：仅 macOS x64、当前 SDK 路径；不影响委派与定时任务的策略等价性。复审条件：DSH `session/prompt` 支持 preset 参数或 Host 创建 provider 在 SDK 组合中可用。
+- 证据：`packages/octo-agent-presets/index.js`、`packages/octo-agent-tools/index.js`、`packages/opencode/src/runtime/{session-view,context,model-bridge}.ts`；`test/runtime/service.integration.test.ts`（preset 工具策略）。
+- 状态：已签收（2026-12-14）。
+
 ---
 
 ## 待决策

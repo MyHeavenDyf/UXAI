@@ -75,7 +75,7 @@
 
 | R-52 | ~~Session CRUD 未完整迁移~~ | 中 | — | — | 产品接入 | **已关闭（D-089，2026-12-14）**：能力矩阵 + archive/pin/reorder/todo/children/diff/delete 双后端实现；delete 通过停止 runtime + 删除日志实现；仅 `unshare/sharePreview/init/summarize/shell/update.permission` 仍明确 501（矩阵列出） |
 
-| R-53 | **顶层会话仍用 profile 默认 preset（委派 preset 已对齐）**：Agent persona/prompt 按映射注入（D-079/D-082），headless permission 权威（D-087），`user-question` 已接入（D-080）；**preset 作用域的工具策略已按 OctoAgent 整工具规则映射**（D-091，`/tools?agentPreset` 可核对）。剩余：SDK 首次 prompt 惰性建会话、无 preset 参数，顶层无法在首轮前选择产品 Agent 的 preset，工具策略仍取 profile 默认 | 中 | 顶层会话的工具权限与该 Agent 在 OctoAgent 中不完全一致 | 需要 DSH 暴露“创建会话时指定 preset”或按 session 选择；短期在产品文案中说明，委派子任务已等价 | 安全评审/多 Agent | 缓解中（D-091，2026-12-14） |
+| R-53 | **顶层会话 preset 限制（显式签收）**：委派 preset 的 persona 与整工具策略已对齐（D-079/D-082/D-091），顶层会话 persona 已注入、审批语义等价；但 SDK 首轮惰性建会话无 preset 参数，顶层工具集取 profile 默认。**已按用户要求显式签收**（D-093），缓解：严格隔离的 Agent 走 subagent、产品选择常见默认 preset；解除条件为 DSH 支持创建时 preset | 中 | 顶层会话的工具权限与该 Agent 在 OctoAgent 中不完全一致 | 上游依赖 + 产品文案说明；复审条件已写入 D-093 | 安全评审/多 Agent | **已签收（D-093，2026-12-14）** |
 
 | R-54 | ~~幂等 Receipt 的跨进程首次并发窗口~~ | 低 | — | — | 底座集成 | **已关闭（D-090，2026-12-14）**：IMMEDIATE 事务内 check-and-insert，只有一方入队；pending 占位不自动过期（at-most-once，明确不是 exactly-once） |
 

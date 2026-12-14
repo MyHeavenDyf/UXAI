@@ -305,7 +305,7 @@ SOAK {"minutes":480,"turns":74049,"failures":0,"restarts":493,"peakRssKb":130652
 | P1-04 Receipt 崩溃窗口 | **已整改（有明确语义）**（D-085/D-090） | 入队前占位；IMMEDIATE 事务保证跨进程只有一方入队；pending 永不过期；明确 at-most-once |
 | P1-05 多 Workspace 真实 E2E | **已整改**（D-088） | 两个真实 Workspace 各起 runtime：List/Info/Rename/Export/Share 不串用；顺带修复 runtime share 与投影标题同步 |
 | P1-06 Session CRUD | **已整改**（D-089） | 能力矩阵；archive/pin/reorder/todo/children/diff/delete 双后端实现（delete 停 runtime 后删日志），仅明确不支持的项保留 501 |
-| P1-07 Persona ≠ Preset | **已记录**（R-53） | Persona/上下文与 headless 权限已等价处理；工具面已核对（native + bridged essentials），剩余差异是「各 Agent 的工具/权限策略」未逐项对齐 |
+| P1-07 Persona ≠ Preset | **已签收（R-53/D-093）** | 委派 preset 的 persona + 整工具策略已对齐（D-091）；顶层会话因 SDK 无创建时 preset 参数而取 profile 默认，按用户要求显式签收 |
 | P1-08 Node 软链 / 重复打包 | **已整改**（D-081） | `realpathSync`；asar 排除；`extraResources` 单一来源 |
 | P1-09 当前 HEAD 回归 | **已完成** | 见 13.3 |
 | P1-10 8h RSS | **未复测**（R-56） | 已登记；需关闭 fetch-debug 后复测 |
@@ -320,6 +320,7 @@ SOAK {"minutes":480,"turns":74049,"failures":0,"restarts":493,"peakRssKb":130652
   - `config +1`（31s 超时，单跑通过）、`session +1`（shell/cancel 时序抖动，单跑多次通过）、`studio +1`（进程恢复用例单独通过）
   - 修复：`agent 2→0`、`control-plane 16→10`、`format 1→0`、`mcp 8→7`、`tool 3→2`
 - 8h soak（旧 HEAD 树）：74,049 turn / 0 fail / 493 重启 / 峰值 RSS 1.25 GB（R-56）。
+- 8h soak 复测（HEAD `c26fd4ca0`）：23:03 CST 启动，日志级别 ERROR（抑制 fetch-debug），`/tmp/soak8h-r3.log`；每分钟 RSS 采样 `/tmp/soak8h-r3-rss.tsv`（首样本 DSH 365 MB / 宿主 979 MB），结果待运行结束回填。
 
 ### 13.4 Electron UI E2E（打包资源 + 真实模型，12/12 PASS）
 

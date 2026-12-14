@@ -11,9 +11,9 @@
 
 **可发布产物**：`packages/desktop/dist/mac/Octo Agent Dev.app`（unsigned，1.6 GB），内含 DSH 0.2.2-rc.5、Node 24.19.0、8 个 OctoAgent 插件与 `runtime-manifest.json`；用随包 Node 启动随包 DSH 成功（`--version` = 0.2.2-rc.5）。
 
-**仍开放的风险/限制**（不阻塞本次“可发布产物”，但不得对外宣称完全等价）：
-1. R-53：顶层交互会话在首轮前无法选择产品 Agent 的 DSH preset（SDK 路径限制），工具策略取 profile 默认；**委派 preset 的 persona + 工具策略已对齐**（D-091）。
-2. R-56：8 小时 soak 的长时 RSS 复测仍在运行（结果见 §5，或下一轮回填）；已定位为**宿主 bun/桥进程**增长，DSH 子进程约 0.5 GB。
+**风险/限制**：
+1. R-53：顶层交互会话的工具集取 profile 默认 preset（SDK 首轮惰性建会话限制）；**委派 preset 的 persona + 整工具策略已对齐**（D-091）。已按用户要求**显式签收**（D-093），剩余为上游能力依赖。
+2. R-56：8 小时 soak 复测在 HEAD `c26fd4ca0` 上重新启动（21:03 UTC 开始，`/tmp/soak8h-r3.log` + `/tmp/soak8h-r3-rss.tsv` 每分钟采样）；结果需在运行结束后回填（约 8 小时）。
 3. R-33 / R-38 / R-48：用户已接受的范围（仅 x64、体积、压缩摘要差异）。
 
 ## 2. 需求与决策落实
