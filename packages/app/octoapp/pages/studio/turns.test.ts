@@ -1088,6 +1088,30 @@ describe("buildStudioTurns", () => {
     ])
   })
 
+  test("attaches persisted asset identity to Studio generation reference previews", () => {
+    const user = userMessage("msg_asset_reference")
+    const assistant = assistantMessage("msg_asset_generation", 2, user.id)
+    const assetID = `ast_${"a".repeat(64)}`
+    const turns = buildStudioTurns({
+      messages: [user, assistant],
+      currentSessionID: user.sessionID,
+      parts: {
+        [user.id]: [{
+          id: "asset_reference", messageID: user.id, sessionID: user.sessionID, type: "file",
+          url: `asset://${assetID}`, assetID, mime: "image/png", filename: "reference.png",
+        } as Part],
+        [assistant.id]: [toolPart("asset_tool", assistant.id, JSON.stringify({ images: ["https://example.com/result.png"] }), "internel_image_generate", {
+          capability: "image.generate",
+          referenceImages: [`asset://${assetID}`],
+        })],
+      },
+    })
+
+    expect(turns[0]?.inputImages).toEqual([{
+      id: "studio_input_img_0", url: `asset://${assetID}`, assetID, sessionID: user.sessionID,
+    }])
+  })
+
   test("extracts input thumbnails from video frames and dedupes references", () => {
     const m1 = userMessage("msg_1")
     const a1 = assistantMessage("msg_2", 1, m1.id)

@@ -688,7 +688,7 @@ export function buildStudioTurns(input: { messages: Message[]; parts: Record<str
     }
     return next
   }, new Map<string, Extract<Message, { role: "assistant" }>>())
-  const turns = messages
+  const turns: StudioTurnData[] = messages
     .filter((message) => message.role === "user")
     .map((user) => {
     const assistant = assistantForUser.get(user.id)
@@ -733,7 +733,7 @@ export function buildStudioTurns(input: { messages: Message[]; parts: Record<str
       } satisfies StudioTurnData
     }
 
-    return buildResult({
+    const result = buildResult({
       messageID: user.id,
       hideUserBubble,
       userText,
@@ -741,6 +741,17 @@ export function buildStudioTurns(input: { messages: Message[]; parts: Record<str
       tools,
       createdAt: user.time.created,
     })
+    return {
+      ...result,
+      inputImages: result.inputImages?.map((image) => {
+        const file = (input.parts[user.id] ?? []).find((part) =>
+          part.type === "file" && (part.url === image.url || (part.assetID && image.url === `asset://${part.assetID}`)),
+        )
+        return file?.type === "file"
+          ? { ...image, assetID: file.assetID, sessionID: input.currentSessionID }
+          : image
+      }),
+    } satisfies StudioTurnData
   })
 
   if (turns.length > 0) {
