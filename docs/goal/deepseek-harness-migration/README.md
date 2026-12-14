@@ -2,7 +2,8 @@
 
 **任务书：** `docs/goal/OctoAgent 基于 DeepSeek Harness 的底座切换长程开发任务书.md`（**V1.0**；任务书 V1.1 原文缺失，按 **D-017** 以「V1.0 + 本文档包」为规范基线）
 **基线分支：** `exp/harness-base-switch`（基于 `origin/dev` @ `ea7f75d0a`）
-**当前阶段：** 阶段 0（收尾中）
+**当前阶段：** 阶段 9（验收；唯一未闭环为 8h soak 复测，见 `FINAL_ACCEPTANCE.md` §5）
+**验收 HEAD：** `exp/harness-base-switch`（见 `FINAL_ACCEPTANCE.md`）
 **DSH 版本：** `@deepseek-ai/dsh@0.2.2-rc.5` / tag `dsh-v0.2.2-rc.5` / commit `9c2670d3bce5275e0d1610272958121af87787bb`（**D-018 已锁定**）
 
 ## 文档索引
@@ -23,6 +24,8 @@
 | `TEST_REPORT.md` | 测试执行结果、失败 triage、覆盖缺口 | 阶段 9 |
 | `BENCHMARK/` | 60 项专项任务集、判分规则、结果 | 阶段 5、9 |
 | `MIGRATION_REPORT.md` | 历史数据迁移范围、映射、校验、回滚、结果 | 阶段 4、9 |
+| `ROLLBACK.md` | 回滚指南：in-tree 开关、数据保全、清理与验证 | 阶段 4、9 |
+| `FINAL_ACCEPTANCE.md` | 最终验收：范围、证据、能力矩阵、soak、未关闭风险 | 阶段 9 |
 | `SECURITY_REVIEW.md` | 安全与数据治理评审 | 阶段 6、9 |
 | `RELEASE_CHECKLIST.md` | 发布前检查清单 | 阶段 9 |
 
