@@ -40,6 +40,7 @@ import {
   getRuntimeSessionInfo,
   getRuntimeSessionMessages,
   mergeRuntimeSessions,
+  forkRuntimeSession,
   isRuntimeSession,
   promptRuntimeSession,
   readRuntimeMessages,
@@ -632,13 +633,24 @@ export const SessionRoutes = lazy(() =>
         }),
       ),
       validator("json", zodObject(Session.ForkInput).omit({ sessionID: true })),
-      async (c) =>
-        jsonRequest("SessionRoutes.fork", c, function* () {
-          const sessionID = c.req.valid("param").sessionID
-          const body = c.req.valid("json") as { messageID?: MessageID }
+      async (c) => {
+        const sessionID = c.req.valid("param").sessionID
+        const body = c.req.valid("json") as { messageID?: MessageID }
+        if (runtimeEnabled() && isRuntimeSession(sessionID)) {
+          // P0-03: native DSH fork; a message id is resolved to its event seq.
+          const created = await forkRuntimeSession(sessionID, {
+            ...(body.messageID === undefined ? {} : { messageID: String(body.messageID) }),
+          })
+          if (created) {
+            c.header(RUNTIME_HEADER, "dsh")
+            return c.json(created)
+          }
+        }
+        return jsonRequest("SessionRoutes.fork", c, function* () {
           const svc = yield* Session.Service
           return yield* svc.fork({ ...body, sessionID })
-        }),
+        })
+      },
     )
     .post(
       "/:sessionID/abort",

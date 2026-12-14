@@ -8,6 +8,7 @@ import { AppRuntime } from "@/effect/app-runtime"
 import { WithInstance } from "@/project/with-instance"
 import { ModelID, ProviderID } from "@/provider/schema"
 import { StreamChunkMapper } from "./model-stream"
+import { runtimeDirectoryForDSH } from "./session-view"
 import { buildRuntimeContext } from "./context"
 
 export type ModelBridgeOptions = {
@@ -200,11 +201,13 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
 
       if (req.method === "POST" && url.pathname === "/runtime/model/stream") {
         const body = await readBody(req)
+        // P0-02: resolve model/context from the session's own workspace.
+        const directory = runtimeDirectoryForDSH(String(body.sessionId ?? "")) ?? options.directory
         const abort = new AbortController()
         req.on("close", () => abort.abort())
 
         const { model, language } = await WithInstance.provide({
-          directory: options.directory,
+          directory,
           fn: async () => {
             const resolved = await AppRuntime.runPromise(
               Provider.Service.use((provider) =>
@@ -221,7 +224,7 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
         // OctoAgent context (agent prompt / environment / instructions / memory /
         // skills) is prepended to DSH's own system message (decision D-030).
         const context = await buildRuntimeContext({
-          directory: options.directory,
+          directory,
           model,
           ...(body.agent === undefined ? {} : { agent: String(body.agent) }),
         })
@@ -232,7 +235,7 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
         // Plugin mapping (phase 6): apply the same `chat.params` / `chat.headers`
         // hooks the in-tree LLM path applies (`src/session/llm.ts:168-205`).
         const hookResult = await WithInstance.provide({
-          directory: options.directory,
+          directory,
           fn: () =>
             AppRuntime.runPromise(
               Effect.gen(function* () {

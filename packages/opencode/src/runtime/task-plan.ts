@@ -16,6 +16,12 @@ export type PlanStepSpec = {
   sideEffect?: boolean
   /** Total attempts allowed, including the first one. Defaults to 1 (no repair). */
   maxAttempts?: number
+  /**
+   * Require an explicit verification verdict when the step completes (P0-09).
+   * A step without it can succeed at execution but only counts as accepted
+   * together with the rest of the plan when the runner supplies a verification.
+   */
+  verify?: boolean
 }
 
 export type Verification = { passed: boolean; detail?: string }
@@ -29,6 +35,8 @@ export type PlanStep = {
   blocked: boolean
   attempts: number
   maxAttempts: number
+  /** True when the step declared that completion needs a verification verdict. */
+  verificationRequired: boolean
   lastError?: string
   checkpoints: unknown[]
   result?: Record<string, unknown>
@@ -118,6 +126,7 @@ function toStep(task: RuntimeTask, planSteps: Map<string, PlanStep>): PlanStep {
     blocked,
     attempts: payload.attempts ?? 0,
     maxAttempts: spec.maxAttempts ?? 1,
+    verificationRequired: spec.verify === true,
     ...(payload.lastError === undefined ? {} : { lastError: payload.lastError }),
     checkpoints: payload.checkpoints ?? [],
     ...(task.result === undefined ? {} : { result: task.result }),
@@ -192,6 +201,11 @@ export const TaskPlan = {
     // A queued step whose dependency failed can never run: it does not keep the
     // plan pending. A step awaiting an operator decision (resume-blocked) does.
     const outstanding = steps.some((step) => step.status === "running" || (step.status === "queued" && !step.blocked))
+    // P0-09: `accepted` requires every step to have succeeded **and** every
+    // step that declared verification to carry a passing verdict.
+    const verificationMet = steps.every(
+      (step) => !step.verificationRequired || step.verification?.passed === true,
+    )
     const acceptance: PlanAcceptance =
       steps.length === 0
         ? "pending"
@@ -199,7 +213,7 @@ export const TaskPlan = {
           ? "cancelled"
           : outstanding
             ? "pending"
-            : counts.succeeded === steps.length
+            : counts.succeeded === steps.length && verificationMet
               ? "accepted"
               : counts.succeeded > 0
                 ? "partial"
@@ -260,7 +274,13 @@ export const TaskPlan = {
     const task = requireStep(planId, stepId)
     if (task.status !== "running") throw new Error(`step "${stepId}" is not running`)
     const payload = stepPayload(task)
+    const spec = payload.spec ?? { id: stepId, title: stepId }
     const verification = input.verification
+    // P0-09: a step that declared `verify` cannot be completed without a
+    // verdict — execution success alone is not acceptance.
+    if (spec.verify === true && verification === undefined) {
+      throw new Error(`step "${stepId}" requires a verification verdict`)
+    }
     if (verification && verification.passed !== true) {
       return TaskPlan.fail(planId, stepId, `verification failed${verification.detail ? `: ${verification.detail}` : ""}`, verification)
     }
@@ -380,6 +400,27 @@ export const TaskPlan = {
     }
     return TaskPlan.status(planId)
   },
+}
+
+/** Plans with queued steps but nothing running (a plan that stalled or never started). */
+export function stalledPlans() {
+  return TaskRegistry.list()
+    .filter((task) => task.kind === PLAN_KIND)
+    .map((task) => TaskPlan.status(task.id))
+    .filter(
+      (status) =>
+        status.steps.some((step) => step.status === "queued") && !status.steps.some((step) => step.status === "running"),
+    )
+}
+
+/** Mark a plan as auto-continued once, so a restart does not re-prompt it forever. */
+export function markAutoContinued(planId: string) {
+  const plan = TaskRegistry.get(planId)
+  if (!plan || plan.kind !== PLAN_KIND) return false
+  const payload = (plan.payload ?? {}) as Record<string, unknown>
+  if (payload.autoContinuedAt !== undefined) return false
+  TaskRegistry.update(planId, { payload: { ...payload, autoContinuedAt: Date.now() } })
+  return true
 }
 
 /** Plans that still have queued or running steps. */

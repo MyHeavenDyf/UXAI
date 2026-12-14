@@ -384,6 +384,35 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     }
   }, 240_000)
 
+  test("forks a DSH session at the head and at a specific message", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const { createRuntimeSession, promptRuntimeSession, getRuntimeSessionMessages, forkRuntimeSession } = await import(
+      "../../src/runtime/session-view"
+    )
+    await getRuntime()
+
+    const created = await createRuntimeSession({ directory: workspace, title: "fork probe" })
+    await promptRuntimeSession(created.id, [{ type: "text", text: "first turn" }])
+    await promptRuntimeSession(created.id, [{ type: "text", text: "second turn" }])
+
+    const rows = (await getRuntimeSessionMessages(created.id)) ?? []
+    const firstUser = rows.find((row) => row.info.role === "user")
+    expect(firstUser).toBeDefined()
+
+    // Fork at a specific message: the message id is resolved to its event seq.
+    const forked = await forkRuntimeSession(created.id, { messageID: firstUser!.info.id })
+    expect(forked).toBeDefined()
+    expect(forked!.id).not.toBe(created.id)
+    const forkedRows = (await getRuntimeSessionMessages(forked!.id)) ?? []
+    expect(forkedRows.length).toBeGreaterThan(0)
+    expect(forkedRows.length).toBeLessThanOrEqual(rows.length)
+
+    // Head fork.
+    const head = await forkRuntimeSession(created.id)
+    expect(head).toBeDefined()
+    expect(head!.id).not.toBe(created.id)
+  }, 240_000)
+
   test("admits a non-image attachment into the DSH attachment store", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
     const { createRuntimeSession, promptRuntimeSession } = await import("../../src/runtime/session-view")

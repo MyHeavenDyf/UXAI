@@ -11,8 +11,13 @@ import { extractForRuntimeSession } from "./memory"
 import { RuntimeSessionMap } from "./session-map"
 import { ensureProfile } from "./profile"
 import { Global } from "@opencode-ai/core/global"
+import { Config } from "@/config/config"
+import { Provider } from "@/provider/provider"
+import { AppRuntime } from "@/effect/app-runtime"
+import { WithInstance } from "@/project/with-instance"
+import { Effect } from "effect"
 import * as Log from "@opencode-ai/core/util/log"
-import { recoverInterruptedPlans, TaskPlan } from "./task-plan"
+import { markAutoContinued, recoverInterruptedPlans, stalledPlans, TaskPlan } from "./task-plan"
 import { attachRuntimeEventBridge } from "./event-bridge"
 
 const log = Log.create({ service: "runtime" })
@@ -77,6 +82,36 @@ export function runtimeStatus(): RuntimeStatus {
   }
 }
 
+
+/**
+ * Resolve the routed provider/model for the runtime (P0-01): explicit env wins,
+ * otherwise the user's own configuration (`model: provider/model`) is used, then
+ * the first configured provider that has a model.
+ */
+export async function resolveProviderModel(directory: string): Promise<{ provider: string; model: string }> {
+  return WithInstance.provide({
+    directory,
+    fn: () =>
+      AppRuntime.runPromise(
+        Effect.gen(function* () {
+          const config = yield* Config.Service
+          const cfg = yield* config.get()
+          if (cfg.model) {
+            const parsed = Provider.parseModel(cfg.model)
+            return { provider: parsed.providerID, model: parsed.modelID }
+          }
+          // Do not guess a provider: an unauthenticated guess fails later with a
+          // confusing provider error, so an unconfigured deployment is told
+          // exactly what to set.
+          throw new Error(
+            "no model configured for the DeepSeek Harness runtime: set `model` in the OpenCode config " +
+              "or OPENCODE_RUNTIME_PROVIDER / OPENCODE_RUNTIME_MODEL",
+          )
+        }),
+      ),
+  })
+}
+
 function requireEnv(value: string | undefined, name: string) {
   if (!value) {
     throw new Error(
@@ -118,10 +153,16 @@ export async function getRuntime(): Promise<AgentRuntime> {
       const dshBin = requireEnv(Flag.OPENCODE_RUNTIME_DSH_BIN, "OPENCODE_RUNTIME_DSH_BIN")
       const dshHome = requireEnv(Flag.OPENCODE_RUNTIME_DSH_HOME, "OPENCODE_RUNTIME_DSH_HOME")
       const profile = Flag.OPENCODE_RUNTIME_PROFILE ?? "octo"
-      const provider = requireEnv(Flag.OPENCODE_RUNTIME_PROVIDER, "OPENCODE_RUNTIME_PROVIDER")
-      const model = requireEnv(Flag.OPENCODE_RUNTIME_MODEL, "OPENCODE_RUNTIME_MODEL")
       const root = repoRoot()
       const directory = process.cwd()
+      // P0-01: env wins; otherwise the user's configured model is used so a
+      // clean installation does not need runtime-specific env variables.
+      const routed =
+        Flag.OPENCODE_RUNTIME_PROVIDER && Flag.OPENCODE_RUNTIME_MODEL
+          ? { provider: Flag.OPENCODE_RUNTIME_PROVIDER, model: Flag.OPENCODE_RUNTIME_MODEL }
+          : await resolveProviderModel(directory)
+      const provider = routed.provider
+      const model = routed.model
 
       // Multi-agent delegation (phase 7): OctoAgent agents become DSH agent
       // presets, so the `subagent` tool can delegate to them by name.
@@ -214,20 +255,24 @@ export async function getRuntime(): Promise<AgentRuntime> {
       // requeued, side-effect steps stay blocked until they are forced — and the
       // owning session is asked to continue, so no user "continue" is needed.
       const recovery = recoverInterruptedPlans()
-      if (recovery.resumed.length > 0) {
-        log.info("recovered interrupted task plans", { resumed: recovery.resumed })
-        if (process.env.OCTO_TASK_AUTO_CONTINUE !== "0") {
-          for (const entry of recovery.resumed) {
-            const plan = TaskPlan.status(entry.planId)
-            if (!plan.sessionID) continue
-            const text =
-              `检测到未完成的任务计划 ${plan.planId}（${plan.title ?? "未命名"}）。` +
-              `请先用 octo_plan_status 查看状态，再用 octo_plan_claim 领取可执行步骤继续执行；` +
-              `副作用步骤需要显式确认（force）后再执行。`
-            void started
-              .submit(plan.sessionID, [{ type: "text", text }])
-              .catch((error) => log.warn("task auto-continue submit failed", { planId: plan.planId, error: String(error) }))
-          }
+      if (recovery.resumed.length > 0) log.info("recovered interrupted task plans", { resumed: recovery.resumed })
+      if (process.env.OCTO_TASK_AUTO_CONTINUE !== "0") {
+        // Interrupted plans (a step was running) and stalled plans (queued steps,
+        // nothing running) both continue without the user typing "continue".
+        // `markAutoContinued` makes this once per plan so a restart loop cannot
+        // re-prompt the same plan forever (P0-09).
+        const candidates = [...recovery.resumed.map((entry) => entry.planId), ...stalledPlans().map((plan) => plan.planId)]
+        for (const planId of candidates) {
+          const plan = TaskPlan.status(planId)
+          if (!plan.sessionID) continue
+          if (!markAutoContinued(planId)) continue
+          const text =
+            `检测到未完成的任务计划 ${plan.planId}（${plan.title ?? "未命名"}）。` +
+            `请先用 octo_plan_status 查看状态，再用 octo_plan_claim 领取可执行步骤继续执行；` +
+            `副作用步骤需要显式确认（force）后再执行。`
+          void started
+            .submit(plan.sessionID, [{ type: "text", text }])
+            .catch((error) => log.warn("task auto-continue submit failed", { planId, error: String(error) }))
         }
       }
 

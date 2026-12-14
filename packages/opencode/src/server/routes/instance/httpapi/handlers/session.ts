@@ -390,10 +390,17 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof ForkPayload.Type
     }) {
       if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
-        // P0-03: DSH forks at the head; forking at an arbitrary message is not
-        // equivalent and is reported explicitly.
-        if (ctx.payload.messageID !== undefined) return runtimeUnsupportedResponse("session.fork")
-        const created = yield* Effect.promise(() => forkRuntimeSession(ctx.params.sessionID))
+        // P0-03: native DSH fork; a message id is resolved to its event seq.
+        const created = yield* Effect.promise(() =>
+          forkRuntimeSession(ctx.params.sessionID, {
+            ...(ctx.payload.messageID === undefined ? {} : { messageID: String(ctx.payload.messageID) }),
+          }),
+        ).pipe(
+          Effect.catchIf(
+            (error) => (error as { code?: string }).code === "message/not-found",
+            () => Effect.fail(notFound("message not found")),
+          ),
+        )
         if (!created) return runtimeUnsupportedResponse("session.fork")
         return HttpServerResponse.jsonUnsafe(created, { headers: { [RUNTIME_HEADER]: "dsh" } })
       }

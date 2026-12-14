@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { TaskPlan } from "../../src/runtime/task-plan"
+import { TaskRegistry } from "../../src/runtime/task-registry"
 import { resetDatabase } from "../fixture/db"
 
 describe("durable task plan", () => {
@@ -100,6 +101,26 @@ describe("durable task plan", () => {
     })
     expect(status.steps[0]).toMatchObject({ status: "failed", lastError: "verification failed: output did not match" })
     expect(status.acceptance).toBe("rejected")
+  })
+
+  test("a step that requires verification cannot complete without a verdict (P0-09)", () => {
+    const plan = TaskPlan.create({ title: "verify-required", steps: [{ id: "build", title: "build", verify: true }] })
+    TaskPlan.claim(plan.planId, "build")
+    expect(() => TaskPlan.complete(plan.planId, "build", { result: { ok: true } })).toThrow("requires a verification")
+
+    const status = TaskPlan.complete(plan.planId, "build", { result: { ok: true }, verification: { passed: true } })
+    expect(status.acceptance).toBe("accepted")
+    expect(status.steps[0]?.verificationRequired).toBe(true)
+  })
+
+  test("execution success without the required verdict is not accepted", () => {
+    // A step that declares `verify` but is completed by a legacy runner without
+    // a verdict must not turn the plan into `accepted`.
+    const plan = TaskPlan.create({ title: "legacy", steps: [{ id: "a", title: "a", verify: true }] })
+    TaskPlan.claim(plan.planId, "a")
+    TaskRegistry.update(`${plan.planId}:a`, { status: "succeeded", result: { ok: true } })
+    const status = TaskPlan.status(plan.planId)
+    expect(status.acceptance).toBe("partial")
   })
 
   test("records checkpoints and milestones", () => {

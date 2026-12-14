@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { RuntimeSessionMap } from "../../src/runtime/session-map"
-import { isRuntimeSession, submitRuntimePromptAsync } from "../../src/runtime/session-view"
+import { isRuntimeSession, runtimeDirectoryForDSH, submitRuntimePromptAsync } from "../../src/runtime/session-view"
 import { resetDatabase } from "../fixture/db"
 
 const previous = process.env.OPENCODE_RUNTIME
@@ -14,6 +14,12 @@ describe("runtime session routing", () => {
     await resetDatabase()
     if (previous === undefined) delete process.env.OPENCODE_RUNTIME
     else process.env.OPENCODE_RUNTIME = previous
+  })
+
+  test("bridges resolve a session's own directory (P0-02)", () => {
+    RuntimeSessionMap.upsert({ dshSessionID: "session-dir", octoSessionID: "ses_dir", directory: "/tmp/workspace-a", migrated: false })
+    expect(runtimeDirectoryForDSH("session-dir")).toBe("/tmp/workspace-a")
+    expect(runtimeDirectoryForDSH("session-unknown")).toBeUndefined()
   })
 
   test("only mapped sessions are runtime sessions", () => {

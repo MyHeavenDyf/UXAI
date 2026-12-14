@@ -490,6 +490,15 @@ export async function syncRuntimeStudioMedia(directory: string, limit = 20, forc
   return written
 }
 
+/**
+ * Directory owned by a DSH session (P0-02): bridges must resolve the session's
+ * own workspace instead of the runtime's startup directory, so two workspaces
+ * cannot share tool/skill/model context.
+ */
+export function runtimeDirectoryForDSH(dshSessionID: string) {
+  return RuntimeSessionMap.get(dshSessionID)?.directory
+}
+
 /** Whether this product session id belongs to the DSH runtime (phase 9). */
 export function isRuntimeSession(octoSessionID: string) {
   return RuntimeSessionMap.byOctoSession(octoSessionID) !== undefined
@@ -614,10 +623,40 @@ export async function renameRuntimeSession(octoSessionID: string, title: string)
   return getRuntimeSessionInfo(octoSessionID)
 }
 
-/** Fork a DSH session and map the fork to a product session id (P0-03). */
-export async function forkRuntimeSession(octoSessionID: string, atSeq?: number) {
+/** Event seq of one projected message (the DSH fork boundary). */
+async function messageSeq(octoSessionID: string, dshSessionID: string, messageID: string) {
+  const runtime = await getRuntime()
+  const page = await runtime.control.events(dshSessionID, 0, 100_000)
+  for (const raw of page.events as Array<{ type?: string; seq?: number; data?: Record<string, unknown> }>) {
+    if (raw.type !== "user/message" && raw.type !== "assistant/message") continue
+    const data = asRecord(raw.data)
+    const message = asRecord(data.message ?? data)
+    const id = typeof message.id === "string" ? message.id : undefined
+    if (id !== undefined && `msg_${id}` === messageID) return raw.seq
+    if (id !== undefined && id === messageID) return raw.seq
+  }
+  return undefined
+}
+
+/**
+ * Fork a DSH session and map the fork to a product session id (P0-03).
+ *
+ * When `messageID` is given, the fork happens at that message: the projection
+ * already carries each row's event `seq`, which is exactly what the DSH fork
+ * accepts.
+ */
+export async function forkRuntimeSession(octoSessionID: string, input: { atSeq?: number; messageID?: string } = {}) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
+
+  let atSeq = input.atSeq
+  if (input.messageID !== undefined) {
+    atSeq = await messageSeq(octoSessionID, mapping.dshSessionID, input.messageID)
+    if (atSeq === undefined) {
+      throw Object.assign(new Error(`message not found in session: ${input.messageID}`), { code: "message/not-found" })
+    }
+  }
+
   const runtime = await getRuntime()
   const forked = await runtime.control.sessionFork({
     sessionId: mapping.dshSessionID,

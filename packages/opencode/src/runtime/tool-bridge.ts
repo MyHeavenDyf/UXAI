@@ -3,6 +3,7 @@ import { Effect, Schema } from "effect"
 import { AppRuntime } from "@/effect/app-runtime"
 import { WithInstance } from "@/project/with-instance"
 import { Plugin } from "@/plugin"
+import { runtimeDirectoryForDSH } from "./session-view"
 import { ToolRegistry } from "@/tool/registry"
 import * as Tool from "@/tool/tool"
 import { toJsonSchema } from "@/util/effect-zod"
@@ -82,9 +83,11 @@ export async function startToolBridge(options: ToolBridgeOptions): Promise<ToolB
         const name = String(body.name ?? "")
         const args = (body.args ?? {}) as unknown
         const sessionId = String(body.sessionId ?? "ses_runtime_bridge")
+        // P0-02: the session's own workspace wins over the runtime startup dir.
+        const directory = runtimeDirectoryForDSH(sessionId) ?? options.directory
 
         const result = await WithInstance.provide({
-          directory: options.directory,
+          directory,
           fn: async () => {
             const defs = await AppRuntime.runPromise(ToolRegistry.Service.use((registry) => registry.all()))
             const def = defs.find((candidate) => candidate.id === name)
