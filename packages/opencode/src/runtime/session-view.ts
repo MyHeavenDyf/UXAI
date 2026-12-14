@@ -562,6 +562,11 @@ export function runtimeDirectoryForDSH(dshSessionID: string) {
   return RuntimeSessionMap.get(dshSessionID)?.directory
 }
 
+/** OctoAgent agent recorded for a DSH session (persona/context injection). */
+export function runtimeAgentForDSH(dshSessionID: string) {
+  return RuntimeSessionMap.get(dshSessionID)?.agent
+}
+
 /** Whether this product session id belongs to the DSH runtime (phase 9). */
 export function isRuntimeSession(octoSessionID: string) {
   return RuntimeSessionMap.byOctoSession(octoSessionID) !== undefined

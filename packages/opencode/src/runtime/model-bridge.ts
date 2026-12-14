@@ -8,7 +8,7 @@ import { AppRuntime } from "@/effect/app-runtime"
 import { WithInstance } from "@/project/with-instance"
 import { ModelID, ProviderID } from "@/provider/schema"
 import { StreamChunkMapper } from "./model-stream"
-import { runtimeDirectoryForDSH } from "./session-view"
+import { runtimeAgentForDSH, runtimeDirectoryForDSH } from "./session-view"
 import { buildRuntimeContext } from "./context"
 
 export type ModelBridgeOptions = {
@@ -223,10 +223,16 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
 
         // OctoAgent context (agent prompt / environment / instructions / memory /
         // skills) is prepended to DSH's own system message (decision D-030).
+        // The product agent recorded for the session wins over DSH's own agent
+        // name, so a scheduled `octo_insight` run (or any session created with
+        // an OctoAgent agent) gets that agent's prompt/persona even though the
+        // DSH session uses the profile's default preset (fifth review P0-03).
+        const mappedAgent = runtimeAgentForDSH(String(body.sessionId ?? ""))
+        const agent = mappedAgent ?? (body.agent === undefined ? undefined : String(body.agent))
         const context = await buildRuntimeContext({
           directory,
           model,
-          ...(body.agent === undefined ? {} : { agent: String(body.agent) }),
+          ...(agent === undefined ? {} : { agent }),
         })
         const octoSystem = context.system.map((block) => ({ role: "system" as const, content: block }))
 

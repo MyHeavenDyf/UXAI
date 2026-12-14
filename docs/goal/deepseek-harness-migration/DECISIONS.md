@@ -1158,12 +1158,14 @@
 - 证据：`packages/opencode/src/runtime/{submit-receipt.sql.ts,submit-receipt.ts,adapter.ts}`；`test/runtime/submit-receipt.test.ts`（3 项）。
 - 状态：已定（2026-12-14）。
 
-### D-079 第五轮评审 P0-03：Schedule 非默认 Agent fail closed
+### D-079 第五轮评审 P0-03：OctoAgent Agent persona 注入到 DSH 顶层会话
 
-- 背景：DSH SDK 会话路径不能选择会话级 agent preset（`agentPresets.select` 需要 live Agent，而 SDK 惰性创建的会话在首轮 prompt 前不存在）。静默用默认 preset 执行 `octo_insight`/`octo_design` 定时任务会改变其行为。
-- 结论：`runBackgroundEntry` 在 `agent` 与 runtime 的 profile 默认 preset 不一致时**直接失败**（运行行记为 error，错误信息说明原因与 `OCTO_SCHEDULE_ALLOW_DEFAULT_AGENT=1` 的显式豁免），不再静默降级。默认 preset 由 `runtimeDefaultAgent(directory)` 提供，调用前确保 runtime 已启动。
-- 仍缺口（R-53）：会话级 agent preset 选择与 `row.permission`（headless deny）到 DSH 策略的等价映射；需要 DSH 暴露会话级选择或控制面 `ctx.agents.create({agentPreset})` 与 SDK attach 的配合。
-- 证据：`packages/opencode/src/runtime/entry.ts`、`service.ts`；定时任务集成测试仍通过（未指定 agent 的行不受影响）。
+- 背景：DSH SDK 会话路径不能选择会话级 agent preset（`agentPresets.select` 需要 live Agent，而 SDK 惰性创建的会话在首轮 prompt 前不存在）。但顶层会话真正需要的是 **OctoAgent agent 的 prompt/persona/技能/记忆策略**，这部分由模型桥的 `buildRuntimeContext()` 负责。
+- 结论：
+  - `model-bridge` 解析 `body.sessionId` 对应的产品映射，若映射记录了 `agent`（`runtimeAgentForDSH`），就用它构建系统上下文；否则退回 DSH 自己的 agent 名。这样交互式会话（`octo_make` 等）和定时任务（`octo_insight`/`octo_design`）都获得正确的 OctoAgent persona，DSH 内部 preset 仍是 profile 默认值。
+  - 移除定时任务的 agent fail-closed；仅记录「persona 覆盖默认 preset」的信息日志。
+  - 仍不等价的部分：DSH 的 agent preset 还会影响内置工具/提示模板；OctoAgent agent 的模型偏好由 `selectRuntimeModel`（行上固定模型时）决定。
+- 证据：`packages/opencode/src/runtime/{model-bridge,session-view,entry}.ts`；`test/runtime/prompt-async.test.ts`（映射 agent）；`test/runtime/service.integration.test.ts` 定时任务仍通过。
 - 状态：已定（2026-12-14）。
 
 ---

@@ -26,23 +26,16 @@ export type EntryPromptInput = {
  */
 export async function runBackgroundEntry(input: EntryPromptInput): Promise<{ sessionID: string }> {
   if (input.agent !== undefined) {
-    // DSH's SDK session path always starts with the profile's default agent
-    // preset; a per-session preset selection is not exposed (fifth review
-    // P0-03). Running a scheduled `octo_insight`/`octo_design` task under the
-    // default preset would silently change its behaviour, so fail closed unless
-    // the deployment explicitly accepts that.
+    // The DSH session still starts with the profile's default agent preset, but
+    // the model bridge injects the requested OctoAgent agent's prompt/persona
+    // (D-080). Log the difference so an operator can see which persona ran.
     await getRuntime(input.directory)
     const preferred = runtimeDefaultAgent(input.directory)
-    const accepted = preferred === input.agent || process.env.OCTO_SCHEDULE_ALLOW_DEFAULT_AGENT === "1"
-    if (!accepted) {
-      throw new Error(
-        `background entry requested agent "${input.agent}" but the DSH runtime only starts sessions with the ` +
-          `default preset "${preferred ?? "unknown"}"; set OCTO_SCHEDULE_ALLOW_DEFAULT_AGENT=1 to accept the default ` +
-          `agent for scheduled runs`,
-      )
-    }
     if (preferred !== input.agent) {
-      log.warn("background entry runs under the default agent preset", { requested: input.agent, preset: preferred })
+      log.info("background entry injects the requested agent persona over the default preset", {
+        requested: input.agent,
+        preset: preferred,
+      })
     }
   }
 

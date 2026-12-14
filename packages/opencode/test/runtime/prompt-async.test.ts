@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { RuntimeSessionMap } from "../../src/runtime/session-map"
-import { isRuntimeSession, runtimeDirectoryForDSH, submitKeyFrom, submitRuntimePromptAsync } from "../../src/runtime/session-view"
+import { isRuntimeSession, runtimeAgentForDSH, runtimeDirectoryForDSH, submitKeyFrom, submitRuntimePromptAsync } from "../../src/runtime/session-view"
 import { resetDatabase } from "../fixture/db"
 
 const previous = process.env.OPENCODE_RUNTIME
@@ -28,6 +28,18 @@ describe("runtime session routing", () => {
     // A retried request without the header still carries the same message id.
     expect(submitKeyFrom(undefined, "msg_1")).toBe("message:msg_1")
     expect(submitKeyFrom(undefined, undefined)).toBeUndefined()
+  })
+
+  test("the model bridge can resolve the product agent of a session (P0-03)", () => {
+    RuntimeSessionMap.upsert({
+      dshSessionID: "session-agent",
+      octoSessionID: "ses_agent",
+      directory: "/tmp/workspace-agent",
+      agent: "octo_insight",
+      migrated: false,
+    })
+    expect(runtimeAgentForDSH("session-agent")).toBe("octo_insight")
+    expect(runtimeAgentForDSH("session-unknown")).toBeUndefined()
   })
 
   test("only mapped sessions are runtime sessions", () => {

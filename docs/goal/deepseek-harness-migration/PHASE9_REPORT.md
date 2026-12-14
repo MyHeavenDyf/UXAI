@@ -246,7 +246,7 @@ DELEGATION {"preset":"octo_make","subagentCalls":2,
 |---|---|---|
 | P0-01 桌面 DSH / Node 资源闭环 | **已整改**（D-073） | `scripts/stage-runtime-resources.ts`（真实 DSH 0.2.2-rc.5 + Node 24.19.0 + 7 插件 + manifest，已本地 stage 840 MB）；`verify-runtime-resources.ts`；`extraResources` 发布 `dsh` / `node` / `runtime-manifest.json`；资源缺失时 sidecar 显式 `OPENCODE_RUNTIME=in-tree` 并告警；`OPENCODE_RESOURCES_PATH` 支持测试/打包共用解析 |
 | P0-02 长程任务 Verification 可绕过 | **已整改**（D-074） | 副作用步骤创建时默认 `verify: true`；`complete/fail` 在已 claim 时必须携带 fence；`octo_plan_*` schema 暴露 `verify`、complete/fail 的 `fence` 进入 required；测试含「模型声称成功但缺验证 → 不可 accepted」「副作用默认要求验证」「缺 fence 拒绝」 |
-| P0-03 Schedule Agent / Permission 语义 | **部分整改**（D-079，R-53） | 非默认 agent 的定时任务 **fail closed**（`OCTO_SCHEDULE_ALLOW_DEFAULT_AGENT=1` 可显式豁免）；permission 仍走 DSH approval 预设 + 产品审批 UI。会话级 agent preset 选择与 headless deny 映射仍未等价 |
+| P0-03 Schedule Agent / Permission 语义 | **部分整改**（D-079，R-53） | Agent persona/prompt 按产品映射经模型桥注入（交互式与定时任务一致）；DSH 内部 preset 仍为默认（内置工具差异未对齐）；permission 仍走 DSH approval 预设 + 产品审批 UI，headless deny 未映射 |
 
 ### 11.2 P1
 
