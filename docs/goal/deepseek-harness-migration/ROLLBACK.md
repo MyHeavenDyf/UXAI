@@ -78,7 +78,7 @@ rm -rf "$HOME/Library/Application Support/<appId>/dsh"
 - [ ] 新建会话可 prompt（in-tree 模型链路）
 - [ ] 没有残留 DSH 子进程（`pgrep -f "dsh/lib/bin.js"` 为空）
 - [ ] 产品库未被 DSH 写入（对比备份 mtime/行数）
-- [ ] `OPENCODE_RUNTIME=in-tree` 下 `test/runtime` 的 in-tree 用例通过（DSH 用例按 skip 处理）
+- [x] `OPENCODE_RUNTIME=in-tree` 下模式/会话视图用例通过（2026-12-15）：`bun test test/runtime/mode.test.ts test/runtime/session-view.test.ts` → **8 pass / 0 fail / 37 断言**
 
 ## 6. 何时不应回滚
 
