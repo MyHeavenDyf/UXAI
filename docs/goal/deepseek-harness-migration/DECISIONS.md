@@ -1231,6 +1231,16 @@
 - 证据：`packages/opencode/src/runtime/{adapter,service,submit-receipt}.ts`。
 - 状态：已定（2026-12-14）。
 
+### D-086 第六轮收口：Electron UI E2E 全通过（打包资源 + 真实模型）
+
+- 背景：长期未通过的「选择模型 → 输入 → 真实回答」根因不是 DSH：renderer 的模型选择器通过 `useProviders()` 读取 **global** provider 列表（`#/make/<id>` 没有 `dir` 路由参数），而测试把 provider 只写进了 **项目** `opencode.json`，于是 `connected` 里没有该 provider、`currentModel()` 为空、composer 被禁用。
+- 结论：E2E 把 provider/model 写入隔离的 **全局** `XDG_CONFIG_HOME/opencode/opencode.json`（与真实用户的全局/云端 provider 一致）；会话级模型选择仍由 `workspace:model-selection` 预置；应用通过 `OPENCODE_RESOURCES_PATH` 使用随包的 DSH + Node，不设置 `OPENCODE_RUNTIME_DSH_BIN`。
+- 结果（真实 provider `volcengine/deepseek-v4.1-flash`，打包资源路径）：
+  - 应用启动、隔离工作区、server 连接、DSH 会话创建/列出/打开、composer 可用；
+  - `prompt_async` 204 → assistant 提交 `E2E_OK` → UI 渲染、不重复、刷新后仍在；**12/12 PASS**。
+- 证据：`~/dsh-spikes/e2e/e2e.mjs`；运行日志 `SUMMARY {"passed":12,"total":12}`（根目录 `octo-e2e-run-TFFcWK`）。
+- 状态：已定（2026-12-14）。
+
 ---
 
 ## 待决策

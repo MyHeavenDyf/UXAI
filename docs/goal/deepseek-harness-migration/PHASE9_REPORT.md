@@ -326,9 +326,17 @@ SOAK {"minutes":480,"turns":74049,"failures":0,"restarts":493,"peakRssKb":130652
   - `root`（`permission-task.test.ts`）21 / 0 fail（首次运行 Bun SIGILL 崩溃，复跑通过；R-26 噪声）
 - 8h soak（旧 HEAD 树）：74,049 turn / 0 fail / 493 重启 / 峰值 RSS 1.25 GB（R-56）。
 
-### 13.4 Electron UI E2E（打包资源 + 真实模型）
+### 13.4 Electron UI E2E（打包资源 + 真实模型，12/12 PASS）
 
-- 通过：应用启动、隔离工作区、server 连接、DSH 会话创建、侧栏列出并打开、API 提交被接受（204）、**真实模型回答已提交**（`收到，连通性正常 ✅`）。
-- 未通过：composer（ProseMirror）在打包应用里仍为 `pm-editor--disabled`，即使预置了 `workspace:model-selection`；「点击模型 → 输入 → 发送」的 UI 自动化未完成（R-57）。
-- 结论：DSH/Node/真实 provider 的产品链路已闭环；剩余是应用侧模型选择状态的初始化问题（与 DSH 迁移无直接耦合，但影响 UI 验收）。
+- 根因：renderer 的模型选择器读取 **global** provider（`#/make/<id>` 无 `dir` 参数），而测试把 provider 只写进项目配置 → `currentModel()` 为空 → composer 禁用（不是 DSH 问题）。
+- 修复：provider/model 写入隔离的全局 `opencode.json`，会话模型选择预置在 `workspace:model-selection`；应用不设 `OPENCODE_RUNTIME_DSH_BIN`，通过 `OPENCODE_RESOURCES_PATH` 使用随包 DSH + Node。
+- 结果：
+  - `PASS composer exists`
+  - `PASS prompt accepted by the product API — status=204`
+  - `PASS assistant answer is committed — "E2E_OK"`（真实 provider）
+  - `PASS assistant answer appears in the UI`
+  - `PASS answer is not duplicated — occurrences=1`
+  - `PASS history survives a reload`
+  - `SUMMARY {"passed":12,"total":12}`
+- 证据：`~/dsh-spikes/e2e/e2e.mjs`；日志 `/tmp/octo-e2e-pkg10.log`；D-086。
 
