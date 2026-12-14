@@ -77,6 +77,7 @@ SUMMARY {"passed":12,"total":12}
 - `Resources/runtime-manifest.json`、`Resources/runtime-plugins`（8 个）
 - `app.asar` 246 MB（未重复包含 DSH）
 - 随包 Node → 随包 DSH：`--version` → `0.2.2-rc.5`
+- 打包 `.app` 直接启动（从 DMG 复制后执行，隔离 userData）：窗口渲染主界面（截图 `/tmp/packaged-app-shot.png`），侧车 `dsh runtime { enabled: true }`；仅上报端点未配置的 `record/logger` 请求返回 500（环境性）。
 - 随包 runtime 控制面：`node scripts/verify-packaged-runtime.mjs`（packages/desktop）→
   `PACKAGED_RUNTIME {"node":"24.19.0","dsh":"0.2.2-rc.5","usesPackagedNode":true,"healthOk":true,"sessionItems":0,"rejectsMissingToken":true,"licenseAssets":6,"ok":true}`
   （随包 Node + 随包 DSH + 随包 `octo-runtime` 插件；无 token 返回 401；6 项许可资产齐全）
