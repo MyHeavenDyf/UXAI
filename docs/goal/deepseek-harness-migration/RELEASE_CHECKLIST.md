@@ -91,16 +91,34 @@
 ### 9.3 仍未执行（发布前必须执行或由产品显式接受）
 
 - renderer/UI 级 Electron E2E（主进程冒烟已通过，见 §9.1 与 `packages/desktop/scripts/electron-runtime-smoke.cjs`）
-- 8 小时稳定性（已完成 20 分钟 soak：7200 turn / 0 失败）
-- 压力测试 / 8 小时稳定性
-- 故障注入清单
-- ~~含 provider 的 benchmark~~（已完成，见 §9.1）
-- ~~macOS ARM64 与 Windows x64~~（用户决策 D-058：不打包这两个平台，发布范围为 macOS x64）
-- ~~安装包体积~~（实测 840 MB 闭包 + Node 234 MB，用户已接受，D-058）
+- 8 小时稳定性（已完成 20 分钟 soak：7200 turn / 0 失败 / 48 次重启）
+- 真实负载压力（已完成小规模：12 轮顺序 + 5×3 并发，0 失败）
 
-### 9.4 已知差异（需产品确认）
+### 9.4 已知差异（已处置）
 
-- R-34：console-app 缺 `opencode-min.mp4`（`origin/dev` 既有）→ 不进发布门禁，修复需产品决策
-- R-44：真实 provider 未验证端到端委派；`allowedAgentPresets` 为静态快照
-- R-46：列表投影刷新上限、实时增量未接产品 `/event`、非图片附件降级
-- R-48 / D-053：压缩摘要提示词与比例型预留不可等价（已决定不自研引擎）
+- ~~R-34~~ 已关闭（视频区块删除，console-app 构建通过；根构建 9/9）
+- ~~R-44~~ 已关闭（stub + **真实 provider** 委派验证通过；allowlist 漂移检测已实现）
+- R-46：实时增量未接产品 `/event`（D-057 决定暂不接入）；非图片附件降级为文本占位
+- ~~R-48~~ / ~~R-38~~：用户已接受（D-058）
+- ~~R-33~~：发布范围收窄为 macOS x64（用户决策 D-058）
+
+## 10. 发布动作（用户已授权，2026-12-14）
+
+- [x] 分支已推送：`origin/exp/harness-base-switch`（**65 个提交领先 `origin/dev`**，且已把 `origin/dev` 合并进来，0 behind）
+- [ ] **合并到 `dev`：被分支保护拒绝**（`! [remote rejected] exp/harness-base-switch -> dev (protected branch hook declined)`）→ 必须走 PR；本环境无 `gh` CLI
+- [ ] 打 tag / 发布：待合并后执行（`publish.yml` 需 `vars.PUBLISH_ENABLED == 'true'`，D-028）
+- 永不 force push、不改写历史。
+
+合并方式（任选）：
+
+```bash
+# GitHub UI：New pull request → base: dev ← compare: exp/harness-base-switch → Merge
+# 或有权限的机器：
+gh pr create --base dev --head exp/harness-base-switch --title "DeepSeek Harness 底座切换"
+gh pr merge --merge
+```
+
+### 10.1 合并后验证记录（2026-12-14）
+
+- 与 `origin/dev` 合并两次（第二次无冲突）；冲突解决：`httpapi/api.ts`、`httpapi/server.ts` 同时保留 RuntimeApi（我方）与 ScheduleApi（上游）；`httpapi-bridge.test.ts` 同步 Effect-only 白名单（`/global/update-readiness` 本分支已双后端实现）
+- 合并后：opencode / app / ui typecheck 通过；`test/runtime` **91 pass / 8 skip / 0 fail**；`test/server` **257 用例 / 12 fail**（与合并前一致；`origin/dev` 同口径为 **16 fail**）
