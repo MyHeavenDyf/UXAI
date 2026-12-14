@@ -57,6 +57,49 @@ export function createAttachmentManager(input: { root: string; maxBytes?: number
       })
     })
   }
+  const ingestStream = async (
+    stream: ReadableStream<Uint8Array>,
+    value: string,
+    options?: { signal?: AbortSignal; expectedSize?: number },
+  ) => {
+    let mime = ""
+    const staged = await store.stageStream(
+      stream,
+      (header) => {
+        mime = validateAttachmentBytes(header, value)
+      },
+      options?.signal,
+    )
+    try {
+      if (options?.expectedSize !== undefined && staged.size !== options.expectedSize)
+        throw new Error("Attachment content length mismatch")
+      return await Flock.withLock(`attachment-gc:${Database.Path}`, async () => {
+        const blob = await staged.publish()
+        const now = Date.now()
+        return Database.use((db) => {
+          db.insert(AttachmentAssetTable)
+            .values({
+              ...blob,
+              mime,
+              extension: mime === "image/png" ? "png" : mime === "image/jpeg" ? "jpg" : "bin",
+              status: "ready",
+              created_at: now,
+              updated_at: now,
+            })
+            .onConflictDoUpdate({
+              target: AttachmentAssetTable.id,
+              set: { status: "ready", updated_at: now },
+            })
+            .run()
+          const asset = db.select().from(AttachmentAssetTable).where(eq(AttachmentAssetTable.id, blob.id)).get()
+          if (!asset || asset.status !== "ready") throw new Error("Attachment metadata unavailable")
+          return asset
+        })
+      })
+    } finally {
+      await staged.discard()
+    }
+  }
   const ingest = async (url: string) => {
     const content = decodeAttachmentDataURL(url, store.maxBytes)
     return ingestBytes(content.bytes, content.mime)
@@ -149,7 +192,7 @@ export function createAttachmentManager(input: { root: string; maxBytes?: number
     content: await store.openRead(context.assetID),
   })
 
-  return { ingest, ingestBytes, reference, read, openRead, grant, maxBytes: store.maxBytes }
+  return { ingest, ingestBytes, ingestStream, reference, read, openRead, grant, maxBytes: store.maxBytes }
 }
 
 export * as Attachment from "./attachment"

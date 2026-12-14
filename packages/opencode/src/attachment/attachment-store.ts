@@ -1,7 +1,13 @@
 import { createHash, randomUUID } from "node:crypto"
-import { lstat, mkdir, open, readFile, realpath, rename, unlink } from "node:fs/promises"
+import { link, lstat, mkdir, open, readFile, realpath, rename, unlink } from "node:fs/promises"
 import path from "node:path"
 import { constants, createReadStream } from "node:fs"
+
+export class AttachmentStreamReadError extends Error {
+  constructor(cause: unknown) {
+    super("Attachment request stream failed", { cause })
+  }
+}
 
 const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
 const hashPattern = /^[a-f0-9]{64}$/
@@ -187,6 +193,92 @@ export function createAttachmentStore(input: { root: string; maxBytes?: number }
     }
   }
 
+  const stageStream = async (
+    stream: ReadableStream<Uint8Array>,
+    validate: (header: Uint8Array) => unknown,
+    signal?: AbortSignal,
+  ) => {
+    const temporary = path.join(await directory("temp"), randomUUID())
+    const reader = stream.getReader()
+    const hash = createHash("sha256")
+    const header: Uint8Array[] = []
+    let headerSize = 0
+    let size = 0
+    const abort = () => void reader.cancel().catch(() => undefined)
+    signal?.addEventListener("abort", abort, { once: true })
+    try {
+      const handle = await open(temporary, "wx", 0o600)
+      try {
+        while (true) {
+          if (signal?.aborted) throw new Error("Attachment upload aborted")
+          const chunk = await reader.read().catch((error: unknown) => {
+            throw new AttachmentStreamReadError(error)
+          })
+          if (signal?.aborted) throw new Error("Attachment upload aborted")
+          if (chunk.done) break
+          size += chunk.value.byteLength
+          if (size > maxBytes) throw new Error("Attachment exceeds size limit")
+          hash.update(chunk.value)
+          if (headerSize < 16) {
+            const part = chunk.value.subarray(0, 16 - headerSize)
+            header.push(Buffer.from(part))
+            headerSize += part.byteLength
+          }
+          let offset = 0
+          while (offset < chunk.value.byteLength) {
+            const written = await handle.write(chunk.value, offset, chunk.value.byteLength - offset)
+            if (!written.bytesWritten) throw new Error("Attachment temporary write failed")
+            offset += written.bytesWritten
+          }
+        }
+        await handle.sync()
+      } finally {
+        await handle.close()
+      }
+      validate(Buffer.concat(header, headerSize))
+      const sha256 = hash.digest("hex")
+      const id = `ast_${sha256}`
+      const storage_key = attachmentStorageKey(sha256)
+      return {
+        id,
+        sha256,
+        storage_key,
+        size,
+        publish: async () => {
+          const filename = await locate(storage_key)
+          const existing = await lstat(filename).catch((error: NodeJS.ErrnoException) => {
+            if (error.code !== "ENOENT") throw error
+            return undefined
+          })
+          if (existing) {
+            await verify(id)
+            return { id, sha256, storage_key, size }
+          }
+          await link(temporary, filename).catch(async (error: NodeJS.ErrnoException) => {
+            if (error.code !== "EEXIST" && error.code !== "EPERM") throw error
+            await verify(id)
+          })
+          await verify(id)
+          return { id, sha256, storage_key, size }
+        },
+        discard: async () => {
+          await unlink(temporary).catch((error: NodeJS.ErrnoException) => {
+            if (error.code !== "ENOENT") throw error
+          })
+        },
+      }
+    } catch (error) {
+      await unlink(temporary).catch((cleanupError: NodeJS.ErrnoException) => {
+        if (cleanupError.code !== "ENOENT") throw cleanupError
+      })
+      throw error
+    } finally {
+      signal?.removeEventListener("abort", abort)
+      await reader.cancel().catch(() => undefined)
+      reader.releaseLock()
+    }
+  }
+
   const quarantine = async (assetID: string) => {
     const hash = attachmentHash(assetID)
     await verify(assetID)
@@ -202,5 +294,5 @@ export function createAttachmentStore(input: { root: string; maxBytes?: number }
     await rename(source, await locate(attachmentStorageKey(hash)))
     await read(assetID)
   }
-  return { put, read, openRead, verify, locate, quarantine, restore, maxBytes }
+  return { put, stageStream, read, openRead, verify, locate, quarantine, restore, maxBytes }
 }

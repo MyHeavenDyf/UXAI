@@ -4,8 +4,8 @@ import { SessionTable } from "@/session/session.sql"
 import { SessionID } from "@/session/schema"
 import { Instance } from "@/project/instance"
 import { createAttachmentManager } from "@/attachment/attachment"
+import { AttachmentStreamReadError } from "@/attachment/attachment-store"
 import { attachmentRoot } from "@/attachment/attachment-path"
-import { validateAttachmentBytes } from "@/attachment/attachment-data"
 import { openStudioHistoryAsset } from "@/attachment/attachment-studio"
 import * as Log from "@opencode-ai/core/util/log"
 
@@ -92,29 +92,42 @@ export async function attachmentUploadResponse(
       .get(),
   )
   if (!session) return new Response(null, { status: 404 })
-  const bytes = await readAttachmentBody(request).catch(
-    (error: unknown) => new Response(null, { status: error instanceof AttachmentBodyError ? error.status : 400 }),
-  )
-  if (bytes instanceof Response) return bytes
-  const valid = (() => {
-    try {
-      return validateAttachmentBytes(bytes, mime)
-    } catch {
-      return undefined
-    }
-  })()
-  if (!valid) return Response.json({ message: "Invalid attachment content" }, { status: 400 })
   const manager = createAttachmentManager({ root: attachmentRoot() })
+  const declared = request.headers.get("content-length")
+  if (declared !== null && (!/^\d+$/.test(declared) || !Number.isSafeInteger(Number(declared)))) {
+    await request.body?.cancel().catch(() => undefined)
+    return new Response(null, { status: 400 })
+  }
+  if (declared !== null && Number(declared) > manager.maxBytes) {
+    await request.body?.cancel().catch(() => undefined)
+    return new Response(null, { status: 413 })
+  }
   const asset = await manager
-    .ingestBytes(bytes, valid)
+    .ingestStream(
+      request.body ?? new ReadableStream<Uint8Array>({ start: (controller) => controller.close() }),
+      mime,
+      { signal: request.signal, expectedSize: declared === null ? undefined : Number(declared) },
+    )
     .then((asset) => {
       manager.grant(asset.id, session.id)
       return asset
     })
     .catch((error: unknown) => {
-      log.warn("attachment upload failed", { sessionID, error: error instanceof Error ? error.message : String(error) })
+      const message = error instanceof Error ? error.message : String(error)
+      if (message.includes("exceeds size limit")) return new Response(null, { status: 413 })
+      if (
+        error instanceof AttachmentStreamReadError ||
+        message.includes("content length mismatch") ||
+        message.includes("upload aborted") ||
+        message.includes("Invalid attachment") ||
+        message.includes("Attachment MIME mismatch")
+      ) {
+        return new Response(null, { status: 400 })
+      }
+      log.warn("attachment upload failed", { sessionID, error: message })
       return undefined
     })
+  if (asset instanceof Response) return asset
   if (!asset) return Response.json({ message: "Attachment upload failed" }, { status: 500 })
   return Response.json({ assetID: asset.id, url: `asset://${asset.id}`, mime: asset.mime, size: asset.size })
 }

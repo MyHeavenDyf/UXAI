@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test"
-import { attachmentContentResponse, readAttachmentBody } from "../../src/server/routes/instance/attachment-response"
+import {
+  attachmentContentResponse,
+  attachmentUploadResponse,
+  readAttachmentBody,
+} from "../../src/server/routes/instance/attachment-response"
 import { ConfigProvider, Effect, Layer } from "effect"
 import { HttpRouter } from "effect/unstable/http"
 import { ExperimentalHttpApiServer } from "../../src/server/routes/instance/httpapi/server"
@@ -306,6 +310,64 @@ test("upload body accepts exact bounds and rejects length mismatch, stream failu
   abort.abort()
   await expect(reading).rejects.toMatchObject({ status: 400 })
   expect(cancelled).toBe(true)
+})
+
+test("HTTP upload streams into the asset store and rejects a dishonest length", async () => {
+  await using tmp = await tmpdir({ git: true })
+  await WithInstance.provide({
+    directory: tmp.path,
+    fn: () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const session = yield* sessions.create({})
+          const body = new ReadableStream<Uint8Array>(
+            {
+              start(controller) {
+                controller.enqueue(Buffer.from([0, 1]))
+                controller.enqueue(Buffer.from([255, 2]))
+                controller.close()
+              },
+            },
+            { highWaterMark: 0 },
+          )
+          const request = new Request("http://localhost/upload", {
+            method: "POST",
+            headers: { "content-length": "4" },
+            body,
+          })
+          const response = yield* Effect.promise(() =>
+            attachmentUploadResponse(request, session.id, "application/octet-stream"),
+          )
+          expect(response.status).toBe(200)
+          const result = (yield* Effect.promise(() => response.json())) as { assetID: string; size: number }
+          expect(result.size).toBe(4)
+          const manager = createAttachmentManager({ root: attachmentRoot() })
+          const content = yield* Effect.promise(async () =>
+            new Uint8Array(
+              await new Response(
+                (await manager.openRead({ assetID: result.assetID, sessionID: session.id })).content.stream(),
+              ).arrayBuffer(),
+            ),
+          )
+          expect(content).toEqual(new Uint8Array([0, 1, 255, 2]))
+
+          const mismatch = yield* Effect.promise(() =>
+            attachmentUploadResponse(
+              new Request("http://localhost/upload", {
+                method: "POST",
+                headers: { "content-length": "3" },
+                body: "four",
+              }),
+              session.id,
+              "application/octet-stream",
+            ),
+          )
+          expect(mismatch.status).toBe(400)
+          yield* sessions.remove(session.id)
+        }).pipe(Effect.provide(Session.defaultLayer)),
+      ),
+  })
 })
 
 const asset = { mime: "video/mp4", sha256: "a".repeat(64) }

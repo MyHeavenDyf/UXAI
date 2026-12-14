@@ -28,6 +28,69 @@ describe("attachment blob store", () => {
     expect(await store.read((await pending).id)).toEqual(Buffer.from("original"))
   })
 
+  test("streams bounded chunks into a staged blob and only publishes after validation", async () => {
+    await using tmp = await tmpdir()
+    const store = createAttachmentStore({ root: tmp.path, maxBytes: 8 })
+    const chunks = [Buffer.from("abc"), Buffer.from("defgh")]
+    let index = 0
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          const chunk = chunks[index++]
+          if (chunk) controller.enqueue(chunk)
+          else controller.close()
+        },
+      },
+      { highWaterMark: 0 },
+    )
+    const staged = await store.stageStream(stream, (header) => expect(header).toEqual(Buffer.from("abcdefgh")))
+    expect(staged.size).toBe(8)
+    expect(await readdir(path.join(tmp.path, "blobs")).catch(() => [])).toEqual([])
+    const published = await staged.publish()
+    expect(await store.read(published.id)).toEqual(Buffer.from("abcdefgh"))
+    await staged.discard()
+    expect(await readdir(path.join(tmp.path, "temp"))).toEqual([])
+
+    const tooLarge = new ReadableStream<Uint8Array>({ start: (controller) => controller.enqueue(Buffer.alloc(9)) })
+    await expect(store.stageStream(tooLarge, () => undefined)).rejects.toThrow("size limit")
+    expect(await readdir(path.join(tmp.path, "temp"))).toEqual([])
+
+    const broken = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(new Error("network lost"))
+      },
+    })
+    await expect(store.stageStream(broken, () => undefined)).rejects.toThrow("request stream failed")
+    const abort = new AbortController()
+    let cancelled = false
+    const waiting = new ReadableStream<Uint8Array>(
+      {
+        cancel() {
+          cancelled = true
+        },
+      },
+      { highWaterMark: 0 },
+    )
+    const uploading = store.stageStream(waiting, () => undefined, abort.signal)
+    abort.abort()
+    await expect(uploading).rejects.toThrow("aborted")
+    expect(cancelled).toBe(true)
+    expect(await readdir(path.join(tmp.path, "temp"))).toEqual([])
+
+    const invalid = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Buffer.from("bad"))
+        controller.close()
+      },
+    })
+    await expect(
+      store.stageStream(invalid, () => {
+        throw new Error("invalid header")
+      }),
+    ).rejects.toThrow("invalid header")
+    expect(await readdir(path.join(tmp.path, "temp"))).toEqual([])
+  })
+
   test("verified streams emit bounded binary blocks and serve ranges from the opened file", async () => {
     await using tmp = await tmpdir()
     const store = createAttachmentStore({ root: tmp.path })

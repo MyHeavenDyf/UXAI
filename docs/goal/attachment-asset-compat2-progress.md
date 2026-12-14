@@ -15,7 +15,7 @@
 | --- | --- | --- |
 | P0 | Gate未完成 | 17条故障已用真实HTTP fixture复现并定位异常token；原故障机器/Session仍需真实环境验收 |
 | P1 | Gate未完成 | 读取投影修复、非法Part隔离、50/150分页、错误重试及800条回归已实现测试；原故障Session及最终P0/P1清单待验收 |
-| P2 | Gate未完成 | Blob存储、元数据/引用、授权上传与Range下载、完整性/孤儿巡检已实现；上传流式落盘、更多MIME检测及统一缩略图基础设施仍待完成 |
+| P2 | Gate未完成 | Blob存储、元数据/引用、授权流式上传与Range下载、完整性/孤儿巡检已实现；更多MIME检测及通用缩略图基础设施仍待完成 |
 | P3 | Gate未完成 | 新Part/Tool/MCP、本地二进制、模型临时解析及Prompt二进制草稿发送已接入；全部附件来源无Base64持久化审计、真实UI/后端端到端和供应商覆盖待完成 |
 | P4 | Gate未完成 | 分批/优先迁移、暂停续跑、失败记录、精确回滚、WAL快照已实现；真实历史升级、整库Blob灾备及自动降级策略仍待完成 |
 | P5 | Gate未完成 | 消息资产预览、二进制草稿、Portable V1/V2已实现并回归；远程分享预览能力协商及完整媒体UI待完成 |
@@ -528,3 +528,10 @@
 - Studio历史详情和全屏预览现在优先读取historyID/thumbnailAssetID授权的缩略图Blob，并使用共享生命周期hook；读取失败继续回退旧thumbnailUrl，关闭/切换时中止请求并忽略迟到结果。
 - 新增关闭预览时请求取消及迟到Blob不发布测试；预览生命周期与媒体规则16通过0失败65断言，日志`/private/tmp/octo-studio-history-detail-asset.log`。App类型检查通过，日志`/private/tmp/octo-studio-history-detail-typecheck.log`。
 - 本轮接入历史图片的详情/全屏路径，视频海报可复用相同回退函数；没有做Studio完整DOM/真实服务端全链路验收，不代表P6或P7 Gate完成。
+
+## 第七十二轮：HTTP上传流式落盘
+
+- 新增Blob Store临时流写入：分块累计SHA256和大小、受限保存16字节MIME探测头、文件fsync后再校验/发布；超限、取消、流失败和校验失败都会删除临时文件。管理器先在临时文件完成上传，随后短暂持GC锁发布并写资产元数据，避免网络读取期间长期占用GC锁。
+- HTTP上传不再调用整段Buffer拼接；直接把Request.body交给管理器，按真实字节限制100MiB，并核对可选Content-Length，授权仍先于读取。旧readAttachmentBody保留作通用兼容工具和边界测试，不再位于生产上传路径。
+- Bun 1.3.13 Blob Store + Manager回归12通过0失败90断言，日志`/private/tmp/octo-attachment-stream-store-final.log`；真实Session授权流式上传/读回及虚报长度拒绝1通过4断言，日志`/private/tmp/octo-attachment-stream-route-final.log`；OpenCode类型检查通过，日志`/private/tmp/octo-attachment-stream-typecheck-final.log`。
+- 完整HTTP路由测试仍受本机FSEvents初始化失败影响，故不计为全路由通过；流式上传由独立真实Session/Manager测试覆盖。更多格式嗅探、完整HTTP Hono/Effect复核及其余P2/P7 Gate仍未完成。
