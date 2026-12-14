@@ -395,7 +395,8 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     // R-47: the same attachment joins the Studio history index (R-47).
     const { syncRuntimeStudioMedia } = await import("../../src/runtime/session-view")
     const { listStudioHistoryMedia } = await import("../../src/studio/studio-history-service")
-    expect(await syncRuntimeStudioMedia(workspace)).toBeGreaterThan(0)
+    // `force` bypasses the 30s throttle the Studio history route relies on.
+    expect(await syncRuntimeStudioMedia(workspace, 20, true)).toBeGreaterThan(0)
     const history = listStudioHistoryMedia(workspace, { limit: 50 })
     const item = history.items.find((entry) => entry.sessionID === mapping!.octoSessionID)
     expect(item).toBeDefined()

@@ -457,8 +457,19 @@ export async function materializeRuntimeStudioMedia(directory: string, octoSessi
   return materializeStudioSessionParts(directory, SessionID.make(octoSessionID), parts)
 }
 
-/** Materialize Studio media for the DSH sessions of one directory (best effort, bounded). */
-export async function syncRuntimeStudioMedia(directory: string, limit = 20) {
+/** Minimum interval between two Studio history syncs of the same directory. */
+const STUDIO_SYNC_INTERVAL_MS = 30_000
+const studioSyncAt = new Map<string, number>()
+
+/**
+ * Materialize Studio media for the DSH sessions of one directory (best effort,
+ * bounded, and throttled): the Studio history route calls this on every read,
+ * so it must not slow Studio down (user decision: keep Studio impact minimal).
+ */
+export async function syncRuntimeStudioMedia(directory: string, limit = 20, force = false) {
+  const last = studioSyncAt.get(directory)
+  if (!force && last !== undefined && Date.now() - last < STUDIO_SYNC_INTERVAL_MS) return 0
+  studioSyncAt.set(directory, Date.now())
   // DSH reports the resolved session cwd, which on macOS differs from the
   // caller's path by the `/var` → `/private/var` symlink.
   const real = (value: string) => {
