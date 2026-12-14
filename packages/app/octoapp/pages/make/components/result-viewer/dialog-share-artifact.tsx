@@ -274,6 +274,7 @@ export function DialogShareArtifact(props: {
           line-height: 22px;
         }
         .dialog-share-hint img {
+          display: inline-block;
           vertical-align: -3px;
           margin-right: 4px;
         }
