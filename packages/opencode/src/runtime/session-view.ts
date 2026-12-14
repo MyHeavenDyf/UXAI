@@ -549,4 +549,144 @@ export async function readRuntimeMessages(
   return pageRuntimeSessionMessages(octoSessionID, { limit: query.limit, before: query.before })
 }
 
+
+/** Operations the DSH backend does not implement (P0-03). */
+export const RUNTIME_UNSUPPORTED_OPERATIONS = [
+  "session.delete",
+  "session.archive",
+  "session.pin",
+  "session.reorder",
+  "session.share",
+  "session.unshare",
+  "session.export",
+  "session.portableShare",
+  "session.sharePreview",
+  "session.revert",
+  "session.unrevert",
+  "session.init",
+  "session.summarize",
+  "session.shell",
+  "session.todo",
+  "session.children",
+  "session.diff",
+  "session.deleteMessage",
+  "session.updateMessagePart",
+] as const
+
+/** Operations the DSH backend implements for a runtime session (P0-03). */
+export const RUNTIME_SUPPORTED_OPERATIONS = [
+  "session.list",
+  "session.get",
+  "session.create",
+  "session.update(title only)",
+  "session.fork",
+  "session.abort",
+  "session.messages",
+  "session.message",
+  "session.prompt",
+  "session.prompt_async",
+  "session.command",
+] as const
+
+/** Explicit "this backend cannot do that" error (never falls through to old code). */
+export function unsupportedRuntimeOperation(operation: string) {
+  return Object.assign(new Error(`${operation} is not supported by the DeepSeek Harness backend`), {
+    code: "runtime/unsupported",
+    operation,
+    supported: RUNTIME_SUPPORTED_OPERATIONS,
+  })
+}
+
+/** Rename a DSH session (the only update field with a native equivalent). */
+export async function renameRuntimeSession(octoSessionID: string, title: string) {
+  const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
+  if (!mapping) return undefined
+  const runtime = await getRuntime()
+  await runtime.control.sessionRename(mapping.dshSessionID, title)
+  RuntimeSessionMap.upsert({
+    dshSessionID: mapping.dshSessionID,
+    octoSessionID: mapping.octoSessionID,
+    directory: mapping.directory,
+    ...(mapping.agent === undefined ? {} : { agent: mapping.agent }),
+    title,
+    migrated: mapping.migrated,
+  })
+  return getRuntimeSessionInfo(octoSessionID)
+}
+
+/** Fork a DSH session and map the fork to a product session id (P0-03). */
+export async function forkRuntimeSession(octoSessionID: string, atSeq?: number) {
+  const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
+  if (!mapping) return undefined
+  const runtime = await getRuntime()
+  const forked = await runtime.control.sessionFork({
+    sessionId: mapping.dshSessionID,
+    ...(atSeq === undefined ? {} : { atSeq }),
+  })
+  const dshSessionID = String(forked.sessionId ?? "")
+  if (dshSessionID.length === 0) throw new Error("the DSH fork returned no session id")
+  RuntimeSessionMap.upsert({
+    dshSessionID,
+    octoSessionID: SessionID.descending(),
+    directory: mapping.directory,
+    ...(mapping.agent === undefined ? {} : { agent: mapping.agent }),
+    migrated: false,
+  })
+  const created = RuntimeSessionMap.get(dshSessionID)!
+  return buildSessionInfo(created, {
+    projectID: await resolveProjectID(created.directory),
+    title: created.title ?? mapping.title ?? "Forked session",
+    updatedAt: Date.now(),
+  })
+}
+
+/** Run a slash command on a DSH session through the SDK query entry. */
+export async function commandRuntimeSession(octoSessionID: string, command: string, args?: string) {
+  const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
+  if (!mapping) return undefined
+  const runtime = await getRuntime()
+  const text = `/${command}${args ? ` ${args}` : ""}`
+  return runtime.query(mapping.dshSessionID, [{ type: "text", text }])
+}
+
+/** One projected message by id, or undefined when the session/message is not a runtime one. */
+export async function getRuntimeMessage(octoSessionID: string, messageID: string) {
+  const rows = await getRuntimeSessionMessages(octoSessionID)
+  return rows?.find((row) => row.info.id === messageID)
+}
+
+
+/** Prompt fields with no DSH equivalent (P0-04). */
+export const RUNTIME_UNSUPPORTED_PROMPT_FIELDS = ["noReply", "tools", "format", "system", "extra"] as const
+
+/** Unsupported prompt fields the caller actually sent (empty = fully supported). */
+export function unsupportedPromptFields(payload: Record<string, unknown>): string[] {
+  return RUNTIME_UNSUPPORTED_PROMPT_FIELDS.filter((field) => payload[field] !== undefined)
+}
+
+/**
+ * Apply the prompt's model / reasoning selection to a DSH session through the
+ * control plane (P0-04). Returns `undefined` when the id is not a runtime
+ * session or no model was requested.
+ */
+export async function selectRuntimeModel(
+  octoSessionID: string,
+  payload: { model?: { providerID?: string; modelID?: string }; variant?: string },
+) {
+  const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
+  if (!mapping) return undefined
+  if (payload.model?.providerID === undefined || payload.model.modelID === undefined) {
+    if (payload.variant !== undefined) throw unsupportedRuntimeOperation("session.prompt(variant without model)")
+    return undefined
+  }
+  const runtime = await getRuntime()
+  await runtime.control.sessionSelectModel({
+    sessionId: mapping.dshSessionID,
+    provider: payload.model.providerID,
+    model: payload.model.modelID,
+    ...(payload.variant === undefined ? {} : { reasoningEffort: payload.variant }),
+  })
+  return true
+}
+
 export * as RuntimeSessionView from "./session-view"

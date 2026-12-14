@@ -171,6 +171,21 @@ export class ControlPlane {
     )
   }
 
+  /** Fork a DSH session at an optional sequence (P0-03). */
+  sessionFork(input: { sessionId: string; atSeq?: number }) {
+    return this.request<{ sessionId?: string } & Record<string, unknown>>("POST", "/session/fork", input)
+  }
+
+  /** Rename a DSH session (P0-03: the only natively supported update field). */
+  sessionRename(sessionId: string, title: string) {
+    return this.request("POST", "/session/rename", { sessionId, title })
+  }
+
+  /** Select the routed model for one DSH session (P0-04). */
+  sessionSelectModel(input: { sessionId: string; provider: string; model: string; reasoningEffort?: string }) {
+    return this.request("POST", "/session/select-model", input)
+  }
+
   /** Durable attachments referenced by a DSH session's event log. */
   sessionAttachments(sessionID: string) {
     return this.request<{

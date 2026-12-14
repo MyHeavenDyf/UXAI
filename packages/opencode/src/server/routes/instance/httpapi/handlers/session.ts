@@ -55,6 +55,10 @@ import {
 import { inspectMessages, invalidMessagesHeaders } from "../../message-inspect"
 import { runtimeEnabled } from "@/runtime/service"
 import {
+  commandRuntimeSession,
+  forkRuntimeSession,
+  getRuntimeMessage,
+  renameRuntimeSession,
   abortRuntimeSession,
   createRuntimeSession,
   getRuntimeSessionInfo,
@@ -63,11 +67,14 @@ import {
   mergeRuntimeSessions,
   promptRuntimeSession,
   readRuntimeMessages,
+  selectRuntimeModel,
+  unsupportedPromptFields,
   RUNTIME_HEADER,
   submitRuntimePromptAsync,
 } from "@/runtime/session-view"
 import * as SessionError from "./session-errors"
 import { ApiBadRequestError, notFound } from "../errors"
+import { runtimeUnsupportedResponse } from "../../runtime-session-policy"
 
 const log = Log.create({ service: "session-httpapi" })
 
@@ -136,6 +143,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof PortableExportPayload.Type
     }) {
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.export")
       return yield* exportPortableSession({
         sessionID: ctx.params.sessionID,
         output: ctx.payload.path,
@@ -154,6 +162,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       query: typeof PortableScopeQuery.Type
     }) {
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.portableShare")
       yield* SessionError.mapStorageNotFound(session.get(ctx.params.sessionID))
       return yield* sharePortableSession({
         sessionID: ctx.params.sessionID,
@@ -175,6 +184,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       query: typeof PreviewQuery.Type
     }) {
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.sharePreview")
       if (ctx.query.before) {
         yield* Effect.try({ try: () => MessageV2.cursor.decode(ctx.query.before!), catch: () => new ApiBadRequestError({ message: "Invalid preview cursor" }) })
       }
@@ -190,10 +200,12 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     })
 
     const children = Effect.fn("SessionHttpApi.children")(function* (ctx: { params: { sessionID: SessionID } }) {
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.children")
       return yield* session.children(ctx.params.sessionID)
     })
 
     const todo = Effect.fn("SessionHttpApi.todo")(function* (ctx: { params: { sessionID: SessionID } }) {
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.todo")
       return yield* todoSvc.get(ctx.params.sessionID)
     })
 
@@ -201,6 +213,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       query: typeof DiffQuery.Type
     }) {
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.diff")
       return yield* summary.diff({ sessionID: ctx.params.sessionID, messageID: ctx.query.messageID })
     })
 
@@ -273,6 +286,11 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     const message = Effect.fn("SessionHttpApi.message")(function* (ctx: {
       params: { sessionID: SessionID; messageID: MessageID }
     }) {
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
+        const row = yield* Effect.promise(() => getRuntimeMessage(ctx.params.sessionID, ctx.params.messageID))
+        if (!row) return HttpServerResponse.jsonUnsafe({ error: { message: "message not found" } }, { status: 404 })
+        return HttpServerResponse.jsonUnsafe(row, { headers: { [RUNTIME_HEADER]: "dsh" } })
+      }
       const item = yield* SessionError.mapStorageNotFound(
         Effect.try({
           try: () => MessageV2.get({ sessionID: ctx.params.sessionID, messageID: ctx.params.messageID }),
@@ -314,6 +332,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     })
 
     const remove = Effect.fn("SessionHttpApi.remove")(function* (ctx: { params: { sessionID: SessionID } }) {
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.delete")
       yield* SessionError.mapStorageNotFound(session.remove(ctx.params.sessionID))
       return true
     })
@@ -322,6 +341,19 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof UpdatePayload.Type
     }) {
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
+        const payload = ctx.payload as { title?: string; pinned?: boolean; sort_order?: number; permission?: unknown; time?: { archived?: number } }
+        // P0-03: only the title has a native DSH equivalent.
+        if (payload.pinned !== undefined || payload.sort_order !== undefined || payload.permission !== undefined || payload.time?.archived !== undefined) {
+          return runtimeUnsupportedResponse("session.update")
+        }
+        const renamed = payload.title === undefined
+          ? undefined
+          : yield* Effect.promise(() => renameRuntimeSession(ctx.params.sessionID, payload.title!))
+        const info = renamed ?? (yield* Effect.promise(() => getRuntimeSessionInfo(ctx.params.sessionID)))
+        if (!info) return runtimeUnsupportedResponse("session.get")
+        return HttpServerResponse.jsonUnsafe(info, { headers: { [RUNTIME_HEADER]: "dsh" } })
+      }
       const current = yield* SessionError.mapStorageNotFound(session.get(ctx.params.sessionID))
       if (ctx.payload.title !== undefined) {
         yield* session.setTitle({ sessionID: ctx.params.sessionID, title: ctx.payload.title })
@@ -357,6 +389,14 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof ForkPayload.Type
     }) {
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
+        // P0-03: DSH forks at the head; forking at an arbitrary message is not
+        // equivalent and is reported explicitly.
+        if (ctx.payload.messageID !== undefined) return runtimeUnsupportedResponse("session.fork")
+        const created = yield* Effect.promise(() => forkRuntimeSession(ctx.params.sessionID))
+        if (!created) return runtimeUnsupportedResponse("session.fork")
+        return HttpServerResponse.jsonUnsafe(created, { headers: { [RUNTIME_HEADER]: "dsh" } })
+      }
       return yield* SessionError.mapStorageNotFound(
         session.fork({ sessionID: ctx.params.sessionID, messageID: ctx.payload.messageID }),
       )
@@ -375,6 +415,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof InitPayload.Type
     }) {
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.init")
       yield* promptSvc.command({
         sessionID: ctx.params.sessionID,
         messageID: ctx.payload.messageID,
@@ -386,11 +427,13 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     })
 
     const share = Effect.fn("SessionHttpApi.share")(function* (ctx: { params: { sessionID: SessionID } }) {
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.share")
       yield* shareSvc.share(ctx.params.sessionID).pipe(Effect.mapError(() => new HttpApiError.BadRequest({})))
       return yield* SessionError.mapStorageNotFound(session.get(ctx.params.sessionID))
     })
 
     const unshare = Effect.fn("SessionHttpApi.unshare")(function* (ctx: { params: { sessionID: SessionID } }) {
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.unshare")
       yield* shareSvc.unshare(ctx.params.sessionID).pipe(Effect.mapError(() => new HttpApiError.BadRequest({})))
       return yield* SessionError.mapStorageNotFound(session.get(ctx.params.sessionID))
     })
@@ -399,6 +442,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof SummarizePayload.Type
     }) {
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.summarize")
       yield* revertSvc.cleanup(yield* SessionError.mapStorageNotFound(session.get(ctx.params.sessionID)))
       const messages = yield* session.messages({ sessionID: ctx.params.sessionID })
       const defaultAgent = yield* agentSvc.defaultAgent()
@@ -422,8 +466,12 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof PromptPayload.Type
     }) {
       configureModelsApiHeaders((yield* HttpServerRequest.HttpServerRequest).headers)
-      if (runtimeEnabled()) {
-        // R-46: a DSH session answers the standard prompt contract.
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
+        // P0-04: unsupported prompt parameters are reported explicitly and the
+        // model/reasoning selection is applied through the control plane.
+        const ignored = unsupportedPromptFields(ctx.payload as Record<string, unknown>)
+        if (ignored.length > 0) yield* Effect.logWarning("runtime.unsupported_prompt_field", { sessionID: ctx.params.sessionID, fields: ignored })
+        yield* Effect.promise(() => selectRuntimeModel(ctx.params.sessionID, ctx.payload as never))
         const message = yield* Effect.promise(() =>
           promptRuntimeSession(ctx.params.sessionID, (ctx.payload.parts ?? []) as never),
         )
@@ -453,6 +501,9 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     }) {
       configureModelsApiHeaders((yield* HttpServerRequest.HttpServerRequest).headers)
       if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
+        const ignored = unsupportedPromptFields(ctx.payload as Record<string, unknown>)
+        if (ignored.length > 0) yield* Effect.logWarning("runtime.unsupported_prompt_field", { sessionID: ctx.params.sessionID, fields: ignored })
+        yield* Effect.promise(() => selectRuntimeModel(ctx.params.sessionID, ctx.payload as never))
         // P0-05: no silent fallback for DSH sessions; a failed enqueue is an error.
         yield* Effect.promise(() => submitRuntimePromptAsync(ctx.params.sessionID, (ctx.payload.parts ?? []) as never))
         return HttpApiSchema.NoContent.make()
@@ -476,6 +527,13 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof CommandPayload.Type
     }) {
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
+        const result = yield* Effect.promise(() =>
+          commandRuntimeSession(ctx.params.sessionID, ctx.payload.command, ctx.payload.arguments),
+        )
+        if (result === undefined) return runtimeUnsupportedResponse("session.command")
+        return HttpServerResponse.jsonUnsafe(result, { headers: { [RUNTIME_HEADER]: "dsh" } })
+      }
       return yield* promptSvc.command({ ...ctx.payload, sessionID: ctx.params.sessionID })
     })
 
@@ -483,6 +541,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof ShellPayload.Type
     }) {
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.shell")
       return yield* promptSvc.shell({ ...ctx.payload, sessionID: ctx.params.sessionID })
     })
 
@@ -490,10 +549,12 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof RevertPayload.Type
     }) {
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.revert")
       return yield* revertSvc.revert({ sessionID: ctx.params.sessionID, ...ctx.payload })
     })
 
     const unrevert = Effect.fn("SessionHttpApi.unrevert")(function* (ctx: { params: { sessionID: SessionID } }) {
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.unrevert")
       return yield* revertSvc.unrevert({ sessionID: ctx.params.sessionID })
     })
 
@@ -508,6 +569,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     const deleteMessage = Effect.fn("SessionHttpApi.deleteMessage")(function* (ctx: {
       params: { sessionID: SessionID; messageID: MessageID }
     }) {
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.deleteMessage")
       yield* runState.assertNotBusy(ctx.params.sessionID)
       yield* session.removeMessage(ctx.params)
       return true
@@ -516,6 +578,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     const deletePart = Effect.fn("SessionHttpApi.deletePart")(function* (ctx: {
       params: { sessionID: SessionID; messageID: MessageID; partID: PartID }
     }) {
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.updateMessagePart")
       yield* session.removePart(ctx.params)
       return true
     })
@@ -524,6 +587,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID; messageID: MessageID; partID: PartID }
       payload: typeof MessageV2.Part.Type
     }) {
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.updateMessagePart")
       const payload = ctx.payload as MessageV2.Part
       if (
         payload.id !== ctx.params.partID ||

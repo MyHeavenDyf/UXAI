@@ -43,6 +43,8 @@ import {
   isRuntimeSession,
   promptRuntimeSession,
   readRuntimeMessages,
+  selectRuntimeModel,
+  unsupportedPromptFields,
   RUNTIME_HEADER,
   submitRuntimePromptAsync,
 } from "@/runtime/session-view"
@@ -1159,9 +1161,14 @@ export const SessionRoutes = lazy(() =>
       async (c) => {
         const sessionID = c.req.valid("param").sessionID
         const body = c.req.valid("json")
-        if (runtimeEnabled()) {
-          // R-46: a DSH session answers the standard prompt contract by
-          // submitting to the runtime and returning the assistant message.
+        if (runtimeEnabled() && isRuntimeSession(sessionID)) {
+          // P0-04: unsupported prompt parameters are reported explicitly; the
+          // model/reasoning selection is applied through the control plane.
+          // User decision (D-066 #5): unsupported prompt parameters are ignored
+          // (not rejected) so existing callers keep working; the drop is logged.
+          const ignored = unsupportedPromptFields(body as Record<string, unknown>)
+          if (ignored.length > 0) log.warn("runtime.unsupported_prompt_field", { sessionID, fields: ignored })
+          await selectRuntimeModel(sessionID, body as never)
           const message = await promptRuntimeSession(sessionID, body.parts as never)
           if (message) {
             c.header(RUNTIME_HEADER, "dsh")
@@ -1209,6 +1216,10 @@ export const SessionRoutes = lazy(() =>
         const sessionID = c.req.valid("param").sessionID
         const body = c.req.valid("json")
         if (runtimeEnabled() && isRuntimeSession(sessionID)) {
+          // P0-04: same parameter rules as the synchronous prompt.
+          const ignored = unsupportedPromptFields(body as Record<string, unknown>)
+          if (ignored.length > 0) log.warn("runtime.unsupported_prompt_field", { sessionID, fields: ignored })
+          await selectRuntimeModel(sessionID, body as never)
           // P0-05: a DSH session never falls back to the in-tree loop. A failed
           // enqueue surfaces as an error instead of a fake 204.
           await submitRuntimePromptAsync(sessionID, body.parts as never)

@@ -23,6 +23,7 @@ import { QuestionRoutes } from "./question"
 import { PermissionRoutes } from "./permission"
 import { ProjectRoutes } from "./project"
 import { SessionRoutes } from "./session"
+import { runtimeSessionPolicy } from "./runtime-session-policy"
 import { SessionGroupRoutes } from "./session-group"
 import { PtyRoutes } from "./pty"
 import { McpRoutes } from "./mcp"
@@ -216,6 +217,10 @@ export const InstanceRoutes = (upgrade: UpgradeWebSocket, opts?: CorsOptions): H
     .route("/memory", MemoryRoutes())
     .route("/experimental", ExperimentalRoutes())
     .route("/experimental/runtime", RuntimeRoutes())
+    // P0-03: DSH sessions answer 501 for operations the runtime cannot provide
+    // (delete, share, revert, …) instead of falling through to the in-tree DB.
+    .use("/session/:sessionID", runtimeSessionPolicy)
+    .use("/session/:sessionID/*", runtimeSessionPolicy)
     .route("/session", SessionRoutes())
     .route("/session-group", SessionGroupRoutes())
     .route("/permission", PermissionRoutes())
