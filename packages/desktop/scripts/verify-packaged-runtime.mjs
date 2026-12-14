@@ -1,0 +1,134 @@
+// End-to-end check of the packaged DSH runtime closure (stage 9 release gate).
+//
+// Proves that the *packaged* Node binary starts the *packaged* DSH entry point
+// with the *packaged* `octo-runtime` plugin, and that the loopback control
+// plane answers with the token and rejects requests without it. This is the
+// part of `electron-runtime-smoke.cjs` that does not need an Electron host, so
+// it can run in CI and on a headless machine.
+//
+// Usage (from packages/desktop, after `bun run package:dev -- --dir`):
+//   node scripts/verify-packaged-runtime.mjs [--app <path.app> | --resources <dir>]
+//
+// Exits 0 and prints one `PACKAGED_RUNTIME {...}` line on success.
+import { spawn } from "node:child_process"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+
+const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
+const argv = process.argv.slice(2)
+const flag = (name) => {
+  const index = argv.indexOf(name)
+  return index === -1 ? undefined : argv[index + 1]
+}
+
+function resolveResources() {
+  const explicit = flag("--resources")
+  if (explicit) return path.resolve(explicit)
+  const app = flag("--app")
+  if (app) return path.join(path.resolve(app), "Contents", "Resources")
+  const mac = path.join(desktop, "dist", "mac")
+  if (!existsSync(mac)) throw new Error(`no packaged app under ${mac}; run \`bun run package:dev -- --dir\` first`)
+  const candidates = readdirSync(mac).filter((entry) => entry.endsWith(".app"))
+  if (candidates.length === 0) throw new Error(`no .app in ${mac}`)
+  return path.join(mac, candidates[0], "Contents", "Resources")
+}
+
+const resources = resolveResources()
+const manifest = JSON.parse(readFileSync(path.join(resources, "runtime-manifest.json"), "utf8"))
+const dsh = path.join(resources, manifest.dsh.bin)
+const node = path.join(resources, manifest.node.bin)
+const plugin = path.join(resources, "runtime-plugins", "octo-runtime")
+for (const [label, target] of [["dsh", dsh], ["node", node], ["plugin", plugin]]) {
+  if (!existsSync(target)) throw new Error(`missing packaged ${label}: ${target}`)
+}
+
+const root = mkdtempSync(path.join(tmpdir(), "octo-packaged-runtime-"))
+const dshHome = path.join(root, "dsh-home")
+const profile = path.join(dshHome, "profiles", "packaged-verify")
+const workspace = path.join(root, "ws")
+mkdirSync(path.join(profile, "node_modules", "@octo-agent-ai"), { recursive: true })
+mkdirSync(workspace, { recursive: true })
+writeFileSync(
+  path.join(profile, "package.json"),
+  JSON.stringify({
+    name: "dsh-profile-packaged-verify",
+    private: true,
+    dependencies: {},
+    dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-sdk-app"] } },
+  }),
+)
+writeFileSync(path.join(profile, "cordis.yml"), "[]\n")
+writeFileSync(
+  path.join(profile, "cordis.patch.yml"),
+  [
+    "- insert:",
+    "    - id: session-controller",
+    "      name: '@deepseek-ai/dsh-api-session-controller'",
+    "",
+    "    - id: workspace-controller",
+    "      name: '@deepseek-ai/dsh-api-workspace-controller'",
+    "",
+    "    - id: octo-runtime",
+    "      name: '@octo-agent-ai/dsh-runtime-plugin'",
+    "",
+  ].join("\n"),
+)
+symlinkSync(plugin, path.join(profile, "node_modules", "@octo-agent-ai", "dsh-runtime-plugin"))
+
+const token = `packaged-verify-${Date.now().toString(36)}`
+const child = spawn(node, [dsh, "--profile", "packaged-verify"], {
+  cwd: workspace,
+  env: {
+    PATH: "/usr/local/bin:/usr/bin:/bin",
+    HOME: dshHome,
+    TMPDIR: process.env.TMPDIR || "/tmp",
+    NODE_ENV: "production",
+    DSH_TELEMETRY_DISABLED: "1",
+    DSH_HOME: dshHome,
+    OCTO_RUNTIME_TOKEN: token,
+  },
+})
+
+const handshake = await new Promise((resolve, reject) => {
+  let stderr = ""
+  const timer = setTimeout(() => reject(new Error(`no handshake within 90s\n${stderr.slice(-2000)}`)), 90_000)
+  child.stderr.setEncoding("utf8")
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk
+    const line = stderr.split("\n").find((entry) => entry.startsWith("[octo-runtime] control-plane "))
+    if (!line) return
+    clearTimeout(timer)
+    resolve(JSON.parse(line.slice("[octo-runtime] control-plane ".length)))
+  })
+  child.on("exit", (code) => {
+    clearTimeout(timer)
+    reject(new Error(`dsh exited before the control-plane handshake (code=${code})\n${stderr.slice(-2000)}`))
+  })
+})
+
+const headers = { authorization: `Bearer ${token}` }
+const health = await (await fetch(`${handshake.url}/health`, { headers })).json()
+const sessions = await (await fetch(`${handshake.url}/session/list`, { headers })).json()
+const unauthorized = await fetch(`${handshake.url}/health`)
+
+const result = {
+  node: manifest.node.version,
+  dsh: manifest.dsh.version,
+  healthNode: health.node,
+  usesPackagedNode: health.node === manifest.node.version && node !== process.execPath,
+  healthOk: health.ok === true,
+  sessionItems: Array.isArray(sessions.items) ? sessions.items.length : -1,
+  rejectsMissingToken: unauthorized.status === 401,
+  controlPlane: handshake.url,
+}
+result.ok = result.usesPackagedNode && result.healthOk && result.sessionItems >= 0 && result.rejectsMissingToken
+
+child.kill("SIGTERM")
+await new Promise((resolve) => setTimeout(resolve, 500))
+if (child.exitCode === null) child.kill("SIGKILL")
+rmSync(root, { recursive: true, force: true })
+
+console.log("PACKAGED_RUNTIME " + JSON.stringify(result))
+process.exit(result.ok ? 0 : 1)

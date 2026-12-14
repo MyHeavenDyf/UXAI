@@ -27,7 +27,8 @@
     "release:win": "bun scripts/release.ts --win",
     "release:mac-arm64": "bun scripts/release.ts --mac --arm64",
     "release:mac-x64": "bun scripts/release.ts --mac --x64",
-    "native:build": "bun install --cwd native"
+    "native:build": "bun install --cwd native",
+    "verify:packaged-runtime": "node scripts/verify-packaged-runtime.mjs"
   },
   "main": "./out/main/index.js",
   "dependencies": {
