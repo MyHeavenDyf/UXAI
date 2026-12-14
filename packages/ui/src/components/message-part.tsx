@@ -852,8 +852,6 @@ export function AssistantParts(props: {
               streaming: opening().some(
                 (part) => part.time.end === undefined && msgs().get(part.messageID)?.time.completed === undefined,
               ),
-              expandWithoutAnswer:
-                !props.working && !entries().some(({ part }) => part.type === "text" && part.text.trim()),
             }}
           />
         )}
@@ -1699,7 +1697,7 @@ PART_MAPPING["text"] = function TextPartDisplay(props) {
 
 function ReasoningPartDisplay(
   props: MessagePartProps & {
-    opening?: { parts: readonly ReasoningPart[]; streaming: boolean; expandWithoutAnswer: boolean }
+    opening?: { parts: readonly ReasoningPart[]; streaming: boolean }
   },
 ) {
   const data = useData()
@@ -1719,7 +1717,7 @@ function ReasoningPartDisplay(
     return parts.some((p) => p.type === "text" && (p as { text?: string }).text?.trim())
   })
   createEffect(() => {
-    if (!streaming() && (props.opening?.expandWithoutAnswer ?? !hasTextSibling())) setOpen(true)
+    if (!props.opening && !streaming() && !hasTextSibling()) setOpen(true)
   })
 
   const duration = createMemo(() => {
@@ -1746,7 +1744,11 @@ function ReasoningPartDisplay(
 
   return (
     <Show when={text()}>
-      <div data-component="reasoning-part" data-streaming={streaming() || undefined}>
+      <div
+        data-component="reasoning-part"
+        data-opening-reasoning={!!props.opening || undefined}
+        data-streaming={streaming() || undefined}
+      >
         <Show
           when={!streaming()}
           fallback={

@@ -343,6 +343,15 @@
     padding-left: 12px;
   }
 
+  &[data-opening-reasoning] > [data-component="markdown"] {
+    max-height: 300px;
+    overflow: auto;
+  }
+
+  &[data-opening-reasoning]:not([data-streaming]) > [data-component="markdown"] {
+    margin-top: 16px;
+  }
+
   [data-slot="reasoning-part-header"] {
     display: inline-flex;
     align-items: center;
