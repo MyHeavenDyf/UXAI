@@ -413,6 +413,48 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     expect(head!.id).not.toBe(created.id)
   }, 240_000)
 
+  test("exports a DSH session into a portable bundle that imports cleanly", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const { createRuntimeSession, promptRuntimeSession } = await import("../../src/runtime/session-view")
+    const { exportRuntimeSession } = await import("../../src/runtime/portable")
+    const { importPortableSession } = await import("../../src/session/portable")
+    const { Session } = await import("../../src/session/session")
+    const { WithInstance } = await import("../../src/project/with-instance")
+    const { AppRuntime } = await import("../../src/effect/app-runtime")
+    const { Effect } = await import("effect")
+    const fs = await import("node:fs/promises")
+    const nodeOs = await import("node:os")
+    const nodePath = await import("node:path")
+    await getRuntime()
+
+    const created = await createRuntimeSession({ directory: workspace, title: "export probe" })
+    await promptRuntimeSession(created.id, [{ type: "text", text: "export me" }])
+
+    const out = nodePath.join(await fs.mkdtemp(nodePath.join(nodeOs.tmpdir(), "octo-export-")), "session.zip")
+    const exported = await exportRuntimeSession(created.id, out)
+    expect(exported?.sessions).toBe(1)
+    expect((await fs.stat(out)).size).toBeGreaterThan(0)
+
+    // Round-trip: the in-tree importer must accept the bundle and keep the text.
+    const target = await fs.mkdtemp(nodePath.join(nodeOs.tmpdir(), "octo-import-"))
+    const imported = await WithInstance.provide({
+      directory: target,
+      fn: () => AppRuntime.runPromise(importPortableSession(out)),
+    })
+    expect(imported.sessions).toBe(1)
+    const rows = await WithInstance.provide({
+      directory: target,
+      fn: () =>
+        AppRuntime.runPromise(
+          Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            return yield* sessions.messages({ sessionID: imported.sessionID })
+          }),
+        ),
+    })
+    expect(JSON.stringify(rows)).toContain("export me")
+  }, 240_000)
+
   test("admits a non-image attachment into the DSH attachment store", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
     const { createRuntimeSession, promptRuntimeSession } = await import("../../src/runtime/session-view")

@@ -25,8 +25,6 @@ export function unsupportedRuntimeOperationFor(method: string, path: string): st
   if (rest === "/reorder") return "session.reorder"
   if (rest === "/share") return method === "DELETE" ? "session.unshare" : "session.share"
   if (rest === "/unshare") return "session.unshare"
-  if (rest === "/export") return "session.export"
-  if (rest === "/portable-share") return "session.portableShare"
   if (rest === "/share-preview") return "session.sharePreview"
   if (rest === "/revert") return "session.revert"
   if (rest === "/unrevert") return "session.unrevert"

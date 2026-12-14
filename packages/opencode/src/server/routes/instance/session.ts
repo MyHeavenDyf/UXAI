@@ -34,6 +34,7 @@ import { NamedError } from "@opencode-ai/core/util/error"
 import { jsonRequest, runRequest } from "./trace"
 import { runtimeEnabled } from "@/runtime/service"
 import { Instance } from "@/project/instance"
+import { exportRuntimeSession, shareRuntimeSession } from "@/runtime/portable"
 import {
   abortRuntimeSession,
   createRuntimeSession,
@@ -221,15 +222,26 @@ export const SessionRoutes = lazy(() =>
         scope: z.literal("project").optional(),
         operationID: z.string().optional(),
       })),
-      async (c) =>
-        jsonRequest("SessionRoutes.portableExport", c, function* () {
+      async (c) => {
+        const sessionID = c.req.valid("param").sessionID
+        const body = c.req.valid("json")
+        if (runtimeEnabled() && isRuntimeSession(sessionID)) {
+          // P0-03: export a DSH session by projecting it into the portable bundle.
+          const exported = await exportRuntimeSession(sessionID, body.path, body.operationID)
+          if (exported) {
+            c.header(RUNTIME_HEADER, "dsh")
+            return c.json(exported)
+          }
+        }
+        return jsonRequest("SessionRoutes.portableExport", c, function* () {
           return yield* exportPortableSession({
-            sessionID: c.req.valid("param").sessionID,
-            output: c.req.valid("json").path,
-            scope: c.req.valid("json").scope,
-            operationID: c.req.valid("json").operationID,
+            sessionID,
+            output: body.path,
+            scope: body.scope,
+            operationID: body.operationID,
           })
-        }),
+        })
+      },
     )
     .post(
       "/:sessionID/portable-share",
@@ -251,17 +263,33 @@ export const SessionRoutes = lazy(() =>
       }),
       validator("param", z.object({ sessionID: SessionID.zod })),
       validator("query", z.object({ scope: z.enum(["project"]).optional(), operationID: z.string().optional() })),
-      async (c) =>
-        jsonRequest("SessionRoutes.portableShare", c, function* () {
+      async (c) => {
+        const sessionID = c.req.valid("param").sessionID
+        const query = c.req.valid("query")
+        if (runtimeEnabled() && isRuntimeSession(sessionID)) {
+          const shared = await shareRuntimeSession(
+            sessionID,
+            Object.fromEntries(c.req.raw.headers.entries()),
+            query.operationID,
+          ).catch((error: Error) => {
+            throw new HTTPException(400, { res: Response.json({ message: error.message }, { status: 400 }) })
+          })
+          if (shared) {
+            c.header(RUNTIME_HEADER, "dsh")
+            return c.json(shared)
+          }
+        }
+        return jsonRequest("SessionRoutes.portableShare", c, function* () {
           return yield* sharePortableSession({
-            sessionID: c.req.valid("param").sessionID,
+            sessionID,
             headers: Object.fromEntries(c.req.raw.headers.entries()),
-            scope: c.req.valid("query").scope,
-            operationID: c.req.valid("query").operationID,
+            scope: query.scope,
+            operationID: query.operationID,
           }).pipe(
             Effect.mapError((error) => new HTTPException(400, { res: Response.json({ message: error.message }, { status: 400 }) })),
           )
-        }),
+        })
+      },
     )
     .get("/portable-progress/:operationID", validator("param", z.object({ operationID: z.string().min(1) })), (c) =>
       c.json(getPortableProgress(c.req.valid("param").operationID) ?? null),

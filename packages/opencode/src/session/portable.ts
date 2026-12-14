@@ -449,6 +449,8 @@ export const exportPortableSession = Effect.fn("SessionPortable.export")(functio
   operationID?: string
   progressRange?: readonly [number, number]
   progressType?: PortableProgress["type"]
+  /** Explicit entries (a runtime session projected from its event log). */
+  entries?: SessionEntry[]
 }) {
   const range = input.progressRange ?? [0, 100]
   const update = (progress: PortableProgress) =>
@@ -459,7 +461,7 @@ export const exportPortableSession = Effect.fn("SessionPortable.export")(functio
     })
   const context = yield* InstanceState.context
   update({ type: "export", stage: "正在整理聊天记录", percent: 1 })
-  const entries = yield* collectSessions(input.sessionID)
+  const entries = input.entries ?? (yield* collectSessions(input.sessionID))
   if (entries.some((entry) => entry.info.studio_mode === "board"))
     return yield* new PortableValidationError({ message: "画布暂不支持分享或导出，请保留原会话" })
   // 模型展示名快照:分享页没有 provider 目录,导出时把用到的 providerID/modelID 解析成友好名一并带走
@@ -533,6 +535,8 @@ export const sharePortableSession = Effect.fn("SessionPortable.share")(function*
   headers?: Record<string, string | undefined>
   scope?: "project"
   operationID?: string
+  /** Explicit entries (a runtime session projected from its event log). */
+  entries?: SessionEntry[]
 }) {
   const status = yield* SessionStatus.Service
   const sessions = yield* Session.Service
@@ -563,6 +567,7 @@ export const sharePortableSession = Effect.fn("SessionPortable.share")(function*
       operationID: input.operationID,
       progressRange: [0, 72],
       progressType: "share",
+      ...(input.entries === undefined ? {} : { entries: input.entries }),
     })
     yield* assertShareable
     reportPortableProgress(input.operationID, { type: "share", stage: "正在上传压缩包", percent: 75 })

@@ -75,6 +75,7 @@ import {
 import * as SessionError from "./session-errors"
 import { ApiBadRequestError, notFound } from "../errors"
 import { runtimeUnsupportedResponse } from "../../runtime-session-policy"
+import { exportRuntimeSession, shareRuntimeSession } from "@/runtime/portable"
 
 const log = Log.create({ service: "session-httpapi" })
 
@@ -143,7 +144,12 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof PortableExportPayload.Type
     }) {
-      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.export")
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
+        const exported = yield* Effect.promise(() =>
+          exportRuntimeSession(ctx.params.sessionID, ctx.payload.path, ctx.payload.operationID),
+        )
+        if (exported) return HttpServerResponse.jsonUnsafe(exported, { headers: { [RUNTIME_HEADER]: "dsh" } })
+      }
       return yield* exportPortableSession({
         sessionID: ctx.params.sessionID,
         output: ctx.payload.path,
@@ -162,7 +168,13 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       query: typeof PortableScopeQuery.Type
     }) {
-      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.portableShare")
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
+        const requestHeaders = (yield* HttpServerRequest.HttpServerRequest).headers
+        const shared = yield* Effect.promise(() =>
+          shareRuntimeSession(ctx.params.sessionID, requestHeaders, ctx.query.operationID),
+        )
+        if (shared) return HttpServerResponse.jsonUnsafe(shared, { headers: { [RUNTIME_HEADER]: "dsh" } })
+      }
       yield* SessionError.mapStorageNotFound(session.get(ctx.params.sessionID))
       return yield* sharePortableSession({
         sessionID: ctx.params.sessionID,
