@@ -8,7 +8,6 @@ describe("runtime session route policy", () => {
     expect(unsupportedRuntimeOperationFor("DELETE", "/session/ses_1/message/msg_1")).toBe("session.deleteMessage")
     expect(unsupportedRuntimeOperationFor("POST", "/session/ses_1/share")).toBe("session.share")
     expect(unsupportedRuntimeOperationFor("POST", "/session/ses_1/unshare")).toBe("session.unshare")
-    expect(unsupportedRuntimeOperationFor("POST", "/session/ses_1/export")).toBe("session.export")
     expect(unsupportedRuntimeOperationFor("POST", "/session/ses_1/revert")).toBe("session.revert")
     expect(unsupportedRuntimeOperationFor("POST", "/session/ses_1/shell")).toBe("session.shell")
     expect(unsupportedRuntimeOperationFor("GET", "/session/ses_1/todo")).toBe("session.todo")
@@ -22,6 +21,9 @@ describe("runtime session route policy", () => {
     expect(unsupportedRuntimeOperationFor("POST", "/session/ses_1/abort")).toBeUndefined()
     expect(unsupportedRuntimeOperationFor("POST", "/session/ses_1/fork")).toBeUndefined()
     expect(unsupportedRuntimeOperationFor("POST", "/session/ses_1/command")).toBeUndefined()
+    // Export and share are implemented by projecting the session (P0-03).
+    expect(unsupportedRuntimeOperationFor("POST", "/session/ses_1/export")).toBeUndefined()
+    expect(unsupportedRuntimeOperationFor("POST", "/session/ses_1/portable-share")).toBeUndefined()
     expect(unsupportedRuntimeOperationFor("POST", "/session")).toBeUndefined()
   })
 
