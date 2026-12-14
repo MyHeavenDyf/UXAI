@@ -18,6 +18,8 @@ import { lazy } from "@/util/lazy"
 import { Effect, Option } from "effect"
 import { Agent } from "@/agent/agent"
 import { jsonRequest, runRequest } from "./trace"
+import { runtimeEnabled } from "@/runtime/service"
+import { mergeRuntimeSessions } from "@/runtime/session-view"
 
 const ConsoleOrgOption = z.object({
   accountID: z.string(),
@@ -400,8 +402,19 @@ export const ExperimentalRoutes = lazy(() =>
         })) {
           sessions.push(session)
         }
-        const hasMore = sessions.length > limit
-        const list = hasMore ? sessions.slice(0, limit) : sessions
+        // DSH sessions join the same list (the sidebar's recent list uses this
+        // endpoint, so without the merge a runtime session never appears).
+        const merged =
+          runtimeEnabled()
+            ? await mergeRuntimeSessions(sessions, {
+                directory: query.directory,
+                search: query.search,
+                roots: queryBoolean(query.roots),
+                limit,
+              })
+            : sessions
+        const hasMore = merged.length > limit
+        const list = hasMore ? merged.slice(0, limit) : merged
         if (hasMore && list.length > 0) {
           const last = list[list.length - 1]
           c.header(

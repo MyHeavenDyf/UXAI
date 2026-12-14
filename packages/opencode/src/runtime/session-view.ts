@@ -16,7 +16,7 @@ import { getProjection, refreshSessionProjection } from "./read-model"
 import { MessageOverlay } from "./overlay"
 import { Approvals } from "./approval"
 import { RuntimeSessionMap, type RuntimeSessionMapping } from "./session-map"
-import { getRuntime } from "./service"
+import { getRuntime, markRuntimeBusy, markRuntimeIdle, runningWorkspaces } from "./service"
 
 type DshListItem = {
   sessionId?: string
@@ -79,6 +79,15 @@ type SessionInfoInput = {
   title: string
   updatedAt: number
   parentDSH?: string
+}
+
+/** macOS resolves `/var` to `/private/var`; compare and filter by the real path. */
+function realPath(value: string) {
+  try {
+    return realpathSync(value)
+  } catch {
+    return value
+  }
 }
 
 /** One DSH session mapping in the product's `Session.Info` shape. */
@@ -145,63 +154,113 @@ async function pooled<T, R>(items: readonly T[], limit: number, worker: (item: T
 export async function listRuntimeSessionInfos(
   options: { directory?: string; search?: string; limit?: number; refresh?: "sync" | "background" } = {},
 ) {
-  // P0-02: each workspace has its own runtime; list the requested one.
-  const runtime = await getRuntime(options.directory ?? process.cwd())
-  const list = await runtime.control.listSessions()
-  const items = (list.items as unknown[]).map((entry) => asRecord(entry) as DshListItem)
+  // P1-01: a project-scoped list reads the runtime of that directory (resolved
+  // through its symlinks); a global list aggregates the start directory and
+  // every workspace that already owns a live runtime, plus persisted mappings
+  // for workspaces that are not running (no runtime is started just to list).
+  const targets =
+    options.directory === undefined
+      ? [...new Set([realPath(process.cwd()), ...runningWorkspaces().map(realPath)])]
+      : [options.directory]
+  const infos: Session.Info[] = []
+  const seen = new Set<string>()
   const projectIDs = new Map<string, ProjectID>()
 
-  const infos: Session.Info[] = []
-  const pending: Array<{ mapping: RuntimeSessionMapping; item: DshListItem; stale: boolean }> = []
-  for (const item of items) {
-    if (!item.sessionId) continue
-    // A blank session holds no turn; DSH keeps one around to reuse for the
-    // next conversation, and the product list never showed such rows.
-    if (item.blank === true) continue
-    const mapping = await ensureMapping(item, options.directory ?? process.cwd())
-    if (options.directory !== undefined && mapping.directory !== options.directory) continue
-    const projection = getProjection(mapping.dshSessionID)
-    const updatedAt = typeof item.updatedAt === "number" ? item.updatedAt : 0
-    pending.push({ mapping, item, stale: !projection || projection.updatedAt < updatedAt })
-  }
+  for (const target of targets) {
+    const runtime = await getRuntime(target)
+    const list = await runtime.control.listSessions()
+    const items = (list.items as unknown[]).map((entry) => asRecord(entry) as DshListItem)
+    const pending: Array<{ mapping: RuntimeSessionMapping; item: DshListItem; stale: boolean }> = []
 
-  // Refresh policy (review §2.4): projections that do not exist yet are built
-  // before answering; stale ones are refreshed in the background when the
-  // caller asked for a fast list. Both paths are incremental (tail-only reads),
-  // single-flight per session, and bounded in concurrency.
-  const refresh = (entry: { mapping: RuntimeSessionMapping; item: DshListItem }) =>
-    refreshSessionProjection(runtime.control, {
-      dshSessionID: entry.mapping.dshSessionID,
-      octoSessionID: entry.mapping.octoSessionID,
-      directory: entry.mapping.directory,
-      ...(entry.mapping.agent === undefined ? {} : { agent: entry.mapping.agent }),
-      migrated: entry.mapping.migrated,
-      createdAt: entry.mapping.createdAt,
-    })
+    for (const item of items) {
+      if (!item.sessionId) continue
+      // A blank session holds no turn; DSH keeps one around to reuse for the
+      // next conversation, and the product list never showed such rows.
+      if (item.blank === true) continue
+      const mapping = await ensureMapping(item, target)
+      if (realPath(mapping.directory) !== realPath(target)) continue
+      const projection = getProjection(mapping.dshSessionID)
+      const updatedAt = typeof item.updatedAt === "number" ? item.updatedAt : 0
+      pending.push({ mapping, item, stale: !projection || projection.updatedAt < updatedAt })
+    }
 
-  const background = options.refresh === "background"
-  const now = pending.filter((entry) => entry.stale && (!background || getProjection(entry.mapping.dshSessionID) === undefined))
-  const later = pending.filter((entry) => entry.stale && !now.includes(entry))
-  await pooled(now, 4, refresh)
-  for (const entry of later) void refresh(entry).catch(() => {})
+    // Refresh policy (review §2.4): projections that do not exist yet are built
+    // before answering; stale ones are refreshed in the background when the
+    // caller asked for a fast list. Both paths are incremental (tail-only reads),
+    // single-flight per session, and bounded in concurrency.
+    const refresh = (entry: { mapping: RuntimeSessionMapping; item: DshListItem }) =>
+      refreshSessionProjection(runtime.control, {
+        dshSessionID: entry.mapping.dshSessionID,
+        octoSessionID: entry.mapping.octoSessionID,
+        directory: entry.mapping.directory,
+        ...(entry.mapping.agent === undefined ? {} : { agent: entry.mapping.agent }),
+        migrated: entry.mapping.migrated,
+        createdAt: entry.mapping.createdAt,
+      })
 
-  for (const { mapping, item } of pending) {
-    const projection = getProjection(mapping.dshSessionID)
-    const updatedAt = typeof item.updatedAt === "number" ? item.updatedAt : 0
+    const background = options.refresh === "background"
+    const now = pending.filter(
+      (entry) => entry.stale && (!background || getProjection(entry.mapping.dshSessionID) === undefined),
+    )
+    const later = pending.filter((entry) => entry.stale && !now.includes(entry))
+    await pooled(now, 4, refresh)
+    for (const entry of later) void refresh(entry).catch(() => {})
 
-    const title = projection?.title ?? mapping.title ?? "DeepSeek Harness session"
-    if (options.search !== undefined && !title.toLowerCase().includes(options.search.toLowerCase())) continue
+    for (const { mapping, item } of pending) {
+      const projection = getProjection(mapping.dshSessionID)
+      const updatedAt = typeof item.updatedAt === "number" ? item.updatedAt : 0
 
-    if (!projectIDs.has(mapping.directory)) projectIDs.set(mapping.directory, await resolveProjectID(mapping.directory))
+      const title = projection?.title ?? mapping.title ?? "DeepSeek Harness session"
+      if (options.search !== undefined && !title.toLowerCase().includes(options.search.toLowerCase())) continue
 
-    infos.push(
-      buildSessionInfo(mapping, {
+      if (!projectIDs.has(mapping.directory)) projectIDs.set(mapping.directory, await resolveProjectID(mapping.directory))
+
+      const info = buildSessionInfo(mapping, {
         projectID: projectIDs.get(mapping.directory)!,
         title,
         updatedAt: Math.max(updatedAt, projection?.updatedAt ?? 0),
         ...(item.parentSessionId === undefined ? {} : { parentDSH: item.parentSessionId }),
-      }),
-    )
+      })
+      if (seen.has(info.id)) continue
+      seen.add(info.id)
+      infos.push(info)
+    }
+
+    // A session created through the product exists in the mapping before its
+    // first prompt materializes a DSH session; the list must still show it
+    // (an empty "new conversation" used to disappear on reload).
+    for (const mapping of RuntimeSessionMap.list()) {
+      if (realPath(mapping.directory) !== realPath(target)) continue
+      if (seen.has(mapping.octoSessionID)) continue
+      const projection = getProjection(mapping.dshSessionID)
+      const title = projection?.title ?? mapping.title ?? "New session"
+      if (options.search !== undefined && !title.toLowerCase().includes(options.search.toLowerCase())) continue
+      if (!projectIDs.has(mapping.directory)) projectIDs.set(mapping.directory, await resolveProjectID(mapping.directory))
+      const info = buildSessionInfo(mapping, {
+        projectID: projectIDs.get(mapping.directory)!,
+        title,
+        updatedAt: projection?.updatedAt ?? mapping.updatedAt,
+      })
+      seen.add(info.id)
+      infos.push(info)
+    }
+  }
+
+  if (options.directory === undefined) {
+    for (const mapping of RuntimeSessionMap.list()) {
+      if (seen.has(mapping.octoSessionID)) continue
+      const projection = getProjection(mapping.dshSessionID)
+      const title = projection?.title ?? mapping.title ?? "New session"
+      if (options.search !== undefined && !title.toLowerCase().includes(options.search.toLowerCase())) continue
+      if (!projectIDs.has(mapping.directory)) projectIDs.set(mapping.directory, await resolveProjectID(mapping.directory))
+      infos.push(
+        buildSessionInfo(mapping, {
+          projectID: projectIDs.get(mapping.directory)!,
+          title,
+          updatedAt: projection?.updatedAt ?? mapping.updatedAt,
+        }),
+      )
+    }
   }
 
   infos.sort((a, b) => b.time.updated - a.time.updated)
@@ -238,7 +297,7 @@ export async function mergeRuntimeSessions<T extends { id: string; time: { updat
 export async function getRuntimeSessionInfo(octoSessionID: string) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
-  const infos = await listRuntimeSessionInfos()
+  const infos = await listRuntimeSessionInfos({ directory: mapping.directory })
   return infos.find((info) => info.id === octoSessionID)
 }
 
@@ -401,8 +460,13 @@ export async function promptRuntimeSession(
   const runtime = await getRuntime(mapping.directory)
   const blocks = await toContentBlocksWithAttachments(parts, runtime.control)
   if (blocks.length === 0) throw new Error("a DSH prompt needs at least one text part")
-  await runtime.submit(mapping.dshSessionID, blocks, options.idempotencyKey)
-  await runtime.wait(mapping.dshSessionID)
+  markRuntimeBusy(mapping.directory)
+  try {
+    await runtime.submit(mapping.dshSessionID, blocks, options.idempotencyKey)
+    await runtime.wait(mapping.dshSessionID)
+  } finally {
+    markRuntimeIdle(mapping.directory)
+  }
 
   const rows = (await getRuntimeSessionMessages(octoSessionID)) ?? []
   const assistant = rows.filter((row) => row.info.role === "assistant").at(-1)
@@ -477,13 +541,7 @@ export async function syncRuntimeStudioMedia(directory: string, limit = 20, forc
   studioSyncAt.set(directory, Date.now())
   // DSH reports the resolved session cwd, which on macOS differs from the
   // caller's path by the `/var` → `/private/var` symlink.
-  const real = (value: string) => {
-    try {
-      return realpathSync(value)
-    } catch {
-      return value
-    }
-  }
+  const real = realPath
   const target = real(directory)
   const mappings = RuntimeSessionMap.list()
     .filter((mapping) => mapping.directory === directory || real(mapping.directory) === target)
@@ -555,7 +613,14 @@ export async function submitRuntimePromptAsync(
   const runtime = await getRuntime(mapping.directory)
   const blocks = await toContentBlocksWithAttachments(parts, runtime.control)
   if (blocks.length === 0) throw new Error("a DSH prompt needs at least one text part")
-  await runtime.submit(mapping.dshSessionID, blocks, options.idempotencyKey)
+  // The enqueue is immediate; the busy marker is released by the idle handler.
+  markRuntimeBusy(mapping.directory)
+  try {
+    await runtime.submit(mapping.dshSessionID, blocks, options.idempotencyKey)
+  } catch (error) {
+    markRuntimeIdle(mapping.directory)
+    throw error
+  }
   return true
 }
 

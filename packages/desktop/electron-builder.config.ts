@@ -72,6 +72,20 @@ const getBase = (): Configuration => ({
       filter: ["**/*"],
     },
     {
+      from: "resources/dsh",
+      to: "dsh",
+      filter: ["**/*"],
+    },
+    {
+      from: "resources/node",
+      to: "node",
+      filter: ["**/*"],
+    },
+    {
+      from: "resources/runtime-manifest.json",
+      to: "runtime-manifest.json",
+    },
+    {
       from: "resources/bin",
       to: "bin",
       filter: ["**/*"],

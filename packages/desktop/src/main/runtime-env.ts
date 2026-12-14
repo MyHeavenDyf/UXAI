@@ -48,7 +48,10 @@ export function resolveRuntimeEnv(options: RuntimeEnvOptions): RuntimeEnvResult 
     return { enabled: false, env: {}, reason: `OPENCODE_RUNTIME=${mode} selects the legacy in-tree loop` }
   }
 
-  const dshBin = env.OPENCODE_RUNTIME_DSH_BIN ?? (options.resourcesPath ? join(options.resourcesPath, ...BUNDLED_DSH_BIN) : undefined)
+  // A test/packaging override keeps the resolution logic identical without an
+  // actual installer (the UI E2E points this at `packages/desktop/resources`).
+  const resourcesPath = env.OPENCODE_RESOURCES_PATH ?? options.resourcesPath
+  const dshBin = env.OPENCODE_RUNTIME_DSH_BIN ?? (resourcesPath ? join(resourcesPath, ...BUNDLED_DSH_BIN) : undefined)
   if (!dshBin) return { enabled: false, env: {}, reason: "no DSH entry point (set OPENCODE_RUNTIME_DSH_BIN)" }
   if (!env.OPENCODE_RUNTIME_DSH_BIN && !exists(dshBin)) {
     return { enabled: false, env: {}, reason: `bundled DSH entry point is missing: ${dshBin}` }
@@ -60,8 +63,8 @@ export function resolveRuntimeEnv(options: RuntimeEnvOptions): RuntimeEnvResult 
   const nodeBin =
     env.OPENCODE_RUNTIME_NODE_BIN ??
     env.OCTO_NODE_BIN ??
-    (options.resourcesPath && exists(join(options.resourcesPath, ...BUNDLED_NODE_BIN))
-      ? join(options.resourcesPath, ...BUNDLED_NODE_BIN)
+    (resourcesPath && exists(join(resourcesPath, ...BUNDLED_NODE_BIN))
+      ? join(resourcesPath, ...BUNDLED_NODE_BIN)
       : "node")
   if (options.electronExecPath && nodeBin === options.electronExecPath) {
     return { enabled: false, env: {}, reason: "the DSH Node runtime must not be Electron's own executable" }
@@ -74,8 +77,8 @@ export function resolveRuntimeEnv(options: RuntimeEnvOptions): RuntimeEnvResult 
   const model = env.OPENCODE_RUNTIME_MODEL
   const pluginRoot =
     env.OPENCODE_RUNTIME_PLUGIN_ROOT ??
-    (options.resourcesPath && exists(join(options.resourcesPath, "runtime-plugins"))
-      ? join(options.resourcesPath, "runtime-plugins")
+    (resourcesPath && exists(join(resourcesPath, "runtime-plugins"))
+      ? join(resourcesPath, "runtime-plugins")
       : undefined)
 
   return {

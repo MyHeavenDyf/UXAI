@@ -340,7 +340,17 @@ function createSidecarEnv(proxyEnv: ResolvedProxyEnv | null, userDataPath: strin
     resourcesPath: process.resourcesPath,
     electronExecPath: process.execPath,
   })
-  if (runtime.enabled) Object.assign(env, runtime.env)
+  if (runtime.enabled) {
+    Object.assign(env, runtime.env)
+  } else {
+    // DSH is the default runtime; a disabled result means the packaged pieces
+    // are missing. Say so explicitly and pin the fallback, so the server does
+    // not half-boot into a failing DSH start (fifth review P0-01).
+    env.OPENCODE_RUNTIME = "in-tree"
+    console.warn("[server:createSidecarEnv] DSH runtime unavailable; falling back to the in-tree loop", {
+      reason: runtime.reason,
+    })
+  }
   console.log("[server:createSidecarEnv] dsh runtime", { enabled: runtime.enabled, reason: runtime.reason })
 
   // jk-j60099994-replace-with-dyf-bridge-server-config-start

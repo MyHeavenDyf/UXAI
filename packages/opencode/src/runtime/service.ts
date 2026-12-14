@@ -18,7 +18,7 @@ import { AppRuntime } from "@/effect/app-runtime"
 import { WithInstance } from "@/project/with-instance"
 import { Effect } from "effect"
 import * as Log from "@opencode-ai/core/util/log"
-import { markAutoContinued, recoverInterruptedPlans, stalledPlans, TaskPlan } from "./task-plan"
+import { beginAutoContinue, clearAutoContinue, commitAutoContinue, recoverInterruptedPlans, stalledPlans, TaskPlan } from "./task-plan"
 import { attachRuntimeEventBridge } from "./event-bridge"
 
 const log = Log.create({ service: "runtime" })
@@ -52,6 +52,8 @@ type RuntimeEntry = {
     task: TaskBridge
   }
   lastUsed: number
+  /** In-flight turns; a busy runtime is never reclaimed (P1-04). */
+  active: number
 }
 
 /**
@@ -90,6 +92,8 @@ function reclaim(keep: string) {
   const now = Date.now()
   for (const [directory, entry] of [...runtimes]) {
     if (directory === keep) continue
+    // A runtime with an in-flight turn is never reclaimed, even when idle-looking.
+    if (entry.active > 0) continue
     const idle = idleReclaimMs()
     if (idle > 0 && now - entry.lastUsed >= idle) {
       log.info("reclaiming idle runtime", { directory })
@@ -101,8 +105,14 @@ function reclaim(keep: string) {
   while (runtimes.size > maxRuntimes()) {
     const oldest = [...runtimes.entries()]
       .filter(([directory]) => directory !== keep)
+      .filter(([, entry]) => entry.active === 0)
       .sort((a, b) => a[1].lastUsed - b[1].lastUsed)[0]
-    if (!oldest) break
+    if (!oldest) {
+      // Every other workspace is busy: allow a temporary over-cap process rather
+      // than interrupting an active turn (fifth review P1-04).
+      log.warn("workspace runtime cap exceeded; all other runtimes are busy", { keep, live: runtimes.size })
+      break
+    }
     log.info("reclaiming least recently used runtime", { directory: oldest[0] })
     runtimes.delete(oldest[0])
     disposeEntry(oldest[1])
@@ -286,15 +296,15 @@ export async function getRuntime(directory: string = process.cwd()): Promise<Age
           path.join(directory, ".claude", "skills"),
         ],
         plugins: [
-          { name: "@octo-agent-ai/dsh-runtime-plugin", path: path.join(root, "packages", "octo-runtime") },
-          { name: "@octo-agent-ai/dsh-model-bridge-plugin", path: path.join(root, "packages", "octo-model-bridge") },
-          { name: "@octo-agent-ai/dsh-tool-bridge-plugin", path: path.join(root, "packages", "octo-tool-bridge") },
-          { name: "@octo-agent-ai/dsh-mcp-bridge-plugin", path: path.join(root, "packages", "octo-mcp-bridge") },
-          { name: "@octo-agent-ai/dsh-agent-presets-plugin", path: path.join(root, "packages", "octo-agent-presets") },
-          { name: "@octo-agent-ai/dsh-task-bridge-plugin", path: path.join(root, "packages", "octo-task-bridge") },
+          { name: "@octo-agent-ai/dsh-runtime-plugin", path: path.join(root, "octo-runtime") },
+          { name: "@octo-agent-ai/dsh-model-bridge-plugin", path: path.join(root, "octo-model-bridge") },
+          { name: "@octo-agent-ai/dsh-tool-bridge-plugin", path: path.join(root, "octo-tool-bridge") },
+          { name: "@octo-agent-ai/dsh-mcp-bridge-plugin", path: path.join(root, "octo-mcp-bridge") },
+          { name: "@octo-agent-ai/dsh-agent-presets-plugin", path: path.join(root, "octo-agent-presets") },
+          { name: "@octo-agent-ai/dsh-task-bridge-plugin", path: path.join(root, "octo-task-bridge") },
           {
             name: "@octo-agent-ai/dsh-agent-persona-plugin",
-            path: path.join(root, "packages", "octo-agent-persona"),
+            path: path.join(root, "octo-agent-persona"),
             // Only mounted as a child of an agent preset, never as a top-level row.
             mountOnly: true,
           },
@@ -344,6 +354,8 @@ export async function getRuntime(directory: string = process.cwd()): Promise<Age
       // shadow mapping for the OctoAgent directory and the event log for
       // messages. Failures stay silent, matching the in-tree worker.
       started.onSessionIdle((sessionID) => {
+        // An async submit marked the workspace busy; any idle turn releases one.
+        markRuntimeIdle(directory)
         const mapping = RuntimeSessionMap.get(sessionID)
         void extractForRuntimeSession({
           control: started.control,
@@ -365,20 +377,27 @@ export async function getRuntime(directory: string = process.cwd()): Promise<Age
       if (process.env.OCTO_TASK_AUTO_CONTINUE !== "0") {
         // Interrupted plans (a step was running) and stalled plans (queued steps,
         // nothing running) both continue without the user typing "continue".
-        // `markAutoContinued` makes this once per plan so a restart loop cannot
-        // re-prompt the same plan forever (P0-09).
+        // `beginAutoContinue`/`commitAutoContinue` make this once per plan so a
+        // restart loop cannot re-prompt the same plan forever; a failed submit
+        // clears the marker so the next restart retries (P0-09/P1-06).
         const candidates = [...recovery.resumed.map((entry) => entry.planId), ...stalledPlans().map((plan) => plan.planId)]
         for (const planId of candidates) {
           const plan = TaskPlan.status(planId)
           if (!plan.sessionID) continue
-          if (!markAutoContinued(planId)) continue
+          // Mark pending first (dedupe concurrent restarts), commit only after a
+          // successful receipt, and clear on failure so the next restart retries.
+          if (!beginAutoContinue(planId)) continue
           const text =
             `检测到未完成的任务计划 ${plan.planId}（${plan.title ?? "未命名"}）。` +
             `请先用 octo_plan_status 查看状态，再用 octo_plan_claim 领取可执行步骤继续执行；` +
             `副作用步骤需要显式确认（force）后再执行。`
           void started
             .submit(plan.sessionID, [{ type: "text", text }])
-            .catch((error) => log.warn("task auto-continue submit failed", { planId, error: String(error) }))
+            .then(() => commitAutoContinue(planId))
+            .catch((error) => {
+              clearAutoContinue(planId)
+              log.warn("task auto-continue submit failed", { planId, error: String(error) })
+            })
         }
       }
 
@@ -388,6 +407,7 @@ export async function getRuntime(directory: string = process.cwd()): Promise<Age
         runtime: started,
         bridges: { model: modelBridge, tool: toolBridge, mcp: mcpBridge, agent: agentBridge, task: taskBridge },
         lastUsed: Date.now(),
+        active: 0,
       }
       runtimes.set(key, entry)
       reclaim(key)
@@ -419,6 +439,17 @@ export async function stopRuntime(directory?: string) {
     await entry.bridges.agent.close().catch(() => {})
     await entry.bridges.task.close().catch(() => {})
   }
+}
+
+/** Mark a workspace busy for the duration of a turn (P1-04 LRU protection). */
+export function markRuntimeBusy(directory: string) {
+  const entry = runtimes.get(path.resolve(directory))
+  if (entry) entry.active += 1
+}
+
+export function markRuntimeIdle(directory: string) {
+  const entry = runtimes.get(path.resolve(directory))
+  if (entry && entry.active > 0) entry.active -= 1
 }
 
 /** Workspace directories that currently own a live runtime. */

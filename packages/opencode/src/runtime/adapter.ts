@@ -61,6 +61,8 @@ export class AgentRuntime {
   private readonly idleHandlers = new Set<(sessionId: string) => void>()
   /** Idempotent submits: a retried request must not enqueue the turn twice (P0-05). */
   private readonly receipts = createSubmitCache<SubmitReceipt>({ ttlMs: 10 * 60_000 })
+  /** Sessions this runtime touched; dispose only cancels their approvals (P1-03). */
+  private readonly sessions = new Set<string>()
   private streamAbort: AbortController | undefined
   private streamTask: Promise<void> | undefined
 
@@ -149,6 +151,7 @@ export class AgentRuntime {
    * first enqueue instead of submitting the turn twice (P0-05).
    */
   async submit(sessionId: string, contentBlocks: unknown[], idempotencyKey?: string): Promise<SubmitReceipt> {
+    this.sessions.add(sessionId)
     const enqueue = () => this.enqueue(sessionId, contentBlocks)
     if (idempotencyKey === undefined) return enqueue()
     return this.receipts.run(`${sessionId}:${idempotencyKey}`, enqueue)
@@ -181,6 +184,7 @@ export class AgentRuntime {
    * `session.query.completed` notification.
    */
   async query(sessionId: string, contentBlocks: unknown[]) {
+    this.sessions.add(sessionId)
     try {
       return await this.process.transport.request<{ kind: string } & Record<string, unknown>>("session/query", {
         sessionId,
@@ -192,6 +196,7 @@ export class AgentRuntime {
   }
 
   async wait(sessionId: string) {
+    this.sessions.add(sessionId)
     try {
       await this.process.transport.request("session/wait", { sessionId })
     } catch (error) {
@@ -200,6 +205,7 @@ export class AgentRuntime {
   }
 
   async resume(sessionId: string) {
+    this.sessions.add(sessionId)
     try {
       await this.process.transport.request("session/resume", { sessionId })
     } catch (error) {
@@ -208,6 +214,7 @@ export class AgentRuntime {
   }
 
   async setWorkingDirectory(sessionId: string, path: string) {
+    this.sessions.add(sessionId)
     try {
       return await this.process.transport.request<{ cwd: string }>("session/working-directory/set", { sessionId, path })
     } catch (error) {
@@ -216,6 +223,7 @@ export class AgentRuntime {
   }
 
   async getWorkingDirectory(sessionId: string) {
+    this.sessions.add(sessionId)
     try {
       return await this.process.transport.request<{ cwd: string }>("session/working-directory/get", { sessionId })
     } catch (error) {
@@ -346,8 +354,11 @@ export class AgentRuntime {
   }
 
   async dispose() {
-    // Fail closed: a disposed runtime must not leave an approval pending in the UI.
-    for (const entry of Approvals.pending()) Approvals.cancelSession(entry.dshSessionID)
+    // Fail closed, but only for sessions this runtime owns: releasing workspace A
+    // must not cancel workspace B's pending approval (P1-03).
+    for (const entry of Approvals.pending()) {
+      if (this.sessions.has(entry.dshSessionID)) Approvals.cancelSession(entry.dshSessionID)
+    }
     this.streamAbort?.abort()
     await this.streamTask?.catch(() => {})
     await this.process.dispose()

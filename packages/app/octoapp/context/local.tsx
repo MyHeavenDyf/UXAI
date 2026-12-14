@@ -161,7 +161,13 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
 
     const configuredModel = () => {
       if (!sync.data.config.model) return
-      const [providerID, modelID] = sync.data.config.model.split("/")
+      // A model id may contain slashes (`provider/vendor/model`); only the
+      // first segment is the provider (same rule as Provider.parseModel).
+      const value = sync.data.config.model
+      const slash = value.indexOf("/")
+      if (slash <= 0 || slash === value.length - 1) return
+      const providerID = value.slice(0, slash)
+      const modelID = value.slice(slash + 1)
       const model = { providerID, modelID }
       if (validModel(model)) return model
     }

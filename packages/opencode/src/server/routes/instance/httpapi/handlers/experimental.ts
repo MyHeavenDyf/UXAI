@@ -5,6 +5,8 @@ import { InstanceState } from "@/effect/instance-state"
 import { MCP } from "@/mcp"
 import { Project } from "@/project/project"
 import { Session } from "@/session/session"
+import { runtimeEnabled } from "@/runtime/service"
+import { mergeRuntimeSessions } from "@/runtime/session-view"
 import { ToolRegistry } from "@/tool/registry"
 import * as EffectZod from "@/util/effect-zod"
 import { Worktree } from "@/worktree"
@@ -131,10 +133,22 @@ export const experimentalHandlers = HttpApiBuilder.group(InstanceHttpApi, "exper
           grouped: ctx.query.grouped,
         }),
       )
-      const list = sessions.length > limit ? sessions.slice(0, limit) : sessions
+      // DSH sessions join the same list (sidebar "recent" uses this endpoint).
+      const merged =
+        runtimeEnabled()
+          ? yield* Effect.promise(() =>
+              mergeRuntimeSessions(sessions, {
+                directory: ctx.query.directory,
+                search: ctx.query.search,
+                roots: ctx.query.roots,
+                limit,
+              }),
+            )
+          : sessions
+      const list = merged.length > limit ? merged.slice(0, limit) : merged
       return HttpServerResponse.jsonUnsafe(list, {
         headers:
-          sessions.length > limit && list.length > 0
+          merged.length > limit && list.length > 0
             ? {
                 "x-next-cursor":
                   ctx.query.order === "sort_order"

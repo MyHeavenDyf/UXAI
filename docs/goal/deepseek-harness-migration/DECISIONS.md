@@ -1095,6 +1095,58 @@
 - 证据：`packages/opencode/src/runtime/submit-cache.ts`；`adapter.ts`（receipts）；`session-view.ts`（`submitKeyFrom`）；两个路由文件；`test/runtime/submit-cache.test.ts`（4 项：重复 key、并发合并、失败不缓存、过期重提交）；`test/runtime/prompt-async.test.ts`（key 来源）。
 - 状态：已定（阶段 9 评审整改，2026-12-14）。
 
+### D-073 第五轮评审 P0-01：桌面 DSH/Node 资源闭环
+
+- 背景：`runtime-env.ts` 期望 `resources/dsh/lib/bin.js` 与 `resources/node/bin/node`，但 `extraResources` 只发布了插件包；资源缺失时 `resolveRuntimeEnv()` 返回 disabled，而 sidecar 的 `runtimeMode()` 仍默认 DSH → 干净桌面环境启动即失败（评审 P0-01）。
+- 结论：
+  - 新增 `packages/desktop/scripts/stage-runtime-resources.ts`：从 `OCTO_DSH_SOURCE`（默认 `~/dsh-spikes/S1/a/node_modules`）复制 DSH 闭包到 `resources/dsh/node_modules`、从 `OCTO_NODE_BIN` 复制 Node 到 `resources/node/bin/node`，并写 `resources/runtime-manifest.json`（版本、bin 相对路径、插件清单）。要求 Node ≥ 24.9、7 个插件包齐全，否则非零退出。
+  - 新增 `verify-runtime-resources.ts`：校验 manifest、DSH bin、Node bin、`opencode/dist/node/runtime-plugins/<name>/index.js`；失败即退出 1（供打包前使用）。
+  - `electron-builder.config.ts` 增加 `resources/dsh`、`resources/node`、`resources/runtime-manifest.json` 三条 `extraResources`；`resources/{dsh,node,runtime-manifest.json}` 加入 `.gitignore`（840 MB 不入库）。
+  - `server.ts`：`resolveRuntimeEnv()` disabled 时**显式**设置 `OPENCODE_RUNTIME=in-tree` 并告警，消除「无提示的中间状态」。
+  - `runtime-env.ts` 支持 `OPENCODE_RESOURCES_PATH` 覆盖（测试/打包共用同一解析逻辑），并据此注入 `OPENCODE_RUNTIME_PLUGIN_ROOT`。
+- 验证：本地已 stage 真实 DSH 0.2.2-rc.5 + Node 24.19.0 + 7 个插件；`spawnLocalServer` 走随包路径时使用 `resources/dsh/.../lib/bin.js` 与 `resources/node/bin/node`。
+- 证据：`packages/desktop/scripts/{stage-runtime-resources,verify-runtime-resources}.ts`；`packages/desktop/src/main/{runtime-env,server}.ts`；`packages/desktop/electron-builder.config.ts`。
+- 状态：已定（阶段 9 第五轮评审整改，2026-12-14）。
+
+### D-074 第五轮评审 P0-02/P1-05：验收默认强制 + Fence 必填
+
+- 背景：`verify` 是可选字段、DSH 工具 `stepSchema` 未暴露它，模型自述成功即可 accepted；`fence` 也仅在传入时校验。
+- 结论：
+  - `PlanStepSpec.sideEffect === true` 时**默认 `verify: true`**（创建时写入 spec），因此任何改动外部世界的步骤必须给出独立 verification verdict；`PlanStatus.acceptance === "accepted"` 仍要求所有 verify 步骤通过。
+  - `TaskPlan.complete/fail` 在步骤已有 claim fence 时**强制要求** `fence`（缺失即报错）；fence 不匹配仍为 stale 拒绝；同 fence 重复 complete 幂等。
+  - `octo_plan_*` 工具 schema 暴露 `verify`，`complete`/`fail` 的 `fence` 进入 required 列表，工具描述说明副作用步骤默认需要验证。
+  - `TaskPlan.run()` 内部把 claim 返回的 fence 传给 complete/fail。
+- 验证：`test/runtime/task-plan.test.ts` 15 项（新增「缺 fence 拒绝」「副作用默认要求验证」；既有用例改为携带 fence）；typecheck 通过。
+- 证据：`packages/opencode/src/runtime/task-plan.ts`；`packages/octo-task-bridge/index.js`。
+- 状态：已定（2026-12-14）。
+
+### D-075 第五轮评审 P1-03/P1-04：Runtime 生命周期隔离与活跃保护
+
+- P1-03：`AgentRuntime` 记录自己接触过的 session；`dispose()` 只取消这些 session 的待审批项，释放 Workspace A 不再影响 B。
+- P1-04：`RuntimeEntry.active` 计数；`promptRuntimeSession` 在等待 turn 期间 mark busy/idle，异步提交由 idle 回调释放；回收时 busy 的 runtime 既不按空闲回收也不按 LRU 淘汰；达到上限且其余都 busy 时**允许临时超限**并告警，而不是中断 turn。
+- 证据：`packages/opencode/src/runtime/{adapter,service,session-view}.ts`；`test/runtime/multi-workspace.test.ts` 仍通过。
+- 状态：已定（2026-12-14）。
+
+### D-076 第五轮评审 P1-06：Auto Continue 状态机
+
+- 背景：原实现先标记再提交，提交失败后计划永远不会再自动续跑。
+- 结论：`beginAutoContinue`（pending）→ 提交成功 `commitAutoContinue`（submitted）→ 失败 `clearAutoContinue`；pending 超过 5 分钟视为陈旧可重试；submitted 不再重复。`service.ts` 使用该状态机。
+- 证据：`packages/opencode/src/runtime/task-plan.ts`；`packages/opencode/src/runtime/service.ts`。
+- 状态：已定（2026-12-14）。
+
+### D-077 UI E2E 暴露的打包/产品缺陷修复
+
+- **模块环导致层未定义**：`app-runtime` 与 `workspace`/`server`/`session` 存在静态环，Rollup 把 `Layer.mergeAll` 参数求值成 `undefined`（`Workspace.defaultLayer`），桌面端 DSH 启动即崩。修复：
+  - `app-runtime` 改为**惰性**创建 layer/runtime（`appLayer()` + `runtimeHandle()`），并在构建时对 52 个 layer 命名校验，缺失时输出具体层名；
+  - `workspace.ts` 不再静态依赖 `SessionPrompt`（只用 `cancel`，改用 `SessionRunState`）与 `InstanceBootstrap`（改为函数内动态导入）；
+  - worktree 适配器通过 `app-runtime-ref` 晚绑定运行时，切断 `app-runtime → workspace → adapters → worktree → app-runtime`。
+- **模型 ID 含斜杠**：应用侧 `config.model.split("/")` 只取前两段，`provider/vendor/model` 被截断导致模型不可用；改为按**第一个**斜杠切分（与 `Provider.parseModel` 一致），共两处（`app/src/context/local.tsx`、`app/octoapp/context/local.tsx`）。
+- **空会话刷新后消失**：新建会话只有映射、没有 DSH 事件；`listRuntimeSessionInfos` 现在会并入该目录的持久映射（无 projection 也显示），并在 Global scope 汇总运行中的 workspace 与已持久化映射。
+- **`/experimental/session` 未合并 runtime**：侧栏「最近」使用该端点，两个后端都补上 `mergeRuntimeSessions`。
+- **目录符号链接**：macOS `/var → /private/var`，列表过滤改用 `realpath` 比较；`getRuntimeSessionInfo` 使用映射自己的目录。
+- 证据：上述文件；`packages/opencode/test/runtime/multi-workspace.test.ts`、`service.integration.test.ts`、`packages/desktop/src/main/runtime-env.test.ts`；UI E2E 已通过「启动、隔离工作区、server 连接、经 API 创建 DSH 会话、侧栏列出并打开会话」。
+- 状态：已定（2026-12-14）。
+
 ---
 
 ## 待决策

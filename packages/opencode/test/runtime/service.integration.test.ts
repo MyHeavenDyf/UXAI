@@ -771,17 +771,24 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     expect(created.acceptance).toBe("pending")
 
     expect((await runtime.control.planClaim(created.planId, "apply")).ok).toBe(false)
-    expect((await runtime.control.planClaim(created.planId, "collect")).ok).toBe(true)
+    const collectClaim = (await runtime.control.planClaim(created.planId, "collect")) as { ok: boolean; fence?: number }
+    expect(collectClaim.ok).toBe(true)
     await runtime.control.planCheckpoint(created.planId, "collect", { files: 3 })
     await runtime.control.planMilestone(created.planId, "collected")
     const afterCollect = (await runtime.control.planComplete(created.planId, "collect", {
       result: { files: 3 },
       verification: { passed: true },
+      fence: collectClaim.fence,
     })) as { acceptance: string; steps: Array<{ stepId: string; checkpoints: unknown[] }> }
     expect(afterCollect.steps.find((step) => step.stepId === "collect")?.checkpoints).toHaveLength(1)
 
-    expect((await runtime.control.planClaim(created.planId, "apply")).ok).toBe(true)
-    const final = (await runtime.control.planComplete(created.planId, "apply", { result: { applied: true } })) as {
+    const applyClaim = (await runtime.control.planClaim(created.planId, "apply")) as { ok: boolean; fence?: number }
+    expect(applyClaim.ok).toBe(true)
+    const final = (await runtime.control.planComplete(created.planId, "apply", {
+      result: { applied: true },
+      verification: { passed: true },
+      fence: applyClaim.fence,
+    })) as {
       acceptance: string
     }
     expect(final.acceptance).toBe("accepted")

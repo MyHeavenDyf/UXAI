@@ -39,11 +39,18 @@ const APP_IDS: Record<string, string> = {
   prod: "ai.octo.desktop",
 }
 const TEST_ONBOARDING = process.env.OCTO_TEST_ONBOARDING === "1"
+// UI E2E hook: point userData at a throw-away directory and skip every migration
+// that would read the user's real application data.
+const TEST_USER_DATA = process.env.OCTO_TEST_USER_DATA
+const SKIP_MIGRATION = process.env.OCTO_TEST_SKIP_MIGRATION === "1"
 const appId = app.isPackaged ? APP_IDS[CHANNEL] : "ai.octo.desktop.dev"
 const onboardingTestRoot = setupOnboardingTestEnv()
 app.setName(app.isPackaged ? APP_NAMES[CHANNEL] : "Octo AI Dev")
 app.setAppUserModelId(appId)
-app.setPath("userData", onboardingTestRoot ? join(onboardingTestRoot, "desktop") : join(app.getPath("appData"), appId))
+app.setPath(
+  "userData",
+  TEST_USER_DATA ?? (onboardingTestRoot ? join(onboardingTestRoot, "desktop") : join(app.getPath("appData"), appId)),
+)
 if (onboardingTestRoot) app.setPath("sessionData", join(onboardingTestRoot, "session"))
 const logger = initLogging()
 const { autoUpdater } = pkg
@@ -254,7 +261,7 @@ function setupApp() {
       mode: "system"
     });
     setupDownloadInterceptor()
-    if (!TEST_ONBOARDING) {
+    if (!TEST_ONBOARDING && !SKIP_MIGRATION) {
       migrateAppId()
       migrate()
     }
@@ -264,7 +271,7 @@ function setupApp() {
     const userDataPath = app.getPath("userData")
     const storage = resolveDesktopStorage(userDataPath)
     setActiveStorage(storage)
-    if (!TEST_ONBOARDING) {
+    if (!TEST_ONBOARDING && !SKIP_MIGRATION) {
       // 必须在 deploySkillsJson 之前:它的 merge 逻辑要读目标目录现有 skills.json,
       // 先迁移才能保住用户已有的 skill 配置
       migrateLegacyOctoConfig({ rescueDir: join(userDataPath, "xdg-config", "octo") })

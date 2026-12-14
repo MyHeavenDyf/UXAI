@@ -119,15 +119,33 @@ export class ControlPlane {
   }
 
   planClaim(planId: string, stepId: string, force = false) {
-    return this.request<{ ok: boolean; reason?: string }>("POST", "/tasks/plan/claim", { planId, stepId, force })
+    return this.request<{ ok: boolean; reason?: string; fence?: number }>("POST", "/tasks/plan/claim", {
+      planId,
+      stepId,
+      force,
+    })
   }
 
-  planComplete(planId: string, stepId: string, input: { result?: Record<string, unknown>; verification?: { passed: boolean; detail?: string } }) {
+  planComplete(
+    planId: string,
+    stepId: string,
+    input: {
+      result?: Record<string, unknown>
+      verification?: { passed: boolean; detail?: string }
+      /** Fence returned by `planClaim` (required once the step is claimed). */
+      fence?: number
+    },
+  ) {
     return this.request("POST", "/tasks/plan/complete", { planId, stepId, ...input })
   }
 
-  planFail(planId: string, stepId: string, error: string) {
-    return this.request("POST", "/tasks/plan/fail", { planId, stepId, error })
+  planFail(planId: string, stepId: string, error: string, fence?: number) {
+    return this.request("POST", "/tasks/plan/fail", {
+      planId,
+      stepId,
+      error,
+      ...(fence === undefined ? {} : { fence }),
+    })
   }
 
   planCheckpoint(planId: string, stepId: string, data: unknown) {

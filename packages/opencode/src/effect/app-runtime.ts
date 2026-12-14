@@ -57,8 +57,70 @@ import { Comment } from "@/comment"
 import { Schedule } from "@/schedule/schedule"
 import { Npm } from "@opencode-ai/core/npm"
 import { memoMap } from "@opencode-ai/core/effect/memo-map"
+import { setAppRuntime, type AppRuntimeRef } from "./app-runtime-ref"
 
-export const AppLayer = Layer.mergeAll(
+/**
+ * Layer list with names. Bundlers have produced `undefined` layers before (a
+ * circular import evaluated a binding before assignment); failing with the
+ * offending name is far more actionable than Effect's opaque
+ * "cannot read properties of undefined (reading 'build')".
+ */
+const layerNames = [
+  "Npm.defaultLayer",
+  "AppFileSystem.defaultLayer",
+  "Bus.defaultLayer",
+  "Auth.defaultLayer",
+  "Account.defaultLayer",
+  "Config.defaultLayer",
+  "Git.defaultLayer",
+  "Ripgrep.defaultLayer",
+  "File.defaultLayer",
+  "FileWatcher.defaultLayer",
+  "Storage.defaultLayer",
+  "Snapshot.defaultLayer",
+  "Plugin.defaultLayer",
+  "ModelsDev.defaultLayer",
+  "Provider.defaultLayer",
+  "ProviderAuth.defaultLayer",
+  "Agent.defaultLayer",
+  "Skill.defaultLayer",
+  "Discovery.defaultLayer",
+  "Question.defaultLayer",
+  "Permission.defaultLayer",
+  "Todo.defaultLayer",
+  "Session.defaultLayer",
+  "SessionGroup.defaultLayer",
+  "SessionStatus.defaultLayer",
+  "SessionRunState.defaultLayer",
+  "SessionProcessor.defaultLayer",
+  "SessionCompaction.defaultLayer",
+  "SessionRevert.defaultLayer",
+  "SessionSummary.defaultLayer",
+  "SessionPrompt.defaultLayer",
+  "Instruction.defaultLayer",
+  "LLM.defaultLayer",
+  "LSP.defaultLayer",
+  "MCP.defaultLayer",
+  "McpAuth.defaultLayer",
+  "Command.defaultLayer",
+  "Truncate.defaultLayer",
+  "ToolRegistry.defaultLayer",
+  "Format.defaultLayer",
+  "Comment.defaultLayer",
+  "Project.defaultLayer",
+  "Vcs.defaultLayer",
+  "Workspace.defaultLayer",
+  "Worktree.appLayer",
+  "Pty.defaultLayer",
+  "PtyTicket.defaultLayer",
+  "Installation.defaultLayer",
+  "ShareNext.defaultLayer",
+  "SessionShare.defaultLayer",
+  "SyncEvent.defaultLayer",
+  "Schedule.defaultLayer",
+] as const
+
+const layerValues = [
   Npm.defaultLayer,
   AppFileSystem.defaultLayer,
   Bus.defaultLayer,
@@ -111,30 +173,54 @@ export const AppLayer = Layer.mergeAll(
   SessionShare.defaultLayer,
   SyncEvent.defaultLayer,
   Schedule.defaultLayer,
-).pipe(Layer.provideMerge(InstanceLayer.layer), Layer.provideMerge(Observability.layer))
+] as const
 
-const rt = ManagedRuntime.make(AppLayer, { memoMap })
-type Runtime = Pick<typeof rt, "runSync" | "runPromise" | "runPromiseExit" | "runFork" | "runCallback" | "dispose">
+/**
+ * Build the application layer.
+ *
+ * This is a function, not a module-level constant: this module participates in
+ * import cycles (workspace → server → … → app-runtime), and a bundled build may
+ * evaluate it before those modules assign their exports. Building the layer on
+ * first use avoids reading an undefined binding.
+ */
+export function appLayer() {
+  const missing = layerValues.flatMap((layer, index) => (layer === undefined ? [layerNames[index]] : []))
+  if (missing.length > 0) throw new Error(`undefined Effect layers: ${missing.join(", ")}`)
+  return Layer.mergeAll(...layerValues).pipe(
+    Layer.provideMerge(InstanceLayer.layer),
+    Layer.provideMerge(Observability.layer),
+  )
+}
+
+const makeRuntime = () => ManagedRuntime.make(appLayer(), { memoMap })
+type RuntimeHandle = ReturnType<typeof makeRuntime>
+let current: RuntimeHandle | undefined
+const runtimeHandle = () => (current ??= makeRuntime())
+
+type Runtime = Pick<RuntimeHandle, "runSync" | "runPromise" | "runPromiseExit" | "runFork" | "runCallback" | "dispose">
 
 /** Services provided by AppRuntime — i.e. what an Effect run via AppRuntime.runPromise can yield. */
-export type AppServices = ManagedRuntime.ManagedRuntime.Services<typeof rt>
-const wrap = (effect: Parameters<typeof rt.runSync>[0]) => attach(effect as never) as never
+export type AppServices = ManagedRuntime.ManagedRuntime.Services<RuntimeHandle>
+const wrap = (effect: Parameters<RuntimeHandle["runSync"]>[0]) => attach(effect as never) as never
 
 export const AppRuntime: Runtime = {
   runSync(effect) {
-    return rt.runSync(wrap(effect))
+    return runtimeHandle().runSync(wrap(effect))
   },
   runPromise(effect, options) {
-    return rt.runPromise(wrap(effect), options)
+    return runtimeHandle().runPromise(wrap(effect), options)
   },
   runPromiseExit(effect, options) {
-    return rt.runPromiseExit(wrap(effect), options)
+    return runtimeHandle().runPromiseExit(wrap(effect), options)
   },
   runFork(effect) {
-    return rt.runFork(wrap(effect))
+    return runtimeHandle().runFork(wrap(effect))
   },
   runCallback(effect) {
-    return rt.runCallback(wrap(effect))
+    return runtimeHandle().runCallback(wrap(effect))
   },
-  dispose: () => rt.dispose(),
+  dispose: () => runtimeHandle().dispose(),
 }
+
+// Late binding for modules that cannot import this module without a cycle.
+setAppRuntime(AppRuntime as unknown as AppRuntimeRef)

@@ -28,3 +28,6 @@ resources/opencode-cli*
 resources/icons
 resources/plugin-sdk
 resources/.plugin-sdk-staging
+resources/dsh
+resources/node
+resources/runtime-manifest.json

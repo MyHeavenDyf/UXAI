@@ -73,6 +73,14 @@
 
 | R-51 | **后台入口在 DSH 上的表达缺口**：① 定时任务的 `row.permission`（headless deny 快照）在 DSH 会话上不生效，实际用 DSH approval 预设（`workspace-write` + `ask`，已接产品审批 UI，D-067）；② `row.agent`（如 `octo_insight` / `octo_design`）只记录在产品映射，顶层 DSH 会话仍用 profile 默认 preset —— 产品 agent 的人格/提示词差异只在 `subagent` 委派时注入；③ 单 workpsace runtime 的空闲回收（`OPENCODE_RUNTIME_IDLE_MS`，默认 10 分钟）可能中断一个超长 turn（会话日志持久化，下一条 prompt 会 resume） | 中 | 定时/后台任务的权限边界与交互式会话不同；依赖 agent 人格的定时任务行为偏离；超长 turn 被新工作区启动触发回收时中断 | 已记录 D-070/D-069：审批统一由 DSH+产品 UI 决定；agent preset 选择需要 DSH 暴露会话级选择（后续接 `agentPresets.select`）；回收只在下一次 `getRuntime` 时发生，可通过调大 `OPENCODE_RUNTIME_IDLE_MS` 或 `MAX_WORKSPACES` 规避 | 底座集成/多 Agent | 开放（2026-12-14） |
 
+| R-52 | **Session CRUD 仍未完整迁移（第五轮 P1-09）**：Delete / Archive / Pin / Reorder / Share Preview / Shell / Init / Summarize / Todo / Children / Diff 等 DSH 会话路径仍返回 501 或未实现；Fork、Portable Export/Share、Revert + Overlay 只覆盖了其中一部分 | 中 | 产品侧删除/归档等操作不可用或与 in-tree 行为不一致 | 建立双后端 Capability Matrix（按 operation 标注 native / overlay / unsupported），Hono 与 Effect 同步；删除需要 DSH 暴露会话删除或受控的文件级清理（当前不做文件级删除，避免破坏 live agent） | 产品接入 | 开放（2026-12-14） |
+
+| R-53 | **Schedule 的 Agent/Permission 语义未完整迁移（第五轮 P0-03）**：`runBackgroundEntry` 记录 `row.agent` 但 DSH 顶层会话仍用 profile 默认 preset；`row.permission` 的 headless deny 快照未映射到 DSH（实际使用 DSH approval 预设 + 产品审批 UI）。DSH SDK 路径没有会话级 agent preset 选择：`ctx.agentPresets.select(agent, preset)` 需要 live Agent，而 SDK 惰性创建的会话在首次 prompt 前不存在 | 高 | 依赖 `octo_insight`/`octo_design` 人格的定时任务行为偏离；无人值守任务的权限边界与交互式不同 | 已记录 D-070。整改方向：① 控制面新增 `POST /session/select-agent`（live agent 上调用 registry.select），首次 turn 之后生效；② 或在 prompt 前用 `ctx.agents.create({sessionId, agentPreset})` 并按 DSH 语义调整 SDK attach；③ 无法等价时对非默认 agent 的定时任务 **fail closed** 并在产品侧提示。Permission 需要把 headless deny 规则转换为 DSH approval 预设或逐次拒绝 | 安全评审/多 Agent | 开放（2026-12-14） |
+
+| R-54 | **幂等提交仅进程内（第五轮 P1-07）**：`createSubmitCache` 是内存 Map（TTL 10 分钟），server 重启后同一 Idempotency Key 会再次入队；相同 key 不同 payload 也没有冲突检测 | 中 | 客户端在 server 崩溃后重试可能重复提交 | 将 (session_id, idempotency_key, payload_hash, receipt) 持久化到 SQLite，冲突返回 409；启动时清理过期行；补重启场景测试 | 底座集成 | 开放（2026-12-14） |
+
+| R-55 | **历史读取仍全量扫描（第五轮 P1-02）**：`getRuntimeSessionMessages` 使用 `control.events(sessionId, 0, 100_000)`；分页在读取全量后排序切片；超过 10 万事件的会话会截断 | 中 | 超长会话历史不完整/读取变慢 | DSH 控制面已支持 `fromSeq/limit`，读模型应按游标分页（保留投影 last_seq 作为游标），并补 100k+ 事件测试；消息视图与分页 API 共用同一实现 | 底座集成 | 开放（2026-12-14） |
+
 ## 关闭记录
 
 （无）

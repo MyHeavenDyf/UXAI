@@ -29,8 +29,11 @@ if (phase === "crash") {
       { id: "deploy", title: "deploy", dependsOn: ["read"], sideEffect: true },
     ],
   })
-  TaskPlan.claim(plan.planId, "read")
-  TaskPlan.complete(plan.planId, "read", { result: { files: 2 } })
+  const readClaim = TaskPlan.claim(plan.planId, "read")
+  TaskPlan.complete(plan.planId, "read", {
+    result: { files: 2 },
+    fence: readClaim.ok ? readClaim.fence : -1,
+  })
   TaskPlan.claim(plan.planId, "deploy")
   TaskPlan.checkpoint(plan.planId, "deploy", { uploaded: 1 })
   TaskPlan.milestone(plan.planId, "half-way")

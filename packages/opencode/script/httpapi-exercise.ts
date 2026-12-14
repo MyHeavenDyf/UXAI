@@ -174,7 +174,7 @@ type Runtime = {
   PublicApi: (typeof import("../src/server/routes/instance/httpapi/public"))["PublicApi"]
   ExperimentalHttpApiServer: (typeof import("../src/server/routes/instance/httpapi/server"))["ExperimentalHttpApiServer"]
   Server: (typeof import("../src/server/server"))["Server"]
-  AppLayer: (typeof import("../src/effect/app-runtime"))["AppLayer"]
+  appLayer: (typeof import("../src/effect/app-runtime"))["appLayer"]
   InstanceRef: (typeof import("../src/effect/instance-ref"))["InstanceRef"]
   Instance: (typeof import("../src/project/instance"))["Instance"]
   InstanceStore: (typeof import("../src/project/instance-store"))["InstanceStore"]
@@ -210,7 +210,7 @@ function runtime() {
       PublicApi: publicApi.PublicApi,
       ExperimentalHttpApiServer: httpApiServer.ExperimentalHttpApiServer,
       Server: server.Server,
-      AppLayer: appRuntime.AppLayer,
+      appLayer: appRuntime.appLayer,
       InstanceRef: instanceRef.InstanceRef,
       Instance: instance.Instance,
       InstanceStore: instanceStore.InstanceStore,
@@ -1588,12 +1588,12 @@ function withContext<A, E>(scenario: ActiveScenario, use: (ctx: SeededContext<un
         const path = context.dir?.path
         const instance = path
           ? yield* modules.InstanceStore.Service.use((store) => store.load({ directory: path })).pipe(
-              Effect.provide(modules.AppLayer),
+              Effect.provide(modules.appLayer()),
               Effect.catchCause((cause) =>
                 Effect.sleep("100 millis").pipe(
                   Effect.andThen(
                     modules.InstanceStore.Service.use((store) => store.load({ directory: path })).pipe(
-                      Effect.provide(modules.AppLayer),
+                      Effect.provide(modules.appLayer()),
                     ),
                   ),
                   Effect.catchCause(() => Effect.failCause(cause)),
@@ -1602,7 +1602,7 @@ function withContext<A, E>(scenario: ActiveScenario, use: (ctx: SeededContext<un
             )
           : undefined
         const run = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-          effect.pipe(Effect.provideService(modules.InstanceRef, instance), Effect.provide(modules.AppLayer))
+          effect.pipe(Effect.provideService(modules.InstanceRef, instance), Effect.provide(modules.appLayer()))
         const directory = () => {
           if (!context.dir?.path) throw new Error("scenario needs a project directory")
           return context.dir.path

@@ -92,6 +92,10 @@ function validate(steps: PlanStepSpec[]) {
   const ids = new Set(steps.map((step) => step.id))
   if (ids.size !== steps.length) throw new Error("plan step ids must be unique")
   for (const step of steps) {
+    // P0-02 (fifth review): a step that changes the outside world must carry an
+    // independent verification verdict by default — the model's own "done" is
+    // not acceptance.
+    if (step.sideEffect === true && step.verify === undefined) step.verify = true
     for (const dependency of step.dependsOn ?? []) {
       if (!ids.has(dependency)) throw new Error(`step "${step.id}" depends on unknown step "${dependency}"`)
       if (dependency === step.id) throw new Error(`step "${step.id}" cannot depend on itself`)
@@ -291,6 +295,11 @@ export const TaskPlan = {
   ): PlanStatus {
     const task = requireStep(planId, stepId)
     const payload = stepPayload(task)
+    // P1-05 (fifth review): once a step was claimed the fence is mandatory, so a
+    // caller cannot quietly bypass attempt fencing by omitting it.
+    if (payload.fence !== undefined && input.fence === undefined) {
+      throw new Error(`step "${stepId}" requires the fence returned by octo_plan_claim (current ${payload.fence})`)
+    }
     // A completion from an older claim is rejected instead of overwriting the
     // current attempt (fencing token, P0-09).
     if (input.fence !== undefined && payload.fence !== undefined && input.fence !== payload.fence) {
@@ -310,7 +319,13 @@ export const TaskPlan = {
       throw new Error(`step "${stepId}" requires a verification verdict`)
     }
     if (verification && verification.passed !== true) {
-      return TaskPlan.fail(planId, stepId, `verification failed${verification.detail ? `: ${verification.detail}` : ""}`, verification)
+      return TaskPlan.fail(
+        planId,
+        stepId,
+        `verification failed${verification.detail ? `: ${verification.detail}` : ""}`,
+        verification,
+        input.fence,
+      )
     }
     TaskRegistry.update(task.id, {
       status: "succeeded",
@@ -324,6 +339,9 @@ export const TaskPlan = {
   fail(planId: string, stepId: string, error: string, verification?: Verification, fence?: number): PlanStatus {
     const task = requireStep(planId, stepId)
     const payload = stepPayload(task)
+    if (payload.fence !== undefined && fence === undefined) {
+      throw new Error(`step "${stepId}" requires the fence returned by octo_plan_claim (current ${payload.fence})`)
+    }
     if (fence !== undefined && payload.fence !== undefined && fence !== payload.fence) {
       throw new Error(`stale step attempt: fence ${fence} but the current claim is ${payload.fence}`)
     }
@@ -422,9 +440,15 @@ export const TaskPlan = {
           if (!claimed.ok) return
           try {
             const outcome = await executor(claimed.step)
-            TaskPlan.complete(planId, step.stepId, outcome)
+            TaskPlan.complete(planId, step.stepId, { ...outcome, fence: claimed.fence })
           } catch (error) {
-            TaskPlan.fail(planId, step.stepId, error instanceof Error ? error.message : String(error))
+            TaskPlan.fail(
+              planId,
+              step.stepId,
+              error instanceof Error ? error.message : String(error),
+              undefined,
+              claimed.fence,
+            )
           }
         }),
       )
@@ -444,14 +468,45 @@ export function stalledPlans() {
     )
 }
 
-/** Mark a plan as auto-continued once, so a restart does not re-prompt it forever. */
-export function markAutoContinued(planId: string) {
+/**
+ * Auto-continue state machine (P1-06).
+ *
+ * A plan is marked `pending` before the submit and `submitted` only after the
+ * runtime returned a receipt; a failed submit clears the marker so the next
+ * restart retries instead of losing the plan forever.
+ */
+const AUTO_CONTINUE_STALE_MS = 5 * 60_000
+
+export function beginAutoContinue(planId: string) {
   const plan = TaskRegistry.get(planId)
   if (!plan || plan.kind !== PLAN_KIND) return false
   const payload = (plan.payload ?? {}) as Record<string, unknown>
-  if (payload.autoContinuedAt !== undefined) return false
-  TaskRegistry.update(planId, { payload: { ...payload, autoContinuedAt: Date.now() } })
+  if (payload.autoContinueState === "submitted") return false
+  if (payload.autoContinueState === "pending" && typeof payload.autoContinueAt === "number") {
+    if (Date.now() - payload.autoContinueAt < AUTO_CONTINUE_STALE_MS) return false
+  }
+  TaskRegistry.update(planId, {
+    payload: { ...payload, autoContinueState: "pending", autoContinueAt: Date.now() },
+  })
   return true
+}
+
+export function commitAutoContinue(planId: string) {
+  const plan = TaskRegistry.get(planId)
+  if (!plan || plan.kind !== PLAN_KIND) return
+  const payload = (plan.payload ?? {}) as Record<string, unknown>
+  TaskRegistry.update(planId, {
+    payload: { ...payload, autoContinueState: "submitted", autoContinuedAt: Date.now() },
+  })
+}
+
+export function clearAutoContinue(planId: string) {
+  const plan = TaskRegistry.get(planId)
+  if (!plan || plan.kind !== PLAN_KIND) return
+  const payload = (plan.payload ?? {}) as Record<string, unknown>
+  TaskRegistry.update(planId, {
+    payload: { ...payload, autoContinueState: undefined, autoContinueAt: undefined },
+  })
 }
 
 /** Plans that still have queued or running steps. */

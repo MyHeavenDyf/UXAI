@@ -44,7 +44,11 @@ describe("durable task plan", () => {
     // A second claim while running must fail: single writer per step.
     expect(TaskPlan.claim(plan.planId, "deploy")).toEqual({ ok: false, reason: "already-running" })
 
-    TaskPlan.complete(plan.planId, "deploy", { result: { url: "https://example" } })
+    TaskPlan.complete(plan.planId, "deploy", {
+      result: { url: "https://example" },
+      verification: { passed: true, detail: "deployed" },
+      fence: first.ok ? first.fence : -1,
+    })
     expect(TaskPlan.claim(plan.planId, "deploy")).toEqual({ ok: false, reason: "already-finished" })
 
     let executions = 0
@@ -94,10 +98,11 @@ describe("durable task plan", () => {
 
   test("a failed verification is a failure, not a success", async () => {
     const plan = TaskPlan.create({ title: "verify", steps: [{ id: "check", title: "check" }] })
-    TaskPlan.claim(plan.planId, "check")
+    const claimed = TaskPlan.claim(plan.planId, "check")
     const status = TaskPlan.complete(plan.planId, "check", {
       result: { output: "looks wrong" },
       verification: { passed: false, detail: "output did not match" },
+      fence: claimed.ok ? claimed.fence : -1,
     })
     expect(status.steps[0]).toMatchObject({ status: "failed", lastError: "verification failed: output did not match" })
     expect(status.acceptance).toBe("rejected")
@@ -105,10 +110,15 @@ describe("durable task plan", () => {
 
   test("a step that requires verification cannot complete without a verdict (P0-09)", () => {
     const plan = TaskPlan.create({ title: "verify-required", steps: [{ id: "build", title: "build", verify: true }] })
-    TaskPlan.claim(plan.planId, "build")
-    expect(() => TaskPlan.complete(plan.planId, "build", { result: { ok: true } })).toThrow("requires a verification")
+    const claimed = TaskPlan.claim(plan.planId, "build")
+    const fence = claimed.ok ? claimed.fence : -1
+    expect(() => TaskPlan.complete(plan.planId, "build", { result: { ok: true }, fence })).toThrow("requires a verification")
 
-    const status = TaskPlan.complete(plan.planId, "build", { result: { ok: true }, verification: { passed: true } })
+    const status = TaskPlan.complete(plan.planId, "build", {
+      result: { ok: true },
+      verification: { passed: true },
+      fence,
+    })
     expect(status.acceptance).toBe("accepted")
     expect(status.steps[0]?.verificationRequired).toBe(true)
   })
@@ -144,8 +154,38 @@ describe("durable task plan", () => {
     expect(() => TaskPlan.fail(plan.planId, "run", "late failure", undefined, firstFence)).toThrow("stale step attempt")
 
     // The current attempt completes and a retried completion is idempotent.
-    expect(TaskPlan.complete(plan.planId, "run", { fence: secondFence, result: { ok: true } }).acceptance).toBe("accepted")
-    expect(TaskPlan.complete(plan.planId, "run", { fence: secondFence, result: { ok: true } }).acceptance).toBe("accepted")
+    expect(
+      TaskPlan.complete(plan.planId, "run", {
+        fence: secondFence,
+        result: { ok: true },
+        verification: { passed: true },
+      }).acceptance,
+    ).toBe("accepted")
+    expect(
+      TaskPlan.complete(plan.planId, "run", {
+        fence: secondFence,
+        result: { ok: true },
+        verification: { passed: true },
+      }).acceptance,
+    ).toBe("accepted")
+  })
+
+  test("completion without the claim fence is rejected (fifth review P1-05)", () => {
+    const plan = TaskPlan.create({ title: "fence-required", steps: [{ id: "a", title: "a" }] })
+    const claimed = TaskPlan.claim(plan.planId, "a")
+    expect(claimed.ok).toBe(true)
+    expect(() => TaskPlan.complete(plan.planId, "a", { result: { ok: true } })).toThrow("requires the fence")
+    expect(() => TaskPlan.fail(plan.planId, "a", "boom")).toThrow("requires the fence")
+  })
+
+  test("a side-effect step requires verification by default (fifth review P0-02)", () => {
+    const plan = TaskPlan.create({ title: "side-effect-verify", steps: [{ id: "deploy", title: "deploy", sideEffect: true }] })
+    const claimed = TaskPlan.claim(plan.planId, "deploy")
+    const fence = claimed.ok ? claimed.fence : -1
+    expect(TaskPlan.status(plan.planId).steps[0]?.verificationRequired).toBe(true)
+    expect(() => TaskPlan.complete(plan.planId, "deploy", { fence })).toThrow("requires a verification")
+    const status = TaskPlan.complete(plan.planId, "deploy", { fence, verification: { passed: true } })
+    expect(status.acceptance).toBe("accepted")
   })
 
   test("records checkpoints and milestones", () => {
@@ -190,8 +230,12 @@ describe("durable task plan", () => {
     expect(status.acceptance).toBe("pending")
 
     // An explicit force lets the operator re-run the interrupted side effect.
-    expect(TaskPlan.claim(plan.planId, "write", { force: true }).ok).toBe(true)
-    TaskPlan.complete(plan.planId, "write", {})
+    const forced = TaskPlan.claim(plan.planId, "write", { force: true })
+    expect(forced.ok).toBe(true)
+    TaskPlan.complete(plan.planId, "write", {
+      verification: { passed: true },
+      fence: forced.ok ? forced.fence : -1,
+    })
     expect(TaskPlan.status(plan.planId).acceptance).toBe("accepted")
   })
 

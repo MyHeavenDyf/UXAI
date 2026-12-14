@@ -50,6 +50,7 @@ const stepSchema = object(
     agent: { type: 'string', description: 'OctoAgent agent preset to delegate to (e.g. octo_code).' },
     dependsOn: { type: 'array', items: { type: 'string' }, description: 'Step ids that must succeed first.' },
     sideEffect: { type: 'boolean', description: 'True when the step changes the outside world; it is never re-run automatically after an interruption.' },
+    verify: { type: 'boolean', description: 'Require an independent verification verdict before the step counts as accepted. Defaults to true for side-effect steps.' },
     maxAttempts: { type: 'number', description: 'Total attempts including the first; defaults to 1.' },
   },
   ['id', 'title'],
@@ -89,16 +90,16 @@ const TOOLS = [
   },
   {
     name: 'octo_plan_complete',
-    description: 'Record a claimed step as succeeded, with its result and an explicit verification verdict.',
+    description: 'Record a claimed step as succeeded. Pass the fence from octo_plan_claim and an explicit verification verdict when the step requires verification (all side-effect steps do by default).',
     parameters: object(
       {
         planId: { type: 'string' },
         stepId: { type: 'string' },
         result: { type: 'object' },
         verification: object({ passed: { type: 'boolean' }, detail: { type: 'string' } }, ['passed']),
-        fence: { type: 'number' },
+        fence: { type: 'number', description: 'The fence returned by octo_plan_claim. Required after a claim.' },
       },
-      ['planId', 'stepId'],
+      ['planId', 'stepId', 'fence'],
     ),
     route: '/runtime/task/plan/complete',
     method: 'POST',
@@ -108,7 +109,7 @@ const TOOLS = [
     description: 'Record a failure. The step is requeued for repair while attempts remain, otherwise it fails terminally.',
     parameters: object(
       { planId: { type: 'string' }, stepId: { type: 'string' }, error: { type: 'string' }, fence: { type: 'number' } },
-      ['planId', 'stepId', 'error'],
+      ['planId', 'stepId', 'error', 'fence'],
     ),
     route: '/runtime/task/plan/fail',
     method: 'POST',

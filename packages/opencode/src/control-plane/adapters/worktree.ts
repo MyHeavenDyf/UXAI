@@ -1,4 +1,6 @@
 import { Schema } from "effect"
+import { Worktree } from "@/worktree"
+import { getAppRuntime } from "@/effect/app-runtime-ref"
 import { type WorkspaceAdapter, WorkspaceInfo } from "../types"
 
 const WorktreeConfig = Schema.Struct({
@@ -8,10 +10,9 @@ const WorktreeConfig = Schema.Struct({
 })
 const decodeWorktreeConfig = Schema.decodeUnknownSync(WorktreeConfig)
 
-async function loadWorktree() {
-  const [{ AppRuntime }, { Worktree }] = await Promise.all([import("@/effect/app-runtime"), import("@/worktree")])
-  return { AppRuntime, Worktree }
-}
+// The runtime is late-bound (see app-runtime-ref): importing AppRuntime here
+// would create a module cycle that bundlers turn into an undefined layer.
+const loadWorktree = () => ({ AppRuntime: getAppRuntime(), Worktree })
 
 export const WorktreeAdapter: WorkspaceAdapter = {
   name: "Worktree",
