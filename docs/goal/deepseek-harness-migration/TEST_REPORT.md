@@ -12,7 +12,7 @@
 |---|---|---|
 | 根构建 | `bun turbo build --continue` | **9/9 successful** |
 | 类型检查 | `packages/{opencode,app,desktop}` 的 `bun typecheck` | 通过 |
-| Runtime 专项（真实 DSH） | `OCTO_DSH_BIN=… bun test --timeout 300000 test/runtime` | **165 pass / 8 skip / 0 fail**（647 assert） |
+| Runtime 专项（真实 DSH） | `OCTO_DSH_BIN=… OCTO_TOOL_BRIDGE_TEST=1 bun test --timeout 300000 test/runtime` | **165 pass / 8 skip / 0 fail**（647 assert；4 个 tool-bridge 用例需 `OCTO_TOOL_BRIDGE_TEST=1`，否则 skip） |
 | 历史迁移（真实 DSH） | `bun test test/runtime/migration.integration.test.ts` | **4 pass / 0 fail**（34 assert） |
 | 分块回归 | `~/dsh-spikes/phase9g/run-chunks.sh`（私有 bun 1.3.13） | **43 块 / 3,549 用例 / 132 失败**（基线 3,441 / 138） |
 | Electron UI E2E | `~/dsh-spikes/e2e/e2e.mjs`（随包资源 + 真实 provider） | **12/12 PASS** |

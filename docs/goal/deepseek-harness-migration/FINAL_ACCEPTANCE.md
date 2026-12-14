@@ -38,7 +38,7 @@
 
 ### 3.2 测试
 
-- `test/runtime`（含真实 DSH）：**165 pass / 8 skip / 0 fail**（647 断言）。
+- `test/runtime`（含真实 DSH；`OCTO_TOOL_BRIDGE_TEST=1` 才会跑 4 个 tool-bridge 用例）：**165 pass / 8 skip / 0 fail**（647 断言）。
 - `test/server`：257 用例 / **12 fail**（与基线 12 一致；偶发 OAuth 超时单跑通过）。
 - 分块回归（私有 bun 1.3.13，`~/dsh-spikes/phase9g`）：**43 块 / 3,549 用例 / 132 失败**（`agent` 块 JUnit 复跑修正为 63/2；同 42 块 vs 基线 3,441 / 138 → 3,519 / 132）。
   - 无回归：`runtime` 181/0、`server` 257/12（基线 12）、`schedule` 30/0、`question` 20/0、`root` 21/0；`agent` 单独 JUnit 复跑 63/2 = 基线。

@@ -73,7 +73,7 @@
 |---|---|---|
 | 构建 | `bun turbo build --continue`（`~/dsh-spikes/phase9b/build/`） | **8/9**，唯一失败 `@opencode-ai/console-app#build`（R-34 / D-047） |
 | opencode 分块回归 | `~/dsh-spikes/phase9b/run-chunks.sh` + `resume.sh`（每目录独立进程；root 显式列出根级文件） | 41 个 junit：**3441 用例 / 138 失败**；基线 3383 / 142；**新增失败 0**、消失 4 |
-| 真实 DSH 集成 | `OCTO_DSH_BIN=… OCTO_TOOL_BRIDGE_TEST=1 … test test/runtime` | **111 pass / 8 skip / 0 fail**（420 断言） |
+| 真实 DSH 集成 | `OCTO_DSH_BIN=… OCTO_TOOL_BRIDGE_TEST=1 … test test/runtime` | **165 pass / 8 skip / 0 fail**（647 断言） |
 | 其他包 | `~/dsh-spikes/phase9b/other.sh` | core 207/2、core-studio 42/0、ui 32/0、app 328/0、app-voice 14/0、app-studio 315/0、desktop 212/0（与基线一致） |
 | 性能 | `~/dsh-spikes/phase9b/perf.sh`（5 次冷启动，空闲机器复测） | 冷启动中位数 **5759 ms**（基线 5531）；ready RSS 494 MB（基线 468）；操作后 1083 MB（基线中位 939 / 最大 1209）→ 无显著退化，记为观察项 |
 | typecheck | 各包 `bun typecheck` | 通过 |
