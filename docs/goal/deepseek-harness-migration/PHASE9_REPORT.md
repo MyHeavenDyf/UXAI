@@ -244,23 +244,24 @@ DELEGATION {"preset":"octo_make","subagentCalls":2,
 
 | 项 | 状态 | 证据 |
 |---|---|---|
-| P0-01 桌面 DSH / Node 资源闭环 | **已整改**（D-073） | `scripts/stage-runtime-resources.ts`（真实 DSH 0.2.2-rc.5 + Node 24.19.0 + 7 插件 + manifest，已本地 stage 840 MB）；`verify-runtime-resources.ts`；`extraResources` 发布 `dsh` / `node` / `runtime-manifest.json`；资源缺失时 sidecar 显式 `OPENCODE_RUNTIME=in-tree` 并告警；`OPENCODE_RESOURCES_PATH` 支持测试/打包共用解析 |
-| P0-02 长程任务 Verification 可绕过 | **已整改**（D-074） | 副作用步骤创建时默认 `verify: true`；`complete/fail` 在已 claim 时必须携带 fence；`octo_plan_*` schema 暴露 `verify`、complete/fail 的 `fence` 进入 required；测试含「模型声称成功但缺验证 → 不可 accepted」「副作用默认要求验证」「缺 fence 拒绝」 |
-| P0-03 Schedule Agent / Permission 语义 | **部分整改**（D-079，R-53） | Agent persona/prompt 按产品映射经模型桥注入（交互式与定时任务一致）；DSH 内部 preset 仍为默认（内置工具差异未对齐）；permission 仍走 DSH approval 预设 + 产品审批 UI，headless deny 未映射 |
+| P0-01 桌面 DSH / Node 资源闭环 | **已整改**（D-073/D-081，第六轮补齐路径与构建链） | `scripts/stage-runtime-resources.ts`（真实 DSH 0.2.2-rc.5 + Node 24.19.0 + 7 插件 + manifest，已本地 stage 840 MB）；`verify-runtime-resources.ts`；`extraResources` 发布 `dsh` / `node` / `runtime-manifest.json`；资源缺失时 sidecar 显式 `OPENCODE_RUNTIME=in-tree` 并告警；`OPENCODE_RESOURCES_PATH` 支持测试/打包共用解析 |
+| P0-02 长程任务 Verification 可绕过 | **已整改**（D-074/D-083，第六轮补证据与 fail 状态机） | 副作用步骤创建时默认 `verify: true`；`complete/fail` 在已 claim 时必须携带 fence；`octo_plan_*` schema 暴露 `verify`、complete/fail 的 `fence` 进入 required；测试含「模型声称成功但缺验证 → 不可 accepted」「副作用默认要求验证」「缺 fence 拒绝」 |
+| P0-03 Schedule Agent / Permission 语义 | **部分整改**（D-079/D-082，R-53） | Persona 闭环：`octo-model-bridge` 转发真实 `sessionId`，真实 provider 集成测试断言 design/insight 人格各自注入且不串用；DSH 内部 preset 仍为默认（内置工具差异未对齐）；permission 仍走 DSH approval 预设 + 产品审批 UI，headless deny 未映射 |
 
 ### 11.2 P1
 
 | 项 | 状态 | 证据 |
 |---|---|---|
 | P1-01 Session List / Info 目录路由 | **已整改**（D-077） | project scope 用请求目录 + `realpath` 比较；global scope 汇总启动目录 + 运行中 workspace + 持久映射；`getRuntimeSessionInfo` 用映射目录 |
-| P1-02 消息分页全量读取 | **未整改**（R-55） | 仍 `control.events(..., 0, 100_000)`；需要游标分页与 100k+ 测试 |
-| P1-03 释放 Runtime 取消其他 Workspace 审批 | **已整改**（D-075） | `AgentRuntime.sessions` + dispose 只取消自身 session 的审批 |
-| P1-04 LRU 回收执行中的 Turn | **已整改**（D-075） | `RuntimeEntry.active`；busy 不回收，超限时允许临时超限并告警 |
+| P1-02 消息分页全量读取 | **已整改**（D-084） | 全量读取按 5,000 事件分页（无 100k 上限）；消息分页改为投影 `lastSeq` 的尾窗口读取；100,050 事件测试通过 |
+| P1-03 释放 Runtime 取消其他 Workspace 审批 | **已整改**（D-075/D-085） | `AgentRuntime.sessions` + dispose 只取消自身 session 的审批；auto-continue 使用稳定 key 并标记 busy |
+| P1-04 LRU 回收执行中的 Turn | **已整改**（D-075/D-085） | `RuntimeEntry.active`；busy 不回收，超限时允许临时超限并告警；receipt 入队前占位，pending 不重复入队 |
 | P1-05 Fence 工具 Schema 可省略 | **已整改**（D-074） | complete/fail 的 `fence` 必填；缺 fence 报错；旧 fence 拒绝；同 fence 幂等 |
 | P1-06 Auto Continue 失败失去重试 | **已整改**（D-076） | pending → submitted → failed 状态机；只有 receipt 成功才 submitted，失败清除 |
 | P1-07 幂等提交仅进程内 | **已整改**（D-078） | `submit_receipt` 表 + payload hash；同 key 同 payload 跨重启复用，不同 payload 409；跨进程首次并发仍有窗口（R-54） |
 | P1-08 Agent 顶层选择 / User Question | **已整改**（D-079/D-080） | Agent persona 按会话映射注入模型上下文；`user-question/ask` 映射到产品 Question dock（`Option.description` 缺省、可选 `id` 以支持取消） |
 | P1-09 Session CRUD 能力矩阵 | **未整改**（R-52） | Delete/Archive/Pin/Reorder/Shell/Todo/Diff 等仍 501；Fork/Portable/Overlay 只覆盖部分 |
+| P1-10 当前 HEAD 回归证据 | **已完成**（第六轮） | 根构建 9/9；chunk 回归 43 块 / 3,429 用例，见 §11.4 |
 | P1-10 当前 HEAD 回归证据 | **进行中** | 根 `turbo build --continue` **9/9**；`test/runtime` **150 pass / 8 skip / 0 fail**（553 断言）；私有大包体分块回归 `~/dsh-spikes/phase9f`（HEAD `2037e75ce`，结果见下） |
 
 ### 11.3 8 小时稳定性（2026-12-14）
@@ -281,4 +282,53 @@ SOAK {"minutes":480,"turns":74049,"failures":0,"restarts":493,"peakRssKb":130652
 3. P1-07 跨进程首次并发窗口（R-54，低）。
 4. P1-09 Session CRUD 能力矩阵（R-52）。
 6. UI 级 E2E 已通过「启动 / 隔离工作区 / server 连接 / 经 API 创建 DSH 会话 / 侧栏列出并打开」，但「模型选择 → 输入 → 真实回答」仍依赖手工选择模型；真实模型请求已在 provider benchmark 与委派脚本中验证。
+## 13. 第六轮评审整改（2026-12-14）
+
+评审文档：`docs/review/DeepSeek_Harness_第六轮代码评审结论与修改意见.md`（评审 HEAD `b18a4b0aa`，综合完成度约 81%）。
+
+### 13.1 P0
+
+| 项 | 状态 | 证据 |
+|---|---|---|
+| P0-01 资源路径不一致 | **已整改**（D-081） | `runtime-env` 以 `runtime-manifest.json` 的 `dsh.bin`/`node.bin` 为准；打包资源路径 E2E（无 `OPENCODE_RUNTIME_DSH_BIN`）创建出 `slug: dsh-ses_...` 的 DSH 会话 |
+| P0-02 stage/verify 未接入构建链 | **已整改**（D-081） | `prebuild`（`OCTO_REQUIRE_RUNTIME_RESOURCES=1`）、`package*`、`release.ts` 均执行 stage/verify；版本固定 `0.2.2-rc.5`、arch 校验、Node `realpath`、asar 排除 runtime 资源；`verify-runtime-resources: ok` |
+| P0-03 Model Bridge 未传 Session ID | **已整改**（D-082） | 插件转发 `options.sessionId`；真实 provider 集成：design 请求含「你是一位资深设计师…」，insight 请求含「你是专业的用户研究分析师…」且不含 design 人格 |
+| P0-04 Verification 可绕过/自报 | **已整改**（D-083） | 默认每步 verify；sideEffect 禁止 `verify:false`；通过 verdict 必须有 command+exit0 / detail / evidence；反例测试齐全 |
+| P0-05 Schedule headless Permission | **部分整改**（R-53） | `user-question/ask` 已接入产品 Question dock（D-080）；`row.permission` headless deny 仍未映射到 DSH，使用 DSH approval 预设 + 产品审批 UI |
+
+### 13.2 P1
+
+| 项 | 状态 | 证据 |
+|---|---|---|
+| P1-01 Fail 状态机 | **已整改**（D-083） | fail 必须 running + 当前 fence 匹配；成功后迟到 fail 拒绝；未 claim 无 fence 拒绝 |
+| P1-02 事件分页 | **已整改**（D-084） | 5,000/页；尾窗口分页；100,050 事件测试 |
+| P1-03 Auto Continue 重复/丢机会 | **已整改**（D-085） | `auto-continue:<planId>` 稳定 key + busy |
+| P1-04 Receipt 崩溃窗口 | **已整改（有明确语义）**（D-085） | 入队前占位；pending 返回 `idempotency/pending` 不重复入队；明确不是 exactly-once |
+| P1-05 多 Workspace 真实 E2E | **未做** | 双 Workspace 隔离已有单测（不同 pid / 目录路由），缺真实 DSH 双工作区 E2E |
+| P1-06 Session CRUD | **未做**（R-52） | 仍 501 |
+| P1-07 Persona ≠ Preset | **已记录**（R-53） | Persona/上下文已等价注入；DSH preset 内置工具差异仍未对齐 |
+| P1-08 Node 软链 / 重复打包 | **已整改**（D-081） | `realpathSync`；asar 排除；`extraResources` 单一来源 |
+| P1-09 当前 HEAD 回归 | **已完成** | 见 13.3 |
+| P1-10 8h RSS | **未复测**（R-56） | 已登记；需关闭 fetch-debug 后复测 |
+
+### 13.3 当前 HEAD 回归（第六轮）
+
+- 根构建：`bun turbo build --continue` → **9/9 successful**（HEAD `8e6215b10`）。
+- 类型检查：opencode / app / desktop `bun typecheck` 全部通过。
+- `test/runtime`（带 DSH）：**160 pass / 8 skip / 0 fail**（580 断言）。
+- 分块回归（私有 bun 1.3.13，`~/dsh-spikes/phase9f`）：**43 块 / 3,429 用例 / 135 失败**；与 baseline 对比：
+  - `runtime` 168 / 0 fail（新增块，DSH 全绿）
+  - `server` 257 / 12 fail = baseline 12
+  - `mcp` 8 = baseline 8（首轮 14 为并发干扰，复跑恢复）
+  - `memory` 1 = baseline 1、`plugin` 3 = baseline 3
+  - `config` 8 vs baseline 7：多出的一条为 31s 超时（`loads plural providers...`），单独复跑 **1 pass**（环境/负载噪声）
+  - `file` 5→0、`format` 1→0（相对 baseline 已修复）
+  - `root`（`permission-task.test.ts`）21 / 0 fail（首次运行 Bun SIGILL 崩溃，复跑通过；R-26 噪声）
+- 8h soak（旧 HEAD 树）：74,049 turn / 0 fail / 493 重启 / 峰值 RSS 1.25 GB（R-56）。
+
+### 13.4 Electron UI E2E（打包资源 + 真实模型）
+
+- 通过：应用启动、隔离工作区、server 连接、DSH 会话创建、侧栏列出并打开、API 提交被接受（204）、**真实模型回答已提交**（`收到，连通性正常 ✅`）。
+- 未通过：composer（ProseMirror）在打包应用里仍为 `pm-editor--disabled`，即使预置了 `workspace:model-selection`；「点击模型 → 输入 → 发送」的 UI 自动化未完成（R-57）。
+- 结论：DSH/Node/真实 provider 的产品链路已闭环；剩余是应用侧模型选择状态的初始化问题（与 DSH 迁移无直接耦合，但影响 UI 验收）。
 
