@@ -13,7 +13,6 @@ import {
   type JSX,
 } from "solid-js"
 import { createStore } from "solid-js/store"
-import stripAnsi from "strip-ansi"
 import { Dynamic } from "solid-js/web"
 import {
   AgentPart,
@@ -52,6 +51,9 @@ import { IconButton } from "./icon-button"
 import { Spinner } from "./spinner"
 import { TextShimmer } from "./text-shimmer"
 import { openingReasoning, openingReasoningElapsed } from "./opening-reasoning"
+import { InsightToolCard } from "./insight-tool-card"
+import { BashOutput } from "./bash-output"
+import { insightToolGroups } from "./insight-tool-groups"
 import { AnimatedCountList } from "./tool-count-summary"
 import { ToolStatusTitle } from "./tool-status-title"
 import { patchFiles } from "./apply-patch-file"
@@ -631,7 +633,7 @@ type PartGroup =
     }
   | {
       key: string
-      type: "context"
+      type: "context" | "insight"
       refs: PartRef[]
     }
 
@@ -647,7 +649,7 @@ function sameGroup(a: PartGroup, b: PartGroup) {
     if (b.type !== "part") return false
     return sameRef(a.ref, b.ref)
   }
-  if (b.type !== "context") return false
+  if (b.type === "part") return false
   if (a.refs.length !== b.refs.length) return false
   return a.refs.every((ref, i) => sameRef(ref, b.refs[i]!))
 }
@@ -736,6 +738,7 @@ export function AssistantParts(props: {
   working?: boolean
   showReasoningSummaries?: boolean
   showOpeningReasoning?: boolean
+  insightToolCards?: { syncSubtask: (id: string) => Promise<void> }
   shellToolDefaultOpen?: boolean
   editToolDefaultOpen?: boolean
 }) {
@@ -764,13 +767,14 @@ export function AssistantParts(props: {
       : [],
   )
   const openingIDs = createMemo(() => new Set(opening().map((part) => part.id)))
+  const [expanded, setExpanded] = createStore<Record<string, boolean>>({})
   const grouped = createMemo(
-    () =>
-      groupParts(
-        entries().filter(
-          (entry) => !openingIDs().has(entry.part.id) && renderable(entry.part, props.showReasoningSummaries ?? true),
-        ),
-      ),
+    () => {
+      const visible = entries().filter(
+        (entry) => !openingIDs().has(entry.part.id) && renderable(entry.part, props.showReasoningSummaries ?? true),
+      )
+      return props.insightToolCards ? insightToolGroups(visible) : groupParts(visible)
+    },
     [] as PartGroup[],
     { equals: sameGroups },
   )
@@ -784,6 +788,28 @@ export function AssistantParts(props: {
 
         return (
           <Switch>
+            <Match when={entryType() === "insight"}>
+              {(() => {
+                const calls = createMemo(() => {
+                  const entry = entryAccessor()
+                  if (entry.type !== "insight") return emptyTools
+                  return entry.refs
+                    .map((ref) => part().get(ref.messageID)?.get(ref.partID))
+                    .filter((item): item is ToolPart => item?.type === "tool")
+                })
+                return (
+                  <Show when={calls().length}>
+                    <InsightToolCard
+                      calls={calls()}
+                      expanded={expanded}
+                      syncSubtask={props.insightToolCards!.syncSubtask}
+                      toggle={(id, open) => setExpanded(id, open)}
+                      renderTool={(call) => <Part part={call} message={msgs().get(call.messageID)!} defaultOpen />}
+                    />
+                  </Show>
+                )
+              })()}
+            </Match>
             <Match when={entryType() === "context"}>
               {(() => {
                 const parts = createMemo(
@@ -2050,20 +2076,6 @@ ToolRegistry.register({
     const i18n = useI18n()
     const pending = () => props.status === "pending" || props.status === "running"
     const sawPending = pending()
-    const text = createMemo(() => {
-      const cmd = props.input.command ?? props.metadata.command ?? ""
-      const out = stripAnsi(props.output || props.metadata.output || "")
-      return `$ ${cmd}${out ? "\n\n" + out : ""}`
-    })
-    const [copied, setCopied] = createSignal(false)
-
-    const handleCopy = async () => {
-      const content = text()
-      if (!content) return
-      await navigator.clipboard.writeText(content)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
-    }
 
     return (
       <BasicTool
@@ -2082,29 +2094,7 @@ ToolRegistry.register({
           </div>
         }
       >
-        <div data-component="bash-output">
-          <div data-slot="bash-copy">
-            <Tooltip
-              value={copied() ? i18n.t("ui.message.copied") : i18n.t("ui.message.copy")}
-              placement="top"
-              gutter={4}
-            >
-              <IconButton
-                icon={copied() ? "check" : "copy"}
-                size="small"
-                variant="secondary"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={handleCopy}
-                aria-label={copied() ? i18n.t("ui.message.copied") : i18n.t("ui.message.copy")}
-              />
-            </Tooltip>
-          </div>
-          <div data-slot="bash-scroll" data-scrollable>
-            <pre data-slot="bash-pre">
-              <code>{text()}</code>
-            </pre>
-          </div>
-        </div>
+        <BashOutput command={props.input.command ?? props.metadata.command} output={props.output || props.metadata.output} />
       </BasicTool>
     )
   },

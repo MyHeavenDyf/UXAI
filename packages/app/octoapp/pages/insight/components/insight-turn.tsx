@@ -8,6 +8,7 @@ import { displayAssetParts } from "../utils/asset-references"
 import { createEffect, createMemo, For, Show } from "solid-js"
 import type { JSX } from "solid-js"
 import { useProjectDir } from "@/hooks/use-project-dir"
+import { useSync } from "@/context/sync"
 import { materializeUriCardToOutputs } from "../utils/local-resource"
 import { notifyMaterializeFailure } from "../utils/materialize-notify"
 import { OutputEntryCard } from "./output-entry-card"
@@ -196,6 +197,7 @@ export function InsightTurn(props: {
 }): JSX.Element {
   const data = useData()
   const i18n = useI18n()
+  const sync = useSync()
   const shownParts = createMemo(() => displayAssetParts(data.store.part[props.messageID] ?? []))
   const displayParts = new Proxy(data.store.part, { get: (_parts, key) => key === props.messageID ? shownParts() : Reflect.get(data.store.part, key) })
   const displayData = new Proxy(data.store, { get: (_store, key) => key === "part" ? displayParts : Reflect.get(data.store, key) })
@@ -648,6 +650,7 @@ export function InsightTurn(props: {
             messageID={props.messageID}
             hideThinkingPlaceholder
             showOpeningReasoning
+            insightToolCards={{ syncSubtask: sync.session.sync }}
             actions={{ onCopy: () => trackInsight("message-copy", { sessionId: props.sessionID }) }}
             status={props.status}
             active={props.active || (props.status.type === "retry" && isLatestTurn())}

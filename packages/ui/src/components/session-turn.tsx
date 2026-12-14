@@ -153,6 +153,7 @@ export function SessionTurn(
     showReasoningSummaries?: boolean
     hideThinkingPlaceholder?: boolean
     showOpeningReasoning?: boolean
+    insightToolCards?: { syncSubtask: (id: string) => Promise<void> }
     shellToolDefaultOpen?: boolean
     editToolDefaultOpen?: boolean
     active?: boolean
@@ -419,6 +420,7 @@ export function SessionTurn(
                     working={working()}
                     showReasoningSummaries={showReasoningSummaries()}
                     showOpeningReasoning={props.showOpeningReasoning}
+                    insightToolCards={props.insightToolCards}
                     shellToolDefaultOpen={props.shellToolDefaultOpen}
                     editToolDefaultOpen={props.editToolDefaultOpen}
                   />
