@@ -166,3 +166,46 @@ ELECTRON_SMOKE {"electron":"42.0.0","node":"24.15.0","ok":true,"dshPid":8568,
 ### 7.6 结论更新
 
 仍未执行：renderer/UI 级 Electron E2E、含 provider 的 benchmark、ARM64/Windows 构建与签名公证、8 小时稳定性与真实负载压力（已完成的故障注入与小规模压力见 §7.2，Electron 主进程冒烟见 §7.3）。因此结论维持 **有条件通过（未达成可发布版本）**；`RELEASE_CHECKLIST.md` 第 1–8 章的签署项与第 9.3 节未执行项全部完成或由产品显式接受之前，不宣称可发布。
+
+## 8. 第三轮验收（2026-12-14，用户决策落地后）
+
+脚本：`~/dsh-spikes/phase9/run-all3.sh`（输出 `~/dsh-spikes/phase9c`）；对比 `compare-suites.ts phase9c`。
+
+| 项 | 结果 |
+|---|---|
+| 构建 | **9 successful / 9 total**（console-app 已由 D-058 修复；app↔sdk 顺序由 `turbo.json` 修复） |
+| 分块回归 | 43 行汇总；失败出现次数 **141 → 141**（delta 0）；ADDED 5 / REMOVED 5 |
+| 其他包 | core 207/2、core-studio 42/0、ui 32/0、app 328/0、app-voice 14/0、app-studio 315/0、desktop 212/0（与基线一致） |
+| 性能 | 冷启动 6347–8114 ms（本次在回归后立即执行，机器偏热；空闲复测中位数 5759 ms） |
+
+### 8.1 ADDED 5 项的 triage（全部单独复跑通过 → 归类 R-29 顺序/时序敏感）
+
+| 用例 | 单独复跑 |
+|---|---|
+| `config :: updates global config and omits empty shell key in jsonc` | `-t` 过滤 3/3 pass |
+| `control-plane :: workspace-old sync state :: remote start emits disconnected…` | HEAD 连续 2 次独立运行 **16 失败、无新增**（基线 16）；该失败以「unhandled error between tests」形式间歇归因 |
+| `session :: cancel persists aborted shell result when shell ignores TERM` | 单用例 **1 pass** |
+| `studio :: prompt-expansion-integration` ×2 | 整文件 **30 pass / 0 fail** |
+
+### 8.2 含 provider 的 benchmark（真实模型，2026-12-14）
+
+`script/benchmark-provider.ts`（凭据仅经环境变量；5 轮）：
+
+```
+BENCHMARK {"provider":"octo-bench","model":"volcengine/deepseek-v4.1-flash","runs":5,
+           "ttftMs":{"p50":1415,"p95":2420},"turnMs":{"p50":1420,"p95":2423},"toolMs":null}
+```
+
+说明：短提示下首帧与整轮几乎同时到达（增量经控制面 SSE 转发），因此 TTFT 与整轮耗时接近；本轮模型未触发工具调用（`toolMs: null`）。
+
+### 8.3 真实 provider 委派验证（R-44 关闭）
+
+`script/verify-delegation-provider.ts`（生产 profile：agent preset 注册表 + `tool-subagent` allowlist + persona 插件）：
+
+```
+DELEGATION {"preset":"octo_make","subagentCalls":2,
+  "childSession":{"sessionId":"7f41d566-…","parentSessionId":"ses_delegate_mxmnm911"},
+  "presets":[23 个],"brokenPresets":[],"drift":{"missing":[],"stale":[]}}
+```
+
+→ 真实模型通过 `subagent` + `agent_preset` 委派成功，子会话挂在父会话下，preset 名册无 `broken`，allowlist 无漂移。**R-44 关闭**。

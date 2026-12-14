@@ -77,6 +77,8 @@
 | 其他包 | `~/dsh-spikes/phase9b/other.sh` | core 207/2、core-studio 42/0、ui 32/0、app 328/0、app-voice 14/0、app-studio 315/0、desktop 212/0（与基线一致） |
 | 性能 | `~/dsh-spikes/phase9b/perf.sh`（5 次冷启动，空闲机器复测） | 冷启动中位数 **5759 ms**（基线 5531）；ready RSS 494 MB（基线 468）；操作后 1083 MB（基线中位 939 / 最大 1209）→ 无显著退化，记为观察项 |
 | typecheck | 各包 `bun typecheck` | 通过 |
+| 含 provider 的 benchmark | `packages/opencode`：`OCTO_BENCH_BASE_URL/API_KEY/MODEL=… bunx --bun bun@1.3.13 run script/benchmark-provider.ts` | 5 轮：TTFT p50 **1415 ms** / p95 2420 ms；整轮 p50 1420 ms / p95 2423 ms（模型未触发工具调用） |
+| 真实 provider 委派 | `script/verify-delegation-provider.ts` | **通过**：`subagent` + `agent_preset: octo_make` → 子会话创建；23 个 preset、0 broken；allowlist 漂移为空（R-44 关闭） |
 | 运行时启动延迟 + soak | `packages/opencode`：`OCTO_DSH_BIN=… bunx --bun bun@1.3.13 run script/measure-runtime.ts --soak-minutes 20` | 启动中位数 **1373 / 1492 ms**；soak **7200 turn / 0 失败 / 48 次重启 / RSS 峰值 491 MB** |
 | Electron 主进程冒烟 | `packages/desktop`：`OCTO_DSH_BIN=… OCTO_REPO=… ./node_modules/.bin/electron scripts/electron-runtime-smoke.cjs` | **3/3 `ok: true`**（Electron 42.0.0 父进程 + 真实 Node 24.19.0 子进程，缺 token → 401） |
 | 生成 SDK | `packages/sdk/js/script/build.ts` | 已提交 `7c7678229`；两次生成一致 |
@@ -92,7 +94,7 @@
 - 8 小时稳定性（已完成 20 分钟 soak：7200 turn / 0 失败）
 - 压力测试 / 8 小时稳定性
 - 故障注入清单
-- 含 provider 的 benchmark（脚本 `script/benchmark-provider.ts` 已就绪，需 `OCTO_BENCH_BASE_URL` / `OCTO_BENCH_API_KEY` / `OCTO_BENCH_MODEL`）
+- ~~含 provider 的 benchmark~~（已完成，见 §9.1）
 - ~~macOS ARM64 与 Windows x64~~（用户决策 D-058：不打包这两个平台，发布范围为 macOS x64）
 - ~~安装包体积~~（实测 840 MB 闭包 + Node 234 MB，用户已接受，D-058）
 
