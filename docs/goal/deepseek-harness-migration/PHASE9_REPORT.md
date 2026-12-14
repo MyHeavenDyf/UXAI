@@ -1,7 +1,9 @@
 # 阶段 9 报告：全面测试、性能与发布验收
 
-**日期：** 2026-12-12
-**分支：** `exp/harness-base-switch`（领先 `origin/dev` 42 个提交；**未推送、未合并、未发布**）
+**日期：** 2026-12-12（初版）～ 2026-12-14（第六轮整改）
+**分支：** `exp/harness-base-switch`（已推送到 origin 同名分支；**未合并 `dev`、未打 tag、未签名发布**）
+
+> **阅读顺序：** 本文件是逐轮验收日志。**最终状态以 §13 与 `FINAL_ACCEPTANCE.md` 为准**；§1–§12 是历史轮次记录，其中 §5/§6（第一轮）与 §12（第五轮）的「未完成/不得交付」结论已被后续轮次取代，保留以便追溯。
 **验证主机：** macOS `Darwin 25.6.0` **x86_64**（Intel，非 arm64、非 Windows；R-33）
 **运行脚本：** `~/dsh-spikes/phase9/run-all.sh`（顺序执行：构建 → opencode 分块回归 → 其他包 → 性能；日志 `~/dsh-spikes/phase9/run-all.log`）
 **对比工具：** `~/dsh-spikes/phase9/compare-suites.ts`（按 `文件 :: 用例名` 对比基线 junit）
@@ -91,7 +93,7 @@ OCTO_DSH_BIN=…/dsh/lib/bin.js OCTO_TOOL_BRIDGE_TEST=1 \
 - **`bun.lock`**：构建过程中的 `bun install` 改写了 lock（新增 `packages/octo-*` 工作区条目，并裁剪 `@tauri-apps/*`、`@standard-community/*`、`opentui-spinner/@opentui/solid` 等**本机未安装的可选依赖**条目）。裁剪结果与平台相关，**不提交**，已 `git checkout -- bun.lock` 还原；lock 刷新需单独变更评审（否则可能影响 Windows/arm64 的可选依赖解析）。
 - **生成 SDK**：`turbo build` 重新生成了 `packages/sdk/js/src/v2/gen/*`，差异为**纯新增**（阶段 8 的 `/experimental/runtime/*` 路由此前未进入已提交的生成物，R-35）。已按唯一受认可路径 `packages/sdk/js/script/build.ts` 复跑确认**两次生成结果一致**（本轮未出现 R-43 的顺序抖动），并提交（`7c7678229`）。
 
-## 5. 未完成 / 阻塞项
+## 5. 未完成 / 阻塞项（第一轮记录，已被 §13 取代）
 
 1. **Electron E2E**：本机无桌面运行条件，未执行（桌面单测 212 pass）。
 2. **压力测试与故障注入**：未执行。
@@ -101,7 +103,9 @@ OCTO_DSH_BIN=…/dsh/lib/bin.js OCTO_TOOL_BRIDGE_TEST=1 \
 6. **R-26**：单进程全量仍会 SIGABRT；CI 需沿用分块运行方式。
 7. 阶段 5 遗留：自研 `CompactionEngine`。
 
-## 6. 结论
+## 6. 结论（第一轮记录，已被 §13 取代）
+
+> 以下为第一轮当时结论，**不再代表当前状态**。
 
 **有条件通过（未达成「可发布版本」）**：发布链路构建通过（8/9，唯一失败为既有且已处置的 console-app）、分块全量回归无本分支引入的确定性失败（2 项新增失败均单独运行通过且与本分支改动无关）、其他包与基线一致、性能无退化。但任务书阶段 9 的 Electron E2E、压力测试、故障注入与含 provider 的 benchmark **未执行**，且 R-44/R-45/R-46/R-47 与阶段 5 的 CompactionEngine 仍未关闭——在这些项完成或由产品显式接受之前，**不应宣称可发布**。
 
@@ -275,7 +279,9 @@ SOAK {"minutes":480,"turns":74049,"failures":0,"restarts":493,"peakRssKb":130652
 - 74,049 turn / **0 失败** / 493 次重启；峰值 RSS **约 1.25 GB**（20 分钟 soak 曾为 491 MB）；启动时延中位 1,960 ms。
 - 说明：soak 的 fetch-debug 日志产生约 76 GB 临时文件（仅测试脚本，不入库）；长时 RSS 增长需要作为独立风险跟踪（见 R-56）。
 
-## 12. 第五轮整改后的已知缺口（不得宣布最终交付）
+## 12. 第五轮整改后的已知缺口（历史记录，已在第六轮关闭）
+
+> 下列三项在第六轮已处理：R-53 显式签收（D-093）、R-55 事件分页（D-084）、R-54 跨进程互斥（D-090）。最终状态见 `FINAL_ACCEPTANCE.md`。
 
 1. P0-03 的会话级 agent preset 与 headless permission 映射（R-53）。
 2. P1-02 事件级分页（R-55）。
