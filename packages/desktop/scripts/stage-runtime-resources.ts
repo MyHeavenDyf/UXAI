@@ -22,7 +22,7 @@ import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 
 const DESKTOP = resolve(import.meta.dir, "..")
-const RESOURCES = join(DESKTOP, "resources")
+const RESOURCES = join(DESKTOP, "runtime")
 const DSH_DEST = join(RESOURCES, "dsh")
 const NODE_DEST = join(RESOURCES, "node")
 const MANIFEST = join(RESOURCES, "runtime-manifest.json")
@@ -68,6 +68,24 @@ if (dshPkg.version !== EXPECTED_DSH) {
   process.exit(1)
 }
 
+const pluginRoots = [
+  "octo-runtime",
+  "octo-model-bridge",
+  "octo-tool-bridge",
+  "octo-mcp-bridge",
+  "octo-agent-presets",
+  "octo-task-bridge",
+  "octo-agent-persona",
+  "octo-agent-tools",
+]
+const pluginSource = join(DESKTOP, "..")
+const bundledPlugins = pluginRoots.filter((name) => existsSync(join(pluginSource, name, "index.js")))
+if (bundledPlugins.length !== pluginRoots.length) {
+  console.error(`stage-runtime: missing plugin packages: ${pluginRoots.filter((name) => !bundledPlugins.includes(name))}`)
+  process.exit(1)
+}
+
+
 // Skip a clean re-run when the staged tree already matches the sources.
 if (existsSync(MANIFEST)) {
   try {
@@ -75,15 +93,20 @@ if (existsSync(MANIFEST)) {
       dsh?: { version?: string }
       node?: { version?: string }
       arch?: string
+      plugins?: string[]
     }
     const nodeVersion = JSON.parse(
       (await import("node:child_process")).execFileSync(nodeSource, ["-p", "JSON.stringify(process.versions.node)"]).toString(),
     ) as string
     const dshVersion = JSON.parse(readFileSync(join(dshSource, "@deepseek-ai", "dsh", "package.json"), "utf-8")).version as string
+    const stagedBin = join(DSH_DEST, "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js")
+    const stagedPlugins = JSON.stringify(bundledPlugins)
     if (
       current.dsh?.version === dshVersion &&
       current.node?.version === nodeVersion &&
-      current.arch === process.arch
+      current.arch === process.arch &&
+      JSON.stringify(current.plugins ?? []) === stagedPlugins &&
+      existsSync(stagedBin)
     ) {
       console.log(`stage-runtime: up to date (DSH ${dshVersion}, Node ${nodeVersion})`)
       process.exit(0)
@@ -103,23 +126,6 @@ console.log(`stage-runtime: copying DSH ${dshPkg.version} from ${dshSource}`)
 cpSync(dshSource, join(DSH_DEST, "node_modules"), { recursive: true, verbatimSymlinks: true })
 cpSync(nodeSource, join(NODE_DEST, "bin", "node"))
 chmodSync(join(NODE_DEST, "bin", "node"), 0o755)
-
-const pluginRoots = [
-  "octo-runtime",
-  "octo-model-bridge",
-  "octo-tool-bridge",
-  "octo-mcp-bridge",
-  "octo-agent-presets",
-  "octo-task-bridge",
-  "octo-agent-persona",
-  "octo-agent-tools",
-]
-const pluginSource = join(DESKTOP, "..")
-const bundledPlugins = pluginRoots.filter((name) => existsSync(join(pluginSource, name, "index.js")))
-if (bundledPlugins.length !== pluginRoots.length) {
-  console.error(`stage-runtime: missing plugin packages: ${pluginRoots.filter((name) => !bundledPlugins.includes(name))}`)
-  process.exit(1)
-}
 
 writeFileSync(
   MANIFEST,

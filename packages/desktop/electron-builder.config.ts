@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process"
 import path from "node:path"
+import { cpSync, copyFileSync, existsSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 
@@ -42,6 +43,25 @@ const getBase = (): Configuration => ({
     output: "dist",
     buildResources: "resources",
   },
+  // The 840 MB DSH closure is copied after packing: electron-builder's file
+  // matcher drops `node_modules` from `extraResources`, and keeping it out of
+  // the asar avoids a second copy (sixth review P0-02).
+  afterPack: async (context) => {
+    const desktop = path.dirname(fileURLToPath(import.meta.url))
+    const runtime = path.join(desktop, "runtime")
+    if (!existsSync(path.join(runtime, "dsh"))) {
+      throw new Error(`DSH runtime resources are missing at ${runtime}; run scripts/stage-runtime-resources.ts`)
+    }
+    const resources =
+      process.platform === "darwin"
+        ? path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, "Contents", "Resources")
+        : path.join(context.appOutDir, "resources")
+    for (const dir of ["dsh", "node"]) {
+      cpSync(path.join(runtime, dir), path.join(resources, dir), { recursive: true, verbatimSymlinks: true })
+    }
+    copyFileSync(path.join(runtime, "runtime-manifest.json"), path.join(resources, "runtime-manifest.json"))
+    console.log(`[electron-builder] copied DSH/Node runtime into ${path.join(resources, "dsh")}`)
+  },
   releaseInfo: { releaseNotes },
   // jk-j60099994-replace-with-dyf-bridge-builder-files-start
   // resources/plugin-sdk 排除出 asar：它经 extraResources 单独放入安装目录 resources/plugin-sdk，
@@ -79,20 +99,6 @@ const getBase = (): Configuration => ({
       from: "../opencode/dist/node/runtime-plugins",
       to: "runtime-plugins",
       filter: ["**/*"],
-    },
-    {
-      from: "resources/dsh",
-      to: "dsh",
-      filter: ["**/*"],
-    },
-    {
-      from: "resources/node",
-      to: "node",
-      filter: ["**/*"],
-    },
-    {
-      from: "resources/runtime-manifest.json",
-      to: "runtime-manifest.json",
     },
     {
       from: "resources/bin",

@@ -1298,6 +1298,22 @@
 - 证据：`packages/octo-agent-tools/index.js`；`packages/octo-agent-presets/index.js`；`packages/octo-runtime/index.js`；`packages/opencode/src/runtime/agent-bridge.ts`；`test/runtime/service.integration.test.ts`（“applies the OctoAgent agent tool policy to presets”）。
 - 状态：已定（2026-12-14）。
 
+### D-092 可发布产物：随包 DSH/Node 的 unsigned .app
+
+- 背景：只用 `extraResources` 声明 `runtime/dsh` 时，electron-builder 的 `files`/默认过滤器会丢掉 `node_modules`，打包产物里没有 DSH（v1 实测 `Resources/dsh` 不存在）。
+- 结论：
+  - 暂存目录移出 `resources/`（`packages/desktop/runtime/{dsh,node,runtime-manifest.json}`，gitignored），避免与 `files: resources/**` 相交。
+  - 用 `afterPack` 钩子把 `runtime/dsh`、`runtime/node`、manifest 直接 `cpSync` 到 app 的 `Contents/Resources`；`verbatimSymlinks` 保留 pnpm 链接；缺失时构建失败。
+  - `stage` 的幂等检查同时比对插件清单与 DSH bin 是否存在（新增 `octo-agent-tools` 后会重新暂存）。
+- 验证（macOS x64，unsigned）：`CSC_IDENTITY_AUTO_DISCOVERY=false bun run package:dev -- --dir` → `dist/mac/Octo Agent Dev.app`：
+  - `Resources/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js`（840 MB）
+  - `Resources/node/bin/node`（234 MB，universal）
+  - `Resources/runtime-manifest.json`、`Resources/runtime-plugins`（8 个插件）
+  - `app.asar` 246 MB（未重复包含 DSH）
+  - 随包 Node 启动随包 DSH：`Resources/node/bin/node .../dsh/lib/bin.js --version` → `0.2.2-rc.5`
+- 证据：`packages/desktop/{electron-builder.config.ts,scripts/stage-runtime-resources.ts,scripts/verify-runtime-resources.ts}`；`/tmp/octo-package-dir4.log`。
+- 状态：已定（2026-12-14）。
+
 ---
 
 ## 待决策

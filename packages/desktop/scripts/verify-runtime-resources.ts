@@ -10,7 +10,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 
 const DESKTOP = resolve(import.meta.dir, "..")
-const RESOURCES = join(DESKTOP, "resources")
+const RESOURCES = join(DESKTOP, "runtime")
 const MANIFEST = join(RESOURCES, "runtime-manifest.json")
 const OPENCODE_DIST = join(DESKTOP, "..", "opencode", "dist", "node")
 

@@ -136,6 +136,7 @@ submit 控制面判定 + 会话级串行锁、长程任务启动自恢复 + 真�
 | 8h soak | 74,049 turn / **0 失败** / 493 重启 / 峰值 RSS 1.25 GB | `SOAK {"minutes":480,...}`；长时内存增长登记 R-56 |
 | 真实模型 | provider benchmark + 真实 provider 委派通过；UI 内模型选择流程仍待收口 | `script/benchmark-provider.ts`、`verify-delegation-provider.ts` |
 | UI E2E（隔离环境、真实 Electron、打包资源 + 真实模型） | **12/12 PASS**：启动、隔离工作区、server 连接、DSH 会话创建/列出/打开、composer、真实回答渲染、不重复、刷新保留 | `~/dsh-spikes/e2e/e2e.mjs`；D-086 |
+| 可发布产物（unsigned） | **通过**：`dist/mac/Octo Agent Dev.app` 含随包 DSH 0.2.2-rc.5 + Node 24.19.0 + 8 插件 + manifest；随包 Node 可启动随包 DSH（`--version` = 0.2.2-rc.5）；asar 未重复打包 runtime | D-092、`/tmp/octo-package-dir4.log` |
 | 分块回归（私有 bun） | **43 块 / 3,429 用例 / 135 失败，无新增确定性失败** | `~/dsh-spikes/phase9f`：runtime 168/0、server 257/12（基线 12）、mcp 8（基线 8）、memory 1（基线 1）、plugin 3（基线 3）；config 多出 1 条 31s 超时，单独复跑通过；file/format 较基线修复 |
 
 **仍未完成（不得宣布最终交付）**：P0-03/P1-07 的 DSH preset 内置工具差异（R-53）、R-56 的 8h RSS 复测。P1-05 双 Workspace E2E 与 P1-06 Session CRUD 已关闭。UI E2E（选择模型 → 输入 → 真实回答）已通过。
