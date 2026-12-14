@@ -103,6 +103,7 @@ SUMMARY {"passed":12,"total":12}
   - 物理占用：每 5 分钟记录 `vmmap --summary` 的 physical footprint → `/tmp/soak8h-r3-footprint.tsv`。
   - 可复现工具已入库：`packages/opencode/script/soak-monitor.sh`（`sample <minutes> <prefix>` / `finalize <prefix> <log>`），输出同一组 `-rss.tsv`、`-footprint.tsv`、`-final.txt`（SOAK 行 + 两条曲线）；本次 r3 的实时采样由同一逻辑的后台脚本产生，结束时用 `finalize` 汇总。
 - 首轮数据（t≈22min）表明 `ps` RSS 约 2× 高估内存：宿主 RSS 1.07 GB 但**物理占用 363 MB**（峰值 538 MB）；DSH 子进程 RSS 470 MB 但**物理占用 325 MB**（峰值 382 MB）。RSS 差额来自 JavaScriptCore gigacage（约 233 MB）、JIT 代码与 mmap 文件。
+- t≈80min 观察：宿主 `ps` RSS 从 1.10 GB **回落到 0.55 GB**（JSC 在内存压力下收缩），同期物理占用仅 363→366 MB、DSH 410→468 MB（RSS）——进一步证明 **RSS 非单调、不能作为泄漏指标**；R-56 以 footprint 曲线判定。
 - 因此 R-56 的最终判定以 **physical footprint 曲线**为准（`ps` RSS 仅作参考），8h 结束后回填并关闭/降级。
 - 自动收集与存活保障：`/tmp/supervise-soak-r3.sh` 监视 soak，异常提前退出时最多重启 2 次（仍为 480 分钟）；`/tmp/finalize-soak-r3.sh` 在 `SOAK` 行出现后写出 `~/dsh-spikes/soak8h-r3-final.txt`（SOAK 行 + RSS 与 footprint 两条曲线的首末/均值/峰值），用于回填本节。
 - 历史参考：
