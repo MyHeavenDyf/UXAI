@@ -293,6 +293,53 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     expect(times.every((time, index) => index === 0 || time <= times[index - 1]!)).toBe(true)
   }, 240_000)
 
+  test("republishes committed DSH messages on the product event bus", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const { createRuntimeSession, promptRuntimeSession, getRuntimeSessionMessages } = await import(
+      "../../src/runtime/session-view"
+    )
+    const { Bus } = await import("../../src/bus")
+    const { WithInstance } = await import("../../src/project/with-instance")
+    const { AppRuntime } = await import("../../src/effect/app-runtime")
+    const { Effect } = await import("effect")
+    await getRuntime()
+
+    const seen: Array<{ type: string; properties: Record<string, unknown> }> = []
+    const unsubscribe = await WithInstance.provide({
+      directory: workspace,
+      fn: () =>
+        AppRuntime.runPromise(
+          Effect.gen(function* () {
+            const bus = yield* Bus.Service
+            return yield* bus.subscribeAllCallback((event: { type: string; properties: Record<string, unknown> }) => {
+              seen.push(event)
+            })
+          }),
+        ),
+    })
+
+    const created = await createRuntimeSession({ directory: workspace, title: "bus probe" })
+    await promptRuntimeSession(created.id, [{ type: "text", text: "bus probe" }])
+    await new Promise((resolve) => setTimeout(resolve, 1_000))
+    unsubscribe()
+
+    const rows = (await getRuntimeSessionMessages(created.id)) ?? []
+    const messageIds = new Set<string>(rows.map((row) => row.info.id))
+    const partIds = new Set<string>(rows.flatMap((row) => row.parts.map((part) => part.id)))
+
+    const updated = seen.filter(
+      (event) => event.type === "message.updated" && event.properties.sessionID === created.id,
+    )
+    const parts = seen.filter(
+      (event) => event.type === "message.part.updated" && event.properties.sessionID === created.id,
+    )
+    expect(updated.length).toBeGreaterThan(0)
+    expect(parts.length).toBeGreaterThan(0)
+    // The live events carry exactly the ids the history read model returns.
+    expect(updated.every((event) => messageIds.has((event.properties.info as { id: string }).id))).toBe(true)
+    expect(parts.every((event) => partIds.has((event.properties.part as { id: string }).id))).toBe(true)
+  }, 240_000)
+
   test("admits a non-image attachment into the DSH attachment store", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
     const { createRuntimeSession, promptRuntimeSession } = await import("../../src/runtime/session-view")

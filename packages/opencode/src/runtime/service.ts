@@ -12,6 +12,7 @@ import { ensureProfile } from "./profile"
 import { Global } from "@opencode-ai/core/global"
 import * as Log from "@opencode-ai/core/util/log"
 import { recoverInterruptedPlans, TaskPlan } from "./task-plan"
+import { attachRuntimeEventBridge } from "./event-bridge"
 
 const log = Log.create({ service: "runtime" })
 
@@ -201,6 +202,10 @@ export async function getRuntime(): Promise<AgentRuntime> {
           directory: mapping?.directory ?? directory,
         }).catch(() => {})
       })
+
+      // Product event bus bridge (review §3.4): committed DSH messages are
+      // republished as the product's own message events.
+      attachRuntimeEventBridge(started)
 
       // Long-running task recovery (review §3.3): plans whose steps were
       // running when the process died are resumed on startup — safe steps are

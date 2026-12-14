@@ -53,6 +53,7 @@ export class AgentRuntime {
   /** Control-plane client (loopback HTTP) for migrations, listing and replay. */
   readonly control: ControlPlane
   private readonly listeners = new Map<string, Set<(event: RuntimeEvent) => void>>()
+  private readonly anyListeners = new Set<(event: RuntimeEvent) => void>()
   /** Per-session serialization: DSH allows one writer per session (R-41). */
   private readonly sessionLocks = new Map<string, Promise<void>>()
   private readonly idleHandlers = new Set<(sessionId: string) => void>()
@@ -256,7 +257,20 @@ export class AgentRuntime {
     }
   }
 
+  /** Observe every runtime event, regardless of session (used by the product event bridge). */
+  onAnyEvent(listener: (event: RuntimeEvent) => void): Unsubscribe {
+    this.anyListeners.add(listener)
+    return () => this.anyListeners.delete(listener)
+  }
+
   private emit(sessionId: string, event: RuntimeEvent) {
+    for (const listener of this.anyListeners) {
+      try {
+        listener(event)
+      } catch {
+        // a broken listener must not break the runtime stream
+      }
+    }
     const set = this.listeners.get(sessionId)
     if (!set) return
     for (const listener of set) {

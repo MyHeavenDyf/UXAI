@@ -6,7 +6,7 @@ export type RuntimeEvent =
   | { type: "turn.ended"; sessionId: string; seq: number; turn: number; reason: unknown }
   | { type: "step.started"; sessionId: string; seq: number; turn: number; step: number }
   | { type: "step.ended"; sessionId: string; seq: number; turn: number; step: number }
-  | { type: "message.committed"; sessionId: string; seq: number; role: string; message: unknown }
+  | { type: "message.committed"; sessionId: string; seq: number; role: string; message: unknown; event?: unknown }
   | { type: "tool.called"; sessionId: string; seq: number; callId: string; name: string; arguments: string }
   | { type: "tool.result"; sessionId: string; seq: number; callId: string; message: unknown }
   | { type: "session.title"; sessionId: string; seq: number; title: string }
@@ -50,6 +50,9 @@ export function fromSessionEvent(sessionId: string, event: unknown): RuntimeEven
         seq,
         role: String(message.role ?? record.type),
         message: data.message ?? data,
+        // The raw event is kept so consumers can project it with exactly the
+        // same code path the history read model uses (stable part ids).
+        event: record,
       }
     }
     case "tool/call":
