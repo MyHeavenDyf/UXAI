@@ -46,6 +46,13 @@ export class StreamChunkMapper {
   private readonly blocks = new Map<string, { index: number; kind: "text" | "reasoning" | "tool-call"; buffer: string; name?: string }>()
   private hasToolCall = false
   private terminated = false
+  /**
+   * Tool calls whose block was already closed. The AI SDK emits both the
+   * streamed input (`tool-input-*`) and a complete `tool-call` part for the same
+   * call; without this guard the complete part would open a **second** block and
+   * the runtime would execute the same tool twice (duplicate `tool/call`).
+   */
+  private readonly completed = new Set<string>()
 
   push(part: unknown): DshStreamChunk[] {
     const value = asRecord(part) as Part
@@ -67,6 +74,7 @@ export class StreamChunkMapper {
       if (!block) return
       this.blocks.delete(id)
       if (block.kind === "tool-call") {
+        this.completed.add(id)
         out.push({
           type: "block-end",
           index: block.index,
@@ -127,6 +135,8 @@ export class StreamChunkMapper {
         const name = String(value.toolName ?? "")
         const args = typeof value.input === "string" ? value.input : JSON.stringify(value.input ?? {})
         this.hasToolCall = true
+        // The streamed input already produced and closed this call's block.
+        if (this.completed.has(id)) return out
         const block = open(id, "tool-call", name)
         if (block.buffer.length === 0) {
           block.buffer = args

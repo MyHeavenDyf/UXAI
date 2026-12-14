@@ -56,6 +56,21 @@ describe("AI SDK → DSH stream chunk mapping", () => {
     ])
   })
 
+  test("a complete tool-call part after streamed input does not duplicate the block", () => {
+    // The AI SDK emits `tool-input-*` and then a `tool-call` part for the same
+    // call. Only one block may be emitted, otherwise the runtime runs the tool
+    // twice (observed as duplicate `tool/call` entries in the DSH log).
+    const mapper = new StreamChunkMapper()
+    const chunks = [
+      ...mapper.push({ type: "tool-input-start", id: "call_1", toolName: "bash" }),
+      ...mapper.push({ type: "tool-input-delta", id: "call_1", delta: '{"command":"ls"}' }),
+      ...mapper.push({ type: "tool-input-end", id: "call_1" }),
+      ...mapper.push({ type: "tool-call", toolCallId: "call_1", toolName: "bash", input: { command: "ls" } }),
+    ]
+    expect(chunks.filter((chunk) => chunk.type === "block-start")).toHaveLength(1)
+    expect(chunks.filter((chunk) => chunk.type === "block-end")).toHaveLength(1)
+  })
+
   test("maps a complete tool-call part that skipped input streaming", () => {
     const mapper = new StreamChunkMapper()
     const chunks = mapper.push({ type: "tool-call", toolCallId: "call_2", toolName: "read", input: { path: "a" } })

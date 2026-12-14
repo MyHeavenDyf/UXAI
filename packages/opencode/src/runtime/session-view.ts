@@ -14,6 +14,7 @@ import { materializeStudioSessionParts } from "@/studio/studio-history-service"
 import { toWithParts } from "./memory"
 import { getProjection, refreshSessionProjection } from "./read-model"
 import { MessageOverlay } from "./overlay"
+import { Approvals } from "./approval"
 import { RuntimeSessionMap, type RuntimeSessionMapping } from "./session-map"
 import { getRuntime } from "./service"
 
@@ -517,6 +518,8 @@ export const RUNTIME_HEADER = "x-opencode-runtime"
 export async function abortRuntimeSession(octoSessionID: string) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
+  // P0-06: an aborted turn must not leave an approval pending.
+  Approvals.cancelSession(mapping.dshSessionID)
   const runtime = await getRuntime()
   try {
     await runtime.cancel(mapping.dshSessionID)

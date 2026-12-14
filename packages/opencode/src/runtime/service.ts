@@ -217,6 +217,9 @@ export async function getRuntime(): Promise<AgentRuntime> {
         cwd: directory,
         provider,
         model,
+        // P0-06: DSH asks the host before gated operations; those asks are
+        // surfaced through the product permission UI.
+        approvalRequests: true,
         env: {
           OCTO_MODEL_BRIDGE_URL: modelBridge.url,
           OCTO_MODEL_BRIDGE_TOKEN: bridgeToken,

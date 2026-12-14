@@ -1,4 +1,5 @@
 import { ControlPlane, ControlPlaneError } from "./control"
+import { Approvals } from "./approval"
 import { fromAssistantStreamFrame, fromSessionEvent, fromStatusNotification, type RuntimeEvent } from "./events"
 import { startDsh, type DshProcess, type DshProcessOptions } from "./process"
 
@@ -64,9 +65,19 @@ export class AgentRuntime {
     this.process = process
     this.control = new ControlPlane(process.control)
     process.transport.onNotification((method, params) => this.onNotification(method, params))
-    process.transport.onRequest(async (method) => {
-      // server→client requests are answered by the host; phase 2 fails closed.
-      if (method === "approval/request") return { outcome: "cancelled" }
+    process.transport.onRequest(async (method, params) => {
+      // P0-06: route DSH approvals into the product's own permission UI.
+      if (method === "approval/request") {
+        const request = params as { sessionId?: unknown; toolName?: unknown; callId?: unknown; reason?: unknown }
+        return {
+          outcome: await Approvals.request({
+            sessionId: String(request.sessionId ?? ""),
+            toolName: String(request.toolName ?? "unknown"),
+            ...(typeof request.callId === "string" ? { callId: request.callId } : {}),
+            ...(typeof request.reason === "string" ? { reason: request.reason } : {}),
+          }),
+        }
+      }
       if (method === "user-question/ask") return { cancelled: true }
       throw new Error(`unsupported runtime request: ${method}`)
     })
@@ -319,6 +330,8 @@ export class AgentRuntime {
   }
 
   async dispose() {
+    // Fail closed: a disposed runtime must not leave an approval pending in the UI.
+    for (const entry of Approvals.pending()) Approvals.cancelSession(entry.dshSessionID)
     this.streamAbort?.abort()
     await this.streamTask?.catch(() => {})
     await this.process.dispose()

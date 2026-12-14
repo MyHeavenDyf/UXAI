@@ -1,0 +1,99 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { mkdtemp } from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
+import { Effect } from "effect"
+import { AppRuntime } from "../../src/effect/app-runtime"
+import { WithInstance } from "../../src/project/with-instance"
+import { Permission } from "../../src/permission"
+import type { PermissionID } from "../../src/permission/schema"
+import { Approvals } from "../../src/runtime/approval"
+import { RuntimeSessionMap } from "../../src/runtime/session-map"
+import { disposeAllInstances } from "../fixture/fixture"
+import { resetDatabase } from "../fixture/db"
+
+let directory: string
+
+async function listPending(directory: string) {
+  return WithInstance.provide({
+    directory,
+    fn: () =>
+      AppRuntime.runPromise(
+        Effect.gen(function* () {
+          const permission = yield* Permission.Service
+          return yield* permission.list()
+        }),
+      ),
+  })
+}
+
+async function answer(directory: string, requestID: PermissionID, reply: "once" | "always" | "reject") {
+  return WithInstance.provide({
+    directory,
+    fn: () =>
+      AppRuntime.runPromise(
+        Effect.gen(function* () {
+          const permission = yield* Permission.Service
+          yield* permission.reply({ requestID, reply })
+        }),
+      ),
+  })
+}
+
+async function waitForPending(directory: string, count: number) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const items = await listPending(directory)
+    if (items.length >= count) return items
+    await Bun.sleep(20)
+  }
+  return listPending(directory)
+}
+
+beforeEach(async () => {
+  await resetDatabase()
+  directory = await mkdtemp(path.join(os.tmpdir(), "octo-approval-"))
+  RuntimeSessionMap.upsert({
+    dshSessionID: "dsh-approval",
+    octoSessionID: "ses_approval",
+    directory,
+    migrated: false,
+  })
+})
+
+afterEach(async () => {
+  Approvals.cancelSession("dsh-approval")
+  await disposeAllInstances()
+  await resetDatabase()
+})
+
+describe("DSH approvals (P0-06)", () => {
+  test("an allowed approval resolves as allowed-once after the user replies", async () => {
+    const decision = Approvals.request({ sessionId: "dsh-approval", toolName: "bash", callId: "call-1", reason: "write" })
+    const pending = await waitForPending(directory, 1)
+    expect(pending).toHaveLength(1)
+    expect(pending[0]).toMatchObject({ permission: "bash", patterns: ["bash"], metadata: { runtime: "dsh", callId: "call-1" } })
+
+    await answer(directory, pending[0]!.id, "once")
+    await expect(decision).resolves.toBe("allowed-once")
+    expect(await listPending(directory)).toHaveLength(0)
+  }, 60_000)
+
+  test("a rejected approval resolves as rejected", async () => {
+    const decision = Approvals.request({ sessionId: "dsh-approval", toolName: "bash" })
+    const pending = await waitForPending(directory, 1)
+    await answer(directory, pending[0]!.id, "reject")
+    await expect(decision).resolves.toBe("rejected")
+  }, 60_000)
+
+  test("a cancelled session fails its pending approval closed", async () => {
+    const decision = Approvals.request({ sessionId: "dsh-approval", toolName: "bash" })
+    await waitForPending(directory, 1)
+    Approvals.cancelSession("dsh-approval")
+    await expect(decision).resolves.toBe("cancelled")
+  }, 60_000)
+
+  test("an approval for an unmapped session is cancelled without asking", async () => {
+    await expect(Approvals.request({ sessionId: "dsh-unknown", toolName: "bash" })).resolves.toBe("cancelled")
+    expect(await listPending(directory)).toHaveLength(0)
+  }, 60_000)
+})

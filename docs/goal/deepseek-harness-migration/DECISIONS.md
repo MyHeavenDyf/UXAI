@@ -1024,6 +1024,29 @@
 
 - 状态：已定（用户决策，2026-12-14）。
 
+### D-067 审批转发：DSH `approval/request` → 现有 Permission 服务（P0-06）
+
+- 背景：DSH 在受控操作前通过 server→client 的 `approval/request` 向宿主询问；此前适配器**固定回 `cancelled`**（全部拒绝），产品侧没有任何审批 UI 入口。第四轮评审 P0-06 要求「审批 UI 需要」，而用户已明确 Studio 之外不新造 UI。
+- 候选：
+  1. 新增独立审批事件/表/路由 + 新 UI —— 需要改三端 UI，违背「影响最小化」。
+  2. **复用产品既有 `Permission` 服务**（推荐）：`Permission.ask` 已发布 `permission.asked`、维护待审批表并持久化 `always` 规则，现有 TUI/桌面/Web 都能展示与回复。
+- 结论：选 2。`RuntimeApproval.request()` 把 DSH 请求映射成 `Permission.ask`：
+  - `permission` / `patterns` = DSH `toolName`；`metadata` 带 `runtime: "dsh"`、`callId`、`reason`；`requestID` 复用产品 `PermissionID`。
+  - 结果映射：ask 成功 → `allowed-once`；被拒（含规则 deny）→ `rejected`；运行时销毁/会话中止 → `cancelled`（fail closed）。
+  - 未映射的 DSH 会话一律 `cancelled`，绝不静默放行。
+  - `AgentRuntime.start` 现在以 `approvalRequests: true` 初始化；`dispose()`/`abortRuntimeSession()` 会把该会话的待审批项以 `reject` 收尾，避免 UI 永远等待。
+- 影响：审批 UI、待审批表、回复路由**零新增**（`POST /session/:id/permission/:id` 已存在）；`always` 规则继续按项目持久化。产品配置里的 `deny` 规则会让 DSH 请求直接 `rejected`，符合既有权限语义。
+- 证据：`packages/opencode/src/runtime/approval.ts`；`packages/opencode/src/runtime/adapter.ts`（`approval/request` 分支、`dispose`）；`packages/opencode/src/runtime/service.ts`（`approvalRequests: true`）；`test/runtime/approval.test.ts`（4 项：放行/拒绝/取消/未映射）；`test/runtime/approval-adapter.test.ts`（真实 stdio 适配器链路，断言返回值 `{outcome:"allowed-once"}`）。
+- 状态：已定（阶段 9 评审整改，2026-12-14）。
+
+### D-068 工具调用去重：同一个 tool call 只产生一个 block
+
+- 背景：AI SDK 对支持流式入参的 provider 会同时发出 `tool-input-*` 与完整 `tool-call` part。`StreamChunkMapper` 在 `tool-input-end` 关闭并删除 block 后，完整 `tool-call` 又开了第二个 block，导致 DSH 日志出现两个同 id 的 tool-call 并**执行两次**（真实 DSH 集成测试中表现为 `SessionFormatError: repeats advertised tool call`）。这不是测试桩的问题，真实 provider 同样会走这条路径。
+- 结论：mapper 记录已关闭的 tool-call id，后续同名完整 part 只更新 `hasToolCall`，不再开 block；新增单测断言 `block-start`/`block-end` 各只有 1 个。
+- 影响：修复重复执行副作用工具的风险（写文件、发请求、跑命令各执行两次）。
+- 证据：`packages/opencode/src/runtime/model-stream.ts`；`packages/opencode/test/runtime/model-stream.test.ts`（新增 1 项）。
+- 状态：已定（阶段 9 评审整改，2026-12-14）。
+
 ---
 
 ## 待决策
