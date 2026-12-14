@@ -865,6 +865,19 @@
 - 证据：`packages/opencode/test/runtime/resilience.integration.test.ts`；`packages/opencode/src/runtime/adapter.ts`（`submit` 的 resume 重试）；DSH `packages/sdk/protocol/src/types.ts:119-122,208-218`、`packages/sdk/server/src/server.ts:514-520`。
 - 状态：已定（阶段 9 自主确认，2026-12-14）。
 
+### D-055 Electron 主进程冒烟：Electron 42 下 DSH 独立子进程可用（阶段 8.5 / 9.9）
+
+- 背景：阶段 9 的 Electron E2E 未执行；R-37 记录 DSH 不支持 Electron 42 的运行时指纹，因此 D-011 决定以独立 Node 子进程承载。缺少「在真实 Electron 进程内验证过」的证据。
+- 结论：新增 `packages/desktop/scripts/electron-runtime-smoke.cjs`（Electron 主进程脚本，不创建窗口）：在 **Electron 42.0.0** 进程内以普通 `child_process` 启动 `node <dsh bin> --profile …`（最小 profile：base + sdk-app + session/workspace controller + `octo-runtime`），等待控制面握手，然后断言：
+  1. `/health` 返回 `ok: true`，且 DSH 子进程的 `node` 版本为**真实 Node 24.19.0**（不是 Electron 的 24.15.0，也不是 Bun shim）→ D-011 成立；
+  2. `/session/list` 可用；
+  3. 缺少 bearer token 的请求返回 **401**（控制面鉴权生效）。
+- 验证：连续 3 次运行均 `ok: true`（`electron 42.0.0 / node 24.15.0` 父进程，`dshPid` 子进程 `node 24.19.0`，`rejectsMissingToken: true`）。
+- 缺口：这只是**主进程级冒烟**，不含 renderer/UI 交互、不含 sidecar 打包产物与自动更新路径；完整 Electron E2E 仍未执行。
+- 复审条件：需要在 CI（macOS/Windows）跑完整桌面 E2E；或桌面 sidecar 打包方式变化。
+- 证据：`packages/desktop/scripts/electron-runtime-smoke.cjs`；运行输出 `ELECTRON_SMOKE {"electron":"42.0.0","node":"24.15.0","ok":true,…,"health":{"ok":true,…,"node":"24.19.0"},"rejectsMissingToken":true}`。
+- 状态：已定（阶段 9 自主确认，2026-12-14）。
+
 ---
 
 ## 待决策

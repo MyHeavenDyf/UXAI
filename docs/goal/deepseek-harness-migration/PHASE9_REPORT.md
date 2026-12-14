@@ -136,6 +136,19 @@ OCTO_DSH_BIN=…/dsh/lib/bin.js OCTO_TOOL_BRIDGE_TEST=1 \
 **发现并修复真实缺陷**：重启后 `session/prompt` 对已存在会话返回 `already exists`（SDK 要求先 `session/resume`）→ `AgentRuntime.submit` 现在自动 resume 并重试一次。
 `test/runtime` **89 pass / 8 skip / 0 fail**。
 
-### 7.3 结论更新
+### 7.3 Electron 主进程冒烟（2026-12-14，D-055）
 
-第二轮仍未执行：Electron E2E、含 provider 的 benchmark、ARM64/Windows 构建与签名公证、8 小时稳定性与真实负载压力（已完成的故障注入与小规模压力见 §7.2）。因此结论维持 **有条件通过（未达成可发布版本）**；`RELEASE_CHECKLIST.md` 第 1–8 章的签署项与第 9.3 节未执行项全部完成或由产品显式接受之前，不宣称可发布。
+`packages/desktop/scripts/electron-runtime-smoke.cjs`（真实 Electron 42 进程，无窗口）：以独立 Node 子进程启动 DSH，等待控制面握手并断言 `/health`、`/session/list`、缺 token → 401。**连续 3 次均 `ok: true`**：
+
+```
+ELECTRON_SMOKE {"electron":"42.0.0","node":"24.15.0","ok":true,"dshPid":8568,
+  "controlPlane":"http://127.0.0.1:54812","health":{"ok":true,"pid":8568,"node":"24.19.0"},
+  "sessionItems":0,"rejectsMissingToken":true}
+```
+
+→ D-011（独立 Node 子进程）在真实 Electron 42 下成立；DSH 子进程用的是真实 Node 24.19.0，不是 Electron 的 Node，也不是 Bun shim。
+**仍缺**：renderer/UI 级 E2E、打包产物与自动更新路径。
+
+### 7.4 结论更新
+
+仍未执行：renderer/UI 级 Electron E2E、含 provider 的 benchmark、ARM64/Windows 构建与签名公证、8 小时稳定性与真实负载压力（已完成的故障注入与小规模压力见 §7.2，Electron 主进程冒烟见 §7.3）。因此结论维持 **有条件通过（未达成可发布版本）**；`RELEASE_CHECKLIST.md` 第 1–8 章的签署项与第 9.3 节未执行项全部完成或由产品显式接受之前，不宣称可发布。

@@ -1,0 +1,121 @@
+// Electron main-process smoke for the DeepSeek Harness runtime (phase 9).
+//
+// Proves the D-011 mitigation inside a real Electron 42 process: DSH runs as an
+// independent Node child (never inside Electron's Node, R-37), its control-plane
+// handshake arrives, and the loopback control plane answers.
+//
+// Run (from packages/desktop):
+//   OCTO_DSH_BIN=<dsh>/lib/bin.js OCTO_REPO=<repo root> \
+//     ./node_modules/.bin/electron scripts/electron-runtime-smoke.cjs
+// Exits 0 and prints one `ELECTRON_SMOKE {...}` line on success.
+
+const { app } = require("electron")
+const { spawn } = require("node:child_process")
+const { mkdirSync, writeFileSync, symlinkSync, mkdtempSync } = require("node:fs")
+const { tmpdir } = require("node:os")
+const { join } = require("node:path")
+
+const DSH_BIN = process.env.OCTO_DSH_BIN
+const NODE_BIN = process.env.OCTO_NODE_BIN || "/usr/local/bin/node"
+const REPO = process.env.OCTO_REPO
+const HANDSHAKE_PREFIX = "[octo-runtime] control-plane "
+
+function materializeProfile(root) {
+  const dshHome = join(root, "dsh-home")
+  const profile = join(dshHome, "profiles", "octo-electron-smoke")
+  mkdirSync(join(profile, "node_modules", "@octo-agent-ai"), { recursive: true })
+  writeFileSync(
+    join(profile, "package.json"),
+    JSON.stringify({
+      name: "dsh-profile-octo-electron-smoke",
+      private: true,
+      dependencies: {},
+      dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-sdk-app"] } },
+    }),
+  )
+  writeFileSync(join(profile, "cordis.yml"), "[]\n")
+  writeFileSync(
+    join(profile, "cordis.patch.yml"),
+    [
+      "- insert:",
+      "    - id: session-controller",
+      "      name: '@deepseek-ai/dsh-api-session-controller'",
+      "",
+      "    - id: workspace-controller",
+      "      name: '@deepseek-ai/dsh-api-workspace-controller'",
+      "",
+      "    - id: octo-runtime",
+      "      name: '@octo-agent-ai/dsh-runtime-plugin'",
+      "",
+    ].join("\n"),
+  )
+  symlinkSync(join(REPO, "packages", "octo-runtime"), join(profile, "node_modules", "@octo-agent-ai", "dsh-runtime-plugin"))
+  const workspace = join(root, "ws")
+  mkdirSync(workspace, { recursive: true })
+  return { dshHome, profile: "octo-electron-smoke", workspace }
+}
+
+async function main() {
+  const result = { electron: process.versions.electron, node: process.versions.node, ok: false }
+  if (!DSH_BIN || !REPO) throw new Error("OCTO_DSH_BIN and OCTO_REPO must be set")
+
+  const root = mkdtempSync(join(tmpdir(), "octo-electron-smoke-"))
+  const paths = materializeProfile(root)
+  const token = `electron-smoke-${Date.now().toString(36)}`
+
+  const child = spawn(NODE_BIN, [DSH_BIN, "--profile", paths.profile], {
+    cwd: paths.workspace,
+    env: {
+      PATH: "/usr/local/bin:/usr/bin:/bin",
+      HOME: paths.dshHome,
+      TMPDIR: process.env.TMPDIR || "/tmp",
+      NODE_ENV: "production",
+      DSH_TELEMETRY_DISABLED: "1",
+      DSH_HOME: paths.dshHome,
+      OCTO_RUNTIME_TOKEN: token,
+    },
+  })
+
+  const handshake = await new Promise((resolve, reject) => {
+    let stderr = ""
+    const timer = setTimeout(() => reject(new Error(`no handshake within 90s\n${stderr.slice(-2000)}`)), 90_000)
+    child.stderr.setEncoding("utf8")
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk
+      const line = stderr.split("\n").find((entry) => entry.startsWith(HANDSHAKE_PREFIX))
+      if (!line) return
+      clearTimeout(timer)
+      resolve(JSON.parse(line.slice(HANDSHAKE_PREFIX.length)))
+    })
+    child.on("exit", (code) => {
+      clearTimeout(timer)
+      reject(new Error(`dsh exited before handshake (code=${code})\n${stderr.slice(-2000)}`))
+    })
+  })
+
+  const headers = { authorization: `Bearer ${handshake.token}` }
+  const health = await (await fetch(`${handshake.url}/health`, { headers })).json()
+  const sessions = await (await fetch(`${handshake.url}/session/list`, { headers })).json()
+  const unauthorized = await fetch(`${handshake.url}/health`)
+
+  result.dshPid = child.pid
+  result.controlPlane = handshake.url
+  result.health = health
+  result.sessionItems = Array.isArray(sessions.items) ? sessions.items.length : -1
+  result.rejectsMissingToken = unauthorized.status === 401
+  result.ok = health.ok === true && result.sessionItems >= 0 && result.rejectsMissingToken
+
+  child.kill("SIGTERM")
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  if (child.exitCode === null) child.kill("SIGKILL")
+
+  console.log("ELECTRON_SMOKE " + JSON.stringify(result))
+  app.exit(result.ok ? 0 : 1)
+}
+
+app.whenReady().then(() =>
+  main().catch((error) => {
+    console.log("ELECTRON_SMOKE " + JSON.stringify({ ok: false, error: String(error?.message ?? error) }))
+    app.exit(1)
+  }),
+)

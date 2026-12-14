@@ -77,6 +77,7 @@
 | 其他包 | `~/dsh-spikes/phase9b/other.sh` | core 207/2、core-studio 42/0、ui 32/0、app 328/0、app-voice 14/0、app-studio 315/0、desktop 212/0（与基线一致） |
 | 性能 | `~/dsh-spikes/phase9b/perf.sh`（5 次冷启动，空闲机器复测） | 冷启动中位数 **5759 ms**（基线 5531）；ready RSS 494 MB（基线 468）；操作后 1083 MB（基线中位 939 / 最大 1209）→ 无显著退化，记为观察项 |
 | typecheck | 各包 `bun typecheck` | 通过 |
+| Electron 主进程冒烟 | `packages/desktop`：`OCTO_DSH_BIN=… OCTO_REPO=… ./node_modules/.bin/electron scripts/electron-runtime-smoke.cjs` | **3/3 `ok: true`**（Electron 42.0.0 父进程 + 真实 Node 24.19.0 子进程，缺 token → 401） |
 | 生成 SDK | `packages/sdk/js/script/build.ts` | 已提交 `7c7678229`；两次生成一致 |
 
 ### 9.2 环境异常（非本分支回归，已复核）
@@ -86,7 +87,7 @@
 
 ### 9.3 仍未执行（发布前必须执行或由产品显式接受）
 
-- Electron E2E（本机无桌面运行条件）
+- renderer/UI 级 Electron E2E（主进程冒烟已通过，见 §9.1 与 `packages/desktop/scripts/electron-runtime-smoke.cjs`）
 - 压力测试 / 8 小时稳定性
 - 故障注入清单
 - 含 provider 的 benchmark（TTFT / token 吞吐 / 工具延迟）
