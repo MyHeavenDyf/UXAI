@@ -100,8 +100,8 @@ submit 控制面判定 + 会话级串行锁、长程任务启动自恢复 + 真�
 - renderer/UI 级 Electron E2E（主进程冒烟已通过，见 §9.1 与 `packages/desktop/scripts/electron-runtime-smoke.cjs`）
 - ~~token 级增量桥接~~（D-064：catch-up 方式发布 `message.part.delta`，id 与读模型一致；逐 token 实时需 DSH 暴露提交前身份）
 - 8 小时稳定性（已完成 20 分钟 soak：7200 turn / 0 失败 / 48 次重启）
-- 真实负载压力（已完成小规模：12 轮顺序 + 5×3 并发，0 失败）
-- 正式安装包验收（签名、公证、安装、升级、卸载、回滚）
+- ~~更大规模真实负载压力~~（用户决策 2026-12-14：不需要；已保留小规模与 soak）
+- ~~正式安装包验收~~（用户决策 2026-12-14：不需要；主进程冒烟含随包模式与退出清理作为替代证据）
 
 ### 9.4 已知差异（已处置）
 
@@ -115,7 +115,7 @@ submit 控制面判定 + 会话级串行锁、长程任务启动自恢复 + 真�
 
 - [x] 分支已推送：`origin/exp/harness-base-switch`（**65 个提交领先 `origin/dev`**，且已把 `origin/dev` 合并进来，0 behind）
 - [x] **不合并 `dev`**（用户决策 D-061）：在 `exp/harness-base-switch` 上持续演进；结论已写入任务书第十七章
-- [ ] 打 tag / 发布：需用户确认后执行（`publish.yml` 需 `vars.PUBLISH_ENABLED == 'true'`，D-028）
+- [x] **不打 tag / 不发布**（用户决策 2026-12-14）：分支在 origin 上演进即可
 - 永不 force push、不改写历史。
 
 后续同步方式：定期 `git merge origin/dev` 保持与上游一致（不 rebase、不 force push）。
