@@ -1,6 +1,6 @@
 # ADR：集成形态
 
-**状态：** 待决策（阶段 1 / S1）
+**状态：** 已定（D-007，阶段 1 自主确认 2026-12-12）；实现与验收见 `ARCHITECTURE.md`、`FINAL_ACCEPTANCE.md`
 **决策编号：** D-007
 
 ## 背景
@@ -95,4 +95,9 @@ DSH 规定受支持的 Node 应用只能通过命名 profile 启动，进程内�
 | 4. 模型生态无法在可接受成本内适配 | **不成立**（S3 实测） | 假适配器以鸭子类型注册成功并跑通完整 turn（文本 + usage + `turn/end{completed}`）与工具路径（`tool/call` / `tool/result`）；`LlmAdapter` + `ctx.llm.registerAdapter` 是官方扩展点，无需 fork。详见 `SPIKES.md`「S3 结论」与 D-009 |
 | 5. 许可、供应链或安全要求无法满足 | **暂不成立（待阶段 6 复核）** | `native/system` 为 BSD-3-Clause；遥测默认外发需 `DSH_TELEMETRY_DISABLED`（R-12）；沙箱 win32 仅 partial（R-15） |
 
-**阶段 1 出口结论：** 待 S2–S6 完成后填写（通过 / 降级继续 / 终止），并完成**自主评审**（日期、依据、遗留风险）。
+**阶段 1 出口结论：通过（降级继续）**。
+
+- 形态：方案 B（D-007）；控制面由自建 `octo-runtime` 插件暴露（SDK 协议面保持 8 个方法不变）。
+- S2 持久化/回滚、S3 模型适配、S4 工具/MCP、S5 打包、S6 取消均有实跑结论（`SPIKES.md`）；降级项（删除、冷 session 取消、MCP OAuth、动态工具注册）已在 D-007 声明。
+- No-Go 判据 1 的三项硬约束按 D-011（独立 Node 24 子进程 + 预装 profile）与用户范围收窄（仅 macOS x64，R-33）处置；判据 2–4 实测不成立，判据 5 在阶段 6 复核通过（`SECURITY_REVIEW.md`）。
+- 自主评审：2026-12-12（阶段 1）；遗留风险见 `RISK_REGISTER.md`。

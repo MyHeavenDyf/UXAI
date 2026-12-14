@@ -1,6 +1,6 @@
 # 架构
 
-**状态：** 骨架，阶段 0（现状）与阶段 2（目标）填充。
+**状态：** 已完成（阶段 0 现状 + 阶段 2 目标）；实际落地以代码与 `FINAL_ACCEPTANCE.md` 为准。
 
 ## 1. 现状架构（阶段 0 填充）
 
@@ -229,7 +229,7 @@ Cordis Runtime：Agent Loop / Session / LLM / Tools / Compaction / Subagents / S
 - 事件事实来源唯一：DSH Session Event Log；v1/v2 消息模型进入废弃路径。
 - 附件二进制不入事件日志；事件中只存资产 ID 与引用。
 
-### 2.3 进程与目录布局（阶段 1/S5 结论后填充）
+### 2.3 进程与目录布局（已定：独立 Node 24 子进程 + 预装 profile，D-011）
 
 - DSH 运行方式：（待定）
 - `dshHome` 位置与隔离策略：（待定）
@@ -240,7 +240,10 @@ Cordis Runtime：Agent Loop / Session / LLM / Tools / Compaction / Subagents / S
 
 见任务书 5.4；落地后在此记录每个插件的职责、依赖服务、暴露事件、配置项。
 
-## 4. 待补充
+## 4. 落地差异与待补充
+
+- 打包：`.app` 内 `Contents/Resources/{dsh,node,runtime-plugins,runtime-manifest.json}`（D-092）。
+- 每 Workspace 一个 DSH runtime（LRU/空闲回收，D-069/D-075）；Studio 仍走 in-tree（用户决定）。
 
 - [x] 现状架构图与模块依赖图（§1.1 分层图 + §1.5 依赖图，脚本 `~/dsh-spikes/baseline/depgraph.mjs`）
 - [ ] 目标架构图（含进程边界与数据流）
