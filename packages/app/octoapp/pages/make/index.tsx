@@ -18,6 +18,7 @@ import {
   uploadArtifactFile,
   type ArtifactFile,
   type ArtifactFileKind,
+  type ArtifactFiles,
 } from "./utils/artifact-file-api"
 import type { Message, Session, SessionStatus, UserMessage } from "@opencode-ai/sdk/v2/client"
 import type { FilePartInput, TextPartInput } from "@opencode-ai/sdk/v2/client"
@@ -2002,20 +2003,24 @@ const sessionMessagesLoaded = createMemo(() => {
       try {
         if (scope) {
           const gen = await fetchArtifactList(url, directory ?? "", "", "generated", undefined, true, scope)
-          return { generated: gen.files.filter(f => !f.isFolder), uploaded: [] }
+          return { generated: gen.files.filter(f => !f.isFolder), uploaded: [], truncated: gen.truncated === true }
         }
         const [gen, upl] = await Promise.all([
           fetchArtifactList(url, directory ?? "", sessionId ?? "", "generated", undefined, true),
           fetchArtifactList(url, directory ?? "", sessionId ?? "", "uploaded", undefined, true),
         ])
-        return { generated: gen.files.filter(f => !f.isFolder), uploaded: upl.files.filter(f => !f.isFolder) }
+        return {
+          generated: gen.files.filter(f => !f.isFolder),
+          uploaded: upl.files.filter(f => !f.isFolder),
+          truncated: gen.truncated === true || upl.truncated === true,
+        }
       } catch {
         return null
       }
     },
   )
 
-  const [artifactFilesMirror, setArtifactFilesMirror] = createSignal<{ generated: ArtifactFile[]; uploaded: ArtifactFile[] } | null>(null)
+  const [artifactFilesMirror, setArtifactFilesMirror] = createSignal<ArtifactFiles | null>(null)
   createEffect(on(artifactFiles, (v) => setArtifactFilesMirror(v ?? null), { defer: true }))
 
   const mentionFiles = createMemo(() => {

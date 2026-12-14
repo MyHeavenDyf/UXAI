@@ -260,6 +260,28 @@ describe("session HttpApi", () => {
     })),
   )
 
+  it.live("returns truncated=true for project recursive lists past the depth limit through both backends",
+    withTmp({ git: true, config: { formatter: false, lsp: false } }, (tmp) => Effect.gen(function* () {
+      yield* Effect.promise(() => Bun.write(path.join(tmp.path, "root.txt"), "root"))
+      const deepDir = path.join(tmp.path, ...Array.from({ length: 30 }, (_, i) => `d${i}`))
+      yield* Effect.promise(() => mkdir(deepDir, { recursive: true }))
+      yield* Effect.promise(() => Bun.write(path.join(deepDir, "deep.txt"), "deep"))
+
+      const headers = { "x-opencode-directory": tmp.path, "content-type": "application/json" }
+      for (const experimental of [true, false]) {
+        const listed = yield* requestWithBackend(experimental, "/artifact/list?scope=project&category=generated&recursive=true", { headers })
+        expect(listed.status).toBe(200)
+        const body = Schema.decodeUnknownSync(Schema.Struct({
+          files: Schema.Array(Schema.Struct({ relativePath: Schema.String })),
+          truncated: Schema.optional(Schema.Boolean),
+        }))(yield* json(listed))
+        expect(body.truncated).toBe(true)
+        expect(body.files.some((file) => file.relativePath === "root.txt")).toBe(true)
+        expect(body.files.some((file) => file.relativePath.endsWith("deep.txt"))).toBe(false)
+      }
+    })),
+  )
+
   it.live("exports shared workspace files only when requested through both backends",
     withTmp({ git: true, config: { formatter: false, lsp: false } }, (tmp) => Effect.gen(function* () {
       const session = yield* createSession(tmp.path, { title: "Shared files" })

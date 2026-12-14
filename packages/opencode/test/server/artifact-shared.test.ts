@@ -86,7 +86,27 @@ describe("collectArtifactFiles", () => {
       expect(stats.fileCount).toBe(2)
       expect(stats.statCount).toBeGreaterThanOrEqual(2)
       expect(stats.directoryCount).toBeGreaterThanOrEqual(1)
+      expect(stats.errorCount).toBe(0)
       expect(stats.truncated).toBe(false)
+    }),
+  )
+
+  it(
+    "超过目录数量上限时返回 truncated=true",
+    Effect.gen(function* () {
+      const fs = yield* AppFileSystem.Service
+      const tmp = yield* fs.makeTempDirectoryScoped()
+
+      yield* fs.ensureDir(path.join(tmp, "a"))
+      yield* fs.ensureDir(path.join(tmp, "b"))
+      yield* fs.writeFileString(path.join(tmp, "a", "a.txt"), "a")
+      yield* fs.writeFileString(path.join(tmp, "b", "b.txt"), "b")
+
+      const files: ArtifactFileInfo[] = []
+      const stats = yield* collectProjectArtifactFiles(fs, tmp, "", "", files, { maxDirs: 1 })
+
+      expect(stats.truncated).toBe(true)
+      expect(stats.directoryCount).toBe(1)
     }),
   )
 

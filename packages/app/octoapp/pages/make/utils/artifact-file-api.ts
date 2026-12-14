@@ -32,7 +32,14 @@ export interface ArtifactFile {
 
 export interface ArtifactListResponse {
   files: ArtifactFile[]
-  // 递归扫描达到文件数量/深度上限时为 true,表示结果不完整。
+  // 递归扫描达到文件数量/目录数量/深度上限或目录不可读时为 true,表示结果不完整。
+  truncated?: boolean
+}
+
+// 传给 @ 搜索等 UI 的合并文件视图。truncated 用于提示用户结果可能不完整。
+export type ArtifactFiles = {
+  generated: ArtifactFile[]
+  uploaded: ArtifactFile[]
   truncated?: boolean
 }
 
