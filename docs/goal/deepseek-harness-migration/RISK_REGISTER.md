@@ -81,7 +81,7 @@
 
 | R-55 | **历史读取仍全量扫描（第五轮 P1-02）**：`getRuntimeSessionMessages` 使用 `control.events(sessionId, 0, 100_000)`；分页在读取全量后排序切片；超过 10 万事件的会话会截断 | 中 | 超长会话历史不完整/读取变慢 | DSH 控制面已支持 `fromSeq/limit`，读模型应按游标分页（保留投影 last_seq 作为游标），并补 100k+ 事件测试；消息视图与分页 API 共用同一实现 | 底座集成 | 开放（2026-12-14） |
 
-| R-56 | **8 小时 soak 的峰值 RSS 明显高于短时基线**：480 分钟 / 74,049 turn / 0 失败 / 493 次重启，峰值 RSS **1,306,520 KB ≈ 1.25 GB**（20 分钟 soak 为 491 MB）；每次重启仍逐次抬高峰值，说明存在跨重启仍累积的宿主侧内存（桥/投影/缓存）或 stub 日志缓冲 | 中 | 长时间运行后桌面端内存占用上升 | 用 heap snapshot/分配追踪定位宿主侧累积（投影缓存、fetch-debug、桥队列）；把「峰值 RSS」纳入发布门禁；soak 关闭 fetch-debug 输出 | 底座集成/性能 | 开放（2026-12-14） |
+| R-56 | **长时间运行的内存增长（复测中）**：旧树 480 分钟 / 74,049 turn / 0 失败 / 493 重启，`ps` 峰值 RSS 1.25 GB。当前 r3（HEAD 运行时代码，ERROR 级日志）前 22 分钟：宿主 bun `ps` RSS 1.07 GB、DSH 子进程 0.47 GB；但 `vmmap --summary` 的**物理占用**只有宿主 363 MB（峰值 538 MB）、DSH 325 MB（峰值 382 MB）——`ps` RSS 把 JavaScriptCore gigacage / JIT / mmap 文件计入，约 2× 高估。进程处于健康状态；已加 5 分钟一次的物理占用采样（`/tmp/soak8h-r3-footprint.tsv`）确认 8h 是否平台化 | 中 | 若物理占用随时间持续上升则长时运行内存风险成立；若平台化则应把门禁指标从 RSS 改为 footprint | 待 r3 结束后按 footprint 曲线定稿；若上升，后续用 heap snapshot 定位宿主侧累积（投影缓存、桥队列） | 底座集成/性能 | 复测中（2026-12-14，r3） |
 
 | R-57 | ~~Electron UI E2E 的模型选择无法自动化~~ | 中 | — | — | 产品接入/E2E | **已关闭（D-086，2026-12-14）**：根因是测试把 provider 只写入项目配置，而 renderer 的模型选择器读取全局 provider；provider 改到隔离的全局 `opencode.json` + 预置会话模型选择后，打包资源路径 + 真实 provider 的 UI E2E **12/12 PASS**（composer 可用、真实回答渲染、不重复、刷新保留） |
 

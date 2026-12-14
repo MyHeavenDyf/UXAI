@@ -17,7 +17,7 @@
 
 **风险/限制**：
 1. R-53：顶层交互会话的工具集取 profile 默认 preset；**委派 preset 的 persona + 整工具策略已对齐**（D-091）。已按用户要求**显式签收**（D-093）：上游 `dsh-sdk-protocol` 的 client→server 只有 8 个方法，`session/prompt` 参数仅 `{sessionId, contentBlocks}`，无 preset/创建方法；解除条件为 DSH 暴露会话创建时 preset。
-2. R-56：8 小时 soak 复测在 HEAD `c26fd4ca0` 上重新启动（21:03 UTC 开始，`/tmp/soak8h-r3.log` + `/tmp/soak8h-r3-rss.tsv` 每分钟采样）；结果需在运行结束后回填（约 8 小时）。
+2. R-56：8 小时 soak 复测在 HEAD `c26fd4ca0`（运行时代码同当前 HEAD）上运行，`/tmp/soak8h-r3.log` + 每分钟 RSS + 每 5 分钟 `vmmap` 物理占用采样；早期数据显示 `ps` RSS 约 2× 高估（宿主 footprint 363 MB vs RSS 1.07 GB），最终以 footprint 曲线判定。
 3. R-33 / R-38 / R-48：用户已接受的范围（仅 x64、体积、压缩摘要差异）。
 
 ## 2. 需求与决策落实
@@ -88,7 +88,11 @@ SUMMARY {"passed":12,"total":12}
 - **复测（与当前 HEAD 运行时代码一致）**：2026-12-14 23:03 CST / 15:03Z 启动，`--soak-minutes 480`，stub provider；`git diff c26fd4ca0..HEAD -- packages/opencode/src packages/desktop/src packages/octo-*` 为空，即 soak 运行的运行时代码与当前 HEAD 完全相同。
 - **fetch-debug 已抑制**：`measure-runtime.ts` 将 `Log` 级别设为 `ERROR`；启动后 16 分钟日志仍只有 3.5 KB（旧实现 8h 产生 76 GB）。
 - 预计结束：**2026-12-14T23:03Z（2026-12-15 07:03 CST）**。
-- 采样：`/tmp/sample-soak-rss-v2.sh` 每分钟记录 DSH 子进程与宿主 bun 进程 RSS → `/tmp/soak8h-r3-rss.tsv`；截至 15:18Z（17 样本）：DSH 431–479 MB，宿主约 1.06 GB。
+- 采样：
+  - RSS：`/tmp/sample-soak-rss-v2.sh` 每分钟记录 DSH 子进程与宿主 bun 的 `ps` RSS → `/tmp/soak8h-r3-rss.tsv`。
+  - 物理占用：`/tmp/sample-soak-footprint.sh` 每 5 分钟记录 `vmmap --summary` 的 physical footprint → `/tmp/soak8h-r3-footprint.tsv`。
+- 首轮数据（t≈22min）表明 `ps` RSS 约 2× 高估内存：宿主 RSS 1.07 GB 但**物理占用 363 MB**（峰值 538 MB）；DSH 子进程 RSS 470 MB 但**物理占用 325 MB**（峰值 382 MB）。RSS 差额来自 JavaScriptCore gigacage（约 233 MB）、JIT 代码与 mmap 文件。
+- 因此 R-56 的最终判定以 **physical footprint 曲线**为准（`ps` RSS 仅作参考），8h 结束后回填并关闭/降级。
 - 自动收集与存活保障：`/tmp/supervise-soak-r3.sh` 监视 soak，异常提前退出时最多重启 2 次（仍为 480 分钟），完成/失败后写出 `~/dsh-spikes/soak8h-r3-summary.txt`（`SOAK` 行 + DSH/宿主 RSS 首末/均值/峰值 + 日志大小），用于回填本节。
 - 历史参考：
   - 旧树 8h：74,049 turn / 0 失败 / 493 重启 / 峰值 1.25 GB。

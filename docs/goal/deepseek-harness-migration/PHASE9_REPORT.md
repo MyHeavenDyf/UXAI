@@ -308,7 +308,7 @@ SOAK {"minutes":480,"turns":74049,"failures":0,"restarts":493,"peakRssKb":130652
 | P1-07 Persona ≠ Preset | **已签收（R-53/D-093）** | 委派 preset 的 persona + 整工具策略已对齐（D-091）；顶层会话因 SDK 无创建时 preset 参数而取 profile 默认，按用户要求显式签收 |
 | P1-08 Node 软链 / 重复打包 | **已整改**（D-081） | `realpathSync`；asar 排除；`extraResources` 单一来源 |
 | P1-09 当前 HEAD 回归 | **已完成** | 见 13.3 |
-| P1-10 8h RSS | **未复测**（R-56） | 已登记；需关闭 fetch-debug 后复测 |
+| P1-10 8h RSS | **复测中**（R-56） | fetch-debug 已抑制；早期数据：`ps` RSS 约 2× 高估，宿主物理占用 363 MB / DSH 325 MB；以 5 分钟 footprint 采样判定 8h 是否平台化 |
 
 ### 13.3 当前 HEAD 回归（第六轮）
 
