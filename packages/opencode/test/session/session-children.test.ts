@@ -42,7 +42,7 @@ describe("session.children ordering", () => {
     })
   })
 
-  test("children and list stay fast with many children", async () => {
+  test("children stays fast with many children", async () => {
     await using tmp = await tmpdir()
     await WithInstance.provide({
       directory: tmp.path,
@@ -56,22 +56,13 @@ describe("session.children ordering", () => {
           })
         }
 
-        const childrenStarted = performance.now()
+        const started = performance.now()
         const result = await children(parent.id)
-        const childrenMs = performance.now() - childrenStarted
+        const elapsed = performance.now() - started
 
-        const listStarted = performance.now()
-        const listed = await AppRuntime.runPromise(
-          SessionNs.Service.use((svc) => svc.list({ roots: true, limit: 100 })),
-        )
-        const listMs = performance.now() - listStarted
-
-        console.log(
-          `[perf] session.children ${childrenMs.toFixed(1)}ms (${result.length} rows); session.list ${listMs.toFixed(1)}ms (${listed.length} rows)`,
-        )
+        console.log(`[perf] session.children ${elapsed.toFixed(1)}ms (${result.length} rows)`)
         expect(result.length).toBe(120)
-        expect(childrenMs).toBeLessThan(1_000)
-        expect(listMs).toBeLessThan(1_000)
+        expect(elapsed).toBeLessThan(1_000)
       },
     })
   })

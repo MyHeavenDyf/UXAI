@@ -8,6 +8,7 @@ import { Snapshot } from "@/snapshot"
 import { SyncEvent } from "../sync"
 import { Database } from "@/storage/db"
 import { NotFoundError } from "@/storage/storage"
+import { elapsedMs, PerfPrefix, perfDebug } from "@/util/perf"
 import { and } from "drizzle-orm"
 import { desc } from "drizzle-orm"
 import { eq } from "drizzle-orm"
@@ -1093,7 +1094,9 @@ export function toModelMessages(
   return Effect.runPromise(toModelMessagesEffect(input, model, options).pipe(Effect.provide(EffectLogger.layer)))
 }
 
-export function page(input: { sessionID: SessionID; limit: number; before?: string }) {
+export function page(input: { sessionID: SessionID; limit: number; before?: string; traceId?: string }) {
+  const traceId = input.traceId ?? "-"
+  const dbStarted = performance.now()
   const before = input.before ? cursor.decode(input.before) : undefined
   const where = before
     ? and(eq(MessageTable.session_id, input.sessionID), older(before))
@@ -1118,9 +1121,22 @@ export function page(input: { sessionID: SessionID; limit: number; before?: stri
     }
   }
 
+  perfDebug(PerfPrefix.message, "db.complete", {
+    traceId,
+    durationMs: elapsedMs(dbStarted),
+    rows: rows.length,
+    limit: input.limit,
+  })
   const more = rows.length > input.limit
   const slice = more ? rows.slice(0, input.limit) : rows
+  const hydrateStarted = performance.now()
   const items = hydrate(slice)
+  perfDebug(PerfPrefix.message, "hydrate.complete", {
+    traceId,
+    durationMs: elapsedMs(hydrateStarted),
+    items: items.length,
+    parts: items.reduce((count, item) => count + item.parts.length, 0),
+  })
   items.reverse()
   const tail = slice.at(-1)
   return {

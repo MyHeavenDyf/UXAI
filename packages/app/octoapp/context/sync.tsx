@@ -16,6 +16,7 @@ import type { Message, Part, Session } from "@opencode-ai/sdk/v2/client"
 import { SESSION_CACHE_LIMIT, dropSessionCaches, pickSessionCacheEvictions } from "./global-sync/session-cache"
 import { diffs as list, message as clean } from "@/utils/diffs"
 import { createSessionMetaLoader } from "./global-sync/session-meta"
+import { createPerfLogger, newPerfTraceId, PERF_PREFIX, PERF_TRACE_HEADER } from "@/utils/perf-log"
 
 const SKIP_PARTS = new Set(["patch", "step-start", "step-finish"])
 
@@ -198,6 +199,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
     const globalSync = useGlobalSync()
     const globalSDK = useGlobalSDK()
     const sdk = useSDK()
+    const perf = createPerfLogger(sdk.client, sdk.directory)
 
     type Child = ReturnType<(typeof globalSync)["child"]>
     type Setter = Child[1]
@@ -371,13 +373,34 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       limit: number
       before?: string
     }) => {
+      const traceId = newPerfTraceId()
+      const startedAt = performance.now()
+      perf.debug(PERF_PREFIX.message, "request.start", {
+        traceId,
+        sessionID: input.sessionID,
+        limit: input.limit,
+        hasBefore: !!input.before,
+        trigger: input.before ? "history" : "session-open",
+      })
       const messages = await retry(() =>
-        input.client.session.messages({ sessionID: input.sessionID, limit: input.limit, before: input.before }),
+        input.client.session.messages(
+          { sessionID: input.sessionID, limit: input.limit, before: input.before },
+          { headers: { [PERF_TRACE_HEADER]: traceId } },
+        ),
       )
       const items = (messages.data ?? []).filter((x) => !!x?.info?.id)
       const session = items.map((x) => clean(x.info)).sort((a, b) => cmp(a.id, b.id))
       const part = items.map((message) => ({ id: message.info.id, part: sortParts(message.parts) }))
       const cursor = messages.response.headers.get("x-next-cursor") ?? undefined
+      const totalMs = Math.round((performance.now() - startedAt) * 10) / 10
+      perf.info(PERF_PREFIX.message, "request.complete", {
+        traceId,
+        status: messages.response.status,
+        totalDurationMs: totalMs,
+        resultCount: items.length,
+        hasMore: !!cursor,
+      })
+      if (totalMs > 2000) perf.warn(PERF_PREFIX.slow, "message.request", { traceId, totalMs, resultCount: items.length })
       return {
         session,
         part,
@@ -398,7 +421,14 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       mode?: "replace" | "prepend"
     }) => {
       const key = keyFor(input.directory, input.sessionID)
-      if (meta.loading[key]) return
+      if (meta.loading[key]) {
+        perf.debug(PERF_PREFIX.dedup, "message.loading", {
+          directory: input.directory,
+          sessionID: input.sessionID,
+          hasBefore: !!input.before,
+        })
+        return
+      }
 
       setMeta("loading", key, true)
       await fetchMessages(input)
@@ -714,14 +744,33 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
           const directory = sdk.directory
           const client = sdk.client
           const [store, setStore] = globalSync.child(directory)
-          setStore("limit", (x) => x + count)
-          await client.session.list().then((x) => {
-            const sessions = (x.data ?? [])
-              .filter((s) => !!s?.id)
-              .sort((a, b) => cmp(a.id, b.id))
-              .slice(0, store.limit)
-            setStore("session", reconcile(sessions, { key: "id" }))
+          const traceId = newPerfTraceId()
+          const startedAt = performance.now()
+          perf.debug(PERF_PREFIX.session, "request.start", {
+            traceId,
+            directory,
+            trigger: "session-more",
+            count,
           })
+          setStore("limit", (x) => x + count)
+          await client.session
+            .list(undefined, { headers: { [PERF_TRACE_HEADER]: traceId } })
+            .then((x) => {
+              const sessions = (x.data ?? [])
+                .filter((s) => !!s?.id)
+                .sort((a, b) => cmp(a.id, b.id))
+                .slice(0, store.limit)
+              setStore("session", reconcile(sessions, { key: "id" }))
+              const totalMs = Math.round((performance.now() - startedAt) * 10) / 10
+              perf.info(PERF_PREFIX.session, "request.complete", {
+                traceId,
+                directory,
+                status: x.response.status,
+                totalDurationMs: totalMs,
+                resultCount: sessions.length,
+              })
+              if (totalMs > 500) perf.warn(PERF_PREFIX.slow, "session.request", { traceId, totalMs })
+            })
         },
         more: createMemo(() => current()[0].session.length >= current()[0].limit),
         archive: async (sessionID: string) => {

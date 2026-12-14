@@ -19,6 +19,28 @@ export type RestorableChildren = {
   pattern?: RestorableChildSession
 }
 
+export type ChildRestoreDecision =
+  | { action: "keep" }
+  | { action: "activate"; id: string }
+  | { action: "ended"; id?: string }
+  | { action: "clear" }
+
+export function decideCachedChildRestore(input: {
+  cachedID: string | null
+  activeID: string | null
+  latest?: { id: string }
+  ended: boolean
+}): ChildRestoreDecision {
+  const { cachedID, activeID, latest, ended } = input
+  // 当前活跃的是用户新建/已切换的另一条子会话，不要用缓存校验结果覆盖它。
+  if (activeID && activeID !== cachedID) return { action: "keep" }
+  if (latest) {
+    if (cachedID === latest.id) return { action: "keep" }
+    return ended ? { action: "ended", id: latest.id } : { action: "activate", id: latest.id }
+  }
+  return cachedID ? { action: "clear" } : { action: "keep" }
+}
+
 type ChildrenResponse = { data?: RestorableChildSession[] } | RestorableChildSession[]
 
 export function selectRestorableChildren(
@@ -52,7 +74,11 @@ export type RestoreChildSessionsOptions = {
   loaded: Set<string>
   onDiscovered?: (child: RestorableChildSession) => void
   concurrency?: number
+  retries?: number
+  retryDelayMs?: number
 }
+
+const wait = (ms: number) => (ms > 0 ? new Promise<void>((resolve) => setTimeout(resolve, ms)) : Promise.resolve())
 
 async function syncChildren(pending: RestorableChildSession[], options: RestoreChildSessionsOptions) {
   const failed = new Set<string>()
@@ -84,11 +110,26 @@ async function syncChildren(pending: RestorableChildSession[], options: RestoreC
   return failed
 }
 
+async function fetchWithRetry(options: RestoreChildSessionsOptions) {
+  const retries = options.retries ?? 2
+  let attempt = 0
+  while (true) {
+    if (!options.isCurrent()) return null
+    try {
+      return await options.fetchChildren(options.sessionID)
+    } catch (error) {
+      if (attempt >= retries) throw error
+      attempt++
+      await wait((options.retryDelayMs ?? 300) * attempt)
+    }
+  }
+}
+
 export async function restoreChildSessions(
   options: RestoreChildSessionsOptions,
 ): Promise<RestorableChildren | null> {
   if (!options.isCurrent()) return null
-  const response = await options.fetchChildren(options.sessionID)
+  const response = await fetchWithRetry(options)
   if (!response || !options.isCurrent()) return null
   const children = Array.isArray(response) ? response : response.data
   const selected = selectRestorableChildren(options.sessionID, children)

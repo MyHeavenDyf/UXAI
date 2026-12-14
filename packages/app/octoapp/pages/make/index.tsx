@@ -72,7 +72,12 @@ import { useProjectDir } from "@/hooks/use-project-dir"
 import { useWorkspaceKind } from "@/hooks/use-workspace-kind"
 import { useProjectSelection } from "@/hooks/use-project-selection"
 import { sessionTitle } from "@/utils/session-title"
-import { createChildSessionRestorer, VISIBLE_CHILD_AGENTS, type RestorableChildSession } from "@/utils/child-session-restore"
+import {
+  createChildSessionRestorer,
+  decideCachedChildRestore,
+  VISIBLE_CHILD_AGENTS,
+  type RestorableChildSession,
+} from "@/utils/child-session-restore"
 import { pickNextSession, sessionErrorMessage, sortedActiveSessions } from "@/utils/session-delete"
 import { useSessionDelete } from "@/hooks/use-session-delete"
 import { useSessionPin, peekRecentPositionBeforePin, orderRecentIds, recentAnchor, reinsertRecent } from "@/hooks/use-session-pin"
@@ -3730,7 +3735,7 @@ const sessionMessagesLoaded = createMemo(() => {
           // 检查是否已被用户退出（持久化标记）
           const isEnded = !!localStorage.getItem(PLAN_ENDED_LOCALSTORAGE_PREFIX + newSid)
           if (isEnded) {
-            // 已退出：只保留历史记录，不恢复为活跃状态
+            // 已退出：只保留历史记录，不恢复为活跃状态；但不能阻止后续统一子 Session 恢复。
             if (!loadedChildSessions.has(planSid)) {
               loadedChildSessions.add(planSid)
               setChildSessionIDs((prev) => { const next = new Set(prev); next.add(planSid); return next })
@@ -3738,9 +3743,9 @@ const sessionMessagesLoaded = createMemo(() => {
             }
             setPlanEndedForSession(newSid)
             setPlanEndedMap(prev => ({ ...prev, [newSid!]: true }))
-            return
           }
 
+          if (!isEnded) {
           if (!loadedChildSessions.has(planSid)) {
             loadedChildSessions.add(planSid)
             setChildSessionIDs((prev) => { const next = new Set(prev); next.add(planSid); return next })
@@ -3788,6 +3793,7 @@ const sessionMessagesLoaded = createMemo(() => {
             setHasChildPlanSession(true)
             setResultViewMode("plan")
             setPlanPhaseMap(prev => ({ ...prev, [newSid!]: hasDesignPlan ? "generate" : "strategy" }))
+          }
           }
         }
       }
@@ -3861,33 +3867,75 @@ const sessionMessagesLoaded = createMemo(() => {
           .then((restored) => {
             if (params.id !== capturedSid || !restored) return
 
-            if (!restoredPlanSid && restored.plan) {
-              const childId = restored.plan.id
-              // 检查是否已被用户确认结束（持久化标记），防止策略执行后切回时内容仍可交互
-              if (localStorage.getItem(PLAN_ENDED_LOCALSTORAGE_PREFIX + capturedSid)) {
-                setPlanEndedForSession(capturedSid)
-                setPlanEndedMap(prev => ({ ...prev, [capturedSid]: true }))
-              } else {
-                setActivePlanSessionId(childId)
-                setPlanParentSessionId(capturedSid)
-                setHasChildPlanSession(true)
-                setResultViewMode("plan")
-                setPlanPhaseMap(prev => ({ ...prev, [capturedSid]: "strategy" }))
+            // 缓存/同步扫描得到的 Plan/Pattern ID 必须经过当前子会话列表校验：
+            // 过期 ID 回退到最近更新的有效子会话；结束状态只禁止激活，不阻止历史同步。
+            const planDecision = decideCachedChildRestore({
+              cachedID: restoredPlanSid,
+              activeID: activePlanSessionId(),
+              latest: restored.plan,
+              ended: !!localStorage.getItem(PLAN_ENDED_LOCALSTORAGE_PREFIX + capturedSid),
+            })
+            if (planDecision.action === "activate") {
+              if (restoredPlanSid && activePlanSessionId() === restoredPlanSid) setActivePlanSessionId(null)
+              localStorage.setItem(PLAN_CHILD_LOCALSTORAGE_PREFIX + capturedSid, planDecision.id)
+              _planChildSessionCache[capturedSid] = planDecision.id
+              setPlanEndedForSession(null)
+              setPlanEndedMap(prev => ({ ...prev, [capturedSid]: false }))
+              setActivePlanSessionId(planDecision.id)
+              setPlanParentSessionId(capturedSid)
+              setHasChildPlanSession(true)
+              setResultViewMode("plan")
+              setPlanPhaseMap(prev => ({ ...prev, [capturedSid]: "strategy" }))
+            } else if (planDecision.action === "ended") {
+              if (restoredPlanSid && activePlanSessionId() === restoredPlanSid) setActivePlanSessionId(null)
+              if (planDecision.id) {
+                localStorage.setItem(PLAN_CHILD_LOCALSTORAGE_PREFIX + capturedSid, planDecision.id)
+                _planChildSessionCache[capturedSid] = planDecision.id
               }
+              setPlanEndedForSession(capturedSid)
+              setPlanEndedMap(prev => ({ ...prev, [capturedSid]: true }))
+            } else if (planDecision.action === "clear") {
+              if (activePlanSessionId() === restoredPlanSid) setActivePlanSessionId(null)
+              setPlanParentSessionId(null)
+              setHasChildPlanSession(false)
+              localStorage.removeItem(PLAN_CHILD_LOCALSTORAGE_PREFIX + capturedSid)
+              delete _planChildSessionCache[capturedSid]
+              if (resultViewMode() === "plan") setResultViewMode("files")
             }
 
-            // ict_pattern 子 session 异步恢复（跨重启 fallback）
-            if (!restoredPatternSubSid && restored.pattern && !activePatternSessionId()) {
-              const childId = restored.pattern.id
-              if (localStorage.getItem(PATTERN_SUB_ENDED_LS + capturedSid)) {
-                setPatternEnded(true)
-              } else {
-                lastEnrichedPatternMatchMsgId = null
-                lastEnrichedModuleListMsgId = null
-                setActivePatternSessionId(childId)
-                setPatternSubParentSessionId(capturedSid)
-                setPatternUserInput(localStorage.getItem(PATTERN_SUB_USER_INPUT_LS + capturedSid) ?? "")
+            const patternDecision = decideCachedChildRestore({
+              cachedID: restoredPatternSubSid,
+              activeID: activePatternSessionId(),
+              latest: restored.pattern,
+              ended: !!localStorage.getItem(PATTERN_SUB_ENDED_LS + capturedSid),
+            })
+            if (patternDecision.action === "activate") {
+              if (restoredPatternSubSid && activePatternSessionId() === restoredPatternSubSid) {
+                setActivePatternSessionId(null)
               }
+              localStorage.setItem(PATTERN_SUB_CHILD_LS + capturedSid, patternDecision.id)
+              _patternSubChildCache[capturedSid] = patternDecision.id
+              lastEnrichedPatternMatchMsgId = null
+              lastEnrichedModuleListMsgId = null
+              setActivePatternSessionId(patternDecision.id)
+              setPatternSubParentSessionId(capturedSid)
+              setPatternUserInput(localStorage.getItem(PATTERN_SUB_USER_INPUT_LS + capturedSid) ?? "")
+            } else if (patternDecision.action === "ended") {
+              if (restoredPatternSubSid && activePatternSessionId() === restoredPatternSubSid) {
+                setActivePatternSessionId(null)
+              }
+              if (patternDecision.id) {
+                localStorage.setItem(PATTERN_SUB_CHILD_LS + capturedSid, patternDecision.id)
+                _patternSubChildCache[capturedSid] = patternDecision.id
+              }
+              setPatternEnded(true)
+            } else if (patternDecision.action === "clear") {
+              if (activePatternSessionId() === restoredPatternSubSid) {
+                setActivePatternSessionId(null)
+                setPatternSubParentSessionId(null)
+              }
+              localStorage.removeItem(PATTERN_SUB_CHILD_LS + capturedSid)
+              delete _patternSubChildCache[capturedSid]
             }
           })
           .catch((error) => {

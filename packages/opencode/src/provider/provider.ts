@@ -31,7 +31,7 @@ import { BusEvent } from "@/bus/bus-event"
 import * as ProviderTransform from "./transform"
 import { ModelID, ProviderID } from "./schema"
 import { AuthError } from "@/session/message"
-import { modelRequestBody, modelsApiCatalog, modelsApiProviderUrl } from "@/plugin/model-headers"
+import { modelRequestBody, modelsApiCatalog, modelsApiProviderUrlCached } from "@/plugin/model-headers"
 
 const log = Log.create({ service: "provider" })
 const decodeModelsApiProvider = Schema.decodeUnknownOption(ModelsDev.Provider)
@@ -2085,7 +2085,7 @@ const layer: Layer.Layer<
 
         const configuredBaseURL =
           typeof options["baseURL"] === "string" && options["baseURL"] !== "" ? options["baseURL"] : undefined
-        remoteApi ??= provider.source === "remote" ? await modelsApiProviderUrl(model.providerID) : undefined
+        remoteApi ??= provider.source === "remote" ? modelsApiProviderUrlCached(model.providerID) : undefined
         const baseURL = iife(() => {
           let url = remoteApi ?? configuredBaseURL ?? model.api.url
           if (!url) return
@@ -2427,17 +2427,34 @@ const layer: Layer.Layer<
     }
 
     const getProvider = Effect.fn("Provider.getProvider")(function* (providerID: ProviderID) {
+      const current = yield* InstanceState.get(state)
+      if (current.providers[providerID]) {
+        // 本地已可用：只给远程刷新一个短暂的合流窗口，慢 API 不会长时间阻塞。
+        yield* Effect.promise(() => withGrace(refreshRemoteProviders(current)))
+        return yield* InstanceState.use(state, (s) => s.providers[providerID])
+      }
       yield* syncRemoteProviders()
       return yield* InstanceState.use(state, (s) => s.providers[providerID])
     })
 
     const getModel = Effect.fn("Provider.getModel")(function* (providerID: ProviderID, modelID: ModelID) {
+      const initial = yield* InstanceState.get(state)
+      const configured = initial.providers[providerID]?.source === "config"
+        ? initial.providers[providerID].models[modelID]
+        : undefined
+      if (configured) return configured
+
+      // 本地已有模型时优先解析；只给远程刷新一个短暂的合流窗口，慢 API 不会长时间阻塞。
+      const local = initial.providers[providerID]?.models[modelID]
+      if (local) {
+        yield* Effect.promise(() => withGrace(refreshRemoteProviders(initial)))
+        const refreshed = yield* InstanceState.get(state)
+        return refreshed.providers[providerID]?.models[modelID] ?? local
+      }
+
       yield* syncRemoteProviders()
       const s = yield* InstanceState.get(state)
       const provider = s.providers[providerID]
-      const configured = provider?.source === "config" ? provider.models[modelID] : undefined
-      if (configured) return configured
-
       const catalog = yield* Effect.promise(modelsApiCatalog)
       if (catalog) {
         const remote = Option.getOrUndefined(decodeModelsApiProvider(catalog[providerID]))
@@ -2463,8 +2480,8 @@ const layer: Layer.Layer<
         throw new ModelNotFoundError({ providerID, modelID, suggestions: matches.map((match) => match.target) })
       }
 
-      const local = provider?.models[modelID]
-      if (local) return local
+      const resolvedLocal = provider?.models[modelID]
+      if (resolvedLocal) return resolvedLocal
 
       if (!provider) {
         const available = Object.keys(s.providers)
@@ -2478,11 +2495,18 @@ const layer: Layer.Layer<
     })
 
     const getLanguage = Effect.fn("Provider.getLanguage")(function* (model: Model) {
-      yield* syncRemoteProviders()
+      const initial = yield* InstanceState.get(state)
+      // 本地已有 Provider 时只等一个短暂的远程合流窗口；缺失时才同步补齐。
+      if (initial.providers[model.providerID]) {
+        yield* Effect.promise(() => withGrace(refreshRemoteProviders(initial)))
+      } else {
+        yield* syncRemoteProviders()
+      }
       yield* syncRequiredApiKeys()
       const s = yield* InstanceState.get(state)
       const envs = yield* env.all()
       const provider = s.providers[model.providerID]
+      if (!provider) return yield* Effect.die(new Error(`Provider not found: ${model.providerID}`))
       if (provider.options.requires_api_key === true && provider.options.api_key_configured !== true) {
         return yield* Effect.die(new Error(`请先为提供商 ${provider.name} 配置 API Key`))
       }
@@ -2490,8 +2514,7 @@ const layer: Layer.Layer<
         typeof provider.options["baseURL"] === "string" && provider.options["baseURL"] !== ""
           ? provider.options["baseURL"]
           : undefined
-      const remoteApi =
-        provider.source === "remote" ? yield* Effect.promise(() => modelsApiProviderUrl(model.providerID)) : undefined
+      const remoteApi = provider.source === "remote" ? modelsApiProviderUrlCached(model.providerID) : undefined
       const key = `${model.providerID}/${model.id}/${remoteApi ?? configuredBaseURL ?? model.api.url}`
       if (s.models.has(key)) return s.models.get(key)!
 
@@ -2595,7 +2618,12 @@ const layer: Layer.Layer<
     })
 
     const getTitleModel = Effect.fn("Provider.getTitleModel")(function* (providerID: ProviderID, modelID: ModelID) {
-      yield* syncRemoteProviders()
+      const initial = yield* InstanceState.get(state)
+      if (initial.providers[providerID]) {
+        yield* Effect.promise(() => withGrace(refreshRemoteProviders(initial)))
+      } else {
+        yield* syncRemoteProviders()
+      }
       const s = yield* InstanceState.get(state)
       const provider = s.providers[providerID]
       const selected = resolveTitleModelID(provider, modelID)

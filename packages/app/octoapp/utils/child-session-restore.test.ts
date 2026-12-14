@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   createChildSessionRestorer,
+  decideCachedChildRestore,
   restoreChildSessions,
   selectRestorableChildren,
   type RestorableChildSession,
@@ -47,6 +48,45 @@ describe("selectRestorableChildren", () => {
     expect(selected.plan?.id).toBe("plan-new")
     expect(selected.pattern?.id).toBe("pattern-new")
     expect(selected.all.map((item) => item.id)).toEqual(["pattern-new", "plan-new", "plan-mid", "plan-old", "pattern-old"])
+  })
+})
+
+describe("decideCachedChildRestore", () => {
+  test("keeps the cached id when it matches the latest valid child", () => {
+    expect(decideCachedChildRestore({ cachedID: "plan", activeID: "plan", latest: { id: "plan" }, ended: false })).toEqual({
+      action: "keep",
+    })
+  })
+
+  test("activates the latest valid child when the cache is stale", () => {
+    expect(decideCachedChildRestore({ cachedID: "old", activeID: "old", latest: { id: "new" }, ended: false })).toEqual({
+      action: "activate",
+      id: "new",
+    })
+  })
+
+  test("marks ended instead of activating an ended latest child", () => {
+    expect(decideCachedChildRestore({ cachedID: "old", activeID: "old", latest: { id: "new" }, ended: true })).toEqual({
+      action: "ended",
+      id: "new",
+    })
+  })
+
+  test("clears a stale cache when no valid child exists", () => {
+    expect(decideCachedChildRestore({ cachedID: "old", activeID: "old", ended: false })).toEqual({ action: "clear" })
+  })
+
+  test("does not override a different active child", () => {
+    expect(decideCachedChildRestore({ cachedID: "old", activeID: "user-new", latest: { id: "new" }, ended: false })).toEqual({
+      action: "keep",
+    })
+  })
+
+  test("activates a freshly discovered child when there was no cache", () => {
+    expect(decideCachedChildRestore({ cachedID: null, activeID: null, latest: { id: "new" }, ended: false })).toEqual({
+      action: "activate",
+      id: "new",
+    })
   })
 })
 
@@ -164,23 +204,48 @@ describe("restoreChildSessions", () => {
     expect([...loaded]).toEqual([])
   })
 
-  test("propagates a failed fetch instead of treating it as no children", async () => {
+  test("retries a failed child fetch with bounded attempts", async () => {
+    let calls = 0
+    const result = await restoreChildSessions({
+      sessionID: "parent",
+      fetchChildren: async () => {
+        calls++
+        if (calls < 3) throw new Error("flaky")
+        return { data: [child({ id: "plan" })] }
+      },
+      syncSession: async () => {},
+      isCurrent: () => true,
+      loaded: new Set(),
+      retries: 2,
+      retryDelayMs: 1,
+    })
+
+    expect(calls).toBe(3)
+    expect(result?.plan?.id).toBe("plan")
+  })
+
+  test("propagates a failed fetch after retries instead of treating it as no children", async () => {
     const loaded = new Set<string>()
+    let calls = 0
     let failure: unknown
     try {
       await restoreChildSessions({
         sessionID: "parent",
         fetchChildren: async () => {
+          calls++
           throw new Error("network down")
         },
         syncSession: async () => {},
         isCurrent: () => true,
         loaded,
+        retries: 2,
+        retryDelayMs: 1,
       })
     } catch (error) {
       failure = error
     }
     expect(String(failure)).toContain("network down")
+    expect(calls).toBe(3)
     expect(loaded.size).toBe(0)
   })
 })

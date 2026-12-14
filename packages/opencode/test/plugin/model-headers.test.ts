@@ -150,6 +150,35 @@ describe("remote models catalog", () => {
     )
   })
 
+  test("a config switch prevents the old response from overwriting the new catalog", async () => {
+    const slow = Bun.serve({
+      port: 0,
+      fetch: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 120))
+        return Response.json({ content: { old: { id: "old", name: "Old", models: {} } } })
+      },
+    })
+    const fast = Bun.serve({
+      port: 0,
+      fetch: () => Response.json({ content: { fresh: { id: "fresh", name: "Fresh", models: {} } } }),
+    })
+    try {
+      configureModelsApi({ source: "http", url: slow.url.toString(), token: `slow-${crypto.randomUUID()}` })
+      const stale = modelsApiCatalog()
+      configureModelsApi({ source: "http", url: fast.url.toString(), token: `fast-${crypto.randomUUID()}` })
+      const fresh = await modelsApiCatalog()
+      expect(Object.keys(fresh ?? {})).toContain("fresh")
+      expect(await stale).toBeUndefined()
+      const cached = await modelsApiCatalog()
+      expect(cached).toEqual(fresh)
+      expect(Object.keys(cached ?? {})).toContain("fresh")
+    } finally {
+      configureModelsApi({ source: "local" })
+      slow.stop(true)
+      fast.stop(true)
+    }
+  })
+
   test("aborts a slow remote catalog request after the timeout", async () => {
     await withModelsApi(
       async () => {

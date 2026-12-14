@@ -8,6 +8,7 @@ import { createSdkForServer } from "@/utils/server"
 import { useLanguage } from "./language"
 import { usePlatform } from "./platform"
 import { useServer } from "./server"
+import { createPerfLogger, PERF_PREFIX } from "@/utils/perf-log"
 
 const abortError = z.object({
   name: z.literal("AbortError"),
@@ -40,6 +41,7 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
       fetch: eventFetch,
       server: currentServer.http,
     })
+    const perf = createPerfLogger(eventSdk)
     const emitter = createGlobalEmitter<{
       [key: string]: Event
     }>()
@@ -142,14 +144,20 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
       }
       started = true
       run = (async () => {
+        let connectSeq = 0
         // oxlint-disable-next-line no-unmodified-loop-condition -- `started` is set to false by stop() which also aborts; both flags are checked to allow graceful exit
         while (!abort.signal.aborted && started) {
           attempt = new AbortController()
           lastEventAt = Date.now()
+          const connectStartedAt = performance.now()
+          const connectionId = crypto.randomUUID()
+          const attemptNo = ++connectSeq
+          let eventCount = 0
           const onAbort = () => {
             attempt?.abort()
           }
           abort.signal.addEventListener("abort", onAbort)
+          perf.debug(PERF_PREFIX.sseEvent, "connect.start", { connectionId, attempt: attemptNo })
           try {
             const events = await eventSdk.global.event({
               signal: attempt.signal,
@@ -164,11 +172,31 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
                 })
               },
             })
+            perf.info(PERF_PREFIX.sseEvent, "connect.open", {
+              connectionId,
+              attempt: attemptNo,
+              durationMs: Math.round((performance.now() - connectStartedAt) * 10) / 10,
+            })
             let yielded = Date.now()
             resetHeartbeat()
             for await (const event of events.stream) {
               resetHeartbeat()
               streamErrorLogged = false
+              eventCount++
+              if (eventCount === 1) {
+                perf.info(PERF_PREFIX.sseEvent, "connect.first_event", {
+                  connectionId,
+                  firstEventMs: Math.round((performance.now() - connectStartedAt) * 10) / 10,
+                  eventType: event.payload.type,
+                })
+              }
+              if (eventCount % 100 === 0) {
+                perf.debug(PERF_PREFIX.sseDispatch, "dispatch.progress", {
+                  connectionId,
+                  eventSeq: eventCount,
+                  eventType: event.payload.type,
+                })
+              }
               const directory = event.directory ?? "global"
               if (event.payload.type === "sync") {
                 continue
@@ -197,6 +225,15 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
               await wait(0)
             }
           } catch (error) {
+            if (!aborted(error)) {
+              perf.warn(PERF_PREFIX.sseEvent, "connect.error", {
+                connectionId,
+                attempt: attemptNo,
+                eventCount,
+                lifetimeMs: Math.round((performance.now() - connectStartedAt) * 10) / 10,
+                error: String(error),
+              })
+            }
             if (!aborted(error) && !streamErrorLogged) {
               streamErrorLogged = true
               console.error("[global-sdk] event stream failed", {
@@ -210,6 +247,12 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
             abort.signal.removeEventListener("abort", onAbort)
             attempt = undefined
             clearHeartbeat()
+            perf.info(PERF_PREFIX.sseEvent, "connect.close", {
+              connectionId,
+              attempt: attemptNo,
+              eventCount,
+              lifetimeMs: Math.round((performance.now() - connectStartedAt) * 10) / 10,
+            })
           }
 
           if (abort.signal.aborted || !started) return

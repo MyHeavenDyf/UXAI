@@ -7,6 +7,7 @@ import { SessionCategoryTable } from "./session-category.sql"
 import { SessionGroupMappingTable } from "./session-group.sql"
 import { agentToCategory } from "./session-category"
 import { fromRow, type Info, type GlobalInfo, type ListInput } from "./session"
+import { elapsedMs, PerfPrefix, perfDebug, perfWarn } from "@/util/perf"
 import type { SessionID } from "./schema"
 import type { ProjectID } from "../project/schema"
 
@@ -52,6 +53,7 @@ export function childrenWithCategory(parentID: SessionID): Info[] {
 
 export function* listByProjectWithCategory(
   input: ListInput & { projectID: ProjectID },
+  trace?: { traceId?: string },
 ): Generator<Info> {
   const conditions = [eq(SessionTable.project_id, input.projectID)]
 
@@ -83,8 +85,18 @@ export function* listByProjectWithCategory(
   }
 
   const limit = input.limit ?? 100
-  const startedAt = Date.now()
-  const queryStartedAt = Date.now()
+  const traceId = trace?.traceId ?? "-"
+  const startedAt = performance.now()
+  perfDebug(PerfPrefix.session, "query.start", {
+    traceId,
+    projectID: input.projectID,
+    directory: input.directory,
+    scope: input.scope,
+    roots: input.roots,
+    limit,
+    hasCategory: !!input.category,
+  })
+  const queryStartedAt = performance.now()
   const rows = Database.use((db) =>
     db
       .select({ session: SessionTable, category: SessionCategoryTable.category })
@@ -99,36 +111,44 @@ export function* listByProjectWithCategory(
       .limit(limit)
       .all(),
   )
-  const queryMs = Date.now() - queryStartedAt
-  const queryLog = {
-    duration: queryMs,
-    rows: rows.length,
-    limit,
-    projectID: input.projectID,
-    directory: input.directory,
-    roots: input.roots,
-    scope: input.scope,
-  }
-  if (queryMs > 500) log.warn("session-list:slow-query", queryLog)
-  else log.debug("session-list:query", queryLog)
+  const queryMs = elapsedMs(queryStartedAt)
+  perfDebug(PerfPrefix.session, "query.complete", { traceId, durationMs: queryMs, rows: rows.length, limit })
 
-  const mappingStartedAt = Date.now()
+  const mappingStartedAt = performance.now()
   let mapped = 0
+  let skipped = 0
   for (const row of rows) {
     try {
       yield fromRow(row.session as typeof SessionTable.$inferSelect, row.category ?? undefined)
       mapped++
     } catch (err) {
+      skipped++
       log.error("session-list:skip-bad-row", { sessionID: row.session.id, error: String(err) })
     }
   }
-  log.debug("session-list:done", {
-    queryMs,
-    mappingMs: Date.now() - mappingStartedAt,
-    totalMs: Date.now() - startedAt,
-    rows: rows.length,
+  const mappingMs = elapsedMs(mappingStartedAt)
+  const totalMs = elapsedMs(startedAt)
+  perfDebug(PerfPrefix.session, "mapping.complete", {
+    traceId,
+    durationMs: mappingMs,
     mapped,
+    skipped,
+    rows: rows.length,
   })
+  if (queryMs > 500 || totalMs > 500) {
+    perfWarn(PerfPrefix.slow, "session.list", {
+      traceId,
+      queryMs,
+      mappingMs,
+      totalMs,
+      rows: rows.length,
+      limit,
+      projectID: input.projectID,
+      directory: input.directory,
+      scope: input.scope,
+      roots: input.roots,
+    })
+  }
 }
 
 export function* listGlobalWithCategory(input?: {

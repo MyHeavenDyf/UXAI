@@ -5,6 +5,8 @@ import * as Stream from "effect/Stream"
 import { HttpServerResponse } from "effect/unstable/http"
 import { HttpApi, HttpApiBuilder, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/unstable/httpapi"
 import * as Sse from "effect/unstable/encoding/Sse"
+import * as InstanceState from "@/effect/instance-state"
+import { elapsedMs, PerfPrefix, perfDebug, perfInfo } from "@/util/perf"
 
 const log = Log.create({ service: "server" })
 
@@ -39,11 +41,43 @@ function eventData(data: unknown): Sse.Event {
 
 function eventResponse(bus: Bus.Interface) {
   return Effect.gen(function* () {
+    const connectionId = crypto.randomUUID()
+    const startedAt = performance.now()
+    const directory = yield* InstanceState.directory
+    perfInfo(PerfPrefix.sseEvent, "connect.start", { connectionId, directory })
     // Subscribe eagerly: the bus subscription is acquired in the request scope
     // at this yield, so any publish from now on is queued for the body-pump
     // fiber to drain — closing the race where Stream.concat(server.connected,
     // lazy-subscribe) used to drop publishes in the prefix-consume window.
-    const events = (yield* bus.subscribeAll()).pipe(
+    const subscribed = yield* bus.subscribeAll()
+    perfInfo(PerfPrefix.sseEvent, "subscribe.complete", {
+      connectionId,
+      directory,
+      durationMs: elapsedMs(startedAt),
+    })
+    let eventSeq = 0
+    const events = subscribed.pipe(
+      Stream.tap((event) =>
+        Effect.sync(() => {
+          const seq = ++eventSeq
+          if (seq === 1) {
+            perfInfo(PerfPrefix.sseEvent, "connect.first_event", {
+              connectionId,
+              directory,
+              firstEventMs: elapsedMs(startedAt),
+              eventType: event.type,
+            })
+          }
+          if (seq % 100 === 0) {
+            perfDebug(PerfPrefix.sseDispatch, "dispatch.progress", {
+              connectionId,
+              eventSeq: seq,
+              eventType: event.type,
+              lifetimeMs: elapsedMs(startedAt),
+            })
+          }
+        }),
+      ),
       Stream.takeUntil((event) => event.type === Bus.InstanceDisposed.type),
     )
     const heartbeat = Stream.tick("10 seconds").pipe(
@@ -52,13 +86,24 @@ function eventResponse(bus: Bus.Interface) {
     )
 
     log.info("event connected")
+    perfInfo(PerfPrefix.sseEvent, "connect.open", { connectionId, directory, durationMs: elapsedMs(startedAt) })
     return HttpServerResponse.stream(
       Stream.make({ id: Bus.createID(), type: "server.connected", properties: {} }).pipe(
         Stream.concat(events.pipe(Stream.merge(heartbeat, { haltStrategy: "left" }))),
         Stream.map(eventData),
         Stream.pipeThroughChannel(Sse.encode()),
         Stream.encodeText,
-        Stream.ensuring(Effect.sync(() => log.info("event disconnected"))),
+        Stream.ensuring(
+          Effect.sync(() => {
+            log.info("event disconnected")
+            perfInfo(PerfPrefix.sseEvent, "connect.close", {
+              connectionId,
+              directory,
+              lifetimeMs: elapsedMs(startedAt),
+              eventCount: eventSeq,
+            })
+          }),
+        ),
       ),
       {
         contentType: "text/event-stream",

@@ -26,17 +26,21 @@ export function redactModelsApiUrl(value: string) {
 const REMOVED_PROVIDER_IDS = new Set(["opencode", "bpit"])
 let modelsApi: { source: "http" | "local"; url?: string; token?: string; thirdToken?: string; account?: string } | undefined
 let cache: { api: Record<string, unknown>; expires: number } | undefined
-let loading: Promise<Record<string, unknown> | undefined> | undefined
+let loading: { generation: number; promise: Promise<Record<string, unknown> | undefined> } | undefined
+// 配置代次：配置变化后，旧请求的响应不得写入 cache 或覆盖新 Provider 数据。
+let generation = 0
 
 export function configureModelsApi(input: { source?: string; url?: string; token?: string; thirdToken?: string; account?: string }) {
   const source = input.source === "local" ? "local" : "http"
   if (source === "local") {
     cache = undefined
+    generation++
     modelsApi = { source, token: input.token, thirdToken: input.thirdToken, account: input.account }
     return
   }
   if (!input.url) {
     cache = undefined
+    generation++
     modelsApi = { source, token: input.token, thirdToken: input.thirdToken, account: input.account }
     return
   }
@@ -52,6 +56,7 @@ export function configureModelsApi(input: { source?: string; url?: string; token
       modelsApi.account !== next.account
     ) {
       cache = undefined
+      generation++
     }
     modelsApi = next
   } catch {}
@@ -177,30 +182,48 @@ async function loadApi() {
     log.debug("models-api:cache-hit", { remainingMs: cache.expires - Date.now() })
     return cache.api
   }
-  if (loading) {
-    log.debug("models-api:inflight")
-    return loading
+  const requestGeneration = generation
+  if (loading && loading.generation === requestGeneration) {
+    log.debug("models-api:inflight", { generation: requestGeneration })
+    return loading.promise
   }
 
   const startedAt = Date.now()
   const timeoutMs = requestTimeout()
-  log.debug("models-api:request", { url: redactModelsApiUrl(modelsApi.url), timeoutMs })
-  loading = fetch(modelsApi.url, {
+  log.debug("models-api:request", {
+    url: redactModelsApiUrl(modelsApi.url),
+    timeoutMs,
+    generation: requestGeneration,
+  })
+  const promise = fetch(modelsApi.url, {
     headers: modelsApi.token ? { uiplustoken: modelsApi.token } : {},
     signal: AbortSignal.timeout(timeoutMs),
   })
-    .then(async (response) => (response.ok ? parseModelsApi(await response.json()) : undefined))
+    .then(async (response) => {
+      const api = response.ok ? parseModelsApi(await response.json()) : undefined
+      if (requestGeneration !== generation) {
+        log.debug("models-api:stale-generation", { generation: requestGeneration })
+        return undefined
+      }
+      if (api) cache = { api, expires: Date.now() + CACHE_DURATION }
+      return api
+    })
     .catch((error) => {
       log.warn("models-api:request-failed", { durationMs: Date.now() - startedAt, error: String(error) })
       return undefined
     })
     .finally(() => {
-      loading = undefined
+      if (loading?.promise === promise) loading = undefined
     })
-  const api = await loading
+  loading = { generation: requestGeneration, promise }
+  const api = await promise
+  if (requestGeneration !== generation) return undefined
   if (api) {
-    cache = { api, expires: Date.now() + CACHE_DURATION }
-    log.debug("models-api:loaded", { durationMs: Date.now() - startedAt, providers: Object.keys(api).length })
+    log.debug("models-api:loaded", {
+      durationMs: Date.now() - startedAt,
+      providers: Object.keys(api).length,
+      generation: requestGeneration,
+    })
   } else {
     log.warn("models-api:no-data", { durationMs: Date.now() - startedAt })
   }
@@ -211,12 +234,25 @@ export function modelsApiCatalog() {
   return loadApi()
 }
 
-export async function modelsApiProviderUrl(providerID: string) {
-  const api = await loadApi()
+function readProviderUrl(api: Record<string, unknown> | undefined, providerID: string) {
   const provider = api?.[providerID]
   if (!isRecord(provider)) return
   if (typeof provider.api !== "string") return
   return provider.api.trim() || undefined
+}
+
+export async function modelsApiProviderUrl(providerID: string) {
+  return readProviderUrl(await loadApi(), providerID)
+}
+
+// 首条消息链路不等待远程 Models API：仅使用已就绪的缓存，未命中时触发后台刷新，
+// 本次解析退回 model.api.url 等本地配置。
+export function modelsApiProviderUrlCached(providerID: string) {
+  if (!cache) {
+    void loadApi()
+    return
+  }
+  return readProviderUrl(cache.api, providerID)
 }
 
 function findApiModel(api: Record<string, unknown>, providerID: string, modelID: string, apiID: string) {

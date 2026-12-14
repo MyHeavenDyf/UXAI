@@ -35,6 +35,7 @@ import { formatServerError } from "@/utils/server-errors"
 import { queryOptions, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/solid-query"
 import { createRefreshQueue, type RefreshQueueOpts } from "./global-sync/queue"
 import { directoryKey, replaceProviderList } from "./global-sync/utils"
+import { createPerfLogger, newPerfTraceId, PERF_PREFIX, PERF_TRACE_HEADER } from "@/utils/perf-log"
 
 // jk-j60099994-replace-with-60062650-global-sync-2-start
 // jk-j60099994-replace-with-60062650-global-sync-2-end
@@ -255,12 +256,34 @@ function createGlobalSync() {
     const promise = queryClient
       .fetchQuery({
         queryKey: loadSessionsQueryKey(key),
-        queryFn: () =>
-          loadRootSessionsWithFallback({
+        queryFn: () => {
+          const client = sdkFor(directory)
+          const perf = createPerfLogger(client, directory)
+          const traceId = newPerfTraceId()
+          const startedAt = performance.now()
+          perf.debug(PERF_PREFIX.session, "request.start", {
+            traceId,
             directory,
             limit,
-            list: (query) => sdkFor(directory).session.list(query),
+            trigger: "session-list",
           })
+          return loadRootSessionsWithFallback({
+            directory,
+            limit,
+            list: (query) => client.session.list(query, { headers: { [PERF_TRACE_HEADER]: traceId } }),
+          })
+            .then((x) => {
+              const totalMs = Math.round((performance.now() - startedAt) * 10) / 10
+              perf.info(PERF_PREFIX.session, "request.complete", {
+                traceId,
+                directory,
+                totalDurationMs: totalMs,
+                resultCount: (x.data ?? []).length,
+                limited: x.limited,
+              })
+              if (totalMs > 500) perf.warn(PERF_PREFIX.slow, "session.request", { traceId, totalMs })
+              return x
+            })
             .then((x) => {
               const nonArchived = (x.data ?? [])
                 .filter((s) => !!s?.id)
@@ -295,7 +318,8 @@ function createGlobalSync() {
                 description: formatServerError(err, language.t),
               })
             })
-            .then(() => null),
+            .then(() => null)
+        },
       })
       .then(() => {})
 

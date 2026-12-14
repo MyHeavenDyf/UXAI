@@ -2970,6 +2970,49 @@ test("provider.list returns local providers without waiting for a slow models AP
   }
 })
 
+test("getModel resolves a local model without waiting for a slow models API", async () => {
+  const server = Bun.serve({
+    port: 0,
+    fetch: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 2_000))
+      return Response.json({ content: {} })
+    },
+  })
+  try {
+    await using tmp = await tmpdir({
+      init: async (dir) => {
+        await Bun.write(
+          path.join(dir, "opencode.json"),
+          JSON.stringify({
+            $schema: "https://opencode.ai/config.json",
+            provider: {
+              "local-perf-test": {
+                npm: "@ai-sdk/openai-compatible",
+                models: { "local-model": { id: "local-model", name: "Local Model" } },
+              },
+            },
+          }),
+        )
+      },
+    })
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        configureModelsApi({ source: "http", url: server.url.toString(), token: crypto.randomUUID() })
+        const started = performance.now()
+        const model = await getModel(ProviderID.make("local-perf-test"), ModelID.make("local-model"))
+        const elapsed = performance.now() - started
+        console.log(`[perf] provider.getModel ${elapsed.toFixed(1)}ms`)
+        expect(model.id).toBe(ModelID.make("local-model"))
+        expect(elapsed).toBeLessThan(1_500)
+      },
+    })
+  } finally {
+    configureModelsApi({ source: "local" })
+    server.stop(true)
+  }
+})
+
 test("background models API refresh publishes provider.updated", async () => {
   const server = Bun.serve({
     port: 0,
