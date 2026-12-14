@@ -117,8 +117,8 @@ export const ArtifactRoutes = lazy(() =>
               })
               return { files, truncated: stats.truncated }
             }
-            yield* collectArtifactFiles(fs, targetDir, relativePrefix, stampedSessionId, files)
-            return { files }
+            const result = yield* collectArtifactFiles(fs, targetDir, relativePrefix, stampedSessionId, files)
+            return { files, truncated: result.truncated }
           }
 
           const entries = yield* fs.readDirectory(targetDir).pipe(Effect.catch(() => Effect.succeed([])))

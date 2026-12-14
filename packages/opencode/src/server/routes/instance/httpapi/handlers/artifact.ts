@@ -306,6 +306,7 @@ export const artifactHandlers = HttpApiBuilder.group(InstanceHttpApi, "artifact"
 
         const entries = yield* fs.readDirectory(targetDir).pipe(Effect.catch(() => Effect.succeed([])))
         const files: ArtifactFileInfo[] = []
+        let truncated = false
 
         for (const name of entries) {
           if (name.startsWith(".")) continue
@@ -318,7 +319,8 @@ export const artifactHandlers = HttpApiBuilder.group(InstanceHttpApi, "artifact"
 
           const isFolder = stat.type === "Directory"
           if (recursive && isFolder) {
-            yield* collectArtifactFiles(fs, fullPath, relativePath, sessionId, files)
+            const result = yield* collectArtifactFiles(fs, fullPath, relativePath, sessionId, files)
+            if (result.truncated) truncated = true
           } else {
             const sizeNum = isFolder ? 0 : (typeof stat.size === "bigint" ? Number(stat.size) : (stat.size ?? 0))
             const mtimeNum = Option.isSome(stat.mtime) ? stat.mtime.value.getTime() : Date.now()
@@ -336,7 +338,7 @@ export const artifactHandlers = HttpApiBuilder.group(InstanceHttpApi, "artifact"
           }
         }
 
-        return { files }
+        return { files, truncated }
       }
 
       if (category === "uploaded") {
@@ -346,10 +348,12 @@ export const artifactHandlers = HttpApiBuilder.group(InstanceHttpApi, "artifact"
         if (!exists) return { files: [] }
 
         const files: ArtifactFileInfo[] = []
+        let truncated = false
 
         if (recursive) {
           const baseRelativePath = subPath ? `uploads/${sanitizePath(subPath)}` : "uploads"
-          yield* collectArtifactFiles(fs, targetDir, baseRelativePath, sessionId, files)
+          const result = yield* collectArtifactFiles(fs, targetDir, baseRelativePath, sessionId, files)
+          truncated = result.truncated
         } else {
           const entries = yield* fs.readDirectory(targetDir).pipe(Effect.catch(() => Effect.succeed([])))
           for (const name of entries) {
@@ -379,7 +383,7 @@ export const artifactHandlers = HttpApiBuilder.group(InstanceHttpApi, "artifact"
           }
         }
 
-        return { files }
+        return { files, truncated }
       }
 
       return { files: [] }

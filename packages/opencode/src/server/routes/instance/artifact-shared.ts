@@ -120,6 +120,7 @@ export type ArtifactScanStats = {
 const ARTIFACT_SCAN_CONCURRENCY = 8
 
 type ScanOptions = { maxDepth: number }
+type ScanState = { truncated: boolean }
 
 function collectArtifactEntry(
   fs: AppFileSystem.Interface,
@@ -129,6 +130,7 @@ function collectArtifactEntry(
   name: string,
   depth: number,
   options: ScanOptions,
+  state: ScanState,
 ): Effect.Effect<ArtifactFileInfo[]> {
   return Effect.gen(function* () {
     const fullPath = path.join(dir, name)
@@ -136,9 +138,14 @@ function collectArtifactEntry(
     const stat = yield* fs.stat(fullPath).pipe(Effect.catch(() => Effect.succeed(null)))
     if (!stat) return []
     if (stat.type === "Directory") {
-      if (isRecursiveScanExcludedDir(name) || depth >= options.maxDepth) return []
+      if (isRecursiveScanExcludedDir(name)) return []
+      // 到达深度上限时已无法继续扫描,标记截断,由调用方透传给客户端。
+      if (depth >= options.maxDepth) {
+        state.truncated = true
+        return []
+      }
       const nested: ArtifactFileInfo[] = []
-      yield* collectArtifactFilesAt(fs, fullPath, relativePath, sessionId, nested, depth + 1, options)
+      yield* collectArtifactFilesAt(fs, fullPath, relativePath, sessionId, nested, depth + 1, options, state)
       return nested
     }
     const size = typeof stat.size === "bigint" ? Number(stat.size) : (stat.size ?? 0)
@@ -165,12 +172,13 @@ function collectArtifactFilesAt(
   files: ArtifactFileInfo[],
   depth: number,
   options: ScanOptions,
+  state: ScanState,
 ): Effect.Effect<void> {
   return Effect.gen(function* () {
     const entries = yield* fs.readDirectory(dir).pipe(Effect.catch(() => Effect.succeed([])))
     const collected = yield* Effect.forEach(
       entries.filter((name) => !name.startsWith(".")),
-      (name) => collectArtifactEntry(fs, dir, baseRelativePath, sessionId, name, depth, options),
+      (name) => collectArtifactEntry(fs, dir, baseRelativePath, sessionId, name, depth, options, state),
       { concurrency: ARTIFACT_SCAN_CONCURRENCY },
     )
     for (const group of collected) files.push(...group)
@@ -178,6 +186,7 @@ function collectArtifactFilesAt(
 }
 
 // 并发扫描目录，`Effect.forEach` 保持返回顺序，最终落盘顺序与串行版一致。
+// 深度达到上限时返回 truncated=true,调用方必须透传,避免静默漏文件。
 export function collectArtifactFiles(
   fs: AppFileSystem.Interface,
   dir: string,
@@ -185,9 +194,13 @@ export function collectArtifactFiles(
   sessionId: string,
   files: ArtifactFileInfo[],
   options?: { maxDepth?: number },
-): Effect.Effect<void> {
-  return collectArtifactFilesAt(fs, dir, baseRelativePath, sessionId, files, 0, {
-    maxDepth: options?.maxDepth ?? DEFAULT_MAX_RECURSIVE_DEPTH,
+): Effect.Effect<{ truncated: boolean }> {
+  return Effect.gen(function* () {
+    const state: ScanState = { truncated: false }
+    yield* collectArtifactFilesAt(fs, dir, baseRelativePath, sessionId, files, 0, {
+      maxDepth: options?.maxDepth ?? DEFAULT_MAX_RECURSIVE_DEPTH,
+    }, state)
+    return { truncated: state.truncated }
   })
 }
 

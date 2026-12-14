@@ -42,10 +42,28 @@ describe("collectArtifactFiles", () => {
       yield* fs.writeFileString(path.join(tmp, "node_modules", "lib", "big.js"), "// big")
 
       const files: ArtifactFileInfo[] = []
-      yield* collectArtifactFiles(fs, tmp, "", "", files)
+      const result = yield* collectArtifactFiles(fs, tmp, "", "", files)
 
       const relativePaths = files.map((file) => file.relativePath).sort()
       expect(relativePaths).toEqual(["README.md", "src/index.ts"])
+      expect(result.truncated).toBe(false)
+    }),
+  )
+
+  it(
+    "Session 级递归超过深度上限时返回 truncated=true,不静默漏文件",
+    Effect.gen(function* () {
+      const fs = yield* AppFileSystem.Service
+      const tmp = yield* fs.makeTempDirectoryScoped()
+
+      yield* fs.ensureDir(path.join(tmp, "level1", "level2"))
+      yield* fs.writeFileString(path.join(tmp, "level1", "level2", "deep.txt"), "deep")
+
+      const files: ArtifactFileInfo[] = []
+      const result = yield* collectArtifactFiles(fs, tmp, "", "", files, { maxDepth: 1 })
+
+      expect(files).toEqual([])
+      expect(result.truncated).toBe(true)
     }),
   )
 
