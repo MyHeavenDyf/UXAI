@@ -18,6 +18,7 @@ import { Env } from "../../src/env"
 import { Effect, Schema } from "effect"
 import { AppRuntime } from "../../src/effect/app-runtime"
 import { makeRuntime } from "../../src/effect/run-service"
+import { Bus } from "../../src/bus"
 
 const env = makeRuntime(Env.Service, Env.defaultLayer)
 const set = (k: string, v: string) => env.runSync((svc) => svc.set(k, v))
@@ -2961,6 +2962,36 @@ test("provider.list returns local providers without waiting for a slow models AP
         console.log(`[perf] provider.list ${elapsed.toFixed(1)}ms (${Object.keys(providers).length} providers)`)
         expect(Object.keys(providers).length).toBeGreaterThan(0)
         expect(elapsed).toBeLessThan(1_500)
+      },
+    })
+  } finally {
+    configureModelsApi({ source: "local" })
+    server.stop(true)
+  }
+})
+
+test("background models API refresh publishes provider.updated", async () => {
+  const server = Bun.serve({
+    port: 0,
+    fetch: () => Response.json({ content: {} }),
+  })
+  try {
+    await using tmp = await tmpdir()
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        configureModelsApi({ source: "http", url: server.url.toString(), token: crypto.randomUUID() })
+        let updated = false
+        const unsub = Bus.subscribe(Provider.Event.Updated, () => {
+          updated = true
+        })
+        try {
+          await list()
+          for (let i = 0; i < 40 && !updated; i++) await new Promise((resolve) => setTimeout(resolve, 25))
+          expect(updated).toBe(true)
+        } finally {
+          unsub()
+        }
       },
     })
   } finally {
