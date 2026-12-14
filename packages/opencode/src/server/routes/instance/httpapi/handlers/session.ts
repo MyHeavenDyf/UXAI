@@ -59,9 +59,10 @@ import {
   createRuntimeSession,
   getRuntimeSessionInfo,
   getRuntimeSessionMessages,
+  isRuntimeSession,
   mergeRuntimeSessions,
-  pageRuntimeSessionMessages,
   promptRuntimeSession,
+  readRuntimeMessages,
   RUNTIME_HEADER,
   submitRuntimePromptAsync,
 } from "@/runtime/session-view"
@@ -215,17 +216,13 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
           catch: () => new HttpApiError.BadRequest({}),
         })
       }
-      if (runtimeEnabled()) {
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
         // Phase 8.4 / R-46: a DSH session's history is projected from its event
-        // log and paged with the same cursor semantics as stored rows.
-        const runtimeMessages = yield* Effect.promise(() => getRuntimeSessionMessages(ctx.params.sessionID))
-        const paged =
-          runtimeMessages ??
-          (ctx.query.limit === undefined || ctx.query.limit === 0
-            ? undefined
-            : yield* Effect.promise(() =>
-                pageRuntimeSessionMessages(ctx.params.sessionID, { limit: ctx.query.limit!, before: ctx.query.before }),
-              ))
+        // log. P1-02: a paginated request must take the paging branch — the
+        // full read must not pre-empt it.
+        const paged = yield* Effect.promise(() =>
+          readRuntimeMessages(ctx.params.sessionID, { limit: ctx.query.limit, before: ctx.query.before }),
+        )
         if (paged) {
           const rows = Array.isArray(paged) ? paged : paged.items
           const inspected = inspectMessages(rows)
@@ -455,11 +452,10 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof PromptPayload.Type
     }) {
       configureModelsApiHeaders((yield* HttpServerRequest.HttpServerRequest).headers)
-      if (runtimeEnabled()) {
-        const handled = yield* Effect.promise(() =>
-          submitRuntimePromptAsync(ctx.params.sessionID, (ctx.payload.parts ?? []) as never).catch(() => undefined),
-        )
-        if (handled) return HttpApiSchema.NoContent.make()
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
+        // P0-05: no silent fallback for DSH sessions; a failed enqueue is an error.
+        yield* Effect.promise(() => submitRuntimePromptAsync(ctx.params.sessionID, (ctx.payload.parts ?? []) as never))
+        return HttpApiSchema.NoContent.make()
       }
       yield* promptSvc.prompt({ ...ctx.payload, sessionID: ctx.params.sessionID }).pipe(
         Effect.catchCause((cause) =>

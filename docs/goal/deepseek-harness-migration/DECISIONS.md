@@ -989,6 +989,16 @@
 - 证据：`packages/opencode/src/runtime/event-bridge.ts`；`packages/opencode/test/runtime/service.integration.test.ts`；DSH `packages/llm/llm/src/assistant-stream.ts:20-47`、`packages/core/agent-loop/src/agent.ts:505-560`。
 - 状态：已定（阶段 9 自主实现，2026-12-14）。
 
+### D-065 第四轮评审 P0-05 / P1-02 / P1-01 / P1-08 整改
+
+- **P0-05 异步 prompt 不得静默回退**：`prompt_async` 先按映射判断是否为 DSH 会话；是则直接 `await submitRuntimePromptAsync`（失败向上抛 → 500，不再 fake 204、不再回落旧 Prompt Service）；非 DSH 会话才走旧路径。新增 `isRuntimeSession()`。
+- **P1-02 Effect 分页分支**：新增共享读函数 `readRuntimeMessages(id, {limit, before})`（有 limit 走 `pageRuntimeSessionMessages`，否则全量），Hono 与 Effect 两个 handler 都改用它 —— 分页分支不再被「先全量读取」短路。
+- **P1-01 事件顺序**：桥接改为 `message.updated` → **空文本 PartUpdated（塑形）** → `PartDelta`（追加）→ **最终 PartUpdated（权威快照）**。app reducer 的 delta 是 `existing + delta` 追加，因此快照必须最后，避免重复文本。
+- **P1-08 凭据随机性**：控制面 token（`process.ts`）、bridge token（`service.ts`）、任务 id（`task-registry.ts`）由 `Math.random` 改为 `crypto.randomUUID()`。
+- 验证：`test/runtime` **106 pass / 8 skip / 0 fail**（433 断言；新增 `prompt-async` 3 项：映射判定、运行时不静默成功、非运行时回落）；service 集成 15 pass（含分页分支与事件顺序断言）；typecheck 通过。
+- 证据：`packages/opencode/src/runtime/{session-view.ts,event-bridge.ts,process.ts,task-registry.ts}`；`packages/opencode/src/server/routes/instance/{session.ts,httpapi/handlers/session.ts}`；`packages/opencode/test/runtime/{prompt-async.test.ts,service.integration.test.ts}`。
+- 状态：已定（阶段 9 评审整改，2026-12-14）。
+
 ---
 
 ## 待决策

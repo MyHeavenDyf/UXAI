@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { spawnDsh, DshTransport } from "./transport"
 
 export type ControlPlaneHandshake = { url: string; token: string }
@@ -98,7 +99,8 @@ function baseEnv(options: DshProcessOptions, token: string): NodeJS.ProcessEnv {
 export async function startDsh(options: DshProcessOptions): Promise<DshProcess> {
   const nodeBin = options.nodeBin ?? process.env.OCTO_NODE_BIN ?? "node"
   const nodeVersion = await assertNodeRuntime(nodeBin)
-  const token = options.token ?? `octo-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`
+  // P1-08: the control-plane bearer token must be cryptographically random.
+  const token = options.token ?? `octo-${randomUUID()}`
   const args = [options.dshBin, "--profile", options.profile, ...(options.patches ?? []).flatMap((p) => ["--patch", p])]
   const child = spawnDsh(nodeBin, args, { cwd: options.cwd, env: baseEnv(options, token) })
 

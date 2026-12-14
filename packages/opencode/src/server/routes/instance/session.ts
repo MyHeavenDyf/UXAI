@@ -40,8 +40,9 @@ import {
   getRuntimeSessionInfo,
   getRuntimeSessionMessages,
   mergeRuntimeSessions,
-  pageRuntimeSessionMessages,
+  isRuntimeSession,
   promptRuntimeSession,
+  readRuntimeMessages,
   RUNTIME_HEADER,
   submitRuntimePromptAsync,
 } from "@/runtime/session-view"
@@ -908,12 +909,7 @@ export const SessionRoutes = lazy(() =>
           // Phase 8.4 / R-46: a DSH session's history is projected from its
           // event log, paged with the same cursor semantics, and isolated the
           // same way stored rows are.
-          const full = query.limit === undefined || query.limit === 0 ? await getRuntimeSessionMessages(sessionID) : undefined
-          const paged = full
-            ? { items: full }
-            : query.limit === undefined || query.limit === 0
-              ? undefined
-              : await pageRuntimeSessionMessages(sessionID, { limit: query.limit, before: query.before })
+          const paged = await readRuntimeMessages(sessionID, { limit: query.limit, before: query.before })
           if (paged) {
             if ("cursor" in paged && paged.cursor) {
               const url = new URL(c.req.url)
@@ -1212,15 +1208,12 @@ export const SessionRoutes = lazy(() =>
         configureModelsApiHeaders(Object.fromEntries(c.req.raw.headers.entries()))
         const sessionID = c.req.valid("param").sessionID
         const body = c.req.valid("json")
-        if (runtimeEnabled()) {
-          const handled = await submitRuntimePromptAsync(sessionID, body.parts as never).catch((error) => {
-            log.error("dsh prompt_async failed", { sessionID, error })
-            return undefined
-          })
-          if (handled) {
-            c.header(RUNTIME_HEADER, "dsh")
-            return c.body(null, 204)
-          }
+        if (runtimeEnabled() && isRuntimeSession(sessionID)) {
+          // P0-05: a DSH session never falls back to the in-tree loop. A failed
+          // enqueue surfaces as an error instead of a fake 204.
+          await submitRuntimePromptAsync(sessionID, body.parts as never)
+          c.header(RUNTIME_HEADER, "dsh")
+          return c.body(null, 204)
         }
         void runRequest(
           "SessionRoutes.prompt_async",

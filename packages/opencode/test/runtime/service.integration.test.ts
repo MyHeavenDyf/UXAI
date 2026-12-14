@@ -249,8 +249,13 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
 
   test("pages a DSH session's history and answers the standard prompt contract", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
-    const { listRuntimeSessionInfos, pageRuntimeSessionMessages, promptRuntimeSession, getRuntimeSessionMessages } =
-      await import("../../src/runtime/session-view")
+    const {
+      listRuntimeSessionInfos,
+      pageRuntimeSessionMessages,
+      promptRuntimeSession,
+      getRuntimeSessionMessages,
+      readRuntimeMessages,
+    } = await import("../../src/runtime/session-view")
     const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
     const runtime = await getRuntime()
 
@@ -272,6 +277,13 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
 
     const all = (await getRuntimeSessionMessages(mapping!.octoSessionID)) ?? []
     expect(all.length).toBeGreaterThanOrEqual(4)
+
+    // P1-02: the shared reader must take the paging branch when a limit is set
+    // (and the full branch without one) — both HTTP backends use it.
+    const onePage = await readRuntimeMessages(mapping!.octoSessionID, { limit: 1 })
+    expect(onePage?.items.length).toBe(1)
+    const fullRead = await readRuntimeMessages(mapping!.octoSessionID, {})
+    expect(fullRead?.items.length).toBe(all.length)
 
     // Paging walks backwards with an opaque cursor, never repeats a row and
     // ends without a cursor. Rows created in the same millisecond are ordered
@@ -356,6 +368,19 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     for (const [partID, text] of textByPart) {
       const part = rows.flatMap((row) => row.parts).find((candidate) => candidate.id === partID)
       expect(part && "text" in part ? part.text : "").toBe(text)
+
+      // P1-01: the app reducer appends deltas, so the authoritative snapshot
+      // must come last and the shaping snapshot must start empty.
+      const related = seen.filter(
+        (event) =>
+          (event.properties.part as { id?: string } | undefined)?.id === partID || event.properties.partID === partID,
+      )
+      const snapshots = related.filter((event) => event.type === "message.part.updated")
+      expect((snapshots[0]?.properties.part as { text?: string }).text ?? "").toBe("")
+      expect((snapshots.at(-1)?.properties.part as { text?: string }).text).toBe(text)
+      const lastDeltaAt = seen.indexOf(related.filter((event) => event.type === "message.part.delta").at(-1)!)
+      const lastSnapshotAt = seen.indexOf(snapshots.at(-1)!)
+      expect(lastDeltaAt).toBeLessThan(lastSnapshotAt)
     }
   }, 240_000)
 

@@ -1,4 +1,5 @@
 import path from "node:path"
+import { randomUUID } from "node:crypto"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { AgentRuntime } from "./adapter"
 import { startModelBridge, type ModelBridge } from "./model-bridge"
@@ -159,7 +160,8 @@ export async function getRuntime(): Promise<AgentRuntime> {
         compaction: OCTO_COMPACTION_POLICY,
       })
 
-      const bridgeToken = `octo-bridge-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`
+      // P1-08: bridge bearer token must be cryptographically random.
+      const bridgeToken = `octo-bridge-${randomUUID()}`
       modelBridge = await startModelBridge({ directory, token: bridgeToken })
       toolBridge = await startToolBridge({ directory, token: bridgeToken })
       mcpBridge = await startMcpBridge({ directory, token: bridgeToken })

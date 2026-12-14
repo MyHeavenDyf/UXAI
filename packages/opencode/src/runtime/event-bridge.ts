@@ -61,11 +61,17 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
           AppRuntime.runPromise(
             Effect.gen(function* () {
               const bus = yield* Bus.Service
+              const withDeltas = new Set(deltas.map((delta) => delta.partID))
               yield* bus.publish(MessageV2.Event.Updated, { sessionID: row.info.sessionID, info: row.info })
+              // P1-01: the app reducer appends deltas to the part text, so the
+              // full snapshot must come **after** the deltas. Publish the part
+              // shape first (empty text), then the deltas, then the
+              // authoritative snapshot.
               for (const part of row.parts) {
+                if (!withDeltas.has(part.id)) continue
                 yield* bus.publish(MessageV2.Event.PartUpdated, {
                   sessionID: row.info.sessionID,
-                  part,
+                  part: { ...part, text: "" } as unknown as MessageV2.Part,
                   time: row.info.time.created,
                 })
               }
@@ -76,6 +82,13 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
                   partID: delta.partID as never,
                   field: "text",
                   delta: delta.delta,
+                })
+              }
+              for (const part of row.parts) {
+                yield* bus.publish(MessageV2.Event.PartUpdated, {
+                  sessionID: row.info.sessionID,
+                  part,
+                  time: row.info.time.created,
                 })
               }
             }),

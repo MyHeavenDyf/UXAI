@@ -490,6 +490,11 @@ export async function syncRuntimeStudioMedia(directory: string, limit = 20, forc
   return written
 }
 
+/** Whether this product session id belongs to the DSH runtime (phase 9). */
+export function isRuntimeSession(octoSessionID: string) {
+  return RuntimeSessionMap.byOctoSession(octoSessionID) !== undefined
+}
+
 /** Response header proving which backend executed a request (review §3.1.7). */
 export const RUNTIME_HEADER = "x-opencode-runtime"
 
@@ -525,6 +530,23 @@ export async function submitRuntimePromptAsync(
   if (blocks.length === 0) throw new Error("a DSH prompt needs at least one text part")
   await runtime.submit(mapping.dshSessionID, blocks)
   return true
+}
+
+
+/**
+ * One history read for a DSH session: the full projected list, or one page when
+ * the caller asked for a `limit`. Both HTTP backends share this so the paging
+ * branch cannot diverge (P1-02).
+ */
+export async function readRuntimeMessages(
+  octoSessionID: string,
+  query: { limit?: number; before?: string },
+): Promise<{ items: MessageV2.WithParts[]; cursor?: string } | undefined> {
+  if (query.limit === undefined || query.limit === 0) {
+    const items = await getRuntimeSessionMessages(octoSessionID)
+    return items === undefined ? undefined : { items }
+  }
+  return pageRuntimeSessionMessages(octoSessionID, { limit: query.limit, before: query.before })
 }
 
 export * as RuntimeSessionView from "./session-view"

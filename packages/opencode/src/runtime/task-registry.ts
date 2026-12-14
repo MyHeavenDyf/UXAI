@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { and, desc, eq } from "drizzle-orm"
 import { Database } from "@/storage/db"
 import { RuntimeTaskTable } from "./task-registry.sql"
@@ -42,7 +43,7 @@ const toTask = (row: typeof RuntimeTaskTable.$inferSelect): RuntimeTask => ({
 export const TaskRegistry = {
   create(input: { id?: string; kind: string; sessionID?: string; title?: string; payload?: Record<string, unknown> }): RuntimeTask {
     const now = Date.now()
-    const id = input.id ?? `task_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+    const id = input.id ?? `task_${now.toString(36)}_${randomUUID().slice(0, 8)}`
     Database.use((db) =>
       db
         .insert(RuntimeTaskTable)
