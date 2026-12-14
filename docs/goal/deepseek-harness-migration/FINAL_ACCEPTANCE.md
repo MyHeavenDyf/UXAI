@@ -85,9 +85,15 @@ SUMMARY {"passed":12,"total":12}
 
 ## 5. 8 小时 soak 与内存
 
-- 新一轮 8h soak 于 2026-12-14 21:57 启动（`--soak-minutes 480`，stub provider，输出过滤到 `/tmp/soak8h-r2.log`，不再产生 76 GB 日志）。
-- 采样脚本 `/tmp/sample-soak-rss.sh` 每分钟记录 DSH 子进程与宿主进程 RSS（`/tmp/soak8h-r2-rss.tsv`）；截至 2026-12-14T14:59Z（约 62 分钟）共 28 个采样点：DSH 子进程 514 MB → **745 MB**（峰值 745 MB），宿主进程 1.14 GB → 538 MB（峰值 1.15 GB）；8h 结束后回填最终 `SOAK` 行与完整曲线。
-- 已有 8h 结果（旧树）：74,049 turn / 0 失败 / 493 重启 / 峰值 1.25 GB。新采样已区分「DSH 子进程」与「宿主 bun/桥」：t≈35min 时 DSH ≈ 514 MB、宿主 ≈ 1.14 GB → 长时增长主要在宿主侧（R-56）。
+- **复测（与当前 HEAD 运行时代码一致）**：2026-12-14 23:03 CST / 15:03Z 启动，`--soak-minutes 480`，stub provider；`git diff c26fd4ca0..HEAD -- packages/opencode/src packages/desktop/src packages/octo-*` 为空，即 soak 运行的运行时代码与当前 HEAD 完全相同。
+- **fetch-debug 已抑制**：`measure-runtime.ts` 将 `Log` 级别设为 `ERROR`；启动后 16 分钟日志仍只有 3.5 KB（旧实现 8h 产生 76 GB）。
+- 预计结束：**2026-12-14T23:03Z（2026-12-15 07:03 CST）**。
+- 采样：`/tmp/sample-soak-rss-v2.sh` 每分钟记录 DSH 子进程与宿主 bun 进程 RSS → `/tmp/soak8h-r3-rss.tsv`；截至 15:18Z（17 样本）：DSH 431–479 MB，宿主约 1.06 GB。
+- 自动收集：`/tmp/harvest-soak-r3.sh` 在 soak 进程退出后写出 `~/dsh-spikes/soak8h-r3-summary.txt`（`SOAK` 行 + DSH/宿主 RSS 首末/均值/峰值 + 日志大小），用于回填本节。
+- 历史参考：
+  - 旧树 8h：74,049 turn / 0 失败 / 493 重启 / 峰值 1.25 GB。
+  - r2（旧树，1 小时）：DSH 514→745 MB，宿主峰值 1.15 GB → 长时增长主要在宿主侧（R-56）。
+  - 结论待 r3 完成后定稿：若宿主峰值仍 ~1 GB 而 DSH 稳定在 ~0.5 GB，则 R-56 的处置为「挤压宿主侧缓存/日志，DSH 本身稳定」。
 
 ## 6. 发布方式（不签名）
 
