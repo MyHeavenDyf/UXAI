@@ -66,6 +66,9 @@
 | R-48 | **压缩摘要提示词与比例型预留不可等价**（阶段 5）：`compaction-basic` 的摘要指令是常量、无 hook，配置键封闭；DSH 只有固定 `headroomTokens`，没有比例型摘要预留。已决定不自研 `CompactionEngine`（D-053） | 低 | 压缩后的摘要措辞/结构与 OctoAgent in-tree 不同；预留比例按固定 16000 token 近似 | 需要时：向 DSH 提 summarizer 指令 hook 的上游 PR；或产品接受当前摘要结构 | 上下文/压缩 | **已接受（2026-12-14，用户决策 D-058）** |
 
 
+| R-49 | **`bunx --bun bun@1.3.13` 的共享临时安装会在并发使用时损坏**：多个进程同时使用同一个 `bunx-501-bun@1.3.13` 临时目录时，后续调用报 `could not determine executable to run for package bun`，整轮分块回归/其他包/性能全部快速失败且无 junit（2026-12-14 第四轮 `phase9d` 因此**整轮作废**：44 行汇总里只有 2 个 junit，perf 全为 NA） | 中 | 回归证据可能整轮无效且不易察觉（脚本仍返回 0）；并发跑 soak 与回归时尤其容易触发 | 使用**私有 bun 二进制**（`~/dsh-spikes/bun-1.3.13/bun`，第五轮 `phase9e` 已采用）替代 bunx 缓存；CI 应固定 bun 二进制路径；脚本需校验 junit 数量，缺失即判失败 | 质量/工具链 | 缓解中（R-49，2026-12-14） |
+
+
 ## 关闭记录
 
 （无）

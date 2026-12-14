@@ -211,6 +211,11 @@ DELEGATION {"preset":"octo_make","subagentCalls":2,
 → 真实模型通过 `subagent` + `agent_preset` 委派成功，子会话挂在父会话下，preset 名册无 `broken`，allowlist 无漂移。**R-44 关闭**。
 
 ## 9. 第三轮评审整改（2026-12-14）
+### 9.1 第四轮作废与第五轮重跑（2026-12-14）
+
+- **第四轮（`~/dsh-spikes/phase9d`）整轮作废**：`bunx --bun bun@1.3.13` 的共享临时安装在并发使用（8 小时 soak 同时在跑）时损坏，后续分块全部快速失败（`could not determine executable to run for package bun`），44 行汇总中只有 2 个 junit，perf 全为 `NA`。**不作为证据**（已登记 R-49）。
+- **第五轮（`~/dsh-spikes/phase9e`）**：改用私有 bun 1.3.13 二进制（`~/dsh-spikes/bun-1.3.13/bun`）直接调用，避免共享缓存；结果见本报告后续更新。
+
 
 评审文档：`docs/review/DeepSeek_Harness_第三轮代码评审结论与修改意见.md`；采纳分析：`docs/review/第三轮评审意见采纳分析.md`。
 
