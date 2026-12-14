@@ -40,6 +40,9 @@ export const ScheduleApi = HttpApi.make("schedule")
               status: Schema.String,
               started_at: Schema.Number,
               session_id: Schema.NullOr(Schema.String),
+              // Task's agent; routes the run-session jump to its surface
+              // (octo_make → Design, octo_insight → Insight).
+              agent: Schema.NullOr(Schema.String),
             }),
           ),
         }).annotateMerge(OpenApi.annotations({ identifier: "schedule.history" })),

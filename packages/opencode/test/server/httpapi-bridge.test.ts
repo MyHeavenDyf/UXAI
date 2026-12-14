@@ -354,6 +354,7 @@ describe("HttpApi server", () => {
     const routes = [
       "GET /schedule",
       "POST /schedule",
+      "GET /schedule/history",
       "POST /schedule/{id}/run",
       "PATCH /schedule/{id}/status",
       "PATCH /schedule/{id}/name",
@@ -364,6 +365,22 @@ describe("HttpApi server", () => {
       expect(openApiRouteKeys(effect)).toContain(route)
       expect(openApiParameters(hono)[route]).toEqual(openApiParameters(effect)[route])
       if (route.startsWith("POST")) expect(openApiRequestBodies(hono)[route]).toEqual(openApiRequestBodies(effect)[route])
+    }
+  })
+
+  // history 条目必须带 task 的 agent(前端据此把执行会话跳到对应 surface,
+  // octo_make → /make,octo_insight → /insight);两边 stack 的字段都要在,
+  // 否则 SDK 拿不到、HttpApi 编码时也会剥掉。
+  test("documents schedule history agent field in both SDK specs", async () => {
+    const specs = [await Server.openapiHono(), effectOpenApi()]
+    for (const spec of specs) {
+      const operation = spec.paths["/schedule/history"]?.get as
+        | { responses?: Record<string, { content?: Record<string, { schema?: OpenApiSchema }> }> }
+        | undefined
+      const schema = operation?.responses?.["200"]?.content?.["application/json"]?.schema
+      const items = (schema as { items?: { properties?: Record<string, unknown> } } | undefined)?.items
+      expect(items?.properties?.agent, "schedule history item field agent").toBeDefined()
+      expect(items?.properties?.session_id, "schedule history item field session_id").toBeDefined()
     }
   })
 
