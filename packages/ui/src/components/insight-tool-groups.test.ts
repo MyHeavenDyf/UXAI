@@ -45,6 +45,9 @@ test("distinguishes cancellation, command exit codes and successful empty output
   const state = { status: "completed" as const, title: "", input: {}, time, output: "", metadata: {} }
   expect(insightStatus(part)).toBe("running")
   expect(insightStatus({ ...part, state })).toBe("done")
+  const missing = { ...state, metadata: { error: "not-found" } }
+  expect(insightStatus({ ...tool("doc", "extract_document"), state: missing })).toBe("failed")
+  expect(insightStatus({ ...tool("search", "glob"), state })).toBe("done")
   expect(insightStatus({ ...part, state: { ...state, metadata: { exit: 1 } } })).toBe("failed")
   expect(insightStatus({ ...part, state: { status: "error", time, input: {}, error: "Cancelled" } })).toBe("cancelled")
 })

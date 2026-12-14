@@ -44,6 +44,8 @@ export function insightStatus(part: ToolPart) {
     return /^(cancelled|canceled|tool execution aborted)$/i.test(state.error.trim()) ? "cancelled" : "failed"
   }
   if (state.status !== "completed") return "running"
+  // Document extraction reports missing files and parse failures in a completed result.
+  if (state.metadata?.error && insightCall(part).name === "extract_document") return "failed"
   const exit = state.metadata?.exit
   return (typeof exit === "number" && exit !== 0) || state.metadata?.isError === true ? "failed" : "done"
 }
