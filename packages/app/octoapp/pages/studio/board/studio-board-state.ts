@@ -3,6 +3,7 @@ import {
   BOARD_MIN_ZOOM,
   BOARD_MAX_ZOOM,
   boardEdgeError,
+  boardEdgeRole,
   boardDraftReferences,
   boardFrameSourceCount,
   boardReferenceActive,
@@ -151,6 +152,17 @@ export function boardReferences(document: BoardDocument, targetID: string, resul
   return boardDraftReferences(document, targetID, (source) => {
     const image = source && boardDisplayedMedia(source, results)
     return image?.remoteUrl ?? image?.url
+  })
+}
+export function boardReferencesPending(document: BoardDocument, card: BoardCard, results: BoardResults) {
+  return document.draftEdges.some((edge) => {
+    if (
+      edge.targetID !== card.id ||
+      edge.purpose === "derivation" ||
+      !boardReferenceActive(card.kind, card.draft.settings, boardEdgeRole(card.kind, card.draft.settings, edge))
+    ) return false
+    const source = document.cards.find((source) => source.id === edge.sourceID)
+    return !source || (!edge.reference && !boardDisplayedMedia(source, results))
   })
 }
 export function boardConnectionRole(document: BoardDocument, id: string): "reference" | "firstFrame" | "lastFrame" {

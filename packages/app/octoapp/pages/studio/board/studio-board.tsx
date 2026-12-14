@@ -13,6 +13,7 @@ import {
   untrack,
 } from "solid-js"
 import { selectBoardThumbnail, type BoardThumbnail } from "@opencode-ai/core/studio-board-thumbnail"
+import { boardPrompt } from "@opencode-ai/core/studio-board-mention"
 import { boardEdit, undoBoardEdit, copyBoardCards, type BoardEdit } from "@opencode-ai/core/studio-board-edit"
 import { createStore, reconcile as reconcileStore } from "solid-js/store"
 import { render } from "solid-js/web"
@@ -87,6 +88,7 @@ import {
   boardCover,
   boardDisplayedMedia,
   boardReferences,
+  boardReferencesPending,
   boardConnectionError,
   boardConnectionRole,
   boardVideoInputReady,
@@ -230,6 +232,7 @@ export default function StudioBoard(props: {
         }
       | undefined,
     anchor: { left: 0, top: 0, width: 544 },
+    resultsAnchor: { left: 16, top: 76, maxHeight: 160 },
     mediaToolbarAnchor: { left: 0, top: 0 },
     video: undefined as { cardID: string; source: BoardReference } | undefined,
     upscaleCardID: "",
@@ -399,7 +402,7 @@ export default function StudioBoard(props: {
     () => state.assetsOpen,
   )
   let dropdown: HTMLDivElement | undefined
-  const menuButtons = new Map<string, HTMLDivElement>()
+  const menuButtons = new Map<string, HTMLElement>()
   let graph: Graph | undefined
   let disposed = false
   let frame = 0
@@ -1459,7 +1462,9 @@ export default function StudioBoard(props: {
     setState({ assetsLoading: true, assetsError: "" })
     await Promise.resolve()
       .then(async () => {
-        const result = await request<StudioGenerationResult>(`/studio/generations/${encodeURIComponent(item.generationID)}`)
+        const result = await request<StudioGenerationResult>(
+          `/studio/generations/${encodeURIComponent(item.generationID)}`,
+        )
         const media = result.images.find((image) => image.id === item.id)
         if (!media) throw new Error("素材媒体不可用，请重试")
         if (disposed) return
@@ -1620,7 +1625,8 @@ export default function StudioBoard(props: {
   function assetCardPosition() {
     const bounds = board.getBoundingClientRect()
     const origin =
-      uploadPoint ?? (graph ? graph.clientToLocal(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2) : { x: 0, y: 0 })
+      uploadPoint ??
+      (graph ? graph.clientToLocal(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2) : { x: 0, y: 0 })
     uploadPoint = undefined
     return boardNextCardPosition(
       {
@@ -1668,6 +1674,18 @@ export default function StudioBoard(props: {
         width: outpaintWidth,
       })
       const top = graph.localToClient(node.getBBox().topCenter)
+      const resultsTop = Math.max(76, Math.min(bounds.height - 176, top.y - bounds.top))
+      setState("resultsAnchor", {
+        left: Math.max(
+          16,
+          Math.min(
+            bounds.width - Math.min(460, bounds.width - 32) - 16,
+            top.x - bounds.left - Math.min(460, bounds.width - 32) / 2,
+          ),
+        ),
+        top: resultsTop,
+        maxHeight: Math.max(0, bounds.height - resultsTop - 16),
+      })
       const toolbarMargin = Math.min((selected()?.kind === "video" ? 176 : 581) / 2 + 16, bounds.width / 2)
       setState("mediaToolbarAnchor", {
         left: Math.max(toolbarMargin, Math.min(bounds.width - toolbarMargin, top.x - bounds.left)),
@@ -1973,7 +1991,8 @@ export default function StudioBoard(props: {
     return true
   }
   function addCard(kind: BoardCard["kind"] = "image", fromMenu = false) {
-    if (!graph || !state.ready || awaitingRecovery() || state.uploadingImages || state.importing || state.pendingImport) return
+    if (!graph || !state.ready || awaitingRecovery() || state.uploadingImages || state.importing || state.pendingImport)
+      return
     if (kind === "video" && (props.demo || !studioPermissionState.video)) return
     if (state.document.cards.length >= BOARD_CARD_LIMIT) {
       notify("画布最多支持 500 张卡片")
@@ -1982,8 +2001,7 @@ export default function StudioBoard(props: {
     const before = boardDocumentSnapshot(state.document)
     const menu = fromMenu ? state.menu : undefined
     const bounds = board.getBoundingClientRect()
-    const center =
-      menu?.point ?? graph.clientToLocal(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2)
+    const center = menu?.point ?? graph.clientToLocal(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2)
     const origin = {
       x: menu?.sourceID ? center.x + (menu.side === "left" ? -24 - WIDTH : 24) : menu ? center.x : center.x - WIDTH / 2,
       y: menu?.sourceID ? center.y - HEIGHT / 2 : menu ? center.y : center.y - HEIGHT / 2,
@@ -2509,7 +2527,8 @@ export default function StudioBoard(props: {
     if (awaitingRecovery()) throw new Error("请先完成画板读取与草稿恢复")
     // A lost submission response must be reconciled before any revision-changing write.
     // Keep the dirty document and backup; reconciliation will resume autosave.
-    if (pending.size || reboots.size || state.pendingImport) throw new Error("请先核对未确认的生成或导入操作，再保存画板")
+    if (pending.size || reboots.size || state.pendingImport)
+      throw new Error("请先核对未确认的生成或导入操作，再保存画板")
     if (state.saveError && !retry) throw new Error(state.saveError)
     setState("saving", true)
     await ensureSession()
@@ -2973,22 +2992,19 @@ export default function StudioBoard(props: {
       notify(error)
       return
     }
-    if (
-      state.document.draftEdges
-        .filter(
-          (edge) =>
-            edge.targetID === card.id &&
-            boardReferenceActive(card.kind, settings, boardEdgeRole(card.kind, settings, edge)),
-        )
-        .some((edge) => {
-          const source = state.document.cards.find((item) => item.id === edge.sourceID)
-          return !source || (!edge.reference && !boardDisplayedMedia(source, state.results))
-        })
-    ) {
+    if (boardReferencesPending(state.document, card, state.results)) {
       notify("参考图不可用，请重新选择封面")
       return
     }
-    const snapshot = BoardSnapshot.parse({ prompt: card.draft.prompt.trim(), settings, references: refs })
+    const prompt = (() => {
+      try {
+        return card.kind === "image" ? boardPrompt(card.draft, refs, true) : { prompt: card.draft.prompt }
+      } catch (error) {
+        notify(boardErrorMessage(error))
+      }
+    })()
+    if (!prompt) return
+    const snapshot = BoardSnapshot.parse({ prompt: prompt.prompt.trim(), settings, references: refs })
     await sendGeneration(card, snapshot, retry)
   }
   async function sendGeneration(card: BoardCard, snapshot: BoardSnapshot, retry = false) {
@@ -3487,6 +3503,7 @@ export default function StudioBoard(props: {
         !state.menuTab ||
         !(target instanceof Element) ||
         dropdown?.contains(target) ||
+        (composer?.contains(target) && target.closest(".studio-composer-icon-at")) ||
         Array.from(menuButtons.values()).some((button) => button.contains(target))
       )
         return
@@ -3850,6 +3867,26 @@ export default function StudioBoard(props: {
     const observer = new ResizeObserver(updateDropdown)
     if (dropdown) observer.observe(dropdown)
     onCleanup(() => observer.disconnect())
+  })
+  createEffect(() => {
+    state.document.cards.forEach((card) => {
+      // Own reference normalization here, including cards without an open editor.
+      if (card.kind !== "image" || editingBlocked(card) || (!card.draft.mentions && !card.draft.prompt.includes("@")))
+        return
+      const refs = boardReferences(state.document, card.id, state.results)
+      if (
+        (!card.draft.mentions &&
+          Array.from(card.draft.prompt.matchAll(/@参考图(\d+)(?!\d|\u200B)/g)).some(
+            (match) => !refs[Number(match[1]) - 1],
+          )) ||
+        boardReferencesPending(state.document, card, state.results)
+      )
+        return
+      const value = boardPrompt(card.draft, refs)
+      if (value.prompt === card.draft.prompt && JSON.stringify(value.mentions) === JSON.stringify(card.draft.mentions))
+        return
+      setState("document", "cards", (item) => item.id === card.id, "draft", value)
+    })
   })
   createEffect(() => updatePorts())
   createEffect(() => {
@@ -4292,7 +4329,9 @@ export default function StudioBoard(props: {
       <StudioBoardTools
         tool={panning() ? "pan" : "select"}
         open={state.toolMenu}
-        disabled={!state.ready || awaitingRecovery() || state.uploadingImages || state.importing || !!state.pendingImport}
+        disabled={
+          !state.ready || awaitingRecovery() || state.uploadingImages || state.importing || !!state.pendingImport
+        }
         uploadDisabled={busy() || state.exiting || !!state.saveError}
         onUpload={pickBoardUpload}
         onAssets={() => void openAssetLibrary()}
@@ -4311,7 +4350,8 @@ export default function StudioBoard(props: {
       />
       <Show when={!state.initializing && !state.loading && !state.error && !state.document.cards.length}>
         <div class="studio-board-empty">
-          <span>✧ 双击画布开启创作</span>
+          <img src="/studio/board-empty-create.svg" width={24} height={24} alt="" draggable={false} />
+          <span>双击画布开启创作</span>
         </div>
       </Show>
       <Show when={state.menu}>
@@ -4499,6 +4539,7 @@ export default function StudioBoard(props: {
             card={card}
             document={state.document}
             references={references()}
+            referencesPending={boardReferencesPending(state.document, card, state.results)}
             anchor={state.anchor}
             hidden={state.draggingCard || state.resultsCardID === card.id}
             blocked={editingBlocked(card)}
@@ -4572,9 +4613,9 @@ export default function StudioBoard(props: {
                   (assets) => assets.filter((asset) => asset.id !== reference.mediaID),
                 )
             }}
-            onPrompt={(value) => {
+            onPrompt={(value, mentions) => {
               if (!editingBlocked(card))
-                setState("document", "cards", (item) => item.id === card.id, "draft", "prompt", value)
+                setState("document", "cards", (item) => item.id === card.id, "draft", { prompt: value, mentions })
             }}
             onMenuTab={(tab) => setState("menuTab", tab)}
             onStyleModel={(value) => {
@@ -4590,18 +4631,6 @@ export default function StudioBoard(props: {
               setState("menuTab", "")
             }}
             onSetting={(key, value) => draftSetting(card.id, key, value)}
-            onMention={(index) => {
-              if (editingBlocked(card)) return
-              setState(
-                "document",
-                "cards",
-                (item) => item.id === card.id,
-                "draft",
-                "prompt",
-                (text) => `${text}${text ? " " : ""}@参考图${index + 1} `,
-              )
-              setState("menuTab", "")
-            }}
             onGenerate={() => void generate()}
             onRetryPermission={props.onRetryPermission}
           />
@@ -4620,17 +4649,7 @@ export default function StudioBoard(props: {
                   inspectGenerationID={state.inspectGenerationID}
                   suppressedFailureIDs={state.suppressedFailureIDs}
                   blocked={awaitingRecovery()}
-                  anchor={{
-                    left: Math.max(
-                      16,
-                      Math.min(state.size.width - 476, state.anchor.left + state.anchor.width / 2 - 230),
-                    ),
-                    top: Math.max(76, Math.min(state.size.height - 230, state.anchor.top + 4)),
-                    maxHeight: Math.max(
-                      160,
-                      state.size.height - Math.max(76, Math.min(state.size.height - 230, state.anchor.top + 4)) - 16,
-                    ),
-                  }}
+                  anchor={state.resultsAnchor}
                   onAdd={(refs) => addResults(item(), refs)}
                   onDownload={(refs) => {
                     void downloadSelection(

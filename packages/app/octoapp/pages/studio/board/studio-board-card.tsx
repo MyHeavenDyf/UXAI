@@ -315,7 +315,17 @@ export function StudioBoardCardView(props: {
               <Show
                 when={shownMedia()}
                 fallback={
-                  <div class="studio-board-card-placeholder" />
+                  <div class="studio-board-card-placeholder">
+                    <img
+                      src={props.card.kind === "image" ? "/studio/board-empty-image.svg" : "/studio/board-empty-video.svg"}
+                      width={24}
+                      height={24}
+                      style={{ "flex-shrink": 0 }}
+                      alt=""
+                      draggable={false}
+                      aria-hidden="true"
+                    />
+                  </div>
                 }
               >
                 {(image) => (

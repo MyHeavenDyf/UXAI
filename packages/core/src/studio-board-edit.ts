@@ -93,6 +93,17 @@ export function copyBoardCards(
     card.continuation = source.continuation && structuredClone(source.continuation)
     if (!card.uploadedImage && !card.mediaSource && !source.operation && !source.regeneration)
       card.draft = structuredClone(source.draft)
+    if (card.draft.mentions)
+      card.draft.mentions = card.draft.mentions.map((mention) => ({
+        ...mention,
+        sourceID: source.draft.references?.some((reference) =>
+          reference.sourceID === mention.sourceID &&
+          reference.generationID === mention.generationID &&
+          reference.mediaID === mention.mediaID,
+        )
+          ? mention.sourceID
+          : mapped.get(mention.sourceID) ?? mention.sourceID,
+      }))
     return card
   })
   return {

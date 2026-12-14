@@ -62,12 +62,13 @@
   position: relative;
   display: flex;
   align-items: center;
-  height: 34px;
+  height: 46px;
   padding: 0 12px;
-  gap: 8px;
+  gap: 0;
   border-radius: 12px;
   background: #fff;
-  box-shadow: 0 2px 12px rgba(20, 30, 60, 0.1);
+  box-shadow: none;
+  font-family: "HarmonyOS Sans SC", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
   min-width: 0;
   max-width: min(300px, 70%);
   pointer-events: auto;
@@ -76,7 +77,8 @@
   display: flex;
   align-items: center;
   gap: 5px;
-  padding: 0;
+  padding: 0 16px;
+  align-self: stretch;
   min-width: 0;
 }
 .studio-board-header-left .studio-board-exit,
@@ -97,6 +99,13 @@
   width: 20px;
   height: 20px;
 }
+.studio-board-switch img {
+  transform: rotate(0deg);
+  transition: transform 180ms ease;
+}
+.studio-board-switch[aria-expanded="true"] img {
+  transform: rotate(180deg);
+}
 .studio-board-header-left .studio-board-name,
 .studio-board-name-input {
   min-width: 0;
@@ -105,9 +114,9 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 20px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 22px;
   text-align: left;
 }
 .studio-board-name-input {
@@ -120,22 +129,20 @@
 .studio-board-cloud {
   position: relative;
   flex: none;
-  width: 18px;
-  height: 18px;
-  --board-save-color: #34c27a;
+  width: 28px;
+  height: 28px;
+  --board-save-color: #40ae09;
 }
-.studio-board-cloud > span {
+.studio-board-header-left img {
   display: block;
-  width: 18px;
-  height: 18px;
-  background: var(--board-save-color);
-  mask: url("/studio/studio-board-cloud.svg") center / contain no-repeat;
+  flex: none;
+  object-fit: cover;
 }
 .studio-board-cloud::after {
   content: "";
   position: absolute;
-  top: 9px;
-  right: 2px;
+  top: 14px;
+  right: 5px;
   width: 4px;
   height: 4px;
   border-radius: 50%;
@@ -660,7 +667,7 @@
   display: none;
 }
 .studio-board-card-video:has(.studio-video-player) footer {
-  top: 36px;
+  top: 8px;
   bottom: auto;
 }
 .studio-board-card footer button {
@@ -1080,6 +1087,17 @@
 .studio-board-composer textarea::placeholder {
   color: #6e737a;
 }
+.studio-board-prompt {
+  flex: 1;
+  min-width: 0;
+  height: 64px;
+  padding: 0;
+}
+.studio-board-prompt:empty::before {
+  content: attr(data-placeholder);
+  color: #6e737a;
+  pointer-events: none;
+}
 .studio-board-composer-footer {
   display: flex;
   align-items: center;
@@ -1096,6 +1114,8 @@
 }
 .studio-board-parameters .studio-composer-tool-btn,
 .studio-board-parameters .studio-composer-icon-tool {
+  height: 32px;
+  min-height: 32px;
   background: #2c2e340d;
 }
 .studio-board-parameters .studio-composer-tool-btn {
@@ -1103,16 +1123,26 @@
   padding: 5px 12px;
 }
 .studio-board-parameters .studio-composer-icon-settings {
-  height: 30px;
-  min-height: 30px;
   line-height: 20px;
 }
 .studio-board-parameters .studio-composer-icon-at {
-  width: 30px;
-  min-width: 30px;
+  width: 32px;
+  min-width: 32px;
+}
+.studio-board-parameters .studio-composer-icon-at::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  flex: none;
+  background: #191919;
+  mask: url("/studio/board-reference.svg") center / contain no-repeat;
+  -webkit-mask: url("/studio/board-reference.svg") center / contain no-repeat;
+}
+.studio-board-parameters .studio-composer-icon-tool-label {
+  gap: 4px;
 }
 .studio-board-parameters .studio-composer-icon-tool-sep {
-  height: 14px;
+  height: 12px;
 }
 .studio-board-parameters .studio-composer-tool-btn:hover,
 .studio-board-parameters .studio-composer-icon-tool:hover {
@@ -1230,13 +1260,14 @@
 .studio-board-results {
   position: absolute;
   width: min(460px, calc(100% - 32px));
-  padding: 10px 12px 12px;
+  padding: 16px;
   overflow: auto;
   background: #fff;
   border-radius: 12px;
   box-shadow: 0 2px 12px rgba(20, 30, 60, 0.1);
   z-index: 26;
   font-size: 12px;
+  font-family: "HarmonyOS Sans SC", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
 }
 .studio-board-results header,
 .studio-board-results figcaption {
@@ -1247,16 +1278,20 @@
 }
 .studio-board-results header {
   justify-content: flex-start;
-  gap: 10px;
-  font-size: 13px;
+  gap: 12px;
+  min-height: 24px;
+  color: #191919;
+  font-size: 14px;
+  line-height: 22px;
 }
 .studio-board-results header strong {
-  font-weight: 600;
+  font-weight: 500;
 }
 .studio-board-results header em {
-  color: #9aa0ad;
+  color: #777;
   font-style: normal;
   margin-right: auto;
+  margin-left: -8px;
 }
 .studio-board-results header button,
 .studio-board-results figcaption button {
@@ -1272,8 +1307,14 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  line-height: 16px;
+  gap: 6px;
+  padding: 0;
+  font-size: 14px;
+  line-height: 22px;
+}
+.studio-board-results header button img {
+  display: block;
+  flex: none;
 }
 .studio-board-results header button:hover {
   background: #f1f3f8;
@@ -1692,21 +1733,30 @@
   right: 8px;
   bottom: auto;
   visibility: visible;
-  height: 26px;
-  padding: 0 9px;
+  height: 24px;
+  padding: 2px 8px;
   color: #fff;
-  background: rgba(28, 30, 36, 0.55);
-  border-radius: 8px;
-  backdrop-filter: blur(4px);
+  background: rgba(0, 0, 0, 0.6);
+  border-radius: 4px;
 }
 .studio-board-card footer button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   color: #fff;
   padding: 0;
-  font-size: 13px;
+  border: 0;
+  font-family: "HarmonyOS Sans SC", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 20px;
 }
 .studio-board-card footer button::after {
-  content: "⌄";
-  padding-left: 4px;
+  content: "";
+  flex: none;
+  width: 20px;
+  height: 20px;
+  background: url("/studio/board-results-chevron-down.svg") center / contain no-repeat;
   pointer-events: none;
 }
 .studio-board-card footer.empty {
@@ -1816,8 +1866,27 @@
 }
 .studio-board-empty {
   pointer-events: none;
-  color: #1e7bff;
-  font-size: 13px;
+  width: max-content;
+  flex-direction: row;
+  gap: 6px;
+  font-family: "HarmonyOS Sans SC", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 22px;
+}
+.studio-board-empty img {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  object-fit: cover;
+}
+.studio-board-empty span {
+  flex: none;
+  white-space: nowrap;
+  color: transparent;
+  background: linear-gradient(180deg, #0a59f7 0%, #0aa6f7 100%);
+  background-clip: text;
+  -webkit-background-clip: text;
 }
 .studio-board-footer {
   left: 16px;
@@ -1966,24 +2035,25 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
-  margin-top: 10px;
+  margin-top: 12px;
+  align-items: start;
 }
 .studio-board-history-grid figure {
   position: relative;
   margin: 0;
   border: 0;
   outline: 2px solid transparent;
-  border-radius: 7px;
+  border-radius: 4px;
   overflow: hidden;
 }
 .studio-board-history-grid figure.current {
-  outline-color: #1e7bff;
+  outline-color: transparent;
 }
 .studio-board-history-grid figure img,
 .studio-board-history-grid figure video {
   width: 100%;
-  aspect-ratio: 16/9;
-  object-fit: cover;
+  height: auto;
+  object-fit: contain;
   display: block;
   max-height: none;
 }
@@ -2031,13 +2101,12 @@
 }
 .studio-board-history-current {
   position: absolute;
-  left: 8px;
-  top: 6px;
-  border-radius: 6px;
-  padding: 2px 7px;
+  left: 13px;
+  top: 11px;
   color: #fff;
-  background: #1c1e2473;
-  font-size: 12px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 22px;
   pointer-events: none;
 }
 .studio-board-history-video-select {
@@ -2057,7 +2126,7 @@
   padding: 60px 70px;
 }
 .studio-board-results.fullscreen .studio-board-history-grid {
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 18px;
 }
 .studio-board-history-actions {
@@ -2161,10 +2230,6 @@
   }
 }
 
-.studio-board-parameters .studio-composer-tool-btn {
-  font-size: 12px;
-  padding: 5px 10px;
-}
 .studio-board-dropdown > .studio-image-settings-menu {
   position: static;
   width: 430px;
@@ -2274,7 +2339,10 @@
   box-sizing: border-box;
   gap: 0;
 }
-.studio-board-dropdown > .studio-image-settings-menu .studio-image-settings-size-input > .studio-image-settings-size-field {
+.studio-board-dropdown
+  > .studio-image-settings-menu
+  .studio-image-settings-size-input
+  > .studio-image-settings-size-field {
   min-width: 0;
   flex: 1;
   height: 28px;

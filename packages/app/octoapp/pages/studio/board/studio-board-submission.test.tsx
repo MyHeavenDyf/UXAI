@@ -13,6 +13,7 @@ import type { BoardGenerationRequest } from "./studio-board-api"
 import type { StudioGenerationResult } from "../types"
 import type { BoardOperation } from "./studio-board-operations"
 import { resolveStudioMediaUrl } from "../studio-media"
+import { composerText } from "../studio-recommendation-input"
 
 const transform = solid({ hot: false }).transform
 if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
@@ -470,7 +471,7 @@ test.each(["image", "video"] as const)("homepage %s generation imports a draft a
     expect(value.uploads).toHaveLength(1)
     expect(value.requests).toHaveLength(1)
     expect(value.requests[0].capability).toBe(`${kind}.generate`)
-    expect(value.requests[0].board.snapshot.prompt).toBe(card.draft.prompt)
+    expect(value.requests[0].board.snapshot.prompt).toBe(kind === "image" ? "使用 @reference\u200B 创作" : card.draft.prompt)
     expect(value.requests[0].board.snapshot.settings).toEqual(card.draft.settings)
     expect(value.requests[0].board.snapshot.references).toMatchObject([{ image: "/test/.octo/test-board/uploads/frame.png", role: card.draft.assets[0].role }])
     expect(value.stored.document.cards).toHaveLength(1)
@@ -751,7 +752,9 @@ test.each(["image", "video"] as const)("%s card uses real task status without ch
     setState("card", "currentGenerationID", undefined)
     expect(container.querySelector(".studio-board-card-task")).toBeNull()
     expect(container.querySelector(".studio-board-card-placeholder")).not.toBeNull()
-    expect(container.querySelector(".studio-board-card-empty-icon")).toBeNull()
+    expect(container.querySelector(".studio-board-card-placeholder img")?.getAttribute("src")).toBe(
+      `/studio/board-empty-${kind}.svg`,
+    )
   } finally {
     disposeConversation()
     dispose()
@@ -1146,8 +1149,8 @@ test.each(["other-board", undefined])("switching to %s waits for current card ed
   })
   try {
     value.container.querySelector(".x6-node")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
-    const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-    prompt.value = "切换之前必须保存的内容"
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(prompt, "切换之前必须保存的内容")
     prompt.dispatchEvent(new Event("input", { bubbles: true }))
     button(value.container, "切换画布").click()
     await Bun.sleep(0)
@@ -1195,15 +1198,15 @@ test("a failed save prevents board switching and can be retried without losing e
   })
   try {
     value.container.querySelector(".x6-node")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
-    const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-    prompt.value = "失败时也保留"
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(prompt, "失败时也保留")
     prompt.dispatchEvent(new Event("input", { bubbles: true }))
     button(value.container, "切换画布").click()
     await Bun.sleep(0)
     button(value.container, "其他画布").click()
     await Bun.sleep(30)
     expect(selected).toEqual([])
-    expect(prompt.value).toBe("失败时也保留")
+    expect(promptText(prompt)).toBe("失败时也保留")
     expect(value.container.querySelector<HTMLElement>(".studio-board")?.inert).toBe(false)
     expect(value.container.textContent).toContain("无法离开画布")
     button(value.container, "切换画布").click()
@@ -1375,7 +1378,7 @@ test("image composer shows flat reference thumbnails, upload and live parameter 
       .dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
     const row = value.container.querySelector(".studio-composer-input-row.with-reference")!
-    expect(row.querySelector("textarea")).not.toBeNull()
+    expect(row.querySelector("textarea, .studio-board-prompt")).not.toBeNull()
     expect(row.querySelectorAll(".studio-composer-ref-image")).toHaveLength(2)
     expect(row.querySelectorAll(".studio-composer-ref-item")).toHaveLength(2)
     expect(button(row as HTMLElement, "继续上传参考图").disabled).toBe(false)
@@ -1423,7 +1426,7 @@ test.each(["image", "first-last-frame", "multi-reference"] as const)(
       node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
       node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
       const composer = value.container.querySelector<HTMLElement>(".studio-board-composer")!
-      const prompt = composer.querySelector<HTMLTextAreaElement>("textarea")!
+      const prompt = composer.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
       const dialog = () => composer.querySelector<HTMLElement>('[role="dialog"]')
       const activate = (element: HTMLElement) => {
         element.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))
@@ -1509,7 +1512,7 @@ test.each(["image", "first-last-frame", "multi-reference"] as const)(
       } finally {
         pick.mockRestore()
       }
-      expect(prompt.value).toBe("保留输入内容")
+      expect(promptText(prompt)).toBe("保留输入内容")
       expect(composer.isConnected).toBe(true)
       activate(settings)
       value.container
@@ -1589,15 +1592,15 @@ test("board mention popup matches the shared empty state and lists each uploaded
     row.dispatchEvent(event)
     expect(event.defaultPrevented).toBe(true)
     expect(value.container.querySelector(".studio-at-menu")).toBeNull()
-    const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-    expect(prompt.value).toBe("保留原来的描述 @参考图2 ")
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    expect(promptText(prompt)).toBe("保留原来的描述来源图片 2")
     expect(document.activeElement).toBe(prompt)
-    expect(prompt.selectionStart).toBe(prompt.value.length)
+    expect(window.getSelection()?.anchorNode?.previousSibling).toBe(prompt.querySelector(".studio-composer-at-chip"))
     button(value.container, "引用参考").click()
     value.container
       .querySelectorAll<HTMLElement>(".studio-at-menu-item")[2]
       .dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
-    expect(prompt.value).toBe("保留原来的描述 @参考图2  @参考图3 ")
+    expect(promptText(prompt)).toBe("保留原来的描述来源图片 2portrait.final")
     expect(value.container.querySelector(".studio-at-menu")).toBeNull()
   } finally {
     value.dispose()
@@ -2021,7 +2024,7 @@ test("board tools switch tools from the operation menu and ignore shortcuts whil
     await Bun.sleep(0)
     expect(board.dataset.tool).toBe("select")
     button(value.container, "新建图片卡片").click()
-    const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
     prompt.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true }))
     board.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", ctrlKey: true, bubbles: true }))
     board.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", isComposing: true, bubbles: true }))
@@ -2318,14 +2321,14 @@ test("extracted card views keep one composer across selection, then dispose a re
       node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
       node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
     }
-    const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-    prompt.value = "第二张卡片的草稿"
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(prompt, "第二张卡片的草稿")
     prompt.dispatchEvent(new Event("input", { bubbles: true }))
     first.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }))
-    expect(value.container.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("第二张卡片的草稿")
+    expect(promptText(value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt"))).toBe("第二张卡片的草稿")
     expect(value.container.querySelectorAll(".studio-board-composer")).toHaveLength(1)
     selectCard("图片 01")
-    expect(value.container.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("")
+    expect(promptText(value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt"))).toBe("")
     button(value.container, "图片设置").click()
     expect(value.container.querySelectorAll(".studio-image-settings-menu")).toHaveLength(1)
     button(value.container, "自定义").click()
@@ -2336,7 +2339,7 @@ test("extracted card views keep one composer across selection, then dispose a re
     height.value = "2100"
     height.dispatchEvent(new Event("input", { bubbles: true }))
     selectCard("图片 02")
-    expect(value.container.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("第二张卡片的草稿")
+    expect(promptText(value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt"))).toBe("第二张卡片的草稿")
     selectCard("图片 01")
     button(value.container, "图片设置").click()
     expect(value.container.querySelector<HTMLInputElement>('input[placeholder="宽"]')?.value).toBe("2100")
@@ -2352,7 +2355,7 @@ test("extracted card views keep one composer across selection, then dispose a re
     expect(value.container.querySelector(".studio-image-settings-menu")).toBeNull()
     selectCard("图片 02")
     expect(value.container.querySelectorAll(".studio-board-composer")).toHaveLength(1)
-    expect(value.container.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("第二张卡片的草稿")
+    expect(promptText(value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt"))).toBe("第二张卡片的草稿")
     await Bun.sleep(550)
     expect(value.stored.document.cards).toHaveLength(1)
     expect(value.stored.document.cards[0].draft.prompt).toBe("第二张卡片的草稿")
@@ -2371,11 +2374,11 @@ test("adding cards saves immediately while prompt edits remain debounced", async
     await Bun.sleep(30)
     expect(value.saves).toHaveLength(2)
     expect(value.stored.document.cards).toHaveLength(2)
-    const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-    prompt.value = "连续编辑的第一段"
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(prompt, "连续编辑的第一段")
     prompt.dispatchEvent(new Event("input", { bubbles: true }))
     await Bun.sleep(250)
-    prompt.value = "连续编辑的最终内容"
+    setPrompt(prompt, "连续编辑的最终内容")
     prompt.dispatchEvent(new Event("input", { bubbles: true }))
     await Bun.sleep(300)
     expect(value.saves).toHaveLength(2)
@@ -2395,8 +2398,8 @@ test("edits made while the first board write is in flight are saved after it fin
   try {
     button(value.container, "新建图片卡片").click()
     await Bun.sleep(30)
-    const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-    prompt.value = "保存请求期间的修改"
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(prompt, "保存请求期间的修改")
     prompt.dispatchEvent(new Event("input", { bubbles: true }))
     await Bun.sleep(550)
     expect(value.saves).toEqual([])
@@ -2444,8 +2447,8 @@ test("cards added and submitted during initial creation share one session and se
     button(value.container, "新建图片卡片").click()
     await Bun.sleep(10)
     button(value.container, "新建图片卡片").click()
-    const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-    prompt.value = "会话创建期间编辑并生成"
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(prompt, "会话创建期间编辑并生成")
     prompt.dispatchEvent(new Event("input", { bubbles: true }))
     button(value.container, "发送新任务").click()
     await Bun.sleep(10)
@@ -2517,8 +2520,8 @@ test("sending closes the actual settings popup and commits custom dimensions and
   const value = await setup()
   try {
     button(value.container, "新建图片卡片").click()
-    const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-    prompt.value = "自定义尺寸"
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(prompt, "自定义尺寸")
     prompt.dispatchEvent(new Event("input", { bubbles: true }))
     button(value.container, "图片设置").click()
     button(value.container, "自定义").click()
@@ -2602,8 +2605,8 @@ test("video-only permission exposes separate frame uploads and submits them with
     input.files = last.files
     input.dispatchEvent(new Event("change", { bubbles: true }))
     await Bun.sleep(30)
-    const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-    prompt.value = "从首帧开始的视频"
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(prompt, "从首帧开始的视频")
     prompt.dispatchEvent(new Event("input", { bubbles: true }))
     button(value.container, "发送新任务").click()
     await Bun.sleep(30)
@@ -2682,8 +2685,8 @@ test("video input modes share ordinary upload controls, preserve separate materi
     select()
     button(value.container, "首尾帧").click()
     button(value.container, "多图参考").click()
-    const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-    prompt.value = "多图生成视频"
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(prompt, "多图生成视频")
     prompt.dispatchEvent(new Event("input", { bubbles: true }))
     button(value.container, "发送新任务").click()
     await Bun.sleep(50)
@@ -2781,12 +2784,12 @@ test("loading a board preserves its unsaved backup until the recovery choice is 
     expect(value.container.textContent).toContain("发现本地未保存的修改")
     expect(button(value.container, "保存").disabled).toBe(true)
     value.container.querySelector(".x6-node")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
-    const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-    expect(prompt.disabled).toBe(true)
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    expect(prompt.getAttribute("contenteditable")).toBe("false")
     expect(button(value.container, "图片设置").disabled).toBe(true)
     expect(button(value.container, "引用参考").disabled).toBe(true)
     expect(button(value.container, "移除图片").disabled).toBe(true)
-    prompt.value = "恢复期间不应接受的编辑"
+    setPrompt(prompt, "恢复期间不应接受的编辑")
     prompt.dispatchEvent(new Event("input", { bubbles: true }))
     button(value.container, "退出画布").click()
     await Bun.sleep(600)
@@ -2903,10 +2906,10 @@ test.each(["恢复草稿", "保留服务端版本"])(
       value.container
         .querySelector(".x6-node")!
         .dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
-      const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-      expect(prompt.disabled).toBe(false)
-      expect(prompt.value).toBe(expected)
-      prompt.value = "恢复完成后的编辑"
+      const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+      expect(prompt.getAttribute("contenteditable")).toBe("true")
+      expect(promptText(prompt)).toBe(expected)
+      setPrompt(prompt, "恢复完成后的编辑")
       prompt.dispatchEvent(new Event("input", { bubbles: true }))
       button(value.container, "保存").click()
       await Bun.sleep(30)
@@ -3004,8 +3007,8 @@ test.each(["reboot", "running", "submission"] as const)(
       expect(value.container.textContent).not.toContain("刷新状态")
       expect(button(value.container, "保存").disabled).toBe(false)
       button(value.container, "新建图片卡片").click()
-      const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-      prompt.value = "删除旧卡片后的新任务"
+      const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+      setPrompt(prompt, "删除旧卡片后的新任务")
       prompt.dispatchEvent(new Event("input", { bubbles: true }))
       expect(button(value.container, "发送新任务").disabled).toBe(false)
       button(value.container, "保存").click()
@@ -3199,8 +3202,8 @@ test("the board model menu reads the shared active configuration", async () => {
     })
     expect(value.container.querySelector(".studio-menu")?.textContent).not.toContain("Seedream 5.0 Lite")
     button(value.container, "千问").click()
-    const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-    prompt.value = "统一配置模型"
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(prompt, "统一配置模型")
     prompt.dispatchEvent(new Event("input", { bubbles: true }))
     button(value.container, "发送新任务").click()
     await Bun.sleep(30)
@@ -3214,8 +3217,8 @@ test.each([2100, 1280])("switching a %spx custom size to Qwen keeps only valid s
   const value = await setup()
   try {
     button(value.container, "新建图片卡片").click()
-    const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-    prompt.value = "切换模型后的尺寸"
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(prompt, "切换模型后的尺寸")
     prompt.dispatchEvent(new Event("input", { bubbles: true }))
     button(value.container, "图片设置").click()
     button(value.container, "自定义").click()
@@ -3283,8 +3286,8 @@ test.each(["network", "readback", "reboot"] as const)(
         expect(value.container.textContent).toContain("请求结果待核对")
         const writes = value.saves.length
         button(value.container, "新建图片卡片").click()
-        const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-        prompt.value = "退出前尚未保存的新卡草稿"
+        const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+        setPrompt(prompt, "退出前尚未保存的新卡草稿")
         prompt.dispatchEvent(new Event("input", { bubbles: true }))
         button(value.container, "退出画布").click()
         await Bun.sleep(30)
@@ -3678,12 +3681,12 @@ test("card drags hide the composer, retain its draft and restore it with guides 
     const element = value.container.querySelector('[data-cell-id="moving"]')!
     element.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
     const composer = value.container.querySelector<HTMLDivElement>(".studio-board-composer")!
-    const prompt = composer.querySelector<HTMLTextAreaElement>("textarea")!
+    const prompt = composer.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
     expect(composer.style.visibility).toBe("")
     element.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
     document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }))
     expect(composer.style.visibility).toBe("")
-    prompt.value = "拖动时保留草稿"
+    setPrompt(prompt, "拖动时保留草稿")
     prompt.dispatchEvent(new Event("input", { bubbles: true }))
     ;["node:moved", "pointerup", "pointercancel", "blur"].forEach((event) => {
       node.position(103, 102)
@@ -3697,8 +3700,8 @@ test("card drags hide the composer, retain its draft and restore it with guides 
       if (event === "blur") window.dispatchEvent(new Event(event))
       expect(value.container.querySelectorAll(".studio-board-guide")).toHaveLength(0)
       expect(composer.style.visibility).toBe("")
-      expect(value.container.querySelector("textarea")).toBe(prompt)
-      expect(prompt.value).toBe("拖动时保留草稿")
+      expect(value.container.querySelector("textarea, .studio-board-prompt")).toBe(prompt)
+      expect(promptText(prompt)).toBe("拖动时保留草稿")
     })
     await Bun.sleep(30)
     const backup = JSON.parse(localStorage.getItem("studio.board.backup:http://board.test:/test:test-board")!)
@@ -3749,7 +3752,7 @@ test("X6 rejects references to an operation-locked card and accepts them again a
     ])
     button(value.container, "发送新任务").click()
     await Bun.sleep(30)
-    expect(value.container.querySelector<HTMLTextAreaElement>("textarea")!.disabled).toBe(true)
+    expect(value.container.querySelector<HTMLElement>(".studio-board-prompt")?.getAttribute("contenteditable")).toBe("false")
     const validate = () =>
       Reflect.apply(graph.options.connecting.validateConnection!, graph, [
         { sourceCell: graph.getCellById(source.id), targetCell: target, sourcePort: "output", targetPort: "reference" },
@@ -3937,7 +3940,7 @@ test.each([
           }
           if (scenario === "prompt-only") {
             const prompt = value.container.querySelector<HTMLTextAreaElement>('textarea[aria-label="智能重绘提示词"]')!
-            prompt.value = "把花瓶改成台灯"
+            setPrompt(prompt, "把花瓶改成台灯")
             prompt.dispatchEvent(new Event("input", { bubbles: true }))
           }
           if (scenario === "erase") {
@@ -4071,7 +4074,7 @@ test.each([
       expect(value.container.querySelector(".studio-board-composer")).toBeNull()
       node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
       node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
-      expect(value.container.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe(
+      expect(promptText(value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt"))).toBe(
         scenario === "uploaded" ? undefined : source.draft.prompt,
       )
       const restored = { ...options, reject: undefined, document: structuredClone(value.stored.document), revision: value.stored.revision }
@@ -4134,13 +4137,13 @@ test.each(["uploaded", "success", "cancel", "swap", "replace", "multi-reference"
       toggle.click()
       expect(toggle.getAttribute("aria-pressed")).toBe("true")
       expect(value.container.querySelector(".studio-board-composer.video")).not.toBeNull()
-      expect(value.container.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("")
+      expect(promptText(value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt"))).toBe("")
       expect(value.container.querySelector<HTMLImageElement>(".studio-composer-video-image")?.src).toBe(sourceURL)
       expect(button(value.container, "上传尾帧").disabled).toBe(false)
       expect(button(value.container, "发送新任务").disabled).toBe(false)
       expect(value.stored.document.cards).toEqual([source])
-      const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-      prompt.value = "镜头向远方推进"
+      const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+      setPrompt(prompt, "镜头向远方推进")
       prompt.dispatchEvent(new Event("input", { bubbles: true }))
       const upload = async (label: string) => {
         button(value.container, label).click()
@@ -4161,7 +4164,7 @@ test.each(["uploaded", "success", "cancel", "swap", "replace", "multi-reference"
         expect(value.container.querySelector('[role="dialog"]')).toBeNull()
         expect(toggle.getAttribute("aria-pressed")).toBe("true")
         toggle.click()
-        expect(value.container.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe(source.draft.prompt)
+        expect(promptText(value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt"))).toBe(source.draft.prompt)
         expect(value.requests).toHaveLength(0)
         expect(value.stored.document.cards).toEqual([source])
         return
@@ -4779,8 +4782,8 @@ test("NC-002 NC-004 empty canvas has no nodes and blank drafts cannot send", asy
   button(value.container, "新建图片卡片").click()
   await Bun.sleep(40)
   expect(value.container.querySelector<HTMLButtonElement>(".studio-composer-send")!.disabled).toBe(true)
-  const input = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-  input.value = " \n  "
+  const input = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+  setPrompt(input, " \n  ")
   input.dispatchEvent(new Event("input", { bubbles: true }))
   expect(value.container.querySelector<HTMLButtonElement>(".studio-composer-send")!.disabled).toBe(true)
   expect(value.requests).toEqual([])
@@ -4845,15 +4848,15 @@ test.each(["新节点 <>& 中文", "", "x".repeat(201)])("NC-024 NC-068 node ren
 test("NC-027 separate prompts and parameters survive node switching and multi-select hides input", async () => {
   using value = await canvasReview()
   value.select("review-a")
-  const input = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-  input.value = "A 的草稿"
+  const input = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+  setPrompt(input, "A 的草稿")
   input.dispatchEvent(new Event("input", { bubbles: true }))
   button(value.container, "图片设置").click()
   button(value.container, "16:9").click()
   value.select("review-b")
-  expect(value.container.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("")
+  expect(promptText(value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt"))).toBe("")
   value.select("review-a")
-  expect(value.container.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("A 的草稿")
+  expect(promptText(value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt"))).toBe("A 的草稿")
   expect(value.container.querySelectorAll(".studio-board-composer")).toHaveLength(1)
   value.select("review-b", true)
   expect(value.container.querySelector(".studio-board-composer")).toBeNull()
@@ -4865,14 +4868,14 @@ test("NC-027 separate prompts and parameters survive node switching and multi-se
 test.each(["Delete", "Backspace", " ", "c", "v", "z", "Enter"])("NC-030 text editing protects graph shortcuts %s", async (key) => {
   using value = await canvasReview()
   value.select("review-a")
-  const input = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-  input.value = "输入法测试"
+  const input = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+  setPrompt(input, "输入法测试")
   input.dispatchEvent(new Event("input", { bubbles: true }))
   input.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: true, bubbles: true, cancelable: true }))
   input.dispatchEvent(new KeyboardEvent("keydown", { key, isComposing: true, bubbles: true, cancelable: true }))
   expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(2)
   expect(value.requests).toHaveLength(0)
-  expect(input.value).toBe("输入法测试")
+  expect(promptText(input)).toBe("输入法测试")
 })
 
 test("NC-032 moving an upstream card past its target preserves the rendered edge direction", async () => {
@@ -5109,6 +5112,29 @@ function canvasReviewHistory(count = 4) {
   }
 }
 
+test("history results preserve individual media ratios and cover the card from its top", async () => {
+  const options = canvasReviewHistory(3)
+  options.results["history-review-task"].images[0].width = 900
+  options.results["history-review-task"].images[0].height = 1600
+  options.results["history-review-task"].images[1].height = 1600
+  options.results["history-review-task"].images[2].width = 0
+  options.results["history-review-task"].images[2].height = 0
+  using value = await canvasReview(options)
+  value.select("history-review")
+  await Bun.sleep(40)
+  button(value.container, "查看结果 3").click()
+  const images = value.container.querySelectorAll<HTMLImageElement>(".studio-board-history-grid figure img")
+  expect(images[0].style.aspectRatio).toBe("900 / 1600")
+  expect(images[1].style.aspectRatio).toBe("1600 / 1600")
+  Object.defineProperties(images[2], { naturalWidth: { value: 1200 }, naturalHeight: { value: 800 } })
+  images[2].dispatchEvent(new Event("load"))
+  expect(images[2].style.aspectRatio).toBe("1200 / 800")
+  const panel = value.container.querySelector<HTMLElement>(".studio-board-results")!
+  const top = value.graph!.localToClient(value.graph!.getCellById("history-review")!.getBBox().topCenter)
+  const bounds = value.container.querySelector<HTMLElement>(".studio-board")!.getBoundingClientRect()
+  expect(Number.parseFloat(panel.style.top)).toBe(Math.max(76, Math.min(bounds.height - 176, top.y - bounds.top)))
+})
+
 test.each([1, 2, 4])("NC-041 NC-042 history count %s and composer are mutually exclusive", async (count) => {
   using value = await canvasReview(canvasReviewHistory(count))
   expect(value.container.querySelectorAll(".studio-board-card-media img")).toHaveLength(1)
@@ -5246,7 +5272,7 @@ test("asset library image import becomes a normal generation card that shows the
   expect(card.draft.settings.styleModel).toBe("seedream-5-pro")
   expect(card.draft.assets).toHaveLength(2)
   expect(card.draft.assets.every((asset) => asset.url.startsWith("/test/.octo/test-board/uploads/") && asset.role === "reference")).toBe(true)
-  expect(value.container.querySelector<HTMLTextAreaElement>(".studio-board-composer textarea")?.value).toBe("雨夜城市街景")
+  expect(promptText(value.container.querySelector<HTMLElement>(".studio-board-composer textarea, .studio-board-composer .studio-board-prompt"))).toBe("雨夜城市街景")
   expect(value.container.querySelectorAll(".studio-composer-ref-item")).toHaveLength(2)
   expect(button(value.container, "再次生成").disabled).toBe(false)
   expect(value.container.querySelector(".studio-board-assets")).toBeNull()
@@ -5393,7 +5419,11 @@ test("legacy material continuation can be restored without auto-generating and u
   button(value.container, "恢复历史续创草稿").click()
   await value.save()
   expect(value.stored.document.cards).toHaveLength(2)
-  expect(value.stored.document.cards[1].draft).toEqual(card.continuation)
+  expect(value.stored.document.cards[1].draft).toEqual({
+    ...card.continuation,
+    prompt: "续创 @extra\u200B",
+    mentions: [{ start: 3, end: 10, sourceID: "upload:extra", generationID: "", mediaID: "extra" }],
+  })
   expect(value.stored.document.cards[0].continuation).toBeUndefined()
   expect(value.stored.document.draftEdges).toMatchObject([{ sourceID: "legacy", targetID: value.stored.document.cards[1].id, role: "reference" }])
   expect(value.requests).toEqual([])
@@ -5402,3 +5432,40 @@ test("legacy material continuation can be restored without auto-generating and u
   expect(value.stored.document.cards).toHaveLength(1)
   expect(value.stored.document.cards[0].continuation).toEqual(card.continuation)
 })
+
+test("board rich mentions keep their image identity through deletion and actual submission", async () => {
+  const card = newBoardCard("rich-mention", "image")
+  card.draft.prompt = "前@后"
+  card.draft.assets = ["a", "b"].map((id) => ({ id, name: `${id}.png`, url: `/test/.octo/test-board/uploads/${id}.png`, role: "reference" }))
+  const value = await setup({ document: { ...emptyBoard(), cards: [card] } })
+  try {
+    value.container.querySelector(".x6-node")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+    const input = value.container.querySelector<HTMLElement>(".studio-board-prompt")!
+    const range = document.createRange()
+    range.setStart(input.firstChild!, 2)
+    range.collapse(true)
+    window.getSelection()!.removeAllRanges()
+    window.getSelection()!.addRange(range)
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+    expect(value.container.querySelector(".studio-at-menu")).not.toBeNull()
+    value.container.querySelectorAll<HTMLElement>(".studio-at-menu-item")[1].dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
+    expect(input.querySelector(".studio-composer-at-chip-name")?.textContent).toBe("b")
+    button(value.container, "删除参考图 a.png").click()
+    button(value.container, "发送新任务").click()
+    await Bun.sleep(80)
+    expect(value.requests).toHaveLength(1)
+    expect(value.requests[0].prompt).toBe("前@b\u200B后")
+    expect(value.requests[0].board.snapshot.references.map((reference) => reference.mediaID)).toEqual(["b"])
+    expect(value.saves.at(-1)?.document.cards[0].draft.mentions?.[0].mediaID).toBe("b")
+  } finally { value.dispose() }
+})
+
+function promptText(element: HTMLElement | null | undefined) {
+  if (!element) return
+  return element instanceof HTMLTextAreaElement ? element.value : composerText(element)
+}
+
+function setPrompt(element: HTMLElement, text: string) {
+  if (element instanceof HTMLTextAreaElement) { element.value = text; return }
+  element.textContent = text
+}

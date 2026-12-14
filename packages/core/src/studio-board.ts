@@ -32,6 +32,11 @@ export const BoardReference = z.object({
   image: z.string().min(1),
   role: z.enum(["reference", "firstFrame", "lastFrame"]).default("reference"),
 })
+export const BoardMention = BoardReference.pick({ sourceID: true, generationID: true, mediaID: true }).extend({
+  start: z.number().int().nonnegative(),
+  end: z.number().int().positive(),
+})
+export type BoardMention = z.infer<typeof BoardMention>
 export const BoardUpscale = z.object({
   capability: z.literal("image.upscale"),
   mode: z.enum(["restoration_8k", "restoration", "super_resolution"]),
@@ -112,6 +117,7 @@ export const BoardUploadedImage = z.object({
 })
 export const BoardDraft = z.object({
   prompt: z.string().max(20000),
+  mentions: z.array(BoardMention).optional(),
   settings: BoardSettings,
   assets: z.array(BoardAsset).max(10).default([]),
   // Only explicit references are submitted; the card's own media is never auto-referenced.
@@ -198,6 +204,7 @@ export const BoardDocument = z.object({
 })
 export type BoardDocument = z.infer<typeof BoardDocument>
 export type BoardCard = z.infer<typeof BoardCard>
+export type BoardDraft = z.infer<typeof BoardDraft>
 export type BoardEdge = z.infer<typeof BoardEdge>
 export type BoardReference = z.infer<typeof BoardReference>
 export type BoardSnapshot = z.infer<typeof BoardSnapshot>

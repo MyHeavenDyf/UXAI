@@ -21,6 +21,7 @@ import {
   boardReferenceLimit,
 } from "@opencode-ai/core/studio-board"
 import { selectBoardThumbnail } from "@opencode-ai/core/studio-board-thumbnail"
+import { boardPrompt } from "@opencode-ai/core/studio-board-mention"
 import { sniffAttachmentMime } from "@/util/media"
 import { and, eq, inArray, sql, Database } from "@/storage/db"
 import * as Log from "@opencode-ai/core/util/log"
@@ -636,11 +637,6 @@ export function validateBoardSubmission(sessionID: string, value: unknown) {
   if (error) throw new BoardError(error)
   if (JSON.stringify(card.operation) !== JSON.stringify(input.snapshot.operation))
     throw new BoardError("变清晰参数与提交快照不一致")
-  if (
-    card.draft.prompt.trim() !== input.snapshot.prompt.trim() ||
-    JSON.stringify(card.draft.settings) !== JSON.stringify(input.snapshot.settings)
-  )
-    throw new BoardError("提交内容与当前草稿不一致")
   const expected = boardDraftReferences(board.document, card.id, (source) => {
     if (source?.uploadedImage) return source.uploadedImage.url
     const ref = source && boardCardMediaRef(source)
@@ -652,6 +648,23 @@ export function validateBoardSubmission(sessionID: string, value: unknown) {
   })
   if (JSON.stringify(BoardReference.array().parse(expected)) !== JSON.stringify(input.snapshot.references))
     throw new BoardError("参考图已变化，请重新确认后发送")
+  const prompt = (() => {
+    try {
+      if (card.kind !== "image") return card.draft.prompt
+      const prompt = boardPrompt(card.draft, expected, true).prompt
+      if (prompt === input.snapshot.prompt) return prompt
+      // Accepted legacy clients still submit numbered markers. Compare decoded
+      // references before accepting them, rather than comparing marker spellings.
+      return boardPrompt({ prompt: input.snapshot.prompt }, expected, true).prompt === prompt ? input.snapshot.prompt : prompt
+    } catch (error) {
+      throw new BoardError(error instanceof Error ? error.message : "引用标记已失效")
+    }
+  })()
+  if (
+    prompt.trim() !== input.snapshot.prompt.trim() ||
+    JSON.stringify(card.draft.settings) !== JSON.stringify(input.snapshot.settings)
+  )
+    throw new BoardError("提交内容与当前草稿不一致")
   if (
     input.replacedGenerationID &&
     (card.currentGenerationID !== input.replacedGenerationID ||
@@ -802,7 +815,11 @@ export function importBoardGeneration(
       aspectRatio: source.aspectRatio,
       count: source.count,
     })
-    const draft = BoardDraft.parse({ prompt: source.prompt, settings: parsed.success ? parsed.data : {}, assets: input.assets })
+    const extra = "extra" in source.input && source.input.extra && typeof source.input.extra === "object" ? source.input.extra as Record<string, unknown> : undefined
+    const names = Array.isArray(extra?.referenceImageNames) ? extra.referenceImageNames : []
+    const draft = BoardDraft.parse({ prompt: source.prompt, settings: parsed.success ? parsed.data : {}, assets: input.assets.map((asset, index) => ({
+      ...asset, name: typeof names[index] === "string" && names[index] ? names[index] : asset.name,
+    })) })
     if (input.assets.length > boardReferenceLimit(draft.settings.styleModel))
       throw new BoardError("参考图数量超过模型上限")
     const generationID = crypto.randomUUID()

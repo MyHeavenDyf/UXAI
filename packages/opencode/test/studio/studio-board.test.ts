@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import path from "node:path"
 import { BoardSnapshot, BOARD_UPSCALE_PROMPT, BOARD_CUTOUT_PROMPT, boardEdgeError, boardDraftReferences, emptyBoard, newBoardCard, type BoardSubmission } from "@opencode-ai/core/studio-board"
-import { Database, eq, sql } from "@/storage/db"
+import { Database, eq, inArray, sql } from "@/storage/db"
 import { Instance } from "@/project/instance"
 import { SessionID, MessageID, PartID } from "@/session/schema"
 import { SessionTable } from "@/session/session.sql"
@@ -23,6 +23,7 @@ import {
   boardCovers,
 } from "@/studio/studio-board-service"
 import { provideTestInstance, tmpdir } from "../fixture/fixture"
+import { boardPrompt } from "@opencode-ai/core/studio-board-mention"
 
 function session(mode?: "board" | "conversation") {
   const id = SessionID.descending()
@@ -1691,3 +1692,85 @@ test("asset import rejects stale revisions and non-blank cards, and falls back t
     await flushStudioHistoryMaintenance(dir.path)
   } })
 })
+
+
+test("submission resolves persisted mention identities and rejects stale numbered prompts", async () => {
+  await using dir = await tmpdir()
+  await provideTestInstance({ directory: dir.path, fn: async () => {
+    const id = session("board")
+    const card = newBoardCard("mentions", "image")
+    card.draft.assets = ["a", "b"].map((key) => ({ id: key, name: `${key}.png`, url: `${dir.path}/.octo/${id}/uploads/${key}.png`, role: "reference" }))
+    const document = { ...emptyBoard(), cards: [card] }
+    const original = boardDraftReferences(document, card.id, () => undefined)
+    Object.assign(card.draft, boardPrompt({ prompt: "使用@参考图2的人物" }, original))
+    card.draft.assets.reverse()
+    saveBoard(id, 0, document)
+    const references = boardDraftReferences(document, card.id, () => undefined)
+    const submission: BoardSubmission = { cardID: card.id, submissionID: crypto.randomUUID(), revision: 1,
+      snapshot: { prompt: "使用@参考图1的人物", settings: card.draft.settings, references } }
+    expect(validateBoardSubmission(id, submission).input.snapshot.references[0].mediaID).toBe("b")
+    expect(() => validateBoardSubmission(id, { ...submission, snapshot: { ...submission.snapshot, prompt: "使用@参考图2的人物" } })).toThrow("提交内容与当前草稿不一致")
+    card.draft.assets = card.draft.assets.filter((asset) => asset.id !== "a")
+    saveBoard(id, 1, document)
+    expect(validateBoardSubmission(id, { ...submission, revision: 2, snapshot: { ...submission.snapshot,
+      references: boardDraftReferences(document, card.id, () => undefined) } }).input.snapshot.prompt).toBe("使用@参考图1的人物")
+    card.draft.assets = []
+    saveBoard(id, 2, document)
+    expect(validateBoardSubmission(id, { ...submission, revision: 3, snapshot: { ...submission.snapshot,
+      prompt: "使用的人物", references: [] } }).input.snapshot.references).toEqual([])
+  } })
+})
+
+
+test("conversation and board send identical named reference encoding to the provider", async () => {
+  const requests: { args: { prompt: string; customer_prompt: string; ref_img_list: { image_base64: string }[] } }[] = []
+  using upstream = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    if (new URL(request.url).pathname === "/create") {
+      requests.push(await request.json() as (typeof requests)[number])
+      return Response.json({ resp_code: 200, task_id: `reference-task-${requests.length}` })
+    }
+    if (new URL(request.url).pathname === "/history") return Response.json({ resp_code: 200, result: [] })
+    return Response.json({ resp_code: 200, result: { status: 1, progress: 10 } })
+  } })
+  const values = { IMAGE_CREATE_TASK_URL: new URL("/create", upstream.url).href,
+    IMAGE_GET_HISTORY_URL: new URL("/history", upstream.url).href, IMAGE_QUERY_TASK_BASE_URL: new URL("/query/", upstream.url).href }
+  const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]))
+  using environment = { [Symbol.dispose]() { Object.entries(previous).forEach(([key, value]) => {
+    if (value === undefined) { delete process.env[key]; return }
+    process.env[key] = value
+  }) } }
+  Object.entries(values).forEach(([key, value]) => { process.env[key] = value })
+  await using dir = await tmpdir()
+  await provideTestInstance({ directory: dir.path, fn: async () => {
+    const boardID = session("board")
+    const conversationID = session("conversation")
+    const card = newBoardCard("shared-reference", "image")
+    card.draft.assets = ["人物", "背景"].map((name, index) => ({ id: `${index}`, name: `${name}.png`,
+      url: path.join(dir.path, ".octo", boardID, "uploads", `${index}.png`), role: "reference" }))
+    await Promise.all(card.draft.assets.map((asset) => Bun.write(asset.url, Buffer.concat([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWZkAAAAASUVORK5CYII=", "base64"), Buffer.from(asset.id)]))))
+    const document = { ...emptyBoard(), cards: [card] }
+    const references = boardDraftReferences(document, card.id, () => undefined)
+    Object.assign(card.draft, boardPrompt({ prompt: "@人物\u200B站在@背景\u200B前" }, references, true))
+    saveBoard(boardID, 0, document)
+    const plain = await createGeneration({ sessionID: conversationID, imageTool: "internel", detailTitle: "引用一致性", capability: "image.generate", prompt: card.draft.prompt,
+      styleModel: card.draft.settings.styleModel, aspectRatio: card.draft.settings.aspectRatio, count: card.draft.settings.count,
+      referenceImages: references.map((reference) => reference.image), extra: { skipPromptRefine: true } })
+    const board = await createGeneration({ sessionID: boardID, detailTitle: "引用一致性", capability: "image.generate", prompt: card.draft.prompt,
+      board: { cardID: card.id, submissionID: crypto.randomUUID(), revision: 1,
+        snapshot: { prompt: card.draft.prompt, settings: card.draft.settings, references } } })
+    for (const attempt of Array.from({ length: 160 }, (_, index) => index)) {
+      const rows = Database.use((db) => db.select().from(StudioGenerationTable).where(inArray(StudioGenerationTable.id, [plain.id, board.id])).all())
+      if (rows.every((row) => row.provider_task_id)) break
+      if (attempt === 159) throw new Error("Provider creation did not finish")
+      await Bun.sleep(25)
+    }
+    expect(requests).toHaveLength(2)
+    expect(requests[0].args.prompt).toBe("@人物\u200B站在@背景\u200B前")
+    expect(requests[1].args.prompt).toBe(requests[0].args.prompt)
+    expect(requests[1].args.customer_prompt).toBe(requests[0].args.customer_prompt)
+    expect(requests[0].args.ref_img_list[0].image_base64).not.toBe(requests[0].args.ref_img_list[1].image_base64)
+    expect(requests[1].args.ref_img_list).toEqual(requests[0].args.ref_img_list)
+    const record = Database.use((db) => db.select().from(StudioGenerationTable).where(eq(StudioGenerationTable.id, board.id)).get())!
+    expect((record.request as { input: { extra: { mentionImages: Record<string, string> } } }).input.extra.mentionImages).toEqual({ 人物: references[0].image, 背景: references[1].image })
+  } })
+}, 30000)

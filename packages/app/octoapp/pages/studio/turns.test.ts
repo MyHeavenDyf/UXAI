@@ -1387,3 +1387,14 @@ describe("Studio expansion button user bubbles", () => {
     expect(turns[0]?.result?.status).toBe(status)
   })
 })
+
+
+test.each(["creating", "running", "failed", "succeeded"] as const)("fallback retains its own mention snapshot while %s", (status) => {
+  const mentionImages = { 人物: "https://example.test/first.png" }
+  const request = { input: { extra: { mentionImages: { 人物: "https://example.test/other.png" } } } }
+  const snapshot = buildStudioTurns({ messages: [], parts: {}, fallback: { ...pendingResult(status), mentionImages, request } })
+  expect(snapshot[0].mentionImages).toEqual(mentionImages)
+  const persisted = buildStudioTurns({ messages: [], parts: {}, fallback: { ...pendingResult(status), request } })
+  expect(persisted[0].mentionImages).toEqual(request.input.extra.mentionImages)
+  expect(buildStudioTurns({ messages: [], parts: {}, fallback: pendingResult(status) })[0].mentionImages).toBeUndefined()
+})
