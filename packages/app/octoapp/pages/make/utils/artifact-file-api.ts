@@ -32,6 +32,8 @@ export interface ArtifactFile {
 
 export interface ArtifactListResponse {
   files: ArtifactFile[]
+  // 递归扫描达到文件数量/深度上限时为 true,表示结果不完整。
+  truncated?: boolean
 }
 
 export interface ArtifactContentResponse {
@@ -102,6 +104,9 @@ export async function fetchArtifactList(
       throw new Error(`Failed to list artifacts: ${response.statusText}`)
     }
     const data: ArtifactListResponse = await response.json()
+    if (data.truncated) {
+      console.warn("[artifact] list truncated, result may be incomplete", { url })
+    }
     for (const file of data.files) {
       if (file.isFolder) continue
       if ((file.kind === "binary" || file.kind === "document") && isCodeFile(file.name)) {

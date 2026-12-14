@@ -11,6 +11,8 @@ import { Instance } from "@/project/instance"
 import { expandPathsToZipEntries, createZipArchive } from "./httpapi/handlers/artifact"
 import {
   collectArtifactFiles,
+  collectProjectArtifactFiles,
+  DEFAULT_MAX_RECURSIVE_FILES,
   getKind,
   getMime,
   sanitizePath,
@@ -48,6 +50,8 @@ export const ArtifactRoutes = lazy(() =>
                         mime: z.string(),
                       }),
                     ),
+                    // 递归扫描达到文件数量/深度上限时为 true,调用方据此提示结果被截断。
+                    truncated: z.boolean().optional(),
                   }),
                 ),
               },
@@ -107,6 +111,12 @@ export const ArtifactRoutes = lazy(() =>
           const files: ArtifactFileInfo[] = []
 
           if (recursive === "true") {
+            if (projectScope) {
+              const stats = yield* collectProjectArtifactFiles(fs, targetDir, normalized, stampedSessionId, files, {
+                limit: DEFAULT_MAX_RECURSIVE_FILES,
+              })
+              return { files, truncated: stats.truncated }
+            }
             yield* collectArtifactFiles(fs, targetDir, relativePrefix, stampedSessionId, files)
             return { files }
           }

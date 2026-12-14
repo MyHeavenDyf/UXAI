@@ -10,9 +10,10 @@ import { injectArtifactBridges } from "./artifact-bridge"
 import { decodeHtmlBytes } from "@opencode-ai/core/bridge-scripts"
 import {
   collectArtifactFiles,
+  collectProjectArtifactFiles,
+  DEFAULT_MAX_RECURSIVE_FILES,
   getKind,
   getMime,
-  isRecursiveScanExcludedDir,
   sanitizePath,
   SESSION_BASE_DIR,
   OUTPUTS_DIR,
@@ -217,49 +218,6 @@ export const artifactHandlers = HttpApiBuilder.group(InstanceHttpApi, "artifact"
     const fs = yield* AppFileSystem.Service
     const fileSvc = yield* File.Service
 
-    // 项目级递归列表(代码工作区 @ 面板)的安全上限:大仓库(如 node_modules)递归可能产出
-    // 数万条目,拖垮渲染端 popover。截断到上限即停止,不静默忽略任何目录。
-    const MAX_PROJECT_RECURSIVE_FILES = 500
-
-    const collectFilesRecursive = (
-      dir: string,
-      baseRelativePath: string,
-      sessionId: string,
-      files: ArtifactFileInfo[],
-      limit?: number,
-    ): Effect.Effect<void> =>
-      Effect.gen(function* () {
-        if (limit !== undefined && files.length >= limit) return
-        const entries = yield* fs.readDirectory(dir).pipe(Effect.catch(() => Effect.succeed([])))
-        for (const name of entries) {
-          if (limit !== undefined && files.length >= limit) return
-          if (name.startsWith(".")) continue
-          const fullPath = path.join(dir, name)
-          const relativePath = baseRelativePath ? `${baseRelativePath}/${name}` : name
-          const stat = yield* fs.stat(fullPath).pipe(Effect.catch(() => Effect.succeed(null)))
-          if (!stat) continue
-          const isFolder = stat.type === "Directory"
-          if (isFolder) {
-            if (isRecursiveScanExcludedDir(name)) continue
-            yield* collectFilesRecursive(fullPath, relativePath, sessionId, files, limit)
-          } else {
-            const sizeNum = typeof stat.size === "bigint" ? Number(stat.size) : (stat.size ?? 0)
-            const mtimeNum = Option.isSome(stat.mtime) ? stat.mtime.value.getTime() : Date.now()
-            files.push({
-              name,
-              path: fullPath,
-              relativePath,
-              sessionId,
-              kind: getKind(name),
-              isFolder: false,
-              size: sizeNum,
-              mtime: mtimeNum,
-              mime: getMime(name),
-            })
-          }
-        }
-      })
-
     const list = Effect.fn("ArtifactHttpApi.list")(function* (ctx: { query: { sessionId?: string; category?: "generated" | "uploaded"; path?: string; recursive?: boolean; scope?: "project" } }) {
       const sessionId = ctx.query.sessionId ?? ""
       const projectScope = ctx.query.scope === "project"
@@ -284,6 +242,19 @@ export const artifactHandlers = HttpApiBuilder.group(InstanceHttpApi, "artifact"
           const exists = yield* fs.exists(targetDir).pipe(Effect.catch(() => Effect.succeed(false)))
           if (!exists) return { files: [] }
 
+          if (recursive) {
+            const files: ArtifactFileInfo[] = []
+            const stats = yield* collectProjectArtifactFiles(
+              fs,
+              targetDir,
+              subPath ? sanitizePath(subPath) : "",
+              stampedSessionId,
+              files,
+              { limit: DEFAULT_MAX_RECURSIVE_FILES },
+            )
+            return { files, truncated: stats.truncated }
+          }
+
           const entries = yield* fs.readDirectory(targetDir).pipe(Effect.catch(() => Effect.succeed([])))
           const files: ArtifactFileInfo[] = []
 
@@ -297,24 +268,19 @@ export const artifactHandlers = HttpApiBuilder.group(InstanceHttpApi, "artifact"
             if (!stat) continue
 
             const isFolder = stat.type === "Directory"
-            if (recursive && isFolder) {
-              if (isRecursiveScanExcludedDir(name)) continue
-              yield* collectFilesRecursive(fullPath, relativePath, stampedSessionId, files, MAX_PROJECT_RECURSIVE_FILES)
-            } else {
-              const sizeNum = isFolder ? 0 : (typeof stat.size === "bigint" ? Number(stat.size) : (stat.size ?? 0))
-              const mtimeNum = Option.isSome(stat.mtime) ? stat.mtime.value.getTime() : Date.now()
-              files.push({
-                name,
-                path: fullPath,
-                relativePath,
-                sessionId: stampedSessionId,
-                kind: isFolder ? "folder" : getKind(name),
-                isFolder,
-                size: sizeNum,
-                mtime: mtimeNum,
-                mime: isFolder ? "" : getMime(name),
-              })
-            }
+            const sizeNum = isFolder ? 0 : (typeof stat.size === "bigint" ? Number(stat.size) : (stat.size ?? 0))
+            const mtimeNum = Option.isSome(stat.mtime) ? stat.mtime.value.getTime() : Date.now()
+            files.push({
+              name,
+              path: fullPath,
+              relativePath,
+              sessionId: stampedSessionId,
+              kind: isFolder ? "folder" : getKind(name),
+              isFolder,
+              size: sizeNum,
+              mtime: mtimeNum,
+              mime: isFolder ? "" : getMime(name),
+            })
           }
 
           return { files }

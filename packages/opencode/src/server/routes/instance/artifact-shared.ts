@@ -1,6 +1,9 @@
 import path from "path"
 import { Effect, Option } from "effect"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
+import * as Log from "@opencode-ai/core/util/log"
+
+const log = Log.create({ service: "artifact-scan" })
 
 // Shared helpers for the artifact routes, used by both the legacy Hono route
 // (`artifact.ts`) and the Effect HttpApi handler (`httpapi/handlers/artifact.ts`).
@@ -102,7 +105,21 @@ export function isRecursiveScanExcludedDir(name: string): boolean {
   return name.startsWith(".") || RECURSIVE_SCAN_EXCLUDED_DIRS.has(name)
 }
 
+// 递归的硬性上限:防止损坏/循环目录结构或超深仓库把单次列表拖死。
+export const DEFAULT_MAX_RECURSIVE_DEPTH = 24
+export const DEFAULT_MAX_RECURSIVE_FILES = 500
+
+export type ArtifactScanStats = {
+  fileCount: number
+  directoryCount: number
+  statCount: number
+  durationMs: number
+  truncated: boolean
+}
+
 const ARTIFACT_SCAN_CONCURRENCY = 8
+
+type ScanOptions = { maxDepth: number }
 
 function collectArtifactEntry(
   fs: AppFileSystem.Interface,
@@ -110,6 +127,8 @@ function collectArtifactEntry(
   baseRelativePath: string,
   sessionId: string,
   name: string,
+  depth: number,
+  options: ScanOptions,
 ): Effect.Effect<ArtifactFileInfo[]> {
   return Effect.gen(function* () {
     const fullPath = path.join(dir, name)
@@ -117,9 +136,9 @@ function collectArtifactEntry(
     const stat = yield* fs.stat(fullPath).pipe(Effect.catch(() => Effect.succeed(null)))
     if (!stat) return []
     if (stat.type === "Directory") {
-      if (isRecursiveScanExcludedDir(name)) return []
+      if (isRecursiveScanExcludedDir(name) || depth >= options.maxDepth) return []
       const nested: ArtifactFileInfo[] = []
-      yield* collectArtifactFiles(fs, fullPath, relativePath, sessionId, nested)
+      yield* collectArtifactFilesAt(fs, fullPath, relativePath, sessionId, nested, depth + 1, options)
       return nested
     }
     const size = typeof stat.size === "bigint" ? Number(stat.size) : (stat.size ?? 0)
@@ -138,6 +157,26 @@ function collectArtifactEntry(
   })
 }
 
+function collectArtifactFilesAt(
+  fs: AppFileSystem.Interface,
+  dir: string,
+  baseRelativePath: string,
+  sessionId: string,
+  files: ArtifactFileInfo[],
+  depth: number,
+  options: ScanOptions,
+): Effect.Effect<void> {
+  return Effect.gen(function* () {
+    const entries = yield* fs.readDirectory(dir).pipe(Effect.catch(() => Effect.succeed([])))
+    const collected = yield* Effect.forEach(
+      entries.filter((name) => !name.startsWith(".")),
+      (name) => collectArtifactEntry(fs, dir, baseRelativePath, sessionId, name, depth, options),
+      { concurrency: ARTIFACT_SCAN_CONCURRENCY },
+    )
+    for (const group of collected) files.push(...group)
+  })
+}
+
 // 并发扫描目录，`Effect.forEach` 保持返回顺序，最终落盘顺序与串行版一致。
 export function collectArtifactFiles(
   fs: AppFileSystem.Interface,
@@ -145,14 +184,81 @@ export function collectArtifactFiles(
   baseRelativePath: string,
   sessionId: string,
   files: ArtifactFileInfo[],
+  options?: { maxDepth?: number },
 ): Effect.Effect<void> {
+  return collectArtifactFilesAt(fs, dir, baseRelativePath, sessionId, files, 0, {
+    maxDepth: options?.maxDepth ?? DEFAULT_MAX_RECURSIVE_DEPTH,
+  })
+}
+
+// 项目级递归索引(@ 文件列表)专用:串行、可截断、带统计。达到上限时返回
+// truncated=true,调用方必须把它透传给客户端,不能静默返回不完整结果。
+export function collectProjectArtifactFiles(
+  fs: AppFileSystem.Interface,
+  dir: string,
+  baseRelativePath: string,
+  sessionId: string,
+  files: ArtifactFileInfo[],
+  options?: { limit?: number; maxDepth?: number },
+): Effect.Effect<ArtifactScanStats> {
   return Effect.gen(function* () {
-    const entries = yield* fs.readDirectory(dir).pipe(Effect.catch(() => Effect.succeed([])))
-    const collected = yield* Effect.forEach(
-      entries.filter((name) => !name.startsWith(".")),
-      (name) => collectArtifactEntry(fs, dir, baseRelativePath, sessionId, name),
-      { concurrency: ARTIFACT_SCAN_CONCURRENCY },
-    )
-    for (const group of collected) files.push(...group)
+    const started = Date.now()
+    const limit = options?.limit ?? DEFAULT_MAX_RECURSIVE_FILES
+    const maxDepth = options?.maxDepth ?? DEFAULT_MAX_RECURSIVE_DEPTH
+    const initial = files.length
+    let directoryCount = 0
+    let statCount = 0
+    let truncated = false
+
+    const walk = (currentDir: string, relative: string, depth: number): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        if (truncated || depth > maxDepth) {
+          if (depth > maxDepth) truncated = true
+          return
+        }
+        directoryCount++
+        const entries = yield* fs.readDirectory(currentDir).pipe(Effect.catch(() => Effect.succeed([])))
+        for (const name of entries) {
+          if (files.length - initial >= limit) {
+            truncated = true
+            return
+          }
+          if (isRecursiveScanExcludedDir(name)) continue
+          const fullPath = path.join(currentDir, name)
+          const relativePath = relative ? `${relative}/${name}` : name
+          statCount++
+          const stat = yield* fs.stat(fullPath).pipe(Effect.catch(() => Effect.succeed(null)))
+          if (!stat) continue
+          if (stat.type === "Directory") {
+            yield* walk(fullPath, relativePath, depth + 1)
+            continue
+          }
+          const size = typeof stat.size === "bigint" ? Number(stat.size) : (stat.size ?? 0)
+          const mtime = Option.isSome(stat.mtime) ? stat.mtime.value.getTime() : Date.now()
+          files.push({
+            name,
+            path: fullPath,
+            relativePath,
+            sessionId,
+            kind: getKind(name),
+            isFolder: false,
+            size,
+            mtime,
+            mime: getMime(name),
+          })
+        }
+      })
+
+    yield* walk(dir, baseRelativePath, 0)
+
+    const stats: ArtifactScanStats = {
+      fileCount: files.length - initial,
+      directoryCount,
+      statCount,
+      durationMs: Date.now() - started,
+      truncated,
+    }
+    log.debug("recursive scan", { dir, limit, maxDepth, ...stats })
+    return stats
   })
 }

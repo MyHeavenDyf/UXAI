@@ -1987,6 +1987,8 @@ const sessionMessagesLoaded = createMemo(() => {
   // 代码工作区:scope=project 的单一项目文件树 (只拉 generated,uploaded 恒为空——附件/资产也落项目根,
   // 自然包含在树里),列表与 session 无关 (key 不含 sessionId,切换会话不重拉,无 session 也可用);
   // 普通工作区:按 session 拉取 generated+uploaded (原行为)。
+  // 这里是全仓库唯一 recursive=true 的调用方:@ 面板需要跨子目录搜索文件,因此必须递归;
+  // 服务端已排除依赖/构建目录、限制深度与数量,并在截断时返回 truncated。
   const [artifactFiles] = createResource(
     () => ({
       sessionId: isProjectScope() ? undefined : params.id,
