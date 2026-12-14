@@ -158,6 +158,9 @@ export const layer: Layer.Layer<
             sessionID: ctx.sessionID,
             type: "reasoning",
             text: ev.text,
+            ...(current && (ev.reason === "bare-close" || !current.text.trim())
+              ? { metadata: { leadingTextPartID: current.id } }
+              : {}),
             time: { start: Date.now(), end: Date.now() },
           }
           EventV2.run(SessionEvent.Reasoning.Started.Sync, {

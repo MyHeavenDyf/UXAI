@@ -976,7 +976,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
           assistantMessage.parts.push({
             type: "reasoning",
             text: part.text,
-            providerMetadata: part.metadata,
+            providerMetadata: part.metadata?.leadingTextPartID ? undefined : part.metadata,
           })
         }
       }
