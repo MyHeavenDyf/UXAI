@@ -2064,6 +2064,40 @@
   padding: 0;
   background: #f3f4f7;
 }
+.studio-board-history-video {
+  position: relative;
+  width: 100%;
+  container-type: inline-size;
+  cursor: pointer;
+}
+.studio-board-history-video[aria-disabled="true"] {
+  cursor: not-allowed;
+}
+.studio-board-history-video:focus-visible {
+  outline: 2px solid #2f6bff;
+  outline-offset: -2px;
+}
+.studio-board-history-video .studio-video-player-media {
+  height: 100%;
+}
+.studio-board-history-video .studio-video-player-card-controls {
+  right: 6px;
+  bottom: 6px;
+  left: 6px;
+  gap: clamp(4px, 2cqw, 8px);
+}
+.studio-board-history-video .studio-video-player-card-time {
+  gap: 2px;
+  padding: 0 6px 0 0;
+}
+.studio-board-history-video .studio-video-player-card-controls .studio-video-player-button {
+  width: clamp(24px, 10cqw, 36px);
+  height: clamp(24px, 10cqw, 36px);
+  flex-basis: clamp(24px, 10cqw, 36px);
+}
+.studio-board-history-video .studio-video-player-time {
+  font-size: clamp(10px, 3.4cqw, 12px);
+}
 .studio-board-history-grid figcaption {
   display: flex;
   flex-wrap: wrap;
@@ -2108,14 +2142,6 @@
   font-weight: 500;
   line-height: 22px;
   pointer-events: none;
-}
-.studio-board-history-video-select {
-  width: 100%;
-  padding: 4px;
-  border: 0;
-  color: #2f6bff;
-  background: #fff;
-  font-size: 12px;
 }
 .studio-board-results.fullscreen {
   inset: 0;

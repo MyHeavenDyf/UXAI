@@ -3258,7 +3258,7 @@ export default function StudioBoard(props: {
     graph.on("node:change:size", geometryChanged)
     graph.on("node:mousedown", ({ node, e }) => {
       if (panning() || e.button !== 0) return
-      if (e.target instanceof Element && e.target.closest("button, input, textarea, video, [contenteditable]")) return
+      if (e.target instanceof Element && e.target.closest("button, input, textarea, [contenteditable]")) return
       const group = state.document.groups.find((group) => group.id === node.getData()?.boardGroup)
       if (group) {
         setState({ selectedIDs: [...group.cardIDs], selectedGroupID: group.id, resultsCardID: "" })
@@ -3543,7 +3543,7 @@ export default function StudioBoard(props: {
       if (
         event.target instanceof Element &&
         event.target.closest(
-          "button, input, textarea, video, [contenteditable], .studio-board-create-menu, .studio-board-results",
+          "button, input, textarea, [contenteditable], .studio-board-create-menu, .studio-board-results",
         )
       )
         return

@@ -1253,27 +1253,6 @@
   border-radius: inherit;
   box-shadow: none;
 }
-.studio-video-player.compact .studio-video-player-volume,
-.studio-video-player.compact .studio-video-player-duration {
-  display: none;
-}
-.studio-video-player.compact .studio-video-player-controls {
-  padding: 8px;
-}
-.studio-video-player.compact .studio-video-player-control-row {
-  gap: 4px;
-  flex-wrap: wrap;
-  height: auto;
-  min-height: 26px;
-}
-.studio-video-player.compact .studio-video-player-button {
-  width: 22px;
-  height: 22px;
-  flex: 0 0 22px;
-}
-.studio-video-player.compact .studio-video-player-time {
-  font-size: 10px;
-}
 .studio-video-player.compact .studio-video-player-center-play {
   width: 36px;
   height: 36px;
@@ -1314,6 +1293,15 @@
 
 .studio-video-player:not(.controls-hidden) .studio-video-player-media {
   cursor: pointer;
+}
+
+.studio-video-player.compact,
+.studio-video-player.compact .studio-video-player-media {
+  cursor: inherit;
+}
+
+.studio-video-player.compact .studio-video-player-center-play {
+  pointer-events: none;
 }
 
 .studio-video-player-center-play {
@@ -1508,6 +1496,44 @@
 
 .studio-video-player-fullscreen {
   margin-left: auto;
+}
+
+.studio-video-player-card-controls {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  left: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.studio-video-player-card-time {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 12px 0 4px;
+  margin-right: auto;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.56);
+  pointer-events: auto;
+}
+
+.studio-video-player-card-controls .studio-video-player-button {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  border-radius: 50%;
+  pointer-events: auto;
+}
+
+.studio-video-player-card-controls > .studio-video-player-button {
+  background: rgba(0, 0, 0, 0.56);
+}
+
+.studio-video-player-card-controls .studio-video-player-button:hover {
+  background: rgba(0, 0, 0, 0.76);
 }
 
 .studio-video-player.fullscreen .studio-video-player-controls {

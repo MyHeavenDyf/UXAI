@@ -34,6 +34,7 @@ plugin({
 })
 const { default: StudioBoard } = await import("./studio-board")
 const { StudioBoardCardView } = await import("./studio-board-card")
+const { StudioBoardResults } = await import("./studio-board-results")
 const { StudioResultCard } = await import("../studio-result-card")
 const { PlatformProvider } = await import("@/context/platform")
 
@@ -828,7 +829,12 @@ test.each(["image", "video"] as const)(
       const cover = (index: number) => {
         node.querySelector<HTMLButtonElement>("footer button")!.click()
         const figure = value.container.querySelectorAll<HTMLElement>(".studio-board-results figure")[index]
-        button(figure, kind === "image" ? "选择当前图片" : "设为当前视频").click()
+        if (kind === "video") {
+          figure.querySelector("video")!.click()
+          expect(value.container.querySelector(".studio-board-results")).toBeNull()
+          return
+        }
+        button(figure, "选择当前图片").click()
         button(value.container.querySelector<HTMLElement>(".studio-board-results")!, "关闭历史记录").click()
       }
       cover(1)
@@ -848,6 +854,62 @@ test.each(["image", "video"] as const)(
     }
   },
 )
+
+test.each([false, true])("history video controls never select a cover and surface selection respects blocked=%s", (blocked) => {
+  const card = newBoardCard("history-click", "video")
+  card.cover = { generationID: "history-click-task", mediaID: "first" }
+  card.taskLinks = [{
+    generationID: "history-click-task", submissionID: "history-click-submission", visible: true,
+    snapshot: { prompt: "选择视频", settings: card.draft.settings, references: [] },
+  }]
+  const events: string[] = []
+  const container = document.createElement("div")
+  document.body.append(container)
+  const dispose = render(() => createComponent(StudioBoardResults, {
+    card, cards: [card], inspectGenerationID: "", suppressedFailureIDs: [], blocked,
+    results: {
+      "history-click-task": {
+        id: "history-click-task", status: "succeeded", capability: "video.generate", provider: "internel",
+        model: "video", prompt: "选择视频", aspectRatio: "1:1", createdAt: 1,
+        images: ["first", "second"].map((id) => ({ id, kind: "video" as const, url: `https://example.test/${id}.mp4` })),
+      },
+    },
+    mediaURL: (url) => url,
+    onCover: (ref) => events.push(`cover:${ref.mediaID}`),
+    onInspect: () => events.push("inspect"),
+    onClose: () => events.push("close"),
+    onPreview: () => events.push("preview"),
+    onAdd: () => events.push("add"),
+    onDownload: () => events.push("download"),
+  }), container)
+  try {
+    expect(container.querySelector(".studio-board-history-video-select")).toBeNull()
+    const figure = container.querySelectorAll<HTMLElement>("figure")[1]
+    const video = figure.querySelector("video")!
+    const surface = figure.querySelector<HTMLElement>(".studio-video-player")!
+    surface.dispatchEvent(new MouseEvent("mouseenter"))
+    button(surface, "暂停").querySelector("path")!.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+    expect(video.paused).toBe(true)
+    button(surface, "播放").querySelector("path")!.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+    expect(video.paused).toBe(false)
+    video.dispatchEvent(new Event("volumechange"))
+    button(surface, "取消静音").querySelector("path")!.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+    expect(video.muted).toBe(false)
+    expect(events).toEqual([])
+    button(surface, "进入全屏").querySelector("path")!.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+    expect(events).toEqual(["preview"])
+    events.length = 0
+    video.click()
+    expect(events).toEqual(blocked ? [] : ["cover:second", "inspect", "close"])
+    expect(video.paused).toBe(false)
+    events.length = 0
+    figure.querySelector<HTMLElement>(".studio-board-history-video")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+    expect(events).toEqual(blocked ? [] : ["cover:second", "inspect", "close"])
+  } finally {
+    dispose()
+    container.remove()
+  }
+})
 
 test.each(["image", "video"] as const)(
   "%s result preview is full-screen and only choosing a cover changes the card",
@@ -904,6 +966,13 @@ test.each(["image", "video"] as const)(
       const open = () => button(value.container, "查看结果 2").click()
       open()
       const figures = value.container.querySelectorAll<HTMLElement>(".studio-board-results figure")
+      if (kind === "video") {
+        figures.forEach((figure) => {
+          expect(figure.querySelector("video")!.paused).toBe(true)
+          expect(figure.querySelector(".studio-video-player-center-play")).not.toBeNull()
+          expect(figure.querySelector(".studio-video-player-card-controls")).toBeNull()
+        })
+      }
       button(value.container, "历史记录更多操作").click()
       button(value.container, "查看生成输入").click()
       expect(value.container.querySelector(".studio-board-results details")?.textContent).toContain("这次生成的输入")
@@ -912,7 +981,23 @@ test.each(["image", "video"] as const)(
       if (previewButton) previewButton.click()
       if (!previewButton) {
         const player = figures[1].querySelector<HTMLVideoElement>("video")!
-        player.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))
+        const surface = figures[1].querySelector<HTMLElement>(".studio-video-player")!
+        expect(player.controls).toBe(false)
+        expect(surface.querySelector(".studio-video-player-center-play")).not.toBeNull()
+        expect(surface.querySelector(".studio-video-player-card-controls")).toBeNull()
+        surface.dispatchEvent(new MouseEvent("mouseenter"))
+        expect(player.paused).toBe(false)
+        expect(player.muted).toBe(true)
+        expect(surface.querySelector(".studio-video-player-card-controls")).not.toBeNull()
+        expect(surface.querySelector("input")).toBeNull()
+        player.currentTime = 2
+        surface.dispatchEvent(new MouseEvent("mouseleave"))
+        expect(player.paused).toBe(true)
+        expect(player.currentTime).toBe(2)
+        expect(surface.querySelector(".studio-video-player-center-play")).not.toBeNull()
+        surface.dispatchEvent(new MouseEvent("mouseenter"))
+        button(surface, "进入全屏").click()
+        expect(player.paused).toBe(true)
       }
       const preview =
         kind === "image"
@@ -940,10 +1025,22 @@ test.each(["image", "video"] as const)(
       })
 
       button(value.container, "返回画布").click()
-      button(figures[1], kind === "image" ? "选择当前图片" : "设为当前视频").click()
+      if (kind === "video") {
+        figures[1].querySelector(".studio-video-player")!.dispatchEvent(new MouseEvent("mouseleave"))
+      }
+      if (kind === "video") {
+        expect(figures[1].querySelector("video")!.paused).toBe(true)
+        expect(figures[1].querySelector(".studio-video-player-center-play")).not.toBeNull()
+        expect(figures[1].querySelector(".studio-video-player-card-controls")).toBeNull()
+        figures[1].querySelector("video")!.click()
+        expect(value.container.querySelector(".studio-board-results")).toBeNull()
+      }
+      if (kind === "image") {
+        button(figures[1], "选择当前图片").click()
+        expect(figures[1].querySelector(".studio-board-history-current")).not.toBeNull()
+        button(value.container, "关闭历史记录").click()
+      }
       expect(cardMedia().getAttribute("src")).toContain("/second.")
-      expect(figures[1].querySelector(".studio-board-history-current")).not.toBeNull()
-      button(value.container, "关闭历史记录").click()
       await Bun.sleep(550)
       expect(value.stored.document.cards[0]).toMatchObject({
         cover: { generationID: "preview-result", mediaID: "second" },
@@ -4500,6 +4597,64 @@ test("history extraction creates a read-only result asset without an input area"
   } finally { value.dispose() }
 })
 
+
+test("video card surfaces select and drag while playback and history buttons remain isolated", async () => {
+  const card = newBoardCard("video-drag", "video", { x: 100, y: 100 })
+  card.currentGenerationID = "video-drag-task"
+  card.cover = { generationID: "video-drag-task", mediaID: "video-drag-media" }
+  card.taskLinks = [{
+    generationID: "video-drag-task", submissionID: "video-drag-submission", visible: true,
+    snapshot: { prompt: "视频拖动", settings: card.draft.settings, references: [] },
+  }]
+  const value = await setup({
+    document: { ...emptyBoard(), cards: [card] },
+    results: {
+      "video-drag-task": {
+        id: "video-drag-task", status: "succeeded", capability: "video.generate", provider: "internel",
+        model: "video", prompt: "视频拖动", aspectRatio: "1:1", createdAt: 1,
+        images: [{ id: "video-drag-media", kind: "video", url: "https://example.test/video-drag.mp4" }],
+      },
+    },
+  })
+  try {
+    const node = value.container.querySelector<HTMLElement>('[data-cell-id="video-drag"]')!
+    const video = node.querySelector("video")!
+    const surface = node.querySelector(".studio-video-player")!
+    surface.dispatchEvent(new MouseEvent("mouseenter"))
+    video.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 110, clientY: 110 }))
+    video.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 110, clientY: 110 }))
+    video.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+    video.click()
+    await Bun.sleep(250)
+    expect(node.querySelector(".studio-board-card.selected")).not.toBeNull()
+    expect(document.activeElement).toBe(value.container.querySelector(".studio-board"))
+    expect(video.paused).toBe(false)
+    video.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))
+    expect(value.container.querySelector(".studio-video-player.fullscreen")).toBeNull()
+    video.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 110, clientY: 110 }))
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 140, clientY: 130 }))
+    document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+    document.body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+    await Bun.sleep(5)
+    const pause = button(node, "暂停")
+    pause.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 140, clientY: 130 }))
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 200, clientY: 200 }))
+    document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+    pause.click()
+    expect(video.paused).toBe(true)
+    const history = button(node, "查看结果 1")
+    history.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 140, clientY: 130 }))
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 200, clientY: 200 }))
+    document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+    history.click()
+    expect(value.container.querySelector(".studio-board-results")).not.toBeNull()
+    button(value.container, "保存").click()
+    await Bun.sleep(40)
+    expect(value.stored.document.cards[0].position).toEqual({ x: 130, y: 120 })
+  } finally {
+    value.dispose()
+  }
+})
 
 test("node drags require five screen pixels, remain unsnapped and move a selected group member independently", async () => {
   const { Graph } = await import("@antv/x6")

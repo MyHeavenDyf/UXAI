@@ -5,6 +5,7 @@ import { styleModelLabel } from "../data"
 import type { StudioImage } from "../types"
 import { createStudioDialogFocus } from "../studio-dialog-focus"
 import { StudioBoardIcon } from "./studio-board-icon"
+import { StudioVideoPlayer } from "../studio-video-player"
 
 export function StudioBoardResults(props: {
   card: BoardCard
@@ -160,6 +161,12 @@ export function StudioBoardResults(props: {
                 dimensions.height > 0
                   ? `${dimensions.width} / ${dimensions.height}`
                   : undefined
+              function selectVideo() {
+                if (props.blocked) return
+                props.onCover({ generationID: ref.generationID, mediaID: ref.mediaID })
+                props.onInspect(ref.generationID)
+                props.onClose()
+              }
               return (
                 <figure
                   classList={{
@@ -198,20 +205,44 @@ export function StudioBoardResults(props: {
                       </button>
                     }
                   >
-                    <video
-                      src={props.mediaURL(ref.media.url)}
-                      controls
-                      preload="metadata"
-                      style={{ "aspect-ratio": ratio() }}
-                      onLoadedMetadata={(event) => {
-                        if (ratio()) return
-                        setDimensions({
-                          width: event.currentTarget.videoWidth,
-                          height: event.currentTarget.videoHeight,
-                        })
+                    <div
+                      class="studio-board-history-video"
+                      style={{ "aspect-ratio": ratio() ?? "16 / 9" }}
+                      role="group"
+                      aria-label="选择当前视频"
+                      aria-disabled={props.blocked}
+                      tabindex={props.blocked ? -1 : 0}
+                      on:click={(event) => {
+                        if (
+                          event
+                            .composedPath()
+                            .some((target) => target instanceof Element && target.matches("button, input"))
+                        )
+                          return
+                        event.stopPropagation()
+                        selectVideo()
                       }}
-                      onDblClick={() => props.onPreview(ref.media)}
-                    />
+                      onKeyDown={(event) => {
+                        if (event.target !== event.currentTarget || !["Enter", " "].includes(event.key)) return
+                        event.preventDefault()
+                        event.stopPropagation()
+                        selectVideo()
+                      }}
+                    >
+                      <StudioVideoPlayer
+                        src={props.mediaURL(ref.media.url) ?? ""}
+                        poster={props.mediaURL(ref.media.thumbnailUrl)}
+                        inline
+                        mount={() => panel}
+                        onMetadata={(media) => setDimensions({ width: media.width, height: media.height })}
+                        onRequestFullscreen={() => props.onPreview(ref.media)}
+                        onPlay={(current) =>
+                          (panel.closest(".studio-board") ?? panel).querySelectorAll("video").forEach((video) => {
+                            if (video !== current) video.pause()
+                          })
+                        }
+                      />
+                    </div>
                   </Show>
                   <Show
                     when={
@@ -220,19 +251,6 @@ export function StudioBoardResults(props: {
                     }
                   >
                     <span class="studio-board-history-current">当前图片</span>
-                  </Show>
-                  <Show when={props.card.kind === "video"}>
-                    <button
-                      type="button"
-                      class="studio-board-history-video-select"
-                      disabled={props.blocked}
-                      onClick={() => {
-                        props.onCover({ generationID: ref.generationID, mediaID: ref.mediaID })
-                        props.onInspect(ref.generationID)
-                      }}
-                    >
-                      设为当前视频
-                    </button>
                   </Show>
                   <div class="studio-board-history-hover">
                     <button

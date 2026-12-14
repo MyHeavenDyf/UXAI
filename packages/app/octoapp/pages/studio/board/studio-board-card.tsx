@@ -122,10 +122,10 @@ export function StudioBoardCardView(props: {
       }}
       aria-label={props.card.title}
       on:pointerdown={(event) => {
-        if (event.target instanceof Element && event.target.closest("button, video, input")) event.stopPropagation()
+        if (event.target instanceof Element && event.target.closest("button, input")) event.stopPropagation()
       }}
       on:mousedown={(event) => {
-        if (event.target instanceof Element && event.target.closest("button, video, input")) event.stopPropagation()
+        if (event.target instanceof Element && event.target.closest("button, input")) event.stopPropagation()
       }}
     >
       <header>
@@ -351,6 +351,7 @@ export function StudioBoardCardView(props: {
                       src={source() ?? ""}
                       poster={props.mediaURL(image().thumbnailUrl)}
                       inline
+                      selected={props.selected}
                       mount={props.playerMount ?? (() => element.ownerDocument.body)}
                       onMetadata={(value) => measure(value.width, value.height)}
                       onPlay={props.onPlay}
