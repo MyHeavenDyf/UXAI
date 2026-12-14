@@ -305,7 +305,7 @@ SOAK {"minutes":480,"turns":74049,"failures":0,"restarts":493,"peakRssKb":130652
 | P1-04 Receipt 崩溃窗口 | **已整改（有明确语义）**（D-085/D-090） | 入队前占位；IMMEDIATE 事务保证跨进程只有一方入队；pending 永不过期；明确 at-most-once |
 | P1-05 多 Workspace 真实 E2E | **已整改**（D-088） | 两个真实 Workspace 各起 runtime：List/Info/Rename/Export/Share 不串用；顺带修复 runtime share 与投影标题同步 |
 | P1-06 Session CRUD | **已整改**（D-089） | 能力矩阵；archive/pin/reorder/todo/children/diff/delete 双后端实现（delete 停 runtime 后删日志），仅明确不支持的项保留 501 |
-| P1-07 Persona ≠ Preset | **已记录**（R-53） | Persona/上下文与 headless 权限已等价处理；DSH preset 内置工具差异仍未逐项对齐 |
+| P1-07 Persona ≠ Preset | **已记录**（R-53） | Persona/上下文与 headless 权限已等价处理；工具面已核对（native + bridged essentials），剩余差异是「各 Agent 的工具/权限策略」未逐项对齐 |
 | P1-08 Node 软链 / 重复打包 | **已整改**（D-081） | `realpathSync`；asar 排除；`extraResources` 单一来源 |
 | P1-09 当前 HEAD 回归 | **已完成** | 见 13.3 |
 | P1-10 8h RSS | **未复测**（R-56） | 已登记；需关闭 fetch-debug 后复测 |
@@ -314,7 +314,7 @@ SOAK {"minutes":480,"turns":74049,"failures":0,"restarts":493,"peakRssKb":130652
 
 - 根构建：`bun turbo build --continue` → **9/9 successful**（HEAD `8e6215b10`）。
 - 类型检查：opencode / app / desktop `bun typecheck` 全部通过。
-- `test/runtime`（带 DSH）：**163 pass / 8 skip / 0 fail**（626 断言）。
+- `test/runtime`（带 DSH）：**164 pass / 8 skip / 0 fail**（637 断言）。
 - 分块回归（私有 bun 1.3.13，`~/dsh-spikes/phase9f`）：**43 块 / 3,429 用例 / 135 失败**；与 baseline 对比：
   - `runtime` 168 / 0 fail（新增块，DSH 全绿）
   - `server` 257 / 12 fail = baseline 12

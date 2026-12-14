@@ -247,6 +247,21 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     expect(merged.length).toBe(infos.length)
   }, 240_000)
 
+  test("exposes the essential DSH tool surface (R-53 measurement)", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const runtime = await getRuntime()
+    const { tools } = (await runtime.control.tools()) as { tools: Array<{ name: string }> }
+    const names = new Set(tools.map((tool) => tool.name))
+    // Native DSH tools the product agents rely on.
+    for (const name of ["bash", "read", "write", "edit", "glob", "grep", "todo_write", "subagent"]) {
+      expect(names.has(name)).toBe(true)
+    }
+    // Bridged OctoAgent tools registered by the tool bridge plugin.
+    for (const name of ["websearch", "knowledge_search", "extract_document"]) {
+      expect(names.has(name)).toBe(true)
+    }
+  }, 120_000)
+
   test("injects the product agent persona into the DSH model request (P0-03)", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
     const { createRuntimeSession, promptRuntimeSession } = await import("../../src/runtime/session-view")

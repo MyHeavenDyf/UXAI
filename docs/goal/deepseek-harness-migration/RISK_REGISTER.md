@@ -75,7 +75,7 @@
 
 | R-52 | ~~Session CRUD 未完整迁移~~ | 中 | — | — | 产品接入 | **已关闭（D-089，2026-12-14）**：能力矩阵 + archive/pin/reorder/todo/children/diff/delete 双后端实现；delete 通过停止 runtime + 删除日志实现；仅 `unshare/sharePreview/init/summarize/shell/update.permission` 仍明确 501（矩阵列出） |
 
-| R-53 | **Schedule 的 Agent/Permission 仍有 preset 差异（第六轮后大幅收窄）**：Persona/prompt 按产品映射注入（D-079/D-082）；headless permission 以冻结规则为权威、未 allow 一律拒绝且不等 UI（D-087）；`user-question/ask` 已接入产品 Question dock（D-080）。仍不等价：DSH 内部会话 preset 为 profile 默认值，preset 自带的内置工具/模板差异未逐项验证 | 中 | 依赖 preset 内置工具的定时任务可能缺工具 | 需要 DSH 暴露会话级 agentPreset 选择；或在 preset 中补齐等价的工具集合并做逐工具对比 | 安全评审/多 Agent | 缓解中（D-079/D-082/D-087，2026-12-14） |
+| R-53 | **Schedule 的 Agent/Permission 仍有 preset 差异（第六轮后大幅收窄）**：Persona/prompt 按产品映射注入（D-079/D-082）；headless permission 以冻结规则为权威、未 allow 一律拒绝且不等 UI（D-087）；`user-question/ask` 已接入产品 Question dock（D-080）。工具面已核对（集成测试断言 bash/read/write/edit/glob/grep/todo_write/subagent + websearch/knowledge_search/extract_document 均可见）；仍不等价：DSH 内部会话 preset 为 profile 默认值，**各 Agent 的工具/权限策略差异**未逐项对齐（工具存在 ≠ 该 Agent 被允许使用） | 中 | 依赖 preset 内置工具的定时任务可能缺工具 | 需要 DSH 暴露会话级 agentPreset 选择；或在 preset 中补齐等价的工具集合并做逐工具对比 | 安全评审/多 Agent | 缓解中（D-079/D-082/D-087，2026-12-14） |
 
 | R-54 | ~~幂等 Receipt 的跨进程首次并发窗口~~ | 低 | — | — | 底座集成 | **已关闭（D-090，2026-12-14）**：IMMEDIATE 事务内 check-and-insert，只有一方入队；pending 占位不自动过期（at-most-once，明确不是 exactly-once） |
 
