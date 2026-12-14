@@ -525,6 +525,83 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     expect(text).not.toContain("edited overlay text")
   }, 240_000)
 
+  test("runs a scheduled task through the DSH runtime (P0-08)", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
+    const { Schedule } = await import("../../src/schedule/schedule")
+    const { ScheduleRunTable, ScheduleTaskTable } = await import("../../src/schedule/schedule.sql")
+    const { tick } = await import("../../src/schedule/worker")
+    const { Bus } = await import("../../src/bus")
+    const { Session } = await import("../../src/session/session")
+    const { SessionPrompt } = await import("../../src/session/prompt")
+    const { Database } = await import("../../src/storage/db")
+    const { WithInstance } = await import("../../src/project/with-instance")
+    const { AppRuntime } = await import("../../src/effect/app-runtime")
+    const { Effect, Exit, Scope } = await import("effect")
+    const { eq } = await import("drizzle-orm")
+    await getRuntime()
+
+    const created = await WithInstance.provide({
+      directory: workspace,
+      fn: () =>
+        AppRuntime.runPromise(
+          Effect.gen(function* () {
+            const schedule = yield* Schedule.Service
+            return yield* schedule.create({
+              name: "runtime scheduled",
+              prompt: "scheduled probe",
+              schedule_kind: "daily",
+              time: "23:59",
+              source: "user",
+            })
+          }),
+        ),
+    })
+    Database.use((db) =>
+      db
+        .update(ScheduleTaskTable)
+        .set({ next_run_at: Date.now() - 1000 })
+        .where(eq(ScheduleTaskTable.id, created.id))
+        .run(),
+    )
+
+    await WithInstance.provide({
+      directory: workspace,
+      fn: () =>
+        AppRuntime.runPromise(
+          Effect.gen(function* () {
+            const schedule = yield* Schedule.Service
+            const sessions = yield* Session.Service
+            const prompts = yield* SessionPrompt.Service
+            const bus = yield* Bus.Service
+            const state = { directory: workspace, active: new Set<string>(), workerScope: yield* Scope.make() }
+            yield* tick({ bus, schedule, sessions, prompts }, state)
+            // Wait for the forked run to settle before closing its scope.
+            for (let attempt = 0; attempt < 120; attempt += 1) {
+              const row = Database.use((db) =>
+                db.select().from(ScheduleRunTable).where(eq(ScheduleRunTable.task_id, created.id)).get(),
+              )
+              if (row !== undefined && row.status !== "running") break
+              yield* Effect.sleep(500)
+            }
+            yield* Scope.close(state.workerScope, Exit.void)
+          }),
+        ),
+    })
+
+    const run = Database.use((db) =>
+      db.select().from(ScheduleRunTable).where(eq(ScheduleRunTable.task_id, created.id)).get(),
+    )
+    expect(run?.status).toBe("success")
+    const mapping = RuntimeSessionMap.get(run!.session_id as string)
+    expect(mapping).toBeDefined()
+    // The scheduled run is a real product session backed by the DSH runtime.
+    const { getRuntimeSessionMessages } = await import("../../src/runtime/session-view")
+    const rows = (await getRuntimeSessionMessages(mapping!.octoSessionID)) ?? []
+    expect(JSON.stringify(rows)).toContain("scheduled probe")
+    expect(JSON.stringify(rows)).toContain("service OK")
+  }, 240_000)
+
   test("admits a non-image attachment into the DSH attachment store", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
     const { createRuntimeSession, promptRuntimeSession } = await import("../../src/runtime/session-view")

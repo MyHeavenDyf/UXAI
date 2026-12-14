@@ -92,6 +92,27 @@ if (fs.existsSync(prototypeSrc)) {
   console.log(`Copied prototype/ to ${prototypeDest}`)
 }
 
+// DSH plugins: the packaged desktop sidecar cannot see the monorepo layout, so
+// the plugin packages are copied next to the server bundle and referenced with
+// OPENCODE_RUNTIME_PLUGIN_ROOT (see packages/desktop/src/main/runtime-env.ts).
+const runtimePlugins = [
+  "octo-runtime",
+  "octo-model-bridge",
+  "octo-tool-bridge",
+  "octo-mcp-bridge",
+  "octo-agent-presets",
+  "octo-task-bridge",
+  "octo-agent-persona",
+]
+const runtimePluginsDest = path.join(distNodeDir, "runtime-plugins")
+fs.rmSync(runtimePluginsDest, { recursive: true, force: true })
+for (const name of runtimePlugins) {
+  const source = path.join(dir, "..", name)
+  if (!fs.existsSync(path.join(source, "index.js"))) continue
+  fs.cpSync(source, path.join(runtimePluginsDest, name), { recursive: true })
+}
+console.log(`Copied DSH plugins to ${runtimePluginsDest}`)
+
 // 将 resourceLibraryScript 复制到 dist/node/scripts/，供 deployResourceLibraryScripts 部署
 const resourceLibrarySrc = path.join(dir, "src", "scripts", "resourceLibraryScript")
 if (fs.existsSync(resourceLibrarySrc)) {

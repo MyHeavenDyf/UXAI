@@ -71,6 +71,8 @@
 
 | R-50 | **同一个 tool call 被映射成两个 block → 工具执行两次**：AI SDK 对支持流式入参的 provider 同时发出 `tool-input-*` 与完整 `tool-call` part；`StreamChunkMapper` 在 `tool-input-end` 关闭并删除 block 后，完整 part 又开第二个 block（真实 DSH 集成会话因此出现两个同 id tool-call，并报 `SessionFormatError: assistant/message repeats advertised tool call`） | 高 | 副作用工具（写文件、发请求、跑命令）被重复执行；DSH 会话日志被判为损坏、整段历史读不出来 | 已修复：mapper 记录已关闭的 tool-call id，后续同名完整 part 不再开 block；单测断言 `block-start`/`block-end` 各 1 个 | 底座集成 | **已关闭（D-068，2026-12-14）**：`packages/opencode/src/runtime/model-stream.ts` + `test/runtime/model-stream.test.ts`（新增 1 项）；真实 DSH 集成会话不再重复 `tool/call` |
 
+| R-51 | **后台入口在 DSH 上的表达缺口**：① 定时任务的 `row.permission`（headless deny 快照）在 DSH 会话上不生效，实际用 DSH approval 预设（`workspace-write` + `ask`，已接产品审批 UI，D-067）；② `row.agent`（如 `octo_insight` / `octo_design`）只记录在产品映射，顶层 DSH 会话仍用 profile 默认 preset —— 产品 agent 的人格/提示词差异只在 `subagent` 委派时注入；③ 单 workpsace runtime 的空闲回收（`OPENCODE_RUNTIME_IDLE_MS`，默认 10 分钟）可能中断一个超长 turn（会话日志持久化，下一条 prompt 会 resume） | 中 | 定时/后台任务的权限边界与交互式会话不同；依赖 agent 人格的定时任务行为偏离；超长 turn 被新工作区启动触发回收时中断 | 已记录 D-070/D-069：审批统一由 DSH+产品 UI 决定；agent preset 选择需要 DSH 暴露会话级选择（后续接 `agentPresets.select`）；回收只在下一次 `getRuntime` 时发生，可通过调大 `OPENCODE_RUNTIME_IDLE_MS` 或 `MAX_WORKSPACES` 规避 | 底座集成/多 Agent | 开放（2026-12-14） |
+
 ## 关闭记录
 
 （无）

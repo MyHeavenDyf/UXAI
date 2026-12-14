@@ -67,11 +67,16 @@ export function resolveRuntimeEnv(options: RuntimeEnvOptions): RuntimeEnvResult 
     return { enabled: false, env: {}, reason: "the DSH Node runtime must not be Electron's own executable" }
   }
 
+  // The routed model is resolved by the sidecar from the user's configuration
+  // (`model: provider/model`), so a clean installation does not need runtime
+  // environment variables (P0-01); an explicit override still wins.
   const provider = env.OPENCODE_RUNTIME_PROVIDER
   const model = env.OPENCODE_RUNTIME_MODEL
-  if (!provider || !model) {
-    return { enabled: false, env: {}, reason: "OPENCODE_RUNTIME_PROVIDER / OPENCODE_RUNTIME_MODEL are not set" }
-  }
+  const pluginRoot =
+    env.OPENCODE_RUNTIME_PLUGIN_ROOT ??
+    (options.resourcesPath && exists(join(options.resourcesPath, "runtime-plugins"))
+      ? join(options.resourcesPath, "runtime-plugins")
+      : undefined)
 
   return {
     enabled: true,
@@ -82,8 +87,9 @@ export function resolveRuntimeEnv(options: RuntimeEnvOptions): RuntimeEnvResult 
       OPENCODE_RUNTIME_DSH_HOME: env.OPENCODE_RUNTIME_DSH_HOME ?? join(options.userDataPath, "dsh"),
       OPENCODE_RUNTIME_PROFILE: env.OPENCODE_RUNTIME_PROFILE ?? "octo",
       OPENCODE_RUNTIME_NODE_BIN: nodeBin,
-      OPENCODE_RUNTIME_PROVIDER: provider,
-      OPENCODE_RUNTIME_MODEL: model,
+      ...(pluginRoot === undefined ? {} : { OPENCODE_RUNTIME_PLUGIN_ROOT: pluginRoot }),
+      ...(provider === undefined ? {} : { OPENCODE_RUNTIME_PROVIDER: provider }),
+      ...(model === undefined ? {} : { OPENCODE_RUNTIME_MODEL: model }),
     },
   }
 }

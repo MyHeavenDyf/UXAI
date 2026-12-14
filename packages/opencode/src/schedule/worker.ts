@@ -13,6 +13,8 @@ import { Cause, Effect, Exit, Schedule as ESchedule, Scope } from "effect"
 import * as Log from "@opencode-ai/core/util/log"
 import { ScheduleRunID } from "./schema"
 import { ScheduleTaskTable, ScheduleRunTable } from "./schedule.sql"
+import { runtimeEnabled } from "@/runtime/service"
+import { runBackgroundEntry } from "@/runtime/entry"
 import { computeNextRun, Event, type Schedule, type TaskRow } from "./schedule"
 
 const log = Log.create({ service: "schedule.worker" })
@@ -175,10 +177,38 @@ const runTask = Effect.fn("ScheduleWorker.runTask")(function* (
   yield* services.bus.publish(Event.RunStarted, { taskID: row.id, runID })
 
   let sessionID: SessionID | undefined
+  const title = `Scheduled: ${row.name ?? row.prompt.slice(0, 50)}`
   const exit = yield* Effect.exit(
     Effect.gen(function* () {
+      // P0-08: scheduled runs use the same default runtime as every other
+      // entry. The prompt template is still resolved by the product, so `@file`
+      // mentions and command templates behave identically on both backends.
+      const parts = yield* services.prompts.resolvePromptParts(row.prompt)
+      if (runtimeEnabled()) {
+        const created = yield* Effect.promise(() =>
+          runBackgroundEntry({
+            directory: state.directory,
+            title,
+            parts,
+            ...(row.agent ? { agent: row.agent } : {}),
+            ...(row.model
+              ? {
+                  model: {
+                    providerID: row.model.providerID,
+                    modelID: row.model.modelID,
+                    ...(row.model.variant === undefined ? {} : { variant: row.model.variant }),
+                  },
+                }
+              : {}),
+            timeoutMs: row.timeout_ms,
+          }),
+        )
+        sessionID = created.sessionID as unknown as SessionID
+        return
+      }
+
       const session = yield* services.sessions.create({
-        title: `Scheduled: ${row.name ?? row.prompt.slice(0, 50)}`,
+        title,
         agent: row.agent ?? undefined,
         model: row.model
           ? { id: row.model.modelID, providerID: row.model.providerID, variant: row.model.variant }
@@ -188,7 +218,6 @@ const runTask = Effect.fn("ScheduleWorker.runTask")(function* (
         permission: row.permission ?? [],
       })
       sessionID = session.id
-      const parts = yield* services.prompts.resolvePromptParts(row.prompt)
       yield* services.prompts
         .prompt({
           sessionID: session.id,

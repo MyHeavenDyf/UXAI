@@ -145,7 +145,8 @@ async function pooled<T, R>(items: readonly T[], limit: number, worker: (item: T
 export async function listRuntimeSessionInfos(
   options: { directory?: string; search?: string; limit?: number; refresh?: "sync" | "background" } = {},
 ) {
-  const runtime = await getRuntime()
+  // P0-02: each workspace has its own runtime; list the requested one.
+  const runtime = await getRuntime(options.directory ?? process.cwd())
   const list = await runtime.control.listSessions()
   const items = (list.items as unknown[]).map((entry) => asRecord(entry) as DshListItem)
   const projectIDs = new Map<string, ProjectID>()
@@ -157,7 +158,7 @@ export async function listRuntimeSessionInfos(
     // A blank session holds no turn; DSH keeps one around to reuse for the
     // next conversation, and the product list never showed such rows.
     if (item.blank === true) continue
-    const mapping = await ensureMapping(item, process.cwd())
+    const mapping = await ensureMapping(item, options.directory ?? process.cwd())
     if (options.directory !== undefined && mapping.directory !== options.directory) continue
     const projection = getProjection(mapping.dshSessionID)
     const updatedAt = typeof item.updatedAt === "number" ? item.updatedAt : 0
@@ -245,7 +246,7 @@ export async function getRuntimeSessionInfo(octoSessionID: string) {
 export async function getRuntimeSessionMessages(octoSessionID: string): Promise<MessageV2.WithParts[] | undefined> {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
-  const runtime = await getRuntime()
+  const runtime = await getRuntime(mapping.directory)
   const page = await runtime.control.events(mapping.dshSessionID, 0, 100_000)
   // P0-03: product-side edits/deletes/reverts are display-only overlay rows.
   return MessageOverlay.apply(octoSessionID, toWithParts(page.events, octoSessionID, { directory: mapping.directory }))
@@ -368,7 +369,7 @@ function assetName(attachment: { kind: string; attachmentId: string; name?: stri
 export async function materializeRuntimeSessionAssets(octoSessionID: string, directory: string) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
-  const runtime = await getRuntime()
+  const runtime = await getRuntime(mapping.directory)
   const { attachments } = await runtime.control.sessionAttachments(mapping.dshSessionID)
   const target = path.join(directory, ASSET_DIR, octoSessionID, OUTPUTS_DIR)
   await mkdir(target, { recursive: true })
@@ -396,7 +397,7 @@ export async function promptRuntimeSession(
 ) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
-  const runtime = await getRuntime()
+  const runtime = await getRuntime(mapping.directory)
   const blocks = await toContentBlocksWithAttachments(parts, runtime.control)
   if (blocks.length === 0) throw new Error("a DSH prompt needs at least one text part")
   await runtime.submit(mapping.dshSessionID, blocks)
@@ -417,7 +418,7 @@ export async function promptRuntimeSession(
 export async function materializeRuntimeStudioMedia(directory: string, octoSessionID: string) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return 0
-  const runtime = await getRuntime()
+  const runtime = await getRuntime(mapping.directory)
   const { attachments } = await runtime.control.sessionAttachments(mapping.dshSessionID)
   const images = attachments.filter((attachment) => attachment.kind === "image" && (attachment.mediaType ?? "").startsWith("image/"))
   if (images.length === 0) return 0
@@ -520,7 +521,7 @@ export async function abortRuntimeSession(octoSessionID: string) {
   if (!mapping) return undefined
   // P0-06: an aborted turn must not leave an approval pending.
   Approvals.cancelSession(mapping.dshSessionID)
-  const runtime = await getRuntime()
+  const runtime = await getRuntime(mapping.directory)
   try {
     await runtime.cancel(mapping.dshSessionID)
   } catch (error) {
@@ -539,7 +540,7 @@ export async function submitRuntimePromptAsync(
 ) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
-  const runtime = await getRuntime()
+  const runtime = await getRuntime(mapping.directory)
   const blocks = await toContentBlocksWithAttachments(parts, runtime.control)
   if (blocks.length === 0) throw new Error("a DSH prompt needs at least one text part")
   await runtime.submit(mapping.dshSessionID, blocks)
@@ -615,7 +616,7 @@ export function unsupportedRuntimeOperation(operation: string) {
 export async function renameRuntimeSession(octoSessionID: string, title: string) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
-  const runtime = await getRuntime()
+  const runtime = await getRuntime(mapping.directory)
   await runtime.control.sessionRename(mapping.dshSessionID, title)
   RuntimeSessionMap.upsert({
     dshSessionID: mapping.dshSessionID,
@@ -630,7 +631,7 @@ export async function renameRuntimeSession(octoSessionID: string, title: string)
 
 /** Event seq of one projected message (the DSH fork boundary). */
 async function messageSeq(octoSessionID: string, dshSessionID: string, messageID: string) {
-  const runtime = await getRuntime()
+  const runtime = await getRuntime(RuntimeSessionMap.byOctoSession(octoSessionID)?.directory)
   const page = await runtime.control.events(dshSessionID, 0, 100_000)
   for (const raw of page.events as Array<{ type?: string; seq?: number; data?: Record<string, unknown> }>) {
     if (raw.type !== "user/message" && raw.type !== "assistant/message") continue
@@ -662,7 +663,7 @@ export async function forkRuntimeSession(octoSessionID: string, input: { atSeq?:
     }
   }
 
-  const runtime = await getRuntime()
+  const runtime = await getRuntime(mapping.directory)
   const forked = await runtime.control.sessionFork({
     sessionId: mapping.dshSessionID,
     ...(atSeq === undefined ? {} : { atSeq }),
@@ -688,7 +689,7 @@ export async function forkRuntimeSession(octoSessionID: string, input: { atSeq?:
 export async function commandRuntimeSession(octoSessionID: string, command: string, args?: string) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
-  const runtime = await getRuntime()
+  const runtime = await getRuntime(mapping.directory)
   const text = `/${command}${args ? ` ${args}` : ""}`
   return runtime.query(mapping.dshSessionID, [{ type: "text", text }])
 }
@@ -723,7 +724,7 @@ export async function selectRuntimeModel(
     if (payload.variant !== undefined) throw unsupportedRuntimeOperation("session.prompt(variant without model)")
     return undefined
   }
-  const runtime = await getRuntime()
+  const runtime = await getRuntime(mapping.directory)
   await runtime.control.sessionSelectModel({
     sessionId: mapping.dshSessionID,
     provider: payload.model.providerID,

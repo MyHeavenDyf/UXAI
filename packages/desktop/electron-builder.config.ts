@@ -67,6 +67,11 @@ const getBase = (): Configuration => ({
       to: "prototype",
     },
     {
+      from: "../opencode/dist/node/runtime-plugins",
+      to: "runtime-plugins",
+      filter: ["**/*"],
+    },
+    {
       from: "resources/bin",
       to: "bin",
       filter: ["**/*"],

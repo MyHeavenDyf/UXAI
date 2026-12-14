@@ -87,9 +87,24 @@ describe("desktop runtime environment", () => {
     expect(result.reason).toContain("missing")
   })
 
-  test("stays off without a provider and model", () => {
+  test("enables DSH without provider/model env so the sidecar can use the config", () => {
+    // P0-01: the routed model comes from the user's configuration; the desktop
+    // must not require runtime-specific environment variables.
     const result = resolveRuntimeEnv({ ...base, env: { OPENCODE_RUNTIME: "dsh" } })
-    expect(result.enabled).toBe(false)
-    expect(result.reason).toContain("PROVIDER")
+    expect(result.enabled).toBe(true)
+    expect(result.env.OPENCODE_RUNTIME).toBe("dsh")
+    expect(result.env.OPENCODE_RUNTIME_PROVIDER).toBeUndefined()
+    expect(result.env.OPENCODE_RUNTIME_MODEL).toBeUndefined()
+  })
+
+  test("publishes the bundled plugin root when the resources ship one", () => {
+    const result = resolveRuntimeEnv({
+      ...base,
+      resourcesPath: "/opt/octo/resources",
+      exists: (path) => path === "/opt/octo/resources/runtime-plugins" || path === "/opt/octo/resources/dsh/lib/bin.js",
+      env: { OPENCODE_RUNTIME: "dsh" },
+    })
+    expect(result.enabled).toBe(true)
+    expect(result.env.OPENCODE_RUNTIME_PLUGIN_ROOT).toBe("/opt/octo/resources/runtime-plugins")
   })
 })

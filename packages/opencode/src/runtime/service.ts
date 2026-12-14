@@ -1,5 +1,6 @@
 import path from "node:path"
-import { randomUUID } from "node:crypto"
+import { existsSync } from "node:fs"
+import { createHash, randomUUID } from "node:crypto"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { AgentRuntime } from "./adapter"
 import { startModelBridge, type ModelBridge } from "./model-bridge"
@@ -35,16 +36,78 @@ export type RuntimeStatus = {
   mcpBridge?: string
   agentBridge?: string
   taskBridge?: string
+  /** Workspaces with a live runtime (one DSH process each). */
+  workspaces?: string[]
 }
 
-let runtime: AgentRuntime | undefined
-let starting: Promise<AgentRuntime> | undefined
+type RuntimeEntry = {
+  directory: string
+  profile: string
+  runtime: AgentRuntime
+  bridges: {
+    model: ModelBridge
+    tool: ToolBridge
+    mcp: McpBridge
+    agent: AgentBridge
+    task: TaskBridge
+  }
+  lastUsed: number
+}
+
+/**
+ * One DSH runtime **per workspace** (D-066 #1).
+ *
+ * DSH resolves skills, MCP servers, the tool allowlist and the working directory
+ * per process, so two projects in one process would share them. Each workspace
+ * therefore owns its own child process plus its own bridge servers; the map is
+ * bounded (LRU) and idle entries are reclaimed so a long-running server does not
+ * accumulate ~500 MB runtimes.
+ */
+const runtimes = new Map<string, RuntimeEntry>()
+const starting = new Map<string, Promise<RuntimeEntry>>()
 let lastError: string | undefined
-let modelBridge: ModelBridge | undefined
-let toolBridge: ToolBridge | undefined
-let mcpBridge: McpBridge | undefined
-let agentBridge: AgentBridge | undefined
-let taskBridge: TaskBridge | undefined
+
+// Read lazily so operators (and tests) can tune them without a module reload.
+const maxRuntimes = () => Math.max(1, Number(Flag.OPENCODE_RUNTIME_MAX_WORKSPACES ?? 4))
+const idleReclaimMs = () => Math.max(0, Number(Flag.OPENCODE_RUNTIME_IDLE_MS ?? 10 * 60_000))
+
+/** Profile directory for a workspace: the base name for cwd, a hashed name otherwise. */
+function profileFor(directory: string) {
+  const base = Flag.OPENCODE_RUNTIME_PROFILE ?? "octo"
+  if (path.resolve(directory) === path.resolve(process.cwd())) return base
+  return `${base}-${createHash("sha1").update(path.resolve(directory)).digest("hex").slice(0, 8)}`
+}
+
+function disposeEntry(entry: RuntimeEntry) {
+  void entry.runtime.dispose().catch((error) => log.warn("runtime dispose failed", { directory: entry.directory, error: String(error) }))
+  for (const bridge of Object.values(entry.bridges)) {
+    void bridge.close().catch((error) => log.warn("bridge close failed", { directory: entry.directory, error: String(error) }))
+  }
+}
+
+/** Reclaim idle runtimes and enforce the per-process cap (least recently used first). */
+function reclaim(keep: string) {
+  const now = Date.now()
+  for (const [directory, entry] of [...runtimes]) {
+    if (directory === keep) continue
+    const idle = idleReclaimMs()
+    if (idle > 0 && now - entry.lastUsed >= idle) {
+      log.info("reclaiming idle runtime", { directory })
+      runtimes.delete(directory)
+      disposeEntry(entry)
+    }
+  }
+  // The cap is inclusive: exactly `maxRuntimes` live processes are allowed.
+  while (runtimes.size > maxRuntimes()) {
+    const oldest = [...runtimes.entries()]
+      .filter(([directory]) => directory !== keep)
+      .sort((a, b) => a[1].lastUsed - b[1].lastUsed)[0]
+    if (!oldest) break
+    log.info("reclaiming least recently used runtime", { directory: oldest[0] })
+    runtimes.delete(oldest[0])
+    disposeEntry(oldest[1])
+  }
+}
 
 /**
  * Runtime mode (phase 9, review P0): DeepSeek Harness is the **default**
@@ -66,19 +129,21 @@ export function runtimeEnabled() {
 }
 
 export function runtimeStatus(): RuntimeStatus {
+  const primary = runtimes.get(path.resolve(process.cwd())) ?? [...runtimes.values()][0]
   return {
     enabled: runtimeEnabled(),
     mode: runtimeMode(),
-    started: runtime !== undefined,
-    ...(runtime?.pid === undefined ? {} : { pid: runtime.pid }),
+    started: runtimes.size > 0,
+    ...(primary?.runtime.pid === undefined ? {} : { pid: primary.runtime.pid }),
     ...(lastError === undefined ? {} : { error: lastError }),
-    ...(Flag.OPENCODE_RUNTIME_PROFILE === undefined ? {} : { profile: Flag.OPENCODE_RUNTIME_PROFILE }),
+    ...(primary === undefined ? {} : { profile: primary.profile }),
     ...(Flag.OPENCODE_RUNTIME_DSH_HOME === undefined ? {} : { dshHome: Flag.OPENCODE_RUNTIME_DSH_HOME }),
-    ...(modelBridge === undefined ? {} : { modelBridge: modelBridge.url }),
-    ...(toolBridge === undefined ? {} : { toolBridge: toolBridge.url }),
-    ...(mcpBridge === undefined ? {} : { mcpBridge: mcpBridge.url }),
-    ...(agentBridge === undefined ? {} : { agentBridge: agentBridge.url }),
-    ...(taskBridge === undefined ? {} : { taskBridge: taskBridge.url }),
+    ...(primary === undefined ? {} : { modelBridge: primary.bridges.model.url }),
+    ...(primary === undefined ? {} : { toolBridge: primary.bridges.tool.url }),
+    ...(primary === undefined ? {} : { mcpBridge: primary.bridges.mcp.url }),
+    ...(primary === undefined ? {} : { agentBridge: primary.bridges.agent.url }),
+    ...(primary === undefined ? {} : { taskBridge: primary.bridges.task.url }),
+    workspaces: runningWorkspaces(),
   }
 }
 
@@ -122,8 +187,36 @@ function requireEnv(value: string | undefined, name: string) {
   return value
 }
 
-function repoRoot() {
-  return path.resolve(import.meta.dir, "..", "..", "..", "..")
+/** Directory of this module: Bun has `import.meta.dir`, Node has `dirname`. */
+function moduleDirectory() {
+  const meta = import.meta as unknown as { dir?: string; dirname?: string; url?: string }
+  if (meta.dir) return meta.dir
+  if (meta.dirname) return meta.dirname
+  return path.dirname(new URL(meta.url ?? import.meta.url).pathname)
+}
+
+/**
+ * Directory that contains the OctoAgent DSH plugin packages.
+ *
+ * A packaged desktop build ships them under `resources/runtime-plugins` and
+ * sets `OPENCODE_RUNTIME_PLUGIN_ROOT`; in a source checkout the repo layout is
+ * found by walking up from this module. `import.meta.dir` is Bun-only, so the
+ * Node-hosted sidecar needs the explicit env (packaged) or the walk (tests).
+ */
+function pluginRoot() {
+  const explicit = Flag.OPENCODE_RUNTIME_PLUGIN_ROOT
+  if (explicit) return explicit
+  let dir = moduleDirectory()
+  for (let depth = 0; depth < 10; depth++) {
+    if (existsSync(path.join(dir, "packages", "octo-runtime"))) return path.join(dir, "packages")
+    const parent = path.dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  throw new Error(
+    "cannot locate the OctoAgent DSH plugins: set OPENCODE_RUNTIME_PLUGIN_ROOT " +
+      "to the directory that contains octo-runtime / octo-model-bridge / ...",
+  )
 }
 
 /**
@@ -141,20 +234,30 @@ export const OCTO_COMPACTION_POLICY = {
   auto: true,
 } as const
 
-/** Start the runtime on first use; subsequent calls reuse the same process. */
-export async function getRuntime(): Promise<AgentRuntime> {
+/**
+ * Start (or reuse) the runtime that owns one workspace directory. Sessions are
+ * routed to the runtime of their own directory (P0-02), so two workspaces never
+ * share skills, MCP servers, tool allowlists or a working directory.
+ */
+export async function getRuntime(directory: string = process.cwd()): Promise<AgentRuntime> {
+  const key = path.resolve(directory)
   if (!runtimeEnabled()) throw new Error("the DeepSeek Harness runtime is disabled (OPENCODE_RUNTIME=in-tree)")
-  if (runtime) return runtime
-  if (starting) return starting
+  const existing = runtimes.get(key)
+  if (existing) {
+    existing.lastUsed = Date.now()
+    reclaim(key)
+    return existing.runtime
+  }
+  const pending = starting.get(key)
+  if (pending) return (await pending).runtime
 
-  starting = (async () => {
+  const task = (async (): Promise<RuntimeEntry> => {
     try {
       if (!runtimeEnabled()) throw new Error("the DeepSeek Harness runtime is disabled (OPENCODE_RUNTIME=in-tree)")
       const dshBin = requireEnv(Flag.OPENCODE_RUNTIME_DSH_BIN, "OPENCODE_RUNTIME_DSH_BIN")
       const dshHome = requireEnv(Flag.OPENCODE_RUNTIME_DSH_HOME, "OPENCODE_RUNTIME_DSH_HOME")
-      const profile = Flag.OPENCODE_RUNTIME_PROFILE ?? "octo"
-      const root = repoRoot()
-      const directory = process.cwd()
+      const profile = profileFor(directory)
+      const root = pluginRoot()
       // P0-01: env wins; otherwise the user's configured model is used so a
       // clean installation does not need runtime-specific env variables.
       const routed =
@@ -203,11 +306,11 @@ export async function getRuntime(): Promise<AgentRuntime> {
 
       // P1-08: bridge bearer token must be cryptographically random.
       const bridgeToken = `octo-bridge-${randomUUID()}`
-      modelBridge = await startModelBridge({ directory, token: bridgeToken })
-      toolBridge = await startToolBridge({ directory, token: bridgeToken })
-      mcpBridge = await startMcpBridge({ directory, token: bridgeToken })
-      agentBridge = await startAgentBridge({ directory, token: bridgeToken })
-      taskBridge = await startTaskBridge({ token: bridgeToken })
+      const modelBridge = await startModelBridge({ directory, token: bridgeToken })
+      const toolBridge = await startToolBridge({ directory, token: bridgeToken })
+      const mcpBridge = await startMcpBridge({ directory, token: bridgeToken })
+      const agentBridge = await startAgentBridge({ directory, token: bridgeToken })
+      const taskBridge = await startTaskBridge({ token: bridgeToken })
 
       const started = await AgentRuntime.start({
         dshBin,
@@ -279,32 +382,47 @@ export async function getRuntime(): Promise<AgentRuntime> {
         }
       }
 
-      runtime = started
+      const entry: RuntimeEntry = {
+        directory: key,
+        profile,
+        runtime: started,
+        bridges: { model: modelBridge, tool: toolBridge, mcp: mcpBridge, agent: agentBridge, task: taskBridge },
+        lastUsed: Date.now(),
+      }
+      runtimes.set(key, entry)
+      reclaim(key)
       lastError = undefined
-      return started
+      return entry
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error)
       throw error
     } finally {
-      starting = undefined
+      starting.delete(key)
     }
   })()
 
-  return starting
+  starting.set(key, task)
+  return (await task).runtime
 }
 
-export async function stopRuntime() {
-  const current = runtime
-  runtime = undefined
-  await current?.dispose()
-  await modelBridge?.close()
-  await toolBridge?.close()
-  await mcpBridge?.close()
-  await agentBridge?.close()
-  await taskBridge?.close()
-  taskBridge = undefined
-  agentBridge = undefined
-  mcpBridge = undefined
-  modelBridge = undefined
-  toolBridge = undefined
+/** Dispose one workspace's runtime, or every runtime when no directory is given. */
+export async function stopRuntime(directory?: string) {
+  const keys = directory === undefined ? [...runtimes.keys()] : [path.resolve(directory)]
+  for (const key of keys) {
+    const entry = runtimes.get(key)
+    if (!entry) continue
+    runtimes.delete(key)
+    await entry.runtime.dispose().catch(() => {})
+    await entry.bridges.model.close().catch(() => {})
+    await entry.bridges.tool.close().catch(() => {})
+    await entry.bridges.mcp.close().catch(() => {})
+    await entry.bridges.agent.close().catch(() => {})
+    await entry.bridges.task.close().catch(() => {})
+  }
 }
+
+/** Workspace directories that currently own a live runtime. */
+export function runningWorkspaces() {
+  return [...runtimes.keys()]
+}
+

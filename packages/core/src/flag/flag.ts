@@ -121,6 +121,19 @@ export const Flag = {
   get OPENCODE_RUNTIME_MODEL() {
     return process.env["OPENCODE_RUNTIME_MODEL"]
   },
+  // Per-workspace runtimes (D-066 #1): at most N live DSH processes, and idle
+  // ones are reclaimed after the given milliseconds.
+  get OPENCODE_RUNTIME_MAX_WORKSPACES() {
+    return process.env["OPENCODE_RUNTIME_MAX_WORKSPACES"]
+  },
+  get OPENCODE_RUNTIME_IDLE_MS() {
+    return process.env["OPENCODE_RUNTIME_IDLE_MS"]
+  },
+  // Directory that contains the OctoAgent DSH plugin packages (octo-runtime,
+  // octo-model-bridge, ...). Packaged builds ship them under resources/.
+  get OPENCODE_RUNTIME_PLUGIN_ROOT() {
+    return process.env["OPENCODE_RUNTIME_PLUGIN_ROOT"]
+  },
 
   // Evaluated at access time (not module load) because tests, the CLI, and
   // external tooling set these env vars at runtime.

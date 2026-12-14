@@ -1,0 +1,57 @@
+import { abortRuntimeSession, createRuntimeSession, promptRuntimeSession, selectRuntimeModel } from "./session-view"
+
+export type EntryPart = { type?: string; text?: string; filename?: string; url?: string; mime?: string }
+
+export type EntryPromptInput = {
+  directory: string
+  title: string
+  parts: readonly EntryPart[]
+  agent?: string
+  model?: { providerID: string; modelID: string; variant?: string }
+  timeoutMs?: number
+}
+
+/**
+ * Run one background entry (scheduled task, headless job) through the DSH
+ * runtime (P0-08).
+ *
+ * The entry creates a real product session (so it appears in the session list
+ * and can be inspected afterwards), selects the requested model when the row
+ * pins one, and waits for the turn. A timeout aborts the DSH turn instead of
+ * leaving it running after the run row has been marked errored.
+ */
+export async function runBackgroundEntry(input: EntryPromptInput): Promise<{ sessionID: string }> {
+  const created = await createRuntimeSession({
+    directory: input.directory,
+    title: input.title,
+    ...(input.agent === undefined ? {} : { agent: input.agent }),
+  })
+  if (input.model !== undefined) {
+    await selectRuntimeModel(created.id, {
+      model: { providerID: input.model.providerID, modelID: input.model.modelID },
+      ...(input.model.variant === undefined ? {} : { variant: input.model.variant }),
+    })
+  }
+
+  const turn = promptRuntimeSession(created.id, input.parts)
+  if (input.timeoutMs === undefined || input.timeoutMs <= 0) {
+    await turn
+    return { sessionID: created.id }
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      void abortRuntimeSession(created.id).catch(() => {})
+      reject(new Error(`background entry timed out after ${input.timeoutMs} ms`))
+    }, input.timeoutMs)
+  })
+  try {
+    await Promise.race([turn, timeout])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+  return { sessionID: created.id }
+}
+
+export * as RuntimeEntry from "./entry"

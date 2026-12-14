@@ -1047,6 +1047,43 @@
 - 证据：`packages/opencode/src/runtime/model-stream.ts`；`packages/opencode/test/runtime/model-stream.test.ts`（新增 1 项）。
 - 状态：已定（阶段 9 评审整改，2026-12-14）。
 
+### D-069 每个 Workspace 一个 DSH 运行时进程（P0-02 / D-066 #1）
+
+- 背景：DSH 的技能根、MCP 服务器、工具白名单与 `cwd` 都是**进程级**；此前的单例 runtime 以 `process.cwd()` 启动，同一 server 打开第二个工作区时两者共享这些进程级事实，无法做到隔离。
+- 结论：
+  - `getRuntime(directory)` 按**真实路径**维护 `Map<directory, {runtime, bridges, profile, lastUsed}>`；会话按 `RuntimeSessionMap` 里的 `directory` 路由到自己的 runtime（`session-view` 全部读写/提示/中止/fork/模型选择都改为 `getRuntime(mapping.directory)`）。
+  - 每个 runtime 拥有独立的 5 个 bridge（model / tool / mcp / agent / task）与独立 profile 目录：本进程 cwd 用 `OPENCODE_RUNTIME_PROFILE`（默认 `octo`），其他工作区追加路径哈希后缀，避免两份技能根/插件配置互相覆盖。
+  - 上限与回收：`OPENCODE_RUNTIME_MAX_WORKSPACES`（默认 4）按 LRU 回收，`OPENCODE_RUNTIME_IDLE_MS`（默认 10 分钟）回收空闲 runtime；回收时同时关闭 bridge。
+  - `stopRuntime()` 无参关闭全部，传目录只关该工作区；`runningWorkspaces()` 与 `runtimeStatus().workspaces` 暴露当前活跃工作区。
+- 影响：并发 3 个工作区约 1.5 GB RSS（单 runtime 实测约 490 MB）；`test/runtime/multi-workspace.test.ts` 用最小 DSH 桩断言「不同目录不同 pid、同目录复用、超限回收最久未用」。
+- 已知限制（R-51）：单次 turn 运行超过空闲窗口且期间有新工作区启动时，该 runtime 仍可能被回收；会话日志是持久化的，下一条 prompt 会 resume，但该 turn 会被中断。
+- 证据：`packages/opencode/src/runtime/service.ts`（registry/reclaim/profileFor）；`packages/opencode/src/runtime/session-view.ts`；`test/runtime/multi-workspace.test.ts`（2 项）。
+- 状态：已定（阶段 9 评审整改，2026-12-14）。
+
+### D-070 Schedule 等后台入口走默认 Runtime（P0-08）
+
+- 背景：`schedule/worker.ts` 直接调用 in-tree 的 `Session.Service.create` + `SessionPrompt.prompt`，所以定时任务永远绕过 DSH；其余入口（Insight/Design 交互、会话、`task` 委派）已经走标准会话路由 —— 在 DSH 默认开启时自动使用 runtime（`task` 工具不在工具桥 allowlist 中，改用 DSH 原生 `subagent` + agent preset）。
+- 结论：
+  - 新增 `runBackgroundEntry()`（`src/runtime/entry.ts`）：创建产品会话（带 `agent` 元数据）→ `selectRuntimeModel`（行上固定模型时）→ `promptRuntimeSession`；超时先 `abortRuntimeSession` 再把运行标为失败。
+  - `schedule/worker.ts` 在 `runtimeEnabled()` 时走该入口，否则保持原 in-tree 分支；prompt 模板仍由产品侧 `resolvePromptParts` 解析，`@file` 提及两侧行为一致。
+  - 真实 DSH 集成测试：创建定时任务 → `tick` → 运行行 `success`、`session_id` 命中 `RuntimeSessionMap`、会话消息包含提示词与模型回答。
+- 限制（R-51）：`row.permission`（headless deny 快照）与 `row.agent` 的 **agent preset 选择**在 SDK 会话路径不可表达：
+  - 权限：DSH 用自身 approval 预设（workspace-write + ask，D-067 已把审批接到产品 UI），不应用 in-tree 的规则快照；
+  - agent：`createRuntimeSession` 只把 `agent` 记在产品映射里，顶层 DSH 会话使用 profile 默认 preset；`octo_*` 代理的行为差异需要在产品文案/调度说明中标注，后续需要 DSH 暴露会话级 agent preset 选择（或控制面 `agentPresets.select` 桥）。
+- 证据：`packages/opencode/src/runtime/entry.ts`；`packages/opencode/src/schedule/worker.ts`；`packages/opencode/test/runtime/service.integration.test.ts`（“runs a scheduled task through the DSH runtime”）。
+- 状态：已定（阶段 9 评审整改，2026-12-14）。
+
+### D-071 打包产物必须随包 DSH 插件目录（发布阻塞修复）
+
+- 背景：UI 级 Electron E2E 暴露 `path.resolve(undefined)` —— `repoRoot()` 使用 `import.meta.dir`，它只在 Bun 存在；桌面 sidecar 由 Node 承载，`import.meta.dir` 为 `undefined`，且打包后也不存在 monorepo `packages/` 布局。结果：桌面端一旦启用 DSH 就 500（`getRuntime` 立即抛错）。
+- 结论：
+  - `pluginRoot()`：`OPENCODE_RUNTIME_PLUGIN_ROOT` 优先；否则从本模块向上最多 10 层寻找含 `packages/octo-runtime` 的目录（源码/测试布局）；都没有时给出可执行错误。
+  - `opencode/script/build-node.ts` 把 7 个插件包（runtime/model/tool/mcp/agent-presets/task/agent-persona）复制到 `dist/node/runtime-plugins/`；`electron-builder.config.ts` 以 `extraResources` 发布到 `resources/runtime-plugins`。
+  - `desktop/src/main/runtime-env.ts` 在检测到随包插件目录时注入 `OPENCODE_RUNTIME_PLUGIN_ROOT`。
+  - 同时修正 P0-01 的桌面门槛：不再要求 `OPENCODE_RUNTIME_PROVIDER/MODEL` 才能启用 DSH，模型由 sidecar 从用户配置解析（env 仍可覆盖）。
+- 证据：上述文件；`packages/desktop/src/main/runtime-env.test.ts`（8 项，新增「无 provider/model 仍启用」「随包 plugin root」）。
+- 状态：已定（阶段 9 发布阻塞，2026-12-14）。
+
 ---
 
 ## 待决策
