@@ -40,7 +40,11 @@
 
 - `test/runtime`（含真实 DSH）：**165 pass / 8 skip / 0 fail**（647 断言）。
 - `test/server`：257 用例 / **12 fail**（与基线 12 一致；偶发 OAuth 超时单跑通过）。
-- 分块回归（私有 bun 1.3.13，`~/dsh-spikes/phase9g`）：43 块 / **3,486 用例 / 130 失败**（基线同口径 3,441 / 138）；逐块对比无新增确定性失败：`runtime` 181/0、`server` 257/12（基线 12）、`schedule` 30/0、`question` 20/0；`config +1 / session +1 / studio +1` 为并发噪声（三者单独复跑均通过，session 为时序抖动）；`agent / control-plane / format / mcp / tool` 较基线修复。root（`permission-task.test.ts`）21/0。
+- 分块回归（私有 bun 1.3.13，`~/dsh-spikes/phase9g`）：**43 块 / 3,549 用例 / 132 失败**（`agent` 块 JUnit 复跑修正为 63/2；同 42 块 vs 基线 3,441 / 138 → 3,519 / 132）。
+  - 无回归：`runtime` 181/0、`server` 257/12（基线 12）、`schedule` 30/0、`question` 20/0、`root` 21/0；`agent` 单独 JUnit 复跑 63/2 = 基线。
+  - 新增 +1 均为并发/时序噪声：`config`、`studio` 单跑 3/3 通过；`session` 的 5 条新增失败在**本分支未改动**的 `test/session/prompt.test.ts`（`git diff origin/dev` 为空），其中 4 条停 soak 后通过，`loop waits while shell runs` 仅在 load≈4 时失败（50ms 时序断言）。
+  - 真实修复：`control-plane 16→10`、`format 1→0`、`mcp 8→7`、`tool 3→2`。
+  - `snapshot` 块基线与本轮均被 Bun/JUnit 报告器 SIGILL 中断（exit 134，无数据，R-26/R-49）。
 
 ### 3.3 Electron UI E2E（随包资源 + 真实 provider）
 

@@ -315,10 +315,12 @@ SOAK {"minutes":480,"turns":74049,"failures":0,"restarts":493,"peakRssKb":130652
 - 根构建：`bun turbo build --continue` → **9/9 successful**（HEAD `8e6215b10`）。
 - 类型检查：opencode / app / desktop `bun typecheck` 全部通过。
 - `test/runtime`（带 DSH）：**165 pass / 8 skip / 0 fail**（647 断言）。
-- 分块回归（私有 bun 1.3.13，`~/dsh-spikes/phase9g`，HEAD `c77535198`）：**43 块 / 3,486 用例 / 130 失败**；对基线（phase9b，3,441 / 138）**无新增确定性失败**：
+- 分块回归（私有 bun 1.3.13，`~/dsh-spikes/phase9g`，HEAD `c77535198`；41 块 + `schedule` 新块）：**43 块 / 3,549 用例 / 132 失败**（已把 `agent` 块用 JUnit 复跑修正，见下）；同 42 个可比块 vs 基线 phase9b（3,441 / 138）为 **3,519 / 132**：
   - `runtime` 181/0、`server` 257/12（基线 12）、`schedule` 30/0、`question` 20/0、`root` 21/0
-  - `config +1`（31s 超时，单跑通过）、`session +1`（shell/cancel 时序抖动，单跑多次通过）、`studio +1`（进程恢复用例单独通过）
-  - 修复：`agent 2→0`、`control-plane 16→10`、`format 1→0`、`mcp 8→7`、`tool 3→2`
+  - **`agent` 块在并行分块时被 Bun/JUnit 报告器偶发 SIGILL 打断**（exit 134、0 用例），单独用 JUnit 复跑为 **63 用例 / 2 失败 = 基线**；因此不是「agent 修复」，也不构成回归
+  - `snapshot` 块在基线与本轮都以 exit 134 中断（0 用例），无数据可比（R-26/R-49 的报告器问题）
+  - 新增失败（各 +1，均为并发/时序噪声）：`config` 用例单跑 **3/3 通过**、`studio` 进程恢复用例单跑 **3/3 通过**；`session` 的 5 条新增失败位于**本分支未改动**的 `test/session/prompt.test.ts`（`git diff origin/dev` 为空），且是 50ms/200ms 时序断言——`cancel interrupts` 3/3、`interrupt propagates` 2/2、`queued callers` 停 soak 后 5/5、`BusyError` 停 soak 后通过；`loop waits while shell runs` 在高负载（load≈4）下可复现失败，代码与测试相对 `origin/dev` 均未改
+  - 真实修复（同用例数）：`control-plane 16→10`、`format 1→0`、`mcp 8→7`、`tool 3→2`
 - 8h soak（旧 HEAD 树）：74,049 turn / 0 fail / 493 重启 / 峰值 RSS 1.25 GB（R-56）。
 - 8h soak 复测（HEAD `c26fd4ca0`）：23:03 CST 启动，日志级别 ERROR（抑制 fetch-debug），`/tmp/soak8h-r3.log`；每分钟 RSS + 每 5 分钟 `vmmap` 物理占用采样（`script/soak-monitor.sh` 同一逻辑，输出 `/tmp/soak8h-r3-{rss,footprint}.tsv`），结果待运行结束回填。
 
