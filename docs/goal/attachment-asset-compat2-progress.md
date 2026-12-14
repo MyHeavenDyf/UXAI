@@ -19,7 +19,7 @@
 | P3 | Gate未完成 | 新Part/Tool/MCP、本地二进制、模型临时解析及Prompt二进制草稿发送已接入；全部附件来源无Base64持久化审计、真实UI/后端端到端和供应商覆盖待完成 |
 | P4 | Gate未完成 | 分批/优先迁移、暂停续跑、失败记录、精确回滚、WAL快照已实现；真实历史升级、整库Blob灾备及自动降级策略仍待完成 |
 | P5 | Gate未完成 | 消息资产预览、二进制草稿、Portable V1/V2已实现并回归；远程分享预览能力协商及完整媒体UI待完成 |
-| P6 | Gate未完成 | MCP实际媒体、Fork/删除引用、可恢复GC、Studio图片源与历史授权已接入；Studio统一缩略图写入/前端消费及全生命周期仍待完成 |
+| P6 | Gate未完成 | MCP实际媒体、Fork/删除引用、可恢复GC、Studio统一缩略图写入及网格/详情/全屏历史预览已接入；原图来源、兼容副本清理和全生命周期验收仍待完成 |
 | P7 | Gate未完成 | 已有相关模块测试、类型检查、前端/本机原生构建、真实Chrome与性能样本；最终全量回归、Windows/Linux运行、峰值性能和完整发布回滚仍待完成 |
 
 ## 初始化时观察（历史记录，当前实现见阶段表与后续各轮）
@@ -522,3 +522,9 @@
 - StudioHistoryThumbnail复用独立useStudioHistoryAsset状态逻辑，保持现有授权传输和旧URL回退；组件不再各自管理异步Blob状态。
 - 新测试覆盖切换历史条目取消旧请求、迟到Blob不发布、成功URL释放、切回无资产旧条目清除状态，以及404失败不留下Blob URL从而允许兼容回退。状态/媒体规则15通过0失败62断言，App类型检查通过。
 - 测试使用可控异步读取验证生命周期，真实HTTP已有前轮传输测试；此处不冒充完整图库DOM或真实浏览器视觉验收，P6/P7剩余Gate保持未完成。
+
+## 第七十一轮：详情与全屏历史预览读取资产缩略图
+
+- Studio历史详情和全屏预览现在优先读取historyID/thumbnailAssetID授权的缩略图Blob，并使用共享生命周期hook；读取失败继续回退旧thumbnailUrl，关闭/切换时中止请求并忽略迟到结果。
+- 新增关闭预览时请求取消及迟到Blob不发布测试；预览生命周期与媒体规则16通过0失败65断言，日志`/private/tmp/octo-studio-history-detail-asset.log`。App类型检查通过，日志`/private/tmp/octo-studio-history-detail-typecheck.log`。
+- 本轮接入历史图片的详情/全屏路径，视频海报可复用相同回退函数；没有做Studio完整DOM/真实服务端全链路验收，不代表P6或P7 Gate完成。

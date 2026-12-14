@@ -53,3 +53,32 @@ test("history asset preview cancels stale reads, releases URLs and clears state 
     revoke.mockRestore()
   }
 })
+
+test("closing an active history preview cancels its read and ignores a late response", async () => {
+  const [active, setActive] = createSignal<{ id: string; thumbnailAssetID: string } | undefined>({
+    id: "active",
+    thumbnailAssetID: `ast_${"c".repeat(64)}`,
+  })
+  const done = Promise.withResolvers<Blob>()
+  const signals: AbortSignal[] = []
+  const view = createRoot((dispose) => ({
+    dispose,
+    state: useStudioHistoryAsset({
+      item: () => active() ?? { id: "" },
+      read: (_part, signal) => {
+        signals.push(signal)
+        return done.promise
+      },
+    }),
+  }))
+  try {
+    setActive(undefined)
+    expect(signals[0]?.aborted).toBe(true)
+    done.resolve(new Blob(["late response"]))
+    await Bun.sleep(0)
+    expect(view.state.url).toBeUndefined()
+    expect(view.state.failed).toBe(false)
+  } finally {
+    view.dispose()
+  }
+})

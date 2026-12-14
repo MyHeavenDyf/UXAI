@@ -28,6 +28,9 @@ import { StudioVideoPlayer } from "./studio-video-player"
 import { getImageOrientation, isVideoMedia } from "./studio-shared"
 import { resolveStudioMediaUrl, resolveStudioThumbnailUrl } from "./studio-media"
 import { useServer } from "@/context/server"
+import { usePlatform } from "@/context/platform"
+import { attachmentContentReader } from "@/utils/attachment-content"
+import { useStudioHistoryAsset } from "./studio-history-asset"
 import type { StudioGenerationResult, StudioImage } from "./types"
 
 type GlobalSDK = ReturnType<typeof import("@/context/global-sdk").useGlobalSDK>
@@ -173,6 +176,19 @@ export function StudioHistoryGallery(props: {
 }): JSX.Element {
   const language = useLanguage()
   const server = useServer()
+  const platform = usePlatform()
+  const activePreview = createMemo(() => fullscreenItem() ?? detailItem())
+  const activeAsset = useStudioHistoryAsset({
+    item: () => activePreview() ?? { id: "" },
+    read: (part, signal) =>
+      attachmentContentReader({
+        baseURL: server.current?.http.url ?? props.globalSDK.url,
+        directory: props.directory,
+        username: server.current?.http.username,
+        password: server.current?.http.password,
+        fetch: platform.fetch,
+      })(part, signal),
+  })
   const [state, setState] = createStore<HistoryGalleryState>({
     sourceFilter: "all",
     activeTab: "all",
@@ -229,6 +245,7 @@ export function StudioHistoryGallery(props: {
   // Server-materialized thumbnail URL, used as a preview fallback when the
   // provider URL cannot load (expired / CORS / offline).
   function previewFallback(item: HistoryMedia): string | undefined {
+    if (activePreview()?.id === item.id && activeAsset.url) return activeAsset.url
     if (!item.thumbnailUrl) return undefined
     return resolveStudioThumbnailUrl({
       value: item.thumbnailUrl,
