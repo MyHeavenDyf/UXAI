@@ -123,6 +123,31 @@ describe("durable task plan", () => {
     expect(status.acceptance).toBe("partial")
   })
 
+  test("a stale attempt cannot complete a re-claimed step (P0-09 fencing)", () => {
+    const plan = TaskPlan.create({ title: "fenced", steps: [{ id: "run", title: "run", sideEffect: true }] })
+
+    const first = TaskPlan.claim(plan.planId, "run")
+    expect(first.ok).toBe(true)
+    const firstFence = first.ok ? first.fence : -1
+    expect(firstFence).toBe(1)
+
+    // Simulate a crash: the step is requeued and claimed again (force for the
+    // side-effect step), which issues a new fence.
+    TaskPlan.resume(plan.planId)
+    const second = TaskPlan.claim(plan.planId, "run", { force: true })
+    expect(second.ok).toBe(true)
+    const secondFence = second.ok ? second.fence : -1
+    expect(secondFence).toBe(2)
+
+    // The old runner is fenced out.
+    expect(() => TaskPlan.complete(plan.planId, "run", { fence: firstFence })).toThrow("stale step attempt")
+    expect(() => TaskPlan.fail(plan.planId, "run", "late failure", undefined, firstFence)).toThrow("stale step attempt")
+
+    // The current attempt completes and a retried completion is idempotent.
+    expect(TaskPlan.complete(plan.planId, "run", { fence: secondFence, result: { ok: true } }).acceptance).toBe("accepted")
+    expect(TaskPlan.complete(plan.planId, "run", { fence: secondFence, result: { ok: true } }).acceptance).toBe("accepted")
+  })
+
   test("records checkpoints and milestones", () => {
     const plan = TaskPlan.create({ title: "progress", steps: [{ id: "long", title: "long" }] })
     TaskPlan.claim(plan.planId, "long")

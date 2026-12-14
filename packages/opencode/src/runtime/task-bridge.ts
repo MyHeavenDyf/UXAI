@@ -64,7 +64,14 @@ export async function startTaskBridge(options: TaskBridgeOptions): Promise<TaskB
       }
       if (route === "POST /runtime/task/plan/claim") {
         const body = await readBody(req)
-        json(res, 200, TaskPlan.claim(String(body.planId), String(body.stepId), { force: body.force === true }))
+        json(
+          res,
+          200,
+          TaskPlan.claim(String(body.planId), String(body.stepId), {
+            ...(body.force === true ? { force: true } : {}),
+            ...(typeof body.owner === "string" ? { owner: body.owner } : {}),
+          }),
+        )
         return
       }
       if (route === "POST /runtime/task/plan/complete") {
@@ -74,7 +81,17 @@ export async function startTaskBridge(options: TaskBridgeOptions): Promise<TaskB
       }
       if (route === "POST /runtime/task/plan/fail") {
         const body = await readBody(req)
-        json(res, 200, TaskPlan.fail(String(body.planId), String(body.stepId), String(body.error ?? "unknown error")))
+        json(
+          res,
+          200,
+          TaskPlan.fail(
+            String(body.planId),
+            String(body.stepId),
+            String(body.error ?? "unknown error"),
+            undefined,
+            typeof body.fence === "number" ? body.fence : undefined,
+          ),
+        )
         return
       }
       if (route === "POST /runtime/task/plan/checkpoint") {

@@ -82,7 +82,7 @@ const TOOLS = [
   {
     name: 'octo_plan_claim',
     description:
-      'Claim one step before executing it. Claiming is a compare-and-set: a second claim of the same step fails, so a step never runs twice. An interrupted side-effect step needs force=true.',
+      'Claim one step before executing it. Claiming is a compare-and-set: a second claim of the same step fails, so a step never runs twice. An interrupted side-effect step needs force=true. The returned fence must be passed to octo_plan_complete/octo_plan_fail, so a completion from a superseded attempt is rejected.',
     parameters: object({ planId: { type: 'string' }, stepId: { type: 'string' }, force: { type: 'boolean' } }, ['planId', 'stepId']),
     route: '/runtime/task/plan/claim',
     method: 'POST',
@@ -96,6 +96,7 @@ const TOOLS = [
         stepId: { type: 'string' },
         result: { type: 'object' },
         verification: object({ passed: { type: 'boolean' }, detail: { type: 'string' } }, ['passed']),
+        fence: { type: 'number' },
       },
       ['planId', 'stepId'],
     ),
@@ -105,7 +106,10 @@ const TOOLS = [
   {
     name: 'octo_plan_fail',
     description: 'Record a failure. The step is requeued for repair while attempts remain, otherwise it fails terminally.',
-    parameters: object({ planId: { type: 'string' }, stepId: { type: 'string' }, error: { type: 'string' } }, ['planId', 'stepId', 'error']),
+    parameters: object(
+      { planId: { type: 'string' }, stepId: { type: 'string' }, error: { type: 'string' }, fence: { type: 'number' } },
+      ['planId', 'stepId', 'error'],
+    ),
     route: '/runtime/task/plan/fail',
     method: 'POST',
   },

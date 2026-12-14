@@ -58,7 +58,7 @@ export type PlanStatus = {
 }
 
 export type ClaimResult =
-  | { ok: true; step: PlanStep }
+  | { ok: true; step: PlanStep; fence: number }
   | { ok: false; reason: "not-found" | "blocked" | "already-running" | "already-finished" | "resume-blocked" | "not-running" }
 
 const PLAN_KIND = "plan"
@@ -80,6 +80,10 @@ function stepPayload(task: RuntimeTask) {
     checkpoints?: unknown[]
     verification?: Verification
     resumeBlocked?: boolean
+    /** Monotonic claim token (P0-09 attempt fencing). */
+    fence?: number
+    claimedAt?: number
+    owner?: string
   }
 }
 
@@ -245,7 +249,7 @@ export const TaskPlan = {
     )
   },
 
-  claim(planId: string, stepId: string, options: { force?: boolean } = {}): ClaimResult {
+  claim(planId: string, stepId: string, options: { force?: boolean; owner?: string } = {}): ClaimResult {
     requirePlan(planId)
     const task = requireStep(planId, stepId)
     const map = loadSteps(planId)
@@ -263,17 +267,41 @@ export const TaskPlan = {
       return { ok: false, reason: current?.status === "running" ? "already-running" : "already-finished" }
     }
     const payload = stepPayload(task)
-    if (payload.resumeBlocked === true) {
-      // The forced claim clears the block so a second crash is again detectable.
-      TaskRegistry.update(task.id, { payload: { ...payload, resumeBlocked: false } })
-    }
-    return { ok: true, step: loadSteps(planId).get(stepId)! }
+    // P0-09 attempt fencing: every successful claim gets a new fence. A runner
+    // that lost its lease (crashed, was resumed elsewhere) can no longer mark
+    // the step succeeded/failed, so a stale completion cannot overwrite a newer
+    // attempt.
+    const fence = (typeof payload.fence === "number" ? payload.fence : 0) + 1
+    TaskRegistry.update(task.id, {
+      payload: {
+        ...payload,
+        resumeBlocked: false,
+        fence,
+        claimedAt: Date.now(),
+        ...(options.owner === undefined ? {} : { owner: options.owner }),
+      },
+    })
+    return { ok: true, step: loadSteps(planId).get(stepId)!, fence }
   },
 
-  complete(planId: string, stepId: string, input: { result?: Record<string, unknown>; verification?: Verification }): PlanStatus {
+  complete(
+    planId: string,
+    stepId: string,
+    input: { result?: Record<string, unknown>; verification?: Verification; fence?: number },
+  ): PlanStatus {
     const task = requireStep(planId, stepId)
-    if (task.status !== "running") throw new Error(`step "${stepId}" is not running`)
     const payload = stepPayload(task)
+    // A completion from an older claim is rejected instead of overwriting the
+    // current attempt (fencing token, P0-09).
+    if (input.fence !== undefined && payload.fence !== undefined && input.fence !== payload.fence) {
+      throw new Error(`stale step attempt: fence ${input.fence} but the current claim is ${payload.fence}`)
+    }
+    if (task.status === "succeeded") {
+      // A retried completion (same claim) is idempotent.
+      if (input.fence === undefined || input.fence === payload.fence) return TaskPlan.status(planId)
+      throw new Error(`stale step attempt: step "${stepId}" already succeeded under another claim`)
+    }
+    if (task.status !== "running") throw new Error(`step "${stepId}" is not running`)
     const spec = payload.spec ?? { id: stepId, title: stepId }
     const verification = input.verification
     // P0-09: a step that declared `verify` cannot be completed without a
@@ -293,9 +321,12 @@ export const TaskPlan = {
   },
 
   /** Record a failure; the step is requeued for repair while attempts remain. */
-  fail(planId: string, stepId: string, error: string, verification?: Verification): PlanStatus {
+  fail(planId: string, stepId: string, error: string, verification?: Verification, fence?: number): PlanStatus {
     const task = requireStep(planId, stepId)
     const payload = stepPayload(task)
+    if (fence !== undefined && payload.fence !== undefined && fence !== payload.fence) {
+      throw new Error(`stale step attempt: fence ${fence} but the current claim is ${payload.fence}`)
+    }
     const spec = payload.spec ?? { id: stepId, title: stepId }
     const attempts = (payload.attempts ?? 0) + 1
     const maxAttempts = spec.maxAttempts ?? 1
