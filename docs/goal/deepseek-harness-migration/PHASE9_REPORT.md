@@ -235,3 +235,51 @@ DELEGATION {"preset":"octo_make","subagentCalls":2,
 **最新验证（2026-12-14）**：`test/runtime` **111 pass / 8 skip / 0 fail**（420 断言）；`test/server` **257 用例 / 12 fail**（与基线一致，`origin/dev` 同口径 16）；根 `turbo build --continue` **9/9**（新增 `opencode#build → @opencode-ai/app#build` 顺序依赖后稳定）。
 
 **仍未执行**：renderer/UI 级 Electron E2E、8 小时稳定性、真实负载压力、token 级增量桥接、正式安装包（签名/公证/安装/升级/回滚）。
+
+## 11. 第五轮评审整改（2026-12-14）
+
+评审文档：`docs/review/DeepSeek_Harness_第五轮代码评审结论与修改意见.md`（评审 HEAD `5a95d6f2e`，综合完成度约 78%）。
+
+### 11.1 P0
+
+| 项 | 状态 | 证据 |
+|---|---|---|
+| P0-01 桌面 DSH / Node 资源闭环 | **已整改**（D-073） | `scripts/stage-runtime-resources.ts`（真实 DSH 0.2.2-rc.5 + Node 24.19.0 + 7 插件 + manifest，已本地 stage 840 MB）；`verify-runtime-resources.ts`；`extraResources` 发布 `dsh` / `node` / `runtime-manifest.json`；资源缺失时 sidecar 显式 `OPENCODE_RUNTIME=in-tree` 并告警；`OPENCODE_RESOURCES_PATH` 支持测试/打包共用解析 |
+| P0-02 长程任务 Verification 可绕过 | **已整改**（D-074） | 副作用步骤创建时默认 `verify: true`；`complete/fail` 在已 claim 时必须携带 fence；`octo_plan_*` schema 暴露 `verify`、complete/fail 的 `fence` 进入 required；测试含「模型声称成功但缺验证 → 不可 accepted」「副作用默认要求验证」「缺 fence 拒绝」 |
+| P0-03 Schedule Agent / Permission 语义 | **部分整改**（D-079，R-53） | 非默认 agent 的定时任务 **fail closed**（`OCTO_SCHEDULE_ALLOW_DEFAULT_AGENT=1` 可显式豁免）；permission 仍走 DSH approval 预设 + 产品审批 UI。会话级 agent preset 选择与 headless deny 映射仍未等价 |
+
+### 11.2 P1
+
+| 项 | 状态 | 证据 |
+|---|---|---|
+| P1-01 Session List / Info 目录路由 | **已整改**（D-077） | project scope 用请求目录 + `realpath` 比较；global scope 汇总启动目录 + 运行中 workspace + 持久映射；`getRuntimeSessionInfo` 用映射目录 |
+| P1-02 消息分页全量读取 | **未整改**（R-55） | 仍 `control.events(..., 0, 100_000)`；需要游标分页与 100k+ 测试 |
+| P1-03 释放 Runtime 取消其他 Workspace 审批 | **已整改**（D-075） | `AgentRuntime.sessions` + dispose 只取消自身 session 的审批 |
+| P1-04 LRU 回收执行中的 Turn | **已整改**（D-075） | `RuntimeEntry.active`；busy 不回收，超限时允许临时超限并告警 |
+| P1-05 Fence 工具 Schema 可省略 | **已整改**（D-074） | complete/fail 的 `fence` 必填；缺 fence 报错；旧 fence 拒绝；同 fence 幂等 |
+| P1-06 Auto Continue 失败失去重试 | **已整改**（D-076） | pending → submitted → failed 状态机；只有 receipt 成功才 submitted，失败清除 |
+| P1-07 幂等提交仅进程内 | **已整改**（D-078） | `submit_receipt` 表 + payload hash；同 key 同 payload 跨重启复用，不同 payload 409；跨进程首次并发仍有窗口（R-54） |
+| P1-08 Agent 顶层选择 / User Question | **未整改**（R-53） | 非默认 agent 定时任务已 fail closed；`user-question/ask` 仍固定 cancelled |
+| P1-09 Session CRUD 能力矩阵 | **未整改**（R-52） | Delete/Archive/Pin/Reorder/Shell/Todo/Diff 等仍 501；Fork/Portable/Overlay 只覆盖部分 |
+| P1-10 当前 HEAD 回归证据 | **进行中** | 根 `turbo build --continue` **9/9**；`test/runtime` **150 pass / 8 skip / 0 fail**（553 断言）；私有大包体分块回归 `~/dsh-spikes/phase9f`（HEAD `2037e75ce`，结果见下） |
+
+### 11.3 8 小时稳定性（2026-12-14）
+
+`script/measure-runtime.ts --soak-minutes 480`（stub provider，3 会话轮转，每 150 turn 重启 runtime）：
+
+```
+SOAK {"minutes":480,"turns":74049,"failures":0,"restarts":493,"peakRssKb":1306520}
+```
+
+- 74,049 turn / **0 失败** / 493 次重启；峰值 RSS **约 1.25 GB**（20 分钟 soak 曾为 491 MB）；启动时延中位 1,960 ms。
+- 说明：soak 的 fetch-debug 日志产生约 76 GB 临时文件（仅测试脚本，不入库）；长时 RSS 增长需要作为独立风险跟踪（见 R-56）。
+
+## 12. 第五轮整改后的已知缺口（不得宣布最终交付）
+
+1. P0-03 的会话级 agent preset 与 headless permission 映射（R-53）。
+2. P1-02 事件级分页（R-55）。
+3. P1-07 跨进程首次并发窗口（R-54，低）。
+4. P1-08 `user-question/ask`（R-53）。
+5. P1-09 Session CRUD 能力矩阵（R-52）。
+6. UI 级 E2E 已通过「启动 / 隔离工作区 / server 连接 / 经 API 创建 DSH 会话 / 侧栏列出并打开」，但「模型选择 → 输入 → 真实回答」仍依赖手工选择模型；真实模型请求已在 provider benchmark 与委派脚本中验证。
+

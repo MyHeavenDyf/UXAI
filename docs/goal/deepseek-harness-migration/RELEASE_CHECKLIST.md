@@ -124,3 +124,19 @@ submit 控制面判定 + 会话级串行锁、长程任务启动自恢复 + 真�
 
 - 与 `origin/dev` 合并两次（第二次无冲突）；冲突解决：`httpapi/api.ts`、`httpapi/server.ts` 同时保留 RuntimeApi（我方）与 ScheduleApi（上游）；`httpapi-bridge.test.ts` 同步 Effect-only 白名单（`/global/update-readiness` 本分支已双后端实现）
 - 合并后：opencode / app / ui typecheck 通过；`test/runtime` **91 pass / 8 skip / 0 fail**；`test/server` **257 用例 / 12 fail**（与合并前一致；`origin/dev` 同口径为 **16 fail**）
+
+## 11. 第五轮评审整改后的验收状态（2026-12-14）
+
+| 项目 | 结果 | 证据 |
+|---|---|---|
+| 根构建 | **9/9 successful** | `bun turbo build --continue`（tasks 9/9，含 desktop） |
+| Runtime 专项 | **150 pass / 8 skip / 0 fail**（553 断言） | `test/runtime`，HEAD `d8a359b12` |
+| Desktop runtime env | 8 pass | `packages/desktop/src/main/runtime-env.test.ts`（含随包 plugin root、无 provider/model 仍启用） |
+| 类型检查 | opencode / app / desktop 全通过 | `bun typecheck`（tsgo） |
+| 8h soak | 74,049 turn / **0 失败** / 493 重启 / 峰值 RSS 1.25 GB | `SOAK {"minutes":480,...}`；长时内存增长登记 R-56 |
+| 真实模型 | provider benchmark + 真实 provider 委派通过；UI 内模型选择流程仍待收口 | `script/benchmark-provider.ts`、`verify-delegation-provider.ts` |
+| UI E2E（隔离环境、真实 Electron） | 通过：应用启动、隔离工作区、server 连接、经 API 创建 DSH 会话、侧栏列出并打开会话；未通过：composer 需先手工选择模型 | `~/dsh-spikes/e2e/e2e.mjs`（真实 provider） |
+| 分块回归（私有 bun） | 进行中 | `~/dsh-spikes/phase9f`（HEAD `2037e75ce`），mcp 7（基线 8）、memory 1（基线 1）、plugin 3（基线 3），无新增 |
+
+**仍未完成（不得宣布最终交付）**：P0-03 会话级 agent preset / headless permission 映射（R-53）、P1-02 事件级分页（R-55）、P1-08 user-question（R-53）、P1-09 Session CRUD 能力矩阵（R-52）、UI E2E 的「选择模型 → 输入 → 真实回答」自动化。
+
