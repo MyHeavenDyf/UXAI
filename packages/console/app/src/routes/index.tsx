@@ -1,8 +1,6 @@
 import "./index.css"
 import { Title, Meta } from "@solidjs/meta"
 //import { HttpHeader } from "@solidjs/start"
-import video from "../asset/lander/opencode-min.mp4"
-import videoPoster from "../asset/lander/opencode-poster.png"
 import { IconCopy, IconCheck } from "../component/icon"
 import { A, createAsync } from "@solidjs/router"
 import { EmailSignup } from "~/component/email-signup"
@@ -160,12 +158,6 @@ export default function Home() {
                 </div>
               </Tabs>
             </div>
-          </section>
-
-          <section data-component="video">
-            <video src={video} autoplay playsinline loop muted preload="auto" poster={videoPoster}>
-              {i18n.t("common.videoUnsupported")}
-            </video>
           </section>
 
           <section data-component="what">

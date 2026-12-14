@@ -397,6 +397,7 @@ export function apply(ctx, config = {}) {
       tokenMeter: ctx.get('tokenMeter') !== undefined,
     }),
     'GET /agents': async () => agentBridge('GET', '/runtime/agent/list'),
+    'GET /agents/presets/drift': async () => ctx.get('octoAgentPresets')?.drift() ?? null,
     'GET /agents/presets': async () => {
       const registry = ctx.get('agentPresets')
       return { presets: registry === undefined ? [] : await registry.list() }

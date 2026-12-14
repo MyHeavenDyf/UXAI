@@ -20,6 +20,7 @@ export const name = 'octo-agent-presets'
 export const inject = ['agentPresets']
 
 const PERSONA_PLUGIN = '@octo-agent-ai/dsh-agent-persona-plugin'
+const POLL_INTERVAL_MS = 30_000
 
 function log(...parts) {
   process.stderr.write('[octo-agent-presets] ' + parts.join(' ') + '\n')
@@ -34,34 +35,52 @@ export function apply(ctx) {
     return
   }
 
-  void (async () => {
+  // The delegation tool's `agent_preset` enum is fixed at profile materialization
+  // time, so a newly added OctoAgent agent is registered as a preset but is not
+  // selectable until the profile is re-materialized (a runtime restart).
+  const allowlist = (process.env.OCTO_AGENT_PRESET_ALLOWLIST ?? '').split(',').filter(Boolean)
+  let catalog = []
+
+  ctx.provide('octoAgentPresets', {
+    drift: () => ({
+      allowlist,
+      catalog,
+      missing: catalog.filter((name) => !allowlist.includes(name)),
+      stale: allowlist.filter((name) => !catalog.includes(name)),
+    }),
+  })
+
+  const sync = async () => {
     const response = await fetch(base + '/runtime/agent/list', { headers: { authorization: `Bearer ${token}` } })
     if (!response.ok) throw new Error(`agent bridge list failed (${response.status})`)
     const payload = await response.json()
     const agents = (payload.agents ?? []).filter((agent) => agent.hidden !== true && typeof agent.prompt === 'string' && agent.prompt.length > 0)
+    catalog = agents.map((agent) => agent.name)
+    const drift = ctx.get('octoAgentPresets')?.drift()
+    if (drift && drift.missing.length > 0) {
+      log('agents missing from the delegation allowlist (restart the runtime to pick them up):', drift.missing.join(', '))
+    }
 
-    /** @type {Array<() => Promise<void>>} */
-    const disposers = []
     for (const [index, agent] of agents.entries()) {
+      if (ctx.agentPresets && (await ctx.agentPresets.list()).some((preset) => preset.id === agent.name)) continue
       try {
-        const dispose = await ctx.agentPresets.register({
+        await ctx.agentPresets.register({
           id: agent.name,
           name: agent.name,
           ...(agent.description ? { description: agent.description } : {}),
           order: index,
           plugins: [{ name: PERSONA_PLUGIN, config: { agent: agent.name, prompt: agent.prompt } }],
         })
-        disposers.push(dispose)
         log('registered preset', agent.name)
       } catch (error) {
         log('preset registration failed for', agent.name, String(error?.message ?? error))
       }
     }
+  }
 
-    ctx.effect(() => () => {
-      for (const dispose of disposers) void dispose().catch(() => {})
-    }, 'octo-agent-presets.dispose')
-
-    log('registered', disposers.length, 'of', agents.length, 'OctoAgent agent presets')
-  })().catch((error) => log('preset bootstrap failed:', String(error?.message ?? error)))
+  void sync().catch((error) => log('preset bootstrap failed:', String(error?.message ?? error)))
+  const timer = setInterval(() => {
+    void sync().catch((error) => log('preset sync failed:', String(error?.message ?? error)))
+  }, POLL_INTERVAL_MS)
+  ctx.effect(() => () => clearInterval(timer), 'octo-agent-presets.poll')
 }

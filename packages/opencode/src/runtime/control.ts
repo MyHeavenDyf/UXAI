@@ -146,6 +146,17 @@ export class ControlPlane {
     return this.request("POST", "/tasks/plan/cancel", { planId })
   }
 
+  /**
+   * Drift between the profile's delegation allowlist and the live OctoAgent
+   * agent catalog (phase 7.14 / R-44): `missing` agents need a runtime restart.
+   */
+  agentPresetDrift() {
+    return this.request<{ allowlist: string[]; catalog: string[]; missing: string[]; stale: string[] } | null>(
+      "GET",
+      "/agents/presets/drift",
+    )
+  }
+
   /** DSH agent presets registered from OctoAgent's agent catalog (phase 7). */
   agentPresets() {
     return this.request<{ presets: Array<{ id: string; broken?: string }> }>("GET", "/agents/presets")

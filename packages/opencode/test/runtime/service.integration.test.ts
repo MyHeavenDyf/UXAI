@@ -440,6 +440,12 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     // A preset that failed to mount is reported as `broken`; delegation to it
     // would silently fall back to the harness persona.
     expect(presets.filter((preset) => preset.broken !== undefined)).toEqual([])
+
+    // R-44: the profile's delegation allowlist must cover the live catalog; a
+    // newly added agent shows up as `missing` until the runtime restarts.
+    const drift = await runtime.control.agentPresetDrift()
+    expect(drift?.missing).toEqual([])
+    expect(drift?.catalog).toContain("octo_make")
   }, 120_000)
 
   test("registers OctoAgent MCP servers into DSH's mcp-manager", async () => {

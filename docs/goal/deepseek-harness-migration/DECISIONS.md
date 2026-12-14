@@ -900,6 +900,44 @@
 - 证据：`packages/opencode/src/runtime/{events.ts,memory.ts,session-view.ts}`；`packages/opencode/src/server/routes/instance/event.ts`；`src/studio/studio-service.ts:1409-1417`。
 - 状态：已定（阶段 8 自主确认，2026-12-14）。
 
+### D-058 用户决策（2026-12-14）与 R-34 处置
+
+用户对本轮清单的答复（原文要点）与处置：
+
+| 项 | 用户决定 | 处置 |
+|---|---|---|
+| R-34 console-app | 「你帮我做决定」 | **删除落地页视频区块**（`src/routes/index.tsx` 的 `data-component="video"` 与 `src/routes/zen/index.tsx` 的 `data-component="comparison"`）及其 mp4/poster import。理由：`25f734e78` 已把两个 mp4（10.4 MB / 16.9 MB）删除，说明产品意图是去掉视频；恢复二进制与该意图相悖，且会让仓库重新背上 27 MB 资产。`console-app` 现在**构建成功**（`bun run build` exit 0），R-34 关闭 |
+| 含 provider 的 benchmark | 「要怎么提供」 | 见 **D-060**：提供 `script/benchmark-provider.ts`，凭据只经环境变量传入，不入库、不打印 |
+| ARM64 / Windows | 「不用打包 ARM64 / windows 版本」 | 发布范围收窄为 **macOS x64**；R-33 相应改为「已接受范围」 |
+| R-48 压缩差异、R-38 体积 | 「接受」 | 两项风险转为**已接受**（D-053 / R-38 不再阻塞发布） |
+| R-44 真实 provider 委派 + 动态 allowlist | 「需要」 | 动态 allowlist 见 **D-059**（漂移检测）；真实 provider 验证待凭据（走 D-060 的同一机制） |
+| 推送 / 合并 / 打 tag / 发布 | 「允许」 | 在发布门禁通过后执行（见发布清单）；**不 force push、不改写历史** |
+
+- 状态：已定（用户决策，2026-12-14）。
+
+### D-059 委派 allowlist 漂移检测（R-44 动态化）
+
+- 背景：`tool-subagent` 的 `agent_preset` 枚举在 profile 物化时固定；运行期新增的 OctoAgent agent 会注册成 preset，但**不可选**。
+- 结论：
+  1. profile 物化时把 allowlist 通过 `OCTO_AGENT_PRESET_ALLOWLIST` 传给 `octo-agent-presets` 插件；
+  2. 插件每 30s 重新拉取 agent 目录，**只注册新出现的 preset**（幂等），并通过 `ctx.provide('octoAgentPresets', { drift })` 暴露 `{ allowlist, catalog, missing, stale }`，发现 `missing` 时写 stderr；
+  3. 控制面新增 `GET /agents/presets/drift`，产品层可据此提示「重启 runtime 以启用新 agent」。
+- 验证：集成断言 `drift.missing` 为空且 `catalog` 含 `octo_make`（service 集成 **12 pass / 0 fail**）；typecheck 通过。
+- 仍开放：用**真实 provider** 跑一次带 `agent_preset` 的委派（需凭据）。
+- 证据：`packages/octo-agent-presets/index.js`；`packages/opencode/src/runtime/{service.ts,control.ts}`；`packages/octo-runtime/index.js`；`packages/opencode/test/runtime/service.integration.test.ts`。
+- 状态：已定（阶段 7 自主确认，2026-12-14）。
+
+### D-060 含 provider 的 benchmark：凭据提供方式
+
+- 结论：新增 `packages/opencode/script/benchmark-provider.ts`，凭据**只经环境变量**提供，不写入仓库、不打印：
+  - `OCTO_BENCH_BASE_URL`（OpenAI 兼容 base URL）
+  - `OCTO_BENCH_API_KEY`
+  - `OCTO_BENCH_MODEL`
+  - 可选：`OCTO_BENCH_PROVIDER_ID`（默认 `octo-bench`）、`OCTO_BENCH_RUNS`（默认 5）、`OCTO_BENCH_PROMPT`
+- 运行：`OCTO_DSH_BIN=<dsh>/lib/bin.js bunx --bun bun@1.3.13 run script/benchmark-provider.ts`（在 `packages/opencode` 下），输出一行 `BENCHMARK {…}`：TTFT p50/p95、整轮 p50/p95、工具调用次数与 p50/p95、token 用量。
+- 隔离：临时 `dshHome` / 工作区 / 数据库；API key 只写进临时工作区的 `opencode.json`。
+- 状态：已定（用户要求提供方式，2026-12-14）。**未执行**（尚无凭据）。
+
 ---
 
 ## 待决策

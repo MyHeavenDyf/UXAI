@@ -157,6 +157,9 @@ export async function getRuntime(): Promise<AgentRuntime> {
           OCTO_MCP_BRIDGE_TOKEN: bridgeToken,
           OCTO_AGENT_BRIDGE_URL: agentBridge.url,
           OCTO_AGENT_BRIDGE_TOKEN: bridgeToken,
+          // The delegation tool's preset enum is fixed at materialization time;
+          // the plugin compares it with the live catalog and reports drift.
+          ...(delegable.length === 0 ? {} : { OCTO_AGENT_PRESET_ALLOWLIST: delegable.map((agent) => agent.name).join(",") }),
           OCTO_TASK_BRIDGE_URL: taskBridge.url,
           OCTO_TASK_BRIDGE_TOKEN: bridgeToken,
         },
