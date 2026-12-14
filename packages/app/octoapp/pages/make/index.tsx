@@ -820,6 +820,19 @@ const sessionMessagesLoaded = createMemo(() => {
     closePrototypePanels()
   }, { defer: true }))
 
+  // 「添加至新会话区」:文件管理(仅会话视图可见)把文件带去新建对话界面挂附件。
+  // 时序关键:上面 effect 在 params.id 变化时清空 attachments,所以必须先导航后添加——
+  // 暂存文件,导航落地后由本 effect 补挂。本 effect 声明在清空 effect 之后,
+  // Solid 按创建顺序执行,同一批次内先清空、再补上,不会被清掉。
+  let pendingNewSessionFile: ArtifactFile | undefined
+  createEffect(on(() => params.id, (id) => {
+    const file = pendingNewSessionFile
+    if (!id && file) {
+      pendingNewSessionFile = undefined
+      void addArtifactToSession(file)
+    }
+  }, { defer: true }))
+
   createEffect(on(() => params.id, (id) => {
     if (id) clearPendingGroup(groupsCtx?.namespace ?? "make")
   }, { defer: true }))
@@ -5277,6 +5290,19 @@ const sessionMessagesLoaded = createMemo(() => {
     showOctoToast({ title: "已添加附件", description: file.name })
   }
 
+  /** 「添加至新会话区」:把文件管理中的文件作为附件带去新建对话界面。
+   *  文件管理仅在会话视图可见,正常路径是暂存文件并 navigate("/make"),
+   *  params.id 变化后由其上方的暂存 effect 在清空附件后补挂(见 823 行注释);
+   *  已在新建对话界面(防御分支)则等同「添加至会话区」直接添加。 */
+  function addArtifactToNewSession(file: ArtifactFile) {
+    if (!hasSessionView()) {
+      void addArtifactToSession(file)
+      return
+    }
+    pendingNewSessionFile = file
+    navigate("/make")
+  }
+
   /** 超限产物图压缩前的读字节成 File:优先桌面 readFileBuffer IPC,无 IPC/读失败降级 HTTP artifact/content(base64)。 */
   async function readArtifactImageFile(file: { name: string; path: string; mime?: string }): Promise<File | null> {
     const mime = file.mime || imageMimeFor(file.name)
@@ -7542,6 +7568,7 @@ onPreview={(url) => {
                 fileDropDivider={showDivider() ? fileDropDivider() : undefined}
                 onViewModeChange={setResultViewMode}
                 onAddArtifactToSession={addArtifactToSession}
+                onAddArtifactToNewSession={addArtifactToNewSession}
                 onRemoveAttachmentsByPath={removeAttachmentsByPath}
                 onRenameTabByPath={tabStore.renameTabByPath}
                 onRenameAttachmentPath={renameAttachmentPath}
