@@ -780,12 +780,17 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
           ...(parentID && { parentID }),
         })
 
+        const partIDs = new Map<string, PartID>(msg.parts.map((part) => [part.id, PartID.ascending()]))
         for (const part of msg.parts) {
           const p: MessageV2.Part = {
             ...part,
-            id: PartID.ascending(),
+            id: partIDs.get(part.id)!,
             messageID: cloned.id,
             sessionID: session.id,
+          }
+          if (p.type === "reasoning" && typeof p.metadata?.leadingTextPartID === "string") {
+            const source = partIDs.get(p.metadata.leadingTextPartID)
+            if (source) p.metadata = { ...p.metadata, leadingTextPartID: source }
           }
           if (p.type === "compaction" && p.tail_start_id) {
             p.tail_start_id = idMap.get(p.tail_start_id)
