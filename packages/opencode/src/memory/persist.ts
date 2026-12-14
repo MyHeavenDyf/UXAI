@@ -32,7 +32,17 @@ type MemoryActionShape =
   | { action: "delete"; topic: string }
   | { action: "merge"; from: string; into: string; content: string; summary: string }
 
-export type MemoryAction = MemoryActionShape & { scope?: "personal"; sourceMessageIds?: string[] }
+export type MemoryAction = MemoryActionShape & {
+  scope?: "personal"
+  sourceMessageIds?: string[]
+  // 记忆名称(人类可读):LLM 可选输出;手动新增/编辑必填
+  title?: string
+  // 来源会话:提取时由程序按提取会话填充;手动编辑时关联,空串表示解除
+  sessionId?: string
+  sessionTitle?: string
+  // 来源说明(自由文本,仅手动录入),空串表示清空
+  source?: string
+}
 
 export type MemoryRow = {
   topic: string
@@ -41,6 +51,13 @@ export type MemoryRow = {
   summary: string
   version: number
   time_updated: number
+  // 以下元数据均可选(存量文件缺失):记忆名称 / 记录途径 / 用户保护 / 来源说明 / 来源会话
+  title?: string
+  origin?: "user" | "ai"
+  locked?: boolean
+  source?: string
+  sessionId?: string
+  sessionTitle?: string
 }
 
 const LOCK_TIMEOUT_MS = 10_000
@@ -60,7 +77,12 @@ const cursorFile = (scopeID: MemoryScopeID, sessionID: string) =>
 const lockFile = (scopeID: MemoryScopeID) => path.join(projectDir(scopeID), ".lock")
 
 const TOPIC_RE = /^[a-z][a-z0-9_]{0,63}$/
-const TYPES = ["user", "feedback", "project", "reference"]
+export const TYPES = ["user", "feedback", "project", "reference"]
+const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,200}$/
+
+// 手动新增记忆的 topic:用户只提供名称,title 可能是中文且可重复,
+// 文件名由程序生成(随机后缀保证唯一)
+export const manualTopic = () => `user_${randomUUID().replace(/-/g, "").slice(0, 12)}`
 
 const flatten = (value: string) => value.replace(/\s*\n\s*/g, " ").trim()
 
@@ -263,6 +285,12 @@ function readRows(scopeID: MemoryScopeID): MemoryRow[] {
             summary: fields.get("summary") ?? "",
             version,
             time_updated: version,
+            title: fields.get("title"),
+            origin: fields.get("origin") === "user" ? "user" : undefined,
+            locked: fields.get("locked") === "true",
+            source: fields.get("source"),
+            sessionId: SESSION_ID_RE.test(fields.get("session") ?? "") ? fields.get("session") : undefined,
+            sessionTitle: fields.get("session_title"),
           },
         ]
       } catch {
@@ -271,18 +299,22 @@ function readRows(scopeID: MemoryScopeID): MemoryRow[] {
     })
 }
 
-function writeRow(
-  scopeID: MemoryScopeID,
-  row: { topic: string; type: string; content: string; summary: string; version: number },
-) {
+function writeRow(scopeID: MemoryScopeID, row: MemoryRow) {
   // 父目录链为 symlink 时拒绝写入(防写逃逸到 memory root 之外)
   if (!assertRealDir(projectDir(scopeID))) throw new Error("memory dir escaped: symlink in path")
   fs.mkdirSync(topicsDir(scopeID), { recursive: true })
+  // 元数据只在存在时写入,存量文件格式不变;值一律单行(frontmatter 按行解析)
   const frontmatter = [
     "---",
     `type: ${row.type}`,
     `version: ${row.version}`,
     `summary: ${flatten(row.summary)}`,
+    ...(row.title ? [`title: ${flatten(row.title)}`] : []),
+    ...(row.origin === "user" ? ["origin: user"] : []),
+    ...(row.locked ? ["locked: true"] : []),
+    ...(row.source ? [`source: ${flatten(row.source)}`] : []),
+    ...(row.sessionId && SESSION_ID_RE.test(row.sessionId) ? [`session: ${row.sessionId}`] : []),
+    ...(row.sessionTitle ? [`session_title: ${flatten(row.sessionTitle)}`] : []),
     "---",
     "",
   ].join("\n")
@@ -458,6 +490,8 @@ export async function applyActionsDetailed(
   /** 持久化临界区内的最终守卫(锁内调用):返回 false 整批拒绝——
    *  关闭开关/实例销毁的检查在持锁状态下执行,无 TOCTOU 窗口 */
   inLockGuard?: () => boolean,
+  /** 操作发起方:"ai"(提取批次,缺省)不得改动用户保护的记忆;"user"(界面手动操作)不受保护限制 */
+  actor: "ai" | "user" = "ai",
 ): Promise<ApplyResult> {
   // 批次入口快照:提取开始时读,进锁后校验(与调用方快照一致才写)
   const snapshot = batchEpoch ?? readEpoch(scopeID)
@@ -503,6 +537,11 @@ export async function applyActionsDetailed(
           reject(index, "merge", from, "missing-target-or-source")
           return
         }
+        // 用户保护:提取批次不得把用户手动新增/编辑过的记忆合并掉
+        if (actor === "ai" && (target.locked || source.locked)) {
+          reject(index, "merge", from, "user-locked")
+          return
+        }
         if (target.version > version || source.version > version) {
           reject(index, "merge", from, "stale-version")
           return
@@ -521,12 +560,14 @@ export async function applyActionsDetailed(
           reject(index, "merge", from, "sensitive")
           return
         }
-        writeRow(scopeID, { topic: into, type: target.type, content, summary, version })
+        // 合并保留目标条目的全部元数据(名称/记录途径/来源)
+        const merged: MemoryRow = { ...target, content, summary, version, time_updated: version }
+        writeRow(scopeID, merged)
         assertLockHeld()
         fs.rmSync(topicFile(scopeID, from))
         bury(tombstones, from, source.version)
         rowMap.delete(from)
-        rowMap.set(into, { topic: into, type: target.type, content, summary, version, time_updated: version })
+        rowMap.set(into, merged)
         applied++
         return
       }
@@ -542,6 +583,11 @@ export async function applyActionsDetailed(
         const existing = rowMap.get(actionTopic)
         if (!existing) {
           reject(index, "delete", actionTopic, "missing-topic")
+          return
+        }
+        // 用户保护:提取批次不得删除用户手动新增/编辑过的记忆(界面删除走 actor="user")
+        if (actor === "ai" && existing.locked) {
+          reject(index, "delete", actionTopic, "user-locked")
           return
         }
         if (existing.version > version) {
@@ -585,26 +631,36 @@ export async function applyActionsDetailed(
         return
       }
       const existing = rowMap.get(actionTopic)
+      // 用户保护:提取批次不得覆盖用户手动新增/编辑过的记忆
+      if (actor === "ai" && existing?.locked) {
+        reject(index, String((action as { action?: string }).action ?? "?"), actionTopic, "user-locked")
+        return
+      }
       if (existing && existing.version > version) {
         reject(index, String((action as { action?: string }).action ?? "?"), actionTopic, "stale-version")
         return
       }
 
-      writeRow(scopeID, {
-        topic: actionTopic,
-        type,
-        content: content.trim(),
-        summary: summary.trim(),
-        version,
-      })
-      rowMap.set(actionTopic, {
+      // 元数据继承:更新沿用原条目的名称(除非本次给出)/记录途径/来源;
+      // 手动操作一律加用户保护,新增的手动记忆记录途径为 user
+      const row: MemoryRow = {
+        ...existing,
         topic: actionTopic,
         type,
         content: content.trim(),
         summary: summary.trim(),
         version,
         time_updated: version,
-      })
+        title: action.title?.trim() || existing?.title,
+        origin: existing ? existing.origin : actor === "user" ? "user" : undefined,
+        locked: actor === "user" || (existing?.locked ?? false),
+        // 手动编辑显式给出(空串即清空);提取批次沿用原条目的来源会话,原条目没有时才补充
+        source: actor === "user" ? action.source : existing?.source,
+        sessionId: actor === "user" ? action.sessionId : existing?.sessionId || action.sessionId,
+        sessionTitle: actor === "user" ? action.sessionTitle : existing?.sessionTitle || action.sessionTitle,
+      }
+      writeRow(scopeID, row)
+      rowMap.set(actionTopic, row)
       // 用更新的版本合法重建后,解除墓碑
       delete tombstones[actionTopic]
       applied++
@@ -744,7 +800,15 @@ export function existingDigest(scopeID: MemoryScopeID, maxChars = 2000): string 
     const rows = readRows(scopeID)
     if (rows.length === 0) return undefined
     // 落盘内容进入提取模型前二次脱敏(历史/手编文件可绕过写入校验)
-    const digest = redactSecrets(rows.map((row) => `- ${row.topic} (${row.type}): ${flatten(row.content)}`).join("\n"))
+    // 用户保护的记忆标注给提取模型(程序层同样拒绝其对保护条目的 update/delete/merge)
+    const digest = redactSecrets(
+      rows
+        .map(
+          (row) =>
+            `- ${row.topic} (${row.type})${row.locked ? "[用户保护,禁止修改或删除]" : ""}: ${flatten(row.content)}`,
+        )
+        .join("\n"),
+    )
     if (digest.length <= maxChars) return digest
     return digest.slice(0, maxChars) + `\n[...已截断,共 ${rows.length} 条记忆;未展示的不要重复创建]`
   } catch {
@@ -756,37 +820,53 @@ export function existingDigest(scopeID: MemoryScopeID, maxChars = 2000): string 
 // 列表视图:设置界面/SDK 的记忆管理列表(与注入同源,敏感内容二次脱敏)
 // ---------------------------------------------------------------------------
 
-// UI 展示行:time_updated 取文件 mtime(version 只是批次序号,不是真实时钟)
+// UI 展示行:time_updated 取文件 mtime(version 只是批次序号,不是真实时钟)。
+// 元数据字段在存量文件上可能缺失(返回中省略),界面按缺省值展示
 export type MemoryListItem = {
   topic: string
   type: string
   content: string
   summary: string
   time_updated: number
+  title?: string
+  origin?: "user" | "ai"
+  locked?: boolean
+  source?: string
+  source_session_id?: string
+  source_session_title?: string
 }
 
 export function list(scopeID: MemoryScopeID): MemoryListItem[] {
   try {
     const dir = topicsDir(scopeID)
+    const mtime = (file: string) => {
+      try {
+        return Math.round(fs.statSync(file).mtimeMs)
+      } catch {
+        return undefined
+      }
+    }
     return (
       readRows(scopeID)
-        .map((row) => {
-          let time_updated = row.time_updated
-          try {
-            time_updated = Math.round(fs.statSync(path.join(dir, `${row.topic}.md`)).mtimeMs)
-          } catch {}
-          return {
-            topic: row.topic,
-            type: row.type,
-            content: redactSecrets(row.content),
-            summary: redactSecrets(row.summary),
-            version: row.version,
-            time_updated,
-          }
-        })
+        .map((row) => ({ row, time_updated: mtime(path.join(dir, `${row.topic}.md`)) ?? row.time_updated }))
         // 同批次写入 mtime 相同:按版本/主题名决胜,保证输出顺序确定
-        .sort((a, b) => b.time_updated - a.time_updated || b.version - a.version || a.topic.localeCompare(b.topic))
-        .map(({ topic, type, content, summary, time_updated }) => ({ topic, type, content, summary, time_updated }))
+        .sort(
+          (a, b) =>
+            b.time_updated - a.time_updated || b.row.version - a.row.version || a.row.topic.localeCompare(b.row.topic),
+        )
+        .map(({ row, time_updated }) => ({
+          topic: row.topic,
+          type: row.type,
+          content: redactSecrets(row.content),
+          summary: redactSecrets(row.summary),
+          time_updated,
+          title: row.title,
+          origin: row.origin,
+          locked: row.locked,
+          source: row.source,
+          source_session_id: row.sessionId,
+          source_session_title: row.sessionTitle,
+        }))
     )
   } catch {
     return []

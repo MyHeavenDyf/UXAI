@@ -1,8 +1,10 @@
 import { Hono } from "hono"
 import { describeRoute, resolver, validator } from "hono-openapi"
+import { HTTPException } from "hono/http-exception"
 import { MemoryItem } from "@/memory/item"
 import { MemoryStore } from "@/memory/store"
 import { NotFoundError } from "@/storage/storage"
+import { Session } from "@/session/session"
 import { InstanceState } from "@/effect/instance-state"
 import { Effect } from "effect"
 import z from "zod"
@@ -11,8 +13,43 @@ import { lazy } from "@/util/lazy"
 import { jsonRequest } from "./trace"
 
 // scope 查询参数:缺省 project(当前实例目录派生)| personal(全局个人记忆,
-// 任意实例访问的都是同一份)
+// 任意实例访问的都是同一份);列表额外支持 all(两者合并)
+const ListQuery = z.object({ scope: z.enum(["project", "personal", "all"]).optional() })
 const ScopeQuery = z.object({ scope: z.enum(["project", "personal"]).optional() })
+
+const scopeOf = (scope: "project" | "personal" | undefined, directory: string) =>
+  scope === "personal" ? MemoryStore.PERSONAL_SCOPE_ID : MemoryStore.scopeID(directory)
+
+const badRequest = (message: string) => new HTTPException(400, { res: Response.json({ message }, { status: 400 }) })
+const notFound = (message: string) =>
+  new HTTPException(404, { res: Response.json(new NotFoundError({ message }).toObject(), { status: 404 }) })
+
+// 关联对话的标题快照由服务端解析(不信任客户端传入);会话不存在则 400
+const linkedTitle = (sessionID: string | undefined, sessions: Session.Interface) =>
+  Effect.gen(function* () {
+    if (!sessionID) return ""
+    const info = yield* sessions.get(sessionID as never).pipe(Effect.catch(() => Effect.succeed(undefined)))
+    if (!info) return yield* Effect.fail(badRequest(`Session not found: ${sessionID}`))
+    return info.title ?? ""
+  })
+
+const createBody = (body: MemoryItem.Input, sessionTitle: string): MemoryStore.SaveInput => ({
+  title: body.title,
+  content: body.content,
+  type: body.type,
+  source: body.source ?? "",
+  sessionId: body.session_id || undefined,
+  sessionTitle,
+})
+
+const itemResponse = (description: string) => ({
+  description,
+  content: {
+    "application/json": {
+      schema: resolver(MemoryItem.Item.zod),
+    },
+  },
+})
 
 export const MemoryRoutes = lazy(() =>
   new Hono()
@@ -21,7 +58,7 @@ export const MemoryRoutes = lazy(() =>
       describeRoute({
         summary: "List memories",
         description:
-          "List all auto-extracted memories for the current project scope (default) or the personal cross-project scope (scope=personal), sorted by update time. Secrets are redacted.",
+          "List memories sorted by update time: the current project scope (default), the personal cross-project scope (scope=personal), or both merged (scope=all). Secrets are redacted.",
         operationId: "memory.list",
         responses: {
           200: {
@@ -34,12 +71,69 @@ export const MemoryRoutes = lazy(() =>
           },
         },
       }),
-      validator("query", ScopeQuery),
+      validator("query", ListQuery),
       async (c) =>
         jsonRequest("MemoryRoutes.list", c, function* () {
           const ctx = yield* InstanceState.context
-          const scope = c.req.valid("query").scope === "personal" ? MemoryStore.PERSONAL_SCOPE_ID : MemoryStore.scopeID(ctx.directory)
-          return MemoryStore.list(scope)
+          return MemoryStore.listScoped(c.req.valid("query").scope ?? "project", MemoryStore.scopeID(ctx.directory))
+        }),
+    )
+    .post(
+      "/",
+      describeRoute({
+        summary: "Create a memory",
+        description:
+          "Create a memory manually (origin=user, protected from later automatic updates and deletion). scope selects the target scope: the current project (default) or the personal cross-project scope.",
+        operationId: "memory.create",
+        responses: {
+          200: itemResponse("Created memory"),
+          ...errors(400),
+        },
+      }),
+      validator("json", MemoryItem.Input.zod),
+      async (c) =>
+        jsonRequest("MemoryRoutes.create", c, function* () {
+          const ctx = yield* InstanceState.context
+          const sessions = yield* Session.Service
+          const body = c.req.valid("json")
+          const sessionTitle = yield* linkedTitle(body.session_id, sessions)
+          const result = yield* Effect.promise(() =>
+            MemoryStore.create(scopeOf(body.scope, ctx.directory), createBody(body, sessionTitle)),
+          )
+          if (!result.ok) return yield* Effect.fail(badRequest(MemoryStore.REASON_MESSAGES[result.reason] ?? result.reason))
+          return result.item
+        }),
+    )
+    .patch(
+      "/topic/:topic",
+      describeRoute({
+        summary: "Update a memory",
+        description:
+          "Update the title, content, type, source or linked session of a memory in the given scope (default: current project). The saved memory becomes user-protected. A different body scope moves the memory to that scope.",
+        operationId: "memory.update",
+        responses: {
+          200: itemResponse("Updated memory"),
+          ...errors(400),
+          ...errors(404),
+        },
+      }),
+      validator("query", ScopeQuery),
+      validator("json", MemoryItem.Input.zod),
+      async (c) =>
+        jsonRequest("MemoryRoutes.update", c, function* () {
+          const topic = c.req.param("topic")
+          const ctx = yield* InstanceState.context
+          const sessions = yield* Session.Service
+          const body = c.req.valid("json")
+          const sessionTitle = yield* linkedTitle(body.session_id, sessions)
+          const current = scopeOf(c.req.valid("query").scope, ctx.directory)
+          const target = scopeOf(body.scope ?? c.req.valid("query").scope, ctx.directory)
+          const result = yield* Effect.promise(() =>
+            MemoryStore.update({ scopeID: current, topic }, target, createBody(body, sessionTitle)),
+          )
+          if (result.ok) return result.item
+          if (result.reason === "not-found") return yield* Effect.fail(notFound(`Memory topic not found: ${topic}`))
+          return yield* Effect.fail(badRequest(MemoryStore.REASON_MESSAGES[result.reason] ?? result.reason))
         }),
     )
     .delete(
@@ -66,7 +160,7 @@ export const MemoryRoutes = lazy(() =>
         jsonRequest("MemoryRoutes.remove", c, function* () {
           const topic = c.req.param("topic")
           const ctx = yield* InstanceState.context
-          const scope = c.req.valid("query").scope === "personal" ? MemoryStore.PERSONAL_SCOPE_ID : MemoryStore.scopeID(ctx.directory)
+          const scope = scopeOf(c.req.valid("query").scope, ctx.directory)
           const result = yield* Effect.promise(() => MemoryStore.remove(scope, topic))
           if (result.applied === 0) {
             const reason = result.rejections[0]?.reason
@@ -104,8 +198,7 @@ export const MemoryRoutes = lazy(() =>
       async (c) =>
         jsonRequest("MemoryRoutes.clear", c, function* () {
           const ctx = yield* InstanceState.context
-          const scope = c.req.valid("query").scope === "personal" ? MemoryStore.PERSONAL_SCOPE_ID : MemoryStore.scopeID(ctx.directory)
-          return MemoryStore.clear(scope)
+          return MemoryStore.clear(scopeOf(c.req.valid("query").scope, ctx.directory))
         }),
     ),
 )

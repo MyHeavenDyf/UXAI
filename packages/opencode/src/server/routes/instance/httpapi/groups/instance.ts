@@ -7,7 +7,7 @@ import { Vcs } from "@/project/vcs"
 import { Skill } from "@/skill"
 import { Schema } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/unstable/httpapi"
-import { ApiNotFoundError } from "../errors"
+import { ApiBadRequestError, ApiNotFoundError } from "../errors"
 import { Authorization } from "../middleware/authorization"
 import { InstanceContextMiddleware } from "../middleware/instance-context"
 import { WorkspaceRoutingMiddleware } from "../middleware/workspace-routing"
@@ -28,6 +28,11 @@ export const VcsDiffQuery = Schema.Struct({
 // 记忆管理作用域:缺省 project(当前实例目录派生)| personal(跨项目个人记忆)
 export const MemoryScopeQuery = Schema.Struct({
   scope: Schema.optional(Schema.Literals(["project", "personal"])),
+})
+
+// 列表额外支持 all(项目 + 个人合并)
+export const MemoryListQuery = Schema.Struct({
+  scope: Schema.optional(Schema.Literals(["project", "personal", "all"])),
 })
 
 export class ApiVcsApplyError extends Schema.ErrorClass<ApiVcsApplyError>("VcsApplyError")(
@@ -198,14 +203,40 @@ export const InstanceApi = HttpApi.make("instance")
           }),
         ),
         HttpApiEndpoint.get("memoryList", "/memory", {
-          query: MemoryScopeQuery,
+          query: MemoryListQuery,
           success: described(Schema.Array(MemoryItem.Item), "List of memories"),
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "memory.list",
             summary: "List memories",
             description:
-              "List all auto-extracted memories for the current project scope (default) or the personal cross-project scope (scope=personal), sorted by update time. Secrets are redacted.",
+              "List memories sorted by update time: the current project scope (default), the personal cross-project scope (scope=personal), or both merged (scope=all). Secrets are redacted.",
+          }),
+        ),
+        HttpApiEndpoint.post("memoryCreate", "/memory", {
+          payload: MemoryItem.Input,
+          success: described(MemoryItem.Item, "Created memory"),
+          error: ApiBadRequestError,
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "memory.create",
+            summary: "Create a memory",
+            description:
+              "Create a memory manually (origin=user, protected from later automatic updates and deletion). scope selects the target scope: the current project (default) or the personal cross-project scope.",
+          }),
+        ),
+        HttpApiEndpoint.patch("memoryUpdate", "/memory/topic/:topic", {
+          params: { topic: Schema.String },
+          query: MemoryScopeQuery,
+          payload: MemoryItem.Input,
+          success: described(MemoryItem.Item, "Updated memory"),
+          error: [ApiBadRequestError, ApiNotFoundError],
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "memory.update",
+            summary: "Update a memory",
+            description:
+              "Update the title, content, type, source or linked session of a memory in the given scope (default: current project). The saved memory becomes user-protected. A different body scope moves the memory to that scope.",
           }),
         ),
         HttpApiEndpoint.delete("memoryRemove", "/memory/topic/:topic", {

@@ -1188,3 +1188,233 @@ describe("personal memory(个人记忆,跨项目共享)", () => {
     expect(MemoryStore.system(MemoryScopeID.make("mem_empty_sys_" + Date.now()))).toBe("")
   })
 })
+
+describe("manual memory(手动新增/编辑、用户保护、来源会话)", () => {
+  const fresh = (name: string) => MemoryScopeID.make(`mem_${name}_${Date.now()}`)
+  const cleanup = (scope: string) => fs.rmSync(path.join(memoryDir, scope), { recursive: true, force: true })
+
+  test("persist: 元数据随 frontmatter 往返,存量文件缺省为空", async () => {
+    const { persist } = await import("@/memory/persist")
+    const scope = fresh("meta")
+    try {
+      await persist.applyActions(scope, [
+        { action: "create", type: "project", topic: "legacy", content: "存量内容", summary: "存" },
+        {
+          action: "create",
+          type: "feedback",
+          topic: "titled",
+          title: "深色背景不用纯黑",
+          content: "内容",
+          summary: "摘要",
+          sessionId: "ses_1",
+          sessionTitle: "设置首页列表设计",
+        },
+      ] as never[], Date.now())
+      const rows = persist.list(scope)
+      expect(rows.find((r) => r.topic === "titled")).toMatchObject({
+        title: "深色背景不用纯黑",
+        source_session_id: "ses_1",
+        source_session_title: "设置首页列表设计",
+        locked: false,
+      })
+      expect(rows.find((r) => r.topic === "titled")?.origin).toBeUndefined()
+      expect(rows.find((r) => r.topic === "legacy")).toMatchObject({ title: undefined, locked: false })
+      // 存量格式不变:没有元数据时不写入对应的 frontmatter 行
+      const raw = fs.readFileSync(path.join(memoryDir, scope, "topics", "legacy.md"), "utf8")
+      expect(raw).not.toContain("title:")
+      expect(raw).not.toContain("locked:")
+      expect(raw).not.toContain("origin:")
+    } finally {
+      cleanup(scope)
+    }
+  })
+
+  test("persist: 提取批次不得改动用户保护的记忆,用户操作不受限", async () => {
+    const { persist } = await import("@/memory/persist")
+    const { MemoryStore } = await import("@/memory/store")
+    const scope = fresh("locked")
+    try {
+      const created = await MemoryStore.create(scope, { title: "批量操作用底部操作条", content: "至少选中一项才显示", type: "project" })
+      expect(created.ok).toBe(true)
+      const topic = created.ok ? created.item.topic : ""
+      await persist.applyActions(scope, [
+        { action: "create", type: "project", topic: "free", content: "可改", summary: "s" },
+      ] as never[], Date.now())
+      const update = await persist.applyActionsDetailed(scope, [
+        { action: "update", type: "project", topic, content: "被覆盖", summary: "s" },
+      ] as never[], Date.now())
+      expect(update.applied).toBe(0)
+      expect(update.rejections[0]?.reason).toBe("user-locked")
+      const remove = await persist.applyActionsDetailed(scope, [{ action: "delete", topic }] as never[], Date.now())
+      expect(remove.rejections[0]?.reason).toBe("user-locked")
+      const merge = await persist.applyActionsDetailed(scope, [
+        { action: "merge", from: "free", into: topic, content: "合并", summary: "s" },
+      ] as never[], Date.now())
+      expect(merge.rejections[0]?.reason).toBe("user-locked")
+      expect(persist.list(scope).map((r) => [r.topic, r.content]).sort()).toEqual([["free", "可改"], [topic, "至少选中一项才显示"]].sort())
+      // 用户删除不受保护限制
+      expect((await MemoryStore.remove(scope, topic)).applied).toBe(1)
+      expect(persist.list(scope).map((r) => r.topic)).toEqual(["free"])
+    } finally {
+      cleanup(scope)
+    }
+  })
+
+  test("persist: 提取批次更新记忆时沿用原有名称与来源会话,原条目没有时才补充", async () => {
+    const { persist } = await import("@/memory/persist")
+    const scope = fresh("carry")
+    try {
+      const v1 = Date.now() - 5000
+      await persist.applyActions(scope, [
+        { action: "create", type: "project", topic: "legacy", content: "存量", summary: "s" },
+        { action: "create", type: "project", topic: "sourced", title: "原名", content: "旧", summary: "s", sessionId: "ses_a", sessionTitle: "会话A" },
+      ] as never[], v1)
+      await persist.applyActions(scope, [
+        { action: "update", type: "project", topic: "sourced", content: "新", summary: "s", sessionId: "ses_b", sessionTitle: "会话B" },
+        { action: "update", type: "project", topic: "legacy", content: "存量新", summary: "s", sessionId: "ses_b", sessionTitle: "会话B" },
+      ] as never[], Date.now())
+      const rows = persist.list(scope)
+      expect(rows.find((r) => r.topic === "sourced")).toMatchObject({
+        content: "新",
+        title: "原名",
+        source_session_id: "ses_a",
+        source_session_title: "会话A",
+      })
+      expect(rows.find((r) => r.topic === "legacy")).toMatchObject({ content: "存量新", source_session_id: "ses_b" })
+    } finally {
+      cleanup(scope)
+    }
+  })
+
+  test("parseActions: title 可选,超长或非文本时忽略但不影响操作", async () => {
+    const { parseActions } = await import("@/memory/extract")
+    const parsed = parseActions(
+      JSON.stringify([
+        { action: "create", type: "feedback", topic: "a", title: "  批量操作用底部操作条  ", content: "c", summary: "s" },
+        { action: "create", type: "feedback", topic: "b", title: "长".repeat(101), content: "c", summary: "s" },
+        { action: "create", type: "feedback", topic: "c", title: 42, content: "c", summary: "s" },
+      ]),
+    )
+    expect(parsed.status).toBe("ok")
+    if (parsed.status !== "ok") return
+    expect(parsed.actions.map((a) => a.title)).toEqual(["批量操作用底部操作条", undefined, undefined])
+    expect(parsed.skipped).toBe(0)
+  })
+
+  test("store: create 校验输入,成功时记录途径为用户并受保护", async () => {
+    const { MemoryStore } = await import("@/memory/store")
+    const scope = fresh("create")
+    try {
+      expect(await MemoryStore.create(scope, { title: "  ", content: "c", type: "project" })).toEqual({ ok: false, reason: "invalid-title" })
+      expect(await MemoryStore.create(scope, { title: "t", content: "长".repeat(2001), type: "project" })).toEqual({
+        ok: false,
+        reason: "invalid-content",
+      })
+      expect(await MemoryStore.create(scope, { title: "t", content: "c", type: "condition" })).toEqual({ ok: false, reason: "invalid-type" })
+      expect(await MemoryStore.create(scope, { title: "t", content: "api_key=abcd12345678", type: "project" })).toEqual({
+        ok: false,
+        reason: "sensitive-content",
+      })
+      const created = await MemoryStore.create(scope, {
+        title: "批量操作用底部操作条",
+        content: "至少选中一项才显示操作条。\n主操作旁标出选中数量。",
+        type: "project",
+        source: "产品资产库",
+        sessionId: "ses_1",
+        sessionTitle: "钱包管理",
+      })
+      expect(created.ok).toBe(true)
+      if (!created.ok) return
+      const topic = created.item.topic
+      expect(created.item).toMatchObject({
+        topic: expect.stringMatching(/^user_[a-f0-9]{12}$/),
+        title: "批量操作用底部操作条",
+        type: "project",
+        origin: "user",
+        locked: true,
+        scope: "project",
+        source: "产品资产库",
+        source_session_id: "ses_1",
+        source_session_title: "钱包管理",
+        // 摘要取内容开头的单行文本
+        summary: "至少选中一项才显示操作条。 主操作旁标出选中数量。",
+      })
+      // 索引照常重建,手动记忆进入注入索引
+      expect(MemoryStore.system(scope)).toContain(topic)
+    } finally {
+      cleanup(scope)
+    }
+  })
+
+  test("store: update 加保护并保留记录途径,作用范围变化时搬迁并写墓碑", async () => {
+    const { MemoryStore } = await import("@/memory/store")
+    const { persist } = await import("@/memory/persist")
+    const scope = fresh("update")
+    try {
+      await persist.applyActions(scope, [
+        { action: "create", type: "feedback", topic: "ai_row", content: "AI 内容", summary: "s" },
+        { action: "create", type: "feedback", topic: "mover", content: "待搬迁", summary: "s" },
+      ] as never[], Date.now() - 5000)
+      // 编辑自动提取的记忆:记录途径仍是 AI,保存后受保护,名称更新
+      const edited = await MemoryStore.update({ scopeID: scope, topic: "ai_row" }, scope, {
+        title: "新名称",
+        content: "用户改写",
+        type: "feedback",
+      })
+      expect(edited.ok).toBe(true)
+      expect(persist.list(scope).find((r) => r.topic === "ai_row")).toMatchObject({ title: "新名称", content: "用户改写", locked: true })
+      expect(persist.list(scope).find((r) => r.topic === "ai_row")?.origin).toBeUndefined()
+      expect((await persist.applyActionsDetailed(scope, [{ action: "delete", topic: "ai_row" }] as never[], Date.now())).rejections[0]?.reason).toBe(
+        "user-locked",
+      )
+      // 作用范围改为全局:从项目作用域搬到个人作用域,原位置写墓碑阻止提取批次重建
+      const moved = await MemoryStore.update({ scopeID: scope, topic: "mover" }, persist.PERSONAL_SCOPE_ID, {
+        title: "全局规则",
+        content: "待搬迁",
+        type: "project",
+      })
+      expect(moved.ok).toBe(true)
+      if (moved.ok) expect(moved.item.scope).toBe("personal")
+      expect(persist.list(scope).map((r) => r.topic)).toEqual(["ai_row"])
+      expect(persist.list(persist.PERSONAL_SCOPE_ID).find((r) => r.topic === "mover")).toMatchObject({
+        title: "全局规则",
+        locked: true,
+      })
+      // 迟到的提取批次(版本早于删除时刻)不得在原作用域重建
+      const revive = await persist.applyActionsDetailed(scope, [
+        { action: "create", type: "project", topic: "mover", content: "重建", summary: "s" },
+      ] as never[], Date.now() - 5000)
+      expect(revive.rejections[0]?.reason).toBe("tombstone")
+      // 不存在的记忆
+      expect(await MemoryStore.update({ scopeID: scope, topic: "nope" }, scope, { title: "t", content: "c", type: "project" })).toEqual({
+        ok: false,
+        reason: "not-found",
+      })
+    } finally {
+      cleanup(scope)
+      fs.rmSync(path.join(memoryDir, "personal"), { recursive: true, force: true })
+    }
+  })
+
+  test("store: listScoped 按作用范围返回,all 为个人 + 项目合并", async () => {
+    const { MemoryStore } = await import("@/memory/store")
+    const { persist } = await import("@/memory/persist")
+    const scope = fresh("scoped")
+    try {
+      await persist.applyActions(persist.PERSONAL_SCOPE_ID, [
+        { action: "create", type: "user", topic: "p1", content: "个人", summary: "s" },
+      ] as never[], Date.now())
+      await persist.applyActions(scope, [
+        { action: "create", type: "project", topic: "r1", content: "项目", summary: "s" },
+      ] as never[], Date.now())
+      expect(MemoryStore.listScoped("project", scope).map((r) => [r.topic, r.scope])).toEqual([["r1", "project"]])
+      expect(MemoryStore.listScoped("personal", scope).map((r) => [r.topic, r.scope])).toEqual([["p1", "personal"]])
+      const all = MemoryStore.listScoped("all", scope)
+      expect(all.map((r) => r.topic).sort()).toEqual(["p1", "r1"])
+      expect(all.map((r) => r.scope).sort()).toEqual(["personal", "project"])
+    } finally {
+      cleanup(scope)
+      fs.rmSync(path.join(memoryDir, "personal"), { recursive: true, force: true })
+    }
+  })
+})

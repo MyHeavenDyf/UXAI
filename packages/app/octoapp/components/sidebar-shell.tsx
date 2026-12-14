@@ -3,12 +3,14 @@ import { Icon } from "@opencode-ai/ui/icon"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { ProjectInfo } from "@/components/project-info"
 import { DialogSettings } from "@/components/dialog-settings"
+import { DialogMemory } from "@/components/dialog-memory"
 import { UpdateButton } from "@/components/update-button"
 import {
   IconSkill, IconSkill1,
   IconAsset, IconAsset1,
   IconDesignSystem, IconDesignSystem1,
   IconPractice, IconPractice1,
+  IconMemory, IconMemory1,
   IconSettings, IconSettings1,
 } from "@/pages/_shell/icons"
 
@@ -119,6 +121,7 @@ export function SidebarSectionHeader(props: {
 
 // ── NAV_ITEMS config ──
 const DEFAULT_NAV_ITEMS = [
+  { key: "memory", label: "记忆", Icon: IconMemory, IconActive: IconMemory1 },
   { key: "design_system", label: "设计系统", Icon: IconDesignSystem, IconActive: IconDesignSystem1 /*, trailingIcon: NavTrailingBetaIcon */ },
   { key: "skill_market", label: "技能库", Icon: IconSkill, IconActive: IconSkill1 },
   { key: "knowledge_base", label: "资产库", Icon: IconAsset, IconActive: IconAsset1 },
@@ -216,6 +219,7 @@ export function SidebarShell(props: SidebarShellProps) {
   const collapsed = () => props.collapsed
   const navItems = () => props.navItems ?? DEFAULT_NAV_ITEMS as unknown as SidebarShellProps["navItems"]
   const [settingsActive, setSettingsActive] = createSignal(false)
+  const [memoryActive, setMemoryActive] = createSignal(false)
 
   return (
     <div
@@ -304,12 +308,19 @@ export function SidebarShell(props: SidebarShellProps) {
       <div class="shrink-0 flex flex-col gap-[2px] px-[12px] pt-[12px]">
         <For each={navItems()}>
           {(item) => {
-            const isActive = () => props.activeNav === item.key && !settingsActive()
+            // 记忆入口打开独立的记忆对话框(不参与路由,选中态由对话框开关维护)
+            const isActive = () =>
+              (props.activeNav === item.key || (item.key === "memory" && memoryActive())) && !settingsActive()
             return (
               <Show when={!item.hidden}>
                 <button
                   type="button"
                   onClick={() => {
+                    if (item.key === "memory") {
+                      setMemoryActive(true)
+                      dialog.show(() => <DialogMemory />, () => setMemoryActive(false))
+                      return
+                    }
                     const navTarget = NAV_TARGET[item.key]
                     if (navTarget) props.onNavigation?.(navTarget)
                     props.onNavClick?.(item.key)

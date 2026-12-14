@@ -4,13 +4,15 @@ import * as InstanceState from "@/effect/instance-state"
 import { Format } from "@/format"
 import { Global } from "@opencode-ai/core/global"
 import { LSP } from "@/lsp/lsp"
+import type { MemoryItem } from "@/memory/item"
 import { MemoryStore } from "@/memory/store"
 import { Vcs } from "@/project/vcs"
 import { Skill } from "@/skill"
+import { Session } from "@/session/session"
 import { Effect } from "effect"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../api"
-import { notFound } from "../errors"
+import { ApiBadRequestError, notFound } from "../errors"
 import { ApiVcsApplyError } from "../groups/instance"
 import { markInstanceForDisposal } from "../lifecycle"
 
@@ -21,6 +23,7 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
     const format = yield* Format.Service
     const lsp = yield* LSP.Service
     const skill = yield* Skill.Service
+    const session = yield* Session.Service
     const vcs = yield* Vcs.Service
 
     const dispose = Effect.fn("InstanceHttpApi.dispose")(function* () {
@@ -114,8 +117,54 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
       return MemoryStore.scopeID(ctx.directory)
     })
 
-    const listMemory = Effect.fn("InstanceHttpApi.memory.list")(function* (ctx: { query: { scope?: "project" | "personal" } }) {
-      return MemoryStore.list(yield* memoryScope(ctx.query.scope))
+    const listMemory = Effect.fn("InstanceHttpApi.memory.list")(function* (ctx: {
+      query: { scope?: "project" | "personal" | "all" }
+    }) {
+      return MemoryStore.listScoped(ctx.query.scope ?? "project", yield* memoryScope("project"))
+    })
+
+    // 关联对话的标题快照由服务端解析(不信任客户端传入);会话不存在则 400
+    const linkedTitle = (sessionID: string | undefined) =>
+      Effect.gen(function* () {
+        if (!sessionID) return ""
+        const info = yield* session.get(sessionID as never).pipe(Effect.catch(() => Effect.succeed(undefined)))
+        if (!info) return yield* new ApiBadRequestError({ message: `Session not found: ${sessionID}` })
+        return info.title ?? ""
+      })
+
+    const saveInput = (body: MemoryItem.Input, sessionTitle: string): MemoryStore.SaveInput => ({
+      title: body.title,
+      content: body.content,
+      type: body.type,
+      source: body.source ?? "",
+      sessionId: body.session_id || undefined,
+      sessionTitle,
+    })
+
+    const createMemory = Effect.fn("InstanceHttpApi.memory.create")(function* (ctx: { payload: MemoryItem.Input }) {
+      const sessionTitle = yield* linkedTitle(ctx.payload.session_id)
+      const scope = yield* memoryScope(ctx.payload.scope)
+      const result = yield* Effect.promise(() => MemoryStore.create(scope, saveInput(ctx.payload, sessionTitle)))
+      if (!result.ok) {
+        return yield* new ApiBadRequestError({ message: MemoryStore.REASON_MESSAGES[result.reason] ?? result.reason })
+      }
+      return result.item
+    })
+
+    const updateMemory = Effect.fn("InstanceHttpApi.memory.update")(function* (ctx: {
+      params: { topic: string }
+      query: { scope?: "project" | "personal" }
+      payload: MemoryItem.Input
+    }) {
+      const sessionTitle = yield* linkedTitle(ctx.payload.session_id)
+      const current = yield* memoryScope(ctx.query.scope)
+      const target = yield* memoryScope(ctx.payload.scope ?? ctx.query.scope)
+      const result = yield* Effect.promise(() =>
+        MemoryStore.update({ scopeID: current, topic: ctx.params.topic }, target, saveInput(ctx.payload, sessionTitle)),
+      )
+      if (result.ok) return result.item
+      if (result.reason === "not-found") return yield* notFound(`Memory topic not found: ${ctx.params.topic}`)
+      return yield* new ApiBadRequestError({ message: MemoryStore.REASON_MESSAGES[result.reason] ?? result.reason })
     })
 
     const removeMemory = Effect.fn("InstanceHttpApi.memory.remove")(function* (ctx: {
@@ -157,6 +206,8 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
       .handle("lsp", getLsp)
       .handle("formatter", getFormatter)
       .handle("memoryList", listMemory)
+      .handle("memoryCreate", createMemory)
+      .handle("memoryUpdate", updateMemory)
       .handle("memoryRemove", removeMemory)
       .handle("memoryClear", clearMemory)
   }),
