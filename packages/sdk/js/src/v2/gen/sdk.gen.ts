@@ -266,6 +266,8 @@ import type {
   StudioBoardCoversResponses,
   StudioBoardGetErrors,
   StudioBoardGetResponses,
+  StudioBoardImportErrors,
+  StudioBoardImportResponses,
   StudioBoardSaveErrors,
   StudioBoardSaveResponses,
   StudioEditorEntriesCreateErrors,
@@ -2797,12 +2799,13 @@ export class Memory extends HeyApiClient {
   /**
    * Clear memories
    *
-   * Delete all memory topics of the current project scope. Returns true on success; returns false (HTTP 200) when clearing failed, e.g. on storage IO errors — data may remain. Callers must treat false as failure.
+   * Delete all memory topics of the current project scope (default) or the personal cross-project scope (scope=personal). Returns true on success; returns false (HTTP 200) when clearing failed, e.g. on storage IO errors — data may remain. Callers must treat false as failure.
    */
   public clear<ThrowOnError extends boolean = false>(
     parameters?: {
       directory?: string
       workspace?: string
+      scope?: "project" | "personal"
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -2813,6 +2816,7 @@ export class Memory extends HeyApiClient {
           args: [
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
+            { in: "query", key: "scope" },
           ],
         },
       ],
@@ -2827,12 +2831,13 @@ export class Memory extends HeyApiClient {
   /**
    * List memories
    *
-   * List all auto-extracted memories for the current project scope, sorted by update time. Secrets are redacted.
+   * List all auto-extracted memories for the current project scope (default) or the personal cross-project scope (scope=personal), sorted by update time. Secrets are redacted.
    */
   public list<ThrowOnError extends boolean = false>(
     parameters?: {
       directory?: string
       workspace?: string
+      scope?: "project" | "personal"
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -2843,6 +2848,7 @@ export class Memory extends HeyApiClient {
           args: [
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
+            { in: "query", key: "scope" },
           ],
         },
       ],
@@ -2857,13 +2863,14 @@ export class Memory extends HeyApiClient {
   /**
    * Remove a memory
    *
-   * Delete a single memory topic from the current project scope (tombstoned so it cannot revive).
+   * Delete a single memory topic from the current project scope (default) or the personal cross-project scope (scope=personal). Tombstoned so it cannot revive.
    */
   public remove<ThrowOnError extends boolean = false>(
     parameters: {
       topic: string
       directory?: string
       workspace?: string
+      scope?: "project" | "personal"
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -2875,6 +2882,7 @@ export class Memory extends HeyApiClient {
             { in: "path", key: "topic" },
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
+            { in: "query", key: "scope" },
           ],
         },
       ],
@@ -6527,6 +6535,51 @@ export class Board extends HeyApiClient {
     )
     return (options?.client ?? this.client).put<StudioBoardSaveResponses, StudioBoardSaveErrors, ThrowOnError>({
       url: "/studio/sessions/{sessionID}/board",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Import an asset generation into a board card
+   */
+  public import<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      revision?: number
+      cardID?: string
+      submissionID?: string
+      generationID?: string
+      mediaID?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "revision" },
+            { in: "body", key: "cardID" },
+            { in: "body", key: "submissionID" },
+            { in: "body", key: "generationID" },
+            { in: "body", key: "mediaID" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<StudioBoardImportResponses, StudioBoardImportErrors, ThrowOnError>({
+      url: "/studio/sessions/{sessionID}/board/imports",
       ...options,
       ...params,
       headers: {

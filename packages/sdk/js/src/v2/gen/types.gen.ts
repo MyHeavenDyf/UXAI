@@ -1335,9 +1335,11 @@ export type Config = {
   }
   memory?: {
     enabled?: boolean
+    personal?: boolean
     model?: string
     budget_tokens?: number
     extraction_interval_seconds?: number
+    batch_tokens?: number
   }
   experimental?: {
     disable_paste_summary?: boolean
@@ -5402,6 +5404,7 @@ export type MemoryClearData = {
   query?: {
     directory?: string
     workspace?: string
+    scope?: "project" | "personal"
   }
   url: "/memory"
 }
@@ -5421,6 +5424,7 @@ export type MemoryListData = {
   query?: {
     directory?: string
     workspace?: string
+    scope?: "project" | "personal"
   }
   url: "/memory"
 }
@@ -5448,6 +5452,7 @@ export type MemoryRemoveData = {
   query?: {
     directory?: string
     workspace?: string
+    scope?: "project" | "personal"
   }
   url: "/memory/topic/{topic}"
 }
@@ -8732,6 +8737,48 @@ export type StudioBoardSaveErrors = {
 export type StudioBoardSaveError = StudioBoardSaveErrors[keyof StudioBoardSaveErrors]
 
 export type StudioBoardSaveResponses = {
+  /**
+   * Success
+   */
+  200: unknown
+}
+
+export type StudioBoardImportData = {
+  body?: {
+    revision: number
+    cardID: string
+    submissionID: string
+    generationID: string
+    mediaID: string
+  }
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/studio/sessions/{sessionID}/board/imports"
+}
+
+export type StudioBoardImportErrors = {
+  /**
+   * StudioGenerationError | StudioBoardError
+   */
+  400: StudioGenerationError | StudioBoardError
+  /**
+   * StudioBoardError
+   */
+  404: StudioBoardError
+  /**
+   * StudioBoardError
+   */
+  409: StudioBoardError
+}
+
+export type StudioBoardImportError = StudioBoardImportErrors[keyof StudioBoardImportErrors]
+
+export type StudioBoardImportResponses = {
   /**
    * Success
    */
