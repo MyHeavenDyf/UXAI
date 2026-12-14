@@ -1477,3 +1477,32 @@ docs/goal/deepseek-harness-migration/
 项目完成的唯一判断标准：
 
 不是代码是否改完，而是新版本是否可以稳定运行、完整承接现有用户能力、可靠执行复杂任务，并且通过全部测试和验收标准。
+
+
+---
+
+# 十七、执行结论与分支策略（2026-12-14 记录）
+
+> 本节为执行过程中由用户确认的结论，**补充**而非改写上文各阶段定义。
+
+## 17.1 分支策略（用户决策）
+
+- **不合并到 `dev`（也不合并 `main`）**：`exp/harness-base-switch` 在当前分支持续演进；`dev` 为受保护分支，直接推送被分支保护拒绝（`protected branch hook declined`），且用户明确不需要合入。
+- 分支已推送至 `origin/exp/harness-base-switch`（**65 个提交领先 `origin/dev`，0 behind**，已把 `origin/dev` 的上游改动合并进来两次并通过验证）。
+- 永不 force push、不改写历史；打 tag / 发布需在用户确认后单独执行（`publish.yml` 需 `vars.PUBLISH_ENABLED == 'true'`）。
+
+## 17.2 平台与体积范围（用户决策）
+
+- **不打包 macOS ARM64 与 Windows 版本**，发布范围为 **macOS x64**。
+- **接受** 压缩摘要提示词/比例型预留与 OctoAgent in-tree 的差异（阶段 5 决定不自研 `CompactionEngine`）。
+- **接受** DSH 运行时闭包体积（实测 840 MB + Node 运行时）。
+
+## 17.3 阶段状态（截至 2026-12-14）
+
+- 阶段 0–8：全部完成（含阶段 5 的等价性处置、阶段 7 的 stub + **真实 provider** 委派验证、阶段 8 的会话列表/消息视图/分页/标准 prompt/资产库/Studio 历史/Electron 主进程接入）。
+- 阶段 9：三轮分块全量回归完成（第三轮失败出现次数 141 → 141，ADDED 项全部单独复跑通过）；根构建 **9/9**；`test/runtime` **91 pass / 0 fail**；`test/server` **12 fail**（与合并前一致，`origin/dev` 同口径 16）；故障注入与压力、Electron 42 主进程冒烟（3/3）、20 分钟 soak（7200 turn / 0 失败）、含 provider benchmark（5 轮）、真实 provider 委派验证均已执行。
+- 仍未执行：renderer/UI 级 Electron E2E、8 小时稳定性、真实负载压力。
+
+## 17.4 「可发布」判定
+
+在 §17.3 的未执行项完成或由用户显式接受之前，**不宣称形成正式可交付版本**；当前状态为「发布门禁（构建 / 回归 / 性能 / 契约）已通过，剩余为体验与长稳验证项」。

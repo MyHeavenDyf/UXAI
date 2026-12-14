@@ -105,18 +105,11 @@
 ## 10. 发布动作（用户已授权，2026-12-14）
 
 - [x] 分支已推送：`origin/exp/harness-base-switch`（**65 个提交领先 `origin/dev`**，且已把 `origin/dev` 合并进来，0 behind）
-- [ ] **合并到 `dev`：被分支保护拒绝**（`! [remote rejected] exp/harness-base-switch -> dev (protected branch hook declined)`）→ 必须走 PR；本环境无 `gh` CLI
-- [ ] 打 tag / 发布：待合并后执行（`publish.yml` 需 `vars.PUBLISH_ENABLED == 'true'`，D-028）
+- [x] **不合并 `dev`**（用户决策 D-061）：在 `exp/harness-base-switch` 上持续演进；结论已写入任务书第十七章
+- [ ] 打 tag / 发布：需用户确认后执行（`publish.yml` 需 `vars.PUBLISH_ENABLED == 'true'`，D-028）
 - 永不 force push、不改写历史。
 
-合并方式（任选）：
-
-```bash
-# GitHub UI：New pull request → base: dev ← compare: exp/harness-base-switch → Merge
-# 或有权限的机器：
-gh pr create --base dev --head exp/harness-base-switch --title "DeepSeek Harness 底座切换"
-gh pr merge --merge
-```
+后续同步方式：定期 `git merge origin/dev` 保持与上游一致（不 rebase、不 force push）。
 
 ### 10.1 合并后验证记录（2026-12-14）
 
