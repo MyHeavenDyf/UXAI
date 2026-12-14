@@ -338,6 +338,25 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     // The live events carry exactly the ids the history read model returns.
     expect(updated.every((event) => messageIds.has((event.properties.info as { id: string }).id))).toBe(true)
     expect(parts.every((event) => partIds.has((event.properties.part as { id: string }).id))).toBe(true)
+
+    // Token-level deltas are replayed from the durable stream right after the
+    // commit, so they also use the read model's ids (review §3.4).
+    const deltas = seen.filter(
+      (event) => event.type === "message.part.delta" && event.properties.sessionID === created.id,
+    )
+    expect(deltas.length).toBeGreaterThan(0)
+    expect(deltas.every((event) => partIds.has(event.properties.partID as string))).toBe(true)
+    expect(deltas.every((event) => messageIds.has(event.properties.messageID as string))).toBe(true)
+
+    const textByPart = new Map<string, string>()
+    for (const event of deltas) {
+      const partID = event.properties.partID as string
+      textByPart.set(partID, `${textByPart.get(partID) ?? ""}${event.properties.delta as string}`)
+    }
+    for (const [partID, text] of textByPart) {
+      const part = rows.flatMap((row) => row.parts).find((candidate) => candidate.id === partID)
+      expect(part && "text" in part ? part.text : "").toBe(text)
+    }
   }, 240_000)
 
   test("admits a non-image attachment into the DSH attachment store", async () => {
