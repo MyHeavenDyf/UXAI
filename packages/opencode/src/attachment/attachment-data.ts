@@ -1,3 +1,18 @@
+import { sniffAttachmentMime } from "../util/media"
+
+const MAGIC_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/bmp",
+  "image/webp",
+  "application/pdf",
+  "application/zip",
+  "audio/wav",
+  "audio/mpeg",
+  "video/mp4",
+])
+
 /** Strict legacy input decoder; Buffer.from alone silently accepts corrupt base64. */
 export function decodeAttachmentDataURL(url: string, maxBytes = 100 * 1024 * 1024) {
   const match = /^data:([a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*);base64,([A-Za-z0-9+/]*={0,2})$/i.exec(
@@ -18,14 +33,8 @@ export function decodeAttachmentDataURL(url: string, maxBytes = 100 * 1024 * 102
 export function validateAttachmentBytes(bytes: Uint8Array, value: string) {
   const mime = value.toLowerCase()
   if (!/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/.test(mime)) throw new Error("Invalid attachment MIME")
-  if (
-    mime === "image/png" &&
-    !Buffer.from(bytes.subarray(0, 8)).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
-  ) {
-    throw new Error("Attachment MIME mismatch")
-  }
-  if (mime === "image/jpeg" && !(bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255)) {
-    throw new Error("Attachment MIME mismatch")
-  }
-  return mime
+  const detected = sniffAttachmentMime(bytes, "")
+  if (MAGIC_MIMES.has(mime) && detected !== mime) throw new Error("Attachment MIME mismatch")
+  if (detected && mime !== "application/octet-stream" && detected !== mime) throw new Error("Attachment MIME mismatch")
+  return detected || mime
 }

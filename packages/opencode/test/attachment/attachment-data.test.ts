@@ -2,12 +2,19 @@ import { expect, test } from "bun:test"
 import { decodeAttachmentDataURL } from "../../src/attachment/attachment-data"
 
 test("decodes binary Data URLs and enforces limits before allocating bytes", () => {
-  expect(decodeAttachmentDataURL("data:application/pdf;base64,AP8=")).toEqual({
+  const pdf = Buffer.from("%PDF-1.7\n")
+  expect(decodeAttachmentDataURL(`data:application/pdf;base64,${pdf.toString("base64")}`)).toEqual({
     mime: "application/pdf",
-    bytes: Buffer.from([0, 255]),
+    bytes: pdf,
   })
-  expect(() => decodeAttachmentDataURL("data:application/pdf;base64,AP8=", 1)).toThrow("size limit")
+  expect(() => decodeAttachmentDataURL(`data:application/pdf;base64,${pdf.toString("base64")}`, 1)).toThrow(
+    "size limit",
+  )
   expect(decodeAttachmentDataURL("data:application/octet-stream;base64,").bytes.length).toBe(0)
+  expect(decodeAttachmentDataURL("data:application/octet-stream;base64,iVBORw0KGgo=").mime).toBe("image/png")
+  expect(decodeAttachmentDataURL("data:application/octet-stream;base64,UklGRgAAAABXQVZF").mime).toBe("audio/wav")
+  expect(decodeAttachmentDataURL("data:application/octet-stream;base64,SUQz").mime).toBe("audio/mpeg")
+  expect(decodeAttachmentDataURL("data:application/octet-stream;base64,AAAAGGZ0eXA=").mime).toBe("video/mp4")
 })
 
 test("rejects malformed, noncanonical and mislabeled image input", () => {
@@ -20,6 +27,10 @@ test("rejects malformed, noncanonical and mislabeled image input", () => {
     "data:image/jpeg;base64,YQ==",
     "data:image/png;base64,",
     "data:image/jpeg;base64,",
+    "data:application/pdf;base64,AP8=",
+    "data:image/gif;base64,/9j/4AA=",
+    "data:audio/wav;base64,UklGRgAAAABXRUFF",
+    "data:video/mp4;base64,UklGRgAAAABXQVZF",
   ]) {
     expect(() => decodeAttachmentDataURL(url)).toThrow()
   }
