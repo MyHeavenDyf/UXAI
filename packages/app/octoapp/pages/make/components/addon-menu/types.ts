@@ -1,5 +1,5 @@
 import type { JSX } from "solid-js"
-import type { ArtifactFile } from "../../utils/artifact-file-api"
+import type { ArtifactFile, ArtifactFiles } from "../../utils/artifact-file-api"
 import type { AssetFile as LibraryAssetFile } from "./asset-library"
 
 /** 内置菜单项 key(items 配置用) */
@@ -86,7 +86,7 @@ export interface AddonMenuProps {
   onUpdateMentionPath?: (id: string, path: string) => void
 
   /** designFiles 项 */
-  artifactFiles?: { generated: ArtifactFile[]; uploaded: ArtifactFile[] } | null
+  artifactFiles?: ArtifactFiles | null
 
   /** urlImport 项 */
   onAddAttachmentFromUrl?: (url: string, onProgress: (pct: number) => void, signal?: AbortSignal) => Promise<void>

@@ -1467,7 +1467,7 @@ export function registerIpcHandlers(deps: Deps) {
   // jsonc modify/applyEdits 保留注释(先例 cli/cmd/mcp.ts addMcpToConfig)。
   // 内置 MCP 名单与服务端 builtin-mcp.ts BUILTIN_MCP_KEYS 同步,内置条目不经此通道管理。
   // 写入后由 renderer 调 global.dispose 重建实例重读配置(见 packages/app settings-mcp.tsx)。
-  const BUILTIN_MCP_KEYS = new Set(["uxr-tool", "pixso"])
+  const BUILTIN_MCP_KEYS = new Set(["uxr-tool", "pixso", "octo-d2c"])
 
   // 复刻 opencode config.ts globalConfigFile():先 ~/.config/octo 后 ~/.config/opencode,
   // 目录内 octo.json > octo.jsonc > opencode.json > opencode.jsonc > config.json,默认前者 octo.json。

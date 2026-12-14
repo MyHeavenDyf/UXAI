@@ -161,6 +161,16 @@ export const Info = Schema.Struct({
       ignore: Schema.optional(Schema.mutable(Schema.Array(Schema.String))),
     }),
   ),
+  artifact: Schema.optional(
+    Schema.Struct({
+      // 递归文件索引(如 @ 文件搜索)额外跳过的目录名。依赖/缓存/版本控制目录默认跳过,
+      // dist/build/out 等构建产物默认不跳过,需要时在此显式追加。
+      recursive_exclude: Schema.optional(Schema.mutable(Schema.Array(Schema.String))).annotate({
+        description:
+          "Additional directory names to skip when recursively listing artifacts (e.g. '@' file search). Dependency/cache/version-control directories are skipped by default; build output directories are not skipped unless listed here.",
+      }),
+    }),
+  ),
   snapshot: Schema.optional(Schema.Boolean).annotate({
     description:
       "Enable or disable snapshot tracking. When false, filesystem snapshots are not recorded and undoing or reverting will not undo/redo file changes. Defaults to true.",
@@ -355,17 +365,12 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Co
 
 function globalConfigFile() {
   const names = ["octo.json", "octo.jsonc", "opencode.json", "opencode.jsonc", "config.json"]
-  // Prefer octo config directory
+  // 写入目标只认 octo 目录,绝不回退到 legacy opencode 目录:fork 写入的 memory 等
+  // fork 独有键会让上游 opencode 的严格校验(unrecognized_keys)丢弃其全部全局配置
   for (const name of names) {
     const file = path.join(Global.Path.octoConfig, name)
     if (existsSync(file)) return file
   }
-  // Fallback to opencode config directory
-  for (const name of names) {
-    const file = path.join(Global.Path.config, name)
-    if (existsSync(file)) return file
-  }
-  // Default: write to octo config directory
   return path.join(Global.Path.octoConfig, names[0])
 }
 

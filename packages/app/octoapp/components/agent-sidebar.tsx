@@ -77,7 +77,7 @@ export type AgentSidebarProps = {
   retainSessionOnRefresh?: (session: Session) => boolean
   /** Called after successful local deletion or a matching server deletion event. May be called more than once. */
   onSessionDeleted?: (session: Session) => void
-  onNavigation?: (target: "project" | "skills" | "assets" | "design_system" | "best_practices" | "settings" | "update") => void
+  onNavigation?: (target: "project" | "skills" | "assets" | "design_system" | "best_practices" | "schedule" | "settings" | "update") => void
   // ── Data ──
   /** Current project directory. Caller is responsible for resolving this. */
   directory: string | null | undefined
@@ -1333,14 +1333,17 @@ export function AgentSidebar(props: AgentSidebarProps) {
                 ? "design_system"
                 : location.pathname === "/best-practices"
                   ? "best_practice"
-                  : activeNav()
+                  : location.pathname === "/schedule"
+                    ? "schedule"
+                    : activeNav()
         }
         onNavClick={(key) => {
           if (
             key === "skill_market" ||
             key === "knowledge_base" ||
             key === "design_system" ||
-            key === "best_practice"
+            key === "best_practice" ||
+            key === "schedule"
           ) {
             if (key === "skill_market" && props.onSkillClick) {
               props.onSkillClick()
@@ -1353,7 +1356,9 @@ export function AgentSidebar(props: AgentSidebarProps) {
                     ? "/assets"
                     : key === "design_system"
                       ? "/design-system"
-                      : "/best-practices",
+                      : key === "schedule"
+                        ? "/schedule"
+                        : "/best-practices",
               )
             }
             return

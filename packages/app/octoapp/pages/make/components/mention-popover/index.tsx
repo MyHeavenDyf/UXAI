@@ -2,7 +2,7 @@ import { createSignal, createMemo, createEffect, createRenderEffect, For, Show, 
 import { Portal } from "solid-js/web"
 import { Icon } from "@opencode-ai/ui/icon"
 import type { PanelSkill, SkillConfigEntry } from "../skill-config-types"
-import { pathToLocalUrl, formatFileSize, type ArtifactFile } from "../../utils/artifact-file-api"
+import { pathToLocalUrl, formatFileSize, type ArtifactFile, type ArtifactFiles } from "../../utils/artifact-file-api"
 import { PlatformSkillIcon, CustomSkillIcon, DesignAssetIcon } from "./icons"
 import { ProductAssetIcon } from "../addon-menu/icons"
 import { useUploadRiskGate } from "@/components/upload-risk-gate"
@@ -48,7 +48,7 @@ interface MentionPopoverProps {
       octo_make?: PanelSkill[]
     }
   }
-  artifactFiles: { generated: ArtifactFile[]; uploaded: ArtifactFile[] } | null | undefined
+  artifactFiles: ArtifactFiles | null | undefined
   productId?: number
   onDownloadProductAsset?: (file: AssetFile, onProgress: (pct: number) => void, signal?: AbortSignal) => Promise<string>
   onUpdateMentionPath?: (id: string, path: string) => void
@@ -796,6 +796,9 @@ export function MentionPopover(props: MentionPopoverProps): JSX.Element {
         {(files) => (
           <div class="mention-secondary-panel" style={secondaryPanelStyle()}>
             <div class="mention-files-header">{workspaceKind() === "code" ? "项目文件" : "当前会话"}</div>
+            <Show when={props.artifactFiles?.truncated}>
+              <div class="mention-files-truncated">文件过多，仅显示部分结果，可能不完整</div>
+            </Show>
             <div class="mention-secondary-content mention-secondary-content--files">
               <Show when={files().generated.length === 0 && files().uploaded.length === 0}>
                 <div class="mention-empty-state">

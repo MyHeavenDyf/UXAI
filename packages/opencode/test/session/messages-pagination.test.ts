@@ -841,6 +841,39 @@ describe("MessageV2.filterCompacted", () => {
     })
   })
 
+  test("fork links opening reasoning to the cloned text part", async () => {
+    await WithInstance.provide({
+      directory: root,
+      fn: async () => {
+        const session = await svc.create({})
+        const user = await addUser(session.id, "question")
+        const messageID = await addAssistant(session.id, user, { finish: "end_turn" })
+        const source = PartID.ascending()
+        await svc.updatePart({ id: source, sessionID: session.id, messageID, type: "text", text: "answer" })
+        await svc.updatePart({
+          id: PartID.ascending(),
+          sessionID: session.id,
+          messageID,
+          type: "reasoning",
+          text: "thinking",
+          time: { start: 1, end: 2 },
+          metadata: { leadingTextPartID: source, extra: "preserved" },
+        })
+
+        const forked = await svc.fork({ sessionID: session.id })
+        const parts = Array.from(MessageV2.stream(forked.id)).find((msg) => msg.info.role === "assistant")!.parts
+        const text = parts.find((part) => part.type === "text")!
+        expect(text.id).not.toBe(source)
+        expect(parts.find((part) => part.type === "reasoning")?.metadata).toEqual({
+          leadingTextPartID: text.id,
+          extra: "preserved",
+        })
+        await svc.remove(forked.id)
+        await svc.remove(session.id)
+      },
+    })
+  })
+
   test("fork remaps compaction tail_start_id for filterCompacted", async () => {
     await WithInstance.provide({
       directory: root,

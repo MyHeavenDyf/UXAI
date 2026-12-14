@@ -1,0 +1,43 @@
+.schedule-task-menu-trigger[data-slot="dropdown-menu-trigger"] {
+  border-radius: 4px;
+}
+
+.schedule-task-menu-trigger[data-slot="dropdown-menu-trigger"]:hover {
+  background-color: rgba(0, 0, 0, 0.05);
+}
+
+.schedule-task-menu-trigger[data-slot="dropdown-menu-trigger"][aria-expanded="true"] {
+  background-color: rgba(10, 89, 247, 0.08);
+}
+
+[data-component="dropdown-menu-content"].schedule-task-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 150px;
+  padding: 8px;
+  border: 0;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+}
+
+.schedule-task-menu[data-component="dropdown-menu-content"] [data-slot="dropdown-menu-item"] {
+  height: 36px;
+  gap: 4px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  font-family: "HarmonyOS Sans SC", var(--font-family-sans, system-ui), sans-serif;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 22px;
+  color: rgba(0, 0, 0, 0.9);
+}
+
+.schedule-task-menu[data-component="dropdown-menu-content"] [data-highlighted] {
+  background: rgba(0, 0, 0, 0.05);
+}
+
+.schedule-task-menu[data-component="dropdown-menu-content"] [data-disabled] {
+  opacity: 0.45;
+}
