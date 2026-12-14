@@ -180,6 +180,7 @@ export type OutputCard = {
 export type UserAttachment = {
   filename: string
   url?: string
+  assetID?: string
   mime?: string
   isLocal: boolean
   path?: string
@@ -696,6 +697,7 @@ export function InsightTurn(props: {
       mime?: string
       filename?: string
       url?: string
+      assetID?: string
     }>
   })
 
@@ -724,6 +726,7 @@ export function InsightTurn(props: {
       ...files.map((f) => ({
         filename: f.filename ?? "file",
         url: f.url as string | undefined,
+        assetID: f.assetID,
         mime: f.mime,
         isLocal: false,
         path: undefined,
@@ -734,6 +737,7 @@ export function InsightTurn(props: {
         return {
           filename: l.filename,
           url: desktop && isImage ? pathToLocalUrl(l.path) : undefined,
+          assetID: undefined,
           mime,
           isLocal: true,
           path: l.path,
@@ -1797,7 +1801,7 @@ export function InsightTurn(props: {
               <div class="flex flex-col items-end gap-4">
                 <For each={userAttachments()}>
                   {(att) => {
-                    const content = useAttachmentURL(() => ({ url: att.url ?? "", sessionID: props.sessionID }))
+                    const content = useAttachmentURL(() => ({ url: att.url ?? "", assetID: att.assetID, sessionID: props.sessionID }))
                     const open = () => {
                       const url = content.url()
                       if (url || !att.url) props.onOpenAttachment?.({ ...att, url })

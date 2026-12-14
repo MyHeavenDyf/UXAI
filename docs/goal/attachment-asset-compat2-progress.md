@@ -555,3 +555,10 @@
 - 提示词扩展确认后再次生成时，对资产引用经附件读取接口取回Blob并转Data URL；历史URL图片仍沿用原始引用，不额外改变远程图读取路径。
 - 新增Studio历史图片资产引用/会话归属回归测试。turns测试65通过0失败184断言，App类型检查通过，`git diff --check`通过。
 - 本轮覆盖Studio消息历史输入图，不代表Studio/MCP全链路或删除会话后历史图库验收完成；P5/P6/P7仍有强制Gate未完成。
+
+## 第七十六轮：Make/Insight 用户附件保留资产标识
+
+- 复核预览调用点发现Make `userAttachments` 与Insight图片列表在FilePart映射时丢弃`assetID`，历史资产虽经过`useAttachmentURL`，但读取请求无法正确识别资产引用。
+- Make展示对象保留assetID并传入附件读取hook；Insight turn图片投影保留assetID并通过已有hook读取。旧URL和本地附件分支维持原处理。
+- App类型检查通过，UI类型检查通过；附件URL生命周期回归2通过0失败6断言。一次UI测试命令引用了app专属preload而未运行测试，改为包内正确命令后通过，该次无效命令未计入验证。
+- 本轮覆盖Make/Insight历史图片预览的数据透传和共享生命周期单测，不代表完整页面DOM、E2E或P5/P7 Gate通过。

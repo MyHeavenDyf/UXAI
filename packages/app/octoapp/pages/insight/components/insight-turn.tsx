@@ -260,7 +260,7 @@ export function InsightTurn(props: {
       (
         data.store.part as Record<
           string,
-          Array<{ type: string; text?: string; synthetic?: boolean; mime?: string; url?: string; filename?: string }>
+          Array<{ type: string; text?: string; synthetic?: boolean; mime?: string; url?: string; assetID?: string; filename?: string }>
         >
       )?.[props.messageID] ?? [],
   )
@@ -288,15 +288,15 @@ export function InsightTurn(props: {
   // **内联 base64**(data: URL),迁进来后两层同时命中 → 同一张图画两遍。修法是在 octo-tokens.css
   // 里压掉上游那一支(`[data-slot="user-message-attachment"][data-type="image"]`),由本层统一接管,
   // 因此这里**不能**按 url 形态挑挑拣拣,两种都要画。
-  const inputImages = createMemo((): Array<{ filename: string; url: string }> => {
+  const inputImages = createMemo((): Array<{ filename: string; url: string; assetID?: string }> => {
     const seen = new Set<string>()
-    const out: Array<{ filename: string; url: string }> = []
+    const out: Array<{ filename: string; url: string; assetID?: string }> = []
     for (const p of turnParts()) {
       if (p.type !== "file" || typeof p.mime !== "string" || !p.mime.startsWith("image/") || typeof p.url !== "string")
         continue
       if (seen.has(p.url)) continue
       seen.add(p.url)
-      out.push({ filename: p.filename ?? "image", url: p.url })
+      out.push({ filename: p.filename ?? "image", url: p.url, assetID: p.assetID })
     }
     return out
   })
