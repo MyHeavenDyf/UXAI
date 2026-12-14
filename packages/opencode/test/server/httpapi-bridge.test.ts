@@ -446,7 +446,6 @@ describe("HttpApi server", () => {
       "GET /api/session/{sessionID}/context",
       "GET /api/session/{sessionID}/message",
       "GET /artifact/serve",
-      "GET /global/update-readiness",
       "GET /insight/files",
       "GET /insight/sessions",
       "GET /studio/generations/{generationID}",
