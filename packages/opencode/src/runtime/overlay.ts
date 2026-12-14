@@ -79,6 +79,13 @@ export const MessageOverlay = {
     )
   },
 
+  /** Drop every overlay row of a deleted session. */
+  removeSession(sessionID: string) {
+    Database.use((db) =>
+      db.delete(RuntimeMessageOverlayTable).where(eq(RuntimeMessageOverlayTable.session_id, sessionID)).run(),
+    )
+  },
+
   /** Apply the overlay to projected rows (hidden rows/parts dropped, edits replaced). */
   apply(sessionID: string, rows: MessageV2.WithParts[]): MessageV2.WithParts[] {
     const entries = MessageOverlay.entries(sessionID)

@@ -77,6 +77,12 @@ import {
   unsupportedPromptFields,
   RUNTIME_HEADER,
   submitRuntimePromptAsync,
+  archiveRuntimeSession,
+  deleteRuntimeSession,
+  getRuntimeSessionTodos,
+  listRuntimeChildren,
+  pinRuntimeSession,
+  setRuntimeSessionSortOrder,
 } from "@/runtime/session-view"
 import * as SessionError from "./session-errors"
 import { ApiBadRequestError, notFound } from "../errors"
@@ -128,6 +134,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
           search: ctx.query.search,
           roots: ctx.query.roots,
           limit: ctx.query.limit,
+          ...(ctx.query.archived === undefined ? {} : { archived: ctx.query.archived }),
         }),
       )
     })
@@ -218,12 +225,18 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     })
 
     const children = Effect.fn("SessionHttpApi.children")(function* (ctx: { params: { sessionID: SessionID } }) {
-      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.children")
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
+        const children = yield* Effect.promise(() => listRuntimeChildren(ctx.params.sessionID))
+        if (children) return HttpServerResponse.jsonUnsafe(children, { headers: { [RUNTIME_HEADER]: "dsh" } })
+      }
       return yield* session.children(ctx.params.sessionID)
     })
 
     const todo = Effect.fn("SessionHttpApi.todo")(function* (ctx: { params: { sessionID: SessionID } }) {
-      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.todo")
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
+        const todos = yield* Effect.promise(() => getRuntimeSessionTodos(ctx.params.sessionID))
+        if (todos) return HttpServerResponse.jsonUnsafe(todos, { headers: { [RUNTIME_HEADER]: "dsh" } })
+      }
       return yield* todoSvc.get(ctx.params.sessionID)
     })
 
@@ -231,7 +244,10 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       query: typeof DiffQuery.Type
     }) {
-      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.diff")
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
+        // DSH exposes no file snapshots; answer with an empty diff (overlay-empty).
+        return HttpServerResponse.jsonUnsafe([], { headers: { [RUNTIME_HEADER]: "dsh" } })
+      }
       return yield* summary.diff({ sessionID: ctx.params.sessionID, messageID: ctx.query.messageID })
     })
 
@@ -350,7 +366,11 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     })
 
     const remove = Effect.fn("SessionHttpApi.remove")(function* (ctx: { params: { sessionID: SessionID } }) {
-      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.delete")
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
+        const deleted = yield* Effect.promise(() => deleteRuntimeSession(ctx.params.sessionID))
+        if (deleted === undefined) return yield* Effect.fail(notFound("session not found"))
+        return HttpServerResponse.jsonUnsafe(true, { headers: { [RUNTIME_HEADER]: "dsh" } })
+      }
       yield* SessionError.mapStorageNotFound(session.remove(ctx.params.sessionID))
       return true
     })
@@ -360,16 +380,29 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof UpdatePayload.Type
     }) {
       if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
-        const payload = ctx.payload as { title?: string; pinned?: boolean; sort_order?: number; permission?: unknown; time?: { archived?: number } }
-        // P0-03: only the title has a native DSH equivalent.
-        if (payload.pinned !== undefined || payload.sort_order !== undefined || payload.permission !== undefined || payload.time?.archived !== undefined) {
-          return runtimeUnsupportedResponse("session.update")
+        const payload = ctx.payload as {
+          title?: string
+          pinned?: boolean
+          sort_order?: number
+          permission?: unknown
+          time?: { archived?: number }
         }
-        const renamed = payload.title === undefined
-          ? undefined
-          : yield* Effect.promise(() => renameRuntimeSession(ctx.params.sessionID, payload.title!))
-        const info = renamed ?? (yield* Effect.promise(() => getRuntimeSessionInfo(ctx.params.sessionID)))
-        if (!info) return runtimeUnsupportedResponse("session.get")
+        // A permission ruleset has no DSH equivalent; it is rejected explicitly.
+        if (payload.permission !== undefined) return runtimeUnsupportedResponse("session.update.permission")
+        let info = yield* Effect.promise(() => getRuntimeSessionInfo(ctx.params.sessionID))
+        if (payload.title !== undefined) {
+          info = yield* Effect.promise(() => renameRuntimeSession(ctx.params.sessionID, payload.title!))
+        }
+        if (payload.pinned !== undefined) {
+          info = yield* Effect.promise(() => pinRuntimeSession(ctx.params.sessionID, payload.pinned!))
+        }
+        if (payload.time?.archived !== undefined) {
+          info = yield* Effect.promise(() => archiveRuntimeSession(ctx.params.sessionID, payload.time!.archived !== 0))
+        }
+        if (payload.sort_order !== undefined) {
+          info = yield* Effect.promise(() => setRuntimeSessionSortOrder(ctx.params.sessionID, payload.sort_order!))
+        }
+        if (!info) return yield* Effect.fail(notFound("session not found"))
         return HttpServerResponse.jsonUnsafe(info, { headers: { [RUNTIME_HEADER]: "dsh" } })
       }
       const current = yield* SessionError.mapStorageNotFound(session.get(ctx.params.sessionID))
@@ -398,6 +431,10 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof ReorderPayload.Type
     }) {
       for (let i = 0; i < ctx.payload.ids.length; i++) {
+        if (runtimeEnabled() && isRuntimeSession(ctx.payload.ids[i])) {
+          yield* Effect.promise(() => setRuntimeSessionSortOrder(ctx.payload.ids[i], i))
+          continue
+        }
         yield* session.setSortOrder({ sessionID: ctx.payload.ids[i], sortOrder: i })
       }
       return true

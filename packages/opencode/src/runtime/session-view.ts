@@ -1,5 +1,5 @@
 import { copyFile, mkdir, readFile, stat } from "node:fs/promises"
-import { realpathSync } from "node:fs"
+import { existsSync, readdirSync, realpathSync, rmSync } from "node:fs"
 import path from "node:path"
 import { Effect } from "effect"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
@@ -12,11 +12,18 @@ import type { Session } from "@/session/session"
 import { MessageV2 } from "@/session/message-v2"
 import { materializeStudioSessionParts } from "@/studio/studio-history-service"
 import { toWithParts } from "./memory"
-import { getProjection, refreshSessionProjection } from "./read-model"
+import { getProjection, refreshSessionProjection, setProjectionTitle } from "./read-model"
 import { MessageOverlay } from "./overlay"
+import { SessionMeta } from "./session-meta"
+import { removeProjection } from "./read-model"
+import { Database } from "@/storage/db"
+import { RuntimeTaskTable } from "./task-registry.sql"
+import { eq, or } from "drizzle-orm"
+import { Flag } from "@opencode-ai/core/flag/flag"
+import { Todo } from "@/session/todo"
 import { Approvals } from "./approval"
 import { RuntimeSessionMap, type RuntimeSessionMapping } from "./session-map"
-import { getRuntime, markRuntimeBusy, markRuntimeIdle, runningWorkspaces } from "./service"
+import { getRuntime, markRuntimeBusy, markRuntimeIdle, runningWorkspaces, stopRuntime } from "./service"
 
 type DshListItem = {
   sessionId?: string
@@ -152,7 +159,18 @@ async function pooled<T, R>(items: readonly T[], limit: number, worker: (item: T
 }
 
 export async function listRuntimeSessionInfos(
-  options: { directory?: string; search?: string; limit?: number; refresh?: "sync" | "background" } = {},
+  options: {
+    directory?: string
+    search?: string
+    limit?: number
+    refresh?: "sync" | "background"
+    /** Include archived sessions (default false). */
+    archived?: boolean
+    /** Only pinned sessions. */
+    pinned?: boolean
+    /** Sidebar order: manual sort_order first, then updated. */
+    order?: "updated" | "sort_order"
+  } = {},
 ) {
   // P1-01: a project-scoped list reads the runtime of that directory (resolved
   // through its symlinks); a global list aggregates the start directory and
@@ -263,8 +281,32 @@ export async function listRuntimeSessionInfos(
     }
   }
 
-  infos.sort((a, b) => b.time.updated - a.time.updated)
-  return options.limit === undefined ? infos : infos.slice(0, options.limit)
+  // Product-side metadata (archive/pin/sort) is applied uniformly to DSH-listed
+  // and mapping-only rows.
+  const meta = new Map(SessionMeta.list().map((entry) => [entry.dshSessionID, entry]))
+  const decorated = infos
+    .map((info) => {
+      const mapping = RuntimeSessionMap.byOctoSession(info.id)
+      const entry = mapping ? meta.get(mapping.dshSessionID) : undefined
+      if (!entry) return info
+      return {
+        ...info,
+        pinned: entry.pinned,
+        sort_order: entry.sortOrder,
+        time: { ...info.time, ...(entry.archivedAt === undefined ? {} : { archived: entry.archivedAt }) },
+      } as Session.Info
+    })
+    .filter((info) => (options.archived === true ? true : info.time.archived === undefined || info.time.archived === null))
+    .filter((info) => (options.pinned === true ? info.pinned === true : true))
+
+  decorated.sort((a, b) => {
+    if (options.order === "sort_order") {
+      const order = (a.sort_order ?? 0) - (b.sort_order ?? 0)
+      if (order !== 0) return order
+    }
+    return b.time.updated - a.time.updated
+  })
+  return options.limit === undefined ? decorated : decorated.slice(0, options.limit)
 }
 
 /**
@@ -276,7 +318,16 @@ export async function listRuntimeSessionInfos(
  */
 export async function mergeRuntimeSessions<T extends { id: string; time: { updated: number }; parentID?: string }>(
   inTree: T[],
-  options: { directory?: string; search?: string; roots?: boolean; limit?: number; refresh?: "sync" | "background" } = {},
+  options: {
+    directory?: string
+    search?: string
+    roots?: boolean
+    limit?: number
+    refresh?: "sync" | "background"
+    archived?: boolean
+    pinned?: boolean
+    order?: "updated" | "sort_order"
+  } = {},
 ): Promise<T[]> {
   const runtimeSessions = (await listRuntimeSessionInfos({
     ...(options.directory === undefined ? {} : { directory: options.directory }),
@@ -284,6 +335,9 @@ export async function mergeRuntimeSessions<T extends { id: string; time: { updat
     // The product list answers from stored projections and refreshes stale ones
     // in the background (review §2.4).
     refresh: options.refresh ?? "background",
+    ...(options.archived === undefined ? {} : { archived: options.archived }),
+    ...(options.pinned === undefined ? {} : { pinned: options.pinned }),
+    ...(options.order === undefined ? {} : { order: options.order }),
   })) as unknown as T[]
   const roots = options.roots === true ? runtimeSessions.filter((info) => info.parentID === undefined) : runtimeSessions
   const seen = new Set(inTree.map((info) => info.id))
@@ -733,7 +787,11 @@ export const RUNTIME_SUPPORTED_OPERATIONS = [
   "session.list",
   "session.get",
   "session.create",
-  "session.update(title only)",
+  "session.update",
+  "session.delete",
+  "session.archive",
+  "session.pin",
+  "session.reorder",
   "session.fork",
   "session.abort",
   "session.messages",
@@ -741,6 +799,15 @@ export const RUNTIME_SUPPORTED_OPERATIONS = [
   "session.prompt",
   "session.prompt_async",
   "session.command",
+  "session.todo",
+  "session.children",
+  "session.diff(empty)",
+  "session.export",
+  "session.share",
+  "session.revert",
+  "session.unrevert",
+  "session.deleteMessage",
+  "session.updateMessagePart",
 ] as const
 
 /** Explicit "this backend cannot do that" error (never falls through to old code). */
@@ -758,6 +825,8 @@ export async function renameRuntimeSession(octoSessionID: string, title: string)
   if (!mapping) return undefined
   const runtime = await getRuntime(mapping.directory)
   await runtime.control.sessionRename(mapping.dshSessionID, title)
+  // The list prefers the projection title, so a rename must update it too.
+  setProjectionTitle(mapping.dshSessionID, title)
   RuntimeSessionMap.upsert({
     dshSessionID: mapping.dshSessionID,
     octoSessionID: mapping.octoSessionID,
@@ -924,5 +993,98 @@ export async function unrevertRuntimeSession(octoSessionID: string) {
   MessageOverlay.unrevert(octoSessionID)
   return getRuntimeSessionInfo(octoSessionID)
 }
+
+
+/** Archive/unarchive a DSH session (product-side metadata). */
+export async function archiveRuntimeSession(octoSessionID: string, archived: boolean) {
+  const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
+  if (!mapping) return undefined
+  SessionMeta.upsert(mapping.dshSessionID, { archivedAt: archived ? Date.now() : null })
+  return getRuntimeSessionInfo(octoSessionID)
+}
+
+/** Pin/unpin a DSH session. */
+export async function pinRuntimeSession(octoSessionID: string, pinned: boolean) {
+  const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
+  if (!mapping) return undefined
+  SessionMeta.upsert(mapping.dshSessionID, { pinned })
+  return getRuntimeSessionInfo(octoSessionID)
+}
+
+/** Manual sidebar order for a DSH session. */
+export async function setRuntimeSessionSortOrder(octoSessionID: string, sortOrder: number) {
+  const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
+  if (!mapping) return undefined
+  SessionMeta.upsert(mapping.dshSessionID, { sortOrder })
+  return getRuntimeSessionInfo(octoSessionID)
+}
+
+/** Runtime sessions whose parent is `octoSessionID`. */
+export async function listRuntimeChildren(octoSessionID: string) {
+  const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
+  if (!mapping) return undefined
+  const infos = await listRuntimeSessionInfos({ directory: mapping.directory })
+  return infos.filter((info) => info.parentID === octoSessionID)
+}
+
+/** Todos for a DSH session. DSH's todo tool is not mirrored into events yet, so
+ * the product table is the single source (display overlay). */
+export async function getRuntimeSessionTodos(octoSessionID: string) {
+  const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
+  if (!mapping) return undefined
+  return WithInstance.provide({
+    directory: mapping.directory,
+    fn: () =>
+      AppRuntime.runPromise(
+        Effect.gen(function* () {
+          const todo = yield* Todo.Service
+          return yield* todo.get(octoSessionID as never)
+        }),
+      ),
+  })
+}
+
+/**
+ * Delete a DSH session (sixth review P1-06).
+ *
+ * The event log is append-only and DSH has no delete API, so the workspace
+ * runtime is stopped first (no live agent holding the log), then the session's
+ * on-disk log directory and every product-side reference are removed. Restarting
+ * the runtime later cannot resurrect it.
+ */
+export async function deleteRuntimeSession(octoSessionID: string) {
+  const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
+  if (!mapping) return undefined
+  const runtime = await getRuntime(mapping.directory).catch(() => undefined)
+  await runtime?.cancel(mapping.dshSessionID).catch(() => {})
+  await stopRuntime(mapping.directory).catch(() => {})
+
+  const home = Flag.OPENCODE_RUNTIME_DSH_HOME
+  if (home) {
+    const sessionsRoot = path.join(home, "sessions")
+    if (existsSync(sessionsRoot)) {
+      for (const scope of readdirSync(sessionsRoot)) {
+        const dir = path.join(sessionsRoot, scope, mapping.dshSessionID)
+        if (existsSync(dir)) rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  }
+
+  Database.use((db) =>
+    db
+      .delete(RuntimeTaskTable)
+      .where(or(eq(RuntimeTaskTable.session_id, mapping.dshSessionID), eq(RuntimeTaskTable.session_id, octoSessionID)))
+      .run(),
+  )
+  MessageOverlay.removeSession(octoSessionID)
+  removeProjection(mapping.dshSessionID)
+  SessionMeta.remove(mapping.dshSessionID)
+  RuntimeSessionMap.remove(mapping.dshSessionID)
+  const media = path.join(mapping.directory, ".octo", octoSessionID)
+  if (existsSync(media)) rmSync(media, { recursive: true, force: true })
+  return true
+}
+
+export { RUNTIME_CAPABILITY_MATRIX } from "./capability"
 
 export * as RuntimeSessionView from "./session-view"

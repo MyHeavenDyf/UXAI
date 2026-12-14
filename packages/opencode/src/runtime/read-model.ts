@@ -262,6 +262,24 @@ export async function readTokenUsage(control: ControlPlane, dshSessionID: string
   }
 }
 
+/** Product-side rename: keep the projection title in sync with the session. */
+export function setProjectionTitle(dshSessionID: string, title: string) {
+  Database.use((db) =>
+    db
+      .update(RuntimeSessionProjectionTable)
+      .set({ title, updated_at: Date.now() })
+      .where(eq(RuntimeSessionProjectionTable.dsh_session_id, dshSessionID))
+      .run(),
+  )
+}
+
+/** Remove a projection when its session is deleted. */
+export function removeProjection(dshSessionID: string) {
+  Database.use((db) =>
+    db.delete(RuntimeSessionProjectionTable).where(eq(RuntimeSessionProjectionTable.dsh_session_id, dshSessionID)).run(),
+  )
+}
+
 export function getProjection(dshSessionID: string) {
   const row = Database.use((db) =>
     db.select().from(RuntimeSessionProjectionTable).where(eq(RuntimeSessionProjectionTable.dsh_session_id, dshSessionID)).get(),
@@ -273,10 +291,4 @@ export function listProjections(limit = 200) {
   return Database.use((db) =>
     db.select().from(RuntimeSessionProjectionTable).orderBy(desc(RuntimeSessionProjectionTable.updated_at)).limit(limit).all(),
   ).map(toProjection)
-}
-
-export function removeProjection(dshSessionID: string) {
-  Database.use((db) =>
-    db.delete(RuntimeSessionProjectionTable).where(eq(RuntimeSessionProjectionTable.dsh_session_id, dshSessionID)).run(),
-  )
 }

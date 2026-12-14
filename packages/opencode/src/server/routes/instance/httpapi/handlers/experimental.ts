@@ -142,6 +142,9 @@ export const experimentalHandlers = HttpApiBuilder.group(InstanceHttpApi, "exper
                 search: ctx.query.search,
                 roots: ctx.query.roots,
                 limit,
+                ...(ctx.query.archived === undefined ? {} : { archived: ctx.query.archived }),
+                ...(ctx.query.pinned === undefined ? {} : { pinned: ctx.query.pinned }),
+                ...(ctx.query.order === undefined ? {} : { order: ctx.query.order }),
               }),
             )
           : sessions

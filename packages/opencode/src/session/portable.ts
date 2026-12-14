@@ -540,10 +540,13 @@ export const sharePortableSession = Effect.fn("SessionPortable.share")(function*
 }) {
   const status = yield* SessionStatus.Service
   const sessions = yield* Session.Service
-  const info = yield* sessions.get(input.sessionID)
+  // A runtime (DSH) session has no in-tree row, so its metadata comes from the
+  // projected entries handed in by `shareRuntimeSession`.
+  const info = input.entries?.[0]?.info ?? (yield* sessions.get(input.sessionID))
   const assertShareable = Effect.gen(function* () {
+    const idle = input.entries === undefined ? (yield* status.get(input.sessionID)).type === "idle" : true
     if (
-      (yield* status.get(input.sessionID)).type !== "idle" ||
+      !idle ||
       (info.agent === "octo_studio" && (yield* Effect.promise(() => isStudioSessionGenerating(input.sessionID))))
     ) {
       return yield* new PortableShareBusyError({ message: "对话正在进行中，请等待结束后再分享" })

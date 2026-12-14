@@ -269,6 +269,71 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     expect(insightBody).not.toContain("你是一位资深设计师")
   }, 240_000)
 
+  test("archives, pins, lists children/todos and deletes a DSH session (P1-06)", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const {
+      createRuntimeSession,
+      promptRuntimeSession,
+      listRuntimeSessionInfos,
+      archiveRuntimeSession,
+      pinRuntimeSession,
+      listRuntimeChildren,
+      getRuntimeSessionTodos,
+      deleteRuntimeSession,
+      getRuntimeSessionInfo,
+    } = await import("../../src/runtime/session-view")
+    const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
+    const fs = await import("node:fs/promises")
+    const nodePath = await import("node:path")
+    const nodeFs = await import("node:fs")
+    await getRuntime()
+
+    const created = await createRuntimeSession({ directory: workspace, title: "crud probe" })
+    await promptRuntimeSession(created.id, [{ type: "text", text: "crud probe" }])
+    const mapping = RuntimeSessionMap.byOctoSession(created.id)!
+    expect(mapping).toBeDefined()
+
+    // Archive hides it from the default list; archived:true still shows it.
+    await archiveRuntimeSession(created.id, true)
+    const visible = await listRuntimeSessionInfos({ directory: workspace })
+    expect(visible.some((info) => String(info.id) === created.id)).toBe(false)
+    const archived = await listRuntimeSessionInfos({ directory: workspace, archived: true })
+    const archivedInfo = archived.find((info) => String(info.id) === created.id)
+    expect(archivedInfo).toBeDefined()
+    expect(archivedInfo?.time.archived).toBeGreaterThan(0)
+
+    // Unarchive restores it; pin exposes it in the pinned filter.
+    await archiveRuntimeSession(created.id, false)
+    expect((await listRuntimeSessionInfos({ directory: workspace })).some((info) => String(info.id) === created.id)).toBe(true)
+    await pinRuntimeSession(created.id, true)
+    const pinned = await listRuntimeSessionInfos({ directory: workspace, pinned: true })
+    expect(pinned.some((info) => String(info.id) === created.id)).toBe(true)
+    expect((await getRuntimeSessionInfo(created.id))?.pinned).toBe(true)
+
+    // Children/todos are served (empty is a valid answer for a fresh session).
+    expect(await listRuntimeChildren(created.id)).toEqual([])
+    expect(await getRuntimeSessionTodos(created.id)).toEqual([])
+
+    // Delete removes the product rows and the on-disk DSH log; a restarted
+    // runtime cannot resurrect it.
+    const home = process.env.OPENCODE_RUNTIME_DSH_HOME!
+    const sessionDirs = () => {
+      const root = nodePath.join(home, "sessions")
+      if (!nodeFs.existsSync(root)) return []
+      return nodeFs
+        .readdirSync(root)
+        .map((scope) => nodePath.join(root, scope, mapping.dshSessionID))
+        .filter((dir) => nodeFs.existsSync(dir))
+    }
+    expect(sessionDirs().length).toBe(1)
+    expect(await deleteRuntimeSession(created.id)).toBe(true)
+    expect(RuntimeSessionMap.byOctoSession(created.id)).toBeUndefined()
+    expect(sessionDirs()).toEqual([])
+    const afterDelete = await listRuntimeSessionInfos({ directory: workspace, archived: true })
+    expect(afterDelete.some((info) => String(info.id) === created.id)).toBe(false)
+    void fs
+  }, 240_000)
+
   test("pages a DSH session's history and answers the standard prompt contract", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
     const {

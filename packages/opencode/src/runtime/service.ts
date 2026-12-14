@@ -20,6 +20,7 @@ import { Effect } from "effect"
 import * as Log from "@opencode-ai/core/util/log"
 import { beginAutoContinue, clearAutoContinue, commitAutoContinue, recoverInterruptedPlans, stalledPlans, TaskPlan } from "./task-plan"
 import { attachRuntimeEventBridge } from "./event-bridge"
+import { RUNTIME_CAPABILITY_MATRIX } from "./capability"
 
 const log = Log.create({ service: "runtime" })
 
@@ -38,6 +39,8 @@ export type RuntimeStatus = {
   taskBridge?: string
   /** Workspaces with a live runtime (one DSH process each). */
   workspaces?: string[]
+  /** Session capability matrix (native / overlay / unsupported). */
+  sessionCapabilities?: typeof RUNTIME_CAPABILITY_MATRIX
 }
 
 type RuntimeEntry = {
@@ -156,6 +159,7 @@ export function runtimeStatus(): RuntimeStatus {
     ...(primary === undefined ? {} : { agentBridge: primary.bridges.agent.url }),
     ...(primary === undefined ? {} : { taskBridge: primary.bridges.task.url }),
     workspaces: runningWorkspaces(),
+    sessionCapabilities: RUNTIME_CAPABILITY_MATRIX,
   }
 }
 

@@ -4,11 +4,15 @@ import { unsupportedPromptFields, RUNTIME_SUPPORTED_OPERATIONS } from "../../src
 
 describe("runtime session route policy", () => {
   test("maps unsupported operations to their names", () => {
-    expect(unsupportedRuntimeOperationFor("DELETE", "/session/ses_1")).toBe("session.delete")
+    // Delete/archive/pin/reorder/todo/children/diff are product-side overlays.
+    expect(unsupportedRuntimeOperationFor("DELETE", "/session/ses_1")).toBeUndefined()
     expect(unsupportedRuntimeOperationFor("POST", "/session/ses_1/share")).toBe("session.share")
     expect(unsupportedRuntimeOperationFor("POST", "/session/ses_1/unshare")).toBe("session.unshare")
     expect(unsupportedRuntimeOperationFor("POST", "/session/ses_1/shell")).toBe("session.shell")
-    expect(unsupportedRuntimeOperationFor("GET", "/session/ses_1/todo")).toBe("session.todo")
+    expect(unsupportedRuntimeOperationFor("GET", "/session/ses_1/todo")).toBeUndefined()
+    expect(unsupportedRuntimeOperationFor("GET", "/session/ses_1/children")).toBeUndefined()
+    expect(unsupportedRuntimeOperationFor("GET", "/session/ses_1/diff")).toBeUndefined()
+    expect(unsupportedRuntimeOperationFor("POST", "/session/ses_1/reorder")).toBeUndefined()
     // Revert and message/part edits are handled by the display-only overlay.
     expect(unsupportedRuntimeOperationFor("POST", "/session/ses_1/revert")).toBeUndefined()
     expect(unsupportedRuntimeOperationFor("POST", "/session/ses_1/unrevert")).toBeUndefined()
@@ -43,6 +47,7 @@ describe("runtime session route policy", () => {
   test("publishes the supported operation list", () => {
     expect(RUNTIME_SUPPORTED_OPERATIONS).toContain("session.prompt")
     expect(RUNTIME_SUPPORTED_OPERATIONS).toContain("session.fork")
-    expect(RUNTIME_SUPPORTED_OPERATIONS).not.toContain("session.delete")
+    expect(RUNTIME_SUPPORTED_OPERATIONS).toContain("session.delete")
+    expect(RUNTIME_SUPPORTED_OPERATIONS).toContain("session.todo")
   })
 })

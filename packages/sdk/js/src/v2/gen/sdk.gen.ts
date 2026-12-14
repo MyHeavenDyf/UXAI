@@ -4068,6 +4068,7 @@ export class Session2 extends HeyApiClient {
       search?: string
       limit?: number
       category?: string
+      archived?: boolean | "true" | "false"
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -4085,6 +4086,7 @@ export class Session2 extends HeyApiClient {
             { in: "query", key: "search" },
             { in: "query", key: "limit" },
             { in: "query", key: "category" },
+            { in: "query", key: "archived" },
           ],
         },
       ],

@@ -55,6 +55,13 @@ import {
   unsupportedPromptFields,
   RUNTIME_HEADER,
   submitRuntimePromptAsync,
+  archiveRuntimeSession,
+  deleteRuntimeSession,
+  renameRuntimeSession,
+  getRuntimeSessionTodos,
+  listRuntimeChildren,
+  pinRuntimeSession,
+  setRuntimeSessionSortOrder,
 } from "@/runtime/session-view"
 
 const log = Log.create({ service: "server" })
@@ -104,6 +111,7 @@ export const SessionRoutes = lazy(() =>
           search: z.string().optional().meta({ description: "Filter sessions by title (case-insensitive)" }),
           limit: z.coerce.number().optional().meta({ description: "Maximum number of sessions to return" }),
           category: z.string().optional().meta({ description: "Filter sessions by category (dev/design/prototype/analysis/creative/planning)" }),
+          archived: QueryBoolean.optional(),
         }),
       ),
       async (c) => {
@@ -132,6 +140,7 @@ export const SessionRoutes = lazy(() =>
             search: query.search,
             roots: queryBoolean(query.roots),
             limit: query.limit,
+            ...(query.archived === undefined ? {} : { archived: queryBoolean(query.archived) }),
           }),
         )
       },
@@ -388,6 +397,13 @@ export const SessionRoutes = lazy(() =>
       ),
       async (c) => {
         const sessionID = c.req.valid("param").sessionID
+        if (runtimeEnabled() && isRuntimeSession(sessionID)) {
+          const children = await listRuntimeChildren(sessionID)
+          if (children) {
+            c.header(RUNTIME_HEADER, "dsh")
+            return c.json(children)
+          }
+        }
         return jsonRequest("SessionRoutes.children", c, function* () {
           const session = yield* Session.Service
           return yield* session.children(sessionID)
@@ -420,6 +436,13 @@ export const SessionRoutes = lazy(() =>
       ),
       async (c) => {
         const sessionID = c.req.valid("param").sessionID
+        if (runtimeEnabled() && isRuntimeSession(sessionID)) {
+          const todos = await getRuntimeSessionTodos(sessionID)
+          if (todos) {
+            c.header(RUNTIME_HEADER, "dsh")
+            return c.json(todos)
+          }
+        }
         return jsonRequest("SessionRoutes.todo", c, function* () {
           const todo = yield* Todo.Service
           return yield* todo.get(sessionID)
@@ -484,13 +507,25 @@ export const SessionRoutes = lazy(() =>
           sessionID: Session.RemoveInput.zod,
         }),
       ),
-      async (c) =>
-        jsonRequest("SessionRoutes.delete", c, function* () {
-          const sessionID = c.req.valid("param").sessionID
+      async (c) => {
+        const sessionID = c.req.valid("param").sessionID
+        if (runtimeEnabled() && isRuntimeSession(sessionID)) {
+          // The log is deleted after stopping the workspace runtime, so no live
+          // agent holds the files (sixth review P1-06).
+          const deleted = await deleteRuntimeSession(sessionID)
+          if (deleted === undefined) {
+            c.header(RUNTIME_HEADER, "dsh")
+            return c.json({ error: { name: "NotFound", message: "session not found" } }, 404)
+          }
+          c.header(RUNTIME_HEADER, "dsh")
+          return c.json(true)
+        }
+        return jsonRequest("SessionRoutes.delete", c, function* () {
           const svc = yield* Session.Service
           yield* svc.remove(sessionID)
           return true
-        }),
+        })
+      },
     )
     .patch(
       "/:sessionID",
@@ -530,10 +565,42 @@ export const SessionRoutes = lazy(() =>
           pinned: z.boolean().optional(),
         }),
       ),
-      async (c) =>
-        jsonRequest("SessionRoutes.update", c, function* () {
-          const sessionID = c.req.valid("param").sessionID
-          const updates = c.req.valid("json")
+      async (c) => {
+        const sessionID = c.req.valid("param").sessionID
+        const updates = c.req.valid("json")
+        if (runtimeEnabled() && isRuntimeSession(sessionID)) {
+          // Title is native; pin/archive/sort are product-side metadata; a
+          // permission ruleset has no equivalent and is rejected explicitly.
+          if (updates.permission !== undefined) {
+            c.header(RUNTIME_HEADER, "dsh")
+            return c.json(
+              {
+                error: {
+                  name: "UnsupportedRuntimeOperation",
+                  code: "runtime/unsupported",
+                  operation: "session.update.permission",
+                },
+              },
+              501,
+            )
+          }
+          let info = await getRuntimeSessionInfo(sessionID)
+          if (updates.title !== undefined) info = await renameRuntimeSession(sessionID, updates.title)
+          if (updates.pinned !== undefined) info = await pinRuntimeSession(sessionID, updates.pinned)
+          if (updates.time?.archived !== undefined) {
+            info = await archiveRuntimeSession(sessionID, updates.time.archived !== 0)
+          }
+          if (updates.sort_order !== undefined) {
+            info = await setRuntimeSessionSortOrder(sessionID, updates.sort_order)
+          }
+          if (!info) {
+            c.header(RUNTIME_HEADER, "dsh")
+            return c.json({ error: { name: "NotFound", message: "session not found" } }, 404)
+          }
+          c.header(RUNTIME_HEADER, "dsh")
+          return c.json(info)
+        }
+        return jsonRequest("SessionRoutes.update", c, function* () {
           const session = yield* Session.Service
           const current = yield* session.get(sessionID)
 
@@ -557,7 +624,8 @@ export const SessionRoutes = lazy(() =>
           }
 
           return yield* session.get(sessionID)
-        }),
+        })
+      },
     )
     .post(
       "/reorder",
@@ -589,6 +657,10 @@ export const SessionRoutes = lazy(() =>
           const ids = c.req.valid("json").ids
           const svc = yield* Session.Service
           for (let i = 0; i < ids.length; i++) {
+            if (runtimeEnabled() && isRuntimeSession(ids[i])) {
+              yield* Effect.promise(() => setRuntimeSessionSortOrder(ids[i], i))
+              continue
+            }
             yield* svc.setSortOrder({ sessionID: ids[i], sortOrder: i })
           }
           return true
@@ -783,16 +855,23 @@ export const SessionRoutes = lazy(() =>
         }),
       ),
       validator("query", zodObject(SessionSummary.DiffInput).omit({ sessionID: true })),
-      async (c) =>
-        jsonRequest("SessionRoutes.diff", c, function* () {
-          const query = c.req.valid("query") as Omit<SessionSummary.DiffInput, "sessionID">
-          const params = c.req.valid("param")
+      async (c) => {
+        const sessionID = c.req.valid("param").sessionID
+        const query = c.req.valid("query") as Omit<SessionSummary.DiffInput, "sessionID">
+        if (runtimeEnabled() && isRuntimeSession(sessionID)) {
+          // DSH does not expose file snapshots; the endpoint answers with an
+          // empty diff instead of a 501 (capability matrix: overlay-empty).
+          c.header(RUNTIME_HEADER, "dsh")
+          return c.json([])
+        }
+        return jsonRequest("SessionRoutes.diff", c, function* () {
           const summary = yield* SessionSummary.Service
           return yield* summary.diff({
-            sessionID: params.sessionID,
+            sessionID,
             messageID: query.messageID,
           })
-        }),
+        })
+      },
     )
     .delete(
       "/:sessionID/share",

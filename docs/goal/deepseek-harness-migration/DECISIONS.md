@@ -1252,6 +1252,30 @@
 - 证据：`packages/opencode/src/runtime/{approval,entry}.ts`；`packages/opencode/src/schedule/worker.ts`。
 - 状态：已定（2026-12-14）。
 
+### D-088 第六轮 P1-05：两个真实 Workspace 的端到端隔离验证
+
+- 结论：新增真实 DSH 集成测试 `test/runtime/two-workspaces.integration.test.ts`：同一进程启动两个 Workspace 的 runtime（不同 pid），分别创建/提示会话，验证：
+  - `list` 只返回本目录会话；`get` 使用映射自己的目录；
+  - `rename` 只影响 A（并修正了投影标题未同步的问题）；
+  - `export` 产物导入后只含 A 的文本；
+  - `share` 的两个上传包分别只含各自 workspace 的探针文本，描述取各自标题。
+- 顺带修复：`sharePortableSession` 原来强制 `Session.Service.get(sessionID)`，DSH 会话没有 in-tree 行 → 分享 500；有 `entries` 时改用投影中的 info，并跳过 in-tree busy 查询。`renameRuntimeSession` 同步更新投影标题，列表立即反映。
+- 证据：`packages/opencode/test/runtime/two-workspaces.integration.test.ts`（1 pass，24 断言）；`packages/opencode/src/session/portable.ts`；`packages/opencode/src/runtime/{session-view,read-model}.ts`。
+- 状态：已定（2026-12-14）。
+
+### D-089 第六轮 P1-06：Session CRUD 能力矩阵 + 产品侧叠加实现
+
+- 结论：
+  - 新增 `RUNTIME_CAPABILITY_MATRIX`（`src/runtime/capability.ts`），逐项标注 `native / overlay / overlay-files / overlay-empty / unsupported`，并通过 `runtimeStatus().sessionCapabilities` 暴露；501 响应继续列出支持操作。
+  - **Archive/Pin/Reorder**：新表 `runtime_session_meta`（迁移 `20261214134017_runtime_session_meta`），列表默认隐藏已归档，支持 `archived/pinned/order=sort_order` 过滤与排序；`PATCH /session/:id` 与 `POST /session/reorder` 双后端接入。
+  - **Delete**：先 cancel + `stopRuntime(directory)`（确保没有 live agent 持有日志），再删除该会话的 DSH 日志目录与产品侧映射/投影/覆盖层/任务/资产目录；重启 runtime 不会复活。
+  - **Todo**：返回产品 Todo 表（展示叠加层；DSH todo 工具尚未镜像为事件）。
+  - **Children**：按投影的 parent 关系返回；**Diff**：DSH 无文件快照，端点返回空数组（`overlay-empty`），不再 501。
+  - 仍不支持（501，矩阵注明）：`session.unshare`、`sharePreview`、`init`、`summarize`、`shell`、`update.permission`。
+- 验证：运行时集成「archive/pin/children/todo/delete + 磁盘目录删除 + 重启不复活」1 pass（14 断言）；`test/runtime` **163 pass / 8 skip / 0 fail**（626 断言）；route-policy 4 项同步。
+- 证据：`packages/opencode/src/runtime/{capability.ts,session-meta.ts,session-meta.sql.ts,session-view.ts}`；`packages/opencode/src/server/routes/instance/{session.ts,httpapi/handlers/session.ts,experimental.ts,httpapi/handlers/experimental.ts}`。
+- 状态：已定（2026-12-14）。
+
 ---
 
 ## 待决策
