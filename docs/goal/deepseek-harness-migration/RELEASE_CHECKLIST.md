@@ -130,7 +130,7 @@ submit 控制面判定 + 会话级串行锁、长程任务启动自恢复 + 真�
 | 项目 | 结果 | 证据 |
 |---|---|---|
 | 根构建 | **9/9 successful** | `bun turbo build --continue`（tasks 9/9，含 desktop） |
-| Runtime 专项 | **160 pass / 8 skip / 0 fail**（580 断言） | `test/runtime`，HEAD `8e6215b10` |
+| Runtime 专项 | **161 pass / 8 skip / 0 fail**（584 断言） | `test/runtime`，HEAD `cc08dc0f3` |
 | Desktop runtime env | 8 pass | `packages/desktop/src/main/runtime-env.test.ts`（含随包 plugin root、无 provider/model 仍启用） |
 | 类型检查 | opencode / app / desktop 全通过 | `bun typecheck`（tsgo） |
 | 8h soak | 74,049 turn / **0 失败** / 493 重启 / 峰值 RSS 1.25 GB | `SOAK {"minutes":480,...}`；长时内存增长登记 R-56 |

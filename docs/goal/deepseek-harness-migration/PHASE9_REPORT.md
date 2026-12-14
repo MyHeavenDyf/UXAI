@@ -315,7 +315,7 @@ SOAK {"minutes":480,"turns":74049,"failures":0,"restarts":493,"peakRssKb":130652
 
 - 根构建：`bun turbo build --continue` → **9/9 successful**（HEAD `8e6215b10`）。
 - 类型检查：opencode / app / desktop `bun typecheck` 全部通过。
-- `test/runtime`（带 DSH）：**160 pass / 8 skip / 0 fail**（580 断言）。
+- `test/runtime`（带 DSH）：**161 pass / 8 skip / 0 fail**（584 断言）。
 - 分块回归（私有 bun 1.3.13，`~/dsh-spikes/phase9f`）：**43 块 / 3,429 用例 / 135 失败**；与 baseline 对比：
   - `runtime` 168 / 0 fail（新增块，DSH 全绿）
   - `server` 257 / 12 fail = baseline 12
