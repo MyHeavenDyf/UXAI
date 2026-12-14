@@ -314,15 +314,11 @@ SOAK {"minutes":480,"turns":74049,"failures":0,"restarts":493,"peakRssKb":130652
 
 - 根构建：`bun turbo build --continue` → **9/9 successful**（HEAD `8e6215b10`）。
 - 类型检查：opencode / app / desktop `bun typecheck` 全部通过。
-- `test/runtime`（带 DSH）：**164 pass / 8 skip / 0 fail**（637 断言）。
-- 分块回归（私有 bun 1.3.13，`~/dsh-spikes/phase9f`）：**43 块 / 3,429 用例 / 135 失败**；与 baseline 对比：
-  - `runtime` 168 / 0 fail（新增块，DSH 全绿）
-  - `server` 257 / 12 fail = baseline 12
-  - `mcp` 8 = baseline 8（首轮 14 为并发干扰，复跑恢复）
-  - `memory` 1 = baseline 1、`plugin` 3 = baseline 3
-  - `config` 8 vs baseline 7：多出的一条为 31s 超时（`loads plural providers...`），单独复跑 **1 pass**（环境/负载噪声）
-  - `file` 5→0、`format` 1→0（相对 baseline 已修复）
-  - `root`（`permission-task.test.ts`）21 / 0 fail（首次运行 Bun SIGILL 崩溃，复跑通过；R-26 噪声）
+- `test/runtime`（带 DSH）：**165 pass / 8 skip / 0 fail**（647 断言）。
+- 分块回归（私有 bun 1.3.13，`~/dsh-spikes/phase9g`，HEAD `c77535198`）：**43 块 / 3,486 用例 / 130 失败**；对基线（phase9b，3,441 / 138）**无新增确定性失败**：
+  - `runtime` 181/0、`server` 257/12（基线 12）、`schedule` 30/0、`question` 20/0、`root` 21/0
+  - `config +1`（31s 超时，单跑通过）、`session +1`（shell/cancel 时序抖动，单跑多次通过）、`studio +1`（进程恢复用例单独通过）
+  - 修复：`agent 2→0`、`control-plane 16→10`、`format 1→0`、`mcp 8→7`、`tool 3→2`
 - 8h soak（旧 HEAD 树）：74,049 turn / 0 fail / 493 重启 / 峰值 RSS 1.25 GB（R-56）。
 
 ### 13.4 Electron UI E2E（打包资源 + 真实模型，12/12 PASS）

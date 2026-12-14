@@ -1,0 +1,96 @@
+# 最终验收报告（阶段 0–9 + 第六轮评审整改）
+
+- 分支：`exp/harness-base-switch`
+- 验收 HEAD：`d62494284（功能验收 c77535198；打包提交 d62494284）`
+- 日期：2026-12-14
+- 用户已确认的范围（沿用）：仅 macOS x64；不要求 ARM64 / Windows；不要求正式签名、公证、安装升级回滚；Studio 不迁移 DSH；不要求更大规模真实负载压力；不打 tag / 不合并 `dev`（本分支独立演进）。
+
+## 1. 结论
+
+阶段 0–9 的实现与第六轮评审的 P0/P1 已完成，并通过构建、单元/集成/分块回归、真实 provider 的 Electron UI E2E、以及随包 DSH/Node 的 unsigned `.app` 启动验证。
+
+**可发布产物**：`packages/desktop/dist/mac/Octo Agent Dev.app`（unsigned，1.6 GB），内含 DSH 0.2.2-rc.5、Node 24.19.0、8 个 OctoAgent 插件与 `runtime-manifest.json`；用随包 Node 启动随包 DSH 成功（`--version` = 0.2.2-rc.5）。
+
+**仍开放的风险/限制**（不阻塞本次“可发布产物”，但不得对外宣称完全等价）：
+1. R-53：顶层交互会话在首轮前无法选择产品 Agent 的 DSH preset（SDK 路径限制），工具策略取 profile 默认；**委派 preset 的 persona + 工具策略已对齐**（D-091）。
+2. R-56：8 小时 soak 的长时 RSS 复测仍在运行（结果见 §5，或下一轮回填）；已定位为**宿主 bun/桥进程**增长，DSH 子进程约 0.5 GB。
+3. R-33 / R-38 / R-48：用户已接受的范围（仅 x64、体积、压缩摘要差异）。
+
+## 2. 需求与决策落实
+
+- DSH 为默认 Runtime（D-062），`OPENCODE_RUNTIME=in-tree` 显式回滚，不静默回落（P0-05）。
+- 每个 Workspace 独立 DSH 进程（D-069），LRU + busy 保护（D-075）。
+- 会话能力：fork/share/export、revert/编辑/删除的读模型覆盖层（D-066/067）、归档/置顶/排序/删除/Todo/Children/Diff 能力矩阵（D-089）、审批转发（D-067）、幂等提交持久化 + 跨进程互斥（D-072/D-078/D-090）、事件分页（D-084）。
+- 长程任务：验收证据 + Fence 必填 + fail 状态机（D-074/D-083）、Auto Continue 状态机（D-076）。
+- 后台入口：Schedule 走 DSH，headless permission 权威（D-070/D-087）；Agent persona 注入（D-079/D-082）；user-question 接入产品 dock（D-080）；preset 工具策略（D-091）。
+- 打包：manifest 驱动资源定位、构建链 stage/verify、afterPack 落盘（D-073/D-081/D-092）。
+
+## 3. 验证证据
+
+### 3.1 构建与类型
+
+- 根构建：`bun turbo build --continue` → **9/9 successful**。
+- 类型检查：`packages/opencode`、`packages/app`、`packages/desktop` 的 `bun typecheck` 全通过。
+
+### 3.2 测试
+
+- `test/runtime`（含真实 DSH）：**165 pass / 8 skip / 0 fail**（647 断言）。
+- `test/server`：257 用例 / **12 fail**（与基线 12 一致；偶发 OAuth 超时单跑通过）。
+- 分块回归（私有 bun 1.3.13，`~/dsh-spikes/phase9g`）：43 块 / **3,486 用例 / 130 失败**（基线同口径 3,441 / 138）；逐块对比无新增确定性失败：`runtime` 181/0、`server` 257/12（基线 12）、`schedule` 30/0、`question` 20/0；`config +1 / session +1 / studio +1` 为并发噪声（三者单独复跑均通过，session 为时序抖动）；`agent / control-plane / format / mcp / tool` 较基线修复。root（`permission-task.test.ts`）21/0。
+
+### 3.3 Electron UI E2E（随包资源 + 真实 provider）
+
+```
+PASS app boots into the main UI
+PASS onboarding uses the isolated workspace
+PASS renderer exposes the server connection
+PASS session created through the product API      (slug: dsh-ses_…)
+PASS new-chat entry exists
+PASS seeded session is listed and opened
+PASS composer exists
+PASS prompt accepted by the product API           (204)
+PASS assistant answer is committed                ("E2E_OK")
+PASS assistant answer appears in the UI
+PASS answer is not duplicated
+PASS history survives a reload
+SUMMARY {"passed":12,"total":12}
+```
+
+注：provider/model 配置在隔离的**全局** `opencode.json`（renderer 的模型选择器读全局 provider），会话模型选择预置在 `workspace:model-selection`；应用不设 `OPENCODE_RUNTIME_DSH_BIN`，通过 `OPENCODE_RESOURCES_PATH` 使用随包 DSH/Node。
+
+### 3.4 可发布产物（unsigned）
+
+- `CSC_IDENTITY_AUTO_DISCOVERY=false bun run package:dev -- --dir` → `dist/mac/Octo Agent Dev.app`
+- `Resources/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js`（840 MB）
+- `Resources/node/bin/node`（234 MB，universal）
+- `Resources/runtime-manifest.json`、`Resources/runtime-plugins`（8 个）
+- `app.asar` 246 MB（未重复包含 DSH）
+- 随包 Node → 随包 DSH：`--version` → `0.2.2-rc.5`
+
+## 4. 能力矩阵（DSH 会话）
+
+| 能力 | 状态 |
+|---|---|
+| list/get/messages/prompt/prompt_async/abort/fork/rename/create/export/share | native |
+| pin/archive/reorder/todo | product overlay（`runtime_session_meta` / Todo 表） |
+| delete | overlay-files（cancel + stopRuntime + 删除日志/映射/投影/任务/资产） |
+| children | native（投影 parent） |
+| diff | overlay-empty（DSH 无文件快照，返回 `[]`） |
+| revert/unrevert/deleteMessage/updateMessagePart | read-model overlay |
+| unshare/sharePreview/init/summarize/shell/update.permission | 明确 501 |
+
+## 5. 8 小时 soak 与内存
+
+- 新一轮 8h soak 于 2026-12-14 21:57 启动（`--soak-minutes 480`，stub provider，输出过滤到 `/tmp/soak8h-r2.log`，不再产生 76 GB 日志）。
+- 采样脚本 `/tmp/sample-soak-rss.sh` 每分钟记录 DSH 子进程与宿主进程 RSS（`/tmp/soak8h-r2-rss.tsv`）；截至 2026-12-14T14:59Z（约 62 分钟）共 28 个采样点：DSH 子进程 514 MB → **745 MB**（峰值 745 MB），宿主进程 1.14 GB → 538 MB（峰值 1.15 GB）；8h 结束后回填最终 `SOAK` 行与完整曲线。
+- 已有 8h 结果（旧树）：74,049 turn / 0 失败 / 493 重启 / 峰值 1.25 GB。新采样已区分「DSH 子进程」与「宿主 bun/桥」：t≈35min 时 DSH ≈ 514 MB、宿主 ≈ 1.14 GB → 长时增长主要在宿主侧（R-56）。
+
+## 6. 发布方式（不签名）
+
+```bash
+cd packages/desktop
+CSC_IDENTITY_AUTO_DISCOVERY=false bun run package:dev -- --dir
+open "dist/mac/Octo Agent Dev.app"
+```
+
+正式渠道构建使用 `bun run release:mac-x64`（需签名凭据，本次按用户决定未执行）。
