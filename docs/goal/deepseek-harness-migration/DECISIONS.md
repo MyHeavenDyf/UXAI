@@ -999,6 +999,31 @@
 - 证据：`packages/opencode/src/runtime/{session-view.ts,event-bridge.ts,process.ts,task-registry.ts}`；`packages/opencode/src/server/routes/instance/{session.ts,httpapi/handlers/session.ts}`；`packages/opencode/test/runtime/{prompt-async.test.ts,service.integration.test.ts}`。
 - 状态：已定（阶段 9 评审整改，2026-12-14）。
 
+### D-066 第四轮评审 5 项决策（用户，2026-12-14）
+
+| # | 决策点 | 用户决定 | 采纳后的实现方向 |
+|---|---|---|---|
+| 1 | 多 Workspace 隔离 | 征求建议 | **建议：每个 Workspace 一个独立 DSH 进程**（见下） |
+| 2 | DSH 不支持的会话操作（fork/share/revert/单消息编辑） | **这些功能还需要** | 不能只返回 501：fork 用 DSH 原生 fork（含按消息 seq）；share/export 由投影生成 portable 包；revert 与单消息编辑用**读模型覆盖层**（见限制） |
+| 3 | 审批 UI | **需要** | 把 DSH `approval/request` 转发为产品事件 + 待审批表 + 回复路由，UI 侧接现有审批组件 |
+| 4 | 全入口统一 | **Studio 不需要**；其余仍需 | Schedule / Design / Insight / 后台任务走 DSH；Studio 保持现有链路 |
+| 5 | 不可等价 Prompt 参数 | **先忽略**，但要列出影响范围 | 不再返回 400；字段被忽略并记录警告/指标；影响范围见下 |
+
+**多 Workspace 隔离建议（回应 #1）**：选 **每 Workspace 一个独立 DSH 子进程**。
+
+- 理由：DSH 的技能根、MCP、工具白名单、cwd 都是**进程级**；单进程内仅靠 `session/working-directory/set` 只能改会话 cwd，无法阻止工具/技能/MCP 跨项目串用，也挡不住客户端伪造目录。
+- 代价：单 runtime 实测 RSS 约 490 MB（8 小时 soak 峰值 491 MB）；3 个并发 Workspace ≈ 1.5 GB，32 GB 机器可接受；可加 LRU 上限（如最多 4 个活跃 runtime，空闲 10 分钟回收）。
+- 备选（不推荐）：单进程 + 会话级 cwd + 显式 fail-closed 的工具/技能白名单 —— 实现更复杂且边界更脆。
+
+**#2 的实现与限制（必须如实记录）**：
+- fork：DSH 原生支持（`session/fork`，可按 seq）；产品 `messageID` → 投影里的 `seq` 映射后即可「在指定消息处 fork」。
+- share/export：DSH 无分享服务，但导出只需消息+文件 → 由 **投影** 生成 portable 包（读取路径可用；分享 URL 需要产品侧上传服务）。
+- revert/unrevert、单消息编辑/删除：DSH 事件日志是**追加式**，无法真正重写历史 → 只能做**读模型覆盖层**（墓碑/替换，仅影响产品展示与后续导出），模型自身的上下文不会被改写；这一点必须在产品文案中说明。
+
+**#5 忽略参数的影响范围**：`noReply`（不再跳过回复）、`tools`（工具开关不生效）、`format`（结构化输出不生效）、`system`（自定义系统提示不生效）、`extra`（透传字段不生效）。忽略时记录 `runtime.unsupported_prompt_field` 事件与计数，便于产品侧观察。
+
+- 状态：已定（用户决策，2026-12-14）。
+
 ---
 
 ## 待决策
