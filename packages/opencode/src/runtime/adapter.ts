@@ -1,5 +1,6 @@
 import { ControlPlane, ControlPlaneError } from "./control"
 import { Approvals } from "./approval"
+import { Questions } from "./question"
 import { fromAssistantStreamFrame, fromSessionEvent, fromStatusNotification, type RuntimeEvent } from "./events"
 import { startDsh, type DshProcess, type DshProcessOptions } from "./process"
 import { createSubmitCache } from "./submit-cache"
@@ -85,9 +86,14 @@ export class AgentRuntime {
           }),
         }
       }
-      // P1-08: the product question dock is not wired to the runtime yet; the
-      // request is explicitly declined instead of pretending it was answered.
-      if (method === "user-question/ask") return { cancelled: true }
+      // P1-08: route runtime questions through the product's question dock.
+      if (method === "user-question/ask") {
+        const request = params as { sessionId?: unknown; questions?: unknown }
+        return Questions.request({
+          sessionId: String(request.sessionId ?? ""),
+          questions: Array.isArray(request.questions) ? (request.questions as never[]) : [],
+        })
+      }
       throw new Error(`unsupported runtime request: ${method}`)
     })
   }
@@ -102,6 +108,7 @@ export class AgentRuntime {
       ...(options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort }),
       ...(options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens }),
       ...(options.approvalRequests ? { approvalRequests: true } : {}),
+      capabilities: { userQuestions: true },
     })
     runtime.startControlStream()
     return runtime
@@ -380,6 +387,9 @@ export class AgentRuntime {
     // must not cancel workspace B's pending approval (P1-03).
     for (const entry of Approvals.pending()) {
       if (this.sessions.has(entry.dshSessionID)) Approvals.cancelSession(entry.dshSessionID)
+    }
+    for (const entry of Questions.pending()) {
+      if (this.sessions.has(entry.dshSessionID)) Questions.cancelSession(entry.dshSessionID)
     }
     this.streamAbort?.abort()
     await this.streamTask?.catch(() => {})

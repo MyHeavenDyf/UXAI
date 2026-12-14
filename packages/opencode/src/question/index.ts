@@ -122,6 +122,8 @@ export interface Interface {
     sessionID: SessionID
     questions: ReadonlyArray<Info>
     tool?: Tool
+    /** Caller-owned id (the runtime question needs it to cancel the ask). */
+    id?: QuestionID
   }) => Effect.Effect<ReadonlyArray<Answer>, RejectedError>
   readonly reply: (input: { requestID: QuestionID; answers: ReadonlyArray<Answer> }) => Effect.Effect<void>
   readonly reject: (requestID: QuestionID) => Effect.Effect<void>
@@ -157,9 +159,10 @@ export const layer = Layer.effect(
       sessionID: SessionID
       questions: ReadonlyArray<Info>
       tool?: Tool
+      id?: QuestionID
     }) {
       const pending = (yield* InstanceState.get(state)).pending
-      const id = QuestionID.ascending()
+      const id = input.id ?? QuestionID.ascending()
       log.info("asking", { id, questions: input.questions.length })
 
       const deferred = yield* Deferred.make<ReadonlyArray<Answer>, RejectedError>()

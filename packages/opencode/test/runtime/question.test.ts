@@ -1,0 +1,108 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { mkdtemp } from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
+import { Effect } from "effect"
+import { AppRuntime } from "../../src/effect/app-runtime"
+import { WithInstance } from "../../src/project/with-instance"
+import { Question } from "../../src/question"
+import type { QuestionID } from "../../src/question/schema"
+import { Questions } from "../../src/runtime/question"
+import { RuntimeSessionMap } from "../../src/runtime/session-map"
+import { disposeAllInstances } from "../fixture/fixture"
+import { resetDatabase } from "../fixture/db"
+
+let directory: string
+
+beforeEach(async () => {
+  await resetDatabase()
+  directory = await mkdtemp(path.join(os.tmpdir(), "octo-question-"))
+  RuntimeSessionMap.upsert({
+    dshSessionID: "dsh-question",
+    octoSessionID: "ses_question",
+    directory,
+    migrated: false,
+  })
+})
+
+afterEach(async () => {
+  Questions.cancelSession("dsh-question")
+  await disposeAllInstances()
+  await resetDatabase()
+})
+
+const listPending = () =>
+  WithInstance.provide({
+    directory,
+    fn: () =>
+      AppRuntime.runPromise(
+        Effect.gen(function* () {
+          const question = yield* Question.Service
+          return yield* question.list()
+        }),
+      ),
+  })
+
+const reply = (requestID: QuestionID, answers: string[][]) =>
+  WithInstance.provide({
+    directory,
+    fn: () =>
+      AppRuntime.runPromise(
+        Effect.gen(function* () {
+          const question = yield* Question.Service
+          yield* question.reply({ requestID, answers })
+        }),
+      ),
+  })
+
+async function waitForPending(count: number) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const items = await listPending()
+    if (items.length >= count) return items
+    await Bun.sleep(20)
+  }
+  return listPending()
+}
+
+describe("DSH user questions (P1-08)", () => {
+  test("a runtime question is shown by the product question dock", async () => {
+    const pending = Questions.request({
+      sessionId: "dsh-question",
+      questions: [
+        {
+          id: "target",
+          question: "Which environment?",
+          header: "Environment",
+          options: [{ label: "staging" }, { label: "prod", description: "Production" }],
+        },
+      ],
+    })
+
+    const items = await waitForPending(1)
+    expect(items).toHaveLength(1)
+    expect(items[0]).toMatchObject({ sessionID: "ses_question" })
+    // DSH options without a description fall back to the label (the product
+    // schema requires one).
+    expect(items[0]!.questions[0]!.options[0]).toMatchObject({ label: "staging", description: "staging" })
+
+    await reply(items[0]!.id, [["staging"]])
+    await expect(pending).resolves.toEqual({ answers: [{ id: "target", selected: ["staging"] }] })
+  }, 60_000)
+
+  test("an unanswered question of a cancelled session is dismissed", async () => {
+    const pending = Questions.request({
+      sessionId: "dsh-question",
+      questions: [{ id: "q1", question: "Continue?" }],
+    })
+    await waitForPending(1)
+    Questions.cancelSession("dsh-question")
+    await expect(pending).resolves.toEqual({ cancelled: true })
+  }, 60_000)
+
+  test("a question for an unmapped session is cancelled without asking", async () => {
+    await expect(
+      Questions.request({ sessionId: "dsh-unknown", questions: [{ id: "q1", question: "Continue?" }] }),
+    ).resolves.toEqual({ cancelled: true })
+    expect(await listPending()).toHaveLength(0)
+  }, 60_000)
+})

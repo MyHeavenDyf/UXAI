@@ -259,7 +259,7 @@ DELEGATION {"preset":"octo_make","subagentCalls":2,
 | P1-05 Fence 工具 Schema 可省略 | **已整改**（D-074） | complete/fail 的 `fence` 必填；缺 fence 报错；旧 fence 拒绝；同 fence 幂等 |
 | P1-06 Auto Continue 失败失去重试 | **已整改**（D-076） | pending → submitted → failed 状态机；只有 receipt 成功才 submitted，失败清除 |
 | P1-07 幂等提交仅进程内 | **已整改**（D-078） | `submit_receipt` 表 + payload hash；同 key 同 payload 跨重启复用，不同 payload 409；跨进程首次并发仍有窗口（R-54） |
-| P1-08 Agent 顶层选择 / User Question | **未整改**（R-53） | 非默认 agent 定时任务已 fail closed；`user-question/ask` 仍固定 cancelled |
+| P1-08 Agent 顶层选择 / User Question | **已整改**（D-079/D-080） | Agent persona 按会话映射注入模型上下文；`user-question/ask` 映射到产品 Question dock（`Option.description` 缺省、可选 `id` 以支持取消） |
 | P1-09 Session CRUD 能力矩阵 | **未整改**（R-52） | Delete/Archive/Pin/Reorder/Shell/Todo/Diff 等仍 501；Fork/Portable/Overlay 只覆盖部分 |
 | P1-10 当前 HEAD 回归证据 | **进行中** | 根 `turbo build --continue` **9/9**；`test/runtime` **150 pass / 8 skip / 0 fail**（553 断言）；私有大包体分块回归 `~/dsh-spikes/phase9f`（HEAD `2037e75ce`，结果见下） |
 
@@ -279,7 +279,6 @@ SOAK {"minutes":480,"turns":74049,"failures":0,"restarts":493,"peakRssKb":130652
 1. P0-03 的会话级 agent preset 与 headless permission 映射（R-53）。
 2. P1-02 事件级分页（R-55）。
 3. P1-07 跨进程首次并发窗口（R-54，低）。
-4. P1-08 `user-question/ask`（R-53）。
-5. P1-09 Session CRUD 能力矩阵（R-52）。
+4. P1-09 Session CRUD 能力矩阵（R-52）。
 6. UI 级 E2E 已通过「启动 / 隔离工作区 / server 连接 / 经 API 创建 DSH 会话 / 侧栏列出并打开」，但「模型选择 → 输入 → 真实回答」仍依赖手工选择模型；真实模型请求已在 provider benchmark 与委派脚本中验证。
 

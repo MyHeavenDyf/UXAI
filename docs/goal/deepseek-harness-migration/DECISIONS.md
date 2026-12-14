@@ -1168,6 +1168,18 @@
 - 证据：`packages/opencode/src/runtime/{model-bridge,session-view,entry}.ts`；`test/runtime/prompt-async.test.ts`（映射 agent）；`test/runtime/service.integration.test.ts` 定时任务仍通过。
 - 状态：已定（2026-12-14）。
 
+### D-080 第五轮评审 P1-08：DSH `user-question/ask` 接入产品 Question dock
+
+- 背景：适配器此前对 `user-question/ask` 固定返回 `{cancelled:true}`，产品没有任何运行时提问入口。
+- 根因（调试中确认）：产品 `Question.Option.description` 是**必填**，而 DSH 的 option 描述可选；直接映射会让 `Question.ask` 在 schema 解码时抛错并静默消失。另外 `Question.ask` 不能指定请求 id，取消时对不上号。
+- 结论：
+  - `Questions.request()` 把 DSH 问题映射为产品 `Question.Info`（option description 缺省用 label；无 options 时给一个自由文本选项；`multiSelect → multiple`）。
+  - `Question.ask` 增加可选 `id`，运行时用自己生成的 `QuestionID` 发起，取消/`dispose` 时精确 reject。
+  - `initialize` 声明 `capabilities.userQuestions = true`；适配器把 DSH `user-question/ask` 转成产品事件与回复；答案按原 question id 回填 `{answers:[{id,selected}]}`。
+  - 未映射会话、拒绝、取消都 fail closed 返回 `{cancelled:true}`。
+- 证据：`packages/opencode/src/runtime/{question.ts,adapter.ts}`；`packages/opencode/src/question/index.ts`；`test/runtime/question.test.ts`（3 项：显示并回答、取消、未映射）。
+- 状态：已定（2026-12-14）。
+
 ---
 
 ## 待决策
