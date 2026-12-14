@@ -25,6 +25,8 @@ import { InstanceState } from "@/effect/instance-state"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import { isRecord } from "@/util/record"
 import { optionalOmitUndefined, withStatics } from "@/util/schema"
+import { Bus } from "@/bus"
+import { BusEvent } from "@/bus/bus-event"
 
 import * as ProviderTransform from "./transform"
 import { ModelID, ProviderID } from "./schema"
@@ -33,6 +35,10 @@ import { modelRequestBody, modelsApiCatalog, modelsApiProviderUrl } from "@/plug
 
 const log = Log.create({ service: "provider" })
 const decodeModelsApiProvider = Schema.decodeUnknownOption(ModelsDev.Provider)
+
+export const Event = {
+  Updated: BusEvent.define("provider.updated", Schema.Struct({})),
+}
 
 function shouldUseCopilotResponsesApi(modelID: string): boolean {
   const match = /^gpt-(\d+)/.exec(modelID)
@@ -1940,21 +1946,9 @@ const layer: Layer.Layer<
       }),
     )
 
-    const syncRemoteProviders = Effect.fn("Provider.syncRemoteProviders")(function* () {
-      const startedAt = Date.now()
-      const catalog = yield* Effect.promise(modelsApiCatalog)
-      log.debug("provider:remote-catalog", {
-        durationMs: Date.now() - startedAt,
-        providers: catalog ? Object.keys(catalog).length : 0,
-      })
-      if (!catalog) return
-
+    const applyRemoteCatalog = (current: State, catalog: Record<string, unknown>) => {
       const signature = JSON.stringify(catalog)
-      const current = yield* InstanceState.get(state)
-      if (signature === current.remoteCatalogSignature) {
-        log.debug("provider:remote-catalog-unchanged")
-        return
-      }
+      if (signature === current.remoteCatalogSignature) return false
 
       const incoming = Object.values(catalog).flatMap((item) => {
         const provider = Option.getOrUndefined(decodeModelsApiProvider(item))
@@ -1974,11 +1968,75 @@ const layer: Layer.Layer<
       current.models.clear()
       current.sdk.clear()
       current.remoteCatalogSignature = signature
+      return true
+    }
+
+    // 后台刷新完成后通知客户端重新拉取 provider 列表；本地 provider 已经在 list 中返回，
+    // 远程目录就绪后只需增量刷新，不阻塞首包。
+    const notifyProviderUpdated = InstanceState.bind(() => {
+      try {
+        void Bus.publish(Event.Updated, {}).catch((error) =>
+          log.warn("provider:updated-event-failed", { error: String(error) }),
+        )
+      } catch (error) {
+        log.warn("provider:updated-event-failed", { error: String(error) })
+      }
+    })
+
+    // list 会给已经能快速返回的远程目录一个短暂的合流窗口；超过窗口则本地优先返回，
+    // 远程刷新继续在后台完成并通过 provider.updated 通知客户端。
+    const REMOTE_LIST_GRACE_MS = 300
+    const withGrace = (promise: Promise<void>) =>
+      new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, REMOTE_LIST_GRACE_MS)
+        const done = () => {
+          clearTimeout(timer)
+          resolve()
+        }
+        void promise.then(done, done)
+      })
+
+    let remoteRefresh: Promise<void> | undefined
+    const refreshRemoteProviders = (current: State) => {
+      if (remoteRefresh) return remoteRefresh
+      const startedAt = Date.now()
+      remoteRefresh = modelsApiCatalog()
+        .then((catalog) => {
+          log.debug("provider:remote-refresh", {
+            durationMs: Date.now() - startedAt,
+            providers: catalog ? Object.keys(catalog).length : 0,
+          })
+          if (!catalog) return
+          if (!applyRemoteCatalog(current, catalog)) return
+          notifyProviderUpdated()
+        })
+        .catch((error) => log.warn("provider:remote-refresh-failed", { error: String(error) }))
+        .finally(() => {
+          remoteRefresh = undefined
+        })
+      return remoteRefresh
+    }
+
+    const syncRemoteProviders = Effect.fn("Provider.syncRemoteProviders")(function* () {
+      const startedAt = Date.now()
+      const catalog = yield* Effect.promise(modelsApiCatalog)
+      log.debug("provider:remote-catalog", {
+        durationMs: Date.now() - startedAt,
+        providers: catalog ? Object.keys(catalog).length : 0,
+      })
+      if (!catalog) return
+
+      const current = yield* InstanceState.get(state)
+      if (!applyRemoteCatalog(current, catalog)) {
+        log.debug("provider:remote-catalog-unchanged")
+      }
     })
 
     const list = Effect.fn("Provider.list")(function* () {
       const startedAt = Date.now()
-      yield* syncRemoteProviders()
+      // 本地 provider 先返回；远程 Models API 在后台刷新，完成后通过 provider.updated 通知客户端。
+      const current = yield* InstanceState.get(state)
+      yield* Effect.promise(() => withGrace(refreshRemoteProviders(current)))
       yield* syncRequiredApiKeys()
       const providers = yield* InstanceState.use(state, (s) => s.providers)
       log.debug("provider:list", { durationMs: Date.now() - startedAt, providers: Object.keys(providers).length })

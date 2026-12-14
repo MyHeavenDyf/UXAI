@@ -10,6 +10,19 @@ function requestTimeout() {
   const configured = Number(process.env.OPENCODE_MODELS_API_TIMEOUT_MS)
   return Number.isFinite(configured) && configured > 0 ? configured : REQUEST_TIMEOUT
 }
+
+export function redactModelsApiUrl(value: string) {
+  try {
+    const url = new URL(value)
+    if (url.username) url.username = "***"
+    if (url.password) url.password = "***"
+    if (url.search) url.search = "?***"
+    url.hash = ""
+    return url.toString()
+  } catch {
+    return "<invalid-url>"
+  }
+}
 const REMOVED_PROVIDER_IDS = new Set(["opencode", "bpit"])
 let modelsApi: { source: "http" | "local"; url?: string; token?: string; thirdToken?: string; account?: string } | undefined
 let cache: { api: Record<string, unknown>; expires: number } | undefined
@@ -171,7 +184,7 @@ async function loadApi() {
 
   const startedAt = Date.now()
   const timeoutMs = requestTimeout()
-  log.debug("models-api:request", { url: modelsApi.url, timeoutMs })
+  log.debug("models-api:request", { url: redactModelsApiUrl(modelsApi.url), timeoutMs })
   loading = fetch(modelsApi.url, {
     headers: modelsApi.token ? { uiplustoken: modelsApi.token } : {},
     signal: AbortSignal.timeout(timeoutMs),

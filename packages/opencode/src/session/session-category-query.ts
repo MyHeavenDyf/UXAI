@@ -37,6 +37,7 @@ export function childrenWithCategory(parentID: SessionID): Info[] {
       .from(SessionTable)
       .leftJoin(SessionCategoryTable, eq(SessionTable.id, SessionCategoryTable.session_id))
       .where(and(eq(SessionTable.parent_id, parentID)))
+      .orderBy(desc(SessionTable.time_updated), desc(SessionTable.id))
       .all(),
   )
   return rows.flatMap((row) => {

@@ -34,6 +34,20 @@ describe("selectRestorableChildren", () => {
     expect(selected.plan).toBeUndefined()
     expect(selected.pattern).toBeUndefined()
   })
+
+  test("picks the most recently updated plan and pattern among siblings", () => {
+    const selected = selectRestorableChildren("parent", [
+      child({ id: "plan-old", agent: "octo_make_plan", time: { updated: 10 } }),
+      child({ id: "plan-new", agent: "octo_make_plan", time: { updated: 30 } }),
+      child({ id: "plan-mid", agent: "octo_make_plan", time: { updated: 20 } }),
+      child({ id: "pattern-old", agent: "ict_pattern", time: { updated: 5 } }),
+      child({ id: "pattern-new", agent: "ict_pattern", time: { updated: 40 } }),
+    ])
+
+    expect(selected.plan?.id).toBe("plan-new")
+    expect(selected.pattern?.id).toBe("pattern-new")
+    expect(selected.all.map((item) => item.id)).toEqual(["pattern-new", "plan-new", "plan-mid", "plan-old", "pattern-old"])
+  })
 })
 
 describe("restoreChildSessions", () => {
@@ -121,6 +135,33 @@ describe("restoreChildSessions", () => {
     expect(result?.pattern?.id).toBe("pattern")
     expect(loaded.has("plan")).toBe(false)
     expect(loaded.has("pattern")).toBe(true)
+  })
+
+  test("cancels not-started syncs and clears their loaded state after a session switch", async () => {
+    let current = true
+    const synced: string[] = []
+    const discovered: string[] = []
+    const loaded = new Set<string>()
+
+    const result = await restoreChildSessions({
+      sessionID: "parent",
+      fetchChildren: async () => ({
+        data: [child({ id: "plan" }), child({ id: "pattern", agent: "ict_pattern" })],
+      }),
+      syncSession: async (id) => {
+        synced.push(id)
+        current = false
+      },
+      isCurrent: () => current,
+      loaded,
+      onDiscovered: (item) => discovered.push(item.id),
+      concurrency: 1,
+    })
+
+    expect(result).toBeNull()
+    expect(synced).toEqual(["plan"])
+    expect(discovered).toEqual([])
+    expect([...loaded]).toEqual([])
   })
 
   test("propagates a failed fetch instead of treating it as no children", async () => {

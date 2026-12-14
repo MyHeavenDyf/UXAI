@@ -361,6 +361,12 @@ function createGlobalSync() {
     const event = e.details
     const recent = isBootstrapRecent({ booting: bootingRoot, bootedAt })
 
+    const eventType: string = event.type
+    if (eventType === "provider.updated") {
+      void queryClient.invalidateQueries({ predicate: (query) => query.queryKey[1] === "providers" })
+      return
+    }
+
     // jk-j60099994-replace-with-60062650-global-sync-1-start
     // jk-j60099994-replace-with-60062650-global-sync-1-end
 

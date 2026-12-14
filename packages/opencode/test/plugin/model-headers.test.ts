@@ -6,6 +6,7 @@ import {
   modelRequestBody,
   modelsApiCatalog,
   parseModelsApi,
+  redactModelsApiUrl,
 } from "@/plugin/model-headers"
 import { Schema } from "effect"
 import { ModelsDev } from "@/provider/models"
@@ -104,6 +105,21 @@ async function withModelsApi(
     server.stop(true)
   }
 }
+
+describe("redactModelsApiUrl", () => {
+  test("hides credentials, query and fragment", () => {
+    const redacted = redactModelsApiUrl("https://user:secret@example.com/api/models?token=abc#frag")
+    expect(redacted).not.toContain("secret")
+    expect(redacted).not.toContain("user")
+    expect(redacted).not.toContain("token=abc")
+    expect(redacted).not.toContain("#frag")
+    expect(redacted).toContain("example.com")
+  })
+
+  test("handles invalid URLs without throwing", () => {
+    expect(redactModelsApiUrl("not a url")).toBe("<invalid-url>")
+  })
+})
 
 describe("remote models catalog", () => {
   test("caches a successful catalog within the TTL", async () => {

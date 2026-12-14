@@ -2936,3 +2936,35 @@ test("opencode loader keeps paid models when auth exists", async () => {
     }
   }
 })
+
+test("provider.list returns local providers without waiting for a slow models API", async () => {
+  const server = Bun.serve({
+    port: 0,
+    fetch: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 2_000))
+      return Response.json({ content: {} })
+    },
+  })
+  try {
+    await using tmp = await tmpdir()
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        configureModelsApi({
+          source: "http",
+          url: `http://127.0.0.1:${server.port}/models`,
+          token: crypto.randomUUID(),
+        })
+        const started = performance.now()
+        const providers = await list()
+        const elapsed = performance.now() - started
+        console.log(`[perf] provider.list ${elapsed.toFixed(1)}ms (${Object.keys(providers).length} providers)`)
+        expect(Object.keys(providers).length).toBeGreaterThan(0)
+        expect(elapsed).toBeLessThan(1_500)
+      },
+    })
+  } finally {
+    configureModelsApi({ source: "local" })
+    server.stop(true)
+  }
+})
