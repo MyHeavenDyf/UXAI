@@ -175,6 +175,38 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     expect(injected).toContain("octo-demo")
   }, 240_000)
 
+  test("creates, prompts, queues and aborts sessions on the default runtime", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const {
+      createRuntimeSession,
+      promptRuntimeSession,
+      abortRuntimeSession,
+      submitRuntimePromptAsync,
+      getRuntimeSessionMessages,
+    } = await import("../../src/runtime/session-view")
+    const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
+
+    const created = await createRuntimeSession({ directory: workspace, title: "created by test" })
+    expect(created.id.startsWith("ses")).toBe(true)
+    expect(created.title).toBe("created by test")
+    expect(RuntimeSessionMap.byOctoSession(created.id)).toBeDefined()
+
+    const message = await promptRuntimeSession(created.id, [{ type: "text", text: "created probe" }])
+    expect(message?.info.role).toBe("assistant")
+
+    // The async prompt contract queues the turn without waiting for it.
+    expect(await submitRuntimePromptAsync(created.id, [{ type: "text", text: "async probe" }])).toBe(true)
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const rows = (await getRuntimeSessionMessages(created.id)) ?? []
+      if (rows.filter((row) => row.info.role === "assistant").length >= 2) break
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    }
+    expect(JSON.stringify((await getRuntimeSessionMessages(created.id)) ?? [])).toContain("async probe")
+
+    // Aborting an idle session is an idempotent success.
+    expect(await abortRuntimeSession(created.id)).toBe(true)
+  }, 240_000)
+
   test("surfaces DSH sessions in the product session list and message view", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
     const { listRuntimeSessionInfos, getRuntimeSessionInfo, getRuntimeSessionMessages, mergeRuntimeSessions } =

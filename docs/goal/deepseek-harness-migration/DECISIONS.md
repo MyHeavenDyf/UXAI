@@ -948,6 +948,26 @@
 - 影响：`origin/dev` 与本分支将长期分叉（当前 65 提交领先、0 behind，已两次合入上游改动）；后续需定期 `git merge origin/dev` 保持同步。
 - 状态：已定（用户决策，2026-12-14）。
 
+### D-062 DSH 成为默认 Agent Runtime（评审 P0，用户决策 2026-12-14）
+
+- 背景：第三轮评审把「DSH 尚未真正成为默认 Agent Runtime」列为 P0；用户决定「当前分支的代码改为 DSH 为默认 runtime」。
+- 结论：
+  1. **默认翻转**：`runtimeMode()` 默认 `dsh`；`OPENCODE_RUNTIME` 取 `in-tree` / `legacy` / `off` / `false` / `0` 时显式回落到旧 loop（兼容/回滚开关）。不再需要 `OPENCODE_RUNTIME=dsh`。
+  2. **不静默回落**：DSH 未配置（缺 `OPENCODE_RUNTIME_DSH_BIN` / `DSH_HOME` / provider / model）时 `getRuntime()` 抛出可执行的错误并提示 `OPENCODE_RUNTIME=in-tree`，**不会**悄悄用旧 loop 顶替。
+  3. **测试显式选择**：`test/preload.ts` 设 `OPENCODE_RUNTIME=in-tree`（`??=`），既有测试套件继续验证 in-tree 路径；`test/runtime/*` 显式设 `dsh`。
+  4. **标准路由接入 DSH**（双后端同一实现）：
+     - `POST /session`（创建）：铸造产品 session id 并**直接用作 DSH session id**（稳定身份映射），首条 prompt 时由 SDK 惰性创建 DSH 会话；
+     - `POST /session/:id/message`（同步 prompt）：已有（D-050）；
+     - `POST /session/:id/prompt_async`：入队不等待，返回 204；
+     - `POST /session/:id/abort`：经控制面取消；冷会话的 not-found 视为幂等成功；
+     - 列表 / 单条 / 消息 / 分页：已有（D-045/D-050）。
+  5. **执行链路追踪**：DSH 处理的会话路由返回 `x-opencode-runtime: dsh` 响应头；`runtimeStatus()` 增加 `mode`。
+- 过程中发现并规避的坑：用 `sessionController.create` 预创建会话会留下 live agent，SDK 的 `session/prompt` 对该 id 返回 `already exists`、随后 `session/resume` 又因「already owned by an active write handle」失败 → 改为**身份映射 + SDK 惰性创建**。
+- 验证：`test/runtime` **95 pass / 8 skip / 0 fail**（新增 mode 单测 3 项 + 默认运行时创建/prompt/async/abort 集成 1 项）；`test/permission` 113 pass / 0 fail；`test/server` **12 fail（与之前一致，无新增）**；typecheck 通过。
+- 仍开放（评审 P0 其余项）：模型/Agent/Reasoning/工具参数的完整透传校验；旧 loop 的移除（当前作为显式回滚路径保留）；产品 UI 与 Studio 的默认行为验收。
+- 证据：`packages/opencode/src/runtime/{service.ts,session-view.ts}`；`packages/opencode/src/server/routes/instance/{session.ts,httpapi/handlers/session.ts}`；`packages/opencode/test/{preload.ts,runtime/mode.test.ts,runtime/service.integration.test.ts}`。
+- 状态：已定（用户决策 + 阶段 9 自主实现，2026-12-14）。
+
 ---
 
 ## 待决策

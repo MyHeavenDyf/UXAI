@@ -13,7 +13,7 @@ import { MessageV2 } from "@/session/message-v2"
 import { materializeStudioSessionParts } from "@/studio/studio-history-service"
 import { toWithParts } from "./memory"
 import { getProjection, refreshSessionProjection } from "./read-model"
-import { RuntimeSessionMap } from "./session-map"
+import { RuntimeSessionMap, type RuntimeSessionMapping } from "./session-map"
 import { getRuntime } from "./service"
 
 type DshListItem = {
@@ -72,6 +72,60 @@ async function ensureMapping(item: DshListItem, directory: string) {
  * into the same shapes the in-tree backend returns, which is what lets the UI
  * stay unaware of the backend.
  */
+type SessionInfoInput = {
+  projectID: ProjectID
+  title: string
+  updatedAt: number
+  parentDSH?: string
+}
+
+/** One DSH session mapping in the product's `Session.Info` shape. */
+function buildSessionInfo(mapping: RuntimeSessionMapping, input: SessionInfoInput): Session.Info {
+  const parent = input.parentDSH === undefined ? undefined : RuntimeSessionMap.get(input.parentDSH)
+  return {
+    id: SessionID.make(mapping.octoSessionID),
+    slug: `dsh-${mapping.dshSessionID}`,
+    projectID: input.projectID,
+    directory: mapping.directory,
+    title: input.title,
+    version: InstallationVersion,
+    time: { created: mapping.createdAt, updated: input.updatedAt },
+    sort_order: 0,
+    pinned: false,
+    ...(mapping.agent === undefined ? {} : { agent: mapping.agent }),
+    ...(parent === undefined ? {} : { parentID: SessionID.make(parent.octoSessionID) }),
+  } as unknown as Session.Info
+}
+
+/**
+ * Create a session on the default runtime (phase 9).
+ *
+ * The product session id is minted first and used **as the DSH session id**, so
+ * the identity mapping is stable from the first prompt: the SDK lazily creates
+ * the DSH session on that id. (Creating through `sessionController.create`
+ * instead leaves a live agent that the SDK prompt path cannot attach to — it
+ * answers `already exists`, and `session/resume` then fails with
+ * "already owned by an active write handle".)
+ */
+export async function createRuntimeSession(input: { directory?: string; title?: string; agent?: string }) {
+  const directory = input.directory ?? process.cwd()
+  const sessionID = SessionID.descending()
+  RuntimeSessionMap.upsert({
+    dshSessionID: sessionID,
+    octoSessionID: sessionID,
+    directory,
+    ...(input.agent === undefined ? {} : { agent: input.agent }),
+    ...(input.title === undefined ? {} : { title: input.title }),
+    migrated: false,
+  })
+  const mapping = RuntimeSessionMap.get(sessionID)!
+  return buildSessionInfo(mapping, {
+    projectID: await resolveProjectID(directory),
+    title: input.title ?? mapping.title ?? "New session",
+    updatedAt: Date.now(),
+  })
+}
+
 export async function listRuntimeSessionInfos(options: { directory?: string; search?: string; limit?: number } = {}) {
   const runtime = await getRuntime()
   const list = await runtime.control.listSessions()
@@ -106,21 +160,15 @@ export async function listRuntimeSessionInfos(options: { directory?: string; sea
     if (options.search !== undefined && !title.toLowerCase().includes(options.search.toLowerCase())) continue
 
     if (!projectIDs.has(mapping.directory)) projectIDs.set(mapping.directory, await resolveProjectID(mapping.directory))
-    const parent = item.parentSessionId ? RuntimeSessionMap.get(item.parentSessionId) : undefined
 
-    infos.push({
-      id: SessionID.make(mapping.octoSessionID),
-      slug: `dsh-${mapping.dshSessionID}`,
-      projectID: projectIDs.get(mapping.directory)!,
-      directory: mapping.directory,
-      title,
-      version: InstallationVersion,
-      time: { created: mapping.createdAt, updated: Math.max(updatedAt, projection?.updatedAt ?? 0) },
-      sort_order: 0,
-      pinned: false,
-      ...(mapping.agent === undefined ? {} : { agent: mapping.agent }),
-      ...(parent === undefined ? {} : { parentID: SessionID.make(parent.octoSessionID) }),
-    } as unknown as Session.Info)
+    infos.push(
+      buildSessionInfo(mapping, {
+        projectID: projectIDs.get(mapping.directory)!,
+        title,
+        updatedAt: Math.max(updatedAt, projection?.updatedAt ?? 0),
+        ...(item.parentSessionId === undefined ? {} : { parentDSH: item.parentSessionId }),
+      }),
+    )
   }
 
   infos.sort((a, b) => b.time.updated - a.time.updated)
@@ -357,6 +405,43 @@ export async function syncRuntimeStudioMedia(directory: string, limit = 20) {
     written += await materializeRuntimeStudioMedia(directory, mapping.octoSessionID).catch(() => 0)
   }
   return written
+}
+
+/** Response header proving which backend executed a request (review §3.1.7). */
+export const RUNTIME_HEADER = "x-opencode-runtime"
+
+/**
+ * Abort a DSH session through the control plane. A cold session has nothing to
+ * abort, so a not-found answer is an idempotent success. Returns `undefined`
+ * when the id is not a runtime session.
+ */
+export async function abortRuntimeSession(octoSessionID: string) {
+  const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
+  if (!mapping) return undefined
+  const runtime = await getRuntime()
+  try {
+    await runtime.cancel(mapping.dshSessionID)
+  } catch (error) {
+    if (!(error instanceof Error) || !/not-found|not found/i.test(error.message)) throw error
+  }
+  return true
+}
+
+/**
+ * Queue a prompt without waiting for the turn (the async prompt contract).
+ * Returns `undefined` when the id is not a runtime session.
+ */
+export async function submitRuntimePromptAsync(
+  octoSessionID: string,
+  parts: readonly { type?: string; text?: string; filename?: string; url?: string; mime?: string }[],
+) {
+  const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
+  if (!mapping) return undefined
+  const runtime = await getRuntime()
+  const blocks = toContentBlocks(parts)
+  if (blocks.length === 0) throw new Error("a DSH prompt needs at least one text part")
+  await runtime.submit(mapping.dshSessionID, blocks)
+  return true
 }
 
 export * as RuntimeSessionView from "./session-view"

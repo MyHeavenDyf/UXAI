@@ -55,11 +55,15 @@ import {
 import { inspectMessages, invalidMessagesHeaders } from "../../message-inspect"
 import { runtimeEnabled } from "@/runtime/service"
 import {
+  abortRuntimeSession,
+  createRuntimeSession,
   getRuntimeSessionInfo,
   getRuntimeSessionMessages,
   mergeRuntimeSessions,
   pageRuntimeSessionMessages,
   promptRuntimeSession,
+  RUNTIME_HEADER,
+  submitRuntimePromptAsync,
 } from "@/runtime/session-view"
 import * as SessionError from "./session-errors"
 import { ApiBadRequestError, notFound } from "../errors"
@@ -179,7 +183,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     const get = Effect.fn("SessionHttpApi.get")(function* (ctx: { params: { sessionID: SessionID } }) {
       if (runtimeEnabled()) {
         const info = yield* Effect.promise(() => getRuntimeSessionInfo(ctx.params.sessionID))
-        if (info) return info
+        if (info) return HttpServerResponse.jsonUnsafe(info, { headers: { [RUNTIME_HEADER]: "dsh" } })
       }
       return yield* SessionError.mapStorageNotFound(session.get(ctx.params.sessionID))
     })
@@ -285,6 +289,13 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     })
 
     const create = Effect.fn("SessionHttpApi.create")(function* (ctx: { payload?: Session.CreateInput }) {
+      if (runtimeEnabled()) {
+        // Default runtime (phase 9): create in DSH and map to a product id.
+        const created = yield* Effect.promise(() =>
+          createRuntimeSession({ title: ctx.payload?.title, agent: ctx.payload?.agent }),
+        )
+        return HttpServerResponse.jsonUnsafe(created, { headers: { [RUNTIME_HEADER]: "dsh" } })
+      }
       return yield* shareSvc.create(ctx.payload)
     })
 
@@ -354,6 +365,10 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     })
 
     const abort = Effect.fn("SessionHttpApi.abort")(function* (ctx: { params: { sessionID: SessionID } }) {
+      if (runtimeEnabled()) {
+        const handled = yield* Effect.promise(() => abortRuntimeSession(ctx.params.sessionID))
+        if (handled) return HttpServerResponse.jsonUnsafe(true, { headers: { [RUNTIME_HEADER]: "dsh" } })
+      }
       yield* promptSvc.cancel(ctx.params.sessionID)
       return true
     })
@@ -414,7 +429,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         const message = yield* Effect.promise(() =>
           promptRuntimeSession(ctx.params.sessionID, (ctx.payload.parts ?? []) as never),
         )
-        if (message) return HttpServerResponse.jsonUnsafe(message)
+        if (message) return HttpServerResponse.jsonUnsafe(message, { headers: { [RUNTIME_HEADER]: "dsh" } })
       }
       const instance = yield* InstanceState.context
       const workspace = yield* InstanceState.workspaceID
@@ -439,6 +454,12 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof PromptPayload.Type
     }) {
       configureModelsApiHeaders((yield* HttpServerRequest.HttpServerRequest).headers)
+      if (runtimeEnabled()) {
+        const handled = yield* Effect.promise(() =>
+          submitRuntimePromptAsync(ctx.params.sessionID, (ctx.payload.parts ?? []) as never).catch(() => undefined),
+        )
+        if (handled) return HttpApiSchema.NoContent.make()
+      }
       yield* promptSvc.prompt({ ...ctx.payload, sessionID: ctx.params.sessionID }).pipe(
         Effect.catchCause((cause) =>
           Effect.gen(function* () {

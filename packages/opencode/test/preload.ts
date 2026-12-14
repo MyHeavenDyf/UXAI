@@ -1,4 +1,7 @@
 // IMPORTANT: Set env vars BEFORE any imports from src/ directory
+// The DSH runtime is the product default (phase 9); the test suite exercises the
+// in-tree loop unless a test opts into `OPENCODE_RUNTIME=dsh` explicitly.
+process.env.OPENCODE_RUNTIME ??= "in-tree"
 // xdg-basedir reads env vars at import time, so we must set these first
 import os from "os"
 import path from "path"

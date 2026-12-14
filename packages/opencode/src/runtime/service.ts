@@ -13,6 +13,7 @@ import { Global } from "@opencode-ai/core/global"
 
 export type RuntimeStatus = {
   enabled: boolean
+  mode?: RuntimeMode
   started: boolean
   pid?: number
   error?: string
@@ -34,14 +35,29 @@ let mcpBridge: McpBridge | undefined
 let agentBridge: AgentBridge | undefined
 let taskBridge: TaskBridge | undefined
 
-/** The runtime switch: only `OPENCODE_RUNTIME=dsh` routes work to DeepSeek Harness. */
+/**
+ * Runtime mode (phase 9, review P0): DeepSeek Harness is the **default**
+ * execution backend. The legacy in-tree loop stays available only as an
+ * explicit compatibility / rollback switch.
+ */
+export type RuntimeMode = "dsh" | "in-tree"
+
+const IN_TREE_VALUES = new Set(["in-tree", "intree", "legacy", "off", "false", "0"])
+
+export function runtimeMode(): RuntimeMode {
+  const value = Flag.OPENCODE_RUNTIME?.trim().toLowerCase()
+  return value !== undefined && IN_TREE_VALUES.has(value) ? "in-tree" : "dsh"
+}
+
+/** The runtime switch: DSH by default, `OPENCODE_RUNTIME=in-tree` opts out. */
 export function runtimeEnabled() {
-  return Flag.OPENCODE_RUNTIME === "dsh"
+  return runtimeMode() === "dsh"
 }
 
 export function runtimeStatus(): RuntimeStatus {
   return {
     enabled: runtimeEnabled(),
+    mode: runtimeMode(),
     started: runtime !== undefined,
     ...(runtime?.pid === undefined ? {} : { pid: runtime.pid }),
     ...(lastError === undefined ? {} : { error: lastError }),
@@ -56,7 +72,12 @@ export function runtimeStatus(): RuntimeStatus {
 }
 
 function requireEnv(value: string | undefined, name: string) {
-  if (!value) throw new Error(`${name} must be set when OPENCODE_RUNTIME=dsh`)
+  if (!value) {
+    throw new Error(
+      `${name} must be set for the DeepSeek Harness runtime (the default backend). ` +
+        `Set OPENCODE_RUNTIME=in-tree to fall back to the legacy in-tree loop.`,
+    )
+  }
   return value
 }
 
@@ -81,12 +102,13 @@ export const OCTO_COMPACTION_POLICY = {
 
 /** Start the runtime on first use; subsequent calls reuse the same process. */
 export async function getRuntime(): Promise<AgentRuntime> {
-  if (!runtimeEnabled()) throw new Error("OPENCODE_RUNTIME is not set to dsh")
+  if (!runtimeEnabled()) throw new Error("the DeepSeek Harness runtime is disabled (OPENCODE_RUNTIME=in-tree)")
   if (runtime) return runtime
   if (starting) return starting
 
   starting = (async () => {
     try {
+      if (!runtimeEnabled()) throw new Error("the DeepSeek Harness runtime is disabled (OPENCODE_RUNTIME=in-tree)")
       const dshBin = requireEnv(Flag.OPENCODE_RUNTIME_DSH_BIN, "OPENCODE_RUNTIME_DSH_BIN")
       const dshHome = requireEnv(Flag.OPENCODE_RUNTIME_DSH_HOME, "OPENCODE_RUNTIME_DSH_HOME")
       const profile = Flag.OPENCODE_RUNTIME_PROFILE ?? "octo"

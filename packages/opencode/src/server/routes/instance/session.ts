@@ -34,11 +34,15 @@ import { NamedError } from "@opencode-ai/core/util/error"
 import { jsonRequest, runRequest } from "./trace"
 import { runtimeEnabled } from "@/runtime/service"
 import {
+  abortRuntimeSession,
+  createRuntimeSession,
   getRuntimeSessionInfo,
   getRuntimeSessionMessages,
   mergeRuntimeSessions,
   pageRuntimeSessionMessages,
   promptRuntimeSession,
+  RUNTIME_HEADER,
+  submitRuntimePromptAsync,
 } from "@/runtime/session-view"
 
 const log = Log.create({ service: "server" })
@@ -307,7 +311,10 @@ export const SessionRoutes = lazy(() =>
         const sessionID = c.req.valid("param").sessionID
         if (runtimeEnabled()) {
           const info = await getRuntimeSessionInfo(sessionID)
-          if (info) return c.json(info)
+          if (info) {
+            c.header(RUNTIME_HEADER, "dsh")
+            return c.json(info)
+          }
         }
         return jsonRequest("SessionRoutes.get", c, function* () {
           const session = yield* Session.Service
@@ -399,12 +406,20 @@ export const SessionRoutes = lazy(() =>
         },
       }),
       validator("json", Session.CreateInput.zod),
-      async (c) =>
-        jsonRequest("SessionRoutes.create", c, function* () {
-          const body = c.req.valid("json") ?? {}
+      async (c) => {
+        const body = c.req.valid("json") ?? {}
+        if (runtimeEnabled()) {
+          // Default runtime (phase 9): the session is created in DSH and mapped
+          // to a product session id; no silent fallback to the in-tree loop.
+          const created = await createRuntimeSession({ title: body.title, agent: body.agent })
+          c.header(RUNTIME_HEADER, "dsh")
+          return c.json(created)
+        }
+        return jsonRequest("SessionRoutes.create", c, function* () {
           const svc = yield* SessionShare.Service
           return yield* svc.create(body)
-        }),
+        })
+      },
     )
     .delete(
       "/:sessionID",
@@ -645,12 +660,21 @@ export const SessionRoutes = lazy(() =>
           sessionID: SessionID.zod,
         }),
       ),
-      async (c) =>
-        jsonRequest("SessionRoutes.abort", c, function* () {
+      async (c) => {
+        const sessionID = c.req.valid("param").sessionID
+        if (runtimeEnabled()) {
+          const handled = await abortRuntimeSession(sessionID)
+          if (handled) {
+            c.header(RUNTIME_HEADER, "dsh")
+            return c.json(true)
+          }
+        }
+        return jsonRequest("SessionRoutes.abort", c, function* () {
           const svc = yield* SessionPrompt.Service
-          yield* svc.cancel(c.req.valid("param").sessionID)
+          yield* svc.cancel(sessionID)
           return true
-        }),
+        })
+      },
     )
     .post(
       "/:sessionID/share",
@@ -1142,7 +1166,10 @@ export const SessionRoutes = lazy(() =>
           // R-46: a DSH session answers the standard prompt contract by
           // submitting to the runtime and returning the assistant message.
           const message = await promptRuntimeSession(sessionID, body.parts as never)
-          if (message) return c.json(message)
+          if (message) {
+            c.header(RUNTIME_HEADER, "dsh")
+            return c.json(message)
+          }
         }
         c.status(200)
         c.header("Content-Type", "application/json")
@@ -1184,6 +1211,16 @@ export const SessionRoutes = lazy(() =>
         configureModelsApiHeaders(Object.fromEntries(c.req.raw.headers.entries()))
         const sessionID = c.req.valid("param").sessionID
         const body = c.req.valid("json")
+        if (runtimeEnabled()) {
+          const handled = await submitRuntimePromptAsync(sessionID, body.parts as never).catch((error) => {
+            log.error("dsh prompt_async failed", { sessionID, error })
+            return undefined
+          })
+          if (handled) {
+            c.header(RUNTIME_HEADER, "dsh")
+            return c.body(null, 204)
+          }
+        }
         void runRequest(
           "SessionRoutes.prompt_async",
           c,
