@@ -32,6 +32,18 @@ describe("runtime read model", () => {
     })
   })
 
+  test("continues an incremental projection from a base watermark", () => {
+    const base = projectEvents(events.slice(0, 4))
+    expect(base).toMatchObject({ lastSeq: 3, messageCount: 2, toolCallCount: 0 })
+    // The tail overlaps the base by one event; it must not be counted twice.
+    expect(projectEvents(events.slice(3), base)).toEqual(projectEvents(events))
+  })
+
+  test("keeps the base when no new events arrived", () => {
+    const base = projectEvents(events)
+    expect(projectEvents(events, base)).toEqual(base)
+  })
+
   test("projects an empty log", () => {
     expect(projectEvents([])).toEqual({ lastSeq: 0, messageCount: 0, toolCallCount: 0, updatedAt: 0 })
   })

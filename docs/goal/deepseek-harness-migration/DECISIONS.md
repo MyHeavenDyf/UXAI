@@ -878,6 +878,15 @@
 - 证据：`packages/desktop/scripts/electron-runtime-smoke.cjs`；运行输出 `ELECTRON_SMOKE {"electron":"42.0.0","node":"24.15.0","ok":true,…,"health":{"ok":true,…,"node":"24.19.0"},"rejectsMissingToken":true}`。
 - 状态：已定（阶段 9 自主确认，2026-12-14）。
 
+### D-056 投影增量刷新，取消每次 10 个会话的上限（阶段 8.4，R-46④ 关闭）
+
+- 背景：R-46④ 记录会话列表每次最多刷新 10 个会话的派生投影（其余标题回落），因为刷新要读整份事件日志。
+- 结论：`projectEvents(events, base?)` 支持**增量投影**——以已存投影的 `lastSeq`/计数为基线，跳过 `seq <= base.lastSeq` 的事件并在其上累加；`refreshSessionProjection` 改为从已存水位 `control.events(sessionId, previous.lastSeq, …)` **只读尾部**。因此 `listRuntimeSessionInfos` 不再设上限，所有过期会话都会被刷新。
+- 验证：`test/runtime/read-model.test.ts` 新增 2 项（重叠尾部不重复计数、无新事件时保持基线）→ **7 pass**；`test/runtime` **91 pass / 8 skip / 0 fail**；typecheck 通过。
+- 风险与边界：若 DSH 对历史做了 surface 压缩（`surfaceOp: replace`），增量计数可能与全量不一致——列表只用于展示计数与标题，消息视图始终读事件日志，不受影响。
+- 证据：`packages/opencode/src/runtime/{read-model.ts,session-view.ts}`；`packages/opencode/test/runtime/read-model.test.ts`。
+- 状态：已定（阶段 8 自主确认，2026-12-14）。
+
 ---
 
 ## 待决策

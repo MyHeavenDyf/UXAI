@@ -16,9 +16,6 @@ import { getProjection, refreshSessionProjection } from "./read-model"
 import { RuntimeSessionMap } from "./session-map"
 import { getRuntime } from "./service"
 
-/** Sessions whose projection is rebuilt from the event log per list call. */
-const MAX_PROJECTION_REFRESH = 10
-
 type DshListItem = {
   sessionId?: string
   updatedAt?: number
@@ -80,7 +77,6 @@ export async function listRuntimeSessionInfos(options: { directory?: string; sea
   const list = await runtime.control.listSessions()
   const items = (list.items as unknown[]).map((entry) => asRecord(entry) as DshListItem)
   const projectIDs = new Map<string, ProjectID>()
-  let refreshed = 0
 
   const infos: Session.Info[] = []
   for (const item of items) {
@@ -93,8 +89,9 @@ export async function listRuntimeSessionInfos(options: { directory?: string; sea
 
     let projection = getProjection(mapping.dshSessionID)
     const updatedAt = typeof item.updatedAt === "number" ? item.updatedAt : 0
-    if ((!projection || projection.updatedAt < updatedAt) && refreshed < MAX_PROJECTION_REFRESH) {
-      refreshed += 1
+    // Every stale session is refreshed; the read is incremental (tail only),
+    // so there is no per-call cap any more (R-46④).
+    if (!projection || projection.updatedAt < updatedAt) {
       projection = await refreshSessionProjection(runtime.control, {
         dshSessionID: mapping.dshSessionID,
         octoSessionID: mapping.octoSessionID,

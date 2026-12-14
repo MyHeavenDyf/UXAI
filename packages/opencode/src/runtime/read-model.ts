@@ -46,17 +46,32 @@ function blocksToText(content: unknown): string {
     .join("\n")
 }
 
-/** Pure projection of a DSH event log into the counts and title the list view needs. */
-export function projectEvents(events: readonly unknown[]) {
-  let lastSeq = 0
-  let messageCount = 0
-  let toolCallCount = 0
-  let title: string | undefined
-  let updatedAt = 0
+/** Projection state a later, incremental read continues from. */
+export type ProjectionBase = {
+  lastSeq: number
+  messageCount: number
+  toolCallCount: number
+  title?: string
+  updatedAt: number
+}
+
+/**
+ * Pure projection of a DSH event log into the counts and title the list view
+ * needs. With `base` the projection is **incremental**: events at or below the
+ * base's `lastSeq` are skipped and counts continue from it, so a refresh only
+ * has to read the tail of the log (R-46④).
+ */
+export function projectEvents(events: readonly unknown[], base?: ProjectionBase) {
+  let lastSeq = base?.lastSeq ?? 0
+  let messageCount = base?.messageCount ?? 0
+  let toolCallCount = base?.toolCallCount ?? 0
+  let title = base?.title
+  let updatedAt = base?.updatedAt ?? 0
 
   for (const raw of events) {
     const event = raw as DshEvent
     const seq = typeof event.seq === "number" ? event.seq : 0
+    if (base && seq <= base.lastSeq) continue
     if (seq > lastSeq) lastSeq = seq
     if (typeof event.time === "number" && event.time > updatedAt) updatedAt = event.time
     const data = asRecord(event.data)
@@ -147,8 +162,11 @@ export async function refreshSessionProjection(
   control: ControlPlane,
   input: { dshSessionID: string; octoSessionID: string; directory: string; agent?: string; migrated: boolean; createdAt?: number },
 ): Promise<SessionProjection> {
-  const page = await control.events(input.dshSessionID, 0, 100_000)
-  const projected = projectEvents(page.events)
+  // Incremental: continue from the stored watermark instead of re-reading the
+  // whole log, so a list refresh can update every stale session cheaply.
+  const previous = getProjection(input.dshSessionID)
+  const page = await control.events(input.dshSessionID, previous?.lastSeq ?? 0, 100_000)
+  const projected = projectEvents(page.events, previous)
   let running = false
   try {
     const state = await control.state(input.dshSessionID)

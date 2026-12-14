@@ -57,7 +57,7 @@
 | R-45 | ~~长程任务的 step 尚未自动委派执行~~ | 中 | — | — | 多 Agent/长程任务 | **已关闭（阶段 7.13，2026-12-13，D-048）**：DSH 委派要求 live parent Agent，无法 turn 外发起；改为向 DSH 注册 10 个 `octo_plan_*` 工具，由模型 claim → `subagent` + `agent_preset` 委派 → complete/fail，claim 的 compare-and-set 与副作用 `force` 语义不变。集成断言工具已注册（`test/runtime` 83 pass / 0 fail）。**仍开放**：端到端模型真实委派验证（R-44） |
 
 
-| R-46 | **DSH 会话产品视图的剩余缺口**：① ~~工具 part~~ 已关闭（D-046）；② ~~分页~~ 已关闭（D-050：复用 `MessageV2.cursor` 语义 + `Link`/`X-Next-Cursor`）；③ ~~标准 prompt 路由~~ 已关闭（D-050：`promptRuntimeSession` 提交→等待→返回 assistant `{info, parts}`）；④ 列表每次最多刷新 10 个会话投影，其余标题回落；⑤ 多模态附件未内联（file part 降级为文本占位）；⑥ prompt 期间的实时增量仍走控制面 SSE，未映射到产品 `/event` 总线 | 低 | 会话读取/发送已走标准契约；剩余为体验与效率项 | 阶段 9 前：投影刷新改后台增量；附件内联；把 `agent/assistant-stream` 增量接到产品事件总线 | 产品接入 | 缓解中（D-046/D-050，2026-12-13） |
+| R-46 | **DSH 会话产品视图的剩余缺口**：① ~~工具 part~~ 已关闭（D-046）；② ~~分页~~ 已关闭（D-050：复用 `MessageV2.cursor` 语义 + `Link`/`X-Next-Cursor`）；③ ~~标准 prompt 路由~~ 已关闭（D-050：`promptRuntimeSession` 提交→等待→返回 assistant `{info, parts}`）；④ ~~列表投影刷新上限~~ 已关闭（D-056：增量投影，只读事件日志尾部）；⑤ 多模态附件未内联（file part 降级为文本占位）；⑥ prompt 期间的实时增量仍走控制面 SSE，未映射到产品 `/event` 总线 | 低 | 会话读取/发送已走标准契约；剩余为体验与效率项 | 阶段 9 前：投影刷新改后台增量；附件内联；把 `agent/assistant-stream` 增量接到产品事件总线 | 产品接入 | 缓解中（D-046/D-050，2026-12-13） |
 
 
 | R-47 | ~~Studio 与资产库对 DSH 会话的接入~~ | 低 | — | — | 产品接入 | **已关闭（2026-12-13）**：资产库 D-051（附件物化到 `.octo/<影子 id>/outputs` + 双后端 list 前置物化）；Studio 历史 D-052（图片附件合成 completed tool part 走既有 `materializeStudioSessionParts` 写入索引，双后端 history 前置同步；realpath 归一目录匹配）。验证：`test/runtime` 86 pass / 0 fail、`test/server` 12 fail（基线）、`test/studio` 213 pass / 3 fail（基线 216/3）。**遗留（非阻塞）**：仅图片进入历史；缩略图与宽高未填；非图片附件在 prompt 中仍降级为文本占位 |
