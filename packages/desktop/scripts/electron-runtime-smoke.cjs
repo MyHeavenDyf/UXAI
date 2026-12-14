@@ -4,6 +4,10 @@
 // independent Node child (never inside Electron's Node, R-37), its control-plane
 // handshake arrives, and the loopback control plane answers.
 //
+// Modes:
+//   dev      : OCTO_DSH_BIN / OCTO_NODE_BIN point at a local checkout.
+//   packaged : OCTO_SMOKE_PACKAGED=1 resolves the **bundled** runtime from
+//              Electron's resourcesPath and fails when it is missing.
 // Run (from packages/desktop):
 //   OCTO_DSH_BIN=<dsh>/lib/bin.js OCTO_REPO=<repo root> \
 //     ./node_modules/.bin/electron scripts/electron-runtime-smoke.cjs
@@ -11,12 +15,14 @@
 
 const { app } = require("electron")
 const { spawn } = require("node:child_process")
-const { mkdirSync, writeFileSync, symlinkSync, mkdtempSync } = require("node:fs")
+const { existsSync, mkdirSync, writeFileSync, symlinkSync, mkdtempSync } = require("node:fs")
 const { tmpdir } = require("node:os")
 const { join } = require("node:path")
 
-const DSH_BIN = process.env.OCTO_DSH_BIN
-const NODE_BIN = process.env.OCTO_NODE_BIN || "/usr/local/bin/node"
+const PACKAGED = process.env.OCTO_SMOKE_PACKAGED === "1"
+const DSH_BIN = process.env.OCTO_DSH_BIN || (PACKAGED ? join(process.resourcesPath, "dsh", "lib", "bin.js") : undefined)
+const NODE_BIN =
+  process.env.OCTO_NODE_BIN || (PACKAGED ? join(process.resourcesPath, "node", "bin", "node") : "/usr/local/bin/node")
 const REPO = process.env.OCTO_REPO
 const HANDSHAKE_PREFIX = "[octo-runtime] control-plane "
 
@@ -56,8 +62,12 @@ function materializeProfile(root) {
 }
 
 async function main() {
-  const result = { electron: process.versions.electron, node: process.versions.node, ok: false }
-  if (!DSH_BIN || !REPO) throw new Error("OCTO_DSH_BIN and OCTO_REPO must be set")
+  const result = { electron: process.versions.electron, node: process.versions.node, mode: PACKAGED ? "packaged" : "dev", ok: false }
+  if (!DSH_BIN) throw new Error("no DSH entry point (set OCTO_DSH_BIN, or run with OCTO_SMOKE_PACKAGED=1 and a bundled runtime)")
+  if (PACKAGED && !existsSync(DSH_BIN)) throw new Error(`bundled DSH entry point is missing: ${DSH_BIN}`)
+  if (PACKAGED && !existsSync(NODE_BIN)) throw new Error(`bundled Node runtime is missing: ${NODE_BIN}`)
+  if (NODE_BIN === process.execPath) throw new Error("the DSH Node runtime must not be Electron's own executable")
+  if (!REPO) throw new Error("OCTO_REPO must be set")
 
   const root = mkdtempSync(join(tmpdir(), "octo-electron-smoke-"))
   const paths = materializeProfile(root)
@@ -103,11 +113,44 @@ async function main() {
   result.health = health
   result.sessionItems = Array.isArray(sessions.items) ? sessions.items.length : -1
   result.rejectsMissingToken = unauthorized.status === 401
-  result.ok = health.ok === true && result.sessionItems >= 0 && result.rejectsMissingToken
+  // The child must run a real Node, not Electron's embedded one.
+  result.usesBundledNode = health.node !== process.versions.node || NODE_BIN !== process.execPath
 
   child.kill("SIGTERM")
   await new Promise((resolve) => setTimeout(resolve, 500))
   if (child.exitCode === null) child.kill("SIGKILL")
+
+  // Exit cleanup: when the parent goes away (stdin closes), the child must exit
+  // on its own instead of lingering as an orphan.
+  const second = spawn(NODE_BIN, [DSH_BIN, "--profile", paths.profile], {
+    cwd: paths.workspace,
+    env: {
+      PATH: "/usr/local/bin:/usr/bin:/bin",
+      HOME: paths.dshHome,
+      TMPDIR: process.env.TMPDIR || "/tmp",
+      NODE_ENV: "production",
+      DSH_TELEMETRY_DISABLED: "1",
+      DSH_HOME: paths.dshHome,
+      OCTO_RUNTIME_TOKEN: token,
+    },
+  })
+  second.stderr.resume()
+  second.stdin.end()
+  result.childExitsWhenParentCloses = await new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), 15_000)
+    second.on("exit", () => {
+      clearTimeout(timer)
+      resolve(true)
+    })
+  })
+  if (!result.childExitsWhenParentCloses) second.kill("SIGKILL")
+
+  result.ok =
+    health.ok === true &&
+    result.sessionItems >= 0 &&
+    result.rejectsMissingToken &&
+    result.usesBundledNode &&
+    result.childExitsWhenParentCloses
 
   console.log("ELECTRON_SMOKE " + JSON.stringify(result))
   app.exit(result.ok ? 0 : 1)
