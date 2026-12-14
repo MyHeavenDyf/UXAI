@@ -51,7 +51,7 @@ import { compressImageWithNotice, ImageCompressNotice } from "@/components/image
 import { closePrototypePanels } from "./utils/prototype-utils"
 import { createStore, produce } from "solid-js/store"
 import { useLocation, useNavigate, useParams } from "@solidjs/router"
-import { bindAgentSession, bridgedSession, sessionOfKey, takeAgentSessionIntent } from "../../utils/agent-session-bridge"
+import { bindAgentSession, bridgedSession, deleteNoticeOf, sessionOfKey, takeAgentSessionIntent } from "../../utils/agent-session-bridge"
 import { useGlobalSync } from "@/context/global-sync"
 import { dropSessionCaches } from "@/context/global-sync/session-cache"
 import { useGlobalSDK } from "@/context/global-sdk"
@@ -250,6 +250,11 @@ function MakeContent() {
     // 切换会话时右侧标签会先被重置，稍后再打开
     setTimeout(() => {
       if (params.id !== sid) return
+      // 带工作区的预览页（如设计系统编辑页）：用内嵌页容器打开，工作区放在会话工作目录下（见 result-viewer 的 embedded 标签）
+      if (preview.workspace) {
+        tabStore.openTab({ id: `bridge-preview-${sid}`, title: preview.title, type: "html", subtype: `embedded:${preview.workspace}`, content: "", filePath: preview.url, createdAt: new Date(), ...(preview.pinned ? { pinned: true } : {}) } as OutputCard)
+        return
+      }
       void handleOpenResult({ id: `bridge-preview-${sid}`, title: preview.title, type: "link", content: preview.url, createdAt: new Date(), ...(preview.pinned ? { pinned: true } : {}) } as OutputCard)
     }, 400)
   }))
@@ -662,7 +667,7 @@ function MakeContent() {
   function handleDeleteSession() {
     const id = params.id
     if (!id) return
-    dialog.show(() => <DialogDeleteSession name={sessionTitle(sessionInfoMirror()?.title) ?? language.t("command.session.new")} onDelete={() => deleteSession(id)} />)
+    dialog.show(() => <DialogDeleteSession name={sessionTitle(sessionInfoMirror()?.title) ?? language.t("command.session.new")} notice={deleteNoticeOf(id)} onDelete={() => deleteSession(id)} />)
   }
 
   // ── 会话区三点菜单（与左侧栏 session 右键菜单一致）──

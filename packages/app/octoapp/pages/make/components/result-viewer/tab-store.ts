@@ -49,6 +49,11 @@ export function createTabStore(options?: TabStoreOptions) {
         s[idx].lastActivatedAt = Date.now()
         // 只会从可关闭变成固定，不会反过来（旧存档里没有 pinned 的标签，重新打开时补上）
         if (card.pinned) s[idx].pinned = true
+        // 内嵌页标签（会话预览页）：存档恢复的旧标签可能没有 subtype，重新打开时补上
+        if (card.subtype?.startsWith("embedded:")) {
+          s[idx].subtype = card.subtype
+          s[idx].filePath = card.filePath
+        }
         return
       }
       s.push({

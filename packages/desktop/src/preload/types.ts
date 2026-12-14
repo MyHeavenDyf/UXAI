@@ -252,13 +252,22 @@ export type ElectronAPI = {
   onLoginExpiring: (cb: (data: { message: string }) => void) => () => void
   stopTokenExpirationCheck: () => void
   checkAuthReady: () => Promise<AuthStartupState>
-  /** 内嵌网页的本机工作区：按命名空间 / 键读写 <配置目录>/workspaces/<ns>/<key>/（files 为 相对路径 → base64） */
+  /**
+   * 内嵌网页的本机工作区：按命名空间 / 键读写 <配置目录>/workspaces/<ns>/<key>/（files 为 相对路径 → base64）；
+   * 带 root（宿主指定的目录，如会话工作目录）时读写 <root>/<ns>-<key>/
+   */
   workspace: (req: {
-    op: "read" | "stat" | "write" | "remove"
+    op: "read" | "stat" | "write" | "remove" | "serve"
     ns: string
     key: string
     files?: Record<string, string>
     meta?: unknown
+    /** write：files/ 以外的文件 */
+    assets?: Record<string, string>
+    root?: string
+    /** serve：工作区目录里的服务脚本（engine/*.mjs）和参数；只给带 root 的工作区 */
+    entry?: string
+    args?: string[]
   }) => Promise<unknown>
   /** 结果页外部动作（<配置目录>/result-actions.json） */
   resultActions: () => Promise<

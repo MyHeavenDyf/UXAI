@@ -1,6 +1,7 @@
 import type { Session } from "@opencode-ai/sdk/v2/client"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { DialogDeleteSession } from "@/components/dialog-delete-session"
+import { deleteNoticeOf } from "../utils/agent-session-bridge"
 import { showToast } from "@opencode-ai/ui/toast"
 import { batch, createEffect, createMemo, createResource, createSignal, on, onCleanup, onMount, Show, type JSX } from "solid-js"
 import { createStore, produce, reconcile } from "solid-js/store"
@@ -1127,6 +1128,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
     dialog.show(() => (
       <DialogDeleteSession
         name={sessionTitle(session.title) ?? language.t("command.session.new")}
+        notice={deleteNoticeOf(session.id)}
         kind={props.studioLayout ? session.studio_mode === "board" ? "画布" : "对话" : undefined}
         onDelete={() => deleteSession(session)}
       />

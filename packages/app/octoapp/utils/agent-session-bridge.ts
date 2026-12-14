@@ -14,7 +14,16 @@ export type AgentSessionIntent = {
   /** 打开会话后预填的提示（可选） */
   prompt?: string
   /** 进入会话时在右侧打开的网页标签（可选，如内嵌页对应的预览页） */
-  preview?: { url: string; title: string; /** true：这个预览标签不能关闭 */ pinned?: boolean }
+  preview?: {
+    url: string
+    title: string
+    /** true：这个预览标签不能关闭 */
+    pinned?: boolean
+    /** 网页可以读写的本机工作区命名空间：有它时右侧用内嵌页容器打开（身份握手、octo:workspace），工作区放在会话工作目录下的 <命名空间>-<键>/ */
+    workspace?: string
+  }
+  /** 删除这个会话时确认框里加的提醒（可选） */
+  deleteNotice?: string
   /** 会话里的规范下拉固定显示这个 Skill 并置灰，不能切换（可选；只影响显示，消息仍按 skill 字段加载） */
   lockedSkill?: string
   /** 附在每条消息 metadata 上的信息 */
@@ -57,3 +66,5 @@ export function bindAgentSession(intent: AgentSessionIntent, sid: string) {
   localStorage.setItem(bySession(sid), JSON.stringify(intent))
   localStorage.setItem(byKey(intent.key), sid)
 }
+/** 删除会话时的额外提醒（会话由内嵌页打开且意图里带了 deleteNotice 时） */
+export const deleteNoticeOf = (sid: string | undefined) => bridgedSession(sid)?.deleteNotice

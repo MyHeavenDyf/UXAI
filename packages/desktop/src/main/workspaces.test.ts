@@ -38,4 +38,33 @@ describe("内嵌网页的本机工作区", () => {
     expect(() => ws.write("ds", "a", { files: {} })).toThrow()
     expect(() => handleWorkspaceRequest({ op: "nope" as never, ns: "ds", key: "a" }, ws)).toThrow()
   })
+
+  test("宿主指定根目录（会话工作目录）：放在 <root>/<ns>-<key>/；根目录要是已存在的绝对路径", () => {
+    const root = mkdtempSync(join(tmpdir(), "octo-session-"))
+    const w = handleWorkspaceRequest({ op: "write", ns: "ds-draft", key: "gts", root, files: { "system.json": b64("{}") }, meta: { baseRelease: "r2" } }) as { hash: string }
+    expect(existsSync(join(root, "ds-draft-gts", "files", "system.json"))).toBe(true)
+    expect(handleWorkspaceRequest({ op: "stat", ns: "ds-draft", key: "gts", root })).toEqual({ hash: w.hash, meta: { baseRelease: "r2" }, files: 1 })
+    expect(() => handleWorkspaceRequest({ op: "stat", ns: "ds-draft", key: "gts", root: "relative/dir" })).toThrow()
+    expect(() => handleWorkspaceRequest({ op: "stat", ns: "ds-draft", key: "gts", root: join(root, "missing") })).toThrow()
+    handleWorkspaceRequest({ op: "remove", ns: "ds-draft", key: "gts", root })
+    expect(existsSync(join(root, "ds-draft-gts"))).toBe(false)
+  })
+})
+
+describe("工作区里的本机服务", () => {
+  test("assets 写在 files/ 以外；serve 运行 engine/*.mjs 拿到地址；同一目录复用一个进程；没有 root 不行", async () => {
+    const root = mkdtempSync(join(tmpdir(), "octo-serve-"))
+    const script = `import http from "node:http"; const s = http.createServer((q, r) => r.end(JSON.stringify({ args: process.argv.slice(2) }))); s.listen(0, "127.0.0.1", () => console.log(JSON.stringify({ port: s.address().port })))`
+    handleWorkspaceRequest({ op: "write", ns: "ds-draft", key: "gts", root, files: { "system.json": b64("{}") }, assets: { "engine/x.mjs": b64(script), "edit.html": b64("<p>") } })
+    expect(existsSync(join(root, "ds-draft-gts", "edit.html"))).toBe(true)
+    expect(() => handleWorkspaceRequest({ op: "write", ns: "ds-draft", key: "gts", root, files: { "system.json": b64("{}") }, assets: { "files/a": b64("1") } })).toThrow()
+    const a = (await handleWorkspaceRequest({ op: "serve", ns: "ds-draft", key: "gts", root, entry: "engine/x.mjs", args: ["serve"] })) as { url: string }
+    expect(a.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
+    expect(((await (await fetch(a.url)).json()) as { args: string[] }).args.slice(0, 2)).toEqual(["serve", "--dir"])
+    const b = (await handleWorkspaceRequest({ op: "serve", ns: "ds-draft", key: "gts", root, entry: "engine/x.mjs", args: ["serve"] })) as { url: string }
+    expect(b.url).toBe(a.url)
+    expect(() => handleWorkspaceRequest({ op: "serve", ns: "ds-draft", key: "gts", root, entry: "../x.mjs", args: [] })).toThrow()
+    expect(() => handleWorkspaceRequest({ op: "serve", ns: "design-system", key: "gts", entry: "engine/x.mjs", args: [] })).toThrow()
+    handleWorkspaceRequest({ op: "remove", ns: "ds-draft", key: "gts", root })
+  })
 })

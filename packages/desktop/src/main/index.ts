@@ -67,6 +67,7 @@ import {
 // jk-j60099994-replace-with-60062650-desktop-main-index-3-end
 import { registerIpcHandlers, sendDeepLinks, sendMenuCommand, sendSqliteMigrationProgress } from "./ipc"
 import { startRemoteSkillSync } from "./remote-skills"
+import { stopAllServes } from "./workspaces"
 import { parseSharedSessionLink } from "./shared-session"
 import * as FastuiDevServer from "./fastui-devserver"
 import * as FastuiExport from "./fastui-export"
@@ -255,6 +256,7 @@ function setupApp() {
     // fastui dev server 由主进程持有,退出时统一清理(SPEC-DES-004 §3.8)——
     // 没有数量上限,不清理的话设计师做几个页面就会留下一堆常驻 webpack,每个吃数百 MB
     FastuiDevServer.stopAll()
+    stopAllServes() // 内嵌网页工作区的本机服务（如设计系统编辑引擎）
     void killSidecar()
   })
 

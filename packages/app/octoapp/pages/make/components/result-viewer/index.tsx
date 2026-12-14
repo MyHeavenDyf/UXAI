@@ -26,6 +26,7 @@ import { PrototypePropertyEditor } from "./prototype-property-editor"
 import type { StrategyFormData } from "../../utils/strategy-form-scanner"
 import { annotateElementsWithIds } from "../../utils/srcdoc-builder"
 import { DesignFilesPanel } from "../design-files"
+import { EmbeddedPage } from "../../../../components/embedded-page"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useWorkspaceKind } from "@/hooks/use-workspace-kind"
 import { artifactFileToOutputCard, type ArtifactFile, getArtifactRelativePath, pathToLocalUrl } from "../../utils/artifact-file-api"
@@ -752,6 +753,9 @@ const applyInspectOverrides = async (tabId: string, overrides: Array<{ elementId
               const htmlMode = createMemo(() => getHtmlMode(tabId))
               const showFocusToggle = tabType !== "design-plan"
               const isActive = () => tab.id === props.activeId
+              // 内嵌页标签（subtype embedded:<工作区命名空间>，内嵌页打开的会话的预览页，如设计系统编辑页）：
+              // 用内嵌页容器打开（身份握手、octo:workspace），工作区放在会话工作目录下；不显示原型工具栏
+              const embeddedWorkspace = tabType === "html" && tab.subtype?.startsWith("embedded:") ? tab.subtype.slice("embedded:".length) : undefined
               // tab 被关闭时(<For> 移除该项),清理 per-tab 句柄 Map,避免持有已销毁 iframe 的引用
               onCleanup(() => {
                 delete observedUrlsGetters[tabId]
@@ -764,7 +768,7 @@ const applyInspectOverrides = async (tabId: string, overrides: Array<{ elementId
                   class="flex flex-col flex-1 min-w-0 overflow-hidden"
                   style={{ display: isActive() ? "flex" : "none" }}
                 >
-                <Show when={tabType !== "design-plan"}>
+                <Show when={tabType !== "design-plan" && embeddedWorkspace === undefined}>
 <ActionBar
                     tab={tab}
                     mode={canToggle ? htmlMode() : undefined}
@@ -833,6 +837,9 @@ archiving={featureMutex.state.archiving}
                     </Match>
                     <Match when={tabType === "json"}>
                       <JsonRenderer content={tab.content} />
+                    </Match>
+<Match when={embeddedWorkspace !== undefined}>
+                      <EmbeddedPage url={tab.filePath ?? ""} title={tab.title} workspace={embeddedWorkspace || undefined} workspaceRoot={props.sdkDirectory} />
                     </Match>
 <Match when={tabType === "html"}>
 <Show when={mountedHtmlTabIds().has(tabId)} fallback={<div class="flex-1 min-h-0" />}>
