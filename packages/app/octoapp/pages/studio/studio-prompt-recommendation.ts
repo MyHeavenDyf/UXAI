@@ -152,7 +152,10 @@ export function createPromptRecommendation(input: {
         () => true,
         (error) => isStudioSnapshotCancelled(error) ? undefined : false,
       )
-      if (loaded === undefined) return
+      if (loaded === undefined) {
+        if (synchronized.get(target) === operation) synchronized.delete(target)
+        return
+      }
       if (disposed || operation.visit !== visit() || synchronized.get(target) !== operation ||
         messageVersion(current()?.state?.recommendation) !== operation.version) return
       const latest = current()?.state?.recommendation

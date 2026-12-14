@@ -1,8 +1,16 @@
 import { describe, expect, test } from "bun:test"
 import type { Message, Part } from "@opencode-ai/sdk/v2/client"
 import { getDefaultDimensions, getModelResolutionKey, isStudioGenerationStatusRegression, studioResultCardStatus, isPromptExpansionGeneration, studioRegenerationExtra } from "./studio-shared"
-import { buildStudioConversationContext, buildStudioTurns, parseToolMedia } from "./turns"
+import { buildStudioConversationContext, buildStudioTurns, parseToolMedia, parseToolImages, parseToolVideos } from "./turns"
 import type { StudioGenerationResult } from "./types"
+
+test("keeps imported local originals in legacy image and video outputs", () => {
+  const image = "/Users/new/sessions/.octo/ses_new/outputs/图 #1.png"
+  const video = "C:\\Users\\new\\sessions\\.octo\\ses_new\\outputs\\result.mp4"
+  expect(parseToolImages(JSON.stringify({ images: [image] }))).toEqual([image])
+  expect(parseToolVideos(JSON.stringify({ videos: [video] }))).toEqual([video])
+  expect(parseToolMedia(JSON.stringify({ media: [{ id: "image", kind: "image", url: image }] }))[0].url).toBe(image)
+})
 
 describe("Studio generation status merging", () => {
   test("rejects active states after a terminal state", () => {

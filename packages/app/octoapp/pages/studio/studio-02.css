@@ -229,6 +229,10 @@
   background: transparent;
 }
 
+.studio-composer-toolbar-more-audio .studio-composer-toolbar-more-item-icon {
+  margin-right: 2px;
+}
+
 .studio-composer-toolbar-more-audio .studio-composer-audio-track {
   margin-left: auto;
 }

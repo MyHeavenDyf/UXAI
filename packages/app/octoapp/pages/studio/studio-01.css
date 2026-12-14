@@ -848,6 +848,19 @@
   overflow: hidden;
 }
 
+.studio-composer-toolbar-items.voice-active > *:not(.studio-composer-voice-wave) {
+  display: none;
+}
+
+.studio-composer-voice-wave {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
 .studio-composer-tool-btn,
 .studio-composer-icon-tool {
   height: 32px;

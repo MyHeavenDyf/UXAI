@@ -97,6 +97,7 @@ const table = sqliteTable("session", {
 - Avoid mocks as much as possible
 - Test actual implementation, do not duplicate logic into tests
 - Tests cannot run from repo root (guard: `do-not-run-tests-from-root`); run from package dirs like `packages/opencode`.
+- Run tests with the repo-pinned bun version from `packageManager` in package.json (currently `bun@1.3.13`): `bunx --bun bun@1.3.13 test ...`. Newer bun (1.4+) reports false `Export named 'jsxDEV' not found` errors in packages/app tests whose import chains include .tsx files.
 
 ## Type Checking
 

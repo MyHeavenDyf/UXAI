@@ -46,17 +46,17 @@ export function useSessionGroups(dir: () => string | undefined, namespace: strin
   const moveSessionToGroup = async (sessionId: string, groupId: string, position?: number) => {
     const d = dir()
     if (!d) return
-    setMapping(produce((draft) => { draft[sessionId] = { groupId, position: position ?? 0 } }))
     const client = globalSDK.createClient({ directory: d })
-    await client.sessionGroup.mapSession({ sessionId, groupId, position })
+    await client.sessionGroup.mapSession({ sessionId, groupId, position }, { throwOnError: true })
+    setMapping(produce((draft) => { draft[sessionId] = { groupId, position: position ?? 0 } }))
   }
 
   const removeSessionFromGroup = async (sessionId: string) => {
     const d = dir()
     if (!d) return
-    setMapping(produce((draft) => { delete draft[sessionId] }))
     const client = globalSDK.createClient({ directory: d })
-    await client.sessionGroup.unmapSession({ sessionID: sessionId })
+    await client.sessionGroup.unmapSession({ sessionID: sessionId }, { throwOnError: true })
+    setMapping(produce((draft) => { delete draft[sessionId] }))
   }
 
   const clearGroup = (groupId: string) => {

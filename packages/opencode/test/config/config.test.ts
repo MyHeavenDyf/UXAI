@@ -106,8 +106,8 @@ async function check(map: (dir: string) => string) {
   if (process.platform !== "win32") return
   await using globalTmp = await tmpdir()
   await using tmp = await tmpdir({ git: true, config: { snapshot: true } })
-  const prev = Global.Path.config
-  ;(Global.Path as { config: string }).config = globalTmp.path
+  const prev = { config: Global.Path.config, octoConfig: Global.Path.octoConfig }
+  Object.assign(Global.Path, { config: globalTmp.path, octoConfig: globalTmp.path })
   await clear()
   try {
     await writeConfig(globalTmp.path, {
@@ -125,7 +125,7 @@ async function check(map: (dir: string) => string) {
     })
   } finally {
     await InstanceRuntime.disposeAllInstances()
-    ;(Global.Path as { config: string }).config = prev
+    Object.assign(Global.Path, prev)
     await clear()
   }
 }
@@ -213,8 +213,8 @@ test("updates global config and omits empty shell key in json", async () => {
     },
   })
 
-  const prev = Global.Path.config
-  ;(Global.Path as { config: string }).config = tmp.path
+  const prev = { config: Global.Path.config, octoConfig: Global.Path.octoConfig }
+  Object.assign(Global.Path, { config: tmp.path, octoConfig: tmp.path })
   await clear(true)
 
   try {
@@ -223,7 +223,7 @@ test("updates global config and omits empty shell key in json", async () => {
     const writtenConfig = await Filesystem.readJson<{ shell?: string }>(path.join(tmp.path, "opencode.json"))
     expect("shell" in writtenConfig).toBe(false)
   } finally {
-    ;(Global.Path as { config: string }).config = prev
+    Object.assign(Global.Path, prev)
     await clear(true)
   }
 })
@@ -323,8 +323,8 @@ test("updates global config and omits empty shell key in jsonc", async () => {
     },
   })
 
-  const prev = Global.Path.config
-  ;(Global.Path as { config: string }).config = tmp.path
+  const prev = { config: Global.Path.config, octoConfig: Global.Path.octoConfig }
+  Object.assign(Global.Path, { config: tmp.path, octoConfig: tmp.path })
   await clear(true)
 
   try {
@@ -337,7 +337,7 @@ test("updates global config and omits empty shell key in jsonc", async () => {
     expect(parsed.shell).toBeUndefined()
     expect(parsed.model).toBe("test/model")
   } finally {
-    ;(Global.Path as { config: string }).config = prev
+    Object.assign(Global.Path, prev)
     await clear(true)
   }
 })
@@ -2648,4 +2648,43 @@ test("parseManagedPlist handles empty config", async () => {
     "test:mobileconfig",
   )
   expect(config.$schema).toBe("https://opencode.ai/config.json")
+})
+
+test("updateGlobal writes to the octo dir and never touches the legacy opencode config", async () => {
+  await using legacy = await tmpdir({
+    init: async (dir) => {
+      await writeConfig(dir, {
+        $schema: "https://opencode.ai/config.json",
+        model: "legacy/model",
+      })
+    },
+  })
+  await using octo = await tmpdir()
+
+  const prev = { config: Global.Path.config, octoConfig: Global.Path.octoConfig }
+  Object.assign(Global.Path, { config: legacy.path, octoConfig: octo.path })
+  await clear(true)
+
+  try {
+    const source = path.join(legacy.path, "opencode.json")
+    const before = await Filesystem.readText(source)
+
+    await saveGlobal({ model: "octo/model" })
+
+    // 写入只落在 octo 目录
+    const written = await Filesystem.readJson<{ model?: string }>(path.join(octo.path, "octo.json"))
+    expect(written.model).toBe("octo/model")
+
+    // legacy opencode 目录零写入(字节级不变),上游 opencode 不受影响
+    expect(await Filesystem.readText(source)).toBe(before)
+
+    // 生效配置:octo 覆盖 legacy(读取仍兼容旧目录)
+    const cfg = await Effect.runPromise(
+      Config.Service.use((svc) => svc.getGlobal()).pipe(Effect.scoped, Effect.provide(layer)),
+    )
+    expect(cfg.model).toBe("octo/model")
+  } finally {
+    Object.assign(Global.Path, prev)
+    await clear(true)
+  }
 })

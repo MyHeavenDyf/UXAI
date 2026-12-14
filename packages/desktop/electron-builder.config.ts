@@ -104,6 +104,9 @@ const getBase = (): Configuration => ({
     entitlements: "resources/entitlements.plist",
     entitlementsInherit: "resources/entitlements.plist",
     notarize: true,
+    extendInfo: {
+      NSMicrophoneUsageDescription: "听写功能需要访问您的麦克风",
+    },
     target: ["dmg", "zip"],
   },
   dmg: {

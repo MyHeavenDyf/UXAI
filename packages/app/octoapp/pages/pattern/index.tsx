@@ -95,7 +95,7 @@ function PatternContent() {
   const activeModelKey = createMemo(() => {
     const m = currentModel()
     if (!m) return null
-    return { providerID: m.provider.id, modelID: m.id }
+    return { providerID: m.provider.id, modelID: m.id, variant: local.model.variant.current() }
   })
 
   const [sessionInfo, { refetch: refetchSession, mutate: mutateSession }] = createResource(
@@ -279,6 +279,15 @@ function PatternContent() {
       }
     }
     return result.sort((a, b) => (a.time?.created ?? 0) - (b.time?.created ?? 0))
+  })
+
+  createEffect(() => {
+    const id = params.id
+    if (!id || !sessionSynced()) return
+    // Workflow messages can live in child sessions; restore their selection to the root session.
+    const message = userMessages().findLast((message): message is UserMessage => message.role === "user" && !!message.model)
+    if (!message) return
+    syncSessionModel(local, { ...message, sessionID: id, agent: AGENT_NAME })
   })
 
   const [sessionErrors, setSessionErrors] = createSignal<Record<string, ProtoError>>({})
@@ -673,6 +682,7 @@ function PatternContent() {
         const session = result.data as Session | undefined
         if (!session) return
         tracker.interaction({ module: "prototype", name: "new-session" })
+        local.session.promote(dir, session.id)
         navigate(`/pattern/${session.id}`)
         sid = session.id
       }
@@ -1204,13 +1214,8 @@ function PatternContent() {
     onSelectDesignSystem: setSelectedDesignSystem,
     designSystemLocked: hasContent(),
     model: local.model,
-    onModelClose: (cause: string) => {
-      if (cause === "select") {
-        const m = currentModel()
-        if (m) {
-          tracker.interaction({ module: "prototype", name: "select-model", extend: JSON.stringify({ modelId: m.id, provider: m.provider.id }) })
-        }
-      }
+    onModelSelect: (model: { modelId: string; providerId: string }) => {
+      tracker.interaction({ module: "prototype", name: "select-model", extend: JSON.stringify({ modelId: model.modelId, provider: model.providerId }) })
     },
     rows:undefined
   })

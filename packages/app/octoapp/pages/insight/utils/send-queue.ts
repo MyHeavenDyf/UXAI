@@ -34,6 +34,7 @@ export interface QueuedSend {
   directory?: string
   /** SPEC-INS-027:入队时用户选中的模型;缺则服务端按 agent 默认 */
   model?: { modelID: string; providerID: string }
+  variant?: string
   /** SPEC-INS-027:入队时的 MCP chip 选择态(此前在 flush 时读当前输入框态,后台发送没有输入框,改为入队即固化) */
   chip?: { selection: McpSelection }
   /**

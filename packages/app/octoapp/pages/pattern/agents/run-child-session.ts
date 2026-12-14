@@ -1,4 +1,5 @@
 import type { Session } from "@opencode-ai/sdk/v2/client"
+import { getModelRequest } from "@/context/model-variant"
 import { createRoot, createEffect } from "solid-js"
 import { showToast } from "@opencode-ai/ui/toast"
 import { getResultFromMessages, extractJson } from '../utils/json-parser'
@@ -16,7 +17,7 @@ export type RunChildSessionInput = {
   directory: string
   parentSessionID: string
   extra?: Record<string, unknown>
-  modelKey: { providerID: string; modelID: string } | undefined
+  modelKey: { providerID: string; modelID: string; variant?: string } | undefined
   onSessionCreated?: (childSessionID: string) => void
   schema?: Record<string, unknown>
   fileParts?: { type: "file"; mime: string; filename: string; url: string }[]
@@ -95,7 +96,7 @@ async function processAgentResult(params: {
   agent: string
   isRoot?: boolean
   extra?: Record<string, unknown>
-  modelKey: { providerID: string; modelID: string } | undefined
+  modelKey: { providerID: string; modelID: string; variant?: string } | undefined
   fileParts?: { type: "file"; mime: string; filename: string; url: string }[]
   onSessionCreated?: (childSessionID: string) => void
   promptText: string
@@ -115,7 +116,7 @@ async function processAgentResult(params: {
   await client.session.promptAsync({
     extra,
     agent,
-    model: modelKey,
+    ...getModelRequest(modelKey),
     sessionID: childSessionID,
     parts: [{ type: "text", text: promptText }, ...(fileParts ?? [])],
   })

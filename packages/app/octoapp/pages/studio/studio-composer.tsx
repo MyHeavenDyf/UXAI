@@ -1,6 +1,5 @@
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, type JSX, type Resource } from "solid-js"
 import IconHost from "@/pages/_shell/icons/IconHost.svg"
-import emptyPng from "../insight/icons/empty.png"
 import audioNewPng from "./audio_new.png"
 import questionmarkCirclePng from "./questionmark_circle.png"
 import audioSpeakerPng from "./audio_speaker.png"
@@ -9,6 +8,7 @@ import { tracker } from "@/utils/tracker"
 import { STUDIO_ASPECT_RATIOS, STUDIO_CAPABILITIES, STUDIO_STYLE_MODELS, capabilityLabel, isSeedreamStyleModel, styleModelLabel } from "./data"
 import { getDefaultDimensions, getStudioImageAreaLimits, getStudioImageDimensionRange, isStudioCustomSizeValid, STUDIO_VIDEO_ASPECT_RATIOS, STUDIO_VIDEO_INPUT_MODES, STUDIO_VIDEO_MODES, SUPPORTED_STUDIO_CAPABILITIES, workspaceModeForCapability, type StudioVideoDuration, type StudioVideoFrameSlot, type StudioVideoInputMode, type StudioVideoMode, type StudioVideoQualityMode } from "./studio-shared"
 import { MaterialMenu, type MaterialWordBook } from "./MaterialMenu"
+import { appendTagToPrompt, removeTagFromPrompt } from "./material-tags"
 import { StudioStyleTemplateMenu, type StudioStyleTemplateListInput, type StudioStyleTemplateListItem, type StudioStyleTemplateListResult } from "./studio-style-template-menu"
 import {
   STUDIO_STYLE_TEMPLATE_DESCRIPTION_FIELDS,
@@ -19,9 +19,11 @@ import {
 import { ScrollView } from "@opencode-ai/ui/scroll-view"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { showFloatingNotice } from "@/components/floating-notice"
+import { createVoiceInput, VoiceInputButton, VoiceWave } from "../make/components/voice-input"
 import type { StudioAsset, StudioAspectRatio, StudioCapability, StudioGenerationStatus } from "./types"
 import { composerText, composerHTML, createRecommendationInput, stripComposerMentions } from "./studio-recommendation-input"
 import { StudioVideoRiskContent } from "./studio-video-risk-dialog"
+import { StudioReferenceImages, StudioImageSettingsLabel, StudioMentionMenu } from "./studio-composer-parts"
 
 const STUDIO_VIDEO_GUIDE_URL = "https://www.volcengine.com/docs/82379/2222480?lang=zh"
 const STUDIO_IMAGE_DRAG_TYPE = "application/x-octo-studio-image"
@@ -56,6 +58,7 @@ export function StudioIntro(): JSX.Element {
 }
 
 export function StudioComposer(props: {
+  entryMode?: "conversation" | "board"
   prompt: string
   capability: StudioCapability
   canGenerateVideo: boolean
@@ -136,6 +139,8 @@ export function StudioComposer(props: {
   onSwapVideoFrames: () => void
   onToolClick?: () => void
   inputApi?: StudioComposerInputApi
+  /** 当前 session 标识(路由 id):变化即切换会话,自动停止进行中的语音听写 */
+  sessionKey?: string
 }): JSX.Element {
   const platform = usePlatform()
   let inputRef!: HTMLDivElement
@@ -143,18 +148,14 @@ export function StudioComposer(props: {
   let recipeMainRef!: HTMLSpanElement
   let recipeExtraRef!: HTMLSpanElement
   let pointerDownOpenMenu: typeof props.openMenu = null
-  let referenceHoverFrame: number | undefined
   let dragDepth = 0
   let atTriggeredByTyping = false
   let pointerDownAtMenuOpen = false
   let activeMentionField: StudioComposerInputField = "prompt"
   const [composing, setComposing] = createSignal(false)
   const [dragActive, setDragActive] = createSignal(false)
-  const [referenceExpanded, setReferenceExpanded] = createSignal(false)
-  const [referenceHoverReady, setReferenceHoverReady] = createSignal(false)
   const [refPreview, setRefPreview] = createSignal<{ src: string; name: string; left: number; top: number } | null>(null)
   const referenceAssets = createMemo(() => props.assets.slice(0, props.maxReferenceImages))
-  const referenceAsset = createMemo(() => referenceAssets()[0])
   const isImageGeneration = createMemo(() => props.capability === "image.generate")
   const isVideoGeneration = createMemo(() => props.capability === "video.generate")
   const isVideoFirstLastFrame = createMemo(() => isVideoGeneration() && props.videoInputMode === "first-last-frame")
@@ -166,7 +167,7 @@ export function StudioComposer(props: {
   const isRecipeTemplate = createMemo(() => isImageGeneration() && props.selectedStyleTemplate?.template_type === "preset_recipe")
   const selectedExtractStyleTemplate = createMemo(() => props.selectedStyleTemplate?.template_type === "extract_style" ? props.selectedStyleTemplate : undefined)
   const isTemplatePromptDisabled = createMemo(() => isImageGeneration() && props.selectedStyleTemplate?.prompt_setting === "not_supported")
-  const showMentionEntry = createMemo(() => !props.recommendationEnabled && isImageGeneration() && isSeedreamModel())
+  const showMentionEntry = createMemo(() => props.entryMode !== "board" && !props.recommendationEnabled && isImageGeneration() && isSeedreamModel())
   const mentionUnavailableReason = createMemo(() => {
     if (props.recommendationEnabled) return "AI推荐模式暂不支持 @ 引用"
     if (props.selectedStyleTemplate?.prompt_setting === "not_supported") return "该风格模板不支持输入提示词，无法添加 @ 引用"
@@ -186,25 +187,8 @@ export function StudioComposer(props: {
     props.onStyleTemplateEditorOpen(!props.styleTemplateEditorOpen)
   }
   onCleanup(() => {
-    if (referenceHoverFrame !== undefined) cancelAnimationFrame(referenceHoverFrame)
     recommendationInput?.dispose()
   })
-  createEffect((previousReferenceCount = 0) => {
-    const referenceCount = referenceAssets().length
-    if (!referenceCount) {
-      setReferenceExpanded(false)
-      setReferenceHoverReady(false)
-      return referenceCount
-    }
-    if (previousReferenceCount) return referenceCount
-    setReferenceExpanded(false)
-    setReferenceHoverReady(false)
-    referenceHoverFrame = requestAnimationFrame(() => {
-      referenceHoverFrame = undefined
-      setReferenceHoverReady(true)
-    })
-    return referenceCount
-  }, 0)
   const resizeInput = () => {
     if (!inputRef) return
     inputRef.style.height = "auto"
@@ -221,6 +205,30 @@ export function StudioComposer(props: {
       : isRecipeTemplate()
         ? ["recipeMain", "recipeExtra"]
         : ["prompt"]
+  const voiceField = (): StudioComposerInputField | undefined => {
+    if (isTemplatePromptDisabled() || isEditingCapability()) return undefined
+    if (isRecipeTemplate() && !props.recommendationEnabled) return activeMentionField === "recipeExtra" ? "recipeExtra" : "recipeMain"
+    return "prompt"
+  }
+  const voice = createVoiceInput({
+    getTarget: () => {
+      const field = voiceField()
+      const element = field ? inputElement(field) : undefined
+      if (!field || !element) return undefined
+      return {
+        insertText: (text: string) => {
+          element.focus()
+          document.execCommand("insertText", false, text)
+          syncInputField(field)
+        },
+        focus: () => element.focus(),
+      }
+    },
+    disabled: () => voiceField() === undefined,
+  })
+  createEffect(on(() => props.sessionKey, () => {
+    voice.stop()
+  }))
   const serializeMentionText = (element?: HTMLElement) => {
     if (!element) return ""
     let result = ""
@@ -389,67 +397,6 @@ export function StudioComposer(props: {
     if (event.key === "@" && !isImeComposing(event) && canInsertMention()) openMentionMenu(true)
     props.onKeyDown(event)
   }
-  const [lastValidCustomLabel, setLastValidCustomLabel] = createSignal("")
-  createEffect(on(() => props.styleModel, () => setLastValidCustomLabel("")))
-  // 弹框打开时锁定 toolbar 自定义尺寸显示值，比例和张数实时同步
-  const [committedCustomW, setCommittedCustomW] = createSignal(props.customWidth)
-  const [committedCustomH, setCommittedCustomH] = createSignal(props.customHeight)
-  const [committedIsCustom, setCommittedIsCustom] = createSignal(props.isCustom)
-  const settingsOpen = createMemo(() => props.openMenu === "settings")
-  createEffect(() => {
-    if (!settingsOpen()) {
-      // 弹框关闭，同步最新自定义尺寸到 toolbar
-      setCommittedCustomW(props.customWidth)
-      setCommittedCustomH(props.customHeight)
-      setCommittedIsCustom(props.isCustom)
-    }
-  })
-  const imageSettingsLabel = createMemo(() => {
-    // 比例和张数实时同步（点击即生效），自定义尺寸在弹框打开时锁定避免打字过程中闪烁
-    const aspectRatio = props.aspectRatio
-    const customW = settingsOpen() ? committedCustomW() : props.customWidth
-    const customH = settingsOpen() ? committedCustomH() : props.customHeight
-    const isCustomState = settingsOpen() ? committedIsCustom() : props.isCustom
-    const isCustom = isCustomState && customW > 0 && customH > 0
-    let ratio: string
-    if (isCustom) {
-      const label = `${customW}×${customH}`
-      const valid = isStudioCustomSizeValid(props.styleModel, customW, customH)
-      if (valid) setLastValidCustomLabel(label)
-      ratio = valid ? label : (lastValidCustomLabel() || aspectRatio)
-    } else {
-      ratio = aspectRatio
-    }
-    const isCustomValid = isCustom && ratio !== aspectRatio
-    const iconStyle = () => {
-      if (isCustomValid) return { "--icon-w": "12px", "--icon-h": "12px" }
-      const item = aspectRatio
-      switch (item) {
-        case "1:1": return { "--icon-w": "10.5px", "--icon-h": "10.5px" }
-        case "2:3": return { "--icon-w": "9.32px", "--icon-h": "12.82px" }
-        case "3:2": return { "--icon-w": "12.82px", "--icon-h": "9.32px" }
-        case "3:4": return { "--icon-w": "10.5px", "--icon-h": "11.68px" }
-        case "4:3": return { "--icon-w": "11.68px", "--icon-h": "10.5px" }
-        case "9:16": return { "--icon-w": "9.04px", "--icon-h": "14px" }
-        case "16:9": return { "--icon-w": "14px", "--icon-h": "9.04px" }
-        default: return { "--icon-w": "12px", "--icon-h": "12px" }
-      }
-    }
-    return (
-      <>
-        <Show when={!isCustomValid}>
-          <span
-            class="studio-composer-icon-tool-ratio-icon"
-            style={iconStyle()}
-          />
-        </Show>
-        <span class="studio-composer-icon-tool-text">{ratio}</span>
-        <span class="studio-composer-icon-tool-sep" />
-        <span class="studio-composer-icon-tool-text">{props.count}</span>
-      </>
-    )
-  })
-
   // Refs for measuring button positions — dropdowns are rendered outside
   // .studio-composer-toolbar-items (which has overflow:hidden) so they
   // need explicit left positioning to align with their buttons.
@@ -552,6 +499,7 @@ export function StudioComposer(props: {
   const itemWidthCache = new Map<string, number>()
 
   const toolbarItemKeys = createMemo(() => {
+    if (isImageGeneration() && props.entryMode === "board") return ["capability", "style", "settings", "reverse", "material"]
     if (isImageGeneration()) return showMentionEntry()
       ? ["capability", "style", "settings", "at", "style-template", "reverse", "material"]
       : ["capability", "style", "settings", "style-template", "reverse", "material"]
@@ -561,7 +509,12 @@ export function StudioComposer(props: {
 
   function checkToolbarOverflow() {
     if (!toolbarItemsRef) return
+    // 录音时工具栏按钮被 voice-active 隐藏,隐藏元素测量值为 0 会污染宽度缓存,跳过
+    if (voice.recording()) return
     const containerWidth = toolbarItemsRef.clientWidth
+    // 无真实布局(隐藏/测试环境)时测量值不可信:style 按钮靠 scrollWidth 估算出非零宽,
+    // 其余项为 0,会算出假溢出并误关已展开的弹框
+    if (containerWidth <= 0) return
     const keys = toolbarItemKeys()
     const moreBtnWidth = 40 // 32px button + 8px gap
 
@@ -576,7 +529,8 @@ export function StudioComposer(props: {
     const styleLabel = toolbarItemsRef.querySelector<HTMLElement>('[data-toolbar-item="style"] .studio-composer-tool-label')
     let styleNaturalWidth = 0
     let styleTruncatedWidth = 0
-    if (styleLabel) {
+    // style 溢出到更多菜单时元素 display:none,scrollWidth=0 会把宽度缓存污染成 70 并引起溢出状态抖动,跳过测量沿用可见时的缓存
+    if (styleLabel && !toolbarOverflow().includes("style")) {
       // natural button width = label content + padding(24) + caret(16) + gap(2)
       const naturalWidth = styleLabel.scrollWidth + 42
       styleNaturalWidth = Math.max(70, naturalWidth)
@@ -614,9 +568,11 @@ export function StudioComposer(props: {
     }
 
     // Hide items from the end until remaining + more button fits
+    // capability(能力切换)始终保留;style/videoMode 等第二项在极窄宽度也允许溢出,
+    // 否则 capability+第二项+更多按钮超出容器宽时,更多按钮(容器 overflow:hidden 的最后一个子元素)会被裁切
     const overflow: string[] = []
     let visibleWidth = totalWidth
-    for (let i = keys.length - 1; i >= 2; i--) {
+    for (let i = keys.length - 1; i >= 1; i--) {
       const key = keys[i]
       const w = (itemWidthCache.get(key) ?? 0) + 8
       visibleWidth -= w
@@ -828,12 +784,16 @@ export function StudioComposer(props: {
   // 窗口高度不足时收窄弹框高度，避免顶部内容被裁切
   function clampDropdownHeight(popup: HTMLElement, anchorBottom: number) {
     const available = anchorBottom - dropdownBoundaryTop() - 16
-    if (available < popup.offsetHeight) {
+    // Keep measuring the content after constraining the popup; its rendered
+    // height would otherwise alternate between constrained and unconstrained.
+    if (available < popup.scrollHeight) {
       popup.style.maxHeight = `${Math.max(120, available)}px`
       popup.style.minHeight = "0"
+      popup.style.overflowY = "auto"
     } else {
       popup.style.maxHeight = ""
       popup.style.minHeight = ""
+      popup.style.overflowY = ""
     }
   }
 
@@ -953,9 +913,18 @@ export function StudioComposer(props: {
   createEffect(() => {
     if (!videoModeOpen()) return
     queueMicrotask(() => {
-      if (!videoModeBtnRef || !videoModeAnchorRef || !toolbarRef) return
-      const btnRect = videoModeBtnRef.getBoundingClientRect()
+      if (!videoModeAnchorRef || !toolbarRef) return
       const toolbarRect = toolbarRef.getBoundingClientRect()
+      if (toolbarOverflow().includes("videoMode") && moreMenuRef) {
+        // videoMode 溢出到更多菜单:弹框定位到更多菜单右侧
+        const menuRect = moreMenuRef.getBoundingClientRect()
+        videoModeAnchorRef.style.left = `${menuRect.right - toolbarRect.left + 1}px`
+        videoModeAnchorRef.style.top = "auto"
+        videoModeAnchorRef.style.bottom = `${toolbarRect.bottom - menuRect.bottom - 8}px`
+        return
+      }
+      if (!videoModeBtnRef) return
+      const btnRect = videoModeBtnRef.getBoundingClientRect()
       videoModeAnchorRef.style.left = `${btnRect.left - toolbarRect.left}px`
       videoModeAnchorRef.style.top = ""
       videoModeAnchorRef.style.bottom = ""
@@ -1138,10 +1107,6 @@ export function StudioComposer(props: {
     props.onDropImageUrl(url!, slot)
   }
 
-  function referenceAssetRotation(index: number) {
-    return [-7.8, 4.1, -3.6][index] ?? 0
-  }
-
   function pickReferenceFile() {
     if (isTemplateReferenceDisabled()) {
       props.onUnsupportedReferenceUpload?.()
@@ -1216,81 +1181,18 @@ export function StudioComposer(props: {
         </Show>
         <div class="studio-composer-input-row" classList={{ "with-reference": isImageGeneration() || isVideoMultiReference() }}>
           <Show when={isImageGeneration() || isVideoMultiReference()}>
-            <div class="studio-composer-ref-slot" classList={{ filled: Boolean(referenceAsset()) }}>
-              <Show
-                when={referenceAsset()}
-                fallback={
-                  <button
-                    type="button"
-                    onClick={pickReferenceFile}
-                    class="studio-composer-ref-btn"
-                    classList={{ disabled: isTemplateReferenceDisabled() }}
-                    title="上传参考图"
-                  />
-                }
-              >
-                <div
-                  class="studio-composer-ref-stack"
-                  classList={{ expanded: referenceExpanded() }}
-                  onPointerMove={(event) => {
-                    if (!referenceHoverReady() || (!event.movementX && !event.movementY) || referenceExpanded()) return
-                    setReferenceExpanded(true)
-                  }}
-                  onPointerLeave={() => setReferenceExpanded(false)}
-                >
-                  <For each={referenceAssets()}>
-                    {(asset, index) => (
-                      <div
-                        class="studio-composer-ref-item"
-                        style={{
-                          "--ref-index": String(index()),
-                          "--ref-rotate": `${referenceAssetRotation(index())}deg`,
-                        }}
-                      >
-                        <div class="studio-composer-ref-btn" title={asset.name}>
-                          <img src={asset.dataUrl} alt={asset.name} class="studio-composer-ref-image" />
-                        </div>
-                        <button
-                          type="button"
-                          onClick={(event) => {
-                            event.stopPropagation()
-                            tracker.interaction({ module: "studio", name: "reference-remove" })
-                            props.onRemoveAsset(asset.id)
-                          }}
-                          class="studio-composer-ref-remove"
-                          aria-label="删除参考图"
-                          title="删除参考图"
-                        >
-                          <img src="/studio/studio-img-delete-icon.svg" class="studio-composer-ref-remove-icon" alt="" />
-                        </button>
-                      </div>
-                    )}
-                  </For>
-                  <Show when={referenceExpanded() && canAddReferenceAsset()}>
-                    <button
-                      type="button"
-                      onClick={pickReferenceFile}
-                      class="studio-composer-ref-btn studio-composer-ref-add"
-                      title="继续上传参考图"
-                    />
-                  </Show>
-                </div>
-                <Show when={referenceAssets().length > 0 && canAddReferenceAsset() && !referenceExpanded()}>
-                  <button
-                    type="button"
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      pickReferenceFile()
-                    }}
-                    class="studio-composer-ref-upload-float"
-                    aria-label="继续上传参考图"
-                    title="继续上传参考图"
-                  >
-                    <img src="/studio/studio_mask.svg" alt="" />
-                  </button>
-                </Show>
-              </Show>
-            </div>
+            <StudioReferenceImages
+              assets={referenceAssets()}
+              name={(asset) => asset.name}
+              source={(asset) => asset.dataUrl}
+              canAdd={canAddReferenceAsset()}
+              uploadUnavailable={isTemplateReferenceDisabled()}
+              onPick={pickReferenceFile}
+              onRemove={(asset) => {
+                tracker.interaction({ module: "studio", name: "reference-remove" })
+                props.onRemoveAsset(asset.id)
+              }}
+            />
           </Show>
           <div class="studio-composer-input-wrap">
             <Show when={props.recommendationExiting}>
@@ -1334,7 +1236,7 @@ export function StudioComposer(props: {
                     />
                     <Show when={!props.recommendationEnabled && !isVideoGeneration() && !props.prompt}>
                       <div class="studio-composer-input-placeholder">
-                        <Show when={!isEditingCapability() && props.capability === "image.generate" && !props.selectedStyleTemplate} fallback={isEditingCapability() ? "请前往编辑区，在右侧进行编辑" : "上传参考图、输入文字，描述你想生成的图片。"}>
+                        <Show when={props.entryMode !== "board" && !isEditingCapability() && props.capability === "image.generate" && !props.selectedStyleTemplate} fallback={isEditingCapability() ? "请前往编辑区，在右侧进行编辑" : "上传参考图、输入文字，描述你想生成的图片。"}>
                           上传参考图、输入文字或@主体，描述你想生成的图片，或使用<button type="button" class="studio-prompt-recommendation-button" disabled={props.busy} onClick={(event) => { event.stopPropagation(); props.onRecommend?.() }}>AI推荐</button>描述内容。
                         </Show>
                       </div>
@@ -1424,7 +1326,7 @@ export function StudioComposer(props: {
         </div>
 
         <div class="studio-composer-toolbar" ref={toolbarRef}>
-          <div class="studio-composer-toolbar-items" ref={toolbarItemsRef!}>
+          <div class="studio-composer-toolbar-items" ref={toolbarItemsRef!} classList={{ "voice-active": voice.recording() }}>
             <div class="relative studio-composer-toolbar-item" ref={(el) => buttonRefs.set("capability", el)} data-toolbar-item="capability">
               <ToolButton
                 label={capabilityLabel(props.capability)}
@@ -1435,20 +1337,30 @@ export function StudioComposer(props: {
               />
             </div>
             <Show when={isImageGeneration()}>
-              <div class="relative studio-composer-toolbar-item studio-composer-toolbar-item--style" classList={{ "studio-composer-toolbar-item--expanded": styleExpanded() }} ref={(el) => buttonRefs.set("style", el)} data-toolbar-item="style">
-                <ToolButton
-                  label={styleModelLabel(props.styleModel)}
-                  active={props.openMenu === "style"}
-                  disabled={isBusy()}
-                  onPointerDown={() => { pointerDownOpenMenu = props.openMenu }}
-                  onClick={() => { tracker.interaction({ module: "studio", name: "toolbar-style-open" }); props.onOpenMenu(pointerDownOpenMenu === "style" ? null : "style") }}
-                />
-              </div>
+              <Show when={!toolbarOverflow().includes("style")}>
+                <div class="relative studio-composer-toolbar-item studio-composer-toolbar-item--style" classList={{ "studio-composer-toolbar-item--expanded": styleExpanded() }} ref={(el) => buttonRefs.set("style", el)} data-toolbar-item="style">
+                  <ToolButton
+                    label={styleModelLabel(props.styleModel)}
+                    active={props.openMenu === "style"}
+                    disabled={isBusy()}
+                    onPointerDown={() => { pointerDownOpenMenu = props.openMenu }}
+                    onClick={() => { tracker.interaction({ module: "studio", name: "toolbar-style-open" }); props.onOpenMenu(pointerDownOpenMenu === "style" ? null : "style") }}
+                  />
+                </div>
+              </Show>
               <Show when={!toolbarOverflow().includes("settings")}>
                 <div class="relative studio-composer-toolbar-item studio-composer-toolbar-item--settings" ref={(el) => buttonRefs.set("settings", el)} data-toolbar-item="settings">
                   <IconTool
                     label="参数"
-                    children={imageSettingsLabel()}
+                    children={<StudioImageSettingsLabel
+                      aspectRatio={props.aspectRatio}
+                      count={props.count}
+                      styleModel={props.styleModel}
+                      customWidth={props.customWidth}
+                      customHeight={props.customHeight}
+                      isCustom={props.isCustom}
+                      open={props.openMenu === "settings"}
+                    />}
                     disabled={isBusy()}
                     onPointerDown={() => { pointerDownOpenMenu = props.openMenu }}
                     onClick={() => { tracker.interaction({ module: "studio", name: "toolbar-settings-open" }); props.onOpenMenu(pointerDownOpenMenu === "settings" ? null : "settings") }}
@@ -1473,7 +1385,7 @@ export function StudioComposer(props: {
                   </StudioToolbarTooltip>
                 </div>
               </Show>
-              <Show when={!toolbarOverflow().includes("style-template")}>
+              <Show when={props.entryMode !== "board" && !toolbarOverflow().includes("style-template")}>
                 <div class="relative studio-composer-toolbar-item" ref={(el) => buttonRefs.set("style-template", el)} data-toolbar-item="style-template">
                   <Show
                     when={props.selectedStyleTemplate}
@@ -1533,21 +1445,23 @@ export function StudioComposer(props: {
               </Show>
             </Show>
             <Show when={isVideoGeneration()}>
-              <div class="relative studio-composer-toolbar-item" ref={videoModeBtnRef!} data-toolbar-item="videoMode">
-                <ToolButton
-                  label={videoModeLabel()}
-                  active={videoModeOpen()}
-                  disabled={isBusy()}
-                  onPointerDown={() => { pointerDownOpenMenu = props.openMenu }}
-                  onClick={() => {
-                    tracker.interaction({ module: "studio", name: "toolbar-video-mode-open" })
-                    if (videoModeOpen()) { setVideoModeOpen(false); return }
-                    props.onOpenMenu(null)
-                    setVideoInputModeOpen(false)
-                    setVideoModeOpen(true)
-                  }}
-                />
-              </div>
+              <Show when={!toolbarOverflow().includes("videoMode")}>
+                <div class="relative studio-composer-toolbar-item" ref={videoModeBtnRef!} data-toolbar-item="videoMode">
+                  <ToolButton
+                    label={videoModeLabel()}
+                    active={videoModeOpen()}
+                    disabled={isBusy()}
+                    onPointerDown={() => { pointerDownOpenMenu = props.openMenu }}
+                    onClick={() => {
+                      tracker.interaction({ module: "studio", name: "toolbar-video-mode-open" })
+                      if (videoModeOpen()) { setVideoModeOpen(false); return }
+                      props.onOpenMenu(null)
+                      setVideoInputModeOpen(false)
+                      setVideoModeOpen(true)
+                    }}
+                  />
+                </div>
+              </Show>
               <Show when={!toolbarOverflow().includes("videoInputMode")}>
                 <div class="relative studio-composer-toolbar-item" ref={videoInputModeBtnRef!} data-toolbar-item="videoInputMode">
                   <ToolButton
@@ -1569,7 +1483,15 @@ export function StudioComposer(props: {
                 <div class="relative studio-composer-toolbar-item studio-composer-toolbar-item--settings" ref={(el) => buttonRefs.set("settings", el)} data-toolbar-item="settings">
                   <IconTool
                     label="参数"
-                    children={imageSettingsLabel()}
+                    children={<StudioImageSettingsLabel
+                      aspectRatio={props.aspectRatio}
+                      count={props.count}
+                      styleModel={props.styleModel}
+                      customWidth={props.customWidth}
+                      customHeight={props.customHeight}
+                      isCustom={props.isCustom}
+                      open={props.openMenu === "settings"}
+                    />}
                     disabled={isBusy()}
                     onPointerDown={() => { pointerDownOpenMenu = props.openMenu }}
                     onClick={() => { tracker.interaction({ module: "studio", name: "toolbar-settings-open" }); props.onOpenMenu(pointerDownOpenMenu === "settings" ? null : "settings") }}
@@ -1619,6 +1541,7 @@ export function StudioComposer(props: {
                 title="更多"
               />
             </Show>
+            <VoiceWave input={voice} class="studio-composer-voice-wave" />
           </div>
           <Show when={moreMenuOpen()}>
             <div
@@ -1628,6 +1551,17 @@ export function StudioComposer(props: {
               onClick={(e) => e.stopPropagation()}
             >
                 <Show when={isImageGeneration()}>
+                  <Show when={toolbarOverflow().includes("style")}>
+                    <button
+                      type="button"
+                      class="studio-composer-toolbar-more-item"
+                      classList={{ active: props.openMenu === "style" }}
+                      onClick={() => { tracker.interaction({ module: "studio", name: "toolbar-style-open" }); props.onOpenMenu("style") }}
+                    >
+                      <span>{styleModelLabel(props.styleModel)}</span>
+                      <svg class="studio-composer-toolbar-more-item-arrow" viewBox="0 0 6 11" width="5.74" height="10.6"><path d="M0.5 0.5l5 5-5 5" fill="none" stroke="rgba(0,0,0,0.9)" stroke-width="1"/></svg>
+                    </button>
+                  </Show>
                   <Show when={toolbarOverflow().includes("settings")}>
                     <button
                       type="button"
@@ -1655,7 +1589,7 @@ export function StudioComposer(props: {
                       <span>引用参考</span>
                     </button>
                   </Show>
-                  <Show when={toolbarOverflow().includes("style-template")}>
+                  <Show when={props.entryMode !== "board" && toolbarOverflow().includes("style-template")}>
                     <Show
                       when={props.selectedStyleTemplate}
                       fallback={
@@ -1715,6 +1649,23 @@ export function StudioComposer(props: {
                   </Show>
                 </Show>
                 <Show when={isVideoGeneration()}>
+                  <Show when={toolbarOverflow().includes("videoMode")}>
+                    <button
+                      type="button"
+                      class="studio-composer-toolbar-more-item"
+                      classList={{ active: videoModeOpen() }}
+                      onClick={() => {
+                        tracker.interaction({ module: "studio", name: "toolbar-video-mode-open" })
+                        if (videoModeOpen()) { setVideoModeOpen(false); return }
+                        props.onOpenMenu(null)
+                        setVideoInputModeOpen(false)
+                        setVideoModeOpen(true)
+                      }}
+                    >
+                      <span>{videoModeLabel()}</span>
+                      <svg class="studio-composer-toolbar-more-item-arrow" viewBox="0 0 6 11" width="5.74" height="10.6"><path d="M0.5 0.5l5 5-5 5" fill="none" stroke="rgba(0,0,0,0.9)" stroke-width="1"/></svg>
+                    </button>
+                  </Show>
                   <Show when={toolbarOverflow().includes("videoInputMode")}>
                     <button
                       type="button"
@@ -1740,6 +1691,7 @@ export function StudioComposer(props: {
                       classList={{ active: props.openMenu === "settings" }}
                       onClick={() => { tracker.interaction({ module: "studio", name: "toolbar-settings-open" }); props.onOpenMenu("settings") }}
                     >
+                      <img src="/studio/IconParameter.svg" alt="" class="studio-composer-toolbar-more-item-icon" />
                       <span>视频设置</span>
                     </button>
                   </Show>
@@ -1754,6 +1706,7 @@ export function StudioComposer(props: {
                         disabled={isBusy()}
                         onClick={toggleVideoGenerateAudio}
                       >
+                        <img src="/studio/IconAudio.svg" alt="" class="studio-composer-toolbar-more-item-icon" />
                         <span class="studio-composer-audio-label">音频生成</span>
                         <Show when={props.videoGenerateAudio}>
                           <span
@@ -1838,7 +1791,16 @@ export function StudioComposer(props: {
           </Show>
           <Show when={isImageGeneration() && props.openMenu === "material" && props.wordBook}>
             <div class="studio-composer-dropdown-anchor" ref={(el) => anchorRefs.set("material", el)}>
-              <MaterialMenu wordBook={props.wordBook!} onSelectTag={(tag) => props.onPrompt(props.prompt ? props.prompt + "，" + tag : tag)} />
+              <MaterialMenu
+                wordBook={props.wordBook!}
+                onSelectTag={(tag, remove) => {
+                  if (remove) {
+                    props.onPrompt(removeTagFromPrompt(props.prompt, tag))
+                    return
+                  }
+                  props.onPrompt(appendTagToPrompt(props.prompt, tag))
+                }}
+              />
             </div>
           </Show>
           <Show when={isVideoGeneration() && props.openMenu === "settings"}>
@@ -1894,53 +1856,36 @@ export function StudioComposer(props: {
           </Show>
           <Show when={showMentionEntry() && canInsertMention() && atMenuOpen()}>
             <div class="studio-composer-dropdown-anchor" ref={atAnchorRef}>
-              <div class="studio-menu studio-at-menu" style={{ width: "200px", height: referenceAssets().length > 0 ? "120px" : "150px" }} onClick={() => setAtMenuOpen(false)}>
-                <div class="studio-material-title">可能@的内容</div>
-                <ScrollView class="studio-at-menu-list">
-                  <Show when={referenceAssets().length > 0} fallback={
-                    <div class="studio-at-menu-empty">
-                      <img class="studio-at-menu-empty-img" src={emptyPng} alt="" />
-                      <span class="studio-at-menu-empty-text">你还没有添加图片</span>
-                    </div>
-                  }>
-                    <For each={referenceAssets()}>
-                      {(asset) => (
-                        <div
-                          class="studio-at-menu-item"
-                          onMouseDown={(event) => {
-                            event.preventDefault()
-                            insertMention(asset)
-                            setAtMenuOpen(false)
-                          }}
-                        >
-                          <img class="studio-at-menu-thumb" src={asset.dataUrl} />
-                          <span class="studio-at-menu-name">{asset.name.replace(/\.[^.]+$/, "")}</span>
-                        </div>
-                      )}
-                    </For>
-                  </Show>
-                </ScrollView>
-              </div>
+              <StudioMentionMenu
+                assets={referenceAssets()}
+                name={(asset) => asset.name}
+                source={(asset) => asset.dataUrl}
+                onSelect={insertMention}
+                onClose={() => setAtMenuOpen(false)}
+              />
             </div>
           </Show>
-          <Show when={!isBusy()}>
-            <button
-              type="button"
-              onClick={props.onSubmit}
-              disabled={!props.canSubmit || props.actionsBlocked}
-              class="studio-composer-send"
-              title={props.recommendationEnabled ? "图片提示词扩写" : "生成"}
-              aria-label={props.recommendationEnabled ? "图片提示词扩写" : "生成"}
-            />
-          </Show>
-          <Show when={isBusy() && props.onCancel}>
-            <button
-              type="button"
-              onClick={props.onCancel}
-              class="studio-composer-stop"
-              title="停止"
-            />
-          </Show>
+          <div class="flex items-center gap-1 flex-shrink-0 relative">
+            <Show when={props.entryMode !== "board"}><VoiceInputButton input={voice} disabled={voiceField() === undefined} /></Show>
+            <Show when={!isBusy()}>
+              <button
+                type="button"
+                onClick={props.onSubmit}
+                disabled={!props.canSubmit || props.actionsBlocked}
+                class="studio-composer-send"
+                title={props.recommendationEnabled ? "图片提示词扩写" : "生成"}
+                aria-label={props.recommendationEnabled ? "图片提示词扩写" : "生成"}
+              />
+            </Show>
+            <Show when={isBusy() && props.onCancel}>
+              <button
+                type="button"
+                onClick={props.onCancel}
+                class="studio-composer-stop"
+                title="停止"
+              />
+            </Show>
+          </div>
         </div>
       </div>
       <div class="studio-composer-compliance">
@@ -1962,7 +1907,7 @@ export function StudioComposer(props: {
   )
 }
 
-function ToolButton(props: { label: string; active?: boolean; disabled?: boolean; onClick: () => void; onPointerDown?: () => void }): JSX.Element {
+export function ToolButton(props: { label: string; active?: boolean; disabled?: boolean; onClick: () => void; onPointerDown?: () => void }): JSX.Element {
   return (
     <button type="button" onPointerDown={props.onPointerDown} onClick={props.onClick} disabled={props.disabled} class="studio-composer-tool-btn" data-active={props.active ? "" : undefined}>
       <span class="studio-composer-tool-label">{props.label}</span>
@@ -2167,7 +2112,7 @@ function StyleTemplatePresetEditor(props: {
   )
 }
 
-function IconTool(props: { label: string; title?: string; children?: JSX.Element; class?: string; disabled?: boolean; onClick?: () => void; onPointerDown?: () => void }): JSX.Element {
+export function IconTool(props: { label: string; title?: string; children?: JSX.Element; class?: string; disabled?: boolean; onClick?: () => void; onPointerDown?: () => void }): JSX.Element {
   const hasLabel = () => Boolean(props.children)
   const iconClass = () => {
     if (props.class) return props.class
@@ -2191,7 +2136,7 @@ function IconTool(props: { label: string; title?: string; children?: JSX.Element
   )
 }
 
-function StudioToolbarTooltip(props: { label: string; children: JSX.Element }): JSX.Element {
+export function StudioToolbarTooltip(props: { label: string; children: JSX.Element }): JSX.Element {
   return (
     <Tooltip
       placement="top"
@@ -2216,7 +2161,7 @@ function StudioToolbarTooltip(props: { label: string; children: JSX.Element }): 
   )
 }
 
-function VideoFrameButton(props: { label: string; asset?: StudioAsset; disabled?: boolean; onPick: () => void; onRemove: () => void; onDrop: (event: DragEvent) => void }): JSX.Element {
+export function VideoFrameButton(props: { label: string; asset?: Pick<StudioAsset, "dataUrl" | "name">; disabled?: boolean; onPick: () => void; onRemove: () => void; onDrop: (event: DragEvent) => void }): JSX.Element {
   return (
     <div class="studio-composer-video-frame-wrap">
       <button
@@ -2226,6 +2171,7 @@ function VideoFrameButton(props: { label: string; asset?: StudioAsset; disabled?
         class="studio-composer-video-frame"
         classList={{ filled: Boolean(props.asset) }}
         title={props.asset ? `替换${props.label}` : `上传${props.label}`}
+        aria-label={props.asset ? `替换${props.label}` : `上传${props.label}`}
         onDrop={(event) => {
           event.stopPropagation()
           props.onDrop(event)
@@ -2260,7 +2206,7 @@ function VideoFrameButton(props: { label: string; asset?: StudioAsset; disabled?
   )
 }
 
-function VideoModeMenu<T extends string>(props: { value: T; modes: { label: string; value: T; icon?: string }[]; onSelect: (value: T) => void }): JSX.Element {
+export function VideoModeMenu<T extends string>(props: { value: T; modes: { label: string; value: T; icon?: string }[]; onSelect: (value: T) => void }): JSX.Element {
   return (
     <div class="studio-menu" style={{ width: "140px", padding: "4px" }}>
       <For each={props.modes}>
@@ -2341,7 +2287,7 @@ function CapabilityMenu(props: {
   )
 }
 
-function StyleMenu(props: {
+export function StyleMenu(props: {
   value: string
   canUseSeedream: boolean
   permissionStatus: "loading" | "ready" | "error"
@@ -2410,7 +2356,7 @@ function StyleMenu(props: {
   )
 }
 
-function ImageSettings(props: {
+export function ImageSettings(props: {
   aspectRatio: StudioAspectRatio
   count: 1 | 2 | 3 | 4
   styleModel: string
@@ -2422,12 +2368,17 @@ function ImageSettings(props: {
   onCustomWidth: (value: number) => void
   onCustomHeight: (value: number) => void
   onIsCustom: (value: boolean) => void
+  onLiveCustomSize?: (width: number, height: number) => void
 }): JSX.Element {
   const isCustom = () => props.isCustom
   const setIsCustom = (v: boolean) => props.onIsCustom(v)
   const defaultDims = () => getDefaultDimensions(props.styleModel, props.aspectRatio)!
   const [width, setWidth] = createSignal(isCustom() ? props.customWidth : defaultDims().width)
   const [height, setHeight] = createSignal(isCustom() ? props.customHeight : defaultDims().height)
+  createEffect(() => {
+    if (!isCustom() || !isStudioCustomSizeValid(props.styleModel, width(), height())) return
+    props.onLiveCustomSize?.(width(), height())
+  })
   // 关闭弹框时将当前宽高同步到父组件，确保 toolbar text 更新
   onCleanup(() => {
     if (!isCustom()) return
@@ -2621,33 +2572,6 @@ function ImageSettings(props: {
     // 都合法，不处理
   }
 
-  function clampJimengSize(field: "w" | "h") {
-    let w = width(), h = height()
-    if (!w || !h) return
-    // Clamp area
-    const area = w * h
-    if (area < areaLimits()!.min) {
-      const scale = Math.sqrt(areaLimits()!.min / area)
-      w = Math.round(w * scale)
-      h = Math.round(h * scale)
-    } else if (area > areaLimits()!.max) {
-      const scale = Math.sqrt(areaLimits()!.max / area)
-      w = Math.round(w * scale)
-      h = Math.round(h * scale)
-    }
-    // Clamp ratio
-    const ratio = w / h
-    if (ratio < 1 / 16) {
-      w = Math.round(h / 16)
-    } else if (ratio > 16) {
-      h = Math.round(w / 16)
-    }
-    setWidth(w)
-    setHeight(h)
-    props.onCustomWidth(w)
-    props.onCustomHeight(h)
-  }
-
   function selectRatio(r: StudioAspectRatio) {
     tracker.interaction({ module: "studio", name: "image-aspect-ratio", extend: JSON.stringify({ ratio: r }) })
     setIsCustom(false)
@@ -2756,7 +2680,7 @@ function ImageSettings(props: {
   )
 }
 
-function VideoSettings(props: {
+export function VideoSettings(props: {
   aspectRatio: StudioAspectRatio
   count: 1 | 2 | 3 | 4
   duration: StudioVideoDuration

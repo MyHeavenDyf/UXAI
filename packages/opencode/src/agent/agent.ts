@@ -429,6 +429,7 @@ export const layer = Layer.effect(
             options: {},
             mode: "primary",
             native: false,
+            mcp: ["octo-d2c"],  // Design(make)页面 agent 链统一绑定内置 D2C MCP
           },
           octo_design: {
             name: "octo_design",
@@ -462,7 +463,7 @@ export const layer = Layer.effect(
             native: false,
             hidden: true,
             skills: ["html-prototype"],
-            mcp: ["pixso"],
+            mcp: ["pixso", "octo-d2c"],
           },
           octo_code: {
             name: "octo_code",
@@ -494,6 +495,7 @@ export const layer = Layer.effect(
             mode: "subagent",
             native: false,
             hidden: true,
+            mcp: ["octo-d2c"],  // Design(make)页面 agent 链统一绑定内置 D2C MCP
           },
           octo_make_plan: {
             name: "octo_make_plan",
@@ -515,6 +517,7 @@ export const layer = Layer.effect(
             mode: "primary",
             native: true,
             hidden: true,
+            mcp: ["octo-d2c"],  // Design(make)页面 agent 链统一绑定内置 D2C MCP
           },
           octo_studio: {
             name: "octo_studio",
@@ -610,7 +613,9 @@ export const layer = Layer.effect(
             options: {},
             native: true,
             hidden: true,
-            temperature: 0.1,
+            // 不设 temperature:硬编码低温(如 0.1)会被部分推理型模型/严格网关拒绝
+            // (session 正常、memory 提取每次 400)。省略后回落到 llm.ts 的模型感知
+            // 链路(ProviderTransform.temperature),与 session 调用同参数——已验证可用。
             permission: Permission.merge(
               defaults,
               Permission.fromConfig({

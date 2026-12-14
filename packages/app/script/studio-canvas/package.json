@@ -1,0 +1,9 @@
+{
+  "name": "studio-canvas-review-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsgo --noEmit --project ./tsconfig.json",
+    "test": "bun test ./unit"
+  }
+}

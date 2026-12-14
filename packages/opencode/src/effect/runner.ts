@@ -6,6 +6,13 @@ export interface Runner<A, E = never> {
   readonly ensureRunning: (work: Effect.Effect<A, E>) => Effect.Effect<A, E>
   readonly startShell: (work: Effect.Effect<A, E>, ready?: Latch.Latch) => Effect.Effect<A, E>
   readonly cancel: Effect.Effect<void>
+  /**
+   * 原子回收:runner 空闲(无进行中任务)时执行 onIdle(状态回 idle);有任务运行时
+   * 无操作——busy 的所有权在任务手里。提前置 busy 的调用方(compactCommand)在自身
+   * 失败/被中断时必须走这里回收,不能无条件置 idle(会覆盖仍在运行任务的 busy)。
+   * 判定在 SynchronizedRef.modify 内完成,与 startRun/cancel 的状态迁移互斥。
+   */
+  readonly settleIfIdle: Effect.Effect<void>
 }
 
 export class Cancelled extends Schema.TaggedErrorClass<Cancelled>()("RunnerCancelled", {}) {}
@@ -206,6 +213,19 @@ export const make = <A, E = never>(
     }
   }).pipe(Effect.flatten)
 
+  // 本 PR 新增(compact 回收路径)的原子实现:状态判定与 idle 回收都在
+  // SynchronizedRef 锁内完成。不复用 idleIfCurrent 的 modify+flatten 模式——
+  // 那样锁释放后才执行 idle,期间 ensureRunning 可已完成 Idle→Running 迁移,
+  // 回收会覆盖新任务的 busy。cancel/finishRun 的既有模式是 dev 历史行为,
+  // 不在本 PR 处理(独立 Issue)。
+  const settleIfIdle = SynchronizedRef.modifyEffect(
+    ref,
+    Effect.fnUntraced(function* (st) {
+      if (st._tag === "Idle") yield* idle
+      return [Effect.void, st] as const
+    }),
+  ).pipe(Effect.asVoid)
+
   return {
     get state() {
       return state()
@@ -216,6 +236,7 @@ export const make = <A, E = never>(
     ensureRunning,
     startShell,
     cancel,
+    settleIfIdle,
   }
 }
 

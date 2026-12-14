@@ -146,7 +146,7 @@ export async function createVersionBuildManager(options: {
     const common = results[0]!.git.branches.filter((branch) =>
       results.every((result) => result.git.branches.includes(branch)))
     return {
-      git: { branches: common, current: common.includes("dev") ? "dev" : common[0] || "", dirty: false, changes: [] },
+      git: { branches: common, current: common.includes("develop") ? "develop" : common[0] || "", dirty: false, changes: [] },
       ...(refresh ? { sync: {
         remoteCount: results.reduce((sum, result) => sum + (result.sync?.remoteCount || 0), 0),
         createdCount: results.reduce((sum, result) => sum + (result.sync?.createdCount || 0), 0),

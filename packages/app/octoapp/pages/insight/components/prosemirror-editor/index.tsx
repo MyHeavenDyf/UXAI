@@ -29,6 +29,8 @@ export interface InsightEditorRef {
   getMentions: () => Array<{ name: string; type: string; label: string; path?: string }>
   focus: () => void
   clear: () => void
+  /** 在光标处插入纯文本(语音听写整句落稿,不感知 mention 胶囊) */
+  insertText: (text: string) => void
   /** 覆盖式回填「文本 + 引用」(排队项回填):按 @名 重建 mention 胶囊,selections 由 syncPlugin 自动派生 */
   setContent: (text: string, mentions: MentionAttrs[]) => void
   isAlive: () => boolean
@@ -224,6 +226,11 @@ export function ProseMirrorEditor(props: Props) {
         const v = view()
         if (!connected(v)) return
         v.dispatch(v.state.tr.delete(0, v.state.doc.content.size))
+      },
+      insertText: (text: string) => {
+        const v = view()
+        if (!connected(v)) return
+        v.dispatch(v.state.tr.insertText(text))
       },
       setContent: (text: string, mentions: MentionAttrs[]) => {
         const v = view()

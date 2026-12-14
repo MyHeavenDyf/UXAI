@@ -8,6 +8,7 @@
   "scripts": {
     "test": "bun test",
     "test:ci": "mkdir -p .artifacts/unit && bun test --timeout 30000 --reporter=junit --reporter-outfile=.artifacts/unit/junit.xml",
+    "test:studio:ci": "mkdir -p .artifacts/unit && bun test ./test/studio-board.test.ts ./test/studio-board-edit.test.ts ./test/studio-board-thumbnail.test.ts --reporter=junit --reporter-outfile=.artifacts/unit/junit-studio.xml",
     "typecheck": "tsgo --noEmit"
   },
   "bin": {

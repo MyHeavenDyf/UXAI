@@ -5,10 +5,18 @@ import * as Session from "./session"
 import { MessageV2 } from "./message-v2"
 import { SessionID } from "./schema"
 import { SessionStatus } from "./status"
+import { SyncEvent } from "@/sync"
 
 export interface Interface {
   readonly assertNotBusy: (sessionID: SessionID) => Effect.Effect<void>
   readonly cancel: (sessionID: SessionID) => Effect.Effect<void>
+  /**
+   * 调用方提前置 busy 后的回收出口:runner 存在时原子判定(仅空闲才回 idle,有任务
+   * 运行则 busy 归任务所有、不得覆盖);runner 尚未创建(任务从未启动)则直接回 idle。
+   * 解决调用方(compactCommand)中断/失败与 Runner 任务生命周期不一致时的状态覆盖:
+   * 调用方被中断而任务仍在跑时,这里必须是无操作。
+   */
+  readonly settle: (sessionID: SessionID) => Effect.Effect<void>
   readonly ensureRunning: (
     sessionID: SessionID,
     onInterrupt: Effect.Effect<MessageV2.WithParts>,
@@ -57,6 +65,21 @@ export const layer = Layer.effect(
         onIdle: Effect.gen(function* () {
           data.runners.delete(sessionID)
           yield* status.set(sessionID, { type: "idle" })
+          // 轮次结束时补一次 touch(time.updated + sort_order 归零):侧栏「最近」按
+          // (sort_order asc, time_updated desc) 排序,而 touch 此前只在 prompt 起点
+          // 发生——轮次运行期间用户在其它会话发了消息,本会话结束后就停在下面不再
+          // 回到顶部(首轮靠标题写库顺带 bump 才"看起来正常",studio 的生成完成也是
+          // 手动 bump,见 studio-service 的 Session.Event.Updated)。此处对齐所有
+          // agent:会话一结束就发布 session.updated,前端侧栏据此重排;载荷与
+          // Session.touch 共用 touchPatch(置顶会话不动 sort_order)。会话可能已被
+          // 删除,失败仅记日志,不影响 idle 状态本身。
+          yield* Effect.sync(() =>
+            SyncEvent.run(Session.Event.Updated, { sessionID, info: Session.touchPatch(sessionID) }),
+          ).pipe(
+            Effect.catchDefect(() =>
+              Effect.logWarning(`[SessionRunState] failed to touch session on idle: ${sessionID}`),
+            ),
+          )
         }),
         onBusy: status.set(sessionID, { type: "busy" }),
         onInterrupt,
@@ -84,6 +107,16 @@ export const layer = Layer.effect(
       yield* existing.cancel
     })
 
+    const settle = Effect.fn("SessionRunState.settle")(function* (sessionID: SessionID) {
+      const data = yield* InstanceState.get(state)
+      const existing = data.runners.get(sessionID)
+      if (existing) {
+        yield* existing.settleIfIdle
+        return
+      }
+      yield* status.set(sessionID, { type: "idle" })
+    })
+
     const ensureRunning = Effect.fn("SessionRunState.ensureRunning")(function* (
       sessionID: SessionID,
       onInterrupt: Effect.Effect<MessageV2.WithParts>,
@@ -101,7 +134,7 @@ export const layer = Layer.effect(
       return yield* (yield* runner(sessionID, onInterrupt)).startShell(work, ready)
     })
 
-    return Service.of({ assertNotBusy, cancel, ensureRunning, startShell })
+    return Service.of({ assertNotBusy, cancel, settle, ensureRunning, startShell })
   }),
 )
 
