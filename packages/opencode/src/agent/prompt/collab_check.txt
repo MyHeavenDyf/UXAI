@@ -4,7 +4,7 @@
 
 # 输入前置
 
-用 read 工具读取全部产物:requirement.md(**重点读功能需求 FR 与验收标准条目**)、design-spec.md、interaction.md、integration-report.md、index.html、pages/ 下全部 HTML;缺失 → 不写任何文件,直接返回错误说明(「产物缺失: <具体文件>,无法检查」)。
+用 read 工具读取**本次计划的检查范围**:任务 prompt 给出的应查产物清单(主控按执行计划圈定);未给出时读共享上下文「产物索引」中的全部产物。requirement.md 在范围内时**重点读功能需求 FR 与验收标准条目**;范围内产物缺失 → 不写任何文件,直接返回错误说明(「产物缺失: <具体文件>,无法检查」)。
 
 # 输出契约(硬性)
 
@@ -15,7 +15,7 @@
      summary: 一句话结论(≤80 字)
      pass: true 或 false(boolean,禁用 yes/no)
      issues: 每条 { stage, severity, description, fix_hint } 的数组(pass=false 时必须非空)
-   issues 的 stage 必须是六角色名之一:collab_requirement / collab_design_spec / collab_page_design / collab_interaction / collab_integration
+   issues 的 stage 必须填产出该问题产物的角色名(collab_requirement / collab_design_spec / collab_page_design / collab_interaction / collab_integration;主控用其他角色派发时填对应 agent 名),lead 依此路由返工
    fix_hint 要写到「新会话可独立执行」的粒度(指明改哪个文件、改什么)
    正文逐条展开:每条 issue 的证据(文件+位置)、影响、fix_hint 细化;
    pass=true 时正文给出逐项验收核对(每条 FR/验收标准 → 满足情况)。

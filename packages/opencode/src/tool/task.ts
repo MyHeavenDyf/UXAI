@@ -215,6 +215,16 @@ export const TaskTool = Tool.define(
                   }),
                 )
               : undefined
+            // 检查不变量硬闸(协作域距上次检查超预算未派 collab_check):本 task
+            // 拒绝执行,子会话已创建但不运行(与上方 abort-skip 同形态);lead 读
+            // <task_refusal> 后应派检查或经 question 升级,不登记不重试。
+            if (injected?.refusal) {
+              return {
+                title: params.description,
+                metadata: { sessionId: nextSession.id, model },
+                output: ["<task_refusal>", injected.refusal, "</task_refusal>"].join("\n"),
+              }
+            }
             // 派发时刻:产物校验的「本轮产出」判定基准——产物 mtime 必须晚于此,
             // 否则判为上一轮残留(2026-12-07 E2E:设计规范子代理三连零产出,旧文件
             // 骗过存在性校验报 valid:true)。重试派发会重新捕获,基准始终是当前轮。
@@ -288,6 +298,9 @@ export const TaskTool = Tool.define(
                 "<task_result>",
                 lastText,
                 "</task_result>",
+                ...(injected?.warning
+                  ? ["", "<collab_warning>", injected.warning, "</collab_warning>"]
+                  : []),
                 ...(workspace && validation && !validation.valid
                   ? [
                       "",

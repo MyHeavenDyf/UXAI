@@ -26,6 +26,7 @@ import { Session } from "@/session/session"
 import { SessionID } from "@/session/schema"
 import * as Log from "@opencode-ai/core/util/log"
 import { NonNegativeInt } from "@/util/schema"
+import { ARTIFACTS, MAX_TASKS_WITHOUT_CHECK, WARN_TASKS_WITHOUT_CHECK, type ArtifactSpec } from "./roles"
 
 const log = Log.create({ service: "collab" })
 
@@ -177,6 +178,11 @@ export type Outcome =
   | { status: "failed"; error: string }
   | { status: "interrupted" }
 
+/** beginDispatch 结果:正常登记返回快照注入(带 attempt);refusal 存在 = 检查
+ *  不变量硬闸触发(任务不登记、journal 不写,attempt/injection 为零值,
+ *  task.ts 读 refusal 后本 task 拒绝执行);warning 为软提醒,随 task 返回注入。 */
+export type DispatchResult = { attempt: number; injection: string; warning?: string; refusal?: string }
+
 // ---- Service ----
 
 export interface Interface {
@@ -187,7 +193,7 @@ export interface Interface {
     taskID: SessionID
     agent: string
     description: string
-  }) => Effect.Effect<{ attempt: number; injection: string }, AppFileSystem.Error>
+  }) => Effect.Effect<DispatchResult, AppFileSystem.Error>
   readonly recordOutcome: (input: {
     workspace: Workspace
     sessionID: SessionID
@@ -224,47 +230,13 @@ const SUMMARY_MAX = 400
 const SNAPSHOT_SUMMARY_MAX = 160
 const NOTE_TEXT_MAX = 500
 
-// —— 角色期望产物契约(非映射内的 agent 跳过校验)——
-// markdown:front matter title/summary 非空 + 正文非空(Phase 1 契约,issue 文案不变);
-//   extra 挂角色专属必填字段(verdict 的 pass/issues);requires 是伴随必存非空文件
-//   (集成的 index.html——缺了走格式层重试通道,零成本暴露,不用烧一整轮 verdict 循环)。
-// htmldir:目录下 ≥1 个非空 .html 文件(页面设计的 pages/)。
-
-type FrontMatterExtra = (data: Record<string, unknown>) => string[]
-
-type ArtifactSpec =
-  | { kind: "markdown"; file: string; extra?: FrontMatterExtra; requires?: string[]; verdict?: true }
-  | { kind: "htmldir"; dir: string }
-
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
-
-// verdict 契约:pass 必填 boolean(YAML1.1 下 yes/no 是字符串,gray-matter 实测);
-// pass=false 时 issues 必须非空且每条 stage 非空;pass=true 时 issues 若存在仍查结构。
-const checkVerdict: FrontMatterExtra = (data) => {
-  if (typeof data.pass !== "boolean") return ["front matter 缺少必填布尔字段: pass(需 true/false)"]
-  const issues = data.issues
-  if (issues === undefined) return data.pass ? [] : ["pass=false 时 issues 不能缺省"]
-  if (!Array.isArray(issues)) return ["front matter issues 必须是数组"]
-  const entries = issues.flatMap((item) =>
-    isRecord(item) && typeof item.stage === "string" && item.stage.trim().length > 0
-      ? []
-      : ["issues 条目缺少非空字符串字段: stage"],
-  )
-  return data.pass || issues.length > 0 ? entries : [...entries, "pass=false 时 issues 不能为空"]
-}
-
-const ARTIFACTS: Record<string, ArtifactSpec> = {
-  collab_requirement: { kind: "markdown", file: "requirement.md" },
-  collab_design_spec: { kind: "markdown", file: "design-spec.md" },
-  collab_page_design: { kind: "htmldir", dir: "pages" },
-  collab_interaction: { kind: "markdown", file: "interaction.md" },
-  collab_integration: { kind: "markdown", file: "integration-report.md", requires: ["index.html"] },
-  collab_check: { kind: "markdown", file: "verdict.md", extra: checkVerdict, verdict: true },
-}
+// —— 角色期望产物契约:单一事实源已迁移至 ./roles(四处名单派生/锚定,见该文件头注释)——
 
 // 六个协作角色名(单一事实源 = ARTIFACTS 键)。供 prompt.ts 的 defer 桶豁免
 // (collab 角色 write/edit 直传)等处按角色集合判断,避免名字前缀散落。
-export const ROLE_AGENTS = new Set(Object.keys(ARTIFACTS))
+export { ARTIFACTS, ROLE_AGENTS } from "./roles"
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
 
 // verdict 摘要提取(纯函数):pass 非 boolean(缺省/yes/no 字符串)→ undefined
 // (此时 checkVerdict 已产出格式 issue 走重试通道,摘要无意义);stages 去重非空才带
@@ -592,6 +564,36 @@ export const layer = Layer.effect(
       // 失败/中断/缺陷)自动释放;临界区毫秒级,不阻塞分钟级子会话执行。
       return yield* domainLock(input.workspace.sharedDir).withPermits(1)(
         Effect.gen(function* () {
+        // 检查不变量闸门(先于任何登记):距上次 collab_check 派发以来的不同任务数。
+        // 硬闸超限 → 拒绝派发(任务不登记);软阈值 → warning 随结果返回,由
+        // task.ts 注入 <collab_warning>(见 tool/task.ts)供 lead 知情。派发
+        // check 本身永不触发(闸门的存在就是为了逼出 check);check 派发后计数
+        // 从零重算,verdict 循环的新一轮计划不受旧账拖累。
+        const journalBefore = yield* readJournal(input.workspace)
+        const lastCheck = journalBefore.findLastIndex((entry) => entry.type === "dispatched" && entry.agent === "collab_check")
+        const unchecked = new Set(
+          journalBefore
+            .slice(lastCheck + 1)
+            .filter((entry) => entry.type === "dispatched")
+            .map((entry) => entry.taskID),
+        ).size
+        if (input.agent !== "collab_check" && unchecked >= MAX_TASKS_WITHOUT_CHECK) {
+          log.warn("dispatch refused: tasks without check exceeded budget", {
+            sharedDir: input.workspace.sharedDir,
+            agent: input.agent,
+            unchecked,
+          })
+          return {
+            attempt: 0,
+            injection: "",
+            refusal: `协作域距上次检查已派发 ${unchecked} 个不同任务,超过预算上限 ${MAX_TASKS_WITHOUT_CHECK}(与 lead 协议「总 task 数超过 12 需征得用户同意」同源,服务端兜底)。请先派 collab_check 检查现有产物,或用 question 向用户升级(继续返工/就此交付/终止)。`,
+          }
+        }
+        const warning =
+          input.agent !== "collab_check" && unchecked >= WARN_TASKS_WITHOUT_CHECK
+            ? `协作域已连续派发 ${unchecked} 个任务未派检查——按计划自检「收尾必须有检查」,请在收尾前派 collab_check(检查范围 = 本计划全部产物)。`
+            : undefined
+
         const now = yield* Clock.currentTimeMillis
         const file = yield* readTaskFile(input.workspace)
         const entry = file.tasks.findLast((task) => task.id === input.taskID)
@@ -627,7 +629,7 @@ export const layer = Layer.effect(
           description: input.description,
           attempt,
         })
-        return { attempt, injection }
+        return { attempt, injection, ...(warning ? { warning } : {}) }
         }),
       )
     })

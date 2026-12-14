@@ -758,6 +758,51 @@ describe("collab observability & mailbox", () => {
     }),
   )
 
+  it.instance("check invariant gate: soft warning at 8, hard refusal at 12, reset after check", () =>
+    Effect.gen(function* () {
+      const collab = yield* Collab.Service
+      const fs = yield* AppFileSystem.Service
+      const { root, leaf } = yield* seedTree(1)
+      yield* seedUserText(root.id, "检查不变量闸门测试")
+      const workspace = yield* prepareOrThrow(leaf.id)
+
+      const dispatch = (i: number, agent = "collab_page_design") =>
+        collab.beginDispatch({
+          workspace,
+          sessionID: leaf.id,
+          taskID: SessionID.make(`ses_gate_${i}`),
+          agent,
+          description: `任务 ${i}`,
+        })
+
+      // 前 8 个派发:unchecked 最多 7,无提醒无拒绝
+      for (let i = 1; i <= 8; i++) {
+        const result = yield* dispatch(i)
+        expect(result.warning).toBeUndefined()
+        expect(result.refusal).toBeUndefined()
+      }
+      // 第 9 个:软提醒注入,不拒绝
+      const ninth = yield* dispatch(9)
+      expect(ninth.refusal).toBeUndefined()
+      expect(ninth.warning).toContain("未派检查")
+      // 补满到 12 个
+      for (let i = 10; i <= 12; i++) yield* dispatch(i)
+      // 第 13 个:硬拒绝,任务不登记
+      const refused = yield* dispatch(13)
+      expect(refused.refusal).toContain("预算上限")
+      const tasks = JSON.parse((yield* fs.readFileStringSafe(path.join(workspace.sharedDir, "tasks.json"))) ?? "{}")
+      expect(tasks.tasks).toHaveLength(12)
+      // collab_check 派发永不被闸门拦截
+      const check = yield* dispatch(100, "collab_check")
+      expect(check.refusal).toBeUndefined()
+      expect(check.warning).toBeUndefined()
+      // check 派发后计数清零:继续派发无提醒、无拒绝
+      const after = yield* dispatch(14)
+      expect(after.refusal).toBeUndefined()
+      expect(after.warning).toBeUndefined()
+    }),
+  )
+
   it.instance("beginDispatch claims notes for the target role and clears consumed", () =>
     Effect.gen(function* () {
       const collab = yield* Collab.Service

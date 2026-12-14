@@ -3559,7 +3559,7 @@ const sessionMessagesLoaded = createMemo(() => {
     if (params.id) clearPlanComposerCapsule()
   }, { defer: true }))
 
-  /** AddonMenu「进入协作模式」→ 创建 octo_collab 根会话(六阶段协作流水线)并导航。
+  /** AddonMenu「进入协作模式」→ 创建 octo_collab 根会话(动态规划协作,lead 现场制定执行计划)并导航。
    *  独立新会话(非子会话):协作是完整的独立工作流,后续消息经 composer 的
    *  会话 agent 跟随逻辑保持以 octo_collab 发送。
    *  不传 title:留默认标题,首条需求消息后由服务端 title 代理按内容自动命名

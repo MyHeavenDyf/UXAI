@@ -27,6 +27,7 @@ import PROMPT_OCTO_MAKE_PLAN from "./prompt/octo_make_plan.txt"
 import PROMPT_ANTD_TO_EVIEW_ORCHESTRATOR from "./prompt/antd_to_eview_orchestrator.txt"
 import PROMPT_ANTD_TO_EVIEWUI_ORCHESTRATOR from "./prompt/antd_to_eviewui_orchestrator.txt"
 import PROMPT_OCTO_COLLAB from "./prompt/octo_collab.txt"
+import { CollabRoles } from "@/collab/roles"
 import PROMPT_COLLAB_REQUIREMENT from "./prompt/collab_requirement.txt"
 import PROMPT_COLLAB_DESIGN_SPEC from "./prompt/collab_design_spec.txt"
 import PROMPT_COLLAB_PAGE_DESIGN from "./prompt/collab_page_design.txt"
@@ -110,15 +111,8 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Ag
 
 // OCTO_COLLAB 关闭时协作层 agent 整组不注册(get/list 过滤):不进 agent 选择器、
 // 不进 describeTask 候选、task 派发报 Unknown agent —— 实验功能可安全默认关。
-const COLLAB_AGENTS = new Set([
-  "octo_collab",
-  "collab_requirement",
-  "collab_design_spec",
-  "collab_page_design",
-  "collab_interaction",
-  "collab_integration",
-  "collab_check",
-])
+// 名单派生自 collab/roles.ts 单一事实源(lead 例外,单独加)。
+const COLLAB_AGENTS = new Set(["octo_collab", ...CollabRoles.ROLE_AGENTS])
 
 export const layer = Layer.effect(
   Service,
@@ -817,22 +811,18 @@ export const layer = Layer.effect(
           octo_collab: {
             name: "octo_collab",
             description:
-              "协作主控代理。六阶段流水线(需求分析→设计规范→页面设计→交互设计→集成→结果检查):逐阶段派发角色子代理、页面阶段可并行、依据检查结论路由返工、向用户转述并促成确认、汇总共享产物。简单问题直接回答。",
+              "协作主控代理。按任务内容现场规划:从角色菜单(需求分析/设计规范/页面设计/交互设计/集成/检查)选择子代理、设计依赖顺序与并行分组,计划经自检与用户确认后派发执行,依据检查结论路由返工、汇总共享产物。简单问题直接回答。",
             prompt: PROMPT_OCTO_COLLAB,
             permission: Permission.merge(
               defaults,
               Permission.fromConfig({
                 // lead 不写产物,共享目录由角色子代理写
                 edit: "deny",
-                // 候选收敛(findLast 语义,allow 必须排在 "*": "deny" 之后,勿调换顺序)
+                // 候选收敛(findLast 语义,allow 必须排在 "*": "deny" 之后,勿调换顺序);
+                // 白名单派生自 collab/roles.ts 单一事实源
                 task: {
                   "*": "deny",
-                  collab_requirement: "allow",
-                  collab_design_spec: "allow",
-                  collab_page_design: "allow",
-                  collab_interaction: "allow",
-                  collab_integration: "allow",
-                  collab_check: "allow",
+                  ...Object.fromEntries([...CollabRoles.ROLE_AGENTS].map((name) => [name, "allow"] as const)),
                 },
                 // 超限升级人工的结构化通道(应答走前端树感知 dock;dismiss 会终止本轮,
                 // 对升级场景可接受)。仅限返工预算超限时使用(prompt 已收窄)。
