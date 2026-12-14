@@ -210,10 +210,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
   const matchesSession = (session: Session) =>
     filterAgents().includes(session.agent ?? "") && (!props.rootSessionsOnly || !session.parentID)
   const cacheKey = (dir: string) =>
-    `${globalSDK.url}
-${props.agentFilter}
-${dir}${props.rootSessionsOnly ? "
-roots" : ""}`
+    `${globalSDK.url}\n${props.agentFilter}\n${dir}${props.rootSessionsOnly ? "\nroots" : ""}`
   const [fetchedDir, setFetchedDir] = createSignal<string>()
   const [sessionList, setSessionList] = createStore<Session[]>([])
   let loadRevision = 0

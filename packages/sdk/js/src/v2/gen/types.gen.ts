@@ -29,6 +29,8 @@ export type Event =
   | EventCollabTaskDispatched1
   | EventCollabTaskCompleted1
   | EventCollabTaskFailed1
+  | EventScheduleRunStarted
+  | EventScheduleRunFinished
   | EventTuiPromptAppend
   | EventTuiCommandExecute
   | EventTuiToastShow1
@@ -80,6 +82,9 @@ export type Event =
   | EventSessionNextCompactionStarted
   | EventSessionNextCompactionDelta
   | EventSessionNextCompactionEnded
+  | EventScheduleCreated
+  | EventScheduleDeleted
+  | EventSchedulePaused
   | EventServerConnected
   | EventGlobalDisposed
 
@@ -761,6 +766,7 @@ export type Session = {
   }
   title: string
   agent?: string
+  studio_mode?: "conversation" | "board"
   category?: "dev" | "design" | "prototype" | "analysis" | "creative" | "planning" | "subagent"
   model?: {
     id: string
@@ -789,6 +795,63 @@ export type Prompt = {
   text: string
   files?: Array<PromptFileAttachment>
   agents?: Array<PromptAgentAttachment>
+}
+
+export type ScheduleSpec =
+  | {
+      kind: "once"
+      run_at: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    }
+  | {
+      kind: "daily"
+      time: string
+    }
+  | {
+      kind: "weekly"
+      days: Array<number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN">
+      time: string
+    }
+  | {
+      kind: "monthly"
+      day: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      time: string
+    }
+  | {
+      kind: "interval"
+      seconds: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    }
+  | {
+      kind: "cron"
+      expr: string
+    }
+
+export type ScheduleModel = {
+  providerID: string
+  modelID: string
+  variant?: string
+}
+
+export type ScheduleTask = {
+  id: string
+  directory: string
+  name?: string
+  prompt: string
+  schedule_kind: "once" | "daily" | "weekly" | "monthly" | "interval" | "cron"
+  schedule: ScheduleSpec
+  timezone?: string
+  session_target: "isolated"
+  source: "agent" | "user"
+  source_session_id?: string
+  permission?: PermissionRuleset
+  agent?: string
+  model?: ScheduleModel
+  status: "enabled" | "paused"
+  next_run_at: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  last_run_at?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  expires_at?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  timeout_ms: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  time_created: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  time_updated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
 }
 
 export type GlobalEvent = {
@@ -820,6 +883,8 @@ export type GlobalEvent = {
     | EventCollabTaskDispatched
     | EventCollabTaskCompleted
     | EventCollabTaskFailed
+    | EventScheduleRunStarted
+    | EventScheduleRunFinished
     | EventTuiPromptAppend
     | EventTuiCommandExecute
     | EventTuiToastShow
@@ -871,6 +936,9 @@ export type GlobalEvent = {
     | EventSessionNextCompactionStarted
     | EventSessionNextCompactionDelta
     | EventSessionNextCompactionEnded
+    | EventScheduleCreated
+    | EventScheduleDeleted
+    | EventSchedulePaused
     | EventServerConnected
     | EventGlobalDisposed
     | SyncEventMessageUpdated
@@ -906,6 +974,9 @@ export type GlobalEvent = {
     | SyncEventSessionNextCompactionStarted
     | SyncEventSessionNextCompactionDelta
     | SyncEventSessionNextCompactionEnded
+    | SyncEventScheduleCreated
+    | SyncEventScheduleDeleted
+    | SyncEventSchedulePaused
 }
 
 /**
@@ -1271,9 +1342,11 @@ export type Config = {
   }
   memory?: {
     enabled?: boolean
+    personal?: boolean
     model?: string
     budget_tokens?: number
     extraction_interval_seconds?: number
+    batch_tokens?: number
   }
   experimental?: {
     disable_paste_summary?: boolean
@@ -1443,6 +1516,7 @@ export type GlobalSession = {
   }
   title: string
   agent?: string
+  studio_mode?: "conversation" | "board"
   category?: "dev" | "design" | "prototype" | "analysis" | "creative" | "planning" | "subagent"
   model?: {
     id: string
@@ -1847,6 +1921,13 @@ export type StudioGenerationError = {
   }
 }
 
+export type StudioBoardError = {
+  name: "StudioBoardError"
+  data: {
+    message: string
+  }
+}
+
 export type ChatMigrationError = {
   name: "ChatMigrationError"
   data: {
@@ -1861,6 +1942,26 @@ export type WorkspaceUpgradeError = {
     stage: string
     message: string
   }
+}
+
+export type ScheduleInvalidError = {
+  _tag: "ScheduleInvalidError"
+  message: string
+}
+
+export type ScheduleCreatePayload = {
+  name?: string
+  prompt: string
+  schedule_kind: "once" | "daily" | "weekly" | "monthly" | "interval" | "cron"
+  time?: string
+  days?: Array<number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN">
+  day?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  run_at?: string
+  seconds?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  expr?: string
+  agent?: string
+  model?: ScheduleModel
+  timeout_ms?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
 }
 
 export type Session9 = {
@@ -1882,6 +1983,7 @@ export type Session9 = {
   }
   title: string
   agent?: string
+  studio_mode?: "conversation" | "board"
   category?: "dev" | "design" | "prototype" | "analysis" | "creative" | "planning" | "subagent"
   model?: {
     id: string
@@ -1904,6 +2006,57 @@ export type Session9 = {
   }
   sort_order: number | "NaN" | "Infinity" | "-Infinity"
   pinned: boolean
+}
+
+export type ScheduleSpec1 =
+  | {
+      kind: "once"
+      run_at: number | "NaN" | "Infinity" | "-Infinity"
+    }
+  | {
+      kind: "daily"
+      time: string
+    }
+  | {
+      kind: "weekly"
+      days: Array<number | "NaN" | "Infinity" | "-Infinity">
+      time: string
+    }
+  | {
+      kind: "monthly"
+      day: number | "NaN" | "Infinity" | "-Infinity"
+      time: string
+    }
+  | {
+      kind: "interval"
+      seconds: number | "NaN" | "Infinity" | "-Infinity"
+    }
+  | {
+      kind: "cron"
+      expr: string
+    }
+
+export type ScheduleTask2 = {
+  id: string
+  directory: string
+  name?: string
+  prompt: string
+  schedule_kind: "once" | "daily" | "weekly" | "monthly" | "interval" | "cron"
+  schedule: ScheduleSpec1
+  timezone?: string
+  session_target: "isolated"
+  source: "agent" | "user"
+  source_session_id?: string
+  permission?: PermissionRuleset
+  agent?: string
+  model?: ScheduleModel
+  status: "enabled" | "paused"
+  next_run_at: number | "NaN" | "Infinity" | "-Infinity"
+  last_run_at?: number | "NaN" | "Infinity" | "-Infinity"
+  expires_at?: number | "NaN" | "Infinity" | "-Infinity"
+  timeout_ms: number | "NaN" | "Infinity" | "-Infinity"
+  time_created: number | "NaN" | "Infinity" | "-Infinity"
+  time_updated: number | "NaN" | "Infinity" | "-Infinity"
 }
 
 export type SyncEventSessionUpdated11 = {
@@ -2482,6 +2635,42 @@ export type SyncEventSessionNextCompactionEnded = {
   }
 }
 
+export type SyncEventScheduleCreated = {
+  type: "sync"
+  name: "schedule.created.1"
+  id: string
+  seq: number
+  aggregateID: "taskID"
+  data: {
+    taskID: string
+    info: ScheduleTask
+  }
+}
+
+export type SyncEventScheduleDeleted = {
+  type: "sync"
+  name: "schedule.deleted.1"
+  id: string
+  seq: number
+  aggregateID: "taskID"
+  data: {
+    taskID: string
+    info: ScheduleTask
+  }
+}
+
+export type SyncEventSchedulePaused = {
+  type: "sync"
+  name: "schedule.paused.1"
+  id: string
+  seq: number
+  aggregateID: "taskID"
+  data: {
+    taskID: string
+    reason: "expired" | "completed"
+  }
+}
+
 export type EventServerInstanceDisposed = {
   id: string
   type: "server.instance.disposed"
@@ -2730,6 +2919,26 @@ export type EventCollabTaskFailed = {
     description: string
     attempt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
     error: string
+  }
+}
+
+export type EventScheduleRunStarted = {
+  id: string
+  type: "schedule.run.started"
+  properties: {
+    taskID: string
+    runID: string
+  }
+}
+
+export type EventScheduleRunFinished = {
+  id: string
+  type: "schedule.run.finished"
+  properties: {
+    taskID: string
+    runID: string
+    status: "success" | "error" | "skipped"
+    error?: string
   }
 }
 
@@ -3281,6 +3490,33 @@ export type EventSessionNextCompactionEnded = {
     sessionID: string
     text: string
     include?: string
+  }
+}
+
+export type EventScheduleCreated = {
+  id: string
+  type: "schedule.created"
+  properties: {
+    taskID: string
+    info: ScheduleTask
+  }
+}
+
+export type EventScheduleDeleted = {
+  id: string
+  type: "schedule.deleted"
+  properties: {
+    taskID: string
+    info: ScheduleTask
+  }
+}
+
+export type EventSchedulePaused = {
+  id: string
+  type: "schedule.paused"
+  properties: {
+    taskID: string
+    reason: "expired" | "completed"
   }
 }
 
@@ -4785,6 +5021,7 @@ export type ExperimentalSessionListData = {
     grouped?: boolean | "true" | "false"
     archived?: boolean | "true" | "false"
     agent?: string
+    studio_mode?: "conversation" | "board"
     order?: "updated" | "sort_order"
   }
   url: "/experimental/session"
@@ -5300,6 +5537,83 @@ export type FormatterStatusResponses = {
 }
 
 export type FormatterStatusResponse = FormatterStatusResponses[keyof FormatterStatusResponses]
+
+export type MemoryClearData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+    scope?: "project" | "personal"
+  }
+  url: "/memory"
+}
+
+export type MemoryClearResponses = {
+  /**
+   * Memory cleared
+   */
+  200: boolean
+}
+
+export type MemoryClearResponse = MemoryClearResponses[keyof MemoryClearResponses]
+
+export type MemoryListData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+    scope?: "project" | "personal"
+  }
+  url: "/memory"
+}
+
+export type MemoryListResponses = {
+  /**
+   * List of memories
+   */
+  200: Array<{
+    topic: string
+    type: string
+    content: string
+    summary: string
+    time_updated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }>
+}
+
+export type MemoryListResponse = MemoryListResponses[keyof MemoryListResponses]
+
+export type MemoryRemoveData = {
+  body?: never
+  path: {
+    topic: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+    scope?: "project" | "personal"
+  }
+  url: "/memory/topic/{topic}"
+}
+
+export type MemoryRemoveErrors = {
+  /**
+   * NotFoundError
+   */
+  404: NotFoundError
+}
+
+export type MemoryRemoveError = MemoryRemoveErrors[keyof MemoryRemoveErrors]
+
+export type MemoryRemoveResponses = {
+  /**
+   * Memory removed
+   */
+  200: boolean
+}
+
+export type MemoryRemoveResponse = MemoryRemoveResponses[keyof MemoryRemoveResponses]
 
 export type McpStatusData = {
   body?: never
@@ -6242,6 +6556,8 @@ export type SessionCreateData = {
     parentID?: string
     title?: string
     agent?: string
+    studio_mode?: "conversation" | "board"
+    studio_creation_id?: string
     model?: {
       id: string
       providerID: string
@@ -7472,6 +7788,7 @@ export type SessionGroupListResponses = {
       directory: string
       namespace: "make" | "insight" | "studio"
       name: string
+      studio_mode?: "conversation" | "board"
       position: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
       time_created: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
       time_updated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
@@ -7491,6 +7808,7 @@ export type SessionGroupCreateData = {
   body?: {
     namespace: "make" | "insight" | "studio"
     name: string
+    studio_mode?: "conversation" | "board"
   }
   path?: never
   query?: {
@@ -7519,6 +7837,7 @@ export type SessionGroupCreateResponses = {
     directory: string
     namespace: "make" | "insight" | "studio"
     name: string
+    studio_mode?: "conversation" | "board"
     position: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
     time_created: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
     time_updated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
@@ -8489,6 +8808,159 @@ export type ExperimentalWorkspaceWarpResponses = {
 export type ExperimentalWorkspaceWarpResponse =
   ExperimentalWorkspaceWarpResponses[keyof ExperimentalWorkspaceWarpResponses]
 
+export type StudioBoardGetData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/studio/sessions/{sessionID}/board"
+}
+
+export type StudioBoardGetErrors = {
+  /**
+   * StudioGenerationError | StudioBoardError
+   */
+  400: StudioGenerationError | StudioBoardError
+  /**
+   * StudioBoardError
+   */
+  404: StudioBoardError
+  /**
+   * StudioBoardError
+   */
+  409: StudioBoardError
+}
+
+export type StudioBoardGetError = StudioBoardGetErrors[keyof StudioBoardGetErrors]
+
+export type StudioBoardGetResponses = {
+  /**
+   * Success
+   */
+  200: unknown
+}
+
+export type StudioBoardSaveData = {
+  body?: {
+    revision: number
+    document: unknown
+  }
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/studio/sessions/{sessionID}/board"
+}
+
+export type StudioBoardSaveErrors = {
+  /**
+   * StudioGenerationError | StudioBoardError
+   */
+  400: StudioGenerationError | StudioBoardError
+  /**
+   * StudioBoardError
+   */
+  404: StudioBoardError
+  /**
+   * StudioBoardError
+   */
+  409: StudioBoardError
+}
+
+export type StudioBoardSaveError = StudioBoardSaveErrors[keyof StudioBoardSaveErrors]
+
+export type StudioBoardSaveResponses = {
+  /**
+   * Success
+   */
+  200: unknown
+}
+
+export type StudioBoardImportData = {
+  body?: {
+    revision: number
+    cardID: string
+    submissionID: string
+    generationID: string
+    mediaID: string
+  }
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/studio/sessions/{sessionID}/board/imports"
+}
+
+export type StudioBoardImportErrors = {
+  /**
+   * StudioGenerationError | StudioBoardError
+   */
+  400: StudioGenerationError | StudioBoardError
+  /**
+   * StudioBoardError
+   */
+  404: StudioBoardError
+  /**
+   * StudioBoardError
+   */
+  409: StudioBoardError
+}
+
+export type StudioBoardImportError = StudioBoardImportErrors[keyof StudioBoardImportErrors]
+
+export type StudioBoardImportResponses = {
+  /**
+   * Success
+   */
+  200: unknown
+}
+
+export type StudioBoardCoversData = {
+  body?: {
+    sessionIDs: Array<string>
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/studio/boards/covers"
+}
+
+export type StudioBoardCoversErrors = {
+  /**
+   * StudioGenerationError | StudioBoardError
+   */
+  400: StudioGenerationError | StudioBoardError
+  /**
+   * StudioBoardError
+   */
+  404: StudioBoardError
+  /**
+   * StudioBoardError
+   */
+  409: StudioBoardError
+}
+
+export type StudioBoardCoversError = StudioBoardCoversErrors[keyof StudioBoardCoversErrors]
+
+export type StudioBoardCoversResponses = {
+  /**
+   * Success
+   */
+  200: unknown
+}
+
 export type StudioPromptRecommendationsInitializeData = {
   body?: {
     requestID: string
@@ -9450,6 +9922,7 @@ export type StudioTemplateUserSearchCreateResponses = {
 export type StudioGenerationsCreateData = {
   body?: {
     sessionID?: string
+    board?: unknown
     capability:
       | "image.generate"
       | "video.generate"
@@ -9490,21 +9963,27 @@ export type StudioGenerationsCreateData = {
 
 export type StudioGenerationsCreateErrors = {
   /**
-   * BadRequest | StudioGenerationError
+   * BadRequest | StudioGenerationError | StudioBoardError
    */
-  400: BadRequestError | StudioGenerationError
+  400: BadRequestError | StudioGenerationError | StudioBoardError
   /**
-   * Error
+   * StudioBoardError
    */
-  409: {
-    name: "StudioPromptRecommendationError"
-    data: {
-      code: string
-      message: string
-      guidePartID?: string
-      stateToken?: string
-    }
-  }
+  404: StudioBoardError
+  /**
+   * StudioBoardError
+   */
+  409:
+    | StudioBoardError
+    | {
+        name: "StudioPromptRecommendationError"
+        data: {
+          code: string
+          message: string
+          guidePartID?: string
+          stateToken?: string
+        }
+      }
 }
 
 export type StudioGenerationsCreateError = StudioGenerationsCreateErrors[keyof StudioGenerationsCreateErrors]
@@ -9707,27 +10186,34 @@ export type StudioGenerationsRebootData = {
   query?: {
     directory?: string
     workspace?: string
+    operationID?: string
   }
   url: "/studio/generations/{generationID}/reboot"
 }
 
 export type StudioGenerationsRebootErrors = {
   /**
-   * BadRequest | StudioGenerationError
+   * BadRequest | StudioGenerationError | StudioBoardError
    */
-  400: BadRequestError | StudioGenerationError
+  400: BadRequestError | StudioGenerationError | StudioBoardError
   /**
-   * Error
+   * StudioBoardError
    */
-  409: {
-    name: "StudioPromptRecommendationError"
-    data: {
-      code: string
-      message: string
-      guidePartID?: string
-      stateToken?: string
-    }
-  }
+  404: StudioBoardError
+  /**
+   * StudioBoardError
+   */
+  409:
+    | StudioBoardError
+    | {
+        name: "StudioPromptRecommendationError"
+        data: {
+          code: string
+          message: string
+          guidePartID?: string
+          stateToken?: string
+        }
+      }
 }
 
 export type StudioGenerationsRebootError = StudioGenerationsRebootErrors[keyof StudioGenerationsRebootErrors]
@@ -9887,21 +10373,27 @@ export type StudioGenerationsRefreshData = {
 
 export type StudioGenerationsRefreshErrors = {
   /**
-   * BadRequest | StudioGenerationError
+   * BadRequest | StudioGenerationError | StudioBoardError
    */
-  400: BadRequestError | StudioGenerationError
+  400: BadRequestError | StudioGenerationError | StudioBoardError
   /**
-   * Error
+   * StudioBoardError
    */
-  409: {
-    name: "StudioPromptRecommendationError"
-    data: {
-      code: string
-      message: string
-      guidePartID?: string
-      stateToken?: string
-    }
-  }
+  404: StudioBoardError
+  /**
+   * StudioBoardError
+   */
+  409:
+    | StudioBoardError
+    | {
+        name: "StudioPromptRecommendationError"
+        data: {
+          code: string
+          message: string
+          guidePartID?: string
+          stateToken?: string
+        }
+      }
 }
 
 export type StudioGenerationsRefreshError = StudioGenerationsRefreshErrors[keyof StudioGenerationsRefreshErrors]
@@ -9973,6 +10465,7 @@ export type StudioHistoryListData = {
   query?: {
     directory?: string
     workspace?: string
+    source?: "conversation" | "board"
     kind?: "image" | "video"
     resolution?: string
     ratio?: string
@@ -9998,6 +10491,7 @@ export type StudioHistoryListResponses = {
    */
   200: {
     items: Array<{
+      source?: "conversation" | "board"
       id: string
       sessionID: string
       generationID: string
@@ -10452,6 +10946,225 @@ export type WorkspaceUpgradeRunResponses = {
 }
 
 export type WorkspaceUpgradeRunResponse = WorkspaceUpgradeRunResponses[keyof WorkspaceUpgradeRunResponses]
+
+export type ScheduleHistoryData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/schedule/history"
+}
+
+export type ScheduleHistoryResponses = {
+  /**
+   * Success
+   */
+  200: Array<{
+    id: string
+    name: string
+    status: string
+    started_at: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    session_id: string
+  }>
+}
+
+export type ScheduleHistoryResponse = ScheduleHistoryResponses[keyof ScheduleHistoryResponses]
+
+export type ScheduleRunNowData = {
+  body?: never
+  path: {
+    id: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/schedule/{id}/run"
+}
+
+export type ScheduleRunNowErrors = {
+  /**
+   * ScheduleInvalidError
+   */
+  400: ScheduleInvalidError
+}
+
+export type ScheduleRunNowError = ScheduleRunNowErrors[keyof ScheduleRunNowErrors]
+
+export type ScheduleRunNowResponses = {
+  /**
+   * Success
+   */
+  200: {
+    ok: boolean
+  }
+}
+
+export type ScheduleRunNowResponse = ScheduleRunNowResponses[keyof ScheduleRunNowResponses]
+
+export type ScheduleRenameData = {
+  body?: {
+    name: string
+  }
+  path: {
+    id: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/schedule/{id}/name"
+}
+
+export type ScheduleRenameErrors = {
+  /**
+   * ScheduleInvalidError
+   */
+  400: ScheduleInvalidError
+}
+
+export type ScheduleRenameError = ScheduleRenameErrors[keyof ScheduleRenameErrors]
+
+export type ScheduleRenameResponses = {
+  /**
+   * Success
+   */
+  200: {
+    ok: boolean
+  }
+}
+
+export type ScheduleRenameResponse = ScheduleRenameResponses[keyof ScheduleRenameResponses]
+
+export type ScheduleSetEnabledData = {
+  body?: {
+    enabled: boolean
+  }
+  path: {
+    id: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/schedule/{id}/status"
+}
+
+export type ScheduleSetEnabledErrors = {
+  /**
+   * ScheduleInvalidError
+   */
+  400: ScheduleInvalidError
+}
+
+export type ScheduleSetEnabledError = ScheduleSetEnabledErrors[keyof ScheduleSetEnabledErrors]
+
+export type ScheduleSetEnabledResponses = {
+  /**
+   * Success
+   */
+  200: {
+    ok: boolean
+  }
+}
+
+export type ScheduleSetEnabledResponse = ScheduleSetEnabledResponses[keyof ScheduleSetEnabledResponses]
+
+export type ScheduleListData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/schedule"
+}
+
+export type ScheduleListErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type ScheduleListError = ScheduleListErrors[keyof ScheduleListErrors]
+
+export type ScheduleListResponses = {
+  /**
+   * Scheduled tasks
+   */
+  200: {
+    tasks: Array<ScheduleTask>
+  }
+}
+
+export type ScheduleListResponse = ScheduleListResponses[keyof ScheduleListResponses]
+
+export type ScheduleCreateData = {
+  body?: ScheduleCreatePayload
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/schedule"
+}
+
+export type ScheduleCreateErrors = {
+  /**
+   * BadRequest | ScheduleInvalidError
+   */
+  400: BadRequestError | ScheduleInvalidError
+}
+
+export type ScheduleCreateError = ScheduleCreateErrors[keyof ScheduleCreateErrors]
+
+export type ScheduleCreateResponses = {
+  /**
+   * Created scheduled task
+   */
+  200: ScheduleTask
+}
+
+export type ScheduleCreateResponse = ScheduleCreateResponses[keyof ScheduleCreateResponses]
+
+export type ScheduleRemoveData = {
+  body?: never
+  path: {
+    id: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/schedule/{id}"
+}
+
+export type ScheduleRemoveErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * Not found
+   */
+  404: NotFoundError
+}
+
+export type ScheduleRemoveError = ScheduleRemoveErrors[keyof ScheduleRemoveErrors]
+
+export type ScheduleRemoveResponses = {
+  /**
+   * Deleted
+   */
+  200: {
+    ok: boolean
+  }
+}
+
+export type ScheduleRemoveResponse = ScheduleRemoveResponses[keyof ScheduleRemoveResponses]
 
 export type PtyConnectData = {
   body?: never
