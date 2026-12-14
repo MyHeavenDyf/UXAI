@@ -455,6 +455,76 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     expect(JSON.stringify(rows)).toContain("export me")
   }, 240_000)
 
+  test("revert, edit and delete are display-only overlays for DSH sessions", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const {
+      createRuntimeSession,
+      promptRuntimeSession,
+      getRuntimeSessionMessages,
+      revertRuntimeSession,
+      unrevertRuntimeSession,
+      deleteRuntimeMessage,
+      editRuntimePart,
+    } = await import("../../src/runtime/session-view")
+    const { exportRuntimeSession } = await import("../../src/runtime/portable")
+    const { importPortableSession } = await import("../../src/session/portable")
+    const { Session } = await import("../../src/session/session")
+    const { WithInstance } = await import("../../src/project/with-instance")
+    const { AppRuntime } = await import("../../src/effect/app-runtime")
+    const { Effect } = await import("effect")
+    const fs = await import("node:fs/promises")
+    const nodeOs = await import("node:os")
+    const nodePath = await import("node:path")
+    await getRuntime()
+
+    const created = await createRuntimeSession({ directory: workspace, title: "overlay probe" })
+    await promptRuntimeSession(created.id, [{ type: "text", text: "overlay one" }])
+    await promptRuntimeSession(created.id, [{ type: "text", text: "overlay two" }])
+    const before = (await getRuntimeSessionMessages(created.id)) ?? []
+    const firstUser = before.find((row) => row.info.role === "user")
+    expect(firstUser).toBeDefined()
+
+    // Revert hides later messages; unrevert restores them.
+    const reverted = await revertRuntimeSession(created.id, firstUser!.info.id)
+    expect(reverted).toBeDefined()
+    const afterRevert = (await getRuntimeSessionMessages(created.id)) ?? []
+    expect(afterRevert.length).toBeLessThan(before.length)
+    await unrevertRuntimeSession(created.id)
+    expect(((await getRuntimeSessionMessages(created.id)) ?? []).length).toBe(before.length)
+
+    // Edit one part (display-only).
+    const target = (await getRuntimeSessionMessages(created.id))![0]!
+    editRuntimePart(created.id, target.info.id, target.parts[0]!.id, "edited overlay text")
+    const edited = (await getRuntimeSessionMessages(created.id)) ?? []
+    expect((edited[0]!.parts[0] as { text: string }).text).toBe("edited overlay text")
+
+    // Delete hides one message and the exported bundle excludes it.
+    deleteRuntimeMessage(created.id, target.info.id)
+    expect((await getRuntimeSessionMessages(created.id))!.some((row) => row.info.id === target.info.id)).toBe(false)
+
+    const out = nodePath.join(await fs.mkdtemp(nodePath.join(nodeOs.tmpdir(), "octo-overlay-export-")), "session.zip")
+    const exported = await exportRuntimeSession(created.id, out)
+    expect(exported?.sessions).toBe(1)
+    const target2 = await fs.mkdtemp(nodePath.join(nodeOs.tmpdir(), "octo-overlay-import-"))
+    const imported = await WithInstance.provide({
+      directory: target2,
+      fn: () => AppRuntime.runPromise(importPortableSession(out)),
+    })
+    const rows = await WithInstance.provide({
+      directory: target2,
+      fn: () =>
+        AppRuntime.runPromise(
+          Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            return yield* sessions.messages({ sessionID: imported.sessionID })
+          }),
+        ),
+    })
+    const text = JSON.stringify(rows)
+    expect(text).toContain("overlay two")
+    expect(text).not.toContain("edited overlay text")
+  }, 240_000)
+
   test("admits a non-image attachment into the DSH attachment store", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
     const { createRuntimeSession, promptRuntimeSession } = await import("../../src/runtime/session-view")

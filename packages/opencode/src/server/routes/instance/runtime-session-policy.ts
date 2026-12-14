@@ -20,14 +20,10 @@ export function unsupportedRuntimeOperationFor(method: string, path: string): st
   const rest = (match[2] ?? "").replace(/\/$/, "")
 
   if (method === "DELETE" && rest === "") return "session.delete"
-  if (method === "DELETE" && rest.startsWith("/message/")) return "session.deleteMessage"
-  if (rest.startsWith("/message/") && rest.includes("/part/")) return "session.updateMessagePart"
   if (rest === "/reorder") return "session.reorder"
   if (rest === "/share") return method === "DELETE" ? "session.unshare" : "session.share"
   if (rest === "/unshare") return "session.unshare"
   if (rest === "/share-preview") return "session.sharePreview"
-  if (rest === "/revert") return "session.revert"
-  if (rest === "/unrevert") return "session.unrevert"
   if (rest === "/init") return "session.init"
   if (rest === "/summarize") return "session.summarize"
   if (rest === "/shell") return "session.shell"

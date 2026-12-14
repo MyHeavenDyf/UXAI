@@ -13,6 +13,7 @@ import { MessageV2 } from "@/session/message-v2"
 import { materializeStudioSessionParts } from "@/studio/studio-history-service"
 import { toWithParts } from "./memory"
 import { getProjection, refreshSessionProjection } from "./read-model"
+import { MessageOverlay } from "./overlay"
 import { RuntimeSessionMap, type RuntimeSessionMapping } from "./session-map"
 import { getRuntime } from "./service"
 
@@ -245,7 +246,8 @@ export async function getRuntimeSessionMessages(octoSessionID: string): Promise<
   if (!mapping) return undefined
   const runtime = await getRuntime()
   const page = await runtime.control.events(mapping.dshSessionID, 0, 100_000)
-  return toWithParts(page.events, octoSessionID, { directory: mapping.directory })
+  // P0-03: product-side edits/deletes/reverts are display-only overlay rows.
+  return MessageOverlay.apply(octoSessionID, toWithParts(page.events, octoSessionID, { directory: mapping.directory }))
 }
 
 const timeOf = (row: MessageV2.WithParts) => row.info.time.created
@@ -726,6 +728,57 @@ export async function selectRuntimeModel(
     ...(payload.variant === undefined ? {} : { reasoningEffort: payload.variant }),
   })
   return true
+}
+
+
+/** Product-side delete of one DSH message (display-only overlay). */
+export function deleteRuntimeMessage(octoSessionID: string, messageID: string) {
+  if (!isRuntimeSession(octoSessionID)) return undefined
+  MessageOverlay.deleteMessage(octoSessionID, messageID)
+  return true
+}
+
+/** Product-side part delete (display-only overlay). */
+export function deleteRuntimePart(octoSessionID: string, messageID: string, partID: string) {
+  if (!isRuntimeSession(octoSessionID)) return undefined
+  MessageOverlay.deletePart(octoSessionID, messageID, partID)
+  return true
+}
+
+/** Product-side text edit of one part (display-only overlay). */
+export function editRuntimePart(octoSessionID: string, messageID: string, partID: string, text: string) {
+  if (!isRuntimeSession(octoSessionID)) return undefined
+  MessageOverlay.editPart(octoSessionID, messageID, partID, text)
+  return true
+}
+
+/**
+ * Revert a DSH session to `messageID`: every later message (and, when a part is
+ * given, the later parts of that message) is hidden by the overlay. The DSH
+ * context is untouched.
+ */
+export async function revertRuntimeSession(octoSessionID: string, messageID: string, partID?: string) {
+  const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
+  if (!mapping) return undefined
+  const rows = (await getRuntimeSessionMessages(octoSessionID)) ?? []
+  const index = rows.findIndex((row) => row.info.id === messageID)
+  if (index === -1) throw Object.assign(new Error(`message not found: ${messageID}`), { code: "message/not-found" })
+  const hidden = rows.slice(index + 1).map((row) => row.info.id)
+  MessageOverlay.revert(octoSessionID, hidden)
+  if (partID !== undefined) {
+    const partIndex = rows[index]!.parts.findIndex((part) => part.id === partID)
+    if (partIndex !== -1) {
+      for (const part of rows[index]!.parts.slice(partIndex + 1)) MessageOverlay.deletePart(octoSessionID, messageID, part.id)
+    }
+  }
+  return getRuntimeSessionInfo(octoSessionID)
+}
+
+/** Undo a revert (explicit deletes/edits stay). */
+export async function unrevertRuntimeSession(octoSessionID: string) {
+  if (!isRuntimeSession(octoSessionID)) return undefined
+  MessageOverlay.unrevert(octoSessionID)
+  return getRuntimeSessionInfo(octoSessionID)
 }
 
 export * as RuntimeSessionView from "./session-view"

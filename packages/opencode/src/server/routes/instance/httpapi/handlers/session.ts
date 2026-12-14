@@ -67,6 +67,11 @@ import {
   mergeRuntimeSessions,
   promptRuntimeSession,
   readRuntimeMessages,
+  deleteRuntimeMessage,
+  deleteRuntimePart,
+  editRuntimePart,
+  revertRuntimeSession,
+  unrevertRuntimeSession,
   selectRuntimeModel,
   unsupportedPromptFields,
   RUNTIME_HEADER,
@@ -568,12 +573,21 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof RevertPayload.Type
     }) {
-      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.revert")
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
+        const payload = ctx.payload as { messageID: string; partID?: string }
+        const info = yield* Effect.promise(() =>
+          revertRuntimeSession(ctx.params.sessionID, String(payload.messageID), payload.partID === undefined ? undefined : String(payload.partID)),
+        )
+        if (info) return HttpServerResponse.jsonUnsafe(info, { headers: { [RUNTIME_HEADER]: "dsh" } })
+      }
       return yield* revertSvc.revert({ sessionID: ctx.params.sessionID, ...ctx.payload })
     })
 
     const unrevert = Effect.fn("SessionHttpApi.unrevert")(function* (ctx: { params: { sessionID: SessionID } }) {
-      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.unrevert")
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
+        const info = yield* Effect.promise(() => unrevertRuntimeSession(ctx.params.sessionID))
+        if (info) return HttpServerResponse.jsonUnsafe(info, { headers: { [RUNTIME_HEADER]: "dsh" } })
+      }
       return yield* revertSvc.unrevert({ sessionID: ctx.params.sessionID })
     })
 
@@ -588,7 +602,11 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     const deleteMessage = Effect.fn("SessionHttpApi.deleteMessage")(function* (ctx: {
       params: { sessionID: SessionID; messageID: MessageID }
     }) {
-      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.deleteMessage")
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
+        // P0-03: append-only DSH history → display-only overlay.
+        deleteRuntimeMessage(ctx.params.sessionID, String(ctx.params.messageID))
+        return HttpServerResponse.jsonUnsafe(true, { headers: { [RUNTIME_HEADER]: "dsh" } })
+      }
       yield* runState.assertNotBusy(ctx.params.sessionID)
       yield* session.removeMessage(ctx.params)
       return true
@@ -597,7 +615,10 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     const deletePart = Effect.fn("SessionHttpApi.deletePart")(function* (ctx: {
       params: { sessionID: SessionID; messageID: MessageID; partID: PartID }
     }) {
-      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.updateMessagePart")
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
+        deleteRuntimePart(ctx.params.sessionID, String(ctx.params.messageID), String(ctx.params.partID))
+        return HttpServerResponse.jsonUnsafe(true, { headers: { [RUNTIME_HEADER]: "dsh" } })
+      }
       yield* session.removePart(ctx.params)
       return true
     })
@@ -606,7 +627,14 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID; messageID: MessageID; partID: PartID }
       payload: typeof MessageV2.Part.Type
     }) {
-      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.updateMessagePart")
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
+        const part = ctx.payload as { type?: string; text?: string }
+        if ((part.type !== "text" && part.type !== "reasoning") || typeof part.text !== "string") {
+          return runtimeUnsupportedResponse("session.updateMessagePart")
+        }
+        editRuntimePart(ctx.params.sessionID, String(ctx.params.messageID), String(ctx.params.partID), part.text)
+        return HttpServerResponse.jsonUnsafe(ctx.payload, { headers: { [RUNTIME_HEADER]: "dsh" } })
+      }
       const payload = ctx.payload as MessageV2.Part
       if (
         payload.id !== ctx.params.partID ||

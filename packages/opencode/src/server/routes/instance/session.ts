@@ -41,8 +41,13 @@ import {
   getRuntimeSessionInfo,
   getRuntimeSessionMessages,
   mergeRuntimeSessions,
+  deleteRuntimeMessage,
+  deleteRuntimePart,
+  editRuntimePart,
   forkRuntimeSession,
   isRuntimeSession,
+  revertRuntimeSession,
+  unrevertRuntimeSession,
   promptRuntimeSession,
   readRuntimeMessages,
   selectRuntimeModel,
@@ -1078,9 +1083,15 @@ export const SessionRoutes = lazy(() =>
           messageID: MessageID.zod,
         }),
       ),
-      async (c) =>
-        jsonRequest("SessionRoutes.deleteMessage", c, function* () {
-          const params = c.req.valid("param")
+      async (c) => {
+        const params = c.req.valid("param")
+        if (runtimeEnabled() && isRuntimeSession(params.sessionID)) {
+          // P0-03: append-only DSH history → display-only overlay.
+          deleteRuntimeMessage(params.sessionID, String(params.messageID))
+          c.header(RUNTIME_HEADER, "dsh")
+          return c.json(true)
+        }
+        return jsonRequest("SessionRoutes.deleteMessage", c, function* () {
           const state = yield* SessionRunState.Service
           const session = yield* Session.Service
           yield* state.assertNotBusy(params.sessionID)
@@ -1089,7 +1100,8 @@ export const SessionRoutes = lazy(() =>
             messageID: params.messageID,
           })
           return true
-        }),
+        })
+      },
     )
     .delete(
       "/:sessionID/message/:messageID/part/:partID",
@@ -1116,9 +1128,14 @@ export const SessionRoutes = lazy(() =>
           partID: PartID.zod,
         }),
       ),
-      async (c) =>
-        jsonRequest("SessionRoutes.deletePart", c, function* () {
-          const params = c.req.valid("param")
+      async (c) => {
+        const params = c.req.valid("param")
+        if (runtimeEnabled() && isRuntimeSession(params.sessionID)) {
+          deleteRuntimePart(params.sessionID, String(params.messageID), String(params.partID))
+          c.header(RUNTIME_HEADER, "dsh")
+          return c.json(true)
+        }
+        return jsonRequest("SessionRoutes.deletePart", c, function* () {
           const svc = yield* Session.Service
           yield* svc.removePart({
             sessionID: params.sessionID,
@@ -1126,7 +1143,8 @@ export const SessionRoutes = lazy(() =>
             partID: params.partID,
           })
           return true
-        }),
+        })
+      },
     )
     .patch(
       "/:sessionID/message/:messageID/part/:partID",
@@ -1161,6 +1179,15 @@ export const SessionRoutes = lazy(() =>
           throw new Error(
             `Part mismatch: body.id='${body.id}' vs partID='${params.partID}', body.messageID='${body.messageID}' vs messageID='${params.messageID}', body.sessionID='${body.sessionID}' vs sessionID='${params.sessionID}'`,
           )
+        }
+        if (runtimeEnabled() && isRuntimeSession(params.sessionID)) {
+          if ((body.type !== "text" && body.type !== "reasoning") || typeof (body as { text?: string }).text !== "string") {
+            c.header(RUNTIME_HEADER, "dsh")
+            return c.json({ error: { name: "UnsupportedRuntimeOperation", code: "runtime/unsupported", operation: "session.updateMessagePart" } }, 501)
+          }
+          editRuntimePart(params.sessionID, String(params.messageID), String(params.partID), (body as { text: string }).text)
+          c.header(RUNTIME_HEADER, "dsh")
+          return c.json(body)
         }
         return jsonRequest("SessionRoutes.updatePart", c, function* () {
           const svc = yield* Session.Service
@@ -1382,6 +1409,13 @@ export const SessionRoutes = lazy(() =>
       async (c) => {
         const sessionID = c.req.valid("param").sessionID
         const body = c.req.valid("json") as Omit<SessionRevert.RevertInput, "sessionID">
+        if (runtimeEnabled() && isRuntimeSession(sessionID)) {
+          const info = await revertRuntimeSession(sessionID, String(body.messageID), body.partID)
+          if (info) {
+            c.header(RUNTIME_HEADER, "dsh")
+            return c.json(info)
+          }
+        }
         log.info("revert", body)
         return jsonRequest("SessionRoutes.revert", c, function* () {
           const svc = yield* SessionRevert.Service
@@ -1413,12 +1447,20 @@ export const SessionRoutes = lazy(() =>
           sessionID: SessionID.zod,
         }),
       ),
-      async (c) =>
-        jsonRequest("SessionRoutes.unrevert", c, function* () {
-          const sessionID = c.req.valid("param").sessionID
+      async (c) => {
+        const sessionID = c.req.valid("param").sessionID
+        if (runtimeEnabled() && isRuntimeSession(sessionID)) {
+          const info = await unrevertRuntimeSession(sessionID)
+          if (info) {
+            c.header(RUNTIME_HEADER, "dsh")
+            return c.json(info)
+          }
+        }
+        return jsonRequest("SessionRoutes.unrevert", c, function* () {
           const svc = yield* SessionRevert.Service
           return yield* svc.unrevert({ sessionID })
-        }),
+        })
+      },
     )
     .post(
       "/:sessionID/permissions/:permissionID",
