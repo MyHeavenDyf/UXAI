@@ -22,7 +22,7 @@
 | `CONTRACTS/` | 事件 schema、持久化语义、Adapter 契约、事件映射表 | 阶段 2–7 |
 | `TEST_PLAN.md` | 测试计划、回归基线、故障注入清单 | 阶段 0、9 |
 | `TEST_REPORT.md` | 测试执行结果、失败 triage、覆盖缺口 | 阶段 9 |
-| `BENCHMARK/` | 60 项专项任务集、判分规则、结果 | 阶段 5、9 |
+| `BENCHMARK/` | 60 项专项任务集、判分规则；`RESULTS.md` 启动/延迟/稳定性/质量门禁结果 | 阶段 5、9 |
 | `MIGRATION_REPORT.md` | 历史数据迁移范围、映射、校验、回滚、结果 | 阶段 4、9 |
 | `ROLLBACK.md` | 回滚指南：in-tree 开关、数据保全、清理与验证 | 阶段 4、9 |
 | `FINAL_ACCEPTANCE.md` | 最终验收：范围、证据、能力矩阵、soak、未关闭风险 | 阶段 9 |
