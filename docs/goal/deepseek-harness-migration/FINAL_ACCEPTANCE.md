@@ -64,6 +64,9 @@ PASS history survives a reload
 SUMMARY {"passed":12,"total":12}
 ```
 
+- 运行：2026-12-15 00:12 CST，`OCTO_E2E_PACKAGED=1` + 真实 provider（`octo-bench` / `volcengine/deepseek-v4.1-flash`），资源取自 `dist/mac/Octo Agent Dev.app/Contents/Resources`（含许可资产），日志 `/tmp/e2e-final3.log`。
+- "answer is not duplicated" 的旧断言依赖 `[data-component="user-message"]`，而 renderer 并不存在该属性；用户 prompt 本身含有 `E2E_OK`，旧断言会误报/偶发通过。已改为排除**与提交文本完全相同**的用户叶子节点（`e2e.mjs`）：修正后 assistant 侧仅 1 个叶子（`<p>E2E_OK</p>`，位于 `data-component="markdown"`），12/12 稳定通过。
+
 注：provider/model 配置在隔离的**全局** `opencode.json`（renderer 的模型选择器读全局 provider），会话模型选择预置在 `workspace:model-selection`；应用不设 `OPENCODE_RUNTIME_DSH_BIN`，通过 `OPENCODE_RESOURCES_PATH` 使用随包 DSH/Node。
 
 ### 3.4 可发布产物（unsigned）

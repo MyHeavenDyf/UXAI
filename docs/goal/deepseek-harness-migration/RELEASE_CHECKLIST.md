@@ -135,7 +135,7 @@ submit 控制面判定 + 会话级串行锁、长程任务启动自恢复 + 真�
 | 类型检查 | opencode / app / desktop 全通过 | `bun typecheck`（tsgo） |
 | 8h soak | 74,049 turn / **0 失败** / 493 重启 / 峰值 RSS 1.25 GB | `SOAK {"minutes":480,...}`；长时内存增长登记 R-56 |
 | 真实模型 | provider benchmark + 真实 provider 委派通过；UI 内模型选择流程仍待收口 | `script/benchmark-provider.ts`、`verify-delegation-provider.ts` |
-| UI E2E（隔离环境、真实 Electron、打包资源 + 真实模型） | **12/12 PASS**：启动、隔离工作区、server 连接、DSH 会话创建/列出/打开、composer、真实回答渲染、不重复、刷新保留 | `~/dsh-spikes/e2e/e2e.mjs`；D-086 |
+| UI E2E（隔离环境、真实 Electron、打包资源 + 真实模型） | **12/12 PASS（2026-12-15，HEAD `50dfb61f3`）**：启动、隔离工作区、server 连接、DSH 会话创建/列出/打开、composer、真实回答渲染、不重复、刷新保留；`OCTO_E2E_PACKAGED=1` 取 `.app/Contents/Resources`；重复断言已修正（排除用户 prompt） | `~/dsh-spikes/e2e/e2e.mjs`、`/tmp/e2e-final3.log`；D-086 |
 | 可发布产物（unsigned） | **通过**：`.app`（1.6 GB）、`.zip`（573 MB）、`.dmg`（733 MB，hdiutil）均含随包 DSH 0.2.2-rc.5 + Node 24.19.0 + 8 插件 + manifest；随包 Node 可启动随包 DSH（`--version` = 0.2.2-rc.5）；asar 未重复打包 runtime；DMG 挂载验证通过 | D-092、`/tmp/octo-package-dir4.log`、`/tmp/octo-package-dmg.log` |
 | 随包 runtime 控制面（可复现） | **通过**：`node scripts/verify-packaged-runtime.mjs` → `PACKAGED_RUNTIME {node:"24.19.0",dsh:"0.2.2-rc.5",usesPackagedNode:true,healthOk:true,sessionItems:0,rejectsMissingToken:true,licenseAssets:6,ok:true}` | `packages/desktop/scripts/verify-packaged-runtime.mjs`、`PACKAGED_RUNTIME` 输出 |
 | 第三方许可 | **通过**：599 包清单（508 MIT / 54 Apache-2.0 / 16 BSD-3 / 11 ISC / 3 MPL-2.0 / 1 LGPL 等）；Node/DSH/LGPL/GPL/MPL 文本随包；LGPL 动态库可替换并给出源码地址；建议对外分发法务复核（R-59） | `THIRD_PARTY_NOTICES.md`、`THIRD_PARTY_PACKAGES.md`、`Resources/licenses/` |
