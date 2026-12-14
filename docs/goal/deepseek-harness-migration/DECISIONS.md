@@ -887,6 +887,19 @@
 - 证据：`packages/opencode/src/runtime/{read-model.ts,session-view.ts}`；`packages/opencode/test/runtime/read-model.test.ts`。
 - 状态：已定（阶段 8 自主确认，2026-12-14）。
 
+### D-057 实时增量暂不接入产品 `/event` 总线（阶段 8.4，R-46⑥ 处置）
+
+- 背景：R-46⑥ 记录 DSH 的实时增量（`agent/assistant-stream`）目前只经控制面 SSE（`/runtime/session/:id/events`）转发，未映射到产品 `/event` 总线（`message.updated` / `message.part.updated` / `message.part.delta`）。
+- 复核（2026-12-14）：
+  1. in-tree 通过 `SyncEvent.run(MessageV2.Event.Updated | PartUpdated, …)` 发布（`src/studio/studio-service.ts:1409-1417` 等），**技术路径存在**；
+  2. 但投影出的 part id 是**每次读取现算**的（`prt_<messageID>_<index>`），实时 delta 若用另一套 id，客户端随后 `GET /session/:id/message` 拿到的行无法与增量对齐——需要先落地**稳定的 part 身份**；
+  3. 向 Bus 发布一个**在 in-tree 库里不存在**的 session 的消息事件，会触发假定 DB 行存在的 in-tree 消费者（sync / studio / processor）；
+  4. 本环境**无法做 renderer/UI 级验证**（无 UI E2E），未验证的桥接有把产品弄坏的风险。
+- 结论：**暂不接入**，保持「控制面 SSE + 投影读模型」的现状；不宣称产品 UI 已有实时增量。缓解：UI 可在 `turn.ended` 后重取消息，或直接订阅 `/runtime/session/:id/events`。
+- 复审条件：具备 UI 级 E2E 验证能力；或实现跨读取稳定的 part 身份（把投影 part id 固化到映射表）。
+- 证据：`packages/opencode/src/runtime/{events.ts,memory.ts,session-view.ts}`；`packages/opencode/src/server/routes/instance/event.ts`；`src/studio/studio-service.ts:1409-1417`。
+- 状态：已定（阶段 8 自主确认，2026-12-14）。
+
 ---
 
 ## 待决策
