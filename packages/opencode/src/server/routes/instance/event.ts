@@ -44,7 +44,7 @@ export const EventRoutes = () =>
           JSON.stringify({
             id: Bus.createID(),
             type: "server.connected",
-            properties: {},
+            properties: { connectionId: crypto.randomUUID() },
           }),
         )
 

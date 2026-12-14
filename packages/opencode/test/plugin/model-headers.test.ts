@@ -179,6 +179,22 @@ describe("remote models catalog", () => {
     }
   })
 
+  test("does not refetch within the failure backoff window", async () => {
+    let calls = 0
+    await withModelsApi(
+      () => {
+        calls++
+        return new Response("unavailable", { status: 503 })
+      },
+      async (url) => {
+        configureModelsApi({ source: "http", url, token: crypto.randomUUID() })
+        expect(await modelsApiCatalog()).toBeUndefined()
+        expect(await modelsApiCatalog()).toBeUndefined()
+        expect(calls).toBe(1)
+      },
+    )
+  })
+
   test("aborts a slow remote catalog request after the timeout", async () => {
     await withModelsApi(
       async () => {

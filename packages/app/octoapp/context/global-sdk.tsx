@@ -57,6 +57,7 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
     const staleDeltas = new Set<string>()
     let timer: ReturnType<typeof setTimeout> | undefined
     let last = 0
+    let streamConnectionId = ""
 
     const deltaKey = (directory: string, messageID: string, partID: string) => `${directory}:${messageID}:${partID}`
 
@@ -90,18 +91,16 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
             const props = event.payload.properties
             if (skip.has(deltaKey(event.directory, props.messageID, props.partID))) continue
           }
-          // 临时诊断:看 session 事件分发前带的 directory / title,定位标题事件是否被按目录丢弃。用完即删。
-          if (event.payload.type === "session.updated" || event.payload.type === "session.created") {
-            const info = (event.payload.properties as { info?: { id?: string; title?: string; agent?: string } }).info
-            console.log("[octo:evt] session", {
-              type: event.payload.type,
-              dir: event.directory,
-              id: info?.id,
-              agent: info?.agent,
-              title: info?.title,
+          const dispatchStartedAt = performance.now()
+          emitter.emit(event.directory, event.payload)
+          const dispatchMs = Math.round((performance.now() - dispatchStartedAt) * 10) / 10
+          if (dispatchMs > 100) {
+            perf.warn(PERF_PREFIX.slow, "sse.dispatch", {
+              connectionId: streamConnectionId || "-",
+              eventType: event.payload.type,
+              durationMs: dispatchMs,
             })
           }
-          emitter.emit(event.directory, event.payload)
         }
       })
 
@@ -150,14 +149,15 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
           attempt = new AbortController()
           lastEventAt = Date.now()
           const connectStartedAt = performance.now()
-          const connectionId = crypto.randomUUID()
+          let connectionId: string = crypto.randomUUID()
           const attemptNo = ++connectSeq
           let eventCount = 0
+          let firstFrameLogged = false
+          let firstBusinessLogged = false
           const onAbort = () => {
             attempt?.abort()
           }
           abort.signal.addEventListener("abort", onAbort)
-          perf.debug(PERF_PREFIX.sseEvent, "connect.start", { connectionId, attempt: attemptNo })
           try {
             const events = await eventSdk.global.event({
               signal: attempt.signal,
@@ -172,29 +172,39 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
                 })
               },
             })
-            perf.info(PERF_PREFIX.sseEvent, "connect.open", {
-              connectionId,
-              attempt: attemptNo,
-              durationMs: Math.round((performance.now() - connectStartedAt) * 10) / 10,
-            })
             let yielded = Date.now()
             resetHeartbeat()
             for await (const event of events.stream) {
               resetHeartbeat()
               streamErrorLogged = false
               eventCount++
-              if (eventCount === 1) {
-                perf.info(PERF_PREFIX.sseEvent, "connect.first_event", {
+              const type: string = event.payload.type
+              if (type === "server.connected") {
+                const props = (event.payload as { properties?: { connectionId?: unknown } }).properties
+                const serverId = props?.connectionId
+                if (typeof serverId === "string" && serverId) connectionId = serverId
+                streamConnectionId = connectionId
+                if (!firstFrameLogged) {
+                  firstFrameLogged = true
+                  perf.info(PERF_PREFIX.sseEvent, "connect.first_frame", {
+                    connectionId,
+                    attempt: attemptNo,
+                    firstFrameMs: Math.round((performance.now() - connectStartedAt) * 10) / 10,
+                  })
+                }
+              } else if (
+                !firstBusinessLogged &&
+                type !== "server.heartbeat" &&
+                type !== "server.instance.disposed" &&
+                type !== "sync"
+              ) {
+                firstBusinessLogged = true
+                perf.info(PERF_PREFIX.sseEvent, "connect.first_business_event", {
                   connectionId,
+                  attempt: attemptNo,
+                  eventType: type,
                   firstEventMs: Math.round((performance.now() - connectStartedAt) * 10) / 10,
-                  eventType: event.payload.type,
-                })
-              }
-              if (eventCount % 100 === 0) {
-                perf.debug(PERF_PREFIX.sseDispatch, "dispatch.progress", {
-                  connectionId,
                   eventSeq: eventCount,
-                  eventType: event.payload.type,
                 })
               }
               const directory = event.directory ?? "global"

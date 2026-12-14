@@ -3013,6 +3013,51 @@ test("getModel resolves a local model without waiting for a slow models API", as
   }
 })
 
+test("getModel does not repeatedly request a failing models API for a missing remote model", async () => {
+  let calls = 0
+  const server = Bun.serve({
+    port: 0,
+    fetch: () => {
+      calls++
+      return new Response("unavailable", { status: 503 })
+    },
+  })
+  try {
+    await using tmp = await tmpdir({
+      init: async (dir) => {
+        await Bun.write(
+          path.join(dir, "opencode.json"),
+          JSON.stringify({
+            $schema: "https://opencode.ai/config.json",
+            provider: {
+              "local-missing-test": {
+                npm: "@ai-sdk/openai-compatible",
+                models: { "local-model": { id: "local-model", name: "Local Model" } },
+              },
+            },
+          }),
+        )
+      },
+    })
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        configureModelsApi({ source: "http", url: server.url.toString(), token: crypto.randomUUID() })
+        await expect(
+          getModel(ProviderID.make("local-missing-test"), ModelID.make("missing-model")),
+        ).rejects.toThrow()
+        await expect(
+          getModel(ProviderID.make("local-missing-test"), ModelID.make("missing-model")),
+        ).rejects.toThrow()
+        expect(calls).toBe(1)
+      },
+    })
+  } finally {
+    configureModelsApi({ source: "local" })
+    server.stop(true)
+  }
+})
+
 test("background models API refresh publishes provider.updated", async () => {
   const server = Bun.serve({
     port: 0,

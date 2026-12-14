@@ -375,13 +375,6 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
     }) => {
       const traceId = newPerfTraceId()
       const startedAt = performance.now()
-      perf.debug(PERF_PREFIX.message, "request.start", {
-        traceId,
-        sessionID: input.sessionID,
-        limit: input.limit,
-        hasBefore: !!input.before,
-        trigger: input.before ? "history" : "session-open",
-      })
       const messages = await retry(() =>
         input.client.session.messages(
           { sessionID: input.sessionID, limit: input.limit, before: input.before },
@@ -398,7 +391,10 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
         status: messages.response.status,
         totalDurationMs: totalMs,
         resultCount: items.length,
+        limit: input.limit,
+        hasBefore: !!input.before,
         hasMore: !!cursor,
+        trigger: input.before ? "history" : "session-open",
       })
       if (totalMs > 2000) perf.warn(PERF_PREFIX.slow, "message.request", { traceId, totalMs, resultCount: items.length })
       return {
@@ -421,14 +417,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       mode?: "replace" | "prepend"
     }) => {
       const key = keyFor(input.directory, input.sessionID)
-      if (meta.loading[key]) {
-        perf.debug(PERF_PREFIX.dedup, "message.loading", {
-          directory: input.directory,
-          sessionID: input.sessionID,
-          hasBefore: !!input.before,
-        })
-        return
-      }
+      if (meta.loading[key]) return
 
       setMeta("loading", key, true)
       await fetchMessages(input)

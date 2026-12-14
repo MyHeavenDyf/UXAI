@@ -31,7 +31,7 @@ import { BusEvent } from "@/bus/bus-event"
 import * as ProviderTransform from "./transform"
 import { ModelID, ProviderID } from "./schema"
 import { AuthError } from "@/session/message"
-import { modelRequestBody, modelsApiCatalog, modelsApiProviderUrlCached } from "@/plugin/model-headers"
+import { modelRequestBody, modelsApiCatalog, modelsApiGeneration, modelsApiProviderUrlCached } from "@/plugin/model-headers"
 
 const log = Log.create({ service: "provider" })
 const decodeModelsApiProvider = Schema.decodeUnknownOption(ModelsDev.Provider)
@@ -1392,6 +1392,7 @@ export interface Interface {
 
 interface State {
   remoteCatalogSignature?: string
+  remoteCatalog?: Record<string, unknown>
   models: Map<string, LanguageModelV3>
   providers: Record<ProviderID, Info>
   sdk: Map<string, BundledSDK>
@@ -1968,6 +1969,7 @@ const layer: Layer.Layer<
       current.models.clear()
       current.sdk.clear()
       current.remoteCatalogSignature = signature
+      current.remoteCatalog = catalog
       return true
     }
 
@@ -1996,15 +1998,17 @@ const layer: Layer.Layer<
         void promise.then(done, done)
       })
 
-    let remoteRefresh: Promise<void> | undefined
+    let remoteRefresh: { generation: number; promise: Promise<void> } | undefined
     const refreshRemoteProviders = (current: State) => {
-      if (remoteRefresh) return remoteRefresh
+      const generation = modelsApiGeneration()
+      if (remoteRefresh?.generation === generation) return remoteRefresh.promise
       const startedAt = Date.now()
-      remoteRefresh = modelsApiCatalog()
+      const promise = modelsApiCatalog()
         .then((catalog) => {
           log.debug("provider:remote-refresh", {
             durationMs: Date.now() - startedAt,
             providers: catalog ? Object.keys(catalog).length : 0,
+            generation,
           })
           if (!catalog) return
           if (!applyRemoteCatalog(current, catalog)) return
@@ -2012,9 +2016,10 @@ const layer: Layer.Layer<
         })
         .catch((error) => log.warn("provider:remote-refresh-failed", { error: String(error) }))
         .finally(() => {
-          remoteRefresh = undefined
+          if (remoteRefresh?.promise === promise) remoteRefresh = undefined
         })
-      return remoteRefresh
+      remoteRefresh = { generation, promise }
+      return promise
     }
 
     const syncRemoteProviders = Effect.fn("Provider.syncRemoteProviders")(function* () {
@@ -2455,7 +2460,7 @@ const layer: Layer.Layer<
       yield* syncRemoteProviders()
       const s = yield* InstanceState.get(state)
       const provider = s.providers[providerID]
-      const catalog = yield* Effect.promise(modelsApiCatalog)
+      const catalog = s.remoteCatalog
       if (catalog) {
         const remote = Option.getOrUndefined(decodeModelsApiProvider(catalog[providerID]))
         const remoteModel =

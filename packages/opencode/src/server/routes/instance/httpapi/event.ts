@@ -88,7 +88,7 @@ function eventResponse(bus: Bus.Interface) {
     log.info("event connected")
     perfInfo(PerfPrefix.sseEvent, "connect.open", { connectionId, directory, durationMs: elapsedMs(startedAt) })
     return HttpServerResponse.stream(
-      Stream.make({ id: Bus.createID(), type: "server.connected", properties: {} }).pipe(
+      Stream.make({ id: Bus.createID(), type: "server.connected", properties: { connectionId } }).pipe(
         Stream.concat(events.pipe(Stream.merge(heartbeat, { haltStrategy: "left" }))),
         Stream.map(eventData),
         Stream.pipeThroughChannel(Sse.encode()),

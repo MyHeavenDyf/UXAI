@@ -51,7 +51,15 @@ describe("event HttpApi bridge", () => {
     expect(response.headers.get("cache-control")).toBe("no-cache, no-transform")
     expect(response.headers.get("x-accel-buffering")).toBe("no")
     expect(response.headers.get("x-content-type-options")).toBe("nosniff")
-    expect(await readFirstEvent(response)).toMatchObject({ type: "server.connected", properties: {} })
+    const first = await readFirstEvent(response)
+    expect(first.type).toBe("server.connected")
+    expect(typeof first.properties.connectionId).toBe("string")
+    expect(first.properties.connectionId).not.toBe("")
+
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const text = await Bun.file(Log.file()).text()
+    expect(text).toContain("[OCTO-PERF][SSE][event]")
+    expect(text).toContain(`connectionId=${first.properties.connectionId}`)
   })
 
   test("matches legacy first event frame", async () => {
@@ -63,6 +71,7 @@ describe("event HttpApi bridge", () => {
     const legacyEvent = await readFirstEvent(legacy)
     const effectEvent = await readFirstEvent(effect)
     expect(effectEvent.type).toBe(legacyEvent.type)
-    expect(effectEvent.properties).toEqual(legacyEvent.properties)
+    expect(typeof legacyEvent.properties.connectionId).toBe("string")
+    expect(typeof effectEvent.properties.connectionId).toBe("string")
   })
 })

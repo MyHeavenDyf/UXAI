@@ -1455,6 +1455,25 @@ const sessionMessagesLoaded = createMemo(() => {
     }
   }
 
+  // 子 Session 同步统一走这里：失败必须清除 loaded 标记，避免永久跳过重试。
+  function syncChildSessionOnce(id: string, source: string) {
+    if (!id) return Promise.resolve(false)
+    if (loadedChildSessions.has(id)) return Promise.resolve(true)
+    loadedChildSessions.add(id)
+    return sync.session.sync(id).then(
+      () => true,
+      (error) => {
+        loadedChildSessions.delete(id)
+        console.warn("[MakePage] child session sync failed", {
+          sessionID: id,
+          source,
+          error: String(error),
+        })
+        return false
+      },
+    )
+  }
+
   // 统一子 session 恢复入口：一次 session.children 查询后分组、校验并同步。
   // 归档/不可见 agent 由 selectRestorableChildren 过滤；并发以同一 key 合并。
   const childSessionRestorer = createChildSessionRestorer()
@@ -3355,7 +3374,6 @@ const sessionMessagesLoaded = createMemo(() => {
       const result = await sdk.client.session.create({ directory: dir, parentID: sid, agent: "ict_pattern" })
       const childSession = result.data as Session | undefined
       if (!childSession) throw new Error("Failed to create ict_pattern session")
-      loadedChildSessions.add(childSession.id)
       setChildSessionIDs((prev) => { const n = new Set(prev); n.add(childSession.id); return n })
       setActivePatternSessionId(childSession.id)
       localStorage.setItem(PATTERN_SUB_CHILD_LS + sid, childSession.id)
@@ -3366,7 +3384,7 @@ const sessionMessagesLoaded = createMemo(() => {
       setPatternMatches(null)
       setPatternBlockMatches([])
       setPatternBlockMatching(false)
-      sync.session.sync(childSession.id).catch((err: any) => console.warn("[MakePage] sync ict_pattern child failed", err))
+      void syncChildSessionOnce(childSession.id, "pattern-create")
 
       // 有输入直接发，无输入等用户提交
       if (userInput) {
@@ -3537,6 +3555,7 @@ const sessionMessagesLoaded = createMemo(() => {
       if (!childSession) throw new Error("Failed to create plan session")
 
       await sync.session.sync(childSession.id)
+      loadedChildSessions.add(childSession.id)
       _enteringPlan = true
       setChildSessionIDs((prev) => {
         const next = new Set(prev)
@@ -3559,7 +3578,6 @@ const sessionMessagesLoaded = createMemo(() => {
       setPlanPhaseMap(prev => ({ ...prev, [sid]: "strategy" }))
       setUserChangedPhase(false)
       setManualStrategyFormData({})
-      sync.session.sync(childSession.id).catch((err: any) => console.warn("[MakePage] sync child session failed", err))
       sdk.client.session.prompt({
         sessionID: childSession.id,
         agent: "octo_make_plan",
@@ -3719,9 +3737,8 @@ const sessionMessagesLoaded = createMemo(() => {
         if (allSessions) {
           for (const s of allSessions) {
             if ((s as any).parentID === newSid && (s as any).agent === "octo_make_plan" && !(s as any).time?.archived) {
-              loadedChildSessions.add(s.id)
               setChildSessionIDs((prev) => { const next = new Set(prev); next.add(s.id); return next })
-              sync.session.sync(s.id).catch(() => {})
+              void syncChildSessionOnce(s.id, "plan-scan")
               restoredPlanSid = s.id
               break
             }
@@ -3737,9 +3754,8 @@ const sessionMessagesLoaded = createMemo(() => {
           if (isEnded) {
             // 已退出：只保留历史记录，不恢复为活跃状态；但不能阻止后续统一子 Session 恢复。
             if (!loadedChildSessions.has(planSid)) {
-              loadedChildSessions.add(planSid)
               setChildSessionIDs((prev) => { const next = new Set(prev); next.add(planSid); return next })
-              sync.session.sync(planSid).catch(() => {})
+              void syncChildSessionOnce(planSid, "plan-ended")
             }
             setPlanEndedForSession(newSid)
             setPlanEndedMap(prev => ({ ...prev, [newSid!]: true }))
@@ -3747,9 +3763,8 @@ const sessionMessagesLoaded = createMemo(() => {
 
           if (!isEnded) {
           if (!loadedChildSessions.has(planSid)) {
-            loadedChildSessions.add(planSid)
             setChildSessionIDs((prev) => { const next = new Set(prev); next.add(planSid); return next })
-            sync.session.sync(planSid).catch(() => {})
+            void syncChildSessionOnce(planSid, "plan-restore")
           }
           // 检测子 session 是否已被确认
           // 已确认的子 session 只保留历史记录，不恢复为活跃状态
@@ -3802,38 +3817,37 @@ const sessionMessagesLoaded = createMemo(() => {
 
       // ── ict_pattern 子 session 恢复 ──────────────────
       let restoredPatternSubSid: string | null = null
+      if (newSid !== prevSid) {
       if (newSid && _patternSubChildCache[newSid]) restoredPatternSubSid = _patternSubChildCache[newSid]
       // 从 sync.data.session 同步扫描
       if (allSessions) {
         for (const s of allSessions) {
           if ((s as any).parentID === newSid && (s as any).agent === "ict_pattern" && !(s as any).time?.archived) {
-            loadedChildSessions.add((s as any).id)
             setChildSessionIDs((prev) => { const n = new Set(prev); n.add((s as any).id); return n })
-            sync.session.sync((s as any).id).catch(() => {})
+            void syncChildSessionOnce((s as any).id, "pattern-scan")
             restoredPatternSubSid = (s as any).id
             break
           }
         }
       }
       if (restoredPatternSubSid) {
+        const patternSid = restoredPatternSubSid
         // 检查是否已被用户退出（持久化标记）
         const isPatternEnded = !!localStorage.getItem(PATTERN_SUB_ENDED_LS + newSid)
         if (isPatternEnded) {
           // 已退出：只保留历史记录，不恢复为活跃状态（仍同步子 session 消息供查看）
-          if (!loadedChildSessions.has(restoredPatternSubSid)) {
-            loadedChildSessions.add(restoredPatternSubSid)
-            setChildSessionIDs((prev) => { const n = new Set(prev); n.add(restoredPatternSubSid); return n })
-            sync.session.sync(restoredPatternSubSid).catch(() => {})
+          if (!loadedChildSessions.has(patternSid)) {
+            setChildSessionIDs((prev) => { const n = new Set(prev); n.add(patternSid); return n })
+            void syncChildSessionOnce(patternSid, "pattern-ended")
           }
           setPatternEnded(true)
         } else {
           // 确保子 session 消息已同步（类似 plan 模式恢复逻辑），
           // 这样 patternSubMatchScanned / moduleListScanned memo 才能重新计算，
           // 进而触发 enrich effect 恢复页面匹配弹窗 / 模块匹配弹窗数据
-          if (!loadedChildSessions.has(restoredPatternSubSid)) {
-            loadedChildSessions.add(restoredPatternSubSid)
-            setChildSessionIDs((prev) => { const n = new Set(prev); n.add(restoredPatternSubSid); return n })
-            sync.session.sync(restoredPatternSubSid).catch(() => {})
+          if (!loadedChildSessions.has(patternSid)) {
+            setChildSessionIDs((prev) => { const n = new Set(prev); n.add(patternSid); return n })
+            void syncChildSessionOnce(patternSid, "pattern-restore")
           }
           lastEnrichedPatternMatchMsgId = null
           lastEnrichedModuleListMsgId = null
@@ -3856,6 +3870,7 @@ const sessionMessagesLoaded = createMemo(() => {
           })
           setPatternSubPhase(hasModuleList || hasModuleMatchPrompt ? "module" : "match")
         }
+      }
       }
 
       // 会话切换时统一恢复子 session：一次 session.children 查询完成发现、过滤与同步。
@@ -4804,7 +4819,6 @@ const sessionMessagesLoaded = createMemo(() => {
           const childSession = planResult.data as Session | undefined
           if (!childSession) throw new Error("Failed to create plan session")
 
-          loadedChildSessions.add(childSession.id)
           _enteringPlan = true
           setChildSessionIDs((prev) => {
             const next = new Set(prev)
@@ -4832,7 +4846,9 @@ const sessionMessagesLoaded = createMemo(() => {
           _enteringPlan = false
 
           local.session.promote(sdk.directory, session.id)
-          await sync.session.sync(childSession.id)
+          if (!(await syncChildSessionOnce(childSession.id, "plan-create"))) {
+            throw new Error("Failed to sync plan session")
+          }
           navigate(`/make/${session.id}`)
           await sdk.client.session.prompt({
             sessionID: childSession.id,
@@ -4853,7 +4869,6 @@ const sessionMessagesLoaded = createMemo(() => {
           {
             lastEnrichedPatternMatchMsgId = null
             lastEnrichedModuleListMsgId = null
-            loadedChildSessions.add(patternChildSession.id)
             setChildSessionIDs((prev) => { const n = new Set(prev); n.add(patternChildSession.id); return n })
             setActivePatternSessionId(patternChildSession.id)
             setPatternSubParentSessionId(session.id)
@@ -4862,7 +4877,9 @@ const sessionMessagesLoaded = createMemo(() => {
             if (userInput2) localStorage.setItem(PATTERN_SUB_USER_INPUT_LS + session.id, userInput2)
             setPatternSubPhase("match")
             setPatternMatches(null)
-            await sync.session.sync(patternChildSession.id)
+            if (!(await syncChildSessionOnce(patternChildSession.id, "pattern-create"))) {
+              throw new Error("Failed to sync pattern session")
+            }
           }
           local.session.promote(sdk.directory, session.id)
           navigate(`/make/${session.id}`)
@@ -4923,9 +4940,8 @@ const sessionMessagesLoaded = createMemo(() => {
           const existingChildId = _patternSubChildCache[sid] ?? localStorage.getItem(PATTERN_SUB_CHILD_LS + sid) ?? null
           if (existingChildId) {
             if (!loadedChildSessions.has(existingChildId)) {
-              loadedChildSessions.add(existingChildId)
               setChildSessionIDs((prev) => { const n = new Set(prev); n.add(existingChildId); return n })
-              sync.session.sync(existingChildId).catch(() => {})
+              void syncChildSessionOnce(existingChildId, "pattern-reuse")
             }
             setActivePatternSessionId(existingChildId)
             setPatternSubParentSessionId(sid)
@@ -4943,7 +4959,6 @@ const sessionMessagesLoaded = createMemo(() => {
             const patternChild = await sdk.client.session.create({ directory: dir2, parentID: sid, agent: "ict_pattern" })
             const patternChildSession = patternChild.data as Session | undefined
             if (patternChildSession) {
-              loadedChildSessions.add(patternChildSession.id)
               setChildSessionIDs((prev) => { const n = new Set(prev); n.add(patternChildSession.id); return n })
               setActivePatternSessionId(patternChildSession.id)
               setPatternSubParentSessionId(sid)
@@ -4951,7 +4966,7 @@ const sessionMessagesLoaded = createMemo(() => {
               _patternSubChildCache[sid] = patternChildSession.id
               setPatternSubPhase("match")
               setPatternMatches(null)
-              sync.session.sync(patternChildSession.id).catch(() => {})
+              void syncChildSessionOnce(patternChildSession.id, "pattern-create")
               await sendMessage(patternChildSession.id, text, capturedModelKey, mentions, designSystem)
             }
           }

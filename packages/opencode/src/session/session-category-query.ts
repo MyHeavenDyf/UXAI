@@ -7,7 +7,7 @@ import { SessionCategoryTable } from "./session-category.sql"
 import { SessionGroupMappingTable } from "./session-group.sql"
 import { agentToCategory } from "./session-category"
 import { fromRow, type Info, type GlobalInfo, type ListInput } from "./session"
-import { elapsedMs, PerfPrefix, perfDebug, perfWarn } from "@/util/perf"
+import { elapsedMs, PerfPrefix, perfInfo, perfWarn } from "@/util/perf"
 import type { SessionID } from "./schema"
 import type { ProjectID } from "../project/schema"
 
@@ -87,7 +87,7 @@ export function* listByProjectWithCategory(
   const limit = input.limit ?? 100
   const traceId = trace?.traceId ?? "-"
   const startedAt = performance.now()
-  perfDebug(PerfPrefix.session, "query.start", {
+  perfInfo(PerfPrefix.session, "query.start", {
     traceId,
     projectID: input.projectID,
     directory: input.directory,
@@ -112,7 +112,7 @@ export function* listByProjectWithCategory(
       .all(),
   )
   const queryMs = elapsedMs(queryStartedAt)
-  perfDebug(PerfPrefix.session, "query.complete", { traceId, durationMs: queryMs, rows: rows.length, limit })
+  perfInfo(PerfPrefix.session, "query.complete", { traceId, durationMs: queryMs, rows: rows.length, limit })
 
   const mappingStartedAt = performance.now()
   let mapped = 0
@@ -128,7 +128,7 @@ export function* listByProjectWithCategory(
   }
   const mappingMs = elapsedMs(mappingStartedAt)
   const totalMs = elapsedMs(startedAt)
-  perfDebug(PerfPrefix.session, "mapping.complete", {
+  perfInfo(PerfPrefix.session, "mapping.complete", {
     traceId,
     durationMs: mappingMs,
     mapped,

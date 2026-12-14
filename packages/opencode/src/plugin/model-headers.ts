@@ -5,10 +5,16 @@ const log = Log.create({ service: "models-api" })
 
 const CACHE_DURATION = 60_000
 const REQUEST_TIMEOUT = 10_000
+const FAILURE_BACKOFF = 15_000
 
 function requestTimeout() {
   const configured = Number(process.env.OPENCODE_MODELS_API_TIMEOUT_MS)
   return Number.isFinite(configured) && configured > 0 ? configured : REQUEST_TIMEOUT
+}
+
+function failureBackoff() {
+  const configured = Number(process.env.OPENCODE_MODELS_API_FAILURE_BACKOFF_MS)
+  return Number.isFinite(configured) && configured >= 0 ? configured : FAILURE_BACKOFF
 }
 
 export function redactModelsApiUrl(value: string) {
@@ -29,17 +35,24 @@ let cache: { api: Record<string, unknown>; expires: number } | undefined
 let loading: { generation: number; promise: Promise<Record<string, unknown> | undefined> } | undefined
 // 配置代次：配置变化后，旧请求的响应不得写入 cache 或覆盖新 Provider 数据。
 let generation = 0
+let failureUntil = 0
+
+export function modelsApiGeneration() {
+  return generation
+}
 
 export function configureModelsApi(input: { source?: string; url?: string; token?: string; thirdToken?: string; account?: string }) {
   const source = input.source === "local" ? "local" : "http"
   if (source === "local") {
     cache = undefined
+    failureUntil = 0
     generation++
     modelsApi = { source, token: input.token, thirdToken: input.thirdToken, account: input.account }
     return
   }
   if (!input.url) {
     cache = undefined
+    failureUntil = 0
     generation++
     modelsApi = { source, token: input.token, thirdToken: input.thirdToken, account: input.account }
     return
@@ -56,6 +69,7 @@ export function configureModelsApi(input: { source?: string; url?: string; token
       modelsApi.account !== next.account
     ) {
       cache = undefined
+      failureUntil = 0
       generation++
     }
     modelsApi = next
@@ -182,6 +196,10 @@ async function loadApi() {
     log.debug("models-api:cache-hit", { remainingMs: cache.expires - Date.now() })
     return cache.api
   }
+  if (failureUntil > Date.now()) {
+    log.debug("models-api:failure-backoff", { remainingMs: failureUntil - Date.now() })
+    return
+  }
   const requestGeneration = generation
   if (loading && loading.generation === requestGeneration) {
     log.debug("models-api:inflight", { generation: requestGeneration })
@@ -205,10 +223,19 @@ async function loadApi() {
         log.debug("models-api:stale-generation", { generation: requestGeneration })
         return undefined
       }
-      if (api) cache = { api, expires: Date.now() + CACHE_DURATION }
+      if (!response.ok) {
+        failureUntil = Date.now() + failureBackoff()
+        log.warn("models-api:http-error", { status: response.status, failureBackoffMs: failureBackoff() })
+        return undefined
+      }
+      if (api) {
+        cache = { api, expires: Date.now() + CACHE_DURATION }
+        failureUntil = 0
+      }
       return api
     })
     .catch((error) => {
+      if (requestGeneration === generation) failureUntil = Date.now() + failureBackoff()
       log.warn("models-api:request-failed", { durationMs: Date.now() - startedAt, error: String(error) })
       return undefined
     })

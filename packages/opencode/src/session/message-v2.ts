@@ -8,7 +8,7 @@ import { Snapshot } from "@/snapshot"
 import { SyncEvent } from "../sync"
 import { Database } from "@/storage/db"
 import { NotFoundError } from "@/storage/storage"
-import { elapsedMs, PerfPrefix, perfDebug } from "@/util/perf"
+import { elapsedMs, PerfPrefix, perfInfo } from "@/util/perf"
 import { and } from "drizzle-orm"
 import { desc } from "drizzle-orm"
 import { eq } from "drizzle-orm"
@@ -1121,7 +1121,7 @@ export function page(input: { sessionID: SessionID; limit: number; before?: stri
     }
   }
 
-  perfDebug(PerfPrefix.message, "db.complete", {
+  perfInfo(PerfPrefix.message, "db.complete", {
     traceId,
     durationMs: elapsedMs(dbStarted),
     rows: rows.length,
@@ -1131,7 +1131,7 @@ export function page(input: { sessionID: SessionID; limit: number; before?: stri
   const slice = more ? rows.slice(0, input.limit) : rows
   const hydrateStarted = performance.now()
   const items = hydrate(slice)
-  perfDebug(PerfPrefix.message, "hydrate.complete", {
+  perfInfo(PerfPrefix.message, "hydrate.complete", {
     traceId,
     durationMs: elapsedMs(hydrateStarted),
     items: items.length,

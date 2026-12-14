@@ -261,12 +261,6 @@ function createGlobalSync() {
           const perf = createPerfLogger(client, directory)
           const traceId = newPerfTraceId()
           const startedAt = performance.now()
-          perf.debug(PERF_PREFIX.session, "request.start", {
-            traceId,
-            directory,
-            limit,
-            trigger: "session-list",
-          })
           return loadRootSessionsWithFallback({
             directory,
             limit,
@@ -277,6 +271,8 @@ function createGlobalSync() {
               perf.info(PERF_PREFIX.session, "request.complete", {
                 traceId,
                 directory,
+                limit,
+                trigger: "session-list",
                 totalDurationMs: totalMs,
                 resultCount: (x.data ?? []).length,
                 limited: x.limited,
