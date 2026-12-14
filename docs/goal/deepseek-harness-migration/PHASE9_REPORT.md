@@ -222,7 +222,7 @@ DELEGATION {"preset":"octo_make","subagentCalls":2,
 | §2.5 submit 恢复判定 | **已修复**：按控制面 `agentAvailable` 判定 resume + 会话级串行锁（并发 resume+prompt 曾报 "already open or opening"） | resilience 5 pass（含两条并发用例） |
 | §3.3 长程任务自主恢复 | **已落地**：启动即 resume 中断步骤（副作用步骤保持阻塞）+ 向所属会话自动提交继续 prompt（`OCTO_TASK_AUTO_CONTINUE`）；**真实跨进程测试**（独立 OS 进程 SIGKILL → 新进程恢复） | `task-recovery` 1 pass |
 | §3.2 非图片附件 | **已落地**：控制面 `POST /attachments/admit` + prompt 侧映射为 durable file ref | service 集成（事件日志含 `"type":"file"`） |
-| §3.4 实时事件 | **已落地（总线级）**（D-063）：与读模型同投影发布 `message.updated` / `message.part.updated`；token 级增量与 UI 验证仍缺 | service 集成（总线订阅断言 id 一致） |
+| §3.4 实时事件 | **已落地（总线级）**（D-063/D-064）：与读模型同投影发布 `message.updated` / `message.part.updated`；token 级增量以 **catch-up** 方式发布 `message.part.delta`（提交后按 durable stream 补发，id 与读模型一致）；UI 验证仍缺 | service 集成（总线订阅断言 id 一致、delta 拼接等于 part 文本） |
 | §2.2 / §3.5 Electron 冒烟 | **部分落地**：随包模式（`OCTO_SMOKE_PACKAGED=1`，缺失即失败）、断言非 Electron Node、子进程退出清理；正式安装包验收仍缺 | dev 模式 `ok:true`（子进程 node 24.19.0 ≠ Electron 24.15.0，退出清理通过）；packaged 模式按预期报缺失 |
 | §3.6 文档与数据一致性 | **已统一**：本报告、发布清单、任务书第十七章；ARM64/Windows 明确「本阶段不发布」 | — |
 | Studio 影响（用户要求最小化） | Studio 历史同步**每目录 30s 节流**（`force` 可绕过） | service 集成 |

@@ -98,7 +98,7 @@ submit 控制面判定 + 会话级串行锁、长程任务启动自恢复 + 真�
 ### 9.3 仍未执行（发布前必须执行或由产品显式接受）
 
 - renderer/UI 级 Electron E2E（主进程冒烟已通过，见 §9.1 与 `packages/desktop/scripts/electron-runtime-smoke.cjs`）
-- token 级实时增量桥接（`message.updated` / `message.part.updated` 已在总线级落地，D-063）
+- ~~token 级增量桥接~~（D-064：catch-up 方式发布 `message.part.delta`，id 与读模型一致；逐 token 实时需 DSH 暴露提交前身份）
 - 8 小时稳定性（已完成 20 分钟 soak：7200 turn / 0 失败 / 48 次重启）
 - 真实负载压力（已完成小规模：12 轮顺序 + 5×3 并发，0 失败）
 - 正式安装包验收（签名、公证、安装、升级、卸载、回滚）

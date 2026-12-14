@@ -980,6 +980,15 @@
 - 证据：`packages/opencode/src/runtime/{events.ts,adapter.ts,event-bridge.ts,service.ts}`；`packages/opencode/test/runtime/service.integration.test.ts`。
 - 状态：已定（用户决策 + 阶段 9 自主实现，2026-12-14）。**取代 D-057**（D-057 的「暂不接入」结论作废）。
 
+### D-064 token 级增量桥接（`message.part.delta`，评审 §3.4 收口）
+
+- 背景：D-063 只桥接了提交消息（`message.updated` / `message.part.updated`）；评审还要求 token 级增量。DSH 的线协议**不暴露提交前的消息身份**（`agent/assistant-stream` 帧只有 `attemptId/revision/index/chunk`，`assistant/attempt` 只在失败/中止路径落盘），因此**无法在不伪造 id 的前提下做"边流边发"**——伪造 id 会造成重复消息与状态倒退。
+- 结论：**catch-up 增量**：提交后的 `assistant/message` 事件内嵌 durable stream（`data.stream`，聚合记录 `{ type: 'text-chunks' | 'reasoning-chunks', index, texts: string[] }`）；桥接层按 block index 顺序把 text/reasoning 记录映射到**投影出的 part**，随后发布 `message.part.delta`（`field: "text"`，与 in-tree 一致），id 与读模型完全一致。
+- 验证（总线级）：订阅 Bus → 跑一轮 → 断言收到 `message.part.delta`，其 `messageID`/`partID` 属于读模型集合，且**同一 part 的 delta 拼接结果等于该 part 的最终文本**（service 集成 8 断言通过；`test/runtime` 111 pass / 0 fail）。
+- 权衡：增量在提交后瞬间补发（而非逐 token 实时），换取「不重复、不丢失、id 一致」；真正的逐 token 实时需要 DSH 暴露提交前的消息/ part 身份（上游 PR）或产品接受合成 id。
+- 证据：`packages/opencode/src/runtime/event-bridge.ts`；`packages/opencode/test/runtime/service.integration.test.ts`；DSH `packages/llm/llm/src/assistant-stream.ts:20-47`、`packages/core/agent-loop/src/agent.ts:505-560`。
+- 状态：已定（阶段 9 自主实现，2026-12-14）。
+
 ---
 
 ## 待决策
