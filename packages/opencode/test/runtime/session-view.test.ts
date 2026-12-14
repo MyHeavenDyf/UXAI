@@ -96,3 +96,22 @@ describe("DSH event log → product message rows", () => {
     expect(inspectMessages(rows).invalid).toEqual([])
   })
 })
+
+describe("event paging (sixth review P1-02)", () => {
+  test("reads a 100k+ event log in bounded pages without truncation", async () => {
+    const { collectRuntimeEvents } = await import("../../src/runtime/session-view")
+    const total = 100_050
+    const pages: number[] = []
+    const control = {
+      async events(_sessionId: string, from = 0, limit = 5_000) {
+        pages.push(limit)
+        const end = Math.min(from + limit, total)
+        return { events: Array.from({ length: end - from }, (_, index) => ({ seq: from + index, type: "user/message" })) }
+      },
+    }
+    const events = await collectRuntimeEvents(control, "session-1")
+    expect(events).toHaveLength(total)
+    expect(Math.max(...pages)).toBe(5_000)
+    expect(pages.length).toBe(Math.ceil(total / 5_000))
+  })
+})

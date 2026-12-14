@@ -24,7 +24,25 @@ export type PlanStepSpec = {
   verify?: boolean
 }
 
-export type Verification = { passed: boolean; detail?: string }
+export type Verification = {
+  passed: boolean
+  /** Where the verdict came from; command/test verdicts need command + exitCode. */
+  kind?: "command" | "test" | "manual" | "external"
+  command?: string
+  exitCode?: number
+  /** Human/tool summary (one of detail/evidence is required for a pass). */
+  detail?: string
+  /** Path/URL/id of independent evidence. */
+  evidence?: string
+}
+
+/** A passing verdict needs traceable evidence, not just a boolean (sixth review P0-04). */
+export function verificationHasEvidence(verification: Verification): boolean {
+  if (verification.kind === "command" || verification.kind === "test") {
+    return Boolean(verification.command?.trim()) && verification.exitCode === 0
+  }
+  return Boolean(verification.detail?.trim()) || Boolean(verification.evidence?.trim())
+}
 
 export type PlanStep = {
   stepId: string
@@ -92,10 +110,12 @@ function validate(steps: PlanStepSpec[]) {
   const ids = new Set(steps.map((step) => step.id))
   if (ids.size !== steps.length) throw new Error("plan step ids must be unique")
   for (const step of steps) {
-    // P0-02 (fifth review): a step that changes the outside world must carry an
-    // independent verification verdict by default — the model's own "done" is
-    // not acceptance.
-    if (step.sideEffect === true && step.verify === undefined) step.verify = true
+    // Sixth review P0-04: every step requires an independent verdict unless it
+    // explicitly opts out, and a side-effect step may never opt out.
+    if (step.sideEffect === true && step.verify === false) {
+      throw new Error(`side-effect step "${step.id}" cannot disable verification`)
+    }
+    if (step.verify === undefined) step.verify = true
     for (const dependency of step.dependsOn ?? []) {
       if (!ids.has(dependency)) throw new Error(`step "${step.id}" depends on unknown step "${dependency}"`)
       if (dependency === step.id) throw new Error(`step "${step.id}" cannot depend on itself`)
@@ -134,7 +154,7 @@ function toStep(task: RuntimeTask, planSteps: Map<string, PlanStep>): PlanStep {
     blocked,
     attempts: payload.attempts ?? 0,
     maxAttempts: spec.maxAttempts ?? 1,
-    verificationRequired: spec.verify === true,
+    verificationRequired: spec.verify !== false,
     ...(payload.lastError === undefined ? {} : { lastError: payload.lastError }),
     checkpoints: payload.checkpoints ?? [],
     ...(task.result === undefined ? {} : { result: task.result }),
@@ -315,8 +335,13 @@ export const TaskPlan = {
     const verification = input.verification
     // P0-09: a step that declared `verify` cannot be completed without a
     // verdict — execution success alone is not acceptance.
-    if (spec.verify === true && verification === undefined) {
+    if (spec.verify !== false && verification === undefined) {
       throw new Error(`step "${stepId}" requires a verification verdict`)
+    }
+    if (verification && verification.passed === true && !verificationHasEvidence(verification)) {
+      throw new Error(
+        `verification for step "${stepId}" needs evidence: a command + exitCode 0, a detail, or an evidence reference`,
+      )
     }
     if (verification && verification.passed !== true) {
       return TaskPlan.fail(
@@ -338,11 +363,15 @@ export const TaskPlan = {
   /** Record a failure; the step is requeued for repair while attempts remain. */
   fail(planId: string, stepId: string, error: string, verification?: Verification, fence?: number): PlanStatus {
     const task = requireStep(planId, stepId)
+    // P1-01 (sixth review): a late fail must not overwrite a succeeded/cancelled
+    // step, and an unclaimed step has no fence to fail against.
+    if (task.status !== "running") throw new Error(`step "${stepId}" is not running`)
     const payload = stepPayload(task)
-    if (payload.fence !== undefined && fence === undefined) {
+    if (payload.fence === undefined) throw new Error(`step "${stepId}" has no claim to fail`)
+    if (fence === undefined) {
       throw new Error(`step "${stepId}" requires the fence returned by octo_plan_claim (current ${payload.fence})`)
     }
-    if (fence !== undefined && payload.fence !== undefined && fence !== payload.fence) {
+    if (fence !== payload.fence) {
       throw new Error(`stale step attempt: fence ${fence} but the current claim is ${payload.fence}`)
     }
     const spec = payload.spec ?? { id: stepId, title: stepId }

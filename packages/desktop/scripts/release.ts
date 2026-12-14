@@ -35,6 +35,11 @@ const buildScript = channel === "dev" ? "build" : `build:${channel}`
 const packageScript = `package:${channel}`
 
 console.log(`[release] channel=${channel}  platform=${platform.join(" ")}`)
+// DSH + Node are part of the product now: stage and verify them before the
+// build so a missing runtime fails the release instead of silently falling back
+// to the in-tree loop (sixth review P0-02).
+await $`bun scripts/stage-runtime-resources.ts`
+await $`bun scripts/verify-runtime-resources.ts`
 await $`bun run ${buildScript}`
 await $`bun run ${packageScript} ${platform}`
 console.log(`[release] 完成：${channel} ${platform.join(" ")}（产物在 dist/）`)

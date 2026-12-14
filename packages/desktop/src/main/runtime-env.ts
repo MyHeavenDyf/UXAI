@@ -1,5 +1,5 @@
 import { join } from "node:path"
-import { existsSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 
 /**
  * DeepSeek Harness runtime environment for the desktop sidecar (phase 8.5).
@@ -51,7 +51,25 @@ export function resolveRuntimeEnv(options: RuntimeEnvOptions): RuntimeEnvResult 
   // A test/packaging override keeps the resolution logic identical without an
   // actual installer (the UI E2E points this at `packages/desktop/resources`).
   const resourcesPath = env.OPENCODE_RESOURCES_PATH ?? options.resourcesPath
-  const dshBin = env.OPENCODE_RUNTIME_DSH_BIN ?? (resourcesPath ? join(resourcesPath, ...BUNDLED_DSH_BIN) : undefined)
+  // The staged tree records the exact entry points (`dsh/node_modules/...`), so
+  // the manifest wins over the legacy flat guess.
+  const manifest = (() => {
+    if (!resourcesPath) return undefined
+    const file = join(resourcesPath, "runtime-manifest.json")
+    if (!exists(file)) return undefined
+    try {
+      return JSON.parse(readFileSync(file, "utf-8")) as {
+        dsh?: { bin?: string }
+        node?: { bin?: string }
+      }
+    } catch {
+      return undefined
+    }
+  })()
+  const dshBin =
+    env.OPENCODE_RUNTIME_DSH_BIN ??
+    (resourcesPath && manifest?.dsh?.bin ? join(resourcesPath, manifest.dsh.bin) : undefined) ??
+    (resourcesPath ? join(resourcesPath, ...BUNDLED_DSH_BIN) : undefined)
   if (!dshBin) return { enabled: false, env: {}, reason: "no DSH entry point (set OPENCODE_RUNTIME_DSH_BIN)" }
   if (!env.OPENCODE_RUNTIME_DSH_BIN && !exists(dshBin)) {
     return { enabled: false, env: {}, reason: `bundled DSH entry point is missing: ${dshBin}` }
@@ -63,9 +81,11 @@ export function resolveRuntimeEnv(options: RuntimeEnvOptions): RuntimeEnvResult 
   const nodeBin =
     env.OPENCODE_RUNTIME_NODE_BIN ??
     env.OCTO_NODE_BIN ??
-    (resourcesPath && exists(join(resourcesPath, ...BUNDLED_NODE_BIN))
-      ? join(resourcesPath, ...BUNDLED_NODE_BIN)
-      : "node")
+    (resourcesPath && manifest?.node?.bin && exists(join(resourcesPath, manifest.node.bin))
+      ? join(resourcesPath, manifest.node.bin)
+      : resourcesPath && exists(join(resourcesPath, ...BUNDLED_NODE_BIN))
+        ? join(resourcesPath, ...BUNDLED_NODE_BIN)
+        : "node")
   if (options.electronExecPath && nodeBin === options.electronExecPath) {
     return { enabled: false, env: {}, reason: "the DSH Node runtime must not be Electron's own executable" }
   }

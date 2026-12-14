@@ -23,6 +23,15 @@ describe("durable submit receipts (fifth review P1-07)", () => {
     expect(stored?.hash).not.toBe("hash-b")
   })
 
+  test("a placeholder blocks a duplicate enqueue until it is committed (sixth review P1-04)", () => {
+    SubmitReceiptStore.begin("ses_1", "req_1", "hash-a")
+    expect(SubmitReceiptStore.get("ses_1", "req_1")).toEqual({ hash: "hash-a", receipt: { pending: true } })
+    SubmitReceiptStore.commit("ses_1", "req_1", "hash-a", { messageId: "msg_1" })
+    expect(SubmitReceiptStore.get("ses_1", "req_1")).toEqual({ hash: "hash-a", receipt: { messageId: "msg_1" } })
+    SubmitReceiptStore.clear("ses_1", "req_1")
+    expect(SubmitReceiptStore.get("ses_1", "req_1")).toBeUndefined()
+  })
+
   test("expired receipts are pruned", async () => {
     SubmitReceiptStore.set("ses_1", "old", "hash", { messageId: "msg_old" })
     await Bun.sleep(5)

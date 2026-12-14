@@ -27,7 +27,7 @@ describe("durable task plan", () => {
     const order: string[] = []
     const status = await TaskPlan.run(plan.planId, async (step) => {
       order.push(step.stepId)
-      return { result: { step: step.stepId }, verification: { passed: true } }
+      return { result: { step: step.stepId }, verification: { passed: true, detail: "verified" } }
     })
 
     expect(order).toEqual(["build", "test", "publish"])
@@ -54,7 +54,7 @@ describe("durable task plan", () => {
     let executions = 0
     const status = await TaskPlan.run(plan.planId, async () => {
       executions += 1
-      return {}
+      return { verification: { passed: true, detail: "checked" } }
     })
     expect(executions).toBe(0)
     expect(status.acceptance).toBe("accepted")
@@ -72,7 +72,7 @@ describe("durable task plan", () => {
 
     const status = await TaskPlan.run(plan.planId, async (step) => {
       if (step.stepId === "a") throw new Error("boom")
-      return {}
+      return { verification: { passed: true, detail: "checked " + step.stepId } }
     })
 
     expect(status.counts.succeeded).toBe(1)
@@ -116,7 +116,7 @@ describe("durable task plan", () => {
 
     const status = TaskPlan.complete(plan.planId, "build", {
       result: { ok: true },
-      verification: { passed: true },
+      verification: { passed: true, detail: "build ok" },
       fence,
     })
     expect(status.acceptance).toBe("accepted")
@@ -158,16 +158,60 @@ describe("durable task plan", () => {
       TaskPlan.complete(plan.planId, "run", {
         fence: secondFence,
         result: { ok: true },
-        verification: { passed: true },
+        verification: { passed: true, detail: "verified" },
       }).acceptance,
     ).toBe("accepted")
     expect(
       TaskPlan.complete(plan.planId, "run", {
         fence: secondFence,
         result: { ok: true },
-        verification: { passed: true },
+        verification: { passed: true, detail: "verified" },
       }).acceptance,
     ).toBe("accepted")
+  })
+
+  test("a passing verdict without evidence is rejected (sixth review P0-04)", () => {
+    const plan = TaskPlan.create({ title: "no-evidence", steps: [{ id: "build", title: "build" }] })
+    const claimed = TaskPlan.claim(plan.planId, "build")
+    const fence = claimed.ok ? claimed.fence : -1
+    expect(() => TaskPlan.complete(plan.planId, "build", { fence, verification: { passed: true } })).toThrow(
+      "needs evidence",
+    )
+    // A command/test verdict must carry a zero exit code.
+    expect(() =>
+      TaskPlan.complete(plan.planId, "build", {
+        fence,
+        verification: { passed: true, kind: "test", command: "bun test", exitCode: 1 },
+      }),
+    ).toThrow("needs evidence")
+    const status = TaskPlan.complete(plan.planId, "build", {
+      fence,
+      verification: { passed: true, kind: "test", command: "bun test", exitCode: 0 },
+    })
+    expect(status.acceptance).toBe("accepted")
+  })
+
+  test("a side-effect step cannot opt out of verification (sixth review P0-04)", () => {
+    expect(() =>
+      TaskPlan.create({ title: "opt-out", steps: [{ id: "deploy", title: "deploy", sideEffect: true, verify: false }] }),
+    ).toThrow("cannot disable verification")
+    // Non-side-effect steps may opt out explicitly, and then complete without a verdict.
+    const plan = TaskPlan.create({ title: "plain-opt-out", steps: [{ id: "read", title: "read", verify: false }] })
+    const claimed = TaskPlan.claim(plan.planId, "read")
+    expect(claimed.ok).toBe(true)
+    const status = TaskPlan.complete(plan.planId, "read", { fence: claimed.ok ? claimed.fence : -1 })
+    expect(status.acceptance).toBe("accepted")
+  })
+
+  test("fail requires a running claimed step and matching fence (sixth review P1-01)", () => {
+    const plan = TaskPlan.create({ title: "fail-state", steps: [{ id: "a", title: "a", verify: false }] })
+    // Unclaimed: there is no fence to fail against (the state check wins).
+    expect(() => TaskPlan.fail(plan.planId, "a", "boom")).toThrow("not running")
+    const claimed = TaskPlan.claim(plan.planId, "a")
+    const fence = claimed.ok ? claimed.fence : -1
+    TaskPlan.complete(plan.planId, "a", { fence })
+    expect(() => TaskPlan.fail(plan.planId, "a", "late", undefined, fence)).toThrow("not running")
+    expect(TaskPlan.status(plan.planId).steps[0]?.status).toBe("succeeded")
   })
 
   test("completion without the claim fence is rejected (fifth review P1-05)", () => {
@@ -184,7 +228,7 @@ describe("durable task plan", () => {
     const fence = claimed.ok ? claimed.fence : -1
     expect(TaskPlan.status(plan.planId).steps[0]?.verificationRequired).toBe(true)
     expect(() => TaskPlan.complete(plan.planId, "deploy", { fence })).toThrow("requires a verification")
-    const status = TaskPlan.complete(plan.planId, "deploy", { fence, verification: { passed: true } })
+    const status = TaskPlan.complete(plan.planId, "deploy", { fence, verification: { passed: true, detail: "verified" } })
     expect(status.acceptance).toBe("accepted")
   })
 
@@ -224,7 +268,7 @@ describe("durable task plan", () => {
     const executions: string[] = []
     const status = await TaskPlan.run(plan.planId, async (step) => {
       executions.push(step.stepId)
-      return {}
+      return { verification: { passed: true, detail: "checked" } }
     })
     expect(executions).toEqual(["read"])
     expect(status.acceptance).toBe("pending")
@@ -233,7 +277,7 @@ describe("durable task plan", () => {
     const forced = TaskPlan.claim(plan.planId, "write", { force: true })
     expect(forced.ok).toBe(true)
     TaskPlan.complete(plan.planId, "write", {
-      verification: { passed: true },
+      verification: { passed: true, detail: "file written" },
       fence: forced.ok ? forced.fence : -1,
     })
     expect(TaskPlan.status(plan.planId).acceptance).toBe("accepted")
@@ -258,7 +302,7 @@ describe("durable task plan", () => {
         peak = Math.max(peak, inFlight)
         await new Promise((resolve) => setTimeout(resolve, 20))
         inFlight -= 1
-        return {}
+        return { verification: { passed: true, detail: "parallel step" } }
       },
       { concurrency: 2 },
     )

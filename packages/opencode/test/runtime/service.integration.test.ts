@@ -247,6 +247,28 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     expect(merged.length).toBe(infos.length)
   }, 240_000)
 
+  test("injects the product agent persona into the DSH model request (P0-03)", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const { createRuntimeSession, promptRuntimeSession } = await import("../../src/runtime/session-view")
+    await getRuntime()
+
+    // Design agent: its prompt must reach the provider request through
+    // DSH → model bridge → buildRuntimeContext.
+    stubRequests.length = 0
+    const design = await createRuntimeSession({ directory: workspace, title: "persona design", agent: "octo_design" })
+    await promptRuntimeSession(design.id, [{ type: "text", text: "persona design probe" }])
+    const designBody = stubRequests.map((request) => JSON.stringify(request)).join("\n")
+    expect(designBody).toContain("你是一位资深设计师")
+
+    // A different session/agent must get a different context (no cross-bleed).
+    stubRequests.length = 0
+    const insight = await createRuntimeSession({ directory: workspace, title: "persona insight", agent: "octo_insight" })
+    await promptRuntimeSession(insight.id, [{ type: "text", text: "persona insight probe" }])
+    const insightBody = stubRequests.map((request) => JSON.stringify(request)).join("\n")
+    expect(insightBody).toContain("你是专业的用户研究分析师")
+    expect(insightBody).not.toContain("你是一位资深设计师")
+  }, 240_000)
+
   test("pages a DSH session's history and answers the standard prompt contract", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
     const {
@@ -777,7 +799,7 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     await runtime.control.planMilestone(created.planId, "collected")
     const afterCollect = (await runtime.control.planComplete(created.planId, "collect", {
       result: { files: 3 },
-      verification: { passed: true },
+      verification: { passed: true, detail: "collect ok" },
       fence: collectClaim.fence,
     })) as { acceptance: string; steps: Array<{ stepId: string; checkpoints: unknown[] }> }
     expect(afterCollect.steps.find((step) => step.stepId === "collect")?.checkpoints).toHaveLength(1)
@@ -786,7 +808,7 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     expect(applyClaim.ok).toBe(true)
     const final = (await runtime.control.planComplete(created.planId, "apply", {
       result: { applied: true },
-      verification: { passed: true },
+      verification: { passed: true, detail: "apply ok" },
       fence: applyClaim.fence,
     })) as {
       acceptance: string

@@ -32,6 +32,7 @@ if (phase === "crash") {
   const readClaim = TaskPlan.claim(plan.planId, "read")
   TaskPlan.complete(plan.planId, "read", {
     result: { files: 2 },
+    verification: { passed: true, detail: "two files read" },
     fence: readClaim.ok ? readClaim.fence : -1,
   })
   TaskPlan.claim(plan.planId, "deploy")

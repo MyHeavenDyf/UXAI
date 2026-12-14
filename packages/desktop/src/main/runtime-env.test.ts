@@ -97,6 +97,31 @@ describe("desktop runtime environment", () => {
     expect(result.env.OPENCODE_RUNTIME_MODEL).toBeUndefined()
   })
 
+  test("resolves the staged runtime through runtime-manifest.json", async () => {
+    const { mkdtemp, mkdir, writeFile } = await import("node:fs/promises")
+    const os = await import("node:os")
+    const path = await import("node:path")
+    const root = await mkdtemp(path.join(os.tmpdir(), "octo-resources-"))
+    const dshBin = path.join(root, "dsh", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js")
+    const nodeBin = path.join(root, "node", "bin", "node")
+    await mkdir(path.dirname(dshBin), { recursive: true })
+    await mkdir(path.dirname(nodeBin), { recursive: true })
+    await writeFile(dshBin, "")
+    await writeFile(nodeBin, "")
+    await writeFile(
+      path.join(root, "runtime-manifest.json"),
+      JSON.stringify({
+        dsh: { bin: path.join("dsh", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js") },
+        node: { bin: path.join("node", "bin", "node") },
+        plugins: [],
+      }),
+    )
+    const result = resolveRuntimeEnv({ ...base, resourcesPath: root, env: {}, exists: (path) => path.startsWith(root) })
+    expect(result.enabled).toBe(true)
+    expect(result.env.OPENCODE_RUNTIME_DSH_BIN).toBe(dshBin)
+    expect(result.env.OPENCODE_RUNTIME_NODE_BIN).toBe(nodeBin)
+  })
+
   test("publishes the bundled plugin root when the resources ship one", () => {
     const result = resolveRuntimeEnv({
       ...base,

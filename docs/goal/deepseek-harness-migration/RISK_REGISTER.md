@@ -83,6 +83,8 @@
 
 | R-56 | **8 小时 soak 的峰值 RSS 明显高于短时基线**：480 分钟 / 74,049 turn / 0 失败 / 493 次重启，峰值 RSS **1,306,520 KB ≈ 1.25 GB**（20 分钟 soak 为 491 MB）；每次重启仍逐次抬高峰值，说明存在跨重启仍累积的宿主侧内存（桥/投影/缓存）或 stub 日志缓冲 | 中 | 长时间运行后桌面端内存占用上升 | 用 heap snapshot/分配追踪定位宿主侧累积（投影缓存、fetch-debug、桥队列）；把「峰值 RSS」纳入发布门禁；soak 关闭 fetch-debug 输出 | 底座集成/性能 | 开放（2026-12-14） |
 
+| R-57 | **Electron UI E2E 的模型选择仍无法自动化**：composer 受应用侧 `local.model.current()` 门控；即使把 `workspace:model-selection` 预置为已选模型，打包应用里的 ProseMirror 仍为 `pm-editor--disabled`。API 层已证明真实 DSH + 真实 provider 的完整回合（204 接受 → assistant 文本提交），但“点击模型 → 输入 → 发送”的 UI 自动化仍未通过 | 中 | UI 回归无法覆盖输入闭环；用户若未手动选模型会看到禁用输入框 | 需要排查渲染层 `savedReady/scope/agent` 的初始化顺序（很可能与 `sdk.directory` 首次为空时 `Persist.workspace` 绑定有关）；短期以 API E2E + 手工选模型作为验收证据 | 产品接入/E2E | 开放（2026-12-14） |
+
 ## 关闭记录
 
 （无）

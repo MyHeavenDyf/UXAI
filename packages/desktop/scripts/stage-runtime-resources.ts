@@ -17,7 +17,7 @@
  *
  * Run: bun packages/desktop/scripts/stage-runtime-resources.ts
  */
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync, chmodSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, chmodSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 
@@ -28,7 +28,16 @@ const NODE_DEST = join(RESOURCES, "node")
 const MANIFEST = join(RESOURCES, "runtime-manifest.json")
 
 const dshSource = resolve(process.env.OCTO_DSH_SOURCE ?? join(homedir(), "dsh-spikes", "S1", "a", "node_modules"))
-const nodeSource = resolve(process.env.OCTO_NODE_BIN ?? "/usr/local/bin/node")
+// Homebrew nodes are symlinks into the Cellar; copy the real binary so the
+// packaged runtime does not point back at the build machine (sixth review P1-08).
+const nodeLink = resolve(process.env.OCTO_NODE_BIN ?? "/usr/local/bin/node")
+const nodeSource = (() => {
+  try {
+    return realpathSync(nodeLink)
+  } catch {
+    return nodeLink
+  }
+})()
 
 if (!existsSync(join(dshSource, "@deepseek-ai", "dsh", "lib", "bin.js"))) {
   console.error(`stage-runtime: no DSH install at ${dshSource} (set OCTO_DSH_SOURCE)`)
@@ -50,6 +59,38 @@ if (major! < 24 || (major === 24 && minor! < 9)) {
 
 const dshPkg = JSON.parse(readFileSync(join(dshSource, "@deepseek-ai", "dsh", "package.json"), "utf-8")) as {
   version: string
+}
+// Pin the runtime version/arch so a build machine cannot silently ship a
+// different DSH or a Node built for another architecture (sixth review P0-02).
+const EXPECTED_DSH = process.env.OCTO_DSH_VERSION ?? "0.2.2-rc.5"
+if (dshPkg.version !== EXPECTED_DSH) {
+  console.error(`stage-runtime: expected DSH ${EXPECTED_DSH}, found ${dshPkg.version} (set OCTO_DSH_VERSION to override)`)
+  process.exit(1)
+}
+
+// Skip a clean re-run when the staged tree already matches the sources.
+if (existsSync(MANIFEST)) {
+  try {
+    const current = JSON.parse(readFileSync(MANIFEST, "utf-8")) as {
+      dsh?: { version?: string }
+      node?: { version?: string }
+      arch?: string
+    }
+    const nodeVersion = JSON.parse(
+      (await import("node:child_process")).execFileSync(nodeSource, ["-p", "JSON.stringify(process.versions.node)"]).toString(),
+    ) as string
+    const dshVersion = JSON.parse(readFileSync(join(dshSource, "@deepseek-ai", "dsh", "package.json"), "utf-8")).version as string
+    if (
+      current.dsh?.version === dshVersion &&
+      current.node?.version === nodeVersion &&
+      current.arch === process.arch
+    ) {
+      console.log(`stage-runtime: up to date (DSH ${dshVersion}, Node ${nodeVersion})`)
+      process.exit(0)
+    }
+  } catch {
+    // fall through to a full restage
+  }
 }
 
 // A previous staging run is replaced wholesale so a stale pnpm store cannot leak.
@@ -86,6 +127,7 @@ writeFileSync(
       dsh: { version: dshPkg.version, bin: join("dsh", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js") },
       node: { version: nodeVersion, bin: join("node", "bin", "node") },
       plugins: bundledPlugins,
+      arch: process.arch,
       stagedAt: new Date().toISOString(),
     },
     null,

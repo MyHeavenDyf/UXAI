@@ -46,7 +46,16 @@ const getBase = (): Configuration => ({
   // jk-j60099994-replace-with-dyf-bridge-builder-files-start
   // resources/plugin-sdk 排除出 asar：它经 extraResources 单独放入安装目录 resources/plugin-sdk，
   // 若不排除会双份打包（rg 二进制的老问题）
-  files: ["out/**/*", "resources/**/*", "!resources/plugin-sdk/**"],
+  // The runtime tree is published through extraResources; keeping it out of the
+  // asar avoids a second 840 MB copy inside the app bundle.
+  files: [
+    "out/**/*",
+    "resources/**/*",
+    "!resources/plugin-sdk/**",
+    "!resources/dsh/**",
+    "!resources/node/**",
+    "!resources/runtime-manifest.json",
+  ],
   // jk-j60099994-replace-with-dyf-bridge-builder-files-end
   extraResources: [
     {

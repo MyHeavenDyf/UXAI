@@ -5,7 +5,7 @@ import { fromAssistantStreamFrame, fromSessionEvent, fromStatusNotification, typ
 import { startDsh, type DshProcess, type DshProcessOptions } from "./process"
 import { createSubmitCache } from "./submit-cache"
 import { createHash } from "node:crypto"
-import { SubmitReceiptStore } from "./submit-receipt"
+import { PENDING_RECEIPT, SubmitReceiptStore } from "./submit-receipt"
 
 export type RuntimeStartOptions = DshProcessOptions & {
   provider: string
@@ -177,13 +177,34 @@ export class AgentRuntime {
           code: "idempotency/conflict",
         })
       }
+      // A placeholder means a previous attempt may already have enqueued the
+      // turn and crashed before writing its receipt. Retrying would duplicate
+      // it, so report the uncertainty instead of guessing.
+      if ((stored.receipt as { pending?: boolean } | undefined)?.pending === true) {
+        throw Object.assign(new Error("the submission may already be queued (receipt pending); poll the session"), {
+          code: "idempotency/pending",
+        })
+      }
       return stored.receipt as SubmitReceipt
     }
 
-    const receipt = await this.receipts.run(`${sessionId}:${idempotencyKey}`, enqueue)
-    SubmitReceiptStore.set(sessionId, idempotencyKey, payloadHash, receipt)
-    SubmitReceiptStore.prune(10 * 60_000)
-    return receipt
+    SubmitReceiptStore.begin(sessionId, idempotencyKey, payloadHash)
+    try {
+      const receipt = await this.receipts.run(`${sessionId}:${idempotencyKey}`, enqueue)
+      SubmitReceiptStore.commit(sessionId, idempotencyKey, payloadHash, receipt)
+      SubmitReceiptStore.prune(10 * 60_000)
+      return receipt
+    } catch (error) {
+      // A definite rejection (unknown session, busy, protocol error) did not
+      // enqueue anything, so release the placeholder. Ambiguous failures
+      // (transport gone, unknown) keep it: the turn may already be queued and a
+      // retry must not duplicate it (sixth review P1-04).
+      const kind = error instanceof RuntimeError ? error.kind : "unknown"
+      if (kind === "not-found" || kind === "busy" || kind === "protocol" || kind === "control") {
+        SubmitReceiptStore.clear(sessionId, idempotencyKey)
+      }
+      throw error
+    }
   }
 
   private async enqueue(sessionId: string, contentBlocks: unknown[]): Promise<SubmitReceipt> {

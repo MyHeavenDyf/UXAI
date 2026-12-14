@@ -20,12 +20,14 @@ if (!existsSync(MANIFEST)) {
   problems.push(`missing runtime manifest: ${MANIFEST} (run scripts/stage-runtime-resources.ts)`)
 } else {
   const manifest = JSON.parse(readFileSync(MANIFEST, "utf-8")) as {
-    dsh?: { bin?: string }
-    node?: { bin?: string }
+    dsh?: { bin?: string; version?: string }
+    node?: { bin?: string; version?: string }
     plugins?: string[]
+    arch?: string
   }
   if (!manifest.dsh?.bin || !existsSync(join(RESOURCES, manifest.dsh.bin))) problems.push("missing DSH bin")
   if (!manifest.node?.bin || !existsSync(join(RESOURCES, manifest.node.bin))) problems.push("missing Node bin")
+  if (manifest.arch !== process.arch) problems.push(`runtime arch ${manifest.arch} != host ${process.arch}`)
   for (const plugin of manifest.plugins ?? []) {
     if (!existsSync(join(OPENCODE_DIST, "runtime-plugins", plugin, "index.js"))) {
       problems.push(`missing bundled plugin ${plugin} (run packages/opencode build-node)`)

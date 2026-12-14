@@ -302,13 +302,49 @@ export async function getRuntimeSessionInfo(octoSessionID: string) {
 }
 
 /** One DSH session's messages in the product's `MessageV2.WithParts` shape. */
+const HISTORY_PAGE = 5_000
+
+/**
+ * Read a session's whole event log in bounded pages (sixth review P1-02).
+ * Exported for the pagination test; the fake control never returns more than
+ * `pageSize` events per call, proving the loop terminates without a 100k cap.
+ */
+export async function collectRuntimeEvents(
+  control: { events: (sessionId: string, from?: number, limit?: number) => Promise<{ events: unknown[] }> },
+  dshSessionID: string,
+  pageSize = HISTORY_PAGE,
+) {
+  const events: unknown[] = []
+  let from = 0
+  for (;;) {
+    const page = await control.events(dshSessionID, from, pageSize)
+    events.push(...page.events)
+    if (page.events.length < pageSize) break
+    const last = page.events.at(-1) as { seq?: number } | undefined
+    const next = typeof last?.seq === "number" ? last.seq + 1 : from + pageSize
+    if (next <= from) break
+    from = next
+  }
+  return events
+}
+
+/**
+ * Full event history, read in bounded pages.
+ *
+ * The old implementation asked for 100,000 events in one call, which silently
+ * truncated longer sessions (sixth review P1-02). Reading in pages removes the
+ * ceiling; paged *message* requests use the tail window below.
+ */
 export async function getRuntimeSessionMessages(octoSessionID: string): Promise<MessageV2.WithParts[] | undefined> {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
   const runtime = await getRuntime(mapping.directory)
-  const page = await runtime.control.events(mapping.dshSessionID, 0, 100_000)
+  const events = await collectRuntimeEvents(runtime.control, mapping.dshSessionID)
   // P0-03: product-side edits/deletes/reverts are display-only overlay rows.
-  return MessageOverlay.apply(octoSessionID, toWithParts(page.events, octoSessionID, { directory: mapping.directory }))
+  return MessageOverlay.apply(
+    octoSessionID,
+    toWithParts(events, octoSessionID, { directory: mapping.directory }),
+  )
 }
 
 const timeOf = (row: MessageV2.WithParts) => row.info.time.created
@@ -323,15 +359,37 @@ export async function pageRuntimeSessionMessages(
   octoSessionID: string,
   input: { limit: number; before?: string },
 ): Promise<{ items: MessageV2.WithParts[]; cursor?: string } | undefined> {
-  const rows = await getRuntimeSessionMessages(octoSessionID)
-  if (!rows) return undefined
-  const ordered = [...rows].sort((a, b) => timeOf(a) - timeOf(b) || a.info.id.localeCompare(b.info.id))
-  const boundary = input.before ? MessageV2.cursor.decode(input.before) : undefined
-  const older = boundary
-    ? ordered.filter((row) => timeOf(row) < boundary.time || (timeOf(row) === boundary.time && row.info.id < boundary.id))
-    : ordered
-  const more = older.length > input.limit
-  const items = more ? older.slice(older.length - input.limit) : older
+  const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
+  if (!mapping) return undefined
+  const runtime = await getRuntime(mapping.directory)
+  const projection = getProjection(mapping.dshSessionID)
+  // Tail-window pagination: read the last events first, growing the window only
+  // when the page is not full yet. This is what keeps a 100k+ session cheap for
+  // the "load older messages" path instead of re-reading everything.
+  let windowSize = Math.max(HISTORY_PAGE, input.limit * 8)
+  let rows: MessageV2.WithParts[] = []
+  for (;;) {
+    const lastSeq = projection?.lastSeq ?? 0
+    const from = Math.max(0, lastSeq - windowSize)
+    const page = await runtime.control.events(mapping.dshSessionID, from, windowSize + 1)
+    rows = MessageOverlay.apply(
+      octoSessionID,
+      toWithParts(page.events, octoSessionID, { directory: mapping.directory }),
+    )
+    if (rows.length > input.limit || from === 0) break
+    windowSize *= 2
+  }
+  const boundaryInput = input.before ? MessageV2.cursor.decode(input.before) : undefined
+  const older = boundaryInput
+    ? rows.filter(
+        (row) =>
+          timeOf(row) < boundaryInput.time ||
+          (timeOf(row) === boundaryInput.time && row.info.id < boundaryInput.id),
+      )
+    : rows
+  const ordered = [...older].sort((a, b) => timeOf(a) - timeOf(b) || a.info.id.localeCompare(b.info.id))
+  const more = ordered.length > input.limit
+  const items = more ? ordered.slice(ordered.length - input.limit) : ordered
   const tail = items[0]
   return {
     items,

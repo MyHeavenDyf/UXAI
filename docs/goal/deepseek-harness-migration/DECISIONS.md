@@ -1180,6 +1180,57 @@
 - 证据：`packages/opencode/src/runtime/{question.ts,adapter.ts}`；`packages/opencode/src/question/index.ts`；`test/runtime/question.test.ts`（3 项：显示并回答、取消、未映射）。
 - 状态：已定（2026-12-14）。
 
+### D-081 第六轮 P0-01/P0-02：资源路径统一 + 构建链闭环
+
+- 问题：暂存脚本把 DSH 放在 `resources/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js`，而 `runtime-env` 仍按 `resources/dsh/lib/bin.js` 查找；stage/verify 也未接入 prebuild/package/release。
+- 结论：
+  - `runtime-env` 优先读取 `runtime-manifest.json` 的 `dsh.bin` / `node.bin`，显式 `OPENCODE_RUNTIME_DSH_BIN` 仍最高优先；manifest 缺失才回退旧的平铺猜测。
+  - `stage-runtime-resources`：`realpathSync` Node 后才复制（避免 Homebrew Cellar 链接）；DSH 版本固定（`OCTO_DSH_VERSION`，默认 `0.2.2-rc.5`）；manifest 记录 arch；版本/架构一致时幂等跳过。
+  - `prebuild` 在 `OCTO_REQUIRE_RUNTIME_RESOURCES=1` 时 stage+verify；`package*` 脚本先 verify；`release.ts` 显式 stage+verify。
+  - `electron-builder.files` 排除 `resources/{dsh,node,runtime-manifest.json}`，只由 `extraResources` 发布，避免 asar 重复。
+- 验证：本地真实 stage（DSH 0.2.2-rc.5 + Node 24.19.0 + 7 插件）；`verify-runtime-resources: ok`；**打包资源路径的 Electron E2E**（无 `OPENCODE_RUNTIME_DSH_BIN`、`OPENCODE_RESOURCES_PATH=resources`）创建出的会话为 `slug: dsh-ses_...`（DSH 会话），证明 sidecar 最终运行在 DSH。
+- 证据：`packages/desktop/{scripts/stage-runtime-resources.ts,scripts/verify-runtime-resources.ts,scripts/prebuild.ts,scripts/release.ts,src/main/runtime-env.ts,electron-builder.config.ts}`；`packages/desktop/src/main/runtime-env.test.ts`（9 项）。
+- 状态：已定（2026-12-14）。
+
+### D-082 第六轮 P0-03：Model Bridge 传递真实 Session ID
+
+- 问题：`octo-model-bridge` 的 `/runtime/model/stream` 请求体没有 `sessionId`，`runtimeAgentForDSH(body.sessionId)` 永远查不到会话，Persona 注入无法闭环。
+- 结论：DSH `GenerateOptions.sessionId`（loop 会为每个请求盖章）原样转发；桥仍用映射表解析产品 agent。真实 provider 集成测试证明：
+  - `octo_design` 会话的模型请求包含「你是一位资深设计师…」；
+  - `octo_insight` 会话包含「你是专业的用户研究分析师…」且**不含**设计人格，证明不同会话上下文不串用。
+- 证据：`packages/octo-model-bridge/index.js`；`packages/opencode/test/runtime/service.integration.test.ts`（“injects the product agent persona…”）。
+- 状态：已定（2026-12-14）。
+
+### D-083 第六轮 P0-04 / P1-01：验证证据与 Fail 状态机
+
+- 结论：
+  - 每个步骤默认 `verify=true`（可用 `verify:false` 显式豁免）；`sideEffect: true` 时禁止 `verify:false`。
+  - `Verification` 增加 `kind`（command/test/manual/external）、`command`、`exitCode`、`evidence`；通过的 verdict 必须有证据：command/test 需要 `command` + `exitCode === 0`，其余需要 `detail` 或 `evidence`；仅 `{passed:true}` 会被拒绝。
+  - `TaskPlan.fail` 要求步骤处于 `running`、存在当前 fence 且完全匹配；成功后迟到的 fail 不再能覆盖。
+- 测试：`task-plan.test.ts` 21 项（缺证据、test 非零退出、sideEffect 禁止 opt-out、未 claim/成功后迟到 fail 等反例）。
+- 证据：`packages/opencode/src/runtime/task-plan.ts`；`packages/octo-task-bridge/index.js`。
+- 状态：已定（2026-12-14）。
+
+### D-084 第六轮 P1-02：事件级分页
+
+- 结论：
+  - 全量读取改为按 5,000 事件分页，直到短页，移除 100,000 固定上限（`collectRuntimeEvents`）。
+  - 消息分页改为**尾窗口**：用投影 `lastSeq` 从尾部读取并逐步扩大窗口，只读取一页所需的尾部事件，再按 `(time,id)` 游标切片。
+- 测试：`session-view.test.ts` 用 100,050 事件断言完整读取、单页不超过 5,000。
+- 证据：`packages/opencode/src/runtime/session-view.ts`；`packages/opencode/test/runtime/session-view.test.ts`。
+- 状态：已定（2026-12-14）。
+
+### D-085 第六轮 P1-03/P1-04：Auto Continue 稳定键 + Receipt 先占位
+
+- Auto Continue：提交使用稳定 key `auto-continue:<planId>`，提交前 `markRuntimeBusy`，避免崩溃后重复提交与被 LRU 回收。
+- Receipt：
+  - 入队**前**写入 `{pending:true}` 占位；成功后提交 receipt，明确拒绝（not-found/busy/protocol/control）会清除占位；
+  - 命中 pending 占位时返回 `idempotency/pending`，**不重复入队**；占位与 receipt 共用 10 分钟 TTL 清理；
+  - 明确语义：传输层结果未知时宁可让客户端轮询会话，也不冒重复提交风险（不是 exactly-once）。
+- 测试：`submit-receipt.test.ts`（placeholder → commit → clear）。
+- 证据：`packages/opencode/src/runtime/{adapter,service,submit-receipt}.ts`。
+- 状态：已定（2026-12-14）。
+
 ---
 
 ## 待决策

@@ -96,6 +96,10 @@ function createAdapter(base, token, catalog) {
           {
             provider: options.provider,
             model: options.model,
+            // The loop stamps the owning session; the bridge uses it to inject
+            // the product session's OctoAgent agent persona (fifth/sixth review
+            // P0-03). Without it every call looked session-less.
+            sessionId: options.sessionId,
             messages: options.messages ?? [],
             tools: (options.tools ?? []).map((definition) => ({
               name: definition.name,

@@ -29,8 +29,12 @@ const plan = TaskPlan.create({
     { id: "deploy", title: "deploy", sideEffect: true, dependsOn: ["read"] },
   ],
 })
-TaskPlan.claim(plan.planId, "read")
-TaskPlan.complete(plan.planId, "read", { result: { output: "ok" } })
+const readClaim = TaskPlan.claim(plan.planId, "read")
+TaskPlan.complete(plan.planId, "read", {
+  result: { output: "ok" },
+  verification: { passed: true, detail: "read ok" },
+  fence: readClaim.ok ? readClaim.fence : -1,
+})
 TaskPlan.claim(plan.planId, "deploy")
 TaskPlan.checkpoint(plan.planId, "deploy", { uploaded: 3 })
 TaskPlan.milestone(plan.planId, "half-way", { percent: 50 })

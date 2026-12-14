@@ -393,8 +393,12 @@ export async function getRuntime(directory: string = process.cwd()): Promise<Age
             `检测到未完成的任务计划 ${plan.planId}（${plan.title ?? "未命名"}）。` +
             `请先用 octo_plan_status 查看状态，再用 octo_plan_claim 领取可执行步骤继续执行；` +
             `副作用步骤需要显式确认（force）后再执行。`
+          // Stable idempotency key + busy marker: a crash after the enqueue and
+          // before the commit must not resubmit, and the LRU must not reclaim the
+          // runtime mid-recovery (sixth review P1-03).
+          markRuntimeBusy(directory)
           void started
-            .submit(plan.sessionID, [{ type: "text", text }])
+            .submit(plan.sessionID, [{ type: "text", text }], `auto-continue:${planId}`)
             .then(() => commitAutoContinue(planId))
             .catch((error) => {
               clearAutoContinue(planId)
