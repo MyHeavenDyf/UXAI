@@ -89,7 +89,7 @@ SUMMARY {"passed":12,"total":12}
 - **fetch-debug 已抑制**：`measure-runtime.ts` 将 `Log` 级别设为 `ERROR`；启动后 16 分钟日志仍只有 3.5 KB（旧实现 8h 产生 76 GB）。
 - 预计结束：**2026-12-14T23:03Z（2026-12-15 07:03 CST）**。
 - 采样：`/tmp/sample-soak-rss-v2.sh` 每分钟记录 DSH 子进程与宿主 bun 进程 RSS → `/tmp/soak8h-r3-rss.tsv`；截至 15:18Z（17 样本）：DSH 431–479 MB，宿主约 1.06 GB。
-- 自动收集：`/tmp/harvest-soak-r3.sh` 在 soak 进程退出后写出 `~/dsh-spikes/soak8h-r3-summary.txt`（`SOAK` 行 + DSH/宿主 RSS 首末/均值/峰值 + 日志大小），用于回填本节。
+- 自动收集与存活保障：`/tmp/supervise-soak-r3.sh` 监视 soak，异常提前退出时最多重启 2 次（仍为 480 分钟），完成/失败后写出 `~/dsh-spikes/soak8h-r3-summary.txt`（`SOAK` 行 + DSH/宿主 RSS 首末/均值/峰值 + 日志大小），用于回填本节。
 - 历史参考：
   - 旧树 8h：74,049 turn / 0 失败 / 493 重启 / 峰值 1.25 GB。
   - r2（旧树，1 小时）：DSH 514→745 MB，宿主峰值 1.15 GB → 长时增长主要在宿主侧（R-56）。
