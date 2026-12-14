@@ -247,14 +247,47 @@ export function StudioBoardCardView(props: {
                     when={showFailure()}
                     fallback={
                       <>
-                        <span
-                          class="studio-board-card-icon studio-board-card-empty-icon"
-                          classList={{ "studio-board-card-error-icon": needsRefresh() }}
-                          aria-hidden="true"
-                        />
-                        <span class="studio-board-card-task-title" role="status">
-                          {needsRefresh() ? "请求结果待核对" : props.operation ? `${operationLabel()}…` : "正在创作中…"}
-                        </span>
+                        <Show when={!needsRefresh()}>
+                          <video
+                            class="studio-board-card-task-video"
+                            src="/studio/studio_board_card_loading.mp4"
+                            autoplay
+                            muted
+                            loop
+                            playsinline
+                            aria-hidden="true"
+                          />
+                        </Show>
+                        <div class="studio-board-card-task-body">
+                          <Show
+                            when={!needsRefresh()}
+                            fallback={
+                              <span
+                                class="studio-board-card-icon studio-board-card-empty-icon studio-board-card-error-icon"
+                                aria-hidden="true"
+                              />
+                            }
+                          >
+                            <img
+                              class="studio-board-card-task-icon"
+                              src={
+                                props.card.kind === "image"
+                                  ? "/studio/studio_board_card_loading_img.gif"
+                                  : "/studio/studio_board_card_loading_video.gif"
+                              }
+                              alt=""
+                              draggable={false}
+                            />
+                          </Show>
+                          <span class="studio-board-card-task-title" role="status">
+                            {needsRefresh() ? "请求结果待核对" : props.operation ? `${operationLabel()}…` : "正在创作中"}
+                            <Show when={!needsRefresh() && !props.operation}>
+                              <span class="studio-board-card-dot" aria-hidden="true" />
+                              <span class="studio-board-card-dot" aria-hidden="true" />
+                              <span class="studio-board-card-dot" aria-hidden="true" />
+                            </Show>
+                          </span>
+                        </div>
                         <Show when={needsRefresh()}>
                           <span class="studio-board-card-task-reason">
                             {!props.operation && !current()?.taskId && current()?.status === "abnormal"

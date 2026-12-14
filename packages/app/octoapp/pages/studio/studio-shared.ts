@@ -7,6 +7,15 @@ export function studioGenerationModelUnavailableMessage(result: Pick<StudioGener
   return historicalStudioModelUnavailableMessage(result)
 }
 
+export function isEditorGenerationCapability(capability: StudioCapability) {
+  return (
+    capability === "image.upscale" ||
+    capability === "image.cutout" ||
+    capability === "image.inpaint" ||
+    capability === "image.outpaint"
+  )
+}
+
 export const SKIP_PART_TYPES = new Set(["patch", "step-start", "step-finish"])
 export const SUPPORTED_STUDIO_CAPABILITIES = new Set<StudioCapability>([
   "image.generate",

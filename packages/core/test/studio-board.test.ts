@@ -120,7 +120,9 @@ test("video frame and 4K rules allow valid snapshots and keep image rules indepe
   expect(boardGenerationError("image", { ...snapshot, references: [] })).toBeUndefined()
   snapshot.settings.count = 1
   expect(boardGenerationError("video", snapshot)).toBeUndefined()
-  expect(boardGenerationError("video", { ...snapshot, prompt: "  " })).toBe("请输入提示词")
+  // Videos may send without a prompt when they carry frames/references; images still require one.
+  expect(boardGenerationError("video", { ...snapshot, prompt: "  " })).toBeUndefined()
+  expect(boardGenerationError("image", { ...snapshot, prompt: "  ", references: [] })).toBe("请输入提示词")
 })
 
 test("draft references preserve distinct sources sharing a URL and leave unavailable media handling to the caller", () => {

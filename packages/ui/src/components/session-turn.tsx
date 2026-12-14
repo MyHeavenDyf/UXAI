@@ -152,6 +152,7 @@ export function SessionTurn(
     actions?: UserActions
     showReasoningSummaries?: boolean
     hideThinkingPlaceholder?: boolean
+    showOpeningReasoning?: boolean
     shellToolDefaultOpen?: boolean
     editToolDefaultOpen?: boolean
     active?: boolean
@@ -417,6 +418,7 @@ export function SessionTurn(
                     turnDurationMs={turnDurationMs()}
                     working={working()}
                     showReasoningSummaries={showReasoningSummaries()}
+                    showOpeningReasoning={props.showOpeningReasoning}
                     shellToolDefaultOpen={props.shellToolDefaultOpen}
                     editToolDefaultOpen={props.editToolDefaultOpen}
                   />

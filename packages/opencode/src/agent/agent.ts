@@ -404,6 +404,7 @@ export const layer = Layer.effect(
             options: {},
             mode: "primary",
             native: false,
+            mcp: ["octo-d2c"],  // Design(make)页面 agent 链统一绑定内置 D2C MCP
           },
           octo_design: {
             name: "octo_design",
@@ -437,7 +438,7 @@ export const layer = Layer.effect(
             native: false,
             hidden: true,
             skills: ["html-prototype"],
-            mcp: ["pixso"],
+            mcp: ["pixso", "octo-d2c"],
           },
           octo_code: {
             name: "octo_code",
@@ -469,6 +470,7 @@ export const layer = Layer.effect(
             mode: "subagent",
             native: false,
             hidden: true,
+            mcp: ["octo-d2c"],  // Design(make)页面 agent 链统一绑定内置 D2C MCP
           },
           octo_make_plan: {
             name: "octo_make_plan",
@@ -490,6 +492,7 @@ export const layer = Layer.effect(
             mode: "primary",
             native: true,
             hidden: true,
+            mcp: ["octo-d2c"],  // Design(make)页面 agent 链统一绑定内置 D2C MCP
           },
           octo_studio: {
             name: "octo_studio",
