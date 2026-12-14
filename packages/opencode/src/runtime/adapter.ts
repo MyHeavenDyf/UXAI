@@ -53,6 +53,8 @@ export class AgentRuntime {
   /** Control-plane client (loopback HTTP) for migrations, listing and replay. */
   readonly control: ControlPlane
   private readonly listeners = new Map<string, Set<(event: RuntimeEvent) => void>>()
+  /** Per-session serialization: DSH allows one writer per session (R-41). */
+  private readonly sessionLocks = new Map<string, Promise<void>>()
   private readonly idleHandlers = new Set<(sessionId: string) => void>()
   private streamAbort: AbortController | undefined
   private streamTask: Promise<void> | undefined
@@ -92,22 +94,57 @@ export class AgentRuntime {
     return this.control.health()
   }
 
+  private async withSessionLock<T>(sessionId: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.sessionLocks.get(sessionId) ?? Promise.resolve()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    this.sessionLocks.set(sessionId, previous.then(() => gate))
+    await previous.catch(() => {})
+    try {
+      return await task()
+    } finally {
+      release()
+    }
+  }
+
+  /**
+   * Make sure a persisted session owns a live agent before prompting it.
+   *
+   * A session that exists in the log but has no live agent — after a runtime
+   * restart, for instance — must be resumed first; the SDK answers
+   * `already exists` otherwise. The decision is taken from the control plane
+   * (`agentAvailable`), not from an error string (review §2.5).
+   */
+  private async ensureLive(sessionId: string) {
+    const list = await this.control.listSessions()
+    const item = (list.items as Array<{ sessionId?: string; agentAvailable?: boolean }>).find(
+      (entry) => entry.sessionId === sessionId,
+    )
+    // An unknown id is created lazily by the SDK prompt itself.
+    if (item === undefined || item.agentAvailable === true) return
+    await this.resume(sessionId)
+  }
+
   /** Queue one prompt; the SDK returns a durable enqueue receipt, not the turn result. */
   async submit(sessionId: string, contentBlocks: unknown[]): Promise<SubmitReceipt> {
-    try {
-      return await this.process.transport.request<SubmitReceipt>("session/prompt", { sessionId, contentBlocks })
-    } catch (error) {
-      // A session that exists in the log but owns no live agent — after a
-      // runtime restart, for instance — must be resumed before it accepts a
-      // prompt (fault injection found `session/prompt` rejecting it).
-      if (!(error instanceof Error) || !error.message.includes("already exists")) throw classify(error)
-      await this.resume(sessionId)
+    // Concurrent submits on one session are serialized: resuming and prompting
+    // at the same time makes DSH answer "SDK session is already open or opening".
+    return this.withSessionLock(sessionId, async () => {
       try {
+        await this.ensureLive(sessionId)
         return await this.process.transport.request<SubmitReceipt>("session/prompt", { sessionId, contentBlocks })
-      } catch (retryError) {
-        throw classify(retryError)
+      } catch (error) {
+        // Fallback for a race between the availability check and the prompt
+        // (another process may have released the agent in between).
+        if (!(error instanceof Error) || !error.message.includes("already exists")) throw classify(error)
+        await this.resume(sessionId)
+        try {
+          return await this.process.transport.request<SubmitReceipt>("session/prompt", { sessionId, contentBlocks })
+        } catch (retryError) {
+          throw classify(retryError)
+        }
       }
-    }
+    })
   }
 
   /**

@@ -196,6 +196,52 @@ describeResilience("runtime resilience: fault injection and stress", () => {
     }
   }, 300_000)
 
+  test("accepts concurrent submits on a live session", async () => {
+    const runtime = await startRuntime()
+    try {
+      const sessionId = `ses_race_${Date.now().toString(36)}`
+      await runtime.submit(sessionId, [{ type: "text", text: "first" }])
+      await runtime.wait(sessionId)
+
+      await Promise.all([
+        runtime.submit(sessionId, [{ type: "text", text: "race a" }]),
+        runtime.submit(sessionId, [{ type: "text", text: "race b" }]),
+      ])
+      await runtime.wait(sessionId)
+
+      const page = await runtime.control.events(sessionId, 0, 10_000)
+      const text = JSON.stringify(page.events)
+      expect(text).toContain("race a")
+      expect(text).toContain("race b")
+    } finally {
+      await runtime.dispose()
+    }
+  }, 300_000)
+
+  test("resumes a cold session before concurrent submits", async () => {
+    const sessionId = `ses_cold_${Date.now().toString(36)}`
+    const first = await startRuntime()
+    await first.submit(sessionId, [{ type: "text", text: "before restart" }])
+    await first.wait(sessionId)
+    await first.dispose()
+
+    const runtime = await startRuntime()
+    try {
+      await Promise.all([
+        runtime.submit(sessionId, [{ type: "text", text: "cold a" }]),
+        runtime.submit(sessionId, [{ type: "text", text: "cold b" }]),
+      ])
+      await runtime.wait(sessionId)
+      const page = await runtime.control.events(sessionId, 0, 10_000)
+      const text = JSON.stringify(page.events)
+      expect(text).toContain("before restart")
+      expect(text).toContain("cold a")
+      expect(text).toContain("cold b")
+    } finally {
+      await runtime.dispose()
+    }
+  }, 300_000)
+
   test("reports an error once the control plane is gone", async () => {
     const runtime = await startRuntime()
     await runtime.dispose()
