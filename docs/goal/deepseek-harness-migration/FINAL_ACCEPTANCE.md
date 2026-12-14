@@ -69,6 +69,19 @@ SUMMARY {"passed":12,"total":12}
 
 注：provider/model 配置在隔离的**全局** `opencode.json`（renderer 的模型选择器读全局 provider），会话模型选择预置在 `workspace:model-selection`；应用不设 `OPENCODE_RUNTIME_DSH_BIN`，通过 `OPENCODE_RESOURCES_PATH` 使用随包 DSH/Node。
 
+### 3.3.1 预签收复跑（soak 运行期间，HEAD `40f964347`）
+
+soak 尚未结束，但为提前发现回归，已在与 soak 相同的运行时代码上完成一次完整复跑：
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| 根构建 | `bun turbo build --continue` → 成功（9/9） | `/tmp/prefinal-build.log` |
+| typecheck | opencode / app / desktop 均通过 | `/tmp/prefinal-tc-*.log` |
+| `test/runtime` | **165 pass / 8 skip / 0 fail**（647 断言，137.75s） | `/tmp/prefinal-*.log`（命令见 `TEST_REPORT.md`） |
+| 打包 UI E2E | **12/12**（打包资源 + 真实 provider） | `/tmp/prefinal-e2e2.log` |
+
+E2E 的"answer is not duplicated"断言进一步加固：不再依赖不存在的 `data-component="user-message"`，而是轮询 `[data-component="markdown"]` 中答案出现次数（SSE 重渲染期间保持稳定），本次 `{"scope":"markdown","count":1}`。soak 结束后会在最终 HEAD 再复跑一次并替换本节时间戳。
+
 ### 3.4 可发布产物（unsigned）
 
 - `CSC_IDENTITY_AUTO_DISCOVERY=false bun run package:dev -- --dir` → `dist/mac/Octo Agent Dev.app`
