@@ -1,0 +1,197 @@
+import { describe, expect, test } from "bun:test"
+import {
+  createChildSessionRestorer,
+  restoreChildSessions,
+  selectRestorableChildren,
+  type RestorableChildSession,
+} from "./child-session-restore"
+
+const child = (input: Partial<RestorableChildSession> & { id: string }): RestorableChildSession => ({
+  parentID: "parent",
+  agent: "octo_make_plan",
+  ...input,
+})
+
+describe("selectRestorableChildren", () => {
+  test("keeps visible, non-archived direct children only", () => {
+    const selected = selectRestorableChildren("parent", [
+      child({ id: "plan", agent: "octo_make_plan" }),
+      child({ id: "pattern", agent: "ict_pattern" }),
+      child({ id: "hidden", agent: "proto_replanner" }),
+      child({ id: "archived", agent: "octo_make_plan", time: { archived: 1 } }),
+      child({ id: "other-parent", parentID: "someone-else" }),
+      child({ id: "design", agent: "octo_design" }),
+    ])
+
+    expect(selected.all.map((item) => item.id)).toEqual(["plan", "pattern", "design"])
+    expect(selected.plan?.id).toBe("plan")
+    expect(selected.pattern?.id).toBe("pattern")
+  })
+
+  test("returns no plan/pattern when only other visible agents exist", () => {
+    const selected = selectRestorableChildren("parent", [child({ id: "code", agent: "octo_code" })])
+    expect(selected.all.map((item) => item.id)).toEqual(["code"])
+    expect(selected.plan).toBeUndefined()
+    expect(selected.pattern).toBeUndefined()
+  })
+})
+
+describe("restoreChildSessions", () => {
+  test("fetches children once and syncs each newly discovered child", async () => {
+    const synced: string[] = []
+    const discovered: string[] = []
+    const loaded = new Set<string>()
+
+    const result = await restoreChildSessions({
+      sessionID: "parent",
+      fetchChildren: async () => ({
+        data: [child({ id: "plan" }), child({ id: "pattern", agent: "ict_pattern" })],
+      }),
+      syncSession: async (id) => {
+        synced.push(id)
+      },
+      isCurrent: () => true,
+      loaded,
+      onDiscovered: (item) => discovered.push(item.id),
+    })
+
+    expect(result?.plan?.id).toBe("plan")
+    expect(result?.pattern?.id).toBe("pattern")
+    expect(synced.sort()).toEqual(["pattern", "plan"])
+    expect(discovered.sort()).toEqual(["pattern", "plan"])
+    expect([...loaded].sort()).toEqual(["pattern", "plan"])
+  })
+
+  test("does not re-sync children already marked loaded", async () => {
+    const synced: string[] = []
+    const loaded = new Set(["plan"])
+
+    await restoreChildSessions({
+      sessionID: "parent",
+      fetchChildren: async () => ({ data: [child({ id: "plan" })] }),
+      syncSession: async (id) => {
+        synced.push(id)
+      },
+      isCurrent: () => true,
+      loaded,
+    })
+
+    expect(synced).toEqual([])
+  })
+
+  test("returns null and skips sync when the session is no longer current", async () => {
+    let current = true
+    const synced: string[] = []
+
+    const result = await restoreChildSessions({
+      sessionID: "parent",
+      fetchChildren: async () => {
+        current = false
+        return { data: [child({ id: "plan" })] }
+      },
+      syncSession: async (id) => {
+        synced.push(id)
+      },
+      isCurrent: () => current,
+      loaded: new Set(),
+    })
+
+    expect(result).toBeNull()
+    expect(synced).toEqual([])
+  })
+
+  test("withholds a child whose sync failed and keeps it retryable", async () => {
+    const discovered: string[] = []
+    const loaded = new Set<string>()
+    const result = await restoreChildSessions({
+      sessionID: "parent",
+      fetchChildren: async () => ({
+        data: [child({ id: "plan" }), child({ id: "pattern", agent: "ict_pattern" })],
+      }),
+      syncSession: async (id) => {
+        if (id === "plan") throw new Error("sync down")
+      },
+      isCurrent: () => true,
+      loaded,
+      onDiscovered: (item) => discovered.push(item.id),
+    })
+
+    expect(discovered).toEqual(["pattern"])
+    expect(result?.plan).toBeUndefined()
+    expect(result?.pattern?.id).toBe("pattern")
+    expect(loaded.has("plan")).toBe(false)
+    expect(loaded.has("pattern")).toBe(true)
+  })
+
+  test("propagates a failed fetch instead of treating it as no children", async () => {
+    const loaded = new Set<string>()
+    let failure: unknown
+    try {
+      await restoreChildSessions({
+        sessionID: "parent",
+        fetchChildren: async () => {
+          throw new Error("network down")
+        },
+        syncSession: async () => {},
+        isCurrent: () => true,
+        loaded,
+      })
+    } catch (error) {
+      failure = error
+    }
+    expect(String(failure)).toContain("network down")
+    expect(loaded.size).toBe(0)
+  })
+})
+
+describe("createChildSessionRestorer", () => {
+  test("merges concurrent calls for the same key into one fetch", async () => {
+    const restorer = createChildSessionRestorer()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let fetches = 0
+
+    const options = {
+      sessionID: "parent",
+      fetchChildren: async () => {
+        fetches++
+        await gate
+        return { data: [child({ id: "plan" })] }
+      },
+      syncSession: async () => {},
+      isCurrent: () => true,
+      loaded: new Set<string>(),
+    }
+
+    const first = restorer("dir\nparent", options)
+    const second = restorer("dir\nparent", options)
+    release()
+    const [a, b] = await Promise.all([first, second])
+
+    expect(fetches).toBe(1)
+    expect(a).toBe(b)
+    expect(a?.plan?.id).toBe("plan")
+  })
+
+  test("deduplicates by key, not only by session id", async () => {
+    const restorer = createChildSessionRestorer()
+    let fetches = 0
+
+    const options = (loaded: Set<string>) => ({
+      sessionID: "parent",
+      fetchChildren: async () => {
+        fetches++
+        return { data: [child({ id: "plan" })] }
+      },
+      syncSession: async () => {},
+      isCurrent: () => true,
+      loaded,
+    })
+
+    await restorer("dirA\nparent", options(new Set()))
+    await restorer("dirB\nparent", options(new Set()))
+    expect(fetches).toBe(2)
+  })
+})

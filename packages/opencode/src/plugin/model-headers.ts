@@ -1,6 +1,15 @@
 import type { Hooks, PluginInput } from "@opencode-ai/plugin"
+import * as Log from "@opencode-ai/core/util/log"
+
+const log = Log.create({ service: "models-api" })
 
 const CACHE_DURATION = 60_000
+const REQUEST_TIMEOUT = 10_000
+
+function requestTimeout() {
+  const configured = Number(process.env.OPENCODE_MODELS_API_TIMEOUT_MS)
+  return Number.isFinite(configured) && configured > 0 ? configured : REQUEST_TIMEOUT
+}
 const REMOVED_PROVIDER_IDS = new Set(["opencode", "bpit"])
 let modelsApi: { source: "http" | "local"; url?: string; token?: string; thirdToken?: string; account?: string } | undefined
 let cache: { api: Record<string, unknown>; expires: number } | undefined
@@ -151,19 +160,37 @@ export function parseModelsApi(value: unknown): Record<string, unknown> {
 
 async function loadApi() {
   if (!modelsApi || modelsApi.source !== "http" || !modelsApi.url) return
-  if (cache && cache.expires > Date.now()) return cache.api
-  if (loading) return loading
+  if (cache && cache.expires > Date.now()) {
+    log.debug("models-api:cache-hit", { remainingMs: cache.expires - Date.now() })
+    return cache.api
+  }
+  if (loading) {
+    log.debug("models-api:inflight")
+    return loading
+  }
 
+  const startedAt = Date.now()
+  const timeoutMs = requestTimeout()
+  log.debug("models-api:request", { url: modelsApi.url, timeoutMs })
   loading = fetch(modelsApi.url, {
     headers: modelsApi.token ? { uiplustoken: modelsApi.token } : {},
+    signal: AbortSignal.timeout(timeoutMs),
   })
     .then(async (response) => (response.ok ? parseModelsApi(await response.json()) : undefined))
-    .catch(() => undefined)
+    .catch((error) => {
+      log.warn("models-api:request-failed", { durationMs: Date.now() - startedAt, error: String(error) })
+      return undefined
+    })
     .finally(() => {
       loading = undefined
     })
   const api = await loading
-  if (api) cache = { api, expires: Date.now() + CACHE_DURATION }
+  if (api) {
+    cache = { api, expires: Date.now() + CACHE_DURATION }
+    log.debug("models-api:loaded", { durationMs: Date.now() - startedAt, providers: Object.keys(api).length })
+  } else {
+    log.warn("models-api:no-data", { durationMs: Date.now() - startedAt })
+  }
   return api
 }
 

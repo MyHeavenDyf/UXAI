@@ -12,9 +12,10 @@ import {
 import { useGlobalSync } from "./global-sync"
 import { useGlobalSDK } from "./global-sdk"
 import { useSDK } from "./sdk"
-import type { Message, Part } from "@opencode-ai/sdk/v2/client"
+import type { Message, Part, Session } from "@opencode-ai/sdk/v2/client"
 import { SESSION_CACHE_LIMIT, dropSessionCaches, pickSessionCacheEvictions } from "./global-sync/session-cache"
 import { diffs as list, message as clean } from "@/utils/diffs"
+import { createInflightCache } from "@/utils/inflight-cache"
 
 const SKIP_PARTS = new Set(["patch", "step-start", "step-finish"])
 
@@ -228,6 +229,59 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       if (match.found) return store.session[match.index]
       return undefined
     }
+
+    const writeSession = (setStore: Setter, sessionID: string, data: Session) => {
+      setStore(
+        "session",
+        produce((draft) => {
+          const match = Binary.search(draft, sessionID, (s) => s.id)
+          if (match.found) {
+            draft[match.index] = data
+            return
+          }
+          draft.splice(match.index, 0, data)
+        }),
+      )
+    }
+
+    type SessionMetaContext = {
+      directory: string
+      sessionID: string
+      client: typeof sdk.client
+      setStore: Setter
+      canApply?: () => boolean
+    }
+
+    // Session 元数据唯一加载入口：store 命中直接返回，未命中按 directory+sessionID
+    // 合并 in-flight 请求并写回同一 Store，供页面 Resource 与 syncSession 共用。
+    const sessionMetaCache = createInflightCache<string, Session, SessionMetaContext>({
+      read: (_key, ctx) => {
+        const [store] = globalSync.child(ctx.directory, { bootstrap: false })
+        const match = Binary.search(store.session, ctx.sessionID, (s) => s.id)
+        return match.found ? store.session[match.index] : undefined
+      },
+      write: (_key, value, ctx) => {
+        if (ctx.canApply && !ctx.canApply()) return
+        writeSession(ctx.setStore, ctx.sessionID, value)
+      },
+      load: async (_key, ctx) => {
+        const response = await retry(() => ctx.client.session.get({ sessionID: ctx.sessionID }))
+        return (response.data as Session | undefined) ?? undefined
+      },
+    })
+
+    const loadSessionMeta = (
+      directory: string,
+      client: typeof sdk.client,
+      setStore: Setter,
+      sessionID: string,
+      opts?: { force?: boolean; canApply?: () => boolean },
+    ) =>
+      sessionMetaCache.get(
+        keyFor(directory, sessionID),
+        { directory, sessionID, client, setStore, canApply: opts?.canApply },
+        { force: opts?.force },
+      )
 
     const setOptimistic = (directory: string, sessionID: string, item: OptimisticItem) => {
       const key = keyFor(directory, sessionID)
@@ -478,21 +532,9 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
         const sessionReq =
           hasSession && !opts?.force
             ? Promise.resolve()
-            : retry(() => client.session.get({ sessionID })).then((session) => {
-                if (!tracked(directory, sessionID)) return
-                const data = session.data
-                if (!data) return
-                setStore(
-                  "session",
-                  produce((draft) => {
-                    const match = Binary.search(draft, sessionID, (s) => s.id)
-                    if (match.found) {
-                      draft[match.index] = data
-                      return
-                    }
-                    draft.splice(match.index, 0, data)
-                  }),
-                )
+            : loadSessionMeta(directory, client, setStore, sessionID, {
+                force: opts?.force,
+                canApply: () => tracked(directory, sessionID),
               })
 
         const messagesReq =
@@ -545,6 +587,19 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       },
       session: {
         get: getSession,
+        // 轻量元数据加载：不触发消息分页，缓存命中直接返回，未命中与 syncSession 共用 in-flight。
+        ensure: async (sessionID: string, opts?: { force?: boolean }) => {
+          const directory = sdk.directory
+          const client = sdk.client
+          const [store, setStore] = globalSync.child(directory)
+          const match = Binary.search(store.session, sessionID, (s) => s.id)
+          if (match.found && !opts?.force) return store.session[match.index]
+          touch(directory, setStore, sessionID)
+          return loadSessionMeta(directory, client, setStore, sessionID, {
+            force: opts?.force,
+            canApply: () => tracked(directory, sessionID),
+          })
+        },
         optimistic: {
           add(input: { directory?: string; sessionID: string; message: Message; parts: Part[] }) {
             const directory = input.directory ?? sdk.directory

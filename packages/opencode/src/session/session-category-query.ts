@@ -82,7 +82,8 @@ export function* listByProjectWithCategory(
   }
 
   const limit = input.limit ?? 100
-
+  const startedAt = Date.now()
+  const queryStartedAt = Date.now()
   const rows = Database.use((db) =>
     db
       .select({ session: SessionTable, category: SessionCategoryTable.category })
@@ -97,13 +98,36 @@ export function* listByProjectWithCategory(
       .limit(limit)
       .all(),
   )
+  const queryMs = Date.now() - queryStartedAt
+  const queryLog = {
+    duration: queryMs,
+    rows: rows.length,
+    limit,
+    projectID: input.projectID,
+    directory: input.directory,
+    roots: input.roots,
+    scope: input.scope,
+  }
+  if (queryMs > 500) log.warn("session-list:slow-query", queryLog)
+  else log.debug("session-list:query", queryLog)
+
+  const mappingStartedAt = Date.now()
+  let mapped = 0
   for (const row of rows) {
     try {
       yield fromRow(row.session as typeof SessionTable.$inferSelect, row.category ?? undefined)
+      mapped++
     } catch (err) {
       log.error("session-list:skip-bad-row", { sessionID: row.session.id, error: String(err) })
     }
   }
+  log.debug("session-list:done", {
+    queryMs,
+    mappingMs: Date.now() - mappingStartedAt,
+    totalMs: Date.now() - startedAt,
+    rows: rows.length,
+    mapped,
+  })
 }
 
 export function* listGlobalWithCategory(input?: {

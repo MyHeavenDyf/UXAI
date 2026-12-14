@@ -1941,12 +1941,20 @@ const layer: Layer.Layer<
     )
 
     const syncRemoteProviders = Effect.fn("Provider.syncRemoteProviders")(function* () {
+      const startedAt = Date.now()
       const catalog = yield* Effect.promise(modelsApiCatalog)
+      log.debug("provider:remote-catalog", {
+        durationMs: Date.now() - startedAt,
+        providers: catalog ? Object.keys(catalog).length : 0,
+      })
       if (!catalog) return
 
       const signature = JSON.stringify(catalog)
       const current = yield* InstanceState.get(state)
-      if (signature === current.remoteCatalogSignature) return
+      if (signature === current.remoteCatalogSignature) {
+        log.debug("provider:remote-catalog-unchanged")
+        return
+      }
 
       const incoming = Object.values(catalog).flatMap((item) => {
         const provider = Option.getOrUndefined(decodeModelsApiProvider(item))
@@ -1969,9 +1977,12 @@ const layer: Layer.Layer<
     })
 
     const list = Effect.fn("Provider.list")(function* () {
+      const startedAt = Date.now()
       yield* syncRemoteProviders()
       yield* syncRequiredApiKeys()
-      return yield* InstanceState.use(state, (s) => s.providers)
+      const providers = yield* InstanceState.use(state, (s) => s.providers)
+      log.debug("provider:list", { durationMs: Date.now() - startedAt, providers: Object.keys(providers).length })
+      return providers
     })
 
     const syncRequiredApiKeys = Effect.fn("Provider.syncRequiredApiKeys")(function* () {

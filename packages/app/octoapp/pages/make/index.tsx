@@ -72,6 +72,7 @@ import { useProjectDir } from "@/hooks/use-project-dir"
 import { useWorkspaceKind } from "@/hooks/use-workspace-kind"
 import { useProjectSelection } from "@/hooks/use-project-selection"
 import { sessionTitle } from "@/utils/session-title"
+import { createChildSessionRestorer, VISIBLE_CHILD_AGENTS, type RestorableChildSession } from "@/utils/child-session-restore"
 import { pickNextSession, sessionErrorMessage, sortedActiveSessions } from "@/utils/session-delete"
 import { useSessionDelete } from "@/hooks/use-session-delete"
 import { useSessionPin, peekRecentPositionBeforePin, orderRecentIds, recentAnchor, reinsertRecent } from "@/hooks/use-session-pin"
@@ -285,10 +286,9 @@ function MakeContent() {
     }
     // Otherwise confirm it still exists before restoring, so a stale id
     // (e.g. deleted elsewhere) doesn't navigate to a missing session.
-    void globalSDK.createClient({ directory: sdk.directory }).session.get({ sessionID: savedId })
-      .then((result) => {
+    void sync.session.ensure(savedId)
+      .then((info) => {
         if (disposed || params.id) return
-        const info = result.data
         if (info?.id === savedId && info.agent === "octo_make") navigate(`/make/${savedId}`, { replace: true })
         else layout.lastSessionPerTab.setMake(sdk.directory, "")
       })
@@ -504,14 +504,14 @@ function MakeContent() {
     return { providerID: m.provider.id, modelID: m.id, variant: local.model.variant.current() }
   })
 
-  // 当前 session 元数据（标题等）
+  // 当前 session 元数据（标题等）。统一走 Sync 层：缓存命中不发请求，
+  // 未命中与 sync.session.sync 共用同一 in-flight 并写回同一 Store。
   const [sessionInfo, { refetch: refetchSession }] = createResource(
     () => params.id ?? "",
     async (id) => {
       if (!id) return null as Session | null
       try {
-        const result = await sdk.client.session.get({ sessionID: id })
-        return (result.data as Session | undefined) ?? null
+        return (await sync.session.ensure(id)) ?? null
       } catch {
         return null as Session | null
       }
@@ -528,7 +528,11 @@ function MakeContent() {
       if (detail && detail.sessionID === params.id) {
         setOverrideTitle(detail.title)
       }
-      void Promise.resolve(refetchSession()).then(() => setOverrideTitle(null))
+      const id = params.id
+      void (id ? sync.session.ensure(id, { force: true }) : Promise.resolve())
+        .then(() => refetchSession())
+        .then(() => setOverrideTitle(null))
+        .catch(() => setOverrideTitle(null))
     }
     window.addEventListener("octo:make:session-renamed", handler)
     onCleanup(() => window.removeEventListener("octo:make:session-renamed", handler))
@@ -561,7 +565,7 @@ function MakeContent() {
     try {
       await sdk.client.session.update({ sessionID: id, title: draft })
       tracker.interaction({ module: "design", name: "rename-session" })
-      void refetchSession()
+      void sync.session.ensure(id, { force: true }).then(() => refetchSession()).catch(() => {})
     } catch (err) {
       showOctoToast({ title: "重命名失败", description: err instanceof Error ? err.message : String(err) })
     }
@@ -1411,66 +1415,7 @@ const sessionMessagesLoaded = createMemo(() => {
     return { ...EMPTY_STRATEGY_FORM }
   })
 
-  /**
-   * 跨重启恢复：从 API 全量拉取 session 列表，找到当前主 session 的 octo_make_plan 子 session。
-   * sync.data.session 只包含根 session（roots:true），子 session 不会出现在里面，
-   * 所以需要额外从 API 拉取全量 session 列表来检测。
-   */
   const [hasChildPlanSession, setHasChildPlanSession] = createSignal(false)
-  async function detectChildPlanSession(sid: string): Promise<string | null> {
-    if (!sdk.directory || params.id !== sid) return null
-    try {
-      const res = await sdk.client.session.list({ directory: sdk.directory })
-      if (params.id !== sid) return null
-      const sessions = (res.data ?? []).filter((s: any) => !!s?.id)
-      const children = sessions.filter((s: any) => s.parentID === sid && !s.time?.archived && (s.agent === "octo_make_plan" || s.agent === "ict_pattern"))
-      const planChild = children.find((s: any) => s.agent === "octo_make_plan")
-
-      for (const child of children) {
-        if (params.id !== sid) return null
-        await sync.session.sync(child.id)
-        if (params.id !== sid) return null
-        loadedChildSessions.add(child.id)
-        setChildSessionIDs((prev) => {
-          const next = new Set(prev)
-          next.add(child.id)
-          return next
-        })
-        if (child.agent === "octo_make_plan") {
-          setPlanChildSessionIDs((prev) => {
-            const next = new Set(prev)
-            next.add(child.id)
-            return next
-          })
-        }
-      }
-
-      if (params.id !== sid) return null
-      if (planChild) {
-        setHasChildPlanSession(true)
-        return planChild.id
-      }
-    } catch {
-      // 静默失败
-    }
-    return null
-  }
-
-  async function detectChildPatternSubSession(sid: string): Promise<string | null> {
-    if (!sdk.directory) return null
-    try {
-      const res = await sdk.client.session.list({ directory: sdk.directory })
-      const sessions = (res.data ?? []).filter((s: any) => !!s?.id)
-      const child = sessions.find((s: any) => s.parentID === sid && s.agent === "ict_pattern" && !s.time?.archived)
-      if (child) {
-        loadedChildSessions.add(child.id)
-        setChildSessionIDs((prev) => { const n = new Set(prev); n.add(child.id); return n })
-        await sync.session.sync(child.id)
-        return child.id
-      }
-    } catch { /* 静默失败 */ }
-    return null
-  }
 
   /** 加载子会话数据 */
   async function ensureChildSession(subSessionID: string) {
@@ -1483,7 +1428,7 @@ const sessionMessagesLoaded = createMemo(() => {
     // store.session 由 session.created 事件自动填充,无需先 sync;agent 未知(事件竞态)则照旧
     // 加载,罕见情况下降级为内联渲染,功能无损。
     const knownAgent = sync.session.get(subSessionID)?.agent
-    if (knownAgent && !["octo_make_plan", "ict_pattern", "octo_design", "octo_code", "plan"].includes(knownAgent)) {
+    if (knownAgent && !VISIBLE_CHILD_AGENTS.has(knownAgent)) {
       loadedChildSessions.add(subSessionID)
       return
     }
@@ -1505,35 +1450,36 @@ const sessionMessagesLoaded = createMemo(() => {
     }
   }
 
-  const discoverChildSessions = async (sid: string) => {
-    if (!sdk.directory || params.id !== sid) return
-    try {
-      const res = await sdk.client.session.list({ directory: sdk.directory })
-      if (params.id !== sid) return
-      // 只发现需要在消息流中展示的子 session（octo_make_plan / ict_pattern / octo_design /
-      // octo_code / plan），跳过临时 agent（如 proto_replanner）创建的子 session，避免归档后残留干扰对话
-      const VISIBLE_CHILD_AGENTS = new Set(["octo_make_plan", "ict_pattern", "octo_design", "octo_code", "plan"])
-      const children = (res.data ?? []).filter((s: any) =>
-        s.parentID === sid && !s.time?.archived && VISIBLE_CHILD_AGENTS.has(s.agent),
-      )
-      const discovered = new Set<string>()
-      const discoveredPlans = new Set<string>()
-      for (const child of children) {
+  // 统一子 session 恢复入口：一次 session.children 查询后分组、校验并同步。
+  // 归档/不可见 agent 由 selectRestorableChildren 过滤；并发以同一 key 合并。
+  const childSessionRestorer = createChildSessionRestorer()
+  const restoreChildSessionsFor = (sid: string) =>
+    childSessionRestorer(`${sdk.directory}\n${sid}`, {
+      sessionID: sid,
+      fetchChildren: async (sessionID) => {
+        const result = await sdk.client.session.children({ sessionID })
+        return { data: result.data as RestorableChildSession[] }
+      },
+      syncSession: (childID) => sync.session.sync(childID),
+      isCurrent: () => !!sdk.directory && params.id === sid,
+      loaded: loadedChildSessions,
+      onDiscovered: (child) => {
         if (params.id !== sid) return
-        await sync.session.sync(child.id)
-        if (params.id !== sid) return
-        discovered.add(child.id)
-        if (child.agent === "octo_make_plan") discoveredPlans.add(child.id)
-      }
-      if (params.id !== sid) return
-      if (discovered.size > 0) {
-        setChildSessionIDs((prev) => new Set([...prev, ...discovered]))
-        setPlanChildSessionIDs((prev) => new Set([...prev, ...discoveredPlans]))
-      }
-    } catch {
-      // 静默失败
-    }
-  }
+        if (!VISIBLE_CHILD_AGENTS.has(child.agent ?? "")) return
+        setChildSessionIDs((prev) => {
+          const next = new Set(prev)
+          next.add(child.id)
+          return next
+        })
+        if (child.agent === "octo_make_plan") {
+          setPlanChildSessionIDs((prev) => {
+            const next = new Set(prev)
+            next.add(child.id)
+            return next
+          })
+        }
+      },
+    })
 
   const sortMessages = (messages: Message[]) => messages.sort((a, b) => {
     const aTime = (a as any).time?.created ?? 0
@@ -3906,53 +3852,53 @@ const sessionMessagesLoaded = createMemo(() => {
         }
       }
 
-      // 第一阶段：主 session 数据同步完成后，通过 API 发现并同步全部子 session。
-      // sync.data.session 只包含根 session，不能用它发现子 session。
-      const capturedSid = newSid
-      setPhase2Pending(true)
-      void discoverChildSessions(capturedSid).then(() => {
-        if (params.id !== capturedSid) return
-        setPhase2Pending(false)
-      }).catch(() => {
-        if (params.id === capturedSid) setPhase2Pending(false)
-      })
-
-      // 根据已缓存的规划 session 立即恢复视图；子 session 数据由 discovery 负责同步。
-      if (!restoredPlanSid) {
+      // 会话切换时统一恢复子 session：一次 session.children 查询完成发现、过滤与同步。
+      // 同一 session 的 sync.data.session 更新不再重复触发网络恢复；新子 session 由创建流程直接登记。
+      if (newSid !== prevSid) {
+        const capturedSid = newSid!
         setPhase2Pending(true)
-        detectChildPlanSession(newSid).then((childId) => {
-          if (params.id !== newSid || !childId) return
-          // 检查是否已被用户确认结束（持久化标记），防止策略执行后切回时内容仍可交互
-          const isEnded = !!localStorage.getItem(PLAN_ENDED_LOCALSTORAGE_PREFIX + newSid)
-          if (isEnded) {
-            setPlanEndedForSession(newSid)
-            setPlanEndedMap(prev => ({ ...prev, [newSid!]: true }))
-            return
-          }
-          setActivePlanSessionId(childId)
-          setPlanParentSessionId(newSid)
-          setHasChildPlanSession(true)
-          setResultViewMode("plan")
-          setPlanPhaseMap(prev => ({ ...prev, [newSid!]: "strategy" }))
-        }).finally(() => {
-          if (params.id === newSid) setPhase2Pending(false)
-        })
-      }
+        void restoreChildSessionsFor(capturedSid)
+          .then((restored) => {
+            if (params.id !== capturedSid || !restored) return
 
-      // ict_pattern 子 session 异步恢复（跨重启 fallback）
-      if (!restoredPatternSubSid) {
-        detectChildPatternSubSession(newSid).then((childId) => {
-          if (!childId || activePatternSessionId() || params.id !== newSid) return
-          if (localStorage.getItem(PATTERN_SUB_ENDED_LS + newSid)) { setPatternEnded(true); return }
-          loadedChildSessions.add(childId)
-          setChildSessionIDs((prev) => { const n = new Set(prev); n.add(childId); return n })
-          sync.session.sync(childId).catch(() => {})
-          lastEnrichedPatternMatchMsgId = null
-          lastEnrichedModuleListMsgId = null
-          setActivePatternSessionId(childId)
-          setPatternSubParentSessionId(newSid)
-          setPatternUserInput(localStorage.getItem(PATTERN_SUB_USER_INPUT_LS + newSid) ?? "")
-        }).catch(() => {})
+            if (!restoredPlanSid && restored.plan) {
+              const childId = restored.plan.id
+              // 检查是否已被用户确认结束（持久化标记），防止策略执行后切回时内容仍可交互
+              if (localStorage.getItem(PLAN_ENDED_LOCALSTORAGE_PREFIX + capturedSid)) {
+                setPlanEndedForSession(capturedSid)
+                setPlanEndedMap(prev => ({ ...prev, [capturedSid]: true }))
+              } else {
+                setActivePlanSessionId(childId)
+                setPlanParentSessionId(capturedSid)
+                setHasChildPlanSession(true)
+                setResultViewMode("plan")
+                setPlanPhaseMap(prev => ({ ...prev, [capturedSid]: "strategy" }))
+              }
+            }
+
+            // ict_pattern 子 session 异步恢复（跨重启 fallback）
+            if (!restoredPatternSubSid && restored.pattern && !activePatternSessionId()) {
+              const childId = restored.pattern.id
+              if (localStorage.getItem(PATTERN_SUB_ENDED_LS + capturedSid)) {
+                setPatternEnded(true)
+              } else {
+                lastEnrichedPatternMatchMsgId = null
+                lastEnrichedModuleListMsgId = null
+                setActivePatternSessionId(childId)
+                setPatternSubParentSessionId(capturedSid)
+                setPatternUserInput(localStorage.getItem(PATTERN_SUB_USER_INPUT_LS + capturedSid) ?? "")
+              }
+            }
+          })
+          .catch((error) => {
+            console.warn("[MakePage] restore child sessions failed", {
+              sessionID: capturedSid,
+              error: String(error),
+            })
+          })
+          .finally(() => {
+            if (params.id === capturedSid) setPhase2Pending(false)
+          })
       }
       return
 

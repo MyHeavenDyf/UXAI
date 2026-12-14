@@ -74,12 +74,16 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     const scope = yield* Scope.Scope
 
     const list = Effect.fn("SessionHttpApi.list")(function* (ctx: { query: typeof ListQuery.Type }) {
+      const requestID = crypto.randomUUID()
+      const startedAt = Date.now()
       log.info("list:enter", {
+        requestID,
         scope: ctx.query.scope,
         directory: ctx.query.directory,
         path: ctx.query.path,
         start: ctx.query.start,
         limit: ctx.query.limit,
+        roots: ctx.query.roots,
       })
       const result = yield* session.list({
         directory: ctx.query.scope === "project" ? undefined : ctx.query.directory,
@@ -91,7 +95,11 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         limit: ctx.query.limit,
         category: ctx.query.category,
       })
-      log.info("list:success", { count: Array.isArray(result) ? result.length : "n/a" })
+      log.info("list:success", {
+        requestID,
+        count: Array.isArray(result) ? result.length : "n/a",
+        handlerMs: Date.now() - startedAt,
+      })
       return result
     })
 

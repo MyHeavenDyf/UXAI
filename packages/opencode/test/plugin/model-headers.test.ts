@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test"
-import { configureModelsApiHeaders, ModelHeadersPlugin, modelRequestBody, parseModelsApi } from "@/plugin/model-headers"
+import {
+  configureModelsApi,
+  configureModelsApiHeaders,
+  ModelHeadersPlugin,
+  modelRequestBody,
+  modelsApiCatalog,
+  parseModelsApi,
+} from "@/plugin/model-headers"
 import { Schema } from "effect"
 import { ModelsDev } from "@/provider/models"
 
@@ -83,6 +90,71 @@ describe("model request body", () => {
 
   test("defaults missing model network type to false", () => {
     expect(modelRequestBody({ model: "mimo-v2.5" })).toMatchObject({ isExternal: false })
+  })
+})
+
+async function withModelsApi(
+  handler: (request: Request) => Response | Promise<Response>,
+  run: (url: string) => Promise<void>,
+) {
+  const server = Bun.serve({ port: 0, fetch: handler })
+  try {
+    await run(`http://127.0.0.1:${server.port}/models`)
+  } finally {
+    server.stop(true)
+  }
+}
+
+describe("remote models catalog", () => {
+  test("caches a successful catalog within the TTL", async () => {
+    let calls = 0
+    await withModelsApi(
+      () => {
+        calls++
+        return Response.json({ content: { remote: { id: "remote", name: "Remote", models: {} } } })
+      },
+      async (url) => {
+        configureModelsApi({ source: "http", url, token: crypto.randomUUID() })
+        const first = await modelsApiCatalog()
+        const second = await modelsApiCatalog()
+        expect(first).toEqual(second)
+        expect(Object.keys(first ?? {})).toContain("remote")
+        expect(calls).toBe(1)
+      },
+    )
+  })
+
+  test("degrades to undefined when the remote catalog fails", async () => {
+    await withModelsApi(
+      () => new Response("unavailable", { status: 503 }),
+      async (url) => {
+        configureModelsApi({ source: "http", url, token: crypto.randomUUID() })
+        expect(await modelsApiCatalog()).toBeUndefined()
+      },
+    )
+  })
+
+  test("aborts a slow remote catalog request after the timeout", async () => {
+    await withModelsApi(
+      async () => {
+        await new Promise((resolve) => setTimeout(resolve, 1_000))
+        return Response.json({ content: {} })
+      },
+      async (url) => {
+        const previous = process.env.OPENCODE_MODELS_API_TIMEOUT_MS
+        process.env.OPENCODE_MODELS_API_TIMEOUT_MS = "50"
+        try {
+          configureModelsApi({ source: "http", url, token: crypto.randomUUID() })
+          const startedAt = Date.now()
+          const result = await modelsApiCatalog()
+          expect(result).toBeUndefined()
+          expect(Date.now() - startedAt).toBeLessThan(900)
+        } finally {
+          if (previous === undefined) delete process.env.OPENCODE_MODELS_API_TIMEOUT_MS
+          else process.env.OPENCODE_MODELS_API_TIMEOUT_MS = previous
+        }
+      },
+    )
   })
 })
 
