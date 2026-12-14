@@ -1316,7 +1316,7 @@
 
 ### D-093 顶层会话 preset 限制：显式签收（R-53 收口）
 
-- 事实：DSH 的 `session/prompt` 线协议只接受 `{sessionId, contentBlocks}`；会话由 SDK 在首轮 prompt 时惰性创建，创建时没有 `agentPreset` 参数。`agentPresets.select(agent, preset)` 需要 live Agent，无法在首轮前对未知会话调用。Host 侧只有 schedule 子系统有“创建时指定 agentPreset”的 provider，本 profile 未挂载。
+- 事实（上游协议证据）：`@deepseek-ai/dsh-sdk-protocol` 的 client→server 方法表只有 8 个：`initialize`、`session/prompt`、`session/query`、`session/resume`、`session/wait`、`session/working-directory/get`、`session/working-directory/set`、`shutdown`；其中 `SessionPromptParams = { sessionId, contentBlocks }`，没有 preset 字段，也没有 session 创建方法。会话由 SDK 在首轮 prompt 时惰性创建，创建时没有 `agentPreset` 参数。`agentPresets.select(agent, preset)` 需要 live Agent，无法在首轮前对未知会话调用。Host 侧只有 schedule 子系统有“创建时指定 agentPreset”的 provider，本 profile 未挂载。
 - 已对齐的部分：
   - 顶层会话的 **persona / 系统提示 / 技能 / 记忆上下文**按产品 Agent 注入（D-079/D-082）；
   - **审批**（含 headless 定时任务的冻结规则）由产品语义决定（D-067/D-087）；

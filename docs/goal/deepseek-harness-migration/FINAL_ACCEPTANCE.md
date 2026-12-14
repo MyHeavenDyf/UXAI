@@ -16,7 +16,7 @@
 - 内含 DSH 0.2.2-rc.5、Node 24.19.0、8 个 OctoAgent 插件与 `runtime-manifest.json`；用随包 Node 启动随包 DSH 成功（`--version` = 0.2.2-rc.5）。
 
 **风险/限制**：
-1. R-53：顶层交互会话的工具集取 profile 默认 preset（SDK 首轮惰性建会话限制）；**委派 preset 的 persona + 整工具策略已对齐**（D-091）。已按用户要求**显式签收**（D-093），剩余为上游能力依赖。
+1. R-53：顶层交互会话的工具集取 profile 默认 preset；**委派 preset 的 persona + 整工具策略已对齐**（D-091）。已按用户要求**显式签收**（D-093）：上游 `dsh-sdk-protocol` 的 client→server 只有 8 个方法，`session/prompt` 参数仅 `{sessionId, contentBlocks}`，无 preset/创建方法；解除条件为 DSH 暴露会话创建时 preset。
 2. R-56：8 小时 soak 复测在 HEAD `c26fd4ca0` 上重新启动（21:03 UTC 开始，`/tmp/soak8h-r3.log` + `/tmp/soak8h-r3-rss.tsv` 每分钟采样）；结果需在运行结束后回填（约 8 小时）。
 3. R-33 / R-38 / R-48：用户已接受的范围（仅 x64、体积、压缩摘要差异）。
 
