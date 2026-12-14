@@ -126,13 +126,30 @@ export async function createRuntimeSession(input: { directory?: string; title?: 
   })
 }
 
-export async function listRuntimeSessionInfos(options: { directory?: string; search?: string; limit?: number } = {}) {
+/** Bounded-concurrency helper: at most `limit` tasks in flight. */
+async function pooled<T, R>(items: readonly T[], limit: number, worker: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = []
+  let next = 0
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next++
+      results[index] = await worker(items[index]!)
+    }
+  })
+  await Promise.all(runners)
+  return results
+}
+
+export async function listRuntimeSessionInfos(
+  options: { directory?: string; search?: string; limit?: number; refresh?: "sync" | "background" } = {},
+) {
   const runtime = await getRuntime()
   const list = await runtime.control.listSessions()
   const items = (list.items as unknown[]).map((entry) => asRecord(entry) as DshListItem)
   const projectIDs = new Map<string, ProjectID>()
 
   const infos: Session.Info[] = []
+  const pending: Array<{ mapping: RuntimeSessionMapping; item: DshListItem; stale: boolean }> = []
   for (const item of items) {
     if (!item.sessionId) continue
     // A blank session holds no turn; DSH keeps one around to reuse for the
@@ -140,21 +157,34 @@ export async function listRuntimeSessionInfos(options: { directory?: string; sea
     if (item.blank === true) continue
     const mapping = await ensureMapping(item, process.cwd())
     if (options.directory !== undefined && mapping.directory !== options.directory) continue
-
-    let projection = getProjection(mapping.dshSessionID)
+    const projection = getProjection(mapping.dshSessionID)
     const updatedAt = typeof item.updatedAt === "number" ? item.updatedAt : 0
-    // Every stale session is refreshed; the read is incremental (tail only),
-    // so there is no per-call cap any more (R-46④).
-    if (!projection || projection.updatedAt < updatedAt) {
-      projection = await refreshSessionProjection(runtime.control, {
-        dshSessionID: mapping.dshSessionID,
-        octoSessionID: mapping.octoSessionID,
-        directory: mapping.directory,
-        ...(mapping.agent === undefined ? {} : { agent: mapping.agent }),
-        migrated: mapping.migrated,
-        createdAt: mapping.createdAt,
-      })
-    }
+    pending.push({ mapping, item, stale: !projection || projection.updatedAt < updatedAt })
+  }
+
+  // Refresh policy (review §2.4): projections that do not exist yet are built
+  // before answering; stale ones are refreshed in the background when the
+  // caller asked for a fast list. Both paths are incremental (tail-only reads),
+  // single-flight per session, and bounded in concurrency.
+  const refresh = (entry: { mapping: RuntimeSessionMapping; item: DshListItem }) =>
+    refreshSessionProjection(runtime.control, {
+      dshSessionID: entry.mapping.dshSessionID,
+      octoSessionID: entry.mapping.octoSessionID,
+      directory: entry.mapping.directory,
+      ...(entry.mapping.agent === undefined ? {} : { agent: entry.mapping.agent }),
+      migrated: entry.mapping.migrated,
+      createdAt: entry.mapping.createdAt,
+    })
+
+  const background = options.refresh === "background"
+  const now = pending.filter((entry) => entry.stale && (!background || getProjection(entry.mapping.dshSessionID) === undefined))
+  const later = pending.filter((entry) => entry.stale && !now.includes(entry))
+  await pooled(now, 4, refresh)
+  for (const entry of later) void refresh(entry).catch(() => {})
+
+  for (const { mapping, item } of pending) {
+    const projection = getProjection(mapping.dshSessionID)
+    const updatedAt = typeof item.updatedAt === "number" ? item.updatedAt : 0
 
     const title = projection?.title ?? mapping.title ?? "DeepSeek Harness session"
     if (options.search !== undefined && !title.toLowerCase().includes(options.search.toLowerCase())) continue
@@ -184,11 +214,14 @@ export async function listRuntimeSessionInfos(options: { directory?: string; sea
  */
 export async function mergeRuntimeSessions<T extends { id: string; time: { updated: number }; parentID?: string }>(
   inTree: T[],
-  options: { directory?: string; search?: string; roots?: boolean; limit?: number } = {},
+  options: { directory?: string; search?: string; roots?: boolean; limit?: number; refresh?: "sync" | "background" } = {},
 ): Promise<T[]> {
   const runtimeSessions = (await listRuntimeSessionInfos({
     ...(options.directory === undefined ? {} : { directory: options.directory }),
     ...(options.search === undefined ? {} : { search: options.search }),
+    // The product list answers from stored projections and refreshes stale ones
+    // in the background (review §2.4).
+    refresh: options.refresh ?? "background",
   })) as unknown as T[]
   const roots = options.roots === true ? runtimeSessions.filter((info) => info.parentID === undefined) : runtimeSessions
   const seen = new Set(inTree.map((info) => info.id))

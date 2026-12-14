@@ -158,15 +158,44 @@ const toProjection = (row: typeof RuntimeSessionProjectionTable.$inferSelect): S
  * Rebuild one session's projection from the DSH control plane and persist it.
  * Safe to call repeatedly; the event log remains the source of truth.
  */
+/** Events read per cursor page while catching a projection up. */
+const PROJECTION_PAGE = 5_000
+/** Safety bound on catch-up pages (25M events) so a pathological log cannot spin forever. */
+const PROJECTION_MAX_PAGES = 5_000
+
+/** In-flight refreshes, so concurrent callers share one catch-up per session. */
+const inflight = new Map<string, Promise<SessionProjection>>()
+
 export async function refreshSessionProjection(
   control: ControlPlane,
   input: { dshSessionID: string; octoSessionID: string; directory: string; agent?: string; migrated: boolean; createdAt?: number },
 ): Promise<SessionProjection> {
+  const running = inflight.get(input.dshSessionID)
+  if (running) return running
+  const task = runRefresh(control, input).finally(() => inflight.delete(input.dshSessionID))
+  inflight.set(input.dshSessionID, task)
+  return task
+}
+
+async function runRefresh(
+  control: ControlPlane,
+  input: { dshSessionID: string; octoSessionID: string; directory: string; agent?: string; migrated: boolean; createdAt?: number },
+): Promise<SessionProjection> {
   // Incremental: continue from the stored watermark instead of re-reading the
-  // whole log, so a list refresh can update every stale session cheaply.
+  // whole log, and page through the tail until the projection has caught up
+  // (review §2.4: a single 100k read cannot follow a very long history).
   const previous = getProjection(input.dshSessionID)
-  const page = await control.events(input.dshSessionID, previous?.lastSeq ?? 0, 100_000)
-  const projected = projectEvents(page.events, previous)
+  let cursor = previous?.lastSeq ?? 0
+  let projected = projectEvents([], previous)
+  for (let page = 0; page < PROJECTION_MAX_PAGES; page++) {
+    const chunk = await control.events(input.dshSessionID, cursor, PROJECTION_PAGE)
+    const events = chunk.events
+    if (events.length === 0) break
+    projected = projectEvents(events, projected)
+    const next = projected.lastSeq
+    if (next <= cursor || events.length < PROJECTION_PAGE) break
+    cursor = next
+  }
   let running = false
   try {
     const state = await control.state(input.dshSessionID)
