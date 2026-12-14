@@ -280,7 +280,6 @@ SOAK {"minutes":480,"turns":74049,"failures":0,"restarts":493,"peakRssKb":130652
 1. P0-03 的会话级 agent preset 与 headless permission 映射（R-53）。
 2. P1-02 事件级分页（R-55）。
 3. P1-07 跨进程首次并发窗口（R-54，低）。
-4. P1-09 Session CRUD 能力矩阵（R-52）。
 6. UI 级 E2E 已通过「启动 / 隔离工作区 / server 连接 / 经 API 创建 DSH 会话 / 侧栏列出并打开」，但「模型选择 → 输入 → 真实回答」仍依赖手工选择模型；真实模型请求已在 provider benchmark 与委派脚本中验证。
 ## 13. 第六轮评审整改（2026-12-14）
 
@@ -303,7 +302,7 @@ SOAK {"minutes":480,"turns":74049,"failures":0,"restarts":493,"peakRssKb":130652
 | P1-01 Fail 状态机 | **已整改**（D-083） | fail 必须 running + 当前 fence 匹配；成功后迟到 fail 拒绝；未 claim 无 fence 拒绝 |
 | P1-02 事件分页 | **已整改**（D-084） | 5,000/页；尾窗口分页；100,050 事件测试 |
 | P1-03 Auto Continue 重复/丢机会 | **已整改**（D-085） | `auto-continue:<planId>` 稳定 key + busy |
-| P1-04 Receipt 崩溃窗口 | **已整改（有明确语义）**（D-085） | 入队前占位；pending 返回 `idempotency/pending` 不重复入队；明确不是 exactly-once |
+| P1-04 Receipt 崩溃窗口 | **已整改（有明确语义）**（D-085/D-090） | 入队前占位；IMMEDIATE 事务保证跨进程只有一方入队；pending 永不过期；明确 at-most-once |
 | P1-05 多 Workspace 真实 E2E | **已整改**（D-088） | 两个真实 Workspace 各起 runtime：List/Info/Rename/Export/Share 不串用；顺带修复 runtime share 与投影标题同步 |
 | P1-06 Session CRUD | **已整改**（D-089） | 能力矩阵；archive/pin/reorder/todo/children/diff/delete 双后端实现（delete 停 runtime 后删日志），仅明确不支持的项保留 501 |
 | P1-07 Persona ≠ Preset | **已记录**（R-53） | Persona/上下文与 headless 权限已等价处理；DSH preset 内置工具差异仍未逐项对齐 |

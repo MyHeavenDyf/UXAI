@@ -1,4 +1,4 @@
-import { and, eq, lt } from "drizzle-orm"
+import { and, eq, lt, ne } from "drizzle-orm"
 import { Database } from "@/storage/db"
 import { SubmitReceiptTable } from "./submit-receipt.sql"
 
@@ -43,21 +43,33 @@ export const SubmitReceiptStore = {
    * and the receipt write leaves this placeholder; a retry must not enqueue the
    * turn a second time (it reports `pending` instead).
    */
+  /**
+   * Reserve the key. Returns true only when this caller inserted the row, which
+   * makes the enqueue exclusive across processes (sixth review P1-04/R-54).
+   */
   begin(sessionID: string, key: string, hash: string) {
     // Placeholders can be left behind by a crash; expire them with the receipts.
     SubmitReceiptStore.prune(10 * 60_000)
-    Database.use((db) =>
-      db
-        .insert(SubmitReceiptTable)
-        .values({
-          session_id: sessionID,
-          key,
-          payload_hash: hash,
-          receipt: JSON.stringify(PENDING_RECEIPT),
-          created_at: Date.now(),
-        })
-        .onConflictDoNothing()
-        .run(),
+    return Database.transaction(
+      (tx) => {
+        const existing = tx
+          .select({ key: SubmitReceiptTable.key })
+          .from(SubmitReceiptTable)
+          .where(and(eq(SubmitReceiptTable.session_id, sessionID), eq(SubmitReceiptTable.key, key)))
+          .get()
+        if (existing) return false
+        tx.insert(SubmitReceiptTable)
+          .values({
+            session_id: sessionID,
+            key,
+            payload_hash: hash,
+            receipt: JSON.stringify(PENDING_RECEIPT),
+            created_at: Date.now(),
+          })
+          .run()
+        return true
+      },
+      { behavior: "immediate" },
     )
   },
 
@@ -74,9 +86,23 @@ export const SubmitReceiptStore = {
     )
   },
 
-  /** Drop receipts older than the TTL so the table stays bounded. */
+  /**
+   * Drop **committed** receipts older than the TTL. A pending placeholder is
+   * never expired automatically: it marks a submission that may already be
+   * queued, and re-enabling the key would risk a duplicate turn.
+   */
   prune(ttlMs: number) {
-    Database.use((db) => db.delete(SubmitReceiptTable).where(lt(SubmitReceiptTable.created_at, Date.now() - ttlMs)).run())
+    Database.use((db) =>
+      db
+        .delete(SubmitReceiptTable)
+        .where(
+          and(
+            lt(SubmitReceiptTable.created_at, Date.now() - ttlMs),
+            ne(SubmitReceiptTable.receipt, JSON.stringify(PENDING_RECEIPT)),
+          ),
+        )
+        .run(),
+    )
   },
 }
 

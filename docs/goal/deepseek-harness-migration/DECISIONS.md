@@ -1276,6 +1276,16 @@
 - 证据：`packages/opencode/src/runtime/{capability.ts,session-meta.ts,session-meta.sql.ts,session-view.ts}`；`packages/opencode/src/server/routes/instance/{session.ts,httpapi/handlers/session.ts,experimental.ts,httpapi/handlers/experimental.ts}`。
 - 状态：已定（2026-12-14）。
 
+### D-090 第六轮 R-54：幂等占位的跨进程互斥
+
+- 结论：
+  - `SubmitReceiptStore.begin` 改为 **IMMEDIATE 事务内 check-and-insert**，返回“是否由本调用方插入”；只有插入成功的一方能入队，另一进程得到 `idempotency/pending`，不会重复提交。
+  - `prune` 只清理**已提交**的 receipt；`{pending:true}` 占位永不过期（fail closed），避免“崩溃后过期重试”造成重复入队。代价：若在 begin 与 DSH enqueue 之间崩溃，该 key 会一直返回 pending，需要人工清理（宁可丢一次重试，不重复执行）。
+  - 明确语义：这是 at-most-once 的提交保护，不是 exactly-once；DSH 侧没有可对账的入队查询 API。
+- 测试：`submit-receipt.test.ts` 4 项（第二次 begin=false、pending 不被 prune、committed 正常过期）。
+- 证据：`packages/opencode/src/runtime/{submit-receipt,adapter}.ts`。
+- 状态：已定（2026-12-14）。
+
 ---
 
 ## 待决策

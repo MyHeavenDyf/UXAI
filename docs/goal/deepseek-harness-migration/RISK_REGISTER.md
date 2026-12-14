@@ -77,7 +77,7 @@
 
 | R-53 | **Schedule 的 Agent/Permission 仍有 preset 差异（第六轮后大幅收窄）**：Persona/prompt 按产品映射注入（D-079/D-082）；headless permission 以冻结规则为权威、未 allow 一律拒绝且不等 UI（D-087）；`user-question/ask` 已接入产品 Question dock（D-080）。仍不等价：DSH 内部会话 preset 为 profile 默认值，preset 自带的内置工具/模板差异未逐项验证 | 中 | 依赖 preset 内置工具的定时任务可能缺工具 | 需要 DSH 暴露会话级 agentPreset 选择；或在 preset 中补齐等价的工具集合并做逐工具对比 | 安全评审/多 Agent | 缓解中（D-079/D-082/D-087，2026-12-14） |
 
-| R-54 | **幂等 Receipt 的跨进程窗口**：receipt 已持久化（D-078），但「同 key 首次提交」在两个进程并发时仍可能都入队（单 server 部署不可达）；不同 payload 已返回 409 | 低 | 多进程部署或主备切换时重复提交 | 单写者部署假设；如需多进程，用 DB 唯一约束 + 先占位后提交（placeholder → receipt） | 底座集成 | 缓解中（D-078，2026-12-14） |
+| R-54 | ~~幂等 Receipt 的跨进程首次并发窗口~~ | 低 | — | — | 底座集成 | **已关闭（D-090，2026-12-14）**：IMMEDIATE 事务内 check-and-insert，只有一方入队；pending 占位不自动过期（at-most-once，明确不是 exactly-once） |
 
 | R-55 | **历史读取仍全量扫描（第五轮 P1-02）**：`getRuntimeSessionMessages` 使用 `control.events(sessionId, 0, 100_000)`；分页在读取全量后排序切片；超过 10 万事件的会话会截断 | 中 | 超长会话历史不完整/读取变慢 | DSH 控制面已支持 `fromSeq/limit`，读模型应按游标分页（保留投影 last_seq 作为游标），并补 100k+ 事件测试；消息视图与分页 API 共用同一实现 | 底座集成 | 开放（2026-12-14） |
 

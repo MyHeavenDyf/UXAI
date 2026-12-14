@@ -24,7 +24,9 @@ describe("durable submit receipts (fifth review P1-07)", () => {
   })
 
   test("a placeholder blocks a duplicate enqueue until it is committed (sixth review P1-04)", () => {
-    SubmitReceiptStore.begin("ses_1", "req_1", "hash-a")
+    expect(SubmitReceiptStore.begin("ses_1", "req_1", "hash-a")).toBe(true)
+    // A second process loses the race and must not enqueue.
+    expect(SubmitReceiptStore.begin("ses_1", "req_1", "hash-a")).toBe(false)
     expect(SubmitReceiptStore.get("ses_1", "req_1")).toEqual({ hash: "hash-a", receipt: { pending: true } })
     SubmitReceiptStore.commit("ses_1", "req_1", "hash-a", { messageId: "msg_1" })
     expect(SubmitReceiptStore.get("ses_1", "req_1")).toEqual({ hash: "hash-a", receipt: { messageId: "msg_1" } })
@@ -38,5 +40,12 @@ describe("durable submit receipts (fifth review P1-07)", () => {
     // A zero TTL prunes everything written before now.
     SubmitReceiptStore.prune(0)
     expect(SubmitReceiptStore.get("ses_1", "old")).toBeUndefined()
+
+    // Pending placeholders are fail-closed: pruning must never make a possibly
+    // enqueued key retryable.
+    SubmitReceiptStore.begin("ses_1", "pending", "hash")
+    await Bun.sleep(5)
+    SubmitReceiptStore.prune(0)
+    expect(SubmitReceiptStore.get("ses_1", "pending")?.receipt).toEqual({ pending: true })
   })
 })

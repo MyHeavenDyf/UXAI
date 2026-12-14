@@ -188,7 +188,18 @@ export class AgentRuntime {
       return stored.receipt as SubmitReceipt
     }
 
-    SubmitReceiptStore.begin(sessionId, idempotencyKey, payloadHash)
+    if (!SubmitReceiptStore.begin(sessionId, idempotencyKey, payloadHash)) {
+      // Another process owns the placeholder: never enqueue a second time.
+      const current = SubmitReceiptStore.get(sessionId, idempotencyKey)
+      if (current && current.hash !== payloadHash) {
+        throw Object.assign(new Error("idempotency key reused with a different payload"), {
+          code: "idempotency/conflict",
+        })
+      }
+      throw Object.assign(new Error("the submission may already be queued (receipt pending); poll the session"), {
+        code: "idempotency/pending",
+      })
+    }
     try {
       const receipt = await this.receipts.run(`${sessionId}:${idempotencyKey}`, enqueue)
       SubmitReceiptStore.commit(sessionId, idempotencyKey, payloadHash, receipt)
