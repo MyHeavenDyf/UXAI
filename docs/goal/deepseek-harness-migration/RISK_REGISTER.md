@@ -85,6 +85,8 @@
 
 | R-57 | ~~Electron UI E2E 的模型选择无法自动化~~ | 中 | — | — | 产品接入/E2E | **已关闭（D-086，2026-12-14）**：根因是测试把 provider 只写入项目配置，而 renderer 的模型选择器读取全局 provider；provider 改到隔离的全局 `opencode.json` + 预置会话模型选择后，打包资源路径 + 真实 provider 的 UI E2E **12/12 PASS**（composer 可用、真实回答渲染、不重复、刷新保留） |
 
+| R-58 | **electron-builder 的 DMG 步骤在本机失败**：`package:dev` 产出 zip 后，`dmg-builder@1.2.0` 的 dmgbuild 进程以 `ERR_ELECTRON_BUILDER_CANNOT_EXECUTE` 退出（macOS 26.6.2 x64，提示 python3.14 helper 无法执行） | 中 | 无法用标准命令产出 DMG；CI 环境可能同样失败 | 已用 `hdiutil create` 从 `.app` 生成 DMG 并挂载验证；发布脚本在 macOS 26 上改为优先 zip + hdiutil；升级 dmg-builder 或固定 macOS 版本后复审 | 发布/桌面 | 开放（2026-12-14） |
+
 ## 关闭记录
 
 （无）

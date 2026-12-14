@@ -9,7 +9,11 @@
 
 阶段 0–9 的实现与第六轮评审的 P0/P1 已完成，并通过构建、单元/集成/分块回归、真实 provider 的 Electron UI E2E、以及随包 DSH/Node 的 unsigned `.app` 启动验证。
 
-**可发布产物**：`packages/desktop/dist/mac/Octo Agent Dev.app`（unsigned，1.6 GB），内含 DSH 0.2.2-rc.5、Node 24.19.0、8 个 OctoAgent 插件与 `runtime-manifest.json`；用随包 Node 启动随包 DSH 成功（`--version` = 0.2.2-rc.5）。
+**可发布产物**（unsigned）：
+- `packages/desktop/dist/mac/Octo Agent Dev.app`（1.6 GB）
+- `packages/desktop/dist/octo-desktop-mac-x64.zip`（519 MB）
+- `packages/desktop/dist/octo-desktop-mac-x64.dmg`（722 MB，`hdiutil` 生成；挂载验证含 DSH / Node / 8 插件）
+- 内含 DSH 0.2.2-rc.5、Node 24.19.0、8 个 OctoAgent 插件与 `runtime-manifest.json`；用随包 Node 启动随包 DSH 成功（`--version` = 0.2.2-rc.5）。
 
 **风险/限制**：
 1. R-53：顶层交互会话的工具集取 profile 默认 preset（SDK 首轮惰性建会话限制）；**委派 preset 的 persona + 整工具策略已对齐**（D-091）。已按用户要求**显式签收**（D-093），剩余为上游能力依赖。
@@ -89,8 +93,12 @@ SUMMARY {"passed":12,"total":12}
 
 ```bash
 cd packages/desktop
-CSC_IDENTITY_AUTO_DISCOVERY=false bun run package:dev -- --dir
-open "dist/mac/Octo Agent Dev.app"
+CSC_IDENTITY_AUTO_DISCOVERY=false bun run package:dev -- --dir   # .app
+# electron-builder 的 DMG 步骤在本机 macOS 26.6.2 上因 dmgbuild 失败（R-58），
+# 用 hdiutil 从 .app 生成：
+hdiutil create -volname "Octo Agent Dev" -srcfolder "dist/mac/Octo Agent Dev.app" \
+  -ov -format UDZO dist/octo-desktop-mac-x64.dmg
+open dist/octo-desktop-mac-x64.dmg
 ```
 
 正式渠道构建使用 `bun run release:mac-x64`（需签名凭据，本次按用户决定未执行）。
