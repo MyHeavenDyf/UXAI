@@ -852,6 +852,19 @@
 - 证据：`packages/octo-runtime/index.js`（`/capabilities`）；`packages/opencode/test/runtime/{service.integration.test.ts,compaction.integration.test.ts}`；DSH `packages/bundle/base/cordis.patch.yml:352-356,435-446`、`packages/compaction/compaction-basic/src/{config.ts,summarizer.ts}`、`packages/compaction/compaction/src/index.ts:121-200`。
 - 状态：已定（阶段 5 自主确认，2026-12-13）。
 
+### D-054 故障注入与压力验证；重启后会话需 resume（阶段 9.10/9.11）
+
+- 背景：阶段 9 要求故障注入与压力测试；首轮与第二轮验收均未执行。
+- 结论：新增 `test/runtime/resilience.integration.test.ts`（直接启动 `AgentRuntime`，不经过 service 单例，以便在同一 `dshHome` 上重启）：
+  1. **故障注入（SIGKILL）**：先提交一轮已提交的对话，再让 stub provider 停滞 10s 并在 turn 进行中 `SIGKILL` 子进程 → 断言 `wait` 拒绝；随后**在同一 `dshHome` 上启动全新进程**，断言会话仍在列表中、已提交历史可读（`before the crash`）、且可继续提交新 turn（`after recovery`）；
+  2. **控制面消失**：`dispose()` 后调用控制面必须报错（不得静默成功）；
+  3. **压力**：单会话 12 轮顺序 turn + 5 个会话 × 3 轮并发 turn，全部完成且每会话 assistant 消息数符合预期。
+- 过程中发现并修复的真实缺陷：**运行时重启后 `session/prompt` 对已存在会话返回 `session "…" already exists`**（SDK 要求先 `session/resume`）。`AgentRuntime.submit` 现在在捕获该错误时**自动 resume 并重试一次**。
+- 验证：`resilience.integration.test.ts` **3 pass / 0 fail**；`test/runtime` **89 pass / 8 skip / 0 fail**（367 断言）；typecheck 通过。
+- 缺口：压力规模仍小（无 provider 凭据，无法做真实负载）；未做长时间稳定性（8 小时）与内存泄漏观测。
+- 证据：`packages/opencode/test/runtime/resilience.integration.test.ts`；`packages/opencode/src/runtime/adapter.ts`（`submit` 的 resume 重试）；DSH `packages/sdk/protocol/src/types.ts:119-122,208-218`、`packages/sdk/server/src/server.ts:514-520`。
+- 状态：已定（阶段 9 自主确认，2026-12-14）。
+
 ---
 
 ## 待决策

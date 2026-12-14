@@ -166,7 +166,7 @@
 
 ## 测试结果
 
-- `test/runtime`（含真实 DSH 集成）：**86 pass / 8 skip / 0 fail**（矩阵与工具桥需独立进程，各 6 / 4 pass）
+- `test/runtime`（含真实 DSH 集成）：**89 pass / 8 skip / 0 fail**（矩阵与工具桥需独立进程，各 6 / 4 pass）
 - `test/permission` + `permission-task`：**113 pass / 0 fail**（含新增的审批持久化回归）
 - `test/server`：242 pass / 12 fail（基线 251/15，**无新增失败**）
 - `packages/opencode` / `packages/app` typecheck：通过

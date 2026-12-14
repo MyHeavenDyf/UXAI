@@ -123,6 +123,19 @@ OCTO_DSH_BIN=…/dsh/lib/bin.js OCTO_TOOL_BRIDGE_TEST=1 \
 - `tool` 分块首轮 **Bun panic**（`Illegal instruction`，RSS 2.69 GB）→ 重跑 **357 / 3**（与基线一致）。
 - `snapshot` 分块 **SIGABRT**、无 junit；**在阶段 9 首轮状态的提交 `d206b3483` 上同样复现** → 环境/工具链问题（首轮该分块 53 用例全通过）。
 
-### 7.2 结论更新
+### 7.2 故障注入与压力（2026-12-14，D-054）
 
-第二轮仍未执行：Electron E2E、压力测试、故障注入、含 provider 的 benchmark、ARM64/Windows 构建与签名公证。因此结论维持 **有条件通过（未达成可发布版本）**；`RELEASE_CHECKLIST.md` 第 1–8 章的签署项与第 9.3 节未执行项全部完成或由产品显式接受之前，不宣称可发布。
+新增 `test/runtime/resilience.integration.test.ts`（真实 DSH，stub provider）：
+
+| 场景 | 结果 |
+|---|---|
+| turn 进行中 `SIGKILL` 子进程 → `wait` 拒绝 → 同 `dshHome` 新进程恢复：会话仍在、已提交历史可读、可继续提交 | pass |
+| `dispose()` 后控制面调用必须报错 | pass |
+| 压力：单会话 12 轮顺序 + 5 会话 × 3 轮并发，全部完成且消息数正确 | pass |
+
+**发现并修复真实缺陷**：重启后 `session/prompt` 对已存在会话返回 `already exists`（SDK 要求先 `session/resume`）→ `AgentRuntime.submit` 现在自动 resume 并重试一次。
+`test/runtime` **89 pass / 8 skip / 0 fail**。
+
+### 7.3 结论更新
+
+第二轮仍未执行：Electron E2E、含 provider 的 benchmark、ARM64/Windows 构建与签名公证、8 小时稳定性与真实负载压力（已完成的故障注入与小规模压力见 §7.2）。因此结论维持 **有条件通过（未达成可发布版本）**；`RELEASE_CHECKLIST.md` 第 1–8 章的签署项与第 9.3 节未执行项全部完成或由产品显式接受之前，不宣称可发布。

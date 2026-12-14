@@ -97,7 +97,16 @@ export class AgentRuntime {
     try {
       return await this.process.transport.request<SubmitReceipt>("session/prompt", { sessionId, contentBlocks })
     } catch (error) {
-      throw classify(error)
+      // A session that exists in the log but owns no live agent — after a
+      // runtime restart, for instance — must be resumed before it accepts a
+      // prompt (fault injection found `session/prompt` rejecting it).
+      if (!(error instanceof Error) || !error.message.includes("already exists")) throw classify(error)
+      await this.resume(sessionId)
+      try {
+        return await this.process.transport.request<SubmitReceipt>("session/prompt", { sessionId, contentBlocks })
+      } catch (retryError) {
+        throw classify(retryError)
+      }
     }
   }
 
