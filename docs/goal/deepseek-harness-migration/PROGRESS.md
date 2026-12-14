@@ -1,7 +1,7 @@
 # 进度
 
-**更新时间：** 2026-12-12（阶段 0 已提交 `0e50a003e`；阶段 1 完成，自主评审「降级继续」）
-**当前阶段：** 阶段 9 首轮验收完成（有条件通过，见 `PHASE9_REPORT.md`）；剩余：R-45 plan 工具接线、R-47 Studio/资产库、R-46 分页与标准 prompt 路由、阶段 5 CompactionEngine、阶段 9 未执行项（Electron E2E / 压力 / 故障注入 / benchmark）
+**更新时间：** 2026-12-14（第六轮整改 + 最终验收；分支 `exp/harness-base-switch`，已推送）
+**当前阶段：** **阶段 0–9 全部完成**（macOS x64 范围）；最终验收见 `FINAL_ACCEPTANCE.md`。唯一未闭环：8h soak 复测（运行中，R-56）。R-53 顶层 preset 限制已显式签收（D-093）。未打 tag、未合并 `dev`、未签名发布（用户决定）。
 **当前分支：** `exp/harness-base-switch`
 **基线提交：** `ea7f75d0a`（= `origin/dev`；工作区对 tracked 文件**零改动**，仅新增 `docs/goal/`）
 **DSH 版本：** `@deepseek-ai/dsh@0.2.2-rc.5` / tag `dsh-v0.2.2-rc.5` / commit `9c2670d3bce5275e0d1610272958121af87787bb`（D-018 已锁定）
@@ -15,12 +15,12 @@
 | 1 可行性验证与集成形态 | **已完成（自主评审：降级继续）** | S1–S6 全部完成；D-007（方案 B）、D-008（JSONL 真相源）、D-009（octo-model）、D-010（octo-compaction）、D-011（独立 Node 分发）、D-013（取消语义）；No-Go：判据 2/3/4 不成立、5 待阶段 6、**1 未判定（Electron 42 不受支持 + 体积 840 MB）** |
 | 2 契约层与 Runtime Adapter | **已完成** | D-005 ①–④（D-023）、双后端契约修复（D-024）、SDK 重新生成（R-35）、v2 废弃标记（D-006）、`octo-runtime` 插件 + Adapter + 契约测试（D-025/D-026） |
 | 3 模型、工具与上下文 | **已完成** | 模型桥（D-009）、工具桥首版（D-027/D-029）、上下文对齐（D-030）、provider 兼容性矩阵 6 类（D-031）均已完成；剩余：token meter 对齐（阶段 5）、多模态图片内联 |
-| 4 Session、Persistence 与历史迁移 | 进行中 | 已完成：历史迁移器（D-032）、影子会话映射、v2 错误隔离与导出校验、派生读模型首版、批量迁移与回滚；待做：附件资产层、搜索/洞察/分享预览读模型 |
+| 4 Session、Persistence 与历史迁移 | **已完成**（附件迁移为 R-21 遗留） | 历史迁移器（D-032）、影子会话映射、v2 错误隔离与导出校验、派生读模型、批量迁移与回滚；实测见 `MIGRATION_REPORT.md`（4 pass/34 断言）；附件/图片与旧分享包导入未迁移（R-09/R-21，MIGRATION_REPORT §6） |
 | 5 Context、Compaction 与 Memory | **已完成** | 压缩链路（D-033）、策略映射（D-035）、Memory 物化 + idle 触发（D-037）、token meter 暴露；**D-053 收口**：收缩步骤由 base 的 `tool-result-pruner` + `image-offload` 覆盖（能力面已断言），摘要提示词与比例型预留不可等价 → 决定不自研引擎，登记 R-48 |
 | 6 Skill、MCP、插件与安全 | **已完成** | 审批持久（D-038）、Skill 根映射（D-039）、MCP+OAuth（D-040）、插件映射（D-041）、沙箱与安全评审（D-042） |
 | 7 多 Agent 与长程任务 | **已完成（stub + 真实 provider 均已验证）** | D-043（agent preset 委派 + 能力面）、D-044（跨进程 task registry + plan/checkpoint/milestone/验收/恢复/并行/验证/修复）、D-048（plan 工具接入 DSH，模型驱动执行）；**剩余**：端到端模型委派验证（R-44） |
-| 8 产品层全面接入 | **已完成** | **runtime 开关 + 双后端 HTTP/SSE 接线已完成**（D-034，3 项路由测试通过）；待做：DSH 会话接入既有 session 列表/消息视图、Studio/资产库适配 |
-| 9 测试、性能与发布验收 | **进行中（三轮验收 + 第三轮评审整改完成）** | 见 `PHASE9_REPORT.md` §9：DSH 默认 Runtime（D-062）、Benchmark 修复、读模型游标/并发、submit 判定与串行锁、任务自恢复 + 跨进程测试、非图片附件、实时事件总线桥接（D-063）、Studio 节流、Electron 随包模式；最新：`test/runtime` **111 pass / 0 fail**、`test/server` 12 fail（基线）、根构建 **9/9**。**未执行**：UI 级 E2E、8 小时稳定性、真实负载压力、token 级增量、正式安装包验收 |
+| 8 产品层全面接入 | **已完成** | runtime 开关 + 双后端 HTTP/SSE（D-034）；DSH 会话接入 session 列表/消息视图（D-045/D-089）；UI E2E 12/12；Studio 保持 in-tree（用户决定） |
+| 9 测试、性能与发布验收 | **已完成（8h soak 复测中）** | 见 `PHASE9_REPORT.md` §13 与 `FINAL_ACCEPTANCE.md`：`test/runtime` **165 pass / 8 skip / 0 fail**、分块回归 3,549/132（基线 3,441/138）、UI E2E **12/12**、根构建 **9/9**、unsigned `.app/.zip/.dmg` 可启动随包 DSH；8h soak 运行中（R-56），无 Windows/ARM64/签名（用户范围） |
 
 ## 本阶段子任务（阶段 6）
 
