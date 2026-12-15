@@ -1531,6 +1531,18 @@
   - UI：dock/card 显示“已暂停”，暂停按钮 + 继续执行；`stalledPlans`/启动恢复跳过暂停计划。
 - 验证：task-plan 新增 pause/resume 2 例（29 pass / 146 expect）。
 
+### D-115 第十轮：任务进度显示优化与重启一致性
+
+- 显示优化（按用户截图反馈）：
+  - 展开的卡片不再重复 dock 头部的标题/进度/计数（inline 模式只保留验收状态 + 刷新 + 步骤/里程碑/操作）。
+  - 每步的验证结论/错误改为步骤行下的两行摘要（超出省略，hover 看全文），删除原来单独的一大段“验证通过…”列表，避免重复步骤名与撑高卡片。
+  - dock 头部标题最大 30%、进度条 90px，当前步骤使用 flex 省略并带 `title`；`resumeBlocked` 显示“等待确认 · 步骤”，暂停显示“已暂停”，无当前步骤时区分“有失败步骤/待处理/验收状态”。
+  - Pending Receipt 状态条从消息列表顶部移到输入框上方（与任务 dock 同区），不再出现在会话头部；E2E 断言 receipt 的 y 坐标小于发送按钮。
+- 中断重启一致性：
+  - `watchAgentTask` 在 SSE 建立/重连时合成一次 `updated` 刷新快照，避免重启期间没有新事件时 UI 仍显示旧的“运行中”。
+  - dock 每次挂载按 session 拉取计划；恢复后 side-effect 步骤显示“等待确认”，计数/进度与卡片一致。
+- 验证：app 相关 233 pass；dock E2E 14/14（`等待确认 · 部署`）；Receipt E2E 的 `receipt is shown above the composer` 通过（y=580 < 727）。
+
 ---
 
 ## 待决策

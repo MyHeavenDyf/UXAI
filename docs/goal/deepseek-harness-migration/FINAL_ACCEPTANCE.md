@@ -184,7 +184,7 @@ host 首/末/均/峰：363.4 / 397.9 / 404.0 / 437.1（采样峰 633.1）；DSH�
 - **阶段 E 进程级（D-109）**：SIGKILL DSH 后恢复（safe requeue / side-effect blocked）、产品取消中止真实 DSH 轮（`turn.ended aborted`、最终标记未到达、会话仍可用）；phase-e 2 pass/12 expect。
 - **回合耗时修复（D-110）**：实时提交只投影 assistant 事件导致 created=completed（显示 `0 秒`）；`toWithParts` 引入 `boundary`，用最近用户消息时间作为回合起点，多步用上一事件边界；慢速 stub E2E 的 meta 显示 `3 秒`。
 - **阶段 E 剩余（D-111）**：双 Workspace 并发 prompt（1 pass/18 expect）；App 进行中回合被 SIGKILL 后同 userData 重启——消息无重复、receipt `queued` 保留、第二轮正常回答（12/12）；Task Center 文件传输 Tab 回归（19/19）。R-65 关闭。
-- **第十轮（D-112/113/114）**：任务进度移到输入框上方（dock 探针通过）；D-099 可信 evidenceId 实现（task-plan 3 例 + control-plane 用例）；`/goal` 命令与 Pause/Resume（task-plan 29 pass）。R-63 关闭。
+- **第十轮（D-112/113/114/115）**：任务进度移到输入框上方（dock 探针通过）；D-099 可信 evidenceId 实现（task-plan 3 例 + control-plane 用例）；`/goal` 命令与 Pause/Resume（task-plan 29 pass）；显示去重/验证摘要收敛、Receipt 状态条移到输入框上方、SSE 重连刷新解决重启状态不一致（app 233 pass，dock 14/14）。R-63 关闭。
 - 标准打包 UI E2E（真实窗口 + 打包资源）**12/12 PASS**：真实回答渲染、不重复、刷新保留。
 
 - ① host 最后一完整小时中位 / 第一完整小时中位 = 412.1 / 363.3 = **1.134 ≤ 1.2 → 通过**。

@@ -163,6 +163,9 @@ export function watchAgentTask(
             if (!abort.signal.aborted) onError?.(error)
           },
         })
+        // A restart/reconnect may have happened while we were offline; refresh
+        // the snapshot even when the server has no new event to replay.
+        onEvent({ planId, type: "updated", at: Date.now() })
         for await (const event of events.stream) {
           if (!active) return
           onEvent(event as AgentTaskEvent)

@@ -119,6 +119,19 @@ export function SessionTaskPlanDock(props: { sessionID?: string }) {
       plan.steps.find((step) => step.resumeBlocked) ??
       plan.steps.find((step) => step.status === "queued" && !step.blocked)
   })
+  const currentLabel = createMemo(() => {
+    const plan = state.plan()
+    const step = current()
+    if (!plan) return ""
+    if (plan.paused) return "已暂停"
+    if (!step) {
+      if (plan.counts.failed > 0) return "有失败步骤"
+      if (plan.acceptance === "pending") return "待处理"
+      return acceptanceText[plan.acceptance]
+    }
+    if (step.resumeBlocked) return `等待确认 · ${step.spec.title}`
+    return `${stepStatusText[step.status]} · ${step.spec.title}`
+  })
 
   return (
     <Show when={state.plan()}>
@@ -154,7 +167,7 @@ export function SessionTaskPlanDock(props: { sessionID?: string }) {
               style={{
                 "font-size": "12px",
                 color: "#191919",
-                "max-width": "38%",
+                "max-width": "30%",
                 overflow: "hidden",
                 "text-overflow": "ellipsis",
                 "white-space": "nowrap",
@@ -165,15 +178,14 @@ export function SessionTaskPlanDock(props: { sessionID?: string }) {
             <span style={{ "font-size": "12px", color: "#666" }}>
               {progress().done}/{progress().total} · {progress().percent}%
             </span>
-            <div style={{ width: "120px", height: "4px", "border-radius": "999px", background: "rgba(0,0,0,0.07)", overflow: "hidden" }}>
+            <div style={{ width: "90px", height: "4px", "flex-shrink": 0, "border-radius": "999px", background: "rgba(0,0,0,0.07)", overflow: "hidden" }}>
               <div style={{ width: `${progress().percent}%`, height: "100%", background: "#0a59f7" }} />
             </div>
-            <span style={{ "font-size": "12px", color: "#666", flex: 1, overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>
-              {plan().paused
-                ? "已暂停"
-                : current()
-                  ? `${stepStatusText[current()!.status]} · ${current()!.spec.title}`
-                  : acceptanceText[plan().acceptance]}
+            <span
+              title={currentLabel()}
+              style={{ "font-size": "12px", color: "#666", flex: 1, "min-width": 0, overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}
+            >
+              {currentLabel()}
             </span>
             <span style={{ "font-size": "12px", color: "#0a59f7" }}>{expanded() ? "收起" : "详情"}</span>
           </button>

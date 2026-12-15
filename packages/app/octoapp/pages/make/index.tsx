@@ -6894,6 +6894,7 @@ const sessionMessagesLoaded = createMemo(() => {
                       </div>
                     </Show>
 
+                    <SubmitReceiptStatus sessionID={params.id} />
                     <SessionTaskPlanDock sessionID={params.id} />
                     <AttachmentBar
                       attachments={attachments()}
@@ -7080,7 +7081,6 @@ onPreview={(url) => {
                   }}
                   class="make-chat-content pt-4 flex flex-col gap-4"
                 >
-                    <SubmitReceiptStatus sessionID={params.id} />
                     <Show when={resultViewMode() === "plan" && activePlanSessionId()}>
                       <div
                         class="flex items-center justify-between mx-3"
@@ -7371,6 +7371,7 @@ onPreview={(url) => {
                     </div>
                   </Show>
 
+                  <SubmitReceiptStatus sessionID={params.id} />
                   <SessionTaskPlanDock sessionID={params.id} />
                   <AttachmentBar
                     attachments={attachments()}
