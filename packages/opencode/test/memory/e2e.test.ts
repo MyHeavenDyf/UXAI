@@ -1433,7 +1433,7 @@ describe("memory e2e: cross-session pipeline", () => {
             // 确定性等待:LLM 请求已发出且挂起(说明 epoch 快照必然已完成)
             yield* waitForInput(llm, (body) => body.includes("提取上述对话中的记忆"))
             yield* Effect.sleep("100 millis")
-            persist.clear(scope) // Worker 等待 LLM 返回时执行 clear
+            yield* Effect.promise(() => persist.clear(scope)) // Worker 等待 LLM 返回时执行 clear
             releaseLLM() // LLM 返回(放行 hold)
             const result = yield* Effect.promise(() => extractPromise)
             // 旧批次整批拒绝(不创建清除前不存在的 topic)
@@ -1617,7 +1617,7 @@ describe("memory e2e: cross-session pipeline", () => {
   it.live("超预算索引被截断并附 read 工具提示", () =>
     Effect.gen(function* () {
       const scope = persist.scopeID("/memory-e2e-budget-probe")
-      yield* Effect.sync(() => persist.clear(scope))
+      yield* Effect.promise(() => persist.clear(scope))
       yield* Effect.promise(() =>
         persist.applyActions(
           scope,
@@ -1639,7 +1639,7 @@ describe("memory e2e: cross-session pipeline", () => {
       expect(full).toContain("偏".repeat(50))
       expect(full).not.toContain("已截断")
 
-      yield* Effect.sync(() => persist.clear(scope))
+      yield* Effect.promise(() => persist.clear(scope))
     }),
   )
 

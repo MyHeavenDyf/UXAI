@@ -187,7 +187,9 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
     })
 
     const clearMemory = Effect.fn("InstanceHttpApi.memory.clear")(function* (ctx: { query: { scope?: "project" | "personal" } }) {
-      return MemoryStore.clear(yield* memoryScope(ctx.query.scope))
+      // 异步锁:锁竞争期间等待不阻塞事件循环;超时/写入失败返回 false
+      const scope = yield* memoryScope(ctx.query.scope)
+      return yield* Effect.promise(() => MemoryStore.clear(scope))
     })
 
     return handlers

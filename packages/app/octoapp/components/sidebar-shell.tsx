@@ -14,6 +14,7 @@ import {
   IconSchedule, IconSchedule1,
 } from "@/pages/_shell/icons"
 import { ScheduleBadge } from "@/components/schedule-badge"
+import { isNavItemActive, resolveNavItems } from "@/components/sidebar-shell-nav"
 
 type IconName = ComponentProps<typeof Icon>["name"]
 
@@ -185,6 +186,8 @@ export type SidebarShellProps = ParentProps & {
   onNavClick?: (key: string) => void
   /** Override NAV_ITEMS. Default: 技能库 + 资产库(hidden). */
   navItems?: Array<{ key: string; label: string; Icon: typeof IconSkill; IconActive: typeof IconSkill1; trailingIcon?: () => JSX.Element; hidden?: boolean }>
+  /** 是否显示"记忆"入口(打开独立的记忆弹窗)。共享侧边栏默认不显示,由需要该能力的页面显式开启 */
+  showMemoryEntry?: boolean
 
   // ── Settings ──
   /** Custom settings click handler. Default: opens DialogSettings. */
@@ -226,7 +229,13 @@ export function SidebarShell(props: SidebarShellProps) {
   const dialog = useDialog()
 
   const collapsed = () => props.collapsed
-  const navItems = () => props.navItems ?? DEFAULT_NAV_ITEMS as unknown as SidebarShellProps["navItems"]
+  type NavItem = NonNullable<SidebarShellProps["navItems"]>[number]
+  const navItems = () =>
+    resolveNavItems<NavItem>({
+      custom: props.navItems,
+      defaults: DEFAULT_NAV_ITEMS as unknown as readonly NavItem[],
+      showMemoryEntry: !!props.showMemoryEntry,
+    })
   const [settingsActive, setSettingsActive] = createSignal(false)
   const [memoryActive, setMemoryActive] = createSignal(false)
 
@@ -336,11 +345,13 @@ export function SidebarShell(props: SidebarShellProps) {
             // 记忆入口打开独立的记忆对话框(不参与路由,选中态由对话框开关维护)。
             // 弹窗打开期间记忆是唯一选中项:路由项的选中态暂时让位,关闭后自动恢复
             // ——否则会出现"记忆"与当前路由项(如设计系统)同时选中的情况。
-            const isActive = () => {
-              if (settingsActive()) return false
-              if (item.key === "memory") return memoryActive()
-              return props.activeNav === item.key && !memoryActive()
-            }
+            const isActive = () =>
+              isNavItemActive({
+                key: item.key,
+                activeNav: props.activeNav,
+                memoryActive: memoryActive(),
+                settingsActive: settingsActive(),
+              })
             return (
               <Show when={!item.hidden && (item.key !== "schedule" || !!props.newButtonSuffix)}>
                 <button

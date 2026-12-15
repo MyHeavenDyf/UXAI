@@ -201,7 +201,8 @@ export const MemoryRoutes = lazy(() =>
       async (c) =>
         jsonRequest("MemoryRoutes.clear", c, function* () {
           const ctx = yield* InstanceState.context
-          return MemoryStore.clear(scopeOf(c.req.valid("query").scope, ctx.directory))
+          // 异步锁:锁竞争期间等待不阻塞事件循环;超时/写入失败返回 false
+          return yield* Effect.promise(() => MemoryStore.clear(scopeOf(c.req.valid("query").scope, ctx.directory)))
         }),
     ),
 )

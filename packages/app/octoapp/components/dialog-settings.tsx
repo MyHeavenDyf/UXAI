@@ -17,6 +17,8 @@ import { SettingsMemory } from "./settings-memory"
 // built-in move logic, so we translate the [data-slot="dialog-container"] box by
 // dragging a dedicated title bar. Each open creates a fresh DOM node, so the
 // position naturally resets between opens.
+import { resolveInitialTab } from "./settings-tabs"
+
 const DRAG_MARGIN = 8
 // 记忆管理入口已迁移到侧边栏独立的记忆弹窗,设置内的"记忆管理"tab 暂时隐藏;
 // 恢复时改为 true 即可(组件 SettingsMemory 与相关样式均保留)
@@ -264,7 +266,7 @@ export const DialogSettings: Component<{ initialTab?: string }> = (props) => {
         </div>
         <TabsRoot
           orientation="vertical"
-          defaultValue={props.initialTab ?? "general"}
+          defaultValue={resolveInitialTab(props.initialTab, SHOW_MEMORY_TAB)}
           style={{ display: "flex", flex: "0 1 auto", "min-height": "0" }}
         >
           <TabsList

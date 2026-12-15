@@ -3,13 +3,25 @@ import {
   createMemoryDialog,
   displayTitle,
   emptyForm,
+  errorReason,
   formOf,
   formatTime,
   matchesQuery,
+  saveErrorKey,
+  unwrapArray,
+  unwrapResource,
   type MemoryForm,
   type MemoryRow,
   type MemorySession,
 } from "./memory-dialog-store"
+import { createOpencodeClient } from "@opencode-ai/sdk/v2/client"
+import { dict as zh } from "../i18n/zh"
+
+// 真实 HTTP 响应(经 SDK 客户端注入的 fetch 走完整解析路径,不手工拼装 error 对象)
+const respond = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
+// SDK 客户端的 fetch 参数类型为 typeof fetch(含 preconnect),测试只需替换调用本身
+const fakeFetch = (fn: () => Response | Promise<Response>) => fn as unknown as typeof fetch
 
 const row = (topic: string, overrides?: Partial<MemoryRow>): MemoryRow => ({
   topic,
@@ -339,5 +351,125 @@ describe("关联对话候选列表:缓存绑定 directory,迟到响应不得覆�
     await retry
     expect(h.dialog.store.sessionsLoaded).toBe(true)
     expect(h.dialog.store.sessions.map((item) => item.id)).toEqual(["ses_a1"])
+  })
+})
+
+describe("SDK 请求结果解析:请求失败不得伪装成成功", () => {
+  const client = (respond: () => Response) => createOpencodeClient({ baseUrl: "http://localhost", fetch: fakeFetch(respond) })
+
+  test("memory.list 返回 HTTP 500:抛出服务端消息,不返回数组", async () => {
+    const result = await client(() => respond(500, { message: "boom" })).memory.list({ scope: "all" })
+    expect(result.data).toBeUndefined()
+    expect(() => unwrapArray(result, "加载失败")).toThrow("boom")
+  })
+
+  test("memory.list 网络错误(data 为 undefined):抛出明确错误,不把 undefined 断言成数组", async () => {
+    const offline = createOpencodeClient({
+      baseUrl: "http://localhost",
+      fetch: fakeFetch(() => {
+        throw new TypeError("Failed to fetch")
+        }),
+    })
+    const result = await offline.memory.list({ scope: "all" })
+    expect(result.data).toBeUndefined()
+    expect(() => unwrapArray(result, "加载失败")).toThrow("加载失败")
+  })
+
+  test("session.list 返回错误:抛出(不会被缓存为已加载的空列表)", async () => {
+    const result = await client(() => respond(500, { message: "boom" })).session.list({ directory: "d", roots: true })
+    expect(() => unwrapArray(result, "加载对话失败")).toThrow("boom")
+  })
+
+  test("session.list 成功返回空数组:得到空数组(此时才算已加载)", async () => {
+    const result = await client(() => respond(200, [])).session.list({ directory: "d", roots: true })
+    expect(unwrapArray(result, "加载对话失败")).toEqual([])
+  })
+
+  test("session.list 网络恢复后可以重试并成功", async () => {
+    let online = false
+    const flaky = createOpencodeClient({
+      baseUrl: "http://localhost",
+      fetch: fakeFetch(() => (online ? respond(200, [{ id: "ses_1", title: "会话" }]) : Promise.reject(new TypeError("offline")))),
+    })
+    const failed = await flaky.session.list({ directory: "d", roots: true })
+    expect(() => unwrapArray(failed, "加载对话失败")).toThrow("加载对话失败")
+    online = true
+    expect(unwrapArray(await flaky.session.list({ directory: "d", roots: true }), "加载对话失败").map((item) => item.id)).toEqual(["ses_1"])
+  })
+
+  test("session.get 返回 404:解析为 undefined(会话确实不存在)", async () => {
+    const result = await client(() =>
+      respond(404, { name: "NotFoundError", data: { message: "Session not found" } }),
+    ).session.get({ sessionID: "ses_x", directory: "d" })
+    expect(unwrapResource(result, "请求失败")).toBeUndefined()
+  })
+
+  test("session.get 网络错误:抛出(不得误报为会话已删除)", async () => {
+    const offline = createOpencodeClient({
+      baseUrl: "http://localhost",
+      fetch: fakeFetch(() => {
+        throw new TypeError("Failed to fetch")
+        }),
+    })
+    const result = await offline.session.get({ sessionID: "ses_x", directory: "d" })
+    expect(() => unwrapResource(result, "请求失败")).toThrow("请求失败")
+  })
+
+  test("session.get 其他服务端错误(500):抛出并保留服务端消息", async () => {
+    const result = await client(() => respond(500, { message: "internal" })).session.get({ sessionID: "ses_x", directory: "d" })
+    expect(() => unwrapResource(result, "请求失败")).toThrow("internal")
+  })
+})
+
+describe("错误原因码:两套 API 结构兼容,映射为本地化提示", () => {
+  const update = (body: unknown) =>
+    createOpencodeClient({ baseUrl: "http://localhost", fetch: fakeFetch(() => respond(400, body)) }).memory.update({
+      title: "t",
+      content: "c",
+      type: "project",
+      topic: "user_abc",
+      query_scope: "project",
+      body_scope: "personal",
+    })
+
+  test("errorReason 同时兼容 error.reason 与 error.data.reason", () => {
+    expect(errorReason({ message: "m", reason: "topic-conflict" })).toBe("topic-conflict")
+    expect(errorReason({ name: "X", data: { message: "m", reason: "move-failed" } })).toBe("move-failed")
+    expect(errorReason({ data: { message: "only message" } })).toBeUndefined()
+    expect(errorReason(undefined)).toBeUndefined()
+    expect(errorReason("boom")).toBeUndefined()
+  })
+
+  test("真实 HTTP 400 topic-conflict → 中文冲突提示", async () => {
+    const result = await update({ message: "A memory with the same topic already exists in the target scope", reason: "topic-conflict" })
+    const key = saveErrorKey(result.error)
+    expect(key).toBe("memory.dialog.topicConflict")
+    expect((zh as Record<string, string>)[key!]).toContain("已存在相同的记忆")
+  })
+
+  test("真实 HTTP 400 sensitive-content → 本地化提示,且不包含用户提交的原始密钥", async () => {
+    const secret = "sk-abcdefghijklmnopqrst"
+    const result = await update({ message: "Memory content looks like a credential or secret and cannot be saved", reason: "sensitive-content" })
+    const key = saveErrorKey(result.error)
+    expect(key).toBe("memory.dialog.sensitiveContent")
+    expect((zh as Record<string, string>)[key!]).not.toContain(secret)
+    expect(JSON.stringify(result.error)).not.toContain(secret)
+  })
+
+  test("真实 HTTP 400 move-failed → 迁移失败提示", async () => {
+    const key = saveErrorKey((await update({ message: "Failed to move the memory", reason: "move-failed" })).error)
+    expect(key).toBe("memory.dialog.moveFailed")
+    expect((zh as Record<string, string>)[key!]).toContain("未能移动")
+  })
+
+  test("真实 HTTP 400 session-not-found → 关联对话不存在提示", async () => {
+    const key = saveErrorKey((await update({ message: "Session not found: ses_x", reason: "session-not-found" })).error)
+    expect(key).toBe("memory.dialog.sessionNotFound")
+    expect((zh as Record<string, string>)[key!]).toContain("不存在")
+  })
+
+  test("未映射的原因码沿用服务端消息", async () => {
+    const result = await update({ message: "Invalid memory title", reason: "invalid-title" })
+    expect(saveErrorKey(result.error)).toBeUndefined()
   })
 })

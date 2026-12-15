@@ -80,6 +80,61 @@ export const formatTime = (time: number) => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
+// ---------------------------------------------------------------------------
+// SDK 请求结果解析(仅记忆弹窗使用;不改变全局 SDK 客户端的默认错误行为)。
+// hey-api 客户端(throwOnError=false)的返回形状:成功 { data, response },
+// 失败 { error, response? }——网络错误时 response 为 undefined,HTTP 错误时可用 response.status
+// ---------------------------------------------------------------------------
+
+export type SdkResult<T> = { data?: T; error?: unknown; response?: Response }
+
+// 失败原因码:记忆接口 400 的响应体为 { message, reason }(即 error.reason);
+// 其他错误(如 NotFoundError)把数据放在 error.data 下——两种结构都兼容,不假定 SDK 只返回其中一种
+export const errorReason = (error: unknown) => {
+  if (!error || typeof error !== "object") return undefined
+  const candidate = error as { reason?: unknown; data?: { reason?: unknown } }
+  if (typeof candidate.reason === "string") return candidate.reason
+  const nested = candidate.data
+  if (nested && typeof nested === "object" && typeof nested.reason === "string") return nested.reason
+  return undefined
+}
+
+// 失败消息:同样兼容 error.message 与 error.data.message 两种结构
+export const errorText = (error: unknown, fallback: string) => {
+  if (!error || typeof error !== "object") return fallback
+  const candidate = error as { message?: unknown; data?: { message?: unknown } }
+  const message =
+    candidate.message ?? (candidate.data && typeof candidate.data === "object" ? candidate.data.message : undefined)
+  return typeof message === "string" && message ? message : fallback
+}
+
+// 保存失败的原因码 → 本地化文案 key;未映射的原因码沿用服务端消息(服务端消息不含用户提交的原始内容)
+const SAVE_REASON_KEYS: Record<string, string> = {
+  "topic-conflict": "memory.dialog.topicConflict",
+  "move-failed": "memory.dialog.moveFailed",
+  "sensitive-content": "memory.dialog.sensitiveContent",
+  "session-not-found": "memory.dialog.sessionNotFound",
+}
+export const saveErrorKey = (error: unknown) => SAVE_REASON_KEYS[errorReason(error) ?? ""]
+
+// 请求失败的可读消息:有 HTTP 响应时沿用服务端消息;网络层失败(无响应,如断网)用本地化兜底文案
+const failureMessage = (result: SdkResult<unknown>, fallback: string) => (result.response ? errorText(result.error, fallback) : fallback)
+
+// 必须拿到数组的请求:请求失败或数据不是数组一律抛出明确错误,
+// 不把 undefined/错误伪装成空列表(否则会被缓存为"已加载的空结果")
+export const unwrapArray = <T>(result: SdkResult<T[]>, fallback: string): T[] => {
+  if (result.error) throw new Error(failureMessage(result, fallback))
+  if (!Array.isArray(result.data)) throw new Error(fallback)
+  return result.data
+}
+
+// 单个资源:404 → undefined(资源确实不存在);网络错误/其他服务端错误 → 抛出(不得误报为"已删除")
+export const unwrapResource = <T>(result: SdkResult<T>, fallback: string): T | undefined => {
+  if (result.response?.status === 404) return undefined
+  if (result.error || result.data === undefined) throw new Error(failureMessage(result, fallback))
+  return result.data
+}
+
 export function createMemoryDialog(input: MemoryDialogInput) {
   const [store, setStore] = createStore({
     directory: "",

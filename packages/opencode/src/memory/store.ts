@@ -185,8 +185,8 @@ async function save(scopeID: MemoryScopeID, topic: string, input: SaveInput): Pr
   return { ok: true, item: { ...item, scope: scopeID === PERSONAL_SCOPE_ID ? "personal" : "project" } }
 }
 
-// 清空项目记忆(返回是否成功,调用方决定重试/报错)
-export function clear(scopeID: MemoryScopeID) {
+// 清空作用域记忆(异步:锁竞争期间等待不阻塞事件循环;返回是否成功,调用方决定重试/报错)
+export function clear(scopeID: MemoryScopeID): Promise<boolean> {
   return persist.clear(scopeID)
 }
 
