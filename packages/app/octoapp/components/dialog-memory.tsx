@@ -13,8 +13,10 @@ import { TextField } from "@opencode-ai/ui/text-field"
 import { showToast } from "@opencode-ai/ui/toast"
 import { useLanguage } from "@/context/language"
 import { useGlobalSDK } from "@/context/global-sdk"
+import { useGlobalSync } from "@/context/global-sync"
 import { useProjectDir } from "@/hooks/use-project-dir"
 import { ensureSuccess } from "./settings-memory-list"
+import { createMemoryToggle, memoryEnabledOf, memoryInfoOf } from "./settings-memory-toggle"
 import {
   createMemoryDialog,
   displayTitle,
@@ -212,6 +214,7 @@ export const DialogMemory: Component = () => {
   const language = useLanguage()
   const dialog = useDialog()
   const globalSDK = useGlobalSDK()
+  const globalSync = useGlobalSync()
   const navigate = useNavigate()
   const projectDir = useProjectDir()
   const [ui, setUi] = createStore<{
@@ -224,6 +227,18 @@ export const DialogMemory: Component = () => {
 
   // Tab 状态:"overview"=记忆全景, "categories"=记忆类目
   const [activeTab, setActiveTab] = createSignal<"overview" | "categories">("categories")
+
+  // 记忆全景的「自动记忆」开关:与设置-记忆管理完全同一套(读取 memory.enabled,
+  // 乐观翻转 + 并发锁 + 保存后校验),两处入口操作的是同一份配置
+  const memoryEnabled = () => memoryEnabledOf(memoryInfoOf(globalSync.data.config))
+  const memoryToggle = createMemoryToggle({
+    configReady: () => globalSync.configReady,
+    updateConfig: globalSync.updateConfig,
+    refreshConfig: globalSync.refreshConfig,
+    syncFailed: () => language.t("settings.memory.syncFailed"),
+    onError: (message) =>
+      showToast({ variant: "error", title: language.t("common.requestFailed"), description: message }),
+  })
 
   const t = (key: Parameters<typeof language.t>[0]) => language.t(key)
   const client = (directory: string) => globalSDK.createClient({ directory })
@@ -557,11 +572,18 @@ export const DialogMemory: Component = () => {
                       {t("memory.dialog.overview.card.description")}
                     </span>
                   </div>
-                  <Switch
+                  {/* 开关与设置-记忆管理同一套:读取真实配置,乐观翻转,pending/配置未就绪时禁用 */}
+                  <div
                     data-action="memory-dialog-overview-toggle"
-                    checked={false}
-                    onChange={() => {}}
-                  />
+                    style={{ display: "flex", "align-items": "center", "flex-shrink": 0 }}
+                  >
+                    <Switch
+                      checked={memoryToggle.optimistic() ?? memoryEnabled()}
+                      disabled={memoryToggle.pending() || !globalSync.configReady}
+                      onChange={memoryToggle.toggle}
+                      aria-label={t("memory.dialog.overview.card.title")}
+                    />
+                  </div>
                 </div>
               </div>
             </Show>
