@@ -10,18 +10,7 @@ import type {
 } from "@opencode-ai/sdk/v2/client"
 import { showToast } from "@opencode-ai/ui/toast"
 import { getFilename } from "@opencode-ai/core/util/path"
-import {
-  batch,
-  createContext,
-  createEffect,
-  createSignal,
-  getOwner,
-  onCleanup,
-  onMount,
-  type ParentProps,
-  untrack,
-  useContext,
-} from "solid-js"
+import { batch, createContext, getOwner, onCleanup, onMount, type ParentProps, untrack, useContext } from "solid-js"
 import { createStore, produce, reconcile } from "solid-js/store"
 import { useLanguage } from "@/context/language"
 import type { InitError } from "../pages/error"
@@ -100,7 +89,12 @@ function createGlobalSync() {
   const sessionMeta = new Map<string, { limit: number }>()
   const permissionSyncListeners = new Set<(directory: string, permissions: PermissionRequest[]) => void>()
   // 当前活跃目录:其 bootstrap 必须先于后台补拉执行。
-  const [activeDirectory, setActiveDirectory] = createSignal<string | undefined>(undefined)
+  // 用普通变量而非 createSignal:该值只在调度时读取,不需要响应式;同时避免与
+  // 打包流水线注入的 import(该文件含 jk- 注入标记块)产生重复声明。
+  let activeDirectory: string | undefined
+  const setActiveDirectory = (directory?: string) => {
+    activeDirectory = directory
+  }
 
   const [configQuery, providerQuery, pathQuery] = useQueries(() => ({
     queries: [
@@ -205,8 +199,8 @@ function createGlobalSync() {
   const paused = () => untrack(() => globalStore.reload) !== undefined
 
   const isActive = (directory: string) => {
-    const active = activeDirectory()
-    return !!active && directoryKey(active) === directoryKey(directory)
+    if (!activeDirectory) return false
+    return directoryKey(activeDirectory) === directoryKey(directory)
   }
 
   const queue = createRefreshQueue({
@@ -215,12 +209,6 @@ function createGlobalSync() {
     bootstrap: () => queryClient.fetchQuery({ queryKey: ["bootstrap"] }),
     bootstrapInstance,
     log: (event, fields) => console.debug("[octo:queue]", event, fields),
-  })
-
-  // 配置更新(paused)期间入队的目录不会自动 drain,结束后必须显式唤醒,
-  // 否则这些目录会一直滞留到下一次 push。
-  createEffect(() => {
-    if (globalStore.reload === undefined) queue.resume()
   })
 
   const sdkFor = (directory: string) => {
@@ -526,6 +514,9 @@ function createGlobalSync() {
       })
       bootstrap.refetch()
     },
+    // 配置更新期间(paused)入队的目录不会自动 drain,结束后必须显式唤醒,
+    // 否则这些目录会一直滞留到下一次 push。
+    onSettled: () => queue.resume(),
   }))
 
   const commandRefreshes = new Map<string, Promise<void>>()
