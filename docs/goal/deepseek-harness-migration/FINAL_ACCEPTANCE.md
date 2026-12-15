@@ -30,13 +30,14 @@
 - R-65 已关闭（D-105/106/108/109/111）：Task API/UI、Pending Receipt、12 步 DAG、Host kill、取消中止、双 Workspace、App 重启、文件传输入口回归全部验收通过。
 - R-63 已关闭（D-099/D-113）：side-effect 步骤经 tool bridge 强制校验 host 记录的 `runtime_evidence`（plan/step/fence/命令/exitCode），模型不能自签；失败的验证会拒绝完成。
 - 任务进度已按 DSH 习惯移到输入框上方（D-112），标题栏恢复文件传输入口；`/goal` 与 Pause/Resume 已实现（D-114）。
-- 打包 UI E2E（标准 12/12、逐字流式 12/12、Pending Receipt 14/14、任务进度 dock 探针、App 重启 12/12）、`test/runtime` 181 pass / 14 skip / 1 既有环境失败；app 相关 300 pass。
+- 打包 UI E2E：标准 12/12、逐字流式 12/12、Pending Receipt 14/14、任务进度 dock 14/14、App 重启 12/12；`test/runtime` 181 pass / 14 skip / 1 既有环境失败；app 相关 300 pass。
 
 **NO-GO（面向真实用户广泛生产/自动执行高风险操作）**，剩余缺口：
 
 1. **真实用户 DB 迁移演练未执行（用户阻塞）**：用户暂未提供真实 DB 副本；现有迁移验证仅覆盖合成/夹具数据。正式迁移前需一份真实 DB（只读）演练迁移、回滚与计数对账。
 2. **R-56 保持中风险**：长会话恢复内存随累计历史增长，需 compaction/轮转或真实负载复测。
-3. R-58（DMG 标准命令在本机失败，当前用 `hdiutil`）、R-53（顶层 preset 已签收）按原记录。
+3. **真实业务任务长时演练未执行（缺凭据）**：当前环境没有真实 provider 的 `OCTO_BENCH_*` 凭据，无法让真实模型实际调用 `octo_plan_*` 跑长任务；合成/stub 与程序化 12 步验收已完成。提供凭据后即可补跑。
+4. R-58（DMG 标准命令在本机失败，当前用 `hdiutil`）、R-53（顶层 preset 已签收）按原记录。
 
 > R-65 已关闭，不再列为发布缺口；仅“真实业务任务（模型实际调用 `octo_plan_*`）长时演练”留作发布后真实负载验收。
 
