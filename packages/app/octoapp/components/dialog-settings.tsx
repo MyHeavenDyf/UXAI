@@ -1,4 +1,4 @@
-import { Component } from "solid-js"
+import { Component, Show } from "solid-js"
 import { Dialog } from "@opencode-ai/ui/dialog"
 import { Root as TabsRoot, List as TabsList, Trigger as TabsTrigger, Content as TabsContent } from "@kobalte/core/tabs"
 import { Icon } from "@opencode-ai/ui/icon"
@@ -18,6 +18,9 @@ import { SettingsMemory } from "./settings-memory"
 // dragging a dedicated title bar. Each open creates a fresh DOM node, so the
 // position naturally resets between opens.
 const DRAG_MARGIN = 8
+// 记忆管理入口已迁移到侧边栏独立的记忆弹窗,设置内的"记忆管理"tab 暂时隐藏;
+// 恢复时改为 true 即可(组件 SettingsMemory 与相关样式均保留)
+const SHOW_MEMORY_TAB = false
 
 interface DragState {
   startX: number
@@ -331,16 +334,18 @@ export const DialogSettings: Component<{ initialTab?: string }> = (props) => {
                 />
                 {language.t("settings.mcp.title")}
               </TabsTrigger>
-              <TabsTrigger value="memory" style={triggerStyle}>
-                <div
-                  style={{
-                    ...iconBase,
-                    "mask-image": "url(/setting/memoryIcon.svg)",
-                    "-webkit-mask-image": "url(/setting/memoryIcon.svg)",
-                  }}
-                />
-                {language.t("settings.memory.title")}
-              </TabsTrigger>
+              <Show when={SHOW_MEMORY_TAB}>
+                <TabsTrigger value="memory" style={triggerStyle}>
+                  <div
+                    style={{
+                      ...iconBase,
+                      "mask-image": "url(/setting/memoryIcon.svg)",
+                      "-webkit-mask-image": "url(/setting/memoryIcon.svg)",
+                    }}
+                  />
+                  {language.t("settings.memory.title")}
+                </TabsTrigger>
+              </Show>
               {/* jk-j60099994-replace-with-dyf-bridge-settings-tab-start*/}
               {/* jk-j60099994-replace-with-dyf-bridge-settings-tab-end*/}
             </div>
@@ -381,9 +386,11 @@ export const DialogSettings: Component<{ initialTab?: string }> = (props) => {
           >
             <SettingsMcp />
           </TabsContent>
-          <TabsContent value="memory" style={{ flex: 1, overflow: "auto", padding: "8px 20px" }}>
-            <SettingsMemory />
-          </TabsContent>
+          <Show when={SHOW_MEMORY_TAB}>
+            <TabsContent value="memory" style={{ flex: 1, overflow: "auto", padding: "8px 20px" }}>
+              <SettingsMemory />
+            </TabsContent>
+          </Show>
           {/* jk-j60099994-replace-with-dyf-bridge-settings-content-start*/}
           {/* jk-j60099994-replace-with-dyf-bridge-settings-content-end*/}
         </TabsRoot>
