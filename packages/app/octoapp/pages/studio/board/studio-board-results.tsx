@@ -162,7 +162,7 @@ export function StudioBoardResults(props: {
                   ? `${dimensions.width} / ${dimensions.height}`
                   : undefined
               const size = () => boardCardSize(dimensions.width, dimensions.height)
-              function selectVideo() {
+              function selectMedia() {
                 if (props.blocked) return
                 props.onCover({ generationID: ref.generationID, mediaID: ref.mediaID })
                 props.onInspect(ref.generationID)
@@ -185,10 +185,10 @@ export function StudioBoardResults(props: {
                         class="studio-board-history-image"
                         aria-label="选择当前图片"
                         disabled={props.blocked}
-                        onClick={() => {
+                        on:click={(event) => {
+                          event.stopPropagation()
                           if (state.fullscreen) return props.onPreview(ref.media)
-                          props.onCover({ generationID: ref.generationID, mediaID: ref.mediaID })
-                          props.onInspect(ref.generationID)
+                          selectMedia()
                         }}
                       >
                         <img
@@ -222,13 +222,13 @@ export function StudioBoardResults(props: {
                         )
                           return
                         event.stopPropagation()
-                        selectVideo()
+                        selectMedia()
                       }}
                       onKeyDown={(event) => {
                         if (event.target !== event.currentTarget || !["Enter", " "].includes(event.key)) return
                         event.preventDefault()
                         event.stopPropagation()
-                        selectVideo()
+                        selectMedia()
                       }}
                     >
                       <StudioVideoPlayer

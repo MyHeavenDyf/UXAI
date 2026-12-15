@@ -1841,6 +1841,27 @@
 .studio-board-card-task-actions {
   z-index: 3;
 }
+.studio-board-card-controls {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  left: 8px;
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: flex-start;
+  gap: 8px;
+  pointer-events: none;
+}
+.studio-board-card .studio-board-card-controls .studio-board-card-task-actions,
+.studio-board-card .studio-board-card-controls footer {
+  position: static;
+  pointer-events: auto;
+}
+.studio-board-card .studio-board-card-controls footer {
+  flex: none;
+}
 .studio-board-cover-badge {
   position: absolute;
   left: 8px;
