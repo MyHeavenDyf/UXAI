@@ -3,6 +3,19 @@ import { buildStudioMentionHTML, parseStudioMentions, readStudioMentionContent }
 
 const images = { 人物: "https://example.test/person.png", 人物1: "https://example.test/person1.png" }
 
+test.each(["div", "p"])("empty %s blocks do not duplicate line breaks or shift reference offsets", (tag) => {
+  const input = document.createElement("div")
+  input.innerHTML = `前<${tag}><br></${tag}><${tag}>${buildStudioMentionHTML("@人物\u200B，", images)}</${tag}>`
+  expect(readStudioMentionContent(input).prompt).toBe("前\n\n@人物\u200B，")
+  expect(readStudioMentionContent(input).mentions[0]).toMatchObject({ start: 3, end: 7 })
+  input.innerHTML = `前<${tag}><br></${tag}>`
+  expect(readStudioMentionContent(input).prompt).toBe("前\n")
+  input.lastChild!.remove()
+  expect(readStudioMentionContent(input).prompt).toBe("前")
+  input.innerHTML = "<br>"
+  expect(readStudioMentionContent(input).prompt).toBe("")
+})
+
 test("serializing real chips supplies their boundary even without a trailing editor node", () => {
   const input = document.createElement("div")
   input.innerHTML = '<span data-studio-recommendation-chip>AI推荐 ×</span><span data-studio-recommendation-placeholder>占位</span>画出\u200B<span class="studio-composer-at-chip" data-mention="人物"><img src="person.png">人物</span>海报<br>夜景'

@@ -114,8 +114,9 @@ export function StudioBoardPrompt(props: {
         onCut={editor.clipboard}
         onCompositionStart={() => setState("composing", true)}
         onCompositionEnd={() => {
-          setState("composing", false)
+          // Commit the browser's composition before allowing draft updates to rebuild the DOM.
           sync()
+          setState("composing", false)
           typed()
         }}
         onPaste={(event) => {

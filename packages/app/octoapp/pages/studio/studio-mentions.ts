@@ -32,6 +32,8 @@ export function readStudioMentionContent(root?: Node) {
         return text
       }
       if (node.tagName === "BR") {
+        // A sole BR keeps an empty editable block visible; the block boundary supplies its newline.
+        if (node.parentElement?.matches("div, p") && node.parentElement.childNodes.length === 1) return ""
         offset++
         return "\n"
       }
