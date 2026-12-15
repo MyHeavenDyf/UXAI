@@ -27,11 +27,13 @@ const badRequest = (message: string, reason?: string) =>
 const notFound = (message: string) =>
   new HTTPException(404, { res: Response.json(new NotFoundError({ message }).toObject(), { status: 404 }) })
 
-// 关联对话的标题快照由服务端解析(不信任客户端传入);会话不存在则 400
-const linkedTitle = (sessionID: string | undefined, sessions: Session.Interface) =>
+// 关联对话的标题快照由服务端解析(不信任客户端传入);会话不存在则 400(session-not-found)。
+// 只有明确的 NotFoundError 才视为"会话不存在":数据库/磁盘等服务异常原样传播为服务端错误,
+// 不得被 catch-all 伪装成会话不存在。导出仅供测试直接验证该映射
+export const memoryLinkedTitle = (sessionID: string | undefined, sessions: Session.Interface) =>
   Effect.gen(function* () {
     if (!sessionID) return ""
-    const info = yield* sessions.get(sessionID as never).pipe(Effect.catch(() => Effect.succeed(undefined)))
+    const info = yield* sessions.get(sessionID as never).pipe(Effect.catchIf(NotFoundError.isInstance, () => Effect.succeed(undefined)))
     if (!info) return yield* Effect.fail(badRequest(`Session not found: ${sessionID}`, "session-not-found"))
     return info.title ?? ""
   })
@@ -99,7 +101,7 @@ export const MemoryRoutes = lazy(() =>
           const ctx = yield* InstanceState.context
           const sessions = yield* Session.Service
           const body = c.req.valid("json")
-          const sessionTitle = yield* linkedTitle(body.session_id, sessions)
+          const sessionTitle = yield* memoryLinkedTitle(body.session_id, sessions)
           const result = yield* Effect.promise(() =>
             MemoryStore.create(scopeOf(body.scope, ctx.directory), createBody(body, sessionTitle)),
           )
@@ -128,7 +130,7 @@ export const MemoryRoutes = lazy(() =>
           const ctx = yield* InstanceState.context
           const sessions = yield* Session.Service
           const body = c.req.valid("json")
-          const sessionTitle = yield* linkedTitle(body.session_id, sessions)
+          const sessionTitle = yield* memoryLinkedTitle(body.session_id, sessions)
           const current = scopeOf(c.req.valid("query").scope, ctx.directory)
           const target = scopeOf(body.scope ?? c.req.valid("query").scope, ctx.directory)
           const result = yield* Effect.promise(() =>

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -2200,16 +2201,18 @@ describe("P0 Round2: 迁移事务——目标先可见再删源,崩溃后可恢�
   })
 
   // 模拟崩溃:直接落盘一个 journal(与真实迁移写入的字段一致),不做任何回滚
+  // journal 的 id 必须是 UUID 且与文件名一致(路径安全校验);targetRevision 为迁移在目标作用域的提交序号
   const plantJournal = (source: string, stage: "prepared" | "source-buried", fingerprint: string, extra: Record<string, unknown> = {}) => {
     const dir = path.join(memoryDir, source, ".migrations")
+    const id = "11111111-1111-4111-8111-111111111111"
     fs.mkdirSync(dir, { recursive: true })
     fs.writeFileSync(
-      path.join(dir, "crash.json"),
-      JSON.stringify({ id: "crash", from: source, to: personal, topic: "deploy_flow", stage, fingerprint, sourceVersion: 1, ...extra }),
+      path.join(dir, `${id}.json`),
+      JSON.stringify({ id, from: source, to: personal, topic: "deploy_flow", stage, fingerprint, targetRevision: 1, sourceVersion: 1, ...extra }),
     )
   }
 
-  test("迁移中途崩溃(目标已写入但仍被旧墓碑隐藏,源未埋葬):后续任意操作恢复为已完成迁移", async () => {
+  test("迁移中途崩溃(目标已写入但仍被旧墓碑隐藏,源未埋葬):恢复为放弃迁移,源保持可见", async () => {
     const source = fresh("crash_prepared")
     try {
       const P = await seed(source)
@@ -2230,10 +2233,11 @@ describe("P0 Round2: 迁移事务——目标先可见再删源,崩溃后可恢�
       expect(P.list(source).map((r) => r.topic)).toEqual(["deploy_flow"])
       // "重启后"的任意单作用域操作即触发恢复(预扫描把目标作用域一并加锁)
       await P.applyActions(MemoryScopeID.make(source), [{ action: "create", type: "project", topic: "other", content: "x", summary: "s" }], Date.now())
-      expect(P.list(P.PERSONAL_SCOPE_ID).map((r) => r.content)).toEqual(["全局部署规则"])
-      expect(P.list(source).map((r) => r.topic)).toEqual(["other"])
-      expect(fs.existsSync(topicFileOf(source, "deploy_flow"))).toBe(false)
-      expect(tombstonesOf(source).deploy_flow).toBeGreaterThan(0)
+      // 目标尚未提交 → 放弃迁移:本次写入的目标副本被撤销,源保持可见,旧墓碑原样保留
+      expect(P.list(P.PERSONAL_SCOPE_ID)).toEqual([])
+      expect(fs.existsSync(topicFileOf(personal, "deploy_flow"))).toBe(false)
+      expect(P.list(source).map((r) => r.topic).sort()).toEqual(["deploy_flow", "other"])
+      expect(tombstonesOf(personal).deploy_flow).toBe(version - 1)
       expect(journals(source)).toEqual([])
     } finally {
       cleanup(source, personal)
@@ -2245,7 +2249,7 @@ describe("P0 Round2: 迁移事务——目标先可见再删源,崩溃后可恢�
     try {
       const P = await seed(source)
       const staleTombstone = Date.now() - 1000
-      plantJournal(source, "prepared", "fingerprint-of-a-target-that-was-never-written", { targetTombstone: staleTombstone })
+      plantJournal(source, "prepared", "0".repeat(64), { targetTombstone: staleTombstone }) // 合法格式的指纹,但不匹配任何文件
       await P.applyActions(MemoryScopeID.make(source), [{ action: "create", type: "project", topic: "other", content: "x", summary: "s" }], Date.now())
       expect(P.list(source).map((r) => r.topic).sort()).toEqual(["deploy_flow", "other"])
       expect(fs.existsSync(topicFileOf(source, "deploy_flow"))).toBe(true)
@@ -2683,5 +2687,837 @@ describe("P1 Round2: clear 等待锁期间不阻塞服务事件循环", () => {
       persist.setLockTimeoutForTest(10_000)
       fs.rmSync(dir, { recursive: true, force: true })
     }
+  })
+})
+
+// 测试辅助:对路径前缀匹配的写入,前 allowedCount 次正常,之后抛 EIO(模拟同一操作内后段 IO 失效)
+function failWritesAfter(prefix: string, allowedCount: number) {
+  const original = fs.writeFileSync
+  let count = 0
+  ;(fs as Record<string, unknown>).writeFileSync = (file: unknown, ...rest: unknown[]) => {
+    if (String(file).startsWith(prefix) && count++ >= allowedCount) {
+      throw Object.assign(new Error("EIO: disk I/O error"), { code: "EIO" })
+    }
+    return (original as (...args: unknown[]) => void)(file, ...rest)
+  }
+  return () => {
+    ;(fs as Record<string, unknown>).writeFileSync = original
+  }
+}
+
+// 测试辅助:对指定目录的 readdirSync 抛指定错误码,返回恢复函数
+function failReaddirOf(target: string, code: string) {
+  const original = fs.readdirSync
+  ;(fs as Record<string, unknown>).readdirSync = (dir: unknown, ...rest: unknown[]) => {
+    if (String(dir) === target) throw Object.assign(new Error(`${code}: injected`), { code })
+    return (original as (...args: unknown[]) => unknown)(dir, ...rest)
+  }
+  return () => {
+    ;(fs as Record<string, unknown>).readdirSync = original
+  }
+}
+
+// 测试辅助:读取指定路径前缀的文件时抛指定错误码,返回恢复函数
+function failReadOf(prefix: string, code: string) {
+  const original = fs.readFileSync
+  ;(fs as Record<string, unknown>).readFileSync = (file: unknown, ...rest: unknown[]) => {
+    if (String(file).startsWith(prefix)) throw Object.assign(new Error(`${code}: injected`), { code })
+    return (original as (...args: unknown[]) => unknown)(file, ...rest)
+  }
+  return () => {
+    ;(fs as Record<string, unknown>).readFileSync = original
+  }
+}
+
+describe("P0 Round3: 迁移恢复不得复活用户已删除的目标(墓碑 revision 判定)", () => {
+  const fresh = (name: string) => MemoryScopeID.make(createHash("sha256").update(`r3a_${name}_${Date.now()}`).digest("hex").slice(0, 40))
+  const personal = "personal"
+  const cleanup = (...scopes: string[]) =>
+    scopes.forEach((scope) => fs.rmSync(path.join(memoryDir, scope), { recursive: true, force: true }))
+  const topicFileOf = (scope: string, topic = "deploy_flow") => path.join(memoryDir, scope, "topics", `${topic}.md`)
+  const tombstonesOf = (scope: string) => {
+    const file = path.join(memoryDir, scope, ".tombstones.json")
+    return fs.existsSync(file) ? (JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, number>) : {}
+  }
+  const journals = (scope: string) => {
+    const dir = path.join(memoryDir, scope, ".migrations")
+    return fs.existsSync(dir) ? fs.readdirSync(dir) : []
+  }
+  const ID = "22222222-2222-4222-8222-222222222222"
+
+  async function seed(source: string) {
+    const { persist } = await import("@/memory/persist")
+    await persist.applyActions(
+      MemoryScopeID.make(source),
+      [{ action: "create", type: "project", topic: "deploy_flow", content: "项目部署规则", summary: "s" }],
+      Date.now() - 5000,
+    )
+    return persist
+  }
+
+  // 构造"迁移推进到某一阶段后进程崩溃"的磁盘现场(无任何内存状态,等价于重启后):
+  // 目标行已写入;目标作用域的变更序号为 1(journal.targetRevision=1),其后任何用户操作分配的序号都更大
+  async function plantMigration(
+    P: Awaited<ReturnType<typeof seed>>,
+    source: string,
+    stage: "prepared" | "target-written" | "source-buried",
+  ) {
+    const version = Date.now()
+    await P.applyActionsDetailed(
+      P.PERSONAL_SCOPE_ID,
+      [{ action: "update", type: "project", topic: "deploy_flow", title: "迁移后的名称", content: "全局部署规则", summary: "全局部署规则" }],
+      version,
+      undefined,
+      undefined,
+      "user",
+    )
+    const fingerprint = P.rowFingerprintForTest(P.readRawRow(P.PERSONAL_SCOPE_ID, "deploy_flow")!)
+    fs.writeFileSync(path.join(memoryDir, personal, ".revision"), "1")
+    if (stage === "prepared") {
+      // 目标旧墓碑仍在(迁移尚未提交,目标文件被隐藏)
+      fs.writeFileSync(path.join(memoryDir, personal, ".tombstones.json"), JSON.stringify({ deploy_flow: version - 1 }))
+    }
+    if (stage === "source-buried") {
+      fs.writeFileSync(path.join(memoryDir, source, ".tombstones.json"), JSON.stringify({ deploy_flow: version }))
+    }
+    const journal = {
+      id: ID,
+      from: source,
+      to: personal,
+      topic: "deploy_flow",
+      stage,
+      fingerprint,
+      targetRevision: 1,
+      sourceVersion: version - 5000,
+      ...(stage === "prepared" ? { targetTombstone: version - 1 } : {}),
+    }
+    fs.mkdirSync(path.join(memoryDir, source, ".migrations"), { recursive: true })
+    fs.mkdirSync(path.join(memoryDir, personal, ".migrations"), { recursive: true })
+    fs.writeFileSync(path.join(memoryDir, source, ".migrations", `${ID}.json`), JSON.stringify(journal))
+    fs.writeFileSync(path.join(memoryDir, personal, ".migrations", `${ID}.ref`), source)
+    return journal
+  }
+
+  test("迁移提交后源删除失败(journal 保留)→ 用户删除目标(文件删除失败、墓碑成功)→ 从源作用域恢复:目标不复活", async () => {
+    const source = fresh("rmfail")
+    try {
+      const P = await seed(source)
+      const { MemoryStore } = await import("@/memory/store")
+      await plantMigration(P, source, "source-buried")
+      // 用户删除目标:墓碑写入成功,但物理文件删除失败(文件残留、被墓碑隐藏)
+      const restore = failRemoveOf(topicFileOf(personal))
+      try {
+        await MemoryStore.remove(P.PERSONAL_SCOPE_ID, "deploy_flow").catch(() => undefined)
+      } finally {
+        restore()
+      }
+      expect(P.list(P.PERSONAL_SCOPE_ID)).toEqual([])
+      expect(fs.existsSync(topicFileOf(personal))).toBe(true)
+      // 从源作用域触发恢复(只操作源作用域的普通写入)
+      await P.applyActions(MemoryScopeID.make(source), [{ action: "create", type: "project", topic: "other", content: "x", summary: "s" }], Date.now())
+      expect(P.list(P.PERSONAL_SCOPE_ID)).toEqual([]) // 已删除的目标没有复活
+      expect(tombstonesOf(personal).deploy_flow).toBeGreaterThan(0) // 用户的删除墓碑保留
+      expect(fs.existsSync(topicFileOf(source))).toBe(false) // 源文件清理完成
+      expect(journals(source)).toEqual([])
+      expect(P.list(source).map((r) => r.topic)).toEqual(["other"])
+    } finally {
+      cleanup(source, personal)
+    }
+  })
+
+  test("同一场景从目标作用域触发恢复(经引用文件发现源作用域的迁移):目标同样不复活", async () => {
+    const source = fresh("targetside")
+    try {
+      const P = await seed(source)
+      const { MemoryStore } = await import("@/memory/store")
+      await plantMigration(P, source, "source-buried")
+      await MemoryStore.remove(P.PERSONAL_SCOPE_ID, "deploy_flow").catch(() => undefined)
+      // 只操作目标作用域:预扫描通过 .ref 引用把源作用域一并加锁并恢复
+      await P.applyActions(P.PERSONAL_SCOPE_ID, [{ action: "create", type: "project", topic: "other", content: "x", summary: "s" }], Date.now())
+      expect(P.list(P.PERSONAL_SCOPE_ID).map((r) => r.topic)).toEqual(["other"])
+      expect(tombstonesOf(personal).deploy_flow).toBeGreaterThan(0)
+      expect(fs.existsSync(topicFileOf(source))).toBe(false)
+      expect(journals(source)).toEqual([])
+      expect(fs.existsSync(path.join(memoryDir, personal, ".migrations", `${ID}.ref`))).toBe(false)
+    } finally {
+      cleanup(source, personal)
+    }
+  })
+
+  test("同一个 journal 连续恢复两次:幂等,不覆盖、不删除、不复活", async () => {
+    const source = fresh("twice")
+    try {
+      const P = await seed(source)
+      const { MemoryStore } = await import("@/memory/store")
+      const journal = await plantMigration(P, source, "source-buried")
+      await MemoryStore.remove(P.PERSONAL_SCOPE_ID, "deploy_flow")
+      // 第一次恢复
+      await P.applyActions(MemoryScopeID.make(source), [{ action: "create", type: "project", topic: "other", content: "x", summary: "s" }], Date.now())
+      expect(P.list(P.PERSONAL_SCOPE_ID)).toEqual([])
+      expect(journals(source)).toEqual([])
+      // 同一 journal 再次出现(如重复投递/残留副本):再恢复一次,结果不变
+      fs.writeFileSync(path.join(memoryDir, source, ".migrations", `${ID}.json`), JSON.stringify(journal))
+      await P.applyActions(MemoryScopeID.make(source), [{ action: "create", type: "project", topic: "another", content: "y", summary: "s" }], Date.now())
+      expect(P.list(P.PERSONAL_SCOPE_ID)).toEqual([])
+      expect(tombstonesOf(personal).deploy_flow).toBeGreaterThan(0)
+      expect(journals(source)).toEqual([])
+      expect(P.list(source).map((r) => r.topic).sort()).toEqual(["another", "other"])
+    } finally {
+      cleanup(source, personal)
+    }
+  })
+
+  test("target-written 阶段用户删除目标:删除请求先完成迁移再生效,目标不复活,删除墓碑保留", async () => {
+    const source = fresh("tw")
+    try {
+      const P = await seed(source)
+      const { MemoryStore } = await import("@/memory/store")
+      await plantMigration(P, source, "target-written")
+      // 用户的删除请求先触发恢复:目标有效 → 迁移完成(埋葬并清理源);随后删除生效
+      await MemoryStore.remove(P.PERSONAL_SCOPE_ID, "deploy_flow")
+      expect(P.list(P.PERSONAL_SCOPE_ID)).toEqual([])
+      expect(tombstonesOf(personal).deploy_flow).toBeGreaterThan(0) // 用户的删除墓碑
+      expect(fs.existsSync(topicFileOf(source))).toBe(false) // 迁移已完成,源被清理
+      expect(journals(source)).toEqual([])
+    } finally {
+      cleanup(source, personal)
+    }
+  })
+
+  test("prepared 阶段目标被用户清空:恢复只做收尾,不复活任何记忆", async () => {
+    const source = fresh("cleared")
+    try {
+      const P = await seed(source)
+      await plantMigration(P, source, "prepared")
+      expect(await P.clear(P.PERSONAL_SCOPE_ID)).toBe(true) // 用户清空目标作用域(清除时恢复已先行完成放弃)
+      expect(P.list(P.PERSONAL_SCOPE_ID)).toEqual([])
+      expect(journals(source)).toEqual([])
+      expect(P.list(source).map((r) => r.topic)).toEqual(["deploy_flow"]) // 源保持可见
+    } finally {
+      cleanup(source, personal)
+    }
+  })
+
+  test("source-buried 阶段目标凭空消失且无删除记录:恢复源可见,不出现两份同时不可见", async () => {
+    const source = fresh("vanish")
+    try {
+      const P = await seed(source)
+      await plantMigration(P, source, "source-buried")
+      fs.rmSync(topicFileOf(personal), { force: true }) // 外部移除目标文件,未留下墓碑
+      expect(P.list(P.PERSONAL_SCOPE_ID)).toEqual([])
+      expect(P.list(source)).toEqual([])
+      await P.applyActions(MemoryScopeID.make(source), [{ action: "create", type: "project", topic: "other", content: "x", summary: "s" }], Date.now())
+      expect(P.list(source).map((r) => r.topic).sort()).toEqual(["deploy_flow", "other"]) // 源恢复可见
+      expect(tombstonesOf(source).deploy_flow).toBeUndefined()
+      expect(journals(source)).toEqual([])
+    } finally {
+      cleanup(source, personal)
+    }
+  })
+
+  test("迁移后用户编辑了目标:恢复只清理源文件,不覆盖用户的修改", async () => {
+    const source = fresh("edited")
+    try {
+      const P = await seed(source)
+      await plantMigration(P, source, "source-buried")
+      const { MemoryStore } = await import("@/memory/store")
+      const edited = await MemoryStore.update({ scopeID: P.PERSONAL_SCOPE_ID, topic: "deploy_flow" }, P.PERSONAL_SCOPE_ID, {
+        title: "用户改过的名称",
+        content: "用户改过的内容",
+        type: "project",
+      })
+      expect(edited.ok).toBe(true)
+      await P.applyActions(MemoryScopeID.make(source), [{ action: "create", type: "project", topic: "other", content: "x", summary: "s" }], Date.now())
+      expect(P.list(P.PERSONAL_SCOPE_ID).map((r) => r.content)).toEqual(["用户改过的内容"])
+      expect(fs.existsSync(topicFileOf(source))).toBe(false)
+      expect(journals(source)).toEqual([])
+    } finally {
+      cleanup(source, personal)
+    }
+  })
+
+  test("真实迁移:目标提交后源删除失败且源恢复失败(两边 IO 错误)→ 保留目标与 journal;IO 恢复后重试成功", async () => {
+    const source = fresh("io")
+    try {
+      const P = await seed(source)
+      const { MemoryStore } = await import("@/memory/store")
+      const restoreRm = failRemoveOf(topicFileOf(source))
+      const restoreWrite = failWritesAfter(path.join(memoryDir, source, ".tombstones.json"), 1)
+      let moved: Awaited<ReturnType<typeof MemoryStore.update>> | undefined
+      try {
+        moved = await MemoryStore.update({ scopeID: MemoryScopeID.make(source), topic: "deploy_flow" }, P.PERSONAL_SCOPE_ID, {
+          title: "全局规则",
+          content: "全局部署规则",
+          type: "project",
+        })
+      } finally {
+        restoreRm()
+        restoreWrite()
+      }
+      expect(moved).toEqual({ ok: false, reason: "move-failed" })
+      // 任一时刻至少一份可见:此时目标可见(源被埋葬、文件残留),journal 保留
+      expect(P.list(P.PERSONAL_SCOPE_ID).map((r) => r.content)).toEqual(["全局部署规则"])
+      expect(P.list(source)).toEqual([])
+      expect(journals(source)).toHaveLength(1)
+      // IO 恢复后的下一次任意操作完成收尾:源文件清理,目标保持,journal 移除
+      await P.applyActions(MemoryScopeID.make(source), [{ action: "create", type: "project", topic: "other", content: "x", summary: "s" }], Date.now())
+      expect(fs.existsSync(topicFileOf(source))).toBe(false)
+      expect(P.list(P.PERSONAL_SCOPE_ID).map((r) => r.content)).toEqual(["全局部署规则"])
+      expect(journals(source)).toEqual([])
+    } finally {
+      cleanup(source, personal)
+    }
+  })
+
+  test("迁移进行中与触发恢复的操作并发:结果一致,不出现重复或丢失", async () => {
+    const source = fresh("concurrent")
+    try {
+      const P = await seed(source)
+      const { MemoryStore } = await import("@/memory/store")
+      const move = MemoryStore.update({ scopeID: MemoryScopeID.make(source), topic: "deploy_flow" }, P.PERSONAL_SCOPE_ID, {
+        title: "全局规则",
+        content: "全局部署规则",
+        type: "project",
+      })
+      // 并发:源作用域的普通写入(会先尝试恢复遗留迁移)与用户对目标的删除
+      const writer = P.applyActions(MemoryScopeID.make(source), [{ action: "create", type: "project", topic: "other", content: "x", summary: "s" }], Date.now())
+      const deleter = MemoryStore.remove(P.PERSONAL_SCOPE_ID, "deploy_flow").catch(() => ({ applied: 0, rejections: [] }))
+      const [moved] = await Promise.all([move, writer, deleter])
+      await P.applyActions(MemoryScopeID.make(source), [{ action: "create", type: "project", topic: "final", content: "f", summary: "s" }], Date.now())
+      expect(journals(source)).toEqual([])
+      const visible = [...P.list(source).map((r) => r.topic), ...P.list(P.PERSONAL_SCOPE_ID).map((r) => r.topic)].filter((t) => t === "deploy_flow")
+      // 迁移成功则目标恰好一份;若用户的删除晚于迁移落地则为零份(用户的意图);绝不超过一份
+      expect(visible.length).toBeLessThanOrEqual(1)
+      if (moved.ok) expect(fs.existsSync(topicFileOf(source))).toBe(false)
+    } finally {
+      cleanup(source, personal)
+    }
+  })
+})
+
+describe("P0 Round3: 回滚失败时不得删除唯一有效的记忆副本", () => {
+  const fresh = (name: string) => MemoryScopeID.make(createHash("sha256").update(`r3b_${name}_${Date.now()}`).digest("hex").slice(0, 40))
+  const personal = "personal"
+  const cleanup = (...scopes: string[]) =>
+    scopes.forEach((scope) => fs.rmSync(path.join(memoryDir, scope), { recursive: true, force: true }))
+  const topicFileOf = (scope: string) => path.join(memoryDir, scope, "topics", "deploy_flow.md")
+  const journals = (scope: string) => {
+    const dir = path.join(memoryDir, scope, ".migrations")
+    return fs.existsSync(dir) ? fs.readdirSync(dir) : []
+  }
+  const input = { title: "迁移后的名称", content: "全局部署规则", type: "project" }
+  async function seeded(name: string) {
+    const { persist } = await import("@/memory/persist")
+    const { MemoryStore } = await import("@/memory/store")
+    const source = fresh(name)
+    await persist.applyActions(
+      MemoryScopeID.make(source),
+      [{ action: "create", type: "project", topic: "deploy_flow", content: "项目部署规则", summary: "s" }],
+      Date.now() - 5000,
+    )
+    const move = () =>
+      MemoryStore.update({ scopeID: MemoryScopeID.make(source), topic: "deploy_flow" }, persist.PERSONAL_SCOPE_ID, input)
+    const settle = () =>
+      persist.applyActions(MemoryScopeID.make(source), [{ action: "create", type: "project", topic: "other", content: "x", summary: "s" }], Date.now())
+    return { persist, source, move, settle }
+  }
+
+  test("源墓碑写入失败:源可见,目标副本撤销,不留下 journal", async () => {
+    const { persist, source, move, settle } = await seeded("bury_fail")
+    try {
+      const restore = failWritesUnder(path.join(memoryDir, source, ".tombstones.json"))
+      let moved
+      try {
+        moved = await move()
+      } finally {
+        restore()
+      }
+      expect(moved).toEqual({ ok: false, reason: "move-failed" })
+      expect(persist.list(source).map((r) => r.content)).toEqual(["项目部署规则"])
+      expect(fs.existsSync(topicFileOf(personal))).toBe(false)
+      expect(journals(source)).toEqual([])
+      await settle()
+      expect(persist.list(source).find((r) => r.topic === "deploy_flow")?.content).toBe("项目部署规则")
+    } finally {
+      cleanup(source, personal)
+    }
+  })
+
+  test("源文件删除失败且源墓碑撤销失败:不删除目标副本(唯一可见副本),journal 保留待恢复", async () => {
+    const { persist, source, move, settle } = await seeded("keep_target")
+    try {
+      const restoreRm = failRemoveOf(topicFileOf(source))
+      const restoreWrite = failWritesAfter(path.join(memoryDir, source, ".tombstones.json"), 1)
+      let moved
+      try {
+        moved = await move()
+      } finally {
+        restoreRm()
+        restoreWrite()
+      }
+      expect(moved).toEqual({ ok: false, reason: "move-failed" })
+      // 源不可见(埋葬后无法撤销);目标必须保留,否则两份同时不可见
+      expect(persist.list(source)).toEqual([])
+      expect(persist.list(persist.PERSONAL_SCOPE_ID).map((r) => r.content)).toEqual(["全局部署规则"])
+      expect(journals(source)).toHaveLength(1)
+      // IO 恢复后重试:恢复完成源文件清理,目标保持可见
+      await settle()
+      expect(persist.list(persist.PERSONAL_SCOPE_ID).map((r) => r.content)).toEqual(["全局部署规则"])
+      expect(fs.existsSync(topicFileOf(source))).toBe(false)
+      expect(journals(source)).toEqual([])
+    } finally {
+      cleanup(source, personal)
+    }
+  })
+
+  test("放弃迁移时目标副本删除失败:源可见、目标暂时重复可见(不丢失),journal 保留,恢复后回到单份", async () => {
+    const { persist, source, move, settle } = await seeded("target_rm_fail")
+    try {
+      const restoreWrite = failWritesUnder(path.join(memoryDir, source, ".tombstones.json"))
+      const restoreRm = failRemoveOf(topicFileOf(personal))
+      let moved
+      try {
+        moved = await move()
+      } finally {
+        restoreWrite()
+        restoreRm()
+      }
+      expect(moved).toEqual({ ok: false, reason: "move-failed" })
+      // 两份都可见(重复但不丢失),而不是两份都不可见
+      expect(persist.list(source).map((r) => r.content)).toEqual(["项目部署规则"])
+      expect(persist.list(persist.PERSONAL_SCOPE_ID).map((r) => r.content)).toEqual(["全局部署规则"])
+      expect(journals(source)).toHaveLength(1)
+      await settle()
+      expect(persist.list(source).map((r) => r.content)).toContain("项目部署规则")
+      expect(persist.list(persist.PERSONAL_SCOPE_ID)).toEqual([])
+      expect(journals(source)).toEqual([])
+    } finally {
+      cleanup(source, personal)
+    }
+  })
+})
+
+describe("P0 Round3: 文件系统异常不得被当作空列表", () => {
+  const fresh = (name: string) => MemoryScopeID.make(createHash("sha256").update(`r3c_${name}_${Date.now()}`).digest("hex").slice(0, 40))
+  const dirOf = (scope: string) => path.join(memoryDir, scope)
+  const topicsOf = (scope: string) => path.join(dirOf(scope), "topics")
+  const cleanup = (scope: string) => fs.rmSync(dirOf(scope), { recursive: true, force: true })
+  async function seeded(name: string) {
+    const { persist } = await import("@/memory/persist")
+    const scope = fresh(name)
+    await persist.applyActions(
+      scope,
+      [{ action: "create", type: "project", topic: "a", content: "A", summary: "s" }],
+      Date.now(),
+    )
+    return { persist, scope }
+  }
+
+  test("topics 目录不存在:视为空(合法的尚无记忆)", async () => {
+    const { persist, scope } = await seeded("missing")
+    try {
+      fs.rmSync(topicsOf(scope), { recursive: true, force: true })
+      expect(persist.list(scope)).toEqual([])
+      expect(await persist.applyActions(scope, [{ action: "create", type: "project", topic: "a", content: "A", summary: "s" }], Date.now())).toBe(1)
+      expect(persist.list(scope).map((r) => r.topic)).toEqual(["a"])
+    } finally {
+      cleanup(scope)
+    }
+  })
+
+  test("readdirSync 抛出 ENOENT(目录在枚举中途被移除):视为空", async () => {
+    const { persist, scope } = await seeded("enoent")
+    try {
+      const original = fs.readdirSync
+      ;(fs as Record<string, unknown>).readdirSync = (dir: unknown, ...rest: unknown[]) => {
+        if (String(dir) === topicsOf(scope)) {
+          fs.rmSync(topicsOf(scope), { recursive: true, force: true })
+          throw Object.assign(new Error("ENOENT"), { code: "ENOENT" })
+        }
+        return (original as (...args: unknown[]) => unknown)(dir, ...rest)
+      }
+      try {
+        expect(persist.list(scope)).toEqual([])
+      } finally {
+        ;(fs as Record<string, unknown>).readdirSync = original
+      }
+    } finally {
+      cleanup(scope)
+    }
+  })
+
+  test("readdirSync 抛出 EACCES:向上传播,不返回空列表", async () => {
+    const { persist, scope } = await seeded("eacces")
+    try {
+      const restore = failReaddirOf(topicsOf(scope), "EACCES")
+      try {
+        expect(() => persist.list(scope)).toThrow("EACCES") // 读接口不得伪装成"没有记忆"
+        await expect(persist.applyActions(scope, [{ action: "create", type: "project", topic: "b", content: "B", summary: "s" }], Date.now())).rejects.toThrow("EACCES")
+      } finally {
+        restore()
+      }
+      expect(persist.list(scope).map((r) => r.topic)).toEqual(["a"]) // 未被写入
+    } finally {
+      cleanup(scope)
+    }
+  })
+
+  test("readdirSync 抛出 EIO:向上传播;clear 必须失败且不修改任何文件", async () => {
+    const { persist, scope } = await seeded("eio")
+    try {
+      const before = fs.readFileSync(path.join(topicsOf(scope), "a.md"), "utf8")
+      const indexBefore = fs.readFileSync(path.join(dirOf(scope), "MEMORY.md"), "utf8")
+      const restore = failReaddirOf(topicsOf(scope), "EIO")
+      try {
+        expect(await persist.clear(scope)).toBe(false)
+        await expect(persist.applyActions(scope, [{ action: "delete", topic: "a" }], Date.now())).rejects.toThrow("EIO")
+      } finally {
+        restore()
+      }
+      // 失败后原始文件和索引不被错误修改
+      expect(fs.readFileSync(path.join(topicsOf(scope), "a.md"), "utf8")).toBe(before)
+      expect(fs.readFileSync(path.join(dirOf(scope), "MEMORY.md"), "utf8")).toBe(indexBefore)
+      expect(persist.list(scope).map((r) => r.topic)).toEqual(["a"])
+    } finally {
+      cleanup(scope)
+    }
+  })
+
+  test("topics 目录是符号链接:拒绝读取(抛错),不把链接目标当作记忆", async () => {
+    const { persist, scope } = await seeded("symlink")
+    try {
+      const real = path.join(memoryDir, `mem_r3c_real_${Date.now()}`)
+      fs.renameSync(topicsOf(scope), real)
+      fs.symlinkSync(real, topicsOf(scope))
+      expect(() => persist.list(scope)).toThrow()
+      await expect(persist.applyActions(scope, [{ action: "create", type: "project", topic: "b", content: "B", summary: "s" }], Date.now())).rejects.toThrow()
+      expect(fs.readdirSync(real).map((n) => n.replace(".md", ""))).toEqual(["a"]) // 链接目标未被改动
+      fs.rmSync(topicsOf(scope), { force: true })
+      fs.rmSync(real, { recursive: true, force: true })
+    } finally {
+      cleanup(scope)
+    }
+  })
+
+  test("磁盘读取失败(EIO)时 locked 记忆不能被覆盖", async () => {
+    const { persist, scope } = await seeded("locked")
+    try {
+      const { MemoryStore } = await import("@/memory/store")
+      const created = await MemoryStore.create(scope, { title: "受保护", content: "用户维护的内容", type: "project" })
+      expect(created.ok).toBe(true)
+      const file = path.join(topicsOf(scope), `${created.ok ? created.item.topic : "missing"}.md`)
+      const before = fs.readFileSync(file, "utf8")
+      const restore = failReadOf(file, "EIO")
+      try {
+        // AI 提取批次对该主题的更新:读取失败必须拒绝整批,而不是把该记忆当作不存在后覆盖
+        await expect(
+          persist.applyActionsDetailed(scope, [{ action: "update", type: "project", topic: created.ok ? created.item.topic : "x", content: "覆盖", summary: "s" }], Date.now()),
+        ).rejects.toThrow("EIO")
+      } finally {
+        restore()
+      }
+      expect(fs.readFileSync(file, "utf8")).toBe(before)
+      expect(persist.list(scope).find((r) => r.title === "受保护")?.content).toBe("用户维护的内容")
+    } finally {
+      cleanup(scope)
+    }
+  })
+
+  test("墓碑文件读取失败(EIO):拒绝写入,不清空既有墓碑", async () => {
+    const { persist, scope } = await seeded("tomb_io")
+    try {
+      await persist.applyActions(scope, [{ action: "delete", topic: "a" }], Date.now())
+      const tombFile = path.join(dirOf(scope), ".tombstones.json")
+      const before = fs.readFileSync(tombFile, "utf8")
+      const restore = failReadOf(tombFile, "EIO")
+      try {
+        await expect(persist.applyActions(scope, [{ action: "create", type: "project", topic: "b", content: "B", summary: "s" }], Date.now())).rejects.toThrow("EIO")
+        expect(await persist.clear(scope)).toBe(false)
+      } finally {
+        restore()
+      }
+      expect(fs.readFileSync(tombFile, "utf8")).toBe(before) // 既有墓碑未被空列表覆盖
+    } finally {
+      cleanup(scope)
+    }
+  })
+})
+
+describe("P0 Round3: MigrationJournal 的路径安全", () => {
+  const fresh = (name: string) => MemoryScopeID.make(createHash("sha256").update(`r3d_${name}_${Date.now()}`).digest("hex").slice(0, 40))
+  const ID = "33333333-3333-4333-8333-333333333333"
+  const fingerprint = "a".repeat(64)
+  async function seeded(name: string) {
+    const { persist } = await import("@/memory/persist")
+    const scope = fresh(name)
+    await persist.applyActions(scope, [{ action: "create", type: "project", topic: "a", content: "A", summary: "s" }], Date.now())
+    return { persist, scope }
+  }
+  const journalDir = (scope: string) => path.join(memoryDir, scope, ".migrations")
+  const plant = (scope: string, name: string, content: unknown) => {
+    fs.mkdirSync(journalDir(scope), { recursive: true })
+    fs.writeFileSync(path.join(journalDir(scope), name), typeof content === "string" ? content : JSON.stringify(content))
+  }
+  const valid = (scope: string, overrides: Record<string, unknown> = {}) => ({
+    id: ID,
+    from: scope,
+    to: "personal",
+    topic: "deploy_flow",
+    stage: "source-buried",
+    fingerprint,
+    targetRevision: 1,
+    sourceVersion: 1,
+    ...overrides,
+  })
+  const cleanup = (...scopes: string[]) => scopes.forEach((s) => fs.rmSync(path.join(memoryDir, s), { recursive: true, force: true }))
+
+  test("id 路径穿越 / 文件名与 id 不匹配:journal 被拒绝且文件不被删除", async () => {
+    const { persist, scope } = await seeded("id")
+    try {
+      plant(scope, `${ID}.json`, valid(scope, { id: `../../${ID}` }))
+      plant(scope, "not-a-uuid.json", valid(scope, { id: "not-a-uuid" }))
+      await persist.applyActions(scope, [{ action: "create", type: "project", topic: "other", content: "x", summary: "s" }], Date.now())
+      expect(fs.readdirSync(journalDir(scope)).sort()).toEqual([`${ID}.json`, "not-a-uuid.json"]) // 不合法的 journal 不被读取也不被删除
+      expect(persist.list(scope).map((r) => r.topic).sort()).toEqual(["a", "other"])
+    } finally {
+      cleanup(scope)
+    }
+  })
+
+  test("from/to 路径穿越与非法作用域 ID:拒绝", async () => {
+    const { persist, scope } = await seeded("scope")
+    try {
+      plant(scope, `${ID}.json`, valid(scope, { from: "../../etc" }))
+      plant(scope, "44444444-4444-4444-8444-444444444444.json", valid(scope, { id: "44444444-4444-4444-8444-444444444444", to: "../../../tmp" }))
+      plant(scope, "55555555-5555-4555-8555-555555555555.json", valid(scope, { id: "55555555-5555-4555-8555-555555555555", to: "not-a-scope" }))
+      // 均被拒绝:不会去锁住或触碰 memory root 之外的作用域
+      await persist.applyActions(scope, [{ action: "create", type: "project", topic: "other", content: "x", summary: "s" }], Date.now())
+      expect(fs.readdirSync(journalDir(scope))).toHaveLength(3)
+    } finally {
+      cleanup(scope)
+    }
+  })
+
+  test("非法 topic:拒绝", async () => {
+    const { persist, scope } = await seeded("topic")
+    try {
+      plant(scope, `${ID}.json`, valid(scope, { topic: "../../evil" }))
+      await persist.applyActions(scope, [{ action: "create", type: "project", topic: "other", content: "x", summary: "s" }], Date.now())
+      expect(fs.existsSync(journalDir(scope))).toBe(true)
+      expect(fs.readdirSync(journalDir(scope))).toEqual([`${ID}.json`])
+    } finally {
+      cleanup(scope)
+    }
+  })
+
+  test("journal 文件为符号链接 / 内容被篡改:跳过,不读取链接目标", async () => {
+    const { persist, scope } = await seeded("symlink")
+    const outside = path.join(memoryDir, `mem_r3d_outside_${Date.now()}.json`)
+    try {
+      fs.writeFileSync(outside, JSON.stringify(valid(scope)))
+      plant(scope, `${ID}.json`, valid(scope, { stage: "not-a-stage" })) // 篡改:非法阶段
+      fs.mkdirSync(journalDir(scope), { recursive: true })
+      fs.symlinkSync(outside, path.join(journalDir(scope), "66666666-6666-4666-8666-666666666666.json"))
+      await persist.applyActions(scope, [{ action: "create", type: "project", topic: "other", content: "x", summary: "s" }], Date.now())
+      expect(fs.existsSync(outside)).toBe(true) // 链接目标(memory root 内但 journal 目录外)未受影响
+      expect(JSON.parse(fs.readFileSync(outside, "utf8")).id).toBe(ID)
+    } finally {
+      fs.rmSync(outside, { force: true })
+      cleanup(scope)
+    }
+  })
+
+  test("删除 journal 不能影响 memory root 之外的文件", async () => {
+    const { persist, scope } = await seeded("outside")
+    const os = await import("node:os")
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "journal-outside-"))
+    const outside = path.join(outsideDir, `${ID}.json`)
+    try {
+      fs.writeFileSync(outside, JSON.stringify(valid(scope)))
+      // 在 journal 目录内放置指向外部文件的符号链接:恢复不会跟随,更不会删除外部文件
+      fs.mkdirSync(journalDir(scope), { recursive: true })
+      fs.symlinkSync(outside, path.join(journalDir(scope), `${ID}.json`))
+      await persist.applyActions(scope, [{ action: "create", type: "project", topic: "other", content: "x", summary: "s" }], Date.now())
+      expect(fs.existsSync(outside)).toBe(true)
+    } finally {
+      fs.rmSync(outsideDir, { recursive: true, force: true })
+      cleanup(scope)
+    }
+  })
+})
+
+describe("P2 Round3: epoch 严格单调递增", () => {
+  const fresh = (name: string) => MemoryScopeID.make(createHash("sha256").update(`r3e_${name}_${Date.now()}`).digest("hex").slice(0, 40))
+  const cleanup = (scope: string) => fs.rmSync(path.join(memoryDir, scope), { recursive: true, force: true })
+  const epochFile = (scope: string) => path.join(memoryDir, scope, ".epoch")
+
+  test("同一毫秒内连续清空:epoch 严格递增", async () => {
+    const { persist } = await import("@/memory/persist")
+    const scope = fresh("same_ms")
+    try {
+      const realNow = Date.now
+      Date.now = () => 1_700_000_000_000
+      try {
+        await persist.applyActions(scope, [{ action: "create", type: "project", topic: "a", content: "A", summary: "s" }], Date.now())
+        expect(await persist.clear(scope)).toBe(true)
+        const first = persist.readEpochForTest(scope)
+        await persist.applyActions(scope, [{ action: "create", type: "project", topic: "b", content: "B", summary: "s" }], Date.now())
+        expect(await persist.clear(scope)).toBe(true)
+        const second = persist.readEpochForTest(scope)
+        expect(second).toBeGreaterThan(first)
+      } finally {
+        Date.now = realNow
+      }
+    } finally {
+      cleanup(scope)
+    }
+  })
+
+  test("系统时间回退:epoch 不回退", async () => {
+    const { persist } = await import("@/memory/persist")
+    const scope = fresh("clock_back")
+    try {
+      await persist.applyActions(scope, [{ action: "create", type: "project", topic: "a", content: "A", summary: "s" }], Date.now())
+      const future = Date.now() + 100_000
+      fs.writeFileSync(epochFile(scope), String(future)) // 模拟系统时间回退:已有水位在未来
+      expect(await persist.clear(scope)).toBe(true)
+      expect(persist.readEpochForTest(scope)).toBeGreaterThanOrEqual(future + 1) // 严格大于旧值,不回退
+    } finally {
+      cleanup(scope)
+    }
+  })
+
+  test("epoch 文件不存在或损坏:按 0 处理,清空照常生效", async () => {
+    const { persist } = await import("@/memory/persist")
+    const scope = fresh("corrupt")
+    try {
+      expect(persist.readEpochForTest(scope)).toBe(0)
+      await persist.applyActions(scope, [{ action: "create", type: "project", topic: "a", content: "A", summary: "s" }], Date.now())
+      for (const corrupt of ["abc", "NaN", "Infinity", "-5", "1.5"]) {
+        fs.writeFileSync(epochFile(scope), corrupt)
+        expect(persist.readEpochForTest(scope)).toBe(0)
+      }
+      expect(await persist.clear(scope)).toBe(true)
+      expect(persist.readEpochForTest(scope)).toBeGreaterThan(0)
+    } finally {
+      cleanup(scope)
+    }
+  })
+
+  test("旧提取批次不能通过旧 epoch 校验", async () => {
+    const { persist } = await import("@/memory/persist")
+    const scope = fresh("stale")
+    try {
+      const snapshot = persist.readEpochForTest(scope)
+      expect(await persist.clear(scope)).toBe(true)
+      const stale = await persist.applyActionsDetailed(scope, [{ action: "create", type: "project", topic: "new_topic", content: "c", summary: "s" }], Date.now(), snapshot)
+      expect(stale.rejections[0]?.reason).toBe("scope-cleared")
+    } finally {
+      cleanup(scope)
+    }
+  })
+})
+
+describe("P2 Round3: clear 的 cursor 清理语义", () => {
+  const fresh = (name: string) => MemoryScopeID.make(createHash("sha256").update(`r3f_${name}_${Date.now()}`).digest("hex").slice(0, 40))
+  const dirOf = (scope: string) => path.join(memoryDir, scope)
+  const cleanup = (scope: string) => fs.rmSync(dirOf(scope), { recursive: true, force: true })
+  async function seeded(name: string) {
+    const { persist } = await import("@/memory/persist")
+    const scope = fresh(name)
+    await persist.applyActions(scope, [{ action: "create", type: "project", topic: "a", content: "A", summary: "s" }], Date.now())
+    persist.writeCursor(scope, "ses_1", "msg_1")
+    persist.writeCursor(scope, "ses_2", "msg_2")
+    return { persist, scope }
+  }
+
+  test("cursor 正常删除:clear 成功,cursor 目录移除", async () => {
+    const { persist, scope } = await seeded("ok")
+    try {
+      expect(persist.readCursor(scope, "ses_1")).toBe("msg_1")
+      expect(await persist.clear(scope)).toBe(true)
+      expect(persist.readCursor(scope, "ses_1")).toBeUndefined()
+      expect(fs.existsSync(path.join(dirOf(scope), ".cursors"))).toBe(false)
+    } finally {
+      cleanup(scope)
+    }
+  })
+
+  test("cursor 删除 EIO / EACCES:clear 返回 false,记忆文件已不可见但 cursor 残留;重试幂等完成", async () => {
+    for (const code of ["EIO", "EACCES"]) {
+      const { persist, scope } = await seeded(`rm_${code}`)
+      try {
+        const original = fs.rmSync
+        ;(fs as Record<string, unknown>).rmSync = (target: unknown, ...rest: unknown[]) => {
+          if (String(target) === path.join(dirOf(scope), ".cursors")) throw Object.assign(new Error(code), { code })
+          return (original as (...args: unknown[]) => void)(target, ...rest)
+        }
+        try {
+          expect(await persist.clear(scope)).toBe(false)
+        } finally {
+          ;(fs as Record<string, unknown>).rmSync = original
+        }
+        expect(persist.list(scope)).toEqual([])
+        expect(persist.readCursor(scope, "ses_1")).toBe("msg_1") // 残留 cursor 不会被静默当作成功
+        expect(await persist.clear(scope)).toBe(true)
+        expect(persist.readCursor(scope, "ses_1")).toBeUndefined()
+      } finally {
+        cleanup(scope)
+      }
+    }
+  })
+
+  test("清空后旧 cursor 不会导致旧记忆复活", async () => {
+    const { persist, scope } = await seeded("revive")
+    try {
+      persist.writeCursor(scope, "ses_1", "msg_1")
+      expect(await persist.clear(scope)).toBe(true)
+      // 旧批次(版本早于清空)对旧主题的重建被墓碑挡住
+      const late = await persist.applyActionsDetailed(scope, [{ action: "create", type: "project", topic: "a", content: "复活", summary: "s" }], Date.now() - 1000)
+      expect(late.rejections[0]?.reason).toBe("tombstone")
+      expect(persist.list(scope)).toEqual([])
+    } finally {
+      cleanup(scope)
+    }
+  })
+})
+
+describe("P1 Round3: 关联会话查找只把 NotFoundError 映射为 session-not-found", () => {
+  async function deps() {
+    const { Cause, Effect, Exit } = await import("effect")
+    const { HTTPException } = await import("hono/http-exception")
+    const { NotFoundError } = await import("@/storage/storage")
+    const { memoryLinkedTitle } = await import("@/server/routes/instance/memory")
+    return { Cause, Effect, Exit, HTTPException, NotFoundError, memoryLinkedTitle }
+  }
+  // 失败值:Exit 失败时取出原始错误(Cause.squash 对单个失败返回该错误本身)
+  const failureOf = (eff: typeof import("effect"), exit: unknown) =>
+    eff.Exit.isFailure(exit as never) ? eff.Cause.squash((exit as { cause: never }).cause) : undefined
+
+  test("会话不存在(NotFoundError):400 + reason session-not-found", async () => {
+    const { Cause, Effect, Exit, HTTPException, NotFoundError, memoryLinkedTitle } = await deps()
+    const exit = await Effect.runPromise(Effect.exit(memoryLinkedTitle("ses_missing", { get: () => Effect.fail(new NotFoundError({ message: "Session not found" })) } as never)))
+    const error = failureOf(await import("effect"), exit) as InstanceType<typeof HTTPException>
+    expect(error).toBeInstanceOf(HTTPException)
+    expect(error.status).toBe(400)
+    expect(await error.getResponse().json()).toEqual({ message: "Session not found: ses_missing", reason: "session-not-found" })
+  })
+
+  test("数据库异常 / 文件读取失败:原样传播为服务端错误,不伪装成 session-not-found", async () => {
+    const { Cause, Effect, Exit, HTTPException, memoryLinkedTitle } = await deps()
+    const dbError = new Error("database is locked")
+    const dbCause = failureOf(await import("effect"), await Effect.runPromise(Effect.exit(memoryLinkedTitle("ses_1", { get: () => Effect.fail(dbError) } as never))))
+    expect(dbCause).toBe(dbError)
+    expect(dbCause).not.toBeInstanceOf(HTTPException)
+    const ioError = Object.assign(new Error("EIO"), { code: "EIO" })
+    expect(failureOf(await import("effect"), await Effect.runPromise(Effect.exit(memoryLinkedTitle("ses_1", { get: () => Effect.fail(ioError) } as never))))).toBe(ioError)
+  })
+
+  test("正常会话:返回标题;未传会话 ID 时不查询", async () => {
+    const { Effect, Exit, memoryLinkedTitle } = await deps()
+    const ok = await Effect.runPromise(Effect.exit(memoryLinkedTitle("ses_1", { get: () => Effect.succeed({ title: "钱包管理" }) } as never)))
+    expect(Exit.isSuccess(ok as never) && (ok as { value: string }).value).toBe("钱包管理")
+    const skipped = await Effect.runPromise(Effect.exit(memoryLinkedTitle(undefined, { get: () => Effect.fail(new Error("must not be called")) } as never)))
+    expect(Exit.isSuccess(skipped as never)).toBe(true)
   })
 })

@@ -473,3 +473,116 @@ describe("错误原因码:两套 API 结构兼容,映射为本地化提示", () 
     expect(saveErrorKey(result.error)).toBeUndefined()
   })
 })
+
+describe("项目切换时的数据隔离:切换即清空,loadedDirectory 是数据归属凭证", () => {
+  const topics = (h: ReturnType<typeof harness>) => h.dialog.store.rows.map((item) => item.topic)
+
+  test("A 加载成功后切换到 B:B 加载期间不显示 A 的记忆,加载完成后只显示 B", async () => {
+    const h = harness("A")
+    const loadingA = h.dialog.refresh()
+    h.loadCalls[0].deferred.resolve([row("a1"), row("a2")])
+    await loadingA
+    expect(h.dialog.store.loadedDirectory).toBe("A")
+    expect(topics(h)).toEqual(["a1", "a2"])
+    h.switchTo("B")
+    const loadingB = h.dialog.refresh()
+    // 新请求一发出,旧数据立即清空(不等待 B 返回)
+    expect(topics(h)).toEqual([])
+    expect(h.dialog.store.loadedDirectory).toBe("")
+    expect(h.dialog.store.loading).toBe(true)
+    h.loadCalls[1].deferred.resolve([row("b1")])
+    await loadingB
+    expect(topics(h)).toEqual(["b1"])
+    expect(h.dialog.store.loadedDirectory).toBe("B")
+  })
+
+  test("B 加载失败(500):不显示 A 的记忆,上报错误,且不伪装成成功的空列表", async () => {
+    const h = harness("A")
+    const loadingA = h.dialog.refresh()
+    h.loadCalls[0].deferred.resolve([row("a1")])
+    await loadingA
+    h.switchTo("B")
+    const loadingB = h.dialog.refresh()
+    h.loadCalls[1].deferred.reject(new Error("HTTP 500"))
+    await loadingB
+    expect(topics(h)).toEqual([])
+    expect(h.dialog.store.loadedDirectory).toBe("") // 失败 ≠ 该目录的空列表
+    expect(h.dialog.store.loading).toBe(false)
+    expect(h.errors).toEqual(["HTTP 500"])
+  })
+
+  test("B 真实返回空列表才算加载成功;失败后网络恢复可以重试", async () => {
+    const h = harness("A")
+    const loadingA = h.dialog.refresh()
+    h.loadCalls[0].deferred.resolve([row("a1")])
+    await loadingA
+    h.switchTo("B")
+    const failed = h.dialog.refresh()
+    h.loadCalls[1].deferred.reject(new Error("offline"))
+    await failed
+    const retry = h.dialog.refresh()
+    expect(h.loadCalls[2]?.directory).toBe("B")
+    h.loadCalls[2].deferred.resolve([])
+    await retry
+    expect(topics(h)).toEqual([])
+    expect(h.dialog.store.loadedDirectory).toBe("B")
+    expect(h.errors).toEqual(["offline"])
+  })
+
+  test("A 的迟到响应不能覆盖 B", async () => {
+    const h = harness("A")
+    const loadingA = h.dialog.refresh()
+    h.switchTo("B")
+    const loadingB = h.dialog.refresh()
+    h.loadCalls[1].deferred.resolve([row("b1")])
+    await loadingB
+    h.loadCalls[0].deferred.resolve([row("a_late")])
+    await loadingA
+    expect(topics(h)).toEqual(["b1"])
+    expect(h.dialog.store.loadedDirectory).toBe("B")
+  })
+
+  test("A → B → C 快速切换,只展示 C 的记忆", async () => {
+    const h = harness("A")
+    const a = h.dialog.refresh()
+    h.switchTo("B")
+    const b = h.dialog.refresh()
+    h.switchTo("C")
+    const c = h.dialog.refresh()
+    h.loadCalls[2].deferred.resolve([row("c1")])
+    await c
+    h.loadCalls[1].deferred.resolve([row("b1")])
+    await b
+    h.loadCalls[0].deferred.resolve([row("a1")])
+    await a
+    expect(topics(h)).toEqual(["c1"])
+    expect(h.dialog.store.loadedDirectory).toBe("C")
+  })
+
+  test("directory 变为空时立即清理旧列表并结束加载态", async () => {
+    const h = harness("A")
+    const loadingA = h.dialog.refresh()
+    h.loadCalls[0].deferred.resolve([row("a1")])
+    await loadingA
+    h.switchTo("")
+    await h.dialog.refresh()
+    expect(topics(h)).toEqual([])
+    expect(h.dialog.store.loadedDirectory).toBe("")
+    expect(h.dialog.store.loading).toBe(false)
+  })
+
+  test("弹窗关闭期间切换项目,重新打开(再次加载)时不恢复旧项目数据", async () => {
+    const h = harness("A")
+    const loadingA = h.dialog.refresh()
+    h.loadCalls[0].deferred.resolve([row("a1")])
+    await loadingA
+    // 弹窗已关闭:目录变化但未触发加载
+    h.switchTo("B")
+    // 重新打开:加载开始即清空旧数据,只展示 B
+    const reopened = h.dialog.refresh()
+    expect(topics(h)).toEqual([])
+    h.loadCalls[1].deferred.resolve([row("b1")])
+    await reopened
+    expect(topics(h)).toEqual(["b1"])
+  })
+})

@@ -9,6 +9,7 @@ import { MemoryStore } from "@/memory/store"
 import { Vcs } from "@/project/vcs"
 import { Skill } from "@/skill"
 import { Session } from "@/session/session"
+import { NotFoundError } from "@/storage/storage"
 import { Effect } from "effect"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../api"
@@ -124,10 +125,13 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
     })
 
     // 关联对话的标题快照由服务端解析(不信任客户端传入);会话不存在则 400
+    // 只有明确的 NotFoundError 才视为"会话不存在";数据库/磁盘等服务异常原样传播,不得伪装
     const linkedTitle = (sessionID: string | undefined) =>
       Effect.gen(function* () {
         if (!sessionID) return ""
-        const info = yield* session.get(sessionID as never).pipe(Effect.catch(() => Effect.succeed(undefined)))
+        const info = yield* session
+          .get(sessionID as never)
+          .pipe(Effect.catchIf(NotFoundError.isInstance, () => Effect.succeed(undefined)))
         if (!info) return yield* new ApiMemoryBadRequestError({ message: `Session not found: ${sessionID}`, reason: "session-not-found" })
         return info.title ?? ""
       })

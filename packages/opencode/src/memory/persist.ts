@@ -328,8 +328,12 @@ function assertLockHeld() {
 async function withScopeLocks<T>(scopeIDs: MemoryScopeID[], fn: () => T): Promise<T> {
   const acquired: LockHandle[] = []
   // 预扫描(未持锁,只读):待恢复的迁移 journal 可能引用其他作用域,一并纳入加锁集合。
+  // 本作用域可能是迁移的源(journal 文件)或目标(引用文件),两个方向都要发现;
   // 必须在获取任何锁之前决定完整集合——持锁后再追加获取会与其他操作的顺序形成死锁
-  const pending = scopeIDs.flatMap((id) => listJournals(id)).flatMap((journal) => [journal.from, journal.to])
+  const pending = scopeIDs.flatMap((id) => [
+    ...listJournals(id).flatMap((journal) => [journal.from, journal.to]),
+    ...listJournalRefs(id),
+  ])
   const ordered = [...new Set([...scopeIDs, ...pending.map((id) => MemoryScopeID.make(id))])].sort()
   try {
     for (const id of ordered) {
@@ -390,48 +394,72 @@ function parseRow(raw: string, topic: string): MemoryRow | undefined {
   }
 }
 
-// topics 目录下全部 *.md 文件名(含被墓碑隐藏的文件与符号链接):clear 枚举用
+// 文件系统错误的语义区分:只有"确实不存在"(ENOENT)才视为空/缺失;
+// 权限、IO 等读取失败必须向上传播——把 EIO/EACCES 当成"没有数据"会让 locked 检查形同虚设,
+// 可能让后续写入覆盖已有记忆,或让清空误以为无需保护
+const isENOENT = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT"
+
+// topics 目录下全部 *.md 文件名(含被墓碑隐藏的文件与符号链接)。
+// 目录不存在 → 空数组;目录是符号链接/不是目录/读取失败 → 抛错(不可信,不得当作空列表)
 function listTopicFiles(scopeID: MemoryScopeID): string[] {
+  const dir = topicsDir(scopeID)
+  let stat: fs.Stats
   try {
-    if (!assertRealDir(topicsDir(scopeID))) return []
-    return fs.readdirSync(topicsDir(scopeID)).filter((name) => name.endsWith(".md"))
-  } catch {
-    return []
+    stat = fs.lstatSync(dir)
+  } catch (error) {
+    if (isENOENT(error)) return []
+    throw error
+  }
+  if (stat.isSymbolicLink()) throw new Error("memory topics dir escaped: symlink")
+  if (!stat.isDirectory()) throw new Error("memory topics dir is not a directory")
+  if (!assertRealDir(dir)) throw new Error("memory topics dir escaped: symlink in path")
+  try {
+    return fs.readdirSync(dir).filter((name) => name.endsWith(".md"))
+  } catch (error) {
+    if (isENOENT(error)) return [] // lstat 与 readdir 之间目录被移除:确实不存在
+    throw error
   }
 }
 
-// 读取单个 topic 的原始文件(不经墓碑过滤):迁移的物理归属校验使用。
-// readRows 会过滤墓碑,不能用它判断"文件是否本次迁移写入的";符号链接与
-// 父目录链符号链接一律拒绝(逃逸防护),文件缺失/格式非法返回 undefined
+// 读取单个 topic 的原始文件(不经墓碑过滤):迁移的归属校验与 clear 的版本读取使用。
+// readRows 会过滤墓碑,不能用它判断"文件是否本次迁移写入的"。文件不存在 → undefined;
+// 符号链接/非常规文件 → undefined(不可信,跳过);权限/IO 读取失败 → 向上传播
 export function readRawRow(scopeID: MemoryScopeID, topic: string): MemoryRow | undefined {
+  if (!TOPIC_RE.test(topic)) return undefined
   const file = topicFile(scopeID, topic)
-  if (!TOPIC_RE.test(topic) || !assertRealDir(file)) return undefined
+  let stat: fs.Stats
   try {
-    return parseRow(fs.readFileSync(file, "utf8"), topic)
-  } catch {
-    return undefined
+    stat = fs.lstatSync(file)
+  } catch (error) {
+    if (isENOENT(error)) return undefined
+    throw error
   }
+  if (stat.isSymbolicLink() || !stat.isFile()) return undefined
+  if (!assertRealDir(file)) return undefined
+  let raw: string
+  try {
+    raw = fs.readFileSync(file, "utf8")
+  } catch (error) {
+    if (isENOENT(error)) return undefined // readdir 与读取之间被删除:视为不存在
+    throw error
+  }
+  return parseRow(raw, topic)
 }
 
+// 作用域内全部有效(未被墓碑)记忆。文件枚举/读取失败一律抛出:
+// 调用方(提取写入、迁移、清空)据此拒绝本次操作,而不是基于残缺视图覆盖已有记忆
 function readRows(scopeID: MemoryScopeID): MemoryRow[] {
-  // 父目录链符号链接检查(scope 根 / topics):任一级为 symlink 拒读(路径逃逸)
   const names = listTopicFiles(scopeID)
   if (names.length === 0) return []
   // 墓碑视图:墓碑写入成功但文件删除失败(部分故障)时,
   // 已墓碑的 topic 不得回流到 rows(不进索引/摘要/注入)——防止已删除记忆复活
   const tombstones = readTombstones(scopeID)
-  const dir = topicsDir(scopeID)
   return names.flatMap((name) => {
     const topic = name.slice(0, -3)
+    if (tombstones[topic] !== undefined) return [] // 已墓碑:不复活
     // 符号链接逃逸防护:readFileSync 会跟随 topics/ 内的 symlink 读到目录外
     // (用户手动放置/攻击产物),一律跳过;写入侧 writeFileAtomic 的 rename
     // 只替换链接本身不跟随,无逃逸
-    if (tombstones[topic] !== undefined) return [] // 已墓碑:不复活
-    try {
-      if (fs.lstatSync(path.join(dir, name)).isSymbolicLink()) return []
-    } catch {
-      return []
-    }
     const row = readRawRow(scopeID, topic)
     return row ? [row] : []
   })
@@ -487,18 +515,26 @@ function regenerateIndex(scopeID: MemoryScopeID) {
 // 阻止在途任务创建清除前尚不存在的 topic。
 const epochFile = (scopeID: MemoryScopeID) => path.join(projectDir(scopeID), ".epoch")
 
+// epoch 读取:不存在 → 0;符号链接/非法值(NaN、Infinity、负数、非整数)→ 0(兼容历史数据);
+// 权限/IO 读取失败 → 抛错(不得把读不到当成 0,否则会放过本应失效的在途批次)
 function readEpoch(scopeID: MemoryScopeID): number {
+  const file = epochFile(scopeID)
+  let raw: string
   try {
-    const f = epochFile(scopeID)
-    if (fs.lstatSync(f).isSymbolicLink()) return 0 // 逃逸防护:拒绝跟随
-    return Number(fs.readFileSync(f, "utf8")) || 0
-  } catch {
-    return 0
+    if (fs.lstatSync(file).isSymbolicLink()) return 0 // 逃逸防护:拒绝跟随
+    raw = fs.readFileSync(file, "utf8")
+  } catch (error) {
+    if (isENOENT(error)) return 0
+    throw error
   }
+  const value = Number(raw.trim())
+  return Number.isSafeInteger(value) && value > 0 ? value : 0
 }
 
+// 递增失效水位:严格单调递增——同一毫秒内连续清空、系统时间回退都不会产生相同或更小的值,
+// 保证清空前快照的批次一定被判定失效。锁内调用
 function bumpEpoch(scopeID: MemoryScopeID) {
-  writeFileAtomic(epochFile(scopeID), String(Date.now()))
+  writeFileAtomic(epochFile(scopeID), String(Math.max(Date.now(), readEpoch(scopeID) + 1)))
 }
 
 // 当前 scope 失效水位(提取层快照用;测试也用它构造在途批次)
@@ -575,35 +611,107 @@ export function ensureSince(scopeID: MemoryScopeID): Promise<SinceState> {
 }
 
 // 墓碑:记录已删除/已合并走的 topic 及删除时刻版本,迟到的旧批次 create/update
-// 版本不高于墓碑即拒绝,防止已删除记忆复活。超过 TTL 的墓碑过期清理。
+// 墓碑文件格式(向后兼容):{ [topic]: 版本毫秒, ..., "$revisions": { [topic]: 产生该墓碑的变更序号 } }。
+// "$revisions" 为保留键,topic 命名不允许以 $ 开头,不会冲突;旧文件没有该键 → revision 视为 0
+// (早于任何迁移),读取保持兼容。
+// 墓碑 revision 用于迁移恢复:revision 晚于迁移提交序号的目标墓碑,说明用户在迁移之后
+// 删除了目标记忆,恢复时绝不能清除它
 type Tombstones = Record<string, number>
+type Revisions = Record<string, number>
+type TombstoneFile = { versions: Tombstones; revisions: Revisions }
+const REVISIONS_KEY = "$revisions"
 const TOMBSTONE_TTL_MS = 7 * 24 * 60 * 60 * 1000
 
-function readTombstones(scopeID: MemoryScopeID): Tombstones {
+// 读取墓碑文件:不存在 → 空;符号链接 → 空(逃逸防护:拒绝跟随);内容损坏 → 空(无法恢复,记日志);
+// 权限/IO 读取失败 → 抛错(不得把读不到当成"没有墓碑"再去覆盖写入)
+function readTombstoneFile(scopeID: MemoryScopeID): TombstoneFile {
+  const file = tombstoneFile(scopeID)
+  let raw: string
   try {
-    const file = tombstoneFile(scopeID)
-    if (!fs.existsSync(file)) return {}
-    if (fs.lstatSync(file).isSymbolicLink()) return {} // 逃逸防护:拒绝跟随
-    const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf8"))
-    if (!parsed || typeof parsed !== "object") return {}
-    const out: Tombstones = {}
-    for (const [topic, version] of Object.entries(parsed as Record<string, unknown>)) {
-      if (typeof version === "number" && Number.isFinite(version) && version > 0) out[topic] = version
-    }
-    return out
-  } catch {
-    return {}
+    if (!fs.existsSync(file)) return { versions: {}, revisions: {} }
+    if (fs.lstatSync(file).isSymbolicLink()) return { versions: {}, revisions: {} }
+    raw = fs.readFileSync(file, "utf8")
+  } catch (error) {
+    if (isENOENT(error)) return { versions: {}, revisions: {} }
+    throw error
   }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    log.warn("memory tombstones file corrupt, treating as empty", { scopeID })
+    return { versions: {}, revisions: {} }
+  }
+  if (!parsed || typeof parsed !== "object") return { versions: {}, revisions: {} }
+  const entries = parsed as Record<string, unknown>
+  const versions: Tombstones = {}
+  for (const [topic, version] of Object.entries(entries)) {
+    if (topic === REVISIONS_KEY || !TOPIC_RE.test(topic)) continue
+    if (typeof version === "number" && Number.isFinite(version) && version > 0) versions[topic] = version
+  }
+  const revisions: Revisions = {}
+  const rawRevisions = entries[REVISIONS_KEY]
+  if (rawRevisions && typeof rawRevisions === "object") {
+    for (const [topic, revision] of Object.entries(rawRevisions as Record<string, unknown>)) {
+      if (TOPIC_RE.test(topic) && typeof revision === "number" && Number.isSafeInteger(revision) && revision > 0) {
+        revisions[topic] = revision
+      }
+    }
+  }
+  return { versions, revisions }
 }
 
-function writeTombstones(scopeID: MemoryScopeID, tombstones: Tombstones) {
+function readTombstones(scopeID: MemoryScopeID): Tombstones {
+  return readTombstoneFile(scopeID).versions
+}
+
+// 作用域变更序号:锁内严格单调递增(写入失败即抛错,调用方不得继续本次变更)
+const revisionFile = (scopeID: MemoryScopeID) => path.join(projectDir(scopeID), ".revision")
+
+function readRevision(scopeID: MemoryScopeID): number {
+  let raw: string
+  try {
+    if (fs.lstatSync(revisionFile(scopeID)).isSymbolicLink()) return 0
+    raw = fs.readFileSync(revisionFile(scopeID), "utf8")
+  } catch (error) {
+    if (isENOENT(error)) return 0
+    throw error
+  }
+  const value = Number(raw.trim())
+  return Number.isSafeInteger(value) && value >= 0 ? value : 0
+}
+
+function nextRevision(scopeID: MemoryScopeID) {
+  const revision = readRevision(scopeID) + 1
+  writeFileAtomic(revisionFile(scopeID), String(revision))
+  return revision
+}
+
+// 写墓碑:snapshot 为本次变更开始时读到的 { versions, revisions }。相对快照新增或版本变化的墓碑
+// 分配同一个新的变更序号(revisions 就地更新,同一批次内的多次写入不会重复分配);
+// 未变化的墓碑保留原序号。超过 TTL 的墓碑过期清理(序号随之清理)
+function writeTombstones(scopeID: MemoryScopeID, tombstones: Tombstones, snapshot: TombstoneFile) {
   const cutoff = Date.now() - TOMBSTONE_TTL_MS
-  const kept = Object.fromEntries(Object.entries(tombstones).filter(([, version]) => version >= cutoff))
-  writeFileAtomic(tombstoneFile(scopeID), JSON.stringify(kept))
+  const kept: Tombstones = {}
+  const revisions: Revisions = {}
+  let allocated: number | undefined
+  for (const [topic, version] of Object.entries(tombstones)) {
+    if (version < cutoff) continue
+    kept[topic] = version
+    if (snapshot.versions[topic] !== version || snapshot.revisions[topic] === undefined) {
+      allocated ??= nextRevision(scopeID)
+      snapshot.revisions[topic] = allocated
+    }
+    if (snapshot.revisions[topic] !== undefined) revisions[topic] = snapshot.revisions[topic]
+  }
+  const content =
+    Object.keys(revisions).length > 0 ? { ...kept, [REVISIONS_KEY]: revisions } : kept
+  writeFileAtomic(tombstoneFile(scopeID), JSON.stringify(content))
 }
 
 // 写墓碑:版本取 max(被删条目版本, now)——删除动作发生在"现在",
 // 早于删除启动、但晚于原记忆版本的迟到批次同样被挡在墓碑之外,不得复活。
+// (变更序号由 writeTombstones 按快照统一分配)
 function bury(tombstones: Tombstones, topic: string, rowVersion: number) {
   tombstones[topic] = Math.max(rowVersion, Date.now())
 }
@@ -659,7 +767,8 @@ export async function applyActionsDetailed(
     }
     const rows = readRows(scopeID)
     const rowMap = new Map(rows.map((r) => [r.topic, r]))
-    const tombstones = readTombstones(scopeID)
+    const tombstoneSnapshot = readTombstoneFile(scopeID)
+    const tombstones = tombstoneSnapshot.versions
 
     actions.forEach((action, index) => {
       // merge 没有 topic 字段,提前处理;长度/敏感校验与 create/update 统一
@@ -740,7 +849,7 @@ export async function applyActionsDetailed(
         }
         // 先写墓碑再删文件:rm 失败时墓碑已挡住复活(delete 中途故障不回退数据)
         bury(tombstones, actionTopic, existing.version)
-        writeTombstones(scopeID, tombstones)
+        writeTombstones(scopeID, tombstones, tombstoneSnapshot)
         assertLockHeld()
         fs.rmSync(topicFile(scopeID, actionTopic))
         rowMap.delete(actionTopic)
@@ -811,7 +920,7 @@ export async function applyActionsDetailed(
       applied++
     })
 
-    writeTombstones(scopeID, tombstones)
+    writeTombstones(scopeID, tombstones, tombstoneSnapshot)
     regenerateIndex(scopeID)
     return { applied, rejections }
   })
@@ -819,11 +928,15 @@ export async function applyActionsDetailed(
 
 // ---------------------------------------------------------------------------
 // 跨作用域迁移(手动编辑切换作用范围):带 journal 的可恢复事务,不改变 AI create/update 语义。
-// - 双作用域锁内完成,目标记忆先变为可见(写文件 → 清目标旧墓碑 → 验证可读),
-//   然后才埋葬并删除源;目标已有未被墓碑的有效记录 → topic-conflict,不覆盖
-// - 任一步失败:撤销目标副本(仅限仍为本次写入的内容),源保持可见
-// - 进程在任意位置崩溃:journal 记录阶段,后续任意持锁操作(含单作用域操作)恢复——
-//   源未埋葬时放弃或完成迁移,源已埋葬时只收尾;任何场景至少保留一份可见记忆
+// 阶段(journal.stage):
+//   prepared       journal 已落盘;目标文件可能已写入但仍被目标旧墓碑隐藏;源可见
+//   target-written 目标已提交(旧墓碑清除并验证可见);源可见、尚未埋葬
+//   source-buried  源已埋葬(不可见);源文件可能尚未删除;目标可见
+//   aborting       迁移放弃中:源可见,等待撤销本次写入的目标副本
+// 不变量:
+// - 目标先于源变为不可见;任何失败/崩溃后至少一份记忆可见
+// - 迁移之后用户对目标的删除以墓碑 revision(> journal.targetRevision)识别,恢复时绝不清除
+// - 恢复幂等:同一 journal 重复处理不会覆盖、删除或复活记忆
 // ---------------------------------------------------------------------------
 
 export type MoveResult =
@@ -843,25 +956,105 @@ function pathPresent(file: string) {
   }
 }
 
-// 迁移 journal:记录一次迁移的阶段,进程在任意位置崩溃后由后续持锁操作恢复(幂等)。
-// 存放于源作用域目录下,恢复需要同时持有源与目标作用域的锁(withScopeLocks 预扫描
-// 会把 journal 引用的作用域一并纳入加锁集合,避免持锁后再升级造成死锁)
-type MigrationStage = "prepared" | "source-buried"
+type MigrationStage = "prepared" | "target-written" | "source-buried" | "aborting"
 type MigrationJournal = {
   id: string
   from: string
   to: string
   topic: string
   stage: MigrationStage
-  // 目标行的内容指纹:恢复时判定目标文件是否仍为本次迁移写入(readRawRow 物理读取)
+  // 目标行的内容指纹:判定目标文件是否仍为本次迁移写入(readRawRow 物理读取)
   fingerprint: string
-  // 迁移开始时目标作用域该 topic 的旧墓碑版本(放弃迁移时还原;无则不记录)
+  // 本迁移在目标作用域的提交序号(prepared 时分配):目标墓碑的 revision 大于它即为"迁移之后的删除"
+  targetRevision: number
+  // 迁移开始时目标作用域该 topic 的旧墓碑(放弃迁移时还原;无则不记录)
   targetTombstone?: number
+  targetTombstoneRevision?: number
   sourceVersion: number
 }
 
+// journal 内容属于持久化数据,不可信:所有用于拼接路径的字段都按真实格式校验
+const JOURNAL_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const FINGERPRINT_RE = /^[0-9a-f]{64}$/
+const MIGRATION_STAGES: readonly MigrationStage[] = ["prepared", "target-written", "source-buried", "aborting"]
+// 作用域 ID 的真实格式:个人作用域固定为 personal;项目作用域为目录哈希(40 位小写十六进制)
+const isScopeID = (id: unknown): id is string =>
+  id === PERSONAL_SCOPE_ID || (typeof id === "string" && /^[0-9a-f]{40}$/.test(id))
+const positive = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value > 0
+
 const migrationsDir = (scopeID: MemoryScopeID) => path.join(projectDir(scopeID), ".migrations")
-const journalFile = (scopeID: MemoryScopeID, id: string) => path.join(migrationsDir(scopeID), `${id}.json`)
+const journalPath = (scopeID: MemoryScopeID, id: string) => path.join(migrationsDir(scopeID), `${id}.json`)
+// 目标作用域侧的引用文件(内容为源作用域 ID):让只操作目标作用域的请求也能发现并锁住源作用域的迁移
+const journalRefPath = (scopeID: MemoryScopeID, id: string) => path.join(migrationsDir(scopeID), `${id}.ref`)
+
+// 校验 journal 字段(id 为 UUID、作用域与 topic 符合真实格式、阶段/指纹/序号合法)。
+// name 为文件名:id 必须与其一致,杜绝用 journal 内容拼出其他路径
+function validateJournal(journal: Partial<MigrationJournal>, scopeID: MemoryScopeID, name: string): MigrationJournal | undefined {
+  const { id, from, to, topic, stage, fingerprint, targetRevision, sourceVersion, targetTombstone, targetTombstoneRevision } = journal
+  if (!JOURNAL_ID_RE.test(id ?? "") || name !== `${id}.json`) return undefined
+  if (from !== scopeID || !isScopeID(to) || to === scopeID || !TOPIC_RE.test(topic ?? "")) return undefined
+  if (!MIGRATION_STAGES.includes(stage as MigrationStage) || !FINGERPRINT_RE.test(fingerprint ?? "")) return undefined
+  if (!positive(targetRevision) || !Number.isSafeInteger(targetRevision) || !positive(sourceVersion)) return undefined
+  if (targetTombstone !== undefined && !positive(targetTombstone)) return undefined
+  if (targetTombstoneRevision !== undefined && !(Number.isSafeInteger(targetTombstoneRevision) && targetTombstoneRevision >= 0)) {
+    return undefined
+  }
+  return journal as MigrationJournal
+}
+
+// journal 目录下的文件读取前置检查:路径必须位于本作用域的 journal 目录内,文件为普通文件
+// (lstat:拒绝符号链接),且目录链不含符号链接;不符合返回 undefined(跳过,不读取)
+function regularFileIn(file: string, dir: string) {
+  if (path.resolve(file) !== path.join(path.resolve(dir), path.basename(file))) return undefined
+  if (!assertRealDir(file)) return undefined
+  try {
+    return fs.lstatSync(file).isFile() ? file : undefined
+  } catch (error) {
+    if (isENOENT(error)) return undefined
+    throw error
+  }
+}
+
+function readJournalDir(scopeID: MemoryScopeID) {
+  const dir = migrationsDir(scopeID)
+  let names: string[]
+  try {
+    names = fs.readdirSync(dir)
+  } catch (error) {
+    if (isENOENT(error)) return { dir, names: [] as string[] }
+    throw error
+  }
+  if (!assertRealDir(dir)) throw new Error("memory journal dir escaped: symlink")
+  return { dir, names }
+}
+
+// 本作用域作为迁移源的全部待处理 journal(内容或文件名不合法的跳过并记日志,不删除)
+function listJournals(scopeID: MemoryScopeID): MigrationJournal[] {
+  const { dir, names } = readJournalDir(scopeID)
+  return names.flatMap((name) => {
+    if (!name.endsWith(".json") || !JOURNAL_ID_RE.test(name.slice(0, -5))) return []
+    const file = regularFileIn(path.join(dir, name), dir)
+    if (!file) return []
+    const journal = validateJournal(JSON.parse(fs.readFileSync(file, "utf8")), scopeID, name)
+    if (!journal) {
+      log.warn("memory migration journal rejected", { scopeID, name })
+      return []
+    }
+    return [journal]
+  })
+}
+
+// 本作用域作为迁移目标时引用的源作用域(引用文件内容必须是一个合法的作用域 ID)
+function listJournalRefs(scopeID: MemoryScopeID): MemoryScopeID[] {
+  const { dir, names } = readJournalDir(scopeID)
+  return names.flatMap((name) => {
+    if (!name.endsWith(".ref") || !JOURNAL_ID_RE.test(name.slice(0, -4))) return []
+    const file = regularFileIn(path.join(dir, name), dir)
+    if (!file) return []
+    const source = fs.readFileSync(file, "utf8").trim()
+    return isScopeID(source) && source !== scopeID ? [MemoryScopeID.make(source)] : []
+  })
+}
 
 // 行内容指纹:version 与全部字段,任何一处被改动都会失配
 const rowFingerprint = (row: MemoryRow) =>
@@ -884,107 +1077,164 @@ const rowFingerprint = (row: MemoryRow) =>
 export const rowFingerprintForTest = rowFingerprint
 
 function writeJournal(journal: MigrationJournal) {
-  fs.mkdirSync(migrationsDir(MemoryScopeID.make(journal.from)), { recursive: true })
-  writeFileAtomic(journalFile(MemoryScopeID.make(journal.from), journal.id), JSON.stringify(journal))
-}
-
-function removeJournal(journal: MigrationJournal) {
-  try {
-    fs.rmSync(journalFile(MemoryScopeID.make(journal.from), journal.id), { force: true })
-  } catch {}
-}
-
-function listJournals(scopeID: MemoryScopeID): MigrationJournal[] {
-  const dir = migrationsDir(scopeID)
-  let names: string[]
-  try {
-    names = fs.readdirSync(dir)
-  } catch {
-    return []
+  if (!validateJournal(journal, MemoryScopeID.make(journal.from), `${journal.id}.json`)) {
+    throw new Error("memory migration journal invalid")
   }
-  return names.flatMap((name) => {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8")) as MigrationJournal
-      if (!parsed.id || !parsed.from || !parsed.to || !parsed.topic || !parsed.fingerprint) return []
-      if (!["prepared", "source-buried"].includes(parsed.stage)) return []
-      if (parsed.from !== scopeID || !TOPIC_RE.test(parsed.topic)) return []
-      return [parsed]
-    } catch {
-      return []
-    }
-  })
-}
-
-// 目标文件是否仍为本次迁移写入的内容(物理读取,不受墓碑过滤影响)
-const targetIsOurs = (journal: MigrationJournal) => {
-  const raw = readRawRow(MemoryScopeID.make(journal.to), journal.topic)
-  return !!raw && rowFingerprint(raw) === journal.fingerprint
-}
-
-// 撤销目标副本:仅当目标文件仍为本次写入时删除;若迁移清理过目标旧墓碑且目标文件已不存在,
-// 还原旧墓碑以回到迁移前的状态。不触碰任何不属于本次迁移的目标内容
-function discardTarget(journal: MigrationJournal) {
+  const from = MemoryScopeID.make(journal.from)
   const to = MemoryScopeID.make(journal.to)
-  try {
-    if (targetIsOurs(journal)) fs.rmSync(topicFile(to, journal.topic), { force: true })
-    if (journal.targetTombstone !== undefined && !pathPresent(topicFile(to, journal.topic))) {
-      const tombstones = readTombstones(to)
-      if (tombstones[journal.topic] === undefined) {
-        tombstones[journal.topic] = journal.targetTombstone
-        writeTombstones(to, tombstones)
-      }
+  fs.mkdirSync(migrationsDir(from), { recursive: true })
+  fs.mkdirSync(migrationsDir(to), { recursive: true })
+  // 先写目标侧引用再写 journal:崩溃在两者之间只会留下无害的悬空引用,不会留下发现不了的 journal
+  writeFileAtomic(journalRefPath(to, journal.id), journal.from)
+  writeFileAtomic(journalPath(from, journal.id), JSON.stringify(journal))
+}
+
+// 删除 journal:路径由重新校验过的字段重建(不信任内容中的 id 直接拼路径),
+// 先删 journal 再删引用(中途崩溃只会留下无害的悬空引用)
+function removeJournal(journal: MigrationJournal) {
+  const valid = validateJournal(journal, MemoryScopeID.make(journal.from), `${journal.id}.json`)
+  if (!valid) {
+    log.warn("memory migration journal removal skipped: invalid journal", { topic: journal.topic })
+    return
+  }
+  const from = MemoryScopeID.make(valid.from)
+  const to = MemoryScopeID.make(valid.to)
+  for (const file of [journalPath(from, valid.id), journalRefPath(to, valid.id)]) {
+    try {
+      fs.rmSync(file, { force: true })
+    } catch (error) {
+      log.warn("memory migration journal file not removed", { file, error: String(error) })
     }
+  }
+}
+
+// 目标作用域当前状态(物理文件 + 墓碑 + revision,均为持锁读取)
+type TargetState =
+  | "hidden-by-old-tombstone" // 迁移前的旧墓碑仍在,目标(若已写入)不可见
+  | "ours-visible" // 本次迁移写入且可见
+  | "changed-by-user" // 可见但内容已被用户修改:仍是有效记忆
+  | "deleted-by-user" // 迁移之后产生的墓碑:用户删除了目标,绝不能清除
+  | "gone" // 无文件也无墓碑
+function inspectTarget(journal: MigrationJournal): TargetState {
+  const to = MemoryScopeID.make(journal.to)
+  const { versions, revisions } = readTombstoneFile(to)
+  const tombVersion = versions[journal.topic]
+  if (tombVersion !== undefined) {
+    return (revisions[journal.topic] ?? 0) > journal.targetRevision ? "deleted-by-user" : "hidden-by-old-tombstone"
+  }
+  const raw = readRawRow(to, journal.topic)
+  if (!raw) return "gone"
+  return rowFingerprint(raw) === journal.fingerprint ? "ours-visible" : "changed-by-user"
+}
+
+// 源作用域当前状态
+function inspectSource(journal: MigrationJournal) {
+  const from = MemoryScopeID.make(journal.from)
+  return {
+    row: readRawRow(from, journal.topic),
+    buried: readTombstones(from)[journal.topic] !== undefined,
+  }
+}
+
+// 目标副本仅在"仍为本次迁移写入的内容"时删除;不触碰用户修改过的目标
+function removeOwnTarget(journal: MigrationJournal) {
+  const to = MemoryScopeID.make(journal.to)
+  const raw = readRawRow(to, journal.topic)
+  if (raw && rowFingerprint(raw) === journal.fingerprint) fs.rmSync(topicFile(to, journal.topic), { force: true })
+}
+
+// 还原迁移开始时目标作用域的旧墓碑(仅当 journal 有记录且当前没有更新的墓碑)
+function restoreTargetTombstone(journal: MigrationJournal) {
+  if (journal.targetTombstone === undefined) return
+  const to = MemoryScopeID.make(journal.to)
+  const snapshot = readTombstoneFile(to)
+  if (snapshot.versions[journal.topic] !== undefined) return
+  snapshot.versions[journal.topic] = journal.targetTombstone
+  if (journal.targetTombstoneRevision !== undefined) snapshot.revisions[journal.topic] = journal.targetTombstoneRevision
+  writeTombstones(to, snapshot.versions, snapshot)
+}
+
+// 撤销目标已提交的迁移:删除本次写入的目标副本并还原旧墓碑(源此刻必须可见)。
+// 任一步失败返回 false,调用方保留 journal 等待恢复
+function discardCommittedTarget(journal: MigrationJournal): boolean {
+  try {
+    removeOwnTarget(journal)
+    restoreTargetTombstone(journal)
+    return true
   } catch (error) {
     log.warn("memory migration rollback incomplete", { topic: journal.topic, error: String(error) })
+    return false
   }
 }
 
-// 恢复/推进单个 journal(调用方已持有源与目标作用域的锁)。幂等,可重复执行:
-// - 目标仍是本次写入 → 完成迁移:确保目标可见 → 埋源 → 删源文件
-// - 目标已不存在/被改动且源尚未埋葬(prepared)→ 放弃迁移,源保持可见
-// - 目标已不存在但源已埋葬(source-buried,如用户随后清空了目标作用域)→ 只收尾(删残留源文件),
-//   不复活任何记忆
+// 恢复/推进单个 journal(调用方已持有源与目标作用域的锁)。幂等,可重复执行。
+// 读取失败(权限/IO)直接抛出:journal 保留,不做任何猜测性的改动
 function settleMigration(journal: MigrationJournal) {
   const from = MemoryScopeID.make(journal.from)
   const to = MemoryScopeID.make(journal.to)
-  if (!targetIsOurs(journal) && journal.stage === "prepared") {
-    discardTarget(journal)
+  const finish = () => {
     removeJournal(journal)
+    regenerateIndex(from)
     regenerateIndex(to)
-    return
   }
-  if (targetIsOurs(journal)) {
-    // 目标可见:解除目标旧墓碑
-    const target = readTombstones(to)
-    if (target[journal.topic] !== undefined) {
-      delete target[journal.topic]
-      writeTombstones(to, target)
+  if (journal.stage === "prepared") {
+    // 目标尚未提交:放弃迁移。源可见,只撤销本次写入的目标副本;若提交动作已部分完成
+    // (旧墓碑已清除),按 journal 还原旧墓碑;不触碰任何迁移之后产生的墓碑
+    if (inspectTarget(journal) === "deleted-by-user") return finish()
+    removeOwnTarget(journal)
+    restoreTargetTombstone(journal)
+    return finish()
+  }
+  if (journal.stage === "aborting") {
+    // 源可见是撤销目标副本的前提:源不可见时保留 journal,目标副本不动
+    const source = inspectSource(journal)
+    if (source.buried || !source.row) {
+      log.warn("memory migration abort deferred: source not visible", { topic: journal.topic })
+      return
     }
-    // 埋源(幂等):墓碑版本取 max(源版本, now)
-    const source = readRawRow(from, journal.topic)
-    const tombstones = readTombstones(from)
-    bury(tombstones, journal.topic, source?.version ?? journal.sourceVersion)
-    writeTombstones(from, tombstones)
-    if (journal.stage !== "source-buried") {
+    if (!discardCommittedTarget(journal)) return
+    return finish()
+  }
+  if (journal.stage === "target-written") {
+    const target = inspectTarget(journal)
+    // 目标已提交且仍有效(含被用户编辑)→ 推进到埋葬源
+    if (target === "ours-visible" || target === "changed-by-user") {
+      const snapshot = readTombstoneFile(from)
+      bury(snapshot.versions, journal.topic, inspectSource(journal).row?.version ?? journal.sourceVersion)
+      writeTombstones(from, snapshot.versions, snapshot)
       journal.stage = "source-buried"
       writeJournal(journal)
+    } else {
+      // 目标已消失或被用户在迁移之后删除,而源仍可见:放弃迁移,不触碰目标的删除墓碑
+      return finish()
     }
   }
-  // 删除源文件(幂等);失败则保留 journal,下次持锁操作继续收尾
+  // source-buried:迁移已提交。目标有效(含被用户编辑、被用户删除)→ 只完成源文件清理,
+  // 绝不清除用户的删除墓碑;目标凭空消失且无删除记录时,恢复源可见以免唯一副本丢失
+  const target = inspectTarget(journal)
+  const source = inspectSource(journal)
+  if (target === "gone") {
+    if (source.row && source.buried) {
+      const snapshot = readTombstoneFile(from)
+      delete snapshot.versions[journal.topic]
+      delete snapshot.revisions[journal.topic]
+      writeTombstones(from, snapshot.versions, snapshot)
+    }
+    return finish()
+  }
   try {
     fs.rmSync(topicFile(from, journal.topic), { force: true })
   } catch (error) {
+    // 源文件删除失败:保留 journal(目标可见,不丢失),下次持锁操作继续收尾
     log.warn("memory migration source cleanup failed", { topic: journal.topic, error: String(error) })
     regenerateIndex(from)
     regenerateIndex(to)
     return
   }
-  removeJournal(journal)
-  regenerateIndex(from)
-  regenerateIndex(to)
+  return finish()
 }
 
-// 恢复给定作用域目录下全部待处理的迁移 journal(须已持有其引用的全部作用域锁)
+// 恢复给定作用域相关的全部待处理迁移(须已持有其引用的全部作用域锁)
 function recoverMigrations(scopeIDs: MemoryScopeID[]) {
   for (const scopeID of scopeIDs) {
     for (const journal of listJournals(scopeID)) {
@@ -1003,13 +1253,13 @@ export async function move(
 ): Promise<MoveResult> {
   if (!TOPIC_RE.test(topic)) return { status: "rejected", reason: "invalid-topic" }
   return withScopeLocks([from, to], () => {
-    // 1. 源必须存在且可见(withScopeLocks 已先恢复遗留迁移)
+    // 1. 源必须存在且可见(withScopeLocks 已先恢复遗留迁移;读取失败则整个操作失败)
     const source = readRows(from).find((row) => row.topic === topic)
     if (!source) return { status: "not-found" }
     // 2. 目标的物理状态:文件 + 墓碑(均在持锁临界区内检查,无 TOCTOU 窗口)
     const targetFile = topicFile(to, topic)
-    const targetTombstones = readTombstones(to)
-    const targetBuried = targetTombstones[topic] !== undefined
+    const targetSnapshot = readTombstoneFile(to)
+    const targetBuried = targetSnapshot.versions[topic] !== undefined
     // 目标存在未被墓碑的有效记录(或无法解析的文件)→ 冲突:不覆盖、不改动
     if (pathPresent(targetFile) && !targetBuried) return { status: "topic-conflict" }
     // 3. 构造并校验目标行
@@ -1024,7 +1274,10 @@ export async function move(
       topic,
       stage: "prepared",
       fingerprint: rowFingerprint(row),
-      targetTombstone: targetBuried ? targetTombstones[topic] : undefined,
+      // 迁移在目标作用域的提交序号:之后产生的目标墓碑 revision 必然更大
+      targetRevision: nextRevision(to),
+      targetTombstone: targetBuried ? targetSnapshot.versions[topic] : undefined,
+      targetTombstoneRevision: targetBuried ? targetSnapshot.revisions[topic] : undefined,
       sourceVersion: source.version,
     }
     writeJournal(journal)
@@ -1037,51 +1290,81 @@ export async function move(
       removeJournal(journal)
       return { status: "move-failed" }
     }
-    // 5. 清除目标旧墓碑 → 目标变为可见。失败或验证不可读:撤销目标副本,源不变
+    // 5. 提交目标:清除旧墓碑 → 目标可见 → 验证可读。失败:撤销目标副本(源可见、不变)
     try {
       if (targetBuried) {
-        delete targetTombstones[topic]
-        writeTombstones(to, targetTombstones)
+        delete targetSnapshot.versions[topic]
+        delete targetSnapshot.revisions[topic]
+        writeTombstones(to, targetSnapshot.versions, targetSnapshot)
       }
       if (!readRows(to).some((candidate) => candidate.topic === topic && candidate.version === version)) {
-        throw new Error("memory migration: target not visible after write")
+        throw new Error("memory migration: target not visible after commit")
       }
     } catch (error) {
-      log.warn("memory migration target visibility failed", { topic, error: String(error) })
-      discardTarget(journal)
-      removeJournal(journal)
+      log.warn("memory migration target commit failed", { topic, error: String(error) })
+      try {
+        removeOwnTarget(journal)
+        restoreTargetTombstone(journal)
+        removeJournal(journal)
+      } catch (rollbackError) {
+        log.warn("memory migration rollback after commit failure deferred", { topic, error: String(rollbackError) })
+      }
       regenerateIndex(to)
       return { status: "move-failed" }
     }
-    // 6. 目标已可见,现在才能埋葬源。失败:撤销目标副本(恢复目标旧墓碑),源保持可见
-    const tombstones = readTombstones(from)
-    bury(tombstones, topic, source.version)
+    journal.stage = "target-written"
+    writeJournal(journal)
+    // 6. 目标已可见,现在才能埋葬源。失败:源仍可见 → 可以安全撤销目标副本
+    const sourceSnapshot = readTombstoneFile(from)
+    bury(sourceSnapshot.versions, topic, source.version)
     try {
-      writeTombstones(from, tombstones)
+      writeTombstones(from, sourceSnapshot.versions, sourceSnapshot)
     } catch (error) {
       log.warn("memory migration source bury failed", { topic, error: String(error) })
-      discardTarget(journal)
+      journal.stage = "aborting"
+      try {
+        writeJournal(journal)
+      } catch (journalError) {
+        log.warn("memory migration journal update failed", { topic, error: String(journalError) })
+      }
+      if (inspectSource(journal).buried || !discardCommittedTarget(journal)) {
+        // 源不可见或撤销失败:保留 journal 与目标副本,由恢复流程收尾
+        regenerateIndex(to)
+        return { status: "move-failed" }
+      }
       removeJournal(journal)
+      regenerateIndex(from)
       regenerateIndex(to)
       return { status: "move-failed" }
     }
     journal.stage = "source-buried"
     writeJournal(journal)
-    // 7. 删除源文件。失败:恢复源可见(撤销刚写的源墓碑)并撤销目标副本,回到迁移前状态;
-    //    恢复动作自身失败时两份都可见(重复但不丢失)
+    // 7. 删除源文件。失败:先恢复源可见,只有确认源可见后才撤销目标副本;
+    //    源无法恢复时保留目标副本与 journal(目标可见,不丢失)
     try {
       assertLockHeld()
       fs.rmSync(topicFile(from, topic))
     } catch (error) {
       log.warn("memory migration source delete failed", { topic, error: String(error) })
+      let sourceVisible = false
       try {
-        const restored = readTombstones(from)
-        delete restored[topic]
-        writeTombstones(from, restored)
+        const restored = readTombstoneFile(from)
+        delete restored.versions[topic]
+        delete restored.revisions[topic]
+        writeTombstones(from, restored.versions, restored)
+        sourceVisible = readRows(from).some((candidate) => candidate.topic === topic)
       } catch (restoreError) {
         log.warn("memory migration source restore failed", { topic, error: String(restoreError) })
       }
-      discardTarget(journal)
+      if (!sourceVisible) {
+        regenerateIndex(to)
+        return { status: "move-failed" }
+      }
+      if (!discardCommittedTarget(journal)) {
+        regenerateIndex(from)
+        regenerateIndex(to)
+        return { status: "move-failed" }
+      }
       removeJournal(journal)
       regenerateIndex(from)
       regenerateIndex(to)
@@ -1259,43 +1542,39 @@ export type MemoryListItem = {
   source_session_title?: string
 }
 
+// 列表视图:目录不存在 → 空;权限/IO 读取失败 → 向上传播(接口返回服务端错误),
+// 不得把"读不到"伪装成"没有记忆"。单文件 mtime 读取失败只影响排序字段,回退到版本号
 export function list(scopeID: MemoryScopeID): MemoryListItem[] {
-  try {
-    const dir = topicsDir(scopeID)
-    const mtime = (file: string) => {
-      try {
-        return Math.round(fs.statSync(file).mtimeMs)
-      } catch {
-        return undefined
-      }
+  const dir = topicsDir(scopeID)
+  const mtime = (file: string) => {
+    try {
+      return Math.round(fs.statSync(file).mtimeMs)
+    } catch {
+      return undefined
     }
-    return (
-      readRows(scopeID)
-        .map((row) => ({ row, time_updated: mtime(path.join(dir, `${row.topic}.md`)) ?? row.time_updated }))
-        // 同批次写入 mtime 相同:按版本/主题名决胜,保证输出顺序确定
-        .sort(
-          (a, b) =>
-            b.time_updated - a.time_updated || b.row.version - a.row.version || a.row.topic.localeCompare(b.row.topic),
-        )
-        .map(({ row, time_updated }) => ({
-          topic: row.topic,
-          type: row.type,
-          // 读取出口统一脱敏:历史文件/手编文件可能含未脱敏的文本,写侧校验管不到存量;
-          // 标识字段(topic/sessionId)不脱敏,保证跳转与关联
-          content: redactSecrets(row.content),
-          summary: redactSecrets(row.summary),
-          time_updated,
-          title: row.title ? redactSecrets(row.title) : row.title,
-          origin: row.origin,
-          locked: row.locked,
-          source: row.source ? redactSecrets(row.source) : row.source,
-          source_session_id: row.sessionId,
-          source_session_title: row.sessionTitle ? redactSecrets(row.sessionTitle) : row.sessionTitle,
-        }))
-    )
-  } catch {
-    return []
   }
+  return readRows(scopeID)
+    .map((row) => ({ row, time_updated: mtime(path.join(dir, `${row.topic}.md`)) ?? row.time_updated }))
+    // 同批次写入 mtime 相同:按版本/主题名决胜,保证输出顺序确定
+    .sort(
+      (a, b) =>
+        b.time_updated - a.time_updated || b.row.version - a.row.version || a.row.topic.localeCompare(b.row.topic),
+    )
+    .map(({ row, time_updated }) => ({
+      topic: row.topic,
+      type: row.type,
+      // 读取出口统一脱敏:历史文件/手编文件可能含未脱敏的文本,写侧校验管不到存量;
+      // 标识字段(topic/sessionId)不脱敏,保证跳转与关联
+      content: redactSecrets(row.content),
+      summary: redactSecrets(row.summary),
+      time_updated,
+      title: row.title ? redactSecrets(row.title) : row.title,
+      origin: row.origin,
+      locked: row.locked,
+      source: row.source ? redactSecrets(row.source) : row.source,
+      source_session_id: row.sessionId,
+      source_session_title: row.sessionTitle ? redactSecrets(row.sessionTitle) : row.sessionTitle,
+    }))
 }
 
 // 作用域内全部落盘路径(调试埋点/排查用)
@@ -1324,8 +1603,9 @@ export function paths(scopeID: MemoryScopeID) {
 export async function clear(scopeID: MemoryScopeID): Promise<boolean> {
   try {
     return await withProjectLock(scopeID, () => {
-      const names = listTopicFiles(scopeID)
-      const tombstones = readTombstones(scopeID)
+      const names = listTopicFiles(scopeID) // 枚举失败(EACCES/EIO)直接抛出:不得把读不到当作无需清理
+      const snapshot = readTombstoneFile(scopeID)
+      const tombstones = snapshot.versions
       const now = Date.now()
       for (const name of names) {
         const topic = name.slice(0, -3)
@@ -1336,7 +1616,7 @@ export async function clear(scopeID: MemoryScopeID): Promise<boolean> {
       // epoch 与墓碑是两种独立的保护机制,分别写入、分别可能失败;
       // 任一失败都在删除文件之前返回,记忆文件原样保留
       bumpEpoch(scopeID)
-      writeTombstones(scopeID, tombstones)
+      writeTombstones(scopeID, tombstones, snapshot)
       let failed = 0
       for (const name of names) {
         try {
@@ -1346,9 +1626,13 @@ export async function clear(scopeID: MemoryScopeID): Promise<boolean> {
           log.warn("memory clear: topic file not removed", { topic: name, error: String(error) })
         }
       }
+      // 清空包含清理本作用域全部 AI 提取 cursor(各会话从头重新提取,由墓碑挡住旧主题复活)。
+      // epoch 只能让清空前启动的在途批次失效,不能让残留 cursor 失效:残留 cursor 会让该会话
+      // 跳过旧消息而与其他会话不一致,因此物理删除失败视为清空未完成(返回 false,重试幂等)
       try {
         fs.rmSync(cursorsDir(scopeID), { recursive: true, force: true })
       } catch (error) {
+        failed++
         log.warn("memory clear: cursors not removed", { error: String(error) })
       }
       // 索引与实际视图保持一致(索引/列表/注入同源):视图为空则移除索引文件,否则重建

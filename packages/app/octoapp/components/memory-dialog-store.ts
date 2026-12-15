@@ -139,6 +139,8 @@ export function createMemoryDialog(input: MemoryDialogInput) {
   const [store, setStore] = createStore({
     directory: "",
     rows: [] as MemoryRow[],
+    // 当前 rows 所属的目录:只有 loadedDirectory === 当前目录时列表才可信(空串 = 尚无该目录的数据)
+    loadedDirectory: "",
     loading: false,
     busy: false,
     // 关联对话候选:缓存绑定 directory(sessionsDirectory),空列表也算加载成功(sessionsLoaded)
@@ -153,16 +155,25 @@ export function createMemoryDialog(input: MemoryDialogInput) {
 
   const refresh = async () => {
     const directory = input.directory()
-    if (!directory) return
+    // 新请求立即作废所有在途请求
     const request = ++requestSeq
-    setStore({ directory, loading: true })
+    if (!directory) {
+      // 目录为空(项目未就绪):立即清空上一个项目的数据,不等待
+      setStore({ directory: "", loadedDirectory: "", rows: [], loading: false })
+      return
+    }
+    // 开始加载即清空旧数据:目录切换后不能继续展示上一个项目的记忆,
+    // 新项目加载失败时页面也不得残留旧数据;只有加载成功才把 loadedDirectory 记为当前目录
+    setStore({ directory, loadedDirectory: "", rows: [], loading: true })
     try {
       const rows = await input.load(directory)
+      // 凭证:请求序号与当前目录同时匹配才允许写入(目录切换后到达的旧响应丢弃)
       if (request !== requestSeq || directory !== input.directory()) return
-      setStore({ rows, loading: false })
+      setStore({ rows, loadedDirectory: directory, loading: false })
     } catch (err) {
       if (request !== requestSeq || directory !== input.directory()) return
-      setStore("loading", false)
+      // 失败不是"空列表":保持无数据状态,上报错误,调用方可重试
+      setStore({ loadedDirectory: "", loading: false })
       input.onError(message(err))
     }
   }

@@ -332,7 +332,10 @@ export const DialogMemory: Component = () => {
     const matched = TYPES.find((candidate) => candidate === type)
     return t(matched ? TYPE_KEYS[matched] : "memory.dialog.type.project")
   }
-  const filtered = createMemo(() => store.store.rows.filter((row) => matchesQuery(row, ui.query)))
+  // 只展示已成功加载且属于当前项目目录的数据:loadedDirectory 与当前目录不一致时视为无数据
+  // (项目切换后、加载完成前,或弹窗重新打开时,绝不残留上一个项目的记忆)
+  const currentRows = createMemo(() => (store.store.loadedDirectory === projectDir() ? store.store.rows : []))
+  const filtered = createMemo(() => currentRows().filter((row) => matchesQuery(row, ui.query)))
 
   const closeEditor = () => setUi("editor", undefined)
   const openCreate = () => setUi("editor", { form: emptyForm() })
