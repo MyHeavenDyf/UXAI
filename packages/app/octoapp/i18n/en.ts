@@ -1095,7 +1095,10 @@ export const dict = {
     "No global memories yet; they are extracted automatically when you state cross-project preferences in conversations.",
   "memory.dialog.title": "Memory",
   "memory.dialog.close": "Close",
+  "memory.dialog.tab.overview": "Memory overview",
   "memory.dialog.tab.categories": "Memory categories",
+  "memory.dialog.overview.card.title": "Generate memories from conversations",
+  "memory.dialog.overview.card.description": "Allow Octo Agent to automatically extract key information from your conversations to form and refine memories.",
   "memory.dialog.search.placeholder": "Search memories",
   "memory.dialog.card.title": "Add memories from other sources",
   "memory.dialog.card.description":

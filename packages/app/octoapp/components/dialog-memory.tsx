@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, on, onCleanup, onMount, type Component, type JSX } from "solid-js"
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount, type Component, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useNavigate } from "@solidjs/router"
 import type { Session } from "@opencode-ai/sdk/v2/client"
@@ -8,12 +8,12 @@ import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { Icon } from "@opencode-ai/ui/icon"
 import { IconButton } from "@opencode-ai/ui/icon-button"
 import { Select } from "@opencode-ai/ui/select"
+import { Switch } from "@opencode-ai/ui/switch"
 import { TextField } from "@opencode-ai/ui/text-field"
 import { showToast } from "@opencode-ai/ui/toast"
 import { useLanguage } from "@/context/language"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useProjectDir } from "@/hooks/use-project-dir"
-import { IconMemory1 } from "@/pages/_shell/icons"
 import { ensureSuccess } from "./settings-memory-list"
 import {
   createMemoryDialog,
@@ -27,6 +27,10 @@ import {
   type MemoryScope,
   type MemoryType,
 } from "./memory-dialog-store"
+
+// Tab 图标:从设计稿导出
+import MemoryOverviewIcon from "/memory-overview.svg"
+import MemoryCategoriesIcon from "/memory-categories.svg"
 
 const DESIGN_AGENTS = new Set(["octo_make", "octo_make_plan", "ict_pattern", "octo_design", "octo_code"])
 const SCOPES: readonly MemoryScope[] = ["personal", "project"]
@@ -109,6 +113,26 @@ const cell = (padding: string): JSX.CSSProperties => ({
 })
 
 const fieldLabel: JSX.CSSProperties = { "font-size": "14px", "line-height": "22px", color: "rgba(0, 0, 0, 0.9)" }
+// 表单字段容器: 标签与下拉框纵向排列,间距 4px(与设计稿选择框区域一致)
+const formFieldStyle: JSX.CSSProperties = { display: "flex", "flex-direction": "column", gap: "4px" }
+// 表单下拉框触发器: 参考 dialog-project-onboarding 的版本选择器,
+// 白底、描边、8px 圆角;高度 48px 取自设计稿
+const formSelectStyle: JSX.CSSProperties = {
+  width: "100%",
+  "min-width": "0",
+  "justify-content": "space-between",
+  height: "48px",
+  "border-radius": "8px",
+  "font-size": "14px",
+  "line-height": "22px",
+  "font-weight": 400,
+  border: "1px solid rgba(0, 0, 0, 0.15)",
+  background: "#ffffff",
+  color: "#191919",
+  padding: "9px 12px",
+  "box-sizing": "border-box",
+  cursor: "pointer",
+}
 // 与设置页签的 Select 相同的触发器,宽度撑满所在容器
 const selectStyle: JSX.CSSProperties = { width: "100%", "min-width": "0", "justify-content": "space-between" }
 const cellSelectStyle: JSX.CSSProperties = { width: "100%", "min-width": "0", padding: "0 6px 0 9px" }
@@ -201,6 +225,9 @@ export const DialogMemory: Component = () => {
     confirm?: MemoryRow
     notice?: string
   }>({ query: "", sessions: [] })
+
+  // Tab 状态:"overview"=记忆全景, "categories"=记忆类目
+  const [activeTab, setActiveTab] = createSignal<"overview" | "categories">("categories")
 
   const t = (key: Parameters<typeof language.t>[0]) => language.t(key)
   const client = (directory: string) => globalSDK.createClient({ directory })
@@ -435,8 +462,33 @@ export const DialogMemory: Component = () => {
               "box-sizing": "border-box",
             }}
           >
+            {/* 记忆全景 tab */}
+            <div
+              data-action="memory-dialog-tab-overview"
+              onClick={() => setActiveTab("overview")}
+              style={{
+                display: "flex",
+                "align-items": "center",
+                gap: "8px",
+                height: "40px",
+                padding: "8px 16px",
+                "border-radius": "8px",
+                background: activeTab() === "overview" ? "rgba(10, 89, 247, 0.08)" : "transparent",
+                "font-size": "14px",
+                "line-height": "22px",
+                color: activeTab() === "overview" ? primary : "rgba(0, 0, 0, 0.6)",
+                cursor: "pointer",
+                "box-sizing": "border-box",
+                "margin-bottom": "4px",
+              }}
+            >
+              <img src={MemoryOverviewIcon} width={16} height={16} alt="" />
+              <span>{t("memory.dialog.tab.overview")}</span>
+            </div>
+            {/* 记忆类目 tab */}
             <div
               data-action="memory-dialog-tab-categories"
+              onClick={() => setActiveTab("categories")}
               style={{
                 position: "relative",
                 display: "flex",
@@ -445,26 +497,29 @@ export const DialogMemory: Component = () => {
                 height: "40px",
                 padding: "8px 16px",
                 "border-radius": "8px",
-                background: "rgba(10, 89, 247, 0.08)",
+                background: activeTab() === "categories" ? "rgba(10, 89, 247, 0.08)" : "transparent",
                 "font-size": "14px",
                 "line-height": "22px",
-                color: primary,
+                color: activeTab() === "categories" ? primary : "rgba(0, 0, 0, 0.6)",
+                cursor: "pointer",
                 "box-sizing": "border-box",
               }}
             >
-              <IconMemory1 size={16} />
+              <img src={MemoryCategoriesIcon} width={16} height={16} alt="" />
               <span>{t("memory.dialog.tab.categories")}</span>
-              <span
-                style={{
-                  position: "absolute",
-                  right: "8px",
-                  top: "8px",
-                  width: "4px",
-                  height: "24px",
-                  "border-radius": "999px",
-                  background: primary,
-                }}
-              />
+              <Show when={activeTab() === "categories"}>
+                <span
+                  style={{
+                    position: "absolute",
+                    right: "8px",
+                    top: "8px",
+                    width: "4px",
+                    height: "24px",
+                    "border-radius": "999px",
+                    background: primary,
+                  }}
+                />
+              </Show>
             </div>
           </aside>
 
@@ -481,45 +536,77 @@ export const DialogMemory: Component = () => {
               "box-sizing": "border-box",
             }}
           >
-            <div style={{ "flex-shrink": 0, display: "flex", "flex-direction": "column", gap: "12px" }}>
-              <span style={{ "font-size": "14px", "line-height": "22px", "font-weight": 700, color: text }}>
-                {t("memory.dialog.tab.categories")}
-              </span>
-              <div
-                style={{
-                  display: "flex",
-                  "align-items": "center",
-                  "justify-content": "space-between",
-                  gap: "12px",
-                  padding: "16px",
-                  "border-radius": "12px",
-                  background: subtle,
-                }}
-              >
-                <div style={{ display: "flex", "flex-direction": "column", gap: "4px", "min-width": "0" }}>
-                  <span style={{ "font-size": "14px", "line-height": "22px", "font-weight": 500, color: text }}>
-                    {t("memory.dialog.card.title")}
-                  </span>
-                  <span style={{ "font-size": "12px", "line-height": "20px", color: muted }}>
-                    {t("memory.dialog.card.description")}
-                    {t("memory.dialog.card.learnMore")}
-                  </span>
-                </div>
-                <div style={{ display: "flex", "align-items": "center", gap: "8px", "flex-shrink": 0 }}>
-                  <Button
-                    data-action="memory-dialog-create"
-                    size="large"
-                    variant="primary"
-                    class={addButtonClass}
-                    onClick={openCreate}
-                  >
-                    {t("memory.dialog.action.create")}
-                  </Button>
+            <Show when={activeTab() === "overview"}>
+              {/* 记忆全景内容 */}
+              <div style={{ "flex-shrink": 0, display: "flex", "flex-direction": "column", gap: "12px" }}>
+                <span style={{ "font-size": "14px", "line-height": "22px", "font-weight": 700, color: text }}>
+                  {t("memory.dialog.tab.overview")}
+                </span>
+                <div
+                  style={{
+                    display: "flex",
+                    "align-items": "center",
+                    "justify-content": "space-between",
+                    gap: "12px",
+                    padding: "16px",
+                    "border-radius": "12px",
+                    background: subtle,
+                  }}
+                >
+                  <div style={{ display: "flex", "flex-direction": "column", gap: "4px", "min-width": "0" }}>
+                    <span style={{ "font-size": "14px", "line-height": "22px", "font-weight": 500, color: text }}>
+                      {t("memory.dialog.overview.card.title")}
+                    </span>
+                    <span style={{ "font-size": "12px", "line-height": "20px", color: muted }}>
+                      {t("memory.dialog.overview.card.description")}
+                    </span>
+                  </div>
+                  <Switch
+                    data-action="memory-dialog-overview-toggle"
+                    checked={false}
+                    onChange={() => {}}
+                  />
                 </div>
               </div>
-            </div>
+            </Show>
 
-            <div data-memory-table style={{ flex: "1", "min-height": "0", overflow: "auto", "border-radius": "12px" }}>
+            <Show when={activeTab() === "categories"}>
+              <div style={{ display: "flex", "flex-direction": "column", gap: "24px", flex: "1", "min-height": "0" }}>
+                <div
+                  style={{
+                    display: "flex",
+                    "align-items": "center",
+                    "justify-content": "space-between",
+                    gap: "12px",
+                    padding: "16px",
+                    "border-radius": "12px",
+                    background: subtle,
+                    "flex-shrink": 0,
+                  }}
+                >
+                  <div style={{ display: "flex", "flex-direction": "column", gap: "4px", "min-width": "0" }}>
+                    <span style={{ "font-size": "14px", "line-height": "22px", "font-weight": 500, color: text }}>
+                      {t("memory.dialog.card.title")}
+                    </span>
+                    <span style={{ "font-size": "12px", "line-height": "20px", color: muted }}>
+                      {t("memory.dialog.card.description")}
+                      {t("memory.dialog.card.learnMore")}
+                    </span>
+                  </div>
+                  <div style={{ display: "flex", "align-items": "center", gap: "8px", "flex-shrink": 0 }}>
+                    <Button
+                      data-action="memory-dialog-create"
+                      size="large"
+                      variant="primary"
+                      class={addButtonClass}
+                      onClick={openCreate}
+                    >
+                      {t("memory.dialog.action.create")}
+                    </Button>
+                  </div>
+                </div>
+
+                <div data-memory-table style={{ flex: "1", "min-height": "0", overflow: "auto", "border-radius": "12px" }}>
               <table style={{ width: "100%", "border-collapse": "collapse", "table-layout": "fixed" }}>
                 <colgroup>
                   <For each={COLUMNS}>{(column) => <col style={{ width: column.width }} />}</For>
@@ -656,14 +743,17 @@ export const DialogMemory: Component = () => {
                 </div>
               </Show>
             </div>
+              </div>
+            </Show>
           </section>
         </div>
       </div>
 
       <Show when={ui.editor}>
-        <Modal width={480} radius={12} shadow="0 16px 16px 0 rgba(0, 0, 0, 0.08)" padding="16px" onClose={closeEditor}>
+        <Modal width={480} radius={12} shadow="0 4px 16px 0 rgba(0, 0, 0, 0.08)" padding="16px" onClose={closeEditor}>
           <div style={{ display: "flex", "flex-direction": "column", gap: "16px" }}>
-            <div style={{ display: "flex", "align-items": "center", gap: "24px" }}>
+            {/* 标题行: 与设计稿一致 — 粗体标题 + 关闭图标,两端对齐 */}
+            <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between" }}>
               <TextField
                 data-action="memory-editor-title"
                 variant="ghost"
@@ -678,20 +768,31 @@ export const DialogMemory: Component = () => {
                 icon="close-small"
                 variant="ghost"
                 size="small"
-                style={{ color: "rgba(0, 0, 0, 0.6)" }}
+                style={{ color: "rgba(0, 0, 0, 0.6)", "flex-shrink": 0 }}
                 aria-label={t("memory.dialog.close")}
                 onClick={closeEditor}
               />
             </div>
+            {/* 内容区: 白色背景 + 描边 + 8px 圆角,参考 dialog-project-onboarding 选择框样式 */}
             <TextField
               data-action="memory-editor-content"
               multiline
               value={form()?.content}
               onChange={(value) => setForm("content", value)}
               placeholder={t("memory.dialog.editor.contentPlaceholder")}
-              style={{ height: "160px", "min-height": "160px", resize: "vertical", color: text }}
+              style={{
+                height: "160px",
+                "min-height": "160px",
+                resize: "vertical",
+                color: text,
+                background: "#ffffff",
+                border: "1px solid rgba(0, 0, 0, 0.15)",
+                "border-radius": "8px",
+              }}
             />
-            <div>
+            {/* 下拉字段: 去掉 triggerVariant="settings"(selector 图标),改用默认 chevron-down;
+                样式对齐设计稿选择框 — 白底、描边、8px 圆角、48px 高 */}
+            <div style={formFieldStyle}>
               <div style={fieldLabel}>{t("memory.dialog.editor.type")}</div>
               <Select
                 data-action="memory-editor-type"
@@ -704,11 +805,10 @@ export const DialogMemory: Component = () => {
                 }}
                 variant="secondary"
                 size="small"
-                triggerVariant="settings"
-                triggerStyle={selectStyle}
+                triggerStyle={formSelectStyle}
               />
             </div>
-            <div>
+            <div style={formFieldStyle}>
               <div style={fieldLabel}>{t("memory.dialog.editor.scope")}</div>
               <Select
                 data-action="memory-editor-scope"
@@ -721,11 +821,10 @@ export const DialogMemory: Component = () => {
                 }}
                 variant="secondary"
                 size="small"
-                triggerVariant="settings"
-                triggerStyle={selectStyle}
+                triggerStyle={formSelectStyle}
               />
             </div>
-            <div>
+            <div style={formFieldStyle}>
               <div style={fieldLabel}>{t("memory.dialog.editor.session")}</div>
               <Select
                 data-action="memory-editor-session"
@@ -736,10 +835,10 @@ export const DialogMemory: Component = () => {
                 onSelect={(option) => setForm("sessionId", option?.id ?? "")}
                 variant="secondary"
                 size="small"
-                triggerVariant="settings"
-                triggerStyle={selectStyle}
+                triggerStyle={formSelectStyle}
               />
             </div>
+            {/* 底部按钮: 删除(红底次要) / 取消(灰底次要) / 保存(蓝色主按钮), pill 形 */}
             <div style={dialogActions}>
               <Show when={ui.editor?.row}>
                 <Button
