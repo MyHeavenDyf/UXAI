@@ -195,25 +195,30 @@ function open(target: string, initialBytes = 0) {
   degraded = false
 }
 
-function closeStream(target: WriteStream | undefined) {
-  if (!target) return Promise.resolve()
-  // 必须等文件句柄真正 close（'close' 事件），而不是 end() 的 finish 回调：
-  // Windows 下 fd 未释放时 rename 会 EBUSY/EPERM。
-  return new Promise<void>((resolve) => {
+/**
+ * 等待文件句柄真正 close（'close' 事件），而不是 end() 的 finish 回调：
+ * Windows 下 fd 未释放时 rename 会 EBUSY/EPERM。
+ *
+ * 返回 true 仅代表「确认已关闭」。超时或 error 返回 false——调用方此时不得再打开
+ * 第二个写入流，否则新旧两个流会同时写同一路径。
+ */
+function closeStream(target: WriteStream | undefined): Promise<boolean> {
+  if (!target) return Promise.resolve(true)
+  return new Promise<boolean>((resolve) => {
     let settled = false
-    const finish = () => {
+    const finish = (clean: boolean) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
-      resolve()
+      resolve(clean)
     }
     const timer = setTimeout(() => {
-      toStderr("[log] stream close timed out\n")
-      finish()
+      toStderr("[log] stream close timed out, handle may still be open\n")
+      finish(false)
     }, 2000)
     timer.unref?.()
-    target.once("close", finish)
-    target.once("error", finish)
+    target.once("close", () => finish(true))
+    target.once("error", () => finish(false))
     target.end()
   })
 }
@@ -221,10 +226,15 @@ function closeStream(target: WriteStream | undefined) {
 function rotate() {
   const current = stream
   stream = undefined
-  rotated++
   void (async () => {
     try {
-      await closeStream(current)
+      const cleanClose = await closeStream(current)
+      if (!cleanClose) {
+        // 句柄可能仍未释放：不能再打开第二个流写同一文件，明确降级到 stderr。
+        // 恢复需要进程重启，这是评审要求的「优先降级」策略。
+        degrade()
+        return
+      }
       if (!logpath) return
       for (let index = MAX_ARCHIVES - 1; index >= 1; index--) {
         await fs.rename(`${logpath}.${index}`, `${logpath}.${index + 1}`).catch(() => {})
@@ -236,6 +246,8 @@ function rotate() {
       await enforceDirLimit(path.dirname(logpath))
       if (degraded) return
       if (rolled) {
+        // 只有真正 rename 成功才算一次成功滚动。
+        rotated++
         rotationFailures = 0
         open(logpath, 0)
       } else {

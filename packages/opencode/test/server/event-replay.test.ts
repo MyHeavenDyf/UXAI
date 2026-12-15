@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import * as EventReplay from "../../src/server/event-replay"
+import { GlobalBus, GLOBAL_REPLAY_SCOPE } from "../../src/bus/global"
 
 let seq = 0
 const global = (id: string, type = "x") => JSON.stringify({ payload: { id, type, properties: {} } })
@@ -118,4 +119,45 @@ test("idOf reads both payload-wrapped and flat shapes without recording", () => 
   expect(EventReplay.idOf(global("g9"))).toBe("g9")
   expect(EventReplay.idOf(instance("i9"))).toBe("i9")
   expect(EventReplay.idOf("not json")).toBeUndefined()
+})
+
+test("idOf omits heartbeat ids so the resume cursor is never pinned to an unrecorded event", () => {
+  // 客户端 SDK 只要看到 `id:` 就更新 Last-Event-ID；心跳不进缓冲，给 id 会让
+  // 重连时 has() 恒为 false。两种结构都要覆盖。
+  expect(EventReplay.idOf(global("hb", "server.heartbeat"))).toBeUndefined()
+  expect(EventReplay.idOf(instance("hb", "server.heartbeat"))).toBeUndefined()
+  // 业务事件仍然带 id
+  expect(EventReplay.idOf(global("biz", "session.updated"))).toBe("biz")
+})
+
+test("scope byte cap trims oldest entries", () => {
+  const s = scope("bytes")
+  const blob = "x".repeat(500 * 1024)
+  for (let i = 0; i < 10; i++) {
+    EventReplay.record(s, JSON.stringify({ payload: { id: `big-${i}`, type: "x", properties: { blob } } }))
+  }
+  // 每条约 500KB，10 条约 5MB > 4MB 上限 → 必须淘汰到上限以内
+  expect(EventReplay.size(s)).toBeLessThanOrEqual(8)
+  expect(EventReplay.has(s, "big-9")).toBe(true)
+})
+
+test("scope count is bounded by LRU eviction", () => {
+  const first = scope("lru-first")
+  EventReplay.record(first, global("first"))
+  for (let i = 0; i < 100; i++) {
+    const s = scope(`lru-${i}`)
+    EventReplay.record(s, global(`id-${i}`))
+  }
+  // 上限固定，且最早的 scope 被淘汰 → 其游标失效，客户端回退全量 bootstrap
+  expect(EventReplay.stats().scopes).toBeLessThanOrEqual(64)
+  expect(EventReplay.has(first, "first")).toBe(false)
+})
+
+test("GlobalBus.emit records events with no SSE subscriber (production path)", () => {
+  // 记录必须发生在事件产生处，而不是 SSE 消费处；否则所有客户端离线期间的事件会丢失。
+  EventReplay.clearScope(GLOBAL_REPLAY_SCOPE)
+  const id = "evt-no-subscriber"
+  GlobalBus.emit("event", { directory: "/tmp/x", payload: { id, type: "session.updated", properties: {} } })
+  expect(EventReplay.has(GLOBAL_REPLAY_SCOPE, id)).toBe(true)
+  expect(EventReplay.since(GLOBAL_REPLAY_SCOPE, id)).toEqual([])
 })

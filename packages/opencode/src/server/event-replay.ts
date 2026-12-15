@@ -71,9 +71,17 @@ function parse(data: string): { id?: string; type?: string } | undefined {
   }
 }
 
-/** 取出事件自带 id（不写缓冲），用于 SSE id 字段。 */
+/**
+ * 取出事件自带 id（不写缓冲），用于 SSE id 字段。
+ *
+ * 心跳必须返回 undefined：客户端 SDK 只要看到 `id:` 行就会更新 Last-Event-ID，
+ * 而心跳从不进入回放缓冲。若给心跳发 id，客户端游标会指向一个查不到的 id，
+ * 下次重连 has() 恒为 false，resumed 判定失效，退化为每次全量 bootstrap。
+ */
 export function idOf(data: string): string | undefined {
-  return parse(data)?.id
+  const parsed = parse(data)
+  if (!parsed || parsed.type === "server.heartbeat") return undefined
+  return parsed.id
 }
 
 /**
