@@ -19,16 +19,28 @@ export interface LoadInput {
 
 export interface Interface {
   readonly load: (input: LoadInput) => Effect.Effect<InstanceContext>
-  readonly reload: (input: LoadInput) => Effect.Effect<InstanceContext>
-  readonly dispose: (ctx: InstanceContext) => Effect.Effect<void>
-  readonly disposeAll: () => Effect.Effect<void>
+  readonly reload: (input: LoadInput, reason?: string) => Effect.Effect<InstanceContext>
+  readonly dispose: (ctx: InstanceContext, reason?: string) => Effect.Effect<void>
+  readonly disposeAll: (reason?: string) => Effect.Effect<void>
   readonly provide: <A, E, R>(input: LoadInput, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
+}
+
+/** 记录触发来源：实例抖动排查必须能看到「谁」触发了 create/dispose/reload。 */
+function callerFrames() {
+  const stack = new Error().stack ?? ""
+  return stack
+    .split("\n")
+    .slice(2, 7)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.includes("node:internal"))
+    .slice(0, 3)
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/InstanceStore") {}
 
 interface Entry {
   readonly deferred: Deferred.Deferred<InstanceContext>
+  readonly instanceId: number
 }
 
 export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootstrap.Service> = Layer.effect(
@@ -97,13 +109,29 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
       yield* emitDisposed({ directory: ctx.directory, project: ctx.project.id })
     })
 
-    const disposeEntry = Effect.fnUntraced(function* (directory: string, entry: Entry, ctx: InstanceContext) {
+    const disposeEntry = Effect.fnUntraced(function* (
+      directory: string,
+      entry: Entry,
+      ctx: InstanceContext,
+      reason?: string,
+    ) {
       if (cache.get(directory) !== entry) return false
-      log.info("dispose:start", { directory, project: ctx.project.id })
+      log.info("instance:dispose", {
+        directory,
+        instanceId: entry.instanceId,
+        reason: reason ?? "unspecified",
+        caller: callerFrames(),
+        project: ctx.project.id,
+      })
       yield* disposeContext(ctx)
       if (cache.get(directory) !== entry) return false
       cache.delete(directory)
-      log.info("dispose:complete", { directory, project: ctx.project.id })
+      log.info("instance:disposed", {
+        directory,
+        instanceId: entry.instanceId,
+        reason: reason ?? "unspecified",
+        live: cache.size,
+      })
       return true
     })
 
@@ -128,27 +156,41 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
           }
 
           log.debug("load:cache-miss", { directory })
-          const entry: Entry = { deferred: Deferred.makeUnsafe<InstanceContext>() }
+          const instanceId = ++created
+          const entry: Entry = { deferred: Deferred.makeUnsafe<InstanceContext>(), instanceId }
           cache.set(directory, entry)
           yield* Effect.gen(function* () {
-            log.info("instance:create", { directory, created: ++created, live: cache.size })
+            log.info("instance:create", {
+              directory,
+              instanceId,
+              live: cache.size,
+              caller: callerFrames(),
+            })
             yield* completeLoad(directory, input, entry)
-            log.info("instance:ready", { directory, created, live: cache.size })
+            log.info("instance:ready", { directory, instanceId, live: cache.size })
           }).pipe(Effect.forkIn(scope, { startImmediately: true }))
           return yield* restore(Deferred.await(entry.deferred))
         }),
       ).pipe(Effect.withSpan("InstanceStore.load"))
     }
 
-    const reload = (input: LoadInput): Effect.Effect<InstanceContext> => {
+    const reload = (input: LoadInput, reason?: string): Effect.Effect<InstanceContext> => {
       const directory = AppFileSystem.resolve(input.directory)
       return Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const previous = cache.get(directory)
-          const entry: Entry = { deferred: Deferred.makeUnsafe<InstanceContext>() }
+          const instanceId = ++created
+          const entry: Entry = { deferred: Deferred.makeUnsafe<InstanceContext>(), instanceId }
           cache.set(directory, entry)
           yield* Effect.gen(function* () {
-            log.info("instance:reload", { directory, hadPrevious: !!previous, live: cache.size })
+            log.info("instance:reload", {
+              directory,
+              instanceId,
+              previousInstanceId: previous?.instanceId,
+              reason: reason ?? "unspecified",
+              caller: callerFrames(),
+              live: cache.size,
+            })
             if (previous) {
               yield* Deferred.await(previous.deferred).pipe(Effect.ignore)
               yield* Effect.promise(() => runDisposers(directory))
@@ -161,18 +203,23 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
       ).pipe(Effect.withSpan("InstanceStore.reload"))
     }
 
-    const dispose = Effect.fn("InstanceStore.dispose")(function* (ctx: InstanceContext) {
+    const dispose = Effect.fn("InstanceStore.dispose")(function* (ctx: InstanceContext, reason?: string) {
       const entry = cache.get(ctx.directory)
       if (!entry) return yield* disposeContext(ctx)
 
       const exit = yield* Deferred.await(entry.deferred).pipe(Effect.exit)
       if (Exit.isFailure(exit)) return yield* removeEntry(ctx.directory, entry).pipe(Effect.asVoid)
       if (exit.value !== ctx) return
-      yield* disposeEntry(ctx.directory, entry, ctx).pipe(Effect.asVoid)
+      yield* disposeEntry(ctx.directory, entry, ctx, reason).pipe(Effect.asVoid)
     })
 
-    const disposeAllOnce = Effect.fnUntraced(function* () {
-      log.info("instance:dispose-all", { live: cache.size, directories: [...cache.keys()].join(",") })
+    const disposeAllOnce = Effect.fnUntraced(function* (reason?: string) {
+      log.info("instance:dispose-all", {
+        live: cache.size,
+        reason: reason ?? "unspecified",
+        caller: callerFrames(),
+        directories: [...cache.keys()].join(","),
+      })
       yield* Effect.forEach(
         [...cache.entries()],
         (item) =>
@@ -183,14 +230,17 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
               yield* removeEntry(item[0], item[1])
               return
             }
-            yield* disposeEntry(item[0], item[1], exit.value)
+            yield* disposeEntry(item[0], item[1], exit.value, reason)
           }),
         { discard: true },
       )
     })
 
-    const cachedDisposeAll = yield* Effect.cachedWithTTL(disposeAllOnce(), Duration.zero)
-    const disposeAll = Effect.fn("InstanceStore.disposeAll")(function* () {
+    const cachedDisposeAll = yield* Effect.cachedWithTTL(disposeAllOnce("unspecified"), Duration.zero)
+    const disposeAll = Effect.fn("InstanceStore.disposeAll")(function* (reason?: string) {
+      // cachedWithTTL(Duration.zero) 只用于合并同一 tick 的并发调用；
+      // 带明确 reason 的调用必须真正执行，否则排查不到触发源。
+      if (reason) return yield* disposeAllOnce(reason)
       return yield* cachedDisposeAll
     })
 

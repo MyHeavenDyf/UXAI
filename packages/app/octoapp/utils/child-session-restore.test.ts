@@ -154,7 +154,7 @@ describe("restoreChildSessions", () => {
     expect(synced).toEqual([])
   })
 
-  test("withholds a child whose sync failed and keeps it retryable", async () => {
+  test("reports a child whose sync failed as existing-but-failed and keeps it retryable", async () => {
     const discovered: string[] = []
     const loaded = new Set<string>()
     const result = await restoreChildSessions({
@@ -171,10 +171,26 @@ describe("restoreChildSessions", () => {
     })
 
     expect(discovered).toEqual(["pattern"])
-    expect(result?.plan).toBeUndefined()
+    // 服务端确实存在 plan，同步失败不能用 undefined 冒充「不存在」。
+    expect(result?.plan?.id).toBe("plan")
+    expect(result?.failed.has("plan")).toBe(true)
+    expect(result?.failed.has("pattern")).toBe(false)
     expect(result?.pattern?.id).toBe("pattern")
     expect(loaded.has("plan")).toBe(false)
     expect(loaded.has("pattern")).toBe(true)
+  })
+
+  test("keeps the cached id when the child exists on the server but sync failed", () => {
+    // 缓存存在 + 服务端存在 + sync 失败：必须保留，不能 clear。
+    expect(
+      decideCachedChildRestore({
+        cachedID: "plan",
+        activeID: "plan",
+        latest: { id: "plan" },
+        ended: false,
+        syncFailed: true,
+      }),
+    ).toEqual({ action: "keep" })
   })
 
   test("cancels not-started syncs and clears their loaded state after a session switch", async () => {

@@ -17,6 +17,12 @@ export type RestorableChildren = {
   all: RestorableChildSession[]
   plan?: RestorableChildSession
   pattern?: RestorableChildSession
+  /**
+   * 服务端**存在**但本次同步失败的子会话。
+   * 调用方必须把它与「子会话不存在」区分开：同步失败时保留已有 ID 与缓存并允许重试，
+   * 否则一次瞬时失败会被当成会话已删除而清空缓存。
+   */
+  failed: Set<string>
 }
 
 export type ChildRestoreDecision =
@@ -30,10 +36,14 @@ export function decideCachedChildRestore(input: {
   activeID: string | null
   latest?: { id: string }
   ended: boolean
+  /** 服务端存在该子会话但本次同步失败：不是「不存在」，必须保留缓存等待重试。 */
+  syncFailed?: boolean
 }): ChildRestoreDecision {
-  const { cachedID, activeID, latest, ended } = input
+  const { cachedID, activeID, latest, ended, syncFailed } = input
   // 当前活跃的是用户新建/已切换的另一条子会话，不要用缓存校验结果覆盖它。
   if (activeID && activeID !== cachedID) return { action: "keep" }
+  // 同步失败 ≠ 子会话不存在：保留已有缓存与 ID，等下一次恢复重试。
+  if (syncFailed) return { action: "keep" }
   if (latest) {
     if (cachedID === latest.id) return { action: "keep" }
     return ended ? { action: "ended", id: latest.id } : { action: "activate", id: latest.id }
@@ -63,6 +73,8 @@ export function selectRestorableChildren(
     all,
     plan: all.find((child) => child.agent === "octo_make_plan"),
     pattern: all.find((child) => child.agent === "ict_pattern"),
+    // 纯选择阶段不做同步，不存在「存在但同步失败」。
+    failed: new Set<string>(),
   }
 }
 
@@ -167,8 +179,10 @@ export async function restoreChildSessions(
   if (!options.isCurrent()) return null
   return {
     all: selected.all,
-    plan: selected.plan && !failed.has(selected.plan.id) ? selected.plan : undefined,
-    pattern: selected.pattern && !failed.has(selected.pattern.id) ? selected.pattern : undefined,
+    // 存在即返回：同步失败通过 failed 表达，不能用 undefined 冒充「不存在」。
+    plan: selected.plan,
+    pattern: selected.pattern,
+    failed,
   }
 }
 

@@ -18,14 +18,16 @@ const levelPriority: Record<Level, number> = {
 }
 const keep = 10
 
-// 硬上限：单文件 20MB、最多 5 个历史文件、目录总量受 MAX_TOTAL_BYTES 约束。
-// 队列有界（条数 + 字节），满时优先丢弃低优先级日志并计数，绝不阻塞业务主链路。
+// 硬上限：单文件 20MB、最多 5 个归档、整个日志目录 MAX_DIR_BYTES。
+// 队列同时限制条数与 UTF-8 字节数；满时循环淘汰低优先级日志并计数，绝不阻塞业务主链路。
 const MAX_FILE_BYTES = 20 * 1024 * 1024
 const MAX_ARCHIVES = 5
-const MAX_TOTAL_BYTES = MAX_FILE_BYTES * (MAX_ARCHIVES + 1)
+const MAX_DIR_BYTES = 200 * 1024 * 1024
 const MAX_QUEUE_ENTRIES = 2000
 const MAX_QUEUE_BYTES = 8 * 1024 * 1024
+const MAX_ENTRY_BYTES = 1 * 1024 * 1024
 const MAX_LOGGERS = 256
+const SUMMARY_INTERVAL_MS = 60_000
 
 let level: Level = "INFO"
 
@@ -64,54 +66,92 @@ export function file() {
   return logpath
 }
 
-type Queued = { chunk: string; priority: number }
+type Queued = { chunk: string; priority: number; bytes: number }
 
 let stream: WriteStream | undefined
 let streamBytes = 0
 let queue: Queued[] = []
 let queueBytes = 0
 let pumping = false
-let broken = false
+let degraded = false
 let dropped = 0
 let written = 0
 let rotated = 0
+let truncated = 0
+let failures = 0
+let summaryTimer: ReturnType<typeof setInterval> | undefined
+
+function toStderr(chunk: string) {
+  try {
+    process.stderr.write(chunk)
+  } catch {
+    // stderr 也不可写时只能放弃，不能让日志系统抛错影响业务。
+  }
+}
+
+function truncateToBytes(chunk: string, limit: number) {
+  // 按 UTF-8 字节截断，避免切在多字节字符中间。
+  const buf = Buffer.from(chunk, "utf8")
+  if (buf.length <= limit) return chunk
+  let end = limit
+  while (end > 0 && (buf[end]! & 0xc0) === 0x80) end--
+  return buf.subarray(0, end).toString("utf8") + "…[truncated]\n"
+}
 
 function enqueue(chunk: string, priority: number) {
-  if (broken) return
-  if (queue.length >= MAX_QUEUE_ENTRIES || queueBytes + chunk.length > MAX_QUEUE_BYTES) {
-    if (priority < levelPriority.ERROR) {
-      dropped++
-      return
+  // 写入失败后不能永久静默丢弃 ERROR/WARN：降级到 stderr，其余级别计数丢弃。
+  if (degraded) {
+    if (priority >= levelPriority.WARN) toStderr(chunk)
+    else dropped++
+    return
+  }
+  let bytes = Buffer.byteLength(chunk, "utf8")
+  if (bytes > MAX_ENTRY_BYTES) {
+    chunk = truncateToBytes(chunk, MAX_ENTRY_BYTES)
+    bytes = Buffer.byteLength(chunk, "utf8")
+    truncated++
+  }
+  // 循环淘汰直到同时满足条数与字节上限；单条已保证 <= MAX_ENTRY_BYTES < MAX_QUEUE_BYTES。
+  while (
+    queue.length > 0 &&
+    (queue.length >= MAX_QUEUE_ENTRIES || queueBytes + bytes > MAX_QUEUE_BYTES)
+  ) {
+    let index = -1
+    let lowest = priority
+    for (let i = 0; i < queue.length; i++) {
+      if (queue[i]!.priority < lowest) {
+        lowest = queue[i]!.priority
+        index = i
+      }
     }
-    const index = queue.findIndex((item) => item.priority < priority)
     if (index === -1) {
       dropped++
       return
     }
-    queueBytes -= queue[index]!.chunk.length
+    queueBytes -= queue[index]!.bytes
     queue.splice(index, 1)
     dropped++
   }
-  queue.push({ chunk, priority })
-  queueBytes += chunk.length
+  queue.push({ chunk, priority, bytes })
+  queueBytes += bytes
   pump()
 }
 
 function pump() {
-  if (pumping || broken) return
+  if (pumping || degraded) return
   pumping = true
   try {
     while (queue.length > 0) {
       if (!stream) break
       const item = queue[0]!
-      if (streamBytes > 0 && streamBytes + item.chunk.length > MAX_FILE_BYTES) {
+      if (streamBytes > 0 && streamBytes + item.bytes > MAX_FILE_BYTES) {
         pumping = false
         rotate()
         return
       }
       queue.shift()
-      queueBytes -= item.chunk.length
-      streamBytes += item.chunk.length
+      queueBytes -= item.bytes
+      streamBytes += item.bytes
       written++
       if (!stream.write(item.chunk)) {
         stream.once("drain", () => {
@@ -122,21 +162,44 @@ function pump() {
       }
     }
   } catch {
-    broken = true
-    stream = undefined
+    degrade()
   }
   pumping = false
+}
+
+function degrade() {
+  failures++
+  degraded = true
+  stream = undefined
+  // 把队列里尚未落盘的 WARN/ERROR 立刻转给 stderr，避免关键日志随队列一起丢弃。
+  const pending = queue
+  queue = []
+  queueBytes = 0
+  for (const item of pending) {
+    if (item.priority >= levelPriority.WARN) toStderr(item.chunk)
+    else dropped++
+  }
+  toStderr(`[log] file sink failed, degraded to stderr (failures=${failures})\n`)
 }
 
 function open(target: string) {
   const next = createWriteStream(target, { flags: "a" })
   next.on("error", () => {
-    // 日志系统异常不得导致业务请求失败：降级为静默丢弃。
-    broken = true
-    stream = undefined
+    // 日志系统异常不得导致业务请求失败：降级到 stderr，而不是永久静默。
+    degrade()
   })
   stream = next
   streamBytes = 0
+  degraded = false
+}
+
+function closeStream(target: WriteStream | undefined) {
+  if (!target) return Promise.resolve()
+  // 必须等旧 WriteStream 真正关闭后再重命名，否则 Windows 下句柄占用会导致 rename 失败。
+  return new Promise<void>((resolve) => {
+    target.end(() => resolve())
+    target.once("error", () => resolve())
+  })
 }
 
 function rotate() {
@@ -145,15 +208,15 @@ function rotate() {
   rotated++
   void (async () => {
     try {
-      current?.end()
+      await closeStream(current)
       if (!logpath) return
       for (let index = MAX_ARCHIVES - 1; index >= 1; index--) {
         await fs.rename(`${logpath}.${index}`, `${logpath}.${index + 1}`).catch(() => {})
       }
       await fs.rename(logpath, `${logpath}.1`).catch(() => {})
-      await enforceTotal(logpath)
+      await enforceDirLimit(path.dirname(logpath))
     } finally {
-      if (!broken) {
+      if (!degraded) {
         open(logpath)
         pump()
       }
@@ -161,25 +224,40 @@ function rotate() {
   })()
 }
 
-async function enforceTotal(target: string) {
-  const dir = path.dirname(target)
-  const base = path.basename(target)
+/** 整个日志目录（含其他进程留下的时间戳文件与全部归档）总空间硬上限。 */
+async function enforceDirLimit(dir: string) {
   const entries = await fs.readdir(dir).catch(() => [] as string[])
-  const mine = entries.filter((entry) => entry === base || entry.startsWith(base + "."))
+  const logs = entries.filter((entry) => entry.includes(".log"))
   const stats = await Promise.all(
-    mine.map(async (entry) => {
+    logs.map(async (entry) => {
       const info = await fs.stat(path.join(dir, entry)).catch(() => undefined)
       return { entry, size: info?.size ?? 0, mtime: info?.mtimeMs ?? 0 }
     }),
   )
-  const total = stats.reduce((sum, item) => sum + item.size, 0)
-  if (total <= MAX_TOTAL_BYTES) return
-  let remaining = total
+  let total = stats.reduce((sum, item) => sum + item.size, 0)
+  if (total <= MAX_DIR_BYTES) return
+  const current = path.basename(logpath)
   for (const item of stats.sort((a, b) => a.mtime - b.mtime)) {
-    if (remaining <= MAX_TOTAL_BYTES) break
+    if (total <= MAX_DIR_BYTES) break
+    // 正在写入的当前文件不删，交给滚动处理。
+    if (item.entry === current) continue
     await fs.unlink(path.join(dir, item.entry)).catch(() => {})
-    remaining -= item.size
+    total -= item.size
   }
+}
+
+function startSummary() {
+  if (summaryTimer) return
+  summaryTimer = setInterval(() => {
+    const snapshot = stats()
+    // 只在出现异常时输出，避免「每条日志再生成一条日志」。
+    if (snapshot.dropped === 0 && !snapshot.degraded && snapshot.queue < MAX_QUEUE_ENTRIES / 2) return
+    const line = `[log] summary queue=${snapshot.queue} queueBytes=${snapshot.queueBytes} dropped=${snapshot.dropped} written=${snapshot.written} rotated=${snapshot.rotated} truncated=${snapshot.truncated} failures=${snapshot.failures} fileBytes=${snapshot.fileBytes} degraded=${snapshot.degraded}\n`
+    if (degraded) toStderr(line)
+    else enqueue(line, levelPriority.WARN)
+    dropped = 0
+  }, SUMMARY_INTERVAL_MS)
+  summaryTimer.unref?.()
 }
 
 let sink: (chunk: string, priority: number) => void = (chunk) => {
@@ -198,14 +276,17 @@ export async function init(options: Options) {
   queue = []
   queueBytes = 0
   pumping = false
-  broken = false
+  degraded = false
   dropped = 0
   written = 0
   rotated = 0
+  truncated = 0
+  failures = 0
   stream?.end()
   stream = undefined
   open(logpath)
   sink = (chunk, priority) => enqueue(chunk, priority)
+  startSummary()
 }
 
 export function stats() {
@@ -215,8 +296,10 @@ export function stats() {
     dropped,
     written,
     rotated,
+    truncated,
+    failures,
     fileBytes: streamBytes,
-    broken,
+    degraded,
     loggers: loggers.size,
   }
 }
@@ -235,6 +318,7 @@ async function cleanup(dir: string) {
 
   const doomed = files.slice(0, -keep)
   await Promise.all(doomed.map((file) => fs.unlink(path.join(dir, file)).catch(() => {})))
+  await enforceDirLimit(dir)
 }
 
 function formatError(error: Error, depth = 0): string {

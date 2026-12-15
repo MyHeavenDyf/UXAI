@@ -55,7 +55,7 @@ import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import { Truncate } from "@/tool/truncate"
 import { decodeDataUrl } from "@/util/data-url"
 import { Process } from "@/util/process"
-import { Cause, Duration, Effect, Exit, Fiber, Latch, Layer, Option, Scope, Context, Schema, Types } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Latch, Layer, Option, Scope, Context, Schema, Types } from "effect"
 import { zod } from "@/util/effect-zod"
 import { withStatics } from "@/util/schema"
 import * as EffectLogger from "@opencode-ai/core/effect/logger"
@@ -105,13 +105,24 @@ function traceSync<A>(name: string, fields: { sessionID: string; step?: number }
   if (!PROMPT_TRACE_ENABLED) return fn()
   const startedAt = performance.now()
   perfInfo(PerfPrefix.prompt, `${name}.start`, { sessionID: fields.sessionID, step: fields.step })
-  const value = fn()
-  perfInfo(PerfPrefix.prompt, `${name}.complete`, {
-    sessionID: fields.sessionID,
-    step: fields.step,
-    durationMs: elapsedMs(startedAt),
-  })
-  return value
+  try {
+    const value = fn()
+    perfInfo(PerfPrefix.prompt, `${name}.complete`, {
+      sessionID: fields.sessionID,
+      step: fields.step,
+      durationMs: elapsedMs(startedAt),
+    })
+    return value
+  } catch (error) {
+    // 同步路径也必须有终态，否则 start 之后没有 complete 会造成「卡住」的假象。
+    perfWarn(PerfPrefix.prompt, `${name}.error`, {
+      sessionID: fields.sessionID,
+      step: fields.step,
+      durationMs: elapsedMs(startedAt),
+      error: String(error),
+    })
+    throw error
+  }
 }
 
 function traceStage<A, E, R>(
@@ -123,25 +134,35 @@ function traceStage<A, E, R>(
   return Effect.gen(function* () {
     const startedAt = performance.now()
     perfInfo(PerfPrefix.prompt, `${name}.start`, { sessionID: fields.sessionID, step: fields.step })
+    // 用 onExit 覆盖 Success / Failure / Defect / Interrupted 全部终态。
+    // tap + tapError 漏掉 Defect 与 Interruption，会让 start 之后没有终态记录。
     return yield* effect.pipe(
-      Effect.tap(() =>
-        Effect.sync(() =>
-          perfInfo(PerfPrefix.prompt, `${name}.complete`, {
-            sessionID: fields.sessionID,
-            step: fields.step,
-            durationMs: elapsedMs(startedAt),
-          }),
-        ),
-      ),
-      Effect.tapError((error) =>
-        Effect.sync(() =>
+      Effect.onExit((exit) =>
+        Effect.sync(() => {
+          const durationMs = elapsedMs(startedAt)
+          if (Exit.isSuccess(exit)) {
+            perfInfo(PerfPrefix.prompt, `${name}.complete`, {
+              sessionID: fields.sessionID,
+              step: fields.step,
+              durationMs,
+            })
+            return
+          }
+          if (Cause.hasInterruptsOnly(exit.cause)) {
+            perfInfo(PerfPrefix.prompt, `${name}.interrupted`, {
+              sessionID: fields.sessionID,
+              step: fields.step,
+              durationMs,
+            })
+            return
+          }
           perfWarn(PerfPrefix.prompt, `${name}.error`, {
             sessionID: fields.sessionID,
             step: fields.step,
-            durationMs: elapsedMs(startedAt),
-            error: String(error),
-          }),
-        ),
+            durationMs,
+            error: String(Cause.squash(exit.cause)),
+          })
+        }),
       ),
     )
   })
@@ -165,11 +186,6 @@ const TITLE_MAX = 30
 const TITLE_TIMEOUT_MS = Number.isFinite(Number(process.env.OPENCODE_TITLE_TIMEOUT_MS))
   ? Number(process.env.OPENCODE_TITLE_TIMEOUT_MS)
   : 10_000
-
-// 标题任务在正式 Agent 请求发出前不启动，避免与主请求争抢 provider 连接池。
-const TITLE_START_DELAY_MS = Number.isFinite(Number(process.env.OPENCODE_TITLE_START_DELAY_MS))
-  ? Number(process.env.OPENCODE_TITLE_START_DELAY_MS)
-  : 150
 
 function isOrphanedInterruptedTool(part: MessageV2.ToolPart) {
   // cleanup() marks abandoned tool_use blocks this way after retries/aborts.
@@ -472,8 +488,6 @@ export const layer = Layer.effect(
         providerID: input.lastUser.model.providerID,
         history: input.msgs,
       }).pipe(
-        // 正式 Agent 请求已发出后再启动，避免与主请求争抢 provider 连接池。
-        Effect.delay(Duration.millis(TITLE_START_DELAY_MS)),
         Effect.timeout(TITLE_TIMEOUT_MS),
         Effect.tapError((error) =>
           elog.warn("title generation timed out or failed", { sessionID, error: String(error) }),
@@ -2425,9 +2439,15 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               })
               estimateAfterAutoCompaction = undefined
             }
-            // 标题任务在全部本地准备完成后、正式 Agent 请求发出前启动；
-            // 任务内部再延迟 TITLE_START_DELAY_MS，确保主请求先发出。
-            if (step === 1) yield* startTitleTask({ session, lastUser, msgs })
+            // 标题任务等正式模型请求真正发出后再启动（llm.stream 的 onDispatched 信号），
+            // 不再靠固定延迟猜测；主请求失败时门闩不会打开，标题任务不启动。
+            const dispatched = yield* Deferred.make<void>()
+            if (step === 1)
+              yield* Deferred.await(dispatched).pipe(
+                Effect.andThen(startTitleTask({ session, lastUser, msgs })),
+                Effect.ignore,
+                Effect.forkIn(scope),
+              )
             const result = yield* traceStage(
               "loop.process",
               { sessionID, step },
@@ -2448,6 +2468,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 toolChoice:
                   request.format.type === "json_schema" || request.studioImageGeneration ? "required" : undefined,
                 compactionAttempted: compactionAttempts,
+                onDispatched: () => {
+                  Deferred.doneUnsafe(dispatched, Exit.void)
+                },
               }),
             )
 

@@ -483,6 +483,10 @@ function createGlobalSync() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["config"] })
       queryClient.invalidateQueries({ queryKey: [null, "providers"] })
+      // per-directory instance-config 必须一起失效，否则重新 bootstrap 会拿到旧配置。
+      queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey[1] === "instance-config",
+      })
       bootstrap.refetch()
     },
   }))

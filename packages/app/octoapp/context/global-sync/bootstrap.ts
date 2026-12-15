@@ -297,7 +297,10 @@ export async function bootstrapDirectory(input: {
         .then((data) => input.setStore("agent", data)),
     () =>
       input.queryClient
-        .ensureQueryData(loadInstanceConfigQuery(input.directory, input.sdk))
+        // 不用 ensureQueryData：它在缓存有数据时直接返回，即使已 stale。
+        // fetchQuery 尊重 staleTime，配合配置更新时的显式 invalidate，保证重新
+        // bootstrap 能拿到最新配置。
+        .fetchQuery(loadInstanceConfigQuery(input.directory, input.sdk))
         .then((data) => input.setStore("config", reconcile(data, { merge: false }))),
     () =>
       retry(() =>

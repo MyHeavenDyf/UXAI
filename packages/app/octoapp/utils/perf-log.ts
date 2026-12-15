@@ -89,35 +89,52 @@ async function flush(client: PerfClient, batcher: Batcher) {
   }
   const batch = batcher.queue.splice(0, MAX_BATCH)
   const reportedAt = Date.now()
-  const level = batch.reduce<PerfLevel>(
-    (acc, entry) => (LEVEL_ORDER[entry.level] > LEVEL_ORDER[acc] ? entry.level : acc),
-    "debug",
-  )
-  const traceId = batch.find((entry) => entry.traceId)?.traceId ?? ""
   const dropped = batcher.dropped
   batcher.dropped = 0
+  // 按 traceId 分组上报：HTTP Header 只能带一个 traceId，混合批次会把不同
+  // session / 不同请求的事件统一归到第一个 traceId，破坏全链路关联。
+  const groups = new Map<string, Entry[]>()
+  for (const entry of batch) {
+    const key = entry.traceId || "-"
+    const group = groups.get(key)
+    if (group) group.push(entry)
+    else groups.set(key, [entry])
+  }
   try {
-    await client.app.log(
-      {
-        service: "octo-perf",
-        level,
-        message: `${batch[0]!.prefix} event=batch count=${batch.length}`,
-        extra: {
-          batchSize: batch.length,
-          dropped,
-          // occurredAt / reportDelayMs 用于区分「事件真的发生得晚」与「上报被延迟」。
-          events: batch.map((entry) => ({
-            prefix: entry.prefix,
-            event: entry.event,
-            level: entry.level,
-            occurredAt: entry.occurredAt,
-            reportDelayMs: reportedAt - entry.occurredAt,
-            ...(entry.directory ? { directory: entry.directory } : {}),
-            ...(entry.extra ?? {}),
-          })),
-        },
-      },
-      { headers: traceId ? { [PERF_TRACE_HEADER]: traceId } : undefined },
+    await Promise.all(
+      [...groups.entries()].map(([traceId, entries]) => {
+        const level = entries.reduce<PerfLevel>(
+          (acc, entry) => (LEVEL_ORDER[entry.level] > LEVEL_ORDER[acc] ? entry.level : acc),
+          "debug",
+        )
+        return client.app
+          .log(
+            {
+              service: "octo-perf",
+              level,
+              message: `${entries[0]!.prefix} event=batch count=${entries.length}`,
+              extra: {
+                batchSize: entries.length,
+                dropped,
+                traceId,
+                // occurredAt / reportDelayMs 用于区分「事件真的发生得晚」与「上报被延迟」。
+                events: entries.map((entry) => ({
+                  prefix: entry.prefix,
+                  event: entry.event,
+                  level: entry.level,
+                  // 每条事件保留自己的 traceId，不依赖 HTTP Header。
+                  traceId: entry.traceId,
+                  occurredAt: entry.occurredAt,
+                  reportDelayMs: reportedAt - entry.occurredAt,
+                  ...(entry.directory ? { directory: entry.directory } : {}),
+                  ...(entry.extra ?? {}),
+                })),
+              },
+            },
+            { headers: traceId !== "-" ? { [PERF_TRACE_HEADER]: traceId } : undefined },
+          )
+          .catch(() => {})
+      }),
     )
   } catch {
     // 性能日志失败不得影响业务。

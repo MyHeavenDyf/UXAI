@@ -3902,6 +3902,7 @@ const sessionMessagesLoaded = createMemo(() => {
               activeID: activePlanSessionId(),
               latest: restored.plan,
               ended: !!localStorage.getItem(PLAN_ENDED_LOCALSTORAGE_PREFIX + capturedSid),
+              syncFailed: !!restored.plan && restored.failed.has(restored.plan.id),
             })
             if (planDecision.action === "activate") {
               if (restoredPlanSid && activePlanSessionId() === restoredPlanSid) setActivePlanSessionId(null)
@@ -3936,6 +3937,7 @@ const sessionMessagesLoaded = createMemo(() => {
               activeID: activePatternSessionId(),
               latest: restored.pattern,
               ended: !!localStorage.getItem(PATTERN_SUB_ENDED_LS + capturedSid),
+              syncFailed: !!restored.pattern && restored.failed.has(restored.pattern.id),
             })
             if (patternDecision.action === "activate") {
               if (restoredPatternSubSid && activePatternSessionId() === restoredPatternSubSid) {

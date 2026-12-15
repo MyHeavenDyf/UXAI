@@ -27,9 +27,11 @@ async function readFirstChunk(response: Response) {
   return new TextDecoder().decode(result.value)
 }
 
-/** 解析首个 SSE 帧：服务端现在会下发 `id:`，用于客户端 Last-Event-ID 断线补偿。 */
+/** 解析 SSE 帧。`server.connected` 刻意不带 id（每次连接新生成，写入缓冲只会让游标指向无人续传的 id）。 */
 function parseFrame(raw: string) {
-  const lines = raw.split("\n")
+  // 一个 chunk 可能包含多帧，只取第一帧。
+  const frame = raw.split("\n\n")[0] ?? ""
+  const lines = frame.split("\n")
   const id = lines.find((line) => line.startsWith("id:"))?.slice(3).trim()
   const data = lines
     .filter((line) => line.startsWith("data:"))
@@ -83,8 +85,12 @@ describe("event HttpApi bridge", () => {
     expect(effectFrame.event.type).toBe(legacyFrame.event.type)
     expect(typeof legacyFrame.event.properties.connectionId).toBe("string")
     expect(typeof effectFrame.event.properties.connectionId).toBe("string")
-    // 两个后端都必须下发 SSE `id:`，否则客户端 Last-Event-ID 断线补偿是死代码。
-    expect(typeof legacyFrame.id).toBe("string")
-    expect(typeof effectFrame.id).toBe("string")
+    // 首帧是 server.connected，两个后端都不得给它 id：它每次连接新生成，
+    // 写入回放缓冲只会让客户端游标指向一个无人续传的 id，下次重连 has() 恒为 false。
+    expect(legacyFrame.id).toBeUndefined()
+    expect(effectFrame.id).toBeUndefined()
+    // 首次连接没有 Last-Event-ID，两个后端都必须标记为不可续传。
+    expect(legacyFrame.event.properties.resumed).toBe(false)
+    expect(effectFrame.event.properties.resumed).toBe(false)
   })
 })

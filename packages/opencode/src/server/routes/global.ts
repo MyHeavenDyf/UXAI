@@ -24,26 +24,13 @@ import * as EventReplay from "@/server/event-replay"
 
 const log = Log.create({ service: "server" })
 
-async function streamEvents(
-  c: Context,
-  subscribe: (q: AsyncQueue<string | null>) => () => void,
-) {
+const GLOBAL_SCOPE = "global"
+
+async function streamEvents(c: Context, subscribe: (q: AsyncQueue<string | null>) => () => void) {
   const lastEventId = c.req.header("Last-Event-ID")
-  const resumed = EventReplay.has(lastEventId)
   return streamSSE(c, async (stream) => {
     const q = new AsyncQueue<string | null>()
     let done = false
-
-    q.push(
-      JSON.stringify({
-        payload: {
-          id: Bus.createID(),
-          type: "server.connected",
-          // resumed=true 表示服务端可增量续传，客户端无需全量 bootstrap。
-          properties: { resumed, replayed: EventReplay.since(lastEventId).length },
-        },
-      }),
-    )
 
     // Send heartbeat every 10s to prevent stalled proxy streams.
     const heartbeat = setInterval(() => {
@@ -67,18 +54,36 @@ async function streamEvents(
       log.info("global event disconnected")
     }
 
+    // 先建立实时订阅，再确定回放边界：快照与订阅之间的事件否则两边都收不到。
     const unsub = subscribe(q)
 
     stream.onAbort(stop)
 
     try {
-      // 断线补偿：Last-Event-ID 之后的事件补发一遍；找不到该 id 时为空，不重复投递。
-      for (const entry of EventReplay.since(lastEventId)) {
+      const replay = EventReplay.since(GLOBAL_SCOPE, lastEventId)
+      const replayed = new Set(replay.map((entry) => entry.id))
+      // server.connected 不带 id：它每次连接都新生成，写入缓冲只会让游标指向
+      // 一个无人续传的 id，下次重连 has() 恒为 false。
+      // 顺序必须是 connected → replay → live，否则客户端拿不到 resumed 标记。
+      await stream.writeSSE({
+        data: JSON.stringify({
+          payload: {
+            id: Bus.createID(),
+            type: "server.connected",
+            properties: { resumed: EventReplay.has(GLOBAL_SCOPE, lastEventId), replayed: replay.length },
+          },
+        }),
+      })
+      // 回放事件已在缓冲中，绝不能再次 record()，否则缓冲出现重复 ID。
+      for (const entry of replay) {
         await stream.writeSSE({ data: entry.data, id: entry.id })
       }
       for await (const data of q) {
         if (data === null) return
-        const id = EventReplay.record(data)
+        const existing = EventReplay.idOf(data)
+        // 订阅之后、快照之前产生的事件可能同时落在回放快照里，按 id 去重。
+        if (existing && replayed.has(existing)) continue
+        const id = EventReplay.record(GLOBAL_SCOPE, data)
         await stream.writeSSE(id ? { data, id } : { data })
       }
     } finally {
