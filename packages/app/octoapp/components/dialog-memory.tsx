@@ -409,6 +409,32 @@ export const DialogMemory: Component = () => {
         .memory-dialog textarea::placeholder {
           color: #aeaeae;
         }
+        /* 记忆全景的自动记忆开关:几何与配色与设置弹窗内的开关完全一致
+           (规则仅限本弹窗的 .memory-overview-switch,不影响其他开关) */
+        .memory-dialog .memory-overview-switch [data-slot="switch-control"] {
+          width: 38px !important;
+          height: 20px !important;
+          border-radius: 999px !important;
+          background: #c2c2c2 !important;
+          border: none !important;
+        }
+        .memory-dialog .memory-overview-switch [data-slot="switch-thumb"] {
+          width: 16px !important;
+          height: 16px !important;
+          border-radius: 999px !important;
+          background: #fff !important;
+          box-shadow: 0 0 4px 0 rgba(0, 0, 0, 0.4) !important;
+          border: none !important;
+          transform: translateX(2px) !important;
+        }
+        .memory-dialog .memory-overview-switch [data-checked] [data-slot="switch-control"] {
+          background: #0a59f7 !important;
+          border: none !important;
+        }
+        .memory-dialog .memory-overview-switch [data-checked] [data-slot="switch-thumb"] {
+          transform: translateX(20px) !important;
+          border: none !important;
+        }
       `}</style>
       <div
         data-memory-dialog
@@ -589,6 +615,7 @@ export const DialogMemory: Component = () => {
                   {/* 开关与设置-记忆管理同一套:读取真实配置,乐观翻转,pending/配置未就绪时禁用 */}
                   <div
                     data-action="memory-dialog-overview-toggle"
+                    class="memory-overview-switch"
                     style={{ display: "flex", "align-items": "center", "flex-shrink": 0 }}
                   >
                     <Switch
