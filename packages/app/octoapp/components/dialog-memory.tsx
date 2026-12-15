@@ -572,6 +572,7 @@ export const DialogMemory: Component = () => {
               data-action="memory-dialog-tab-overview"
               onClick={() => setActiveTab("overview")}
               style={{
+                position: "relative",
                 display: "flex",
                 "align-items": "center",
                 gap: "8px",
@@ -589,6 +590,19 @@ export const DialogMemory: Component = () => {
             >
               <OverviewTabIcon />
               <span>{t("memory.dialog.tab.overview")}</span>
+              <Show when={activeTab() === "overview"}>
+                <span
+                  style={{
+                    position: "absolute",
+                    right: "8px",
+                    top: "8px",
+                    width: "4px",
+                    height: "24px",
+                    "border-radius": "999px",
+                    background: primary,
+                  }}
+                />
+              </Show>
             </div>
             {/* 记忆类目 tab */}
             <div
@@ -878,17 +892,11 @@ export const DialogMemory: Component = () => {
       <Show when={ui.editor}>
         <Modal width={480} radius={12} shadow="0 4px 16px 0 rgba(0, 0, 0, 0.08)" padding="16px" onClose={closeEditor}>
           <div style={{ display: "flex", "flex-direction": "column", gap: "16px" }}>
-            {/* 标题行: 与设计稿一致 — 粗体标题 + 关闭图标,两端对齐 */}
+            {/* 标题行: 标签 + 输入框 + 关闭按钮 */}
             <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between" }}>
-              <TextField
-                data-action="memory-editor-title"
-                variant="ghost"
-                value={form()?.title}
-                onChange={(value) => setForm("title", value)}
-                placeholder={t("memory.dialog.editor.titlePlaceholder")}
-                class="flex-1 min-w-0"
-                style={{ "font-size": "14px", "line-height": "22px", "font-weight": 700, color: text }}
-              />
+              <span style={{ "font-size": "14px", "line-height": "22px", "font-weight": 700, color: text, "flex-shrink": 0 }}>
+                {t("memory.dialog.editor.title")}
+              </span>
               <IconButton
                 data-action="memory-editor-close"
                 icon="close-small"
@@ -899,25 +907,51 @@ export const DialogMemory: Component = () => {
                 onClick={closeEditor}
               />
             </div>
-            {/* 内容区: 白色背景 + 描边 + 8px 圆角,参考 dialog-project-onboarding 选择框样式 */}
             <TextField
-              data-action="memory-editor-content"
-              multiline
-              value={form()?.content}
-              onChange={(value) => setForm("content", value)}
-              placeholder={t("memory.dialog.editor.contentPlaceholder")}
+              data-action="memory-editor-title"
+              variant="ghost"
+              value={form()?.title}
+              onChange={(value) => setForm("title", value)}
+              placeholder={t("memory.dialog.editor.titlePlaceholder")}
               style={{
-                height: "160px",
-                "min-height": "160px",
-                resize: "vertical",
-                color: text,
-                background: "#ffffff",
-                border: "1px solid rgba(0, 0, 0, 0.15)",
+                width: "100%",
+                "min-width": "0",
+                "justify-content": "space-between",
+                height: "48px",
                 "border-radius": "8px",
+                "font-size": "14px",
+                "line-height": "22px",
+                "font-weight": 400,
+                border: "1px solid #d9d9d9",
+                background: "#ffffff",
+                color: "#191919",
+                padding: "0 12px",
+                "box-sizing": "border-box",
               }}
             />
-            {/* 下拉字段: 去掉 triggerVariant="settings"(selector 图标),改用默认 chevron-down;
-                样式对齐设计稿选择框 — 白底、描边、8px 圆角、48px 高 */}
+            {/* 内容区: 标签 + 大文本输入框 */}
+            <div style={formFieldStyle}>
+              <div style={fieldLabel}>{t("memory.dialog.editor.content")}</div>
+              <TextField
+                data-action="memory-editor-content"
+                multiline
+                value={form()?.content}
+                onChange={(value) => setForm("content", value)}
+                placeholder={t("memory.dialog.editor.contentPlaceholder")}
+                style={{
+                  height: "160px",
+                  "min-height": "160px",
+                  resize: "vertical",
+                  color: text,
+                  background: "#ffffff",
+                  border: "1px solid #d9d9d9",
+                  "border-radius": "8px",
+                  padding: "12px",
+                  "box-sizing": "border-box",
+                }}
+              />
+            </div>
+            {/* 下拉字段: 记忆类型、作用范围、关联对话 */}
             <div style={formFieldStyle}>
               <div style={fieldLabel}>{t("memory.dialog.editor.type")}</div>
               <Select

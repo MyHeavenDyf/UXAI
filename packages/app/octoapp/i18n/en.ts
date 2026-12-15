@@ -1136,6 +1136,8 @@ export const dict = {
   "memory.dialog.saveFailed": "Failed to save the memory. Please try again later.",
   "memory.dialog.topicConflict": "The same memory already exists in the target scope, so nothing was changed to avoid overwriting it. Keep it in its current scope, or update the existing one first.",
   "memory.dialog.ok": "OK",
+  "memory.dialog.editor.title": "Title",
+  "memory.dialog.editor.content": "Content",
   "memory.dialog.editor.titleRequired": "Enter a name for the memory",
   "memory.dialog.editor.contentRequired": "Enter the content of the memory",
   "memory.dialog.editor.titlePlaceholder": "Memory name",
