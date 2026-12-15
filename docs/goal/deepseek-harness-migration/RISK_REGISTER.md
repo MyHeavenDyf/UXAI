@@ -112,6 +112,7 @@
 ### 第七轮评审（2026-12-15）
 
 | R-62 | ~~Pending Receipt 只能 at-most-once、无法对账~~ | 中低 | — | — | 底座集成 | **已关闭（D-098 + D-108）**：status 感知 TTL、全量分页对账、`GET /session/:id/receipt` 双后端、会话内 queued/unknown/retry/failed 状态与安全重试；HTTP 1 pass/12 expect，UI E2E 14/14 |
+| R-70 | **与 dev 的对话 UI 仍有 P1 差异**：make 页的子会话恢复去重、文件列表竞态、产物自动刷新、@ 搜索截断、addon/design-files 更新未移植 | 中 | 子会话/文件列表在竞态或工具写文件后可能滞后；不影响流式/重连（P0 已对齐） | 按模块迁移 dev 的 child-session-restore / artifact-refresh / mention / addon，避免整页替换牵出日程侧栏 | 产品接入 | 开放（2026-12-15，P0 已关闭） |
 | R-63 | ~~高风险步骤的验证证据仍可由调用方自报~~ | 中低 | — | — | 产品/安全 | **已关闭（D-099/D-113，2026-12-15）**：host 在 tool 事件中按 active claim 记录 `runtime_evidence`；side-effect 完成经 tool bridge 强制校验 evidence（plan/step/fence/命令/exitCode），模型不能自签；task-plan 3 例 + control-plane 用例通过 |
 
 ### 阶段 9 复评新增

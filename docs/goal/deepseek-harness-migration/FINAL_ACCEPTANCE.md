@@ -185,6 +185,8 @@ host 首/末/均/峰：363.4 / 397.9 / 404.0 / 437.1（采样峰 633.1）；DSH�
 - **阶段 E 剩余（D-111）**：双 Workspace 并发 prompt（1 pass/18 expect）；App 进行中回合被 SIGKILL 后同 userData 重启——消息无重复、receipt `queued` 保留、第二轮正常回答（12/12）；Task Center 文件传输 Tab 回归（19/19）。R-65 关闭。
 - **第十轮（D-112/113/114/115）**：任务进度移到输入框上方（dock 探针通过）；D-099 可信 evidenceId 实现（task-plan 3 例 + control-plane 用例）；`/goal` 命令与 Pause/Resume（task-plan 29 pass）；显示去重/验证摘要收敛、Receipt 状态条移到输入框上方、SSE 重连刷新解决重启状态不一致（app 233 pass，dock 14/14）。R-63 关闭。
 - **真实业务任务演练（2026-12-15）**：真实 provider（`volcengine/deepseek-v4.1-flash`）+ `/goal` 命令，模型实际调用 `octo_plan_create/claim/complete`：2 步计划（sideEffect echo + verify）创建并执行，side-effect 步骤完成带可信证据 `evd_a44b8f66-…`，最终 `accepted`；drill 10/10 PASS。
+- **与 dev 的 P0 对齐（D-116）**：移植 dev 的 SSE 心跳/退避/generation、queue/重连补拉、session-meta、activeDirectory、sync 错误态；保留目录别名 fan-out 与历史错误处理。app 312 pass；标准打包 E2E 12/12。P1 make 页差异（子会话/文件/产物刷新）记 R-70，未移植。
+- **dock 即时出现与按钮样式（D-117）**：busy 且无计划时 1.5s 发现轮询；主按钮完整样式对象修复白底白字；dock E2E 15/15。
 - 标准打包 UI E2E（真实窗口 + 打包资源）**12/12 PASS**：真实回答渲染、不重复、刷新保留。
 
 - ① host 最后一完整小时中位 / 第一完整小时中位 = 412.1 / 363.3 = **1.134 ≤ 1.2 → 通过**。

@@ -34,6 +34,16 @@ const smallButton: Record<string, string> = {
   cursor: "pointer",
 }
 
+// Keep a complete object: spreading `smallButton` into an inline JSX style made
+// Solid's template diff restore the white background while keeping white text,
+// leaving an apparently empty primary button.
+const primaryButton: Record<string, string> = {
+  ...smallButton,
+  background: "#0a59f7",
+  color: "#fff",
+  "border-color": "#0a59f7",
+}
+
 const ellipsis = {
   overflow: "hidden",
   "text-overflow": "ellipsis",
@@ -292,7 +302,7 @@ export function TaskPlanCard(props: {
           <Show when={props.onContinue && (active() || paused())}>
             <button
               type="button"
-              style={{ ...smallButton, background: "#0a59f7", color: "#fff", "border-color": "#0a59f7" }}
+              style={primaryButton}
               disabled={props.busy}
               onClick={() => props.onContinue?.()}
             >

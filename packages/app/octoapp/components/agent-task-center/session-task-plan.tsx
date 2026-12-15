@@ -14,6 +14,7 @@ import {
   type AgentTaskPlan,
 } from "@/context/agent-task"
 import { useSDK } from "@/context/sdk"
+import { useSync } from "@/context/sync"
 import { useServer } from "@/context/server"
 import { createAgentTaskClient, type AgentTaskClient } from "@/utils/agent-task-client"
 import { TaskPlanCard } from "./task-plan-card"
@@ -21,6 +22,7 @@ import { TaskPlanCard } from "./task-plan-card"
 /** Fetch + live-follow the plan of one session. Shared by the composer dock. */
 function useSessionPlan(sessionID: () => string | undefined) {
   const sdk = useSDK()
+  const sync = useSync()
   const server = useServer()
   const client = createMemo(() => {
     const current = server.current
@@ -57,30 +59,52 @@ function useSessionPlan(sessionID: () => string | undefined) {
         if (!id || !target) return undefined
         let disposed = false
         let unwatch: (() => void) | undefined
-        void listAgentTasks(target, { sessionID: id, limit: 1 })
-          .then((page) => {
-            if (disposed) return
-            const found = page.items[0]
-            setPlan(found)
-            if (!found) return
-            unwatch = watchAgentTask(
-              target,
-              found.planId,
-              () => {
-                void getAgentTask(target, found.planId)
-                  .then((next) => {
-                    if (!disposed) setPlan(next)
-                  })
-                  .catch(() => undefined)
-              },
-              () => undefined,
-            )
-          })
-          .catch((cause) => {
-            if (!disposed) setError(message(cause))
-          })
+        let timer: ReturnType<typeof setInterval> | undefined
+
+        const attach = (found: AgentTaskPlan) => {
+          unwatch?.()
+          unwatch = watchAgentTask(
+            target,
+            found.planId,
+            () => {
+              void getAgentTask(target, found.planId)
+                .then((next) => {
+                  if (!disposed) setPlan(next)
+                })
+                .catch(() => undefined)
+            },
+            () => undefined,
+          )
+        }
+
+        const load = () =>
+          listAgentTasks(target, { sessionID: id, limit: 1 })
+            .then((page) => {
+              if (disposed) return
+              const found = page.items[0]
+              if (!found) return
+              setPlan(found)
+              attach(found)
+              if (timer) clearInterval(timer)
+              timer = undefined
+            })
+            .catch((cause) => {
+              if (!disposed) setError(message(cause))
+            })
+
+        void load()
+        // The plan is created by the agent mid-turn; until it exists there is no
+        // per-plan SSE to subscribe to. Poll while the session is running so the
+        // dock appears without switching sessions.
+        timer = setInterval(() => {
+          if (disposed || plan()) return
+          if (sync.data.session_status[id]?.type !== "busy") return
+          void load()
+        }, 1_500)
+
         onCleanup(() => {
           disposed = true
+          if (timer) clearInterval(timer)
           unwatch?.()
         })
         return undefined

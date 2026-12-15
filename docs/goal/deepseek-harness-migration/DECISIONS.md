@@ -1543,6 +1543,31 @@
   - dock 每次挂载按 session 拉取计划；恢复后 side-effect 步骤显示“等待确认”，计数/进度与卡片一致。
 - 验证：app 相关 233 pass；dock E2E 14/14（`等待确认 · 部署`）；Receipt E2E 的 `receipt is shown above the composer` 通过（y=580 < 727）。
 
+### D-116 第十轮：移植 dev 的 P0 事件/同步修复
+
+- 背景：`dev`（9967fe133）在对话实时性上有一批本分支缺失的修复：SSE 心跳 watchdog/退避/generation、queue 优先级与重连补拉、`session-meta` 单入口去重、`activeDirectory` 首条消息优先、sync 错误态/性能日志。
+- 结论：
+  - 直接采用 dev 的 `context/global-sdk.tsx`、`global-sync/queue.ts`、`session-meta.ts`、`bootstrap.ts`、`sync.tsx` 及依赖的 `utils/{perf-log,long-task,inflight-cache}.ts`。
+  - 在 dev 的 `global-sync.tsx` 上重新应用本分支的**目录别名 fan-out**（D-101）；在 dev 的 `sync.tsx` 上重新应用本分支的**历史读取错误态**（非 2xx/空 body/无效行）。
+  - make 页的 P1（子会话恢复/文件列表竞态/产物自动刷新）依赖大量 dev 新模块（child-session-restore、schedule、artifact-refresh、mention 截断等），本轮先回退 make 页到本分支版本，P1 单列后续。
+- 验证：`bun typecheck` 通过；app 相关 **312 pass / 0 fail**（含 dev 的 queue/session-meta 测试）；标准打包 E2E **12/12**。
+
+### D-117 第十轮：任务 dock 创建即时出现与主按钮样式
+
+- 现象 1：创建长程任务后输入框上方的 dock 不出现，切换 session 才显示。
+  - 原因：dock 只在 mount/session 变化时拉取一次计划；计划由 Agent 在本轮中途创建，没有 per-plan SSE 可订阅。
+  - 修复：在“无计划且当前 session 为 busy”时每 1.5s 拉取一次计划；找到后立即挂载 per-plan SSE 并停止轮询。
+- 现象 2：任务卡片“继续执行”按钮空白。
+  - 原因：Solid 编译模板时把 `style` 静态抽出，运行时的 `{...smallButton, background, color}` spread 又把 background 覆盖回白色，而 color 保留白色。
+  - 修复：抽出完整的 `primaryButton` 常量对象，`style={primaryButton}`，避免静态/动态样式混用。
+- 验证：dock E2E **15/15**，`primary task action has visible styling` 通过（`bg=rgb(10,89,247)`、`color=white`）。
+
+### D-118 第十轮：dev 对比剩余的 P1 差异（未移植）
+
+- make 页：dev 已有子会话成功标记/in-flight 去重/恢复、文件列表竞态保护、递归扫描、`artifact-refresh` 自动刷新、`@` 搜索截断状态、addon/design-files 更新；本分支仍为旧版。
+- 这些依赖 dev 的 `child-session-restore`/`schedule`/`artifact-refresh` 等新模块，直接整页替换会牵出日程、侧栏等非对话功能；列为下一工作包，按模块逐个迁移。
+- 影响：子会话/文件列表在竞态或工具写文件后可能滞后；流式/重连/首条消息冷启动已由 D-116 对齐。
+
 ---
 
 ## 待决策
