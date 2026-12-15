@@ -80,7 +80,7 @@
 
 **已完成（D-114）**：`/goal` 内置命令触发长程计划；Pause/Resume（暂停即中止当前 DSH 轮，恢复 requeue）。
 
-**仅余**：真实业务任务（模型实际调用 `octo_plan_*`）的长时间演练——当前环境缺少真实 provider 凭据，需用户提供 `OCTO_BENCH_*` 后补跑。
+**已完成（真实演练）**：真实 provider + `/goal`，模型实际调用 `octo_plan_create/claim/complete`，2 步计划执行到 `accepted`，side-effect 步骤带可信证据（`evd_a44b8f66-…`），drill 10/10 PASS。
 
 ## 5. 阶段 E：验收（进行中，2026-12-15）
 
