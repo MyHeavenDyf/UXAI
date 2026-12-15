@@ -84,10 +84,12 @@
 
 **已完成（D-107）**：`task-plan` 阶段 E 自动化：12 步 DAG（依赖顺序 + 并发上限 3）跑到 `accepted`；运行中 side-effect 步骤中断 → `resume` 只 requeue 非副作用、副作用进 `resumeBlocked`，`forceStep` 后才能重新 claim；取消后迟到的 `complete` 被拒（`not running`），已取消步骤不可再 claim。新增 2 例（task-plan 24 pass）。
 
-**未完成**：真实 DSH Host kill（进程级）恢复、客户端重启恢复、双 Workspace 并行、文件传输中心无回归、取消中止真实 DSH 轮的端到端演练。
+**已完成（D-109/D-111）**：真实 DSH 进程 SIGKILL 恢复（safe requeue / side-effect blocked）、App 整体重启恢复（消息不重复、receipt 保留、下一轮可用）、双 Workspace 并行、文件传输 Tab 回归、产品取消中止真实 DSH 轮（`turn.ended aborted`）。
+
+**仅余**：真实业务任务（模型实际调用 `octo_plan_*`）的长时间演练，列为发布后真实负载验收。
 
 ## 6. 风险
 
 - ~~R-64：同 Workspace 新会话首轮并发切 provider~~（已关闭，D-104）。
 - **R-63**：高风险验证证据仍可自报（D-099 未实现）。
-- **R-65**：长程任务 Product API/UI 约 15%，是独立产品化工作包。
+- ~~R-65：长程任务 Product API/UI~~（已关闭，D-105/106/108/109/111）。
