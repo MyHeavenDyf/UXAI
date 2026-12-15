@@ -1,0 +1,97 @@
+import { expect, test } from "bun:test"
+import { BoardDocument, emptyBoard, newBoardCard, type BoardReference } from "../src/studio-board"
+import { boardPrompt } from "../src/studio-board-mention"
+import { copyBoardCards } from "../src/studio-board-edit"
+
+const references: BoardReference[] = ["a", "b", "c"].map((id) => ({
+  sourceID: id,
+  generationID: `generation-${id}`,
+  mediaID: id,
+  title: `${id}.png`,
+  image: `https://example.test/${id}.png`,
+  role: "reference",
+}))
+
+test("legacy numbered mentions bind to identities and survive persistence and reordering", () => {
+  const card = newBoardCard("target", "image")
+  card.draft = { ...card.draft, ...boardPrompt({ prompt: "使用@参考图2和@参考图1" }, references) }
+  const saved = BoardDocument.parse({ ...emptyBoard(), cards: [card] }).cards[0].draft
+  expect(boardPrompt(saved, [references[2], references[0], references[1]], true).prompt).toBe("使用@b\u200B和@a\u200B")
+  expect(boardPrompt(saved, references, true).prompt).toBe("使用@b\u200B和@a\u200B")
+})
+
+test("deletion removes only the deleted image's mentions, including repeated mentions", () => {
+  const draft = boardPrompt({ prompt: "甲@参考图2乙@参考图1丙@参考图2丁" }, references)
+  const resolved = boardPrompt(draft, [references[1]], true)
+  expect(resolved.prompt).toBe("甲@b\u200B乙丙@b\u200B丁")
+  expect(resolved.mentions.map((mention) => resolved.prompt.slice(mention.start, mention.end))).toEqual([
+    "@b\u200B",
+    "@b\u200B",
+  ])
+  expect(boardPrompt(draft, [], true)).toEqual({ prompt: "甲乙丙丁", mentions: [] })
+})
+
+test("replacement, duplicate names and duplicate URLs do not silently rebind an image", () => {
+  const draft = boardPrompt({ prompt: "@参考图2" }, references)
+  expect(
+    boardPrompt(
+      draft,
+      references.map((ref) => ({ ...ref, title: "same.png", image: "https://example.test/same.png" })),
+      true,
+    ).mentions[0].mediaID,
+  ).toBe("b")
+  expect(boardPrompt(draft, [{ ...references[1], mediaID: "replacement" }], true).prompt).toBe("")
+})
+
+test("multi-digit numbering is resolved as a whole token and preserves adjacent text", () => {
+  const refs = Array.from({ length: 10 }, (_, index) => ({
+    ...references[0],
+    title: `p${index}.png`,
+    sourceID: `${index}`,
+    mediaID: `${index}`,
+  }))
+  const draft = boardPrompt({ prompt: "前@参考图10后@参考图1" }, refs)
+  expect(boardPrompt(draft, refs.toReversed(), true).prompt).toBe("前@p9\u200B后@p0\u200B")
+})
+
+test("unbound and malformed references are rejected before submission", () => {
+  expect(() => boardPrompt({ prompt: "@参考图9" }, references, true)).toThrow("未绑定")
+  expect(() => boardPrompt({ prompt: "@参考图1", mentions: [] }, references, true)).toThrow("未绑定")
+  const draft = boardPrompt({ prompt: "@参考图1" }, references)
+  expect(() => boardPrompt({ ...draft, prompt: "changed" }, references, true)).toThrow("失效")
+})
+
+test("copying connected cards remaps mention identities to the copied source", () => {
+  const source = newBoardCard("a", "image")
+  const target = newBoardCard("target", "image")
+  target.draft = { ...target.draft, ...boardPrompt({ prompt: "@参考图1" }, references) }
+  const copy = copyBoardCards(
+    { ...emptyBoard(), cards: [source, target] },
+    ["a", "target"],
+    { x: 0, y: 0 },
+    (() => {
+      let id = 0
+      return () => `copy-${id++}`
+    })(),
+  )
+  expect(copy.cards[1].draft.mentions?.[0].sourceID).toBe(copy.cards[0].id)
+})
+
+test("copying cards retains identities of explicitly pinned original references", () => {
+  const source = newBoardCard("a", "image")
+  const target = newBoardCard("target", "image")
+  target.draft = { ...target.draft, references: [references[0]], ...boardPrompt({ prompt: "@参考图1" }, references) }
+  const copy = copyBoardCards({ ...emptyBoard(), cards: [source, target] }, ["a", "target"], { x: 0, y: 0 })
+  expect(copy.cards[1].draft.mentions?.[0].sourceID).toBe("a")
+  expect(boardPrompt(copy.cards[1].draft, copy.cards[1].draft.references!, true).prompt).toBe("@a\u200B")
+})
+
+test("named boundaries and historical bare names use the shared longest-name decoder", () => {
+  const refs = references
+    .slice(0, 2)
+    .map((reference, index) => ({ ...reference, title: `${index ? "人物1" : "人物"}.png` }))
+  const draft = boardPrompt({ prompt: "@人物1做海报，@人物\u200B1；user@人物.com" }, refs, true)
+  expect(draft.prompt).toBe("@人物1\u200B做海报，@人物\u200B1；user@人物.com")
+  expect(draft.mentions.map((mention) => mention.mediaID)).toEqual(["b", "a"])
+  expect(boardPrompt(draft, [refs[1]], true).prompt).toBe("@人物1\u200B做海报，1；user@人物.com")
+})

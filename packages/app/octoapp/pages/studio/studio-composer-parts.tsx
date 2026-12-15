@@ -4,6 +4,16 @@ import { ScrollView } from "@opencode-ai/ui/scroll-view"
 import emptyPng from "../insight/icons/empty.png"
 import { isStudioCustomSizeValid } from "./studio-shared"
 import type { StudioAspectRatio } from "./types"
+import type { StudioMentionPreview } from "./studio-mentions"
+
+export function StudioReferencePreview(props: { value?: StudioMentionPreview | null }) {
+  return <Show when={props.value}>{(value) => (
+    <div class="studio-composer-ref-preview" style={{ left: `${value().left}px`, top: `${value().top}px` }}>
+      <img src={value().src} alt={value().name} />
+      <span class="studio-composer-ref-preview-name">{value().name}</span>
+    </div>
+  )}</Show>
+}
 
 export function StudioMentionMenu<T>(props: {
   assets: T[]

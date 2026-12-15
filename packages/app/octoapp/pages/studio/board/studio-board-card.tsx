@@ -74,13 +74,7 @@ export function StudioBoardCardView(props: {
   const size = createMemo(() =>
     props.outpaint?.state.ready
       ? { width: props.outpaint.rect().width, height: props.outpaint.rect().height }
-      : shownMedia()
-        ? boardCardSize(media.width, media.height)
-        : boardCardSize(
-            ...(props.card.draft.settings.isCustom
-              ? ([props.card.draft.settings.width, props.card.draft.settings.height] as const)
-              : (props.card.draft.settings.aspectRatio.split(":").map(Number) as [number, number])),
-          ),
+      : boardCardSize(media.width, media.height),
   )
   const rename = () => {
     if (!media.renaming) return
@@ -105,7 +99,11 @@ export function StudioBoardCardView(props: {
           setMedia(cached)
           return
         }
-        if (width && height && Number.isFinite(width) && Number.isFinite(height)) setMedia({ width, height })
+        setMedia(
+          src && width && height && Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0
+            ? { width, height }
+            : { width: 300, height: 300 },
+        )
       },
     ),
   )
@@ -128,10 +126,10 @@ export function StudioBoardCardView(props: {
       }}
       aria-label={props.card.title}
       on:pointerdown={(event) => {
-        if (event.target instanceof Element && event.target.closest("button, video, input")) event.stopPropagation()
+        if (event.target instanceof Element && event.target.closest("button, input")) event.stopPropagation()
       }}
       on:mousedown={(event) => {
-        if (event.target instanceof Element && event.target.closest("button, video, input")) event.stopPropagation()
+        if (event.target instanceof Element && event.target.closest("button, input")) event.stopPropagation()
       }}
     >
       <header>
@@ -253,14 +251,45 @@ export function StudioBoardCardView(props: {
                     when={showFailure()}
                     fallback={
                       <>
-                        <span
-                          class="studio-board-card-icon studio-board-card-empty-icon"
-                          classList={{ "studio-board-card-error-icon": needsRefresh() }}
-                          aria-hidden="true"
-                        />
-                        <span class="studio-board-card-task-title" role="status">
-                          {needsRefresh() ? "请求结果待核对" : props.operation ? `${operationLabel()}…` : "正在创作中…"}
-                        </span>
+                        <Show when={!needsRefresh()}>
+                          <img
+                            class="studio-board-card-task-video"
+                            src="/studio/studio_board_card_loading.gif"
+                            alt=""
+                            draggable={false}
+                            aria-hidden="true"
+                          />
+                        </Show>
+                        <div class="studio-board-card-task-body">
+                          <Show
+                            when={!needsRefresh()}
+                            fallback={
+                              <span
+                                class="studio-board-card-icon studio-board-card-empty-icon studio-board-card-error-icon"
+                                aria-hidden="true"
+                              />
+                            }
+                          >
+                            <img
+                              class="studio-board-card-task-icon"
+                              src={
+                                props.card.kind === "image"
+                                  ? "/studio/studio_board_card_loading_img.gif"
+                                  : "/studio/studio_board_card_loading_video.gif"
+                              }
+                              alt=""
+                              draggable={false}
+                            />
+                          </Show>
+                          <span class="studio-board-card-task-title" role="status">
+                            {needsRefresh() ? "请求结果待核对" : props.operation ? `${operationLabel()}…` : "正在创作中"}
+                            <Show when={!needsRefresh() && !props.operation}>
+                              <span class="studio-board-card-dot" aria-hidden="true" />
+                              <span class="studio-board-card-dot" aria-hidden="true" />
+                              <span class="studio-board-card-dot" aria-hidden="true" />
+                            </Show>
+                          </span>
+                        </div>
                         <Show when={needsRefresh()}>
                           <span class="studio-board-card-task-reason">
                             {!props.operation && !current()?.taskId && current()?.status === "abnormal"
@@ -288,7 +317,17 @@ export function StudioBoardCardView(props: {
               <Show
                 when={shownMedia()}
                 fallback={
-                  <div class="studio-board-card-placeholder" />
+                  <div class="studio-board-card-placeholder">
+                    <img
+                      src={props.card.kind === "image" ? "/studio/board-empty-image.svg" : "/studio/board-empty-video.svg"}
+                      width={24}
+                      height={24}
+                      style={{ "flex-shrink": 0 }}
+                      alt=""
+                      draggable={false}
+                      aria-hidden="true"
+                    />
+                  </div>
                 }
               >
                 {(image) => (
@@ -314,6 +353,7 @@ export function StudioBoardCardView(props: {
                       src={source() ?? ""}
                       poster={props.mediaURL(image().thumbnailUrl)}
                       inline
+                      selected={props.selected}
                       mount={props.playerMount ?? (() => element.ownerDocument.body)}
                       onMetadata={(value) => measure(value.width, value.height)}
                       onPlay={props.onPlay}

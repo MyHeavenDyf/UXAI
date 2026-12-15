@@ -45,14 +45,40 @@ test("new cards skip occupied space to the right using measured bounds and keep 
   expect(obstacles[1].x).toBe(1000)
 })
 
-test("card geometry preserves the actual media ratio with a bounded landscape width and portrait height", () => {
-  expect(boardCardSize()).toEqual({ width: 232, height: 232 })
-  expect(boardCardSize(1200, 800)).toEqual({ width: 232, height: 800 * (232 / 1200) })
-  expect(boardCardSize(800, 1200)).toEqual({ width: 800 * (170 / 1200), height: 170 })
-  expect(boardCardSize(1920, 1080)).toEqual({ width: 232, height: 1080 * (232 / 1920) })
-  expect(boardCardSize(0, 1080)).toEqual({ width: 232, height: 232 })
-  expect(boardCardSize(Number.NaN, 1080)).toEqual({ width: 232, height: 232 })
-  expect(boardCardSize(undefined, 1080)).toEqual({ width: 232, height: 232 })
+test("card geometry fixes the shortest side at 300 and preserves the actual media ratio", () => {
+  expect(boardCardSize()).toEqual({ width: 300, height: 300 })
+  expect(boardCardSize(1200, 800)).toEqual({ width: 450, height: 300 })
+  expect(boardCardSize(800, 1200)).toEqual({ width: 300, height: 450 })
+  expect(boardCardSize(1920, 1080).width).toBeCloseTo(533.3333333333334)
+  expect(boardCardSize(1920, 1080).height).toBe(300)
+  expect(boardCardSize(0, 1080)).toEqual({ width: 300, height: 300 })
+  expect(boardCardSize(Number.NaN, 1080)).toEqual({ width: 300, height: 300 })
+  expect(boardCardSize(undefined, 1080)).toEqual({ width: 300, height: 300 })
+})
+
+test.each([[1, 1], [2, 3], [3, 4], [9, 16], [3, 2], [4, 3], [16, 9], [21, 9], [1, 16], [16, 1]])(
+  "card geometry normalizes %s:%s regardless of media resolution",
+  (width, height) => {
+    const size = boardCardSize(width, height)
+    expect(Math.min(size.width, size.height)).toBe(300)
+    expect(size.width / size.height).toBeCloseTo(width / height)
+    expect(boardCardSize(width * 100, height * 100)).toEqual(size)
+  },
+)
+
+test.each([[undefined, undefined], [-1, 100], [100, 0], [100, Number.POSITIVE_INFINITY], [100, Number.NaN]])(
+  "missing or invalid media dimensions %s x %s use a square placeholder",
+  (width, height) => expect(boardCardSize(width, height)).toEqual({ width: 300, height: 300 }),
+)
+
+test("new cards use their own width and height to skip obstacles", () => {
+  const source = { x: 0, y: 0, width: 300 }
+  expect(boardNextCardPosition(source, [{ x: 800, y: 0, width: 300, height: 300 }], boardCardSize(21, 9)))
+    .toEqual({ x: 1220, y: 0 })
+  expect(boardNextCardPosition(source, [{ x: 420, y: 400, width: 300, height: 300 }], boardCardSize(9, 16)))
+    .toEqual({ x: 840, y: 0 })
+  expect(boardNextCardPosition(source, [{ x: 420, y: 600, width: 300, height: 300 }], boardCardSize(9, 16)))
+    .toEqual({ x: 420, y: 0 })
 })
 
 test.each([

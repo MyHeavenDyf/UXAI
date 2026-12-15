@@ -1,3 +1,5 @@
+import { boardPrompt } from "@opencode-ai/core/studio-board-mention"
+import { buildStudioMentionHTML } from "./studio/studio-mentions"
 import { adjustStudioImageForEdit as adjustImageForEdit, prepareStudioUpscaleImage, prepareStudioImageOperation, prepareStudioOutpaintImage, resizeStudioCompositeImage } from "./studio/studio-edit-image"
 import "./studio/studio.css"
 import "./studio/board/studio-board-entry.css"
@@ -5,10 +7,13 @@ import { clearStudioPermissionCache, ensureStudioPermission, onStudioLoginSucces
 import type { Part, Session } from "@opencode-ai/sdk/v2/client"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import { historicalStudioStyleModel, studioModelUnavailableMessage } from "@opencode-ai/core/studio/model-availability"
-import { BoardSettings, newBoardCard, type BoardCard } from "@opencode-ai/core/studio-board"
+import { BoardSettings, newBoardCard, boardDraftReferences, emptyBoard, type BoardCard } from "@opencode-ai/core/studio-board"
 import { StudioBoardRecent } from "./studio/board/studio-board-recent"
 import { StudioBoardGallery } from "./studio/board/studio-board-gallery"
-import { StudioAssets, type StudioAssetTab } from "./studio/studio-assets"
+import { StudioSessionGallery } from "./studio/studio-session-gallery"
+import { StudioCollection } from "./studio/studio-assets"
+import { studioCollection, studioCollectionReturn, studioCollectionURL } from "./studio/studio-navigation"
+import "./studio/studio-assets.css"
 import { tracker } from "@/utils/tracker"
 import { createSkillUsageTracker } from "@/utils/skill-usage-tracker"
 import { batch, createEffect, createMemo, createResource, createSignal, lazy, on, onCleanup, onMount, Show, Suspense, untrack, type JSX } from "solid-js"
@@ -151,6 +156,7 @@ import { promptMetadata, recommendationActivity, recommendationMessagesCurrent }
 import { createRecommendationSettings, type RecommendationImageSettings } from "./studio/studio-recommendation-settings"
 import { createRecommendationMode, createRecommendationSwitch } from "./studio/studio-recommendation-mode"
 import { createStudioDraftCapture, restoreStudioDraft } from "./studio/studio-draft-restore"
+import { studioImageDataSizeError, studioImageExtensionError, studioImageFileError, studioImageDimensionError } from "./studio/studio-upload-validation"
 import { createPromptRecommendation } from "./studio/studio-prompt-recommendation"
 import { createExpansionReview, generateExpansion, type ExpansionReviews } from "./studio/studio-prompt-expansion-review"
 import { createStudioSessionData, isStudioSnapshotCancelled } from "./studio/studio-session-data"
@@ -408,14 +414,13 @@ function StudioPageContent() {
     if (!params.id) return
     return syncStore.session.find((session) => session.id === params.id && session.agent === "octo_studio")
   })
-  const historyOpen = createMemo(() => !params.id && new URLSearchParams(location.search).has("history"))
-  const historyTab = createMemo<StudioAssetTab>(() => new URLSearchParams(location.search).get("tab") === "board" ? "board" : "conversation")
-  const boardFromAssets = () => new URLSearchParams(location.search).get("from") === "assets" || (historyOpen() && historyTab() === "board")
+  const collection = createMemo(() => !params.id ? studioCollection(location.search) : undefined)
+  const historyOpen = createMemo(() => !params.id && (new URLSearchParams(location.search).has("history") || !!collection()))
+  const boardFromAssets = () => new URLSearchParams(location.search).get("from") === "assets" || collection() === "board"
   const [historyRefreshKey, setHistoryRefreshKey] = createSignal(0)
-  // 「我的资产」每次点击都递增 key，驱动列表重新查询；已在资产页时也能手动刷新。
-  const openStudioHistory = (tab: StudioAssetTab = "conversation") => {
+  const openStudioHistory = (mode?: "conversation" | "board") => {
     setHistoryRefreshKey((value) => value + 1)
-    navigate(`/${routeSlug()}/studio?history=1${tab === "board" ? "&tab=board" : ""}`)
+    navigate(mode ? studioCollectionURL(`/${routeSlug()}/studio`, mode, location) : `/${routeSlug()}/studio?history=1`)
   }
 
   const slug = createMemo(() => base64Encode(projectDir()))
@@ -437,7 +442,7 @@ function StudioPageContent() {
   createEffect(() => {
     if (params.id) return
     if (new URLSearchParams(location.search).has("hint")) return
-    if (new URLSearchParams(location.search).has("history")) return
+    if (new URLSearchParams(location.search).has("history") || studioCollection(location.search)) return
     // 重置为默认生图模式，避免持久化的编辑 capability 导致
     // hasStudioConversation 误判为 true，从而不显示 studio-empty-workspace
     if (workspaceModeForCapability(capability())) setCapability("image.generate")
@@ -553,7 +558,6 @@ function StudioPageContent() {
   })
   const [status, setStatus] = createSignal<StudioGenerationStatus>("idle")
   const [pendingResult, setPendingResult] = createSignal<StudioPendingResult>()
-  const [mentionImagesMap, setMentionImagesMap] = createSignal<Record<string, string>>({})
   const [cancellingGenerationIDs, setCancellingGenerationIDs] = createSignal<ReadonlySet<string>>(new Set())
   const [rebootingGenerationIDs, setRebootingGenerationIDs] = createSignal<ReadonlySet<string>>(new Set())
   const [refreshingGenerationIDs, setRefreshingGenerationIDs] = createSignal<ReadonlySet<string>>(new Set())
@@ -697,7 +701,7 @@ function StudioPageContent() {
   let seedreamAtSnapshot: { assets: StudioAsset[]; html: string } | undefined
   let savedVideoAspectRatio: StudioAspectRatio | undefined
   let savedVideoCount: 1 | 2 | 3 | 4 | undefined
-  const seedreamInputApi: StudioComposerInputApi = { serialize: () => "", serializeText: () => "", serializeMentionImages: () => ({}), restore: () => {}, stripMentions: () => {} }
+  const seedreamInputApi: StudioComposerInputApi = { serialize: () => "", snapshot: () => ({ prompt: "", recipeMain: "", recipeExtra: "", mentionImages: {} }), restore: () => {}, stripMentions: () => {} }
   const [studioLeftCollapsedStore, setStudioLeftCollapsedStore] = persisted(
     Persist.global("studio.left.collapsed"),
     createStore({ collapsed: false }),
@@ -705,7 +709,7 @@ function StudioPageContent() {
   const [studioLeftCollapsed, setStudioLeftCollapsed] = createSignal(studioLeftCollapsedStore.collapsed)
   const [studioLeftStore, setStudioLeftStore] = persisted(
     Persist.global("studio.left.width"),
-    createStore({ width: 296 }),
+    createStore({ width: 220 }),
   )
   const [studioLeftWidth, setStudioLeftWidth] = createSignal(studioLeftStore.width)
   const toggleStudioLeft = () => {
@@ -1377,7 +1381,7 @@ function StudioPageContent() {
           toolName: `内部 · ${pending.status === "create_failed" ? "创建失败" : pending.status === "failed" ? "失败" : pending.status === "abnormal" ? "状态异常" : pending.status === "succeeded" ? "完成" : "生成中"}`,
           toolRunning: pending.status === "creating" || pending.status === "queued" || pending.status === "running",
           inputImages: pending.inputImages ?? normalized.inputImages,
-          mentionImages: mentionImagesMap(),
+          mentionImages: pending.mentionImages ?? normalized.mentionImages,
           result: normalizeResultValue(pending),
         }
       })
@@ -1414,6 +1418,7 @@ function StudioPageContent() {
               toolName: pending.status === "create_failed" ? "内部 · 创建失败" : pending.status === "abnormal" ? "内部 · 状态异常" : "内部 · 失败",
               toolRunning: false,
               inputImages: pending.inputImages ?? latest.inputImages,
+              mentionImages: pending.mentionImages ?? latest.mentionImages,
               result: normalizeResultValue(pending),
             },
           ])
@@ -1431,6 +1436,7 @@ function StudioPageContent() {
             toolName: "内部 · 完成",
             toolRunning: false,
             inputImages: pending.inputImages ?? latest.inputImages,
+            mentionImages: pending.mentionImages ?? latest.mentionImages,
             result: normalizeResultValue(pending),
           },
         ])
@@ -1449,7 +1455,7 @@ function StudioPageContent() {
           toolName: `内部 · ${pending.status === "create_failed" ? "创建失败" : pending.status === "failed" ? "失败" : pending.status === "abnormal" ? "状态异常" : "生成中"}`,
           toolRunning: pending.status === "creating" || pending.status === "queued" || pending.status === "running",
           inputImages: pending.inputImages,
-          mentionImages: mentionImagesMap(),
+          mentionImages: pending.mentionImages,
           result: normalizeResultValue(pending),
           createdAt: pending.createdAt,
           isLatest: true,
@@ -2650,7 +2656,7 @@ function StudioPageContent() {
     if (currentTemplate) seedreamAtSnapshot = undefined
     if (currentTemplate && prevIsSeedream && !nextIsSeedream) seedreamInputApi.stripMentions()
     if (prevIsSeedream && !nextIsSeedream && !currentTemplate) {
-      const hasMentions = Object.keys(seedreamInputApi.serializeMentionImages()).length > 0
+      const hasMentions = Object.keys(seedreamInputApi.snapshot().mentionImages).length > 0
       if (!hasMentions) seedreamAtSnapshot = undefined
       if (hasMentions) {
         seedreamAtSnapshot = { assets: assets(), html: seedreamInputApi.serialize() }
@@ -2741,22 +2747,21 @@ function StudioPageContent() {
       return
     }
     const isJimeng = imageTool() === "jimeng"
-    const allowedExts = isJimeng ? ["png", "jpg", "jpeg"] : (ALLOWED_IMAGE_EXTENSIONS as readonly string[])
-    const ext = studioImageExtension(asset.mime)
-    if (!allowedExts.includes(ext)) {
-      showFloatingNotice("info", `上传失败：${isJimeng ? "仅支持 .png、.jpg、.jpeg 格式文件。" : "仅支持 .png、.jpg、.jpeg、.webp 格式文件。"}`)
+    const extensionError = studioImageExtensionError(asset.mime, { jimeng: isJimeng })
+    if (extensionError) {
+      showFloatingNotice("info", extensionError)
       return
     }
-    const maxSize = isJimeng ? 15 * 1024 * 1024 : 8 * 1024 * 1024
-    const maxSizeLabel = isJimeng ? "15MB" : "8MB"
-    if (dataUrlByteSize(asset.dataUrl) > maxSize) {
-      showFloatingNotice("info", `上传失败：图片文件大小不能超过 ${maxSizeLabel}。`)
+    const sizeError = studioImageDataSizeError(dataUrlByteSize(asset.dataUrl), { jimeng: isJimeng })
+    if (sizeError) {
+      showFloatingNotice("info", sizeError)
       return
     }
     const dimensions = await readStudioAssetDimensions(asset)
     if (!canRestore()) return
-    if (dimensions.width > 7500 || dimensions.height > 7500) {
-      showFloatingNotice("info", "上传失败：图片最大尺寸不能超过 7500px。")
+    const dimensionError = studioImageDimensionError(dimensions.width, dimensions.height)
+    if (dimensionError) {
+      showFloatingNotice("info", dimensionError)
       return
     }
     tracker.interaction({ module: "studio", name: "add-attachment", extend: JSON.stringify({ count: 1 }) })
@@ -2793,7 +2798,7 @@ function StudioPageContent() {
     const images = [...assets(), ...items]
     const error = images.length > 3 ? "最多上传 3 张参考图。"
       : images.some((asset) => !/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(asset.dataUrl)) ? "参考图需要是本地 PNG、JPEG 或 WebP 图片。"
-      : images.some((asset) => dataUrlByteSize(asset.dataUrl) > 10 * 1024 * 1024) ? "单张参考图不能超过 10MiB。"
+      : images.some((asset) => dataUrlByteSize(asset.dataUrl) > 8 * 1024 * 1024) ? "单张参考图不能超过 8MB。"
       : images.reduce((size, asset) => size + dataUrlByteSize(asset.dataUrl), 0) > 20 * 1024 * 1024 ? "参考图总大小不能超过 20MiB。"
       : undefined
     if (error) {
@@ -2808,8 +2813,9 @@ function StudioPageContent() {
     if (recommendationActive()) {
       const images = files.filter((file) => file.type.startsWith("image/"))
       if (!images.length) return
-      if (images.length + assets().length > 3 || images.some((file) => file.size > 10 * 1024 * 1024)) {
-        showFloatingNotice("info", "最多上传 3 张参考图，单张不能超过 10MiB。")
+      const sizeError = images.map((file) => studioImageFileError(file)).find(Boolean)
+      if (images.length + assets().length > 3 || sizeError) {
+        showFloatingNotice("info", "最多上传 3 张参考图，单张不能超过 8MB。")
         return
       }
       void Promise.all(images.map(readStudioAsset)).then((items) => {
@@ -2824,30 +2830,23 @@ function StudioPageContent() {
     const imageFiles = files.filter((item) => item.type.startsWith("image/"))
     if (!imageFiles.length) return
     const limit = effectiveMaxReferenceImages()
-    const selectedFiles = limit === 1 ? imageFiles.slice(0, 1) : imageFiles.slice(0, Math.max(limit - assets().length, 0))
-    if (!selectedFiles.length) {
+    if (imageFiles.length + assets().length > limit) {
       showFloatingNotice("info", `上传失败：最多上传 ${limit} 张参考图。`)
       return
     }
-    const isJimeng = imageTool() === "jimeng"
-    const allowedExts = isJimeng ? ["png", "jpg", "jpeg"] : (ALLOWED_IMAGE_EXTENSIONS as readonly string[])
-    const invalidExtFile = selectedFiles.find((file) => !allowedExts.includes(file.name.split(".").pop()?.toLowerCase() ?? ""))
-    if (invalidExtFile) {
-      showFloatingNotice("info", `上传失败：${isJimeng ? "仅支持 .png、.jpg、.jpeg 格式文件。" : "仅支持 .png、.jpg、.jpeg、.webp 格式文件。"}`)
+    const jimeng = { jimeng: imageTool() === "jimeng" }
+    const fileError = imageFiles.map((file) => studioImageFileError(file, jimeng)).find(Boolean)
+    if (fileError) {
+      showFloatingNotice("info", fileError)
       return
     }
-    const maxSize = isJimeng ? 15 * 1024 * 1024 : 8 * 1024 * 1024
-    const maxSizeLabel = isJimeng ? "15MB" : "8MB"
-    if (selectedFiles.some((file) => file.size > maxSize)) {
-      showFloatingNotice("info", `上传失败：图片文件大小不能超过 ${maxSizeLabel}。`)
-      return
-    }
-    tracker.interaction({ module: "studio", name: "add-attachment", extend: JSON.stringify({ count: selectedFiles.length }) })
-    Promise.all(selectedFiles.map((file) => readStudioAsset(file).then((asset) => readStudioAssetDimensions(asset).then((dimensions) => ({ asset, dimensions })))))
+    tracker.interaction({ module: "studio", name: "add-attachment", extend: JSON.stringify({ count: imageFiles.length }) })
+    Promise.all(imageFiles.map((file) => readStudioAsset(file).then((asset) => readStudioAssetDimensions(asset).then((dimensions) => ({ asset, dimensions })))))
       .then((items) => {
         if (!canRestore()) return
-        if (items.some((item) => item.dimensions.width > 7500 || item.dimensions.height > 7500)) {
-          showFloatingNotice("info", "上传失败：图片最大尺寸不能超过 7500px。")
+        const dimensionError = items.map((item) => studioImageDimensionError(item.dimensions.width, item.dimensions.height)).find(Boolean)
+        if (dimensionError) {
+          showFloatingNotice("info", dimensionError)
           return
         }
         setAssets((current) => limit === 1 ? [items[0].asset] : [...current, ...items.map((item) => item.asset)].slice(0, limit))
@@ -3300,29 +3299,6 @@ function StudioPageContent() {
     )
   }
 
-  function buildMentionHtml(text: string, mentionImages: Record<string, string>): string {
-    if (!text || Object.keys(mentionImages).length === 0) return text
-    const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-    const escapeAttr = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")
-    const regex = /@([^@\u200B]*)\u200B/g
-    let html = ""
-    let last = 0
-    let m: RegExpExecArray | null
-    while ((m = regex.exec(text)) !== null) {
-      html += escapeHtml(text.slice(last, m.index)).replace(/\n/g, "<br>")
-      const name = m[1]
-      const src = mentionImages[name]
-      if (src) {
-        html += `<span class="studio-composer-at-chip" contenteditable="false" data-mention="${escapeAttr(name)}"><img src="${escapeAttr(src)}" alt="${escapeAttr(name)}"><span class="studio-composer-at-chip-name">${escapeHtml(name)}</span></span>\u200B`
-      } else {
-        html += escapeHtml(m[0])
-      }
-      last = m.index + m[0].length
-    }
-    html += escapeHtml(text.slice(last)).replace(/\n/g, "<br>")
-    return html
-  }
-
   function countValue(value: unknown) {
     return value === 1 || value === 2 || value === 3 || value === 4 ? value : undefined
   }
@@ -3670,17 +3646,17 @@ function StudioPageContent() {
         if (!canRestore() || !canRestoreMentions() || !canRestoreInput()) return
         if (template.template_type === "preset_recipe") {
           seedreamInputApi.restore(
-            buildMentionHtml(stringValue(templatePrompt, "mainPrompt") ?? "", draft.mentionImages),
+            buildStudioMentionHTML(stringValue(templatePrompt, "mainPrompt") ?? "", draft.mentionImages),
             "recipeMain",
           )
           seedreamInputApi.restore(
-            buildMentionHtml(stringValue(templatePrompt, "extraPrompt") ?? "", draft.mentionImages),
+            buildStudioMentionHTML(stringValue(templatePrompt, "extraPrompt") ?? "", draft.mentionImages),
             "recipeExtra",
           )
           return
         }
         seedreamInputApi.restore(
-          buildMentionHtml(stringValue(templatePrompt, "custom") ?? "", draft.mentionImages),
+          buildStudioMentionHTML(stringValue(templatePrompt, "custom") ?? "", draft.mentionImages),
           "prompt",
         )
       })
@@ -3768,7 +3744,7 @@ function StudioPageContent() {
       },
       afterApply: () => {
         if (draft.capability === "image.generate" && Object.keys(draft.mentionImages).length)
-          seedreamInputApi.restore(buildMentionHtml(draft.prompt, draft.mentionImages))
+          seedreamInputApi.restore(buildStudioMentionHTML(draft.prompt, draft.mentionImages))
       },
     })
     if (!restored) return
@@ -4379,6 +4355,7 @@ function StudioPageContent() {
         displayPrompt: current?.id === generation.id ? current.displayPrompt ?? generation.displayPrompt : generation.displayPrompt,
         sourceImage: current?.id === generation.id ? current.sourceImage : undefined,
         inputImages: current?.id === generation.id ? current.inputImages : undefined,
+        mentionImages: current?.id === generation.id ? current.mentionImages : undefined,
         // Preserve custom size fields from current state — API response may not include them
         ...(current?.isCustom ? { isCustom: current.isCustom } : {}),
         ...(current?.width ? { width: current.width } : {}),
@@ -4408,6 +4385,7 @@ function StudioPageContent() {
         : generation.displayPrompt,
       sourceImage: existing?.id === generation.id ? existing.sourceImage : undefined,
       inputImages: existing?.id === generation.id ? existing.inputImages : undefined,
+      mentionImages: existing?.id === generation.id ? existing.mentionImages : undefined,
       ...(existing?.isCustom ? { isCustom: existing.isCustom } : {}),
       ...(existing?.width ? { width: existing.width } : {}),
       ...(existing?.height ? { height: existing.height } : {}),
@@ -4512,9 +4490,9 @@ function StudioPageContent() {
       Boolean(nextVideoFrames.last && !nextVideoFrames.first)
     const nextHasVideoFrames = nextCapability === "video.generate" &&
       (nextVideoInputMode === "multi-reference" ? nextVideoReferenceImages.length > 0 : Boolean(nextVideoFrames.first))
-    const actualUserPrompt = (overrides?.prompt ?? seedreamInputApi.serializeText()).trim()
-    const mentionImages = overrides?.mentionImages ?? (overrides?.prompt ? {} : seedreamInputApi.serializeMentionImages())
-    setMentionImagesMap(mentionImages)
+    const snapshot = overrides?.prompt ? undefined : seedreamInputApi.snapshot()
+    const actualUserPrompt = (overrides?.prompt ?? snapshot?.prompt ?? "").trim()
+    const mentionImages = overrides?.mentionImages ?? snapshot?.mentionImages ?? {}
     const text = actualUserPrompt || (
       nextCapability === "image.upscale"
         ? "将当前图片变清晰，提升分辨率和细节"
@@ -4584,10 +4562,8 @@ function StudioPageContent() {
         if (currentToken !== generationToken || boardEntry.tab !== "board" || boardEntry.open ||
           entryScope !== `${server.current?.http.url}:${projectDir()}:${params.id ?? ""}`) return
         card.draft.assets = references
-        card.draft.prompt = Object.entries(mentionImages).reduce((value, [name, image]) => {
-          const index = referenceImages.indexOf(image)
-          return index < 0 ? value : value.replaceAll(`@${name}`, `@参考图${index + 1}`)
-        }, card.draft.prompt)
+        if (card.kind === "image") Object.assign(card.draft, boardPrompt(card.draft,
+          boardDraftReferences({ ...emptyBoard(), cards: [card] }, card.id, () => undefined), true))
         setBoardEntry({ initialCard: card, open: true })
       }).catch((error: unknown) => showFloatingNotice("error", sessionErrorMessage(error, "无法打开画布")))
         .finally(() => { if (currentToken === generationToken) setSending(false) })
@@ -4666,6 +4642,7 @@ function StudioPageContent() {
       createdAt: Date.now(),
       sourceImage: overrides?.sourceImage,
       inputImages: pendingInputImages,
+      mentionImages,
       hideUserBubble: isPromptExpansionGeneration(generationExtra),
       ...(nextCapability === "video.generate"
         ? {
@@ -4755,6 +4732,7 @@ function StudioPageContent() {
         styleModel: generation.styleModel ?? current?.styleModel,
         sourceImage: current?.sourceImage ?? overrides?.sourceImage,
         inputImages: current?.inputImages ?? pendingInputImages,
+        mentionImages: current?.mentionImages ?? mentionImages,
         hideUserBubble: current?.hideUserBubble,
         // Preserve custom size fields from current state — API response may not include them
         ...(current?.isCustom ? { isCustom: current.isCustom } : {}),
@@ -4805,12 +4783,13 @@ function StudioPageContent() {
       showFloatingNotice("info", error)
       return
     }
+    const snapshot = seedreamInputApi.snapshot()
     const templateInput = {
-      custom: (seedreamInputApi.serializeText("prompt") || prompt()).trim(),
-      extraPrompt: (seedreamInputApi.serializeText("recipeExtra") || recipeExtraPrompt()).trim(),
-      mainPrompt: (seedreamInputApi.serializeText("recipeMain") || recipeMainPrompt()).trim(),
+      custom: (snapshot.prompt || prompt()).trim(),
+      extraPrompt: (snapshot.recipeExtra || recipeExtraPrompt()).trim(),
+      mainPrompt: (snapshot.recipeMain || recipeMainPrompt()).trim(),
     }
-    const mentionImages = seedreamInputApi.serializeMentionImages()
+    const mentionImages = snapshot.mentionImages
     const effectiveTemplate = template.template_type === "extract_style"
       ? { ...template, style_description: styleTemplateDescriptionDraft() ?? template.style_description }
       : template
@@ -4937,6 +4916,7 @@ function StudioPageContent() {
                 styleModel: generation.styleModel ?? current?.styleModel,
                 sourceImage: current?.sourceImage,
                 inputImages: current?.inputImages,
+                mentionImages: current?.mentionImages,
                 // Preserve custom size fields from current state — API response may not include them
                 ...(current?.isCustom ? { isCustom: current.isCustom } : {}),
                 ...(current?.width ? { width: current.width } : {}),
@@ -5030,7 +5010,7 @@ function StudioPageContent() {
         const matched = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(image.dataUrl)
         return matched ? { mime: matched[1], base64: matched[2] } : undefined
       })
-      if (submittedAssets.some((asset) => dataUrlByteSize(asset.dataUrl) > 10 * 1024 * 1024)) { showFloatingNotice("info", "单张参考图不能超过 10MiB。"); return }
+      if (submittedAssets.some((asset) => dataUrlByteSize(asset.dataUrl) > 8 * 1024 * 1024)) { showFloatingNotice("info", "单张参考图不能超过 8MB。"); return }
       if (submittedAssets.reduce((size, asset) => size + dataUrlByteSize(asset.dataUrl), 0) > 20 * 1024 * 1024) { showFloatingNotice("info", "参考图总大小不能超过 20MiB。"); return }
       if (images.some((image) => !image)) { showFloatingNotice("info", "参考图需要是本地 PNG、JPEG 或 WebP 图片。"); return }
       expansionReview.dismiss()
@@ -5476,8 +5456,10 @@ function StudioPageContent() {
           <StudioSidebar
             directory={projectDir()}
             routeSlug={routeSlug()}
-            historyActive={historyOpen()}
+            historyActive={historyOpen() && !collection()}
             onOpenHistory={openStudioHistory}
+            onOpenAll={openStudioHistory}
+            onNewBoard={() => setBoardEntry({ initialCard: undefined, open: true })}
             onNewConversation={startNewStudioConversation}
             toggleDrawer={showToggleDrawer() ? toggleStudioLeft : undefined}
             thumbnails={studioThumbnails.thumbnails}
@@ -5525,6 +5507,7 @@ function StudioPageContent() {
               <div id={boardEntry.tab === "board" ? "studio-board-entry" : "studio-conversation-entry"} role="tabpanel" aria-labelledby={boardEntry.tab === "board" ? "studio-board-tab" : "studio-conversation-tab"} class="relative w-full">
 
                 <StudioComposer
+                  entryMode={boardEntry.tab}
                   prompt={prompt()}
                   capability={capability()}
                   canGenerateVideo={canGenerateVideo()}
@@ -5550,14 +5533,14 @@ function StudioPageContent() {
                   status={effectiveStatus()}
                   busy={isBusy() || recommendation.busy()}
                   onRecommend={initializeRecommendation}
-                  recommendationEnabled={recommendationActive()}
+                  recommendationEnabled={boardEntry.tab !== "board" && recommendationActive()}
                   recommendationExiting={recommendation.exiting() || recommendation.needsRecovery()}
                   onExitRecommendation={exitRecommendation}
                   onRecoverRecommendation={recoverRecommendation}
                   actionsBlocked={recommendationMode.taskBlocked()}
                   openMenu={openMenu()}
-                  canSubmit={canSubmit()}
-                  selectedStyleTemplate={selectedStyleTemplate()}
+                  canSubmit={canSubmit() && (boardEntry.tab !== "board" || !!prompt().trim())}
+                  selectedStyleTemplate={boardEntry.tab === "board" ? undefined : selectedStyleTemplate()}
                   styleTemplateEditorOpen={styleTemplateEditorOpen()}
                   styleTemplateDescription={styleTemplateDescriptionDraft()}
                   recipeMainPrompt={recipeMainPrompt()}
@@ -5633,38 +5616,43 @@ function StudioPageContent() {
         </main>
         }>
           <main class="studio-history-workspace">
-            <StudioAssets
-              tab={historyTab()}
-              onTab={(tab) => navigate(`/${routeSlug()}/studio?history=1${tab === "board" ? "&tab=board" : ""}`)}
-              board={() => (
-                <StudioBoardGallery
-                  scope={`${server.current?.http.url}:${projectDir()}`}
-                  refreshKey={historyRefreshKey()}
-                  load={loadBoardSessions}
-                  loadThumbnails={(sessions) => void studioThumbnails.loadThumbnails(sessions)}
-                  thumbnails={studioThumbnails.thumbnails}
-                  mediaURL={(value) => resolveStudioMediaUrl({ value, sdkUrl: globalSDK.url, directory: projectDir() })}
-                  onNew={() => setBoardEntry({ initialCard: undefined, open: true })}
-                  onOpen={(id) => navigate(`/${routeSlug()}/studio/${id}?from=assets`)}
-                />
-              )}
-              conversation={() => (
-                <StudioHistoryGallery
-                  directory={projectDir()}
-                  globalSDK={globalSDK}
-                  refreshKey={historyRefreshKey()}
-                  fullscreenMount={() => studioPageRef}
-                  onOpenSession={(sessionID) => {
-                    // 历史会保留已删除会话的媒体，此时没有可打开的对话：停留并提示，避免进入空白页。
-                    if (syncStore.status === "complete" && !isValidStudioSession(sessionID)) {
-                      showToast({ title: language.t("studio.history.sessionDeleted") })
-                      return
-                    }
-                    navigate(`/${routeSlug()}/studio/${sessionID}`)
-                  }}
-                />
-              )}
-            />
+            <Show when={collection()} fallback={
+              <StudioHistoryGallery
+                directory={projectDir()} globalSDK={globalSDK} refreshKey={historyRefreshKey()}
+                fullscreenMount={() => studioPageRef}
+                onOpenSession={(sessionID) => {
+                  if (syncStore.status === "complete" && !isValidStudioSession(sessionID)) {
+                    showToast({ title: language.t("studio.history.sessionDeleted") })
+                    return
+                  }
+                  navigate(`/${routeSlug()}/studio/${sessionID}`)
+                }}
+              />
+            }>
+              <StudioCollection mode={collection()!} onBack={() => navigate(studioCollectionReturn(`/${routeSlug()}/studio`, location.search))} onNew={() => setBoardEntry({ initialCard: undefined, open: true })}>
+                <Show when={collection() === "board"} fallback={
+                  <StudioSessionGallery
+                    scope={`${globalSDK.url}:${projectDir()}`} refreshKey={historyRefreshKey()}
+                    load={async (cursor) => {
+                      const response = await globalSDK.createClient({ directory: projectDir() }).experimental.session.list({ directory: projectDir(), agent: "octo_studio", studio_mode: "conversation", roots: true, order: "updated", limit: 30, cursor }, { throwOnError: true })
+                      return { sessions: response.data ?? [], nextCursor: response.response.headers.get("x-next-cursor") ?? undefined }
+                    }}
+                    loadThumbnails={(sessions) => void studioThumbnails.loadThumbnails(sessions)} thumbnails={studioThumbnails.thumbnails}
+                    mediaURL={(value) => resolveStudioMediaUrl({ value, sdkUrl: globalSDK.url, directory: projectDir() })}
+                    onOpen={(id) => navigate(`/${routeSlug()}/studio/${id}`)}
+                  />
+                }>
+                  <StudioBoardGallery
+                    scope={`${server.current?.http.url}:${projectDir()}`} refreshKey={historyRefreshKey()}
+                    load={loadBoardSessions} loadThumbnails={(sessions) => void studioThumbnails.loadThumbnails(sessions)}
+                    thumbnails={studioThumbnails.thumbnails}
+                    mediaURL={(value) => resolveStudioMediaUrl({ value, sdkUrl: globalSDK.url, directory: projectDir() })}
+                    onNew={() => setBoardEntry({ initialCard: undefined, open: true })}
+                    onOpen={(id) => navigate(`/${routeSlug()}/studio/${id}?from=assets&returnTo=${encodeURIComponent(location.pathname + location.search)}`)}
+                  />
+                </Show>
+              </StudioCollection>
+            </Show>
           </main>
         </Show>
       }>
@@ -5799,7 +5787,6 @@ function StudioPageContent() {
               <StudioConversation
                 result={result()}
                 turns={stableDisplayTurns()}
-                mentionImages={mentionImagesMap()}
                 sdkUrl={globalSDK.url}
                 directory={projectDir()}
                 busy={effectiveStatus() === "creating" || effectiveStatus() === "queued" || effectiveStatus() === "running" || effectiveStatus() === "submitting"}
@@ -6184,7 +6171,7 @@ function StudioPageContent() {
         </Show>
       </Show>
       <input ref={fileInputRef!} type="file" accept=".png,.jpg,.jpeg,.webp" multiple class="hidden" onChange={handleFileChange} />
-      <input ref={videoFrameInputRef!} type="file" accept="image/png,image/jpeg" class="hidden" onChange={handleVideoFrameFileChange} />
+      <input ref={videoFrameInputRef!} type="file" accept=".png,.jpg,.jpeg" class="hidden" onChange={handleVideoFrameFileChange} />
       <Show when={videoRiskDialogOpen()}>
         <StudioVideoRiskDialog onCancel={cancelVideoRiskDialog} onConfirm={confirmVideoRiskDialog} />
       </Show>
@@ -6213,8 +6200,8 @@ function StudioPageContent() {
             top: "0",
             left: "0",
             bottom: "0",
-            width: "296px",
-            "--sidebar-width": "296px",
+            width: "220px",
+            "--sidebar-width": "220px",
             "z-index": "101",
             background: "linear-gradient(166deg, #ffffff 0%, #fdfeff 48%, #e9f5ff 99%)",
             "border-right": "1px solid var(--border-weak-base)",
@@ -6225,11 +6212,13 @@ function StudioPageContent() {
           <StudioSidebar
             directory={projectDir()}
             routeSlug={routeSlug()}
-            historyActive={historyOpen()}
+            historyActive={historyOpen() && !collection()}
             onOpenHistory={() => {
               setStudioLeftOverlayOpen(false)
               openStudioHistory()
             }}
+            onOpenAll={(mode) => { setStudioLeftOverlayOpen(false); openStudioHistory(mode) }}
+            onNewBoard={() => { setStudioLeftOverlayOpen(false); setBoardEntry({ initialCard: undefined, open: true }) }}
             onNewConversation={() => {
               setStudioLeftOverlayOpen(false)
               startNewStudioConversation()
@@ -6289,23 +6278,24 @@ function StudioPageContent() {
                 const next = id ?? (await createStudioSession("未命名画布", "board", crypto.randomUUID()))
                 if (!next) throw new Error("创建画布失败，请重试")
                 boardSessionIDs.add(next)
-                navigate(`/${routeSlug()}/studio/${next}${boardFromAssets() ? "?from=assets" : ""}`)
+                navigate(`/${routeSlug()}/studio/${next}${boardFromAssets() ? `?from=assets&returnTo=${encodeURIComponent(collection() ? location.pathname + location.search : new URLSearchParams(location.search).get("returnTo") ?? location.pathname + location.search)}` : ""}`)
               }}
               createSession={(creationID) => createStudioSession("未命名画布", "board", creationID)}
               onSessionCreated={(id) => {
                 boardSessionIDs.add(id)
                 setBoardEntry("initialCard", undefined)
                 pendingBoardSessionID = id
-                navigate(`/${routeSlug()}/studio/${id}${boardFromAssets() ? "?from=assets" : ""}`, { replace: true })
+                navigate(`/${routeSlug()}/studio/${id}${boardFromAssets() ? `?from=assets&returnTo=${encodeURIComponent(collection() ? location.pathname + location.search : new URLSearchParams(location.search).get("returnTo") ?? location.pathname + location.search)}` : ""}`, { replace: true })
               }}
               onRetryPermission={retryPermission}
               onBusy={(id, busy) => setStudioSessionGenerating(id, busy, "board")}
               onExit={() => {
+                clearPendingGroup("studio")
                 const fromAssets = boardFromAssets()
                 setBoardEntry({ tab: "board", open: false, initialCard: undefined })
                 if (fromAssets) {
-                  openStudioHistory("board")
-                  requestAnimationFrame(() => studioPageRef.querySelector<HTMLButtonElement>('.studio-assets-tabs [aria-selected="true"]')?.focus())
+                  if (collection()) return
+                  navigate(studioCollectionReturn(`/${routeSlug()}/studio`, location.search))
                   return
                 }
                 if (params.id) navigate(`/${routeSlug()}/studio?hint=${Date.now()}&entry=board`)

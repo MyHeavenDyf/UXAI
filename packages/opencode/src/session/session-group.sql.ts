@@ -18,6 +18,7 @@ export const SessionGroupTable = sqliteTable(
     directory: text().notNull(),
     namespace: text().$type<SessionGroupNamespace>().notNull(),
     name: text().notNull(),
+    studio_mode: text().$type<"conversation" | "board">(),
     position: integer().notNull().default(0),
     ...Timestamps,
   },

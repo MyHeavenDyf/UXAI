@@ -6,7 +6,17 @@ import { createStore } from "solid-js/store"
 import { useModels } from "@/context/models"
 import { useProviders } from "@/hooks/use-providers"
 import { Persist, persisted } from "@/utils/persist"
-import { cycleModelVariant, getConfiguredAgentVariant, getModelRequest, resolveModelVariant } from "./model-variant"
+import {
+  cycleModelVariant,
+  getConfiguredAgentVariant,
+  getLegacyModelVariant,
+  getModelRequest,
+  getModelVariantPreference,
+  getSessionVariantPreference,
+  getSessionVariantMemory,
+  getSessionVariantSnapshot,
+  resolveModelVariant,
+} from "./model-variant"
 import { createModelSelection } from "./model-selection"
 import { useSDK } from "./sdk"
 import { useSync } from "./sync"
@@ -17,6 +27,7 @@ type State = {
   agent?: string
   model?: ModelKey
   variant?: string | null
+  variantByModel?: Record<string, string>
 }
 
 type Saved = {
@@ -50,6 +61,7 @@ const clone = (value: State | undefined) => {
   return {
     ...value,
     model: value.model ? { ...value.model } : undefined,
+    variantByModel: value.variantByModel ? { ...value.variantByModel } : undefined,
   } satisfies State
 }
 
@@ -200,9 +212,11 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           })
           const prev = scope()
           const next = {
+            ...prev,
+            variantByModel: getSessionVariantMemory(prev),
             agent: item.name,
             model: item.model ?? prev?.model,
-            variant: item.variant ?? prev?.variant,
+            variant: prev?.variant ?? selected(),
           } satisfies State
           const session = id()
           if (session) {
@@ -249,20 +263,56 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       })
     }
 
-    const selected = () => scope()?.variant
+    const legacyVariant = () => {
+      const item = current()
+      const key = item ? { providerID: item.provider.id, modelID: item.id } : undefined
+      return getLegacyModelVariant({
+        modelPreference: key ? models.variant.get(key) : undefined,
+        previousPreference: models.variant.preferred(),
+        previousPreferenceIsLegacy: models.variant.isLegacyPreference(),
+        current: key,
+        saved: scope()?.model,
+        variant: scope()?.variant === undefined ? scope()?.model?.variant : scope()?.variant,
+      })
+    }
+
+    createEffect(() => {
+      if (!models.ready() || !savedReady()) return
+      const item = current()
+      const preference = legacyVariant()
+      if (!item || preference === undefined) return
+      batch(() => {
+        models.variant.migrate({ providerID: item.provider.id, modelID: item.id }, preference)
+      })
+    })
+
+    const selected = () => {
+      const item = current()
+      return getSessionVariantPreference({
+        model: item ? { providerID: item.provider.id, modelID: item.id } : undefined,
+        state: scope(),
+        fallback: id() ? "none" : getModelVariantPreference(
+          (item ? models.variant.get({ providerID: item.provider.id, modelID: item.id }) : undefined) ?? legacyVariant(),
+          models.variant.preferred(),
+        ),
+      })
+    }
 
     const snapshot = () => {
       const model = current()
       return {
+        ...scope(),
+        ...getSessionVariantSnapshot(scope(), selected()),
         agent: agent.current()?.name,
         model: model ? { providerID: model.provider.id, modelID: model.id } : undefined,
-        variant: selected(),
       } satisfies State
     }
 
     const write = (next: Partial<State>) => {
       const state = {
         ...(scope() ?? { agent: agent.current()?.name }),
+        variantByModel: getSessionVariantMemory(scope()),
+        variant: scope()?.variant ?? selected(),
         ...next,
       } satisfies State
 
@@ -342,25 +392,35 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         set(value: string | undefined) {
           batch(() => {
             const model = current()
+            if (!model) return
+            const preference = value ?? "none"
+            models.variant.set({ providerID: model.provider.id, modelID: model.id }, preference)
+            models.variant.prefer(preference)
             setStore("last", {
               type: "variant",
               agent: agent.current()?.name,
-              model: model ? { providerID: model.provider.id, modelID: model.id } : null,
-              variant: value ?? null,
+              model: { providerID: model.provider.id, modelID: model.id },
+              variant: preference,
             })
-            write({ variant: value ?? null })
+            write({
+              variant: preference,
+              variantByModel: {
+                ...getSessionVariantMemory(scope()),
+                [`${model.provider.id}/${model.id}`]: preference,
+              },
+            })
           })
         },
         cycle() {
           const items = this.list()
           if (items.length === 0) return
-          this.set(
-            cycleModelVariant({
-              variants: items,
-              selected: this.selected(),
-              configured: this.configured(),
-            }),
-          )
+          const next = cycleModelVariant({
+            variants: items,
+            selected: this.selected(),
+            configured: this.configured(),
+          })
+          if (next === undefined) return
+          this.set(next)
         },
       },
     }
@@ -397,6 +457,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             agent: msg.agent,
             model: msg.model,
             variant: msg.model?.variant ?? null,
+            variantByModel: getSessionVariantMemory({ model: msg.model, variant: msg.model?.variant ?? null }),
           })
         },
       },

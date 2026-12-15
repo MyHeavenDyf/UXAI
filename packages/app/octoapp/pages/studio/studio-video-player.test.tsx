@@ -20,10 +20,121 @@ plugin({
 })
 const { StudioVideoPlayer } = await import("./studio-video-player")
 
+test.each([false, true])("hover plays and leaving pauses without resetting progress, inline=%s", async (inline) => {
+  const view = mount(inline)
+  try {
+    await view.measure()
+    view.player().dispatchEvent(new MouseEvent("mouseenter"))
+    expect(view.video().paused).toBe(false)
+    expect(view.video().muted).toBe(true)
+    view.video().currentTime = 3
+    view.video().click()
+    view.player().dispatchEvent(new MouseEvent("mouseleave"))
+    expect(view.video().paused).toBe(true)
+    await Bun.sleep(250)
+    expect(view.video().paused).toBe(true)
+    expect(view.video().currentTime).toBe(3)
+    view.player().dispatchEvent(new MouseEvent("mouseenter"))
+    expect(view.video().paused).toBe(false)
+    expect(view.video().currentTime).toBe(3)
+    // Happy DOM does not emit volumechange when the muted property changes.
+    view.video().dispatchEvent(new Event("volumechange"))
+    view.player().querySelector<HTMLButtonElement>('[aria-label="取消静音"]')!.click()
+    view.player().dispatchEvent(new MouseEvent("mouseleave"))
+    view.player().dispatchEvent(new MouseEvent("mouseenter"))
+    expect(view.video().muted).toBe(false)
+  } finally {
+    view.dispose()
+  }
+})
+
+test("card selection keeps compact controls visible without starting playback", async () => {
+  const view = mount(true)
+  try {
+    await view.measure()
+    expect(view.player().querySelector(".studio-video-player-center-play")).not.toBeNull()
+    expect(view.player().querySelector(".studio-video-player-card-controls")).toBeNull()
+    view.setState("selected", true)
+    expect(view.video().paused).toBe(true)
+    expect(view.player().querySelector(".studio-video-player-center-play")).toBeNull()
+    expect(view.player().querySelector(".studio-video-player-card-controls")).not.toBeNull()
+    expect(view.player().querySelectorAll("input")).toHaveLength(0)
+    view.player().dispatchEvent(new MouseEvent("mouseenter"))
+    expect(view.video().paused).toBe(false)
+    view.player().querySelector<HTMLButtonElement>('[aria-label="暂停"]')!.click()
+    view.player().dispatchEvent(new MouseEvent("mousemove"))
+    expect(view.video().paused).toBe(true)
+    expect(view.player().querySelector(".studio-video-player-center-play")).toBeNull()
+    view.player().dispatchEvent(new MouseEvent("mouseleave"))
+    expect(view.player().querySelector(".studio-video-player-card-controls")).not.toBeNull()
+    view.setState("selected", false)
+    expect(view.player().querySelector(".studio-video-player-card-controls")).toBeNull()
+    expect(view.player().querySelector(".studio-video-player-center-play")).not.toBeNull()
+    view.player().dispatchEvent(new MouseEvent("mouseenter"))
+    expect(view.player().querySelector(".studio-video-player-card-controls")).not.toBeNull()
+    expect(view.player().querySelector(".studio-video-player-center-play")).toBeNull()
+  } finally {
+    view.dispose()
+  }
+})
+
+test.each([false, true])(
+  "fullscreen ignores hover playback and reconciles pointer on exit, inline=%s",
+  async (inline) => {
+    const view = mount(inline)
+    try {
+      await view.measure()
+      view.player().getBoundingClientRect = () => new DOMRect(100, 50, 640, 360)
+      view.player().dispatchEvent(new MouseEvent("mouseenter", { clientX: 200, clientY: 100 }))
+      const video = view.video()
+      video.currentTime = 4
+      view.player().querySelector<HTMLButtonElement>('[aria-label="进入全屏"]')!.click()
+      expect(view.player().querySelector('[aria-label="视频进度"]')).not.toBeNull()
+      expect(view.player().querySelector('[aria-label="音量"]')).not.toBeNull()
+      view.player().dispatchEvent(new MouseEvent("mouseleave", { clientX: 900, clientY: 600 }))
+      expect(video.paused).toBe(false)
+      video.pause()
+      view.player().dispatchEvent(new MouseEvent("mouseenter", { clientX: 900, clientY: 600 }))
+      expect(video.paused).toBe(true)
+      view.player().querySelector<HTMLButtonElement>('[aria-label="播放"]')!.click()
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+      await Bun.sleep(0)
+      expect(view.video()).toBe(video)
+      expect(video.currentTime).toBe(4)
+      expect(video.paused).toBe(true)
+      view.player().dispatchEvent(new MouseEvent("mouseenter", { clientX: 200, clientY: 100 }))
+      view.player().querySelector<HTMLButtonElement>('[aria-label="进入全屏"]')!.click()
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+      await Bun.sleep(0)
+      expect(video.paused).toBe(false)
+    } finally {
+      view.dispose()
+    }
+  },
+)
+
+test("a delayed hover play cannot resume after the pointer leaves", async () => {
+  const view = mount(true)
+  const pending = Promise.withResolvers<void>()
+  const play = spyOn(view.video(), "play").mockImplementation(() => pending.promise)
+  try {
+    view.player().dispatchEvent(new MouseEvent("mouseenter"))
+    view.player().dispatchEvent(new MouseEvent("mouseleave"))
+    view.video().dispatchEvent(new Event("play"))
+    pending.resolve()
+    await pending.promise
+    expect(view.video().paused).toBe(true)
+    expect(view.plays).toHaveLength(0)
+  } finally {
+    play.mockRestore()
+    view.dispose()
+  }
+})
+
 function mount(inline = false) {
   const metadata: { width: number; height: number; duration: number }[] = []
   const plays: HTMLVideoElement[] = []
-  const [state, setState] = createStore({ boardOpen: false, hidden: false })
+  const [state, setState] = createStore({ boardOpen: false, hidden: false, selected: false })
   const page = document.createElement("div")
   const container = document.createElement("div")
   page.append(container)
@@ -56,6 +167,9 @@ function mount(inline = false) {
             src: "video.mp4",
             mount: () => page,
             inline,
+            get selected() {
+              return state.selected
+            },
             onMetadata: (value) => metadata.push(value),
             onPlay: (video) => plays.push(video),
           })
@@ -98,7 +212,7 @@ function mount(inline = false) {
   }
 }
 
-test("inline playback reports real dimensions and preserves the video through fullscreen without dragging its card", async () => {
+test("inline playback reports dimensions, lets the card drag and isolates fullscreen controls", async () => {
   const view = mount(true)
   try {
     await view.measure()
@@ -116,12 +230,16 @@ test("inline playback reports real dimensions and preserves the video through fu
     video.dispatchEvent(new Event("loadedmetadata"))
     expect(view.metadata).toEqual([{ width: 1080, height: 1920, duration: 12 }])
     view.player().dispatchEvent(new MouseEvent("mouseenter"))
-    expect(video.paused).toBe(true)
+    expect(video.paused).toBe(false)
     const drags: Event[] = []
     view.container.addEventListener("mousedown", (event) => drags.push(event))
     view.player().dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))
-    expect(drags).toHaveLength(0)
-    await video.play()
+    expect(drags).toHaveLength(1)
+    view
+      .player()
+      .querySelector<HTMLButtonElement>('[aria-label="暂停"]')!
+      .dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))
+    expect(drags).toHaveLength(1)
     expect(view.plays).toEqual([video])
     video.currentTime = 4
     view.player().querySelector<HTMLButtonElement>('[aria-label="进入全屏"]')!.click()
@@ -140,6 +258,24 @@ test("inline playback reports real dimensions and preserves the video through fu
     view.dispose()
   }
 })
+
+test.each([false, true])(
+  "video surface clicks toggle playback only outside canvas cards, inline=%s",
+  async (inline) => {
+    const view = mount(inline)
+    try {
+      await view.measure()
+      view.player().dispatchEvent(new MouseEvent("mouseenter"))
+      view.video().click()
+      await Bun.sleep(250)
+      expect(view.video().paused).toBe(!inline)
+      view.video().dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))
+      expect(view.player().classList.contains("fullscreen")).toBe(!inline)
+    } finally {
+      view.dispose()
+    }
+  },
+)
 
 test("entering the board removes the portaled preview, stops playback, and allows a fresh preview on return", async () => {
   const view = mount()

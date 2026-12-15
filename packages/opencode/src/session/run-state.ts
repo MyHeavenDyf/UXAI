@@ -5,6 +5,7 @@ import * as Session from "./session"
 import { MessageV2 } from "./message-v2"
 import { SessionID } from "./schema"
 import { SessionStatus } from "./status"
+import { SyncEvent } from "@/sync"
 
 export interface Interface {
   readonly assertNotBusy: (sessionID: SessionID) => Effect.Effect<void>
@@ -64,6 +65,21 @@ export const layer = Layer.effect(
         onIdle: Effect.gen(function* () {
           data.runners.delete(sessionID)
           yield* status.set(sessionID, { type: "idle" })
+          // 轮次结束时补一次 touch(time.updated + sort_order 归零):侧栏「最近」按
+          // (sort_order asc, time_updated desc) 排序,而 touch 此前只在 prompt 起点
+          // 发生——轮次运行期间用户在其它会话发了消息,本会话结束后就停在下面不再
+          // 回到顶部(首轮靠标题写库顺带 bump 才"看起来正常",studio 的生成完成也是
+          // 手动 bump,见 studio-service 的 Session.Event.Updated)。此处对齐所有
+          // agent:会话一结束就发布 session.updated,前端侧栏据此重排;载荷与
+          // Session.touch 共用 touchPatch(置顶会话不动 sort_order)。会话可能已被
+          // 删除,失败仅记日志,不影响 idle 状态本身。
+          yield* Effect.sync(() =>
+            SyncEvent.run(Session.Event.Updated, { sessionID, info: Session.touchPatch(sessionID) }),
+          ).pipe(
+            Effect.catchDefect(() =>
+              Effect.logWarning(`[SessionRunState] failed to touch session on idle: ${sessionID}`),
+            ),
+          )
         }),
         onBusy: status.set(sessionID, { type: "busy" }),
         onInterrupt,

@@ -9,10 +9,32 @@ export async function prepareBoardImageUpload(file: File) {
   })
   const size = await new Promise<{ width: number; height: number }>((resolve, reject) => {
     const image = new Image()
-    image.onload = () => image.naturalWidth > 0 && image.naturalHeight > 0
-      ? resolve({ width: image.naturalWidth, height: image.naturalHeight })
-      : reject(new Error(`${file.name} 不是有效图片`))
-    image.onerror = () => reject(new Error(`${file.name} 不是有效图片`))
+    let settled = false
+    const fail = () => {
+      if (settled) return
+      settled = true
+      reject(new Error(`${file.name} 不是有效图片`))
+    }
+    image.onload = () => {
+      if (settled) return
+      if (image.naturalWidth > 0 && image.naturalHeight > 0) {
+        settled = true
+        resolve({ width: image.naturalWidth, height: image.naturalHeight })
+        return
+      }
+      // Happy DOM fires load without decoding; give data URLs a tick to expose real dimensions.
+      if (image.src.startsWith("data:")) {
+        setTimeout(() => {
+          if (image.naturalWidth > 0 && image.naturalHeight > 0) {
+            settled = true
+            resolve({ width: image.naturalWidth, height: image.naturalHeight })
+          } else fail()
+        }, 0)
+        return
+      }
+      fail()
+    }
+    image.onerror = fail
     image.src = data
   })
   return BoardUploadedImage.parse({ id: crypto.randomUUID(), name: file.name, url: data, mime: file.type, ...size })

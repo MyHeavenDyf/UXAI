@@ -3,7 +3,9 @@ import {
   BOARD_MIN_ZOOM,
   BOARD_MAX_ZOOM,
   boardEdgeError,
+  boardEdgeRole,
   boardDraftReferences,
+  boardFrameSourceCount,
   boardReferenceActive,
   type BoardCard,
   type BoardReference,
@@ -32,21 +34,23 @@ export function boardCardSize(width?: number, height?: number) {
     width <= 0 ||
     height <= 0
   )
-    return { width: 232, height: 232 }
-  const scale = width >= height ? 232 / width : 170 / height
-  return { width: width * scale, height: height * scale }
+    return { width: 300, height: 300 }
+  return width >= height
+    ? { width: (width / height) * 300, height: 300 }
+    : { width: 300, height: (height / width) * 300 }
 }
 
 export function boardNextCardPosition(
   source: { x: number; y: number; width: number },
   obstacles: { x: number; y: number; width: number; height: number }[],
+  size = { width: 300, height: 300 },
 ) {
   return {
     x: obstacles
-      .filter((rect) => source.y + 330 + 24 >= rect.y && source.y <= rect.y + rect.height + 24)
+      .filter((rect) => source.y + size.height + 24 >= rect.y && source.y <= rect.y + rect.height + 24)
       .sort((a, b) => a.x - b.x)
       .reduce(
-        (x, rect) => (x + 304 + 40 < rect.x || x > rect.x + rect.width + 40 ? x : rect.x + rect.width + 120),
+        (x, rect) => (x + size.width + 40 < rect.x || x > rect.x + rect.width + 40 ? x : rect.x + rect.width + 120),
         source.x + source.width + 120,
       ),
     y: source.y,
@@ -152,6 +156,39 @@ export function boardReferences(document: BoardDocument, targetID: string, resul
     return image?.remoteUrl ?? image?.url
   })
 }
+export function boardReferencesPending(document: BoardDocument, card: BoardCard, results: BoardResults) {
+  return document.draftEdges.some((edge) => {
+    if (
+      edge.targetID !== card.id ||
+      edge.purpose === "derivation" ||
+      !boardReferenceActive(card.kind, card.draft.settings, boardEdgeRole(card.kind, card.draft.settings, edge))
+    ) return false
+    const source = document.cards.find((source) => source.id === edge.sourceID)
+    return !source || (!edge.reference && !boardDisplayedMedia(source, results))
+  })
+}
+export function boardConnectionRole(document: BoardDocument, id: string): "reference" | "firstFrame" | "lastFrame" {
+  const target = document.cards.find((card) => card.id === id)
+  if (target?.kind !== "video" || target.draft.settings.videoInputMode === "multi-reference") return "reference"
+  // First-last-frame video: fill the first free slot so a second upstream connection lands
+  // on the last frame instead of colliding with the already occupied first frame.
+  return boardFrameSourceCount(document, id, "firstFrame") ? "lastFrame" : "firstFrame"
+}
+
+export function boardVideoInputReady(card: BoardCard, references: BoardReference[]) {
+  if (card.kind !== "video") return !!card.draft.prompt.trim()
+  const multi = card.draft.settings.videoInputMode === "multi-reference"
+  // First-last-frame mode forbids a last frame without a first frame, matching conversation rules.
+  if (
+    !multi &&
+    references.some((ref) => ref.role === "lastFrame") &&
+    !references.some((ref) => ref.role === "firstFrame")
+  )
+    return false
+  // A video may send without a prompt when it has usable references / frames.
+  return !!card.draft.prompt.trim() || references.length > 0
+}
+
 export function boardConnectionError(
   document: BoardDocument,
   results: BoardResults,

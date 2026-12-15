@@ -32,6 +32,11 @@ export const BoardReference = z.object({
   image: z.string().min(1),
   role: z.enum(["reference", "firstFrame", "lastFrame"]).default("reference"),
 })
+export const BoardMention = BoardReference.pick({ sourceID: true, generationID: true, mediaID: true }).extend({
+  start: z.number().int().nonnegative(),
+  end: z.number().int().positive(),
+})
+export type BoardMention = z.infer<typeof BoardMention>
 export const BoardUpscale = z.object({
   capability: z.literal("image.upscale"),
   mode: z.enum(["restoration_8k", "restoration", "super_resolution"]),
@@ -112,10 +117,21 @@ export const BoardUploadedImage = z.object({
 })
 export const BoardDraft = z.object({
   prompt: z.string().max(20000),
+  mentions: z.array(BoardMention).optional(),
   settings: BoardSettings,
   assets: z.array(BoardAsset).max(10).default([]),
-  // Undefined uses the current image when there are no inputs; [] explicitly opts out.
+  // Only explicit references are submitted; the card's own media is never auto-referenced.
   references: z.array(BoardReference).max(10).optional(),
+})
+// Position is optional for older clients importing into an already saved blank card.
+export const BoardImport = z.object({
+  revision: z.number().int().nonnegative(),
+  cardID: z.string().min(1),
+  submissionID: z.string().min(1),
+  generationID: z.string().min(1),
+  mediaID: z.string().min(1),
+  position: point.optional(),
+  assets: z.array(BoardAsset).max(10).default([]),
 })
 export function boardImageUploadError(files: readonly { type: string; size: number }[], cardCount: number) {
   if (files.length > BOARD_UPLOAD_LIMIT) return "一次最多上传 10 张图片"
@@ -138,6 +154,7 @@ export const BoardCard = z.object({
   uploadedImage: BoardUploadedImage.optional(),
   mediaSource: BoardReference.optional(),
   initialMedia: BoardReference.optional(),
+  // Read/write compatibility: never discard unsent drafts from the old material composer.
   continuation: BoardDraft.optional(),
   operation: BoardImageOperation.optional(),
   regeneration: z
@@ -187,6 +204,7 @@ export const BoardDocument = z.object({
 })
 export type BoardDocument = z.infer<typeof BoardDocument>
 export type BoardCard = z.infer<typeof BoardCard>
+export type BoardDraft = z.infer<typeof BoardDraft>
 export type BoardEdge = z.infer<typeof BoardEdge>
 export type BoardReference = z.infer<typeof BoardReference>
 export type BoardSnapshot = z.infer<typeof BoardSnapshot>
@@ -214,7 +232,7 @@ export function recoverBoardDraft(remote: BoardDocument, local: BoardDocument): 
         ? {
             ...card,
             draft: draft.draft,
-            continuation: draft.continuation,
+            continuation: draft.continuation ?? card.continuation,
             position: draft.position,
             title: draft.title,
             cover: draft.cover ?? card.cover,
@@ -300,7 +318,9 @@ export function boardEdgeRole(
   settings: BoardSettings,
   edge: Pick<BoardEdge, "role" | "reference">,
 ) {
-  return kind === "video" && edge.reference && settings.videoInputMode === "multi-reference" ? "reference" : edge.role
+  // In multi-reference mode every frame slot collapses to a plain reference, whether the
+  // edge is pinned to a frozen reference or still follows the live upstream cover.
+  return kind === "video" && settings.videoInputMode === "multi-reference" ? "reference" : edge.role
 }
 
 export function boardGenerationError(kind: BoardCard["kind"], snapshot: BoardSnapshot) {
@@ -354,7 +374,7 @@ export function boardGenerationError(kind: BoardCard["kind"], snapshot: BoardSna
   )
     return "请先添加首帧图片"
   if (kind === "video" && settings.quality === "4k" && settings.count !== 1) return "4K 视频仅支持一次生成一份"
-  if (!snapshot.prompt.trim()) return "请输入提示词"
+  if (!snapshot.prompt.trim() && kind !== "video") return "请输入提示词"
 }
 
 export function boardDraftReferences(
@@ -386,9 +406,10 @@ export function boardDraftReferences(
         if (edge.reference)
           return [{ ...edge.reference, role: boardEdgeRole(target.kind, target.draft.settings, edge) }]
         const source = document.cards.find((card) => card.id === edge.sourceID)
+        if (!source) return []
         const image = coverURL(source)
-        const ref = source && boardCardMediaRef(source)
-        return source && ref && image
+        const ref = boardCardMediaRef(source)
+        return ref && image
           ? [
               {
                 sourceID: source.id,
@@ -396,7 +417,7 @@ export function boardDraftReferences(
                 mediaID: ref.mediaID,
                 title: source.title,
                 image,
-                role: edge.role,
+                role: boardEdgeRole(target.kind, target.draft.settings, edge),
               },
             ]
           : []
@@ -412,28 +433,7 @@ export function boardDraftReferences(
         role: asset.role,
       })),
   ])
-  if (
-    target.kind !== "image" ||
-    target.draft.references !== undefined ||
-    target.operation ||
-    document.draftEdges.some((edge) => edge.targetID === targetID && edge.purpose !== "derivation")
-  )
-    return references
-  const ref = boardCardMediaRef(target)
-  const image = ref && coverURL(target)
-  return ref && image
-    ? uniqueBoardReferences([
-        {
-          sourceID: target.id,
-          generationID: ref.generationID,
-          mediaID: ref.mediaID,
-          title: target.title,
-          image,
-          role: "reference",
-        },
-        ...references,
-      ])
-    : references
+  return references
 }
 
 export function boardFrameSourceCount(document: BoardDocument, cardID: string, role: string) {

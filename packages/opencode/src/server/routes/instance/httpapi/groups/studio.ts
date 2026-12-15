@@ -297,6 +297,7 @@ const StudioGenerationResult = Schema.Struct({
 })
 
 export const StudioHistoryMediaItemSchema = Schema.Struct({
+  source: Schema.optional(Schema.Literals(["conversation", "board"])),
   id: Schema.String,
   sessionID: Schema.String,
   generationID: Schema.String,
@@ -338,6 +339,7 @@ export const StudioHistoryRevisionResult = Schema.Struct({
 })
 
 export const StudioHistoryListQuery = Schema.Struct({
+  source: Schema.optional(Schema.Literals(["conversation", "board"])),
   kind: Schema.optional(Schema.Union([Schema.Literal("image"), Schema.Literal("video")])),
   resolution: Schema.optional(Schema.String),
   ratio: Schema.optional(Schema.String),
@@ -380,6 +382,27 @@ export const StudioApi = HttpApi.make("studio")
           error: [ApiStudioGenerationError, ...boardErrors],
         }).annotateMerge(
           OpenApi.annotations({ identifier: "studio.board.save", summary: "Save Studio board with revision check" }),
+        ),
+        HttpApiEndpoint.post("importBoardGeneration", `${StudioPaths.board}/imports`, {
+          params: { sessionID: Schema.String },
+          payload: Schema.Struct({
+            revision: Schema.Int,
+            cardID: Schema.String,
+            submissionID: Schema.String,
+            generationID: Schema.String,
+            mediaID: Schema.String,
+            position: Schema.optional(Schema.Struct({ x: Schema.Finite, y: Schema.Finite })),
+            assets: Schema.optional(Schema.Array(Schema.Struct({
+              id: Schema.String,
+              name: Schema.String,
+              url: Schema.String,
+              role: Schema.Literals(["reference", "firstFrame", "lastFrame"]),
+            }))),
+          }),
+          success: Schema.Unknown,
+          error: [ApiStudioGenerationError, ...boardErrors],
+        }).annotateMerge(
+          OpenApi.annotations({ identifier: "studio.board.import", summary: "Import an asset generation into a board card" }),
         ),
         HttpApiEndpoint.post("boardCovers", `${root}/boards/covers`, {
           payload: Schema.Struct({ sessionIDs: Schema.Array(Schema.String).check(Schema.isMaxLength(50)) }),

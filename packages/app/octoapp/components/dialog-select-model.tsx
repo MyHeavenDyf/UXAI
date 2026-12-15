@@ -279,7 +279,7 @@ export function ModelSelectorPopover(props: {
                       setStore("submenu", item)
                     }}
                   >
-                    <span>{item === "model" ? "模型" : "推理等级"}</span>
+                    <span>{item === "model" ? "模型" : "深度思考"}</span>
                     <span
                       data-slot="model-selector-value"
                       title={item === "model" ? model.current()?.name : reasoningLabel()}
@@ -312,20 +312,20 @@ export function ModelSelectorPopover(props: {
                         if (risk.open) event.preventDefault()
                       }}
                     >
-                      <Kobalte.Title class="sr-only">{item === "model" ? "模型" : "推理等级"}</Kobalte.Title>
+                      <Kobalte.Title class="sr-only">{item === "model" ? "模型" : "深度思考"}</Kobalte.Title>
                       <Show
                         when={item === "model"}
                         fallback={
                           <For
                             each={reasoningOptions()}
-                            fallback={<span class="px-2 py-2 text-xs text-text-weak">当前模型无可选推理等级</span>}
+                            fallback={<span class="px-2 py-2 text-xs text-text-weak">当前模型无可选深度思考档位</span>}
                           >
                             {(level) => (
                               <button
                                 type="button"
                                 data-slot="model-selector-option"
                                 disabled={!level.variant}
-                                title={!level.variant ? "当前模型不支持此推理等级" : undefined}
+                                title={!level.variant ? "当前模型不支持此深度思考档位" : undefined}
                                 aria-pressed={!!level.variant && reasoningLabel() === level.label}
                                 onClick={() => {
                                   if (!level.variant) return

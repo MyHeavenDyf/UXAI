@@ -75,7 +75,7 @@ describe("modelsApiProviders", () => {
     ])
     expect(
       resolveModelVariant({ variants: Object.keys(model.variants ?? {}), selected: "low", configured: undefined }),
-    ).toBeUndefined()
+    ).toBe("none")
     expect(variants.low.disabled).toBe(true)
     expect(variants.high.disabled).toBe(false)
   })

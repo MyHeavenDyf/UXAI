@@ -32,6 +32,15 @@ export interface ArtifactFile {
 
 export interface ArtifactListResponse {
   files: ArtifactFile[]
+  // 递归扫描达到文件数量/目录数量/深度上限或目录不可读时为 true,表示结果不完整。
+  truncated?: boolean
+}
+
+// 传给 @ 搜索等 UI 的合并文件视图。truncated 用于提示用户结果可能不完整。
+export type ArtifactFiles = {
+  generated: ArtifactFile[]
+  uploaded: ArtifactFile[]
+  truncated?: boolean
 }
 
 export interface ArtifactContentResponse {
@@ -43,6 +52,30 @@ export interface ArtifactContentResponse {
 // scope="project" (代码类型工作区,统一文件树): generated=项目根目录 (唯一列表来源,uploaded 恒为空);
 export type ArtifactScope = "project"
 
+// 同一资源的并发列表请求共享同一个 Promise,避免多个面板/Effect 同时请求相同目录。
+// Project scope 后端忽略 sessionId,故资源 key 不包含 sessionId;Session scope 保留会话隔离。
+export function artifactListResourceKey(
+  sdkUrl: string,
+  sdkDirectory: string,
+  sessionId: string,
+  category: "generated" | "uploaded",
+  subPath?: string,
+  recursive?: boolean,
+  scope?: ArtifactScope,
+): string {
+  return JSON.stringify({
+    url: sdkUrl,
+    directory: sdkDirectory,
+    scope: scope ?? "session",
+    category,
+    path: subPath && subPath.trim() !== "" ? subPath : "",
+    recursive: !!recursive,
+    sessionId: scope === "project" ? "" : sessionId,
+  })
+}
+
+const inflightArtifactLists = new Map<string, Promise<ArtifactListResponse>>()
+
 export async function fetchArtifactList(
   sdkUrl: string,
   sdkDirectory: string,
@@ -52,34 +85,51 @@ export async function fetchArtifactList(
   recursive?: boolean,
   scope?: ArtifactScope,
 ): Promise<ArtifactListResponse> {
-  const params = new URLSearchParams({
-    sessionId,
-    category,
-  })
-  if (subPath && subPath.trim() !== "") {
-    params.set("path", subPath)
-  }
-  if (recursive) {
-    params.set("recursive", "true")
-  }
-  if (scope) {
-    params.set("scope", scope)
-  }
-  const url = `${sdkUrl}/artifact/list?${params.toString()}`
-  const response = await fetchWithRetry(url, {
-    headers: { ...directoryHeader(sdkDirectory) },
-  })
-  if (!response.ok) {
-    throw new Error(`Failed to list artifacts: ${response.statusText}`)
-  }
-  const data: ArtifactListResponse = await response.json()
-  for (const file of data.files) {
-    if (file.isFolder) continue
-    if ((file.kind === "binary" || file.kind === "document") && isCodeFile(file.name)) {
-      file.kind = "code"
+  const key = artifactListResourceKey(sdkUrl, sdkDirectory, sessionId, category, subPath, recursive, scope)
+  const existing = inflightArtifactLists.get(key)
+  if (existing) return existing
+
+  const request = (async () => {
+    const params = new URLSearchParams({
+      sessionId,
+      category,
+    })
+    if (subPath && subPath.trim() !== "") {
+      params.set("path", subPath)
     }
+    if (recursive) {
+      params.set("recursive", "true")
+    }
+    if (scope) {
+      params.set("scope", scope)
+    }
+    const url = `${sdkUrl}/artifact/list?${params.toString()}`
+    const response = await fetchWithRetry(url, {
+      headers: { ...directoryHeader(sdkDirectory) },
+    })
+    if (!response.ok) {
+      throw new Error(`Failed to list artifacts: ${response.statusText}`)
+    }
+    const data: ArtifactListResponse = await response.json()
+    if (data.truncated) {
+      console.warn("[artifact] list truncated, result may be incomplete", { url })
+    }
+    for (const file of data.files) {
+      if (file.isFolder) continue
+      if ((file.kind === "binary" || file.kind === "document") && isCodeFile(file.name)) {
+        file.kind = "code"
+      }
+    }
+    return data
+  })()
+
+  inflightArtifactLists.set(key, request)
+  try {
+    return await request
+  } finally {
+    // 成功、失败都清理,保证后续可以正常重试;仅清理自己登记的 Promise。
+    if (inflightArtifactLists.get(key) === request) inflightArtifactLists.delete(key)
   }
-  return data
 }
 
 export async function fetchArtifactContent(

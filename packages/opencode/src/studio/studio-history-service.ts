@@ -15,6 +15,7 @@ export type StudioHistoryMediaItem = {
   generationID: string
   mediaIndex: number
   kind: "image" | "video"
+  source?: "conversation" | "board"
   url: string
   thumbnailUrl?: string
   thumbnailStatus?: string
@@ -43,6 +44,7 @@ export type StudioHistoryMediaItem = {
 export type StudioHistorySort = "desc" | "asc"
 
 export type StudioHistoryQuery = {
+  source?: "conversation" | "board"
   kind?: "image" | "video"
   resolutions?: string[]
   ratios?: string[]
@@ -218,6 +220,7 @@ function toRow(item: StudioHistoryMediaItem, directory: string) {
     generation_id: item.generationID,
     media_index: item.mediaIndex,
     kind: item.kind,
+    source: item.source ?? null,
     url: item.url,
     thumbnail_url: item.thumbnailUrl ?? null,
     thumbnail_status: item.thumbnailStatus ?? null,
@@ -250,6 +253,7 @@ function toItem(row: StudioHistoryRow): StudioHistoryMediaItem {
     generationID: row.generation_id,
     mediaIndex: row.media_index,
     kind: row.kind,
+    source: row.source ?? undefined,
     url: row.url,
     thumbnailUrl: row.thumbnail_url ?? undefined,
     thumbnailStatus: row.thumbnail_status ?? undefined,
@@ -293,15 +297,19 @@ function upsertMedia(directory: string, items: StudioHistoryMediaItem[]): number
       )
       const writable = chunk.filter((item) => !blocked.has(item.id))
       if (writable.length === 0) return 0
+      const modes = new Map(db.select({ id: SessionTable.id, mode: SessionTable.studio_mode })
+        .from(SessionTable).where(and(eq(SessionTable.directory, directory), inArray(SessionTable.id, [...new Set(writable.map((item) => SessionID.make(item.sessionID)))]))).all()
+        .map((row) => [row.id as string, row.mode ?? "conversation"]))
       db
         .insert(StudioHistoryTable)
-        .values(writable.map((item) => toRow(item, directory)))
+        .values(writable.map((item) => toRow({ ...item, source: modes.get(item.sessionID) ?? item.source }, directory)))
         .onConflictDoUpdate({
           target: [StudioHistoryTable.directory, StudioHistoryTable.id],
           set: {
             // 导入物化的 created_at 是导入时间，重导同一分享时刷新为最新导入时间；
             // 生成路径的 created_at 源自 generation 完成时间，重写同值幂等。
             created_at: sql`excluded.created_at`,
+            source: sql`coalesce(excluded.source, studio_history.source)`,
             url: sql`excluded.url`,
             thumbnail_url: sql`excluded.thumbnail_url`,
             thumbnail_status: sql`excluded.thumbnail_status`,
@@ -794,6 +802,7 @@ export function listStudioHistoryMedia(directory: string, query: StudioHistoryQu
   return Database.use((db) => {
     const conditions = [eq(StudioHistoryTable.directory, directory)]
     if (query.kind) conditions.push(eq(StudioHistoryTable.kind, query.kind))
+    if (query.source) conditions.push(eq(StudioHistoryTable.source, query.source))
     if (query.resolutions?.length) conditions.push(
       eq(StudioHistoryTable.kind, "video"),
       inArray(StudioHistoryTable.resolution, query.resolutions),

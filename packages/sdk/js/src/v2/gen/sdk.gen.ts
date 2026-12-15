@@ -173,6 +173,20 @@ import type {
   QuestionRejectResponses,
   QuestionReplyErrors,
   QuestionReplyResponses,
+  ScheduleCreateErrors,
+  ScheduleCreatePayload,
+  ScheduleCreateResponses,
+  ScheduleHistoryResponses,
+  ScheduleListErrors,
+  ScheduleListResponses,
+  ScheduleRemoveErrors,
+  ScheduleRemoveResponses,
+  ScheduleRenameErrors,
+  ScheduleRenameResponses,
+  ScheduleRunNowErrors,
+  ScheduleRunNowResponses,
+  ScheduleSetEnabledErrors,
+  ScheduleSetEnabledResponses,
   SessionAbortErrors,
   SessionAbortResponses,
   SessionChildrenErrors,
@@ -252,6 +266,8 @@ import type {
   StudioBoardCoversResponses,
   StudioBoardGetErrors,
   StudioBoardGetResponses,
+  StudioBoardImportErrors,
+  StudioBoardImportResponses,
   StudioBoardSaveErrors,
   StudioBoardSaveResponses,
   StudioEditorEntriesCreateErrors,
@@ -2783,12 +2799,13 @@ export class Memory extends HeyApiClient {
   /**
    * Clear memories
    *
-   * Delete all memory topics of the current project scope.
+   * Delete all memory topics of the current project scope (default) or the personal cross-project scope (scope=personal). Returns true on success; returns false (HTTP 200) when clearing failed, e.g. on storage IO errors — data may remain. Callers must treat false as failure.
    */
   public clear<ThrowOnError extends boolean = false>(
     parameters?: {
       directory?: string
       workspace?: string
+      scope?: "project" | "personal"
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -2799,6 +2816,7 @@ export class Memory extends HeyApiClient {
           args: [
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
+            { in: "query", key: "scope" },
           ],
         },
       ],
@@ -2813,12 +2831,13 @@ export class Memory extends HeyApiClient {
   /**
    * List memories
    *
-   * List all auto-extracted memories for the current project scope, sorted by update time. Secrets are redacted.
+   * List all auto-extracted memories for the current project scope (default) or the personal cross-project scope (scope=personal), sorted by update time. Secrets are redacted.
    */
   public list<ThrowOnError extends boolean = false>(
     parameters?: {
       directory?: string
       workspace?: string
+      scope?: "project" | "personal"
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -2829,6 +2848,7 @@ export class Memory extends HeyApiClient {
           args: [
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
+            { in: "query", key: "scope" },
           ],
         },
       ],
@@ -2843,13 +2863,14 @@ export class Memory extends HeyApiClient {
   /**
    * Remove a memory
    *
-   * Delete a single memory topic from the current project scope (tombstoned so it cannot revive).
+   * Delete a single memory topic from the current project scope (default) or the personal cross-project scope (scope=personal). Tombstoned so it cannot revive.
    */
   public remove<ThrowOnError extends boolean = false>(
     parameters: {
       topic: string
       directory?: string
       workspace?: string
+      scope?: "project" | "personal"
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -2861,6 +2882,7 @@ export class Memory extends HeyApiClient {
             { in: "path", key: "topic" },
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
+            { in: "query", key: "scope" },
           ],
         },
       ],
@@ -5361,6 +5383,7 @@ export class SessionGroup extends HeyApiClient {
       workspace?: string
       namespace?: "make" | "insight" | "studio"
       name?: string
+      studio_mode?: "conversation" | "board"
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -5373,6 +5396,7 @@ export class SessionGroup extends HeyApiClient {
             { in: "query", key: "workspace" },
             { in: "body", key: "namespace" },
             { in: "body", key: "name" },
+            { in: "body", key: "studio_mode" },
           ],
         },
       ],
@@ -6522,6 +6546,63 @@ export class Board extends HeyApiClient {
   }
 
   /**
+   * Import an asset generation into a board card
+   */
+  public import<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      revision?: number
+      cardID?: string
+      submissionID?: string
+      generationID?: string
+      mediaID?: string
+      position?: {
+        x: number
+        y: number
+      }
+      assets?: Array<{
+        id: string
+        name: string
+        url: string
+        role: "reference" | "firstFrame" | "lastFrame"
+      }>
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "revision" },
+            { in: "body", key: "cardID" },
+            { in: "body", key: "submissionID" },
+            { in: "body", key: "generationID" },
+            { in: "body", key: "mediaID" },
+            { in: "body", key: "position" },
+            { in: "body", key: "assets" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<StudioBoardImportResponses, StudioBoardImportErrors, ThrowOnError>({
+      url: "/studio/sessions/{sessionID}/board/imports",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
    * Read Studio board cover summaries
    */
   public covers<ThrowOnError extends boolean = false>(
@@ -7596,6 +7677,7 @@ export class History2 extends HeyApiClient {
     parameters?: {
       directory?: string
       workspace?: string
+      source?: "conversation" | "board"
       kind?: "image" | "video"
       resolution?: string
       ratio?: string
@@ -7612,6 +7694,7 @@ export class History2 extends HeyApiClient {
           args: [
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
+            { in: "query", key: "source" },
             { in: "query", key: "kind" },
             { in: "query", key: "resolution" },
             { in: "query", key: "ratio" },
@@ -8210,6 +8293,237 @@ export class WorkspaceUpgrade extends HeyApiClient {
   }
 }
 
+export class Schedule extends HeyApiClient {
+  public history<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<ScheduleHistoryResponses, unknown, ThrowOnError>({
+      url: "/schedule/history",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Run a scheduled task now
+   *
+   * Trigger an out-of-band run of an enabled task immediately. The next scheduled occurrence is unaffected.
+   */
+  public runNow<ThrowOnError extends boolean = false>(
+    parameters: {
+      id: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "id" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<ScheduleRunNowResponses, ScheduleRunNowErrors, ThrowOnError>({
+      url: "/schedule/{id}/run",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Rename a scheduled task
+   *
+   * Update the display name of a scheduled task. The name must be a non-empty string.
+   */
+  public rename<ThrowOnError extends boolean = false>(
+    parameters: {
+      id: string
+      directory?: string
+      workspace?: string
+      name?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "id" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "name" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).patch<ScheduleRenameResponses, ScheduleRenameErrors, ThrowOnError>({
+      url: "/schedule/{id}/name",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  public setEnabled<ThrowOnError extends boolean = false>(
+    parameters: {
+      id: string
+      directory?: string
+      workspace?: string
+      enabled?: boolean
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "id" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "enabled" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).patch<ScheduleSetEnabledResponses, ScheduleSetEnabledErrors, ThrowOnError>({
+      url: "/schedule/{id}/status",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * List scheduled tasks
+   *
+   * List all scheduled tasks for the current directory.
+   */
+  public list<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<ScheduleListResponses, ScheduleListErrors, ThrowOnError>({
+      url: "/schedule",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Create scheduled task
+   *
+   * Create a scheduled task that runs a prompt on a schedule. Recommended kinds: daily / weekly / monthly (explicit time of day, plus days for weekly or day for monthly); once (run_at), interval (seconds) and cron (expr) are free-form. Each run executes in a fresh headless session.
+   */
+  public create<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      scheduleCreatePayload?: ScheduleCreatePayload
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { key: "scheduleCreatePayload", map: "body" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<ScheduleCreateResponses, ScheduleCreateErrors, ThrowOnError>({
+      url: "/schedule",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Delete scheduled task
+   *
+   * Delete a scheduled task by id.
+   */
+  public remove<ThrowOnError extends boolean = false>(
+    parameters: {
+      id: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "id" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).delete<ScheduleRemoveResponses, ScheduleRemoveErrors, ThrowOnError>({
+      url: "/schedule/{id}",
+      ...options,
+      ...params,
+    })
+  }
+}
+
 export class OpencodeClient extends HeyApiClient {
   public static readonly __registry = new HeyApiRegistry<OpencodeClient>()
 
@@ -8386,5 +8700,10 @@ export class OpencodeClient extends HeyApiClient {
   private _workspaceUpgrade?: WorkspaceUpgrade
   get workspaceUpgrade(): WorkspaceUpgrade {
     return (this._workspaceUpgrade ??= new WorkspaceUpgrade({ client: this.client }))
+  }
+
+  private _schedule?: Schedule
+  get schedule(): Schedule {
+    return (this._schedule ??= new Schedule({ client: this.client }))
   }
 }

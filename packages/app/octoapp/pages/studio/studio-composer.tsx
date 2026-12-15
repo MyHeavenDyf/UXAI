@@ -1,3 +1,5 @@
+import { createStudioMentionEditor, readStudioMentionContent } from "./studio-mentions"
+import { studioMentionName } from "@opencode-ai/core/studio-mentions"
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, type JSX, type Resource } from "solid-js"
 import IconHost from "@/pages/_shell/icons/IconHost.svg"
 import audioNewPng from "./audio_new.png"
@@ -8,6 +10,7 @@ import { tracker } from "@/utils/tracker"
 import { STUDIO_ASPECT_RATIOS, STUDIO_CAPABILITIES, STUDIO_STYLE_MODELS, capabilityLabel, isSeedreamStyleModel, styleModelLabel } from "./data"
 import { getDefaultDimensions, getStudioImageAreaLimits, getStudioImageDimensionRange, isStudioCustomSizeValid, STUDIO_VIDEO_ASPECT_RATIOS, STUDIO_VIDEO_INPUT_MODES, STUDIO_VIDEO_MODES, SUPPORTED_STUDIO_CAPABILITIES, workspaceModeForCapability, type StudioVideoDuration, type StudioVideoFrameSlot, type StudioVideoInputMode, type StudioVideoMode, type StudioVideoQualityMode } from "./studio-shared"
 import { MaterialMenu, type MaterialWordBook } from "./MaterialMenu"
+import { appendTagToPrompt, removeTagFromPrompt } from "./material-tags"
 import { StudioStyleTemplateMenu, type StudioStyleTemplateListInput, type StudioStyleTemplateListItem, type StudioStyleTemplateListResult } from "./studio-style-template-menu"
 import {
   STUDIO_STYLE_TEMPLATE_DESCRIPTION_FIELDS,
@@ -22,7 +25,7 @@ import { createVoiceInput, VoiceInputButton, VoiceWave } from "../make/component
 import type { StudioAsset, StudioAspectRatio, StudioCapability, StudioGenerationStatus } from "./types"
 import { composerText, composerHTML, createRecommendationInput, stripComposerMentions } from "./studio-recommendation-input"
 import { StudioVideoRiskContent } from "./studio-video-risk-dialog"
-import { StudioReferenceImages, StudioImageSettingsLabel, StudioMentionMenu } from "./studio-composer-parts"
+import { StudioReferenceImages, StudioImageSettingsLabel, StudioMentionMenu, StudioReferencePreview } from "./studio-composer-parts"
 
 const STUDIO_VIDEO_GUIDE_URL = "https://www.volcengine.com/docs/82379/2222480?lang=zh"
 const STUDIO_IMAGE_DRAG_TYPE = "application/x-octo-studio-image"
@@ -38,8 +41,7 @@ export type StudioComposerMenu = "capability" | "style" | "settings" | "material
 export type StudioComposerInputField = "prompt" | "recipeMain" | "recipeExtra"
 export type StudioComposerInputApi = {
   serialize: (field?: StudioComposerInputField) => string
-  serializeText: (field?: StudioComposerInputField) => string
-  serializeMentionImages: () => Record<string, string>
+  snapshot: () => Record<StudioComposerInputField, string> & { mentionImages: Record<string, string> }
   restore: (html: string, field?: StudioComposerInputField) => void
   stripMentions: () => void
 }
@@ -57,6 +59,7 @@ export function StudioIntro(): JSX.Element {
 }
 
 export function StudioComposer(props: {
+  entryMode?: "conversation" | "board"
   prompt: string
   capability: StudioCapability
   canGenerateVideo: boolean
@@ -165,7 +168,7 @@ export function StudioComposer(props: {
   const isRecipeTemplate = createMemo(() => isImageGeneration() && props.selectedStyleTemplate?.template_type === "preset_recipe")
   const selectedExtractStyleTemplate = createMemo(() => props.selectedStyleTemplate?.template_type === "extract_style" ? props.selectedStyleTemplate : undefined)
   const isTemplatePromptDisabled = createMemo(() => isImageGeneration() && props.selectedStyleTemplate?.prompt_setting === "not_supported")
-  const showMentionEntry = createMemo(() => !props.recommendationEnabled && isImageGeneration() && isSeedreamModel())
+  const showMentionEntry = createMemo(() => props.entryMode !== "board" && !props.recommendationEnabled && isImageGeneration() && isSeedreamModel())
   const mentionUnavailableReason = createMemo(() => {
     if (props.recommendationEnabled) return "AI推荐模式暂不支持 @ 引用"
     if (props.selectedStyleTemplate?.prompt_setting === "not_supported") return "该风格模板不支持输入提示词，无法添加 @ 引用"
@@ -227,27 +230,6 @@ export function StudioComposer(props: {
   createEffect(on(() => props.sessionKey, () => {
     voice.stop()
   }))
-  const serializeMentionText = (element?: HTMLElement) => {
-    if (!element) return ""
-    let result = ""
-    const walk = (node: Node) => {
-      if (node.nodeType === Node.TEXT_NODE) {
-        result += node.textContent ?? ""
-        return
-      }
-      if (node.nodeType !== Node.ELEMENT_NODE) return
-      const item = node as HTMLElement
-      if (item.matches("[data-studio-recommendation-chip], [data-studio-recommendation-placeholder]")) return
-      if (item.classList.contains("studio-composer-at-chip")) {
-        result += `@${item.getAttribute("data-mention") ?? ""}`
-        return
-      }
-      if (item.tagName === "BR") result += "\n"
-      Array.from(item.childNodes).forEach(walk)
-    }
-    Array.from(element.childNodes).forEach(walk)
-    return result.replace(/\u200B/g, "")
-  }
   const syncInputField = (field: StudioComposerInputField) => {
     const element = inputElement(field)
     if (!element) return
@@ -265,111 +247,21 @@ export function StudioComposer(props: {
     props.onPrompt(text)
     resizeInput()
   }
-  const attachMentionHover = (chip: HTMLElement, asset: StudioAsset) => {
-    const img = chip.querySelector("img")
-    if (!img) return
-    const name = asset.name.replace(/\.[^.]+$/, "")
-    chip.addEventListener("mouseenter", () => {
-      const rect = img.getBoundingClientRect()
-      const size = 140
-      let left = rect.left + rect.width / 2 - size / 2
-      let top = rect.top - size - 8
-      left = Math.max(8, Math.min(left, window.innerWidth - size - 8))
-      if (top < 8) top = 8
-      setRefPreview({ src: asset.dataUrl, name, left, top })
-    })
-    chip.addEventListener("mouseleave", () => setRefPreview(null))
+  const mentionItem = (asset: StudioAsset) => ({ key: asset.id, name: studioMentionName(asset.name), src: asset.dataUrl })
+  const mentionEditor = (field: StudioComposerInputField) => createStudioMentionEditor(() => inputElement(field), {
+    enabled: () => activeInputFields().includes(field) && !isEditingCapability(),
+    changed: () => syncInputField(field),
+    preview: (value) => setRefPreview(value ?? null),
+  })
+  const mentionEditors = {
+    prompt: mentionEditor("prompt"),
+    recipeMain: mentionEditor("recipeMain"),
+    recipeExtra: mentionEditor("recipeExtra"),
   }
   const insertMention = (asset: StudioAsset) => {
     if (!canInsertMention()) return
-    const field = isRecipeTemplate()
-      ? activeMentionField === "recipeExtra" ? "recipeExtra" : "recipeMain"
-      : "prompt"
-    const element = inputElement(field)
-    if (!element) return
-    element.focus()
-    const sel = window.getSelection()
-    if (!sel) return
-    let range: Range
-    if (sel.rangeCount && element.contains(sel.anchorNode)) {
-      range = sel.getRangeAt(0)
-      const node = range.startContainer
-      if (node.nodeType === Node.TEXT_NODE && range.startOffset > 0 && (node.textContent ?? "")[range.startOffset - 1] === "@") {
-        const offset = range.startOffset
-        const text = node.textContent ?? ""
-        node.textContent = text.slice(0, offset - 1) + text.slice(offset)
-        range.setStart(node, offset - 1)
-        range.collapse(true)
-      }
-      range.deleteContents()
-    } else {
-      range = document.createRange()
-      range.selectNodeContents(element)
-      range.collapse(false)
-    }
-    const name = asset.name.replace(/\.[^.]+$/, "")
-    const chip = document.createElement("span")
-    chip.className = "studio-composer-at-chip"
-    chip.setAttribute("contenteditable", "false")
-    chip.setAttribute("data-mention", name)
-    const img = document.createElement("img")
-    img.src = asset.dataUrl
-    img.alt = asset.name
-    chip.appendChild(img)
-    const label = document.createElement("span")
-    label.className = "studio-composer-at-chip-name"
-    label.textContent = name
-    chip.appendChild(label)
-    attachMentionHover(chip, asset)
-    range.insertNode(chip)
-    const tail = document.createTextNode("\u200B")
-    chip.after(tail)
-    range.setStart(tail, 1)
-    range.collapse(true)
-    sel.removeAllRanges()
-    sel.addRange(range)
-    syncInputField(field)
-  }
-  // 按一次退格直接删除光标前的 @ chip，避免先吃掉零宽空格再删 chip 的两次退格
-  const deleteMentionBeforeCaret = (element?: HTMLElement) => {
-    if (!element) return false
-    const sel = window.getSelection()
-    if (!sel || !sel.isCollapsed || !sel.rangeCount) return false
-    const range = sel.getRangeAt(0)
-    const node = range.startContainer
-    if (node.nodeType !== Node.TEXT_NODE) return false
-    const offset = range.startOffset
-    const text = node.textContent ?? ""
-    if (text[offset - 1] !== "\u200B") return false
-    const chip = node.previousSibling as HTMLElement | null
-    if (!chip || chip.nodeType !== Node.ELEMENT_NODE || !chip.classList.contains("studio-composer-at-chip")) return false
-    const prevText = chip.previousSibling
-    const nextText = node.nextSibling
-    chip.remove()
-    const before = text.slice(0, offset - 1)
-    const after = text.slice(offset)
-    const merged = before + after
-    const caret = document.createRange()
-    if (merged) {
-      node.textContent = merged
-      caret.setStart(node, before.length)
-      caret.collapse(true)
-      sel.removeAllRanges()
-      sel.addRange(caret)
-    } else {
-      node.parentNode?.removeChild(node)
-      sel.removeAllRanges()
-      if (nextText) {
-        caret.setStartBefore(nextText)
-        caret.collapse(true)
-        sel.addRange(caret)
-      } else if (prevText) {
-        caret.setStartAfter(prevText)
-        caret.collapse(true)
-        sel.addRange(caret)
-      }
-    }
-    return true
+    const field = isRecipeTemplate() && activeMentionField === "recipeExtra" ? "recipeExtra" : isRecipeTemplate() ? "recipeMain" : "prompt"
+    mentionEditors[field].insert(mentionItem(asset))
   }
   const openMentionMenu = (triggeredByTyping = false) => {
     const reason = mentionUnavailableReason()
@@ -386,10 +278,10 @@ export function StudioComposer(props: {
   }
   const handleMentionKeyDown = (event: KeyboardEvent, field: StudioComposerInputField) => {
     activeMentionField = field
+    mentionEditors[field].capture()
     if (event.key === "Enter" && isImeComposing(event)) return
-    if (event.key === "Backspace" && !isImeComposing(event) && deleteMentionBeforeCaret(inputElement(field))) {
+    if (event.key === "Backspace" && !isImeComposing(event) && mentionEditors[field].removeBeforeCaret()) {
       event.preventDefault()
-      syncInputField(field)
       return
     }
     if (event.key === "@" && !isImeComposing(event) && canInsertMention()) openMentionMenu(true)
@@ -497,6 +389,7 @@ export function StudioComposer(props: {
   const itemWidthCache = new Map<string, number>()
 
   const toolbarItemKeys = createMemo(() => {
+    if (isImageGeneration() && props.entryMode === "board") return ["capability", "style", "settings", "reverse", "material"]
     if (isImageGeneration()) return showMentionEntry()
       ? ["capability", "style", "settings", "at", "style-template", "reverse", "material"]
       : ["capability", "style", "settings", "style-template", "reverse", "material"]
@@ -592,35 +485,21 @@ export function StudioComposer(props: {
   }
 
   onMount(() => {
+    const capture = () => Object.values(mentionEditors).forEach((editor) => editor.capture())
+    document.addEventListener("selectionchange", capture)
+    onCleanup(() => document.removeEventListener("selectionchange", capture))
     if (inputRef && props.prompt && !isTemplatePromptDisabled() && !isRecipeTemplate()) inputRef.innerText = props.prompt
     if (props.inputApi) {
       props.inputApi.serialize = (field = "prompt") => activeInputFields().includes(field) && inputElement(field) ? composerHTML(inputElement(field)!) : ""
-      props.inputApi.serializeText = (field = "prompt") => activeInputFields().includes(field) ? serializeMentionText(inputElement(field)) : ""
-      props.inputApi.serializeMentionImages = () => {
-        const map: Record<string, string> = {}
-        if (props.recommendationEnabled) return map
-        for (const field of activeInputFields()) {
-          const element = inputElement(field)
-          if (!element) continue
-          for (const chip of element.querySelectorAll<HTMLElement>(".studio-composer-at-chip")) {
-            const name = chip.getAttribute("data-mention") ?? ""
-            const img = chip.querySelector("img")
-            if (name && img) map[name] = img.src
-          }
-        }
-        return map
-      }
+      props.inputApi.snapshot = () => activeInputFields().reduce((result, field) => {
+        const snapshot = readStudioMentionContent(inputElement(field))
+        result[field] = snapshot.prompt
+        if (!props.recommendationEnabled) Object.assign(result.mentionImages, snapshot.mentionImages)
+        return result
+      }, { prompt: "", recipeMain: "", recipeExtra: "", mentionImages: {} as Record<string, string> })
       props.inputApi.restore = (html, field = "prompt") => {
         if (!activeInputFields().includes(field)) return
-        const element = inputElement(field)
-        if (!element) return
-        element.innerHTML = html
-        const byName = new Map(referenceAssets().map((a) => [a.name.replace(/\.[^.]+$/, ""), a]))
-        for (const chip of element.querySelectorAll<HTMLElement>(".studio-composer-at-chip")) {
-          const asset = byName.get(chip.getAttribute("data-mention") ?? "")
-          if (asset) attachMentionHover(chip, asset)
-        }
-        syncInputField(field)
+        mentionEditors[field].restore(html, referenceAssets().map(mentionItem))
         queueMicrotask(resizeInput)
       }
       props.inputApi.stripMentions = () => {
@@ -669,20 +548,9 @@ export function StudioComposer(props: {
     recommendationInput?.sync()
   })
   createEffect(() => {
-    const assets = referenceAssets()
-    const validNames = new Set(assets.map((a) => a.name.replace(/\.[^.]+$/, "")))
+    const items = referenceAssets().map(mentionItem)
     for (const field of activeInputFields()) {
-      const element = inputElement(field)
-      if (!element) continue
-      let changed = false
-      for (const chip of element.querySelectorAll<HTMLElement>(".studio-composer-at-chip")) {
-        if (validNames.has(chip.getAttribute("data-mention") ?? "")) continue
-        const next = chip.nextSibling
-        if (next && next.nodeType === Node.TEXT_NODE && (next.textContent ?? "")[0] === "\u200B") next.remove()
-        chip.remove()
-        changed = true
-      }
-      if (changed) syncInputField(field)
+      if (mentionEditors[field].reconcile(items)) syncInputField(field)
     }
   })
 
@@ -992,15 +860,8 @@ export function StudioComposer(props: {
         atAnchorRef.style.bottom = ""
         atAnchorRef.style.height = ""
       }
-      const sel = window.getSelection()
-      if (!sel || !sel.rangeCount) return positionAtButton()
-      const range = sel.getRangeAt(0)
-      const node = range.startContainer
-      if (node.nodeType !== Node.TEXT_NODE || range.startOffset <= 0 || (node.textContent ?? "")[range.startOffset - 1] !== "@") return positionAtButton()
-      const atRange = document.createRange()
-      atRange.setStart(node, range.startOffset - 1)
-      atRange.setEnd(node, range.startOffset)
-      const atRect = atRange.getBoundingClientRect()
+      const atRect = mentionEditors[activeMentionField].atRect()
+      if (!atRect) return positionAtButton()
       const menuWidth = 200
       let left = atRect.right
       if (left + menuWidth > window.innerWidth - 8) left = Math.max(8, window.innerWidth - 8 - menuWidth)
@@ -1045,13 +906,13 @@ export function StudioComposer(props: {
     }
     event.preventDefault()
     const text = event.clipboardData?.getData("text/plain") ?? ""
-    if (text) document.execCommand("insertText", false, text)
+    if (text) mentionEditors[activeMentionField].paste(event, referenceAssets().map(mentionItem))
   }
 
   function handleTextOnlyPaste(event: ClipboardEvent) {
     event.preventDefault()
     const text = event.clipboardData?.getData("text/plain") ?? ""
-    if (text) document.execCommand("insertText", false, text)
+    if (text) mentionEditors[activeMentionField].paste(event, referenceAssets().map(mentionItem))
   }
 
   const canDropImages = () => isVideoGeneration() || (isImageGeneration() && !isTemplateReferenceDisabled())
@@ -1130,14 +991,7 @@ export function StudioComposer(props: {
 
   return (
     <div class="studio-composer-wrap relative shrink-0">
-      <Show when={refPreview()}>
-        {(p) => (
-          <div class="studio-composer-ref-preview" style={{ left: `${p().left}px`, top: `${p().top}px` }}>
-            <img src={p().src} alt={p().name} />
-            <span class="studio-composer-ref-preview-name">{p().name}</span>
-          </div>
-        )}
-      </Show>
+      <StudioReferencePreview value={refPreview()} />
       <Show when={selectedExtractStyleTemplate() && props.styleTemplateEditorOpen && props.styleTemplateDescription}>
         <StyleTemplatePresetEditor
           template={selectedExtractStyleTemplate()!}
@@ -1229,11 +1083,13 @@ export function StudioComposer(props: {
                         syncInputField("prompt")
                       }}
                       onBlur={() => setComposing(false)}
+                      onCopy={mentionEditors.prompt.clipboard}
+                      onCut={mentionEditors.prompt.clipboard}
                       onPaste={handlePaste}
                     />
                     <Show when={!props.recommendationEnabled && !isVideoGeneration() && !props.prompt}>
                       <div class="studio-composer-input-placeholder">
-                        <Show when={!isEditingCapability() && props.capability === "image.generate" && !props.selectedStyleTemplate} fallback={isEditingCapability() ? "请前往编辑区，在右侧进行编辑" : "上传参考图、输入文字，描述你想生成的图片。"}>
+                        <Show when={props.entryMode !== "board" && !isEditingCapability() && props.capability === "image.generate" && !props.selectedStyleTemplate} fallback={isEditingCapability() ? "请前往编辑区，在右侧进行编辑" : "上传参考图、输入文字，描述你想生成的图片。"}>
                           上传参考图、输入文字或@主体，描述你想生成的图片，或使用<button type="button" class="studio-prompt-recommendation-button" disabled={props.busy} onClick={(event) => { event.stopPropagation(); props.onRecommend?.() }}>AI推荐</button>描述内容。
                         </Show>
                       </div>
@@ -1270,6 +1126,8 @@ export function StudioComposer(props: {
                       props.onRecipeMainPrompt(event.currentTarget.innerText.replace(/\u200B/g, ""))
                     }}
                     onBlur={() => setComposing(false)}
+                    onCopy={mentionEditors.recipeMain.clipboard}
+                    onCut={mentionEditors.recipeMain.clipboard}
                     onPaste={handleTextOnlyPaste}
                   />
                   <span
@@ -1293,6 +1151,8 @@ export function StudioComposer(props: {
                       props.onRecipeExtraPrompt(event.currentTarget.innerText.replace(/\u200B/g, ""))
                     }}
                     onBlur={() => setComposing(false)}
+                    onCopy={mentionEditors.recipeExtra.clipboard}
+                    onCut={mentionEditors.recipeExtra.clipboard}
                     onPaste={handleTextOnlyPaste}
                   />
                 </div>
@@ -1382,7 +1242,7 @@ export function StudioComposer(props: {
                   </StudioToolbarTooltip>
                 </div>
               </Show>
-              <Show when={!toolbarOverflow().includes("style-template")}>
+              <Show when={props.entryMode !== "board" && !toolbarOverflow().includes("style-template")}>
                 <div class="relative studio-composer-toolbar-item" ref={(el) => buttonRefs.set("style-template", el)} data-toolbar-item="style-template">
                   <Show
                     when={props.selectedStyleTemplate}
@@ -1586,7 +1446,7 @@ export function StudioComposer(props: {
                       <span>引用参考</span>
                     </button>
                   </Show>
-                  <Show when={toolbarOverflow().includes("style-template")}>
+                  <Show when={props.entryMode !== "board" && toolbarOverflow().includes("style-template")}>
                     <Show
                       when={props.selectedStyleTemplate}
                       fallback={
@@ -1688,6 +1548,7 @@ export function StudioComposer(props: {
                       classList={{ active: props.openMenu === "settings" }}
                       onClick={() => { tracker.interaction({ module: "studio", name: "toolbar-settings-open" }); props.onOpenMenu("settings") }}
                     >
+                      <img src="/studio/IconParameter.svg" alt="" class="studio-composer-toolbar-more-item-icon" />
                       <span>视频设置</span>
                     </button>
                   </Show>
@@ -1702,6 +1563,7 @@ export function StudioComposer(props: {
                         disabled={isBusy()}
                         onClick={toggleVideoGenerateAudio}
                       >
+                        <img src="/studio/IconAudio.svg" alt="" class="studio-composer-toolbar-more-item-icon" />
                         <span class="studio-composer-audio-label">音频生成</span>
                         <Show when={props.videoGenerateAudio}>
                           <span
@@ -1786,7 +1648,16 @@ export function StudioComposer(props: {
           </Show>
           <Show when={isImageGeneration() && props.openMenu === "material" && props.wordBook}>
             <div class="studio-composer-dropdown-anchor" ref={(el) => anchorRefs.set("material", el)}>
-              <MaterialMenu wordBook={props.wordBook!} onSelectTag={(tag) => props.onPrompt(props.prompt ? props.prompt + "，" + tag : tag)} />
+              <MaterialMenu
+                wordBook={props.wordBook!}
+                onSelectTag={(tag, remove) => {
+                  if (remove) {
+                    props.onPrompt(removeTagFromPrompt(props.prompt, tag))
+                    return
+                  }
+                  props.onPrompt(appendTagToPrompt(props.prompt, tag))
+                }}
+              />
             </div>
           </Show>
           <Show when={isVideoGeneration() && props.openMenu === "settings"}>
@@ -1852,7 +1723,7 @@ export function StudioComposer(props: {
             </div>
           </Show>
           <div class="flex items-center gap-1 flex-shrink-0 relative">
-            <VoiceInputButton input={voice} disabled={voiceField() === undefined} />
+            <Show when={props.entryMode !== "board"}><VoiceInputButton input={voice} disabled={voiceField() === undefined} /></Show>
             <Show when={!isBusy()}>
               <button
                 type="button"
@@ -2556,33 +2427,6 @@ export function ImageSettings(props: {
       // 都不合法，不处理
     }
     // 都合法，不处理
-  }
-
-  function clampJimengSize(field: "w" | "h") {
-    let w = width(), h = height()
-    if (!w || !h) return
-    // Clamp area
-    const area = w * h
-    if (area < areaLimits()!.min) {
-      const scale = Math.sqrt(areaLimits()!.min / area)
-      w = Math.round(w * scale)
-      h = Math.round(h * scale)
-    } else if (area > areaLimits()!.max) {
-      const scale = Math.sqrt(areaLimits()!.max / area)
-      w = Math.round(w * scale)
-      h = Math.round(h * scale)
-    }
-    // Clamp ratio
-    const ratio = w / h
-    if (ratio < 1 / 16) {
-      w = Math.round(h / 16)
-    } else if (ratio > 16) {
-      h = Math.round(w / 16)
-    }
-    setWidth(w)
-    setHeight(h)
-    props.onCustomWidth(w)
-    props.onCustomHeight(h)
   }
 
   function selectRatio(r: StudioAspectRatio) {

@@ -26,6 +26,7 @@ export type StudioTurnData = {
 }
 
 type StudioTurnFallback = StudioGenerationResult & {
+  mentionImages?: Record<string, string>
   hideUserBubble?: boolean
   inputImages?: StudioInputImage[]
 }
@@ -774,6 +775,7 @@ export function buildStudioTurns(input: { messages: Message[]; parts: Record<str
       toolName: input.fallback.provider,
       toolRunning: fallbackGenerating,
       inputImages: input.fallback.inputImages,
+      mentionImages: input.fallback.mentionImages ?? stringRecordField(recordField(recordField(recordField({ request: input.fallback.request }, "request"), "input"), "extra")?.mentionImages),
       result: input.fallback,
       createdAt: input.fallback.createdAt,
       isLatest: true,

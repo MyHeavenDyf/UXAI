@@ -1,0 +1,3 @@
+Delete a scheduled task by its task_id (obtained from schedule_list or a previous schedule_create).
+
+The user is asked to confirm before deletion. If the task_id is unknown or invalid, call schedule_list first and show the user the matching tasks.

@@ -1,5 +1,5 @@
 import z from "zod"
-import { BoardDocument, BoardSubmission } from "@opencode-ai/core/studio-board"
+import { BoardDocument, BoardImport, BoardSubmission } from "@opencode-ai/core/studio-board"
 import { authTokenFromCredentials } from "@/utils/server"
 import { directoryHeader } from "@/utils/headers"
 
@@ -11,6 +11,9 @@ export const boardResponse = z.object({
     .array(z.object({ cardID: z.string(), generationID: z.string(), operationID: z.string().uuid() }))
     .default([]),
 })
+export const boardImportRequest = BoardImport
+export type BoardImportRequest = z.infer<typeof boardImportRequest>
+export const boardImportResponse = boardResponse.extend({ generationID: z.string() })
 export const boardGenerationRequest = z.object({
   sessionID: z.string().min(1),
   capability: z.enum(["image.generate", "video.generate", "image.upscale", "image.cutout", "image.inpaint", "image.outpaint"]),
@@ -38,6 +41,7 @@ export const boardBackup = z.object({
   suppressed: z.array(z.string()).default([]),
   reboots: z.array(z.object({ cardID: z.string(), operationID: z.string().uuid() })).default([]),
   pending: z.array(pendingRequest),
+  pendingImport: boardImportRequest.optional(),
 })
 export function readBoardBackup(key: string) {
   return Promise.resolve()

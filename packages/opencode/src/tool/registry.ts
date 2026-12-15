@@ -7,6 +7,7 @@ import { GlobTool } from "./glob"
 import { GrepTool } from "./grep"
 import { ReadTool } from "./read"
 import { TaskTool } from "./task"
+import { ScheduleCreateTool, ScheduleDeleteTool, ScheduleListTool } from "./schedule"
 import { TodoWriteTool } from "./todo"
 import { WebFetchTool } from "./webfetch"
 import { WriteTool } from "./write"
@@ -51,6 +52,7 @@ import { Instruction } from "../session/instruction"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import { Bus } from "../bus"
 import { Agent } from "../agent/agent"
+import { Schedule } from "@/schedule/schedule"
 import { Skill } from "../skill"
 import { Permission } from "@/permission"
 
@@ -96,6 +98,7 @@ export const layer: Layer.Layer<
   | Ripgrep.Service
   | Format.Service
   | Truncate.Service
+  | Schedule.Service
 > = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -107,6 +110,9 @@ export const layer: Layer.Layer<
     const invalid = yield* InvalidTool
     const task = yield* TaskTool
     const read = yield* ReadTool
+    const scheduleCreate = yield* ScheduleCreateTool
+    const scheduleDelete = yield* ScheduleDeleteTool
+    const scheduleList = yield* ScheduleListTool
     const question = yield* QuestionTool
     const todo = yield* TodoWriteTool
     const lsptool = yield* LspTool
@@ -220,6 +226,9 @@ export const layer: Layer.Layer<
           edit: Tool.init(edit),
           write: Tool.init(writetool),
           task: Tool.init(task),
+          schedule_create: Tool.init(scheduleCreate),
+          schedule_delete: Tool.init(scheduleDelete),
+          schedule_list: Tool.init(scheduleList),
           fetch: Tool.init(webfetch),
           todo: Tool.init(todo),
           search: Tool.init(websearch),
@@ -249,6 +258,9 @@ export const layer: Layer.Layer<
             tool.edit,
             tool.write,
             tool.task,
+            tool.schedule_create,
+            tool.schedule_delete,
+            tool.schedule_list,
             tool.fetch,
             tool.todo,
             tool.search,
@@ -402,6 +414,7 @@ export const defaultLayer = Layer.suspend(() =>
     Layer.provide(CrossSpawnSpawner.defaultLayer),
     Layer.provide(Ripgrep.defaultLayer),
     Layer.provide(Truncate.defaultLayer),
+    Layer.provide(Schedule.defaultLayer),
   ),
 )
 
