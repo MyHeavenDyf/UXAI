@@ -447,6 +447,9 @@ export const DialogMemory: Component = () => {
   return (
     <Dialog size="x-large" transition class="memory-dialog" style={{ height: "100%" }}>
       <style>{`
+        @keyframes memory-toggle-spin {
+          to { transform: rotate(360deg); }
+        }
         [data-slot="dialog-container"]:has(.memory-dialog) {
           width: min(calc(100vw - 32px), 1400px) !important;
           height: min(calc(100vh - 32px), 800px) !important;
@@ -670,7 +673,17 @@ export const DialogMemory: Component = () => {
                     style={{ display: "flex", "align-items": "center", "gap": "8px", "flex-shrink": 0 }}
                   >
                     <Show when={memoryToggle.pending()}>
-                      <Spinner style={{ width: "16px", height: "16px" }} />
+                      <div
+                        style={{
+                          width: "16px",
+                          height: "16px",
+                          border: "2px solid rgba(0, 0, 0, 0.1)",
+                          "border-top-color": "#0a59f7",
+                          "border-radius": "50%",
+                          animation: "memory-toggle-spin 0.8s linear infinite",
+                          "flex-shrink": 0,
+                        }}
+                      />
                     </Show>
                     <Switch
                       checked={memoryToggle.optimistic() ?? memoryEnabled()}
