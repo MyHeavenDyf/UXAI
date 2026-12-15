@@ -28,10 +28,6 @@ import {
   type MemoryType,
 } from "./memory-dialog-store"
 
-// Tab 图标:从设计稿导出
-import MemoryOverviewIcon from "/memory-overview.svg"
-import MemoryCategoriesIcon from "/memory-categories.svg"
-
 const DESIGN_AGENTS = new Set(["octo_make", "octo_make_plan", "ict_pattern", "octo_design", "octo_code"])
 const SCOPES: readonly MemoryScope[] = ["personal", "project"]
 const TYPES: readonly MemoryType[] = ["user", "feedback", "project", "reference"]
@@ -482,7 +478,7 @@ export const DialogMemory: Component = () => {
                 "margin-bottom": "4px",
               }}
             >
-              <img src={MemoryOverviewIcon} width={16} height={16} alt="" />
+              <img src="/memory-overview.svg" width={16} height={16} alt="" />
               <span>{t("memory.dialog.tab.overview")}</span>
             </div>
             {/* 记忆类目 tab */}
@@ -505,7 +501,7 @@ export const DialogMemory: Component = () => {
                 "box-sizing": "border-box",
               }}
             >
-              <img src={MemoryCategoriesIcon} width={16} height={16} alt="" />
+              <img src="/memory-categories.svg" width={16} height={16} alt="" />
               <span>{t("memory.dialog.tab.categories")}</span>
               <Show when={activeTab() === "categories"}>
                 <span

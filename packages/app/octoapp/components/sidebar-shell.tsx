@@ -15,10 +15,6 @@ import {
 } from "@/pages/_shell/icons"
 import { ScheduleBadge } from "@/components/schedule-badge"
 
-// 记忆图标:从设计稿导出
-import MemorySidebarIcon from "/memory-sidebar.svg"
-import MemorySidebarActiveIcon from "/memory-sidebar-active.svg"
-
 type IconName = ComponentProps<typeof Icon>["name"]
 
 // ── Chevron icon for collapse toggle ──
@@ -127,7 +123,13 @@ export function SidebarSectionHeader(props: {
 // ── NAV_ITEMS config ──
 const DEFAULT_NAV_ITEMS = [
   { key: "schedule", label: "定时任务", Icon: IconSchedule, IconActive: IconSchedule1, trailingIcon: ScheduleBadge },
-  { key: "memory", label: "记忆", Icon: () => <img src={MemorySidebarIcon} width={20} height={20} alt="" />, IconActive: () => <img src={MemorySidebarActiveIcon} width={20} height={20} alt="" /> },
+  // 记忆图标:从设计稿导出(public/ 下的静态资源按仓库惯例用字符串路径引用,便于 bun 测试解析)
+  {
+    key: "memory",
+    label: "记忆",
+    Icon: () => <img src="/memory-sidebar.svg" width={20} height={20} alt="" />,
+    IconActive: () => <img src="/memory-sidebar-active.svg" width={20} height={20} alt="" />,
+  },
   { key: "design_system", label: "设计系统", Icon: IconDesignSystem, IconActive: IconDesignSystem1 /*, trailingIcon: NavTrailingBetaIcon */ },
   { key: "skill_market", label: "技能库", Icon: IconSkill, IconActive: IconSkill1 },
   { key: "knowledge_base", label: "资产库", Icon: IconAsset, IconActive: IconAsset1 },
