@@ -96,6 +96,7 @@ import {
   boardDocumentJSON,
   boardDocumentSnapshot,
   boardNextCardPosition,
+  boardCardSize,
   boardCanGenerate,
   normalizeBoardSettings,
   normalizeBoardDraft,
@@ -1336,28 +1337,20 @@ export default function StudioBoard(props: {
     const size = cardSizes.get(card.id) ?? { width: WIDTH, height: HEIGHT }
     const before = boardDocumentSnapshot(state.document)
     refs.forEach((ref, index) => {
-      const right = { x: card.position.x + size.width + 90, y: card.position.y }
-      const position =
-        Array.from({ length: state.document.cards.length + 1 }, (_, row) => ({
-          x: right.x,
-          y: right.y + row * (size.height + 34),
-        })).find((point) =>
-          state.document.cards.every((item) => {
-            const bounds = cardSizes.get(item.id) ?? { width: WIDTH, height: HEIGHT }
-            return (
-              point.x + size.width <= item.position.x ||
-              point.x >= item.position.x + bounds.width ||
-              point.y + size.height <= item.position.y ||
-              point.y >= item.position.y + bounds.height
-            )
-          }),
-        ) ?? right
+      const resultSize = boardCardSize(ref.media.width, ref.media.height)
       const result = newBoardCard(
         crypto.randomUUID(),
         card.kind,
-        refs.length === 1
-          ? position
-          : { x: card.position.x + index * (size.width + 30), y: card.position.y + size.height + 90 },
+        boardNextCardPosition(
+          refs.length === 1
+            ? { ...card.position, width: size.width }
+            : { x: card.position.x - 120, y: card.position.y + size.height + 90, width: 0 },
+          state.document.cards.map((item) => ({
+            ...item.position,
+            ...(cardSizes.get(item.id) ?? { width: WIDTH, height: HEIGHT }),
+          })),
+          resultSize,
+        ),
       )
       result.title = `${card.title} ${index + 1}`.slice(0, BOARD_TITLE_LIMIT)
       result.mediaSource = {
@@ -1368,6 +1361,7 @@ export default function StudioBoard(props: {
         image: ref.media.remoteUrl ?? ref.media.url,
         role: "reference",
       }
+      cardSizes.set(result.id, resultSize)
       setState("document", "cards", (cards) => [...cards, result])
       mountCard(result)
     })
@@ -1679,8 +1673,8 @@ export default function StudioBoard(props: {
         left: Math.max(
           16,
           Math.min(
-            bounds.width - Math.min(460, bounds.width - 32) - 16,
-            top.x - bounds.left - Math.min(460, bounds.width - 32) / 2,
+            bounds.width - Math.min(640, bounds.width - 32) - 16,
+            top.x - bounds.left - Math.min(640, bounds.width - 32) / 2,
           ),
         ),
         top: resultsTop,
@@ -2800,6 +2794,7 @@ export default function StudioBoard(props: {
         uploads
           .flatMap((upload) => (upload.status === "fulfilled" ? [upload.value] : []))
           .forEach((image, index) => {
+            const size = boardCardSize(image.width, image.height)
             const card = newBoardCard(
               crypto.randomUUID(),
               "image",
@@ -2813,10 +2808,12 @@ export default function StudioBoard(props: {
                   ...card.position,
                   ...(cardSizes.get(card.id) ?? { width: WIDTH, height: HEIGHT }),
                 })),
+                size,
               ),
             )
             card.title = image.name.slice(0, BOARD_TITLE_LIMIT)
             card.uploadedImage = image
+            cardSizes.set(card.id, size)
             cards.push(card)
             setState("document", "cards", (items) => [...items, card])
             mountCard(card)

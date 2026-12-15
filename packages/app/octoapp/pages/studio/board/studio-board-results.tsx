@@ -1,6 +1,6 @@
 import { createEffect, For, onCleanup, Show } from "solid-js"
 import { createStore } from "solid-js/store"
-import { boardMedia, type BoardCard, type BoardResults } from "./studio-board-state"
+import { boardCardSize, boardMedia, type BoardCard, type BoardResults } from "./studio-board-state"
 import { styleModelLabel } from "../data"
 import type { StudioImage } from "../types"
 import { createStudioDialogFocus } from "../studio-dialog-focus"
@@ -161,6 +161,7 @@ export function StudioBoardResults(props: {
                 dimensions.height > 0
                   ? `${dimensions.width} / ${dimensions.height}`
                   : undefined
+              const size = () => boardCardSize(dimensions.width, dimensions.height)
               function selectVideo() {
                 if (props.blocked) return
                 props.onCover({ generationID: ref.generationID, mediaID: ref.mediaID })
@@ -169,6 +170,7 @@ export function StudioBoardResults(props: {
               }
               return (
                 <figure
+                  style={{ width: `${size().width}px`, height: `${size().height}px` }}
                   classList={{
                     current:
                       (props.card.preview ?? props.card.cover)?.generationID === ref.generationID &&
@@ -190,7 +192,7 @@ export function StudioBoardResults(props: {
                         }}
                       >
                         <img
-                          src={props.mediaURL(ref.media.thumbnailUrl ?? ref.media.url)}
+                          src={props.mediaURL(ref.media.url)}
                           alt="生成结果"
                           loading="lazy"
                           style={{ "aspect-ratio": ratio() }}

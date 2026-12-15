@@ -538,6 +538,20 @@ test.each([1, 10])("uploading %s images creates persistent independent cards wit
       expect(card.currentGenerationID).toBeUndefined()
     })
     expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(count)
+    value.container.querySelectorAll<HTMLElement>(".studio-board-card").forEach((card) => {
+      expect(card.style.width).toBe("450px")
+      expect(card.style.height).toBe("300px")
+    })
+    value.stored.document.cards.forEach((card, index) => {
+      value.stored.document.cards.slice(index + 1).forEach((other) => {
+        expect(
+          card.position.x + 450 <= other.position.x ||
+          other.position.x + 450 <= card.position.x ||
+          card.position.y + 300 <= other.position.y ||
+          other.position.y + 300 <= card.position.y,
+        ).toBe(true)
+      })
+    })
     expect(!!value.container.querySelector(".studio-board-composer")).toBe(false)
     expect(button(value.container, "再次生成").disabled).toBe(true)
     expect(button(value.container, "下载").disabled).toBe(false)
@@ -823,9 +837,9 @@ test.each(["image", "video"] as const)(
       expect(node.querySelector(kind === "image" ? "img" : "video")?.getAttribute("src")).toContain("/wide.")
       decode(1200, 800)
       await Bun.sleep(30)
-      expect(node.querySelector("foreignObject")?.getAttribute("width")).toBe("300")
-      expect(Number(node.querySelector("foreignObject")?.getAttribute("height"))).toBeCloseTo(800 * (300 / 1200))
-      expect(node.querySelector(".x6-port-input")?.getAttribute("transform")).toBe("matrix(1,0,0,1,-21,100)")
+      expect(node.querySelector("foreignObject")?.getAttribute("width")).toBe("450")
+      expect(node.querySelector("foreignObject")?.getAttribute("height")).toBe("300")
+      expect(node.querySelector(".x6-port-input")?.getAttribute("transform")).toBe("matrix(1,0,0,1,-21,150)")
       const cover = (index: number) => {
         node.querySelector<HTMLButtonElement>("footer button")!.click()
         const figure = value.container.querySelectorAll<HTMLElement>(".studio-board-results figure")[index]
@@ -841,19 +855,65 @@ test.each(["image", "video"] as const)(
       expect(node.querySelector(kind === "image" ? "img" : "video")?.getAttribute("src")).toContain("/tall.")
       decode(800, 1200)
       await Bun.sleep(30)
-      expect(node.querySelector("foreignObject")?.getAttribute("width")).toBe(String(800 * (220 / 1200)))
-      expect(Number(node.querySelector("foreignObject")?.getAttribute("height"))).toBeCloseTo(220)
+      expect(node.querySelector("foreignObject")?.getAttribute("width")).toBe("300")
+      expect(node.querySelector("foreignObject")?.getAttribute("height")).toBe("450")
       expect(Number.parseFloat(value.container.querySelector<HTMLDivElement>(".studio-board-composer")!.style.top)).toBeGreaterThanOrEqual(76)
       cover(0)
       await Bun.sleep(30)
-      expect(node.querySelector("foreignObject")?.getAttribute("width")).toBe("300")
-      expect(Number(node.querySelector("foreignObject")?.getAttribute("height"))).toBeCloseTo(800 * (300 / 1200))
+      expect(node.querySelector("foreignObject")?.getAttribute("width")).toBe("450")
+      expect(node.querySelector("foreignObject")?.getAttribute("height")).toBe("300")
       expect(value.stored.document.cards[0].draft.settings.aspectRatio).toBe("1:1")
     } finally {
       value.dispose()
     }
   },
 )
+
+test.each(["image", "video"] as const)("%s history results keep card dimensions in normal and fullscreen layouts", (kind) => {
+  const card = newBoardCard("history-size", kind)
+  card.taskLinks = [{
+    generationID: "history-size-task", submissionID: "history-size-submission", visible: true,
+    snapshot: { prompt: "历史尺寸", settings: card.draft.settings, references: [] },
+  }]
+  const container = document.createElement("div")
+  document.body.append(container)
+  const dispose = render(() => createComponent(StudioBoardResults, {
+    card, cards: [card], inspectGenerationID: "", suppressedFailureIDs: [], blocked: false,
+    results: {
+      "history-size-task": {
+        id: "history-size-task", status: "succeeded", capability: kind === "image" ? "image.generate" : "video.generate",
+        provider: "internel", model: "model", prompt: "历史尺寸", aspectRatio: "1:1", createdAt: 1,
+        images: [
+          { id: "wide", width: 1200, height: 800 },
+          { id: "tall", width: 800, height: 1200 },
+          { id: "unknown" },
+        ].map((media) => ({ ...media, kind, url: `https://example.test/${media.id}.${kind === "image" ? "png" : "mp4"}`, thumbnailUrl: "https://example.test/square-thumbnail.png" })),
+      },
+    },
+    mediaURL: (url) => url,
+    onCover: () => {}, onInspect: () => {}, onClose: () => {}, onPreview: () => {}, onAdd: () => {}, onDownload: () => {},
+  }), container)
+  try {
+    const figures = container.querySelectorAll<HTMLElement>(".studio-board-history-grid figure")
+    const sizes = () => Array.from(figures, (figure) => [figure.style.width, figure.style.height])
+    expect(sizes()).toEqual([["450px", "300px"], ["300px", "450px"], ["300px", "300px"]])
+    button(container, "全屏查看").click()
+    expect(container.querySelector(".studio-board-results.fullscreen")).not.toBeNull()
+    expect(sizes()).toEqual([["450px", "300px"], ["300px", "450px"], ["300px", "300px"]])
+    const media = figures[2].querySelector(kind === "image" ? "img" : "video")!
+    expect(media.getAttribute("src")).toContain("/unknown.")
+    Object.defineProperties(media, kind === "image"
+      ? { naturalWidth: { value: 400 }, naturalHeight: { value: 800 } }
+      : { videoWidth: { value: 400 }, videoHeight: { value: 800 } })
+    media.dispatchEvent(new Event(kind === "image" ? "load" : "loadedmetadata"))
+    expect(sizes()[2]).toEqual(["300px", "600px"])
+    button(container, "返回画布").click()
+    expect(sizes()).toEqual([["450px", "300px"], ["300px", "450px"], ["300px", "600px"]])
+  } finally {
+    dispose()
+    container.remove()
+  }
+})
 
 test.each([false, true])("history video controls never select a cover and surface selection respects blocked=%s", (blocked) => {
   const card = newBoardCard("history-click", "video")
@@ -4827,7 +4887,7 @@ test("history fullscreen traps focus and returns through image preview; adding a
 })
 
 
-test("valid custom sizes resize an empty canvas node before closing settings and incomplete input stays serializable", async () => {
+test("ratio and custom size settings keep an empty canvas node square and incomplete input stays serializable", async () => {
   const { Graph } = await import("@antv/x6")
   const addNode = spyOn(Graph.prototype, "addNode")
   const value = await setup()
@@ -4836,6 +4896,10 @@ test("valid custom sizes resize an empty canvas node before closing settings and
     const node = addNode.mock.results.find(result => result.type === "return")?.value
     if (!node?.isNode()) throw new Error("Expected an X6 node")
     button(value.container, "图片设置").click()
+    button(value.container, "16:9").click()
+    expect(node.size()).toEqual({ width: 300, height: 300 })
+    button(value.container, "9:16").click()
+    expect(node.size()).toEqual({ width: 300, height: 300 })
     button(value.container, "自定义").click()
     const width = value.container.querySelector<HTMLInputElement>('input[placeholder="宽"]')!
     const height = value.container.querySelector<HTMLInputElement>('input[placeholder="高"]')!
@@ -5357,9 +5421,15 @@ test("NC-045 individual extraction skips occupied positions to the right", async
   const additions = value.stored.document.cards.filter((card) => card.mediaSource)
   expect(additions).toHaveLength(2)
   const boxes = additions.map((card) => value.graph!.getCellById(card.id)!.getBBox())
+  const source = value.graph!.getCellById("history-review")!.getBBox()
+  const obstacle = value.graph!.getCellById("obstacle")!.getBBox()
   boxes.forEach((box) => {
-    expect(box.x).toBe(490)
-    expect(box.y).toBeGreaterThan(400)
+    expect(box.x).toBeGreaterThan(source.x + source.width)
+    expect(box.y).toBe(source.y)
+    expect(box.width).toBeCloseTo(533.3333333333334)
+    expect(box.height).toBe(300)
+    expect(box.intersectsWithRect(source)).toBeFalsy()
+    expect(box.intersectsWithRect(obstacle)).toBeFalsy()
   })
   expect(boxes[0].intersectsWithRect(boxes[1])).toBeFalsy()
   expect(value.stored.document.cards[0].taskLinks).toHaveLength(1)

@@ -99,7 +99,11 @@ export function StudioBoardCardView(props: {
           setMedia(cached)
           return
         }
-        if (width && height && Number.isFinite(width) && Number.isFinite(height)) setMedia({ width, height })
+        setMedia(
+          src && width && height && Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0
+            ? { width, height }
+            : { width: 300, height: 300 },
+        )
       },
     ),
   )
@@ -248,13 +252,11 @@ export function StudioBoardCardView(props: {
                     fallback={
                       <>
                         <Show when={!needsRefresh()}>
-                          <video
+                          <img
                             class="studio-board-card-task-video"
-                            src="/studio/studio_board_card_loading.mp4"
-                            autoplay
-                            muted
-                            loop
-                            playsinline
+                            src="/studio/studio_board_card_loading.gif"
+                            alt=""
+                            draggable={false}
                             aria-hidden="true"
                           />
                         </Show>
