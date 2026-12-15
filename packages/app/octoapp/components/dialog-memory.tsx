@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount, type Component, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useNavigate } from "@solidjs/router"
+import type { Session } from "@opencode-ai/sdk/v2/client"
 import { Button } from "@opencode-ai/ui/button"
 import { Dialog } from "@opencode-ai/ui/dialog"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
@@ -21,9 +22,13 @@ import {
   createMemoryDialog,
   displayTitle,
   emptyForm,
+  errorText,
   formOf,
   formatTime,
   matchesQuery,
+  saveErrorKey,
+  unwrapArray,
+  unwrapResource,
   type MemoryForm,
   type MemoryRow,
   type MemoryScope,
@@ -128,17 +133,17 @@ const fieldLabel: JSX.CSSProperties = { "font-size": "14px", "line-height": "22p
 // 表单字段容器: 标签与下拉框纵向排列,间距 4px(与设计稿选择框区域一致)
 const formFieldStyle: JSX.CSSProperties = { display: "flex", "flex-direction": "column", gap: "4px" }
 // 表单下拉框触发器: 参考 dialog-project-onboarding 的版本选择器,
-// 白底、描边、8px 圆角;高度 48px 取自设计稿
+// 白底、描边、8px 圆角;高度 40px 取自设计稿
 const formSelectStyle: JSX.CSSProperties = {
   width: "100%",
   "min-width": "0",
   "justify-content": "space-between",
-  height: "48px",
+  height: "40px",
   "border-radius": "8px",
   "font-size": "14px",
   "line-height": "22px",
   "font-weight": 400,
-  border: "1px solid #d9d9d9",
+  border: "1px solid rgba(0,0,0,0.15)",
   background: "#ffffff",
   color: "#191919",
   padding: "0 12px",
@@ -245,20 +250,6 @@ const Modal = (props: {
   </div>
 )
 
-const errorMessage = (error: unknown, fallback: string) => {
-  if (!error || typeof error !== "object") return fallback
-  const data = (error as { data?: { message?: unknown } }).data
-  const message =
-    (error as { message?: unknown }).message ?? (data && typeof data === "object" ? data.message : undefined)
-  return typeof message === "string" && message ? message : fallback
-}
-
-// 服务端 400 响应体中的稳定原因码(记忆接口的形状为 { message, reason })
-const errorReason = (error: unknown) => {
-  const data = (error as { data?: { reason?: unknown } } | undefined)?.data
-  return data && typeof data === "object" && typeof data.reason === "string" ? data.reason : undefined
-}
-
 // SDK 生成的字段类型比界面所需的更宽(数值字面量联合),此处收窄为界面模型
 const memoryRow = (row: unknown) => row as MemoryRow
 const memoryRows = (rows: unknown) => rows as MemoryRow[]
@@ -297,7 +288,9 @@ export const DialogMemory: Component = () => {
 
   const store = createMemoryDialog({
     directory: projectDir,
-    load: async (directory) => memoryRows((await client(directory).memory.list({ scope: "all" })).data),
+    // 请求失败或数据不是数组时抛出明确错误(不把 undefined 断言成数组、不伪装成空列表)
+    load: async (directory) =>
+      memoryRows(unwrapArray(await client(directory).memory.list({ scope: "all" }), t("memory.dialog.loadFailed"))),
     remove: async (directory, row) => {
       ensureSuccess(
         (await client(directory).memory.remove({ topic: row.topic, scope: row.scope })).data,
@@ -317,22 +310,18 @@ export const DialogMemory: Component = () => {
       const result = current
         ? await sdk.memory.update({ ...body, topic: current.topic, query_scope: current.scope, body_scope: form.scope })
         : await sdk.memory.create({ ...body, scope: form.scope })
-      // 保存失败:跨作用域迁移冲突时服务端返回原因码 topic-conflict,展示本地化的冲突提示;
+      // 保存失败:服务端携带稳定原因码时展示本地化提示(冲突/迁移失败/敏感内容/关联会话不存在),
       // 其余原因沿用服务端消息(服务端消息不含用户提交的原始内容)
       if (!result.data) {
-        throw new Error(
-          errorReason(result.error) === "topic-conflict"
-            ? t("memory.dialog.topicConflict")
-            : errorMessage(result.error, t("memory.dialog.saveFailed")),
-        )
+        const key = saveErrorKey(result.error)
+        throw new Error(key ? t(key) : errorText(result.error, t("memory.dialog.saveFailed")))
       }
       return memoryRow(result.data)
     },
-    // 关联对话候选:由 store 按 directory 缓存(目录切换后旧缓存失效、迟到响应丢弃)
-    loadSessions: async (directory) => {
-      const result = await client(directory).session.list({ directory, roots: true, limit: 100 })
-      return result.data ?? []
-    },
+    // 关联对话候选:由 store 按 directory 缓存(目录切换后旧缓存失效、迟到响应丢弃)。
+    // 请求失败抛出(由 store 恢复加载态并上报),只有真实成功返回空数组才算已加载
+    loadSessions: async (directory) =>
+      unwrapArray(await client(directory).session.list({ directory, roots: true, limit: 100 }), t("memory.dialog.loadSessionsFailed")),
     onError: (message) => showToast({ variant: "error", title: t("common.requestFailed"), description: message }),
   })
 
@@ -381,12 +370,18 @@ export const DialogMemory: Component = () => {
     }
   }
 
+  // 来源对话跳转:404 → 会话确实不存在;网络错误/其他服务端错误 → 按请求失败提示,不误报为"已删除"
   const jump = async (row: MemoryRow) => {
     const sessionID = row.source_session_id
     const directory = projectDir()
     if (!sessionID || !directory) return
-    const result = await client(directory).session.get({ sessionID, directory })
-    const session = result.data
+    let session: Session | undefined
+    try {
+      session = unwrapResource(await client(directory).session.get({ sessionID, directory }), t("common.requestFailed"))
+    } catch (error) {
+      showToast({ variant: "error", title: t("common.requestFailed"), description: errorText(error, t("common.requestFailed")) })
+      return
+    }
     if (!session) return setUi("notice", t("memory.dialog.sessionDeleted"))
     dialog.close()
     navigate(`${DESIGN_AGENTS.has(session.agent ?? "") ? "/make" : "/insight"}/${sessionID}`)
@@ -414,8 +409,14 @@ export const DialogMemory: Component = () => {
         const directory = projectDir()
         for (const row of store.store.rows) {
           if (!row.source_session_id || row.source_session_title || !directory) continue
-          const result = await client(directory).session.get({ sessionID: row.source_session_id, directory })
-          const title = result.data?.title
+          const sessionID = row.source_session_id
+          // 补齐标题是尽力而为:404(会话已删除)或请求失败都跳过这一条,不打断其余行的补齐
+          let title: string | undefined
+          try {
+            title = unwrapResource(await client(directory).session.get({ sessionID, directory }), t("common.requestFailed"))?.title
+          } catch {
+            title = undefined
+          }
           if (title) store.setSessionTitle(row, title)
         }
       },
@@ -917,12 +918,12 @@ export const DialogMemory: Component = () => {
                 width: "100%",
                 "min-width": "0",
                 "justify-content": "space-between",
-                height: "48px",
+                height: "40px",
                 "border-radius": "8px",
                 "font-size": "14px",
                 "line-height": "22px",
                 "font-weight": 400,
-                border: "1px solid #d9d9d9",
+                border: "1px solid rgba(0,0,0,0.15)",
                 background: "#ffffff",
                 color: "#191919",
                 padding: "0 12px",
@@ -944,7 +945,7 @@ export const DialogMemory: Component = () => {
                   resize: "vertical",
                   color: text,
                   background: "#ffffff",
-                  border: "1px solid #d9d9d9",
+                  border: "1px solid rgba(0,0,0,0.15)",
                   "border-radius": "8px",
                   padding: "12px",
                   "box-sizing": "border-box",
