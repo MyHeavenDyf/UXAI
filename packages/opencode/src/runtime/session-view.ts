@@ -39,6 +39,14 @@ function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {}
 }
 
+/** Log the first runtime-start failure once; repeated list calls stay quiet. */
+let listWarned = false
+function listWarnOnce(message: string) {
+  if (listWarned) return
+  listWarned = true
+  console.warn(`[runtime] session list skipped the DSH runtime: ${message}`)
+}
+
 /** Resolve the OctoAgent project id for one directory, falling back to the global project. */
 async function resolveProjectID(directory: string) {
   try {
@@ -185,7 +193,14 @@ export async function listRuntimeSessionInfos(
   const projectIDs = new Map<string, ProjectID>()
 
   for (const target of targets) {
-    const runtime = await getRuntime(target)
+    // A fresh install has no top-level `model`, so the DSH runtime cannot start
+    // until the composer sends one. Listing must still answer with the product's
+    // own sessions instead of failing the whole sidebar (HTTP 500).
+    const runtime = await getRuntime(target).catch((error: unknown) => {
+      listWarnOnce(String((error as { message?: string } | undefined)?.message ?? error))
+      return undefined
+    })
+    if (!runtime) continue
     const list = await runtime.control.listSessions()
     const items = (list.items as unknown[]).map((entry) => asRecord(entry) as DshListItem)
     const pending: Array<{ mapping: RuntimeSessionMapping; item: DshListItem; stale: boolean }> = []
@@ -565,11 +580,11 @@ export async function materializeRuntimeSessionAssets(octoSessionID: string, dir
 export async function promptRuntimeSession(
   octoSessionID: string,
   parts: readonly { type?: string; text?: string; filename?: string; url?: string; mime?: string }[],
-  options: { idempotencyKey?: string } = {},
+  options: { idempotencyKey?: string; route?: { provider: string; model: string } } = {},
 ) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
-  const runtime = await getRuntime(mapping.directory)
+  const runtime = await getRuntime(mapping.directory, options.route)
   const blocks = await toContentBlocksWithAttachments(parts, runtime.control)
   if (blocks.length === 0) throw new Error("a DSH prompt needs at least one text part")
   markRuntimeBusy(mapping.directory)
@@ -933,13 +948,22 @@ export async function selectRuntimeModel(
     if (payload.variant !== undefined) throw unsupportedRuntimeOperation("session.prompt(variant without model)")
     return undefined
   }
-  const runtime = await getRuntime(mapping.directory)
-  await runtime.control.sessionSelectModel({
-    sessionId: mapping.dshSessionID,
+  const runtime = await getRuntime(mapping.directory, {
     provider: payload.model.providerID,
     model: payload.model.modelID,
-    ...(payload.variant === undefined ? {} : { reasoningEffort: payload.variant }),
   })
+  try {
+    await runtime.control.sessionSelectModel({
+      sessionId: mapping.dshSessionID,
+      provider: payload.model.providerID,
+      model: payload.model.modelID,
+      ...(payload.variant === undefined ? {} : { reasoningEffort: payload.variant }),
+    })
+  } catch (error) {
+    // A session that does not exist yet is created lazily by the first prompt
+    // with the start-time route above; selecting on it is a no-op, not a failure.
+    if ((error as { code?: string } | undefined)?.code !== "session/not-found") throw error
+  }
   return true
 }
 

@@ -33,7 +33,10 @@ export async function runBackgroundEntry(input: EntryPromptInput): Promise<{ ses
     // The DSH session still starts with the profile's default agent preset, but
     // the model bridge injects the requested OctoAgent agent's prompt/persona
     // (D-080). Log the difference so an operator can see which persona ran.
-    await getRuntime(input.directory)
+    await getRuntime(
+      input.directory,
+      input.model === undefined ? undefined : { provider: input.model.providerID, model: input.model.modelID },
+    )
     const preferred = runtimeDefaultAgent(input.directory)
     if (preferred !== input.agent) {
       log.info("background entry injects the requested agent persona over the default preset", {
@@ -61,7 +64,9 @@ export async function runBackgroundEntry(input: EntryPromptInput): Promise<{ ses
   const finish = () => {
     if (input.permission !== undefined) Approvals.clearPolicy(created.id)
   }
-  const turn = promptRuntimeSession(created.id, input.parts)
+  const turn = promptRuntimeSession(created.id, input.parts, {
+    ...(input.model === undefined ? {} : { route: { provider: input.model.providerID, model: input.model.modelID } }),
+  })
   if (input.timeoutMs === undefined || input.timeoutMs <= 0) {
     try {
       await turn

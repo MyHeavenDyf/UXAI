@@ -1335,6 +1335,19 @@
 - 证据：`packages/octo-agent-presets/index.js`、`packages/octo-agent-tools/index.js`、`packages/opencode/src/runtime/{session-view,context,model-bridge}.ts`；`test/runtime/service.integration.test.ts`（preset 工具策略）。
 - 状态：已签收（2026-12-14）。
 
+### D-094 无默认模型时的启动引导：列表降级 + 首个 prompt 携带模型启动 runtime
+
+- 背景：干净安装/用户配置只有 provider、没有顶层 `model` 时，DSH runtime 无法启动；`GET /session` 因列表要启动 runtime 而返回 **500**（用户实测：`no model configured for the DeepSeek Harness runtime`），整个侧栏不可用。
+- 结论：
+  1. **列表降级**：`listRuntimeSessionInfos` 捕获 runtime 启动失败，warn 一次并跳过该目录 → 返回产品自身会话（`[]`/历史会话），不再 500；`/experimental/session` 同样恢复 200。
+  2. **按请求启动**：`getRuntime(directory, route?)` 接受 `{provider, model}`；`selectRuntimeModel`、两条 prompt 路由（Hono + Effect）与后台 entry 把请求里的 `model` 作为启动路由。首个 prompt 即可在无配置默认模型时启动 runtime。
+  3. `sessionSelectModel` 对尚不存在的会话（懒创建）返回 `session/not-found` 时视为 no-op（启动路由已生效），不再阻断 prompt。
+- 不做：不猜测/回退到"第一个 provider"（未认证时会得到更迷惑的 provider 错误）；用户需在 UI 选择模型。
+- 验证：
+  - 复现脚本（provider 无 `model`）：`GET /session` **200 `[]`**、`/experimental/session` **200 `[]`**、携带 `model` 的 prompt **200**（stub provider 返回 OK）。
+  - 新增 `test/runtime/model-bootstrap.test.ts`：列表降级 + 显式模型启动 runtime，**2 pass**；`test/runtime` 全量 **167 pass / 8 skip / 0 fail**（649 断言）。
+- 状态：已修复（2026-12-15）。
+
 ---
 
 ## 待决策

@@ -1317,11 +1317,15 @@ export const SessionRoutes = lazy(() =>
           if (ignored.length > 0) log.warn("runtime.unsupported_prompt_field", { sessionID, fields: ignored })
           await selectRuntimeModel(sessionID, body as never)
           const key = submitKeyFrom(c.req.header("x-opencode-idempotency-key"), (body as { messageID?: unknown }).messageID)
-          const message = await promptRuntimeSession(
-            sessionID,
-            body.parts as never,
-            key === undefined ? {} : { idempotencyKey: key },
-          ).catch((error: { code?: string }) => {
+          const picked = (body as { model?: { providerID?: string; modelID?: string } }).model
+          const route =
+            picked?.providerID === undefined || picked.modelID === undefined
+              ? undefined
+              : { provider: picked.providerID, model: picked.modelID }
+          const message = await promptRuntimeSession(sessionID, body.parts as never, {
+            ...(key === undefined ? {} : { idempotencyKey: key }),
+            ...(route === undefined ? {} : { route }),
+          }).catch((error: { code?: string }) => {
             if (error.code === "idempotency/conflict") return "conflict" as const
             throw error
           })

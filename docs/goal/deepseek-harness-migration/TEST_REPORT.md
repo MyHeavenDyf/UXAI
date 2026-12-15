@@ -12,8 +12,9 @@
 |---|---|---|
 | 根构建 | `bun turbo build --continue` | **9/9 successful** |
 | 类型检查 | `packages/{opencode,app,desktop}` 的 `bun typecheck` | 通过 |
-| Runtime 专项（真实 DSH） | `OCTO_DSH_BIN=… OCTO_TOOL_BRIDGE_TEST=1 bun test --timeout 300000 test/runtime` | **165 pass / 8 skip / 0 fail**（647 assert；4 个 tool-bridge 用例需 `OCTO_TOOL_BRIDGE_TEST=1`，否则 skip） |
+| Runtime 专项（真实 DSH） | `OCTO_DSH_BIN=… OCTO_TOOL_BRIDGE_TEST=1 bun test --timeout 300000 test/runtime` | **167 pass / 8 skip / 0 fail**（649 assert；4 个 tool-bridge 用例需 `OCTO_TOOL_BRIDGE_TEST=1`，否则 skip） |
 | 历史迁移（真实 DSH） | `bun test test/runtime/migration.integration.test.ts` | **4 pass / 0 fail**（34 assert） |
+| 无默认模型启动引导 | `bun test test/runtime/model-bootstrap.test.ts` | **2 pass / 0 fail**（列表降级 200；显式模型可启动 runtime） |
 | 分块回归 | `~/dsh-spikes/phase9g/run-chunks.sh`（私有 bun 1.3.13） | **43 块 / 3,549 用例 / 132 失败**（基线 3,441 / 138） |
 | Electron UI E2E | `OCTO_E2E_PACKAGED=1 node ~/dsh-spikes/e2e/e2e.mjs`（随包资源 + 真实 provider） | **12/12 PASS**（2026-12-15，`.app/Contents/Resources`；重复断言已加固为轮询 markdown 中出现次数=1，`/tmp/prefinal-e2e2.log`） |
 | 打包 | `CSC_IDENTITY_AUTO_DISCOVERY=false bun run package:dev -- --dir` | `.app` / `.zip` / `.dmg`，随包 DSH 可启动 |

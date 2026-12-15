@@ -255,7 +255,16 @@ export const OCTO_COMPACTION_POLICY = {
  * routed to the runtime of their own directory (P0-02), so two workspaces never
  * share skills, MCP servers, tool allowlists or a working directory.
  */
-export async function getRuntime(directory: string = process.cwd()): Promise<AgentRuntime> {
+export async function getRuntime(
+  directory: string = process.cwd(),
+  /**
+   * Model to start a fresh runtime with. A clean install has providers but no
+   * top-level `model`, and the first prompt carries the model chosen in the
+   * composer; using it here avoids the chicken-and-egg where the runtime cannot
+   * start before a session model is selected.
+   */
+  route?: { provider: string; model: string },
+): Promise<AgentRuntime> {
   const key = path.resolve(directory)
   if (!runtimeEnabled()) throw new Error("the DeepSeek Harness runtime is disabled (OPENCODE_RUNTIME=in-tree)")
   const existing = runtimes.get(key)
@@ -277,9 +286,10 @@ export async function getRuntime(directory: string = process.cwd()): Promise<Age
       // P0-01: env wins; otherwise the user's configured model is used so a
       // clean installation does not need runtime-specific env variables.
       const routed =
-        Flag.OPENCODE_RUNTIME_PROVIDER && Flag.OPENCODE_RUNTIME_MODEL
+        route ??
+        (Flag.OPENCODE_RUNTIME_PROVIDER && Flag.OPENCODE_RUNTIME_MODEL
           ? { provider: Flag.OPENCODE_RUNTIME_PROVIDER, model: Flag.OPENCODE_RUNTIME_MODEL }
-          : await resolveProviderModel(directory)
+          : await resolveProviderModel(directory))
       const provider = routed.provider
       const model = routed.model
 

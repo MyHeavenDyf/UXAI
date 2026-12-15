@@ -73,7 +73,7 @@
 |---|---|---|
 | 构建 | `bun turbo build --continue`（`~/dsh-spikes/phase9b/build/`） | **8/9**，唯一失败 `@opencode-ai/console-app#build`（R-34 / D-047） |
 | opencode 分块回归 | `~/dsh-spikes/phase9b/run-chunks.sh` + `resume.sh`（每目录独立进程；root 显式列出根级文件） | 41 个 junit：**3441 用例 / 138 失败**；基线 3383 / 142；**新增失败 0**、消失 4 |
-| 真实 DSH 集成 | `OCTO_DSH_BIN=… OCTO_TOOL_BRIDGE_TEST=1 … test test/runtime` | **165 pass / 8 skip / 0 fail**（647 断言） |
+| 真实 DSH 集成 | `OCTO_DSH_BIN=… OCTO_TOOL_BRIDGE_TEST=1 … test test/runtime` | **167 pass / 8 skip / 0 fail**（649 断言） |
 | 其他包 | `~/dsh-spikes/phase9b/other.sh` | core 207/2、core-studio 42/0、ui 32/0、app 328/0、app-voice 14/0、app-studio 315/0、desktop 212/0（与基线一致） |
 | 性能 | `~/dsh-spikes/phase9b/perf.sh`（5 次冷启动，空闲机器复测） | 冷启动中位数 **5759 ms**（基线 5531）；ready RSS 494 MB（基线 468）；操作后 1083 MB（基线中位 939 / 最大 1209）→ 无显著退化，记为观察项 |
 | typecheck | 各包 `bun typecheck` | 通过 |
@@ -130,7 +130,7 @@ submit 控制面判定 + 会话级串行锁、长程任务启动自恢复 + 真�
 | 项目 | 结果 | 证据 |
 |---|---|---|
 | 根构建 | **9/9 successful** | `bun turbo build --continue`（tasks 9/9，含 desktop） |
-| Runtime 专项 | **165 pass / 8 skip / 0 fail**（647 断言） | `test/runtime`（含双 Workspace、CRUD、工具策略与工具面集成） |
+| Runtime 专项 | **167 pass / 8 skip / 0 fail**（649 断言） | `test/runtime`（含双 Workspace、CRUD、工具策略与工具面集成） |
 | Desktop runtime env | 8 pass | `packages/desktop/src/main/runtime-env.test.ts`（含随包 plugin root、无 provider/model 仍启用） |
 | 类型检查 | opencode / app / desktop 全通过 | `bun typecheck`（tsgo） |
 | 8h soak（当前运行时代码） | **77,790 turn / 0 失败 / 518 重启**；`ps` 峰 1.30 GB（DSH）/1.12 GB（host）；按 footprint 判据 R-56 **降级（中）**（host +13.4% 通过；DSH 重启峰值 1.31× 不通过） | `SOAK {"minutes":480,"turns":77790,"failures":0,"restarts":518,"peakRssKb":1448168}`；`soak-acceptance.mjs` → DOWNGRADE |
@@ -141,6 +141,7 @@ submit 控制面判定 + 会话级串行锁、长程任务启动自恢复 + 真�
 | 打包 .app 直接启动（DMG 复制） | **通过（2026-12-15）**：从 `.dmg` 复制出 `.app` 后直接启动，窗口渲染 Octo Agent 主界面（侧栏/模型选择/引导对话框，截图 `/tmp/packaged-app-shot.png`），侧车日志 `dsh runtime { enabled: true }`；非核心的 `record/logger` 上报请求因未配置上报端点在隔离环境返回 500（环境性，不影响会话/UI） | `dist/octo-desktop-mac-x64.dmg`、`/tmp/packaged-app-shot.png` |
 | 随包 runtime 控制面（可复现） | **通过**：`node scripts/verify-packaged-runtime.mjs` → `PACKAGED_RUNTIME {node:"24.19.0",dsh:"0.2.2-rc.5",usesPackagedNode:true,healthOk:true,sessionItems:0,rejectsMissingToken:true,licenseAssets:6,ok:true}` | `packages/desktop/scripts/verify-packaged-runtime.mjs`、`PACKAGED_RUNTIME` 输出 |
 | 第三方许可 | **通过**：599 包清单（508 MIT / 54 Apache-2.0 / 16 BSD-3 / 11 ISC / 3 MPL-2.0 / 1 LGPL 等）；Node/DSH/LGPL/GPL/MPL 文本随包；LGPL 动态库可替换并给出源码地址；建议对外分发法务复核（R-59） | `THIRD_PARTY_NOTICES.md`、`THIRD_PARTY_PACKAGES.md`、`Resources/licenses/` |
+| 干净安装（无默认 model） | **通过（2026-12-15）**：provider 已配置但无顶层 `model` 时，`GET /session` 与 `/experimental/session` 返回 **200 `[]`**（此前 500）；携带 `model` 的首个 prompt 以该模型启动 runtime（stub 返回 OK）；回归测试 `model-bootstrap.test.ts` 2 pass | D-094、`test/runtime/model-bootstrap.test.ts` |
 | 凭据与数据治理 | **通过**：分支 diff 无 `sk-*` / AKIA / 私钥；无 `.env` 入库（仅 `.env.example` 示例域名）；provider 凭据只经环境变量，未写入 DB/日志（fetch-debug 对 key/token/secret/password/auth 脱敏） | `git diff origin/dev...HEAD` 扫描、`packages/opencode/src/provider/provider.ts:145-170` |
 | 分块回归（私有 bun，HEAD `c77535198`） | **43 块 / 3,549 用例 / 132 失败；无可归因于本分支的回归** | `~/dsh-spikes/phase9g`：runtime 181/0、server 257/12（基线 12）、schedule 30/0、root 21/0；agent 块 JUnit 偶发 SIGILL，复跑 63/2 = 基线；config/studio 单跑 3/3，session 新增 5 条在未改动的 `prompt.test.ts` 且停 soak 后 4 条通过；真实修复 control-plane/format/mcp/tool |
 

@@ -94,6 +94,10 @@
 
 | R-58 | **electron-builder 的 DMG 步骤在本机失败**：`package:dev` 产出 zip 后，`dmg-builder@1.2.0` 的 dmgbuild 进程以 `ERR_ELECTRON_BUILDER_CANNOT_EXECUTE` 退出（macOS 26.6.2 x64，提示 python3.14 helper 无法执行） | 中 | 无法用标准命令产出 DMG；CI 环境可能同样失败 | 已用 `hdiutil create` 从 `.app` 生成 DMG 并挂载验证；发布脚本在 macOS 26 上改为优先 zip + hdiutil；升级 dmg-builder 或固定 macOS 版本后复审 | 发布/桌面 | 开放（2026-12-14） |
 
+### 用户实测回归（2026-12-15）
+
+| R-61 | ~~干净安装无默认 model 时 `/session` 500~~ | 中 | — | — | 产品接入 | **已关闭（D-094，2026-12-15）**：列表降级为 200 + 首个 prompt 以选中模型启动 runtime；新增 `model-bootstrap.test.ts`（2 pass） |
+
 ### 阶段 9 复评新增
 
 | R-59 | **随包 LGPL/MPL 组件的许可履行**：`@img/sharp-libvips-darwin-x64`（LGPL-3.0-or-later，动态库）、`libreoffice-kit`（MPL-2.0）随包分发 | 低 | 对外分发时被要求提供源码/许可文本 | 已随包提供 LGPL/GPL/MPL/Node/DSH 文本与 599 包清单；LGPL 为可替换动态库并给出源码地址；建议对外分发前法务复核 | 法务/发布 | 已缓解（2026-12-15） |
