@@ -68,7 +68,7 @@ export const InstanceRoutes = (upgrade: UpgradeWebSocket, opts?: CorsOptions): H
       return null
     },
     allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
-    allowHeaders: ["Content-Type", "Authorization", "x-opencode-directory", "Accept", "Origin"],
+    allowHeaders: ["Content-Type", "Authorization", "x-opencode-directory", "x-octo-trace-id", "Accept", "Origin"],
     exposeHeaders: ["Content-Length", "X-Request-Id"],
     maxAge: 600,
     credentials: true,

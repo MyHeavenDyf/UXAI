@@ -3,6 +3,7 @@ import { pathToFileURL } from "url"
 import z from "zod"
 import { Effect, Layer, Context, Schema } from "effect"
 import { zod } from "@/util/effect-zod"
+import { elapsedMs, PerfPrefix, perfInfo } from "@/util/perf"
 import { withStatics } from "@/util/schema"
 import { NamedError } from "@opencode-ai/core/util/error"
 import type { Agent } from "@/agent/agent"
@@ -67,6 +68,7 @@ type State = {
   skills: Record<string, Info>
   skillDirMap: Record<string, string> // skillName -> skillDir
   dirs: Set<string>
+  duplicates: { name: string; existing: string; duplicate: string }[]
 }
 
 type DiscoveryState = {
@@ -117,7 +119,13 @@ const add = Effect.fnUntraced(function* (state: State, match: string, bus: Bus.I
   state.dirs.add(path.dirname(match))
   // matches 已按来源优先级排序且顺序加载,首个注册的同名 skill 即高优先级来源,后到的跳过
   if (state.skills[parsed.data.name]) {
-    log.warn("duplicate skill name, keeping higher priority entry", {
+    // 逐条 warn 会刷屏(本次日志 17 条),统一收集后由 loadSkills 输出一条汇总。
+    state.duplicates.push({
+      name: parsed.data.name,
+      existing: state.skills[parsed.data.name].location,
+      duplicate: match,
+    })
+    log.debug("duplicate skill name, keeping higher priority entry", {
       name: parsed.data.name,
       existing: state.skills[parsed.data.name].location,
       duplicate: match,
@@ -322,6 +330,12 @@ const loadSkills = Effect.fnUntraced(function* (state: State, discovered: Discov
   })
 
   log.info("init", { count: Object.keys(state.skills).length })
+  if (state.duplicates.length > 0) {
+    log.warn("duplicate skill names, keeping higher priority entries", {
+      count: state.duplicates.length,
+      names: state.duplicates.map((item) => item.name).join(","),
+    })
+  }
 })
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Skill") {}
@@ -337,17 +351,45 @@ export const layer = Layer.effect(
     const rg = yield* Ripgrep.Service
     const discovered = yield* InstanceState.make(
       Effect.fn("Skill.discovery")(function* (ctx) {
+        const startedAt = performance.now()
         if (StudioSkillPolicy.disabled(ctx.directory, global.octoConfig)) {
+          perfInfo(PerfPrefix.skill, "discover.complete", {
+            directory: ctx.directory,
+            durationMs: elapsedMs(startedAt),
+            matches: 0,
+            disabled: true,
+          })
           return { matches: [], dirs: [], typeMap: {}, agentConfig: {} } satisfies DiscoveryState
         }
-        return yield* discoverSkills(config, discovery, fsys, global, ctx.directory, ctx.worktree)
+        const result = yield* discoverSkills(config, discovery, fsys, global, ctx.directory, ctx.worktree)
+        perfInfo(PerfPrefix.skill, "discover.complete", {
+          directory: ctx.directory,
+          durationMs: elapsedMs(startedAt),
+          matches: result.matches.length,
+          dirs: result.dirs.length,
+        })
+        return result
       }),
     ).pipe(Effect.orDie)
     const state = yield* InstanceState.make(
       Effect.fn("Skill.state")(function* (ctx) {
-        const s: State = { skills: {}, skillDirMap: {}, dirs: new Set() }
-        if (StudioSkillPolicy.disabled(ctx.directory, global.octoConfig)) return s
+        const startedAt = performance.now()
+        const s: State = { skills: {}, skillDirMap: {}, dirs: new Set(), duplicates: [] }
+        if (StudioSkillPolicy.disabled(ctx.directory, global.octoConfig)) {
+          perfInfo(PerfPrefix.skill, "load.complete", {
+            directory: ctx.directory,
+            durationMs: elapsedMs(startedAt),
+            count: 0,
+            disabled: true,
+          })
+          return s
+        }
         yield* loadSkills(s, yield* InstanceState.get(discovered), bus)
+        perfInfo(PerfPrefix.skill, "load.complete", {
+          directory: ctx.directory,
+          durationMs: elapsedMs(startedAt),
+          count: Object.keys(s.skills).length,
+        })
         return s
       }),
     ).pipe(Effect.orDie)
@@ -411,11 +453,13 @@ export const layer = Layer.effect(
     })
 
     const refresh = Effect.fn("Skill.refresh")(function* () {
+      const startedAt = performance.now()
       // skill_config.json / skill 目录是全局配置,所有 directory 的实例共享。
       // 用 invalidateAll 清掉所有 directory 的缓存,避免单 directory invalidate
       // 让其它 directory 的实例仍读到旧 skill 列表(详见 opencode_modify 记录)。
       yield* InstanceState.invalidateAll(discovered)
       yield* InstanceState.invalidateAll(state)
+      perfInfo(PerfPrefix.skill, "refresh.complete", { durationMs: elapsedMs(startedAt) })
     })
 
     return Service.of({ get, getMany, all, files, dirs, available, refresh })

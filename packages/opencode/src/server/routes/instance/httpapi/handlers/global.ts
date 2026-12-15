@@ -1,5 +1,5 @@
 import { Config } from "@/config/config"
-import { GlobalBus, type GlobalEvent as GlobalBusEvent } from "@/bus/global"
+import { GlobalBus, GLOBAL_REPLAY_SCOPE, type GlobalEvent as GlobalBusEvent } from "@/bus/global"
 import { emitPendingAsks } from "@/permission/pending-registry"
 import { emitPendingAsks as emitPendingQuestionAsks } from "@/question/pending-registry"
 import { EffectBridge } from "@/effect/bridge"
@@ -16,16 +16,35 @@ import * as Sse from "effect/unstable/encoding/Sse"
 import { RootHttpApi } from "../api"
 import { GlobalUpgradeInput } from "../groups/global"
 import { getUpdateReadiness } from "@/update/readiness"
+import * as EventReplay from "@/server/event-replay"
 
 const log = Log.create({ service: "server" })
 
-function eventData(data: unknown): Sse.Event {
+function liveData(data: unknown): Sse.Event {
+  const encoded = JSON.stringify(data)
   return {
     _tag: "Event",
     event: "message",
-    id: undefined,
-    data: JSON.stringify(data),
+    // 只读事件自带 id，不再在这里 record()：记录发生在事件产生路径，
+    // 否则离线期间的事件进不了缓冲，resumed 判定不成立。
+    id: EventReplay.idOf(encoded),
+    data: encoded,
   }
+}
+
+/** 回放事件已在缓冲中，绝不能再次 record()，否则缓冲出现重复 ID，下次重连会从更早位置回放。 */
+function replayData(entry: EventReplay.ReplayEntry): Sse.Event {
+  return { _tag: "Event", event: "message", id: entry.id, data: entry.data }
+}
+
+/** server.connected 每次连接都新生成，不写缓冲也不下发 id。 */
+function connectedData(data: unknown): Sse.Event {
+  return { _tag: "Event", event: "message", id: undefined, data: JSON.stringify(data) }
+}
+
+function eventIdOf(event: GlobalBusEvent) {
+  const id = (event as { payload?: { id?: unknown } }).payload?.id
+  return typeof id === "string" ? id : undefined
 }
 
 function parseBody(body: string) {
@@ -36,34 +55,62 @@ function parseBody(body: string) {
   }
 }
 
-function eventResponse() {
-  log.info("global event connected")
-  const events = Stream.callback<GlobalBusEvent>((queue) => {
-    const handler = (event: GlobalBusEvent) => Queue.offerUnsafe(queue, event)
-    return Effect.acquireRelease(
-      Effect.sync(() => {
-        GlobalBus.on("event", handler)
-        // 重播 pending 权限询问(与 Hono 后端 global.ts 同语义):断连期间
-        // 丢失 permission.asked 的客户端靠重连时的重播恢复,否则服务端无限等待
-        emitPendingAsks()
-        // question 同款重播(子代理 question 挂起的 task 子会话同样会永久卡死)
-        emitPendingQuestionAsks()
-      }),
-      () => Effect.sync(() => GlobalBus.off("event", handler)),
-    )
-  })
+function eventResponse(lastEventId?: string) {
   const heartbeat = Stream.tick("10 seconds").pipe(
     Stream.drop(1),
     Stream.map(() => ({ payload: { id: Bus.createID(), type: "server.heartbeat", properties: {} } })),
   )
 
   return HttpServerResponse.stream(
-    Stream.make({ payload: { id: Bus.createID(), type: "server.connected", properties: {} } }).pipe(
-      Stream.concat(events.pipe(Stream.merge(heartbeat, { haltStrategy: "left" }))),
-      Stream.map(eventData),
-      Stream.pipeThroughChannel(Sse.encode()),
-      Stream.encodeText,
-      Stream.ensuring(Effect.sync(() => log.info("global event disconnected"))),
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const queue = yield* Queue.unbounded<GlobalBusEvent>()
+        const handler = (event: GlobalBusEvent) => Queue.offerUnsafe(queue, event)
+        // 先建立实时订阅，再确定回放边界：快照与订阅之间的事件否则两边都收不到。
+        GlobalBus.on("event", handler)
+        // 重播 pending 权限询问(与 Hono 后端 global.ts 同语义):断连期间
+        // 丢失 permission.asked 的客户端靠重连时的重播恢复,否则服务端无限等待
+        emitPendingAsks()
+        // question 同款重播(子代理 question 挂起的 task 子会话同样会永久卡死)
+        emitPendingQuestionAsks()
+        const replay = EventReplay.since(GLOBAL_REPLAY_SCOPE, lastEventId)
+        const resumed = EventReplay.has(GLOBAL_REPLAY_SCOPE, lastEventId)
+        const replayed = new Set(replay.map((entry) => entry.id))
+        log.info("global event connected", { resumed, replayed: replay.length })
+
+        return Stream.make({
+          payload: {
+            id: Bus.createID(),
+            type: "server.connected",
+            // resumed=true 表示服务端可增量续传，客户端无需全量 bootstrap。
+            properties: { resumed, replayed: replay.length },
+          },
+        }).pipe(
+          // server.connected 不带 id 也不写缓冲：它每次连接都新生成，
+          // 写入缓冲只会让客户端游标指向一个无人续传的 id，下次重连 has() 恒为 false。
+          Stream.map(connectedData),
+          Stream.concat(Stream.fromIterable(replay).pipe(Stream.map(replayData))),
+          Stream.concat(
+            Stream.fromQueue(queue).pipe(
+              // 订阅之后、快照之前产生的事件可能同时落在回放快照里，按 id 去重。
+              Stream.filter((event) => {
+                const id = eventIdOf(event)
+                return id === undefined || !replayed.has(id)
+              }),
+              Stream.merge(heartbeat, { haltStrategy: "left" }),
+              Stream.map(liveData),
+            ),
+          ),
+          Stream.pipeThroughChannel(Sse.encode()),
+          Stream.encodeText,
+          Stream.ensuring(
+            Effect.sync(() => {
+              GlobalBus.off("event", handler)
+              log.info("global event disconnected")
+            }),
+          ),
+        )
+      }),
     ),
     {
       contentType: "text/event-stream",
@@ -87,7 +134,9 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
     })
 
     const event = Effect.fn("GlobalHttpApi.event")(function* () {
-      return eventResponse()
+      const request = yield* HttpServerRequest.HttpServerRequest
+      const lastEventId = request.headers["last-event-id"]
+      return eventResponse(typeof lastEventId === "string" ? lastEventId : undefined)
     })
 
     const configGet = Effect.fn("GlobalHttpApi.configGet")(function* () {

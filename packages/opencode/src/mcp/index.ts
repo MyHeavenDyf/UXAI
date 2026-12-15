@@ -29,6 +29,7 @@ import open from "open"
 import { Effect, Exit, Layer, Option, Context, Schema, Stream, Cause } from "effect"
 import { EffectBridge } from "@/effect/bridge"
 import { InstanceState } from "@/effect/instance-state"
+import { elapsedMs, PerfPrefix, perfInfo } from "@/util/perf"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { zod as effectZod } from "@/util/effect-zod"
@@ -824,13 +825,36 @@ export const layer = Layer.effect(
       const config = cfg.mcp ?? {}
       const defaultTimeout = cfg.experimental?.mcp_timeout
 
-      // Wait for connecting servers (up to 5s) on first access
+      // Wait for connecting servers on first access. 默认 5s，可用
+      // OPENCODE_MCP_TOOLS_WAIT_MS 调整；wait 过程独立打点，避免与 MCP 启动耗时混淆。
+      const configuredWait = Number(process.env.OPENCODE_MCP_TOOLS_WAIT_MS)
+      const maxWaitMs = Number.isFinite(configuredWait) && configuredWait >= 0 ? configuredWait : 5000
+      const connecting = () =>
+        Object.entries(s.status)
+          .filter(([, value]) => value.status === "connecting")
+          .map(([name]) => name)
+      const waitStartedAt = performance.now()
+      const initialConnecting = connecting()
+      if (initialConnecting.length > 0) {
+        perfInfo(PerfPrefix.mcp, "tools.wait.start", {
+          connecting: initialConnecting,
+          maxWaitMs,
+        })
+      }
       let waitAttempts = 0
-      const maxAttempts = 50 // 50 * 100ms = 5s
-      while (Object.values(s.status).some((v) => v.status === "connecting") && waitAttempts < maxAttempts) {
+      const maxAttempts = Math.ceil(maxWaitMs / 100)
+      while (connecting().length > 0 && waitAttempts < maxAttempts) {
         yield* Effect.sleep(100)
         s = yield* InstanceState.get(state)
         waitAttempts++
+      }
+      if (initialConnecting.length > 0) {
+        perfInfo(PerfPrefix.mcp, "tools.wait.complete", {
+          connecting: connecting(),
+          waitAttempts,
+          durationMs: elapsedMs(waitStartedAt),
+          maxWaitMs,
+        })
       }
 
       // 方案 D2: agent 启动前对 remote client 做 ping 健康检查
@@ -974,6 +998,13 @@ export const layer = Layer.effect(
       return yield* Effect.tryPromise({
         try: () => fn(client),
         catch: (e: any) => {
+          // -32601 (Method not found) 是 server 未实现该能力,不是故障;本次日志在发消息
+          // 关键路径上产生 3 条 ERROR,降级为 DEBUG,避免污染错误统计与写盘。
+          const message = typeof e?.message === "string" ? e.message : ""
+          if (message.includes("-32601") || message.includes("Method not found")) {
+            log.debug(`unsupported ${label}`, { clientName, ...meta, error: message })
+            return e
+          }
           log.error(`failed to ${label}`, { clientName, ...meta, error: e?.message })
           return e
         },

@@ -462,7 +462,7 @@ export class BusyError extends Error {
 export type NotFound = InstanceType<typeof NotFoundError>
 
 export interface Interface {
-  readonly list: (input?: ListInput) => Effect.Effect<Info[]>
+  readonly list: (input?: ListInput, trace?: { traceId?: string }) => Effect.Effect<Info[]>
   readonly create: (input?: {
     parentID?: SessionID
     title?: string
@@ -487,7 +487,10 @@ export interface Interface {
   readonly clearRevert: (sessionID: SessionID) => Effect.Effect<void>
   readonly setSummary: (input: { sessionID: SessionID; summary: Info["summary"] }) => Effect.Effect<void>
   readonly diff: (sessionID: SessionID) => Effect.Effect<Snapshot.FileDiff[]>
-  readonly messages: (input: { sessionID: SessionID; limit?: number }) => Effect.Effect<MessageV2.WithParts[]>
+  readonly messages: (
+    input: { sessionID: SessionID; limit?: number },
+    trace?: { traceId?: string },
+  ) => Effect.Effect<MessageV2.WithParts[]>
   readonly children: (parentID: SessionID) => Effect.Effect<Info[]>
   readonly remove: (sessionID: SessionID) => Effect.Effect<void, NotFound>
   readonly updateMessage: <T extends MessageV2.Info>(msg: T) => Effect.Effect<T>
@@ -608,9 +611,9 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
       return info
     })
 
-    const list = Effect.fn("Session.list")(function* (input?: ListInput) {
+    const list = Effect.fn("Session.list")(function* (input?: ListInput, trace?: { traceId?: string }) {
       const ctx = yield* InstanceState.context
-      return Array.from(CategoryQuery.listByProjectWithCategory({ projectID: ctx.project.id, ...input }))
+      return Array.from(CategoryQuery.listByProjectWithCategory({ projectID: ctx.project.id, ...input }, trace))
     })
 
     const children = Effect.fn("Session.children")(function* (parentID: SessionID) {
@@ -855,9 +858,12 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
         .pipe(Effect.orElseSucceed((): Snapshot.FileDiff[] => []))
     })
 
-    const messages = Effect.fn("Session.messages")(function* (input: { sessionID: SessionID; limit?: number }) {
+    const messages = Effect.fn("Session.messages")(function* (
+      input: { sessionID: SessionID; limit?: number },
+      trace?: { traceId?: string },
+    ) {
       if (input.limit) {
-        return MessageV2.page({ sessionID: input.sessionID, limit: input.limit }).items
+        return MessageV2.page({ sessionID: input.sessionID, limit: input.limit, traceId: trace?.traceId }).items
       }
       return Array.from(MessageV2.stream(input.sessionID)).reverse()
     })
