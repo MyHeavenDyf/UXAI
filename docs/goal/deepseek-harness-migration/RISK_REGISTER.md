@@ -99,9 +99,11 @@
 
 | R-61 | ~~干净安装无默认 model 时 `/session` 500~~ | 中 | — | — | 产品接入 | **已关闭（D-094，2026-12-15）**：列表降级为 200 + 首个 prompt 以选中模型启动 runtime；新增 `model-bootstrap.test.ts`（2 pass） |
 
+| R-64 | **同 Workspace 双 Provider 并发首轮**：新建 Session B 在首轮前无法 select model（SDK 惰性创建），同 Workspace 已有活跃 Session A 时不会重启 runtime，B 的首轮可能使用 A/启动 provider | 中 | 两个 provider 的会话同时运行第 1 轮时请求落到错误 provider | 已注册全部已配置 provider + 现有会话可 `sessionSelectModel`；后续：按 provider 多 runtime 路由，或等待 DSH 创建时 model/preset | 底座集成 | 开放（2026-12-15，部分缓解 D-100） |
+
 ### 第七轮评审（2026-12-15）
 
-| R-62 | ~~Pending Receipt 只能 at-most-once、无法对账~~ | 中低 | — | — | 底座集成 | **已缓解（D-098）**：enqueue 后记录 messageId；pending 按 DSH 事件判定 queued/retry/unknown；单测 6 pass。UI 恢复入口为后续项 |
+| R-62 | ~~Pending Receipt 只能 at-most-once、无法对账~~ | 中低 | — | — | 底座集成 | **已缓解（D-098 + 第八轮 P1-A/B）**：status 感知的 TTL（pending 永不清理）、全量分页对账（300k 事件测试）、queued/retry/unknown；单测 8 pass。UI 恢复入口为后续项 |
 | R-63 | **高风险步骤的验证证据仍可由调用方自报**（command/exitCode/detail 非受信任执行器生成） | 中低 | 发布/删除/外部提交等高风险步骤被"假成功" | D-099 设计：受信任执行器生成 evidenceId 并绑定 step/fence；高风险步骤强制 evidenceId；manual 需人工签收 | 产品/安全 | 开放（设计已记录） |
 
 ### 阶段 9 复评新增

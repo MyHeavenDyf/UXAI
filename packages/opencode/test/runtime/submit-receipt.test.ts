@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { SubmitReceiptStore, decideReceiptReconciliation } from "../../src/runtime/submit-receipt"
+import { SubmitReceiptStore, decideReceiptReconciliation, findUserMessage } from "../../src/runtime/submit-receipt"
 import { resetDatabase } from "../fixture/db"
 
 describe("durable submit receipts (fifth review P1-07)", () => {
@@ -49,6 +49,36 @@ describe("durable submit receipts (fifth review P1-07)", () => {
     expect(decideReceiptReconciliation({ receipt: { pending: true, messageId: "msg_missing" }, events, sessionActive: false })).toBe("retry")
     expect(decideReceiptReconciliation({ receipt: { pending: true, messageId: "msg_missing" }, events, sessionActive: true })).toBe("unknown")
     expect(decideReceiptReconciliation({ receipt: { pending: true }, events, sessionActive: false })).toBe("unknown")
+  })
+
+  test("a queued placeholder is never pruned (eighth review P1-A)", async () => {
+    SubmitReceiptStore.begin("ses_1", "req_1", "hash-a")
+    SubmitReceiptStore.markQueued("ses_1", "req_1", "hash-a", "msg_1")
+    await Bun.sleep(5)
+    SubmitReceiptStore.prune(0)
+    expect(SubmitReceiptStore.get("ses_1", "req_1")).toEqual({
+      hash: "hash-a",
+      receipt: { pending: true, messageId: "msg_1" },
+    })
+    SubmitReceiptStore.commit("ses_1", "req_1", "hash-a", { messageId: "msg_1" })
+    await Bun.sleep(5)
+    SubmitReceiptStore.prune(0)
+    expect(SubmitReceiptStore.get("ses_1", "req_1")).toBeUndefined()
+  })
+
+  test("reconciliation pages the whole log (eighth review P1-B)", async () => {
+    const total = 300_000
+    const pageSize = 5000
+    const events = Array.from({ length: total }, (_, index) => ({ type: "assistant/message", seq: index, data: {} }))
+    events[250_000] = { type: "user/message", seq: 250_000, data: { id: "msg_late" } }
+    const read = async (from: number, limit: number) => events.slice(from, from + limit)
+    expect(await findUserMessage(read, "msg_late", { pageSize })).toBe("found")
+    expect(await findUserMessage(read, "msg_missing", { pageSize })).toBe("missing")
+    const failing = async (from: number, limit: number) => {
+      if (from >= 15_000) throw new Error("boom")
+      return events.slice(from, from + limit)
+    }
+    expect(await findUserMessage(failing, "msg_missing", { pageSize })).toBe("incomplete")
   })
 
   test("expired receipts are pruned", async () => {

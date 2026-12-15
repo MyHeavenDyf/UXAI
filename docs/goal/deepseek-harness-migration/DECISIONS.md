@@ -1384,8 +1384,12 @@
      - 其余（无 messageId / 会话活跃 / 事件读取失败）→ 保持 pending，返回 `idempotency/pending`，绝不猜测。
   3. 决策逻辑抽成纯函数 `decideReceiptReconciliation`，便于单测与后续 UI 恢复入口复用。
 - 验证：`test/runtime/submit-receipt.test.ts` **6 pass / 15 断言**（queued/retry/unknown、markQueued、prune 策略）。
+- 第八轮整改（P1-A/P1-B）：
+  - TTL 清理不再用 JSON 字符串比较状态；`prune` 解析 `pending`，**任何 pending（含带 messageId 的）都不清理**，无法解析也 fail-closed。
+  - 对账改为**分页读取整段事件日志**（5,000/页，读到不足一页为止；示例 300,000 事件），读取不完整/超限返回 `unknown`，只有证明缺失且无 active agent 才 retry。
+  - 回归：`begin → markQueued → prune(0)` 仍在；300k 事件中第 250k 条的消息可被找到、缺失判 missing、读取异常判 incomplete。
 - 残余：UI 尚未展示 pending 的"对账中/需人工"状态；D-098 只保证后端语义正确。
-- 状态：已实现（2026-12-15）。
+- 状态：已实现并完成第八轮整改（2026-12-15）。
 
 ### D-099 Verification 可信证据（第七轮工作包 C，设计）
 
@@ -1396,6 +1400,14 @@
   3. manual/external 验证要求明确的签收人（产品用户 id），不得由模型自报。
 - 验收：高风险步骤无法仅凭 `detail` 通过；伪造/过期 evidence 被拒绝。
 - 状态：待实现（2026-12-15 记录，第七轮工作包 C）。
+
+### D-100 第八轮 P1-C：一个 Workspace 注册全部已配置 Provider
+
+- 背景：Runtime 启动时 `OCTO_MODEL_BRIDGE_PROVIDERS` 只传启动用的一个 provider；Session B 切换到另一个已配置 provider 时，Model Bridge 没有对应 adapter。
+- 结论：启动 runtime 时把该 Workspace **全部已配置 provider** 一并注册（同步），请求仍按 `provider + model + sessionId` 路由；已有会话可通过 `sessionSelectModel` 切到任意已配置 provider，无需重启 Workspace runtime。
+- 残余：**新建**会话在首轮前无法 select（SDK 惰性创建），若同 Workspace 已有活跃 agent，重启会被跳过，首轮仍可能使用 runtime 启动 provider；记 R-64，待 DSH 支持创建时 preset/model 或按 provider 多 runtime 路由。
+- 验证：`configuredProviderIds` 注入全部 provider；现有 `answerModel=model-b` 路由测试；并发双 Provider 首轮场景仍未覆盖（R-64）。
+- 状态：部分实现（2026-12-15，P1-C 主路径）。
 
 ---
 

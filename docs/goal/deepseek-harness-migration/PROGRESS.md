@@ -20,7 +20,7 @@
 | 6 Skill、MCP、插件与安全 | **已完成** | 审批持久（D-038）、Skill 根映射（D-039）、MCP+OAuth（D-040）、插件映射（D-041）、沙箱与安全评审（D-042） |
 | 7 多 Agent 与长程任务 | **已完成（stub + 真实 provider 均已验证）** | D-043（agent preset 委派 + 能力面）、D-044（跨进程 task registry + plan/checkpoint/milestone/验收/恢复/并行/验证/修复）、D-048（plan 工具接入 DSH，模型驱动执行）；**剩余**：端到端模型委派验证（R-44） |
 | 8 产品层全面接入 | **已完成** | runtime 开关 + 双后端 HTTP/SSE（D-034）；DSH 会话接入 session 列表/消息视图（D-045/D-089）；UI E2E 12/12；Studio 保持 in-tree（用户决定） |
-| 9 测试、性能与发布验收 | **已完成** | 见 `PHASE9_REPORT.md` §13 与 `FINAL_ACCEPTANCE.md`：`test/runtime` **165 pass / 8 skip / 0 fail**、分块回归 3,549/132（基线 3,441/138）、UI E2E **12/12**、根构建 **9/9**、unsigned `.app/.zip/.dmg` 可启动随包 DSH；8h soak 运行中（R-56），无 Windows/ARM64/签名（用户范围） |
+| 9 测试、性能与发布验收 | **已完成** | 见 `PHASE9_REPORT.md` §13 与 `FINAL_ACCEPTANCE.md`：`test/runtime` **172 pass / 8 skip / 0 fail**、分块回归 3,549/132（基线 3,441/138）、UI E2E **12/12**、根构建 **9/9**、unsigned `.app/.zip/.dmg` 可启动随包 DSH；8h soak 运行中（R-56），无 Windows/ARM64/签名（用户范围） |
 
 ## 本阶段子任务（阶段 6）
 

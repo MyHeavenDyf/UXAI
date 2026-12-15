@@ -127,18 +127,18 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
       let state = streams.get(event.sessionId)
       if (!state || state.attemptID !== attemptID) {
         if (state) {
-          removeProvisional(mapping.directory, event.sessionId, state.messageID)
+          removeProvisional(mapping.directory, mapping.octoSessionID, state.messageID)
           streams.delete(event.sessionId)
         }
         const messageID = `msg_stream_${attemptID || `${event.sessionId}_${time}`}`
         state = { messageID, attemptID, parts: new Map(), deltas: 0 }
-        streams.set(event.sessionId, state)
+        streams.set(mapping.octoSessionID, state)
         publish(mapping.directory, [
           [
             MessageV2.Event.Updated,
             {
-              sessionID: event.sessionId,
-              info: assistantInfo(runtime, event.sessionId, messageID, mapping.directory, time, lastUser.get(event.sessionId)),
+              sessionID: mapping.octoSessionID,
+              info: assistantInfo(runtime, mapping.octoSessionID, messageID, mapping.directory, time, lastUser.get(event.sessionId)),
             },
           ],
         ])
@@ -151,8 +151,8 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
           [
             MessageV2.Event.PartUpdated,
             {
-              sessionID: event.sessionId,
-              part: emptyPart(event.sessionId, state.messageID, index, type, time),
+              sessionID: mapping.octoSessionID,
+              part: emptyPart(mapping.octoSessionID, state.messageID, index, type, time),
               time,
             },
           ],
@@ -165,7 +165,7 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
         [
           MessageV2.Event.PartDelta,
           {
-            sessionID: event.sessionId,
+            sessionID: mapping.octoSessionID,
             messageID: state.messageID,
             partID: state.parts.get(key)!.id,
             field: "text",
@@ -216,7 +216,7 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
       // Remove the provisional streaming row in the same publish batch, before
       // the authoritative message, so the UI never shows both at once.
       const events: Array<readonly [unknown, unknown]> = state
-        ? [[MessageV2.Event.Removed, { sessionID: event.sessionId, messageID: state.messageID }]]
+        ? [[MessageV2.Event.Removed, { sessionID: mapping.octoSessionID, messageID: state.messageID }]]
         : []
       events.push([MessageV2.Event.Updated, { sessionID: row.info.sessionID, info: row.info }])
       const withDeltas = new Set(deltas.map((delta) => delta.partID))

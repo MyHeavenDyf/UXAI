@@ -5,7 +5,7 @@ import { fromAssistantStreamFrame, fromSessionEvent, fromStatusNotification, typ
 import { startDsh, type DshProcess, type DshProcessOptions } from "./process"
 import { createSubmitCache } from "./submit-cache"
 import { createHash } from "node:crypto"
-import { PENDING_RECEIPT, SubmitReceiptStore, decideReceiptReconciliation } from "./submit-receipt"
+import { PENDING_RECEIPT, SubmitReceiptStore, findUserMessage } from "./submit-receipt"
 
 export type RuntimeStartOptions = DshProcessOptions & {
   provider: string
@@ -256,11 +256,26 @@ export class AgentRuntime {
   ): Promise<SubmitReceipt | "retry" | undefined> {
     const pending = receipt as { pending?: boolean; messageId?: string }
     if (typeof pending.messageId !== "string" || pending.messageId.length === 0) return undefined
-    const events = await this.control
-      .events(sessionId, 0, 100_000)
-      .then((page) => page.events as Array<{ type?: string; data?: { id?: string } }>)
-      .catch(() => undefined)
-    if (!events) return undefined
+    // Read the log in pages: a 50k-turn session has ~300k events, so a fixed
+    // first-page scan would misreport an existing enqueue. An incomplete read
+    // must stay unknown (never retry).
+    const found = await findUserMessage(async (from, limit) => {
+      try {
+        const page = await this.control.events(sessionId, from, limit)
+        return page.events as Array<{ type?: string; seq?: number; data?: { id?: string } }>
+      } catch (error) {
+        // A session that was never materialized cannot contain the message and
+        // is safe to treat as absent.
+        if (error instanceof ControlPlaneError && error.code === "session/not-found") return []
+        throw error
+      }
+    }, pending.messageId)
+    if (found === "incomplete") return undefined
+    if (found === "found") {
+      const committed = { messageId: pending.messageId }
+      SubmitReceiptStore.commit(sessionId, key, hash, committed)
+      return committed
+    }
     const active = await this.control
       .listSessions()
       .then((page) =>
@@ -269,17 +284,9 @@ export class AgentRuntime {
         ),
       )
       .catch(() => true)
-    const decision = decideReceiptReconciliation({ receipt, events, sessionActive: active })
-    if (decision === "queued") {
-      const committed = { messageId: pending.messageId }
-      SubmitReceiptStore.commit(sessionId, key, hash, committed)
-      return committed
-    }
-    if (decision === "retry") {
-      SubmitReceiptStore.clear(sessionId, key)
-      return "retry"
-    }
-    return undefined
+    if (active) return undefined
+    SubmitReceiptStore.clear(sessionId, key)
+    return "retry"
   }
 
   private async enqueue(sessionId: string, contentBlocks: unknown[]): Promise<SubmitReceipt> {

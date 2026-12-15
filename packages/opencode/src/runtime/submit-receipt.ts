@@ -34,6 +34,42 @@ export function decideReceiptReconciliation(input: {
   return input.sessionActive ? "unknown" : "retry"
 }
 
+/**
+ * Search the full event log in pages for an enqueued user message. Reading only
+ * the first page would misreport long sessions (a 50k-turn session has ~300k
+ * events); an incomplete read must stay `unknown`, never `retry`.
+ */
+export async function findUserMessage(
+  read: (from: number, limit: number) => Promise<ReadonlyArray<{ type?: string; seq?: number; data?: { id?: string } }>>,
+  messageId: string,
+  options: { pageSize?: number; maxEvents?: number } = {},
+): Promise<"found" | "missing" | "incomplete"> {
+  const pageSize = options.pageSize ?? 5000
+  const maxEvents = options.maxEvents ?? 1_000_000
+  const matches = (value: string | undefined) =>
+    value === messageId || value === `msg_${messageId}` || `msg_${value ?? ""}` === messageId
+  let from = 0
+  let seen = 0
+  for (;;) {
+    let page: ReadonlyArray<{ type?: string; seq?: number; data?: { id?: string } }>
+    try {
+      page = await read(from, pageSize)
+    } catch {
+      return "incomplete"
+    }
+    if (!Array.isArray(page)) return "incomplete"
+    for (const event of page) {
+      if (event.type === "user/message" && matches(event.data?.id)) return "found"
+    }
+    seen += page.length
+    if (page.length < pageSize) return "missing"
+    const last = page.at(-1)
+    const next = typeof last?.seq === "number" ? last.seq + 1 : from + pageSize
+    if (next <= from || seen > maxEvents) return "incomplete"
+    from = next
+  }
+}
+
 export const SubmitReceiptStore = {
   get(sessionID: string, key: string): StoredReceipt | undefined {
     const row = Database.use((db) =>
@@ -129,17 +165,33 @@ export const SubmitReceiptStore = {
    * queued, and re-enabling the key would risk a duplicate turn.
    */
   prune(ttlMs: number) {
-    Database.use((db) =>
+    const cutoff = Date.now() - ttlMs
+    // Never decide "pending" by comparing serialized JSON: markQueued writes
+    // `{pending:true,messageId}` and a string comparison would treat it as
+    // committed and delete a possibly-enqueued key. Parse the status instead and
+    // fail closed (keep) on unreadable rows.
+    const rows = Database.use((db) =>
       db
-        .delete(SubmitReceiptTable)
-        .where(
-          and(
-            lt(SubmitReceiptTable.created_at, Date.now() - ttlMs),
-            ne(SubmitReceiptTable.receipt, JSON.stringify(PENDING_RECEIPT)),
-          ),
-        )
-        .run(),
+        .select({ session_id: SubmitReceiptTable.session_id, key: SubmitReceiptTable.key, receipt: SubmitReceiptTable.receipt })
+        .from(SubmitReceiptTable)
+        .where(lt(SubmitReceiptTable.created_at, cutoff))
+        .all(),
     )
+    for (const row of rows) {
+      let pending = true
+      try {
+        pending = (JSON.parse(row.receipt) as { pending?: boolean } | null)?.pending === true
+      } catch {
+        pending = true
+      }
+      if (pending) continue
+      Database.use((db) =>
+        db
+          .delete(SubmitReceiptTable)
+          .where(and(eq(SubmitReceiptTable.session_id, row.session_id), eq(SubmitReceiptTable.key, row.key)))
+          .run(),
+      )
+    }
   },
 }
 

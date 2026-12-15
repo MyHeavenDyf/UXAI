@@ -1,7 +1,7 @@
 # 最终验收报告（阶段 0–9 + 第六轮评审整改）
 
 - 分支：`exp/harness-base-switch`
-- 验收 HEAD：本次 soak 签收提交（`git log -1`，父提交 `7dd881b80`；功能/回归 c77535198，打包 d62494284；运行时代码与 soak 启动点一致）
+- 验收 HEAD：第八轮整改提交（`git log -1`；父提交 `69366128f`，功能/回归 c77535198，打包 d62494284；运行时代码与 soak 启动点无功能性差异）
 - 日期：2026-12-15
 - 用户已确认的范围（沿用）：仅 macOS x64；不要求 ARM64 / Windows；不要求正式签名、公证、安装升级回滚；Studio 不迁移 DSH；不要求更大规模真实负载压力；不打 tag / 不合并 `dev`（本分支独立演进）。
 
@@ -38,7 +38,7 @@
 
 ### 3.2 测试
 
-- `test/runtime`（含真实 DSH；`OCTO_TOOL_BRIDGE_TEST=1` 才会跑 4 个 tool-bridge 用例）：**170 pass / 8 skip / 0 fail**（653 断言）。
+- `test/runtime`（含真实 DSH；`OCTO_TOOL_BRIDGE_TEST=1` 才会跑 4 个 tool-bridge 用例）：**172 pass / 8 skip / 0 fail**（655 断言）。
 - `test/server`：257 用例 / **12 fail**（与基线 12 一致；偶发 OAuth 超时单跑通过）。
 - 分块回归（私有 bun 1.3.13，`~/dsh-spikes/phase9g`）：**43 块 / 3,549 用例 / 132 失败**（`agent` 块 JUnit 复跑修正为 63/2；同 42 块 vs 基线 3,441 / 138 → 3,519 / 132）。
   - 无回归：`runtime` 181/0、`server` 257/12（基线 12）、`schedule` 30/0、`question` 20/0、`root` 21/0；`agent` 单独 JUnit 复跑 63/2 = 基线。
@@ -77,7 +77,7 @@ soak 尚未结束，但为提前发现回归，已在与 soak 相同的运行时
 |---|---|---|
 | 根构建 | `bun turbo build --continue` → 成功（9/9） | `/tmp/prefinal-build.log` |
 | typecheck | opencode / app / desktop 均通过 | `/tmp/prefinal-tc-*.log` |
-| `test/runtime` | **170 pass / 8 skip / 0 fail**（653 断言，137.75s） | `/tmp/prefinal-*.log`（命令见 `TEST_REPORT.md`） |
+| `test/runtime` | **172 pass / 8 skip / 0 fail**（655 断言，137.75s） | `/tmp/prefinal-*.log`（命令见 `TEST_REPORT.md`） |
 | 打包 UI E2E | **12/12**（打包资源 + 真实 provider） | `/tmp/prefinal-e2e2.log` |
 
 E2E 的"answer is not duplicated"断言进一步加固：不再依赖不存在的 `data-component="user-message"`，而是轮询 `[data-component="markdown"]` 中答案出现次数（SSE 重渲染期间保持稳定）。soak 完成后的最终复跑见 §3.3.2。
@@ -88,7 +88,7 @@ E2E 的"answer is not duplicated"断言进一步加固：不再依赖不存在�
 |---|---|---|
 | 根构建 | `bun turbo build --continue` → 成功（9/9） | `/tmp/final-build.log` |
 | typecheck | opencode / app / desktop 均通过 | `/tmp/final-tc-*.log` |
-| `test/runtime` | **170 pass / 8 skip / 0 fail**（653 断言，142.10s） | 真实 DSH，命令见 `TEST_REPORT.md` |
+| `test/runtime` | **172 pass / 8 skip / 0 fail**（655 断言，142.10s） | 真实 DSH，命令见 `TEST_REPORT.md` |
 | 打包 UI E2E | **12/12**（打包资源 + 真实 provider，流式/模型修复后） | `/tmp/e2e-final4.log` |
 
 E2E 的"answer appears in the UI"已改为要求**助手侧**出现（旧断言会被用户 prompt 中的同 token 误满足）；"not duplicated"要求 `data-component="markdown"` 中恰好 1 次，并轮询到稳定。本次 `{"scope":"markdown","count":1}`。

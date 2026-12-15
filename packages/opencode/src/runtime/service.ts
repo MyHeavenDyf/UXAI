@@ -201,6 +201,21 @@ export async function resolveProviderModel(directory: string): Promise<{ provide
   })
 }
 
+/** Providers configured for a workspace (the model bridge registers each). */
+async function configuredProviderIds(directory: string): Promise<string[]> {
+  return WithInstance.provide({
+    directory,
+    fn: () =>
+      AppRuntime.runPromise(
+        Effect.gen(function* () {
+          const config = yield* Config.Service
+          const cfg = yield* config.get()
+          return Object.keys(cfg.provider ?? {})
+        }),
+      ),
+  }).catch(() => [])
+}
+
 function requireEnv(value: string | undefined, name: string) {
   if (!value) {
     throw new Error(
@@ -365,7 +380,9 @@ export async function getRuntime(
         env: {
           OCTO_MODEL_BRIDGE_URL: modelBridge.url,
           OCTO_MODEL_BRIDGE_TOKEN: bridgeToken,
-          OCTO_MODEL_BRIDGE_PROVIDERS: provider,
+          // Register every configured provider: a session may select a
+          // different provider later without restarting the workspace runtime.
+          OCTO_MODEL_BRIDGE_PROVIDERS: [...new Set([provider, ...(await configuredProviderIds(directory))])].join(","),
           OCTO_TOOL_BRIDGE_URL: toolBridge.url,
           OCTO_TOOL_BRIDGE_TOKEN: bridgeToken,
           OCTO_MCP_BRIDGE_URL: mcpBridge.url,

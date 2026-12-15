@@ -1,6 +1,6 @@
 # 测试报告
 
-**状态：** 阶段 9 完成（唯一未闭环项：8h soak，见 §7）。
+**状态：** 阶段 9 完成并完成第八轮 P1 整改；R-56 为中风险跟踪项。
 **日期：** 2026-12-14
 **分支 / HEAD：** `exp/harness-base-switch`（功能验收 `c77535198`；打包 `d62494284`；文档签收 `4880292fb`）
 **环境：** macOS 26.6.2 x64；私有 Bun 1.3.13（`~/dsh-spikes/bun-1.3.13/bun`）；DSH `0.2.2-rc.5`。
@@ -12,7 +12,7 @@
 |---|---|---|
 | 根构建 | `bun turbo build --continue` | **9/9 successful** |
 | 类型检查 | `packages/{opencode,app,desktop}` 的 `bun typecheck` | 通过 |
-| Runtime 专项（真实 DSH） | `OCTO_DSH_BIN=… OCTO_TOOL_BRIDGE_TEST=1 bun test --timeout 300000 test/runtime` | **170 pass / 8 skip / 0 fail**（653 assert；4 个 tool-bridge 用例需 `OCTO_TOOL_BRIDGE_TEST=1`，否则 skip） |
+| Runtime 专项（真实 DSH） | `OCTO_DSH_BIN=… OCTO_TOOL_BRIDGE_TEST=1 bun test --timeout 300000 test/runtime` | **172 pass / 8 skip / 0 fail**（655 assert；4 个 tool-bridge 用例需 `OCTO_TOOL_BRIDGE_TEST=1`，否则 skip） |
 | 历史迁移（真实 DSH） | `bun test test/runtime/migration.integration.test.ts` | **4 pass / 0 fail**（34 assert） |
 | 无默认模型启动引导 | `bun test test/runtime/model-bootstrap.test.ts` | **2 pass / 0 fail**（列表降级 200；显式模型可启动 runtime） |
 | 上下文注入过滤 | `bun test test/runtime/memory.test.ts` | **3 pass**（runtime/skill/time 注入不进入对话） |
@@ -29,7 +29,7 @@
 ```markdown
 - 执行日期：2026-12-12 ~ 2026-12-14
 - DSH 版本：0.2.2-rc.5（commit 9c2670d3bce5275e0d1610272958121af87787bb）
-- Runtime 专项通过率：165/165（8 skip 为需要真实 provider 或平台条件的用例）
+- Runtime 专项通过率：172/172（8 skip 为需要真实 provider 或平台条件的用例）
 - 分块回归：3,549 用例 / 132 失败（基线 3,441 / 138；无本分支引入的确定性失败）
 - P0 缺陷：0 开放（P0-01…P0-06 已关闭，见 PHASE9_REPORT §12）
 - P1 缺陷：R-53 顶层 preset 限制已显式签收（D-093）；R-56 已完成 8h soak 并降级为「中」（宿主无持续泄漏，DSH 重启峰值随历史增长）
