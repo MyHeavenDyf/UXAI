@@ -1430,6 +1430,13 @@
 - 结论：UI 侧需要“本用户轮次有哪些 assistant 消息”的地方（`assistantMsgs`、`formSubmitted`、`revertArtifacts`、`isLatestTurn`）先按 `time.created`（同时间再用 id）排序，再按原语义扫描；store 仍按 id 排序以保持 `Binary.search` 的 O(log n)。
 - 验证：慢速 stub（`STR → STREAM → STREAMING`，每 800ms 一块）打包 UI E2E：DOM 在 1.25s 出现 `STR`、2.0s 出现 `STREAM`、随后 `STREAMING`，提交后 11.5s 采样文本保持不变；标准 E2E 12/12（含“不重复”“刷新保留”）。
 
+### D-104 第九轮：按 Workspace + Provider + Model 路由 runtime，关闭 R-64
+
+- 现象：同一 Workspace 的两个会话使用不同 Provider，各自的首条消息并发发送时，第二个会话的首轮可能使用第一个会话/启动时的 provider（`answerModel` 与 UI 选择不一致）；根因是 DSH 会话首轮惰性创建、一个 runtime 只有一个默认 route，而旧注册表按目录唯一。
+- 结论：runtime 注册表键改为 `directory + provider + model`；`getRuntime(dir, route)` 总是返回以该 route 启动的进程；新增 `runtimeForPrompt`（同一会话已绑定时复用；route 变化且 owner 空闲时先停止旧进程再在新进程 resume；owner 忙碌时保持不中断）、`bindRuntimeSession`/`runtimeForSession`（cancel/rename/fork/command/历史读取落到会话所属进程）、`runtimesForDirectory`（列表聚合同一 Workspace 的所有 runtime）、`ensureProfileOnce`（同 profile 并发启动串行化写盘）。
+- 代价：同一 Workspace 可存在多个 DSH 进程，仍受 `OPENCODE_RUNTIME_MAX_WORKSPACES`（现为 runtime 上限，默认 4）+ 空闲/忙碌 LRU 约束；不同 provider 的会话不再互相影响。
+- 验证：新增 `test/runtime/provider-routing.integration.test.ts`：同一 Workspace 两个 provider、两个会话并发首轮 → 两个 runtime PID 不同、两个 stub 各自只收到本会话的提示词、回答分别来自对应 provider，`runtimeForSession` 落到正确进程（1 pass / 14 expect）。`test/runtime` 164 pass / 14 skip / 1 fail（唯一失败仍是 `multi-workspace.test.ts` 的既有 beforeAll hook 超时）；标准与逐字流式打包 UI E2E 均 12/12。
+
 ---
 
 ## 待决策

@@ -99,7 +99,7 @@
 
 | R-61 | ~~干净安装无默认 model 时 `/session` 500~~ | 中 | — | — | 产品接入 | **已关闭（D-094，2026-12-15）**：列表降级为 200 + 首个 prompt 以选中模型启动 runtime；新增 `model-bootstrap.test.ts`（2 pass） |
 
-| R-64 | **同 Workspace 双 Provider 并发首轮**：新建 Session B 在首轮前无法 select model（SDK 惰性创建），同 Workspace 已有活跃 Session A 时不会重启 runtime，B 的首轮可能使用 A/启动 provider | 中 | 两个 provider 的会话同时运行第 1 轮时请求落到错误 provider | 已注册全部已配置 provider + 现有会话可 `sessionSelectModel`；后续：按 provider 多 runtime 路由，或等待 DSH 创建时 model/preset | 底座集成 | 开放（2026-12-15，部分缓解 D-100） |
+| R-64 | ~~同 Workspace 双 Provider 并发首轮~~ | 中 | — | — | 底座集成 | **已关闭（D-104，2026-12-15）**：runtime 按 `directory + provider + model` 路由；`runtimeForPrompt`/`runtimeForSession` 绑定会话归属；同 Workspace 两 provider 并发首轮集成测试 1 pass / 14 expect（两个 PID、各自 stub 只收到本会话请求）；`ensureProfileOnce` 串行化同 profile 启动 |
 
 | R-65 | **长程任务 Product API/UI 未建设**（内部 Task Bridge/Registry/Plan 已有；正式 API 与 Agent Task Center 约 15%） | 中 | 用户无法在 UI 查看/控制长程任务；取消无法中止 DSH 执行 | 按 `AGENT_TASK_UI_PLAN.md` 阶段 B–E：Product Task API + SSE、独立 Agent Task Center、Session Plan Card、取消/人工签收 | 产品化 | 开放（2026-12-15，第八轮建议） |
 

@@ -20,6 +20,23 @@
 2. R-56（**已降级为中**）：8h soak 完成，77,790 turn / 0 失败 / 518 重启。判据①通过（host 整点中位数 363.3→412.1，+13.4%）；判据②不通过（DSH 进程峰值 753.2/中位 577.0=1.31，前 10 次均值 366 MB → 后 10 次 675 MB）。根因：DSH 重启需装载累计会话历史，峰值随历史增长，非宿主泄漏。后续：验证 compaction/checkpoint 使 resume 内存与历史解耦、长会话轮转/归档。详见 §5。
 3. R-33 / R-38 / R-48：用户已接受的范围（仅 x64、体积、压缩摘要差异）。
 
+### 1.1 发布判定（2026-12-15，第九轮后）
+
+**GO（内部/试点发布，unsigned macOS x64）**：
+
+- 底座阶段 0–9 完成；DSH 默认 runtime、回滚开关、会话能力矩阵、审批/问题转发、打包与随包资源均通过。
+- 本轮用户实测的三类缺陷已修复并有回归：流式不渲染（D-101）、提交后文本消失（D-103）、第二条消息 500（D-102）。
+- R-64 已关闭（D-104）：同 Workspace 双 Provider 并发首轮由集成测试证明各自路由正确。
+- 打包 UI E2E（标准 12/12、逐字流式 12/12）、`test/runtime` 164 pass / 14 skip / 1 既有环境失败。
+
+**NO-GO（面向真实用户广泛生产/自动执行高风险操作）**，缺口：
+
+1. **D-099 可信 evidenceId 未实现**：高风险步骤的验证证据仍可由模型/调用方自报；当前只能依赖人工签收与 `force` 确认。若发布声明“自动部署/删除/外部提交可无人值守”，必须先实现受信任执行器证据链。
+2. **真实用户 DB 迁移演练未执行**：用户暂未提供真实 DB 副本；现有迁移验证仅覆盖合成/夹具数据。正式迁移前需一份真实 DB（只读）演练迁移、回滚与计数对账。
+3. **R-65 长程任务 Product API/UI 仍建设中**：内部 Task Bridge/Registry/Plan 已可用，产品 API 与 Agent Task Center 约 15%；UI 尚不能查看/控制任务。
+4. **R-56 保持中风险**：长会话恢复内存随累计历史增长，需 compaction/轮转或真实负载复测。
+5. R-58（DMG 标准命令在本机失败，当前用 `hdiutil`）、R-53（顶层 preset 已签收）按原记录。
+
 ## 2. 需求与决策落实
 
 - DSH 为默认 Runtime（D-062），`OPENCODE_RUNTIME=in-tree` 显式回滚，不静默回落（P0-05）。
@@ -28,6 +45,7 @@
 - 长程任务：验收证据 + Fence 必填 + fail 状态机（D-074/D-083）、Auto Continue 状态机（D-076）。
 - 后台入口：Schedule 走 DSH，headless permission 权威（D-070/D-087）；Agent persona 注入（D-079/D-082）；user-question 接入产品 dock（D-080）；preset 工具策略（D-091）。
 - 打包：manifest 驱动资源定位、构建链 stage/verify、afterPack 落盘（D-073/D-081/D-092）。
+- 模型路由：runtime 注册全部已配置 provider（D-100），并按 `directory + provider + model` 路由（D-104，关闭 R-64）。
 
 ## 3. 验证证据
 
@@ -155,6 +173,7 @@ host 首/末/均/峰：363.4 / 397.9 / 404.0 / 437.1（采样峰 633.1）；DSH�
 - **流式文本不渲染**：根因是同一 Workspace 存在两个 child store（客户端 `/var/...` 与事件 `/private/var/...`），事件只写进其中一个。`global-sync` 改为按解析后的目录把事件扇出到全部别名 store；`directoryTargets` 单测 3 例（app 侧 57 pass / 0 fail）。打包 UI E2E（慢速 stub）`STREAM_UI` 从 `[]` 变为出现 `E2E_OK`，store 内 `message[ses]` 同时有 user 与 assistant，commit 后 DOM 文本连续 11.5s 保持不消失。
 - **第二条消息 500**：composer 每条消息都带 model，重复 `sessionSelectModel` 在过期 catalog 上触发 `session/model-unavailable`。改为仅模型实际变化才 select，并把该错误与 `session/not-found` 一样按可恢复处理（模型切换仍由 `promptRuntimeSession` 的 route 重启完成，D-097）；`needsSessionModelSelect` 单测 3 例。
 - **流式文本提交后消失**：DSH 消息 id 是 UUID，不是单调递增；提交后的 assistant 行被 id 排序排到 user 行前面，`assistantMsgs` 向后扫描不到。UI 改为先按 `time.created` 排序再收集本轮 assistant。慢速 stub（`STR → STREAM → STREAMING`，800ms/块）打包 UI E2E：DOM 1.25s 出现 `STR`、2.0s `STREAM`、随后 `STREAMING`，提交后连续 11.5s 文本不变。
+- **R-64 关闭**：runtime 按 `directory + provider + model` 路由（D-104）；新增 `provider-routing.integration.test.ts`：同 Workspace 两个 Provider、两个会话并发首轮 → 两个 PID、两个 stub 各自只收到本会话提示词、回答分别来自对应 Provider（1 pass / 14 expect）。
 - 标准打包 UI E2E（真实窗口 + 打包资源）**12/12 PASS**：真实回答渲染、不重复、刷新保留。
 
 - ① host 最后一完整小时中位 / 第一完整小时中位 = 412.1 / 363.3 = **1.134 ≤ 1.2 → 通过**。

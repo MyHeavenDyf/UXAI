@@ -19,7 +19,7 @@
 
 - [x] P1-A Receipt TTL：解析 `pending` 状态；任何 pending（含 messageId）不清理；`begin → markQueued → prune` 回归（D-098）。
 - [x] P1-B 对账分页：5,000/页读取整段事件日志；300k 事件测试；不完整 → unknown；仅缺失 + 无 active agent 才 retry（D-098）。
-- [x] P1-C 主路径：runtime 注册该 Workspace 全部已配置 provider（D-100）；**残余 R-64**：新会话首轮并发切 provider。
+- [x] P1-C 主路径 + R-64：runtime 注册全部已配置 provider（D-100），并按 `directory + provider + model` 路由（D-104）；并发双 Provider 首轮集成测试通过。
 - [x] P2-A：live 临时消息使用 `mapping.octoSessionID`（Fork 场景）。
 - [ ] P2-B（D-099）：可信 `evidenceId` 受信任执行器（设计已记录，未实现）。
 
@@ -54,6 +54,6 @@
 
 ## 6. 风险
 
-- **R-64**：同 Workspace 新会话首轮并发切 provider。
+- ~~R-64：同 Workspace 新会话首轮并发切 provider~~（已关闭，D-104）。
 - **R-63**：高风险验证证据仍可自报（D-099 未实现）。
 - **R-65**：长程任务 Product API/UI 约 15%，是独立产品化工作包。

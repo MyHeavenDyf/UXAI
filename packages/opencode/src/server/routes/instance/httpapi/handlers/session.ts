@@ -593,11 +593,16 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
           (yield* HttpServerRequest.HttpServerRequest).headers["x-opencode-idempotency-key"],
           (ctx.payload as { messageID?: unknown }).messageID,
         )
+        const picked = (ctx.payload as { model?: { providerID?: string; modelID?: string } }).model
+        const route =
+          picked?.providerID === undefined || picked.modelID === undefined
+            ? undefined
+            : { provider: picked.providerID, model: picked.modelID }
         const submitted = yield* Effect.promise(() =>
           submitRuntimePromptAsync(
             ctx.params.sessionID,
             (ctx.payload.parts ?? []) as never,
-            key === undefined ? {} : { idempotencyKey: key },
+            { ...(key === undefined ? {} : { idempotencyKey: key }), ...(route === undefined ? {} : { route }) },
           ).catch((error: { code?: string }) => {
             if (error.code === "idempotency/conflict") return "conflict" as const
             throw error

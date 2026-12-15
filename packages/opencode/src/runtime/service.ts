@@ -44,7 +44,11 @@ export type RuntimeStatus = {
 }
 
 type RuntimeEntry = {
+  /** Absolute workspace directory. */
   directory: string
+  /** Provider/model the DSH process was started with (its default session route). */
+  provider: string
+  model: string
   profile: string
   /** Profile default agent preset (the only preset a top-level SDK session gets). */
   defaultAgent?: string
@@ -62,27 +66,66 @@ type RuntimeEntry = {
 }
 
 /**
- * One DSH runtime **per workspace** (D-066 #1).
+ * Runtimes are scoped by workspace **and** the provider/model route they were
+ * started with (R-64).
  *
  * DSH resolves skills, MCP servers, the tool allowlist and the working directory
  * per process, so two projects in one process would share them. Each workspace
- * therefore owns its own child process plus its own bridge servers; the map is
- * bounded (LRU) and idle entries are reclaimed so a long-running server does not
- * accumulate ~500 MB runtimes.
+ * therefore owns its own child process plus its own bridge servers. The same
+ * workspace can host two sessions on different providers at the same time; a
+ * single runtime has one default session route, so the first turn of a new
+ * session would otherwise inherit the other provider. Keying the registry by
+ * `directory + provider + model` gives every first turn a runtime started with
+ * exactly the composer's route, while sessions of the same route still share a
+ * process. The map is bounded (LRU) and idle entries are reclaimed.
  */
+const runtimeKey = (directory: string, provider: string, model: string) =>
+  `${path.resolve(directory)}\0${provider}\0${model}`
 const runtimes = new Map<string, RuntimeEntry>()
 const starting = new Map<string, Promise<RuntimeEntry>>()
+/** dshSessionID → runtime key that serves its turns (refreshed on every prompt). */
+const sessionOwners = new Map<string, string>()
 let lastError: string | undefined
 
 // Read lazily so operators (and tests) can tune them without a module reload.
+// `MAX_WORKSPACES` is kept for compatibility; the value now caps live runtimes
+// (a workspace may own more than one when providers differ).
 const maxRuntimes = () => Math.max(1, Number(Flag.OPENCODE_RUNTIME_MAX_WORKSPACES ?? 4))
 const idleReclaimMs = () => Math.max(0, Number(Flag.OPENCODE_RUNTIME_IDLE_MS ?? 10 * 60_000))
+
+const entriesForDirectory = (directory: string) => {
+  const resolved = path.resolve(directory)
+  return [...runtimes.entries()].filter(([, entry]) => entry.directory === resolved)
+}
+
+const ownerEntry = (dshSessionID: string) => {
+  const key = sessionOwners.get(dshSessionID)
+  return key === undefined ? undefined : runtimes.get(key)
+}
+
+const forgetOwner = (key: string) => {
+  for (const [sessionID, owner] of sessionOwners) if (owner === key) sessionOwners.delete(sessionID)
+}
 
 /** Profile directory for a workspace: the base name for cwd, a hashed name otherwise. */
 function profileFor(directory: string) {
   const base = Flag.OPENCODE_RUNTIME_PROFILE ?? "octo"
   if (path.resolve(directory) === path.resolve(process.cwd())) return base
   return `${base}-${createHash("sha1").update(path.resolve(directory)).digest("hex").slice(0, 8)}`
+}
+
+/**
+ * `ensureProfile` writes the profile package and patch layer. Two providers may
+ * start concurrently in the same workspace (R-64); serializing the write avoids
+ * one process reading a half-written patch.
+ */
+const profileReady = new Map<string, Promise<unknown>>()
+function ensureProfileOnce<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const existing = profileReady.get(key)
+  if (existing) return existing as Promise<T>
+  const task = run().finally(() => profileReady.delete(key))
+  profileReady.set(key, task)
+  return task
 }
 
 function disposeEntry(entry: RuntimeEntry) {
@@ -95,31 +138,33 @@ function disposeEntry(entry: RuntimeEntry) {
 /** Reclaim idle runtimes and enforce the per-process cap (least recently used first). */
 function reclaim(keep: string) {
   const now = Date.now()
-  for (const [directory, entry] of [...runtimes]) {
-    if (directory === keep) continue
+  for (const [key, entry] of [...runtimes]) {
+    if (key === keep) continue
     // A runtime with an in-flight turn is never reclaimed, even when idle-looking.
     if (entry.active > 0) continue
     const idle = idleReclaimMs()
     if (idle > 0 && now - entry.lastUsed >= idle) {
-      log.info("reclaiming idle runtime", { directory })
-      runtimes.delete(directory)
+      log.info("reclaiming idle runtime", { directory: entry.directory, provider: entry.provider, model: entry.model })
+      runtimes.delete(key)
+      forgetOwner(key)
       disposeEntry(entry)
     }
   }
   // The cap is inclusive: exactly `maxRuntimes` live processes are allowed.
   while (runtimes.size > maxRuntimes()) {
     const oldest = [...runtimes.entries()]
-      .filter(([directory]) => directory !== keep)
+      .filter(([key]) => key !== keep)
       .filter(([, entry]) => entry.active === 0)
       .sort((a, b) => a[1].lastUsed - b[1].lastUsed)[0]
     if (!oldest) {
-      // Every other workspace is busy: allow a temporary over-cap process rather
+      // Every other runtime is busy: allow a temporary over-cap process rather
       // than interrupting an active turn (fifth review P1-04).
-      log.warn("workspace runtime cap exceeded; all other runtimes are busy", { keep, live: runtimes.size })
+      log.warn("runtime cap exceeded; all other runtimes are busy", { keep, live: runtimes.size })
       break
     }
-    log.info("reclaiming least recently used runtime", { directory: oldest[0] })
+    log.info("reclaiming least recently used runtime", { directory: oldest[1].directory, provider: oldest[1].provider })
     runtimes.delete(oldest[0])
+    forgetOwner(oldest[0])
     disposeEntry(oldest[1])
   }
 }
@@ -144,7 +189,7 @@ export function runtimeEnabled() {
 }
 
 export function runtimeStatus(): RuntimeStatus {
-  const primary = runtimes.get(path.resolve(process.cwd())) ?? [...runtimes.values()][0]
+  const primary = entriesForDirectory(process.cwd())[0]?.[1] ?? [...runtimes.values()][0]
   return {
     enabled: runtimeEnabled(),
     mode: runtimeMode(),
@@ -274,30 +319,56 @@ export const OCTO_COMPACTION_POLICY = {
 } as const
 
 /**
- * Start (or reuse) the runtime that owns one workspace directory. Sessions are
- * routed to the runtime of their own directory (P0-02), so two workspaces never
- * share skills, MCP servers, tool allowlists or a working directory.
+ * Start (or reuse) the runtime that owns one workspace directory and route.
+ *
+ * With no `route` the caller asks for "any runtime of this workspace" (history
+ * reads, listing). A busy runtime wins, then the most recently used one; only
+ * when the workspace has none is the configured default route started.
  */
 export async function getRuntime(
   directory: string = process.cwd(),
-  /**
-   * Model to start a fresh runtime with. A clean install has providers but no
-   * top-level `model`, and the first prompt carries the model chosen in the
-   * composer; using it here avoids the chicken-and-egg where the runtime cannot
-   * start before a session model is selected.
-   */
   route?: { provider: string; model: string },
 ): Promise<AgentRuntime> {
-  const key = path.resolve(directory)
   if (!runtimeEnabled()) throw new Error("the DeepSeek Harness runtime is disabled (OPENCODE_RUNTIME=in-tree)")
+  const resolved = path.resolve(directory)
+  if (route) return (await startRuntime(resolved, route)).runtime
+
+  const candidates = entriesForDirectory(resolved).sort((a, b) => b[1].lastUsed - a[1].lastUsed)
+  const chosen = candidates.find(([, entry]) => entry.active > 0) ?? candidates[0]
+  if (chosen) {
+    chosen[1].lastUsed = Date.now()
+    reclaim(chosen[0])
+    return chosen[1].runtime
+  }
+  const pending = [...starting.entries()].find(([key]) => key.startsWith(`${resolved}\0`))
+  if (pending) return (await pending[1]).runtime
+
+  // Fail with the missing-runtime message before model resolution: an
+  // unconfigured switch must say which DSH variable is missing (P0-09).
+  requireEnv(Flag.OPENCODE_RUNTIME_DSH_BIN, "OPENCODE_RUNTIME_DSH_BIN")
+  requireEnv(Flag.OPENCODE_RUNTIME_DSH_HOME, "OPENCODE_RUNTIME_DSH_HOME")
+
+  // P0-01: env wins; otherwise the user's configured model, so a clean install
+  // without a top-level `model` can still list and read sessions.
+  const fallback =
+    Flag.OPENCODE_RUNTIME_PROVIDER && Flag.OPENCODE_RUNTIME_MODEL
+      ? { provider: Flag.OPENCODE_RUNTIME_PROVIDER, model: Flag.OPENCODE_RUNTIME_MODEL }
+      : await resolveProviderModel(resolved)
+  return (await startRuntime(resolved, fallback)).runtime
+}
+
+/** Start (or reuse) the runtime for one exact workspace route. */
+async function startRuntime(directory: string, route: { provider: string; model: string }): Promise<RuntimeEntry> {
+  if (!runtimeEnabled()) throw new Error("the DeepSeek Harness runtime is disabled (OPENCODE_RUNTIME=in-tree)")
+  const key = runtimeKey(directory, route.provider, route.model)
   const existing = runtimes.get(key)
   if (existing) {
     existing.lastUsed = Date.now()
     reclaim(key)
-    return existing.runtime
+    return existing
   }
   const pending = starting.get(key)
-  if (pending) return (await pending).runtime
+  if (pending) return pending
 
   const task = (async (): Promise<RuntimeEntry> => {
     try {
@@ -306,15 +377,8 @@ export async function getRuntime(
       const dshHome = requireEnv(Flag.OPENCODE_RUNTIME_DSH_HOME, "OPENCODE_RUNTIME_DSH_HOME")
       const profile = profileFor(directory)
       const root = pluginRoot()
-      // P0-01: env wins; otherwise the user's configured model is used so a
-      // clean installation does not need runtime-specific env variables.
-      const routed =
-        route ??
-        (Flag.OPENCODE_RUNTIME_PROVIDER && Flag.OPENCODE_RUNTIME_MODEL
-          ? { provider: Flag.OPENCODE_RUNTIME_PROVIDER, model: Flag.OPENCODE_RUNTIME_MODEL }
-          : await resolveProviderModel(directory))
-      const provider = routed.provider
-      const model = routed.model
+      const provider = route.provider
+      const model = route.model
 
       // Multi-agent delegation (phase 7): OctoAgent agents become DSH agent
       // presets, so the `subagent` tool can delegate to them by name.
@@ -322,41 +386,43 @@ export async function getRuntime(
         (agent) => !agent.hidden && typeof agent.prompt === "string" && agent.prompt.length > 0,
       )
 
-      await ensureProfile({
-        dshHome,
-        profile,
-        ...(delegable.length === 0
-          ? {}
-          : { agentPresets: { default: delegable[0]!.name, allowed: delegable.map((agent) => agent.name) } }),
-        skillDirs: [
-          path.join(Global.Path.octoConfig, "skill"),
-          path.join(directory, ".opencode", "skill"),
-          path.join(directory, ".opencode", "skills"),
-          path.join(directory, ".claude", "skills"),
-        ],
-        plugins: [
-          { name: "@octo-agent-ai/dsh-runtime-plugin", path: path.join(root, "octo-runtime") },
-          { name: "@octo-agent-ai/dsh-model-bridge-plugin", path: path.join(root, "octo-model-bridge") },
-          { name: "@octo-agent-ai/dsh-tool-bridge-plugin", path: path.join(root, "octo-tool-bridge") },
-          { name: "@octo-agent-ai/dsh-mcp-bridge-plugin", path: path.join(root, "octo-mcp-bridge") },
-          { name: "@octo-agent-ai/dsh-agent-presets-plugin", path: path.join(root, "octo-agent-presets") },
-          { name: "@octo-agent-ai/dsh-task-bridge-plugin", path: path.join(root, "octo-task-bridge") },
-          {
-            name: "@octo-agent-ai/dsh-agent-persona-plugin",
-            path: path.join(root, "octo-agent-persona"),
-            // Only mounted as a child of an agent preset, never as a top-level row.
-            mountOnly: true,
-          },
-          {
-            name: "@octo-agent-ai/dsh-agent-tools-plugin",
-            path: path.join(root, "octo-agent-tools"),
-            mountOnly: true,
-          },
-        ],
-        mcpManager: true,
-        security: { defaultPreset: "workspace-write" },
-        compaction: OCTO_COMPACTION_POLICY,
-      })
+      await ensureProfileOnce(path.join(dshHome, "profiles", profile), () =>
+        ensureProfile({
+          dshHome,
+          profile,
+          ...(delegable.length === 0
+            ? {}
+            : { agentPresets: { default: delegable[0]!.name, allowed: delegable.map((agent) => agent.name) } }),
+          skillDirs: [
+            path.join(Global.Path.octoConfig, "skill"),
+            path.join(directory, ".opencode", "skill"),
+            path.join(directory, ".opencode", "skills"),
+            path.join(directory, ".claude", "skills"),
+          ],
+          plugins: [
+            { name: "@octo-agent-ai/dsh-runtime-plugin", path: path.join(root, "octo-runtime") },
+            { name: "@octo-agent-ai/dsh-model-bridge-plugin", path: path.join(root, "octo-model-bridge") },
+            { name: "@octo-agent-ai/dsh-tool-bridge-plugin", path: path.join(root, "octo-tool-bridge") },
+            { name: "@octo-agent-ai/dsh-mcp-bridge-plugin", path: path.join(root, "octo-mcp-bridge") },
+            { name: "@octo-agent-ai/dsh-agent-presets-plugin", path: path.join(root, "octo-agent-presets") },
+            { name: "@octo-agent-ai/dsh-task-bridge-plugin", path: path.join(root, "octo-task-bridge") },
+            {
+              name: "@octo-agent-ai/dsh-agent-persona-plugin",
+              path: path.join(root, "octo-agent-persona"),
+              // Only mounted as a child of an agent preset, never as a top-level row.
+              mountOnly: true,
+            },
+            {
+              name: "@octo-agent-ai/dsh-agent-tools-plugin",
+              path: path.join(root, "octo-agent-tools"),
+              mountOnly: true,
+            },
+          ],
+          mcpManager: true,
+          security: { defaultPreset: "workspace-write" },
+          compaction: OCTO_COMPACTION_POLICY,
+        }),
+      )
 
       // P1-08: bridge bearer token must be cryptographically random.
       const bridgeToken = `octo-bridge-${randomUUID()}`
@@ -400,8 +466,8 @@ export async function getRuntime(
       // shadow mapping for the OctoAgent directory and the event log for
       // messages. Failures stay silent, matching the in-tree worker.
       started.onSessionIdle((sessionID) => {
-        // An async submit marked the workspace busy; any idle turn releases one.
-        markRuntimeIdle(directory)
+        // An async submit marked this runtime busy; any idle turn releases one.
+        markRuntimeIdle(started)
         const mapping = RuntimeSessionMap.get(sessionID)
         void extractForRuntimeSession({
           control: started.control,
@@ -440,7 +506,7 @@ export async function getRuntime(
           // Stable idempotency key + busy marker: a crash after the enqueue and
           // before the commit must not resubmit, and the LRU must not reclaim the
           // runtime mid-recovery (sixth review P1-03).
-          markRuntimeBusy(directory)
+          markRuntimeBusy(started)
           void started
             .submit(plan.sessionID, [{ type: "text", text }], `auto-continue:${planId}`)
             .then(() => commitAutoContinue(planId))
@@ -452,7 +518,9 @@ export async function getRuntime(
       }
 
       const entry: RuntimeEntry = {
-        directory: key,
+        directory,
+        provider,
+        model,
         profile,
         ...(delegable.length === 0 ? {} : { defaultAgent: delegable[0]!.name }),
         runtime: started,
@@ -473,43 +541,123 @@ export async function getRuntime(
   })()
 
   starting.set(key, task)
-  return (await task).runtime
+  return task
 }
 
 /** Dispose one workspace's runtime, or every runtime when no directory is given. */
+async function disposeStopped(entry: RuntimeEntry) {
+  await entry.runtime.dispose().catch(() => {})
+  await entry.bridges.model.close().catch(() => {})
+  await entry.bridges.tool.close().catch(() => {})
+  await entry.bridges.mcp.close().catch(() => {})
+  await entry.bridges.agent.close().catch(() => {})
+  await entry.bridges.task.close().catch(() => {})
+}
+
 export async function stopRuntime(directory?: string) {
-  const keys = directory === undefined ? [...runtimes.keys()] : [path.resolve(directory)]
+  const keys = directory === undefined ? [...runtimes.keys()] : entriesForDirectory(directory).map(([key]) => key)
   for (const key of keys) {
     const entry = runtimes.get(key)
     if (!entry) continue
     runtimes.delete(key)
-    await entry.runtime.dispose().catch(() => {})
-    await entry.bridges.model.close().catch(() => {})
-    await entry.bridges.tool.close().catch(() => {})
-    await entry.bridges.mcp.close().catch(() => {})
-    await entry.bridges.agent.close().catch(() => {})
-    await entry.bridges.task.close().catch(() => {})
+    forgetOwner(key)
+    await disposeStopped(entry)
   }
+}
+
+/** Stop the process that owns one workspace route (leaving other providers running). */
+export async function stopRuntimeEntry(directory: string, runtime: AgentRuntime) {
+  for (const [key, entry] of entriesForDirectory(directory)) {
+    if (entry.runtime !== runtime) continue
+    runtimes.delete(key)
+    forgetOwner(key)
+    await disposeStopped(entry)
+    return true
+  }
+  return false
+}
+
+/** Every live runtime of one workspace (used by the session list). */
+export function runtimesForDirectory(directory: string): AgentRuntime[] {
+  return entriesForDirectory(directory).map(([, entry]) => entry.runtime)
+}
+
+/** Record which runtime serves a DSH session (R-64 routing). */
+export function bindRuntimeSession(dshSessionID: string, runtime: AgentRuntime) {
+  for (const [key, entry] of runtimes) {
+    if (entry.runtime !== runtime) continue
+    sessionOwners.set(dshSessionID, key)
+    return
+  }
+}
+
+/**
+ * The runtime that should execute one session's turn.
+ *
+ * A session already bound to a runtime keeps using it. When the prompt route
+ * differs (the composer switched provider/model) the previous idle process is
+ * released so the session is resumed exactly once in the new one; a busy owner
+ * is never stopped (that would interrupt an in-flight turn).
+ */
+export async function runtimeForPrompt(
+  dshSessionID: string,
+  directory: string,
+  route?: { provider: string; model: string },
+): Promise<AgentRuntime> {
+  const owner = ownerEntry(dshSessionID)
+  if (owner && owner.active > 0) {
+    owner.lastUsed = Date.now()
+    return owner.runtime
+  }
+  if (route === undefined) {
+    if (owner) {
+      owner.lastUsed = Date.now()
+      return owner.runtime
+    }
+    return getRuntime(directory)
+  }
+  const next = await startRuntime(path.resolve(directory), route)
+  if (owner && owner.runtime !== next.runtime) await stopRuntimeEntry(directory, owner.runtime)
+  bindRuntimeSession(dshSessionID, next.runtime)
+  next.lastUsed = Date.now()
+  return next.runtime
+}
+
+/** Runtime that owns a session for cancel/rename/fork/command (owner, else any). */
+export async function runtimeForSession(dshSessionID: string, directory: string): Promise<AgentRuntime> {
+  const owner = ownerEntry(dshSessionID)
+  if (owner) {
+    owner.lastUsed = Date.now()
+    return owner.runtime
+  }
+  return getRuntime(directory)
 }
 
 /** The profile's default agent preset for a workspace (undefined when unknown). */
 export function runtimeDefaultAgent(directory: string) {
-  return runtimes.get(path.resolve(directory))?.defaultAgent
+  return entriesForDirectory(directory)
+    .map(([, entry]) => entry.defaultAgent)
+    .find((agent): agent is string => agent !== undefined)
 }
 
-/** Mark a workspace busy for the duration of a turn (P1-04 LRU protection). */
-export function markRuntimeBusy(directory: string) {
-  const entry = runtimes.get(path.resolve(directory))
-  if (entry) entry.active += 1
+/** Mark a runtime busy for the duration of a turn (P1-04 LRU protection). */
+export function markRuntimeBusy(runtime: AgentRuntime) {
+  for (const entry of runtimes.values()) {
+    if (entry.runtime !== runtime) continue
+    entry.active += 1
+    return
+  }
 }
 
-export function markRuntimeIdle(directory: string) {
-  const entry = runtimes.get(path.resolve(directory))
-  if (entry && entry.active > 0) entry.active -= 1
+export function markRuntimeIdle(runtime: AgentRuntime) {
+  for (const entry of runtimes.values()) {
+    if (entry.runtime !== runtime) continue
+    if (entry.active > 0) entry.active -= 1
+    return
+  }
 }
 
 /** Workspace directories that currently own a live runtime. */
 export function runningWorkspaces() {
-  return [...runtimes.keys()]
+  return [...new Set([...runtimes.values()].map((entry) => entry.directory))]
 }
-
