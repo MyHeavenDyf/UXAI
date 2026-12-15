@@ -1524,7 +1524,7 @@
 
 ### D-114 第十轮：`/goal` 入口与 Pause
 
-- `/goal`：新增内置命令（`Default.GOAL` + `template/goal.txt`），用户输入 `/goal <目标>` 时提示 Agent 用 `octo_plan_*` 建立并执行长程计划，与 DSH 的 goal 入口一致。
+- `/goal`：新增内置命令（`Default.GOAL` + `template/goal.txt`），用户输入 `/goal <目标>` 时提示 Agent 用 `octo_plan_*` 建立并执行长程计划，与 DSH 的 goal 入口一致。DSH 会话没有原生 `/goal`，命令路由在服务端展开模板后以普通 prompt 提交（`/goal` 已出现在 `/command` 列表）。
 - Pause：
   - `PlanStatus.paused`；`TaskPlan.pause` 标记暂停并发布事件；`ready()`/`claim()`/`run()` 在暂停时拒绝新步骤；`resume()` 清除暂停。
   - API `POST /agent-tasks/:planId/pause`：标记暂停并 `abortRuntimeSession` 中止当前 DSH 轮（DSH 无原生暂停），恢复时 `resume` 会 requeue 运行中的步骤（side-effect 仍 `resumeBlocked`）。

@@ -637,6 +637,19 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof CommandPayload.Type
     }) {
       if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
+        // `/goal` is a product command that expands into a long-horizon task
+        // instruction; DSH has no such command, so send the expanded prompt.
+        if (ctx.payload.command === Command.Default.GOAL) {
+          const commands = yield* Command.Service
+          const cmd = yield* commands.get(Command.Default.GOAL)
+          const template = cmd?.template
+          const resolved = typeof template === "string" ? template : template ? yield* Effect.promise(() => template) : ""
+          const text = resolved.replaceAll("$ARGUMENTS", ctx.payload.arguments ?? "")
+          const message = yield* Effect.promise(() =>
+            promptRuntimeSession(ctx.params.sessionID, [{ type: "text", text }]),
+          )
+          if (message) return HttpServerResponse.jsonUnsafe(message, { headers: { [RUNTIME_HEADER]: "dsh" } })
+        }
         const result = yield* Effect.promise(() =>
           commandRuntimeSession(ctx.params.sessionID, ctx.payload.command, ctx.payload.arguments),
         )
