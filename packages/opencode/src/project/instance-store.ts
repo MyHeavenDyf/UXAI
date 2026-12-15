@@ -9,6 +9,7 @@ import { Context, Deferred, Duration, Effect, Exit, Layer, Scope } from "effect"
 import { type InstanceContext } from "./instance-context"
 import { InstanceBootstrap } from "./bootstrap-service"
 import * as Project from "./project"
+import { elapsedMs, PerfPrefix, perfDebug, perfInfo, perfWarn } from "@/util/perf"
 
 const log = Log.create({ service: "instance-store" })
 
@@ -152,16 +153,27 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
       log.debug("load:resolved", { input: input.directory, resolved: directory })
       return Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
+          const startedAt = performance.now()
           const existing = cache.get(directory)
           if (existing) {
             log.debug("load:cache-hit", { directory })
-            return yield* restore(Deferred.await(existing.deferred))
+            // 每请求都会走 cache hit:降为 debug,避免重新引入每请求 INFO 噪音。
+            perfDebug(PerfPrefix.coldStart, "instance.cache_hit", { directory, instanceId: existing.instanceId })
+            const ctx = yield* restore(Deferred.await(existing.deferred))
+            perfDebug(PerfPrefix.coldStart, "instance.ready", {
+              directory,
+              instanceId: existing.instanceId,
+              cache: "hit",
+              waitMs: elapsedMs(startedAt),
+            })
+            return ctx
           }
 
           log.debug("load:cache-miss", { directory })
           const instanceId = ++created
           const entry: Entry = { deferred: Deferred.makeUnsafe<InstanceContext>(), instanceId }
           cache.set(directory, entry)
+          perfInfo(PerfPrefix.coldStart, "instance.cache_miss", { directory, instanceId })
           yield* Effect.gen(function* () {
             log.info("instance:create", {
               directory,
@@ -172,7 +184,11 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
             yield* completeLoad(directory, input, entry)
             log.info("instance:ready", { directory, instanceId, live: cache.size })
           }).pipe(Effect.forkIn(scope, { startImmediately: true }))
-          return yield* restore(Deferred.await(entry.deferred))
+          const ctx = yield* restore(Deferred.await(entry.deferred))
+          const waitMs = elapsedMs(startedAt)
+          perfInfo(PerfPrefix.coldStart, "instance.ready", { directory, instanceId, cache: "miss", waitMs })
+          if (waitMs > 500) perfWarn(PerfPrefix.slow, "cold-start.instance", { directory, instanceId, waitMs })
+          return ctx
         }),
       ).pipe(Effect.withSpan("InstanceStore.load"))
     }
