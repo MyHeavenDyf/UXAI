@@ -8,6 +8,7 @@ import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { createEffect, createMemo, createResource, createSignal, on, onCleanup, Show, For, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { IconCardTable, IconCardMindmap, IconCardJson, IconCardFile, IconCardMarkdown, IconCardHtml, IconCardDeck, IconCardSvg, IconCardReact, IconCardDiagram, IconUndo, IconTrash, IconEdit, IconWarn, IconCopy, IconCheckmark, IconRedo } from "../icons"
+import { assistantMessagesInTurn, sortMessagesByTime } from "../utils/message-order"
 import { createArtifactParser, isTruncatedHtml, repairTruncatedHtml } from "../utils/artifact-parser"
 import { splitOnQuestionForms, type FormSegment, type QuestionForm } from "../utils/question-form"
 import { collectRevertedFiles, buildRevertDraft, revertSkillsFromConfig, revertDocToClipboard, writeRichClipboard, type RevertDraftPart } from "../utils/restore-draft"
@@ -645,21 +646,17 @@ export function InsightTurn(props: {
     ]
   })
 
+  // DSH message ids are UUIDs, so the store's id-sorted array is not
+  // chronological. Order by `time.created` before scanning so a committed
+  // assistant row that sorts before the user id still renders.
+  const orderedMessages = createMemo(() => sortMessagesByTime(msgStore?.[props.sessionID] ?? []))
+
   // Collect ALL assistant messages between this user message and the next user message.
   // Backend agent loop can produce multiple assistant messages per user turn
   // (e.g. first does reasoning + tool calls, second generates the actual artifact).
-  const assistantMsgs = createMemo((): AssistantMessage[] => {
-    const messages = msgStore?.[props.sessionID] ?? []
-    const idx = messages.findIndex((m) => m.id === props.messageID)
-    if (idx === -1) return []
-    const result: AssistantMessage[] = []
-    for (let i = idx + 1; i < messages.length; i++) {
-      const m = messages[i]
-      if (m.role === "assistant") result.push(m as AssistantMessage)
-      if (m.role === "user") break
-    }
-    return result
-  })
+  const assistantMsgs = createMemo(
+    (): AssistantMessage[] => assistantMessagesInTurn(orderedMessages(), props.messageID) as AssistantMessage[],
+  )
 
   // ict_pattern agent 的 turn：弱模型可能输出纯文字而非 <pattern-match>/<module-list> 标签，
   // 这类文字应作为"思考过程"（reasoning）展示，而非常规 prose 回复
@@ -668,7 +665,7 @@ export function InsightTurn(props: {
   )
 
   const isLatestTurn = createMemo(() => {
-    const messages = msgStore?.[props.sessionID] ?? []
+    const messages = orderedMessages()
     let lastUser: Message | undefined
     let lastUserTime = -1
     for (const m of messages) {
@@ -1097,7 +1094,7 @@ const stateStatus = state.status as string | undefined
 
   // ── NEW: detect if form already submitted (scan subsequent user messages for submit marker) ──
   const formSubmitted = createMemo(() => {
-    const messages = msgStore?.[props.sessionID] ?? []
+    const messages = orderedMessages()
     const currentIndex = messages.findIndex((m) => m.id === props.messageID)
     if (currentIndex === -1) return false
 
@@ -1223,7 +1220,7 @@ const stateStatus = state.status as string | undefined
   // 回退面板的产物列表：此消息之后（含后续轮次与子任务子会话）write/edit 工具写入的文件 + <artifact> 标签落盘的产物，
   const revertArtifacts = createMemo((): Array<{ path: string; created: boolean }> => {
     if (!props.onRevertToMessage) return []
-    const messages = msgStore?.[props.sessionID] ?? []
+    const messages = orderedMessages()
     const revertID = (data.store.session as Array<{ id: string; revert?: { messageID: string } }> | undefined)
       ?.find((s) => s.id === props.sessionID)?.revert?.messageID
     const live = revertID ? messages.filter((m) => m.id < revertID) : messages

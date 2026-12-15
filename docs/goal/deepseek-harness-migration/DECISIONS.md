@@ -1409,6 +1409,27 @@
 - 验证：`configuredProviderIds` 注入全部 provider；现有 `answerModel=model-b` 路由测试；并发双 Provider 首轮场景仍未覆盖（R-64）。
 - 状态：部分实现（2026-12-15，P1-C 主路径）。
 
+### D-101 第九轮：事件按目录别名扇出，修复打包 UI 流式不渲染
+
+- 现象：打包 app 中 `/global/event` 已收到 `message.updated / part.updated / part.delta`，renderer 的 `[gsdk]` 也收到事件，但 make 页的 `message/part` 始终为空；模型回复只能靠刷新/提交后重拉出现。
+- 根因：同一物理 Workspace 有两个 child store —— 客户端 `sdk.directory` 是 `/var/...`（未解析符号链接），事件目录是服务端规范化后的 `/private/var/...`。两个 store 的 `path.directory` 都解析为 `/private/var/...`，事件只写进其中一个，页面读另一个。
+- 结论：`global-sync` 不再只按精确 key 找 store，而是用 `directoryTargets`（精确 key + `path.directory` 解析为同一目录的所有 store）把事件扇出到全部别名 store。新增纯函数单测 3 例；修复前 make 页的 `message[ses]` 恒为空，修复后 user + assistant 两条都写入页面所读 store，提交后 DOM 文本持续 11.5s 不消失（逐字证据见 D-103）。
+- 影响：仅前端事件分发，不改变服务端协议；多写一份 store 的比例等于同一 Workspace 的路径别名数量（正常 2 个）。
+
+### D-102 第九轮：重复选择同一模型导致第二条消息 500
+
+- 现象：第二条消息 `POST /session/:id/message` 500，错误 `session/model-unavailable: Select an available model before sending a message`，栈在 `selectRuntimeModel` → `ControlPlane.request`。
+- 根因：composer 每条消息都带 model，`selectRuntimeModel` 每次都调用 `sessionSelectModel`；DSH 用 LLM catalog 校验，catalog 过期时即使 runtime 已经在跑同一模型也会报不可用。实际模型切换由 `promptRuntimeSession` 的 `route` 重启逻辑完成（D-097）。
+- 结论：新增 `needsSessionModelSelect`，仅当请求模型与 runtime 当前 `provider/model` 不同才发 select；`session/model-unavailable` 与 `session/not-found` 一样按可恢复处理，让随后的 route 重启/惰性建会话继续。单测 3 例。
+- 残余：R-64（同 Workspace 双 Provider 并发首轮）仍开放；真正切换模型且已有活跃 agent 时的行为仍依赖 DSH。
+
+### D-103 第九轮：消息顺序按 `time.created`，不依赖 DSH 的 UUID id
+
+- 现象：修好事件 store 后，流式文本出现，但提交瞬间消失（D-101 之后仍然复现）。
+- 根因：DSH 消息 id 是 UUID（如 user `msg_a771...`、assistant `msg_a0a7...`），不是单调递增；`event-reducer` 为支持 `Binary.search` 仍按 id 排序 store，而 `InsightTurn.assistantMsgs` 从「当前用户消息」在数组中向后扫描。提交后的 assistant 行因为 id 更小被排到 user 行之前，扫描不到 → 消息不可见；流式临时行 `msg_stream_...` 恰好排在后面，所以先出现、提交后消失。
+- 结论：UI 侧需要“本用户轮次有哪些 assistant 消息”的地方（`assistantMsgs`、`formSubmitted`、`revertArtifacts`、`isLatestTurn`）先按 `time.created`（同时间再用 id）排序，再按原语义扫描；store 仍按 id 排序以保持 `Binary.search` 的 O(log n)。
+- 验证：慢速 stub（`STR → STREAM → STREAMING`，每 800ms 一块）打包 UI E2E：DOM 在 1.25s 出现 `STR`、2.0s 出现 `STREAM`、随后 `STREAMING`，提交后 11.5s 采样文本保持不变；标准 E2E 12/12（含“不重复”“刷新保留”）。
+
 ---
 
 ## 待决策

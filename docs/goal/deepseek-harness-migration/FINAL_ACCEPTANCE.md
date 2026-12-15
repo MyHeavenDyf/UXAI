@@ -1,7 +1,7 @@
-# 最终验收报告（阶段 0–9 + 第六轮评审整改）
+# 最终验收报告（阶段 0–9 + 第六/七/八/九轮评审整改）
 
 - 分支：`exp/harness-base-switch`
-- 验收 HEAD：第八轮整改提交（`git log -1`；父提交 `69366128f`，功能/回归 c77535198，打包 d62494284；运行时代码与 soak 启动点无功能性差异）
+- 验收 HEAD：第九轮用户实测修复提交（`git log -1`；第八轮基线 `99afdfdb0` + 任务 UI 计划 `bf40afedc`；运行时代码与 soak 启动点无功能性差异）
 - 日期：2026-12-15
 - 用户已确认的范围（沿用）：仅 macOS x64；不要求 ARM64 / Windows；不要求正式签名、公证、安装升级回滚；Studio 不迁移 DSH；不要求更大规模真实负载压力；不打 tag / 不合并 `dev`（本分支独立演进）。
 
@@ -149,6 +149,13 @@ SOAK {"minutes":480,"turns":77790,"failures":0,"restarts":518,"peakRssKb":144816
 host 首/末/均/峰：363.4 / 397.9 / 404.0 / 437.1（采样峰 633.1）；DSH：324.8 / 496.0 / 551.2 / 753.2（采样峰 829.1）。
 
 **按 R-56 判据判定：**
+
+**第九轮用户实测缺陷修复（2026-12-15，D-101/D-102）**：
+
+- **流式文本不渲染**：根因是同一 Workspace 存在两个 child store（客户端 `/var/...` 与事件 `/private/var/...`），事件只写进其中一个。`global-sync` 改为按解析后的目录把事件扇出到全部别名 store；`directoryTargets` 单测 3 例（app 侧 57 pass / 0 fail）。打包 UI E2E（慢速 stub）`STREAM_UI` 从 `[]` 变为出现 `E2E_OK`，store 内 `message[ses]` 同时有 user 与 assistant，commit 后 DOM 文本连续 11.5s 保持不消失。
+- **第二条消息 500**：composer 每条消息都带 model，重复 `sessionSelectModel` 在过期 catalog 上触发 `session/model-unavailable`。改为仅模型实际变化才 select，并把该错误与 `session/not-found` 一样按可恢复处理（模型切换仍由 `promptRuntimeSession` 的 route 重启完成，D-097）；`needsSessionModelSelect` 单测 3 例。
+- **流式文本提交后消失**：DSH 消息 id 是 UUID，不是单调递增；提交后的 assistant 行被 id 排序排到 user 行前面，`assistantMsgs` 向后扫描不到。UI 改为先按 `time.created` 排序再收集本轮 assistant。慢速 stub（`STR → STREAM → STREAMING`，800ms/块）打包 UI E2E：DOM 1.25s 出现 `STR`、2.0s `STREAM`、随后 `STREAMING`，提交后连续 11.5s 文本不变。
+- 标准打包 UI E2E（真实窗口 + 打包资源）**12/12 PASS**：真实回答渲染、不重复、刷新保留。
 
 - ① host 最后一完整小时中位 / 第一完整小时中位 = 412.1 / 363.3 = **1.134 ≤ 1.2 → 通过**。
 - ② DSH 进程峰值：最大 753.2 / 中位 577.0 = **1.305 > 1.25 → 不通过**；前 10 次重启峰值均值 365.9 MB，后 10 次 674.6 MB（**+84%**），随重启序号明显上升。

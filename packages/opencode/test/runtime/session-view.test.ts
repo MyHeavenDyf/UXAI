@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { toWithParts } from "../../src/runtime/memory"
+import { needsSessionModelSelect } from "../../src/runtime/session-view"
 import { inspectMessages } from "../../src/server/routes/instance/message-inspect"
 
 const events = [
@@ -113,5 +114,25 @@ describe("event paging (sixth review P1-02)", () => {
     expect(events).toHaveLength(total)
     expect(Math.max(...pages)).toBe(5_000)
     expect(pages.length).toBe(Math.ceil(total / 5_000))
+  })
+})
+
+describe("selectRuntimeModel", () => {
+  const runtime = { provider: "volcengine", model: "deepseek-v4.1-flash" }
+
+  test("does not re-select the model the runtime already runs", () => {
+    // The composer sends its model on every prompt; re-selecting it made DSH
+    // reject the second message with session/model-unavailable (HTTP 500).
+    expect(needsSessionModelSelect(runtime, { providerID: "volcengine", modelID: "deepseek-v4.1-flash" })).toBe(false)
+  })
+
+  test("selects when the prompt switches provider or model", () => {
+    expect(needsSessionModelSelect(runtime, { providerID: "other", modelID: "deepseek-v4.1-flash" })).toBe(true)
+    expect(needsSessionModelSelect(runtime, { providerID: "volcengine", modelID: "other-model" })).toBe(true)
+  })
+
+  test("leaves selection alone when the prompt carries no model", () => {
+    expect(needsSessionModelSelect(runtime, {})).toBe(false)
+    expect(needsSessionModelSelect(runtime, { providerID: "volcengine" })).toBe(false)
   })
 })

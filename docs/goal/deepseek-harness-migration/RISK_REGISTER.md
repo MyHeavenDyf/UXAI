@@ -103,6 +103,12 @@
 
 | R-65 | **长程任务 Product API/UI 未建设**（内部 Task Bridge/Registry/Plan 已有；正式 API 与 Agent Task Center 约 15%） | 中 | 用户无法在 UI 查看/控制长程任务；取消无法中止 DSH 执行 | 按 `AGENT_TASK_UI_PLAN.md` 阶段 B–E：Product Task API + SSE、独立 Agent Task Center、Session Plan Card、取消/人工签收 | 产品化 | 开放（2026-12-15，第八轮建议） |
 
+### 第九轮用户实测（2026-12-15）
+
+| R-66 | ~~同一 Workspace 双拼写导致双 child store，流式事件写错 store~~ | 中 | — | — | 产品接入 | **已关闭（D-101，2026-12-15）**：`/var/...` 与 `/private/var/...` 各建一个 store，事件只落一个；`directoryTargets` 扇出 + 3 例单测；打包 UI E2E `STREAM_UI` 出现 `E2E_OK`，commit 后文本保持 |
+| R-67 | ~~第二条消息重复 select 同一模型触发 `session/model-unavailable` 500~~ | 中 | — | — | 产品接入 | **已关闭（D-102，2026-12-15）**：同模型跳过 select、该错误按可恢复处理；`session-view` 单测 3 例 |
+| R-68 | ~~UI 以消息 id 排序并向后扫描，UUID 提交行被排到 user 之前导致回复消失~~ | 中 | — | — | 产品接入 | **已关闭（D-103，2026-12-15）**：assistant 收集/表单/回退改为按 `time.created` 排序；慢速 stub E2E 观察到 `STR→STREAM→STREAMING` 且提交后保持 11.5s |
+
 ### 第七轮评审（2026-12-15）
 
 | R-62 | ~~Pending Receipt 只能 at-most-once、无法对账~~ | 中低 | — | — | 底座集成 | **已缓解（D-098 + 第八轮 P1-A/B）**：status 感知的 TTL（pending 永不清理）、全量分页对账（300k 事件测试）、queued/retry/unknown；单测 8 pass。UI 恢复入口为后续项 |

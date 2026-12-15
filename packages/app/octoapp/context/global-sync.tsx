@@ -34,7 +34,7 @@ import { SESSION_RECENT_LIMIT } from "./global-sync/types"
 import { formatServerError } from "@/utils/server-errors"
 import { queryOptions, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/solid-query"
 import { createRefreshQueue, type RefreshQueueOpts } from "./global-sync/queue"
-import { directoryKey, replaceProviderList } from "./global-sync/utils"
+import { directoryKey, directoryTargets, replaceProviderList } from "./global-sync/utils"
 
 // jk-j60099994-replace-with-60062650-global-sync-2-start
 // jk-j60099994-replace-with-60062650-global-sync-2-end
@@ -388,25 +388,34 @@ function createGlobalSync() {
       return
     }
 
-    const existing = children.children[key]
-    if (!existing) return
-    children.mark(key)
-    const [store, setStore] = existing
-    applyDirectoryEvent({
-      event,
-      directory,
-      store,
-      setStore,
-      push: queue.push,
-      setSessionTodo,
-      vcsCache: children.vcsCache.get(key),
-      loadLsp: () => {
-        void queryClient.fetchQuery(loadLspQuery(key, sdkFor(directory)))
-      },
-      invalidateMcp: () => {
-        void queryClient.invalidateQueries({ queryKey: mcpQueryKey(key) })
-      },
-    })
+    // One physical workspace can be opened under two spellings: the raw SDK path
+    // (`/var/...`, sent by the client) and the server-resolved real path
+    // (`/private/var/...`, used on events). Both produce a child store, so the
+    // page read one while events were written into the other and streamed text
+    // never rendered. Resolve every child that represents the event directory
+    // (exact key, resolved path, or the same symlink target) and fan the event
+    // out to all of them.
+    const targets = directoryTargets(children.children, directory, (candidate) => candidate[0].path?.directory)
+    if (targets.length === 0) return
+    for (const childKey of targets) {
+      const [store, setStore] = children.children[childKey]!
+      children.mark(childKey)
+      applyDirectoryEvent({
+        event,
+        directory,
+        store,
+        setStore,
+        push: queue.push,
+        setSessionTodo,
+        vcsCache: children.vcsCache.get(childKey),
+        loadLsp: () => {
+          void queryClient.fetchQuery(loadLspQuery(childKey, sdkFor(directory)))
+        },
+        invalidateMcp: () => {
+          void queryClient.invalidateQueries({ queryKey: mcpQueryKey(childKey) })
+        },
+      })
+    }
   })
 
   onCleanup(unsub)

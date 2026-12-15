@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import type { Agent, Config, Provider, ProviderListResponse } from "@opencode-ai/sdk/v2/client"
 import {
   directoryKey,
+  directoryTargets,
   normalizeAgentList,
   normalizeProviderList,
   replaceProviderList,
@@ -81,6 +82,33 @@ describe("directoryKey", () => {
     expect(String(directoryKey("C:/Repos/sst/opencode/"))).toBe("C:/Repos/sst/opencode")
     expect(String(directoryKey("C:/"))).toBe("C:/")
     expect(String(directoryKey("/"))).toBe("/")
+  })
+})
+
+describe("directoryTargets", () => {
+  const resolved = (store: { path?: { directory?: string } }) => store.path?.directory
+
+  test("matches the exact key and every store resolving to the event directory", () => {
+    const children = {
+      "/var/folders/run/ws": { path: { directory: "/private/var/folders/run/ws" } },
+      "/private/var/folders/run/ws": { path: { directory: "/private/var/folders/run/ws" } },
+      "/tmp/other": { path: { directory: "/tmp/other" } },
+    }
+    expect(directoryTargets(children, "/private/var/folders/run/ws", resolved).sort()).toEqual([
+      "/private/var/folders/run/ws",
+      "/var/folders/run/ws",
+    ])
+  })
+
+  test("falls back to the exact key before the store path loads", () => {
+    const children = { "/var/folders/run/ws": { path: { directory: "" } } }
+    expect(directoryTargets(children, "/var/folders/run/ws", resolved)).toEqual(["/var/folders/run/ws"])
+  })
+
+  test("drops events for directories no child represents", () => {
+    expect(directoryTargets({ "/tmp/other": { path: { directory: "/tmp/other" } } }, "/tmp/missing", resolved)).toEqual(
+      [],
+    )
   })
 })
 

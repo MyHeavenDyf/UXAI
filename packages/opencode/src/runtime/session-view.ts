@@ -948,6 +948,21 @@ export function unsupportedPromptFields(payload: Record<string, unknown>): strin
 }
 
 /**
+ * Whether a prompt's model differs from the model the workspace runtime already
+ * runs. The common path (the composer resends the same model on every message)
+ * must not issue `session/select-model`: DSH validates it against the LLM catalog
+ * and answers `session/model-unavailable` on a stale catalog, which used to fail
+ * the whole second message with HTTP 500.
+ */
+export function needsSessionModelSelect(
+  runtime: { provider: string; model: string },
+  requested: { providerID?: string; modelID?: string },
+): boolean {
+  if (requested.providerID === undefined || requested.modelID === undefined) return false
+  return runtime.provider !== requested.providerID || runtime.model !== requested.modelID
+}
+
+/**
  * Apply the prompt's model / reasoning selection to a DSH session through the
  * control plane (P0-04). Returns `undefined` when the id is not a runtime
  * session or no model was requested.
@@ -966,6 +981,10 @@ export async function selectRuntimeModel(
     provider: payload.model.providerID,
     model: payload.model.modelID,
   })
+  // The runtime already runs the requested model: selecting again can fail on a
+  // stale LLM catalog (DSH answers session/model-unavailable) even though the
+  // turn would be correct. Only issue the RPC when the model actually changes.
+  if (!needsSessionModelSelect(runtime, payload.model)) return true
   try {
     await runtime.control.sessionSelectModel({
       sessionId: mapping.dshSessionID,
@@ -974,9 +993,11 @@ export async function selectRuntimeModel(
       ...(payload.variant === undefined ? {} : { reasoningEffort: payload.variant }),
     })
   } catch (error) {
-    // A session that does not exist yet is created lazily by the first prompt
-    // with the start-time route above; selecting on it is a no-op, not a failure.
-    if ((error as { code?: string } | undefined)?.code !== "session/not-found") throw error
+    const code = (error as { code?: string } | undefined)?.code
+    // not-found: the session is created lazily by the first prompt with the
+    // start-time route above. model-unavailable: keep the prompt working on the
+    // runtime's model instead of failing the whole send (second-message 500).
+    if (code !== "session/not-found" && code !== "session/model-unavailable") throw error
   }
   return true
 }
