@@ -88,6 +88,28 @@ export const CreateInput = Schema.Struct({
   .pipe(withStatics((s) => ({ zod: zod(s) })))
 export type CreateInput = Types.DeepMutable<Schema.Schema.Type<typeof CreateInput>>
 
+// Partial update: absent fields keep their stored values. A null model/agent
+// explicitly clears the override (the edit dialog's "默认模型" option), which
+// plain absence cannot express. Spec fields merge with the stored spec so
+// "change the time" does not require resending days/day/expr.
+export const UpdateInput = Schema.Struct({
+  name: Schema.optional(Schema.String),
+  prompt: Schema.optional(Schema.String),
+  schedule_kind: Schema.optional(Schema.Literals(["once", "daily", "weekly", "monthly", "interval", "cron"])),
+  time: Schema.optional(Schema.String),
+  days: Schema.optional(Schema.mutable(Schema.Array(Schema.Number))),
+  day: Schema.optional(Schema.Number),
+  run_at: Schema.optional(Schema.String),
+  seconds: Schema.optional(Schema.Number),
+  expr: Schema.optional(Schema.String),
+  agent: Schema.optional(Schema.NullOr(Schema.String)),
+  model: Schema.optional(Schema.NullOr(Model)),
+  timeout_ms: Schema.optional(Schema.Number),
+})
+  .annotate({ identifier: "ScheduleUpdate" })
+  .pipe(withStatics((s) => ({ zod: zod(s) })))
+export type UpdateInput = Types.DeepMutable<Schema.Schema.Type<typeof UpdateInput>>
+
 const TaskEventSchema = Schema.Struct({
   taskID: ScheduleID,
   info: Info,
@@ -96,6 +118,12 @@ const TaskEventSchema = Schema.Struct({
 export const Event = {
   Created: SyncEvent.define({
     type: "schedule.created",
+    version: 1,
+    aggregate: "taskID",
+    schema: TaskEventSchema,
+  }),
+  Updated: SyncEvent.define({
+    type: "schedule.updated",
     version: 1,
     aggregate: "taskID",
     schema: TaskEventSchema,
@@ -216,12 +244,16 @@ export const history = Effect.fn("Schedule.history")(function* () {
     db
       .select({
         id: ScheduleRunTable.id,
+        task_id: ScheduleTaskTable.id,
         name: ScheduleTaskTable.name,
         status: ScheduleRunTable.status,
         started_at: ScheduleRunTable.started_at,
         // Null when the run's session was deleted: run rows stay as the audit
         // trail, so the UI must not assume a navigable target exists.
         session_id: ScheduleRunTable.session_id,
+        // Task's agent decides the run session's surface (octo_make → Design,
+        // octo_insight → Insight); the UI uses it to route the history jump.
+        agent: ScheduleTaskTable.agent,
       })
       .from(ScheduleRunTable)
       .innerJoin(ScheduleTaskTable, eq(ScheduleRunTable.task_id, ScheduleTaskTable.id))
@@ -296,6 +328,7 @@ export interface Interface {
   readonly create: (input: CreateInput) => Effect.Effect<Info, InvalidError>
   readonly get: (taskID: ScheduleID) => Effect.Effect<Info, NotFound>
   readonly list: (input?: { directory?: string }) => Effect.Effect<Info[]>
+  readonly update: (taskID: ScheduleID, input: UpdateInput) => Effect.Effect<Info, InvalidError | NotFound>
   readonly remove: (taskID: ScheduleID) => Effect.Effect<void, NotFound>
   readonly pause: (input: { id: ScheduleID; reason: "expired" | "completed" }) => Effect.Effect<void, NotFound>
 }
@@ -347,6 +380,88 @@ export const layer: Layer.Layer<Service, never, SyncEvent.Service> = Layer.effec
       return fromRow(row)
     })
 
+    // Partial update of a task. Absent fields keep their stored values; spec
+    // fields merge with the stored spec (change the time without resending
+    // days). Schedule revalidation only runs when a schedule field was sent —
+    // name/prompt-only edits must keep working on a fired once task whose
+    // stored run_at is already in the past. next_run_at is recomputed from the
+    // merged spec so the worker picks up the new timing; status is untouched
+    // (use setEnabled). Emits schedule.updated so clients refresh.
+    const update = Effect.fn("Schedule.update")(function* (taskID: ScheduleID, input: UpdateInput) {
+      const directory = yield* InstanceState.directory
+      const row = Database.use((db) => db.select().from(ScheduleTaskTable).where(eq(ScheduleTaskTable.id, taskID)).get())
+      if (!row) return yield* Effect.fail(new NotFoundError({ message: `Scheduled task not found: ${taskID}` }))
+      if (row.directory !== directory) return yield* new InvalidError({ message: "任务不存在" })
+      const now = Date.now()
+
+      const prompt = input.prompt === undefined ? row.prompt : input.prompt.trim()
+      if (input.prompt !== undefined && !prompt) return yield* new InvalidError({ message: "任务内容不能为空" })
+      const name = input.name === undefined ? row.name : (input.name.trim() || undefined)
+
+      const scheduleTouched =
+        input.schedule_kind !== undefined ||
+        input.time !== undefined ||
+        input.days !== undefined ||
+        input.day !== undefined ||
+        input.run_at !== undefined ||
+        input.seconds !== undefined ||
+        input.expr !== undefined
+      const kind = (input.schedule_kind ?? row.schedule_kind) as ScheduleKind
+      // Merge spec fields: take the input's, else carry the stored one forward
+      // (only the fields meaningful for the effective kind).
+      const fields = {
+        time: input.time ??
+          (row.schedule.kind === "daily" || row.schedule.kind === "weekly" || row.schedule.kind === "monthly"
+            ? row.schedule.time
+            : undefined),
+        days: input.days ?? (row.schedule.kind === "weekly" ? [...row.schedule.days] : undefined),
+        day: input.day ?? (row.schedule.kind === "monthly" ? row.schedule.day : undefined),
+        run_at: input.run_at ?? (row.schedule.kind === "once" ? new Date(row.schedule.run_at).toISOString() : undefined),
+        seconds: input.seconds ?? (row.schedule.kind === "interval" ? row.schedule.seconds : undefined),
+        expr: input.expr ?? (row.schedule.kind === "cron" ? row.schedule.expr : undefined),
+      }
+      if (scheduleTouched) {
+        const problem = validateSpec(kind, fields)
+        if (problem) return yield* new InvalidError({ message: problem })
+        if (nextRun(buildSpec(kind, fields), now) === undefined)
+          return yield* new InvalidError({ message: "Schedule never fires" })
+      }
+      const spec = scheduleTouched ? buildSpec(kind, fields) : row.schedule
+
+      const info: Info = {
+        id: row.id,
+        directory: row.directory,
+        name: name ?? prompt.slice(0, 60),
+        prompt,
+        schedule_kind: kind,
+        schedule: spec,
+        timezone: row.timezone ?? undefined,
+        session_target: row.session_target,
+        source: row.source,
+        source_session_id: row.source_session_id ?? undefined,
+        permission: row.permission ?? undefined,
+        // null clears the override; absent keeps the stored one.
+        agent: input.agent === undefined ? (row.agent ?? undefined) : (input.agent ?? undefined),
+        model: input.model === undefined ? (row.model ?? undefined) : (input.model ?? undefined),
+        status: row.status,
+        next_run_at: scheduleTouched ? nextRun(spec, now)! : row.next_run_at,
+        last_run_at: row.last_run_at ?? undefined,
+        // Kind change restarts the expiry window (same formula as create);
+        // same-kind edits keep the original expiry.
+        expires_at:
+          scheduleTouched && kind !== row.schedule_kind
+            ? expiryFor(kind) === undefined
+              ? undefined
+              : now + expiryFor(kind)!
+            : (row.expires_at ?? undefined),
+        timeout_ms: input.timeout_ms ?? row.timeout_ms,
+        time_created: row.time_created,
+        time_updated: now,
+      }
+      yield* sync.run(Event.Updated, { taskID: row.id, info })
+      return info
+    })
+
     const list = Effect.fn("Schedule.list")(function* (input?: { directory?: string }) {
       const directory = input?.directory ?? (yield* InstanceState.directory)
       return Database.use((db) =>
@@ -375,7 +490,7 @@ export const layer: Layer.Layer<Service, never, SyncEvent.Service> = Layer.effec
       yield* sync.run(Event.Paused, { taskID: input.id, reason: input.reason })
     })
 
-    return Service.of({ create, get, list, remove, pause })
+    return Service.of({ create, get, list, update, remove, pause })
   }),
 )
 

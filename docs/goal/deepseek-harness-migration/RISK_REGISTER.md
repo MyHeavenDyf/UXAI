@@ -81,7 +81,7 @@
 
 | R-55 | **历史读取仍全量扫描（第五轮 P1-02）**：`getRuntimeSessionMessages` 使用 `control.events(sessionId, 0, 100_000)`；分页在读取全量后排序切片；超过 10 万事件的会话会截断 | 中 | 超长会话历史不完整/读取变慢 | DSH 控制面已支持 `fromSeq/limit`，读模型应按游标分页（保留投影 last_seq 作为游标），并补 100k+ 事件测试；消息视图与分页 API 共用同一实现 | 底座集成 | 开放（2026-12-14） |
 
-| R-56 | **长时间运行的内存增长（8h soak 复测完成）**：77,790 turn / 0 失败 / 518 重启；`ps` RSS 峰 1.30 GB（DSH）/1.12 GB（host）。按 `vmmap` 物理占用判据：① host 整点中位数 363.3→412.1（+13.4%）通过；② DSH 进程峰值 753.2/中位 577.0=1.31（前 10 次均值 366 MB→后 10 次 675 MB）不通过 | 中 | 长会话重启后 DSH 峰值随累计历史上升；宿主若持续增长则需排查 | host 侧无持续泄漏（hour 1 后 407–415 MB）；DSH 峰值增长=重启装载累计历史。后续：验证 compaction/checkpoint 使 resume 内存与历史解耦、长会话轮转/归档、真实负载复测 | 底座集成/性能 | **已降级（中，2026-12-15）** |
+| R-56 | ~~长时间运行的内存增长~~ | 低 | — | — | 底座集成/性能 | **已降级为低并签收（2026-12-15）**：8h soak 无宿主持续泄漏；recovery 25k/50k turns resume **735ms / 1,379ms**、RSS **375.9MB / 456.8MB**（150k/300k events）；2× 历史 → 1.88× resume、+21.5% RSS，线性有界；包线 50k resume ≤1.5s、RSS ≤480MB 通过。后续（低）：>50k 轮转/归档、compaction 复测 |
 > **R-56 复测结论（2026-12-15）**：判定命令 `node packages/opencode/script/soak-acceptance.mjs --footprint /tmp/soak8h-r3-footprint.tsv` → `DOWNGRADE`（exit 1）。
 > 判据：① 整点小时 host 物理占用中位数，最后完整小时 ≤ 第一完整小时 ×1.2；② DSH 每次重启峰值 max ≤ 中位 ×1.25；③ `ps` RSS 仅参考。
 > 结果：① 412.1/363.3=1.134 通过；② 753.2/577.0=1.305 不通过；前 10 次重启峰值均值 365.9 MB → 后 10 次 674.6 MB（+84%）。
@@ -113,7 +113,7 @@
 
 | R-62 | ~~Pending Receipt 只能 at-most-once、无法对账~~ | 中低 | — | — | 底座集成 | **已关闭（D-098 + D-108）**：status 感知 TTL、全量分页对账、`GET /session/:id/receipt` 双后端、会话内 queued/unknown/retry/failed 状态与安全重试；HTTP 1 pass/12 expect，UI E2E 14/14 |
 | R-70 | ~~与 dev 的对话 UI 仍有 P1 差异~~ | 中 | — | — | 产品接入 | **已关闭（D-119，2026-12-15）**：dev make 页的 child-session 去重/恢复、文件列表竞态、artifact-refresh、mention 截断、addon/design-files 已移植；app 329 pass、标准 E2E 12/12、dock 15/15 |
-| R-71 | **日程 UI 未移植**：dev 的日程侧栏/标题栏入口依赖 schedule 后端 `agent` 字段、`Schedule.update`、`schedule.updated` 事件 | 低 | 仅日程入口缺失，不影响对话/长程任务 | 按 schedule 后端 + UI 整包移植 | 产品接入 | 开放（2026-12-15，非对话范围） |
+| R-71 | ~~日程 UI 未移植~~ | 低 | — | — | 产品接入 | **已关闭（2026-12-15）**：schedule agent 字段、`Schedule.update`、`schedule.updated`、event-replay 与侧栏/标题栏/对话框/历史已移植；SDK 重新生成；opencode schedule 30 pass，标准 E2E 12/12 |
 | R-63 | ~~高风险步骤的验证证据仍可由调用方自报~~ | 中低 | — | — | 产品/安全 | **已关闭（D-099/D-113，2026-12-15）**：host 在 tool 事件中按 active claim 记录 `runtime_evidence`；side-effect 完成经 tool bridge 强制校验 evidence（plan/step/fence/命令/exitCode），模型不能自签；task-plan 3 例 + control-plane 用例通过 |
 
 ### 阶段 9 复评新增

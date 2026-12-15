@@ -82,6 +82,7 @@ export type Event =
   | EventSessionNextCompactionDelta
   | EventSessionNextCompactionEnded
   | EventScheduleCreated
+  | EventScheduleUpdated
   | EventScheduleDeleted
   | EventSchedulePaused
 
@@ -933,6 +934,7 @@ export type GlobalEvent = {
     | EventSessionNextCompactionDelta
     | EventSessionNextCompactionEnded
     | EventScheduleCreated
+    | EventScheduleUpdated
     | EventScheduleDeleted
     | EventSchedulePaused
     | SyncEventMessageUpdated
@@ -969,6 +971,7 @@ export type GlobalEvent = {
     | SyncEventSessionNextCompactionDelta
     | SyncEventSessionNextCompactionEnded
     | SyncEventScheduleCreated
+    | SyncEventScheduleUpdated
     | SyncEventScheduleDeleted
     | SyncEventSchedulePaused
 }
@@ -1965,6 +1968,21 @@ export type ScheduleCreatePayload = {
   timeout_ms?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
 }
 
+export type ScheduleUpdatePayload = {
+  name?: string
+  prompt?: string
+  schedule_kind?: "once" | "daily" | "weekly" | "monthly" | "interval" | "cron"
+  time?: string
+  days?: Array<number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN">
+  day?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  run_at?: string
+  seconds?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  expr?: string
+  agent?: string
+  model?: ScheduleModel
+  timeout_ms?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+}
+
 export type Session9 = {
   id: string
   slug: string
@@ -2037,7 +2055,7 @@ export type ScheduleSpec1 =
       expr: string
     }
 
-export type ScheduleTask2 = {
+export type ScheduleTask3 = {
   id: string
   directory: string
   name?: string
@@ -2639,6 +2657,18 @@ export type SyncEventSessionNextCompactionEnded = {
 export type SyncEventScheduleCreated = {
   type: "sync"
   name: "schedule.created.1"
+  id: string
+  seq: number
+  aggregateID: "taskID"
+  data: {
+    taskID: string
+    info: ScheduleTask
+  }
+}
+
+export type SyncEventScheduleUpdated = {
+  type: "sync"
+  name: "schedule.updated.1"
   id: string
   seq: number
   aggregateID: "taskID"
@@ -3447,6 +3477,15 @@ export type EventSessionNextCompactionEnded = {
 export type EventScheduleCreated = {
   id: string
   type: "schedule.created"
+  properties: {
+    taskID: string
+    info: ScheduleTask
+  }
+}
+
+export type EventScheduleUpdated = {
+  id: string
+  type: "schedule.updated"
   properties: {
     taskID: string
     info: ScheduleTask
@@ -6952,6 +6991,32 @@ export type SessionPromptResponses = {
 }
 
 export type SessionPromptResponse = SessionPromptResponses[keyof SessionPromptResponses]
+
+export type SessionReceiptData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+    key?: string
+    messageID?: string
+  }
+  url: "/session/{sessionID}/receipt"
+}
+
+export type SessionReceiptResponses = {
+  /**
+   * Idempotent submission receipt status (queued/unknown/retry/missing)
+   */
+  200: {
+    status: "queued" | "unknown" | "retry" | "missing"
+    messageId?: string
+  }
+}
+
+export type SessionReceiptResponse = SessionReceiptResponses[keyof SessionReceiptResponses]
 
 export type SessionDeleteMessageData = {
   body?: never
@@ -10980,6 +11045,314 @@ export type RuntimeEventsResponses = {
 
 export type RuntimeEventsResponse = RuntimeEventsResponses[keyof RuntimeEventsResponses]
 
+export type AgentTaskListData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+    sessionID?: string
+    acceptance?: "pending" | "accepted" | "rejected" | "partial" | "cancelled"
+    limit?: number
+    before?: string
+  }
+  url: "/agent-tasks"
+}
+
+export type AgentTaskListErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type AgentTaskListError = AgentTaskListErrors[keyof AgentTaskListErrors]
+
+export type AgentTaskListResponses = {
+  /**
+   * Task plans of this workspace, newest first
+   */
+  200: {
+    items: Array<{
+      [key: string]: unknown
+    }>
+    cursor?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }
+}
+
+export type AgentTaskListResponse = AgentTaskListResponses[keyof AgentTaskListResponses]
+
+export type AgentTaskDetailData = {
+  body?: never
+  path: {
+    planId: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/agent-tasks/{planId}"
+}
+
+export type AgentTaskDetailErrors = {
+  /**
+   * Not found
+   */
+  404: NotFoundError
+}
+
+export type AgentTaskDetailError = AgentTaskDetailErrors[keyof AgentTaskDetailErrors]
+
+export type AgentTaskDetailResponses = {
+  /**
+   * Plan, steps, checkpoints, milestones and acceptance
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type AgentTaskDetailResponse = AgentTaskDetailResponses[keyof AgentTaskDetailResponses]
+
+export type AgentTaskContinueData = {
+  body?: {
+    idempotencyKey?: string
+  }
+  path: {
+    planId: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/agent-tasks/{planId}/continue"
+}
+
+export type AgentTaskContinueErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * Not found
+   */
+  404: NotFoundError
+}
+
+export type AgentTaskContinueError = AgentTaskContinueErrors[keyof AgentTaskContinueErrors]
+
+export type AgentTaskContinueResponses = {
+  /**
+   * Plan after requeueing and asking the session to continue
+   */
+  200: {
+    ok: boolean
+    plan: {
+      [key: string]: unknown
+    }
+  }
+}
+
+export type AgentTaskContinueResponse = AgentTaskContinueResponses[keyof AgentTaskContinueResponses]
+
+export type AgentTaskPauseData = {
+  body?: never
+  path: {
+    planId: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/agent-tasks/{planId}/pause"
+}
+
+export type AgentTaskPauseErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * Not found
+   */
+  404: NotFoundError
+}
+
+export type AgentTaskPauseError = AgentTaskPauseErrors[keyof AgentTaskPauseErrors]
+
+export type AgentTaskPauseResponses = {
+  /**
+   * Plan paused; the in-flight DSH turn is aborted
+   */
+  200: {
+    ok: boolean
+    plan: {
+      [key: string]: unknown
+    }
+  }
+}
+
+export type AgentTaskPauseResponse = AgentTaskPauseResponses[keyof AgentTaskPauseResponses]
+
+export type AgentTaskCancelData = {
+  body?: never
+  path: {
+    planId: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/agent-tasks/{planId}/cancel"
+}
+
+export type AgentTaskCancelErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * Not found
+   */
+  404: NotFoundError
+}
+
+export type AgentTaskCancelError = AgentTaskCancelErrors[keyof AgentTaskCancelErrors]
+
+export type AgentTaskCancelResponses = {
+  /**
+   * Plan after cancelling; the owning DSH turn is aborted
+   */
+  200: {
+    ok: boolean
+    plan: {
+      [key: string]: unknown
+    }
+  }
+}
+
+export type AgentTaskCancelResponse = AgentTaskCancelResponses[keyof AgentTaskCancelResponses]
+
+export type AgentTaskForceData = {
+  body?: {
+    [key: string]: unknown
+  }
+  path: {
+    planId: string
+    stepId: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/agent-tasks/{planId}/steps/{stepId}/force"
+}
+
+export type AgentTaskForceErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * Not found
+   */
+  404: NotFoundError
+}
+
+export type AgentTaskForceError = AgentTaskForceErrors[keyof AgentTaskForceErrors]
+
+export type AgentTaskForceResponses = {
+  /**
+   * Plan after confirming an interrupted side-effect step
+   */
+  200: {
+    ok: boolean
+    plan: {
+      [key: string]: unknown
+    }
+  }
+}
+
+export type AgentTaskForceResponse = AgentTaskForceResponses[keyof AgentTaskForceResponses]
+
+export type AgentTaskApproveData = {
+  body?: {
+    passed: boolean
+    kind?: "command" | "test" | "manual" | "external"
+    command?: string
+    exitCode?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    detail?: string
+    evidence?: string
+    approver: string
+  }
+  path: {
+    planId: string
+    stepId: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/agent-tasks/{planId}/steps/{stepId}/approve"
+}
+
+export type AgentTaskApproveErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * Not found
+   */
+  404: NotFoundError
+}
+
+export type AgentTaskApproveError = AgentTaskApproveErrors[keyof AgentTaskApproveErrors]
+
+export type AgentTaskApproveResponses = {
+  /**
+   * Plan after a manual verification sign-off
+   */
+  200: {
+    ok: boolean
+    plan: {
+      [key: string]: unknown
+    }
+  }
+}
+
+export type AgentTaskApproveResponse = AgentTaskApproveResponses[keyof AgentTaskApproveResponses]
+
+export type AgentTaskEventsData = {
+  body?: never
+  path: {
+    planId: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/agent-tasks/{planId}/events"
+}
+
+export type AgentTaskEventsErrors = {
+  /**
+   * Not found
+   */
+  404: NotFoundError
+}
+
+export type AgentTaskEventsError = AgentTaskEventsErrors[keyof AgentTaskEventsErrors]
+
+export type AgentTaskEventsResponses = {
+  /**
+   * Success
+   */
+  200: string
+}
+
+export type AgentTaskEventsResponse = AgentTaskEventsResponses[keyof AgentTaskEventsResponses]
+
 export type ScheduleHistoryData = {
   body?: never
   path?: never
@@ -10996,10 +11369,12 @@ export type ScheduleHistoryResponses = {
    */
   200: Array<{
     id: string
+    task_id: string
     name: string
     status: string
     started_at: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
     session_id: string
+    agent: string
   }>
 }
 
@@ -11198,6 +11573,40 @@ export type ScheduleRemoveResponses = {
 }
 
 export type ScheduleRemoveResponse = ScheduleRemoveResponses[keyof ScheduleRemoveResponses]
+
+export type ScheduleUpdateData = {
+  body?: ScheduleUpdatePayload
+  path: {
+    id: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/schedule/{id}"
+}
+
+export type ScheduleUpdateErrors = {
+  /**
+   * BadRequest | ScheduleInvalidError
+   */
+  400: BadRequestError | ScheduleInvalidError
+  /**
+   * Not found
+   */
+  404: NotFoundError
+}
+
+export type ScheduleUpdateError = ScheduleUpdateErrors[keyof ScheduleUpdateErrors]
+
+export type ScheduleUpdateResponses = {
+  /**
+   * Updated scheduled task
+   */
+  200: ScheduleTask
+}
+
+export type ScheduleUpdateResponse = ScheduleUpdateResponses[keyof ScheduleUpdateResponses]
 
 export type PtyConnectData = {
   body?: never

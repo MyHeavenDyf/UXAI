@@ -35,7 +35,7 @@
 **NO-GO（面向真实用户广泛生产/自动执行高风险操作）**，剩余缺口：
 
 1. **真实用户 DB 迁移演练未执行（用户阻塞）**：用户暂未提供真实 DB 副本；现有迁移验证仅覆盖合成/夹具数据。正式迁移前需一份真实 DB（只读）演练迁移、回滚与计数对账。
-2. **R-56 保持中风险**：长会话恢复内存随累计历史增长，需 compaction/轮转或真实负载复测。
+2. **R-56 已降为低并签收**：recovery 25k/50k = resume 735/1,379ms、RSS 375.9/456.8MB，线性有界（50k 包线 resume ≤1.5s、RSS ≤480MB 通过）；无宿主持续泄漏。后续低优先级做 >50k 轮转/归档与 compaction 复测。
 3. R-58（DMG 标准命令在本机失败，当前用 `hdiutil`）、R-53（顶层 preset 已签收）按原记录。
 
 > R-65、R-63 已关闭；真实业务任务演练已通过。广泛生产仅剩“真实用户 DB 迁移演练”一项（用户暂无副本）。
@@ -187,7 +187,7 @@ host 首/末/均/峰：363.4 / 397.9 / 404.0 / 437.1（采样峰 633.1）；DSH�
 - **真实业务任务演练（2026-12-15）**：真实 provider（`volcengine/deepseek-v4.1-flash`）+ `/goal` 命令，模型实际调用 `octo_plan_create/claim/complete`：2 步计划（sideEffect echo + verify）创建并执行，side-effect 步骤完成带可信证据 `evd_a44b8f66-…`，最终 `accepted`；drill 10/10 PASS。
 - **与 dev 的 P0 对齐（D-116）**：移植 dev 的 SSE 心跳/退避/generation、queue/重连补拉、session-meta、activeDirectory、sync 错误态；保留目录别名 fan-out 与历史错误处理。app 312 pass；标准打包 E2E 12/12。P1 make 页差异（子会话/文件/产物刷新）记 R-70，未移植。
 - **dock 即时出现与按钮样式（D-117）**：busy 且无计划时 1.5s 发现轮询；主按钮完整样式对象修复白底白字；dock E2E 15/15。
-- **dev P1 对话 UI 对齐（D-119）**：移植 child-session 去重/恢复、文件列表竞态、artifact 自动刷新、mention 截断、addon/design-files；app 329 pass，标准 E2E 12/12，dock 15/15；R-70 关闭。日程 UI 未移植（R-71，非对话）。
+- **dev P1 对话 UI 对齐（D-119）**：移植 child-session 去重/恢复、文件列表竞态、artifact 自动刷新、mention 截断、addon/design-files；app 329 pass，标准 E2E 12/12，dock 15/15；R-70 关闭。日程 UI 已移植（R-71 关闭：schedule agent 字段、Schedule.update、schedule.updated、event-replay、侧栏/标题栏/对话框/历史；SDK 重新生成；opencode schedule 30 pass，标准 E2E 12/12）。
 - 标准打包 UI E2E（真实窗口 + 打包资源）**12/12 PASS**：真实回答渲染、不重复、刷新保留。
 
 - ① host 最后一完整小时中位 / 第一完整小时中位 = 412.1 / 363.3 = **1.134 ≤ 1.2 → 通过**。

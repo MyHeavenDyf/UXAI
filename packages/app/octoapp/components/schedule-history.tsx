@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, Show } from "solid-js"
 import { useNavigate } from "@solidjs/router"
 import type { ScheduleHistoryResponse } from "@opencode-ai/sdk/v2/client"
+import { MAKE_AGENT } from "@/constants/agent"
 import { ScheduleSelect } from "./schedule-select"
 
 const statuses = {
@@ -158,7 +159,12 @@ export function ScheduleHistory(props: { runs: ScheduleHistoryResponse }) {
                       style={{ cursor: run.session_id ? "pointer" : "default" }}
                       classList={{ "hover:bg-[rgba(0,0,0,0.03)]": !!run.session_id, "pr-2": !!run.session_id }}
                       disabled={!run.session_id}
-                      onClick={() => run.session_id && navigate(`/insight/${run.session_id}`)}
+                      onClick={() =>
+                        run.session_id &&
+                        // 任务 agent 决定执行会话所在 surface(octo_make → Design,其余 → Insight),
+                        // 跳转必须落对 surface,否则在错误页面上打开会话。
+                        navigate(`${run.agent === MAKE_AGENT ? "/make" : "/insight"}/${run.session_id}`)
+                      }
                       title={run.session_id ? "查看执行会话" : "执行会话已被删除"}
                     >
                       <div class="flex flex-wrap items-center gap-2">

@@ -71,6 +71,27 @@ const CreatePayloadSchema = z.object({
   timeout_ms: z.number().optional().meta({ description: "Per-run timeout in ms; defaults to 900000" }),
 })
 
+const UpdatePayloadSchema = z.object({
+  name: z.string().optional().meta({ description: "Display name; empty falls back to a slice of the prompt" }),
+  prompt: z.string().optional().meta({ description: "Self-contained prompt to execute at each scheduled run" }),
+  schedule_kind: z.enum(["once", "daily", "weekly", "monthly", "interval", "cron"]).optional().meta({
+    description: "Repeating frequency; spec fields merge with the stored spec when omitted",
+  }),
+  time: z.string().optional().meta({ description: "HH:MM local timezone; required for daily/weekly/monthly" }),
+  days: z.array(z.number()).optional().meta({ description: "1=Monday … 7=Sunday; required for weekly" }),
+  day: z.number().optional().meta({ description: "1-31, months lacking the day are skipped; required for monthly" }),
+  run_at: z.string().optional().meta({ description: "ISO 8601 datetime; required for once" }),
+  seconds: z.number().optional().meta({ description: "Seconds between runs, minimum 60; required for interval" }),
+  expr: z.string().optional().meta({ description: "5-field cron expression; required for cron" }),
+  agent: z
+    .string()
+    .nullable()
+    .optional()
+    .meta({ description: "Agent name for the run; null clears the override, absent keeps it" }),
+  model: ModelSchema.nullable().optional().meta({ description: "Model override for the run; null clears it" }),
+  timeout_ms: z.number().optional().meta({ description: "Per-run timeout in ms" }),
+})
+
 export const ScheduleRoutes = lazy(() =>
   new Hono()
     .get(
@@ -88,10 +109,16 @@ export const ScheduleRoutes = lazy(() =>
                   z.array(
                     z.object({
                       id: z.string(),
+                      task_id: z.string().meta({
+                        description: "Owning task id; maps a run session back to its task (edit/view entry)",
+                      }),
                       name: z.string().nullable(),
                       status: z.string(),
                       started_at: z.number(),
                       session_id: z.string().nullable(),
+                      agent: z.string().nullable().meta({
+                        description: "Task's agent; routes the run-session jump to its surface (octo_make → Design, octo_insight → Insight)",
+                      }),
                     }),
                   ),
                 ),
@@ -148,6 +175,47 @@ export const ScheduleRoutes = lazy(() =>
           Effect.mapError((err) => new HTTPException(400, { message: err.message })),
         )
       }),
+    )
+    .patch(
+      "/:id",
+      describeRoute({
+        summary: "Update a scheduled task",
+        description:
+          "Partially update a scheduled task. Absent fields keep their stored values; spec fields merge with the stored spec. next_run_at is recomputed from the merged schedule (status untouched — use the status endpoint).",
+        operationId: "schedule.update",
+        responses: {
+          200: {
+            description: "Updated scheduled task",
+            content: {
+              "application/json": {
+                schema: resolver(TaskSchema),
+              },
+            },
+          },
+          ...errors(400, 404),
+        },
+      }),
+      validator("json", UpdatePayloadSchema),
+      (c) =>
+        jsonRequest("ScheduleRoutes.update", c, function* () {
+          if (!c.req.param("id").startsWith("sch_"))
+            return yield* Effect.fail(new HTTPException(404, { message: `Scheduled task not found: ${c.req.param("id")}` }))
+          const { model, ...rest } = c.req.valid("json")
+          const svc = yield* Schedule.Service
+          return yield* svc
+            .update(ScheduleID.descending(c.req.param("id")), {
+              ...rest,
+              // zod 校验的是裸字符串;入 Effect 域前先解码成品牌化 Model
+              ...(model ? { model: Schema.decodeUnknownSync(Schedule.Model)(model) } : { model: model ?? undefined }),
+            })
+            .pipe(
+              Effect.mapError((err) =>
+                err instanceof NotFoundError
+                  ? new HTTPException(404, { message: err.message })
+                  : new HTTPException(400, { message: err.message }),
+              ),
+            )
+        }),
     )
     .get(
       "/",

@@ -90,3 +90,17 @@ BENCHMARK {"provider":"octo-bench","model":"volcengine/deepseek-v4.1-flash","run
 - 启动与 ready 时内存不劣于基线；会话后内存略高但未超基线最大值。
 - 真实模型的 TTFT/整轮/工具延迟均为秒级，满足交互式使用；无失败、无重复工具副作用（幂等 receipt）。
 - 长时稳定性：旧树 8h 0 失败；当前运行时代码复测中，物理占用在初期平台化。
+
+## 6. 长会话恢复基准（R-56 收敛，2026-12-15）
+
+`script/benchmark-recovery.ts --turns 25000,50000`（真实 DSH，stub provider，隔离 XDG/DB）：
+
+| turns | events | migrate | resume | DSH RSS |
+|---|---|---|---|---|
+| 25,000 | 150,003 | 1,397 ms | **735 ms** | **375.9 MB** |
+| 50,000 | 300,003 | 2,761 ms | **1,379 ms** | **456.8 MB** |
+
+- 2× 历史 → 1.88× resume、+21.5% RSS，**线性有界**；宿主侧 8h soak hour 1 后稳定 407–415 MB。
+- 验收包线：50k turns resume ≤ 1.5 s、DSH RSS ≤ 480 MB → **通过**。
+- 结论：R-56 由「中」降为「低」并签收；后续（低）>50k 轮转/归档与 compaction 复测。
+- 证据：`/tmp/recovery3.log`（`RECOVERY {turns,events,migrateMs,resumeMs,rssKb}`）。

@@ -4,6 +4,22 @@ import { client } from "./client.gen.js"
 import { buildClientParams, type Client, type Options as Options2, type TDataShape } from "./client/index.js"
 import type {
   AgentPartInput,
+  AgentTaskApproveErrors,
+  AgentTaskApproveResponses,
+  AgentTaskCancelErrors,
+  AgentTaskCancelResponses,
+  AgentTaskContinueErrors,
+  AgentTaskContinueResponses,
+  AgentTaskDetailErrors,
+  AgentTaskDetailResponses,
+  AgentTaskEventsErrors,
+  AgentTaskEventsResponses,
+  AgentTaskForceErrors,
+  AgentTaskForceResponses,
+  AgentTaskListErrors,
+  AgentTaskListResponses,
+  AgentTaskPauseErrors,
+  AgentTaskPauseResponses,
   AppAgentsResponses,
   AppLogErrors,
   AppLogResponses,
@@ -194,6 +210,9 @@ import type {
   ScheduleRunNowResponses,
   ScheduleSetEnabledErrors,
   ScheduleSetEnabledResponses,
+  ScheduleUpdateErrors,
+  ScheduleUpdatePayload,
+  ScheduleUpdateResponses,
   SessionAbortErrors,
   SessionAbortResponses,
   SessionChildrenErrors,
@@ -247,6 +266,7 @@ import type {
   SessionPromptAsyncResponses,
   SessionPromptErrors,
   SessionPromptResponses,
+  SessionReceiptResponses,
   SessionReorderErrors,
   SessionReorderResponses,
   SessionRevertErrors,
@@ -4662,6 +4682,37 @@ export class Session2 extends HeyApiClient {
     })
   }
 
+  public receipt<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      key?: string
+      messageID?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "key" },
+            { in: "query", key: "messageID" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<SessionReceiptResponses, unknown, ThrowOnError>({
+      url: "/session/{sessionID}/receipt",
+      ...options,
+      ...params,
+    })
+  }
+
   /**
    * Delete message
    *
@@ -8486,6 +8537,274 @@ export class Runtime extends HeyApiClient {
   }
 }
 
+export class AgentTask extends HeyApiClient {
+  /**
+   * List long-running task plans
+   *
+   * Filter by session and acceptance; `cursor` is passed back as `before` for the next page.
+   */
+  public list<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      sessionID?: string
+      acceptance?: "pending" | "accepted" | "rejected" | "partial" | "cancelled"
+      limit?: number
+      before?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "sessionID" },
+            { in: "query", key: "acceptance" },
+            { in: "query", key: "limit" },
+            { in: "query", key: "before" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<AgentTaskListResponses, AgentTaskListErrors, ThrowOnError>({
+      url: "/agent-tasks",
+      ...options,
+      ...params,
+    })
+  }
+
+  public detail<ThrowOnError extends boolean = false>(
+    parameters: {
+      planId: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "planId" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<AgentTaskDetailResponses, AgentTaskDetailErrors, ThrowOnError>({
+      url: "/agent-tasks/{planId}",
+      ...options,
+      ...params,
+    })
+  }
+
+  public continue<ThrowOnError extends boolean = false>(
+    parameters: {
+      planId: string
+      directory?: string
+      workspace?: string
+      idempotencyKey?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "planId" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "idempotencyKey" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<AgentTaskContinueResponses, AgentTaskContinueErrors, ThrowOnError>({
+      url: "/agent-tasks/{planId}/continue",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  public pause<ThrowOnError extends boolean = false>(
+    parameters: {
+      planId: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "planId" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<AgentTaskPauseResponses, AgentTaskPauseErrors, ThrowOnError>({
+      url: "/agent-tasks/{planId}/pause",
+      ...options,
+      ...params,
+    })
+  }
+
+  public cancel<ThrowOnError extends boolean = false>(
+    parameters: {
+      planId: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "planId" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<AgentTaskCancelResponses, AgentTaskCancelErrors, ThrowOnError>({
+      url: "/agent-tasks/{planId}/cancel",
+      ...options,
+      ...params,
+    })
+  }
+
+  public force<ThrowOnError extends boolean = false>(
+    parameters: {
+      planId: string
+      stepId: string
+      directory?: string
+      workspace?: string
+      body?: {
+        [key: string]: unknown
+      }
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "planId" },
+            { in: "path", key: "stepId" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { key: "body", map: "body" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<AgentTaskForceResponses, AgentTaskForceErrors, ThrowOnError>({
+      url: "/agent-tasks/{planId}/steps/{stepId}/force",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  public approve<ThrowOnError extends boolean = false>(
+    parameters: {
+      planId: string
+      stepId: string
+      directory?: string
+      workspace?: string
+      passed?: boolean
+      kind?: "command" | "test" | "manual" | "external"
+      command?: string
+      exitCode?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      detail?: string
+      evidence?: string
+      approver?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "planId" },
+            { in: "path", key: "stepId" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "passed" },
+            { in: "body", key: "kind" },
+            { in: "body", key: "command" },
+            { in: "body", key: "exitCode" },
+            { in: "body", key: "detail" },
+            { in: "body", key: "evidence" },
+            { in: "body", key: "approver" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<AgentTaskApproveResponses, AgentTaskApproveErrors, ThrowOnError>({
+      url: "/agent-tasks/{planId}/steps/{stepId}/approve",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  public events<ThrowOnError extends boolean = false>(
+    parameters: {
+      planId: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "planId" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).sse.get<AgentTaskEventsResponses, AgentTaskEventsErrors, ThrowOnError>({
+      url: "/agent-tasks/{planId}/events",
+      ...options,
+      ...params,
+    })
+  }
+}
+
 export class Schedule extends HeyApiClient {
   public history<ThrowOnError extends boolean = false>(
     parameters?: {
@@ -8715,6 +9034,45 @@ export class Schedule extends HeyApiClient {
       ...params,
     })
   }
+
+  /**
+   * Update a scheduled task
+   *
+   * Partially update a scheduled task. Absent fields keep their stored values; spec fields merge with the stored spec. next_run_at is recomputed from the merged schedule (status untouched — use the status endpoint).
+   */
+  public update<ThrowOnError extends boolean = false>(
+    parameters: {
+      id: string
+      directory?: string
+      workspace?: string
+      scheduleUpdatePayload?: ScheduleUpdatePayload
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "id" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { key: "scheduleUpdatePayload", map: "body" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).patch<ScheduleUpdateResponses, ScheduleUpdateErrors, ThrowOnError>({
+      url: "/schedule/{id}",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
 }
 
 export class OpencodeClient extends HeyApiClient {
@@ -8898,6 +9256,11 @@ export class OpencodeClient extends HeyApiClient {
   private _runtime?: Runtime
   get runtime(): Runtime {
     return (this._runtime ??= new Runtime({ client: this.client }))
+  }
+
+  private _agentTask?: AgentTask
+  get agentTask(): AgentTask {
+    return (this._agentTask ??= new AgentTask({ client: this.client }))
   }
 
   private _schedule?: Schedule

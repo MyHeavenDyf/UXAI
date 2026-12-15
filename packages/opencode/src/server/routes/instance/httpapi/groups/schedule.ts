@@ -22,6 +22,22 @@ export const CreatePayload = Schema.Struct({
   timeout_ms: Schema.optional(Schema.Number),
 }).annotate({ identifier: "ScheduleCreatePayload" })
 
+export const UpdatePayload = Schema.Struct({
+  name: Schema.optional(Schema.String),
+  prompt: Schema.optional(Schema.String),
+  schedule_kind: Schema.optional(Schema.Literals(["once", "daily", "weekly", "monthly", "interval", "cron"])),
+  time: Schema.optional(Schema.String),
+  days: Schema.optional(Schema.mutable(Schema.Array(Schema.Number))),
+  day: Schema.optional(Schema.Number),
+  run_at: Schema.optional(Schema.String),
+  seconds: Schema.optional(Schema.Number),
+  expr: Schema.optional(Schema.String),
+  // null clears the override; absent keeps the stored value.
+  agent: Schema.optional(Schema.NullOr(Schema.String)),
+  model: Schema.optional(Schema.NullOr(Schedule.Model)),
+  timeout_ms: Schema.optional(Schema.Number),
+}).annotate({ identifier: "ScheduleUpdatePayload" })
+
 const SchedulePaths = {
   create: "/schedule",
   list: "/schedule",
@@ -36,10 +52,14 @@ export const ScheduleApi = HttpApi.make("schedule")
           success: Schema.Array(
             Schema.Struct({
               id: Schema.String,
+              task_id: Schema.String,
               name: Schema.NullOr(Schema.String),
               status: Schema.String,
               started_at: Schema.Number,
               session_id: Schema.NullOr(Schema.String),
+              // Task's agent; routes the run-session jump to its surface
+              // (octo_make → Design, octo_insight → Insight).
+              agent: Schema.NullOr(Schema.String),
             }),
           ),
         }).annotateMerge(OpenApi.annotations({ identifier: "schedule.history" })),
@@ -103,6 +123,25 @@ export const ScheduleApi = HttpApi.make("schedule")
             summary: "Create scheduled task",
             description:
               "Create a scheduled task that runs a prompt on a schedule. Recommended kinds: daily / weekly / monthly (explicit time of day, plus days for weekly or day for monthly); once (run_at), interval (seconds) and cron (expr) are free-form. Each run executes in a fresh headless session.",
+          }),
+        ),
+      )
+      .add(
+        HttpApiEndpoint.patch("update", "/schedule/:id", {
+          params: Schema.Struct({ id: ScheduleID }),
+          payload: UpdatePayload,
+          success: described(Schedule.Info, "Updated scheduled task"),
+          error: [
+            HttpApiError.BadRequest,
+            HttpApiError.NotFound,
+            Schedule.InvalidError.pipe(HttpApiSchema.status(400)),
+          ],
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "schedule.update",
+            summary: "Update a scheduled task",
+            description:
+              "Partially update a scheduled task. Absent fields keep their stored values; spec fields merge with the stored spec. next_run_at is recomputed from the merged schedule (status untouched — use the status endpoint).",
           }),
         ),
       )
