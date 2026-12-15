@@ -91,8 +91,22 @@ const typeDisplayLabel = (type: string, t: (k: string) => string) => {
 const originDisplayLabel = (origin: string, t: (k: string) => string) =>
   t(origin === "user" ? "memory.dialog.origin.user" : "memory.dialog.origin.ai")
 
-// 与弹窗内其他主按钮同一套(蓝色主按钮);横幅内新增按钮复用全局 delete-dialog-btn
-const addButtonClass = "delete-dialog-btn delete-dialog-btn-primary"
+// 横幅内「新增记忆」按钮:按设计稿「按钮.s2 / 默认尺寸·默认」(节点 2:57143)——
+// 32px 高、胶囊圆角、5px 16px 内边距、最小宽 88px、白字 14/22 字重 400、无边框。
+// 不能复用 delete-dialog-btn(4px 圆角、固定 88px 宽,且全是 !important 无法覆盖)
+const createButtonStyle: JSX.CSSProperties = {
+  "min-width": "88px",
+  "max-width": "200px",
+  padding: "5px 16px",
+  "border-radius": "999px",
+  border: "none",
+  background: "#0a59f7",
+  color: "#ffffff",
+  "font-size": "14px",
+  "line-height": "22px",
+  "font-weight": 400,
+}
+// 弹窗内其他主按钮沿用全局 delete-dialog-btn
 const dialogButtonClass = "delete-dialog-btn"
 const dialogPrimaryButtonClass = "delete-dialog-btn delete-dialog-btn-primary"
 
@@ -616,7 +630,7 @@ export const DialogMemory: Component = () => {
                       data-action="memory-dialog-create"
                       size="large"
                       variant="primary"
-                      class={addButtonClass}
+                      style={createButtonStyle}
                       onClick={openCreate}
                     >
                       {t("memory.dialog.action.create")}
