@@ -208,10 +208,10 @@ test("定时执行会话落「定时任务」分区,普通会话留在「最近�
     const rows = [...value.container.querySelectorAll("[data-session-id]")].map((el) =>
       el.getAttribute("data-session-id"),
     )
-    // 分区顺序:「最近」(regular/plain)在前,「定时任务」(hist/running/orphan)在后。
+    // 分区顺序:「定时任务」(hist/running/orphan)在顶部,「最近」(regular/plain)在后。
     // orphan 的任务已删除(bySession 无映射 → 闹钟入口不出现),但标题前缀仍把它
     // 归入分区——执行会话的来源分类不随任务删除消失。
-    expect(rows).toEqual(["ses_regular", "ses_plain", "ses_hist", "ses_running", "ses_orphan"])
+    expect(rows).toEqual(["ses_hist", "ses_running", "ses_orphan", "ses_regular", "ses_plain"])
     // hook 的两类数据源都被拉取
     expect(value.calls).toContain("history")
     expect(value.calls).toContain("list")

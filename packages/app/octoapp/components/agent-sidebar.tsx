@@ -76,7 +76,7 @@ export type AgentSidebarProps = {
   canMoveSession?: (source: Session, target: SessionDropTarget, destination?: Session) => boolean
   /** Classifies sessions created by scheduled-task runs. When provided, those
    *  sessions leave the "最近" section and render in a dedicated "定时任务"
-   *  section at the end of the scroll area (insight/design sidebars). */
+   *  section at the top of the sidebar (above 置顶/分组/最近; insight/design sidebars). */
   isScheduledSession?: (session: Session) => boolean
   /** Keep matching rows from a separate data source when the primary list refreshes. */
   retainSessionOnRefresh?: (session: Session) => boolean
@@ -1231,8 +1231,9 @@ export function AgentSidebar(props: AgentSidebarProps) {
     />
   )
 
-  // 尾部「定时任务」分区:定时执行会话的专用列表(时钟图标替代状态点),点击/
-  // 右键/激活态与普通会话行一致;不参与拖拽排序(排序目标是「最近」列表,语义不符)。
+  // 顶部「定时任务」分区:定时执行会话的专用列表(时钟图标替代状态点),与
+  // 「置顶/分组/最近」同级且置于最上;点击/右键/激活态与普通会话行一致;不参与
+  // 拖拽排序(排序目标是「最近」列表,语义不符)。
   const renderScheduleSection = () => (
     <Show when={scheduledSessions().length > 0}>
       <SidebarSectionHeader
@@ -1280,6 +1281,8 @@ export function AgentSidebar(props: AgentSidebarProps) {
         headerExtra={props.headerExtra}
         beforeSection={() => (
           <Show when={!props.studioLayout}>
+            {/* 定时任务分区置于最顶:与「置顶/分组/最近」同级的独立区(设计稿) */}
+            {props.isScheduledSession ? renderScheduleSection() : undefined}
             <Show when={pinnedSessions().length > 0}>
               <div
                 onDragOver={(e) => {
@@ -1372,7 +1375,6 @@ export function AgentSidebar(props: AgentSidebarProps) {
           </Show>
         )}
         inlineBeforeSection={props.inlineBeforeSection}
-        afterSection={props.isScheduledSession ? renderScheduleSection : undefined}
         collapsed={props.renderRecent ? false : collapsed()}
         onToggleCollapse={toggleRecentCollapse}
         activeNav={
