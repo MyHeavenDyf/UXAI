@@ -333,9 +333,14 @@ export function SidebarShell(props: SidebarShellProps) {
       <div class="shrink-0 flex flex-col gap-[2px] px-[12px] pt-[12px]">
         <For each={navItems()}>
           {(item) => {
-            // 记忆入口打开独立的记忆对话框(不参与路由,选中态由对话框开关维护)
-            const isActive = () =>
-              (props.activeNav === item.key || (item.key === "memory" && memoryActive())) && !settingsActive()
+            // 记忆入口打开独立的记忆对话框(不参与路由,选中态由对话框开关维护)。
+            // 弹窗打开期间记忆是唯一选中项:路由项的选中态暂时让位,关闭后自动恢复
+            // ——否则会出现"记忆"与当前路由项(如设计系统)同时选中的情况。
+            const isActive = () => {
+              if (settingsActive()) return false
+              if (item.key === "memory") return memoryActive()
+              return props.activeNav === item.key && !memoryActive()
+            }
             return (
               <Show when={!item.hidden && (item.key !== "schedule" || !!props.newButtonSuffix)}>
                 <button
