@@ -965,7 +965,7 @@ export const dict = {
   "memory.dialog.tab.overview": "记忆全景",
   "memory.dialog.tab.categories": "记忆类目",
   "memory.dialog.overview.card.title": "从对话生成记忆",
-  "memory.dialog.overview.card.description": "允许 Octo Agent 从您的对话中自动提取关键信息，形成并完善记忆。",
+  "memory.dialog.overview.card.description": "允许 Octo Agent 从您的对话中主动获取关键信息，形成并记录为记忆。",
   "memory.dialog.search.placeholder": "请输入搜索内容",
   "memory.dialog.card.title": "从其他来源添加记忆",
   "memory.dialog.card.description": "允许 Octo Agent 将健康状况或宗教信仰等敏感话题的相关细节保存到记忆中。",

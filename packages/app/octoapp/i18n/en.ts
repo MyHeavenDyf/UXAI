@@ -1098,7 +1098,7 @@ export const dict = {
   "memory.dialog.tab.overview": "Memory overview",
   "memory.dialog.tab.categories": "Memory categories",
   "memory.dialog.overview.card.title": "Generate memories from conversations",
-  "memory.dialog.overview.card.description": "Allow Octo Agent to automatically extract key information from your conversations to form and refine memories.",
+  "memory.dialog.overview.card.description": "Allow Octo Agent to proactively capture key information from your conversations and record it as memories.",
   "memory.dialog.search.placeholder": "Search memories",
   "memory.dialog.card.title": "Add memories from other sources",
   "memory.dialog.card.description":
