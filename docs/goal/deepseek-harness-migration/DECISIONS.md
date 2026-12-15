@@ -1373,6 +1373,30 @@
 - 验证：配置 `octo-a/model-a`（首个带凭据）+ `octo-b/model-b`；先 `GET /session` 用 octo-a 启动 runtime，再以 `octo-b/model-b` prompt → 返回 assistant `modelID = "model-b"`。
 - 状态：已修复（2026-12-15）。
 
+### D-098 Pending Receipt 对账（at-most-once → 可见恢复路径）
+
+- 背景（第七轮 §3.4）：placeholder 先写、enqueue 后 commit；崩溃窗口内 pending 永久不确定。系统不能盲目重试（可能重复执行），也不能把 pending 当成功。
+- 结论：
+  1. `enqueue` 返回后立即把 SDK 的 `messageId` 写进 placeholder（`{pending:true,messageId}`），缩小不可判定窗口。
+  2. 重试命中 pending 时，用 `POST /session` 的 `messageId` 在 DSH 事件日志中查找 `user/message`：
+     - 找到 → 说明已入队，补写 committed receipt 并返回成功（幂等）；
+     - 未找到且会话无 live agent → 证明未入队，清除 placeholder 并允许本次重试；
+     - 其余（无 messageId / 会话活跃 / 事件读取失败）→ 保持 pending，返回 `idempotency/pending`，绝不猜测。
+  3. 决策逻辑抽成纯函数 `decideReceiptReconciliation`，便于单测与后续 UI 恢复入口复用。
+- 验证：`test/runtime/submit-receipt.test.ts` **6 pass / 15 断言**（queued/retry/unknown、markQueued、prune 策略）。
+- 残余：UI 尚未展示 pending 的"对账中/需人工"状态；D-098 只保证后端语义正确。
+- 状态：已实现（2026-12-15）。
+
+### D-099 Verification 可信证据（第七轮工作包 C，设计）
+
+- 现状：command 验证的 `command`/`exitCode`/`detail` 由调用方（模型）填写，`verificationHasEvidence()` 只能做结构性校验；高风险操作仍可能"自报通过"。
+- 设计（后续实现，不阻塞当前候选版本）：
+  1. 受信任执行器（产品 bash 工具/后台 runner）在真实执行后生成 `evidenceId`（含 stepId、fence、command、exitCode、输出摘要、时间），写入只追加的证据表。
+  2. `TaskPlan.complete` 的 `verification` 对 `sideEffect: true` 或 `risk: "high"` 的步骤**必须**带 `evidenceId`，并校验其与 step/fence/命令一致；没有证据只能标记 `blocked`/待人工签收。
+  3. manual/external 验证要求明确的签收人（产品用户 id），不得由模型自报。
+- 验收：高风险步骤无法仅凭 `detail` 通过；伪造/过期 evidence 被拒绝。
+- 状态：待实现（2026-12-15 记录，第七轮工作包 C）。
+
 ---
 
 ## 待决策

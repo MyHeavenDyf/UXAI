@@ -38,7 +38,7 @@
 
 ### 3.2 测试
 
-- `test/runtime`（含真实 DSH；`OCTO_TOOL_BRIDGE_TEST=1` 才会跑 4 个 tool-bridge 用例）：**168 pass / 8 skip / 0 fail**（648 断言）。
+- `test/runtime`（含真实 DSH；`OCTO_TOOL_BRIDGE_TEST=1` 才会跑 4 个 tool-bridge 用例）：**170 pass / 8 skip / 0 fail**（653 断言）。
 - `test/server`：257 用例 / **12 fail**（与基线 12 一致；偶发 OAuth 超时单跑通过）。
 - 分块回归（私有 bun 1.3.13，`~/dsh-spikes/phase9g`）：**43 块 / 3,549 用例 / 132 失败**（`agent` 块 JUnit 复跑修正为 63/2；同 42 块 vs 基线 3,441 / 138 → 3,519 / 132）。
   - 无回归：`runtime` 181/0、`server` 257/12（基线 12）、`schedule` 30/0、`question` 20/0、`root` 21/0；`agent` 单独 JUnit 复跑 63/2 = 基线。
@@ -77,7 +77,7 @@ soak 尚未结束，但为提前发现回归，已在与 soak 相同的运行时
 |---|---|---|
 | 根构建 | `bun turbo build --continue` → 成功（9/9） | `/tmp/prefinal-build.log` |
 | typecheck | opencode / app / desktop 均通过 | `/tmp/prefinal-tc-*.log` |
-| `test/runtime` | **168 pass / 8 skip / 0 fail**（648 断言，137.75s） | `/tmp/prefinal-*.log`（命令见 `TEST_REPORT.md`） |
+| `test/runtime` | **170 pass / 8 skip / 0 fail**（653 断言，137.75s） | `/tmp/prefinal-*.log`（命令见 `TEST_REPORT.md`） |
 | 打包 UI E2E | **12/12**（打包资源 + 真实 provider） | `/tmp/prefinal-e2e2.log` |
 
 E2E 的"answer is not duplicated"断言进一步加固：不再依赖不存在的 `data-component="user-message"`，而是轮询 `[data-component="markdown"]` 中答案出现次数（SSE 重渲染期间保持稳定）。soak 完成后的最终复跑见 §3.3.2。
@@ -88,8 +88,8 @@ E2E 的"answer is not duplicated"断言进一步加固：不再依赖不存在�
 |---|---|---|
 | 根构建 | `bun turbo build --continue` → 成功（9/9） | `/tmp/final-build.log` |
 | typecheck | opencode / app / desktop 均通过 | `/tmp/final-tc-*.log` |
-| `test/runtime` | **168 pass / 8 skip / 0 fail**（648 断言，101.16s） | 真实 DSH，命令见 `TEST_REPORT.md` |
-| 打包 UI E2E | **12/12**（打包资源 + 真实 provider） | `/tmp/final-e2e2.log` |
+| `test/runtime` | **170 pass / 8 skip / 0 fail**（653 断言，142.10s） | 真实 DSH，命令见 `TEST_REPORT.md` |
+| 打包 UI E2E | **12/12**（打包资源 + 真实 provider，流式/模型修复后） | `/tmp/e2e-final4.log` |
 
 E2E 的"answer appears in the UI"已改为要求**助手侧**出现（旧断言会被用户 prompt 中的同 token 误满足）；"not duplicated"要求 `data-component="markdown"` 中恰好 1 次，并轮询到稳定。本次 `{"scope":"markdown","count":1}`。
 
@@ -160,6 +160,7 @@ host 首/末/均/峰：363.4 / 397.9 / 404.0 / 437.1（采样峰 633.1）；DSH�
 - DSH 每次重启的峰值随**会话累计历史**增长：3 个会话各约 2.6 万 turn，重启 resume 时需装载完整事件日志/投影；这是"长会话无界历史"问题，不是跨进程泄漏。
 - 后续修复项：① 验证 DSH compaction/checkpoint 是否让 resume 的内存与历史长度解耦；② soak/长会话增加轮转或归档；③ 真实工作负载下复测（本次为 stub provider）。
 - 对比旧树：74,049 turn / 0 失败 / 493 重启 / 1.25 GB 峰值；本次 77,790 turn / 0 失败 / 518 重启 / 1.38 GiB（脚本 `peakRssKb`），量级一致，但 DSH 重启峰值随历史增长是新发现。
+- **恢复基准（第七轮工作包 A，`script/benchmark-recovery.ts`）**：100 / 1k / 10k / 25k / 50k turns 的单会话 resume = 97 / 122 / 392 / 735 / 1,379 ms，DSH RSS = 226.7 / 258.7 / 325.1 / 375.9 / 456.8 MB；300,003 事件迁移 2.76s。曲线证实增长来自重启装载历史。
 
 ## 6. 发布方式（不签名）
 

@@ -12,14 +12,14 @@
 |---|---|---|
 | 根构建 | `bun turbo build --continue` | **9/9 successful** |
 | 类型检查 | `packages/{opencode,app,desktop}` 的 `bun typecheck` | 通过 |
-| Runtime 专项（真实 DSH） | `OCTO_DSH_BIN=… OCTO_TOOL_BRIDGE_TEST=1 bun test --timeout 300000 test/runtime` | **168 pass / 8 skip / 0 fail**（648 assert；4 个 tool-bridge 用例需 `OCTO_TOOL_BRIDGE_TEST=1`，否则 skip） |
+| Runtime 专项（真实 DSH） | `OCTO_DSH_BIN=… OCTO_TOOL_BRIDGE_TEST=1 bun test --timeout 300000 test/runtime` | **170 pass / 8 skip / 0 fail**（653 assert；4 个 tool-bridge 用例需 `OCTO_TOOL_BRIDGE_TEST=1`，否则 skip） |
 | 历史迁移（真实 DSH） | `bun test test/runtime/migration.integration.test.ts` | **4 pass / 0 fail**（34 assert） |
 | 无默认模型启动引导 | `bun test test/runtime/model-bootstrap.test.ts` | **2 pass / 0 fail**（列表降级 200；显式模型可启动 runtime） |
 | 上下文注入过滤 | `bun test test/runtime/memory.test.ts` | **3 pass**（runtime/skill/time 注入不进入对话） |
 | 实时流式 | 直连 AgentRuntime + 慢速 stub（脚本探针） | `part.delta` 1275/1775/2214ms 到达，assistant commit 2215ms（D-096） |
 | 模型选择 | 两 provider 隔离集成（脚本探针） | 列表用 octo-a 启动，prompt octo-b → assistant `modelID=model-b`（D-097） |
 | 分块回归 | `~/dsh-spikes/phase9g/run-chunks.sh`（私有 bun 1.3.13） | **43 块 / 3,549 用例 / 132 失败**（基线 3,441 / 138） |
-| Electron UI E2E | `OCTO_E2E_PACKAGED=1 node ~/dsh-spikes/e2e/e2e.mjs`（随包资源 + 真实 provider） | **12/12 PASS**（2026-12-15，`.app/Contents/Resources`；重复断言已加固为轮询 markdown 中出现次数=1，`/tmp/prefinal-e2e2.log`） |
+| Electron UI E2E | `OCTO_E2E_PACKAGED=1 node ~/dsh-spikes/e2e/e2e.mjs`（随包资源 + 真实 provider） | **12/12 PASS**（2026-12-15，`.app/Contents/Resources`；流式/模型修复后 `e2e-final4.log`） |
 | 打包 | `CSC_IDENTITY_AUTO_DISCOVERY=false bun run package:dev -- --dir` | `.app` / `.zip` / `.dmg`，随包 DSH 可启动 |
 | 随包 runtime | `node scripts/verify-packaged-runtime.mjs` | **ok:true**（随包 Node 24.19.0 + DSH 0.2.2-rc.5 + octo-runtime；控制面握手/health/401；6 项许可资产） |
 | 8h soak | `script/measure-runtime.ts --soak-minutes 480` | **完成：77,790 turn / 0 失败 / 518 重启**；R-56 降级为「中」（footprint 判定） |

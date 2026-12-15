@@ -86,6 +86,7 @@
 > 判据：① 整点小时 host 物理占用中位数，最后完整小时 ≤ 第一完整小时 ×1.2；② DSH 每次重启峰值 max ≤ 中位 ×1.25；③ `ps` RSS 仅参考。
 > 结果：① 412.1/363.3=1.134 通过；② 753.2/577.0=1.305 不通过；前 10 次重启峰值均值 365.9 MB → 后 10 次 674.6 MB（+84%）。
 > 证据：`/tmp/soak-acceptance.json`、`~/dsh-spikes/soak8h-r3-final.txt`、`/tmp/soak8h-r3-{rss,footprint}.tsv`。详见 `FINAL_ACCEPTANCE.md` §5。
+> 恢复基准（第七轮工作包 A）：100/1k/10k/25k/50k turns → resume 97/122/392/735/1,379 ms，RSS 226.7/258.7/325.1/375.9/456.8 MB（`BENCHMARK/RESULTS.md` §5.1）。
 
 
 
@@ -97,6 +98,11 @@
 ### 用户实测回归（2026-12-15）
 
 | R-61 | ~~干净安装无默认 model 时 `/session` 500~~ | 中 | — | — | 产品接入 | **已关闭（D-094，2026-12-15）**：列表降级为 200 + 首个 prompt 以选中模型启动 runtime；新增 `model-bootstrap.test.ts`（2 pass） |
+
+### 第七轮评审（2026-12-15）
+
+| R-62 | ~~Pending Receipt 只能 at-most-once、无法对账~~ | 中低 | — | — | 底座集成 | **已缓解（D-098）**：enqueue 后记录 messageId；pending 按 DSH 事件判定 queued/retry/unknown；单测 6 pass。UI 恢复入口为后续项 |
+| R-63 | **高风险步骤的验证证据仍可由调用方自报**（command/exitCode/detail 非受信任执行器生成） | 中低 | 发布/删除/外部提交等高风险步骤被"假成功" | D-099 设计：受信任执行器生成 evidenceId 并绑定 step/fence；高风险步骤强制 evidenceId；manual 需人工签收 | 产品/安全 | 开放（设计已记录） |
 
 ### 阶段 9 复评新增
 
