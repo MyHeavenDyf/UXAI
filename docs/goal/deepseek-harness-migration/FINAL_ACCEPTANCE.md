@@ -178,6 +178,7 @@ host 首/末/均/峰：363.4 / 397.9 / 404.0 / 437.1（采样峰 633.1）；DSH�
 - **R-65 阶段 C–D 完成（D-106）**：Titlebar 统一入口（Agent 任务 / 文件传输双 Tab）、计划详情（进度/步骤/副作用确认/签收/里程碑）、Session 内 Task Plan Card；app 相关测试 293 pass / 0 fail，打包 UI 探针 17/17 PASS（含会话内卡片）。
 - **Pending Receipt 完成（D-108）**：`GET /session/:id/receipt` 双后端；DSH 发送改 `prompt_async`（messageID 兼幂等 key）；会话内状态条 submitting/queued/reconciling/unknown/retry/failed；UI E2E 注入失败 → 安全重试 → 只发一次（14/14 PASS）；receipt HTTP 1 pass/12 expect，app 测试 300 pass。
 - **阶段 E 进程级（D-109）**：SIGKILL DSH 后恢复（safe requeue / side-effect blocked）、产品取消中止真实 DSH 轮（`turn.ended aborted`、最终标记未到达、会话仍可用）；phase-e 2 pass/12 expect。
+- **回合耗时修复（D-110）**：实时提交只投影 assistant 事件导致 created=completed（显示 `0 秒`）；`toWithParts` 引入 `boundary`，用最近用户消息时间作为回合起点，多步用上一事件边界；慢速 stub E2E 的 meta 显示 `3 秒`。
 - 标准打包 UI E2E（真实窗口 + 打包资源）**12/12 PASS**：真实回答渲染、不重复、刷新保留。
 
 - ① host 最后一完整小时中位 / 第一完整小时中位 = 412.1 / 363.3 = **1.134 ≤ 1.2 → 通过**。

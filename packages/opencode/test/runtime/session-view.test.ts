@@ -136,3 +136,68 @@ describe("selectRuntimeModel", () => {
     expect(needsSessionModelSelect(runtime, { providerID: "volcengine" })).toBe(false)
   })
 })
+
+describe("assistant turn duration", () => {
+  test("uses the preceding event time as created so the UI does not show 0 秒", () => {
+    const rows = toWithParts(
+      [
+        { type: "user/message", seq: 1, time: 1_000, data: { id: "u1", content: [{ type: "text", text: "hi" }] } },
+        {
+          type: "assistant/message",
+          seq: 2,
+          time: 3_500,
+          data: { message: { id: "a1", content: [{ type: "text", text: "yo" }] } },
+        },
+      ],
+      "ses_duration",
+    )
+    expect(rows[1]?.info.time).toEqual({ created: 1_000, completed: 3_500 })
+  })
+
+  test("a live commit projected alone uses the caller's turn boundary", () => {
+    const rows = toWithParts(
+      [
+        {
+          type: "assistant/message",
+          seq: 9,
+          time: 3_500,
+          data: { message: { id: "a1", content: [{ type: "text", text: "live" }] } },
+        },
+      ],
+      "ses_duration",
+      { boundary: 1_000 },
+    )
+    expect(rows[0]?.info.time).toEqual({ created: 1_000, completed: 3_500 })
+  })
+
+  test("multi-step assistant rows start after the previous tool boundary", () => {
+    const rows = toWithParts(
+      [
+        { type: "user/message", seq: 1, time: 1_000, data: { id: "u1", content: [{ type: "text", text: "hi" }] } },
+        {
+          type: "assistant/message",
+          seq: 2,
+          time: 2_000,
+          data: { message: { id: "a1", content: [{ type: "text", text: "one" }] } },
+        },
+        { type: "tool/call", seq: 3, time: 2_500, data: { callId: "c1", name: "bash", arguments: "{}" } },
+        {
+          type: "tool/result",
+          seq: 4,
+          time: 3_000,
+          data: { message: { toolCallId: "c1", content: [{ type: "text", text: "ok" }] } },
+        },
+        {
+          type: "assistant/message",
+          seq: 5,
+          time: 4_000,
+          data: { message: { id: "a2", content: [{ type: "text", text: "two" }] } },
+        },
+      ],
+      "ses_duration",
+    )
+    const assistants = rows.filter((row) => row.info.role === "assistant")
+    expect(assistants[0]?.info.time).toEqual({ created: 1_000, completed: 2_000 })
+    expect(assistants[1]?.info.time).toEqual({ created: 3_000, completed: 4_000 })
+  })
+})

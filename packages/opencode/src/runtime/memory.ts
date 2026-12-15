@@ -76,7 +76,7 @@ function messageIDOf(raw: unknown, fallback: string) {
 export function toWithParts(
   events: readonly unknown[],
   sessionID: string,
-  options: { directory?: string } = {},
+  options: { directory?: string; boundary?: number } = {},
 ): MessageV2.WithParts[] {
   const out: MessageV2.WithParts[] = []
   const directory = options.directory ?? process.cwd()
@@ -98,14 +98,26 @@ export function toWithParts(
   }
   const pending: PendingTool[] = []
   const tools = new Map<string, PendingTool>()
+  /**
+   * Time of the last user/assistant/tool event. A committed assistant message
+   * only carries its commit time; using the previous boundary as `created`
+   * gives the UI a real turn duration instead of `0 秒` (and keeps multi-step
+   * assistant rows in narrative order).
+   */
+  let boundary = options.boundary ?? 0
 
-  const assistantRow = (id: string, time: number, source: Record<string, unknown>) => {
+  const assistantRow = (
+    id: string,
+    time: number,
+    source: Record<string, unknown>,
+    created = boundary > 0 ? Math.min(boundary, time) : time,
+  ) => {
     const row: MessageV2.WithParts = {
       info: {
         id,
         sessionID,
         role: "assistant",
-        time: { created: time, completed: time },
+        time: { created, completed: time },
         parentID,
         providerID: typeof source.provider === "string" ? source.provider : providerID,
         modelID: typeof source.model === "string" ? source.model : modelID,
@@ -193,6 +205,7 @@ export function toWithParts(
         } as unknown as MessageV2.Info,
         parts: textBlocks(data.content, sessionID, id, time),
       })
+      boundary = time
       continue
     }
 
@@ -202,6 +215,7 @@ export function toWithParts(
       const row = assistantRow(id, time, asRecord(message.source))
       row.parts = textBlocks(message.content, sessionID, id, time)
       flush(row)
+      boundary = time
       continue
     }
 
@@ -215,6 +229,7 @@ export function toWithParts(
       }
       pending.push(tool)
       tools.set(callId, tool)
+      boundary = time
       continue
     }
 
@@ -224,11 +239,12 @@ export function toWithParts(
       if (!tool) continue
       const result = { output: contentToText(message.content), isError: message.isError === true, time }
       tool.result = result
+      boundary = time
       if (tool.part) tool.part.state = stateOf(tool)
     }
   }
 
-  if (pending.length > 0) flush(assistantRow(messageIDOf(undefined, `tools_${out.length}`), Date.now(), {}))
+  if (pending.length > 0) flush(assistantRow(messageIDOf(undefined, `tools_${out.length}`), Date.now(), {}, boundary || Date.now()))
 
   return out
 }

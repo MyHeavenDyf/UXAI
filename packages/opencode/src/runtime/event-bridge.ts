@@ -34,6 +34,7 @@ function assistantInfo(
   directory: string,
   time: number,
   parentID?: string,
+  created = time,
 ) {
   const [row] = toWithParts(
     [
@@ -57,6 +58,7 @@ function assistantInfo(
   // assistant row without its real user parent is dropped as an orphan, so
   // bind it to the latest committed user message.
   if (parentID) (row!.info as { parentID?: string }).parentID = parentID
+  ;(row!.info as { time?: { created: number; completed: number } }).time = { created, completed: time }
   return row!.info
 }
 
@@ -102,6 +104,8 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
    */
   const committed = new Set<string>()
   const lastUser = new Map<string, string>()
+  /** DSH event time of the latest committed user message (turn start for the UI). */
+  const lastUserTime = new Map<string, number>()
 
   const removeProvisional = (directory: string, sessionID: string, messageID: string) =>
     publish(directory, [[MessageV2.Event.Removed, { sessionID, messageID }]])
@@ -138,7 +142,15 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
             MessageV2.Event.Updated,
             {
               sessionID: mapping.octoSessionID,
-              info: assistantInfo(runtime, mapping.octoSessionID, messageID, mapping.directory, time, lastUser.get(event.sessionId)),
+              info: assistantInfo(
+                runtime,
+                mapping.octoSessionID,
+                messageID,
+                mapping.directory,
+                time,
+                lastUser.get(event.sessionId),
+                lastUserTime.get(event.sessionId) ?? time,
+              ),
             },
           ],
         ])
@@ -207,10 +219,17 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
       const data = (event.event as { data?: { id?: string; message?: { id?: string } } }).data
       const id = data?.id ?? data?.message?.id
       if (typeof id === "string" && id.length > 0) lastUser.set(event.sessionId, id.startsWith("msg") ? id : `msg_${id}`)
+      const time = (event.event as { time?: number }).time
+      if (typeof time === "number") lastUserTime.set(event.sessionId, time)
     }
-    const raw = event.event as { data?: { stream?: unknown[] } }
+    const raw = event.event as { data?: { stream?: unknown[] }; time?: number }
     const stream = Array.isArray(raw?.data?.stream) ? raw.data.stream : []
-    const rows = toWithParts([event.event], mapping.octoSessionID, { directory: mapping.directory })
+    // A live commit carries only the assistant message; seed the projection with
+    // the user message time so the turn duration is not "0 秒".
+    const rows = toWithParts([event.event], mapping.octoSessionID, {
+      directory: mapping.directory,
+      boundary: lastUserTime.get(event.sessionId),
+    })
     for (const row of rows) {
       const deltas = row.info.role === "assistant" && !live ? deltaEvents(row, stream) : []
       // Remove the provisional streaming row in the same publish batch, before

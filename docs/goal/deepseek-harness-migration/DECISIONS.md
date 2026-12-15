@@ -1485,6 +1485,16 @@
   - 慢速上游流式到 `part.delta` 后调用产品 `abortRuntimeSession`：`turn.ended.reason.kind === "aborted"`，最终标记 `SLOW-END` 未到达；同一 DSH 会话随后 `fast probe` 正常返回 `fast OK`（取消后会话可用）。
 - 验证：phase-e 2 pass / 12 expect；`test/runtime` 172 pass / 14 skip / 1 fail（既有 multi-workspace hook 超时）。
 
+### D-110 第九轮：回合耗时显示 0 秒
+
+- 现象：`octo-make-turn-meta` 的模型响应时间恒为 `0 秒`。
+- 根因：DSH 提交消息只带 commit 时间；`toWithParts` 单独投影一条 `assistant/message` 时没有前序事件，`created` 与 `completed` 相同。实时提交路径正是只取提交事件做投影，所以权威行耗时 0；流式临时行也在首块时把 created/completed 设为同一时间。
+- 结论：
+  - `toWithParts` 支持 `boundary` 选项；实时提交投影用该会话最近一条用户消息的 DSH 时间作为本轮起点。
+  - 多步回合用上一个 user/assistant/tool 事件时间作为下一条 assistant 的 `created`，保证耗时与叙事顺序正确。
+  - 流式临时消息创建时也使用用户消息时间作为 `created`。
+- 验证：新增 session-view 单测（单独提交 + 多步边界）；慢速 stub 打包 UI E2E 的 `octo-make-turn-meta` 从 `0 秒` 变为 `3 秒`。
+
 ---
 
 ## 待决策
