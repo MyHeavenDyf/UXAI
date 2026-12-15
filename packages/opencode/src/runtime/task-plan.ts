@@ -1,5 +1,6 @@
 import path from "node:path"
 import { TaskRegistry, type RuntimeTask, type TaskStatus } from "./task-registry"
+import { Evidence } from "./evidence"
 import { AgentTaskEvents } from "./agent-task-events"
 import { RuntimeSessionMap } from "./session-map"
 
@@ -37,6 +38,11 @@ export type Verification = {
   detail?: string
   /** Path/URL/id of independent evidence. */
   evidence?: string
+  /**
+   * Trusted host-generated evidence id (D-099). For side-effect steps the bridge
+   * requires this (or auto-binds the latest evidence for the step/fence).
+   */
+  evidenceId?: string
   /** Product user who signed off a manual verdict (never the model). */
   approver?: string
 }
@@ -74,6 +80,8 @@ export type PlanStatus = {
   planId: string
   title?: string
   sessionID?: string
+  /** Operator paused the plan; ready steps are not claimable until resume. */
+  paused?: boolean
   steps: PlanStep[]
   milestones: Array<{ name: string; data?: Record<string, unknown>; at: number }>
   counts: Record<TaskStatus, number>
@@ -87,10 +95,13 @@ export type ClaimResult =
 const PLAN_KIND = "plan"
 const STEP_KIND = "plan.step"
 
+/** Steps the model is currently executing, per product session (evidence binding). */
+const activeClaims = new Map<string, { planId: string; stepId: string; fence: number }>()
+
 const stepTaskId = (planId: string, stepId: string) => `${planId}:${stepId}`
 
 function planPayload(task: RuntimeTask) {
-  return (task.payload ?? {}) as { milestones?: PlanStatus["milestones"] }
+  return (task.payload ?? {}) as { milestones?: PlanStatus["milestones"]; paused?: boolean }
 }
 
 function stepPayload(task: RuntimeTask) {
@@ -282,6 +293,7 @@ export const TaskPlan = {
 
     return {
       planId,
+      ...(planPayload(plan).paused === true ? { paused: true } : {}),
       ...(plan.title === undefined ? {} : { title: plan.title }),
       ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }),
       steps,
@@ -296,6 +308,7 @@ export const TaskPlan = {
    * while performing a side effect is only ready when `force` is set.
    */
   ready(planId: string, options: { force?: boolean } = {}) {
+    if (TaskPlan.status(planId).paused === true) return []
     const map = loadSteps(planId)
     return [...map.values()].filter(
       (step) =>
@@ -307,7 +320,8 @@ export const TaskPlan = {
   },
 
   claim(planId: string, stepId: string, options: { force?: boolean; owner?: string } = {}): ClaimResult {
-    requirePlan(planId)
+    const plan = requirePlan(planId)
+    if (planPayload(plan).paused === true) return { ok: false, reason: "blocked" }
     const task = requireStep(planId, stepId)
     const map = loadSteps(planId)
     const step = map.get(stepId)!
@@ -338,6 +352,7 @@ export const TaskPlan = {
         ...(options.owner === undefined ? {} : { owner: options.owner }),
       },
     })
+    if (task.sessionID) activeClaims.set(task.sessionID, { planId, stepId, fence })
     AgentTaskEvents.publish({ planId, type: "updated", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
     return { ok: true, step: loadSteps(planId).get(stepId)!, fence }
   },
@@ -346,6 +361,7 @@ export const TaskPlan = {
     planId: string,
     stepId: string,
     input: { result?: Record<string, unknown>; verification?: Verification; fence?: number },
+    options: { requireEvidence?: boolean } = {},
   ): PlanStatus {
     const task = requireStep(planId, stepId)
     const payload = stepPayload(task)
@@ -366,7 +382,35 @@ export const TaskPlan = {
     }
     if (task.status !== "running") throw new Error(`step "${stepId}" is not running`)
     const spec = payload.spec ?? { id: stepId, title: stepId }
-    const verification = input.verification
+    let verification = input.verification
+    // D-099: a passing side-effect verdict must reference execution evidence
+    // recorded by the host (never model-authored). The bridge always runs with
+    // `requireEvidence`; direct host calls are trusted and may omit it.
+    if (spec.sideEffect === true && options.requireEvidence === true && verification?.passed === true) {
+      const evidence = verification.evidenceId
+        ? Evidence.get(verification.evidenceId)
+        : Evidence.forStep(planId, stepId, payload.fence)[0]
+      if (!evidence || evidence.planId !== planId || evidence.stepId !== stepId) {
+        throw new Error(`side-effect step "${stepId}" requires trusted execution evidence`)
+      }
+      if (payload.fence !== undefined && evidence.fence !== payload.fence) {
+        throw new Error(`stale evidence for step "${stepId}": evidence fence ${evidence.fence}, claim ${payload.fence}`)
+      }
+      if (evidence.exitCode !== 0) {
+        throw new Error(`trusted evidence for step "${stepId}" exited ${evidence.exitCode ?? "unknown"}`)
+      }
+      if (verification.command?.trim() && evidence.command && verification.command.trim() !== evidence.command.trim()) {
+        throw new Error(`evidence command does not match the claimed command for step "${stepId}"`)
+      }
+      verification = {
+        ...verification,
+        ...(verification.kind === undefined ? { kind: "command" as const } : {}),
+        ...(verification.command === undefined && evidence.command ? { command: evidence.command } : {}),
+        ...(verification.exitCode === undefined && evidence.exitCode !== undefined ? { exitCode: evidence.exitCode } : {}),
+        evidenceId: evidence.evidenceId,
+        ...(verification.evidence === undefined ? { evidence: evidence.evidenceId } : {}),
+      }
+    }
     // P0-09: a step that declared `verify` cannot be completed without a
     // verdict — execution success alone is not acceptance.
     if (spec.verify !== false && verification === undefined) {
@@ -391,8 +435,17 @@ export const TaskPlan = {
       result: input.result ?? {},
       payload: { ...payload, ...(verification ? { verification } : {}) },
     })
+    if (task.sessionID) {
+      const active = activeClaims.get(task.sessionID)
+      if (active?.planId === planId && active.stepId === stepId && active.fence === payload.fence) activeClaims.delete(task.sessionID)
+    }
     AgentTaskEvents.publish({ planId, type: "updated", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
     return TaskPlan.status(planId)
+  },
+
+  /** The step the model is executing in this session (used to bind tool evidence). */
+  activeClaim(sessionID: string) {
+    return activeClaims.get(sessionID)
   },
 
   /** Record a failure; the step is requeued for repair while attempts remain. */
@@ -423,6 +476,10 @@ export const TaskPlan = {
         ...(verification ? { verification } : {}),
       },
     })
+    if (task.sessionID) {
+      const active = activeClaims.get(task.sessionID)
+      if (active?.planId === planId && active.stepId === stepId && active.fence === payload.fence) activeClaims.delete(task.sessionID)
+    }
     AgentTaskEvents.publish({ planId, type: "updated", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
     return TaskPlan.status(planId)
   },
@@ -450,8 +507,20 @@ export const TaskPlan = {
    * are requeued but stay blocked until a caller forces them, so an
    * interrupted external action is never repeated silently.
    */
+  /** Pause new claims; the caller aborts the in-flight turn separately. */
+  pause(planId: string) {
+    const plan = requirePlan(planId)
+    TaskRegistry.update(planId, { payload: { ...planPayload(plan), paused: true } })
+    AgentTaskEvents.publish({ planId, type: "updated", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
+    return TaskPlan.status(planId)
+  },
+
   resume(planId: string) {
     const plan = requirePlan(planId)
+    if (planPayload(plan).paused === true) {
+      TaskRegistry.update(planId, { payload: { ...planPayload(plan), paused: false } })
+    }
+    if (plan.sessionID) activeClaims.delete(plan.sessionID)
     const requeued: string[] = []
     const blocked: string[] = []
     for (const step of loadSteps(planId).values()) {
@@ -502,14 +571,14 @@ export const TaskPlan = {
   },
 
   cancel(planId: string) {
-    requirePlan(planId)
+    const plan = requirePlan(planId)
+    if (plan.sessionID) activeClaims.delete(plan.sessionID)
     for (const step of loadSteps(planId).values()) {
       if (step.status === "queued" || step.status === "running") {
         TaskRegistry.update(step.taskId, { status: "cancelled" })
       }
     }
     TaskRegistry.update(planId, { status: "cancelled" })
-    const plan = requirePlan(planId)
     AgentTaskEvents.publish({ planId, type: "cancelled", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
     return TaskPlan.status(planId)
   },
@@ -527,6 +596,7 @@ export const TaskPlan = {
     const concurrency = Math.max(1, options.concurrency ?? 1)
     for (;;) {
       if (options.signal?.aborted) break
+      if (TaskPlan.status(planId).paused === true) break
       const inFlight = [...loadSteps(planId).values()].filter((step) => step.status === "running").length
       const ready = TaskPlan.ready(planId, { force: options.force }).slice(0, Math.max(0, concurrency - inFlight))
       if (ready.length === 0) {
@@ -540,7 +610,34 @@ export const TaskPlan = {
           if (!claimed.ok) return
           try {
             const outcome = await executor(claimed.step)
-            TaskPlan.complete(planId, step.stepId, { ...outcome, fence: claimed.fence })
+            if (outcome.verification?.passed === false) {
+              TaskPlan.complete(planId, step.stepId, { ...outcome, fence: claimed.fence })
+            } else {
+              const plan = TaskPlan.status(planId)
+              const evidence = Evidence.record({
+                planId,
+                stepId: step.stepId,
+                ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }),
+                fence: claimed.fence,
+                tool: "internal-runner",
+                command: claimed.step.spec.title,
+                exitCode: 0,
+                output: JSON.stringify(outcome.result ?? {}),
+              })
+              TaskPlan.complete(
+                planId,
+                step.stepId,
+                {
+                  ...outcome,
+                  verification: {
+                    ...(outcome.verification ?? { passed: true, detail: "internal runner completed" }),
+                    evidenceId: evidence.evidenceId,
+                  },
+                  fence: claimed.fence,
+                },
+                { requireEvidence: true },
+              )
+            }
           } catch (error) {
             TaskPlan.fail(
               planId,
@@ -564,7 +661,9 @@ export function stalledPlans() {
     .map((task) => TaskPlan.status(task.id))
     .filter(
       (status) =>
-        status.steps.some((step) => step.status === "queued") && !status.steps.some((step) => step.status === "running"),
+        status.paused !== true &&
+        status.steps.some((step) => step.status === "queued") &&
+        !status.steps.some((step) => step.status === "running"),
     )
 }
 
@@ -627,6 +726,7 @@ export function recoverInterruptedPlans() {
   const resumed: Array<{ planId: string; requeued: string[]; blocked: string[] }> = []
   for (const plan of TaskRegistry.list().filter((task) => task.kind === PLAN_KIND)) {
     const status = TaskPlan.status(plan.id)
+    if (status.paused === true) continue
     if (!status.steps.some((step) => step.status === "running")) continue
     const result = TaskPlan.resume(plan.id)
     resumed.push({ planId: plan.id, requeued: result.requeued, blocked: result.blocked })

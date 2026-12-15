@@ -86,6 +86,19 @@ export const agentTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent-ta
           return { ok: true, plan: TaskPlan.status(plan.planId) as unknown as Record<string, unknown> }
         }),
       )
+      .handle("pause", (ctx) =>
+        Effect.gen(function* () {
+          const plan = yield* load(ctx.params.planId, (yield* InstanceState.context).directory)
+          yield* mutate(() => TaskPlan.pause(plan.planId))
+          const mapping = mappingFor(plan.sessionID)
+          if (mapping) {
+            // DSH has no native pause: stop the current turn; `resume` requeues
+            // any interrupted step (side-effect steps stay confirmation-gated).
+            yield* Effect.promise(() => abortRuntimeSession(mapping.octoSessionID).catch(() => undefined))
+          }
+          return { ok: true, plan: TaskPlan.status(plan.planId) as unknown as Record<string, unknown> }
+        }),
+      )
       .handle("cancel", (ctx) =>
         Effect.gen(function* () {
           const plan = yield* load(ctx.params.planId, (yield* InstanceState.context).directory)

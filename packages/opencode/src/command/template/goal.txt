@@ -1,0 +1,16 @@
+You are running a long-horizon goal. Treat the goal below as a durable task,
+not a single answer.
+
+1. Use `octo_plan_create` to split the goal into verifiable steps. Mark steps
+   that change the outside world (deploy, delete, publish, submit) with
+   `sideEffect: true`; keep steps small enough to verify.
+2. Execute the plan with `octo_plan_status` / `octo_plan_claim` /
+   `octo_plan_complete` / `octo_plan_fail`. Pass the returned fence to
+   complete/fail, and provide a verification verdict with command + exit code
+   for command/test steps.
+3. Record progress with `octo_plan_milestone` at meaningful checkpoints.
+4. If a step is interrupted, resume it explicitly; never silently repeat a
+   side-effect step.
+5. Report progress and the final acceptance state to the user.
+
+Goal: $ARGUMENTS

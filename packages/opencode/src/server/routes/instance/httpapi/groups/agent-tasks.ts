@@ -10,6 +10,7 @@ export const AgentTaskPaths = {
   detail: "/agent-tasks/:planId",
   events: "/agent-tasks/:planId/events",
   continue: "/agent-tasks/:planId/continue",
+  pause: "/agent-tasks/:planId/pause",
   cancel: "/agent-tasks/:planId/cancel",
   force: "/agent-tasks/:planId/steps/:stepId/force",
   approve: "/agent-tasks/:planId/steps/:stepId/approve",
@@ -71,6 +72,11 @@ export const AgentTasksApi = HttpApi.make("agent-tasks").add(
         success: described(PlanStatusResponse, "Plan after requeueing and asking the session to continue"),
         error: [HttpApiError.NotFound, HttpApiError.BadRequest],
       }).annotateMerge(OpenApi.annotations({ identifier: "agent-task.continue" })),
+      HttpApiEndpoint.post("pause", AgentTaskPaths.pause, {
+        params: { planId: Schema.String },
+        success: described(PlanStatusResponse, "Plan paused; the in-flight DSH turn is aborted"),
+        error: [HttpApiError.NotFound, HttpApiError.BadRequest],
+      }).annotateMerge(OpenApi.annotations({ identifier: "agent-task.pause" })),
       HttpApiEndpoint.post("cancel", AgentTaskPaths.cancel, {
         params: { planId: Schema.String },
         success: described(PlanStatusResponse, "Plan after cancelling; the owning DSH turn is aborted"),

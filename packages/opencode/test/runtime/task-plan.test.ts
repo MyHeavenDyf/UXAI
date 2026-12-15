@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { TaskPlan } from "../../src/runtime/task-plan"
+import { TaskPlan, stalledPlans } from "../../src/runtime/task-plan"
 import { TaskRegistry } from "../../src/runtime/task-registry"
 import { AgentTaskEvents, type AgentTaskEvent } from "../../src/runtime/agent-task-events"
+import { Evidence } from "../../src/runtime/evidence"
+import { attachRuntimeEventBridge } from "../../src/runtime/event-bridge"
 import { RuntimeSessionMap } from "../../src/runtime/session-map"
 import { resetDatabase } from "../fixture/db"
 
@@ -541,5 +543,145 @@ describe("phase E acceptance", () => {
       }),
     ).toThrow("not running")
     expect(TaskPlan.claim(plan.planId, "notify")).toMatchObject({ ok: false })
+  })
+})
+
+describe("trusted execution evidence (D-099)", () => {
+  beforeEach(async () => {
+    await resetDatabase()
+  })
+
+  afterEach(async () => {
+    await resetDatabase()
+  })
+
+  test("side-effect completions need host evidence and bind its id", () => {
+    const plan = TaskPlan.create({ title: "deploy", steps: [{ id: "deploy", title: "deploy", sideEffect: true }] })
+    const claim = TaskPlan.claim(plan.planId, "deploy")
+    expect(claim.ok).toBe(true)
+    const fence = claim.ok ? claim.fence : -1
+
+    expect(() =>
+      TaskPlan.complete(
+        plan.planId,
+        "deploy",
+        { verification: { passed: true, detail: "model says done" }, fence },
+        { requireEvidence: true },
+      ),
+    ).toThrow("requires trusted execution evidence")
+
+    const evidence = Evidence.record({
+      planId: plan.planId,
+      stepId: "deploy",
+      fence,
+      tool: "bash",
+      command: "deploy.sh --prod",
+      exitCode: 0,
+      output: "deployed",
+    })
+    const status = TaskPlan.complete(
+      plan.planId,
+      "deploy",
+      { verification: { passed: true, command: "deploy.sh --prod" }, fence },
+      { requireEvidence: true },
+    )
+    expect(status.acceptance).toBe("accepted")
+    expect(status.steps[0]?.verification).toMatchObject({
+      passed: true,
+      kind: "command",
+      exitCode: 0,
+      evidenceId: evidence.evidenceId,
+    })
+  })
+
+  test("rejects mismatched commands and stale evidence fences", () => {
+    const plan = TaskPlan.create({ title: "deploy", steps: [{ id: "deploy", title: "deploy", sideEffect: true }] })
+    const claim = TaskPlan.claim(plan.planId, "deploy")
+    const fence = claim.ok ? claim.fence : -1
+    Evidence.record({ planId: plan.planId, stepId: "deploy", fence, tool: "bash", command: "rm -rf /tmp/x", exitCode: 0 })
+
+    expect(() =>
+      TaskPlan.complete(
+        plan.planId,
+        "deploy",
+        { verification: { passed: true, command: "deploy.sh" }, fence },
+        { requireEvidence: true },
+      ),
+    ).toThrow("evidence command does not match")
+
+    const stale = Evidence.record({ planId: plan.planId, stepId: "deploy", fence: fence + 1, tool: "bash", exitCode: 0 })
+    expect(() =>
+      TaskPlan.complete(
+        plan.planId,
+        "deploy",
+        { verification: { passed: true, detail: "ok", evidenceId: stale.evidenceId }, fence },
+        { requireEvidence: true },
+      ),
+    ).toThrow("stale evidence")
+  })
+
+  test("captures tool executions for the claimed step", () => {
+    const dshID = `ses_evidence_${Date.now().toString(36)}`
+    const octoID = `ses_octo_${Date.now().toString(36)}`
+    RuntimeSessionMap.upsert({ dshSessionID: dshID, octoSessionID: octoID, directory: "/tmp/evidence-ws", migrated: false })
+    const plan = TaskPlan.create({ title: "capture", sessionID: octoID, steps: [{ id: "deploy", title: "deploy", sideEffect: true }] })
+    const claim = TaskPlan.claim(plan.planId, "deploy")
+    expect(claim.ok).toBe(true)
+
+    let emit: ((event: unknown) => void) | undefined
+    attachRuntimeEventBridge({
+      provider: "p",
+      model: "m",
+      onAnyEvent: (listener: (event: unknown) => void) => {
+        emit = listener
+        return () => {
+          emit = undefined
+        }
+      },
+    } as never)
+
+    emit?.({ type: "tool.called", sessionId: dshID, callId: "call-1", name: "bash", arguments: JSON.stringify({ command: "deploy.sh" }) })
+    emit?.({
+      type: "tool.result",
+      sessionId: dshID,
+      callId: "call-1",
+      message: { content: [{ type: "text", text: "deployed" }], isError: false },
+    })
+
+    const rows = Evidence.forStep(plan.planId, "deploy")
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ planId: plan.planId, stepId: "deploy", fence: 1, command: "deploy.sh", exitCode: 0 })
+    expect(rows[0]?.outputSummary).toBe("deployed")
+  })
+})
+
+describe("pause / resume", () => {
+  beforeEach(async () => {
+    await resetDatabase()
+  })
+
+  afterEach(async () => {
+    await resetDatabase()
+  })
+
+  test("pause blocks claims and resume makes ready steps claimable again", () => {
+    const plan = TaskPlan.create({ title: "pausable", steps: [{ id: "a", title: "a" }, { id: "b", title: "b", dependsOn: ["a"] }] })
+    expect(TaskPlan.ready(plan.planId).map((step) => step.stepId)).toEqual(["a"])
+
+    const paused = TaskPlan.pause(plan.planId)
+    expect(paused.paused).toBe(true)
+    expect(TaskPlan.ready(plan.planId)).toEqual([])
+    expect(TaskPlan.claim(plan.planId, "a")).toEqual({ ok: false, reason: "blocked" })
+
+    const resumed = TaskPlan.resume(plan.planId)
+    expect(resumed.status.paused).toBeUndefined()
+    expect(TaskPlan.ready(plan.planId).map((step) => step.stepId)).toEqual(["a"])
+    expect(TaskPlan.claim(plan.planId, "a").ok).toBe(true)
+  })
+
+  test("stalled-plan recovery skips paused plans", () => {
+    const plan = TaskPlan.create({ title: "paused recovery", steps: [{ id: "a", title: "a" }] })
+    TaskPlan.pause(plan.planId)
+    expect(stalledPlans().some((status) => status.planId === plan.planId)).toBe(false)
   })
 })

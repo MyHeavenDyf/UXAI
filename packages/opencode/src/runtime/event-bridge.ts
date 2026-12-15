@@ -7,6 +7,8 @@ import * as Log from "@opencode-ai/core/util/log"
 import type { AgentRuntime } from "./adapter"
 import { toWithParts } from "./memory"
 import { RuntimeSessionMap } from "./session-map"
+import { Evidence } from "./evidence"
+import { TaskPlan } from "./task-plan"
 
 const log = Log.create({ service: "runtime-event-bridge" })
 
@@ -103,6 +105,7 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
    * beat the loopback SSE). Drop those late chunks; a new turn clears the mark.
    */
   const committed = new Set<string>()
+  const toolCalls = new Map<string, { name: string; input: string }>()
   const lastUser = new Map<string, string>()
   /** DSH event time of the latest committed user message (turn start for the UI). */
   const lastUserTime = new Map<string, number>()
@@ -201,6 +204,47 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
         streams.delete(event.sessionId)
       }, 5_000)
       timer.unref?.()
+      return
+    }
+
+    if (event.type === "tool.called") {
+      toolCalls.set(event.callId, { name: event.name, input: event.arguments })
+      return
+    }
+    if (event.type === "tool.result") {
+      const mapping = RuntimeSessionMap.get(event.sessionId)
+      const claim = mapping ? TaskPlan.activeClaim(mapping.octoSessionID) : undefined
+      const call = toolCalls.get(event.callId)
+      if (!mapping || !claim) return
+      toolCalls.delete(event.callId)
+      const message = (event as {
+        message?: { content?: unknown; isError?: boolean; metadata?: Record<string, unknown> }
+      }).message ?? {}
+      const parsed = (() => {
+        try {
+          return JSON.parse(call?.input ?? "{}") as Record<string, unknown>
+        } catch {
+          return {}
+        }
+      })()
+      const command = typeof parsed.command === "string" ? parsed.command : typeof parsed.cmd === "string" ? parsed.cmd : undefined
+      const exitCode =
+        typeof message.metadata?.exitCode === "number" ? (message.metadata.exitCode as number) : message.isError === true ? 1 : 0
+      const output = Array.isArray(message.content)
+        ? message.content
+            .map((part) => (typeof (part as { text?: unknown }).text === "string" ? (part as { text: string }).text : ""))
+            .join("\n")
+        : String(message.content ?? "")
+      Evidence.record({
+        planId: claim.planId,
+        stepId: claim.stepId,
+        sessionID: mapping.octoSessionID,
+        fence: claim.fence,
+        tool: call?.name ?? "tool",
+        ...(command === undefined ? {} : { command }),
+        exitCode,
+        output,
+      })
       return
     }
 

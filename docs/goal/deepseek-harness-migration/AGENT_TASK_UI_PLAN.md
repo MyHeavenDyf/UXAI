@@ -76,7 +76,11 @@
 - App 整体重启：慢速回合进行中 SIGKILL App（含 DSH），同一 userData/workspace 重启 → 会话/用户消息无重复、提交 receipt `queued` 保留、第二轮 prompt 正常回答（打包 E2E `e2e-restart.mjs` 12/12 PASS）。
 - 文件传输中心：统一 Task Center 的“文件传输”Tab 切换验证（E2E 19/19），文件面板复用原 `FileTaskPanel`，无行为改动。
 
-**未完成**：真实业务任务（模型实际调用 `octo_plan_*`）的长时间演练；作为发布后真实负载验收项。
+**已完成（D-112）**：按用户要求把进度从标题栏移到输入框上方——`SessionTaskPlanDock`（紧凑进度 + 展开完整卡片）；标题栏恢复文件传输入口。
+
+**已完成（D-114）**：`/goal` 内置命令触发长程计划；Pause/Resume（暂停即中止当前 DSH 轮，恢复 requeue）。
+
+**仅余**：真实业务任务（模型实际调用 `octo_plan_*`）的长时间演练。
 
 ## 5. 阶段 E：验收（进行中，2026-12-15）
 

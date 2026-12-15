@@ -1,0 +1,104 @@
+import { createHash, randomUUID } from "node:crypto"
+import { and, desc, eq } from "drizzle-orm"
+import { Database } from "@/storage/db"
+import { RuntimeEvidenceTable } from "./evidence.sql"
+
+export type EvidenceInput = {
+  planId: string
+  stepId: string
+  sessionID?: string
+  fence: number
+  tool: string
+  command?: string
+  exitCode?: number
+  /** Trusted executor output; only a hash + bounded summary are stored. */
+  output?: string
+}
+
+export type EvidenceRow = {
+  evidenceId: string
+  planId: string
+  stepId: string
+  sessionID?: string
+  fence: number
+  tool: string
+  command?: string
+  exitCode?: number
+  outputHash?: string
+  outputSummary?: string
+  createdAt: number
+}
+
+const toRow = (row: typeof RuntimeEvidenceTable.$inferSelect): EvidenceRow => ({
+  evidenceId: row.evidence_id,
+  planId: row.plan_id,
+  stepId: row.step_id,
+  ...(row.session_id === null ? {} : { sessionID: row.session_id }),
+  fence: row.fence,
+  tool: row.tool,
+  ...(row.command === null ? {} : { command: row.command }),
+  ...(row.exit_code === null ? {} : { exitCode: row.exit_code }),
+  ...(row.output_hash === null ? {} : { outputHash: row.output_hash }),
+  ...(row.output_summary === null ? {} : { outputSummary: row.output_summary }),
+  createdAt: row.created_at,
+})
+
+/**
+ * Append-only trusted evidence written by the host when a tool actually ran
+ * inside a claimed plan step (D-099). Models never write this table.
+ */
+export const Evidence = {
+  record(input: EvidenceInput): EvidenceRow {
+    const evidenceId = `evd_${randomUUID()}`
+    const output = input.output ?? ""
+    Database.use((db) =>
+      db
+        .insert(RuntimeEvidenceTable)
+        .values({
+          evidence_id: evidenceId,
+          plan_id: input.planId,
+          step_id: input.stepId,
+          session_id: input.sessionID ?? null,
+          fence: input.fence,
+          tool: input.tool,
+          command: input.command ?? null,
+          exit_code: input.exitCode ?? null,
+          output_hash: output ? createHash("sha256").update(output).digest("hex") : null,
+          output_summary: output ? output.slice(0, 500) : null,
+          created_at: Date.now(),
+        })
+        .run(),
+    )
+    return Evidence.get(evidenceId)!
+  },
+
+  get(evidenceId: string): EvidenceRow | undefined {
+    const row = Database.use((db) =>
+      db.select().from(RuntimeEvidenceTable).where(eq(RuntimeEvidenceTable.evidence_id, evidenceId)).get(),
+    )
+    return row ? toRow(row) : undefined
+  },
+
+  /** Newest first; pass `fence` to restrict to one attempt. */
+  forStep(planId: string, stepId: string, fence?: number): EvidenceRow[] {
+    const rows = Database.use((db) =>
+      db
+        .select()
+        .from(RuntimeEvidenceTable)
+        .where(
+          fence === undefined
+            ? and(eq(RuntimeEvidenceTable.plan_id, planId), eq(RuntimeEvidenceTable.step_id, stepId))
+            : and(
+                eq(RuntimeEvidenceTable.plan_id, planId),
+                eq(RuntimeEvidenceTable.step_id, stepId),
+                eq(RuntimeEvidenceTable.fence, fence),
+              ),
+        )
+        .orderBy(desc(RuntimeEvidenceTable.created_at))
+        .all(),
+    )
+    return rows.map(toRow)
+  },
+}
+
+export * as RuntimeEvidence from "./evidence"

@@ -38,15 +38,19 @@ export function TaskPlanCard(props: {
   plan: AgentTaskPlan
   busy?: boolean
   compact?: boolean
+  /** Nested inside another card (composer dock): drop the outer margins. */
+  inline?: boolean
   error?: string
   onRefresh?: () => void
   onContinue?: () => void
   onCancel?: () => void
+  onPause?: () => void
   onForce?: (stepId: string) => void
   onApprove?: (stepId: string, input: { approver: string; detail?: string }) => void
 }) {
   const progress = createMemo(() => planProgress(props.plan))
   const active = createMemo(() => planIsActive(props.plan))
+  const paused = createMemo(() => props.plan.paused === true)
   const milestones = createMemo(() => latestMilestones(props.plan))
   const [approveStep, setApproveStep] = createSignal<string>()
   const [approver, setApprover] = createSignal("")
@@ -64,8 +68,8 @@ export function TaskPlanCard(props: {
     <div
       data-component="agent-task-card"
       style={{
-        margin: "0 12px",
-        border: "1px solid rgba(0,0,0,0.10)",
+        margin: props.inline ? "0" : "0 12px",
+        border: props.inline ? "none" : "1px solid rgba(0,0,0,0.10)",
         "border-radius": "12px",
         background: "#fff",
         padding: "12px 14px",
@@ -83,10 +87,10 @@ export function TaskPlanCard(props: {
             "font-size": "12px",
             padding: "1px 8px",
             "border-radius": "999px",
-            ...(chip[props.plan.acceptance] ?? chip.pending),
+            ...(paused() ? { color: "#b26a00", background: "rgba(178,106,0,0.10)" } : (chip[props.plan.acceptance] ?? chip.pending)),
           }}
         >
-          {acceptanceText[props.plan.acceptance]}
+          {paused() ? "已暂停" : acceptanceText[props.plan.acceptance]}
         </span>
         <span style={{ "font-size": "12px", color: "#777" }}>
           {progress().done}/{progress().total} · {progress().percent}%
@@ -190,6 +194,7 @@ export function TaskPlanCard(props: {
               <div>
                 {step.spec.title} · {step.verification?.passed ? "验证通过" : "验证未通过"}
                 {step.verification?.detail ? ` · ${step.verification.detail}` : ""}
+                {step.verification?.evidenceId ? ` · 可信证据 ${step.verification.evidenceId.slice(0, 12)}…` : ""}
                 {step.verification?.approver ? ` · 签收 ${step.verification.approver}` : ""}
               </div>
             )}
@@ -235,14 +240,19 @@ export function TaskPlanCard(props: {
         <div style={{ "font-size": "12px", color: "#d93025" }}>{props.error}</div>
       </Show>
 
-      <Show when={props.onContinue || props.onCancel}>
+      <Show when={props.onContinue || props.onCancel || props.onPause}>
         <div style={{ display: "flex", gap: "8px", "justify-content": "flex-end" }}>
-          <Show when={props.onCancel && active()}>
+          <Show when={props.onCancel && (active() || paused())}>
             <button type="button" style={smallButton} disabled={props.busy} onClick={() => props.onCancel?.()}>
               取消任务
             </button>
           </Show>
-          <Show when={props.onContinue && active()}>
+          <Show when={props.onPause && active() && !paused()}>
+            <button type="button" style={smallButton} disabled={props.busy} onClick={() => props.onPause?.()}>
+              暂停
+            </button>
+          </Show>
+          <Show when={props.onContinue && (active() || paused())}>
             <button
               type="button"
               style={{ ...smallButton, background: "#0a59f7", color: "#fff", "border-color": "#0a59f7" }}

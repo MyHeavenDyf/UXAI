@@ -4,8 +4,7 @@ import { TaskItemRow } from "./task-item"
 import "./task-center.css"
 
 /**
- * File-transfer task list body (no Popover). Shared by the legacy `TaskList`
- * entry and the unified `TaskCenter` tabs.
+ * File-transfer task list body (no Popover), used by the titlebar `TaskList`.
  */
 export function FileTaskPanel(props: { onClose?: () => void }) {
   const allItems = createMemo(() => {

@@ -940,6 +940,17 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
 
     const applyClaim = (await runtime.control.planClaim(created.planId, "apply")) as { ok: boolean; fence?: number }
     expect(applyClaim.ok).toBe(true)
+    // D-099: the tool path requires host-recorded execution evidence for
+    // side-effect steps; this control-plane test stands in for the executor.
+    ;(await import("../../src/runtime/evidence")).Evidence.record({
+      planId: created.planId,
+      stepId: "apply",
+      fence: applyClaim.fence ?? 0,
+      tool: "test-runner",
+      command: "apply",
+      exitCode: 0,
+      output: "applied",
+    })
     const final = (await runtime.control.planComplete(created.planId, "apply", {
       result: { applied: true },
       verification: { passed: true, detail: "apply ok" },

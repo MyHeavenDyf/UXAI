@@ -13,6 +13,7 @@ import { MCP } from "../mcp"
 import { Skill } from "../skill"
 import PROMPT_INITIALIZE from "./template/initialize.txt"
 import PROMPT_REVIEW from "./template/review.txt"
+import PROMPT_GOAL from "./template/goal.txt"
 import PROMPT_COMPACT from "./template/compact.txt"
 
 type State = {
@@ -62,6 +63,7 @@ export const Default = {
   INIT: "init",
   REVIEW: "review",
   COMPACT: "compact",
+  GOAL: "goal",
 } as const
 
 export interface Interface {
@@ -92,6 +94,15 @@ export const layer = Layer.effect(
           return PROMPT_INITIALIZE.replace("${path}", ctx.worktree)
         },
         hints: hints(PROMPT_INITIALIZE),
+      }
+      commands[Default.GOAL] = {
+        name: Default.GOAL,
+        description: "run a long-horizon goal through a durable plan [goal]",
+        source: "command",
+        get template() {
+          return PROMPT_GOAL
+        },
+        hints: hints(PROMPT_GOAL),
       }
       commands[Default.REVIEW] = {
         name: Default.REVIEW,

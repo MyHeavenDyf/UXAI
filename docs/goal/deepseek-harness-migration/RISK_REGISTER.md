@@ -112,7 +112,7 @@
 ### 第七轮评审（2026-12-15）
 
 | R-62 | ~~Pending Receipt 只能 at-most-once、无法对账~~ | 中低 | — | — | 底座集成 | **已关闭（D-098 + D-108）**：status 感知 TTL、全量分页对账、`GET /session/:id/receipt` 双后端、会话内 queued/unknown/retry/failed 状态与安全重试；HTTP 1 pass/12 expect，UI E2E 14/14 |
-| R-63 | **高风险步骤的验证证据仍可由调用方自报**（command/exitCode/detail 非受信任执行器生成） | 中低 | 发布/删除/外部提交等高风险步骤被"假成功" | D-099 设计：受信任执行器生成 evidenceId 并绑定 step/fence；高风险步骤强制 evidenceId；manual 需人工签收 | 产品/安全 | 开放（设计已记录） |
+| R-63 | ~~高风险步骤的验证证据仍可由调用方自报~~ | 中低 | — | — | 产品/安全 | **已关闭（D-099/D-113，2026-12-15）**：host 在 tool 事件中按 active claim 记录 `runtime_evidence`；side-effect 完成经 tool bridge 强制校验 evidence（plan/step/fence/命令/exitCode），模型不能自签；task-plan 3 例 + control-plane 用例通过 |
 
 ### 阶段 9 复评新增
 

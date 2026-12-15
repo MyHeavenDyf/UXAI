@@ -18,6 +18,8 @@ export type AgentTaskVerification = {
   exitCode?: number
   detail?: string
   evidence?: string
+  /** Trusted host evidence id (D-099); side-effect completions carry one. */
+  evidenceId?: string
   approver?: string
 }
 
@@ -51,6 +53,7 @@ export type AgentTaskPlan = {
   planId: string
   title?: string
   sessionID?: string
+  paused?: boolean
   steps: AgentTaskStep[]
   milestones: AgentTaskMilestone[]
   counts: Record<AgentTaskStatus, number>
@@ -98,6 +101,11 @@ export async function continueAgentTask(client: AgentTaskClient, planId: string,
     url: `${planPath(planId)}/continue`,
     body: idempotencyKey === undefined ? {} : { idempotencyKey },
   })
+  return planOf(response.data)
+}
+
+export async function pauseAgentTask(client: AgentTaskClient, planId: string): Promise<AgentTaskPlan> {
+  const response = await client.post({ url: `${planPath(planId)}/pause`, body: {} })
   return planOf(response.data)
 }
 

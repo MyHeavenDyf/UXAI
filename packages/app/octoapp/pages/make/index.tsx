@@ -92,7 +92,7 @@ import { importFileToWorktree } from "../insight/utils/worktree-import"
 import { isBlockedLocalFile, isPreviewableMedia } from "../insight/utils/output-type"
 import { encodeFilePath } from "@/context/file/path"
 import { InsightTurn, type OutputCard, type OutputCardType, type DeltaLogEntry, type UserAttachment } from "./components/insight-turn"
-import { SessionTaskPlan } from "@/components/agent-task-center/session-task-plan"
+import { SessionTaskPlanDock } from "@/components/agent-task-center/session-task-plan"
 import { SubmitReceiptStatus } from "@/components/submit-receipt-status"
 import { TurnAnchorNav } from "./components/turn-anchor-nav"
 import { type ToolCallInfo, toolFamily } from "./components/tool-call-card"
@@ -6894,6 +6894,7 @@ const sessionMessagesLoaded = createMemo(() => {
                       </div>
                     </Show>
 
+                    <SessionTaskPlanDock sessionID={params.id} />
                     <AttachmentBar
                       attachments={attachments()}
                       onRemove={removeAttachment}
@@ -7080,7 +7081,6 @@ onPreview={(url) => {
                   class="make-chat-content pt-4 flex flex-col gap-4"
                 >
                     <SubmitReceiptStatus sessionID={params.id} />
-                    <SessionTaskPlan sessionID={params.id} />
                     <Show when={resultViewMode() === "plan" && activePlanSessionId()}>
                       <div
                         class="flex items-center justify-between mx-3"
@@ -7371,6 +7371,7 @@ onPreview={(url) => {
                     </div>
                   </Show>
 
+                  <SessionTaskPlanDock sessionID={params.id} />
                   <AttachmentBar
                     attachments={attachments()}
                     onRemove={removeAttachment}

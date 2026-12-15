@@ -90,7 +90,8 @@ const TOOLS = [
   },
   {
     name: 'octo_plan_complete',
-    description: 'Record a claimed step as succeeded. Pass the fence from octo_plan_claim and an explicit verification verdict when the step requires verification (all side-effect steps do by default).',
+    description:
+      'Record a claimed step as succeeded. Pass the fence from octo_plan_claim and an explicit verification verdict when the step requires verification (all side-effect steps do by default). Side-effect steps also require trusted host execution evidence: the runtime records it automatically when the step tool actually runs, so the verdict must match what executed (command/exit code).',
     parameters: object(
       {
         planId: { type: 'string' },
@@ -104,6 +105,11 @@ const TOOLS = [
             exitCode: { type: 'number', description: 'Exit code; 0 is required for command/test evidence.' },
             detail: { type: 'string' },
             evidence: { type: 'string', description: 'Path/URL/id of independent evidence.' },
+            evidenceId: {
+              type: 'string',
+              description:
+                'Optional trusted evidence id. The runtime binds the latest execution evidence for the step/fence automatically; pass the id only when you need to reference a specific execution.',
+            },
           },
           ['passed'],
         ),

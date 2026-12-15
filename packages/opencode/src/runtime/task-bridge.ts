@@ -76,7 +76,11 @@ export async function startTaskBridge(options: TaskBridgeOptions): Promise<TaskB
       }
       if (route === "POST /runtime/task/plan/complete") {
         const body = await readBody(req)
-        json(res, 200, TaskPlan.complete(String(body.planId), String(body.stepId), body as never))
+        json(
+          res,
+          200,
+          TaskPlan.complete(String(body.planId), String(body.stepId), body as never, { requireEvidence: true }),
+        )
         return
       }
       if (route === "POST /runtime/task/plan/fail") {

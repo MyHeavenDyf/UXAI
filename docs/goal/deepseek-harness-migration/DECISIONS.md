@@ -1502,6 +1502,35 @@
 - 文件传输中心回归：统一 Task Center 的“文件传输”Tab 切换通过（`e2e-task-center.mjs` 19/19）；文件面板复用原 `FileTaskPanel`，`TaskList` 保留兼容。
 - 残余：真实业务任务（模型实际调用 `octo_plan_*`）的长时间演练，列为发布后真实负载验收。
 
+### D-112 第十轮：任务进度移到对话框上方（DSH 一致）
+
+- 用户要求：长程任务进度不要放在头像旁，改为和 DSH 一致显示在对话框上方。
+- 结论：
+  - 标题栏恢复为原文件传输入口（`TaskList`），移除 Agent 任务中心标题栏入口。
+  - 新增 `SessionTaskPlanDock`：在 Design 会话输入框上方显示紧凑进度条（标题、done/total、百分比、当前步骤），点击"详情"展开完整 `TaskPlanCard`（步骤、继续/取消/暂停/确认/签收）。
+  - 两处输入框（空态/对话中）都挂载 dock；会话内 Task Plan Card 从消息区移除，避免重复。
+- 验证：打包 UI 探针 `dock shows above the composer` / `dock expands to the plan detail` / `task progress survives a client reload` 均通过（dock 文本示例："长程任务 / E2E 长程任务 / 1/2 · 50% / 等待 · 部署 / 详情"）。
+
+### D-113 第十轮：可信 evidenceId 实现（D-099）
+
+- 背景：D-099 之前只有设计，高风险步骤的验证证据可由模型自报（R-63）。
+- 结论：
+  - 新增 `runtime_evidence` 表（evidence_id/plan_id/step_id/session_id/fence/tool/command/exit_code/output_hash/output_summary/created_at）。
+  - Host 在 `tool.called`/`tool.result` 事件里，按会话的 active claim（`TaskPlan.claim` 设置、complete/fail 清除）记录真实执行证据；模型不写表。
+  - `TaskPlan.complete(..., { requireEvidence: true })`（tool bridge 固定传 true）对 side-effect 步骤强制要求可信证据：可用显式 `verification.evidenceId`，否则自动绑定该 step/fence 的最新证据；校验 plan/step/fence/命令/exitCode，失败即拒绝。
+  - `TaskPlan.run` 作为受信任内部执行器，为每个步骤记录证据后再完成（保持 12 步验收可用）。
+  - `octo_plan_complete` 增加可选 `evidenceId` 参数；UI 展示 `可信证据 evd_…`。
+- 验证：task-plan 新增 3 例（无证据拒绝、命令/围栏不匹配拒绝、tool 事件采集证据）；service integration 的 control-plane plan 用例补证据后通过；`test/runtime` 181 pass / 14 skip / 1 既有 hook 超时。
+
+### D-114 第十轮：`/goal` 入口与 Pause
+
+- `/goal`：新增内置命令（`Default.GOAL` + `template/goal.txt`），用户输入 `/goal <目标>` 时提示 Agent 用 `octo_plan_*` 建立并执行长程计划，与 DSH 的 goal 入口一致。
+- Pause：
+  - `PlanStatus.paused`；`TaskPlan.pause` 标记暂停并发布事件；`ready()`/`claim()`/`run()` 在暂停时拒绝新步骤；`resume()` 清除暂停。
+  - API `POST /agent-tasks/:planId/pause`：标记暂停并 `abortRuntimeSession` 中止当前 DSH 轮（DSH 无原生暂停），恢复时 `resume` 会 requeue 运行中的步骤（side-effect 仍 `resumeBlocked`）。
+  - UI：dock/card 显示“已暂停”，暂停按钮 + 继续执行；`stalledPlans`/启动恢复跳过暂停计划。
+- 验证：task-plan 新增 pause/resume 2 例（29 pass / 146 expect）。
+
 ---
 
 ## 待决策

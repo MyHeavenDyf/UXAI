@@ -20,22 +20,23 @@
 2. R-56（**已降级为中**）：8h soak 完成，77,790 turn / 0 失败 / 518 重启。判据①通过（host 整点中位数 363.3→412.1，+13.4%）；判据②不通过（DSH 进程峰值 753.2/中位 577.0=1.31，前 10 次均值 366 MB → 后 10 次 675 MB）。根因：DSH 重启需装载累计会话历史，峰值随历史增长，非宿主泄漏。后续：验证 compaction/checkpoint 使 resume 内存与历史解耦、长会话轮转/归档。详见 §5。
 3. R-33 / R-38 / R-48：用户已接受的范围（仅 x64、体积、压缩摘要差异）。
 
-### 1.1 发布判定（2026-12-15，第九轮后）
+### 1.1 发布判定（2026-12-15，第十轮后）
 
 **GO（内部/试点发布，unsigned macOS x64）**：
 
 - 底座阶段 0–9 完成；DSH 默认 runtime、回滚开关、会话能力矩阵、审批/问题转发、打包与随包资源均通过。
 - 本轮用户实测的三类缺陷已修复并有回归：流式不渲染（D-101）、提交后文本消失（D-103）、第二条消息 500（D-102）。
 - R-64 已关闭（D-104）：同 Workspace 双 Provider 并发首轮由集成测试证明各自路由正确。
-- R-65 已关闭（D-105/106/108/109/111）：Task API/UI、Pending Receipt、12 步 DAG、Host kill、取消中止、双 Workspace、App 重启、文件传输 Tab 全部验收通过。
-- 打包 UI E2E（标准 12/12、逐字流式 12/12、Pending Receipt 14/14、Task Center 19/19、App 重启 12/12）、`test/runtime` 176 pass / 14 skip / 1 既有环境失败。
+- R-65 已关闭（D-105/106/108/109/111）：Task API/UI、Pending Receipt、12 步 DAG、Host kill、取消中止、双 Workspace、App 重启、文件传输入口回归全部验收通过。
+- R-63 已关闭（D-099/D-113）：side-effect 步骤经 tool bridge 强制校验 host 记录的 `runtime_evidence`（plan/step/fence/命令/exitCode），模型不能自签；失败的验证会拒绝完成。
+- 任务进度已按 DSH 习惯移到输入框上方（D-112），标题栏恢复文件传输入口；`/goal` 与 Pause/Resume 已实现（D-114）。
+- 打包 UI E2E（标准 12/12、逐字流式 12/12、Pending Receipt 14/14、任务进度 dock 探针、App 重启 12/12）、`test/runtime` 181 pass / 14 skip / 1 既有环境失败；app 相关 300 pass。
 
 **NO-GO（面向真实用户广泛生产/自动执行高风险操作）**，剩余缺口：
 
-1. **D-099 可信 evidenceId 未实现（需用户决定实现或签收）**：高风险步骤的验证证据仍可由模型/调用方自报；当前只能依赖人工签收与 `force` 确认。若发布声明“自动部署/删除/外部提交可无人值守”，必须先实现受信任执行器证据链。
-2. **真实用户 DB 迁移演练未执行（用户阻塞）**：用户暂未提供真实 DB 副本；现有迁移验证仅覆盖合成/夹具数据。正式迁移前需一份真实 DB（只读）演练迁移、回滚与计数对账。
-3. **R-56 保持中风险**：长会话恢复内存随累计历史增长，需 compaction/轮转或真实负载复测。
-4. R-58（DMG 标准命令在本机失败，当前用 `hdiutil`）、R-53（顶层 preset 已签收）按原记录。
+1. **真实用户 DB 迁移演练未执行（用户阻塞）**：用户暂未提供真实 DB 副本；现有迁移验证仅覆盖合成/夹具数据。正式迁移前需一份真实 DB（只读）演练迁移、回滚与计数对账。
+2. **R-56 保持中风险**：长会话恢复内存随累计历史增长，需 compaction/轮转或真实负载复测。
+3. R-58（DMG 标准命令在本机失败，当前用 `hdiutil`）、R-53（顶层 preset 已签收）按原记录。
 
 > R-65 已关闭，不再列为发布缺口；仅“真实业务任务（模型实际调用 `octo_plan_*`）长时演练”留作发布后真实负载验收。
 
@@ -182,6 +183,7 @@ host 首/末/均/峰：363.4 / 397.9 / 404.0 / 437.1（采样峰 633.1）；DSH�
 - **阶段 E 进程级（D-109）**：SIGKILL DSH 后恢复（safe requeue / side-effect blocked）、产品取消中止真实 DSH 轮（`turn.ended aborted`、最终标记未到达、会话仍可用）；phase-e 2 pass/12 expect。
 - **回合耗时修复（D-110）**：实时提交只投影 assistant 事件导致 created=completed（显示 `0 秒`）；`toWithParts` 引入 `boundary`，用最近用户消息时间作为回合起点，多步用上一事件边界；慢速 stub E2E 的 meta 显示 `3 秒`。
 - **阶段 E 剩余（D-111）**：双 Workspace 并发 prompt（1 pass/18 expect）；App 进行中回合被 SIGKILL 后同 userData 重启——消息无重复、receipt `queued` 保留、第二轮正常回答（12/12）；Task Center 文件传输 Tab 回归（19/19）。R-65 关闭。
+- **第十轮（D-112/113/114）**：任务进度移到输入框上方（dock 探针通过）；D-099 可信 evidenceId 实现（task-plan 3 例 + control-plane 用例）；`/goal` 命令与 Pause/Resume（task-plan 29 pass）。R-63 关闭。
 - 标准打包 UI E2E（真实窗口 + 打包资源）**12/12 PASS**：真实回答渲染、不重复、刷新保留。
 
 - ① host 最后一完整小时中位 / 第一完整小时中位 = 412.1 / 363.3 = **1.134 ≤ 1.2 → 通过**。

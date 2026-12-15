@@ -4,8 +4,8 @@ import { TaskStore } from "@/context/task"
 import { FileTaskPanel } from "./task-panel"
 
 /**
- * Legacy titlebar entry for file transfers (kept for callers that only need
- * transfers). `TaskCenter` wraps this panel together with Agent tasks.
+ * Titlebar entry for file transfers. Long-running Agent task progress lives
+ * above the composer (`SessionTaskPlanDock`), not next to the avatar.
  */
 export function TaskList() {
   const [shown, setShown] = createSignal(false)

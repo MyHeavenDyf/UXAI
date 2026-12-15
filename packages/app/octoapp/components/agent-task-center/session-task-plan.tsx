@@ -1,11 +1,15 @@
 import { Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import {
+  acceptanceText,
   approveAgentTaskStep,
   cancelAgentTask,
   continueAgentTask,
   forceAgentTaskStep,
   getAgentTask,
+  pauseAgentTask,
   listAgentTasks,
+  planProgress,
+  stepStatusText,
   watchAgentTask,
   type AgentTaskPlan,
 } from "@/context/agent-task"
@@ -14,12 +18,8 @@ import { useServer } from "@/context/server"
 import { createAgentTaskClient, type AgentTaskClient } from "@/utils/agent-task-client"
 import { TaskPlanCard } from "./task-plan-card"
 
-/**
- * In-session task plan card: shows the plan created by the DSH task tools for
- * this session and exposes the operator actions (continue/cancel/confirm/sign).
- * Renders nothing when the session has no plan.
- */
-export function SessionTaskPlan(props: { sessionID?: string }) {
+/** Fetch + live-follow the plan of one session. Shared by the composer dock. */
+function useSessionPlan(sessionID: () => string | undefined) {
   const sdk = useSDK()
   const server = useServer()
   const client = createMemo(() => {
@@ -49,15 +49,15 @@ export function SessionTaskPlan(props: { sessionID?: string }) {
 
   createEffect(
     on(
-      () => [props.sessionID, sdk.directory] as const,
-      ([sessionID]) => {
+      () => [sessionID(), sdk.directory] as const,
+      ([id]) => {
         setPlan(undefined)
         setError(undefined)
         const target = client()
-        if (!sessionID || !target) return undefined
+        if (!id || !target) return undefined
         let disposed = false
         let unwatch: (() => void) | undefined
-        void listAgentTasks(target, { sessionID, limit: 1 })
+        void listAgentTasks(target, { sessionID: id, limit: 1 })
           .then((page) => {
             if (disposed) return
             const found = page.items[0]
@@ -88,19 +88,114 @@ export function SessionTaskPlan(props: { sessionID?: string }) {
     ),
   )
 
+  return { plan, busy, error, run }
+}
+
+const button = {
+  padding: "3px 10px",
+  "border-radius": "6px",
+  border: "1px solid rgba(0,0,0,0.12)",
+  background: "#fff",
+  cursor: "pointer",
+  "font-size": "12px",
+} as const
+
+/**
+ * DSH-style long-running task progress **above the composer**: a compact
+ * summary row that expands into the full plan card (steps, actions, sign-off).
+ * Rendered inside the input card so it never competes with the titlebar.
+ */
+export function SessionTaskPlanDock(props: { sessionID?: string }) {
+  const state = useSessionPlan(() => props.sessionID)
+  const [expanded, setExpanded] = createSignal(false)
+  const progress = createMemo(() => {
+    const plan = state.plan()
+    return plan ? planProgress(plan) : { total: 0, done: 0, percent: 0 }
+  })
+  const current = createMemo(() => {
+    const plan = state.plan()
+    if (!plan) return undefined
+    return plan.steps.find((step) => step.status === "running") ??
+      plan.steps.find((step) => step.resumeBlocked) ??
+      plan.steps.find((step) => step.status === "queued" && !step.blocked)
+  })
+
   return (
-    <Show when={plan()}>
-      {(current) => (
-        <TaskPlanCard
-          plan={current()}
-          busy={busy()}
-          error={error()}
-          onRefresh={() => run((client, planId) => getAgentTask(client, planId))}
-          onContinue={() => run((client, planId) => continueAgentTask(client, planId))}
-          onCancel={() => run((client, planId) => cancelAgentTask(client, planId))}
-          onForce={(stepId) => run((client, planId) => forceAgentTaskStep(client, planId, stepId))}
-          onApprove={(stepId, input) => run((client, planId) => approveAgentTaskStep(client, planId, stepId, input))}
-        />
+    <Show when={state.plan()}>
+      {(plan) => (
+        <div
+          data-session-task-dock
+          style={{
+            margin: "0 12px 8px",
+            border: "1px solid rgba(0,0,0,0.10)",
+            "border-radius": "10px",
+            background: "#fff",
+            padding: "6px 10px",
+          }}
+        >
+          <button
+            type="button"
+            data-session-task-dock-toggle
+            onClick={() => setExpanded((value) => !value)}
+            style={{
+              width: "100%",
+              display: "flex",
+              "align-items": "center",
+              gap: "8px",
+              border: "none",
+              background: "transparent",
+              cursor: "pointer",
+              padding: 0,
+              "text-align": "left",
+            }}
+          >
+            <span style={{ "font-size": "12px", "font-weight": 600, color: "#191919" }}>长程任务</span>
+            <span
+              style={{
+                "font-size": "12px",
+                color: "#191919",
+                "max-width": "38%",
+                overflow: "hidden",
+                "text-overflow": "ellipsis",
+                "white-space": "nowrap",
+              }}
+            >
+              {plan().title ?? plan().planId}
+            </span>
+            <span style={{ "font-size": "12px", color: "#666" }}>
+              {progress().done}/{progress().total} · {progress().percent}%
+            </span>
+            <div style={{ width: "120px", height: "4px", "border-radius": "999px", background: "rgba(0,0,0,0.07)", overflow: "hidden" }}>
+              <div style={{ width: `${progress().percent}%`, height: "100%", background: "#0a59f7" }} />
+            </div>
+            <span style={{ "font-size": "12px", color: "#666", flex: 1, overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>
+              {plan().paused
+                ? "已暂停"
+                : current()
+                  ? `${stepStatusText[current()!.status]} · ${current()!.spec.title}`
+                  : acceptanceText[plan().acceptance]}
+            </span>
+            <span style={{ "font-size": "12px", color: "#0a59f7" }}>{expanded() ? "收起" : "详情"}</span>
+          </button>
+          <Show when={expanded()}>
+            <div style={{ "max-height": "340px", "overflow-y": "auto", "margin-top": "8px" }}>
+              <TaskPlanCard
+                plan={plan()}
+                inline
+                busy={state.busy()}
+                error={state.error()}
+                onRefresh={() => state.run((client, planId) => getAgentTask(client, planId))}
+                onContinue={() => state.run((client, planId) => continueAgentTask(client, planId))}
+                onCancel={() => state.run((client, planId) => cancelAgentTask(client, planId))}
+                onPause={() => state.run((client, planId) => pauseAgentTask(client, planId))}
+                onForce={(stepId) => state.run((client, planId) => forceAgentTaskStep(client, planId, stepId))}
+                onApprove={(stepId, input) =>
+                  state.run((client, planId) => approveAgentTaskStep(client, planId, stepId, input))
+                }
+              />
+            </div>
+          </Show>
+        </div>
       )}
     </Show>
   )
