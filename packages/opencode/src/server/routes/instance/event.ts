@@ -6,6 +6,7 @@ import * as Log from "@opencode-ai/core/util/log"
 import { BusEvent } from "@/bus/bus-event"
 import { Bus } from "@/bus"
 import { AsyncQueue } from "@/util/queue"
+import * as EventReplay from "@/server/event-replay"
 
 const log = Log.create({ service: "server" })
 
@@ -80,7 +81,8 @@ export const EventRoutes = () =>
         try {
           for await (const data of q) {
             if (data === null) return
-            await stream.writeSSE({ data })
+            const id = EventReplay.record(data)
+            await stream.writeSSE(id ? { data, id } : { data })
           }
         } finally {
           stop()

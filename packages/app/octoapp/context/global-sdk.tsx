@@ -9,6 +9,7 @@ import { useLanguage } from "./language"
 import { usePlatform } from "./platform"
 import { useServer } from "./server"
 import { createPerfLogger, PERF_PREFIX } from "@/utils/perf-log"
+import { startLongTaskMonitor } from "@/utils/long-task"
 
 const abortError = z.object({
   name: z.literal("AbortError"),
@@ -42,6 +43,7 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
       server: currentServer.http,
     })
     const perf = createPerfLogger(eventSdk)
+    startLongTaskMonitor(perf)
     const emitter = createGlobalEmitter<{
       [key: string]: Event
     }>()
@@ -49,7 +51,11 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
     type Queued = { directory: string; payload: Event }
     const FLUSH_FRAME_MS = 16
     const STREAM_YIELD_MS = 8
-    const RECONNECT_DELAY_MS = 250
+    // 单一重连循环：有上限的指数退避 + 全抖动，避免多 renderer 同时重连惊群。
+    // 上一版外层固定 250ms、SDK 内层 3s→30s 无限重试，两层节奏不一致且无抖动。
+    const RECONNECT_BASE_MS = 500
+    const RECONNECT_MAX_MS = 30_000
+    const MAX_CONSECUTIVE_FAILURES = 8
 
     let queue: Queued[] = []
     let buffer: Queued[] = []
@@ -58,6 +64,12 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
     let timer: ReturnType<typeof setTimeout> | undefined
     let last = 0
     let streamConnectionId = ""
+    let consecutiveFailures = 0
+
+    const backoffMs = (failures: number) => {
+      const base = Math.min(RECONNECT_BASE_MS * 2 ** Math.max(0, failures - 1), RECONNECT_MAX_MS)
+      return Math.round(base * (0.5 + Math.random() * 0.5))
+    }
 
     const deltaKey = (directory: string, messageID: string, partID: string) => `${directory}:${messageID}:${partID}`
 
@@ -123,10 +135,12 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
     const HEARTBEAT_TIMEOUT_MS = 15_000
     let lastEventAt = Date.now()
     let heartbeat: ReturnType<typeof setTimeout> | undefined
+    let watchdogTripped = false
     const resetHeartbeat = () => {
       lastEventAt = Date.now()
       if (heartbeat) clearTimeout(heartbeat)
       heartbeat = setTimeout(() => {
+        watchdogTripped = true
         attempt?.abort()
       }, HEARTBEAT_TIMEOUT_MS)
     }
@@ -142,18 +156,25 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
         return run
       }
       started = true
+      // stop() 不 await 旧循环，直接 start() 会出现两个 while 循环并存。
+      // 这里先等上一轮 run 收敛，保证同一逻辑订阅只有一个有效连接。
+      const previous = run
       run = (async () => {
+        if (previous) await previous.catch(() => {})
         let connectSeq = 0
         // oxlint-disable-next-line no-unmodified-loop-condition -- `started` is set to false by stop() which also aborts; both flags are checked to allow graceful exit
         while (!abort.signal.aborted && started) {
           attempt = new AbortController()
           lastEventAt = Date.now()
+          watchdogTripped = false
           const connectStartedAt = performance.now()
           let connectionId: string = crypto.randomUUID()
           const attemptNo = ++connectSeq
           let eventCount = 0
+          let heartbeats = 0
           let firstFrameLogged = false
           let firstBusinessLogged = false
+          let closeReason = "stream-end"
           const onAbort = () => {
             attempt?.abort()
           }
@@ -161,6 +182,8 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
           try {
             const events = await eventSdk.global.event({
               signal: attempt.signal,
+              // 关闭 SDK 内部无限重试，由外层循环统一负责退避与抖动。
+              sseMaxRetryAttempts: 1,
               onSseError: (error) => {
                 if (aborted(error)) return
                 if (streamErrorLogged) return
@@ -179,11 +202,13 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
               streamErrorLogged = false
               eventCount++
               const type: string = event.payload.type
+              if (type === "server.heartbeat") heartbeats++
               if (type === "server.connected") {
                 const props = (event.payload as { properties?: { connectionId?: unknown } }).properties
                 const serverId = props?.connectionId
                 if (typeof serverId === "string" && serverId) connectionId = serverId
                 streamConnectionId = connectionId
+                consecutiveFailures = 0
                 if (!firstFrameLogged) {
                   firstFrameLogged = true
                   perf.info(PERF_PREFIX.sseEvent, "connect.first_frame", {
@@ -235,11 +260,13 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
               await wait(0)
             }
           } catch (error) {
+            closeReason = aborted(error) ? "aborted" : "error"
             if (!aborted(error)) {
               perf.warn(PERF_PREFIX.sseEvent, "connect.error", {
                 connectionId,
                 attempt: attemptNo,
                 eventCount,
+                heartbeats,
                 lifetimeMs: Math.round((performance.now() - connectStartedAt) * 10) / 10,
                 error: String(error),
               })
@@ -257,16 +284,27 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
             abort.signal.removeEventListener("abort", onAbort)
             attempt = undefined
             clearHeartbeat()
+            if (watchdogTripped) closeReason = "heartbeat-timeout"
             perf.info(PERF_PREFIX.sseEvent, "connect.close", {
               connectionId,
               attempt: attemptNo,
               eventCount,
+              heartbeats,
+              closeReason,
+              consecutiveFailures,
               lifetimeMs: Math.round((performance.now() - connectStartedAt) * 10) / 10,
             })
           }
 
           if (abort.signal.aborted || !started) return
-          await wait(RECONNECT_DELAY_MS)
+          if (!firstFrameLogged) consecutiveFailures++
+          if (consecutiveFailures > MAX_CONSECUTIVE_FAILURES) {
+            perf.warn(PERF_PREFIX.sseEvent, "connect.retry.exhausted", {
+              consecutiveFailures,
+              backoffMs: backoffMs(consecutiveFailures),
+            })
+          }
+          await wait(backoffMs(consecutiveFailures))
         }
       })().finally(() => {
         run = undefined

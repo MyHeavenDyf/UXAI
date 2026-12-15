@@ -7,6 +7,7 @@ import { HttpApi, HttpApiBuilder, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, 
 import * as Sse from "effect/unstable/encoding/Sse"
 import * as InstanceState from "@/effect/instance-state"
 import { elapsedMs, PerfPrefix, perfDebug, perfInfo } from "@/util/perf"
+import * as EventReplay from "@/server/event-replay"
 
 const log = Log.create({ service: "server" })
 
@@ -31,11 +32,13 @@ export const EventApi = HttpApi.make("event").add(
 )
 
 function eventData(data: unknown): Sse.Event {
+  const encoded = JSON.stringify(data)
   return {
     _tag: "Event",
     event: "message",
-    id: undefined,
-    data: JSON.stringify(data),
+    // 之前固定 undefined，客户端 Last-Event-ID 永远发不出去。
+    id: EventReplay.record(encoded),
+    data: encoded,
   }
 }
 

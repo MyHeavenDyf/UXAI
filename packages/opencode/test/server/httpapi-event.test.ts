@@ -27,12 +27,22 @@ async function readFirstChunk(response: Response) {
   return new TextDecoder().decode(result.value)
 }
 
-async function readFirstEvent(response: Response) {
-  return JSON.parse((await readFirstChunk(response)).replace(/^data: /, "")) as {
-    id?: string
-    type: string
-    properties: Record<string, unknown>
+/** 解析首个 SSE 帧：服务端现在会下发 `id:`，用于客户端 Last-Event-ID 断线补偿。 */
+function parseFrame(raw: string) {
+  const lines = raw.split("\n")
+  const id = lines.find((line) => line.startsWith("id:"))?.slice(3).trim()
+  const data = lines
+    .filter((line) => line.startsWith("data:"))
+    .map((line) => line.slice(5).trim())
+    .join("\n")
+  return {
+    id,
+    event: JSON.parse(data) as { id?: string; type: string; properties: Record<string, unknown> },
   }
+}
+
+async function readFirstEvent(response: Response) {
+  return parseFrame(await readFirstChunk(response)).event
 }
 
 afterEach(async () => {
@@ -68,10 +78,13 @@ describe("event HttpApi bridge", () => {
     const legacy = await app(false).request(EventPaths.event, { headers })
     const effect = await app(true).request(EventPaths.event, { headers })
 
-    const legacyEvent = await readFirstEvent(legacy)
-    const effectEvent = await readFirstEvent(effect)
-    expect(effectEvent.type).toBe(legacyEvent.type)
-    expect(typeof legacyEvent.properties.connectionId).toBe("string")
-    expect(typeof effectEvent.properties.connectionId).toBe("string")
+    const legacyFrame = parseFrame(await readFirstChunk(legacy))
+    const effectFrame = parseFrame(await readFirstChunk(effect))
+    expect(effectFrame.event.type).toBe(legacyFrame.event.type)
+    expect(typeof legacyFrame.event.properties.connectionId).toBe("string")
+    expect(typeof effectFrame.event.properties.connectionId).toBe("string")
+    // 两个后端都必须下发 SSE `id:`，否则客户端 Last-Event-ID 断线补偿是死代码。
+    expect(typeof legacyFrame.id).toBe("string")
+    expect(typeof effectFrame.id).toBe("string")
   })
 })

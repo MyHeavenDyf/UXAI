@@ -71,7 +71,10 @@ export type RestoreChildSessionsOptions = {
   fetchChildren: (sessionID: string) => Promise<ChildrenResponse | undefined>
   syncSession: (sessionID: string) => Promise<unknown>
   isCurrent: () => boolean
+  /** 已**成功**加载的子会话。必须加载成功后才标记，失败/取消不得留下标记。 */
   loaded: Set<string>
+  /** 同一子会话并发加载共享的 in-flight 表；失败/取消后必须清理以允许重试。 */
+  inflight?: Map<string, Promise<unknown>>
   onDiscovered?: (child: RestorableChildSession) => void
   concurrency?: number
   retries?: number
@@ -80,33 +83,58 @@ export type RestoreChildSessionsOptions = {
 
 const wait = (ms: number) => (ms > 0 ? new Promise<void>((resolve) => setTimeout(resolve, ms)) : Promise.resolve())
 
+/**
+ * 加载单个子会话：成功后标记 loaded，并发复用同一 Promise，失败/取消清理 in-flight。
+ * 之前是「先 add 后 await」，且 in-flight 期间调用方拿到伪成功 true。
+ */
+async function syncOne(id: string, options: RestoreChildSessionsOptions): Promise<boolean> {
+  if (options.loaded.has(id)) return true
+  const existing = options.inflight?.get(id)
+  if (existing) {
+    try {
+      await existing
+      return options.loaded.has(id)
+    } catch {
+      return false
+    }
+  }
+  const task = options.syncSession(id)
+  options.inflight?.set(id, task)
+  try {
+    await task
+    if (!options.isCurrent()) {
+      options.loaded.delete(id)
+      return false
+    }
+    options.loaded.add(id)
+    return true
+  } catch {
+    options.loaded.delete(id)
+    return false
+  } finally {
+    if (options.inflight?.get(id) === task) options.inflight.delete(id)
+  }
+}
+
 async function syncChildren(pending: RestorableChildSession[], options: RestoreChildSessionsOptions) {
   const failed = new Set<string>()
   if (pending.length === 0) return failed
   let cursor = 0
   const worker = async () => {
     while (cursor < pending.length) {
-      // Session 已切换：停止领取新任务，未开始的子会话在下方统一清理 loaded。
+      // Session 已切换：停止领取新任务，未开始的子会话不会被标记 loaded。
       if (!options.isCurrent()) return
       const child = pending[cursor++]
-      try {
-        await options.syncSession(child.id)
-        if (!options.isCurrent()) {
-          options.loaded.delete(child.id)
-          continue
-        }
-        options.onDiscovered?.(child)
-      } catch {
-        options.loaded.delete(child.id)
+      const ok = await syncOne(child.id, options)
+      if (!ok) {
         failed.add(child.id)
+        continue
       }
+      options.onDiscovered?.(child)
     }
   }
   const count = Math.max(1, Math.min(options.concurrency ?? 3, pending.length))
   await Promise.all(Array.from({ length: count }, worker))
-  if (!options.isCurrent()) {
-    for (const child of pending.slice(cursor)) options.loaded.delete(child.id)
-  }
   return failed
 }
 
@@ -133,11 +161,8 @@ export async function restoreChildSessions(
   if (!response || !options.isCurrent()) return null
   const children = Array.isArray(response) ? response : response.data
   const selected = selectRestorableChildren(options.sessionID, children)
-  const pending = selected.all.flatMap((child) => {
-    if (options.loaded.has(child.id)) return []
-    options.loaded.add(child.id)
-    return [child]
-  })
+  // 不再提前标记 loaded：只有真正加载成功才标记，避免失败后被永久跳过。
+  const pending = selected.all.filter((child) => !options.loaded.has(child.id))
   const failed = await syncChildren(pending, options)
   if (!options.isCurrent()) return null
   return {

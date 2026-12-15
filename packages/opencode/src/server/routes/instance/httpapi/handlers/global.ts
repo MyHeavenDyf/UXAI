@@ -16,15 +16,18 @@ import * as Sse from "effect/unstable/encoding/Sse"
 import { RootHttpApi } from "../api"
 import { GlobalUpgradeInput } from "../groups/global"
 import { getUpdateReadiness } from "@/update/readiness"
+import * as EventReplay from "@/server/event-replay"
 
 const log = Log.create({ service: "server" })
 
 function eventData(data: unknown): Sse.Event {
+  const encoded = JSON.stringify(data)
   return {
     _tag: "Event",
     event: "message",
-    id: undefined,
-    data: JSON.stringify(data),
+    // 之前固定 undefined，客户端 Last-Event-ID 永远发不出去，断线零补偿。
+    id: EventReplay.record(encoded),
+    data: encoded,
   }
 }
 
@@ -36,7 +39,7 @@ function parseBody(body: string) {
   }
 }
 
-function eventResponse() {
+function eventResponse(lastEventId?: string) {
   log.info("global event connected")
   const events = Stream.callback<GlobalBusEvent>((queue) => {
     const handler = (event: GlobalBusEvent) => Queue.offerUnsafe(queue, event)
@@ -56,9 +59,20 @@ function eventResponse() {
     Stream.drop(1),
     Stream.map(() => ({ payload: { id: Bus.createID(), type: "server.heartbeat", properties: {} } })),
   )
+  // 断线补偿：把 Last-Event-ID 之后的事件补发一遍。找不到该 id 时为空，不重复投递。
+  const replay = EventReplay.since(lastEventId).map((entry) => JSON.parse(entry.data) as GlobalBusEvent)
+  const resumed = EventReplay.has(lastEventId)
 
   return HttpServerResponse.stream(
-    Stream.make({ payload: { id: Bus.createID(), type: "server.connected", properties: {} } }).pipe(
+    Stream.make({
+      payload: {
+        id: Bus.createID(),
+        type: "server.connected",
+        // resumed=true 表示服务端可增量续传，客户端无需全量 bootstrap。
+        properties: { resumed, replayed: replay.length },
+      },
+    }).pipe(
+      Stream.concat(Stream.fromIterable(replay)),
       Stream.concat(events.pipe(Stream.merge(heartbeat, { haltStrategy: "left" }))),
       Stream.map(eventData),
       Stream.pipeThroughChannel(Sse.encode()),
@@ -87,7 +101,9 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
     })
 
     const event = Effect.fn("GlobalHttpApi.event")(function* () {
-      return eventResponse()
+      const request = yield* HttpServerRequest.HttpServerRequest
+      const lastEventId = request.headers["last-event-id"]
+      return eventResponse(typeof lastEventId === "string" ? lastEventId : undefined)
     })
 
     const configGet = Effect.fn("GlobalHttpApi.configGet")(function* () {

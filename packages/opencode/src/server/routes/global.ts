@@ -20,10 +20,16 @@ import { ConfigProvider } from "@/config/provider"
 import { errors } from "../error"
 import { disposeAllInstancesAndEmitGlobalDisposed } from "../global-lifecycle"
 import { getUpdateReadiness } from "@/update/readiness"
+import * as EventReplay from "@/server/event-replay"
 
 const log = Log.create({ service: "server" })
 
-async function streamEvents(c: Context, subscribe: (q: AsyncQueue<string | null>) => () => void) {
+async function streamEvents(
+  c: Context,
+  subscribe: (q: AsyncQueue<string | null>) => () => void,
+) {
+  const lastEventId = c.req.header("Last-Event-ID")
+  const resumed = EventReplay.has(lastEventId)
   return streamSSE(c, async (stream) => {
     const q = new AsyncQueue<string | null>()
     let done = false
@@ -33,7 +39,8 @@ async function streamEvents(c: Context, subscribe: (q: AsyncQueue<string | null>
         payload: {
           id: Bus.createID(),
           type: "server.connected",
-          properties: {},
+          // resumed=true 表示服务端可增量续传，客户端无需全量 bootstrap。
+          properties: { resumed, replayed: EventReplay.since(lastEventId).length },
         },
       }),
     )
@@ -65,9 +72,14 @@ async function streamEvents(c: Context, subscribe: (q: AsyncQueue<string | null>
     stream.onAbort(stop)
 
     try {
+      // 断线补偿：Last-Event-ID 之后的事件补发一遍；找不到该 id 时为空，不重复投递。
+      for (const entry of EventReplay.since(lastEventId)) {
+        await stream.writeSSE({ data: entry.data, id: entry.id })
+      }
       for await (const data of q) {
         if (data === null) return
-        await stream.writeSSE({ data })
+        const id = EventReplay.record(data)
+        await stream.writeSSE(id ? { data, id } : { data })
       }
     } finally {
       stop()

@@ -1279,7 +1279,11 @@ const sessionMessagesLoaded = createMemo(() => {
   const [childSessionIDs, setChildSessionIDs] = createSignal<Set<string>>(new Set())
   const [planChildSessionIDs, setPlanChildSessionIDs] = createSignal<Set<string>>(new Set())
   const [deltaLog, setDeltaLog] = createSignal<DeltaLogEntry[]>([])
+  // 已**成功**加载的子会话。必须加载成功后才标记，避免失败后被永久跳过。
   const loadedChildSessions = new Set<string>()
+  // 同一子会话并发加载共享的 in-flight 表（ensureChildSession / syncChildSessionOnce /
+  // restoreChildSessionsFor 三个入口共用），失败/取消后清理以允许重试。
+  const childSyncInflight = new Map<string, Promise<unknown>>()
   const toolCallMap = new Map<string, { tool: string; path?: string }>()
 
   const PLAN_CHILD_LOCALSTORAGE_PREFIX = "octo_make_plan_child:"
@@ -1438,31 +1442,37 @@ const sessionMessagesLoaded = createMemo(() => {
       return
     }
 
-    loadedChildSessions.add(subSessionID)
-    try {
-      await sync.session.sync(subSessionID)
-      if (params.id !== ownerSessionID) {
-        loadedChildSessions.delete(subSessionID)
-        return
-      }
-      setChildSessionIDs((prev) => {
-        const next = new Set(prev)
-        next.add(subSessionID)
-        return next
-      })
-    } catch {
+    const ok = await syncChildSessionOnce(subSessionID, "ensure")
+    if (!ok) return
+    if (params.id !== ownerSessionID) {
       loadedChildSessions.delete(subSessionID)
+      return
     }
+    setChildSessionIDs((prev) => {
+      const next = new Set(prev)
+      next.add(subSessionID)
+      return next
+    })
   }
 
-  // 子 Session 同步统一走这里：失败必须清除 loaded 标记，避免永久跳过重试。
+  // 子 Session 同步统一走这里：
+  //  - 加载成功后才标记 loaded（之前是先 add 后 await，失败靠 catch 兜底）
+  //  - 同一 id 的并发加载复用同一 Promise（之前 in-flight 期间直接返回伪成功 true，
+  //    被 plan-create / pattern-create 的 await 放行）
+  //  - 失败清理 in-flight 与 loaded 标记，允许重试
   function syncChildSessionOnce(id: string, source: string) {
     if (!id) return Promise.resolve(false)
     if (loadedChildSessions.has(id)) return Promise.resolve(true)
-    loadedChildSessions.add(id)
-    return sync.session.sync(id).then(
-      () => true,
+    const pending = childSyncInflight.get(id)
+    if (pending) return pending
+    const promise = sync.session.sync(id).then(
+      () => {
+        childSyncInflight.delete(id)
+        loadedChildSessions.add(id)
+        return true
+      },
       (error) => {
+        childSyncInflight.delete(id)
         loadedChildSessions.delete(id)
         console.warn("[MakePage] child session sync failed", {
           sessionID: id,
@@ -1472,6 +1482,8 @@ const sessionMessagesLoaded = createMemo(() => {
         return false
       },
     )
+    childSyncInflight.set(id, promise)
+    return promise
   }
 
   // 统一子 session 恢复入口：一次 session.children 查询后分组、校验并同步。
@@ -1487,6 +1499,7 @@ const sessionMessagesLoaded = createMemo(() => {
       syncSession: (childID) => sync.session.sync(childID),
       isCurrent: () => !!sdk.directory && params.id === sid,
       loaded: loadedChildSessions,
+      inflight: childSyncInflight,
       onDiscovered: (child) => {
         if (params.id !== sid) return
         if (!VISIBLE_CHILD_AGENTS.has(child.agent ?? "")) return

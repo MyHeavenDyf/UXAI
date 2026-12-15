@@ -998,6 +998,13 @@ export const layer = Layer.effect(
       return yield* Effect.tryPromise({
         try: () => fn(client),
         catch: (e: any) => {
+          // -32601 (Method not found) 是 server 未实现该能力,不是故障;本次日志在发消息
+          // 关键路径上产生 3 条 ERROR,降级为 DEBUG,避免污染错误统计与写盘。
+          const message = typeof e?.message === "string" ? e.message : ""
+          if (message.includes("-32601") || message.includes("Method not found")) {
+            log.debug(`unsupported ${label}`, { clientName, ...meta, error: message })
+            return e
+          }
           log.error(`failed to ${label}`, { clientName, ...meta, error: e?.message })
           return e
         },

@@ -68,6 +68,7 @@ type State = {
   skills: Record<string, Info>
   skillDirMap: Record<string, string> // skillName -> skillDir
   dirs: Set<string>
+  duplicates: { name: string; existing: string; duplicate: string }[]
 }
 
 type DiscoveryState = {
@@ -118,7 +119,13 @@ const add = Effect.fnUntraced(function* (state: State, match: string, bus: Bus.I
   state.dirs.add(path.dirname(match))
   // matches 已按来源优先级排序且顺序加载,首个注册的同名 skill 即高优先级来源,后到的跳过
   if (state.skills[parsed.data.name]) {
-    log.warn("duplicate skill name, keeping higher priority entry", {
+    // 逐条 warn 会刷屏(本次日志 17 条),统一收集后由 loadSkills 输出一条汇总。
+    state.duplicates.push({
+      name: parsed.data.name,
+      existing: state.skills[parsed.data.name].location,
+      duplicate: match,
+    })
+    log.debug("duplicate skill name, keeping higher priority entry", {
       name: parsed.data.name,
       existing: state.skills[parsed.data.name].location,
       duplicate: match,
@@ -323,6 +330,12 @@ const loadSkills = Effect.fnUntraced(function* (state: State, discovered: Discov
   })
 
   log.info("init", { count: Object.keys(state.skills).length })
+  if (state.duplicates.length > 0) {
+    log.warn("duplicate skill names, keeping higher priority entries", {
+      count: state.duplicates.length,
+      names: state.duplicates.map((item) => item.name).join(","),
+    })
+  }
 })
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Skill") {}
@@ -361,7 +374,7 @@ export const layer = Layer.effect(
     const state = yield* InstanceState.make(
       Effect.fn("Skill.state")(function* (ctx) {
         const startedAt = performance.now()
-        const s: State = { skills: {}, skillDirMap: {}, dirs: new Set() }
+        const s: State = { skills: {}, skillDirMap: {}, dirs: new Set(), duplicates: [] }
         if (StudioSkillPolicy.disabled(ctx.directory, global.octoConfig)) {
           perfInfo(PerfPrefix.skill, "load.complete", {
             directory: ctx.directory,

@@ -402,9 +402,15 @@ function createGlobalSync() {
       })
       if (event.type === "server.connected" || event.type === "global.disposed") {
         if (recent) return
-        // server.connected = SSE 重连成功:断连窗口内的事件(session.status idle、
-        // message.part 等)不会重放,本地状态可能过期。补拉时信任服务端快照,
-        // 清掉已实际结束但本地仍 busy 的会话(否则「生成中」永久卡死,只能手动刷新)。
+        // server.connected 且服务端标记 resumed=true 时，断连窗口内的事件已由
+        // Last-Event-ID 增量补发，无需全量 bootstrap（此前每次重连 = N directory ×
+        // 13 请求 + 全局 4 + 每会话强制重拉，本次日志在发消息后第 47 秒触发了一次）。
+        // resumed=false（首次连接 / 服务端重启 / 缓冲已轮转）才回退到全量补拉。
+        const properties = (event as { properties?: { resumed?: unknown } }).properties
+        const resumed = event.type === "server.connected" && properties?.resumed === true
+        if (resumed) return
+        // 补拉时信任服务端快照,清掉已实际结束但本地仍 busy 的会话
+        // (否则「生成中」永久卡死,只能手动刷新)。
         const opts: RefreshQueueOpts | undefined =
           event.type === "server.connected" ? { trustStatusSnapshot: true } : undefined
         for (const directory of Object.keys(children.children)) {
@@ -481,26 +487,48 @@ function createGlobalSync() {
     },
   }))
 
+  const commandRefreshes = new Map<string, Promise<void>>()
+
   async function refreshCommands(): Promise<void> {
     await Promise.all(
       Object.keys(children.children).map(async (key) => {
         const existing = children.children[key]
         if (!existing) return
-        try {
-          const res = await sdkFor(key).command.list()
-          existing[1]("command", res.data ?? [])
-        } catch (err) {
-          console.error("Failed to refresh command store", { directory: key, err })
-        }
+        // 同 directory 的并发 command.list() 合并为一次,避免重连/刷新时放大请求。
+        const pending = commandRefreshes.get(key)
+        if (pending) return pending
+        const task = (async () => {
+          try {
+            const res = await sdkFor(key).command.list()
+            existing[1]("command", res.data ?? [])
+          } catch (err) {
+            console.error("Failed to refresh command store", { directory: key, err })
+          }
+        })().finally(() => {
+          if (commandRefreshes.get(key) === task) commandRefreshes.delete(key)
+        })
+        commandRefreshes.set(key, task)
+        return task
       }),
     )
   }
 
+  let skillRefresh: Promise<void> | undefined
+
   async function refreshSkills(directory?: string): Promise<void> {
     // 带上真实目录，避免 /skill/refresh 在无 directory 时回落到 sidecar 的 cwd，
     // 触发 Home 目录实例初始化。Skill 缓存本身仍是全局失效。
-    await globalSDK.client.app.skills2.refresh(directory ? { directory } : undefined)
-    await refreshCommands()
+    // 同一时间窗口内的重复 refresh 合并为一次(skill 缓存是 invalidateAll,一次即可)。
+    if (skillRefresh) return skillRefresh
+    skillRefresh = (async () => {
+      try {
+        await globalSDK.client.app.skills2.refresh(directory ? { directory } : undefined)
+        await refreshCommands()
+      } finally {
+        skillRefresh = undefined
+      }
+    })()
+    return skillRefresh
   }
 
   return {

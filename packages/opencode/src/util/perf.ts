@@ -15,6 +15,8 @@ export const PerfPrefix = {
   command: "[OCTO-PERF][COMMAND]",
   mcp: "[OCTO-PERF][MCP]",
   workspace: "[OCTO-PERF][WORKSPACE]",
+  prompt: "[OCTO-PERF][PROMPT]",
+  health: "[OCTO-PERF][HEALTH]",
 } as const
 
 export const TRACE_HEADER = "x-octo-trace-id"

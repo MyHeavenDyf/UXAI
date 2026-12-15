@@ -1812,6 +1812,7 @@ const layer: Layer.Layer<
           mergeProvider(providerID, patch)
         }
 
+        const missingFromModelList: string[] = []
         for (const [id, fn] of Object.entries(custom(dep))) {
           const providerID = ProviderID.make(id)
           if (disabled.has(providerID)) continue
@@ -1820,7 +1821,8 @@ const layer: Layer.Layer<
           // Special case: bpit-beta custom loader can run without database entry
           // because it self-constructs all model data
           if (!data && providerID !== "bpit-beta") {
-            log.error("Provider does not exist in model list " + providerID)
+            // 逐条 ERROR 会在每次目录刷新时刷屏(本次日志 40 条),收集后统一输出一条汇总。
+            missingFromModelList.push(providerID)
             continue
           }
 
@@ -1841,6 +1843,13 @@ const layer: Layer.Layer<
             const patch: Partial<Info> = providers[providerID] ? { options: opts } : { source: "custom", options: opts }
             mergeProvider(providerID, patch)
           }
+        }
+
+        if (missingFromModelList.length > 0) {
+          log.warn("providers missing from model list", {
+            count: missingFromModelList.length,
+            providers: missingFromModelList.join(","),
+          })
         }
 
         // load config - re-apply with updated data

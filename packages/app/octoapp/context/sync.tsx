@@ -563,8 +563,11 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
     // 当前目录已跟踪的会话强制重同步——与手动刷新页面的恢复路径等价
     // (busy 会话有 merge 保护,streaming 内容不会被服务端快照覆盖)。
     // 首次连接时 seen 为空,天然空跑;与初始 sync 并发时由 runInflight 排队在其后串行执行。
+    // 服务端标记 resumed=true 时断连窗口事件已由 Last-Event-ID 增量补发,跳过强制重同步。
     const unsubReconnect = globalSDK.event.listen((evt) => {
       if (evt.details.type !== "server.connected") return
+      const properties = (evt.details as { properties?: { resumed?: unknown } }).properties
+      if (properties?.resumed === true) return
       const directory = sdk.directory
       for (const sessionID of [...(seen.get(directory) ?? [])]) {
         void syncSession(sessionID, { force: true })

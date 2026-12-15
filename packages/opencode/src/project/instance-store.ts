@@ -38,6 +38,9 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
     const bootstrap = yield* InstanceBootstrap.Service
     const scope = yield* Scope.Scope
     const cache = new Map<string, Entry>()
+    // 实例创建计数：本次日志中 D:\agent1215 在 46 秒内被创建 2 次，
+    // plugin / LSP / file.watcher / memory.worker / schedule.worker 全部初始化 3 轮。
+    let created = 0
 
     const boot = (input: LoadInput & { directory: string }) =>
       Effect.gen(function* () {
@@ -96,14 +99,18 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
 
     const disposeEntry = Effect.fnUntraced(function* (directory: string, entry: Entry, ctx: InstanceContext) {
       if (cache.get(directory) !== entry) return false
+      log.info("dispose:start", { directory, project: ctx.project.id })
       yield* disposeContext(ctx)
       if (cache.get(directory) !== entry) return false
       cache.delete(directory)
+      log.info("dispose:complete", { directory, project: ctx.project.id })
       return true
     })
 
     const load = (input: LoadInput): Effect.Effect<InstanceContext> => {
-      log.info("load:input", { directory: input.directory, hasProject: !!input.project, hasWorktree: !!input.worktree })
+      // 正常路径每请求固定 4 条 INFO(本次日志 240 条),降级为 DEBUG;
+      // 实例创建/销毁仍保留 INFO,用于定位实例抖动。
+      log.debug("load:input", { directory: input.directory, hasProject: !!input.project, hasWorktree: !!input.worktree })
       let directory: string
       try {
         directory = AppFileSystem.resolve(input.directory)
@@ -111,21 +118,22 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
         log.error("load:resolve-failed", { input: input.directory, error: e })
         throw e
       }
-      log.info("load:resolved", { input: input.directory, resolved: directory })
+      log.debug("load:resolved", { input: input.directory, resolved: directory })
       return Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const existing = cache.get(directory)
           if (existing) {
-            log.info("load:cache-hit", { directory })
+            log.debug("load:cache-hit", { directory })
             return yield* restore(Deferred.await(existing.deferred))
           }
 
-          log.info("load:cache-miss", { directory })
+          log.debug("load:cache-miss", { directory })
           const entry: Entry = { deferred: Deferred.makeUnsafe<InstanceContext>() }
           cache.set(directory, entry)
           yield* Effect.gen(function* () {
-            yield* Effect.logInfo("creating instance", { directory })
+            log.info("instance:create", { directory, created: ++created, live: cache.size })
             yield* completeLoad(directory, input, entry)
+            log.info("instance:ready", { directory, created, live: cache.size })
           }).pipe(Effect.forkIn(scope, { startImmediately: true }))
           return yield* restore(Deferred.await(entry.deferred))
         }),
@@ -140,7 +148,7 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
           const entry: Entry = { deferred: Deferred.makeUnsafe<InstanceContext>() }
           cache.set(directory, entry)
           yield* Effect.gen(function* () {
-            yield* Effect.logInfo("reloading instance", { directory })
+            log.info("instance:reload", { directory, hadPrevious: !!previous, live: cache.size })
             if (previous) {
               yield* Deferred.await(previous.deferred).pipe(Effect.ignore)
               yield* Effect.promise(() => runDisposers(directory))
@@ -164,7 +172,7 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
     })
 
     const disposeAllOnce = Effect.fnUntraced(function* () {
-      yield* Effect.logInfo("disposing all instances")
+      log.info("instance:dispose-all", { live: cache.size, directories: [...cache.keys()].join(",") })
       yield* Effect.forEach(
         [...cache.entries()],
         (item) =>
