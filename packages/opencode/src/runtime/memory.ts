@@ -172,6 +172,13 @@ export function toWithParts(
     }
 
     if (event.type === "user/message") {
+      // DSH injects runtime context, the skill catalog and time snapshots as
+      // synthetic user messages (`source.kind` = runtime-context / skill-catalog
+      // / time-context). They are model input, not conversation: projecting them
+      // made a plain "hi" show several large context bubbles in the transcript.
+      const kind = asRecord(data.source).kind
+      const injected = new Set(["runtime-context", "skill-catalog", "time-context"])
+      if (typeof kind === "string" && injected.has(kind)) continue
       if (pending.length > 0) flush(assistantRow(messageIDOf(undefined, `tools_${event.seq ?? out.length}`), time, {}))
       const id = messageIDOf(data.id, `user_${event.seq ?? out.length}`)
       parentID = id

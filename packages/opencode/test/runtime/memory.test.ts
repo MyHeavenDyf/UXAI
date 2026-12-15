@@ -49,6 +49,40 @@ describe("DSH event → MessageV2.WithParts materialization", () => {
     expect(assistant.parts.map((part) => part.type)).toEqual(["reasoning", "text"])
   })
 
+  test("hides DSH context injections (runtime/skill/time), keeping real user turns", () => {
+    const injected = [
+      ...events.filter((event) => event.type === "request/header"),
+      {
+        type: "user/message",
+        seq: 2,
+        time: 20,
+        data: { id: "msg_u", role: "user", source: { kind: "user" }, content: [{ type: "text", text: "hi" }] },
+      },
+      {
+        type: "user/message",
+        seq: 3,
+        time: 21,
+        data: { id: "msg_ctx", source: { kind: "runtime-context" }, content: [{ type: "text", text: "<system-reminder>session</system-reminder>" }] },
+      },
+      {
+        type: "user/message",
+        seq: 4,
+        time: 22,
+        data: { id: "msg_skill", source: { kind: "skill-catalog" }, content: [{ type: "text", text: "<system-reminder>skills</system-reminder>" }] },
+      },
+      {
+        type: "user/message",
+        seq: 5,
+        time: 23,
+        data: { id: "msg_time", source: { kind: "time-context" }, content: [{ type: "text", text: "Time sampled" }] },
+      },
+      events[2]!,
+    ]
+    const messages = toWithParts(injected, "ses_runtime")
+    expect(messages.map((message) => message.info.role)).toEqual(["user", "assistant"])
+    expect((messages[0]!.parts[0] as { text?: string }).text).toBe("hi")
+  })
+
   test("returns an empty list for a log without messages", () => {
     expect(toWithParts([{ type: "turn/start", seq: 0, time: 1, data: { turn: 1 } }], "ses_runtime")).toEqual([])
   })

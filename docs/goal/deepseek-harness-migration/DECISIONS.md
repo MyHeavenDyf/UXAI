@@ -1339,13 +1339,20 @@
 
 - 背景：干净安装/用户配置只有 provider、没有顶层 `model` 时，DSH runtime 无法启动；`GET /session` 因列表要启动 runtime 而返回 **500**（用户实测：`no model configured for the DeepSeek Harness runtime`），整个侧栏不可用。
 - 结论：
-  1. **列表降级**：`listRuntimeSessionInfos` 捕获 runtime 启动失败，warn 一次并跳过该目录 → 返回产品自身会话（`[]`/历史会话），不再 500；`/experimental/session` 同样恢复 200。
+  1. **列表降级**：`listRuntimeSessionInfos` 捕获 runtime 启动失败，warn 一次并跳过该目录 → 用 `runtime_session_map` 的映射/投影返回产品会话，不再 500；`/experimental/session` 同样恢复 200。无顶层 `model` 时，`resolveProviderModel` 优先选择**已配置且带凭据**的第一个 provider/model（跳过无凭据的 provider），使列表、历史读取与默认 prompt 都能工作；UI 选择的模型仍按请求覆盖。
   2. **按请求启动**：`getRuntime(directory, route?)` 接受 `{provider, model}`；`selectRuntimeModel`、两条 prompt 路由（Hono + Effect）与后台 entry 把请求里的 `model` 作为启动路由。首个 prompt 即可在无配置默认模型时启动 runtime。
   3. `sessionSelectModel` 对尚不存在的会话（懒创建）返回 `session/not-found` 时视为 no-op（启动路由已生效），不再阻断 prompt。
 - 不做：不猜测/回退到"第一个 provider"（未认证时会得到更迷惑的 provider 错误）；用户需在 UI 选择模型。
 - 验证：
   - 复现脚本（provider 无 `model`）：`GET /session` **200 `[]`**、`/experimental/session` **200 `[]`**、携带 `model` 的 prompt **200**（stub provider 返回 OK）。
   - 新增 `test/runtime/model-bootstrap.test.ts`：列表降级 + 显式模型启动 runtime，**2 pass**；`test/runtime` 全量 **167 pass / 8 skip / 0 fail**（649 断言）。
+- 状态：已修复（2026-12-15）。
+
+### D-095 隐藏 DSH 上下文注入消息（"hi 显示很多信息"）
+
+- 背景：DSH 把运行时上下文、skill 目录、时间快照作为**合成 user/message** 写入事件日志（`source.kind` = `runtime-context` / `skill-catalog` / `time-context`）。投影层把它们当作用户消息，UI 在用户只发 "hi" 时显示多条大段 `<system-reminder>`。
+- 结论：`toWithParts` 只过滤上述已知注入 kind，真实用户消息（`kind: "user"`，含 `[Workspace]` 前缀）与未知 kind（命令等）保留；记忆提取同样不再把这些注入当对话。
+- 验证：真实会话 `/session/:id/message` 仅剩 user + assistant；UI 截图 `/tmp/app-session.png`；`memory.test.ts` 新增注入过滤用例（7 pass）。
 - 状态：已修复（2026-12-15）。
 
 ---

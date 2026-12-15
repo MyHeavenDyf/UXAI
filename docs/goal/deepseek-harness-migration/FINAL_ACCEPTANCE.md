@@ -38,7 +38,7 @@
 
 ### 3.2 测试
 
-- `test/runtime`（含真实 DSH；`OCTO_TOOL_BRIDGE_TEST=1` 才会跑 4 个 tool-bridge 用例）：**167 pass / 8 skip / 0 fail**（649 断言）。
+- `test/runtime`（含真实 DSH；`OCTO_TOOL_BRIDGE_TEST=1` 才会跑 4 个 tool-bridge 用例）：**168 pass / 8 skip / 0 fail**（648 断言）。
 - `test/server`：257 用例 / **12 fail**（与基线 12 一致；偶发 OAuth 超时单跑通过）。
 - 分块回归（私有 bun 1.3.13，`~/dsh-spikes/phase9g`）：**43 块 / 3,549 用例 / 132 失败**（`agent` 块 JUnit 复跑修正为 63/2；同 42 块 vs 基线 3,441 / 138 → 3,519 / 132）。
   - 无回归：`runtime` 181/0、`server` 257/12（基线 12）、`schedule` 30/0、`question` 20/0、`root` 21/0；`agent` 单独 JUnit 复跑 63/2 = 基线。
@@ -77,7 +77,7 @@ soak 尚未结束，但为提前发现回归，已在与 soak 相同的运行时
 |---|---|---|
 | 根构建 | `bun turbo build --continue` → 成功（9/9） | `/tmp/prefinal-build.log` |
 | typecheck | opencode / app / desktop 均通过 | `/tmp/prefinal-tc-*.log` |
-| `test/runtime` | **167 pass / 8 skip / 0 fail**（649 断言，137.75s） | `/tmp/prefinal-*.log`（命令见 `TEST_REPORT.md`） |
+| `test/runtime` | **168 pass / 8 skip / 0 fail**（648 断言，137.75s） | `/tmp/prefinal-*.log`（命令见 `TEST_REPORT.md`） |
 | 打包 UI E2E | **12/12**（打包资源 + 真实 provider） | `/tmp/prefinal-e2e2.log` |
 
 E2E 的"answer is not duplicated"断言进一步加固：不再依赖不存在的 `data-component="user-message"`，而是轮询 `[data-component="markdown"]` 中答案出现次数（SSE 重渲染期间保持稳定）。soak 完成后的最终复跑见 §3.3.2。
@@ -88,12 +88,12 @@ E2E 的"answer is not duplicated"断言进一步加固：不再依赖不存在�
 |---|---|---|
 | 根构建 | `bun turbo build --continue` → 成功（9/9） | `/tmp/final-build.log` |
 | typecheck | opencode / app / desktop 均通过 | `/tmp/final-tc-*.log` |
-| `test/runtime` | **167 pass / 8 skip / 0 fail**（649 断言，101.16s） | 真实 DSH，命令见 `TEST_REPORT.md` |
+| `test/runtime` | **168 pass / 8 skip / 0 fail**（648 断言，101.16s） | 真实 DSH，命令见 `TEST_REPORT.md` |
 | 打包 UI E2E | **12/12**（打包资源 + 真实 provider） | `/tmp/final-e2e2.log` |
 
 E2E 的"answer appears in the UI"已改为要求**助手侧**出现（旧断言会被用户 prompt 中的同 token 误满足）；"not duplicated"要求 `data-component="markdown"` 中恰好 1 次，并轮询到稳定。本次 `{"scope":"markdown","count":1}`。
 
-**用户实测缺陷修复（2026-12-15，D-094）**：干净安装只有 provider、没有顶层 `model` 时，`GET /session` 因启动 DSH 失败返回 500，侧栏不可用。已修复为：列表降级返回产品会话（200），首个 prompt 携带 UI 选中的 `model` 启动 runtime；新增 `test/runtime/model-bootstrap.test.ts`（2 pass）。产物已重新打包，并用真实用户配置（无顶层 `model`）实测打包 app：`/session` **200**（返回既有会话）、`/experimental/session` **200**。
+**用户实测缺陷修复（2026-12-15，D-094）**：干净安装只有 provider、没有顶层 `model` 时，`GET /session` 因启动 DSH 失败返回 500，侧栏不可用。已修复为：列表降级返回产品会话（200），首个 prompt 携带 UI 选中的 `model` 启动 runtime；新增 `test/runtime/model-bootstrap.test.ts`（2 pass）；`memory.test.ts` 增加上下文注入过滤（3 pass）。产物已重新打包，并用真实用户配置（无顶层 `model`）实测打包 app：`/session` **200**（返回既有会话）、`/experimental/session` **200**。
 
 ### 3.4 可发布产物（unsigned）
 

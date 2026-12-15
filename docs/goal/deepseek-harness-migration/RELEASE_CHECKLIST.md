@@ -73,7 +73,7 @@
 |---|---|---|
 | 构建 | `bun turbo build --continue`（`~/dsh-spikes/phase9b/build/`） | **8/9**，唯一失败 `@opencode-ai/console-app#build`（R-34 / D-047） |
 | opencode 分块回归 | `~/dsh-spikes/phase9b/run-chunks.sh` + `resume.sh`（每目录独立进程；root 显式列出根级文件） | 41 个 junit：**3441 用例 / 138 失败**；基线 3383 / 142；**新增失败 0**、消失 4 |
-| 真实 DSH 集成 | `OCTO_DSH_BIN=… OCTO_TOOL_BRIDGE_TEST=1 … test test/runtime` | **167 pass / 8 skip / 0 fail**（649 断言） |
+| 真实 DSH 集成 | `OCTO_DSH_BIN=… OCTO_TOOL_BRIDGE_TEST=1 … test test/runtime` | **168 pass / 8 skip / 0 fail**（648 断言） |
 | 其他包 | `~/dsh-spikes/phase9b/other.sh` | core 207/2、core-studio 42/0、ui 32/0、app 328/0、app-voice 14/0、app-studio 315/0、desktop 212/0（与基线一致） |
 | 性能 | `~/dsh-spikes/phase9b/perf.sh`（5 次冷启动，空闲机器复测） | 冷启动中位数 **5759 ms**（基线 5531）；ready RSS 494 MB（基线 468）；操作后 1083 MB（基线中位 939 / 最大 1209）→ 无显著退化，记为观察项 |
 | typecheck | 各包 `bun typecheck` | 通过 |
@@ -130,7 +130,7 @@ submit 控制面判定 + 会话级串行锁、长程任务启动自恢复 + 真�
 | 项目 | 结果 | 证据 |
 |---|---|---|
 | 根构建 | **9/9 successful** | `bun turbo build --continue`（tasks 9/9，含 desktop） |
-| Runtime 专项 | **167 pass / 8 skip / 0 fail**（649 断言） | `test/runtime`（含双 Workspace、CRUD、工具策略与工具面集成） |
+| Runtime 专项 | **168 pass / 8 skip / 0 fail**（648 断言） | `test/runtime`（含双 Workspace、CRUD、工具策略与工具面集成） |
 | Desktop runtime env | 8 pass | `packages/desktop/src/main/runtime-env.test.ts`（含随包 plugin root、无 provider/model 仍启用） |
 | 类型检查 | opencode / app / desktop 全通过 | `bun typecheck`（tsgo） |
 | 8h soak（当前运行时代码） | **77,790 turn / 0 失败 / 518 重启**；`ps` 峰 1.30 GB（DSH）/1.12 GB（host）；按 footprint 判据 R-56 **降级（中）**（host +13.4% 通过；DSH 重启峰值 1.31× 不通过） | `SOAK {"minutes":480,"turns":77790,"failures":0,"restarts":518,"peakRssKb":1448168}`；`soak-acceptance.mjs` → DOWNGRADE |

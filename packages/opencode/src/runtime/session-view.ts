@@ -200,65 +200,66 @@ export async function listRuntimeSessionInfos(
       listWarnOnce(String((error as { message?: string } | undefined)?.message ?? error))
       return undefined
     })
-    if (!runtime) continue
-    const list = await runtime.control.listSessions()
-    const items = (list.items as unknown[]).map((entry) => asRecord(entry) as DshListItem)
-    const pending: Array<{ mapping: RuntimeSessionMapping; item: DshListItem; stale: boolean }> = []
+    if (runtime) {
+        const list = await runtime.control.listSessions()
+      const items = (list.items as unknown[]).map((entry) => asRecord(entry) as DshListItem)
+      const pending: Array<{ mapping: RuntimeSessionMapping; item: DshListItem; stale: boolean }> = []
 
-    for (const item of items) {
-      if (!item.sessionId) continue
-      // A blank session holds no turn; DSH keeps one around to reuse for the
-      // next conversation, and the product list never showed such rows.
-      if (item.blank === true) continue
-      const mapping = await ensureMapping(item, target)
-      if (realPath(mapping.directory) !== realPath(target)) continue
-      const projection = getProjection(mapping.dshSessionID)
-      const updatedAt = typeof item.updatedAt === "number" ? item.updatedAt : 0
-      pending.push({ mapping, item, stale: !projection || projection.updatedAt < updatedAt })
+      for (const item of items) {
+        if (!item.sessionId) continue
+        // A blank session holds no turn; DSH keeps one around to reuse for the
+        // next conversation, and the product list never showed such rows.
+        if (item.blank === true) continue
+        const mapping = await ensureMapping(item, target)
+        if (realPath(mapping.directory) !== realPath(target)) continue
+        const projection = getProjection(mapping.dshSessionID)
+        const updatedAt = typeof item.updatedAt === "number" ? item.updatedAt : 0
+        pending.push({ mapping, item, stale: !projection || projection.updatedAt < updatedAt })
+      }
+
+      // Refresh policy (review §2.4): projections that do not exist yet are built
+      // before answering; stale ones are refreshed in the background when the
+      // caller asked for a fast list. Both paths are incremental (tail-only reads),
+      // single-flight per session, and bounded in concurrency.
+      const refresh = (entry: { mapping: RuntimeSessionMapping; item: DshListItem }) =>
+        refreshSessionProjection(runtime.control, {
+          dshSessionID: entry.mapping.dshSessionID,
+          octoSessionID: entry.mapping.octoSessionID,
+          directory: entry.mapping.directory,
+          ...(entry.mapping.agent === undefined ? {} : { agent: entry.mapping.agent }),
+          migrated: entry.mapping.migrated,
+          createdAt: entry.mapping.createdAt,
+        })
+
+      const background = options.refresh === "background"
+      const now = pending.filter(
+        (entry) => entry.stale && (!background || getProjection(entry.mapping.dshSessionID) === undefined),
+      )
+      const later = pending.filter((entry) => entry.stale && !now.includes(entry))
+      await pooled(now, 4, refresh)
+      for (const entry of later) void refresh(entry).catch(() => {})
+
+      for (const { mapping, item } of pending) {
+        const projection = getProjection(mapping.dshSessionID)
+        const updatedAt = typeof item.updatedAt === "number" ? item.updatedAt : 0
+
+        const title = projection?.title ?? mapping.title ?? "DeepSeek Harness session"
+        if (options.search !== undefined && !title.toLowerCase().includes(options.search.toLowerCase())) continue
+
+        if (!projectIDs.has(mapping.directory)) projectIDs.set(mapping.directory, await resolveProjectID(mapping.directory))
+
+        const info = buildSessionInfo(mapping, {
+          projectID: projectIDs.get(mapping.directory)!,
+          title,
+          updatedAt: Math.max(updatedAt, projection?.updatedAt ?? 0),
+          ...(item.parentSessionId === undefined ? {} : { parentDSH: item.parentSessionId }),
+        })
+        if (seen.has(info.id)) continue
+        seen.add(info.id)
+        infos.push(info)
+      }
+
     }
-
-    // Refresh policy (review §2.4): projections that do not exist yet are built
-    // before answering; stale ones are refreshed in the background when the
-    // caller asked for a fast list. Both paths are incremental (tail-only reads),
-    // single-flight per session, and bounded in concurrency.
-    const refresh = (entry: { mapping: RuntimeSessionMapping; item: DshListItem }) =>
-      refreshSessionProjection(runtime.control, {
-        dshSessionID: entry.mapping.dshSessionID,
-        octoSessionID: entry.mapping.octoSessionID,
-        directory: entry.mapping.directory,
-        ...(entry.mapping.agent === undefined ? {} : { agent: entry.mapping.agent }),
-        migrated: entry.mapping.migrated,
-        createdAt: entry.mapping.createdAt,
-      })
-
-    const background = options.refresh === "background"
-    const now = pending.filter(
-      (entry) => entry.stale && (!background || getProjection(entry.mapping.dshSessionID) === undefined),
-    )
-    const later = pending.filter((entry) => entry.stale && !now.includes(entry))
-    await pooled(now, 4, refresh)
-    for (const entry of later) void refresh(entry).catch(() => {})
-
-    for (const { mapping, item } of pending) {
-      const projection = getProjection(mapping.dshSessionID)
-      const updatedAt = typeof item.updatedAt === "number" ? item.updatedAt : 0
-
-      const title = projection?.title ?? mapping.title ?? "DeepSeek Harness session"
-      if (options.search !== undefined && !title.toLowerCase().includes(options.search.toLowerCase())) continue
-
-      if (!projectIDs.has(mapping.directory)) projectIDs.set(mapping.directory, await resolveProjectID(mapping.directory))
-
-      const info = buildSessionInfo(mapping, {
-        projectID: projectIDs.get(mapping.directory)!,
-        title,
-        updatedAt: Math.max(updatedAt, projection?.updatedAt ?? 0),
-        ...(item.parentSessionId === undefined ? {} : { parentDSH: item.parentSessionId }),
-      })
-      if (seen.has(info.id)) continue
-      seen.add(info.id)
-      infos.push(info)
-    }
-
     // A session created through the product exists in the mapping before its
     // first prompt materializes a DSH session; the list must still show it
     // (an empty "new conversation" used to disappear on reload).

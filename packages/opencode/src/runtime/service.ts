@@ -181,9 +181,17 @@ export async function resolveProviderModel(directory: string): Promise<{ provide
             const parsed = Provider.parseModel(cfg.model)
             return { provider: parsed.providerID, model: parsed.modelID }
           }
-          // Do not guess a provider: an unauthenticated guess fails later with a
-          // confusing provider error, so an unconfigured deployment is told
-          // exactly what to set.
+          // No explicit `model`: use the first explicitly configured provider
+          // that has **credentials** and a model catalog, so a clean install
+          // can list and read sessions (and prompt) without a top-level model.
+          // Providers without credentials are skipped: guessing those produced
+          // a confusing ProviderModelNotFoundError and a dead sidebar.
+          for (const [provider, entry] of Object.entries(cfg.provider ?? {})) {
+            const models = Object.keys((entry as { models?: Record<string, unknown> }).models ?? {})
+            const options = (entry as { options?: { apiKey?: string; headers?: Record<string, string> } }).options
+            const authenticated = Boolean(options?.apiKey) || Boolean(options?.headers && Object.keys(options.headers).length > 0)
+            if (models.length > 0 && authenticated) return { provider, model: models[0]! }
+          }
           throw new Error(
             "no model configured for the DeepSeek Harness runtime: set `model` in the OpenCode config " +
               "or OPENCODE_RUNTIME_PROVIDER / OPENCODE_RUNTIME_MODEL",
