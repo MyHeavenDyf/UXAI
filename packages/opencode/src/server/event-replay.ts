@@ -1,78 +1,147 @@
 import * as Log from "@opencode-ai/core/util/log"
 
-const log = Log.create({ service: "server" })
+const log = Log.create({ service: "event-replay" })
 
 // 断线补偿用的有界环形缓冲。服务端此前从不发 SSE `id:`，客户端 Last-Event-ID
-// 因此永远是死代码，断连窗口内的事件零补偿（2026-12-15 日志 5 次连接全部无补偿）。
+// 因此永远是死代码，断连窗口内的事件零补偿。
+//
+// 关键：记录发生在**事件产生路径**（GlobalBus.emit / Bus.publish），而不是 SSE
+// 发送路径。否则所有客户端断开期间产生的事件不会进入缓冲，重连时 has() 仍为真、
+// since() 却为空，客户端会带着 resumed=true 跳过全量 bootstrap，造成状态永久不同步。
 const MAX_REPLAY = 500
+const MAX_REPLAY_BYTES = 4 * 1024 * 1024
+const MAX_ENTRY_BYTES = 512 * 1024
+const MAX_SCOPES = 64
 
 export type ReplayEntry = { id: string; data: string }
 
+type ReplayBuffer = {
+  entries: ReplayEntry[]
+  ids: Set<string>
+  bytes: number
+}
+
 // Global 与 Instance 事件的数据结构、作用域都不同，必须分缓冲。
-// 共用一个进程级 buffer 会让全局重连回放出其他 Instance 的事件。
-const buffers = new Map<string, ReplayEntry[]>()
+const buffers = new Map<string, ReplayBuffer>()
 
 function bufferFor(scope: string) {
   const existing = buffers.get(scope)
-  if (existing) return existing
-  const created: ReplayEntry[] = []
+  if (existing) {
+    // LRU：刷新插入顺序，使 scope 淘汰不会误删活跃 scope。
+    buffers.delete(scope)
+    buffers.set(scope, existing)
+    return existing
+  }
+  const created: ReplayBuffer = { entries: [], ids: new Set(), bytes: 0 }
   buffers.set(scope, created)
+  while (buffers.size > MAX_SCOPES) {
+    const oldest = buffers.keys().next()
+    if (oldest.done || oldest.value === scope) break
+    buffers.delete(oldest.value)
+  }
   return created
 }
 
-function extractId(data: string): string | undefined {
+function trim(buffer: ReplayBuffer) {
+  // 同时限制条数与累计字节。被淘汰的 id 从索引移除，其游标随之失效 →
+  // 下次重连 has() 为 false，走全量 bootstrap，不会出现「resumed 但不完整」。
+  while (buffer.entries.length > MAX_REPLAY || (buffer.bytes > MAX_REPLAY_BYTES && buffer.entries.length > 1)) {
+    const dropped = buffer.entries.shift()
+    if (!dropped) break
+    buffer.ids.delete(dropped.id)
+    buffer.bytes -= Buffer.byteLength(dropped.data, "utf8")
+  }
+}
+
+function parse(data: string): { id?: string; type?: string } | undefined {
   try {
-    const parsed = JSON.parse(data) as { payload?: { id?: unknown }; id?: unknown }
+    const parsed = JSON.parse(data) as {
+      payload?: { id?: unknown; type?: unknown }
+      id?: unknown
+      type?: unknown
+    }
     const id = parsed?.payload?.id ?? parsed?.id
-    return typeof id === "string" && id.length > 0 ? id : undefined
+    const type = parsed?.payload?.type ?? parsed?.type
+    return {
+      id: typeof id === "string" && id.length > 0 ? id : undefined,
+      type: typeof type === "string" ? type : undefined,
+    }
   } catch {
     return undefined
   }
 }
 
-/** 取出事件自带 id（不写缓冲），用于回放与实时事件去重。 */
+/** 取出事件自带 id（不写缓冲），用于 SSE id 字段。 */
 export function idOf(data: string): string | undefined {
-  return extractId(data)
-}
-
-/** 记录一条**新**下发的事件，返回可写入 SSE `id:` 字段的值。回放事件不得再次调用。 */
-export function record(scope: string, data: string): string | undefined {
-  const id = extractId(data)
-  if (!id) return undefined
-  const buffer = bufferFor(scope)
-  buffer.push({ id, data })
-  if (buffer.length > MAX_REPLAY) buffer.splice(0, buffer.length - MAX_REPLAY)
-  return id
+  return parse(data)?.id
 }
 
 /**
- * 返回 `lastEventId` 之后的事件。找不到该 id（进程重启或缓冲已轮转）时返回空数组，
- * 宁可少补也不重放客户端可能已经处理过的事件。
+ * 记录一条**新产生**的事件。必须由事件产生路径调用（GlobalBus.emit / Bus.publish），
+ * 不能由 SSE 发送路径调用，否则离线期间的事件会丢失。
  *
- * 用 findLastIndex：即便缓冲中因异常出现重复 ID，也从最后一次出现之后开始回放，
- * 避免把同一事件重复投递给客户端。
+ * 幂等：同一 scope 的相同 id 只记录一次（多生产者重复上报时不会重复回放）。
+ */
+export function record(scope: string, data: string) {
+  const parsed = parse(data)
+  if (!parsed?.id) return
+  // 心跳只保活，不参与断线补偿：记录它们只会污染缓冲并在重连时回放无用帧。
+  if (parsed.type === "server.heartbeat") return
+  if (Buffer.byteLength(data, "utf8") > MAX_ENTRY_BYTES) {
+    // 单条超大事件无法安全缓存。清空该 scope 让所有游标失效，下次重连走全量
+    // bootstrap，而不是让客户端带着「resumed=true」漏掉这条事件。
+    buffers.delete(scope)
+    log.warn("event too large to replay, scope invalidated", { scope, bytes: Buffer.byteLength(data, "utf8") })
+    return
+  }
+  const buffer = bufferFor(scope)
+  if (buffer.ids.has(parsed.id)) return
+  buffer.entries.push({ id: parsed.id, data })
+  buffer.ids.add(parsed.id)
+  buffer.bytes += Buffer.byteLength(data, "utf8")
+  trim(buffer)
+}
+
+/**
+ * 返回 `lastEventId` 之后的事件。找不到该 id（进程重启 / 缓冲轮转 / 被淘汰）时返回空数组。
  */
 export function since(scope: string, lastEventId: string | undefined): ReplayEntry[] {
   if (!lastEventId) return []
-  const buffer = bufferFor(scope)
-  const index = buffer.findLastIndex((entry) => entry.id === lastEventId)
+  const buffer = buffers.get(scope)
+  if (!buffer) return []
+  const index = buffer.entries.findLastIndex((entry) => entry.id === lastEventId)
   if (index === -1) return []
-  const replay = buffer.slice(index + 1)
-  if (replay.length > 0) {
-    log.info("event replay", { scope, lastEventId, count: replay.length })
-  }
+  const replay = buffer.entries.slice(index + 1)
+  if (replay.length > 0) log.debug("replay", { scope, lastEventId, count: replay.length })
   return replay
 }
 
 /**
  * 客户端带来的 Last-Event-ID 是否仍在本进程缓冲内。
  * false 表示无法增量续传（首次连接 / 服务端重启 / 缓冲已轮转），客户端必须全量重拉。
+ *
+ * 由于记录发生在事件产生路径，`has()` 为 true 即代表「从该游标到当前的事件记录完整」。
  */
 export function has(scope: string, lastEventId: string | undefined): boolean {
   if (!lastEventId) return false
-  return bufferFor(scope).some((entry) => entry.id === lastEventId)
+  return buffers.get(scope)?.ids.has(lastEventId) ?? false
+}
+
+/** Instance 销毁时清理对应 scope，避免 buffers 随 workspace 切换无限增长。 */
+export function clearScope(scope: string) {
+  buffers.delete(scope)
 }
 
 export function size(scope: string) {
-  return bufferFor(scope).length
+  return buffers.get(scope)?.entries.length ?? 0
+}
+
+export function stats() {
+  let entries = 0
+  let bytes = 0
+  for (const buffer of buffers.values()) {
+    entries += buffer.entries.length
+    bytes += buffer.bytes
+  }
+  return { scopes: buffers.size, entries, bytes }
 }

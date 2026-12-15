@@ -1,4 +1,5 @@
 import { GlobalBus } from "@/bus/global"
+import * as EventReplay from "@/server/event-replay"
 import { WorkspaceContext } from "@/control-plane/workspace-context"
 import { InstanceRef } from "@/effect/instance-ref"
 import { disposeInstance as runDisposers } from "@/effect/instance-registry"
@@ -106,6 +107,8 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
     const disposeContext = Effect.fn("InstanceStore.disposeContext")(function* (ctx: InstanceContext) {
       yield* Effect.logInfo("disposing instance", { directory: ctx.directory })
       yield* Effect.promise(() => runDisposers(ctx.directory))
+      // 清掉该 directory 的回放缓冲，避免频繁切换 workspace 时 buffers 无限增长。
+      yield* Effect.sync(() => EventReplay.clearScope(`instance:${ctx.directory}`))
       yield* emitDisposed({ directory: ctx.directory, project: ctx.project.id })
     })
 

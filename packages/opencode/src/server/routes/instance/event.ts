@@ -96,7 +96,7 @@ export const EventRoutes = () =>
             const existing = EventReplay.idOf(data)
             // 订阅之后、快照之前产生的事件可能同时落在回放快照里，按 id 去重。
             if (existing && replayed.has(existing)) continue
-            const id = EventReplay.record(scope, data)
+            const id = EventReplay.idOf(data)
             await stream.writeSSE(id ? { data, id } : { data })
           }
         } finally {

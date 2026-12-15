@@ -2440,11 +2440,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               estimateAfterAutoCompaction = undefined
             }
             // 标题任务等正式模型请求真正发出后再启动（llm.stream 的 onDispatched 信号），
-            // 不再靠固定延迟猜测；主请求失败时门闩不会打开，标题任务不启动。
-            const dispatched = yield* Deferred.make<void>()
-            if (step === 1)
-              yield* Deferred.await(dispatched).pipe(
-                Effect.andThen(startTitleTask({ session, lastUser, msgs })),
+            // 不再靠固定延迟猜测。门闩是 Deferred<boolean>：true=已发出，false=未发出即结束。
+            const gate = step === 1 ? yield* Deferred.make<boolean>() : undefined
+            if (gate)
+              yield* Deferred.await(gate).pipe(
+                // 只有主请求真的发出才启动标题；未发出（preflight 拒绝 / 早退 / 异常）
+                // 时直接退出，不会去抢主请求的资源。
+                Effect.flatMap((dispatched) => (dispatched ? startTitleTask({ session, lastUser, msgs }) : Effect.void)),
                 Effect.ignore,
                 Effect.forkIn(scope),
               )
@@ -2468,10 +2470,18 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 toolChoice:
                   request.format.type === "json_schema" || request.studioImageGeneration ? "required" : undefined,
                 compactionAttempted: compactionAttempts,
-                onDispatched: () => {
-                  Deferred.doneUnsafe(dispatched, Exit.void)
-                },
+                onDispatched: gate
+                  ? () => {
+                      Deferred.doneUnsafe(gate, Exit.succeed(true))
+                    }
+                  : undefined,
               }),
+            ).pipe(
+              // 主请求结束（正常 / 异常 / preflight 拒绝 / 被取消）时关闭门闩并传 false：
+              // 等待 Fiber 立即退出，不会挂在 layer scope 上泄漏。
+              Effect.ensuring(Effect.sync(() => {
+                if (gate) Deferred.doneUnsafe(gate, Exit.succeed(false))
+              })),
             )
 
             if (structured !== undefined) {

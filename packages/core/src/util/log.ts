@@ -78,6 +78,7 @@ let dropped = 0
 let written = 0
 let rotated = 0
 let truncated = 0
+let rotationFailures = 0
 let failures = 0
 let summaryTimer: ReturnType<typeof setInterval> | undefined
 
@@ -182,23 +183,38 @@ function degrade() {
   toStderr(`[log] file sink failed, degraded to stderr (failures=${failures})\n`)
 }
 
-function open(target: string) {
+function open(target: string, initialBytes = 0) {
   const next = createWriteStream(target, { flags: "a" })
   next.on("error", () => {
     // 日志系统异常不得导致业务请求失败：降级到 stderr，而不是永久静默。
     degrade()
   })
   stream = next
-  streamBytes = 0
+  // 按传入的真实大小初始化，避免滚动失败后计数归零导致单文件突破上限。
+  streamBytes = initialBytes
   degraded = false
 }
 
 function closeStream(target: WriteStream | undefined) {
   if (!target) return Promise.resolve()
-  // 必须等旧 WriteStream 真正关闭后再重命名，否则 Windows 下句柄占用会导致 rename 失败。
+  // 必须等文件句柄真正 close（'close' 事件），而不是 end() 的 finish 回调：
+  // Windows 下 fd 未释放时 rename 会 EBUSY/EPERM。
   return new Promise<void>((resolve) => {
-    target.end(() => resolve())
-    target.once("error", () => resolve())
+    let settled = false
+    const finish = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve()
+    }
+    const timer = setTimeout(() => {
+      toStderr("[log] stream close timed out\n")
+      finish()
+    }, 2000)
+    timer.unref?.()
+    target.once("close", finish)
+    target.once("error", finish)
+    target.end()
   })
 }
 
@@ -213,13 +229,31 @@ function rotate() {
       for (let index = MAX_ARCHIVES - 1; index >= 1; index--) {
         await fs.rename(`${logpath}.${index}`, `${logpath}.${index + 1}`).catch(() => {})
       }
-      await fs.rename(logpath, `${logpath}.1`).catch(() => {})
+      const rolled = await fs.rename(logpath, `${logpath}.1`).then(
+        () => true,
+        () => false,
+      )
       await enforceDirLimit(path.dirname(logpath))
-    } finally {
-      if (!degraded) {
-        open(logpath)
-        pump()
+      if (degraded) return
+      if (rolled) {
+        rotationFailures = 0
+        open(logpath, 0)
+      } else {
+        // rename 失败：旧文件仍在。必须按真实大小继续计数，否则 streamBytes=0 会让
+        // 单文件无上限增长，20MB 硬上限失效。
+        rotationFailures++
+        const size = await fs.stat(logpath).then((info) => info.size).catch(() => streamBytes)
+        toStderr(`[log] rotate failed, keep existing file (size=${size} failures=${rotationFailures})\n`)
+        if (rotationFailures >= 3 && size >= MAX_FILE_BYTES) {
+          // 连续滚动失败且文件已达上限：明确降级，避免无限重试与无上限增长。
+          degrade()
+          return
+        }
+        open(logpath, size)
       }
+      pump()
+    } catch {
+      degrade()
     }
   })()
 }
@@ -284,7 +318,8 @@ export async function init(options: Options) {
   failures = 0
   stream?.end()
   stream = undefined
-  open(logpath)
+  rotationFailures = 0
+  open(logpath, 0)
   sink = (chunk, priority) => enqueue(chunk, priority)
   startSummary()
 }
@@ -298,6 +333,7 @@ export function stats() {
     rotated,
     truncated,
     failures,
+    rotationFailures,
     fileBytes: streamBytes,
     degraded,
     loggers: loggers.size,

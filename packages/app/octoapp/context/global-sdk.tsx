@@ -164,6 +164,8 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
       }
       started = true
       const myGeneration = ++generation
+      // 显式重新启动视为一次新的连接尝试，不继承上一轮的失败计数。
+      consecutiveFailures = 0
       // stop() 不 await 旧循环，直接 start() 会出现两个 while 循环并存。
       // 这里先等上一轮 run 收敛；旧循环同时靠 generation 判定自己已失效。
       const previous = run
@@ -304,11 +306,14 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
               consecutiveFailures,
               lifetimeMs,
             })
+            // 主动 stop / generation 失效 / 组件卸载触发的中断不算连接失败，
+            // 否则频繁 start/stop 会人为累加失败计数并继承退避等待。
+            const abortedByUs = !started || generation !== myGeneration || abort.signal.aborted
             // 只有连接真正稳定（持续足够久且收到过心跳或业务事件）才重置失败计数；
             // 建连后立刻断开（心跳超时 / 网络抖动）必须累计，否则会退化成 250~500ms 快速重连。
             const stable = firstFrameLogged && lifetimeMs >= STABLE_CONNECTION_MS && (heartbeats > 0 || eventCount > 1)
             if (stable) consecutiveFailures = 0
-            else consecutiveFailures++
+            else if (!abortedByUs) consecutiveFailures++
           }
 
           if (abort.signal.aborted || !started || generation !== myGeneration) return

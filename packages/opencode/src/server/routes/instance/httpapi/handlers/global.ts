@@ -1,5 +1,5 @@
 import { Config } from "@/config/config"
-import { GlobalBus, type GlobalEvent as GlobalBusEvent } from "@/bus/global"
+import { GlobalBus, GLOBAL_REPLAY_SCOPE, type GlobalEvent as GlobalBusEvent } from "@/bus/global"
 import { emitPendingAsks } from "@/permission/pending-registry"
 import { emitPendingAsks as emitPendingQuestionAsks } from "@/question/pending-registry"
 import { EffectBridge } from "@/effect/bridge"
@@ -20,15 +20,14 @@ import * as EventReplay from "@/server/event-replay"
 
 const log = Log.create({ service: "server" })
 
-const GLOBAL_SCOPE = "global"
-
 function liveData(data: unknown): Sse.Event {
   const encoded = JSON.stringify(data)
   return {
     _tag: "Event",
     event: "message",
-    // 之前固定 undefined，客户端 Last-Event-ID 永远发不出去，断线零补偿。
-    id: EventReplay.record(GLOBAL_SCOPE, encoded),
+    // 只读事件自带 id，不再在这里 record()：记录发生在事件产生路径，
+    // 否则离线期间的事件进不了缓冲，resumed 判定不成立。
+    id: EventReplay.idOf(encoded),
     data: encoded,
   }
 }
@@ -74,8 +73,8 @@ function eventResponse(lastEventId?: string) {
         emitPendingAsks()
         // question 同款重播(子代理 question 挂起的 task 子会话同样会永久卡死)
         emitPendingQuestionAsks()
-        const replay = EventReplay.since(GLOBAL_SCOPE, lastEventId)
-        const resumed = EventReplay.has(GLOBAL_SCOPE, lastEventId)
+        const replay = EventReplay.since(GLOBAL_REPLAY_SCOPE, lastEventId)
+        const resumed = EventReplay.has(GLOBAL_REPLAY_SCOPE, lastEventId)
         const replayed = new Set(replay.map((entry) => entry.id))
         log.info("global event connected", { resumed, replayed: replay.length })
 

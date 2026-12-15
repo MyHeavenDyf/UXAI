@@ -5,7 +5,7 @@ import { Effect } from "effect"
 import z from "zod"
 import { BusEvent } from "@/bus/bus-event"
 import { SyncEvent } from "@/sync"
-import { GlobalBus } from "@/bus/global"
+import { GlobalBus, GLOBAL_REPLAY_SCOPE } from "@/bus/global"
 import { emitPendingAsks } from "@/permission/pending-registry"
 import { emitPendingAsks as emitPendingQuestionAsks } from "@/question/pending-registry"
 import { Bus } from "@/bus"
@@ -23,8 +23,6 @@ import { getUpdateReadiness } from "@/update/readiness"
 import * as EventReplay from "@/server/event-replay"
 
 const log = Log.create({ service: "server" })
-
-const GLOBAL_SCOPE = "global"
 
 async function streamEvents(c: Context, subscribe: (q: AsyncQueue<string | null>) => () => void) {
   const lastEventId = c.req.header("Last-Event-ID")
@@ -60,7 +58,7 @@ async function streamEvents(c: Context, subscribe: (q: AsyncQueue<string | null>
     stream.onAbort(stop)
 
     try {
-      const replay = EventReplay.since(GLOBAL_SCOPE, lastEventId)
+      const replay = EventReplay.since(GLOBAL_REPLAY_SCOPE, lastEventId)
       const replayed = new Set(replay.map((entry) => entry.id))
       // server.connected 不带 id：它每次连接都新生成，写入缓冲只会让游标指向
       // 一个无人续传的 id，下次重连 has() 恒为 false。
@@ -70,7 +68,7 @@ async function streamEvents(c: Context, subscribe: (q: AsyncQueue<string | null>
           payload: {
             id: Bus.createID(),
             type: "server.connected",
-            properties: { resumed: EventReplay.has(GLOBAL_SCOPE, lastEventId), replayed: replay.length },
+            properties: { resumed: EventReplay.has(GLOBAL_REPLAY_SCOPE, lastEventId), replayed: replay.length },
           },
         }),
       })
@@ -83,7 +81,7 @@ async function streamEvents(c: Context, subscribe: (q: AsyncQueue<string | null>
         const existing = EventReplay.idOf(data)
         // 订阅之后、快照之前产生的事件可能同时落在回放快照里，按 id 去重。
         if (existing && replayed.has(existing)) continue
-        const id = EventReplay.record(GLOBAL_SCOPE, data)
+        const id = EventReplay.idOf(data)
         await stream.writeSSE(id ? { data, id } : { data })
       }
     } finally {

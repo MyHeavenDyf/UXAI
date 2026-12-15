@@ -31,13 +31,13 @@ export const EventApi = HttpApi.make("event").add(
     .annotateMerge(OpenApi.annotations({ title: "event", description: "Instance event stream route." })),
 )
 
-function liveData(scope: string, data: unknown): Sse.Event {
+function liveData(_scope: string, data: unknown): Sse.Event {
   const encoded = JSON.stringify(data)
   return {
     _tag: "Event",
     event: "message",
-    // 之前固定 undefined，客户端 Last-Event-ID 永远发不出去。
-    id: EventReplay.record(scope, encoded),
+    // 只读事件自带 id，不再在这里 record()：记录发生在 Bus.publish。
+    id: EventReplay.idOf(encoded),
     data: encoded,
   }
 }
