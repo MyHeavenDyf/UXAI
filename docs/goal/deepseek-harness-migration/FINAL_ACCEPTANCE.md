@@ -33,7 +33,7 @@
 
 1. **D-099 可信 evidenceId 未实现**：高风险步骤的验证证据仍可由模型/调用方自报；当前只能依赖人工签收与 `force` 确认。若发布声明“自动部署/删除/外部提交可无人值守”，必须先实现受信任执行器证据链。
 2. **真实用户 DB 迁移演练未执行**：用户暂未提供真实 DB 副本；现有迁移验证仅覆盖合成/夹具数据。正式迁移前需一份真实 DB（只读）演练迁移、回滚与计数对账。
-3. **R-65 长程任务 Product API/UI 仍建设中**：内部 Task Bridge/Registry/Plan 已可用，产品 API 与 Agent Task Center 约 15%；UI 尚不能查看/控制任务。
+3. **R-65 长程任务 Product UI 仍建设中**：阶段 B（Product Task API + SSE + continue/cancel/force/approve）已完成（D-105，HTTP 测试通过）；Agent Task Center 与 Session Plan Card（阶段 C–D）尚未实现，UI 仍不能查看/控制任务。
 4. **R-56 保持中风险**：长会话恢复内存随累计历史增长，需 compaction/轮转或真实负载复测。
 5. R-58（DMG 标准命令在本机失败，当前用 `hdiutil`）、R-53（顶层 preset 已签收）按原记录。
 
@@ -174,6 +174,7 @@ host 首/末/均/峰：363.4 / 397.9 / 404.0 / 437.1（采样峰 633.1）；DSH�
 - **第二条消息 500**：composer 每条消息都带 model，重复 `sessionSelectModel` 在过期 catalog 上触发 `session/model-unavailable`。改为仅模型实际变化才 select，并把该错误与 `session/not-found` 一样按可恢复处理（模型切换仍由 `promptRuntimeSession` 的 route 重启完成，D-097）；`needsSessionModelSelect` 单测 3 例。
 - **流式文本提交后消失**：DSH 消息 id 是 UUID，不是单调递增；提交后的 assistant 行被 id 排序排到 user 行前面，`assistantMsgs` 向后扫描不到。UI 改为先按 `time.created` 排序再收集本轮 assistant。慢速 stub（`STR → STREAM → STREAMING`，800ms/块）打包 UI E2E：DOM 1.25s 出现 `STR`、2.0s `STREAM`、随后 `STREAMING`，提交后连续 11.5s 文本不变。
 - **R-64 关闭**：runtime 按 `directory + provider + model` 路由（D-104）；新增 `provider-routing.integration.test.ts`：同 Workspace 两个 Provider、两个会话并发首轮 → 两个 PID、两个 stub 各自只收到本会话提示词、回答分别来自对应 Provider（1 pass / 14 expect）。
+- **R-65 阶段 B 完成（D-105）**：`/agent-tasks` 列表/详情/SSE、continue（幂等）/cancel（真正 abort DSH）/force/approve（人工签收含 approver）；`task-plan` 单测 22 pass，HTTP API 测试 1 pass / 9 expect，OpenAPI parity 通过。
 - 标准打包 UI E2E（真实窗口 + 打包资源）**12/12 PASS**：真实回答渲染、不重复、刷新保留。
 
 - ① host 最后一完整小时中位 / 第一完整小时中位 = 412.1 / 363.3 = **1.134 ≤ 1.2 → 通过**。

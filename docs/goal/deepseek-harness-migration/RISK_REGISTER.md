@@ -101,7 +101,7 @@
 
 | R-64 | ~~同 Workspace 双 Provider 并发首轮~~ | 中 | — | — | 底座集成 | **已关闭（D-104，2026-12-15）**：runtime 按 `directory + provider + model` 路由；`runtimeForPrompt`/`runtimeForSession` 绑定会话归属；同 Workspace 两 provider 并发首轮集成测试 1 pass / 14 expect（两个 PID、各自 stub 只收到本会话请求）；`ensureProfileOnce` 串行化同 profile 启动 |
 
-| R-65 | **长程任务 Product API/UI 未建设**（内部 Task Bridge/Registry/Plan 已有；正式 API 与 Agent Task Center 约 15%） | 中 | 用户无法在 UI 查看/控制长程任务；取消无法中止 DSH 执行 | 按 `AGENT_TASK_UI_PLAN.md` 阶段 B–E：Product Task API + SSE、独立 Agent Task Center、Session Plan Card、取消/人工签收 | 产品化 | 开放（2026-12-15，第八轮建议） |
+| R-65 | **长程任务 Product UI 未建设**（Product Task API 已完成；Agent Task Center / Session Plan Card 未开始） | 中 | 用户无法在 UI 查看/控制长程任务 | 阶段 B 已完成（D-105）：列表/详情/SSE/continue/cancel/force/approve + 归属校验 + 测试；阶段 C–E：独立 Agent Task Center、Session Plan Card、Pending Receipt 状态、10+ step 验收 | 产品化 | 开放（2026-12-15，阶段 B 完成） |
 
 ### 第九轮用户实测（2026-12-15）
 

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { TaskPlan } from "../../src/runtime/task-plan"
 import { TaskRegistry } from "../../src/runtime/task-registry"
+import { AgentTaskEvents, type AgentTaskEvent } from "../../src/runtime/agent-task-events"
+import { RuntimeSessionMap } from "../../src/runtime/session-map"
 import { resetDatabase } from "../fixture/db"
 
 describe("durable task plan", () => {
@@ -336,5 +338,92 @@ describe("durable task plan", () => {
     const status = TaskPlan.cancel(plan.planId)
     expect(status.counts.cancelled).toBe(2)
     expect(status.acceptance).toBe("cancelled")
+  })
+})
+
+describe("agent task API support", () => {
+  beforeEach(async () => {
+    await resetDatabase()
+  })
+
+  afterEach(async () => {
+    await resetDatabase()
+  })
+
+  test("lists plans by session, workspace and acceptance with a cursor", () => {
+    const session = `ses_list_${Date.now().toString(36)}`
+    RuntimeSessionMap.upsert({ dshSessionID: session, octoSessionID: session, directory: "/tmp/ws-a", migrated: false })
+    const first = TaskPlan.create({ title: "first", sessionID: session, steps: [{ id: "a", title: "a" }] })
+    const second = TaskPlan.create({ title: "second", sessionID: session, steps: [{ id: "b", title: "b" }] })
+    TaskPlan.create({ title: "elsewhere", steps: [{ id: "c", title: "c" }] })
+
+    const bySession = TaskPlan.list({ sessionID: session })
+    expect(bySession.items.map((plan) => plan.planId)).toEqual([second.planId, first.planId])
+    expect(TaskPlan.list({ directory: "/tmp/ws-a" }).items.length).toBe(2)
+    expect(TaskPlan.list({ directory: "/tmp/other" }).items.length).toBe(0)
+    expect(TaskPlan.list({ sessionID: session, acceptance: "cancelled" }).items.length).toBe(0)
+
+    const page = TaskPlan.list({ sessionID: session, limit: 1 })
+    expect(page.items.length).toBe(1)
+    expect(page.cursor).toBeNumber()
+    const next = TaskPlan.list({ sessionID: session, limit: 1, before: page.cursor })
+    expect(next.items[0]?.planId).not.toBe(page.items[0]?.planId)
+  })
+
+  test("forces an interrupted side-effect step and then claims it", () => {
+    const plan = TaskPlan.create({ title: "deploy", steps: [{ id: "deploy", title: "deploy", sideEffect: true }] })
+    expect(TaskPlan.claim(plan.planId, "deploy").ok).toBe(true)
+    const resumed = TaskPlan.resume(plan.planId)
+    expect(resumed.blocked).toEqual(["deploy"])
+    expect(TaskPlan.claim(plan.planId, "deploy")).toEqual({ ok: false, reason: "resume-blocked" })
+
+    const forced = TaskPlan.forceStep(plan.planId, "deploy")
+    expect(forced.steps[0]?.resumeBlocked).toBe(false)
+    expect(TaskPlan.claim(plan.planId, "deploy").ok).toBe(true)
+    expect(() => TaskPlan.forceStep(plan.planId, "deploy")).toThrow("not waiting")
+  })
+
+  test("manual sign-off records the product user and replaces the verdict", () => {
+    const plan = TaskPlan.create({ title: "sign", steps: [{ id: "a", title: "a" }] })
+    const claim = TaskPlan.claim(plan.planId, "a")
+    TaskPlan.complete(plan.planId, "a", {
+      verification: { passed: true, detail: "runner says ok" },
+      fence: claim.ok ? claim.fence : -1,
+    })
+    expect(() => TaskPlan.approveStep(plan.planId, "a", { passed: true, detail: "QA ok" }, "  ")).toThrow("product user id")
+
+    const status = TaskPlan.approveStep(plan.planId, "a", { passed: true, detail: "QA verified" }, "user_42")
+    expect(status.steps[0]?.verification).toMatchObject({
+      passed: true,
+      kind: "manual",
+      detail: "QA verified",
+      approver: "user_42",
+    })
+    expect(status.acceptance).toBe("accepted")
+    expect(() => TaskPlan.approveStep(plan.planId, "missing", { passed: true, detail: "x" }, "user_42")).toThrow("unknown step")
+  })
+
+  test("publishes plan changes for the SSE endpoint", () => {
+    const seen: AgentTaskEvent[] = []
+    const unsubscribe = AgentTaskEvents.all((event) => seen.push(event))
+    try {
+      const plan = TaskPlan.create({ title: "events", steps: [{ id: "a", title: "a" }] })
+      const claim = TaskPlan.claim(plan.planId, "a")
+      TaskPlan.complete(plan.planId, "a", {
+        verification: { passed: true, detail: "ok" },
+        fence: claim.ok ? claim.fence : -1,
+      })
+      TaskPlan.cancel(plan.planId)
+      expect(seen.map((event) => event.type)).toEqual(["created", "updated", "updated", "cancelled"])
+      expect(seen.every((event) => event.planId === plan.planId)).toBe(true)
+
+      const perPlan: AgentTaskEvent[] = []
+      const off = AgentTaskEvents.forPlan("other-plan", (event) => perPlan.push(event))
+      TaskPlan.milestone(plan.planId, "ignored")
+      off()
+      expect(perPlan.length).toBe(0)
+    } finally {
+      unsubscribe()
+    }
   })
 })

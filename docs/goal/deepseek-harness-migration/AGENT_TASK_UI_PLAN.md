@@ -23,7 +23,7 @@
 - [x] P2-A：live 临时消息使用 `mapping.octoSessionID`（Fork 场景）。
 - [ ] P2-B（D-099）：可信 `evidenceId` 受信任执行器（设计已记录，未实现）。
 
-## 3. 阶段 B：Product Task API（未开始）
+## 3. 阶段 B：Product Task API（进行中，2026-12-15）
 
 新增 `packages/opencode/src/server/routes/instance/httpapi/{groups,handlers}/agent-tasks.ts`：
 
@@ -38,6 +38,17 @@
 | POST | `/agent-tasks/:planId/steps/:stepId/approve` | 人工签收验证 |
 
 约束：归属校验（Workspace/Session）；UI 不得调用 `octo_plan_*` 或伪造 Fence；Claim/Complete/Fail 仍由 DSH 工具链执行；Continue/Cancel 幂等；列表分页；状态变化发 Bus Event（`agent-task.*`）。
+
+**已落地（D-105）**：`groups/agent-tasks.ts` + `handlers/agent-tasks.ts` 注册到 Instance HttpApi（InstanceContext / WorkspaceRouting / Authorization 中间件）：
+
+- `GET /agent-tasks`（sessionID/acceptance/limit/before；按实例目录过滤，`cursor` 回传 `before`）。
+- `GET /agent-tasks/:planId`（PlanStatus：steps/milestones/counts/acceptance）。
+- `GET /agent-tasks/:planId/events`（SSE；`agent-task.connected` + 心跳 + `AgentTaskEvents`）。
+- `POST /agent-tasks/:planId/continue`（`TaskPlan.resume` + 幂等 continue prompt；key 默认取当前成功/失败/运行计数）。
+- `POST /agent-tasks/:planId/cancel`（标记取消并 `abortRuntimeSession` 真正中止 DSH 当前轮）。
+- `POST /agent-tasks/:planId/steps/:stepId/force`（解除 resumeBlocked，之后 DSH 可重新 claim）。
+- `POST /agent-tasks/:planId/steps/:stepId/approve`（人工签收，强制 `approver`，写 manual verdict）。
+- `TaskPlan.list/forceStep/approveStep` 单测 4 例；HTTP API 测试 1 pass / 9 expect；OpenAPI parity 通过。UI（阶段 C–D）未开始。
 
 ## 4. 阶段 C–D：UI（未开始）
 

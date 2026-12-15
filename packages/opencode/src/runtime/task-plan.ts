@@ -1,4 +1,7 @@
+import path from "node:path"
 import { TaskRegistry, type RuntimeTask, type TaskStatus } from "./task-registry"
+import { AgentTaskEvents } from "./agent-task-events"
+import { RuntimeSessionMap } from "./session-map"
 
 export type PlanStepSpec = {
   /** Unique within the plan; also the step's stable task id suffix. */
@@ -34,6 +37,8 @@ export type Verification = {
   detail?: string
   /** Path/URL/id of independent evidence. */
   evidence?: string
+  /** Product user who signed off a manual verdict (never the model). */
+  approver?: string
 }
 
 /** A passing verdict needs traceable evidence, not just a boolean (sixth review P0-04). */
@@ -216,7 +221,35 @@ export const TaskPlan = {
         payload: { planId: plan.id, spec, order, attempts: 0, checkpoints: [] },
       })
     }
+    AgentTaskEvents.publish({ planId: plan.id, type: "created", ...(input.sessionID === undefined ? {} : { sessionID: input.sessionID }) })
     return TaskPlan.status(plan.id)
+  },
+
+  /**
+   * Product list for the Agent Task Center: plans filtered by session,
+   * workspace and derived acceptance, newest first. `cursor` is the created-at
+   * of the last returned plan (pass it back as `before`).
+   */
+  list(input: { sessionID?: string; directory?: string; acceptance?: PlanAcceptance; limit?: number; before?: number } = {}) {
+    const limit = Math.min(Math.max(input.limit ?? 50, 1), 200)
+    const rows = TaskRegistry.list()
+      .filter((task) => task.kind === PLAN_KIND)
+      .filter((task) => input.sessionID === undefined || task.sessionID === input.sessionID)
+      .filter((task) => input.before === undefined || task.createdAt < input.before)
+      .filter((task) => {
+        if (input.directory === undefined) return true
+        if (!task.sessionID) return false
+        const mapping =
+          RuntimeSessionMap.get(task.sessionID) ?? RuntimeSessionMap.byOctoSession(task.sessionID)
+        return mapping !== undefined && path.resolve(mapping.directory) === path.resolve(input.directory)
+      })
+      .map((task) => ({ task, status: TaskPlan.status(task.id) }))
+      .filter((row) => input.acceptance === undefined || row.status.acceptance === input.acceptance)
+    const page = rows.slice(0, limit)
+    return {
+      items: page.map((row) => row.status),
+      ...(rows.length > limit && page.length > 0 ? { cursor: page[page.length - 1]!.task.createdAt } : {}),
+    }
   },
 
   status(planId: string): PlanStatus {
@@ -305,6 +338,7 @@ export const TaskPlan = {
         ...(options.owner === undefined ? {} : { owner: options.owner }),
       },
     })
+    AgentTaskEvents.publish({ planId, type: "updated", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
     return { ok: true, step: loadSteps(planId).get(stepId)!, fence }
   },
 
@@ -357,6 +391,7 @@ export const TaskPlan = {
       result: input.result ?? {},
       payload: { ...payload, ...(verification ? { verification } : {}) },
     })
+    AgentTaskEvents.publish({ planId, type: "updated", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
     return TaskPlan.status(planId)
   },
 
@@ -388,6 +423,7 @@ export const TaskPlan = {
         ...(verification ? { verification } : {}),
       },
     })
+    AgentTaskEvents.publish({ planId, type: "updated", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
     return TaskPlan.status(planId)
   },
 
@@ -405,6 +441,7 @@ export const TaskPlan = {
     const payload = planPayload(plan)
     const milestones = [...(payload.milestones ?? []), { name, ...(data ? { data } : {}), at: Date.now() }]
     TaskRegistry.update(planId, { payload: { ...payload, milestones } })
+    AgentTaskEvents.publish({ planId, type: "updated", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
     return milestones
   },
 
@@ -414,7 +451,7 @@ export const TaskPlan = {
    * interrupted external action is never repeated silently.
    */
   resume(planId: string) {
-    requirePlan(planId)
+    const plan = requirePlan(planId)
     const requeued: string[] = []
     const blocked: string[] = []
     for (const step of loadSteps(planId).values()) {
@@ -429,7 +466,39 @@ export const TaskPlan = {
       if (sideEffect) blocked.push(step.stepId)
       else requeued.push(step.stepId)
     }
+    AgentTaskEvents.publish({ planId, type: "continue", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
     return { requeued, blocked, status: TaskPlan.status(planId) }
+  },
+
+  /** Confirm an interrupted side-effect step; DSH may claim it again after this. */
+  forceStep(planId: string, stepId: string) {
+    requirePlan(planId)
+    const task = requireStep(planId, stepId)
+    const payload = stepPayload(task)
+    if (payload.resumeBlocked !== true) throw new Error(`step "${stepId}" is not waiting for side-effect confirmation`)
+    TaskRegistry.update(task.id, { payload: { ...payload, resumeBlocked: false } })
+    AgentTaskEvents.publish({ planId, type: "force", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
+    return TaskPlan.status(planId)
+  },
+
+  /** Human sign-off of a succeeded step's verification (never the model). */
+  approveStep(planId: string, stepId: string, verification: Verification, approver: string) {
+    requirePlan(planId)
+    const task = requireStep(planId, stepId)
+    if (task.status !== "succeeded") throw new Error(`step "${stepId}" is not succeeded`)
+    if (!approver.trim()) throw new Error(`step "${stepId}" needs a product user id for manual sign-off`)
+    const verdict: Verification = {
+      ...verification,
+      kind: verification.kind ?? "manual",
+      approver: approver.trim(),
+    }
+    if (verdict.passed === true && !verificationHasEvidence(verdict)) {
+      throw new Error(`verification for step "${stepId}" needs a detail or an evidence reference`)
+    }
+    const payload = stepPayload(task)
+    TaskRegistry.update(task.id, { payload: { ...payload, verification: verdict } })
+    AgentTaskEvents.publish({ planId, type: "approved", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
+    return TaskPlan.status(planId)
   },
 
   cancel(planId: string) {
@@ -440,6 +509,8 @@ export const TaskPlan = {
       }
     }
     TaskRegistry.update(planId, { status: "cancelled" })
+    const plan = requirePlan(planId)
+    AgentTaskEvents.publish({ planId, type: "cancelled", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
     return TaskPlan.status(planId)
   },
 

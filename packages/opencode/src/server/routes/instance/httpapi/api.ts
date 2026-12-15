@@ -28,6 +28,7 @@ import { StudioGlobalApi } from "./groups/studio-global"
 import { InsightApi } from "./groups/insight"
 import { WorkspaceUpgradeApi } from "./groups/workspace-upgrade"
 import { RuntimeApi } from "./groups/runtime"
+import { AgentTasksApi } from "./groups/agent-tasks"
 import { ScheduleApi } from "./groups/schedule"
 
 // SSE event schemas built from the same BusEvent/SyncEvent registries that
@@ -63,6 +64,7 @@ export const InstanceHttpApi = HttpApi.make("opencode-instance")
   .addHttpApi(InsightApi)
   .addHttpApi(WorkspaceUpgradeApi)
   .addHttpApi(RuntimeApi)
+  .addHttpApi(AgentTasksApi)
   .addHttpApi(ScheduleApi)
 
 export const OpenCodeHttpApi = HttpApi.make("opencode")

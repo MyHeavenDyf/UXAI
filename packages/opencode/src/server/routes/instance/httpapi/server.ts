@@ -78,6 +78,7 @@ import { studioGlobalHandlers } from "./handlers/studio-global"
 import { insightHandlers } from "./handlers/insight"
 import { workspaceUpgradeHandlers } from "./handlers/workspace-upgrade"
 import { runtimeHandlers } from "./handlers/runtime"
+import { agentTaskHandlers } from "./handlers/agent-tasks"
 import { scheduleHandlers } from "./handlers/schedule"
 import { Schedule } from "@/schedule/schedule"
 import { instanceContextLayer, instanceRouterMiddleware } from "./middleware/instance-context"
@@ -152,6 +153,7 @@ const instanceApiRoutes = HttpApiBuilder.layer(InstanceHttpApi).pipe(
     insightHandlers,
     workspaceUpgradeHandlers,
     runtimeHandlers,
+    agentTaskHandlers,
     scheduleHandlers,
   ]),
 )

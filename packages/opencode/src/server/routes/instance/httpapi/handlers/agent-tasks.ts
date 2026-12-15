@@ -1,0 +1,156 @@
+import path from "node:path"
+import { Effect } from "effect"
+import * as Queue from "effect/Queue"
+import * as Stream from "effect/Stream"
+import * as Sse from "effect/unstable/encoding/Sse"
+import { HttpServerResponse } from "effect/unstable/http"
+import { HttpApiBuilder, HttpApiError } from "effect/unstable/httpapi"
+import { InstanceHttpApi } from "../api"
+import * as InstanceState from "@/effect/instance-state"
+import { TaskPlan, type PlanStatus } from "@/runtime/task-plan"
+import { RuntimeSessionMap } from "@/runtime/session-map"
+import { AgentTaskEvents, type AgentTaskEvent } from "@/runtime/agent-task-events"
+import { abortRuntimeSession, submitRuntimePromptAsync } from "@/runtime/session-view"
+
+const sseEvent = (event: string, data: unknown): Sse.Event => ({
+  _tag: "Event",
+  event,
+  id: undefined,
+  data: JSON.stringify(data),
+})
+
+const notFound = () => new HttpApiError.NotFound({})
+const badRequest = () => new HttpApiError.BadRequest({})
+
+const mappingFor = (sessionID: string | undefined) =>
+  sessionID === undefined ? undefined : (RuntimeSessionMap.get(sessionID) ?? RuntimeSessionMap.byOctoSession(sessionID))
+
+/** A plan belongs to the workspace that owns its session; unknown mappings are allowed. */
+const ownedBy = (plan: PlanStatus, directory: string) => {
+  const mapping = mappingFor(plan.sessionID)
+  return mapping === undefined || path.resolve(mapping.directory) === path.resolve(directory)
+}
+
+const load = (planId: string, directory: string): Effect.Effect<PlanStatus, HttpApiError.NotFound> =>
+  Effect.gen(function* () {
+    const plan = yield* Effect.try({ try: () => TaskPlan.status(planId), catch: () => notFound() })
+    if (!ownedBy(plan, directory)) yield* Effect.fail(notFound())
+    return plan
+  })
+
+const mutate = <A>(run: () => A): Effect.Effect<A, HttpApiError.BadRequest> =>
+  Effect.try({ try: run, catch: () => badRequest() })
+
+export const agentTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent-tasks", (handlers) =>
+  Effect.gen(function* () {
+
+    return handlers
+      .handle("list", (ctx) =>
+        Effect.gen(function* () {
+          const dir = (yield* InstanceState.context).directory
+          const page = yield* mutate(() =>
+            TaskPlan.list({
+              sessionID: ctx.query.sessionID,
+              acceptance: ctx.query.acceptance,
+              limit: ctx.query.limit,
+              before: ctx.query.before,
+              directory: dir,
+            }),
+          )
+          return { items: page.items as unknown as Array<Record<string, unknown>>, ...(page.cursor === undefined ? {} : { cursor: page.cursor }) }
+        }),
+      )
+      .handle("detail", (ctx) =>
+        Effect.gen(function* () {
+          const plan = yield* load(ctx.params.planId, (yield* InstanceState.context).directory)
+          return plan as unknown as Record<string, unknown>
+        }),
+      )
+      .handle("continue", (ctx) =>
+        Effect.gen(function* () {
+          const plan = yield* load(ctx.params.planId, (yield* InstanceState.context).directory)
+          const mapping = mappingFor(plan.sessionID)
+          const key =
+            ctx.payload.idempotencyKey ??
+            `agent-task-continue:${plan.planId}:${plan.counts.succeeded}:${plan.counts.failed}:${plan.counts.running}`
+          yield* mutate(() => TaskPlan.resume(plan.planId))
+          if (mapping) {
+            const text =
+              `检测到未完成的任务计划 ${plan.planId}（${plan.title ?? "未命名"}）。` +
+              `请先用 octo_plan_status 查看状态，再用 octo_plan_claim 领取可执行步骤继续执行；` +
+              `副作用步骤需要显式确认（force）后再执行。`
+            yield* Effect.promise(() =>
+              submitRuntimePromptAsync(mapping.octoSessionID, [{ type: "text", text }], { idempotencyKey: key }),
+            )
+          }
+          return { ok: true, plan: TaskPlan.status(plan.planId) as unknown as Record<string, unknown> }
+        }),
+      )
+      .handle("cancel", (ctx) =>
+        Effect.gen(function* () {
+          const plan = yield* load(ctx.params.planId, (yield* InstanceState.context).directory)
+          yield* mutate(() => TaskPlan.cancel(plan.planId))
+          const mapping = mappingFor(plan.sessionID)
+          if (mapping) {
+            // Cancelling the plan must stop the DSH turn that is executing it,
+            // not just mark the rows: a late tool result would otherwise be
+            // dropped against a cancelled step.
+            yield* Effect.promise(() => abortRuntimeSession(mapping.octoSessionID).catch(() => undefined))
+          }
+          return { ok: true, plan: TaskPlan.status(plan.planId) as unknown as Record<string, unknown> }
+        }),
+      )
+      .handle("force", (ctx) =>
+        Effect.gen(function* () {
+          yield* load(ctx.params.planId, (yield* InstanceState.context).directory)
+          yield* mutate(() => TaskPlan.forceStep(ctx.params.planId, ctx.params.stepId))
+          return { ok: true, plan: TaskPlan.status(ctx.params.planId) as unknown as Record<string, unknown> }
+        }),
+      )
+      .handle("approve", (ctx) =>
+        Effect.gen(function* () {
+          yield* load(ctx.params.planId, (yield* InstanceState.context).directory)
+          const verification = {
+            passed: ctx.payload.passed,
+            ...(ctx.payload.kind === undefined ? {} : { kind: ctx.payload.kind }),
+            ...(ctx.payload.command === undefined ? {} : { command: ctx.payload.command }),
+            ...(ctx.payload.exitCode === undefined ? {} : { exitCode: ctx.payload.exitCode }),
+            ...(ctx.payload.detail === undefined ? {} : { detail: ctx.payload.detail }),
+            ...(ctx.payload.evidence === undefined ? {} : { evidence: ctx.payload.evidence }),
+          }
+          yield* mutate(() => TaskPlan.approveStep(ctx.params.planId, ctx.params.stepId, verification, ctx.payload.approver))
+          return { ok: true, plan: TaskPlan.status(ctx.params.planId) as unknown as Record<string, unknown> }
+        }),
+      )
+      .handleRaw(
+        "events",
+        Effect.fn("AgentTaskHttpApi.events")(function* (ctx: { params: { planId: string } }) {
+          const plan = yield* load(ctx.params.planId, (yield* InstanceState.context).directory)
+          const events = Stream.callback<AgentTaskEvent>((queue) => {
+            const unsubscribe = AgentTaskEvents.forPlan(plan.planId, (event) => Queue.offerUnsafe(queue, event))
+            return Effect.sync(() => unsubscribe())
+          })
+          const heartbeat = Stream.tick("15 seconds").pipe(
+            Stream.drop(1),
+            Stream.map(() => ({ planId: plan.planId, type: "ping" as const, at: Date.now() })),
+          )
+          return HttpServerResponse.stream(
+            Stream.make({ planId: plan.planId, type: "agent-task.connected" as const, at: Date.now() }).pipe(
+              Stream.concat(events.pipe(Stream.merge(heartbeat, { haltStrategy: "left" }))),
+              Stream.map((event) => sseEvent(event.type, event)),
+              Stream.pipeThroughChannel(Sse.encode()),
+              Stream.encodeText,
+            ),
+            {
+              contentType: "text/event-stream",
+              headers: {
+                "Cache-Control": "no-cache, no-transform",
+                "X-Accel-Buffering": "no",
+                "X-Content-Type-Options": "nosniff",
+              },
+            },
+          )
+        }),
+      )
+  }),
+)

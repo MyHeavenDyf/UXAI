@@ -1437,6 +1437,18 @@
 - 代价：同一 Workspace 可存在多个 DSH 进程，仍受 `OPENCODE_RUNTIME_MAX_WORKSPACES`（现为 runtime 上限，默认 4）+ 空闲/忙碌 LRU 约束；不同 provider 的会话不再互相影响。
 - 验证：新增 `test/runtime/provider-routing.integration.test.ts`：同一 Workspace 两个 provider、两个会话并发首轮 → 两个 runtime PID 不同、两个 stub 各自只收到本会话的提示词、回答分别来自对应 provider，`runtimeForSession` 落到正确进程（1 pass / 14 expect）。`test/runtime` 164 pass / 14 skip / 1 fail（唯一失败仍是 `multi-workspace.test.ts` 的既有 beforeAll hook 超时）；标准与逐字流式打包 UI E2E 均 12/12。
 
+### D-105 第九轮：Product Task API（阶段 B）
+
+- 背景：长程任务的 Registry/Plan/恢复已在底座内可用，但产品没有查看/控制入口（R-65，约 15%）。
+- 结论：新增 `AgentTasksApi`（Instance HttpApi）与 `AgentTaskEvents` 进程内状态总线：
+  - `GET /agent-tasks`（workspace + sessionID + acceptance + limit/before 分页）与 `GET /agent-tasks/:planId` 返回 `PlanStatus`。
+  - SSE `/agent-tasks/:planId/events` 推送 `created/updated/continue/cancelled/force/approved` + 心跳；重连后先拉详情快照。
+  - `continue` 先 `TaskPlan.resume` 再以幂等 key 提交继续提示词（默认 key 绑定当前 counts，显式 key 可覆盖）；`cancel` 先标记取消再 `abortRuntimeSession` 中止 DSH 当前轮，避免取消后 step 仍被完成。
+  - `force` 仅解除 `resumeBlocked`（副作用步骤确认），`approve` 要求产品用户 id 并写 `kind:"manual"` verdict，模型不能自签。
+  - 所有路由声明 InstanceContext / WorkspaceRouting / Authorization；按实例目录校验 plan 归属。
+- 验证：`TaskPlan.list/forceStep/approveStep` + 事件总线单测（task-plan 22 pass）；`test/server/httpapi-agent-tasks.test.ts` 1 pass / 9 expect（列表、详情、force 400→成功、cancel partial、404）；`httpapi-parity` 2 pass。
+- 残余：阶段 C–D（Agent Task Center UI、Task Plan Card、Pending Receipt 状态）与阶段 E 验收；R-65 仍开放。
+
 ---
 
 ## 待决策
