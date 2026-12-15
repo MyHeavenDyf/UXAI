@@ -93,7 +93,7 @@ E2E 的"answer is not duplicated"断言进一步加固：不再依赖不存在�
 
 E2E 的"answer appears in the UI"已改为要求**助手侧**出现（旧断言会被用户 prompt 中的同 token 误满足）；"not duplicated"要求 `data-component="markdown"` 中恰好 1 次，并轮询到稳定。本次 `{"scope":"markdown","count":1}`。
 
-**用户实测缺陷修复（2026-12-15，D-094）**：干净安装只有 provider、没有顶层 `model` 时，`GET /session` 因启动 DSH 失败返回 500，侧栏不可用。已修复为：列表降级返回产品会话（200），首个 prompt 携带 UI 选中的 `model` 启动 runtime；新增 `test/runtime/model-bootstrap.test.ts`（2 pass）。产物已重新打包。
+**用户实测缺陷修复（2026-12-15，D-094）**：干净安装只有 provider、没有顶层 `model` 时，`GET /session` 因启动 DSH 失败返回 500，侧栏不可用。已修复为：列表降级返回产品会话（200），首个 prompt 携带 UI 选中的 `model` 启动 runtime；新增 `test/runtime/model-bootstrap.test.ts`（2 pass）。产物已重新打包，并用真实用户配置（无顶层 `model`）实测打包 app：`/session` **200**（返回既有会话）、`/experimental/session` **200**。
 
 ### 3.4 可发布产物（unsigned）
 
