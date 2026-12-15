@@ -1355,6 +1355,24 @@
 - 验证：真实会话 `/session/:id/message` 仅剩 user + assistant；UI 截图 `/tmp/app-session.png`；`memory.test.ts` 新增注入过滤用例（7 pass）。
 - 状态：已修复（2026-12-15）。
 
+### D-096 实时流式输出：agent/assistant-stream → 产品事件总线
+
+- 背景：DSH 的事件日志只落 committed 消息，UI 通过 `message.part.delta` 渲染增量。旧实现是在 commit 后按 durable stream 回放（用户看到"一次性吐出"）。
+- 结论：
+  1. `octo-runtime` 订阅 `agent/assistant-stream` 时加 `{ global: true }`——该事件在 Agent 的 scoped context 上发出，普通 root listener 收不到（这是此前无 Live 帧的根因）。
+  2. `event-bridge` 把 live `text-delta`/`reasoning-delta` 写成**临时消息**（`msg_stream_*` / `prt_*`）并实时发 `message.part.delta`；commit 时同一批 `message.removed` 删除临时行，再发权威消息与 part（不再回放 deltas）。
+  3. 若 commit 先于控制面帧到达（Loopback SSE 慢于 SDK 通知），在 commit 后丢弃该会话的迟到 chunk；`turn.started` 清除抑制，避免下一轮被误丢。
+- 验证：直连 AgentRuntime + 慢速 stub（3 个 500ms chunk）实测 `part.delta` 在 1275/1775/2214ms 到达，assistant commit 在 2215ms；此前为 0 个 live delta。`test/runtime` 168 pass/0 fail。
+- 未覆盖：本机 Electron CDP 在该隔离配置下多次提前关闭窗口，未取得 UI 逐字截图；产品总线与 commit 路径一致，需在下一轮真机点验。
+- 状态：已实现（2026-12-15）。
+
+### D-097 模型选择：列表占位模型 + 首个 prompt 按所选模型重启 runtime
+
+- 背景：无顶层 `model` 时列表/历史读取需要一个 runtime；启动时用"第一个带凭据的 provider"作为占位。用户在输入框选择的模型可能不同（截图：meta 显示 MiniMax，composer 显示 volcengine）。
+- 结论：`AgentRuntime` 记录启动 `provider/model`；`promptRuntimeSession` 在会话尚未活跃且请求模型不同时，先 `stopRuntime` 再以请求模型重启（仅当没有 live agent，避免打断其他会话）。`selectRuntimeModel` 对尚不存在的会话仍视为 no-op（首轮由启动路由生效）。
+- 验证：配置 `octo-a/model-a`（首个带凭据）+ `octo-b/model-b`；先 `GET /session` 用 octo-a 启动 runtime，再以 `octo-b/model-b` prompt → 返回 assistant `modelID = "model-b"`。
+- 状态：已修复（2026-12-15）。
+
 ---
 
 ## 待决策

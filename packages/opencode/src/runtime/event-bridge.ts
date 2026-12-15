@@ -10,26 +10,231 @@ import { RuntimeSessionMap } from "./session-map"
 
 const log = Log.create({ service: "runtime-event-bridge" })
 
+type Publishable = ReadonlyArray<readonly [unknown, unknown]>
+
+function publish(directory: string, events: Publishable) {
+  if (events.length === 0) return
+  void WithInstance.provide({
+    directory,
+    fn: () =>
+      AppRuntime.runPromise(
+        Effect.gen(function* () {
+          const bus = yield* Bus.Service
+          for (const [definition, payload] of events) yield* bus.publish(definition as never, payload as never)
+        }),
+      ),
+  }).catch((error) => log.warn("runtime event bridge publish failed", { error: String(error) }))
+}
+
+/** Assistant info for a provisional streaming row (same shape as the history projection). */
+function assistantInfo(runtime: AgentRuntime, sessionID: string, messageID: string, directory: string, time: number) {
+  const [row] = toWithParts(
+    [
+      {
+        type: "assistant/message",
+        seq: 0,
+        time,
+        data: {
+          message: {
+            id: messageID,
+            source: { kind: "model", provider: runtime.provider, model: runtime.model },
+            content: [],
+          },
+        },
+      },
+    ],
+    sessionID,
+    { directory },
+  )
+  return row!.info
+}
+
+function emptyPart(sessionID: string, messageID: string, index: number, type: "text" | "reasoning", time: number) {
+  return {
+    id: `prt_${messageID}_${index}`,
+    sessionID,
+    messageID,
+    type,
+    text: "",
+    time: { start: time, end: time },
+  } as unknown as MessageV2.Part
+}
+
+type StreamState = {
+  messageID: string
+  attemptID: string
+  parts: Map<string, { id: string }>
+  deltas: number
+}
+
 /**
  * Bridge DSH runtime events onto the product event bus (review §3.4).
  *
- * Every committed DSH message is projected with **the same code path the
- * history read model uses**, so the `message.updated` / `message.part.updated`
- * events carry exactly the ids a later `GET /session/:id/message` returns.
- * Only bus events are published — no sync rows are written for sessions that do
- * not exist in the in-tree database.
+ * History reads and live events share one projection: every committed message is
+ * materialized with `toWithParts`, so the ids in `message.updated` /
+ * `message.part.updated` are exactly the ids a later history request returns.
+ *
+ * Live streaming: DSH publishes `agent/assistant-stream` chunks in-process
+ * (R-42) before the message is committed, but the durable message id is only
+ * known at commit. The bridge streams into a provisional message id and removes
+ * it when the committed row arrives; the committed row then carries the
+ * authoritative ids. If no live chunk arrived (older runtime / control stream
+ * unavailable) the durable `stream` records are replayed as catch-up deltas
+ * instead, preserving the previous behaviour.
  */
+export function attachRuntimeEventBridge(runtime: AgentRuntime) {
+  const streams = new Map<string, StreamState>()
+  /**
+   * Sessions whose committed message has already been published while the
+   * control-plane stream may still deliver its frames (the SDK notification can
+   * beat the loopback SSE). Drop those late chunks; a new turn clears the mark.
+   */
+  const committed = new Set<string>()
+
+  const removeProvisional = (directory: string, sessionID: string, messageID: string) =>
+    publish(directory, [[MessageV2.Event.Removed, { sessionID, messageID }]])
+
+  return runtime.onAnyEvent((event) => {
+    if (event.type === "turn.started") {
+      committed.delete(event.sessionId)
+      return
+    }
+    if (event.type === "part.delta") {
+      const mapping = RuntimeSessionMap.get(event.sessionId)
+      if (!mapping) return
+      // A commit without prior live chunks means the stream lost the race; the
+      // authoritative message is already on the bus, so late chunks are noise.
+      if (committed.has(event.sessionId) && !streams.has(event.sessionId)) return
+      const chunk = (event as { chunk?: { type?: string; index?: number; text?: string } }).chunk
+      if (!chunk || (chunk.type !== "text-delta" && chunk.type !== "reasoning-delta")) return
+      const type = chunk.type === "text-delta" ? "text" : "reasoning"
+      const index = Number(chunk.index ?? 0)
+      const attemptID = String((event as { attemptId?: string }).attemptId ?? "")
+      const time = Date.now()
+
+      let state = streams.get(event.sessionId)
+      if (!state || state.attemptID !== attemptID) {
+        if (state) {
+          removeProvisional(mapping.directory, event.sessionId, state.messageID)
+          streams.delete(event.sessionId)
+        }
+        const messageID = `msg_stream_${attemptID || `${event.sessionId}_${time}`}`
+        state = { messageID, attemptID, parts: new Map(), deltas: 0 }
+        streams.set(event.sessionId, state)
+        publish(mapping.directory, [
+          [
+            MessageV2.Event.Updated,
+            {
+              sessionID: event.sessionId,
+              info: assistantInfo(runtime, event.sessionId, messageID, mapping.directory, time),
+            },
+          ],
+        ])
+      }
+
+      const key = `${type}:${index}`
+      if (!state.parts.has(key)) {
+        state.parts.set(key, { id: `prt_${state.messageID}_${index}` })
+        publish(mapping.directory, [
+          [
+            MessageV2.Event.PartUpdated,
+            {
+              sessionID: event.sessionId,
+              part: emptyPart(event.sessionId, state.messageID, index, type, time),
+              time,
+            },
+          ],
+        ])
+      }
+      const delta = String(chunk.text ?? "")
+      if (delta.length === 0) return
+      state.deltas += 1
+      publish(mapping.directory, [
+        [
+          MessageV2.Event.PartDelta,
+          {
+            sessionID: event.sessionId,
+            messageID: state.messageID,
+            partID: state.parts.get(key)!.id,
+            field: "text",
+            delta,
+          },
+        ],
+      ])
+      return
+    }
+
+    if (event.type === "attempt.end") {
+      const state = streams.get(event.sessionId)
+      if (!state) return
+      // A failed attempt may end without a committed message; do not leave a
+      // ghost streaming row behind if the commit never arrives.
+      const timer = setTimeout(() => {
+        const current = streams.get(event.sessionId)
+        if (current !== state) return
+        const mapping = RuntimeSessionMap.get(event.sessionId)
+        if (mapping) removeProvisional(mapping.directory, event.sessionId, state.messageID)
+        streams.delete(event.sessionId)
+      }, 5_000)
+      timer.unref?.()
+      return
+    }
+
+    if (event.type !== "message.committed" || event.event === undefined) return
+    const mapping = RuntimeSessionMap.get(event.sessionId)
+    if (!mapping) return
+    committed.add(event.sessionId)
+    const state = streams.get(event.sessionId)
+    const live = (state?.deltas ?? 0) > 0
+    if (state) streams.delete(event.sessionId)
+
+    const raw = event.event as { data?: { stream?: unknown[] } }
+    const stream = Array.isArray(raw?.data?.stream) ? raw.data.stream : []
+    const rows = toWithParts([event.event], mapping.octoSessionID, { directory: mapping.directory })
+    for (const row of rows) {
+      const deltas = row.info.role === "assistant" && !live ? deltaEvents(row, stream) : []
+      // Remove the provisional streaming row in the same publish batch, before
+      // the authoritative message, so the UI never shows both at once.
+      const events: Array<readonly [unknown, unknown]> = state
+        ? [[MessageV2.Event.Removed, { sessionID: event.sessionId, messageID: state.messageID }]]
+        : []
+      events.push([MessageV2.Event.Updated, { sessionID: row.info.sessionID, info: row.info }])
+      const withDeltas = new Set(deltas.map((delta) => delta.partID))
+      // The app reducer appends deltas to the part text, so the empty snapshot
+      // must come first, then the deltas, then the authoritative full snapshot.
+      for (const part of row.parts) {
+        if (!withDeltas.has(part.id)) continue
+        events.push([
+          MessageV2.Event.PartUpdated,
+          { sessionID: row.info.sessionID, part: { ...part, text: "" }, time: row.info.time.created },
+        ])
+      }
+      for (const delta of deltas) {
+        events.push([
+          MessageV2.Event.PartDelta,
+          {
+            sessionID: row.info.sessionID,
+            messageID: row.info.id,
+            partID: delta.partID,
+            field: "text",
+            delta: delta.delta,
+          },
+        ])
+      }
+      for (const part of row.parts) {
+        events.push([MessageV2.Event.PartUpdated, { sessionID: row.info.sessionID, part, time: row.info.time.created }])
+      }
+      publish(mapping.directory, events)
+    }
+  })
+}
+
 /**
  * Map the durable stream records of one committed assistant message onto the
- * projected parts, so `message.part.delta` events carry the **same** ids the
- * history read model returns. DSH's wire surface does not expose the message
- * identity before the commit, so deltas are replayed right after the commit
- * (catch-up streaming) instead of being invented with synthetic ids.
+ * projected parts, so catch-up deltas carry the ids the history model returns.
  */
 function deltaEvents(row: MessageV2.WithParts, stream: readonly unknown[]) {
   const parts = row.parts.filter((part) => part.type === "text" || part.type === "reasoning")
-  // The durable stream stores aggregated records: `{ type: 'text-chunks' |
-  // 'reasoning-chunks', index, texts: string[] }`, ordered by block index.
   const records = stream
     .map((record) => record as { type?: string; index?: number; texts?: readonly string[] })
     .filter((record) => record.type === "text-chunks" || record.type === "reasoning-chunks")
@@ -42,60 +247,6 @@ function deltaEvents(row: MessageV2.WithParts, stream: readonly unknown[]) {
     for (const text of record.texts ?? []) deltas.push({ partID: part.id, delta: String(text) })
   })
   return deltas
-}
-
-export function attachRuntimeEventBridge(runtime: AgentRuntime) {
-  return runtime.onAnyEvent((event) => {
-    if (event.type !== "message.committed" || event.event === undefined) return
-    const mapping = RuntimeSessionMap.get(event.sessionId)
-    if (!mapping) return
-
-    const raw = event.event as { data?: { stream?: unknown[] } }
-    const stream = Array.isArray(raw?.data?.stream) ? raw.data.stream : []
-    const rows = toWithParts([event.event], mapping.octoSessionID, { directory: mapping.directory })
-    for (const row of rows) {
-      const deltas = row.info.role === "assistant" ? deltaEvents(row, stream) : []
-      void WithInstance.provide({
-        directory: mapping.directory,
-        fn: () =>
-          AppRuntime.runPromise(
-            Effect.gen(function* () {
-              const bus = yield* Bus.Service
-              const withDeltas = new Set(deltas.map((delta) => delta.partID))
-              yield* bus.publish(MessageV2.Event.Updated, { sessionID: row.info.sessionID, info: row.info })
-              // P1-01: the app reducer appends deltas to the part text, so the
-              // full snapshot must come **after** the deltas. Publish the part
-              // shape first (empty text), then the deltas, then the
-              // authoritative snapshot.
-              for (const part of row.parts) {
-                if (!withDeltas.has(part.id)) continue
-                yield* bus.publish(MessageV2.Event.PartUpdated, {
-                  sessionID: row.info.sessionID,
-                  part: { ...part, text: "" } as unknown as MessageV2.Part,
-                  time: row.info.time.created,
-                })
-              }
-              for (const delta of deltas) {
-                yield* bus.publish(MessageV2.Event.PartDelta, {
-                  sessionID: row.info.sessionID,
-                  messageID: row.info.id,
-                  partID: delta.partID as never,
-                  field: "text",
-                  delta: delta.delta,
-                })
-              }
-              for (const part of row.parts) {
-                yield* bus.publish(MessageV2.Event.PartUpdated, {
-                  sessionID: row.info.sessionID,
-                  part,
-                  time: row.info.time.created,
-                })
-              }
-            }),
-          ),
-      }).catch((error) => log.warn("runtime event bridge publish failed", { error: String(error) }))
-    }
-  })
 }
 
 export * as RuntimeEventBridge from "./event-bridge"

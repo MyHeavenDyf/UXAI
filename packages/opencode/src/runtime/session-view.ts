@@ -585,7 +585,20 @@ export async function promptRuntimeSession(
 ) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
-  const runtime = await getRuntime(mapping.directory, options.route)
+  let runtime = await getRuntime(mapping.directory, options.route)
+  // A runtime started for listing/history carries a placeholder model. When the
+  // composer's model differs and no agent is live, restart with the selection so
+  // the first turn (and its meta line) uses the model the user actually sees.
+  if (options.route && (runtime.provider !== options.route.provider || runtime.model !== options.route.model)) {
+    const live = await runtime.control
+      .listSessions()
+      .then((page) => (page.items as Array<{ agentAvailable?: boolean }>).some((item) => item.agentAvailable === true))
+      .catch(() => false)
+    if (!live) {
+      await stopRuntime(mapping.directory)
+      runtime = await getRuntime(mapping.directory, options.route)
+    }
+  }
   const blocks = await toContentBlocksWithAttachments(parts, runtime.control)
   if (blocks.length === 0) throw new Error("a DSH prompt needs at least one text part")
   markRuntimeBusy(mapping.directory)

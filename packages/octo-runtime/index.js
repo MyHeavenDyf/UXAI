@@ -299,9 +299,11 @@ export function apply(ctx, config = {}) {
 
   // R-42: the wire protocol carries committed events only; live deltas exist
   // solely as this process-local, agent-scoped event.
+  // `global: true` is required: the event is emitted on the agent's scoped
+  // context, so a plain root listener never sees live chunks.
   ctx.on('agent/assistant-stream', ({ agent, frame }) => {
     broadcast('assistant-stream', { sessionId: agent?.session?.id, frame }, agent?.session?.id)
-  })
+  }, { global: true })
 
   const routes = {
     'GET /health': async () => ({

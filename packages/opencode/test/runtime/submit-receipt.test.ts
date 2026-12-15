@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { SubmitReceiptStore } from "../../src/runtime/submit-receipt"
+import { SubmitReceiptStore, decideReceiptReconciliation } from "../../src/runtime/submit-receipt"
 import { resetDatabase } from "../fixture/db"
 
 describe("durable submit receipts (fifth review P1-07)", () => {
@@ -32,6 +32,23 @@ describe("durable submit receipts (fifth review P1-07)", () => {
     expect(SubmitReceiptStore.get("ses_1", "req_1")).toEqual({ hash: "hash-a", receipt: { messageId: "msg_1" } })
     SubmitReceiptStore.clear("ses_1", "req_1")
     expect(SubmitReceiptStore.get("ses_1", "req_1")).toBeUndefined()
+  })
+
+  test("markQueued records the enqueue id for later reconciliation", () => {
+    SubmitReceiptStore.begin("ses_1", "req_1", "hash-a")
+    SubmitReceiptStore.markQueued("ses_1", "req_1", "hash-a", "msg_1")
+    expect(SubmitReceiptStore.get("ses_1", "req_1")).toEqual({
+      hash: "hash-a",
+      receipt: { pending: true, messageId: "msg_1" },
+    })
+  })
+
+  test("pending reconciliation: visible enqueue commits, absent idle retries, active stays unknown", () => {
+    const events = [{ type: "user/message", data: { id: "msg_1" } }]
+    expect(decideReceiptReconciliation({ receipt: { pending: true, messageId: "msg_1" }, events, sessionActive: false })).toBe("queued")
+    expect(decideReceiptReconciliation({ receipt: { pending: true, messageId: "msg_missing" }, events, sessionActive: false })).toBe("retry")
+    expect(decideReceiptReconciliation({ receipt: { pending: true, messageId: "msg_missing" }, events, sessionActive: true })).toBe("unknown")
+    expect(decideReceiptReconciliation({ receipt: { pending: true }, events, sessionActive: false })).toBe("unknown")
   })
 
   test("expired receipts are pruned", async () => {

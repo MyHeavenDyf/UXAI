@@ -5,7 +5,7 @@ import { fromAssistantStreamFrame, fromSessionEvent, fromStatusNotification, typ
 import { startDsh, type DshProcess, type DshProcessOptions } from "./process"
 import { createSubmitCache } from "./submit-cache"
 import { createHash } from "node:crypto"
-import { PENDING_RECEIPT, SubmitReceiptStore } from "./submit-receipt"
+import { PENDING_RECEIPT, SubmitReceiptStore, decideReceiptReconciliation } from "./submit-receipt"
 
 export type RuntimeStartOptions = DshProcessOptions & {
   provider: string
@@ -55,6 +55,9 @@ type SessionEventNotification = { sessionId: string; event: unknown }
  */
 export class AgentRuntime {
   private readonly process: DshProcess
+  /** Model this runtime was started with; used to honor a later UI selection. */
+  readonly provider: string
+  readonly model: string
   /** Control-plane client (loopback HTTP) for migrations, listing and replay. */
   readonly control: ControlPlane
   private readonly listeners = new Map<string, Set<(event: RuntimeEvent) => void>>()
@@ -69,8 +72,10 @@ export class AgentRuntime {
   private streamAbort: AbortController | undefined
   private streamTask: Promise<void> | undefined
 
-  private constructor(process: DshProcess) {
+  private constructor(process: DshProcess, provider: string, model: string) {
     this.process = process
+    this.provider = provider
+    this.model = model
     this.control = new ControlPlane(process.control)
     process.transport.onNotification((method, params) => this.onNotification(method, params))
     process.transport.onRequest(async (method, params) => {
@@ -100,7 +105,7 @@ export class AgentRuntime {
 
   static async start(options: RuntimeStartOptions): Promise<AgentRuntime> {
     const process = await startDsh(options)
-    const runtime = new AgentRuntime(process)
+    const runtime = new AgentRuntime(process, options.provider, options.model)
     await process.transport.request("initialize", {
       cwd: options.cwd,
       provider: options.provider,
@@ -178,14 +183,23 @@ export class AgentRuntime {
         })
       }
       // A placeholder means a previous attempt may already have enqueued the
-      // turn and crashed before writing its receipt. Retrying would duplicate
-      // it, so report the uncertainty instead of guessing.
+      // turn and crashed before writing its receipt. Reconcile against the DSH
+      // event log: a recorded enqueue becomes a committed receipt; only a
+      // provably absent, idle enqueue may be retried.
       if ((stored.receipt as { pending?: boolean } | undefined)?.pending === true) {
-        throw Object.assign(new Error("the submission may already be queued (receipt pending); poll the session"), {
-          code: "idempotency/pending",
-        })
+        const reconciled = await this.reconcilePending(sessionId, idempotencyKey, payloadHash, stored.receipt)
+        if (reconciled === "retry") {
+          // Placeholder cleared by the reconciler; continue with a fresh begin.
+        } else if (reconciled !== undefined) {
+          return reconciled
+        } else {
+          throw Object.assign(new Error("the submission may already be queued (receipt pending); poll the session"), {
+            code: "idempotency/pending",
+          })
+        }
+      } else {
+        return stored.receipt as SubmitReceipt
       }
-      return stored.receipt as SubmitReceipt
     }
 
     if (!SubmitReceiptStore.begin(sessionId, idempotencyKey, payloadHash)) {
@@ -201,7 +215,16 @@ export class AgentRuntime {
       })
     }
     try {
-      const receipt = await this.receipts.run(`${sessionId}:${idempotencyKey}`, enqueue)
+      const enqueueWithMark = async () => {
+        const receipt = await enqueue()
+        if (typeof receipt.messageId === "string" && receipt.messageId.length > 0) {
+          // Record the enqueue id while the turn is still pending so a crash can
+          // be reconciled instead of leaving an opaque placeholder.
+          SubmitReceiptStore.markQueued(sessionId, idempotencyKey, payloadHash, receipt.messageId)
+        }
+        return receipt
+      }
+      const receipt = await this.receipts.run(`${sessionId}:${idempotencyKey}`, enqueueWithMark)
       SubmitReceiptStore.commit(sessionId, idempotencyKey, payloadHash, receipt)
       SubmitReceiptStore.prune(10 * 60_000)
       return receipt
@@ -216,6 +239,47 @@ export class AgentRuntime {
       }
       throw error
     }
+  }
+
+  /**
+   * Resolve a pending receipt against the durable DSH event log.
+   *
+   * @returns the committed receipt when the enqueue is visible, `"retry"` when
+   *   it is provably absent and the session is idle, or `undefined` when it
+   *   cannot be proven either way (keep the placeholder).
+   */
+  private async reconcilePending(
+    sessionId: string,
+    key: string,
+    hash: string,
+    receipt: unknown,
+  ): Promise<SubmitReceipt | "retry" | undefined> {
+    const pending = receipt as { pending?: boolean; messageId?: string }
+    if (typeof pending.messageId !== "string" || pending.messageId.length === 0) return undefined
+    const events = await this.control
+      .events(sessionId, 0, 100_000)
+      .then((page) => page.events as Array<{ type?: string; data?: { id?: string } }>)
+      .catch(() => undefined)
+    if (!events) return undefined
+    const active = await this.control
+      .listSessions()
+      .then((page) =>
+        (page.items as Array<{ sessionId?: string; agentAvailable?: boolean }>).some(
+          (item) => item.sessionId === sessionId && item.agentAvailable === true,
+        ),
+      )
+      .catch(() => true)
+    const decision = decideReceiptReconciliation({ receipt, events, sessionActive: active })
+    if (decision === "queued") {
+      const committed = { messageId: pending.messageId }
+      SubmitReceiptStore.commit(sessionId, key, hash, committed)
+      return committed
+    }
+    if (decision === "retry") {
+      SubmitReceiptStore.clear(sessionId, key)
+      return "retry"
+    }
+    return undefined
   }
 
   private async enqueue(sessionId: string, contentBlocks: unknown[]): Promise<SubmitReceipt> {
