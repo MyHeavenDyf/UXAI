@@ -86,12 +86,9 @@ describe("memory dialog helpers", () => {
   })
 
   test("formOf: 由记忆行还原表单,未知类型回退到项目决策;emptyForm 默认全局", () => {
-    expect(
-      formOf(row("a", { title: "名称", type: "feedback", source: "产品资产库", source_session_id: "ses_1" })),
-    ).toEqual({
+    expect(formOf(row("a", { title: "名称", type: "feedback", source_session_id: "ses_1" }))).toEqual({
       title: "名称",
       content: "content of a",
-      source: "产品资产库",
       type: "feedback",
       scope: "project",
       sessionId: "ses_1",
@@ -100,7 +97,6 @@ describe("memory dialog helpers", () => {
     expect(emptyForm()).toEqual({
       title: "",
       content: "",
-      source: "",
       type: "project",
       scope: "personal",
       sessionId: "",

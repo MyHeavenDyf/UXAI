@@ -56,62 +56,77 @@ const COLUMNS: Array<{ key: keyof typeof COLUMN_KEYS; width: string }> = [
   { key: "actions", width: "9.8%" },
 ]
 
-const text = "rgba(0, 0, 0, 0.9)"
-const textWeak = "rgba(0, 0, 0, 0.6)"
-const textDisabled = "#c9c9c9"
-const border = "#dfdfdf"
+// 色值与尺寸取自设计稿(记忆对话框);按钮、下拉框沿用设置页签的组件样式
+const text = "#191919"
+const muted = "#777777"
+const disabled = "#c9c9c9"
+const line = "#dfdfdf"
 const primary = "#0a59f7"
+const subtle = "rgba(0, 0, 0, 0.03)"
 
-const TAG_STYLES: Record<string, JSX.CSSProperties> = {
-  "scope:personal": { background: "#fde6fc", color: "#b02a8a" },
-  "scope:project": { background: "rgba(28, 148, 164, 0.15)", color: "#0e7c8c" },
-  "type:user": { background: "rgba(213, 211, 253, 0.6)", color: "#5b4bc4" },
-  "type:feedback": { background: "rgba(232, 207, 254, 0.6)", color: "#6b3fd4" },
-  "type:project": { background: "rgba(208, 216, 253, 0.5)", color: "#3452c9" },
-  "type:reference": { background: "rgba(188, 242, 219, 0.6)", color: "#13876a" },
-  "origin:user": { background: "rgba(208, 216, 253, 0.5)", color: "#3452c9" },
-  "origin:ai": { background: "rgba(188, 242, 219, 0.6)", color: "#13876a" },
+// Tag 色值取自设计稿(彩色标签浅色背景组件)
+const SCOPE_TAG_STYLES: Record<string, JSX.CSSProperties> = {
+  personal: { background: "#fde6fc", color: "#9f1c8d" }, // 全局 - 粉红色
+  project: { background: "rgba(28, 148, 164, 0.15)", color: "#094c57" }, // 项目 - 青色
+}
+const TYPE_TAG_STYLES: Record<string, JSX.CSSProperties> = {
+  user: { background: "rgba(232, 207, 254, 0.6)", color: "#8a21bc" }, // 条件记忆 - 紫色
+  feedback: { background: "rgba(213, 211, 253, 0.6)", color: "#281675" }, // 产物记忆 - 靛蓝色
+  project: { background: "#dff4cc", color: "#316614" },
+  reference: { background: "#fde2bd", color: "#954304" },
+}
+const ORIGIN_TAG_STYLES: Record<string, JSX.CSSProperties> = {
+  user: { background: "rgba(208, 216, 253, 0.5)", color: "#1f55b5" }, // 用户上传 - 蓝色
+  ai: { background: "rgba(188, 242, 219, 0.6)", color: "#036142" }, // AI总结 - 绿色
 }
 
-const cell = (extra?: JSX.CSSProperties): JSX.CSSProperties => ({
+const scopeDisplayLabel = (scope: MemoryScope, t: (k: string) => string) =>
+  t(scope === "personal" ? "memory.dialog.scope.personal" : "memory.dialog.scope.project")
+const typeDisplayLabel = (type: string, t: (k: string) => string) => {
+  const matched = TYPES.find((candidate) => candidate === type)
+  return t(matched ? TYPE_KEYS[matched] : "memory.dialog.type.project")
+}
+const originDisplayLabel = (origin: string, t: (k: string) => string) =>
+  t(origin === "user" ? "memory.dialog.origin.user" : "memory.dialog.origin.ai")
+
+// 与弹窗内其他主按钮同一套(蓝色主按钮);横幅内新增按钮复用全局 delete-dialog-btn
+const addButtonClass = "delete-dialog-btn delete-dialog-btn-primary"
+const dialogButtonClass = "delete-dialog-btn"
+const dialogPrimaryButtonClass = "delete-dialog-btn delete-dialog-btn-primary"
+
+const cell = (padding: string): JSX.CSSProperties => ({
+  border: `1px solid ${line}`,
+  "vertical-align": "middle",
   "font-size": "14px",
   "line-height": "22px",
   color: text,
   "text-align": "left",
-  padding: "0 9px",
+  padding,
   "white-space": "nowrap",
   overflow: "hidden",
   "text-overflow": "ellipsis",
-  ...extra,
+  background: "#ffffff",
 })
 
-const fieldLabel: JSX.CSSProperties = {
-  "font-size": "14px",
-  "line-height": "22px",
-  color: text,
-  "margin-bottom": "6px",
-}
-const selectStyle: JSX.CSSProperties = { width: "100%", "justify-content": "space-between" }
-const modalTitle: JSX.CSSProperties = { "font-size": "16px", "line-height": "24px", "font-weight": 600, color: text }
-const modalActions: JSX.CSSProperties = {
-  display: "flex",
-  "justify-content": "flex-end",
-  gap: "12px",
-  "margin-top": "24px",
-}
+const fieldLabel: JSX.CSSProperties = { "font-size": "14px", "line-height": "22px", color: "rgba(0, 0, 0, 0.9)" }
+// 与设置页签的 Select 相同的触发器,宽度撑满所在容器
+const selectStyle: JSX.CSSProperties = { width: "100%", "min-width": "0", "justify-content": "space-between" }
+const cellSelectStyle: JSX.CSSProperties = { width: "100%", "min-width": "0", padding: "0 6px 0 9px" }
+const dialogTitle: JSX.CSSProperties = { "font-size": "20px", "line-height": "22px", "font-weight": 600, color: text }
+const dialogActions: JSX.CSSProperties = { display: "flex", "justify-content": "flex-end", gap: "8px" }
 
-const MemoryTag = (props: { kind: string; children: JSX.Element }) => (
+const MemoryTag = (props: { styles: JSX.CSSProperties; children: JSX.Element }) => (
   <span
     style={{
       display: "inline-flex",
       "align-items": "center",
-      height: "24px",
+      height: "20px",
       padding: "0 8px",
       "border-radius": "4px",
-      "font-size": "14px",
+      "font-size": "12px",
       "line-height": "20px",
       "white-space": "nowrap",
-      ...TAG_STYLES[props.kind],
+      ...props.styles,
     }}
   >
     {props.children}
@@ -119,7 +134,14 @@ const MemoryTag = (props: { kind: string; children: JSX.Element }) => (
 )
 
 // 弹窗系统不支持嵌套:编辑、确认、提示都作为记忆对话框内部的浮层
-const Modal = (props: { width: number; onClose: () => void; children: JSX.Element }) => (
+const Modal = (props: {
+  width: number
+  radius: number
+  shadow: string
+  padding: string
+  onClose: () => void
+  children: JSX.Element
+}) => (
   <div
     data-memory-modal-overlay
     style={{
@@ -142,20 +164,17 @@ const Modal = (props: { width: number; onClose: () => void; children: JSX.Elemen
         "max-width": "calc(100vw - 32px)",
         "max-height": "calc(100vh - 32px)",
         overflow: "auto",
-        background: "#fff",
-        "border-radius": "20px",
-        padding: "16px",
-        "box-shadow": "0 16px 48px 0 rgba(0, 0, 0, 0.16)",
+        background: "#ffffff",
+        "border-radius": `${props.radius}px`,
+        padding: props.padding,
+        "box-shadow": props.shadow,
+        "box-sizing": "border-box",
       }}
     >
       {props.children}
     </div>
   </div>
 )
-
-// SDK 生成的字段类型比界面所需的更宽(数值字面量联合),此处收窄为界面模型
-const memoryRow = (row: unknown) => row as MemoryRow
-const memoryRows = (rows: unknown) => rows as MemoryRow[]
 
 const errorMessage = (error: unknown, fallback: string) => {
   if (!error || typeof error !== "object") return fallback
@@ -164,6 +183,10 @@ const errorMessage = (error: unknown, fallback: string) => {
     (error as { message?: unknown }).message ?? (data && typeof data === "object" ? data.message : undefined)
   return typeof message === "string" && message ? message : fallback
 }
+
+// SDK 生成的字段类型比界面所需的更宽(数值字面量联合),此处收窄为界面模型
+const memoryRow = (row: unknown) => row as MemoryRow
+const memoryRows = (rows: unknown) => rows as MemoryRow[]
 
 export const DialogMemory: Component = () => {
   const language = useLanguage()
@@ -176,7 +199,6 @@ export const DialogMemory: Component = () => {
     sessions: Session[]
     editor?: { row?: MemoryRow; form: MemoryForm }
     confirm?: MemoryRow
-    range?: { row: MemoryRow; top: number; left: number }
     notice?: string
   }>({ query: "", sessions: [] })
 
@@ -198,7 +220,8 @@ export const DialogMemory: Component = () => {
         title: form.title.trim(),
         content: form.content.trim(),
         type: form.type,
-        source: form.source.trim(),
+        // 表单不再提供来源:编辑时原样保留已存的值,新增的记忆没有来源
+        source: current?.source ?? "",
         session_id: form.sessionId,
       }
       const result = current
@@ -220,14 +243,12 @@ export const DialogMemory: Component = () => {
   const filtered = createMemo(() => store.store.rows.filter((row) => matchesQuery(row, ui.query)))
 
   const closeEditor = () => setUi("editor", undefined)
-  const closeRange = () => setUi("range", undefined)
   const openCreate = () => setUi("editor", { form: emptyForm() })
   const openEdit = (row: MemoryRow) => setUi("editor", { row, form: formOf(row) })
   const askRemove = (row: MemoryRow) => setUi("confirm", row)
 
   const remove = async (row: MemoryRow) => {
     setUi("confirm", undefined)
-    closeRange()
     if (!(await store.remove(row))) return
     if (isSameRow(ui.editor?.row, row)) closeEditor()
     showToast({ variant: "success", title: t("memory.dialog.removed") })
@@ -252,7 +273,6 @@ export const DialogMemory: Component = () => {
   }
 
   const changeScope = async (row: MemoryRow, scope: MemoryScope) => {
-    closeRange()
     if (scope !== row.scope && (await store.save({ ...formOf(row), scope }, row))) {
       showToast({ variant: "success", title: t("memory.dialog.saved") })
     }
@@ -299,27 +319,16 @@ export const DialogMemory: Component = () => {
     ),
   )
 
-  const overlayOpen = () => !!(ui.notice || ui.confirm || ui.editor)
+  // 浮层打开时 Esc 只关闭最上层浮层(捕获阶段拦截,避免同时关闭外层对话框)
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key !== "Escape") return
-    if (overlayOpen()) e.stopPropagation()
+    if (ui.notice || ui.confirm || ui.editor) e.stopPropagation()
     if (ui.notice) return setUi("notice", undefined)
     if (ui.confirm) return setUi("confirm", undefined)
-    if (ui.editor) return closeEditor()
-    closeRange()
+    if (ui.editor) closeEditor()
   }
-  const onPointerDown = (e: PointerEvent) => {
-    const target = e.target
-    if (ui.range && !(target instanceof Element && target.closest("[data-memory-range]"))) closeRange()
-  }
-  onMount(() => {
-    window.addEventListener("keydown", onKeyDown, true)
-    document.addEventListener("pointerdown", onPointerDown, true)
-  })
-  onCleanup(() => {
-    window.removeEventListener("keydown", onKeyDown, true)
-    document.removeEventListener("pointerdown", onPointerDown, true)
-  })
+  onMount(() => window.addEventListener("keydown", onKeyDown, true))
+  onCleanup(() => window.removeEventListener("keydown", onKeyDown, true))
 
   const form = () => ui.editor?.form
   const setForm = <K extends keyof MemoryForm>(key: K, value: MemoryForm[K]) => setUi("editor", "form", key, value)
@@ -329,7 +338,8 @@ export const DialogMemory: Component = () => {
     { id: "", title: t("memory.dialog.noSession") },
     ...ui.sessions.map((session) => ({ id: session.id, title: session.title?.trim() || session.id })),
   ]
-  const linkStyle: JSX.CSSProperties = { color: primary, "margin-left": "4px" }
+  const originKey = (row: MemoryRow) =>
+    row.origin === "user" ? "memory.dialog.origin.user" : "memory.dialog.origin.ai"
 
   return (
     <Dialog size="x-large" transition class="memory-dialog" style={{ height: "100%" }}>
@@ -343,66 +353,75 @@ export const DialogMemory: Component = () => {
           background: #fff !important;
           box-shadow: 0 16px 48px 0 rgba(0, 0, 0, 0.16) !important;
         }
+        .memory-dialog input::placeholder,
+        .memory-dialog textarea::placeholder {
+          color: #aeaeae;
+        }
       `}</style>
       <div
         data-memory-dialog
         style={{ display: "flex", "flex-direction": "column", width: "100%", height: "100%", "min-height": "0" }}
       >
         <div
+          data-memory-titlebar
           style={{
             height: "64px",
             "flex-shrink": 0,
             display: "flex",
             "align-items": "center",
             gap: "16px",
-            padding: "0 24px 0 16px",
+            padding: "16px",
+            "border-bottom": `1px solid ${line}`,
             "box-sizing": "border-box",
           }}
         >
           <span style={{ "font-size": "16px", "line-height": "24px", "font-weight": 700, color: text, flex: "1" }}>
             {t("memory.dialog.title")}
           </span>
-          <div
-            style={{
-              display: "flex",
-              "align-items": "center",
-              gap: "8px",
-              width: "220px",
-              height: "32px",
-              padding: "0 12px",
-              "border-radius": "8px",
-              border: `1px solid ${border}`,
-              background: "#fff",
-              "box-sizing": "border-box",
-              "flex-shrink": 0,
-            }}
-          >
-            <Icon name="magnifying-glass" size="small" class="flex-shrink-0" style={{ color: "#aeaeae" }} />
-            <TextField
-              data-action="memory-dialog-search"
+          <div style={{ display: "flex", "align-items": "center", gap: "24px", "flex-shrink": 0 }}>
+            {/* 与设置页签的搜索框同一套(见 settings-memory.tsx) */}
+            <div
+              style={{
+                display: "flex",
+                "align-items": "center",
+                gap: "10px",
+                padding: "9px 16px 9px 9px",
+                background: "#ffffff",
+                border: `1px solid ${line}`,
+                "border-radius": "999px",
+                width: "220px",
+                "flex-shrink": 0,
+                "box-sizing": "border-box",
+              }}
+            >
+              <Icon name="magnifying-glass" class="text-icon-weak-base flex-shrink-0" />
+              <TextField
+                data-action="memory-dialog-search"
+                variant="ghost"
+                type="text"
+                value={ui.query}
+                onChange={(value) => setUi("query", value)}
+                placeholder={t("memory.dialog.search.placeholder")}
+                spellcheck={false}
+                autocorrect="off"
+                autocomplete="off"
+                autocapitalize="off"
+                class="flex-1 min-w-0"
+              />
+              <Show when={ui.query}>
+                <IconButton icon="circle-x" variant="ghost" onClick={() => setUi("query", "")} />
+              </Show>
+            </div>
+            <IconButton
+              data-action="memory-dialog-close"
+              icon="close-small"
               variant="ghost"
-              type="text"
-              value={ui.query}
-              onChange={(value) => setUi("query", value)}
-              placeholder={t("memory.dialog.search.placeholder")}
-              spellcheck={false}
-              autocorrect="off"
-              autocomplete="off"
-              autocapitalize="off"
-              class="flex-1 min-w-0"
+              size="small"
+              style={{ color: text, "margin-right": "-2px" }}
+              aria-label={t("memory.dialog.close")}
+              onClick={() => dialog.close()}
             />
-            <Show when={ui.query}>
-              <IconButton icon="circle-x" variant="ghost" size="small" onClick={() => setUi("query", "")} />
-            </Show>
           </div>
-          <IconButton
-            data-action="memory-dialog-close"
-            icon="close-small"
-            variant="ghost"
-            size="small"
-            aria-label={t("memory.dialog.close")}
-            onClick={() => dialog.close()}
-          />
         </div>
 
         <div style={{ display: "flex", flex: "1", "min-height": "0" }}>
@@ -411,8 +430,8 @@ export const DialogMemory: Component = () => {
             style={{
               width: "240px",
               "flex-shrink": 0,
-              padding: "8px 16px",
-              "border-right": `1px solid ${border}`,
+              padding: "8px 16px 16px",
+              "border-right": `1px solid ${line}`,
               "box-sizing": "border-box",
             }}
           >
@@ -422,14 +441,15 @@ export const DialogMemory: Component = () => {
                 position: "relative",
                 display: "flex",
                 "align-items": "center",
-                gap: "12px",
+                gap: "8px",
                 height: "40px",
-                padding: "0 24px 0 16px",
+                padding: "8px 16px",
                 "border-radius": "8px",
                 background: "rgba(10, 89, 247, 0.08)",
                 "font-size": "14px",
                 "line-height": "22px",
                 color: primary,
+                "box-sizing": "border-box",
               }}
             >
               <IconMemory1 size={16} />
@@ -456,70 +476,89 @@ export const DialogMemory: Component = () => {
               "min-height": "0",
               display: "flex",
               "flex-direction": "column",
-              gap: "20px",
-              padding: "20px",
+              gap: "24px",
+              padding: "24px",
               "box-sizing": "border-box",
             }}
           >
-            <div
-              style={{
-                "flex-shrink": 0,
-                display: "flex",
-                "align-items": "center",
-                "justify-content": "space-between",
-                gap: "16px",
-                padding: "17px 16px",
-                "border-radius": "12px",
-                background: "rgba(0, 0, 0, 0.03)",
-              }}
-            >
-              <div style={{ display: "flex", "flex-direction": "column", gap: "4px", "min-width": "0" }}>
-                <span style={{ "font-size": "14px", "line-height": "22px", "font-weight": 500, color: text }}>
-                  {t("memory.dialog.card.title")}
-                </span>
-                <span style={{ "font-size": "12px", "line-height": "20px", color: textWeak }}>
-                  {t("memory.dialog.card.description")}
-                  <span style={linkStyle}>{t("memory.dialog.card.learnMore")}</span>
-                </span>
-              </div>
-              <Button
-                data-action="memory-dialog-create"
-                size="small"
-                variant="primary"
-                icon="plus"
-                onClick={openCreate}
-                style={{ "border-radius": "999px", height: "32px", padding: "0 16px", "flex-shrink": 0 }}
+            <div style={{ "flex-shrink": 0, display: "flex", "flex-direction": "column", gap: "12px" }}>
+              <span style={{ "font-size": "14px", "line-height": "22px", "font-weight": 700, color: text }}>
+                {t("memory.dialog.tab.categories")}
+              </span>
+              <div
+                style={{
+                  display: "flex",
+                  "align-items": "center",
+                  "justify-content": "space-between",
+                  gap: "12px",
+                  padding: "16px",
+                  "border-radius": "12px",
+                  background: subtle,
+                }}
               >
-                {t("memory.dialog.action.create")}
-              </Button>
+                <div style={{ display: "flex", "flex-direction": "column", gap: "4px", "min-width": "0" }}>
+                  <span style={{ "font-size": "14px", "line-height": "22px", "font-weight": 500, color: text }}>
+                    {t("memory.dialog.card.title")}
+                  </span>
+                  <span style={{ "font-size": "12px", "line-height": "20px", color: muted }}>
+                    {t("memory.dialog.card.description")}
+                    {t("memory.dialog.card.learnMore")}
+                  </span>
+                </div>
+                <div style={{ display: "flex", "align-items": "center", gap: "8px", "flex-shrink": 0 }}>
+                  <Button
+                    data-action="memory-dialog-create"
+                    size="large"
+                    variant="primary"
+                    class={addButtonClass}
+                    onClick={openCreate}
+                  >
+                    {t("memory.dialog.action.create")}
+                  </Button>
+                </div>
+              </div>
             </div>
 
-            <div
-              data-memory-table
-              style={{
-                flex: "1",
-                "min-height": "0",
-                overflow: "auto",
-                border: `1px solid ${border}`,
-                "border-radius": "12px",
-              }}
-            >
+            <div data-memory-table style={{ flex: "1", "min-height": "0", overflow: "auto", "border-radius": "12px" }}>
               <table style={{ width: "100%", "border-collapse": "collapse", "table-layout": "fixed" }}>
                 <colgroup>
                   <For each={COLUMNS}>{(column) => <col style={{ width: column.width }} />}</For>
                 </colgroup>
                 <thead>
-                  <tr style={{ height: "40px" }}>
+                  <tr>
                     <For each={COLUMNS}>
-                      {(column) => (
+                      {(column, index) => (
                         <th
                           scope="col"
-                          style={cell({
-                            "font-weight": 500,
-                            padding: column.key === "name" ? "0 16px" : "0 9px",
-                            "border-bottom": `1px solid ${border}`,
-                          })}
+                          style={{
+                            position: "relative",
+                            height: "48px",
+                            padding: "9px 16px 9px 9px",
+                            background: "#ffffff",
+                            "border-bottom": `1px solid ${line}`,
+                            "text-align": "left",
+                            "font-size": "14px",
+                            "line-height": "22px",
+                            // 设计稿:作用范围、操作两列表头加粗,其余常规
+                            "font-weight": column.key === "scope" || column.key === "actions" ? 500 : 400,
+                            color: text,
+                            ...(index() === 0 ? { "padding-left": "16px" } : {}),
+                          }}
                         >
+                          <Show when={index() > 0}>
+                            <span
+                              aria-hidden="true"
+                              style={{
+                                position: "absolute",
+                                left: "0",
+                                top: "14px",
+                                width: "1px",
+                                height: "12px",
+                                "border-radius": "999px",
+                                background: "#c9c9c9",
+                              }}
+                            />
+                          </Show>
                           <span style={{ display: "inline-flex", "align-items": "center", gap: "4px" }}>
                             {t(COLUMN_KEYS[column.key])}
                             <Show when={column.key === "scope"}>
@@ -534,18 +573,14 @@ export const DialogMemory: Component = () => {
                 <tbody>
                   <For each={filtered()}>
                     {(row) => (
-                      <tr
-                        data-memory-row
-                        style={{ height: "48px", cursor: "pointer", "border-top": `1px solid ${border}` }}
-                        onClick={() => openEdit(row)}
-                      >
-                        <td style={cell({ padding: "0 16px" })} title={displayTitle(row)}>
+                      <tr data-memory-row style={{ height: "48px", cursor: "pointer" }} onClick={() => openEdit(row)}>
+                        <td style={cell("9px 16px")} title={displayTitle(row)}>
                           {displayTitle(row)}
                         </td>
-                        <td style={cell()}>
+                        <td style={cell("9px 16px 9px 9px")}>
                           <Show
                             when={row.source_session_id}
-                            fallback={<span style={{ color: textDisabled }}>{t("memory.dialog.noSession")}</span>}
+                            fallback={<span style={{ color: disabled }}>{t("memory.dialog.noSession")}</span>}
                           >
                             <button
                               type="button"
@@ -554,7 +589,7 @@ export const DialogMemory: Component = () => {
                               style={{
                                 display: "inline-flex",
                                 "align-items": "center",
-                                gap: "6px",
+                                gap: "4px",
                                 "max-width": "100%",
                                 border: "none",
                                 background: "none",
@@ -562,6 +597,7 @@ export const DialogMemory: Component = () => {
                                 cursor: "pointer",
                                 color: text,
                                 "font-size": "14px",
+                                "line-height": "22px",
                               }}
                               onClick={(e) => {
                                 e.stopPropagation()
@@ -577,43 +613,27 @@ export const DialogMemory: Component = () => {
                             </button>
                           </Show>
                         </td>
-                        <td style={cell()}>
-                          <div data-memory-range style={{ display: "inline-block" }}>
-                            <button
-                              type="button"
-                              data-action="memory-dialog-scope"
-                              disabled={store.store.busy}
-                              style={{ border: "none", background: "none", padding: "0", cursor: "pointer" }}
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                const rect = e.currentTarget.getBoundingClientRect()
-                                setUi(
-                                  "range",
-                                  isSameRow(ui.range?.row, row)
-                                    ? undefined
-                                    : { row, top: rect.bottom + 4, left: rect.left },
-                                )
-                              }}
-                            >
-                              <MemoryTag kind={`scope:${row.scope}`}>{scopeLabel(row.scope)}</MemoryTag>
-                            </button>
-                          </div>
-                        </td>
-                        <td style={cell()}>
-                          <MemoryTag kind={`type:${row.type}`}>{typeLabel(row.type)}</MemoryTag>
-                        </td>
-                        <td style={cell()}>
-                          <MemoryTag kind={`origin:${row.origin === "user" ? "user" : "ai"}`}>
-                            {t(row.origin === "user" ? "memory.dialog.origin.user" : "memory.dialog.origin.ai")}
+                        <td style={cell("9px 16px 9px 9px")}>
+                          <MemoryTag styles={SCOPE_TAG_STYLES[row.scope] ?? SCOPE_TAG_STYLES.project}>
+                            {scopeDisplayLabel(row.scope, t)}
                           </MemoryTag>
                         </td>
-                        <td style={cell()}>{formatTime(row.time_updated)}</td>
-                        <td style={cell()}>
+                        <td style={cell("9px 16px 9px 9px")}>
+                          <MemoryTag styles={TYPE_TAG_STYLES[row.type] ?? TYPE_TAG_STYLES.project}>
+                            {typeDisplayLabel(row.type, t)}
+                          </MemoryTag>
+                        </td>
+                        <td style={cell("9px 16px 9px 9px")}>
+                          <MemoryTag styles={ORIGIN_TAG_STYLES[(row.origin ?? "ai") === "user" ? "user" : "ai"]}>
+                            {originDisplayLabel(row.origin ?? "ai", t)}
+                          </MemoryTag>
+                        </td>
+                        <td style={cell("9px 16px 9px 9px")}>{formatTime(row.time_updated)}</td>
+                        <td style={cell("9px 16px 9px 9px")}>
                           <IconButton
                             data-action="memory-dialog-remove"
                             icon="trash"
                             variant="ghost"
-                            size="small"
                             disabled={store.store.busy || store.store.loading}
                             aria-label={t("memory.dialog.remove")}
                             onClick={(e) => {
@@ -628,16 +648,11 @@ export const DialogMemory: Component = () => {
                 </tbody>
               </table>
               <Show when={!store.store.loading && filtered().length === 0}>
-                <div
-                  style={{
-                    display: "flex",
-                    "justify-content": "center",
-                    padding: "48px 16px",
-                    color: textWeak,
-                    "font-size": "14px",
-                  }}
-                >
-                  {t(ui.query.trim() ? "memory.dialog.emptySearch" : "memory.dialog.empty")}
+                {/* 与设置页签的空态同一套(见 settings-memory.tsx) */}
+                <div class="flex flex-col items-center justify-center py-12 text-center">
+                  <span class="text-14-regular text-text-weak">
+                    {t(ui.query.trim() ? "memory.dialog.emptySearch" : "memory.dialog.empty")}
+                  </span>
                 </div>
               </Show>
             </div>
@@ -645,70 +660,25 @@ export const DialogMemory: Component = () => {
         </div>
       </div>
 
-      <Show when={ui.range}>
-        {(range) => (
-          <div
-            data-memory-range-menu
-            data-memory-range
-            style={{
-              position: "fixed",
-              top: `${range().top}px`,
-              left: `${range().left}px`,
-              "z-index": "60",
-              "min-width": "96px",
-              padding: "4px",
-              "border-radius": "8px",
-              border: `1px solid ${border}`,
-              background: "#fff",
-              "box-shadow": "0 8px 24px 0 rgba(0, 0, 0, 0.12)",
-            }}
-          >
-            <For each={SCOPES}>
-              {(scope) => (
-                <button
-                  type="button"
-                  data-action="memory-dialog-scope-option"
-                  style={{
-                    display: "flex",
-                    "align-items": "center",
-                    width: "100%",
-                    height: "32px",
-                    padding: "0 8px",
-                    border: "none",
-                    "border-radius": "6px",
-                    background: scope === range().row.scope ? "rgba(10, 89, 247, 0.08)" : "transparent",
-                    color: scope === range().row.scope ? primary : text,
-                    "font-size": "14px",
-                    cursor: "pointer",
-                  }}
-                  onClick={() => void changeScope(range().row, scope)}
-                >
-                  {scopeLabel(scope)}
-                </button>
-              )}
-            </For>
-          </div>
-        )}
-      </Show>
-
       <Show when={ui.editor}>
-        <Modal width={480} onClose={closeEditor}>
+        <Modal width={480} radius={12} shadow="0 16px 16px 0 rgba(0, 0, 0, 0.08)" padding="16px" onClose={closeEditor}>
           <div style={{ display: "flex", "flex-direction": "column", gap: "16px" }}>
-            <div style={{ display: "flex", "align-items": "center", gap: "8px" }}>
+            <div style={{ display: "flex", "align-items": "center", gap: "24px" }}>
               <TextField
                 data-action="memory-editor-title"
                 variant="ghost"
                 value={form()?.title}
                 onChange={(value) => setForm("title", value)}
                 placeholder={t("memory.dialog.editor.titlePlaceholder")}
-                style={{ "font-size": "14px", "font-weight": 500, color: text }}
                 class="flex-1 min-w-0"
+                style={{ "font-size": "14px", "line-height": "22px", "font-weight": 700, color: text }}
               />
               <IconButton
                 data-action="memory-editor-close"
                 icon="close-small"
                 variant="ghost"
                 size="small"
+                style={{ color: "rgba(0, 0, 0, 0.6)" }}
                 aria-label={t("memory.dialog.close")}
                 onClick={closeEditor}
               />
@@ -719,17 +689,8 @@ export const DialogMemory: Component = () => {
               value={form()?.content}
               onChange={(value) => setForm("content", value)}
               placeholder={t("memory.dialog.editor.contentPlaceholder")}
-              style={{ "min-height": "120px", "max-height": "240px", resize: "vertical", color: text }}
+              style={{ height: "160px", "min-height": "160px", resize: "vertical", color: text }}
             />
-            <div>
-              <div style={fieldLabel}>{t("memory.dialog.editor.source")}</div>
-              <TextField
-                data-action="memory-editor-source"
-                value={form()?.source}
-                onChange={(value) => setForm("source", value)}
-                placeholder={t("memory.dialog.editor.sourcePlaceholder")}
-              />
-            </div>
             <div>
               <div style={fieldLabel}>{t("memory.dialog.editor.type")}</div>
               <Select
@@ -743,6 +704,7 @@ export const DialogMemory: Component = () => {
                 }}
                 variant="secondary"
                 size="small"
+                triggerVariant="settings"
                 triggerStyle={selectStyle}
               />
             </div>
@@ -759,6 +721,7 @@ export const DialogMemory: Component = () => {
                 }}
                 variant="secondary"
                 size="small"
+                triggerVariant="settings"
                 triggerStyle={selectStyle}
               />
             </div>
@@ -773,27 +736,36 @@ export const DialogMemory: Component = () => {
                 onSelect={(option) => setForm("sessionId", option?.id ?? "")}
                 variant="secondary"
                 size="small"
+                triggerVariant="settings"
                 triggerStyle={selectStyle}
               />
             </div>
-            <div style={modalActions}>
+            <div style={dialogActions}>
               <Show when={ui.editor?.row}>
                 <Button
                   data-action="memory-editor-delete"
-                  size="small"
-                  variant="secondary"
+                  size="large"
+                  variant="ghost"
+                  class={dialogButtonClass}
                   onClick={() => askRemove(ui.editor!.row!)}
                 >
                   {t("memory.dialog.delete")}
                 </Button>
               </Show>
-              <Button data-action="memory-editor-cancel" size="small" variant="secondary" onClick={closeEditor}>
+              <Button
+                data-action="memory-editor-cancel"
+                size="large"
+                variant="ghost"
+                class={dialogButtonClass}
+                onClick={closeEditor}
+              >
                 {t("memory.dialog.cancel")}
               </Button>
               <Button
                 data-action="memory-editor-save"
-                size="small"
+                size="large"
                 variant="primary"
+                class={dialogPrimaryButtonClass}
                 disabled={store.store.busy}
                 onClick={() => void submit()}
               >
@@ -806,24 +778,34 @@ export const DialogMemory: Component = () => {
 
       <Show when={ui.confirm}>
         {(row) => (
-          <Modal width={440} onClose={() => setUi("confirm", undefined)}>
-            <div style={modalTitle}>{t("memory.dialog.confirmRemove.title")}</div>
-            <div style={{ "font-size": "14px", "line-height": "22px", color: textWeak, "margin-top": "8px" }}>
+          <Modal
+            width={436}
+            radius={20}
+            shadow="0 16px 48px 0 rgba(0, 0, 0, 0.16)"
+            padding="24px 32px"
+            onClose={() => setUi("confirm", undefined)}
+          >
+            <div data-memory-confirm-title style={{ ...dialogTitle, "margin-bottom": "8px" }}>
+              {t("memory.dialog.confirmRemove.title")}
+            </div>
+            <div style={{ "font-size": "14px", "line-height": "22px", color: text, "margin-bottom": "16px" }}>
               {t("memory.dialog.confirmRemove.description")}
             </div>
-            <div style={modalActions}>
+            <div style={dialogActions}>
               <Button
                 data-action="memory-confirm-cancel"
-                size="small"
-                variant="secondary"
+                size="large"
+                variant="ghost"
+                class={dialogButtonClass}
                 onClick={() => setUi("confirm", undefined)}
               >
                 {t("memory.dialog.cancel")}
               </Button>
               <Button
                 data-action="memory-confirm-delete"
-                size="small"
+                size="large"
                 variant="primary"
+                class={dialogPrimaryButtonClass}
                 onClick={() => void remove(row())}
               >
                 {t("memory.dialog.delete")}
@@ -834,16 +816,25 @@ export const DialogMemory: Component = () => {
       </Show>
 
       <Show when={ui.notice}>
-        <Modal width={360} onClose={() => setUi("notice", undefined)}>
-          <div style={modalTitle}>{t("memory.dialog.sessionDeletedTitle")}</div>
-          <div style={{ "font-size": "14px", "line-height": "22px", color: textWeak, "margin-top": "8px" }}>
+        <Modal
+          width={436}
+          radius={20}
+          shadow="0 16px 48px 0 rgba(0, 0, 0, 0.16)"
+          padding="24px 32px"
+          onClose={() => setUi("notice", undefined)}
+        >
+          <div data-memory-notice-title style={{ ...dialogTitle, "margin-bottom": "8px" }}>
+            {t("memory.dialog.sessionDeletedTitle")}
+          </div>
+          <div style={{ "font-size": "14px", "line-height": "22px", color: text, "margin-bottom": "16px" }}>
             {ui.notice}
           </div>
-          <div style={modalActions}>
+          <div style={dialogActions}>
             <Button
               data-action="memory-notice-ok"
-              size="small"
+              size="large"
               variant="primary"
+              class={dialogPrimaryButtonClass}
               onClick={() => setUi("notice", undefined)}
             >
               {t("memory.dialog.ok")}

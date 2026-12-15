@@ -27,7 +27,6 @@ export type MemoryRow = {
 export type MemoryForm = {
   title: string
   content: string
-  source: string
   type: MemoryType
   scope: MemoryScope
   sessionId: string
@@ -51,7 +50,6 @@ export const displayTitle = (row: MemoryRow) => row.title || row.summary || row.
 export const emptyForm = (): MemoryForm => ({
   title: "",
   content: "",
-  source: "",
   type: "project",
   scope: "personal",
   sessionId: "",
@@ -60,7 +58,6 @@ export const emptyForm = (): MemoryForm => ({
 export const formOf = (row: MemoryRow): MemoryForm => ({
   title: displayTitle(row),
   content: row.content,
-  source: row.source ?? "",
   type: TYPES.find((type) => type === row.type) ?? "project",
   scope: row.scope,
   sessionId: row.source_session_id ?? "",
