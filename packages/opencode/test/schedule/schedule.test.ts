@@ -1,5 +1,5 @@
 import { afterEach, describe, expect } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 import { eq } from "drizzle-orm"
 import { Schedule } from "@/schedule/schedule"
 import { ScheduleID, ScheduleRunID } from "@/schedule/schema"
@@ -240,6 +240,84 @@ describe("schedule", () => {
     }),
   )
 
+  it.instance("update merges spec fields, recomputes next run and keeps status", () =>
+    Effect.gen(function* () {
+      const svc = yield* Schedule.Service
+      const info = yield* svc.create({
+        name: "weekly",
+        prompt: "a",
+        schedule_kind: "weekly",
+        days: [1, 3, 5],
+        time: "09:00",
+        source: "user",
+      })
+      const updated = yield* svc.update(info.id, { time: "23:30" })
+      // 只改时间:星期保留,时间规范化,下一次运行严格在未来
+      expect(updated.schedule).toEqual({ kind: "weekly", days: [1, 3, 5], time: "23:30" })
+      expect(updated.next_run_at).toBeGreaterThan(Date.now())
+      expect(updated.name).toBe("weekly")
+      expect(updated.status).toBe("enabled")
+      expect(row(info.id)?.schedule).toEqual({ kind: "weekly", days: [1, 3, 5], time: "23:30" })
+
+      // kind 切换:重置过期窗口;days 对 daily 无意义被丢弃
+      const daily = yield* svc.update(info.id, { schedule_kind: "daily", time: "08:00" })
+      expect(daily.schedule).toEqual({ kind: "daily", time: "08:00" })
+      expect(daily.expires_at).toBeGreaterThan(Date.now() + 89 * 24 * 60 * 60 * 1000)
+    }),
+  )
+
+  it.instance("update keeps fired once tasks editable and supports null model clear", () =>
+    Effect.gen(function* () {
+      const svc = yield* Schedule.Service
+      const info = yield* svc.create({
+        prompt: "a",
+        schedule_kind: "once",
+        run_at: new Date(Date.now() + 60_000).toISOString(),
+        source: "user",
+        model: Schema.decodeUnknownSync(Schedule.Model)({ providerID: "prov", modelID: "model" }),
+      })
+      // 单次任务已消费:直接置 paused + run_at 留在过去
+      Database.use((db) =>
+        db.update(ScheduleTaskTable).set({ status: "paused" }).where(eq(ScheduleTaskTable.id, info.id)).run(),
+      )
+      // 只改文案不做计划校验——已过去的 run_at 不阻断
+      const renamed = yield* svc.update(info.id, { prompt: "b", model: null })
+      expect(renamed.prompt).toBe("b")
+      expect(renamed.model).toBeUndefined()
+      expect(renamed.status).toBe("paused")
+
+      // 给出新的 run_at 才重新调度
+      const rescheduled = yield* svc.update(info.id, {
+        schedule_kind: "once",
+        run_at: new Date(Date.now() + 120_000).toISOString(),
+      })
+      expect(rescheduled.schedule).toEqual({ kind: "once", run_at: rescheduled.next_run_at })
+      expect(rescheduled.next_run_at).toBeGreaterThan(Date.now())
+    }),
+  )
+
+  it.instance("update rejects invalid schedules, blank prompt and unknown tasks", () =>
+    Effect.gen(function* () {
+      const svc = yield* Schedule.Service
+      const info = yield* svc.create({
+        prompt: "a",
+        schedule_kind: "weekly",
+        days: [1],
+        time: "09:00",
+        source: "user",
+      })
+      // 换 kind 到 interval:存量 spec 没有 seconds 可继承 → 缺必填字段
+      const badKind = yield* svc.update(info.id, { schedule_kind: "interval" }).pipe(Effect.flip)
+      expect(badKind.message).toContain("requires seconds")
+
+      const blank = yield* svc.update(info.id, { prompt: "   " }).pipe(Effect.flip)
+      expect(blank.message).toContain("任务内容不能为空")
+
+      const missing = yield* svc.update(ScheduleID.descending(), { name: "x" }).pipe(Effect.flip)
+      expect(missing.name).toBe("NotFoundError")
+    }),
+  )
+
   it.instance("history returns each run's session_id and the task's agent for surface routing", () =>
     Effect.gen(function* () {
       const svc = yield* Schedule.Service
@@ -264,6 +342,7 @@ describe("schedule", () => {
       const runs = yield* Schedule.history()
       const mine = runs.filter((run) => run.name === "hist")
       expect(mine).toHaveLength(2)
+      expect(mine.every((run) => run.task_id === info.id)).toBe(true)
       expect(mine.find((run) => run.started_at === 10)?.session_id).toBe(sessionID)
       expect(mine.find((run) => run.started_at === 5)?.session_id).toBeNull()
       expect(mine.every((run) => run.agent === "octo_make")).toBe(true)

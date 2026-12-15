@@ -2,6 +2,8 @@ import { createEffect, createSignal, type JSX } from "solid-js"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { GroupedSidebar } from "@/components/grouped-sidebar"
 import { disableIframesDuringDrag } from "@/utils/iframe-drag"
+import { useProjectDir } from "@/hooks/use-project-dir"
+import { useScheduleSessions } from "@/hooks/use-schedule-sessions"
 import { tracker } from "@/utils/tracker"
 import { trackInsight } from "./utils/interaction-tracking"
 import type { Session } from "@opencode-ai/sdk/v2/client"
@@ -23,6 +25,9 @@ export function initialSidebarWidth(): number {
 export function InsightSidebar(props: { top?: JSX.Element; bottom?: JSX.Element; onWidthChange?: (w: number) => void }): JSX.Element {
   const [width, setWidth] = createSignal(initialSidebarWidth())
   const globalSDK = useGlobalSDK()
+  const projectDir = useProjectDir()
+  // 定时执行会话 → 尾部「定时任务」分区(history + "Scheduled: " 标题前缀分类)
+  const { isScheduledSession } = useScheduleSessions(() => projectDir() || undefined)
 
   createEffect(() => props.onWidthChange?.(width()))
 
@@ -116,6 +121,7 @@ export function InsightSidebar(props: { top?: JSX.Element; bottom?: JSX.Element;
         sectionTitle="最近"
         newButtonText="新建对话"
         trackerModule="insight"
+        isScheduledSession={isScheduledSession}
         trackLoadMoreRequest={false}
         onLoadMore={(limit) => tracker.interaction({
           module: "insight",

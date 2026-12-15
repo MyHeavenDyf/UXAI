@@ -6,6 +6,7 @@ import { usePlatform } from "@/context/platform"
 import { useModels } from "@/context/models"
 import { INSIGHT_AGENT } from "@/constants/agent"
 import { showToast } from "@opencode-ai/ui/toast"
+import type { ScheduleTask } from "@opencode-ai/sdk/v2/client"
 import { ScheduleSelect } from "./schedule-select"
 import "./schedule-create-dialog.css"
 
@@ -45,26 +46,44 @@ export const ScheduleCreateDialog: Component<{
   // 执行会话的 agent,决定任务落在哪个 surface(octo_insight → Insight,
   // octo_make → Design);缺省 Insight,与调用方 schedule-content 的 surface 推导保持一致。
   agent?: string
-  onCreated: () => void
+  // 已有任务 → 编辑模式:预填任务字段,提交走 schedule.update(部分更新;agent
+  // 不随编辑改动,任务保持原 surface)。缺省为新建。
+  task?: ScheduleTask
+  onSaved: () => void
 }> = (props) => {
   const dialog = useDialog()
   const globalSDK = useGlobalSDK()
   const models = useModels()
   const platform = usePlatform()
-  const [kind, setKind] = createSignal<(typeof KINDS)[number]["value"]>(props.preset ? "daily" : "weekly")
-  const [name, setName] = createSignal(props.preset?.name ?? "")
-  const [prompt, setPrompt] = createSignal(props.preset?.prompt ?? "")
-  const [model, setModel] = createSignal("")
-  const [time, setTime] = createSignal(props.preset ? "09:30" : "09:00")
-  const [days, setDays] = createSignal<number[]>([1, 2, 3, 4, 5])
-  const [day, setDay] = createSignal(15)
-  const [runAt, setRunAt] = createSignal("")
-  const [seconds, setSeconds] = createSignal(3600)
-  const [expr, setExpr] = createSignal("*/30 * * * *")
+  const editing = createMemo(() => !!props.task)
+  // 弹窗生命周期内 task 不变,预填值一次性读取
+  const schedule = props.task?.schedule
+  // SDK 数字类型带 JSON 有损编码的 "NaN"|"Infinity" 字面量,统一 Number() 收敛
+  const timeSpec = schedule?.kind === "daily" || schedule?.kind === "weekly" || schedule?.kind === "monthly" ? schedule.time : undefined
+  const daysSpec = schedule?.kind === "weekly" ? schedule.days.map(Number) : undefined
+  const daySpec = schedule?.kind === "monthly" ? Number(schedule.day) : undefined
+  const runAtSpec = schedule?.kind === "once" ? Number(schedule.run_at) : undefined
+  const secondsSpec = schedule?.kind === "interval" ? Number(schedule.seconds) : undefined
+  const exprSpec = schedule?.kind === "cron" ? schedule.expr : undefined
+  const [kind, setKind] = createSignal<(typeof KINDS)[number]["value"]>(
+    (schedule?.kind ?? (props.preset ? "daily" : "weekly")) as (typeof KINDS)[number]["value"],
+  )
+  const [name, setName] = createSignal(props.task?.name ?? props.preset?.name ?? "")
+  const [prompt, setPrompt] = createSignal(props.task?.prompt ?? props.preset?.prompt ?? "")
+  const [model, setModel] = createSignal(
+    props.task?.model ? `${props.task.model.providerID}/${props.task.model.modelID}` : "",
+  )
+  const [time, setTime] = createSignal(timeSpec ?? (props.preset ? "09:30" : "09:00"))
+  const [days, setDays] = createSignal<number[]>(daysSpec ?? [1, 2, 3, 4, 5])
+  const [day, setDay] = createSignal(daySpec ?? 15)
+  const [runAt, setRunAt] = createSignal(runAtSpec !== undefined ? toDatetimeLocal(runAtSpec) : "")
+  const [seconds, setSeconds] = createSignal(secondsSpec ?? 3600)
+  const [expr, setExpr] = createSignal(exprSpec ?? "*/30 * * * *")
   const [submitting, setSubmitting] = createSignal(false)
   const [error, setError] = createSignal("")
 
-  // 可见模型列表(与默认模型选择弹窗同源);空值 = 使用默认模型
+  // 可见模型列表(与默认模型选择弹窗同源);空值 = 使用默认模型(编辑模式下提交
+  // model:null 清除任务的模型覆盖,新建模式则不发送该字段)
   const visibleModels = createMemo(() =>
     models.list().filter((m) => models.visible({ modelID: m.id, providerID: m.provider.id })),
   )
@@ -80,12 +99,11 @@ export const ScheduleCreateDialog: Component<{
     setSubmitting(true)
     setError("")
     const [providerID, modelID] = model() ? model().split("/") : [undefined, undefined]
+    // 两模式共用的字段;model/agent 各自按模式补充(编辑模式 model:null = 清除覆盖)
     const payload = {
       name: name().trim() || undefined,
       prompt: prompt().trim(),
       schedule_kind: kind(),
-      agent: props.agent ?? INSIGHT_AGENT,
-      ...(providerID && modelID ? { model: { providerID, modelID } } : {}),
       ...(kind() === "daily" || kind() === "weekly" || kind() === "monthly" ? { time: time() } : {}),
       ...(kind() === "weekly" ? { days: days() } : {}),
       ...(kind() === "monthly" ? { day: day() } : {}),
@@ -94,20 +112,40 @@ export const ScheduleCreateDialog: Component<{
       ...(kind() === "cron" ? { expr: expr().trim() } : {}),
     }
     const client = globalSDK.createClient({ directory: props.directory })
-    const result = await client.schedule.create({ scheduleCreatePayload: payload }).catch(() => undefined)
+    const result = editing()
+      ? await client.schedule
+          .update({
+            id: props.task!.id,
+            // SDK 生成类型不含 null(hey-api 剥离 nullable),null 在服务端语义是
+            // 清除模型覆盖,运行时按原样序列化
+            scheduleUpdatePayload: {
+              ...payload,
+              model: (providerID && modelID ? { providerID, modelID } : null) as never,
+            },
+          })
+          .catch(() => undefined)
+      : await client.schedule
+          .create({
+            scheduleCreatePayload: {
+              ...payload,
+              agent: props.agent ?? INSIGHT_AGENT,
+              ...(providerID && modelID ? { model: { providerID, modelID } } : {}),
+            },
+          })
+          .catch(() => undefined)
     setSubmitting(false)
     const err = (result as { error?: { message?: string } } | undefined)?.error
     if (err || !result?.data) {
-      setError(err?.message ?? "创建失败,请检查填写内容")
+      setError(err?.message ?? (editing() ? "保存失败,请检查填写内容" : "创建失败,请检查填写内容"))
       return
     }
-    showToast({ title: "定时任务已创建" })
-    props.onCreated()
+    showToast({ title: editing() ? "定时任务已保存" : "定时任务已创建" })
+    props.onSaved()
     dialog.close()
   }
 
   return (
-    <Dialog fit title="新建定时任务" class="schedule-create-dialog">
+    <Dialog fit title={editing() ? "编辑定时任务" : "新建定时任务"} class="schedule-create-dialog">
       <div class="w-full flex flex-col gap-4 px-6 pb-6">
         <div class={rowClass}>
           <FieldLabel text="任务名称" />
@@ -182,6 +220,13 @@ export const ScheduleCreateDialog: Component<{
                 )}
               </For>
             </div>
+          </Show>
+          <Show when={editing()}>
+            <span class="text-xs" style={labelStyle}>
+              {props.task!.status === "enabled"
+                ? `下次执行 ${new Date(props.task!.next_run_at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })}`
+                : "任务已暂停，保存后可在定时任务列表中启用"}
+            </span>
           </Show>
         </div>
 
@@ -336,7 +381,7 @@ export const ScheduleCreateDialog: Component<{
             disabled={!prompt().trim() || submitting()}
             onClick={() => void submit()}
           >
-            {submitting() ? "创建中…" : "保存"}
+            {submitting() ? (editing() ? "保存中…" : "创建中…") : "保存"}
           </button>
         </div>
       </div>
@@ -349,3 +394,10 @@ const TIME_OPTIONS = Array.from({ length: 48 }, (_, index) => {
   const value = `${hour}:${index % 2 === 0 ? "00" : "30"}`
   return { value, label: value }
 })
+
+// epoch ms → datetime-local 输入框的本地时区值(YYYY-MM-DDTHH:MM)
+function toDatetimeLocal(ms: number) {
+  const d = new Date(ms)
+  const pad = (n: number) => String(n).padStart(2, "0")
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
