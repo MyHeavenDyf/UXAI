@@ -68,9 +68,13 @@
 
 **未完成**：Pending Receipt 状态 UI；阶段 E 的 10+ step / kill 恢复 / 取消中止验收。
 
-## 5. 阶段 E：验收（未开始）
+## 5. 阶段 E：验收（进行中，2026-12-15）
 
 10+ Step 任务、DAG 顺序、多 Agent/Subagent、Host kill 恢复、客户端重启、副作用人工确认、验证失败修复、取消中止、双 Workspace 并行、文件传输任务中心无回归。
+
+**已完成（D-107）**：`task-plan` 阶段 E 自动化：12 步 DAG（依赖顺序 + 并发上限 3）跑到 `accepted`；运行中 side-effect 步骤中断 → `resume` 只 requeue 非副作用、副作用进 `resumeBlocked`，`forceStep` 后才能重新 claim；取消后迟到的 `complete` 被拒（`not running`），已取消步骤不可再 claim。新增 2 例（task-plan 24 pass）。
+
+**未完成**：真实 DSH Host kill（进程级）恢复、客户端重启恢复、双 Workspace 并行、文件传输中心无回归、取消中止真实 DSH 轮的端到端演练。
 
 ## 6. 风险
 

@@ -1460,6 +1460,15 @@
 - 验证：`agent-task.test.ts` 10 pass（列表/动作 URL/SSE 解析/派生状态），`task-plan-card.test.tsx` 2 pass（DOM 渲染与签收表单），app 相关套件 293 pass / 0 fail；新增打包 UI 探针（拦截 Task API）17/17 PASS。
 - 残余：Pending Receipt 状态 UI；阶段 E（10+ step、kill 恢复、取消中止）验收。
 
+### D-107 阶段 E（部分）：12 步 DAG、恢复与取消竞态
+
+- 结论：新增 `task-plan` 验收测试：
+  - 12 步 DAG（prepare→api/ui→unit/e2e/lint→package→sign→upload→deploy→smoke→announce），并发上限 3，依赖顺序全部满足，最终 `accepted`、12/12 成功。
+  - 运行中 side-effect 步骤（deploy）中断：`resume` 不 requeue 副作用步骤，标记 `resumeBlocked`；未 force 时 `claim` 返回 `resume-blocked`，`forceStep` 后可重新 claim。
+  - 运行中取消：步骤变 `cancelled`，迟到 `complete` 抛 `not running`，依赖它的步骤无法 claim。
+- 验证：task-plan 24 pass / 128 expect。
+- 残余：真实 Host kill/客户端重启/双 Workspace 并行/文件传输无回归/真实 DSH 取消中止未演练。
+
 ---
 
 ## 待决策

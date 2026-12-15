@@ -427,3 +427,119 @@ describe("agent task API support", () => {
     }
   })
 })
+
+describe("phase E acceptance", () => {
+  beforeEach(async () => {
+    await resetDatabase()
+  })
+
+  afterEach(async () => {
+    await resetDatabase()
+  })
+
+  test("drives a 12-step DAG to acceptance with bounded concurrency", async () => {
+    const ids = [
+      "prepare",
+      "api",
+      "ui",
+      "unit",
+      "e2e",
+      "lint",
+      "package",
+      "sign",
+      "upload",
+      "deploy",
+      "smoke",
+      "announce",
+    ]
+    const dependencies: Record<string, string[]> = {
+      prepare: [],
+      api: ["prepare"],
+      ui: ["prepare"],
+      unit: ["api", "ui"],
+      e2e: ["unit"],
+      lint: ["api", "ui"],
+      package: ["e2e", "lint"],
+      sign: ["package"],
+      upload: ["sign"],
+      deploy: ["upload"],
+      smoke: ["deploy"],
+      announce: ["smoke"],
+    }
+    const plan = TaskPlan.create({
+      title: "release train",
+      steps: ids.map((id) => ({
+        id,
+        title: id,
+        dependsOn: dependencies[id],
+        ...(["upload", "deploy", "announce"].includes(id) ? { sideEffect: true } : {}),
+      })),
+    })
+
+    const order: string[] = []
+    let inFlight = 0
+    let peak = 0
+    const status = await TaskPlan.run(
+      plan.planId,
+      async (step) => {
+        inFlight += 1
+        peak = Math.max(peak, inFlight)
+        order.push(step.stepId)
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        inFlight -= 1
+        return { result: { step: step.stepId }, verification: { passed: true, detail: `${step.stepId} ok` } }
+      },
+      { concurrency: 3 },
+    )
+
+    expect(status.acceptance).toBe("accepted")
+    expect(status.counts.succeeded).toBe(12)
+    expect(status.steps).toHaveLength(12)
+    expect(peak).toBeLessThanOrEqual(3)
+    for (const id of ids) {
+      const index = order.indexOf(id)
+      expect(index).toBeGreaterThanOrEqual(0)
+      for (const dependency of dependencies[id]!) expect(order.indexOf(dependency)).toBeLessThan(index)
+    }
+  }, 120_000)
+
+  test("recovers interruptible steps, blocks side effects until forced, and refuses late completions after cancel", () => {
+    const plan = TaskPlan.create({
+      title: "recoverable",
+      steps: [
+        { id: "build", title: "build" },
+        { id: "deploy", title: "deploy", dependsOn: ["build"], sideEffect: true },
+        { id: "notify", title: "notify", dependsOn: ["deploy"] },
+      ],
+    })
+
+    expect(TaskPlan.claim(plan.planId, "build").ok).toBe(true)
+    TaskPlan.complete(plan.planId, "build", {
+      verification: { passed: true, detail: "built" },
+      fence: 1,
+    })
+    const deploy = TaskPlan.claim(plan.planId, "deploy")
+    expect(deploy.ok).toBe(true)
+
+    // The process died while deploying: requeue, but never re-run a side effect silently.
+    const resumed = TaskPlan.resume(plan.planId)
+    expect(resumed.requeued).toEqual([])
+    expect(resumed.blocked).toEqual(["deploy"])
+    expect(TaskPlan.claim(plan.planId, "deploy")).toEqual({ ok: false, reason: "resume-blocked" })
+    expect(TaskPlan.forceStep(plan.planId, "deploy").steps.find((step) => step.stepId === "deploy")?.resumeBlocked).toBe(false)
+    const retried = TaskPlan.claim(plan.planId, "deploy")
+    expect(retried.ok).toBe(true)
+
+    // Cancel while a step is running: a late tool result must not revive it.
+    const cancelled = TaskPlan.cancel(plan.planId)
+    expect(cancelled.acceptance).toBe("partial")
+    expect(cancelled.steps.find((step) => step.stepId === "deploy")?.status).toBe("cancelled")
+    expect(() =>
+      TaskPlan.complete(plan.planId, "deploy", {
+        verification: { passed: true, detail: "late" },
+        fence: retried.ok ? retried.fence : -1,
+      }),
+    ).toThrow("not running")
+    expect(TaskPlan.claim(plan.planId, "notify")).toMatchObject({ ok: false })
+  })
+})

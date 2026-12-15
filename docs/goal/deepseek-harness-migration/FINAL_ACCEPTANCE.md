@@ -33,7 +33,7 @@
 
 1. **D-099 可信 evidenceId 未实现**：高风险步骤的验证证据仍可由模型/调用方自报；当前只能依赖人工签收与 `force` 确认。若发布声明“自动部署/删除/外部提交可无人值守”，必须先实现受信任执行器证据链。
 2. **真实用户 DB 迁移演练未执行**：用户暂未提供真实 DB 副本；现有迁移验证仅覆盖合成/夹具数据。正式迁移前需一份真实 DB（只读）演练迁移、回滚与计数对账。
-3. **R-65 长程任务 UI 已可用，阶段 E 未验收**：阶段 B（Task API/SSE）与阶段 C–D（Titlebar Task Center + 文件传输双 Tab、Session Task Plan Card、继续/取消/确认/签收）已完成（D-105/D-106）；Pending Receipt 状态 UI 与阶段 E（10+ step、kill 恢复、取消中止）未完成，尚不能宣称长程任务达到生产验收。
+3. **R-65 长程任务 UI 已可用，阶段 E 未验收**：阶段 B（Task API/SSE）与阶段 C–D（Titlebar Task Center + 文件传输双 Tab、Session Task Plan Card、继续/取消/确认/签收）已完成（D-105/D-106）；Pending Receipt 状态 UI 与阶段 E 剩余（真实 Host kill/客户端重启/双 Workspace/文件传输无回归/真实 DSH 取消中止）未完成；12 步 DAG、副作用恢复与取消竞态已自动化（D-107），尚不能宣称长程任务达到生产验收。
 4. **R-56 保持中风险**：长会话恢复内存随累计历史增长，需 compaction/轮转或真实负载复测。
 5. R-58（DMG 标准命令在本机失败，当前用 `hdiutil`）、R-53（顶层 preset 已签收）按原记录。
 
