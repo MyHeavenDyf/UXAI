@@ -1230,6 +1230,10 @@ export type Config = {
   }
   artifact?: {
     recursive_exclude?: Array<string>
+    /**
+     * Maximum number of files returned by the recursive artifact file index (project scope, e.g. '@' file search). Defaults to 5000. Lower it to reduce payload and rendering cost on huge repositories; exceeding the limit returns truncated=true.
+     */
+    recursive_limit?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
   }
   snapshot?: boolean
   plugin?: Array<
