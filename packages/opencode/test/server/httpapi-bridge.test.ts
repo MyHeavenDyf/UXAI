@@ -1,4 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import path from "node:path"
+import { BoardDocument } from "@opencode-ai/core/studio-board"
+import { Database } from "../../src/storage/db"
+import { MessageID, PartID, SessionID } from "../../src/session/schema"
+import { StudioGenerationTable } from "../../src/studio/studio-generation.sql"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { Instance } from "../../src/project/instance"
 import { ControlPaths } from "../../src/server/routes/instance/httpapi/groups/control"
@@ -12,7 +17,7 @@ import { ConfigProvider, Layer } from "effect"
 import { HttpRouter } from "effect/unstable/http"
 import { OpenApi } from "effect/unstable/httpapi"
 import { resetDatabase } from "../fixture/db"
-import { disposeAllInstances, tmpdir } from "../fixture/fixture"
+import { disposeAllInstances, provideTestInstance, tmpdir } from "../fixture/fixture"
 
 void Log.init({ print: false })
 
@@ -204,6 +209,23 @@ function fileUrl(input?: { directory?: string; token?: string }) {
   return url
 }
 
+async function seedImportGeneration(directory: string, sessionID: string) {
+  const generationID = crypto.randomUUID()
+  const asset = { id: "ref", name: "ref.png", url: path.join(directory, ".octo", sessionID, "uploads", "ref.png"), role: "reference" as const }
+  await provideTestInstance({ directory, fn: async () => {
+    await Bun.write(asset.url, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWZkAAAAASUVORK5CYII=", "base64"))
+    Database.use((db) => db.insert(StudioGenerationTable).values({
+      id: generationID, session_id: SessionID.make(sessionID), directory,
+      assistant_message_id: MessageID.ascending(), tool_part_id: PartID.ascending(),
+      provider: "internel", capability: "image.generate", status: "succeeded",
+      request: { input: { prompt: "导入草稿", styleModel: "seedream-5-pro", aspectRatio: "3:4" } },
+      result: { images: [{ id: "image", url: "https://example.test/image.png" }] },
+      next_poll_at: Number.MAX_SAFE_INTEGER, time_created: Date.now(), time_updated: Date.now(),
+    }).run())
+  } })
+  return { generationID, asset }
+}
+
 afterEach(async () => {
   Flag.OPENCODE_EXPERIMENTAL_HTTPAPI = original.OPENCODE_EXPERIMENTAL_HTTPAPI
   Flag.OPENCODE_SERVER_PASSWORD = original.OPENCODE_SERVER_PASSWORD
@@ -242,7 +264,7 @@ describe("HttpApi server", () => {
         method: "POST", headers, body: JSON.stringify({ sessionIDs: [session.id] }),
       })
       expect(covers.status).toBe(200)
-      expect(await covers.json()).toEqual({ [session.id]: { manual: false } })
+      expect(await covers.json()).toEqual({ [session.id]: { manual: false, revision: 1, updatedAt: expect.any(Number) } })
       const oversized = await client.request("http://localhost/studio/boards/covers", {
         method: "POST", headers, body: JSON.stringify({ sessionIDs: Array.from({ length: 51 }, () => session.id) }),
       })
@@ -258,12 +280,32 @@ describe("HttpApi server", () => {
       expect(((await filtered.json()) as { studio_mode: string }[]).every((item) => item.studio_mode === "board")).toBe(
         true,
       )
+      const source = await seedImportGeneration(tmp.path, session.id)
+      const body = { revision: 1, submissionID: crypto.randomUUID(), cardID: "import-card",
+        generationID: source.generationID, mediaID: "image", position: { x: 20, y: 40 }, assets: [source.asset] }
+      const rejected = await client.request(`${url}/imports`, { method: "POST", headers,
+        body: JSON.stringify({ ...body, assets: [{ ...source.asset, url: "outside.png" }] }) })
+      expect(rejected.status).toBe(400)
+      const unchanged = await client.request(url, { headers })
+      expect(BoardDocument.parse((await unchanged.json() as { document: unknown }).document).cards).toEqual([])
+      const imported = await client.request(`${url}/imports`, { method: "POST", headers, body: JSON.stringify(body) })
+      expect(imported.status).toBe(200)
+      const result = await imported.json() as { revision: number; generationID: string; document: unknown }
+      expect(result.revision).toBe(2)
+      const card = BoardDocument.parse(result.document).cards[0]
+      expect(card.position).toEqual(body.position)
+      expect(card.draft).toMatchObject({ prompt: "导入草稿", settings: { aspectRatio: "3:4" }, assets: [source.asset] })
+      expect(card.cover).toEqual({ generationID: result.generationID, mediaID: "image" })
+      expect(card.taskLinks[0].snapshot.references).toHaveLength(1)
+      const replay = await client.request(`${url}/imports`, { method: "POST", headers, body: JSON.stringify(body) })
+      expect(replay.status).toBe(200)
+      expect(await replay.json()).toMatchObject({ revision: 2, generationID: result.generationID })
     }
   })
   test("Studio board OpenAPI paths and parameters match both stacks", async () => {
     const hono = await Server.openapiHono()
     const effect = effectOpenApi()
-    const routes = ["GET /studio/sessions/{sessionID}/board", "PUT /studio/sessions/{sessionID}/board", "POST /studio/boards/covers"]
+    const routes = ["GET /studio/sessions/{sessionID}/board", "PUT /studio/sessions/{sessionID}/board", "POST /studio/boards/covers", "POST /studio/sessions/{sessionID}/board/imports"]
     for (const route of routes) {
       expect(openApiRouteKeys(hono)).toContain(route)
       expect(openApiRouteKeys(effect)).toContain(route)

@@ -32,6 +32,11 @@ export const BoardReference = z.object({
   image: z.string().min(1),
   role: z.enum(["reference", "firstFrame", "lastFrame"]).default("reference"),
 })
+export const BoardMention = BoardReference.pick({ sourceID: true, generationID: true, mediaID: true }).extend({
+  start: z.number().int().nonnegative(),
+  end: z.number().int().positive(),
+})
+export type BoardMention = z.infer<typeof BoardMention>
 export const BoardUpscale = z.object({
   capability: z.literal("image.upscale"),
   mode: z.enum(["restoration_8k", "restoration", "super_resolution"]),
@@ -112,10 +117,21 @@ export const BoardUploadedImage = z.object({
 })
 export const BoardDraft = z.object({
   prompt: z.string().max(20000),
+  mentions: z.array(BoardMention).optional(),
   settings: BoardSettings,
   assets: z.array(BoardAsset).max(10).default([]),
   // Only explicit references are submitted; the card's own media is never auto-referenced.
   references: z.array(BoardReference).max(10).optional(),
+})
+// Position is optional for older clients importing into an already saved blank card.
+export const BoardImport = z.object({
+  revision: z.number().int().nonnegative(),
+  cardID: z.string().min(1),
+  submissionID: z.string().min(1),
+  generationID: z.string().min(1),
+  mediaID: z.string().min(1),
+  position: point.optional(),
+  assets: z.array(BoardAsset).max(10).default([]),
 })
 export function boardImageUploadError(files: readonly { type: string; size: number }[], cardCount: number) {
   if (files.length > BOARD_UPLOAD_LIMIT) return "一次最多上传 10 张图片"
@@ -138,6 +154,8 @@ export const BoardCard = z.object({
   uploadedImage: BoardUploadedImage.optional(),
   mediaSource: BoardReference.optional(),
   initialMedia: BoardReference.optional(),
+  // Read/write compatibility: never discard unsent drafts from the old material composer.
+  continuation: BoardDraft.optional(),
   operation: BoardImageOperation.optional(),
   regeneration: z
     .object({
@@ -186,6 +204,7 @@ export const BoardDocument = z.object({
 })
 export type BoardDocument = z.infer<typeof BoardDocument>
 export type BoardCard = z.infer<typeof BoardCard>
+export type BoardDraft = z.infer<typeof BoardDraft>
 export type BoardEdge = z.infer<typeof BoardEdge>
 export type BoardReference = z.infer<typeof BoardReference>
 export type BoardSnapshot = z.infer<typeof BoardSnapshot>
@@ -213,6 +232,7 @@ export function recoverBoardDraft(remote: BoardDocument, local: BoardDocument): 
         ? {
             ...card,
             draft: draft.draft,
+            continuation: draft.continuation ?? card.continuation,
             position: draft.position,
             title: draft.title,
             cover: draft.cover ?? card.cover,

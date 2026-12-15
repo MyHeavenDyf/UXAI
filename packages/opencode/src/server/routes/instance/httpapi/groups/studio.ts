@@ -391,6 +391,13 @@ export const StudioApi = HttpApi.make("studio")
             submissionID: Schema.String,
             generationID: Schema.String,
             mediaID: Schema.String,
+            position: Schema.optional(Schema.Struct({ x: Schema.Finite, y: Schema.Finite })),
+            assets: Schema.optional(Schema.Array(Schema.Struct({
+              id: Schema.String,
+              name: Schema.String,
+              url: Schema.String,
+              role: Schema.Literals(["reference", "firstFrame", "lastFrame"]),
+            }))),
           }),
           success: Schema.Unknown,
           error: [ApiStudioGenerationError, ...boardErrors],

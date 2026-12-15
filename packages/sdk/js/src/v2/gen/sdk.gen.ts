@@ -6558,6 +6558,16 @@ export class Board extends HeyApiClient {
       submissionID?: string
       generationID?: string
       mediaID?: string
+      position?: {
+        x: number
+        y: number
+      }
+      assets?: Array<{
+        id: string
+        name: string
+        url: string
+        role: "reference" | "firstFrame" | "lastFrame"
+      }>
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -6574,6 +6584,8 @@ export class Board extends HeyApiClient {
             { in: "body", key: "submissionID" },
             { in: "body", key: "generationID" },
             { in: "body", key: "mediaID" },
+            { in: "body", key: "position" },
+            { in: "body", key: "assets" },
           ],
         },
       ],

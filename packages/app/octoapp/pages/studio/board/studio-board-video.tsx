@@ -64,7 +64,7 @@ export function StudioBoardVideo(props: {
   let uploadInput: HTMLInputElement | undefined
   let uploadRole: BoardReference["role"] = "firstFrame"
   let disposed = false
-  const buttons = new Map<string, HTMLDivElement>()
+  const buttons = new Map<string, HTMLElement>()
   function positionDropdown() {
     const button = buttons.get(state.menuTab)
     if (!composer || !dropdown || !button) return
@@ -227,7 +227,6 @@ export function StudioBoardVideo(props: {
         if (blocked()) return
         setState("card", "draft", "settings", key, value)
       }}
-      onMention={() => {}}
       onGenerate={() => {
         setState("menuTab", "")
         queueMicrotask(() => {
