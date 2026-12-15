@@ -9,7 +9,7 @@ import { Context, Deferred, Duration, Effect, Exit, Layer, Scope } from "effect"
 import { type InstanceContext } from "./instance-context"
 import { InstanceBootstrap } from "./bootstrap-service"
 import * as Project from "./project"
-import { elapsedMs, PerfPrefix, perfInfo, perfWarn } from "@/util/perf"
+import { elapsedMs, PerfPrefix, perfDebug, perfInfo, perfWarn } from "@/util/perf"
 
 const log = Log.create({ service: "instance-store" })
 
@@ -157,9 +157,10 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
           const existing = cache.get(directory)
           if (existing) {
             log.debug("load:cache-hit", { directory })
-            perfInfo(PerfPrefix.coldStart, "instance.cache_hit", { directory, instanceId: existing.instanceId })
+            // 每请求都会走 cache hit:降为 debug,避免重新引入每请求 INFO 噪音。
+            perfDebug(PerfPrefix.coldStart, "instance.cache_hit", { directory, instanceId: existing.instanceId })
             const ctx = yield* restore(Deferred.await(existing.deferred))
-            perfInfo(PerfPrefix.coldStart, "instance.ready", {
+            perfDebug(PerfPrefix.coldStart, "instance.ready", {
               directory,
               instanceId: existing.instanceId,
               cache: "hit",

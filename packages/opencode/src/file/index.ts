@@ -424,6 +424,8 @@ export const layer = Layer.effect(
       }
       yield* current
       // 下一轮 ensure 重新扫描:替换为新的惰性 effect(保持原有语义)。
+      // 注:同一目录的并发首次 ensure 可能各自创建一次 cached effect,多扫一遍;
+      // 结果正确(各自读自己的 ctx),仅多做一次 ripgrep,故不额外加锁。
       scans.set(directory, yield* primeScan)
     })
 

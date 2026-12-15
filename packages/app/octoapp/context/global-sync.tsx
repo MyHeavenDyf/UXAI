@@ -244,6 +244,8 @@ function createGlobalSync() {
       // 活跃目录不排队——首条消息不能排在后台补拉之后;并发由「同一时刻只有一个
       // 活跃目录」约束。其它目录(侧边栏会话行、权限/通知等被动触发)全部入队。
       if (isActive(directory)) {
+        // 清掉排队项,避免直连一次、队列轮到时又执行一次。
+        queue.clear(directory)
         void bootstrapInstance(directory)
         return
       }
@@ -400,7 +402,6 @@ function createGlobalSync() {
           }
         },
       })
-      if (control?.cancelled()) return
     })
 
     booting.set(key, promise)

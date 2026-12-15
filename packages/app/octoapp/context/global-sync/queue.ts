@@ -73,18 +73,26 @@ export function createRefreshQueue(input: QueueInput) {
     const id = key(directory)
     if (!id) return
     const existing = queued.get(id)
-    // 重新 push 必须先 delete 再 set,否则 Map 位置不变、无法提升优先级。
-    queued.delete(id)
     // 保留此前已设置的标记(例如 SSE 重连的 trustStatusSnapshot),避免被后续
     // 的普通 push 覆盖掉语义。
     const merged = { ...existing?.opts, ...opts }
-    queued.set(id, {
+    const nextPriority: RefreshPriority =
+      priority === "high" || existing?.priority === "high" ? "high" : "normal"
+    const entry: Entry = {
       directory,
       opts: Object.keys(merged).length > 0 ? merged : undefined,
-      priority: priority === "high" || existing?.priority === "high" ? "high" : "normal",
-      queuedAt: Date.now(),
-    })
-    log("queue.push", { directory, priority, queued: queued.size })
+      priority: nextPriority,
+      queuedAt: existing?.queuedAt ?? Date.now(),
+    }
+    if (existing && existing.priority === nextPriority) {
+      // 优先级未提升:原地更新,保持队列位置,避免频繁事件的目录被反复移到队尾而饿死。
+      queued.set(id, entry)
+    } else {
+      // 优先级提升:必须先 delete 再 set,否则 Map 位置不变、无法进入 high 组。
+      queued.delete(id)
+      queued.set(id, entry)
+    }
+    log("queue.push", { directory, priority: nextPriority, queued: queued.size })
     if (input.paused()) return
     schedule()
   }
@@ -133,7 +141,9 @@ export function createRefreshQueue(input: QueueInput) {
       }
     } finally {
       running = false
-      if (disposed) return
+      // paused 时必须短路:否则 drain 在 paused 检查处 return、finally 又立刻
+      // schedule(),形成 setTimeout(0) 忙循环。paused 期间滞留的任务由 resume() 唤醒。
+      if (disposed || input.paused()) return
       if (root || queued.size) schedule()
     }
   }

@@ -1,4 +1,4 @@
-import { batch, createEffect, createMemo, onCleanup } from "solid-js"
+import { batch, createEffect, createMemo, onCleanup, untrack } from "solid-js"
 import { createStore, produce, reconcile } from "solid-js/store"
 import { Binary } from "@opencode-ai/core/util/binary"
 import { retry } from "@opencode-ai/core/util/retry"
@@ -204,8 +204,11 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
     type Child = ReturnType<(typeof globalSync)["child"]>
     type Setter = Child[1]
 
+    // 首次渲染期 child() 会同步触发 onBootstrap,必须先同步上报活跃目录,
+    // 否则首条消息所在目录会被当成普通目录入队、排在后台补拉之后。
+    untrack(() => globalSync.setActiveDirectory(sdk.directory))
     const current = createMemo(() => globalSync.child(sdk.directory))
-    // 上报当前活跃目录:其 bootstrap 不排队,且 SSE 补拉时优先于后台目录。
+    // 后续路由切换由 effect 跟进。
     createEffect(() => {
       globalSync.setActiveDirectory(sdk.directory)
     })

@@ -98,8 +98,9 @@ export const layer = Layer.effect(
         return Effect.runPromise(Scope.close(backgroundScope, Exit.void)).catch(() => undefined)
       }
       // 同步注册 disposer,先于任何后台任务启动,消除 dispose 竞态。
+      // 不再往 InstanceStore 的进程级 scope 挂 finalizer:它随实例加载次数无界累积,
+      // 而进程退出路径已由 InstanceStore 自身的 disposeAll finalizer 覆盖。
       off = registerDisposer((directory) => (directory === ctx.directory ? closeBackground() : Promise.resolve()))
-      yield* Effect.addFinalizer(() => Effect.promise(closeBackground))
 
       const background = (phase: string, effect: Effect.Effect<unknown, never, Scope.Scope>) => {
         const phaseStartedAt = performance.now()

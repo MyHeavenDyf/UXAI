@@ -213,3 +213,60 @@ describe("createRefreshQueue", () => {
     expect(calls.find((call) => call.directory === "/a")?.opts).toEqual({ trustStatusSnapshot: true })
     queue.dispose()
   })
+
+  test("paused 且队列非空时不会忙循环调度", async () => {
+    const original = globalThis.setTimeout
+    let scheduled = 0
+    globalThis.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+      scheduled++
+      return original(handler as () => void, timeout, ...args)
+    }) as unknown as typeof globalThis.setTimeout
+
+    try {
+      let paused = false
+      const calls: string[] = []
+      const queue = createRefreshQueue({
+        paused: () => paused,
+        key: directoryKey,
+        bootstrap: async () => {},
+        bootstrapInstance: (directory) => {
+          calls.push(directory)
+          // 第一批执行完就进入 paused:此时队列里还剩一个目录。
+          paused = true
+        },
+      })
+
+      queue.push("/a")
+      queue.push("/b")
+      queue.push("/c")
+      await new Promise((resolve) => original(resolve, 200))
+
+      expect(calls).toEqual(["/a", "/b"])
+      // 修复前:finally 无 paused 短路 → drain/schedule 自旋,200ms 内数百次 setTimeout。
+      expect(scheduled).toBeLessThan(20)
+      queue.dispose()
+    } finally {
+      globalThis.setTimeout = original
+    }
+  })
+
+  test("优先级未提升的重复 push 保持队列位置", async () => {
+    const calls: string[] = []
+    const queue = createRefreshQueue({
+      paused: () => false,
+      key: directoryKey,
+      bootstrap: async () => {},
+      bootstrapInstance: (directory) => {
+        calls.push(directory)
+      },
+    })
+
+    queue.push("/a")
+    queue.push("/b")
+    queue.push("/a")
+
+    await tick()
+
+    expect(calls).toEqual(["/a", "/b"])
+    queue.dispose()
+  })

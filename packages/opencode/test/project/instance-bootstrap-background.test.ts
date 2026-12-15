@@ -127,10 +127,11 @@ describe("InstanceBootstrap critical/background 拆分", () => {
       const dir = yield* tmpdirScoped()
       const store = yield* InstanceStore.Service
       const started = Promise.withResolvers<void>()
+      let interrupted = 0
       // 永不完成:只有 scope 关闭(实例销毁)才能让后台 fiber 结束。
       watcherInit = Effect.gen(function* () {
         started.resolve()
-        yield* Effect.never
+        yield* Effect.never.pipe(Effect.onInterrupt(() => Effect.sync(() => interrupted++)))
       })
 
       const ctx = yield* store.load({ directory: dir })
@@ -139,7 +140,10 @@ describe("InstanceBootstrap critical/background 拆分", () => {
 
       yield* store.dispose(ctx, "test").pipe(Effect.timeout("5 seconds"))
 
-      expect(disposerCount()).toBe(baseline - 1)
+      // 后台 fiber 确实被中断(不只是 disposer 数量回落)。
+      expect(interrupted).toBe(1)
+      // 本实例注册的后台 disposer 已注销,不随实例加载累积。
+      expect(disposerCount()).toBeLessThan(baseline)
     }),
   )
 
@@ -172,5 +176,8 @@ describe("InstanceBootstrap critical/background 拆分", () => {
 
       expect(existsSync(marker)).toBe(true)
     }),
+    // 该用例是唯一加载外部插件的用例:会经过 config.waitForDependencies()
+    // (兜底 30s)与 PluginLoader.loadExternal,耗时受环境影响,必须显式放宽超时。
+    60_000,
   )
 })
