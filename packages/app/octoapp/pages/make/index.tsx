@@ -89,6 +89,7 @@ import { importFileToWorktree } from "../insight/utils/worktree-import"
 import { isBlockedLocalFile, isPreviewableMedia } from "../insight/utils/output-type"
 import { encodeFilePath } from "@/context/file/path"
 import { InsightTurn, type OutputCard, type OutputCardType, type DeltaLogEntry, type UserAttachment } from "./components/insight-turn"
+import { SessionTaskPlan } from "@/components/agent-task-center/session-task-plan"
 import { TurnAnchorNav } from "./components/turn-anchor-nav"
 import { type ToolCallInfo, toolFamily } from "./components/tool-call-card"
 import { MakeQuestionDock } from "./components/make-question-dock"
@@ -7023,6 +7024,7 @@ onPreview={(url) => {
                   }}
                   class="make-chat-content pt-4 flex flex-col gap-4"
                 >
+                    <SessionTaskPlan sessionID={params.id} />
                     <Show when={resultViewMode() === "plan" && activePlanSessionId()}>
                       <div
                         class="flex items-center justify-between mx-3"

@@ -1,0 +1,214 @@
+import type { AgentTaskClient } from "@/utils/agent-task-client"
+
+/**
+ * Product Task API client + derived state for the Agent Task Center.
+ *
+ * The server owns the plan state machine; the UI only reads `/agent-tasks` and
+ * sends explicit operator actions (continue/cancel/confirm/sign-off). Nothing
+ * here may fabricate a claim/fence or complete a step: that stays with the DSH
+ * tool chain.
+ */
+export type AgentTaskStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled"
+export type AgentTaskAcceptance = "pending" | "accepted" | "rejected" | "partial" | "cancelled"
+
+export type AgentTaskVerification = {
+  passed: boolean
+  kind?: "command" | "test" | "manual" | "external"
+  command?: string
+  exitCode?: number
+  detail?: string
+  evidence?: string
+  approver?: string
+}
+
+export type AgentTaskStep = {
+  stepId: string
+  taskId: string
+  spec: {
+    id: string
+    title: string
+    agent?: string
+    dependsOn?: string[]
+    sideEffect?: boolean
+    maxAttempts?: number
+    verify?: boolean
+  }
+  status: AgentTaskStatus
+  blocked: boolean
+  attempts: number
+  maxAttempts: number
+  verificationRequired: boolean
+  lastError?: string
+  checkpoints: unknown[]
+  result?: Record<string, unknown>
+  verification?: AgentTaskVerification
+  resumeBlocked: boolean
+}
+
+export type AgentTaskMilestone = { name: string; data?: Record<string, unknown>; at: number }
+
+export type AgentTaskPlan = {
+  planId: string
+  title?: string
+  sessionID?: string
+  steps: AgentTaskStep[]
+  milestones: AgentTaskMilestone[]
+  counts: Record<AgentTaskStatus, number>
+  acceptance: AgentTaskAcceptance
+}
+
+export type AgentTaskEvent = {
+  planId: string
+  type: "created" | "updated" | "continue" | "cancelled" | "force" | "approved" | "ping" | "agent-task.connected"
+  sessionID?: string
+  at: number
+}
+
+export type AgentTaskList = { items: AgentTaskPlan[]; cursor?: number }
+
+const planPath = (planId: string) => `/agent-tasks/${encodeURIComponent(planId)}`
+
+export async function listAgentTasks(
+  client: AgentTaskClient,
+  query: { sessionID?: string; acceptance?: AgentTaskAcceptance; limit?: number; before?: number } = {},
+): Promise<AgentTaskList> {
+  const response = await client.get({
+    url: "/agent-tasks",
+    query: {
+      ...(query.sessionID === undefined ? {} : { sessionID: query.sessionID }),
+      ...(query.acceptance === undefined ? {} : { acceptance: query.acceptance }),
+      ...(query.limit === undefined ? {} : { limit: query.limit }),
+      ...(query.before === undefined ? {} : { before: query.before }),
+    },
+  })
+  return response.data as AgentTaskList
+}
+
+export async function getAgentTask(client: AgentTaskClient, planId: string): Promise<AgentTaskPlan> {
+  const response = await client.get({ url: planPath(planId) })
+  return response.data as AgentTaskPlan
+}
+
+type PlanMutation = { ok: boolean; plan: AgentTaskPlan }
+
+const planOf = (data: unknown) => (data as PlanMutation).plan
+
+export async function continueAgentTask(client: AgentTaskClient, planId: string, idempotencyKey?: string): Promise<AgentTaskPlan> {
+  const response = await client.post({
+    url: `${planPath(planId)}/continue`,
+    body: idempotencyKey === undefined ? {} : { idempotencyKey },
+  })
+  return planOf(response.data)
+}
+
+export async function cancelAgentTask(client: AgentTaskClient, planId: string): Promise<AgentTaskPlan> {
+  const response = await client.post({ url: `${planPath(planId)}/cancel`, body: {} })
+  return planOf(response.data)
+}
+
+export async function forceAgentTaskStep(client: AgentTaskClient, planId: string, stepId: string): Promise<AgentTaskPlan> {
+  const response = await client.post({
+    url: `${planPath(planId)}/steps/${encodeURIComponent(stepId)}/force`,
+    body: {},
+  })
+  return planOf(response.data)
+}
+
+export async function approveAgentTaskStep(
+  client: AgentTaskClient,
+  planId: string,
+  stepId: string,
+  input: { approver: string; detail?: string; evidence?: string; passed?: boolean },
+): Promise<AgentTaskPlan> {
+  const response = await client.post({
+    url: `${planPath(planId)}/steps/${encodeURIComponent(stepId)}/approve`,
+    body: {
+      passed: input.passed ?? true,
+      kind: "manual",
+      ...(input.detail === undefined ? {} : { detail: input.detail }),
+      ...(input.evidence === undefined ? {} : { evidence: input.evidence }),
+      approver: input.approver,
+    },
+  })
+  return planOf(response.data)
+}
+
+/**
+ * Stream one plan's status events. The generator reconnects with a short delay
+ * (the server sends a heartbeat); the returned function stops the stream.
+ */
+export function watchAgentTask(
+  client: AgentTaskClient,
+  planId: string,
+  onEvent: (event: AgentTaskEvent) => void,
+  onError?: (error: unknown) => void,
+): () => void {
+  const abort = new AbortController()
+  let active = true
+  void (async () => {
+    while (active && !abort.signal.aborted) {
+      try {
+        const events = await client.sse.get({
+          url: `${planPath(planId)}/events`,
+          signal: abort.signal,
+          onSseError: (error) => {
+            if (!abort.signal.aborted) onError?.(error)
+          },
+        })
+        for await (const event of events.stream) {
+          if (!active) return
+          onEvent(event as AgentTaskEvent)
+        }
+      } catch (error) {
+        if (!abort.signal.aborted) onError?.(error)
+      }
+      if (!active || abort.signal.aborted) return
+      await new Promise((resolve) => setTimeout(resolve, 1_000))
+    }
+  })()
+  return () => {
+    active = false
+    abort.abort()
+  }
+}
+
+export function planProgress(plan: AgentTaskPlan) {
+  const total = plan.steps.length
+  const done = plan.steps.filter((step) => step.status === "succeeded").length
+  return { total, done, percent: total === 0 ? 0 : Math.round((done / total) * 100) }
+}
+
+/** A plan needs operator attention while anything can still run or is waiting for confirmation. */
+export function planIsActive(plan: AgentTaskPlan) {
+  if (plan.acceptance !== "pending" && plan.acceptance !== "partial") return false
+  return (
+    plan.counts.running > 0 ||
+    plan.steps.some((step) => step.resumeBlocked) ||
+    plan.counts.queued > plan.steps.filter((step) => step.blocked).length
+  )
+}
+
+/** A succeeded step whose verification still needs a human sign-off. */
+export function needsSignOff(step: AgentTaskStep) {
+  return step.status === "succeeded" && step.verificationRequired && step.verification?.passed !== true
+}
+
+export const acceptanceText: Record<AgentTaskAcceptance, string> = {
+  pending: "进行中",
+  accepted: "已验收",
+  rejected: "未通过",
+  partial: "部分完成",
+  cancelled: "已取消",
+}
+
+export const stepStatusText: Record<AgentTaskStatus, string> = {
+  queued: "等待",
+  running: "运行中",
+  succeeded: "成功",
+  failed: "失败",
+  cancelled: "取消",
+}
+
+export function latestMilestones(plan: AgentTaskPlan, limit = 3) {
+  return plan.milestones.slice(-limit).reverse()
+}

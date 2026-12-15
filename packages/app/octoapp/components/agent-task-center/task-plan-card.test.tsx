@@ -1,0 +1,118 @@
+import { describe, expect, test } from "bun:test"
+import { plugin } from "bun"
+import solid from "vite-plugin-solid"
+import { createComponent } from "solid-js"
+import { render } from "solid-js/web"
+import type { AgentTaskPlan } from "../../context/agent-task"
+
+// Bun's default JSX transform is React's; compile this one view with Solid's
+// transform, exactly like the existing studio DOM tests.
+const transform = solid({ hot: false }).transform
+if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
+plugin({
+  name: "agent-task-card-dom-test",
+  setup(build) {
+    build.onLoad({ filter: /task-plan-card\.tsx$/ }, async (args) => {
+      const result: unknown = await Reflect.apply(transform, undefined, [await Bun.file(args.path).text(), args.path])
+      if (!result || typeof result !== "object" || !("code" in result) || typeof result.code !== "string")
+        throw new Error("Solid view could not be compiled")
+      return { contents: result.code, loader: "ts" }
+    })
+  },
+})
+const { TaskPlanCard } = await import("./task-plan-card")
+
+const plan = (): AgentTaskPlan => ({
+  planId: "plan_1",
+  title: "发布计划",
+  counts: { queued: 1, running: 0, succeeded: 1, failed: 0, cancelled: 0 },
+  acceptance: "pending",
+  milestones: [{ name: "构建完成", at: 1 }],
+  steps: [
+    {
+      stepId: "build",
+      taskId: "task:build",
+      spec: { id: "build", title: "构建", verify: true },
+      status: "succeeded",
+      blocked: false,
+      attempts: 1,
+      maxAttempts: 1,
+      verificationRequired: true,
+      checkpoints: [],
+      resumeBlocked: false,
+    },
+    {
+      stepId: "deploy",
+      taskId: "task:deploy",
+      spec: { id: "deploy", title: "部署", sideEffect: true },
+      status: "queued",
+      blocked: false,
+      attempts: 0,
+      maxAttempts: 1,
+      verificationRequired: true,
+      checkpoints: [],
+      resumeBlocked: true,
+    },
+  ],
+})
+
+const mount = (props: Partial<Parameters<typeof TaskPlanCard>[0]> = {}) => {
+  const root = document.createElement("div")
+  document.body.appendChild(root)
+  const dispose = render(() => createComponent(TaskPlanCard, { plan: plan(), ...props }), root)
+  return { root, dispose }
+}
+
+const button = (root: HTMLElement, text: string) =>
+  [...root.querySelectorAll("button")].find((item) => item.textContent?.includes(text))
+
+describe("TaskPlanCard", () => {
+  test("renders progress, steps, milestones and operator actions", () => {
+    const calls: string[] = []
+    const { root, dispose } = mount({
+      onContinue: () => calls.push("continue"),
+      onCancel: () => calls.push("cancel"),
+      onForce: (stepId) => calls.push(`force:${stepId}`),
+    })
+    try {
+      expect(root.textContent).toContain("发布计划")
+      expect(root.textContent).toContain("1/2")
+      expect(root.textContent).toContain("50%")
+      expect(root.textContent).toContain("等待确认")
+      expect(root.textContent).toContain("部署")
+      expect(root.textContent).toContain("里程碑：构建完成")
+
+      button(root, "继续执行")!.click()
+      button(root, "取消任务")!.click()
+      button(root, "确认恢复")!.click()
+      expect(calls).toEqual(["continue", "cancel", "force:deploy"])
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("manual sign-off requires an approver and forwards the note", () => {
+    const approvals: Array<{ stepId: string; input: { approver: string; detail?: string } }> = []
+    const { root, dispose } = mount({ onApprove: (stepId, input) => approvals.push({ stepId, input }) })
+    try {
+      button(root, "签收")!.click()
+      const inputs = [...root.querySelectorAll("input")]
+      expect(inputs).toHaveLength(2)
+      const confirm = button(root, "确认签收")!
+      expect((confirm as HTMLButtonElement).disabled).toBe(true)
+
+      inputs[0]!.value = "user_42"
+      inputs[0]!.dispatchEvent(new Event("input", { bubbles: true }))
+      inputs[1]!.value = "人工复核通过"
+      inputs[1]!.dispatchEvent(new Event("input", { bubbles: true }))
+      expect((confirm as HTMLButtonElement).disabled).toBe(false)
+      confirm.click()
+
+      expect(approvals).toEqual([{ stepId: "build", input: { approver: "user_42", detail: "人工复核通过" } }])
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+})

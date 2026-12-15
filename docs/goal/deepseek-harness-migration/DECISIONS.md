@@ -1449,6 +1449,17 @@
 - 验证：`TaskPlan.list/forceStep/approveStep` + 事件总线单测（task-plan 22 pass）；`test/server/httpapi-agent-tasks.test.ts` 1 pass / 9 expect（列表、详情、force 400→成功、cancel partial、404）；`httpapi-parity` 2 pass。
 - 残余：阶段 C–D（Agent Task Center UI、Task Plan Card、Pending Receipt 状态）与阶段 E 验收；R-65 仍开放。
 
+### D-106 第九轮：Agent Task Center UI + Session Task Plan Card（阶段 C–D）
+
+- 背景：阶段 B 已有 `/agent-tasks` API 与 SSE，但产品无查看/控制入口（R-65）。
+- 结论：
+  - `context/agent-task.ts` 定义 Plan/Step/Event 类型、fetch 客户端（Basic auth + `x-opencode-directory`）、SSE 订阅与 `planProgress/planIsActive/needsSignOff`。
+  - Titlebar 统一入口 `TaskCenter`：两个 Tab（Agent 任务 / 文件传输）；Agent Tab 用 `AgentTaskPanel` 展示计划列表与 PlanStatus 详情，动作继续/取消/确认副作用/签收/刷新；文件传输复用抽出的 `FileTaskPanel`（原 `TaskList` 保留）。
+  - `SessionTaskPlan` 在对话区域按 `sessionID` 拉取并订阅计划，渲染 `TaskPlanCard`（进度、步骤状态、重试、side-effect、resumeBlocked、验证/签收人、里程碑、操作）。
+  - 签收必须填产品用户 id；UI 不调用 `octo_plan_*`、不伪造 fence。
+- 验证：`agent-task.test.ts` 10 pass（列表/动作 URL/SSE 解析/派生状态），`task-plan-card.test.tsx` 2 pass（DOM 渲染与签收表单），app 相关套件 293 pass / 0 fail；新增打包 UI 探针（拦截 Task API）17/17 PASS。
+- 残余：Pending Receipt 状态 UI；阶段 E（10+ step、kill 恢复、取消中止）验收。
+
 ---
 
 ## 待决策

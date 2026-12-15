@@ -33,7 +33,7 @@
 
 1. **D-099 可信 evidenceId 未实现**：高风险步骤的验证证据仍可由模型/调用方自报；当前只能依赖人工签收与 `force` 确认。若发布声明“自动部署/删除/外部提交可无人值守”，必须先实现受信任执行器证据链。
 2. **真实用户 DB 迁移演练未执行**：用户暂未提供真实 DB 副本；现有迁移验证仅覆盖合成/夹具数据。正式迁移前需一份真实 DB（只读）演练迁移、回滚与计数对账。
-3. **R-65 长程任务 Product UI 仍建设中**：阶段 B（Product Task API + SSE + continue/cancel/force/approve）已完成（D-105，HTTP 测试通过）；Agent Task Center 与 Session Plan Card（阶段 C–D）尚未实现，UI 仍不能查看/控制任务。
+3. **R-65 长程任务 UI 已可用，阶段 E 未验收**：阶段 B（Task API/SSE）与阶段 C–D（Titlebar Task Center + 文件传输双 Tab、Session Task Plan Card、继续/取消/确认/签收）已完成（D-105/D-106）；Pending Receipt 状态 UI 与阶段 E（10+ step、kill 恢复、取消中止）未完成，尚不能宣称长程任务达到生产验收。
 4. **R-56 保持中风险**：长会话恢复内存随累计历史增长，需 compaction/轮转或真实负载复测。
 5. R-58（DMG 标准命令在本机失败，当前用 `hdiutil`）、R-53（顶层 preset 已签收）按原记录。
 
@@ -175,6 +175,7 @@ host 首/末/均/峰：363.4 / 397.9 / 404.0 / 437.1（采样峰 633.1）；DSH�
 - **流式文本提交后消失**：DSH 消息 id 是 UUID，不是单调递增；提交后的 assistant 行被 id 排序排到 user 行前面，`assistantMsgs` 向后扫描不到。UI 改为先按 `time.created` 排序再收集本轮 assistant。慢速 stub（`STR → STREAM → STREAMING`，800ms/块）打包 UI E2E：DOM 1.25s 出现 `STR`、2.0s `STREAM`、随后 `STREAMING`，提交后连续 11.5s 文本不变。
 - **R-64 关闭**：runtime 按 `directory + provider + model` 路由（D-104）；新增 `provider-routing.integration.test.ts`：同 Workspace 两个 Provider、两个会话并发首轮 → 两个 PID、两个 stub 各自只收到本会话提示词、回答分别来自对应 Provider（1 pass / 14 expect）。
 - **R-65 阶段 B 完成（D-105）**：`/agent-tasks` 列表/详情/SSE、continue（幂等）/cancel（真正 abort DSH）/force/approve（人工签收含 approver）；`task-plan` 单测 22 pass，HTTP API 测试 1 pass / 9 expect，OpenAPI parity 通过。
+- **R-65 阶段 C–D 完成（D-106）**：Titlebar 统一入口（Agent 任务 / 文件传输双 Tab）、计划详情（进度/步骤/副作用确认/签收/里程碑）、Session 内 Task Plan Card；app 相关测试 293 pass / 0 fail，打包 UI 探针 17/17 PASS（含会话内卡片）。
 - 标准打包 UI E2E（真实窗口 + 打包资源）**12/12 PASS**：真实回答渲染、不重复、刷新保留。
 
 - ① host 最后一完整小时中位 / 第一完整小时中位 = 412.1 / 363.3 = **1.134 ≤ 1.2 → 通过**。

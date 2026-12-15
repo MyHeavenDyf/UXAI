@@ -50,7 +50,7 @@
 - `POST /agent-tasks/:planId/steps/:stepId/approve`（人工签收，强制 `approver`，写 manual verdict）。
 - `TaskPlan.list/forceStep/approveStep` 单测 4 例；HTTP API 测试 1 pass / 9 expect；OpenAPI parity 通过。UI（阶段 C–D）未开始。
 
-## 4. 阶段 C–D：UI（未开始）
+## 4. 阶段 C–D：UI（进行中，2026-12-15）
 
 - 新增 `app/octoapp/context/agent-task.ts`（独立于文件传输 `task.ts`）。
 - 新增 `components/agent-task-center/`：Titlebar 统一入口 + 两个 Tab（Agent 任务 / 文件传输），独立 Store/API。
@@ -58,6 +58,15 @@
 - 状态展示：`queued/running/succeeded/failed/cancelled` + `resumeBlocked` + 验收 `pending/accepted/rejected/partial/cancelled`；**未实现 Pause 不显示暂停按钮**。
 - 取消必须真正中止 DSH 当前执行（处理 Cancel 与 Step Complete 竞争）。
 - Pending Receipt 状态（提交中/已入队/对账中/未知/可重试）进入 UI。
+
+**已落地（D-106）**：
+
+- `context/agent-task.ts`：Product Task API 客户端（fetch + Basic auth + `x-opencode-directory`）、类型、SSE 订阅、`planProgress/planIsActive/needsSignOff` 派生状态。
+- `components/agent-task-center/`：Titlebar 统一入口（替换原文件传输单入口）+ 两个 Tab（Agent 任务 / 文件传输）；Agent Tab 列表 + PlanStatus 详情 + 刷新/继续/取消/确认恢复/签收；文件传输复用 `FileTaskPanel`。
+- Session 内 **Task Plan Card**：`SessionTaskPlan` 按 `sessionID` 拉取并订阅 SSE，展示进度/步骤/重试/副作用/验证/里程碑，支持继续/取消/确认/签收。
+- 测试：`agent-task.test.ts` 10 pass（client/SSE/派生状态），`task-plan-card.test.tsx` 2 pass（DOM），app 相关套件 **293 pass / 0 fail**；打包 UI E2E（拦截 Task API 的 UI 探针）**17/17 PASS**（标题栏入口、Tab、列表、详情、会话内卡片）。
+
+**未完成**：Pending Receipt 状态 UI；阶段 E 的 10+ step / kill 恢复 / 取消中止验收。
 
 ## 5. 阶段 E：验收（未开始）
 
