@@ -70,7 +70,13 @@
 
 **阶段 E 进程级（D-109）**：SIGKILL DSH 后重启恢复（safe requeue / side-effect resumeBlocked）、取消中止（turn.ended aborted + 最终标记未到达 + 会话仍可用）已自动化。
 
-**未完成**：客户端重启恢复（App 整体重启）、双 Workspace 并行、文件传输中心无回归。
+**已完成（D-111）**：
+
+- 双 Workspace 并行：两个 workspace 各自 runtime（PID 不同），并发首轮 prompt，两个上游请求各自只含本 workspace 的提示词，历史不串（`dual-workspace.integration.test.ts` 1 pass / 18 expect）。
+- App 整体重启：慢速回合进行中 SIGKILL App（含 DSH），同一 userData/workspace 重启 → 会话/用户消息无重复、提交 receipt `queued` 保留、第二轮 prompt 正常回答（打包 E2E `e2e-restart.mjs` 12/12 PASS）。
+- 文件传输中心：统一 Task Center 的“文件传输”Tab 切换验证（E2E 19/19），文件面板复用原 `FileTaskPanel`，无行为改动。
+
+**未完成**：真实业务任务（模型实际调用 `octo_plan_*`）的长时间演练；作为发布后真实负载验收项。
 
 ## 5. 阶段 E：验收（进行中，2026-12-15）
 

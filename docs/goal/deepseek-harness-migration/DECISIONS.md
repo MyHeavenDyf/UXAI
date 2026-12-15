@@ -1495,6 +1495,13 @@
   - 流式临时消息创建时也使用用户消息时间作为 `created`。
 - 验证：新增 session-view 单测（单独提交 + 多步边界）；慢速 stub 打包 UI E2E 的 `octo-make-turn-meta` 从 `0 秒` 变为 `3 秒`。
 
+### D-111 阶段 E 剩余验收：双 Workspace、App 重启、文件传输回归
+
+- 双 Workspace 并行：`dual-workspace.integration.test.ts`（真实 DSH + stub）——A/B 两 workspace 各自 runtime（PID 不同），并发首轮 prompt 均返回，两个上游请求各自只含本 workspace 的 probe，session 映射/历史不串（1 pass / 18 expect）。
+- App 整体重启：`e2e-restart.mjs`（打包资源）——慢速回合进行中 SIGKILL App 进程，同一 userData/workspace 重新启动；用户消息仍只有 1 条、receipt 为 `queued`（未丢）、第二轮 prompt 被接受并回答；12/12 PASS。
+- 文件传输中心回归：统一 Task Center 的“文件传输”Tab 切换通过（`e2e-task-center.mjs` 19/19）；文件面板复用原 `FileTaskPanel`，`TaskList` 保留兼容。
+- 残余：真实业务任务（模型实际调用 `octo_plan_*`）的长时间演练，列为发布后真实负载验收。
+
 ---
 
 ## 待决策

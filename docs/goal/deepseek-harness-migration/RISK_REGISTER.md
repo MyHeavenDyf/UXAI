@@ -101,7 +101,7 @@
 
 | R-64 | ~~同 Workspace 双 Provider 并发首轮~~ | 中 | — | — | 底座集成 | **已关闭（D-104，2026-12-15）**：runtime 按 `directory + provider + model` 路由；`runtimeForPrompt`/`runtimeForSession` 绑定会话归属；同 Workspace 两 provider 并发首轮集成测试 1 pass / 14 expect（两个 PID、各自 stub 只收到本会话请求）；`ensureProfileOnce` 串行化同 profile 启动 |
 
-| R-65 | **长程任务 UI 验收剩余项**（API/UI/Pending Receipt/进程级 kill 与取消已完成） | 中 | 客户端整体重启恢复、双 Workspace 并行、文件传输中心回归未演练 | 阶段 B–D（D-105/106/108）+ 阶段 E 进程级（D-109）已完成；后续：App 重启恢复、双 Workspace 并行、文件传输无回归、真实任务演练 | 产品化 | 开放（2026-12-15，剩余三项验收） |
+| R-65 | ~~长程任务 Product API/UI 未建设~~ | 中 | — | — | 产品化 | **已关闭（D-105/106/108/109/111，2026-12-15）**：Task API+SSE、Task Center、Session Plan Card、Pending Receipt 状态与安全重试、12 步 DAG、Host kill、取消中止、双 Workspace 并行、App 整体重启、文件传输 Tab 回归全部通过；残余“真实业务任务长时演练”列为发布后真实负载项 |
 
 ### 第九轮用户实测（2026-12-15）
 
