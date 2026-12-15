@@ -56,6 +56,18 @@ describe("远程 Skill 同步", () => {
     expect(unzip(zip({ "a/说明.md": "你好".repeat(100) }))).toEqual([{ name: "a/说明.md", data: Buffer.from("你好".repeat(100)) }])
   })
 
+  test("中文 Skill 名（如「设计系统管理」）照常安装；带路径分隔符、点的名字跳过", async () => {
+    const s = setup()
+    const name = "设计系统管理"
+    s.served[LIST] = { systems: [{ skillName: name, skillZipUrl: "/a.zip" }, { skillName: "../evil", skillZipUrl: "/b.zip" }, { skillName: "a.b", skillZipUrl: "/b.zip" }] }
+    s.served["https://ds.intra/a.zip"] = zip({ [`${name}/SKILL.md`]: `---\nname: ${name}\n---\n` })
+    s.served["https://ds.intra/b.zip"] = zip({ "SKILL.md": "x" })
+    expect(await s.sync()).toEqual({ changed: true })
+    expect(readFileSync(join(s.dir, "skill", name, "SKILL.md"), "utf8")).toContain(`name: ${name}`)
+    expect(cfgOf(s.dir).agent.octo_make).toEqual([name])
+    expect(s.calls.map((c) => c.url)).not.toContain("https://ds.intra/b.zip")
+  })
+
   test("装进 skill 目录（去掉同名顶层目录）、登记 skill / agent / 设计系统下拉；带登录令牌", async () => {
     const s = setup()
     s.served[LIST] = { systems: [{ id: "ict", name: "ICT 规范", description: "说明", skillName: "design-system-ict", skillZipUrl: "/api/ws/ict/releases/r1/skill.zip" }, { id: "draft", name: "没发布" }] }

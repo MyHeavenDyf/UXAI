@@ -38,7 +38,8 @@ type SkillConfig = {
   [key: string]: unknown
 }
 
-const SKILL_NAME = /^[a-z0-9][a-z0-9_-]{0,127}$/i
+// Skill 名就是本机目录名：字母（含中文等）、数字开头，后面可以有 _ -；不能有路径分隔符、点和空格
+const SKILL_NAME = /^[\p{L}\p{N}][\p{L}\p{N}_-]{0,127}$/u
 
 export function remoteSkillSources(configDir = octoConfigDir()): RemoteSkillSource[] {
   try {
