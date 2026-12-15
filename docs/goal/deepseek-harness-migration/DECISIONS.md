@@ -1568,6 +1568,16 @@
 - 这些依赖 dev 的 `child-session-restore`/`schedule`/`artifact-refresh` 等新模块，直接整页替换会牵出日程、侧栏等非对话功能；列为下一工作包，按模块逐个迁移。
 - 影响：子会话/文件列表在竞态或工具写文件后可能滞后；流式/重连/首条消息冷启动已由 D-116 对齐。
 
+### D-119 第十轮：移植 dev 的 P1 make 页修复
+
+- 结论：采用 dev 的 `pages/make/index.tsx`（去掉日程按钮/`useScheduleSessions` 等依赖，日程后端本分支未移植），并保留本分支的输入框上方 `SessionTaskPlanDock` / `SubmitReceiptStatus` 与 DSH 异步提交/回执逻辑。
+- 一并采用：
+  - `utils/child-session-restore.ts` + in-flight 去重/成功标记/统一恢复入口；
+  - `artifact-file-api.ts` + `artifact-refresh.ts`（请求版本号、project/session 刷新身份、工具写文件后自动刷新）；
+  - `mention-popover` 的 `truncated` 截断状态与递归扫描；addon-menu/design-files 面板更新。
+- 验证：typecheck 通过；app 相关 **329 pass / 0 fail**（新增 dev 的 child-session/artifact/mention 测试）；标准打包 E2E **12/12**；dock E2E **15/15**；Receipt 位置/安全重试通过。
+- 未移植：日程页/侧栏/标题栏（需要 dev 的 schedule 后端 `agent` 字段、`Schedule.update`、`schedule.updated` 事件），记为 R-71（非对话 UI）。
+
 ---
 
 ## 待决策

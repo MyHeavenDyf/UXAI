@@ -187,6 +187,7 @@ host 首/末/均/峰：363.4 / 397.9 / 404.0 / 437.1（采样峰 633.1）；DSH�
 - **真实业务任务演练（2026-12-15）**：真实 provider（`volcengine/deepseek-v4.1-flash`）+ `/goal` 命令，模型实际调用 `octo_plan_create/claim/complete`：2 步计划（sideEffect echo + verify）创建并执行，side-effect 步骤完成带可信证据 `evd_a44b8f66-…`，最终 `accepted`；drill 10/10 PASS。
 - **与 dev 的 P0 对齐（D-116）**：移植 dev 的 SSE 心跳/退避/generation、queue/重连补拉、session-meta、activeDirectory、sync 错误态；保留目录别名 fan-out 与历史错误处理。app 312 pass；标准打包 E2E 12/12。P1 make 页差异（子会话/文件/产物刷新）记 R-70，未移植。
 - **dock 即时出现与按钮样式（D-117）**：busy 且无计划时 1.5s 发现轮询；主按钮完整样式对象修复白底白字；dock E2E 15/15。
+- **dev P1 对话 UI 对齐（D-119）**：移植 child-session 去重/恢复、文件列表竞态、artifact 自动刷新、mention 截断、addon/design-files；app 329 pass，标准 E2E 12/12，dock 15/15；R-70 关闭。日程 UI 未移植（R-71，非对话）。
 - 标准打包 UI E2E（真实窗口 + 打包资源）**12/12 PASS**：真实回答渲染、不重复、刷新保留。
 
 - ① host 最后一完整小时中位 / 第一完整小时中位 = 412.1 / 363.3 = **1.134 ≤ 1.2 → 通过**。
