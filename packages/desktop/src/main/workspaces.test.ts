@@ -1,14 +1,13 @@
-import { describe, expect, mock, test } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-mock.module("./storage", () => ({ octoConfigDir: () => tmpdir() }))
 const { createWorkspaces, handleWorkspaceRequest } = await import("./workspaces")
 
 const b64 = (s: string) => Buffer.from(s).toString("base64")
 
 describe("内嵌网页的本机工作区", () => {
-  test("写入、读回、摘要稳定；meta 不传时保留；外部直接改文件后摘要变化；删除", () => {
+  test("写入（<root>/<ns>-<key>/）、读回、摘要稳定；meta 不传时保留；外部直接改文件后摘要变化；删除", () => {
     const root = mkdtempSync(join(tmpdir(), "octo-ws-"))
     const ws = createWorkspaces(root)
     expect(ws.read("design-system", "gts")).toBeNull()
@@ -20,12 +19,12 @@ describe("内嵌网页的本机工作区", () => {
     ws.write("design-system", "gts", { files: { "system.json": b64("{}"), "components/组件/a/component.json": b64("{\"a\":1}") } })
     expect(ws.stat("design-system", "gts")).toEqual({ hash, meta: { baseRelease: "r1" }, files: 2 })
     // Agent 直接改了本机文件
-    writeFileSync(join(root, "design-system", "gts", "files", "system.json"), "{\"x\":1}")
+    writeFileSync(join(root, "design-system-gts", "files", "system.json"), "{\"x\":1}")
     expect(ws.stat("design-system", "gts")!.hash).not.toBe(hash)
     // 整份替换：旧文件不残留
     ws.write("design-system", "gts", { files: { "system.json": b64("{}") } })
-    expect(existsSync(join(root, "design-system", "gts", "files", "components"))).toBe(false)
-    expect(readFileSync(join(root, "design-system", "gts", "meta.json"), "utf8")).toContain("r1")
+    expect(existsSync(join(root, "design-system-gts", "files", "components"))).toBe(false)
+    expect(readFileSync(join(root, "design-system-gts", "meta.json"), "utf8")).toContain("r1")
     handleWorkspaceRequest({ op: "remove", ns: "design-system", key: "gts" }, ws)
     expect(ws.read("design-system", "gts")).toBeNull()
   })
@@ -46,6 +45,9 @@ describe("内嵌网页的本机工作区", () => {
     expect(handleWorkspaceRequest({ op: "stat", ns: "ds-draft", key: "gts", root })).toEqual({ hash: w.hash, meta: { baseRelease: "r2" }, files: 1 })
     expect(() => handleWorkspaceRequest({ op: "stat", ns: "ds-draft", key: "gts", root: "relative/dir" })).toThrow()
     expect(() => handleWorkspaceRequest({ op: "stat", ns: "ds-draft", key: "gts", root: join(root, "missing") })).toThrow()
+    // 没有会话工作目录：直接报错，不退回别的目录
+    expect(() => handleWorkspaceRequest({ op: "stat", ns: "ds-draft", key: "gts" } as never)).toThrow("本会话没有工作目录")
+    expect(() => handleWorkspaceRequest({ op: "stat", ns: "ds-draft", key: "gts", root: "" })).toThrow("本会话没有工作目录")
     handleWorkspaceRequest({ op: "remove", ns: "ds-draft", key: "gts", root })
     expect(existsSync(join(root, "ds-draft-gts"))).toBe(false)
   })
@@ -64,7 +66,7 @@ describe("工作区里的本机服务", () => {
     const b = (await handleWorkspaceRequest({ op: "serve", ns: "ds-draft", key: "gts", root, entry: "engine/x.mjs", args: ["serve"] })) as { url: string }
     expect(b.url).toBe(a.url)
     expect(() => handleWorkspaceRequest({ op: "serve", ns: "ds-draft", key: "gts", root, entry: "../x.mjs", args: [] })).toThrow()
-    expect(() => handleWorkspaceRequest({ op: "serve", ns: "design-system", key: "gts", entry: "engine/x.mjs", args: [] })).toThrow()
+    expect(() => handleWorkspaceRequest({ op: "serve", ns: "design-system", key: "gts", entry: "engine/x.mjs", args: [] } as never)).toThrow()
     handleWorkspaceRequest({ op: "remove", ns: "ds-draft", key: "gts", root })
   })
 })

@@ -1,18 +1,17 @@
-// 通用能力：内嵌网页的本机工作区。内嵌的平台网页（如设计系统页）经宿主在本机存一份文件（草稿），
-// 宿主只负责按「命名空间 / 键」读写目录，不理解内容。命名空间由宿主配置的内嵌页决定（网页自己不能选）。
-//   <Octo 配置目录>/workspaces/<命名空间>/<键>/files/…     文件
-//   <Octo 配置目录>/workspaces/<命名空间>/<键>/meta.json    网页自己的小块元数据（JSON）
-// 也可以由宿主指定根目录（root，如会话工作目录）：这时目录是 <root>/<命名空间>-<键>/（files/、meta.json 同上），
-// 用于放在会话工作目录里、在会话「文件管理」里看得到的草稿（如设计系统编辑会话的 ds-draft-<id>/）。
+// 通用能力：内嵌网页的本机工作区。会话里内嵌的平台网页（如设计系统编辑页）经宿主在会话工作目录里存一份文件（草稿），
+// 宿主只负责按「命名空间 / 键」读写目录，不理解内容。命名空间由宿主配置的内嵌页决定（网页自己不能选），
+// 根目录（root）由宿主指定为会话工作目录，必填；没有会话工作目录就不能用工作区。
+//   <root>/<命名空间>-<键>/files/…     文件
+//   <root>/<命名空间>-<键>/meta.json    网页自己的小块元数据（JSON）
+// 放在会话工作目录里，在会话「文件管理」里看得到（如设计系统编辑会话的 ds-draft-<id>/）；
 // Agent 的命令行也能直接读写同一目录（例如设计系统管理 Skill 改草稿）。
-// 工作区目录里 files/ 以外还可以放别的文件（assets，如编辑页、本机服务脚本）；带 root 的工作区可以请宿主在本机运行其中的
+// 工作区目录里 files/ 以外还可以放别的文件（assets，如编辑页、本机服务脚本），并可以请宿主在本机运行其中的
 // 服务脚本（serve：engine/*.mjs，用 Octo 自带的 Node 运行，打印一行 {"port":N}），返回 http://127.0.0.1:<端口>。
 // 摘要算法：文件按相对路径排序，逐个 sha256(路径 \0 sha256(内容) \n)；平台后台和 Skill 脚本用同一算法判断内容是否变了。
 import { spawn, type ChildProcess } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { dirname, isAbsolute, join, resolve, sep } from "node:path"
-import { octoConfigDir } from "./storage"
 
 const NAME = /^[a-z][a-z0-9-]{0,63}$/
 const MAX_FILES = 2000
@@ -22,13 +21,10 @@ export type WorkspaceFiles = Record<string, string> // 相对路径 → base64
 export type WorkspaceSnapshot = { files: WorkspaceFiles; meta: unknown; hash: string }
 export type WorkspaceStat = { hash: string; meta: unknown; files: number }
 
-export function workspaceRoot(configDir = octoConfigDir()) {
-  return join(configDir, "workspaces")
-}
-function dirOf(root: string, ns: string, key: string, flat = false) {
+function dirOf(root: string, ns: string, key: string) {
   if (!NAME.test(ns)) throw new Error(`工作区命名空间不合法：${ns}`)
   if (!NAME.test(key)) throw new Error(`工作区键不合法：${key}`)
-  return flat ? join(root, `${ns}-${key}`) : join(root, ns, key)
+  return join(root, `${ns}-${key}`)
 }
 
 function readTree(dir: string): Record<string, Buffer> {
@@ -59,9 +55,9 @@ const readMeta = (dir: string) => {
   }
 }
 
-/** flat：root 是宿主指定的目录（会话工作目录），工作区目录为 <root>/<ns>-<key>/ */
-export function createWorkspaces(root = workspaceRoot(), flat = false) {
-  const dirOf_ = (r: string, ns: string, key: string) => dirOf(r, ns, key, flat)
+/** root：宿主指定的目录（会话工作目录），工作区目录为 <root>/<ns>-<key>/ */
+export function createWorkspaces(root: string) {
+  const dirOf_ = (r: string, ns: string, key: string) => dirOf(r, ns, key)
   return {
     /** 没有工作区（或没有文件）时返回 null */
     read(ns: string, key: string): WorkspaceSnapshot | null {
@@ -181,26 +177,24 @@ export function stopAllServes() {
 }
 
 export type Workspaces = ReturnType<typeof createWorkspaces>
-export type WorkspaceRequest = { op: "read" | "stat" | "write" | "remove" | "serve"; ns: string; key: string; files?: WorkspaceFiles; meta?: unknown; assets?: WorkspaceFiles; root?: string; entry?: string; args?: string[] }
+export type WorkspaceRequest = { op: "read" | "stat" | "write" | "remove" | "serve"; ns: string; key: string; files?: WorkspaceFiles; meta?: unknown; assets?: WorkspaceFiles; root: string; entry?: string; args?: string[] }
 
 /** 宿主指定的根目录（会话工作目录）：必须是已存在的绝对路径目录 */
-function rootOf(root: string) {
+function rootOf(root: unknown) {
+  if (typeof root !== "string" || !root) throw new Error("本会话没有工作目录，不能使用本机工作区")
   if (!isAbsolute(root)) throw new Error(`工作区根目录必须是绝对路径：${root}`)
   if (!existsSync(root) || !statSync(root).isDirectory()) throw new Error(`工作区根目录不存在：${root}`)
   return resolve(root)
 }
 
-/** 渲染进程经 IPC 调用（preload 的 api.workspace）；带 root 时工作区放在 <root>/<ns>-<key>/ */
+/** 渲染进程经 IPC 调用（preload 的 api.workspace）；root 必填，工作区放在 <root>/<ns>-<key>/ */
 export function handleWorkspaceRequest(req: WorkspaceRequest, ws?: Workspaces) {
-  const rooted = typeof req?.root === "string" && !!req.root
-  ws ??= rooted ? createWorkspaces(rootOf(req.root!), true) : createWorkspaces()
+  ws ??= createWorkspaces(rootOf(req?.root))
   switch (req?.op) {
     case "read": return ws.read(req.ns, req.key)
     case "stat": return ws.stat(req.ns, req.key)
     case "write": return ws.write(req.ns, req.key, { files: req.files ?? {}, meta: req.meta, assets: req.assets })
-    // 只给放在会话工作目录里的工作区（宿主指定了根目录）
     case "serve":
-      if (!rooted) throw new Error("这个工作区不能运行本机服务")
       return ws.serve(req.ns, req.key, String(req.entry ?? ""), req.args ?? [])
     case "remove": return ws.remove(req.ns, req.key)
     default: throw new Error(`不支持的工作区操作：${String((req as { op?: unknown })?.op)}`)

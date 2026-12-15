@@ -5,10 +5,9 @@
 //   网页 → 宿主 {type:"octo:open-agent-session", …} 用指定 Agent 打开 / 找回会话（交给 onOpenAgentSession）
 //   网页 → 宿主 {type:"octo:open-side-link", url}   在新窗口 / 侧边打开链接
 //   网页 → 宿主 {type:"octo:workspace", reqId, op:"read"|"stat"|"write"|"remove", key, files?, meta?}
-//                                                    读写本机工作区 <配置目录>/workspaces/<workspace>/<key>/，设了 workspaceRoot（如会话工作目录）时是 <workspaceRoot>/<workspace>-<key>/（命名空间和根目录由宿主定，网页不能选）；
-//                                                    write 可带 assets（files/ 以外的文件）；op:"serve", entry, args：运行工作区目录里的本机服务脚本（engine/*.mjs），
-//                                                    回 {url}（只给设了 workspaceRoot 的内嵌页）。
-//                                                    宿主回 {type:"octo:workspace:result", reqId, ok, data?, error?}。没配 workspace 的内嵌页不提供。
+//                                                    读写本机工作区 <workspaceRoot>/<workspace>-<key>/（workspaceRoot 为会话工作目录；命名空间和根目录由宿主定，网页不能选）；
+//                                                    write 可带 assets（files/ 以外的文件）；op:"serve", entry, args：运行工作区目录里的本机服务脚本（engine/*.mjs），回 {url}。
+//                                                    宿主回 {type:"octo:workspace:result", reqId, ok, data?, error?}。没配 workspace 或没有会话工作目录的内嵌页不提供。
 //   网页 → 宿主 {type:"octo:result:get", reqId}       要当前结果（结果页外部动作弹出的网页用）；宿主回 {type:"octo:result", reqId, ok, data?:{html,title,type}, error?}
 //   网页 → 宿主 {type:"octo:close"}                   关闭承载它的弹窗
 // 只接受来自这个 iframe、且源和配置的网址一致的消息。
@@ -28,9 +27,9 @@ export type EmbeddedPageProps = {
   title: string
   onOpenAgentSession?: (intent: AgentSessionIntent) => void
   onOpenSideLink?: (url: string, title?: string) => void
-  /** 允许这个网页使用的本机工作区命名空间（如 design-system）；不设则网页不能读写本机文件 */
+  /** 允许这个网页使用的本机工作区命名空间（如 ds-draft）；不设则网页不能读写本机文件 */
   workspace?: string
-  /** 工作区根目录（绝对路径，如会话工作目录）：设了就读写 <根目录>/<workspace>-<键>/，否则 <配置目录>/workspaces/<workspace>/<键>/ */
+  /** 工作区根目录（绝对路径，会话工作目录）：读写 <根目录>/<workspace>-<键>/；不设则网页不能读写本机文件 */
   workspaceRoot?: string
   /** 结果页外部动作：网页要当前结果时调用 */
   onRequestResult?: () => Promise<{ html: string; title: string; type: string }>
@@ -39,7 +38,7 @@ export type EmbeddedPageProps = {
   class?: string
 }
 
-type WorkspaceApi = { workspace?: (req: { op: string; ns: string; key: string; files?: Record<string, string>; meta?: unknown; assets?: Record<string, string>; root?: string; entry?: string; args?: string[] }) => Promise<unknown> }
+type WorkspaceApi = { workspace?: (req: { op: string; ns: string; key: string; files?: Record<string, string>; meta?: unknown; assets?: Record<string, string>; root: string; entry?: string; args?: string[] }) => Promise<unknown> }
 
 const readUserInfo = () => {
   try {
@@ -100,16 +99,15 @@ export function EmbeddedPage(props: EmbeddedPageProps): JSX.Element {
         const reply = (msg: Record<string, unknown>) => win?.postMessage({ type: "octo:workspace:result", reqId, ...msg }, origin() || "*")
         const api = (window as unknown as { api?: WorkspaceApi }).api
         if (!props.workspace || !api?.workspace) return reply({ ok: false, error: "这里不支持本机工作区" })
+        if (!props.workspaceRoot) return reply({ ok: false, error: "本会话没有工作目录，编辑页不可用" })
         const op = String(data.op ?? "")
         if (!["read", "stat", "write", "remove", "serve"].includes(op) || typeof data.key !== "string") return reply({ ok: false, error: "请求不合法" })
-        // serve（运行工作区目录里的本机服务）只给会话工作目录里的工作区
-        if (op === "serve" && !props.workspaceRoot) return reply({ ok: false, error: "这里不能运行本机服务" })
         api
           .workspace({
             op,
             ns: props.workspace,
             key: data.key,
-            ...(props.workspaceRoot ? { root: props.workspaceRoot } : {}),
+            root: props.workspaceRoot,
             files: op === "write" && data.files && typeof data.files === "object" ? (data.files as Record<string, string>) : undefined,
             meta: op === "write" ? data.meta : undefined,
             assets: op === "write" && data.assets && typeof data.assets === "object" ? (data.assets as Record<string, string>) : undefined,

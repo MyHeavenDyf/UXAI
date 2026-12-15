@@ -21,7 +21,6 @@ export default function DesignSystemPage(): JSX.Element {
       <EmbeddedPage
         url={url!}
         title="设计系统"
-        workspace="design-system"
         onOpenAgentSession={(intent) => {
           requestAgentSession(intent)
           navigate("/make")
