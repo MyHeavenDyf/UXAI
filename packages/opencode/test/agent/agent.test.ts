@@ -1052,6 +1052,8 @@ const COLLAB_AGENT_NAMES = [
   "collab_page_design",
   "collab_interaction",
   "collab_integration",
+  "collab_progress_review",
+  "collab_review",
   "collab_check",
 ] as const
 // flag 关:三个协作 agent 整组从记录删除——list/get 零暴露,不进 describeTask 候选
@@ -1096,7 +1098,7 @@ test("collab agents register and converge task candidates when OCTO_COLLAB is on
         expect(lead?.hidden).toBeUndefined()
         // 长 prompt 轮 lead 也要大输出预算(reasoning 计入 output)
         expect(lead?.maxOutputTokens).toBe(131_072)
-        // 六角色全放行;非 collab 角色仍 deny
+        // 协作角色全放行(批间检查也放行);非 collab 角色仍 deny
         for (const name of COLLAB_AGENT_NAMES.slice(1)) {
           expect(evalPermPattern(lead, "task", name)).toBe("allow")
         }
@@ -1106,7 +1108,7 @@ test("collab agents register and converge task candidates when OCTO_COLLAB is on
         expect(evalPerm(lead, "edit")).toBe("deny")
         expect(evalPerm(lead, "question")).toBe("allow")
 
-        for (const name of ["collab_requirement", "collab_design_spec", "collab_page_design", "collab_interaction", "collab_integration", "collab_check"] as const) {
+        for (const name of COLLAB_AGENT_NAMES.slice(1)) {
           const role = await load(tmp.path, (svc) => svc.get(name))
           expect(role?.mode).toBe("subagent")
           expect(role?.hidden).toBe(true)
@@ -1114,13 +1116,18 @@ test("collab agents register and converge task candidates when OCTO_COLLAB is on
           // 产物已改放项目根,写路径重定向在工具层强制落盘位置,edit 权限层整体放开
           expect(evalPermPattern(role, "edit", ".octo/ses_root/shared/artifacts/requirement.md")).toBe("allow")
           expect(evalPermPattern(role, "edit", "src/index.ts")).toBe("allow")
-          // 长文档 + reasoning 计入 output 预算,六角色统一抬高输出上限
+          // 长文档 + reasoning 计入 output 预算,协作角色统一抬高输出上限
           expect(role?.maxOutputTokens).toBe(131_072)
           // 收权:不能再派 task、不能跑 bash
           expect(evalPerm(role, "task")).toBe("deny")
           expect(evalPerm(role, "bash")).toBe("deny")
-          // 上游矛盾/歧义时可问用户(octo_design 先例同链路);协作信箱可留言
-          expect(evalPerm(role, "question")).toBe("allow")
+          // 上游矛盾/歧义时可问用户(octo_design 先例同链路);例外是两个评审
+          // 角色(批间检查/同行辩论)——它们可能与其他产出 task 并行,挂起提问会
+          // 占死并发名额,矛盾按 pass=false 记 issues / 写成挑战交主控裁决
+          expect(evalPerm(role, "question")).toBe(
+            name === "collab_progress_review" || name === "collab_review" ? "deny" : "allow",
+          )
+          // 协作信箱可留言
           expect(evalPerm(role, "collab_note")).toBe("allow")
         }
 

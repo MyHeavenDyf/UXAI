@@ -803,6 +803,83 @@ describe("collab observability & mailbox", () => {
     }),
   )
 
+  // 分批流水线新增角色 collab_progress_review 的闸门语义:批间检查按普通任务
+  // 计数(不豁免、不重置)——只有真正的 collab_check 能清账,防止「批间检查与
+  // 产出交替派发、永远不终检」绕过闸门(roles.ts 同源注释)。
+  it.instance("progress review counts toward the gate but never resets it", () =>
+    Effect.gen(function* () {
+      const collab = yield* Collab.Service
+      const { root, leaf } = yield* seedTree(1)
+      yield* seedUserText(root.id, "批间检查闸门语义测试")
+      const workspace = yield* prepareOrThrow(leaf.id)
+
+      const dispatch = (i: number, agent = "collab_page_design") =>
+        collab.beginDispatch({
+          workspace,
+          sessionID: leaf.id,
+          taskID: SessionID.make(`ses_pr_${i}`),
+          agent,
+          description: `任务 ${i}`,
+        })
+
+      // 8 个产出任务 → unchecked=8 到软阈值
+      for (let i = 1; i <= 8; i++) yield* dispatch(i)
+      // 批间检查自身不豁免:吃到软提醒
+      const review = yield* dispatch(9, "collab_progress_review")
+      expect(review.refusal).toBeUndefined()
+      expect(review.warning).toContain("未派检查")
+      // 批间检查不重置计数:后续产出任务仍带提醒(若被重置,这里应为 undefined)
+      const after = yield* dispatch(10)
+      expect(after.warning).toContain("未派检查")
+      // 只有真正的 collab_check 重置计数
+      yield* dispatch(11, "collab_check")
+      const reset = yield* dispatch(12)
+      expect(reset.warning).toBeUndefined()
+      expect(reset.refusal).toBeUndefined()
+    }),
+  )
+
+  // 批间检查/同行评审产物(progress-review.md / review.md)复用 verdict 契约
+  // (checkVerdict extra + verdict 摘要提取),格式违约走格式层重试通道,与
+  // verdict.md 同规则。
+  it.instance("progress-review and review artifacts validate the same verdict contract", () =>
+    Effect.gen(function* () {
+      const collab = yield* Collab.Service
+      const fs = yield* AppFileSystem.Service
+      const { root, leaf } = yield* seedTree(1)
+      yield* seedUserText(root.id, "评审产物契约测试")
+      const workspace = yield* prepareOrThrow(leaf.id)
+
+      for (const [agent, file] of [
+        ["collab_progress_review", "progress-review.md"],
+        ["collab_review", "review.md"],
+      ] as const) {
+        const reviewPath = path.join(workspace.artifactsDir, file)
+        const review = (frontmatter: string) => `---\ntitle: 评审\nsummary: 结论\n${frontmatter}\n---\n\n正文`
+        const validate = () => collab.validateArtifact({ workspace, agent })
+
+        yield* fs.writeWithDirs(reviewPath, review("pass: true"))
+        const ok = yield* validate()
+        expect(ok?.valid, `${agent} pass=true 校验`).toBe(true)
+        expect(ok?.verdict).toEqual({ pass: true, issueCount: 0 })
+
+        yield* fs.writeWithDirs(
+          reviewPath,
+          review(
+            "pass: false\nissues:\n  - stage: collab_page_design\n    severity: high\n    description: 首页导航缺失\n    fix_hint: 补齐导航条",
+          ),
+        )
+        const failed = yield* validate()
+        expect(failed?.valid, `${agent} 带挑战/issues 校验`).toBe(true)
+        expect(failed?.verdict).toEqual({ pass: false, issueCount: 1, stages: ["collab_page_design"] })
+
+        // 契约违约与 verdict.md 同规则:pass=false 时 issues 不能缺省
+        yield* fs.writeWithDirs(reviewPath, review("pass: false"))
+        expect((yield* validate())?.issues.join("; "), `${agent} 契约违约提示`).toContain("pass=false 时 issues 不能缺省")
+      }
+    }),
+  )
+
   it.instance("beginDispatch claims notes for the target role and clears consumed", () =>
     Effect.gen(function* () {
       const collab = yield* Collab.Service

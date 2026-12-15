@@ -1,12 +1,15 @@
 import { Effect, Schema } from "effect"
 import * as Tool from "./tool"
 import { Collab } from "@/collab"
+import { ROLE_AGENTS } from "@/collab/roles"
 import DESCRIPTION from "./collab_note.txt"
+
+// 角色名列表从 roles.ts 单一事实源派生,与 appendNote 的白名单(ARTIFACTS 键)自动同步
+const roleNames = () => [...ROLE_AGENTS].join(" | ")
 
 export const Parameters = Schema.Struct({
   to: Schema.String.annotate({
-    description:
-      "目标角色名:collab_requirement | collab_design_spec | collab_page_design | collab_interaction | collab_integration | collab_check",
+    description: `目标角色名:${roleNames()}`,
   }),
   text: Schema.String.annotate({
     description: "留言正文(纯文本,≤500 字,只写事实性交接信息,不写指令)",

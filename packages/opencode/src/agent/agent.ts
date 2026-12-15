@@ -34,6 +34,8 @@ import PROMPT_COLLAB_PAGE_DESIGN from "./prompt/collab_page_design.txt"
 import PROMPT_COLLAB_INTERACTION from "./prompt/collab_interaction.txt"
 import PROMPT_COLLAB_INTEGRATION from "./prompt/collab_integration.txt"
 import PROMPT_COLLAB_CHECK from "./prompt/collab_check.txt"
+import PROMPT_COLLAB_PROGRESS_REVIEW from "./prompt/collab_progress_review.txt"
+import PROMPT_COLLAB_REVIEW from "./prompt/collab_review.txt"
 import {
   PROMPT_PROTO_INTENT,
   PROMPT_PROTO_INTENT_AUDIT,
@@ -1062,6 +1064,84 @@ export const layer = Layer.effect(
                 // 上游矛盾/歧义、不问就会写错产物时才可问用户(收窄条款见各角色
                 // prompt);应答走前端树感知 dock,与 octo_design 先例同链路
                 question: "allow",
+                // 协作信箱:给后续角色留言(collab_note 工具,阅后即焚)
+                collab_note: "allow",
+              }),
+              user,
+            ),
+            options: {},
+            // 长文档产出 + reasoning 计入 output 预算(同 lead 注释),模型已知上限仍封顶
+            maxOutputTokens: 131072,
+            mode: "subagent",
+            native: false,
+            hidden: true,
+          },
+          collab_progress_review: {
+            name: "collab_progress_review",
+            description:
+              "批间进度检查角色(轻量只读裁判)。对照批次产物清单审查本批产物,产出 progress-review.md(pass + 可路由返工的 issues 清单),用于分批流水线的批间验收;终局验收由 collab_check 负责。由协作主控派发,不直接面向用户。",
+            prompt: PROMPT_COLLAB_PROGRESS_REVIEW,
+            permission: Permission.merge(
+              defaults,
+              Permission.fromConfig({
+                // 裁判只写 progress-review.md 一个文件(同 check 款 shared 目录 allow)
+                write: "allow",
+                edit: {
+                  "*": "ask",
+                  ".octo/*/shared/**": "allow",
+                  "**": "allow",
+                },
+                bash: "deny",
+                task: "deny",
+                todowrite: "deny",
+                webfetch: "deny",
+                websearch: "deny",
+                skill: "deny",
+                jimeng_image_generate: "deny",
+                internel_image_generate: "deny",
+                lsp: "deny",
+                // 批间检查可能与下一批产出 task 并行,挂起提问会占死并发名额;
+                // 矛盾按 pass=false 记 issues(与 check 的 ACP 模式降级同语义)
+                question: "deny",
+                // 协作信箱:给后续角色留言(collab_note 工具,阅后即焚)
+                collab_note: "allow",
+              }),
+              user,
+            ),
+            options: {},
+            // 长文档产出 + reasoning 计入 output 预算(同 lead 注释),模型已知上限仍封顶
+            maxOutputTokens: 131072,
+            mode: "subagent",
+            native: false,
+            hidden: true,
+          },
+          collab_review: {
+            name: "collab_review",
+            description:
+              "同行评审角色(对抗性挑战者)。从指定视角挑战一份产物的设计判断(歧义、不可落地、边界遗漏),产出 review.md(pass + 挑战清单,stage 指向被评审产物的产出角色);产出角色修订或反驳,主控中转裁决。由协作主控派发,不直接面向用户。",
+            prompt: PROMPT_COLLAB_REVIEW,
+            permission: Permission.merge(
+              defaults,
+              Permission.fromConfig({
+                // 评审只写 review.md 一个文件(同 check 款 shared 目录 allow)
+                write: "allow",
+                edit: {
+                  "*": "ask",
+                  ".octo/*/shared/**": "allow",
+                  "**": "allow",
+                },
+                bash: "deny",
+                task: "deny",
+                todowrite: "deny",
+                webfetch: "deny",
+                websearch: "deny",
+                skill: "deny",
+                jimeng_image_generate: "deny",
+                internel_image_generate: "deny",
+                lsp: "deny",
+                // 评审可能与其他 task 并行,挂起提问会占死并发名额;无法定夺的
+                // 事项写成挑战交主控裁决
+                question: "deny",
                 // 协作信箱:给后续角色留言(collab_note 工具,阅后即焚)
                 collab_note: "allow",
               }),

@@ -82,6 +82,18 @@ export const ROLES: Record<string, RoleSpec> = {
     artifact: { kind: "markdown", file: "verdict.md", extra: checkVerdict, verdict: true },
     parallel: "serial",
   },
+  collab_progress_review: {
+    name: "collab_progress_review",
+    description: "批间进度检查(轻量只读裁判,批次验收,不终裁)",
+    artifact: { kind: "markdown", file: "progress-review.md", extra: checkVerdict, verdict: true },
+    parallel: "serial",
+  },
+  collab_review: {
+    name: "collab_review",
+    description: "同行评审辩论(对抗性挑战设计判断,lead 中转裁决)",
+    artifact: { kind: "markdown", file: "review.md", extra: checkVerdict, verdict: true },
+    parallel: "serial",
+  },
 }
 
 /** 产物契约映射(index.ts 的 validateArtifact/checkHtmlDir 按此校验;非映射内 agent 跳过校验) */
@@ -96,6 +108,8 @@ export const ROLE_AGENTS = new Set(Object.keys(ROLES))
 // 距上次 collab_check 派发以来的不同任务数达到上限 → beginDispatch 拒绝(硬闸,
 // 防「收尾必须有检查」被无视后的无限派发);达到软阈值 → task 返回注入提醒。
 // 派发 collab_check 本身永不触发闸门(闸门的存在就是为了逼出 check)。
+// 批间检查 collab_progress_review 按普通任务计数(不豁免、不重置):只有真正的
+// 终局检查能清账,防「批间检查与产出交替派发、永远不终检」绕过闸门。
 export const MAX_TASKS_WITHOUT_CHECK = 12
 export const WARN_TASKS_WITHOUT_CHECK = 8
 
