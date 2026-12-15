@@ -1683,12 +1683,9 @@ export type FormatterStatus = {
   enabled: boolean
 }
 
-export type BadRequestError = {
-  data: unknown
-  errors: Array<{
-    [key: string]: unknown
-  }>
-  success: false
+export type MemoryBadRequestError = {
+  message: string
+  reason: string
 }
 
 export type McpStatusConnecting = {
@@ -1727,6 +1724,14 @@ export type McpStatus =
 
 export type McpUnsupportedOAuthError = {
   error: string
+}
+
+export type BadRequestError = {
+  data: unknown
+  errors: Array<{
+    [key: string]: unknown
+  }>
+  success: false
 }
 
 export type InternalServerError = {
@@ -5474,9 +5479,9 @@ export type MemoryCreateData = {
 
 export type MemoryCreateErrors = {
   /**
-   * BadRequestError
+   * MemoryBadRequestError
    */
-  400: BadRequestError
+  400: MemoryBadRequestError
 }
 
 export type MemoryCreateError = MemoryCreateErrors[keyof MemoryCreateErrors]
@@ -5556,9 +5561,9 @@ export type MemoryUpdateData = {
 
 export type MemoryUpdateErrors = {
   /**
-   * BadRequestError
+   * MemoryBadRequestError
    */
-  400: BadRequestError
+  400: MemoryBadRequestError
   /**
    * NotFoundError
    */

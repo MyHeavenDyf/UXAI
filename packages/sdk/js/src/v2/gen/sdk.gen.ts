@@ -2803,7 +2803,7 @@ export class Memory extends HeyApiClient {
   /**
    * Clear memories
    *
-   * Delete all memory topics of the current project scope (default) or the personal cross-project scope (scope=personal). Returns true on success; returns false (HTTP 200) when clearing failed, e.g. on storage IO errors — data may remain. Callers must treat false as failure.
+   * Delete all memory topics of the current project scope (default) or the personal cross-project scope (scope=personal). Returns true on success; returns false (HTTP 200) when clearing failed, e.g. on storage IO errors or when another process held the storage lock until the timeout — data may remain. Callers must treat false as failure.
    */
   public clear<ThrowOnError extends boolean = false>(
     parameters?: {

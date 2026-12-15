@@ -1000,6 +1000,7 @@ export const dict = {
   "memory.dialog.save": "保存",
   "memory.dialog.saved": "已保存",
   "memory.dialog.saveFailed": "保存记忆失败,请稍后重试。",
+  "memory.dialog.topicConflict": "目标作用范围中已存在相同的记忆,为避免覆盖未执行变更。请保留在当前作用范围,或先处理目标范围中的那条记忆。",
   "memory.dialog.ok": "确定",
   "memory.dialog.editor.titleRequired": "请输入记忆名称",
   "memory.dialog.editor.contentRequired": "请输入记忆内容",

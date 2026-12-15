@@ -46,6 +46,7 @@ export const REASON_MESSAGES: Record<string, string> = {
   "sensitive-content": "Memory content looks like a credential or secret and cannot be saved",
   "not-found": "Memory topic not found",
   "move-failed": "Failed to move the memory to the requested scope",
+  "topic-conflict": "A memory with the same topic already exists in the target scope",
   "persist-failed": "Failed to save the memory",
 }
 
@@ -109,23 +110,30 @@ export async function update(
 ): Promise<SaveResult> {
   if (!persist.list(current.scopeID).some((item) => item.topic === current.topic))
     return { ok: false, reason: "not-found" }
-  const result = await save(scopeID, current.topic, input)
-  if (!result.ok || current.scopeID === scopeID) return result
-  // 搬迁:目标已写入后,再从原作用域删除(写墓碑);删除失败则回滚目标写入,避免同一记忆两处并存
-  const removeFrom = (target: MemoryScopeID) =>
-    persist
-      .applyActionsDetailed(
-        target,
-        [{ action: "delete", topic: current.topic }],
-        Date.now(),
-        undefined,
-        undefined,
-        "user",
-      )
-      .catch(() => ({ applied: 0, rejections: [] }))
-  if ((await removeFrom(current.scopeID)).applied > 0) return result
-  await removeFrom(scopeID)
-  return { ok: false, reason: "move-failed" }
+  if (current.scopeID === scopeID) return save(scopeID, current.topic, input)
+  // 跨作用域迁移:走持久层专用迁移(双作用域锁 + 目标 topic 冲突保护),
+  // 目标已存在同 topic 时返回 topic-conflict,源与目标均保持原样
+  const invalid = validate(input)
+  if (invalid) return { ok: false, reason: invalid }
+  const result = await persist
+    .move(current.scopeID, scopeID, current.topic, () => ({
+      type: input.type,
+      content: input.content.trim(),
+      summary: summaryOf(input.content),
+      title: input.title.trim(),
+      origin: "user",
+      locked: true,
+      source: input.source,
+      sessionId: input.sessionId,
+      sessionTitle: input.sessionTitle,
+    }))
+    .catch(() => ({ status: "move-failed" as const }))
+  if (result.status === "topic-conflict") return { ok: false, reason: "topic-conflict" }
+  if (result.status === "rejected") return { ok: false, reason: REASONS[result.reason] ?? "persist-failed" }
+  if (result.status !== "moved") return { ok: false, reason: result.status }
+  const item = persist.list(scopeID).find((candidate) => candidate.topic === current.topic)
+  if (!item) return { ok: false, reason: "not-found" }
+  return { ok: true, item: { ...item, scope: scopeID === PERSONAL_SCOPE_ID ? "personal" : "project" } }
 }
 
 // 手动输入校验:返回原因码,合法时返回 undefined
@@ -137,7 +145,14 @@ function validate(input: SaveInput) {
   return undefined
 }
 
-// 新增与编辑共用:手动记忆没有单独的摘要,取内容开头的单行文本作摘要(供索引与注入使用)
+// 手动记忆没有单独的摘要,取内容开头的单行文本作摘要(供索引与注入使用)
+const summaryOf = (content: string) =>
+  content
+    .replace(/\s*\n\s*/g, " ")
+    .trim()
+    .slice(0, 200)
+
+// 新增与编辑共用
 async function save(scopeID: MemoryScopeID, topic: string, input: SaveInput): Promise<SaveResult> {
   const invalid = validate(input)
   if (invalid) return { ok: false, reason: invalid }
@@ -152,10 +167,7 @@ async function save(scopeID: MemoryScopeID, topic: string, input: SaveInput): Pr
           topic,
           title: input.title,
           content: input.content,
-          summary: input.content
-            .replace(/\s*\n\s*/g, " ")
-            .trim()
-            .slice(0, 200),
+          summary: summaryOf(input.content),
           source: input.source,
           sessionId: input.sessionId,
           sessionTitle: input.sessionTitle,

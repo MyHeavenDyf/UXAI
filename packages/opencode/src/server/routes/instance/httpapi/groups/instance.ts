@@ -7,7 +7,7 @@ import { Vcs } from "@/project/vcs"
 import { Skill } from "@/skill"
 import { Schema } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/unstable/httpapi"
-import { ApiBadRequestError, ApiNotFoundError } from "../errors"
+import { ApiMemoryBadRequestError, ApiNotFoundError } from "../errors"
 import { Authorization } from "../middleware/authorization"
 import { InstanceContextMiddleware } from "../middleware/instance-context"
 import { WorkspaceRoutingMiddleware } from "../middleware/workspace-routing"
@@ -216,7 +216,7 @@ export const InstanceApi = HttpApi.make("instance")
         HttpApiEndpoint.post("memoryCreate", "/memory", {
           payload: MemoryItem.Input,
           success: described(MemoryItem.Item, "Created memory"),
-          error: ApiBadRequestError,
+          error: ApiMemoryBadRequestError,
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "memory.create",
@@ -230,7 +230,7 @@ export const InstanceApi = HttpApi.make("instance")
           query: MemoryScopeQuery,
           payload: MemoryItem.Input,
           success: described(MemoryItem.Item, "Updated memory"),
-          error: [ApiBadRequestError, ApiNotFoundError],
+          error: [ApiMemoryBadRequestError, ApiNotFoundError],
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "memory.update",
@@ -260,7 +260,7 @@ export const InstanceApi = HttpApi.make("instance")
             identifier: "memory.clear",
             summary: "Clear memories",
             description:
-              "Delete all memory topics of the current project scope (default) or the personal cross-project scope (scope=personal). Returns true on success; returns false (HTTP 200) when clearing failed, e.g. on storage IO errors — data may remain. Callers must treat false as failure.",
+              "Delete all memory topics of the current project scope (default) or the personal cross-project scope (scope=personal). Returns true on success; returns false (HTTP 200) when clearing failed, e.g. on storage IO errors or when another process held the storage lock until the timeout — data may remain. Callers must treat false as failure.",
           }),
         ),
       )

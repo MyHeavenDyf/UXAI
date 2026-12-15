@@ -4,6 +4,8 @@ import { Instance } from "../../src/project/instance"
 import { ControlPaths } from "../../src/server/routes/instance/httpapi/groups/control"
 import { FilePaths } from "../../src/server/routes/instance/httpapi/groups/file"
 import { GlobalPaths } from "../../src/server/routes/instance/httpapi/groups/global"
+import { persist } from "../../src/memory/persist"
+import { MemoryStore } from "../../src/memory/store"
 import { PublicApi } from "../../src/server/routes/instance/httpapi/public"
 import { ExperimentalHttpApiServer } from "../../src/server/routes/instance/httpapi/server"
 import { Server } from "../../src/server/server"
@@ -493,6 +495,38 @@ describe("HttpApi server", () => {
         body: JSON.stringify({ title: "t", content: "c", type: "project" }),
       })
       expect(missing.status).toBe(404)
+
+      // 跨作用域迁移冲突:个人作用域已存在同 topic 时,把项目侧同 topic 记忆迁过去
+      // → 两套后端均返回 400 + 稳定原因码 topic-conflict,且源与目标内容均不变
+      const personalCreated = await client.request(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ title: "个人侧", content: "个人侧内容", type: "project", scope: "personal" }),
+      })
+      expect(personalCreated.status).toBe(200)
+      const personalItem = await read<{ topic: string }>(personalCreated)
+      await persist.applyActions(
+        MemoryStore.scopeID(tmp.path),
+        [{ action: "create", type: "project", topic: personalItem.topic, content: "项目侧内容", summary: "项目侧内容" }],
+        Date.now(),
+      )
+      const conflict = await client.request(`${url}/topic/${personalItem.topic}?scope=project`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ title: "试图覆盖", content: "试图覆盖", type: "project", scope: "personal" }),
+      })
+      expect(conflict.status).toBe(400)
+      expect(await read<{ message: string; reason: string }>(conflict)).toEqual({
+        message: MemoryStore.REASON_MESSAGES["topic-conflict"],
+        reason: "topic-conflict",
+      })
+      const personalRows = await read<Listed>(await client.request(`${url}?scope=personal`, { headers }))
+      expect(personalRows.filter((row) => row.topic === personalItem.topic)).toEqual([
+        expect.objectContaining({ topic: personalItem.topic, content: "个人侧内容" }),
+      ])
+      expect(await read<Listed>(await client.request(`${url}?scope=project`, { headers }))).toEqual([
+        expect.objectContaining({ topic: personalItem.topic, content: "项目侧内容" }),
+      ])
     }
   })
 

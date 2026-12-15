@@ -61,7 +61,13 @@ export type MemoryRow = {
 }
 
 const LOCK_TIMEOUT_MS = 10_000
+const LOCK_POLL_MS = 50
 const LOCK_STALE_MS = 30_000
+// 锁等待上限(测试可缩短,避免用例等待真实 10s)
+let lockTimeoutMs = LOCK_TIMEOUT_MS
+export function setLockTimeoutForTest(ms: number) {
+  lockTimeoutMs = ms
+}
 // 异步等待:同步 Atomics.wait 会阻塞整个线程(锁竞争期间其它 fiber 全部冻结)
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
@@ -138,6 +144,30 @@ export function redactSecrets(value: string) {
   )
 }
 
+// 用户可写的自由文本字段:写入前全部做敏感信息校验(持久层统一入口,
+// 直接调用 applyActionsDetailed / move 也受保护),读取时全部脱敏。
+// topic/type/sessionId 是标识符,不在此列(脱敏会破坏跳转与关联)。
+const TEXT_FIELDS = ["content", "summary", "title", "source", "sessionTitle"] as const
+type TextField = (typeof TEXT_FIELDS)[number]
+
+function isSensitiveText(value: string | undefined) {
+  return value !== undefined && isSensitive(value)
+}
+
+// 一条写入操作(含迁移写入的行)的文本字段敏感校验:任一字段命中即视为敏感
+function sensitiveText(fields: Partial<Record<TextField, string | undefined>>) {
+  return TEXT_FIELDS.some((field) => isSensitiveText(fields[field]))
+}
+
+// 行级写入校验(与 create/update 的长度/类型/敏感校验同口径),返回拒绝原因
+function rowRejection(row: { type: string; content: string; summary: string; title?: string; source?: string; sessionTitle?: string }) {
+  if (!TYPES.includes(row.type)) return "invalid-type"
+  if (!row.content || !row.summary) return "empty-content"
+  if (row.content.length > 2000 || row.summary.length > 200) return "length-cap"
+  if (sensitiveText(row)) return "sensitive"
+  return undefined
+}
+
 function writeFileAtomic(file: string, content: string) {
   assertLockHeld()
   // 所有写入口的父目录链符号链接检查(与读侧统一):防写逃逸
@@ -163,6 +193,39 @@ function isPidAlive(pid: number) {
   }
 }
 
+// 死进程接管:持有者 PID 已死 → rename 原子接管(单胜者:第二个 rename ENOENT)。
+// 活进程持锁(即使超过 stale 阈值)一律不接管——超时接管存活进程会造成双写。
+function takeOverIfHolderDead(lockPath: string) {
+  try {
+    const holder = fs.readFileSync(lockPath, "utf8")
+    const pid = Number(holder.split("-")[0])
+    const dead = !Number.isFinite(pid) || pid <= 0 || !isPidAlive(pid)
+    if (!dead) return
+    const taken = `${lockPath}.${randomUUID()}.stale`
+    try {
+      fs.renameSync(lockPath, taken)
+      if (fs.readFileSync(taken, "utf8") === holder) fs.rmSync(taken, { force: true })
+      else if (!fs.existsSync(lockPath)) fs.renameSync(taken, lockPath)
+    } catch {}
+  } catch {}
+}
+
+// 单次锁获取尝试(同步/异步两条等待路径共用):
+// - openSync("wx") 成功 → 写入唯一 token 并返回句柄(唯一持有者)
+// - EEXIST(其他进程持锁)→ 按持有者存活决定是否接管,返回 undefined 由调用方等待重试
+// - 其他错误(权限/路径等)→ 直接抛出,不得当作"锁被占用"静默重试
+function tryAcquireLock(lockPath: string, token: string): LockHandle | undefined {
+  try {
+    const fd = fs.openSync(lockPath, "wx")
+    fs.writeSync(fd, token)
+    return { fd, token, lockPath }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+    takeOverIfHolderDead(lockPath)
+    return undefined
+  }
+}
+
 // 锁获取协议:
 // - 正常竞争:openSync("wx") 单创建者,唯一持有者
 // - 死进程接管:持有者 PID 已死 → rename 原子接管(单胜者:第二个 rename ENOENT)
@@ -172,30 +235,12 @@ function isPidAlive(pid: number) {
 //   被接管/锁丢失立即中止写入(不依赖后续版本纠偏)
 async function acquireLock(lockPath: string): Promise<LockHandle | undefined> {
   const token = `${process.pid}-${randomUUID()}`
-  const deadline = Date.now() + LOCK_TIMEOUT_MS
+  const deadline = Date.now() + lockTimeoutMs
   for (;;) {
-    try {
-      const fd = fs.openSync(lockPath, "wx")
-      fs.writeSync(fd, token)
-      return { fd, token, lockPath }
-    } catch {
-      // 仅死进程接管;活进程(无论持锁多久)一律等待
-      try {
-        const holder = fs.readFileSync(lockPath, "utf8")
-        const pid = Number(holder.split("-")[0])
-        const dead = !Number.isFinite(pid) || pid <= 0 || !isPidAlive(pid)
-        if (dead) {
-          const taken = `${lockPath}.${randomUUID()}.stale`
-          try {
-            fs.renameSync(lockPath, taken)
-            if (fs.readFileSync(taken, "utf8") === holder) fs.rmSync(taken, { force: true })
-            else if (!fs.existsSync(lockPath)) fs.renameSync(taken, lockPath)
-          } catch {}
-        }
-      } catch {}
-      if (Date.now() > deadline) return undefined
-      await sleep(50)
-    }
+    const handle = tryAcquireLock(lockPath, token)
+    if (handle) return handle
+    if (Date.now() > deadline) return undefined
+    await sleep(LOCK_POLL_MS)
   }
 }
 
@@ -209,31 +254,50 @@ function releaseLock(handle: LockHandle) {
 }
 
 // 锁持有校验:写原语落盘前调用——锁被接管(token 变化)后旧持有者
-// 的后续写入立即中止,不依赖后续版本覆盖
-let activeLock: LockHandle | undefined
+// 的后续写入立即中止,不依赖后续版本覆盖。
+// 持有的锁以集合维护:单作用域操作持 1 把,跨作用域迁移持 2 把;
+// 集合中任一把丢失归属即中止(迁移写入同时受两把锁保护)。
+const activeLocks: LockHandle[] = []
 
 function assertLockHeld() {
-  if (!activeLock) return
+  for (const handle of activeLocks) {
+    let holder: string
+    try {
+      holder = fs.readFileSync(handle.lockPath, "utf8")
+    } catch {
+      throw new Error("memory lock lost: lock file unreadable")
+    }
+    if (holder !== handle.token) throw new Error("memory lock lost: another process took over")
+  }
+}
+
+// 多作用域锁:按 scopeID 固定顺序(字典序)获取,任意多锁调用方顺序一致,
+// 不会形成环路等待;任一把获取失败(超时)即释放已获取的全部锁并抛错。
+// 两把锁全部到手后才把句柄放入 activeLocks 并执行 fn——临界区内
+// 对两个作用域的每次落盘都校验两把锁的归属。
+async function withScopeLocks<T>(scopeIDs: MemoryScopeID[], fn: () => T): Promise<T> {
+  const acquired: LockHandle[] = []
   try {
-    const holder = fs.readFileSync(activeLock.lockPath, "utf8")
-    if (holder !== activeLock.token) throw new Error("memory lock lost: another process took over")
-  } catch (error) {
-    if ((error as Error).message?.includes("lock lost")) throw error
-    throw new Error("memory lock lost: lock file unreadable")
+    for (const id of [...new Set(scopeIDs)].sort()) {
+      fs.mkdirSync(projectDir(id), { recursive: true })
+      const handle = await acquireLock(lockFile(id))
+      if (!handle) throw new Error(`memory lock timeout: ${id}`)
+      acquired.push(handle)
+    }
+    activeLocks.push(...acquired)
+    try {
+      return fn()
+    } finally {
+      activeLocks.splice(activeLocks.length - acquired.length, acquired.length)
+    }
+  } finally {
+    // 逆序释放;releaseLock 只删除 token 仍归自己的锁文件,不删他人接管后的锁
+    for (const handle of acquired.reverse()) releaseLock(handle)
   }
 }
 
 export async function withProjectLock<T>(scopeID: MemoryScopeID, fn: () => T): Promise<T> {
-  fs.mkdirSync(projectDir(scopeID), { recursive: true })
-  const handle = await acquireLock(lockFile(scopeID))
-  if (!handle) throw new Error(`memory lock timeout: ${scopeID}`)
-  try {
-    activeLock = handle
-    return fn()
-  } finally {
-    activeLock = undefined
-    releaseLock(handle)
-  }
+  return withScopeLocks([scopeID], fn)
 }
 
 // ---------------------------------------------------------------------------
@@ -556,7 +620,8 @@ export async function applyActionsDetailed(
           reject(index, "merge", from, "length-cap")
           return
         }
-        if (isSensitive(content) || isSensitive(summary)) {
+        // 敏感校验覆盖全部文本字段(含 title/source/sessionTitle)
+        if (sensitiveText(action)) {
           reject(index, "merge", from, "sensitive")
           return
         }
@@ -620,7 +685,8 @@ export async function applyActionsDetailed(
         reject(index, String((action as { action?: string }).action ?? "?"), actionTopic, "length-cap")
         return
       }
-      if (isSensitive(content) || isSensitive(summary)) {
+      // 敏感校验覆盖全部文本字段(含 title/source/sessionTitle)
+      if (sensitiveText(action)) {
         reject(index, String((action as { action?: string }).action ?? "?"), actionTopic, "sensitive")
         return
       }
@@ -669,6 +735,91 @@ export async function applyActionsDetailed(
     writeTombstones(scopeID, tombstones)
     regenerateIndex(scopeID)
     return { applied, rejections }
+  })
+}
+
+// ---------------------------------------------------------------------------
+// 跨作用域迁移(手动编辑切换作用范围):专用持久化方法,不改变 AI create/update 语义。
+// - 双作用域锁内完成:源存在 → 目标不存在 → 写目标(create-only)→ 源写墓碑再删文件
+// - 目标已存在同 topic → topic-conflict:不覆盖目标、不删源、不改目标
+// - 源删除失败 → 回滚:恢复源墓碑(源记忆原样可见);目标副本仅在仍为本次写入时才撤销,
+//   无法确认归属(理论上仅锁丢失)则保留两份——任何失败场景至少保留一份有效记忆
+// ---------------------------------------------------------------------------
+
+export type MoveResult =
+  | { status: "moved"; row: MemoryRow }
+  | { status: "not-found" }
+  | { status: "topic-conflict" }
+  | { status: "rejected"; reason: string }
+  | { status: "move-failed" }
+
+// 路径存在性(lstat:符号链接本身存在也算占用,不跟随)
+function pathPresent(file: string) {
+  try {
+    fs.lstatSync(file)
+    return true
+  } catch {
+    return false
+  }
+}
+
+// 回滚归属校验:目标文件内容仍与本次写入完全一致,才视为本次迁移的副本
+function isWrittenRow(scopeID: MemoryScopeID, row: MemoryRow) {
+  const current = readRows(scopeID).find((candidate) => candidate.topic === row.topic)
+  return (
+    !!current && current.version === row.version && current.content === row.content && current.title === row.title
+  )
+}
+
+export async function move(
+  from: MemoryScopeID,
+  to: MemoryScopeID,
+  topic: string,
+  // 基于源条目构造目标条目(调用方整理元数据);version/time_updated 由迁移写入时填充
+  build: (source: MemoryRow) => Omit<MemoryRow, "topic" | "version" | "time_updated">,
+): Promise<MoveResult> {
+  if (!TOPIC_RE.test(topic)) return { status: "rejected", reason: "invalid-topic" }
+  return withScopeLocks([from, to], () => {
+    const source = readRows(from).find((row) => row.topic === topic)
+    if (!source) return { status: "not-found" }
+    // 冲突检查在持锁临界区内完成,检查与写入之间不存在其他写操作(无 TOCTOU 窗口)。
+    // 目标已存在同 topic(含符号链接/残留文件)一律拒绝:不覆盖、不改动
+    const target = topicFile(to, topic)
+    if (pathPresent(target)) return { status: "topic-conflict" }
+    const version = Date.now()
+    const row: MemoryRow = { ...build(source), topic, version, time_updated: version }
+    const rejection = rowRejection(row)
+    if (rejection) return { status: "rejected", reason: rejection }
+    // 1. 写目标(create-only:此前已确认目标不存在)
+    writeRow(to, row)
+    // 2. 删源:先写墓碑再删文件(与 delete 一致,防中途故障后复活)
+    const tombstones = readTombstones(from)
+    bury(tombstones, topic, source.version)
+    writeTombstones(from, tombstones)
+    try {
+      assertLockHeld()
+      fs.rmSync(topicFile(from, topic))
+    } catch {
+      // 源删除失败:恢复源墓碑使源记忆原样可见;目标副本仅在仍为本次写入时撤销
+      try {
+        const restored = readTombstones(from)
+        delete restored[topic]
+        writeTombstones(from, restored)
+        if (isWrittenRow(to, row)) fs.rmSync(target, { force: true })
+      } catch {}
+      regenerateIndex(from)
+      regenerateIndex(to)
+      return { status: "move-failed" }
+    }
+    // 3. 成功:目标作用域若有该 topic 的旧墓碑,本次迁移以新版本合法重建并解除
+    const targetTombstones = readTombstones(to)
+    if (targetTombstones[topic] !== undefined) {
+      delete targetTombstones[topic]
+      writeTombstones(to, targetTombstones)
+    }
+    regenerateIndex(from)
+    regenerateIndex(to)
+    return { status: "moved", row }
   })
 }
 
@@ -857,15 +1008,17 @@ export function list(scopeID: MemoryScopeID): MemoryListItem[] {
         .map(({ row, time_updated }) => ({
           topic: row.topic,
           type: row.type,
+          // 读取出口统一脱敏:历史文件/手编文件可能含未脱敏的文本,写侧校验管不到存量;
+          // 标识字段(topic/sessionId)不脱敏,保证跳转与关联
           content: redactSecrets(row.content),
           summary: redactSecrets(row.summary),
           time_updated,
-          title: row.title,
+          title: row.title ? redactSecrets(row.title) : row.title,
           origin: row.origin,
           locked: row.locked,
-          source: row.source,
+          source: row.source ? redactSecrets(row.source) : row.source,
           source_session_id: row.sessionId,
-          source_session_title: row.sessionTitle,
+          source_session_title: row.sessionTitle ? redactSecrets(row.sessionTitle) : row.sessionTitle,
         }))
     )
   } catch {
@@ -929,32 +1082,29 @@ export function clear(scopeID: MemoryScopeID): boolean {
   }
 }
 
-// clear 的同步锁版本(clear 本身是同步接口)
+// clear 的同步锁版本(clear 本身是同步接口)。与异步锁共用同一套获取协议
+// (tryAcquireLock:EEXIST 才等待重试、死进程接管、其他错误直接抛出)与唯一 token。
+// 等待上限内拿不到锁 → 抛出 lock timeout,由 clear() 转为 false;
+// 绝不在未持锁的情况下执行清理(旧实现在重试耗尽后直接 fn(),会造成无锁写入)。
 function withProjectLockSync<T>(scopeID: MemoryScopeID, fn: () => T): T {
   fs.mkdirSync(projectDir(scopeID), { recursive: true })
-  const lock = lockFile(scopeID)
-  const token = `${process.pid}-clear`
-  // 同步短自旋:clear 通常无竞争
-  for (let i = 0; i < 100; i++) {
-    const fd = fs.openSync(lock, "wx")
-    if (fd >= 0) {
-      fs.writeSync(fd, token)
-      fs.closeSync(fd)
-      activeLock = { fd: -1, token, lockPath: lock }
+  const lockPath = lockFile(scopeID)
+  const token = `${process.pid}-${randomUUID()}`
+  const deadline = Date.now() + lockTimeoutMs
+  for (;;) {
+    const handle = tryAcquireLock(lockPath, token)
+    if (handle) {
+      activeLocks.push(handle)
       try {
         return fn()
       } finally {
-        activeLock = undefined
-        // token 归属校验:锁被接管时不删别人的锁
-        try {
-          if (fs.readFileSync(lock, "utf8") === token) fs.rmSync(lock, { force: true })
-        } catch {}
+        activeLocks.splice(activeLocks.indexOf(handle), 1)
+        releaseLock(handle)
       }
     }
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
+    if (Date.now() > deadline) throw new Error(`memory lock timeout: ${scopeID}`)
+    Bun.sleepSync(LOCK_POLL_MS)
   }
-  // 极端竞争:直接执行(墓碑+epoch 已兜底)
-  return fn()
 }
 
 export * as persist from "./persist"

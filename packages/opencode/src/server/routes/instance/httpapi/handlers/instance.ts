@@ -12,7 +12,7 @@ import { Session } from "@/session/session"
 import { Effect } from "effect"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../api"
-import { ApiBadRequestError, notFound } from "../errors"
+import { ApiMemoryBadRequestError, notFound } from "../errors"
 import { ApiVcsApplyError } from "../groups/instance"
 import { markInstanceForDisposal } from "../lifecycle"
 
@@ -128,7 +128,7 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
       Effect.gen(function* () {
         if (!sessionID) return ""
         const info = yield* session.get(sessionID as never).pipe(Effect.catch(() => Effect.succeed(undefined)))
-        if (!info) return yield* new ApiBadRequestError({ message: `Session not found: ${sessionID}` })
+        if (!info) return yield* new ApiMemoryBadRequestError({ message: `Session not found: ${sessionID}`, reason: "session-not-found" })
         return info.title ?? ""
       })
 
@@ -146,7 +146,7 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
       const scope = yield* memoryScope(ctx.payload.scope)
       const result = yield* Effect.promise(() => MemoryStore.create(scope, saveInput(ctx.payload, sessionTitle)))
       if (!result.ok) {
-        return yield* new ApiBadRequestError({ message: MemoryStore.REASON_MESSAGES[result.reason] ?? result.reason })
+        return yield* new ApiMemoryBadRequestError({ message: MemoryStore.REASON_MESSAGES[result.reason] ?? result.reason, reason: result.reason })
       }
       return result.item
     })
@@ -164,7 +164,7 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
       )
       if (result.ok) return result.item
       if (result.reason === "not-found") return yield* notFound(`Memory topic not found: ${ctx.params.topic}`)
-      return yield* new ApiBadRequestError({ message: MemoryStore.REASON_MESSAGES[result.reason] ?? result.reason })
+      return yield* new ApiMemoryBadRequestError({ message: MemoryStore.REASON_MESSAGES[result.reason] ?? result.reason, reason: result.reason })
     })
 
     const removeMemory = Effect.fn("InstanceHttpApi.memory.remove")(function* (ctx: {

@@ -8,6 +8,7 @@ import {
   matchesQuery,
   type MemoryForm,
   type MemoryRow,
+  type MemorySession,
 } from "./memory-dialog-store"
 
 const row = (topic: string, overrides?: Partial<MemoryRow>): MemoryRow => ({
@@ -45,12 +46,18 @@ function harness(initialDirectory = "A") {
     deferred: Deferred<MemoryRow>
   }> = []
   const errors: string[] = []
+  const sessionCalls: Array<{ directory: string; deferred: Deferred<MemorySession[]> }> = []
 
   const dialog = createMemoryDialog({
     directory: () => directory,
     load: (dir) => {
       const next = deferred<MemoryRow[]>()
       loadCalls.push({ directory: dir, deferred: next })
+      return next.promise
+    },
+    loadSessions: (dir) => {
+      const next = deferred<MemorySession[]>()
+      sessionCalls.push({ directory: dir, deferred: next })
       return next.promise
     },
     remove: (dir, target) => {
@@ -71,6 +78,7 @@ function harness(initialDirectory = "A") {
     loadCalls,
     removeCalls,
     saveCalls,
+    sessionCalls,
     errors,
     switchTo(next: string) {
       directory = next
@@ -224,5 +232,112 @@ describe("memory dialog store", () => {
     expect(h.dialog.store.rows.map((item) => item.topic)).toEqual(["a"])
     expect(h.dialog.store.busy).toBe(false)
     expect(h.errors).toEqual(["invalid-title"])
+  })
+})
+
+describe("关联对话候选列表:缓存绑定 directory,迟到响应不得覆盖", () => {
+  const session = (id: string): MemorySession => ({ id, title: `title of ${id}` })
+  const directories = (h: ReturnType<typeof harness>) => h.sessionCalls.map((call) => call.directory)
+
+  test("A 项目加载成功后切换到 B,B 只显示自己的会话;同一目录不重复请求", async () => {
+    const h = harness("A")
+    const loadingA = h.dialog.loadSessions()
+    expect(directories(h)).toEqual(["A"])
+    h.sessionCalls[0].deferred.resolve([session("ses_a1")])
+    await loadingA
+    expect(h.dialog.store.sessions.map((item) => item.id)).toEqual(["ses_a1"])
+    expect(h.dialog.store.sessionsLoaded).toBe(true)
+    // 同一目录再次触发:复用缓存,不重复请求
+    await h.dialog.loadSessions()
+    expect(h.sessionCalls.length).toBe(1)
+    // 切换到 B:旧缓存失效,按新目录加载,只显示 B 的会话
+    h.switchTo("B")
+    const loadingB = h.dialog.loadSessions()
+    expect(directories(h)).toEqual(["A", "B"])
+    h.sessionCalls[1].deferred.resolve([session("ses_b1")])
+    await loadingB
+    expect(h.dialog.store.sessions.map((item) => item.id)).toEqual(["ses_b1"])
+    expect(h.dialog.store.sessionsDirectory).toBe("B")
+  })
+
+  test("A 请求未完成时切换 B:A 的迟到响应不能覆盖 B", async () => {
+    const h = harness("A")
+    const loadingA = h.dialog.loadSessions()
+    h.switchTo("B")
+    // 编辑器仍打开:按新目录重新加载
+    const loadingB = h.dialog.loadSessions()
+    expect(directories(h)).toEqual(["A", "B"])
+    // A 的迟到响应到达:丢弃,且不打断 B 的加载状态
+    h.sessionCalls[0].deferred.resolve([session("ses_a_late")])
+    await loadingA
+    expect(h.dialog.store.sessions).toEqual([])
+    expect(h.dialog.store.sessionsLoading).toBe(true)
+    h.sessionCalls[1].deferred.resolve([session("ses_b1")])
+    await loadingB
+    expect(h.dialog.store.sessions.map((item) => item.id)).toEqual(["ses_b1"])
+  })
+
+  test("编辑器保持打开时切换项目:按新目录自动重新加载", async () => {
+    const h = harness("A")
+    const loadingA = h.dialog.loadSessions()
+    h.sessionCalls[0].deferred.resolve([session("ses_a1")])
+    await loadingA
+    // 组件在 projectDir 变化时触发:旧缓存(已加载的 A)不得复用
+    h.switchTo("B")
+    const loadingB = h.dialog.loadSessions()
+    expect(h.sessionCalls[1]?.directory).toBe("B")
+    expect(h.dialog.store.sessions).toEqual([])
+    h.sessionCalls[1].deferred.resolve([session("ses_b1"), session("ses_b2")])
+    await loadingB
+    expect(h.dialog.store.sessions.map((item) => item.id)).toEqual(["ses_b1", "ses_b2"])
+  })
+
+  test("B 返回空列表时视为已加载,不能重复无限请求", async () => {
+    const h = harness("B")
+    const loading = h.dialog.loadSessions()
+    h.sessionCalls[0].deferred.resolve([])
+    await loading
+    expect(h.dialog.store.sessionsLoaded).toBe(true)
+    expect(h.dialog.store.sessions).toEqual([])
+    await h.dialog.loadSessions()
+    await h.dialog.loadSessions()
+    expect(h.sessionCalls.length).toBe(1)
+  })
+
+  test("快速 A → B → C 切换,乱序到达的响应只有 C 能落地", async () => {
+    const h = harness("A")
+    const loadingA = h.dialog.loadSessions()
+    h.switchTo("B")
+    const loadingB = h.dialog.loadSessions()
+    h.switchTo("C")
+    const loadingC = h.dialog.loadSessions()
+    expect(directories(h)).toEqual(["A", "B", "C"])
+    // C 先到,B、A 随后迟到
+    h.sessionCalls[2].deferred.resolve([session("ses_c")])
+    await loadingC
+    h.sessionCalls[1].deferred.resolve([session("ses_b")])
+    await loadingB
+    h.sessionCalls[0].deferred.resolve([session("ses_a")])
+    await loadingA
+    expect(h.dialog.store.sessions.map((item) => item.id)).toEqual(["ses_c"])
+    expect(h.dialog.store.sessionsDirectory).toBe("C")
+    expect(h.dialog.store.sessionsLoading).toBe(false)
+  })
+
+  test("请求失败时加载状态正确恢复,不能一直显示 loading;失败后可重试", async () => {
+    const h = harness("A")
+    const loading = h.dialog.loadSessions()
+    expect(h.dialog.store.sessionsLoading).toBe(true)
+    h.sessionCalls[0].deferred.reject(new Error("network"))
+    await loading
+    expect(h.dialog.store.sessionsLoading).toBe(false)
+    expect(h.dialog.store.sessionsLoaded).toBe(false)
+    expect(h.errors).toEqual(["network"])
+    const retry = h.dialog.loadSessions()
+    expect(h.sessionCalls.length).toBe(2)
+    h.sessionCalls[1].deferred.resolve([session("ses_a1")])
+    await retry
+    expect(h.dialog.store.sessionsLoaded).toBe(true)
+    expect(h.dialog.store.sessions.map((item) => item.id)).toEqual(["ses_a1"])
   })
 })

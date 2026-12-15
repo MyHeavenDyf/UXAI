@@ -1,7 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount, type Component, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useNavigate } from "@solidjs/router"
-import type { Session } from "@opencode-ai/sdk/v2/client"
 import { Button } from "@opencode-ai/ui/button"
 import { Dialog } from "@opencode-ai/ui/dialog"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
@@ -254,6 +253,12 @@ const errorMessage = (error: unknown, fallback: string) => {
   return typeof message === "string" && message ? message : fallback
 }
 
+// 服务端 400 响应体中的稳定原因码(记忆接口的形状为 { message, reason })
+const errorReason = (error: unknown) => {
+  const data = (error as { data?: { reason?: unknown } } | undefined)?.data
+  return data && typeof data === "object" && typeof data.reason === "string" ? data.reason : undefined
+}
+
 // SDK 生成的字段类型比界面所需的更宽(数值字面量联合),此处收窄为界面模型
 const memoryRow = (row: unknown) => row as MemoryRow
 const memoryRows = (rows: unknown) => rows as MemoryRow[]
@@ -267,11 +272,10 @@ export const DialogMemory: Component = () => {
   const projectDir = useProjectDir()
   const [ui, setUi] = createStore<{
     query: string
-    sessions: Session[]
     editor?: { row?: MemoryRow; form: MemoryForm }
     confirm?: MemoryRow
     notice?: string
-  }>({ query: "", sessions: [] })
+  }>({ query: "" })
 
   // Tab 状态:"overview"=记忆全景, "categories"=记忆类目
   const [activeTab, setActiveTab] = createSignal<"overview" | "categories">("categories")
@@ -313,8 +317,21 @@ export const DialogMemory: Component = () => {
       const result = current
         ? await sdk.memory.update({ ...body, topic: current.topic, query_scope: current.scope, body_scope: form.scope })
         : await sdk.memory.create({ ...body, scope: form.scope })
-      if (!result.data) throw new Error(errorMessage(result.error, t("memory.dialog.saveFailed")))
+      // 保存失败:跨作用域迁移冲突时服务端返回原因码 topic-conflict,展示本地化的冲突提示;
+      // 其余原因沿用服务端消息(服务端消息不含用户提交的原始内容)
+      if (!result.data) {
+        throw new Error(
+          errorReason(result.error) === "topic-conflict"
+            ? t("memory.dialog.topicConflict")
+            : errorMessage(result.error, t("memory.dialog.saveFailed")),
+        )
+      }
       return memoryRow(result.data)
+    },
+    // 关联对话候选:由 store 按 directory 缓存(目录切换后旧缓存失效、迟到响应丢弃)
+    loadSessions: async (directory) => {
+      const result = await client(directory).session.list({ directory, roots: true, limit: 100 })
+      return result.data ?? []
     },
     onError: (message) => showToast({ variant: "error", title: t("common.requestFailed"), description: message }),
   })
@@ -375,18 +392,18 @@ export const DialogMemory: Component = () => {
     navigate(`${DESIGN_AGENTS.has(session.agent ?? "") ? "/make" : "/insight"}/${sessionID}`)
   }
 
+  // 项目切换:记忆列表重新加载
   createEffect(on(projectDir, () => void store.refresh()))
 
+  // 关联对话候选(缓存与请求凭证由 store 维护,这里只负责触发时机):
+  // - 编辑器打开时加载;编辑器保持打开期间切换项目,按新目录重新加载
+  // - 项目切换时旧缓存与在途请求一并失效(编辑器未打开同样失效,
+  //   避免下次打开时先闪现旧项目的会话);失效与加载在同一处按序执行
   createEffect(
-    on(
-      () => ui.editor !== undefined,
-      async (open) => {
-        const directory = projectDir()
-        if (!open || ui.sessions.length > 0 || !directory) return
-        const result = await client(directory).session.list({ directory, roots: true, limit: 100 })
-        setUi("sessions", result.data ?? [])
-      },
-    ),
+    on([() => ui.editor !== undefined, projectDir], ([open], previous) => {
+      if (previous && previous[1] !== projectDir()) store.invalidateSessions()
+      if (open) void store.loadSessions()
+    }),
   )
 
   // 自动提取时标题可能还没生成:没有标题快照的来源会话按当前标题补齐
@@ -422,7 +439,7 @@ export const DialogMemory: Component = () => {
   const typeOptions = () => TYPES.map((id) => ({ id, label: typeLabel(id) }))
   const sessionOptions = () => [
     { id: "", title: t("memory.dialog.noSession") },
-    ...ui.sessions.map((session) => ({ id: session.id, title: session.title?.trim() || session.id })),
+    ...store.store.sessions.map((session) => ({ id: session.id, title: session.title?.trim() || session.id })),
   ]
   const originKey = (row: MemoryRow) =>
     row.origin === "user" ? "memory.dialog.origin.user" : "memory.dialog.origin.ai"

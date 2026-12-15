@@ -20,7 +20,10 @@ const ScopeQuery = z.object({ scope: z.enum(["project", "personal"]).optional() 
 const scopeOf = (scope: "project" | "personal" | undefined, directory: string) =>
   scope === "personal" ? MemoryStore.PERSONAL_SCOPE_ID : MemoryStore.scopeID(directory)
 
-const badRequest = (message: string) => new HTTPException(400, { res: Response.json({ message }, { status: 400 }) })
+// 400 响应体携带稳定原因码(reason,如 topic-conflict / session-not-found / invalid-title),
+// 与 Effect HttpApi 的 MemoryBadRequestError 保持同一形状,供 SDK/前端展示可理解的提示
+const badRequest = (message: string, reason?: string) =>
+  new HTTPException(400, { res: Response.json({ message, ...(reason ? { reason } : {}) }, { status: 400 }) })
 const notFound = (message: string) =>
   new HTTPException(404, { res: Response.json(new NotFoundError({ message }).toObject(), { status: 404 }) })
 
@@ -29,7 +32,7 @@ const linkedTitle = (sessionID: string | undefined, sessions: Session.Interface)
   Effect.gen(function* () {
     if (!sessionID) return ""
     const info = yield* sessions.get(sessionID as never).pipe(Effect.catch(() => Effect.succeed(undefined)))
-    if (!info) return yield* Effect.fail(badRequest(`Session not found: ${sessionID}`))
+    if (!info) return yield* Effect.fail(badRequest(`Session not found: ${sessionID}`, "session-not-found"))
     return info.title ?? ""
   })
 
@@ -100,7 +103,7 @@ export const MemoryRoutes = lazy(() =>
           const result = yield* Effect.promise(() =>
             MemoryStore.create(scopeOf(body.scope, ctx.directory), createBody(body, sessionTitle)),
           )
-          if (!result.ok) return yield* Effect.fail(badRequest(MemoryStore.REASON_MESSAGES[result.reason] ?? result.reason))
+          if (!result.ok) return yield* Effect.fail(badRequest(MemoryStore.REASON_MESSAGES[result.reason] ?? result.reason, result.reason))
           return result.item
         }),
     )
@@ -133,7 +136,7 @@ export const MemoryRoutes = lazy(() =>
           )
           if (result.ok) return result.item
           if (result.reason === "not-found") return yield* Effect.fail(notFound(`Memory topic not found: ${topic}`))
-          return yield* Effect.fail(badRequest(MemoryStore.REASON_MESSAGES[result.reason] ?? result.reason))
+          return yield* Effect.fail(badRequest(MemoryStore.REASON_MESSAGES[result.reason] ?? result.reason, result.reason))
         }),
     )
     .delete(
@@ -181,7 +184,7 @@ export const MemoryRoutes = lazy(() =>
       describeRoute({
         summary: "Clear memories",
         description:
-          "Delete all memory topics of the current project scope (default) or the personal cross-project scope (scope=personal). Returns true on success; returns false (HTTP 200) when clearing failed, e.g. on storage IO errors — data may remain. Callers must treat false as failure.",
+          "Delete all memory topics of the current project scope (default) or the personal cross-project scope (scope=personal). Returns true on success; returns false (HTTP 200) when clearing failed, e.g. on storage IO errors or when another process held the storage lock until the timeout — data may remain. Callers must treat false as failure.",
         operationId: "memory.clear",
         responses: {
           200: {
