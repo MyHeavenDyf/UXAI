@@ -496,9 +496,10 @@ function createGlobalSync() {
     )
   }
 
-  async function refreshSkills(): Promise<void> {
-    // refresh 响应返回时 server 端 invalidateAll 已完成,后续拉 command 必为新列表
-    await globalSDK.client.app.skills2.refresh()
+  async function refreshSkills(directory?: string): Promise<void> {
+    // 带上真实目录，避免 /skill/refresh 在无 directory 时回落到 sidecar 的 cwd，
+    // 触发 Home 目录实例初始化。Skill 缓存本身仍是全局失效。
+    await globalSDK.client.app.skills2.refresh(directory ? { directory } : undefined)
     await refreshCommands()
   }
 

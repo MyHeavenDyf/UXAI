@@ -54,7 +54,7 @@ import {
 } from "../groups/session"
 import * as SessionError from "./session-errors"
 import { ApiBadRequestError, notFound } from "../errors"
-import { elapsedMs, PerfPrefix, perfDebug, perfInfo, perfWarn, traceIDFrom } from "@/util/perf"
+import { elapsedMs, PerfPrefix, PerfTrace, perfDebug, perfInfo, perfWarn, traceIDFrom } from "@/util/perf"
 
 const log = Log.create({ service: "session-httpapi" })
 
@@ -77,6 +77,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     const list = Effect.fn("SessionHttpApi.list")(function* (ctx: { query: typeof ListQuery.Type }) {
       const request = yield* HttpServerRequest.HttpServerRequest
       const traceId = traceIDFrom(request.headers)
+      yield* Effect.sync(() => PerfTrace.enter(traceId))
       const startedAt = performance.now()
       perfDebug(PerfPrefix.session, "request.start", {
         traceId,
@@ -209,6 +210,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       }
       const request = yield* HttpServerRequest.HttpServerRequest
       const traceId = traceIDFrom(request.headers)
+      yield* Effect.sync(() => PerfTrace.enter(traceId))
       const startedAt = performance.now()
       perfDebug(PerfPrefix.message, "request.start", {
         traceId,

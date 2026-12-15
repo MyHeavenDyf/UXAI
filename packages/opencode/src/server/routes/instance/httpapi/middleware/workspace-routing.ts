@@ -65,7 +65,13 @@ function defaultDirectory(request: HttpServerRequest.HttpServerRequest, url: URL
   const fromHeader = request.headers["x-opencode-directory"]
   const fallback = process.cwd()
   const result = fromQuery || fromHeader || fallback
-  log.info("defaultDirectory", { fromQuery, fromHeader, fallback, result })
+  log.info("defaultDirectory", {
+    fromQuery,
+    fromHeader,
+    fallback,
+    result,
+    source: fromQuery ? "query" : fromHeader ? "header" : "fallback",
+  })
   return result
 }
 

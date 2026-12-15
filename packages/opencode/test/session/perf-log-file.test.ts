@@ -6,6 +6,9 @@ import { WithInstance } from "@/project/with-instance"
 import { AppRuntime } from "@/effect/app-runtime"
 import { tmpdir } from "../fixture/fixture"
 import * as Log from "@opencode-ai/core/util/log"
+import { Config } from "@/config/config"
+import { Skill } from "@/skill"
+import { Command } from "@/command"
 
 void Log.init({ print: false })
 
@@ -40,6 +43,11 @@ describe("perf log file visibility", () => {
 
         await list({ roots: true, limit: 10 }, { traceId: sessionTrace })
         MessageV2.page({ sessionID: info.id, limit: 10, traceId: messageTrace })
+        await AppRuntime.runPromise(Config.Service.use((svc) => svc.get()))
+        await AppRuntime.runPromise(Skill.Service.use((svc) => svc.refresh()))
+        await AppRuntime.runPromise(Skill.Service.use((svc) => svc.all()))
+        await AppRuntime.runPromise(Command.Service.use((svc) => svc.refresh()))
+        await AppRuntime.runPromise(Command.Service.use((svc) => svc.list()))
       },
     })
 
@@ -52,5 +60,8 @@ describe("perf log file visibility", () => {
     expect(text).toContain("[OCTO-PERF][HTTP][message] event=db.complete")
     expect(text).toContain("[OCTO-PERF][HTTP][message] event=hydrate.complete")
     expect(text).toContain(messageTrace)
+    expect(text).toContain("[OCTO-PERF][CONFIG]")
+    expect(text).toContain("[OCTO-PERF][SKILL] event=refresh.complete")
+    expect(text).toContain("[OCTO-PERF][COMMAND] event=refresh.complete")
   })
 })

@@ -3,6 +3,7 @@ import { pathToFileURL } from "url"
 import z from "zod"
 import { Effect, Layer, Context, Schema } from "effect"
 import { zod } from "@/util/effect-zod"
+import { elapsedMs, PerfPrefix, perfInfo } from "@/util/perf"
 import { withStatics } from "@/util/schema"
 import { NamedError } from "@opencode-ai/core/util/error"
 import type { Agent } from "@/agent/agent"
@@ -337,17 +338,45 @@ export const layer = Layer.effect(
     const rg = yield* Ripgrep.Service
     const discovered = yield* InstanceState.make(
       Effect.fn("Skill.discovery")(function* (ctx) {
+        const startedAt = performance.now()
         if (StudioSkillPolicy.disabled(ctx.directory, global.octoConfig)) {
+          perfInfo(PerfPrefix.skill, "discover.complete", {
+            directory: ctx.directory,
+            durationMs: elapsedMs(startedAt),
+            matches: 0,
+            disabled: true,
+          })
           return { matches: [], dirs: [], typeMap: {}, agentConfig: {} } satisfies DiscoveryState
         }
-        return yield* discoverSkills(config, discovery, fsys, global, ctx.directory, ctx.worktree)
+        const result = yield* discoverSkills(config, discovery, fsys, global, ctx.directory, ctx.worktree)
+        perfInfo(PerfPrefix.skill, "discover.complete", {
+          directory: ctx.directory,
+          durationMs: elapsedMs(startedAt),
+          matches: result.matches.length,
+          dirs: result.dirs.length,
+        })
+        return result
       }),
     ).pipe(Effect.orDie)
     const state = yield* InstanceState.make(
       Effect.fn("Skill.state")(function* (ctx) {
+        const startedAt = performance.now()
         const s: State = { skills: {}, skillDirMap: {}, dirs: new Set() }
-        if (StudioSkillPolicy.disabled(ctx.directory, global.octoConfig)) return s
+        if (StudioSkillPolicy.disabled(ctx.directory, global.octoConfig)) {
+          perfInfo(PerfPrefix.skill, "load.complete", {
+            directory: ctx.directory,
+            durationMs: elapsedMs(startedAt),
+            count: 0,
+            disabled: true,
+          })
+          return s
+        }
         yield* loadSkills(s, yield* InstanceState.get(discovered), bus)
+        perfInfo(PerfPrefix.skill, "load.complete", {
+          directory: ctx.directory,
+          durationMs: elapsedMs(startedAt),
+          count: Object.keys(s.skills).length,
+        })
         return s
       }),
     ).pipe(Effect.orDie)
@@ -411,11 +440,13 @@ export const layer = Layer.effect(
     })
 
     const refresh = Effect.fn("Skill.refresh")(function* () {
+      const startedAt = performance.now()
       // skill_config.json / skill 目录是全局配置,所有 directory 的实例共享。
       // 用 invalidateAll 清掉所有 directory 的缓存,避免单 directory invalidate
       // 让其它 directory 的实例仍读到旧 skill 列表(详见 opencode_modify 记录)。
       yield* InstanceState.invalidateAll(discovered)
       yield* InstanceState.invalidateAll(state)
+      perfInfo(PerfPrefix.skill, "refresh.complete", { durationMs: elapsedMs(startedAt) })
     })
 
     return Service.of({ get, getMany, all, files, dirs, available, refresh })
