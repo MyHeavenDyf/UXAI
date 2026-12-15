@@ -138,12 +138,13 @@ const formSelectStyle: JSX.CSSProperties = {
   "font-size": "14px",
   "line-height": "22px",
   "font-weight": 400,
-  border: "1px solid rgba(0, 0, 0, 0.15)",
+  border: "1px solid #d9d9d9",
   background: "#ffffff",
   color: "#191919",
-  padding: "9px 12px",
+  padding: "0 12px",
   "box-sizing": "border-box",
   cursor: "pointer",
+  transition: "border-color 0.2s, box-shadow 0.2s",
 }
 // 与设置页签的 Select 相同的触发器,宽度撑满所在容器
 const selectStyle: JSX.CSSProperties = { width: "100%", "min-width": "0", "justify-content": "space-between" }
@@ -929,14 +930,19 @@ export const DialogMemory: Component = () => {
                 triggerStyle={formSelectStyle}
               />
             </div>
-            {/* 底部按钮: 删除(红底次要) / 取消(灰底次要) / 保存(蓝色主按钮), pill 形 */}
+            {/* 底部按钮: 删除(红底) / 取消(灰底) / 保存(蓝底), pill 形 */}
             <div style={dialogActions}>
               <Show when={ui.editor?.row}>
                 <Button
                   data-action="memory-editor-delete"
                   size="large"
-                  variant="ghost"
-                  class={dialogButtonClass}
+                  variant="secondary"
+                  style={{
+                    background: "rgba(224, 33, 40, 0.1)",
+                    color: "#e02128",
+                    "border-radius": "999px",
+                    "border-color": "transparent",
+                  }}
                   onClick={() => askRemove(ui.editor!.row!)}
                 >
                   {t("memory.dialog.delete")}
@@ -945,8 +951,13 @@ export const DialogMemory: Component = () => {
               <Button
                 data-action="memory-editor-cancel"
                 size="large"
-                variant="ghost"
-                class={dialogButtonClass}
+                variant="secondary"
+                style={{
+                  background: "rgba(0, 0, 0, 0.05)",
+                  color: text,
+                  "border-radius": "999px",
+                  "border-color": "transparent",
+                }}
                 onClick={closeEditor}
               >
                 {t("memory.dialog.cancel")}
@@ -955,7 +966,9 @@ export const DialogMemory: Component = () => {
                 data-action="memory-editor-save"
                 size="large"
                 variant="primary"
-                class={dialogPrimaryButtonClass}
+                style={{
+                  "border-radius": "999px",
+                }}
                 disabled={store.store.busy}
                 onClick={() => void submit()}
               >
@@ -969,37 +982,73 @@ export const DialogMemory: Component = () => {
       <Show when={ui.confirm}>
         {(row) => (
           <Modal
-            width={436}
-            radius={20}
+            width={374}
+            radius={8}
             shadow="0 16px 48px 0 rgba(0, 0, 0, 0.16)"
-            padding="24px 32px"
+            padding="20px 24px 24px 24px"
             onClose={() => setUi("confirm", undefined)}
           >
-            <div data-memory-confirm-title style={{ ...dialogTitle, "margin-bottom": "8px" }}>
-              {t("memory.dialog.confirmRemove.title")}
-            </div>
-            <div style={{ "font-size": "14px", "line-height": "22px", color: text, "margin-bottom": "16px" }}>
-              {t("memory.dialog.confirmRemove.description")}
-            </div>
-            <div style={dialogActions}>
-              <Button
-                data-action="memory-confirm-cancel"
-                size="large"
-                variant="ghost"
-                class={dialogButtonClass}
-                onClick={() => setUi("confirm", undefined)}
-              >
-                {t("memory.dialog.cancel")}
-              </Button>
-              <Button
-                data-action="memory-confirm-delete"
-                size="large"
-                variant="primary"
-                class={dialogPrimaryButtonClass}
-                onClick={() => void remove(row())}
-              >
-                {t("memory.dialog.delete")}
-              </Button>
+            <div style={{ display: "flex", gap: "8px" }}>
+              {/* 左侧警告图标 */}
+              <div style={{ "flex-shrink": 0, "padding-top": "2px" }}>
+                <Icon name="warning" size="small" style={{ color: "#e02128", width: "20px", height: "20px" }} />
+              </div>
+              {/* 右侧内容区 */}
+              <div style={{ flex: 1, "min-width": 0 }}>
+                {/* 标题行: 标题 + 关闭按钮 */}
+                <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between", "margin-bottom": "8px" }}>
+                  <span style={{ "font-size": "16px", "line-height": "24px", "font-weight": 400, color: text, flex: 1 }}>
+                    {t("memory.dialog.confirmRemove.title")}
+                  </span>
+                  <IconButton
+                    icon="close-small"
+                    variant="ghost"
+                    size="small"
+                    style={{ color: "rgba(0, 0, 0, 0.6)", "flex-shrink": 0 }}
+                    aria-label={t("memory.dialog.close")}
+                    onClick={() => setUi("confirm", undefined)}
+                  />
+                </div>
+                {/* 描述文字 */}
+                <div style={{ "font-size": "14px", "line-height": "22px", color: text, "margin-bottom": "16px" }}>
+                  {t("memory.dialog.confirmRemove.description")}
+                </div>
+                {/* 底部按钮: 右对齐 */}
+                <div style={{ display: "flex", "justify-content": "flex-end", gap: "8px" }}>
+                  <Button
+                    data-action="memory-confirm-cancel"
+                    size="large"
+                    variant="secondary"
+                    style={{
+                      width: "88px",
+                      height: "32px",
+                      background: "rgba(0, 0, 0, 0.05)",
+                      color: text,
+                      "border-radius": "999px",
+                      "border-color": "transparent",
+                    }}
+                    onClick={() => setUi("confirm", undefined)}
+                  >
+                    {t("memory.dialog.cancel")}
+                  </Button>
+                  <Button
+                    data-action="memory-confirm-delete"
+                    size="large"
+                    variant="primary"
+                    style={{
+                      width: "88px",
+                      height: "32px",
+                      background: "#e02128",
+                      color: "#ffffff",
+                      "border-radius": "999px",
+                      "border-color": "transparent",
+                    }}
+                    onClick={() => void remove(row())}
+                  >
+                    {t("memory.dialog.delete")}
+                  </Button>
+                </div>
+              </div>
             </div>
           </Modal>
         )}
