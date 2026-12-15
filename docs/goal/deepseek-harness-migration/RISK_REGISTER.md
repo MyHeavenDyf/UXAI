@@ -101,6 +101,8 @@
 
 | R-64 | **同 Workspace 双 Provider 并发首轮**：新建 Session B 在首轮前无法 select model（SDK 惰性创建），同 Workspace 已有活跃 Session A 时不会重启 runtime，B 的首轮可能使用 A/启动 provider | 中 | 两个 provider 的会话同时运行第 1 轮时请求落到错误 provider | 已注册全部已配置 provider + 现有会话可 `sessionSelectModel`；后续：按 provider 多 runtime 路由，或等待 DSH 创建时 model/preset | 底座集成 | 开放（2026-12-15，部分缓解 D-100） |
 
+| R-65 | **长程任务 Product API/UI 未建设**（内部 Task Bridge/Registry/Plan 已有；正式 API 与 Agent Task Center 约 15%） | 中 | 用户无法在 UI 查看/控制长程任务；取消无法中止 DSH 执行 | 按 `AGENT_TASK_UI_PLAN.md` 阶段 B–E：Product Task API + SSE、独立 Agent Task Center、Session Plan Card、取消/人工签收 | 产品化 | 开放（2026-12-15，第八轮建议） |
+
 ### 第七轮评审（2026-12-15）
 
 | R-62 | ~~Pending Receipt 只能 at-most-once、无法对账~~ | 中低 | — | — | 底座集成 | **已缓解（D-098 + 第八轮 P1-A/B）**：status 感知的 TTL（pending 永不清理）、全量分页对账（300k 事件测试）、queued/retry/unknown；单测 8 pass。UI 恢复入口为后续项 |

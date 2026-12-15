@@ -1,0 +1,59 @@
+# 长程任务产品化（Agent Task API / UI）计划
+
+**依据：** `docs/review/DeepSeek_Harness_第八轮评审与长程任务UI架构建议.md`（2026-12-15）。
+**结论：** DSH 作为 Agent 执行引擎；OctoAgent 负责长程任务的持久化、状态机、恢复、验收与 UI。**不要**把长程任务塞进现有文件传输 `TaskStore`。
+
+## 1. 现有基础（已具备）
+
+| 模块 | 文件 | 状态 |
+|---|---|---|
+| DSH 任务工具 | `packages/octo-task-bridge/index.js`（`octo_plan_*`） | 已有 |
+| Host 协议适配 | `packages/opencode/src/runtime/task-bridge.ts` | 已有（loopback，仅供 DSH） |
+| 持久化 Registry | `runtime/task-registry.ts` + `task-registry.sql.ts` | 已有 |
+| 状态机 | `runtime/task-plan.ts`：依赖、Claim、Fence、Checkpoint、Milestone、Verification、Resume | 已有 |
+| 启动恢复 | `runtime/service.ts`：恢复中断计划并自动继续 | 已有 |
+| 产品 API | `httpapi/handlers/agent-tasks.ts` | **未建设**（约 15%） |
+| 产品 UI | `app/octoapp/components/agent-task-center/*` | **未建设**（约 15%） |
+
+## 2. 阶段 A：第八轮 P1（本轮已完成）
+
+- [x] P1-A Receipt TTL：解析 `pending` 状态；任何 pending（含 messageId）不清理；`begin → markQueued → prune` 回归（D-098）。
+- [x] P1-B 对账分页：5,000/页读取整段事件日志；300k 事件测试；不完整 → unknown；仅缺失 + 无 active agent 才 retry（D-098）。
+- [x] P1-C 主路径：runtime 注册该 Workspace 全部已配置 provider（D-100）；**残余 R-64**：新会话首轮并发切 provider。
+- [x] P2-A：live 临时消息使用 `mapping.octoSessionID`（Fork 场景）。
+- [ ] P2-B（D-099）：可信 `evidenceId` 受信任执行器（设计已记录，未实现）。
+
+## 3. 阶段 B：Product Task API（未开始）
+
+新增 `packages/opencode/src/server/routes/instance/httpapi/{groups,handlers}/agent-tasks.ts`：
+
+| 方法 | 接口 | 说明 |
+|---|---|---|
+| GET | `/agent-tasks` | 列表；Workspace / Session / Status 过滤，分页 |
+| GET | `/agent-tasks/:planId` | Plan + Steps + Checkpoints + Milestones |
+| GET | `/agent-tasks/:planId/events` | 任务状态事件（SSE） |
+| POST | `/agent-tasks/:planId/continue` | 幂等继续 |
+| POST | `/agent-tasks/:planId/cancel` | 取消并中止对应 Session 执行 |
+| POST | `/agent-tasks/:planId/steps/:stepId/force` | 确认恢复副作用步骤 |
+| POST | `/agent-tasks/:planId/steps/:stepId/approve` | 人工签收验证 |
+
+约束：归属校验（Workspace/Session）；UI 不得调用 `octo_plan_*` 或伪造 Fence；Claim/Complete/Fail 仍由 DSH 工具链执行；Continue/Cancel 幂等；列表分页；状态变化发 Bus Event（`agent-task.*`）。
+
+## 4. 阶段 C–D：UI（未开始）
+
+- 新增 `app/octoapp/context/agent-task.ts`（独立于文件传输 `task.ts`）。
+- 新增 `components/agent-task-center/`：Titlebar 统一入口 + 两个 Tab（Agent 任务 / 文件传输），独立 Store/API。
+- 公共 Session 对话区域增加 **Task Plan Card**：总体进度、步骤状态、最近 Milestone/失败、详情面板（DAG、Checkpoint、验证证据、副作用确认、事件流）。
+- 状态展示：`queued/running/succeeded/failed/cancelled` + `resumeBlocked` + 验收 `pending/accepted/rejected/partial/cancelled`；**未实现 Pause 不显示暂停按钮**。
+- 取消必须真正中止 DSH 当前执行（处理 Cancel 与 Step Complete 竞争）。
+- Pending Receipt 状态（提交中/已入队/对账中/未知/可重试）进入 UI。
+
+## 5. 阶段 E：验收（未开始）
+
+10+ Step 任务、DAG 顺序、多 Agent/Subagent、Host kill 恢复、客户端重启、副作用人工确认、验证失败修复、取消中止、双 Workspace 并行、文件传输任务中心无回归。
+
+## 6. 风险
+
+- **R-64**：同 Workspace 新会话首轮并发切 provider。
+- **R-63**：高风险验证证据仍可自报（D-099 未实现）。
+- **R-65**：长程任务 Product API/UI 约 15%，是独立产品化工作包。
