@@ -283,6 +283,13 @@
   color: #777;
 }
 
+.mention-files-truncated {
+  font-size: 12px;
+  line-height: 18px;
+  color: #c26a00;
+  padding: 2px 0 6px;
+}
+
 /* Chip styles in textarea overlay */
 .mention-chip {
   display: inline-flex;

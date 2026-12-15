@@ -109,7 +109,14 @@ export const ArtifactApi = HttpApi.make("artifact")
       .add(
         HttpApiEndpoint.get("list", ArtifactPaths.list, {
           query: ArtifactListQuery,
-          success: described(Schema.Struct({ files: Schema.Array(ArtifactFileSchema) }), "Artifact files and folders"),
+          success: described(
+            Schema.Struct({
+              files: Schema.Array(ArtifactFileSchema),
+              // 递归扫描达到文件数量/深度上限时为 true,调用方据此提示结果被截断。
+              truncated: Schema.optional(Schema.Boolean),
+            }),
+            "Artifact files and folders",
+          ),
           error: [HttpApiError.BadRequest],
         }).annotateMerge(
           OpenApi.annotations({
