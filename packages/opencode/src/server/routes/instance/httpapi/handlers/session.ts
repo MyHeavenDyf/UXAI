@@ -73,6 +73,7 @@ import {
   revertRuntimeSession,
   unrevertRuntimeSession,
   selectRuntimeModel,
+  getRuntimeReceiptStatus,
   submitKeyFrom,
   unsupportedPromptFields,
   RUNTIME_HEADER,
@@ -745,6 +746,13 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       .handle("todo", todo)
       .handle("diff", diff)
       .handle("messages", messages)
+      .handle("receipt", (ctx) =>
+        Effect.gen(function* () {
+          const key = submitKeyFrom(undefined, ctx.query.messageID) ?? ctx.query.key
+          if (!key || !runtimeEnabled() || !isRuntimeSession(ctx.params.sessionID)) return { status: "missing" as const }
+          return yield* Effect.promise(() => getRuntimeReceiptStatus(ctx.params.sessionID, key))
+        }),
+      )
       .handle("message", message)
       .handleRaw("create", createRaw)
       .handle("remove", remove)

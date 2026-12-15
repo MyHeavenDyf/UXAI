@@ -1469,6 +1469,22 @@
 - 验证：task-plan 24 pass / 128 expect。
 - 残余：真实 Host kill/客户端重启/双 Workspace 并行/文件传输无回归/真实 DSH 取消中止未演练。
 
+### D-108 第九轮：Pending Receipt 状态 API + UI
+
+- 背景：D-098 的幂等提交/对账只在服务端；用户发送失败或断连时无法判断消息是否已入队。
+- 结论：
+  - 新增 `GET /session/:sessionID/receipt?key=|messageID=`（新 HTTP API + legacy Hono 双后端），返回 `queued/unknown/retry/missing`；`getRuntimeReceiptStatus` 复用 `SubmitReceiptStore` + `findUserMessage`：已提交=queued；占位有 messageId 时查事件日志（找到=queued，不完整/会话活跃=unknown，缺失且空闲=retry）；无 messageId=unknown，绝不猜测重试。
+  - DSH 会话的发送改走 `prompt_async`（in-tree 保持流式 prompt）：同一条消息的 `messageID` 同时作为幂等 key；客户端 `SubmitReceipts` 展示 submitting → queued / reconciling / unknown / retry / failed，retry 复用同一 key（不会产生第二轮）。
+  - 会话内新增 `SubmitReceiptStatus` 行（可关闭、可安全重试），失败后自动对账。
+- 验证：`httpapi-receipt.test.ts` 双后端 1 pass / 12 expect（queued/unknown/missing）；`submit-receipt` 单测 5 pass、组件 DOM 2 pass；打包 UI E2E 注入首次 `prompt_async` 500 → 显示“可安全重试” → 重试后只发一次且变为“已入队”，随后回答正常渲染（14/14 PASS）。
+
+### D-109 阶段 E（进程级）：Host kill 恢复与取消中止
+
+- 结论：新增 `phase-e.integration.test.ts`（真实 DSH + stub provider）：
+  - 计划中两个 running 步骤（safe、sideEffect deploy）时 `SIGKILL` DSH 进程，重启 runtime 触发 `recoverInterruptedPlans`：safe 重新排队，deploy 排队但 `resumeBlocked`，未 force 时 claim 返回 `resume-blocked`。
+  - 慢速上游流式到 `part.delta` 后调用产品 `abortRuntimeSession`：`turn.ended.reason.kind === "aborted"`，最终标记 `SLOW-END` 未到达；同一 DSH 会话随后 `fast probe` 正常返回 `fast OK`（取消后会话可用）。
+- 验证：phase-e 2 pass / 12 expect；`test/runtime` 172 pass / 14 skip / 1 fail（既有 multi-workspace hook 超时）。
+
 ---
 
 ## 待决策

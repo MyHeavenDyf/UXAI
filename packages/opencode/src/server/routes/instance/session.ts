@@ -40,6 +40,7 @@ import {
   createRuntimeSession,
   getRuntimeSessionInfo,
   getRuntimeSessionMessages,
+  getRuntimeReceiptStatus,
   mergeRuntimeSessions,
   deleteRuntimeMessage,
   deleteRuntimePart,
@@ -1273,6 +1274,24 @@ export const SessionRoutes = lazy(() =>
           const svc = yield* Session.Service
           return yield* svc.updatePart(body)
         })
+      },
+    )
+    .get(
+      "/:sessionID/receipt",
+      describeRoute({
+        summary: "Submission receipt status",
+        description: "State of one idempotent prompt submission: queued, unknown, retry or missing.",
+        operationId: "session.receipt",
+        responses: { 200: { description: "Receipt status" }, ...errors(400, 404) },
+      }),
+      validator("param", z.object({ sessionID: SessionID.zod })),
+      validator("query", z.object({ key: z.string().optional(), messageID: z.string().optional() })),
+      async (c) => {
+        const { sessionID } = c.req.valid("param")
+        const query = c.req.valid("query")
+        const key = submitKeyFrom(undefined, query.messageID) ?? query.key
+        if (!key || !runtimeEnabled() || !isRuntimeSession(sessionID)) return c.json({ status: "missing" as const })
+        return c.json(await getRuntimeReceiptStatus(sessionID, key))
       },
     )
     .post(

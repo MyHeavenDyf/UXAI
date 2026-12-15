@@ -54,6 +54,9 @@ import { useLocation, useNavigate, useParams } from "@solidjs/router"
 import { useGlobalSync } from "@/context/global-sync"
 import { dropSessionCaches } from "@/context/global-sync/session-cache"
 import { useGlobalSDK } from "@/context/global-sdk"
+import { useServer } from "@/context/server"
+import { SubmitReceipts, reconcileSubmitReceipt } from "@/context/submit-receipt"
+import { createAgentTaskClient } from "@/utils/agent-task-client"
 import { SDKProvider, useSDK } from "@/context/sdk"
 import { Identifier } from "@/utils/id"
 import { captureSourceSnapshot, redactDeliveryError, type SourceBaseline } from "./utils/fastui-delivery-notice"
@@ -90,6 +93,7 @@ import { isBlockedLocalFile, isPreviewableMedia } from "../insight/utils/output-
 import { encodeFilePath } from "@/context/file/path"
 import { InsightTurn, type OutputCard, type OutputCardType, type DeltaLogEntry, type UserAttachment } from "./components/insight-turn"
 import { SessionTaskPlan } from "@/components/agent-task-center/session-task-plan"
+import { SubmitReceiptStatus } from "@/components/submit-receipt-status"
 import { TurnAnchorNav } from "./components/turn-anchor-nav"
 import { type ToolCallInfo, toolFamily } from "./components/tool-call-card"
 import { MakeQuestionDock } from "./components/make-question-dock"
@@ -248,6 +252,7 @@ function MakeContent() {
   const dialog = useDialog()
   const globalSync = useGlobalSync()
   const globalSDK = useGlobalSDK()
+  const server = useServer()
   const sdk = useSDK()
   const providers = useProviders()
   const permission = usePermission()
@@ -4641,17 +4646,62 @@ const sessionMessagesLoaded = createMemo(() => {
         inputText: text.slice(0, 30)
       })
       
-      // 不 await 整个 stream:session.prompt 是 streaming API,await 在 stream 完成才 resolve。
-      // 若 await,sending 会一直 true 到模型回复结束,输入框被全程禁用。
-      // fire-and-forget + .catch:sendMessage 立即返回,handleSubmit 的 finally 把 sending 重置,
-      // 模型回复期间靠 effectiveBusy() (handleSubmit 入口处 early-return) 防重入。
-      void sdk.client.session.prompt({
-        messageID: await prepareDelivery(sessionId, baseDir),
+      // DSH sessions enqueue asynchronously so the durable receipt can be shown
+      // (submitting → queued / reconciling / unknown / retry). The in-tree
+      // backend keeps its streaming prompt.
+      // A stable client id doubles as the idempotency key for the durable receipt
+      // (even when the delivery snapshot is skipped because cloud sync is off).
+      const messageID = (await prepareDelivery(sessionId, baseDir)) ?? Identifier.ascending("message")
+      const payload = {
+        messageID,
         sessionID: sessionId,
         agent: sessionId === activePlanSessionId() ? "octo_make_plan" : sessionId === activePatternSessionId() ? "ict_pattern" : "octo_make",
         ...getModelRequest(modelKey),
         parts,
-      }).catch(err => {
+      }
+      const runtimeSession = (sync.session.get(sessionId)?.slug ?? "").startsWith("dsh-")
+      const reconcileClient = (() => {
+        const current = server.current
+        return current ? createAgentTaskClient({ ...current.http, directory: sdk.directory }) : undefined
+      })()
+      const reconcile = async () => {
+        if (!reconcileClient) return
+        SubmitReceipts.reconciling(sessionId, messageID)
+        try {
+          const result = await reconcileSubmitReceipt(reconcileClient, sessionId, messageID)
+          if (result.status === "queued") {
+            SubmitReceipts.queued(sessionId, messageID, result.messageId)
+            window.setTimeout(() => SubmitReceipts.clear(sessionId, messageID), 6_000)
+            return
+          }
+          if (result.status === "retry") {
+            SubmitReceipts.retry(sessionId, messageID, "服务端未找到该消息，可安全重试")
+            return
+          }
+          SubmitReceipts.unknown(sessionId, messageID)
+        } catch {
+          SubmitReceipts.unknown(sessionId, messageID)
+        }
+      }
+      const submitQueued = () => {
+        SubmitReceipts.submitting(sessionId, messageID)
+        return sdk.client.session.promptAsync(payload).then(() => {
+          SubmitReceipts.queued(sessionId, messageID)
+          window.setTimeout(() => void reconcile(), 800)
+        }).catch((error) => {
+          SubmitReceipts.failed(sessionId, messageID, error instanceof Error ? error.message : String(error))
+          window.setTimeout(() => void reconcile(), 1_200)
+          throw error
+        })
+      }
+      if (runtimeSession) SubmitReceipts.start(sessionId, messageID, () => void submitQueued().catch(() => {}))
+
+      // 不 await 整个 stream:session.prompt 是 streaming API,await 在 stream 完成才 resolve。
+      // 若 await,sending 会一直 true 到模型回复结束,输入框被全程禁用。
+      // fire-and-forget + .catch:sendMessage 立即返回,handleSubmit 的 finally 把 sending 重置,
+      // 模型回复期间靠 effectiveBusy() (handleSubmit 入口处 early-return) 防重入。
+      const request = runtimeSession ? submitQueued() : sdk.client.session.prompt(payload)
+      void request.catch(err => {
         console.error("[MakePage] prompt failed", err)
         showOctoToast({ title: "发送失败", description: err instanceof Error ? err.message : String(err), variant: "error" })
       }).finally(() => {
@@ -4659,10 +4709,15 @@ const sessionMessagesLoaded = createMemo(() => {
         // (服务端无事件回放),而空的 message store 又被视为已加载/已缓存,
         // 各处重取逻辑都不会触发 → InsightTurn 永久空白。
         // stream 结束时若目标 session 里没有可渲染的 user 消息,强制重新拉取兜底。
-        const messages = (sync.data.message?.[sessionId] ?? []) as Message[]
-        if (!messages.some((m) => isVisibleUserMessage(m, sync.data.part[m.id]))) {
+        const heal = () => {
+          const messages = (sync.data.message?.[sessionId] ?? []) as Message[]
+          if (messages.some((m) => isVisibleUserMessage(m, sync.data.part[m.id]))) return
           void sync.session.sync(sessionId, { force: true }).catch(() => {})
         }
+        // The async enqueue returns before the turn starts; give the SSE bridge a
+        // moment, then heal if the transcript is still empty.
+        if (runtimeSession) window.setTimeout(heal, 2_500)
+        else heal()
       })
       // 不在此清空附件：session.prompt 是 streaming API，await 在 stream 完成才 resolve。
       // 附件已在 sendMessage 开头（约 2223 行）快照后立即清空，此处再清会误清
@@ -7024,6 +7079,7 @@ onPreview={(url) => {
                   }}
                   class="make-chat-content pt-4 flex flex-col gap-4"
                 >
+                    <SubmitReceiptStatus sessionID={params.id} />
                     <SessionTaskPlan sessionID={params.id} />
                     <Show when={resultViewMode() === "plan" && activePlanSessionId()}>
                       <div

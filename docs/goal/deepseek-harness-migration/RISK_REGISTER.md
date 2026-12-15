@@ -101,7 +101,7 @@
 
 | R-64 | ~~同 Workspace 双 Provider 并发首轮~~ | 中 | — | — | 底座集成 | **已关闭（D-104，2026-12-15）**：runtime 按 `directory + provider + model` 路由；`runtimeForPrompt`/`runtimeForSession` 绑定会话归属；同 Workspace 两 provider 并发首轮集成测试 1 pass / 14 expect（两个 PID、各自 stub 只收到本会话请求）；`ensureProfileOnce` 串行化同 profile 启动 |
 
-| R-65 | **长程任务 UI 验收未完成**（Task API + Agent Task Center + Session Plan Card 已完成；Pending Receipt UI 与阶段 E 未完成） | 中 | 任务可在 UI 查看/控制，但取消中止/恢复/10+ step 仍需端到端验收；提交回执状态未展示 | 阶段 B（D-105）+ C–D（D-106）已完成；后续：Pending Receipt 状态 UI、阶段 E 剩余（真实 Host kill/客户端重启/双 Workspace/文件传输无回归/真实 DSH 取消中止）、真实任务演练 | 产品化 | 开放（2026-12-15，B–D 完成，E 待验收） |
+| R-65 | **长程任务 UI 验收剩余项**（API/UI/Pending Receipt/进程级 kill 与取消已完成） | 中 | 客户端整体重启恢复、双 Workspace 并行、文件传输中心回归未演练 | 阶段 B–D（D-105/106/108）+ 阶段 E 进程级（D-109）已完成；后续：App 重启恢复、双 Workspace 并行、文件传输无回归、真实任务演练 | 产品化 | 开放（2026-12-15，剩余三项验收） |
 
 ### 第九轮用户实测（2026-12-15）
 
@@ -111,7 +111,7 @@
 
 ### 第七轮评审（2026-12-15）
 
-| R-62 | ~~Pending Receipt 只能 at-most-once、无法对账~~ | 中低 | — | — | 底座集成 | **已缓解（D-098 + 第八轮 P1-A/B）**：status 感知的 TTL（pending 永不清理）、全量分页对账（300k 事件测试）、queued/retry/unknown；单测 8 pass。UI 恢复入口为后续项 |
+| R-62 | ~~Pending Receipt 只能 at-most-once、无法对账~~ | 中低 | — | — | 底座集成 | **已关闭（D-098 + D-108）**：status 感知 TTL、全量分页对账、`GET /session/:id/receipt` 双后端、会话内 queued/unknown/retry/failed 状态与安全重试；HTTP 1 pass/12 expect，UI E2E 14/14 |
 | R-63 | **高风险步骤的验证证据仍可由调用方自报**（command/exitCode/detail 非受信任执行器生成） | 中低 | 发布/删除/外部提交等高风险步骤被"假成功" | D-099 设计：受信任执行器生成 evidenceId 并绑定 step/fence；高风险步骤强制 evidenceId；manual 需人工签收 | 产品/安全 | 开放（设计已记录） |
 
 ### 阶段 9 复评新增

@@ -66,7 +66,11 @@
 - Session 内 **Task Plan Card**：`SessionTaskPlan` 按 `sessionID` 拉取并订阅 SSE，展示进度/步骤/重试/副作用/验证/里程碑，支持继续/取消/确认/签收。
 - 测试：`agent-task.test.ts` 10 pass（client/SSE/派生状态），`task-plan-card.test.tsx` 2 pass（DOM），app 相关套件 **293 pass / 0 fail**；打包 UI E2E（拦截 Task API 的 UI 探针）**17/17 PASS**（标题栏入口、Tab、列表、详情、会话内卡片）。
 
-**未完成**：Pending Receipt 状态 UI；阶段 E 的 10+ step / kill 恢复 / 取消中止验收。
+**已落地（D-108）**：Pending Receipt 状态 UI——`GET /session/:id/receipt`（queued/unknown/retry/missing）+ `SubmitReceipts` 会话内状态条（submitting/queued/reconciling/unknown/retry/failed，可安全重试）；DSH 会话发送改 `prompt_async`，messageID 兼作幂等 key。
+
+**阶段 E 进程级（D-109）**：SIGKILL DSH 后重启恢复（safe requeue / side-effect resumeBlocked）、取消中止（turn.ended aborted + 最终标记未到达 + 会话仍可用）已自动化。
+
+**未完成**：客户端重启恢复（App 整体重启）、双 Workspace 并行、文件传输中心无回归。
 
 ## 5. 阶段 E：验收（进行中，2026-12-15）
 

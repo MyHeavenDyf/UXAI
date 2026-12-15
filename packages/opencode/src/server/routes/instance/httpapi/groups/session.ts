@@ -134,6 +134,7 @@ export const SessionPaths = {
   todo: `${root}/:sessionID/todo`,
   diff: `${root}/:sessionID/diff`,
   messages: `${root}/:sessionID/message`,
+  receipt: `${root}/:sessionID/receipt`,
   message: `${root}/:sessionID/message/:messageID`,
   create: root,
   remove: `${root}/:sessionID`,
@@ -282,6 +283,20 @@ export const SessionApi = HttpApi.make("session")
             description: "Retrieve all messages in a session, including user prompts and AI responses.",
           }),
         ),
+        HttpApiEndpoint.get("receipt", SessionPaths.receipt, {
+          params: { sessionID: Schema.String },
+          query: Schema.Struct({
+            key: Schema.optional(Schema.String),
+            messageID: Schema.optional(Schema.String),
+          }),
+          success: described(
+            Schema.Struct({
+              status: Schema.Literals(["queued", "unknown", "retry", "missing"]),
+              messageId: Schema.optional(Schema.String),
+            }),
+            "Idempotent submission receipt status (queued/unknown/retry/missing)",
+          ),
+        }).annotateMerge(OpenApi.annotations({ identifier: "session.receipt" })),
         HttpApiEndpoint.get("message", SessionPaths.message, {
           params: { sessionID: SessionID, messageID: MessageID },
           success: described(MessageV2.WithParts, "Message"),

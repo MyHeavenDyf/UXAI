@@ -22,6 +22,7 @@ import { eq, or } from "drizzle-orm"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { Todo } from "@/session/todo"
 import { Approvals } from "./approval"
+import { SubmitReceiptStore, findUserMessage } from "./submit-receipt"
 import { RuntimeSessionMap, type RuntimeSessionMapping } from "./session-map"
 import {
   getRuntime,
@@ -776,6 +777,44 @@ export async function submitRuntimePromptAsync(
   return true
 }
 
+
+export type RuntimeReceiptStatus = {
+  status: "queued" | "unknown" | "retry" | "missing"
+  messageId?: string
+}
+
+/**
+ * Product-visible state of one idempotent prompt submission (D-098/P1-A):
+ * committed/queued receipts are accepted; a placeholder is reconciled against
+ * the event log — found means queued, missing+idle means retry, and anything
+ * incomplete/active stays unknown instead of guessing.
+ */
+export async function getRuntimeReceiptStatus(octoSessionID: string, key: string): Promise<RuntimeReceiptStatus> {
+  const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
+  if (!mapping) return { status: "missing" }
+  const stored = SubmitReceiptStore.get(mapping.dshSessionID, key)
+  if (!stored) return { status: "missing" }
+  const receipt = (stored.receipt ?? {}) as { pending?: boolean; messageId?: string }
+  if (receipt.pending !== true) {
+    return { status: "queued", ...(typeof receipt.messageId === "string" ? { messageId: receipt.messageId } : {}) }
+  }
+  if (typeof receipt.messageId !== "string" || receipt.messageId.length === 0) return { status: "unknown" }
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  const active = await runtime.control
+    .listSessions()
+    .then((page) => (page.items as Array<{ sessionId?: string; agentAvailable?: boolean }>).some((item) => item.sessionId === mapping.dshSessionID && item.agentAvailable === true))
+    .catch(() => false)
+  const found = await findUserMessage(
+    (from, limit) =>
+      runtime.control.events(mapping.dshSessionID, from, limit).then(
+        (page) => page.events as Array<{ type?: string; seq?: number; data?: { id?: string } }>,
+      ),
+    receipt.messageId,
+  )
+  if (found === "found") return { status: "queued", messageId: receipt.messageId }
+  if (found === "incomplete") return { status: "unknown", messageId: receipt.messageId }
+  return { status: active ? "unknown" : "retry", messageId: receipt.messageId }
+}
 
 /**
  * One history read for a DSH session: the full projected list, or one page when
