@@ -1,4 +1,4 @@
-import { batch, createMemo, onCleanup } from "solid-js"
+import { batch, createEffect, createMemo, onCleanup } from "solid-js"
 import { createStore, produce, reconcile } from "solid-js/store"
 import { Binary } from "@opencode-ai/core/util/binary"
 import { retry } from "@opencode-ai/core/util/retry"
@@ -205,6 +205,11 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
     type Setter = Child[1]
 
     const current = createMemo(() => globalSync.child(sdk.directory))
+    // 上报当前活跃目录:其 bootstrap 不排队,且 SSE 补拉时优先于后台目录。
+    createEffect(() => {
+      globalSync.setActiveDirectory(sdk.directory)
+    })
+    onCleanup(() => globalSync.setActiveDirectory(undefined))
     const target = (directory?: string) => {
       if (!directory || directory === sdk.directory) return current()
       return globalSync.child(directory)

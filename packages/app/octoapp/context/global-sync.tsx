@@ -10,7 +10,18 @@ import type {
 } from "@opencode-ai/sdk/v2/client"
 import { showToast } from "@opencode-ai/ui/toast"
 import { getFilename } from "@opencode-ai/core/util/path"
-import { batch, createContext, getOwner, onCleanup, onMount, type ParentProps, untrack, useContext } from "solid-js"
+import {
+  batch,
+  createContext,
+  createEffect,
+  createSignal,
+  getOwner,
+  onCleanup,
+  onMount,
+  type ParentProps,
+  untrack,
+  useContext,
+} from "solid-js"
 import { createStore, produce, reconcile } from "solid-js/store"
 import { useLanguage } from "@/context/language"
 import type { InitError } from "../pages/error"
@@ -34,6 +45,7 @@ import { SESSION_RECENT_LIMIT } from "./global-sync/types"
 import { formatServerError } from "@/utils/server-errors"
 import { queryOptions, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/solid-query"
 import { createRefreshQueue, type RefreshQueueOpts } from "./global-sync/queue"
+import type { RefreshControl } from "./global-sync/queue"
 import { directoryKey, replaceProviderList } from "./global-sync/utils"
 import { createPerfLogger, newPerfTraceId, PERF_PREFIX, PERF_TRACE_HEADER } from "@/utils/perf-log"
 
@@ -87,6 +99,8 @@ function createGlobalSync() {
   const sessionLoads = new Map<string, Promise<void>>()
   const sessionMeta = new Map<string, { limit: number }>()
   const permissionSyncListeners = new Set<(directory: string, permissions: PermissionRequest[]) => void>()
+  // 当前活跃目录:其 bootstrap 必须先于后台补拉执行。
+  const [activeDirectory, setActiveDirectory] = createSignal<string | undefined>(undefined)
 
   const [configQuery, providerQuery, pathQuery] = useQueries(() => ({
     queries: [
@@ -190,11 +204,23 @@ function createGlobalSync() {
 
   const paused = () => untrack(() => globalStore.reload) !== undefined
 
+  const isActive = (directory: string) => {
+    const active = activeDirectory()
+    return !!active && directoryKey(active) === directoryKey(directory)
+  }
+
   const queue = createRefreshQueue({
     paused,
     key: directoryKey,
     bootstrap: () => queryClient.fetchQuery({ queryKey: ["bootstrap"] }),
     bootstrapInstance,
+    log: (event, fields) => console.debug("[octo:queue]", event, fields),
+  })
+
+  // 配置更新(paused)期间入队的目录不会自动 drain,结束后必须显式唤醒,
+  // 否则这些目录会一直滞留到下一次 push。
+  createEffect(() => {
+    if (globalStore.reload === undefined) queue.resume()
   })
 
   const sdkFor = (directory: string) => {
@@ -214,7 +240,14 @@ function createGlobalSync() {
     isBooting: (directory) => booting.has(directory),
     isLoadingSessions: (directory) => sessionLoads.has(directory),
     onBootstrap: (directory) => {
-      void bootstrapInstance(directory)
+      // 收敛队列外入口:child()/peek() 触发的目录级 bootstrap 不再直接执行。
+      // 活跃目录不排队——首条消息不能排在后台补拉之后;并发由「同一时刻只有一个
+      // 活跃目录」约束。其它目录(侧边栏会话行、权限/通知等被动触发)全部入队。
+      if (isActive(directory)) {
+        void bootstrapInstance(directory)
+        return
+      }
+      queue.push(directory)
     },
     onDispose: (directory) => {
       const key = directoryKey(directory)
@@ -327,7 +360,7 @@ function createGlobalSync() {
     return promise
   }
 
-  async function bootstrapInstance(directory: string, opts?: RefreshQueueOpts) {
+  async function bootstrapInstance(directory: string, opts?: RefreshQueueOpts, control?: RefreshControl) {
     const key = directoryKey(directory)
     if (!key) return
     const pending = booting.get(key)
@@ -335,6 +368,8 @@ function createGlobalSync() {
 
     children.pin(key)
     const promise = Promise.resolve().then(async () => {
+      // 目录已被移除/队列已 dispose:不要用 ensureChild 把已销毁的 store 复活。
+      if (control?.cancelled()) return
       const child = children.ensureChild(directory)
       const cache = children.vcsCache.get(key)
       if (!cache) return
@@ -365,6 +400,7 @@ function createGlobalSync() {
           }
         },
       })
+      if (control?.cancelled()) return
     })
 
     booting.set(key, promise)
@@ -414,7 +450,7 @@ function createGlobalSync() {
         const opts: RefreshQueueOpts | undefined =
           event.type === "server.connected" ? { trustStatusSnapshot: true } : undefined
         for (const directory of Object.keys(children.children)) {
-          queue.push(directory, opts)
+          queue.push(directory, opts, isActive(directory) ? "high" : "normal")
         }
       }
       return
@@ -548,6 +584,8 @@ function createGlobalSync() {
     peek: children.peek,
     // bootstrap,
     updateConfig: updateConfigMutation.mutateAsync,
+    /** 路由内组件(sync.tsx)上报当前目录,用于 bootstrap 优先级。 */
+    setActiveDirectory,
     get configReady() {
       return configQuery.isSuccess
     },

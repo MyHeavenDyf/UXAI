@@ -1,5 +1,6 @@
 import { BusEvent } from "@/bus/bus-event"
 import { InstanceState } from "@/effect/instance-state"
+import { registerDisposer } from "@/effect/instance-registry"
 
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import { Git } from "@/git"
@@ -404,11 +405,26 @@ export const layer = Layer.effect(
       s.cache = next
     })
 
-    let cachedScan = yield* Effect.cached(scan().pipe(Effect.catchCause(() => Effect.void)))
+    // scan 在运行时才取 ctx,多个 directory 并发 ensure() 会共用同一次在途扫描,
+    // 后到者拿到别的目录的文件列表。必须按 directory 隔离。
+    const scans = new Map<string, Effect.Effect<void>>()
+    const primeScan = Effect.cached(scan().pipe(Effect.catchCause(() => Effect.void)))
+    const offScans = registerDisposer((directory) => {
+      scans.delete(directory)
+      return Promise.resolve()
+    })
+    yield* Effect.addFinalizer(() => Effect.sync(offScans))
 
     const ensure = Effect.fn("File.ensure")(function* () {
-      yield* cachedScan
-      cachedScan = yield* Effect.cached(scan().pipe(Effect.catchCause(() => Effect.void)))
+      const directory = yield* InstanceState.directory
+      let current = scans.get(directory)
+      if (!current) {
+        current = yield* primeScan
+        scans.set(directory, current)
+      }
+      yield* current
+      // 下一轮 ensure 重新扫描:替换为新的惰性 effect(保持原有语义)。
+      scans.set(directory, yield* primeScan)
     })
 
     const gitText = Effect.fnUntraced(function* (args: string[]) {
