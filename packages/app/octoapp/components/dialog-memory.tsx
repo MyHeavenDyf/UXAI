@@ -8,6 +8,7 @@ import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { Icon } from "@opencode-ai/ui/icon"
 import { IconButton } from "@opencode-ai/ui/icon-button"
 import { Select } from "@opencode-ai/ui/select"
+import { Spinner } from "@opencode-ai/ui/spinner"
 import { Switch } from "@opencode-ai/ui/switch"
 import { TextField } from "@opencode-ai/ui/text-field"
 import { showToast } from "@opencode-ai/ui/toast"
@@ -649,8 +650,11 @@ export const DialogMemory: Component = () => {
                   <div
                     data-action="memory-dialog-overview-toggle"
                     class="memory-overview-switch"
-                    style={{ display: "flex", "align-items": "center", "flex-shrink": 0 }}
+                    style={{ display: "flex", "align-items": "center", "gap": "8px", "flex-shrink": 0 }}
                   >
+                    <Show when={memoryToggle.pending()}>
+                      <Spinner style={{ width: "16px", height: "16px" }} />
+                    </Show>
                     <Switch
                       checked={memoryToggle.optimistic() ?? memoryEnabled()}
                       disabled={memoryToggle.pending() || !globalSync.configReady}
