@@ -169,6 +169,10 @@ export type SidebarShellProps = ParentProps & {
   beforeSection?: () => JSX.Element
   /** When true, render beforeSection + section header inside the scroll area (shared scrollbar). */
   inlineBeforeSection?: boolean
+  /** Content rendered at the end of the scroll area, after the main section's
+   *  children. Unlike children it survives the main section's collapse — used
+   *  by the sidebar's trailing "定时任务" section. */
+  afterSection?: () => JSX.Element
 
   // ── Bottom nav ──
   /** Active nav key */
@@ -311,6 +315,7 @@ export function SidebarShell(props: SidebarShellProps) {
           <Show when={!collapsed()}>
             {props.children}
           </Show>
+          {props.afterSection?.()}
         </div>
       </Show>
 

@@ -108,7 +108,7 @@ export const ScheduleContent: Component = () => {
         directory={directory}
         preset={preset}
         agent={surface().agent}
-        onCreated={() => refresh(directory)}
+        onSaved={() => refresh(directory)}
       />
     ))
   }

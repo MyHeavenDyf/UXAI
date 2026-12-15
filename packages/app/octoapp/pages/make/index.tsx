@@ -106,6 +106,9 @@ import { Spinner } from "@opencode-ai/ui/spinner"
 import { ContextUsageTrigger } from "@/components/context-usage-trigger"
 import { Icon } from "@opencode-ai/ui/icon"
 import { IconNotepad } from "@/pages/_shell/icons"
+import { useScheduleSessions } from "@/hooks/use-schedule-sessions"
+import { ScheduleCreateDialog } from "@/components/schedule-create-dialog"
+import { IconScheduleAlarm } from "@/components/schedule-icons"
 import { createSnapshotStore } from "./utils/snapshot-store"
 import { createBgCompareGuard } from "./utils/bg-compare-guard"
 import { VersionPanel } from "./components/result-viewer/version-panel"
@@ -1614,6 +1617,16 @@ const sessionMessagesLoaded = createMemo(() => {
   )
 
   const info = createMemo(() => (params.id ? sync.session.get(params.id) : undefined))
+  // 当前会话的定时任务:run.session_id → task 映射(任务删除后按钮消失;与
+  // 侧栏「定时任务」分区、insight 头部闹钟入口同一套数据)
+  const { bySession: scheduleTaskBySession } = useScheduleSessions(() => sdk.directory || undefined)
+  const scheduleTask = createMemo(() => (params.id ? scheduleTaskBySession().get(params.id) : undefined))
+  function openScheduleTaskDialog() {
+    const task = scheduleTask()
+    if (!task) return
+    tracker.interaction({ module: "design", name: "schedule-task-edit-open", extend: JSON.stringify({ entry: "header" }) })
+    dialog.show(() => <ScheduleCreateDialog directory={sdk.directory} task={task} onSaved={() => {}} />)
+  }
   const contextMetrics = createMemo(
     () => getSessionContextMetrics(params.id ? (sync.data.message[params.id] ?? []) : [], providers.all()).context,
   )
@@ -6685,6 +6698,18 @@ const sessionMessagesLoaded = createMemo(() => {
                     />
                   </Show>
                 </div>
+                  <Show when={scheduleTask()}>
+                    <button
+                      type="button"
+                      class="make-icon-btn"
+                      style={{ display: "flex", "align-items": "center", "justify-content": "center", width: "24px", height: "24px", cursor: "pointer", background: "none", border: "none", padding: "0", "border-radius": "4px", flex: "none" }}
+                      title="定时任务"
+                      aria-label="查看定时任务"
+                      onClick={openScheduleTaskDialog}
+                    >
+                      <IconScheduleAlarm size={16} />
+                    </button>
+                  </Show>
                 <button
                   type="button"
                   class="make-icon-btn flex items-center justify-center size-4"

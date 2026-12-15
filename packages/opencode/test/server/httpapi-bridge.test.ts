@@ -374,6 +374,29 @@ describe("HttpApi server", () => {
       })
       expect(blankRename.status).toBe(400)
 
+      // 部分更新:只改时间,星期保留;kind 不变 → 过期窗口不动
+      const updated = await client.request(`http://localhost/schedule/${task.id}`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ time: "10:30" }),
+      })
+      expect(updated.status).toBe(200)
+      const updatedTask = (await updated.json()) as {
+        schedule: { kind: string; days: number[]; time: string }
+        status: string
+        next_run_at: number
+      }
+      expect(updatedTask.schedule).toEqual({ kind: "weekly", days: [1, 3, 5], time: "10:30" })
+      expect(updatedTask.status).toBe("enabled")
+      expect(updatedTask.next_run_at).toBeGreaterThan(Date.now())
+
+      const invalidUpdate = await client.request(`http://localhost/schedule/${task.id}`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ schedule_kind: "interval" }),
+      })
+      expect(invalidUpdate.status).toBe(400)
+
       const missingRun = await client.request("http://localhost/schedule/sch_missing00/run", {
         method: "POST",
         headers,
@@ -400,6 +423,7 @@ describe("HttpApi server", () => {
       "POST /schedule/{id}/run",
       "PATCH /schedule/{id}/status",
       "PATCH /schedule/{id}/name",
+      "PATCH /schedule/{id}",
       "DELETE /schedule/{id}",
     ]
     for (const route of routes) {
@@ -411,7 +435,8 @@ describe("HttpApi server", () => {
   })
 
   // history 条目必须带 task 的 agent(前端据此把执行会话跳到对应 surface,
-  // octo_make → /make,octo_insight → /insight);两边 stack 的字段都要在,
+  // octo_make → /make,octo_insight → /insight);task_id 是执行会话 → 任务的
+  // 映射(会话头闹钟入口、侧栏分类)。两边 stack 的字段都要在,
   // 否则 SDK 拿不到、HttpApi 编码时也会剥掉。
   test("documents schedule history agent field in both SDK specs", async () => {
     const specs = [await Server.openapiHono(), effectOpenApi()]
@@ -423,6 +448,7 @@ describe("HttpApi server", () => {
       const items = (schema as { items?: { properties?: Record<string, unknown> } } | undefined)?.items
       expect(items?.properties?.agent, "schedule history item field agent").toBeDefined()
       expect(items?.properties?.session_id, "schedule history item field session_id").toBeDefined()
+      expect(items?.properties?.task_id, "schedule history item field task_id").toBeDefined()
     }
   })
 
