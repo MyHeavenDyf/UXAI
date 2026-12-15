@@ -469,26 +469,48 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     const messageIds = new Set<string>(rows.map((row) => row.info.id))
     const partIds = new Set<string>(rows.flatMap((row) => row.parts.map((part) => part.id)))
 
+    const provisional = (id: unknown) =>
+      typeof id === "string" && (id.startsWith("msg_stream_") || id.startsWith("prt_msg_stream_"))
     const updated = seen.filter(
       (event) => event.type === "message.updated" && event.properties.sessionID === created.id,
     )
     const parts = seen.filter(
       (event) => event.type === "message.part.updated" && event.properties.sessionID === created.id,
     )
-    expect(updated.length).toBeGreaterThan(0)
-    expect(parts.length).toBeGreaterThan(0)
-    // The live events carry exactly the ids the history read model returns.
-    expect(updated.every((event) => messageIds.has((event.properties.info as { id: string }).id))).toBe(true)
-    expect(parts.every((event) => partIds.has((event.properties.part as { id: string }).id))).toBe(true)
+    const finalUpdated = updated.filter((event) => !provisional((event.properties.info as { id?: string }).id))
+    const finalParts = parts.filter((event) => !provisional((event.properties.part as { id?: string }).id))
+    expect(finalUpdated.length).toBeGreaterThan(0)
+    expect(finalParts.length).toBeGreaterThan(0)
+    // Authoritative events carry exactly the ids the history read model returns.
+    expect(finalUpdated.every((event) => messageIds.has((event.properties.info as { id: string }).id))).toBe(true)
+    expect(finalParts.every((event) => partIds.has((event.properties.part as { id: string }).id))).toBe(true)
 
-    // Token-level deltas are replayed from the durable stream right after the
-    // commit, so they also use the read model's ids (review §3.4).
+    // Token-level deltas either stream into a provisional row (D-096, removed at
+    // commit) or are replayed from the durable stream right after the commit.
     const deltas = seen.filter(
       (event) => event.type === "message.part.delta" && event.properties.sessionID === created.id,
     )
     expect(deltas.length).toBeGreaterThan(0)
-    expect(deltas.every((event) => partIds.has(event.properties.partID as string))).toBe(true)
-    expect(deltas.every((event) => messageIds.has(event.properties.messageID as string))).toBe(true)
+    expect(
+      deltas.every((event) => {
+        const messageID = event.properties.messageID as string
+        return messageIds.has(messageID) || provisional(messageID)
+      }),
+    ).toBe(true)
+    expect(
+      deltas.every((event) => {
+        const partID = event.properties.partID as string
+        return partIds.has(partID) || partID.startsWith("prt_msg_stream_")
+      }),
+    ).toBe(true)
+    if (deltas.some((event) => provisional(event.properties.messageID))) {
+      // A provisional row must be removed when the committed row arrives.
+      expect(
+        seen.some(
+          (event) => event.type === "message.removed" && provisional(event.properties.messageID),
+        ),
+      ).toBe(true)
+    }
 
     const textByPart = new Map<string, string>()
     for (const event of deltas) {
@@ -496,11 +518,15 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
       textByPart.set(partID, `${textByPart.get(partID) ?? ""}${event.properties.delta as string}`)
     }
     for (const [partID, text] of textByPart) {
+      // Only catch-up deltas target committed parts; live deltas target the
+      // provisional row that is removed before the commit.
+      if (!partIds.has(partID)) continue
       const part = rows.flatMap((row) => row.parts).find((candidate) => candidate.id === partID)
       expect(part && "text" in part ? part.text : "").toBe(text)
 
       // P1-01: the app reducer appends deltas, so the authoritative snapshot
       // must come last and the shaping snapshot must start empty.
+      // (provisional part ids are skipped above)
       const related = seen.filter(
         (event) =>
           (event.properties.part as { id?: string } | undefined)?.id === partID || event.properties.partID === partID,

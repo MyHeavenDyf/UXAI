@@ -27,7 +27,14 @@ function publish(directory: string, events: Publishable) {
 }
 
 /** Assistant info for a provisional streaming row (same shape as the history projection). */
-function assistantInfo(runtime: AgentRuntime, sessionID: string, messageID: string, directory: string, time: number) {
+function assistantInfo(
+  runtime: AgentRuntime,
+  sessionID: string,
+  messageID: string,
+  directory: string,
+  time: number,
+  parentID?: string,
+) {
   const [row] = toWithParts(
     [
       {
@@ -46,6 +53,10 @@ function assistantInfo(runtime: AgentRuntime, sessionID: string, messageID: stri
     sessionID,
     { directory },
   )
+  // The product builds the transcript as a parent/child tree. A provisional
+  // assistant row without its real user parent is dropped as an orphan, so
+  // bind it to the latest committed user message.
+  if (parentID) (row!.info as { parentID?: string }).parentID = parentID
   return row!.info
 }
 
@@ -90,6 +101,7 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
    * beat the loopback SSE). Drop those late chunks; a new turn clears the mark.
    */
   const committed = new Set<string>()
+  const lastUser = new Map<string, string>()
 
   const removeProvisional = (directory: string, sessionID: string, messageID: string) =>
     publish(directory, [[MessageV2.Event.Removed, { sessionID, messageID }]])
@@ -126,7 +138,7 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
             MessageV2.Event.Updated,
             {
               sessionID: event.sessionId,
-              info: assistantInfo(runtime, event.sessionId, messageID, mapping.directory, time),
+              info: assistantInfo(runtime, event.sessionId, messageID, mapping.directory, time, lastUser.get(event.sessionId)),
             },
           ],
         ])
@@ -183,11 +195,19 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
     if (event.type !== "message.committed" || event.event === undefined) return
     const mapping = RuntimeSessionMap.get(event.sessionId)
     if (!mapping) return
-    committed.add(event.sessionId)
+    // Only the assistant settlement suppresses late chunks. System/user message
+    // commits happen before the assistant stream and must not mute it.
+    if ((event.event as { type?: string }).type === "assistant/message") committed.add(event.sessionId)
     const state = streams.get(event.sessionId)
     const live = (state?.deltas ?? 0) > 0
     if (state) streams.delete(event.sessionId)
 
+    const innerType = (event.event as { type?: string }).type
+    if (innerType === "user/message") {
+      const data = (event.event as { data?: { id?: string; message?: { id?: string } } }).data
+      const id = data?.id ?? data?.message?.id
+      if (typeof id === "string" && id.length > 0) lastUser.set(event.sessionId, id.startsWith("msg") ? id : `msg_${id}`)
+    }
     const raw = event.event as { data?: { stream?: unknown[] } }
     const stream = Array.isArray(raw?.data?.stream) ? raw.data.stream : []
     const rows = toWithParts([event.event], mapping.octoSessionID, { directory: mapping.directory })

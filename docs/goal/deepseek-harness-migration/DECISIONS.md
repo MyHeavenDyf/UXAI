@@ -1362,8 +1362,8 @@
   1. `octo-runtime` 订阅 `agent/assistant-stream` 时加 `{ global: true }`——该事件在 Agent 的 scoped context 上发出，普通 root listener 收不到（这是此前无 Live 帧的根因）。
   2. `event-bridge` 把 live `text-delta`/`reasoning-delta` 写成**临时消息**（`msg_stream_*` / `prt_*`）并实时发 `message.part.delta`；commit 时同一批 `message.removed` 删除临时行，再发权威消息与 part（不再回放 deltas）。
   3. 若 commit 先于控制面帧到达（Loopback SSE 慢于 SDK 通知），在 commit 后丢弃该会话的迟到 chunk；`turn.started` 清除抑制，避免下一轮被误丢。
-- 验证：直连 AgentRuntime + 慢速 stub（3 个 500ms chunk）实测 `part.delta` 在 1275/1775/2214ms 到达，assistant commit 在 2215ms；此前为 0 个 live delta。`test/runtime` 168 pass/0 fail。
-- 未覆盖：本机 Electron CDP 在该隔离配置下多次提前关闭窗口，未取得 UI 逐字截图；产品总线与 commit 路径一致，需在下一轮真机点验。
+- 验证：直连 AgentRuntime + 慢速 stub（3 个 500ms chunk）实测 `part.delta` 在 1275/1775/2214ms 到达，assistant commit 在 2215ms；此前为 0 个 live delta。`/global/event`（UI 使用的全局流）实测收到 `message.updated×3 / part.updated×3 / part.delta×3 / message.removed×1`；`service.integration.test.ts` 断言 committed 事件 id 与历史读模型一致、provisional 行必须被移除。`test/runtime` 170 pass/0 fail。
+- 未覆盖：本机 Electron 在隔离配置下窗口/页面多次提前关闭，未能稳定取得 UI 逐字截图；事件已到达 UI 使用的 `/global/event`，但 `octo-make-turn` 是否逐字渲染需真机点验（若仍一次性出现，下一步查该组件的 part 订阅）。
 - 状态：已实现（2026-12-15）。
 
 ### D-097 模型选择：列表占位模型 + 首个 prompt 按所选模型重启 runtime

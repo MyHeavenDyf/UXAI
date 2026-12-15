@@ -16,7 +16,7 @@
 | 历史迁移（真实 DSH） | `bun test test/runtime/migration.integration.test.ts` | **4 pass / 0 fail**（34 assert） |
 | 无默认模型启动引导 | `bun test test/runtime/model-bootstrap.test.ts` | **2 pass / 0 fail**（列表降级 200；显式模型可启动 runtime） |
 | 上下文注入过滤 | `bun test test/runtime/memory.test.ts` | **3 pass**（runtime/skill/time 注入不进入对话） |
-| 实时流式 | 直连 AgentRuntime + 慢速 stub（脚本探针） | `part.delta` 1275/1775/2214ms 到达，assistant commit 2215ms（D-096） |
+| 实时流式 | 直连 AgentRuntime + 慢速 stub；`/global/event` 抓包 | `part.delta` 在 commit 前到达；全局流收到 delta×3 + provisional `message.removed`×1；`service.integration.test.ts` 通过（D-096） |
 | 模型选择 | 两 provider 隔离集成（脚本探针） | 列表用 octo-a 启动，prompt octo-b → assistant `modelID=model-b`（D-097） |
 | 分块回归 | `~/dsh-spikes/phase9g/run-chunks.sh`（私有 bun 1.3.13） | **43 块 / 3,549 用例 / 132 失败**（基线 3,441 / 138） |
 | Electron UI E2E | `OCTO_E2E_PACKAGED=1 node ~/dsh-spikes/e2e/e2e.mjs`（随包资源 + 真实 provider） | **12/12 PASS**（2026-12-15，`.app/Contents/Resources`；流式/模型修复后 `e2e-final4.log`） |
