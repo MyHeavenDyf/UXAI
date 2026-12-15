@@ -31,6 +31,7 @@ export const Model = Schema.Struct({
   release_date: Schema.String,
   attachment: Schema.Boolean,
   reasoning: Schema.Boolean,
+  variants: Schema.optional(Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.MutableJson))),
   isExternal: Schema.optional(Schema.Boolean),
   defaultDisabled: Schema.optional(Schema.Boolean),
   temperature: Schema.Boolean,

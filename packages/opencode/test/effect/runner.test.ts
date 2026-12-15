@@ -245,6 +245,84 @@ describe("Runner", () => {
     }),
   )
 
+  // --- settleIfIdle semantics (compact 回收路径,本 PR 新增) ---
+
+  it.live(
+    "settleIfIdle runs onIdle when the runner is idle",
+    Effect.gen(function* () {
+      const s = yield* Scope.Scope
+      const count = yield* Ref.make(0)
+      const runner = Runner.make<string>(s, { onIdle: Ref.update(count, (n) => n + 1) })
+      yield* runner.settleIfIdle
+      expect(yield* Ref.get(count)).toBe(1)
+    }),
+  )
+
+  it.live(
+    "settleIfIdle is a no-op while a task is running",
+    Effect.gen(function* () {
+      const s = yield* Scope.Scope
+      const started = yield* Deferred.make<void>()
+      const gate = yield* Deferred.make<void>()
+      const count = yield* Ref.make(0)
+      const runner = Runner.make<string>(s, { onIdle: Ref.update(count, (n) => n + 1) })
+
+      const fiber = yield* runner
+        .ensureRunning(
+          Effect.gen(function* () {
+            yield* Deferred.succeed(started, undefined)
+            yield* Deferred.await(gate)
+            return "done"
+          }),
+        )
+        .pipe(Effect.forkChild)
+      yield* Deferred.await(started)
+      expect(runner.busy).toBe(true)
+
+      // 任务运行中回收:无操作,不触发 onIdle
+      yield* runner.settleIfIdle
+      expect(runner.busy).toBe(true)
+      expect(yield* Ref.get(count)).toBe(0)
+
+      // 任务完成后由 finishRun 正常回 idle
+      yield* Deferred.succeed(gate, undefined)
+      yield* Fiber.await(fiber)
+      expect(runner.busy).toBe(false)
+      expect(yield* Ref.get(count)).toBe(1)
+    }),
+  )
+
+  it.live(
+    "settleIfIdle holds the lock through onIdle, serializing with a concurrent start",
+    Effect.gen(function* () {
+      const s = yield* Scope.Scope
+      const entered = yield* Deferred.make<void>()
+      const gate = yield* Deferred.make<void>()
+      const runner = Runner.make<string>(s, {
+        onIdle: Effect.gen(function* () {
+          yield* Deferred.succeed(entered, undefined)
+          yield* Deferred.await(gate)
+        }),
+      })
+
+      // settle 进入锁并在 onIdle 内挂起:锁必须横跨整个 onIdle 执行
+      const settle = yield* runner.settleIfIdle.pipe(Effect.forkChild)
+      yield* Deferred.await(entered)
+
+      // 并发任务启动被阻塞在锁外,状态保持 Idle。旧实现(modify 返回 idle 再
+      // flatten)锁在 onIdle 前已释放:start 会完成 Idle→Running 迁移,busy 翻 true
+      const start = yield* runner.ensureRunning(Effect.succeed("work")).pipe(Effect.forkChild)
+      yield* Effect.sleep("50 millis")
+      expect(runner.busy).toBe(false)
+
+      // 放行:settle 持锁执行完毕释放后,start 才启动并完成
+      yield* Deferred.succeed(gate, undefined)
+      yield* Fiber.await(settle)
+      expect(yield* Fiber.join(start)).toBe("work")
+      expect(runner.busy).toBe(false)
+    }),
+  )
+
   // --- shell semantics ---
 
   it.live(

@@ -5,8 +5,8 @@ import { createComponent, createRoot } from "solid-js"
 import { createStore } from "solid-js/store"
 import { render } from "solid-js/web"
 import { createRecommendationMode } from "./studio-recommendation-mode"
-import type { StudioCapability } from "./types"
-import type { StudioComposerMenu } from "./studio-composer"
+import type { StudioAsset, StudioCapability } from "./types"
+import type { StudioComposerInputApi, StudioComposerMenu } from "./studio-composer"
 
 const transform = solid({ hot: false }).transform
 if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
@@ -23,6 +23,7 @@ plugin({
   },
 })
 const { StudioComposer } = await import("./studio-composer")
+const { StudioUserBubbleText } = await import("./studio-conversation")
 const { PlatformProvider } = await import("@/context/platform")
 
 function setup(model = "seedream-5-lite") {
@@ -32,6 +33,7 @@ function setup(model = "seedream-5-lite") {
       entries: {} as Record<string, StudioCapability>,
       menu: null as StudioComposerMenu, model, submitted: 0,
       seedream: true, customWidth: 0, customHeight: 0, isCustom: false,
+      assets: [] as StudioAsset[],
     })
     const mode = createRecommendationMode({
       key: () => "session", enabled: () => state.enabled, ready: () => true, busy: () => false,
@@ -41,12 +43,13 @@ function setup(model = "seedream-5-lite") {
     const telemetry = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async () => Response.json({}), { preconnect: globalThis.fetch.preconnect }))
     const container = document.createElement("div")
     document.body.append(container)
+    const inputApi: StudioComposerInputApi = { serialize: () => "", snapshot: () => ({ prompt: "", recipeMain: "", recipeExtra: "", mentionImages: {} }), restore: () => {}, stripMentions: () => {} }
     const noop = () => {}
     const unmount = render(() => createComponent(PlatformProvider, {
       value: { platform: "web", openLink: noop, restart: async () => {}, back: noop, forward: noop, notify: async () => {} },
       get children() {
         return createComponent(StudioComposer, {
-          prompt: "一只猫", get capability() { return mode.capability() },
+          inputApi, prompt: "一只猫", get capability() { return mode.capability() },
           get recommendationEnabled() { return mode.active() },
           get styleModel() { return state.model },
           get openMenu() { return state.menu },
@@ -56,9 +59,9 @@ function setup(model = "seedream-5-lite") {
           get customWidth() { return state.customWidth },
           get customHeight() { return state.customHeight },
           get isCustom() { return state.isCustom },
-           assets: [], videoFrames: {}, videoDuration: "5", videoQualityMode: "480", videoMode: "all-reference", videoInputMode: "first-last-frame",
-           videoGenerateAudio: false,
-           status: "idle", busy: false, canSubmit: true, actionsBlocked: false,
+          get assets() { return state.assets }, videoFrames: {}, videoDuration: "5", videoQualityMode: "480", videoMode: "all-reference", videoInputMode: "first-last-frame",
+          videoGenerateAudio: false,
+          status: "idle", busy: false, canSubmit: true, actionsBlocked: false,
           styleTemplateEditorOpen: false, recipeMainPrompt: "", recipeExtraPrompt: "",
           onPrompt: noop, onCapability: mode.select, onStyleModel: (value) => setState("model", value),
           onOpenMenu: (value) => setState("menu", value),
@@ -76,7 +79,7 @@ function setup(model = "seedream-5-lite") {
         })
       },
     }), container)
-    return { container, state, setState, mode, dispose: () => { unmount(); container.remove(); telemetry.mockRestore(); dispose() } }
+    return { container, state, setState, mode, inputApi, dispose: () => { unmount(); container.remove(); telemetry.mockRestore(); dispose() } }
   })
 }
 
@@ -127,6 +130,35 @@ test.each(["seedream-5-lite", "seedream-5-pro"])("recommendation leaves %s selec
     expect(button(value.container, "风格模板").disabled).toBe(false)
     expect(value.container.querySelector(".studio-composer-icon-at")).not.toBeNull()
   } finally { value.dispose() }
+})
+
+test("the ordinary composer keeps the shared mention popup and rich reference insertion", () => {
+  const value = setup("seedream-5-pro")
+  try {
+    value.setState("enabled", false)
+    value.container.querySelector<HTMLButtonElement>(".studio-composer-icon-at")!.click()
+    expect(value.container.querySelector(".studio-at-menu-empty-text")?.textContent).toBe("你还没有添加图片")
+    expect(value.container.querySelector<HTMLElement>(".studio-at-menu")?.style.height).toBe("150px")
+    value.setState("assets", [
+      { id: "portrait", name: "portrait.final.png", mime: "image/png", dataUrl: "https://example.test/portrait.png" },
+    ])
+    expect(value.container.querySelector<HTMLElement>(".studio-at-menu")?.style.height).toBe("120px")
+    expect(value.container.querySelector(".studio-at-menu-name")?.textContent).toBe("portrait.final")
+    value.container
+      .querySelector<HTMLElement>(".studio-at-menu-item")!
+      .dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
+    expect(value.container.querySelector(".studio-at-menu")).toBeNull()
+    const chip = value.container.querySelector<HTMLElement>(".studio-composer-at-chip")!
+    expect(chip.getAttribute("data-mention")).toBe("portrait.final")
+    expect(chip.querySelector("img")?.getAttribute("src")).toBe("https://example.test/portrait.png")
+    expect(chip.closest('[contenteditable="true"]')).toBe(document.activeElement)
+    expect(value.inputApi.snapshot().prompt).toContain("@portrait.final\u200B")
+    expect(value.inputApi.snapshot().mentionImages).toEqual({ "portrait.final": "https://example.test/portrait.png" })
+    chip.nextSibling?.remove()
+    expect(value.inputApi.snapshot().prompt).toContain("@portrait.final\u200B")
+  } finally {
+    value.dispose()
+  }
 })
 
 test("the model menu hides retired Lite and filters Pro by permission", () => {
@@ -203,5 +235,76 @@ test("the toolbar does not retain a Lite-only custom label after selecting Pro",
     expect(value.container.textContent).toContain("3072×3072")
     value.setState("model", "seedream-5-pro")
     expect(value.container.textContent).not.toContain("3072×3072")
+  } finally { value.dispose() }
+})
+
+
+test("user bubbles render old and boundary-free references with their own thumbnails", () => {
+  const container = document.createElement("div")
+  document.body.append(container)
+  const dispose = render(() => [
+    createComponent(StudioUserBubbleText, { text: "@人物\u200B制作海报", mentionImages: { 人物: "https://example.test/first.png" } }),
+    createComponent(StudioUserBubbleText, { text: "@人物制作海报", mentionImages: { 人物: "https://example.test/second.png" } }),
+    createComponent(StudioUserBubbleText, { text: "@人物制作海报", mentionImages: {} }),
+  ], container)
+  try {
+    const chips = container.querySelectorAll<HTMLElement>(".studio-user-bubble-mention")
+    expect(chips).toHaveLength(2)
+    expect(chips[0].querySelector("img")?.getAttribute("src")).toBe("https://example.test/first.png")
+    expect(chips[1].querySelector("img")?.getAttribute("src")).toBe("https://example.test/second.png")
+    expect(container.textContent).toContain("@人物制作海报")
+    chips[1].dispatchEvent(new MouseEvent("mouseenter"))
+    expect(document.querySelector(".studio-composer-ref-preview img")?.getAttribute("src")).toBe("https://example.test/second.png")
+    chips[1].dispatchEvent(new MouseEvent("mouseleave"))
+    expect(document.querySelector(".studio-composer-ref-preview")).toBeNull()
+  } finally {
+    dispose()
+    container.remove()
+  }
+})
+
+
+test("ordinary references keep a stable identity through renaming and use shared atomic deletion", () => {
+  const value = setup("seedream-5-pro")
+  try {
+    value.setState("enabled", false)
+    value.setState("assets", [{ id: "person", name: "人物.png", mime: "image/png", dataUrl: "https://example.test/person.png" }])
+    value.container.querySelector<HTMLButtonElement>(".studio-composer-icon-at")!.click()
+    value.container.querySelector<HTMLElement>(".studio-at-menu-item")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
+    const input = value.container.querySelector<HTMLElement>('[contenteditable="true"]')!
+    const chip = input.querySelector<HTMLElement>(".studio-composer-at-chip")!
+    expect(chip.dataset.mentionId).toBe("person")
+    value.setState("assets", 0, "name", "人物1.png")
+    expect(input.querySelector(".studio-composer-at-chip")).toBe(chip)
+    expect(value.inputApi.snapshot().prompt).toContain("@人物1\u200B")
+    const range = document.createRange()
+    range.setStart(chip.nextSibling!, 1)
+    range.collapse(true)
+    window.getSelection()!.removeAllRanges()
+    window.getSelection()!.addRange(range)
+    const event = new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true })
+    input.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+    expect(input.querySelector(".studio-composer-at-chip")).toBeNull()
+    expect(value.inputApi.snapshot().mentionImages).toEqual({})
+  } finally { value.dispose() }
+})
+
+
+test("restoring references rebinds historical IDs once and keeps unloaded thumbnails", () => {
+  const value = setup("seedream-5-pro")
+  try {
+    value.setState("enabled", false)
+    value.setState("assets", [{ id: "new-person", name: "人物.png", mime: "image/png", dataUrl: "https://example.test/new-person.png" }])
+    value.inputApi.restore('<span class="studio-composer-at-chip" contenteditable="false" data-mention="人物" data-mention-id="old-person"><img src="https://example.test/old-person.png"><span class="studio-composer-at-chip-name">人物</span></span>\u200B<span class="studio-composer-at-chip" contenteditable="false" data-mention="背景" data-mention-id="old-background"><img src="https://example.test/background.png"><span class="studio-composer-at-chip-name">背景</span></span>\u200B')
+    const chips = value.container.querySelectorAll<HTMLElement>(".studio-composer-at-chip")
+    expect(chips).toHaveLength(2)
+    expect(chips[0].dataset.mentionId).toBe("new-person")
+    expect(chips[0].querySelector("img")?.src).toBe("https://example.test/new-person.png")
+    expect(chips[1].querySelector("img")?.src).toBe("https://example.test/background.png")
+    expect(value.inputApi.snapshot().mentionImages).toEqual({ 人物: "https://example.test/new-person.png", 背景: "https://example.test/background.png" })
+    value.setState("assets", (items) => [...items, { id: "new-background", name: "背景.png", mime: "image/png", dataUrl: "https://example.test/background.png" }])
+    expect(chips[1].isConnected).toBe(true)
+    expect(chips[1].dataset.mentionId).toBe("new-background")
   } finally { value.dispose() }
 })

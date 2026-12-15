@@ -825,6 +825,9 @@ export function AddonMenu(props: AddonMenuProps): JSX.Element {
                 {/* Tertiary panel: files list */}
                 <div class="addon-menu-tertiary" style={{ width: '400px', padding: '12px 8px' }}>
                   <div class="addon-menu-files-header">{workspaceKind() === "code" ? "项目文件" : "当前会话"}</div>
+                  <Show when={props.artifactFiles?.truncated}>
+                    <div class="addon-menu-files-truncated">文件过多，仅显示部分结果，可能不完整</div>
+                  </Show>
                   <div class="addon-menu-tertiary-content" style={{ 'max-height': '364px' }}>
                     <Show when={!props.artifactFiles || (props.artifactFiles.generated.length === 0 && props.artifactFiles.uploaded.length === 0)}>
                       <div class="addon-menu-empty-state">

@@ -1,0 +1,63 @@
+.schedule-select-trigger {
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  background: #fff;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+}
+
+.schedule-select-trigger:focus-visible,
+.schedule-select-trigger[aria-expanded="true"] {
+  border-color: #0a59f7;
+}
+
+.schedule-select-panel {
+  position: relative;
+  z-index: 51;
+  padding: 4px;
+  border-radius: 8px;
+  background: #fff;
+  color: rgba(0, 0, 0, 0.9);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  font-family: "HarmonyOS Sans SC", var(--font-family-sans, system-ui), sans-serif;
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.schedule-select-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: min(236px, max(0px, calc(var(--kb-popper-content-available-height, 244px) - 8px)));
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(0, 0, 0, 0.25) transparent;
+  outline: none;
+}
+
+.schedule-select-option {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  min-height: 36px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  outline: none;
+}
+
+.schedule-select-option[data-highlighted] {
+  background: rgba(0, 0, 0, 0.05);
+}
+
+.schedule-select-option[data-selected] {
+  background: rgba(10, 89, 247, 0.08);
+}
+
+.schedule-select-option[data-disabled] {
+  opacity: 0.45;
+  cursor: default;
+}

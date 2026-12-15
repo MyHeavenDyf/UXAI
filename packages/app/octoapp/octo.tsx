@@ -82,6 +82,7 @@ const SkillsPage = lazy(() => import("@/pages/skills"))
 const AssetsPage = lazy(() => import("@/pages/assets"))
 const DesignSystemPage = lazy(() => import("@/pages/design-system"))
 const BestPracticesPage = lazy(() => import("@/pages/best-practices"))
+const SchedulePage = lazy(() => import("@/pages/schedule"))
 const StudioPage = lazy(() => import("@/pages/studio/index"))
 const Loading = () => <div class="size-full" />
 
@@ -505,6 +506,10 @@ function RouterInner(props: ParentProps<{ appChildren?: JSX.Element }>) {
     return location.pathname === "/design-system"
   }
 
+  const isSchedulePage = () => {
+    return location.pathname === "/schedule"
+  }
+
   // Whether skills is opened from make/pattern context (vs insight/cowork)
   const skillsFromMake = () => isSkillsPage() && sidebarSource() === "make"
   const skillsFromPattern = () => isSkillsPage() && sidebarSource() === "pattern"
@@ -558,7 +563,11 @@ function RouterInner(props: ParentProps<{ appChildren?: JSX.Element }>) {
                 <Show when={isDesignSystemPage()}>
                   <SidebarDispatchLayout>{props.children}</SidebarDispatchLayout>
                 </Show>
-                <Show when={!isInsightPage() && !isMakePage() && !isPatternPage() && !isSkillsPage() && !isAssetsPage() && !isBestPracticesPage() && !isDesignSystemPage()}>
+                {/* Schedule(定时任务):同 assets,复用 SidebarDispatchLayout 分发侧栏 */}
+                <Show when={isSchedulePage()}>
+                  <SidebarDispatchLayout>{props.children}</SidebarDispatchLayout>
+                </Show>
+                <Show when={!isInsightPage() && !isMakePage() && !isPatternPage() && !isSkillsPage() && !isAssetsPage() && !isBestPracticesPage() && !isDesignSystemPage() && !isSchedulePage()}>
                   {props.appChildren}
                   {props.children}
                 </Show>
@@ -777,6 +786,7 @@ export function AppInterface(props: {
                   <Route path="/assets" component={AssetsPage} />
                   <Route path="/best-practices" component={BestPracticesPage} />
                   <Route path="/design-system" component={DesignSystemPage} />
+                  <Route path="/schedule" component={SchedulePage} />
                   <Route path="/:dir" component={DirectoryLayout}>
                     <Route path="/" component={DirectoryIndexRoute} />
                     <Route path="/chat/:id?" component={ChatRedirectRoute} />

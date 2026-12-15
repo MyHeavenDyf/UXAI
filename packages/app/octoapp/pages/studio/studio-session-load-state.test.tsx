@@ -102,6 +102,23 @@ test("refresh errors use a non-overlay notice when cached content exists", () =>
   }
 })
 
+test("synchronization conflicts offer retry without reporting a request failure", () => {
+  const page = setup({ sessionID: "A", phase: "error", visibleLoading: false, errorKind: "sync" }, true)
+  try {
+    expect(page.container.textContent).toContain("对话仍在更新")
+    expect(page.container.textContent).not.toContain("失败")
+    page.container.querySelector("button")!.click()
+    expect(page.retries()).toBe(1)
+    page.setState("phase", "loading")
+    expect(page.container.textContent).toContain("正在同步对话")
+    expect(page.container.querySelector("button")!.disabled).toBe(true)
+    page.setState({ phase: "ready", errorKind: undefined })
+    expect(page.container.textContent).toBe("")
+  } finally {
+    page.dispose()
+  }
+})
+
 test.each(["not-found", "invalid-session"] as const)("%s is explicit and offers no misleading retry", (errorKind) => {
   const page = setup({ sessionID: "A", phase: "error", visibleLoading: false, errorKind })
   try {

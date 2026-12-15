@@ -107,7 +107,8 @@ async function blobToUint8Array(blob: Blob): Promise<Uint8Array> {
 function checkHasRelativeRefs(html: string): boolean {
   const attrRegex = /(?:href|src)=["'](?!https?:|data:|#|[\/\\])[^"']+["']/i
   const cssRegex = /url\(["']?(?!https?:|data:|#)[^"')]+["']?\)/i
-  return attrRegex.test(html) || cssRegex.test(html)
+  const stringPathRegex = /["'`][^"'\n$]*[\/.][^"'\n$]*["'`]/i
+  return attrRegex.test(html) || cssRegex.test(html) || stringPathRegex.test(html)
 }
 
 function dirname(path: string): string {

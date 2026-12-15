@@ -17,7 +17,7 @@ export const sessionGroupHandlers = HttpApiBuilder.group(InstanceHttpApi, "sessi
     })
 
     const create = Effect.fn("SessionGroupHttpApi.create")(function* (ctx: {
-      payload: { namespace: "make" | "insight" | "studio"; name: string }
+      payload: { namespace: "make" | "insight" | "studio"; name: string; studio_mode?: "conversation" | "board" }
     }) {
       const instance = yield* InstanceState.context
       return yield* svc.create({
@@ -25,6 +25,7 @@ export const sessionGroupHandlers = HttpApiBuilder.group(InstanceHttpApi, "sessi
         directory: instance.directory,
         namespace: ctx.payload.namespace,
         name: ctx.payload.name,
+        studio_mode: ctx.payload.studio_mode,
       })
     })
 

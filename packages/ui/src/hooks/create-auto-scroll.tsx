@@ -34,6 +34,10 @@ export function createAutoScroll(options: AutoScrollOptions) {
     return el.scrollHeight - el.clientHeight > 1
   }
 
+  // A `display: none` ancestor  collapses the viewport to 0x0. Events observed
+  // in that state must be ignored: 
+  const isHidden = (el: HTMLElement) => el.clientHeight === 0 && el.scrollHeight === 0
+
   // Browsers can dispatch scroll events asynchronously. If new content arrives
   // between us calling `scrollTo()` and the subsequent `scroll` event firing,
   // the handler can see a non-zero `distanceFromBottom` and incorrectly assume
@@ -100,6 +104,7 @@ export function createAutoScroll(options: AutoScrollOptions) {
   const stop = () => {
     const el = store.scrollRef
     if (!el) return
+    if (isHidden(el)) return
     if (!canScroll(el)) {
       if (store.userScrolled) setStore("userScrolled", false)
       return
@@ -125,6 +130,7 @@ export function createAutoScroll(options: AutoScrollOptions) {
   const handleScroll = () => {
     const el = store.scrollRef
     if (!el) return
+    if (isHidden(el)) return
 
     if (!canScroll(el)) {
       if (store.userScrolled) setStore("userScrolled", false)
@@ -173,7 +179,9 @@ export function createAutoScroll(options: AutoScrollOptions) {
     () => store.contentRef,
     () => {
       const el = store.scrollRef
-      if (el && !canScroll(el)) {
+      if (!el) return
+      if (isHidden(el)) return
+      if (!canScroll(el)) {
         if (store.userScrolled) setStore("userScrolled", false)
         return
       }

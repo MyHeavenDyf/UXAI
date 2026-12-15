@@ -4,10 +4,13 @@ import { tracker } from "@/utils/tracker"
 export type MaterialTag = { en: string; zh: string }
 export type MaterialWordBook = { name: string; model: string[]; groups: { name: string; tags: MaterialTag[] }[] }
 
-export function MaterialMenu(props: { wordBook: Resource<MaterialWordBook[]>; onSelectTag: (tag: string) => void }): JSX.Element {
+export function MaterialMenu(props: {
+  wordBook: Resource<MaterialWordBook[]>
+  onSelectTag: (tag: string, remove: boolean) => void
+}): JSX.Element {
   const [categoryIndex, setCategoryIndex] = createSignal(0)
   const [subcategoryIndex, setSubcategoryIndex] = createSignal(0)
-  const [selectedTag, setSelectedTag] = createSignal("")
+  const [selectedTags, setSelectedTags] = createSignal(new Set<string>())
 
   const currentWordBook = createMemo(() => {
     if (props.wordBook.error) return []
@@ -18,7 +21,17 @@ export function MaterialMenu(props: { wordBook: Resource<MaterialWordBook[]>; on
   createEffect(on(currentWordBook, () => {
     setCategoryIndex(0)
     setSubcategoryIndex(0)
+    setSelectedTags(new Set<string>())
   }, { defer: true }))
+
+  function toggleTag(tag: string) {
+    const next = new Set(selectedTags())
+    const remove = next.has(tag)
+    if (remove) next.delete(tag)
+    else next.add(tag)
+    setSelectedTags(next)
+    props.onSelectTag(tag, remove)
+  }
 
   const currentCategory = createMemo(() => currentWordBook()[categoryIndex()])
   const currentSubcategory = createMemo(() => currentCategory()?.groups?.[subcategoryIndex()])
@@ -85,11 +98,10 @@ export function MaterialMenu(props: { wordBook: Resource<MaterialWordBook[]>; on
                 <button
                   type="button"
                   class="studio-material-tag-btn"
-                  classList={{ active: selectedTag() === tag.zh }}
+                  classList={{ active: selectedTags().has(tag.zh) }}
                   onClick={() => {
                     tracker.interaction({ module: "studio", name: "material-tag", extend: JSON.stringify({ tag: tag.zh }) })
-                    setSelectedTag(tag.zh)
-                    props.onSelectTag(tag.zh)
+                    toggleTag(tag.zh)
                   }}
                 >
                   {tag.zh}

@@ -27,6 +27,9 @@ import { zod, ZodOverride } from "@/util/effect-zod"
 import { NonNegativeInt, withStatics } from "@/util/schema"
 import { namedSchemaError } from "@/util/named-schema-error"
 import * as EffectLogger from "@opencode-ai/core/effect/logger"
+import * as Log from "@opencode-ai/core/util/log"
+
+const log = Log.create({ service: "session.message" })
 
 /** Error shape thrown by Bun's fetch() when gzip/br decompression fails mid-stream */
 interface FetchDecompressionError extends Error {
@@ -685,20 +688,84 @@ export const cursor = {
   },
 }
 
-const info = (row: typeof MessageTable.$inferSelect) =>
-  ({
-    ...row.data,
+export function normalizeTokenValue(value: unknown): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) return 0
+  return value
+}
+
+type TokenContext = {
+  sessionID: SessionID
+  messageID: MessageID
+  partID?: PartID
+}
+
+function normalizeTokenField(context: TokenContext, field: string, value: unknown) {
+  const normalized = normalizeTokenValue(value)
+  if (normalized !== value) {
+    log.warn("invalid legacy token statistics", {
+      sessionID: context.sessionID,
+      messageID: context.messageID,
+      partID: context.partID,
+      field,
+      value,
+    })
+  }
+  return normalized
+}
+
+function normalizeTokens(tokens: unknown, context: TokenContext) {
+  if (!tokens || typeof tokens !== "object") return tokens
+  const source = tokens as Record<string, unknown>
+  const cache = source.cache && typeof source.cache === "object" ? (source.cache as Record<string, unknown>) : {}
+  return {
+    ...source,
+    ...(source.total === undefined ? {} : { total: normalizeTokenField(context, "total", source.total) }),
+    input: normalizeTokenField(context, "input", source.input),
+    output: normalizeTokenField(context, "output", source.output),
+    reasoning: normalizeTokenField(context, "reasoning", source.reasoning),
+    cache: {
+      ...cache,
+      read: normalizeTokenField(context, "cache.read", cache.read),
+      write: normalizeTokenField(context, "cache.write", cache.write),
+    },
+  }
+}
+
+const info = (row: typeof MessageTable.$inferSelect) => {
+  const data = row.data as unknown as Info
+  return {
+    ...data,
     id: row.id,
     sessionID: row.session_id,
-  }) as Info
+    ...(data.role === "assistant"
+      ? {
+          tokens: normalizeTokens(data.tokens, {
+            sessionID: row.session_id,
+            messageID: row.id,
+          }) as typeof data.tokens,
+        }
+      : {}),
+  } as Info
+}
 
-const part = (row: typeof PartTable.$inferSelect) =>
-  ({
-    ...row.data,
+const part = (row: typeof PartTable.$inferSelect) => {
+  const data = row.data as unknown as Part
+  return {
+    ...data,
     id: row.id,
     sessionID: row.session_id,
     messageID: row.message_id,
-  }) as Part
+    ...(data.type === "step-finish"
+      ? {
+          tokens: normalizeTokens(data.tokens, {
+            sessionID: row.session_id,
+            messageID: row.message_id,
+            partID: row.id,
+          }) as typeof data.tokens,
+        }
+      : {}),
+  } as Part
+}
 
 const older = (row: Cursor) =>
   or(lt(MessageTable.time_created, row.time), and(eq(MessageTable.time_created, row.time), lt(MessageTable.id, row.id)))
@@ -976,7 +1043,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
           assistantMessage.parts.push({
             type: "reasoning",
             text: part.text,
-            providerMetadata: part.metadata,
+            providerMetadata: part.metadata?.leadingTextPartID ? undefined : part.metadata,
           })
         }
       }
@@ -1081,15 +1148,7 @@ export function parts(message_id: MessageID) {
   const rows = Database.use((db) =>
     db.select().from(PartTable).where(eq(PartTable.message_id, message_id)).orderBy(PartTable.id).all(),
   )
-  return rows.map(
-    (row) =>
-      ({
-        ...row.data,
-        id: row.id,
-        sessionID: row.session_id,
-        messageID: row.message_id,
-      }) as Part,
-  )
+  return rows.map(part)
 }
 
 export function get(input: { sessionID: SessionID; messageID: MessageID }): WithParts {
@@ -1105,6 +1164,26 @@ export function get(input: { sessionID: SessionID; messageID: MessageID }): With
     info: info(row),
     parts: parts(input.messageID),
   }
+}
+
+/**
+ * 手动压缩 no-op 成功收据:summary 形态(summary+finish+无 error,客户端四态机据此
+ * 显示"会话已压缩")但文本 part 带 compaction_noop 标记(嵌套在 octo 命名空间下——
+ * assistant 文本 part 的 metadata 会被 toModelMessages 原样转发为 providerMetadata,
+ * AI SDK 校验要求嵌套 provider record,平铺标记会导致下一次发送 InvalidPromptError)。
+ * 语义上没有发生真实压缩:filterCompacted 不把它算作折叠边界,completedCompactions
+ * (compaction.ts)不把它算作前次摘要——锚定链(previousSummary)不被它覆盖。
+ */
+export function isNoopCompactionSummary(msg: WithParts) {
+  return (
+    msg.info.role === "assistant" &&
+    !!msg.info.summary &&
+    !!msg.info.finish &&
+    !msg.info.error &&
+    msg.parts.some(
+      (part) => part.type === "text" && part.metadata?.["octo"]?.["compaction_noop"] === true,
+    )
+  )
 }
 
 export function filterCompacted(msgs: Iterable<WithParts>) {
@@ -1127,7 +1206,13 @@ export function filterCompacted(msgs: Iterable<WithParts>) {
     }
     if (msg.info.role === "user" && completed.has(msg.info.id) && msg.parts.some((part) => part.type === "compaction"))
       break
-    if (msg.info.role === "assistant" && msg.info.summary && msg.info.finish && !msg.info.error)
+    if (
+      msg.info.role === "assistant" &&
+      msg.info.summary &&
+      msg.info.finish &&
+      !msg.info.error &&
+      !isNoopCompactionSummary(msg)
+    )
       completed.add(msg.info.parentID)
   }
   result.reverse()

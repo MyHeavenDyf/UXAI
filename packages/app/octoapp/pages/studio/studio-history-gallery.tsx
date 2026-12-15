@@ -26,7 +26,7 @@ import { tracker } from "@/utils/tracker"
 import { StudioDetails, StudioEmptyState } from "./studio-conversation"
 import { StudioVideoPlayer } from "./studio-video-player"
 import { getImageOrientation, isVideoMedia } from "./studio-shared"
-import { resolveStudioThumbnailUrl } from "./studio-media"
+import { resolveStudioMediaUrl, resolveStudioThumbnailUrl } from "./studio-media"
 import { useServer } from "@/context/server"
 import type { StudioGenerationResult, StudioImage } from "./types"
 
@@ -140,6 +140,7 @@ function invalidateHistoryCache(directory: string) {
 }
 
 type HistoryGalleryState = {
+  sourceFilter: "all" | "conversation" | "board"
   activeTab: HistoryTab
   loading: boolean
   loadingMore: boolean
@@ -173,6 +174,7 @@ export function StudioHistoryGallery(props: {
   const language = useLanguage()
   const server = useServer()
   const [state, setState] = createStore<HistoryGalleryState>({
+    sourceFilter: "all",
     activeTab: "all",
     loading: true,
     loadingMore: false,
@@ -235,12 +237,16 @@ export function StudioHistoryGallery(props: {
     })
   }
 
+  function mediaUrl(item: HistoryMedia) {
+    return resolveStudioMediaUrl({ value: item.url, sdkUrl: props.globalSDK.url, directory: props.directory }) ?? item.url
+  }
+
   async function downloadDetailMedia() {
     const item = detailItem()
     if (!item || state.downloading) return
     setState("downloading", true)
     try {
-      const source = item.url
+      const source = mediaUrl(item)
       const fallbackMime = item.kind === "video" ? "video/mp4" : "image/png"
       const prepared = await prepareStudioMediaDownload({ source, fallbackMime })
       tracker.interaction({
@@ -282,6 +288,7 @@ export function StudioHistoryGallery(props: {
       directory: props.directory,
       refreshKey: props.refreshKey ?? 0,
       tab: state.activeTab,
+      source: state.sourceFilter,
       sort: state.sortOrder,
       resolution: [...state.resolutionFilter].sort(),
       ratio: effectiveRatios().slice().sort(),
@@ -294,6 +301,7 @@ export function StudioHistoryGallery(props: {
     return {
       // 勾了分辨率（即使 4 档全选）结果就只可能是视频；全选档位等价于不筛分辨率，
       // 让无法识别档位的老视频也能命中。
+      source: state.sourceFilter === "all" ? undefined : state.sourceFilter,
       kind: tab === "all" ? (state.resolutionFilter.size > 0 ? "video" : undefined) : tab,
       resolutions: state.resolutionFilter.size > 0 && !RESOLUTION_OPTIONS.every((option) => state.resolutionFilter.has(option))
         ? [...state.resolutionFilter]
@@ -310,6 +318,7 @@ export function StudioHistoryGallery(props: {
     return JSON.stringify({
       directory: props.directory,
       kind: params.kind,
+      source: params.source,
       resolutions: params.resolutions ? [...params.resolutions].sort() : undefined,
       ratios: params.ratios ? [...params.ratios].sort() : undefined,
       sort: params.sort,
@@ -476,13 +485,14 @@ export function StudioHistoryGallery(props: {
 
   // 已选筛选值的展示文案：分辨率在前、比例在后，用「、」连成一行，筛选按钮据此切换为「已筛选：…」。
   const activeFilterLabels = createMemo(() => [
+    ...(state.sourceFilter === "all" ? [] : [state.sourceFilter === "board" ? "画布" : "对话"]),
     ...RESOLUTION_OPTIONS.filter((option) => state.resolutionFilter.has(option)),
     ...visibleRatioOptions().filter((option) => state.ratioFilter.has(option.label)).map((option) => option.label),
   ])
 
   function clearFilters(event: MouseEvent) {
     event.stopPropagation()
-    setState({ resolutionFilter: new Set(), ratioFilter: new Set() })
+    setState({ sourceFilter: "all", resolutionFilter: new Set(), ratioFilter: new Set() })
   }
 
   const hasSelection = createMemo(() => Object.values(selectedItems).some(Boolean))
@@ -495,7 +505,7 @@ export function StudioHistoryGallery(props: {
     try {
       // 限制并发 + 单项超时，避免一次性把所有媒体的字节读进内存、或单个请求挂起拖垮整批。
       const prepared = await mapWithConcurrency(items, DOWNLOAD_CONCURRENCY, async (item) => {
-        const source = item.url
+        const source = mediaUrl(item)
         const fallbackMime = item.kind === "video" ? "video/mp4" : "image/png"
         const controller = new AbortController()
         const timer = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS)
@@ -616,6 +626,13 @@ export function StudioHistoryGallery(props: {
             </DropdownMenu.Trigger>
             <DropdownMenu.Portal>
               <DropdownMenu.Content class="studio-history-filter-menu studio-history-filter-menu--scrollable">
+                <DropdownMenu.Group>
+                  <DropdownMenu.GroupLabel>来源</DropdownMenu.GroupLabel>
+                  <For each={["all", "conversation", "board"] as const}>{(source) => <DropdownMenu.CheckboxItem checked={state.sourceFilter === source} onChange={() => setState("sourceFilter", source)} closeOnSelect={false}>
+                    <DropdownMenu.ItemLabel>{source === "all" ? "全部" : source === "board" ? "画布" : "对话"}</DropdownMenu.ItemLabel>
+                    <DropdownMenu.ItemIndicator>✓</DropdownMenu.ItemIndicator>
+                  </DropdownMenu.CheckboxItem>}</For>
+                </DropdownMenu.Group>
                 <Show when={state.activeTab !== "image"}>
                   <DropdownMenu.Group>
                     <DropdownMenu.GroupLabel>{language.t("studio.history.filter.resolution")}</DropdownMenu.GroupLabel>
@@ -807,8 +824,8 @@ export function StudioHistoryGallery(props: {
                               image={{
                                 id: item.id,
                                 kind: item.kind,
-                                url: item.url,
-                                remoteUrl: item.url,
+                                url: mediaUrl(item),
+                                remoteUrl: mediaUrl(item),
                                 // DB 里存的是相对路径 `.octo/<sid>/thumbnails/...`,
                                 // 不经 /artifact/serve 直接当 <img src> 会被浏览器解析成
                                 // `http://host/.octo/...` 而 404；这里解析为 serve URL,
@@ -828,6 +845,7 @@ export function StudioHistoryGallery(props: {
                               mediaIndex={item.mediaIndex}
                               class="studio-file-manager-media-image"
                             />
+                            <Show when={item.source}><span class="studio-history-source-badge">{item.source === "board" ? "画布" : "对话"}</span></Show>
                           </div>
                         )}
                       </For>
@@ -873,13 +891,13 @@ export function StudioHistoryGallery(props: {
             <div class="studio-history-detail-stage">
               <div class="studio-canvas-image-wrapper">
                 <Show when={detailItem()}>{(item) => {
-                  const image = (): StudioImage => ({ id: item().id, kind: item().kind, url: item().url, remoteUrl: item().url })
+                  const image = (): StudioImage => ({ id: item().id, kind: item().kind, url: mediaUrl(item()), remoteUrl: mediaUrl(item()) })
                   return (
                     <Show
                       when={isVideoMedia(image())}
-                      fallback={<HistoryPreviewImage src={item().url} fallbackSrc={previewFallback(item())} class={`studio-canvas-image ${getImageOrientation(image())}`} onClick={() => { tracker.interaction({ module: "studio", name: "history-fullscreen-open" }); setFullscreenItem(item()) }} />}
+                      fallback={<HistoryPreviewImage src={mediaUrl(item())} fallbackSrc={previewFallback(item())} class={`studio-canvas-image ${getImageOrientation(image())}`} onClick={() => { tracker.interaction({ module: "studio", name: "history-fullscreen-open" }); setFullscreenItem(item()) }} />}
                     >
-                      <StudioVideoPlayer src={item().url} poster={previewFallback(item())} mount={props.fullscreenMount ?? (() => document.body)} />
+                      <StudioVideoPlayer src={mediaUrl(item())} poster={previewFallback(item())} mount={props.fullscreenMount ?? (() => document.body)} />
                     </Show>
                   )
                 }}</Show>
@@ -983,7 +1001,7 @@ export function StudioHistoryGallery(props: {
                   <path d="M18 6L6 18M6 6l12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
                 </svg>
               </button>
-              <HistoryPreviewImage src={item().url} fallbackSrc={previewFallback(item())} class="studio-fullscreen-image" />
+              <HistoryPreviewImage src={mediaUrl(item())} fallbackSrc={previewFallback(item())} class="studio-fullscreen-image" />
             </div>
           </Portal>
         )}

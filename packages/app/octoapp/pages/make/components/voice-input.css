@@ -1,0 +1,25 @@
+.make-voice-tooltip[data-component="tooltip"] {
+  line-height: 32px;
+  border-radius: 8px;
+  background: #595959;
+  font-size: 12px;
+  border-color: transparent;
+}
+
+.make-voice-tooltip[data-component="tooltip"] [data-slot="tooltip-arrow"] {
+  fill: #595959;
+  stroke: none !important;
+  stroke-width: 12.5px !important;
+}
+
+.make-voice-tooltip[data-component="tooltip"] [data-slot="tooltip-keybind"] {
+  gap: 2px;
+}
+
+.make-voice-tooltip[data-component="tooltip"] [data-slot="tooltip-keybind-key"] {
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: 6px;
+  line-height: 20px;
+  font-size: 12px;
+  padding: 0 8px;
+}

@@ -24,6 +24,14 @@ const SOURCEMAP_REGEX = /\/\/#\s*sourceMappingURL=(\S+)/gi
 const JS_STATIC_IMPORT_REGEX = /\bimport\b\s*(?:[\w$*{},\s]+?from\s*)?["']([^"']+)["']/gi
 // re-export：export {a} from "./x.js" / export * from "./x.js" / export * as ns from "./x.js"
 const JS_EXPORT_FROM_REGEX = /\bexport\b\s*(?:\*(?:\s+as\s+[\w$]+)?|\{[^}]*\})\s*from\s*["']([^"']+)["']/gi
+
+// 运行时加载兜底扫描。
+const JS_STRING_LITERAL_REGEX = /(["'`])([^"'`\n$]+)\1/g
+
+/** 字符串字面量是否「形如路径」*/
+function looksLikePath(ref: string): boolean {
+  return ref.includes("/") || /\.[a-z][a-z0-9]{0,7}$/i.test(ref)
+}
 const IMPORTMAP_SCRIPT_REGEX = /<script\b[^>]*\btype\s*=\s*["']importmap["'][^>]*>([\s\S]*?)<\/script>/gi
 
 function isRelativeRef(ref: string): boolean {
@@ -146,6 +154,15 @@ export function extractReferences(content: string, type: ContentType): string[] 
     collectAllMatches(SOURCEMAP_REGEX)
   }
 
+  // 兜底扫描（html/js；css 无运行时加载语义）
+  if (type !== "css") {
+    JS_STRING_LITERAL_REGEX.lastIndex = 0
+    let strMatch: RegExpExecArray | null
+    while ((strMatch = JS_STRING_LITERAL_REGEX.exec(content)) !== null) {
+      if (strMatch[2] && looksLikePath(strMatch[2])) refs.push(strMatch[2])
+    }
+  }
+
   // 先 filter 后 map：isRelativeRef 需要看到原始 local:// 前缀（normalizeRef 会把它转成 C:/...，转完会被 scheme 正则误判拒绝）
   const normalized = refs.filter(isRelativeRef).map(normalizeRef)
   return unique(normalized)
@@ -155,7 +172,8 @@ export function extractReferences(content: string, type: ContentType): string[] 
 export function checkHasRelativeRefs(html: string): boolean {
   const attrRegex = /(?:href|src)=["'](?!https?:|data:|#|[\/\\])[^"']+["']/i
   const cssRegex = /url\(["']?(?!https?:|data:|#)[^"')]+["']?\)/i
-  return attrRegex.test(html) || cssRegex.test(html)
+  const stringPathRegex = /["'`][^"'\n$]*[\/.][^"'\n$]*["'`]/i
+  return attrRegex.test(html) || cssRegex.test(html) || stringPathRegex.test(html)
 }
 
 export interface CollectOptions {

@@ -25,6 +25,12 @@ export const STUDIO_STYLE_MODEL_CONFIG: StudioStyleModelConfig[] = [
 // Identity metadata for historical display; this never makes a model available.
 const legacyModels = [{ id: "seedream-5-lite", label: "Seedream 5.0 Lite", aliases: [], requiresSeedreamPermission: true }]
 
+export function defaultStudioStyleModel(canUseSeedream = true) {
+  const model = STUDIO_STYLE_MODEL_CONFIG.find((model) => !model.requiresSeedreamPermission || canUseSeedream)
+  if (!model) throw new Error("暂无可用的风格模型")
+  return model.id
+}
+
 export function findStudioStyleModel(value?: string, models: readonly StudioStyleModelConfig[] = STUDIO_STYLE_MODEL_CONFIG) {
   return models.find((model) => [model.id, model.label, ...model.aliases].some((alias) => alias.toLowerCase() === value?.trim().toLowerCase()))
 }

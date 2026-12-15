@@ -43,7 +43,7 @@ type ApiProvider = {
 }
 
 export type ApiModels = Record<string, ApiProvider | null | undefined>
-type ProviderLike = { id: string; name: string }
+type ProviderLike = { id: string; name: string; models?: Record<string, Pick<Model, "id" | "variants">> }
 const REMOVED_PROVIDER_IDS = new Set(["opencode", "bpit"])
 let latestModelsApi: ApiModels | undefined
 const refreshModelsApiListeners = new Set<(models: ApiModels) => void | Promise<void>>()
@@ -319,6 +319,14 @@ export function modelsApiListForProviders<TProvider extends ProviderLike>(
       }
       const item = model as ApiModel
       const id = typeof item.id === "string" && item.id ? item.id : modelKey
+      const variants =
+        item.variants === undefined
+          ? (
+              provider.models?.[id] ??
+              provider.models?.[modelKey] ??
+              Object.values(provider.models ?? {}).find((model) => model.id === id)
+            )?.variants
+          : item.variants
       return [
         {
           ...item,
@@ -350,7 +358,14 @@ export function modelsApiListForProviders<TProvider extends ProviderLike>(
           options: item.options ?? {},
           headers: item.headers ?? {},
           release_date: typeof item.release_date === "string" ? item.release_date : "",
-          variants: item.variants,
+          variants:
+            variants === undefined
+              ? undefined
+              : Object.fromEntries(
+                  Object.entries(variants)
+                    .filter(([, variant]) => !variant.disabled)
+                    .map(([name, { disabled: _, ...options }]) => [name, options]),
+                ),
           provider,
         } satisfies Model & { provider: TProvider },
       ]
@@ -359,7 +374,7 @@ export function modelsApiListForProviders<TProvider extends ProviderLike>(
   return result
 }
 
-export function modelsApiProviders(api: ApiModels | undefined): Provider[] {
+export function modelsApiProviders(api: ApiModels | undefined, providers: ProviderLike[] = []): Provider[] {
   if (!api) return []
   return Object.entries(api).flatMap(([key, item]) => {
     if (!isApiProvider(item)) return []
@@ -388,7 +403,12 @@ export function modelsApiProviders(api: ApiModels | undefined): Provider[] {
     return [
       {
         ...provider,
-        models: Object.fromEntries(modelsApiListForProviders(api, [provider]).map((model) => [model.id, model])),
+        models: Object.fromEntries(
+          modelsApiListForProviders(api, [{
+            ...provider,
+            models: providers.find((existing) => existing.id === id)?.models ?? {},
+          }]).map((model) => [model.id, { ...model, provider }]),
+        ),
       },
     ]
   })

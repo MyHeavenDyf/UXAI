@@ -11,6 +11,7 @@ export type ModelErr = {
   id?: string
   name?: string
   limit?: string
+  variants?: string
   modalities: ModalityErr[]
 }
 
@@ -35,6 +36,8 @@ export type ModelRow = {
   row: string
   id: string
   name: string
+  reasoning?: boolean
+  variants?: string
   limit?: { context: string; input: string; output: string }
   modalities: ModalityRow[]
   err: ModelErr
@@ -69,7 +72,7 @@ type ValidateArgs = {
   editingProviderID?: string
 }
 
-const parseModalities = (input: string) => {
+const parseJson = (input: string) => {
   try {
     return JSON.parse(input) as unknown
   } catch {
@@ -77,9 +80,26 @@ const parseModalities = (input: string) => {
   }
 }
 
+export function parseModelVariants(input: string) {
+  const parsed = parseJson(input)
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return
+  if (
+    !Object.entries(parsed).every(
+      ([key, value]) =>
+        key.trim() &&
+        value &&
+        typeof value === "object" &&
+        !Array.isArray(value) &&
+        (!("disabled" in value) || typeof value.disabled === "boolean"),
+    )
+  )
+    return
+  return parsed as Record<string, Record<string, unknown>>
+}
+
 export function hasImageInput(rows: ModalityRow[]) {
   return rows.some((item) => {
-    const value = parseModalities(item.value)
+    const value = parseJson(item.value)
     return item.key.trim() === "input" && Array.isArray(value) && value.includes("image")
   })
 }
@@ -87,7 +107,7 @@ export function hasImageInput(rows: ModalityRow[]) {
 export function setImageInput(rows: ModalityRow[], checked: boolean) {
   if (!checked) return []
   const input = rows.find((item) => item.key.trim() === "input")
-  const parsed = input ? parseModalities(input.value) : undefined
+  const parsed = input ? parseJson(input.value) : undefined
   const values = Array.isArray(parsed) ? parsed : ["text"]
   const next = [...new Set([...values, "image"])]
   return [
@@ -142,7 +162,7 @@ export function validateCustomProvider(input: ValidateArgs) {
     const modalities = m.modalities.map((item) => {
       const key = item.key.trim()
       const value = item.value.trim()
-      const parsed = parseModalities(value)
+      const parsed = parseJson(value)
       const keyError = !key
         ? input.t("provider.custom.error.required")
         : !MODALITY_KEYS.has(key)
@@ -181,20 +201,30 @@ export function validateCustomProvider(input: ValidateArgs) {
           [m.limit.input, m.limit.output].some((value) => value.trim() && Number(value) > Number(m.limit!.context))
         ? input.t("provider.custom.error.limit.context")
         : undefined
-    return { id: idError, name: nameError, modalities, ...(limitError ? { limit: limitError } : {}) }
+    const variantsError =
+      m.variants?.trim() && !parseModelVariants(m.variants) ? input.t("provider.custom.error.variants") : undefined
+    return {
+      id: idError,
+      name: nameError,
+      modalities,
+      ...(limitError ? { limit: limitError } : {}),
+      ...(variantsError ? { variants: variantsError } : {}),
+    }
   })
   const modelsValid = models.every(
-    (m) => !m.id && !m.name && !m.limit && m.modalities.every((item) => !item.key && !item.value),
+    (m) => !m.id && !m.name && !m.limit && !m.variants && m.modalities.every((item) => !item.key && !item.value),
   )
   const modelConfig = Object.fromEntries(
     input.form.models.map((m) => {
       const modalities = Object.fromEntries(
-        m.modalities.map((item) => [item.key.trim(), parseModalities(item.value.trim())]),
+        m.modalities.map((item) => [item.key.trim(), parseJson(item.value.trim())]),
       ) as { input: ModalityValue[]; output: ModalityValue[] }
       return [
         m.id.trim(),
         {
           name: m.name.trim(),
+          ...(m.reasoning !== undefined ? { reasoning: m.reasoning } : {}),
+          ...(m.variants?.trim() ? { variants: parseModelVariants(m.variants) } : {}),
           ...(Object.values(m.limit ?? {}).some((value) => value.trim())
             ? {
                 limit: Object.fromEntries(
@@ -271,7 +301,20 @@ let row = 0
 
 const nextRow = () => `row-${row++}`
 
-export const modelRow = (): ModelRow => ({ row: nextRow(), id: "", name: "", modalities: [], err: { modalities: [] } })
+export const modelRow = (model?: {
+  id: string
+  name?: string
+  reasoning?: boolean
+  variants?: Record<string, unknown>
+}): ModelRow => ({
+  row: nextRow(),
+  id: model?.id ?? "",
+  name: model?.name ?? model?.id ?? "",
+  ...(model?.reasoning !== undefined ? { reasoning: model.reasoning } : {}),
+  ...(model?.variants !== undefined ? { variants: JSON.stringify(model.variants, null, 2) } : {}),
+  modalities: [],
+  err: { modalities: [] },
+})
 export const headerRow = (): HeaderRow => ({ row: nextRow(), key: "", value: "", err: {} })
 export const modalityRow = (key = "", value = ""): ModalityRow => ({
   row: nextRow(),

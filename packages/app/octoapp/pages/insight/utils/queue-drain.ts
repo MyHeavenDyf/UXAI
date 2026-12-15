@@ -216,6 +216,7 @@ export async function sendQueuedItem(
     sessionID,
     agent: INSIGHT_AGENT,
     model: item.model,
+    variant: item.variant,
     parts,
     messageID,
     tools,

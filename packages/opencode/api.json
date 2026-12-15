@@ -13,7 +13,14 @@
         "name": "DeepSeek-V4-Flash",
         "release_date": "2025-01-01",
         "attachment": true,
-        "reasoning": false,
+        "reasoning": true,
+        "interleaved": { "field": "reasoning_content" },
+        "variants": {
+          "none": { "thinking": { "type": "disabled" } },
+          "low": { "thinking": { "type": "enabled" }, "reasoningEffort": "low" },
+          "high": { "thinking": { "type": "enabled" }, "reasoningEffort": "high" },
+          "max": { "thinking": { "type": "enabled" }, "reasoningEffort": "max" }
+        },
         "temperature": true,
         "tool_call": true,
         "isExternal": false,
@@ -27,7 +34,14 @@
         "name": "DeepSeek-V4-Flash-0731",
         "release_date": "2025-01-01",
         "attachment": true,
-        "reasoning": false,
+        "reasoning": true,
+        "interleaved": { "field": "reasoning_content" },
+        "variants": {
+          "none": { "thinking": { "type": "disabled" } },
+          "low": { "thinking": { "type": "enabled" }, "reasoningEffort": "low" },
+          "high": { "thinking": { "type": "enabled" }, "reasoningEffort": "high" },
+          "max": { "thinking": { "type": "enabled" }, "reasoningEffort": "max" }
+        },
         "temperature": true,
         "tool_call": true,
         "isExternal": false,
@@ -41,7 +55,12 @@
         "name": "GLM V5",
         "release_date": "2025-01-01",
         "attachment": true,
-        "reasoning": false,
+        "reasoning": true,
+        "interleaved": { "field": "reasoning_content" },
+        "variants": {
+          "none": { "thinking": { "type": "disabled" } },
+          "high": { "thinking": { "type": "enabled" } }
+        },
         "isExternal": false,
         "temperature": true,
         "tool_call": true,
@@ -55,7 +74,12 @@
         "name": "GLM V5.1",
         "release_date": "2025-01-01",
         "attachment": true,
-        "reasoning": false,
+        "reasoning": true,
+        "interleaved": { "field": "reasoning_content" },
+        "variants": {
+          "none": { "thinking": { "type": "disabled" } },
+          "high": { "thinking": { "type": "enabled" } }
+        },
         "isExternal": false,
         "temperature": true,
         "tool_call": true,
@@ -69,7 +93,13 @@
         "name": "GLM V5.2",
         "release_date": "2025-01-01",
         "attachment": true,
-        "reasoning": false,
+        "reasoning": true,
+        "interleaved": { "field": "reasoning_content" },
+        "variants": {
+          "none": { "thinking": { "type": "disabled" } },
+          "high": { "thinking": { "type": "enabled" }, "reasoningEffort": "high" },
+          "max": { "thinking": { "type": "enabled" }, "reasoningEffort": "max" }
+        },
         "isExternal": false,
         "temperature": true,
         "tool_call": true,
@@ -83,7 +113,13 @@
         "name": "GLM V5.3",
         "release_date": "2025-01-01",
         "attachment": true,
-        "reasoning": false,
+        "reasoning": true,
+        "interleaved": { "field": "reasoning_content" },
+        "variants": {
+          "low": { "thinking": { "type": "enabled" }, "reasoningEffort": "low" },
+          "high": { "thinking": { "type": "enabled" }, "reasoningEffort": "high" },
+          "max": { "thinking": { "type": "enabled" }, "reasoningEffort": "max" }
+        },
         "isExternal": false,
         "temperature": true,
         "tool_call": true,
@@ -97,7 +133,12 @@
         "name": "GLM V5 WB",
         "release_date": "2025-01-01",
         "attachment": true,
-        "reasoning": false,
+        "reasoning": true,
+        "interleaved": { "field": "reasoning_content" },
+        "variants": {
+          "none": { "thinking": { "type": "disabled" } },
+          "high": { "thinking": { "type": "enabled" } }
+        },
         "isExternal": true,
         "temperature": true,
         "tool_call": true,

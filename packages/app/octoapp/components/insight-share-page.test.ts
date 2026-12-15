@@ -183,12 +183,39 @@ test("上下文超出提示走红卡,附件轮(无文字)不出用户 meta 行",
   expect(attOnly.querySelector(".insight-user-meta")).toBeNull()
 })
 
-test("任务卡完成/进行中文案与 insight 页一致", () => {
+test("分享页任务卡不带“点击刷新/点击查看”等不可执行操作提示", () => {
   const base = { taskId: "t1", submittedAt: 1700000000000, message: "", toolName: "key_findings", resultText: "", lastUpdatedAt: 1 }
   const withFiles = renderFns.buildInsightTaskCard({ ...base, status: "completed", resourceLinks: [{ name: "r.md", uri: "https://e/x" }] })
-  expect(withFiles.querySelector(".insight-task-body")!.textContent).toBe("共生成一份文件,请点击查看")
+  expect(withFiles.querySelector(".insight-task-body")!.textContent).toBe("共生成一份文件")
   const noFiles = renderFns.buildInsightTaskCard({ ...base, status: "completed", resourceLinks: [] })
-  expect(noFiles.querySelector(".insight-task-body")!.textContent).toBe("分析已完成,请点击查看")
+  expect(noFiles.querySelector(".insight-task-body")!.textContent).toBe("分析已完成")
   const processing = renderFns.buildInsightTaskCard({ ...base, status: "processing", resourceLinks: [], message: undefined })
-  expect(processing.querySelector(".insight-task-body")!.textContent).toBe("请稍后点击刷新获取结果")
+  expect(processing.querySelector(".insight-task-body")!.textContent).toBe("分享时任务仍在进行中,分享页不会展示后续结果")
+  for (const el of [withFiles, noFiles, processing]) {
+    expect(el.textContent).not.toContain("点击查看")
+    expect(el.textContent).not.toContain("点击刷新")
+  }
+})
+
+// ── markdown 渲染(XSS 回归:escapeHtml 补引号 + 链接/图片 http(s) 白名单)──
+const mdSource = html.slice(html.indexOf("    function escapeHtml(s) {"), html.indexOf("    function extractUserText("))
+const { renderMarkdown } = new Function(`${mdSource}; return { renderMarkdown }`)()
+
+test("markdown 链接/图片仅放行 http(s),javascript: 按原文渲染不可点", () => {
+  const safe = renderMarkdown("[b](https://example.com/a?x=1&y=2)")
+  expect(safe).toContain('<a href="https://example.com/a?x=1&amp;y=2" target="_blank" rel="noopener noreferrer">b</a>')
+  const jsLink = renderMarkdown('[x](javascript:alert`1`)')
+  expect(jsLink).not.toContain('<a ')
+  expect(renderMarkdown("![a](data:text/html;base64,xxx)")).not.toContain("<img")
+  expect(renderMarkdown("![a](http://e/x.png)")).toContain('<img alt="a" src="http://e/x.png" />')
+})
+
+test("markdown 属性逃逸被引号转义拦截,不产生注入属性", () => {
+  const breakout = renderMarkdown('![x](https://e" onerror="alert`1`" y=")')
+  expect(breakout).toContain("<img")
+  expect(breakout).toContain('src="https://e&quot;')
+  // 危险形态是 onerror 后紧跟引号(真实属性注入);实体形态 onerror=&quot; 只是 src 值内的纯文本
+  expect(breakout).not.toMatch(/<img[^>]* onerror="/)
+  const altBreakout = renderMarkdown('![a" onmouseover="alert`1`"](https://e)')
+  expect(altBreakout).not.toMatch(/<img[^>]* onmouseover="/)
 })
