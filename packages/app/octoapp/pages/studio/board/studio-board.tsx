@@ -14,6 +14,7 @@ import {
 } from "solid-js"
 import { selectBoardThumbnail, type BoardThumbnail } from "@opencode-ai/core/studio-board-thumbnail"
 import { boardPrompt } from "@opencode-ai/core/studio-board-mention"
+import { studioReferenceNames } from "@opencode-ai/core/studio-mentions"
 import { boardEdit, undoBoardEdit, copyBoardCards, type BoardEdit } from "@opencode-ai/core/studio-board-edit"
 import { createStore, reconcile as reconcileStore } from "solid-js/store"
 import { render } from "solid-js/web"
@@ -2923,10 +2924,10 @@ export default function StudioBoard(props: {
               (item) => item.id === card.id,
               "draft",
               "assets",
-              (items) => [
-                ...items.filter((item) => role === "reference" || !assets.length || item.role !== role),
-                ...assets,
-              ],
+              (items) => {
+                const next = [...items.filter((item) => role === "reference" || !assets.length || item.role !== role), ...assets]
+                return card.kind === "image" ? studioReferenceNames(next, items) : next
+              },
             )
             if (role !== "reference" && assets.length) {
               setState(
@@ -3894,7 +3895,15 @@ export default function StudioBoard(props: {
         boardReferencesPending(state.document, card, state.results)
       )
         return
-      const value = boardPrompt(card.draft, refs)
+      const value = (() => {
+        try {
+          return boardPrompt(card.draft, refs)
+        } catch {
+          // Keep invalid historical input available for correction and submission feedback.
+          return
+        }
+      })()
+      if (!value) return
       if (value.prompt === card.draft.prompt && JSON.stringify(value.mentions) === JSON.stringify(card.draft.mentions))
         return
       setState("document", "cards", (item) => item.id === card.id, "draft", value)

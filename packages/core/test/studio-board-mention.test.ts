@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { BoardDocument, emptyBoard, newBoardCard, type BoardReference } from "../src/studio-board"
-import { boardPrompt } from "../src/studio-board-mention"
+import { boardPrompt, boardReferenceNames, boardMentionImages } from "../src/studio-board-mention"
+import { studioReferenceNames } from "../src/studio-mentions"
 import { copyBoardCards } from "../src/studio-board-edit"
 
 const references: BoardReference[] = ["a", "b", "c"].map((id) => ({
@@ -11,6 +12,49 @@ const references: BoardReference[] = ["a", "b", "c"].map((id) => ({
   image: `https://example.test/${id}.png`,
   role: "reference",
 }))
+
+test("reference filenames allocate underscore suffixes once and reserve existing basenames", () => {
+  const items = studioReferenceNames([{ id: "a", name: "a.jpg" }, { id: "b", name: "a.png" }, { id: "c", name: "a_1.png" }])
+  expect(items.map((item) => item.name)).toEqual(["a_2.jpg", "a_3.png", "a_1.png"])
+  expect(studioReferenceNames(items.toReversed(), items)).toEqual(items.toReversed())
+  expect(studioReferenceNames([items[1]], items)).toEqual([items[1]])
+  const batch = studioReferenceNames([{ id: "one", name: "a.png" }, { id: "two", name: "a.png" }])
+  expect(studioReferenceNames([...batch, { id: "three", name: "a.png" }], batch).map((item) => item.name)).toEqual(["a_1.png", "a_2.png", "a_3.png"])
+  const first = studioReferenceNames([{ id: "first", name: "a.png" }])
+  expect(studioReferenceNames([...first, { id: "next", name: "a.jpg" }], first).map((item) => item.name)).toEqual(["a.png", "a_1.jpg"])
+})
+
+test("homepage aliases survive new IDs in reverse sort order without rebinding images", () => {
+  const assets = studioReferenceNames([{ id: "a", name: "same.png" }, { id: "b", name: "same.png" }])
+  const refs = references.slice(0, 2).map((reference, index) => ({ ...reference, title: assets[index].name }))
+  const draft = boardPrompt({ prompt: "@参考图1和@参考图2" }, refs, true)
+  const transferred = refs.map((reference, index) => ({ ...reference, sourceID: index ? "y" : "z", mediaID: index ? "y" : "z" }))
+  const restored = boardPrompt({ prompt: draft.prompt }, transferred, true)
+  expect(restored.mentions.map((mention) => mention.mediaID)).toEqual(["z", "y"])
+  expect(boardMentionImages(restored.prompt, transferred)).toEqual({ same_1: refs[0].image, same_2: refs[1].image })
+})
+
+test("connected same-name references keep selected names after deleting, reordering and copying", () => {
+  const refs = references.slice(0, 2).map((reference) => ({ ...reference, title: "same.png" }))
+  const draft = boardPrompt({ prompt: "@参考图1和@参考图2" }, refs, true)
+  expect(draft.prompt).toBe("@same_1\u200B和@same_2\u200B")
+  expect(boardPrompt(draft, refs.toReversed(), true)).toEqual(draft)
+  expect(boardPrompt(draft, [refs[1]], true).prompt).toBe("和@same_2\u200B")
+  expect(boardMentionImages(draft.prompt, boardReferenceNames(draft, refs))).toEqual({ same_1: refs[0].image, same_2: refs[1].image })
+  const target = newBoardCard("target", "image")
+  Object.assign(target.draft, draft)
+  const copy = copyBoardCards({ ...emptyBoard(), cards: [newBoardCard("a", "image"), newBoardCard("b", "image"), target] },
+    ["a", "b", "target"], { x: 0, y: 0 })
+  expect(boardPrompt(copy.cards[2].draft, refs.map((ref, index) => ({ ...ref, sourceID: copy.cards[index].id })), true).prompt).toBe(draft.prompt)
+})
+
+test("literal @ filenames round-trip without confusing emails and URLs", () => {
+  const refs = [{ ...references[0], title: "person@home.final.png" }]
+  const draft = boardPrompt({ prompt: "@参考图1制作海报 user@example.com" }, refs, true)
+  expect(draft.prompt).toBe("@person@home.final\u200B制作海报 user@example.com")
+  expect(boardPrompt(draft, refs, true)).toEqual(draft)
+  expect(boardPrompt({ prompt: draft.prompt }, refs, true)).toEqual(draft)
+})
 
 test("legacy numbered mentions bind to identities and survive persistence and reordering", () => {
   const card = newBoardCard("target", "image")

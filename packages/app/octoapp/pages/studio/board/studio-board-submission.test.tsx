@@ -7,6 +7,7 @@ import { render } from "solid-js/web"
 import { createStore } from "solid-js/store"
 import { BoardDocument, BoardImport, BoardSnapshot, BOARD_CUTOUT_PROMPT, BOARD_UPSCALE_PROMPT, emptyBoard, newBoardCard, type BoardSubmission } from "@opencode-ai/core/studio-board"
 import { STUDIO_STYLE_MODEL_CONFIG, defaultStudioStyleModel } from "@opencode-ai/core/studio/model-availability"
+import { studioReferenceNames } from "@opencode-ai/core/studio-mentions"
 import { styleModelLabel } from "../data"
 import { clearStudioPermissionCache, ensureStudioPermission } from "../studio-permission-store"
 import type { BoardGenerationRequest } from "./studio-board-api"
@@ -488,6 +489,28 @@ test.each(["image", "video"] as const)("homepage %s generation imports a draft a
   } finally { value.dispose() }
 })
 
+test("homepage same-name references submit their assigned names and images independently of new IDs", async () => {
+  const card = newBoardCard("homepage-names", "image")
+  const names = studioReferenceNames([{ id: "a", name: "same.png" }, { id: "b", name: "same.png" }])
+  card.draft.prompt = "@same_2\u200B使用@same_1\u200B"
+  card.draft.assets = names.map((item, index) => ({ id: index ? "y" : "z", name: item.name,
+    url: "data:image/png;base64,YWJj", role: "reference" }))
+  const value = await setup({ fresh: true, initialCard: card, uploadResponses: [
+    Promise.resolve(Response.json({ path: "/test/.octo/test-board/uploads/a.png" })),
+    Promise.resolve(Response.json({ path: "/test/.octo/test-board/uploads/b.png" })),
+  ] })
+  try {
+    await Bun.sleep(50)
+    expect(value.requests).toHaveLength(1)
+    expect(value.requests[0].board.snapshot.prompt).toBe(card.draft.prompt)
+    expect(value.requests[0].board.snapshot.references).toMatchObject([
+      { sourceID: "upload:z", title: "same_1.png", image: "/test/.octo/test-board/uploads/a.png" },
+      { sourceID: "upload:y", title: "same_2.png", image: "/test/.octo/test-board/uploads/b.png" },
+    ])
+    expect(value.stored.document.cards[0].draft.mentions?.map((mention) => mention.mediaID)).toEqual(["y", "z"])
+  } finally { value.dispose() }
+})
+
 test("homepage reference upload failure can retry without duplicating the session or generation", async () => {
   const card = newBoardCard("homepage-retry", "image")
   card.draft.prompt = "参考图创作"
@@ -899,6 +922,7 @@ test.each(["image", "video"] as const)(
 
 test.each(["image", "video"] as const)("%s history results keep card dimensions in normal and fullscreen layouts", (kind) => {
   const card = newBoardCard("history-size", kind)
+  card.cover = { generationID: "history-size-task", mediaID: "wide" }
   card.taskLinks = [{
     generationID: "history-size-task", submissionID: "history-size-submission", visible: true,
     snapshot: { prompt: "历史尺寸", settings: card.draft.settings, references: [] },
@@ -923,10 +947,12 @@ test.each(["image", "video"] as const)("%s history results keep card dimensions 
   }), container)
   try {
     const figures = container.querySelectorAll<HTMLElement>(".studio-board-history-grid figure")
+    expect(figures[0].querySelector(".studio-board-history-current")?.textContent).toBe(kind === "video" ? "当前视频" : "当前图片")
     const sizes = () => Array.from(figures, (figure) => [figure.style.width, figure.style.height])
     expect(sizes()).toEqual([["450px", "300px"], ["300px", "450px"], ["300px", "300px"]])
     button(container, "全屏查看").click()
     expect(container.querySelector(".studio-board-results.fullscreen")).not.toBeNull()
+    expect(figures[0].querySelector(".studio-board-history-current")?.textContent).toBe(kind === "video" ? "当前视频" : "当前图片")
     expect(sizes()).toEqual([["450px", "300px"], ["300px", "450px"], ["300px", "300px"]])
     const media = figures[2].querySelector(kind === "image" ? "img" : "video")!
     expect(media.getAttribute("src")).toContain("/unknown.")
