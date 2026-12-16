@@ -74,9 +74,15 @@ function listWarnOnce(message: string) {
  * earlier runtime-start warning.
  */
 const refreshWarned = new Set<string>()
+/** Do not re-attempt a failed background start on every single list call. */
+const BACKGROUND_START_RETRY_MS = 30_000
+const backgroundStartAt = new Map<string, number>()
 function refreshWarnOnce(key: string, message: string) {
-  if (refreshWarned.has(key)) return
-  refreshWarned.add(key)
+  // Keyed by the reason as well: a later, different failure must still be
+  // reported.
+  const full = `${key}:${message}`
+  if (refreshWarned.has(full)) return
+  refreshWarned.add(full)
   console.warn(`[runtime] background session projection refresh failed (${key}): ${message}`)
 }
 
@@ -281,8 +287,16 @@ export async function listRuntimeSessionInfos(
         // rolled back) and only a live runtime can discover them. Starting it
         // in the background keeps the answer fast (measured 2.6 s when it was
         // awaited) and the next list picks the discovered sessions up.
+        const now = Date.now()
+        if ((backgroundStartAt.get(target) ?? 0) + BACKGROUND_START_RETRY_MS > now) continue
+        backgroundStartAt.set(target, now)
         void getRuntime(target).catch((error: unknown) => {
-          listWarnOnce(String((error as { message?: string } | undefined)?.message ?? error))
+          // Its own signal: this path did not skip the list, the background
+          // start failed, and it must not be swallowed by an earlier warning.
+          refreshWarnOnce(
+            `start:${target}`,
+            `background runtime start failed: ${String((error as { message?: string } | undefined)?.message ?? error)}`,
+          )
         })
       }
     }

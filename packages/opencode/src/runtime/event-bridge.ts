@@ -175,58 +175,63 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
     return bindings
   }
 
-/** How long a plan waits after a transient provider failure before continuing. */
-const TRANSIENT_RETRY_MS = 60_000
-
 /**
- * Quota / network / timeout failures: the turn may succeed later unchanged.
+ * Quota / network failures: the turn may succeed later unchanged.
  *
- * Only the failure's own fields are inspected — matching the whole serialized
- * reason once flagged permanent failures (a token count, an id or an exit code
- * containing "429"/"503", or a "network policy violation") as transient and
- * delayed them. When the failure cannot be classified it is **not** treated as
- * transient: a real failure must not be silently retried.
+ * Reading the whole serialized reason once flagged permanent failures as
+ * transient (a token count containing "429", an exit code, an id), and reading
+ * only the top level missed every real DSH failure, whose payload is
+ * `{ kind: "error", error: LlmFailure }`. The rules below are deliberately
+ * narrow:
+ *
+ * - the numeric status/code decides: 408/429/5xx are transient, every other 4xx
+ *   is permanent (a context-length or policy error must not be retried);
+ * - `providerRetryAfterMs` means the provider asked for a delay: transient;
+ * - the message only contributes network-level words that cannot collide with
+ *   business text ("429 tokens" must not read as a rate limit);
+ * - anything unclassifiable is **not** transient: a real failure must never be
+ *   silently retried.
  */
 function isTransientFailure(reason: Record<string, unknown>) {
-  // DSH's `turn/end` error reason is `{ kind: "error", error: LlmFailure }`: the
-  // failure itself lives under `error` (`code`, `message`, numeric `status`),
-  // and the top level carries only `kind`. Reading the top level alone made
-  // every real failure unclassifiable.
   const failure = asRecord(reason.error)
-  const fields = [
-    reason.code,
-    reason.status,
-    reason.type,
-    reason.kind,
-    reason.message,
-    reason.name,
-    failure.code,
-    failure.status,
-    failure.type,
-    failure.kind,
-    failure.message,
-    failure.name,
-  ]
-    .filter((value) => typeof value === "string" || typeof value === "number")
-    .map((value) => String(value).toLowerCase())
-  if (fields.length === 0) return false
-  const text = fields.join(" ")
-  if (/\b429\b|\b503\b|\b408\b/.test(text)) return true
-  return (
-    text.includes("rate limit") ||
-    text.includes("rate_limit") ||
-    text.includes("ratelimit") ||
-    text.includes("quota") ||
-    text.includes("timeout") ||
-    text.includes("timed out") ||
-    text.includes("econnreset") ||
-    text.includes("econnrefused") ||
-    text.includes("etimedout") ||
-    text.includes("fetch failed") ||
-    text.includes("socket hang up") ||
-    text.includes("overloaded") ||
-    text.includes("service unavailable")
+  const codes = [reason.code, failure.code]
+    .filter((value): value is string => typeof value === "string")
+    .map((value) => value.toLowerCase())
+  const statuses = [reason.status, failure.status].filter((value): value is number => typeof value === "number")
+  const messages = [reason.message, failure.message]
+    .filter((value): value is string => typeof value === "string")
+    .map((value) => value.toLowerCase())
+  // Billing and policy failures are permanent even though they mention quota.
+  if (codes.some((code) => code.includes("insufficient_quota") || code.includes("billing"))) return false
+  if (typeof failure.providerRetryAfterMs === "number" && failure.providerRetryAfterMs > 0) return true
+  for (const status of statuses) {
+    if (status === 408 || status === 429 || status >= 500) return true
+    if (status >= 400) return false
+  }
+  if (codes.some((code) => /\b(408|429|503)\b/.test(code) || code.includes("rate_limit") || code.includes("ratelimit")))
+    return true
+  return messages.some((message) =>
+    ["econnreset", "econnrefused", "etimedout", "fetch failed", "socket hang up", "network error"].some((word) =>
+      message.includes(word),
+    ),
   )
+}
+
+/** How long a plan waits before it is continued again, and how often it may. */
+const TRANSIENT_RETRY_MS = 60_000
+const TRANSIENT_MAX_RETRY_MS = 10 * 60_000
+
+/**
+ * Mark the plan as waiting out a transient provider failure, or leave it alone
+ * when the failure is permanent or the plan already waited too often — an
+ * unbounded wait/retry loop would keep a broken plan alive forever.
+ */
+function markTransientWait(planId: string, reason: Record<string, unknown>) {
+  const failure = asRecord(reason.error)
+  const asked = typeof failure.providerRetryAfterMs === "number" ? failure.providerRetryAfterMs : undefined
+  const retryAt = Date.now() + Math.min(Math.max(asked ?? TRANSIENT_RETRY_MS, TRANSIENT_RETRY_MS), TRANSIENT_MAX_RETRY_MS)
+  // The cap on consecutive waits lives in the state machine itself.
+  TaskPlan.markWaiting(planId, JSON.stringify(reason).slice(0, 200), retryAt)
 }
 
 /**
@@ -650,11 +655,10 @@ function readExitCode(
       // keeps its goal and checkpoint and is continued again after a backoff;
       // nothing is failed and no limit is worked around.
       if (kind === "error" && isTransientFailure(reason)) {
-        const detail = JSON.stringify(reason).slice(0, 200)
         // One wait per plan: a session may hold several claims of the same
         // plan, and marking it twice would open two generations.
         for (const planId of new Set(TaskPlan.claimsForSession(mapping.octoSessionID).map((claim) => claim.planId))) {
-          TaskPlan.markWaiting(planId, detail, Date.now() + TRANSIENT_RETRY_MS)
+          markTransientWait(planId, reason)
         }
       }
       if (

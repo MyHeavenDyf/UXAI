@@ -216,7 +216,18 @@ async function runRefresh(
       // A gone session is not an error — the caller sees the stored projection.
       if (error instanceof ControlPlaneError && (error.code === "session/not-found" || error.status === 404)) {
         const stored = getProjection(input.dshSessionID)
-        if (stored) return stored
+        if (stored) {
+          // Mark it as read: otherwise a row whose log is gone keeps
+          // `refreshedAt: 0` and every synchronous list re-reads it.
+          Database.use((db) =>
+            db
+              .update(RuntimeSessionProjectionTable)
+              .set({ refreshed_at: Date.now() })
+              .where(eq(RuntimeSessionProjectionTable.dsh_session_id, input.dshSessionID))
+              .run(),
+          )
+          return getProjection(input.dshSessionID) ?? stored
+        }
         const now = Date.now()
         return {
           dshSessionID: input.dshSessionID,

@@ -178,7 +178,7 @@ export type PlanStatus = {
   /** Recovery generation; a new one opens every time work is requeued (B08). */
   recoveryEpoch: number
   /** Set while the plan waits out a transient provider condition (AT19). */
-  waiting?: { reason: string; retryAt: number }
+  waiting?: { reason: string; retryAt: number; count?: number }
 }
 
 export type ClaimResult =
@@ -268,7 +268,7 @@ function planPayload(task: RuntimeTask) {
     /** Explicit lifecycle phase; a pause whose stop is unconfirmed stays `pausing`. */
     phase?: PlanPhase
     /** Transient provider wait (quota / network): the plan is not failed, just delayed. */
-    waiting?: { reason: string; retryAt: number }
+    waiting?: { reason: string; retryAt: number; count?: number }
     autoContinueState?: "pending" | "submitted"
     autoContinueEpoch?: number
     recoveryEpoch?: number
@@ -988,6 +988,16 @@ export const TaskPlan = {
     return atomic(() => {
     const plan = requirePlan(planId)
     const payload = planPayload(plan)
+    const count = (payload.waiting?.count ?? 0) + 1
+    // A plan that keeps hitting transient failures must not be retried
+    // forever: after the cap the wait is dropped and the plan is left to the
+    // ordinary failure path (its steps and checkpoints stay intact).
+    if (count > TRANSIENT_MAX_WAITS) {
+      const { waiting: _waiting, ...rest } = payload
+      TaskRegistry.update(planId, { payload: rest })
+      publishAfterCommit({ planId, type: "updated", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
+      return TaskPlan.status(planId)
+    }
     // A new wait opens a new generation: the previous auto-continue action for
     // this plan already settled, and a second transient failure in the same
     // generation would otherwise never be continued again.
@@ -995,7 +1005,7 @@ export const TaskPlan = {
     TaskRegistry.update(planId, {
       payload: {
         ...payload,
-        waiting: { reason, retryAt },
+        waiting: { reason, retryAt, count },
         recoveryEpoch: epoch,
         autoContinueState: undefined,
         autoContinueAt: undefined,
@@ -1027,10 +1037,12 @@ export const TaskPlan = {
     return TaskRegistry.list()
       .filter((task) => task.kind === PLAN_KIND)
       .map((task) => ({ task, payload: planPayload(task) }))
+      // Cheapest first: only plans that actually wait are worth a status read
+      // (`TaskPlan.status` scans the task table).
+      .filter((entry) => entry.payload.waiting !== undefined && entry.payload.waiting.retryAt <= now)
       // A paused, cancelled or already accepted plan is never continued.
       .filter((entry) => entry.payload.paused !== true && entry.task.status !== "cancelled")
       .filter((entry) => TaskPlan.status(entry.task.id).acceptance === "pending")
-      .filter((entry) => entry.payload.waiting !== undefined && entry.payload.waiting.retryAt <= now)
       .map((entry) => entry.task.id)
   },
 
@@ -1331,6 +1343,9 @@ function processAlive(pid: number) {
  * executor renews; the host pid is diagnostic only.
  */
 export const CLAIM_LEASE_MS = 180_000
+
+/** How many consecutive transient waits a plan may accumulate (AT19). */
+const TRANSIENT_MAX_WAITS = 5
 /** Rows written before leases existed fall back to the old age-based rule. */
 const LEGACY_CLAIM_LEASE_MS = 6 * 60 * 60 * 1000
 

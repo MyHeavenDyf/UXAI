@@ -109,6 +109,35 @@ describe("AT19 classification through the event bridge", () => {
     expect(status.waiting).toBeUndefined()
   })
 
+  test("a permanent failure whose message mentions 429 is not a wait", async () => {
+    const status = await turnEnded({
+      kind: "error",
+      error: { code: "CONTEXT_LENGTH", message: "This model's maximum context length is 429 tokens", status: 400 },
+    })
+    expect(status.waiting).toBeUndefined()
+  })
+
+  test("a billing quota failure is permanent, not a wait", async () => {
+    const status = await turnEnded({
+      kind: "error",
+      error: { code: "insufficient_quota", message: "You exceeded your current quota, check your plan", status: 429 },
+    })
+    expect(status.waiting).toBeUndefined()
+  })
+
+  test("a provider-requested retry delay is a wait", async () => {
+    const status = await turnEnded({ kind: "error", error: { code: "UNKNOWN", providerRetryAfterMs: 5_000 } })
+    expect(status.waiting).toBeDefined()
+  })
+
+  test("a message word that only looks like a timeout is not a wait", async () => {
+    const status = await turnEnded({
+      kind: "error",
+      error: { code: "TOOL_ACTIVATION_FAILED", message: "invalid tool timeout configuration" },
+    })
+    expect(status.waiting).toBeUndefined()
+  })
+
   test("an unclassifiable failure is not treated as transient", async () => {
     const status = await turnEnded({ kind: "error", error: { code: "UNKNOWN" } })
     expect(status.waiting).toBeUndefined()
@@ -192,6 +221,20 @@ describe("AT19 transient provider waits", () => {
     TaskPlan.markWaiting(plan.planId, "429 rate limited", Date.now() - 1_000)
     const after = TaskPlan.status(plan.planId).steps[0]?.leaseExpiresAt ?? 0
     expect(after).toBeGreaterThanOrEqual(before)
+  })
+
+  test("repeated transient failures stop waiting instead of looping forever", () => {
+    const plan = TaskPlan.create({ title: "at19 cap", steps: [{ id: "a", title: "a" }] })
+    let waiting = 0
+    for (let round = 0; round < 8; round++) {
+      const status = TaskPlan.markWaiting(plan.planId, "429 rate limited", Date.now() - 1)
+      if (status.waiting !== undefined) waiting += 1
+      else break
+    }
+    // The cap (5) keeps a broken plan from being retried forever; the wait is
+    // cleared once the waits are exhausted.
+    expect(waiting).toBe(5)
+    expect(TaskPlan.status(plan.planId).waiting).toBeUndefined()
   })
 
   test("a plan that is not waiting is never listed", () => {
