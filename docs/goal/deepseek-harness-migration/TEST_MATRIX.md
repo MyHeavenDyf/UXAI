@@ -319,7 +319,7 @@ OCTO_DSH_BIN=<dsh>/lib/bin.js OCTO_NODE_BIN=<node 24> \
 | AT10 | 删除空闲 C，A/B 同共享 Runtime | **达成** | B07 三例（pid 不变、A 的在飞 turn 不被打断） |
 | AT11 | fork/native session ID 不同 | **达成** | B06 两例（双向解析）；fork title 走 fork 后 rename（运行时未验证） |
 | AT12 | 空会话与已物化日志缺失 | **达成** | B12 两例（未物化空页 / 已物化报错） |
-| AT13 | 流式断连/重连、工具状态、分页 | **部分** | B13 两例（每 turn 多个 attempt 的流式、历史/实时一致）；断线重连未做端到端 |
+| AT13 | 流式断连/重连、工具状态、分页 | **达成（宿主侧）** | B13 两例（多 attempt 流式、历史/实时一致）+ 新增 2 例：无 live chunk 时按 durable 记录补发 delta（文本完整、顺序精确、无幽灵行）；有 live chunk 时不二次重放。真实客户端 SSE 重连端到端未测 |
 | AT14 | 多 Plan/多会话切换、过期请求、深层子会话 | **达成** | B11 四例（乱序、同毫秒、深层、分页） |
 | AT15 | UI/UX 原型生成端到端 | **未做** | 需真实 provider 与评分细则 |
 | AT16 | 多目录、多会话、大日志冷/热首发 | **部分** | 恢复包线已测（§12）；多目录冷/热首发与首 token 已测（§11），但未做 dev 同机 A/B 的完整对照 |
@@ -328,7 +328,7 @@ OCTO_DSH_BIN=<dsh>/lib/bin.js OCTO_NODE_BIN=<node 24> \
 | AT19 | API 限额、网络断开、恢复可用 | **达成（分类层）** | 瞬时失败（限流/配额/网络/超时/503）→ `markWaiting` 明确等待态，不失败步骤、不丢目标与 checkpoint；扫描在等待到期后继续（`at19-transient-wait.test.ts` 3 例）。真实 provider 下的端到端仍需凭据 |
 | AT20 | 主线兼容性及敏感日志检查 | **部分** | 集成树回归对比完成；日志脱敏未做专项检查 |
 
-**汇总**：达成 13 / 部分 6 / 未做 1（AT15）。BLOCKED 项集中在真实 provider、Windows、≥8h soak 与真实客户端。
+**汇总**：达成 14 / 部分 5 / 未做 1（AT15）。BLOCKED 项集中在真实 provider、Windows、≥8h soak 与真实客户端。
 
 ### 过程记录：提交信息与代码不符（已纠正）
 
