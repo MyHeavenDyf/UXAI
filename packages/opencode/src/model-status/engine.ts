@@ -90,6 +90,7 @@ const REASON_TEXT: Record<ReasonCode, string> = {
   QUOTA_EXHAUSTED: "Account quota exhausted",
   MODEL_NOT_FOUND: "Model does not exist",
   MODEL_ACCESS_DENIED: "No access to this model",
+  MODEL_NOT_LISTED: "Model is missing from the provider model list",
   PROVIDER_UNAVAILABLE: "Provider is unreachable",
   NETWORK_ERROR: "Network unreachable, service state not confirmed",
   REQUEST_TIMEOUT: "Health check timed out",

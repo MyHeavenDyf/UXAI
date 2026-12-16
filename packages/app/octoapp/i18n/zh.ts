@@ -312,6 +312,7 @@ export const dict = {
   "model.status.reason.authFailed": "API Key 鉴权失败",
   "model.status.reason.quotaExhausted": "账户额度耗尽",
   "model.status.reason.modelNotFound": "模型不存在",
+  "model.status.reason.notListed": "服务商模型列表中未找到该模型（可能已下线或无权限）",
   "model.status.reason.accessDenied": "没有该模型的访问权限",
   "model.status.reason.providerUnavailable": "服务持续不可达",
   "model.status.reason.networkError": "无法连接网络，未能检测服务状态",

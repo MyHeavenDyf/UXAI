@@ -138,6 +138,7 @@ export type ModelStatus = {
     | "QUOTA_EXHAUSTED"
     | "MODEL_NOT_FOUND"
     | "MODEL_ACCESS_DENIED"
+    | "MODEL_NOT_LISTED"
     | "PROVIDER_UNAVAILABLE"
     | "NETWORK_ERROR"
     | "REQUEST_TIMEOUT"

@@ -15,6 +15,7 @@ const REASON_KEYS = {
   QUOTA_EXHAUSTED: "model.status.reason.quotaExhausted",
   MODEL_NOT_FOUND: "model.status.reason.modelNotFound",
   MODEL_ACCESS_DENIED: "model.status.reason.accessDenied",
+  MODEL_NOT_LISTED: "model.status.reason.notListed",
   PROVIDER_UNAVAILABLE: "model.status.reason.providerUnavailable",
   NETWORK_ERROR: "model.status.reason.networkError",
   REQUEST_TIMEOUT: "model.status.reason.timeout",

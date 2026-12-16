@@ -79,7 +79,7 @@ describe("ModelStatusHealth", () => {
       expect(ModelStatus.get(ModelKey.make("ascend", "m1"))?.availability).toBe("available")
       const missing = ModelStatus.get(ModelKey.make("ascend", "m2"))
       expect(missing?.availability).toBe("unknown")
-      expect(missing?.reasonCode).toBe("STATUS_UNKNOWN")
+      expect(missing?.reasonCode).toBe("MODEL_NOT_LISTED")
       expect(ModelStatus.health(ModelKey.make("ascend", "m2"))?.errorMessage).toContain("not listed")
       instance.stop()
     })
