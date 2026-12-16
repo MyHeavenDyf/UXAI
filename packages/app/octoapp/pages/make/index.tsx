@@ -2901,8 +2901,8 @@ const sessionMessagesLoaded = createMemo(() => {
       sessionId: eventSessionID,
       sessionTitle: sessionDisplayTitle(eventSessionID),
       agent: info?.agent ?? "octo_make",
-      project: selection.product?.name ?? "",
-      version: selection.version?.name ?? "",
+      project: selection?.product?.name ?? "",
+      version: selection?.version?.name ?? "",
       folder: projectDir() ?? "",
     }
 
