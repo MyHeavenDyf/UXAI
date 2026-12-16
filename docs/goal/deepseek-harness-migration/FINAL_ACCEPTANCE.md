@@ -256,3 +256,5 @@ open dist/octo-desktop-mac-x64.dmg
   其余标 BLOCKED（真实 provider、Windows、长时 soak）。
 - 因此当前判定为：**PARTIAL（可合入候选，待用户决策）**——不是 DONE。
 - 需要用户决策的三项：性能两项代价（§12.3）、集成分支与特性分支的关系、是否授权合入 dev。
+- 合入事实已核实并写入 `MERGE_RECOMMENDATION.md`：候选分支 `exp/harness-integration`，
+  `origin/dev` 是其祖先、**合并树无冲突**、相对 dev 224 个提交。
