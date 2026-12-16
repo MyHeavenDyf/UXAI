@@ -54,12 +54,26 @@ async function readBody(req: IncomingMessage) {
   return text.trim() ? (JSON.parse(text) as BridgeRequest) : ({} as BridgeRequest)
 }
 
-function toModelInfo(model: Provider.Model) {
+/**
+ * Context window advertised to DSH when a model declares none.
+ *
+ * A model configured by hand (`provider.models` without `limit`) resolves to
+ * `limit.context === 0`, and DSH then refuses to run any turn on it
+ * ("no context capacity for <model>; configure contextWindow on that adapter
+ * model"): the model switch fails, the turn ends with an error before the
+ * first step, and every prompt submitted afterwards fails the same way. The
+ * fallback matches the one the provider layer already uses for custom
+ * providers, so a hand-written model stays usable instead of deadlocking the
+ * session.
+ */
+export const FALLBACK_CONTEXT_WINDOW = 128_000
+
+export function toModelInfo(model: Provider.Model) {
   return {
     provider: model.providerID,
     id: model.id,
     name: model.name,
-    contextWindow: model.limit.context,
+    contextWindow: model.limit.context > 0 ? model.limit.context : FALLBACK_CONTEXT_WINDOW,
     outputLimit: model.limit.output,
     inputModalities: model.capabilities.attachment ? ["text", "image"] : ["text"],
     reasoning: model.capabilities.reasoning,
