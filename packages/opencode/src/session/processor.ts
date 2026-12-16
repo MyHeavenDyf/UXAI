@@ -36,6 +36,9 @@ import { isRecord } from "@/util/record"
 import { EventV2 } from "@/v2/event"
 import { SessionEvent } from "@/v2/session-event"
 import { Modelv2 } from "@/v2/model"
+import { Identifier } from "@/id/id"
+import { InstanceState } from "@/effect/instance-state"
+import { ModelStatus } from "@/model-status/manager"
 import * as DateTime from "effect/DateTime"
 
 const DOOM_LOOP_THRESHOLD = 3
@@ -180,6 +183,7 @@ export const layer: Layer.Layer<
     })
 
     const create = Effect.fn("SessionProcessor.create")(function* (input: Input) {
+      const instanceCtx = yield* InstanceState.context
       // Pre-capture snapshot before the LLM stream starts. The AI SDK
       // may execute tools internally before emitting start-step events,
       // so capturing inside the event handler can be too late.
@@ -210,6 +214,8 @@ export const layer: Layer.Layer<
         estimatedOutputChars: 0,
       }
       let aborted = false
+      // 模型状态追踪：一次 process() = 一个逻辑请求（DECISIONS D-08）。
+      let activeModelRequestID: string | undefined
       const slog = log.clone().tag("session.id", input.sessionID).tag("messageID", input.assistantMessage.id)
 
       const parse = (e: unknown) =>
@@ -737,6 +743,11 @@ export const layer: Layer.Layer<
       })
 
       const cleanup = Effect.fn("SessionProcessor.cleanup")(function* () {
+        // 逻辑请求的终态兜底：成功 / 失败 / 中断 / 重试耗尽都会走到这里。
+        if (activeModelRequestID) {
+          ModelStatus.track.end(activeModelRequestID, undefined, instanceCtx)
+          activeModelRequestID = undefined
+        }
         if (ctx.snapshot) {
           const patch = yield* snapshot.patch(ctx.snapshot)
           if (patch.files.length) {
@@ -904,7 +915,16 @@ export const layer: Layer.Layer<
             }
             ctx.currentText = undefined
             ctx.reasoningMap = {}
-            const stream = llm.stream({ ...streamInput, trackingMessageID: ctx.assistantMessage.id })
+            const modelRequestID = Identifier.ascending("request")
+            activeModelRequestID = modelRequestID
+            const stream = llm.stream({
+              ...streamInput,
+              trackingMessageID: ctx.assistantMessage.id,
+              modelRequest: {
+                requestID: modelRequestID,
+                kind: streamInput.modelRequestKind ?? (streamInput.parentSessionID ? "subagent" : "primary"),
+              },
+            })
 
             yield* stream.pipe(
               Stream.tap((event) => handleEvent(event)),
@@ -929,6 +949,8 @@ export const layer: Layer.Layer<
                 provider: ctx.model.providerID,
                 parse,
                 set: (info) => {
+                  // 重试等待期：模型仍在“使用中”，只是排队等下一次尝试。
+                  if (activeModelRequestID) ModelStatus.track.retrying(activeModelRequestID, info.attempt, instanceCtx)
                   // TODO(v2): Temporary dual-write while migrating session messages to v2 events.
                   EventV2.run(SessionEvent.Retried.Sync, {
                     sessionID: ctx.sessionID,

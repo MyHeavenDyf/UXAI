@@ -1016,6 +1016,7 @@ async function refineStudioPrompt(
             model: resolved,
             agent,
             system,
+            modelRequestKind: "auxiliary",
             messages: [
               {
                 role: "user",
@@ -1272,6 +1273,7 @@ async function generateStudioDetailTitle(input: {
                     sessionID: input.session.id,
                     model: resolved,
                     agent,
+                    modelRequestKind: "auxiliary",
                     system: [STUDIO_DETAIL_TITLE_SYSTEM],
                     messages: [{ role: "user", content: studioDetailTitleUserContent(input.text) }],
                     tools: {},

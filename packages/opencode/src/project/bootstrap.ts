@@ -22,6 +22,7 @@ import { start as startScheduleWorker } from "@/schedule/worker"
 import { Schedule } from "@/schedule/schedule"
 import { SessionPrompt } from "@/session/prompt"
 import { Instance } from "./instance"
+import { ModelStatus } from "@/model-status/manager"
 import { registerDisposer } from "@/effect/instance-registry"
 import { elapsedMs, PerfPrefix, perfInfo, perfWarn } from "@/util/perf"
 
@@ -54,6 +55,8 @@ export const layer = Layer.effect(
 
     const run = Effect.gen(function* () {
       const ctx = yield* InstanceState.context
+      // 模型状态感知:按实例应用配置(关闭时全链路 no-op,见 DECISIONS D-06)。
+      ModelStatus.configure((yield* config.get()).model_status, ctx)
       const startedAt = performance.now()
       yield* Effect.logInfo("bootstrapping", { directory: ctx.directory })
       perfInfo(PerfPrefix.coldStart, "bootstrap.start", {
