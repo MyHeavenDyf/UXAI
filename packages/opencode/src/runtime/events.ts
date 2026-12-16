@@ -7,8 +7,27 @@ export type RuntimeEvent =
   | { type: "step.started"; sessionId: string; seq: number; turn: number; step: number }
   | { type: "step.ended"; sessionId: string; seq: number; turn: number; step: number }
   | { type: "message.committed"; sessionId: string; seq: number; role: string; message: unknown; event?: unknown }
-  | { type: "tool.called"; sessionId: string; seq: number; callId: string; name: string; arguments: string }
-  | { type: "tool.result"; sessionId: string; seq: number; callId: string; message: unknown; meta?: unknown }
+  | {
+      type: "tool.called"
+      sessionId: string
+      seq: number
+      callId: string
+      name: string
+      arguments: string
+      /** DSH turn/step the call belongs to — the correlation key for evidence binding (B05). */
+      turn?: number
+      step?: number
+    }
+  | {
+      type: "tool.result"
+      sessionId: string
+      seq: number
+      callId: string
+      message: unknown
+      meta?: unknown
+      turn?: number
+      step?: number
+    }
   | { type: "session.title"; sessionId: string; seq: number; title: string }
   | { type: "approval.policy"; sessionId: string; seq: number; policy: string }
   | { type: "raw"; sessionId: string; seq: number; eventType: string; data: unknown }
@@ -63,6 +82,10 @@ export function fromSessionEvent(sessionId: string, event: unknown): RuntimeEven
         callId: String(data.callId ?? ""),
         name: String(data.name ?? ""),
         arguments: String(data.arguments ?? ""),
+        // Kept from the durable event: without turn/step a tool call cannot be
+        // tied to the attempt that started it (eleventh review B05).
+        ...(typeof data.turn === "number" ? { turn: data.turn } : {}),
+        ...(typeof data.step === "number" ? { step: data.step } : {}),
       }
     case "tool/result": {
       const message = asRecord(data.message)
@@ -73,6 +96,8 @@ export function fromSessionEvent(sessionId: string, event: unknown): RuntimeEven
         callId: String(message.toolCallId ?? data.callId ?? ""),
         message: data.message ?? null,
         ...(data.meta === undefined ? {} : { meta: data.meta }),
+        ...(typeof data.turn === "number" ? { turn: data.turn } : {}),
+        ...(typeof data.step === "number" ? { step: data.step } : {}),
       }
     }
     case "session/title":

@@ -132,14 +132,29 @@ const FORCE_GRANT_TTL_MS = 15 * 60_000
 const STEP_KIND = "plan.step"
 
 /** Steps the model is currently executing, per product session (evidence binding). */
+export type ActiveClaim = {
+  planId: string
+  stepId: string
+  fence: number
+  /** When the attempt was claimed; a tool call that started earlier cannot belong to it. */
+  claimedAt: number
+  /** Session that actually executes the step, when it differs from the plan owner. */
+  workerSessionID?: string
+  /** DSH turn/step the claim was made in, when the caller knew it (M2 correlation). */
+  turn?: number
+  step?: number
+}
+
 /**
- * Claims being executed, per owning session. A session may run several steps
- * at once, so the registry holds a set per session.
+ * Claims being executed, per session. A session may run several steps at once,
+ * so the registry holds a set per session. A claim is registered under the plan
+ * owner **and** under the worker session that executes it, so evidence binding
+ * can ask the executing session instead of guessing from the owner (B05).
  */
-const activeClaims = new Map<string, Map<string, { planId: string; stepId: string; fence: number }>>()
+const activeClaims = new Map<string, Map<string, ActiveClaim>>()
 const claimKey = (planId: string, stepId: string) => `${planId}\0${stepId}`
 
-function addClaim(sessionID: string, claim: { planId: string; stepId: string; fence: number }) {
+function addClaim(sessionID: string, claim: ActiveClaim) {
   let claims = activeClaims.get(sessionID)
   if (!claims) activeClaims.set(sessionID, (claims = new Map()))
   claims.set(claimKey(claim.planId, claim.stepId), claim)
@@ -152,6 +167,26 @@ function removeClaim(sessionID: string, planId: string, stepId: string, fence: n
   if (!claims || active?.fence !== fence) return
   claims.delete(claimKey(planId, stepId))
   if (claims.size === 0) activeClaims.delete(sessionID)
+}
+
+/** Drop every registration of one claim (owner and worker sessions). */
+function dropClaim(planId: string, stepId: string, fence: number | undefined) {
+  for (const sessionID of [...activeClaims.keys()]) removeClaim(sessionID, planId, stepId, fence)
+}
+
+/**
+ * Drop the claims of one plan only. `interrupt` / `resume` / `cancel` used to
+ * clear the whole session, which silently unbound the live claims of every
+ * other plan running in the same session (B09).
+ */
+function dropPlanClaims(planId: string) {
+  for (const [sessionID, claims] of [...activeClaims.entries()]) {
+    for (const claim of [...claims.values()]) {
+      if (claim.planId !== planId) continue
+      claims.delete(claimKey(claim.planId, claim.stepId))
+    }
+    if (claims.size === 0) activeClaims.delete(sessionID)
+  }
 }
 
 const stepTaskId = (planId: string, stepId: string) => `${planId}:${stepId}`
@@ -434,7 +469,11 @@ export const TaskPlan = {
     )
   },
 
-  claim(planId: string, stepId: string, options: { force?: boolean; owner?: string } = {}): ClaimResult {
+  claim(
+    planId: string,
+    stepId: string,
+    options: { force?: boolean; owner?: string; workerSessionID?: string; turn?: number; step?: number } = {},
+  ): ClaimResult {
     return atomic(() => {
     const plan = requirePlan(planId)
     if (planPayload(plan).paused === true) return { ok: false, reason: "blocked" }
@@ -481,7 +520,21 @@ export const TaskPlan = {
         ...(options.owner === undefined ? {} : { owner: options.owner }),
       },
     })
-    if (task.sessionID) addClaim(task.sessionID, { planId, stepId, fence })
+    const claim: ActiveClaim = {
+      planId,
+      stepId,
+      fence,
+      claimedAt: Date.now(),
+      ...(options.workerSessionID === undefined ? {} : { workerSessionID: options.workerSessionID }),
+      ...(options.turn === undefined ? {} : { turn: options.turn }),
+      ...(options.step === undefined ? {} : { step: options.step }),
+    }
+    if (task.sessionID) addClaim(task.sessionID, claim)
+    // The session that actually executes the step must be able to bind its own
+    // tool evidence, even when the plan belongs to a parent session (B05).
+    if (options.workerSessionID !== undefined && options.workerSessionID !== task.sessionID) {
+      addClaim(options.workerSessionID, claim)
+    }
     AgentTaskEvents.publish({ planId, type: "updated", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
     return { ok: true, step: loadSteps(planId).get(stepId)!, fence }
     })
@@ -530,8 +583,21 @@ export const TaskPlan = {
       if (payload.fence !== undefined && evidence.fence !== payload.fence) {
         throw new Error(`stale evidence for step "${stepId}": evidence fence ${evidence.fence}, claim ${payload.fence}`)
       }
-      if (evidence.exitCode !== 0) {
-        throw new Error(`trusted evidence for step "${stepId}" exited ${evidence.exitCode ?? "unknown"}`)
+      // A model verdict may not be a sign-off: manual/external verdicts are the
+      // product operator's (`approveStep`), never the model's (B15 / M2).
+      if (verification.kind === "manual" || verification.kind === "external") {
+        throw new Error(`step "${stepId}" needs a product sign-off, not a model verdict`)
+      }
+      const claimsCommand =
+        verification.kind === "command" || verification.kind === "test" || Boolean(verification.command?.trim())
+      if (claimsCommand) {
+        // Command verification needs a real exit code recorded by the host; a
+        // general tool result is not a command that ran (M2).
+        if (evidence.kind !== "command" || evidence.exitCode !== 0) {
+          throw new Error(`step "${stepId}" claims command evidence, but the host recorded no successful command`)
+        }
+      } else if (evidence.exitCode !== undefined && evidence.exitCode !== 0) {
+        throw new Error(`trusted evidence for step "${stepId}" exited ${evidence.exitCode}`)
       }
       if (verification.command?.trim() && evidence.command && verification.command.trim() !== evidence.command.trim()) {
         throw new Error(`evidence command does not match the claimed command for step "${stepId}"`)
@@ -569,7 +635,7 @@ export const TaskPlan = {
       result: input.result ?? {},
       payload: { ...payload, ...(verification ? { verification } : {}) },
     })
-    if (task.sessionID) removeClaim(task.sessionID, planId, stepId, payload.fence)
+    dropClaim(planId, stepId, payload.fence)
     AgentTaskEvents.publish({ planId, type: "updated", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
     return TaskPlan.status(planId)
     })
@@ -584,6 +650,15 @@ export const TaskPlan = {
   activeClaim(sessionID: string) {
     const claims = [...(activeClaims.get(sessionID)?.values() ?? [])]
     return claims.length === 1 ? claims[0] : undefined
+  },
+
+  /**
+   * Every claim this session is executing right now. Evidence binding uses it
+   * at tool-call start; a caller that cannot tell which attempt a call belongs
+   * to must record no evidence instead of guessing (B05).
+   */
+  claimsForSession(sessionID: string): ActiveClaim[] {
+    return [...(activeClaims.get(sessionID)?.values() ?? [])]
   },
 
   /** Record a failure; the step is requeued for repair while attempts remain. */
@@ -615,19 +690,33 @@ export const TaskPlan = {
         ...(verification ? { verification } : {}),
       },
     })
-    if (task.sessionID) removeClaim(task.sessionID, planId, stepId, payload.fence)
+    dropClaim(planId, stepId, payload.fence)
     AgentTaskEvents.publish({ planId, type: "updated", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
     return TaskPlan.status(planId)
     })
   },
 
-  /** Persist progress of a running step so a resumed run can continue from it. */
-  checkpoint(planId: string, stepId: string, data: unknown) {
+  /**
+   * Persist progress of a running step so a resumed run can continue from it.
+   *
+   * B09: progress belongs to one attempt. A checkpoint from a superseded
+   * attempt must not land in the current one, so the fence is mandatory once
+   * the step was claimed and a stale fence is refused.
+   */
+  checkpoint(planId: string, stepId: string, data: unknown, fence?: number) {
     return atomic(() => {
     const task = requireStep(planId, stepId)
     // Progress belongs to a live attempt; a finished or cancelled step is history.
     if (task.status !== "running") throw new Error(`step "${stepId}" is not running`)
     const payload = stepPayload(task)
+    if (payload.fence !== undefined) {
+      if (fence === undefined) {
+        throw new Error(`step "${stepId}" requires the fence returned by octo_plan_claim (current ${payload.fence})`)
+      }
+      if (fence !== payload.fence) {
+        throw new Error(`stale step attempt: fence ${fence} but the current claim is ${payload.fence}`)
+      }
+    }
     const checkpoints = [...(payload.checkpoints ?? []), { at: Date.now(), data }].slice(-50)
     TaskRegistry.update(task.id, { payload: { ...payload, checkpoints } })
     return checkpoints
@@ -669,7 +758,7 @@ export const TaskPlan = {
   interrupt(planId: string) {
     return atomic(() => {
     const plan = requirePlan(planId)
-    if (plan.sessionID) activeClaims.delete(plan.sessionID)
+    dropPlanClaims(planId)
     const { requeued, blocked } = requeueRunning(planId)
     if (requeued.length > 0 || blocked.length > 0) {
       AgentTaskEvents.publish({ planId, type: "updated", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
@@ -684,7 +773,7 @@ export const TaskPlan = {
     if (planPayload(plan).paused === true) {
       TaskRegistry.update(planId, { payload: { ...planPayload(plan), paused: false } })
     }
-    if (plan.sessionID) activeClaims.delete(plan.sessionID)
+    dropPlanClaims(planId)
     const { requeued, blocked } = requeueRunning(planId)
     AgentTaskEvents.publish({ planId, type: "continue", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
     return { requeued, blocked, status: TaskPlan.status(planId) }
@@ -742,7 +831,7 @@ export const TaskPlan = {
   cancel(planId: string) {
     return atomic(() => {
     const plan = requirePlan(planId)
-    if (plan.sessionID) activeClaims.delete(plan.sessionID)
+    dropPlanClaims(planId)
     for (const step of loadSteps(planId).values()) {
       if (step.status === "queued" || step.status === "running") {
         TaskRegistry.update(step.taskId, { status: "cancelled" })

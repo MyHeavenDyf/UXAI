@@ -248,9 +248,11 @@ describe("durable task plan", () => {
 
   test("records checkpoints and milestones", () => {
     const plan = TaskPlan.create({ title: "progress", steps: [{ id: "long", title: "long" }] })
-    TaskPlan.claim(plan.planId, "long")
-    TaskPlan.checkpoint(plan.planId, "long", { done: 10 })
-    TaskPlan.checkpoint(plan.planId, "long", { done: 20 })
+    const claim = TaskPlan.claim(plan.planId, "long")
+    const fence = claim.ok ? claim.fence : -1
+    // B09: a checkpoint belongs to one attempt, so the fence is mandatory.
+    TaskPlan.checkpoint(plan.planId, "long", { done: 10 }, fence)
+    TaskPlan.checkpoint(plan.planId, "long", { done: 20 }, fence)
     const milestones = TaskPlan.milestone(plan.planId, "half-way", { percent: 50 })
 
     const status = TaskPlan.status(plan.planId)
@@ -655,7 +657,9 @@ describe("trusted execution evidence (D-099)", () => {
       type: "tool.result",
       sessionId: dshID,
       callId: "call-1",
-      message: { content: [{ type: "text", text: "deployed" }], isError: false },
+      // A real executor reports its exit code; the host never synthesizes one
+      // (M2: a general tool result is not a command that ran).
+      message: { content: [{ type: "text", text: "deployed" }], isError: false, metadata: { exitCode: 0 } },
     })
 
     const rows = Evidence.forStep(plan.planId, "deploy")

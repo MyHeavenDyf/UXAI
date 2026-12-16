@@ -285,7 +285,7 @@ describe("B09 fenced and scoped plan mutations", () => {
   })
 
   // B09 复现：缺陷修复后把 test.failing 改为 test
-  test.failing("a checkpoint from a superseded attempt does not land in the current attempt", async () => {
+  test("a checkpoint from a superseded attempt does not land in the current attempt", async () => {
     // The plan has a real owning session, so the bridge authorizes the caller
     // and the fence — not the authorization check — decides the outcome.
     RuntimeSessionMap.upsert({
@@ -326,7 +326,7 @@ describe("B09 fenced and scoped plan mutations", () => {
   })
 
   // B09 复现：缺陷修复后把 test.failing 改为 test
-  test.failing("interrupting one plan keeps the other plan's live claim in the same session", () => {
+  test("interrupting one plan keeps the other plan's live claim in the same session", () => {
     const sessionID = "ses_repro_b09_interrupt"
     const paused = TaskPlan.create({ title: "paused plan", sessionID, steps: [{ id: "a", title: "a" }] })
     const other = TaskPlan.create({ title: "other plan", sessionID, steps: [{ id: "b", title: "b" }] })
@@ -343,7 +343,7 @@ describe("B09 fenced and scoped plan mutations", () => {
   })
 
   // B09 复现：缺陷修复后把 test.failing 改为 test
-  test.failing("cancelling one plan keeps the other plan's live claim in the same session", () => {
+  test("cancelling one plan keeps the other plan's live claim in the same session", () => {
     const sessionID = "ses_repro_b09_cancel"
     const cancelled = TaskPlan.create({ title: "cancelled plan", sessionID, steps: [{ id: "a", title: "a" }] })
     const other = TaskPlan.create({ title: "other plan", sessionID, steps: [{ id: "b", title: "b" }] })

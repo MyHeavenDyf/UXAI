@@ -24,6 +24,13 @@ export type EvidenceRow = {
   tool: string
   command?: string
   exitCode?: number
+  /**
+   * What the host actually observed: `command` only when a real exit code was
+   * reported by the executor, otherwise `tool` (a general tool result, or an
+   * error without an exit code). A `tool` row can never stand in for command
+   * verification (M2).
+   */
+  kind: "command" | "tool"
   outputHash?: string
   outputSummary?: string
   createdAt: number
@@ -38,6 +45,7 @@ const toRow = (row: typeof RuntimeEvidenceTable.$inferSelect): EvidenceRow => ({
   tool: row.tool,
   ...(row.command === null ? {} : { command: row.command }),
   ...(row.exit_code === null ? {} : { exitCode: row.exit_code }),
+  kind: row.exit_code === null ? "tool" : "command",
   ...(row.output_hash === null ? {} : { outputHash: row.output_hash }),
   ...(row.output_summary === null ? {} : { outputSummary: row.output_summary }),
   createdAt: row.created_at,

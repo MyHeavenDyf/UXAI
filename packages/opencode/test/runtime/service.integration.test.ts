@@ -977,7 +977,7 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     expect(TaskPlan.claim(created.planId, "apply").ok).toBe(false)
     const collectClaim = TaskPlan.claim(created.planId, "collect")
     expect(collectClaim.ok).toBe(true)
-    TaskPlan.checkpoint(created.planId, "collect", { files: 3 })
+    TaskPlan.checkpoint(created.planId, "collect", { files: 3 }, collectClaim.ok ? collectClaim.fence : -1)
     TaskPlan.milestone(created.planId, "collected")
     // B15: the model-facing path needs host-recorded evidence for every
     // verified step, not only side-effect ones.

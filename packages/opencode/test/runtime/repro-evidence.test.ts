@@ -72,13 +72,90 @@ const toolCall = (sessionId: string, seq: number, callId: string, name: string, 
     data: { turn: 1, step: 1, callId, name, arguments: JSON.stringify(args) },
   })
 
-const toolResult = (sessionId: string, seq: number, callId: string, output: string) =>
+const toolResult = (sessionId: string, seq: number, callId: string, output: string, exitCode?: number) =>
   fromSessionEvent(sessionId, {
     type: "tool/result",
     seq,
     time: 200 + seq,
-    data: { turn: 1, step: 1, message: { toolCallId: callId, content: [{ type: "text", text: output }], isError: false } },
+    data: {
+      turn: 1,
+      step: 1,
+      message: {
+        toolCallId: callId,
+        content: [{ type: "text", text: output }],
+        isError: false,
+        // A real executor reports its exit code; without it the host must not
+        // record command evidence (M2).
+        ...(exitCode === undefined ? {} : { metadata: { exitCode } }),
+      },
+    },
   })
+
+describe("M2 exit codes are never synthesized", () => {
+  beforeEach(async () => {
+    await resetDatabase()
+  })
+
+  afterEach(async () => {
+    await resetDatabase()
+  })
+
+  test("a tool result without a real exit code is not command evidence", async () => {
+    await using tmp = await tmpdir()
+    const dsh = "ses_m2_exit_dsh"
+    const octo = "ses_m2_exit_octo"
+    RuntimeSessionMap.upsert({ dshSessionID: dsh, octoSessionID: octo, directory: tmp.path, migrated: false })
+    const plan = TaskPlan.create({ title: "m2 exit", sessionID: octo, steps: [{ id: "a", title: "a" }] })
+    const claim = TaskPlan.claim(plan.planId, "a")
+    expect(claim.ok).toBe(true)
+
+    const emit = bridge()
+    emit(toolCall(dsh, 1, "call-exit", "bash", { command: "deploy.sh" }))
+    // No `metadata.exitCode`: the host cannot know whether the command ran.
+    emit(toolResult(dsh, 2, "call-exit", "done"))
+
+    const rows = Evidence.forStep(plan.planId, "a")
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ kind: "tool", command: "deploy.sh" })
+    expect(rows[0]?.exitCode).toBeUndefined()
+
+    // Claiming command verification on top of it must be refused.
+    expect(() =>
+      TaskPlan.complete(
+        plan.planId,
+        "a",
+        {
+          fence: claim.ok ? claim.fence : -1,
+          verification: { passed: true, kind: "command", command: "deploy.sh", exitCode: 0 },
+        },
+        { requireEvidence: true },
+      ),
+    ).toThrow("no successful command")
+  })
+
+  test("a model verdict may not stand in for a product sign-off", async () => {
+    await using tmp = await tmpdir()
+    const dsh = "ses_m2_manual_dsh"
+    const octo = "ses_m2_manual_octo"
+    RuntimeSessionMap.upsert({ dshSessionID: dsh, octoSessionID: octo, directory: tmp.path, migrated: false })
+    const plan = TaskPlan.create({ title: "m2 manual", sessionID: octo, steps: [{ id: "a", title: "a" }] })
+    const claim = TaskPlan.claim(plan.planId, "a")
+    expect(claim.ok).toBe(true)
+
+    const emit = bridge()
+    emit(toolCall(dsh, 1, "call-manual", "bash", { command: "check.sh" }))
+    emit(toolResult(dsh, 2, "call-manual", "ok", 0))
+
+    expect(() =>
+      TaskPlan.complete(
+        plan.planId,
+        "a",
+        { fence: claim.ok ? claim.fence : -1, verification: { passed: true, kind: "manual", detail: "I checked" } },
+        { requireEvidence: true },
+      ),
+    ).toThrow("needs a product sign-off")
+  })
+})
 
 describe("B05 evidence attribution", () => {
   beforeEach(async () => {
@@ -98,11 +175,11 @@ describe("B05 evidence attribution", () => {
     const plan = TaskPlan.create({ title: "sanity", sessionID: octo, steps: [{ id: "a", title: "a", sideEffect: true }] })
     const claim = TaskPlan.claim(plan.planId, "a")
     expect(claim.ok).toBe(true)
-    expect(TaskPlan.activeClaim(octo)).toEqual({ planId: plan.planId, stepId: "a", fence: 1 })
+    expect(TaskPlan.activeClaim(octo)).toMatchObject({ planId: plan.planId, stepId: "a", fence: 1 })
 
     const emit = bridge()
     emit(toolCall(dsh, 1, "call-sanity", "bash", { command: "sanity.sh" }))
-    emit(toolResult(dsh, 2, "call-sanity", "sanity out"))
+    emit(toolResult(dsh, 2, "call-sanity", "sanity out", 0))
 
     const rows = Evidence.forStep(plan.planId, "a")
     expect(rows).toHaveLength(1)
@@ -111,7 +188,7 @@ describe("B05 evidence attribution", () => {
   })
 
   // B05 复现：缺陷修复后把 test.failing 改为 test
-  test.failing("B05-1 a tool result that arrives after a second claim still belongs to the step it started under", async () => {
+  test("B05-1 a tool result that arrives after a second claim still belongs to the step it started under", async () => {
     await using tmp = await tmpdir()
     const dsh = "ses_b05a_dsh"
     const octo = "ses_b05a_octo"
@@ -135,7 +212,7 @@ describe("B05 evidence attribution", () => {
     const claimB = TaskPlan.claim(plan.planId, "b")
     expect(claimB.ok).toBe(true)
     // 结果迟到：到达时 session 上有两个 activeClaim。
-    emit(toolResult(dsh, 2, "call-a", "a out"))
+    emit(toolResult(dsh, 2, "call-a", "a out", 0))
     await settle()
 
     const rowsA = Evidence.forStep(plan.planId, "a")
@@ -154,7 +231,7 @@ describe("B05 evidence attribution", () => {
   })
 
   // B05 复现：缺陷修复后把 test.failing 改为 test
-  test.failing("B05-2 a late result of a superseded attempt is not credited to the new attempt", async () => {
+  test("B05-2 a late result of a superseded attempt is not credited to the new attempt", async () => {
     await using tmp = await tmpdir()
     const dsh = "ses_b05b_dsh"
     const octo = "ses_b05b_octo"
@@ -179,8 +256,8 @@ describe("B05 evidence attribution", () => {
     expect(fenceSecond).toBeGreaterThan(fenceFirst)
     emit(toolCall(dsh, 2, "call-new", "bash", { command: "new.sh" }))
     // 旧 attempt 的结果迟到。
-    emit(toolResult(dsh, 3, "call-old", "old out"))
-    emit(toolResult(dsh, 4, "call-new", "new out"))
+    emit(toolResult(dsh, 3, "call-old", "old out", 0))
+    emit(toolResult(dsh, 4, "call-new", "new out", 0))
     await settle()
 
     const current = Evidence.forStep(plan.planId, "a", fenceSecond)
@@ -190,7 +267,7 @@ describe("B05 evidence attribution", () => {
   })
 
   // B05 复现：缺陷修复后把 test.failing 改为 test
-  test.failing("B05-3 the same callId in a parent and a child session does not cross-contaminate evidence", async () => {
+  test("B05-3 the same callId in a parent and a child session does not cross-contaminate evidence", async () => {
     await using tmp = await tmpdir()
     const parent = { dsh: "ses_b05c_parent_dsh", octo: "ses_b05c_parent_octo" }
     const child = { dsh: "ses_b05c_child_dsh", octo: "ses_b05c_child_octo" }
@@ -210,8 +287,8 @@ describe("B05 evidence attribution", () => {
     // 两个 session 用了同名 callId。
     emit(toolCall(child.dsh, 1, "call-x", "bash", { command: "child.sh" }))
     emit(toolCall(parent.dsh, 2, "call-x", "read", { file_path: "/parent.txt" }))
-    emit(toolResult(parent.dsh, 3, "call-x", "parent out"))
-    emit(toolResult(child.dsh, 4, "call-x", "child out"))
+    emit(toolResult(parent.dsh, 3, "call-x", "parent out", 0))
+    emit(toolResult(child.dsh, 4, "call-x", "child out", 0))
     await settle()
 
     const rows = Evidence.forStep(plan.planId, "a")

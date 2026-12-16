@@ -35,8 +35,9 @@ TaskPlan.complete(plan.planId, "read", {
   verification: { passed: true, detail: "read ok" },
   fence: readClaim.ok ? readClaim.fence : -1,
 })
-TaskPlan.claim(plan.planId, "deploy")
-TaskPlan.checkpoint(plan.planId, "deploy", { uploaded: 3 })
+const deployClaim = TaskPlan.claim(plan.planId, "deploy")
+// B09: a checkpoint belongs to the attempt that wrote it, so the fence is mandatory.
+TaskPlan.checkpoint(plan.planId, "deploy", { uploaded: 3 }, deployClaim.ok ? deployClaim.fence : -1)
 TaskPlan.milestone(plan.planId, "half-way", { percent: 50 })
 
 // Simulate a process restart: close the handle, then read the file directly.

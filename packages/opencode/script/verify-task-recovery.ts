@@ -35,8 +35,9 @@ if (phase === "crash") {
     verification: { passed: true, detail: "two files read" },
     fence: readClaim.ok ? readClaim.fence : -1,
   })
-  TaskPlan.claim(plan.planId, "deploy")
-  TaskPlan.checkpoint(plan.planId, "deploy", { uploaded: 1 })
+  const deployClaim = TaskPlan.claim(plan.planId, "deploy")
+  // B09: a checkpoint belongs to the attempt that wrote it, so the fence is mandatory.
+  TaskPlan.checkpoint(plan.planId, "deploy", { uploaded: 1 }, deployClaim.ok ? deployClaim.fence : -1)
   TaskPlan.milestone(plan.planId, "half-way")
   writeSync(1, `CRASHING ${JSON.stringify({ planId: plan.planId })}\n`)
   // Die mid-flight: no cleanup, no graceful shutdown. SIGKILL delivery is

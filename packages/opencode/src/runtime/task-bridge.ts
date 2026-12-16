@@ -127,6 +127,10 @@ export async function startTaskBridge(options: TaskBridgeOptions): Promise<TaskB
           200,
           TaskPlan.claim(String(body.planId), String(body.stepId), {
             ...(typeof body.owner === "string" ? { owner: body.owner } : {}),
+            // The caller is the executing session; evidence binding uses it.
+            ...(mapping ? { workerSessionID: mapping.octoSessionID } : {}),
+            ...(typeof body.turn === "number" ? { turn: body.turn } : {}),
+            ...(typeof body.step === "number" ? { step: body.step } : {}),
           }),
         )
         return
@@ -157,7 +161,14 @@ export async function startTaskBridge(options: TaskBridgeOptions): Promise<TaskB
       }
       if (route === "POST /runtime/task/plan/checkpoint") {
         if (!authorize()) return
-        json(res, 200, { checkpoints: TaskPlan.checkpoint(String(body.planId), String(body.stepId), body.data) })
+        json(res, 200, {
+          checkpoints: TaskPlan.checkpoint(
+            String(body.planId),
+            String(body.stepId),
+            body.data,
+            typeof body.fence === "number" ? body.fence : undefined,
+          ),
+        })
         return
       }
       if (route === "POST /runtime/task/plan/milestone") {

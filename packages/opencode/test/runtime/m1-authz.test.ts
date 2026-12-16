@@ -174,6 +174,8 @@ describe("M1 delegated sessions", () => {
       planId: plan.planId,
       stepId: "build",
       data: { progress: 1 },
+      // B09: progress belongs to the attempt that wrote it.
+      fence: (claim.body as { fence?: number } | null)?.fence,
       sessionId: "ses_m1_child",
     })
     expect(checkpoint.ok).toBe(true)

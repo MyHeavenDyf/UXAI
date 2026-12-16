@@ -10,7 +10,7 @@ import type { AgentRuntime } from "./adapter"
 import { isConversationUserEvent, toWithParts } from "./memory"
 import { RuntimeSessionMap } from "./session-map"
 import { Evidence } from "./evidence"
-import { TaskPlan } from "./task-plan"
+import { TaskPlan, type ActiveClaim } from "./task-plan"
 
 const log = Log.create({ service: "runtime-event-bridge" })
 
@@ -142,7 +142,58 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
    * beat the loopback SSE). Drop those late chunks; a new turn clears the mark.
    */
   const committed = new Set<string>()
-  const toolCalls = new Map<string, { name: string; input: string }>()
+  /**
+   * Tool calls of each session, by call id. Keyed per session on purpose: a
+   * call id is only unique inside one session, so a global map let a parent
+   * and a child session overwrite each other's arguments (B05).
+   */
+  const toolCalls = new Map<string, Map<string, { name: string; input: string; startedAt: number; turn?: number; step?: number }>>()
+  /**
+   * The attempt a tool call started under, bound when the call starts. The
+   * result is written against this binding — never against whatever claim
+   * happens to be active when the result arrives (B05).
+   */
+  const callBindings = new Map<string, Map<string, { planId: string; stepId: string; fence: number; octoSessionID: string }>>()
+
+  const sessionCalls = (sessionId: string) => {
+    let calls = toolCalls.get(sessionId)
+    if (!calls) toolCalls.set(sessionId, (calls = new Map()))
+    return calls
+  }
+  const sessionBindings = (sessionId: string) => {
+    let bindings = callBindings.get(sessionId)
+    if (!bindings) callBindings.set(sessionId, (bindings = new Map()))
+    return bindings
+  }
+
+  /**
+   * Bind a tool call to the attempt it belongs to. Only an unambiguous claim is
+   * accepted: one active claim for the executing session, or the claim whose
+   * DSH turn/step matches the call. Anything else records no evidence instead
+   * of guessing.
+   */
+  const bindCall = (
+    sessionId: string,
+    call: { callId: string; startedAt: number; turn?: number; step?: number },
+  ) => {
+    const mapping = RuntimeSessionMap.get(sessionId)
+    if (!mapping) return
+    const claims = TaskPlan.claimsForSession(mapping.octoSessionID).filter((claim) => claim.claimedAt <= call.startedAt)
+    const candidates: ActiveClaim[] =
+      claims.length === 1
+        ? claims
+        : call.turn === undefined
+          ? []
+          : claims.filter((claim) => claim.turn === call.turn && (call.step === undefined || claim.step === call.step))
+    if (candidates.length !== 1) return
+    const claim = candidates[0]!
+    sessionBindings(sessionId).set(call.callId, {
+      planId: claim.planId,
+      stepId: claim.stepId,
+      fence: claim.fence,
+      octoSessionID: mapping.octoSessionID,
+    })
+  }
   const lastUser = new Map<string, string>()
   /** Last committed assistant event of each session, for live tool-part updates. */
   const activeAssistantEvent = new Map<string, unknown>()
@@ -335,7 +386,17 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
     }
 
     if (event.type === "tool.called") {
-      toolCalls.set(event.callId, { name: event.name, input: event.arguments })
+      const call = {
+        name: event.name,
+        input: event.arguments,
+        startedAt: Date.now(),
+        ...(event.turn === undefined ? {} : { turn: event.turn }),
+        ...(event.step === undefined ? {} : { step: event.step }),
+      }
+      sessionCalls(event.sessionId).set(event.callId, call)
+      // Bind now: by the time the result arrives the session may be running a
+      // different attempt (B05).
+      bindCall(event.sessionId, { callId: event.callId, ...call })
       const list = turnToolEvents.get(event.sessionId) ?? []
       list.push({
         type: "tool/call",
@@ -381,11 +442,21 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
         }
         publish(mapping.directory, updates)
       }
-      const claim = mapping ? TaskPlan.activeClaim(mapping.octoSessionID) : undefined
-      const call = toolCalls.get(event.callId)
-      // Release the cached arguments whether or not this session tracks evidence.
-      toolCalls.delete(event.callId)
-      if (!mapping || !claim) return
+      const call = sessionCalls(event.sessionId).get(event.callId)
+      // Release the cached call whether or not this session tracks evidence.
+      sessionCalls(event.sessionId).delete(event.callId)
+      const bindings = callBindings.get(event.sessionId)
+      let binding = bindings?.get(event.callId)
+      bindings?.delete(event.callId)
+      if (!binding && call) {
+        // The claim or the session mapping may only have become visible after
+        // the call started (a delegated child session). Bind late, still
+        // against the attempt that was live when the call started.
+        bindCall(event.sessionId, { callId: event.callId, ...call })
+        binding = callBindings.get(event.sessionId)?.get(event.callId)
+        callBindings.get(event.sessionId)?.delete(event.callId)
+      }
+      if (!mapping || !binding) return
       const message = (event as {
         message?: { content?: unknown; isError?: boolean; metadata?: Record<string, unknown> }
       }).message ?? {}
@@ -397,21 +468,22 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
         }
       })()
       const command = typeof parsed.command === "string" ? parsed.command : typeof parsed.cmd === "string" ? parsed.cmd : undefined
-      const exitCode =
-        typeof message.metadata?.exitCode === "number" ? (message.metadata.exitCode as number) : message.isError === true ? 1 : 0
+      // Only a real exit code counts. A general tool result — or an error
+      // without one — must not be recorded as a successful command (M2).
+      const exitCode = typeof message.metadata?.exitCode === "number" ? (message.metadata.exitCode as number) : undefined
       const output = Array.isArray(message.content)
         ? message.content
             .map((part) => (typeof (part as { text?: unknown }).text === "string" ? (part as { text: string }).text : ""))
             .join("\n")
         : String(message.content ?? "")
       Evidence.record({
-        planId: claim.planId,
-        stepId: claim.stepId,
-        sessionID: mapping.octoSessionID,
-        fence: claim.fence,
+        planId: binding.planId,
+        stepId: binding.stepId,
+        sessionID: binding.octoSessionID,
+        fence: binding.fence,
         tool: call?.name ?? "tool",
         ...(command === undefined ? {} : { command }),
-        exitCode,
+        ...(exitCode === undefined ? {} : { exitCode }),
         output,
       })
       return

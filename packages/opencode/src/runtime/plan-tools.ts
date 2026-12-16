@@ -67,6 +67,9 @@ const CheckpointParameters = Schema.Struct({
   planId: Schema.String,
   stepId: Schema.String,
   data: Schema.optional(Schema.Unknown),
+  fence: Schema.optional(Schema.Number).annotate({
+    description: "The fence returned by octo_plan_claim; required once the step is claimed.",
+  }),
 })
 const MilestoneParameters = Schema.Struct({
   planId: Schema.String,
@@ -153,7 +156,12 @@ export const OctoPlanClaimTool = Tool.define("octo_plan_claim", Effect.succeed({
     Effect.gen(function* () {
       const reason = denied(params.planId, ctx)
       if (reason !== undefined) return yield* refuse(reason)
-      return yield* ok("领取步骤", TaskPlan.claim(params.planId, params.stepId, { owner: ctx.agent }))
+      // The caller is the session that will execute the step: evidence binding
+      // asks this session, not the plan owner (B05).
+      return yield* ok(
+        "领取步骤",
+        TaskPlan.claim(params.planId, params.stepId, { owner: ctx.agent, workerSessionID: ctx.sessionID }),
+      )
     }),
 }))
 
@@ -199,7 +207,9 @@ export const OctoPlanCheckpointTool = Tool.define("octo_plan_checkpoint", Effect
     Effect.gen(function* () {
       const reason = denied(params.planId, ctx)
       if (reason !== undefined) return yield* refuse(reason)
-      return yield* ok("记录进度", { checkpoints: TaskPlan.checkpoint(params.planId, params.stepId, params.data) })
+      return yield* ok("记录进度", {
+        checkpoints: TaskPlan.checkpoint(params.planId, params.stepId, params.data, params.fence),
+      })
     }),
 }))
 
