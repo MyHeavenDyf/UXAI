@@ -44,6 +44,95 @@ async function observe(directory: string, run: (emit: (event: unknown) => void) 
   return seen
 }
 
+describe("AT13 a dropped live stream is caught up at commit", () => {
+  beforeEach(async () => {
+    await resetDatabase()
+  })
+
+  afterEach(async () => {
+    await resetDatabase()
+  })
+
+  test("durable stream records become deltas when no live chunk arrived", async () => {
+    await using tmp = await tmpdir()
+    RuntimeSessionMap.upsert({ dshSessionID: "ses_dsh", octoSessionID: "ses_octo", directory: tmp.path, migrated: false })
+
+    // No `part.delta` frames at all: the control-plane stream was dropped (a
+    // reconnecting client must still see the whole answer, not an empty one).
+    const seen = await observe(tmp.path, (emit) => {
+      emit({ type: "turn.started", sessionId: "ses_dsh" })
+      emit({
+        type: "message.committed",
+        sessionId: "ses_dsh",
+        event: {
+          type: "user/message",
+          seq: 1,
+          time: 10,
+          data: { id: "u1", source: { kind: "user" }, content: [{ type: "text", text: "hi" }] },
+        },
+      })
+      emit({
+        type: "message.committed",
+        sessionId: "ses_dsh",
+        event: {
+          type: "assistant/message",
+          seq: 2,
+          time: 30,
+          data: {
+            message: { id: "a1", source: { kind: "model" }, content: [{ type: "text", text: "hello world" }] },
+            stream: [
+              { type: "text-chunks", index: 0, texts: ["hello ", "world"] },
+            ],
+          },
+        },
+      })
+    })
+
+    const deltas = seen
+      .filter((event) => event.type === "message.part.delta")
+      .map((event) => String(event.properties.delta))
+    expect(deltas.join("")).toBe("hello world")
+    // Exactly the durable chunks, in order — no duplicate delta, no ghost row.
+    expect(deltas).toEqual(["hello ", "world"])
+    expect(seen.some((event) => event.type === "message.removed")).toBe(false)
+    // The authoritative snapshot closes the sequence with the full text.
+    const parts = seen.filter((event) => event.type === "message.part.updated")
+    expect((parts.at(-1)!.properties.part as { text?: string }).text).toBe("hello world")
+  })
+
+  test("live chunks are not replayed a second time at commit", async () => {
+    await using tmp = await tmpdir()
+    RuntimeSessionMap.upsert({ dshSessionID: "ses_dsh", octoSessionID: "ses_octo", directory: tmp.path, migrated: false })
+
+    const seen = await observe(tmp.path, (emit) => {
+      emit({ type: "turn.started", sessionId: "ses_dsh" })
+      emit({
+        type: "part.delta",
+        sessionId: "ses_dsh",
+        attemptId: "att-1",
+        chunk: { type: "text-delta", index: 0, text: "live " },
+      })
+      emit({
+        type: "message.committed",
+        sessionId: "ses_dsh",
+        event: {
+          type: "assistant/message",
+          seq: 2,
+          time: 30,
+          data: {
+            message: { id: "a1", source: { kind: "model" }, content: [{ type: "text", text: "live text" }] },
+            stream: [{ type: "text-chunks", index: 0, texts: ["live ", "text"] }],
+          },
+        },
+      })
+    })
+
+    const deltas = seen.filter((event) => event.type === "message.part.delta")
+    // Only the one live chunk; the durable records are not replayed on top.
+    expect(deltas).toHaveLength(1)
+  })
+})
+
 describe("runtime event bridge streaming rows", () => {
   beforeEach(async () => {
     await resetDatabase()
