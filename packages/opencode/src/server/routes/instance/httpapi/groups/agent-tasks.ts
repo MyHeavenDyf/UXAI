@@ -48,6 +48,8 @@ export const AgentTasksApi = HttpApi.make("agent-tasks").add(
       HttpApiEndpoint.get("list", AgentTaskPaths.list, {
         query: Schema.Struct({
           sessionID: Schema.optional(Schema.String),
+          /** Session family (the session plus delegated children), comma separated (M5 / B11). */
+          sessionIDs: Schema.optional(Schema.String),
           acceptance: Schema.optional(Acceptance),
           limit: Schema.optional(Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(200))),
           before: Schema.optional(Schema.NumberFromString),

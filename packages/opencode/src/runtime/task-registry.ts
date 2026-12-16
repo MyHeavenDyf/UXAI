@@ -5,6 +5,13 @@ import { RuntimeTaskTable } from "./task-registry.sql"
 
 /** Newest creation time handed out by this process; keeps `created_at` strictly increasing. */
 let lastCreatedAt = 0
+/**
+ * Newest update stamp handed out by this process. `TaskPlan.status` derives the
+ * client-facing `revision` from `updated_at`; two writes in the same millisecond
+ * used to produce the same revision, so a client could not tell an older
+ * snapshot from a newer one (M5 / B11).
+ */
+let lastUpdatedAt = 0
 
 export type TaskStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled"
 
@@ -77,7 +84,9 @@ export const TaskRegistry = {
     id: string,
     patch: { status?: TaskStatus; result?: Record<string, unknown>; error?: string; title?: string; payload?: Record<string, unknown> },
   ) {
-    const now = Date.now()
+    // Strictly increasing within this process, so a plan's revision never ties.
+    const now = Math.max(Date.now(), lastUpdatedAt + 1)
+    lastUpdatedAt = now
     const current = TaskRegistry.get(id)
     if (!current) return undefined
     const terminal = patch.status === "succeeded" || patch.status === "failed" || patch.status === "cancelled"

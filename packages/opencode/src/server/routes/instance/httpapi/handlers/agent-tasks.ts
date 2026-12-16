@@ -52,6 +52,14 @@ export const agentTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent-ta
           const page = yield* mutate(() =>
             TaskPlan.list({
               sessionID: ctx.query.sessionID,
+              ...(ctx.query.sessionIDs === undefined
+                ? {}
+                : {
+                    sessionIDs: ctx.query.sessionIDs
+                      .split(",")
+                      .map((id) => id.trim())
+                      .filter((id) => id.length > 0),
+                  }),
               acceptance: ctx.query.acceptance,
               limit: ctx.query.limit,
               before: ctx.query.before,

@@ -122,6 +122,22 @@ export type PlanStep = {
   ownerPid?: number
   /** False when that process is gone: the row says "running" but nobody executes it. */
   ownerAlive?: boolean
+  /** Product session that actually executes the step (may differ from the plan owner). */
+  workerSessionID?: string
+  /** Agent the executor runs as. */
+  workerAgent?: string
+  /** DSH runtime instance executing the attempt. */
+  runtimeInstanceID?: string
+  /** Last progress report of the executor (claim or checkpoint). */
+  heartbeatAt?: number
+  /** When the attempt's lease expires. */
+  leaseExpiresAt?: number
+  /** Current attempt's fencing token. */
+  fence?: number
+  /** How long the current attempt has been running. */
+  elapsedMs?: number
+  /** Whether the executing DSH child is still alive. */
+  executorAlive?: boolean
 }
 
 export type PlanAcceptance = "pending" | "accepted" | "rejected" | "partial" | "cancelled"
@@ -152,6 +168,8 @@ export type PlanStatus = {
   revision: number
   /** Whether a restart already asked the owning session to continue this plan. */
   autoContinue?: "pending" | "submitted"
+  /** Recovery generation; a new one opens every time work is requeued (B08). */
+  recoveryEpoch: number
 }
 
 export type ClaimResult =
@@ -270,6 +288,8 @@ function stepPayload(task: RuntimeTask) {
     heartbeatAt?: number
     /** When the attempt's lease runs out; renewed by every checkpoint. */
     leaseExpiresAt?: number
+    /** Product session that actually executes the attempt (M5). */
+    workerSessionID?: string
     /**
      * One-time authorization issued by the product when an interrupted
      * side-effect step is confirmed (B01 / M1). The next successful claim
@@ -338,6 +358,21 @@ function toStep(task: RuntimeTask, statuses: Map<string, TaskStatus>): PlanStep 
     ...(task.status === "running" && payload.ownerPid !== undefined
       ? { ownerPid: payload.ownerPid, ownerAlive: processAlive(payload.ownerPid) }
       : {}),
+    // Real execution state for the product UI (M5): who actually runs the
+    // step, since when, and whether its executor is still alive. Never the
+    // model's own progress estimate.
+    ...(payload.workerSessionID === undefined ? {} : { workerSessionID: payload.workerSessionID }),
+    ...(payload.owner === undefined ? {} : { workerAgent: payload.owner }),
+    ...(payload.runtimeInstanceID === undefined ? {} : { runtimeInstanceID: payload.runtimeInstanceID }),
+    ...(payload.heartbeatAt === undefined ? {} : { heartbeatAt: payload.heartbeatAt }),
+    ...(payload.leaseExpiresAt === undefined ? {} : { leaseExpiresAt: payload.leaseExpiresAt }),
+    ...(payload.fence === undefined ? {} : { fence: payload.fence }),
+    ...(task.status === "running" && payload.claimedAt !== undefined
+      ? { elapsedMs: Math.max(0, Date.now() - payload.claimedAt) }
+      : {}),
+    ...(payload.executorPid === undefined
+      ? {}
+      : { executorAlive: processAlive(payload.executorPid) }),
   }
 }
 
@@ -436,18 +471,35 @@ export const TaskPlan = {
    * workspace and derived acceptance, newest first. `cursor` is the created-at
    * of the last returned plan (pass it back as `before`).
    */
-  list(input: { sessionID?: string; directory?: string; acceptance?: PlanAcceptance; limit?: number; before?: number } = {}) {
+  /**
+   * Product list for the Agent Task Center.
+   *
+   * `sessionIDs` is the session family (the session plus its delegated
+   * children): the client asks for exactly those owners instead of scanning the
+   * newest N plans of the workspace and guessing which belong to it (M5 / B11).
+   */
+  list(
+    input: {
+      sessionID?: string
+      sessionIDs?: string[]
+      directory?: string
+      acceptance?: PlanAcceptance
+      limit?: number
+      before?: number
+    } = {},
+  ) {
     const limit = Math.min(Math.max(input.limit ?? 50, 1), 200)
-    // The caller passes a product session id; plans created by the model tools
+    // The caller passes product session ids; plans created by the model tools
     // before B06 stored the raw DSH id, so both forms resolve to the same owner.
+    const wanted = new Set([...(input.sessionID === undefined ? [] : [input.sessionID]), ...(input.sessionIDs ?? [])])
     const rows = TaskRegistry.list()
       .filter((task) => task.kind === PLAN_KIND)
       .filter((task) => {
-        if (input.sessionID === undefined) return true
+        if (wanted.size === 0) return true
         if (task.sessionID === undefined) return false
-        if (task.sessionID === input.sessionID) return true
+        if (wanted.has(task.sessionID)) return true
         const mapping = RuntimeSessionMap.resolve(task.sessionID)
-        return mapping !== undefined && (mapping.octoSessionID === input.sessionID || mapping.dshSessionID === input.sessionID)
+        return mapping !== undefined && (wanted.has(mapping.octoSessionID) || wanted.has(mapping.dshSessionID))
       })
       .filter((task) => input.before === undefined || task.createdAt < input.before)
       .filter((task) => {
@@ -506,9 +558,8 @@ export const TaskPlan = {
       counts,
       acceptance,
       revision: tasks.reduce((newest, task) => Math.max(newest, task.updatedAt), plan.updatedAt),
-      ...(planPayload(plan).autoContinueState === undefined
-        ? {}
-        : { autoContinue: planPayload(plan).autoContinueState }),
+      ...(payload.autoContinueState === undefined ? {} : { autoContinue: payload.autoContinueState }),
+      recoveryEpoch: typeof payload.recoveryEpoch === "number" ? payload.recoveryEpoch : 0,
     }
   },
 
@@ -598,6 +649,7 @@ export const TaskPlan = {
         leaseExpiresAt: Date.now() + CLAIM_LEASE_MS,
         ...(executor.instanceID === undefined ? {} : { runtimeInstanceID: executor.instanceID }),
         ...(executor.pid === undefined ? {} : { executorPid: executor.pid }),
+        ...(options.workerSessionID === undefined ? {} : { workerSessionID: options.workerSessionID }),
         // Which host process is running this attempt: diagnostic only — the
         // host stays alive when the DSH child that executes the step is killed.
         ownerPid: process.pid,

@@ -84,6 +84,10 @@ export const AgentTaskRoutes = () => {
         "query",
         z.object({
           sessionID: z.string().optional(),
+          // Session family (the session plus its delegated children), comma
+          // separated: the client asks for exactly these owners instead of
+          // scanning the newest plans of the workspace (M5 / B11).
+          sessionIDs: z.string().optional(),
           acceptance: AcceptanceSchema.optional(),
           // Shapes mirror the Effect contract (`limit`: number, `before`: string)
           // so both OpenAPI specs stay identical.
@@ -95,7 +99,19 @@ export const AgentTaskRoutes = () => {
         const query = c.req.valid("query")
         const before = query.before === undefined ? undefined : Number(query.before)
         if (before !== undefined && Number.isNaN(before)) throw new HTTPException(400, { message: "invalid before cursor" })
-        const page = mutate(() => TaskPlan.list({ ...query, before, directory: Instance.directory }))
+        const sessionIDs = query.sessionIDs
+          ?.split(",")
+          .map((id) => id.trim())
+          .filter((id) => id.length > 0)
+        const page = mutate(() =>
+          TaskPlan.list({
+            ...query,
+            sessionIDs: undefined,
+            before,
+            ...(sessionIDs === undefined ? {} : { sessionIDs }),
+            directory: Instance.directory,
+          }),
+        )
         return c.json(page)
       },
     )
