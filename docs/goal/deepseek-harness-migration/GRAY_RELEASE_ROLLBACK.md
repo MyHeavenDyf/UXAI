@@ -70,10 +70,34 @@ export OPENCODE_RUNTIME=in-tree   # 或在桌面端启动环境里设置
 - 计划（plan）在 DSH 侧持有 claim 与 fence；回滚后这些计划不再被扫描继续，属于"冻结"状态，
   切回 DSH 后由扫描按 `Dispatch`/`waitingPlans` 恢复。
 
-## 6. 演练清单（首次灰度前必须完成）
+## 6. 演练清单
 
-- [ ] 预发环境按 §4 做一次完整回滚，再切回 DSH，确认会话与历史可见性符合 §4/§5。
-- [ ] 观察回滚期间是否有残留 DSH/MCP 子进程（`pgrep -f dsh/lib/bin.js`）。
+**已在本机完成一次真实演练**（`script/rehearse-rollback.ts`，三个独立进程共享同一数据根，
+因为运行开关是进程级的）：
+
+| 阶段 | 模式 | 结果 |
+|---|---|---|
+| create | DSH | 建会话 + 2 轮对话，映射 1 条 |
+| in-tree | 回滚 | 会话**不在列表中**；映射 1 条、投影 1 条**均未被清理** |
+| verify | 切回 DSH | 会话**重新出现**，标题保持显式标题 `rollback rehearsal`，历史 4 条（2 问 2 答）完整 |
+
+即 §4/§5 的行为经实测成立：回滚不丢数据、不清理映射，切回即恢复。
+
+复现：
+
+```bash
+cd packages/opencode
+ROOT=$(mktemp -d)
+for phase in create in-tree verify; do
+  OCTO_DSH_BIN=<dsh>/lib/bin.js OCTO_NODE_BIN=<node 24> \
+    bunx --bun bun@1.3.13 run script/rehearse-rollback.ts --phase $phase --root "$ROOT"
+done
+```
+
+仍未完成：
+
+- [ ] **预发环境**（含打包后的桌面端）按 §4 再演练一次，并观察回滚期间是否有残留
+      DSH/MCP 子进程（`pgrep -f dsh/lib/bin.js`）。
 - [ ] 确认监控面板具备 §3 的全部指标与告警。
 - [ ] 确认值班同学知道：性能代价（每 turn ~200ms、新目录冷启动 ~1.8s、50k 恢复 RSS 超旧基线
       约 21%）属于已知取舍，不是回归。
