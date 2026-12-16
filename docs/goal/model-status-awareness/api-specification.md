@@ -1,0 +1,101 @@
+# 接口说明（api-specification）
+
+所有接口挂在现有 instance 路由下，**不新增独立 HTTP Server，不新增 IPC**。Hono（默认后端）与 Effect HttpApi（SDK/OpenAPI 来源）双实现，行为对齐。
+
+## 1. `GET /model-status`
+
+返回当前实例所有已配置模型的状态快照。
+
+```json
+{
+  "sequence": 74,
+  "updatedAt": 1797396120549,
+  "models": [
+    {
+      "modelKey": "mock::m1",
+      "providerId": "mock",
+      "providerInstanceId": "mock",
+      "modelId": "m1",
+      "availability": "available",
+      "activeRequests": 0,
+      "queuedRequests": 0,
+      "checkedAt": 1797396118529,
+      "updatedAt": 1797396120549,
+      "latencyMs": 1,
+      "reasonCode": "IDLE",
+      "reason": "Service healthy, no local request running",
+      "retryAfter": null,
+      "source": "provider_api",
+      "healthConfidence": "high",
+      "sequence": 39
+    }
+  ]
+}
+```
+
+- 一次返回全部模型，不按模型拆分请求。
+- 未检测的模型返回 `unknown`。
+- 不含任何密钥；`reason` 已脱敏。
+- `retryAfter` 为**绝对 epoch 毫秒**（探测退避窗口结束时间）。
+- 可选字段在 Hono 后端被省略，在 HttpApi 后端被编码为 `null`（见 known-issues）。
+
+## 2. `GET /model-status/:modelKey`
+
+- `modelKey` 必须 `encodeURIComponent`（例如 `mock%3A%3Am1`）。
+- 未注册的模型返回 `404 {"error": "Unknown model: ..."}`。
+
+## 3. `POST /model-status/refresh`
+
+请求体：
+
+```json
+{ "modelKeys": ["mock::m1"], "providerInstanceIds": ["mock"], "all": false }
+```
+
+- 三者都为空 → `400`。
+- 响应：`{ "tasks": [{ "providerInstanceId": "mock", "taskId": "req_...", "reused": false }] }`
+- 同一 Provider 正在检测时复用任务（`reused: true`），不会重复发起。
+- 手动刷新受最小间隔（默认 5s）与 `retryAfter` 窗口约束；被抑制时返回空任务列表。
+
+## 4. 事件（SSE `/global/event`）
+
+用 `Bus.publish` 发布，自动进入 instance + global 回放缓冲并转发到 `/global/event`。
+
+| 事件 | payload |
+|---|---|
+| `model.status.updated` | `{ modelKey, status, sequence }` |
+| `model.status.snapshot` | `{ models, sequence, reason: "init" \| "config-changed" \| "check-batch-completed" \| "reconnect" }` |
+| `model.status.check.started` | `{ providerInstanceId, taskId, manual }` |
+| `model.status.check.completed` | `{ providerInstanceId, taskId, result: "success" \| "failed" \| "reused" \| "cancelled" }` |
+
+### sequence 语义
+
+- 每个实例（directory）内**全局单调递增**，每产生一个状态相关事件自增 1。
+- 前端规则：先应用快照，再只应用 `sequence` **严格大于**已应用最大值的增量；更小或相等的增量直接丢弃（乱序/回放保护）。
+- 重连（`server.connected`）时重新拉取快照。
+
+### 何时推送
+
+仅在签名变化时推送，签名 = `availability | reasonCode | activeRequests | queuedRequests | retryAfter | healthConfidence`。`checkedAt` / `updatedAt` / `latencyMs` 的变化不触发事件。
+
+## 5. SDK
+
+`packages/sdk/js` 已重新生成（`./packages/sdk/js/script/build.ts`）：
+
+```ts
+const snapshot = await client.modelStatus.list({ directory })
+const one = await client.modelStatus.get({ modelKey: encodeURIComponent("mock::m1"), directory })
+await client.modelStatus.refresh({ directory, modelStatusRefresh: { all: true } })
+```
+
+类型：`ModelStatus`、`ModelStatusSnapshot`、`ModelStatusRefresh`、`ModelStatusRefreshResult`，事件类型 `EventModelStatusUpdated` / `EventModelStatusSnapshot` / `EventModelStatusCheckStarted` / `EventModelStatusCheckCompleted`。
+
+## 6. 前端用法
+
+```ts
+const status = useModelStatus()
+status.get(providerID, modelID) // ModelStatusValue | undefined
+status.checking(providerID)     // boolean
+status.connected               // SSE/快照是否可用
+await status.refresh({ providerID }) // Provider 级刷新；不带参数为全局刷新
+```

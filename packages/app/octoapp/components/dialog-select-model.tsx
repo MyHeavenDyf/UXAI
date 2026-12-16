@@ -71,7 +71,7 @@ const ModelList: Component<{
     props.onSelect()
   }
 
-  return (
+  const list = (
     <List
       class={`flex-1 min-h-0 [&_[data-slot=list-scroll]]:flex-1 [&_[data-slot=list-scroll]]:min-h-0 ${props.class ?? ""}`}
       search={
@@ -150,6 +150,19 @@ const ModelList: Component<{
       )}
     </List>
   )
+
+  // 子菜单没有搜索框(action 区),单独给一个刷新入口。
+  if (props.search === false)
+    return (
+      <div class="flex flex-col min-h-0 flex-1">
+        <div data-slot="model-status-toolbar" class="flex items-center justify-end gap-1 px-2 pt-1">
+          <ModelStatusRefreshButton />
+        </div>
+        {list}
+      </div>
+    )
+
+  return list
 }
 
 type ModelSelectorTriggerProps = Omit<ComponentProps<typeof Kobalte.Trigger>, "as" | "ref">
