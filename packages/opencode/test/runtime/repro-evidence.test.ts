@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { Bus } from "@/bus"
 import { AppRuntime } from "@/effect/app-runtime"
@@ -401,4 +401,18 @@ describe("B13 live/history projection consistency", () => {
       .map((event) => (event.properties.info as { id: string }).id)
     expect(ids).toEqual(["msg_m1", "msg_m2", "msg_m3", "msg_m4", "msg_m5", "msg_m6"])
   })
+})
+
+// ---------------------------------------------------------------------------
+// Test isolation: these suites repoint the process environment (XDG dirs,
+// OPENCODE_DB, runtime flags). Bun runs every file in one process, so the
+// original environment is restored afterwards — otherwise later files in a
+// full-suite run inherit a temp data directory and fail.
+// ---------------------------------------------------------------------------
+const ORIGINAL_ENV = { ...process.env }
+afterAll(() => {
+  for (const key of Object.keys(process.env)) {
+    if (!(key in ORIGINAL_ENV)) delete process.env[key]
+  }
+  Object.assign(process.env, ORIGINAL_ENV)
 })

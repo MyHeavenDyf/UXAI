@@ -147,7 +147,14 @@ afterAll(async () => {
   const { stopRuntime } = await import("../../src/runtime/service")
   await stopRuntime().catch(() => {})
   process.chdir(previousCwd)
-  process.env = previousEnv
+  // Restore in place: replacing the `process.env` object detaches it from the
+  // real environment, so later files in the same bun process would set
+  // variables that child processes never see (this broke the HttpApi suites in
+  // a full-suite run).
+  for (const key of Object.keys(process.env)) {
+    if (!(key in previousEnv)) delete process.env[key]
+  }
+  Object.assign(process.env, previousEnv)
   if (stub) await new Promise<void>((resolve) => stub!.close(() => resolve()))
 })
 

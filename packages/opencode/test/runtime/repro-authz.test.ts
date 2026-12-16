@@ -491,3 +491,17 @@ describeB17("B17 one bearer token for every bridge, handed to the model side", (
     240_000,
   )
 })
+
+// ---------------------------------------------------------------------------
+// Test isolation: these suites repoint the process environment (XDG dirs,
+// OPENCODE_DB, runtime flags). Bun runs every file in one process, so the
+// original environment is restored afterwards — otherwise later files in a
+// full-suite run inherit a temp data directory and fail.
+// ---------------------------------------------------------------------------
+const ORIGINAL_ENV = { ...process.env }
+afterAll(() => {
+  for (const key of Object.keys(process.env)) {
+    if (!(key in ORIGINAL_ENV)) delete process.env[key]
+  }
+  Object.assign(process.env, ORIGINAL_ENV)
+})
