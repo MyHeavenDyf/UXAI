@@ -295,7 +295,10 @@
 | M3-4 | mutation 的 fence 与作用域 | B09 | **已完成** | 见 M2-4 |
 | M3-5 | idle 记账按标记释放 | B10 | **已完成** | `markRuntimeIdle` 只在有标记时递减；`repro-recovery` B10 一例翻转 |
 | M3-6 | 监督器触发：启动 / 周期（60s）/ runtime 退出 | M3 | **已完成** | `service.ts`：启动恢复、60s 扫描、DSH 退出即恢复并续跑 |
-| M3-7 | 持久化 dispatch 记录、退避、可取消；会话 idle 与网络/额度恢复触发 | M3 | **待做** | — |
+| M3-7 | 持久化 dispatch 记录、退避、可取消 | M3 | **已完成** | `runtime_dispatch` 表 + `Dispatch`；暂停/取消取消待发调度；扫描重试到期 dispatch |
+| M3-7b | 会话 idle 触发续跑 | M3 | **已完成** | `onSessionIdle` 检查停滞计划并提交续跑（同代次只一次） |
+| M3-7c | 网络/额度恢复触发 | M3 | **部分** | 提交失败按 30s→10m 退避由扫描重试；额度/网络错误的专门分类尚未做 |
+| M3-8 | 步骤 interrupted/recovering 状态；连续三次崩溃恢复验证 | M3 | **部分** | 连续三次崩溃恢复测试已通过（`m3-recovery.integration.test.ts`）；步骤级 interrupted/recovering 状态仍待做 |
 | M3-8 | 状态机完整化（步骤 interrupted/recovering、awaiting_confirmation）与连续三次崩溃恢复验证 | M3 | **待做** | — |
 
 **M3 已落地行为**
