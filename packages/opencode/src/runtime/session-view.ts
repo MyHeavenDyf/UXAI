@@ -1322,11 +1322,13 @@ export async function deleteRuntimeSession(octoSessionID: string) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory).catch(() => undefined)
-  await runtime?.cancel(mapping.dshSessionID).catch(() => {})
-  // Only the runtime that owns this session is stopped (no live agent may hold
-  // the log); other runtimes of the workspace keep serving their sessions
-  // (ninth review P1-21).
-  if (runtime) await stopRuntimeEntry(mapping.directory, runtime).catch(() => {})
+  // B07: a session is deleted, never the process that serves it. Other sessions
+  // of the same workspace/provider/model share that DSH child, so stopping it
+  // here killed their turns mid-flight. The session's own turn is cancelled and
+  // confirmed first; its log directory is per session, so removing it cannot
+  // touch another session's history.
+  await abortAndConfirmSession(octoSessionID).catch(() => false)
+  void runtime
 
   const home = Flag.OPENCODE_RUNTIME_DSH_HOME
   if (home) {

@@ -1,5 +1,6 @@
 import { desc, eq } from "drizzle-orm"
 import { Database } from "@/storage/db"
+import { ControlPlaneError } from "./control"
 import type { ControlPlane } from "./control"
 import { RuntimeSessionProjectionTable } from "./read-model.sql"
 
@@ -188,7 +189,34 @@ async function runRefresh(
   let cursor = previous?.lastSeq ?? 0
   let projected = projectEvents([], previous)
   for (let page = 0; page < PROJECTION_MAX_PAGES; page++) {
-    const chunk = await control.events(input.dshSessionID, cursor, PROJECTION_PAGE)
+    let chunk: { events: unknown[] }
+    try {
+      chunk = await control.events(input.dshSessionID, cursor, PROJECTION_PAGE)
+    } catch (error) {
+      // B07: deleting a session no longer stops the runtime that served it, so
+      // a refresh may still be in flight for a session DSH has already dropped.
+      // A gone session is not an error — the caller sees the stored projection.
+      if (error instanceof ControlPlaneError && (error.code === "session/not-found" || error.status === 404)) {
+        const stored = getProjection(input.dshSessionID)
+        if (stored) return stored
+        const now = Date.now()
+        return {
+          dshSessionID: input.dshSessionID,
+          octoSessionID: input.octoSessionID,
+          directory: input.directory,
+          ...(input.agent === undefined ? {} : { agent: input.agent }),
+          createdAt: input.createdAt ?? now,
+          updatedAt: now,
+          lastSeq: cursor,
+          messageCount: 0,
+          toolCallCount: 0,
+          running: false,
+          migrated: input.migrated,
+          refreshedAt: now,
+        } satisfies SessionProjection
+      }
+      throw error
+    }
     const events = chunk.events
     if (events.length === 0) break
     projected = projectEvents(events, projected)

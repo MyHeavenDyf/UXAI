@@ -808,7 +808,9 @@ export async function runtimeForPrompt(
   route?: { provider: string; model: string },
 ): Promise<AgentRuntime> {
   const owner = ownerEntry(dshSessionID)
-  if (owner && owner.active > 0) {
+  // Only *this* session's in-flight turn pins it to its runtime: another
+  // session being busy must not silently swallow a model change (B07).
+  if (owner && (owner.turns.get(dshSessionID)?.count ?? 0) > 0) {
     owner.lastUsed = Date.now()
     return owner.runtime
   }
@@ -820,10 +822,24 @@ export async function runtimeForPrompt(
     return getRuntime(directory)
   }
   const next = await startRuntime(path.resolve(directory), route)
-  if (owner && owner.runtime !== next.runtime) await stopRuntimeEntry(directory, owner.runtime)
+  if (owner && owner.runtime !== next.runtime) {
+    // B07: migrating one session must not take the process away from the other
+    // sessions it still serves. The old runtime is stopped only when nothing
+    // else is bound to it and it has no turn in flight.
+    const stillUsed =
+      owner.active > 0 ||
+      [...sessionOwners.entries()].some(([session, key]) => session !== dshSessionID && key === runtimeKeyOf(owner))
+    if (!stillUsed) await stopRuntimeEntry(directory, owner.runtime)
+  }
   bindRuntimeSession(dshSessionID, next.runtime)
   next.lastUsed = Date.now()
   return next.runtime
+}
+
+/** Registry key of an entry (its runtimes map key). */
+function runtimeKeyOf(entry: RuntimeEntry) {
+  for (const [key, candidate] of runtimes) if (candidate === entry) return key
+  return undefined
 }
 
 /** Runtime that owns a session for cancel/rename/fork/command (owner, else any). */

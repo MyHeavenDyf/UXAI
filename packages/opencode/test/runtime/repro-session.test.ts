@@ -309,7 +309,7 @@ describeDsh("B07 deleting one session must not take the shared runtime down", ()
   })
 
   // B07 复现：缺陷修复后把 test.failing 改为 test
-  test.failing("deleting session C leaves the process that serves sessions A and B running", async () => {
+  test("deleting session C leaves the process that serves sessions A and B running", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
     const { createRuntimeSession, promptRuntimeSession, deleteRuntimeSession } = await import(
       "../../src/runtime/session-view"
@@ -332,7 +332,7 @@ describeDsh("B07 deleting one session must not take the shared runtime down", ()
   }, 240_000)
 
   // B07 复现：缺陷修复后把 test.failing 改为 test
-  test.failing("deleting session C does not interrupt session A's in-flight turn", async () => {
+  test("deleting session C does not interrupt session A's in-flight turn", async () => {
     const { createRuntimeSession, promptRuntimeSession, deleteRuntimeSession } = await import(
       "../../src/runtime/session-view"
     )
