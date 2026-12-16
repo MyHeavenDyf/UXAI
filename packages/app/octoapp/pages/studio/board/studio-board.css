@@ -548,6 +548,17 @@
 .studio-board-card-task-actions button:only-child {
   color: #191919;
 }
+.studio-board-card-task-actions.generating {
+  align-items: baseline;
+  gap: 0;
+  background: rgb(255 255 255 / 80%);
+  font-family: "HarmonyOS Sans SC", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+}
+.studio-board-card-task-separator {
+  color: #777;
+  white-space: pre;
+  transform: translateY(-1px);
+}
 .studio-board-card-media > img,
 .studio-board-card-media > video {
   display: block;
@@ -1260,8 +1271,11 @@
 .studio-board-results {
   position: absolute;
   width: min(640px, calc(100% - 32px));
+  max-height: calc(100% - 32px);
+  display: flex;
+  flex-direction: column;
   padding: 16px;
-  overflow: auto;
+  overflow: hidden;
   background: #fff;
   border-radius: 12px;
   box-shadow: 0 2px 12px rgba(20, 30, 60, 0.1);
@@ -1277,6 +1291,7 @@
   gap: 8px;
 }
 .studio-board-results header {
+  flex: none;
   justify-content: flex-start;
   gap: 12px;
   min-height: 24px;
@@ -1841,6 +1856,27 @@
 .studio-board-card-task-actions {
   z-index: 3;
 }
+.studio-board-card-controls {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  left: 8px;
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: flex-start;
+  gap: 8px;
+  pointer-events: none;
+}
+.studio-board-card .studio-board-card-controls .studio-board-card-task-actions,
+.studio-board-card .studio-board-card-controls footer {
+  position: static;
+  pointer-events: auto;
+}
+.studio-board-card .studio-board-card-controls footer {
+  flex: none;
+}
 .studio-board-cover-badge {
   position: absolute;
   left: 8px;
@@ -2031,11 +2067,17 @@
   width: 100%;
   height: 100%;
 }
+.studio-board-history-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin-top: 12px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
 .studio-board-history-grid {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 12px;
   align-items: start;
 }
 .studio-board-history-grid figure {
