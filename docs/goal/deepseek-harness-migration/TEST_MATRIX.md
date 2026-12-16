@@ -239,3 +239,30 @@ cd .tmp/baseline-cfc4031/packages/opencode && bunx --bun bun@1.3.13 test --timeo
 | `enabled_providers with empty array allows no providers` | 通过 | provider/models.dev 相关，历史上即不稳定 |
 
 未出现本轮引入的确定性失败。
+
+## 11. M6 性能 A/B（2026-12-17，macOS 26.5 arm64）
+
+脚本：`packages/opencode/script/benchmark-ab.ts`（集成树）。同一台机器、同一 stub provider、
+同一份工作区配置，每模式单独进程，15 次取 p50/p95。
+
+| 原语 | in-tree | DSH |
+|---|---|---|
+| 建会话 | 1 / 2 ms | 8 / 50 ms |
+| 读消息 | 1 / 1 ms | 2 / 3 ms |
+| 列会话 | 0 / 1 ms | 17 / 29 ms |
+| 一轮 prompt | 5287 / 5369 ms（**不可比**，见下） | 75 / 119 ms |
+| runtime 启动 | — | ~2.65 s |
+| 执行进程 RSS | — | DSH 子进程 ~460 MB，宿主 ~1.1 GB |
+
+**结论与口径说明**
+
+- DSH 为本地微操作增加数十毫秒（独立进程 + 进程间通信）；相对 in-tree 的亚毫秒基线明显更高。
+  任务书「p95 本地请求开销不高于 dev 基线 20%」在**服务层口径**下不成立。
+- 服务层口径对 in-tree 偏乐观（in-tree 直接调服务、跳过 HTTP，DSH 则多一次 IPC）。公平的
+  比较应在**产品 HTTP 口径**下进行；该口径目前被下面的冷启动模型解析问题阻塞。
+- in-tree 的 prompt 5.3s 是测量伪影：本脚本的 stub 响应形态使 in-tree 路径重试（模型桥
+  `maxRetries: 0` 不重试）。在查清并消除该伪影前，不得据此宣称 DSH 更快。
+
+**阻塞项**：通过产品 HTTP 路由在冷 runtime 上 prompt DSH 会话时，模型桥
+`/runtime/model/resolve` 报 `ProviderModelNotFoundError`（服务层 `promptRuntimeSession` 正常），
+疑似 `selectRuntimeModel` 在冷启动时的目录校验问题。待修。
