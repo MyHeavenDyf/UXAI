@@ -7,6 +7,8 @@ import type { InstanceContext } from "@/project/instance"
 import type { SessionID } from "@/session/schema"
 import type { Session } from "@/session/session"
 import type { SessionPrompt } from "@/session/prompt"
+import type { Provider } from "@/provider/provider"
+import type { ProviderID, ModelID } from "@/provider/schema"
 import { Database } from "@/storage/db"
 import { and, eq, inArray, lte, sql } from "drizzle-orm"
 import { Cause, Effect, Exit, Schedule as ESchedule, Scope } from "effect"
@@ -32,6 +34,7 @@ export type Services = {
   schedule: Schedule.Interface
   sessions: Session.Interface
   prompts: SessionPrompt.Interface
+  provider: Provider.Interface
 }
 
 export type WorkerState = {
@@ -177,12 +180,18 @@ const runTask = Effect.fn("ScheduleWorker.runTask")(function* (
   let sessionID: SessionID | undefined
   const exit = yield* Effect.exit(
     Effect.gen(function* () {
+      // 未配置模型的任务在创建会话前先解析一次默认模型:交互式发送总会显式带
+      // model,只有这里走 provider.defaultModel() 兜底;而桌面打包环境没有
+      // ~/.config/opencode(用户 config model)也没有 model.json(桌面端从不
+      // 写入该文件),createUserMessage 里的同链路解析失败时会先抛错后落库,
+      // 表现为"会话已建、消息为空"的空白会话。提前到 create 之前解析:失败时
+      // run 直接报错(session_id 留空,历史不可跳转),不再留空会话。
+      const model: { providerID: ProviderID; modelID: ModelID; variant?: string } =
+        row.model ?? (yield* services.provider.defaultModel())
       const session = yield* services.sessions.create({
         title: `Scheduled: ${row.name ?? row.prompt.slice(0, 50)}`,
         agent: row.agent ?? undefined,
-        model: row.model
-          ? { id: row.model.modelID, providerID: row.model.providerID, variant: row.model.variant }
-          : undefined,
+        model: { id: model.modelID, providerID: model.providerID, variant: model.variant },
         // Frozen snapshot: headless deny rules must survive as the tail so they
         // win evaluate()'s findLast.
         permission: row.permission ?? [],
@@ -193,7 +202,7 @@ const runTask = Effect.fn("ScheduleWorker.runTask")(function* (
         .prompt({
           sessionID: session.id,
           parts,
-          ...(row.model ? { model: { providerID: row.model.providerID, modelID: row.model.modelID } } : {}),
+          model: { providerID: model.providerID, modelID: model.modelID },
           ...(row.agent ? { agent: row.agent } : {}),
         })
         .pipe(Effect.timeout(row.timeout_ms))
