@@ -106,6 +106,10 @@ export const layer = Layer.effect(
 
           const subscribe = (dir: string, ignore: string[]) => {
             const pending = w.subscribe(dir, cb, { ignore, backend })
+            // fiber 可能在 await 之前就被中断(实例销毁/目录删除),此时 pending 的
+            // rejection 无人处理会产生 unhandled rejection。提前挂一个空 catch,
+            // 不影响下面 Effect.promise 对同一个 promise 的观察。
+            pending.catch(() => {})
             return Effect.gen(function* () {
               const sub = yield* Effect.promise(() => pending)
               subs.push(sub)

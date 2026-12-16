@@ -1,5 +1,5 @@
 import z from "zod"
-import { BoardDocument, BoardSubmission } from "@opencode-ai/core/studio-board"
+import { BoardDocument, BoardImport, BoardSubmission } from "@opencode-ai/core/studio-board"
 import { authTokenFromCredentials } from "@/utils/server"
 import { directoryHeader } from "@/utils/headers"
 
@@ -11,14 +11,8 @@ export const boardResponse = z.object({
     .array(z.object({ cardID: z.string(), generationID: z.string(), operationID: z.string().uuid() }))
     .default([]),
 })
-// 资产库置入：服务端把原生成任务的副本登记到当前会话并挂到空白草稿卡片上。
-export const boardImportRequest = z.object({
-  revision: z.number().int().nonnegative(),
-  cardID: z.string().min(1),
-  submissionID: z.string().min(1),
-  generationID: z.string().min(1),
-  mediaID: z.string().min(1),
-})
+export const boardImportRequest = BoardImport
+export type BoardImportRequest = z.infer<typeof boardImportRequest>
 export const boardImportResponse = boardResponse.extend({ generationID: z.string() })
 export const boardGenerationRequest = z.object({
   sessionID: z.string().min(1),
@@ -47,6 +41,7 @@ export const boardBackup = z.object({
   suppressed: z.array(z.string()).default([]),
   reboots: z.array(z.object({ cardID: z.string(), operationID: z.string().uuid() })).default([]),
   pending: z.array(pendingRequest),
+  pendingImport: boardImportRequest.optional(),
 })
 export function readBoardBackup(key: string) {
   return Promise.resolve()

@@ -16,6 +16,21 @@ import {
   recoverBoardDraft,
   boardImageUploadError,
 } from "../src/studio-board"
+import { copyBoardCards, boardEdit, undoBoardEdit } from "../src/studio-board-edit"
+
+test("legacy material continuation survives parsing, recovery, copying, archives and undo", () => {
+  const card = newBoardCard("legacy", "image")
+  card.continuation = { prompt: "尚未发送的续创 @参考图2", settings: card.draft.settings,
+    assets: [{ id: "ref", name: "ref.png", url: ".octo/session/uploads/ref.png", role: "reference" }] }
+  const before = BoardDocument.parse({ ...emptyBoard(), cards: [card],
+    archivedCards: [{ token: crypto.randomUUID(), card }] })
+  expect(before.cards[0].continuation).toEqual(card.continuation)
+  expect(before.archivedCards[0].card.continuation).toEqual(card.continuation)
+  expect(recoverBoardDraft(before, { ...before, cards: [{ ...card, continuation: undefined }] }).cards[0].continuation).toEqual(card.continuation)
+  expect(copyBoardCards(before, [card.id], { x: 10, y: 20 }).cards[0].continuation).toEqual(card.continuation)
+  const after = { ...before, cards: [{ ...card, continuation: undefined }] }
+  expect(undoBoardEdit(after, boardEdit(before, after)).cards[0].continuation).toEqual(card.continuation)
+})
 
 test("board image uploads allow ten files and reject excess, unsupported, empty or oversized files", () => {
   const files = Array.from({ length: 10 }, () => ({ type: "image/png", size: 10 * 1024 * 1024 }))

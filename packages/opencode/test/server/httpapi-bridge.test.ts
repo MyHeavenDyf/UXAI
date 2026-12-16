@@ -1,4 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import path from "node:path"
+import { BoardDocument } from "@opencode-ai/core/studio-board"
+import { Database } from "../../src/storage/db"
+import { MessageID, PartID, SessionID } from "../../src/session/schema"
+import { StudioGenerationTable } from "../../src/studio/studio-generation.sql"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { Instance } from "../../src/project/instance"
 import { ControlPaths } from "../../src/server/routes/instance/httpapi/groups/control"
@@ -14,7 +19,7 @@ import { ConfigProvider, Layer } from "effect"
 import { HttpRouter } from "effect/unstable/http"
 import { OpenApi } from "effect/unstable/httpapi"
 import { resetDatabase } from "../fixture/db"
-import { disposeAllInstances, tmpdir } from "../fixture/fixture"
+import { disposeAllInstances, provideTestInstance, tmpdir } from "../fixture/fixture"
 
 void Log.init({ print: false })
 
@@ -206,6 +211,23 @@ function fileUrl(input?: { directory?: string; token?: string }) {
   return url
 }
 
+async function seedImportGeneration(directory: string, sessionID: string) {
+  const generationID = crypto.randomUUID()
+  const asset = { id: "ref", name: "ref.png", url: path.join(directory, ".octo", sessionID, "uploads", "ref.png"), role: "reference" as const }
+  await provideTestInstance({ directory, fn: async () => {
+    await Bun.write(asset.url, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWZkAAAAASUVORK5CYII=", "base64"))
+    Database.use((db) => db.insert(StudioGenerationTable).values({
+      id: generationID, session_id: SessionID.make(sessionID), directory,
+      assistant_message_id: MessageID.ascending(), tool_part_id: PartID.ascending(),
+      provider: "internel", capability: "image.generate", status: "succeeded",
+      request: { input: { prompt: "导入草稿", styleModel: "seedream-5-pro", aspectRatio: "3:4" } },
+      result: { images: [{ id: "image", url: "https://example.test/image.png" }] },
+      next_poll_at: Number.MAX_SAFE_INTEGER, time_created: Date.now(), time_updated: Date.now(),
+    }).run())
+  } })
+  return { generationID, asset }
+}
+
 afterEach(async () => {
   Flag.OPENCODE_EXPERIMENTAL_HTTPAPI = original.OPENCODE_EXPERIMENTAL_HTTPAPI
   Flag.OPENCODE_SERVER_PASSWORD = original.OPENCODE_SERVER_PASSWORD
@@ -244,7 +266,7 @@ describe("HttpApi server", () => {
         method: "POST", headers, body: JSON.stringify({ sessionIDs: [session.id] }),
       })
       expect(covers.status).toBe(200)
-      expect(await covers.json()).toEqual({ [session.id]: { manual: false } })
+      expect(await covers.json()).toEqual({ [session.id]: { manual: false, revision: 1, updatedAt: expect.any(Number) } })
       const oversized = await client.request("http://localhost/studio/boards/covers", {
         method: "POST", headers, body: JSON.stringify({ sessionIDs: Array.from({ length: 51 }, () => session.id) }),
       })
@@ -260,12 +282,32 @@ describe("HttpApi server", () => {
       expect(((await filtered.json()) as { studio_mode: string }[]).every((item) => item.studio_mode === "board")).toBe(
         true,
       )
+      const source = await seedImportGeneration(tmp.path, session.id)
+      const body = { revision: 1, submissionID: crypto.randomUUID(), cardID: "import-card",
+        generationID: source.generationID, mediaID: "image", position: { x: 20, y: 40 }, assets: [source.asset] }
+      const rejected = await client.request(`${url}/imports`, { method: "POST", headers,
+        body: JSON.stringify({ ...body, assets: [{ ...source.asset, url: "outside.png" }] }) })
+      expect(rejected.status).toBe(400)
+      const unchanged = await client.request(url, { headers })
+      expect(BoardDocument.parse((await unchanged.json() as { document: unknown }).document).cards).toEqual([])
+      const imported = await client.request(`${url}/imports`, { method: "POST", headers, body: JSON.stringify(body) })
+      expect(imported.status).toBe(200)
+      const result = await imported.json() as { revision: number; generationID: string; document: unknown }
+      expect(result.revision).toBe(2)
+      const card = BoardDocument.parse(result.document).cards[0]
+      expect(card.position).toEqual(body.position)
+      expect(card.draft).toMatchObject({ prompt: "导入草稿", settings: { aspectRatio: "3:4" }, assets: [source.asset] })
+      expect(card.cover).toEqual({ generationID: result.generationID, mediaID: "image" })
+      expect(card.taskLinks[0].snapshot.references).toHaveLength(1)
+      const replay = await client.request(`${url}/imports`, { method: "POST", headers, body: JSON.stringify(body) })
+      expect(replay.status).toBe(200)
+      expect(await replay.json()).toMatchObject({ revision: 2, generationID: result.generationID })
     }
   })
   test("Studio board OpenAPI paths and parameters match both stacks", async () => {
     const hono = await Server.openapiHono()
     const effect = effectOpenApi()
-    const routes = ["GET /studio/sessions/{sessionID}/board", "PUT /studio/sessions/{sessionID}/board", "POST /studio/boards/covers"]
+    const routes = ["GET /studio/sessions/{sessionID}/board", "PUT /studio/sessions/{sessionID}/board", "POST /studio/boards/covers", "POST /studio/sessions/{sessionID}/board/imports"]
     for (const route of routes) {
       expect(openApiRouteKeys(hono)).toContain(route)
       expect(openApiRouteKeys(effect)).toContain(route)
@@ -334,6 +376,29 @@ describe("HttpApi server", () => {
       })
       expect(blankRename.status).toBe(400)
 
+      // 部分更新:只改时间,星期保留;kind 不变 → 过期窗口不动
+      const updated = await client.request(`http://localhost/schedule/${task.id}`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ time: "10:30" }),
+      })
+      expect(updated.status).toBe(200)
+      const updatedTask = (await updated.json()) as {
+        schedule: { kind: string; days: number[]; time: string }
+        status: string
+        next_run_at: number
+      }
+      expect(updatedTask.schedule).toEqual({ kind: "weekly", days: [1, 3, 5], time: "10:30" })
+      expect(updatedTask.status).toBe("enabled")
+      expect(updatedTask.next_run_at).toBeGreaterThan(Date.now())
+
+      const invalidUpdate = await client.request(`http://localhost/schedule/${task.id}`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ schedule_kind: "interval" }),
+      })
+      expect(invalidUpdate.status).toBe(400)
+
       const missingRun = await client.request("http://localhost/schedule/sch_missing00/run", {
         method: "POST",
         headers,
@@ -360,6 +425,7 @@ describe("HttpApi server", () => {
       "POST /schedule/{id}/run",
       "PATCH /schedule/{id}/status",
       "PATCH /schedule/{id}/name",
+      "PATCH /schedule/{id}",
       "DELETE /schedule/{id}",
     ]
     for (const route of routes) {
@@ -371,7 +437,8 @@ describe("HttpApi server", () => {
   })
 
   // history 条目必须带 task 的 agent(前端据此把执行会话跳到对应 surface,
-  // octo_make → /make,octo_insight → /insight);两边 stack 的字段都要在,
+  // octo_make → /make,octo_insight → /insight);task_id 是执行会话 → 任务的
+  // 映射(会话头闹钟入口、侧栏分类)。两边 stack 的字段都要在,
   // 否则 SDK 拿不到、HttpApi 编码时也会剥掉。
   test("documents schedule history agent field in both SDK specs", async () => {
     const specs = [await Server.openapiHono(), effectOpenApi()]
@@ -383,6 +450,7 @@ describe("HttpApi server", () => {
       const items = (schema as { items?: { properties?: Record<string, unknown> } } | undefined)?.items
       expect(items?.properties?.agent, "schedule history item field agent").toBeDefined()
       expect(items?.properties?.session_id, "schedule history item field session_id").toBeDefined()
+      expect(items?.properties?.task_id, "schedule history item field task_id").toBeDefined()
     }
   })
 

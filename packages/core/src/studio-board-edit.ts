@@ -4,6 +4,7 @@ const editable = (card: BoardCard) => ({
   title: card.title,
   position: card.position,
   draft: card.draft,
+  continuation: card.continuation,
   cover: card.cover,
   preview: card.preview,
 })
@@ -89,8 +90,20 @@ export function copyBoardCards(
     card.uploadedImage = source.uploadedImage
     card.mediaSource = source.mediaSource
     card.initialMedia = source.initialMedia
+    card.continuation = source.continuation && structuredClone(source.continuation)
     if (!card.uploadedImage && !card.mediaSource && !source.operation && !source.regeneration)
       card.draft = structuredClone(source.draft)
+    if (card.draft.mentions)
+      card.draft.mentions = card.draft.mentions.map((mention) => ({
+        ...mention,
+        sourceID: source.draft.references?.some((reference) =>
+          reference.sourceID === mention.sourceID &&
+          reference.generationID === mention.generationID &&
+          reference.mediaID === mention.mediaID,
+        )
+          ? mention.sourceID
+          : mapped.get(mention.sourceID) ?? mention.sourceID,
+      }))
     return card
   })
   return {

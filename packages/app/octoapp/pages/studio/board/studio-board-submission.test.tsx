@@ -5,7 +5,7 @@ import solid from "vite-plugin-solid"
 import { createComponent } from "solid-js"
 import { render } from "solid-js/web"
 import { createStore } from "solid-js/store"
-import { BoardDocument, BoardSnapshot, BOARD_CUTOUT_PROMPT, BOARD_UPSCALE_PROMPT, emptyBoard, newBoardCard, type BoardSubmission } from "@opencode-ai/core/studio-board"
+import { BoardDocument, BoardImport, BoardSnapshot, BOARD_CUTOUT_PROMPT, BOARD_UPSCALE_PROMPT, emptyBoard, newBoardCard, type BoardSubmission } from "@opencode-ai/core/studio-board"
 import { STUDIO_STYLE_MODEL_CONFIG, defaultStudioStyleModel } from "@opencode-ai/core/studio/model-availability"
 import { styleModelLabel } from "../data"
 import { clearStudioPermissionCache, ensureStudioPermission } from "../studio-permission-store"
@@ -13,6 +13,7 @@ import type { BoardGenerationRequest } from "./studio-board-api"
 import type { StudioGenerationResult } from "../types"
 import type { BoardOperation } from "./studio-board-operations"
 import { resolveStudioMediaUrl } from "../studio-media"
+import { composerText } from "../studio-recommendation-input"
 
 const transform = solid({ hot: false }).transform
 if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
@@ -33,6 +34,7 @@ plugin({
 })
 const { default: StudioBoard } = await import("./studio-board")
 const { StudioBoardCardView } = await import("./studio-board-card")
+const { StudioBoardResults } = await import("./studio-board-results")
 const { StudioResultCard } = await import("../studio-result-card")
 const { PlatformProvider } = await import("@/context/platform")
 
@@ -116,6 +118,7 @@ async function setup(
     uploadResponses?: Promise<Response>[]
     historyPages?: { items: { id: string; url: string; generationID?: string; kind?: "image" | "video"; sessionID?: string; mediaIndex?: number; createdAt?: number }[]; nextCursor?: string }[]
     historyFailures?: number
+    importFailure?: "reject" | "lost" | "network"
     unmountOnExit?: boolean
     header?: Pick<Parameters<typeof StudioBoard>[0], "title" | "loadSessions" | "onRenameSession" | "onSelectSession" | "onThumbnail" | "onBoardThumbnail" | "thumbnails">
   } = {},
@@ -127,6 +130,7 @@ async function setup(
   const bindings: string[] = []
   const exits: string[] = []
   const uploads: string[] = []
+  const imports: ReturnType<typeof BoardImport.parse>[] = []
   const loads: string[] = []
   const downloads: string[] = []
   const historyRequests: string[] = []
@@ -296,11 +300,19 @@ async function setup(
         }
         // 资产库置入用到的图片下载：参考图与修图产物都返回一张 PNG。
         if (/^\/(reference-|cut\.png)/.test(path)) return new Response(new Blob(["image"], { type: "image/png" }))
-        // 资产库置入接口：与真实服务端一致，把任务副本挂到已保存的空白草稿卡片上并把画布版本加一。
+        // Atomic import, including idempotent response-loss reconciliation.
         if (path === "/studio/sessions/test-board/board/imports" && init?.method === "POST") {
-          const body = JSON.parse(String(init.body)) as { revision: number; cardID: string; submissionID: string }
+          const body = BoardImport.parse(JSON.parse(String(init.body)))
+          imports.push(body)
+          if (options.importFailure === "reject") return Response.json({ error: "引用媒体不可用" }, { status: 400 })
+          if (options.importFailure === "network") throw new TypeError("网络中断")
+          if (stored.document.cards.some((card) => card.taskLinks.some((link) => link.submissionID === body.submissionID)))
+            return Response.json({ sessionID: "test-board", ...stored, generationID: "imported-copy" })
           if (body.revision !== stored.revision) return Response.json({ error: "画板已被其他窗口更新" }, { status: 409 })
-          const card = stored.document.cards.find((item) => item.id === body.cardID)!
+          const card = newBoardCard(body.cardID, "image", body.position)
+          card.draft = { prompt: "雨夜城市街景", settings: { ...card.draft.settings, styleModel: "seedream-5-pro" }, assets: body.assets }
+          card.cover = { generationID: "imported-copy", mediaID: "img-one" }
+          card.preview = card.cover
           card.currentGenerationID = "imported-copy"
           card.taskLinks.push({
             generationID: "imported-copy",
@@ -308,7 +320,9 @@ async function setup(
             visible: true,
             snapshot: { prompt: "雨夜城市街景", settings: { ...card.draft.settings, styleModel: "seedream-5-pro" }, references: [] },
           })
+          stored.document.cards.push(card)
           stored.revision++
+          if (options.importFailure === "lost") throw new TypeError("响应丢失")
           return Response.json({ sessionID: "test-board", revision: stored.revision, document: stored.document, generationID: "imported-copy" })
         }
         if (path === "/studio/generations/imported-copy")
@@ -417,6 +431,7 @@ async function setup(
     bindings,
     exits,
     uploads,
+    imports,
     loads,
     downloads,
     historyRequests,
@@ -457,7 +472,7 @@ test.each(["image", "video"] as const)("homepage %s generation imports a draft a
     expect(value.uploads).toHaveLength(1)
     expect(value.requests).toHaveLength(1)
     expect(value.requests[0].capability).toBe(`${kind}.generate`)
-    expect(value.requests[0].board.snapshot.prompt).toBe(card.draft.prompt)
+    expect(value.requests[0].board.snapshot.prompt).toBe(kind === "image" ? "使用 @reference\u200B 创作" : card.draft.prompt)
     expect(value.requests[0].board.snapshot.settings).toEqual(card.draft.settings)
     expect(value.requests[0].board.snapshot.references).toMatchObject([{ image: "/test/.octo/test-board/uploads/frame.png", role: card.draft.assets[0].role }])
     expect(value.stored.document.cards).toHaveLength(1)
@@ -523,6 +538,20 @@ test.each([1, 10])("uploading %s images creates persistent independent cards wit
       expect(card.currentGenerationID).toBeUndefined()
     })
     expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(count)
+    value.container.querySelectorAll<HTMLElement>(".studio-board-card").forEach((card) => {
+      expect(card.style.width).toBe("450px")
+      expect(card.style.height).toBe("300px")
+    })
+    value.stored.document.cards.forEach((card, index) => {
+      value.stored.document.cards.slice(index + 1).forEach((other) => {
+        expect(
+          card.position.x + 450 <= other.position.x ||
+          other.position.x + 450 <= card.position.x ||
+          card.position.y + 300 <= other.position.y ||
+          other.position.y + 300 <= card.position.y,
+        ).toBe(true)
+      })
+    })
     expect(!!value.container.querySelector(".studio-board-composer")).toBe(false)
     expect(button(value.container, "再次生成").disabled).toBe(true)
     expect(button(value.container, "下载").disabled).toBe(false)
@@ -738,7 +767,9 @@ test.each(["image", "video"] as const)("%s card uses real task status without ch
     setState("card", "currentGenerationID", undefined)
     expect(container.querySelector(".studio-board-card-task")).toBeNull()
     expect(container.querySelector(".studio-board-card-placeholder")).not.toBeNull()
-    expect(container.querySelector(".studio-board-card-empty-icon")).toBeNull()
+    expect(container.querySelector(".studio-board-card-placeholder img")?.getAttribute("src")).toBe(
+      `/studio/board-empty-${kind}.svg`,
+    )
   } finally {
     disposeConversation()
     dispose()
@@ -806,32 +837,139 @@ test.each(["image", "video"] as const)(
       expect(node.querySelector(kind === "image" ? "img" : "video")?.getAttribute("src")).toContain("/wide.")
       decode(1200, 800)
       await Bun.sleep(30)
-      expect(node.querySelector("foreignObject")?.getAttribute("width")).toBe("300")
-      expect(Number(node.querySelector("foreignObject")?.getAttribute("height"))).toBeCloseTo(800 * (300 / 1200))
-      expect(node.querySelector(".x6-port-input")?.getAttribute("transform")).toBe("matrix(1,0,0,1,-21,100)")
+      expect(node.querySelector("foreignObject")?.getAttribute("width")).toBe("450")
+      expect(node.querySelector("foreignObject")?.getAttribute("height")).toBe("300")
+      expect(node.querySelector(".x6-port-input")?.getAttribute("transform")).toBe("matrix(1,0,0,1,-21,150)")
       const cover = (index: number) => {
         node.querySelector<HTMLButtonElement>("footer button")!.click()
         const figure = value.container.querySelectorAll<HTMLElement>(".studio-board-results figure")[index]
-        button(figure, kind === "image" ? "选择当前图片" : "设为当前视频").click()
+        if (kind === "video") {
+          figure.querySelector("video")!.click()
+          expect(value.container.querySelector(".studio-board-results")).toBeNull()
+          return
+        }
+        button(figure, "选择当前图片").click()
         button(value.container.querySelector<HTMLElement>(".studio-board-results")!, "关闭历史记录").click()
       }
       cover(1)
       expect(node.querySelector(kind === "image" ? "img" : "video")?.getAttribute("src")).toContain("/tall.")
       decode(800, 1200)
       await Bun.sleep(30)
-      expect(node.querySelector("foreignObject")?.getAttribute("width")).toBe(String(800 * (220 / 1200)))
-      expect(Number(node.querySelector("foreignObject")?.getAttribute("height"))).toBeCloseTo(220)
+      expect(node.querySelector("foreignObject")?.getAttribute("width")).toBe("300")
+      expect(node.querySelector("foreignObject")?.getAttribute("height")).toBe("450")
       expect(Number.parseFloat(value.container.querySelector<HTMLDivElement>(".studio-board-composer")!.style.top)).toBeGreaterThanOrEqual(76)
       cover(0)
       await Bun.sleep(30)
-      expect(node.querySelector("foreignObject")?.getAttribute("width")).toBe("300")
-      expect(Number(node.querySelector("foreignObject")?.getAttribute("height"))).toBeCloseTo(800 * (300 / 1200))
+      expect(node.querySelector("foreignObject")?.getAttribute("width")).toBe("450")
+      expect(node.querySelector("foreignObject")?.getAttribute("height")).toBe("300")
       expect(value.stored.document.cards[0].draft.settings.aspectRatio).toBe("1:1")
     } finally {
       value.dispose()
     }
   },
 )
+
+test.each(["image", "video"] as const)("%s history results keep card dimensions in normal and fullscreen layouts", (kind) => {
+  const card = newBoardCard("history-size", kind)
+  card.taskLinks = [{
+    generationID: "history-size-task", submissionID: "history-size-submission", visible: true,
+    snapshot: { prompt: "历史尺寸", settings: card.draft.settings, references: [] },
+  }]
+  const container = document.createElement("div")
+  document.body.append(container)
+  const dispose = render(() => createComponent(StudioBoardResults, {
+    card, cards: [card], inspectGenerationID: "", suppressedFailureIDs: [], blocked: false,
+    results: {
+      "history-size-task": {
+        id: "history-size-task", status: "succeeded", capability: kind === "image" ? "image.generate" : "video.generate",
+        provider: "internel", model: "model", prompt: "历史尺寸", aspectRatio: "1:1", createdAt: 1,
+        images: [
+          { id: "wide", width: 1200, height: 800 },
+          { id: "tall", width: 800, height: 1200 },
+          { id: "unknown" },
+        ].map((media) => ({ ...media, kind, url: `https://example.test/${media.id}.${kind === "image" ? "png" : "mp4"}`, thumbnailUrl: "https://example.test/square-thumbnail.png" })),
+      },
+    },
+    mediaURL: (url) => url,
+    onCover: () => {}, onInspect: () => {}, onClose: () => {}, onPreview: () => {}, onAdd: () => {}, onDownload: () => {},
+  }), container)
+  try {
+    const figures = container.querySelectorAll<HTMLElement>(".studio-board-history-grid figure")
+    const sizes = () => Array.from(figures, (figure) => [figure.style.width, figure.style.height])
+    expect(sizes()).toEqual([["450px", "300px"], ["300px", "450px"], ["300px", "300px"]])
+    button(container, "全屏查看").click()
+    expect(container.querySelector(".studio-board-results.fullscreen")).not.toBeNull()
+    expect(sizes()).toEqual([["450px", "300px"], ["300px", "450px"], ["300px", "300px"]])
+    const media = figures[2].querySelector(kind === "image" ? "img" : "video")!
+    expect(media.getAttribute("src")).toContain("/unknown.")
+    Object.defineProperties(media, kind === "image"
+      ? { naturalWidth: { value: 400 }, naturalHeight: { value: 800 } }
+      : { videoWidth: { value: 400 }, videoHeight: { value: 800 } })
+    media.dispatchEvent(new Event(kind === "image" ? "load" : "loadedmetadata"))
+    expect(sizes()[2]).toEqual(["300px", "600px"])
+    button(container, "返回画布").click()
+    expect(sizes()).toEqual([["450px", "300px"], ["300px", "450px"], ["300px", "600px"]])
+  } finally {
+    dispose()
+    container.remove()
+  }
+})
+
+test.each([false, true])("history video controls never select a cover and surface selection respects blocked=%s", (blocked) => {
+  const card = newBoardCard("history-click", "video")
+  card.cover = { generationID: "history-click-task", mediaID: "first" }
+  card.taskLinks = [{
+    generationID: "history-click-task", submissionID: "history-click-submission", visible: true,
+    snapshot: { prompt: "选择视频", settings: card.draft.settings, references: [] },
+  }]
+  const events: string[] = []
+  const container = document.createElement("div")
+  document.body.append(container)
+  const dispose = render(() => createComponent(StudioBoardResults, {
+    card, cards: [card], inspectGenerationID: "", suppressedFailureIDs: [], blocked,
+    results: {
+      "history-click-task": {
+        id: "history-click-task", status: "succeeded", capability: "video.generate", provider: "internel",
+        model: "video", prompt: "选择视频", aspectRatio: "1:1", createdAt: 1,
+        images: ["first", "second"].map((id) => ({ id, kind: "video" as const, url: `https://example.test/${id}.mp4` })),
+      },
+    },
+    mediaURL: (url) => url,
+    onCover: (ref) => events.push(`cover:${ref.mediaID}`),
+    onInspect: () => events.push("inspect"),
+    onClose: () => events.push("close"),
+    onPreview: () => events.push("preview"),
+    onAdd: () => events.push("add"),
+    onDownload: () => events.push("download"),
+  }), container)
+  try {
+    expect(container.querySelector(".studio-board-history-video-select")).toBeNull()
+    const figure = container.querySelectorAll<HTMLElement>("figure")[1]
+    const video = figure.querySelector("video")!
+    const surface = figure.querySelector<HTMLElement>(".studio-video-player")!
+    surface.dispatchEvent(new MouseEvent("mouseenter"))
+    button(surface, "暂停").querySelector("path")!.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+    expect(video.paused).toBe(true)
+    button(surface, "播放").querySelector("path")!.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+    expect(video.paused).toBe(false)
+    video.dispatchEvent(new Event("volumechange"))
+    button(surface, "取消静音").querySelector("path")!.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+    expect(video.muted).toBe(false)
+    expect(events).toEqual([])
+    button(surface, "进入全屏").querySelector("path")!.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+    expect(events).toEqual(["preview"])
+    events.length = 0
+    video.click()
+    expect(events).toEqual(blocked ? [] : ["cover:second", "inspect", "close"])
+    expect(video.paused).toBe(false)
+    events.length = 0
+    figure.querySelector<HTMLElement>(".studio-board-history-video")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+    expect(events).toEqual(blocked ? [] : ["cover:second", "inspect", "close"])
+  } finally {
+    dispose()
+    container.remove()
+  }
+})
 
 test.each(["image", "video"] as const)(
   "%s result preview is full-screen and only choosing a cover changes the card",
@@ -888,6 +1026,13 @@ test.each(["image", "video"] as const)(
       const open = () => button(value.container, "查看结果 2").click()
       open()
       const figures = value.container.querySelectorAll<HTMLElement>(".studio-board-results figure")
+      if (kind === "video") {
+        figures.forEach((figure) => {
+          expect(figure.querySelector("video")!.paused).toBe(true)
+          expect(figure.querySelector(".studio-video-player-center-play")).not.toBeNull()
+          expect(figure.querySelector(".studio-video-player-card-controls")).toBeNull()
+        })
+      }
       button(value.container, "历史记录更多操作").click()
       button(value.container, "查看生成输入").click()
       expect(value.container.querySelector(".studio-board-results details")?.textContent).toContain("这次生成的输入")
@@ -896,7 +1041,23 @@ test.each(["image", "video"] as const)(
       if (previewButton) previewButton.click()
       if (!previewButton) {
         const player = figures[1].querySelector<HTMLVideoElement>("video")!
-        player.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))
+        const surface = figures[1].querySelector<HTMLElement>(".studio-video-player")!
+        expect(player.controls).toBe(false)
+        expect(surface.querySelector(".studio-video-player-center-play")).not.toBeNull()
+        expect(surface.querySelector(".studio-video-player-card-controls")).toBeNull()
+        surface.dispatchEvent(new MouseEvent("mouseenter"))
+        expect(player.paused).toBe(false)
+        expect(player.muted).toBe(true)
+        expect(surface.querySelector(".studio-video-player-card-controls")).not.toBeNull()
+        expect(surface.querySelector("input")).toBeNull()
+        player.currentTime = 2
+        surface.dispatchEvent(new MouseEvent("mouseleave"))
+        expect(player.paused).toBe(true)
+        expect(player.currentTime).toBe(2)
+        expect(surface.querySelector(".studio-video-player-center-play")).not.toBeNull()
+        surface.dispatchEvent(new MouseEvent("mouseenter"))
+        button(surface, "进入全屏").click()
+        expect(player.paused).toBe(true)
       }
       const preview =
         kind === "image"
@@ -924,10 +1085,22 @@ test.each(["image", "video"] as const)(
       })
 
       button(value.container, "返回画布").click()
-      button(figures[1], kind === "image" ? "选择当前图片" : "设为当前视频").click()
+      if (kind === "video") {
+        figures[1].querySelector(".studio-video-player")!.dispatchEvent(new MouseEvent("mouseleave"))
+      }
+      if (kind === "video") {
+        expect(figures[1].querySelector("video")!.paused).toBe(true)
+        expect(figures[1].querySelector(".studio-video-player-center-play")).not.toBeNull()
+        expect(figures[1].querySelector(".studio-video-player-card-controls")).toBeNull()
+        figures[1].querySelector("video")!.click()
+        expect(value.container.querySelector(".studio-board-results")).toBeNull()
+      }
+      if (kind === "image") {
+        button(figures[1], "选择当前图片").click()
+        expect(figures[1].querySelector(".studio-board-history-current")).not.toBeNull()
+        button(value.container, "关闭历史记录").click()
+      }
       expect(cardMedia().getAttribute("src")).toContain("/second.")
-      expect(figures[1].querySelector(".studio-board-history-current")).not.toBeNull()
-      button(value.container, "关闭历史记录").click()
       await Bun.sleep(550)
       expect(value.stored.document.cards[0]).toMatchObject({
         cover: { generationID: "preview-result", mediaID: "second" },
@@ -1133,8 +1306,8 @@ test.each(["other-board", undefined])("switching to %s waits for current card ed
   })
   try {
     value.container.querySelector(".x6-node")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
-    const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-    prompt.value = "切换之前必须保存的内容"
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(prompt, "切换之前必须保存的内容")
     prompt.dispatchEvent(new Event("input", { bubbles: true }))
     button(value.container, "切换画布").click()
     await Bun.sleep(0)
@@ -1182,15 +1355,15 @@ test("a failed save prevents board switching and can be retried without losing e
   })
   try {
     value.container.querySelector(".x6-node")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
-    const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-    prompt.value = "失败时也保留"
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(prompt, "失败时也保留")
     prompt.dispatchEvent(new Event("input", { bubbles: true }))
     button(value.container, "切换画布").click()
     await Bun.sleep(0)
     button(value.container, "其他画布").click()
     await Bun.sleep(30)
     expect(selected).toEqual([])
-    expect(prompt.value).toBe("失败时也保留")
+    expect(promptText(prompt)).toBe("失败时也保留")
     expect(value.container.querySelector<HTMLElement>(".studio-board")?.inert).toBe(false)
     expect(value.container.textContent).toContain("无法离开画布")
     button(value.container, "切换画布").click()
@@ -1362,7 +1535,7 @@ test("image composer shows flat reference thumbnails, upload and live parameter 
       .dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
     const row = value.container.querySelector(".studio-composer-input-row.with-reference")!
-    expect(row.querySelector("textarea")).not.toBeNull()
+    expect(row.querySelector("textarea, .studio-board-prompt")).not.toBeNull()
     expect(row.querySelectorAll(".studio-composer-ref-image")).toHaveLength(2)
     expect(row.querySelectorAll(".studio-composer-ref-item")).toHaveLength(2)
     expect(button(row as HTMLElement, "继续上传参考图").disabled).toBe(false)
@@ -1410,7 +1583,7 @@ test.each(["image", "first-last-frame", "multi-reference"] as const)(
       node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
       node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
       const composer = value.container.querySelector<HTMLElement>(".studio-board-composer")!
-      const prompt = composer.querySelector<HTMLTextAreaElement>("textarea")!
+      const prompt = composer.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
       const dialog = () => composer.querySelector<HTMLElement>('[role="dialog"]')
       const activate = (element: HTMLElement) => {
         element.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))
@@ -1496,7 +1669,7 @@ test.each(["image", "first-last-frame", "multi-reference"] as const)(
       } finally {
         pick.mockRestore()
       }
-      expect(prompt.value).toBe("保留输入内容")
+      expect(promptText(prompt)).toBe("保留输入内容")
       expect(composer.isConnected).toBe(true)
       activate(settings)
       value.container
@@ -1576,15 +1749,15 @@ test("board mention popup matches the shared empty state and lists each uploaded
     row.dispatchEvent(event)
     expect(event.defaultPrevented).toBe(true)
     expect(value.container.querySelector(".studio-at-menu")).toBeNull()
-    const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-    expect(prompt.value).toBe("保留原来的描述 @参考图2 ")
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    expect(promptText(prompt)).toBe("保留原来的描述来源图片 2")
     expect(document.activeElement).toBe(prompt)
-    expect(prompt.selectionStart).toBe(prompt.value.length)
+    expect(window.getSelection()?.anchorNode?.previousSibling).toBe(prompt.querySelector(".studio-composer-at-chip"))
     button(value.container, "引用参考").click()
     value.container
       .querySelectorAll<HTMLElement>(".studio-at-menu-item")[2]
       .dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
-    expect(prompt.value).toBe("保留原来的描述 @参考图2  @参考图3 ")
+    expect(promptText(prompt)).toBe("保留原来的描述来源图片 2portrait.final")
     expect(value.container.querySelector(".studio-at-menu")).toBeNull()
   } finally {
     value.dispose()
@@ -2008,7 +2181,7 @@ test("board tools switch tools from the operation menu and ignore shortcuts whil
     await Bun.sleep(0)
     expect(board.dataset.tool).toBe("select")
     button(value.container, "新建图片卡片").click()
-    const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
     prompt.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true }))
     board.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", ctrlKey: true, bubbles: true }))
     board.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", isComposing: true, bubbles: true }))
@@ -2305,14 +2478,14 @@ test("extracted card views keep one composer across selection, then dispose a re
       node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
       node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
     }
-    const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-    prompt.value = "第二张卡片的草稿"
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(prompt, "第二张卡片的草稿")
     prompt.dispatchEvent(new Event("input", { bubbles: true }))
     first.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }))
-    expect(value.container.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("第二张卡片的草稿")
+    expect(promptText(value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt"))).toBe("第二张卡片的草稿")
     expect(value.container.querySelectorAll(".studio-board-composer")).toHaveLength(1)
     selectCard("图片 01")
-    expect(value.container.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("")
+    expect(promptText(value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt"))).toBe("")
     button(value.container, "图片设置").click()
     expect(value.container.querySelectorAll(".studio-image-settings-menu")).toHaveLength(1)
     button(value.container, "自定义").click()
@@ -2323,7 +2496,7 @@ test("extracted card views keep one composer across selection, then dispose a re
     height.value = "2100"
     height.dispatchEvent(new Event("input", { bubbles: true }))
     selectCard("图片 02")
-    expect(value.container.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("第二张卡片的草稿")
+    expect(promptText(value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt"))).toBe("第二张卡片的草稿")
     selectCard("图片 01")
     button(value.container, "图片设置").click()
     expect(value.container.querySelector<HTMLInputElement>('input[placeholder="宽"]')?.value).toBe("2100")
@@ -2339,7 +2512,7 @@ test("extracted card views keep one composer across selection, then dispose a re
     expect(value.container.querySelector(".studio-image-settings-menu")).toBeNull()
     selectCard("图片 02")
     expect(value.container.querySelectorAll(".studio-board-composer")).toHaveLength(1)
-    expect(value.container.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("第二张卡片的草稿")
+    expect(promptText(value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt"))).toBe("第二张卡片的草稿")
     await Bun.sleep(550)
     expect(value.stored.document.cards).toHaveLength(1)
     expect(value.stored.document.cards[0].draft.prompt).toBe("第二张卡片的草稿")
@@ -2358,11 +2531,11 @@ test("adding cards saves immediately while prompt edits remain debounced", async
     await Bun.sleep(30)
     expect(value.saves).toHaveLength(2)
     expect(value.stored.document.cards).toHaveLength(2)
-    const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-    prompt.value = "连续编辑的第一段"
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(prompt, "连续编辑的第一段")
     prompt.dispatchEvent(new Event("input", { bubbles: true }))
     await Bun.sleep(250)
-    prompt.value = "连续编辑的最终内容"
+    setPrompt(prompt, "连续编辑的最终内容")
     prompt.dispatchEvent(new Event("input", { bubbles: true }))
     await Bun.sleep(300)
     expect(value.saves).toHaveLength(2)
@@ -2382,8 +2555,8 @@ test("edits made while the first board write is in flight are saved after it fin
   try {
     button(value.container, "新建图片卡片").click()
     await Bun.sleep(30)
-    const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-    prompt.value = "保存请求期间的修改"
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(prompt, "保存请求期间的修改")
     prompt.dispatchEvent(new Event("input", { bubbles: true }))
     await Bun.sleep(550)
     expect(value.saves).toEqual([])
@@ -2431,8 +2604,8 @@ test("cards added and submitted during initial creation share one session and se
     button(value.container, "新建图片卡片").click()
     await Bun.sleep(10)
     button(value.container, "新建图片卡片").click()
-    const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-    prompt.value = "会话创建期间编辑并生成"
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(prompt, "会话创建期间编辑并生成")
     prompt.dispatchEvent(new Event("input", { bubbles: true }))
     button(value.container, "发送新任务").click()
     await Bun.sleep(10)
@@ -2504,8 +2677,8 @@ test("sending closes the actual settings popup and commits custom dimensions and
   const value = await setup()
   try {
     button(value.container, "新建图片卡片").click()
-    const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-    prompt.value = "自定义尺寸"
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(prompt, "自定义尺寸")
     prompt.dispatchEvent(new Event("input", { bubbles: true }))
     button(value.container, "图片设置").click()
     button(value.container, "自定义").click()
@@ -2589,8 +2762,8 @@ test("video-only permission exposes separate frame uploads and submits them with
     input.files = last.files
     input.dispatchEvent(new Event("change", { bubbles: true }))
     await Bun.sleep(30)
-    const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-    prompt.value = "从首帧开始的视频"
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(prompt, "从首帧开始的视频")
     prompt.dispatchEvent(new Event("input", { bubbles: true }))
     button(value.container, "发送新任务").click()
     await Bun.sleep(30)
@@ -2669,8 +2842,8 @@ test("video input modes share ordinary upload controls, preserve separate materi
     select()
     button(value.container, "首尾帧").click()
     button(value.container, "多图参考").click()
-    const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-    prompt.value = "多图生成视频"
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(prompt, "多图生成视频")
     prompt.dispatchEvent(new Event("input", { bubbles: true }))
     button(value.container, "发送新任务").click()
     await Bun.sleep(50)
@@ -2768,12 +2941,12 @@ test("loading a board preserves its unsaved backup until the recovery choice is 
     expect(value.container.textContent).toContain("发现本地未保存的修改")
     expect(button(value.container, "保存").disabled).toBe(true)
     value.container.querySelector(".x6-node")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
-    const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-    expect(prompt.disabled).toBe(true)
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    expect(prompt.getAttribute("contenteditable")).toBe("false")
     expect(button(value.container, "图片设置").disabled).toBe(true)
     expect(button(value.container, "引用参考").disabled).toBe(true)
     expect(button(value.container, "移除图片").disabled).toBe(true)
-    prompt.value = "恢复期间不应接受的编辑"
+    setPrompt(prompt, "恢复期间不应接受的编辑")
     prompt.dispatchEvent(new Event("input", { bubbles: true }))
     button(value.container, "退出画布").click()
     await Bun.sleep(600)
@@ -2890,10 +3063,10 @@ test.each(["恢复草稿", "保留服务端版本"])(
       value.container
         .querySelector(".x6-node")!
         .dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
-      const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-      expect(prompt.disabled).toBe(false)
-      expect(prompt.value).toBe(expected)
-      prompt.value = "恢复完成后的编辑"
+      const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+      expect(prompt.getAttribute("contenteditable")).toBe("true")
+      expect(promptText(prompt)).toBe(expected)
+      setPrompt(prompt, "恢复完成后的编辑")
       prompt.dispatchEvent(new Event("input", { bubbles: true }))
       button(value.container, "保存").click()
       await Bun.sleep(30)
@@ -2991,8 +3164,8 @@ test.each(["reboot", "running", "submission"] as const)(
       expect(value.container.textContent).not.toContain("刷新状态")
       expect(button(value.container, "保存").disabled).toBe(false)
       button(value.container, "新建图片卡片").click()
-      const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-      prompt.value = "删除旧卡片后的新任务"
+      const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+      setPrompt(prompt, "删除旧卡片后的新任务")
       prompt.dispatchEvent(new Event("input", { bubbles: true }))
       expect(button(value.container, "发送新任务").disabled).toBe(false)
       button(value.container, "保存").click()
@@ -3186,8 +3359,8 @@ test("the board model menu reads the shared active configuration", async () => {
     })
     expect(value.container.querySelector(".studio-menu")?.textContent).not.toContain("Seedream 5.0 Lite")
     button(value.container, "千问").click()
-    const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-    prompt.value = "统一配置模型"
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(prompt, "统一配置模型")
     prompt.dispatchEvent(new Event("input", { bubbles: true }))
     button(value.container, "发送新任务").click()
     await Bun.sleep(30)
@@ -3201,8 +3374,8 @@ test.each([2100, 1280])("switching a %spx custom size to Qwen keeps only valid s
   const value = await setup()
   try {
     button(value.container, "新建图片卡片").click()
-    const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-    prompt.value = "切换模型后的尺寸"
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(prompt, "切换模型后的尺寸")
     prompt.dispatchEvent(new Event("input", { bubbles: true }))
     button(value.container, "图片设置").click()
     button(value.container, "自定义").click()
@@ -3270,8 +3443,8 @@ test.each(["network", "readback", "reboot"] as const)(
         expect(value.container.textContent).toContain("请求结果待核对")
         const writes = value.saves.length
         button(value.container, "新建图片卡片").click()
-        const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-        prompt.value = "退出前尚未保存的新卡草稿"
+        const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+        setPrompt(prompt, "退出前尚未保存的新卡草稿")
         prompt.dispatchEvent(new Event("input", { bubbles: true }))
         button(value.container, "退出画布").click()
         await Bun.sleep(30)
@@ -3665,12 +3838,12 @@ test("card drags hide the composer, retain its draft and restore it with guides 
     const element = value.container.querySelector('[data-cell-id="moving"]')!
     element.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
     const composer = value.container.querySelector<HTMLDivElement>(".studio-board-composer")!
-    const prompt = composer.querySelector<HTMLTextAreaElement>("textarea")!
+    const prompt = composer.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
     expect(composer.style.visibility).toBe("")
     element.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
     document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }))
     expect(composer.style.visibility).toBe("")
-    prompt.value = "拖动时保留草稿"
+    setPrompt(prompt, "拖动时保留草稿")
     prompt.dispatchEvent(new Event("input", { bubbles: true }))
     ;["node:moved", "pointerup", "pointercancel", "blur"].forEach((event) => {
       node.position(103, 102)
@@ -3684,8 +3857,8 @@ test("card drags hide the composer, retain its draft and restore it with guides 
       if (event === "blur") window.dispatchEvent(new Event(event))
       expect(value.container.querySelectorAll(".studio-board-guide")).toHaveLength(0)
       expect(composer.style.visibility).toBe("")
-      expect(value.container.querySelector("textarea")).toBe(prompt)
-      expect(prompt.value).toBe("拖动时保留草稿")
+      expect(value.container.querySelector("textarea, .studio-board-prompt")).toBe(prompt)
+      expect(promptText(prompt)).toBe("拖动时保留草稿")
     })
     await Bun.sleep(30)
     const backup = JSON.parse(localStorage.getItem("studio.board.backup:http://board.test:/test:test-board")!)
@@ -3736,7 +3909,7 @@ test("X6 rejects references to an operation-locked card and accepts them again a
     ])
     button(value.container, "发送新任务").click()
     await Bun.sleep(30)
-    expect(value.container.querySelector<HTMLTextAreaElement>("textarea")!.disabled).toBe(true)
+    expect(value.container.querySelector<HTMLElement>(".studio-board-prompt")?.getAttribute("contenteditable")).toBe("false")
     const validate = () =>
       Reflect.apply(graph.options.connecting.validateConnection!, graph, [
         { sourceCell: graph.getCellById(source.id), targetCell: target, sourcePort: "output", targetPort: "reference" },
@@ -3924,7 +4097,7 @@ test.each([
           }
           if (scenario === "prompt-only") {
             const prompt = value.container.querySelector<HTMLTextAreaElement>('textarea[aria-label="智能重绘提示词"]')!
-            prompt.value = "把花瓶改成台灯"
+            setPrompt(prompt, "把花瓶改成台灯")
             prompt.dispatchEvent(new Event("input", { bubbles: true }))
           }
           if (scenario === "erase") {
@@ -4058,7 +4231,7 @@ test.each([
       expect(value.container.querySelector(".studio-board-composer")).toBeNull()
       node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
       node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
-      expect(value.container.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe(
+      expect(promptText(value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt"))).toBe(
         scenario === "uploaded" ? undefined : source.draft.prompt,
       )
       const restored = { ...options, reject: undefined, document: structuredClone(value.stored.document), revision: value.stored.revision }
@@ -4121,13 +4294,13 @@ test.each(["uploaded", "success", "cancel", "swap", "replace", "multi-reference"
       toggle.click()
       expect(toggle.getAttribute("aria-pressed")).toBe("true")
       expect(value.container.querySelector(".studio-board-composer.video")).not.toBeNull()
-      expect(value.container.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("")
+      expect(promptText(value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt"))).toBe("")
       expect(value.container.querySelector<HTMLImageElement>(".studio-composer-video-image")?.src).toBe(sourceURL)
       expect(button(value.container, "上传尾帧").disabled).toBe(false)
       expect(button(value.container, "发送新任务").disabled).toBe(false)
       expect(value.stored.document.cards).toEqual([source])
-      const prompt = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-      prompt.value = "镜头向远方推进"
+      const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+      setPrompt(prompt, "镜头向远方推进")
       prompt.dispatchEvent(new Event("input", { bubbles: true }))
       const upload = async (label: string) => {
         button(value.container, label).click()
@@ -4148,7 +4321,7 @@ test.each(["uploaded", "success", "cancel", "swap", "replace", "multi-reference"
         expect(value.container.querySelector('[role="dialog"]')).toBeNull()
         expect(toggle.getAttribute("aria-pressed")).toBe("true")
         toggle.click()
-        expect(value.container.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe(source.draft.prompt)
+        expect(promptText(value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt"))).toBe(source.draft.prompt)
         expect(value.requests).toHaveLength(0)
         expect(value.stored.document.cards).toEqual([source])
         return
@@ -4485,6 +4658,64 @@ test("history extraction creates a read-only result asset without an input area"
 })
 
 
+test("video card surfaces select and drag while playback and history buttons remain isolated", async () => {
+  const card = newBoardCard("video-drag", "video", { x: 100, y: 100 })
+  card.currentGenerationID = "video-drag-task"
+  card.cover = { generationID: "video-drag-task", mediaID: "video-drag-media" }
+  card.taskLinks = [{
+    generationID: "video-drag-task", submissionID: "video-drag-submission", visible: true,
+    snapshot: { prompt: "视频拖动", settings: card.draft.settings, references: [] },
+  }]
+  const value = await setup({
+    document: { ...emptyBoard(), cards: [card] },
+    results: {
+      "video-drag-task": {
+        id: "video-drag-task", status: "succeeded", capability: "video.generate", provider: "internel",
+        model: "video", prompt: "视频拖动", aspectRatio: "1:1", createdAt: 1,
+        images: [{ id: "video-drag-media", kind: "video", url: "https://example.test/video-drag.mp4" }],
+      },
+    },
+  })
+  try {
+    const node = value.container.querySelector<HTMLElement>('[data-cell-id="video-drag"]')!
+    const video = node.querySelector("video")!
+    const surface = node.querySelector(".studio-video-player")!
+    surface.dispatchEvent(new MouseEvent("mouseenter"))
+    video.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 110, clientY: 110 }))
+    video.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 110, clientY: 110 }))
+    video.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+    video.click()
+    await Bun.sleep(250)
+    expect(node.querySelector(".studio-board-card.selected")).not.toBeNull()
+    expect(document.activeElement).toBe(value.container.querySelector(".studio-board"))
+    expect(video.paused).toBe(false)
+    video.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))
+    expect(value.container.querySelector(".studio-video-player.fullscreen")).toBeNull()
+    video.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 110, clientY: 110 }))
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 140, clientY: 130 }))
+    document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+    document.body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+    await Bun.sleep(5)
+    const pause = button(node, "暂停")
+    pause.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 140, clientY: 130 }))
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 200, clientY: 200 }))
+    document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+    pause.click()
+    expect(video.paused).toBe(true)
+    const history = button(node, "查看结果 1")
+    history.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 140, clientY: 130 }))
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 200, clientY: 200 }))
+    document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+    history.click()
+    expect(value.container.querySelector(".studio-board-results")).not.toBeNull()
+    button(value.container, "保存").click()
+    await Bun.sleep(40)
+    expect(value.stored.document.cards[0].position).toEqual({ x: 130, y: 120 })
+  } finally {
+    value.dispose()
+  }
+})
+
 test("node drags require five screen pixels, remain unsnapped and move a selected group member independently", async () => {
   const { Graph } = await import("@antv/x6")
   const addNode = spyOn(Graph.prototype, "addNode")
@@ -4656,7 +4887,7 @@ test("history fullscreen traps focus and returns through image preview; adding a
 })
 
 
-test("valid custom sizes resize an empty canvas node before closing settings and incomplete input stays serializable", async () => {
+test("ratio and custom size settings keep an empty canvas node square and incomplete input stays serializable", async () => {
   const { Graph } = await import("@antv/x6")
   const addNode = spyOn(Graph.prototype, "addNode")
   const value = await setup()
@@ -4665,6 +4896,10 @@ test("valid custom sizes resize an empty canvas node before closing settings and
     const node = addNode.mock.results.find(result => result.type === "return")?.value
     if (!node?.isNode()) throw new Error("Expected an X6 node")
     button(value.container, "图片设置").click()
+    button(value.container, "16:9").click()
+    expect(node.size()).toEqual({ width: 300, height: 300 })
+    button(value.container, "9:16").click()
+    expect(node.size()).toEqual({ width: 300, height: 300 })
     button(value.container, "自定义").click()
     const width = value.container.querySelector<HTMLInputElement>('input[placeholder="宽"]')!
     const height = value.container.querySelector<HTMLInputElement>('input[placeholder="高"]')!
@@ -4766,8 +5001,8 @@ test("NC-002 NC-004 empty canvas has no nodes and blank drafts cannot send", asy
   button(value.container, "新建图片卡片").click()
   await Bun.sleep(40)
   expect(value.container.querySelector<HTMLButtonElement>(".studio-composer-send")!.disabled).toBe(true)
-  const input = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-  input.value = " \n  "
+  const input = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+  setPrompt(input, " \n  ")
   input.dispatchEvent(new Event("input", { bubbles: true }))
   expect(value.container.querySelector<HTMLButtonElement>(".studio-composer-send")!.disabled).toBe(true)
   expect(value.requests).toEqual([])
@@ -4832,15 +5067,15 @@ test.each(["新节点 <>& 中文", "", "x".repeat(201)])("NC-024 NC-068 node ren
 test("NC-027 separate prompts and parameters survive node switching and multi-select hides input", async () => {
   using value = await canvasReview()
   value.select("review-a")
-  const input = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-  input.value = "A 的草稿"
+  const input = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+  setPrompt(input, "A 的草稿")
   input.dispatchEvent(new Event("input", { bubbles: true }))
   button(value.container, "图片设置").click()
   button(value.container, "16:9").click()
   value.select("review-b")
-  expect(value.container.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("")
+  expect(promptText(value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt"))).toBe("")
   value.select("review-a")
-  expect(value.container.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("A 的草稿")
+  expect(promptText(value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt"))).toBe("A 的草稿")
   expect(value.container.querySelectorAll(".studio-board-composer")).toHaveLength(1)
   value.select("review-b", true)
   expect(value.container.querySelector(".studio-board-composer")).toBeNull()
@@ -4852,14 +5087,14 @@ test("NC-027 separate prompts and parameters survive node switching and multi-se
 test.each(["Delete", "Backspace", " ", "c", "v", "z", "Enter"])("NC-030 text editing protects graph shortcuts %s", async (key) => {
   using value = await canvasReview()
   value.select("review-a")
-  const input = value.container.querySelector<HTMLTextAreaElement>("textarea")!
-  input.value = "输入法测试"
+  const input = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+  setPrompt(input, "输入法测试")
   input.dispatchEvent(new Event("input", { bubbles: true }))
   input.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: true, bubbles: true, cancelable: true }))
   input.dispatchEvent(new KeyboardEvent("keydown", { key, isComposing: true, bubbles: true, cancelable: true }))
   expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(2)
   expect(value.requests).toHaveLength(0)
-  expect(input.value).toBe("输入法测试")
+  expect(promptText(input)).toBe("输入法测试")
 })
 
 test("NC-032 moving an upstream card past its target preserves the rendered edge direction", async () => {
@@ -5096,6 +5331,29 @@ function canvasReviewHistory(count = 4) {
   }
 }
 
+test("history results preserve individual media ratios and cover the card from its top", async () => {
+  const options = canvasReviewHistory(3)
+  options.results["history-review-task"].images[0].width = 900
+  options.results["history-review-task"].images[0].height = 1600
+  options.results["history-review-task"].images[1].height = 1600
+  options.results["history-review-task"].images[2].width = 0
+  options.results["history-review-task"].images[2].height = 0
+  using value = await canvasReview(options)
+  value.select("history-review")
+  await Bun.sleep(40)
+  button(value.container, "查看结果 3").click()
+  const images = value.container.querySelectorAll<HTMLImageElement>(".studio-board-history-grid figure img")
+  expect(images[0].style.aspectRatio).toBe("900 / 1600")
+  expect(images[1].style.aspectRatio).toBe("1600 / 1600")
+  Object.defineProperties(images[2], { naturalWidth: { value: 1200 }, naturalHeight: { value: 800 } })
+  images[2].dispatchEvent(new Event("load"))
+  expect(images[2].style.aspectRatio).toBe("1200 / 800")
+  const panel = value.container.querySelector<HTMLElement>(".studio-board-results")!
+  const top = value.graph!.localToClient(value.graph!.getCellById("history-review")!.getBBox().topCenter)
+  const bounds = value.container.querySelector<HTMLElement>(".studio-board")!.getBoundingClientRect()
+  expect(Number.parseFloat(panel.style.top)).toBe(Math.max(76, Math.min(bounds.height - 176, top.y - bounds.top)))
+})
+
 test.each([1, 2, 4])("NC-041 NC-042 history count %s and composer are mutually exclusive", async (count) => {
   using value = await canvasReview(canvasReviewHistory(count))
   expect(value.container.querySelectorAll(".studio-board-card-media img")).toHaveLength(1)
@@ -5163,9 +5421,15 @@ test("NC-045 individual extraction skips occupied positions to the right", async
   const additions = value.stored.document.cards.filter((card) => card.mediaSource)
   expect(additions).toHaveLength(2)
   const boxes = additions.map((card) => value.graph!.getCellById(card.id)!.getBBox())
+  const source = value.graph!.getCellById("history-review")!.getBBox()
+  const obstacle = value.graph!.getCellById("obstacle")!.getBBox()
   boxes.forEach((box) => {
-    expect(box.x).toBe(490)
-    expect(box.y).toBeGreaterThan(400)
+    expect(box.x).toBeGreaterThan(source.x + source.width)
+    expect(box.y).toBe(source.y)
+    expect(box.width).toBeCloseTo(533.3333333333334)
+    expect(box.height).toBe(300)
+    expect(box.intersectsWithRect(source)).toBeFalsy()
+    expect(box.intersectsWithRect(obstacle)).toBeFalsy()
   })
   expect(boxes[0].intersectsWithRect(boxes[1])).toBeFalsy()
   expect(value.stored.document.cards[0].taskLinks).toHaveLength(1)
@@ -5233,7 +5497,7 @@ test("asset library image import becomes a normal generation card that shows the
   expect(card.draft.settings.styleModel).toBe("seedream-5-pro")
   expect(card.draft.assets).toHaveLength(2)
   expect(card.draft.assets.every((asset) => asset.url.startsWith("/test/.octo/test-board/uploads/") && asset.role === "reference")).toBe(true)
-  expect(value.container.querySelector<HTMLTextAreaElement>(".studio-board-composer textarea")?.value).toBe("雨夜城市街景")
+  expect(promptText(value.container.querySelector<HTMLElement>(".studio-board-composer textarea, .studio-board-composer .studio-board-prompt"))).toBe("雨夜城市街景")
   expect(value.container.querySelectorAll(".studio-composer-ref-item")).toHaveLength(2)
   expect(button(value.container, "再次生成").disabled).toBe(false)
   expect(value.container.querySelector(".studio-board-assets")).toBeNull()
@@ -5278,3 +5542,155 @@ test("asset library editor import creates an uploaded image card without an inpu
   expect(value.container.querySelector(".studio-board-composer")).toBeNull()
   expect(button(value.container, "再次生成").disabled).toBe(true)
 })
+
+function assetImportFixture() {
+  return {
+    historyPages: [{ items: [{ id: "img-one", url: "https://example.test/one.png", generationID: "gen-one", kind: "image" as const }] }],
+    results: { "gen-one": {
+      id: "gen-one", status: "succeeded" as const, capability: "image.generate" as const,
+      provider: "internel" as const, model: "seedream-5-pro", styleModel: "seedream-5-pro",
+      prompt: "雨夜城市街景", aspectRatio: "3:4" as const, createdAt: 1,
+      referenceImageUrls: ["https://provider.test/reference-a.png", "https://provider.test/reference-b.png"],
+      images: [{ id: "img-one", url: "https://example.test/one.png" }],
+    } },
+  }
+}
+
+async function clickAsset(value: Awaited<ReturnType<typeof canvasReview>>) {
+  button(value.container, "素材库").click()
+  await Bun.sleep(20)
+  value.container.querySelector<HTMLButtonElement>(".studio-board-assets-grid button")!.click()
+  await Bun.sleep(150)
+}
+
+test.each(["download", "upload", "missing-path", "limit"] as const)("asset import aborts without a card when reference preparation fails: %s", async (failure) => {
+  const fixture = assetImportFixture()
+  if (failure === "limit") fixture.results["gen-one"].referenceImageUrls = Array.from({ length: 11 }, (_, i) => `https://provider.test/reference-${i}.png`)
+  using value = await canvasReview({ ...fixture,
+    ...(failure === "download" ? { media: { "https://provider.test/reference-b.png": new Response("unavailable", { status: 503 }) } } : {}),
+    ...(failure === "upload" ? { uploadResponses: [Promise.resolve(Response.json({ error: "上传不可用" }, { status: 503 }))] } : {}),
+    ...(failure === "missing-path" ? { uploadResponses: [Promise.resolve(Response.json({}))] } : {}),
+  })
+  await clickAsset(value)
+  expect(value.container.textContent).toContain(failure === "limit" ? "超过当前模型上限" : "参考图")
+  expect(value.container.textContent).toContain(failure === "limit" ? "无法完整导入" : "导入失败")
+  expect(value.stored.document.cards).toHaveLength(2)
+  expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(2)
+  expect(value.imports).toEqual([])
+  expect(value.saves.every((save) => save.document.cards.length === 2)).toBe(true)
+})
+
+test("asset import definitive rejection leaves no blank card or pending operation", async () => {
+  using value = await canvasReview({ ...assetImportFixture(), importFailure: "reject" })
+  await clickAsset(value)
+  expect(value.container.textContent).toContain("引用媒体不可用")
+  expect(value.stored.document.cards).toHaveLength(2)
+  expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(2)
+  expect(JSON.parse(localStorage.getItem("studio.board.backup:http://board.test:/test:test-board")!).pendingImport).toBeUndefined()
+})
+
+test("asset import response loss blocks writes and replays the same submission without duplication", async () => {
+  using value = await canvasReview({ ...assetImportFixture(), importFailure: "lost" })
+  await clickAsset(value)
+  expect(value.stored.document.cards).toHaveLength(3)
+  expect(value.stored.document.cards[2].draft.assets).toHaveLength(2)
+  expect(value.stored.document.cards[2].draft.prompt).toBe("雨夜城市街景")
+  expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(2)
+  const revision = value.stored.revision
+  button(value.container, "新建图片卡片").click()
+  value.key("Delete")
+  await Bun.sleep(550)
+  expect(value.stored.revision).toBe(revision)
+  expect(value.saves.every((save) => save.document.cards.length === 2)).toBe(true)
+  expect(value.container.textContent).toContain("核对前已暂停编辑和保存")
+  button(value.container, "核对导入结果").click()
+  await Bun.sleep(80)
+  expect(value.imports).toHaveLength(2)
+  expect(value.imports[1]).toEqual(value.imports[0])
+  expect(value.stored.revision).toBe(revision)
+  expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(3)
+  expect(value.container.textContent).not.toContain("核对前已暂停编辑和保存")
+})
+
+test.each([false, true])("asset import backup recovers after reopening (server committed: %s)", async (committed) => {
+  const value = await canvasReview({ ...assetImportFixture(), importFailure: committed ? "lost" : "network" })
+  await clickAsset(value)
+  const backupValue = localStorage.getItem("studio.board.backup:http://board.test:/test:test-board")!
+  const stored = structuredClone(value.stored)
+  const body = value.imports[0]
+  value.dispose()
+  using reopened = await canvasReview({ ...assetImportFixture(), ...stored, backupValue })
+  expect(reopened.container.textContent).not.toContain("发现本地未保存的修改")
+  if (!committed) {
+    expect(reopened.container.textContent).toContain("核对前已暂停编辑和保存")
+    button(reopened.container, "核对导入结果").click()
+    await Bun.sleep(80)
+    expect(reopened.imports[0]).toEqual(body)
+  }
+  expect(reopened.stored.document.cards).toHaveLength(3)
+  expect(reopened.stored.document.cards[2].draft.prompt).toBe("雨夜城市街景")
+  expect(reopened.stored.document.cards[2].draft.assets).toHaveLength(2)
+  expect(reopened.container.querySelectorAll(".studio-board-card")).toHaveLength(3)
+})
+
+test("legacy material continuation can be restored without auto-generating and undone without losing its inputs", async () => {
+  const card = newBoardCard("legacy", "image")
+  card.uploadedImage = { id: "photo", name: "photo.png", url: "/test/.octo/test-board/uploads/photo.png", mime: "image/png", width: 10, height: 10 }
+  card.continuation = { prompt: "续创 @参考图2", settings: { ...card.draft.settings, aspectRatio: "3:4" },
+    assets: [{ id: "extra", name: "extra.png", url: "/test/.octo/test-board/uploads/extra.png", role: "reference" }] }
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [card] } })
+  value.select(card.id)
+  expect(value.container.textContent).toContain("恢复历史续创草稿")
+  button(value.container, "恢复历史续创草稿").click()
+  await value.save()
+  expect(value.stored.document.cards).toHaveLength(2)
+  expect(value.stored.document.cards[1].draft).toEqual({
+    ...card.continuation,
+    prompt: "续创 @extra\u200B",
+    mentions: [{ start: 3, end: 10, sourceID: "upload:extra", generationID: "", mediaID: "extra" }],
+  })
+  expect(value.stored.document.cards[0].continuation).toBeUndefined()
+  expect(value.stored.document.draftEdges).toMatchObject([{ sourceID: "legacy", targetID: value.stored.document.cards[1].id, role: "reference" }])
+  expect(value.requests).toEqual([])
+  value.key("z", true)
+  await Bun.sleep(80)
+  expect(value.stored.document.cards).toHaveLength(1)
+  expect(value.stored.document.cards[0].continuation).toEqual(card.continuation)
+})
+
+test("board rich mentions keep their image identity through deletion and actual submission", async () => {
+  const card = newBoardCard("rich-mention", "image")
+  card.draft.prompt = "前@后"
+  card.draft.assets = ["a", "b"].map((id) => ({ id, name: `${id}.png`, url: `/test/.octo/test-board/uploads/${id}.png`, role: "reference" }))
+  const value = await setup({ document: { ...emptyBoard(), cards: [card] } })
+  try {
+    value.container.querySelector(".x6-node")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+    const input = value.container.querySelector<HTMLElement>(".studio-board-prompt")!
+    const range = document.createRange()
+    range.setStart(input.firstChild!, 2)
+    range.collapse(true)
+    window.getSelection()!.removeAllRanges()
+    window.getSelection()!.addRange(range)
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+    expect(value.container.querySelector(".studio-at-menu")).not.toBeNull()
+    value.container.querySelectorAll<HTMLElement>(".studio-at-menu-item")[1].dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
+    expect(input.querySelector(".studio-composer-at-chip-name")?.textContent).toBe("b")
+    button(value.container, "删除参考图 a.png").click()
+    button(value.container, "发送新任务").click()
+    await Bun.sleep(80)
+    expect(value.requests).toHaveLength(1)
+    expect(value.requests[0].prompt).toBe("前@b\u200B后")
+    expect(value.requests[0].board.snapshot.references.map((reference) => reference.mediaID)).toEqual(["b"])
+    expect(value.saves.at(-1)?.document.cards[0].draft.mentions?.[0].mediaID).toBe("b")
+  } finally { value.dispose() }
+})
+
+function promptText(element: HTMLElement | null | undefined) {
+  if (!element) return
+  return element instanceof HTMLTextAreaElement ? element.value : composerText(element)
+}
+
+function setPrompt(element: HTMLElement, text: string) {
+  if (element instanceof HTMLTextAreaElement) { element.value = text; return }
+  element.textContent = text
+}

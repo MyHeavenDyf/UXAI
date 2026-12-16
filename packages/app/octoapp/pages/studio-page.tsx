@@ -1,3 +1,5 @@
+import { boardPrompt } from "@opencode-ai/core/studio-board-mention"
+import { buildStudioMentionHTML } from "./studio/studio-mentions"
 import { adjustStudioImageForEdit as adjustImageForEdit, prepareStudioUpscaleImage, prepareStudioImageOperation, prepareStudioOutpaintImage, resizeStudioCompositeImage } from "./studio/studio-edit-image"
 import "./studio/studio.css"
 import "./studio/board/studio-board-entry.css"
@@ -5,7 +7,7 @@ import { clearStudioPermissionCache, ensureStudioPermission, onStudioLoginSucces
 import type { Part, Session } from "@opencode-ai/sdk/v2/client"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import { historicalStudioStyleModel, studioModelUnavailableMessage } from "@opencode-ai/core/studio/model-availability"
-import { BoardSettings, newBoardCard, type BoardCard } from "@opencode-ai/core/studio-board"
+import { BoardSettings, newBoardCard, boardDraftReferences, emptyBoard, type BoardCard } from "@opencode-ai/core/studio-board"
 import { StudioBoardRecent } from "./studio/board/studio-board-recent"
 import { StudioBoardGallery } from "./studio/board/studio-board-gallery"
 import { StudioSessionGallery } from "./studio/studio-session-gallery"
@@ -556,7 +558,6 @@ function StudioPageContent() {
   })
   const [status, setStatus] = createSignal<StudioGenerationStatus>("idle")
   const [pendingResult, setPendingResult] = createSignal<StudioPendingResult>()
-  const [mentionImagesMap, setMentionImagesMap] = createSignal<Record<string, string>>({})
   const [cancellingGenerationIDs, setCancellingGenerationIDs] = createSignal<ReadonlySet<string>>(new Set())
   const [rebootingGenerationIDs, setRebootingGenerationIDs] = createSignal<ReadonlySet<string>>(new Set())
   const [refreshingGenerationIDs, setRefreshingGenerationIDs] = createSignal<ReadonlySet<string>>(new Set())
@@ -700,7 +701,7 @@ function StudioPageContent() {
   let seedreamAtSnapshot: { assets: StudioAsset[]; html: string } | undefined
   let savedVideoAspectRatio: StudioAspectRatio | undefined
   let savedVideoCount: 1 | 2 | 3 | 4 | undefined
-  const seedreamInputApi: StudioComposerInputApi = { serialize: () => "", serializeText: () => "", serializeMentionImages: () => ({}), restore: () => {}, stripMentions: () => {} }
+  const seedreamInputApi: StudioComposerInputApi = { serialize: () => "", snapshot: () => ({ prompt: "", recipeMain: "", recipeExtra: "", mentionImages: {} }), restore: () => {}, stripMentions: () => {} }
   const [studioLeftCollapsedStore, setStudioLeftCollapsedStore] = persisted(
     Persist.global("studio.left.collapsed"),
     createStore({ collapsed: false }),
@@ -1380,7 +1381,7 @@ function StudioPageContent() {
           toolName: `内部 · ${pending.status === "create_failed" ? "创建失败" : pending.status === "failed" ? "失败" : pending.status === "abnormal" ? "状态异常" : pending.status === "succeeded" ? "完成" : "生成中"}`,
           toolRunning: pending.status === "creating" || pending.status === "queued" || pending.status === "running",
           inputImages: pending.inputImages ?? normalized.inputImages,
-          mentionImages: mentionImagesMap(),
+          mentionImages: pending.mentionImages ?? normalized.mentionImages,
           result: normalizeResultValue(pending),
         }
       })
@@ -1417,6 +1418,7 @@ function StudioPageContent() {
               toolName: pending.status === "create_failed" ? "内部 · 创建失败" : pending.status === "abnormal" ? "内部 · 状态异常" : "内部 · 失败",
               toolRunning: false,
               inputImages: pending.inputImages ?? latest.inputImages,
+              mentionImages: pending.mentionImages ?? latest.mentionImages,
               result: normalizeResultValue(pending),
             },
           ])
@@ -1434,6 +1436,7 @@ function StudioPageContent() {
             toolName: "内部 · 完成",
             toolRunning: false,
             inputImages: pending.inputImages ?? latest.inputImages,
+            mentionImages: pending.mentionImages ?? latest.mentionImages,
             result: normalizeResultValue(pending),
           },
         ])
@@ -1452,7 +1455,7 @@ function StudioPageContent() {
           toolName: `内部 · ${pending.status === "create_failed" ? "创建失败" : pending.status === "failed" ? "失败" : pending.status === "abnormal" ? "状态异常" : "生成中"}`,
           toolRunning: pending.status === "creating" || pending.status === "queued" || pending.status === "running",
           inputImages: pending.inputImages,
-          mentionImages: mentionImagesMap(),
+          mentionImages: pending.mentionImages,
           result: normalizeResultValue(pending),
           createdAt: pending.createdAt,
           isLatest: true,
@@ -2653,7 +2656,7 @@ function StudioPageContent() {
     if (currentTemplate) seedreamAtSnapshot = undefined
     if (currentTemplate && prevIsSeedream && !nextIsSeedream) seedreamInputApi.stripMentions()
     if (prevIsSeedream && !nextIsSeedream && !currentTemplate) {
-      const hasMentions = Object.keys(seedreamInputApi.serializeMentionImages()).length > 0
+      const hasMentions = Object.keys(seedreamInputApi.snapshot().mentionImages).length > 0
       if (!hasMentions) seedreamAtSnapshot = undefined
       if (hasMentions) {
         seedreamAtSnapshot = { assets: assets(), html: seedreamInputApi.serialize() }
@@ -3296,29 +3299,6 @@ function StudioPageContent() {
     )
   }
 
-  function buildMentionHtml(text: string, mentionImages: Record<string, string>): string {
-    if (!text || Object.keys(mentionImages).length === 0) return text
-    const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-    const escapeAttr = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")
-    const regex = /@([^@\u200B]*)\u200B/g
-    let html = ""
-    let last = 0
-    let m: RegExpExecArray | null
-    while ((m = regex.exec(text)) !== null) {
-      html += escapeHtml(text.slice(last, m.index)).replace(/\n/g, "<br>")
-      const name = m[1]
-      const src = mentionImages[name]
-      if (src) {
-        html += `<span class="studio-composer-at-chip" contenteditable="false" data-mention="${escapeAttr(name)}"><img src="${escapeAttr(src)}" alt="${escapeAttr(name)}"><span class="studio-composer-at-chip-name">${escapeHtml(name)}</span></span>\u200B`
-      } else {
-        html += escapeHtml(m[0])
-      }
-      last = m.index + m[0].length
-    }
-    html += escapeHtml(text.slice(last)).replace(/\n/g, "<br>")
-    return html
-  }
-
   function countValue(value: unknown) {
     return value === 1 || value === 2 || value === 3 || value === 4 ? value : undefined
   }
@@ -3666,17 +3646,17 @@ function StudioPageContent() {
         if (!canRestore() || !canRestoreMentions() || !canRestoreInput()) return
         if (template.template_type === "preset_recipe") {
           seedreamInputApi.restore(
-            buildMentionHtml(stringValue(templatePrompt, "mainPrompt") ?? "", draft.mentionImages),
+            buildStudioMentionHTML(stringValue(templatePrompt, "mainPrompt") ?? "", draft.mentionImages),
             "recipeMain",
           )
           seedreamInputApi.restore(
-            buildMentionHtml(stringValue(templatePrompt, "extraPrompt") ?? "", draft.mentionImages),
+            buildStudioMentionHTML(stringValue(templatePrompt, "extraPrompt") ?? "", draft.mentionImages),
             "recipeExtra",
           )
           return
         }
         seedreamInputApi.restore(
-          buildMentionHtml(stringValue(templatePrompt, "custom") ?? "", draft.mentionImages),
+          buildStudioMentionHTML(stringValue(templatePrompt, "custom") ?? "", draft.mentionImages),
           "prompt",
         )
       })
@@ -3764,7 +3744,7 @@ function StudioPageContent() {
       },
       afterApply: () => {
         if (draft.capability === "image.generate" && Object.keys(draft.mentionImages).length)
-          seedreamInputApi.restore(buildMentionHtml(draft.prompt, draft.mentionImages))
+          seedreamInputApi.restore(buildStudioMentionHTML(draft.prompt, draft.mentionImages))
       },
     })
     if (!restored) return
@@ -4375,6 +4355,7 @@ function StudioPageContent() {
         displayPrompt: current?.id === generation.id ? current.displayPrompt ?? generation.displayPrompt : generation.displayPrompt,
         sourceImage: current?.id === generation.id ? current.sourceImage : undefined,
         inputImages: current?.id === generation.id ? current.inputImages : undefined,
+        mentionImages: current?.id === generation.id ? current.mentionImages : undefined,
         // Preserve custom size fields from current state — API response may not include them
         ...(current?.isCustom ? { isCustom: current.isCustom } : {}),
         ...(current?.width ? { width: current.width } : {}),
@@ -4404,6 +4385,7 @@ function StudioPageContent() {
         : generation.displayPrompt,
       sourceImage: existing?.id === generation.id ? existing.sourceImage : undefined,
       inputImages: existing?.id === generation.id ? existing.inputImages : undefined,
+      mentionImages: existing?.id === generation.id ? existing.mentionImages : undefined,
       ...(existing?.isCustom ? { isCustom: existing.isCustom } : {}),
       ...(existing?.width ? { width: existing.width } : {}),
       ...(existing?.height ? { height: existing.height } : {}),
@@ -4508,9 +4490,9 @@ function StudioPageContent() {
       Boolean(nextVideoFrames.last && !nextVideoFrames.first)
     const nextHasVideoFrames = nextCapability === "video.generate" &&
       (nextVideoInputMode === "multi-reference" ? nextVideoReferenceImages.length > 0 : Boolean(nextVideoFrames.first))
-    const actualUserPrompt = (overrides?.prompt ?? seedreamInputApi.serializeText()).trim()
-    const mentionImages = overrides?.mentionImages ?? (overrides?.prompt ? {} : seedreamInputApi.serializeMentionImages())
-    setMentionImagesMap(mentionImages)
+    const snapshot = overrides?.prompt ? undefined : seedreamInputApi.snapshot()
+    const actualUserPrompt = (overrides?.prompt ?? snapshot?.prompt ?? "").trim()
+    const mentionImages = overrides?.mentionImages ?? snapshot?.mentionImages ?? {}
     const text = actualUserPrompt || (
       nextCapability === "image.upscale"
         ? "将当前图片变清晰，提升分辨率和细节"
@@ -4580,10 +4562,8 @@ function StudioPageContent() {
         if (currentToken !== generationToken || boardEntry.tab !== "board" || boardEntry.open ||
           entryScope !== `${server.current?.http.url}:${projectDir()}:${params.id ?? ""}`) return
         card.draft.assets = references
-        card.draft.prompt = Object.entries(mentionImages).reduce((value, [name, image]) => {
-          const index = referenceImages.indexOf(image)
-          return index < 0 ? value : value.replaceAll(`@${name}`, `@参考图${index + 1}`)
-        }, card.draft.prompt)
+        if (card.kind === "image") Object.assign(card.draft, boardPrompt(card.draft,
+          boardDraftReferences({ ...emptyBoard(), cards: [card] }, card.id, () => undefined), true))
         setBoardEntry({ initialCard: card, open: true })
       }).catch((error: unknown) => showFloatingNotice("error", sessionErrorMessage(error, "无法打开画布")))
         .finally(() => { if (currentToken === generationToken) setSending(false) })
@@ -4662,6 +4642,7 @@ function StudioPageContent() {
       createdAt: Date.now(),
       sourceImage: overrides?.sourceImage,
       inputImages: pendingInputImages,
+      mentionImages,
       hideUserBubble: isPromptExpansionGeneration(generationExtra),
       ...(nextCapability === "video.generate"
         ? {
@@ -4751,6 +4732,7 @@ function StudioPageContent() {
         styleModel: generation.styleModel ?? current?.styleModel,
         sourceImage: current?.sourceImage ?? overrides?.sourceImage,
         inputImages: current?.inputImages ?? pendingInputImages,
+        mentionImages: current?.mentionImages ?? mentionImages,
         hideUserBubble: current?.hideUserBubble,
         // Preserve custom size fields from current state — API response may not include them
         ...(current?.isCustom ? { isCustom: current.isCustom } : {}),
@@ -4801,12 +4783,13 @@ function StudioPageContent() {
       showFloatingNotice("info", error)
       return
     }
+    const snapshot = seedreamInputApi.snapshot()
     const templateInput = {
-      custom: (seedreamInputApi.serializeText("prompt") || prompt()).trim(),
-      extraPrompt: (seedreamInputApi.serializeText("recipeExtra") || recipeExtraPrompt()).trim(),
-      mainPrompt: (seedreamInputApi.serializeText("recipeMain") || recipeMainPrompt()).trim(),
+      custom: (snapshot.prompt || prompt()).trim(),
+      extraPrompt: (snapshot.recipeExtra || recipeExtraPrompt()).trim(),
+      mainPrompt: (snapshot.recipeMain || recipeMainPrompt()).trim(),
     }
-    const mentionImages = seedreamInputApi.serializeMentionImages()
+    const mentionImages = snapshot.mentionImages
     const effectiveTemplate = template.template_type === "extract_style"
       ? { ...template, style_description: styleTemplateDescriptionDraft() ?? template.style_description }
       : template
@@ -4933,6 +4916,7 @@ function StudioPageContent() {
                 styleModel: generation.styleModel ?? current?.styleModel,
                 sourceImage: current?.sourceImage,
                 inputImages: current?.inputImages,
+                mentionImages: current?.mentionImages,
                 // Preserve custom size fields from current state — API response may not include them
                 ...(current?.isCustom ? { isCustom: current.isCustom } : {}),
                 ...(current?.width ? { width: current.width } : {}),
@@ -5803,7 +5787,6 @@ function StudioPageContent() {
               <StudioConversation
                 result={result()}
                 turns={stableDisplayTurns()}
-                mentionImages={mentionImagesMap()}
                 sdkUrl={globalSDK.url}
                 directory={projectDir()}
                 busy={effectiveStatus() === "creating" || effectiveStatus() === "queued" || effectiveStatus() === "running" || effectiveStatus() === "submitting"}

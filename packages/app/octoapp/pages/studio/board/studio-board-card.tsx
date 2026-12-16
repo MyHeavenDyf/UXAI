@@ -99,7 +99,11 @@ export function StudioBoardCardView(props: {
           setMedia(cached)
           return
         }
-        if (width && height && Number.isFinite(width) && Number.isFinite(height)) setMedia({ width, height })
+        setMedia(
+          src && width && height && Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0
+            ? { width, height }
+            : { width: 300, height: 300 },
+        )
       },
     ),
   )
@@ -122,10 +126,10 @@ export function StudioBoardCardView(props: {
       }}
       aria-label={props.card.title}
       on:pointerdown={(event) => {
-        if (event.target instanceof Element && event.target.closest("button, video, input")) event.stopPropagation()
+        if (event.target instanceof Element && event.target.closest("button, input")) event.stopPropagation()
       }}
       on:mousedown={(event) => {
-        if (event.target instanceof Element && event.target.closest("button, video, input")) event.stopPropagation()
+        if (event.target instanceof Element && event.target.closest("button, input")) event.stopPropagation()
       }}
     >
       <header>
@@ -248,13 +252,11 @@ export function StudioBoardCardView(props: {
                     fallback={
                       <>
                         <Show when={!needsRefresh()}>
-                          <video
+                          <img
                             class="studio-board-card-task-video"
-                            src="/studio/studio_board_card_loading.mp4"
-                            autoplay
-                            muted
-                            loop
-                            playsinline
+                            src="/studio/studio_board_card_loading.gif"
+                            alt=""
+                            draggable={false}
                             aria-hidden="true"
                           />
                         </Show>
@@ -315,7 +317,17 @@ export function StudioBoardCardView(props: {
               <Show
                 when={shownMedia()}
                 fallback={
-                  <div class="studio-board-card-placeholder" />
+                  <div class="studio-board-card-placeholder">
+                    <img
+                      src={props.card.kind === "image" ? "/studio/board-empty-image.svg" : "/studio/board-empty-video.svg"}
+                      width={24}
+                      height={24}
+                      style={{ "flex-shrink": 0 }}
+                      alt=""
+                      draggable={false}
+                      aria-hidden="true"
+                    />
+                  </div>
                 }
               >
                 {(image) => (
@@ -341,6 +353,7 @@ export function StudioBoardCardView(props: {
                       src={source() ?? ""}
                       poster={props.mediaURL(image().thumbnailUrl)}
                       inline
+                      selected={props.selected}
                       mount={props.playerMount ?? (() => element.ownerDocument.body)}
                       onMetadata={(value) => measure(value.width, value.height)}
                       onPlay={props.onPlay}

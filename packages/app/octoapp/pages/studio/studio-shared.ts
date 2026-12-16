@@ -86,6 +86,7 @@ export function studioResultCardStatus(input: {
 }
 
 export type StudioPendingResult = StudioGenerationResult & {
+  mentionImages?: Record<string, string>
   hideUserBubble?: boolean
   displayPrompt?: string
   sourceImage?: string

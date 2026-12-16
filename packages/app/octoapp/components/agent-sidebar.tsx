@@ -19,6 +19,7 @@ import { useSessionPin, peekRecentPositionBeforePin } from "@/hooks/use-session-
 import { SidebarShell, SidebarSectionHeader } from "@/components/sidebar-shell"
 import { SessionList } from "@/components/session-list"
 import { SessionContextMenu } from "@/components/session-context-menu"
+import { IconScheduleClock } from "@/components/schedule-icons"
 
 export type SidebarGroup = { id: string; name: string; studio_mode?: "conversation" | "board" }
 
@@ -73,6 +74,10 @@ export type AgentSidebarProps = {
   loadMoreMode?: "scroll" | "manual"
   /** Optional move policy, checked before pinning, grouping or reordering. */
   canMoveSession?: (source: Session, target: SessionDropTarget, destination?: Session) => boolean
+  /** Classifies sessions created by scheduled-task runs. When provided, those
+   *  sessions leave the "最近" section and render in a dedicated "定时任务"
+   *  section at the top of the sidebar (above 置顶/分组/最近; insight/design sidebars). */
+  isScheduledSession?: (session: Session) => boolean
   /** Keep matching rows from a separate data source when the primary list refreshes. */
   retainSessionOnRefresh?: (session: Session) => boolean
   /** Called after successful local deletion or a matching server deletion event. May be called more than once. */
@@ -324,6 +329,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
   const [loadingMoreSessions, setLoadingMoreSessions] = createSignal(false)
   const useServerPagination = () => !!props.fetchSessionPage
   const [pinnedCollapsed, setPinnedCollapsed] = createSignal(false)
+  const [scheduleCollapsed, setScheduleCollapsed] = createSignal(false)
   // Declared before loadMoreFromServer and the auto-fill effects below: every
   // auto-fill path must gate on collapsed() — in inlineBeforeSection mode
   // (insight sidebar) collapsing the recent section unmounts SessionList but
@@ -343,12 +349,25 @@ export function AgentSidebar(props: AgentSidebarProps) {
   )
   const recentSessions = createMemo(() =>
     sessionList
-      .filter(s => !s.pinned && !props.sessionGroupMapping?.[s.id])
+      .filter(s => !s.pinned && !props.sessionGroupMapping?.[s.id] && !props.isScheduledSession?.(s))
       .sort((a, b) => {
         const sa = Number(a.sort_order), sb = Number(b.sort_order)
         if (sa !== sb) return sa - sb
         return (b.time.updated ?? 0) - (a.time.updated ?? 0)
       })
+  )
+  // 定时执行会话分区:与「最近」同序(sort_order 优先、time 次之),置顶/进分组
+  // 的仍留在原分区(用户显式动作优先于来源分类)。
+  const scheduledSessions = createMemo(() =>
+    props.isScheduledSession
+      ? sessionList
+          .filter(s => props.isScheduledSession!(s) && !s.pinned && !props.sessionGroupMapping?.[s.id])
+          .sort((a, b) => {
+            const sa = Number(a.sort_order), sb = Number(b.sort_order)
+            if (sa !== sb) return sa - sb
+            return (b.time.updated ?? 0) - (a.time.updated ?? 0)
+          })
+      : [],
   )
 
   const VISIBLE_BATCH = 30
@@ -1212,6 +1231,38 @@ export function AgentSidebar(props: AgentSidebarProps) {
     />
   )
 
+  // 顶部「定时任务」分区:定时执行会话的专用列表(时钟图标替代状态点),与
+  // 「置顶/分组/最近」同级且置于最上;点击/右键/激活态与普通会话行一致;不参与
+  // 拖拽排序(排序目标是「最近」列表,语义不符)。
+  const renderScheduleSection = () => (
+    <Show when={scheduledSessions().length > 0}>
+      <SidebarSectionHeader
+        title="定时任务"
+        icon={() => <IconScheduleClock size={16} class="text-[#777777]" />}
+        collapsed={scheduleCollapsed()}
+        onToggleCollapse={() => {
+          tracker.interaction({ module: props.trackerModule ?? "session", name: "toggle-schedule-section" })
+          setScheduleCollapsed((v) => !v)
+        }}
+        class="section-header-inline"
+      />
+      <Show when={!scheduleCollapsed()}>
+        <SessionList
+          sessions={scheduledSessions()}
+          activeSessionId={props.activeSessionId()}
+          stable={stable() || (!!props.showFirstPageEarly && scheduledSessions().length > 0)}
+          hoverOnActive
+          leading={() => <IconScheduleClock size={16} class="text-[rgba(0,0,0,0.6)]" />}
+          emptyText="暂无定时任务"
+          onSessionClick={handleSessionClick}
+          onSessionContextMenu={handleSessionContextMenu}
+          onSessionActionClick={handleSessionContextMenu}
+          isContextTarget={(s) => contextMenu.show && contextMenu.session?.id === s.id}
+        />
+      </Show>
+    </Show>
+  )
+
   return (
     <>
       <SidebarShell
@@ -1230,6 +1281,8 @@ export function AgentSidebar(props: AgentSidebarProps) {
         headerExtra={props.headerExtra}
         beforeSection={() => (
           <Show when={!props.studioLayout}>
+            {/* 定时任务分区置于最顶:与「置顶/分组/最近」同级的独立区(设计稿) */}
+            {props.isScheduledSession ? renderScheduleSection() : undefined}
             <Show when={pinnedSessions().length > 0}>
               <div
                 onDragOver={(e) => {

@@ -70,6 +70,7 @@ import {
   prepareStudioThumbnailMedia,
 } from "./studio-media-thumbnail"
 import { generationHistorySnapshot, materializeStudioGeneration, studioCustomSizeFields, studioFallbackDetailPrompt } from "./studio-history-service"
+import { boardMentionImages } from "@opencode-ai/core/studio-board-mention"
 
 type StudioProvider = "jimeng" | "internel"
 const STUDIO_GENERATION_POLL_TIMEOUT_MS = 60 * 60_000
@@ -3031,6 +3032,10 @@ async function createGenerationImpl(request: StudioGenerationRequest): Promise<S
         extra: {
           userIdx: request.extra?.userIdx,
           skipPromptRefine: true,
+          ...(request.capability === "image.generate" && snapshot.references.length ? {
+            mentionImages: boardMentionImages(snapshot.prompt, snapshot.references),
+            referenceImageNames: snapshot.references.filter((reference) => reference.role === "reference").map((reference) => reference.title),
+          } : {}),
           ...(snapshot.operation?.capability === "image.outpaint" ? {
             left: snapshot.operation.left,
             right: snapshot.operation.right,
