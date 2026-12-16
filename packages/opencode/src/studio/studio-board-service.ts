@@ -1,3 +1,5 @@
+import { restoreStyleTemplateUsage, templateUsageMetadata } from "@opencode-ai/core/studio-style-template"
+import { boardTemplateContent, boardTemplateReferenceNames } from "@opencode-ai/core/studio-board-template"
 import path from "node:path"
 import z from "zod"
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
@@ -21,7 +23,7 @@ import {
   boardReferenceLimit,
 } from "@opencode-ai/core/studio-board"
 import { selectBoardThumbnail } from "@opencode-ai/core/studio-board-thumbnail"
-import { boardPrompt, boardReferenceNames } from "@opencode-ai/core/studio-board-mention"
+import { boardPrompt } from "@opencode-ai/core/studio-board-mention"
 import { sniffAttachmentMime } from "@/util/media"
 import { and, eq, inArray, sql, Database } from "@/storage/db"
 import * as Log from "@opencode-ai/core/util/log"
@@ -359,7 +361,7 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
           card.currentGenerationID ||
           card.cover ||
           card.preview ||
-          card.draft.prompt ||
+          card.draft.styleTemplate || card.draft.prompt ||
           card.draft.assets.length ||
           card.draft.references?.length
         )
@@ -377,7 +379,7 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
           card.currentGenerationID ||
           card.cover ||
           card.preview ||
-          card.draft.prompt ||
+          card.draft.styleTemplate || card.draft.prompt ||
           card.draft.assets.length ||
           card.draft.references?.length
         )
@@ -408,7 +410,8 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
           throw new BoardError("再次生成来源任务不可用")
         if (
           JSON.stringify(card.regeneration.snapshot) !== JSON.stringify(link.snapshot) ||
-          card.draft.prompt !== link.snapshot.prompt ||
+          card.draft.prompt !== (link.snapshot.styleTemplate?.input.custom ?? link.snapshot.prompt) ||
+          JSON.stringify(card.draft.styleTemplate) !== JSON.stringify(link.snapshot.styleTemplate) ||
           JSON.stringify(card.draft.settings) !== JSON.stringify(link.snapshot.settings) ||
           JSON.stringify(card.operation) !== JSON.stringify(link.snapshot.operation) ||
           JSON.stringify(card.draft.references ?? []) !== JSON.stringify(link.snapshot.references) ||
@@ -646,12 +649,14 @@ export function validateBoardSubmission(sessionID: string, value: unknown) {
     if (!url) throw new BoardError("引用媒体不可用，请选择有效结果")
     return url
   })
-  const expected = card.kind === "image" ? boardReferenceNames(card.draft, sources) : sources
-  const submitted = card.kind === "image" ? boardReferenceNames(card.draft, input.snapshot.references) : input.snapshot.references
+  const expected = card.kind === "image" ? boardTemplateReferenceNames(card.draft, sources) : sources
+  const submitted = card.kind === "image" ? boardTemplateReferenceNames(card.draft, input.snapshot.references) : input.snapshot.references
   if (JSON.stringify(BoardReference.array().parse(expected)) !== JSON.stringify(submitted))
     throw new BoardError("参考图已变化，请重新确认后发送")
   const prompt = (() => {
     try {
+      if (JSON.stringify(card.draft.styleTemplate) !== JSON.stringify(input.snapshot.styleTemplate)) throw new BoardError("模板使用参数与当前草稿不一致")
+      if (card.draft.styleTemplate) return boardTemplateContent(card.draft.styleTemplate, expected, true).prompt
       if (card.kind !== "image") return card.draft.prompt
       const prompt = boardPrompt(card.draft, expected, true).prompt
       if (prompt === input.snapshot.prompt) return prompt
@@ -795,7 +800,7 @@ export function importBoardGeneration(
     const defaults = BoardSettings.parse({})
     if (!card || card.kind !== "image" || card.uploadedImage || card.mediaSource || card.initialMedia ||
       card.operation || card.regeneration || card.taskLinks.length || card.currentGenerationID || card.cover || card.preview ||
-      card.continuation || card.draft.prompt.trim() || card.draft.mentions?.length || card.draft.assets.length ||
+      card.continuation || card.draft.styleTemplate || card.draft.prompt.trim() || card.draft.mentions?.length || card.draft.assets.length ||
       card.draft.references?.length || board.document.draftEdges.some((edge) => edge.targetID === card.id) ||
       Object.entries(defaults).some(([key, value]) => card.draft.settings[key as keyof typeof card.draft.settings] !== value) ||
       Object.keys(card.draft.settings).some((key) => !(key in defaults)))
@@ -824,9 +829,20 @@ export function importBoardGeneration(
     })
     const extra = "extra" in source.input && source.input.extra && typeof source.input.extra === "object" ? source.input.extra as Record<string, unknown> : undefined
     const names = Array.isArray(extra?.referenceImageNames) ? extra.referenceImageNames : []
-    const draft = BoardDraft.parse({ prompt: source.prompt, settings: parsed.success ? parsed.data : {}, assets: input.assets.map((asset, index) => ({
+    const usage = restoreStyleTemplateUsage({ input: source.input }, input.styleTemplate?.definition)
+    if (templateUsageMetadata({ input: source.input }) && !usage) throw new BoardError("原任务模板不可用，无法恢复模板输入")
+    if (JSON.stringify(usage) !== JSON.stringify(input.styleTemplate)) throw new BoardError("导入模板参数与原任务不一致")
+    const draft = BoardDraft.parse({ styleTemplate: usage, prompt: usage?.input.custom ?? source.prompt, settings: parsed.success ? parsed.data : {}, assets: input.assets.map((asset, index) => ({
       ...asset, name: typeof names[index] === "string" && names[index] ? names[index] : asset.name,
     })) })
+    const references = boardDraftReferences({ ...emptyBoard(), cards: [{ ...card, draft }] }, card.id, () => undefined)
+    const templateContent = draft.styleTemplate && boardTemplateContent(draft.styleTemplate, references, true)
+    if (templateContent && templateContent.prompt !== source.prompt.trim()) throw new BoardError("原任务模板配置已变化，无法完整恢复")
+    if (draft.styleTemplate && templateContent) {
+      draft.styleTemplate = { ...draft.styleTemplate, input: templateContent.input, mentions: templateContent.mentions }
+      draft.prompt = templateContent.input.custom
+      draft.mentions = templateContent.mentions.custom
+    }
     if (input.assets.length > boardReferenceLimit(draft.settings.styleModel))
       throw new BoardError("参考图数量超过模型上限")
     const generationID = crypto.randomUUID()
@@ -884,9 +900,10 @@ export function importBoardGeneration(
                   submissionID: input.submissionID,
                   visible: true,
                   snapshot: BoardSnapshot.parse({
-                    prompt: draft.prompt,
+                    prompt: templateContent?.prompt ?? draft.prompt,
+                    styleTemplate: draft.styleTemplate,
                     settings: draft.settings,
-                    references: boardDraftReferences({ ...emptyBoard(), cards: [{ ...card, draft }] }, card.id, () => undefined),
+                    references,
                   }),
                 },
               ],

@@ -6561,6 +6561,7 @@ export class Board extends HeyApiClient {
       submissionID?: string
       generationID?: string
       mediaID?: string
+      styleTemplate?: unknown
       position?: {
         x: number
         y: number
@@ -6587,6 +6588,7 @@ export class Board extends HeyApiClient {
             { in: "body", key: "submissionID" },
             { in: "body", key: "generationID" },
             { in: "body", key: "mediaID" },
+            { in: "body", key: "styleTemplate" },
             { in: "body", key: "position" },
             { in: "body", key: "assets" },
           ],

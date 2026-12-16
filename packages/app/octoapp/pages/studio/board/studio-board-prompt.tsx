@@ -1,14 +1,20 @@
 import { createEffect, onCleanup, onMount } from "solid-js"
 import { createStore } from "solid-js/store"
+import { Dynamic } from "solid-js/web"
 import type { BoardMention, BoardReference } from "@opencode-ai/core/studio-board"
 import { boardMentionContent, boardMentionDraft, boardMentionKey, boardReferenceNames } from "@opencode-ai/core/studio-board-mention"
 import { studioMentionName } from "@opencode-ai/core/studio-mentions"
 import { createStudioMentionEditor, type StudioMentionPreview } from "../studio-mentions"
 import { StudioReferencePreview } from "../studio-composer-parts"
 
-export type BoardPromptApi = { capture: () => void; insert: (reference: BoardReference) => void }
+export type BoardPromptApi = { capture: () => void; focus: () => void; insert: (reference: BoardReference) => void }
 
 export function StudioBoardPrompt(props: {
+  inline?: "main" | "extra"
+  mentionsEnabled?: boolean
+  onFocus?: () => void
+  label?: string
+  placeholder?: string
   prompt: string
   mentions?: BoardMention[]
   references: BoardReference[]
@@ -22,7 +28,7 @@ export function StudioBoardPrompt(props: {
   onUpload: (files: File[]) => void
   onReady: (api: BoardPromptApi | undefined) => void
 }) {
-  let input!: HTMLDivElement
+  let input!: HTMLElement
   let anchor!: HTMLSpanElement
   const [state, setState] = createStore({ composing: false, preview: undefined as StudioMentionPreview | undefined })
   const references = () => props.references.filter((reference) => reference.role === "reference")
@@ -55,12 +61,12 @@ export function StudioBoardPrompt(props: {
   })
   const sync = () => {
     const value = boardMentionDraft(editor.read(), [...references(), ...(props.mentions ?? [])])
-    if (!value.prompt) input.replaceChildren()
+    if (!value.prompt || props.inline && !value.prompt.trim()) input.replaceChildren()
     props.onChange(value.prompt, props.referencesPending && !props.mentions && !value.mentions.length ? undefined : value.mentions)
     editor.capture()
   }
   const typed = () => {
-    if (props.disabled || state.composing) return
+    if (props.disabled || state.composing || props.mentionsEnabled === false) return
     const rect = editor.atRect()
     if (!rect) return
     anchor.style.left = `${rect.right}px`
@@ -70,7 +76,9 @@ export function StudioBoardPrompt(props: {
   onMount(() => {
     props.onReady({
       capture: editor.capture,
+      focus: () => input.focus(),
       insert: (reference) => {
+        if (props.mentionsEnabled === false) return
         if (editor.insert(item(reference))) props.onClose()
       },
     })
@@ -92,15 +100,18 @@ export function StudioBoardPrompt(props: {
   })
   return (
     <>
-      <div
+      <Dynamic
+        component={props.inline ? "span" : "div"}
         ref={input!}
-        class="studio-composer-input studio-board-prompt"
+        class={props.inline ? `studio-composer-recipe-${props.inline}` : "studio-composer-input studio-board-prompt"}
+        tabIndex={props.inline ? 0 : undefined}
         role="textbox"
-        aria-label="生成提示词"
+        aria-label={props.label ?? "生成提示词"}
         aria-multiline="true"
         aria-disabled={props.disabled}
         contenteditable={!props.disabled}
-        data-placeholder="上传参考图、输入文字或@主体，描述你想生成的图片。"
+        data-placeholder={props.placeholder ?? "上传参考图、输入文字或@主体，描述你想生成的图片。"}
+        onFocus={props.onFocus}
         onInput={() => {
           if (!state.composing) {
             sync()
@@ -119,9 +130,14 @@ export function StudioBoardPrompt(props: {
           setState("composing", false)
           typed()
         }}
-        onPaste={(event) => {
+        onPaste={(event: ClipboardEvent) => {
           if (props.disabled) {
             event.preventDefault()
+            return
+          }
+          if (props.inline) {
+            event.preventDefault()
+            if (event.clipboardData?.getData("text/plain")) editor.paste(event, items())
             return
           }
           const files = Array.from(event.clipboardData?.files ?? []).filter((file) => file.type.startsWith("image/"))
@@ -132,7 +148,7 @@ export function StudioBoardPrompt(props: {
           }
           editor.paste(event, items())
         }}
-        onKeyDown={(event) => {
+        onKeyDown={(event: KeyboardEvent) => {
           if (event.isComposing || state.composing || props.disabled) return
           editor.capture()
           if (event.key === "Escape") {

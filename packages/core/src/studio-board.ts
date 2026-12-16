@@ -1,7 +1,8 @@
+import { StudioTemplateUsage, styleTemplateError, supportsStyleTemplate, templateFixedImages } from "./studio-style-template"
 import z from "zod"
 import { StudioOutpaintMetrics, STUDIO_OUTPAINT_RATIOS, studioOutpaintMetricsError } from "./studio-outpaint"
 import { isStudioCustomSizeValid } from "./studio-image-size"
-import { defaultStudioStyleModel, studioModelUnavailableMessage } from "./studio/model-availability"
+import { defaultStudioStyleModel, studioModelUnavailableMessage, studioStyleModelIdentity } from "./studio/model-availability"
 
 const point = z.object({ x: z.number().finite(), y: z.number().finite() })
 export const BOARD_TITLE_LIMIT = 200
@@ -77,7 +78,11 @@ export function boardImageOperationName(capability: z.infer<typeof BoardImageOpe
 }
 export const BOARD_UPSCALE_PROMPT = "将当前图片变清晰，提升分辨率和细节"
 export const BOARD_CUTOUT_PROMPT = "对当前图片进行抠图，移除背景并保留主体"
+export const BoardStyleTemplate = StudioTemplateUsage.extend({
+  mentions: z.object({ custom: z.array(BoardMention).optional(), mainPrompt: z.array(BoardMention).optional(), extraPrompt: z.array(BoardMention).optional() }).optional(),
+})
 export const BoardSnapshot = z.object({
+  styleTemplate: BoardStyleTemplate.optional(),
   prompt: z.string(),
   settings: BoardSettings,
   references: z.array(BoardReference),
@@ -116,6 +121,7 @@ export const BoardUploadedImage = z.object({
   height: z.number().int().positive(),
 })
 export const BoardDraft = z.object({
+  styleTemplate: BoardStyleTemplate.optional(),
   prompt: z.string().max(20000),
   mentions: z.array(BoardMention).optional(),
   settings: BoardSettings,
@@ -125,6 +131,7 @@ export const BoardDraft = z.object({
 })
 // Position is optional for older clients importing into an already saved blank card.
 export const BoardImport = z.object({
+  styleTemplate: StudioTemplateUsage.optional(),
   revision: z.number().int().nonnegative(),
   cardID: z.string().min(1),
   submissionID: z.string().min(1),
@@ -303,7 +310,8 @@ export function uniqueBoardReferences(references: BoardReference[]) {
 }
 
 export function boardReferenceLimit(styleModel: string) {
-  return styleModel.startsWith("seedream-") ? 4 : styleModel === "qwen" ? 3 : 1
+  const id = studioStyleModelIdentity(styleModel)?.id ?? styleModel
+  return id.startsWith("seedream-") ? 4 : id === "qwen" ? 3 : 1
 }
 
 export const BOARD_VIDEO_REFERENCE_LIMIT = 4
@@ -324,6 +332,11 @@ export function boardEdgeRole(
 }
 
 export function boardGenerationError(kind: BoardCard["kind"], snapshot: BoardSnapshot) {
+  if (snapshot.styleTemplate) {
+    if (kind !== "image" || snapshot.operation || !supportsStyleTemplate(snapshot.settings.styleModel)) return "当前模型或能力不支持风格模板"
+    const error = styleTemplateError(snapshot.styleTemplate, snapshot.references.length, boardReferenceLimit(snapshot.settings.styleModel))
+    if (error) return error
+  }
   if (snapshot.operation) {
     const name = boardImageOperationName(snapshot.operation.capability)
     if (kind !== "image") return `${name}只能生成图片卡片`
@@ -374,7 +387,7 @@ export function boardGenerationError(kind: BoardCard["kind"], snapshot: BoardSna
   )
     return "请先添加首帧图片"
   if (kind === "video" && settings.quality === "4k" && settings.count !== 1) return "4K 视频仅支持一次生成一份"
-  if (!snapshot.prompt.trim() && kind !== "video") return "请输入提示词"
+  if (!snapshot.styleTemplate && !snapshot.prompt.trim() && kind !== "video") return "请输入提示词"
 }
 
 export function boardDraftReferences(
@@ -465,6 +478,12 @@ export function boardEdgeError(
   if (purpose === "derivation" && target.operation?.source.sourceID !== sourceID) return "派生连线与任务来源不一致"
   if (purpose !== "derivation" && target.operation) return "派生卡片不接受参考图连线"
   if (target.kind === "image" && role !== "reference") return "图片卡片仅支持参考图"
+  if (target.draft.styleTemplate && purpose !== "derivation") {
+    const template = target.draft.styleTemplate.definition
+    if (template.reference_image_setting === "not_supported") return "该风格模板不支持参考图"
+    const limit = Math.min(template.reference_image_count, boardReferenceLimit(target.draft.settings.styleModel) - templateFixedImages(template).length)
+    if (boardDraftReferences(document, targetID, (source) => source?.id).length >= limit) return "参考图数量超过当前模板上限"
+  }
   if (
     document.draftEdges.some((edge) => edge.sourceID === sourceID && edge.targetID === targetID && edge.role === role)
   )

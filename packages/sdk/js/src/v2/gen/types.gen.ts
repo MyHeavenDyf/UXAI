@@ -8793,6 +8793,7 @@ export type StudioBoardImportData = {
     submissionID: string
     generationID: string
     mediaID: string
+    styleTemplate?: unknown
     position?: {
       x: number
       y: number

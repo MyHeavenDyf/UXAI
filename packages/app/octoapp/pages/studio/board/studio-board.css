@@ -2476,3 +2476,27 @@
 .studio-board-composer.video .studio-board-reference-warning {
   grid-column: 1/-1;
 }
+
+.studio-board-template-input {
+  flex: 1;
+  min-width: 0;
+}
+.studio-board-template-input > div {
+  min-width: 0;
+}
+.studio-board-dropdown > .studio-style-template-menu {
+  width: min(556px, calc(100vw - 48px));
+  height: min(530px, calc(100vh - 160px));
+  max-width: 100%;
+}
+.studio-board-dropdown > .studio-composer-template-preset-editor {
+  position: relative;
+  inset: auto;
+  transform: none;
+  width: min(556px, calc(100vw - 48px));
+  height: min(590px, calc(100vh - 160px));
+  max-width: 100%;
+}
+.studio-board-parameters {
+  flex-wrap: wrap;
+}

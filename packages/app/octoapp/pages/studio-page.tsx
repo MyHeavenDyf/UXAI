@@ -6257,6 +6257,8 @@ function StudioPageContent() {
             }
           >
             <StudioBoard
+              onListStyleTemplates={listStudioStyleTemplates}
+              styleTemplateListRevision={styleTemplateListRevision()}
               directory={projectDir()}
               http={server.current?.http ?? { url: "" }}
               sessionID={params.id}

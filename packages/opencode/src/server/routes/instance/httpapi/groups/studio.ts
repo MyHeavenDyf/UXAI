@@ -391,6 +391,7 @@ export const StudioApi = HttpApi.make("studio")
             submissionID: Schema.String,
             generationID: Schema.String,
             mediaID: Schema.String,
+            styleTemplate: Schema.optional(Schema.Unknown),
             position: Schema.optional(Schema.Struct({ x: Schema.Finite, y: Schema.Finite })),
             assets: Schema.optional(Schema.Array(Schema.Struct({
               id: Schema.String,

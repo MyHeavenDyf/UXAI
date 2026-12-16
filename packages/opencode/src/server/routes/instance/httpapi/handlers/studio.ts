@@ -1,3 +1,4 @@
+import { StudioTemplateUsage } from "@opencode-ai/core/studio-style-template"
 import { BoardSubmission } from "@opencode-ai/core/studio-board"
 import { BoardError, getBoard, importBoardGeneration, saveBoard, boardCovers } from "@/studio/studio-board-service"
 import {
@@ -679,6 +680,7 @@ export const studioHandlers = HttpApiBuilder.group(InstanceHttpApi, "studio", (h
       .handle("importBoardGeneration", (ctx) =>
         boardRequest(() => importBoardGeneration(ctx.params.sessionID, {
           ...ctx.payload,
+          styleTemplate: ctx.payload.styleTemplate === undefined ? undefined : StudioTemplateUsage.parse(ctx.payload.styleTemplate),
           assets: ctx.payload.assets?.map((asset) => ({ ...asset })),
         })),
       )
