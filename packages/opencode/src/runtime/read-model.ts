@@ -268,19 +268,33 @@ async function runRefresh(
     refreshed_at: now,
   }
 
-  Database.use((db) =>
-    db
-      .insert(RuntimeSessionProjectionTable)
-      .values(row)
-      .onConflictDoUpdate({ target: RuntimeSessionProjectionTable.dsh_session_id, set: { ...row, created_at: undefined } })
-      .run(),
-  )
+  // A rename that landed while this refresh was reading the log must win: the
+  // refresh started from a snapshot without the lock and would otherwise write
+  // the DSH title back and clear the lock (lost update).
+  const locked = Database.use((db) => {
+    const current = db
+      .select()
+      .from(RuntimeSessionProjectionTable)
+      .where(eq(RuntimeSessionProjectionTable.dsh_session_id, input.dshSessionID))
+      .get()
+    const final = {
+      ...row,
+      ...(current?.title_locked === true ? { title: current.title, title_locked: true } : {}),
+    }
+    db.insert(RuntimeSessionProjectionTable)
+      .values(final)
+      .onConflictDoUpdate({
+        target: RuntimeSessionProjectionTable.dsh_session_id,
+        set: { ...final, created_at: undefined },
+      })
+      .run()
+    return final
+  })
 
   return toProjection({
-    ...row,
-    title: row.title,
-    agent: row.agent,
-    title_locked: previous?.titleLocked === true,
+    ...locked,
+    title: locked.title,
+    agent: locked.agent,
   } as typeof RuntimeSessionProjectionTable.$inferSelect)
 }
 

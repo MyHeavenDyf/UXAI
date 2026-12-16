@@ -79,6 +79,22 @@ describe("AT19 transient provider waits", () => {
     expect(TaskPlan.waitingPlans()).toContain(plan.planId)
   })
 
+  test("a paused plan is never continued by the sweep", () => {
+    const plan = TaskPlan.create({ title: "at19 paused", steps: [{ id: "a", title: "a" }] })
+    TaskPlan.markWaiting(plan.planId, "429 rate limited", Date.now() - 1)
+    expect(TaskPlan.waitingPlans()).toContain(plan.planId)
+    TaskPlan.pause(plan.planId)
+    expect(TaskPlan.waitingPlans()).not.toContain(plan.planId)
+  })
+
+  test("claiming a step ends the wait", () => {
+    const plan = TaskPlan.create({ title: "at19 resume", steps: [{ id: "a", title: "a" }] })
+    TaskPlan.markWaiting(plan.planId, "network unreachable", Date.now() + 60_000)
+    expect(TaskPlan.status(plan.planId).waiting).toBeDefined()
+    expect(TaskPlan.claim(plan.planId, "a").ok).toBe(true)
+    expect(TaskPlan.status(plan.planId).waiting).toBeUndefined()
+  })
+
   test("a plan that is not waiting is never listed", () => {
     const plan = TaskPlan.create({ title: "at19 idle", steps: [{ id: "a", title: "a" }] })
     expect(TaskPlan.waitingPlans()).not.toContain(plan.planId)

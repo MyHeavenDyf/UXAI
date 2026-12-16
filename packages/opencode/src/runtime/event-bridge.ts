@@ -178,22 +178,36 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
 /** How long a plan waits after a transient provider failure before continuing. */
 const TRANSIENT_RETRY_MS = 60_000
 
-/** Quota / network / timeout failures: the turn may succeed later unchanged. */
+/**
+ * Quota / network / timeout failures: the turn may succeed later unchanged.
+ *
+ * Only the failure's own fields are inspected — matching the whole serialized
+ * reason once flagged permanent failures (a token count, an id or an exit code
+ * containing "429"/"503", or a "network policy violation") as transient and
+ * delayed them. When the failure cannot be classified it is **not** treated as
+ * transient: a real failure must not be silently retried.
+ */
 function isTransientFailure(reason: Record<string, unknown>) {
-  const text = JSON.stringify(reason).toLowerCase()
+  const fields = [reason.code, reason.status, reason.type, reason.kind, reason.message, reason.name]
+    .filter((value): value is string => typeof value === "string")
+    .map((value) => value.toLowerCase())
+  if (fields.length === 0) return false
+  const text = fields.join(" ")
+  if (/\b429\b|\b503\b|\b408\b/.test(text)) return true
   return (
     text.includes("rate limit") ||
     text.includes("rate_limit") ||
-    text.includes("429") ||
+    text.includes("ratelimit") ||
     text.includes("quota") ||
     text.includes("timeout") ||
     text.includes("timed out") ||
     text.includes("econnreset") ||
     text.includes("econnrefused") ||
-    text.includes("network") ||
+    text.includes("etimedout") ||
     text.includes("fetch failed") ||
+    text.includes("socket hang up") ||
     text.includes("overloaded") ||
-    text.includes("503")
+    text.includes("service unavailable")
   )
 }
 
@@ -262,16 +276,20 @@ function readExitCode(
       call.turn === undefined || call.step === undefined
         ? []
         : byTurn.filter((claim) => claim.step !== undefined && claim.step <= (call.step ?? Number.MAX_SAFE_INTEGER))
-    const newest = preceding.reduce<ActiveClaim[]>((best, claim) => {
-      if (best.length === 0) return [claim]
-      const bestStep = best[0]!.step ?? -1
-      const claimStep = claim.step ?? -1
-      if (claimStep > bestStep) return [claim]
-      if (claimStep === bestStep) return [...best, claim]
-      return best
-    }, [])
+    // Only a single claim taken before the call is unambiguous. With two claims
+    // both preceding the call the newest one is a guess — the tool call may
+    // belong to the older step (a model may claim two ready steps and then run
+    // the first one's command) — so that case is refused, as before.
     const candidates: ActiveClaim[] =
-      byStep.length === 1 ? byStep : newest.length === 1 ? newest : byTurn.length === 1 ? byTurn : claims.length === 1 ? claims : []
+      byStep.length === 1
+        ? byStep
+        : preceding.length === 1
+          ? preceding
+          : byTurn.length === 1
+            ? byTurn
+            : claims.length === 1
+              ? claims
+              : []
     if (candidates.length !== 1) return
     const claim = candidates[0]!
     sessionBindings(sessionId).set(call.callId, {

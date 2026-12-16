@@ -205,7 +205,7 @@ describe("M2 several claims in one turn", () => {
     await resetDatabase()
   })
 
-  test("a tool call binds to the newest claim taken at or before its step", async () => {
+  test("a single claim taken earlier in the turn binds the later call", async () => {
     await using tmp = await tmpdir()
     const dsh = "ses_multi_dsh"
     const octo = "ses_multi_octo"
@@ -218,20 +218,44 @@ describe("M2 several claims in one turn", () => {
         { id: "b", title: "b" },
       ],
     })
-    // The model claims one step per DSH step of the same turn.
+    // The model claims one step in step 1 of the turn …
+    expect(TaskPlan.claim(plan.planId, "a", { turn: 1, step: 1 }).ok).toBe(true)
+
+    const emit = bridge()
+    // … and runs its command in a later step of the same turn.
+    emit(toolCall(dsh, 1, "call-a", "bash", { command: "a.sh" }, { turn: 1, step: 3 }))
+    emit(toolResult(dsh, 2, "call-a", "a out", 0))
+
+    expect(Evidence.forStep(plan.planId, "a").map((row) => row.command)).toEqual(["a.sh"])
+  })
+
+  test("two claims both preceding a call are refused, not attributed to the newest", async () => {
+    await using tmp = await tmpdir()
+    const dsh = "ses_two_dsh"
+    const octo = "ses_two_octo"
+    RuntimeSessionMap.upsert({ dshSessionID: dsh, octoSessionID: octo, directory: tmp.path, migrated: false })
+    const plan = TaskPlan.create({
+      title: "two claims",
+      sessionID: octo,
+      steps: [
+        { id: "a", title: "a" },
+        { id: "b", title: "b" },
+      ],
+    })
     expect(TaskPlan.claim(plan.planId, "a", { turn: 1, step: 1 }).ok).toBe(true)
     expect(TaskPlan.claim(plan.planId, "b", { turn: 1, step: 2 }).ok).toBe(true)
 
     const emit = bridge()
-    // Step 1 belongs to the claim taken in step 1 …
+    // A call in step 1 still belongs to the claim taken in that step …
     emit(toolCall(dsh, 1, "call-a", "bash", { command: "a.sh" }, { turn: 1, step: 1 }))
     emit(toolResult(dsh, 2, "call-a", "a out", 0))
-    // … and a later step to the newest claim already taken before it.
-    emit(toolCall(dsh, 3, "call-b", "bash", { command: "b.sh" }, { turn: 1, step: 3 }))
-    emit(toolResult(dsh, 4, "call-b", "b out", 0))
+    // … but a call after both claims could belong to either: attributing it to
+    // the newest claim would be a guess, so nothing is recorded.
+    emit(toolCall(dsh, 3, "call-x", "bash", { command: "x.sh" }, { turn: 1, step: 3 }))
+    emit(toolResult(dsh, 4, "call-x", "x out", 0))
 
     expect(Evidence.forStep(plan.planId, "a").map((row) => row.command)).toEqual(["a.sh"])
-    expect(Evidence.forStep(plan.planId, "b").map((row) => row.command)).toEqual(["b.sh"])
+    expect(Evidence.forStep(plan.planId, "b")).toHaveLength(0)
   })
 
   test("two claims taken in the same step stay ambiguous and record nothing", async () => {

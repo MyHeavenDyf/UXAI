@@ -653,6 +653,8 @@ export const TaskPlan = {
     if (task.status === "running") return { ok: false, reason: "already-running" }
     if (task.status === "succeeded" || task.status === "cancelled") return { ok: false, reason: "already-finished" }
     if (task.status === "failed") return { ok: false, reason: "already-finished" }
+    // The plan is being worked on again: any transient wait is over.
+    TaskPlan.clearWaiting(planId)
     if (!TaskRegistry.claim(task.id, "queued", "running")) {
       const current = TaskRegistry.get(task.id)
       return { ok: false, reason: current?.status === "running" ? "already-running" : "already-finished" }
@@ -953,6 +955,7 @@ export const TaskPlan = {
     return atomic(() => {
     const plan = requirePlan(planId)
     // The caller confirmed the turn really stopped: the plan is now paused.
+    TaskPlan.clearWaiting(planId)
     TaskRegistry.update(planId, { payload: { ...planPayload(plan), phase: "paused" } })
     dropPlanClaims(planId)
     const { requeued, blocked } = requeueRunning(planId)
@@ -984,7 +987,21 @@ export const TaskPlan = {
   markWaiting(planId: string, reason: string, retryAt: number) {
     return atomic(() => {
     const plan = requirePlan(planId)
-    TaskRegistry.update(planId, { payload: { ...planPayload(plan), waiting: { reason, retryAt } } })
+    const payload = planPayload(plan)
+    // A new wait opens a new generation: the previous auto-continue action for
+    // this plan already settled, and a second transient failure in the same
+    // generation would otherwise never be continued again.
+    const epoch = (typeof payload.recoveryEpoch === "number" ? payload.recoveryEpoch : 0) + 1
+    TaskRegistry.update(planId, {
+      payload: {
+        ...payload,
+        waiting: { reason, retryAt },
+        recoveryEpoch: epoch,
+        autoContinueState: undefined,
+        autoContinueAt: undefined,
+        autoContinueEpoch: undefined,
+      },
+    })
     publishAfterCommit({ planId, type: "updated", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
     return TaskPlan.status(planId)
     })
@@ -994,9 +1011,21 @@ export const TaskPlan = {
   waitingPlans(now = Date.now()) {
     return TaskRegistry.list()
       .filter((task) => task.kind === PLAN_KIND)
-      .map((task) => ({ task, waiting: planPayload(task).waiting }))
-      .filter((entry) => entry.waiting !== undefined && entry.waiting.retryAt <= now)
+      .map((task) => ({ task, payload: planPayload(task) }))
+      // A paused, cancelled or settled plan is never continued by the sweep.
+      .filter((entry) => entry.payload.paused !== true && entry.task.status !== "cancelled")
+      .filter((entry) => entry.payload.waiting !== undefined && entry.payload.waiting.retryAt <= now)
       .map((entry) => entry.task.id)
+  },
+
+  /** Drop a plan's transient wait (the plan is being worked on again, or left). */
+  clearWaiting(planId: string) {
+    const plan = TaskRegistry.get(planId)
+    if (!plan || plan.kind !== PLAN_KIND) return
+    const payload = planPayload(plan)
+    if (payload.waiting === undefined) return
+    const { waiting: _waiting, ...rest } = payload
+    TaskRegistry.update(planId, { payload: rest })
   },
 
   /**

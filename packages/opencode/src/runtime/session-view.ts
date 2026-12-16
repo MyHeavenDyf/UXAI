@@ -251,7 +251,14 @@ export async function listRuntimeSessionInfos(
       // running workspace, so it used to boot a second DSH process (measured
       // ~2s per list) for a directory with nothing in it. Sessions that exist
       // without a process are still listed from their persisted mappings below.
-      const known = RuntimeSessionMap.list().some((mapping) => realPath(mapping.directory) === realPath(target))
+      // A project-scoped list keeps starting the runtime: a directory may hold
+      // DSH sessions that have no mapping yet (created by another host, or a
+      // mapping table that was rolled back), and only a live runtime can
+      // discover them. The global list is the one that used to boot a process
+      // per directory, so the guard is limited to it.
+      const known =
+        options.directory !== undefined ||
+        RuntimeSessionMap.list().some((mapping) => realPath(mapping.directory) === realPath(target))
       if (known) {
         const started = await getRuntime(target).catch((error: unknown) => {
           listWarnOnce(String((error as { message?: string } | undefined)?.message ?? error))
@@ -1140,9 +1147,21 @@ export async function forkRuntimeSession(octoSessionID: string, input: { atSeq?:
     migrated: false,
   })
   const created = RuntimeSessionMap.get(dshSessionID)!
+  const inherited = created.title ?? mapping.title
+  // The fork inherits the parent's title, which is a product decision: lock it
+  // so DSH's own title generation for the copied history cannot overwrite it.
+  if (inherited !== undefined) {
+    setProjectionTitle(dshSessionID, inherited, {
+      octoSessionID: created.octoSessionID,
+      directory: created.directory,
+      ...(created.agent === undefined ? {} : { agent: created.agent }),
+      migrated: created.migrated,
+      createdAt: created.createdAt,
+    })
+  }
   return buildSessionInfo(created, {
     projectID: await resolveProjectID(created.directory),
-    title: created.title ?? mapping.title ?? "Forked session",
+    title: inherited ?? "Forked session",
     updatedAt: Date.now(),
   })
 }
