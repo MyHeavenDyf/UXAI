@@ -199,3 +199,21 @@ cd .tmp/baseline-cfc4031/packages/opencode && bunx --bun bun@1.3.13 test --timeo
 契约变更同步的既有测试：`task-plan.test.ts`（checkpoint 带 fence；D-099 用例改为上报真实 `metadata.exitCode`）、`service.integration.test.ts`、`m1-authz.test.ts`、`script/verify-task-{recovery,durability}.ts`。
 
 当前 `test/runtime`（真实 DSH + opt-in 全开）= **290 pass / 0 fail**（49 文件）。已知不稳定：`fix-b18-mcp-bridge.test.ts` 的 stdio relay 用例在全量并发下 60s 超时，单跑 304ms 通过。
+
+## 9. M2 真实 DSH 委派验收（2026-12-17）
+
+新增 `packages/opencode/test/runtime/m2-delegation.integration.test.ts`（真实 DSH + stub 模型，无 mock 被测代码），7 例全绿：
+
+| 用例 | 覆盖 |
+|---|---|
+| 1+2+3+4+7 | 父会话建计划；一次 turn 内两个 `subagent` → 两个真实子会话；子会话经 tool bridge 领取（按需映射生效）、执行 `bash`、带 fence 完成；各自独立 Evidence（fence/command/归属不串）；全部完成后才 accepted |
+| 5 | 一个子代理失败 → 步骤重排 → 重试成功；另一步骤状态与证据行不变 |
+| 6a | 伪造证据（用另一步骤的 evidenceId）被拒 |
+| 6b | 重复完成幂等（result/verification/attempts/证据/revision 不变） |
+| 6c | 迟到结果只落旧 fence，不计入新 attempt |
+| 6d | 未委派会话不能领取/完成；委派子会话不能 cancel（ownerOnly） |
+| 6e | 真实 DSH 的命令证据来自执行器（干净退出记 `kind=command, exitCode=0`）；声称未执行的命令被拒 |
+
+该测试暴露并已修复三个源码缺陷：真实 DSH 无 `metadata.exitCode`（改为读取 `meta` 与 bash 渲染标记）、`verification.kind` 自由字符串可绕开证据要求（收敛为 command/test）、claim 不记录 DSH turn/step（新增 `RuntimeTurns` 并分级消歧）。另修复：未给 evidenceId 时按判定类型选证据；`octo_plan_*` 控制类工具不再记为步骤证据。
+
+当前 `test/runtime`（真实 DSH + opt-in 全开）= **299 pass / 0 fail**（50 文件）。

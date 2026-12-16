@@ -276,7 +276,8 @@
 | M2-4 | checkpoint 强制 fence；interrupt/resume/cancel 只清理本 plan 的 claim | B09 | **已完成** | `repro-recovery` B09 三例翻转通过 |
 | M2-5 | 不合成 exitCode：只有真实退出码才是 command 证据；模型侧 manual/external 判定被拒 | M2 | **已完成** | 新增「M2 exit codes are never synthesized」两例 |
 | M2-6 | 子会话按需补齐产品映射（tool bridge 首次调用时从 DSH 注册表解析，含父链） | M2 | **已完成** | `src/runtime/session-resolve.ts` + `service.ts` 注入 |
-| M2-7 | 真实 DSH 双子代理并行委派验收测试 | M2 验收 | **进行中** | 子代理编写 `test/runtime/m2-delegation.integration.test.ts` |
+| M2-7 | 真实 DSH 双子代理并行委派验收测试 | M2 验收 | **已完成** | `test/runtime/m2-delegation.integration.test.ts` 7 例全绿 |
+| M2-8 | 真实 DSH 暴露的三个缺陷修复（退出码读取 / kind 收敛 / turn-step 消歧） | M2 | **已完成** | 见提交 `6271bd9be`；证据按类型选取、控制类工具不自证 |
 
 **M2 已落地行为**
 
