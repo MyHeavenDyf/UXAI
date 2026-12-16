@@ -1,14 +1,16 @@
 # 测试报告（test-report）
 
-所有命令均在对应包目录执行，bun 版本 `1.3.13`（`bunx --bun bun@1.3.13`）。本报告包含 PR #1270 评审轮之后的最新结果。
+所有命令均在对应包目录执行，bun 版本 `1.3.13`（`bunx --bun bun@1.3.13`）。本报告包含 PR #1270 最新一轮（代码提交 `2791796d4`，已合入 `origin/dev` @ `426aa2d14`）的结果。
+
+> 数字口径：**本地实跑**结果；CI（Linux / Windows unit、E2E、Nix Eval、TypeCheck）需以 PR #1270 最新一次 workflow 为准，未完成前不得视为通过。
 
 ## 1. 自动化测试（最终执行结果）
 
 | 范围 | 命令 | 结果 |
 |---|---|---|
-| 服务端单测 + 集成 + 路由 | `bunx --bun bun@1.3.13 test --timeout 60000 test/model-status test/server/model-status-routes.test.ts` | **119 pass / 0 fail**（11 文件） |
+| 服务端单测 + 集成 + 路由 | `bunx --bun bun@1.3.13 test --timeout 60000 test/model-status test/server/model-status-routes.test.ts` | **147 pass / 0 fail**（12 文件） |
 | 服务端类型检查 | `bun typecheck`（packages/opencode） | 通过 |
-| 前端单测 | `bunx --bun bun@1.3.13 test --preload ./happydom.ts ./octoapp/utils/model-key.test.ts ./octoapp/context/model-status-store.test.ts` | **11 pass / 0 fail** |
+| 前端单测 | `bunx --bun bun@1.3.13 test --preload ./happydom.ts ./octoapp/utils/model-key.test.ts ./octoapp/context/model-status-store.test.ts` | **16 pass / 0 fail** |
 | 前端类型检查 | `bun typecheck`（packages/app） | 通过 |
 
 ### 服务端测试构成（`test/model-status/`）

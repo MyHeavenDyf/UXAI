@@ -26,7 +26,11 @@
 | `e096fc381` | P4：octoapp modelKey、store、context、indicator、模型选择器接入、i18n |
 | `2a3ba444b` | LLM 入口端到端状态流转测试 |
 | `314e6c103` | 子菜单刷新入口 + 交付文档 |
-| （本次） | 评审轮修复：P1 全部 5 项 + P2 1~6 项 |
+| （评审轮） | P1 全部 5 项 + P2 1~6 项 |
+| `8c0b4a472` | 综合评审修复：模型列表逐模型判定、探测任务注册时序、误标红、单调时钟、日志与指标、前端白屏与断连、SDK `enabled` |
+| `235c41244` | 刷新入口改用刷新图标 |
+| `8d7b9b41a` | 探测请求带上 `chat.headers` 插件 header（昇腾 / Octo 特殊鉴权头） |
+| `2791796d4` | 模型 ID 严格匹配、403 分类、流式读取上限、快照失败退避重试；已合入 `origin/dev` @ `426aa2d14` |
 
 ## 评审轮（PR #1270）修复清单
 
@@ -54,11 +58,11 @@
 
 | 命令 | 结果 |
 |---|---|
-| `bunx --bun bun@1.3.13 test --timeout 60000 test/model-status test/server/model-status-routes.test.ts` | **119 pass / 0 fail**（11 文件） |
-| 前端 `model-key` / `model-status-store` | **11 pass / 0 fail** |
+| `bunx --bun bun@1.3.13 test --timeout 60000 test/model-status test/server/model-status-routes.test.ts` | **147 pass / 0 fail**（12 文件） |
+| 前端 `model-key` / `model-status-store` | **16 pass / 0 fail** |
 | `bun typecheck`（opencode / app） | 通过 |
 
-回归（与基线逐项一致，无回归）：provider 58/35、llm 9/5、processor-effect 17/2、prompt 71/2、httpapi-bridge 25/1、agent 63/2。
+回归：`test/schedule/worker.test.ts` 6 pass / 0 fail；`test/server/httpapi-bridge.test.ts` 27 pass / 1 fail（既有差异：session 路由参数 parity，**不含** `/model-status`）。
 
 ## 下一步
 
