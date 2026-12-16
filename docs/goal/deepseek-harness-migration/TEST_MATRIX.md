@@ -270,3 +270,25 @@ cd .tmp/baseline-cfc4031/packages/opencode && bunx --bun bun@1.3.13 test --timeo
   桥接）。这是发布时需要告知的包体与内存代价。
 - 未测：25k/50k 长历史恢复、首 token 延迟、真实 provider 下的端到端延迟（需凭据）。
 
+
+## 12. M6 长历史恢复基准：未完成（2026-12-17）
+
+`script/benchmark-recovery.ts`（1k / 10k / 25k / 50k turns）在集成树上**任何规模都挂起**：
+10 turns 运行超过 10 分钟无输出，1k turns 超过 20 分钟，50k turns 超过 40 分钟。脚本流程为
+`control.migrate(...)` → 重启 runtime → `runtime.resume(sessionID)` → `control.state(...)`；
+`POST /migrate/session` 路由与 `control.migrate` / `adapter.resume` 均存在，因此挂起点在
+migrate 或 DSH `session/resume` 之一，尚未定位。
+
+复现命令：
+
+```bash
+cd packages/opencode
+OCTO_DSH_BIN=<dsh>/lib/bin.js OCTO_NODE_BIN=<node 24> \
+  bunx --bun bun@1.3.13 run script/benchmark-recovery.ts --turns 10
+```
+
+结论：**25k/50k 恢复包线本轮未取得数据**，任务书 M6 的该项验收仍为未完成，不得引用旧
+x86_64 基线（50k resume ≤1.5s、RSS ≤480MB）作为本机结论。
+
+环境观察（与本次改动无关）：主仓库有一个已运行约 7 小时的 Electron 应用及其两个 DSH 子进程
+（`packages/desktop/runtime`），未触碰。
