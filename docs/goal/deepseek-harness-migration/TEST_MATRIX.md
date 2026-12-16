@@ -271,24 +271,31 @@ cd .tmp/baseline-cfc4031/packages/opencode && bunx --bun bun@1.3.13 test --timeo
 - 未测：25k/50k 长历史恢复、首 token 延迟、真实 provider 下的端到端延迟（需凭据）。
 
 
-## 12. M6 长历史恢复基准：未完成（2026-12-17）
+## 12. M6 长历史恢复包线（2026-12-17，macOS 26.5 arm64）
 
-`script/benchmark-recovery.ts`（1k / 10k / 25k / 50k turns）在集成树上**任何规模都挂起**：
-10 turns 运行超过 10 分钟无输出，1k turns 超过 20 分钟，50k turns 超过 40 分钟。脚本流程为
-`control.migrate(...)` → 重启 runtime → `runtime.resume(sessionID)` → `control.state(...)`；
-`POST /migrate/session` 路由与 `control.migrate` / `adapter.resume` 均存在，因此挂起点在
-migrate 或 DSH `session/resume` 之一，尚未定位。
+`script/benchmark-recovery.ts`（集成树）。此前记录的「挂起」是脚本跑完不退出（未关闭模型桥、
+stub 与 DSH 子进程）加上管道缓冲造成的假象；已补收尾与显式退出。
+
+| turns | events | migrate | resume | DSH 子进程 RSS |
+|---|---|---|---|---|
+| 1,000 | 6,003 | 118 ms | 79 ms | 410 MB |
+| 10,000 | 60,003 | 370 ms | 310 ms | 431 MB |
+| 25,000 | 150,003 | 1,053 ms | 551 ms | 539 MB |
+| 50,000 | 300,003 | 1,705 ms | **1,094 ms** | **582 MB** |
+
+对照旧 x86_64 基线（50k resume ≤1.5s、RSS ≤480MB）：
+
+- **resume 达标**（1.09s ≤ 1.5s）。
+- **RSS 超出约 21%**（582MB > 480MB）。任务书要求「若环境不同先校准，不能随意降低门槛」，
+  因此登记为**发布前需决策项**，不擅自放宽。
 
 复现命令：
 
 ```bash
 cd packages/opencode
 OCTO_DSH_BIN=<dsh>/lib/bin.js OCTO_NODE_BIN=<node 24> \
-  bunx --bun bun@1.3.13 run script/benchmark-recovery.ts --turns 10
+  bunx --bun bun@1.3.13 run script/benchmark-recovery.ts --turns 1000,10000,25000,50000
 ```
-
-结论：**25k/50k 恢复包线本轮未取得数据**，任务书 M6 的该项验收仍为未完成，不得引用旧
-x86_64 基线（50k resume ≤1.5s、RSS ≤480MB）作为本机结论。
 
 环境观察（与本次改动无关）：主仓库有一个已运行约 7 小时的 Electron 应用及其两个 DSH 子进程
 （`packages/desktop/runtime`），未触碰。
