@@ -23,6 +23,7 @@ import { Schedule } from "@/schedule/schedule"
 import { SessionPrompt } from "@/session/prompt"
 import { Instance } from "./instance"
 import { ModelStatus } from "@/model-status/manager"
+import { ModelStatusProviders } from "@/model-status/providers"
 import { registerDisposer } from "@/effect/instance-registry"
 import { elapsedMs, PerfPrefix, perfInfo, perfWarn } from "@/util/perf"
 
@@ -167,6 +168,8 @@ export const layer = Layer.effect(
               prompts: promptSvc,
             }),
           ],
+          // 模型状态感知:注册模型 + 启动延迟分批健康探测(失败只告警)。
+          ["modelStatus", ModelStatusProviders.syncWith(providerSvc).pipe(Effect.asVoid)],
         ] as Array<[string, Effect.Effect<unknown, never, Scope.Scope>]>,
         ([phase, effect]) => background(phase, effect),
         { concurrency: "unbounded", discard: true },

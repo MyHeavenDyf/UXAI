@@ -122,6 +122,12 @@ import type {
   MemoryListResponses,
   MemoryRemoveErrors,
   MemoryRemoveResponses,
+  ModelStatusGetErrors,
+  ModelStatusGetResponses,
+  ModelStatusListResponses,
+  ModelStatusRefresh,
+  ModelStatusRefreshErrors,
+  ModelStatusRefreshResponses,
   OutputFormat,
   Part as Part2,
   PartDeleteErrors,
@@ -3170,6 +3176,107 @@ export class Mcp extends HeyApiClient {
   private _auth?: Auth2
   get auth(): Auth2 {
     return (this._auth ??= new Auth2({ client: this.client }))
+  }
+}
+
+export class ModelStatus extends HeyApiClient {
+  /**
+   * List model status
+   *
+   * Status of every configured model: local usage plus the latest provider health check.
+   */
+  public list<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<ModelStatusListResponses, unknown, ThrowOnError>({
+      url: "/model-status",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Get model status
+   *
+   * Status of a single model. The modelKey path segment must be URL encoded.
+   */
+  public get<ThrowOnError extends boolean = false>(
+    parameters: {
+      modelKey: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "modelKey" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<ModelStatusGetResponses, ModelStatusGetErrors, ThrowOnError>({
+      url: "/model-status/{modelKey}",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Refresh model status
+   *
+   * Trigger provider health probes. In-flight probes are reused, never duplicated.
+   */
+  public refresh<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      modelStatusRefresh?: ModelStatusRefresh
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { key: "modelStatusRefresh", map: "body" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<ModelStatusRefreshResponses, ModelStatusRefreshErrors, ThrowOnError>({
+      url: "/model-status/refresh",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
   }
 }
 
@@ -8672,6 +8779,11 @@ export class OpencodeClient extends HeyApiClient {
   private _mcp?: Mcp
   get mcp(): Mcp {
     return (this._mcp ??= new Mcp({ client: this.client }))
+  }
+
+  private _modelStatus?: ModelStatus
+  get modelStatus(): ModelStatus {
+    return (this._modelStatus ??= new ModelStatus({ client: this.client }))
   }
 
   private _project?: Project

@@ -58,6 +58,32 @@ export type ProviderHealth = Schema.Schema.Type<typeof ProviderHealth>
 export const SnapshotReason = Schema.Literals(["init", "config-changed", "check-batch-completed", "reconnect"])
 export const CheckResult = Schema.Literals(["success", "failed", "reused", "cancelled"])
 
+export const SnapshotResponse = Schema.Struct({
+  sequence: NonNegativeInt,
+  updatedAt: NonNegativeInt,
+  models: Schema.Array(ModelStatus),
+})
+  .annotate({ identifier: "ModelStatusSnapshot" })
+  .pipe(withStatics((s) => ({ zod: zod(s) })))
+
+export const RefreshPayload = Schema.Struct({
+  modelKeys: Schema.optional(Schema.Array(Schema.String)),
+  providerInstanceIds: Schema.optional(Schema.Array(Schema.String)),
+  all: Schema.optional(Schema.Boolean),
+})
+  .annotate({ identifier: "ModelStatusRefresh" })
+  .pipe(withStatics((s) => ({ zod: zod(s) })))
+
+export const RefreshTask = Schema.Struct({
+  providerInstanceId: Schema.String,
+  taskId: Schema.String,
+  reused: Schema.Boolean,
+})
+
+export const RefreshResponse = Schema.Struct({ tasks: Schema.Array(RefreshTask) })
+  .annotate({ identifier: "ModelStatusRefreshResult" })
+  .pipe(withStatics((s) => ({ zod: zod(s) })))
+
 export const Event = {
   Updated: BusEvent.define(
     "model.status.updated",

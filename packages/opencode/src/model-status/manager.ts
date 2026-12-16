@@ -36,6 +36,7 @@ export interface State {
 }
 
 const states = new Map<string, State>()
+let generationCounter = 0
 const directoryOverrides = new Map<string, Overrides | undefined>()
 let globalOverrides: Overrides | undefined
 let disposerRegistered = false
@@ -53,6 +54,15 @@ export function enabled(): boolean {
   const ctx = currentContext()
   if (!ctx) return !Flag.OCTO_DISABLE_MODEL_STATUS && globalOverrides?.enabled !== false
   return enabledFor(ctx.directory)
+}
+
+/**
+ * Shared monotonic generation. Probe tasks capture it when they start, real
+ * call results take the next value when they land, so a probe that returns
+ * late can never overwrite a newer observation.
+ */
+export function nextGeneration(): number {
+  return ++generationCounter
 }
 
 function currentContext(): InstanceContext | undefined {
@@ -210,7 +220,7 @@ function recordFailure(state: State, providerID: string, modelID: string, error:
   const providerInstanceId = ModelKey.providerInstanceId(providerID)
   const previous = state.health.get(providerInstanceId)
   const now = Date.now()
-  const generation = (previous?.generation ?? 0) + 1
+  const generation = nextGeneration()
   const base: HealthState = {
     providerInstanceId,
     status: "unknown",
@@ -287,7 +297,7 @@ function recordSuccess(state: State, providerID: string, modelID: string): void 
     checkedAt: now,
     consecutiveFailures: 0,
     source: "inference",
-    generation: (previous?.generation ?? 0) + 1,
+    generation: nextGeneration(),
   }
   const applied = applyHealth(state, next)
   if (!applied && hadDefinitive) recompute(state, [modelKey])
@@ -370,6 +380,8 @@ export function list(ctx?: InstanceContext): ModelStatus[] {
 export function get(modelKey: string, ctx?: InstanceContext): ModelStatus | undefined {
   const current = state(ctx)
   if (!current) return undefined
+  const known = current.models.has(modelKey) || current.tracker.list().some((entry) => entry.modelKey === modelKey)
+  if (!known) return undefined
   recompute(current, [modelKey])
   return current.statuses.get(modelKey)
 }
