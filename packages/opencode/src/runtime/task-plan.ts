@@ -117,6 +117,12 @@ export type PlanStep = {
   verification?: Verification
   /** True when a side-effect step was interrupted and must be confirmed before it runs again. */
   resumeBlocked: boolean
+  /**
+   * Step-level execution state for the product UI (M3): the task machine keeps
+   * its five statuses, and this exposes the interruption states the task book
+   * asks for on top of them.
+   */
+  state: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "recovering" | "queued_after_interruption" | "awaiting_confirmation"
   /** When the current attempt was claimed (only while running). */
   claimedAt?: number
   /** Host process running the current attempt (only while running). */
@@ -359,6 +365,15 @@ function toStep(task: RuntimeTask, statuses: Map<string, TaskStatus>): PlanStep 
     ...(task.result === undefined ? {} : { result: task.result }),
     ...(payload.verification === undefined ? {} : { verification: payload.verification }),
     resumeBlocked: payload.resumeBlocked === true,
+    // M3: explicit interruption states on top of the task machine's statuses.
+    state:
+      payload.resumeBlocked === true
+        ? "awaiting_confirmation"
+        : task.status === "running" && (payload.attempts ?? 0) > 0
+          ? "recovering"
+          : task.status === "queued" && (payload.attempts ?? 0) > 0
+            ? "queued_after_interruption"
+            : (task.status as "queued" | "running" | "succeeded" | "failed" | "cancelled"),
     ...(task.status === "running" && payload.claimedAt !== undefined ? { claimedAt: payload.claimedAt } : {}),
     ...(task.status === "running" && payload.ownerPid !== undefined
       ? { ownerPid: payload.ownerPid, ownerAlive: processAlive(payload.ownerPid) }
