@@ -102,6 +102,48 @@ describe("agent task client", () => {
     })
   })
 
+  test("watchAgentTask reconnects after a dropped stream and refreshes the snapshot", async () => {
+    // First attempt fails like a dropped connection; the second one delivers
+    // events. The watcher must report the error, reconnect, and emit the
+    // synthetic `updated` that makes the caller re-read the plan snapshot — a
+    // restart may have happened while the client was offline.
+    const calls: Array<{ method: string }> = []
+    let attempts = 0
+    const client = {
+      sse: {
+        get: async () => {
+          attempts += 1
+          calls.push({ method: "sse" })
+          if (attempts === 1) throw new Error("stream dropped")
+          return {
+            stream: (async function* () {
+              yield { planId: "plan_1", type: "step.updated", at: 2 }
+            })(),
+          }
+        },
+      },
+    } as unknown as AgentTaskClient
+
+    const seen: Array<{ type: string }> = []
+    const errors: unknown[] = []
+    const stop = watchAgentTask(
+      client,
+      "plan_1",
+      (event) => {
+        seen.push(event as { type: string })
+        if (seen.length >= 2) stop()
+      },
+      (error) => errors.push(error),
+    )
+    // The reconnect waits a second between attempts.
+    await new Promise((resolve) => setTimeout(resolve, 1_300))
+    stop()
+    expect(errors).toHaveLength(1)
+    expect(attempts).toBeGreaterThanOrEqual(2)
+    // The synthetic refresh first, then the replayed event: no ghost ordering.
+    expect(seen.map((event) => event.type)).toEqual(["updated", "step.updated"])
+  })
+
   test("watchAgentTask streams events and stops on unsubscribe", async () => {
     const { client } = recordingClient()
     const seen: unknown[] = []
