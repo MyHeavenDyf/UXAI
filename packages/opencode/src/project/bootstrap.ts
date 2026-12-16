@@ -162,6 +162,7 @@ export const layer = Layer.effect(
               schedule: scheduleSvc,
               sessions: sessionSvc,
               prompts: promptSvc,
+              provider: providerSvc,
             }),
           ],
         ] as Array<[string, Effect.Effect<unknown, never, Scope.Scope>]>,
