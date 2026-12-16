@@ -6,6 +6,7 @@ import { ModelStatus } from "@/model-status/manager"
 import { ModelStatusProviders } from "@/model-status/providers"
 import type { ModelStatusSchema } from "@/model-status/schema"
 import { configureModelsApiHeaders } from "@/plugin/model-headers"
+import { notFound } from "../errors"
 
 export const modelStatusHandlers = HttpApiBuilder.group(InstanceHttpApi, "model-status", (handlers) =>
   Effect.gen(function* () {
@@ -19,13 +20,19 @@ export const modelStatusHandlers = HttpApiBuilder.group(InstanceHttpApi, "model-
       const { ctx } = yield* sync
       // snapshot 与 sequence 在同一步内取,保证原子一致
       const snapshot = ModelStatus.snapshot(ctx)
-      return { sequence: snapshot.sequence, updatedAt: Date.now(), models: snapshot.models }
+      return {
+        sequence: snapshot.sequence,
+        updatedAt: Date.now(),
+        enabled: ModelStatus.enabled(ctx),
+        models: snapshot.models,
+      }
     })
 
     const get = Effect.fn("ModelStatusHttpApi.get")(function* (input: { params: { modelKey: string } }) {
       const { ctx } = yield* sync
       const status = ModelStatus.get(input.params.modelKey, ctx)
-      if (!status) return yield* Effect.fail(new HttpApiError.NotFound({}))
+      // 与 Hono 后端返回同一错误体（NotFoundError），而不是无消息的内置错误。
+      if (!status) return yield* Effect.fail(notFound(`Unknown model: ${input.params.modelKey}`))
       return status
     })
 

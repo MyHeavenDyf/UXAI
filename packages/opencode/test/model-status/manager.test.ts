@@ -158,6 +158,39 @@ describe("ModelStatus manager", () => {
     })
   })
 
+  test("an unclassified error never escalates the provider", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      for (const id of ["req_1", "req_2", "req_3", "req_4"]) fail(id, new Error("something odd happened"))
+      expect(ModelStatus.get(KEY)?.availability).toBe("unknown")
+      expect(ModelStatus.health(KEY)?.consecutiveFailures).toBe(0)
+    })
+  })
+
+  test("a definitive error supersedes an earlier weaker observation of the same request", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      begin("req_1")
+      ModelStatus.track.attemptFailed("req_1", { statusCode: 500, message: "boom" })
+      ModelStatus.track.retrying("req_1", 1)
+      ModelStatus.track.attemptFailed("req_1", { statusCode: 401, message: "invalid api key" })
+      ModelStatus.track.end("req_1", "failed")
+      expect(ModelStatus.get(KEY)?.availability).toBe("unavailable")
+      expect(ModelStatus.get(KEY)?.reasonCode).toBe("AUTH_FAILED")
+    })
+  })
+
+  test("an ignored error does not consume the single failure observation", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      begin("req_1")
+      ModelStatus.track.attemptFailed("req_1", { name: "AbortError", aborted: true })
+      ModelStatus.track.attemptFailed("req_1", { statusCode: 500, message: "boom" })
+      ModelStatus.track.end("req_1", "failed")
+      expect(ModelStatus.health(KEY)?.consecutiveFailures).toBe(1)
+    })
+  })
+
   test("a later successful request clears the failure bookkeeping", async () => {
     await withInstance(() => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])

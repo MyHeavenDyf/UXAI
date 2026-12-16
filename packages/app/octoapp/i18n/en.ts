@@ -280,6 +280,7 @@ export const dict = {
   "model.status.checking": "Checking model status…",
   "model.status.refresh": "Refresh model status",
   "model.status.refresh.provider": "Refresh this provider",
+  "model.status.refresh.short": "Refresh",
   "model.status.inUse": "{{count}} request(s) running on this client",
   "model.status.serviceUnconfirmed": "Service state not confirmed",
   "model.status.reason.idle": "Latest check succeeded, no local request",

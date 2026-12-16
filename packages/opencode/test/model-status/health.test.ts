@@ -67,6 +67,35 @@ describe("ModelStatusHealth", () => {
     })
   })
 
+  test("a model missing from the provider model list stays unknown, never green", async () => {
+    await withInstance(async (ctx) => {
+      const models = [target({ modelID: "m1" }), target({ modelID: "m2", apiModelID: "vendor/m2" })]
+      ModelStatus.registerModels(models.map((item) => ({ providerID: item.providerID, modelID: item.modelID })))
+      const instance = checker(ctx, models, async () =>
+        new Response(JSON.stringify({ data: [{ id: "m1" }, { id: "other" }] }), { status: 200 }),
+      )
+      await instance.refresh({ all: true })
+      await Bun.sleep(60)
+      expect(ModelStatus.get(ModelKey.make("ascend", "m1"))?.availability).toBe("available")
+      const missing = ModelStatus.get(ModelKey.make("ascend", "m2"))
+      expect(missing?.availability).toBe("unknown")
+      expect(missing?.reasonCode).toBe("STATUS_UNKNOWN")
+      expect(ModelStatus.health(ModelKey.make("ascend", "m2"))?.errorMessage).toContain("not listed")
+      instance.stop()
+    })
+  })
+
+  test("an unreadable model list keeps the endpoint level result", async () => {
+    await withInstance(async (ctx) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "m1" }])
+      const instance = checker(ctx, [target()], async () => new Response("{}", { status: 200 }))
+      await instance.refresh({ all: true })
+      await Bun.sleep(60)
+      expect(ModelStatus.get(ModelKey.make("ascend", "m1"))?.availability).toBe("available")
+      instance.stop()
+    })
+  })
+
   test("per-model endpoints keep independent health", async () => {
     await withInstance(async (ctx) => {
       const models = [
@@ -137,7 +166,11 @@ describe("ModelStatusHealth", () => {
       const status = ModelStatus.get(ModelKey.make("ascend", "m1"))
       expect(status?.availability).toBe("unavailable")
       expect(status?.reasonCode).toBe("AUTH_FAILED")
-      expect(status?.reason).toContain("Missing API key")
+      expect(ModelStatus.health(ModelKey.make("ascend", "m1"))?.errorMessage).toContain("Missing API key")
+      // 同步结束的任务不能残留在 tasks 里，否则后续刷新只会一直“复用”它。
+      expect(instance.inFlight()).toBe(0)
+      const second = await instance.refresh({ all: true })
+      expect(second[0]?.reused).toBe(false)
       instance.stop()
     })
   })

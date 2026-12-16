@@ -153,4 +153,23 @@ describe("ModelStatusEngine", () => {
     const c = compute({ health: health(), local: { active: 1, queued: 0 } })
     expect(ModelStatusEngine.signature(a)).not.toBe(ModelStatusEngine.signature(c))
   })
+
+  test("freshness uses the monotonic clock when available", () => {
+    const base = health({ checkedAtMono: 1_000 })
+    expect(compute({ health: base, nowMono: 1_000 + TTL - 1 }).availability).toBe("available")
+    const stale = compute({ health: base, nowMono: 1_000 + TTL + 1 })
+    expect(stale.availability).toBe("unknown")
+    expect(stale.reasonCode).toBe("STATUS_STALE")
+    // 墙钟被回拨也不能让过期数据继续显示绿色。
+    const rolled = compute({ health: base, now: NOW + TTL * 10, nowMono: 1_000 + TTL + 1 })
+    expect(rolled.availability).toBe("unknown")
+  })
+
+  test("reason never echoes the provider error body", () => {
+    const status = compute({
+      health: health({ status: "degraded", errorCode: "PROVIDER_RATE_LIMITED", errorMessage: "leaked prompt text" }),
+    })
+    expect(status.reason).not.toContain("leaked prompt text")
+    expect(status.reason).toBe("Provider returned a temporary rate limit")
+  })
 })

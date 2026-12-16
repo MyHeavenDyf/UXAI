@@ -16,12 +16,16 @@ export interface HealthState {
   providerInstanceId: string
   status: HealthStatus
   checkedAt: number
+  /** Monotonic counterpart of `checkedAt`; freshness must not depend on the wall clock. */
+  checkedAtMono?: number
   latencyMs?: number
   consecutiveFailures: number
   errorCode?: ReasonCode
   errorMessage?: string
   /** Absolute epoch ms until which automatic probing stays suppressed. */
   retryAfter?: number
+  /** Monotonic counterpart of `retryAfter`. */
+  retryAfterMono?: number
   source: "provider_api" | "inference"
   /** Monotonic probe generation; older results must never overwrite newer ones. */
   generation: number
@@ -42,6 +46,8 @@ export interface EngineInput {
   definitive?: DefinitiveFlag
   checking?: boolean
   now: number
+  /** Monotonic counterpart of `now` (`performance.now()`); falls back to `now`. */
+  nowMono?: number
   ttlMs: number
 }
 
@@ -103,8 +109,19 @@ export function compute(input: EngineInput): ComputedStatus {
   const queued = Math.max(0, Math.trunc(input.local.queued))
   const inUse = active > 0 || queued > 0
   const health = input.health
-  const retryWindow = health?.retryAfter !== undefined && health.retryAfter > input.now
-  const stale = !health || (!retryWindow && input.now - health.checkedAt > input.ttlMs)
+  const nowMono = input.nowMono ?? input.now
+  // 新鲜度一律用单调时钟判断，避免系统时间跳变导致整体误判过期或长期不失效。
+  const retryWindow =
+    health?.retryAfterMono !== undefined
+      ? health.retryAfterMono > nowMono
+      : health?.retryAfter !== undefined && health.retryAfter > input.now
+  const age =
+    health === undefined
+      ? Number.POSITIVE_INFINITY
+      : health.checkedAtMono !== undefined
+        ? nowMono - health.checkedAtMono
+        : input.now - health.checkedAt
+  const stale = !health || (!retryWindow && age > input.ttlMs)
   const healthStatus: HealthStatus = stale ? "unknown" : health.status
   const localReason: ReasonCode = active > 0 ? "LOCAL_REQUEST_ACTIVE" : "LOCAL_REQUEST_QUEUED"
 
@@ -129,7 +146,8 @@ export function compute(input: EngineInput): ComputedStatus {
       : health && !stale
         ? health.source
         : "runtime"
-    const reason = health?.errorMessage && reasonCode === health.errorCode ? health.errorMessage : REASON_TEXT[reasonCode]
+    // `reason` 是面向用户的短文案，绝不透传 provider 原始错误体（可能含 prompt / 凭据）。
+    const reason = REASON_TEXT[reasonCode]
     return { ...base, availability, reasonCode, reason, source, healthConfidence: confidence }
   }
 

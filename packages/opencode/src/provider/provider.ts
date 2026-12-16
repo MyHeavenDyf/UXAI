@@ -130,6 +130,9 @@ const SENSITIVE_HEADER_KEYS = new Set([
   "proxy-authorization",
 ])
 
+/** Headers that count as an explicit credential when judging "is a key configured". */
+const AUTH_HEADER_KEYS = new Set(["authorization", "x-api-key", "api-key", "apikey"])
+
 function sanitizeHeaders(input: Headers | Record<string, string> | undefined | null): Record<string, string> {
   if (!input) return {}
   const out: Record<string, string> = {}
@@ -2762,6 +2765,9 @@ const layer: Layer.Layer<
       const dispatcher = shouldUseBypassDispatcher(model.providerID, url)
         ? yield* Effect.promise(() => getBypassDispatcher())
         : undefined
+      // 凭据不只在 apiKey 字段里：显式 Authorization / api-key 头同样是有效鉴权。
+      // 只认标准鉴权头，不把任意自定义头当作有效认证。
+      const hasAuthHeader = Object.keys(headers).some((key) => AUTH_HEADER_KEYS.has(key.toLowerCase()))
       return {
         url,
         headers,
@@ -2769,7 +2775,7 @@ const layer: Layer.Layer<
         fetchImpl: resolved.customFetch,
         dispatcher: dispatcher ?? undefined,
         requiresApiKey: resolved.options["requires_api_key"] === true,
-        hasApiKey: Boolean(resolved.apiKey),
+        hasApiKey: Boolean(resolved.apiKey) || hasAuthHeader,
       } satisfies ProbeEndpoint
     })
 

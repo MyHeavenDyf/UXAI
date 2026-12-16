@@ -1792,6 +1792,7 @@ export type McpUnsupportedOAuthError = {
 export type ModelStatusSnapshot = {
   sequence: number
   updatedAt: number
+  enabled: boolean
   models: Array<ModelStatus>
 }
 
@@ -6029,7 +6030,7 @@ export type ModelStatusGetData = {
 
 export type ModelStatusGetErrors = {
   /**
-   * Not found
+   * NotFoundError
    */
   404: NotFoundError
 }

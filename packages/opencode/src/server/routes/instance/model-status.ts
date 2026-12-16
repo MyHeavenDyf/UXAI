@@ -9,8 +9,7 @@ import { ModelStatus } from "@/model-status/manager"
 import { ModelStatusProviders } from "@/model-status/providers"
 import { ModelStatusSchema } from "@/model-status/schema"
 import { configureModelsApiHeaders } from "@/plugin/model-headers"
-
-const NotFound = z.object({ error: z.string() })
+import { NotFoundError } from "@/storage/storage"
 
 export const ModelStatusRoutes = lazy(() =>
   new Hono()
@@ -33,7 +32,12 @@ export const ModelStatusRoutes = lazy(() =>
           const { ctx } = yield* ModelStatusProviders.sync
           // snapshot 与 sequence 在同一步内取,保证原子一致
           const snapshot = ModelStatus.snapshot(ctx)
-          return { sequence: snapshot.sequence, updatedAt: Date.now(), models: snapshot.models }
+          return {
+            sequence: snapshot.sequence,
+            updatedAt: Date.now(),
+            enabled: ModelStatus.enabled(ctx),
+            models: snapshot.models,
+          }
         }),
     )
     .get(
@@ -47,7 +51,7 @@ export const ModelStatusRoutes = lazy(() =>
             description: "Model status",
             content: { "application/json": { schema: resolver(ModelStatusSchema.ModelStatus.zod) } },
           },
-          404: { description: "Unknown model", content: { "application/json": { schema: resolver(NotFound) } } },
+          404: { description: "Unknown model", content: { "application/json": { schema: resolver(NotFoundError.Schema) } } },
         },
       }),
       validator("param", z.object({ modelKey: z.string() })),
@@ -62,7 +66,8 @@ export const ModelStatusRoutes = lazy(() =>
             return ModelStatus.get(modelKey, ctx)
           }),
         )
-        if (!status) return c.json({ error: `Unknown model: ${modelKey}` }, 404)
+        // 与 HttpApi 后端保持同一错误体（SDK 契约是 NotFoundError）。
+        if (!status) return c.json(new NotFoundError({ message: `Unknown model: ${modelKey}` }).toObject(), 404)
         return c.json(status)
       },
     )
@@ -84,7 +89,13 @@ export const ModelStatusRoutes = lazy(() =>
       async (c) => {
         const body = c.req.valid("json")
         const empty = !body.all && !body.modelKeys?.length && !body.providerInstanceIds?.length
-        if (empty) return c.json({ error: "Provide modelKeys, providerInstanceIds or all: true" }, 400)
+        // 与 HttpApi 后端 / SDK 声明的 BadRequestError 形状保持一致。
+        if (empty) {
+          return c.json(
+            { data: { message: "Provide modelKeys, providerInstanceIds or all: true" }, errors: [], success: false },
+            400,
+          )
+        }
         return jsonRequest("ModelStatusRoutes.refresh", c, function* () {
           configureModelsApiHeaders(Object.fromEntries(c.req.raw.headers.entries()))
           const { checker } = yield* ModelStatusProviders.sync

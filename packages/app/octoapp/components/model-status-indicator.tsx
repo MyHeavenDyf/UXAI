@@ -1,4 +1,5 @@
-import { Show, createMemo } from "solid-js"
+import { Show } from "solid-js"
+import { Button } from "@opencode-ai/ui/button"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { useLanguage } from "@/context/language"
 import { useModelStatus, type ModelStatusValue } from "@/context/model-status"
@@ -65,31 +66,33 @@ export function useModelStatusText() {
 export function ModelStatusDot(props: { providerID: string; modelID: string }) {
   const status = useOptionalModelStatus()
   const text = useModelStatusText()
-  const value = createMemo(() => status?.get(props.providerID, props.modelID))
   // 断连时一律显示未知,不沿用旧的绿色状态
   const availability = () => status?.availability(props.providerID, props.modelID) ?? "unknown"
   const label = () => text(props.providerID, props.modelID)
   return (
-    <Show when={!status || status.enabled}>
-      <span
-        data-slot="model-status-dot"
-        data-availability={availability()}
-        role="img"
-        aria-label={label()}
-        title={label()}
-        tabIndex={0}
-        onClick={(event) => event.stopPropagation()}
-        onPointerDown={(event) => event.stopPropagation()}
-        onKeyDown={(event) => event.stopPropagation()}
-        class="size-2 shrink-0 rounded-full outline-none focus-visible:ring-1 focus-visible:ring-border-strong-base"
-        classList={{
-          "bg-icon-success-base": availability() === "available",
-          "bg-icon-warning-base": availability() === "busy",
-          "bg-icon-critical-base": availability() === "unavailable",
-          "bg-border-weak-base": availability() === "unknown",
-        }}
-      />
-    </Show>
+    // 固定宽度的槽位：功能关闭时不渲染圆点，但模型名称的对齐不能跳动。
+    <span data-slot="model-status-slot" class="inline-flex size-2 shrink-0 items-center justify-center">
+      <Show when={!status || status.enabled}>
+        <span
+          data-slot="model-status-dot"
+          data-availability={availability()}
+          role="img"
+          aria-label={label()}
+          title={label()}
+          tabIndex={0}
+          onClick={(event) => event.stopPropagation()}
+          onPointerDown={(event) => event.stopPropagation()}
+          onKeyDown={(event) => event.stopPropagation()}
+          class="size-2 shrink-0 rounded-full outline-none focus-visible:ring-1 focus-visible:ring-border-strong-base"
+          classList={{
+            "bg-icon-success-base": availability() === "available",
+            "bg-icon-warning-base": availability() === "busy",
+            "bg-icon-critical-base": availability() === "unavailable",
+            "bg-border-weak-base": availability() === "unknown",
+          }}
+        />
+      </Show>
+    </span>
   )
 }
 
@@ -104,33 +107,6 @@ export function ModelStatusTooltipLine(props: { providerID: string; modelID: str
   )
 }
 
-/** Refresh glyph rendered locally so the model status button does not depend on a shared icon rename. */
-function RefreshIconButton(props: { label: string; disabled: boolean; onClick: (event: MouseEvent) => void }) {
-  return (
-    <button
-      type="button"
-      data-component="icon-button"
-      data-variant="ghost"
-      data-size="normal"
-      class="size-6"
-      aria-label={props.label}
-      disabled={props.disabled}
-      onClick={props.onClick}
-    >
-      <span data-component="icon" data-size="normal">
-        <svg data-slot="icon-svg" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-          <path
-            d="M16.6667 10C16.6667 13.6819 13.6819 16.6667 10 16.6667C6.3181 16.6667 3.33333 13.6819 3.33333 10C3.33333 6.3181 6.3181 3.33333 10 3.33333C12.1333 3.33333 14.0667 4.33333 15.4 5.9M15.8333 2.5V6.66667H11.6667"
-            stroke="currentColor"
-            stroke-linecap="square"
-            stroke-linejoin="round"
-          />
-        </svg>
-      </span>
-    </button>
-  )
-}
-
 export function ModelStatusRefreshButton(props: { providerID?: string }) {
   const language = useLanguage()
   const status = useOptionalModelStatus()
@@ -140,14 +116,19 @@ export function ModelStatusRefreshButton(props: { providerID?: string }) {
   return (
     <Show when={status.enabled}>
       <Tooltip placement="top" value={label()}>
-        <RefreshIconButton
-          label={label()}
+        <Button
+          size="small"
+          variant="ghost"
+          icon="reset"
+          aria-label={label()}
           disabled={busy()}
-          onClick={(event) => {
+          onClick={(event: MouseEvent) => {
             event.stopPropagation()
             void status.refresh(props.providerID ? { providerID: props.providerID } : undefined)
           }}
-        />
+        >
+          {language.t("model.status.refresh.short")}
+        </Button>
       </Tooltip>
     </Show>
   )

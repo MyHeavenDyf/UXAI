@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { Bus } from "@/bus"
 import { Instance, type InstanceContext } from "@/project/instance"
 import { registerDisposer } from "@/effect/instance-registry"
@@ -6,9 +7,10 @@ import * as Log from "@opencode-ai/core/util/log"
 import { ModelStatus } from "./manager"
 import { ModelStatusSchema } from "./schema"
 import { ModelStatusConfig } from "./config"
-import { PROBEABLE_NPM, probe, type ProbeOutcome, type ProbeRequest } from "./probe"
+import { PROBEABLE_NPM, isModelListed, probe, type ProbeOutcome, type ProbeRequest } from "./probe"
 import type { HealthState } from "./engine"
 import { ModelKey } from "./key"
+import { Redact } from "./redact"
 
 const log = Log.create({ service: "model-status" })
 
@@ -16,6 +18,8 @@ const log = Log.create({ service: "model-status" })
 export interface ProbeTarget {
   providerID: string
   modelID: string
+  /** Id a real call sends (`model.api.id`); falls back to `modelID` when absent. */
+  apiModelID?: string
   modelKey: string
   npm: string
   endpoint?: ProbeRequest
@@ -68,9 +72,11 @@ function publish(ctx: InstanceContext, definition: { type: string }, properties:
 
 function groupKey(target: ProbeTarget): string {
   // 同一 URL 下不同模型可能配置不同的 model.headers（模型级鉴权/租户头），
-  // 这些请求不能共用同一个探测任务。
+  // 这些请求不能共用同一个探测任务。指纹只用于分组，绝不保存凭据明文。
   const headers = Object.entries(target.endpoint?.headers ?? {}).sort(([a], [b]) => a.localeCompare(b))
-  return `${target.providerID}|${target.npm}|${target.endpoint?.url ?? "unresolved"}|${JSON.stringify(headers)}`
+  // 注意：sidecar 在桌面端跑在 Node 上，不能用 Bun.* 全局。
+  const fingerprint = createHash("sha256").update(JSON.stringify(headers)).digest("hex").slice(0, 16)
+  return `${target.providerID}|${target.npm}|${target.endpoint?.url ?? "unresolved"}|${fingerprint}`
 }
 
 export function createChecker(options: CheckerOptions): HealthChecker {
@@ -99,12 +105,12 @@ export function createChecker(options: CheckerOptions): HealthChecker {
   }
 
   function nextHealth(
-    modelKey: string,
+    target: ProbeTarget,
     outcome: ProbeOutcome,
     at: number,
     taskGeneration: number,
   ): Omit<HealthState, "providerInstanceId"> | undefined {
-    const previous = ModelStatus.health(modelKey, ctx)
+    const previous = ModelStatus.health(target.modelKey, ctx)
     const base = {
       status: "unknown" as const,
       checkedAt: at,
@@ -113,6 +119,11 @@ export function createChecker(options: CheckerOptions): HealthChecker {
       generation: taskGeneration,
     }
     if (outcome.kind === "healthy") {
+      // 列表可解析但没有这个模型：端点可达 ≠ 模型可用。不标红（分页、子集、
+      // 命名差异都可能导致缺席），但也绝不能标绿。
+      if (outcome.modelIds && !isModelListed(outcome.modelIds, target.apiModelID, target.modelID)) {
+        return { ...base, status: "unknown", errorCode: "STATUS_UNKNOWN", errorMessage: "Model not listed by the provider model list" }
+      }
       return { ...base, status: "healthy", latencyMs: outcome.latencyMs, consecutiveFailures: 0 }
     }
     if (outcome.kind === "unsupported") return undefined
@@ -164,12 +175,23 @@ export function createChecker(options: CheckerOptions): HealthChecker {
   async function runGroup(group: ProbeTarget[], taskId: string, manual: boolean, taskGeneration: number, controller: AbortController): Promise<void> {
     const providerInstanceId = ModelKey.providerInstanceId(group[0].providerID)
     const modelKeys = group.map((target) => target.modelKey)
+    const key = groupKey(group[0])
+    const completed = (result: "success" | "failed" | "cancelled", latencyMs?: number) => {
+      publish(ctx, ModelStatusSchema.Event.CheckCompleted, { providerInstanceId, taskId, result })
+      ModelStatus.recordCheck(result, latencyMs)
+    }
     ModelStatus.setChecking(modelKeys, true, ctx)
     publish(ctx, ModelStatusSchema.Event.CheckStarted, { providerInstanceId, taskId, manual })
-    const key = groupKey(group[0])
+    ModelStatus.recordCheck("started")
+    log.info("model-status-check:start", {
+      providerId: group[0].providerID,
+      taskId,
+      manual,
+      models: modelKeys.length,
+    })
     try {
       const endpoint = group[0].endpoint
-      // 缺少 API Key 时不发请求，但必须给出明确的红色状态，而不是静默灰色。
+      // 缺少有效凭据时不发请求，但必须给出明确的红色状态，而不是静默灰色。
       if (group.some((target) => target.requiresApiKey && !target.hasApiKey)) {
         const at = now()
         const next: Omit<HealthState, "providerInstanceId"> = {
@@ -181,17 +203,21 @@ export function createChecker(options: CheckerOptions): HealthChecker {
           errorCode: "AUTH_FAILED",
           errorMessage: "Missing API key",
         }
-        for (const target of group) ModelStatus.applyProbeResult(target.modelKey, next, ctx)
-        publish(ctx, ModelStatusSchema.Event.CheckCompleted, { providerInstanceId, taskId, result: "failed" })
+        for (const target of group) ModelStatus.applyProbeResult(target.modelKey, next, ctx, { publish: false })
+        completed("failed")
         return
       }
       if (!endpoint) {
         unprobeable.add(key)
-        publish(ctx, ModelStatusSchema.Event.CheckCompleted, { providerInstanceId, taskId, result: "cancelled" })
+        completed("cancelled")
         return
       }
       const outcome = await withSlot(() => probe(endpoint, { timeoutMs: config().timeoutMs, signal: controller.signal, now }))
-      if (stopped || controller.signal.aborted) return
+      if (stopped || controller.signal.aborted) {
+        // 被取消也必须收尾，否则前端会一直停在“检测中”。
+        completed("cancelled")
+        return
+      }
       const at = now()
       if (outcome.kind === "unsupported") {
         // 403/404/405 只说明 /models 不可用，不代表模型本身不可用；但要把
@@ -206,25 +232,27 @@ export function createChecker(options: CheckerOptions): HealthChecker {
           errorCode: "STATUS_UNKNOWN",
           errorMessage: `Model list probe unsupported: ${outcome.reason}`,
         }
-        for (const target of group) ModelStatus.applyProbeResult(target.modelKey, next, ctx)
+        for (const target of group) ModelStatus.applyProbeResult(target.modelKey, next, ctx, { publish: false })
         unprobeable.add(key)
-        publish(ctx, ModelStatusSchema.Event.CheckCompleted, { providerInstanceId, taskId, result: "cancelled" })
+        completed("cancelled")
         return
       }
-      let applied = false
       for (const target of group) {
-        const next = nextHealth(target.modelKey, outcome, at, taskGeneration)
+        const next = nextHealth(target, outcome, at, taskGeneration)
         if (!next) continue
-        if (ModelStatus.applyProbeResult(target.modelKey, next, ctx)) applied = true
+        ModelStatus.applyProbeResult(target.modelKey, next, ctx, { publish: false })
       }
-      publish(ctx, ModelStatusSchema.Event.CheckCompleted, {
-        providerInstanceId,
+      const result = outcome.kind === "healthy" ? "success" : "failed"
+      completed(result, outcome.kind === "healthy" ? outcome.latencyMs : undefined)
+      log.info(result === "success" ? "model-status-check:success" : "model-status-check:failed", {
+        providerId: group[0].providerID,
         taskId,
-        result: outcome.kind === "healthy" ? "success" : "failed",
+        latencyMs: outcome.kind === "healthy" ? outcome.latencyMs : undefined,
+        checkedAt: at,
       })
     } catch (error) {
-      log.warn("probe crashed", { providerID: group[0].providerID, error })
-      publish(ctx, ModelStatusSchema.Event.CheckCompleted, { providerInstanceId, taskId, result: "failed" })
+      log.warn("probe crashed", { providerID: group[0].providerID, error: Redact.text(String(error)) })
+      completed("failed")
     } finally {
       // invalidate() 可能已经用同一个 key 启动了新任务；旧任务只能清理自己，
       // 不能删除新任务或清掉新任务的 checking 状态。
@@ -233,6 +261,8 @@ export function createChecker(options: CheckerOptions): HealthChecker {
         ModelStatus.setChecking(modelKeys, false, ctx)
         tasks.delete(key)
       }
+      // 一个探测批次只推一次全量快照，避免 N 个模型推 N 条增量。
+      ModelStatus.publishSnapshotFor(ctx, "check-batch-completed")
     }
   }
 
@@ -245,6 +275,8 @@ export function createChecker(options: CheckerOptions): HealthChecker {
       lastManualAt = at
     }
     const targets = await options.listTargets()
+    // 扫描期间可能已经 stop()（实例销毁）或功能被关闭：不能再发起探测。
+    if (stopped || !ModelStatus.enabled(ctx)) return []
     const wanted = new Set<string>()
     if (input.all) for (const target of targets) wanted.add(target.providerID)
     for (const id of input.providerInstanceIds ?? []) wanted.add(id)
@@ -271,6 +303,7 @@ export function createChecker(options: CheckerOptions): HealthChecker {
       const providerInstanceId = ModelKey.providerInstanceId(group[0].providerID)
       const existing = tasks.get(key)
       if (existing) {
+        ModelStatus.recordCheck("reused")
         result.push({ providerInstanceId, taskId: existing.taskId, reused: true })
         continue
       }
@@ -279,10 +312,14 @@ export function createChecker(options: CheckerOptions): HealthChecker {
       // must not overwrite a newer observation.
       const taskGeneration = ModelStatus.nextGeneration()
       const controller = new AbortController()
-      const promise = runGroup(group, taskId, manual, taskGeneration, controller).catch((error) => {
-        log.warn("probe task failed", { providerID: group[0].providerID, error })
+      // 必须先注册再执行：runGroup 可能在首个 await 之前就同步结束（缺凭据 /
+      // 无 endpoint），先执行后注册会把已完成的任务永久留在 tasks 里，
+      // 之后的刷新只会一直“复用”它。
+      const task = { taskId, controller, promise: Promise.resolve() }
+      tasks.set(key, task)
+      task.promise = runGroup(group, taskId, manual, taskGeneration, controller).catch((error) => {
+        log.warn("probe task failed", { providerID: group[0].providerID, error: Redact.text(String(error)) })
       })
-      tasks.set(key, { taskId, controller, promise })
       result.push({ providerInstanceId, taskId, reused: false })
     }
     return result
@@ -298,7 +335,7 @@ export function createChecker(options: CheckerOptions): HealthChecker {
         if (stopped) return
         const batch = providers.slice(index, index + settings.startupBatch)
         await refresh({ providerInstanceIds: batch }).catch(() => undefined)
-        await Bun.sleep(settings.startupBatchGapMs)
+        await new Promise<void>((resolve) => setTimeout(resolve, settings.startupBatchGapMs))
       }
     })()
     timer = setInterval(() => {

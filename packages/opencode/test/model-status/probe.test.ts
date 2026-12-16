@@ -122,4 +122,42 @@ describe("ModelStatusProbe.probe", () => {
     expect(ModelStatusProbe.PROBEABLE_NPM.has("@ai-sdk/openai-compatible")).toBe(true)
     expect(ModelStatusProbe.PROBEABLE_NPM.has("@ai-sdk/anthropic")).toBe(false)
   })
+
+  test("reports the ids advertised by the model list", async () => {
+    const outcome = await run(async () =>
+      response(200, JSON.stringify({ data: [{ id: "glm-5.3" }, { id: "vendor/other" }] })),
+    )
+    expect(outcome.kind).toBe("healthy")
+    if (outcome.kind !== "healthy") return
+    expect([...(outcome.modelIds ?? [])].sort()).toEqual(["glm-5.3", "vendor/other"])
+  })
+
+  test("an unreadable model list is not treated as an empty list", async () => {
+    for (const body of ["not json", '{"object":"list"}', '{"models":[{"name":"m1"}]}', "[]"]) {
+      const outcome = await run(async () => response(200, body))
+      expect(outcome.kind).toBe("healthy")
+      if (outcome.kind !== "healthy") continue
+      if (body === "[]") expect(outcome.modelIds?.size).toBe(0)
+      else expect(outcome.modelIds).toBeUndefined()
+    }
+  })
+
+  test("extractModelIds understands the common payload shapes", () => {
+    expect([...(ModelStatusProbe.extractModelIds({ data: [{ id: "a" }, "b"] }) ?? [])].sort()).toEqual(["a", "b"])
+    expect([...(ModelStatusProbe.extractModelIds([{ id: "a" }]) ?? [])]).toEqual(["a"])
+    expect([...(ModelStatusProbe.extractModelIds({ models: ["a"] }) ?? [])]).toEqual(["a"])
+    expect(ModelStatusProbe.extractModelIds("nope")).toBeUndefined()
+    expect(ModelStatusProbe.extractModelIds(null)).toBeUndefined()
+  })
+
+  test("isModelListed matches exact ids, case differences and vendor prefixes", () => {
+    const ids = new Set(["glm-5.3", "vendor/deepseek-v4"])
+    expect(ModelStatusProbe.isModelListed(ids, "glm-5.3")).toBe(true)
+    expect(ModelStatusProbe.isModelListed(ids, "GLM-5.3")).toBe(true)
+    expect(ModelStatusProbe.isModelListed(ids, "deepseek-v4")).toBe(true)
+    expect(ModelStatusProbe.isModelListed(ids, "vendor/deepseek-v4")).toBe(true)
+    expect(ModelStatusProbe.isModelListed(ids, "vendor/glm-5.3")).toBe(true)
+    expect(ModelStatusProbe.isModelListed(ids, "glm-5.2")).toBe(false)
+    expect(ModelStatusProbe.isModelListed(ids, undefined)).toBe(false)
+  })
 })

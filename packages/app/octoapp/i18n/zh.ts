@@ -299,6 +299,7 @@ export const dict = {
   "model.status.checking": "正在检测模型状态…",
   "model.status.refresh": "刷新模型状态",
   "model.status.refresh.provider": "刷新该服务商",
+  "model.status.refresh.short": "刷新",
   "model.status.inUse": "当前客户端有 {{count}} 个请求正在执行",
   "model.status.serviceUnconfirmed": "服务状态未确认",
   "model.status.reason.idle": "最近检测成功，当前客户端没有正在执行的请求",

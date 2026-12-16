@@ -128,8 +128,29 @@ describe("model status routes", () => {
         const instance = app(false)
         const missing = yield* request({ app: instance, path: "/model-status/unknown%3A%3Amodel", dir })
         expect(missing.status).toBe(404)
+        // 错误体必须与 HttpApi 后端 / SDK 声明的 NotFoundError 一致。
+        expect(missing.body).toEqual({ name: "NotFoundError", data: { message: "Unknown model: unknown::model" } })
         const empty = yield* request({ app: instance, path: "/model-status/refresh", dir, method: "POST", body: {} })
         expect(empty.status).toBe(400)
+        expect(empty.body.success).toBe(false)
+      }),
+    ),
+  )
+
+  it.live(
+    "both backends agree on the 404 body and the enabled flag",
+    withMockProject(({ dir }) =>
+      Effect.gen(function* () {
+        const legacy = yield* request({ app: app(false), path: "/model-status/unknown%3A%3Amodel", dir })
+        const httpapi = yield* request({ app: app(true), path: "/model-status/unknown%3A%3Amodel", dir })
+        expect(legacy.status).toBe(404)
+        expect(httpapi.status).toBe(404)
+        expect(httpapi.body).toEqual(legacy.body)
+
+        const legacyList = yield* request({ app: app(false), path: "/model-status", dir })
+        const httpapiList = yield* request({ app: app(true), path: "/model-status", dir })
+        expect(legacyList.body.enabled).toBe(true)
+        expect(httpapiList.body.enabled).toBe(true)
       }),
     ),
   )

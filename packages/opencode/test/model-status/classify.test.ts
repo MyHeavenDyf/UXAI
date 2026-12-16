@@ -23,17 +23,37 @@ describe("ModelStatusClassify", () => {
 
   test("classifies definitive errors with scope", () => {
     expect(classify({ statusCode: 401 })).toEqual({ kind: "definitive", reasonCode: "AUTH_FAILED", scope: "account" })
-    expect(classify({ statusCode: 403 })).toEqual({
-      kind: "definitive",
-      reasonCode: "MODEL_ACCESS_DENIED",
-      scope: "model",
-    })
-    expect(classify({ statusCode: 404 })).toEqual({ kind: "definitive", reasonCode: "MODEL_NOT_FOUND", scope: "model" })
     expect(classify({ statusCode: 402 })).toEqual({
       kind: "definitive",
       reasonCode: "QUOTA_EXHAUSTED",
       scope: "account",
     })
+  })
+
+  test("403 / 404 are only definitive when the provider says the model is the problem", () => {
+    expect(classify({ statusCode: 403, responseBody: '{"error":{"message":"no access to model gpt-4"}}' })).toEqual({
+      kind: "definitive",
+      reasonCode: "MODEL_ACCESS_DENIED",
+      scope: "model",
+    })
+    expect(classify({ statusCode: 404, message: "The model `glm-5.2` does not exist" })).toEqual({
+      kind: "definitive",
+      reasonCode: "MODEL_NOT_FOUND",
+      scope: "model",
+    })
+    // WAF / 区域封禁 / baseURL 配错：没有模型级证据，不能钉死成红色。
+    expect(classify({ statusCode: 403, message: "Forbidden" })).toEqual({
+      kind: "transient",
+      reasonCode: "PROVIDER_ERROR_TRANSIENT",
+    })
+    expect(classify({ statusCode: 404, message: "Not Found" })).toEqual({
+      kind: "transient",
+      reasonCode: "PROVIDER_ERROR_TRANSIENT",
+    })
+  })
+
+  test("gateway timeouts are timeouts, not transient provider errors", () => {
+    expect(classify({ statusCode: 504 })).toEqual({ kind: "timeout", reasonCode: "REQUEST_TIMEOUT" })
   })
 
   test("separates concurrent rate limiting from exhausted quota", () => {

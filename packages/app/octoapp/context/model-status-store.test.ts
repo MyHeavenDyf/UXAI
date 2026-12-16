@@ -78,12 +78,34 @@ describe("model status store", () => {
     expect(store.store.sequence).toBe(2)
   })
 
-  test("tracks checking state per provider instance", () => {
+  test("tracks checking state per task, not per provider", () => {
     const store = createModelStatusStore()
-    store.setChecking("ascend", true)
-    expect(store.store.checking["ascend"]).toBe(true)
-    store.setChecking("ascend", false)
-    expect(store.store.checking["ascend"]).toBe(false)
+    store.setChecking("task_1", "ascend")
+    store.setChecking("task_2", "ascend")
+    expect(store.isChecking("ascend")).toBe(true)
+    // 一个任务完成不能清掉同一 provider 下仍在跑的任务
+    store.setChecking("task_1", undefined)
+    expect(store.isChecking("ascend")).toBe(true)
+    store.setChecking("task_2", undefined)
+    expect(store.isChecking("ascend")).toBe(false)
+  })
+
+  test("events before the first baseline are dropped instead of poisoning the sequence", () => {
+    const store = createModelStatusStore()
+    expect(store.applyUpdate(status({ availability: "busy", sequence: 5 }), 5)).toBe(false)
+    expect(store.store.ready).toBe(false)
+    expect(store.applySnapshot([status({ availability: "available" })], 3, { force: true })).toBe(true)
+    expect(store.store.models["ascend::glm"]?.availability).toBe("available")
+  })
+
+  test("an update replaces the model instead of merging stale optional fields", () => {
+    const store = createModelStatusStore()
+    store.applySnapshot([status({ reasonCode: "PROVIDER_RATE_LIMITED", retryAfter: 123, healthConfidence: "low" })], 1)
+    store.applyUpdate(status({ availability: "available", sequence: 2 }), 2)
+    const model = store.store.models["ascend::glm"]
+    expect(model?.reasonCode).toBeUndefined()
+    expect(model?.retryAfter).toBeUndefined()
+    expect(model?.healthConfidence).toBeUndefined()
   })
 
   test("disconnect marks the store as not connected and forces unknown availability", () => {
@@ -94,5 +116,24 @@ describe("model status store", () => {
     expect(store.store.connected).toBe(false)
     expect(store.availabilityOf(store.store.models["ascend::glm"])).toBe("unknown")
     expect(store.availabilityOf(undefined)).toBe("unknown")
+  })
+
+  test("a disconnect invalidates in-flight snapshots and clears checking", () => {
+    const store = createModelStatusStore()
+    store.applySnapshot([status({ availability: "available" })], 1)
+    store.setChecking("task_1", "ascend")
+    const requestVersion = store.store.version
+    store.setConnected(false)
+    expect(store.isChecking("ascend")).toBe(false)
+    expect(store.applySnapshot([status({ availability: "available" })], 2, { force: true, ifVersion: requestVersion })).toBe(
+      false,
+    )
+  })
+
+  test("the backend flag drives the enabled state", () => {
+    const store = createModelStatusStore()
+    expect(store.store.enabled).toBe(true)
+    store.applySnapshot([], 1, { enabled: false })
+    expect(store.store.enabled).toBe(false)
   })
 })

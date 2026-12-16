@@ -2,7 +2,7 @@ import type { Event } from "@opencode-ai/sdk/v2/client"
 import { createSimpleContext } from "@opencode-ai/ui/context"
 import { createGlobalEmitter } from "@solid-primitives/event-bus"
 import { makeEventListener } from "@solid-primitives/event-listener"
-import { batch, onCleanup, onMount } from "solid-js"
+import { batch, createSignal, onCleanup, onMount } from "solid-js"
 import z from "zod"
 import { createSdkForServer } from "@/utils/server"
 import { useLanguage } from "./language"
@@ -56,6 +56,10 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
     const RECONNECT_BASE_MS = 500
     const RECONNECT_MAX_MS = 30_000
     const MAX_CONSECUTIVE_FAILURES = 8
+
+    // 连接生命周期信号：断连 / 心跳超时 / 重连中都会置为 false，
+    // 订阅方（模型状态等）据此立即失效，而不是继续展示陈旧数据。
+    const [connected, setConnected] = createSignal(false)
 
     let queue: Queued[] = []
     let buffer: Queued[] = []
@@ -218,6 +222,7 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
                 const serverId = props?.connectionId
                 if (typeof serverId === "string" && serverId) connectionId = serverId
                 streamConnectionId = connectionId
+                setConnected(true)
                 // 不在这里清零 consecutiveFailures：建连后立刻断开仍应累计失败次数。
                 if (!firstFrameLogged) {
                   firstFrameLogged = true
@@ -295,6 +300,7 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
             // 只清理自己这一代的 attempt，避免旧循环的 finally 清掉新循环的连接。
             if (attempt === localAttempt) attempt = undefined
             clearHeartbeat()
+            setConnected(false)
             if (watchdogTripped) closeReason = "heartbeat-timeout"
             const lifetimeMs = Math.round((performance.now() - connectStartedAt) * 10) / 10
             perf.info(PERF_PREFIX.sseEvent, "connect.close", {
@@ -355,6 +361,7 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
       attempt?.abort()
       cancelBackoff?.()
       clearHeartbeat()
+      setConnected(false)
     }
 
     onMount(() => {
@@ -381,6 +388,9 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
     return {
       url: currentServer.http.url,
       client: sdk,
+      get connected() {
+        return connected()
+      },
       event: {
         on: emitter.on.bind(emitter),
         listen: emitter.listen.bind(emitter),

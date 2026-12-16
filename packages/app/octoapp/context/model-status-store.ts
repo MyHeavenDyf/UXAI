@@ -23,13 +23,16 @@ export interface ModelStatusValue {
 
 export interface ModelStatusStoreState {
   ready: boolean
+  /** Backend feature flag; false means "do not render any status UI". */
+  enabled: boolean
   connected: boolean
   refreshing: boolean
   sequence: number
   /** Incremented whenever an event/snapshot is applied; used to detect in-flight snapshot races. */
   version: number
   models: Record<string, ModelStatusValue>
-  checking: Record<string, boolean>
+  /** taskId -> providerInstanceId, so one finished probe cannot clear another running one. */
+  checking: Record<string, string>
 }
 
 /**
@@ -40,11 +43,14 @@ export interface ModelStatusStoreState {
  * replayed events are dropped. A snapshot that is older than what we already
  * applied is dropped as well (an in-flight HTTP response must never roll the
  * UI back), unless it is a forced re-baseline after a reconnect / server
- * restart.
+ * restart. Incremental events that arrive before the first baseline are
+ * dropped: they would otherwise advance the sequence and make the initial
+ * snapshot look stale forever.
  */
 export function createModelStatusStore() {
   const [store, setStore] = createStore<ModelStatusStoreState>({
     ready: false,
+    enabled: true,
     connected: true,
     refreshing: false,
     sequence: 0,
@@ -56,38 +62,58 @@ export function createModelStatusStore() {
   const applySnapshot = (
     models: ModelStatusValue[],
     sequence: number,
-    options?: { force?: boolean; ifVersion?: number; resetChecking?: boolean },
+    options?: { force?: boolean; ifVersion?: number; resetChecking?: boolean; enabled?: boolean },
   ): boolean => {
-    // 快照请求发出后如果已经应用过更新的 SSE 事件，这个快照就是旧的，不能覆盖新状态。
+    // 快照请求发出后如果已经应用过更新的 SSE 事件（或连接状态变过），这个快照就是旧的。
     if (options?.ifVersion !== undefined && store.version !== options.ifVersion) return false
     if (!options?.force && sequence < store.sequence) return false
     const next: Record<string, ModelStatusValue> = {}
     for (const model of models) next[model.modelKey] = model
     setStore("models", reconcile(next))
     setStore("sequence", options?.force ? sequence : Math.max(store.sequence, sequence))
-    if (options?.resetChecking) setStore("checking", {})
+    if (options?.resetChecking) setStore("checking", reconcile({}))
+    if (options?.enabled !== undefined) setStore("enabled", options.enabled)
     setStore("version", store.version + 1)
     setStore("ready", true)
     setStore("connected", true)
     return true
   }
 
-  /** Returns false when the event is stale and was dropped. */
+  /** Returns false when the event is stale, malformed or not yet baselined. */
   const applyUpdate = (status: ModelStatusValue, sequence: number): boolean => {
+    // 基线建立前不应用增量：快照会带上完整状态，提前应用只会让快照被判定为过期。
+    if (!store.ready) return false
     if (sequence <= store.sequence) return false
     setStore("sequence", sequence)
-    setStore("models", status.modelKey, status)
+    // 必须整体替换而不是合并：后端省略的可选字段（reasonCode / retryAfter 等）必须被清掉，
+    // 否则限流恢复后 tooltip 仍会显示“服务商返回临时限流”。
+    setStore("models", status.modelKey, reconcile(status))
     setStore("version", store.version + 1)
     setStore("connected", true)
     return true
   }
 
-  const setChecking = (providerInstanceId: string, checking: boolean) => {
-    setStore("checking", providerInstanceId, checking)
+  const setChecking = (taskId: string, providerInstanceId: string | undefined) => {
+    if (providerInstanceId === undefined) {
+      const next = { ...store.checking }
+      delete next[taskId]
+      setStore("checking", reconcile(next))
+      return
+    }
+    setStore("checking", taskId, providerInstanceId)
   }
 
+  const isChecking = (providerInstanceId: string): boolean =>
+    Object.values(store.checking).some((value) => value === providerInstanceId)
+
   const setConnected = (connected: boolean) => {
+    if (store.connected === connected) return
     setStore("connected", connected)
+    // 断连后所有在飞快照都不可信；重连必须重新建立基线。
+    if (!connected) {
+      setStore("checking", reconcile({}))
+      setStore("version", store.version + 1)
+    }
   }
 
   const setRefreshing = (refreshing: boolean) => {
@@ -100,5 +126,5 @@ export function createModelStatusStore() {
     return value?.availability ?? "unknown"
   }
 
-  return { store, applySnapshot, applyUpdate, setChecking, setConnected, setRefreshing, availabilityOf }
+  return { store, applySnapshot, applyUpdate, setChecking, isChecking, setConnected, setRefreshing, availabilityOf }
 }

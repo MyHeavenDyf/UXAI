@@ -4,6 +4,7 @@ import { ModelStatusSchema } from "@/model-status/schema"
 import { Authorization } from "../middleware/authorization"
 import { InstanceContextMiddleware } from "../middleware/instance-context"
 import { WorkspaceRoutingMiddleware } from "../middleware/workspace-routing"
+import { ApiNotFoundError } from "../errors"
 import { described } from "./metadata"
 
 const root = "/model-status"
@@ -24,7 +25,7 @@ export const ModelStatusApi = HttpApi.make("model-status")
         HttpApiEndpoint.get("get", `${root}/:modelKey`, {
           params: { modelKey: Schema.String },
           success: described(ModelStatusSchema.ModelStatus, "Model status"),
-          error: [HttpApiError.NotFound],
+          error: [ApiNotFoundError],
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "modelStatus.get",

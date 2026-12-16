@@ -45,6 +45,41 @@
 | 关闭功能后 checker 仍在探测 | 探测前校验开关 + `onDisabled` 停止 checker |
 | `refresh()` 因并发/在飞任务返回多条任务 | 按 Provider 复用任务；测试覆盖 |
 
+## 综合评审轮（服务端 + 前端 + 外部评审意见）修复
+
+| 问题 | 修复 |
+|---|---|
+| `/models` 未返回的模型也被标绿 | 探测解析响应体并带出 id 集合；按 `model.api.id` 逐模型判定，列表可解析但未命中 → `unknown`（不标红、不计失败） |
+| 探测任务同步结束后仍写入 `tasks`，后续刷新永远“复用”已完成任务 | `refresh()` 先注册任务再执行 |
+| 探测被取消时不发 `check.completed`，前端刷新按钮永久禁用 | 取消路径也发 `cancelled`；前端 checking 改为按 `taskId` 维护 |
+| 缺 API Key 直接标红会误伤自定义 Header 鉴权 | `hasApiKey` 同时识别标准鉴权头（authorization / x-api-key / api-key） |
+| `groupKey` 拼接明文 Header | 改为哈希指纹 |
+| 未分类错误计入 provider 连续失败；403/404 无条件判模型级确定性红 | `unknown` 不再升级；403/404 需服务商明确证据，否则按 transient 升级 |
+| 一次逻辑请求的首次观测胜出（500 之后的 401 被丢弃；取消消耗名额） | 按观测强度去重：definitive 可覆盖弱观测，`ignore` 不消耗名额 |
+| 过期/延迟使用 `Date.now()` | 新鲜度与延迟改用单调时钟（`checkedAtMono` / `retryAfterMono` / `performance.now()`） |
+| 读接口会发布事件并推进 sequence | `list` / `get` / `snapshot` 改为 `publish: false` |
+| 快照事件只发 `config-changed` | 首次注册发 `init`，探测批次结束发 `check-batch-completed`（批次内不再逐模型发增量） |
+| §9.4 日志打点 / §9.5 指标缺失，日志未脱敏 | 补齐 `model-status-check:*`、`model-request:*`、`model-status-change`、`model-status-expired`、`model-status-counter-anomaly` 与 `ModelStatus.metrics()`；日志错误统一脱敏 |
+| `reason` 透传 provider 原始错误体 | `reason` 只用固定短文案；错误体仅保留在内部 `errorMessage` |
+| 探测错误体先截断后脱敏 | 改为先脱敏（`Redact.text` 内部截断） |
+| Hono 与 HttpApi 错误体不一致 | 两端统一为 SDK 声明的 `NotFoundError` / `BadRequestError` 形状，并补 parity 测试 |
+| 功能关闭时仍渲染圆点（以空列表推断） | 快照响应新增显式 `enabled` 字段（SDK 已重新生成） |
+| **前端整个 App 被 gate 在 `GET /model-status` 上，失败即永久白屏** | `gate: false`；首屏快照 `force` + 失败重试；基线建立前丢弃增量事件 |
+| 断连后仍显示旧绿色 | GlobalSDK 暴露响应式 `connected`；断连立即置灰并清 checking，重连强制重建基线 |
+| 增量更新合并导致已清除字段残留 | `applyUpdate` 改为 `reconcile` 整体替换 |
+| 事件负载无校验，畸形事件会中断全局事件 flush | 形状校验 + handler 整体 try/catch |
+| 手动刷新失败把整个客户端标记为断连 | 刷新失败不再改 `connected` |
+| 圆点隐藏时模型名称对齐跳动 | 固定宽度槽位 |
+| 手写 SVG 取代共享 `IconButton` | 回归 `IconButton` |
+
+### 仍然开放
+
+| ID | 问题 | 现状 |
+|---|---|---|
+| K-06 | 圆点 Tooltip 仍是原生 `title`，键盘聚焦 / 触屏不弹出 | 未改：圆点嵌在行级 Tooltip 内，改成嵌套 Kobalte Tooltip 需要真机验证视觉；行级 Tooltip 已含状态行 |
+| K-11 | `reason` 不再透传 provider 错误体，API 消费方拿不到细节 | 有意为之（§4.2）；需要细节时读 `reasonCode` |
+| K-12 | 400 的 HttpApi 响应体仍由 Effect 默认序列化，未与 Hono 完全一致 | SDK 声明以 `BadRequestError` 为准；Hono 已对齐该形状 |
+
 ## 未处理项（明确不修）
 
 - `src/provider/provider.ts` 顶部的临时 `fetch-debug` logger（带「移除方法」注释）：按任务书要求不改动、不依赖。

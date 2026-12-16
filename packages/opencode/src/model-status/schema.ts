@@ -61,6 +61,8 @@ export const CheckResult = Schema.Literals(["success", "failed", "reused", "canc
 export const SnapshotResponse = Schema.Struct({
   sequence: NonNegativeInt,
   updatedAt: NonNegativeInt,
+  /** False when the feature is switched off for this instance (no probing, no tracking). */
+  enabled: Schema.Boolean,
   models: Schema.Array(ModelStatus),
 })
   .annotate({ identifier: "ModelStatusSnapshot" })

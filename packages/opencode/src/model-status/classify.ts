@@ -48,6 +48,17 @@ const QUOTA_MESSAGE = /insufficient[_\s-]?quota|quota (?:exceeded|exhausted)|bil
 
 const BUSY_MESSAGE = /overloaded|at capacity|server is busy|too many concurrent/i
 
+/**
+ * 403 / 404 only prove "this model is gone / not allowed" when the provider
+ * says so. A WAF block, a region block or a wrong baseURL returns the same
+ * status for every model, so without evidence we must not pin a sticky red.
+ */
+const MODEL_MISSING_MESSAGE =
+  /model[\s\S]{0,60}?(?:not found|does not exist|doesn't exist|no such|unknown model|invalid model|not exist)|no such model/i
+
+const MODEL_ACCESS_MESSAGE =
+  /(?:no|not) (?:access|permission|permitted|allowed)[\s\S]{0,60}?model|model[\s\S]{0,60}?(?:access denied|not permitted|not allowed|permission denied|forbidden)/i
+
 const ABORT_NAMES = new Set(["AbortError", "MessageAbortedError"])
 
 function header(headers: Record<string, string> | undefined, name: string): string | undefined {
@@ -86,8 +97,7 @@ export function extract(error: unknown): ErrorInput {
     | undefined
   const aborted =
     value.name === "AbortError" ||
-    (typeof DOMException !== "undefined" && value instanceof DOMException && value.name === "AbortError") ||
-    (typeof value.message === "string" && /aborted/i.test(value.message) && value.name !== undefined)
+    (typeof DOMException !== "undefined" && value instanceof DOMException && value.name === "AbortError")
   return {
     name: typeof value.name === "string" ? value.name : undefined,
     message: typeof value.message === "string" ? value.message : typeof data?.message === "string" ? data.message : undefined,
@@ -117,12 +127,20 @@ export function classify(input: ErrorInput, now = Date.now()): Classification {
     case 401:
       return { kind: "definitive", reasonCode: "AUTH_FAILED", scope: "account" }
     case 403:
-      return { kind: "definitive", reasonCode: "MODEL_ACCESS_DENIED", scope: "model" }
+      // 只有服务商明确说"没有这个模型的权限"才是模型级确定性错误。
+      if (MODEL_ACCESS_MESSAGE.test(message)) {
+        return { kind: "definitive", reasonCode: "MODEL_ACCESS_DENIED", scope: "model" }
+      }
+      return { kind: "transient", reasonCode: "PROVIDER_ERROR_TRANSIENT" }
     case 404:
-      return { kind: "definitive", reasonCode: "MODEL_NOT_FOUND", scope: "model" }
+      if (MODEL_MISSING_MESSAGE.test(message)) {
+        return { kind: "definitive", reasonCode: "MODEL_NOT_FOUND", scope: "model" }
+      }
+      return { kind: "transient", reasonCode: "PROVIDER_ERROR_TRANSIENT" }
     case 402:
       return { kind: "definitive", reasonCode: "QUOTA_EXHAUSTED", scope: "account" }
     case 408:
+    case 504:
       return { kind: "timeout", reasonCode: "REQUEST_TIMEOUT" }
     case 429:
       if (QUOTA_MESSAGE.test(message)) return { kind: "definitive", reasonCode: "QUOTA_EXHAUSTED", scope: "account" }

@@ -36,6 +36,7 @@ export const listTargetsWith = (provider: Provider.Interface) =>
         targets.push({
           providerID: info.id,
           modelID: model.id,
+          apiModelID: model.api.id,
           modelKey: ModelKey.make(info.id, model.id),
           npm: model.api.npm,
           endpoint: endpoint
