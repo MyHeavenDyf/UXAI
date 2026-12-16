@@ -25,6 +25,7 @@ import { Approvals } from "./approval"
 import { Questions } from "./question"
 import { SubmitReceiptStore, reconcilePendingReceipt, type LogEvent, type PendingPlaceholder } from "./submit-receipt"
 import { RuntimeSessionMap, type RuntimeSessionMapping } from "./session-map"
+import { ControlPlaneError } from "./control"
 import {
   getRuntime,
   markRuntimeBusy,
@@ -402,6 +403,31 @@ export async function getRuntimeSessionInfo(octoSessionID: string) {
 const HISTORY_PAGE = 5_000
 
 /**
+ * One event-log page of a DSH session.
+ *
+ * A session created through the product is mapped before its first prompt, and
+ * the SDK materializes the DSH session lazily on that prompt. Until then (or
+ * once its log is gone) the control plane answers `session/not-found`, and the
+ * session list deliberately keeps showing such a row. Its history is therefore
+ * an empty page, not a server error: the product has no other source for it.
+ */
+async function readSessionEvents(
+  control: { events: (sessionId: string, from?: number, limit?: number) => Promise<{ events: unknown[] }> },
+  dshSessionID: string,
+  from?: number,
+  limit?: number,
+) {
+  try {
+    return await control.events(dshSessionID, from, limit)
+  } catch (error) {
+    const missing =
+      error instanceof ControlPlaneError && (error.code === "session/not-found" || error.status === 404)
+    if (!missing) throw error
+    return { events: [] as unknown[] }
+  }
+}
+
+/**
  * Read a session's whole event log in bounded pages (sixth review P1-02).
  * Exported for the pagination test; the fake control never returns more than
  * `pageSize` events per call, proving the loop terminates without a 100k cap.
@@ -415,7 +441,7 @@ export async function collectRuntimeEvents(
   const events: unknown[] = []
   let from = fromSeq
   for (;;) {
-    const page = await control.events(dshSessionID, from, pageSize)
+    const page = await readSessionEvents(control, dshSessionID, from, pageSize)
     events.push(...page.events)
     if (page.events.length < pageSize) break
     const last = page.events.at(-1) as { seq?: number } | undefined
@@ -480,7 +506,7 @@ export async function pageRuntimeSessionMessages(
   for (;;) {
     const lastSeq = projection?.lastSeq ?? 0
     const from = Math.max(0, lastSeq - windowSize)
-    const page = await runtime.control.events(mapping.dshSessionID, from, windowSize + 1)
+    const page = await readSessionEvents(runtime.control, mapping.dshSessionID, from, windowSize + 1)
     rows = MessageOverlay.apply(
       octoSessionID,
       toWithParts(page.events, octoSessionID, projectionOptions(mapping.directory, mapping.agent)),
@@ -1217,7 +1243,7 @@ export async function getRuntimeSessionTodos(octoSessionID: string) {
   let windowSize = 2_000
   for (;;) {
     const from = Math.max(0, projection.lastSeq - windowSize)
-    const page = await runtime.control.events(mapping.dshSessionID, from, windowSize + 1)
+    const page = await readSessionEvents(runtime.control, mapping.dshSessionID, from, windowSize + 1)
     const found = readLatest(page.events)
     if (found !== undefined) return found
     if (from === 0) return []

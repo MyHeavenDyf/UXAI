@@ -115,6 +115,30 @@ describe("event paging (sixth review P1-02)", () => {
     expect(Math.max(...pages)).toBe(5_000)
     expect(pages.length).toBe(Math.ceil(total / 5_000))
   })
+
+  test("reads a session DSH never materialized as an empty log", async () => {
+    const { collectRuntimeEvents } = await import("../../src/runtime/session-view")
+    const { ControlPlaneError } = await import("../../src/runtime/control")
+    // A product session is mapped before its first prompt; the SDK creates the
+    // DSH session on that prompt, so the control plane has no log to open yet.
+    const control = {
+      async events() {
+        throw new ControlPlaneError('session "ses_new" not found', 404, "session/not-found")
+      },
+    }
+    expect(await collectRuntimeEvents(control, "ses_new")).toEqual([])
+  })
+
+  test("still fails on a control-plane error that is not a missing session", async () => {
+    const { collectRuntimeEvents } = await import("../../src/runtime/session-view")
+    const { ControlPlaneError } = await import("../../src/runtime/control")
+    const control = {
+      async events() {
+        throw new ControlPlaneError("control-plane GET /session/events failed", 500)
+      },
+    }
+    expect(collectRuntimeEvents(control, "ses_new")).rejects.toThrow("control-plane GET /session/events failed")
+  })
 })
 
 describe("selectRuntimeModel", () => {
