@@ -124,3 +124,32 @@
 ## 关闭记录
 
 （无）
+
+---
+
+## 第十一轮生产交付新增（2026-12-16）
+
+> 依据 `docs/goal/OctoAgent_DSH_生产交付长程任务书_20261216.md`；复现证据见 `TEST_MATRIX.md` §2。
+
+| 编号 | 风险 | 等级 | 触发信号 | 缓解方案 | 负责人 | 状态 |
+|---|---|---|---|---|---|---|
+| R-72 | **模型侧进程持有 task bridge 直连凭据**（`service.ts:511-551` 五个 bridge 共用同一 bearer token 并经 env 下发 DSH 子进程）；同进程内任意代码可读取并伪造 `body.sessionId`，授权边界实际依赖「DSH 进程内代码可信」 | 高 | 已复现：无产品身份的 DSH 会话用模型侧自带凭据读回他人计划全文（B17-2） | D-114：per-bridge token；task bridge 凭据不经 env 下发（控制面签发短期 actor ticket / 0600 文件 / 宿主代理）；所有入口按 owner 或 DelegationGrant + workspace + attempt/fence 校验，未知映射 fail-closed | 安全/底座 | 开放（M1） |
+| R-73 | **模型可自我授权重放外部副作用**：`octo_plan_claim` / `octo_plan_ready` 接受 `force`（含 GET 查询串路径），绕过 `resumeBlocked` 确认闸门 | 高 | 已复现：`claim {force:true}` 对被中断副作用步骤返回 200（B01-1/2） | 移除模型侧 force（工具 schema 与 bridge 双侧）；仅产品端 `forceStep` 签发与 attempt/副作用/有效期绑定的一次性授权，原子单次消费 | 安全/底座 | 开放（M1） |
+| R-74 | **人工签收身份不可信 + 模型自述即可通过验收**：`approver` 来自客户端自由文本；普通步骤可凭模型自述 `detail` 让计划 `accepted` | 高 | 已复现：approve 无认证落库 `approver="ceo@evil.example"`；自述 detail 使 `acceptance=accepted`（B15-1/2） | 签收身份取可信产品身份/本机操作者上下文；sideEffect 与高风险步骤强制引用宿主 `evidenceId`（D-099/D-113）；Hono 与 Effect 两个后端同改 | 安全/产品 | 开放（M1） |
+| R-75 | **跨会话/跨工作区越权读写任务**：task bridge 的 list/status/ready/claim/complete/fail/checkpoint 对任意 session 开放，`GET /runtime/task/list` 无会话过滤 | 高 | 已复现：跨工作区 claim/checkpoint/complete/fail 全部 200 且状态被改写（B03） | D-114 统一授权模型；GET 入口也必须携带 actor；补 workspace realpath 归一（legacy `ownedBy` 严格比较在 `/var`→`/private/var` 下会 404） | 安全/底座 | 开放（M1） |
+| R-76 | **每个 turn 只有第一个模型 step 有实时流式**：`event-bridge.ts:249,463` 的 `committed` 为按 session 的 Set，首次 assistant 提交后后续 chunk 全被丢弃 | 高 | 已复现：第 2 个 attempt 的 delta 数为 0（B13-1）；任务书原标 watch，**建议升级为 blocking** | committed/stream 状态按 attempt（turn/step）而非 session 维度；修复点落在 event-bridge（`boundary`/`after` 传参与 `lastRowCreated` 推进），不是 `memory.ts` | 底座/对话投影 | 开放（M2/M4） |
+| R-77 | **历史与实时投影 `created` 不一致**：同一条消息实时 `created=12`、历史 `created=40`，客户端合并会重复/乱序 | 中 | 已复现（B13-2） | 统一 boundary 推进规则；底层优先真实事件顺序，`created` 单调仅作 UI 兼容 | 底座/对话投影 | 开放（M4） |
+| R-78 | **证据归属链路缺少关联键**：`fromSessionEvent`（`events.ts:58-77`）丢弃 DSH tool 事件的 `turn`/`step` 字段且不带 attemptId；`toolCalls` 为按 callId 的全局 Map；`addClaim` 只记在计划 owner 会话而 bridge 按执行会话查询 | 中 | 已复现：并行 claim 证据长度 0；旧 attempt 迟到结果计入新 attempt；父子同名 callId 串号（B05-1/2/3） | 归一化层保留 turn/step（attemptId）；toolCalls 按 session 分区；claim 绑定 worker session 并由父向子传可信 attempt 关联 | 底座/任务 | 开放（M2） |
+| R-79 | **删除会话/模型迁移会停止共享 Runtime 进程**，并中止同进程其他会话的在飞 turn | 高 | 已复现：删除 C 后 A/B pid 变化、A 的 turn 被中止（`msg_aborted_*`）；A 迁移模型后 B pid 变化（B07-1/2/3） | 按 session 取消/释放/删除；tombstone + 待空闲安全清理；模型迁移先释放目标 session 再绑定目标 route；`runtimeForPrompt` 的进程级 `active>0` 短路会让 route 切换被静默忽略，需一并处理 | 底座/会话 | 开放（M4） |
+| R-80 | **已物化会话历史丢失被伪装成空页**：`readSessionEvents` 把所有 404 降级为空历史 | 中 | 已复现：删除磁盘日志后历史读取 resolve 为 `[]`（B12-1） | 只对确认未物化的会话返回空页；**不能只看错误码**（真实插件只在 `SessionPersistenceNotFoundError` 时回 `session/not-found`），必须结合映射/投影/`session/persistence` 判定 | 底座/会话 | 开放（M4） |
+| R-81 | **DSH 与 Octo 会话 ID 口径混存**：plan 存原始 DSH id，而 owner/目录查询依赖 Octo id → 合法属主的 resume/cancel 也被误拒；`TaskPlan.list({sessionID})` 漏掉所有模型工具创建的 plan | 中 | 已复现：属主 resume 返回 500；`planBelongsToDirectory` false（B06-1/2） | 产品 ID 主键 + DSH 映射；未知映射 fail-closed；迁移历史计划（副本干跑 + 回滚验证）；**注意 `list({directory})` 当前正确，修复时不要改坏** | 底座/任务 | 开放（M1） |
+| R-82 | **暂停/继续在 abort 未确认时仍重排步骤**，步骤可被重新领取并重复副作用 | 高 | 已复现：abort 真实失败时 `/pause` 与 `/continue` 仍把步骤重排为 queued 且可领取（B02） | 停止未确认时禁止重新领取，保留真实 pausing/recovering；abort ACK ≠ 真实退出，需等 turn/child 停止确认；Hono 与 Effect 后端同改 | 底座/任务 | 开放（M3） |
+| R-83 | **恢复按整 Plan 判断且无租约续期**：宿主 PID 不代表 DSH 存活；checkpoint 不续租；活跃兄弟步骤与死 attempt 同判 | 高 | 已复现：死 attempt 永久卡 running；7 小时后活跃步骤被错误重排；SIGKILL DSH 子进程而宿主存活时永不恢复（B04） | 按 runtimeInstanceID + executor heartbeat + lease 逐 attempt 恢复；checkpoint 续租；回收前确认 worker 已停止；fence 单调 + 原子 CAS | 底座/任务 | 开放（M3） |
+| R-84 | **auto-continue 无恢复代次**：`submitted` 永久抑制后续恢复 | 中 | 已复现：新代次 `beginAutoContinue` 返回 false（B08） | key 改 `auto-continue:<planId>:<recoveryEpoch>`；同代次去重、跨代次允许；pending/submitted/settled 与回执对账；周期 sweep 必须真正调度 | 底座/任务 | 开放（M3） |
+| R-85 | **checkpoint 缺 fence、interrupt/cancel 清空整会话 claims** | 中 | 已复现：旧 attempt checkpoint 落入当前 attempt；另一 Plan 的 `activeClaim` 丢失（B09） | 所有 mutation 校验 attempt/fence；清理仅限目标 Plan/Step + attempt；事务内更新与单调版本，事件提交后发布或 outbox | 底座/任务 | 开放（M2/M3） |
+| R-86 | **idle 记账错误导致 runtime 被误回收**；`promptRuntimeSession` 的 `finally` 与 DSH `onSessionIdle` 对同一 turn 各递减一次 | 中 | 已复现：idle 无匹配 turn 仍递减 `entry.active` → reclaim → disposeEntry（B10） | idle 必须匹配 turn 才递减；提交失败忙标记清理；长任务活动续租与 LRU 活跃保护 | 底座/生命周期 | 开放（M3） |
+| R-87 | **任务面板异步更新可被旧响应覆盖**：revision 仅比当前 plan；同毫秒同 revision 直接覆盖；会话族查询仅 50 条 + 回溯 3 跳 | 中 | 已复现：旧 Plan 迟到响应覆盖新 Plan；5 跳深子会话与第 2 页计划 dock 不出现（B11） | 跨计划请求代次 + 服务端 session family 精确查询/去重分页；revision 不依赖同毫秒时间戳；**`run()` 的 generation 仅在会话维度变化时自增，同会话内 plan 切换同样有缺口** | 产品/前端 | 开放（M5） |
+| R-88 | **主线集成存在 5 个需人决策的取舍点**（定时任务模型是否必选、perf 遥测生产默认值、递归索引上限、schedule 历史是否常驻、DSH runtime fork 是否支持 title） | 中 | 试合并 23 文件 / 57 冲突块；`src/util/perf.ts` 在 DSH 分支不存在但 dev 侧改动直接 import | M6 集成前由产品决策；`TRIAL_MERGE_CONFLICTS.md` §4.5 已列依据 | 产品/集成 | 开放（M6） |
+| R-89 | **本机 DSH 原生模块签名阻塞**：宿主 Node 与 npm 下载的 `.node` Team ID 不一致，`dlopen` 报 `different Team IDs` | 中 | 已在本机复现并绕过（ad-hoc 签名 Node 副本与 `.node`） | 任何机器做真实 DSH 验证前先确认；桌面分发需统一签名策略（与 R-03 随包 Node 方案一并评估） | 发布/桌面 | 缓解中 |
+| R-90 | **MCP 凭据经 bridge 全量下发**：`mcp-bridge.ts:111-133` 的 `/runtime/mcp/list` 无 session / agent 维度、不经 `Permission.ask`，把 `cfg.mcp` 全部服务器（含 `command`/`env`/`url` 与 OAuth `accessToken`）交给 DSH | 高 | 已确认（源码复核；持有 bridge token 即可取得全部 MCP 凭据） | 按 `agent.mcp` 绑定与 session 授权过滤；凭据不随列表下发（改为宿主侧代注入）；与 B14 的 agent+session 统一规则一并设计。已登记为任务书 **B18** | 安全/底座 | 开放（M1） |
+| R-91 | **DSH 侧权限规则不完整**：session ruleset 未参与 DSH 审批与 tool bridge（只用 `agent.permission`）；`approval.ts` 把未知 agent 当零规则而弹框；alias 表方向反了导致产品键 deny 永不命中、退化为 blanket allow；`extract_document` 无 `ctx.ask` 且路径不做 realpath | 高 | 已复现 6 例（`repro-permission.test.ts`）：会话级 deny 被静默忽略；越界/符号链接/`..` 三种读取全部 200 并泄露正文；`webfetch: deny` 下 `web_fetch` 静默 allowed-once | 统一 `Permission.merge(agent.permission, session.permission)`；未知 agent 直接拒绝；修正 alias 映射方向并让 deny 优先；`extract_document` 接入 `assertExternalDirectory` + realpath + `ctx.ask`；决定 `/runtime/tool/list` 是否携带 sessionId | 安全/工具 | 开放（M1） |

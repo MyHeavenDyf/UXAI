@@ -1590,6 +1590,38 @@
 - 验证：typecheck 通过；app 相关 **329 pass / 0 fail**（新增 dev 的 child-session/artifact/mention 测试）；标准打包 E2E **12/12**；dock E2E **15/15**；Receipt 位置/安全重试通过。
 - 未移植：日程页/侧栏/标题栏（需要 dev 的 schedule 后端 `agent` 字段、`Schedule.update`、`schedule.updated` 事件），记为 R-71（非对话 UI）。
 
+### D-114 第十一轮 M1：桥接授权与凭据架构（B01 / B03 / B15 / B17，设计）
+
+- 背景与事实（2026-12-16 静态复核，代码坐标可复查）：
+  1. `runtime/service.ts:511-551`：model / tool / mcp / agent / task 五个 bridge **共用同一个 bearer token**，并通过 `OCTO_TASK_BRIDGE_URL` / `OCTO_TASK_BRIDGE_TOKEN` 等环境变量下发到 DSH 子进程。
+  2. `runtime/task-bridge.ts:10-20`：源码注释明写 claim / complete / fail / checkpoint **对任意 session 开放**；只有 resume / cancel 走 `requireOwner`，而 `requireOwner` 依据的是**调用方提供的** `body.sessionId`。
+  3. `packages/octo-task-bridge/index.js:189`：插件从 `exec?.agent?.session?.id ?? exec?.sessionId`（DSH 工具执行上下文，非模型参数）取 sessionId 并在 POST 时附带，模型参数无法覆盖它；但 **GET（`octo_plan_status` / `octo_plan_ready`）不带任何身份**。
+  4. 因此真实授权边界依赖「DSH 进程内代码可信」这一假设：同进程内的任意代码（MCP server、模型驱动的 shell、其它插件）可读取 env 中的 token，并任意伪造 `body.sessionId`。
+  5. 附带发现（B06 交叉）：桥接层创建 plan 时把 **DSH session id** 写入 `plan.sessionID`，而 `requireOwner` 用映射后的 **Octo id** 比较 → 模型侧 `octo_plan_resume` / `octo_plan_cancel` 实际恒不匹配。
+- 结论（M1 实现方向）：
+  1. **凭据拆分**：每个 bridge 使用独立 token；**task bridge 凭据不再经 env 下发**。
+  2. **plan 工具改为宿主侧工具，经 tool bridge 暴露**（本轮选定方案，等价于「宿主代理调用」）：把 `octo_plan_*` 从 `packages/octo-task-bridge` 的直连 HTTP 插件，改为注册在宿主 `ToolRegistry` 的宿主工具，经 `startToolBridge` 的 `/runtime/tool/list` + `/runtime/tool/execute` 暴露给 DSH。收益：
+     - 工具执行上下文由宿主构造（`tool-bridge.ts:154-171` 已有 `ctx.sessionID = mapping.octoSessionID`），**天然拿到产品会话 ID**，B06 的口径混存对新计划自然消失；
+     - 复用 tool bridge 既有闸门：未知 session fail-closed、agent 可见性、`Permission.ask` 审批、plugin before/after 钩子 → 与 B14「agent + session 规则统一应用于 native/bridge/MCP 工具」一致；
+     - 模型侧进程不再持有 task bridge 坐标（`OCTO_TASK_BRIDGE_URL` / `_TOKEN` 从 DSH env 移除），task bridge 退化为**产品 API / 宿主恢复专用**通道。
+  3. **统一授权模型**：所有 task 操作必须校验 plan 归属（owner 或显式 DelegationGrant）、workspace 一致、attempt / fence 一致；未知映射一律 fail-closed。tool bridge 侧与 task bridge 侧（产品 API）使用同一套判定。
+  4. **移除模型侧 force**：`octo_plan_claim` / `octo_plan_ready` 的工具 schema 与 bridge 路由（含 GET 查询串）都不再接受 `force`；`resumeBlocked` 步骤只能由产品端 `forceStep` 解除，授权与 attempt / 目标副作用 / 有效期绑定并**原子单次消费**。
+  5. **完成态可信**：sideEffect / 高风险步骤必须引用宿主记录的 `evidenceId`（沿用 D-099/D-113）；模型自报的 `verification` 只能作为说明；manual / external 签收必须是可信产品身份（B15），不得使用客户端自由文本。Hono 与 Effect 两个后端同改。
+  6. **残余风险（明确声明）**：DSH 单进程承载多会话，同一 runtime 进程内的会话互相冒充**无法用密码学手段完全阻止**（tool bridge 同样信任调用方传入的 DSH session id）。上述措施的目标是把越权范围压缩到「同一 runtime 内、且目标 plan 确实属于被冒充会话」，并通过宿主侧证据绑定使伪造的完成态无效；跨 workspace、跨 plan、未知 session 一律拒绝。
+- 验收：任务书 M1 验收项 + `packages/opencode/test/runtime/repro-authz.test.ts` / `repro-session.test.ts`（B06）复现用例全部翻转；`test/runtime` 与 opt-in 套件保持全绿。
+- 状态：**已实现**（2026-12-16，M1）。落地情况：
+  - `packages/opencode/src/runtime/plan-tools.ts`（新增）：10 个 `octo_plan_*` 宿主工具，经 `ToolRegistry` 注册并由 tool bridge 的 `allow` 暴露（`service.ts` 传 `PLAN_TOOL_IDS`）。
+  - `service.ts`：五个 bridge 各自独立 token；**`OCTO_TASK_BRIDGE_URL` / `_TOKEN` 不再注入 DSH env**；profile 不再挂载 `dsh-task-bridge` 插件。
+  - `task-bridge.ts`：全部路由（含 GET）要求可解析的调用方会话，并按 `authorizePlanAccess` 判定；`list` 只返回调用方可见的计划；`force` 从 ready/claim 移除（含 GET 查询串）。
+  - `task-plan.ts`：新增 `planOwner` / `authorizePlanAccess`（owner / 父链委派 / workspace / fail-closed），`list({sessionID})`、`planBelongsToDirectory`、`planDshSessionID` 统一按映射解析（**无需数据重写**，历史 DSH id 与新产品 id 都能解析；无法映射的 id 不猜目录，直接拒绝）。
+  - `session-map`：新增 `parent_dsh_session_id` 列与迁移 `20261216135839_runtime_session_map_parent`，`ensureMapping` 持续刷新父链；新增 `resolve()` 与 `ancestry()`。
+  - `forceStep` 改为签发**一次性、限时**授权（`forceGrant`，默认 15 分钟），下一次成功 claim 原子消费；过期返回 `confirmation-expired`。
+  - `complete`：模型侧路径（`requireEvidence`）对**所有需要验收的步骤**强制宿主记录的 evidence，不再只限 sideEffect；模型自述只能作为说明。
+  - 签收身份：`approveStep` 的 approver 由宿主 `localOperatorIdentity()`（`src/runtime/operator.ts`）提供，Hono 与 Effect 两个后端都忽略客户端字段。
+  - **移除**：`octo-runtime` 插件的 `/tasks/*` 控制面转发与 `control.ts` 的 `plan*` 客户端方法（该往返必须在 DSH 进程内持有宿主凭据，正是 B17 要消除的）；集成测试改为验证「宿主工具已注册 + 宿主驱动计划全生命周期 + 授权判定」。
+  - B14：`approval.ts`（session ruleset 合并、未知 agent fail-closed、别名双向映射 + deny 优先、无人值守也查 deny）、`tool-bridge.ts`（session ruleset 合并 + 执行前 deny 判定）、`extract_document`（realpath 边界 + `external_directory` 授权）、`instance-context.ts`（新增 `containsPathResolved`）。
+  - B18：`mcp-bridge.ts` 改为宿主代理（HTTP 代理 + stdio relay），list 响应不含任何凭据/上游地址/header/env；`decideMcpGrant` 决定下发与 withheld。
+
 ---
 
 ## 待决策

@@ -1,0 +1,162 @@
+# TEST_MATRIX — 第十一轮生产交付测试矩阵
+
+> 建立时间：2026-12-16（北京时间）
+> 依据：`docs/goal/OctoAgent_DSH_生产交付长程任务书_20261216.md` §5 / M0
+> 环境与版本：见 `BASELINE.md`（macOS 26.5 arm64；DSH `@deepseek-ai/dsh@0.2.2-rc.5`；Node v24.22.3）
+
+## 0. 约定
+
+### 0.1 复现测试的写法（`test.failing`）
+
+M0 为 B01–B18 编写**复现测试**：每个测试断言「修复后应有的正确行为」，在当前代码上**必然失败**，因此用 `test.failing(...)` 包裹。
+
+- `test.failing` 通过 = 缺陷**仍然存在**（复现成立）。
+- 缺陷修复后，`test.failing` 会**转红**，此时把 `test.failing` 改为 `test` 即成为回归测试。
+- 每个复现测试上一行都有注释 `// B0X 复现：缺陷修复后把 test.failing 改为 test`。
+- 为防止「前置条件坏了被 `test.failing` 静默吞掉」，关键夹具在 `test.failing` 之外校验（`beforeAll`/`beforeEach` 断言 + 对照组普通 `test`）。
+
+### 0.2 运行命令
+
+```bash
+cd packages/opencode
+export OCTO_DSH_BIN="$PWD/../../.tmp/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js"
+export OCTO_NODE_BIN="$PWD/../../.tmp/node24"
+bunx --bun bun@1.3.13 test test/runtime/repro-<name>.test.ts --timeout 60000
+```
+
+前端（`packages/app`）：
+
+```bash
+cd packages/app
+bunx --bun bun@1.3.13 test --conditions=browser --preload ./happydom.ts \
+  ./octoapp/components/agent-task-center/session-task-plan.repro.test.tsx
+```
+
+注意：`bunx --bun bun@1.3.13` 在多代理并行时偶发 `could not determine executable to run for package bun`（缓存竞争）。届时改用缓存中的同版本二进制 `~/.bun/install/cache/bun@1.3.13@@registry.npmmirror.com@@@1/bin/bun.exe`。
+
+### 0.3 证据层级
+
+| 层级 | 含义 | 本轮是否可得 |
+|---|---|---|
+| mock / 单元 | 纯逻辑断言 | 可 |
+| 真实 DSH | 起真实 DSH 子进程 + stub provider | **可**（已解决签名阻塞，见 `BASELINE.md` §2.1） |
+| 真实 provider | DeepSeek / GLM 等真实凭据 | **BLOCKED**（无凭据） |
+| 桌面包 | macOS / Windows 打包产物 | macOS 待验证；Windows **BLOCKED** |
+
+## 1. 基线（当前 HEAD `cfc4031de`）
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| 类型检查 | `bun typecheck`（`packages/opencode`） | 通过（exit 0） |
+| runtime 套件（默认） | `test test/runtime` | 165 pass / 91 skip / 0 fail |
+| runtime 套件（真实 DSH） | 同上 + `OCTO_DSH_BIN` / `OCTO_NODE_BIN` | **216 pass / 16 skip / 0 fail** |
+| tool bridge（opt-in） | + `OCTO_TOOL_BRIDGE_TEST=1` | 6 pass / 0 fail |
+| model matrix（opt-in，stub provider） | + `OCTO_MODEL_MATRIX_TEST=1` | 6 pass / 0 fail |
+| 全量套件 | `bunx --bun bun@1.3.13 test --timeout 30000` | **3521 pass / 120 fail / 28 skip / 2 todo**（321 文件，732s） |
+
+全量 120 个失败需要与 `origin/dev` 同口径对比才能判定是否为分支引入；上一轮账本在基线 `ea7f75d0a` 记录过 142 个既有失败。**M0 暂记为待归因**，不作为 DSH 分支质量结论。
+
+## 2. 复现矩阵（B01–B18）
+
+| ID | 优先级 | 测试文件 | 复现状态 | 关键证据（把 `test.failing` 临时改回 `test` 得到的真实失败） |
+|---|---|---|---|---|
+| B01 | P0 | `test/runtime/repro-authz.test.ts` | **复现成功**（3 例） | `POST /runtime/task/plan/claim {force:true}` 对 `resumeBlocked` 副作用步骤返回 200 `{ok:true}`；`GET .../ready?force=true` 把被中断副作用步骤列为可领取；真实插件注册的 `octo_plan_claim` 参数含 `force` |
+| B02 | P0 | `test/runtime/repro-recovery.test.ts` | **复现成功**（2 例） | abort 真实失败时，`/pause` 与 `/continue` 仍把步骤重排为 `queued` 且可被重新领取 |
+| B03 | P0 | `test/runtime/repro-authz.test.ts` | **复现成功**（3 例） | 跨工作区会话 claim/checkpoint/complete/fail 全部 200 且状态被真实改写；`GET status/ready` 对外来会话返回 200；`GET /runtime/task/list` 无会话过滤，泄露他人任务 |
+| B04 | P0 | `test/runtime/repro-recovery.test.ts` | **复现成功**（3 例） | 整 Plan 判断：既不恢复死 attempt 也不动活步骤，死 attempt 永远卡 `running`；checkpoint 不续租，7 小时后活跃步骤被错误重排；真实 DSH 子进程被 SIGKILL 而宿主存活时永不恢复（`ownerPid=process.pid` 为宿主） |
+| B05 | P1 | `test/runtime/repro-evidence.test.ts` | **复现成功**（3 例） | 同 session 并行两 claim 时证据长度 0（`activeClaim` 返回 undefined 直接丢弃）；旧 attempt 迟到结果被计入新 attempt（新 fence 下 2 行，期望 1 行）；父子会话同名 callId 串号（`toolCalls` 为按 callId 的全局 Map） |
+| B06 | P1 | `test/runtime/repro-session.test.ts` | **复现成功**（2 例） | 属主会话自己 resume 返回 500（DSH id 与 Octo id 口径不一致）；`planBelongsToDirectory` 返回 false、`planDshSessionID` 返回 undefined、`TaskPlan.list({sessionID})` 查不到 |
+| B07 | P1 | `test/runtime/repro-session.test.ts` | **复现成功**（3 例） | 删除 C 后 A/B 的 pid 变化；A 的在飞 turn 被中止（`msg_aborted_*` + `MessageAbortedError`）；A 模型迁移后 B 的 pid 变化 |
+| B08 | P1 | `test/runtime/repro-recovery.test.ts` | **复现成功**（1 例 + 2 护栏） | `submitted` 永久抑制，新代次 `beginAutoContinue` 返回 false；同代次去重与 pending 超时重试当前正确（护栏） |
+| B09 | P1 | `test/runtime/repro-recovery.test.ts` | **复现成功**（3 例） | 旧 attempt 的 checkpoint 落入当前 attempt（bridge 忽略 `body.fence`）；`interrupt` / `cancel` 清空整会话 claims，另一 Plan 的 `activeClaim` 丢失 |
+| B10 | P1 | `test/runtime/repro-recovery.test.ts` | **复现成功**（1 例 + 1 对照） | idle 无匹配 turn 仍递减 `entry.active` → reclaim → disposeEntry，runtimeA 被回收；对照组证明失败源于 idle 记账而非 LRU |
+| B11 | P1 | `octoapp/components/agent-task-center/session-task-plan.repro.test.tsx` | **复现成功**（4 例） | 旧 Plan 迟到响应覆盖新 Plan；同毫秒同 revision 时先发起的请求覆盖后发起的；5 跳深子会话的计划 dock 不出现；59 条噪声把计划挤到第 2 页时 dock 不出现 |
+| B12 | P1 | `test/runtime/repro-session.test.ts` | **复现成功**（1 例 + 1 护栏） | 已物化会话的磁盘日志被删除后，历史读取 resolve 为 `[]`，数据丢失被静默掩盖；未物化会话仍应返回空页（护栏） |
+| B13 | P1 → **建议升级 blocking** | `test/runtime/repro-evidence.test.ts` | **复现成功**（2 例）+ 1 反证 | 见 §3 |
+| B14 | P1 | `test/runtime/repro-permission.test.ts` | **复现成功 7 例 + 已满足 2 例** | 见 §3.1 |
+| B15 | P1 | `test/runtime/repro-authz.test.ts` | **复现成功**（2 例） | `POST /agent-tasks/:planId/steps/:stepId/approve` 无任何认证，200 落库 `verification.approver = "ceo@evil.example"`；模型自述 `detail` 即可让计划 `acceptance = accepted` |
+| B16 | P1 | —（集成类，非单测） | 见 `DEV_SYNC_MATRIX.md` / `TRIAL_MERGE_CONFLICTS.md` | 132 个主线提交、67 个重叠文件、23 个冲突文件 / 57 冲突块 |
+| B17 | P0 | `test/runtime/repro-authz.test.ts` | **复现成功**（2 例） | 模型侧进程环境实测含 `OCTO_TASK_BRIDGE_URL`（另有 MODEL/TOOL/MCP/AGENT 四个 URL）；无产品身份的 DSH 会话用模型侧自带凭据成功读回他人计划全文 |
+| B18 | P0（**本轮新增**） | 源码复核（`src/runtime/mcp-bridge.ts:111-133`），暂未写复现测试 | **已确认存在** | `/runtime/mcp/list` 无 session/agent 维度、不经 `Permission.ask`，把 `cfg.mcp` 里**全部**服务器（含 `command`/`env`/`url` 与 OAuth `accessToken`）交给 DSH。持有 bridge token（经 env 下发）即可取得全部 MCP 凭据 |
+
+## 3. B13 结论：证实为真实缺陷，建议升级为 blocking
+
+任务书把 B13 标为 watch（「待复现风险」）。复现结果：**证实为产品可见故障**，不是理论风险。
+
+1. **每个 turn 只有第一个模型 step 有实时流式**：`event-bridge.ts:249,463` 的 `committed` 是按 session 的 Set。DSH 一个 turn 内每个 step 都会提交 `assistant/message` 并各自推送 `agent/assistant-stream` chunk（见 `.tmp/dsh/node_modules/@deepseek-ai/dsh/docs/agent-lifecycle.md:44-56` 的 step 循环）。第一次 assistant 提交后 `streams` 被删除、`committed` 置位，此后的 chunk 全部被丢弃，只有下一个 `turn.started` 才清除。**工具调用之后的最终回答只能等提交才出现。**
+2. **历史与实时 `created` 不一致**：`event-bridge.ts:497-501` 传 `boundary: lastUserTime` / `after: lastRowCreated`，而 `lastRowCreated` 只由 `rememberRows` 按已提交行推进；历史路径 `session-view.ts:470` 用整段日志、`boundary` 会被 assistant/tool 事件推进。同一条消息实时 `created=12`、历史 `created=40`，客户端合并会重复/乱序。
+3. **反证（可关闭）**：`event-bridge.ts:23-35` 的独立 `publish()` 顺序风险**未复现**。单会话 6 批次顺序正确；压力验证（3 session × 30 轮 assistant 提交 + todo raw = 90 个独立 publish 批次，连跑 3 次）每 session 到达顺序与发出顺序完全一致。
+
+归因修正：任务书写 `memory.ts:336-361`，但 `nextCreated` 两侧一致；真正分歧在 event-bridge 传入的 `boundary`/`after`（`event-bridge.ts:172-183,497-501`）与历史路径的 `boundary` 推进（`memory.ts:657,681,696`）。**修复点应落在 event-bridge。**
+
+## 3.1 B14 结论：6 处确有缺口，2 处已满足
+
+复现测试 `test/runtime/repro-permission.test.ts`（真实 bridge HTTP + 真实 `Approvals` / `Session` / `Permission` 服务，无 mock；需 `OCTO_TOOL_BRIDGE_TEST=1`）。
+
+**已满足（写成正常通过的 `test`，作为修复护栏）**
+
+| 点 | 依据 |
+|---|---|
+| ③ tool bridge 侧未知 agent fail-closed | `tool-bridge.ts:72-73` `agents.get()` 返回 undefined ⇒ `throw agent "x" is not configured` ⇒ 500 |
+| ④ MCP 工具不经 **tool bridge** 暴露 | MCP 工具来自 `session/prompt.ts:597 mcp.toolsForAgent(...)`，不在 `ToolRegistry`；bridge 只读 `registry.tools()`，即使显式加进 `allow` 也 `tools.find()` 不到 ⇒ 500。**注意：真正的 MCP 风险面在 `mcp-bridge.ts`，已登记为 B18** |
+
+**确有缺口（`test.failing` 复现成功）**
+
+| # | 缺口 | 证据 |
+|---|---|---|
+| 1 | **session ruleset 完全没进 DSH 侧**：in-tree 是 `Permission.merge(agent.permission, session.permission ?? [])`（`prompt.ts:577,611,640`、`llm.ts:277`），而 `tool-bridge.ts:168` 与 `approval.ts:123` 都只用 `agent.permission`。会话级 deny 被静默忽略 | T1：agent allow + 会话级 `extract_document: deny` ⇒ 桥接执行 200 且返回正文全文、0 次 ask；T1b：会话级 `bash: deny` ⇒ DSH 审批 `allowed-once`、不弹框 |
+| 2 | **路径边界无任何强制**：`extract_document` 全程不调 `ctx.ask`、不调 `assertExternalDirectory`（对比 `read`/`write` 走 `tool/external-directory.ts`），`containsPath` 也不做 realpath（`project/instance-context.ts:18-23` 纯字面前缀） | T2：绝对越界 / `..` 穿越 / 工作区内符号链接指向外部，三种全部 200 + 泄露 secret、0 次 ask；T6：`external_directory: {*: deny}` 下越界读取仍 200 |
+| 3 | **approval.ts 未知 agent 不 fail-closed**：`approval.ts:123` `agent?.permission ?? []` 把「agent 不存在」当成「零规则」，零规则下 `evaluate` 默认 `ask` ⇒ 弹框问用户 | T3b：未知 agent ⇒ `prompted=true`（弹框）后才 rejected |
+| 4 | **alias deny 被绕过（比任务书描述更严重）**：`approval.ts:19-24` 的 `PERMISSION_KEY` 是**产品键 → DSH 名**的反向表，而 DSH 实际发来的是 DSH 名（`adapter.ts:123` 原样透传；别名表见 `packages/octo-agent-tools/index.js:19-24` 与 `runtime/memory.ts:24-29`）。`PERMISSION_KEY["web_fetch"]` 取不到 ⇒ 只按 `web_fetch` 评估 ⇒ 命中默认 `"*": "allow"` ⇒ **静默 allowed-once**；无人值守分支（`approval.ts:95-97`）只查 allow、不查 deny | T5a：agent `webfetch: deny` ⇒ DSH `web_fetch` 审批 `allowed-once`、不弹框；T5b：策略里产品键 `webfetch` deny + DSH 名 `web_fetch` allow ⇒ 仍 `allowed-once` |
+
+**裁决记录**
+
+- T3b 采用**严格解读**：未知 agent 属配置错误，必须直接拒绝、不得弹框（B14 原文「未知 agent 必须 fail-closed」）。若产品认为「弹框问用户」可接受，需在 M1 检查点显式改判并把该测试改为普通 `test`。
+- `/runtime/tool/list`（`tool-bridge.ts:88-106`）返回**所有 agent 可见工具的并集**，无 session 维度 —— 修复 session ruleset 时需一并决定 list 是否携带 sessionId（否则「可见性闸门」在 list 端点上无法按会话收紧）。
+
+## 4. 复现过程中发现的、任务书未覆盖的缺口
+
+| # | 发现 | 影响 | 归属 |
+|---|---|---|---|
+| 1 | `events.ts:58-77` 的 `fromSessionEvent` 丢弃 DSH `tool/call` / `tool/result` 事件里真实存在的 `turn` / `step` 字段，tool 事件也不带 `attemptId` | B05「调用开始时绑定 attempt」缺少关联键，必须先在归一化层保留 turn/step 或 attemptId | B05 修复前置 |
+| 2 | `task-plan.ts:448` 的 `addClaim(task.sessionID, …)` 只把 claim 记在**计划 owner 会话**上，而 bridge 用**执行会话**查询（`event-bridge.ts:384`） | 父会话持计划、子会话执行 step 时证据 100% 被丢弃 | B05 / M2 |
+| 3 | `toolCalls` 是按 callId 的**全局** Map（`event-bridge.ts:145,338,387`），未按 session 分区 | 跨会话同名 callId 串号（B05-3 的根因） | B05 |
+| 4 | `TaskPlan.list({ sessionID })` 漏掉所有经模型工具创建的 plan；而 `list({ directory })` 是正确的（两条映射都试） | 修复 B06 时不要改坏 directory 过滤 | B06 |
+| 5 | `runtimeForPrompt`（`service.ts:739-742`）只要 owner entry 的**进程级** `active > 0` 就直接返回旧 runtime | 共享进程上任一会话有在飞 turn 时，其他会话的 route 切换被**静默忽略** | B07 |
+| 6 | 模型迁移时 A 自己的 prompt 抛 `RuntimeError kind:"busy"`（`adapter.ts:63/355`） | 共享进程在 A 写句柄仍打开时被整进程 kill | B07 |
+| 7 | B12 的 404 语义：真实 `octo-runtime` 插件只在 DSH 抛 `SessionPersistenceNotFoundError` 时回 404 + `code: session/not-found`；`error.status === 404` 分支覆盖的是「未知 control-plane 路由」 | **修复不能只看错误码**，必须结合「该会话是否确认已物化」（映射/投影/`session/persistence`）区分 | B12 |
+| 8 | B02 的 Effect 后端 `httpapi/handlers/agent-tasks.ts:80/103/120` 同样吞异常；B15 的 approver 缺陷在该文件同样存在 | 修复需 Hono 与 Effect 两处同改 | B02 / B15 |
+| 9 | `force` 还可经 **GET 查询串**到达（`task-bridge.ts:77`），插件对 GET 工具把 args 全量塞进 query | 移除模型侧 force 时必须同时堵住 GET 路径 | B01 |
+| 10 | legacy 路由 `ownedBy` 用 `mapping.directory === Instance.directory` 严格比较、不做 realpath | macOS `/var` → `/private/var` 时映射若存符号链接路径会 404 | M1 授权 |
+| 11 | `promptRuntimeSession` 的 `finally` 与 DSH `onSessionIdle` 对同一 turn 各递减一次 `entry.active` | 长任务下 busy 标记可能被提前清零 | B10 同源 |
+| 12 | B11 缺陷范围比任务书更大：`refresh()`/`load()` 只有 `disposed` 守卫；`run()` 的 `generation` 只在 `sessionID`/`sessionIDs`/`directory` 变化时自增 | **同一会话内 plan 切换时 generation 不变**，刷新按钮的迟到响应同样能覆盖新 plan | B11 |
+| 13 | B11「parent 深度 4」实际是回溯 3 跳（`session-task-plan.tsx:122`）；「只取 50 条」只在传 `sessionIDs` 的会话族模式成立，服务端 `TaskPlan.list` 已支持 `before`/`cursor` 分页（上限 200）但前端未用 | 修复可选「服务端 family 查询」或「客户端翻页」，`B11-c1`（5 跳深）若走服务端需同步扩展测试 fake | B11 |
+
+## 5. 未覆盖 / 待补
+
+| 项 | 状态 | 原因 |
+|---|---|---|
+| B14 复现用例 | 编写中 | `repro-permission` 子代理进行中 |
+| B08 子项：固定 key 无 recovery epoch | 未覆盖 | 需要两次真实 auto-continue 代次经 service 提交才能观察 |
+| B08 子项：周期 sweep 必须真正调度 | 未覆盖 | `scheduleLeaseSweep` 是 5 分钟 `setInterval` 且只 `recoverInterruptedPlans()+log`，无时钟注入无法确定性观察 |
+| B10 子项：长任务活动续租 | 未覆盖 | `pruneStaleTurns` 用固定 6 小时且 `entry.turns` 为模块私有，非 mock 前提下无法测试 |
+| B17 子项：五个 bridge 共用同一 token 值 | 无法端到端观测 | DSH bash 工具会从 shell 环境剥离 token 形态变量，模型侧沙箱禁止 `ps`；源码证据仍在 `service.ts:511-551` |
+| 真实 provider / 桌面打包 / 长时 soak | BLOCKED / 待执行 | 见 `BASELINE.md` §6 |
+
+## 6. M1 修复后的翻转记录（2026-12-16）
+
+修复后把对应 `test.failing` 改为 `test`，并全部通过。当前 `test/runtime`（真实 DSH + 两组 opt-in 全开）= **289 pass / 0 fail / 0 skip**（49 文件）。
+
+| 缺陷 | 翻转的复现测试 | 修复要点 |
+|---|---|---|
+| B01 | `repro-authz` 3 例 | 工具 schema 与 bridge 路由（POST body + GET 查询串）都不再接受 `force`；`forceStep` 改为一次性限时授权（`forceGrant`），claim 原子消费，过期返回 `confirmation-expired` |
+| B03 | `repro-authz` 3 例 | task bridge 全部路由要求可解析会话并按 `authorizePlanAccess` 判定；`list` 只返回可见计划 |
+| B06 | `repro-session` 2 例 | `planOwner` 双向解析（DSH id 与产品 id），`list({sessionID})` / `planBelongsToDirectory` / `planDshSessionID` 统一；未映射 id fail-closed，不猜目录 |
+| B14 | `repro-permission` 7 例 | `approval.ts`：session ruleset 合并、未知 agent fail-closed、别名双向映射 + deny 优先、无人值守也查 deny；`tool-bridge.ts`：session ruleset 合并 + 执行前 deny 判定；`extract_document`：realpath 边界 + `external_directory` 授权 |
+| B15 | `repro-authz` 2 例 | approver 由宿主 `localOperatorIdentity()` 提供（两个后端都忽略客户端字段）；模型侧路径对所有需验收步骤强制宿主 evidence |
+| B17 | `repro-authz` 2 例 | 五 bridge 独立 token；task bridge 坐标不再注入 DSH env；`octo-task-bridge` 插件不再挂载；控制面 `/tasks/*` 往返移除 |
+| B18 | `mcp-bridge.test.ts` + `fix-b18-mcp-bridge.test.ts`（13 pass） | 宿主代理（HTTP 代理 + stdio relay）；list 响应不含凭据/上游地址/header/env；`decideMcpGrant` 判定下发与 withheld |
+
+新增 M1 验收测试：`packages/opencode/test/runtime/m1-authz.test.ts`（5 pass）—— 一次性确认授权（消费一次 / 过期无效）、父链委派可 claim/checkpoint 但不可 resume/cancel、未委派会话全部被拒、无身份调用方被拒。
+
+仍为 `test.failing`（缺陷未修，属 M2–M5）：B02、B04、B05、B07、B08、B09、B10、B11、B12、B13。

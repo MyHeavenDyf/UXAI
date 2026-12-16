@@ -1,7 +1,7 @@
 # 进度
 
-**更新时间：** 2026-12-14（第六轮整改 + 最终验收；分支 `exp/harness-base-switch`，已推送）
-**当前阶段：** **阶段 0–9 全部完成**（macOS x64 范围）；最终验收见 `FINAL_ACCEPTANCE.md`。8h soak 已完成（77,790 turn / 0 失败 / 518 重启），R-56 按判据降级为「中」（后续项见 RISK_REGISTER）。R-53 顶层 preset 限制已显式签收（D-093）。未打 tag、未合并 `dev`、未签名发布（用户决定）。
+**更新时间：** 2026-12-16（第十一轮生产交付启动；分支 `exp/harness-base-switch`）
+**当前阶段：** **第十一轮生产交付 M0 进行中** —— 依据 `docs/goal/OctoAgent_DSH_生产交付长程任务书_20261216.md`（B01–B18 / M0–M6 / AT01–AT20）。**下方「阶段 0–9」为上一轮（2026-12-14）已完成的历史记录，保留备查，不再是当前阶段。** 当前基线见 `BASELINE.md`，主线同步见 `DEV_SYNC_MATRIX.md`，试合并冲突见 `TRIAL_MERGE_CONFLICTS.md`。
 **当前分支：** `exp/harness-base-switch`
 **基线提交：** `ea7f75d0a`（= `origin/dev`；工作区对 tracked 文件**零改动**，仅新增 `docs/goal/`）
 **DSH 版本：** `@deepseek-ai/dsh@0.2.2-rc.5` / tag `dsh-v0.2.2-rc.5` / commit `9c2670d3bce5275e0d1610272958121af87787bb`（D-018 已锁定）
@@ -207,3 +207,79 @@
 ```
 
 阶段 0 提交：`0e50a003e feat(harness): 阶段 0 — 代码审计与基线`
+
+---
+
+## 第十一轮生产交付（2026-12-16 起）
+
+**任务书：** `docs/goal/OctoAgent_DSH_生产交付长程任务书_20261216.md`
+**分支 HEAD：** `cfc4031debd8d84b7ed5336be3b7ed0b958f66d3`（2026-12-16 21:00:14 +0800）
+**主线基线：** `origin/dev` = `e0b2600b407f1862f8b5d6fa01d6a4070348f06a`；merge-base `aab55d6d88e9ed2ba8537ca394c9fbf941b05c84`；ahead 179 / behind 132
+**验证主机：** macOS 26.5 **arm64**（与上一轮 x86_64 主机不同，性能数据不可直接对比）
+**环境详情：** 见 `BASELINE.md`
+
+### M0 基线与主线收敛（进行中）
+
+| # | 子任务 | 状态 | 证据 |
+|---|---|---|---|
+| M0-1 | 记录基线（HEAD / origin-dev / merge-base / 工具链 / DSH 版本 / 测试命令） | **已完成** | `BASELINE.md` |
+| M0-2 | 读取既有决策与风险账本 | **已完成** | 本文件 + `DECISIONS.md` / `RISK_REGISTER.md` |
+| M0-3 | 分析 origin/dev 缺失的 132 个提交并分类 | **已完成** | `DEV_SYNC_MATRIX.md`（96 单亲 + 36 merge；67 个重叠文件，41 个分叉） |
+| M0-4 | worktree 试合并，产出冲突清单 | **已完成** | `TRIAL_MERGE_CONFLICTS.md`（23 文件 / 57 冲突块） |
+| M0-5 | 类型检查与测试失败基线 | **已完成** | typecheck exit 0；`test/runtime` 真实 DSH 下 **216 pass / 16 skip / 0 fail**；两组 opt-in 各 6 pass |
+| M0-6 | 为 B01–B18 补充缺失复现用例 | **已完成** | 5 个 runtime 复现文件（46 pass / 0 fail）+ 前端 `session-task-plan.repro.test.tsx`（4 pass / 0 fail）；B01–B13、B15、B17 全部复现；B14 复现 7 例 + 2 例已满足；B13 升级为 blocking；新增 B18 |
+| M0-7 | 输出 BASELINE / DEV_SYNC_MATRIX / TEST_MATRIX | **已完成** | `BASELINE.md`、`DEV_SYNC_MATRIX.md`、`TRIAL_MERGE_CONFLICTS.md`、`TEST_MATRIX.md` |
+
+**M0 结论（2026-12-16）：完成。** 验收核对：每项主线差异有处理决定与证据（`DEV_SYNC_MATRIX.md`）；试合并结论与冲突清单已记录（`TRIAL_MERGE_CONFLICTS.md`）；未覆盖任何未提交用户代码（工作树仍仅有未跟踪的 `docs/` 与 `.tmp/`）；初始可复现失败已明确（`TEST_MATRIX.md` §2，全部以 `test.failing` 钉住）。
+
+### M1 身份、权限与任务执行契约（已完成，待人工检查点确认）
+
+设计：**D-114**。落地：plan 工具宿主化 + 统一授权 + 一次性确认授权 + 可信签收 + MCP 宿主代理 + DSH 侧权限规则。
+
+| # | 步骤 | 缺陷 | 状态 | 证据 |
+|---|---|---|---|---|
+| M1-1 | 移除模型侧 `force`（工具 schema + bridge 路由，含 GET 查询串） | B01 | **已完成** | `repro-authz` 3 例已翻转为 `test` 并通过 |
+| M1-2 | plan 工具迁到宿主 `ToolRegistry` 并经 tool bridge 暴露；DSH env 不再含 task bridge 坐标；五 bridge 独立 token；移除控制面 `/tasks/*` 往返 | B03 / B17 | **已完成** | `repro-authz` B17 两例翻转通过；集成测试改为「宿主工具已注册 + 宿主驱动计划」 |
+| M1-3 | 统一授权判定（owner / 父链委派 / workspace / attempt+fence），未知映射 fail-closed | B03 | **已完成** | `repro-authz` B03 3 例翻转通过；`m1-authz.test.ts` 5 例通过 |
+| M1-4 | plan 身份口径统一为产品 ID + DSH 映射（含历史记录） | B06 | **已完成** | `repro-session` B06 2 例翻转通过；采用**双向解析**而非数据重写（无需迁移，历史 DSH id 与新产品 id 均可解析，未映射 id fail-closed） |
+| M1-5 | 签收身份可信化 + 模型侧路径强制宿主证据（Hono 与 Effect 双后端） | B15 | **已完成** | `repro-authz` B15 2 例翻转通过 |
+| M1-6 | MCP bridge 宿主代理化（凭据不下发、withheld 判定、审计） | B18 | **已完成** | `mcp-bridge.test.ts` + `fix-b18-mcp-bridge.test.ts` 13 pass；DSH 集成用例通过 |
+| M1-7 | session ruleset 接入 DSH 审批与 tool bridge、未知 agent fail-closed、alias deny 修正、`extract_document` 路径边界 | B14 | **已完成** | `repro-permission` 7 例翻转通过 + 2 例已满足 |
+| M1-8 | M1 验收与阶段检查点 | — | **待用户确认** | 见下方验收核对 |
+
+**M1 验收核对（任务书 M1）**
+
+| 验收项 | 状态 | 证据 |
+|---|---|---|
+| 跨工作区、未知 session、非委派 child、旧 fence、伪造审批全部被拒绝 | ✅ | `repro-authz`（B03/B15/B17）、`m1-authz`（stranger / anonymous） |
+| 合法子 Agent 可领取且只可处理自己的步骤 | ✅ | `m1-authz`：父链委派可 claim/checkpoint，resume/cancel 被拒；未委派会话全部被拒 |
+| 不同 DSH/Octo ID 的 fork/native/历史计划仍可运行 | ✅ | `planOwner` 双向解析；`repro-session` B06 两例通过 |
+| 一条授权只能消费一次 | ✅ | `forceGrant` 一次性 + 限时；`m1-authz` 两例通过 |
+| 模型侧进程即使拿到任一 bridge token 也无法越权访问 task bridge | ✅ | task bridge 坐标不再下发；全部路由需可解析会话 + 授权判定 |
+| 迁移可回滚 | ✅（本轮无数据重写） | 采用双向解析，历史记录零改写；新增列迁移 `20261216135839_runtime_session_map_parent` 为可空列，回滚即忽略 |
+
+**M1 期间的行为变化（需知会）**
+
+1. 模型侧不再有 `octo_plan_*` 直连插件；这些工具现在经 tool bridge 暴露，受 agent/session 规则与审批约束。
+2. DSH 控制面的 `/tasks/*` 转发与 `control.ts` 的 `plan*` 方法已移除（宿主直接驱动计划）。
+3. 模型侧完成任何需要验收的步骤都必须有宿主记录的 evidence（不再只限 sideEffect）；模型自述只能作为说明。
+4. 人工签收的 approver 由宿主本机操作者身份生成，客户端字段被忽略。
+5. 工作区外**不存在**的路径，`extract_document` 现在会先请求 `external_directory` 授权（之前直接回「未找到文件」）。
+
+### 本轮新增环境事实
+
+- **真实 DSH 运行时已在本机跑通**：`@deepseek-ai/dsh@0.2.2-rc.5` 安装于 `.tmp/dsh`，Node v24.22.3 取自本机 DSH 应用并复制到 `.tmp/node24`。
+- **已解决阻塞**：宿主 Node 与 npm 下载的 `.node` 原生模块签名 Team ID 不一致，`dlopen` 报 `different Team IDs`；对两者做 ad-hoc 签名后正常。属本机环境问题，非仓库缺陷，但会阻塞所有真实 DSH 验证。
+- 默认 `test/runtime` 的 91 个 skip 全部由缺少 `OCTO_DSH_BIN` 引起；剩余 16 个 skip 由 `OCTO_TOOL_BRIDGE_TEST` / `OCTO_MODEL_MATRIX_TEST` 未开启引起，两组均已验证可跑通且通过。
+
+### 待人决策点（来自试合并分析，M6 集成前必须确认）
+
+| # | 取舍 | 现状 |
+|---|---|---|
+| A | 定时任务模型是否必选 | dev 必选 + 预填；DSH 分支允许 `model: null` 清除覆盖 |
+| B | perf 遥测生产默认值 | DSH 分支生产默认关；dev 仅 `=0` 关闭（默认全量上报） |
+| C | 递归文件索引默认上限 | DSH 分支硬编码 500；dev 5000 + `artifact.recursive_limit` 可配置 |
+| D | schedule 历史是否常驻拉取 | DSH 分支懒加载；dev 常驻并据此置灰「立即运行」防重复 |
+| E | DSH runtime fork 是否支持 `title` | dev 服务层已支持；DSH 分支 runtime 路径未传 |
+
+详细依据见 `TRIAL_MERGE_CONFLICTS.md` §高风险项与取舍点。
