@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process"
 import path from "node:path"
+import { Arch } from "electron-builder"
 import { cpSync, copyFileSync, existsSync, readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
@@ -56,10 +57,15 @@ const getBase = (): Configuration => ({
     // Packaging them into another target produces an app that fails with
     // "exec format error" at runtime (ninth review P1-35).
     const manifest = JSON.parse(readFileSync(path.join(runtime, "runtime-manifest.json"), "utf8")) as { arch?: string }
-    if (manifest.arch !== context.arch) {
+    // electron-builder hands `context.arch` as its numeric `Arch` enum
+    // (ia32=0, x64=1, armv7l=2, arm64=3, universal=4) while the manifest stores
+    // `process.arch` as a string, so the two were never equal and every
+    // package failed this guard (M6).
+    const targetArch = Arch[context.arch]
+    if (manifest.arch !== targetArch) {
       throw new Error(
-        `runtime resources are for ${manifest.arch} but this package targets ${context.arch}; ` +
-          `stage them on a ${context.arch} host (OCTO_NODE_BIN / OCTO_DSH_SOURCE) before packaging`,
+        `runtime resources are for ${manifest.arch} but this package targets ${targetArch}; ` +
+          `stage them on a ${targetArch} host (OCTO_NODE_BIN / OCTO_DSH_SOURCE) before packaging`,
       )
     }
     const resources =
