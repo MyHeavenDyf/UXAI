@@ -166,6 +166,7 @@ export const layer = Layer.effect(
               schedule: scheduleSvc,
               sessions: sessionSvc,
               prompts: promptSvc,
+              provider: providerSvc,
             }),
           ],
           // 模型状态感知:仅注册模型(不发起探测请求);探测在首次查询状态时启动。

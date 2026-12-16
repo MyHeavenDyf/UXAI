@@ -356,7 +356,7 @@ export interface Interface {
   readonly getGlobal: () => Effect.Effect<Info>
   readonly getConsoleState: () => Effect.Effect<ConsoleState>
   readonly update: (config: Info) => Effect.Effect<void>
-  readonly updateGlobal: (config: Info) => Effect.Effect<{ info: Info; changed: boolean }>
+  readonly updateGlobal: (config: Info) => Effect.Effect<{ info: Info; changed: boolean; changedKeys: string[] }>
   readonly replaceGlobalProvider: (
     providerID: string,
     provider: ConfigProvider.Info,
@@ -944,8 +944,10 @@ export const layer = Layer.effect(
 
       let next: Info
       let changed: boolean
+      // 写入前的有效配置:与 next 逐顶层键比较,得到本次写入实际改变了哪些字段。
+      // 调用方据此决定是否需要销毁实例(运行时读取的字段如 memory 变更无需销毁)
+      const existing = ConfigParse.effectSchema(Info, ConfigParse.jsonc(canonical, file), file)
       if (!file.endsWith(".jsonc")) {
-        const existing = ConfigParse.effectSchema(Info, ConfigParse.jsonc(canonical, file), file)
         const merged = mergeDeep(writable(existing), patch)
         const serialized = JSON.stringify(merged, null, 2)
         changed = serialized !== before
@@ -959,7 +961,12 @@ export const layer = Layer.effect(
       }
 
       if (changed) yield* invalidate()
-      return { info: next, changed }
+      const beforeWritable = writable(existing) as Record<string, unknown>
+      const afterWritable = writable(next) as Record<string, unknown>
+      const changedKeys = [...new Set([...Object.keys(beforeWritable), ...Object.keys(afterWritable)])].filter(
+        (key) => JSON.stringify(beforeWritable[key]) !== JSON.stringify(afterWritable[key]),
+      )
+      return { info: next, changed, changedKeys }
     })
 
     const replaceGlobalProvider = Effect.fn("Config.replaceGlobalProvider")(function* (
