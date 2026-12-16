@@ -167,6 +167,8 @@ export function OctoSidebar() {
       newButtonText="新建对话"
       onNewClick={newSession}
       sectionTitle="Octo Insight"
+      // Design/Insight 外壳显式开启记忆入口(共享侧边栏默认不显示)
+      showMemoryEntry
       sectionIcon={() => <img src="/insightIcon.svg" alt="" style={{ width: "20px", height: "20px" }} />}
       collapsed={insightCollapsed()}
       onToggleCollapse={() => setInsightCollapsed(v => !v)}

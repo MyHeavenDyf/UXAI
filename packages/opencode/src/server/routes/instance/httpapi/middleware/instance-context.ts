@@ -18,7 +18,8 @@ export class InstanceContextMiddleware extends HttpApiMiddleware.Service<
 function decode(input: string): string {
   try {
     const result = decodeURIComponent(input)
-    log.info("decode", { input, result, changed: result !== input })
+    // 每请求一条(本次日志 160 条),降级为 DEBUG。
+    log.debug("decode", { input, result, changed: result !== input })
     return result
   } catch (e) {
     log.warn("decode:failed", { input, error: e })
@@ -33,7 +34,7 @@ function provideInstanceContext<E>(
   return Effect.gen(function* () {
     const route = yield* WorkspaceRouteContext
     const directory = decode(route.directory)
-    log.info("provideInstanceContext", {
+    log.debug("provideInstanceContext", {
       rawDirectory: route.directory,
       decodedDirectory: directory,
       workspaceID: route.workspaceID,

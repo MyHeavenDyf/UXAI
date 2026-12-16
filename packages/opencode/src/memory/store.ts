@@ -1,10 +1,54 @@
 import { Flag } from "@opencode-ai/core/flag/flag"
-import type { MemoryScopeID } from "./persist"
+import type { MemoryListItem, MemoryScopeID } from "./persist"
 import type { ConfigMemory } from "@/config/memory"
 import * as persist from "./persist"
 
 export const DEFAULT_BUDGET_TOKENS = 2000
 export const MIN_BUDGET_TOKENS = 300
+const TITLE_MAX = 100
+const SOURCE_MAX = 100
+const CONTENT_MAX = 2000
+
+// 作用范围:project(当前实例目录)| personal(全局,跨项目)| all(两者合并,仅列表使用)
+export type Scope = "project" | "personal" | "all"
+
+export type ScopedItem = MemoryListItem & { scope: "project" | "personal" }
+
+// 手动新增/编辑记忆的输入(界面/SDK):source 为自由文本来源说明,
+// sessionId 为关联对话(其标题快照由接口层解析后传入)
+export type SaveInput = {
+  title: string
+  content: string
+  type: string
+  source?: string
+  sessionId?: string
+  sessionTitle?: string
+}
+
+// 保存结果:失败时 reason 为稳定的原因码(接口层转成提示消息)
+export type SaveResult = { ok: true; item: ScopedItem } | { ok: false; reason: string }
+
+const REASONS: Record<string, string> = {
+  "invalid-topic": "invalid-topic",
+  "invalid-type": "invalid-type",
+  "empty-content": "invalid-content",
+  "length-cap": "invalid-content",
+  sensitive: "sensitive-content",
+  "missing-topic": "not-found",
+}
+
+// 原因码对应的接口提示消息
+export const REASON_MESSAGES: Record<string, string> = {
+  "invalid-title": "Invalid memory title: required and at most 100 characters",
+  "invalid-content": "Invalid memory content: required and at most 2000 characters",
+  "invalid-type": "Invalid memory type",
+  "invalid-source": "Invalid memory source",
+  "sensitive-content": "Memory content looks like a credential or secret and cannot be saved",
+  "not-found": "Memory topic not found",
+  "move-failed": "Failed to move the memory to the requested scope",
+  "topic-conflict": "A memory with the same topic already exists in the target scope",
+  "persist-failed": "Failed to save the memory",
+}
 
 // 统一开关:env 硬关优先;默认开启,配置 enabled:false 关闭。
 // 注入与 Worker 全部经此判断,默认语义单点维护。
@@ -35,14 +79,114 @@ export function list(scopeID: MemoryScopeID) {
   return persist.list(scopeID)
 }
 
-// 删除单条:走 applyActions delete 写墓碑,防止迟到的提取批次复活该记忆
-// 返回 { applied, rejections }:applied 为 0 表示 topic 不存在或非法
-export function remove(scopeID: MemoryScopeID, topic: string) {
-  return persist.applyActionsDetailed(scopeID, [{ action: "delete", topic }], Date.now())
+// 按作用范围的列表:all 为个人记忆(全局)+ 当前项目记忆的合并视图,每条带 scope 标识
+export function listScoped(scope: Scope, project: MemoryScopeID): ScopedItem[] {
+  const tag = (items: MemoryListItem[], scope: "project" | "personal") => items.map((item) => ({ ...item, scope }))
+  if (scope === "project") return tag(persist.list(project), "project")
+  if (scope === "personal") return tag(persist.list(PERSONAL_SCOPE_ID), "personal")
+  return [...tag(persist.list(PERSONAL_SCOPE_ID), "personal"), ...tag(persist.list(project), "project")].sort(
+    (a, b) => b.time_updated - a.time_updated,
+  )
 }
 
-// 清空项目记忆(返回是否成功,调用方决定重试/报错)
-export function clear(scopeID: MemoryScopeID) {
+// 删除单条:走 applyActions delete 写墓碑,防止迟到的提取批次复活该记忆
+// 用户操作(actor="user"):不受用户保护限制
+// 返回 { applied, rejections }:applied 为 0 表示 topic 不存在或非法
+export function remove(scopeID: MemoryScopeID, topic: string) {
+  return persist.applyActionsDetailed(scopeID, [{ action: "delete", topic }], Date.now(), undefined, undefined, "user")
+}
+
+// 手动新增:记录途径为用户上传,并加用户保护(提取批次不得再更新/删除);topic 由程序生成
+export async function create(scopeID: MemoryScopeID, input: SaveInput): Promise<SaveResult> {
+  return save(scopeID, persist.manualTopic(), input)
+}
+
+// 手动编辑:可改名称/内容/类型/来源/关联对话,保存后同样受用户保护;
+// 目标作用范围与当前不同时,在两个作用域之间搬迁
+export async function update(
+  current: { scopeID: MemoryScopeID; topic: string },
+  scopeID: MemoryScopeID,
+  input: SaveInput,
+): Promise<SaveResult> {
+  if (!persist.list(current.scopeID).some((item) => item.topic === current.topic))
+    return { ok: false, reason: "not-found" }
+  if (current.scopeID === scopeID) return save(scopeID, current.topic, input)
+  // 跨作用域迁移:走持久层专用迁移(双作用域锁 + 目标 topic 冲突保护),
+  // 目标已存在同 topic 时返回 topic-conflict,源与目标均保持原样
+  const invalid = validate(input)
+  if (invalid) return { ok: false, reason: invalid }
+  const result = await persist
+    .move(current.scopeID, scopeID, current.topic, () => ({
+      type: input.type,
+      content: input.content.trim(),
+      summary: summaryOf(input.content),
+      title: input.title.trim(),
+      origin: "user",
+      locked: true,
+      source: input.source,
+      sessionId: input.sessionId,
+      sessionTitle: input.sessionTitle,
+    }))
+    .catch(() => ({ status: "move-failed" as const }))
+  if (result.status === "topic-conflict") return { ok: false, reason: "topic-conflict" }
+  if (result.status === "rejected") return { ok: false, reason: REASONS[result.reason] ?? "persist-failed" }
+  if (result.status !== "moved") return { ok: false, reason: result.status }
+  const item = persist.list(scopeID).find((candidate) => candidate.topic === current.topic)
+  if (!item) return { ok: false, reason: "not-found" }
+  return { ok: true, item: { ...item, scope: scopeID === PERSONAL_SCOPE_ID ? "personal" : "project" } }
+}
+
+// 手动输入校验:返回原因码,合法时返回 undefined
+function validate(input: SaveInput) {
+  if (!input.title.trim() || input.title.trim().length > TITLE_MAX) return "invalid-title"
+  if (!input.content.trim() || input.content.trim().length > CONTENT_MAX) return "invalid-content"
+  if (!persist.TYPES.includes(input.type)) return "invalid-type"
+  if ((input.source?.length ?? 0) > SOURCE_MAX || (input.sessionTitle?.length ?? 0) > TITLE_MAX) return "invalid-source"
+  return undefined
+}
+
+// 手动记忆没有单独的摘要,取内容开头的单行文本作摘要(供索引与注入使用)
+const summaryOf = (content: string) =>
+  content
+    .replace(/\s*\n\s*/g, " ")
+    .trim()
+    .slice(0, 200)
+
+// 新增与编辑共用
+async function save(scopeID: MemoryScopeID, topic: string, input: SaveInput): Promise<SaveResult> {
+  const invalid = validate(input)
+  if (invalid) return { ok: false, reason: invalid }
+  const version = Date.now()
+  const result = await persist
+    .applyActionsDetailed(
+      scopeID,
+      [
+        {
+          action: "update",
+          type: input.type,
+          topic,
+          title: input.title,
+          content: input.content,
+          summary: summaryOf(input.content),
+          source: input.source,
+          sessionId: input.sessionId,
+          sessionTitle: input.sessionTitle,
+        },
+      ],
+      version,
+      undefined,
+      undefined,
+      "user",
+    )
+    .catch(() => ({ applied: 0, rejections: [{ index: 0, action: "update", topic, reason: "persist-failed" }] }))
+  if (result.applied === 0) return { ok: false, reason: REASONS[result.rejections[0]?.reason] ?? "persist-failed" }
+  const item = persist.list(scopeID).find((candidate) => candidate.topic === topic)
+  if (!item) return { ok: false, reason: "not-found" }
+  return { ok: true, item: { ...item, scope: scopeID === PERSONAL_SCOPE_ID ? "personal" : "project" } }
+}
+
+// 清空作用域记忆(异步:锁竞争期间等待不阻塞事件循环;返回是否成功,调用方决定重试/报错)
+export function clear(scopeID: MemoryScopeID): Promise<boolean> {
   return persist.clear(scopeID)
 }
 

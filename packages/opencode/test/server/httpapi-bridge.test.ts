@@ -9,6 +9,8 @@ import { Instance } from "../../src/project/instance"
 import { ControlPaths } from "../../src/server/routes/instance/httpapi/groups/control"
 import { FilePaths } from "../../src/server/routes/instance/httpapi/groups/file"
 import { GlobalPaths } from "../../src/server/routes/instance/httpapi/groups/global"
+import { persist } from "../../src/memory/persist"
+import { MemoryStore } from "../../src/memory/store"
 import { PublicApi } from "../../src/server/routes/instance/httpapi/public"
 import { ExperimentalHttpApiServer } from "../../src/server/routes/instance/httpapi/server"
 import { Server } from "../../src/server/server"
@@ -507,6 +509,92 @@ describe("HttpApi server", () => {
       })
       expect(silent.status).toBe(200)
       expect(await silent.json()).toMatchObject({ status: "armed", sessionID: first.sessionID })
+    }
+  })
+
+  test("Memory create, update, move and list behave the same on both HTTP stacks", async () => {
+    await using tmp = await tmpdir({ git: true })
+    const effect = app()
+    const hono = Server.Legacy().app
+    const headers = { "x-opencode-directory": tmp.path, "content-type": "application/json" }
+    const url = "http://localhost/memory"
+    const read = async <T>(response: Response) => (await response.json()) as T
+    for (const client of [hono, effect]) {
+      expect(await read<boolean>(await client.request(`${url}?scope=project`, { method: "DELETE", headers }))).toBe(true)
+      expect(await read<boolean>(await client.request(`${url}?scope=personal`, { method: "DELETE", headers }))).toBe(true)
+
+      const created = await client.request(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ title: "批量操作用底部操作条", content: "至少选中一项才显示操作条", type: "project", source: "产品资产库" }),
+      })
+      expect(created.status).toBe(200)
+      const item = await read<{ topic: string }>(created)
+      expect(item).toMatchObject({ title: "批量操作用底部操作条", scope: "project", origin: "user", locked: true, source: "产品资产库" })
+
+      const invalid = await client.request(url, { method: "POST", headers, body: JSON.stringify({ title: "t", content: "c", type: "condition" }) })
+      expect(invalid.status).toBe(400)
+      const missingSession = await client.request(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ title: "t", content: "c", type: "project", session_id: "ses_missing" }),
+      })
+      expect(missingSession.status).toBe(400)
+
+      // 编辑并把作用范围改为全局:记忆从项目作用域搬到个人作用域
+      const moved = await client.request(`${url}/topic/${item.topic}?scope=project`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ title: "全局规则", content: "改写后的内容", type: "feedback", scope: "personal" }),
+      })
+      expect(moved.status).toBe(200)
+      expect(await read(moved)).toMatchObject({ topic: item.topic, title: "全局规则", scope: "personal", content: "改写后的内容" })
+      type Listed = { topic: string; scope: string }[]
+      const project = await read<Listed>(await client.request(`${url}?scope=project`, { headers }))
+      expect(project.map((row) => row.topic)).not.toContain(item.topic)
+      const personal = await read<Listed>(await client.request(`${url}?scope=personal`, { headers }))
+      expect(personal).toEqual([expect.objectContaining({ topic: item.topic, scope: "personal" })])
+      const all = await read<Listed>(await client.request(`${url}?scope=all`, { headers }))
+      expect(all).toEqual([expect.objectContaining({ topic: item.topic, scope: "personal" })])
+
+      const missing = await client.request(`${url}/topic/nope_${Date.now()}?scope=project`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ title: "t", content: "c", type: "project" }),
+      })
+      expect(missing.status).toBe(404)
+
+      // 跨作用域迁移冲突:个人作用域已存在同 topic 时,把项目侧同 topic 记忆迁过去
+      // → 两套后端均返回 400 + 稳定原因码 topic-conflict,且源与目标内容均不变
+      const personalCreated = await client.request(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ title: "个人侧", content: "个人侧内容", type: "project", scope: "personal" }),
+      })
+      expect(personalCreated.status).toBe(200)
+      const personalItem = await read<{ topic: string }>(personalCreated)
+      await persist.applyActions(
+        MemoryStore.scopeID(tmp.path),
+        [{ action: "create", type: "project", topic: personalItem.topic, content: "项目侧内容", summary: "项目侧内容" }],
+        Date.now(),
+      )
+      const conflict = await client.request(`${url}/topic/${personalItem.topic}?scope=project`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ title: "试图覆盖", content: "试图覆盖", type: "project", scope: "personal" }),
+      })
+      expect(conflict.status).toBe(400)
+      expect(await read<{ message: string; reason: string }>(conflict)).toEqual({
+        message: MemoryStore.REASON_MESSAGES["topic-conflict"],
+        reason: "topic-conflict",
+      })
+      const personalRows = await read<Listed>(await client.request(`${url}?scope=personal`, { headers }))
+      expect(personalRows.filter((row) => row.topic === personalItem.topic)).toEqual([
+        expect.objectContaining({ topic: personalItem.topic, content: "个人侧内容" }),
+      ])
+      expect(await read<Listed>(await client.request(`${url}?scope=project`, { headers }))).toEqual([
+        expect.objectContaining({ topic: personalItem.topic, content: "项目侧内容" }),
+      ])
     }
   })
 

@@ -168,6 +168,8 @@ export type AgentSidebarProps = {
   // ── UI toggles ──
   showProjectInfo?: boolean
   showBottomNav?: boolean
+  /** 是否显示底部导航中的"记忆"入口(打开记忆弹窗)。默认不显示,由需要的页面显式开启 */
+  showMemoryEntry?: boolean
 
   // ── Settings (optional) ──
   showSettings?: boolean
@@ -1269,6 +1271,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
         onNavigation={props.onNavigation}
         showProjectInfo={props.showProjectInfo}
         showBottomNav={props.showBottomNav}
+        showMemoryEntry={props.showMemoryEntry}
         newButtonText={props.newButtonText ?? "新建对话"}
         onNewClick={newSession}
         sectionTitle={props.sectionTitle}

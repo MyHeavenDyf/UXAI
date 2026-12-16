@@ -1686,6 +1686,11 @@ export type FormatterStatus = {
   enabled: boolean
 }
 
+export type MemoryBadRequestError = {
+  message: string
+  reason: string
+}
+
 export type McpStatusConnecting = {
   status: "connecting"
 }
@@ -5467,7 +5472,7 @@ export type MemoryListData = {
   query?: {
     directory?: string
     workspace?: string
-    scope?: "project" | "personal"
+    scope?: "project" | "personal" | "all"
   }
   url: "/memory"
 }
@@ -5482,10 +5487,65 @@ export type MemoryListResponses = {
     content: string
     summary: string
     time_updated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    scope?: "project" | "personal"
+    title?: string
+    origin?: "user" | "ai"
+    locked?: boolean
+    source?: string
+    source_session_id?: string
+    source_session_title?: string
   }>
 }
 
 export type MemoryListResponse = MemoryListResponses[keyof MemoryListResponses]
+
+export type MemoryCreateData = {
+  body?: {
+    title: string
+    content: string
+    type: string
+    source?: string
+    session_id?: string
+    scope?: "project" | "personal"
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/memory"
+}
+
+export type MemoryCreateErrors = {
+  /**
+   * MemoryBadRequestError
+   */
+  400: MemoryBadRequestError
+}
+
+export type MemoryCreateError = MemoryCreateErrors[keyof MemoryCreateErrors]
+
+export type MemoryCreateResponses = {
+  /**
+   * Created memory
+   */
+  200: {
+    topic: string
+    type: string
+    content: string
+    summary: string
+    time_updated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    scope?: "project" | "personal"
+    title?: string
+    origin?: "user" | "ai"
+    locked?: boolean
+    source?: string
+    source_session_id?: string
+    source_session_title?: string
+  }
+}
+
+export type MemoryCreateResponse = MemoryCreateResponses[keyof MemoryCreateResponses]
 
 export type MemoryRemoveData = {
   body?: never
@@ -5517,6 +5577,61 @@ export type MemoryRemoveResponses = {
 }
 
 export type MemoryRemoveResponse = MemoryRemoveResponses[keyof MemoryRemoveResponses]
+
+export type MemoryUpdateData = {
+  body?: {
+    title: string
+    content: string
+    type: string
+    source?: string
+    session_id?: string
+    scope?: "project" | "personal"
+  }
+  path: {
+    topic: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+    scope?: "project" | "personal"
+  }
+  url: "/memory/topic/{topic}"
+}
+
+export type MemoryUpdateErrors = {
+  /**
+   * MemoryBadRequestError
+   */
+  400: MemoryBadRequestError
+  /**
+   * NotFoundError
+   */
+  404: NotFoundError
+}
+
+export type MemoryUpdateError = MemoryUpdateErrors[keyof MemoryUpdateErrors]
+
+export type MemoryUpdateResponses = {
+  /**
+   * Updated memory
+   */
+  200: {
+    topic: string
+    type: string
+    content: string
+    summary: string
+    time_updated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    scope?: "project" | "personal"
+    title?: string
+    origin?: "user" | "ai"
+    locked?: boolean
+    source?: string
+    source_session_id?: string
+    source_session_title?: string
+  }
+}
+
+export type MemoryUpdateResponse = MemoryUpdateResponses[keyof MemoryUpdateResponses]
 
 export type McpStatusData = {
   body?: never

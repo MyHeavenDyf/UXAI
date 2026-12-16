@@ -65,7 +65,14 @@ function defaultDirectory(request: HttpServerRequest.HttpServerRequest, url: URL
   const fromHeader = request.headers["x-opencode-directory"]
   const fallback = process.cwd()
   const result = fromQuery || fromHeader || fallback
-  log.info("defaultDirectory", { fromQuery, fromHeader, fallback, result })
+  // 每请求一条(本次日志 240 条),降级为 DEBUG。
+  log.debug("defaultDirectory", {
+    fromQuery,
+    fromHeader,
+    fallback,
+    result,
+    source: fromQuery ? "query" : fromHeader ? "header" : "fallback",
+  })
   return result
 }
 
@@ -150,7 +157,7 @@ function planRequest(
     const workspaceID = selectedWorkspaceID(url, sessionWorkspaceID)
     const workspace = yield* resolveWorkspace(workspaceID, envWorkspaceID)
 
-    log.info("planRequest:start", {
+    log.debug("planRequest:start", {
       method: request.method,
       pathname: url.pathname,
       search: url.search,
@@ -167,12 +174,12 @@ function planRequest(
 
     if (workspace !== undefined && !envWorkspaceID && !shouldStayOnControlPlane(request, url)) {
       const plan = yield* planWorkspaceRequest(request, url, workspace)
-      log.info("planRequest:workspace-plan", { tag: plan._tag })
+      log.debug("planRequest:workspace-plan", { tag: plan._tag })
       return plan
     }
 
     const directory = defaultDirectory(request, url)
-    log.info("planRequest:local", { directory, workspaceID: envWorkspaceID ?? workspaceID })
+    log.debug("planRequest:local", { directory, workspaceID: envWorkspaceID ?? workspaceID })
     return RequestPlan.Local({ directory, workspaceID: envWorkspaceID ?? workspaceID })
   })
 }

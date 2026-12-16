@@ -201,6 +201,7 @@ export function start(
           batchTokens: cfg?.batch_tokens,
           timeoutMs,
           personalEnabled: latestPersonalEnabled,
+          sourceSession: { id: sessionID, title: session.title ?? "" },
           // 提交守卫(LLM 完成后、写入前的快速路径)
           commitGuard: canCommitMemory,
           // 项目组锁内守卫(真实持锁状态下检查)
