@@ -34,6 +34,42 @@ test("homepage aliases survive new IDs in reverse sort order without rebinding i
   expect(boardMentionImages(restored.prompt, transferred)).toEqual({ same_1: refs[0].image, same_2: refs[1].image })
 })
 
+test("historical duplicate aliases are repaired by mention identity and remain stable", () => {
+  const refs = references.map((reference, index) => ({ ...reference, title: index === 2 ? "same_1.png" : "same.png" }))
+  const card = newBoardCard("legacy", "image")
+  card.draft.prompt = "前@same\u200B和@same\u200B再@same\u200B及@same_1\u200B后"
+  card.draft.mentions = [
+    { ...references[1], start: 1, end: 7 },
+    { ...references[0], start: 8, end: 14 },
+    { ...references[1], start: 15, end: 21 },
+    { ...references[2], start: 22, end: 30 },
+  ]
+  const named = boardReferenceNames(card.draft, refs)
+  expect(named.map((reference) => reference.title)).toEqual(["same_3.png", "same_2.png", "same_1.png"])
+  expect(boardReferenceNames(card.draft, refs.toReversed())).toEqual(named.toReversed())
+  expect(boardReferenceNames(card.draft, named)).toEqual(named)
+  const repaired = boardPrompt(card.draft, refs, true)
+  expect(repaired.prompt).toBe("前@same_2\u200B和@same_3\u200B再@same_2\u200B及@same_1\u200B后")
+  expect(repaired.mentions.map((mention) => mention.mediaID)).toEqual(["b", "a", "b", "c"])
+  expect(repaired.mentions.map((mention) => repaired.prompt.slice(mention.start, mention.end)))
+    .toEqual(["@same_2\u200B", "@same_3\u200B", "@same_2\u200B", "@same_1\u200B"])
+  Object.assign(card.draft, repaired)
+  const saved = BoardDocument.parse(JSON.parse(JSON.stringify({ ...emptyBoard(), cards: [card] }))).cards[0].draft
+  expect(boardPrompt(saved, refs.toReversed(), true)).toEqual(repaired)
+  expect(boardPrompt(saved, [refs[1], refs[2]], true).prompt).toBe("前@same_2\u200B和再@same_2\u200B及@same_1\u200B后")
+  expect(boardMentionImages(repaired.prompt, boardReferenceNames(saved, refs))).toEqual({
+    same_3: refs[0].image, same_2: refs[1].image, same_1: refs[2].image,
+  })
+})
+
+test("historical filenames repair cross-extension collisions without renaming unique aliases", () => {
+  const items = [{ id: "b", name: "same.jpg" }, { id: "a", name: "same.png" }, { id: "c", name: "same_1.png" }]
+  const named = studioReferenceNames(items.toReversed(), [...items, items[0]])
+  expect(named.map((item) => item.name)).toEqual(["same_1.png", "same_3.png", "same_2.jpg"])
+  expect(studioReferenceNames(named, items)).toEqual(named)
+  expect(studioReferenceNames(named.toReversed(), named)).toEqual(named.toReversed())
+})
+
 test("connected same-name references keep selected names after deleting, reordering and copying", () => {
   const refs = references.slice(0, 2).map((reference) => ({ ...reference, title: "same.png" }))
   const draft = boardPrompt({ prompt: "@参考图1和@参考图2" }, refs, true)

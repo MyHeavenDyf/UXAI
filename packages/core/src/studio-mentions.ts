@@ -8,16 +8,25 @@ export function studioMentionName(name: string) {
   return name.replace(/\.[^.]+$/, "")
 }
 
-// Allocate a logical filename once; previous names survive additions and reordering.
+// Preserve unique historical names and repair collisions in historical identity order.
 export function studioReferenceNames<T extends { id: string; name: string }>(
   items: T[],
   previous: { id: string; name: string }[] = [],
 ) {
-  const reserved = new Set(items.map((item) => studioMentionName(item.name)))
   const existing = new Map(previous.filter((item) => items.some((next) => next.id === item.id)).map((item) => [item.id, item.name]))
+  const reserved = new Set(items.map((item) => studioMentionName(existing.get(item.id) ?? item.name)))
   const used = new Set(Array.from(existing.values(), studioMentionName))
   const available = (base: string, index = 1): string =>
     used.has(`${base}_${index}`) || reserved.has(`${base}_${index}`) ? available(base, index + 1) : `${base}_${index}`
+  // Collect before mutating so every identity sharing a name receives its own alias.
+  const collisions = Array.from(existing).filter(([id, name]) =>
+    Array.from(existing).some(([otherID, otherName]) => otherID !== id && studioMentionName(otherName) === studioMentionName(name)),
+  )
+  collisions.forEach(([id, name]) => {
+    const renamed = available(studioMentionName(name)) + (name.match(/\.[^.]+$/)?.[0] ?? "")
+    existing.set(id, renamed)
+    used.add(studioMentionName(renamed))
+  })
   return items.map((item) => {
     const known = existing.get(item.id)
     if (known) return { ...item, name: known }

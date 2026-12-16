@@ -5875,6 +5875,31 @@ test("legacy material continuation can be restored without auto-generating and u
   expect(value.stored.document.cards[0].continuation).toEqual(card.continuation)
 })
 
+test("historical duplicate mentions reopen and submit with unique aliases bound to the original images", async () => {
+  const card = newBoardCard("legacy-duplicates", "image")
+  card.draft.prompt = "@same\u200B和@same\u200B"
+  card.draft.assets = ["a", "b"].map((id) => ({ id, name: "same.png", url: `/test/.octo/test-board/uploads/${id}.png`, role: "reference" }))
+  card.draft.mentions = ["b", "a"].map((id, index) => ({ sourceID: `upload:${id}`, generationID: "", mediaID: id,
+    start: index * 7, end: index * 7 + 6 }))
+  const value = await setup({ document: { ...emptyBoard(), cards: [card] } })
+  try {
+    value.container.querySelector(".x6-node")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+    const input = value.container.querySelector<HTMLElement>(".studio-board-prompt")!
+    expect(Array.from(input.querySelectorAll(".studio-composer-at-chip-name"), (chip) => chip.textContent))
+      .toEqual(["same_1", "same_2"])
+    expect(Array.from(input.querySelectorAll("img"), (image) => image.getAttribute("src")))
+      .toEqual([resolveStudioMediaUrl({ value: card.draft.assets[1].url, sdkUrl: "http://board.test", directory: "/test" }) ?? null,
+        resolveStudioMediaUrl({ value: card.draft.assets[0].url, sdkUrl: "http://board.test", directory: "/test" }) ?? null])
+    button(value.container, "发送新任务").click()
+    await Bun.sleep(80)
+    expect(value.requests).toHaveLength(1)
+    expect(value.requests[0].board.snapshot.prompt).toBe("@same_1\u200B和@same_2\u200B")
+    expect(value.requests[0].board.snapshot.references.map((reference) => [reference.mediaID, reference.title]))
+      .toEqual([["a", "same_2.png"], ["b", "same_1.png"]])
+    expect(value.saves.at(-1)?.document.cards[0].draft.mentions?.map((mention) => mention.mediaID)).toEqual(["b", "a"])
+  } finally { value.dispose() }
+})
+
 test("board rich mentions keep their image identity through deletion and actual submission", async () => {
   const card = newBoardCard("rich-mention", "image")
   card.draft.prompt = "前@后"

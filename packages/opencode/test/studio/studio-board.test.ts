@@ -1786,7 +1786,7 @@ test("submission resolves persisted mention identities and rejects stale numbere
 })
 
 
-test("conversation and board send identical named reference encoding to the provider", async () => {
+test.each([false, true])("conversation and board send identical named reference encoding to the provider (legacy duplicates: %s)", async (legacy) => {
   const requests: { args: { prompt: string; customer_prompt: string; ref_img_list: { image_base64: string }[] } }[] = []
   using upstream = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname === "/create") {
@@ -1809,13 +1809,19 @@ test("conversation and board send identical named reference encoding to the prov
     const boardID = session("board")
     const conversationID = session("conversation")
     const card = newBoardCard("shared-reference", "image")
-    card.draft.assets = ["人物", "背景"].map((name, index) => ({ id: `${index}`, name: `${name}.png`,
+    card.draft.assets = ["人物", "背景"].map((name, index) => ({ id: `${index}`, name: `${legacy ? "same" : name}.png`,
       url: path.join(dir.path, ".octo", boardID, "uploads", `${index}.png`), role: "reference" }))
     await Promise.all(card.draft.assets.map((asset) => Bun.write(asset.url, Buffer.concat([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWZkAAAAASUVORK5CYII=", "base64"), Buffer.from(asset.id)]))))
     const document = { ...emptyBoard(), cards: [card] }
-    const references = boardDraftReferences(document, card.id, () => undefined)
-    Object.assign(card.draft, boardPrompt({ prompt: "@人物\u200B站在@背景\u200B前" }, references, true))
+    const raw = boardDraftReferences(document, card.id, () => undefined)
+    Object.assign(card.draft, legacy ? {
+      prompt: "@same\u200B站在@same\u200B前",
+      mentions: raw.map((reference, index) => ({ sourceID: reference.sourceID, generationID: reference.generationID,
+        mediaID: reference.mediaID, start: index * 8, end: index * 8 + 6 })),
+    } : boardPrompt({ prompt: "@人物\u200B站在@背景\u200B前" }, raw, true))
     saveBoard(boardID, 0, document)
+    const references = boardReferenceNames(card.draft, raw)
+    Object.assign(card.draft, boardPrompt(card.draft, references, true))
     const plain = await createGeneration({ sessionID: conversationID, imageTool: "internel", detailTitle: "引用一致性", capability: "image.generate", prompt: card.draft.prompt,
       styleModel: card.draft.settings.styleModel, aspectRatio: card.draft.settings.aspectRatio, count: card.draft.settings.count,
       referenceImages: references.map((reference) => reference.image), extra: { skipPromptRefine: true } })
@@ -1829,12 +1835,13 @@ test("conversation and board send identical named reference encoding to the prov
       await Bun.sleep(25)
     }
     expect(requests).toHaveLength(2)
-    expect(requests[0].args.prompt).toBe("@人物\u200B站在@背景\u200B前")
+    expect(requests[0].args.prompt).toBe(legacy ? "@same_1\u200B站在@same_2\u200B前" : "@人物\u200B站在@背景\u200B前")
     expect(requests[1].args.prompt).toBe(requests[0].args.prompt)
     expect(requests[1].args.customer_prompt).toBe(requests[0].args.customer_prompt)
     expect(requests[0].args.ref_img_list[0].image_base64).not.toBe(requests[0].args.ref_img_list[1].image_base64)
     expect(requests[1].args.ref_img_list).toEqual(requests[0].args.ref_img_list)
     const record = Database.use((db) => db.select().from(StudioGenerationTable).where(eq(StudioGenerationTable.id, board.id)).get())!
-    expect((record.request as { input: { extra: { mentionImages: Record<string, string> } } }).input.extra.mentionImages).toEqual({ 人物: references[0].image, 背景: references[1].image })
+    expect((record.request as { input: { extra: { mentionImages: Record<string, string> } } }).input.extra.mentionImages)
+      .toEqual(legacy ? { same_1: references[0].image, same_2: references[1].image } : { 人物: references[0].image, 背景: references[1].image })
   } })
 }, 30000)
