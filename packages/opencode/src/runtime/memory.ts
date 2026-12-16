@@ -13,26 +13,107 @@ import type { MessageV2 } from "@/session/message-v2"
 import type { ControlPlane } from "./control"
 
 type DshEvent = { type?: string; seq?: number; time?: number; data?: Record<string, unknown> }
+type AssistantErrorShape = { name: string; data: Record<string, unknown> }
+type ModelRef = { provider?: string; model?: string }
 
 function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {}
 }
 
-function textBlocks(content: unknown, sessionID: string, messageID: string, time: number) {
+/** DSH built-in tool names that have a product-side UI/alias. */
+const TOOL_NAME_ALIASES: Record<string, string> = {
+  subagent: "task",
+  web_fetch: "webfetch",
+  todo_write: "todowrite",
+  ask_user_question: "question",
+}
+
+/** DSH model-facing argument names → product tool-part input names. */
+const INPUT_ALIASES: Record<string, string> = {
+  file_path: "filePath",
+  old_string: "oldString",
+  new_string: "newString",
+  replace_all: "replaceAll",
+  agent_preset: "subagent_type",
+}
+
+function numberValue(value: unknown) {
+  return typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0
+}
+
+function modelOf(event: DshEvent): ModelRef | undefined {
+  const data = asRecord(event.data)
+  if (event.type === "request/header") {
+    const config = asRecord(asRecord(data.header).config)
+    const provider = typeof config.provider === "string" ? config.provider : undefined
+    const model = typeof config.model === "string" ? config.model : undefined
+    if (provider !== undefined || model !== undefined) {
+      return { ...(provider === undefined ? {} : { provider }), ...(model === undefined ? {} : { model }) }
+    }
+    return
+  }
+  if (event.type === "assistant/message") {
+    const source = asRecord(asRecord(data.message).source)
+    const provider = typeof source.provider === "string" ? source.provider : undefined
+    const model = typeof source.model === "string" ? source.model : undefined
+    if (provider !== undefined || model !== undefined) {
+      return { ...(provider === undefined ? {} : { provider }), ...(model === undefined ? {} : { model }) }
+    }
+  }
+}
+
+function toolNameOf(raw: unknown) {
+  const name = typeof raw === "string" && raw.length > 0 ? raw : "tool"
+  return TOOL_NAME_ALIASES[name] ?? name
+}
+
+function normalizeToolInput(input: Record<string, unknown>) {
+  const out: Record<string, unknown> = { ...input }
+  for (const [from, to] of Object.entries(INPUT_ALIASES)) {
+    if (out[to] === undefined && out[from] !== undefined) out[to] = out[from]
+  }
+  return out
+}
+
+function contentParts(content: unknown, sessionID: string, messageID: string, time: number) {
   if (!Array.isArray(content)) return []
   const parts: MessageV2.Part[] = []
   let index = 0
   for (const raw of content) {
     const block = asRecord(raw)
-    if (block.type !== "text" && block.type !== "reasoning") continue
-    parts.push({
-      id: `prt_${messageID}_${index++}`,
-      sessionID,
-      messageID,
-      type: block.type === "reasoning" ? "reasoning" : "text",
-      text: String(block.text ?? ""),
-      time: { start: time, end: time },
-    } as unknown as MessageV2.Part)
+    if (block.type === "text" || block.type === "reasoning") {
+      parts.push({
+        id: `prt_${messageID}_${index++}`,
+        sessionID,
+        messageID,
+        type: block.type === "reasoning" ? "reasoning" : "text",
+        text: String(block.text ?? ""),
+        time: { start: time, end: time },
+      } as unknown as MessageV2.Part)
+      continue
+    }
+    if (block.type === "image" || block.type === "file") {
+      // DSH stores durable attachment references, not inline bytes. The product
+      // FilePart still needs a URL: an empty one renders as a file chip instead
+      // of a broken image, and the asset library materializes the real file.
+      const attachment = asRecord(block.attachment)
+      const mediaType = typeof attachment.mediaType === "string" ? attachment.mediaType : undefined
+      const name =
+        typeof attachment.name === "string" && attachment.name.length > 0
+          ? attachment.name
+          : typeof attachment.attachmentId === "string"
+            ? attachment.attachmentId
+            : undefined
+      parts.push({
+        id: `prt_${messageID}_${index++}`,
+        sessionID,
+        messageID,
+        type: "file",
+        mime: mediaType ?? (block.type === "image" ? "image/png" : "application/octet-stream"),
+        ...(name === undefined ? {} : { filename: name }),
+        url: "",
+      } as unknown as MessageV2.Part)
+    }
   }
   return parts
 }
@@ -58,6 +139,110 @@ function contentToText(content: unknown) {
     .join("\n")
 }
 
+function normalizeToolMetadata(
+  name: string,
+  input: Record<string, unknown>,
+  meta: Record<string, unknown>,
+  output: string,
+) {
+  const metadata: Record<string, unknown> = { ...meta }
+  if (name === "bash") {
+    if (typeof input.command === "string") metadata.command = input.command
+    const exit = /\[exit code:\s*(-?\d+)\]/.exec(output)
+    if (exit) metadata.exit = Number(exit[1])
+  }
+  if (name === "write" || name === "edit") {
+    const path =
+      typeof input.filePath === "string"
+        ? input.filePath
+        : typeof metadata.path === "string"
+          ? metadata.path
+          : undefined
+    if (path !== undefined) metadata.path = path
+    if (name === "write") {
+      if (metadata.exists === undefined && typeof metadata.operation === "string") {
+        metadata.exists = metadata.operation !== "create"
+      }
+    } else metadata.exists = true
+  }
+  if (name === "apply_patch") {
+    const diffs = Array.isArray(metadata.diffs) ? metadata.diffs : []
+    const files = diffs.flatMap((raw) => {
+      const diff = asRecord(raw)
+      const path = typeof diff.path === "string" ? diff.path : ""
+      if (path.length === 0) return []
+      const before = typeof diff.oldText === "string" ? diff.oldText : ""
+      const after = typeof diff.newText === "string" ? diff.newText : ""
+      return [
+        {
+          type: after.length === 0 && before.length > 0 ? "delete" : "update",
+          filePath: path,
+          relativePath: path,
+          before,
+          after,
+        },
+      ]
+    })
+    if (files.length > 0) metadata.files = files
+  }
+  return metadata
+}
+
+function toolTitle(name: string, metadata: Record<string, unknown>) {
+  return typeof metadata.title === "string" && metadata.title.length > 0 ? metadata.title : name
+}
+
+function abortedError(): AssistantErrorShape {
+  return { name: "MessageAbortedError", data: { message: "aborted" } }
+}
+
+function failureError(failure: unknown, providerID: string): AssistantErrorShape | undefined {
+  const record = asRecord(failure)
+  const message = typeof record.message === "string" ? record.message : ""
+  const code = typeof record.code === "string" ? record.code : ""
+  if (message.length === 0 && code.length === 0) return
+  const status = typeof record.status === "number" ? record.status : undefined
+  const upperCode = code.toUpperCase()
+  if (upperCode.includes("CONTEXT_WINDOW") || upperCode.includes("CONTEXT_LIMIT")) {
+    return { name: "ContextOverflowError", data: { message: message || code } }
+  }
+  if (status === 401 || status === 403 || upperCode.includes("AUTH")) {
+    return { name: "ProviderAuthError", data: { providerID, message: message || code } }
+  }
+  return {
+    name: "APIError",
+    data: { message: message || code, isRetryable: false, ...(status === undefined ? {} : { statusCode: status }) },
+  }
+}
+
+function tokenUsage(raw: unknown) {
+  const usage = asRecord(raw)
+  if (Object.keys(usage).length === 0) return
+  const total = typeof usage.totalTokens === "number" ? numberValue(usage.totalTokens) : undefined
+  return {
+    ...(total === undefined ? {} : { total }),
+    input: numberValue(usage.inputTokens),
+    output: numberValue(usage.outputTokens),
+    reasoning: numberValue(usage.reasoningTokens),
+    cache: {
+      read: numberValue(usage.cacheReadTokens),
+      write: numberValue(usage.cacheWriteTokens),
+    },
+  }
+}
+
+function isConversationUserMessage(data: Record<string, unknown>) {
+  const kind = asRecord(data.source).kind
+  // Legacy logs have no source. DSH native user input uses `kind: "user"`
+  // (including user-rpc); every other source is model context / control data.
+  return kind === undefined || kind === "user"
+}
+
+/** Whether a raw DSH `user/message` event is a real product-visible user turn. */
+export function isConversationUserEvent(event: unknown) {
+  return isConversationUserMessage(asRecord(asRecord(event).data))
+}
+
 /** DSH message ids are free-form; the product contract expects OctoAgent's `msg_` prefix. */
 function messageIDOf(raw: unknown, fallback: string) {
   const id = typeof raw === "string" && raw.length > 0 ? raw : fallback
@@ -76,12 +261,42 @@ function messageIDOf(raw: unknown, fallback: string) {
 export function toWithParts(
   events: readonly unknown[],
   sessionID: string,
-  options: { directory?: string; boundary?: number; parentID?: string } = {},
+  options: {
+    directory?: string
+    boundary?: number
+    parentID?: string
+    agent?: string
+    resolveSessionID?: (dshSessionID: string) => string | undefined
+  } = {},
 ): MessageV2.WithParts[] {
   const out: MessageV2.WithParts[] = []
   const directory = options.directory ?? process.cwd()
-  let providerID = "unknown"
-  let modelID = "unknown"
+  /** Parent log catalog: subagent display name → DSH child session id. */
+  const subagentChildren = new Map<string, string>()
+  for (const raw of events) {
+    const event = raw as DshEvent
+    if (event.type !== "subagent/catalog") continue
+    const data = asRecord(event.data)
+    if (typeof data.name === "string" && typeof data.childId === "string") {
+      subagentChildren.set(data.name, data.childId)
+    }
+  }
+  /**
+   * Look ahead to the request that will serve each user turn. DSH appends the
+   * `request/header` after the user message, so scanning forward in order left
+   * the first user row with provider/model "unknown" (and the model picker
+   * unable to restore itself).
+   */
+  const upcomingModels: ModelRef[] = new Array(events.length)
+  let upcoming: ModelRef = {}
+  for (let index = events.length - 1; index >= 0; index--) {
+    const model = modelOf(events[index] as DshEvent)
+    if (model !== undefined) upcoming = { ...upcoming, ...model }
+    upcomingModels[index] = upcoming
+  }
+  let providerID = upcomingModels[0]?.provider ?? "unknown"
+  let modelID = upcomingModels[0]?.model ?? "unknown"
+  let agent = options.agent ?? "runtime"
   let parentID = messageIDOf(options.parentID, "dsh_root")
   /**
    * Tool calls DSH logs as standalone events. They are buffered and attached to
@@ -94,7 +309,7 @@ export function toWithParts(
     input: Record<string, unknown>
     start: number
     part?: { state: unknown }
-    result?: { output: string; isError: boolean; time: number }
+    result?: { output: string; isError: boolean; time: number; meta: Record<string, unknown> }
   }
   const pending: PendingTool[] = []
   const tools = new Map<string, PendingTool>()
@@ -133,7 +348,7 @@ export function toWithParts(
         // DSH carries no equivalent of these fields; the projection fills the
         // schema-required ones with neutral values.
         mode: "dsh",
-        agent: "runtime",
+        agent,
         path: { cwd: directory, root: directory },
         cost: 0,
         tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
@@ -144,46 +359,150 @@ export function toWithParts(
     return row
   }
 
+  const metadataFor = (tool: PendingTool) => {
+    const result = tool.result
+    if (result === undefined) return {}
+    const metadata = normalizeToolMetadata(tool.name, tool.input, result.meta, result.output)
+    if (tool.name === "task") {
+      const name = typeof result.meta.name === "string" ? result.meta.name : ""
+      if (name.length > 0) {
+        const child = subagentChildren.get(name)
+        const mapped = child === undefined ? undefined : options.resolveSessionID?.(child)
+        if (mapped !== undefined) metadata.sessionId = mapped
+      }
+    }
+    return metadata
+  }
+
   const stateOf = (tool: PendingTool) => {
     if (!tool.result) return { status: "running", input: tool.input, time: { start: tool.start } }
+    const metadata = metadataFor(tool)
     if (tool.result.isError) {
       return {
         status: "error",
         input: tool.input,
         error: tool.result.output,
+        ...(Object.keys(metadata).length === 0 ? {} : { metadata }),
         time: { start: tool.start, end: tool.result.time },
       }
     }
     return {
       status: "completed",
       input: tool.input,
-      output: tool.result.output,
-      title: tool.name,
-      metadata: {},
+      output:
+        tool.result.output.length > 0
+          ? tool.result.output
+          : tool.name === "read_image" && typeof metadata.path === "string"
+            ? `[image] ${metadata.path}`
+            : "",
+      title: toolTitle(tool.name, metadata),
+      metadata,
       time: { start: tool.start, end: tool.result.time },
     }
   }
 
-  const flush = (row: MessageV2.WithParts) => {
-    for (const tool of pending.splice(0)) {
-      const part = {
-        id: `prt_${row.info.id}_tool_${tool.callId}`,
-        sessionID,
-        messageID: row.info.id,
-        type: "tool",
-        callID: tool.callId,
-        tool: tool.name,
-        state: stateOf(tool),
-      } as unknown as MessageV2.Part
-      row.parts.push(part)
-      tool.part = part as unknown as { state: unknown }
-    }
+  const attach = (row: MessageV2.WithParts, tool: PendingTool) => {
+    if (tool.part !== undefined) return
+    const part = {
+      id: `prt_${row.info.id}_tool_${tool.callId}`,
+      sessionID,
+      messageID: row.info.id,
+      type: "tool",
+      callID: tool.callId,
+      tool: tool.name,
+      state: stateOf(tool),
+    } as unknown as MessageV2.Part
+    row.parts.push(part)
+    tool.part = part as unknown as { state: unknown }
   }
 
-  for (const raw of events) {
-    const event = raw as DshEvent
+  const flush = (row: MessageV2.WithParts) => {
+    for (const tool of pending.splice(0)) attach(row, tool)
+  }
+
+  /** Assistant row that ended the current turn (used to avoid duplicate abort rows). */
+  let turnAssistant: MessageV2.WithParts | undefined
+  type CompactionState = {
+    manual: boolean
+    provider?: string
+    model?: string
+    summary?: unknown
+    checkpointID?: string
+  }
+  const compactions = new Map<string, CompactionState>()
+  let pendingContinue: string | undefined
+
+  for (let eventIndex = 0; eventIndex < events.length; eventIndex++) {
+    const event = events[eventIndex] as DshEvent
     const data = asRecord(event.data)
     const time = typeof event.time === "number" ? event.time : Date.now()
+
+    if (event.type === "turn/start") {
+      turnAssistant = undefined
+      continue
+    }
+
+    if (event.type === "agent-preset/selected") {
+      if (options.agent === undefined && typeof data.agentPreset === "string" && data.agentPreset.length > 0) {
+        agent = data.agentPreset
+      }
+      continue
+    }
+
+    if (event.type === "compaction/start") {
+      const id = typeof data.compactionId === "string" ? data.compactionId : `compaction_${event.seq ?? out.length}`
+      const state = compactions.get(id) ?? { manual: false }
+      if (typeof data.sourceCommandId === "string") state.manual = true
+      compactions.set(id, state)
+      continue
+    }
+
+    if (event.type === "compaction/summary") {
+      const id = typeof data.compactionId === "string" ? data.compactionId : `compaction_${event.seq ?? out.length}`
+      const state = compactions.get(id) ?? { manual: typeof data.sourceCommandId === "string" }
+      if (typeof data.sourceCommandId === "string") state.manual = true
+      if (typeof data.provider === "string") {
+        state.provider = data.provider
+        providerID = data.provider
+      }
+      if (typeof data.model === "string") {
+        state.model = data.model
+        modelID = data.model
+      }
+      if (Array.isArray(data.summary)) state.summary = data.summary
+      compactions.set(id, state)
+      continue
+    }
+
+    if (event.type === "compaction/end") {
+      const id = typeof data.compactionId === "string" ? data.compactionId : `compaction_${event.seq ?? out.length}`
+      const state = compactions.get(id)
+      if (state?.checkpointID !== undefined) {
+        const error = typeof data.error === "string" ? data.error : undefined
+        const row = assistantRow(
+          messageIDOf(undefined, `compaction_summary_${id}`),
+          time,
+          {
+            ...(state.provider === undefined ? {} : { provider: state.provider }),
+            ...(state.model === undefined ? {} : { model: state.model }),
+          },
+        )
+        if (Array.isArray(state.summary)) row.parts = contentParts(state.summary, sessionID, row.info.id, time)
+        const info = row.info as unknown as { summary?: boolean; finish?: string; error?: AssistantErrorShape }
+        info.summary = true
+        info.finish = error === undefined ? "stop" : "error"
+        if (error !== undefined) {
+          info.error = failureError({ message: error }, providerID) ?? {
+            name: "APIError",
+            data: { message: error, isRetryable: false },
+          }
+        }
+        boundary = time
+        if (error === undefined) pendingContinue = id
+        turnAssistant = row
+      }
+      continue
+    }
 
     if (event.type === "request/header") {
       const config = asRecord(asRecord(data.header).config)
@@ -193,63 +512,202 @@ export function toWithParts(
     }
 
     if (event.type === "user/message") {
-      // DSH injects runtime context, the skill catalog and time snapshots as
-      // synthetic user messages (`source.kind` = runtime-context / skill-catalog
-      // / time-context). They are model input, not conversation: projecting them
-      // made a plain "hi" show several large context bubbles in the transcript.
-      const kind = asRecord(data.source).kind
-      const injected = new Set(["runtime-context", "skill-catalog", "time-context"])
-      if (typeof kind === "string" && injected.has(kind)) continue
+      const source = asRecord(data.source)
+      if (source.kind === "compact-checkpoint") {
+        const id = typeof source.compactionId === "string" ? source.compactionId : `compaction_${event.seq ?? out.length}`
+        const state = compactions.get(id) ?? { manual: typeof source.sourceCommandId === "string" }
+        if (typeof source.sourceCommandId === "string") state.manual = true
+        const userID = messageIDOf(data.id, `compaction_${id}`)
+        const parts: MessageV2.Part[] = [
+          {
+            id: `prt_${userID}_0`,
+            sessionID,
+            messageID: userID,
+            type: "compaction",
+            auto: !state.manual,
+          } as unknown as MessageV2.Part,
+        ]
+        if (state.manual) {
+          parts.push({
+            id: `prt_${userID}_1`,
+            sessionID,
+            messageID: userID,
+            type: "text",
+            text: "/compact",
+            synthetic: true,
+            time: { start: time, end: time },
+          } as unknown as MessageV2.Part)
+        }
+        out.push({
+          info: {
+            id: userID,
+            sessionID,
+            role: "user",
+            time: { created: nextCreated(time) },
+            agent,
+            model: { providerID, modelID },
+          } as unknown as MessageV2.Info,
+          parts,
+        })
+        parentID = userID
+        boundary = time
+        turnAssistant = undefined
+        state.checkpointID = userID
+        compactions.set(id, state)
+        continue
+      }
+      // DSH writes model context, skill catalogs, time snapshots, goal/team
+      // messages and compaction checkpoints as synthetic user messages. Only a
+      // real user input (or a legacy log without a source) is conversation.
+      if (!isConversationUserMessage(data)) continue
+      pendingContinue = undefined
       if (pending.length > 0) flush(assistantRow(messageIDOf(undefined, `tools_${event.seq ?? out.length}`), time, {}))
       const id = messageIDOf(data.id, `user_${event.seq ?? out.length}`)
       parentID = id
+      turnAssistant = undefined
+      const nextModel = upcomingModels[eventIndex]
+      if (nextModel?.provider !== undefined) providerID = nextModel.provider
+      if (nextModel?.model !== undefined) modelID = nextModel.model
       out.push({
         info: {
           id,
           sessionID,
           role: "user",
           time: { created: nextCreated(time) },
-          agent: "runtime",
+          agent,
           model: { providerID, modelID },
         } as unknown as MessageV2.Info,
-        parts: textBlocks(data.content, sessionID, id, time),
+        parts: contentParts(data.content, sessionID, id, time),
       })
       boundary = time
       continue
     }
 
     if (event.type === "assistant/message") {
+      if (pendingContinue !== undefined) {
+        const compaction = compactions.get(pendingContinue)
+        const id = messageIDOf(undefined, `compaction_continue_${pendingContinue}`)
+        const continueTime = boundary > 0 && boundary < time ? boundary : Math.max(0, time - 1)
+        out.push({
+          info: {
+            id,
+            sessionID,
+            role: "user",
+            time: { created: nextCreated(continueTime) },
+            agent,
+            model: { providerID: compaction?.provider ?? providerID, modelID: compaction?.model ?? modelID },
+          } as unknown as MessageV2.Info,
+          parts: [
+            {
+              id: `prt_${id}_0`,
+              sessionID,
+              messageID: id,
+              type: "text",
+              text: "Continue if you have next steps, or stop and ask for clarification if you are unsure how to proceed.",
+              synthetic: true,
+              metadata: { compaction_continue: true },
+              time: { start: continueTime, end: continueTime },
+            } as unknown as MessageV2.Part,
+          ],
+        })
+        parentID = id
+        pendingContinue = undefined
+      }
       const message = asRecord(data.message)
       const id = messageIDOf(message.id, `assistant_${event.seq ?? out.length}`)
       const row = assistantRow(id, time, asRecord(message.source))
-      row.parts = textBlocks(message.content, sessionID, id, time)
+      row.parts = contentParts(message.content, sessionID, id, time)
+      const usage = tokenUsage(data.usage)
+      if (usage !== undefined) (row.info as unknown as { tokens: unknown }).tokens = usage
+      if (data.interrupted === true) {
+        ;(row.info as unknown as { error?: AssistantErrorShape }).error = abortedError()
+      }
+      // The assistant message advertises every tool call as a `tool-call`
+      // content block before DSH appends the standalone lifecycle events. Attach
+      // those parts to this row immediately so the UI shows a running tool card
+      // while the tool is still executing.
+      const content = Array.isArray(message.content) ? message.content : []
+      for (const raw of content) {
+        const block = asRecord(raw)
+        if (block.type !== "tool-call") continue
+        const callId = typeof block.id === "string" && block.id.length > 0 ? block.id : undefined
+        if (callId === undefined) continue
+        const existing = tools.get(callId)
+        if (existing !== undefined) {
+          attach(row, existing)
+          continue
+        }
+        const tool: PendingTool = {
+          callId,
+          name: toolNameOf(block.name),
+          input: normalizeToolInput(toolInput(block.arguments)),
+          start: time,
+        }
+        tools.set(callId, tool)
+        attach(row, tool)
+      }
       flush(row)
       boundary = time
+      turnAssistant = row
       continue
     }
 
     if (event.type === "tool/call") {
       const callId = String(data.callId ?? `call_${event.seq ?? out.length}`)
-      const tool: PendingTool = {
-        callId,
-        name: String(data.name ?? "tool"),
-        input: toolInput(data.arguments),
-        start: time,
+      const existing = tools.get(callId)
+      if (existing !== undefined) {
+        existing.start = time
+        existing.name = toolNameOf(data.name)
+        if (existing.part !== undefined && existing.result === undefined) {
+          existing.part.state = stateOf(existing)
+        }
+      } else {
+        const tool: PendingTool = {
+          callId,
+          name: toolNameOf(data.name),
+          input: normalizeToolInput(toolInput(data.arguments)),
+          start: time,
+        }
+        tools.set(callId, tool)
+        pending.push(tool)
       }
-      pending.push(tool)
-      tools.set(callId, tool)
       boundary = time
       continue
     }
 
     if (event.type === "tool/result") {
       const message = asRecord(data.message)
-      const tool = tools.get(String(message.toolCallId ?? ""))
+      const tool = tools.get(String(message.toolCallId ?? data.callId ?? ""))
       if (!tool) continue
-      const result = { output: contentToText(message.content), isError: message.isError === true, time }
+      const result = {
+        output: contentToText(message.content),
+        isError: message.isError === true,
+        time,
+        meta: asRecord(data.meta),
+      }
       tool.result = result
       boundary = time
       if (tool.part) tool.part.state = stateOf(tool)
+      continue
+    }
+
+    if (event.type === "turn/end") {
+      const reason = asRecord(data.reason)
+      const kind = typeof reason.kind === "string" ? reason.kind : ""
+      const currentError = asRecord((turnAssistant?.info as unknown as { error?: unknown } | undefined)?.error).name
+      if ((kind === "aborted" || kind === "interrupted") && currentError !== "MessageAbortedError") {
+        const row = assistantRow(messageIDOf(undefined, `aborted_${event.seq ?? out.length}`), time, {})
+        ;(row.info as unknown as { error?: AssistantErrorShape }).error = abortedError()
+        boundary = time
+      }
+      if (kind === "error") {
+        const failure = failureError(reason.error, providerID)
+        if (failure !== undefined) {
+          const row = assistantRow(messageIDOf(undefined, `error_${event.seq ?? out.length}`), time, {})
+          ;(row.info as unknown as { error?: AssistantErrorShape }).error = failure
+          boundary = time
+        }
+      }
     }
   }
 

@@ -8,7 +8,7 @@ export type RuntimeEvent =
   | { type: "step.ended"; sessionId: string; seq: number; turn: number; step: number }
   | { type: "message.committed"; sessionId: string; seq: number; role: string; message: unknown; event?: unknown }
   | { type: "tool.called"; sessionId: string; seq: number; callId: string; name: string; arguments: string }
-  | { type: "tool.result"; sessionId: string; seq: number; callId: string; message: unknown }
+  | { type: "tool.result"; sessionId: string; seq: number; callId: string; message: unknown; meta?: unknown }
   | { type: "session.title"; sessionId: string; seq: number; title: string }
   | { type: "approval.policy"; sessionId: string; seq: number; policy: string }
   | { type: "raw"; sessionId: string; seq: number; eventType: string; data: unknown }
@@ -66,7 +66,14 @@ export function fromSessionEvent(sessionId: string, event: unknown): RuntimeEven
       }
     case "tool/result": {
       const message = asRecord(data.message)
-      return { type: "tool.result", sessionId, seq, callId: String(message.toolCallId ?? data.callId ?? ""), message: data.message ?? null }
+      return {
+        type: "tool.result",
+        sessionId,
+        seq,
+        callId: String(message.toolCallId ?? data.callId ?? ""),
+        message: data.message ?? null,
+        ...(data.meta === undefined ? {} : { meta: data.meta }),
+      }
     }
     case "session/title":
       return { type: "session.title", sessionId, seq, title: String(data.title ?? "") }

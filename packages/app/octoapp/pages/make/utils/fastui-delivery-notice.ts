@@ -5,7 +5,7 @@ export function redactDeliveryError(message: unknown) {
 }
 
 export function toolFilePath(input?: Record<string, unknown>) {
-  const path = input?.path ?? input?.filepath ?? input?.filePath
+  const path = input?.path ?? input?.filepath ?? input?.filePath ?? input?.file_path
   return typeof path === "string" ? path : undefined
 }
 

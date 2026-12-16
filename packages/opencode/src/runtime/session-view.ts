@@ -50,6 +50,15 @@ function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {}
 }
 
+/** Options shared by every history/live projection of one DSH session. */
+function projectionOptions(directory: string, agent: string | undefined) {
+  return {
+    directory,
+    ...(agent === undefined ? {} : { agent }),
+    resolveSessionID: (dshSessionID: string) => RuntimeSessionMap.get(dshSessionID)?.octoSessionID,
+  }
+}
+
 /** Log the first runtime-start failure once; repeated list calls stay quiet. */
 let listWarned = false
 function listWarnOnce(message: string) {
@@ -432,7 +441,7 @@ export async function getRuntimeSessionMessages(octoSessionID: string): Promise<
   // P0-03: product-side edits/deletes/reverts are display-only overlay rows.
   return MessageOverlay.apply(
     octoSessionID,
-    toWithParts(events, octoSessionID, { directory: mapping.directory }),
+    toWithParts(events, octoSessionID, projectionOptions(mapping.directory, mapping.agent)),
   )
 }
 
@@ -474,7 +483,7 @@ export async function pageRuntimeSessionMessages(
     const page = await runtime.control.events(mapping.dshSessionID, from, windowSize + 1)
     rows = MessageOverlay.apply(
       octoSessionID,
-      toWithParts(page.events, octoSessionID, { directory: mapping.directory }),
+      toWithParts(page.events, octoSessionID, projectionOptions(mapping.directory, mapping.agent)),
     )
     if (rows.length > input.limit || from === 0) break
     windowSize *= 2
@@ -639,9 +648,11 @@ export async function promptRuntimeSession(
       ? ((await getRuntimeSessionMessages(octoSessionID)) ?? [])
       : MessageOverlay.apply(
           octoSessionID,
-          toWithParts(await collectRuntimeEvents(runtime.control, mapping.dshSessionID, undefined, since), octoSessionID, {
-            directory: mapping.directory,
-          }),
+          toWithParts(
+            await collectRuntimeEvents(runtime.control, mapping.dshSessionID, undefined, since),
+            octoSessionID,
+            projectionOptions(mapping.directory, mapping.agent),
+          ),
         )
   const assistant = rows.filter((row) => row.info.role === "assistant").at(-1)
   if (!assistant) throw new Error("the DSH turn produced no assistant message")
@@ -1164,21 +1175,54 @@ export async function listRuntimeChildren(octoSessionID: string) {
   return infos.filter((info) => info.parentID === octoSessionID)
 }
 
-/** Todos for a DSH session. DSH's todo tool is not mirrored into events yet, so
- * the product table is the single source (display overlay). */
+function runtimeTodosOf(raw: unknown): Todo.Info[] {
+  const items = Array.isArray(raw) ? raw : []
+  return items.flatMap((item) => {
+    const record = asRecord(item)
+    const content = typeof record.content === "string" ? record.content : ""
+    if (content.length === 0) return []
+    const status = typeof record.status === "string" ? record.status : "pending"
+    return [{ content, status, priority: "medium" }]
+  })
+}
+
+/**
+ * Todos for a DSH session, read from the latest `todo/write` in its event log.
+ * DSH sessions have no product session row, so the foreign-keyed product todo
+ * table cannot hold them; live updates are published as todo.updated events.
+ */
 export async function getRuntimeSessionTodos(octoSessionID: string) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
-  return WithInstance.provide({
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  await refreshSessionProjection(runtime.control, {
+    dshSessionID: mapping.dshSessionID,
+    octoSessionID: mapping.octoSessionID,
     directory: mapping.directory,
-    fn: () =>
-      AppRuntime.runPromise(
-        Effect.gen(function* () {
-          const todo = yield* Todo.Service
-          return yield* todo.get(octoSessionID as never)
-        }),
-      ),
-  })
+    ...(mapping.agent === undefined ? {} : { agent: mapping.agent }),
+    migrated: mapping.migrated,
+    createdAt: mapping.createdAt,
+  }).catch(() => undefined)
+  const projection = getProjection(mapping.dshSessionID)
+  const readLatest = (events: readonly unknown[]) => {
+    for (let index = events.length - 1; index >= 0; index--) {
+      const event = events[index] as { type?: string; data?: unknown }
+      if (event.type === "todo/write") return runtimeTodosOf(asRecord(event.data).todos)
+    }
+    return undefined
+  }
+  if (projection === undefined) {
+    return readLatest(await collectRuntimeEvents(runtime.control, mapping.dshSessionID)) ?? []
+  }
+  let windowSize = 2_000
+  for (;;) {
+    const from = Math.max(0, projection.lastSeq - windowSize)
+    const page = await runtime.control.events(mapping.dshSessionID, from, windowSize + 1)
+    const found = readLatest(page.events)
+    if (found !== undefined) return found
+    if (from === 0) return []
+    windowSize *= 2
+  }
 }
 
 /**

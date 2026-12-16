@@ -94,4 +94,186 @@ describe("runtime event bridge streaming rows", () => {
     })
     expect(of("message.updated").at(-1)!.properties.info).toMatchObject({ id: "msg_final", sessionID: "ses_octo" })
   })
+
+  test("publishes live running/completed tool parts from the assistant's advertised calls", async () => {
+    await using tmp = await tmpdir()
+    RuntimeSessionMap.upsert({ dshSessionID: "ses_dsh", octoSessionID: "ses_octo", directory: tmp.path, migrated: false })
+
+    const seen = await observe(tmp.path, (emit) => {
+      emit({ type: "turn.started", sessionId: "ses_dsh" })
+      emit({
+        type: "message.committed",
+        sessionId: "ses_dsh",
+        event: {
+          type: "assistant/message",
+          seq: 3,
+          time: 30,
+          data: {
+            message: {
+              id: "msg_a",
+              source: { kind: "model", provider: "p", model: "m" },
+              content: [
+                { type: "text", text: "running" },
+                {
+                  type: "tool-call",
+                  id: "c1",
+                  name: "read",
+                  arguments: JSON.stringify({ file_path: "/tmp/a.txt" }),
+                },
+              ],
+            },
+          },
+        },
+      })
+      emit({
+        type: "tool.called",
+        sessionId: "ses_dsh",
+        callId: "c1",
+        name: "read",
+        arguments: JSON.stringify({ file_path: "/tmp/a.txt" }),
+      })
+      emit({
+        type: "tool.result",
+        sessionId: "ses_dsh",
+        callId: "c1",
+        message: { toolCallId: "c1", content: [{ type: "text", text: "file body" }] },
+      })
+    })
+
+    const toolParts = seen
+      .filter((event) => event.type === "message.part.updated")
+      .map((event) => (event.properties.part as { type?: string; state?: { status?: string; output?: string } }) ?? {})
+      .filter((part) => part.type === "tool")
+    expect(toolParts.some((part) => part.state?.status === "running")).toBe(true)
+    expect(toolParts.some((part) => part.state?.status === "completed" && part.state?.output === "file body")).toBe(true)
+  })
+
+  test("bridges DSH session.status into product busy/idle and session.idle", async () => {
+    await using tmp = await tmpdir()
+    RuntimeSessionMap.upsert({ dshSessionID: "ses_dsh", octoSessionID: "ses_octo", directory: tmp.path, migrated: false })
+
+    const seen = await observe(tmp.path, (emit) => {
+      emit({ type: "session.status", sessionId: "ses_dsh", status: "running" })
+      emit({ type: "session.status", sessionId: "ses_dsh", status: "idle" })
+    })
+    const statuses = seen
+      .filter((event) => event.type === "session.status")
+      .map((event) => event.properties as { sessionID: string; status: { type: string } })
+    expect(statuses.map((event) => [event.sessionID, event.status.type])).toEqual([
+      ["ses_octo", "busy"],
+      ["ses_octo", "idle"],
+    ])
+    expect(seen.filter((event) => event.type === "session.idle")).toHaveLength(1)
+  })
+
+  test("mirrors DSH todo/write into the product todo list", async () => {
+    await using tmp = await tmpdir()
+    RuntimeSessionMap.upsert({ dshSessionID: "ses_dsh", octoSessionID: "ses_octo", directory: tmp.path, migrated: false })
+
+    const seen = await observe(tmp.path, (emit) => {
+      emit({
+        type: "raw",
+        sessionId: "ses_dsh",
+        seq: 7,
+        eventType: "todo/write",
+        data: { todos: [{ content: "write tests", status: "in_progress" }] },
+      })
+    })
+    const todoEvents = seen.filter((event) => event.type === "todo.updated")
+    expect(todoEvents).toHaveLength(1)
+    expect(todoEvents[0]!.properties).toEqual({
+      sessionID: "ses_octo",
+      todos: [{ content: "write tests", status: "in_progress", priority: "medium" }],
+    })
+  })
+
+  test("publishes a live compaction turn, its summary, and the continuation anchor", async () => {
+    await using tmp = await tmpdir()
+    RuntimeSessionMap.upsert({ dshSessionID: "ses_dsh", octoSessionID: "ses_octo", directory: tmp.path, migrated: false })
+
+    const seen = await observe(tmp.path, (emit) => {
+      emit({ type: "turn.started", sessionId: "ses_dsh" })
+      emit({
+        type: "message.committed",
+        sessionId: "ses_dsh",
+        event: {
+          type: "user/message",
+          seq: 1,
+          time: 10,
+          data: { id: "u1", source: { kind: "user" }, content: [{ type: "text", text: "hi" }] },
+        },
+      })
+      emit({
+        type: "raw",
+        sessionId: "ses_dsh",
+        seq: 2,
+        eventType: "compaction/start",
+        data: { compactionId: "cmp1", sourceCommandId: "cmd1", turn: 1 },
+      })
+      emit({
+        type: "raw",
+        sessionId: "ses_dsh",
+        seq: 3,
+        eventType: "compaction/summary",
+        data: {
+          compactionId: "cmp1",
+          sourceCommandId: "cmd1",
+          provider: "p",
+          model: "m",
+          summary: [{ type: "text", text: "summary text" }],
+        },
+      })
+      emit({
+        type: "message.committed",
+        sessionId: "ses_dsh",
+        event: {
+          type: "user/message",
+          seq: 4,
+          time: 20,
+          data: {
+            id: "checkpoint",
+            source: { kind: "compact-checkpoint", compactionId: "cmp1", sourceCommandId: "cmd1" },
+            content: [{ type: "text", text: "<summary>internal</summary>" }],
+          },
+        },
+      })
+      emit({
+        type: "raw",
+        sessionId: "ses_dsh",
+        seq: 5,
+        eventType: "compaction/end",
+        data: { compactionId: "cmp1" },
+      })
+      emit({
+        type: "message.committed",
+        sessionId: "ses_dsh",
+        event: {
+          type: "assistant/message",
+          seq: 6,
+          time: 40,
+          data: { message: { id: "after", content: [{ type: "text", text: "after compaction" }] } },
+        },
+      })
+    })
+
+    const messages = new Map<string, Record<string, unknown>>()
+    const parts: Record<string, unknown>[] = []
+    for (const event of seen) {
+      if (event.type === "message.updated") {
+        const info = event.properties.info as { id: string; role: string }
+        messages.set(info.id, event.properties.info as Record<string, unknown>)
+      }
+      if (event.type === "message.part.updated") {
+        parts.push(event.properties.part as Record<string, unknown>)
+      }
+    }
+    const summaryID = [...messages.keys()].find((id) => id.includes("compaction_summary"))
+    expect(summaryID).toBeDefined()
+    expect(messages.get(summaryID!)).toMatchObject({ role: "assistant", summary: true, finish: "stop" })
+    const continueID = [...messages.keys()].find((id) => id.includes("compaction_continue"))
+    expect(continueID).toBeDefined()
+    expect(messages.get("msg_after")).toMatchObject({ parentID: continueID })
+    expect(parts.some((part) => part.type === "compaction")).toBe(true)
+    expect(parts.some((part) => (part.metadata as { compaction_continue?: boolean } | undefined)?.compaction_continue)).toBe(true)
+  })
 })

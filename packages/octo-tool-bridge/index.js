@@ -60,6 +60,23 @@ export function apply(ctx) {
               const text = typeof value?.output === 'string' ? value.output : JSON.stringify(value ?? null)
               return [{ type: 'text', text }]
             },
+            // Product tools carry rich metadata (filediff, diagnostics, task ids,
+            // knowledge sources, …). DSH persists presentationMeta on tool/result,
+            // which the product projection restores as the tool part's state.metadata.
+            presentationMeta: (_args, value) => {
+              const metadata =
+                value &&
+                typeof value === 'object' &&
+                value.metadata &&
+                typeof value.metadata === 'object' &&
+                !Array.isArray(value.metadata)
+                  ? value.metadata
+                  : {}
+              return {
+                ...metadata,
+                ...(typeof value?.title === 'string' ? { title: value.title } : {}),
+              }
+            },
           },
           async execute(args, exec) {
             const sessionId = exec?.agent?.session?.id ?? exec?.sessionId ?? 'ses_runtime_bridge'

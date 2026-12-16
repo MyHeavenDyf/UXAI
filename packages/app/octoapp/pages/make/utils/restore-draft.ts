@@ -21,7 +21,12 @@ export type RevertDraftPart = {
   url?: string
   tool?: string
   name?: string
-  state?: { status?: string; name?: string; input?: Record<string, unknown>; metadata?: { exists?: boolean } }
+  state?: {
+    status?: string
+    name?: string
+    input?: Record<string, unknown>
+    metadata?: { exists?: boolean; operation?: string }
+  }
 }
 
 export type RevertSkill = { name: string; label: string }
@@ -53,7 +58,7 @@ function includesSkillInvocation(processed: string, name: string): boolean {
 function toolFilePath(part: RevertDraftPart): string | undefined {
   const input = part.state?.input
   if (!input) return undefined
-  const filePath = (input.path ?? input.filepath ?? input.filePath ?? "") as string
+  const filePath = (input.path ?? input.filepath ?? input.filePath ?? input.file_path ?? "") as string
   return filePath || undefined
 }
 
@@ -112,13 +117,17 @@ export function recordWriteEvidence(parts: RevertDraftPart[], msgId: string, tar
     const toolName = (unwrapped?.tool ?? part.tool ?? part.name ?? part.state?.name ?? "").toLowerCase()
     if (!toolName.includes("write") && !toolName.includes("edit")) continue
     const input = unwrapped?.input ?? part.state?.input
-    const raw = ((input?.filePath ?? input?.filepath ?? input?.path ?? "") as string).replace(/\\/g, "/")
+    const raw = ((input?.filePath ?? input?.filepath ?? input?.path ?? input?.file_path ?? "") as string).replace(/\\/g, "/")
     if (!raw) continue
     const prev = target.get(raw)
     if (prev && prev.msgId <= msgId) continue
+    const metadata = part.state?.metadata
+    const existed = toolName.includes("write")
+      ? (metadata?.exists ?? (metadata?.operation === undefined ? undefined : metadata.operation !== "create"))
+      : true
     target.set(raw, {
       msgId,
-      existed: toolName.includes("write") ? part.state?.metadata?.exists : true,
+      existed,
     })
   }
 }
