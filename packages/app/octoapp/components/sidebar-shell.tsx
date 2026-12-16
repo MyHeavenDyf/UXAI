@@ -128,8 +128,8 @@ const DEFAULT_NAV_ITEMS = [
   {
     key: "memory",
     label: "记忆",
-    Icon: () => <img src="/memory-sidebar.svg" width={20} height={20} alt="" />,
-    IconActive: () => <img src="/memory-sidebar-active.svg" width={20} height={20} alt="" />,
+    Icon: (props: { size?: number }) => <img src="/memory-sidebar.svg" width={props.size ?? 20} height={props.size ?? 20} alt="" />,
+    IconActive: (props: { size?: number }) => <img src="/memory-sidebar-active.svg" width={props.size ?? 20} height={props.size ?? 20} alt="" />,
   },
   { key: "design_system", label: "设计系统", Icon: IconDesignSystem, IconActive: IconDesignSystem1 /*, trailingIcon: NavTrailingBetaIcon */ },
   { key: "skill_market", label: "技能库", Icon: IconSkill, IconActive: IconSkill1 },
