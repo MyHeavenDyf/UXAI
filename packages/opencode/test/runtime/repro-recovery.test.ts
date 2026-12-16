@@ -168,7 +168,7 @@ describe("B04 per-attempt lease recovery", () => {
   })
 
   // B04 复现：缺陷修复后把 test.failing 改为 test
-  test.failing("only the attempt whose executor is gone is requeued, the live sibling keeps running", () => {
+  test("only the attempt whose executor is gone is requeued, the live sibling keeps running", () => {
     const plan = TaskPlan.create({
       title: "b04 per attempt",
       steps: [
@@ -190,13 +190,15 @@ describe("B04 per-attempt lease recovery", () => {
   })
 
   // B04 复现：缺陷修复后把 test.failing 改为 test
-  test.failing("an attempt that keeps checkpointing is not reclaimed when its claim timestamp ages out", () => {
+  test("an attempt that keeps checkpointing is not reclaimed when its claim timestamp ages out", () => {
     const plan = TaskPlan.create({ title: "b04 lease", steps: [{ id: "a", title: "a" }] })
-    expect(TaskPlan.claim(plan.planId, "a").ok).toBe(true)
+    const claim = TaskPlan.claim(plan.planId, "a")
+    expect(claim.ok).toBe(true)
     // The claim was taken longer ago than the fixed lease window, but the
     // executor is alive and still reporting progress.
     patchStep(plan.planId, "a", { claimedAt: Date.now() - 7 * 60 * 60 * 1000 })
-    TaskPlan.checkpoint(plan.planId, "a", { progress: 1 })
+    // A checkpoint is the executor's heartbeat (and carries its fence, B09).
+    TaskPlan.checkpoint(plan.planId, "a", { progress: 1 }, claim.ok ? claim.fence : -1)
 
     expect(recoverInterruptedPlans().resumed).toEqual([])
     expect(stepOf(plan.planId, "a").status).toBe("running")
@@ -217,7 +219,7 @@ describe("B08 auto-continue generations", () => {
   })
 
   // B08 复现：缺陷修复后把 test.failing 改为 test
-  test.failing("a plan interrupted again in a later generation can be auto-continued again", () => {
+  test("a plan interrupted again in a later generation can be auto-continued again", () => {
     const plan = TaskPlan.create({ title: "b08", steps: [{ id: "a", title: "a" }] })
     expect(beginAutoContinue(plan.planId)).toBe(true)
     commitAutoContinue(plan.planId)
@@ -450,7 +452,7 @@ describeDsh("B04/B10 with a real DSH child process", () => {
   })
 
   // B04 复现：缺陷修复后把 test.failing 改为 test
-  test.failing("a step whose DSH executor was killed is recovered while the host process lives", async () => {
+  test("a step whose DSH executor was killed is recovered while the host process lives", async () => {
     const { getRuntime, stopRuntime } = await import("../../src/runtime/service")
     const runtime = await getRuntime(workspaceA)
     expect(runtime.pid).toBeNumber()

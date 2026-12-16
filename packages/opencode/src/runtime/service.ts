@@ -11,6 +11,7 @@ import { listRuntimeAgents, startAgentBridge, type AgentBridge } from "./agent-b
 import { startTaskBridge, type TaskBridge } from "./task-bridge"
 import { PLAN_TOOL_IDS } from "./plan-tools"
 import { ensureSessionMapping } from "./session-resolve"
+import { RuntimeInstances } from "./runtime-registry"
 import { extractForRuntimeSession } from "./memory"
 import { RuntimeSessionMap } from "./session-map"
 import { ensureProfile } from "./profile"
@@ -23,6 +24,7 @@ import { Effect } from "effect"
 import * as Log from "@opencode-ai/core/util/log"
 import {
   beginAutoContinue,
+  planRecoveryEpoch,
   clearAutoContinue,
   commitAutoContinue,
   planBelongsToDirectory,
@@ -64,6 +66,8 @@ type RuntimeEntry = {
   profile: string
   /** Profile default agent preset (the only preset a top-level SDK session gets). */
   defaultAgent?: string
+  /** Registry id of the DSH instance that executes this workspace's steps (B04). */
+  instanceID?: string
   runtime: AgentRuntime
   bridges: {
     model: ModelBridge
@@ -123,9 +127,38 @@ function scheduleLeaseSweep() {
   if (leaseTimer) return
   leaseTimer = setInterval(() => {
     const recovered = recoverInterruptedPlans()
-    if (recovered.resumed.length > 0) log.info("recovered expired task claims", { resumed: recovered.resumed })
+    if (recovered.resumed.length > 0) {
+      log.info("recovered expired task claims", { resumed: recovered.resumed })
+      // A sweep that only logs leaves the plan waiting for the next restart.
+      // Continue the recovered plans from the runtime that owns them (B08).
+      for (const entry of recovered.resumed) void continueRecoveredPlan(entry.planId)
+    }
   }, 5 * 60_000)
   leaseTimer.unref?.()
+}
+
+/** Ask the owning session to continue a plan the sweep just recovered. */
+async function continueRecoveredPlan(planId: string) {
+  if (process.env.OCTO_TASK_AUTO_CONTINUE === "0") return
+  const plan = TaskPlan.status(planId)
+  if (!plan.sessionID) return
+  const dshSessionID = planDshSessionID(planId)
+  if (dshSessionID === undefined) return
+  const owner = [...runtimes.values()].find((entry) => planBelongsToDirectory(planId, entry.directory) && entry.runtime.alive)
+  if (!owner) return
+  if (!beginAutoContinue(planId)) return
+  const text =
+    `检测到未完成的任务计划 ${planId}（${plan.title ?? "未命名"}）。` +
+    `请先用 octo_plan_status 查看状态，再用 octo_plan_claim 领取可执行步骤继续执行；` +
+    `被中断的副作用步骤仍处于待确认状态：不要尝试领取或重放它，必须等待用户在产品界面确认后才会解除。`
+  markRuntimeBusy(owner.runtime, dshSessionID)
+  await owner.runtime
+    .submit(dshSessionID, [{ type: "text", text }], `auto-continue:${planId}:${planRecoveryEpoch(planId)}`)
+    .then(() => commitAutoContinue(planId))
+    .catch((error) => {
+      clearAutoContinue(planId)
+      log.warn("task auto-continue submit failed", { planId, error: String(error) })
+    })
 }
 /**
  * Stop every DSH child before the host exits. Installed only once a runtime
@@ -456,6 +489,7 @@ async function startRuntime(directory: string, route: { provider: string; model:
   // this the bridges and the child outlive the failed start (ninth review P0-07).
   const bridges: Array<{ close: () => Promise<void> }> = []
   let startedRuntime: AgentRuntime | undefined
+  let runtimeInstanceID: string | undefined
   const task = (async (): Promise<RuntimeEntry> => {
     try {
       if (!runtimeEnabled()) throw new Error("the DeepSeek Harness runtime is disabled (OPENCODE_RUNTIME=in-tree)")
@@ -570,6 +604,8 @@ async function startRuntime(directory: string, route: { provider: string; model:
         },
       })
       startedRuntime = started
+      // The executor of this workspace's steps is the DSH child (B04).
+      runtimeInstanceID = RuntimeInstances.register({ directory, ...(started.pid === undefined ? {} : { pid: started.pid }) })
       // Memory adaptation (D-037): extract on DSH session idle, using the
       // shadow mapping for the OctoAgent directory and the event log for
       // messages. Failures stay silent, matching the in-tree worker.
@@ -596,6 +632,7 @@ async function startRuntime(directory: string, route: { provider: string; model:
         ...(delegable.length === 0 ? {} : { defaultAgent: delegable[0]!.name }),
         runtime: started,
         bridges: { model: modelBridge, tool: toolBridge, mcp: mcpBridge, agent: agentBridge, task: taskBridge },
+        ...(runtimeInstanceID === undefined ? {} : { instanceID: runtimeInstanceID }),
         lastUsed: Date.now(),
         active: 0,
         turns: new Map(),
@@ -655,7 +692,7 @@ async function startRuntime(directory: string, route: { provider: string; model:
           // runtime mid-recovery (sixth review P1-03).
           markRuntimeBusy(started, dshSessionID)
           void started
-            .submit(dshSessionID, [{ type: "text", text }], `auto-continue:${planId}`)
+            .submit(dshSessionID, [{ type: "text", text }], `auto-continue:${planId}:${planRecoveryEpoch(planId)}`)
             .then(() => commitAutoContinue(planId))
             .catch((error) => {
               clearAutoContinue(planId)
@@ -669,6 +706,7 @@ async function startRuntime(directory: string, route: { provider: string; model:
       return entry
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error)
+      if (runtimeInstanceID) RuntimeInstances.unregister(runtimeInstanceID)
       await startedRuntime?.dispose().catch(() => {})
       for (const bridge of bridges) await bridge.close().catch(() => {})
       throw error
@@ -683,6 +721,7 @@ async function startRuntime(directory: string, route: { provider: string; model:
 
 /** Dispose one workspace's runtime, or every runtime when no directory is given. */
 async function disposeStopped(entry: RuntimeEntry) {
+  if (entry.instanceID) RuntimeInstances.unregister(entry.instanceID)
   await entry.runtime.dispose().catch(() => {})
   await entry.bridges.model.close().catch(() => {})
   await entry.bridges.tool.close().catch(() => {})

@@ -4,6 +4,7 @@ import { TaskRegistry, type RuntimeTask, type TaskStatus } from "./task-registry
 import { Evidence } from "./evidence"
 import { AgentTaskEvents } from "./agent-task-events"
 import { RuntimeSessionMap } from "./session-map"
+import { RuntimeInstances } from "./runtime-registry"
 
 /**
  * Run a check-then-write mutation atomically across processes sharing this
@@ -246,8 +247,16 @@ function stepPayload(task: RuntimeTask) {
     fence?: number
     claimedAt?: number
     owner?: string
-    /** Host process running the current attempt (ninth review P0-05). */
+    /** Host process running the current attempt (ninth review P0-05); diagnostic only. */
     ownerPid?: number
+    /** DSH runtime instance executing the attempt (M3 / B04). */
+    runtimeInstanceID?: string
+    /** Pid of the DSH child that executes the attempt. */
+    executorPid?: number
+    /** Last time the executor reported progress (claim or checkpoint). */
+    heartbeatAt?: number
+    /** When the attempt's lease runs out; renewed by every checkpoint. */
+    leaseExpiresAt?: number
     /**
      * One-time authorization issued by the product when an interrupted
      * side-effect step is confirmed (B01 / M1). The next successful claim
@@ -341,11 +350,12 @@ function loadSteps(planId: string) {
  * but stays confirmation-gated, so an interrupted external action is never
  * repeated silently.
  */
-function requeueRunning(planId: string) {
+function requeueRunning(planId: string, only?: ReadonlySet<string>) {
   const requeued: string[] = []
   const blocked: string[] = []
   for (const step of loadSteps(planId).values()) {
     if (step.status !== "running") continue
+    if (only !== undefined && !only.has(step.stepId)) continue
     const task = TaskRegistry.get(step.taskId)!
     const payload = stepPayload(task)
     const sideEffect = step.spec.sideEffect === true
@@ -505,7 +515,17 @@ export const TaskPlan = {
   claim(
     planId: string,
     stepId: string,
-    options: { force?: boolean; owner?: string; workerSessionID?: string; turn?: number; step?: number } = {},
+    options: {
+      force?: boolean
+      owner?: string
+      workerSessionID?: string
+      turn?: number
+      step?: number
+      /** DSH runtime instance that will execute the step (M3 / B04). */
+      runtimeInstanceID?: string
+      /** Pid of the DSH child that executes the step; the host pid is diagnostic only. */
+      executorPid?: number
+    } = {},
   ): ClaimResult {
     return atomic(() => {
     const plan = requirePlan(planId)
@@ -532,6 +552,17 @@ export const TaskPlan = {
       return { ok: false, reason: current?.status === "running" ? "already-running" : "already-finished" }
     }
     const payload = stepPayload(task)
+    // The executor is the DSH child of the plan's workspace, not the host: a
+    // claim taken from the product API must still be reclaimable when that
+    // child dies (B04).
+    const instance =
+      options.runtimeInstanceID === undefined && options.executorPid === undefined
+        ? RuntimeInstances.forDirectory(planOwner(planId).directory ?? "")
+        : undefined
+    const executor = {
+      instanceID: options.runtimeInstanceID ?? instance?.instanceID,
+      pid: options.executorPid ?? instance?.pid,
+    }
     // P0-09 attempt fencing: every successful claim gets a new fence. A runner
     // that lost its lease (crashed, was resumed elsewhere) can no longer mark
     // the step succeeded/failed, so a stale completion cannot overwrite a newer
@@ -547,8 +578,12 @@ export const TaskPlan = {
           : { forceGrant: { ...payload.forceGrant, consumedAt: Date.now() } }),
         fence,
         claimedAt: Date.now(),
-        // Which host process is running this attempt: recovery uses it to tell
-        // an interrupted step from one another runtime is still executing.
+        heartbeatAt: Date.now(),
+        leaseExpiresAt: Date.now() + CLAIM_LEASE_MS,
+        ...(executor.instanceID === undefined ? {} : { runtimeInstanceID: executor.instanceID }),
+        ...(executor.pid === undefined ? {} : { executorPid: executor.pid }),
+        // Which host process is running this attempt: diagnostic only — the
+        // host stays alive when the DSH child that executes the step is killed.
         ownerPid: process.pid,
         ...(options.owner === undefined ? {} : { owner: options.owner }),
       },
@@ -751,7 +786,11 @@ export const TaskPlan = {
       }
     }
     const checkpoints = [...(payload.checkpoints ?? []), { at: Date.now(), data }].slice(-50)
-    TaskRegistry.update(task.id, { payload: { ...payload, checkpoints } })
+    // A checkpoint is the executor's heartbeat: it renews the lease, so an
+    // attempt that keeps reporting progress is never reclaimed for age (B04).
+    TaskRegistry.update(task.id, {
+      payload: { ...payload, checkpoints, heartbeatAt: Date.now(), leaseExpiresAt: Date.now() + CLAIM_LEASE_MS },
+    })
     return checkpoints
     })
   },
@@ -969,17 +1008,48 @@ export function stalledPlans() {
  */
 const AUTO_CONTINUE_STALE_MS = 5 * 60_000
 
+/**
+ * The plan's recovery generation (B08).
+ *
+ * A `submitted` marker used to suppress auto-continue forever, so a plan that
+ * was interrupted again after its first continuation never continued again.
+ * Every recovery that requeues work opens a new generation: the marker of an
+ * older generation no longer suppresses anything, while the same generation
+ * stays deduplicated.
+ */
+export function planRecoveryEpoch(planId: string) {
+  const plan = TaskRegistry.get(planId)
+  const payload = (plan?.payload ?? {}) as Record<string, unknown>
+  return typeof payload.recoveryEpoch === "number" ? payload.recoveryEpoch : 0
+}
+
+/** Open a new recovery generation for a plan that was just recovered. */
+export function bumpRecoveryEpoch(planId: string) {
+  return atomic(() => {
+    const plan = TaskRegistry.get(planId)
+    if (!plan || plan.kind !== PLAN_KIND) return 0
+    const payload = (plan.payload ?? {}) as Record<string, unknown>
+    const epoch = (typeof payload.recoveryEpoch === "number" ? payload.recoveryEpoch : 0) + 1
+    TaskRegistry.update(planId, { payload: { ...payload, recoveryEpoch: epoch } })
+    return epoch
+  })
+}
+
 export function beginAutoContinue(planId: string) {
   return atomic(() => {
   const plan = TaskRegistry.get(planId)
   if (!plan || plan.kind !== PLAN_KIND) return false
   const payload = (plan.payload ?? {}) as Record<string, unknown>
-  if (payload.autoContinueState === "submitted") return false
-  if (payload.autoContinueState === "pending" && typeof payload.autoContinueAt === "number") {
-    if (Date.now() - payload.autoContinueAt < AUTO_CONTINUE_STALE_MS) return false
+  const epoch = typeof payload.recoveryEpoch === "number" ? payload.recoveryEpoch : 0
+  // Only a marker of the *current* generation suppresses this one.
+  if (payload.autoContinueEpoch === epoch) {
+    if (payload.autoContinueState === "submitted") return false
+    if (payload.autoContinueState === "pending" && typeof payload.autoContinueAt === "number") {
+      if (Date.now() - payload.autoContinueAt < AUTO_CONTINUE_STALE_MS) return false
+    }
   }
   TaskRegistry.update(planId, {
-    payload: { ...payload, autoContinueState: "pending", autoContinueAt: Date.now() },
+    payload: { ...payload, autoContinueState: "pending", autoContinueAt: Date.now(), autoContinueEpoch: epoch },
   })
   return true
   })
@@ -990,8 +1060,9 @@ export function commitAutoContinue(planId: string) {
   const plan = TaskRegistry.get(planId)
   if (!plan || plan.kind !== PLAN_KIND) return
   const payload = (plan.payload ?? {}) as Record<string, unknown>
+  const epoch = typeof payload.recoveryEpoch === "number" ? payload.recoveryEpoch : 0
   TaskRegistry.update(planId, {
-    payload: { ...payload, autoContinueState: "submitted", autoContinuedAt: Date.now() },
+    payload: { ...payload, autoContinueState: "submitted", autoContinuedAt: Date.now(), autoContinueEpoch: epoch },
   })
   })
 }
@@ -1002,7 +1073,7 @@ export function clearAutoContinue(planId: string) {
   if (!plan || plan.kind !== PLAN_KIND) return
   const payload = (plan.payload ?? {}) as Record<string, unknown>
   TaskRegistry.update(planId, {
-    payload: { ...payload, autoContinueState: undefined, autoContinueAt: undefined },
+    payload: { ...payload, autoContinueState: undefined, autoContinueAt: undefined, autoContinueEpoch: undefined },
   })
   })
 }
@@ -1032,23 +1103,41 @@ function processAlive(pid: number) {
  * right now (ninth review P0-05). Steps claimed before owners were recorded
  * are treated as unowned.
  */
-function hasLiveOwner(planId: string) {
-  return TaskRegistry.list().some((task) => {
-    if (task.kind !== STEP_KIND || task.status !== "running") return false
-    const { planId: owner, ownerPid } = stepPayload(task)
-    return owner === planId && ownerPid !== undefined && processAlive(ownerPid)
-  })
+/**
+ * Lease of one attempt (M3 / B04).
+ *
+ * A claim used to be reclaimed purely on its age, and liveness was read from
+ * the *host* pid — which stays alive when the DSH child that really executes
+ * the step is killed, and lets an actively checkpointing step be reclaimed
+ * after six hours. Liveness is now the executor process plus a heartbeat the
+ * executor renews; the host pid is diagnostic only.
+ */
+export const CLAIM_LEASE_MS = 180_000
+/** Rows written before leases existed fall back to the old age-based rule. */
+const LEGACY_CLAIM_LEASE_MS = 6 * 60 * 60 * 1000
+
+function attemptExpired(payload: ReturnType<typeof stepPayload>, now: number) {
+  if (typeof payload.leaseExpiresAt === "number") return payload.leaseExpiresAt <= now
+  return typeof payload.claimedAt === "number" && now - payload.claimedAt > LEGACY_CLAIM_LEASE_MS
 }
 
-/** A claim with no heartbeat for this long is treated as lost (ninth review P1-14). */
-const CLAIM_LEASE_MS = 6 * 60 * 60 * 1000
+function executorAlive(payload: ReturnType<typeof stepPayload>) {
+  if (typeof payload.executorPid === "number") return processAlive(payload.executorPid)
+  // Legacy rows only recorded the host pid; treat it as the executor.
+  return typeof payload.ownerPid === "number" && processAlive(payload.ownerPid)
+}
 
-function hasExpiredLease(planId: string) {
-  return TaskRegistry.list().some((task) => {
-    if (task.kind !== STEP_KIND || task.status !== "running") return false
-    const { planId: owner, claimedAt } = stepPayload(task)
-    return owner === planId && typeof claimedAt === "number" && Date.now() - claimedAt > CLAIM_LEASE_MS
-  })
+/** Running steps of a plan whose attempt is lost: executor gone, or lease expired. */
+function lostAttempts(planId: string) {
+  const now = Date.now()
+  const lost = new Set<string>()
+  for (const task of TaskRegistry.list()) {
+    if (task.kind !== STEP_KIND || task.status !== "running") continue
+    const payload = stepPayload(task)
+    if (payload.planId !== planId) continue
+    if (!executorAlive(payload) || attemptExpired(payload, now)) lost.add(task.id.slice(planId.length + 1))
+  }
+  return lost
 }
 
 /**
@@ -1066,8 +1155,14 @@ export function recoverInterruptedPlans() {
     const status = TaskPlan.status(plan.id)
     if (status.paused === true) continue
     if (!status.steps.some((step) => step.status === "running")) continue
-    if (hasLiveOwner(plan.id) && !hasExpiredLease(plan.id)) continue
-    const result = TaskPlan.resume(plan.id)
+    // Only the attempts that are really lost are requeued: a live sibling in
+    // the same plan keeps running (B04).
+    const lost = lostAttempts(plan.id)
+    if (lost.size === 0) continue
+    const result = atomic(() => requeueRunning(plan.id, lost))
+    // A recovery is a new generation: the plan may be continued again even if
+    // an earlier generation already settled its marker (B08).
+    bumpRecoveryEpoch(plan.id)
     resumed.push({ planId: plan.id, requeued: result.requeued, blocked: result.blocked })
   }
   return { plans: plans.length, resumed }
