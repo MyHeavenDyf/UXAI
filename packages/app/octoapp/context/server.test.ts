@@ -1,10 +1,14 @@
 import { describe, expect, test } from "bun:test"
+import { createStore } from "solid-js/store"
 import {
   isLegacyProjectSelection,
   normalizeProjectSelections,
   readProjectSelection,
+  replaceProjectSelections,
   resolveServerList,
   ServerConnection,
+  withProjectSelection,
+  type ProjectSelectionRecord,
 } from "./server"
 import type { Product } from "@/network/types"
 
@@ -59,6 +63,59 @@ describe("project selection per directory", () => {
   test("keeps an already normalized record as is", () => {
     expect(normalizeProjectSelections({ "/work/a": { product } }, "/work/b")).toEqual({ "/work/a": { product } })
     expect(normalizeProjectSelections(undefined, "/work/a")).toEqual({})
+  })
+})
+
+// 用真实 store 走一遍写入:持久化会对整个 store 做 JSON.stringify,自引用会抛"循环结构"
+describe("project selection store writes", () => {
+  // value 用 unknown 接收:旧结构(单个选择对象)本来就不符合现在的记录类型
+  const seed = (value: unknown) => {
+    const [store, setStore] = createStore({ lastProjectSelection: {} as Record<string, ProjectSelectionRecord> })
+    setStore("lastProjectSelection", "local", value as ProjectSelectionRecord)
+    return { store, setStore }
+  }
+
+  test("normalizing the legacy shape replaces it and stays serializable", () => {
+    const { store, setStore } = seed({ product })
+    setStore(
+      "lastProjectSelection",
+      "local",
+      replaceProjectSelections(normalizeProjectSelections(store.lastProjectSelection.local, "d:/backup")),
+    )
+    expect(JSON.stringify(store)).toBe(
+      JSON.stringify({ lastProjectSelection: { local: { "d:/backup": { product } } } }),
+    )
+    expect(readProjectSelection(store.lastProjectSelection.local, "d:/backup")).toEqual({ product })
+  })
+
+  test("saving a selection for another directory keeps existing ones and stays serializable", () => {
+    const other = { ...product, id: 2, name: "Other" }
+    const { store, setStore } = seed({ "d:/backup": { product } })
+    setStore(
+      "lastProjectSelection",
+      "local",
+      withProjectSelection(store.lastProjectSelection.local, "d:/other", { product: other }),
+    )
+    expect(() => JSON.stringify(store)).not.toThrow()
+    expect(readProjectSelection(store.lastProjectSelection.local, "d:/backup")).toEqual({ product })
+    expect(readProjectSelection(store.lastProjectSelection.local, "d:/other")).toEqual({ product: other })
+  })
+
+  test("saving over a legacy shape drops the legacy keys", () => {
+    const { store, setStore } = seed({ product })
+    setStore(
+      "lastProjectSelection",
+      "local",
+      withProjectSelection(store.lastProjectSelection.local, "d:/backup", { product }),
+    )
+    setStore(
+      "lastProjectSelection",
+      "local",
+      replaceProjectSelections(normalizeProjectSelections(store.lastProjectSelection.local, "d:/backup")),
+    )
+    expect(JSON.stringify(store)).toBe(
+      JSON.stringify({ lastProjectSelection: { local: { "d:/backup": { product } } } }),
+    )
   })
 })
 
