@@ -38,6 +38,7 @@ import { LanguageProvider, type Locale, useLanguage } from "@/context/language"
 import { Icon } from "@opencode-ai/ui/icon"
 import { LayoutProvider, useLayout } from "@/context/layout"
 import { ModelsProvider } from "@/context/models"
+import { ModelStatusProvider } from "@/context/model-status"
 import { NotificationProvider } from "@/context/notification"
 import { PermissionProvider } from "@/context/permission"
 import { ServerConnection, ServerProvider, serverName, useServer } from "@/context/server"
@@ -398,11 +399,13 @@ function AppShellProviders(props: ParentProps) {
         <LayoutProvider>
           <NotificationProvider>
             <ModelsProvider>
+              <ModelStatusProvider>
               <CommandProvider>
                 <HighlightsProvider>
                   <Layout>{props.children}</Layout>
                 </HighlightsProvider>
               </CommandProvider>
+            </ModelStatusProvider>
             </ModelsProvider>
           </NotificationProvider>
         </LayoutProvider>
@@ -521,6 +524,7 @@ function RouterInner(props: ParentProps<{ appChildren?: JSX.Element }>) {
       <FocusModeResetHandler />
       <NotificationProvider>
         <ModelsProvider>
+          <ModelStatusProvider>
           <CommandProvider>
             <HighlightsProvider>
               <Layout>
@@ -574,6 +578,7 @@ function RouterInner(props: ParentProps<{ appChildren?: JSX.Element }>) {
               </Layout>
             </HighlightsProvider>
           </CommandProvider>
+          </ModelStatusProvider>
         </ModelsProvider>
       </NotificationProvider>
     </>
