@@ -215,3 +215,44 @@ open dist/octo-desktop-mac-x64.dmg
 ```
 
 正式渠道构建使用 `bun run release:mac-x64`（需签名凭据，本次按用户决定未执行）。
+
+---
+
+## 7. 第十一轮最终验收（2026-12-17）
+
+> 依据 `docs/goal/OctoAgent_DSH_生产交付长程任务书_20261216.md` §7 的三级 DoD。
+> 分支：`exp/harness-base-switch`（本轮实现）+ `exp/harness-integration`（与 origin/dev 的本地集成）。
+> **未推送、未合入 dev、未发布。**
+
+### 7.1 L1 代码与回归证据（Agent 可自主达成）
+
+| DoD | 状态 | 证据 |
+|---|---|---|
+| B01–B18 修复或有可复查反证；blocking 级 P0/P1 清零 | **达成** | 复现测试全部翻转；`TEST_MATRIX.md` §2/§6/§8/§9/§10 |
+| 不静默重复副作用、跨会话越权、误停其他会话、丢失历史 | **达成** | B01/B02/B03/B07/B12/B17/B18 + M2 委派验收 |
+| 复现测试、类型检查、可运行单测/集成通过 | **达成** | `bun typecheck` 通过；`test/runtime` 真实 DSH 300 pass / 0 fail |
+| 主线差异逐项有处理决定与证据 | **达成** | `DEV_SYNC_MATRIX.md`、`TRIAL_MERGE_CONFLICTS.md`、D-115 |
+| 账本状态与实际一致 | **达成** | PROGRESS / RISK_REGISTER / TEST_MATRIX / RELEASE_CHECKLIST 同步 |
+
+### 7.2 L2 真实环境验证（受凭据与平台限制）
+
+| DoD | 状态 | 说明 |
+|---|---|---|
+| Goal 与多 Agent 真实执行、并行、验收、失败修复、三次异常恢复 | **达成** | `m2-delegation.integration.test.ts`（7 例）+ `m3-recovery.integration.test.ts`（三次崩溃） |
+| 关键对话信息与 dev 一致；多 Agent/多 Plan UI 数据来自真实执行态 | **达成** | B13 实时/历史一致；B11 面板按真实执行态显示 |
+| 主线集成、双后端、旧数据迁移、in-tree 回退 | **达成（集成树）** | 合并提交 `e1b9dbfeb`；`in-tree` 回退由 A/B 脚本验证可用 |
+| AT01–AT20 中属 L2 的项目 | **部分** | 真实模型矩阵、长时 soak、Windows 打包未完成 |
+| 性能包线 | **部分** | 50k resume 达标；RSS 超基线 21%；本地请求相对值不达标（见 RELEASE_CHECKLIST §12.3） |
+
+### 7.3 L3 合入、灰度与回滚（需用户显式授权）
+
+| DoD | 状态 |
+|---|---|
+| 推送远程、合入 dev、CI 最终 SHA 与 artifact hash、桌面打包、灰度与回滚手册 | **未执行**（未获授权；本轮仅本地提交与 unsigned `.app` 验证） |
+
+### 7.4 完成判定
+
+- **L1 全部达成**；L2 中环境可得部分完成（真实 DSH、stub provider、macOS arm64 打包），
+  其余标 BLOCKED（真实 provider、Windows、长时 soak）。
+- 因此当前判定为：**PARTIAL（可合入候选，待用户决策）**——不是 DONE。
+- 需要用户决策的三项：性能两项代价（§12.3）、集成分支与特性分支的关系、是否授权合入 dev。
