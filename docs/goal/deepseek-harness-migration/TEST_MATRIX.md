@@ -227,3 +227,15 @@ cd .tmp/baseline-cfc4031/packages/opencode && bunx --bun bun@1.3.13 test --timeo
 | B13 | `repro-evidence` 2 例 | `committed` 改为按 attempt 记账；归一化保留 tool 事件 durable time；bridge 用与历史相同的 boundary 推进，并让重放的 tool 事件使用 durable 时间 |
 
 当前 `test/runtime`（真实 DSH + opt-in 全开）= **299 pass / 0 fail**（50 文件）。
+
+### 全量回归（本轮）
+
+全量 `packages/opencode` 套件：**115 失败**（基线 `cfc4031de` 为 125）。与基线相比多出的 3 项均单独运行通过：
+
+| 用例 | 单独运行 | 说明 |
+|---|---|---|
+| `B18 … a stdio server still works …` | 通过（304ms） | 全量并发下 60s 超时，已登记为不稳定用例 |
+| `permission/pending-replay … emitPendingAsks delivers a real pending ask` | 通过 | 与本轮新增套件组合运行亦通过（26 pass / 0 fail），判定为负载相关 |
+| `enabled_providers with empty array allows no providers` | 通过 | provider/models.dev 相关，历史上即不稳定 |
+
+未出现本轮引入的确定性失败。
