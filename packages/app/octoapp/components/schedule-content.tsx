@@ -66,7 +66,7 @@ export const ScheduleContent: Component = () => {
   const [historyTab, setHistoryTab] = createSignal(false)
   const [version, bump] = createSignal(0)
   const [history] = createResource(
-    () => historyTab() && !!projectDir() && { directory: projectDir()!, version: version(), agent: surface().agent },
+    () => !!projectDir() && { directory: projectDir()!, version: version(), agent: surface().agent },
     async (key) => {
       if (!key) return []
       return (await globalSDK.createClient({ directory: key.directory, throwOnError: true }).schedule.history()).data?.filter(
@@ -74,6 +74,9 @@ export const ScheduleContent: Component = () => {
       ) ?? []
     },
   )
+  // 执行中的任务:run 行 claim 时即为 running,据此把「立即运行」置灰(否则二次
+  // 点击会命中服务端"任务正在执行中"守卫报错);run.finished 事件驱动刷新自动解锁
+  const runningTaskIds = createMemo(() => new Set((history.latest ?? []).filter((run) => run.status === "running").map((run) => run.task_id)))
   const templates = [
     { name: "行业资讯精简周报", prompt: "整理本周行业资讯，列出关键动态、来源和影响。" },
     { name: "竞品动态推送", prompt: "整理近期竞品动态，汇总产品更新和重要变化并注明来源。" },
@@ -128,14 +131,25 @@ export const ScheduleContent: Component = () => {
 
   // 立即运行:把 next_run_at 提前到当前时刻,由 worker 在 ≤1s 内经正常
   // claim 路径执行(不重复造执行逻辑);触发后 schedule.run.* 事件会驱动刷新。
+  // 竞态兜底:并发点击/菜单刚解锁时仍可能命中"任务正在执行中"守卫,此时按提示
+  // 而非报错呈现(菜单项已按 runningTaskIds 置灰,正常路径点不到)。
   const triggerRun = async (task: ScheduleTask) => {
     const directory = projectDir()
     if (!directory) return
     const result = await globalSDK
-      .createClient({ directory, throwOnError: true })
+      .createClient({ directory })
       .schedule.runNow({ id: task.id })
-      .catch(failure)
-    if (result && typeof result === "object" && "data" in result && result.data) showToast({ title: "已触发运行" })
+      .catch(() => undefined)
+    if (result?.data) {
+      showToast({ title: "已触发运行" })
+      return
+    }
+    const message = (result as { error?: { message?: string } } | undefined)?.error?.message
+    if (message?.includes("正在执行")) {
+      showToast({ title: "任务正在执行中", description: "上一次运行尚未结束，完成后可再次运行" })
+      return
+    }
+    showToast({ title: "操作失败", description: message })
   }
 
   const rename = (task: ScheduleTask) => {
@@ -370,9 +384,17 @@ export const ScheduleContent: Component = () => {
                                 {(task) => (
                                   <>
                                     <DropdownMenu.Item
-                                      disabled={task().status !== "enabled"}
+                                      disabled={task().status !== "enabled" || runningTaskIds().has(task().id)}
                                       aria-label={
-                                        task().status === "enabled" ? "立即运行" : "任务已暂停，启用后可立即运行"
+                                        task().status !== "enabled"
+                                          ? // 单次任务执行完转 paused(有 last_run_at):启用会因计划时间已过被拒,
+                                            // 正确路径是编辑弹窗里重设执行时间
+                                            task().schedule_kind === "once" && task().last_run_at
+                                            ? "单次任务已执行完，编辑计划时间后可再次运行"
+                                            : "任务已暂停，启用后可立即运行"
+                                          : runningTaskIds().has(task().id)
+                                            ? "任务正在执行中，完成后可再次运行"
+                                            : "立即运行"
                                       }
                                       onSelect={() => void triggerRun(task())}
                                     >
