@@ -142,27 +142,54 @@ const cell = (padding: string): JSX.CSSProperties => ({
   background: "#ffffff",
 })
 
-const fieldLabel: JSX.CSSProperties = { "font-size": "14px", "line-height": "22px", color: "rgba(0, 0, 0, 0.9)" }
+const formFont = '"HarmonyOS Sans SC", var(--font-family-sans)'
+const fieldLabel: JSX.CSSProperties = {
+  "font-family": formFont,
+  "font-size": "14px",
+  "line-height": "22px",
+  "font-weight": 400,
+  color: "rgba(0, 0, 0, 0.9)",
+}
 // 表单字段容器: 标签与下拉框纵向排列,间距 4px(与设计稿选择框区域一致)
 const formFieldStyle: JSX.CSSProperties = { display: "flex", "flex-direction": "column", gap: "4px" }
-// 表单下拉框触发器: 参考 dialog-project-onboarding 的版本选择器,
-// 白底、描边、8px 圆角;高度 40px 取自设计稿
+// 表单下拉框触发器:按设计稿「选择框」——白底、1px 描边、8px 圆角、32px 高、
+// 5px 12px 内边距、14/22 常规字重、无阴影(去掉 secondary 按钮自带的投影描边)
 const formSelectStyle: JSX.CSSProperties = {
   width: "100%",
   "min-width": "0",
   "justify-content": "space-between",
-  height: "40px",
+  height: "32px",
   "border-radius": "8px",
+  "font-family": formFont,
   "font-size": "14px",
   "line-height": "22px",
   "font-weight": 400,
-  border: "1px solid rgba(0,0,0,0.15)",
+  border: "1px solid #c9c9c9",
+  "box-shadow": "none",
   background: "#ffffff",
   color: "#191919",
-  padding: "0 12px",
+  padding: "5px 12px",
   "box-sizing": "border-box",
   cursor: "pointer",
-  transition: "border-color 0.2s, box-shadow 0.2s",
+}
+// 设计稿中「作用范围」「关联对话」两个选择框的边框为 10% 黑
+const formSelectSubtleStyle: JSX.CSSProperties = { ...formSelectStyle, border: "1px solid rgba(0, 0, 0, 0.1)" }
+// 表单按钮:按设计稿「按钮」——32px 高、最小宽 88px、胶囊圆角、5px 16px 内边距、
+// 14/22 常规字重、无边框、无投影(覆盖 secondary 按钮的阴影描边)
+const formButtonStyle: JSX.CSSProperties = {
+  height: "32px",
+  "min-width": "88px",
+  "max-width": "200px",
+  padding: "5px 16px",
+  "border-radius": "999px",
+  border: "none",
+  "box-shadow": "none",
+  "font-family": formFont,
+  "font-size": "14px",
+  "line-height": "22px",
+  "font-weight": 400,
+  gap: "4px",
+  "box-sizing": "border-box",
 }
 // 与设置页签的 Select 相同的触发器,宽度撑满所在容器
 const selectStyle: JSX.CSSProperties = { width: "100%", "min-width": "0", "justify-content": "space-between" }
@@ -516,6 +543,23 @@ export const DialogMemory: Component = () => {
         .memory-dialog .memory-overview-switch [data-checked] [data-slot="switch-thumb"] {
           transform: translateX(20px) !important;
           border: none !important;
+        }
+        /* 记忆编辑表单的下拉箭头:按设计稿 10px 容器、#777777 实色 */
+        .memory-dialog [data-action^="memory-editor-"] [data-slot="select-select-trigger-icon"] {
+          width: 10px;
+          height: 10px;
+          color: #777777;
+        }
+        .memory-dialog [data-action^="memory-editor-"] [data-slot="select-select-trigger-icon"] [data-component="icon"] {
+          width: 10px;
+          height: 10px;
+          color: #777777;
+        }
+        .memory-dialog [data-action^="memory-editor-"] [data-slot="select-select-trigger-icon"] path {
+          fill-opacity: 1;
+        }
+        .memory-dialog [data-action="memory-editor-save"]:disabled {
+          opacity: 0.45;
         }
       `}</style>
       <div
@@ -922,7 +966,7 @@ export const DialogMemory: Component = () => {
           <div style={{ display: "flex", "flex-direction": "column", gap: "16px" }}>
             {/* 标题行: 标签 + 输入框 + 关闭按钮 */}
             <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between" }}>
-              <span style={{ "font-size": "14px", "line-height": "22px", "font-weight": 700, color: text, "flex-shrink": 0 }}>
+              <span style={{ "font-family": formFont, "font-size": "14px", "line-height": "22px", "font-weight": 700, color: text, "flex-shrink": 0 }}>
                 {t("memory.dialog.editor.title")}
               </span>
               <IconButton
@@ -947,12 +991,13 @@ export const DialogMemory: Component = () => {
                 width: "100%",
                 "min-width": "0",
                 "justify-content": "space-between",
-                height: "40px",
+                height: "32px",
                 "border-radius": "8px",
+                "font-family": formFont,
                 "font-size": "14px",
                 "line-height": "22px",
                 "font-weight": 400,
-                border: "1px solid rgba(0,0,0,0.15)",
+                border: "1px solid #c9c9c9",
                 background: "#ffffff",
                 color: "#191919",
                 padding: "0 12px",
@@ -971,14 +1016,19 @@ export const DialogMemory: Component = () => {
                 onChange={(value) => setForm("content", clampLength(value, inputLimit(form()?.content, CONTENT_MAX)))}
                 placeholder={t("memory.dialog.editor.contentPlaceholder")}
                 style={{
+                  width: "100%",
                   height: "160px",
                   "min-height": "160px",
                   resize: "vertical",
+                  "font-family": formFont,
+                  "font-size": "14px",
+                  "line-height": "22px",
+                  "font-weight": 400,
                   color: text,
                   background: "#ffffff",
-                  border: "1px solid rgba(0,0,0,0.15)",
+                  border: "1px solid #c9c9c9",
                   "border-radius": "8px",
-                  padding: "12px",
+                  padding: "8px 12px",
                   "box-sizing": "border-box",
                 }}
               />
@@ -1013,7 +1063,7 @@ export const DialogMemory: Component = () => {
                 }}
                 variant="secondary"
                 size="small"
-                triggerStyle={formSelectStyle}
+                triggerStyle={formSelectSubtleStyle}
               />
             </div>
             <div style={formFieldStyle}>
@@ -1027,7 +1077,7 @@ export const DialogMemory: Component = () => {
                 onSelect={(option) => setForm("sessionId", option?.id ?? "")}
                 variant="secondary"
                 size="small"
-                triggerStyle={formSelectStyle}
+                triggerStyle={formSelectSubtleStyle}
               />
             </div>
             {/* 底部按钮: 删除(红底) / 取消(灰底) / 保存(蓝底), pill 形 */}
@@ -1038,10 +1088,9 @@ export const DialogMemory: Component = () => {
                   size="large"
                   variant="secondary"
                   style={{
+                    ...formButtonStyle,
                     background: "rgba(224, 33, 40, 0.1)",
                     color: "#e02128",
-                    "border-radius": "999px",
-                    "border-color": "transparent",
                   }}
                   onClick={() => askRemove(ui.editor!.row!)}
                 >
@@ -1053,10 +1102,9 @@ export const DialogMemory: Component = () => {
                 size="large"
                 variant="secondary"
                 style={{
+                  ...formButtonStyle,
                   background: "rgba(0, 0, 0, 0.05)",
                   color: text,
-                  "border-radius": "999px",
-                  "border-color": "transparent",
                 }}
                 onClick={closeEditor}
               >
@@ -1067,7 +1115,9 @@ export const DialogMemory: Component = () => {
                 size="large"
                 variant="primary"
                 style={{
-                  "border-radius": "999px",
+                  ...formButtonStyle,
+                  background: primary,
+                  color: "#ffffff",
                 }}
                 disabled={store.store.busy}
                 onClick={() => void submit()}
