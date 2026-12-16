@@ -1020,6 +1020,13 @@ export const dict = {
   "memory.dialog.editor.session": "关联对话",
   "memory.dialog.sessionDeleted": "会话已被删除,无法跳转。",
   "memory.dialog.sessionDeletedTitle": "会话已被删除",
+  "memory.dialog.jumpConfirm.title": "跳转到其他项目的会话？",
+  "memory.dialog.jumpConfirm.description":
+    "该记忆来源于项目「{{project}}」的会话「{{session}}」。继续将切换当前项目，左侧的项目与会话列表会切到该项目。",
+  "memory.dialog.jumpConfirm.confirm": "切换并跳转",
+  "project.switch.missingSelection.title": "已切换到 {{project}}",
+  "project.switch.missingSelection.description": "该项目还没有设置产品/版本，请点击左上角的项目卡片补充。",
+  "project.selection.unset": "未设置产品/版本",
 
   // jk-j60099994-replace-with-dyf-bridge-i18n-zh-start
   // jk-j60099994-replace-with-dyf-bridge-i18n-zh-end

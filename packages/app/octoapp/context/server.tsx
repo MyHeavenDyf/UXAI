@@ -4,13 +4,32 @@ import { createStore } from "solid-js/store"
 import { Persist, persisted } from "@/utils/persist"
 import { useCheckServerHealth } from "@/utils/server-health"
 import { isValidUserPath } from "@/utils/path-valid"
+import { pathKey } from "@/utils/path-key"
 import type { Domain, ProductLine, Product, Version } from "@/network/types"
 
 // workspace 分类标记(纯 UI 展示,不影响 agent 行为)。旧数据无 kind 视为 normal。
 export type WorkspaceKind = "normal" | "code"
+export type ProjectSelection = { domain?: Domain; productLine?: ProductLine; product?: Product; version?: Version }
+type ProjectSelectionRecord = Record<string, ProjectSelection>
 type StoredProject = { worktree: string; expanded: boolean; kind?: WorkspaceKind }
 type StoredServer = string | ServerConnection.HttpBase | ServerConnection.Http
 const HEALTH_POLL_INTERVAL_MS = 10_000
+const SELECTION_KEYS = ["domain", "productLine", "product", "version"] as const
+
+// 升级前的结构:每个服务器只存一份"最后一次的选择",不区分目录
+export const isLegacyProjectSelection = (value: unknown): value is ProjectSelection =>
+  !!value && typeof value === "object" && !Array.isArray(value) && SELECTION_KEYS.some((key) => key in value)
+
+// 读某个目录的选择;旧结构只作为归一化(见下方 effect)跑完前的兜底
+export const readProjectSelection = (raw: unknown, directory: string | undefined) => {
+  if (!directory) return undefined
+  if (isLegacyProjectSelection(raw)) return raw
+  return (raw as ProjectSelectionRecord | undefined)?.[pathKey(directory)]
+}
+
+// 旧结构 → 按目录归一化:那份选择归属给升级时正在使用的目录
+export const normalizeProjectSelections = (raw: unknown, directory: string | undefined): ProjectSelectionRecord =>
+  isLegacyProjectSelection(raw) ? (directory ? { [pathKey(directory)]: raw } : {}) : ((raw ?? {}) as ProjectSelectionRecord)
 
 export function normalizeServerUrl(input: string) {
   const trimmed = input.trim()
@@ -139,7 +158,8 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
         list: [] as StoredServer[],
         projects: {} as Record<string, StoredProject[]>,
         lastProject: {} as Record<string, string>,
-        lastProjectSelection: {} as Record<string, { domain?: Domain; productLine?: ProductLine; product?: Product; version?: Version }>,
+        // 服务器 → 目录 → 选择(旧数据可能是"服务器 → 选择",读取时归一化)
+        lastProjectSelection: {} as Record<string, ProjectSelectionRecord>,
       }),
     )
 
@@ -231,10 +251,18 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
     const origin = createMemo(() => projectsKey(state.active))
     const projectsList = createMemo(() => store.projects[origin()] ?? [])
     const lastProject = createMemo(() => store.lastProject[origin()])
-    const lastProjectSelection = createMemo(() => store.lastProjectSelection[origin()])
+    const lastProjectSelection = createMemo(() => readProjectSelection(store.lastProjectSelection[origin()], lastProject()))
     const current: Accessor<ServerConnection.Any | undefined> = createMemo(
       () => allServers().find((s) => ServerConnection.key(s) === state.active) ?? allServers()[0],
     )
+
+    // 水合后把旧结构归一化一次并落盘:此后每个目录各记各的产品/版本
+    createEffect(() => {
+      if (!ready()) return
+      const raw = store.lastProjectSelection[origin()]
+      if (!isLegacyProjectSelection(raw)) return
+      setStore("lastProjectSelection", origin(), normalizeProjectSelections(raw, lastProject()))
+    })
     const isLocal = createMemo(() => {
       const c = current()
       return (c?.type === "sidecar" && c.variant === "base") || (c?.type === "http" && isLocalHost(c.http.url))
@@ -315,8 +343,14 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
         },
         last: lastProject,
         lastSelection: lastProjectSelection,
-        saveSelection(data: { domain?: Domain; productLine?: ProductLine; product?: Product; version?: Version }) {
-          setStore("lastProjectSelection", origin(), data)
+        saveSelection(data: ProjectSelection) {
+          const directory = lastProject()
+          if (!directory) return
+          const raw = store.lastProjectSelection[origin()]
+          setStore("lastProjectSelection", origin(), {
+            ...normalizeProjectSelections(raw, directory),
+            [pathKey(directory)]: data,
+          })
         },
         touch(directory: string) {
           if (!isValidUserPath(directory)) return  // 不存储无效路径
