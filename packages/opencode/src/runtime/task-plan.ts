@@ -171,6 +171,8 @@ export type PlanStatus = {
   autoContinue?: "pending" | "submitted"
   /** Recovery generation; a new one opens every time work is requeued (B08). */
   recoveryEpoch: number
+  /** Set while the plan waits out a transient provider condition (AT19). */
+  waiting?: { reason: string; retryAt: number }
 }
 
 export type ClaimResult =
@@ -259,6 +261,8 @@ function planPayload(task: RuntimeTask) {
     paused?: boolean
     /** Explicit lifecycle phase; a pause whose stop is unconfirmed stays `pausing`. */
     phase?: PlanPhase
+    /** Transient provider wait (quota / network): the plan is not failed, just delayed. */
+    waiting?: { reason: string; retryAt: number }
     autoContinueState?: "pending" | "submitted"
     autoContinueEpoch?: number
     recoveryEpoch?: number
@@ -579,6 +583,7 @@ export const TaskPlan = {
       revision: tasks.reduce((newest, task) => Math.max(newest, task.updatedAt), plan.updatedAt),
       ...(payload.autoContinueState === undefined ? {} : { autoContinue: payload.autoContinueState }),
       recoveryEpoch: typeof payload.recoveryEpoch === "number" ? payload.recoveryEpoch : 0,
+      ...(payload.waiting === undefined ? {} : { waiting: payload.waiting }),
     }
   },
 
@@ -954,6 +959,29 @@ export const TaskPlan = {
     publishAfterCommit({ planId, type: "continue", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
     return { requeued, blocked, status: TaskPlan.status(planId) }
     })
+  },
+
+  /**
+   * Record that the plan is waiting for a transient provider condition (AT19):
+   * a quota or network failure must not fail the step or drop the goal. The
+   * plan keeps its checkpoint and is continued again after `retryAt`.
+   */
+  markWaiting(planId: string, reason: string, retryAt: number) {
+    return atomic(() => {
+    const plan = requirePlan(planId)
+    TaskRegistry.update(planId, { payload: { ...planPayload(plan), waiting: { reason, retryAt } } })
+    publishAfterCommit({ planId, type: "updated", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
+    return TaskPlan.status(planId)
+    })
+  },
+
+  /** Plans whose transient wait has run out and may be continued again. */
+  waitingPlans(now = Date.now()) {
+    return TaskRegistry.list()
+      .filter((task) => task.kind === PLAN_KIND)
+      .map((task) => ({ task, waiting: planPayload(task).waiting }))
+      .filter((entry) => entry.waiting !== undefined && entry.waiting.retryAt <= now)
+      .map((entry) => entry.task.id)
   },
 
   /**

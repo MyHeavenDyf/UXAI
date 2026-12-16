@@ -175,6 +175,28 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
     return bindings
   }
 
+/** How long a plan waits after a transient provider failure before continuing. */
+const TRANSIENT_RETRY_MS = 60_000
+
+/** Quota / network / timeout failures: the turn may succeed later unchanged. */
+function isTransientFailure(reason: Record<string, unknown>) {
+  const text = JSON.stringify(reason).toLowerCase()
+  return (
+    text.includes("rate limit") ||
+    text.includes("rate_limit") ||
+    text.includes("429") ||
+    text.includes("quota") ||
+    text.includes("timeout") ||
+    text.includes("timed out") ||
+    text.includes("econnreset") ||
+    text.includes("econnrefused") ||
+    text.includes("network") ||
+    text.includes("fetch failed") ||
+    text.includes("overloaded") ||
+    text.includes("503")
+  )
+}
+
 /**
  * The exit code the executor really reported (M2).
  *
@@ -570,6 +592,15 @@ function readExitCode(
       if (!mapping) return
       const reason = asRecord((event as { reason?: unknown }).reason)
       const kind = typeof reason.kind === "string" ? reason.kind : ""
+      // AT19: a quota or network failure is a wait, not a failure. The plan
+      // keeps its goal and checkpoint and is continued again after a backoff;
+      // nothing is failed and no limit is worked around.
+      if (kind === "error" && isTransientFailure(reason)) {
+        const detail = JSON.stringify(reason).slice(0, 200)
+        for (const claim of TaskPlan.claimsForSession(mapping.octoSessionID)) {
+          TaskPlan.markWaiting(claim.planId, detail, Date.now() + TRANSIENT_RETRY_MS)
+        }
+      }
       if (
         (kind === "error" || kind === "aborted" || kind === "interrupted") &&
         lastAssistantHadError.get(event.sessionId) !== true

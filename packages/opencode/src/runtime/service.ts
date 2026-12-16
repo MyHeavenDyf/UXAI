@@ -140,6 +140,13 @@ function scheduleLeaseSweep() {
       // Continue the recovered plans from the runtime that owns them (B08).
       for (const entry of recovered.resumed) void continueRecoveredPlan(entry.planId)
     }
+    // Dispatches whose backoff ran out (a submit that failed, a host that
+    // restarted mid-flight) are retried here instead of waiting for a restart.
+    for (const record of Dispatch.due()) void continueRecoveredPlan(record.planId)
+    // Plans waiting out a transient provider condition (quota / network) are
+    // continued once the wait expires; nothing is failed and no limit is
+    // worked around (AT19).
+    for (const planId of TaskPlan.waitingPlans()) void continueRecoveredPlan(planId)
   }, LEASE_SWEEP_MS)
   leaseTimer.unref?.()
 }
