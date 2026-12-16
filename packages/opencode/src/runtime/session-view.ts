@@ -235,16 +235,24 @@ export async function listRuntimeSessionInfos(
     // the product mapping loop below still covers sessions without a process.
     const live = runtimesForDirectory(target)
     if (live.length === 0) {
-      const started = await getRuntime(target).catch((error: unknown) => {
-        listWarnOnce(String((error as { message?: string } | undefined)?.message ?? error))
-        return undefined
-      })
-      if (started) live.push(started)
+      // M6: listing must not start a runtime for a directory that has no
+      // session to list. The global list covers the process cwd plus every
+      // running workspace, so it used to boot a second DSH process (measured
+      // ~2.2s per list) for a directory with nothing in it. Sessions that exist
+      // without a process are still listed from their persisted mappings below.
+      const known = RuntimeSessionMap.list().some((mapping) => realPath(mapping.directory) === realPath(target))
+      if (known) {
+        const started = await getRuntime(target).catch((error: unknown) => {
+          listWarnOnce(String((error as { message?: string } | undefined)?.message ?? error))
+          return undefined
+        })
+        if (started) live.push(started)
+      }
     }
     for (const runtime of live) {
       const list = await runtime.control.listSessions()
       const items = (list.items as unknown[]).map((entry) => asRecord(entry) as DshListItem)
-      const pending: Array<{ mapping: RuntimeSessionMapping; item: DshListItem; stale: boolean }> = []
+      const pending: Array<{ mapping: RuntimeSessionMapping; item: DshListItem; stale: boolean; deferred?: boolean }> = []
 
       for (const item of items) {
         if (!item.sessionId) continue
@@ -255,7 +263,18 @@ export async function listRuntimeSessionInfos(
         if (realPath(mapping.directory) !== realPath(target)) continue
         const projection = getProjection(mapping.dshSessionID)
         const updatedAt = typeof item.updatedAt === "number" ? item.updatedAt : 0
-        pending.push({ mapping, item, stale: !projection || projection.updatedAt < updatedAt })
+        // M6: a projection refreshed moments ago is not re-read on the request
+        // path — every list used to re-read the event tail of every session.
+        // A session DSH reports as newer than a recently refreshed projection
+        // still refreshes, in the background.
+        const recentlyRefreshed =
+          projection !== undefined && Date.now() - projection.refreshedAt < LIST_REFRESH_WINDOW_MS
+        pending.push({
+          mapping,
+          item,
+          stale: !projection || (!recentlyRefreshed && projection.updatedAt < updatedAt),
+          deferred: recentlyRefreshed && projection.updatedAt < updatedAt,
+        })
       }
 
       // Refresh policy (review §2.4): projections that do not exist yet are built
@@ -276,7 +295,7 @@ export async function listRuntimeSessionInfos(
       const now = pending.filter(
         (entry) => entry.stale && (!background || getProjection(entry.mapping.dshSessionID) === undefined),
       )
-      const later = pending.filter((entry) => entry.stale && !now.includes(entry))
+      const later = pending.filter((entry) => (entry.stale && !now.includes(entry)) || entry.deferred === true)
       await pooled(now, 4, refresh)
       for (const entry of later) void refresh(entry).catch(() => {})
 
@@ -414,6 +433,13 @@ export async function getRuntimeSessionInfo(octoSessionID: string) {
 
 /** One DSH session's messages in the product's `MessageV2.WithParts` shape. */
 const HISTORY_PAGE = 5_000
+
+/**
+ * How long a session projection is considered fresh for the list path (M6).
+ * Without a window every sidebar refresh re-read the event tail of every
+ * session; with it, a burst of lists costs one pass.
+ */
+const LIST_REFRESH_WINDOW_MS = 5_000
 
 /**
  * One event-log page of a DSH session.

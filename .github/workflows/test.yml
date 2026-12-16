@@ -162,10 +162,10 @@ jobs:
 
   dsh-runtime:
     name: dsh runtime (${{ matrix.settings.name }})
-    # The DSH closure is not on npm; run this job only where the repository
-    # provides it. `OCTO_DSH_SOURCE` is the node_modules directory holding
-    # `@deepseek-ai/dsh`, `OCTO_DSH_NODE_BIN` is a Node >= 24.9 binary.
-    if: vars.OCTO_DSH_SOURCE != '' && vars.OCTO_DSH_NODE_BIN != ''
+    # The switched runtime must be exercised on every run: the suite skips all
+    # DSH-backed tests when OCTO_DSH_BIN is missing, so a job that only appears
+    # when the repository happens to provide a DSH closure reports green while
+    # the runtime is untested (M6).
     strategy:
       fail-fast: false
       matrix:
@@ -182,15 +182,38 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          # DSH needs a real Node (>= 24.9 for the pinned 0.2.2-rc.5).
+          node-version: "24"
+
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
+
+      - name: Install the pinned DeepSeek Harness
+        # The repository may provide its own closure through OCTO_DSH_SOURCE;
+        # otherwise the pinned npm version is installed so the gate never
+        # depends on an absent environment.
+        env:
+          OCTO_DSH_SOURCE: ${{ vars.OCTO_DSH_SOURCE }}
+        run: |
+          if [ -n "$OCTO_DSH_SOURCE" ]; then
+            echo "using repository-provided DSH at $OCTO_DSH_SOURCE"
+          else
+            mkdir -p "$RUNNER_TEMP/dsh" && cd "$RUNNER_TEMP/dsh"
+            npm init -y >/dev/null
+            npm i --no-audit --no-fund @deepseek-ai/dsh@0.2.2-rc.5
+            test -f node_modules/@deepseek-ai/dsh/lib/bin.js
+            echo "DSH_BIN=$RUNNER_TEMP/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js" >> "$GITHUB_ENV"
+          fi
 
       - name: Run DSH runtime tests
         working-directory: packages/opencode
         run: bunx --bun bun@1.3.13 test test/runtime --timeout 300000
         env:
           OPENCODE_RUNTIME: dsh
-          OCTO_DSH_BIN: ${{ vars.OCTO_DSH_SOURCE }}/@deepseek-ai/dsh/lib/bin.js
-          OCTO_NODE_BIN: ${{ vars.OCTO_DSH_NODE_BIN }}
+          OCTO_DSH_BIN: ${{ vars.OCTO_DSH_SOURCE != '' && format('{0}/@deepseek-ai/dsh/lib/bin.js', vars.OCTO_DSH_SOURCE) || env.DSH_BIN }}
+          OCTO_NODE_BIN: ${{ vars.OCTO_DSH_NODE_BIN != '' && vars.OCTO_DSH_NODE_BIN || 'node' }}
           OCTO_TOOL_BRIDGE_TEST: "1"
           OCTO_MODEL_MATRIX_TEST: "1"
