@@ -574,6 +574,31 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     expect(head!.id).not.toBe(created.id)
   }, 240_000)
 
+  test("a fork given an explicit title is renamed (D-115)", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const { createRuntimeSession, promptRuntimeSession, forkRuntimeSession, renameRuntimeSession, listRuntimeSessionInfos } =
+      await import("../../src/runtime/session-view")
+    await getRuntime()
+
+    const created = await createRuntimeSession({ directory: workspace, title: "fork title probe" })
+    await promptRuntimeSession(created.id, [{ type: "text", text: "first turn" }])
+
+    const forked = await forkRuntimeSession(created.id)
+    expect(forked).toBeDefined()
+    // A DSH fork takes no title: without an explicit one the fork inherits the
+    // parent's title rather than showing an empty row.
+    expect(forked!.title).toBe("fork title probe")
+
+    // The product route renames the fork when the caller supplies a title.
+    const titled = await renameRuntimeSession(forked!.id, "forked branch")
+    expect(titled?.title).toBe("forked branch")
+
+    const infos = await listRuntimeSessionInfos({ directory: workspace })
+    expect(infos.find((info) => info.id === forked!.id)?.title).toBe("forked branch")
+    // The parent keeps its own title.
+    expect(infos.find((info) => info.id === created.id)?.title).toBe("fork title probe")
+  }, 240_000)
+
   test("exports a DSH session into a portable bundle that imports cleanly", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
     const { createRuntimeSession, promptRuntimeSession } = await import("../../src/runtime/session-view")
@@ -690,6 +715,7 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     const { getRuntime } = await import("../../src/runtime/service")
     const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
     const { Schedule } = await import("../../src/schedule/schedule")
+    const { Provider } = await import("../../src/provider/provider")
     const { ScheduleRunTable, ScheduleTaskTable } = await import("../../src/schedule/schedule.sql")
     const { tick } = await import("../../src/schedule/worker")
     const { Bus } = await import("../../src/bus")
@@ -736,7 +762,10 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
             const prompts = yield* SessionPrompt.Service
             const bus = yield* Bus.Service
             const state = { directory: workspace, active: new Set<string>(), workerScope: yield* Scope.make() }
-            yield* tick({ bus, schedule, sessions, prompts }, state)
+            // dev's schedule worker resolves the default model through the
+            // provider service before creating a session (no empty sessions).
+            const provider = yield* Provider.Service
+            yield* tick({ bus, schedule, sessions, prompts, provider }, state)
             // Wait for the forked run to settle before closing its scope.
             for (let attempt = 0; attempt < 120; attempt += 1) {
               const row = Database.use((db) =>

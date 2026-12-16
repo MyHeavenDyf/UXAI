@@ -15,6 +15,8 @@ export const RuntimeSessionProjectionTable = sqliteTable(
     octo_session_id: text().notNull(),
     directory: text().notNull(),
     title: text(),
+    /** True once the product renamed the session: later DSH auto-titles are ignored. */
+    title_locked: integer({ mode: "boolean" }).notNull().default(false),
     agent: text(),
     created_at: integer().notNull(),
     updated_at: integer().notNull(),

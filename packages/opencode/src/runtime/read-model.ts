@@ -9,6 +9,8 @@ export type SessionProjection = {
   octoSessionID: string
   directory: string
   title?: string
+  /** True when the product renamed the session: later DSH auto-titles are ignored. */
+  titleLocked?: boolean
   agent?: string
   createdAt: number
   updatedAt: number
@@ -54,6 +56,8 @@ export type ProjectionBase = {
   toolCallCount: number
   title?: string
   updatedAt: number
+  /** True when the product renamed the session and the title must not change. */
+  titleLocked?: boolean
 }
 
 /**
@@ -68,6 +72,10 @@ export function projectEvents(events: readonly unknown[], base?: ProjectionBase)
   let toolCallCount = base?.toolCallCount ?? 0
   let title = base?.title
   let updatedAt = base?.updatedAt ?? 0
+  // A product rename wins over DSH's own title generation: a fork inherits the
+  // parent's history and DSH re-titles it afterwards, which used to overwrite
+  // the explicit rename (M6).
+  const titleLocked = base?.titleLocked === true
 
   for (const raw of events) {
     const event = raw as DshEvent
@@ -78,10 +86,19 @@ export function projectEvents(events: readonly unknown[], base?: ProjectionBase)
     const data = asRecord(event.data)
     if (event.type === "user/message" || event.type === "assistant/message") messageCount += 1
     if (event.type === "tool/call") toolCallCount += 1
-    if (event.type === "session/title" && typeof data.title === "string") title = data.title
+    if (event.type === "session/title" && typeof data.title === "string" && !titleLocked) title = data.title
   }
 
-  return { lastSeq, messageCount, toolCallCount, ...(title === undefined ? {} : { title }), updatedAt }
+  // The lock must survive the incremental chain: every page re-enters with the
+  // previous return value as its base.
+  return {
+    lastSeq,
+    messageCount,
+    toolCallCount,
+    ...(title === undefined ? {} : { title }),
+    updatedAt,
+    ...(titleLocked ? { titleLocked: true } : {}),
+  }
 }
 
 /** Build product-facing message views from a DSH event log (read model for history rendering). */
@@ -144,6 +161,7 @@ const toProjection = (row: typeof RuntimeSessionProjectionTable.$inferSelect): S
   octoSessionID: row.octo_session_id,
   directory: row.directory,
   ...(row.title === null ? {} : { title: row.title }),
+  ...(row.title_locked ? { titleLocked: true } : {}),
   ...(row.agent === null ? {} : { agent: row.agent }),
   createdAt: row.created_at,
   updatedAt: row.updated_at,
@@ -238,6 +256,7 @@ async function runRefresh(
     octo_session_id: input.octoSessionID,
     directory: input.directory,
     title: projected.title ?? null,
+    title_locked: previous?.titleLocked === true,
     agent: input.agent ?? null,
     created_at: input.createdAt ?? now,
     updated_at: projected.updatedAt || now,
@@ -257,7 +276,12 @@ async function runRefresh(
       .run(),
   )
 
-  return toProjection({ ...row, title: row.title, agent: row.agent } as typeof RuntimeSessionProjectionTable.$inferSelect)
+  return toProjection({
+    ...row,
+    title: row.title,
+    agent: row.agent,
+    title_locked: previous?.titleLocked === true,
+  } as typeof RuntimeSessionProjectionTable.$inferSelect)
 }
 
 export type TokenUsage = {
@@ -291,14 +315,45 @@ export async function readTokenUsage(control: ControlPlane, dshSessionID: string
 }
 
 /** Product-side rename: keep the projection title in sync with the session. */
-export function setProjectionTitle(dshSessionID: string, title: string) {
-  Database.use((db) =>
-    db
-      .update(RuntimeSessionProjectionTable)
-      .set({ title, updated_at: Date.now() })
-      .where(eq(RuntimeSessionProjectionTable.dsh_session_id, dshSessionID))
-      .run(),
-  )
+export function setProjectionTitle(
+  dshSessionID: string,
+  title: string,
+  identity?: { octoSessionID: string; directory: string; agent?: string; migrated?: boolean; createdAt?: number },
+) {
+  const now = Date.now()
+  Database.use((db) => {
+    const lock = { title, title_locked: true, updated_at: now, refreshed_at: now }
+    if (!identity) {
+      db.update(RuntimeSessionProjectionTable)
+        .set(lock)
+        .where(eq(RuntimeSessionProjectionTable.dsh_session_id, dshSessionID))
+        .run()
+      return
+    }
+    // A session renamed before its first refresh has no projection row yet, so
+    // an UPDATE alone locked nothing and DSH's own title generation won. The
+    // insert creates the row; the conflict clause only re-locks an existing one
+    // and leaves its counters alone.
+    db.insert(RuntimeSessionProjectionTable)
+      .values({
+        dsh_session_id: dshSessionID,
+        octo_session_id: identity.octoSessionID,
+        directory: identity.directory,
+        title,
+        title_locked: true,
+        agent: identity.agent ?? null,
+        created_at: identity.createdAt ?? now,
+        updated_at: now,
+        last_seq: 0,
+        message_count: 0,
+        tool_call_count: 0,
+        running: false,
+        migrated: identity.migrated ?? false,
+        refreshed_at: now,
+      })
+      .onConflictDoUpdate({ target: RuntimeSessionProjectionTable.dsh_session_id, set: lock })
+      .run()
+  })
 }
 
 /** Remove a projection when its session is deleted. */

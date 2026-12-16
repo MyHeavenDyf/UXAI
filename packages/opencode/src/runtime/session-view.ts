@@ -179,6 +179,17 @@ export async function createRuntimeSession(input: { directory?: string; title?: 
     migrated: false,
   })
   const mapping = RuntimeSessionMap.get(sessionID)!
+  // A title the caller supplied is explicit: lock it, or DSH's own title
+  // generation overwrites it after the first turn (same rule as a rename).
+  if (input.title !== undefined) {
+    setProjectionTitle(sessionID, input.title, {
+      octoSessionID: sessionID,
+      directory,
+      ...(input.agent === undefined ? {} : { agent: input.agent }),
+      migrated: false,
+      createdAt: mapping.createdAt,
+    })
+  }
   return buildSessionInfo(mapping, {
     projectID: await resolveProjectID(directory),
     title: input.title ?? mapping.title ?? "New session",
@@ -238,7 +249,7 @@ export async function listRuntimeSessionInfos(
       // M6: listing must not start a runtime for a directory that has no
       // session to list. The global list covers the process cwd plus every
       // running workspace, so it used to boot a second DSH process (measured
-      // ~2.2s per list) for a directory with nothing in it. Sessions that exist
+      // ~2s per list) for a directory with nothing in it. Sessions that exist
       // without a process are still listed from their persisted mappings below.
       const known = RuntimeSessionMap.list().some((mapping) => realPath(mapping.directory) === realPath(target))
       if (known) {
@@ -264,9 +275,10 @@ export async function listRuntimeSessionInfos(
         const projection = getProjection(mapping.dshSessionID)
         const updatedAt = typeof item.updatedAt === "number" ? item.updatedAt : 0
         // M6: a projection refreshed moments ago is not re-read on the request
-        // path — every list used to re-read the event tail of every session.
-        // A session DSH reports as newer than a recently refreshed projection
-        // still refreshes, in the background.
+        // path — every list used to re-read the event tail of every session,
+        // which measured ~2s for a handful of sessions. A session DSH reports
+        // as newer than a recently refreshed projection still refreshes, in the
+        // background.
         const recentlyRefreshed =
           projection !== undefined && Date.now() - projection.refreshedAt < LIST_REFRESH_WINDOW_MS
         pending.push({
@@ -831,6 +843,11 @@ export function runtimeAgentForDSH(dshSessionID: string) {
   return RuntimeSessionMap.get(dshSessionID)?.agent
 }
 
+/** The DSH session that delegated to this one, when it is a child (M6 model-status). */
+export function runtimeParentSessionForDSH(dshSessionID: string) {
+  return RuntimeSessionMap.get(dshSessionID)?.parentDSHSessionID
+}
+
 /** Whether this product session id belongs to the DSH runtime (phase 9). */
 export function isRuntimeSession(octoSessionID: string) {
   return RuntimeSessionMap.byOctoSession(octoSessionID) !== undefined
@@ -1054,8 +1071,15 @@ export async function renameRuntimeSession(octoSessionID: string, title: string)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
   await runtime.control.sessionRename(mapping.dshSessionID, title)
-  // The list prefers the projection title, so a rename must update it too.
-  setProjectionTitle(mapping.dshSessionID, title)
+  // The list prefers the projection title, so a rename must update it too —
+  // and lock it, or DSH's own title generation overwrites the explicit rename.
+  setProjectionTitle(mapping.dshSessionID, title, {
+    octoSessionID: mapping.octoSessionID,
+    directory: mapping.directory,
+    ...(mapping.agent === undefined ? {} : { agent: mapping.agent }),
+    migrated: mapping.migrated,
+    createdAt: mapping.createdAt,
+  })
   RuntimeSessionMap.upsert({
     dshSessionID: mapping.dshSessionID,
     octoSessionID: mapping.octoSessionID,
