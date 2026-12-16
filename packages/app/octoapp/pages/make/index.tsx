@@ -6698,18 +6698,6 @@ const sessionMessagesLoaded = createMemo(() => {
                     />
                   </Show>
                 </div>
-                  <Show when={scheduleTask()}>
-                    <button
-                      type="button"
-                      class="make-icon-btn"
-                      style={{ display: "flex", "align-items": "center", "justify-content": "center", width: "24px", height: "24px", cursor: "pointer", background: "none", border: "none", padding: "0", "border-radius": "4px", flex: "none" }}
-                      title="定时任务"
-                      aria-label="查看定时任务"
-                      onClick={openScheduleTaskDialog}
-                    >
-                      <IconScheduleAlarm size={16} />
-                    </button>
-                  </Show>
                 <button
                   type="button"
                   class="make-icon-btn flex items-center justify-center size-4"
@@ -6722,6 +6710,18 @@ const sessionMessagesLoaded = createMemo(() => {
                 >
                   <Icon name="ellipsis" class="size-4" />
                 </button>
+                <Show when={scheduleTask()}>
+                  <button
+                    type="button"
+                    class="make-icon-btn"
+                    style={{ display: "flex", "align-items": "center", "justify-content": "center", width: "24px", height: "24px", cursor: "pointer", background: "none", border: "none", padding: "0", "border-radius": "4px", flex: "none" }}
+                    title="定时任务"
+                    aria-label="查看定时任务"
+                    onClick={openScheduleTaskDialog}
+                  >
+                    <IconScheduleAlarm size={16} />
+                  </button>
+                </Show>
                 <SessionContextMenu
                   show={titleState.menuOpen && !!menuSession()}
                   x={menuPos().x}

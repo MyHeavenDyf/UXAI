@@ -1,4 +1,5 @@
 import { type Component, createMemo, createSignal, For, Show } from "solid-js"
+import { splitTrailingFileAttachments } from "@opencode-ai/core/util/file-attachments"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { Dialog } from "@opencode-ai/ui/dialog"
 import { DropdownMenu } from "@opencode-ai/ui/dropdown-menu"
@@ -26,7 +27,6 @@ const KINDS = [
 ] as const
 
 const DAY_LABELS = ["一", "二", "三", "四", "五", "六", "日"]
-const ATTACHMENT_LINE = /^@("(?:[^"\\]|\\["\\bfnrt/]|\\u[\da-fA-F]{4})*")$/
 const attachmentName = (path: string) => path.split(/[\\/]/).at(-1) || path
 const RESULT_DESTINATIONS = [
   { value: "session", label: "任务执行会话" },
@@ -81,12 +81,9 @@ export const ScheduleCreateDialog: Component<{
     (schedule?.kind ?? (props.preset ? "daily" : "weekly")) as (typeof KINDS)[number]["value"],
   )
   const [name, setName] = createSignal(props.task?.name ?? props.preset?.name ?? "")
-  const promptLines = (props.task?.prompt ?? props.preset?.prompt ?? "").split("\n")
-  const attachmentStart = promptLines.findLastIndex((line) => !ATTACHMENT_LINE.test(line)) + 1
-  const [prompt, setPrompt] = createSignal(promptLines.slice(0, attachmentStart).join("\n").trimEnd())
-  const [attachments, setAttachments] = createSignal(
-    promptLines.slice(attachmentStart).map((line) => JSON.parse(line.slice(1)) as string),
-  )
+  const initialPrompt = splitTrailingFileAttachments(props.task?.prompt ?? props.preset?.prompt ?? "")
+  const [prompt, setPrompt] = createSignal(initialPrompt.text)
+  const [attachments, setAttachments] = createSignal(initialPrompt.paths)
   const [destinations, setDestinations] = createSignal<ReadonlyArray<(typeof RESULT_DESTINATIONS)[number]["value"]>>([
     "session",
   ])
@@ -99,6 +96,13 @@ export const ScheduleCreateDialog: Component<{
     props.task?.model ? `${props.task.model.providerID}/${props.task.model.modelID}` : "",
   )
   const [time, setTime] = createSignal(timeSpec ?? (props.preset ? "09:30" : "09:00"))
+  const [timeInvalid, setTimeInvalid] = createSignal(false)
+  const usesTime = () => kind() === "daily" || kind() === "weekly" || kind() === "monthly"
+  const updateTime = (value: string) => {
+    setTime(value)
+    if (timeInvalid()) setError("")
+    setTimeInvalid(false)
+  }
   const [days, setDays] = createSignal<number[]>(daysSpec ?? [1, 2, 3, 4, 5])
   const [day, setDay] = createSignal(daySpec ?? 15)
   const [runAt, setRunAt] = createSignal(runAtSpec !== undefined ? toDatetimeLocal(runAtSpec) : "")
@@ -121,6 +125,12 @@ export const ScheduleCreateDialog: Component<{
 
   const submit = async () => {
     if (!prompt().trim() || submitting()) return
+    const executionTime = time().trim()
+    if (usesTime() && !/^(?:[01]?\d|2[0-3]):[0-5]\d$/.test(executionTime)) {
+      setTimeInvalid(true)
+      setError("请输入有效的执行时间，例如 09:23（24 小时制）")
+      return
+    }
     setSubmitting(true)
     setError("")
     const [providerID, modelID] = model() ? model().split("/") : [undefined, undefined]
@@ -129,7 +139,7 @@ export const ScheduleCreateDialog: Component<{
       name: name().trim() || undefined,
       prompt: [prompt().trim(), ...attachments().map((file) => `@${JSON.stringify(file)}`)].join("\n"),
       schedule_kind: kind(),
-      ...(kind() === "daily" || kind() === "weekly" || kind() === "monthly" ? { time: time() } : {}),
+      ...(usesTime() ? { time: executionTime.padStart(5, "0") } : {}),
       ...(kind() === "weekly" ? { days: days() } : {}),
       ...(kind() === "monthly" ? { day: day() } : {}),
       ...(kind() === "once" && runAt() ? { run_at: new Date(runAt()).toISOString() } : {}),
@@ -202,12 +212,13 @@ export const ScheduleCreateDialog: Component<{
               value={kind()}
               onChange={setKind}
             />
-            <Show when={["daily", "weekly", "monthly"].includes(kind())}>
+            <Show when={usesTime()}>
               <ScheduleSelect
                 label="执行时间"
                 options={TIME_OPTIONS}
                 value={time()}
-                onChange={setTime}
+                onChange={updateTime}
+                editable={{ onInput: updateTime, invalid: timeInvalid() }}
                 icon={
                   <svg
                     aria-hidden="true"
