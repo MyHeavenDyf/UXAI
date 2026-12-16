@@ -8,7 +8,7 @@ export function make(overrides: Partial<Config.Interface> = {}) {
     getGlobal: () => Effect.succeed({}),
     getConsoleState: () => Effect.succeed(emptyConsoleState),
     update: () => Effect.void,
-    updateGlobal: (config) => Effect.succeed({ info: config, changed: false }),
+    updateGlobal: (config) => Effect.succeed({ info: config, changed: false, changedKeys: [] }),
     replaceGlobalProvider: (providerID, provider) =>
       Effect.succeed({ info: { provider: { [providerID]: provider } }, changed: false }),
     invalidate: () => Effect.void,
