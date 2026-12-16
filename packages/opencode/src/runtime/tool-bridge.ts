@@ -12,7 +12,7 @@ import { MessageID, SessionID } from "@/session/schema"
 import { ToolRegistry } from "@/tool/registry"
 import * as Tool from "@/tool/tool"
 import { toJsonSchema } from "@/util/effect-zod"
-import { RuntimeSessionMap } from "./session-map"
+import { RuntimeSessionMap, type RuntimeSessionMapping } from "./session-map"
 
 export type ToolBridgeOptions = {
   directory: string
@@ -28,6 +28,11 @@ export type ToolBridgeOptions = {
   port?: number
   /** Additional tool ids exposed on top of the agent's visible set. */
   allow?: string[]
+  /**
+   * Fills in the mapping of a DSH session the product has not listed yet
+   * (delegated child sessions). Returning undefined keeps the call refused.
+   */
+  resolveSession?: (dshSessionID: string) => Promise<RuntimeSessionMapping | undefined>
 }
 
 /**
@@ -152,8 +157,11 @@ export async function startToolBridge(options: ToolBridgeOptions) {
         const name = String(body.name ?? "")
         const args = (body.args ?? {}) as unknown
         const sessionId = String(body.sessionId ?? "")
-        // Unknown sessions get no tools at all (fail closed).
-        const mapping = RuntimeSessionMap.get(sessionId)
+        // Unknown sessions get no tools at all (fail closed). A delegated child
+        // session the product has not listed yet is resolved from DSH's own
+        // registry first — the identity never comes from the caller (M2).
+        const mapping =
+          RuntimeSessionMap.get(sessionId) ?? (await options.resolveSession?.(sessionId).catch(() => undefined))
         if (!mapping) throw new Error(`tool "${name}" refused: unknown runtime session`)
 
         const result = await WithInstance.provide({

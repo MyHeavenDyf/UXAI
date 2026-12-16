@@ -9,9 +9,42 @@ import { RuntimeSessionMap } from "./session-map"
  * Run a check-then-write mutation atomically across processes sharing this
  * database (ninth review P1-08/P1-09). Nested calls reuse the transaction.
  */
+/**
+ * Events queued inside a transaction and published only after it commits (M2).
+ *
+ * Publishing from inside the transaction let a rolled-back mutation announce
+ * itself to the product SSE stream; clients then refetched a state that never
+ * changed. A failed transaction now drops its events.
+ */
+let queuedEvents: Array<Parameters<typeof AgentTaskEvents.publish>[0]> = []
+let transactionDepth = 0
+
+function publishAfterCommit(input: Parameters<typeof AgentTaskEvents.publish>[0]) {
+  if (transactionDepth === 0) {
+    AgentTaskEvents.publish(input)
+    return
+  }
+  queuedEvents.push(input)
+}
+
 function atomic<T>(run: () => T): T {
   // Drizzle's `NotPromise` conditional type cannot infer a generic sync return.
-  return Database.transaction((() => run()) as never, { behavior: "immediate" }) as T
+  const outer = queuedEvents
+  queuedEvents = []
+  transactionDepth += 1
+  try {
+    // Drizzle's `NotPromise` conditional type cannot infer a generic sync return.
+    const result = Database.transaction((() => run()) as never, { behavior: "immediate" }) as T
+    transactionDepth -= 1
+    const committed = queuedEvents
+    queuedEvents = outer
+    for (const event of committed) AgentTaskEvents.publish(event)
+    return result
+  } catch (error) {
+    transactionDepth -= 1
+    queuedEvents = outer
+    throw error
+  }
 }
 
 export type PlanStepSpec = {
@@ -370,7 +403,7 @@ export const TaskPlan = {
         payload: { planId: plan.id, spec, order, attempts: 0, checkpoints: [] },
       })
     }
-    AgentTaskEvents.publish({ planId: plan.id, type: "created", ...(input.sessionID === undefined ? {} : { sessionID: input.sessionID }) })
+    publishAfterCommit({ planId: plan.id, type: "created", ...(input.sessionID === undefined ? {} : { sessionID: input.sessionID }) })
     return TaskPlan.status(plan.id)
     })
   },
@@ -535,7 +568,7 @@ export const TaskPlan = {
     if (options.workerSessionID !== undefined && options.workerSessionID !== task.sessionID) {
       addClaim(options.workerSessionID, claim)
     }
-    AgentTaskEvents.publish({ planId, type: "updated", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
+    publishAfterCommit({ planId, type: "updated", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
     return { ok: true, step: loadSteps(planId).get(stepId)!, fence }
     })
   },
@@ -636,7 +669,7 @@ export const TaskPlan = {
       payload: { ...payload, ...(verification ? { verification } : {}) },
     })
     dropClaim(planId, stepId, payload.fence)
-    AgentTaskEvents.publish({ planId, type: "updated", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
+    publishAfterCommit({ planId, type: "updated", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
     return TaskPlan.status(planId)
     })
   },
@@ -691,7 +724,7 @@ export const TaskPlan = {
       },
     })
     dropClaim(planId, stepId, payload.fence)
-    AgentTaskEvents.publish({ planId, type: "updated", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
+    publishAfterCommit({ planId, type: "updated", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
     return TaskPlan.status(planId)
     })
   },
@@ -729,7 +762,7 @@ export const TaskPlan = {
     const payload = planPayload(plan)
     const milestones = [...(payload.milestones ?? []), { name, ...(data ? { data } : {}), at: Date.now() }]
     TaskRegistry.update(planId, { payload: { ...payload, milestones } })
-    AgentTaskEvents.publish({ planId, type: "updated", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
+    publishAfterCommit({ planId, type: "updated", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
     return milestones
     })
   },
@@ -744,7 +777,7 @@ export const TaskPlan = {
     return atomic(() => {
     const plan = requirePlan(planId)
     TaskRegistry.update(planId, { payload: { ...planPayload(plan), paused: true } })
-    AgentTaskEvents.publish({ planId, type: "updated", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
+    publishAfterCommit({ planId, type: "updated", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
     return TaskPlan.status(planId)
     })
   },
@@ -761,7 +794,7 @@ export const TaskPlan = {
     dropPlanClaims(planId)
     const { requeued, blocked } = requeueRunning(planId)
     if (requeued.length > 0 || blocked.length > 0) {
-      AgentTaskEvents.publish({ planId, type: "updated", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
+      publishAfterCommit({ planId, type: "updated", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
     }
     return { requeued, blocked, status: TaskPlan.status(planId) }
     })
@@ -775,7 +808,7 @@ export const TaskPlan = {
     }
     dropPlanClaims(planId)
     const { requeued, blocked } = requeueRunning(planId)
-    AgentTaskEvents.publish({ planId, type: "continue", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
+    publishAfterCommit({ planId, type: "continue", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
     return { requeued, blocked, status: TaskPlan.status(planId) }
     })
   },
@@ -801,7 +834,7 @@ export const TaskPlan = {
         forceGrant: { issuedAt: Date.now(), expiresAt: Date.now() + (options.ttlMs ?? FORCE_GRANT_TTL_MS) },
       },
     })
-    AgentTaskEvents.publish({ planId, type: "force", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
+    publishAfterCommit({ planId, type: "force", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
     return TaskPlan.status(planId)
     })
   },
@@ -823,7 +856,7 @@ export const TaskPlan = {
     }
     const payload = stepPayload(task)
     TaskRegistry.update(task.id, { payload: { ...payload, verification: verdict } })
-    AgentTaskEvents.publish({ planId, type: "approved", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
+    publishAfterCommit({ planId, type: "approved", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
     return TaskPlan.status(planId)
     })
   },
@@ -838,7 +871,7 @@ export const TaskPlan = {
       }
     }
     TaskRegistry.update(planId, { status: "cancelled" })
-    AgentTaskEvents.publish({ planId, type: "cancelled", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
+    publishAfterCommit({ planId, type: "cancelled", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
     return TaskPlan.status(planId)
     })
   },

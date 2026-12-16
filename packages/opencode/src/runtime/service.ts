@@ -10,6 +10,7 @@ import { startMcpBridge, type McpBridge } from "./mcp-bridge"
 import { listRuntimeAgents, startAgentBridge, type AgentBridge } from "./agent-bridge"
 import { startTaskBridge, type TaskBridge } from "./task-bridge"
 import { PLAN_TOOL_IDS } from "./plan-tools"
+import { ensureSessionMapping } from "./session-resolve"
 import { extractForRuntimeSession } from "./memory"
 import { RuntimeSessionMap } from "./session-map"
 import { ensureProfile } from "./profile"
@@ -521,6 +522,8 @@ async function startRuntime(directory: string, route: { provider: string; model:
         token: toolBridgeToken,
         provider,
         model,
+        // Delegated child sessions are mapped on first use (M2).
+        resolveSession: (dshSessionID) => ensureSessionMapping(startedRuntime, dshSessionID, directory),
         // Durable plan tools are host tools: the model reaches them through the
         // tool bridge, which authenticates the session and applies the agent's
         // ruleset, instead of addressing the task bridge directly (D-114).
