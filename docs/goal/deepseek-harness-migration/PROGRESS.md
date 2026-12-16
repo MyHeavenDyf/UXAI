@@ -331,6 +331,23 @@
 - 实时与历史使用同一条投影边界（含 tool 事件的 durable 时间），同一段日志两边的 `created`/id 一致。
 - 会话是否物化由宿主记录；已物化会话的日志缺失会抛出可诊断错误，而不是返回空历史。
 
+### M6 主线最终集成、真实端到端验收及发布（进行中）
+
+集成分支：`exp/harness-integration`（本地，未推送、未合入 dev）；合并提交 `e1b9dbfeb`（双父 `442c8650c` + `e0b2600b4`），决策见 **D-115**。
+
+| # | 步骤 | 状态 | 证据 |
+|---|---|---|---|
+| M6-1 | 与 origin/dev 三方集成（23 冲突按能力合并） | **已完成** | 合并提交；`bun typecheck`（opencode + app）通过；`test/runtime` 300 pass / 0 fail |
+| M6-2 | SDK 重新生成 | **已完成** | `./packages/sdk/js/script/build.ts`；保留 `ScheduleUpdatePayload.model?: … | null` |
+| M6-3 | model-status 采集点迁移到 DSH 模型桥 | **已完成** | `runtime/model-bridge.ts` + `runtimeParentSessionForDSH` |
+| M6-4 | 桌面打包（macOS arm64） | **已完成** | 修复 `afterPack` 架构比较缺陷后打包成功；`verify-packaged-runtime` 通过 |
+| M6-5 | 随包 DSH 启动与退出验证 | **已完成** | Electron 42 冒烟：control plane 正常、`usesBundledNode=true`、`childExitsWhenParentCloses=true` |
+| M6-6 | 全量套件回归对比 | **已完成** | 集成树 128 失败（基线 125）；差异中 4 个 HttpApi/1 个 provider 为既有不稳定用例，bus/perf-log/memory 单跑通过（bus 用例已按 dev 的快照事件更新） |
+| M6-7 | 真实模型矩阵（DeepSeek/GLM 等） | **BLOCKED** | 需真实凭据 |
+| M6-8 | Windows 打包与运行 | **BLOCKED** | 无 Windows 环境 |
+| M6-9 | 性能包线与 dev A/B（p95、25k/50k 恢复、RSS） | **待做** | 需与 dev 同机对比 |
+| M6-10 | CI 门禁检查、灰度/回滚手册、最终合入建议 | **待做** | 合入需用户授权 |
+
 ### 本轮新增环境事实
 
 - **真实 DSH 运行时已在本机跑通**：`@deepseek-ai/dsh@0.2.2-rc.5` 安装于 `.tmp/dsh`，Node v24.22.3 取自本机 DSH 应用并复制到 `.tmp/node24`。
