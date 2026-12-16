@@ -1,6 +1,6 @@
 import { Provider } from "@/provider/provider"
 import * as Log from "@opencode-ai/core/util/log"
-import { Context, Effect, Layer, Record } from "effect"
+import { Cause, Context, Effect, Exit, Layer, Record } from "effect"
 import * as Stream from "effect/Stream"
 import { streamText, wrapLanguageModel, type ModelMessage, type Tool, tool, jsonSchema } from "ai"
 import { mergeDeep } from "remeda"
@@ -24,6 +24,9 @@ import { Auth } from "@/auth"
 import { Installation } from "@/installation"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { EffectBridge } from "@/effect/bridge"
+import { Identifier } from "@/id/id"
+import { ModelStatus } from "@/model-status/manager"
+import type { ModelStatusReason } from "@/model-status/reason"
 import * as Option from "effect/Option"
 import * as OtelTracer from "@effect/opentelemetry/Tracer"
 
@@ -59,6 +62,19 @@ export type StreamInput = {
    * 标题生成等后台任务靠它确保晚于主请求启动，不再靠固定延迟猜测。
    */
   onDispatched?: () => void
+  /**
+   * 模型状态追踪：逻辑请求标识与种类。
+   *
+   * 由 SessionProcessor 传入时，重试由 processor 收敛（retry 时复用同一
+   * requestID，结束由 processor 的 cleanup 兜底）；未传入时由 llm 自行收敛。
+   * 见 docs/goal/model-status-awareness/DECISIONS.md D-07 / D-08。
+   */
+  modelRequest?: { requestID: string; kind: ModelStatusReason.RequestKind }
+  /**
+   * 显式声明请求种类（覆盖推断）。压缩、studio 等辅助请求用它避免把模型标记为
+   * “用户正在使用”。见 DECISIONS D-07。
+   */
+  modelRequestKind?: ModelStatusReason.RequestKind
 }
 
 export type StreamRequest = StreamInput & {
@@ -456,7 +472,50 @@ const live: Layer.Layer<
               (ctrl) => Effect.sync(() => ctrl.abort()),
             )
 
-            const result = yield* run({ ...input, abort: ctrl.signal })
+            // 模型状态追踪（DECISIONS D-07 / D-08）。所有采集调用都是同步内存操作，
+            // 失败不得影响主请求：ModelStatus 内部对异常做了兜底。
+            const instanceCtx = yield* InstanceState.context
+            const owned = input.modelRequest === undefined
+            const requestID = input.modelRequest?.requestID ?? Identifier.ascending("request")
+            const startedAt = Date.now()
+            let open = true
+            let failureRecorded = false
+            let firstToken = false
+
+            const close = (outcome: "success" | "failed" | "cancelled") => {
+              if (!open) return
+              open = false
+              ModelStatus.track.end(requestID, outcome, instanceCtx)
+            }
+            const fail = (error: unknown) => {
+              if (failureRecorded) return
+              failureRecorded = true
+              ModelStatus.track.attemptFailed(requestID, error, instanceCtx)
+              if (owned) close("failed")
+            }
+
+            ModelStatus.track.begin(
+              {
+                requestID,
+                sessionID: input.sessionID,
+                providerID: input.model.providerID,
+                modelID: input.model.id,
+                kind: input.modelRequest?.kind ?? inferRequestKind(input),
+              },
+              instanceCtx,
+            )
+            // Processor 管理的逻辑请求不能在这里结束：失败后还要进入 retry/queued，
+            // 终态由 SessionProcessor.cleanup 统一收敛。只有 llm 自行管理的请求才由
+            // stream scope 的 finalizer 兜底为 cancelled。
+            yield* Effect.addFinalizer(() =>
+              Effect.sync(() => {
+                if (owned) close("cancelled")
+              }),
+            )
+
+            const result = yield* Effect.onError(run({ ...input, abort: ctrl.signal }), (cause) =>
+              Effect.sync(() => fail(Cause.squash(cause))),
+            )
 
             // 主请求已进入 Provider 请求阶段：通知调用方（标题任务据此延后启动）。
             try {
@@ -464,8 +523,35 @@ const live: Layer.Layer<
             } catch {
               // 回调异常不得影响主请求。
             }
+            ModelStatus.track.sent(requestID, instanceCtx)
 
-            return Stream.fromAsyncIterable(result.fullStream, (e) => (e instanceof Error ? e : new Error(String(e))))
+            return Stream.fromAsyncIterable(result.fullStream, (e) => (e instanceof Error ? e : new Error(String(e)))).pipe(
+              Stream.tap((event) =>
+                Effect.sync(() => {
+                  const type = (event as { type?: string }).type
+                  if (type === "error") {
+                    fail((event as { error?: unknown }).error)
+                    return
+                  }
+                  if (firstToken) return
+                  if (type !== "text-delta" && type !== "reasoning-delta" && type !== "tool-input-start" && type !== "tool-call")
+                    return
+                  firstToken = true
+                  ModelStatus.track.firstToken(requestID, Date.now() - startedAt, instanceCtx)
+                }),
+              ),
+              Stream.onExit((exit) =>
+                Effect.sync(() => {
+                  if (Exit.isSuccess(exit)) {
+                    if (!failureRecorded) close("success")
+                    return
+                  }
+                  // 中断（取消 / 提前结束）由 scope finalizer 收敛为 cancelled。
+                  if (Cause.hasInterruptsOnly(exit.cause)) return
+                  fail(Cause.squash(exit.cause))
+                }),
+              ),
+            )
           }),
         ),
       )
@@ -484,6 +570,13 @@ export const defaultLayer = Layer.suspend(() =>
     Layer.provide(Plugin.defaultLayer),
   ),
 )
+
+function inferRequestKind(input: StreamInput): ModelStatusReason.RequestKind {
+  if (input.modelRequestKind) return input.modelRequestKind
+  if (input.small) return "auxiliary"
+  if (input.parentSessionID) return "subagent"
+  return "primary"
+}
 
 function resolveTools(input: Pick<StreamInput, "tools" | "agent" | "permission" | "user">) {
   const disabled = Permission.disabled(

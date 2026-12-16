@@ -1,0 +1,175 @@
+import { describe, expect, test } from "bun:test"
+import { ModelStatusEngine, type HealthState } from "../../src/model-status/engine"
+
+const NOW = 1_700_000_000_000
+const TTL = 150_000
+
+function health(overrides: Partial<HealthState> = {}): HealthState {
+  return {
+    providerInstanceId: "ascend",
+    status: "healthy",
+    checkedAt: NOW,
+    consecutiveFailures: 0,
+    source: "provider_api",
+    generation: 1,
+    ...overrides,
+  }
+}
+
+function compute(input: Partial<Parameters<typeof ModelStatusEngine.compute>[0]> = {}) {
+  return ModelStatusEngine.compute({
+    modelKey: "ascend::glm",
+    providerID: "ascend",
+    providerInstanceId: "ascend",
+    modelID: "glm",
+    local: { active: 0, queued: 0 },
+    now: NOW,
+    ttlMs: TTL,
+    ...input,
+  })
+}
+
+describe("ModelStatusEngine", () => {
+  test("healthy and idle is available", () => {
+    const status = compute({ health: health() })
+    expect(status.availability).toBe("available")
+    expect(status.reasonCode).toBe("IDLE")
+    expect(status.source).toBe("provider_api")
+    expect(status.healthConfidence).toBe("high")
+  })
+
+  test("healthy with an active request is busy", () => {
+    const status = compute({ health: health(), local: { active: 2, queued: 0 } })
+    expect(status.availability).toBe("busy")
+    expect(status.reasonCode).toBe("LOCAL_REQUEST_ACTIVE")
+    expect(status.activeRequests).toBe(2)
+    expect(status.source).toBe("mixed")
+  })
+
+  test("queued only requests report LOCAL_REQUEST_QUEUED", () => {
+    const status = compute({ health: health(), local: { active: 0, queued: 1 } })
+    expect(status.availability).toBe("busy")
+    expect(status.reasonCode).toBe("LOCAL_REQUEST_QUEUED")
+  })
+
+  test("degraded provider is busy with the provider reason", () => {
+    const status = compute({
+      health: health({ status: "degraded", errorCode: "PROVIDER_RATE_LIMITED", retryAfter: NOW + 10_000 }),
+    })
+    expect(status.availability).toBe("busy")
+    expect(status.reasonCode).toBe("PROVIDER_RATE_LIMITED")
+    expect(status.retryAfter).toBe(NOW + 10_000)
+  })
+
+  test("unavailable provider wins over local activity", () => {
+    const status = compute({
+      health: health({ status: "unavailable", errorCode: "PROVIDER_UNAVAILABLE" }),
+      local: { active: 3, queued: 0 },
+    })
+    expect(status.availability).toBe("unavailable")
+    expect(status.reasonCode).toBe("PROVIDER_UNAVAILABLE")
+  })
+
+  test("unknown health with local activity is busy but low confidence", () => {
+    const status = compute({ local: { active: 1, queued: 0 } })
+    expect(status.availability).toBe("busy")
+    expect(status.reasonCode).toBe("LOCAL_REQUEST_ACTIVE")
+    expect(status.healthConfidence).toBe("low")
+    expect(status.source).toBe("runtime")
+  })
+
+  test("unknown health and idle is unknown", () => {
+    expect(compute({}).availability).toBe("unknown")
+    expect(compute({}).reasonCode).toBe("STATUS_UNKNOWN")
+    expect(compute({ checking: true }).reasonCode).toBe("CHECKING")
+  })
+
+  test("stale health data degrades to unknown", () => {
+    const status = compute({ health: health({ checkedAt: NOW - TTL - 1 }) })
+    expect(status.availability).toBe("unknown")
+    expect(status.reasonCode).toBe("STATUS_STALE")
+    expect(status.healthConfidence).toBe("low")
+  })
+
+  test("retry-after window keeps the state instead of going stale", () => {
+    const status = compute({
+      health: health({
+        status: "degraded",
+        errorCode: "PROVIDER_RATE_LIMITED",
+        checkedAt: NOW - TTL - 1,
+        retryAfter: NOW + 5_000,
+      }),
+    })
+    expect(status.availability).toBe("busy")
+    expect(status.reasonCode).toBe("PROVIDER_RATE_LIMITED")
+  })
+
+  test("expired retry-after window falls back to stale", () => {
+    const status = compute({
+      health: health({ status: "degraded", errorCode: "PROVIDER_RATE_LIMITED", checkedAt: NOW - TTL - 1, retryAfter: NOW - 1 }),
+    })
+    expect(status.availability).toBe("unknown")
+    expect(status.reasonCode).toBe("STATUS_STALE")
+  })
+
+  test("model level definitive flag is unavailable regardless of health", () => {
+    const status = compute({
+      health: health(),
+      local: { active: 1, queued: 0 },
+      definitive: { reasonCode: "MODEL_NOT_FOUND", at: NOW - 999_999 },
+    })
+    expect(status.availability).toBe("unavailable")
+    expect(status.reasonCode).toBe("MODEL_NOT_FOUND")
+  })
+
+  test("account level definitive error is unavailable", () => {
+    const status = compute({ health: health({ status: "unavailable", errorCode: "AUTH_FAILED" }) })
+    expect(status.availability).toBe("unavailable")
+    expect(status.reasonCode).toBe("AUTH_FAILED")
+  })
+
+  test("network errors stay unknown and never mark the provider unavailable", () => {
+    const status = compute({ health: health({ status: "unknown", errorCode: "NETWORK_ERROR" }) })
+    expect(status.availability).toBe("unknown")
+    expect(status.reasonCode).toBe("NETWORK_ERROR")
+  })
+
+  test("inference sourced health reports medium confidence", () => {
+    const status = compute({ health: health({ source: "inference" }) })
+    expect(status.healthConfidence).toBe("medium")
+    expect(status.source).toBe("inference")
+  })
+
+  test("negative counters are clamped", () => {
+    const status = compute({ health: health(), local: { active: -3, queued: -1 } })
+    expect(status.activeRequests).toBe(0)
+    expect(status.queuedRequests).toBe(0)
+  })
+
+  test("signature only changes on meaningful fields", () => {
+    const a = compute({ health: health() })
+    const b = compute({ health: health({ latencyMs: 42 }) })
+    expect(ModelStatusEngine.signature(a)).toBe(ModelStatusEngine.signature(b))
+    const c = compute({ health: health(), local: { active: 1, queued: 0 } })
+    expect(ModelStatusEngine.signature(a)).not.toBe(ModelStatusEngine.signature(c))
+  })
+
+  test("freshness uses the monotonic clock when available", () => {
+    const base = health({ checkedAtMono: 1_000 })
+    expect(compute({ health: base, nowMono: 1_000 + TTL - 1 }).availability).toBe("available")
+    const stale = compute({ health: base, nowMono: 1_000 + TTL + 1 })
+    expect(stale.availability).toBe("unknown")
+    expect(stale.reasonCode).toBe("STATUS_STALE")
+    // 墙钟被回拨也不能让过期数据继续显示绿色。
+    const rolled = compute({ health: base, now: NOW + TTL * 10, nowMono: 1_000 + TTL + 1 })
+    expect(rolled.availability).toBe("unknown")
+  })
+
+  test("reason never echoes the provider error body", () => {
+    const status = compute({
+      health: health({ status: "degraded", errorCode: "PROVIDER_RATE_LIMITED", errorMessage: "leaked prompt text" }),
+    })
+    expect(status.reason).not.toContain("leaked prompt text")
+    expect(status.reason).toBe("Provider returned a temporary rate limit")
+  })
+})

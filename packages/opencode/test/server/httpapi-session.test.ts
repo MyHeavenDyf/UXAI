@@ -304,6 +304,29 @@ describe("session HttpApi", () => {
     ),
   )
 
+  it.live("honors artifact.recursive_limit config for project recursive lists through both backends",
+    withTmp(
+      { git: true, config: { formatter: false, lsp: false, artifact: { recursive_limit: 2 } } },
+      (tmp) => Effect.gen(function* () {
+        yield* Effect.promise(() => Bun.write(path.join(tmp.path, "a.html"), "<html></html>"))
+        yield* Effect.promise(() => Bun.write(path.join(tmp.path, "b.html"), "<html></html>"))
+        yield* Effect.promise(() => Bun.write(path.join(tmp.path, "c.html"), "<html></html>"))
+
+        const headers = { "x-opencode-directory": tmp.path, "content-type": "application/json" }
+        for (const experimental of [true, false]) {
+          const listed = yield* requestWithBackend(experimental, "/artifact/list?scope=project&category=generated&recursive=true", { headers })
+          expect(listed.status).toBe(200)
+          const body = Schema.decodeUnknownSync(Schema.Struct({
+            files: Schema.Array(Schema.Struct({ relativePath: Schema.String })),
+            truncated: Schema.optional(Schema.Boolean),
+          }))(yield* json(listed))
+          expect(body.files.length).toBe(2)
+          expect(body.truncated).toBe(true)
+        }
+      }),
+    ),
+  )
+
   it.live("exports shared workspace files only when requested through both backends",
     withTmp({ git: true, config: { formatter: false, lsp: false } }, (tmp) => Effect.gen(function* () {
       const session = yield* createSession(tmp.path, { title: "Shared files" })

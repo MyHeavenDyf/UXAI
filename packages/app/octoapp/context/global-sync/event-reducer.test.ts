@@ -608,6 +608,51 @@ describe("applyDirectoryEvent", () => {
     expect(store.part[messageID]?.[0]).toMatchObject({ id: "prt_1", text: "hello world!" })
   })
 
+  test("honors thinking_cleared marker: intentional clear replaces longer local text", () => {
+    const sessionID = "ses_1"
+    const messageID = "msg_thinking_clear"
+   
+    const [store, setStore] = createStore(
+      baseState({
+        part: {
+          [messageID]: [{ ...textPart("prt_1", sessionID, messageID), text: "思考过程内容".repeat(50) } as Part],
+        },
+      }),
+    )
+
+    applyDirectoryEvent({
+      event: {
+        type: "message.part.updated",
+        properties: {
+          part: {
+            ...textPart("prt_1", sessionID, messageID),
+            text: "",
+            metadata: { thinking_cleared: true },
+          } as Part,
+        },
+      },
+      store,
+      setStore,
+      push() {},
+      directory: "/tmp",
+      loadLsp() {},
+    })
+    expect(store.part[messageID]?.[0]).toMatchObject({ id: "prt_1", text: "" })
+    // 后续回答 delta 正常追加
+    applyDirectoryEvent({
+      event: {
+        type: "message.part.delta",
+        properties: { messageID, partID: "prt_1", field: "text", delta: "回答" },
+      },
+      store,
+      setStore,
+      push() {},
+      directory: "/tmp",
+      loadLsp() {},
+    })
+    expect(store.part[messageID]?.[0]).toMatchObject({ id: "prt_1", text: "回答" })
+  })
+
   test("tracks permission and question request lifecycles", () => {
     const sessionID = "ses_1"
     const [store, setStore] = createStore(

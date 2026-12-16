@@ -48,8 +48,10 @@ import { Global } from "@opencode-ai/core/global"
 import path from "path"
 import { Plugin } from "@/plugin"
 import { Skill } from "../skill"
-import { Effect, Context, Layer, Schema } from "effect"
+import { Cause, Effect, Exit, Context, Layer, Schema } from "effect"
 import { InstanceState } from "@/effect/instance-state"
+import { Identifier } from "@/id/id"
+import { ModelStatus } from "@/model-status/manager"
 import * as Option from "effect/Option"
 import * as OtelTracer from "@effect/opentelemetry/Tracer"
 import { zod } from "@/util/effect-zod"
@@ -991,24 +993,45 @@ export const layer = Layer.effect(
           }),
         } satisfies Parameters<typeof generateObject>[0]
 
-        if (isOpenaiOauth) {
-          return yield* Effect.promise(async () => {
-            const result = streamObject({
-              ...params,
-              providerOptions: ProviderTransform.providerOptions(resolved, {
-                instructions: system.join("\n"),
-                store: false,
-              }),
-              onError: () => { },
+        const inner = isOpenaiOauth
+          ? Effect.promise(async () => {
+              const result = streamObject({
+                ...params,
+                providerOptions: ProviderTransform.providerOptions(resolved, {
+                  instructions: system.join("\n"),
+                  store: false,
+                }),
+                onError: () => { },
+              })
+              for await (const part of result.fullStream) {
+                if (part.type === "error") throw part.error
+              }
+              return result.object
             })
-            for await (const part of result.fullStream) {
-              if (part.type === "error") throw part.error
-            }
-            return result.object
-          })
-        }
+          : Effect.promise(() => generateObject(params).then((r) => r.object))
 
-        return yield* Effect.promise(() => generateObject(params).then((r) => r.object))
+        // 这条旁路不经过 LLM.Service,单独采集模型状态(辅助请求:不计入用户可见占用,
+        // 但成功/失败仍写入 provider 健康维度)。见 DECISIONS D-07。
+        const instanceCtx = yield* InstanceState.context
+        const requestID = Identifier.ascending("request")
+        ModelStatus.track.begin(
+          { requestID, providerID: resolved.providerID, modelID: resolved.id, kind: "auxiliary" },
+          instanceCtx,
+        )
+        return yield* Effect.onExit(inner, (exit) =>
+          Effect.sync(() => {
+            if (Exit.isSuccess(exit)) {
+              ModelStatus.track.end(requestID, "success", instanceCtx)
+              return
+            }
+            if (Cause.hasInterruptsOnly(exit.cause)) {
+              ModelStatus.track.end(requestID, "cancelled", instanceCtx)
+              return
+            }
+            ModelStatus.track.attemptFailed(requestID, Cause.squash(exit.cause), instanceCtx)
+            ModelStatus.track.end(requestID, "failed", instanceCtx)
+          }),
+        )
       }),
     })
   }),

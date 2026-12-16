@@ -81,6 +81,7 @@ export const ArtifactRoutes = lazy(() =>
           const configSvc = yield* Config.Service
           const config = yield* configSvc.get()
           const excludeDirs = new Set(config.artifact?.recursive_exclude ?? [])
+          const recursiveLimit = config.artifact?.recursive_limit ?? DEFAULT_MAX_RECURSIVE_FILES
           const projectScope = scope === "project"
           const stampedSessionId = projectScope ? "" : sessionId ?? ""
 
@@ -117,7 +118,7 @@ export const ArtifactRoutes = lazy(() =>
           if (recursive === "true") {
             if (projectScope) {
               const stats = yield* collectProjectArtifactFiles(fs, targetDir, normalized, stampedSessionId, files, {
-                limit: DEFAULT_MAX_RECURSIVE_FILES,
+                limit: recursiveLimit,
                 excludeDirs,
               })
               return { files, truncated: stats.truncated }
