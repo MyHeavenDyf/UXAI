@@ -1145,6 +1145,8 @@ export const dict = {
   "memory.dialog.editor.content": "Content",
   "memory.dialog.editor.titleRequired": "Enter a name for the memory",
   "memory.dialog.editor.contentRequired": "Enter the content of the memory",
+  "memory.dialog.editor.titleTooLong": "The title cannot be longer than 100 characters. Shorten it before saving.",
+  "memory.dialog.editor.contentTooLong": "The content cannot be longer than 200 characters. Shorten it before saving.",
   "memory.dialog.editor.titlePlaceholder": "Memory name",
   "memory.dialog.editor.contentPlaceholder": "Describe what Octo Agent should remember",
   "memory.dialog.editor.type": "Memory type",

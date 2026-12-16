@@ -1011,6 +1011,8 @@ export const dict = {
   "memory.dialog.editor.content": "内容",
   "memory.dialog.editor.titleRequired": "请输入记忆名称",
   "memory.dialog.editor.contentRequired": "请输入记忆内容",
+  "memory.dialog.editor.titleTooLong": "标题不能超过 100 字，请删减后再保存",
+  "memory.dialog.editor.contentTooLong": "内容不能超过 200 字，请删减后再保存",
   "memory.dialog.editor.titlePlaceholder": "记忆名称",
   "memory.dialog.editor.contentPlaceholder": "输入希望 Octo Agent 记住的内容",
   "memory.dialog.editor.type": "记忆类型",

@@ -63,16 +63,18 @@ const COLUMNS: Array<{ key: keyof typeof COLUMN_KEYS; width: string }> = [
   { key: "actions", width: "9.8%" },
 ]
 
-// 「新增记忆」表单的输入上限(字):标题 100、内容 200(与服务端校验一致)。
-// 只约束新增表单,编辑已有记忆不受限(存量 AI 记忆的内容可长达 2000 字)
-const CREATE_TITLE_MAX = 100
-const CREATE_CONTENT_MAX = 200
+// 记忆编辑表单的输入上限(字):标题 100(与服务端校验一致)、内容 200,新增与编辑都适用。
+// 存量 AI 记忆的内容可长达 2000 字:打开编辑时不截断,只禁止继续加长,超限时不允许保存
+const TITLE_MAX = 100
+const CONTENT_MAX = 200
 // 按上限截断;末尾若是被切断的代理对(半个 emoji)则丢弃,避免提交出孤立代理字符
 const clampLength = (value: string, max: number) => {
   if (value.length <= max) return value
   const cut = value.slice(0, max)
   return /[\ud800-\udbff]$/.test(cut) ? cut.slice(0, -1) : cut
 }
+// 输入框的实际上限:已有内容超限时以现有长度为界,避免原生 maxLength 在粘贴/输入法上把旧内容截断
+const inputLimit = (value: string | undefined, max: number) => Math.max(max, value?.length ?? 0)
 
 // 色值与尺寸取自设计稿(记忆对话框);按钮、下拉框沿用设置页签的组件样式
 const text = "#191919"
@@ -370,6 +372,17 @@ export const DialogMemory: Component = () => {
           editor.form.title.trim() ? "memory.dialog.editor.contentRequired" : "memory.dialog.editor.titleRequired",
         ),
       })
+      return
+    }
+    // 存量记忆可能超限(AI 提取的内容可长达 2000 字):打开时不截断,超限则不允许保存,提示先删减
+    const overLimit =
+      editor.form.title.length > TITLE_MAX
+        ? "memory.dialog.editor.titleTooLong"
+        : editor.form.content.length > CONTENT_MAX
+          ? "memory.dialog.editor.contentTooLong"
+          : undefined
+    if (overLimit) {
+      showToast({ variant: "error", title: t(overLimit) })
       return
     }
     if (await store.save(editor.form, editor.row)) {
@@ -926,9 +939,9 @@ export const DialogMemory: Component = () => {
               data-action="memory-editor-title"
               variant="ghost"
               value={form()?.title}
-              // 新增记忆标题限 100 字:浏览器原生截断 + onChange 兜底(输入法组字/粘贴可绕过 maxLength)
-              maxLength={ui.editor?.row ? undefined : CREATE_TITLE_MAX}
-              onChange={(value) => setForm("title", ui.editor?.row ? value : clampLength(value, CREATE_TITLE_MAX))}
+              // 标题限 100 字:浏览器原生截断 + onChange 兜底(输入法组字/粘贴可绕过 maxLength)
+              maxLength={inputLimit(form()?.title, TITLE_MAX)}
+              onChange={(value) => setForm("title", clampLength(value, inputLimit(form()?.title, TITLE_MAX)))}
               placeholder={t("memory.dialog.editor.titlePlaceholder")}
               style={{
                 width: "100%",
@@ -953,9 +966,9 @@ export const DialogMemory: Component = () => {
                 data-action="memory-editor-content"
                 multiline
                 value={form()?.content}
-                // 新增记忆内容限 200 字:浏览器原生截断 + onChange 兜底(输入法组字/粘贴可绕过 maxLength)
-                maxLength={ui.editor?.row ? undefined : CREATE_CONTENT_MAX}
-                onChange={(value) => setForm("content", ui.editor?.row ? value : clampLength(value, CREATE_CONTENT_MAX))}
+                // 内容限 200 字:浏览器原生截断 + onChange 兜底(输入法组字/粘贴可绕过 maxLength)
+                maxLength={inputLimit(form()?.content, CONTENT_MAX)}
+                onChange={(value) => setForm("content", clampLength(value, inputLimit(form()?.content, CONTENT_MAX)))}
                 placeholder={t("memory.dialog.editor.contentPlaceholder")}
                 style={{
                   height: "160px",
