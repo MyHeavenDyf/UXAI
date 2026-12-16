@@ -376,7 +376,9 @@ export async function startMcpBridge(options: McpBridgeOptions): Promise<McpBrid
       owned.delete(child)
       socket.end()
     })
-    child.stderr?.on("data", (chunk: Buffer) => log.info(`mcp stderr: ${chunk.toString().slice(0, 2000)}`, { name }))
+    // AT20: an MCP server's stderr can carry its own credentials or user data,
+    // so only its size is logged — never the content.
+    child.stderr?.on("data", (chunk: Buffer) => log.debug("mcp server wrote to stderr", { name, bytes: chunk.length }))
     child.stdin.on("error", () => {})
     child.stdout.on("error", () => {})
     if (handshake.rest.length > 0) child.stdin.write(handshake.rest)
