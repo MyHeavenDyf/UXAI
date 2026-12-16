@@ -422,6 +422,7 @@ export function SchedulePanel() {
 - **漏跑**:错过的触发只补跑最近一次(catch-up-once),不逐个补
 - **过期**:按 kind 自动过期(daily 90 天 / weekly 182 天 / monthly 365 天 / interval 30 天 / cron 90 天);`once` 跑完即转 `paused`
 - **超时**:单次执行默认 15 分钟,超时记 error
+- **附件**:前端把附件序列化成 `@"绝对路径"` 行拼在 prompt 末尾(创建弹窗维护);执行时 worker 把它们变换成与普通会话相同的 parts 结构——正文剥离附件行、非图片附件聚合为 `[附件]` synthetic 清单、txt/md 与图片保留 FilePart(见 `src/schedule/worker.ts` 的 `scheduleAttachmentParts`),执行会话里的气泡/文件卡片/缩略图与手动发送一致
 - **可靠性**:claim 用 IMMEDIATE 事务原子抢占,多进程共享同一数据库也不会双发;执行会话与 run 记录在任务删除后保留
 - **安全**:对话创建的任务冻结创建会话的权限快照,运行会话 deny `schedule` / `question` / `plan` 权限(headless 无交互、防止任务自我增殖)
 
