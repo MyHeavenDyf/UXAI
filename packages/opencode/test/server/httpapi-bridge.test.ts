@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import path from "node:path"
+import fs from "node:fs"
+import { GlobalBus } from "@/bus/global"
+import { Global } from "@opencode-ai/core/global"
 import { BoardDocument } from "@opencode-ai/core/studio-board"
 import { Database } from "../../src/storage/db"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
@@ -9,6 +12,8 @@ import { Instance } from "../../src/project/instance"
 import { ControlPaths } from "../../src/server/routes/instance/httpapi/groups/control"
 import { FilePaths } from "../../src/server/routes/instance/httpapi/groups/file"
 import { GlobalPaths } from "../../src/server/routes/instance/httpapi/groups/global"
+import { persist } from "../../src/memory/persist"
+import { MemoryStore } from "../../src/memory/store"
 import { PublicApi } from "../../src/server/routes/instance/httpapi/public"
 import { ExperimentalHttpApiServer } from "../../src/server/routes/instance/httpapi/server"
 import { Server } from "../../src/server/server"
@@ -507,6 +512,143 @@ describe("HttpApi server", () => {
       })
       expect(silent.status).toBe(200)
       expect(await silent.json()).toMatchObject({ status: "armed", sessionID: first.sessionID })
+    }
+  })
+
+  test("Memory create, update, move and list behave the same on both HTTP stacks", async () => {
+    await using tmp = await tmpdir({ git: true })
+    const effect = app()
+    const hono = Server.Legacy().app
+    const headers = { "x-opencode-directory": tmp.path, "content-type": "application/json" }
+    const url = "http://localhost/memory"
+    const read = async <T>(response: Response) => (await response.json()) as T
+    for (const client of [hono, effect]) {
+      expect(await read<boolean>(await client.request(`${url}?scope=project`, { method: "DELETE", headers }))).toBe(true)
+      expect(await read<boolean>(await client.request(`${url}?scope=personal`, { method: "DELETE", headers }))).toBe(true)
+
+      const created = await client.request(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ title: "批量操作用底部操作条", content: "至少选中一项才显示操作条", type: "project", source: "产品资产库" }),
+      })
+      expect(created.status).toBe(200)
+      const item = await read<{ topic: string }>(created)
+      expect(item).toMatchObject({ title: "批量操作用底部操作条", scope: "project", origin: "user", locked: true, source: "产品资产库" })
+
+      const invalid = await client.request(url, { method: "POST", headers, body: JSON.stringify({ title: "t", content: "c", type: "condition" }) })
+      expect(invalid.status).toBe(400)
+      const missingSession = await client.request(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ title: "t", content: "c", type: "project", session_id: "ses_missing" }),
+      })
+      expect(missingSession.status).toBe(400)
+
+      // 编辑并把作用范围改为全局:记忆从项目作用域搬到个人作用域
+      const moved = await client.request(`${url}/topic/${item.topic}?scope=project`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ title: "全局规则", content: "改写后的内容", type: "feedback", scope: "personal" }),
+      })
+      expect(moved.status).toBe(200)
+      expect(await read(moved)).toMatchObject({ topic: item.topic, title: "全局规则", scope: "personal", content: "改写后的内容" })
+      type Listed = { topic: string; scope: string }[]
+      const project = await read<Listed>(await client.request(`${url}?scope=project`, { headers }))
+      expect(project.map((row) => row.topic)).not.toContain(item.topic)
+      const personal = await read<Listed>(await client.request(`${url}?scope=personal`, { headers }))
+      expect(personal).toEqual([expect.objectContaining({ topic: item.topic, scope: "personal" })])
+      const all = await read<Listed>(await client.request(`${url}?scope=all`, { headers }))
+      expect(all).toEqual([expect.objectContaining({ topic: item.topic, scope: "personal" })])
+
+      const missing = await client.request(`${url}/topic/nope_${Date.now()}?scope=project`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ title: "t", content: "c", type: "project" }),
+      })
+      expect(missing.status).toBe(404)
+
+      // 跨作用域迁移冲突:个人作用域已存在同 topic 时,把项目侧同 topic 记忆迁过去
+      // → 两套后端均返回 400 + 稳定原因码 topic-conflict,且源与目标内容均不变
+      const personalCreated = await client.request(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ title: "个人侧", content: "个人侧内容", type: "project", scope: "personal" }),
+      })
+      expect(personalCreated.status).toBe(200)
+      const personalItem = await read<{ topic: string }>(personalCreated)
+      await persist.applyActions(
+        MemoryStore.scopeID(tmp.path),
+        [{ action: "create", type: "project", topic: personalItem.topic, content: "项目侧内容", summary: "项目侧内容" }],
+        Date.now(),
+      )
+      const conflict = await client.request(`${url}/topic/${personalItem.topic}?scope=project`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ title: "试图覆盖", content: "试图覆盖", type: "project", scope: "personal" }),
+      })
+      expect(conflict.status).toBe(400)
+      expect(await read<{ message: string; reason: string }>(conflict)).toEqual({
+        message: MemoryStore.REASON_MESSAGES["topic-conflict"],
+        reason: "topic-conflict",
+      })
+      const personalRows = await read<Listed>(await client.request(`${url}?scope=personal`, { headers }))
+      expect(personalRows.filter((row) => row.topic === personalItem.topic)).toEqual([
+        expect.objectContaining({ topic: personalItem.topic, content: "个人侧内容" }),
+      ])
+      expect(await read<Listed>(await client.request(`${url}?scope=project`, { headers }))).toEqual([
+        expect.objectContaining({ topic: personalItem.topic, content: "项目侧内容" }),
+      ])
+    }
+  })
+
+  test("全局配置只改 memory 时不销毁实例(进行中的会话不被中断);其他字段变更仍销毁", async () => {
+    await using tmp = await tmpdir({ git: true })
+    const effect = app()
+    const hono = Server.Legacy().app
+    const headers = { "x-opencode-directory": tmp.path, "content-type": "application/json" }
+    // 测试环境下全局配置目录指向临时 XDG 目录;仍备份/恢复文件,避免影响同进程的其他用例
+    const globalFile = path.join(Global.Path.octoConfig, "octo.json")
+    fs.mkdirSync(Global.Path.octoConfig, { recursive: true })
+    const backup = fs.existsSync(globalFile) ? fs.readFileSync(globalFile) : undefined
+    const disposed: string[] = []
+    const listener = (event: { directory?: string; payload?: { type?: string } }) => {
+      if (event.payload?.type === "server.instance.disposed") disposed.push(event.directory ?? "")
+    }
+    GlobalBus.on("event", listener)
+    // 销毁在响应之后异步执行:轮询等待事件出现
+    const waitForDispose = async () => {
+      for (let i = 0; i < 100 && disposed.length === 0; i++) await Bun.sleep(20)
+      return disposed.length > 0
+    }
+    try {
+      // 两套后端轮流写入:每轮翻转取值,保证每次 PATCH 都是真实变更(同值重写不会触发销毁)
+      for (const [round, client] of [hono, effect].entries()) {
+        const flip = round % 2 === 0
+        disposed.length = 0
+        // 1) 只改 memory(记忆全景开关的写入形态):实例保持,不触发销毁
+        expect((await client.request("http://localhost/session", { method: "POST", headers, body: "{}" })).status).toBe(200)
+        const memoryOnly = await client.request("http://localhost/global/config", {
+          method: "PATCH",
+          headers,
+          body: JSON.stringify({ memory: { enabled: flip } }),
+        })
+        expect(memoryOnly.status).toBe(200)
+        await Bun.sleep(400)
+        expect(disposed).toEqual([])
+        // 2) 变更 memory 之外的字段:保持既有行为,销毁实例
+        const other = await client.request("http://localhost/global/config", {
+          method: "PATCH",
+          headers,
+          body: JSON.stringify({ snapshot: flip }),
+        })
+        expect(other.status).toBe(200)
+        expect(await waitForDispose()).toBe(true)
+      }
+    } finally {
+      GlobalBus.off("event", listener)
+      if (backup) fs.writeFileSync(globalFile, backup)
+      else fs.rmSync(globalFile, { force: true })
+      await disposeAllInstances()
     }
   })
 

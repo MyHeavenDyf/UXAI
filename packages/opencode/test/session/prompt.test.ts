@@ -2080,6 +2080,55 @@ it.live("keeps stored part order stable when file resolution is async", () =>
 
 // Special characters in filenames
 
+it.live("stores scheduled attachments separately from the visible user prompt", () =>
+  provideTmpdirInstance(
+    (dir) =>
+      Effect.gen(function* () {
+        const notes = path.join(dir, "notes #1.txt")
+        const document = path.join(dir, "research.pdf")
+        const image = path.join(dir, "chart.png")
+        yield* Effect.promise(() =>
+          Promise.all([
+            Bun.write(notes, "attachment content"),
+            Bun.write(document, "%PDF-1.7"),
+            Bun.write(image, Uint8Array.of(137, 80, 78, 71)),
+          ]),
+        )
+
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const session = yield* sessions.create({})
+        const text = "Summarize the attachments"
+        const template = [text, ...[notes, document, image].map((file) => `@${JSON.stringify(file)}`)].join("\n")
+        const parts = yield* prompt.resolvePromptParts(template, { agent: "octo_insight" })
+        const message = yield* prompt.prompt({ sessionID: session.id, parts, noReply: true })
+        const stored = MessageV2.get({ sessionID: session.id, messageID: message.info.id })
+
+        expect(stored.parts.filter((part) => part.type === "text" && !part.synthetic)).toEqual([
+          expect.objectContaining({ text }),
+        ])
+        expect(stored.parts).toContainEqual(
+          expect.objectContaining({
+            type: "text",
+            synthetic: true,
+            text: `[附件]\n- notes #1.txt: ${notes}\n- research.pdf: ${document}`,
+          }),
+        )
+        expect(stored.parts).toContainEqual(
+          expect.objectContaining({ type: "text", synthetic: true, text: expect.stringContaining("attachment content") }),
+        )
+        expect(stored.parts.filter((part) => part.type === "file")).toEqual([
+          expect.objectContaining({ filename: "notes #1.txt", mime: "text/plain" }),
+          expect.objectContaining({ filename: "chart.png", mime: "image/png", url: "data:image/png;base64,iVBORw==" }),
+        ])
+        const design = yield* prompt.resolvePromptParts(template, { agent: "octo_make" })
+        expect(design.filter((part) => part.type === "file").map((part) => part.filename)).toEqual(["chart.png"])
+        yield* sessions.remove(session.id)
+      }),
+    { git: true, config: cfg },
+  ),
+)
+
 it.live("handles filenames with # character", () =>
   provideTmpdirInstance(
     (dir) =>

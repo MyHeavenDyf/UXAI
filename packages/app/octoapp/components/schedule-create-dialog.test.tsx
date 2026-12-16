@@ -168,6 +168,14 @@ test("新建模式:提交走 create 且带 agent", async () => {
     textarea.value = "写周报"
     textarea.dispatchEvent(new Event("input", { bubbles: true }))
     const save = [...value.container.querySelectorAll("button")].find((el) => el.textContent === "保存")!
+    const time = value.container.querySelector<HTMLInputElement>('input[aria-label="执行时间"]')!
+    time.value = "24:00"
+    time.dispatchEvent(new Event("input", { bubbles: true }))
+    save.click()
+    expect(time.getAttribute("aria-invalid")).toBe("true")
+    expect(value.requests.some((request) => request.method === "POST" && request.path === "/schedule")).toBe(false)
+    time.value = "9:23"
+    time.dispatchEvent(new Event("input", { bubbles: true }))
     save.click()
     await Bun.sleep(50)
 
@@ -175,6 +183,7 @@ test("新建模式:提交走 create 且带 agent", async () => {
     expect(create).toBeDefined()
     const body = create!.body as Record<string, unknown>
     expect(body.prompt).toBe("写周报")
+    expect(body.time).toBe("09:23")
     expect(body.agent).toBe("octo_make")
     expect(create!.body).not.toHaveProperty("model")
   } finally {
