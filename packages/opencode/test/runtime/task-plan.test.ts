@@ -758,7 +758,7 @@ describe("pause / resume", () => {
 
     expect(beginAutoContinue(plan.planId)).toBe(true)
     expect(TaskPlan.status(plan.planId).autoContinue).toBe("pending")
-    commitAutoContinue(plan.planId)
+    commitAutoContinue(plan.planId, TaskPlan.status(plan.planId).recoveryEpoch)
     expect(TaskPlan.status(plan.planId).autoContinue).toBe("submitted")
   })
 })

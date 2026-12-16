@@ -1285,12 +1285,12 @@ export function beginAutoContinue(planId: string) {
  * a new generation, and re-reading it here would mark the *new* generation as
  * already submitted and stop it from ever being continued.
  */
-export function commitAutoContinue(planId: string, startedEpoch?: number) {
+export function commitAutoContinue(planId: string, startedEpoch: number) {
   return atomic(() => {
   const plan = TaskRegistry.get(planId)
   if (!plan || plan.kind !== PLAN_KIND) return
   const payload = (plan.payload ?? {}) as Record<string, unknown>
-  const epoch = startedEpoch ?? (typeof payload.recoveryEpoch === "number" ? payload.recoveryEpoch : 0)
+  const epoch = startedEpoch
   TaskRegistry.update(planId, {
     payload: { ...payload, autoContinueState: "submitted", autoContinuedAt: Date.now(), autoContinueEpoch: epoch },
   })

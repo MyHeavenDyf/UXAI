@@ -222,7 +222,7 @@ describe("B08 auto-continue generations", () => {
   test("a plan interrupted again in a later generation can be auto-continued again", () => {
     const plan = TaskPlan.create({ title: "b08", steps: [{ id: "a", title: "a" }] })
     expect(beginAutoContinue(plan.planId)).toBe(true)
-    commitAutoContinue(plan.planId)
+    commitAutoContinue(plan.planId, TaskPlan.status(plan.planId).recoveryEpoch)
 
     // A later generation: the plan is interrupted again after the first
     // auto-continue was already submitted.
@@ -241,7 +241,7 @@ describe("B08 auto-continue generations", () => {
     expect(beginAutoContinue(plan.planId)).toBe(true)
     // A concurrent restart must not submit the same plan twice.
     expect(beginAutoContinue(plan.planId)).toBe(false)
-    commitAutoContinue(plan.planId)
+    commitAutoContinue(plan.planId, TaskPlan.status(plan.planId).recoveryEpoch)
     // Nothing new was interrupted, so the settled generation stays settled.
     expect(beginAutoContinue(plan.planId)).toBe(false)
   })
@@ -257,7 +257,7 @@ describe("B08 auto-continue generations", () => {
     })
     expect(beginAutoContinue(plan.planId)).toBe(true)
     // A cleared marker (failed submit) is retryable immediately.
-    commitAutoContinue(plan.planId)
+    commitAutoContinue(plan.planId, TaskPlan.status(plan.planId).recoveryEpoch)
     clearAutoContinue(plan.planId)
     expect(beginAutoContinue(plan.planId)).toBe(true)
   })
