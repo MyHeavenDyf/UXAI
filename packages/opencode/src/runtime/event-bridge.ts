@@ -160,12 +160,27 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
   const runtimeStatuses = new Map<string, "running" | "idle">()
   /** DSH event time of the latest committed user message (turn start for the UI). */
   const lastUserTime = new Map<string, number>()
+  /**
+   * `created` of the last row published for a session. Each committed event is
+   * projected on its own, so without this the first assistant row of a turn
+   * lands on its user row's `created`; consumers break that tie by id (DSH ids
+   * are UUIDs) and the assistant row then sorts before its user row and
+   * disappears from the turn.
+   */
+  const lastRowCreated = new Map<string, number>()
 
-  const projectionOptions = (mapping: { directory: string; agent?: string }) => ({
+  const projectionOptions = (mapping: { dshSessionID: string; directory: string; agent?: string }) => ({
     directory: mapping.directory,
     ...(mapping.agent === undefined ? {} : { agent: mapping.agent }),
+    after: lastRowCreated.get(mapping.dshSessionID) ?? 0,
     resolveSessionID: (dshSessionID: string) => RuntimeSessionMap.get(dshSessionID)?.octoSessionID,
   })
+
+  const rememberRows = (sessionID: string, rows: readonly MessageV2.WithParts[]) => {
+    for (const row of rows) {
+      lastRowCreated.set(sessionID, Math.max(lastRowCreated.get(sessionID) ?? 0, row.info.time.created))
+    }
+  }
 
   const removeProvisional = (directory: string, sessionID: string, messageID: string) =>
     publish(directory, [[MessageV2.Event.Removed, { sessionID, messageID }]])
@@ -219,7 +234,9 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
         list.push({ type: event.eventType, seq: event.seq, time: Date.now(), data: asRecord(event.data) })
         compactionEvents.set(event.sessionId, list)
         if (event.eventType === "compaction/end") {
-          publishRows(mapping.directory, toWithParts(list, mapping.octoSessionID, projectionOptions(mapping)))
+          const rows = toWithParts(list, mapping.octoSessionID, projectionOptions(mapping))
+          rememberRows(event.sessionId, rows)
+          publishRows(mapping.directory, rows)
         }
       }
       return
@@ -409,7 +426,7 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
         (kind === "error" || kind === "aborted" || kind === "interrupted") &&
         lastAssistantHadError.get(event.sessionId) !== true
       ) {
-        const rows = toWithParts(
+        const errorRows = toWithParts(
           [
             {
               type: "turn/end",
@@ -421,7 +438,8 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
           mapping.octoSessionID,
           { ...projectionOptions(mapping), parentID: lastUser.get(event.sessionId) },
         )
-        for (const row of rows) {
+        rememberRows(event.sessionId, errorRows)
+        for (const row of errorRows) {
           publish(mapping.directory, [
             [MessageV2.Event.Updated, { sessionID: mapping.octoSessionID, info: row.info }],
             ...row.parts.map(
@@ -481,6 +499,7 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
       boundary: lastUserTime.get(event.sessionId),
       parentID: lastUser.get(event.sessionId),
     })
+    rememberRows(event.sessionId, rows)
     if (replayCompaction.length > 0) {
       compactionEvents.delete(event.sessionId)
       const continuation = rows.find(

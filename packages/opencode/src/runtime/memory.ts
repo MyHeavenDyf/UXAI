@@ -266,6 +266,13 @@ export function toWithParts(
     boundary?: number
     parentID?: string
     agent?: string
+    /**
+     * `created` of the last row already emitted for this session. The live
+     * bridge projects one committed event at a time, so without it every page
+     * restarts at the turn boundary and the first assistant row ties with its
+     * user row — consumers break that tie by id and the row can vanish.
+     */
+    after?: number
     resolveSessionID?: (dshSessionID: string) => string | undefined
   } = {},
 ): MessageV2.WithParts[] {
@@ -326,7 +333,7 @@ export function toWithParts(
    * row that shares its user row's `created` can sort before it and disappear
    * from the turn (ninth review P0-03). Keep `created` strictly increasing.
    */
-  let lastCreated = 0
+  let lastCreated = options.after ?? 0
   const nextCreated = (time: number) => (lastCreated = Math.max(time, lastCreated + 1))
 
   const assistantRow = (

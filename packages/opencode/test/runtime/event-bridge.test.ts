@@ -95,6 +95,58 @@ describe("runtime event bridge streaming rows", () => {
     expect(of("message.updated").at(-1)!.properties.info).toMatchObject({ id: "msg_final", sessionID: "ses_octo" })
   })
 
+  test("keeps each live assistant row strictly after the user row it answers", async () => {
+    await using tmp = await tmpdir()
+    RuntimeSessionMap.upsert({ dshSessionID: "ses_dsh", octoSessionID: "ses_octo", directory: tmp.path, migrated: false })
+
+    // Ids chosen so the assistant rows sort BEFORE the user row on an equal
+    // `created`: consumers order by `created` and break ties by id, so a tied
+    // assistant row is scanned outside its turn and renders as an empty reply.
+    const seen = await observe(tmp.path, (emit) => {
+      emit({ type: "turn.started", sessionId: "ses_dsh" })
+      emit({
+        type: "message.committed",
+        sessionId: "ses_dsh",
+        event: {
+          type: "user/message",
+          seq: 1,
+          time: 10,
+          data: { id: "zz-user", source: { kind: "user" }, content: [{ type: "text", text: "hi" }] },
+        },
+      })
+      emit({
+        type: "message.committed",
+        sessionId: "ses_dsh",
+        event: {
+          type: "assistant/message",
+          seq: 2,
+          time: 30,
+          data: { message: { id: "aa-first", source: { kind: "model" }, content: [{ type: "text", text: "one" }] } },
+        },
+      })
+      emit({
+        type: "message.committed",
+        sessionId: "ses_dsh",
+        event: {
+          type: "assistant/message",
+          seq: 3,
+          time: 40,
+          data: { message: { id: "bb-second", source: { kind: "model" }, content: [{ type: "text", text: "two" }] } },
+        },
+      })
+    })
+
+    const infos = seen
+      .filter((event) => event.type === "message.updated")
+      .map((event) => event.properties.info as { id: string; role: string; parentID?: string; time: { created: number } })
+    const user = infos.find((info) => info.role === "user")!
+    const assistants = infos.filter((info) => info.role === "assistant")
+    expect(assistants).toHaveLength(2)
+    for (const assistant of assistants) expect(assistant.parentID).toBe(user.id)
+    expect(assistants[0]!.time.created).toBeGreaterThan(user.time.created)
+    expect(assistants[1]!.time.created).toBeGreaterThan(assistants[0]!.time.created)
+  })
+
   test("publishes live running/completed tool parts from the assistant's advertised calls", async () => {
     await using tmp = await tmpdir()
     RuntimeSessionMap.upsert({ dshSessionID: "ses_dsh", octoSessionID: "ses_octo", directory: tmp.path, migrated: false })
