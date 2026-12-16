@@ -1,25 +1,103 @@
+import { spawn, type ChildProcess } from "node:child_process"
+import { randomBytes } from "node:crypto"
+import { once } from "node:events"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+import { createServer as createSocketServer, type Socket } from "node:net"
 import { Effect } from "effect"
+import * as Log from "@opencode-ai/core/util/log"
 import { Config } from "@/config/config"
 import { AppRuntime } from "@/effect/app-runtime"
 import { MCP } from "@/mcp"
 import { McpAuth } from "@/mcp/auth"
 import { WithInstance } from "@/project/with-instance"
 
+const log = Log.create({ service: "runtime-mcp-bridge" })
+
 export type McpBridgeOptions = { directory: string; token: string; host?: string; port?: number }
 export type McpBridge = { url: string; close: () => Promise<void> }
 
-export type DshMcpEntry = {
-  transport: "stdio" | "streamable-http"
-  command: string
-  args: string[]
-  env: Record<string, string>
-  cwd: string
-  url: string
-  headers: Record<string, string>
-  toolCallTimeoutMs: number
-  startupTimeoutMs: number
-  closeTimeoutMs: number
+/** The subset of one `cfg.mcp` entry this bridge reads. */
+export type McpServerConfig = {
+  type?: string
+  command?: string[]
+  environment?: Record<string, string>
+  url?: string
+  headers?: Record<string, string>
+  timeout?: number
+  enabled?: boolean
+  oauth?: unknown
+  proxy?: boolean
+}
+
+/** The stored OAuth record the grant decision reads (`McpAuth.Entry`). */
+export type McpCredentialRecord = { tokens?: { accessToken: string }; serverUrl?: string } | undefined
+
+/** Whether one configured server may be used by the DSH runtime, and why not. */
+export type McpGrant =
+  | { granted: true; config: McpServerConfig; accessToken?: string }
+  | { granted: false; reason: string }
+
+/**
+ * One server the DSH runtime may reach, with **no** credential and no upstream
+ * address: the host keeps the command line, environment, headers, URL and OAuth
+ * token and injects them when a connection is actually made.
+ */
+export type McpBridgeServer =
+  | {
+      name: string
+      transport: "streamable-http"
+      url: string
+      toolCallTimeoutMs: number
+      startupTimeoutMs: number
+      closeTimeoutMs: number
+    }
+  | {
+      name: string
+      transport: "stdio"
+      relay: { host: string; port: number; ticket: string }
+      toolCallTimeoutMs: number
+      startupTimeoutMs: number
+      closeTimeoutMs: number
+    }
+
+/**
+ * Decide whether one configured MCP server may be used by the DSH runtime.
+ *
+ * A server that carries OAuth credentials is only usable while those credentials
+ * are in an authorized state: a record without tokens, an expired token, or a
+ * token issued for another server URL withholds the server instead of handing a
+ * stale or foreign credential to a new connection. Tokens are never part of what
+ * the runtime receives — `accessToken` stays inside the host, which injects it
+ * per request (B18).
+ */
+export function decideMcpGrant(
+  config: McpServerConfig | undefined,
+  record: McpCredentialRecord,
+  expired: boolean | null,
+): McpGrant {
+  if (!config) return { granted: false, reason: "not configured" }
+  if (config.enabled === false) return { granted: false, reason: "disabled in configuration" }
+  // A stdio server cannot hold OAuth credentials: the host spawns it with its
+  // own environment and nothing from the credential store is used.
+  if (config.type === "local") {
+    if (!config.command || config.command.length === 0) return { granted: false, reason: "local server has no command" }
+    return { granted: true, config }
+  }
+  if (config.type !== "remote" || !config.url) return { granted: false, reason: `unsupported transport "${String(config.type)}"` }
+  if (!record) return { granted: true, config }
+  if (!record.tokens) return { granted: false, reason: "oauth credentials are recorded but no token is stored" }
+  if (expired === true) return { granted: false, reason: "stored oauth token is expired" }
+  if (record.serverUrl !== config.url) {
+    return { granted: false, reason: "stored oauth credentials belong to a different server url" }
+  }
+  // `oauth: false` turns OAuth off for this server: the stored token is never sent.
+  if (config.oauth === false) return { granted: true, config }
+  return { granted: true, config, accessToken: record.tokens.accessToken }
+}
+
+function budgets(config: McpServerConfig) {
+  const timeout = config.timeout ?? 5000
+  return { toolCallTimeoutMs: timeout, startupTimeoutMs: Math.max(30_000, timeout), closeTimeoutMs: 5_000 }
 }
 
 function json(res: ServerResponse, status: number, body: unknown) {
@@ -28,63 +106,94 @@ function json(res: ServerResponse, status: number, body: unknown) {
   res.end(payload)
 }
 
-async function readBody(req: IncomingMessage) {
+async function readRaw(req: IncomingMessage) {
   const chunks: Buffer[] = []
   for await (const chunk of req) chunks.push(chunk as Buffer)
-  const text = Buffer.concat(chunks).toString("utf8")
+  return Buffer.concat(chunks)
+}
+
+async function readBody(req: IncomingMessage) {
+  const text = (await readRaw(req)).toString("utf8")
   return text.trim() ? (JSON.parse(text) as Record<string, unknown>) : {}
 }
 
-/**
- * Map one OctoAgent MCP server config to a DSH `mcp-manager` entry.
- *
- * DSH supports `stdio` and `streamable-http` only, and its entry schema requires
- * explicit `toolCallTimeoutMs` / `closeTimeoutMs`. Stored OAuth tokens are
- * injected as a bearer header so an authorized server connects without DSH
- * needing its own OAuth flow (decision D-040).
- */
-export function toDshEntry(
-  config: { type?: string; command?: string[]; environment?: Record<string, string>; url?: string; headers?: Record<string, string>; timeout?: number; enabled?: boolean },
-  accessToken?: string,
-): DshMcpEntry | undefined {
-  if (config.enabled === false) return undefined
-  const timeout = config.timeout ?? 5000
-  const headers = { ...(config.headers ?? {}) }
-  if (accessToken) headers.Authorization = `Bearer ${accessToken}`
+/** Headers that describe one hop only and must not be copied across the proxy. */
+const HOP_BY_HOP = new Set([
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+  "host",
+  // The proxy re-encodes the body, so the upstream framing no longer applies.
+  "content-length",
+  "content-encoding",
+])
 
-  if (config.type === "local") {
-    const command = config.command ?? []
-    if (command.length === 0) return undefined
-    return {
-      transport: "stdio",
-      command: command[0]!,
-      args: command.slice(1),
-      env: config.environment ?? {},
-      cwd: "",
-      url: "",
-      headers: {},
-      toolCallTimeoutMs: timeout,
-      startupTimeoutMs: Math.max(30_000, timeout),
-      closeTimeoutMs: 5_000,
+const PROXY_ENV_KEYS = ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] as const
+
+/** Mirror of `isPrivateUrl` in `src/mcp/index.ts` so both paths pick the same proxy mode. */
+function isPrivateUrl(url: URL): boolean {
+  const host = url.hostname
+  if (host === "localhost" || host === "127.0.0.1" || host === "::1") return true
+  const match = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(host)
+  if (!match) return false
+  const [, a, b] = match.map(Number)
+  if (a === 10) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 192 && b === 168) return true
+  return false
+}
+
+/** Mirror of `mcpFetch` in `src/mcp/index.ts`: an intranet MCP server must bypass the system proxy. */
+async function upstreamFetch(url: URL, proxy: boolean | undefined, init: RequestInit) {
+  if (proxy === true || (proxy === undefined && !isPrivateUrl(url))) return fetch(url, init)
+  const saved = Object.fromEntries(PROXY_ENV_KEYS.map((key) => [key, process.env[key]]))
+  for (const key of PROXY_ENV_KEYS) delete process.env[key]
+  try {
+    return await fetch(url, init)
+  } finally {
+    for (const key of PROXY_ENV_KEYS) {
+      const value = saved[key]
+      if (value !== undefined) process.env[key] = value
     }
   }
+}
 
-  if (config.type === "remote" && config.url) {
-    return {
-      transport: "streamable-http",
-      command: "",
-      args: [],
-      env: {},
-      cwd: "",
-      url: config.url,
-      headers,
-      toolCallTimeoutMs: timeout,
-      startupTimeoutMs: Math.max(30_000, timeout),
-      closeTimeoutMs: 5_000,
+/** Read one newline-terminated handshake line, keeping whatever follows it for the child. */
+function readLine(socket: Socket, limit = 4096) {
+  return new Promise<{ line: string; rest: Buffer } | undefined>((resolve) => {
+    let buffer = Buffer.alloc(0)
+    const cleanup = () => {
+      socket.off("data", onData)
+      socket.off("close", onClose)
+      socket.off("error", onClose)
     }
-  }
-
-  return undefined
+    const onClose = () => {
+      cleanup()
+      resolve(undefined)
+    }
+    const onData = (chunk: Buffer) => {
+      buffer = Buffer.concat([buffer, chunk])
+      const index = buffer.indexOf(0x0a)
+      if (index >= 0) {
+        cleanup()
+        resolve({ line: buffer.subarray(0, index).toString("utf8"), rest: buffer.subarray(index + 1) })
+        return
+      }
+      if (buffer.length > limit) {
+        cleanup()
+        socket.destroy()
+        resolve(undefined)
+      }
+    }
+    socket.on("data", onData)
+    socket.once("close", onClose)
+    socket.once("error", onClose)
+  })
 }
 
 /**
@@ -94,41 +203,260 @@ export function toDshEntry(
  * DSH has no OAuth: an authorization challenge surfaces as an ordinary
  * connection failure. This bridge keeps OctoAgent's `McpAuth` credential record
  * as the source of truth and exposes the authorization seam
- * (`startAuth` / `finishAuth`) plus the token state the plugin needs to inject
- * a bearer header.
+ * (`startAuth` / `finishAuth`) plus the token state the plugin needs.
+ *
+ * B18: the list route no longer hands credentials to the runtime. Every server
+ * is reached through a host-mediated endpoint instead:
+ *
+ * - a remote server is registered as the bridge's own loopback proxy URL, and
+ *   the host injects the configured headers and the current OAuth bearer when
+ *   it forwards each request;
+ * - a stdio server is registered as a relay ticket, and the host spawns the
+ *   real command with its real environment behind a loopback byte stream.
+ *
+ * Both endpoints re-check the grant on every use, so disabling a server or
+ * losing its authorization stops the runtime's access on the next poll or
+ * request rather than at the next restart.
  */
 export async function startMcpBridge(options: McpBridgeOptions): Promise<McpBridge> {
   const host = options.host ?? "127.0.0.1"
+  let httpPort = options.port ?? 0
+  let relayPort = 0
+
+  /** Per-server capability handles; they grant one endpoint, never a credential. */
+  const tickets = new Map<string, string>()
+  const children = new Set<ChildProcess>()
+  const relays = new Map<string, Set<ChildProcess>>()
+  const sockets = new Set<Socket>()
+  let audit = ""
+
+  const ticketFor = (name: string) => {
+    const existing = tickets.get(name)
+    if (existing) return existing
+    const minted = randomBytes(24).toString("base64url")
+    tickets.set(name, minted)
+    return minted
+  }
+
+  const decide = (name?: string) =>
+    WithInstance.provide({
+      directory: options.directory,
+      fn: () =>
+        AppRuntime.runPromise(
+          Effect.gen(function* () {
+            const config = yield* Config.Service
+            const auth = yield* McpAuth.Service
+            const cfg = yield* config.get()
+            const servers = (cfg.mcp ?? {}) as Record<string, McpServerConfig>
+            const names = name === undefined ? Object.keys(servers) : [name]
+            const out: Array<{ name: string; grant: McpGrant }> = []
+            for (const current of names) {
+              const record = yield* auth.get(current)
+              const expired = yield* auth.isTokenExpired(current)
+              out.push({ name: current, grant: decideMcpGrant(servers[current], record, expired) })
+            }
+            return out
+          }),
+        ),
+    })
+
+  const stopRelay = (name: string) => {
+    for (const child of relays.get(name) ?? []) child.kill("SIGTERM")
+    relays.delete(name)
+  }
+
+  /** Forward one MCP request to the upstream server with host-held credentials. */
+  const proxy = async (req: IncomingMessage, res: ServerResponse, name: string) => {
+    const [entry] = await decide(name)
+    const grant = entry?.grant
+    if (!grant || !grant.granted) {
+      const reason = grant?.reason ?? "unknown server"
+      log.warn("refused an mcp proxy request for a server the DSH runtime may not use", { name, reason })
+      json(res, 403, { error: { message: `mcp server "${name}" is not available to the DSH runtime: ${reason}` } })
+      return
+    }
+
+    const upstream = new URL(grant.config.url!)
+    const headers = new Headers()
+    for (const [key, value] of Object.entries(req.headers)) {
+      const lower = key.toLowerCase()
+      // `accept-encoding` is dropped so the upstream answers in the encoding
+      // this hop's own fetch negotiates and decodes.
+      if (HOP_BY_HOP.has(lower) || lower === "authorization" || lower === "accept-encoding") continue
+      if (lower === "x-octo-mcp-ticket") continue
+      for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value]) headers.append(key, item)
+    }
+    for (const [key, value] of Object.entries(grant.config.headers ?? {})) headers.set(key, value)
+    if (grant.accessToken) headers.set("authorization", `Bearer ${grant.accessToken}`)
+
+    const body = req.method === "GET" || req.method === "HEAD" ? undefined : await readRaw(req)
+    const controller = new AbortController()
+    res.on("close", () => controller.abort())
+
+    let response: Response
+    try {
+      response = await upstreamFetch(upstream, grant.config.proxy, {
+        method: req.method,
+        headers,
+        ...(body && body.length > 0 ? { body } : {}),
+        redirect: "manual",
+        signal: controller.signal,
+      })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      log.warn("mcp upstream request failed", { name, error: message })
+      if (res.headersSent) res.end()
+      else json(res, 502, { error: { message: `mcp upstream request failed: ${message}` } })
+      return
+    }
+
+    const out: Record<string, string> = {}
+    response.headers.forEach((value, key) => {
+      if (!HOP_BY_HOP.has(key.toLowerCase())) out[key] = value
+    })
+    res.writeHead(response.status, out)
+    if (!response.body) {
+      res.end()
+      return
+    }
+    const reader = response.body.getReader()
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (!res.write(value)) await once(res, "drain")
+      }
+      res.end()
+    } catch (error) {
+      log.warn("mcp proxy stream ended early", { name, error: error instanceof Error ? error.message : String(error) })
+      res.destroy()
+    }
+  }
+
+  /** Spawn the configured stdio server behind one loopback byte stream. */
+  const attach = async (socket: Socket) => {
+    const handshake = await readLine(socket)
+    if (!handshake) return
+    let parsed: { name?: unknown; ticket?: unknown }
+    try {
+      parsed = JSON.parse(handshake.line) as { name?: unknown; ticket?: unknown }
+    } catch {
+      socket.destroy()
+      return
+    }
+    const name = String(parsed.name ?? "")
+    const [entry] = await decide(name)
+    const grant = entry?.grant
+    const ticketOk = tickets.has(name) && tickets.get(name) === String(parsed.ticket ?? "")
+    if (!ticketOk || !grant || !grant.granted || grant.config.type !== "local") {
+      const reason = grant && !grant.granted ? grant.reason : "unknown server or relay ticket"
+      log.warn("refused an mcp stdio relay for a server the DSH runtime may not use", { name, reason })
+      socket.destroy()
+      return
+    }
+
+    const [command, ...args] = grant.config.command!
+    const child = spawn(command, args, {
+      cwd: options.directory,
+      env: { ...process.env, ...(grant.config.environment ?? {}) },
+      stdio: ["pipe", "pipe", "pipe"],
+    })
+    children.add(child)
+    const owned = relays.get(name) ?? new Set<ChildProcess>()
+    owned.add(child)
+    relays.set(name, owned)
+    log.info("mcp stdio relay attached", { name, command })
+
+    child.on("error", (error) => {
+      log.warn("mcp stdio server failed to start", { name, error: error.message })
+      socket.destroy()
+    })
+    child.on("exit", () => {
+      children.delete(child)
+      owned.delete(child)
+      socket.end()
+    })
+    child.stderr?.on("data", (chunk: Buffer) => log.info(`mcp stderr: ${chunk.toString().slice(0, 2000)}`, { name }))
+    child.stdin.on("error", () => {})
+    child.stdout.on("error", () => {})
+    if (handshake.rest.length > 0) child.stdin.write(handshake.rest)
+    socket.pipe(child.stdin)
+    child.stdout.pipe(socket)
+    socket.on("close", () => {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGTERM")
+        setTimeout(() => child.kill("SIGKILL"), 5_000).unref()
+      }
+    })
+  }
+
+  const relay = createSocketServer((socket) => {
+    sockets.add(socket)
+    socket.on("close", () => sockets.delete(socket))
+    socket.on("error", () => {})
+    void attach(socket).catch((error) => {
+      log.warn("mcp stdio relay failed", { error: error instanceof Error ? error.message : String(error) })
+      socket.destroy()
+    })
+  })
 
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? host}`)
-    if (req.headers.authorization !== `Bearer ${options.token}`) {
+    const proxyRoute = /^\/runtime\/mcp\/http\/([^/]+)$/.exec(url.pathname)
+    const proxyName = proxyRoute ? decodeURIComponent(proxyRoute[1]!) : undefined
+    const ticket = url.searchParams.get("ticket") ?? String(req.headers["x-octo-mcp-ticket"] ?? "")
+    const authorized =
+      req.headers.authorization === `Bearer ${options.token}` ||
+      (proxyName !== undefined && ticket.length > 0 && tickets.get(proxyName) === ticket)
+    if (!authorized) {
       json(res, 401, { error: { message: "missing or invalid bearer token" } })
       return
     }
 
     const run = async () => {
+      if (proxyName !== undefined) {
+        await proxy(req, res, proxyName)
+        return
+      }
+
       if (req.method === "GET" && url.pathname === "/runtime/mcp/list") {
-        const payload = await WithInstance.provide({
-          directory: options.directory,
-          fn: () =>
-            AppRuntime.runPromise(
-              Effect.gen(function* () {
-                const config = yield* Config.Service
-                const auth = yield* McpAuth.Service
-                const cfg = yield* config.get()
-                const servers = (cfg.mcp ?? {}) as Record<string, Parameters<typeof toDshEntry>[0]>
-                const out: Array<{ name: string; entry: DshMcpEntry }> = []
-                for (const [name, info] of Object.entries(servers)) {
-                  const stored = yield* auth.get(name)
-                  const entry = toDshEntry(info, stored?.tokens?.accessToken)
-                  if (entry) out.push({ name, entry })
+        const decisions = await decide()
+        const servers: McpBridgeServer[] = []
+        const withheld: Array<{ name: string; reason: string }> = []
+        for (const { name, grant } of decisions) {
+          if (!grant.granted) {
+            // A withheld server loses its capability handle and its live relays.
+            tickets.delete(name)
+            stopRelay(name)
+            withheld.push({ name, reason: grant.reason })
+            continue
+          }
+          servers.push(
+            grant.config.type === "local"
+              ? {
+                  name,
+                  transport: "stdio",
+                  relay: { host, port: relayPort, ticket: ticketFor(name) },
+                  ...budgets(grant.config),
                 }
-                return { servers: out }
-              }),
-            ),
-        })
-        json(res, 200, payload)
+              : {
+                  name,
+                  transport: "streamable-http",
+                  url: `http://${host}:${httpPort}/runtime/mcp/http/${encodeURIComponent(name)}?ticket=${ticketFor(name)}`,
+                  ...budgets(grant.config),
+                },
+          )
+        }
+        const signature = JSON.stringify({ servers: servers.map((server) => server.name), withheld })
+        if (signature !== audit) {
+          audit = signature
+          // Audit record of what the runtime may reach; names and reasons only.
+          log.info("mcp servers handed to the DSH runtime", {
+            servers: servers.map((server) => server.name),
+            withheld,
+          })
+        }
+        json(res, 200, { servers, withheld })
         return
       }
 
@@ -182,8 +510,28 @@ export async function startMcpBridge(options: McpBridgeOptions): Promise<McpBrid
     })
   })
 
+  await new Promise<void>((resolve) => relay.listen(0, host, () => resolve()))
+  const relayAddress = relay.address()
+  relayPort = typeof relayAddress === "object" && relayAddress ? relayAddress.port : 0
+
   await new Promise<void>((resolve) => server.listen(options.port ?? 0, host, () => resolve()))
   const address = server.address()
-  const port = typeof address === "object" && address ? address.port : (options.port ?? 0)
-  return { url: `http://${host}:${port}`, close: () => new Promise<void>((resolve) => server.close(() => resolve())) }
+  httpPort = typeof address === "object" && address ? address.port : (options.port ?? 0)
+
+  return {
+    url: `http://${host}:${httpPort}`,
+    close: async () => {
+      server.closeAllConnections()
+      const httpClosed = new Promise<void>((resolve) => server.close(() => resolve()))
+      const relayClosed = new Promise<void>((resolve) => relay.close(() => resolve()))
+      // Stop listening first, then drop what is still connected: a live relay
+      // socket would otherwise keep `relay.close()` pending forever.
+      for (const socket of sockets) socket.destroy()
+      for (const child of children) child.kill("SIGKILL")
+      children.clear()
+      relays.clear()
+      sockets.clear()
+      await Promise.all([httpClosed, relayClosed])
+    },
+  }
 }

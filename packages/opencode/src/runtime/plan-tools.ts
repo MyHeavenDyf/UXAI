@@ -1,0 +1,256 @@
+import { Effect, Schema } from "effect"
+import * as Tool from "@/tool/tool"
+import { TaskPlan, authorizePlanAccess, type PlanActor } from "./task-plan"
+import { RuntimeSessionMap } from "./session-map"
+
+/**
+ * Durable plan tools, hosted by OctoAgent and exposed to DeepSeek Harness
+ * through the tool bridge (eleventh review D-114).
+ *
+ * They used to be a DSH plugin that addressed the loopback task bridge
+ * directly with a token handed to the model side. That made every plan
+ * operation reachable by anything running inside the DSH process, with a
+ * session id the caller chose itself. Hosting them here means:
+ *
+ * - the caller identity comes from the host's tool context, not from the model;
+ * - an unknown session gets no tools at all (the tool bridge fails closed);
+ * - the agent's ruleset and the product approval flow apply, like any other
+ *   tool;
+ * - `force` does not exist: a confirmation-gated side-effect step can only be
+ *   released by the product API.
+ */
+
+const StepSpec = Schema.Struct({
+  id: Schema.String.annotate({ description: "Unique step id inside the plan." }),
+  title: Schema.String,
+  prompt: Schema.optional(Schema.String).annotate({ description: "Self-contained task for the delegated agent." }),
+  agent: Schema.optional(Schema.String).annotate({ description: "OctoAgent agent preset to delegate to." }),
+  dependsOn: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description: "Step ids that must succeed first.",
+  }),
+  sideEffect: Schema.optional(Schema.Boolean).annotate({
+    description: "True when the step changes the outside world; it is never re-run automatically after an interruption.",
+  }),
+  verify: Schema.optional(Schema.Boolean).annotate({
+    description: "Require an independent verification verdict before the step counts as accepted.",
+  }),
+  maxAttempts: Schema.optional(Schema.Number).annotate({ description: "Total attempts including the first." }),
+})
+
+const PlanIdParameters = Schema.Struct({ planId: Schema.String })
+const PlanStepParameters = Schema.Struct({ planId: Schema.String, stepId: Schema.String })
+const ClaimParameters = PlanStepParameters
+const CompleteParameters = Schema.Struct({
+  planId: Schema.String,
+  stepId: Schema.String,
+  fence: Schema.Number.annotate({ description: "The fence returned by octo_plan_claim." }),
+  result: Schema.optional(Schema.Unknown),
+  verification: Schema.optional(
+    Schema.Struct({
+      passed: Schema.Boolean,
+      kind: Schema.optional(Schema.String),
+      command: Schema.optional(Schema.String),
+      exitCode: Schema.optional(Schema.Number),
+      detail: Schema.optional(Schema.String),
+      evidence: Schema.optional(Schema.String),
+      evidenceId: Schema.optional(Schema.String),
+    }),
+  ),
+})
+const FailParameters = Schema.Struct({
+  planId: Schema.String,
+  stepId: Schema.String,
+  fence: Schema.Number,
+  error: Schema.String,
+})
+const CheckpointParameters = Schema.Struct({
+  planId: Schema.String,
+  stepId: Schema.String,
+  data: Schema.optional(Schema.Unknown),
+})
+const MilestoneParameters = Schema.Struct({
+  planId: Schema.String,
+  name: Schema.String,
+  data: Schema.optional(Schema.Unknown),
+})
+const CreateParameters = Schema.Struct({ title: Schema.String, steps: Schema.Array(StepSpec) })
+
+/** Resolve the caller from the host tool context; never from model arguments. */
+function actorOf(ctx: Tool.Context): PlanActor {
+  const mapping = RuntimeSessionMap.byOctoSession(ctx.sessionID)
+  if (!mapping) return {}
+  return { octoSessionID: mapping.octoSessionID, dshSessionID: mapping.dshSessionID, directory: mapping.directory }
+}
+
+/** A refusal is a result, not a thrown error: the operation simply does not happen. */
+function refuse(reason: string) {
+  return Effect.succeed({
+    title: "已拒绝",
+    output: `拒绝执行：${reason}`,
+    metadata: { refused: true },
+  })
+}
+
+function ok(title: string, value: unknown) {
+  return Effect.succeed({
+    title,
+    output: JSON.stringify(value ?? null),
+    metadata: {},
+  })
+}
+
+/** Authorize a plan operation; `ownerOnly` keeps resume/cancel with the owner. */
+function denied(planId: string, ctx: Tool.Context, ownerOnly = false): string | undefined {
+  const actor = actorOf(ctx)
+  if (actor.octoSessionID === undefined && actor.dshSessionID === undefined) {
+    return "plan tools refuse a caller without a product session"
+  }
+  const access = authorizePlanAccess(planId, actor, { ownerOnly })
+  return access.ok ? undefined : access.reason
+}
+
+export const OctoPlanCreateTool = Tool.define("octo_plan_create", Effect.succeed({
+  description:
+    "Create a durable multi-step plan that survives runtime restarts. Use it for long-running work, then execute each step by claiming it, delegating it with the subagent tool, and recording the outcome.",
+  parameters: CreateParameters,
+  execute: (params: Schema.Schema.Type<typeof CreateParameters>, ctx: Tool.Context) =>
+    Effect.gen(function* () {
+      const actor = actorOf(ctx)
+      if (actor.octoSessionID === undefined) return yield* refuse("plan tools refuse a caller without a product session")
+      // The plan is owned by the caller's product session (B06).
+      return yield* ok("创建任务计划", TaskPlan.create({ title: params.title, steps: params.steps as never, sessionID: actor.octoSessionID }))
+    }),
+}))
+
+export const OctoPlanStatusTool = Tool.define("octo_plan_status", Effect.succeed({
+  description: "Read a plan: every step with its status, attempts, checkpoints and the plan acceptance state.",
+  parameters: PlanIdParameters,
+  execute: (params: Schema.Schema.Type<typeof PlanIdParameters>, ctx: Tool.Context) =>
+    Effect.gen(function* () {
+      const reason = denied(params.planId, ctx)
+      if (reason !== undefined) return yield* refuse(reason)
+      return yield* ok("读取任务计划", TaskPlan.status(params.planId))
+    }),
+}))
+
+export const OctoPlanReadyTool = Tool.define("octo_plan_ready", Effect.succeed({
+  description: "List the steps that can be claimed now (dependencies satisfied).",
+  parameters: PlanIdParameters,
+  execute: (params: Schema.Schema.Type<typeof PlanIdParameters>, ctx: Tool.Context) =>
+    Effect.gen(function* () {
+      const reason = denied(params.planId, ctx)
+      if (reason !== undefined) return yield* refuse(reason)
+      // No force: a confirmation-gated step is not offered (B01).
+      return yield* ok("可领取步骤", { steps: TaskPlan.ready(params.planId) })
+    }),
+}))
+
+export const OctoPlanClaimTool = Tool.define("octo_plan_claim", Effect.succeed({
+  description:
+    "Claim one step before executing it. Claiming is a compare-and-set: a second claim of the same step fails, so a step never runs twice. An interrupted side-effect step stays blocked until the product confirms it; there is no way to force it from here. The returned fence must be passed to octo_plan_complete/octo_plan_fail, so a completion from a superseded attempt is rejected.",
+  parameters: ClaimParameters,
+  execute: (params: Schema.Schema.Type<typeof ClaimParameters>, ctx: Tool.Context) =>
+    Effect.gen(function* () {
+      const reason = denied(params.planId, ctx)
+      if (reason !== undefined) return yield* refuse(reason)
+      return yield* ok("领取步骤", TaskPlan.claim(params.planId, params.stepId, { owner: ctx.agent }))
+    }),
+}))
+
+export const OctoPlanCompleteTool = Tool.define("octo_plan_complete", Effect.succeed({
+  description:
+    "Record a claimed step as succeeded. Pass the fence from octo_plan_claim and an explicit verification verdict when the step requires verification. Side-effect steps require trusted host execution evidence: the runtime records it automatically when the step tool actually runs, so the verdict must match what executed.",
+  parameters: CompleteParameters,
+  execute: (params: Schema.Schema.Type<typeof CompleteParameters>, ctx: Tool.Context) =>
+    Effect.gen(function* () {
+      const reason = denied(params.planId, ctx)
+      if (reason !== undefined) return yield* refuse(reason)
+      return yield* ok(
+        "完成步骤",
+        TaskPlan.complete(
+          params.planId,
+          params.stepId,
+          {
+            ...(params.result === undefined ? {} : { result: params.result as Record<string, unknown> }),
+            ...(params.verification === undefined ? {} : { verification: params.verification as never }),
+            fence: params.fence,
+          },
+          { requireEvidence: true },
+        ),
+      )
+    }),
+}))
+
+export const OctoPlanFailTool = Tool.define("octo_plan_fail", Effect.succeed({
+  description: "Record a failure. The step is requeued for repair while attempts remain, otherwise it fails terminally.",
+  parameters: FailParameters,
+  execute: (params: Schema.Schema.Type<typeof FailParameters>, ctx: Tool.Context) =>
+    Effect.gen(function* () {
+      const reason = denied(params.planId, ctx)
+      if (reason !== undefined) return yield* refuse(reason)
+      return yield* ok("步骤失败", TaskPlan.fail(params.planId, params.stepId, params.error, undefined, params.fence))
+    }),
+}))
+
+export const OctoPlanCheckpointTool = Tool.define("octo_plan_checkpoint", Effect.succeed({
+  description: "Persist progress of a running step so a resumed run can continue from it.",
+  parameters: CheckpointParameters,
+  execute: (params: Schema.Schema.Type<typeof CheckpointParameters>, ctx: Tool.Context) =>
+    Effect.gen(function* () {
+      const reason = denied(params.planId, ctx)
+      if (reason !== undefined) return yield* refuse(reason)
+      return yield* ok("记录进度", { checkpoints: TaskPlan.checkpoint(params.planId, params.stepId, params.data) })
+    }),
+}))
+
+export const OctoPlanMilestoneTool = Tool.define("octo_plan_milestone", Effect.succeed({
+  description: "Record a plan-level milestone.",
+  parameters: MilestoneParameters,
+  execute: (params: Schema.Schema.Type<typeof MilestoneParameters>, ctx: Tool.Context) =>
+    Effect.gen(function* () {
+      const reason = denied(params.planId, ctx)
+      if (reason !== undefined) return yield* refuse(reason)
+      return yield* ok("记录里程碑", {
+        milestones: TaskPlan.milestone(params.planId, params.name, params.data as Record<string, unknown> | undefined),
+      })
+    }),
+}))
+
+export const OctoPlanResumeTool = Tool.define("octo_plan_resume", Effect.succeed({
+  description:
+    "Requeue steps that were running when the process died. Only the session that owns the plan may resume it; side-effect steps stay blocked until the product confirms them.",
+  parameters: PlanIdParameters,
+  execute: (params: Schema.Schema.Type<typeof PlanIdParameters>, ctx: Tool.Context) =>
+    Effect.gen(function* () {
+      const reason = denied(params.planId, ctx, true)
+      if (reason !== undefined) return yield* refuse(reason)
+      return yield* ok("恢复计划", TaskPlan.resume(params.planId))
+    }),
+}))
+
+export const OctoPlanCancelTool = Tool.define("octo_plan_cancel", Effect.succeed({
+  description: "Cancel every queued and running step of a plan. Only the session that owns the plan may cancel it.",
+  parameters: PlanIdParameters,
+  execute: (params: Schema.Schema.Type<typeof PlanIdParameters>, ctx: Tool.Context) =>
+    Effect.gen(function* () {
+      const reason = denied(params.planId, ctx, true)
+      if (reason !== undefined) return yield* refuse(reason)
+      return yield* ok("取消计划", TaskPlan.cancel(params.planId))
+    }),
+}))
+
+/** Tool ids the runtime exposes to DSH through the tool bridge. */
+export const PLAN_TOOL_IDS = [
+  "octo_plan_create",
+  "octo_plan_status",
+  "octo_plan_ready",
+  "octo_plan_claim",
+  "octo_plan_complete",
+  "octo_plan_fail",
+  "octo_plan_checkpoint",
+  "octo_plan_milestone",
+  "octo_plan_resume",
+  "octo_plan_cancel",
+] as const
+
+export * as RuntimePlanTools from "./plan-tools"

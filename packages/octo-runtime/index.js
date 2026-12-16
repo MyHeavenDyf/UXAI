@@ -83,20 +83,6 @@ function authorized(req, token) {
 }
 
 /** Proxy one call to OctoAgent's durable task bridge (phase 7). */
-async function taskBridge(method, route, body) {
-  const base = process.env.OCTO_TASK_BRIDGE_URL
-  const token = process.env.OCTO_TASK_BRIDGE_TOKEN
-  if (!base || !token) throw Object.assign(new Error('OCTO_TASK_BRIDGE_URL / OCTO_TASK_BRIDGE_TOKEN are not set'), { code: 'INVALID_REQUEST' })
-  const response = await fetch(base + route, {
-    method,
-    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  })
-  const text = await response.text()
-  const parsed = text.length > 0 ? JSON.parse(text) : null
-  if (!response.ok) throw Object.assign(new Error(parsed?.error?.message ?? `task bridge ${route} failed`), { code: 'TASK_BRIDGE' })
-  return parsed
-}
 
 /** Proxy one call to OctoAgent's agent catalog bridge (phase 7 delegation). */
 async function agentBridge(method, route) {
@@ -452,23 +438,13 @@ export function apply(ctx, config = {}) {
     'GET /mcp/auth/state': async (url) => mcpBridge('GET', `/runtime/mcp/auth/state?name=${encodeURIComponent(url.searchParams.get('name') ?? '')}`),
     'POST /mcp/auth/start': async (_url, body) => mcpBridge('POST', '/runtime/mcp/auth/start', { name: body.name }),
     'POST /mcp/auth/finish': async (_url, body) => mcpBridge('POST', '/runtime/mcp/auth/finish', { name: body.name, code: body.code }),
-    // Durable task registry + plan orchestrator (phase 7). The plan state lives
-    // in OctoAgent's database, so it survives a DSH restart.
-    'GET /tasks/list': async (url) => taskBridge('GET', `/runtime/task/list${url.search}`),
-    'POST /tasks/plan/create': async (_url, body) => taskBridge('POST', '/runtime/task/plan/create', body),
-    'GET /tasks/plan/status': async (url) => taskBridge('GET', `/runtime/task/plan/status?planId=${encodeURIComponent(url.searchParams.get('planId') ?? '')}`),
-    'GET /tasks/plan/ready': async (url) =>
-      taskBridge(
-        'GET',
-        `/runtime/task/plan/ready?planId=${encodeURIComponent(url.searchParams.get('planId') ?? '')}&force=${url.searchParams.get('force') === 'true'}`,
-      ),
-    'POST /tasks/plan/claim': async (_url, body) => taskBridge('POST', '/runtime/task/plan/claim', body),
-    'POST /tasks/plan/complete': async (_url, body) => taskBridge('POST', '/runtime/task/plan/complete', body),
-    'POST /tasks/plan/fail': async (_url, body) => taskBridge('POST', '/runtime/task/plan/fail', body),
-    'POST /tasks/plan/checkpoint': async (_url, body) => taskBridge('POST', '/runtime/task/plan/checkpoint', body),
-    'POST /tasks/plan/milestone': async (_url, body) => taskBridge('POST', '/runtime/task/plan/milestone', body),
-    'POST /tasks/plan/resume': async (_url, body) => taskBridge('POST', '/runtime/task/plan/resume', body),
-    'POST /tasks/plan/cancel': async (_url, body) => taskBridge('POST', '/runtime/task/plan/cancel', body),
+    // Durable task registry + plan orchestrator (phase 7) used to be forwarded
+    // here from the task bridge. Since the eleventh review (D-114) the model
+    // side holds no task-bridge credentials: the host drives plans directly
+    // (`TaskPlan` / product API) and the model uses the hosted `octo_plan_*`
+    // tools, which the tool bridge authenticates per session. These routes are
+    // therefore gone on purpose — a round trip that needs host credentials
+    // inside the DSH process is exactly what B17 removes.
     'POST /migrate/session': async (_url, body) => migrateSession(ctx, body),
   }
 

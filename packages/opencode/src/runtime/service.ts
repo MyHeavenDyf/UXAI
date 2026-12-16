@@ -9,6 +9,7 @@ import { startToolBridge, type ToolBridge } from "./tool-bridge"
 import { startMcpBridge, type McpBridge } from "./mcp-bridge"
 import { listRuntimeAgents, startAgentBridge, type AgentBridge } from "./agent-bridge"
 import { startTaskBridge, type TaskBridge } from "./task-bridge"
+import { PLAN_TOOL_IDS } from "./plan-tools"
 import { extractForRuntimeSession } from "./memory"
 import { RuntimeSessionMap } from "./session-map"
 import { ensureProfile } from "./profile"
@@ -489,7 +490,6 @@ async function startRuntime(directory: string, route: { provider: string; model:
             { name: "@octo-agent-ai/dsh-tool-bridge-plugin", path: path.join(root, "octo-tool-bridge") },
             { name: "@octo-agent-ai/dsh-mcp-bridge-plugin", path: path.join(root, "octo-mcp-bridge") },
             { name: "@octo-agent-ai/dsh-agent-presets-plugin", path: path.join(root, "octo-agent-presets") },
-            { name: "@octo-agent-ai/dsh-task-bridge-plugin", path: path.join(root, "octo-task-bridge") },
             {
               name: "@octo-agent-ai/dsh-agent-persona-plugin",
               path: path.join(root, "octo-agent-persona"),
@@ -508,17 +508,34 @@ async function startRuntime(directory: string, route: { provider: string; model:
         }),
       )
 
-      // P1-08: bridge bearer token must be cryptographically random.
-      const bridgeToken = `octo-bridge-${randomUUID()}`
-      const modelBridge = await startModelBridge({ directory, token: bridgeToken })
+      // P1-08: bridge bearer tokens must be cryptographically random, and each
+      // bridge gets its own (eleventh review B17): one leaked token must not
+      // unlock the others.
+      const bridgeToken = () => `octo-bridge-${randomUUID()}`
+      const modelBridgeToken = bridgeToken()
+      const modelBridge = await startModelBridge({ directory, token: modelBridgeToken })
       bridges.push(modelBridge)
-      const toolBridge = await startToolBridge({ directory, token: bridgeToken, provider, model })
+      const toolBridgeToken = bridgeToken()
+      const toolBridge = await startToolBridge({
+        directory,
+        token: toolBridgeToken,
+        provider,
+        model,
+        // Durable plan tools are host tools: the model reaches them through the
+        // tool bridge, which authenticates the session and applies the agent's
+        // ruleset, instead of addressing the task bridge directly (D-114).
+        allow: [...PLAN_TOOL_IDS],
+      })
       bridges.push(toolBridge)
-      const mcpBridge = await startMcpBridge({ directory, token: bridgeToken })
+      const mcpBridgeToken = bridgeToken()
+      const mcpBridge = await startMcpBridge({ directory, token: mcpBridgeToken })
       bridges.push(mcpBridge)
-      const agentBridge = await startAgentBridge({ directory, token: bridgeToken })
+      const agentBridgeToken = bridgeToken()
+      const agentBridge = await startAgentBridge({ directory, token: agentBridgeToken })
       bridges.push(agentBridge)
-      const taskBridge = await startTaskBridge({ token: bridgeToken })
+      // Host-side only: the task bridge keeps serving the product API and host
+      // recovery, but its coordinates are no longer handed to the model side.
+      const taskBridge = await startTaskBridge({ token: bridgeToken() })
       bridges.push(taskBridge)
 
       const started = await AgentRuntime.start({
@@ -534,21 +551,19 @@ async function startRuntime(directory: string, route: { provider: string; model:
         approvalRequests: true,
         env: {
           OCTO_MODEL_BRIDGE_URL: modelBridge.url,
-          OCTO_MODEL_BRIDGE_TOKEN: bridgeToken,
+          OCTO_MODEL_BRIDGE_TOKEN: modelBridgeToken,
           // Register every configured provider: a session may select a
           // different provider later without restarting the workspace runtime.
           OCTO_MODEL_BRIDGE_PROVIDERS: [...new Set([provider, ...(await configuredProviderIds(directory))])].join(","),
           OCTO_TOOL_BRIDGE_URL: toolBridge.url,
-          OCTO_TOOL_BRIDGE_TOKEN: bridgeToken,
+          OCTO_TOOL_BRIDGE_TOKEN: toolBridgeToken,
           OCTO_MCP_BRIDGE_URL: mcpBridge.url,
-          OCTO_MCP_BRIDGE_TOKEN: bridgeToken,
+          OCTO_MCP_BRIDGE_TOKEN: mcpBridgeToken,
           OCTO_AGENT_BRIDGE_URL: agentBridge.url,
-          OCTO_AGENT_BRIDGE_TOKEN: bridgeToken,
+          OCTO_AGENT_BRIDGE_TOKEN: agentBridgeToken,
           // The delegation tool's preset enum is fixed at materialization time;
           // the plugin compares it with the live catalog and reports drift.
           ...(delegable.length === 0 ? {} : { OCTO_AGENT_PRESET_ALLOWLIST: delegable.map((agent) => agent.name).join(",") }),
-          OCTO_TASK_BRIDGE_URL: taskBridge.url,
-          OCTO_TASK_BRIDGE_TOKEN: bridgeToken,
         },
       })
       startedRuntime = started

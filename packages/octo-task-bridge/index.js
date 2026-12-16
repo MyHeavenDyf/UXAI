@@ -76,15 +76,15 @@ const TOOLS = [
   {
     name: 'octo_plan_ready',
     description: 'List the steps that can be claimed now (dependencies satisfied).',
-    parameters: object({ planId: { type: 'string' }, force: { type: 'boolean' } }, ['planId']),
+    parameters: object({ planId: { type: 'string' } }, ['planId']),
     route: '/runtime/task/plan/ready',
     method: 'GET',
   },
   {
     name: 'octo_plan_claim',
     description:
-      'Claim one step before executing it. Claiming is a compare-and-set: a second claim of the same step fails, so a step never runs twice. An interrupted side-effect step needs force=true. The returned fence must be passed to octo_plan_complete/octo_plan_fail, so a completion from a superseded attempt is rejected.',
-    parameters: object({ planId: { type: 'string' }, stepId: { type: 'string' }, force: { type: 'boolean' } }, ['planId', 'stepId']),
+      'Claim one step before executing it. Claiming is a compare-and-set: a second claim of the same step fails, so a step never runs twice. An interrupted side-effect step stays blocked until the product confirms it; there is no way to force it from here. The returned fence must be passed to octo_plan_complete/octo_plan_fail, so a completion from a superseded attempt is rejected.',
+    parameters: object({ planId: { type: 'string' }, stepId: { type: 'string' } }, ['planId', 'stepId']),
     route: '/runtime/task/plan/claim',
     method: 'POST',
   },

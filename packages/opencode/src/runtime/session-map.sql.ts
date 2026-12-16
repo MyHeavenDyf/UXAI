@@ -17,6 +17,12 @@ export const RuntimeSessionMapTable = sqliteTable(
     directory: text().notNull(),
     agent: text(),
     title: text(),
+    /**
+     * DSH parent session of a delegated child session. Plan authorization walks
+     * this chain so a subagent may act on the steps its parent delegated
+     * (eleventh review M1 / B03).
+     */
+    parent_dsh_session_id: text(),
     created_at: integer().notNull(),
     updated_at: integer().notNull(),
     migrated: integer({ mode: "boolean" }).notNull().default(false),

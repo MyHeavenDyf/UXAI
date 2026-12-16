@@ -115,62 +115,14 @@ export class ControlPlane {
     return this.request<{ tasks: unknown[] }>("GET", `/tasks/list${status ? `?status=${encodeURIComponent(status)}` : ""}`)
   }
 
-  planCreate(input: { title: string; sessionID?: string; steps: unknown[] }) {
-    return this.request<{ planId: string; acceptance: string }>("POST", "/tasks/plan/create", input)
-  }
 
-  planStatus(planId: string) {
-    return this.request<{ planId: string; acceptance: string; steps: unknown[] }>(
-      "GET",
-      `/tasks/plan/status?planId=${encodeURIComponent(planId)}`,
-    )
-  }
 
-  planClaim(planId: string, stepId: string, force = false) {
-    return this.request<{ ok: boolean; reason?: string; fence?: number }>("POST", "/tasks/plan/claim", {
-      planId,
-      stepId,
-      force,
-    })
-  }
 
-  planComplete(
-    planId: string,
-    stepId: string,
-    input: {
-      result?: Record<string, unknown>
-      verification?: { passed: boolean; detail?: string }
-      /** Fence returned by `planClaim` (required once the step is claimed). */
-      fence?: number
-    },
-  ) {
-    return this.request("POST", "/tasks/plan/complete", { planId, stepId, ...input })
-  }
 
-  planFail(planId: string, stepId: string, error: string, fence?: number) {
-    return this.request("POST", "/tasks/plan/fail", {
-      planId,
-      stepId,
-      error,
-      ...(fence === undefined ? {} : { fence }),
-    })
-  }
 
-  planCheckpoint(planId: string, stepId: string, data: unknown) {
-    return this.request("POST", "/tasks/plan/checkpoint", { planId, stepId, data })
-  }
 
-  planMilestone(planId: string, name: string, data?: Record<string, unknown>) {
-    return this.request("POST", "/tasks/plan/milestone", { planId, name, ...(data ? { data } : {}) })
-  }
 
-  planResume(planId: string) {
-    return this.request<{ requeued: string[]; blocked: string[] }>("POST", "/tasks/plan/resume", { planId })
-  }
 
-  planCancel(planId: string) {
-    return this.request("POST", "/tasks/plan/cancel", { planId })
-  }
 
   /**
    * Drift between the profile's delegation allowlist and the live OctoAgent

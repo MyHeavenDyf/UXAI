@@ -4,6 +4,8 @@ import { Agent } from "@/agent/agent"
 import { AppRuntime } from "@/effect/app-runtime"
 import { ModelID, ProviderID } from "@/provider/schema"
 import { Permission } from "@/permission"
+import { Session } from "@/session/session"
+import { evaluate } from "@/permission/evaluate"
 import { WithInstance } from "@/project/with-instance"
 import { Plugin } from "@/plugin"
 import { MessageID, SessionID } from "@/session/schema"
@@ -38,6 +40,24 @@ export type ToolBridgeOptions = {
 export const DEFAULT_TOOL_ALLOWLIST = ["websearch", "extract_document", "load_components_docs", "internel_style_template"]
 
 export type ToolBridge = { url: string; close: () => Promise<void> }
+
+/**
+ * DSH tool names that differ from their product permission key, as
+ * `[DSH name, product key]` pairs — the same aliases the approval bridge and
+ * `src/runtime/memory.ts` use. A rule written on either side must bind the call.
+ */
+const ALIASES: ReadonlyArray<readonly [string, string]> = [
+  ["web_fetch", "webfetch"],
+  ["subagent", "task"],
+  ["ask_user_question", "question"],
+  ["todo_write", "todowrite"],
+]
+
+/** Every permission key a tool name may be governed by (itself plus its alias). */
+function permissionKeys(toolName: string) {
+  const pair = ALIASES.find(([dsh, product]) => dsh === toolName || product === toolName)
+  return pair ? [...new Set([toolName, pair[0], pair[1]])] : [toolName]
+}
 
 function json(res: ServerResponse, status: number, body: unknown) {
   const payload = JSON.stringify(body ?? null)
@@ -149,6 +169,22 @@ export async function startToolBridge(options: ToolBridgeOptions) {
                   Effect.mapError((error) => new Error(`invalid arguments for ${name}: ${String(error)}`)),
                 )
 
+                // Session-level rules apply exactly like the in-tree loop
+                // (`session/prompt.ts`): a session deny must not be bypassed by
+                // an agent allow (eleventh review B14 / T1).
+                const sessions = yield* Session.Service
+                const session = yield* sessions
+                  .get(SessionID.make(mapping.octoSessionID))
+                  .pipe(Effect.catch(() => Effect.succeed(undefined)))
+                const ruleset = Permission.merge(agent.permission, session?.permission ?? [])
+
+                // A tool that never asks (`extract_document` on an inside path,
+                // for instance) would otherwise run under a session deny, so the
+                // bridge evaluates the ruleset itself before executing. Deny
+                // wins across every name the tool may be governed by.
+                const denied = permissionKeys(name).some((key) => evaluate(key, "*", ruleset).action === "deny")
+                if (denied) throw new Error(`tool "${name}" is denied by the session ruleset`)
+
                 const abort = new AbortController()
                 req.on("close", () => abort.abort())
                 const ctx: Tool.Context = {
@@ -165,7 +201,7 @@ export async function startToolBridge(options: ToolBridgeOptions) {
                       .ask({
                         ...request,
                         sessionID: SessionID.make(mapping.octoSessionID),
-                        ruleset: Permission.merge(agent.permission),
+                        ruleset,
                       })
                       .pipe(Effect.orDie),
                 }

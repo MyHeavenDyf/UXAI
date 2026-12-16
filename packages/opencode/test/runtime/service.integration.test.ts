@@ -918,55 +918,118 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     })
   }, 120_000)
 
-  test("drives a durable plan through the DSH control plane", async () => {
+  test("drives a durable plan through the hosted plan tools", async () => {
+    // D-114: the model no longer reaches the task bridge through the DSH
+    // control plane. Plans are driven by the host, and from the model side by
+    // the hosted `octo_plan_*` tools the tool bridge authenticates per session.
     const { getRuntime } = await import("../../src/runtime/service")
-    const runtime = await getRuntime()
+    await getRuntime()
 
-    const created = await runtime.control.planCreate({
-      title: "control-plane plan",
+    const { Effect } = await import("effect")
+    const { WithInstance } = await import("../../src/project/with-instance")
+    const { AppRuntime } = await import("../../src/effect/app-runtime")
+    const { ToolRegistry } = await import("../../src/tool/registry")
+    const { Agent } = await import("../../src/agent/agent")
+    const { ProviderID, ModelID } = await import("../../src/provider/schema")
+    const { PLAN_TOOL_IDS } = await import("../../src/runtime/plan-tools")
+    const { TaskPlan, authorizePlanAccess } = await import("../../src/runtime/task-plan")
+    const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
+
+    // The hosted plan tools are registered and visible to an agent, which is
+    // what the tool bridge exposes to DSH.
+    const registered = await WithInstance.provide({
+      directory: process.cwd(),
+      fn: () =>
+        AppRuntime.runPromise(
+          Effect.gen(function* () {
+            const agents = yield* Agent.Service
+            const registry = yield* ToolRegistry.Service
+            const agent = yield* agents.get(yield* agents.defaultAgent())
+            const tools = yield* registry.tools({
+              agent,
+              providerID: ProviderID.make("octo-service"),
+              modelID: ModelID.make("service-model"),
+            })
+            return tools.map((tool) => tool.id)
+          }),
+        ),
+    })
+    for (const id of PLAN_TOOL_IDS) expect(registered).toContain(id)
+
+    // The host drives the plan lifecycle; the model reaches the same state
+    // through the hosted tools (their authorization is covered by
+    // `repro-authz.test.ts`).
+    RuntimeSessionMap.upsert({
+      dshSessionID: "ses_plan_tools",
+      octoSessionID: "ses_plan_tools_octo",
+      directory: process.cwd(),
+      migrated: false,
+    })
+    const created = TaskPlan.create({
+      title: "hosted plan",
+      sessionID: "ses_plan_tools_octo",
       steps: [
         { id: "collect", title: "collect" },
         { id: "apply", title: "apply", dependsOn: ["collect"], sideEffect: true },
       ],
     })
     expect(created.acceptance).toBe("pending")
-
-    expect((await runtime.control.planClaim(created.planId, "apply")).ok).toBe(false)
-    const collectClaim = (await runtime.control.planClaim(created.planId, "collect")) as { ok: boolean; fence?: number }
+    expect(TaskPlan.claim(created.planId, "apply").ok).toBe(false)
+    const collectClaim = TaskPlan.claim(created.planId, "collect")
     expect(collectClaim.ok).toBe(true)
-    await runtime.control.planCheckpoint(created.planId, "collect", { files: 3 })
-    await runtime.control.planMilestone(created.planId, "collected")
-    const afterCollect = (await runtime.control.planComplete(created.planId, "collect", {
-      result: { files: 3 },
-      verification: { passed: true, detail: "collect ok" },
-      fence: collectClaim.fence,
-    })) as { acceptance: string; steps: Array<{ stepId: string; checkpoints: unknown[] }> }
-    expect(afterCollect.steps.find((step) => step.stepId === "collect")?.checkpoints).toHaveLength(1)
+    TaskPlan.checkpoint(created.planId, "collect", { files: 3 })
+    TaskPlan.milestone(created.planId, "collected")
+    // B15: the model-facing path needs host-recorded evidence for every
+    // verified step, not only side-effect ones.
+    ;(await import("../../src/runtime/evidence")).Evidence.record({
+      planId: created.planId,
+      stepId: "collect",
+      fence: collectClaim.ok ? collectClaim.fence : 0,
+      tool: "test-runner",
+      command: "collect",
+      exitCode: 0,
+      output: "collected",
+    })
+    TaskPlan.complete(
+      created.planId,
+      "collect",
+      {
+        result: { files: 3 },
+        verification: { passed: true, detail: "collect ok" },
+        ...(collectClaim.ok ? { fence: collectClaim.fence } : {}),
+      },
+      { requireEvidence: true },
+    )
+    expect(TaskPlan.status(created.planId).steps.find((step) => step.stepId === "collect")?.checkpoints).toHaveLength(1)
 
-    const applyClaim = (await runtime.control.planClaim(created.planId, "apply")) as { ok: boolean; fence?: number }
+    const applyClaim = TaskPlan.claim(created.planId, "apply")
     expect(applyClaim.ok).toBe(true)
     // D-099: the tool path requires host-recorded execution evidence for
-    // side-effect steps; this control-plane test stands in for the executor.
+    // side-effect steps; this test stands in for the executor.
     ;(await import("../../src/runtime/evidence")).Evidence.record({
       planId: created.planId,
       stepId: "apply",
-      fence: applyClaim.fence ?? 0,
+      fence: applyClaim.ok ? applyClaim.fence : 0,
       tool: "test-runner",
       command: "apply",
       exitCode: 0,
       output: "applied",
     })
-    const final = (await runtime.control.planComplete(created.planId, "apply", {
-      result: { applied: true },
-      verification: { passed: true, detail: "apply ok" },
-      fence: applyClaim.fence,
-    })) as {
-      acceptance: string
-    }
-    expect(final.acceptance).toBe("accepted")
+    TaskPlan.complete(
+      created.planId,
+      "apply",
+      {
+        result: { applied: true },
+        verification: { passed: true, detail: "apply ok" },
+        ...(applyClaim.ok ? { fence: applyClaim.fence } : {}),
+      },
+      { requireEvidence: true },
+    )
+    expect(TaskPlan.status(created.planId).acceptance).toBe("accepted")
 
-    const tasks = await runtime.control.tasks()
-    expect(tasks.tasks.length).toBeGreaterThan(0)
+    // A caller without a product session is refused instead of guessed.
+    expect(authorizePlanAccess(created.planId, {}).ok).toBe(false)
+    expect(authorizePlanAccess(created.planId, { octoSessionID: "ses_plan_tools_octo" }).ok).toBe(true)
   }, 120_000)
 
   test("registers OctoAgent agents as DSH agent presets for delegation", async () => {

@@ -4,6 +4,7 @@ import z from "zod"
 import { HTTPException } from "hono/http-exception"
 import { streamSSE } from "hono/streaming"
 import { Instance } from "@/project/instance"
+import { localOperatorIdentity } from "@/runtime/operator"
 import { TaskPlan } from "@/runtime/task-plan"
 import { RuntimeSessionMap } from "@/runtime/session-map"
 import { AgentTaskEvents } from "@/runtime/agent-task-events"
@@ -169,7 +170,7 @@ export const AgentTaskRoutes = () => {
           const text =
             `检测到未完成的任务计划 ${plan.planId}（${plan.title ?? "未命名"}）。` +
             `请先用 octo_plan_status 查看状态，再用 octo_plan_claim 领取可执行步骤继续执行；` +
-            `副作用步骤需要显式确认（force）后再执行。`
+            `被中断的副作用步骤仍处于待确认状态：不要尝试领取或重放它，必须等待用户在产品界面确认后才会解除。`
           await submitRuntimePromptAsync(mapping.octoSessionID, [{ type: "text", text }], { idempotencyKey: key })
         }
         return c.json({ ok: true, plan: TaskPlan.status(plan.planId) })
@@ -253,7 +254,12 @@ export const AgentTaskRoutes = () => {
           ...(payload.detail === undefined ? {} : { detail: payload.detail }),
           ...(payload.evidence === undefined ? {} : { evidence: payload.evidence }),
         }
-        mutate(() => TaskPlan.approveStep(c.req.param("planId"), c.req.param("stepId"), verification, payload.approver))
+        // B15: the approver is the host's local operator, never a name the
+        // client typed. `payload.approver` is accepted for wire compatibility
+        // and deliberately ignored.
+        mutate(() =>
+          TaskPlan.approveStep(c.req.param("planId"), c.req.param("stepId"), verification, localOperatorIdentity()),
+        )
         return c.json({ ok: true, plan: TaskPlan.status(c.req.param("planId")) })
       },
     )

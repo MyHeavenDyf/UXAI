@@ -8,6 +8,7 @@ import { HttpApiBuilder, HttpApiError } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../api"
 import * as InstanceState from "@/effect/instance-state"
 import { TaskPlan, type PlanStatus } from "@/runtime/task-plan"
+import { localOperatorIdentity } from "@/runtime/operator"
 import { RuntimeSessionMap } from "@/runtime/session-map"
 import { AgentTaskEvents, type AgentTaskEvent } from "@/runtime/agent-task-events"
 import { abortRuntimeSession, submitRuntimePromptAsync } from "@/runtime/session-view"
@@ -84,7 +85,7 @@ export const agentTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent-ta
             const text =
               `检测到未完成的任务计划 ${plan.planId}（${plan.title ?? "未命名"}）。` +
               `请先用 octo_plan_status 查看状态，再用 octo_plan_claim 领取可执行步骤继续执行；` +
-              `副作用步骤需要显式确认（force）后再执行。`
+              `被中断的副作用步骤仍处于待确认状态：不要尝试领取或重放它，必须等待用户在产品界面确认后才会解除。`
             yield* Effect.promise(() =>
               submitRuntimePromptAsync(mapping.octoSessionID, [{ type: "text", text }], { idempotencyKey: key }),
             )
@@ -140,7 +141,12 @@ export const agentTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent-ta
             ...(ctx.payload.detail === undefined ? {} : { detail: ctx.payload.detail }),
             ...(ctx.payload.evidence === undefined ? {} : { evidence: ctx.payload.evidence }),
           }
-          yield* mutate(() => TaskPlan.approveStep(ctx.params.planId, ctx.params.stepId, verification, ctx.payload.approver))
+          // B15: the approver is the host's local operator, never a name the
+          // client typed. `ctx.payload.approver` is accepted for wire
+          // compatibility and deliberately ignored.
+          yield* mutate(() =>
+            TaskPlan.approveStep(ctx.params.planId, ctx.params.stepId, verification, localOperatorIdentity()),
+          )
           return { ok: true, plan: TaskPlan.status(ctx.params.planId) as unknown as Record<string, unknown> }
         }),
       )

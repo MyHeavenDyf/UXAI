@@ -89,12 +89,25 @@ async function resolveProjectID(directory: string) {
 async function ensureMapping(item: DshListItem, directory: string) {
   const dshSessionID = String(item.sessionId)
   const existing = RuntimeSessionMap.get(dshSessionID)
-  if (existing) return existing
+  // The parent link can appear after the child was first seen (a delegated
+  // session shows up before the list reports its parent), so it is refreshed
+  // on every pass instead of only on creation: plan authorization walks it.
+  if (existing) {
+    const parent = typeof item.parentSessionId === "string" && item.parentSessionId.length > 0 ? item.parentSessionId : undefined
+    if (parent !== undefined && existing.parentDSHSessionID !== parent) {
+      RuntimeSessionMap.upsert({ ...existing, parentDSHSessionID: parent })
+      return RuntimeSessionMap.get(dshSessionID)!
+    }
+    return existing
+  }
   RuntimeSessionMap.upsert({
     dshSessionID,
     octoSessionID: SessionID.descending(),
     directory: item.cwd ?? directory,
     migrated: false,
+    ...(typeof item.parentSessionId === "string" && item.parentSessionId.length > 0
+      ? { parentDSHSessionID: item.parentSessionId }
+      : {}),
   })
   // `upsert` writes and returns nothing; read the row back so the caller always
   // works on the persisted mapping.

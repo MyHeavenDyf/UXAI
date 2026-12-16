@@ -18,6 +18,18 @@ import { InternelImageGenerateTool } from "./internel_image_generate"
 import { KnowledgeSearchTool } from "./knowledge_search"
 import { InsightReportSearchTool } from "./insight_report_search"
 import { GetSessionIdentityTool } from "./get_session_identity"
+import {
+  OctoPlanCancelTool,
+  OctoPlanCheckpointTool,
+  OctoPlanClaimTool,
+  OctoPlanCompleteTool,
+  OctoPlanCreateTool,
+  OctoPlanFailTool,
+  OctoPlanMilestoneTool,
+  OctoPlanReadyTool,
+  OctoPlanResumeTool,
+  OctoPlanStatusTool,
+} from "@/runtime/plan-tools"
 import { ExtractDocumentTool } from "./extract_document"
 import { LoadComponentsDocsTool } from "./proto_tool/load_components_docs"
 import * as Tool from "./tool"
@@ -133,6 +145,16 @@ export const layer: Layer.Layer<
     const sessionidentity = yield* GetSessionIdentityTool
     const extractdocument = yield* ExtractDocumentTool
     const loadComponentsDocs = yield* LoadComponentsDocsTool
+    const octoPlanCreate = yield* OctoPlanCreateTool
+    const octoPlanStatus = yield* OctoPlanStatusTool
+    const octoPlanReady = yield* OctoPlanReadyTool
+    const octoPlanClaim = yield* OctoPlanClaimTool
+    const octoPlanComplete = yield* OctoPlanCompleteTool
+    const octoPlanFail = yield* OctoPlanFailTool
+    const octoPlanCheckpoint = yield* OctoPlanCheckpointTool
+    const octoPlanMilestone = yield* OctoPlanMilestoneTool
+    const octoPlanResume = yield* OctoPlanResumeTool
+    const octoPlanCancel = yield* OctoPlanCancelTool
     const agent = yield* Agent.Service
 
     const state = yield* InstanceState.make<State>(
@@ -240,6 +262,16 @@ export const layer: Layer.Layer<
           session_identity: Tool.init(sessionidentity),
           extract_document: Tool.init(extractdocument),
           components_docs: Tool.init(loadComponentsDocs),
+          octo_plan_create: Tool.init(octoPlanCreate),
+          octo_plan_status: Tool.init(octoPlanStatus),
+          octo_plan_ready: Tool.init(octoPlanReady),
+          octo_plan_claim: Tool.init(octoPlanClaim),
+          octo_plan_complete: Tool.init(octoPlanComplete),
+          octo_plan_fail: Tool.init(octoPlanFail),
+          octo_plan_checkpoint: Tool.init(octoPlanCheckpoint),
+          octo_plan_milestone: Tool.init(octoPlanMilestone),
+          octo_plan_resume: Tool.init(octoPlanResume),
+          octo_plan_cancel: Tool.init(octoPlanCancel),
           patch: Tool.init(patchtool),
           question: Tool.init(question),
           lsp: Tool.init(lsptool),
@@ -272,6 +304,16 @@ export const layer: Layer.Layer<
             tool.session_identity,
             tool.extract_document,
             tool.components_docs,
+            tool.octo_plan_create,
+            tool.octo_plan_status,
+            tool.octo_plan_ready,
+            tool.octo_plan_claim,
+            tool.octo_plan_complete,
+            tool.octo_plan_fail,
+            tool.octo_plan_checkpoint,
+            tool.octo_plan_milestone,
+            tool.octo_plan_resume,
+            tool.octo_plan_cancel,
             tool.patch,
             ...(Flag.OPENCODE_EXPERIMENTAL_LSP_TOOL ? [tool.lsp] : []),
             ...(Flag.OPENCODE_EXPERIMENTAL_PLAN_MODE && Flag.OPENCODE_CLIENT === "cli" ? [tool.plan] : []),

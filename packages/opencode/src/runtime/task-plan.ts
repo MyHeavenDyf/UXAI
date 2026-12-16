@@ -113,9 +113,22 @@ export type PlanStatus = {
 
 export type ClaimResult =
   | { ok: true; step: PlanStep; fence: number }
-  | { ok: false; reason: "not-found" | "blocked" | "already-running" | "already-finished" | "resume-blocked" | "not-running" }
+  | {
+      ok: false
+      reason:
+        | "not-found"
+        | "blocked"
+        | "already-running"
+        | "already-finished"
+        | "resume-blocked"
+        | "not-running"
+        /** The product confirmation that released this step has expired (B01). */
+        | "confirmation-expired"
+    }
 
 const PLAN_KIND = "plan"
+/** How long a product confirmation stays usable (B01 / M1). */
+const FORCE_GRANT_TTL_MS = 15 * 60_000
 const STEP_KIND = "plan.step"
 
 /** Steps the model is currently executing, per product session (evidence binding). */
@@ -167,6 +180,12 @@ function stepPayload(task: RuntimeTask) {
     owner?: string
     /** Host process running the current attempt (ninth review P0-05). */
     ownerPid?: number
+    /**
+     * One-time authorization issued by the product when an interrupted
+     * side-effect step is confirmed (B01 / M1). The next successful claim
+     * consumes it; an expired or consumed grant authorizes nothing.
+     */
+    forceGrant?: { issuedAt: number; expiresAt: number; consumedAt?: number }
   }
 }
 
@@ -328,15 +347,22 @@ export const TaskPlan = {
    */
   list(input: { sessionID?: string; directory?: string; acceptance?: PlanAcceptance; limit?: number; before?: number } = {}) {
     const limit = Math.min(Math.max(input.limit ?? 50, 1), 200)
+    // The caller passes a product session id; plans created by the model tools
+    // before B06 stored the raw DSH id, so both forms resolve to the same owner.
     const rows = TaskRegistry.list()
       .filter((task) => task.kind === PLAN_KIND)
-      .filter((task) => input.sessionID === undefined || task.sessionID === input.sessionID)
+      .filter((task) => {
+        if (input.sessionID === undefined) return true
+        if (task.sessionID === undefined) return false
+        if (task.sessionID === input.sessionID) return true
+        const mapping = RuntimeSessionMap.resolve(task.sessionID)
+        return mapping !== undefined && (mapping.octoSessionID === input.sessionID || mapping.dshSessionID === input.sessionID)
+      })
       .filter((task) => input.before === undefined || task.createdAt < input.before)
       .filter((task) => {
         if (input.directory === undefined) return true
         if (!task.sessionID) return false
-        const mapping =
-          RuntimeSessionMap.get(task.sessionID) ?? RuntimeSessionMap.byOctoSession(task.sessionID)
+        const mapping = RuntimeSessionMap.resolve(task.sessionID)
         return mapping !== undefined && path.resolve(mapping.directory) === path.resolve(input.directory)
       })
       .map((task) => ({ task, status: TaskPlan.status(task.id) }))
@@ -420,6 +446,12 @@ export const TaskPlan = {
       return { ok: false, reason: "blocked" }
     }
     if (step.resumeBlocked && options.force !== true) return { ok: false, reason: "resume-blocked" }
+    // A step released by a product confirmation carries a one-time grant: it
+    // must still be valid, and claiming consumes it (B01 / M1).
+    const pendingGrant = stepPayload(task).forceGrant
+    if (pendingGrant !== undefined && pendingGrant.consumedAt === undefined) {
+      if (pendingGrant.expiresAt <= Date.now()) return { ok: false, reason: "confirmation-expired" }
+    }
     if (task.status === "running") return { ok: false, reason: "already-running" }
     if (task.status === "succeeded" || task.status === "cancelled") return { ok: false, reason: "already-finished" }
     if (task.status === "failed") return { ok: false, reason: "already-finished" }
@@ -437,6 +469,10 @@ export const TaskPlan = {
       payload: {
         ...payload,
         resumeBlocked: false,
+        // Consume the confirmation: it authorized exactly this attempt.
+        ...(payload.forceGrant === undefined
+          ? {}
+          : { forceGrant: { ...payload.forceGrant, consumedAt: Date.now() } }),
         fence,
         claimedAt: Date.now(),
         // Which host process is running this attempt: recovery uses it to tell
@@ -478,15 +514,18 @@ export const TaskPlan = {
     if (task.status !== "running") throw new Error(`step "${stepId}" is not running`)
     const spec = payload.spec ?? { id: stepId, title: stepId }
     let verification = input.verification
-    // D-099: a passing side-effect verdict must reference execution evidence
-    // recorded by the host (never model-authored). The bridge always runs with
-    // `requireEvidence`; direct host calls are trusted and may omit it.
-    if (spec.sideEffect === true && options.requireEvidence === true && verification?.passed === true) {
+    // D-099 / B15: on the model-facing path a passing verdict must reference
+    // execution evidence recorded by the host (never model-authored) — for
+    // every step that needs verification, not only side-effect ones: a model
+    // self-report is a note, not a fact. The bridge and the hosted plan tools
+    // always run with `requireEvidence`; direct host calls are trusted and may
+    // omit it.
+    if (options.requireEvidence === true && verification?.passed === true && spec.verify !== false) {
       const evidence = verification.evidenceId
         ? Evidence.get(verification.evidenceId)
         : Evidence.forStep(planId, stepId, payload.fence)[0]
       if (!evidence || evidence.planId !== planId || evidence.stepId !== stepId) {
-        throw new Error(`side-effect step "${stepId}" requires trusted execution evidence`)
+        throw new Error(`step "${stepId}" requires trusted execution evidence recorded by the host`)
       }
       if (payload.fence !== undefined && evidence.fence !== payload.fence) {
         throw new Error(`stale evidence for step "${stepId}": evidence fence ${evidence.fence}, claim ${payload.fence}`)
@@ -652,14 +691,27 @@ export const TaskPlan = {
     })
   },
 
-  /** Confirm an interrupted side-effect step; DSH may claim it again after this. */
-  forceStep(planId: string, stepId: string) {
+  /**
+   * Confirm an interrupted side-effect step (product operator only).
+   *
+   * B01 / M1: the confirmation is a one-time authorization, not a permanent
+   * unblock. It is bound to this step, expires, and the next successful claim
+   * consumes it atomically — a replayed confirmation cannot authorize a second
+   * attempt.
+   */
+  forceStep(planId: string, stepId: string, options: { ttlMs?: number } = {}) {
     return atomic(() => {
     requirePlan(planId)
     const task = requireStep(planId, stepId)
     const payload = stepPayload(task)
     if (payload.resumeBlocked !== true) throw new Error(`step "${stepId}" is not waiting for side-effect confirmation`)
-    TaskRegistry.update(task.id, { payload: { ...payload, resumeBlocked: false } })
+    TaskRegistry.update(task.id, {
+      payload: {
+        ...payload,
+        resumeBlocked: false,
+        forceGrant: { issuedAt: Date.now(), expiresAt: Date.now() + (options.ttlMs ?? FORCE_GRANT_TTL_MS) },
+      },
+    })
     AgentTaskEvents.publish({ planId, type: "force", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
     return TaskPlan.status(planId)
     })
@@ -899,17 +951,91 @@ export function recoverInterruptedPlans() {
   return { plans: plans.length, resumed }
 }
 
+/**
+ * The plan's owning session, resolved through the runtime session map.
+ *
+ * Plans created before the identity unification (eleventh review B06) stored the
+ * raw DSH session id, plans created since store the product id. Both resolve
+ * here, so no data rewrite is needed and an unmapped id never guesses a
+ * directory.
+ */
+export function planOwner(planId: string) {
+  const sessionID = TaskPlan.status(planId).sessionID
+  if (sessionID === undefined) return { raw: undefined, octo: undefined, dsh: undefined, directory: undefined }
+  const mapping = RuntimeSessionMap.resolve(sessionID)
+  if (!mapping) return { raw: sessionID, octo: undefined, dsh: undefined, directory: undefined }
+  return { raw: sessionID, octo: mapping.octoSessionID, dsh: mapping.dshSessionID, directory: mapping.directory }
+}
+
 /** Whether a plan's owning session belongs to the workspace of one runtime. */
 export function planBelongsToDirectory(planId: string, directory: string) {
-  const sessionID = TaskPlan.status(planId).sessionID
-  if (sessionID === undefined) return false
-  return path.resolve(RuntimeSessionMap.byOctoSession(sessionID)?.directory ?? "") === path.resolve(directory)
+  const owner = planOwner(planId)
+  if (owner.directory === undefined) return false
+  return path.resolve(owner.directory) === path.resolve(directory)
 }
 
 /** The DSH session a plan's auto-continue prompt must be sent to. */
 export function planDshSessionID(planId: string) {
-  const sessionID = TaskPlan.status(planId).sessionID
-  return sessionID === undefined ? undefined : RuntimeSessionMap.byOctoSession(sessionID)?.dshSessionID
+  return planOwner(planId).dsh
+}
+
+export type PlanActor = {
+  /** Product session id of the caller, when it has one. */
+  octoSessionID?: string
+  /** DSH session id of the caller, when it has one. */
+  dshSessionID?: string
+  /** Workspace the caller runs in. */
+  directory?: string
+}
+
+export type PlanAccess = { ok: true; owner: ReturnType<typeof planOwner> } | { ok: false; reason: string }
+
+/**
+ * Who may touch a plan (eleventh review B03 / D-114).
+ *
+ * - the owning session may do everything;
+ * - a session delegated by the owner (its DSH parent chain reaches the owner)
+ *   may work on steps, but never resume or cancel the plan;
+ * - anything else — unknown sessions, other workspaces, unmapped ids — is
+ *   refused instead of guessed.
+ *
+ * The caller must be authenticated by the host (tool bridge / product API); a
+ * session id supplied by the model alone is never enough.
+ */
+export function authorizePlanAccess(
+  planId: string,
+  actor: PlanActor,
+  options: { ownerOnly?: boolean } = {},
+): PlanAccess {
+  let owner: ReturnType<typeof planOwner>
+  try {
+    owner = planOwner(planId)
+  } catch {
+    return { ok: false, reason: `plan ${planId} does not exist` }
+  }
+  if (actor.octoSessionID === undefined && actor.dshSessionID === undefined) {
+    return { ok: false, reason: "caller has no session identity" }
+  }
+  if (owner.octo === undefined) {
+    // A plan without a resolvable owner is managed from the product API only.
+    return { ok: false, reason: `plan ${planId} has no resolvable owning session` }
+  }
+  if (actor.octoSessionID !== undefined && actor.octoSessionID === owner.octo) return { ok: true, owner }
+  if (options.ownerOnly) return { ok: false, reason: `plan ${planId} can only be changed by the session that owns it` }
+  if (actor.dshSessionID !== undefined && owner.dsh !== undefined) {
+    const delegated = RuntimeSessionMap.ancestry(actor.dshSessionID).includes(owner.dsh)
+    if (delegated) {
+      if (
+        actor.directory !== undefined &&
+        owner.directory !== undefined &&
+        path.resolve(actor.directory) !== path.resolve(owner.directory)
+      ) {
+        return { ok: false, reason: `plan ${planId} belongs to another workspace` }
+      }
+      return { ok: true, owner }
+    }
+  }
+  return { ok: false, reason: `session is not the owner of plan ${planId} and was not delegated by it` }
 }
 
 export * as RuntimeTaskPlan from "./task-plan"

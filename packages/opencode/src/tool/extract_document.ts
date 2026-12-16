@@ -1,8 +1,10 @@
 import { Effect, Schema } from "effect"
 import { basename, extname, join } from "node:path"
-import { access, mkdir, open, readFile, writeFile } from "node:fs/promises"
+import { access, mkdir, open, readFile, realpath, writeFile } from "node:fs/promises"
 import * as Tool from "./tool"
 import * as Truncate from "./truncate"
+import { assertExternalDirectoryEffect } from "./external-directory"
+import { containsPath, containsPathResolved } from "../project/instance-context"
 import { InstanceState } from "@/effect/instance-state"
 import { Session } from "@/session/session"
 import XLSX_GUIDANCE from "./extract_document.xlsx.txt"
@@ -384,6 +386,23 @@ export const ExtractDocumentTool = Tool.define(
           // title 是过程展示的用户可见文字(SPEC-INS-021 §4):自研工具直接给中文
           const title = `提取文档正文:${name}`
           const started = Date.now()
+
+          // 路径边界(B14):本工具直接读盘,必须像 read/write 那样经 external_directory 把关。
+          // 先 realpath 再判越界 —— 工作区内的符号链接可能指向外部,字面前缀比较看不见这一层。
+          // 越界一律走 ctx.ask(规则集 deny 时不读盘、不弹框、不返回正文);判定放在存在性检查之前,
+          // 工作区外的路径连「文件在不在」都不该被探测。realpath 失败(文件不存在)时退回字面路径,
+          // 后续的 not-found 分支照常生效。
+          const boundary = yield* InstanceState.context
+          const resolved = yield* Effect.tryPromise(() => realpath(path)).pipe(Effect.orElseSucceed(() => path))
+          const inside = yield* Effect.tryPromise(() => containsPathResolved(resolved, boundary)).pipe(
+            Effect.orElseSucceed(() => false),
+          )
+          if (!inside) {
+            // 防御:realpath 判定越界、字面判定却「在内部」时(理论上不会同时成立),宁可拒绝也不放行。
+            if (containsPath(resolved, boundary))
+              return yield* Effect.fail(new Error(`path escapes the project boundary: ${path}`))
+            yield* assertExternalDirectoryEffect(ctx, resolved)
+          }
 
           // ⚠️ 用 node:fs 判存在、不用 Bun.file:桌面端 sidecar 是 Node 子进程,Bun.* 不存在。
           const exists = yield* Effect.tryPromise(() => access(path)).pipe(

@@ -8,6 +8,8 @@ export type RuntimeSessionMapping = {
   directory: string
   agent?: string
   title?: string
+  /** DSH session that delegated to this one, when it is a child session. */
+  parentDSHSessionID?: string
   createdAt: number
   updatedAt: number
   migrated: boolean
@@ -19,6 +21,9 @@ const toMapping = (row: typeof RuntimeSessionMapTable.$inferSelect): RuntimeSess
   directory: row.directory,
   ...(row.agent === null ? {} : { agent: row.agent }),
   ...(row.title === null ? {} : { title: row.title }),
+  ...(row.parent_dsh_session_id === null || row.parent_dsh_session_id === undefined
+    ? {}
+    : { parentDSHSessionID: row.parent_dsh_session_id }),
   createdAt: row.created_at,
   updatedAt: row.updated_at,
   migrated: row.migrated,
@@ -42,6 +47,7 @@ export const RuntimeSessionMap = {
           directory: input.directory,
           agent: input.agent ?? null,
           title: input.title ?? null,
+          parent_dsh_session_id: input.parentDSHSessionID ?? null,
           created_at: input.createdAt ?? now,
           updated_at: now,
           migrated: input.migrated,
@@ -53,6 +59,7 @@ export const RuntimeSessionMap = {
             directory: input.directory,
             agent: input.agent ?? null,
             title: input.title ?? null,
+            parent_dsh_session_id: input.parentDSHSessionID ?? null,
             updated_at: now,
             migrated: input.migrated,
           },
@@ -77,6 +84,32 @@ export const RuntimeSessionMap = {
 
   list() {
     return Database.use((db) => db.select().from(RuntimeSessionMapTable).all()).map(toMapping)
+  },
+
+  /**
+   * Resolve a session id that may be either a DSH id or a product id. Returns
+   * undefined when the id is unknown to either side, so callers can fail
+   * closed instead of guessing.
+   */
+  resolve(sessionID: string | undefined) {
+    if (!sessionID) return undefined
+    return RuntimeSessionMap.get(sessionID) ?? RuntimeSessionMap.byOctoSession(sessionID)
+  },
+
+  /**
+   * DSH session ids from `dshSessionID` up to the root, excluding itself.
+   * Bounded so a corrupted parent chain can never loop.
+   */
+  ancestry(dshSessionID: string | undefined, maxDepth = 32) {
+    const chain: string[] = []
+    const seen = new Set<string>()
+    let current = dshSessionID === undefined ? undefined : RuntimeSessionMap.get(dshSessionID)?.parentDSHSessionID
+    while (current && chain.length < maxDepth && !seen.has(current)) {
+      seen.add(current)
+      chain.push(current)
+      current = RuntimeSessionMap.get(current)?.parentDSHSessionID
+    }
+    return chain
   },
 
   remove(dshSessionID: string) {

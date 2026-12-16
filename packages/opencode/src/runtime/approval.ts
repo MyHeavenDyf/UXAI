@@ -5,6 +5,7 @@ import { WithInstance } from "@/project/with-instance"
 import { Permission } from "@/permission"
 import { PermissionID } from "@/permission/schema"
 import { SessionID } from "@/session/schema"
+import { Session } from "@/session/session"
 import * as Log from "@opencode-ai/core/util/log"
 import { RuntimeSessionMap } from "./session-map"
 import { evaluate } from "@/permission/evaluate"
@@ -13,14 +14,29 @@ import type { Ruleset } from "@/permission"
 const log = Log.create({ service: "runtime-approval" })
 
 /**
- * Product permission keys for DSH tools whose DSH name differs (the inverse of
- * the preset plugin's alias table in `packages/octo-agent-tools`).
+ * DSH tool names that differ from their product permission key, as
+ * `[DSH name, product key]` pairs — the same aliases `src/runtime/memory.ts`
+ * and the preset plugin `packages/octo-agent-tools` use. DSH sends its own
+ * names (`web_fetch`, `subagent`, `ask_user_question`, `todo_write`) while
+ * product rulesets are written with the product keys (`webfetch`, `task`,
+ * `question`, `todowrite`), so a rule on either side has to bind the call.
  */
-const PERMISSION_KEY: Record<string, string> = {
-  webfetch: "web_fetch",
-  task: "subagent",
-  question: "ask_user_question",
-  todowrite: "todo_write",
+const ALIASES: ReadonlyArray<readonly [string, string]> = [
+  ["web_fetch", "webfetch"],
+  ["subagent", "task"],
+  ["ask_user_question", "question"],
+  ["todo_write", "todowrite"],
+]
+
+/** Every permission key a DSH tool name may be governed by (itself plus its alias). */
+function permissionKeys(toolName: string) {
+  const pair = ALIASES.find(([dsh, product]) => dsh === toolName || product === toolName)
+  return pair ? [...new Set([toolName, pair[0], pair[1]])] : [toolName]
+}
+
+/** The product permission key a DSH tool name is asked under (itself when it has no alias). */
+function productKey(toolName: string) {
+  return ALIASES.find(([dsh]) => dsh === toolName)?.[1] ?? toolName
 }
 
 /** The only outcomes DSH accepts for `approval/request`. */
@@ -87,13 +103,14 @@ export const Approvals = {
       // Unattended sessions: anything not explicitly allowed is rejected. A
       // blanket `*: allow` rule (agent defaults) must not let arbitrary DSH
       // tools through; only a tool-specific allow counts. DSH tool names that
-      // differ from the product permission key are checked under both names
-      // (ninth review P1-28).
+      // differ from the product permission key are checked under every name of
+      // the pair (ninth review P1-28), and a deny on either side wins.
       const specific = policy.filter(
         (rule) => !(rule.permission === "*" && rule.pattern === "*" && rule.action === "allow"),
       )
-      const key = PERMISSION_KEY[params.toolName] ?? params.toolName
-      const allowed = [key, params.toolName].some((name) => evaluate(name, "*", specific).action === "allow")
+      const names = permissionKeys(params.toolName)
+      if (names.some((name) => evaluate(name, "*", policy).action === "deny")) return "rejected"
+      const allowed = names.some((name) => evaluate(name, "*", specific).action === "allow")
       return allowed ? "allowed-once" : "rejected"
     }
 
@@ -113,17 +130,46 @@ export const Approvals = {
         fn: () =>
           AppRuntime.runPromise(
             Effect.gen(function* () {
-              // The product ruleset applies exactly as in the in-tree loop:
-              // an agent-level deny is final, an allow settles silently and
-              // only an unmatched rule waits for the user (ninth review P1-27).
+              // The product ruleset applies exactly as in the in-tree loop
+              // (`Permission.merge(agent.permission, session.permission ?? [])`,
+              // see `src/session/prompt.ts`): a deny is final, an allow settles
+              // silently and only an unmatched rule waits for the user
+              // (ninth review P1-27).
               const agents = yield* Agent.Service
-              const agent = yield* agents
-                .get(mapping.agent ?? (yield* agents.defaultAgent()))
+              const named = yield* (
+                mapping.agent === undefined ? agents.defaultAgent() : Effect.succeed(mapping.agent)
+              ).pipe(Effect.catch(() => Effect.succeed(undefined)))
+              const agent =
+                named === undefined
+                  ? undefined
+                  : yield* agents.get(named).pipe(Effect.catch(() => Effect.succeed(undefined)))
+              // An unknown agent is a configuration error: there is no policy to
+              // evaluate, so the call is refused instead of asking the user (an
+              // empty ruleset must never be read as "nothing configured").
+              if (!agent) {
+                log.warn("approval for a session whose agent is not configured", {
+                  sessionId: params.sessionId,
+                  agent: named ?? mapping.agent,
+                  toolName: params.toolName,
+                })
+                return yield* Effect.fail(new Error(`agent "${named ?? mapping.agent}" is not configured`))
+              }
+              const sessions = yield* Session.Service
+              const session = yield* sessions
+                .get(SessionID.make(mapping.octoSessionID))
                 .pipe(Effect.catch(() => Effect.succeed(undefined)))
-              const ruleset = Permission.merge(agent?.permission ?? [])
-              const denied = [params.toolName, PERMISSION_KEY[params.toolName]]
-                .filter((key): key is string => key !== undefined)
-                .some((key) => evaluate(key, "*", ruleset).action === "deny")
+              if (!session) {
+                log.warn("approval for a session that no longer exists", {
+                  sessionId: params.sessionId,
+                  octoSessionID: mapping.octoSessionID,
+                })
+              }
+              const ruleset = Permission.merge(agent.permission, session?.permission ?? [])
+              // Deny wins across every name of the tool: an alias on one side of
+              // the pair must not be bypassed by an allow on the other.
+              const denied = permissionKeys(params.toolName).some(
+                (key) => evaluate(key, "*", ruleset).action === "deny",
+              )
               if (denied) return yield* Effect.fail(new Error(`denied by the agent ruleset: ${params.toolName}`))
               const permission = yield* Permission.Service
               // A cancel that arrived while this request was still being set up
@@ -132,8 +178,9 @@ export const Approvals = {
               yield* permission.ask({
                 id,
                 sessionID: SessionID.make(mapping.octoSessionID),
-                permission: params.toolName,
-                patterns: [params.toolName],
+                // Asked under the product key so rulesets written with it apply.
+                permission: productKey(params.toolName),
+                patterns: [productKey(params.toolName)],
                 metadata: {
                   runtime: "dsh",
                   ...(params.callId === undefined ? {} : { callId: params.callId }),

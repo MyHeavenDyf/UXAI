@@ -1,0 +1,1 @@
+ALTER TABLE `runtime_session_map` ADD `parent_dsh_session_id` text;
