@@ -70,7 +70,11 @@ function createAdapter(base, token, catalog) {
         name: info.name ?? model,
         inputModalities: info.inputModalities ?? ['text'],
         ...(info.contextWindow ? { context: { contextWindow: info.contextWindow } } : {}),
-        ...(info.reasoning ? { reasoning: { efforts: [{ id: 'default' }] } } : {}),
+        // DSH validates every adapter effort: a non-empty `id` AND `name`, no
+        // duplicates. An effort carrying only `id` makes `resolveModel` throw
+        // `INVALID_MODEL_REASONING`, which surfaces as HTTP 500 on
+        // `POST /session/:id/message` for every reasoning-capable model.
+        ...(info.reasoning ? { reasoning: { efforts: [{ id: 'default', name: 'Default' }] } } : {}),
       }
     },
     async prepareCall(provider, model) {
