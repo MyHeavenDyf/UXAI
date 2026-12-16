@@ -10,6 +10,7 @@ import type { PermissionID } from "../../src/permission/schema"
 import { RuntimeSessionMap } from "../../src/runtime/session-map"
 import { disposeAllInstances } from "../fixture/fixture"
 import { resetDatabase } from "../fixture/db"
+import { dshNodeBin } from "./fixtures/node-bin"
 
 /**
  * A minimal DSH stand-in that speaks just enough of the stdio protocol to send
@@ -54,9 +55,20 @@ rl.on("line", (line) => {
 
 let directory: string
 
+const nodeBin = await dshNodeBin()
+const describeDsh = nodeBin ? describe : describe.skip
+
 beforeEach(async () => {
   await resetDatabase()
   directory = await mkdtemp(path.join(os.tmpdir(), "octo-approval-adapter-"))
+  // `bash` must reach the user: the default agent allows it outright.
+  await Bun.write(
+    path.join(directory, "opencode.json"),
+    JSON.stringify({
+      $schema: "https://opencode.ai/config.json",
+      agent: { approval: { mode: "subagent", permission: { bash: "ask" } } },
+    }),
+  )
 })
 
 afterEach(async () => {
@@ -90,14 +102,14 @@ async function reply(requestID: PermissionID) {
   })
 }
 
-describe("runtime adapter approvals (P0-06)", () => {
+describeDsh("runtime adapter approvals (P0-06)", () => {
   test("answers DSH approval/request with the product decision", async () => {
     const { AgentRuntime } = await import("../../src/runtime/adapter")
     const output = path.join(directory, "outcome.json")
     const dshBin = path.join(directory, "fake-dsh.js")
     const sessionID = "fake-dsh-session"
     await Bun.write(dshBin, fakeDsh(sessionID, output))
-    RuntimeSessionMap.upsert({ dshSessionID: sessionID, octoSessionID: "ses_fake", directory, migrated: false })
+    RuntimeSessionMap.upsert({ dshSessionID: sessionID, octoSessionID: "ses_fake", directory, agent: "approval", migrated: false })
 
     const runtime = await AgentRuntime.start({
       dshBin,
@@ -107,7 +119,7 @@ describe("runtime adapter approvals (P0-06)", () => {
       provider: "octo-test",
       model: "test-model",
       // Bun's `node` shim cannot host DSH; use the real Node binary.
-      nodeBin: process.env.OCTO_NODE_BIN ?? "/usr/local/bin/node",
+      nodeBin,
       approvalRequests: true,
     })
 

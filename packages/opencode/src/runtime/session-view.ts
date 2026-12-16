@@ -22,7 +22,8 @@ import { eq, or } from "drizzle-orm"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { Todo } from "@/session/todo"
 import { Approvals } from "./approval"
-import { SubmitReceiptStore, findUserMessage } from "./submit-receipt"
+import { Questions } from "./question"
+import { SubmitReceiptStore, reconcilePendingReceipt, type LogEvent, type PendingPlaceholder } from "./submit-receipt"
 import { RuntimeSessionMap, type RuntimeSessionMapping } from "./session-map"
 import {
   getRuntime,
@@ -32,7 +33,7 @@ import {
   runtimeForPrompt,
   runtimeForSession,
   runtimesForDirectory,
-  stopRuntime,
+  stopRuntimeEntry,
 } from "./service"
 
 type DshListItem = {
@@ -400,9 +401,10 @@ export async function collectRuntimeEvents(
   control: { events: (sessionId: string, from?: number, limit?: number) => Promise<{ events: unknown[] }> },
   dshSessionID: string,
   pageSize = HISTORY_PAGE,
+  fromSeq = 0,
 ) {
   const events: unknown[] = []
-  let from = 0
+  let from = fromSeq
   for (;;) {
     const page = await control.events(dshSessionID, from, pageSize)
     events.push(...page.events)
@@ -449,6 +451,17 @@ export async function pageRuntimeSessionMessages(
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  // The projection's watermark can lag behind the log; refreshing first (it is
+  // incremental) keeps a window anchored at the real tail instead of silently
+  // ending before the newest events (ninth review P1-17).
+  await refreshSessionProjection(runtime.control, {
+    dshSessionID: mapping.dshSessionID,
+    octoSessionID: mapping.octoSessionID,
+    directory: mapping.directory,
+    ...(mapping.agent === undefined ? {} : { agent: mapping.agent }),
+    migrated: mapping.migrated,
+    createdAt: mapping.createdAt,
+  }).catch(() => undefined)
   const projection = getProjection(mapping.dshSessionID)
   // Tail-window pagination: read the last events first, growing the window only
   // when the page is not full yet. This is what keeps a 100k+ session cheap for
@@ -467,11 +480,12 @@ export async function pageRuntimeSessionMessages(
     windowSize *= 2
   }
   const boundaryInput = input.before ? MessageV2.cursor.decode(input.before) : undefined
+  // Same comparator as the sort below: id ties are broken by `localeCompare`.
   const older = boundaryInput
     ? rows.filter(
         (row) =>
           timeOf(row) < boundaryInput.time ||
-          (timeOf(row) === boundaryInput.time && row.info.id < boundaryInput.id),
+          (timeOf(row) === boundaryInput.time && row.info.id.localeCompare(boundaryInput.id) < 0),
       )
     : rows
   const ordered = [...older].sort((a, b) => timeOf(a) - timeOf(b) || a.info.id.localeCompare(b.info.id))
@@ -608,15 +622,27 @@ export async function promptRuntimeSession(
   const runtime = await runtimeForPrompt(mapping.dshSessionID, mapping.directory, options.route)
   const blocks = await toContentBlocksWithAttachments(parts, runtime.control)
   if (blocks.length === 0) throw new Error("a DSH prompt needs at least one text part")
-  markRuntimeBusy(runtime)
+  // Read only this turn's events after the wait instead of re-reading and
+  // re-projecting the whole log on the synchronous request path (ninth review
+  // P1-26). Without a projection watermark, fall back to the full read.
+  const since = getProjection(mapping.dshSessionID)?.lastSeq
+  markRuntimeBusy(runtime, mapping.dshSessionID)
   try {
     await runtime.submit(mapping.dshSessionID, blocks, options.idempotencyKey)
     await runtime.wait(mapping.dshSessionID)
   } finally {
-    markRuntimeIdle(runtime)
+    markRuntimeIdle(runtime, mapping.dshSessionID)
   }
 
-  const rows = (await getRuntimeSessionMessages(octoSessionID)) ?? []
+  const rows =
+    since === undefined
+      ? ((await getRuntimeSessionMessages(octoSessionID)) ?? [])
+      : MessageOverlay.apply(
+          octoSessionID,
+          toWithParts(await collectRuntimeEvents(runtime.control, mapping.dshSessionID, undefined, since), octoSessionID, {
+            directory: mapping.directory,
+          }),
+        )
   const assistant = rows.filter((row) => row.info.role === "assistant").at(-1)
   if (!assistant) throw new Error("the DSH turn produced no assistant message")
   return { info: assistant.info, parts: assistant.parts }
@@ -731,8 +757,9 @@ export const RUNTIME_HEADER = "x-opencode-runtime"
 export async function abortRuntimeSession(octoSessionID: string) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
-  // P0-06: an aborted turn must not leave an approval pending.
+  // P0-06: an aborted turn must not leave an approval or a question pending.
   Approvals.cancelSession(mapping.dshSessionID)
+  Questions.cancelSession(mapping.dshSessionID)
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
   try {
     await runtime.cancel(mapping.dshSessionID)
@@ -767,11 +794,11 @@ export async function submitRuntimePromptAsync(
   const blocks = await toContentBlocksWithAttachments(parts, runtime.control)
   if (blocks.length === 0) throw new Error("a DSH prompt needs at least one text part")
   // The enqueue is immediate; the busy marker is released by the idle handler.
-  markRuntimeBusy(runtime)
+  markRuntimeBusy(runtime, mapping.dshSessionID)
   try {
     await runtime.submit(mapping.dshSessionID, blocks, options.idempotencyKey)
   } catch (error) {
-    markRuntimeIdle(runtime)
+    markRuntimeIdle(runtime, mapping.dshSessionID)
     throw error
   }
   return true
@@ -794,26 +821,32 @@ export async function getRuntimeReceiptStatus(octoSessionID: string, key: string
   if (!mapping) return { status: "missing" }
   const stored = SubmitReceiptStore.get(mapping.dshSessionID, key)
   if (!stored) return { status: "missing" }
-  const receipt = (stored.receipt ?? {}) as { pending?: boolean; messageId?: string }
+  const receipt = (stored.receipt ?? {}) as Partial<PendingPlaceholder>
   if (receipt.pending !== true) {
     return { status: "queued", ...(typeof receipt.messageId === "string" ? { messageId: receipt.messageId } : {}) }
   }
-  if (typeof receipt.messageId !== "string" || receipt.messageId.length === 0) return { status: "unknown" }
-  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
-  const active = await runtime.control
-    .listSessions()
-    .then((page) => (page.items as Array<{ sessionId?: string; agentAvailable?: boolean }>).some((item) => item.sessionId === mapping.dshSessionID && item.agentAvailable === true))
-    .catch(() => false)
-  const found = await findUserMessage(
-    (from, limit) =>
-      runtime.control.events(mapping.dshSessionID, from, limit).then(
-        (page) => page.events as Array<{ type?: string; seq?: number; data?: { id?: string } }>,
-      ),
-    receipt.messageId,
-  )
-  if (found === "found") return { status: "queued", messageId: receipt.messageId }
-  if (found === "incomplete") return { status: "unknown", messageId: receipt.messageId }
-  return { status: active ? "unknown" : "retry", messageId: receipt.messageId }
+  const outcome = await (async () => {
+    try {
+      const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+      // Same reconciler as the submit path; a control-plane failure stays unknown.
+      return await reconcilePendingReceipt({
+        read: async (from, limit) =>
+          runtime.control.events(mapping.dshSessionID, from, limit).then((page) => page.events as LogEvent[]),
+        sessionActive: async () =>
+          (await runtime.control.listSessions()).items.some(
+            (item) =>
+              (item as { sessionId?: string }).sessionId === mapping.dshSessionID &&
+              (item as { agentAvailable?: boolean }).agentAvailable === true,
+          ),
+        pending: { ...receipt, createdAt: receipt.createdAt ?? stored.createdAt },
+      })
+    } catch {
+      // The runtime cannot be reached: never guess that a retry is safe.
+      return { decision: "unknown" as const }
+    }
+  })()
+  if (outcome.decision === "queued") return { status: "queued", messageId: outcome.messageId }
+  return { status: outcome.decision === "retry" ? "retry" : "unknown", ...(typeof receipt.messageId === "string" ? { messageId: receipt.messageId } : {}) }
 }
 
 /**
@@ -1161,7 +1194,10 @@ export async function deleteRuntimeSession(octoSessionID: string) {
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory).catch(() => undefined)
   await runtime?.cancel(mapping.dshSessionID).catch(() => {})
-  await stopRuntime(mapping.directory).catch(() => {})
+  // Only the runtime that owns this session is stopped (no live agent may hold
+  // the log); other runtimes of the workspace keep serving their sessions
+  // (ninth review P1-21).
+  if (runtime) await stopRuntimeEntry(mapping.directory, runtime).catch(() => {})
 
   const home = Flag.OPENCODE_RUNTIME_DSH_HOME
   if (home) {

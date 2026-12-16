@@ -80,11 +80,11 @@ await ensureProfile({
 
 const token = "delegate-token"
 const modelBridge = await startModelBridge({ directory: workspace, token })
-const toolBridge = await startToolBridge({ directory: workspace, token })
+const toolBridge = await startToolBridge({ directory: workspace, token, provider: PROVIDER_ID, model: MODEL })
 const agentBridge = await startAgentBridge({ directory: workspace, token })
 const runtime = await AgentRuntime.start({
   dshBin: DSH_BIN,
-  nodeBin: process.env.OCTO_NODE_BIN ?? "/usr/local/bin/node",
+  nodeBin: process.env.OCTO_NODE_BIN ?? Bun.which("node") ?? "node",
   profile: "octo-delegate",
   dshHome,
   cwd: workspace,
@@ -103,6 +103,7 @@ const runtime = await AgentRuntime.start({
   },
 })
 
+let exitCode = 0
 try {
   const sessionId = `ses_delegate_${Date.now().toString(36)}`
   const delegated: string[] = []
@@ -129,6 +130,7 @@ try {
 
   const presets = await runtime.control.agentPresets()
   const drift = await runtime.control.agentPresetDrift()
+  const brokenPresets = presets.presets.filter((preset) => preset.broken !== undefined)
   console.log(
     "DELEGATION",
     JSON.stringify({
@@ -138,14 +140,31 @@ try {
       subagentCalls: delegated.length,
       childSession: child ? { sessionId: child.sessionId, parentSessionId: child.parentSessionId } : null,
       presets: presets.presets.map((preset) => preset.id),
-      brokenPresets: presets.presets.filter((preset) => preset.broken !== undefined),
+      brokenPresets,
       drift,
     }),
   )
+  // The printed record is evidence only when every claim in it holds; a run
+  // that delegated nothing or runs on a broken roster must fail (ninth review
+  // P0-09).
+  const failures = [
+    ...(delegated.length === 0 ? ["the model never called the subagent tool"] : []),
+    ...(child ? [] : ["no child session was created under the parent"]),
+    ...(brokenPresets.length === 0 ? [] : [`broken presets: ${brokenPresets.map((preset) => preset.id).join(", ")}`]),
+    ...(drift && (drift.missing.length > 0 || drift.stale.length > 0)
+      ? [`preset drift: missing=${drift.missing.join(",")} stale=${drift.stale.join(",")}`]
+      : []),
+  ]
+  exitCode = failures.length === 0 ? 0 : 1
+  for (const failure of failures) console.error("DELEGATION FAILED:", failure)
+} catch (error) {
+  // The exit code must reflect the failure; `finally` below only cleans up.
+  exitCode = 1
+  console.error("DELEGATION FAILED:", error instanceof Error ? error.message : String(error))
 } finally {
   await runtime.dispose()
   await agentBridge.close()
   await toolBridge.close()
   await modelBridge.close()
-  process.exit(0)
+  process.exit(exitCode)
 }

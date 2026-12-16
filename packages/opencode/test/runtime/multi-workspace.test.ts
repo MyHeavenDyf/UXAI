@@ -3,6 +3,7 @@ import { mkdtemp } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { resetDatabase } from "../fixture/db"
+import { dshNodeBin } from "./fixtures/node-bin"
 
 /**
  * One DSH runtime per workspace (D-066 #1 / P0-02).
@@ -24,35 +25,52 @@ rl.on("line", (line) => {
 })
 `
 
-const previous = { ...process.env }
+const nodeBin = await dshNodeBin()
+const describeDsh = nodeBin ? describe : describe.skip
 
-beforeAll(async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "octo-multi-ws-"))
-  const dshBin = path.join(root, "fake-dsh.js")
-  await Bun.write(dshBin, fakeDsh)
-  process.env.OPENCODE_RUNTIME = "dsh"
-  process.env.OPENCODE_RUNTIME_DSH_BIN = dshBin
-  process.env.OPENCODE_RUNTIME_DSH_HOME = path.join(root, "dsh-home")
-  process.env.OPENCODE_RUNTIME_PROFILE = "octo"
-  process.env.OPENCODE_RUNTIME_NODE_BIN = process.env.OCTO_NODE_BIN ?? "/usr/local/bin/node"
-  process.env.OPENCODE_RUNTIME_PROVIDER = "octo-test"
-  process.env.OPENCODE_RUNTIME_MODEL = "test-model"
-  process.env.OPENCODE_RUNTIME_MAX_WORKSPACES = "2"
-  await resetDatabase()
-})
+/**
+ * Environment this file changes, restored key by key (never replace
+ * `process.env`). The hooks live inside the gated describe so a machine
+ * without a suitable Node leaves the environment untouched for later files.
+ */
+const env = {
+  OPENCODE_RUNTIME: "dsh",
+  OPENCODE_RUNTIME_PROFILE: "octo",
+  OPENCODE_RUNTIME_PROVIDER: "octo-test",
+  OPENCODE_RUNTIME_MODEL: "test-model",
+  OPENCODE_RUNTIME_MAX_WORKSPACES: "2",
+}
+const previous = Object.fromEntries([...Object.keys(env), "OPENCODE_RUNTIME_DSH_BIN", "OPENCODE_RUNTIME_DSH_HOME", "OPENCODE_RUNTIME_NODE_BIN"].map((key) => [key, process.env[key]]))
 
-afterAll(async () => {
-  const { stopRuntime } = await import("../../src/runtime/service")
-  await stopRuntime()
-  await resetDatabase()
-  process.env = previous
-})
+const workspaces: Record<string, string> = {}
 
-describe("per-workspace runtimes", () => {
+describeDsh("per-workspace runtimes", () => {
+  beforeAll(async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "octo-multi-ws-"))
+    const dshBin = path.join(root, "fake-dsh.js")
+    await Bun.write(dshBin, fakeDsh)
+    process.env.OPENCODE_RUNTIME_DSH_BIN = dshBin
+    process.env.OPENCODE_RUNTIME_DSH_HOME = path.join(root, "dsh-home")
+    process.env.OPENCODE_RUNTIME_NODE_BIN = nodeBin
+    for (const [key, value] of Object.entries(env)) process.env[key] = value
+    await resetDatabase()
+  })
+
+  afterAll(async () => {
+    const { stopRuntime } = await import("../../src/runtime/service")
+    await stopRuntime()
+    await resetDatabase()
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    // The stand-in never answers `shutdown`; each dispose waits out its timeout.
+  }, 60_000)
+
   test("two workspaces own different child processes and reuse their own", async () => {
     const { getRuntime, runningWorkspaces, stopRuntime } = await import("../../src/runtime/service")
-    const a = await mkdtemp(path.join(os.tmpdir(), "octo-ws-a-"))
-    const b = await mkdtemp(path.join(os.tmpdir(), "octo-ws-b-"))
+    const a = (workspaces.a = await mkdtemp(path.join(os.tmpdir(), "octo-ws-a-")))
+    const b = (workspaces.b = await mkdtemp(path.join(os.tmpdir(), "octo-ws-b-")))
 
     const runtimeA = await getRuntime(a)
     const runtimeB = await getRuntime(b)
@@ -74,12 +92,13 @@ describe("per-workspace runtimes", () => {
   test("the workspace cap reclaims the least recently used runtime", async () => {
     const { getRuntime, runningWorkspaces } = await import("../../src/runtime/service")
     // The previous test left one runtime; start two more with a cap of 2.
-    const c = await mkdtemp(path.join(os.tmpdir(), "octo-ws-c-"))
-    const d = await mkdtemp(path.join(os.tmpdir(), "octo-ws-d-"))
+    const c = (workspaces.c = await mkdtemp(path.join(os.tmpdir(), "octo-ws-c-")))
+    const d = (workspaces.d = await mkdtemp(path.join(os.tmpdir(), "octo-ws-d-")))
     await getRuntime(c)
     await getRuntime(d)
     const live = runningWorkspaces()
-    expect(live.length).toBeLessThanOrEqual(2)
-    expect(live).toContain(d)
+    // Cap of 2: the workspace idle the longest (`b`) is the one evicted.
+    expect(live).toEqual(expect.arrayContaining([c, d]))
+    expect(live).not.toContain(workspaces.b)
   }, 120_000)
 })

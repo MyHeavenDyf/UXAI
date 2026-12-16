@@ -875,7 +875,7 @@
 - 验证：连续 3 次运行均 `ok: true`（`electron 42.0.0 / node 24.15.0` 父进程，`dshPid` 子进程 `node 24.19.0`，`rejectsMissingToken: true`）。
 - 缺口：这只是**主进程级冒烟**，不含 renderer/UI 交互、不含 sidecar 打包产物与自动更新路径；完整 Electron E2E 仍未执行。
 - 复审条件：需要在 CI（macOS/Windows）跑完整桌面 E2E；或桌面 sidecar 打包方式变化。
-- 证据：`packages/desktop/scripts/electron-runtime-smoke.cjs`；运行输出 `ELECTRON_SMOKE {"electron":"42.0.0","node":"24.15.0","ok":true,…,"health":{"ok":true,…,"node":"24.19.0"},"rejectsMissingToken":true}`。
+- 证据：`packages/desktop/scripts/electron-runtime-smoke.cjs`；运行输出 `ELECTRON_SMOKE {"electron":"42.0.0","node":"24.15.0","ok":true,…,"health":{"ok":true,…,"node":"24.19.0"},"rejectsMissingToken":true}`。**2026-12-16 第九轮评审（4.1）注**：原 `usesBundledNode` 断言恒真（另一行已保证 `NODE_BIN !== process.execPath`），并未真正验证 D-011；现已改为比较子进程 `health.node` 与 `NODE_BIN` 的实际版本，该证据须重跑。
 - 状态：已定（阶段 9 自主确认，2026-12-14）。
 
 ### D-056 投影增量刷新，取消每次 10 个会话的上限（阶段 8.4，R-46④ 关闭）
@@ -1078,7 +1078,7 @@
 - 背景：UI 级 Electron E2E 暴露 `path.resolve(undefined)` —— `repoRoot()` 使用 `import.meta.dir`，它只在 Bun 存在；桌面 sidecar 由 Node 承载，`import.meta.dir` 为 `undefined`，且打包后也不存在 monorepo `packages/` 布局。结果：桌面端一旦启用 DSH 就 500（`getRuntime` 立即抛错）。
 - 结论：
   - `pluginRoot()`：`OPENCODE_RUNTIME_PLUGIN_ROOT` 优先；否则从本模块向上最多 10 层寻找含 `packages/octo-runtime` 的目录（源码/测试布局）；都没有时给出可执行错误。
-  - `opencode/script/build-node.ts` 把 7 个插件包（runtime/model/tool/mcp/agent-presets/task/agent-persona）复制到 `dist/node/runtime-plugins/`；`electron-builder.config.ts` 以 `extraResources` 发布到 `resources/runtime-plugins`。
+  - `opencode/script/build-node.ts` 把 8 个插件包（runtime/model/tool/mcp/agent-presets/task/agent-persona）复制到 `dist/node/runtime-plugins/`；`electron-builder.config.ts` 以 `extraResources` 发布到 `resources/runtime-plugins`。
   - `desktop/src/main/runtime-env.ts` 在检测到随包插件目录时注入 `OPENCODE_RUNTIME_PLUGIN_ROOT`。
   - 同时修正 P0-01 的桌面门槛：不再要求 `OPENCODE_RUNTIME_PROVIDER/MODEL` 才能启用 DSH，模型由 sidecar 从用户配置解析（env 仍可覆盖）。
 - 证据：上述文件；`packages/desktop/src/main/runtime-env.test.ts`（8 项，新增「无 provider/model 仍启用」「随包 plugin root」）。
@@ -1099,7 +1099,7 @@
 
 - 背景：`runtime-env.ts` 期望 `resources/dsh/lib/bin.js` 与 `resources/node/bin/node`，但 `extraResources` 只发布了插件包；资源缺失时 `resolveRuntimeEnv()` 返回 disabled，而 sidecar 的 `runtimeMode()` 仍默认 DSH → 干净桌面环境启动即失败（评审 P0-01）。
 - 结论：
-  - 新增 `packages/desktop/scripts/stage-runtime-resources.ts`：从 `OCTO_DSH_SOURCE`（默认 `~/dsh-spikes/S1/a/node_modules`）复制 DSH 闭包到 `resources/dsh/node_modules`、从 `OCTO_NODE_BIN` 复制 Node 到 `resources/node/bin/node`，并写 `resources/runtime-manifest.json`（版本、bin 相对路径、插件清单）。要求 Node ≥ 24.9、7 个插件包齐全，否则非零退出。
+  - 新增 `packages/desktop/scripts/stage-runtime-resources.ts`：从 `OCTO_DSH_SOURCE`（默认 `~/dsh-spikes/S1/a/node_modules`）复制 DSH 闭包到 `resources/dsh/node_modules`、从 `OCTO_NODE_BIN` 复制 Node 到 `resources/node/bin/node`，并写 `resources/runtime-manifest.json`（版本、bin 相对路径、插件清单）。要求 Node ≥ 24.9、8 个插件包齐全，否则非零退出。
   - 新增 `verify-runtime-resources.ts`：校验 manifest、DSH bin、Node bin、`opencode/dist/node/runtime-plugins/<name>/index.js`；失败即退出 1（供打包前使用）。
   - `electron-builder.config.ts` 增加 `resources/dsh`、`resources/node`、`resources/runtime-manifest.json` 三条 `extraResources`；`resources/{dsh,node,runtime-manifest.json}` 加入 `.gitignore`（840 MB 不入库）。
   - `server.ts`：`resolveRuntimeEnv()` disabled 时**显式**设置 `OPENCODE_RUNTIME=in-tree` 并告警，消除「无提示的中间状态」。

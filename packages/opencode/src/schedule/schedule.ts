@@ -227,6 +227,20 @@ export const HEADLESS_DENY: Permission.Ruleset = [
 
 const DEFAULT_TIMEOUT_MS = 900_000
 
+/** Whether two schedule specs describe the same cadence (used to detect no-op edits). */
+function sameSpec(a: ScheduleSpec, b: ScheduleSpec): boolean {
+  if (a.kind !== b.kind) return false
+  if (a.kind === "once" && b.kind === "once") return a.run_at === b.run_at
+  if (a.kind === "interval" && b.kind === "interval") return a.seconds === b.seconds
+  if (a.kind === "cron" && b.kind === "cron") return a.expr === b.expr
+  if (a.kind === "daily" && b.kind === "daily") return a.time === b.time
+  if (a.kind === "weekly" && b.kind === "weekly") {
+    return a.time === b.time && a.days.length === b.days.length && a.days.every((day, index) => day === b.days[index])
+  }
+  if (a.kind === "monthly" && b.kind === "monthly") return a.time === b.time && a.day === b.day
+  return false
+}
+
 /** Next fire time for a task after `from`; undefined when the task is done
  *  (one-shot) or its schedule can never match again. */
 export function computeNextRun(row: TaskRow, from: number): number | undefined {
@@ -398,7 +412,7 @@ export const layer: Layer.Layer<Service, never, SyncEvent.Service> = Layer.effec
       if (input.prompt !== undefined && !prompt) return yield* new InvalidError({ message: "任务内容不能为空" })
       const name = input.name === undefined ? row.name : (input.name.trim() || undefined)
 
-      const scheduleTouched =
+      const scheduleFieldsSent =
         input.schedule_kind !== undefined ||
         input.time !== undefined ||
         input.days !== undefined ||
@@ -420,6 +434,17 @@ export const layer: Layer.Layer<Service, never, SyncEvent.Service> = Layer.effec
         seconds: input.seconds ?? (row.schedule.kind === "interval" ? row.schedule.seconds : undefined),
         expr: input.expr ?? (row.schedule.kind === "cron" ? row.schedule.expr : undefined),
       }
+      // A client that resends the unchanged spec (the edit dialog sends every
+      // field) must not revalidate a fired `once` task or move its next run
+      // (ninth review P1-39).
+      const candidate = (() => {
+        try {
+          return buildSpec(kind, fields)
+        } catch {
+          return undefined
+        }
+      })()
+      const scheduleTouched = scheduleFieldsSent && (candidate === undefined || !sameSpec(candidate, row.schedule))
       if (scheduleTouched) {
         const problem = validateSpec(kind, fields)
         if (problem) return yield* new InvalidError({ message: problem })

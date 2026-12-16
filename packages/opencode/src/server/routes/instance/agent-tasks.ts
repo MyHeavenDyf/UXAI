@@ -1,0 +1,257 @@
+import { Hono } from "hono"
+import { describeRoute, resolver, validator } from "hono-openapi"
+import z from "zod"
+import { HTTPException } from "hono/http-exception"
+import { streamSSE } from "hono/streaming"
+import { Instance } from "@/project/instance"
+import { TaskPlan } from "@/runtime/task-plan"
+import { RuntimeSessionMap } from "@/runtime/session-map"
+import { AgentTaskEvents } from "@/runtime/agent-task-events"
+import { abortRuntimeSession, submitRuntimePromptAsync } from "@/runtime/session-view"
+import { errors } from "../../error"
+
+/**
+ * Legacy Hono implementation of the agent-task surface, kept behaviorally
+ * aligned with `httpapi/handlers/agent-tasks.ts`. Without it the desktop Agent
+ * Task Center 404s on the stable backend (ninth review P1-22).
+ */
+
+const PlanSchema = z.record(z.string(), z.unknown())
+const PlanListSchema = z.object({ items: z.array(PlanSchema), cursor: z.number().optional() })
+const PlanStatusResponseSchema = z.object({ ok: z.boolean(), plan: PlanSchema })
+const AcceptanceSchema = z.enum(["pending", "accepted", "rejected", "partial", "cancelled"])
+
+const ContinuePayloadSchema = z.object({ idempotencyKey: z.string().optional() })
+const ForcePayloadSchema = z.object({})
+const ApprovePayloadSchema = z.object({
+  passed: z.boolean(),
+  kind: z.enum(["command", "test", "manual", "external"]).optional(),
+  command: z.string().optional(),
+  exitCode: z.number().optional(),
+  detail: z.string().optional(),
+  evidence: z.string().optional(),
+  approver: z.string(),
+})
+
+const mappingFor = (sessionID: string | undefined) =>
+  sessionID === undefined ? undefined : (RuntimeSessionMap.get(sessionID) ?? RuntimeSessionMap.byOctoSession(sessionID))
+
+/** A plan belongs to the workspace that owns its session; unknown mappings are allowed. */
+const ownedBy = (plan: ReturnType<typeof TaskPlan.status>, directory: string) => {
+  const mapping = mappingFor(plan.sessionID)
+  return mapping === undefined || mapping.directory === directory
+}
+
+function load(planId: string, directory: string) {
+  let plan: ReturnType<typeof TaskPlan.status>
+  try {
+    plan = TaskPlan.status(planId)
+  } catch {
+    throw new HTTPException(404, { message: "Task plan not found" })
+  }
+  if (!ownedBy(plan, directory)) throw new HTTPException(404, { message: "Task plan not found" })
+  return plan
+}
+
+function mutate<T>(run: () => T): T {
+  try {
+    return run()
+  } catch (error) {
+    throw new HTTPException(400, { message: error instanceof Error ? error.message : String(error) })
+  }
+}
+
+export const AgentTaskRoutes = () => {
+  const app = new Hono()
+
+  return app
+    .get(
+      "/",
+      describeRoute({
+        summary: "List long-running task plans",
+        description: "Filter by session and acceptance; `cursor` is passed back as `before` for the next page.",
+        operationId: "agent-task.list",
+        responses: {
+          200: {
+            description: "Task plans of this workspace, newest first",
+            content: { "application/json": { schema: resolver(PlanListSchema) } },
+          },
+          ...errors(400),
+        },
+      }),
+      validator(
+        "query",
+        z.object({
+          sessionID: z.string().optional(),
+          acceptance: AcceptanceSchema.optional(),
+          // Shapes mirror the Effect contract (`limit`: number, `before`: string)
+          // so both OpenAPI specs stay identical.
+          limit: z.coerce.number().optional(),
+          before: z.string().optional(),
+        }),
+      ),
+      async (c) => {
+        const query = c.req.valid("query")
+        const before = query.before === undefined ? undefined : Number(query.before)
+        if (before !== undefined && Number.isNaN(before)) throw new HTTPException(400, { message: "invalid before cursor" })
+        const page = mutate(() => TaskPlan.list({ ...query, before, directory: Instance.directory }))
+        return c.json(page)
+      },
+    )
+    .get(
+      "/:planId",
+      describeRoute({
+        summary: "Task plan detail",
+        operationId: "agent-task.detail",
+        responses: {
+          200: { description: "Plan detail", content: { "application/json": { schema: resolver(PlanSchema) } } },
+          ...errors(404),
+        },
+      }),
+      async (c) => c.json(load(c.req.param("planId"), Instance.directory)),
+    )
+    .get(
+      "/:planId/events",
+      describeRoute({
+        summary: "Task plan event stream",
+        operationId: "agent-task.events",
+        responses: { 200: { description: "SSE", content: { "text/event-stream": { schema: resolver(z.string()) } } } },
+      }),
+      async (c) => {
+        const plan = load(c.req.param("planId"), Instance.directory)
+        return streamSSE(c, async (stream) => {
+          let done!: () => void
+          const ended = new Promise<void>((resolve) => (done = resolve))
+          const unsubscribe = AgentTaskEvents.forPlan(plan.planId, (event) => {
+            void stream.writeSSE({ event: event.type, data: JSON.stringify(event) })
+          })
+          const heartbeat = setInterval(() => {
+            void stream.writeSSE({
+              event: "ping",
+              data: JSON.stringify({ planId: plan.planId, type: "ping", at: Date.now() }),
+            })
+          }, 15_000)
+          stream.onAbort(() => {
+            clearInterval(heartbeat)
+            unsubscribe()
+            done()
+          })
+          await stream.writeSSE({
+            event: "agent-task.connected",
+            data: JSON.stringify({ planId: plan.planId, type: "agent-task.connected", at: Date.now() }),
+          })
+          // Hold the SSE response open until the client disconnects.
+          await ended
+        })
+      },
+    )
+    .post(
+      "/:planId/continue",
+      describeRoute({
+        summary: "Requeue a plan and ask its session to continue",
+        operationId: "agent-task.continue",
+        responses: {
+          200: { description: "Plan after continue", content: { "application/json": { schema: resolver(PlanStatusResponseSchema) } } },
+          ...errors(400, 404),
+        },
+      }),
+      validator("json", ContinuePayloadSchema),
+      async (c) => {
+        const plan = load(c.req.param("planId"), Instance.directory)
+        const mapping = mappingFor(plan.sessionID)
+        const payload = c.req.valid("json")
+        // Stable for a retried request and independent of the running count,
+        // which `resume` changes (ninth review P1-11).
+        const key = payload.idempotencyKey ?? `agent-task-continue:${plan.planId}:${plan.counts.succeeded}:${plan.counts.failed}`
+        if (mapping) await abortRuntimeSession(mapping.octoSessionID).catch(() => undefined)
+        mutate(() => TaskPlan.resume(plan.planId))
+        if (mapping) {
+          const text =
+            `检测到未完成的任务计划 ${plan.planId}（${plan.title ?? "未命名"}）。` +
+            `请先用 octo_plan_status 查看状态，再用 octo_plan_claim 领取可执行步骤继续执行；` +
+            `副作用步骤需要显式确认（force）后再执行。`
+          await submitRuntimePromptAsync(mapping.octoSessionID, [{ type: "text", text }], { idempotencyKey: key })
+        }
+        return c.json({ ok: true, plan: TaskPlan.status(plan.planId) })
+      },
+    )
+    .post(
+      "/:planId/pause",
+      describeRoute({
+        summary: "Pause a plan and abort its turn",
+        operationId: "agent-task.pause",
+        responses: {
+          200: { description: "Paused plan", content: { "application/json": { schema: resolver(PlanStatusResponseSchema) } } },
+          ...errors(400, 404),
+        },
+      }),
+      async (c) => {
+        const plan = load(c.req.param("planId"), Instance.directory)
+        mutate(() => TaskPlan.pause(plan.planId))
+        const mapping = mappingFor(plan.sessionID)
+        if (mapping) await abortRuntimeSession(mapping.octoSessionID).catch(() => undefined)
+        return c.json({ ok: true, plan: TaskPlan.status(plan.planId) })
+      },
+    )
+    .post(
+      "/:planId/cancel",
+      describeRoute({
+        summary: "Cancel a plan and abort its turn",
+        operationId: "agent-task.cancel",
+        responses: {
+          200: { description: "Cancelled plan", content: { "application/json": { schema: resolver(PlanStatusResponseSchema) } } },
+          ...errors(400, 404),
+        },
+      }),
+      async (c) => {
+        const plan = load(c.req.param("planId"), Instance.directory)
+        mutate(() => TaskPlan.cancel(plan.planId))
+        const mapping = mappingFor(plan.sessionID)
+        if (mapping) await abortRuntimeSession(mapping.octoSessionID).catch(() => undefined)
+        return c.json({ ok: true, plan: TaskPlan.status(plan.planId) })
+      },
+    )
+    .post(
+      "/:planId/steps/:stepId/force",
+      describeRoute({
+        summary: "Confirm an interrupted side-effect step",
+        operationId: "agent-task.force",
+        responses: {
+          200: { description: "Plan after confirming", content: { "application/json": { schema: resolver(PlanStatusResponseSchema) } } },
+          ...errors(400, 404),
+        },
+      }),
+      validator("json", ForcePayloadSchema),
+      async (c) => {
+        load(c.req.param("planId"), Instance.directory)
+        mutate(() => TaskPlan.forceStep(c.req.param("planId"), c.req.param("stepId")))
+        return c.json({ ok: true, plan: TaskPlan.status(c.req.param("planId")) })
+      },
+    )
+    .post(
+      "/:planId/steps/:stepId/approve",
+      describeRoute({
+        summary: "Record a manual verification verdict",
+        operationId: "agent-task.approve",
+        responses: {
+          200: { description: "Plan after sign-off", content: { "application/json": { schema: resolver(PlanStatusResponseSchema) } } },
+          ...errors(400, 404),
+        },
+      }),
+      validator("json", ApprovePayloadSchema),
+      async (c) => {
+        load(c.req.param("planId"), Instance.directory)
+        const payload = c.req.valid("json")
+        const verification = {
+          passed: payload.passed,
+          ...(payload.kind === undefined ? {} : { kind: payload.kind }),
+          ...(payload.command === undefined ? {} : { command: payload.command }),
+          ...(payload.exitCode === undefined ? {} : { exitCode: payload.exitCode }),
+          ...(payload.detail === undefined ? {} : { detail: payload.detail }),
+          ...(payload.evidence === undefined ? {} : { evidence: payload.evidence }),
+        }
+        mutate(() => TaskPlan.approveStep(c.req.param("planId"), c.req.param("stepId"), verification, payload.approver))
+        return c.json({ ok: true, plan: TaskPlan.status(c.req.param("planId")) })
+      },
+    )
+}

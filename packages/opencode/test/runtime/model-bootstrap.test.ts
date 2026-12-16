@@ -57,7 +57,7 @@ describeBootstrap("runtime model bootstrap", () => {
     process.env.OPENCODE_RUNTIME = "dsh"
     process.env.OPENCODE_RUNTIME_DSH_BIN = DSH_BIN!
     process.env.OPENCODE_RUNTIME_DSH_HOME = path.join(root, "dsh-home")
-    process.env.OPENCODE_RUNTIME_NODE_BIN = process.env.OCTO_NODE_BIN ?? "/usr/local/bin/node"
+    process.env.OPENCODE_RUNTIME_NODE_BIN = process.env.OCTO_NODE_BIN ?? Bun.which("node") ?? "node"
     delete process.env.OPENCODE_RUNTIME_PROVIDER
     delete process.env.OPENCODE_RUNTIME_MODEL
     process.env.OPENCODE_DB = path.join(isolated, "data", "opencode.db")

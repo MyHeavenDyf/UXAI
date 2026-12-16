@@ -14,6 +14,9 @@ export class ControlPlaneError extends Error {
 
 export type ControlFrame = { event: string; data: unknown }
 
+/** Upper bound for one control-plane round trip. */
+const CONTROL_REQUEST_TIMEOUT_MS = 30_000
+
 /** Loopback HTTP client for the `@octo-agent-ai/dsh-runtime-plugin` control plane. */
 export class ControlPlane {
   constructor(private readonly handshake: ControlPlaneHandshake) {}
@@ -27,9 +30,11 @@ export class ControlPlane {
   }
 
   async request<T = unknown>(method: "GET" | "POST", route: string, body?: unknown): Promise<T> {
+    // A hung control plane must not hang the caller forever (ninth review P1-05).
     const response = await fetch(this.handshake.url + route, {
       method,
       headers: this.headers(),
+      signal: AbortSignal.timeout(CONTROL_REQUEST_TIMEOUT_MS),
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     })
     const text = await response.text()
@@ -250,21 +255,37 @@ export class ControlPlane {
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
     let buffer = ""
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) return
-      buffer += decoder.decode(value, { stream: true })
-      let index = buffer.indexOf("\n\n")
-      while (index >= 0) {
-        const raw = buffer.slice(0, index)
-        buffer = buffer.slice(index + 2)
-        index = buffer.indexOf("\n\n")
-        if (raw.startsWith(":")) continue
-        const eventLine = raw.split("\n").find((line) => line.startsWith("event: "))
-        const dataLine = raw.split("\n").find((line) => line.startsWith("data: "))
-        if (!eventLine || !dataLine) continue
-        yield { event: eventLine.slice("event: ".length), data: JSON.parse(dataLine.slice("data: ".length)) }
+    const release = () => {
+      // Free the connection when the consumer stops early; a bare `return`
+      // leaves the body locked until GC (ninth review P1-05).
+      void reader.cancel().catch(() => {})
+    }
+    signal?.addEventListener("abort", release, { once: true })
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) return
+        buffer += decoder.decode(value, { stream: true })
+        let index = buffer.indexOf("\n\n")
+        while (index >= 0) {
+          const raw = buffer.slice(0, index)
+          buffer = buffer.slice(index + 2)
+          index = buffer.indexOf("\n\n")
+          if (raw.startsWith(":")) continue
+          const eventLine = raw.split("\n").find((line) => line.startsWith("event: "))
+          const dataLine = raw.split("\n").find((line) => line.startsWith("data: "))
+          if (!eventLine || !dataLine) continue
+          try {
+            yield { event: eventLine.slice("event: ".length), data: JSON.parse(dataLine.slice("data: ".length)) }
+          } catch {
+            // One malformed frame must not tear down the live token stream.
+            continue
+          }
+        }
       }
+    } finally {
+      signal?.removeEventListener("abort", release)
+      release()
     }
   }
 }

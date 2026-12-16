@@ -29,7 +29,7 @@
 ```markdown
 - 执行日期：2026-12-12 ~ 2026-12-14
 - DSH 版本：0.2.2-rc.5（commit 9c2670d3bce5275e0d1610272958121af87787bb）
-- Runtime 专项通过率：172/172（8 skip 为需要真实 provider 或平台条件的用例）
+- Runtime 专项通过率：172 pass / 8 skip / 0 fail（8 skip 为需要真实 provider 或平台条件的用例；2026-12-16 第九轮评审 P1-34 注：CI 未设置 `OCTO_DSH_BIN`，这 12 个真实 DSH 套件在 CI 中整体 skip，CI 绿灯不代表 DSH 路径被覆盖；`test.yml` 新增受仓库变量控制的 `dsh-runtime` job）
 - 分块回归：3,549 用例 / 132 失败（基线 3,441 / 138；无本分支引入的确定性失败）
 - P0 缺陷：0 开放（P0-01…P0-06 已关闭，见 PHASE9_REPORT §12）
 - P1 缺陷：R-53 顶层 preset 限制已显式签收（D-093）；R-56 已完成 8h soak 并降级为「中」（宿主无持续泄漏，DSH 重启峰值随历史增长）

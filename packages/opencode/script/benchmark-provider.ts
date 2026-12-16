@@ -125,10 +125,10 @@ const { AgentRuntime } = await import("../src/runtime")
 const { readTokenUsage } = await import("../src/runtime/read-model")
 
 const bridge = await startModelBridge({ directory: workspace, token: "bench-token" })
-const tools = await startToolBridge({ directory: workspace, token: "bench-token" })
+const tools = await startToolBridge({ directory: workspace, token: "bench-token", provider: PROVIDER_ID, model: MODEL })
 const runtime = await AgentRuntime.start({
   dshBin: DSH_BIN,
-  nodeBin: process.env.OCTO_NODE_BIN ?? "/usr/local/bin/node",
+  nodeBin: process.env.OCTO_NODE_BIN ?? Bun.which("node") ?? "node",
   profile: PROFILE,
   dshHome,
   cwd: workspace,

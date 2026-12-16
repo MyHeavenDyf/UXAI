@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { TaskPlan, stalledPlans } from "../../src/runtime/task-plan"
+import os from "node:os"
+import path from "node:path"
+import { TaskPlan, planBelongsToDirectory, planDshSessionID, recoverInterruptedPlans, stalledPlans } from "../../src/runtime/task-plan"
 import { TaskRegistry } from "../../src/runtime/task-registry"
 import { AgentTaskEvents, type AgentTaskEvent } from "../../src/runtime/agent-task-events"
 import { Evidence } from "../../src/runtime/evidence"
@@ -683,5 +685,58 @@ describe("pause / resume", () => {
     const plan = TaskPlan.create({ title: "paused recovery", steps: [{ id: "a", title: "a" }] })
     TaskPlan.pause(plan.planId)
     expect(stalledPlans().some((status) => status.planId === plan.planId)).toBe(false)
+  })
+})
+
+describe("interrupted-plan recovery ownership (ninth review P0-05)", () => {
+  beforeEach(async () => {
+    await resetDatabase()
+  })
+
+  afterEach(async () => {
+    await resetDatabase()
+  })
+
+  /** Overwrite the process that owns a plan's running step. */
+  function setOwnerPid(planId: string, ownerPid: number) {
+    const step = TaskRegistry.list().find((task) => task.kind === "plan.step" && (task.payload as { planId?: string }).planId === planId)!
+    TaskRegistry.update(step.id, { payload: { ...(step.payload as object), ownerPid } as never })
+  }
+
+  test("a step owned by a live process is not resumed, one owned by a dead process is", () => {
+    const live = TaskPlan.create({ title: "live", steps: [{ id: "a", title: "a" }] })
+    const dead = TaskPlan.create({ title: "dead", steps: [{ id: "a", title: "a" }] })
+    expect(TaskPlan.claim(live.planId, "a").ok).toBe(true)
+    expect(TaskPlan.claim(dead.planId, "a").ok).toBe(true)
+    // Both attempts record this process as their owner.
+    expect(TaskPlan.status(live.planId).steps[0]?.status).toBe("running")
+
+    // Nothing is interrupted while the owner is alive: another runtime starting
+    // in the same workspace must not requeue the work being executed.
+    expect(recoverInterruptedPlans().resumed).toEqual([])
+    expect(TaskPlan.status(live.planId).steps[0]?.status).toBe("running")
+
+    const exited = Bun.spawnSync([process.execPath, "-e", "process.exit(0)"])
+    setOwnerPid(dead.planId, exited.pid)
+
+    expect(recoverInterruptedPlans().resumed.map((entry) => entry.planId)).toEqual([dead.planId])
+    expect(TaskPlan.status(dead.planId).steps[0]?.status).toBe("queued")
+    expect(TaskPlan.status(live.planId).steps[0]?.status).toBe("running")
+  })
+
+  test("auto-continue only targets plans whose session belongs to the runtime's workspace", () => {
+    const here = path.join(os.tmpdir(), "octo-plan-here")
+    const elsewhere = path.join(os.tmpdir(), "octo-plan-elsewhere")
+    RuntimeSessionMap.upsert({ dshSessionID: "ses_plan_here", octoSessionID: "ses_plan_here", directory: here, migrated: false })
+    RuntimeSessionMap.upsert({ dshSessionID: "ses_plan_other_dsh", octoSessionID: "ses_plan_other", directory: elsewhere, migrated: false })
+    const local = TaskPlan.create({ title: "local", sessionID: "ses_plan_here", steps: [{ id: "a", title: "a" }] })
+    const remote = TaskPlan.create({ title: "remote", sessionID: "ses_plan_other", steps: [{ id: "a", title: "a" }] })
+
+    expect(planBelongsToDirectory(local.planId, here)).toBe(true)
+    expect(planBelongsToDirectory(remote.planId, here)).toBe(false)
+    expect(planBelongsToDirectory(remote.planId, elsewhere)).toBe(true)
+    // Forked and DSH-native sessions have a product id distinct from the DSH id.
+    expect(planDshSessionID(local.planId)).toBe("ses_plan_here")
+    expect(planDshSessionID(remote.planId)).toBe("ses_plan_other_dsh")
   })
 })

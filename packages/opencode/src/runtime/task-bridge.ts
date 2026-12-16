@@ -1,9 +1,24 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import { TaskPlan } from "./task-plan"
 import { TaskRegistry, type TaskStatus } from "./task-registry"
+import { RuntimeSessionMap } from "./session-map"
 
 export type TaskBridgeOptions = { token: string; host?: string; port?: number }
 export type TaskBridge = { url: string; close: () => Promise<void> }
+
+/**
+ * Only the session that owns a plan may resume or cancel it through the
+ * model-facing tools. Resuming requeues running steps, so a session resuming
+ * its own plan would race the step it is still executing; plans without an
+ * owning session are managed from the product API only (ninth review P1-12).
+ * Claim / complete / fail / checkpoint stay open to any session because
+ * delegated child sessions do the actual step work.
+ */
+function requireOwner(body: Record<string, unknown>, planId: string) {
+  const owner = TaskPlan.status(planId).sessionID
+  const caller = typeof body.sessionId === "string" ? RuntimeSessionMap.get(body.sessionId)?.octoSessionID : undefined
+  if (owner === undefined || caller !== owner) throw new Error(`plan ${planId} can only be resumed or cancelled by the session that owns it`)
+}
 
 function json(res: ServerResponse, status: number, body: unknown) {
   const payload = JSON.stringify(body ?? null)
@@ -112,12 +127,16 @@ export async function startTaskBridge(options: TaskBridgeOptions): Promise<TaskB
       }
       if (route === "POST /runtime/task/plan/resume") {
         const body = await readBody(req)
-        json(res, 200, TaskPlan.resume(String(body.planId)))
+        const planId = String(body.planId)
+        requireOwner(body, planId)
+        json(res, 200, TaskPlan.resume(planId))
         return
       }
       if (route === "POST /runtime/task/plan/cancel") {
         const body = await readBody(req)
-        json(res, 200, TaskPlan.cancel(String(body.planId)))
+        const planId = String(body.planId)
+        requireOwner(body, planId)
+        json(res, 200, TaskPlan.cancel(planId))
         return
       }
 

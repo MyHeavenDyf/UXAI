@@ -127,7 +127,7 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     process.env.OPENCODE_RUNTIME_DSH_BIN = DSH_BIN!
     process.env.OPENCODE_RUNTIME_DSH_HOME = path.join(root, "dsh-home")
     process.env.OPENCODE_RUNTIME_PROFILE = "octo"
-    process.env.OPENCODE_RUNTIME_NODE_BIN = process.env.OCTO_NODE_BIN ?? "/usr/local/bin/node"
+    process.env.OPENCODE_RUNTIME_NODE_BIN = process.env.OCTO_NODE_BIN ?? Bun.which("node") ?? "node"
     process.env.OPENCODE_RUNTIME_PROVIDER = "octo-service"
     process.env.OPENCODE_RUNTIME_MODEL = "service-model"
     process.env.PATH = "/usr/local/bin:/usr/bin:/bin"
@@ -256,9 +256,14 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     for (const name of ["bash", "read", "write", "edit", "glob", "grep", "todo_write", "subagent"]) {
       expect(names.has(name)).toBe(true)
     }
-    // Bridged OctoAgent tools registered by the tool bridge plugin.
-    for (const name of ["websearch", "knowledge_search", "extract_document"]) {
-      expect(names.has(name)).toBe(true)
+    // Bridged OctoAgent tools are registered for the agents that may use them.
+    // `websearch` depends on the provider (only opencode/EXA expose it), so a
+    // generic provider like this test's does not show it. Insight-only tools
+    // are deliberately not bridged (the synthetic context has no account
+    // identity; ninth review P0-01).
+    expect(names.has("extract_document")).toBe(true)
+    for (const name of ["knowledge_search", "insight_report_search", "get_session_identity"]) {
+      expect(names.has(name)).toBe(false)
     }
   }, 120_000)
 
@@ -271,7 +276,7 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     // Preset plugins activate asynchronously (tool bridge registration), so wait
     // until the restriction is visible.
     let make = await names("octo_make")
-    for (let attempt = 0; attempt < 30 && make.includes("websearch"); attempt++) {
+    for (let attempt = 0; attempt < 30 && make.includes("extract_document"); attempt++) {
       await new Promise((resolve) => setTimeout(resolve, 500))
       make = await names("octo_make")
     }
@@ -279,10 +284,10 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
 
     // The global surface has these tools; the octo_make preset removes them
     // because its OctoAgent policy denies them as whole tools.
-    expect(global).toContain("websearch")
+    expect(global).toContain("extract_document")
     expect(global).toContain("todo_write")
     expect(global).toContain("edit")
-    expect(make).not.toContain("websearch")
+    expect(make).not.toContain("extract_document")
     expect(make).not.toContain("todo_write")
     expect(make).not.toContain("edit")
     // A tool with pattern-scoped rules (`task` → specific subagent types) is not

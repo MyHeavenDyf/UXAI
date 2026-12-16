@@ -64,12 +64,20 @@ type Batcher = {
 
 const batchers = new WeakMap<PerfClient, Batcher>()
 
-function disabled() {
+/** Opt-in telemetry: on in dev builds, off in production unless explicitly enabled with `octo-perf-log=1` (ninth review 4.2). */
+export function perfLogEnabled() {
   try {
-    return globalThis.localStorage?.getItem("octo-perf-log") === "0"
+    const override = globalThis.localStorage?.getItem("octo-perf-log")
+    if (override === "1") return true
+    if (override === "0") return false
+    return Boolean(import.meta.env?.DEV)
   } catch {
     return false
   }
+}
+
+function disabled() {
+  return !perfLogEnabled()
 }
 
 function batcherFor(client: PerfClient): Batcher {

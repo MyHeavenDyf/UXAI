@@ -33,19 +33,25 @@ function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => 
   const [error, setError] = createSignal<string>()
 
   const message = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
+  // Bumped whenever the watched session changes: a plan action from the previous
+  // session must not land in the new session's dock (ninth review P1-32).
+  let generation = 0
 
   const run = async (action: (client: AgentTaskClient, planId: string) => Promise<AgentTaskPlan>) => {
     const current = plan()
     const target = client()
     if (!current || !target) return
+    const started = generation
     setBusy(true)
     setError(undefined)
     try {
-      setPlan(await action(target, current.planId))
+      const next = await action(target, current.planId)
+      if (started !== generation) return
+      setPlan(next)
     } catch (cause) {
-      setError(message(cause))
+      if (started === generation) setError(message(cause))
     } finally {
-      setBusy(false)
+      if (started === generation) setBusy(false)
     }
   }
 
@@ -53,8 +59,10 @@ function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => 
     on(
       () => [sessionID(), sdk.directory, sessionIDs?.().join("\n")] as const,
       ([id]) => {
+        generation += 1
         setPlan(undefined)
         setError(undefined)
+        setBusy(false)
         const target = client()
         if (!id || !target) return undefined
         let disposed = false
@@ -126,6 +134,8 @@ function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => 
 
         onCleanup(() => {
           disposed = true
+          generation += 1
+          setPlan(undefined)
           if (timer) clearInterval(timer)
           unwatch?.()
         })
@@ -243,7 +253,11 @@ export function SessionTaskPlanDock(props: { sessionID?: string; sessionIDs?: re
                 busy={state.busy()}
                 error={state.error()}
                 onRefresh={() => state.run((client, planId) => getAgentTask(client, planId))}
-                onContinue={() => state.run((client, planId) => continueAgentTask(client, planId))}
+                // One key per click: a retried request reuses it, a second
+                // genuine click is a new submission.
+                onContinue={() =>
+                  state.run((client, planId) => continueAgentTask(client, planId, crypto.randomUUID()))
+                }
                 onCancel={() => state.run((client, planId) => cancelAgentTask(client, planId))}
                 onPause={() => state.run((client, planId) => pauseAgentTask(client, planId))}
                 onForce={(stepId) => state.run((client, planId) => forceAgentTaskStep(client, planId, stepId))}

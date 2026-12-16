@@ -109,7 +109,10 @@ const runtimePluginsDest = path.join(distNodeDir, "runtime-plugins")
 fs.rmSync(runtimePluginsDest, { recursive: true, force: true })
 for (const name of runtimePlugins) {
   const source = path.join(dir, "..", name)
-  if (!fs.existsSync(path.join(source, "index.js"))) continue
+  if (!fs.existsSync(path.join(source, "index.js"))) {
+    // A missing plugin would ship a runtime that cannot talk to the host.
+    throw new Error(`build-node: runtime plugin "${name}" is missing at ${source}`)
+  }
   fs.cpSync(source, path.join(runtimePluginsDest, name), { recursive: true })
 }
 console.log(`Copied DSH plugins to ${runtimePluginsDest}`)

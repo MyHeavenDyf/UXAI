@@ -5,6 +5,8 @@ import { Question } from "@/question"
 import { QuestionID } from "@/question/schema"
 import { SessionID } from "@/session/schema"
 import * as Log from "@opencode-ai/core/util/log"
+import { Approvals } from "./approval"
+import { evaluate } from "@/permission/evaluate"
 import { RuntimeSessionMap } from "./session-map"
 
 const log = Log.create({ service: "runtime-question" })
@@ -49,6 +51,15 @@ export const Questions = {
       return { cancelled: true }
     }
 
+    // A scheduled (unattended) run must not block on a human: its frozen rules
+    // decide, and anything short of an explicit allow cancels the question
+    // (ninth review P1-29).
+    const policy = Approvals.policyFor(params.sessionId)
+    if (policy !== undefined && evaluate("question", "*", policy).action !== "allow") {
+      log.info("question refused by the unattended policy", { sessionId: params.sessionId })
+      return { cancelled: true }
+    }
+
     const id = QuestionID.ascending()
     const questions = params.questions.map((item, index) => ({
       id: text(item.id) ?? `q${index + 1}`,
@@ -82,6 +93,9 @@ export const Questions = {
           AppRuntime.runPromise(
             Effect.gen(function* () {
               const question = yield* Question.Service
+              // A cancel that arrived while this request was still being set up
+              // must not leave a question in the dock nobody will answer.
+              if (inflight.get(id)?.cancelled === true) return yield* Effect.fail(new Error("question cancelled before it was shown"))
               return yield* question.ask({
                 id,
                 sessionID: SessionID.make(mapping.octoSessionID),

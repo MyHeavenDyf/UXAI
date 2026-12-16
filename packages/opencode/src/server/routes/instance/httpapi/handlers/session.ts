@@ -550,12 +550,26 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
             ...(route === undefined ? {} : { route }),
           }).catch((error: { code?: string }) => {
             if (error.code === "idempotency/conflict") return "conflict" as const
+            if (error.code === "idempotency/pending") return "pending" as const
             throw error
           }),
         )
         if (message === "conflict") {
           return HttpServerResponse.jsonUnsafe(
             { error: { name: "IdempotencyConflict", code: "idempotency/conflict" } },
+            { status: 409, headers: { [RUNTIME_HEADER]: "dsh" } },
+          )
+        }
+        if (message === "pending") {
+          // Not an error of the server: the earlier submission may already be queued.
+          return HttpServerResponse.jsonUnsafe(
+            {
+              error: {
+                name: "IdempotencyPending",
+                code: "idempotency/pending",
+                message: "the submission may already be queued; poll the session receipt before retrying",
+              },
+            },
             { status: 409, headers: { [RUNTIME_HEADER]: "dsh" } },
           )
         }
@@ -606,12 +620,26 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
             { ...(key === undefined ? {} : { idempotencyKey: key }), ...(route === undefined ? {} : { route }) },
           ).catch((error: { code?: string }) => {
             if (error.code === "idempotency/conflict") return "conflict" as const
+            if (error.code === "idempotency/pending") return "pending" as const
             throw error
           }),
         )
         if (submitted === "conflict") {
           return HttpServerResponse.jsonUnsafe(
             { error: { name: "IdempotencyConflict", code: "idempotency/conflict" } },
+            { status: 409, headers: { [RUNTIME_HEADER]: "dsh" } },
+          )
+        }
+        if (submitted === "pending") {
+          // Not an error of the server: the earlier submission may already be queued.
+          return HttpServerResponse.jsonUnsafe(
+            {
+              error: {
+                name: "IdempotencyPending",
+                code: "idempotency/pending",
+                message: "the submission may already be queued; poll the session receipt before retrying",
+              },
+            },
             { status: 409, headers: { [RUNTIME_HEADER]: "dsh" } },
           )
         }

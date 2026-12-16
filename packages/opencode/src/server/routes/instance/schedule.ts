@@ -205,8 +205,11 @@ export const ScheduleRoutes = lazy(() =>
           return yield* svc
             .update(ScheduleID.descending(c.req.param("id")), {
               ...rest,
-              // zod 校验的是裸字符串;入 Effect 域前先解码成品牌化 Model
-              ...(model ? { model: Schema.decodeUnknownSync(Schedule.Model)(model) } : { model: model ?? undefined }),
+              // `null` clears the override; `undefined` leaves it untouched
+              // (ninth review P1-25, same as the Effect backend).
+              ...(model === undefined
+                ? {}
+                : { model: model === null ? null : Schema.decodeUnknownSync(Schedule.Model)(model) }),
             })
             .pipe(
               Effect.mapError((err) =>

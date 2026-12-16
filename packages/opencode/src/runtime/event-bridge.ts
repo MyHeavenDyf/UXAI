@@ -107,6 +107,12 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
   const committed = new Set<string>()
   const toolCalls = new Map<string, { name: string; input: string }>()
   const lastUser = new Map<string, string>()
+  /**
+   * DSH-shaped tool events of the current step, per session. They are folded
+   * into the assistant row at commit time so the live row carries the same
+   * tool parts as the history projection (ninth review P1-16).
+   */
+  const turnToolEvents = new Map<string, Array<{ type: string; time: number; data: Record<string, unknown> }>>()
   /** DSH event time of the latest committed user message (turn start for the UI). */
   const lastUserTime = new Map<string, number>()
 
@@ -116,6 +122,7 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
   return runtime.onAnyEvent((event) => {
     if (event.type === "turn.started") {
       committed.delete(event.sessionId)
+      turnToolEvents.delete(event.sessionId)
       return
     }
     if (event.type === "part.delta") {
@@ -139,7 +146,9 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
         }
         const messageID = `msg_stream_${attemptID || `${event.sessionId}_${time}`}`
         state = { messageID, attemptID, parts: new Map(), deltas: 0 }
-        streams.set(mapping.octoSessionID, state)
+        // Keyed by the DSH session id, like every read below: the product id
+        // differs from it for forked and DSH-native sessions (ninth review P0-04).
+        streams.set(event.sessionId, state)
         publish(mapping.directory, [
           [
             MessageV2.Event.Updated,
@@ -152,7 +161,8 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
                 mapping.directory,
                 time,
                 lastUser.get(event.sessionId),
-                lastUserTime.get(event.sessionId) ?? time,
+                // Strictly after the user row, like the committed projection.
+                (lastUserTime.get(event.sessionId) ?? time) + 1,
               ),
             },
           ],
@@ -200,7 +210,7 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
         const current = streams.get(event.sessionId)
         if (current !== state) return
         const mapping = RuntimeSessionMap.get(event.sessionId)
-        if (mapping) removeProvisional(mapping.directory, event.sessionId, state.messageID)
+        if (mapping) removeProvisional(mapping.directory, mapping.octoSessionID, state.messageID)
         streams.delete(event.sessionId)
       }, 5_000)
       timer.unref?.()
@@ -209,14 +219,32 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
 
     if (event.type === "tool.called") {
       toolCalls.set(event.callId, { name: event.name, input: event.arguments })
+      const list = turnToolEvents.get(event.sessionId) ?? []
+      list.push({
+        type: "tool/call",
+        time: Date.now(),
+        data: { callId: event.callId, name: event.name, arguments: event.arguments },
+      })
+      turnToolEvents.set(event.sessionId, list)
       return
     }
     if (event.type === "tool.result") {
+      const list = turnToolEvents.get(event.sessionId) ?? []
+      const resultMessage = (event as { message?: unknown }).message
+      const record = (resultMessage ?? {}) as Record<string, unknown>
+      list.push({
+        type: "tool/result",
+        time: Date.now(),
+        // The memory projection keys tool results by `message.toolCallId`.
+        data: { message: { toolCallId: event.callId, ...record } },
+      })
+      turnToolEvents.set(event.sessionId, list)
       const mapping = RuntimeSessionMap.get(event.sessionId)
       const claim = mapping ? TaskPlan.activeClaim(mapping.octoSessionID) : undefined
       const call = toolCalls.get(event.callId)
-      if (!mapping || !claim) return
+      // Release the cached arguments whether or not this session tracks evidence.
       toolCalls.delete(event.callId)
+      if (!mapping || !claim) return
       const message = (event as {
         message?: { content?: unknown; isError?: boolean; metadata?: Record<string, unknown> }
       }).message ?? {}
@@ -269,11 +297,17 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
     const raw = event.event as { data?: { stream?: unknown[] }; time?: number }
     const stream = Array.isArray(raw?.data?.stream) ? raw.data.stream : []
     // A live commit carries only the assistant message; seed the projection with
-    // the user message time so the turn duration is not "0 秒".
-    const rows = toWithParts([event.event], mapping.octoSessionID, {
+    // the user message time so the turn duration is not "0 秒", the real user
+    // parent id, and the tool events of this step so the live row matches the
+    // history projection (ninth review P1-16).
+    const toolEvents = innerType === "assistant/message" ? (turnToolEvents.get(event.sessionId) ?? []) : []
+    const rows = toWithParts([...toolEvents, event.event], mapping.octoSessionID, {
       directory: mapping.directory,
       boundary: lastUserTime.get(event.sessionId),
+      parentID: lastUser.get(event.sessionId),
     })
+    // The step's tool events are now part of the committed row.
+    if (toolEvents.length > 0) turnToolEvents.delete(event.sessionId)
     for (const row of rows) {
       const deltas = row.info.role === "assistant" && !live ? deltaEvents(row, stream) : []
       // Remove the provisional streaming row in the same publish batch, before

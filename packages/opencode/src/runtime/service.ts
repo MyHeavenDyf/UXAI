@@ -2,6 +2,7 @@ import path from "node:path"
 import { existsSync } from "node:fs"
 import { createHash, randomUUID } from "node:crypto"
 import { Flag } from "@opencode-ai/core/flag/flag"
+import { Auth } from "@/auth"
 import { AgentRuntime } from "./adapter"
 import { startModelBridge, type ModelBridge } from "./model-bridge"
 import { startToolBridge, type ToolBridge } from "./tool-bridge"
@@ -18,7 +19,16 @@ import { AppRuntime } from "@/effect/app-runtime"
 import { WithInstance } from "@/project/with-instance"
 import { Effect } from "effect"
 import * as Log from "@opencode-ai/core/util/log"
-import { beginAutoContinue, clearAutoContinue, commitAutoContinue, recoverInterruptedPlans, stalledPlans, TaskPlan } from "./task-plan"
+import {
+  beginAutoContinue,
+  clearAutoContinue,
+  commitAutoContinue,
+  planBelongsToDirectory,
+  planDshSessionID,
+  recoverInterruptedPlans,
+  stalledPlans,
+  TaskPlan,
+} from "./task-plan"
 import { attachRuntimeEventBridge } from "./event-bridge"
 import { RUNTIME_CAPABILITY_MATRIX } from "./capability"
 
@@ -63,6 +73,25 @@ type RuntimeEntry = {
   lastUsed: number
   /** In-flight turns; a busy runtime is never reclaimed (P1-04). */
   active: number
+  /**
+   * In-flight turns per DSH session. Idle notifications arrive per session, so
+   * a per-runtime counter would let session A ending release session B's marker
+   * (ninth review P1-02). `at` is the last activity seen for that session.
+   */
+  turns: Map<string, { count: number; at: number }>
+}
+
+/** A turn with no idle notification for this long is treated as lost. */
+const TURN_STALE_MS = 6 * 60 * 60 * 1000
+
+/** Drop turn markers that never received their idle notice; returns whether any changed. */
+function pruneStaleTurns(entry: RuntimeEntry) {
+  const now = Date.now()
+  for (const [sessionID, turn] of entry.turns) {
+    if (now - turn.at < TURN_STALE_MS) continue
+    entry.active = Math.max(0, entry.active - turn.count)
+    entry.turns.delete(sessionID)
+  }
 }
 
 /**
@@ -86,6 +115,34 @@ const starting = new Map<string, Promise<RuntimeEntry>>()
 /** dshSessionID → runtime key that serves its turns (refreshed on every prompt). */
 const sessionOwners = new Map<string, string>()
 let lastError: string | undefined
+/** Periodic lease-expiry sweep for running steps whose owner is gone or silent. */
+let leaseTimer: ReturnType<typeof setInterval> | undefined
+function scheduleLeaseSweep() {
+  if (leaseTimer) return
+  leaseTimer = setInterval(() => {
+    const recovered = recoverInterruptedPlans()
+    if (recovered.resumed.length > 0) log.info("recovered expired task claims", { resumed: recovered.resumed })
+  }, 5 * 60_000)
+  leaseTimer.unref?.()
+}
+/**
+ * Stop every DSH child before the host exits. Installed only once a runtime
+ * exists, so processes that never start DSH keep the default signal behaviour
+ * (ninth review P0-07).
+ */
+let shutdownHooked = false
+function hookShutdown() {
+  if (shutdownHooked) return
+  shutdownHooked = true
+  for (const [signal, code] of [
+    ["SIGINT", 130],
+    ["SIGTERM", 143],
+  ] as const) {
+    process.once(signal, () => {
+      void stopRuntime().finally(() => process.exit(code))
+    })
+  }
+}
 
 // Read lazily so operators (and tests) can tune them without a module reload.
 // `MAX_WORKSPACES` is kept for compatibility; the value now caps live runtimes
@@ -140,6 +197,7 @@ function reclaim(keep: string) {
   const now = Date.now()
   for (const [key, entry] of [...runtimes]) {
     if (key === keep) continue
+    pruneStaleTurns(entry)
     // A runtime with an in-flight turn is never reclaimed, even when idle-looking.
     if (entry.active > 0) continue
     const idle = idleReclaimMs()
@@ -154,7 +212,10 @@ function reclaim(keep: string) {
   while (runtimes.size > maxRuntimes()) {
     const oldest = [...runtimes.entries()]
       .filter(([key]) => key !== keep)
-      .filter(([, entry]) => entry.active === 0)
+      .filter(([, entry]) => {
+        pruneStaleTurns(entry)
+        return entry.active === 0
+      })
       .sort((a, b) => a[1].lastUsed - b[1].lastUsed)[0]
     if (!oldest) {
       // Every other runtime is busy: allow a temporary over-cap process rather
@@ -226,15 +287,25 @@ export async function resolveProviderModel(directory: string): Promise<{ provide
             const parsed = Provider.parseModel(cfg.model)
             return { provider: parsed.providerID, model: parsed.modelID }
           }
-          // No explicit `model`: use the first explicitly configured provider
-          // that has **credentials** and a model catalog, so a clean install
-          // can list and read sessions (and prompt) without a top-level model.
-          // Providers without credentials are skipped: guessing those produced
-          // a confusing ProviderModelNotFoundError and a dead sidebar.
+          // No explicit `model`: use the first configured provider that has
+          // **credentials** and a model catalog, so a clean install can list and
+          // read sessions (and prompt) without a top-level model. Credentials
+          // may live inline, in the auth store (`auth.json`, written by
+          // `POST /auth/:providerID`) or in the environment (ninth review P1-06).
+          const auth = yield* Auth.Service
+          const authenticatedProviders = yield* auth.all().pipe(
+            Effect.map((entries) => new Set(Object.keys(entries))),
+            Effect.catch(() => Effect.succeed(new Set<string>())),
+          )
           for (const [provider, entry] of Object.entries(cfg.provider ?? {})) {
             const models = Object.keys((entry as { models?: Record<string, unknown> }).models ?? {})
             const options = (entry as { options?: { apiKey?: string; headers?: Record<string, string> } }).options
-            const authenticated = Boolean(options?.apiKey) || Boolean(options?.headers && Object.keys(options.headers).length > 0)
+            const envKey = Object.keys(process.env).some((key) => /^[A-Z0-9_]+_API_KEY$/.test(key) && key.toLowerCase().includes(provider.toLowerCase()))
+            const authenticated =
+              Boolean(options?.apiKey) ||
+              Boolean(options?.headers && Object.keys(options.headers).length > 0) ||
+              authenticatedProviders.has(provider) ||
+              envKey
             if (models.length > 0 && authenticated) return { provider, model: models[0]! }
           }
           throw new Error(
@@ -333,7 +404,9 @@ export async function getRuntime(
   const resolved = path.resolve(directory)
   if (route) return (await startRuntime(resolved, route)).runtime
 
-  const candidates = entriesForDirectory(resolved).sort((a, b) => b[1].lastUsed - a[1].lastUsed)
+  const candidates = entriesForDirectory(resolved)
+    .filter(([, entry]) => entry.runtime.alive)
+    .sort((a, b) => b[1].lastUsed - a[1].lastUsed)
   const chosen = candidates.find(([, entry]) => entry.active > 0) ?? candidates[0]
   if (chosen) {
     chosen[1].lastUsed = Date.now()
@@ -363,13 +436,24 @@ async function startRuntime(directory: string, route: { provider: string; model:
   const key = runtimeKey(directory, route.provider, route.model)
   const existing = runtimes.get(key)
   if (existing) {
-    existing.lastUsed = Date.now()
-    reclaim(key)
-    return existing
+    if (existing.runtime.alive) {
+      existing.lastUsed = Date.now()
+      reclaim(key)
+      return existing
+    }
+    // A crashed runtime is discarded and replaced instead of being handed out
+    // forever (ninth review P1-01).
+    runtimes.delete(key)
+    forgetOwner(key)
+    void disposeStopped(existing).catch(() => {})
   }
   const pending = starting.get(key)
   if (pending) return pending
 
+  // Resources acquired by this start, released if a later step fails. Without
+  // this the bridges and the child outlive the failed start (ninth review P0-07).
+  const bridges: Array<{ close: () => Promise<void> }> = []
+  let startedRuntime: AgentRuntime | undefined
   const task = (async (): Promise<RuntimeEntry> => {
     try {
       if (!runtimeEnabled()) throw new Error("the DeepSeek Harness runtime is disabled (OPENCODE_RUNTIME=in-tree)")
@@ -427,10 +511,15 @@ async function startRuntime(directory: string, route: { provider: string; model:
       // P1-08: bridge bearer token must be cryptographically random.
       const bridgeToken = `octo-bridge-${randomUUID()}`
       const modelBridge = await startModelBridge({ directory, token: bridgeToken })
-      const toolBridge = await startToolBridge({ directory, token: bridgeToken })
+      bridges.push(modelBridge)
+      const toolBridge = await startToolBridge({ directory, token: bridgeToken, provider, model })
+      bridges.push(toolBridge)
       const mcpBridge = await startMcpBridge({ directory, token: bridgeToken })
+      bridges.push(mcpBridge)
       const agentBridge = await startAgentBridge({ directory, token: bridgeToken })
+      bridges.push(agentBridge)
       const taskBridge = await startTaskBridge({ token: bridgeToken })
+      bridges.push(taskBridge)
 
       const started = await AgentRuntime.start({
         dshBin,
@@ -462,12 +551,13 @@ async function startRuntime(directory: string, route: { provider: string; model:
           OCTO_TASK_BRIDGE_TOKEN: bridgeToken,
         },
       })
+      startedRuntime = started
       // Memory adaptation (D-037): extract on DSH session idle, using the
       // shadow mapping for the OctoAgent directory and the event log for
       // messages. Failures stay silent, matching the in-tree worker.
       started.onSessionIdle((sessionID) => {
-        // An async submit marked this runtime busy; any idle turn releases one.
-        markRuntimeIdle(started)
+        // An async submit marked this runtime busy; idle is per session.
+        markRuntimeIdle(started, sessionID)
         const mapping = RuntimeSessionMap.get(sessionID)
         void extractForRuntimeSession({
           control: started.control,
@@ -480,10 +570,44 @@ async function startRuntime(directory: string, route: { provider: string; model:
       // republished as the product's own message events.
       attachRuntimeEventBridge(started)
 
+      const entry: RuntimeEntry = {
+        directory,
+        provider,
+        model,
+        profile,
+        ...(delegable.length === 0 ? {} : { defaultAgent: delegable[0]!.name }),
+        runtime: started,
+        bridges: { model: modelBridge, tool: toolBridge, mcp: mcpBridge, agent: agentBridge, task: taskBridge },
+        lastUsed: Date.now(),
+        active: 0,
+        turns: new Map(),
+      }
+      // Registered before any turn is enqueued so busy marks below are kept.
+      // A stop requested while this start was in flight wins over it.
+      if (stopping.has(key)) {
+        stopping.delete(key)
+        throw new Error(`the runtime start for ${directory} was cancelled`)
+      }
+      hookShutdown()
+      scheduleLeaseSweep()
+      runtimes.set(key, entry)
+      // A crash must release this runtime so the next request starts a fresh
+      // child instead of failing against a dead one (ninth review P1-01).
+      started.onExit(() => {
+        log.warn("dsh runtime exited", { directory, provider, model })
+        const current = runtimes.get(key)
+        if (current?.runtime !== started) return
+        runtimes.delete(key)
+        forgetOwner(key)
+        void disposeStopped(current).catch(() => {})
+      })
+
       // Long-running task recovery (review §3.3): plans whose steps were
-      // running when the process died are resumed on startup — safe steps are
-      // requeued, side-effect steps stay blocked until they are forced — and the
-      // owning session is asked to continue, so no user "continue" is needed.
+      // running when their owning process died are resumed — safe steps are
+      // requeued, side-effect steps stay blocked until they are forced — and
+      // the owning session is asked to continue, so no user "continue" is
+      // needed. Plans still owned by a live process are never touched, so this
+      // is safe to run on every runtime start.
       const recovery = recoverInterruptedPlans()
       if (recovery.resumed.length > 0) log.info("recovered interrupted task plans", { resumed: recovery.resumed })
       if (process.env.OCTO_TASK_AUTO_CONTINUE !== "0") {
@@ -495,7 +619,12 @@ async function startRuntime(directory: string, route: { provider: string; model:
         const candidates = [...recovery.resumed.map((entry) => entry.planId), ...stalledPlans().map((plan) => plan.planId)]
         for (const planId of candidates) {
           const plan = TaskPlan.status(planId)
-          if (!plan.sessionID) continue
+          // Only this workspace's plans are continued from this runtime: another
+          // workspace's session would run with the wrong cwd, skills and tools
+          // (ninth review P0-05). Its own runtime continues it when it starts.
+          if (!plan.sessionID || !planBelongsToDirectory(planId, directory)) continue
+          const dshSessionID = planDshSessionID(planId)
+          if (dshSessionID === undefined) continue
           // Mark pending first (dedupe concurrent restarts), commit only after a
           // successful receipt, and clear on failure so the next restart retries.
           if (!beginAutoContinue(planId)) continue
@@ -506,9 +635,9 @@ async function startRuntime(directory: string, route: { provider: string; model:
           // Stable idempotency key + busy marker: a crash after the enqueue and
           // before the commit must not resubmit, and the LRU must not reclaim the
           // runtime mid-recovery (sixth review P1-03).
-          markRuntimeBusy(started)
+          markRuntimeBusy(started, dshSessionID)
           void started
-            .submit(plan.sessionID, [{ type: "text", text }], `auto-continue:${planId}`)
+            .submit(dshSessionID, [{ type: "text", text }], `auto-continue:${planId}`)
             .then(() => commitAutoContinue(planId))
             .catch((error) => {
               clearAutoContinue(planId)
@@ -517,23 +646,13 @@ async function startRuntime(directory: string, route: { provider: string; model:
         }
       }
 
-      const entry: RuntimeEntry = {
-        directory,
-        provider,
-        model,
-        profile,
-        ...(delegable.length === 0 ? {} : { defaultAgent: delegable[0]!.name }),
-        runtime: started,
-        bridges: { model: modelBridge, tool: toolBridge, mcp: mcpBridge, agent: agentBridge, task: taskBridge },
-        lastUsed: Date.now(),
-        active: 0,
-      }
-      runtimes.set(key, entry)
       reclaim(key)
       lastError = undefined
       return entry
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error)
+      await startedRuntime?.dispose().catch(() => {})
+      for (const bridge of bridges) await bridge.close().catch(() => {})
       throw error
     } finally {
       starting.delete(key)
@@ -554,7 +673,19 @@ async function disposeStopped(entry: RuntimeEntry) {
   await entry.bridges.task.close().catch(() => {})
 }
 
+/** Runtime keys whose in-flight start must not be registered once it finishes. */
+const stopping = new Set<string>()
+
+/** Mark in-flight starts of one workspace (or all) as cancelled; they are disposed instead of registered. */
+function stopStarting(directory?: string) {
+  const prefix = directory === undefined ? "" : `${path.resolve(directory)}\0`
+  for (const key of starting.keys()) {
+    if (key.startsWith(prefix)) stopping.add(key)
+  }
+}
+
 export async function stopRuntime(directory?: string) {
+  stopStarting(directory)
   const keys = directory === undefined ? [...runtimes.keys()] : entriesForDirectory(directory).map(([key]) => key)
   for (const key of keys) {
     const entry = runtimes.get(key)
@@ -640,22 +771,35 @@ export function runtimeDefaultAgent(directory: string) {
     .find((agent): agent is string => agent !== undefined)
 }
 
-/** Mark a runtime busy for the duration of a turn (P1-04 LRU protection). */
-export function markRuntimeBusy(runtime: AgentRuntime) {
+/** Mark a turn of one DSH session busy (P1-04 LRU protection, per session since P1-02). */
+export function markRuntimeBusy(runtime: AgentRuntime, dshSessionID: string) {
   for (const entry of runtimes.values()) {
     if (entry.runtime !== runtime) continue
+    pruneStaleTurns(entry)
     entry.active += 1
+    const turn = entry.turns.get(dshSessionID)
+    if (turn) {
+      turn.count += 1
+      turn.at = Date.now()
+    } else entry.turns.set(dshSessionID, { count: 1, at: Date.now() })
     return
   }
 }
 
-export function markRuntimeIdle(runtime: AgentRuntime) {
+/** Mark one DSH session idle; a different session ending leaves other markers alone. */
+export function markRuntimeIdle(runtime: AgentRuntime, dshSessionID: string) {
   for (const entry of runtimes.values()) {
     if (entry.runtime !== runtime) continue
     if (entry.active > 0) entry.active -= 1
+    const turn = entry.turns.get(dshSessionID)
+    if (turn && turn.count > 0) {
+      turn.count -= 1
+      if (turn.count === 0) entry.turns.delete(dshSessionID)
+    }
     return
   }
 }
+
 
 /** Workspace directories that currently own a live runtime. */
 export function runningWorkspaces() {

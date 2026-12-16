@@ -165,32 +165,14 @@ export function applyOptimisticRemove(draft: OptimisticStore, input: OptimisticR
   delete draft.part[input.messageID]
 }
 
+// Production setters delegate to the pure helpers so there is one behavior
+// (the tests exercise the code the app runs; ninth review 4.1).
 function setOptimisticAdd(setStore: (...args: unknown[]) => void, input: OptimisticAddInput) {
-  setStore("message", input.sessionID, (messages: Message[] | undefined) => {
-    if (!messages) return [input.message]
-    const result = Binary.search(messages, input.message.id, (m) => m.id)
-    const next = [...messages]
-    next.splice(result.index, 0, input.message)
-    return next
-  })
-  setStore("part", input.message.id, sortParts(input.parts))
+  setStore(produce((draft: OptimisticStore) => applyOptimisticAdd(draft, input)))
 }
 
 function setOptimisticRemove(setStore: (...args: unknown[]) => void, input: OptimisticRemoveInput) {
-  setStore("message", input.sessionID, (messages: Message[] | undefined) => {
-    if (!messages) return messages
-    const result = Binary.search(messages, input.messageID, (m) => m.id)
-    if (!result.found) return messages
-    const next = [...messages]
-    next.splice(result.index, 1)
-    return next
-  })
-  setStore("part", (part: Record<string, Part[] | undefined>) => {
-    if (!(input.messageID in part)) return part
-    const next = { ...part }
-    delete next[input.messageID]
-    return next
-  })
+  setStore(produce((draft: OptimisticStore) => applyOptimisticRemove(draft, input)))
 }
 
 export const { use: useSync, provider: SyncProvider } = createSimpleContext({
@@ -343,6 +325,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
             delete draft.cursor[key]
             delete draft.complete[key]
             delete draft.loading[key]
+            delete draft.error[key]
           }
         }),
       )
@@ -440,10 +423,16 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       limit: number
       before?: string
       mode?: "replace" | "prepend"
+      /** A reconnect resync must not be swallowed by an in-flight load (ninth review P1-33). */
+      force?: boolean
     }) => {
       const key = keyFor(input.directory, input.sessionID)
-      if (meta.loading[key]) return
+      if (meta.loading[key] && !input.force) return
 
+      // Sample the status when the request is *issued*: whether the fetched
+      // snapshot can lag behind SSE depends on that moment, not on when the
+      // response lands (ninth review P1-31).
+      const busyAtRequest = globalSync.child(input.directory, { bootstrap: false })[0].session_status[input.sessionID]?.type === "busy"
       setMeta("loading", key, true)
       await fetchMessages(input)
         .then((page) => {
@@ -460,7 +449,8 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
             clearOptimistic(input.directory, input.sessionID, messageID)
           }
           const [store] = globalSync.child(input.directory, { bootstrap: false })
-          const busy = store.session_status[input.sessionID]?.type === "busy"
+          const busyAtResponse = store.session_status[input.sessionID]?.type === "busy"
+          const busy = busyAtRequest || busyAtResponse
           const message = resolveMessagePage({
             mode: input.mode,
             fetched: next.session,
@@ -592,6 +582,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
                 setStore,
                 sessionID,
                 limit,
+                ...(opts?.force ? { force: true } : {}),
               })
 
         await Promise.all([sessionReq, messagesReq])

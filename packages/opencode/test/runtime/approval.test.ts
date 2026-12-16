@@ -52,10 +52,22 @@ async function waitForPending(directory: string, count: number) {
 beforeEach(async () => {
   await resetDatabase()
   directory = await mkdtemp(path.join(os.tmpdir(), "octo-approval-"))
+  await Bun.write(
+    path.join(directory, "opencode.json"),
+    JSON.stringify({
+      $schema: "https://opencode.ai/config.json",
+      agent: {
+        // Waits for the user on `bash`; everything else is allowed by the defaults.
+        approval: { mode: "subagent", permission: { bash: "ask" } },
+        locked: { mode: "subagent", permission: { bash: "deny" } },
+      },
+    }),
+  )
   RuntimeSessionMap.upsert({
     dshSessionID: "dsh-approval",
     octoSessionID: "ses_approval",
     directory,
+    agent: "approval",
     migrated: false,
   })
 })
@@ -107,6 +119,23 @@ describe("DSH approvals (P0-06)", () => {
 
   test("an approval for an unmapped session is cancelled without asking", async () => {
     await expect(Approvals.request({ sessionId: "dsh-unknown", toolName: "bash" })).resolves.toBe("cancelled")
+    expect(await listPending(directory)).toHaveLength(0)
+  }, 60_000)
+
+  test("an agent-level deny is final and never becomes a prompt", async () => {
+    RuntimeSessionMap.upsert({
+      dshSessionID: "dsh-locked",
+      octoSessionID: "ses_locked",
+      directory,
+      agent: "locked",
+      migrated: false,
+    })
+    await expect(Approvals.request({ sessionId: "dsh-locked", toolName: "bash" })).resolves.toBe("rejected")
+    expect(await listPending(directory)).toHaveLength(0)
+  }, 60_000)
+
+  test("an agent-level allow settles without asking the user", async () => {
+    await expect(Approvals.request({ sessionId: "dsh-approval", toolName: "edit" })).resolves.toBe("allowed-once")
     expect(await listPending(directory)).toHaveLength(0)
   }, 60_000)
 })

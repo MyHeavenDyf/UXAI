@@ -1,33 +1,41 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import { Effect, Schema } from "effect"
+import { Agent } from "@/agent/agent"
 import { AppRuntime } from "@/effect/app-runtime"
+import { ModelID, ProviderID } from "@/provider/schema"
+import { Permission } from "@/permission"
 import { WithInstance } from "@/project/with-instance"
 import { Plugin } from "@/plugin"
-import { runtimeDirectoryForDSH } from "./session-view"
+import { MessageID, SessionID } from "@/session/schema"
 import { ToolRegistry } from "@/tool/registry"
 import * as Tool from "@/tool/tool"
 import { toJsonSchema } from "@/util/effect-zod"
-import { MessageID, SessionID } from "@/session/schema"
+import { RuntimeSessionMap } from "./session-map"
 
 export type ToolBridgeOptions = {
   directory: string
   token: string
+  /**
+   * Runtime route of the owning process. Tool visibility follows
+   * `ToolRegistry.tools({ agent, providerID, modelID })`, exactly like the
+   * in-tree loop, so agent- and provider-level restrictions keep applying.
+   */
+  provider?: string
+  model?: string
   host?: string
   port?: number
-  /** Tool ids exposed to the runtime; defaults to the session-independent set. */
+  /** Additional tool ids exposed on top of the agent's visible set. */
   allow?: string[]
 }
 
-/** Tools that do not depend on an OctoAgent session, message history or identity. */
-export const DEFAULT_TOOL_ALLOWLIST = [
-  "websearch",
-  "knowledge_search",
-  "insight_report_search",
-  "extract_document",
-  "load_components_docs",
-  "internel_style_template",
-  "get_session_identity",
-]
+/**
+ * Tools that do not depend on an OctoAgent session, message history or
+ * identity. Agent-only tools (`knowledge_search`, `insight_report_search`,
+ * `get_session_identity`) are deliberately absent: they need the identity
+ * context the bridge cannot supply and are only visible to `octo_insight`
+ * (ninth review P0-01).
+ */
+export const DEFAULT_TOOL_ALLOWLIST = ["websearch", "extract_document", "load_components_docs", "internel_style_template"]
 
 export type ToolBridge = { url: string; close: () => Promise<void> }
 
@@ -46,12 +54,56 @@ async function readBody(req: IncomingMessage) {
 
 /**
  * Loopback bridge that lets DeepSeek Harness proxy tools into OctoAgent's tool
- * registry. DSH already gates execution with its own approval pipeline, so the
- * synthetic tool context records permission requests instead of asking again.
+ * registry. DSH's sandbox does not gate these tools (RISK_REGISTER R-40), so the
+ * bridge is the permission boundary: only tools visible to the session's agent
+ * are exposed and every call goes through the product's `Permission.ask`.
  */
-export async function startToolBridge(options: ToolBridgeOptions): Promise<ToolBridge> {
+export async function startToolBridge(options: ToolBridgeOptions) {
   const host = options.host ?? "127.0.0.1"
-  const allow = new Set(options.allow ?? DEFAULT_TOOL_ALLOWLIST)
+  const allow = new Set([...DEFAULT_TOOL_ALLOWLIST, ...(options.allow ?? [])])
+  const providerID = ProviderID.make(options.provider ?? "unknown")
+  const modelID = ModelID.make(options.model ?? "unknown")
+
+  /** The agent a DSH session runs as, and the tools that agent may see. */
+  const visible = (agentName: string | undefined) =>
+    Effect.gen(function* () {
+      const agents = yield* Agent.Service
+      const named = agentName ?? (yield* agents.defaultAgent())
+      const agent = yield* agents.get(named).pipe(Effect.catch(() => Effect.succeed(undefined)))
+      if (!agent) throw new Error(`agent "${named}" is not configured`)
+      const registry = yield* ToolRegistry.Service
+      // Agent-declared whole-tool denies are enforced by `Permission.disabled`
+      // (they hide and block, see `tool/registry.ts`); the remaining rules are
+      // evaluated per call through `ctx.ask`.
+      const tools = (yield* registry.tools({ agent, providerID, modelID })).filter(
+        (tool) => !Permission.disabled([tool.id], agent.permission).has(tool.id),
+      )
+      return { agent, tools }
+    })
+  /**
+   * The DSH plugin registers tools once per profile, while each DSH session
+   * runs as a different product agent. Register the union of what any agent
+   * may see; execution still checks the session's own agent (ninth review P0-01).
+   */
+  const listableTools = () =>
+    WithInstance.provide({
+      directory: options.directory,
+      fn: () =>
+        AppRuntime.runPromise(
+          Effect.gen(function* () {
+            const agents = yield* Agent.Service
+            const registry = yield* ToolRegistry.Service
+            const seen = new Map<string, { id: string; description?: unknown; parameters: unknown }>()
+            for (const agent of yield* agents.list()) {
+              const visible = (yield* registry.tools({ agent, providerID, modelID })).filter(
+                (tool) => !Permission.disabled([tool.id], agent.permission).has(tool.id),
+              )
+              for (const tool of visible) if (!seen.has(tool.id)) seen.set(tool.id, tool)
+            }
+            return [...seen.values()]
+          }),
+        ),
+    })
 
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? host}`)
@@ -62,12 +114,9 @@ export async function startToolBridge(options: ToolBridgeOptions): Promise<ToolB
 
     const run = async () => {
       if (req.method === "GET" && url.pathname === "/runtime/tool/list") {
-        const defs = await WithInstance.provide({
-          directory: options.directory,
-          fn: () => AppRuntime.runPromise(ToolRegistry.Service.use((registry) => registry.all())),
-        })
+        const tools = await listableTools()
         json(res, 200, {
-          tools: defs
+          tools: tools
             .filter((def) => allow.has(def.id))
             .map((def) => ({
               name: def.id,
@@ -82,55 +131,61 @@ export async function startToolBridge(options: ToolBridgeOptions): Promise<ToolB
         const body = await readBody(req)
         const name = String(body.name ?? "")
         const args = (body.args ?? {}) as unknown
-        const sessionId = String(body.sessionId ?? "ses_runtime_bridge")
-        // P0-02: the session's own workspace wins over the runtime startup dir.
-        const directory = runtimeDirectoryForDSH(sessionId) ?? options.directory
+        const sessionId = String(body.sessionId ?? "")
+        // Unknown sessions get no tools at all (fail closed).
+        const mapping = RuntimeSessionMap.get(sessionId)
+        if (!mapping) throw new Error(`tool "${name}" refused: unknown runtime session`)
 
         const result = await WithInstance.provide({
-          directory,
-          fn: async () => {
-            const defs = await AppRuntime.runPromise(ToolRegistry.Service.use((registry) => registry.all()))
-            const def = defs.find((candidate) => candidate.id === name)
-            if (!def || !allow.has(def.id)) throw new Error(`tool "${name}" is not exposed by the bridge`)
+          directory: mapping.directory,
+          fn: () =>
+            AppRuntime.runPromise(
+              Effect.gen(function* () {
+                const { agent, tools } = yield* visible(mapping.agent)
+                const def = tools.find((candidate) => candidate.id === name)
+                if (!def || !allow.has(def.id)) throw new Error(`tool "${name}" is not exposed by the bridge`)
 
-            const decoded = await Effect.runPromise(
-              Schema.decodeUnknownEffect(def.parameters as never)(args).pipe(
-                Effect.mapError((error) => new Error(`invalid arguments for ${name}: ${String(error)}`)),
-              ),
-            )
+                const decoded = yield* Schema.decodeUnknownEffect(def.parameters as never)(args).pipe(
+                  Effect.mapError((error) => new Error(`invalid arguments for ${name}: ${String(error)}`)),
+                )
 
-            const abort = new AbortController()
-            req.on("close", () => abort.abort())
-            const ctx: Tool.Context = {
-              sessionID: SessionID.make(sessionId),
-              messageID: MessageID.ascending(),
-              agent: "runtime-bridge",
-              abort: abort.signal,
-              messages: [],
-              metadata: () => Effect.void,
-              // DSH's approval pipeline is authoritative for bridged tools; the
-              // OctoAgent permission request is recorded, never re-asked.
-              ask: () => Effect.void,
-            }
+                const abort = new AbortController()
+                req.on("close", () => abort.abort())
+                const ctx: Tool.Context = {
+                  sessionID: SessionID.make(mapping.octoSessionID),
+                  messageID: MessageID.ascending(),
+                  agent: agent.name,
+                  abort: abort.signal,
+                  messages: [],
+                  metadata: () => Effect.void,
+                  // Same gate as the in-tree loop: the agent's ruleset decides,
+                  // and an unresolved rule becomes a product approval request.
+                  ask: (request) =>
+                    permission
+                      .ask({
+                        ...request,
+                        sessionID: SessionID.make(mapping.octoSessionID),
+                        ruleset: Permission.merge(agent.permission),
+                      })
+                      .pipe(Effect.orDie),
+                }
 
-            // Plugin mapping (phase 6): apply the same before/after hooks the
-            // in-tree session loop applies around tool execution
-            // (`src/session/prompt.ts:1141,1220`).
-            const plugin = await AppRuntime.runPromise(Plugin.Service.use((service) => Effect.succeed(service)))
-            const before = { args: decoded as Record<string, unknown> }
-            await AppRuntime.runPromise(
-              plugin.trigger("tool.execute.before", { tool: name, sessionID: sessionId, callID: `${name}-bridge` }, before),
-            )
-            const output = await Effect.runPromise(def.execute(before.args as never, ctx))
-            await AppRuntime.runPromise(
-              plugin.trigger(
-                "tool.execute.after",
-                { tool: name, sessionID: sessionId, callID: `${name}-bridge`, args: before.args },
-                output,
-              ),
-            )
-            return { title: output.title, metadata: output.metadata, output: output.output }
-          },
+                // Plugin mapping (phase 6): apply the same before/after hooks the
+                // in-tree session loop applies around tool execution
+                // (`src/session/prompt.ts:1141,1220`).
+                const plugin = yield* Plugin.Service
+                const permission = yield* Permission.Service
+                const before = { args: decoded as Record<string, unknown> }
+                yield* plugin.trigger("tool.execute.before", { tool: name, sessionID: mapping.octoSessionID, callID: `${name}-bridge` }, before)
+                const output = yield* def.execute(before.args as never, ctx)
+                yield* plugin.trigger(
+                  "tool.execute.after",
+                  { tool: name, sessionID: mapping.octoSessionID, callID: `${name}-bridge`, args: before.args },
+                  output,
+                )
+                return { title: output.title, metadata: output.metadata, output: output.output }
+              }),
+            ),
         })
 
         json(res, 200, { value: result })
@@ -158,3 +213,5 @@ export async function startToolBridge(options: ToolBridgeOptions): Promise<ToolB
     },
   }
 }
+
+export * as RuntimeToolBridge from "./tool-bridge"

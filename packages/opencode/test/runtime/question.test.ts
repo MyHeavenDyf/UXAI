@@ -7,6 +7,7 @@ import { AppRuntime } from "../../src/effect/app-runtime"
 import { WithInstance } from "../../src/project/with-instance"
 import { Question } from "../../src/question"
 import type { QuestionID } from "../../src/question/schema"
+import { Approvals } from "../../src/runtime/approval"
 import { Questions } from "../../src/runtime/question"
 import { RuntimeSessionMap } from "../../src/runtime/session-map"
 import { disposeAllInstances } from "../fixture/fixture"
@@ -104,5 +105,21 @@ describe("DSH user questions (P1-08)", () => {
       Questions.request({ sessionId: "dsh-unknown", questions: [{ id: "q1", question: "Continue?" }] }),
     ).resolves.toEqual({ cancelled: true })
     expect(await listPending()).toHaveLength(0)
+  }, 60_000)
+
+  test("an unattended session never waits for a human unless its rules allow questions", async () => {
+    // A scheduled run has no user to answer; its frozen policy decides.
+    Approvals.registerPolicy("dsh-question", [{ permission: "question", pattern: "*", action: "deny" }])
+    await expect(
+      Questions.request({ sessionId: "dsh-question", questions: [{ id: "q1", question: "Continue?" }] }),
+    ).resolves.toEqual({ cancelled: true })
+    expect(await listPending()).toHaveLength(0)
+
+    Approvals.registerPolicy("dsh-question", [{ permission: "question", pattern: "*", action: "allow" }])
+    const allowed = Questions.request({ sessionId: "dsh-question", questions: [{ id: "q1", question: "Continue?" }] })
+    const items = await waitForPending(1)
+    await reply(items[0]!.id, [["Answer"]])
+    await expect(allowed).resolves.toMatchObject({ answers: [{ id: "q1" }] })
+    Approvals.clearPolicy("dsh-question")
   }, 60_000)
 })

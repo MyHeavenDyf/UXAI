@@ -9,6 +9,7 @@ import { Format } from "@/format"
 import { ArtifactRoutes } from "./artifact"
 import { CommentRoutes } from "./comment"
 import { ScheduleRoutes } from "./schedule"
+import { AgentTaskRoutes } from "./agent-tasks"
 import { TuiRoutes } from "./tui"
 import { Instance } from "@/project/instance"
 import { InstanceRuntime } from "@/project/instance-runtime"
@@ -233,6 +234,7 @@ export const InstanceRoutes = (upgrade: UpgradeWebSocket, opts?: CorsOptions): H
     .route("/tui", TuiRoutes())
     .route("/studio", StudioRoutes())
     .route("/schedule", ScheduleRoutes())
+    .route("/agent-tasks", AgentTaskRoutes())
     .post(
       "/instance/dispose",
       describeRoute({

@@ -118,7 +118,7 @@ const { AgentRuntime } = await import("../src/runtime")
 const start = async () =>
   AgentRuntime.start({
     dshBin: DSH_BIN,
-    nodeBin: process.env.OCTO_NODE_BIN ?? "/usr/local/bin/node",
+    nodeBin: process.env.OCTO_NODE_BIN ?? Bun.which("node") ?? "node",
     profile: PROFILE,
     dshHome,
     cwd: workspace,
@@ -168,7 +168,13 @@ if (SOAK_MINUTES > 0) {
         const sessionId = `ses_soak_${index}`
         try {
           await runtime.submit(sessionId, [{ type: "text", text: `soak turn ${turns}` }])
-          await runtime.wait(sessionId)
+          // A hung wait must not stall the whole soak silently.
+          await Promise.race([
+            runtime.wait(sessionId),
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error(`soak turn timed out after 5 minutes`)), 5 * 60_000),
+            ),
+          ])
           turns += 1
         } catch {
           failures += 1
@@ -185,6 +191,12 @@ if (SOAK_MINUTES > 0) {
     await runtime.dispose()
   }
   console.log("SOAK", JSON.stringify({ minutes: SOAK_MINUTES, turns, failures, restarts, peakRssKb }))
+  // A soak with failed turns is not a passed soak.
+  if (failures > 0) {
+    const soakError = new Error(`soak recorded ${failures} failed turn(s)`)
+    failed = soakError
+    console.error("MEASURE_FAILED", soakError.message)
+  }
 }
 } catch (error) {
   failed = error

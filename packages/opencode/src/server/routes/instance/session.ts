@@ -39,6 +39,7 @@ import {
   abortRuntimeSession,
   createRuntimeSession,
   getRuntimeSessionInfo,
+  getRuntimeMessage,
   getRuntimeSessionMessages,
   getRuntimeReceiptStatus,
   mergeRuntimeSessions,
@@ -51,6 +52,8 @@ import {
   revertRuntimeSession,
   unrevertRuntimeSession,
   promptRuntimeSession,
+  commandRuntimeSession,
+  RUNTIME_SUPPORTED_OPERATIONS,
   readRuntimeMessages,
   selectRuntimeModel,
   unsupportedPromptFields,
@@ -1125,6 +1128,15 @@ export const SessionRoutes = lazy(() =>
       ),
       async (c) => {
         const params = c.req.valid("param")
+        // DSH sessions are projected from the runtime event log, not the
+        // product message table; a single read must see the same rows the list
+        // returns (ninth review P1-24).
+        if (runtimeEnabled() && isRuntimeSession(params.sessionID)) {
+          const row = await getRuntimeMessage(params.sessionID, params.messageID)
+          if (!row) return c.json({ error: { message: "message not found" } }, 404)
+          c.header(RUNTIME_HEADER, "dsh")
+          return c.json(row)
+        }
         const message = await MessageV2.get({
           sessionID: params.sessionID,
           messageID: params.messageID,
@@ -1346,11 +1358,26 @@ export const SessionRoutes = lazy(() =>
             ...(route === undefined ? {} : { route }),
           }).catch((error: { code?: string }) => {
             if (error.code === "idempotency/conflict") return "conflict" as const
+            if (error.code === "idempotency/pending") return "pending" as const
             throw error
           })
           if (message === "conflict") {
             c.header(RUNTIME_HEADER, "dsh")
             return c.json({ error: { name: "IdempotencyConflict", code: "idempotency/conflict" } }, 409)
+          }
+          if (message === "pending") {
+            // Not an error of the server: the earlier submission may already be queued.
+            c.header(RUNTIME_HEADER, "dsh")
+            return c.json(
+              {
+                error: {
+                  name: "IdempotencyPending",
+                  code: "idempotency/pending",
+                  message: "the submission may already be queued; poll the session receipt before retrying",
+                },
+              },
+              409,
+            )
           }
           if (message) {
             c.header(RUNTIME_HEADER, "dsh")
@@ -1412,11 +1439,26 @@ export const SessionRoutes = lazy(() =>
             key === undefined ? {} : { idempotencyKey: key },
           ).catch((error: { code?: string }) => {
             if (error.code === "idempotency/conflict") return "conflict" as const
+            if (error.code === "idempotency/pending") return "pending" as const
             throw error
           })
           if (accepted === "conflict") {
             c.header(RUNTIME_HEADER, "dsh")
             return c.json({ error: { name: "IdempotencyConflict", code: "idempotency/conflict" } }, 409)
+          }
+          if (accepted === "pending") {
+            // Not an error of the server: the earlier submission may already be queued.
+            c.header(RUNTIME_HEADER, "dsh")
+            return c.json(
+              {
+                error: {
+                  name: "IdempotencyPending",
+                  code: "idempotency/pending",
+                  message: "the submission may already be queued; poll the session receipt before retrying",
+                },
+              },
+              409,
+            )
           }
           c.header(RUNTIME_HEADER, "dsh")
           return c.body(null, 204)
@@ -1472,6 +1514,43 @@ export const SessionRoutes = lazy(() =>
         jsonRequest("SessionRoutes.command", c, function* () {
           const sessionID = c.req.valid("param").sessionID
           const body = c.req.valid("json") as Omit<SessionPrompt.CommandInput, "sessionID">
+          // DSH sessions have no slash-command table: `/goal` expands to its
+          // prompt and anything else goes through the runtime query. Falling
+          // through to the in-tree service would look up the product database
+          // and 404 (ninth review P1-23).
+          if (runtimeEnabled() && isRuntimeSession(sessionID)) {
+            if (body.command === Command.Default.GOAL) {
+              const commands = yield* Command.Service
+              const cmd = yield* commands.get(Command.Default.GOAL)
+              const template = cmd?.template
+              const resolved = typeof template === "string" ? template : template ? yield* Effect.promise(() => template) : ""
+              const text = resolved.replaceAll("$ARGUMENTS", body.arguments ?? "")
+              const message = yield* Effect.promise(() =>
+                promptRuntimeSession(sessionID, [{ type: "text", text }]),
+              )
+              if (message) {
+                c.header(RUNTIME_HEADER, "dsh")
+                return c.json(message)
+              }
+            }
+            const result = yield* Effect.promise(() => commandRuntimeSession(sessionID, body.command, body.arguments))
+            if (result === undefined) {
+              c.header(RUNTIME_HEADER, "dsh")
+              return c.json(
+                {
+                  error: {
+                    name: "UnsupportedRuntimeOperation",
+                    code: "runtime/unsupported",
+                    operation: "session.command",
+                    supported: RUNTIME_SUPPORTED_OPERATIONS,
+                  },
+                },
+                501,
+              )
+            }
+            c.header(RUNTIME_HEADER, "dsh")
+            return c.json(result)
+          }
           const svc = yield* SessionPrompt.Service
           return yield* svc.command({ ...body, sessionID })
         }),

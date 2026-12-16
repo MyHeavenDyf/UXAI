@@ -1,5 +1,8 @@
 import { Schema } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/unstable/httpapi"
+import { Authorization } from "../middleware/authorization"
+import { InstanceContextMiddleware } from "../middleware/instance-context"
+import { WorkspaceRoutingMiddleware } from "../middleware/workspace-routing"
 import { described } from "./metadata"
 
 export const RuntimePaths = {
@@ -58,5 +61,8 @@ export const RuntimeApi = HttpApi.make("runtime").add(
         success: Schema.String.pipe(HttpApiSchema.asText({ contentType: "text/event-stream" })),
       }),
     )
+    .middleware(InstanceContextMiddleware)
+    .middleware(WorkspaceRoutingMiddleware)
+    .middleware(Authorization)
     .annotateMerge(OpenApi.annotations({ title: "runtime", description: "DeepSeek Harness runtime switch surface." })),
 )

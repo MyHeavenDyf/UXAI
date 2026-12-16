@@ -29,7 +29,7 @@
 
 ## 3. 发布流水线
 
-- [x] `.github/workflows/publish.yml` Electron 任务生效 — **通过**（构建链已接入；未触发正式发布）
+- [ ] `.github/workflows/publish.yml` Electron 任务生效 — **发布前待验证**（2026-12-16，第九轮评审 P0-08）。此前的"通过"不成立：流水线曾直接调用 `npx electron-builder`，绕过 `package*` 脚本上的 `verify-runtime-resources` 门禁，且没有任何步骤暂存 DSH / Node 运行时资源，`afterPack` 必然抛错。现已改为：先 `stage-runtime-resources`（资源位置取自仓库变量 `OCTO_DSH_SOURCE` / `OCTO_DSH_NODE_BIN`）、再 `verify-runtime-resources`、打包走 `package:prod|beta` 脚本。**仍待完成**：在仓库变量中配置 DSH 闭包来源，并实际触发一次流水线确认 Electron 产物生成
 - [x] 产物校验（`verify-artifact-delivery` / `verify-packaged-runtime`）通过 — **通过**（`PACKAGED_RUNTIME ok:true`）
 - [x] channel 与 appId 正确 — **通过**（dev 构建）
 - [x] 发布说明已注入 — **通过**（`releaseNotes`）
@@ -88,7 +88,7 @@
 | 性能 | `~/dsh-spikes/phase9b/perf.sh`（5 次冷启动，空闲机器复测） | 冷启动中位数 **5759 ms**（基线 5531）；ready RSS 494 MB（基线 468）；操作后 1083 MB（基线中位 939 / 最大 1209）→ 无显著退化，记为观察项 |
 | typecheck | 各包 `bun typecheck` | 通过 |
 | 含 provider 的 benchmark | `packages/opencode`：`OCTO_BENCH_BASE_URL/API_KEY/MODEL=… bunx --bun bun@1.3.13 run script/benchmark-provider.ts` | 5 轮：TTFT p50 **1415 ms** / p95 2420 ms；整轮 p50 1420 ms / p95 2423 ms（模型未触发工具调用） |
-| 真实 provider 委派 | `script/verify-delegation-provider.ts` | **通过**：`subagent` + `agent_preset: octo_make` → 子会话创建；23 个 preset、0 broken；allowlist 漂移为空（R-44 关闭） |
+| 真实 provider 委派 | `script/verify-delegation-provider.ts` | **待重跑（2026-12-16，第九轮评审 P0-09）**：此前的"通过"（`subagent` + `agent_preset: octo_make` → 子会话创建；23 个 preset、0 broken；allowlist 漂移为空）由一个恒 `exit 0`、无断言的脚本产出，不构成证据。脚本已补断言（子会话存在、`subagentCalls ≥ 1`、0 broken、漂移为空，否则非零退出）；**发布前**须用修正后的脚本重跑并记录非零退出码检查 |
 | 运行时启动延迟 + soak | `packages/opencode`：`OCTO_DSH_BIN=… bunx --bun bun@1.3.13 run script/measure-runtime.ts --soak-minutes 20` | 启动中位数 **1373 / 1492 ms**；soak **7200 turn / 0 失败 / 48 次重启 / RSS 峰值 491 MB** |
 | Electron 主进程冒烟 | `packages/desktop`：`OCTO_DSH_BIN=… OCTO_REPO=… ./node_modules/.bin/electron scripts/electron-runtime-smoke.cjs` | **3/3 `ok: true`**（Electron 42.0.0 父进程 + 真实 Node 24.19.0 子进程，缺 token → 401） |
 | 生成 SDK | `packages/sdk/js/script/build.ts` | 已提交 `7c7678229`；两次生成一致 |
@@ -143,7 +143,7 @@ submit 控制面判定 + 会话级串行锁、长程任务启动自恢复 + 真�
 | Runtime 专项 | **172 pass / 8 skip / 0 fail**（655 断言） | `test/runtime`（含双 Workspace、CRUD、工具策略与工具面集成） |
 | Desktop runtime env | 8 pass | `packages/desktop/src/main/runtime-env.test.ts`（含随包 plugin root、无 provider/model 仍启用） |
 | 类型检查 | opencode / app / desktop 全通过 | `bun typecheck`（tsgo） |
-| 8h soak（当前运行时代码） | **77,790 turn / 0 失败 / 518 重启**；`ps` 峰 1.30 GB（DSH）/1.12 GB（host）；按 footprint 判据 R-56 **降级（中）**（host +13.4% 通过；DSH 重启峰值 1.31× 不通过） | `SOAK {"minutes":480,"turns":77790,"failures":0,"restarts":518,"peakRssKb":1448168}`；`soak-acceptance.mjs` → DOWNGRADE |
+| 8h soak（当前运行时代码） | **待按新验收脚本重跑**（2026-12-16 第九轮评审 P1-36：旧结果仅由内存采样判定，未校验 soak 日志；`soak-acceptance.mjs` 现已要求 `--log` 并提供 failures/turns/restarts 判据）：**77,790 turn / 0 失败 / 518 重启**；`ps` 峰 1.30 GB（DSH）/1.12 GB（host）；按 footprint 判据 R-56 **降级（中）**（host +13.4% 通过；DSH 重启峰值 1.31× 不通过） | `SOAK {"minutes":480,"turns":77790,"failures":0,"restarts":518,"peakRssKb":1448168}`；`soak-acceptance.mjs` → DOWNGRADE |
 | 真实模型 | provider benchmark + 真实 provider 委派通过；UI 内模型选择流程仍待收口 | `script/benchmark-provider.ts`、`verify-delegation-provider.ts` |
 | UI E2E（隔离环境、真实 Electron、打包资源 + 真实模型） | **12/12 PASS（2026-12-15，soak 完成后最终 HEAD）**：启动、隔离工作区、server 连接、DSH 会话创建/列出/打开、composer、真实回答渲染、不重复、刷新保留；`OCTO_E2E_PACKAGED=1` 取 `.app/Contents/Resources`；重复断言已修正（排除用户 prompt） | `~/dsh-spikes/e2e/e2e.mjs`、`/tmp/final-e2e2.log`；D-086 |
 | 可发布产物（unsigned） | **通过**：`.app`（1.6 GB）、`.zip`（573 MB）、`.dmg`（733 MB，hdiutil）均含随包 DSH 0.2.2-rc.5 + Node 24.19.0 + 8 插件 + manifest；随包 Node 可启动随包 DSH（`--version` = 0.2.2-rc.5）；asar 未重复打包 runtime；DMG 挂载验证通过 | D-092、`/tmp/octo-package-dir4.log`、`/tmp/octo-package-dmg.log` |

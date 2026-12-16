@@ -52,7 +52,9 @@ export async function assertNodeRuntime(nodeBin: string): Promise<string> {
     let stdout = ""
     child.stdout.on("data", (chunk) => (stdout += String(chunk)))
     child.on("error", reject)
-    child.on("exit", (code) => (code === 0 ? resolve(stdout) : reject(new Error(`${nodeBin} exited with ${code}`))))
+    // `exit` can fire before stdout has drained; `close` fires after both. Using
+    // `exit` occasionally parsed an empty string and reported a bogus version.
+    child.on("close", (code) => (code === 0 ? resolve(stdout) : reject(new Error(`${nodeBin} exited with ${code}`))))
   })
   let parsed: { node?: string; bun?: boolean }
   try {
@@ -126,10 +128,26 @@ export async function startDsh(options: DshProcessOptions): Promise<DshProcess> 
       clearTimeout(timer)
       reject(new Error(`dsh exited before handshake (code=${code})\n${stderr.slice(-2000)}`))
     })
+    // A spawn failure (missing binary, deleted cwd) is reported asynchronously.
+    child.on("error", (error) => {
+      clearTimeout(timer)
+      reject(error)
+    })
   })
+  // Keep a listener attached after the handshake too: an `error` event with no
+  // listener would crash the host process.
+  child.on("error", () => {})
 
   const transport = new DshTransport(child)
-  const control = await handshake
+  let control: ControlPlaneHandshake
+  try {
+    control = await handshake
+  } catch (error) {
+    // The caller never receives the child on a failed handshake; without this
+    // the process would outlive the start that failed (ninth review P0-07).
+    child.kill("SIGKILL")
+    throw error
+  }
 
   return {
     transport,

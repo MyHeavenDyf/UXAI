@@ -340,6 +340,14 @@ function applyLegacySchemaOverrides(spec: OpenApiSpec) {
     schemas.GlobalSession.properties.project = nullable(schemas.GlobalSession.properties.project)
   const providerOptions = schemas.ProviderConfig?.properties?.options
   if (providerOptions) providerOptions.additionalProperties = {}
+  // `agent` and `model` are `Schema.NullOr`: null clears the override. The
+  // component-level null strip above would otherwise make that impossible for
+  // typed callers (ninth review P1-25).
+  for (const name of ["ScheduleUpdate", "ScheduleUpdatePayload"]) {
+    const props = schemas[name]?.properties
+    if (props?.agent) props.agent = nullable(props.agent)
+    if (props?.model) props.model = nullable(props.model)
+  }
   const model = schemas.ProviderConfig?.properties?.models?.additionalProperties
   const variants = typeof model === "object" ? model.properties?.variants?.additionalProperties : undefined
   if (variants && typeof variants === "object") variants.additionalProperties = {}

@@ -151,7 +151,7 @@ SOAK {"minutes":480,"turns":77790,"failures":0,"restarts":518,"peakRssKb":144816
 
 - 运行时代码：启动于 `c26fd4ca0`；之后 HEAD 只增加 docs/scripts/packaging，`git diff c26fd4ca0..HEAD -- packages/opencode/src packages/desktop/src packages/octo-*` = **0**。
 - **77,790 turn / 0 失败 / 518 次 runtime 重启**（3 个会话轮转，每 150 turn 重启）；日志仅 3.6 KB（ERROR 级，fetch-debug 已抑制）。
-- 采样：479 个每分钟 `ps` RSS + 91 个每 5 分钟 `vmmap` physical footprint；汇总 `~/dsh-spikes/soak8h-r3-final.txt`，判定 `node packages/opencode/script/soak-acceptance.mjs --footprint /tmp/soak8h-r3-footprint.tsv`。
+- 采样：479 个每分钟 `ps` RSS + 91 个每 5 分钟 `vmmap` physical footprint；汇总 `~/dsh-spikes/soak8h-r3-final.txt`，判定 `node packages/opencode/script/soak-acceptance.mjs --footprint /tmp/soak8h-r3-footprint.tsv`。**2026-12-16 第九轮评审（P1-36）注**：`soak-acceptance.mjs` 已增加 `--log` 必查项（须有 SOAK 汇总、failures=0、turns>0、restarts>0 且无 `MEASURE_FAILED`），上述旧结论仅测了内存采样、不能证明 soak 未崩溃；且 479/91 的采样间隔在 `soak-monitor.sh` 中无法由默认参数复现，发布前须用新脚本重跑并附 log。
 
 **`ps` RSS（仅供参考，非判据）：** DSH 首 356.7 / 末 1,194.7 / 均 810.4 / 峰 1,298.9 MB；host 首 956.1 / 末 942.9 / 均 848.8 / 峰 1,119.2 MB。宿主 RSS 在 80min 时曾从 1.10 GB 回落到 0.55 GB（JSC 收缩），证明 RSS 非单调。
 
@@ -187,7 +187,7 @@ host 首/末/均/峰：363.4 / 397.9 / 404.0 / 437.1（采样峰 633.1）；DSH�
 - **真实业务任务演练（2026-12-15）**：真实 provider（`volcengine/deepseek-v4.1-flash`）+ `/goal` 命令，模型实际调用 `octo_plan_create/claim/complete`：2 步计划（sideEffect echo + verify）创建并执行，side-effect 步骤完成带可信证据 `evd_a44b8f66-…`，最终 `accepted`；drill 10/10 PASS。
 - **与 dev 的 P0 对齐（D-116）**：移植 dev 的 SSE 心跳/退避/generation、queue/重连补拉、session-meta、activeDirectory、sync 错误态；保留目录别名 fan-out 与历史错误处理。app 312 pass；标准打包 E2E 12/12。P1 make 页差异（子会话/文件/产物刷新）记 R-70，未移植。
 - **dock 即时出现与按钮样式（D-117/D-120）**：改为“无计划且页面可见”每 2s 发现轮询（不再依赖本地 busy）；候选会话含子会话并沿 parentID 匹配；真实 provider `/goal` UI drill 中 **4s** 出现 dock（不切换会话），主按钮 `rgb(10,89,247)` 白字，步骤齐全，drill 12/12；合成 dock E2E 15/15。
-- **dev P1 对话 UI 对齐（D-119）**：移植 child-session 去重/恢复、文件列表竞态、artifact 自动刷新、mention 截断、addon/design-files；app 329 pass，标准 E2E 12/12，dock 15/15；R-70 关闭。日程 UI 已移植（R-71 关闭：schedule agent 字段、Schedule.update、schedule.updated、event-replay、侧栏/标题栏/对话框/历史；SDK 重新生成；opencode schedule 30 pass，标准 E2E 12/12）。
+- **dev P1 对话 UI 对齐（D-119）**：移植 child-session 去重/恢复、文件列表竞态、artifact 自动刷新、mention 截断、addon/design-files；app 329 pass，标准 E2E 12/12，dock 15/15；R-70 关闭。日程 UI 已移植（R-71 关闭：schedule agent 字段、Schedule.update、schedule.updated、侧栏/标题栏/对话框/历史（event-replay 已按第九轮评审作为死代码删除）；SDK 重新生成；opencode schedule 30 pass，标准 E2E 12/12）。
 - 标准打包 UI E2E（真实窗口 + 打包资源）**12/12 PASS**：真实回答渲染、不重复、刷新保留。
 
 - ① host 最后一完整小时中位 / 第一完整小时中位 = 412.1 / 363.3 = **1.134 ≤ 1.2 → 通过**。

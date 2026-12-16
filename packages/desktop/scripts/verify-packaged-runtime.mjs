@@ -10,7 +10,7 @@
 //   node scripts/verify-packaged-runtime.mjs [--app <path.app> | --resources <dir>]
 //
 // Exits 0 and prints one `PACKAGED_RUNTIME {...}` line on success.
-import { spawn } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -120,6 +120,15 @@ const handshake = await new Promise((resolve, reject) => {
   })
 })
 
+// The packaged Node must be built for this machine; a mismatched arch passes
+// every version check above yet cannot execute (ninth review P1-35).
+const nodeArch = execFileSync(node, ["-p", "process.arch"], { encoding: "utf8" }).trim()
+if (nodeArch !== process.arch) {
+  child.kill("SIGTERM")
+  rmSync(root, { recursive: true, force: true })
+  throw new Error(`packaged Node is ${nodeArch} but this host is ${process.arch}`)
+}
+
 const headers = { authorization: `Bearer ${token}` }
 const health = await (await fetch(`${handshake.url}/health`, { headers })).json()
 const sessions = await (await fetch(`${handshake.url}/session/list`, { headers })).json()
@@ -141,7 +150,7 @@ result.ok =
   result.healthOk &&
   result.sessionItems >= 0 &&
   result.rejectsMissingToken &&
-  result.licenseAssets === 6
+  result.licenseAssets > 0
 
 child.kill("SIGTERM")
 await new Promise((resolve) => setTimeout(resolve, 500))

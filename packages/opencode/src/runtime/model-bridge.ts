@@ -200,11 +200,13 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
       }
 
       if (req.method === "POST" && url.pathname === "/runtime/model/stream") {
+        // `res` closes when the client goes away; the request's own `close`
+        // fires as soon as its body is read (ninth review P1-18).
+        const abort = new AbortController()
+        res.on("close", () => abort.abort())
         const body = await readBody(req)
         // P0-02: resolve model/context from the session's own workspace.
         const directory = runtimeDirectoryForDSH(String(body.sessionId ?? "")) ?? options.directory
-        const abort = new AbortController()
-        req.on("close", () => abort.abort())
 
         const { model, language } = await WithInstance.provide({
           directory,
@@ -305,15 +307,21 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
         })
 
         res.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store" })
+        // Respect backpressure: a long reasoning stream must not pile up in the
+        // socket buffer (ninth review P1-18).
+        const write = async (chunk: unknown) => {
+          if (res.write(JSON.stringify(chunk) + "\n")) return
+          await new Promise<void>((resolve) => res.once("drain", resolve))
+        }
         const mapper = new StreamChunkMapper()
         try {
           for await (const part of result.fullStream) {
-            for (const chunk of mapper.push(part)) res.write(JSON.stringify(chunk) + "\n")
+            for (const chunk of mapper.push(part)) await write(chunk)
           }
-          for (const chunk of mapper.finish()) res.write(JSON.stringify(chunk) + "\n")
+          for (const chunk of mapper.finish()) await write(chunk)
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
-          res.write(JSON.stringify({ type: "finish", reason: { kind: "error", failure: { message, code: "MODEL_ERROR" } } }) + "\n")
+          await write({ type: "finish", reason: { kind: "error", failure: { message, code: "MODEL_ERROR" } } })
         }
         res.end()
         return

@@ -1,4 +1,4 @@
-import { mkdir, readFile, symlink, writeFile } from "node:fs/promises"
+import { mkdir, readFile, readlink, rm, symlink, writeFile } from "node:fs/promises"
 import path from "node:path"
 
 export type ProfilePlugin = {
@@ -182,10 +182,18 @@ export async function ensureProfile(options: EnsureProfileOptions): Promise<{ pr
   for (const plugin of options.plugins) {
     const target = path.join(profileDir, "node_modules", ...plugin.name.split("/"))
     await mkdir(path.dirname(target), { recursive: true })
+    // Refresh the link when it points somewhere else: after an upgrade the old
+    // link may point at a removed version, and DSH would fail to load the
+    // profile (ninth review P1-07).
+    const existing = await readlink(target).catch(() => undefined)
+    if (existing !== undefined) {
+      if (path.resolve(existing) === path.resolve(plugin.path)) continue
+      await rm(target, { recursive: true, force: true }).catch(() => {})
+    }
     try {
       await symlink(plugin.path, target)
-    } catch {
-      // an existing link or directory is fine; the profile keeps working
+    } catch (error) {
+      throw new Error(`cannot link ${plugin.name} into the DSH profile: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
 

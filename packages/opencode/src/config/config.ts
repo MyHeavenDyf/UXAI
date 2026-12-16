@@ -161,6 +161,16 @@ export const Info = Schema.Struct({
       ignore: Schema.optional(Schema.mutable(Schema.Array(Schema.String))),
     }),
   ),
+  artifact: Schema.optional(
+    Schema.Struct({
+      // 递归文件索引(如 @ 文件搜索)额外跳过的目录名。依赖/缓存/版本控制目录默认跳过,
+      // dist/build/out 等构建产物默认不跳过,需要时在此显式追加。
+      recursive_exclude: Schema.optional(Schema.mutable(Schema.Array(Schema.String))).annotate({
+        description:
+          "Additional directory names to skip when recursively listing artifacts (e.g. '@' file search). Dependency/cache/version-control directories are skipped by default; build output directories are not skipped unless listed here.",
+      }),
+    }),
+  ),
   snapshot: Schema.optional(Schema.Boolean).annotate({
     description:
       "Enable or disable snapshot tracking. When false, filesystem snapshots are not recorded and undoing or reverting will not undo/redo file changes. Defaults to true.",

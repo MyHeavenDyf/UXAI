@@ -19,7 +19,7 @@ import path from "node:path"
 
 const DSH_BIN = process.env.OCTO_DSH_BIN
 if (!DSH_BIN) throw new Error("OCTO_DSH_BIN must be set")
-const NODE_BIN = process.env.OCTO_NODE_BIN ?? "/usr/local/bin/node"
+const NODE_BIN = process.env.OCTO_NODE_BIN ?? Bun.which("node") ?? "node"
 const arg = process.argv.indexOf("--turns")
 const TURNS = (arg === -1 ? "1000" : (process.argv[arg + 1] ?? "1000"))
   .split(",")

@@ -76,13 +76,13 @@ function messageIDOf(raw: unknown, fallback: string) {
 export function toWithParts(
   events: readonly unknown[],
   sessionID: string,
-  options: { directory?: string; boundary?: number } = {},
+  options: { directory?: string; boundary?: number; parentID?: string } = {},
 ): MessageV2.WithParts[] {
   const out: MessageV2.WithParts[] = []
   const directory = options.directory ?? process.cwd()
   let providerID = "unknown"
   let modelID = "unknown"
-  let parentID = messageIDOf(undefined, "dsh_root")
+  let parentID = messageIDOf(options.parentID, "dsh_root")
   /**
    * Tool calls DSH logs as standalone events. They are buffered and attached to
    * the assistant message of the turn they belong to; a call that is never
@@ -105,13 +105,22 @@ export function toWithParts(
    * assistant rows in narrative order).
    */
   let boundary = options.boundary ?? 0
+  /**
+   * `created` of the previously emitted row. DSH message ids are not
+   * chronological, so consumers break equal `created` values by id; an assistant
+   * row that shares its user row's `created` can sort before it and disappear
+   * from the turn (ninth review P0-03). Keep `created` strictly increasing.
+   */
+  let lastCreated = 0
+  const nextCreated = (time: number) => (lastCreated = Math.max(time, lastCreated + 1))
 
   const assistantRow = (
     id: string,
     time: number,
     source: Record<string, unknown>,
-    created = boundary > 0 ? Math.min(boundary, time) : time,
+    created = nextCreated(boundary > 0 ? Math.min(boundary, time) : time),
   ) => {
+    lastCreated = created
     const row: MessageV2.WithParts = {
       info: {
         id,
@@ -199,7 +208,7 @@ export function toWithParts(
           id,
           sessionID,
           role: "user",
-          time: { created: time },
+          time: { created: nextCreated(time) },
           agent: "runtime",
           model: { providerID, modelID },
         } as unknown as MessageV2.Info,

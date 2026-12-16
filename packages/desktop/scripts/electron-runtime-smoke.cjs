@@ -14,7 +14,7 @@
 // Exits 0 and prints one `ELECTRON_SMOKE {...}` line on success.
 
 const { app } = require("electron")
-const { spawn } = require("node:child_process")
+const { execFileSync, spawn } = require("node:child_process")
 const { existsSync, mkdirSync, writeFileSync, symlinkSync, mkdtempSync } = require("node:fs")
 const { tmpdir } = require("node:os")
 const { join } = require("node:path")
@@ -137,8 +137,10 @@ async function main() {
   result.health = health
   result.sessionItems = Array.isArray(sessions.items) ? sessions.items.length : -1
   result.rejectsMissingToken = unauthorized.status === 401
-  // The child must run a real Node, not Electron's embedded one.
-  result.usesBundledNode = health.node !== process.versions.node || NODE_BIN !== process.execPath
+  // The child must run the configured Node binary (not Electron's embedded
+  // Node); compare its reported version with what that binary actually is.
+  const bundledNodeVersion = execFileSync(NODE_BIN, ["-p", "process.versions.node"], { encoding: "utf8" }).trim()
+  result.usesBundledNode = health.node === bundledNodeVersion && NODE_BIN !== process.execPath
 
   child.kill("SIGTERM")
   await new Promise((resolve) => setTimeout(resolve, 500))

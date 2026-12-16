@@ -30,6 +30,7 @@ const flag = (name) => {
 
 const requiredHours = Number(flag("--required-hours") ?? "7")
 const path = flag("--footprint") ?? `${flag("--prefix") ?? "/tmp/soak8h-r3"}-footprint.tsv`
+const logPath = flag("--log")
 
 const parseMb = (value) => {
   const parsed = Number(String(value ?? "").replace(/[^0-9.]/g, ""))
@@ -98,6 +99,39 @@ const peakMedian = median(dshPeaks)
 const growth = first && last ? last.hostMedian / first.hostMedian : undefined
 const peakGrowth = peakMax !== undefined && peakMedian ? peakMax / peakMedian : undefined
 
+// A crashed or all-failing soak still has a flat memory curve, so the verdict
+// also requires the run's own log: at least one SOAK summary with turns, no
+// failed turns and no MEASURE_FAILED line (ninth review P1-36).
+const soak = { provided: false, ok: false, turns: null, failures: null, restarts: null, failedLines: 0, reason: "no --log provided" }
+if (logPath) {
+  soak.provided = true
+  try {
+    const text = readFileSync(logPath, "utf8")
+    soak.failedLines = text.split("\n").filter((line) => line.startsWith("MEASURE_FAILED")).length
+    const summaries = text
+      .split("\n")
+      .filter((line) => line.startsWith("SOAK "))
+      .map((line) => JSON.parse(line.slice(5)))
+    const last = summaries.at(-1)
+    if (!last) soak.reason = "no SOAK summary in log"
+    else {
+      soak.turns = last.turns ?? 0
+      soak.failures = last.failures ?? -1
+      soak.restarts = last.restarts ?? 0
+      const problems = [
+        ...(soak.failedLines > 0 ? [`${soak.failedLines} MEASURE_FAILED line(s)`] : []),
+        ...(soak.turns > 0 ? [] : ["no completed turns"]),
+        ...(soak.failures === 0 ? [] : [`${soak.failures} failed turns`]),
+        ...(soak.restarts > 0 ? [] : ["no runtime restarts observed"]),
+      ]
+      soak.ok = problems.length === 0
+      soak.reason = problems.length === 0 ? "ok" : problems.join("; ")
+    }
+  } catch (error) {
+    soak.reason = `cannot read log: ${error instanceof Error ? error.message : String(error)}`
+  }
+}
+
 const report = {
   footprint: path,
   samples: rows.length,
@@ -121,7 +155,14 @@ const report = {
     dshPeaksWithin25pct: peakGrowth !== undefined ? peakGrowth <= 1.25 : false,
   },
 }
-report.verdict = report.completeHours < requiredHours ? "INSUFFICIENT" : report.criteria.hourGrowthWithin20pct && report.criteria.dshPeaksWithin25pct ? "CLOSE" : "DOWNGRADE"
+report.log = soak
+report.criteria.logHealthy = soak.ok
+report.verdict =
+  report.completeHours < requiredHours
+    ? "INSUFFICIENT"
+    : report.criteria.hourGrowthWithin20pct && report.criteria.dshPeaksWithin25pct && soak.ok
+      ? "CLOSE"
+      : "DOWNGRADE"
 
 console.log(JSON.stringify(report, null, 2))
 process.exit(report.verdict === "CLOSE" ? 0 : report.verdict === "DOWNGRADE" ? 1 : 2)

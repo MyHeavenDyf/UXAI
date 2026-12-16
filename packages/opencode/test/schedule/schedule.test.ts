@@ -219,6 +219,40 @@ describe("schedule", () => {
     }),
   )
 
+  it.instance("resending an unchanged schedule on an edit still works after a once task fired", () =>
+    Effect.gen(function* () {
+      const svc = yield* Schedule.Service
+      const info = yield* svc.create({
+        prompt: "once",
+        schedule_kind: "once",
+        run_at: new Date(Date.now() + 60_000).toISOString(),
+        source: "user",
+      })
+      // The task has fired: its stored run_at is in the past.
+      const past = Date.now() - 60_000
+      Database.use((db) =>
+        db
+          .update(ScheduleTaskTable)
+          .set({ schedule: { kind: "once", run_at: past }, next_run_at: past, last_run_at: past })
+          .where(eq(ScheduleTaskTable.id, info.id))
+          .run(),
+      )
+      // The edit dialog resends the whole spec; an unchanged spec is a no-op.
+      const updated = yield* svc.update(info.id, {
+        prompt: "once",
+        schedule_kind: "once",
+        run_at: new Date(past).toISOString(),
+      })
+      expect(updated.schedule).toEqual({ kind: "once", run_at: past })
+      expect(updated.next_run_at).toBe(past)
+      // A changed spec is still validated.
+      const changed = yield* svc
+        .update(info.id, { schedule_kind: "once", run_at: "2020-01-01T00:00:00" })
+        .pipe(Effect.flip)
+      expect(changed.message).toContain("future")
+    }),
+  )
+
   it.instance("rename updates the stored name and rejects empty or unknown input", () =>
     Effect.gen(function* () {
       const svc = yield* Schedule.Service

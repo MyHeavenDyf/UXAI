@@ -7,12 +7,15 @@ import { lazy } from "@/util/lazy"
 import path from "path"
 import { Effect, Option } from "effect"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
+import { Config } from "@/config/config"
 import { Instance } from "@/project/instance"
 import { expandPathsToZipEntries, createZipArchive } from "./httpapi/handlers/artifact"
 import { runtimeEnabled } from "@/runtime/service"
 import { materializeRuntimeSessionAssets } from "@/runtime/session-view"
 import {
   collectArtifactFiles,
+  collectProjectArtifactFiles,
+  DEFAULT_MAX_RECURSIVE_FILES,
   getKind,
   getMime,
   sanitizePath,
@@ -50,6 +53,7 @@ export const ArtifactRoutes = lazy(() =>
                         mime: z.string(),
                       }),
                     ),
+                    truncated: z.boolean().optional(),
                   }),
                 ),
               },
@@ -81,6 +85,9 @@ export const ArtifactRoutes = lazy(() =>
         return jsonRequest("ArtifactRoutes.list", c, function* () {
           const { sessionId, path: subPath, category, scope, recursive } = c.req.valid("query")
           const fs = yield* AppFileSystem.Service
+          const configSvc = yield* Config.Service
+          const config = yield* configSvc.get()
+          const excludeDirs = new Set(config.artifact?.recursive_exclude ?? [])
           const projectScope = scope === "project"
           const stampedSessionId = projectScope ? "" : sessionId ?? ""
 
@@ -115,8 +122,17 @@ export const ArtifactRoutes = lazy(() =>
           const files: ArtifactFileInfo[] = []
 
           if (recursive === "true") {
-            yield* collectArtifactFiles(fs, targetDir, relativePrefix, stampedSessionId, files)
-            return { files }
+            if (projectScope) {
+              const stats = yield* collectProjectArtifactFiles(fs, targetDir, normalized, stampedSessionId, files, {
+                limit: DEFAULT_MAX_RECURSIVE_FILES,
+                excludeDirs,
+              })
+              return { files, truncated: stats.truncated }
+            }
+            const result = yield* collectArtifactFiles(fs, targetDir, relativePrefix, stampedSessionId, files, {
+              excludeDirs,
+            })
+            return { files, truncated: result.truncated }
           }
 
           const entries = yield* fs.readDirectory(targetDir).pipe(Effect.catch(() => Effect.succeed([])))

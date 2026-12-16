@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto"
-import { and, desc, eq } from "drizzle-orm"
+import { and, desc, eq, sql } from "drizzle-orm"
 import { Database } from "@/storage/db"
 import { RuntimeTaskTable } from "./task-registry.sql"
+
+/** Newest creation time handed out by this process; keeps `created_at` strictly increasing. */
+let lastCreatedAt = 0
 
 export type TaskStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled"
 
@@ -42,7 +45,11 @@ const toTask = (row: typeof RuntimeTaskTable.$inferSelect): RuntimeTask => ({
  */
 export const TaskRegistry = {
   create(input: { id?: string; kind: string; sessionID?: string; title?: string; payload?: Record<string, unknown> }): RuntimeTask {
-    const now = Date.now()
+    // Strictly increasing within this process: listings and cursors order by
+    // creation time, and two rows created in the same millisecond would
+    // otherwise swap places arbitrarily (ninth review, `TaskPlan.list`).
+    const now = Math.max(Date.now(), lastCreatedAt + 1)
+    lastCreatedAt = now
     const id = input.id ?? `task_${now.toString(36)}_${randomUUID().slice(0, 8)}`
     Database.use((db) =>
       db
@@ -119,10 +126,12 @@ export const TaskRegistry = {
   },
 
   list(status?: TaskStatus) {
+    // Newest first; insertion order breaks ties between equal creation times.
+    const newestFirst = [desc(RuntimeTaskTable.created_at), desc(sql`rowid`)]
     return Database.use((db) =>
       status === undefined
-        ? db.select().from(RuntimeTaskTable).orderBy(desc(RuntimeTaskTable.created_at)).all()
-        : db.select().from(RuntimeTaskTable).where(eq(RuntimeTaskTable.status, status)).orderBy(desc(RuntimeTaskTable.created_at)).all(),
+        ? db.select().from(RuntimeTaskTable).orderBy(...newestFirst).all()
+        : db.select().from(RuntimeTaskTable).where(eq(RuntimeTaskTable.status, status)).orderBy(...newestFirst).all(),
     ).map(toTask)
   },
 

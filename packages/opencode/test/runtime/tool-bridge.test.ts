@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { Effect, Schema } from "effect"
+import { BusEvent } from "@/bus/bus-event"
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -8,7 +10,11 @@ const describeBridge = process.env.OCTO_TOOL_BRIDGE_TEST === "1" ? describe : de
 describeBridge("tool bridge endpoints", () => {
   let bridge: { url: string; close: () => Promise<void> }
   let root: string
+  let workspace: string
   const token = "tool-bridge-token"
+  const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" }
+  const execute = (body: Record<string, unknown>) =>
+    fetch(bridge.url + "/runtime/tool/execute", { method: "POST", headers, body: JSON.stringify(body) })
 
   beforeAll(async () => {
     root = await mkdtemp(path.join(os.tmpdir(), "octo-tool-bridge-"))
@@ -23,25 +29,43 @@ describeBridge("tool bridge endpoints", () => {
     process.env.OPENCODE_TEST_HOME = path.join(isolated, "home")
     process.env.OPENCODE_DB = path.join(isolated, "data", "opencode.db")
 
-    const workspace = path.join(root, "ws")
+    workspace = path.join(root, "ws")
     await mkdir(workspace, { recursive: true })
-    await writeFile(path.join(workspace, "opencode.json"), JSON.stringify({ $schema: "https://opencode.ai/config.json" }))
+    await writeFile(
+      path.join(workspace, "opencode.json"),
+      JSON.stringify({
+        $schema: "https://opencode.ai/config.json",
+        default_agent: "open",
+        agent: {
+          // Allows every bridged tool.
+          open: { mode: "primary", permission: { websearch: "allow", extract_document: "allow", load_components_docs: "allow" } },
+          // Every bridged tool denied for this agent.
+          locked: { mode: "subagent", permission: { websearch: "deny", extract_document: "deny", load_components_docs: "deny" } },
+          // Whole-tool `ask` rules must surface as a product approval request.
+          asking: { mode: "subagent", permission: { websearch: "ask" } },
+        },
+      }),
+    )
 
     const { startToolBridge } = await import("../../src/runtime/tool-bridge")
-    bridge = await startToolBridge({ directory: workspace, token })
+    // `opencode` is the provider that unlocks websearch in `ToolRegistry.tools`.
+    bridge = await startToolBridge({ directory: workspace, token, provider: "opencode", model: "test-model" })
   }, 120_000)
 
   afterAll(async () => {
     await bridge?.close()
   })
 
-  test("lists exposed tools with JSON Schema parameters", async () => {
-    const response = await fetch(bridge.url + "/runtime/tool/list", { headers: { authorization: `Bearer ${token}` } })
+  test("lists only agent-visible tools, never the insight-only ones", async () => {
+    const response = await fetch(bridge.url + "/runtime/tool/list", { headers })
     expect(response.status).toBe(200)
     const body = (await response.json()) as { tools: Array<{ name: string; description: string; parameters: unknown }> }
-    expect(body.tools.length).toBeGreaterThan(0)
     const names = body.tools.map((tool) => tool.name)
-    expect(names).toContain("get_session_identity")
+    expect(names).toEqual(expect.arrayContaining(["websearch", "extract_document"]))
+    expect(names).not.toContain("knowledge_search")
+    expect(names).not.toContain("insight_report_search")
+    expect(names).not.toContain("get_session_identity")
+    expect(names).not.toContain("bash")
     for (const tool of body.tools) {
       expect(typeof tool.description).toBe("string")
       expect(typeof tool.parameters).toBe("object")
@@ -53,26 +77,83 @@ describeBridge("tool bridge endpoints", () => {
     expect(response.status).toBe(401)
   })
 
-  test("executes a session-independent tool", async () => {
-    const response = await fetch(bridge.url + "/runtime/tool/execute", {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ name: "get_session_identity", args: {}, sessionId: "ses_tool_bridge" }),
-    })
-    expect(response.status).toBe(200)
-    const body = (await response.json()) as { value: { title: string; output: string } }
-    expect(typeof body.value.title).toBe("string")
-    expect(typeof body.value.output).toBe("string")
-  }, 60_000)
-
   test("refuses tools outside the allow list", async () => {
-    const response = await fetch(bridge.url + "/runtime/tool/execute", {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ name: "bash", args: { command: "echo hi" } }),
-    })
+    const response = await execute({ name: "bash", args: { command: "echo hi" }, sessionId: "ses_tool_bridge" })
+    // An unknown session is refused before the tool is even looked up.
     expect(response.status).toBe(500)
     const body = (await response.json()) as { error: { message: string } }
-    expect(body.error.message).toContain("not exposed by the bridge")
+    expect(body.error.message).toContain("unknown runtime session")
   })
+
+  test("refuses every call from a session the runtime does not know", async () => {
+    const response = await execute({ name: "load_components_docs", args: {}, sessionId: "ses_tool_bridge" })
+    expect(response.status).toBe(500)
+    const body = (await response.json()) as { error: { message: string } }
+    expect(body.error.message).toContain("unknown runtime session")
+  })
+
+  test("refuses tools the session's agent denies", async () => {
+    const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
+    const dshSessionID = "ses_tool_bridge_locked"
+    RuntimeSessionMap.upsert({ dshSessionID, octoSessionID: "ses_tool_bridge_octo", directory: workspace, agent: "locked", migrated: false })
+    for (const name of ["extract_document", "load_components_docs"]) {
+      const response = await execute({ name, args: {}, sessionId: dshSessionID })
+      expect(response.status).toBe(500)
+      const body = (await response.json()) as { error: { message: string } }
+      expect(body.error.message).toContain("not exposed by the bridge")
+    }
+    RuntimeSessionMap.remove(dshSessionID)
+  })
+
+  test("routes tool permission requests through the product approval flow", async () => {
+    const [{ RuntimeSessionMap }, { Bus }, { AppRuntime }, { Permission }, { WithInstance }] = await Promise.all([
+      import("../../src/runtime/session-map"),
+      import("@/bus"),
+      import("@/effect/app-runtime"),
+      import("@/permission"),
+      import("@/project/with-instance"),
+    ])
+    const dshSessionID = "ses_tool_bridge_asking"
+    const octoSessionID = "ses_tool_bridge_asking_octo"
+    RuntimeSessionMap.upsert({ dshSessionID, octoSessionID, directory: workspace, agent: "asking", migrated: false })
+
+    const asked: Array<{ id: string; sessionID: string; permission: string; metadata: Record<string, unknown> }> = []
+    const unsubscribe = await WithInstance.provide({
+      directory: workspace,
+      fn: () =>
+        AppRuntime.runPromise(
+          Effect.gen(function* () {
+            const bus = yield* Bus.Service
+            return yield* bus.subscribeCallback(BusEvent.define("permission.asked", Schema.Any) as never, (event) => {
+              asked.push((event as { properties: typeof asked[number] }).properties)
+            })
+          }),
+        ),
+    })
+    // `websearch` gates itself with `ctx.ask({ permission: "websearch", patterns: [query] })`.
+    const pending = execute({ name: "websearch", args: { query: "release notes" }, sessionId: dshSessionID })
+    for (let i = 0; i < 100 && asked.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(asked).toHaveLength(1)
+    expect(asked[0]!.sessionID).toBe(octoSessionID)
+    expect(asked[0]!.permission).toBe("websearch")
+    expect(asked[0]!.metadata).toMatchObject({ query: "release notes" })
+
+    // The user rejects: the call must fail without reaching the search provider.
+    await WithInstance.provide({
+      directory: workspace,
+      fn: () =>
+        AppRuntime.runPromise(
+          Effect.gen(function* () {
+            const permission = yield* Permission.Service
+            yield* permission.reply({ requestID: asked[0]!.id as never, reply: "reject" })
+          }),
+        ),
+    })
+    const response = await pending
+    unsubscribe()
+    RuntimeSessionMap.remove(dshSessionID)
+    expect(response.status).toBe(500)
+    const body = (await response.json()) as { error: { message: string } }
+    expect(body.error.message).toContain("rejected permission")
+  }, 20_000)
 })

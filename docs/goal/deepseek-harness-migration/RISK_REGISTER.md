@@ -52,7 +52,7 @@
 | R-43 | **SDK 生成顺序不稳定**：同一份 spec 连续两次用 `packages/sdk/js/script/build.ts` 生成，`Event` / `GlobalEvent` union 的成员顺序会变化（成员集合与语义完全相同）→ 每次 `turbo build` 都可能弄脏 `packages/sdk/js/src/v2/gen/types.gen.ts` | 中 | 构建后工作区不干净；CI 若用 `git diff --exit-code` 校验生成物会随机失败 | 阶段 9 在 CI 用**归一化比较**（排序后比较类型集合与成员集合）替代逐字节比较；或固定生成器排序（需评估 `@hey-api/openapi-ts` 配置）；本分支保留已提交的生成结果（语义含 `memory.batch_tokens`） | 契约/发布 | 开放 |
 
 
-| R-44 | **多 Agent 委派的端到端验证与动态 allowlist**：端到端委派已用受控 stub provider 验证（D-049：子会话创建 + OctoAgent persona 注入子 Agent 模型请求），**真实 provider 仍未验证**；`allowedAgentPresets` 是 profile 物化时的静态快照，运行期新增 agent 不会自动进入 allowlist | 低 | 委派链路与 persona 注入已有运行时证据；动态新增 agent 的委派目标可能缺失 | 需要真实 provider 时补一次模型侧验证；allowlist 动态化需要时改为插件动态注册工具参数 | 多 Agent | **已关闭（2026-12-14）**：D-049 stub 端到端验证 + D-059 allowlist 漂移检测 + **真实 provider 委派验证通过**（`script/verify-delegation-provider.ts`：`subagent` + `agent_preset: octo_make` → 子会话创建、23 preset / 0 broken、漂移为空） |
+| R-44 | **多 Agent 委派的端到端验证与动态 allowlist**：端到端委派已用受控 stub provider 验证（D-049：子会话创建 + OctoAgent persona 注入子 Agent 模型请求），**真实 provider 仍未验证**；`allowedAgentPresets` 是 profile 物化时的静态快照，运行期新增 agent 不会自动进入 allowlist | 低 | 委派链路与 persona 注入已有运行时证据；动态新增 agent 的委派目标可能缺失 | 需要真实 provider 时补一次模型侧验证；allowlist 动态化需要时改为插件动态注册工具参数 | 多 Agent | **已关闭（2026-12-14），真实 provider 证据待重跑（2026-12-16，第九轮评审 P0-09）**：D-049 stub 端到端验证 + D-059 allowlist 漂移检测 + 真实 provider 委派验证（`script/verify-delegation-provider.ts`：`subagent` + `agent_preset: octo_make` → 子会话创建、23 preset / 0 broken、漂移为空）。**注意**：该脚本在 2026-12-16 之前把 `process.exit(0)` 写在 `finally` 里且没有任何断言，上述"通过"不能作为签收证据；脚本已改为断言 `subagentCalls ≥ 1`、子会话存在、`brokenPresets` 为空、漂移为空，任一不满足即非零退出。需用修正后的脚本重跑一次真实 provider 验证后，方可恢复"已关闭" |
 
 | R-45 | ~~长程任务的 step 尚未自动委派执行~~ | 中 | — | — | 多 Agent/长程任务 | **已关闭（阶段 7.13，2026-12-13，D-048）**：DSH 委派要求 live parent Agent，无法 turn 外发起；改为向 DSH 注册 10 个 `octo_plan_*` 工具，由模型 claim → `subagent` + `agent_preset` 委派 → complete/fail，claim 的 compare-and-set 与副作用 `force` 语义不变。集成断言工具已注册（`test/runtime` 83 pass / 0 fail）。**仍开放**：端到端模型真实委派验证（R-44） |
 
@@ -113,7 +113,7 @@
 
 | R-62 | ~~Pending Receipt 只能 at-most-once、无法对账~~ | 中低 | — | — | 底座集成 | **已关闭（D-098 + D-108）**：status 感知 TTL、全量分页对账、`GET /session/:id/receipt` 双后端、会话内 queued/unknown/retry/failed 状态与安全重试；HTTP 1 pass/12 expect，UI E2E 14/14 |
 | R-70 | ~~与 dev 的对话 UI 仍有 P1 差异~~ | 中 | — | — | 产品接入 | **已关闭（D-119，2026-12-15）**：dev make 页的 child-session 去重/恢复、文件列表竞态、artifact-refresh、mention 截断、addon/design-files 已移植；app 329 pass、标准 E2E 12/12、dock 15/15 |
-| R-71 | ~~日程 UI 未移植~~ | 低 | — | — | 产品接入 | **已关闭（2026-12-15）**：schedule agent 字段、`Schedule.update`、`schedule.updated`、event-replay 与侧栏/标题栏/对话框/历史已移植；SDK 重新生成；opencode schedule 30 pass，标准 E2E 12/12 |
+| R-71 | ~~日程 UI 未移植~~ | 低 | — | — | 产品接入 | **已关闭（2026-12-15）**：schedule agent 字段、`Schedule.update`、`schedule.updated` 与侧栏/标题栏/对话框/历史已移植（`event-replay` 在 2026-12-16 第九轮评审中确认是只写不读的死代码，已删除）；SDK 重新生成；opencode schedule 30 pass，标准 E2E 12/12 |
 | R-63 | ~~高风险步骤的验证证据仍可由调用方自报~~ | 中低 | — | — | 产品/安全 | **已关闭（D-099/D-113，2026-12-15）**：host 在 tool 事件中按 active claim 记录 `runtime_evidence`；side-effect 完成经 tool bridge 强制校验 evidence（plan/step/fence/命令/exitCode），模型不能自签；task-plan 3 例 + control-plane 用例通过 |
 
 ### 阶段 9 复评新增

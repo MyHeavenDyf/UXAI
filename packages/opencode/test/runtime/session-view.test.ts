@@ -151,7 +151,9 @@ describe("assistant turn duration", () => {
       ],
       "ses_duration",
     )
-    expect(rows[1]?.info.time).toEqual({ created: 1_000, completed: 3_500 })
+    // Turn starts at the user message, one millisecond later so that an id tie
+    // break can never sort the reply before its prompt (ninth review P0-03).
+    expect(rows[1]?.info.time).toEqual({ created: 1_001, completed: 3_500 })
   })
 
   test("a live commit projected alone uses the caller's turn boundary", () => {
@@ -197,7 +199,7 @@ describe("assistant turn duration", () => {
       "ses_duration",
     )
     const assistants = rows.filter((row) => row.info.role === "assistant")
-    expect(assistants[0]?.info.time).toEqual({ created: 1_000, completed: 2_000 })
+    expect(assistants[0]?.info.time).toEqual({ created: 1_001, completed: 2_000 })
     expect(assistants[1]?.info.time).toEqual({ created: 3_000, completed: 4_000 })
   })
 })

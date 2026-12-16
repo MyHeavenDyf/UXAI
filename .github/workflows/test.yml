@@ -159,3 +159,38 @@ jobs:
             packages/app/e2e/junit-*.xml
             packages/app/e2e/test-results
             packages/app/e2e/playwright-report
+
+  dsh-runtime:
+    name: dsh runtime (${{ matrix.settings.name }})
+    # The DSH closure is not on npm; run this job only where the repository
+    # provides it. `OCTO_DSH_SOURCE` is the node_modules directory holding
+    # `@deepseek-ai/dsh`, `OCTO_DSH_NODE_BIN` is a Node >= 24.9 binary.
+    if: vars.OCTO_DSH_SOURCE != '' && vars.OCTO_DSH_NODE_BIN != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        settings:
+          - name: linux
+            host: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ${{ matrix.settings.host }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Bun
+        uses: ./.github/actions/setup-bun
+
+      - name: Run DSH runtime tests
+        working-directory: packages/opencode
+        run: bunx --bun bun@1.3.13 test test/runtime --timeout 300000
+        env:
+          OPENCODE_RUNTIME: dsh
+          OCTO_DSH_BIN: ${{ vars.OCTO_DSH_SOURCE }}/@deepseek-ai/dsh/lib/bin.js
+          OCTO_NODE_BIN: ${{ vars.OCTO_DSH_NODE_BIN }}
+          OCTO_TOOL_BRIDGE_TEST: "1"
+          OCTO_MODEL_MATRIX_TEST: "1"

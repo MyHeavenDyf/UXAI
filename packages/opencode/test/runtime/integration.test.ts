@@ -72,7 +72,7 @@ describeRuntime("AgentRuntime against a real DSH runtime", () => {
     runtime = await AgentRuntime.start({
       dshBin: DSH_BIN!,
       // `bunx --bun` puts a Bun node shim first on PATH; DSH needs a real Node.
-      nodeBin: process.env.OCTO_NODE_BIN ?? "/usr/local/bin/node",
+      nodeBin: process.env.OCTO_NODE_BIN ?? Bun.which("node") ?? "node",
       profile: PROFILE,
       dshHome: paths.dshHome,
       cwd: paths.workspace,
@@ -136,7 +136,7 @@ describeRuntime("AgentRuntime against a real DSH runtime", () => {
     // mid-turn deterministically (the shared runtime streams in ~50 ms).
     const slow = await AgentRuntime.start({
       dshBin: DSH_BIN!,
-      nodeBin: process.env.OCTO_NODE_BIN ?? "/usr/local/bin/node",
+      nodeBin: process.env.OCTO_NODE_BIN ?? Bun.which("node") ?? "node",
       profile: PROFILE,
       dshHome: paths.dshHome,
       cwd: paths.workspace,

@@ -135,7 +135,7 @@ describeBridge("model bridge against a stub OpenAI-compatible provider", () => {
     const { AgentRuntime } = await import("../../src/runtime")
     runtime = await AgentRuntime.start({
       dshBin: DSH_BIN!,
-      nodeBin: process.env.OCTO_NODE_BIN ?? "/usr/local/bin/node",
+      nodeBin: process.env.OCTO_NODE_BIN ?? Bun.which("node") ?? "node",
       profile: PROFILE,
       dshHome: paths.dshHome,
       cwd: paths.workspace,

@@ -27,13 +27,30 @@ export class DshTransport extends EventEmitter {
     this.child = child
     child.stdout.setEncoding("utf8")
     child.stdout.on("data", (chunk: string) => this.consume(chunk))
-    child.on("exit", (code, signal) => {
-      this.closed = true
-      const error = new Error(`dsh runtime exited (code=${code ?? "null"} signal=${signal ?? "null"})`)
-      for (const [, entry] of this.pending) entry.reject(error)
-      this.pending.clear()
-      this.emit("exit", { code, signal })
-    })
+    child.on("exit", (code, signal) => this.close(`dsh runtime exited (code=${code ?? "null"} signal=${signal ?? "null"})`, { code, signal }))
+    // Without a listener these `error` events are uncaught exceptions that
+    // take down the host process (ninth review P1-03).
+    child.on("error", (error) => this.close(`dsh runtime process error: ${error.message}`))
+    child.stdin.on("error", (error) => this.close(`dsh runtime stdin error: ${error.message}`))
+  }
+
+  /** Fail every in-flight request and mark the peer unusable. */
+  private close(message: string, detail: { code: number | null; signal: NodeJS.Signals | null } = { code: null, signal: null }) {
+    if (this.closed) return
+    this.closed = true
+    const error = new Error(message)
+    for (const [, entry] of this.pending) entry.reject(error)
+    this.pending.clear()
+    this.emit("exit", detail)
+  }
+
+  private write(payload: string) {
+    try {
+      this.child.stdin.write(payload + "\n")
+    } catch (error) {
+      // The pipe can disappear between the `closed` check and the write.
+      this.close(`dsh runtime stdin write failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
   }
 
   private consume(chunk: string) {
@@ -77,14 +94,14 @@ export class DshTransport extends EventEmitter {
     const handler = this.listeners("request")[0] as RequestHandler | undefined
     try {
       const result = handler ? await handler(message.method!, message.params ?? {}) : undefined
-      this.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: result ?? null }) + "\n")
+      this.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: result ?? null }))
     } catch (error) {
-      this.child.stdin.write(
+      this.write(
         JSON.stringify({
           jsonrpc: "2.0",
           id: message.id,
           error: { code: -32603, message: error instanceof Error ? error.message : String(error) },
-        }) + "\n",
+        }),
       )
     }
   }
@@ -120,7 +137,7 @@ export class DshTransport extends EventEmitter {
           reject(error)
         },
       })
-      this.child.stdin.write(payload + "\n")
+      this.write(payload)
     })
   }
 

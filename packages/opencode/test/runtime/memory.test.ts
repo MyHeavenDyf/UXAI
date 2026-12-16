@@ -86,4 +86,28 @@ describe("DSH event → MessageV2.WithParts materialization", () => {
   test("returns an empty list for a log without messages", () => {
     expect(toWithParts([{ type: "turn/start", seq: 0, time: 1, data: { turn: 1 } }], "ses_runtime")).toEqual([])
   })
+
+  test("keeps `created` strictly increasing even when the user and assistant share a timestamp", () => {
+    const sameTime = [
+      { type: "user/message", seq: 1, time: 20, data: { id: "msg_zzz", source: { kind: "user" }, content: [] } },
+      {
+        type: "assistant/message",
+        seq: 2,
+        time: 20,
+        data: { message: { id: "msg_aaa", source: { kind: "model" }, content: [{ type: "text", text: "hi" }] } },
+      },
+      {
+        type: "assistant/message",
+        seq: 3,
+        time: 20,
+        data: { message: { id: "msg_bbb", source: { kind: "model" }, content: [{ type: "text", text: "again" }] } },
+      },
+    ]
+    const created = toWithParts(sameTime, "ses_runtime").map((row) => row.info.time.created)
+    // Sorted by (created, id) an assistant row must never land before its user row.
+    expect(created[1]).toBeGreaterThan(created[0]!)
+    expect(created[2]).toBeGreaterThan(created[1]!)
+    // The turn still starts at the user message time (within a millisecond).
+    expect(created[1]! - created[0]!).toBeLessThanOrEqual(1)
+  })
 })

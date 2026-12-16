@@ -11,20 +11,38 @@ class FakeStream extends EventEmitter {
 
 function fakeChild() {
   const stdout = new FakeStream()
-  const written: string[] = []
-  const child = Object.assign(new EventEmitter(), {
-    stdout,
-    stdin: {
-      write: (chunk: string) => {
-        written.push(chunk)
-        return true
-      },
+  const stdin = Object.assign(new FakeStream(), {
+    written: [] as string[],
+    write: function (this: { written: string[] }, chunk: string) {
+      this.written.push(chunk)
+      return true
     },
   })
-  return { child: child as never, stdout, written }
+  const child = Object.assign(new EventEmitter(), { stdout, stdin })
+  return { child: child as never, stdout, stdin, written: stdin.written }
 }
 
 describe("DshTransport", () => {
+  test("a failing stdin write rejects the request and closes the peer", async () => {
+    const { child, stdin } = fakeChild()
+    const transport = new DshTransport(child)
+    stdin.write = () => {
+      throw new Error("write after end")
+    }
+    await expect(transport.request("initialize", {})).rejects.toThrow("stdin write failed")
+    expect(transport.isClosed).toBe(true)
+    await expect(transport.request("initialize", {})).rejects.toThrow("not running")
+  })
+
+  test("a stdin error event fails the pending requests instead of crashing the host", async () => {
+    const { child, stdin } = fakeChild()
+    const transport = new DshTransport(child)
+    const pending = transport.request("session/wait", { sessionId: "s" })
+    stdin.emit("error", new Error("EPIPE"))
+    await expect(pending).rejects.toThrow("stdin error: EPIPE")
+    expect(transport.isClosed).toBe(true)
+  })
+
   test("resolves requests and emits notifications", async () => {
     const { child, stdout, written } = fakeChild()
     const transport = new DshTransport(child)

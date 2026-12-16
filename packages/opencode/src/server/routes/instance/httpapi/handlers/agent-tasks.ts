@@ -70,9 +70,15 @@ export const agentTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent-ta
         Effect.gen(function* () {
           const plan = yield* load(ctx.params.planId, (yield* InstanceState.context).directory)
           const mapping = mappingFor(plan.sessionID)
-          const key =
-            ctx.payload.idempotencyKey ??
-            `agent-task-continue:${plan.planId}:${plan.counts.succeeded}:${plan.counts.failed}:${plan.counts.running}`
+          // Stable for a retried request: computed from the pre-resume state
+          // and independent of the running count, which `resume` changes
+          // (ninth review P1-11).
+          const key = ctx.payload.idempotencyKey ?? `agent-task-continue:${plan.planId}:${plan.counts.succeeded}:${plan.counts.failed}`
+          if (mapping) {
+            // Like pause: stop the turn still executing old attempts before the
+            // steps are requeued, so two runners never work on the same step.
+            yield* Effect.promise(() => abortRuntimeSession(mapping.octoSessionID).catch(() => undefined))
+          }
           yield* mutate(() => TaskPlan.resume(plan.planId))
           if (mapping) {
             const text =

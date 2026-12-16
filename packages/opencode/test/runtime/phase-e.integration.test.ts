@@ -82,7 +82,7 @@ describePhaseE("process-level task acceptance", () => {
     process.env.OPENCODE_RUNTIME_DSH_BIN = DSH_BIN!
     process.env.OPENCODE_RUNTIME_DSH_HOME = path.join(root, "dsh-home")
     process.env.OPENCODE_RUNTIME_PROFILE = "octo"
-    process.env.OPENCODE_RUNTIME_NODE_BIN = process.env.OCTO_NODE_BIN ?? "/usr/local/bin/node"
+    process.env.OPENCODE_RUNTIME_NODE_BIN = process.env.OCTO_NODE_BIN ?? Bun.which("node") ?? "node"
     process.env.OPENCODE_RUNTIME_PROVIDER = "phase-e"
     process.env.OPENCODE_RUNTIME_MODEL = "phase-e-model"
     process.env.OCTO_TASK_AUTO_CONTINUE = "0"
@@ -116,6 +116,17 @@ describePhaseE("process-level task acceptance", () => {
     process.kill(runtime.pid!, "SIGKILL")
     await new Promise((resolve) => setTimeout(resolve, 500))
     await stopRuntime(workspace)
+
+    // Recovery only resumes steps whose owning process is dead (ninth review
+    // P0-05); these were claimed by this test process, so model the owner's
+    // death the way a host crash would leave them.
+    const { TaskRegistry } = await import("../../src/runtime/task-registry")
+    const deadOwner = Bun.spawnSync([process.execPath, "-e", "process.exit(0)"]).pid
+    for (const task of TaskRegistry.list()) {
+      if (task.kind === "plan.step" && (task.payload as { planId?: string }).planId === plan.planId) {
+        TaskRegistry.update(task.id, { payload: { ...(task.payload as object), ownerPid: deadOwner } as never })
+      }
+    }
 
     // Starting again runs recoverInterruptedPlans(): safe steps are requeued,
     // side-effect steps stay blocked until an operator forces them.

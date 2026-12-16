@@ -1,8 +1,18 @@
+import { Database } from "@/storage/db"
 import path from "node:path"
 import { TaskRegistry, type RuntimeTask, type TaskStatus } from "./task-registry"
 import { Evidence } from "./evidence"
 import { AgentTaskEvents } from "./agent-task-events"
 import { RuntimeSessionMap } from "./session-map"
+
+/**
+ * Run a check-then-write mutation atomically across processes sharing this
+ * database (ninth review P1-08/P1-09). Nested calls reuse the transaction.
+ */
+function atomic<T>(run: () => T): T {
+  // Drizzle's `NotPromise` conditional type cannot infer a generic sync return.
+  return Database.transaction((() => run()) as never, { behavior: "immediate" }) as T
+}
 
 export type PlanStepSpec = {
   /** Unique within the plan; also the step's stable task id suffix. */
@@ -96,7 +106,27 @@ const PLAN_KIND = "plan"
 const STEP_KIND = "plan.step"
 
 /** Steps the model is currently executing, per product session (evidence binding). */
-const activeClaims = new Map<string, { planId: string; stepId: string; fence: number }>()
+/**
+ * Claims being executed, per owning session. A session may run several steps
+ * at once, so the registry holds a set per session.
+ */
+const activeClaims = new Map<string, Map<string, { planId: string; stepId: string; fence: number }>>()
+const claimKey = (planId: string, stepId: string) => `${planId}\0${stepId}`
+
+function addClaim(sessionID: string, claim: { planId: string; stepId: string; fence: number }) {
+  let claims = activeClaims.get(sessionID)
+  if (!claims) activeClaims.set(sessionID, (claims = new Map()))
+  claims.set(claimKey(claim.planId, claim.stepId), claim)
+}
+
+/** Release one claim; a completion from a superseded fence leaves the newer claim in place. */
+function removeClaim(sessionID: string, planId: string, stepId: string, fence: number | undefined) {
+  const claims = activeClaims.get(sessionID)
+  const active = claims?.get(claimKey(planId, stepId))
+  if (!claims || active?.fence !== fence) return
+  claims.delete(claimKey(planId, stepId))
+  if (claims.size === 0) activeClaims.delete(sessionID)
+}
 
 const stepTaskId = (planId: string, stepId: string) => `${planId}:${stepId}`
 
@@ -118,6 +148,8 @@ function stepPayload(task: RuntimeTask) {
     fence?: number
     claimedAt?: number
     owner?: string
+    /** Host process running the current attempt (ninth review P0-05). */
+    ownerPid?: number
   }
 }
 
@@ -216,6 +248,7 @@ function requireStep(planId: string, stepId: string) {
  */
 export const TaskPlan = {
   create(input: { title: string; sessionID?: string; steps: PlanStepSpec[] }): PlanStatus {
+    return atomic(() => {
     validate(input.steps)
     const plan = TaskRegistry.create({
       kind: PLAN_KIND,
@@ -234,6 +267,7 @@ export const TaskPlan = {
     }
     AgentTaskEvents.publish({ planId: plan.id, type: "created", ...(input.sessionID === undefined ? {} : { sessionID: input.sessionID }) })
     return TaskPlan.status(plan.id)
+    })
   },
 
   /**
@@ -320,6 +354,7 @@ export const TaskPlan = {
   },
 
   claim(planId: string, stepId: string, options: { force?: boolean; owner?: string } = {}): ClaimResult {
+    return atomic(() => {
     const plan = requirePlan(planId)
     if (planPayload(plan).paused === true) return { ok: false, reason: "blocked" }
     const task = requireStep(planId, stepId)
@@ -349,12 +384,16 @@ export const TaskPlan = {
         resumeBlocked: false,
         fence,
         claimedAt: Date.now(),
+        // Which host process is running this attempt: recovery uses it to tell
+        // an interrupted step from one another runtime is still executing.
+        ownerPid: process.pid,
         ...(options.owner === undefined ? {} : { owner: options.owner }),
       },
     })
-    if (task.sessionID) activeClaims.set(task.sessionID, { planId, stepId, fence })
+    if (task.sessionID) addClaim(task.sessionID, { planId, stepId, fence })
     AgentTaskEvents.publish({ planId, type: "updated", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
     return { ok: true, step: loadSteps(planId).get(stepId)!, fence }
+    })
   },
 
   complete(
@@ -363,6 +402,7 @@ export const TaskPlan = {
     input: { result?: Record<string, unknown>; verification?: Verification; fence?: number },
     options: { requireEvidence?: boolean } = {},
   ): PlanStatus {
+    return atomic(() => {
     const task = requireStep(planId, stepId)
     const payload = stepPayload(task)
     // P1-05 (fifth review): once a step was claimed the fence is mandatory, so a
@@ -435,21 +475,26 @@ export const TaskPlan = {
       result: input.result ?? {},
       payload: { ...payload, ...(verification ? { verification } : {}) },
     })
-    if (task.sessionID) {
-      const active = activeClaims.get(task.sessionID)
-      if (active?.planId === planId && active.stepId === stepId && active.fence === payload.fence) activeClaims.delete(task.sessionID)
-    }
+    if (task.sessionID) removeClaim(task.sessionID, planId, stepId, payload.fence)
     AgentTaskEvents.publish({ planId, type: "updated", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
     return TaskPlan.status(planId)
+    })
   },
 
-  /** The step the model is executing in this session (used to bind tool evidence). */
+  /**
+   * The step the model is executing in this session, used to bind tool
+   * evidence. Tool results carry no step id, so when a session runs several
+   * steps at once the evidence cannot be attributed: none is recorded rather
+   * than crediting one step with another step's result (ninth review P1-10).
+   */
   activeClaim(sessionID: string) {
-    return activeClaims.get(sessionID)
+    const claims = [...(activeClaims.get(sessionID)?.values() ?? [])]
+    return claims.length === 1 ? claims[0] : undefined
   },
 
   /** Record a failure; the step is requeued for repair while attempts remain. */
   fail(planId: string, stepId: string, error: string, verification?: Verification, fence?: number): PlanStatus {
+    return atomic(() => {
     const task = requireStep(planId, stepId)
     // P1-01 (sixth review): a late fail must not overwrite a succeeded/cancelled
     // step, and an unclaimed step has no fence to fail against.
@@ -476,30 +521,34 @@ export const TaskPlan = {
         ...(verification ? { verification } : {}),
       },
     })
-    if (task.sessionID) {
-      const active = activeClaims.get(task.sessionID)
-      if (active?.planId === planId && active.stepId === stepId && active.fence === payload.fence) activeClaims.delete(task.sessionID)
-    }
+    if (task.sessionID) removeClaim(task.sessionID, planId, stepId, payload.fence)
     AgentTaskEvents.publish({ planId, type: "updated", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
     return TaskPlan.status(planId)
+    })
   },
 
   /** Persist progress of a running step so a resumed run can continue from it. */
   checkpoint(planId: string, stepId: string, data: unknown) {
+    return atomic(() => {
     const task = requireStep(planId, stepId)
+    // Progress belongs to a live attempt; a finished or cancelled step is history.
+    if (task.status !== "running") throw new Error(`step "${stepId}" is not running`)
     const payload = stepPayload(task)
     const checkpoints = [...(payload.checkpoints ?? []), { at: Date.now(), data }].slice(-50)
     TaskRegistry.update(task.id, { payload: { ...payload, checkpoints } })
     return checkpoints
+    })
   },
 
   milestone(planId: string, name: string, data?: Record<string, unknown>) {
+    return atomic(() => {
     const plan = requirePlan(planId)
     const payload = planPayload(plan)
     const milestones = [...(payload.milestones ?? []), { name, ...(data ? { data } : {}), at: Date.now() }]
     TaskRegistry.update(planId, { payload: { ...payload, milestones } })
     AgentTaskEvents.publish({ planId, type: "updated", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
     return milestones
+    })
   },
 
   /**
@@ -509,13 +558,16 @@ export const TaskPlan = {
    */
   /** Pause new claims; the caller aborts the in-flight turn separately. */
   pause(planId: string) {
+    return atomic(() => {
     const plan = requirePlan(planId)
     TaskRegistry.update(planId, { payload: { ...planPayload(plan), paused: true } })
     AgentTaskEvents.publish({ planId, type: "updated", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
     return TaskPlan.status(planId)
+    })
   },
 
   resume(planId: string) {
+    return atomic(() => {
     const plan = requirePlan(planId)
     if (planPayload(plan).paused === true) {
       TaskRegistry.update(planId, { payload: { ...planPayload(plan), paused: false } })
@@ -537,10 +589,12 @@ export const TaskPlan = {
     }
     AgentTaskEvents.publish({ planId, type: "continue", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
     return { requeued, blocked, status: TaskPlan.status(planId) }
+    })
   },
 
   /** Confirm an interrupted side-effect step; DSH may claim it again after this. */
   forceStep(planId: string, stepId: string) {
+    return atomic(() => {
     requirePlan(planId)
     const task = requireStep(planId, stepId)
     const payload = stepPayload(task)
@@ -548,10 +602,12 @@ export const TaskPlan = {
     TaskRegistry.update(task.id, { payload: { ...payload, resumeBlocked: false } })
     AgentTaskEvents.publish({ planId, type: "force", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
     return TaskPlan.status(planId)
+    })
   },
 
   /** Human sign-off of a succeeded step's verification (never the model). */
   approveStep(planId: string, stepId: string, verification: Verification, approver: string) {
+    return atomic(() => {
     requirePlan(planId)
     const task = requireStep(planId, stepId)
     if (task.status !== "succeeded") throw new Error(`step "${stepId}" is not succeeded`)
@@ -568,9 +624,11 @@ export const TaskPlan = {
     TaskRegistry.update(task.id, { payload: { ...payload, verification: verdict } })
     AgentTaskEvents.publish({ planId, type: "approved", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
     return TaskPlan.status(planId)
+    })
   },
 
   cancel(planId: string) {
+    return atomic(() => {
     const plan = requirePlan(planId)
     if (plan.sessionID) activeClaims.delete(plan.sessionID)
     for (const step of loadSteps(planId).values()) {
@@ -581,6 +639,7 @@ export const TaskPlan = {
     TaskRegistry.update(planId, { status: "cancelled" })
     AgentTaskEvents.publish({ planId, type: "cancelled", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
     return TaskPlan.status(planId)
+    })
   },
 
   /**
@@ -677,6 +736,7 @@ export function stalledPlans() {
 const AUTO_CONTINUE_STALE_MS = 5 * 60_000
 
 export function beginAutoContinue(planId: string) {
+  return atomic(() => {
   const plan = TaskRegistry.get(planId)
   if (!plan || plan.kind !== PLAN_KIND) return false
   const payload = (plan.payload ?? {}) as Record<string, unknown>
@@ -688,23 +748,28 @@ export function beginAutoContinue(planId: string) {
     payload: { ...payload, autoContinueState: "pending", autoContinueAt: Date.now() },
   })
   return true
+  })
 }
 
 export function commitAutoContinue(planId: string) {
+  return atomic(() => {
   const plan = TaskRegistry.get(planId)
   if (!plan || plan.kind !== PLAN_KIND) return
   const payload = (plan.payload ?? {}) as Record<string, unknown>
   TaskRegistry.update(planId, {
     payload: { ...payload, autoContinueState: "submitted", autoContinuedAt: Date.now() },
   })
+  })
 }
 
 export function clearAutoContinue(planId: string) {
+  return atomic(() => {
   const plan = TaskRegistry.get(planId)
   if (!plan || plan.kind !== PLAN_KIND) return
   const payload = (plan.payload ?? {}) as Record<string, unknown>
   TaskRegistry.update(planId, {
     payload: { ...payload, autoContinueState: undefined, autoContinueAt: undefined },
+  })
   })
 }
 
@@ -716,22 +781,75 @@ export function pendingPlans() {
     .filter((status) => status.steps.some((step) => step.status === "queued" || step.status === "running"))
 }
 
+/** Whether a process on this host is still running; other users' processes count as alive. */
+function processAlive(pid: number) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM"
+  }
+}
+
 /**
- * Startup recovery (review §3.3): every plan whose steps were running when the
- * process died is resumed — safe steps are requeued, side-effect steps stay
- * blocked until a caller forces them. Returns what was touched so the caller
- * can log it and, if enabled, ask the owning session to continue.
+ * A plan has a running step that a live process still owns. Such a plan is not
+ * interrupted: resuming it would requeue work another runtime (another model in
+ * the same workspace, or another process sharing the database) is executing
+ * right now (ninth review P0-05). Steps claimed before owners were recorded
+ * are treated as unowned.
+ */
+function hasLiveOwner(planId: string) {
+  return TaskRegistry.list().some((task) => {
+    if (task.kind !== STEP_KIND || task.status !== "running") return false
+    const { planId: owner, ownerPid } = stepPayload(task)
+    return owner === planId && ownerPid !== undefined && processAlive(ownerPid)
+  })
+}
+
+/** A claim with no heartbeat for this long is treated as lost (ninth review P1-14). */
+const CLAIM_LEASE_MS = 6 * 60 * 60 * 1000
+
+function hasExpiredLease(planId: string) {
+  return TaskRegistry.list().some((task) => {
+    if (task.kind !== STEP_KIND || task.status !== "running") return false
+    const { planId: owner, claimedAt } = stepPayload(task)
+    return owner === planId && typeof claimedAt === "number" && Date.now() - claimedAt > CLAIM_LEASE_MS
+  })
+}
+
+/**
+ * Startup recovery (review §3.3): every plan whose steps were running when
+ * their owning process died is resumed — safe steps are requeued, side-effect
+ * steps stay blocked until a caller forces them. Plans with a step still owned
+ * by a live process are left alone. Returns what was touched so the caller can
+ * log it and, if enabled, ask the owning session to continue. The caller runs
+ * this once per process.
  */
 export function recoverInterruptedPlans() {
   const resumed: Array<{ planId: string; requeued: string[]; blocked: string[] }> = []
-  for (const plan of TaskRegistry.list().filter((task) => task.kind === PLAN_KIND)) {
+  const plans = TaskRegistry.list().filter((task) => task.kind === PLAN_KIND)
+  for (const plan of plans) {
     const status = TaskPlan.status(plan.id)
     if (status.paused === true) continue
     if (!status.steps.some((step) => step.status === "running")) continue
+    if (hasLiveOwner(plan.id) && !hasExpiredLease(plan.id)) continue
     const result = TaskPlan.resume(plan.id)
     resumed.push({ planId: plan.id, requeued: result.requeued, blocked: result.blocked })
   }
-  return { plans: TaskRegistry.list().filter((task) => task.kind === PLAN_KIND).length, resumed }
+  return { plans: plans.length, resumed }
+}
+
+/** Whether a plan's owning session belongs to the workspace of one runtime. */
+export function planBelongsToDirectory(planId: string, directory: string) {
+  const sessionID = TaskPlan.status(planId).sessionID
+  if (sessionID === undefined) return false
+  return path.resolve(RuntimeSessionMap.byOctoSession(sessionID)?.directory ?? "") === path.resolve(directory)
+}
+
+/** The DSH session a plan's auto-continue prompt must be sent to. */
+export function planDshSessionID(planId: string) {
+  const sessionID = TaskPlan.status(planId).sessionID
+  return sessionID === undefined ? undefined : RuntimeSessionMap.byOctoSession(sessionID)?.dshSessionID
 }
 
 export * as RuntimeTaskPlan from "./task-plan"

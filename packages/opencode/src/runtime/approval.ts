@@ -1,4 +1,5 @@
 import { Effect } from "effect"
+import { Agent } from "@/agent/agent"
 import { AppRuntime } from "@/effect/app-runtime"
 import { WithInstance } from "@/project/with-instance"
 import { Permission } from "@/permission"
@@ -10,6 +11,17 @@ import { evaluate } from "@/permission/evaluate"
 import type { Ruleset } from "@/permission"
 
 const log = Log.create({ service: "runtime-approval" })
+
+/**
+ * Product permission keys for DSH tools whose DSH name differs (the inverse of
+ * the preset plugin's alias table in `packages/octo-agent-tools`).
+ */
+const PERMISSION_KEY: Record<string, string> = {
+  webfetch: "web_fetch",
+  task: "subagent",
+  question: "ask_user_question",
+  todowrite: "todo_write",
+}
 
 /** The only outcomes DSH accepts for `approval/request`. */
 export type ApprovalOutcome = "allowed-once" | "rejected" | "cancelled"
@@ -72,7 +84,17 @@ export const Approvals = {
     // not explicitly allowed fails closed.
     const policy = policies.get(params.sessionId)
     if (policy !== undefined) {
-      return evaluate(params.toolName, params.toolName, policy).action === "allow" ? "allowed-once" : "rejected"
+      // Unattended sessions: anything not explicitly allowed is rejected. A
+      // blanket `*: allow` rule (agent defaults) must not let arbitrary DSH
+      // tools through; only a tool-specific allow counts. DSH tool names that
+      // differ from the product permission key are checked under both names
+      // (ninth review P1-28).
+      const specific = policy.filter(
+        (rule) => !(rule.permission === "*" && rule.pattern === "*" && rule.action === "allow"),
+      )
+      const key = PERMISSION_KEY[params.toolName] ?? params.toolName
+      const allowed = [key, params.toolName].some((name) => evaluate(name, "*", specific).action === "allow")
+      return allowed ? "allowed-once" : "rejected"
     }
 
     const mapping = RuntimeSessionMap.get(params.sessionId)
@@ -91,7 +113,22 @@ export const Approvals = {
         fn: () =>
           AppRuntime.runPromise(
             Effect.gen(function* () {
+              // The product ruleset applies exactly as in the in-tree loop:
+              // an agent-level deny is final, an allow settles silently and
+              // only an unmatched rule waits for the user (ninth review P1-27).
+              const agents = yield* Agent.Service
+              const agent = yield* agents
+                .get(mapping.agent ?? (yield* agents.defaultAgent()))
+                .pipe(Effect.catch(() => Effect.succeed(undefined)))
+              const ruleset = Permission.merge(agent?.permission ?? [])
+              const denied = [params.toolName, PERMISSION_KEY[params.toolName]]
+                .filter((key): key is string => key !== undefined)
+                .some((key) => evaluate(key, "*", ruleset).action === "deny")
+              if (denied) return yield* Effect.fail(new Error(`denied by the agent ruleset: ${params.toolName}`))
               const permission = yield* Permission.Service
+              // A cancel that arrived while this request was still being set up
+              // must not leave an approval nobody can answer (ninth review P1-13).
+              if (inflight.get(id)?.cancelled !== undefined) return yield* Effect.fail(new Error("approval cancelled before it was shown"))
               yield* permission.ask({
                 id,
                 sessionID: SessionID.make(mapping.octoSessionID),
@@ -103,9 +140,7 @@ export const Approvals = {
                   ...(params.reason === undefined ? {} : { reason: params.reason }),
                 },
                 always: [],
-                // DSH's own policy already decided this operation needs a human;
-                // the product ruleset can still auto-allow/deny a known tool.
-                ruleset: [],
+                ruleset,
               })
             }),
           ),
@@ -139,8 +174,16 @@ export const Approvals = {
               yield* permission.reply({ requestID: id, reply: "reject", message: "runtime closed" })
             }),
           ),
-      }).catch(() => {})
+      }).catch((error) => {
+        // With the set-up race closed, a failed reply is a real anomaly.
+        log.warn("approval reply after cancel failed", { id: String(id), error: String(error) })
+      })
     }
+  },
+
+  /** The unattended rule set of a session, if one is installed (schedules never wait for a human). */
+  policyFor(dshSessionID: string) {
+    return policies.get(dshSessionID)
   },
 
   /** Pending DSH approvals (product session ids, for diagnostics). */

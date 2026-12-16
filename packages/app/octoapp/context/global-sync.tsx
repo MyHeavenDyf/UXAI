@@ -208,7 +208,9 @@ function createGlobalSync() {
     key: directoryKey,
     bootstrap: () => queryClient.fetchQuery({ queryKey: ["bootstrap"] }),
     bootstrapInstance,
-    log: (event, fields) => console.debug("[octo:queue]", event, fields),
+    log: (event, fields) => {
+      if (import.meta.env?.DEV) console.debug("[octo:queue]", event, fields)
+    },
   })
 
   const sdkFor = (directory: string) => {

@@ -121,7 +121,7 @@ describeCompaction("compaction in the DSH runtime", () => {
     const { AgentRuntime } = await import("../../src/runtime")
     runtime = await AgentRuntime.start({
       dshBin: DSH_BIN!,
-      nodeBin: process.env.OCTO_NODE_BIN ?? "/usr/local/bin/node",
+      nodeBin: process.env.OCTO_NODE_BIN ?? Bun.which("node") ?? "node",
       profile: PROFILE,
       dshHome: paths.dshHome,
       cwd: paths.workspace,

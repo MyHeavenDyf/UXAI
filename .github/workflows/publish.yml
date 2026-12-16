@@ -325,6 +325,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GITHUB_RUN_ID: ${{ github.run_id }}
 
+      # DSH and its Node are part of the packaged product. The pinned closure is
+      # not on npm, so it is provided through repository variables
+      # (`OCTO_DSH_SOURCE`, `OCTO_DSH_NODE_BIN`); without them this job stops
+      # here with a clear message instead of failing late in afterPack.
+      - name: Stage DSH runtime resources
+        run: bun scripts/stage-runtime-resources.ts
+        working-directory: packages/desktop
+        env:
+          OCTO_DSH_SOURCE: ${{ vars.OCTO_DSH_SOURCE }}
+          OCTO_NODE_BIN: ${{ vars.OCTO_DSH_NODE_BIN }}
+
+      # Same gate as the `package*` npm scripts; never bypass it by calling
+      # electron-builder directly.
+      - name: Verify DSH runtime resources
+        run: bun scripts/verify-runtime-resources.ts
+        working-directory: packages/desktop
+
       - name: Build
         run: bun run build
         working-directory: packages/desktop
@@ -340,7 +357,7 @@ jobs:
 
       - name: Package and publish
         if: needs.version.outputs.release
-        run: npx electron-builder ${{ matrix.settings.platform_flag }} --publish always --config electron-builder.config.ts
+        run: bun run package:${{ github.ref_name == 'beta' && 'beta' || 'prod' }} ${{ matrix.settings.platform_flag }} --publish always
         working-directory: packages/desktop
         timeout-minutes: 60
         env:
@@ -354,7 +371,7 @@ jobs:
 
       - name: Package (no publish)
         if: ${{ !needs.version.outputs.release }}
-        run: npx electron-builder ${{ matrix.settings.platform_flag }} --publish never --config electron-builder.config.ts
+        run: bun run package:${{ github.ref_name == 'beta' && 'beta' || 'prod' }} ${{ matrix.settings.platform_flag }} --publish never
         working-directory: packages/desktop
         timeout-minutes: 60
         env:

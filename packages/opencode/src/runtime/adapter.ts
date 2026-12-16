@@ -1,11 +1,19 @@
 import { ControlPlane, ControlPlaneError } from "./control"
+import * as Log from "@opencode-ai/core/util/log"
 import { Approvals } from "./approval"
 import { Questions } from "./question"
 import { fromAssistantStreamFrame, fromSessionEvent, fromStatusNotification, type RuntimeEvent } from "./events"
 import { startDsh, type DshProcess, type DshProcessOptions } from "./process"
 import { createSubmitCache } from "./submit-cache"
 import { createHash } from "node:crypto"
-import { PENDING_RECEIPT, SubmitReceiptStore, findUserMessage } from "./submit-receipt"
+import {
+  SubmitReceiptStore,
+  placeholderFor,
+  reconcilePendingReceipt,
+  type LogEvent,
+  type PendingPlaceholder,
+  type StoredReceipt,
+} from "./submit-receipt"
 
 export type RuntimeStartOptions = DshProcessOptions & {
   provider: string
@@ -17,6 +25,18 @@ export type RuntimeStartOptions = DshProcessOptions & {
 
 export type SubmitReceipt = { messageId: string }
 export type Unsubscribe = () => void
+
+const log = Log.create({ service: "runtime-adapter" })
+
+/** Upper bound for the `initialize` round trip after the control-plane handshake. */
+export const INITIALIZE_TIMEOUT_MS = 30_000
+/** Upper bound for one prompt enqueue / resume round trip. */
+const RPC_TIMEOUT_MS = 30_000
+/** Upper bound for `session/wait`: turns can be long, but never unbounded. */
+const WAIT_TIMEOUT_MS = 30 * 60_000
+/** Reconnect backoff for the loopback control-plane stream. */
+const STREAM_RETRY_MIN_MS = 250
+const STREAM_RETRY_MAX_MS = 10_000
 
 export class RuntimeError extends Error {
   readonly kind: "protocol" | "not-found" | "busy" | "unavailable" | "control" | "unknown"
@@ -65,6 +85,9 @@ export class AgentRuntime {
   /** Per-session serialization: DSH allows one writer per session (R-41). */
   private readonly sessionLocks = new Map<string, Promise<void>>()
   private readonly idleHandlers = new Set<(sessionId: string) => void>()
+  private readonly exitHandlers = new Set<(detail: { code: number | null; signal: NodeJS.Signals | null }) => void>()
+  /** Set once the child process has exited; the runtime must then be replaced. */
+  private exited = false
   /** Idempotent submits: a retried request must not enqueue the turn twice (P0-05). */
   private readonly receipts = createSubmitCache<SubmitReceipt>({ ttlMs: 10 * 60_000 })
   /** Sessions this runtime touched; dispose only cancels their approvals (P1-03). */
@@ -78,6 +101,18 @@ export class AgentRuntime {
     this.model = model
     this.control = new ControlPlane(process.control)
     process.transport.onNotification((method, params) => this.onNotification(method, params))
+    // A crashed child must be noticed by its owner, not just fail every later
+    // call (ninth review P1-01).
+    process.transport.on("exit", (detail: { code: number | null; signal: NodeJS.Signals | null }) => {
+      this.exited = true
+      for (const handler of this.exitHandlers) {
+        try {
+          handler(detail)
+        } catch {
+          // an exit observer must never break teardown
+        }
+      }
+    })
     process.transport.onRequest(async (method, params) => {
       // P0-06: route DSH approvals into the product's own permission UI.
       if (method === "approval/request") {
@@ -104,17 +139,29 @@ export class AgentRuntime {
   }
 
   static async start(options: RuntimeStartOptions): Promise<AgentRuntime> {
-    const process = await startDsh(options)
-    const runtime = new AgentRuntime(process, options.provider, options.model)
-    await process.transport.request("initialize", {
-      cwd: options.cwd,
-      provider: options.provider,
-      model: options.model,
-      ...(options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort }),
-      ...(options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens }),
-      ...(options.approvalRequests ? { approvalRequests: true } : {}),
-      capabilities: { userQuestions: true },
-    })
+    const runtimeProcess = await startDsh(options)
+    const runtime = new AgentRuntime(runtimeProcess, options.provider, options.model)
+    try {
+      // Bounded: a runtime that prints the handshake but never answers must not
+      // hold this workspace's start forever (ninth review P1-04).
+      await runtimeProcess.transport.request(
+        "initialize",
+        {
+          cwd: options.cwd,
+          provider: options.provider,
+          model: options.model,
+          ...(options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort }),
+          ...(options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens }),
+          ...(options.approvalRequests ? { approvalRequests: true } : {}),
+          capabilities: { userQuestions: true },
+        },
+        INITIALIZE_TIMEOUT_MS,
+      )
+    } catch (error) {
+      // The caller never receives the runtime; stop the child it would leak.
+      await runtimeProcess.dispose().catch(() => {})
+      throw error
+    }
     runtime.startControlStream()
     return runtime
   }
@@ -187,7 +234,7 @@ export class AgentRuntime {
       // event log: a recorded enqueue becomes a committed receipt; only a
       // provably absent, idle enqueue may be retried.
       if ((stored.receipt as { pending?: boolean } | undefined)?.pending === true) {
-        const reconciled = await this.reconcilePending(sessionId, idempotencyKey, payloadHash, stored.receipt)
+        const reconciled = await this.reconcilePending(sessionId, idempotencyKey, payloadHash, stored)
         if (reconciled === "retry") {
           // Placeholder cleared by the reconciler; continue with a fresh begin.
         } else if (reconciled !== undefined) {
@@ -202,7 +249,11 @@ export class AgentRuntime {
       }
     }
 
-    if (!SubmitReceiptStore.begin(sessionId, idempotencyKey, payloadHash)) {
+    // The placeholder remembers the prompt text and the reservation time so a
+    // retry can recognise the turn even if the crash happened before the
+    // enqueue answered with its message id.
+    const placeholder = placeholderFor(contentBlocks)
+    if (!SubmitReceiptStore.begin(sessionId, idempotencyKey, payloadHash, placeholder)) {
       // Another process owns the placeholder: never enqueue a second time.
       const current = SubmitReceiptStore.get(sessionId, idempotencyKey)
       if (current && current.hash !== payloadHash) {
@@ -220,7 +271,7 @@ export class AgentRuntime {
         if (typeof receipt.messageId === "string" && receipt.messageId.length > 0) {
           // Record the enqueue id while the turn is still pending so a crash can
           // be reconciled instead of leaving an opaque placeholder.
-          SubmitReceiptStore.markQueued(sessionId, idempotencyKey, payloadHash, receipt.messageId)
+          SubmitReceiptStore.markQueued(sessionId, idempotencyKey, payloadHash, receipt.messageId, placeholder)
         }
         return receipt
       }
@@ -252,41 +303,43 @@ export class AgentRuntime {
     sessionId: string,
     key: string,
     hash: string,
-    receipt: unknown,
+    stored: StoredReceipt,
   ): Promise<SubmitReceipt | "retry" | undefined> {
-    const pending = receipt as { pending?: boolean; messageId?: string }
-    if (typeof pending.messageId !== "string" || pending.messageId.length === 0) return undefined
+    const pending = (stored.receipt ?? {}) as Partial<PendingPlaceholder>
     // Read the log in pages: a 50k-turn session has ~300k events, so a fixed
     // first-page scan would misreport an existing enqueue. An incomplete read
     // must stay unknown (never retry).
-    const found = await findUserMessage(async (from, limit) => {
-      try {
-        const page = await this.control.events(sessionId, from, limit)
-        return page.events as Array<{ type?: string; seq?: number; data?: { id?: string } }>
-      } catch (error) {
-        // A session that was never materialized cannot contain the message and
-        // is safe to treat as absent.
-        if (error instanceof ControlPlaneError && error.code === "session/not-found") return []
-        throw error
-      }
-    }, pending.messageId)
-    if (found === "incomplete") return undefined
-    if (found === "found") {
-      const committed = { messageId: pending.messageId }
+    const outcome = await reconcilePendingReceipt({
+      read: async (from, limit) => {
+        try {
+          const page = await this.control.events(sessionId, from, limit)
+          return page.events as LogEvent[]
+        } catch (error) {
+          // A session that was never materialized cannot contain the message and
+          // is safe to treat as absent.
+          if (error instanceof ControlPlaneError && error.code === "session/not-found") return []
+          throw error
+        }
+      },
+      sessionActive: async () =>
+        (await this.control.listSessions()).items.some(
+          (item) =>
+            (item as { sessionId?: string; agentAvailable?: boolean }).sessionId === sessionId &&
+            (item as { agentAvailable?: boolean }).agentAvailable === true,
+        ),
+      // Placeholders written before the text hash existed still carry the row time.
+      pending: { ...pending, createdAt: pending.createdAt ?? stored.createdAt },
+    })
+    if (outcome.decision === "queued" && outcome.messageId !== undefined) {
+      const committed = { messageId: outcome.messageId }
       SubmitReceiptStore.commit(sessionId, key, hash, committed)
       return committed
     }
-    const active = await this.control
-      .listSessions()
-      .then((page) =>
-        (page.items as Array<{ sessionId?: string; agentAvailable?: boolean }>).some(
-          (item) => item.sessionId === sessionId && item.agentAvailable === true,
-        ),
-      )
-      .catch(() => true)
-    if (active) return undefined
-    SubmitReceiptStore.clear(sessionId, key)
-    return "retry"
+    if (outcome.decision === "retry") {
+      SubmitReceiptStore.clear(sessionId, key)
+      return "retry"
+    }
+    return undefined
   }
 
   private async enqueue(sessionId: string, contentBlocks: unknown[]): Promise<SubmitReceipt> {
@@ -295,14 +348,14 @@ export class AgentRuntime {
     return this.withSessionLock(sessionId, async () => {
       try {
         await this.ensureLive(sessionId)
-        return await this.process.transport.request<SubmitReceipt>("session/prompt", { sessionId, contentBlocks })
+        return await this.process.transport.request<SubmitReceipt>("session/prompt", { sessionId, contentBlocks }, RPC_TIMEOUT_MS)
       } catch (error) {
         // Fallback for a race between the availability check and the prompt
         // (another process may have released the agent in between).
         if (!(error instanceof Error) || !error.message.includes("already exists")) throw classify(error)
         await this.resume(sessionId)
         try {
-          return await this.process.transport.request<SubmitReceipt>("session/prompt", { sessionId, contentBlocks })
+          return await this.process.transport.request<SubmitReceipt>("session/prompt", { sessionId, contentBlocks }, RPC_TIMEOUT_MS)
         } catch (retryError) {
           throw classify(retryError)
         }
@@ -330,7 +383,7 @@ export class AgentRuntime {
   async wait(sessionId: string) {
     this.sessions.add(sessionId)
     try {
-      await this.process.transport.request("session/wait", { sessionId })
+      await this.process.transport.request("session/wait", { sessionId }, WAIT_TIMEOUT_MS)
     } catch (error) {
       throw classify(error)
     }
@@ -339,7 +392,7 @@ export class AgentRuntime {
   async resume(sessionId: string) {
     this.sessions.add(sessionId)
     try {
-      await this.process.transport.request("session/resume", { sessionId })
+      await this.process.transport.request("session/resume", { sessionId }, RPC_TIMEOUT_MS)
     } catch (error) {
       throw classify(error)
     }
@@ -412,6 +465,17 @@ export class AgentRuntime {
     return () => this.idleHandlers.delete(handler)
   }
 
+  /** Called once when the DSH child process exits (crash or shutdown). */
+  onExit(handler: (detail: { code: number | null; signal: NodeJS.Signals | null }) => void): Unsubscribe {
+    this.exitHandlers.add(handler)
+    return () => this.exitHandlers.delete(handler)
+  }
+
+  /** Whether the child is still running; a false runtime must not be reused. */
+  get alive() {
+    return !this.exited && !this.process.transport.isClosed
+  }
+
   subscribe(sessionId: string, listener: (event: RuntimeEvent) => void): Unsubscribe {
     const set = this.listeners.get(sessionId) ?? new Set()
     set.add(listener)
@@ -469,18 +533,60 @@ export class AgentRuntime {
     this.emit(notification.sessionId, fromSessionEvent(notification.sessionId, notification.event))
   }
 
+  /**
+   * Consume the loopback SSE stream until dispose. A dropped stream must not
+   * silently end live deltas for the rest of this runtime's life, so every
+   * failure reconnects with a bounded backoff (ninth review P1-05/P1-19).
+   */
   private startControlStream() {
     this.streamAbort = new AbortController()
-    this.streamTask = (async () => {
-      try {
-        for await (const frame of this.control.stream(this.streamAbort!.signal)) {
-          if (frame.event !== "assistant-stream") continue
-          const payload = frame.data as { sessionId?: string; frame?: unknown }
-          const event = fromAssistantStreamFrame(String(payload.sessionId ?? ""), payload.frame)
-          if (event) this.emit(event.sessionId, event)
+    const signal = this.streamAbort.signal
+    // The control-plane stream carries no cursor and frames are transient, so a
+    // reconnect may replay chunks; `(attemptId, revision)` identifies one
+    // frame (ninth review P1-19).
+    const seenRevisions = new Set<string>()
+    const rememberRevision = (key: string) => {
+      if (seenRevisions.has(key)) return false
+      seenRevisions.add(key)
+      if (seenRevisions.size > 5_000) {
+        for (const old of seenRevisions) {
+          seenRevisions.delete(old)
+          if (seenRevisions.size <= 2_500) break
         }
-      } catch {
-        // stream teardown on dispose; reconnect policy belongs to phase 3
+      }
+      return true
+    }
+    this.streamTask = (async () => {
+      let delay = STREAM_RETRY_MIN_MS
+      while (!signal.aborted) {
+        try {
+          for await (const frame of this.control.stream(signal)) {
+            // A delivered frame proves the link is healthy again.
+            delay = STREAM_RETRY_MIN_MS
+            if (frame.event !== "assistant-stream") continue
+            const payload = frame.data as { sessionId?: string; frame?: unknown }
+            const raw = payload.frame as { type?: string; attemptId?: string; revision?: number } | undefined
+            if (raw?.type === "chunk") {
+              const key = `${String(payload.sessionId ?? "")}:${String(raw.attemptId ?? "")}:${Number(raw.revision ?? 0)}`
+              if (!rememberRevision(key)) continue
+            }
+            const event = fromAssistantStreamFrame(String(payload.sessionId ?? ""), payload.frame)
+            if (event) this.emit(event.sessionId, event)
+          }
+          if (signal.aborted) return
+          log.warn("control-plane stream ended; reconnecting", { delay })
+        } catch (error) {
+          if (signal.aborted) return
+          log.warn("control-plane stream failed; reconnecting", { delay, error: String(error) })
+        }
+        await new Promise((resolve) => {
+          const timer = setTimeout(resolve, delay)
+          signal.addEventListener("abort", () => {
+            clearTimeout(timer)
+            resolve(undefined)
+          }, { once: true })
+        })
+        delay = Math.min(delay * 2, STREAM_RETRY_MAX_MS)
       }
     })()
   }

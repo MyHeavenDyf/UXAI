@@ -66,7 +66,6 @@ describe("createRefreshQueue", () => {
     ])
     queue.dispose()
   })
-})
 
   test("high 优先级先于已入队的 normal 目录", async () => {
     const calls: string[] = []
@@ -270,3 +269,4 @@ describe("createRefreshQueue", () => {
     expect(calls).toEqual(["/a", "/b"])
     queue.dispose()
   })
+})

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process"
 import path from "node:path"
-import { cpSync, copyFileSync, existsSync } from "node:fs"
+import { cpSync, copyFileSync, existsSync, readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 
@@ -52,6 +52,16 @@ const getBase = (): Configuration => ({
     if (!existsSync(path.join(runtime, "dsh"))) {
       throw new Error(`DSH runtime resources are missing at ${runtime}; run scripts/stage-runtime-resources.ts`)
     }
+    // The staged Node binary and DSH closure are built for one architecture.
+    // Packaging them into another target produces an app that fails with
+    // "exec format error" at runtime (ninth review P1-35).
+    const manifest = JSON.parse(readFileSync(path.join(runtime, "runtime-manifest.json"), "utf8")) as { arch?: string }
+    if (manifest.arch !== context.arch) {
+      throw new Error(
+        `runtime resources are for ${manifest.arch} but this package targets ${context.arch}; ` +
+          `stage them on a ${context.arch} host (OCTO_NODE_BIN / OCTO_DSH_SOURCE) before packaging`,
+      )
+    }
     const resources =
       process.platform === "darwin"
         ? path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, "Contents", "Resources")
@@ -68,17 +78,13 @@ const getBase = (): Configuration => ({
   releaseInfo: { releaseNotes },
   // jk-j60099994-replace-with-dyf-bridge-builder-files-start
   // resources/plugin-sdk 排除出 asar：它经 extraResources 单独放入安装目录 resources/plugin-sdk，
-  // 若不排除会双份打包（rg 二进制的老问题）
-  // The runtime tree is published through extraResources; keeping it out of the
-  // asar avoids a second 840 MB copy inside the app bundle.
+  // 若不排除会双份打包（rg 二进制的老问题）。
+  // The DSH/Node runtime tree lives in `runtime/` (copied by afterPack), not in
+  // `resources/`, so it needs no exclude here.
   files: [
     "out/**/*",
     "resources/**/*",
     "!resources/plugin-sdk/**",
-    "!resources/dsh/**",
-    "!resources/node/**",
-    "!resources/runtime-manifest.json",
-    "!resources/licenses/**",
   ],
   // jk-j60099994-replace-with-dyf-bridge-builder-files-end
   extraResources: [

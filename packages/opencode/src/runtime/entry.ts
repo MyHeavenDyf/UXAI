@@ -79,8 +79,11 @@ export async function runBackgroundEntry(input: EntryPromptInput): Promise<{ ses
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      void abortRuntimeSession(created.id).catch(() => {})
-      reject(new Error(`background entry timed out after ${input.timeoutMs} ms`))
+      // Settle only once the abort has gone through, so the policy is still in
+      // place for any approval DSH raises while it is being cancelled.
+      void abortRuntimeSession(created.id)
+        .catch(() => {})
+        .finally(() => reject(new Error(`background entry timed out after ${input.timeoutMs} ms`)))
     }, input.timeoutMs)
   })
   try {

@@ -58,7 +58,7 @@ describeResilience("runtime resilience: fault injection and stress", () => {
     const { AgentRuntime } = await import("../../src/runtime")
     return AgentRuntime.start({
       dshBin: DSH_BIN!,
-      nodeBin: process.env.OCTO_NODE_BIN ?? "/usr/local/bin/node",
+      nodeBin: process.env.OCTO_NODE_BIN ?? Bun.which("node") ?? "node",
       profile: PROFILE,
       dshHome: paths.dshHome,
       cwd: paths.workspace,

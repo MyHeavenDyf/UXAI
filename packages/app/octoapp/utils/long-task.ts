@@ -5,7 +5,7 @@
 // 缺了 long task 打点就无法区分「网络慢」与「renderer 主线程卡顿」。
 //
 // 关闭：localStorage.setItem("octo-perf-log", "0")
-import { PERF_PREFIX } from "./perf-log"
+import { PERF_PREFIX, perfLogEnabled } from "./perf-log"
 
 type PerfSink = {
   warn(prefix: string, event: string, extra?: Record<string, unknown>): void
@@ -16,6 +16,7 @@ let started = false
 
 export function startLongTaskMonitor(perf: PerfSink) {
   if (started) return
+  if (!perfLogEnabled()) return
   if (typeof PerformanceObserver === "undefined") return
   started = true
   try {
