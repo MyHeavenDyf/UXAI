@@ -190,6 +190,9 @@ export const AgentTaskRoutes = () => {
         mutate(() => TaskPlan.pause(plan.planId))
         const mapping = mappingFor(plan.sessionID)
         if (mapping) await abortRuntimeSession(mapping.octoSessionID).catch(() => undefined)
+        // The aborted turn leaves its steps "running" in the store: settle them
+        // so a paused plan does not keep showing attempts nobody executes.
+        mutate(() => TaskPlan.interrupt(plan.planId))
         return c.json({ ok: true, plan: TaskPlan.status(plan.planId) })
       },
     )

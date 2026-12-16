@@ -69,11 +69,18 @@ const button = (root: HTMLElement, text: string) =>
 describe("TaskPlanCard", () => {
   test("renders progress, steps, milestones and operator actions", () => {
     const calls: string[] = []
-    const { root, dispose } = mount({
-      onContinue: () => calls.push("continue"),
-      onCancel: () => calls.push("cancel"),
-      onForce: (stepId) => calls.push(`force:${stepId}`),
-    })
+    const verified: AgentTaskPlan = {
+      ...plan(),
+      steps: [{ ...plan().steps[0]!, verification: { passed: true, detail: "构建通过" } }, plan().steps[1]!],
+    }
+    const { root, dispose } = mount(
+      {
+        onContinue: () => calls.push("continue"),
+        onCancel: () => calls.push("cancel"),
+        onForce: (stepId) => calls.push(`force:${stepId}`),
+      },
+      verified,
+    )
     try {
       expect(root.textContent).toContain("发布计划")
       expect(root.textContent).toContain("1/2")
@@ -82,16 +89,46 @@ describe("TaskPlanCard", () => {
       expect(root.textContent).toContain("部署")
       expect(root.textContent).toContain("里程碑：构建完成")
 
-      // A gated side-effect step becomes the single primary action; the
-      // secondary actions sit behind the "…" menu.
+      // A gated side-effect step becomes the single primary action; pause and
+      // cancel sit next to it instead of behind a "…" menu.
       expect(button(root, "继续执行")).toBeUndefined()
+      expect(button(root, "…")).toBeUndefined()
       button(root, "确认恢复")!.click()
-      button(root, "…")!.click()
       button(root, "取消任务")!.click()
       expect(calls).toEqual(["force:deploy", "cancel"])
     } finally {
       dispose()
       root.remove()
+    }
+  })
+
+  test("one control pauses while steps run and continues once the plan is paused", () => {
+    const calls: string[] = []
+    const actions = { onContinue: () => calls.push("continue"), onPause: () => calls.push("pause") }
+    const running: AgentTaskPlan = {
+      ...plan(),
+      counts: { queued: 0, running: 1, succeeded: 1, failed: 0, cancelled: 0 },
+      steps: [plan().steps[0]!, { ...plan().steps[1]!, resumeBlocked: false, status: "running" }],
+    }
+
+    const live = mount(actions, running)
+    try {
+      expect(button(live.root, "继续执行")).toBeUndefined()
+      button(live.root, "暂停")!.click()
+      expect(calls).toEqual(["pause"])
+    } finally {
+      live.dispose()
+      live.root.remove()
+    }
+
+    const held = mount(actions, { ...running, paused: true })
+    try {
+      expect(button(held.root, "暂停")).toBeUndefined()
+      button(held.root, "继续执行")!.click()
+      expect(calls).toEqual(["pause", "continue"])
+    } finally {
+      held.dispose()
+      held.root.remove()
     }
   })
 
@@ -149,7 +186,7 @@ describe("TaskPlanCard", () => {
   })
 
   test("manual sign-off requires an approver and forwards the note", () => {
-    const approvals: Array<{ stepId: string; input: { approver: string; detail?: string } }> = []
+    const approvals: Array<{ stepId: string; input: { approver: string; detail?: string; passed?: boolean } }> = []
     const { root, dispose } = mount({ onApprove: (stepId, input) => approvals.push({ stepId, input }) })
     try {
       // The succeeded step still needs a verdict, so it stays visible.
@@ -166,7 +203,49 @@ describe("TaskPlanCard", () => {
       expect((confirm as HTMLButtonElement).disabled).toBe(false)
       confirm.click()
 
-      expect(approvals).toEqual([{ stepId: "build", input: { approver: "user_42", detail: "人工复核通过" } }])
+      expect(approvals).toEqual([
+        { stepId: "build", input: { approver: "user_42", detail: "人工复核通过", passed: true } },
+      ])
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("a human verdict can reject, and an unverified success is not progress", () => {
+    const approvals: Array<{ stepId: string; input: { approver: string; detail?: string; passed?: boolean } }> = []
+    const { root, dispose } = mount({ onApprove: (stepId, input) => approvals.push({ stepId, input }) })
+    try {
+      // The step succeeded but still lacks the verdict it requires: no progress.
+      expect(root.textContent).toContain("0/2")
+      expect(root.textContent).toContain("0%")
+
+      button(root, "签收")!.click()
+      const inputs = [...root.querySelectorAll("input")]
+      inputs[0]!.value = "user_42"
+      inputs[0]!.dispatchEvent(new Event("input", { bubbles: true }))
+      button(root, "驳回")!.click()
+
+      expect(approvals).toEqual([{ stepId: "build", input: { approver: "user_42", passed: false } }])
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("a running step shows how long it ran and whether its owner is gone", () => {
+    const orphaned: AgentTaskPlan = {
+      ...plan(),
+      counts: { queued: 0, running: 1, succeeded: 1, failed: 0, cancelled: 0 },
+      steps: [
+        plan().steps[0]!,
+        { ...plan().steps[1]!, resumeBlocked: false, status: "running", claimedAt: Date.now() - 120_000, ownerPid: 4242, ownerAlive: false },
+      ],
+    }
+    const { root, dispose } = mount({}, orphaned)
+    try {
+      expect(root.textContent).toContain("已运行 2 分钟")
+      expect(root.textContent).toContain("执行进程已失联")
     } finally {
       dispose()
       root.remove()

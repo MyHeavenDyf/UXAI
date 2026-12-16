@@ -8,7 +8,9 @@ import {
   getAgentTask,
   pauseAgentTask,
   listAgentTasks,
+  planIsUnsettled,
   planProgress,
+  stepOrphaned,
   stepStatusText,
   watchAgentTask,
   type AgentTaskPlan,
@@ -36,6 +38,16 @@ function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => 
   // Bumped whenever the watched session changes: a plan action from the previous
   // session must not land in the new session's dock (ninth review P1-32).
   let generation = 0
+  /** Newest revision on screen per plan: a slow response must not overwrite a newer snapshot. */
+  let shown: { planId: string; revision: number } | undefined
+
+  const apply = (next: AgentTaskPlan) => {
+    if (next.revision !== undefined) {
+      if (shown?.planId === next.planId && next.revision < shown.revision) return
+      shown = { planId: next.planId, revision: next.revision }
+    }
+    setPlan(next)
+  }
 
   const run = async (action: (client: AgentTaskClient, planId: string) => Promise<AgentTaskPlan>) => {
     const current = plan()
@@ -47,7 +59,7 @@ function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => 
     try {
       const next = await action(target, current.planId)
       if (started !== generation) return
-      setPlan(next)
+      apply(next)
     } catch (cause) {
       if (started === generation) setError(message(cause))
     } finally {
@@ -60,6 +72,7 @@ function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => 
       () => [sessionID(), sdk.directory, sessionIDs?.().join("\n")] as const,
       ([id]) => {
         generation += 1
+        shown = undefined
         setPlan(undefined)
         setError(undefined)
         setBusy(false)
@@ -67,19 +80,24 @@ function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => 
         if (!id || !target) return undefined
         let disposed = false
         let unwatch: (() => void) | undefined
-        let timer: ReturnType<typeof setInterval> | undefined
+        let watched: string | undefined
+
+        const refresh = (planId: string) =>
+          getAgentTask(target, planId)
+            .then((next) => {
+              if (!disposed) apply(next)
+            })
+            .catch(() => undefined)
 
         const attach = (found: AgentTaskPlan) => {
+          if (watched === found.planId) return
           unwatch?.()
+          watched = found.planId
           unwatch = watchAgentTask(
             target,
             found.planId,
             () => {
-              void getAgentTask(target, found.planId)
-                .then((next) => {
-                  if (!disposed) setPlan(next)
-                })
-                .catch(() => undefined)
+              void refresh(found.planId)
             },
             () => undefined,
           )
@@ -107,15 +125,17 @@ function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => 
                 }
                 return false
               }
-              const found = page.items.find((item) => belongs(item.sessionID)) ?? (sessionIDs ? undefined : page.items[0])
+              const family = page.items.filter((item) => belongs(item.sessionID))
+              // A settled plan must not hide one that is still running in the same family.
+              const found =
+                family.find((item) => planIsUnsettled(item)) ?? family[0] ?? (sessionIDs ? undefined : page.items[0])
               if (!found) return
-              setPlan(found)
+              apply(found)
               attach(found)
-              if (timer) clearInterval(timer)
-              timer = undefined
             })
             .catch((cause) => {
-              if (!disposed) setError(message(cause))
+              // A failed background refresh must not replace a plan already on screen.
+              if (!disposed && !plan()) setError(message(cause))
             })
 
         void load()
@@ -126,17 +146,25 @@ function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => 
         // submit path, and the session-status event may lag/arrive under a child
         // id. Poll while no plan and the page is visible so the dock appears
         // without switching sessions.
-        timer = setInterval(() => {
-          if (disposed || plan()) return
+        let ticks = 0
+        const timer = setInterval(() => {
+          if (disposed) return
           if (typeof document !== "undefined" && document.visibilityState === "hidden") return
-          void load()
+          const current = plan()
+          if (!current) return void load()
+          // The event bus is in-process: a write from another runtime only shows
+          // up on a refetch, so an unsettled plan keeps refreshing itself (every
+          // 10s) and a settled one is re-listed in case a newer plan took its place.
+          if (++ticks % 5 !== 0) return
+          if (planIsUnsettled(current)) void refresh(current.planId)
+          else void load()
         }, 2_000)
 
         onCleanup(() => {
           disposed = true
           generation += 1
           setPlan(undefined)
-          if (timer) clearInterval(timer)
+          clearInterval(timer)
           unwatch?.()
         })
         return undefined
@@ -180,13 +208,14 @@ export function SessionTaskPlanDock(props: { sessionID?: string; sessionIDs?: re
     const plan = state.plan()
     const step = current()
     if (!plan) return ""
-    if (plan.paused) return "已暂停"
+    if (plan.paused) return step ? `已暂停 · ${step.spec.title}` : "已暂停"
     if (!step) {
       if (plan.counts.failed > 0) return "有失败步骤"
       if (plan.acceptance === "pending") return "待处理"
       return acceptanceText[plan.acceptance]
     }
     if (step.resumeBlocked) return `等待确认 · ${step.spec.title}`
+    if (stepOrphaned(step)) return `执行进程已失联 · ${step.spec.title}`
     return `${stepStatusText[step.status]} · ${step.spec.title}`
   })
 

@@ -3,11 +3,15 @@ import {
   approveAgentTaskStep,
   continueAgentTask,
   forceAgentTaskStep,
+  formatElapsed,
   latestMilestones,
   listAgentTasks,
   needsSignOff,
   planIsActive,
+  planIsUnsettled,
   planProgress,
+  stepElapsed,
+  stepOrphaned,
   watchAgentTask,
   type AgentTaskPlan,
   type AgentTaskStep,
@@ -89,6 +93,13 @@ describe("agent task client", () => {
       url: "/agent-tasks/plan_1/steps/deploy/approve",
       body: { passed: true, kind: "manual", approver: "user_42", detail: "QA verified" },
     })
+
+    // A human verdict can reject the step too.
+    await approveAgentTaskStep(client, "plan_1", "deploy", { approver: "user_42", passed: false })
+    expect(calls[2]?.options).toMatchObject({
+      url: "/agent-tasks/plan_1/steps/deploy/approve",
+      body: { passed: false, kind: "manual", approver: "user_42" },
+    })
   })
 
   test("watchAgentTask streams events and stops on unsubscribe", async () => {
@@ -113,15 +124,37 @@ describe("agent task client", () => {
 })
 
 describe("agent task derived state", () => {
-  test("progress counts succeeded steps", () => {
+  test("progress counts succeeded steps that carry the verdict they require", () => {
     const status = plan({
       steps: [
-        step({ stepId: "a", status: "succeeded" }),
+        step({ stepId: "a", status: "succeeded", verification: { passed: true, detail: "ok" } }),
         step({ stepId: "b", status: "running" }),
+        // Succeeded, but the verdict it requires is still missing: not done.
         step({ stepId: "c", status: "succeeded" }),
       ],
     })
-    expect(planProgress(status)).toEqual({ total: 3, done: 2, percent: 67 })
+    expect(planProgress(status)).toEqual({ total: 3, done: 1, percent: 33 })
+  })
+
+  test("a plan is unsettled while anything can still run or is queued", () => {
+    expect(planIsUnsettled(plan())).toBe(true)
+    expect(
+      planIsUnsettled(
+        plan({
+          acceptance: "accepted",
+          counts: { queued: 0, running: 0, succeeded: 1, failed: 0, cancelled: 0 },
+          steps: [step({ stepId: "a", status: "succeeded", verification: { passed: true, detail: "ok" } })],
+        }),
+      ),
+    ).toBe(false)
+  })
+
+  test("a running step whose owner is gone is reported as orphaned", () => {
+    expect(stepOrphaned(step({ stepId: "a", status: "running", ownerPid: 1, ownerAlive: false }))).toBe(true)
+    expect(stepOrphaned(step({ stepId: "b", status: "running", ownerPid: 1, ownerAlive: true }))).toBe(false)
+    expect(stepOrphaned(step({ stepId: "c", status: "queued", ownerAlive: false }))).toBe(false)
+    expect(stepElapsed(step({ stepId: "d", status: "running", claimedAt: 1_000 }), 61_000)).toBe(60_000)
+    expect(formatElapsed(60_000)).toBe("1 分钟")
   })
 
   test("a plan is active while steps can still run or wait for confirmation", () => {

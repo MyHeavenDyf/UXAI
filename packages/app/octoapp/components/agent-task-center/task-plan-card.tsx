@@ -1,10 +1,13 @@
-import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-js"
+import { For, Show, createMemo, createSignal } from "solid-js"
 import {
   acceptanceText,
+  formatElapsed,
   latestMilestones,
   needsSignOff,
   planIsActive,
   planProgress,
+  stepElapsed,
+  stepOrphaned,
   stepStatusText,
   type AgentTaskPlan,
   type AgentTaskStep,
@@ -91,7 +94,7 @@ export function TaskPlanCard(props: {
   onCancel?: () => void
   onPause?: () => void
   onForce?: (stepId: string) => void
-  onApprove?: (stepId: string, input: { approver: string; detail?: string }) => void
+  onApprove?: (stepId: string, input: { approver: string; detail?: string; passed?: boolean }) => void
 }) {
   const progress = createMemo(() => planProgress(props.plan))
   const active = createMemo(() => planIsActive(props.plan))
@@ -101,21 +104,15 @@ export function TaskPlanCard(props: {
   const [approver, setApprover] = createSignal("")
   const [detail, setDetail] = createSignal("")
   const [showAll, setShowAll] = createSignal(false)
-  const [menuOpen, setMenuOpen] = createSignal(false)
-  let actionsRef: HTMLDivElement | undefined
 
-  onMount(() => {
-    const close = (event: MouseEvent) => {
-      if (menuOpen() && !actionsRef?.contains(event.target as Node)) setMenuOpen(false)
-    }
-    document.addEventListener("click", close)
-    onCleanup(() => document.removeEventListener("click", close))
-  })
-
-  const submitApproval = () => {
+  const submitApproval = (passed: boolean) => {
     const stepId = approveStep()
     if (!stepId || !approver().trim()) return
-    props.onApprove?.(stepId, { approver: approver().trim(), ...(detail().trim() ? { detail: detail().trim() } : {}) })
+    props.onApprove?.(stepId, {
+      approver: approver().trim(),
+      ...(detail().trim() ? { detail: detail().trim() } : {}),
+      passed,
+    })
     setApproveStep(undefined)
     setDetail("")
   }
@@ -142,23 +139,37 @@ export function TaskPlanCard(props: {
       .join(" · ")
   })
 
+  /** Queued steps that can still run; dead branches are counted separately so "等待" never hides them. */
+  const runnable = createMemo(() => props.plan.steps.filter((step) => step.status === "queued" && !step.blocked).length)
+  const dead = createMemo(() => props.plan.steps.filter((step) => step.status === "queued" && step.blocked).length)
+
   /** A side-effect step waiting for confirmation gates the plan: it becomes the primary action. */
   const confirmSteps = createMemo(() => props.plan.steps.filter((step) => step.resumeBlocked))
   const confirmStep = createMemo(() => confirmSteps()[0])
   const canPause = createMemo(() => Boolean(props.onPause) && !paused() && props.plan.counts.running > 0)
   const canCancel = createMemo(() => Boolean(props.onCancel) && (active() || paused()))
+  /**
+   * Pause and continue are one control seen from two states: while steps are
+   * running the button pauses, otherwise it continues (a paused plan resumes,
+   * a plan with nothing in flight gets the session to claim its queued steps).
+   */
+  const canResume = createMemo(() => Boolean(props.onContinue) && !canPause() && (paused() || active()))
 
-  const acceptanceChip = () => (
-    <span
-      style={{
-        "font-size": "12px",
-        padding: "1px 8px",
-        "border-radius": "999px",
-        ...(paused() ? { color: "#b26a00", background: "rgba(178,106,0,0.10)" } : (chip[props.plan.acceptance] ?? chip.pending)),
-      }}
-    >
-      {paused() ? "已暂停" : acceptanceText[props.plan.acceptance]}
-    </span>
+  const chipStyle = { "font-size": "12px", padding: "1px 8px", "border-radius": "999px" } as const
+
+  /** Pausing is an operator state on top of the plan's own outcome, so both stay visible. */
+  const statusChips = () => (
+    <>
+      <Show when={paused()}>
+        <span style={{ ...chipStyle, color: "#b26a00", background: "rgba(178,106,0,0.10)" }}>已暂停</span>
+      </Show>
+      <span style={{ ...chipStyle, ...(chip[props.plan.acceptance] ?? chip.pending) }}>
+        {acceptanceText[props.plan.acceptance]}
+      </span>
+      <Show when={props.plan.autoContinue === "submitted"}>
+        <span style={{ ...chipStyle, color: "#0a59f7", background: "rgba(10,89,247,0.08)" }}>已自动继续</span>
+      </Show>
+    </>
   )
 
   return (
@@ -180,7 +191,7 @@ export function TaskPlanCard(props: {
           <span style={{ "font-size": "14px", "font-weight": 600, color: "#191919", ...ellipsis }}>
             {props.plan.title ?? "长程任务"}
           </span>
-          {acceptanceChip()}
+          {statusChips()}
           <span style={{ "font-size": "12px", color: "#777" }}>
             {progress().done}/{progress().total} · {progress().percent}%
           </span>
@@ -199,7 +210,10 @@ export function TaskPlanCard(props: {
         <div style={{ display: "flex", gap: "10px", "font-size": "12px", color: "#666", "flex-wrap": "wrap" }}>
           <span>成功 {props.plan.counts.succeeded}</span>
           <span>运行 {props.plan.counts.running}</span>
-          <span>等待 {props.plan.counts.queued}</span>
+          <span>等待 {runnable()}</span>
+          <Show when={dead() > 0}>
+            <span style={{ color: "#d93025" }}>阻塞 {dead()}</span>
+          </Show>
           <span>失败 {props.plan.counts.failed}</span>
           <span>取消 {props.plan.counts.cancelled}</span>
         </div>
@@ -241,6 +255,15 @@ export function TaskPlanCard(props: {
                     <span style={{ "font-size": "12px", color: "#999", "flex-shrink": 0 }}>
                       {step.attempts}/{step.maxAttempts}
                     </span>
+                  </Show>
+                  {/* How long this attempt has been running: a live step and a hung one look the same otherwise. */}
+                  <Show when={stepElapsed(step)}>
+                    {(elapsed) => (
+                      <span style={{ "font-size": "11px", color: "#999", "flex-shrink": 0 }}>已运行 {formatElapsed(elapsed())}</span>
+                    )}
+                  </Show>
+                  <Show when={stepOrphaned(step)}>
+                    <span style={{ "font-size": "11px", color: "#d93025", "flex-shrink": 0 }}>执行进程已失联</span>
                   </Show>
                   {/* Only meaningful while it gates the step; otherwise it is noise. */}
                   <Show when={step.resumeBlocked && step.spec.sideEffect}>
@@ -337,9 +360,18 @@ export function TaskPlanCard(props: {
             type="button"
             style={smallButton}
             disabled={props.busy || !approver().trim()}
-            onClick={submitApproval}
+            onClick={() => submitApproval(true)}
           >
             确认签收
+          </button>
+          {/* A human verdict can also reject: the backend records `passed: false`. */}
+          <button
+            type="button"
+            style={{ ...smallButton, color: "#d93025" }}
+            disabled={props.busy || !approver().trim()}
+            onClick={() => submitApproval(false)}
+          >
+            驳回
           </button>
           <button type="button" style={smallButton} onClick={() => setApproveStep(undefined)}>
             取消
@@ -352,26 +384,23 @@ export function TaskPlanCard(props: {
       </Show>
 
       <Show when={props.onContinue || props.onCancel || props.onPause || props.onForce}>
-        <div
-          ref={actionsRef}
-          style={{ display: "flex", gap: "8px", "justify-content": "flex-end", "align-items": "center", position: "relative" }}
-        >
-          {/* Secondary actions live in one menu; the row keeps a single primary action. */}
-          <Show when={canPause() || canCancel()}>
-            <button
-              type="button"
-              style={smallButton}
-              disabled={props.busy}
-              aria-label="更多操作"
-              onClick={() => setMenuOpen((value) => !value)}
-            >
-              …
+        <div style={{ display: "flex", gap: "8px", "justify-content": "flex-end", "align-items": "center" }}>
+          {/* Pause and cancel stay visible: hiding them behind a "…" menu made the
+              two actions that matter while a task runs one click harder to find. */}
+          <Show when={canPause()}>
+            <button type="button" style={smallButton} disabled={props.busy} onClick={() => props.onPause?.()}>
+              暂停
+            </button>
+          </Show>
+          <Show when={canCancel()}>
+            <button type="button" style={smallButton} disabled={props.busy} onClick={() => props.onCancel?.()}>
+              取消任务
             </button>
           </Show>
           <Show
             when={props.onForce && confirmStep()}
             fallback={
-              <Show when={props.onContinue && (active() || paused())}>
+              <Show when={canResume()}>
                 <button
                   type="button"
                   style={primaryButton}
@@ -396,52 +425,6 @@ export function TaskPlanCard(props: {
             >
               确认恢复
             </button>
-          </Show>
-          <Show when={menuOpen()}>
-            <div
-              style={{
-                position: "absolute",
-                bottom: "100%",
-                right: 0,
-                "margin-bottom": "6px",
-                border: "1px solid rgba(0,0,0,0.12)",
-                "border-radius": "8px",
-                background: "#fff",
-                "box-shadow": "0 4px 12px rgba(0,0,0,0.08)",
-                padding: "4px",
-                display: "flex",
-                "flex-direction": "column",
-                gap: "2px",
-                "z-index": 10,
-              }}
-            >
-              <Show when={canPause()}>
-                <button
-                  type="button"
-                  style={{ ...smallButton, border: "none", "text-align": "left" }}
-                  disabled={props.busy}
-                  onClick={() => {
-                    setMenuOpen(false)
-                    props.onPause?.()
-                  }}
-                >
-                  暂停
-                </button>
-              </Show>
-              <Show when={canCancel()}>
-                <button
-                  type="button"
-                  style={{ ...smallButton, border: "none", "text-align": "left" }}
-                  disabled={props.busy}
-                  onClick={() => {
-                    setMenuOpen(false)
-                    props.onCancel?.()
-                  }}
-                >
-                  取消任务
-                </button>
-              </Show>
-            </div>
           </Show>
         </div>
       </Show>

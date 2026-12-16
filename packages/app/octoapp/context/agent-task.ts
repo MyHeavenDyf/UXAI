@@ -45,6 +45,12 @@ export type AgentTaskStep = {
   result?: Record<string, unknown>
   verification?: AgentTaskVerification
   resumeBlocked: boolean
+  /** When the current attempt was claimed (only while running). */
+  claimedAt?: number
+  /** Host process running the current attempt (only while running). */
+  ownerPid?: number
+  /** False when that process is gone: the step reads "running" but nothing executes it. */
+  ownerAlive?: boolean
 }
 
 export type AgentTaskMilestone = { name: string; data?: Record<string, unknown>; at: number }
@@ -58,6 +64,10 @@ export type AgentTaskPlan = {
   milestones: AgentTaskMilestone[]
   counts: Record<AgentTaskStatus, number>
   acceptance: AgentTaskAcceptance
+  /** Newest write across plan and steps; drop a snapshot older than the one on screen. */
+  revision?: number
+  /** Whether a restart already asked the owning session to continue this plan. */
+  autoContinue?: "pending" | "submitted"
 }
 
 export type AgentTaskEvent = {
@@ -185,8 +195,36 @@ export function watchAgentTask(
 
 export function planProgress(plan: AgentTaskPlan) {
   const total = plan.steps.length
-  const done = plan.steps.filter((step) => step.status === "succeeded").length
+  const done = plan.steps.filter((step) => step.status === "succeeded" && stepVerified(step)).length
   return { total, done, percent: total === 0 ? 0 : Math.round((done / total) * 100) }
+}
+
+/** A step counts as done only with the verdict it requires, so 100% never contradicts the acceptance chip. */
+export function stepVerified(step: AgentTaskStep) {
+  return !step.verificationRequired || step.verification?.passed === true
+}
+
+/** A plan that has not settled: something can still run or is waiting for an operator. */
+export function planIsUnsettled(plan: AgentTaskPlan) {
+  return plan.acceptance === "pending" || plan.steps.some((step) => step.status === "running" || step.status === "queued")
+}
+
+/** A running step whose owning process is gone: the store says "running", nobody executes it. */
+export function stepOrphaned(step: AgentTaskStep) {
+  return step.status === "running" && step.ownerAlive === false
+}
+
+/** How long the current attempt has been running, in milliseconds. */
+export function stepElapsed(step: AgentTaskStep, now = Date.now()) {
+  if (step.status !== "running" || step.claimedAt === undefined) return undefined
+  return Math.max(0, now - step.claimedAt)
+}
+
+export function formatElapsed(ms: number) {
+  const seconds = Math.floor(ms / 1000)
+  if (seconds < 60) return `${seconds} 秒`
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟`
+  return `${Math.floor(seconds / 3600)} 小时`
 }
 
 /** A plan needs operator attention while anything can still run or is waiting for confirmation. */

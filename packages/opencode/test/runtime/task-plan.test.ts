@@ -1,7 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import os from "node:os"
 import path from "node:path"
-import { TaskPlan, planBelongsToDirectory, planDshSessionID, recoverInterruptedPlans, stalledPlans } from "../../src/runtime/task-plan"
+import {
+  TaskPlan,
+  beginAutoContinue,
+  commitAutoContinue,
+  planBelongsToDirectory,
+  planDshSessionID,
+  recoverInterruptedPlans,
+  stalledPlans,
+} from "../../src/runtime/task-plan"
 import { TaskRegistry } from "../../src/runtime/task-registry"
 import { AgentTaskEvents, type AgentTaskEvent } from "../../src/runtime/agent-task-events"
 import { Evidence } from "../../src/runtime/evidence"
@@ -685,6 +693,69 @@ describe("pause / resume", () => {
     const plan = TaskPlan.create({ title: "paused recovery", steps: [{ id: "a", title: "a" }] })
     TaskPlan.pause(plan.planId)
     expect(stalledPlans().some((status) => status.planId === plan.planId)).toBe(false)
+  })
+
+  test("interrupting a paused plan leaves no step running", () => {
+    const plan = TaskPlan.create({
+      title: "interrupt",
+      steps: [
+        { id: "a", title: "a" },
+        { id: "deploy", title: "deploy", sideEffect: true },
+      ],
+    })
+    expect(TaskPlan.claim(plan.planId, "a").ok).toBe(true)
+    expect(TaskPlan.claim(plan.planId, "deploy").ok).toBe(true)
+
+    TaskPlan.pause(plan.planId)
+    const interrupted = TaskPlan.interrupt(plan.planId)
+    expect(interrupted.requeued).toEqual(["a"])
+    expect(interrupted.blocked).toEqual(["deploy"])
+    expect(interrupted.status.paused).toBe(true)
+    expect(interrupted.status.counts.running).toBe(0)
+    expect(interrupted.status.steps.find((step) => step.stepId === "deploy")?.resumeBlocked).toBe(true)
+    // The aborted attempt can no longer complete the step it had claimed.
+    expect(() => TaskPlan.complete(plan.planId, "a", { fence: 1, verification: { passed: true, detail: "late" } })).toThrow(
+      "not running",
+    )
+  })
+
+  test("a running step exposes its claim and a live owner", () => {
+    const plan = TaskPlan.create({ title: "liveness", steps: [{ id: "a", title: "a" }] })
+    TaskPlan.claim(plan.planId, "a")
+    const running = TaskPlan.status(plan.planId).steps[0]!
+    expect(running.claimedAt).toBeNumber()
+    expect(running.ownerPid).toBe(process.pid)
+    expect(running.ownerAlive).toBe(true)
+
+    TaskPlan.resume(plan.planId)
+    expect(TaskPlan.status(plan.planId).steps[0]?.ownerAlive).toBeUndefined()
+  })
+
+  test("a step whose later-ordered dependency failed is blocked", () => {
+    const plan = TaskPlan.create({
+      title: "forward",
+      steps: [
+        { id: "a", title: "a", dependsOn: ["b"] },
+        { id: "b", title: "b" },
+      ],
+    })
+    const claim = TaskPlan.claim(plan.planId, "b")
+    TaskPlan.fail(plan.planId, "b", "boom", undefined, claim.ok ? claim.fence : -1)
+    expect(TaskPlan.status(plan.planId).steps.find((step) => step.stepId === "a")?.blocked).toBe(true)
+  })
+
+  test("revision advances with every write and the auto-continue state is exposed", async () => {
+    const plan = TaskPlan.create({ title: "revision", steps: [{ id: "a", title: "a" }] })
+    const created = TaskPlan.status(plan.planId).revision
+    await Bun.sleep(2)
+    TaskPlan.claim(plan.planId, "a")
+    const claimed = TaskPlan.status(plan.planId).revision
+    expect(claimed).toBeGreaterThan(created)
+
+    expect(beginAutoContinue(plan.planId)).toBe(true)
+    expect(TaskPlan.status(plan.planId).autoContinue).toBe("pending")
+    commitAutoContinue(plan.planId)
+    expect(TaskPlan.status(plan.planId).autoContinue).toBe("submitted")
   })
 })
 

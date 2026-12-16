@@ -102,6 +102,9 @@ export const agentTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent-ta
             // any interrupted step (side-effect steps stay confirmation-gated).
             yield* Effect.promise(() => abortRuntimeSession(mapping.octoSessionID).catch(() => undefined))
           }
+          // Settle the attempts the aborted turn left "running", so a paused
+          // plan does not keep showing steps nobody executes.
+          yield* mutate(() => TaskPlan.interrupt(plan.planId))
           return { ok: true, plan: TaskPlan.status(plan.planId) as unknown as Record<string, unknown> }
         }),
       )

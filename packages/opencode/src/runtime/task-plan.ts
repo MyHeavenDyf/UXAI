@@ -82,6 +82,12 @@ export type PlanStep = {
   verification?: Verification
   /** True when a side-effect step was interrupted and must be confirmed before it runs again. */
   resumeBlocked: boolean
+  /** When the current attempt was claimed (only while running). */
+  claimedAt?: number
+  /** Host process running the current attempt (only while running). */
+  ownerPid?: number
+  /** False when that process is gone: the row says "running" but nobody executes it. */
+  ownerAlive?: boolean
 }
 
 export type PlanAcceptance = "pending" | "accepted" | "rejected" | "partial" | "cancelled"
@@ -96,6 +102,13 @@ export type PlanStatus = {
   milestones: Array<{ name: string; data?: Record<string, unknown>; at: number }>
   counts: Record<TaskStatus, number>
   acceptance: PlanAcceptance
+  /**
+   * Newest write across the plan and its steps. A client that receives two
+   * snapshots out of order can drop the one with the older revision.
+   */
+  revision: number
+  /** Whether a restart already asked the owning session to continue this plan. */
+  autoContinue?: "pending" | "submitted"
 }
 
 export type ClaimResult =
@@ -131,7 +144,11 @@ function removeClaim(sessionID: string, planId: string, stepId: string, fence: n
 const stepTaskId = (planId: string, stepId: string) => `${planId}:${stepId}`
 
 function planPayload(task: RuntimeTask) {
-  return (task.payload ?? {}) as { milestones?: PlanStatus["milestones"]; paused?: boolean }
+  return (task.payload ?? {}) as {
+    milestones?: PlanStatus["milestones"]
+    paused?: boolean
+    autoContinueState?: "pending" | "submitted"
+  }
 }
 
 function stepPayload(task: RuntimeTask) {
@@ -184,14 +201,14 @@ function validate(steps: PlanStepSpec[]) {
   for (const step of steps) walk(step.id)
 }
 
-function toStep(task: RuntimeTask, planSteps: Map<string, PlanStep>): PlanStep {
+function toStep(task: RuntimeTask, statuses: Map<string, TaskStatus>): PlanStep {
   const payload = stepPayload(task)
   const spec = payload.spec ?? { id: task.id, title: task.title ?? task.id }
   const dependencies = spec.dependsOn ?? []
   const blocked =
     task.status === "queued" &&
     dependencies.some((dependency) => {
-      const status = planSteps.get(dependency)?.status
+      const status = statuses.get(dependency)
       return status === "failed" || status === "cancelled"
     })
   return {
@@ -208,17 +225,51 @@ function toStep(task: RuntimeTask, planSteps: Map<string, PlanStep>): PlanStep {
     ...(task.result === undefined ? {} : { result: task.result }),
     ...(payload.verification === undefined ? {} : { verification: payload.verification }),
     resumeBlocked: payload.resumeBlocked === true,
+    ...(task.status === "running" && payload.claimedAt !== undefined ? { claimedAt: payload.claimedAt } : {}),
+    ...(task.status === "running" && payload.ownerPid !== undefined
+      ? { ownerPid: payload.ownerPid, ownerAlive: processAlive(payload.ownerPid) }
+      : {}),
   }
 }
 
+function stepTasks(planId: string) {
+  return TaskRegistry.list()
+    .filter((task) => task.kind === STEP_KIND && stepPayload(task).planId === planId)
+    .sort((a, b) => (stepPayload(a).order ?? 0) - (stepPayload(b).order ?? 0) || a.id.localeCompare(b.id))
+}
+
+function stepsOf(tasks: RuntimeTask[]) {
+  // Statuses first: `blocked` has to see every dependency, including one that
+  // is declared later in the step order.
+  const statuses = new Map(tasks.map((task) => [stepPayload(task).spec?.id ?? task.id, task.status]))
+  return new Map(tasks.map((task) => [stepPayload(task).spec?.id ?? task.id, toStep(task, statuses)]))
+}
+
 function loadSteps(planId: string) {
-  const tasks = TaskRegistry.list().filter((task) => task.kind === STEP_KIND && stepPayload(task).planId === planId)
-  const ordered = [...tasks].sort(
-    (a, b) => (stepPayload(a).order ?? 0) - (stepPayload(b).order ?? 0) || a.id.localeCompare(b.id),
-  )
-  const map = new Map<string, PlanStep>()
-  for (const task of ordered) map.set(stepPayload(task).spec?.id ?? task.id, toStep(task, map))
-  return map
+  return stepsOf(stepTasks(planId))
+}
+
+/**
+ * Requeue the steps whose attempt was cut short. A side-effect step is requeued
+ * but stays confirmation-gated, so an interrupted external action is never
+ * repeated silently.
+ */
+function requeueRunning(planId: string) {
+  const requeued: string[] = []
+  const blocked: string[] = []
+  for (const step of loadSteps(planId).values()) {
+    if (step.status !== "running") continue
+    const task = TaskRegistry.get(step.taskId)!
+    const payload = stepPayload(task)
+    const sideEffect = step.spec.sideEffect === true
+    TaskRegistry.update(task.id, {
+      status: "queued",
+      payload: { ...payload, ...(sideEffect ? { resumeBlocked: true } : {}) },
+    })
+    if (sideEffect) blocked.push(step.stepId)
+    else requeued.push(step.stepId)
+  }
+  return { requeued, blocked }
 }
 
 function requirePlan(planId: string) {
@@ -299,8 +350,8 @@ export const TaskPlan = {
 
   status(planId: string): PlanStatus {
     const plan = requirePlan(planId)
-    const map = loadSteps(planId)
-    const steps = [...map.values()]
+    const tasks = stepTasks(planId)
+    const steps = [...stepsOf(tasks).values()]
     const counts: Record<TaskStatus, number> = { queued: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0 }
     for (const step of steps) counts[step.status] += 1
 
@@ -334,6 +385,10 @@ export const TaskPlan = {
       milestones: planPayload(plan).milestones ?? [],
       counts,
       acceptance,
+      revision: tasks.reduce((newest, task) => Math.max(newest, task.updatedAt), plan.updatedAt),
+      ...(planPayload(plan).autoContinueState === undefined
+        ? {}
+        : { autoContinue: planPayload(plan).autoContinueState }),
     }
   },
 
@@ -566,6 +621,24 @@ export const TaskPlan = {
     })
   },
 
+  /**
+   * Settle the attempts a pause cut short: the plan keeps its `paused` flag,
+   * but a step nobody executes any more must not stay "running", or the product
+   * UI shows a paused plan with live steps. Call it after the turn was aborted;
+   * a late completion from the aborted attempt is fenced out like on resume.
+   */
+  interrupt(planId: string) {
+    return atomic(() => {
+    const plan = requirePlan(planId)
+    if (plan.sessionID) activeClaims.delete(plan.sessionID)
+    const { requeued, blocked } = requeueRunning(planId)
+    if (requeued.length > 0 || blocked.length > 0) {
+      AgentTaskEvents.publish({ planId, type: "updated", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
+    }
+    return { requeued, blocked, status: TaskPlan.status(planId) }
+    })
+  },
+
   resume(planId: string) {
     return atomic(() => {
     const plan = requirePlan(planId)
@@ -573,20 +646,7 @@ export const TaskPlan = {
       TaskRegistry.update(planId, { payload: { ...planPayload(plan), paused: false } })
     }
     if (plan.sessionID) activeClaims.delete(plan.sessionID)
-    const requeued: string[] = []
-    const blocked: string[] = []
-    for (const step of loadSteps(planId).values()) {
-      if (step.status !== "running") continue
-      const task = TaskRegistry.get(step.taskId)!
-      const payload = stepPayload(task)
-      const sideEffect = step.spec.sideEffect === true
-      TaskRegistry.update(task.id, {
-        status: "queued",
-        payload: { ...payload, ...(sideEffect ? { resumeBlocked: true } : {}) },
-      })
-      if (sideEffect) blocked.push(step.stepId)
-      else requeued.push(step.stepId)
-    }
+    const { requeued, blocked } = requeueRunning(planId)
     AgentTaskEvents.publish({ planId, type: "continue", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
     return { requeued, blocked, status: TaskPlan.status(planId) }
     })
