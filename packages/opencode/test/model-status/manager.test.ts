@@ -337,23 +337,23 @@ describe("ModelStatus manager", () => {
   test("request activity is aggregated across directories while health stays per directory", async () => {
     await using first = await tmpdir()
     await using second = await tmpdir()
+    // 两个目录必须同时存活；实例销毁后会清理该目录的 tracker 条目。
     await provideTestInstance({
       directory: first.path,
       fn: () => {
         ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
         begin("req_a")
-      },
-    })
-    await provideTestInstance({
-      directory: second.path,
-      fn: () => {
-        ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
-        // no local request here, but the client-level tracker is shared
-        expect(ModelStatus.get(KEY)?.activeRequests).toBe(1)
-        expect(ModelStatus.get(KEY)?.availability).toBe("busy")
-        // health is per directory: no probe result here
-        expect(ModelStatus.health(KEY)).toBeUndefined()
-        ModelStatus.track.end("req_a", "success")
+        return provideTestInstance({
+          directory: second.path,
+          fn: () => {
+            ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+            // no local request here, but the client-level tracker is shared
+            expect(ModelStatus.get(KEY)?.activeRequests).toBe(1)
+            expect(ModelStatus.get(KEY)?.availability).toBe("busy")
+            // health is per directory: no probe result here
+            expect(ModelStatus.health(KEY)).toBeUndefined()
+          },
+        })
       },
     })
   })

@@ -235,6 +235,23 @@ describe("model status integration with the LLM entry point", () => {
     })
   })
 
+  test("a processor-owned request stays queued after an attempt failure", async () => {
+    state.handler = () => new Response(JSON.stringify({ error: { message: "invalid api key" } }), { status: 401 })
+
+    await withProject(async () => {
+      const model = await resolveModel()
+      ModelStatus.registerModels([{ providerID: PROVIDER, modelID: MODEL }])
+      await llm.runPromiseExit((svc) =>
+        svc
+          .stream(input({ model, modelRequest: { requestID: "req_processor", kind: "primary" } }))
+          .pipe(Stream.runDrain),
+      )
+      expect(ModelStatus.tracker().has("req_processor")).toBe(true)
+      expect(ModelStatus.tracker().get("req_processor")?.state).toBe("queued")
+      ModelStatus.track.end("req_processor", "failed")
+    })
+  })
+
   test("a temporary rate limit is busy, not unavailable", async () => {
     state.handler = () =>
       new Response(JSON.stringify({ error: { message: "rate limit" } }), {

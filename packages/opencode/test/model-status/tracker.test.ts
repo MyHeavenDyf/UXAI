@@ -79,6 +79,15 @@ describe("RequestTracker", () => {
     expect(tracker.get("req_1")?.firstTokenMs).toBe(120)
   })
 
+  test("clearDirectory only removes requests owned by that directory", () => {
+    const tracker = new RequestTracker()
+    tracker.begin({ requestID: "req_1", directory: "/a", providerID: "ascend", modelID: "glm", kind: "primary" })
+    tracker.begin({ requestID: "req_2", directory: "/b", providerID: "ascend", modelID: "glm", kind: "primary" })
+    expect(tracker.clearDirectory("/a")).toEqual(["req_1"])
+    expect(tracker.counts(key)).toEqual({ active: 1, queued: 0 })
+    expect(tracker.has("req_2")).toBe(true)
+  })
+
   test("sweeps leaked entries", () => {
     const tracker = new RequestTracker()
     tracker.begin({ requestID: "req_1", providerID: "ascend", modelID: "glm", kind: "primary", now: 0 })

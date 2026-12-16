@@ -26,6 +26,8 @@ export interface ModelStatusStoreState {
   connected: boolean
   refreshing: boolean
   sequence: number
+  /** Incremented whenever an event/snapshot is applied; used to detect in-flight snapshot races. */
+  version: number
   models: Record<string, ModelStatusValue>
   checking: Record<string, boolean>
 }
@@ -46,16 +48,25 @@ export function createModelStatusStore() {
     connected: true,
     refreshing: false,
     sequence: 0,
+    version: 0,
     models: {},
     checking: {},
   })
 
-  const applySnapshot = (models: ModelStatusValue[], sequence: number, options?: { force?: boolean }): boolean => {
+  const applySnapshot = (
+    models: ModelStatusValue[],
+    sequence: number,
+    options?: { force?: boolean; ifVersion?: number; resetChecking?: boolean },
+  ): boolean => {
+    // 快照请求发出后如果已经应用过更新的 SSE 事件，这个快照就是旧的，不能覆盖新状态。
+    if (options?.ifVersion !== undefined && store.version !== options.ifVersion) return false
     if (!options?.force && sequence < store.sequence) return false
     const next: Record<string, ModelStatusValue> = {}
     for (const model of models) next[model.modelKey] = model
     setStore("models", reconcile(next))
     setStore("sequence", options?.force ? sequence : Math.max(store.sequence, sequence))
+    if (options?.resetChecking) setStore("checking", {})
+    setStore("version", store.version + 1)
     setStore("ready", true)
     setStore("connected", true)
     return true
@@ -66,6 +77,7 @@ export function createModelStatusStore() {
     if (sequence <= store.sequence) return false
     setStore("sequence", sequence)
     setStore("models", status.modelKey, status)
+    setStore("version", store.version + 1)
     setStore("connected", true)
     return true
   }

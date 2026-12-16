@@ -8,6 +8,7 @@ import { jsonRequest, runRequest } from "./trace"
 import { ModelStatus } from "@/model-status/manager"
 import { ModelStatusProviders } from "@/model-status/providers"
 import { ModelStatusSchema } from "@/model-status/schema"
+import { configureModelsApiHeaders } from "@/plugin/model-headers"
 
 const NotFound = z.object({ error: z.string() })
 
@@ -28,6 +29,7 @@ export const ModelStatusRoutes = lazy(() =>
       }),
       async (c) =>
         jsonRequest("ModelStatusRoutes.list", c, function* () {
+          configureModelsApiHeaders(Object.fromEntries(c.req.raw.headers.entries()))
           const { ctx } = yield* ModelStatusProviders.sync
           // snapshot 与 sequence 在同一步内取,保证原子一致
           const snapshot = ModelStatus.snapshot(ctx)
@@ -55,6 +57,7 @@ export const ModelStatusRoutes = lazy(() =>
           "ModelStatusRoutes.get",
           c,
           Effect.gen(function* () {
+            configureModelsApiHeaders(Object.fromEntries(c.req.raw.headers.entries()))
             const { ctx } = yield* ModelStatusProviders.sync
             return ModelStatus.get(modelKey, ctx)
           }),
@@ -83,6 +86,7 @@ export const ModelStatusRoutes = lazy(() =>
         const empty = !body.all && !body.modelKeys?.length && !body.providerInstanceIds?.length
         if (empty) return c.json({ error: "Provide modelKeys, providerInstanceIds or all: true" }, 400)
         return jsonRequest("ModelStatusRoutes.refresh", c, function* () {
+          configureModelsApiHeaders(Object.fromEntries(c.req.raw.headers.entries()))
           const { checker } = yield* ModelStatusProviders.sync
           if (!checker) return { tasks: [] }
           const tasks = yield* Effect.promise(() =>

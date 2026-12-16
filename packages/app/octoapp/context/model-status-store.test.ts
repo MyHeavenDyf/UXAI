@@ -63,6 +63,21 @@ describe("model status store", () => {
     expect(store.applyUpdate(status({ availability: "busy", sequence: 3 }), 3)).toBe(true)
   })
 
+  test("an in-flight snapshot cannot overwrite events applied after the request started", () => {
+    const store = createModelStatusStore()
+    store.applySnapshot([status({ availability: "available" })], 1)
+    const requestVersion = store.store.version
+    expect(store.applyUpdate(status({ availability: "busy", sequence: 2 }), 2)).toBe(true)
+    expect(
+      store.applySnapshot([status({ availability: "available" })], 3, {
+        force: true,
+        ifVersion: requestVersion,
+      }),
+    ).toBe(false)
+    expect(store.store.models["ascend::glm"]?.availability).toBe("busy")
+    expect(store.store.sequence).toBe(2)
+  })
+
   test("tracks checking state per provider instance", () => {
     const store = createModelStatusStore()
     store.setChecking("ascend", true)

@@ -882,6 +882,11 @@ export const layer: Layer.Layer<
                 compactionAttempted: streamInput.compactionAttempted,
               })
 
+        // 一次 process() = 一个逻辑请求。requestID 必须在 Effect.retry 外层生成，
+        // 否则每个 attempt 都会变成新的逻辑请求，重试期间的 queued 状态和失败去重都会失效。
+        const modelRequestID = Identifier.ascending("request")
+        activeModelRequestID = modelRequestID
+
         return yield* Effect.gen(function* () {
           yield* Effect.gen(function* () {
             if (preflightResult !== "send") {
@@ -915,8 +920,6 @@ export const layer: Layer.Layer<
             }
             ctx.currentText = undefined
             ctx.reasoningMap = {}
-            const modelRequestID = Identifier.ascending("request")
-            activeModelRequestID = modelRequestID
             const stream = llm.stream({
               ...streamInput,
               trackingMessageID: ctx.assistantMessage.id,

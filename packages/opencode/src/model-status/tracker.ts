@@ -6,6 +6,8 @@ export type TrackedState = "active" | "queued"
 export interface TrackedRequest {
   requestID: string
   sessionID?: string
+  /** Directory that owns the request; used to clean up when an instance is disposed. */
+  directory?: string
   providerID: string
   modelID: string
   modelKey: string
@@ -22,6 +24,7 @@ export interface TrackedRequest {
 export interface BeginInput {
   requestID: string
   sessionID?: string
+  directory?: string
   providerID: string
   modelID: string
   kind: RequestKind
@@ -50,6 +53,7 @@ export class RequestTracker {
     const entry: TrackedRequest = {
       requestID: input.requestID,
       sessionID: input.sessionID,
+      directory: input.directory,
       providerID: input.providerID,
       modelID: input.modelID,
       modelKey: ModelKey.make(input.providerID, input.modelID),
@@ -152,6 +156,18 @@ export class RequestTracker {
     return () => {
       this.listeners.delete(listener)
     }
+  }
+
+  /** Drop every request owned by a directory (instance disposal / feature disable). */
+  clearDirectory(directory: string): string[] {
+    const removed: string[] = []
+    for (const [id, entry] of this.entries) {
+      if (entry.directory !== directory) continue
+      this.entries.delete(id)
+      removed.push(id)
+      this.emit(entry.modelKey)
+    }
+    return removed
   }
 
   clear(): void {

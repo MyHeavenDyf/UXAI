@@ -67,7 +67,10 @@ function publish(ctx: InstanceContext, definition: { type: string }, properties:
 }
 
 function groupKey(target: ProbeTarget): string {
-  return `${target.providerID}|${target.endpoint?.url ?? "unresolved"}`
+  // 同一 URL 下不同模型可能配置不同的 model.headers（模型级鉴权/租户头），
+  // 这些请求不能共用同一个探测任务。
+  const headers = Object.entries(target.endpoint?.headers ?? {}).sort(([a], [b]) => a.localeCompare(b))
+  return `${target.providerID}|${target.npm}|${target.endpoint?.url ?? "unresolved"}|${JSON.stringify(headers)}`
 }
 
 export function createChecker(options: CheckerOptions): HealthChecker {
@@ -166,6 +169,22 @@ export function createChecker(options: CheckerOptions): HealthChecker {
     const key = groupKey(group[0])
     try {
       const endpoint = group[0].endpoint
+      // 缺少 API Key 时不发请求，但必须给出明确的红色状态，而不是静默灰色。
+      if (group.some((target) => target.requiresApiKey && !target.hasApiKey)) {
+        const at = now()
+        const next: Omit<HealthState, "providerInstanceId"> = {
+          status: "unavailable",
+          checkedAt: at,
+          consecutiveFailures: 0,
+          source: "provider_api",
+          generation: taskGeneration,
+          errorCode: "AUTH_FAILED",
+          errorMessage: "Missing API key",
+        }
+        for (const target of group) ModelStatus.applyProbeResult(target.modelKey, next, ctx)
+        publish(ctx, ModelStatusSchema.Event.CheckCompleted, { providerInstanceId, taskId, result: "failed" })
+        return
+      }
       if (!endpoint) {
         unprobeable.add(key)
         publish(ctx, ModelStatusSchema.Event.CheckCompleted, { providerInstanceId, taskId, result: "cancelled" })
@@ -174,24 +193,46 @@ export function createChecker(options: CheckerOptions): HealthChecker {
       const outcome = await withSlot(() => probe(endpoint, { timeoutMs: config().timeoutMs, signal: controller.signal, now }))
       if (stopped || controller.signal.aborted) return
       const at = now()
+      if (outcome.kind === "unsupported") {
+        // 403/404/405 只说明 /models 不可用，不代表模型本身不可用；但要把
+        // “检测不支持”明确告诉用户，而不是显示“尚无状态数据”。
+        const previous = ModelStatus.health(group[0].modelKey, ctx)
+        const next: Omit<HealthState, "providerInstanceId"> = {
+          status: "unknown",
+          checkedAt: at,
+          consecutiveFailures: previous?.consecutiveFailures ?? 0,
+          source: "provider_api",
+          generation: taskGeneration,
+          errorCode: "STATUS_UNKNOWN",
+          errorMessage: `Model list probe unsupported: ${outcome.reason}`,
+        }
+        for (const target of group) ModelStatus.applyProbeResult(target.modelKey, next, ctx)
+        unprobeable.add(key)
+        publish(ctx, ModelStatusSchema.Event.CheckCompleted, { providerInstanceId, taskId, result: "cancelled" })
+        return
+      }
       let applied = false
       for (const target of group) {
         const next = nextHealth(target.modelKey, outcome, at, taskGeneration)
         if (!next) continue
         if (ModelStatus.applyProbeResult(target.modelKey, next, ctx)) applied = true
       }
-      if (!applied && outcome.kind === "unsupported") unprobeable.add(key)
       publish(ctx, ModelStatusSchema.Event.CheckCompleted, {
         providerInstanceId,
         taskId,
-        result: outcome.kind === "healthy" ? "success" : outcome.kind === "unsupported" ? "cancelled" : "failed",
+        result: outcome.kind === "healthy" ? "success" : "failed",
       })
     } catch (error) {
       log.warn("probe crashed", { providerID: group[0].providerID, error })
       publish(ctx, ModelStatusSchema.Event.CheckCompleted, { providerInstanceId, taskId, result: "failed" })
     } finally {
-      ModelStatus.setChecking(modelKeys, false, ctx)
-      tasks.delete(key)
+      // invalidate() 可能已经用同一个 key 启动了新任务；旧任务只能清理自己，
+      // 不能删除新任务或清掉新任务的 checking 状态。
+      const current = tasks.get(key)
+      if (!current || current.controller === controller) {
+        ModelStatus.setChecking(modelKeys, false, ctx)
+        tasks.delete(key)
+      }
     }
   }
 
@@ -216,7 +257,6 @@ export function createChecker(options: CheckerOptions): HealthChecker {
     for (const target of targets) {
       if (!wanted.has(target.providerID)) continue
       if (!PROBEABLE_NPM.has(target.npm)) continue
-      if (target.requiresApiKey && !target.hasApiKey) continue
       const key = groupKey(target)
       if (unprobeable.has(key)) continue
       const health = ModelStatus.health(target.modelKey, ctx)

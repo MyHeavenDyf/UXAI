@@ -123,6 +123,25 @@ describe("ModelStatusHealth", () => {
     })
   })
 
+  test("missing api key marks the model unavailable without sending a probe", async () => {
+    await withInstance(async (ctx) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "m1" }])
+      let calls = 0
+      const instance = checker(ctx, [target({ requiresApiKey: true, hasApiKey: false })], async () => {
+        calls++
+        return ok()
+      })
+      await instance.refresh({ all: true })
+      await Bun.sleep(40)
+      expect(calls).toBe(0)
+      const status = ModelStatus.get(ModelKey.make("ascend", "m1"))
+      expect(status?.availability).toBe("unavailable")
+      expect(status?.reasonCode).toBe("AUTH_FAILED")
+      expect(status?.reason).toContain("Missing API key")
+      instance.stop()
+    })
+  })
+
   test("reuses an in-flight task instead of starting a second probe", async () => {
     await withInstance(async (ctx) => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "m1" }])

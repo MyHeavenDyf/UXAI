@@ -504,7 +504,14 @@ const live: Layer.Layer<
               },
               instanceCtx,
             )
-            yield* Effect.addFinalizer(() => Effect.sync(() => close("cancelled")))
+            // Processor 管理的逻辑请求不能在这里结束：失败后还要进入 retry/queued，
+            // 终态由 SessionProcessor.cleanup 统一收敛。只有 llm 自行管理的请求才由
+            // stream scope 的 finalizer 兜底为 cancelled。
+            yield* Effect.addFinalizer(() =>
+              Effect.sync(() => {
+                if (owned) close("cancelled")
+              }),
+            )
 
             const result = yield* Effect.onError(run({ ...input, abort: ctrl.signal }), (cause) =>
               Effect.sync(() => fail(Cause.squash(cause))),

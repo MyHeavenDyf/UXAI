@@ -2753,6 +2753,12 @@ const layer: Layer.Layer<
       if (resolved.apiKey && !Object.keys(headers).some((key) => key.toLowerCase() === "authorization")) {
         headers["Authorization"] = `Bearer ${resolved.apiKey}`
       }
+      // 与 resolveSDK 的 fetch 包装器保持一致：OpenAI 兼容网关可能依赖
+      // Octo-Authorization 透传 Bearer token，探测请求也必须带上。
+      if (resolved.npm === "@ai-sdk/openai-compatible") {
+        const authorization = Object.entries(headers).find(([key]) => key.toLowerCase() === "authorization")?.[1]
+        if (authorization?.startsWith("Bearer ")) headers["Octo-Authorization"] = authorization
+      }
       const dispatcher = shouldUseBypassDispatcher(model.providerID, url)
         ? yield* Effect.promise(() => getBypassDispatcher())
         : undefined

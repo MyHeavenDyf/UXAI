@@ -106,17 +106,21 @@ function create(ctx: InstanceContext): State {
 
 function dispose(directory: string): void {
   const state = states.get(directory)
-  if (!state) return
-  state.health.clear()
-  state.definitive.clear()
-  state.models.clear()
-  state.statuses.clear()
-  state.checking.clear()
-  states.delete(directory)
-  if (states.size === 0 && sweepTimer) {
-    clearInterval(sweepTimer)
-    sweepTimer = undefined
+  if (state) {
+    state.health.clear()
+    state.definitive.clear()
+    state.models.clear()
+    state.statuses.clear()
+    state.checking.clear()
+    states.delete(directory)
+    if (states.size === 0 && sweepTimer) {
+      clearInterval(sweepTimer)
+      sweepTimer = undefined
+    }
   }
+  // tracker 是进程级共享的，目录销毁时必须只清理该目录的请求，避免其他目录
+  // 继续显示已经不存在的 activeRequests。
+  for (const requestID of clientTracker.clearDirectory(directory)) failedRequests.delete(requestID)
   for (const listener of disableListeners) {
     try {
       listener(directory)
@@ -150,7 +154,10 @@ function ensureSweepTimer(): void {
   sweepTimer = setInterval(() => {
     const maxAge = Math.max(0, ...[...states.values()].map((state) => state.config.maxRequestAgeMs))
     const removed = clientTracker.sweep(Date.now(), maxAge || ModelStatusConfig.DEFAULTS.maxRequestAgeMs)
-    if (removed.length) log.warn("dropped stale tracked requests", { count: removed.length, requestIDs: removed })
+    if (removed.length) {
+      for (const requestID of removed) failedRequests.delete(requestID)
+      log.warn("dropped stale tracked requests", { count: removed.length, requestIDs: removed })
+    }
     for (const state of states.values()) recompute(state)
   }, ModelStatusConfig.DEFAULTS.sweepMs)
   sweepTimer.unref?.()
@@ -346,8 +353,9 @@ export const track = {
     input: { requestID: string; sessionID?: string; providerID: string; modelID: string; kind: RequestKind; attempt?: number },
     ctx?: InstanceContext,
   ): void {
-    if (!state(ctx)) return
-    clientTracker.begin(input)
+    const current = state(ctx)
+    if (!current) return
+    clientTracker.begin({ ...input, directory: current.directory })
   },
   sent(requestID: string, ctx?: InstanceContext): void {
     if (!state(ctx)) return
@@ -523,7 +531,9 @@ export function configure(next: Overrides | undefined, explicit?: InstanceContex
 /** Test / ops helper: run one sweep immediately. */
 export function sweepNow(): void {
   const maxAge = Math.max(0, ...[...states.values()].map((state) => state.config.maxRequestAgeMs))
-  clientTracker.sweep(Date.now(), maxAge || ModelStatusConfig.DEFAULTS.maxRequestAgeMs)
+  for (const requestID of clientTracker.sweep(Date.now(), maxAge || ModelStatusConfig.DEFAULTS.maxRequestAgeMs)) {
+    failedRequests.delete(requestID)
+  }
   for (const state of states.values()) recompute(state)
 }
 
