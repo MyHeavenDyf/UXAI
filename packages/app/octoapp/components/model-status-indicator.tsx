@@ -119,7 +119,7 @@ export function ModelStatusRefreshButton(props: { providerID?: string }) {
         <Button
           size="small"
           variant="ghost"
-          icon="reset"
+          icon="refresh"
           aria-label={label()}
           disabled={busy()}
           onClick={(event: MouseEvent) => {
