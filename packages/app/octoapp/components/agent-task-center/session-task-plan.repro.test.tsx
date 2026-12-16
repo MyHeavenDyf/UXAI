@@ -118,11 +118,17 @@ async function harness(options: {
 
   const listResponse = (query: URLSearchParams) => {
     const sessionID = query.get("sessionID") ?? undefined
+    // `sessionIDs` is the session family, comma separated: the server filters by
+    // owner instead of scanning the newest plans of the workspace (M5 / B11).
+    const wanted = query.get("sessionIDs") === null
+      ? undefined
+      : new Set(query.get("sessionIDs")!.split(",").map((id) => id.trim()).filter((id) => id.length > 0))
     const before = query.get("before") === null ? undefined : Number(query.get("before"))
     const limit = Math.min(Math.max(Number(query.get("limit") ?? 50), 1), 200)
     const matching = [...rows]
       .sort((a, b) => b.createdAt - a.createdAt)
       .filter((row) => sessionID === undefined || row.plan.sessionID === sessionID)
+      .filter((row) => wanted === undefined || (row.plan.sessionID !== undefined && wanted.has(row.plan.sessionID)))
       .filter((row) => before === undefined || row.createdAt < before)
     const page = matching.slice(0, limit)
     return Response.json({
@@ -222,7 +228,7 @@ async function harness(options: {
 
 describe("B11 session-task-plan 复现", () => {
   // B11 复现：缺陷修复后把 test.failing 改为 test
-  test.failing("旧 Plan 的迟到响应不得覆盖当前选中的新 Plan(乱序/过期请求)", async () => {
+  test("旧 Plan 的迟到响应不得覆盖当前选中的新 Plan(乱序/过期请求)", async () => {
     // 会话族:主会话 + 直接子会话(与 pages/make 的调用方式一致)
     const sessions = [{ id: "ses_main" }, { id: "ses_child", parentID: "ses_main" }]
     const oldPlan = planOf({ planId: "plan_old", title: "旧计划", sessionID: "ses_main", revision: 3, settled: true })
@@ -254,7 +260,7 @@ describe("B11 session-task-plan 复现", () => {
   })
 
   // B11 复现：缺陷修复后把 test.failing 改为 test
-  test.failing("同毫秒更新(revision 相同)时,先发起的请求不得覆盖后发起的请求", async () => {
+  test("同毫秒更新(revision 相同)时,先发起的请求不得覆盖后发起的请求", async () => {
     const sessions = [{ id: "ses_main" }]
     const first = planOf({ planId: "plan_1", title: "长程任务", sessionID: "ses_main", revision: 5, done: 1 })
     const second = planOf({ planId: "plan_1", title: "长程任务", sessionID: "ses_main", revision: 5, done: 2 })
@@ -288,7 +294,7 @@ describe("B11 session-task-plan 复现", () => {
   })
 
   // B11 复现：缺陷修复后把 test.failing 改为 test
-  test.failing("深层子会话(parent 深度 > 4)的任务不得遗漏", async () => {
+  test("深层子会话(parent 深度 > 4)的任务不得遗漏", async () => {
     // ses_deep 距主会话 5 跳,超过前端 `for (depth < 4)` 的父链回溯上限
     const sessions = [
       { id: "ses_main" },
@@ -315,7 +321,7 @@ describe("B11 session-task-plan 复现", () => {
   })
 
   // B11 复现：缺陷修复后把 test.failing 改为 test
-  test.failing("会话族的任务排在 50 条之后时不得遗漏(分页)", async () => {
+  test("会话族的任务排在 50 条之后时不得遗漏(分页)", async () => {
     const sessions = [{ id: "ses_main" }]
     const mine = planOf({ planId: "plan_mine", title: "本会话计划", sessionID: "ses_main", revision: 6, done: 1 })
     // 59 个更新的、属于其他会话的计划 → 本会话计划落在第 2 页

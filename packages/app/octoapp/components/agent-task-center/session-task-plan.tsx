@@ -5,9 +5,7 @@ import {
   cancelAgentTask,
   continueAgentTask,
   forceAgentTaskStep,
-  getAgentTask,
   pauseAgentTask,
-  listAgentTasks,
   planIsUnsettled,
   planProgress,
   stepOrphaned,
@@ -20,8 +18,21 @@ import { useSync } from "@/context/sync"
 import { useServer } from "@/context/server"
 import { createAgentTaskClient, type AgentTaskClient } from "@/utils/agent-task-client"
 import { TaskPlanCard } from "./task-plan-card"
+import {
+  belongsToFamily,
+  collectPlanPages,
+  fetchPlan,
+  sessionFamily,
+  type RuntimePlan,
+  type SessionNode,
+} from "./plan-runtime"
 
-/** Fetch + live-follow the plan of one session. Shared by the composer dock. */
+/** Poll cadence while no plan exists; an unsettled plan refreshes every 5th tick. */
+const POLL_MS = 2_000
+/** Two triggers for the same target inside this window collapse into one request. */
+const DEDUPE_MS = 1_000
+
+/** Fetch + live-follow the plan of one session family. Shared by the composer dock. */
 function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => readonly string[]) {
   const sdk = useSDK()
   const sync = useSync()
@@ -32,38 +43,59 @@ function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => 
   })
   const [plan, setPlan] = createSignal<AgentTaskPlan>()
   const [busy, setBusy] = createSignal(false)
+  const [pending, setPending] = createSignal<string>()
   const [error, setError] = createSignal<string>()
 
   const message = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
-  // Bumped whenever the watched session changes: a plan action from the previous
-  // session must not land in the new session's dock (ninth review P1-32).
+  /**
+   * Request generation. Every `load()`, `refresh()` and `run()` takes the next
+   * one, and a scope change / unmount invalidates all of them: a response may
+   * only land while its own generation is still the newest (B11-a / B11-b).
+   * Revision is only a secondary guard — two writes in the same millisecond
+   * carry the same revision, so ordering can never rest on it.
+   */
   let generation = 0
   /** Newest revision on screen per plan: a slow response must not overwrite a newer snapshot. */
   let shown: { planId: string; revision: number } | undefined
+  /** The plan the dock currently shows; a response about another plan may not steal it. */
+  let selected: string | undefined
 
-  const apply = (next: AgentTaskPlan) => {
+  const stale = (started: number, expectPlanId?: string) =>
+    started !== generation || (expectPlanId !== undefined && selected !== undefined && expectPlanId !== selected)
+
+  const apply = (next: AgentTaskPlan, started: number, expectPlanId?: string) => {
+    if (stale(started, expectPlanId)) return false
     if (next.revision !== undefined) {
-      if (shown?.planId === next.planId && next.revision < shown.revision) return
+      if (shown?.planId === next.planId && next.revision < shown.revision) return false
       shown = { planId: next.planId, revision: next.revision }
     }
+    selected = next.planId
     setPlan(next)
+    return true
   }
 
-  const run = async (action: (client: AgentTaskClient, planId: string) => Promise<AgentTaskPlan>) => {
+  const run = async (
+    action: (client: AgentTaskClient, planId: string) => Promise<AgentTaskPlan>,
+    label?: string,
+  ) => {
     const current = plan()
     const target = client()
     if (!current || !target) return
-    const started = generation
+    const started = ++generation
+    const planId = current.planId
     setBusy(true)
+    setPending(label)
     setError(undefined)
     try {
-      const next = await action(target, current.planId)
-      if (started !== generation) return
-      apply(next)
+      const next = await action(target, planId)
+      apply(next, started, planId)
     } catch (cause) {
       if (started === generation) setError(message(cause))
     } finally {
-      if (started === generation) setBusy(false)
+      if (started === generation) {
+        setBusy(false)
+        setPending(undefined)
+      }
     }
   }
 
@@ -73,21 +105,36 @@ function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => 
       ([id]) => {
         generation += 1
         shown = undefined
+        selected = undefined
         setPlan(undefined)
         setError(undefined)
         setBusy(false)
+        setPending(undefined)
         const target = client()
         if (!id || !target) return undefined
         let disposed = false
+        const controller = new AbortController()
         let unwatch: (() => void) | undefined
         let watched: string | undefined
+        let lastTrigger: { key: string; at: number } | undefined
 
-        const refresh = (planId: string) =>
-          getAgentTask(target, planId)
-            .then((next) => {
-              if (!disposed) apply(next)
-            })
-            .catch(() => undefined)
+        const parentOf = (sessionID: string) => sync.session.get(sessionID)?.parentID
+        const family = () =>
+          sessionFamily({
+            ids: [...(sessionIDs?.() ?? []), id],
+            lookup: (sessionID) => sync.session.get(sessionID),
+            all: Array.isArray(sync.data?.session) ? (sync.data.session as SessionNode[]) : undefined,
+          })
+
+        const refresh = async (planId: string) => {
+          const started = ++generation
+          try {
+            const next = await fetchPlan(target, planId, controller.signal)
+            apply(next, started, planId)
+          } catch {
+            // A failed background refresh must not replace a plan already on screen.
+          }
+        }
 
         const attach = (found: AgentTaskPlan) => {
           if (watched === found.planId) return
@@ -97,82 +144,101 @@ function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => 
             target,
             found.planId,
             () => {
+              // An event is new server state: it always wins over an older
+              // in-flight snapshot, so it is never deduplicated.
               void refresh(found.planId)
             },
             () => undefined,
           )
         }
 
-        const candidates = () => new Set((sessionIDs?.() ?? [id]).filter(Boolean))
-        const load = () =>
-          listAgentTasks(
-            target,
-            sessionIDs && sessionIDs().length > 0 ? { limit: 50 } : { sessionID: id, limit: 1 },
-          )
-            .then((page) => {
-              if (disposed) return
-              // A long-running task created by a plan/pattern child session belongs
-              // to that child, not the main session. Match the whole session family.
-              const ids = candidates()
-              // Plans can be created by a delegated child (plan/pattern/subagent);
-              // walk the session parent chain instead of requiring an exact id.
-              const belongs = (sessionID?: string) => {
-                if (!sessionID) return false
-                let current: string | undefined = sessionID
-                for (let depth = 0; depth < 4 && current; depth++) {
-                  if (ids.has(current)) return true
-                  current = sync.session.get(current)?.parentID
-                }
-                return false
-              }
-              const family = page.items.filter((item) => belongs(item.sessionID))
-              // A settled plan must not hide one that is still running in the same family.
-              const found =
-                family.find((item) => planIsUnsettled(item)) ?? family[0] ?? (sessionIDs ? undefined : page.items[0])
-              if (!found) return
-              apply(found)
-              attach(found)
-            })
-            .catch((cause) => {
-              // A failed background refresh must not replace a plan already on screen.
-              if (!disposed && !plan()) setError(message(cause))
-            })
+        const load = async () => {
+          const started = ++generation
+          const ids = family()
+          const belongs = (sessionID?: string) => belongsToFamily(sessionID, ids, parentOf)
+          // Exact family query first: the server filters by owner, so a plan
+          // buried under newer plans of other sessions is never missed.
+          const exact = await collectPlanPages(target, { sessionIDs: [...ids] }, controller.signal, () => !disposed && started === generation)
+          if (!exact) return
+          let candidates = exact.filter((item) => belongs(item.sessionID))
+          if (candidates.length === 0) {
+            // The client can only name sessions its store knows; a plan owned by
+            // a delegated child the store never loaded still belongs to this
+            // family, so fall back to a paged scan of the workspace.
+            const scanned = await collectPlanPages(target, {}, controller.signal, () => !disposed && started === generation)
+            if (!scanned) return
+            candidates = scanned.filter((item) => belongs(item.sessionID))
+          }
+          // A settled plan must not hide one that is still running in the same family.
+          const found = candidates.find((item) => planIsUnsettled(item)) ?? candidates[0]
+          if (!found) return
+          // A stale list response may neither overwrite the selected plan nor
+          // take the watch over.
+          if (!apply(found, started)) return
+          attach(found)
+        }
 
-        void load()
-        // The plan is created by the agent mid-turn; until it exists there is no
-        // per-plan SSE to subscribe to. Poll while the session is running so the
-        // dock appears without switching sessions.
-        // The plan can be created by a tool call routed outside this page's own
-        // submit path, and the session-status event may lag/arrive under a child
-        // id. Poll while no plan and the page is visible so the dock appears
-        // without switching sessions.
+        const deduped = (key: string) => {
+          const now = Date.now()
+          if (lastTrigger && lastTrigger.key === key && now - lastTrigger.at < DEDUPE_MS) return true
+          lastTrigger = { key, at: now }
+          return false
+        }
+
         let ticks = 0
-        const timer = setInterval(() => {
+        const tick = () => {
           if (disposed) return
           if (typeof document !== "undefined" && document.visibilityState === "hidden") return
-          const current = plan()
-          if (!current) return void load()
+          const currentPlan = plan()
+          if (!currentPlan) {
+            if (!deduped("load")) void load()
+            return
+          }
           // The event bus is in-process: a write from another runtime only shows
           // up on a refetch, so an unsettled plan keeps refreshing itself (every
           // 10s) and a settled one is re-listed in case a newer plan took its place.
           if (++ticks % 5 !== 0) return
-          if (planIsUnsettled(current)) void refresh(current.planId)
-          else void load()
-        }, 2_000)
+          if (planIsUnsettled(currentPlan)) {
+            if (!deduped(`plan:${currentPlan.planId}`)) void refresh(currentPlan.planId)
+            return
+          }
+          if (!deduped("load")) void load()
+        }
+        // Focus refresh: coming back to the window must not show a stale plan.
+        const onFocus = () => {
+          if (disposed) return
+          const currentPlan = plan()
+          if (!currentPlan) {
+            if (!deduped("load")) void load()
+            return
+          }
+          if (!deduped(`plan:${currentPlan.planId}`)) void refresh(currentPlan.planId)
+        }
+
+        void load()
+        const timer = setInterval(tick, POLL_MS)
+        if (typeof window !== "undefined") window.addEventListener("focus", onFocus)
+        if (typeof document !== "undefined") document.addEventListener("visibilitychange", onFocus)
 
         onCleanup(() => {
           disposed = true
+          // Everything in flight is superseded and aborted; the subscription
+          // goes with it.
           generation += 1
-          setPlan(undefined)
+          controller.abort()
           clearInterval(timer)
+          if (typeof window !== "undefined") window.removeEventListener("focus", onFocus)
+          if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onFocus)
           unwatch?.()
+          setPlan(undefined)
+          selected = undefined
         })
         return undefined
       },
     ),
   )
 
-  return { plan, busy, error, run }
+  return { plan, busy, pending, error, run }
 }
 
 const button = {
@@ -183,6 +249,8 @@ const button = {
   cursor: "pointer",
   "font-size": "12px",
 } as const
+
+const chip = { "font-size": "11px", padding: "1px 8px", "border-radius": "999px", "flex-shrink": 0 } as const
 
 /**
  * DSH-style long-running task progress **above the composer**: a compact
@@ -197,6 +265,10 @@ export function SessionTaskPlanDock(props: { sessionID?: string; sessionIDs?: re
     const plan = state.plan()
     return plan ? planProgress(plan) : { total: 0, done: 0, percent: 0 }
   })
+  /** Steps whose executor finished, whether or not the verdict is in: never conflated with verified progress. */
+  const executed = createMemo(() => (state.plan()?.steps ?? []).filter((step) => step.status === "succeeded").length)
+  const phase = createMemo(() => (state.plan() as RuntimePlan | undefined)?.phase)
+  const recoveryEpoch = createMemo(() => (state.plan() as RuntimePlan | undefined)?.recoveryEpoch ?? 0)
   const current = createMemo(() => {
     const plan = state.plan()
     if (!plan) return undefined
@@ -208,6 +280,9 @@ export function SessionTaskPlanDock(props: { sessionID?: string; sessionIDs?: re
     const plan = state.plan()
     const step = current()
     if (!plan) return ""
+    // A transition the server has not confirmed yet outranks the step state.
+    if (phase() === "pausing") return step ? `暂停中 · ${step.spec.title}` : "暂停中"
+    if (phase() === "resuming") return step ? `恢复中 · ${step.spec.title}` : "恢复中"
     if (plan.paused) return step ? `已暂停 · ${step.spec.title}` : "已暂停"
     if (!step) {
       if (plan.counts.failed > 0) return "有失败步骤"
@@ -274,6 +349,21 @@ export function SessionTaskPlanDock(props: { sessionID?: string; sessionIDs?: re
               <div style={{ width: "90px", height: "4px", "flex-shrink": 0, "border-radius": "999px", background: "rgba(0,0,0,0.07)", overflow: "hidden" }}>
                 <div style={{ width: `${progress().percent}%`, height: "100%", background: "#0a59f7" }} />
               </div>
+              <Show when={phase() === "pausing"}>
+                <span style={{ ...chip, color: "#b26a00", background: "rgba(178,106,0,0.10)" }}>暂停中</span>
+              </Show>
+              <Show when={phase() === "resuming"}>
+                <span style={{ ...chip, color: "#0a59f7", background: "rgba(10,89,247,0.08)" }}>恢复中</span>
+              </Show>
+              <Show when={executed() !== progress().done}>
+                {/* Executed and verified are different facts; only verified moves the bar. */}
+                <span style={{ ...chip, color: "#666", background: "rgba(0,0,0,0.05)" }}>
+                  执行完成 {executed()}/{progress().total}
+                </span>
+              </Show>
+              <Show when={recoveryEpoch() > 0}>
+                <span style={{ ...chip, color: "#666", background: "rgba(0,0,0,0.05)" }}>恢复代次 {recoveryEpoch()}</span>
+              </Show>
               <span
                 title={currentLabel()}
                 style={{ "font-size": "12px", color: "#666", flex: 1, "min-width": 0, overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}
@@ -281,11 +371,14 @@ export function SessionTaskPlanDock(props: { sessionID?: string; sessionIDs?: re
                 {currentLabel()}
               </span>
             </button>
+            <Show when={state.pending()}>
+              {(label) => <span style={{ "font-size": "12px", color: "#0a59f7", "flex-shrink": 0 }}>{label()}</span>}
+            </Show>
             <button
               type="button"
               style={button}
               disabled={state.busy()}
-              onClick={() => state.run((client, planId) => getAgentTask(client, planId))}
+              onClick={() => state.run((client, planId) => fetchPlan(client, planId), "刷新中…")}
             >
               刷新
             </button>
@@ -303,17 +396,20 @@ export function SessionTaskPlanDock(props: { sessionID?: string; sessionIDs?: re
                 plan={plan()}
                 inline
                 busy={state.busy()}
+                pending={state.pending()}
                 error={state.error()}
                 // One key per click: a retried request reuses it, a second
                 // genuine click is a new submission.
                 onContinue={() =>
-                  state.run((client, planId) => continueAgentTask(client, planId, crypto.randomUUID()))
+                  state.run((client, planId) => continueAgentTask(client, planId, crypto.randomUUID()), "继续中…")
                 }
-                onCancel={() => state.run((client, planId) => cancelAgentTask(client, planId))}
-                onPause={() => state.run((client, planId) => pauseAgentTask(client, planId))}
-                onForce={(stepId) => state.run((client, planId) => forceAgentTaskStep(client, planId, stepId))}
+                onCancel={() => state.run((client, planId) => cancelAgentTask(client, planId), "取消中…")}
+                onPause={() => state.run((client, planId) => pauseAgentTask(client, planId), "暂停中…")}
+                onForce={(stepId) =>
+                  state.run((client, planId) => forceAgentTaskStep(client, planId, stepId), "确认中…")
+                }
                 onApprove={(stepId, input) =>
-                  state.run((client, planId) => approveAgentTaskStep(client, planId, stepId, input))
+                  state.run((client, planId) => approveAgentTaskStep(client, planId, stepId, input), "提交中…")
                 }
               />
             </div>

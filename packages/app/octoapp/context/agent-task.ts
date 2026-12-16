@@ -51,6 +51,22 @@ export type AgentTaskStep = {
   ownerPid?: number
   /** False when that process is gone: the step reads "running" but nothing executes it. */
   ownerAlive?: boolean
+  /** Product session that actually executes the step (may differ from the plan owner). */
+  workerSessionID?: string
+  /** Agent the executor really runs as (as opposed to `spec.agent`, the plan's intent). */
+  workerAgent?: string
+  /** DSH runtime instance executing the attempt. */
+  runtimeInstanceID?: string
+  /** Last progress report of the executor (claim or checkpoint). */
+  heartbeatAt?: number
+  /** When the attempt's lease expires. */
+  leaseExpiresAt?: number
+  /** Current attempt's fencing token. */
+  fence?: number
+  /** How long the current attempt has been running. */
+  elapsedMs?: number
+  /** Whether the executing DSH child is still alive. */
+  executorAlive?: boolean
 }
 
 export type AgentTaskMilestone = { name: string; data?: Record<string, unknown>; at: number }
@@ -68,6 +84,10 @@ export type AgentTaskPlan = {
   revision?: number
   /** Whether a restart already asked the owning session to continue this plan. */
   autoContinue?: "pending" | "submitted"
+  /** Lifecycle phase; `pausing`/`resuming` mean the stop could not be confirmed (B02). */
+  phase?: "running" | "pausing" | "paused" | "resuming"
+  /** Recovery generation; a new one opens every time work is requeued (B08). */
+  recoveryEpoch?: number
 }
 
 export type AgentTaskEvent = {
@@ -83,12 +103,20 @@ const planPath = (planId: string) => `/agent-tasks/${encodeURIComponent(planId)}
 
 export async function listAgentTasks(
   client: AgentTaskClient,
-  query: { sessionID?: string; acceptance?: AgentTaskAcceptance; limit?: number; before?: number } = {},
+  query: {
+    sessionID?: string
+    /** Session family; the server expands it to delegated children (M5 / B11). */
+    sessionIDs?: string[]
+    acceptance?: AgentTaskAcceptance
+    limit?: number
+    before?: number
+  } = {},
 ): Promise<AgentTaskList> {
   const response = await client.get({
     url: "/agent-tasks",
     query: {
       ...(query.sessionID === undefined ? {} : { sessionID: query.sessionID }),
+      ...(query.sessionIDs === undefined || query.sessionIDs.length === 0 ? {} : { sessionIDs: query.sessionIDs.join(",") }),
       ...(query.acceptance === undefined ? {} : { acceptance: query.acceptance }),
       ...(query.limit === undefined ? {} : { limit: query.limit }),
       ...(query.before === undefined ? {} : { before: query.before }),

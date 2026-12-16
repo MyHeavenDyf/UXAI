@@ -12,6 +12,7 @@ import { startTaskBridge, type TaskBridge } from "./task-bridge"
 import { PLAN_TOOL_IDS } from "./plan-tools"
 import { ensureSessionMapping } from "./session-resolve"
 import { RuntimeInstances } from "./runtime-registry"
+import { Dispatch } from "./dispatch"
 import { extractForRuntimeSession } from "./memory"
 import { RuntimeSessionMap } from "./session-map"
 import { ensureProfile } from "./profile"
@@ -144,25 +145,45 @@ function scheduleLeaseSweep() {
 }
 
 /** Ask the owning session to continue a plan the sweep just recovered. */
-async function continueRecoveredPlan(planId: string) {
+async function continueRecoveredPlan(planId: string, directory?: string) {
   if (process.env.OCTO_TASK_AUTO_CONTINUE === "0") return
   const plan = TaskPlan.status(planId)
   if (!plan.sessionID) return
   const dshSessionID = planDshSessionID(planId)
   if (dshSessionID === undefined) return
-  const owner = [...runtimes.values()].find((entry) => planBelongsToDirectory(planId, entry.directory) && entry.runtime.alive)
+  const owner = [...runtimes.values()].find(
+    (entry) =>
+      entry.runtime.alive &&
+      (directory === undefined || path.resolve(entry.directory) === path.resolve(directory)) &&
+      planBelongsToDirectory(planId, entry.directory),
+  )
   if (!owner) return
-  if (!beginAutoContinue(planId)) return
+  // M3: the decision is durable before it is attempted. The dispatch record
+  // carries the generation and the idempotency key, so a crash between the
+  // decision and the submit cannot lose it, a failed submit is retried after a
+  // backoff, and concurrent callers submit once per generation.
+  const epoch = planRecoveryEpoch(planId)
+  const { record, claimed } = Dispatch.begin({ planId, kind: "auto-continue", recoveryEpoch: epoch })
+  if (!claimed) return
+  if (!beginAutoContinue(planId)) {
+    Dispatch.settle(record.actionId)
+    return
+  }
   const text =
     `检测到未完成的任务计划 ${planId}（${plan.title ?? "未命名"}）。` +
     `请先用 octo_plan_status 查看状态，再用 octo_plan_claim 领取可执行步骤继续执行；` +
     `被中断的副作用步骤仍处于待确认状态：不要尝试领取或重放它，必须等待用户在产品界面确认后才会解除。`
   markRuntimeBusy(owner.runtime, dshSessionID)
+  Dispatch.submitted(record.actionId)
   await owner.runtime
-    .submit(dshSessionID, [{ type: "text", text }], `auto-continue:${planId}:${planRecoveryEpoch(planId)}`)
-    .then(() => commitAutoContinue(planId))
+    .submit(dshSessionID, [{ type: "text", text }], record.idempotencyKey)
+    .then(() => {
+      commitAutoContinue(planId)
+      Dispatch.settle(record.actionId)
+    })
     .catch((error) => {
       clearAutoContinue(planId)
+      Dispatch.fail(record.actionId, String(error))
       log.warn("task auto-continue submit failed", { planId, error: String(error) })
     })
 }
@@ -688,31 +709,11 @@ async function startRuntime(directory: string, route: { provider: string; model:
         // clears the marker so the next restart retries (P0-09/P1-06).
         const candidates = [...recovery.resumed.map((entry) => entry.planId), ...stalledPlans().map((plan) => plan.planId)]
         for (const planId of candidates) {
-          const plan = TaskPlan.status(planId)
           // Only this workspace's plans are continued from this runtime: another
           // workspace's session would run with the wrong cwd, skills and tools
-          // (ninth review P0-05). Its own runtime continues it when it starts.
-          if (!plan.sessionID || !planBelongsToDirectory(planId, directory)) continue
-          const dshSessionID = planDshSessionID(planId)
-          if (dshSessionID === undefined) continue
-          // Mark pending first (dedupe concurrent restarts), commit only after a
-          // successful receipt, and clear on failure so the next restart retries.
-          if (!beginAutoContinue(planId)) continue
-          const text =
-            `检测到未完成的任务计划 ${plan.planId}（${plan.title ?? "未命名"}）。` +
-            `请先用 octo_plan_status 查看状态，再用 octo_plan_claim 领取可执行步骤继续执行；` +
-            `副作用步骤需要显式确认（force）后再执行。`
-          // Stable idempotency key + busy marker: a crash after the enqueue and
-          // before the commit must not resubmit, and the LRU must not reclaim the
-          // runtime mid-recovery (sixth review P1-03).
-          markRuntimeBusy(started, dshSessionID)
-          void started
-            .submit(dshSessionID, [{ type: "text", text }], `auto-continue:${planId}:${planRecoveryEpoch(planId)}`)
-            .then(() => commitAutoContinue(planId))
-            .catch((error) => {
-              clearAutoContinue(planId)
-              log.warn("task auto-continue submit failed", { planId, error: String(error) })
-            })
+          // (ninth review P1-05). Its own runtime continues it when it starts.
+          if (!planBelongsToDirectory(planId, directory)) continue
+          void continueRecoveredPlan(planId, directory)
         }
       }
 

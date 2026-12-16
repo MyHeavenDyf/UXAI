@@ -5,6 +5,7 @@ import { Evidence } from "./evidence"
 import { AgentTaskEvents } from "./agent-task-events"
 import { RuntimeSessionMap } from "./session-map"
 import { RuntimeInstances } from "./runtime-registry"
+import { Dispatch } from "./dispatch"
 
 /**
  * Run a check-then-write mutation atomically across processes sharing this
@@ -491,7 +492,25 @@ export const TaskPlan = {
     const limit = Math.min(Math.max(input.limit ?? 50, 1), 200)
     // The caller passes product session ids; plans created by the model tools
     // before B06 stored the raw DSH id, so both forms resolve to the same owner.
+    // A session family is expanded here, on the server: a delegated child
+    // session's plan must be found even when the client could not enumerate
+    // the whole subtree (M5 / B11).
     const wanted = new Set([...(input.sessionID === undefined ? [] : [input.sessionID]), ...(input.sessionIDs ?? [])])
+    for (const id of [...wanted]) {
+      const mapping = RuntimeSessionMap.resolve(id)
+      if (mapping) wanted.add(mapping.octoSessionID)
+      if (mapping) wanted.add(mapping.dshSessionID)
+    }
+    if (wanted.size > 0) {
+      for (const mapping of RuntimeSessionMap.list()) {
+        if (wanted.has(mapping.octoSessionID) || wanted.has(mapping.dshSessionID)) continue
+        // A descendant of any wanted session belongs to the family.
+        if (RuntimeSessionMap.ancestry(mapping.dshSessionID).some((ancestor) => wanted.has(ancestor))) {
+          wanted.add(mapping.octoSessionID)
+          wanted.add(mapping.dshSessionID)
+        }
+      }
+    }
     const rows = TaskRegistry.list()
       .filter((task) => task.kind === PLAN_KIND)
       .filter((task) => {
@@ -894,6 +913,8 @@ export const TaskPlan = {
   pause(planId: string) {
     return atomic(() => {
     const plan = requirePlan(planId)
+    // Nothing may be dispatched for a plan the operator paused (M3).
+    Dispatch.cancelPlan(planId)
     // Pausing stops new claims; the running attempts stay until their stop is
     // confirmed (B02), so the plan enters `pausing`, not `paused`.
     TaskRegistry.update(planId, { payload: { ...planPayload(plan), paused: true, phase: "pausing" } })
@@ -999,6 +1020,8 @@ export const TaskPlan = {
   cancel(planId: string) {
     return atomic(() => {
     const plan = requirePlan(planId)
+    // A cancelled plan never continues on its own (M3).
+    Dispatch.cancelPlan(planId)
     dropPlanClaims(planId)
     for (const step of loadSteps(planId).values()) {
       if (step.status === "queued" || step.status === "running") {

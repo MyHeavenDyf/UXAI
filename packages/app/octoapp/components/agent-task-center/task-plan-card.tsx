@@ -12,6 +12,7 @@ import {
   type AgentTaskPlan,
   type AgentTaskStep,
 } from "@/context/agent-task"
+import type { RuntimePlan, RuntimeStep } from "./plan-runtime"
 
 const statusColor: Record<AgentTaskStep["status"], string> = {
   queued: "#9a9a9a",
@@ -85,6 +86,8 @@ const needsAttention = (step: AgentTaskStep, statusOf: (stepId: string) => Agent
 export function TaskPlanCard(props: {
   plan: AgentTaskPlan
   busy?: boolean
+  /** What the in-flight operator action is, e.g. "取消中…": a transition is not a state change yet. */
+  pending?: string
   compact?: boolean
   /** Nested inside the composer dock: the dock's summary row carries the status and refresh. */
   inline?: boolean
@@ -99,6 +102,16 @@ export function TaskPlanCard(props: {
   const progress = createMemo(() => planProgress(props.plan))
   const active = createMemo(() => planIsActive(props.plan))
   const paused = createMemo(() => props.plan.paused === true)
+  /**
+   * Lifecycle phase reported by the server. `pausing`/`resuming` mean the
+   * operator asked for a change whose stop could not be confirmed: nothing may
+   * be requeued or re-claimed until it settles, so continue stays disabled.
+   */
+  const phase = createMemo(() => (props.plan as RuntimePlan).phase)
+  const transitioning = createMemo(() => phase() === "pausing" || phase() === "resuming")
+  const recoveryEpoch = createMemo(() => (props.plan as RuntimePlan).recoveryEpoch ?? 0)
+  /** Steps whose executor finished, whether or not the verdict is in. */
+  const executed = createMemo(() => props.plan.steps.filter((step) => step.status === "succeeded").length)
   const milestones = createMemo(() => latestMilestones(props.plan))
   const [approveStep, setApproveStep] = createSignal<string>()
   const [approver, setApprover] = createSignal("")
@@ -146,21 +159,31 @@ export function TaskPlanCard(props: {
   /** A side-effect step waiting for confirmation gates the plan: it becomes the primary action. */
   const confirmSteps = createMemo(() => props.plan.steps.filter((step) => step.resumeBlocked))
   const confirmStep = createMemo(() => confirmSteps()[0])
-  const canPause = createMemo(() => Boolean(props.onPause) && !paused() && props.plan.counts.running > 0)
+  const canPause = createMemo(
+    () => Boolean(props.onPause) && !paused() && !transitioning() && props.plan.counts.running > 0,
+  )
   const canCancel = createMemo(() => Boolean(props.onCancel) && (active() || paused()))
   /**
    * Pause and continue are one control seen from two states: while steps are
    * running the button pauses, otherwise it continues (a paused plan resumes,
    * a plan with nothing in flight gets the session to claim its queued steps).
    */
-  const canResume = createMemo(() => Boolean(props.onContinue) && !canPause() && (paused() || active()))
+  const canResume = createMemo(
+    () => Boolean(props.onContinue) && !canPause() && !transitioning() && (paused() || active()),
+  )
 
   const chipStyle = { "font-size": "12px", padding: "1px 8px", "border-radius": "999px" } as const
 
   /** Pausing is an operator state on top of the plan's own outcome, so both stay visible. */
   const statusChips = () => (
     <>
-      <Show when={paused()}>
+      <Show when={phase() === "pausing"}>
+        <span style={{ ...chipStyle, color: "#b26a00", background: "rgba(178,106,0,0.10)" }}>暂停中</span>
+      </Show>
+      <Show when={phase() === "resuming"}>
+        <span style={{ ...chipStyle, color: "#0a59f7", background: "rgba(10,89,247,0.08)" }}>恢复中</span>
+      </Show>
+      <Show when={paused() && !transitioning()}>
         <span style={{ ...chipStyle, color: "#b26a00", background: "rgba(178,106,0,0.10)" }}>已暂停</span>
       </Show>
       <span style={{ ...chipStyle, ...(chip[props.plan.acceptance] ?? chip.pending) }}>
@@ -168,6 +191,9 @@ export function TaskPlanCard(props: {
       </span>
       <Show when={props.plan.autoContinue === "submitted"}>
         <span style={{ ...chipStyle, color: "#0a59f7", background: "rgba(10,89,247,0.08)" }}>已自动继续</span>
+      </Show>
+      <Show when={recoveryEpoch() > 0}>
+        <span style={{ ...chipStyle, color: "#666", background: "rgba(0,0,0,0.06)" }}>恢复代次 {recoveryEpoch()}</span>
       </Show>
     </>
   )
@@ -209,6 +235,11 @@ export function TaskPlanCard(props: {
 
         <div style={{ display: "flex", gap: "10px", "font-size": "12px", color: "#666", "flex-wrap": "wrap" }}>
           <span>成功 {props.plan.counts.succeeded}</span>
+          <Show when={executed() !== progress().done}>
+            {/* Executed is not verified: an unverified success must not read as progress. */}
+            <span>执行完成 {executed()}</span>
+            <span>验证通过 {progress().done}</span>
+          </Show>
           <span>运行 {props.plan.counts.running}</span>
           <span>等待 {runnable()}</span>
           <Show when={dead() > 0}>
@@ -265,6 +296,12 @@ export function TaskPlanCard(props: {
                   <Show when={stepOrphaned(step)}>
                     <span style={{ "font-size": "11px", color: "#d93025", "flex-shrink": 0 }}>执行进程已失联</span>
                   </Show>
+                  <Show when={(step as RuntimeStep).executorAlive === false}>
+                    <span style={{ "font-size": "11px", color: "#d93025", "flex-shrink": 0 }}>执行器已退出</span>
+                  </Show>
+                  <Show when={(step as RuntimeStep).leaseExpiresAt !== undefined && (step as RuntimeStep).leaseExpiresAt! <= Date.now()}>
+                    <span style={{ "font-size": "11px", color: "#d93025", "flex-shrink": 0 }}>租约已过期</span>
+                  </Show>
                   {/* Only meaningful while it gates the step; otherwise it is noise. */}
                   <Show when={step.resumeBlocked && step.spec.sideEffect}>
                     <span style={{ "font-size": "11px", color: "#b26a00", "flex-shrink": 0 }}>副作用</span>
@@ -292,6 +329,12 @@ export function TaskPlanCard(props: {
                     </button>
                   </Show>
                 </div>
+                <Show when={step.spec.agent || (step as RuntimeStep).workerAgent}>
+                  {/* Who was planned and who really runs are different facts. */}
+                  <div style={{ "margin-left": "15px", "font-size": "11px", color: "#777" }}>
+                    预期 Agent {step.spec.agent ?? "未指定"} · 实际执行 Agent {(step as RuntimeStep).workerAgent ?? "未开始"}
+                  </div>
+                </Show>
                 <Show when={verification()}>
                   <div
                     title={verification()}
@@ -383,12 +426,16 @@ export function TaskPlanCard(props: {
         <div style={{ "font-size": "12px", color: "#d93025" }}>{props.error}</div>
       </Show>
 
+      <Show when={props.pending}>
+        <div style={{ "font-size": "12px", color: "#0a59f7", "text-align": "right" }}>{props.pending}</div>
+      </Show>
+
       <Show when={props.onContinue || props.onCancel || props.onPause || props.onForce}>
         <div style={{ display: "flex", gap: "8px", "justify-content": "flex-end", "align-items": "center" }}>
           {/* Pause and cancel stay visible: hiding them behind a "…" menu made the
               two actions that matter while a task runs one click harder to find. */}
           <Show when={canPause()}>
-            <button type="button" style={smallButton} disabled={props.busy} onClick={() => props.onPause?.()}>
+            <button type="button" style={smallButton} disabled={props.busy || transitioning()} onClick={() => props.onPause?.()}>
               暂停
             </button>
           </Show>
@@ -404,7 +451,7 @@ export function TaskPlanCard(props: {
                 <button
                   type="button"
                   style={primaryButton}
-                  disabled={props.busy}
+                  disabled={props.busy || transitioning()}
                   onClick={() => props.onContinue?.()}
                 >
                   继续执行
