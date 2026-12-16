@@ -2293,7 +2293,9 @@ export default function StudioBoard(props: {
   function rebuild() {
     stopFlow()
     closeMenu()
-    graph?.clearCells()
+    // Reset synchronously removes old views and queued jobs before reusing cell IDs.
+    // clearCells() queues removals that same-ID additions can overwrite in X6.
+    graph?.resetCells([])
     roots.forEach((dispose, id) => {
       dispose()
       hosts.delete(id)
@@ -4042,7 +4044,7 @@ export default function StudioBoard(props: {
             disabled={awaitingRecovery()}
             onClick={() => (state.selectedGroupID ? ungroup() : groupSelection())}
           >
-            <StudioBoardIcon name="group" />
+            <img src="/studio/board-selection-group.svg" width={20} height={20} alt="" draggable={false} />
             {state.selectedGroupID ? "解除编组" : "创建编组"}
           </button>
           <span role="separator" />
@@ -4059,9 +4061,8 @@ export default function StudioBoard(props: {
                 )
             }}
           >
-            <StudioBoardIcon name="arrange" />
+            <img src="/studio/board-selection-arrange.svg" width={20} height={20} alt="" draggable={false} />
             <span>整理</span>
-            <StudioBoardIcon name="chevron" size={11} />
           </button>
           <Show when={state.layoutMenu}>
             <div

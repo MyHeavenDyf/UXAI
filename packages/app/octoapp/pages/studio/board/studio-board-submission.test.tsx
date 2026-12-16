@@ -5121,6 +5121,37 @@ async function canvasReview(options: Parameters<typeof setup>[0] = {}) {
   return { ...value, graph, board, node, select, key, save, [Symbol.dispose]: value.dispose }
 }
 
+test("context menu undo of a connected card drag removes old node and edge views", async () => {
+  using value = await canvasReview({ document: {
+    ...emptyBoard(),
+    cards: [
+      newBoardCard("review-a", "image", { x: 100, y: 100 }),
+      newBoardCard("review-b", "image", { x: 450, y: 400 }),
+    ],
+    draftEdges: [{ id: "review-edge", sourceID: "review-a", targetID: "review-b", role: "reference" }],
+  } })
+  const oldNode = value.node("review-a")
+  const oldEdge = value.container.querySelector(".x6-edge")!
+  expect(oldNode.querySelectorAll(".x6-port")).toHaveLength(2)
+  oldNode.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 100, clientY: 100 }))
+  document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 220, clientY: 180 }))
+  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+  await value.save()
+  expect(value.stored.document.cards[0].position).toEqual({ x: 220, y: 180 })
+  value.graph!.trigger("blank:contextmenu", {
+    e: new MouseEvent("contextmenu", { cancelable: true, button: 2, clientX: 700, clientY: 500 }),
+  })
+  Array.from(value.container.querySelectorAll<HTMLButtonElement>(".studio-board-context button"))
+    .find((node) => node.querySelector("span")?.textContent === "撤销")!.click()
+  await Bun.sleep(80)
+  expect(value.stored.document.cards[0].position).toEqual({ x: 100, y: 100 })
+  expect(oldNode.isConnected).toBe(false)
+  expect(oldEdge.isConnected).toBe(false)
+  expect(value.container.querySelectorAll(".x6-node")).toHaveLength(2)
+  expect(value.container.querySelectorAll(".x6-port")).toHaveLength(4)
+  expect(value.container.querySelectorAll(".x6-edge")).toHaveLength(1)
+})
+
 test("NC-002 NC-004 empty canvas has no nodes and blank drafts cannot send", async () => {
   using value = await canvasReview({ fresh: true, document: emptyBoard() })
   expect(value.container.textContent).toContain("双击画布开启创作")

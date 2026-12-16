@@ -2013,30 +2013,42 @@
 .studio-board-selection-tools {
   display: flex;
   align-items: center;
-  padding: 4px;
-  gap: 2px;
+  justify-content: center;
+  padding: 8px;
+  gap: 8px;
+  outline: 1px solid #f3f3f3;
+  outline-offset: -1px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
   z-index: 6;
   transform: translateX(-50%);
   white-space: nowrap;
 }
-.studio-board-selection-tools button {
+.studio-board-selection-tools > button {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 4px;
   border: 0;
   border-radius: 8px;
-  padding: 5px 9px;
+  padding: 4px;
+  color: #191919;
+  font-family: "HarmonyOS Sans SC", "PingFang SC", sans-serif;
   font-size: 12px;
-  line-height: 17px;
+  font-weight: 400;
+  line-height: 20px;
   background: none;
+}
+.studio-board-selection-tools > button > img {
+  display: block;
+  flex: none;
+  width: 20px;
+  height: 20px;
 }
 .studio-board-selection-tools > span {
   flex: none;
   width: 1px;
-  height: 18px;
-  margin: 4px 2px;
-  background: #e3e6ec;
+  height: 14px;
+  background: #dfdfdf;
 }
 .studio-board-group-name {
   position: absolute;
@@ -2294,9 +2306,6 @@
 @media (max-width: 900px) {
   .studio-board-help {
     display: none;
-  }
-  .studio-board-selection-tools button {
-    padding: 5px;
   }
 }
 
