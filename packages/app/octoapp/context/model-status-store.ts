@@ -18,6 +18,9 @@ export interface ModelStatusValue {
   retryAfter?: number
   source: string
   healthConfidence?: "high" | "medium" | "low"
+  /** Local speed inference; only ever turns a healthy model yellow. */
+  speed?: "unknown" | "normal" | "slow"
+  speedDetail?: string
   sequence: number
 }
 

@@ -158,6 +158,57 @@ describe("ModelStatus manager", () => {
     })
   })
 
+  test("sustained slow responses turn a healthy model yellow and recover", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({
+        speed: {
+          min_samples: 3,
+          consecutive_slow: 2,
+          slow_share: 0.6,
+          recover_consecutive: 2,
+          slow_ratio: 1.6,
+          absolute_floor_ms: 100,
+          absolute_ttft_ms: 1_000,
+        },
+      })
+      const run = (requestID: string, ttftMs: number) => {
+        begin(requestID)
+        ModelStatus.track.firstToken(requestID, ttftMs)
+        ModelStatus.track.end(requestID, "success")
+      }
+      for (const id of ["f1", "f2", "f3"]) run(id, 100)
+      expect(ModelStatus.get(KEY)?.availability).toBe("available")
+
+      run("s1", 5_000)
+      run("s2", 5_100)
+      expect(ModelStatus.get(KEY)?.availability).toBe("busy")
+      expect(ModelStatus.get(KEY)?.reasonCode).toBe("HIGH_LATENCY")
+      expect(ModelStatus.get(KEY)?.speed).toBe("slow")
+
+      run("r1", 110)
+      run("r2", 120)
+      expect(ModelStatus.get(KEY)?.availability).toBe("available")
+      expect(ModelStatus.get(KEY)?.speed).toBe("normal")
+    })
+  })
+
+  test("failed and auxiliary requests never contribute speed samples", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({ speed: { min_samples: 2, consecutive_slow: 2, slow_share: 0.6, absolute_ttft_ms: 1_000 } })
+      for (const id of ["aux_1", "aux_2"]) {
+        begin(id, { kind: "auxiliary" })
+        ModelStatus.track.firstToken(id, 9_000)
+        ModelStatus.track.end(id, "success")
+      }
+      begin("fail_1")
+      ModelStatus.track.firstToken("fail_1", 9_000)
+      ModelStatus.track.end("fail_1", "failed")
+      expect(ModelStatus.get(KEY)?.speed).toBe("unknown")
+    })
+  })
+
   test("an unclassified error never escalates the provider", async () => {
     await withInstance(() => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])

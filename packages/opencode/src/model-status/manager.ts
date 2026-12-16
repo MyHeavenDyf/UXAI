@@ -4,7 +4,8 @@ import { registerDisposer } from "@/effect/instance-registry"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import * as Log from "@opencode-ai/core/util/log"
 import { ModelKey } from "./key"
-import { RequestTracker } from "./tracker"
+import { RequestTracker, type TrackedRequest } from "./tracker"
+import { SpeedTracker, detail as speedDetail, type SpeedEvaluation } from "./speed"
 import { compute, signature, type ComputedStatus, type DefinitiveFlag, type HealthState } from "./engine"
 import { ModelStatusConfig, type Config, type Overrides } from "./config"
 import { Event, type ModelStatus } from "./schema"
@@ -30,6 +31,10 @@ export interface State {
   statuses: Map<string, ModelStatus>
   config: Config
   checking: Set<string>
+  /** Runtime latency samples per model (real calls). */
+  speed: Map<string, SpeedTracker>
+  /** Probe latency samples per model; only consulted when probeFallback is on. */
+  probeSpeed: Map<string, SpeedTracker>
 }
 
 const states = new Map<string, State>()
@@ -80,7 +85,21 @@ export function metrics(): Record<string, unknown> {
     publishLatencyP95Ms: p95,
     trackedRequests: clientTracker.size(),
     counterAnomalies: counters.counterAnomalies,
+    speed: speedMetrics(),
   }
+}
+
+function speedMetrics(): Record<string, unknown> {
+  const now = Date.now()
+  let slow = 0
+  let tracked = 0
+  for (const state of states.values()) {
+    for (const tracker of state.speed.values()) {
+      tracked += 1
+      if (tracker.evaluate(state.config.speed, now).state === "slow") slow += 1
+    }
+  }
+  return { modelsWithSamples: tracked, slowModels: slow }
 }
 
 /** Probe bookkeeping for `metrics()`; called by the health checker. */
@@ -160,6 +179,8 @@ function create(ctx: InstanceContext): State {
     statuses: new Map(),
     config: ModelStatusConfig.resolve(overridesFor(ctx.directory)),
     checking: new Set(),
+    speed: new Map(),
+    probeSpeed: new Map(),
   }
 }
 
@@ -171,6 +192,8 @@ function dispose(directory: string): void {
     state.models.clear()
     state.statuses.clear()
     state.checking.clear()
+    state.speed.clear()
+    state.probeSpeed.clear()
     states.delete(directory)
     if (states.size === 0 && sweepTimer) {
       clearInterval(sweepTimer)
@@ -287,6 +310,7 @@ function recompute(state: State, keys?: Iterable<string>, options?: { publish?: 
       health: state.health.get(modelKey),
       definitive: state.definitive.get(modelKey),
       checking: state.checking.has(modelKey),
+      speed: speedInput(state, modelKey, now),
       now,
       nowMono,
       ttlMs: state.config.ttlMs,
@@ -323,6 +347,65 @@ function recompute(state: State, keys?: Iterable<string>, options?: { publish?: 
     // 注册/批量重算时只发一次快照,避免逐模型事件泛滥
     if (publishEvents) publish(state, Event.Updated, { modelKey, status: published, sequence: sequenceCounter })
   }
+}
+
+/** Runtime samples win; probe latency is only a fallback when explicitly enabled. */
+function speedInput(state: State, modelKey: string, now: number): { state: SpeedEvaluation["state"]; detail?: string } | undefined {
+  if (!state.config.speed.enabled) return undefined
+  const runtime = state.speed.get(modelKey)?.evaluate(state.config.speed, now)
+  if (runtime && runtime.state !== "unknown") return { state: runtime.state, detail: speedDetail(runtime) }
+  if (!state.config.speed.probeFallback) return runtime ? { state: runtime.state, detail: speedDetail(runtime) } : undefined
+  const probe = state.probeSpeed.get(modelKey)?.evaluate(state.config.speed, now)
+  const chosen = probe ?? runtime
+  return chosen ? { state: chosen.state, detail: speedDetail(chosen) } : undefined
+}
+
+function recordSpeedSample(
+  state: State,
+  entry: TrackedRequest,
+  metrics?: { durationMs?: number; outputTokens?: number },
+): void {
+  // 只统计用户可感知的请求；失败 / 取消 / 无首 token 的请求不产生样本。
+  if (!state.config.speed.enabled || !entry.counted || entry.firstTokenMs === undefined) return
+  const tokensPerSec =
+    metrics?.outputTokens !== undefined && metrics.durationMs !== undefined && metrics.durationMs > 0
+      ? metrics.outputTokens / (metrics.durationMs / 1000)
+      : undefined
+  const now = Date.now()
+  let tracker = state.speed.get(entry.modelKey)
+  if (!tracker) {
+    tracker = new SpeedTracker("runtime")
+    state.speed.set(entry.modelKey, tracker)
+  }
+  const before = tracker.evaluate(state.config.speed, now).state
+  tracker.add({ ttftMs: entry.firstTokenMs, tokensPerSec, at: now }, state.config.speed)
+  const after = tracker.evaluate(state.config.speed, now)
+  if (before !== after.state && after.state !== "unknown") {
+    log.info(after.state === "slow" ? "model-status-speed:degraded" : "model-status-speed:recovered", {
+      modelKey: entry.modelKey,
+      providerId: entry.providerID,
+      modelId: entry.modelID,
+      samples: after.samples,
+      p90Ms: after.p90Ms,
+      baselineMs: after.baselineMs,
+      slowShare: after.slowShare,
+      source: after.source,
+    })
+  }
+  recompute(state, [entry.modelKey])
+}
+
+/** Probe latency sample (P3 fallback); ignored unless `speed.probe_fallback` is on. */
+export function recordProbeSpeed(modelKey: string, latencyMs: number, ctx?: InstanceContext): void {
+  const current = state(ctx)
+  if (!current || !current.config.speed.enabled || !current.config.speed.probeFallback) return
+  let tracker = current.probeSpeed.get(modelKey)
+  if (!tracker) {
+    tracker = new SpeedTracker("probe")
+    current.probeSpeed.set(modelKey, tracker)
+  }
+  tracker.add({ ttftMs: latencyMs, at: Date.now() }, current.config.speed)
+  recompute(current, [modelKey])
 }
 
 function keysOfProvider(state: State, providerID: string): string[] {
@@ -498,7 +581,12 @@ export const track = {
     recordFailure(current, entry.providerID, entry.modelID, classification, Redact.text(extracted.message) ?? "")
   },
   /** Terminal state for a logical request. Idempotent. */
-  end(requestID: string, outcome?: "success" | "failed" | "cancelled", ctx?: InstanceContext): void {
+  end(
+    requestID: string,
+    outcome?: "success" | "failed" | "cancelled",
+    ctx?: InstanceContext,
+    metrics?: { durationMs?: number; outputTokens?: number },
+  ): void {
     const current = state(ctx)
     failedRequests.delete(requestID)
     if (!current) {
@@ -512,7 +600,9 @@ export const track = {
       providerId: entry?.providerID,
       modelId: entry?.modelID,
     })
-    if (outcome === "success" && entry) recordSuccess(current, entry.providerID, entry.modelID)
+    if (outcome !== "success" || !entry) return
+    recordSuccess(current, entry.providerID, entry.modelID)
+    recordSpeedSample(current, entry, metrics)
   },
 }
 

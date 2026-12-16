@@ -165,6 +165,43 @@ describe("ModelStatusEngine", () => {
     expect(rolled.availability).toBe("unknown")
   })
 
+  test("a slow speed inference turns a healthy idle model yellow", () => {
+    const status = compute({ health: health(), speed: { state: "slow", detail: "P90 6.2s · baseline 2.1s" } })
+    expect(status.availability).toBe("busy")
+    expect(status.reasonCode).toBe("HIGH_LATENCY")
+    expect(status.speed).toBe("slow")
+    expect(status.speedDetail).toContain("P90")
+  })
+
+  test("speed never overrides a degraded or unavailable provider", () => {
+    const degraded = compute({
+      health: health({ status: "degraded", errorCode: "PROVIDER_RATE_LIMITED" }),
+      speed: { state: "slow" },
+    })
+    expect(degraded.reasonCode).toBe("PROVIDER_RATE_LIMITED")
+    const unavailable = compute({
+      health: health({ status: "unavailable", errorCode: "PROVIDER_UNAVAILABLE" }),
+      speed: { state: "slow" },
+    })
+    expect(unavailable.availability).toBe("unavailable")
+  })
+
+  test("an in-use model keeps the local reason and still reports the slowdown", () => {
+    const status = compute({
+      health: health(),
+      local: { active: 1, queued: 0 },
+      speed: { state: "slow", detail: "P90 6.2s" },
+    })
+    expect(status.reasonCode).toBe("LOCAL_REQUEST_ACTIVE")
+    expect(status.speed).toBe("slow")
+  })
+
+  test("signature changes when the speed state changes", () => {
+    const normal = compute({ health: health(), speed: { state: "normal" } })
+    const slow = compute({ health: health(), speed: { state: "slow" } })
+    expect(ModelStatusEngine.signature(normal)).not.toBe(ModelStatusEngine.signature(slow))
+  })
+
   test("reason never echoes the provider error body", () => {
     const status = compute({
       health: health({ status: "degraded", errorCode: "PROVIDER_RATE_LIMITED", errorMessage: "leaked prompt text" }),

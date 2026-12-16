@@ -308,6 +308,7 @@ export const dict = {
   "model.status.reason.providerBusy": "服务商返回繁忙",
   "model.status.reason.rateLimited": "服务商返回临时限流",
   "model.status.reason.highLatency": "服务响应性能下降",
+  "model.status.speed.slow": "响应变慢（本地实测，不代表服务商负载）",
   "model.status.reason.authFailed": "API Key 鉴权失败",
   "model.status.reason.quotaExhausted": "账户额度耗尽",
   "model.status.reason.modelNotFound": "模型不存在",

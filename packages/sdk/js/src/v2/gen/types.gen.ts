@@ -149,6 +149,8 @@ export type ModelStatus = {
   retryAfter?: number
   source: "provider_api" | "runtime" | "inference" | "mixed"
   healthConfidence?: "high" | "medium" | "low"
+  speed?: "unknown" | "normal" | "slow"
+  speedDetail?: string
   sequence: number
 }
 
@@ -1406,6 +1408,24 @@ export type Config = {
     manual_min_interval_ms?: number
     max_request_age_ms?: number
     sweep_ms?: number
+    speed?: {
+      enabled?: boolean
+      min_samples?: number
+      window?: number
+      slow_ratio?: number
+      absolute_floor_ms?: number
+      absolute_ttft_ms?: number
+      /**
+       * Share of slow samples required to degrade, 0-1 (default: 0.6)
+       */
+      slow_share?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      consecutive_slow?: number
+      recover_consecutive?: number
+      stale_ms?: number
+      probe_fallback?: boolean
+      probe_absolute_ms?: number
+      probe_consecutive_slow?: number
+    }
   }
   experimental?: {
     disable_paste_summary?: boolean

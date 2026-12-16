@@ -243,6 +243,8 @@ export function createChecker(options: CheckerOptions): HealthChecker {
         const next = nextHealth(target, outcome, at, taskGeneration)
         if (!next) continue
         ModelStatus.applyProbeResult(target.modelKey, next, ctx, { publish: false })
+        // P3：探测延迟只在显式开启兜底时参与速度判定。
+        if (outcome.kind === "healthy") ModelStatus.recordProbeSpeed(target.modelKey, outcome.latencyMs, ctx)
       }
       const result = outcome.kind === "healthy" ? "success" : "failed"
       completed(result, outcome.kind === "healthy" ? outcome.latencyMs : undefined)

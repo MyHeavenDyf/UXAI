@@ -289,6 +289,7 @@ export const dict = {
   "model.status.reason.providerBusy": "Provider reported it is busy",
   "model.status.reason.rateLimited": "Provider returned a temporary rate limit",
   "model.status.reason.highLatency": "Provider response time is degraded",
+  "model.status.speed.slow": "Slow response (measured locally, not provider load)",
   "model.status.reason.authFailed": "API key authentication failed",
   "model.status.reason.quotaExhausted": "Account quota exhausted",
   "model.status.reason.modelNotFound": "Model does not exist",

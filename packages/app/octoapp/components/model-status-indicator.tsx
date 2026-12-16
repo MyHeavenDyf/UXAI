@@ -57,6 +57,11 @@ export function useModelStatusText() {
         lines.push(language.t("model.status.serviceUnconfirmed"))
       }
     }
+    // 速度推断是本地实测：必须写明来源，不能表述为服务商负载。
+    if (value?.speed === "slow") {
+      const detail = value.speedDetail ? ` · ${value.speedDetail}` : ""
+      lines.push(`${language.t("model.status.speed.slow")}${detail}`)
+    }
     if (status && !status.connected) lines.push(language.t("model.status.reason.networkError"))
     return lines.join(" · ")
   }
