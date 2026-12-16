@@ -172,10 +172,13 @@ submit 控制面判定 + 会话级串行锁、长程任务启动自恢复 + 真�
 - [x] **通过**：`verify-packaged-runtime` —— 随包 Node 24.22.3 + DSH 0.2.2-rc.5，健康检查 OK、无 token 被拒、6 份许可资产齐全。
 - [x] **通过**：Electron 42 打包冒烟 —— control plane 正常、`usesBundledNode=true`、**`childExitsWhenParentCloses=true`**（退出无残留 DSH 子进程）。
 - [x] **通过**：ZIP 产物 `octo-desktop-mac-arm64.zip`（493 MB / 102,345 文件，含随包 runtime 清单）。
-- [ ] **发布前**：DMG 产物 —— 两次尝试均在挂载卷内创建 `/Applications` 符号链接时报
-      `OSError: [Errno 28] No space left on device`（宿主磁盘尚有 1.7 TiB）。`.app` 体积 1.8 GB
-      （DSH 闭包 1.0 GB + Node 116 MB + Electron Frameworks 266 MB），疑与 electron-builder
-      按应用体积估算的卷大小不足有关，需在发布机复核卷尺寸策略。
+- [x] **通过（变通）**：DMG 产物 `octo-desktop-mac-arm64.dmg`（951 MB）—— 由已验证的 `.app`
+      经 `hdiutil create -srcfolder`（含 `/Applications` 符号链接）产出；已挂载验证：应用与
+      随包 `runtime-manifest.json`（DSH 0.2.2-rc.5 / Node 24.22.3）完整。
+- [ ] **发布前**：electron-builder 自带 DMG 步骤仍失败（挂载卷内创建 `/Applications` 符号链接时
+      `OSError: [Errno 28]`，宿主磁盘尚有 1.7 TiB）。`.app` 体积 1.8 GB（DSH 闭包 1.0 GB +
+      Node 116 MB + Electron Frameworks 266 MB），疑与按应用体积估算的卷大小不足有关；
+      发布流水线需改用上述 hdiutil 路径或修复卷尺寸策略。
 - [ ] **发布前**：签名与公证（本轮为 unsigned）。
 
 ### 12.2 质量门禁
