@@ -195,8 +195,9 @@ function knownKeys(state: State): Set<string> {
   return new Set<string>([...state.models.keys(), ...state.statuses.keys()])
 }
 
-function recompute(state: State, keys?: Iterable<string>): void {
+function recompute(state: State, keys?: Iterable<string>, options?: { publish?: boolean }): void {
   const now = Date.now()
+  const publishEvents = options?.publish !== false
   const targets = keys ? new Set(keys) : knownKeys(state)
   for (const modelKey of targets) {
     const ref = refFor(state, modelKey)
@@ -227,7 +228,8 @@ function recompute(state: State, keys?: Iterable<string>): void {
     sequenceCounter += 1
     const published: ModelStatus = { ...computed, sequence: sequenceCounter }
     state.statuses.set(modelKey, published)
-    publish(state, Event.Updated, { modelKey, status: published, sequence: sequenceCounter })
+    // 注册/批量重算时只发一次快照,避免逐模型事件泛滥
+    if (publishEvents) publish(state, Event.Updated, { modelKey, status: published, sequence: sequenceCounter })
   }
 }
 
@@ -409,7 +411,7 @@ export function registerModels(models: { providerID: string; modelID: string }[]
       current.definitive.delete(key)
     }
   }
-  recompute(current)
+  recompute(current, undefined, { publish: false })
   if (changed) publishSnapshot(current, "config-changed")
 }
 
