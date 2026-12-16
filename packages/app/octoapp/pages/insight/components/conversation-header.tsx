@@ -342,18 +342,6 @@ export function ConversationHeader(
             </Show>
           </div>
 
-          <IconButton
-            type="button"
-            icon="ellipsis"
-            variant="ghost"
-            class="size-6 rounded-md shrink-0 cursor-pointer"
-            aria-label="更多操作"
-            onClick={(e) => {
-              setMenuTriggerEl(e.currentTarget as HTMLElement)
-              setMenuPos({ x: e.clientX, y: e.clientY })
-              setTitle("menuOpen", !title.menuOpen)
-            }}
-          />
           <Show when={scheduleTask()}>
             <button
               type="button"
@@ -366,6 +354,18 @@ export function ConversationHeader(
               <IconScheduleAlarm size={16} />
             </button>
           </Show>
+          <IconButton
+            type="button"
+            icon="ellipsis"
+            variant="ghost"
+            class="size-6 rounded-md shrink-0 cursor-pointer"
+            aria-label="更多操作"
+            onClick={(e) => {
+              setMenuTriggerEl(e.currentTarget as HTMLElement)
+              setMenuPos({ x: e.clientX, y: e.clientY })
+              setTitle("menuOpen", !title.menuOpen)
+            }}
+          />
           <SessionContextMenu
             show={title.menuOpen && !!info()}
             x={menuPos().x}

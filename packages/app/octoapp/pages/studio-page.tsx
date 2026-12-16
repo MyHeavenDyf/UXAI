@@ -1,5 +1,4 @@
 import { boardPrompt } from "@opencode-ai/core/studio-board-mention"
-import { studioReferenceNames } from "@opencode-ai/core/studio-mentions"
 import { buildStudioMentionHTML } from "./studio/studio-mentions"
 import { adjustStudioImageForEdit as adjustImageForEdit, prepareStudioUpscaleImage, prepareStudioImageOperation, prepareStudioOutpaintImage, resizeStudioCompositeImage } from "./studio/studio-edit-image"
 import "./studio/studio.css"
@@ -521,12 +520,7 @@ function StudioPageContent() {
   const setIsCustomStore = (v: boolean) => recommendationSettings.set("isCustom", v)
   const maxReferenceImages = () => referenceImageLimit(styleModel())
   const [imageTool, setImageTool] = createSignal<StudioImageTool>("internel")
-  const [assets, writeAssets] = createSignal<StudioAsset[]>([])
-  const setAssets = (value: StudioAsset[] | ((current: StudioAsset[]) => StudioAsset[])) => writeAssets((current) => {
-    const next = typeof value === "function" ? value(current) : value
-    if (next === current) return current
-    return studioReferenceNames(next, current.filter((item) => next.some((asset) => asset.id === item.id && asset.name === item.name)))
-  })
+  const [assets, setAssets] = createSignal<StudioAsset[]>([])
   const [videoFrames, setVideoFrames] = createStore<{ first?: StudioAsset; last?: StudioAsset }>({})
   let reversePromptRunning = false
   let reversePromptController: AbortController | undefined
@@ -4558,10 +4552,8 @@ function StudioPageContent() {
         generateAudio: videoGenerateAudio(),
       })
       await Promise.all(referenceImages.map(async (image, index) => ({
-        id: overrides?.useRestoredInputs ? crypto.randomUUID() : assets()[index]?.id ?? crypto.randomUUID(),
-        name: overrides?.useRestoredInputs
-          ? stringArrayValue(recordValue(overrides.extra, "referenceImageNames"))[index] ?? `reference-${index + 1}.png`
-          : assets()[index]?.name ?? `reference-${index + 1}.png`,
+        id: crypto.randomUUID(),
+        name: assets()[index]?.name ?? `reference-${index + 1}.png`,
         url: await resolveImageUrlDataUrl(image),
         role: nextCapability === "video.generate" && nextVideoInputMode === "first-last-frame"
           ? index === 0 ? "firstFrame" as const : "lastFrame" as const

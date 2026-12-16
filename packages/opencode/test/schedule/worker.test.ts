@@ -3,9 +3,7 @@ import { Effect, Exit, Layer, Scope } from "effect"
 import { eq } from "drizzle-orm"
 import { Bus } from "@/bus"
 import { Schedule } from "@/schedule/schedule"
-import type { Provider } from "@/provider/provider"
 import type { SessionPrompt } from "@/session/prompt"
-import { ProviderID, ModelID } from "@/provider/schema"
 import { ScheduleRunID, type ScheduleID } from "@/schedule/schema"
 import { ScheduleRunTable, ScheduleTaskTable } from "@/schedule/schedule.sql"
 import { tick, reapStale } from "@/schedule/worker"
@@ -33,27 +31,6 @@ const stubPrompts: SessionPrompt.Interface = {
   resolvePromptParts: (template) => Effect.succeed([{ type: "text", text: template }]),
 }
 
-// Stub provider: runTask 建会话前只调 defaultModel(未配置模型任务的兜底解析,
-// 见 worker 内注释),其余方法不在 worker 路径上,stub 为不可达。
-const unreachable = () => Effect.die(new Error("not used by schedule worker"))
-const stubProvider: Provider.Interface = {
-  list: unreachable,
-  getProvider: unreachable,
-  getModel: unreachable,
-  getTitleModel: unreachable,
-  getLanguage: unreachable,
-  closest: unreachable,
-  getSmallModel: unreachable,
-  defaultModel: () => Effect.succeed({ providerID: ProviderID.make("stub"), modelID: ModelID.make("stub-model") }),
-}
-
-// 默认模型解析失败的 stub:模拟打包桌面端(无用户 config / 无 model.json)下
-// defaultModel 抛错的场景。
-const failingProvider: Provider.Interface = {
-  ...stubProvider,
-  defaultModel: () => Effect.die(new Error("no providers found")),
-}
-
 const runs = (taskID: ScheduleID) =>
   Database.use((db) => db.select().from(ScheduleRunTable).where(eq(ScheduleRunTable.task_id, taskID)).all())
 
@@ -68,13 +45,13 @@ const forceDue = (id: ScheduleID) =>
 const dailyTask = (schedule: Schedule.Interface, prompt: string, name?: string) =>
   schedule.create({ name, prompt, schedule_kind: "daily", time: "23:59", source: "user" })
 
-const runTick = (schedule: Schedule.Interface, provider: Provider.Interface = stubProvider) =>
+const runTick = (schedule: Schedule.Interface) =>
   Effect.gen(function* () {
     const sessions = yield* Session.Service
     const bus = yield* Bus.Service
     const directory = yield* InstanceState.directory
     const state = { directory, active: new Set<string>(), workerScope: yield* Scope.make() }
-    yield* tick({ bus, schedule, sessions, prompts: stubPrompts, provider }, state)
+    yield* tick({ bus, schedule, sessions, prompts: stubPrompts }, state)
     yield* Effect.sleep(100)
     yield* Scope.close(state.workerScope, Exit.void)
   })
@@ -155,24 +132,6 @@ describe("schedule.worker", () => {
 
       expect(task(info.id)?.status).toBe("paused")
       expect(runs(info.id)).toHaveLength(0)
-    }),
-  )
-
-  it.instance("fails the run without creating a session when default model resolution fails", () =>
-    Effect.gen(function* () {
-      const schedule = yield* Schedule.Service
-      const info = yield* dailyTask(schedule, "no default model", "blank-repro")
-      forceDue(info.id)
-
-      yield* runTick(schedule, failingProvider)
-
-      const taskRuns = runs(info.id)
-      expect(taskRuns).toHaveLength(1)
-      expect(taskRuns[0]?.status).toBe("error")
-      // 关键回归断言:失败发生在 sessions.create 之前 —— 不再留下"会话已建、
-      // 消息为空"的空白会话(执行历史也不可跳转)
-      expect(taskRuns[0]?.session_id).toBeNull()
-      expect(taskRuns[0]?.error).toContain("no providers found")
     }),
   )
 

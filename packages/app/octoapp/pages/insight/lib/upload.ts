@@ -330,7 +330,11 @@ export function isExtractableDocFile(filename: string): boolean {
 //     执行前按文件名找到本地路径、**按需**上传 S3、把文件名换成精确 URL。模型全程不接触 URL。
 //   格式契约与该插件 parseManifest 同源,改格式需两处同步。
 // 注:图片不进本清单(走 ③ FilePart{url:file://…},由非图片的 isImageFile 过滤天然保证)。
-export { formatUploadsForPrompt } from "@opencode-ai/core/util/file-attachments"
+export function formatUploadsForPrompt(files: Array<{ filename: string; path: string }>): string {
+  if (files.length === 0) return ""
+  const lines = files.map((f) => `- ${f.filename}: ${f.path}`)
+  return `[附件]\n${lines.join("\n")}`
+}
 
 // SPEC-INS-032 §2.3.2 / §2.4:超内联预算时的体量说明,作为**独立 synthetic 块**发送。
 //

@@ -1,7 +1,7 @@
 import { createEffect, onCleanup, onMount } from "solid-js"
 import { createStore } from "solid-js/store"
 import type { BoardMention, BoardReference } from "@opencode-ai/core/studio-board"
-import { boardMentionContent, boardMentionDraft, boardMentionKey, boardReferenceNames } from "@opencode-ai/core/studio-board-mention"
+import { boardMentionContent, boardMentionDraft, boardMentionKey } from "@opencode-ai/core/studio-board-mention"
 import { studioMentionName } from "@opencode-ai/core/studio-mentions"
 import { createStudioMentionEditor, type StudioMentionPreview } from "../studio-mentions"
 import { StudioReferencePreview } from "../studio-composer-parts"
@@ -28,7 +28,7 @@ export function StudioBoardPrompt(props: {
   const references = () => props.references.filter((reference) => reference.role === "reference")
   const item = (reference: BoardReference) => ({
     key: boardMentionKey(reference),
-    name: studioMentionName(boardReferenceNames(props, references()).find((item) => boardMentionKey(item) === boardMentionKey(reference))?.title ?? reference.title),
+    name: studioMentionName(reference.title),
     src: props.mediaURL(reference.image),
   })
   const items = () => [

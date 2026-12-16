@@ -8,62 +8,26 @@ export function studioMentionName(name: string) {
   return name.replace(/\.[^.]+$/, "")
 }
 
-// Preserve unique historical names and repair collisions in historical identity order.
-export function studioReferenceNames<T extends { id: string; name: string }>(
-  items: T[],
-  previous: { id: string; name: string }[] = [],
-) {
-  const existing = new Map(previous.filter((item) => items.some((next) => next.id === item.id)).map((item) => [item.id, item.name]))
-  const reserved = new Set(items.map((item) => studioMentionName(existing.get(item.id) ?? item.name)))
-  const used = new Set(Array.from(existing.values(), studioMentionName))
-  const available = (base: string, index = 1): string =>
-    used.has(`${base}_${index}`) || reserved.has(`${base}_${index}`) ? available(base, index + 1) : `${base}_${index}`
-  // Collect before mutating so every identity sharing a name receives its own alias.
-  const collisions = Array.from(existing).filter(([id, name]) =>
-    Array.from(existing).some(([otherID, otherName]) => otherID !== id && studioMentionName(otherName) === studioMentionName(name)),
-  )
-  collisions.forEach(([id, name]) => {
-    const renamed = available(studioMentionName(name)) + (name.match(/\.[^.]+$/)?.[0] ?? "")
-    existing.set(id, renamed)
-    used.add(studioMentionName(renamed))
-  })
-  return items.map((item) => {
-    const known = existing.get(item.id)
-    if (known) return { ...item, name: known }
-    const base = studioMentionName(item.name)
-    const name = used.has(base) || Array.from(used).some((name) => name.startsWith(`${base}_`) && /^\d+$/.test(name.slice(base.length + 1))) ||
-      items.some((other) => other.id !== item.id && studioMentionName(other.name) === base)
-      ? available(base) + (item.name.match(/\.[^.]+$/)?.[0] ?? "")
-      : item.name
-    used.add(studioMentionName(name))
-    return { ...item, name }
-  })
-}
-
 export function parseStudioMentions(text: string, images: Record<string, string>) {
   const names = Object.keys(images)
     .filter((name) => name && images[name])
     .sort((a, b) => b.length - a.length)
   const result: { text?: string; mention?: string }[] = []
-  const regex = /@/g
+  const regex = /@([^@\u200B]*)\u200B|@/g
   let last = 0
   for (const match of text.matchAll(regex)) {
     if (match.index < last) continue
     const token = text.slice(0, match.index).match(/\S*$/)?.[0] ?? ""
-    const explicit = names.find((name) => text.startsWith(studioMentionText(name), match.index))
-    const unknown = text.slice(match.index).match(/^@([^@\u200B]*)\u200B/)
     const name =
-      explicit !== undefined
-        ? explicit
-        : unknown
-          ? unknown[1]
-          : /[a-z0-9_.%+/-]$/i.test(token) || /:\/\/|^www\./i.test(token)
-            ? undefined
-            : names.find((name) => text.startsWith(name, match.index + 1))
+      match[1] !== undefined
+        ? match[1]
+        : /[a-z0-9_.%+/-]$/i.test(token) || /:\/\/|^www\./i.test(token)
+          ? undefined
+          : names.find((name) => text.startsWith(name, match.index + 1))
     if (name === undefined) continue
     if (match.index > last) result.push({ text: text.slice(last, match.index).replace(/\u200B/g, "") })
     result.push({ mention: name })
-    last = match.index + name.length + 1 + (text[match.index + name.length + 1] === "\u200B" ? 1 : 0)
+    last = match.index + (match[1] !== undefined ? match[0].length : name.length + 1)
   }
   if (last < text.length) result.push({ text: text.slice(last).replace(/\u200B/g, "") })
   return result
@@ -72,8 +36,7 @@ export function parseStudioMentions(text: string, images: Record<string, string>
 export type StudioMentionRange = { key: string; start: number; end: number }
 export function studioMentionImages(prompt: string, items: { name: string; image: string }[]) {
   const images = Object.fromEntries(
-    items.filter((item) => item.name && item.image &&
-      !items.some((other) => other.name === item.name && other.image !== item.image)).map((item) => [item.name, item.image]),
+    items.filter((item) => item.name && item.image).map((item) => [item.name, item.image]),
   )
   const names = new Set(
     parseStudioMentions(prompt, images).flatMap((part) => (part.mention === undefined ? [] : [part.mention])),
@@ -120,7 +83,7 @@ export function resolveStudioMentionContent(
         mention.start < result.end ||
         mention.end <= mention.start ||
         mention.end > content.prompt.length ||
-        !/^@[^\u200B]+\u200B?$/.test(content.prompt.slice(mention.start, mention.end))
+        !/^@[^@\u200B]+\u200B?$/.test(content.prompt.slice(mention.start, mention.end))
       )
         throw new Error("引用标记已失效，请重新选择参考图")
       const before = result.prompt + content.prompt.slice(result.end, mention.start)

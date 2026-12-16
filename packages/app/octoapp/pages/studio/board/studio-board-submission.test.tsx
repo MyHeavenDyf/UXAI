@@ -7,7 +7,6 @@ import { render } from "solid-js/web"
 import { createStore } from "solid-js/store"
 import { BoardDocument, BoardImport, BoardSnapshot, BOARD_CUTOUT_PROMPT, BOARD_UPSCALE_PROMPT, emptyBoard, newBoardCard, type BoardSubmission } from "@opencode-ai/core/studio-board"
 import { STUDIO_STYLE_MODEL_CONFIG, defaultStudioStyleModel } from "@opencode-ai/core/studio/model-availability"
-import { studioReferenceNames } from "@opencode-ai/core/studio-mentions"
 import { styleModelLabel } from "../data"
 import { clearStudioPermissionCache, ensureStudioPermission } from "../studio-permission-store"
 import type { BoardGenerationRequest } from "./studio-board-api"
@@ -45,9 +44,6 @@ const pointPrototype = Object.getPrototypeOf(
 )
 // Happy DOM exposes SVG className as a string; browsers expose SVGAnimatedString.
 const svgClassName = Object.getOwnPropertyDescriptor(SVGElement.prototype, "className")
-// Happy DOM has no hit testing; these canvas tests have no overlays at the drop point.
-const elementsFromPoint = Object.getOwnPropertyDescriptor(document, "elementsFromPoint")
-Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [] })
 Object.defineProperty(SVGElement.prototype, "className", {
   configurable: true,
   get(this: SVGElement) {
@@ -65,8 +61,6 @@ Object.defineProperty(pointPrototype, "matrixTransform", {
   },
 })
 afterAll(() => {
-  if (elementsFromPoint) Object.defineProperty(document, "elementsFromPoint", elementsFromPoint)
-  if (!elementsFromPoint) Reflect.deleteProperty(document, "elementsFromPoint")
   delete pointPrototype.matrixTransform
   if (svgClassName) Object.defineProperty(SVGElement.prototype, "className", svgClassName)
   if (!svgClassName) Reflect.deleteProperty(SVGElement.prototype, "className")
@@ -489,28 +483,6 @@ test.each(["image", "video"] as const)("homepage %s generation imports a draft a
   } finally { value.dispose() }
 })
 
-test("homepage same-name references submit their assigned names and images independently of new IDs", async () => {
-  const card = newBoardCard("homepage-names", "image")
-  const names = studioReferenceNames([{ id: "a", name: "same.png" }, { id: "b", name: "same.png" }])
-  card.draft.prompt = "@same_2\u200B使用@same_1\u200B"
-  card.draft.assets = names.map((item, index) => ({ id: index ? "y" : "z", name: item.name,
-    url: "data:image/png;base64,YWJj", role: "reference" }))
-  const value = await setup({ fresh: true, initialCard: card, uploadResponses: [
-    Promise.resolve(Response.json({ path: "/test/.octo/test-board/uploads/a.png" })),
-    Promise.resolve(Response.json({ path: "/test/.octo/test-board/uploads/b.png" })),
-  ] })
-  try {
-    await Bun.sleep(50)
-    expect(value.requests).toHaveLength(1)
-    expect(value.requests[0].board.snapshot.prompt).toBe(card.draft.prompt)
-    expect(value.requests[0].board.snapshot.references).toMatchObject([
-      { sourceID: "upload:z", title: "same_1.png", image: "/test/.octo/test-board/uploads/a.png" },
-      { sourceID: "upload:y", title: "same_2.png", image: "/test/.octo/test-board/uploads/b.png" },
-    ])
-    expect(value.stored.document.cards[0].draft.mentions?.map((mention) => mention.mediaID)).toEqual(["y", "z"])
-  } finally { value.dispose() }
-})
-
 test("homepage reference upload failure can retry without duplicating the session or generation", async () => {
   const card = newBoardCard("homepage-retry", "image")
   card.draft.prompt = "参考图创作"
@@ -685,15 +657,7 @@ test.each(["image", "video"] as const)("%s card uses real task status without ch
           return state.card
         },
         get results() {
-          return {
-            [state.result.id]: state.result,
-            "status-history": {
-              ...state.result,
-              id: "status-history",
-              status: "succeeded" as const,
-              images: [{ id: "first", kind, url: "https://example.test/first" }],
-            },
-          }
+          return { [state.result.id]: state.result }
         },
         get operation() {
           return state.operation
@@ -787,34 +751,19 @@ test.each(["image", "video"] as const)("%s card uses real task status without ch
     expect(container.querySelector(".studio-board-card-task-reason")?.textContent).toBe("上游受理结果未知，请勿重复提交")
     expect(conversation.querySelector(".studio-result-error")?.textContent?.trim()).toBe("上游受理结果未知，请勿重复提交")
     expect(container.textContent).not.toContain("重新生成")
-    expect(container.querySelector("footer")?.classList.contains("empty")).toBe(true)
-    setState("card", "taskLinks", [{
-      generationID: "status-history", submissionID: "status-history-submission", visible: true,
-      snapshot: { prompt: "历史成功结果", settings: state.card.draft.settings, references: [] },
-    }])
     setState("result", { status: "failed", taskId: "provider-task", error: "供应商返回的实际失败原因" })
     expect(title()).toBe("生成失败")
     expect(container.querySelector(".studio-board-card-task-reason")?.textContent).toBe("供应商返回的实际失败原因")
     expect(conversation.querySelector(".studio-result-error")?.textContent?.trim()).toBe("供应商返回的实际失败原因")
     button(container, "重新生成").click()
     expect(actions).toEqual(["cancel", "refresh", "reboot"])
-    expect(container.querySelector("footer")?.classList.contains("empty")).toBe(false)
-    button(container, "查看结果 1").click()
-    expect(actions).toEqual(["cancel", "refresh", "reboot", "results"])
     setState("result", "rawStatus", "4")
     expect(container.querySelector(".studio-board-card-task-reason")?.textContent).toBe("用户取消生成")
     expect(conversation.querySelector(".studio-result-error")?.textContent?.trim()).toBe("用户取消生成")
-    button(container, "重新生成").click()
-    expect(container.querySelector("footer")?.classList.contains("empty")).toBe(false)
-    button(container, "查看结果 1").click()
-    expect(actions).toEqual(["cancel", "refresh", "reboot", "results", "reboot", "results"])
     setState("result", { status: "create_failed", taskId: undefined })
     expect(container.querySelector(".studio-board-card-task-actions")).toBeNull()
     expect(container.querySelector(".studio-board-card-task-reason")?.textContent).toBe("用户取消生成")
     expect(container.querySelector(".studio-board-card")?.classList.contains("selected")).toBe(false)
-    expect(container.querySelector("footer")?.classList.contains("empty")).toBe(false)
-    setState("result", "status", "succeeded")
-    expect(container.querySelector("footer")?.classList.contains("empty")).toBe(true)
     setState("card", "currentGenerationID", undefined)
     expect(container.querySelector(".studio-board-card-task")).toBeNull()
     expect(container.querySelector(".studio-board-card-placeholder")).not.toBeNull()
@@ -900,7 +849,7 @@ test.each(["image", "video"] as const)(
           return
         }
         button(figure, "选择当前图片").click()
-        expect(value.container.querySelector(".studio-board-results")).toBeNull()
+        button(value.container.querySelector<HTMLElement>(".studio-board-results")!, "关闭历史记录").click()
       }
       cover(1)
       expect(node.querySelector(kind === "image" ? "img" : "video")?.getAttribute("src")).toContain("/tall.")
@@ -922,7 +871,6 @@ test.each(["image", "video"] as const)(
 
 test.each(["image", "video"] as const)("%s history results keep card dimensions in normal and fullscreen layouts", (kind) => {
   const card = newBoardCard("history-size", kind)
-  card.cover = { generationID: "history-size-task", mediaID: "wide" }
   card.taskLinks = [{
     generationID: "history-size-task", submissionID: "history-size-submission", visible: true,
     snapshot: { prompt: "历史尺寸", settings: card.draft.settings, references: [] },
@@ -947,12 +895,10 @@ test.each(["image", "video"] as const)("%s history results keep card dimensions 
   }), container)
   try {
     const figures = container.querySelectorAll<HTMLElement>(".studio-board-history-grid figure")
-    expect(figures[0].querySelector(".studio-board-history-current")?.textContent).toBe(kind === "video" ? "当前视频" : "当前图片")
     const sizes = () => Array.from(figures, (figure) => [figure.style.width, figure.style.height])
     expect(sizes()).toEqual([["450px", "300px"], ["300px", "450px"], ["300px", "300px"]])
     button(container, "全屏查看").click()
     expect(container.querySelector(".studio-board-results.fullscreen")).not.toBeNull()
-    expect(figures[0].querySelector(".studio-board-history-current")?.textContent).toBe(kind === "video" ? "当前视频" : "当前图片")
     expect(sizes()).toEqual([["450px", "300px"], ["300px", "450px"], ["300px", "300px"]])
     const media = figures[2].querySelector(kind === "image" ? "img" : "video")!
     expect(media.getAttribute("src")).toContain("/unknown.")
@@ -961,7 +907,7 @@ test.each(["image", "video"] as const)("%s history results keep card dimensions 
       : { videoWidth: { value: 400 }, videoHeight: { value: 800 } })
     media.dispatchEvent(new Event(kind === "image" ? "load" : "loadedmetadata"))
     expect(sizes()[2]).toEqual(["300px", "600px"])
-    container.querySelector(".studio-board-results")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    button(container, "返回画布").click()
     expect(sizes()).toEqual([["450px", "300px"], ["300px", "450px"], ["300px", "600px"]])
   } finally {
     dispose()
@@ -1091,7 +1037,6 @@ test.each(["image", "video"] as const)(
       button(value.container, "查看生成输入").click()
       expect(value.container.querySelector(".studio-board-results details")?.textContent).toContain("这次生成的输入")
       button(value.container, "全屏查看").click()
-      await Bun.sleep(0)
       const previewButton = figures[1].querySelector<HTMLButtonElement>(".studio-board-history-image")
       if (previewButton) previewButton.click()
       if (!previewButton) {
@@ -1119,7 +1064,6 @@ test.each(["image", "video"] as const)(
           ? value.container.querySelector(".studio-fullscreen-image")!
           : value.container.querySelector(".studio-video-player.fullscreen video")!
       expect(preview.getAttribute("src")).toContain("/original-second.")
-      await Bun.sleep(0)
       expect(cardMedia().getAttribute("src")).toBe(initial)
       preview.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, shiftKey: true, clientX: 30, clientY: 30 }))
       document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 200, clientY: 200 }))
@@ -1140,7 +1084,7 @@ test.each(["image", "video"] as const)(
         draft: card.draft,
       })
 
-      value.container.querySelector(".studio-board-results")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+      button(value.container, "返回画布").click()
       if (kind === "video") {
         figures[1].querySelector(".studio-video-player")!.dispatchEvent(new MouseEvent("mouseleave"))
       }
@@ -1153,7 +1097,8 @@ test.each(["image", "video"] as const)(
       }
       if (kind === "image") {
         button(figures[1], "选择当前图片").click()
-        expect(value.container.querySelector(".studio-board-results")).toBeNull()
+        expect(figures[1].querySelector(".studio-board-history-current")).not.toBeNull()
+        button(value.container, "关闭历史记录").click()
       }
       expect(cardMedia().getAttribute("src")).toContain("/second.")
       await Bun.sleep(550)
@@ -1935,7 +1880,7 @@ test("an unresolved frame edge still disables uploading into the same slot", asy
   }
 })
 
-test("full-screen preview preserves failure until choosing a historical cover restores normal card actions", async () => {
+test("full-screen preview preserves failure state and choosing a historical cover keeps reboot available", async () => {
   const card = newBoardCard("history-card", "image")
   card.currentGenerationID = "old-failed"
   card.cover = { generationID: "source-success", mediaID: "source-image" }
@@ -1948,91 +1893,24 @@ test("full-screen preview preserves failure until choosing a historical cover re
   const value = await setup({ document: { ...emptyBoard(), cards: [card] } })
   try {
     expect(button(value.container, "重新生成").disabled).toBe(false)
-    expect(value.container.querySelector(".studio-board-card footer")?.classList.contains("empty")).toBe(false)
     button(value.container, "查看结果 1").click()
     button(value.container, "全屏查看").click()
     button(value.container, "选择当前图片").click()
     expect(value.container.querySelector(".studio-fullscreen-image")).not.toBeNull()
     expect(value.container.textContent).toContain("原任务失败原因")
     button(value.container, "关闭全屏").click()
-    value.container.querySelector(".studio-board-results")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    button(value.container, "返回画布").click()
     button(value.container, "选择当前图片").click()
-    expect(value.container.querySelector(".studio-board-results")).toBeNull()
+    button(value.container, "关闭历史记录").click()
     expect(value.container.querySelector(".studio-board-card-media img")).not.toBeNull()
     expect(value.container.textContent).not.toContain("原任务失败原因")
-    expect(value.container.querySelector(".studio-board-card-task-actions")).toBeNull()
-    expect(value.container.querySelector(".studio-board-card footer")?.classList.contains("empty")).toBe(true)
-    expect(value.rebootRequests).toHaveLength(0)
+    expect(button(value.container, "重新生成").disabled).toBe(false)
+    button(value.container, "重新生成").click()
+    await Bun.sleep(30)
+    expect(value.rebootRequests).toHaveLength(1)
     expect(value.requests).toHaveLength(0)
     expect(value.stored.document.cards[0].currentGenerationID).toBe("old-failed")
-  } finally {
-    value.dispose()
-  }
-})
-
-test.each((["image", "video"] as const).flatMap((kind) =>
-  [1, 3].flatMap((count) => [false, true].map((cancelled) => [kind, count, cancelled] as const)),
-))("%s history cover selection survives reopening with %s results, cancelled=%s", async (kind, count, cancelled) => {
-  const card = newBoardCard("restore-history", kind)
-  card.draft.prompt = "新的生成输入"
-  card.currentGenerationID = "history-failure"
-  card.cover = { generationID: "history-success", mediaID: "success-0" }
-  card.preview = { ...card.cover }
-  card.taskLinks = ["history-success", "history-failure"].map((generationID) => ({
-    generationID, submissionID: crypto.randomUUID(), visible: true,
-    snapshot: { prompt: card.draft.prompt, settings: card.draft.settings, references: [] },
-  }))
-  const results: Record<string, StudioGenerationResult> = {
-    "history-failure": {
-      id: "history-failure", status: "failed", taskId: "failed-task", provider: "internel", model: "seedream-5-pro",
-      capability: kind === "image" ? "image.generate" : "video.generate", prompt: card.draft.prompt,
-      aspectRatio: "1:1", createdAt: 2, images: [], rawStatus: cancelled ? "4" : undefined, error: "本次失败",
-    },
-    "history-success": {
-      id: "history-success", status: "succeeded", provider: "internel", model: "seedream-5-pro",
-      capability: kind === "image" ? "image.generate" : "video.generate", prompt: "成功任务",
-      aspectRatio: "1:1", createdAt: 1,
-      images: Array.from({ length: count }, (_, index) => ({ id: `success-${index}`, kind, url: `https://example.test/success-${index}` })),
-    },
-  }
-  let value = await setup({ document: { ...emptyBoard(), cards: [card] }, results, accepted: true,
-    acceptedResult: { ...results["history-failure"], id: "accepted-new", rawStatus: undefined, error: "下一次失败" } })
-  try {
-    expect(button(value.container, "重新生成").disabled).toBe(false)
-    expect(value.container.querySelector(".studio-board-card footer.empty")).toBeNull()
-    button(value.container, `查看结果 ${count}`).click()
-    const choice = value.container.querySelectorAll<HTMLElement>(".studio-board-history-grid figure")[count - 1]
-    if (kind === "image") button(choice, "选择当前图片").querySelector("img")!.click()
-    if (kind === "video") choice.querySelector("video")!.click()
-    expect(value.container.querySelector(".studio-board-results")).toBeNull()
-    expect(value.container.querySelector(".studio-board-card-task-actions")).toBeNull()
-    expect(value.container.querySelector(".studio-board-card-task")).toBeNull()
-    expect(value.container.querySelector(".studio-board-card footer")?.classList.contains("empty")).toBe(count === 1)
-    if (count > 1) button(value.container, "保存").click()
-    await Bun.sleep(40)
-    expect(value.stored.document.cards[0].currentGenerationID).toBe("history-failure")
-    expect(value.stored.document.cards[0].cover?.mediaID).toBe(`success-${count - 1}`)
-    const saved = structuredClone(value.stored)
-    const backupValue = localStorage.getItem("studio.board.backup:http://board.test:/test:test-board")!
-    expect(JSON.parse(backupValue).historyCovers[card.id]).toEqual({
-      generationID: "history-failure", cover: { generationID: "history-success", mediaID: `success-${count - 1}` },
-    })
-    value.dispose()
-    value = await setup({ ...saved, results, backupValue, accepted: true,
-      acceptedResult: { ...results["history-failure"], id: "accepted-new", rawStatus: undefined, error: "下一次失败" } })
-    expect(value.container.querySelector(".studio-board-card-task-actions")).toBeNull()
-    expect(value.container.querySelector(".studio-board-card-task")).toBeNull()
-    expect(value.container.querySelector(".studio-board-card-media")?.querySelector(kind === "image" ? "img" : "video")?.getAttribute("src")).toContain(`success-${count - 1}`)
-    const node = value.container.querySelector('[data-cell-id="restore-history"]')!
-    node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
-    node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
-    button(value.container, "发送新任务").click()
-    await Bun.sleep(50)
-    expect(value.requests).toHaveLength(1)
-    expect(value.stored.document.cards[0].currentGenerationID).toBe("accepted-new")
-    expect(value.container.querySelector(".studio-board-card-task-reason")?.textContent).toBe("下一次失败")
-    expect(button(value.container, "重新生成").disabled).toBe(false)
-    expect(value.container.querySelector(".studio-board-card footer.empty")).toBeNull()
+    expect(value.container.textContent).toContain("原任务失败原因")
   } finally {
     value.dispose()
   }
@@ -3914,7 +3792,7 @@ test.each([
       expect(connected.container.classList.contains("studio-board-edge-hover")).toBe(false)
       expect(temporary.attr("line/stroke")).toBe("#2f6bff")
       Reflect.apply(graph.trigger, graph, ["blank:click", {}])
-      expect(temporary.attr("line/stroke")).toBe("#C2C2C2")
+      expect(temporary.attr("line/stroke")).toBe("#7b8190")
       Reflect.apply(graph.trigger, graph, ["edge:mouseenter", { edge: temporary }])
       click()
       expect(graph.getCellById(temporary.id)).toBeNull()
@@ -4980,16 +4858,10 @@ test("history fullscreen traps focus and returns through image preview; adding a
   }})
   try {
     button(value.container,"查看结果 2").click()
-    button(value.container,"历史记录更多操作").click()
     button(value.container,"全屏查看").click()
     await Bun.sleep(0)
     const panel = value.container.querySelector<HTMLElement>(".studio-board-results")!
     expect(panel.getAttribute("aria-modal")).toBe("true")
-    expect(panel.querySelectorAll("header button")).toHaveLength(1)
-    expect(panel.querySelector('button[aria-label="关闭历史记录"]')).not.toBeNull()
-    expect(panel.querySelector('button[aria-label="历史记录更多操作"]')).toBeNull()
-    expect(panel.querySelector(".studio-board-history-actions")).toBeNull()
-    expect(panel.textContent).not.toContain("返回画布")
     const controls = Array.from(panel.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"))
     controls.at(-1)!.focus()
     controls.at(-1)!.dispatchEvent(new KeyboardEvent("keydown",{key:"Tab",bubbles:true,cancelable:true}))
@@ -5160,35 +5032,6 @@ test("NC-017 selected nodes move by the same delta without changing their relati
   expect(value.stored.document.cards.map((card) => card.position)).toEqual([{ x: 123, y: 117 }, { x: 473, y: 417 }])
 })
 
-test.each(["review-a", "review-b"])("connected card %s updates edge highlighting when selected, dragged and deselected", async (id) => {
-  using value = await canvasReview({ document: {
-    ...emptyBoard(),
-    cards: [
-      newBoardCard("review-a", "image", { x: 100, y: 100 }),
-      newBoardCard("review-b", "image", { x: 450, y: 400 }),
-    ],
-    draftEdges: [{ id: "selection-edge", sourceID: "review-a", targetID: "review-b", role: "reference" }],
-  } })
-  const edge = value.graph!.getCellById("selection-edge")!
-  if (!edge.isEdge()) throw new Error("Expected a connected edge")
-  expect(edge.attr<string>("line/stroke")).toBe("#C2C2C2")
-  expect(edge.attr<number>("line/strokeWidth")).toBe(1.5)
-  value.node(id).dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 100, clientY: 100 }))
-  expect(value.container.querySelectorAll(".studio-board-card.selected")).toHaveLength(1)
-  expect(edge.attr<string>("line/stroke")).toBe("#2f6bff")
-  expect(edge.attr<number>("line/strokeWidth")).toBe(1.5)
-  document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 123, clientY: 117 }))
-  expect(edge.attr<number>("line/strokeWidth")).toBe(1.5)
-  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
-  await Bun.sleep(10)
-  expect(edge.attr<string>("line/stroke")).toBe("#2f6bff")
-  expect(edge.attr<number>("line/strokeWidth")).toBe(1.5)
-  Reflect.apply(value.graph!.trigger, value.graph, ["blank:click", { e: new MouseEvent("click", { button: 0 }) }])
-  expect(value.container.querySelectorAll(".studio-board-card.selected")).toHaveLength(0)
-  expect(edge.attr<string>("line/stroke")).toBe("#C2C2C2")
-  expect(edge.attr<number>("line/strokeWidth")).toBe(1.5)
-})
-
 test("NC-020 minimap tracks graph members and closes without navigation", async () => {
   using value = await canvasReview()
   button(value.container, "小地图").click()
@@ -5252,64 +5095,6 @@ test.each(["Delete", "Backspace", " ", "c", "v", "z", "Enter"])("NC-030 text edi
   expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(2)
   expect(value.requests).toHaveLength(0)
   expect(promptText(input)).toBe("输入法测试")
-})
-
-test.each(
-  [100, 450, 800].flatMap((x) => ["output", "reference"].flatMap((port) =>
-    (["image", "video"] as const).map((kind) => ({ x, port, kind })),
-  )),
-)("dragging $port with source x=$x to $kind preserves endpoint direction", async ({ x, port, kind }) => {
-  const source = newBoardCard("direction-source", "image", { x, y: 100 })
-  const target = newBoardCard("direction-target", kind, { x: 450, y: 500 })
-  if (kind === "video") target.draft.settings.videoInputMode = "multi-reference"
-  using value = await canvasReview({ document: { ...emptyBoard(), cards: [source, target] } })
-  const start = port === "output" ? source : target
-  const end = port === "output" ? target : source
-  const point = value.graph!.localToClient(end.position.x + 10, end.position.y + 150)
-  const circle = value.node(start.id).querySelector(`[port="${port}"] circle`)!
-  circle.dispatchEvent(new PointerEvent("pointerdown", {
-    bubbles: true, cancelable: true, button: 0, clientX: 20, clientY: 20,
-  }))
-  document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: point.x, clientY: point.y }))
-  expect(value.node(end.id).classList.contains("studio-board-link-target")).toBe(true)
-  expect(value.node(end.id).querySelector(".studio-board-card-title")?.getAttribute("data-link-hint"))
-    .toBe(port === "output" ? "松开后作为输出" : "松开后作为输入")
-  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, clientX: point.x, clientY: point.y }))
-  const edge = value.graph!.getEdges()[0]
-  expect(edge.getSource()).toMatchObject({ cell: source.id, port: "output" })
-  expect(edge.getTarget()).toMatchObject({ cell: target.id, port: "reference" })
-  await value.save()
-  expect(value.stored.document.draftEdges).toHaveLength(1)
-  expect(value.stored.document.draftEdges[0]).toMatchObject({ sourceID: source.id, targetID: target.id, role: "reference" })
-  const view = value.graph!.findViewByCell(edge)!
-  if (!view.isEdgeView()) throw new Error("Expected a rendered connection")
-  expect(view.sourcePoint.x).toBe(x + 300)
-  expect(view.targetPoint.x).toBe(450)
-})
-
-test.each([false, true])("right-to-left video connection fills the next frame slot (first occupied: %s)", async (occupied) => {
-  const source = newBoardCard("frame-source", "image", { x: 800, y: 100 })
-  const target = newBoardCard("frame-target", "video", { x: 100, y: 500 })
-  target.draft.settings.videoInputMode = "first-last-frame"
-  using value = await canvasReview({ document: {
-    ...emptyBoard(),
-    cards: [source, target, newBoardCard("existing-source", "image", { x: 100, y: 100 })],
-    draftEdges: occupied
-      ? [{ id: "existing-frame", sourceID: "existing-source", targetID: target.id, role: "firstFrame" }]
-      : [],
-  } })
-  const point = value.graph!.localToClient(110, 650)
-  value.node(source.id).querySelector('[port="output"] circle')!.dispatchEvent(new PointerEvent("pointerdown", {
-    bubbles: true, cancelable: true, button: 0, clientX: 20, clientY: 20,
-  }))
-  document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: point.x, clientY: point.y }))
-  expect(value.node(target.id).classList.contains("studio-board-link-target")).toBe(true)
-  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, clientX: point.x, clientY: point.y }))
-  await value.save()
-  expect(value.stored.document.draftEdges).toHaveLength(occupied ? 2 : 1)
-  expect(value.stored.document.draftEdges.at(-1)).toMatchObject({
-    sourceID: source.id, targetID: target.id, role: occupied ? "lastFrame" : "firstFrame",
-  })
 })
 
 test("NC-032 moving an upstream card past its target preserves the rendered edge direction", async () => {
@@ -5593,10 +5378,8 @@ test("NC-043 NC-050 NC-078 choosing current media preserves historical input and
   await value.save()
   button(value.container, "查看结果 4").click()
   const choices = value.container.querySelectorAll<HTMLButtonElement>('[aria-label="选择当前图片"]')
-  choices[2].querySelector("img")!.click()
+  choices[2].click()
   expect(value.container.querySelector<HTMLImageElement>(".studio-board-card-media img")!.src).toContain("history-2.png")
-  expect(value.container.querySelector(".studio-board-results")).toBeNull()
-  button(value.container, "查看结果 4").click()
   expect(value.container.querySelectorAll(".studio-board-history-grid figure.current")).toHaveLength(1)
   button(value.container, "历史记录更多操作").click()
   button(value.container, "查看生成输入").click()
@@ -5873,31 +5656,6 @@ test("legacy material continuation can be restored without auto-generating and u
   await Bun.sleep(80)
   expect(value.stored.document.cards).toHaveLength(1)
   expect(value.stored.document.cards[0].continuation).toEqual(card.continuation)
-})
-
-test("historical duplicate mentions reopen and submit with unique aliases bound to the original images", async () => {
-  const card = newBoardCard("legacy-duplicates", "image")
-  card.draft.prompt = "@same\u200B和@same\u200B"
-  card.draft.assets = ["a", "b"].map((id) => ({ id, name: "same.png", url: `/test/.octo/test-board/uploads/${id}.png`, role: "reference" }))
-  card.draft.mentions = ["b", "a"].map((id, index) => ({ sourceID: `upload:${id}`, generationID: "", mediaID: id,
-    start: index * 7, end: index * 7 + 6 }))
-  const value = await setup({ document: { ...emptyBoard(), cards: [card] } })
-  try {
-    value.container.querySelector(".x6-node")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
-    const input = value.container.querySelector<HTMLElement>(".studio-board-prompt")!
-    expect(Array.from(input.querySelectorAll(".studio-composer-at-chip-name"), (chip) => chip.textContent))
-      .toEqual(["same_1", "same_2"])
-    expect(Array.from(input.querySelectorAll("img"), (image) => image.getAttribute("src")))
-      .toEqual([resolveStudioMediaUrl({ value: card.draft.assets[1].url, sdkUrl: "http://board.test", directory: "/test" }) ?? null,
-        resolveStudioMediaUrl({ value: card.draft.assets[0].url, sdkUrl: "http://board.test", directory: "/test" }) ?? null])
-    button(value.container, "发送新任务").click()
-    await Bun.sleep(80)
-    expect(value.requests).toHaveLength(1)
-    expect(value.requests[0].board.snapshot.prompt).toBe("@same_1\u200B和@same_2\u200B")
-    expect(value.requests[0].board.snapshot.references.map((reference) => [reference.mediaID, reference.title]))
-      .toEqual([["a", "same_2.png"], ["b", "same_1.png"]])
-    expect(value.saves.at(-1)?.document.cards[0].draft.mentions?.map((mention) => mention.mediaID)).toEqual(["b", "a"])
-  } finally { value.dispose() }
 })
 
 test("board rich mentions keep their image identity through deletion and actual submission", async () => {

@@ -21,7 +21,7 @@ import {
   boardReferenceLimit,
 } from "@opencode-ai/core/studio-board"
 import { selectBoardThumbnail } from "@opencode-ai/core/studio-board-thumbnail"
-import { boardPrompt, boardReferenceNames } from "@opencode-ai/core/studio-board-mention"
+import { boardPrompt } from "@opencode-ai/core/studio-board-mention"
 import { sniffAttachmentMime } from "@/util/media"
 import { and, eq, inArray, sql, Database } from "@/storage/db"
 import * as Log from "@opencode-ai/core/util/log"
@@ -637,7 +637,7 @@ export function validateBoardSubmission(sessionID: string, value: unknown) {
   if (error) throw new BoardError(error)
   if (JSON.stringify(card.operation) !== JSON.stringify(input.snapshot.operation))
     throw new BoardError("变清晰参数与提交快照不一致")
-  const sources = boardDraftReferences(board.document, card.id, (source) => {
+  const expected = boardDraftReferences(board.document, card.id, (source) => {
     if (source?.uploadedImage) return source.uploadedImage.url
     const ref = source && boardCardMediaRef(source)
     if (!ref) throw new BoardError("来源封面不存在")
@@ -646,9 +646,7 @@ export function validateBoardSubmission(sessionID: string, value: unknown) {
     if (!url) throw new BoardError("引用媒体不可用，请选择有效结果")
     return url
   })
-  const expected = card.kind === "image" ? boardReferenceNames(card.draft, sources) : sources
-  const submitted = card.kind === "image" ? boardReferenceNames(card.draft, input.snapshot.references) : input.snapshot.references
-  if (JSON.stringify(BoardReference.array().parse(expected)) !== JSON.stringify(submitted))
+  if (JSON.stringify(BoardReference.array().parse(expected)) !== JSON.stringify(input.snapshot.references))
     throw new BoardError("参考图已变化，请重新确认后发送")
   const prompt = (() => {
     try {
@@ -792,13 +790,8 @@ export function importBoardGeneration(
     if (!existing && board.document.cards.length >= BOARD_CARD_LIMIT) throw new BoardError("画布最多支持 500 张卡片")
     if (!existing && board.document.removedCardIDs.includes(input.cardID)) throw new BoardError("置入目标卡片已被删除")
     const card = existing ?? (input.position && newBoardCard(input.cardID, "image", input.position))
-    const defaults = BoardSettings.parse({})
     if (!card || card.kind !== "image" || card.uploadedImage || card.mediaSource || card.initialMedia ||
-      card.operation || card.regeneration || card.taskLinks.length || card.currentGenerationID || card.cover || card.preview ||
-      card.continuation || card.draft.prompt.trim() || card.draft.mentions?.length || card.draft.assets.length ||
-      card.draft.references?.length || board.document.draftEdges.some((edge) => edge.targetID === card.id) ||
-      Object.entries(defaults).some(([key, value]) => card.draft.settings[key as keyof typeof card.draft.settings] !== value) ||
-      Object.keys(card.draft.settings).some((key) => !(key in defaults)))
+      card.operation || card.regeneration || card.taskLinks.length)
       throw new BoardError("置入目标必须是空白的图片草稿卡片")
     const source = importSource(input.generationID, input.mediaID)
     const image = source.image

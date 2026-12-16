@@ -6,7 +6,6 @@ import { createStore } from "solid-js/store"
 import { render } from "solid-js/web"
 import { createRecommendationMode } from "./studio-recommendation-mode"
 import type { StudioAsset, StudioCapability } from "./types"
-import { studioReferenceNames } from "@opencode-ai/core/studio-mentions"
 import type { StudioComposerInputApi, StudioComposerMenu } from "./studio-composer"
 
 const transform = solid({ hot: false }).transform
@@ -83,32 +82,6 @@ function setup(model = "seedream-5-lite") {
     return { container, state, setState, mode, inputApi, dispose: () => { unmount(); container.remove(); telemetry.mockRestore(); dispose() } }
   })
 }
-
-test("the real composer serializes same-name references independently and restores them by image", () => {
-  const value = setup("seedream-5-pro")
-  try {
-    value.setState("enabled", false)
-    value.setState("assets", studioReferenceNames([
-      { id: "a", name: "person@home.png", mime: "image/png", dataUrl: "https://example.test/a.png" },
-      { id: "b", name: "person@home.png", mime: "image/png", dataUrl: "https://example.test/b.png" },
-    ]))
-    value.state.assets.forEach((_, index) => {
-      value.container.querySelector<HTMLButtonElement>(".studio-composer-icon-at")!.click()
-      value.container.querySelectorAll<HTMLElement>(".studio-at-menu-item")[index]
-        .dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
-    })
-    const snapshot = value.inputApi.snapshot()
-    expect(snapshot.prompt).toContain("@person@home_1\u200B")
-    expect(snapshot.prompt).toContain("@person@home_2\u200B")
-    expect(snapshot.mentionImages).toEqual({ "person@home_1": "https://example.test/a.png", "person@home_2": "https://example.test/b.png" })
-    value.setState("assets", (items) => items.toReversed())
-    expect(value.inputApi.snapshot()).toEqual(snapshot)
-    const html = value.inputApi.serialize()
-    value.setState("assets", (items) => items.map((asset) => ({ ...asset, id: `restored-${asset.id}` })))
-    value.inputApi.restore(html)
-    expect(value.inputApi.snapshot()).toEqual(snapshot)
-  } finally { value.dispose() }
-})
 
 function button(container: HTMLElement, label: string) {
   const node = Array.from(container.querySelectorAll("button")).find((node) => node.textContent?.trim() === label)

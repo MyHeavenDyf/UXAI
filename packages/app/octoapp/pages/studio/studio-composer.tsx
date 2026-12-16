@@ -252,7 +252,6 @@ export function StudioComposer(props: {
     enabled: () => activeInputFields().includes(field) && !isEditingCapability(),
     changed: () => syncInputField(field),
     preview: (value) => setRefPreview(value ?? null),
-    unresolved: () => showFloatingNotice("info", "历史引用存在同名或缺失素材，请通过 @ 菜单重新选择参考图"),
   })
   const mentionEditors = {
     prompt: mentionEditor("prompt"),

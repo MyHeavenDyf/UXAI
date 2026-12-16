@@ -177,16 +177,16 @@ export function StudioBoardCardView(props: {
           ×
         </button>
       </header>
-      <div class="studio-board-card-controls">
-        <Show when={props.locked || (showFailure() && (!!props.submissionError || boardRebootable(current())))}>
-          <div class="studio-board-card-task-actions" classList={{ generating: props.locked && !needsRefresh() }}>
+      <div class="studio-board-card-media" classList={{ "has-status": props.locked || showFailure() }}>
+        <Show when={props.canvasCover}>
+          <span class="studio-board-cover-badge">封面</span>
+        </Show>
+        <Show when={props.locked || props.submissionError || (hasFailure() && boardRebootable(current()))}>
+          <div class="studio-board-card-task-actions">
             <Show when={statusLabel()}>
               <span class="studio-board-card-status" role="status">
                 {statusLabel()}
               </span>
-            </Show>
-            <Show when={statusLabel() && cancellable()}>
-              <span class="studio-board-card-task-separator" aria-hidden="true">{" | "}</span>
             </Show>
             <Show when={cancellable() || props.operation === "cancelling"}>
               <button
@@ -212,7 +212,7 @@ export function StudioBoardCardView(props: {
                 刷新状态
               </button>
             </Show>
-            <Show when={showFailure() && boardRebootable(current())}>
+            <Show when={hasFailure() && boardRebootable(current())}>
               <button
                 type="button"
                 disabled={props.rebootBlocked}
@@ -224,7 +224,7 @@ export function StudioBoardCardView(props: {
                 重新生成
               </button>
             </Show>
-            <Show when={showFailure() && props.submissionError && !props.locked}>
+            <Show when={props.submissionError && !props.locked}>
               <button
                 type="button"
                 on:click={(event) => {
@@ -236,28 +236,6 @@ export function StudioBoardCardView(props: {
               </button>
             </Show>
           </div>
-        </Show>
-        <footer
-          classList={{ empty: props.locked || boardMedia(props.card, props.results).length < (showFailure() ? 1 : 2) }}
-        >
-          <span>{props.card.kind === "image" ? "图片卡片" : "视频卡片"}</span>
-          <Show when={!props.card.uploadedImage}>
-            <button
-              type="button"
-              aria-label={`查看结果 ${boardMedia(props.card, props.results).length}`}
-              on:click={(event) => {
-                event.stopPropagation()
-                props.onResults()
-              }}
-            >
-              {boardMedia(props.card, props.results).length}
-            </button>
-          </Show>
-        </footer>
-      </div>
-      <div class="studio-board-card-media" classList={{ "has-status": props.locked || showFailure() }}>
-        <Show when={props.canvasCover}>
-          <span class="studio-board-cover-badge">封面</span>
         </Show>
         <Show
           when={props.outpaint && props.outpaintSource}
@@ -274,13 +252,11 @@ export function StudioBoardCardView(props: {
                     fallback={
                       <>
                         <Show when={!needsRefresh()}>
-                          <video
+                          <img
                             class="studio-board-card-task-video"
-                            src="/studio/studio_board_card_loading.mp4"
-                            autoplay
-                            muted
-                            loop
-                            playsinline
+                            src="/studio/studio_board_card_loading.gif"
+                            alt=""
+                            draggable={false}
                             aria-hidden="true"
                           />
                         </Show>
@@ -306,11 +282,7 @@ export function StudioBoardCardView(props: {
                             />
                           </Show>
                           <span class="studio-board-card-task-title" role="status">
-                            {needsRefresh()
-                              ? "请求结果待核对"
-                              : props.operation
-                                ? `${operationLabel()}…`
-                                : "正在创作中"}
+                            {needsRefresh() ? "请求结果待核对" : props.operation ? `${operationLabel()}…` : "正在创作中"}
                             <Show when={!needsRefresh() && !props.operation}>
                               <span class="studio-board-card-dot" aria-hidden="true" />
                               <span class="studio-board-card-dot" aria-hidden="true" />
@@ -347,9 +319,7 @@ export function StudioBoardCardView(props: {
                 fallback={
                   <div class="studio-board-card-placeholder">
                     <img
-                      src={
-                        props.card.kind === "image" ? "/studio/board-empty-image.svg" : "/studio/board-empty-video.svg"
-                      }
+                      src={props.card.kind === "image" ? "/studio/board-empty-image.svg" : "/studio/board-empty-video.svg"}
                       width={24}
                       height={24}
                       style={{ "flex-shrink": 0 }}
@@ -398,6 +368,21 @@ export function StudioBoardCardView(props: {
         </Show>
         <Show when={props.inpaint}>{(drawing) => <StudioInpaintCanvas drawing={drawing()} />}</Show>
       </div>
+      <footer classList={{ empty: props.locked || boardMedia(props.card, props.results).length < 2 }}>
+        <span>{props.card.kind === "image" ? "图片卡片" : "视频卡片"}</span>
+        <Show when={!props.card.uploadedImage}>
+          <button
+            type="button"
+            aria-label={`查看结果 ${boardMedia(props.card, props.results).length}`}
+            on:click={(event) => {
+              event.stopPropagation()
+              props.onResults()
+            }}
+          >
+            {boardMedia(props.card, props.results).length}
+          </button>
+        </Show>
+      </footer>
     </article>
   )
 }

@@ -14,7 +14,6 @@ import {
 } from "solid-js"
 import { selectBoardThumbnail, type BoardThumbnail } from "@opencode-ai/core/studio-board-thumbnail"
 import { boardPrompt } from "@opencode-ai/core/studio-board-mention"
-import { studioReferenceNames } from "@opencode-ai/core/studio-mentions"
 import { boardEdit, undoBoardEdit, copyBoardCards, type BoardEdit } from "@opencode-ai/core/studio-board-edit"
 import { createStore, reconcile as reconcileStore } from "solid-js/store"
 import { render } from "solid-js/web"
@@ -132,7 +131,7 @@ const edgeStyle = {
   router: { name: "normal" },
   connector: { name: "studio-board-bezier" },
   attrs: {
-    line: { stroke: "#C2C2C2", strokeWidth: 1.5, sourceMarker: null, targetMarker: null },
+    line: { stroke: "#7b8190", strokeWidth: 1.5, sourceMarker: null, targetMarker: null },
     wrap: { strokeWidth: 18 },
   },
 }
@@ -256,7 +255,7 @@ export default function StudioBoard(props: {
     uploadingImages: false,
     submissionErrors: {} as Record<string, string>,
     marquee: undefined as { x: number; y: number; width: number; height: number } | undefined,
-    historyCovers: {} as Record<string, { generationID?: string; cover: NonNullable<BoardCard["cover"]> } | undefined>,
+    historyCoverIDs: [] as string[],
     suppressedFailureIDs: [] as string[],
     guides: {} as { x?: number; y?: number },
     draggingCard: false,
@@ -337,17 +336,6 @@ export default function StudioBoard(props: {
       : resolveStudioMediaUrl({ value, sdkUrl: scope.http.url, directory: scope.directory })
   const backupKey = (id = state.sessionID) => `studio.board.backup:${scope.http.url}:${scope.directory}:${id ?? "new"}`
   const current = (card: BoardCard) => state.results[card.currentGenerationID ?? ""]
-  const historyCover = (card: BoardCard) => {
-    const chosen = state.historyCovers[card.id]
-    const shown = card.preview ?? card.cover
-    return (
-      !!chosen &&
-      chosen.generationID === card.currentGenerationID &&
-      chosen.cover.generationID === shown?.generationID &&
-      chosen.cover.mediaID === shown?.mediaID &&
-      !!boardDisplayedMedia(card, state.results)
-    )
-  }
   const locked = (card: BoardCard) => !!operations.state[card.id] || boardBusy(current(card))
   const editingBlocked = (card: BoardCard) =>
     state.exiting ||
@@ -1896,13 +1884,16 @@ export default function StudioBoard(props: {
     })
   }
   function linkDirection(target: BoardCard) {
-    const sourceID = linking!.side === "right" ? linking!.id : target.id
-    const targetID = linking!.side === "right" ? target.id : linking!.id
+    const source = state.document.cards.find((card) => card.id === linking!.id)!
+    const center = (card: BoardCard) => card.position.x + (cardSizes.get(card.id)?.width ?? WIDTH) / 2
+    const forward = center(source) === center(target) ? linking!.side === "right" : center(source) < center(target)
+    const input = forward ? source.id : target.id
+    const output = forward ? target.id : source.id
     const role =
-      targetID === linking!.id && ["firstFrame", "lastFrame"].includes(linking!.port)
+      output === linking!.id && ["firstFrame", "lastFrame"].includes(linking!.port)
         ? (linking!.port as "firstFrame" | "lastFrame")
-        : boardConnectionRole(state.document, targetID)
-    return { sourceID, targetID, role }
+        : boardConnectionRole(state.document, output)
+    return { input, output, role }
   }
   function openMenu(
     x: number,
@@ -2101,8 +2092,6 @@ export default function StudioBoard(props: {
     closeMenu()
   }
   function updatePorts(ids?: string[]) {
-    // Track selection even before X6 cells exist during board initialization.
-    const selection = new Set(state.selectedIDs)
     state.document.cards
       .filter((card) => !ids || ids.includes(card.id))
       .forEach((card) => {
@@ -2163,10 +2152,11 @@ export default function StudioBoard(props: {
       if (cell.getTargetPortId() !== role) cell.setTarget(cardTerminal(card.id, role))
       const active = boardReferenceActive(card.kind, card.draft.settings, role)
       if (cell.isVisible() !== active) cell.setVisible(active)
-      const highlighted = selection.has(edge.sourceID) || selection.has(edge.targetID)
-      if (cell.attr("line/stroke") !== (highlighted ? "#2f6bff" : "#C2C2C2"))
-        cell.attr("line/stroke", highlighted ? "#2f6bff" : "#C2C2C2")
-      if (cell.attr("line/strokeWidth") !== 1.5) cell.attr("line/strokeWidth", 1.5)
+      const highlighted = state.selectedIDs.includes(edge.sourceID) || state.selectedIDs.includes(edge.targetID)
+      if (cell.attr("line/stroke") !== (highlighted ? "#2f6bff" : "#7b8190"))
+        cell.attr("line/stroke", highlighted ? "#2f6bff" : "#7b8190")
+      if (cell.attr("line/strokeWidth") !== (highlighted ? 2.5 : 1.5))
+        cell.attr("line/strokeWidth", highlighted ? 2.5 : 1.5)
     })
   }
   function mountCard(card: BoardCard) {
@@ -2189,7 +2179,7 @@ export default function StudioBoard(props: {
                   selected={state.selectedIDs.includes(id)}
                   locked={locked(value())}
                   editingBlocked={editingBlocked(value())}
-                  historyCover={historyCover(value())}
+                  historyCover={state.historyCoverIDs.includes(id)}
                   failureSuppressed={state.suppressedFailureIDs.includes(value().currentGenerationID ?? "")}
                   rebootBlocked={busy() || awaitingRecovery()}
                   mediaURL={mediaURL}
@@ -2349,10 +2339,7 @@ export default function StudioBoard(props: {
         reconcileStore(Object.fromEntries(Object.entries(state.results).filter(([id]) => generations.has(id)))),
       )
       setState("suppressedFailureIDs", (ids) => ids.filter((id) => generations.has(id)))
-      setState(
-        "historyCovers",
-        reconcileStore(Object.fromEntries(Object.entries(state.historyCovers).filter(([id]) => cards.has(id)))),
-      )
+      setState("historyCoverIDs", (ids) => ids.filter((id) => cards.has(id)))
       setState("savedDocumentJSON", boardDocumentJSON(response.document))
       setState("revision", response.revision)
       setState("document", normalizeBoardDraft(response.document))
@@ -2462,7 +2449,6 @@ export default function StudioBoard(props: {
       pendingImport: state.pendingImport,
       reboots: [...reboots].map(([cardID, operationID]) => ({ cardID, operationID })),
       suppressed: state.suppressedFailureIDs,
-      historyCovers: state.historyCovers,
     }
     return Promise.resolve()
       .then(() => {
@@ -2575,7 +2561,6 @@ export default function StudioBoard(props: {
     initialBackup = undefined
     setState("creationID", backup.creationID)
     setState("suppressedFailureIDs", backup.suppressed)
-    setState("historyCovers", reconcileStore(backup.historyCovers))
     const imported = backup.pendingImport
     if (imported) {
       const accepted = state.document.cards.some((card) =>
@@ -2923,10 +2908,10 @@ export default function StudioBoard(props: {
               (item) => item.id === card.id,
               "draft",
               "assets",
-              (items) => {
-                const next = [...items.filter((item) => role === "reference" || !assets.length || item.role !== role), ...assets]
-                return card.kind === "image" ? studioReferenceNames(next, items) : next
-              },
+              (items) => [
+                ...items.filter((item) => role === "reference" || !assets.length || item.role !== role),
+                ...assets,
+              ],
             )
             if (role !== "reference" && assets.length) {
               setState(
@@ -3020,7 +3005,7 @@ export default function StudioBoard(props: {
     await sendGeneration(card, snapshot, retry)
   }
   async function sendGeneration(card: BoardCard, snapshot: BoardSnapshot, retry = false) {
-    setState("historyCovers", card.id, undefined)
+    setState("historyCoverIDs", (ids) => ids.filter((id) => id !== card.id))
     if (props.demo) {
       simulate(card.id, snapshot)
       return
@@ -3125,7 +3110,7 @@ export default function StudioBoard(props: {
       (action === "reboot" && !previousOperationID && (!boardRebootable(result) || busy()))
     )
       return
-    setState("historyCovers", cardID, undefined)
+    setState("historyCoverIDs", (ids) => ids.filter((id) => id !== cardID))
     if (props.demo) {
       tokens.set(result.id, (tokens.get(result.id) ?? 0) + 1)
       clearTimeout(timers.get(result.id))
@@ -3178,7 +3163,7 @@ export default function StudioBoard(props: {
       view.container.classList.remove("studio-board-edge-hover")
       const highlighted =
         state.selectedIDs.includes(edge.getSourceCellId()) || state.selectedIDs.includes(edge.getTargetCellId())
-      edge.attr("line/stroke", highlighted ? "#2f6bff" : "#C2C2C2")
+      edge.attr("line/stroke", highlighted ? "#2f6bff" : "#7b8190")
     }
     stopFlow = reset
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return
@@ -3611,7 +3596,7 @@ export default function StudioBoard(props: {
             attrs: {
               line: {
                 stroke: "#2f6bff",
-                strokeWidth: 1.5,
+                strokeWidth: 2,
                 strokeDasharray: "6 4",
                 sourceMarker: null,
                 targetMarker: { name: "circle", r: 5, fill: "white" },
@@ -3625,12 +3610,12 @@ export default function StudioBoard(props: {
         const target = linkTarget(event.clientX, event.clientY)
         if (target) {
           const direction = linkDirection(target)
-          if (!boardConnectionError(state.document, state.results, direction.sourceID, direction.targetID, direction.role)) {
+          if (!boardConnectionError(state.document, state.results, direction.input, direction.output, direction.role)) {
             const element = graph.findViewByCell(target.id)?.container
             element?.classList.add("studio-board-link-target")
             element
               ?.querySelector(".studio-board-card-title")
-              ?.setAttribute("data-link-hint", direction.sourceID === target.id ? "松开后作为输入" : "松开后作为输出")
+              ?.setAttribute("data-link-hint", direction.input === target.id ? "松开后作为输入" : "松开后作为输出")
           }
         }
         return
@@ -3671,7 +3656,7 @@ export default function StudioBoard(props: {
         }, 0)
         if (direction) {
           if (link.edge) graph.removeCell(link.edge)
-          connect(direction.sourceID, direction.targetID, direction.role)
+          connect(direction.input, direction.output, direction.role)
           return
         }
         const bounds = board.getBoundingClientRect()
@@ -3702,7 +3687,7 @@ export default function StudioBoard(props: {
             attrs: {
               line: {
                 stroke: "#2f6bff",
-                strokeWidth: 1.5,
+                strokeWidth: 2,
                 strokeDasharray: "6 4",
                 sourceMarker: null,
                 targetMarker: { name: "circle", r: 5, fill: "white" },
@@ -3894,15 +3879,7 @@ export default function StudioBoard(props: {
         boardReferencesPending(state.document, card, state.results)
       )
         return
-      const value = (() => {
-        try {
-          return boardPrompt(card.draft, refs)
-        } catch {
-          // Keep invalid historical input available for correction and submission feedback.
-          return
-        }
-      })()
-      if (!value) return
+      const value = boardPrompt(card.draft, refs)
       if (value.prompt === card.draft.prompt && JSON.stringify(value.mentions) === JSON.stringify(card.draft.mentions))
         return
       setState("document", "cards", (item) => item.id === card.id, "draft", value)
@@ -4433,7 +4410,7 @@ export default function StudioBoard(props: {
             when={
               !locked(card()) &&
               (!boardFailed(current(card())) ||
-                historyCover(card()) ||
+                state.historyCoverIDs.includes(card().id) ||
                 state.suppressedFailureIDs.includes(card().currentGenerationID ?? "")) &&
               boardMedia(card(), state.results).length > 0
             }
@@ -4695,15 +4672,8 @@ export default function StudioBoard(props: {
                   }}
                   onCover={(cover) => {
                     if (awaitingRecovery()) return
-                    setState(
-                      "historyCovers",
-                      item().id,
-                      !locked(item()) && (boardFailed(current(item())) || state.submissionErrors[item().id])
-                        ? { generationID: item().currentGenerationID, cover }
-                        : undefined,
-                    )
+                    setState("historyCoverIDs", (ids) => [...ids.filter((id) => id !== item().id), item().id])
                     change(() => editCard(item().id, { cover, preview: cover }))
-                    void writeBackup()
                   }}
                 />
               )}

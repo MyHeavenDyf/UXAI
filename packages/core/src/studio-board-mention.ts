@@ -3,27 +3,12 @@ import {
   bindStudioMentionContent,
   resolveStudioMentionContent,
   studioMentionName,
-  studioReferenceNames,
   studioMentionImages,
   type StudioMentionRange,
 } from "./studio-mentions"
 
 export function boardMentionKey(reference: Pick<BoardReference, "sourceID" | "generationID" | "mediaID">) {
   return JSON.stringify([reference.sourceID, reference.generationID, reference.mediaID])
-}
-
-export function boardReferenceNames(draft: Pick<BoardDraft, "prompt" | "mentions">, references: BoardReference[]) {
-  const items = references.filter((reference) => reference.role === "reference")
-  const names = studioReferenceNames(items.map((reference) => ({ id: boardMentionKey(reference), name: reference.title })),
-    (draft.mentions ?? []).flatMap((mention) => {
-      const reference = items.find((reference) => boardMentionKey(reference) === boardMentionKey(mention))
-      const text = draft.prompt.slice(mention.start, mention.end)
-      return reference && /^@[^\u200B]+\u200B?$/.test(text)
-        ? [{ id: boardMentionKey(mention), name: text.slice(1).replace(/\u200B$/, "") + (reference.title.match(/\.[^.]+$/)?.[0] ?? "") }]
-        : []
-    }))
-  return references.map((reference) => ({ ...reference,
-    title: names.find((item) => item.id === boardMentionKey(reference))?.name ?? reference.title }))
 }
 
 export function boardMentionContent(draft: Pick<BoardDraft, "prompt" | "mentions">) {
@@ -65,7 +50,7 @@ export function boardPrompt(
   references: BoardReference[],
   strict = false,
 ) {
-  const refs = boardReferenceNames(draft, references).filter((reference) => reference.role === "reference")
+  const refs = references.filter((reference) => reference.role === "reference")
   const items = refs.map((reference, index) => ({
     key: boardMentionKey(reference),
     name: studioMentionName(reference.title),
@@ -80,7 +65,7 @@ export function boardPrompt(
     Array.from(value.prompt.matchAll(/@[^@\u200B]*\u200B|@参考图\d+/g)).some(
       (match) =>
         !value.mentions.some(
-          (mention) => mention.start <= match.index && mention.end >= match.index + match[0].length,
+          (mention) => mention.start === match.index && mention.end === match.index + match[0].length,
         ),
     )
   )

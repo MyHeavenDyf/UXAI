@@ -88,15 +88,6 @@ describe("ConfigMarkdown: normal template", () => {
     const emailMatches = ConfigMarkdown.files(emailTest)
     expect(emailMatches.length).toBe(0)
   })
-
-  test("captures a quoted attachment path including spaces and escaped characters", () => {
-    const file = 'C:\\Research Files\\报告 2025.pdf'
-    const reference = JSON.stringify(file)
-    expect(ConfigMarkdown.files(`读取附件\n@${reference}\n@next.md`).map((match) => match[1])).toEqual([
-      reference,
-      "next.md",
-    ])
-  })
 })
 
 describe("ConfigMarkdown: frontmatter parsing", async () => {
