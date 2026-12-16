@@ -82,6 +82,13 @@ export function CorsMiddleware(opts?: CorsOptions): MiddlewareHandler {
     origin(input) {
       if (isAllowedCorsOrigin(input, opts)) return input
     },
+    // Keep this list identical to the other two stacks
+    // (`routes/instance/index.ts` and `routes/instance/httpapi/server.ts`) so
+    // every backend exposes the same response headers: without it a
+    // cross-origin browser client cannot read the session list's pagination
+    // cursor (`X-Next-Cursor` / `Link`) or the invalid-row report, and paging
+    // silently stops after the first page.
+    exposeHeaders: ["Content-Length", "X-Request-Id", "Link", "X-Next-Cursor", "X-Opencode-Invalid-Messages"],
   })
 }
 
