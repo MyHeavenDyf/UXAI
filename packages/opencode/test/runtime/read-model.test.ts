@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { buildMessageViews, projectEvents, readTokenUsage } from "../../src/runtime/read-model"
+import {
+  buildMessageViews,
+  getProjection,
+  projectEvents,
+  readTokenUsage,
+  refreshSessionProjection,
+  setProjectionTitle,
+} from "../../src/runtime/read-model"
 import { resetDatabase } from "../fixture/db"
 
 const events = [
@@ -12,6 +19,63 @@ const events = [
   { type: "session/title", seq: 6, time: 70, data: { title: "会话标题" } },
   { type: "turn/end", seq: 7, time: 80, data: { turn: 1, reason: { kind: "completed" } } },
 ]
+
+describe("runtime read model title lock", () => {
+  beforeEach(async () => {
+    await resetDatabase()
+  })
+
+  afterEach(async () => {
+    await resetDatabase()
+  })
+
+  const identity = { octoSessionID: "ses_octo", directory: "/tmp/lock", migrated: false }
+
+  test("a rename that lands while a refresh is reading the log wins", async () => {
+    // The refresh reads its base first, then awaits the event log; a rename in
+    // that window used to be overwritten (and the lock cleared) by the write.
+    const gate = Promise.withResolvers<void>()
+    const control = {
+      events: async () => {
+        await gate.promise
+        return { events: [{ type: "session/title", seq: 1, time: 10, data: { title: "dsh auto title" } }] }
+      },
+      state: async () => ({ running: false }),
+    }
+
+    const refreshing = refreshSessionProjection(control as never, {
+      dshSessionID: "ses_lock",
+      octoSessionID: identity.octoSessionID,
+      directory: identity.directory,
+      migrated: false,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    // The user renames while the refresh is in flight.
+    setProjectionTitle("ses_lock", "explicit title", identity)
+    gate.resolve()
+
+    const projection = await refreshing
+    expect(projection.title).toBe("explicit title")
+    expect(projection.titleLocked).toBe(true)
+    expect(getProjection("ses_lock")?.title).toBe("explicit title")
+  })
+
+  test("an unlocked projection still follows DSH's own title", async () => {
+    const control = {
+      events: async () => ({ events: [{ type: "session/title", seq: 1, time: 10, data: { title: "dsh auto title" } }] }),
+      state: async () => ({ running: false }),
+    }
+    const projection = await refreshSessionProjection(control as never, {
+      dshSessionID: "ses_free",
+      octoSessionID: identity.octoSessionID,
+      directory: identity.directory,
+      migrated: false,
+    })
+    expect(projection.title).toBe("dsh auto title")
+    expect(projection.titleLocked).toBeUndefined()
+  })
+})
 
 describe("runtime read model", () => {
   beforeEach(async () => {
