@@ -1624,6 +1624,21 @@
 
 ---
 
+### D-115 第十一轮 M6：与 origin/dev 的三方集成（本地集成分支）
+
+- 背景：`exp/harness-base-switch` 与 `origin/dev`（`e0b2600b4`）分叉 132 个提交；试合并 23 个冲突文件 / 57 个冲突块（`TRIAL_MERGE_CONFLICTS.md`）。
+- 结论：在**本地集成分支 `exp/harness-integration`** 上完成合并（提交 `e1b9dbfeb`，双父：`442c8650c` + `e0b2600b4`）。未推送、未合入 dev；`exp/harness-base-switch` 本身未被改动。
+- 五个取舍点的裁决：
+  - **A 定时任务模型必选**：采用 dev（无模型拦截 + 预填最近可见模型）；DSH runtime 路径仍可在模型缺省时运行。
+  - **B perf 遥测**：保持 HEAD 的生产默认关闭（`perf-log.ts` / `long-task.ts` 取 HEAD）；dev 的 `@/util/perf` 随 traceId 前导干净合入并被使用（原先担心它不存在，实际已随合并进入）。
+  - **C 递归文件索引上限**：采用 dev 的可配置 `artifact.recursive_limit`（默认 5000），保留 HEAD 的 `truncated` 与竞态修复，两个后端同源。
+  - **D schedule 历史常驻拉取**：采用 dev（`runningTaskIds` 置灰「立即运行」依赖它）。
+  - **E fork title**：DSH fork 成功后用 `renameRuntimeSession` 补标题（Hono 与 Effect 两侧一致）。
+- 关键能力合并：`httpapi/handlers/session.ts`（dev traceId + HEAD runtime 投影与非法行隔离，三个出口都过 `inspectMessages`）；CORS 两文件取并集且一致（已核实 middleware 覆盖 handler 自设的 expose 头）；`schedule/worker.ts`（保留 DSH runtime 主路径，legacy 路径建会话前解析默认模型）；`instance/schedule.ts` 保留 `model: null` 清除语义并同步 SDK 类型。
+- 附带修复：dev 的 model-status 采集点在 in-tree `session/llm.ts`，DSH 流量会静默漏采 → 在 `runtime/model-bridge.ts` 补齐 begin/sent/firstToken/end/attemptFailed 生命周期，并按 DSH 会话父链区分 primary/subagent。
+- 验证：`packages/opencode` 与 `packages/app` 的 `bun typecheck` 通过；`test/runtime`（真实 DSH + tool-bridge/model-matrix opt-in）**300 pass / 0 fail**（51 文件）；SDK 用 `./packages/sdk/js/script/build.ts` 重新生成。
+- 残余：跨域分页头的浏览器可读性未做真机验证；DSH fork 的 title 走「fork 后 rename」，未做运行时验证；全量套件回归与桌面打包、真实模型矩阵、性能包线仍属 M6 未完成项。
+
 ## 待决策
 
 | 编号 | 决策 | 依赖 | 期限 |
