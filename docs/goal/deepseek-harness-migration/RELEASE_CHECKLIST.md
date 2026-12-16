@@ -170,6 +170,9 @@ submit 控制面判定 + 会话级串行锁、长程任务启动自恢复 + 真�
 - [x] **通过**：`packages/opencode` 与 `packages/app` 的 `bun typecheck` 均通过（集成树）。
 - [x] **通过**：macOS arm64 打包成功（修复 `afterPack` 用数字枚举与字符串比较导致 100% 失败的缺陷）。
 - [x] **通过**：`verify-packaged-runtime` —— 随包 Node 24.22.3 + DSH 0.2.2-rc.5，健康检查 OK、无 token 被拒、6 份许可资产齐全。
+- [x] **通过（2026-12-17 07:17 重打包）**：本轮改动全部完成后**重新构建并打包**，产物与当前代码一致；
+      `verify-packaged-runtime` 与 Electron 42 打包冒烟再次通过（`usesBundledNode=true`、
+      `childExitsWhenParentCloses=true`）；zip（493 MB）与 DMG（944 MB，hdiutil）已按新 `.app` 重新产出并验证内容。
 - [x] **通过**：Electron 42 打包冒烟 —— control plane 正常、`usesBundledNode=true`、**`childExitsWhenParentCloses=true`**（退出无残留 DSH 子进程）。
 - [x] **通过**：ZIP 产物 `octo-desktop-mac-arm64.zip`（493 MB / 102,345 文件，含随包 runtime 清单）。
 - [x] **通过（变通）**：DMG 产物 `octo-desktop-mac-arm64.dmg`（951 MB）—— 由已验证的 `.app`
