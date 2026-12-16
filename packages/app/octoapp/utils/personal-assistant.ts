@@ -29,7 +29,7 @@ import { tracker } from "./tracker"
 // ── 协议纯函数（供单测） ─────────────────────────────────────────────────────
 
 /** 内网固定部署地址（需求方确认硬编码） */
-export const ASSISTANT_WS_BASE = "ws://7.192.169.46:3211"
+export const ASSISTANT_WS_BASE = "ws://7.185.127.103:3211"
 
 export function assistantWsUrl(account: string): string {
   return `${ASSISTANT_WS_BASE}/ws?account=${encodeURIComponent(account)}`
