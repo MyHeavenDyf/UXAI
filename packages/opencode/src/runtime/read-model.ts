@@ -271,7 +271,9 @@ async function runRefresh(
   // A rename that landed while this refresh was reading the log must win: the
   // refresh started from a snapshot without the lock and would otherwise write
   // the DSH title back and clear the lock (lost update).
-  const locked = Database.use((db) => {
+  // Read-modify-write in one immediate transaction: a second process sharing
+  // this SQLite file could otherwise rename between the select and the upsert.
+  const locked = Database.transaction((db) => {
     const current = db
       .select()
       .from(RuntimeSessionProjectionTable)
@@ -289,7 +291,7 @@ async function runRefresh(
       })
       .run()
     return final
-  })
+  }, { behavior: "immediate" })
 
   return toProjection({
     ...locked,

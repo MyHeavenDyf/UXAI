@@ -68,6 +68,18 @@ function listWarnOnce(message: string) {
   console.warn(`[runtime] session list skipped the DSH runtime: ${message}`)
 }
 
+/**
+ * Warn once per key: a background projection refresh failing is a different
+ * signal from "the runtime did not start", and it must not be swallowed by an
+ * earlier runtime-start warning.
+ */
+const refreshWarned = new Set<string>()
+function refreshWarnOnce(key: string, message: string) {
+  if (refreshWarned.has(key)) return
+  refreshWarned.add(key)
+  console.warn(`[runtime] background session projection refresh failed (${key}): ${message}`)
+}
+
 /** Resolve the OctoAgent project id for one directory, falling back to the global project. */
 async function resolveProjectID(directory: string) {
   try {
@@ -328,10 +340,9 @@ export async function listRuntimeSessionInfos(
       await pooled(now, 4, refresh)
       for (const entry of later) {
         void refresh(entry).catch((error: unknown) => {
-          listWarnOnce(
-            `a background projection refresh failed for ${entry.mapping.octoSessionID}: ${String(
-              (error as { message?: string } | undefined)?.message ?? error,
-            )}`,
+          refreshWarnOnce(
+            entry.mapping.octoSessionID,
+            String((error as { message?: string } | undefined)?.message ?? error),
           )
         })
       }
