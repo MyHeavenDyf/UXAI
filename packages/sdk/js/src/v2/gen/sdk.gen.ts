@@ -119,9 +119,13 @@ import type {
   McpRemoteConfig,
   McpStatusResponses,
   MemoryClearResponses,
+  MemoryCreateErrors,
+  MemoryCreateResponses,
   MemoryListResponses,
   MemoryRemoveErrors,
   MemoryRemoveResponses,
+  MemoryUpdateErrors,
+  MemoryUpdateResponses,
   ModelStatusGetErrors,
   ModelStatusGetResponses,
   ModelStatusListResponses,
@@ -2808,7 +2812,7 @@ export class Memory extends HeyApiClient {
   /**
    * Clear memories
    *
-   * Delete all memory topics of the current project scope (default) or the personal cross-project scope (scope=personal). Returns true on success; returns false (HTTP 200) when clearing failed, e.g. on storage IO errors — data may remain. Callers must treat false as failure.
+   * Delete all memory topics of the current project scope (default) or the personal cross-project scope (scope=personal). Returns true on success; returns false (HTTP 200) when clearing failed, e.g. on storage IO errors or when another process held the storage lock until the timeout — data may remain. Callers must treat false as failure.
    */
   public clear<ThrowOnError extends boolean = false>(
     parameters?: {
@@ -2840,13 +2844,13 @@ export class Memory extends HeyApiClient {
   /**
    * List memories
    *
-   * List all auto-extracted memories for the current project scope (default) or the personal cross-project scope (scope=personal), sorted by update time. Secrets are redacted.
+   * List memories sorted by update time: the current project scope (default), the personal cross-project scope (scope=personal), or both merged (scope=all). Secrets are redacted.
    */
   public list<ThrowOnError extends boolean = false>(
     parameters?: {
       directory?: string
       workspace?: string
-      scope?: "project" | "personal"
+      scope?: "project" | "personal" | "all"
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -2866,6 +2870,53 @@ export class Memory extends HeyApiClient {
       url: "/memory",
       ...options,
       ...params,
+    })
+  }
+
+  /**
+   * Create a memory
+   *
+   * Create a memory manually (origin=user, protected from later automatic updates and deletion). scope selects the target scope: the current project (default) or the personal cross-project scope.
+   */
+  public create<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      title?: string
+      content?: string
+      type?: string
+      source?: string
+      session_id?: string
+      scope?: "project" | "personal"
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "title" },
+            { in: "body", key: "content" },
+            { in: "body", key: "type" },
+            { in: "body", key: "source" },
+            { in: "body", key: "session_id" },
+            { in: "body", key: "scope" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<MemoryCreateResponses, MemoryCreateErrors, ThrowOnError>({
+      url: "/memory",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
     })
   }
 
@@ -2900,6 +2951,65 @@ export class Memory extends HeyApiClient {
       url: "/memory/topic/{topic}",
       ...options,
       ...params,
+    })
+  }
+
+  /**
+   * Update a memory
+   *
+   * Update the title, content, type, source or linked session of a memory in the given scope (default: current project). The saved memory becomes user-protected. A different body scope moves the memory to that scope.
+   */
+  public update<ThrowOnError extends boolean = false>(
+    parameters: {
+      topic: string
+      directory?: string
+      workspace?: string
+      query_scope?: "project" | "personal"
+      title?: string
+      content?: string
+      type?: string
+      source?: string
+      session_id?: string
+      body_scope?: "project" | "personal"
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "topic" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            {
+              in: "query",
+              key: "query_scope",
+              map: "scope",
+            },
+            { in: "body", key: "title" },
+            { in: "body", key: "content" },
+            { in: "body", key: "type" },
+            { in: "body", key: "source" },
+            { in: "body", key: "session_id" },
+            {
+              in: "body",
+              key: "body_scope",
+              map: "scope",
+            },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).patch<MemoryUpdateResponses, MemoryUpdateErrors, ThrowOnError>({
+      url: "/memory/topic/{topic}",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
     })
   }
 }

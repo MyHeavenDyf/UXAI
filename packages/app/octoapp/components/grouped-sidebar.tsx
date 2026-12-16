@@ -189,6 +189,9 @@ export function GroupedSidebar(props: GroupedSidebarProps) {
     <>
     <AgentSidebar
       {...props}
+      // Insight / Design / Pattern 的侧栏都经此渲染:这些页面需要记忆入口(调用方显式传 false 可关闭)。
+      // Studio 画布直接使用 AgentSidebar,不经过这里,保持默认不显示
+      showMemoryEntry={props.showMemoryEntry !== false}
       directory={resolvedDir()}
       activeSessionId={activeSessionId}
       onSessionClick={() => setSelectedGroupId(null)}

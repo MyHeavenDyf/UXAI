@@ -73,6 +73,7 @@ export function createStudioMentionEditor(
     enabled: () => boolean
     changed: () => void
     preview: (value: StudioMentionPreview | undefined) => void
+    unresolved?: () => void
   },
 ) {
   let saved: Range | undefined
@@ -231,16 +232,27 @@ export function createStudioMentionEditor(
     element()
       ?.querySelectorAll<HTMLElement>(".studio-composer-at-chip")
       .forEach((chip) => {
-        const key = restored ? undefined : chip.dataset.mentionId
-        const item = key
-          ? items.find((item) => item.key === key)
-          : items.find((item) => item.name === chip.dataset.mention)
+        const key = chip.dataset.mentionId
+        const matches = items.filter((item) => item.name === chip.dataset.mention)
+        const images = items.filter((item) => item.src && item.src === chip.querySelector("img")?.getAttribute("src"))
+        const item = items.find((item) => item.key === key) ??
+          (!key || restored ? (images.length === 1 ? images[0] : matches.length === 1 ? matches[0] : undefined) : undefined)
         if (item) {
+          delete chip.dataset.mentionUnresolved
           if (chip.dataset.mention !== item.name) changed = true
           hydrate(chip, item)
           return
         }
-        if (restored) delete chip.dataset.mentionId
+        if ((restored && (images.length > 1 || matches.length > 1)) || (!pending && chip.dataset.mentionUnresolved)) {
+          options.unresolved?.()
+          chip.replaceWith(document.createTextNode(studioMentionText(chip.dataset.mention ?? "")))
+          changed = true
+          return
+        }
+        if (restored) {
+          delete chip.dataset.mentionId
+          chip.dataset.mentionUnresolved = "true"
+        }
         if (pending) return
         const tail = chip.nextSibling
         if (tail?.nodeType === Node.TEXT_NODE && tail.textContent?.startsWith("\u200B"))
