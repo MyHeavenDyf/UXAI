@@ -141,6 +141,7 @@ import { getDesktopApi, type AssetsConfig } from "./lib/electron-api"
 import { extractSubtypeFromFilename } from "./utils/subtype-extractor"
 import { type VersionEntry } from "./utils/history-store"
 import { createHistoryController, removePersistedCurrentBySession } from "./subtype-handlers/history-controller"
+import branchIcon from "./icons/branch.svg"
 import { getPageArtifactZip, hasPageArtifactZip, isPageArtifactZipPending, triggerPageArtifactZip } from "./subtype-handlers/page"
 import {
   getSessionContextMetrics,
@@ -831,6 +832,19 @@ const sessionMessagesLoaded = createMemo(() => {
     setAttachments([])
     setDeltaLog([])
     closePrototypePanels()
+  }, { defer: true }))
+
+  // 「添加至新会话区」:文件管理(仅会话视图可见)把文件带去新建对话界面挂附件。
+  // 时序关键:上面 effect 在 params.id 变化时清空 attachments,所以必须先导航后添加——
+  // 暂存文件,导航落地后由本 effect 补挂。本 effect 声明在清空 effect 之后,
+  // Solid 按创建顺序执行,同一批次内先清空、再补上,不会被清掉。
+  let pendingNewSessionFile: ArtifactFile | undefined
+  createEffect(on(() => params.id, (id) => {
+    const file = pendingNewSessionFile
+    if (!id && file) {
+      pendingNewSessionFile = undefined
+      void addArtifactToSession(file)
+    }
   }, { defer: true }))
 
   createEffect(on(() => params.id, (id) => {
@@ -2561,6 +2575,79 @@ const sessionMessagesLoaded = createMemo(() => {
     proseMirrorRef1?.clear?.()
     proseMirrorRef2?.clear?.()
     setPrompt("")
+  }
+
+  // 在新对话中继续(fork 分支):以该回复所属 turn 为分支点,服务端复制「会话树」到新会话并跳转。
+  // 截止线 = 合并时间线(主+子会话按时间排序)中该轮之后的下一条可见 user 消息 id(排他,
+  // 服务端同一根线切主会话与全部子会话);最后一轮不传 → 全量复制。
+  const [branchPending, setBranchPending] = createSignal(false)
+  async function handleBranchToMessage(msg: Message) {
+    const sid = params.id
+    if (!sid || effectiveBusy() || branchPending()) return
+    setBranchPending(true)
+    try {
+      const list = userMessages()
+      const idx = list.findIndex((m) => m.id === msg.id)
+      const cutoff = idx >= 0 ? list[idx + 1]?.id : undefined
+      const result = await sdk.client.session.fork({
+        sessionID: sid,
+        messageID: cutoff,
+        title: `分支·${sessionDisplayTitle(sid)}`,
+        directory: sdk.directory,
+      })
+      if (!result.data) {
+        showOctoToast({ title: "创建分支失败", description: "请稍后重试", variant: "error" })
+        return
+      }
+      tracker.interaction({ module: "design", name: "branch-message" })
+      navigate(`/make/${result.data.id}`)
+    } catch (err) {
+      showOctoToast({ title: "创建分支失败", description: sessionErrorMessage(err, "请稍后重试"), variant: "error" })
+    } finally {
+      setBranchPending(false)
+    }
+  }
+
+  /** 「接续自」分割线定位:fork 复制的消息保留原始创建时间(必然早于分支会话创建时间),
+   *  分支里新发的消息晚于它 —— 以此算出 fork 内容的末尾 turn 下标,分割线钉在该处。 */
+  const forkedFromMarker = createMemo(() => {
+    const sid = params.id
+    if (!sid) return undefined
+    const current = sync.session.get(sid)
+    if (!current?.forkedFrom) return undefined
+    const sessionCreated = current.time?.created ?? 0
+    let count = 0
+    for (const m of userMessages()) {
+      if ((m.time?.created ?? 0) < sessionCreated) count++
+      else break
+    }
+    if (count === 0) return undefined
+    return { afterIndex: count - 1, from: current.forkedFrom, source: sync.session.get(current.forkedFrom) }
+  })
+
+  /** 「接续自」分割线:fork 历史的底部(复制内容与新对话之间),水平居中,点击标题跳回来源会话 */
+  const ForkedFromMarker = () => {
+    const marker = forkedFromMarker()
+    if (!marker) return null
+    return (
+      <div class="flex items-center justify-center" style={{ margin: "26px 0" }}>
+        <img src={branchIcon} width={16} height={16} alt="" />
+        <span style={{ "font-size": "14px", "line-height": "22px", color: "rgba(0,0,0,0.6)", margin: "0 6px" }}>接续自</span>
+        <Show
+          when={marker.source}
+          fallback={<span style={{ "font-size": "14px", "line-height": "22px", color: "rgba(0,0,0,0.6)" }}>已删除的对话</span>}
+        >
+          <button
+            type="button"
+            class="cursor-pointer"
+            style={{ background: "transparent", border: "none", padding: "0", "font-size": "14px", "line-height": "22px", color: "rgba(10,89,247,1)" }}
+            onClick={() => navigate(`/make/${marker.from}`)}
+          >
+            {marker.source!.title}
+          </button>
+        </Show>
+      </div>
+    )
   }
 
   const focusMode = layout.focusMode.get
@@ -5321,6 +5408,19 @@ const sessionMessagesLoaded = createMemo(() => {
     showOctoToast({ title: "已添加附件", description: file.name })
   }
 
+  /** 「添加至新会话区」:把文件管理中的文件作为附件带去新建对话界面。
+   *  文件管理仅在会话视图可见,正常路径是暂存文件并 navigate("/make"),
+   *  params.id 变化后由其上方的暂存 effect 在清空附件后补挂(见 823 行注释);
+   *  已在新建对话界面(防御分支)则等同「添加至会话区」直接添加。 */
+  function addArtifactToNewSession(file: ArtifactFile) {
+    if (!hasSessionView()) {
+      void addArtifactToSession(file)
+      return
+    }
+    pendingNewSessionFile = file
+    navigate("/make")
+  }
+
   /** 超限产物图压缩前的读字节成 File:优先桌面 readFileBuffer IPC,无 IPC/读失败降级 HTTP artifact/content(base64)。 */
   async function readArtifactImageFile(file: { name: string; path: string; mime?: string }): Promise<File | null> {
     const mime = file.mime || imageMimeFor(file.name)
@@ -7145,6 +7245,7 @@ onPreview={(url) => {
                         onOpenLocalFile={handleOpenLocalFile}
                         onOpenAttachment={handleOpenAttachment}
                         projectDir={projectDir()}
+                        onBranchMessage={() => handleBranchToMessage(userMessages()[0])}
                         onContinue={handleContinue}
                         onChildSession={ensureChildSession}
                         deltaLog={deltaLog()}
@@ -7172,26 +7273,31 @@ onPreview={(url) => {
                         onGtsLinkArtifact={handleGtsLinkArtifact}
                         onPageLinkArtifact={handlePageLinkArtifact}
                       />
+                      <Show when={forkedFromMarker()?.afterIndex === 0}>
+                        <ForkedFromMarker />
+                      </Show>
                     </Show>
                     <For each={userMessages().slice(1)}>
-                      {(msg) => {
+                      {(msg, i) => {
                         const messageSessionID = msg.sessionID || params.id!
                         return (
-                          <InsightTurn
-                            sessionID={messageSessionID}
-                            messageID={msg.id}
-                            status={sync.data.session_status[messageSessionID] ?? sessionStatus()}
-                            active={sessionActive(sync.data.session_status[messageSessionID])}
-                            mainSessionID={params.id}
-                            childSessionIDs={[...childSessionIDs()]}
-                            hideUserBubble={isHiddenTaskPromptMessage(msg, params.id)}
-                            elapsedText={elapsedText()}
-                            blockTime={blockTime()}
-                            onAbort={halt}
-                            onOpenResult={handleConversationCardOpen}
-                            onOpenLocalFile={handleOpenLocalFile}
-                            onOpenAttachment={handleOpenAttachment}
-                            projectDir={projectDir()}
+                          <>
+                            <InsightTurn
+                              sessionID={messageSessionID}
+                              messageID={msg.id}
+                              status={sync.data.session_status[messageSessionID] ?? sessionStatus()}
+                              active={sessionActive(sync.data.session_status[messageSessionID])}
+                              mainSessionID={params.id}
+                              childSessionIDs={[...childSessionIDs()]}
+                              hideUserBubble={isHiddenTaskPromptMessage(msg, params.id)}
+                              elapsedText={elapsedText()}
+                              blockTime={blockTime()}
+                              onAbort={halt}
+                              onOpenResult={handleConversationCardOpen}
+                              onOpenLocalFile={handleOpenLocalFile}
+                              onOpenAttachment={handleOpenAttachment}
+                              projectDir={projectDir()}
+                              onBranchMessage={() => handleBranchToMessage(msg)}
                             onContinue={handleContinue}
                             onChildSession={ensureChildSession}
                             deltaLog={deltaLog()}
@@ -7219,6 +7325,10 @@ onPreview={(url) => {
                             onGtsLinkArtifact={handleGtsLinkArtifact}
                             onPageLinkArtifact={handlePageLinkArtifact}
                           />
+                          <Show when={forkedFromMarker()?.afterIndex === i() + 1}>
+                            <ForkedFromMarker />
+                          </Show>
+                          </>
                         )
                       }}
                     </For>
@@ -7598,6 +7708,7 @@ onPreview={(url) => {
                 fileDropDivider={showDivider() ? fileDropDivider() : undefined}
                 onViewModeChange={setResultViewMode}
                 onAddArtifactToSession={addArtifactToSession}
+                onAddArtifactToNewSession={addArtifactToNewSession}
                 onRemoveAttachmentsByPath={removeAttachmentsByPath}
                 onRenameTabByPath={tabStore.renameTabByPath}
                 onRenameAttachmentPath={renameAttachmentPath}

@@ -38,6 +38,9 @@ import type { ActionBarButton, SubtypeHandlerContext, ButtonPosition } from "../
 import { usePixsoTransport, type UploadZipOptions, type PixsoAction } from "@/utils/useZipTransport"
 import type { VersionEntry } from "../../utils/history-store"
 import { HistoryPanel } from "./history-panel"
+import { DialogShareArtifact } from "./dialog-share-artifact"
+import shareSvg from "../../icons/share.svg"
+import { buildShareZip, uploadShareZip, buildShareLink, shareFileName, acquirePageArtifactZip } from "../../utils/share-utils"
 import { useSDK } from "@/context/sdk"
 import { useSync } from "@/context/sync"
 import { useLocal } from "@/context/local"
@@ -868,6 +871,36 @@ export function ActionBar(props: {
 
   const currentMode = () => props.mode ?? "preview"
   const currentViewport = () => props.viewport ?? "desktop"
+
+  // ── 分享 ────────────────────────────
+  const shareLoggedIn = () => !!localStorage.getItem("uiplusToken")
+  const showShare = () => !!props.tab.filePath
+  const [shareOpen, setShareOpen] = createSignal(false)
+  const [shareAnchor, setShareAnchor] = createSignal<{ top: number; bottom: number; left: number; right: number } | null>(null)
+  let shareBtnRef: HTMLButtonElement | undefined
+  const shareName = () => shareFileName({ type: props.tab.type, filePath: props.tab.filePath, content: props.tab.content }, props.tab.title)
+
+  const handleShareToggle = () => {
+    if (!shareLoggedIn()) return
+    const opening = !shareOpen()
+    if (opening && shareBtnRef) {
+      const r = shareBtnRef.getBoundingClientRect()
+      setShareAnchor({ top: r.top, bottom: r.bottom, left: r.left, right: r.right })
+      tracker.interaction({ module: "design", name: "share-artifact", extend: JSON.stringify({ type: props.tab.type }) })
+    }
+    setShareOpen(opening)
+  }
+
+  const createShareLink = async () => {
+    const zip = props.tab.subtype === "page"
+      ? await acquirePageArtifactZip(props.tab.filePath, props.sdkDirectory ?? "", props.sessionId ?? params.id)
+      : await buildShareZip(
+          { type: props.tab.type, filePath: props.tab.filePath, content: props.tab.content },
+          props.observedResourceUrls?.() ?? [],
+        )
+    const { uniqueId } = await uploadShareZip(zip, shareName())
+    return buildShareLink(uniqueId, shareName())
+  }
   
   // 获取自定义按钮配置
   const handler = getSubtypeHandler(props.tab.subtype)
@@ -1184,6 +1217,21 @@ export function ActionBar(props: {
               </button>
             </Tooltip>
           )}
+          {showShare() && (
+            <Tooltip placement="top" value="分享">
+              <button
+                ref={shareBtnRef}
+                type="button"
+                class="octo-action-btn"
+                classList={{ "octo-viewport-btn-active": shareOpen(), "octo-action-btn-disabled": !shareLoggedIn() || !!props.disabled }}
+                disabled={!shareLoggedIn() || !!props.disabled}
+                onClick={handleShareToggle}
+              >
+                <img src={shareSvg} width="14" height="14" alt="" style={{ "flex-shrink": "0" }} />
+                <span>分享</span>
+              </button>
+            </Tooltip>
+          )}
           {showArchive() && props.onArchiveToggle && (
             <Tooltip placement="top" value="归档">
               <button
@@ -1264,6 +1312,15 @@ export function ActionBar(props: {
         onSwitch={props.onHistorySwitch!}
         onClose={() => setHistoryOpen(false)}
         ignoreRef={() => historyBtnRef}
+      />
+    </Show>
+    <Show when={shareOpen() && shareAnchor()}>
+      <DialogShareArtifact
+        anchorRect={shareAnchor()!}
+        onClose={() => setShareOpen(false)}
+        fileName={shareName()}
+        createLink={createShareLink}
+        ignoreRef={() => shareBtnRef}
       />
     </Show>
     </>
