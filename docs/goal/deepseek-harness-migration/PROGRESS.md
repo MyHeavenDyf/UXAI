@@ -266,6 +266,24 @@
 4. 人工签收的 approver 由宿主本机操作者身份生成，客户端字段被忽略。
 5. 工作区外**不存在**的路径，`extract_document` 现在会先请求 `external_directory` 授权（之前直接回「未找到文件」）。
 
+### M2 多 Agent 实际执行与 Evidence 闭环（进行中）
+
+| # | 步骤 | 缺陷 | 状态 | 证据 |
+|---|---|---|---|---|
+| M2-1 | 工具事件保留 turn/step（归一化层不再丢弃关联键） | B05 | **已完成** | `src/runtime/events.ts` |
+| M2-2 | 证据在 **tool call 开始时**绑定 attempt；调用缓存按 session 分区；映射晚到时按调用开始时间补绑 | B05 | **已完成** | `repro-evidence` B05 三例翻转通过 |
+| M2-3 | claim 绑定 worker session / turn / step，并在属主与执行会话两侧登记；新增 `claimsForSession` | B05 | **已完成** | `src/runtime/task-plan.ts` |
+| M2-4 | checkpoint 强制 fence；interrupt/resume/cancel 只清理本 plan 的 claim | B09 | **已完成** | `repro-recovery` B09 三例翻转通过 |
+| M2-5 | 不合成 exitCode：只有真实退出码才是 command 证据；模型侧 manual/external 判定被拒 | M2 | **已完成** | 新增「M2 exit codes are never synthesized」两例 |
+| M2-6 | 子会话按需补齐产品映射（tool bridge 首次调用时从 DSH 注册表解析，含父链） | M2 | **已完成** | `src/runtime/session-resolve.ts` + `service.ts` 注入 |
+| M2-7 | 真实 DSH 双子代理并行委派验收测试 | M2 验收 | **进行中** | 子代理编写 `test/runtime/m2-delegation.integration.test.ts` |
+
+**M2 已落地行为**
+
+- 证据归属不再靠「结果到达时的 activeClaim」猜测：调用开始即绑定，迟到结果仍归属旧 attempt；歧义（多 claim 且 turn/step 无法消歧）时不记录而不是猜。
+- 任何需验收的步骤在模型侧都必须有宿主证据；声称命令验证时必须是真实 `exitCode=0` 的 command 证据；`manual`/`external` 只能走产品签收。
+- checkpoint 属于单个 attempt（旧 fence 被拒）；暂停/恢复/取消不再影响同 session 的其它计划。
+
 ### 本轮新增环境事实
 
 - **真实 DSH 运行时已在本机跑通**：`@deepseek-ai/dsh@0.2.2-rc.5` 安装于 `.tmp/dsh`，Node v24.22.3 取自本机 DSH 应用并复制到 `.tmp/node24`。

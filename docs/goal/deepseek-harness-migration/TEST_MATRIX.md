@@ -186,3 +186,16 @@ ln -sfn "$PWD/node_modules" .tmp/baseline-cfc4031/node_modules
 ln -sfn "$PWD/packages/opencode/node_modules" .tmp/baseline-cfc4031/packages/opencode/node_modules
 cd .tmp/baseline-cfc4031/packages/opencode && bunx --bun bun@1.3.13 test --timeout 30000
 ```
+
+## 8. M2 修复后的翻转记录（2026-12-17）
+
+| 缺陷 | 翻转的复现测试 | 修复要点 |
+|---|---|---|
+| B05 | `repro-evidence` 3 例 | 归一化保留 tool 事件的 turn/step；调用缓存按 session 分区；**tool call 开始时**绑定 attempt（`claimsForSession` + turn/step 消歧，歧义不记录）；结果按绑定写 Evidence；映射晚到时按调用开始时间补绑 |
+| B09 | `repro-recovery` 3 例 | checkpoint 强制当前 fence（旧 attempt 被拒）；`interrupt`/`resume`/`cancel` 只清理本 plan 的 claim |
+
+新增用例：`repro-evidence` 中的「M2 exit codes are never synthesized」（2 例）——无真实退出码的工具结果记为 `kind="tool"`，不得充当命令验证；模型侧 `kind: manual/external` 的判定被拒，必须走产品签收。
+
+契约变更同步的既有测试：`task-plan.test.ts`（checkpoint 带 fence；D-099 用例改为上报真实 `metadata.exitCode`）、`service.integration.test.ts`、`m1-authz.test.ts`、`script/verify-task-{recovery,durability}.ts`。
+
+当前 `test/runtime`（真实 DSH + opt-in 全开）= **290 pass / 0 fail**（49 文件）。已知不稳定：`fix-b18-mcp-bridge.test.ts` 的 stdio relay 用例在全量并发下 60s 超时，单跑 304ms 通过。
