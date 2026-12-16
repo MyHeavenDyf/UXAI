@@ -1,13 +1,12 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect } from "bun:test"
 import { Effect, Exit, Layer, Scope } from "effect"
 import { eq } from "drizzle-orm"
-import { pathToFileURL } from "url"
 import { Bus } from "@/bus"
 import { Schedule } from "@/schedule/schedule"
 import type { SessionPrompt } from "@/session/prompt"
 import { ScheduleRunID, type ScheduleID } from "@/schedule/schema"
 import { ScheduleRunTable, ScheduleTaskTable } from "@/schedule/schedule.sql"
-import { reapStale, scheduleAttachmentParts, tick } from "@/schedule/worker"
+import { tick, reapStale } from "@/schedule/worker"
 import { Session } from "@/session/session"
 import { InstanceState } from "@/effect/instance-state"
 import { Database } from "@/storage/db"
@@ -183,76 +182,4 @@ describe("schedule.worker", () => {
       expect(runs(defaultTimeout.id)[0]?.status).toBe("running")
     }),
   )
-})
-
-// scheduleAttachmentParts:定时任务 @"附件行" → 普通发送 parts 结构(SPEC-INS-015)。
-// 输入形态对齐 resolvePromptParts 的产物:text part(含附件行)+ 按 mime 分类处置的 FilePart。
-const filePart = (name: string, mime: string, url = pathToFileURL(name).href) => ({
-  type: "file" as const,
-  url,
-  filename: name,
-  mime,
-})
-
-describe("scheduleAttachmentParts", () => {
-  test("pdf/office 附件:剥离附件行、产 [附件] 清单、移除 FilePart", () => {
-    const out = scheduleAttachmentParts([
-      { type: "text", text: "每周总结\n@\"/tmp/report.pdf\"" },
-      filePart("/tmp/report.pdf", "application/pdf"),
-    ])
-    expect(out).toEqual([
-      { type: "text", text: "每周总结" },
-      { type: "text", text: "[附件]\n- report.pdf: /tmp/report.pdf", synthetic: true },
-    ])
-  })
-
-  test("图片附件:保留 FilePart、不进清单(走缩略图)", () => {
-    const out = scheduleAttachmentParts([
-      { type: "text", text: "看这张图\n@\"/tmp/a.png\"" },
-      filePart("/tmp/a.png", "image/png"),
-    ])
-    expect(out).toEqual([{ type: "text", text: "看这张图" }, filePart("/tmp/a.png", "image/png")])
-  })
-
-  test("txt/md 附件:清单行 + 保留 text/plain FilePart(内联)", () => {
-    const out = scheduleAttachmentParts([
-      { type: "text", text: "总结\n@\"/tmp/notes.md\"" },
-      filePart("/tmp/notes.md", "text/plain"),
-    ])
-    expect(out).toEqual([
-      { type: "text", text: "总结" },
-      { type: "text", text: "[附件]\n- notes.md: /tmp/notes.md", synthetic: true },
-      filePart("/tmp/notes.md", "text/plain"),
-    ])
-  })
-
-  test("执行时文件已不存在:附件行仍进清单(不静默丢失),无 FilePart", () => {
-    const out = scheduleAttachmentParts([{ type: "text", text: "任务\n@\"/tmp/gone.pdf\"" }])
-    expect(out).toEqual([
-      { type: "text", text: "任务" },
-      { type: "text", text: "[附件]\n- gone.pdf: /tmp/gone.pdf", synthetic: true },
-    ])
-  })
-
-  test("相对路径附件:清单用 FilePart 解析后的绝对路径", () => {
-    const out = scheduleAttachmentParts([
-      { type: "text", text: "对比\n@\"notes/report.pdf\"" },
-      filePart("notes/report.pdf", "application/pdf", pathToFileURL("/work/notes/report.pdf").href),
-    ])
-    expect(out).toEqual([
-      { type: "text", text: "对比" },
-      { type: "text", text: "[附件]\n- report.pdf: /work/notes/report.pdf", synthetic: true },
-    ])
-  })
-
-  test("无附件:parts 原样(不插入清单块)", () => {
-    const out = scheduleAttachmentParts([
-      { type: "text", text: "纯文本任务" },
-      { type: "agent", name: "octo_insight" },
-    ])
-    expect(out).toEqual([
-      { type: "text", text: "纯文本任务" },
-      { type: "agent", name: "octo_insight" },
-    ])
-  })
 })

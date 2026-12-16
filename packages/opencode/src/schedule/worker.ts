@@ -1,5 +1,3 @@
-import path from "path"
-import { fileURLToPath } from "url"
 import { Bus } from "@/bus"
 import type { Bus as BusType } from "@/bus"
 import { InstanceRef, WorkspaceRef } from "@/effect/instance-ref"
@@ -16,66 +14,6 @@ import * as Log from "@opencode-ai/core/util/log"
 import { ScheduleRunID } from "./schema"
 import { ScheduleTaskTable, ScheduleRunTable } from "./schedule.sql"
 import { computeNextRun, Event, type Schedule, type TaskRow } from "./schedule"
-
-// 附件行 @"绝对路径"(schedule-create-dialog 提交时拼进 prompt 末尾,编辑时按同一形状回填)。
-// 形状与 dialog 的 ATTACHMENT_LINE 同源;放宽首尾空白,剥离更稳。
-const ATTACHMENT_LINE = /^\s*@("(?:[^"\\]|\\["\\bfnrt/]|\\u[\da-fA-F]{4})*")\s*$/
-
-/**
- * 定时任务执行会话的附件 parts 与普通会话统一(SPEC-INS-015)。
- *
- * 创建端把附件序列化成 @"路径" 行拼进 prompt;resolvePromptParts 原样保留文本并展开
- * FilePart,执行会话里表现为:气泡正文显示裸 @"路径" 行、非图片附件没有文件卡片、
- * pdf/office 整份 base64 进模型上下文 —— 均与普通发送(insight assembleInsightParts:
- * 干净正文 → [附件] synthetic 清单 → txt/md 内联 FilePart → 图片 FilePart)不一致。
- *
- * 这里把 parts 复刻成普通发送的结构:
- *   · 正文剥离附件行
- *   · 非图片附件聚合为 [附件] synthetic 清单 —— UI(InsightTurn)渲染文件卡片、
- *     octo-upload-inject 认作 MCP 上传白名单、octo-insight-dispatch 做体量判定、
- *     模型按路径用 extract_document 读。行格式 `- 文件名: 绝对路径` 与 app 端
- *     formatUploadsForPrompt 同一契约,改格式需两处同步。执行时文件已不存在的行
- *     也进清单(卡片照常显示,模型/工具读不到会如实报错,而非静默丢失)
- *   · 图片与 text/plain FilePart 保留(resolvePart 转 data: 缩略图 / Read 内联,
- *     与普通发送同链路);pdf/office 等 FilePart 移除,只走清单;目录保留现有
- *     Read 展开行为
- */
-export const scheduleAttachmentParts = (parts: SessionPrompt.PromptInput["parts"]) => {
-  const images = new Set(
-    parts.flatMap((part): string[] => (part.type === "file" && part.mime.startsWith("image/") ? [part.filename ?? ""] : [])),
-  )
-  const resolved = new Map(
-    parts.flatMap((part): [string, string][] =>
-      part.type === "file" && part.filename ? [[part.filename, fileURLToPath(part.url)]] : [],
-    ),
-  )
-  const manifest: string[] = []
-  const stripped = parts.flatMap((part) => {
-    // 非图片、非内联文本的 FilePart(pdf/office 等)移除,只走清单;图片/文本/目录保留
-    if (part.type === "file" && !part.mime.startsWith("image/") && part.mime !== "text/plain" && part.mime !== "application/x-directory") return []
-    if (part.type !== "text" || typeof part.text !== "string") return [part]
-    const text = part.text
-      .split("\n")
-      .flatMap((line) => {
-        const match = ATTACHMENT_LINE.exec(line.trim())
-        const name = match?.[1] ? (JSON.parse(match[1]) as string) : undefined
-        if (!name) return [line]
-        if (!images.has(name)) {
-          const filepath = resolved.get(name) ?? name
-          manifest.push(`- ${path.basename(filepath)}: ${filepath}`)
-        }
-        return []
-      })
-      .join("\n")
-      .trimEnd()
-    return [{ ...part, text }]
-  })
-  if (manifest.length === 0) return stripped
-  const uploadBlock = { type: "text" as const, text: `[附件]\n${manifest.join("\n")}`, synthetic: true }
-  // 清单紧随正文,与普通发送的 parts 顺序一致(正文 → [附件] → 内联/图片 FilePart)
-  const textIndex = stripped.findIndex((part) => part.type === "text")
-  return textIndex < 0 ? [uploadBlock, ...stripped] : [...stripped.slice(0, textIndex + 1), uploadBlock, ...stripped.slice(textIndex + 1)]
-}
 
 const log = Log.create({ service: "schedule.worker" })
 
@@ -250,9 +188,7 @@ const runTask = Effect.fn("ScheduleWorker.runTask")(function* (
         permission: row.permission ?? [],
       })
       sessionID = session.id
-      // prompt 里的 @"附件行" 变换成普通发送的 parts 结构(见 scheduleAttachmentParts 注释),
-      // 执行会话的气泡/文件卡片/缩略图与模型上下文均与普通会话一致
-      const parts = scheduleAttachmentParts(yield* services.prompts.resolvePromptParts(row.prompt))
+      const parts = yield* services.prompts.resolvePromptParts(row.prompt, { agent: row.agent })
       yield* services.prompts
         .prompt({
           sessionID: session.id,

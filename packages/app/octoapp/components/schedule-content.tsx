@@ -116,13 +116,13 @@ export const ScheduleContent: Component = () => {
     onCleanup(off)
   })
 
-  const openCreate = (preset?: { name: string; prompt: string }) => {
+  const openTaskDialog = (options?: { preset: { name: string; prompt: string } } | { task: ScheduleTask }) => {
     const directory = projectDir()
     if (!directory) return
     dialog.show(() => (
       <ScheduleCreateDialog
         directory={directory}
-        preset={preset}
+        {...options}
         agent={surface().agent}
         onSaved={() => refresh(directory)}
       />
@@ -215,7 +215,7 @@ export const ScheduleContent: Component = () => {
           <button
             type="button"
             class="inline-flex h-8 min-w-[88px] items-center justify-center whitespace-nowrap rounded-full bg-[#f3f3f3] px-4 text-[rgba(25,25,25,0.9)]"
-            onClick={() => openCreate()}
+            onClick={() => openTaskDialog()}
           >
             手动创建
           </button>
@@ -307,9 +307,14 @@ export const ScheduleContent: Component = () => {
                       style={{ background: "rgba(25, 25, 25, 0.03)", color: "rgba(0, 0, 0, 0.9)" }}
                     >
                       <div class="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
-                        <span class="min-w-0 truncate" title={row.item.prompt}>
+                        <button
+                          type="button"
+                          class="min-w-0 truncate text-left hover:underline focus-visible:underline"
+                          title={row.item.prompt}
+                          onClick={() => openTaskDialog(row.task ? { task: row.task } : { preset: row.item })}
+                        >
                           {row.item.name}
-                        </span>
+                        </button>
                         <span class="inline-flex items-center gap-2" style={{ color: "rgba(0, 0, 0, 0.6)" }}>
                           <svg
                             aria-hidden="true"
@@ -374,9 +379,9 @@ export const ScheduleContent: Component = () => {
                           <DropdownMenu.Portal>
                             <DropdownMenu.Content class="schedule-task-menu">
                               <Show
-                                when={row.task}
+                                when={row.template ? undefined : row.task}
                                 fallback={
-                                  <DropdownMenu.Item onSelect={() => openCreate(row.item)}>
+                                  <DropdownMenu.Item onSelect={() => openTaskDialog({ preset: row.item })}>
                                     使用模板创建
                                   </DropdownMenu.Item>
                                 }
