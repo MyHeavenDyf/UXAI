@@ -34,6 +34,7 @@ import { ConfigLSP } from "./lsp"
 import { ConfigManaged } from "./managed"
 import { ConfigMCP } from "./mcp"
 import { ConfigMemory } from "./memory"
+import { ConfigModelStatus } from "./model-status"
 import * as BuiltinMCP from "./builtin-mcp"
 import { ConfigModelID } from "./model-id"
 import { ConfigParse } from "./parse"
@@ -308,6 +309,9 @@ export const Info = Schema.Struct({
   memory: Schema.optional(ConfigMemory.Info).annotate({
     description:
       "Cross-session auto memory: extraction, storage and injection of remembered notes (default: enabled)",
+  }),
+  model_status: Schema.optional(ConfigModelStatus.Info).annotate({
+    description: "Model status awareness: request tracking, provider health probing and status events (default: enabled)",
   }),
   experimental: Schema.optional(
     Schema.Struct({

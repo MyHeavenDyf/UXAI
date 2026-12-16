@@ -1,0 +1,108 @@
+import { Schema } from "effect"
+import { BusEvent } from "@/bus/bus-event"
+import { zod } from "@/util/effect-zod"
+import { NonNegativeInt, withStatics } from "@/util/schema"
+import { AVAILABILITIES, HEALTH_STATUSES, REASON_CODES, SOURCES } from "./reason"
+
+export const Availability = Schema.Literals(AVAILABILITIES)
+export const ReasonCode = Schema.Literals(REASON_CODES)
+export const Source = Schema.Literals(SOURCES)
+export const HealthStatus = Schema.Literals(HEALTH_STATUSES)
+export const Confidence = Schema.Literals(["high", "medium", "low"])
+
+export const ModelStatus = Schema.Struct({
+  modelKey: Schema.String,
+  providerId: Schema.String,
+  providerInstanceId: Schema.String,
+  modelId: Schema.String,
+  availability: Availability,
+  activeRequests: NonNegativeInt,
+  queuedRequests: NonNegativeInt,
+  checkedAt: NonNegativeInt,
+  updatedAt: NonNegativeInt,
+  latencyMs: Schema.optional(NonNegativeInt),
+  reasonCode: Schema.optional(ReasonCode),
+  reason: Schema.optional(Schema.String),
+  /** Absolute epoch ms until which probing stays suppressed. */
+  retryAfter: Schema.optional(NonNegativeInt),
+  source: Source,
+  healthConfidence: Schema.optional(Confidence),
+  sequence: NonNegativeInt,
+})
+  .annotate({ identifier: "ModelStatus" })
+  .pipe(withStatics((s) => ({ zod: zod(s) })))
+
+export type ModelStatus = Schema.Schema.Type<typeof ModelStatus>
+
+export const ProviderHealth = Schema.Struct({
+  providerId: Schema.String,
+  providerInstanceId: Schema.String,
+  status: HealthStatus,
+  checkedAt: NonNegativeInt,
+  latencyMs: Schema.optional(NonNegativeInt),
+  consecutiveFailures: NonNegativeInt,
+  errorCode: Schema.optional(Schema.String),
+  errorMessage: Schema.optional(Schema.String),
+  retryAfter: Schema.optional(NonNegativeInt),
+  capabilities: Schema.Struct({
+    providerStatusApi: Schema.Boolean,
+    modelListApi: Schema.Boolean,
+    lightweightHealthCheck: Schema.Boolean,
+  }),
+})
+  .annotate({ identifier: "ProviderHealth" })
+  .pipe(withStatics((s) => ({ zod: zod(s) })))
+
+export type ProviderHealth = Schema.Schema.Type<typeof ProviderHealth>
+
+export const SnapshotReason = Schema.Literals(["init", "config-changed", "check-batch-completed", "reconnect"])
+export const CheckResult = Schema.Literals(["success", "failed", "reused", "cancelled"])
+
+export const SnapshotResponse = Schema.Struct({
+  sequence: NonNegativeInt,
+  updatedAt: NonNegativeInt,
+  /** False when the feature is switched off for this instance (no probing, no tracking). */
+  enabled: Schema.Boolean,
+  models: Schema.Array(ModelStatus),
+})
+  .annotate({ identifier: "ModelStatusSnapshot" })
+  .pipe(withStatics((s) => ({ zod: zod(s) })))
+
+export const RefreshPayload = Schema.Struct({
+  modelKeys: Schema.optional(Schema.Array(Schema.String)),
+  providerInstanceIds: Schema.optional(Schema.Array(Schema.String)),
+  all: Schema.optional(Schema.Boolean),
+})
+  .annotate({ identifier: "ModelStatusRefresh" })
+  .pipe(withStatics((s) => ({ zod: zod(s) })))
+
+export const RefreshTask = Schema.Struct({
+  providerInstanceId: Schema.String,
+  taskId: Schema.String,
+  reused: Schema.Boolean,
+})
+
+export const RefreshResponse = Schema.Struct({ tasks: Schema.Array(RefreshTask) })
+  .annotate({ identifier: "ModelStatusRefreshResult" })
+  .pipe(withStatics((s) => ({ zod: zod(s) })))
+
+export const Event = {
+  Updated: BusEvent.define(
+    "model.status.updated",
+    Schema.Struct({ modelKey: Schema.String, status: ModelStatus, sequence: NonNegativeInt }),
+  ),
+  Snapshot: BusEvent.define(
+    "model.status.snapshot",
+    Schema.Struct({ models: Schema.Array(ModelStatus), sequence: NonNegativeInt, reason: SnapshotReason }),
+  ),
+  CheckStarted: BusEvent.define(
+    "model.status.check.started",
+    Schema.Struct({ providerInstanceId: Schema.String, taskId: Schema.String, manual: Schema.Boolean }),
+  ),
+  CheckCompleted: BusEvent.define(
+    "model.status.check.completed",
+    Schema.Struct({ providerInstanceId: Schema.String, taskId: Schema.String, result: CheckResult }),
+  ),
+}
+
+export * as ModelStatusSchema from "./schema"
