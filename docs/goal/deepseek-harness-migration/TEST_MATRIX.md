@@ -217,3 +217,13 @@ cd .tmp/baseline-cfc4031/packages/opencode && bunx --bun bun@1.3.13 test --timeo
 该测试暴露并已修复三个源码缺陷：真实 DSH 无 `metadata.exitCode`（改为读取 `meta` 与 bash 渲染标记）、`verification.kind` 自由字符串可绕开证据要求（收敛为 command/test）、claim 不记录 DSH turn/step（新增 `RuntimeTurns` 并分级消歧）。另修复：未给 evidenceId 时按判定类型选证据；`octo_plan_*` 控制类工具不再记为步骤证据。
 
 当前 `test/runtime`（真实 DSH + opt-in 全开）= **299 pass / 0 fail**（50 文件）。
+
+## 10. M4 修复后的翻转记录（2026-12-17）
+
+| 缺陷 | 翻转的复现测试 | 修复要点 |
+|---|---|---|
+| B07 | `repro-session` 3 例 | 删除会话不再 `stopRuntimeEntry`；改为取消并确认该会话 turn 后清理其日志目录与产品引用。`runtimeForPrompt` 只有本会话在飞 turn 才钉住 runtime；迁移时旧 runtime 仅在无其它会话绑定且无在飞 turn 时才停。`read-model` 刷新容忍已删除会话 |
+| B12 | `repro-session` 1 例 | `runtime_session_map.materialized`（迁移 20261216171249）：首次读到事件页或首个 prompt 被接受时置位；`session/not-found` 时只有未物化会话返回空页 |
+| B13 | `repro-evidence` 2 例 | `committed` 改为按 attempt 记账；归一化保留 tool 事件 durable time；bridge 用与历史相同的 boundary 推进，并让重放的 tool 事件使用 durable 时间 |
+
+当前 `test/runtime`（真实 DSH + opt-in 全开）= **299 pass / 0 fail**（50 文件）。
