@@ -317,7 +317,7 @@ OCTO_DSH_BIN=<dsh>/lib/bin.js OCTO_NODE_BIN=<node 24> \
 | AT08 | 人工确认前模型 force=true | **达成** | B01 三例 + 一次性限时授权（M1-1） |
 | AT09 | 非授权会话跨工作区访问/改计划 | **达成** | B03 三例 + `m1-authz`（stranger/anonymous/委派范围） |
 | AT10 | 删除空闲 C，A/B 同共享 Runtime | **达成** | B07 三例（pid 不变、A 的在飞 turn 不被打断） |
-| AT11 | fork/native session ID 不同 | **达成** | B06 两例（双向解析）；fork title 走 fork 后 rename（运行时未验证） |
+| AT11 | fork/native session ID 不同 | **达成** | B06 两例（双向解析）+ 新增运行时用例：fork 继承父标题、显式 rename 后列表显示新标题、父标题不被 DSH 自动标题覆盖（同时修复了显式标题被覆盖的缺陷） |
 | AT12 | 空会话与已物化日志缺失 | **达成** | B12 两例（未物化空页 / 已物化报错） |
 | AT13 | 流式断连/重连、工具状态、分页 | **达成（宿主侧）** | B13 两例（多 attempt 流式、历史/实时一致）+ 新增 2 例：无 live chunk 时按 durable 记录补发 delta（文本完整、顺序精确、无幽灵行）；有 live chunk 时不二次重放。真实客户端 SSE 重连端到端未测 |
 | AT14 | 多 Plan/多会话切换、过期请求、深层子会话 | **达成** | B11 四例（乱序、同毫秒、深层、分页） |
