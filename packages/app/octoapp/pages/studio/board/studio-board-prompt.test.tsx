@@ -119,6 +119,22 @@ test("toolbar insertion restores the saved caret and replaces a selection", () =
   expect(value.state.prompt).toBe("前@a\u200B后")
 })
 
+test("same-name references preserve underscore aliases through selection, reordering and removal", () => {
+  const value = setup("")
+  const refs = references.map((reference) => ({ ...reference, title: "person@home.png" }))
+  value.setState("references", refs)
+  value.api().insert(refs[1])
+  value.api().insert(refs[0])
+  expect(value.state.prompt).toBe("@person@home_2\u200B@person@home_1\u200B")
+  expect(Array.from(value.input.querySelectorAll("img"), (image) => image.src)).toEqual([refs[1].image, refs[0].image])
+  value.setState("references", refs.toReversed())
+  expect(value.state.prompt).toBe("@person@home_2\u200B@person@home_1\u200B")
+  value.setState("references", [refs[1]])
+  expect(value.state.prompt).toBe("@person@home_2\u200B")
+  value.input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }))
+  expect(value.state.sends).toEqual(["@person@home_2\u200B"])
+})
+
 test("reordering and deleting references retains the correct image in the submitted prompt", () => {
   const value = setup("前后")
   value.caret(value.input.firstChild!, 1)
