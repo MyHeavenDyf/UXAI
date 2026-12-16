@@ -307,7 +307,7 @@ OCTO_DSH_BIN=<dsh>/lib/bin.js OCTO_NODE_BIN=<node 24> \
 
 | 用例 | 场景 | 状态 | 证据 / 缺口 |
 |---|---|---|---|
-| AT01 | 单次 /goal，10–20 步 UI/UX 任务 | **部分** | 计划编排、领取、验收、失败修复均有测试；「无需人工继续」的端到端由 dispatch/idle 触发保证，但未跑 10–20 步真实业务任务 |
+| AT01 | 单次 /goal，10–20 步 UI/UX 任务 | **达成（stub provider）** | `at01-long-plan.integration.test.ts`：单次输入后模型自建 12 步计划（串联链 + 两个并行分支 + 副作用步骤），零人工继续跑完，每步独立 Evidence，最终 accepted；含一步失败修复且其它分支不受影响（2 pass / 206 expect，连跑 3 次稳定）。真实 provider 下的同类任务仍需凭据 |
 | AT02 | 两个实际子 Agent 并发，独立步骤 | **达成** | `m2-delegation.integration.test.ts` 用例 1+2+3+4 |
 | AT03 | 子 Agent 失败再修复 | **达成** | 同上用例 5（重试、fence 递增、过期结果拒绝、独立分支继续） |
 | AT04 | DSH 子进程 kill，宿主存活 | **达成** | `m3-recovery.integration.test.ts`（连续三次）+ B04-3 |
@@ -328,7 +328,7 @@ OCTO_DSH_BIN=<dsh>/lib/bin.js OCTO_NODE_BIN=<node 24> \
 | AT19 | API 限额、网络断开、恢复可用 | **达成（分类层）** | 瞬时失败（限流/配额/网络/超时/503）→ `markWaiting` 明确等待态，不失败步骤、不丢目标与 checkpoint；扫描在等待到期后继续（`at19-transient-wait.test.ts` 3 例）。真实 provider 下的端到端仍需凭据 |
 | AT20 | 主线兼容性及敏感日志检查 | **部分** | 集成树回归对比完成；日志脱敏未做专项检查 |
 
-**汇总**：达成 12 / 部分 7 / 未做 1（AT15）。BLOCKED 项集中在真实 provider、Windows、≥8h soak 与真实客户端。
+**汇总**：达成 13 / 部分 6 / 未做 1（AT15）。BLOCKED 项集中在真实 provider、Windows、≥8h soak 与真实客户端。
 
 ### 过程记录：提交信息与代码不符（已纠正）
 
