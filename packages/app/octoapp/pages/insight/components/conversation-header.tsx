@@ -342,18 +342,6 @@ export function ConversationHeader(
             </Show>
           </div>
 
-          <Show when={scheduleTask()}>
-            <button
-              type="button"
-              class="flex items-center justify-center size-6 rounded-md shrink-0 cursor-pointer transition-colors hover:bg-black/5 active:bg-black/10"
-              style={{ color: "var(--octo-text-secondary)" }}
-              title="定时任务"
-              aria-label="查看定时任务"
-              onClick={openScheduleTaskDialog}
-            >
-              <IconScheduleAlarm size={16} />
-            </button>
-          </Show>
           <IconButton
             type="button"
             icon="ellipsis"
@@ -366,6 +354,18 @@ export function ConversationHeader(
               setTitle("menuOpen", !title.menuOpen)
             }}
           />
+          <Show when={scheduleTask()}>
+            <button
+              type="button"
+              class="flex items-center justify-center size-6 rounded-md shrink-0 cursor-pointer transition-colors hover:bg-black/5 active:bg-black/10"
+              style={{ color: "var(--octo-text-secondary)" }}
+              title="定时任务"
+              aria-label="查看定时任务"
+              onClick={openScheduleTaskDialog}
+            >
+              <IconScheduleAlarm size={16} />
+            </button>
+          </Show>
           <SessionContextMenu
             show={title.menuOpen && !!info()}
             x={menuPos().x}

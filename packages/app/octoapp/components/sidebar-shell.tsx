@@ -236,6 +236,8 @@ export function SidebarShell(props: SidebarShellProps) {
       defaults: DEFAULT_NAV_ITEMS as unknown as readonly NavItem[],
       showMemoryEntry: !!props.showMemoryEntry,
     })
+  const showScheduleShortcut = () =>
+    props.showBottomNav !== false && !props.newButtonSuffix && navItems().some((item) => item.key === "schedule" && !item.hidden)
   const [settingsActive, setSettingsActive] = createSignal(false)
   const [memoryActive, setMemoryActive] = createSignal(false)
 
@@ -259,14 +261,15 @@ export function SidebarShell(props: SidebarShellProps) {
         <div class="relative mb-2 flex h-9 items-center gap-2">
           <button
             type="button"
-            class="flex min-w-0 flex-1 items-center gap-2 rounded-full text-left font-medium transition-colors hover:bg-[rgba(25,25,25,0.06)]"
+            class="flex min-w-0 flex-1 items-center gap-2 text-left font-medium transition-colors hover:bg-[rgba(25,25,25,0.06)]"
+            classList={{ "rounded-lg": showScheduleShortcut(), "rounded-full": !showScheduleShortcut() }}
             style={{ height: "36px", padding: "0 12px", color: "#191919", "font-size": "12px", "line-height": "20px" }}
             onClick={props.onNewClick}
           >
             <Icon name={props.newButtonIcon ?? "plus"} size="normal" class="shrink-0" />
             <span>{props.newButtonText ?? "新建对话"}</span>
           </button>
-          <Show when={props.showBottomNav !== false && !props.newButtonSuffix && navItems()?.some(item => item.key === "schedule" && !item.hidden)}>
+          <Show when={showScheduleShortcut()}>
             <span
               aria-hidden="true"
               style={{ display: "block", flex: "0 0 1px", height: "16px", "align-self": "center", background: "rgba(0, 0, 0, 0.1)" }}

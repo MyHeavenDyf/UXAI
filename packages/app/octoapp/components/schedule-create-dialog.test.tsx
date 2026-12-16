@@ -56,7 +56,25 @@ function task(extra: Partial<ScheduleTask> = {}): ScheduleTask {
 
 // 弹窗走真实 DialogProvider + useDialog().show 渲染(Dialog 组件依赖 Kobalte
 // 根上下文,不能裸挂)。SDK transport mock 捕获请求体。
-async function dialogHarness(props: { task?: ScheduleTask; agent?: string } = {}) {
+type ModelsMock = ReturnType<typeof modelsContext.useModels>
+
+const fullModelsMock: ModelsMock = {
+  list: () => [
+    { id: "glm-5.3", name: "glm-5.3", provider: { id: "hs", name: "HS" } },
+    { id: "glm-5.4", name: "glm-5.4", provider: { id: "hs", name: "HS" } },
+  ],
+  visible: () => true,
+  // 预填兜底取最近使用的可见模型
+  recent: { list: () => [{ providerID: "hs", modelID: "glm-5.3" }] },
+} as unknown as ModelsMock
+
+const emptyModelsMock: ModelsMock = {
+  list: () => [],
+  visible: () => false,
+  recent: { list: () => [] },
+} as unknown as ModelsMock
+
+async function dialogHarness(props: { task?: ScheduleTask; agent?: string; models?: ModelsMock } = {}) {
   const url = `http://schedule-dialog-${crypto.randomUUID()}.test`
   const requests: Array<{ method: string; path: string; body: unknown }> = []
   let respond = (_path: string) => Response.json(task())
@@ -82,10 +100,7 @@ async function dialogHarness(props: { task?: ScheduleTask; agent?: string } = {}
     spyOn(platformContext, "usePlatform").mockReturnValue({ platform: "web" } as ReturnType<
       typeof platformContext.usePlatform
     >),
-    spyOn(modelsContext, "useModels").mockReturnValue({
-      list: () => [],
-      visible: () => false,
-    } as unknown as ReturnType<typeof modelsContext.useModels>),
+    spyOn(modelsContext, "useModels").mockReturnValue(props.models ?? fullModelsMock),
     spyOn(router, "useNavigate").mockReturnValue(() => {}),
     spyOn(router, "useLocation").mockReturnValue({ pathname: "/test" } as ReturnType<typeof router.useLocation>),
     spyOn(tracker, "interaction").mockImplementation(() => {}),
@@ -151,8 +166,8 @@ test("编辑模式:预填任务字段并提交部分更新", async () => {
     expect(body.schedule_kind).toBe("weekly")
     expect(body.time).toBe("09:30")
     expect(body.days).toEqual([1, 3, 5])
-    // 无模型选择 → null(清除覆盖)
-    expect(body.model).toBeNull()
+    // 任务未配置模型 → 预填最近使用的可见模型,必选提交(不再有 null = 清除覆盖)
+    expect(body.model).toEqual({ providerID: "hs", modelID: "glm-5.3" })
     // agent 不随编辑提交(保持原 surface)
     expect(body.agent).toBeUndefined()
   } finally {
@@ -168,6 +183,14 @@ test("新建模式:提交走 create 且带 agent", async () => {
     textarea.value = "写周报"
     textarea.dispatchEvent(new Event("input", { bubbles: true }))
     const save = [...value.container.querySelectorAll("button")].find((el) => el.textContent === "保存")!
+    const time = value.container.querySelector<HTMLInputElement>('input[aria-label="执行时间"]')!
+    time.value = "24:00"
+    time.dispatchEvent(new Event("input", { bubbles: true }))
+    save.click()
+    expect(time.getAttribute("aria-invalid")).toBe("true")
+    expect(value.requests.some((request) => request.method === "POST" && request.path === "/schedule")).toBe(false)
+    time.value = "9:23"
+    time.dispatchEvent(new Event("input", { bubbles: true }))
     save.click()
     await Bun.sleep(50)
 
@@ -175,8 +198,27 @@ test("新建模式:提交走 create 且带 agent", async () => {
     expect(create).toBeDefined()
     const body = create!.body as Record<string, unknown>
     expect(body.prompt).toBe("写周报")
+    expect(body.time).toBe("09:23")
     expect(body.agent).toBe("octo_make")
-    expect(create!.body).not.toHaveProperty("model")
+    // 模型必选:预填最近使用的可见模型
+    expect(body.model).toEqual({ providerID: "hs", modelID: "glm-5.3" })
+  } finally {
+    value.dispose()
+  }
+})
+
+test("无可用模型时拦截提交并提示选择模型", async () => {
+  const value = await dialogHarness({ models: emptyModelsMock })
+  try {
+    const textarea = value.container.querySelector("textarea") as HTMLTextAreaElement
+    textarea.value = "写周报"
+    textarea.dispatchEvent(new Event("input", { bubbles: true }))
+    const save = [...value.container.querySelectorAll("button")].find((el) => el.textContent === "保存")!
+    save.click()
+    await Bun.sleep(50)
+
+    expect(value.container.textContent).toContain("请选择模型")
+    expect(value.requests.some((request) => request.method === "POST" && request.path === "/schedule")).toBe(false)
   } finally {
     value.dispose()
   }

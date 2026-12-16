@@ -12,6 +12,7 @@ import {
   type BoardSettings,
 } from "@opencode-ai/core/studio-board"
 import type { StudioGenerationResult, StudioImage } from "../types"
+import { boardReferenceNames } from "@opencode-ai/core/studio-board-mention"
 import { isStyleModelAvailable, styleModelRequiresSeedreamPermission } from "../data"
 import { isStudioCustomSizeValid, studioGenerationModelUnavailableMessage } from "../studio-shared"
 export { boardEdgeError, emptyBoard, newBoardCard } from "@opencode-ai/core/studio-board"
@@ -151,10 +152,12 @@ export function boardDisplayedMedia(card: BoardCard, results: BoardResults) {
   )
 }
 export function boardReferences(document: BoardDocument, targetID: string, results: BoardResults): BoardReference[] {
-  return boardDraftReferences(document, targetID, (source) => {
+  const references = boardDraftReferences(document, targetID, (source) => {
     const image = source && boardDisplayedMedia(source, results)
     return image?.remoteUrl ?? image?.url
   })
+  const card = document.cards.find((card) => card.id === targetID)
+  return card?.kind === "image" ? boardReferenceNames(card.draft, references) : references
 }
 export function boardReferencesPending(document: BoardDocument, card: BoardCard, results: BoardResults) {
   return document.draftEdges.some((edge) => {
