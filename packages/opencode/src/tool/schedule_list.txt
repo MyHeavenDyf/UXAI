@@ -1,0 +1,3 @@
+List the scheduled tasks for the current project directory. Returns each task's id, name, plain-language schedule, status, and next run time.
+
+Use this before deleting a task, when the user asks what recurring tasks exist, or to answer questions like "when does X run next".

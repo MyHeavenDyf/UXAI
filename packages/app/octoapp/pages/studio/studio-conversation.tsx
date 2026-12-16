@@ -1,3 +1,4 @@
+import { parseStudioMentions } from "./studio-mentions"
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js"
 import { Portal } from "solid-js/web"
 import { ScrollView } from "@opencode-ai/ui/scroll-view"
@@ -48,22 +49,9 @@ const RECOMMENDATION_SHORTCUTS = [
   },
 ]
 
-function StudioUserBubbleText(props: { text: string; mentionImages: Record<string, string> }) {
+export function StudioUserBubbleText(props: { text: string; mentionImages: Record<string, string> }) {
   const [refPreview, setRefPreview] = createSignal<{ src: string; name: string; left: number; top: number } | null>(null)
-  const segments = createMemo(() => {
-    const text = props.text
-    const result: { mention?: string; text?: string }[] = []
-    const regex = /@[^@\u200B]*\u200B/g
-    let last = 0
-    let m: RegExpExecArray | null
-    while ((m = regex.exec(text)) !== null) {
-      if (m.index > last) result.push({ text: text.slice(last, m.index).replace(/\u200B/g, "") })
-      result.push({ mention: m[0].slice(1, -1) })
-      last = m.index + m[0].length
-    }
-    if (last < text.length) result.push({ text: text.slice(last).replace(/\u200B/g, "") })
-    return result
-  })
+  const segments = createMemo(() => parseStudioMentions(props.text, props.mentionImages))
   const handleMentionEnter = (e: MouseEvent, mention: string, src: string) => {
     const target = e.currentTarget as HTMLElement
     const img = target.querySelector("img")
@@ -113,7 +101,6 @@ function StudioUserBubbleText(props: { text: string; mentionImages: Record<strin
 export function StudioConversation(props: {
   result?: StudioGenerationResult
   turns: StudioTurnData[]
-  mentionImages: Record<string, string>
   sdkUrl: string
   directory: string
   busy: boolean
@@ -197,7 +184,7 @@ export function StudioConversation(props: {
                 </div>
               </Show>
               <Show when={!turn.hideUserBubble && turn.recommendation?.kind !== "guide"}><div class="studio-user-bubble">
-                <StudioUserBubbleText text={turn.userText || props.result?.prompt?.split("\n")[0] || "Octo Studio"} mentionImages={turn.mentionImages ?? props.mentionImages} />
+                <StudioUserBubbleText text={turn.userText || props.result?.prompt?.split("\n")[0] || "Octo Studio"} mentionImages={turn.mentionImages ?? {}} />
               </div></Show>
               <Show when={turn.recommendation?.kind === "result"}>
                 <Show when={turn.recommendation?.status === "running" || turn.recommendation?.status === "cancelling"}>

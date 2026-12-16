@@ -6,6 +6,8 @@ import { Server } from "../../src/server/server"
 import { Session as SessionNs } from "@/session/session"
 import { MessageV2 } from "../../src/session/message-v2"
 import { MessageID, PartID, type SessionID } from "../../src/session/schema"
+import { Database, eq } from "../../src/storage/db"
+import { MessageTable, PartTable } from "../../src/session/session.sql"
 import * as Log from "@opencode-ai/core/util/log"
 import { disposeAllInstances, tmpdir } from "../fixture/fixture"
 
@@ -71,6 +73,61 @@ async function fill(sessionID: SessionID, count: number, time = (i: number) => D
     })
   }
   return ids
+}
+
+function insertLegacyMessage(input: {
+  id: MessageID
+  sessionID: SessionID
+  created: number
+  parentID: MessageID
+  tokens: Record<string, unknown>
+}) {
+  const data = {
+    role: "assistant",
+    time: { created: input.created },
+    parentID: input.parentID,
+    modelID: "test",
+    providerID: "test",
+    mode: "",
+    agent: "test",
+    path: { cwd: "/tmp", root: "/tmp" },
+    cost: 0,
+    tokens: input.tokens,
+  }
+  Database.use((db) =>
+    db
+      .insert(MessageTable)
+      .values({
+        id: input.id,
+        session_id: input.sessionID,
+        time_created: input.created,
+        time_updated: input.created,
+        data: data as unknown as (typeof MessageTable.$inferInsert)["data"],
+      })
+      .run(),
+  )
+}
+
+function insertLegacyPart(input: {
+  id: PartID
+  sessionID: SessionID
+  messageID: MessageID
+  created: number
+  data: Record<string, unknown>
+}) {
+  Database.use((db) =>
+    db
+      .insert(PartTable)
+      .values({
+        id: input.id,
+        session_id: input.sessionID,
+        message_id: input.messageID,
+        time_created: input.created,
+        time_updated: input.created,
+        data: input.data as unknown as (typeof PartTable.$inferInsert)["data"],
+      })
+      .run(),
+  )
 }
 
 describe("session messages endpoint", () => {
@@ -164,5 +221,166 @@ describe("session messages endpoint", () => {
         },
       }),
     )
+  })
+
+  test("normalizes legacy negative tokens at every pagination boundary", async () => {
+    await using tmp = await tmpdir({ git: true })
+    await withoutWatcher(() =>
+      WithInstance.provide({
+        directory: tmp.path,
+        fn: async () => {
+          const session = await svc.create({})
+          const userIds = await fill(session.id, 16)
+          const base = Date.now() + 1_000
+
+          const invalidID = MessageID.ascending()
+          insertLegacyMessage({
+            id: invalidID,
+            sessionID: session.id,
+            created: base + 2,
+            parentID: userIds[0],
+            tokens: {
+              total: -5,
+              input: -1828,
+              output: -3,
+              reasoning: -4,
+              cache: { read: -10, write: -20 },
+            },
+          })
+          insertLegacyPart({
+            id: PartID.ascending(),
+            sessionID: session.id,
+            messageID: invalidID,
+            created: base + 2,
+            data: { type: "text", text: "legacy assistant" },
+          })
+          insertLegacyPart({
+            id: PartID.ascending(),
+            sessionID: session.id,
+            messageID: invalidID,
+            created: base + 2,
+            data: {
+              type: "step-finish",
+              reason: "stop",
+              cost: 0,
+              tokens: {
+                total: -1,
+                input: -2,
+                output: -3,
+                reasoning: -4,
+                cache: { read: -5, write: -6 },
+              },
+            },
+          })
+
+          const validID = MessageID.ascending()
+          insertLegacyMessage({
+            id: validID,
+            sessionID: session.id,
+            created: base + 3,
+            parentID: userIds[0],
+            tokens: {
+              total: 120,
+              input: 100,
+              output: 10,
+              reasoning: 5,
+              cache: { read: 3, write: 2 },
+            },
+          })
+
+          const app = Server.Default().app
+          for (const limit of [1, 16, 17, 50, 800, 0]) {
+            const res = await app.request(`/session/${session.id}/message?limit=${limit}`)
+            expect(res.status).toBe(200)
+          }
+
+          const res = await app.request(`/session/${session.id}/message?limit=800`)
+          const body = (await res.json()) as MessageV2.WithParts[]
+          const invalid = body.find((item) => item.info.id === invalidID)!
+          expect(invalid.info.role).toBe("assistant")
+          if (invalid.info.role !== "assistant") return
+          expect(invalid.info.tokens).toEqual({
+            total: 0,
+            input: 0,
+            output: 0,
+            reasoning: 0,
+            cache: { read: 0, write: 0 },
+          })
+          expect(invalid.parts).toHaveLength(2)
+          const stepFinish = invalid.parts.find((part) => part.type === "step-finish")
+          expect(stepFinish && stepFinish.type === "step-finish" ? stepFinish.tokens : undefined).toEqual({
+            total: 0,
+            input: 0,
+            output: 0,
+            reasoning: 0,
+            cache: { read: 0, write: 0 },
+          })
+
+          const valid = body.find((item) => item.info.id === validID)!
+          expect(valid.info.role).toBe("assistant")
+          if (valid.info.role !== "assistant") return
+          expect(valid.info.tokens).toEqual({
+            total: 120,
+            input: 100,
+            output: 10,
+            reasoning: 5,
+            cache: { read: 3, write: 2 },
+          })
+
+          const raw = Database.use((db) => db.select().from(MessageTable).where(eq(MessageTable.id, invalidID)).get())
+          expect((raw!.data as unknown as { tokens: { input: number } }).tokens.input).toBe(-1828)
+
+          await svc.remove(session.id)
+        },
+      }),
+    )
+  })
+
+  test("keeps large base64 attachments intact across pagination", async () => {
+    await using tmp = await tmpdir({ git: true })
+    await withoutWatcher(() =>
+      WithInstance.provide({
+        directory: tmp.path,
+        fn: async () => {
+          const session = await svc.create({})
+          const ids = await fill(session.id, 18)
+          const url = "data:image/png;base64," + "A".repeat(400 * 1024)
+          const partID = PartID.ascending()
+          insertLegacyPart({
+            id: partID,
+            sessionID: session.id,
+            messageID: ids[ids.length - 1],
+            created: Date.now() + 1_000,
+            data: { type: "file", mime: "image/png", filename: "large.png", url },
+          })
+
+          const app = Server.Default().app
+          for (const limit of [16, 17, 800]) {
+            const res = await app.request(`/session/${session.id}/message?limit=${limit}`)
+            expect(res.status).toBe(200)
+            const body = (await res.json()) as MessageV2.WithParts[]
+            const file = body.flatMap((item) => item.parts).find((part) => part.id === partID)
+            expect(file && file.type === "file" ? file.url : undefined).toBe(url)
+          }
+
+          await svc.remove(session.id)
+        },
+      }),
+    )
+  })
+})
+
+describe("normalizeTokenValue", () => {
+  test("normalizes legacy token values", () => {
+    expect(MessageV2.normalizeTokenValue(0)).toBe(0)
+    expect(MessageV2.normalizeTokenValue(12)).toBe(12)
+    expect(MessageV2.normalizeTokenValue(-1)).toBe(0)
+    expect(MessageV2.normalizeTokenValue(-1828)).toBe(0)
+    expect(MessageV2.normalizeTokenValue(1.5)).toBe(0)
+    expect(MessageV2.normalizeTokenValue(Number.NaN)).toBe(0)
+    expect(MessageV2.normalizeTokenValue(Number.POSITIVE_INFINITY)).toBe(0)
+    expect(MessageV2.normalizeTokenValue(Number.MAX_SAFE_INTEGER + 1)).toBe(0)
+    expect(MessageV2.normalizeTokenValue("12")).toBe(0)
+    expect(MessageV2.normalizeTokenValue(undefined)).toBe(0)
   })
 })

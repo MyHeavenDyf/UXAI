@@ -215,6 +215,13 @@
   padding: 4px 0;
 }
 
+.addon-menu-files-truncated {
+  font-size: 12px;
+  line-height: 18px;
+  color: #c26a00;
+  padding: 0 0 6px;
+}
+
 .addon-menu-design-footer {
   display: flex;
   justify-content: flex-end;

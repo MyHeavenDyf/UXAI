@@ -257,7 +257,8 @@ export type ElectronAPI = {
   getSkillsConfig: () => Promise<SkillsConfig>
   setSkillsConfig: (config: SkillsConfig) => Promise<void>
   /** 设置-MCP 页:写全局配置文件的 mcp 段(jsonc 保留注释,内置名单拒改);生效需随后 global.dispose */
-  mcpConfigWrite: (input: McpConfigWriteInput) => Promise<void>
+  /** 可选:打包流水线的注入块可能已提供该实现,preload 侧按需兜底补齐 */
+  mcpConfigWrite?: (input: McpConfigWriteInput) => Promise<void>
   getSkillConfig: () => Promise<SkillConfig>
   setSkillConfig: (config: SkillConfig) => Promise<void>
   getSkillContent: (skillName: string) => Promise<SkillContentResponse>

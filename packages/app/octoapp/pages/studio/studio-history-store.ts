@@ -1,9 +1,10 @@
 import type { OpencodeClient } from "@opencode-ai/sdk/v2/client"
 import type { FileManagerMedia } from "./studio-file-manager"
 
-export type HistoryMedia = Omit<FileManagerMedia, "sessionID"> & { sessionID: string }
+export type HistoryMedia = Omit<FileManagerMedia, "sessionID"> & { sessionID: string; source?: "conversation" | "board" }
 
 type ApiMediaItem = {
+  source?: "conversation" | "board"
   id: string
   sessionID: string
   generationID: string
@@ -23,6 +24,7 @@ type ApiMediaItem = {
 function mapApiItem(item: ApiMediaItem): HistoryMedia {
   return {
     id: item.id,
+    source: item.source,
     turnID: "",
     generationID: item.generationID,
     mediaIndex: item.mediaIndex,
@@ -41,6 +43,7 @@ function mapApiItem(item: ApiMediaItem): HistoryMedia {
 }
 
 export type StudioHistoryPageParams = {
+  source?: "conversation" | "board"
   kind?: "image" | "video"
   resolutions?: string[]
   ratios?: string[]
@@ -60,6 +63,7 @@ export async function fetchHistoryMedia(
 ): Promise<StudioHistoryPage> {
   const result = await client.studio.history.list({
     kind: params.kind,
+    source: params.source,
     resolution: params.resolutions?.length ? params.resolutions.join(",") : undefined,
     ratio: params.ratios?.length ? params.ratios.join(",") : undefined,
     sort: params.sort,

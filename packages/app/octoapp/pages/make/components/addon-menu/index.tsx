@@ -7,6 +7,7 @@ import { Button } from "@opencode-ai/ui/button"
 import type { PanelSkill, SkillConfigEntry } from "../skill-config-types"
 import type { ArtifactFile } from "../../utils/artifact-file-api"
 import { pathToLocalUrl } from "../../utils/artifact-file-api"
+import { Virtualizer } from "virtua/solid"
 import { PlatformSkillIcon, CustomSkillIcon, DesignAssetIcon } from "../mention-popover/icons"
 import { getFileIcon } from "../../icons/file-type-icons"
 import emptyPng from "../../icons/empty.png"
@@ -20,6 +21,13 @@ import "./styles.css"
 
 export type { AddonMenuProps, AddonMenuItemKey, AddonMenuSlot, MenuSelection, AddonSkillConfig } from "./types"
 type MentionSelection = MenuSelection
+
+// 设计文件三级菜单虚拟化行(分组头 + 文件行展平;行高 = 内容高 + 4px 列表间距)
+type AddonFileRow =
+  | { type: "section"; key: string; title: string }
+  | { type: "file"; key: string; file: ArtifactFile }
+const ADDON_FILE_ROW_HEIGHT = 44        // .addon-menu-tertiary-item 40px + 4px gap
+const ADDON_FILE_SECTION_ROW_HEIGHT = 38 // .addon-menu-section-title 34px + 4px gap
 
 export function AddonMenu(props: AddonMenuProps): JSX.Element {
   const trackerModule = () => props.trackerModule ?? "design"
@@ -60,6 +68,22 @@ export function AddonMenu(props: AddonMenuProps): JSX.Element {
     if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)}KB`
     return `${(bytes / (1024 * 1024)).toFixed(1)}MB`
   }
+
+  // 设计文件三级菜单虚拟化行;
+  const designFileRows = createMemo<AddonFileRow[]>(() => {
+    const files = props.artifactFiles
+    const rows: AddonFileRow[] = []
+    if (!files) return rows
+    if (files.generated.length > 0) {
+      if (workspaceKind() !== "code") rows.push({ type: "section", key: "s:generated", title: "生成文件" })
+      for (const file of files.generated) rows.push({ type: "file", key: `f:generated:${file.path}`, file })
+    }
+    if (files.uploaded.length > 0) {
+      rows.push({ type: "section", key: "s:uploaded", title: "上传文件" })
+      for (const file of files.uploaded) rows.push({ type: "file", key: `f:uploaded:${file.path}`, file })
+    }
+    return rows
+  })
 
   const handleDesignFileMouseEnter = (e: MouseEvent, file: ArtifactFile) => {
     if (designPreviewTimer) { clearTimeout(designPreviewTimer); designPreviewTimer = undefined }
@@ -825,6 +849,9 @@ export function AddonMenu(props: AddonMenuProps): JSX.Element {
                 {/* Tertiary panel: files list */}
                 <div class="addon-menu-tertiary" style={{ width: '400px', padding: '12px 8px' }}>
                   <div class="addon-menu-files-header">{workspaceKind() === "code" ? "项目文件" : "当前会话"}</div>
+                  <Show when={props.artifactFiles?.truncated}>
+                    <div class="addon-menu-files-truncated">文件过多，仅显示部分结果，可能不完整</div>
+                  </Show>
                   <div class="addon-menu-tertiary-content" style={{ 'max-height': '364px' }}>
                     <Show when={!props.artifactFiles || (props.artifactFiles.generated.length === 0 && props.artifactFiles.uploaded.length === 0)}>
                       <div class="addon-menu-empty-state">
@@ -832,15 +859,20 @@ export function AddonMenu(props: AddonMenuProps): JSX.Element {
                         <span class="addon-menu-empty-state-text">{props.filesLoading ? "正在加载文件…" : "暂无内容"}</span>
                       </div>
                     </Show>
-                    <Show when={props.artifactFiles && props.artifactFiles.generated.length > 0}>
-                      <Show when={workspaceKind() !== "code"}>
-                        <div class="addon-menu-section-title">生成文件</div>
-                      </Show>
-                      <For each={props.artifactFiles?.generated ?? []}>
-                        {(file) => {
-                          const sel: MentionSelection = { type: 'file', filename: file.name, path: file.path }
-                          const FileIcon = getFileIcon(file.kind, file.name)
+                    <Virtualizer data={designFileRows()} overscan={6} itemSize={ADDON_FILE_ROW_HEIGHT}>
+                      {(row) => {
+                        if (row.type === "section") {
                           return (
+                            <div style={{ height: `${ADDON_FILE_SECTION_ROW_HEIGHT}px`, "padding-bottom": "4px" }}>
+                              <div class="addon-menu-section-title">{row.title}</div>
+                            </div>
+                          )
+                        }
+                        const file = row.file
+                        const sel: MentionSelection = { type: 'file', filename: file.name, path: file.path }
+                        const FileIcon = getFileIcon(file.kind, file.name)
+                        return (
+                          <div style={{ height: `${ADDON_FILE_ROW_HEIGHT}px`, "padding-bottom": "4px" }}>
                             <button
                               type="button"
                               class={`addon-menu-tertiary-item ${isFileSelectedLocal(sel) ? 'addon-menu-tertiary-item--selected' : ''}`}
@@ -857,37 +889,10 @@ export function AddonMenu(props: AddonMenuProps): JSX.Element {
                               <span class="addon-menu-tertiary-item-text" title={file.name}>{file.name}</span>
                               <span class="addon-menu-item-path" title={file.path}>{file.path}</span>
                             </button>
-                          )
-                        }}
-                      </For>
-                    </Show>
-                    <Show when={props.artifactFiles && props.artifactFiles.uploaded.length > 0}>
-                      <div class="addon-menu-section-title">上传文件</div>
-                      <For each={props.artifactFiles?.uploaded ?? []}>
-                        {(file) => {
-                          const sel: MentionSelection = { type: 'file', filename: file.name, path: file.path }
-                          const FileIcon = getFileIcon(file.kind, file.name)
-                          return (
-                            <button
-                              type="button"
-                              class={`addon-menu-tertiary-item ${isFileSelectedLocal(sel) ? 'addon-menu-tertiary-item--selected' : ''}`}
-                              onClick={() => handleFileClick(file)}
-                              onMouseEnter={(e) => handleDesignFileMouseEnter(e, file)}
-                              onMouseLeave={handleDesignFileMouseLeave}
-                            >
-                              <div class={`mention-checkbox ${isFileSelectedLocal(sel) ? 'mention-checkbox--checked' : ''}`}>
-                                <Show when={isFileSelectedLocal(sel)}>
-                                  <Icon name="check" size="small" style="color: white" />
-                                </Show>
-                              </div>
-                              <FileIcon size={20} />
-                              <span class="addon-menu-tertiary-item-text" title={file.name}>{file.name}</span>
-                              <span class="addon-menu-item-path" title={file.path}>{file.path}</span>
-                            </button>
-                          )
-                        }}
-                      </For>
-                    </Show>
+                          </div>
+                        )
+                      }}
+                    </Virtualizer>
                   </div>
                   {/* 取消/确认按钮 */}
                   <div class="addon-menu-design-footer">

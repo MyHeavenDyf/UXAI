@@ -1,0 +1,160 @@
+import { createEffect, onCleanup, onMount } from "solid-js"
+import { createStore } from "solid-js/store"
+import type { BoardMention, BoardReference } from "@opencode-ai/core/studio-board"
+import { boardMentionContent, boardMentionDraft, boardMentionKey, boardReferenceNames } from "@opencode-ai/core/studio-board-mention"
+import { studioMentionName } from "@opencode-ai/core/studio-mentions"
+import { createStudioMentionEditor, type StudioMentionPreview } from "../studio-mentions"
+import { StudioReferencePreview } from "../studio-composer-parts"
+
+export type BoardPromptApi = { capture: () => void; insert: (reference: BoardReference) => void }
+
+export function StudioBoardPrompt(props: {
+  prompt: string
+  mentions?: BoardMention[]
+  references: BoardReference[]
+  referencesPending?: boolean
+  disabled: boolean
+  mediaURL: (value?: string) => string | undefined
+  onChange: (prompt: string, mentions?: BoardMention[]) => void
+  onOpen: (anchor: HTMLElement) => void
+  onClose: () => void
+  onGenerate: () => void
+  onUpload: (files: File[]) => void
+  onReady: (api: BoardPromptApi | undefined) => void
+}) {
+  let input!: HTMLDivElement
+  let anchor!: HTMLSpanElement
+  const [state, setState] = createStore({ composing: false, preview: undefined as StudioMentionPreview | undefined })
+  const references = () => props.references.filter((reference) => reference.role === "reference")
+  const item = (reference: BoardReference) => ({
+    key: boardMentionKey(reference),
+    name: studioMentionName(boardReferenceNames(props, references()).find((item) => boardMentionKey(item) === boardMentionKey(reference))?.title ?? reference.title),
+    src: props.mediaURL(reference.image),
+  })
+  const items = () => [
+    ...references().map(item),
+    ...(props.referencesPending
+      ? (props.mentions ?? [])
+          .filter(
+            (mention) => !references().some((reference) => boardMentionKey(reference) === boardMentionKey(mention)),
+          )
+          .map((mention) => ({
+            key: boardMentionKey(mention),
+            name: props.prompt
+              .slice(mention.start, mention.end)
+              .replace(/\u200B/g, "")
+              .slice(1),
+            src: undefined,
+          }))
+      : []),
+  ]
+  const editor = createStudioMentionEditor(() => input, {
+    enabled: () => !props.disabled,
+    changed: () => sync(),
+    preview: (value) => setState("preview", value),
+  })
+  const sync = () => {
+    const value = boardMentionDraft(editor.read(), [...references(), ...(props.mentions ?? [])])
+    if (!value.prompt) input.replaceChildren()
+    props.onChange(value.prompt, props.referencesPending && !props.mentions && !value.mentions.length ? undefined : value.mentions)
+    editor.capture()
+  }
+  const typed = () => {
+    if (props.disabled || state.composing) return
+    const rect = editor.atRect()
+    if (!rect) return
+    anchor.style.left = `${rect.right}px`
+    anchor.style.top = `${rect.top}px`
+    props.onOpen(anchor)
+  }
+  onMount(() => {
+    props.onReady({
+      capture: editor.capture,
+      insert: (reference) => {
+        if (editor.insert(item(reference))) props.onClose()
+      },
+    })
+    document.addEventListener("selectionchange", editor.capture)
+    onCleanup(() => {
+      props.onReady(undefined)
+      document.removeEventListener("selectionchange", editor.capture)
+    })
+  })
+  createEffect(() => {
+    if (!input || state.composing) return
+    const content = boardMentionContent(props)
+    editor.reconcile(items(), props.referencesPending)
+    const current = editor.read()
+    if (current.prompt === content.prompt && JSON.stringify(current.mentions) === JSON.stringify(content.mentions)) return
+    input.replaceChildren(editor.fragment(content, items()))
+    setState("preview", undefined)
+    editor.reset()
+  })
+  return (
+    <>
+      <div
+        ref={input!}
+        class="studio-composer-input studio-board-prompt"
+        role="textbox"
+        aria-label="生成提示词"
+        aria-multiline="true"
+        aria-disabled={props.disabled}
+        contenteditable={!props.disabled}
+        data-placeholder="上传参考图、输入文字或@主体，描述你想生成的图片。"
+        onInput={() => {
+          if (!state.composing) {
+            sync()
+            typed()
+          }
+        }}
+        onMouseUp={editor.capture}
+        onKeyUp={editor.capture}
+        onBlur={editor.capture}
+        onCopy={editor.clipboard}
+        onCut={editor.clipboard}
+        onCompositionStart={() => setState("composing", true)}
+        onCompositionEnd={() => {
+          // Commit the browser's composition before allowing draft updates to rebuild the DOM.
+          sync()
+          setState("composing", false)
+          typed()
+        }}
+        onPaste={(event) => {
+          if (props.disabled) {
+            event.preventDefault()
+            return
+          }
+          const files = Array.from(event.clipboardData?.files ?? []).filter((file) => file.type.startsWith("image/"))
+          if (files.length) {
+            event.preventDefault()
+            props.onUpload(files)
+            return
+          }
+          editor.paste(event, items())
+        }}
+        onKeyDown={(event) => {
+          if (event.isComposing || state.composing || props.disabled) return
+          editor.capture()
+          if (event.key === "Escape") {
+            event.preventDefault()
+            props.onClose()
+            return
+          }
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            event.preventDefault()
+            sync()
+            props.onGenerate()
+            return
+          }
+          if (event.key === "Backspace" && editor.removeBeforeCaret()) event.preventDefault()
+        }}
+      />
+      <span
+        ref={anchor!}
+        aria-hidden="true"
+        style={{ position: "fixed", width: "0", height: "0", "pointer-events": "none" }}
+      />
+      <StudioReferencePreview value={state.preview} />
+    </>
+  )
+}

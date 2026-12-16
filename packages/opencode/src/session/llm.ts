@@ -54,6 +54,11 @@ export type StreamInput = {
   retries?: number
   toolChoice?: "auto" | "required" | "none"
   compactionAttempted?: number
+  /**
+   * 正式模型请求即将发出时调用一次。
+   * 标题生成等后台任务靠它确保晚于主请求启动，不再靠固定延迟猜测。
+   */
+  onDispatched?: () => void
 }
 
 export type StreamRequest = StreamInput & {
@@ -452,6 +457,13 @@ const live: Layer.Layer<
             )
 
             const result = yield* run({ ...input, abort: ctrl.signal })
+
+            // 主请求已进入 Provider 请求阶段：通知调用方（标题任务据此延后启动）。
+            try {
+              input.onDispatched?.()
+            } catch {
+              // 回调异常不得影响主请求。
+            }
 
             return Stream.fromAsyncIterable(result.fullStream, (e) => (e instanceof Error ? e : new Error(String(e))))
           }),

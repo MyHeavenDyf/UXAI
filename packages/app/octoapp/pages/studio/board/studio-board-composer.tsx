@@ -6,6 +6,7 @@ import {
   type BoardDocument,
   type BoardReference,
   type BoardSettings,
+  type BoardMention,
 } from "@opencode-ai/core/studio-board"
 import {
   StyleMenu,
@@ -19,15 +20,15 @@ import {
 } from "../studio-composer"
 import { studioPermissionState } from "../studio-permission-store"
 import { referenceImageLimit, styleModelLabel } from "../data"
-import { StudioImageSettingsLabel, StudioMentionMenu } from "../studio-composer-parts"
+import { StudioReferenceImages, StudioImageSettingsLabel, StudioMentionMenu } from "../studio-composer-parts"
 import { getDefaultDimensions, STUDIO_VIDEO_INPUT_MODES } from "../studio-shared"
+import { StudioBoardPrompt, type BoardPromptApi } from "./studio-board-prompt"
 
 export function StudioBoardComposer(props: {
   card: BoardCard
   document: BoardDocument
   references: BoardReference[]
-  currentImage?: string
-  onUseCurrentImage?: () => void
+  referencesPending?: boolean
   anchor: { left: number; top: number; width: number }
   hidden?: boolean
   blocked: boolean
@@ -42,22 +43,23 @@ export function StudioBoardComposer(props: {
     composer: (element: HTMLDivElement) => void
     uploadInput: (element: HTMLInputElement) => void
     dropdown: (element: HTMLDivElement) => void
-    menuButton: (tab: string, element: HTMLDivElement) => void
+    menuButton: (tab: string, element: HTMLElement) => void
   }
   onUpload: (files: File[]) => void
   onDropUpload: (files: File[], role: BoardReference["role"]) => void
   onSwapFrames: () => void
   onPickUpload: (role: BoardReference["role"]) => void
   onRemoveReference: (reference: BoardReference) => void
-  onPrompt: (value: string) => void
+  onPrompt: (value: string, mentions?: BoardMention[]) => void
   onMenuTab: (tab: string) => void
   onStyleModel: (model: string) => void
   onSetting: <K extends keyof BoardSettings>(key: K, value: BoardSettings[K]) => void
-  onMention: (index: number) => void
   onGenerate: () => void
   onRetryPermission: () => void
 }) {
   let input!: HTMLTextAreaElement
+  let prompt: BoardPromptApi | undefined
+  let referenceButton!: HTMLDivElement
   const inputMode = () => props.card.draft.settings.videoInputMode ?? "first-last-frame"
   const firstLastFrame = () => props.card.kind === "video" && inputMode() === "first-last-frame"
   const frame = (role: BoardReference["role"]) => props.references.find((ref) => ref.role === role)
@@ -89,7 +91,7 @@ export function StudioBoardComposer(props: {
       <input
         ref={props.elements.uploadInput}
         type="file"
-        accept="image/png,image/jpeg,image/webp"
+        accept=".png,.jpg,.jpeg,.webp"
         hidden
         onChange={(event) => {
           const files = Array.from(event.currentTarget.files ?? [])
@@ -146,93 +148,72 @@ export function StudioBoardComposer(props: {
       </Show>
       <div class="studio-composer-input-row" classList={{ "with-reference": !firstLastFrame() }}>
         <Show when={!firstLastFrame()}>
-          <div
-            class="studio-board-input-references"
-            onDragOver={(event) => event.preventDefault()}
-            onDrop={(event) => drop(event, "reference")}
-          >
-            <For each={props.references}>
-              {(ref) => (
-                <div class="studio-board-input-reference" title={ref.title}>
-                  <img class="studio-composer-ref-image" src={props.mediaURL(ref.image)} alt={ref.title} />
-                  <button
-                    type="button"
-                    class="studio-composer-ref-remove"
-                    aria-label={`删除参考图 ${ref.title}`}
-                    title="删除参考图"
-                    disabled={props.blocked}
-                    onClick={() => props.onRemoveReference(ref)}
-                  >
-                    ×
-                  </button>
-                </div>
-              )}
-            </For>
-            <Show
-              when={
-                props.references.length < referenceImageLimit(props.card.draft.settings.styleModel) &&
-                props.card.draft.references?.length === 0 &&
-                !props.document.draftEdges.some(
-                  (edge) => edge.targetID === props.card.id && edge.purpose !== "derivation",
-                ) &&
-                props.currentImage
-              }
-            >
-              <button
-                type="button"
-                class="studio-board-input-reference studio-board-input-current"
-                title="使用当前图片作为参考"
-                aria-label="使用当前图片作为参考"
-                disabled={props.blocked}
-                onClick={props.onUseCurrentImage}
-              >
-                <img src={props.mediaURL(props.currentImage)} alt="" />
-                <span>引用</span>
-              </button>
-            </Show>
-            <Show
-              when={
+          <div onDragOver={(event) => event.preventDefault()} onDrop={(event) => drop(event, "reference")}>
+            <StudioReferenceImages
+              assets={props.references}
+              name={(ref) => ref.title}
+              source={(ref) => props.mediaURL(ref.image)}
+              canAdd={
                 props.references.length <
                 (props.card.kind === "video"
                   ? BOARD_VIDEO_REFERENCE_LIMIT
                   : referenceImageLimit(props.card.draft.settings.styleModel))
               }
-            >
-              <button
-                type="button"
-                class="studio-board-input-reference studio-board-input-add"
-                title={props.references.length ? "继续上传参考图" : "上传参考图"}
-                aria-label={props.references.length ? "继续上传参考图" : "上传参考图"}
-                disabled={props.blocked}
-                onClick={() => props.onPickUpload("reference")}
-              >
-                ＋
-              </button>
-            </Show>
+              disabled={props.blocked}
+              onPick={() => props.onPickUpload("reference")}
+              onRemove={props.onRemoveReference}
+            />
           </div>
         </Show>
-        <textarea
-          ref={input!}
-          aria-label="生成提示词"
-          placeholder={
-            props.card.kind === "image" ? "上传参考图、输入文字，描述你想生成的图片。" : "描述你想生成的画面…"
+        <Show
+          when={props.showMentionEntry}
+          fallback={
+            <textarea
+              ref={input!}
+              aria-label="生成提示词"
+              placeholder={
+                props.card.kind === "image" ? "上传参考图、输入文字，描述你想生成的图片。" : "描述你想生成的画面…"
+              }
+              value={props.card.draft.prompt}
+              disabled={props.blocked}
+              onInput={(event) => props.onPrompt(event.currentTarget.value)}
+              onPaste={(event) => {
+                const files = Array.from(event.clipboardData?.files ?? []).filter((file) =>
+                  file.type.startsWith("image/"),
+                )
+                if (!files.length || props.blocked) return
+                event.preventDefault()
+                props.onDropUpload(files, firstLastFrame() ? "firstFrame" : "reference")
+              }}
+              onKeyDown={(event) => {
+                if (!event.isComposing && event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                  event.preventDefault()
+                  props.onGenerate()
+                }
+              }}
+            />
           }
-          value={props.card.draft.prompt}
-          disabled={props.blocked}
-          onInput={(event) => props.onPrompt(event.currentTarget.value)}
-          onPaste={(event) => {
-            const files = Array.from(event.clipboardData?.files ?? []).filter((file) => file.type.startsWith("image/"))
-            if (!files.length || props.blocked) return
-            event.preventDefault()
-            props.onDropUpload(files, firstLastFrame() ? "firstFrame" : "reference")
-          }}
-          onKeyDown={(event) => {
-            if (!event.isComposing && event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-              event.preventDefault()
-              props.onGenerate()
-            }
-          }}
-        />
+        >
+          <StudioBoardPrompt
+            prompt={props.card.draft.prompt}
+            mentions={props.card.draft.mentions}
+            references={props.references}
+            referencesPending={props.referencesPending}
+            disabled={props.blocked}
+            mediaURL={props.mediaURL}
+            onChange={props.onPrompt}
+            onReady={(api) => {
+              prompt = api
+            }}
+            onOpen={(anchor) => {
+              props.elements.menuButton("references", anchor)
+              props.onMenuTab("references")
+            }}
+            onClose={() => props.onMenuTab("")}
+            onGenerate={props.onGenerate}
+            onUpload={(files) => props.onDropUpload(files, "reference")}
+          />
+        </Show>
       </div>
       <Show when={props.notice}>
         <p class="studio-board-reference-warning" role="status">
@@ -285,14 +266,23 @@ export function StudioBoardComposer(props: {
             </IconTool>
           </div>
           <Show when={props.showMentionEntry}>
-            <div ref={(el) => props.elements.menuButton("references", el)}>
+            <div
+              ref={(el) => {
+                referenceButton = el
+                props.elements.menuButton("references", el)
+              }}
+            >
               <StudioToolbarTooltip label="引用参考">
                 <IconTool
                   label="引用参考"
                   title=""
                   class="studio-composer-icon-at"
                   disabled={props.blocked}
-                  onClick={() => props.onMenuTab(props.menuTab === "references" ? "" : "references")}
+                  onPointerDown={() => prompt?.capture()}
+                  onClick={() => {
+                    props.elements.menuButton("references", referenceButton)
+                    props.onMenuTab(props.menuTab === "references" ? "" : "references")
+                  }}
                 />
               </StudioToolbarTooltip>
             </div>
@@ -305,19 +295,7 @@ export function StudioBoardComposer(props: {
           aria-label="发送新任务"
           disabled={!props.canGenerate}
           onClick={() => props.onGenerate()}
-        >
-          <svg
-            viewBox="0 0 24 24"
-            width="16"
-            height="16"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.7"
-            aria-hidden="true"
-          >
-            <path d="m12 5 0 14M6 11l6-6 6 6" />
-          </svg>
-        </button>
+        />
       </div>
       <Show when={props.menuTab && !props.menusBlocked}>
         <div
@@ -414,11 +392,7 @@ export function StudioBoardComposer(props: {
               assets={props.references}
               name={(ref) => ref.title}
               source={(ref) => props.mediaURL(ref.image)}
-              onSelect={(_, index) => {
-                props.onMention(index)
-                input.focus()
-                input.setSelectionRange(input.value.length, input.value.length)
-              }}
+              onSelect={(reference) => prompt?.insert(reference)}
               onClose={() => props.onMenuTab("")}
             />
           </Show>

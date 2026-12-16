@@ -19,8 +19,9 @@ import { useSessionPin, peekRecentPositionBeforePin } from "@/hooks/use-session-
 import { SidebarShell, SidebarSectionHeader } from "@/components/sidebar-shell"
 import { SessionList } from "@/components/session-list"
 import { SessionContextMenu } from "@/components/session-context-menu"
+import { IconScheduleClock } from "@/components/schedule-icons"
 
-export type SidebarGroup = { id: string; name: string }
+export type SidebarGroup = { id: string; name: string; studio_mode?: "conversation" | "board" }
 
 export type SessionDropTarget =
   | { type: "session"; sessionId: string; position: "before" | "after"; section: "pinned" | "recent" | "group"; groupId?: string }
@@ -57,23 +58,31 @@ export type RecentSectionApi = {
   activeID: () => string | undefined
   sessions: () => Session[]
   append: (sessions: Session[]) => void
-  renderList: (sessions: Session[]) => JSX.Element
+  allSessions?: () => Session[]
+  dropGroup?: (id: string) => void
+  renderList: (sessions: Session[], groupID?: string) => JSX.Element
   hasMore: () => boolean
   loading: () => boolean
   loadMore: () => void
 }
 
 export type AgentSidebarProps = {
+  /** Studio renders pinned, grouped and recent rows inside its two scrollable panes. */
+  studioLayout?: boolean
   renderRecent?: (api: RecentSectionApi) => JSX.Element
   /** Pagination trigger. Defaults to scroll/viewport loading; manual callers use RecentSectionApi.loadMore. */
   loadMoreMode?: "scroll" | "manual"
   /** Optional move policy, checked before pinning, grouping or reordering. */
   canMoveSession?: (source: Session, target: SessionDropTarget, destination?: Session) => boolean
+  /** Classifies sessions created by scheduled-task runs. When provided, those
+   *  sessions leave the "最近" section and render in a dedicated "定时任务"
+   *  section at the top of the sidebar (above 置顶/分组/最近; insight/design sidebars). */
+  isScheduledSession?: (session: Session) => boolean
   /** Keep matching rows from a separate data source when the primary list refreshes. */
   retainSessionOnRefresh?: (session: Session) => boolean
   /** Called after successful local deletion or a matching server deletion event. May be called more than once. */
   onSessionDeleted?: (session: Session) => void
-  onNavigation?: (target: "project" | "skills" | "assets" | "design_system" | "best_practices" | "settings" | "update") => void
+  onNavigation?: (target: "project" | "skills" | "assets" | "design_system" | "best_practices" | "schedule" | "settings" | "update") => void
   // ── Data ──
   /** Current project directory. Caller is responsible for resolving this. */
   directory: string | null | undefined
@@ -150,7 +159,7 @@ export type AgentSidebarProps = {
   /** Called when the user selects a group in the "移动到分组" submenu. */
   onMoveToGroup?: (session: Session, groupId: string) => Promise<void> | void
   /** Called when the user clicks "移出此分组" in the context menu. */
-  onRemoveFromGroup?: (session: Session) => void
+  onRemoveFromGroup?: (session: Session) => Promise<void> | void
   /** Called when the user clicks "新建分组" in the "移动到分组" submenu. Implementations should open the create-group dialog, then move the current session into the newly created group. */
   onCreateGroupForSession?: (session: Session) => void
   /** Called when a session is reordered within a group via DnD. */
@@ -159,6 +168,8 @@ export type AgentSidebarProps = {
   // ── UI toggles ──
   showProjectInfo?: boolean
   showBottomNav?: boolean
+  /** 是否显示底部导航中的"记忆"入口(打开记忆弹窗)。默认不显示,由需要的页面显式开启 */
+  showMemoryEntry?: boolean
 
   // ── Settings (optional) ──
   showSettings?: boolean
@@ -320,6 +331,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
   const [loadingMoreSessions, setLoadingMoreSessions] = createSignal(false)
   const useServerPagination = () => !!props.fetchSessionPage
   const [pinnedCollapsed, setPinnedCollapsed] = createSignal(false)
+  const [scheduleCollapsed, setScheduleCollapsed] = createSignal(false)
   // Declared before loadMoreFromServer and the auto-fill effects below: every
   // auto-fill path must gate on collapsed() — in inlineBeforeSection mode
   // (insight sidebar) collapsing the recent section unmounts SessionList but
@@ -339,12 +351,25 @@ export function AgentSidebar(props: AgentSidebarProps) {
   )
   const recentSessions = createMemo(() =>
     sessionList
-      .filter(s => !s.pinned && !props.sessionGroupMapping?.[s.id])
+      .filter(s => !s.pinned && !props.sessionGroupMapping?.[s.id] && !props.isScheduledSession?.(s))
       .sort((a, b) => {
         const sa = Number(a.sort_order), sb = Number(b.sort_order)
         if (sa !== sb) return sa - sb
         return (b.time.updated ?? 0) - (a.time.updated ?? 0)
       })
+  )
+  // 定时执行会话分区:与「最近」同序(sort_order 优先、time 次之),置顶/进分组
+  // 的仍留在原分区(用户显式动作优先于来源分类)。
+  const scheduledSessions = createMemo(() =>
+    props.isScheduledSession
+      ? sessionList
+          .filter(s => props.isScheduledSession!(s) && !s.pinned && !props.sessionGroupMapping?.[s.id])
+          .sort((a, b) => {
+            const sa = Number(a.sort_order), sb = Number(b.sort_order)
+            if (sa !== sb) return sa - sb
+            return (b.time.updated ?? 0) - (a.time.updated ?? 0)
+          })
+      : [],
   )
 
   const VISIBLE_BATCH = 30
@@ -831,6 +856,11 @@ export function AgentSidebar(props: AgentSidebarProps) {
         pendingSessionEvents.push(event)
         if (event.info.directory === resolvedDir()) loadEvents?.push(event)
       }
+      // 去抖分路径:服务端分页侧栏(make/insight)的 flushSessionEvents 是纯本地
+      // store 合并,无网络往返——固定 1s 会让"发送消息/touch 后会话归位顶部"滞后
+      // 一秒,先停在旧位置再"闪"上去;50ms(约三帧)足够合并同一突发内的事件,
+      // 又让重排即时可见。非分页路径走 refetch()(网络往返,首轮 MCP 初始化可能
+      // 突发大量 session.updated),维持 1s 批量去抖。
       refetchTimer = setTimeout(async () => {
         if (useServerPagination()) {
           flushSessionEvents()
@@ -848,7 +878,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
             if (!userScrolled) scrollToSession(id)
           }
         }
-      }, 1000)
+      }, useServerPagination() ? 50 : 1000)
     }
   })
   onCleanup(unsub)
@@ -1002,15 +1032,20 @@ export function AgentSidebar(props: AgentSidebarProps) {
     const mod = props.trackerModule ?? "session"
     tracker.interaction({ module: mod, name: "move-session-to-group" })
     if (session.pinned) void togglePin(session.id, { skipRestore: true })
-    props.onMoveToGroup?.(session, groupId)
+    void Promise.resolve(props.onMoveToGroup?.(session, groupId)).catch((error: unknown) => showToast({ title: "移动分组失败", description: error instanceof Error ? error.message : String(error) }))
     closeContextMenu()
   }
 
   function handleRemoveFromGroup(session: Session) {
-    const mod = props.trackerModule ?? "session"
-    tracker.interaction({ module: mod, name: "remove-session-from-group" })
-    props.onRemoveFromGroup?.(session)
+    tracker.interaction({ module: props.trackerModule ?? "session", name: "remove-session-from-group" })
     closeContextMenu()
+    void Promise.resolve(props.onRemoveFromGroup?.(session)).then(async () => {
+      if (!props.studioLayout) return
+      const order = Math.max(0, ...sessionList.map((item) => Number(item.sort_order))) + 1
+      await globalSDK.createClient({ directory: session.directory }).session.update({ sessionID: session.id, sort_order: order }, { throwOnError: true })
+      const index = sessionList.findIndex((item) => item.id === session.id)
+      if (index >= 0) setSessionList(index, "sort_order", order)
+    }).catch((error: unknown) => showToast({ title: "移出分组失败", description: error instanceof Error ? error.message : String(error) }))
   }
 
   function handleCreateGroupForSession(session: Session) {
@@ -1113,6 +1148,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
     dialog.show(() => (
       <DialogDeleteSession
         name={sessionTitle(session.title) ?? language.t("command.session.new")}
+        kind={props.studioLayout ? session.studio_mode === "board" ? "画布" : "对话" : undefined}
         onDelete={() => deleteSession(session)}
       />
     ))
@@ -1156,7 +1192,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
     navigate(props.buildNewRoute())
   }
 
-  const renderRecentList = (sessions: Session[]) => (
+  const renderRecentList = (sessions: Session[], groupID?: string) => (
     <SessionList
       sessions={sessions}
       activeSessionId={props.activeSessionId()}
@@ -1164,6 +1200,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
       isOnboarding={isOnboarding()}
       hoverOnActive
       leading={props.renderLeading}
+      emptyText={props.studioLayout ? "" : undefined}
       onSessionClick={handleSessionClick}
       onSessionContextMenu={handleSessionContextMenu}
       onSessionActionClick={handleSessionContextMenu}
@@ -1187,12 +1224,45 @@ export function AgentSidebar(props: AgentSidebarProps) {
           type: "session",
           sessionId: session.id,
           position: sessionDropPosition() ?? "before",
-          section: "recent",
+          section: groupID ? "group" : "recent",
+          groupId: groupID,
         })
       }}
-      onEmptyDrop={() => performSessionMove({ type: "section", section: "recent" })}
+      onEmptyDrop={() => performSessionMove(groupID ? { type: "group", groupId: groupID } : { type: "section", section: "recent" })}
       plainEmptyDropZone
     />
+  )
+
+  // 顶部「定时任务」分区:定时执行会话的专用列表(时钟图标替代状态点),与
+  // 「置顶/分组/最近」同级且置于最上;点击/右键/激活态与普通会话行一致;不参与
+  // 拖拽排序(排序目标是「最近」列表,语义不符)。
+  const renderScheduleSection = () => (
+    <Show when={scheduledSessions().length > 0}>
+      <SidebarSectionHeader
+        title="定时任务"
+        icon={() => <IconScheduleClock size={16} class="text-[#777777]" />}
+        collapsed={scheduleCollapsed()}
+        onToggleCollapse={() => {
+          tracker.interaction({ module: props.trackerModule ?? "session", name: "toggle-schedule-section" })
+          setScheduleCollapsed((v) => !v)
+        }}
+        class="section-header-inline"
+      />
+      <Show when={!scheduleCollapsed()}>
+        <SessionList
+          sessions={scheduledSessions()}
+          activeSessionId={props.activeSessionId()}
+          stable={stable() || (!!props.showFirstPageEarly && scheduledSessions().length > 0)}
+          hoverOnActive
+          leading={() => <IconScheduleClock size={16} class="text-[rgba(0,0,0,0.6)]" />}
+          emptyText="暂无定时任务"
+          onSessionClick={handleSessionClick}
+          onSessionContextMenu={handleSessionContextMenu}
+          onSessionActionClick={handleSessionContextMenu}
+          isContextTarget={(s) => contextMenu.show && contextMenu.session?.id === s.id}
+        />
+      </Show>
+    </Show>
   )
 
   return (
@@ -1201,6 +1271,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
         onNavigation={props.onNavigation}
         showProjectInfo={props.showProjectInfo}
         showBottomNav={props.showBottomNav}
+        showMemoryEntry={props.showMemoryEntry}
         newButtonText={props.newButtonText ?? "新建对话"}
         onNewClick={newSession}
         sectionTitle={props.sectionTitle}
@@ -1212,7 +1283,9 @@ export function AgentSidebar(props: AgentSidebarProps) {
         newButtonSuffix={props.newButtonSuffix}
         headerExtra={props.headerExtra}
         beforeSection={() => (
-          <>
+          <Show when={!props.studioLayout}>
+            {/* 定时任务分区置于最顶:与「置顶/分组/最近」同级的独立区(设计稿) */}
+            {props.isScheduledSession ? renderScheduleSection() : undefined}
             <Show when={pinnedSessions().length > 0}>
               <div
                 onDragOver={(e) => {
@@ -1302,7 +1375,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
               handleSessionDrop: performSessionMove,
               renderLeading: props.renderLeading,
             })}
-          </>
+          </Show>
         )}
         inlineBeforeSection={props.inlineBeforeSection}
         collapsed={props.renderRecent ? false : collapsed()}
@@ -1316,14 +1389,17 @@ export function AgentSidebar(props: AgentSidebarProps) {
                 ? "design_system"
                 : location.pathname === "/best-practices"
                   ? "best_practice"
-                  : activeNav()
+                  : location.pathname === "/schedule"
+                    ? "schedule"
+                    : activeNav()
         }
         onNavClick={(key) => {
           if (
             key === "skill_market" ||
             key === "knowledge_base" ||
             key === "design_system" ||
-            key === "best_practice"
+            key === "best_practice" ||
+            key === "schedule"
           ) {
             if (key === "skill_market" && props.onSkillClick) {
               props.onSkillClick()
@@ -1336,7 +1412,9 @@ export function AgentSidebar(props: AgentSidebarProps) {
                     ? "/assets"
                     : key === "design_system"
                       ? "/design-system"
-                      : "/best-practices",
+                      : key === "schedule"
+                        ? "/schedule"
+                        : "/best-practices",
               )
             }
             return
@@ -1349,6 +1427,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
           {props.renderRecent?.({
             activeID: props.activeSessionId,
             sessions: recentSessions,
+            allSessions: () => sessionList.filter((session) => !session.time.archived).sort((a, b) => Number(a.sort_order) - Number(b.sort_order) || b.time.updated - a.time.updated),
             append: (sessions) =>
               setSessionList(
                 produce((draft) => {
@@ -1360,6 +1439,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
                 }),
               ),
             renderList: renderRecentList,
+            dropGroup: (groupId) => { void performSessionMove({ type: "group", groupId }) },
             hasMore: hasMoreSessions,
             loading: loadingMoreSessions,
             loadMore: () => {
@@ -1377,9 +1457,18 @@ export function AgentSidebar(props: AgentSidebarProps) {
         groups={props.groups}
         sessionGroupMapping={props.sessionGroupMapping}
         trackerModule={props.trackerModule}
+        studioLayout={props.studioLayout}
         onClose={closeContextMenu}
         onRename={(s) => { closeContextMenu(); startRename(s) }}
         onTogglePin={(s) => { closeContextMenu(); togglePin(s.id) }}
+        onViewSchedule={
+          contextMenu.session && props.isScheduledSession?.(contextMenu.session)
+            ? () => {
+                if (props.sidebarSourceKey) layout.sidebarSource.set(props.sidebarSourceKey)
+                navigate("/schedule")
+              }
+            : undefined
+        }
         onDelete={handleContextMenuDelete}
         onMoveToGroup={handleMoveToGroup}
         onRemoveFromGroup={handleRemoveFromGroup}

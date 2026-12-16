@@ -41,6 +41,7 @@ import { SystemPrompt } from "../../src/session/system"
 import { Shell } from "../../src/shell/shell"
 import { Snapshot } from "../../src/snapshot"
 import { ToolRegistry } from "@/tool/registry"
+import { Schedule } from "@/schedule/schedule"
 import { Truncate } from "@/tool/truncate"
 import * as Log from "@opencode-ai/core/util/log"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
@@ -251,6 +252,7 @@ function makeHttp(mcpLayer: Layer.Layer<MCP.Service> = mcp) {
     Layer.provide(CrossSpawnSpawner.defaultLayer),
     Layer.provide(Ripgrep.defaultLayer),
     Layer.provide(Format.defaultLayer),
+    Layer.provide(Schedule.defaultLayer),
     Layer.provideMerge(todo),
     Layer.provideMerge(question),
     Layer.provideMerge(deps),
@@ -2078,6 +2080,55 @@ it.live("keeps stored part order stable when file resolution is async", () =>
 
 // Special characters in filenames
 
+it.live("stores scheduled attachments separately from the visible user prompt", () =>
+  provideTmpdirInstance(
+    (dir) =>
+      Effect.gen(function* () {
+        const notes = path.join(dir, "notes #1.txt")
+        const document = path.join(dir, "research.pdf")
+        const image = path.join(dir, "chart.png")
+        yield* Effect.promise(() =>
+          Promise.all([
+            Bun.write(notes, "attachment content"),
+            Bun.write(document, "%PDF-1.7"),
+            Bun.write(image, Uint8Array.of(137, 80, 78, 71)),
+          ]),
+        )
+
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const session = yield* sessions.create({})
+        const text = "Summarize the attachments"
+        const template = [text, ...[notes, document, image].map((file) => `@${JSON.stringify(file)}`)].join("\n")
+        const parts = yield* prompt.resolvePromptParts(template, { agent: "octo_insight" })
+        const message = yield* prompt.prompt({ sessionID: session.id, parts, noReply: true })
+        const stored = MessageV2.get({ sessionID: session.id, messageID: message.info.id })
+
+        expect(stored.parts.filter((part) => part.type === "text" && !part.synthetic)).toEqual([
+          expect.objectContaining({ text }),
+        ])
+        expect(stored.parts).toContainEqual(
+          expect.objectContaining({
+            type: "text",
+            synthetic: true,
+            text: `[附件]\n- notes #1.txt: ${notes}\n- research.pdf: ${document}`,
+          }),
+        )
+        expect(stored.parts).toContainEqual(
+          expect.objectContaining({ type: "text", synthetic: true, text: expect.stringContaining("attachment content") }),
+        )
+        expect(stored.parts.filter((part) => part.type === "file")).toEqual([
+          expect.objectContaining({ filename: "notes #1.txt", mime: "text/plain" }),
+          expect.objectContaining({ filename: "chart.png", mime: "image/png", url: "data:image/png;base64,iVBORw==" }),
+        ])
+        const design = yield* prompt.resolvePromptParts(template, { agent: "octo_make" })
+        expect(design.filter((part) => part.type === "file").map((part) => part.filename)).toEqual(["chart.png"])
+        yield* sessions.remove(session.id)
+      }),
+    { git: true, config: cfg },
+  ),
+)
+
 it.live("handles filenames with # character", () =>
   provideTmpdirInstance(
     (dir) =>
@@ -2670,6 +2721,56 @@ it.live(
           const status = yield* SessionStatus.Service
           expect((yield* status.get(chat.id)).type).toBe("idle")
         }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+// 回归:轮次结束(busy→idle)必须补发 session.updated 并 bump time_updated,
+// 同时把手动拖拽写入的 sort_order 归零。侧栏「最近」按 (sort_order asc,
+// time_updated desc) 排序,sort_order 不同时时间永远不参与比较——仅 bump time
+// 无法让会话回到顶部,必须同时归零。触发点在 SessionRunState 的 onIdle,对正常
+// 退出/报错/中断一律生效;载荷与 Session.touch 共用 touchPatch。
+it.live(
+  "session turn end publishes session.updated with a bumped time.updated and reset sort_order",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* () {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({ title: "Pinned" })
+        yield* seed(chat.id, { finish: "stop" })
+        // 模拟手动拖拽后该会话持有的具体 sort_order
+        yield* sessions.setSortOrder({ sessionID: chat.id, sortOrder: 5 })
+        const before = yield* sessions.get(chat.id)
+        expect(before.sort_order).toBe(5)
+        // 保证 touch 用的 Date.now() 严格晚于创建时间(Windows 时钟粒度兜底)
+        yield* Effect.sleep(25)
+
+        const updated: Array<{ time?: number; sort_order?: number }> = []
+        const onEvent = (global: {
+          payload?: {
+            type?: string
+            properties?: { sessionID?: string; info?: { time?: { updated?: number }; sort_order?: number } }
+          }
+        }) => {
+          const payload = global.payload
+          if (payload?.type !== "session.updated") return
+          if (payload.properties?.sessionID !== chat.id) return
+          updated.push({ time: payload.properties.info?.time?.updated, sort_order: payload.properties.info?.sort_order })
+        }
+        GlobalBus.on("event", onEvent)
+
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        GlobalBus.off("event", onEvent)
+
+        expect(result.info.role).toBe("assistant")
+        // onIdle 在 run 的 deferred 完成前执行,loop 返回时 touch 必已落库
+        const after = yield* sessions.get(chat.id)
+        expect(after.time.updated).toBeGreaterThan(before.time.updated)
+        expect(after.sort_order).toBe(0)
+        expect(updated).toContainEqual({ time: after.time.updated, sort_order: 0 })
+      }),
       { git: true, config: providerCfg },
     ),
   30_000,

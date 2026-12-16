@@ -16,12 +16,15 @@ import { tracker } from "@/utils/tracker"
 import { pickNextSession, sessionErrorMessage, sortedActiveSessions } from "@/utils/session-delete"
 import { useSessionDelete } from "@/hooks/use-session-delete"
 import { useSessionPin, peekRecentPositionBeforePin, orderRecentIds, recentAnchor, reinsertRecent } from "@/hooks/use-session-pin"
+import { useScheduleSessions } from "@/hooks/use-schedule-sessions"
 import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
 import { useSettings } from "@/context/settings"
 import { DialogDeleteSession } from "@/components/dialog-delete-session"
 import { DialogCreateGroup } from "@/components/dialog-create-group"
 import { SessionContextMenu } from "@/components/session-context-menu"
+import { ScheduleCreateDialog } from "@/components/schedule-create-dialog"
+import { IconScheduleAlarm } from "@/components/schedule-icons"
 import { useMakeGroupsContext } from "@/context/make-groups"
 import { ContextUsageTrigger } from "@/components/context-usage-trigger"
 
@@ -66,6 +69,9 @@ export function ConversationHeader(
     if (!id) return
     return sync.session.get(id)
   })
+  // 当前会话的定时任务:run.session_id → task 映射(任务删除后映射失效,按钮随之消失)
+  const { bySession: scheduleTaskBySession } = useScheduleSessions(() => sdk.directory || undefined)
+  const scheduleTask = createMemo(() => (sessionID() ? scheduleTaskBySession().get(sessionID()!) : undefined))
   const titleValue = createMemo(() => info()?.title)
   // 占位标题（"New session - <iso>"）尚未由 LLM 生成真标题，展示为「新会话」
   const realTitle = createMemo(() => {
@@ -266,6 +272,15 @@ export function ConversationHeader(
     ))
   }
 
+  // 闹钟入口:定时执行会话的头部按钮,打开当前任务的查看/编辑弹窗(hook 监听
+  // schedule.* 事件,保存后任务数据自动刷新)
+  function openScheduleTaskDialog() {
+    const task = scheduleTask()
+    if (!task) return
+    tracker.interaction({ module: "insight", name: "schedule-task-edit-open", extend: JSON.stringify({ entry: "header" }) })
+    dialog.show(() => <ScheduleCreateDialog directory={sdk.directory} task={task} onSaved={() => {}} />)
+  }
+
   return (
     <Show when={sessionID()}>
       {(id) => (
@@ -339,6 +354,18 @@ export function ConversationHeader(
               setTitle("menuOpen", !title.menuOpen)
             }}
           />
+          <Show when={scheduleTask()}>
+            <button
+              type="button"
+              class="flex items-center justify-center size-6 rounded-md shrink-0 cursor-pointer transition-colors hover:bg-black/5 active:bg-black/10"
+              style={{ color: "var(--octo-text-secondary)" }}
+              title="定时任务"
+              aria-label="查看定时任务"
+              onClick={openScheduleTaskDialog}
+            >
+              <IconScheduleAlarm size={16} />
+            </button>
+          </Show>
           <SessionContextMenu
             show={title.menuOpen && !!info()}
             x={menuPos().x}

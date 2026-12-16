@@ -13,12 +13,17 @@ import { LLM } from "@/session/llm"
 import { InstanceState } from "@/effect/instance-state"
 import { FileWatcher } from "@/file/watcher"
 import { ShareNext } from "@/share/share-next"
-import { Effect, Layer } from "effect"
+import { Effect, Exit, Layer, Scope } from "effect"
 import { Config } from "@/config/config"
 import { Service } from "./bootstrap-service"
 import { startStudioGenerationWorker } from "@/studio/studio-service"
 import { start as startMemoryWorker } from "@/memory/worker"
+import { start as startScheduleWorker } from "@/schedule/worker"
+import { Schedule } from "@/schedule/schedule"
+import { SessionPrompt } from "@/session/prompt"
 import { Instance } from "./instance"
+import { registerDisposer } from "@/effect/instance-registry"
+import { elapsedMs, PerfPrefix, perfInfo, perfWarn } from "@/util/perf"
 
 export { Service } from "./bootstrap-service"
 export type { Interface } from "./bootstrap-service"
@@ -35,6 +40,8 @@ export const layer = Layer.effect(
     const agentSvc = yield* Agent.Service
     const providerSvc = yield* Provider.Service
     const llmSvc = yield* LLM.Service
+    const promptSvc = yield* SessionPrompt.Service
+    const scheduleSvc = yield* Schedule.Service
     const file = yield* File.Service
     const fileWatcher = yield* FileWatcher.Service
     const format = yield* Format.Service
@@ -47,30 +54,129 @@ export const layer = Layer.effect(
 
     const run = Effect.gen(function* () {
       const ctx = yield* InstanceState.context
+      const startedAt = performance.now()
       yield* Effect.logInfo("bootstrapping", { directory: ctx.directory })
-      // everything depends on config so eager load it for nice traces
-      yield* config.get()
-      // Plugin can mutate config so it has to be initialized before anything else.
-      yield* plugin.init()
-      // Each service self-manages its own slow work via Effect.forkScoped against
-      // its per-instance state scope. We just await materialization here.
+      perfInfo(PerfPrefix.coldStart, "bootstrap.start", {
+        directory: ctx.directory,
+        worktree: ctx.worktree,
+        project: ctx.project.id,
+      })
+
+      // critical:必须在本实例 ready 前同步完成。
+      // - config:所有服务与 Agent/Provider/Tool state 的源头,还会写 .gitignore;
+      // - plugin:config hook 就地改写 cfg(Agent/permission/Provider/Tool 都读它),
+      //   Agent state 不等待 plugin,后台化会把旧配置固化整个实例生命周期;
+      // - project:只订阅 /init 事件,后台化会丢事件且成本≈0。
+      const critical = (phase: string, effect: Effect.Effect<unknown, never, never>) =>
+        Effect.gen(function* () {
+          const phaseStartedAt = performance.now()
+          perfInfo(PerfPrefix.coldStart, "critical.start", { directory: ctx.directory, phase })
+          yield* effect
+          const durationMs = elapsedMs(phaseStartedAt)
+          perfInfo(PerfPrefix.coldStart, "critical.complete", { directory: ctx.directory, phase, durationMs })
+          if (durationMs > 500) perfWarn(PerfPrefix.slow, "cold-start.critical", { directory: ctx.directory, phase, durationMs })
+        })
+
+      yield* critical("config", config.get())
+      yield* critical("plugin", plugin.init())
+      yield* critical("project", project.init())
+
+      // background:不影响首条消息正确性的初始化与 Worker。
+      // 全部消费方都经 InstanceState.get/use 访问状态,首次真实使用时会等待
+      // 物化完成,因此后台化不改变功能;失败只告警、不阻断实例加载。
+      //
+      // 必须 fork 进「每实例后台 Scope」而不是 InstanceStore 的进程级 Scope:
+      // 1) 实例销毁时能中断在途后台任务;
+      // 2) 避免 dispose 之后才注册 disposer 的 Worker 永远不被 teardown。
+      const backgroundScope = yield* Scope.make()
+      let closed = false
+      let off = () => {}
+      const closeBackground = () => {
+        if (closed) return Promise.resolve()
+        closed = true
+        off()
+        return Effect.runPromise(Scope.close(backgroundScope, Exit.void)).catch(() => undefined)
+      }
+      // 同步注册 disposer,先于任何后台任务启动,消除 dispose 竞态。
+      // 不再往 InstanceStore 的进程级 scope 挂 finalizer:它随实例加载次数无界累积,
+      // 而进程退出路径已由 InstanceStore 自身的 disposeAll finalizer 覆盖。
+      off = registerDisposer((directory) => (directory === ctx.directory ? closeBackground() : Promise.resolve()))
+
+      const background = (phase: string, effect: Effect.Effect<unknown, never, Scope.Scope>) => {
+        const phaseStartedAt = performance.now()
+        return effect.pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              perfInfo(PerfPrefix.coldStart, "background.complete", {
+                directory: ctx.directory,
+                phase,
+                durationMs: elapsedMs(phaseStartedAt),
+              })
+            }),
+          ),
+          Effect.catchCause((cause) =>
+            Effect.gen(function* () {
+              perfWarn(PerfPrefix.coldStart, "background.failed", {
+                directory: ctx.directory,
+                phase,
+                durationMs: elapsedMs(phaseStartedAt),
+                cause: String(cause),
+              })
+              yield* Effect.logWarning("background init failed", { directory: ctx.directory, phase, cause })
+            }),
+          ),
+          Scope.provide(backgroundScope),
+          Effect.forkIn(backgroundScope),
+        )
+      }
+
       yield* Effect.forEach(
-        [lsp, shareNext, format, file, fileWatcher, vcs, snapshot, project],
-        (s) => s.init().pipe(Effect.catchCause((cause) => Effect.logWarning("init failed", { cause }))),
+        [
+          // 纯状态物化:消费方全部等待 state,后台化安全。
+          ["lsp", lsp.init()],
+          ["shareNext", shareNext.init()],
+          ["format", format.init()],
+          ["snapshot", snapshot.init()],
+          // 自身已 forkIn(scope) 的服务,这里不再空等。
+          ["vcs", vcs.init()],
+          ["file", file.init()],
+          // 含子进程/原生监听的初始化:git rev-parse + native watcher 订阅。
+          ["fileWatcher", fileWatcher.init()],
+          // Worker:轮询/订阅型,启动失败只告警、绝不阻断实例加载。
+          ["studioWorker", Effect.sync(() => Instance.restore(ctx, startStudioGenerationWorker))],
+          [
+            "memoryWorker",
+            startMemoryWorker({
+              bus,
+              sessions: sessionSvc,
+              agents: agentSvc,
+              provider: providerSvc,
+              llm: llmSvc,
+              config,
+            }),
+          ],
+          [
+            "scheduleWorker",
+            startScheduleWorker({
+              bus,
+              schedule: scheduleSvc,
+              sessions: sessionSvc,
+              prompts: promptSvc,
+              provider: providerSvc,
+            }),
+          ],
+        ] as Array<[string, Effect.Effect<unknown, never, Scope.Scope>]>,
+        ([phase, effect]) => background(phase, effect),
         { concurrency: "unbounded", discard: true },
-      ).pipe(Effect.withSpan("InstanceBootstrap.init"))
-      yield* Effect.sync(() => Instance.restore(ctx, startStudioGenerationWorker))
-      // Memory Worker:共享 bootstrap 已解析的服务实例(同一个 Bus/Session/LLM)。
-      // 启动失败只告警、绝不阻断实例加载(主 Agent 可用性优先);
-      // 订阅 fiber fork 进 worker 专属 Scope(实例销毁即中断)。
-      yield* startMemoryWorker({
-        bus,
-        sessions: sessionSvc,
-        agents: agentSvc,
-        provider: providerSvc,
-        llm: llmSvc,
-        config,
-      }).pipe(Effect.catchCause((cause) => Effect.logWarning("memory worker failed to start", { cause })))
+      )
+
+      const durationMs = elapsedMs(startedAt)
+      perfInfo(PerfPrefix.coldStart, "bootstrap.ready", {
+        directory: ctx.directory,
+        durationMs,
+        criticalPhases: "config,plugin,project",
+      })
+      if (durationMs > 500) perfWarn(PerfPrefix.slow, "cold-start.bootstrap", { directory: ctx.directory, durationMs })
     }).pipe(Effect.withSpan("InstanceBootstrap"))
 
     return Service.of({ run })
@@ -94,6 +200,8 @@ export const defaultLayer: Layer.Layer<Service> = layer.pipe(
     ShareNext.defaultLayer,
     Snapshot.defaultLayer,
     Vcs.defaultLayer,
+    SessionPrompt.defaultLayer,
+    Schedule.defaultLayer,
   ]),
 )
 

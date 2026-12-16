@@ -16,6 +16,21 @@ import {
   recoverBoardDraft,
   boardImageUploadError,
 } from "../src/studio-board"
+import { copyBoardCards, boardEdit, undoBoardEdit } from "../src/studio-board-edit"
+
+test("legacy material continuation survives parsing, recovery, copying, archives and undo", () => {
+  const card = newBoardCard("legacy", "image")
+  card.continuation = { prompt: "尚未发送的续创 @参考图2", settings: card.draft.settings,
+    assets: [{ id: "ref", name: "ref.png", url: ".octo/session/uploads/ref.png", role: "reference" }] }
+  const before = BoardDocument.parse({ ...emptyBoard(), cards: [card],
+    archivedCards: [{ token: crypto.randomUUID(), card }] })
+  expect(before.cards[0].continuation).toEqual(card.continuation)
+  expect(before.archivedCards[0].card.continuation).toEqual(card.continuation)
+  expect(recoverBoardDraft(before, { ...before, cards: [{ ...card, continuation: undefined }] }).cards[0].continuation).toEqual(card.continuation)
+  expect(copyBoardCards(before, [card.id], { x: 10, y: 20 }).cards[0].continuation).toEqual(card.continuation)
+  const after = { ...before, cards: [{ ...card, continuation: undefined }] }
+  expect(undoBoardEdit(after, boardEdit(before, after)).cards[0].continuation).toEqual(card.continuation)
+})
 
 test("board image uploads allow ten files and reject excess, unsupported, empty or oversized files", () => {
   const files = Array.from({ length: 10 }, () => ({ type: "image/png", size: 10 * 1024 * 1024 }))
@@ -120,7 +135,9 @@ test("video frame and 4K rules allow valid snapshots and keep image rules indepe
   expect(boardGenerationError("image", { ...snapshot, references: [] })).toBeUndefined()
   snapshot.settings.count = 1
   expect(boardGenerationError("video", snapshot)).toBeUndefined()
-  expect(boardGenerationError("video", { ...snapshot, prompt: "  " })).toBe("请输入提示词")
+  // Videos may send without a prompt when they carry frames/references; images still require one.
+  expect(boardGenerationError("video", { ...snapshot, prompt: "  " })).toBeUndefined()
+  expect(boardGenerationError("image", { ...snapshot, prompt: "  ", references: [] })).toBe("请输入提示词")
 })
 
 test("draft references preserve distinct sources sharing a URL and leave unavailable media handling to the caller", () => {
@@ -346,20 +363,22 @@ test("regeneration references survive serialization without graph sources and re
 })
 
 
-test("image drafts use current media, combine uploads and preserve explicit empty replay inputs", () => {
+test("image drafts do not auto-reference the current media and keep explicit replay inputs", () => {
   const card = newBoardCard("current", "image")
   card.cover = { generationID: "task", mediaID: "cover" }
   card.preview = { generationID: "task", mediaID: "preview" }
   const document = { ...emptyBoard(), cards: [card] }
   const current = { sourceID: card.id, generationID: "task", mediaID: "preview", title: card.title,
     image: "https://example.test/current.png", role: "reference" as const }
-  expect(boardDraftReferences(document, card.id, () => current.image)).toEqual([current])
+  expect(boardDraftReferences(document, card.id, () => current.image)).toEqual([])
   card.draft.assets.push({ id: "extra", name: "extra.png", url: "https://example.test/extra.png", role: "reference" })
-  expect(boardDraftReferences(document, card.id, () => current.image).map(ref => ref.mediaID)).toEqual(["preview", "extra"])
+  expect(boardDraftReferences(document, card.id, () => current.image).map(ref => ref.mediaID)).toEqual(["extra"])
   card.draft.references = []
   expect(boardDraftReferences(document, card.id, () => current.image).map(ref => ref.mediaID)).toEqual(["extra"])
   card.draft.assets = []
   expect(boardDraftReferences(document, card.id, () => current.image)).toEqual([])
+  card.draft.references = [current]
+  expect(boardDraftReferences(document, card.id, () => current.image)).toEqual([current])
   card.draft.references = undefined
   document.draftEdges.push({ id: "pending", sourceID: "not-ready", targetID: card.id, role: "reference" })
   expect(boardDraftReferences(document, card.id, () => undefined)).toEqual([])

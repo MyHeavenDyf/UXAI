@@ -52,13 +52,16 @@ import { LLM } from "./llm"
 import { Shell } from "@/shell/shell"
 import { ShellID } from "@/tool/shell/id"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
+import { formatUploadsForPrompt, splitTrailingFileAttachments } from "@opencode-ai/core/util/file-attachments"
+import { Filesystem } from "@/util/filesystem"
 import { Truncate } from "@/tool/truncate"
 import { decodeDataUrl } from "@/util/data-url"
 import { Process } from "@/util/process"
-import { Cause, Effect, Exit, Latch, Layer, Option, Scope, Context, Schema, Types } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Latch, Layer, Option, Scope, Context, Schema, Types } from "effect"
 import { zod } from "@/util/effect-zod"
 import { withStatics } from "@/util/schema"
 import * as EffectLogger from "@opencode-ai/core/effect/logger"
+import { elapsedMs, PerfPrefix, perfInfo, perfWarn } from "@/util/perf"
 import { InstanceState } from "@/effect/instance-state"
 import { TaskTool, type TaskPromptOps } from "@/tool/task"
 import { SessionRunState } from "./run-state"
@@ -94,6 +97,79 @@ const log = Log.create({ service: "session.prompt" })
 const elog = EffectLogger.create({ service: "session.prompt" })
 const STUDIO_IMAGE_TOOLS = new Set(["jimeng_image_generate", "internel_image_generate"])
 
+// Prompt 主链路阶段打点。2026-12-15 用户侧日志中 resolveTools completed 到
+// session.processor process 之间存在 47 秒零日志盲区，prepareRequest 尾部的
+// MemoryStore.system / sys.environment / instruction.system / MemoryDebug.dumpInject
+// 全部无打点，导致无法归因。关闭：OPENCODE_PROMPT_TRACE=0
+const PROMPT_TRACE_ENABLED = process.env.OPENCODE_PROMPT_TRACE !== "0"
+
+function traceSync<A>(name: string, fields: { sessionID: string; step?: number }, fn: () => A): A {
+  if (!PROMPT_TRACE_ENABLED) return fn()
+  const startedAt = performance.now()
+  perfInfo(PerfPrefix.prompt, `${name}.start`, { sessionID: fields.sessionID, step: fields.step })
+  try {
+    const value = fn()
+    perfInfo(PerfPrefix.prompt, `${name}.complete`, {
+      sessionID: fields.sessionID,
+      step: fields.step,
+      durationMs: elapsedMs(startedAt),
+    })
+    return value
+  } catch (error) {
+    // 同步路径也必须有终态，否则 start 之后没有 complete 会造成「卡住」的假象。
+    perfWarn(PerfPrefix.prompt, `${name}.error`, {
+      sessionID: fields.sessionID,
+      step: fields.step,
+      durationMs: elapsedMs(startedAt),
+      error: String(error),
+    })
+    throw error
+  }
+}
+
+function traceStage<A, E, R>(
+  name: string,
+  fields: { sessionID: string; step?: number },
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> {
+  if (!PROMPT_TRACE_ENABLED) return effect
+  return Effect.gen(function* () {
+    const startedAt = performance.now()
+    perfInfo(PerfPrefix.prompt, `${name}.start`, { sessionID: fields.sessionID, step: fields.step })
+    // 用 onExit 覆盖 Success / Failure / Defect / Interrupted 全部终态。
+    // tap + tapError 漏掉 Defect 与 Interruption，会让 start 之后没有终态记录。
+    return yield* effect.pipe(
+      Effect.onExit((exit) =>
+        Effect.sync(() => {
+          const durationMs = elapsedMs(startedAt)
+          if (Exit.isSuccess(exit)) {
+            perfInfo(PerfPrefix.prompt, `${name}.complete`, {
+              sessionID: fields.sessionID,
+              step: fields.step,
+              durationMs,
+            })
+            return
+          }
+          if (Cause.hasInterruptsOnly(exit.cause)) {
+            perfInfo(PerfPrefix.prompt, `${name}.interrupted`, {
+              sessionID: fields.sessionID,
+              step: fields.step,
+              durationMs,
+            })
+            return
+          }
+          perfWarn(PerfPrefix.prompt, `${name}.error`, {
+            sessionID: fields.sessionID,
+            step: fields.step,
+            durationMs,
+            error: String(Cause.squash(exit.cause)),
+          })
+        }),
+      ),
+    )
+  })
+}
+
 /** Studio 生图轮:octo_studio + 用户消息启用了生图工具。该轮 activeTools 会被过滤为
  *  invalid + 生图直传集且 toolChoice=required(见 prepareRequest),生图工具若进 defer
  *  桶会被一并滤掉——模型被迫调工具却拿不到生图工具与元工具,生图完全不可用。
@@ -107,6 +183,12 @@ function isStudioImageGeneration(agent: Agent.Info, tools: Record<string, boolea
 // title.txt 要求标题 ≤10 字；清洗后首行超过 TITLE_MAX 不再弃用，先截断展示再后台压缩
 const TITLE_MAX = 30
 
+// 标题生成整体超时。2026-12-15 日志中标题请求 first_chunk_ms=43935 且
+// options_timeout_signal_present=false —— 标题路径此前完全没有超时。
+const TITLE_TIMEOUT_MS = Number.isFinite(Number(process.env.OPENCODE_TITLE_TIMEOUT_MS))
+  ? Number(process.env.OPENCODE_TITLE_TIMEOUT_MS)
+  : 10_000
+
 function isOrphanedInterruptedTool(part: MessageV2.ToolPart) {
   // cleanup() marks abandoned tool_use blocks this way after retries/aborts.
   // They are not pending work and must not trigger an assistant-prefill request.
@@ -119,7 +201,10 @@ export interface Interface {
   readonly loop: (input: LoopInput) => Effect.Effect<MessageV2.WithParts>
   readonly shell: (input: ShellInput) => Effect.Effect<MessageV2.WithParts>
   readonly command: (input: CommandInput) => Effect.Effect<MessageV2.WithParts>
-  readonly resolvePromptParts: (template: string) => Effect.Effect<PromptInput["parts"]>
+  readonly resolvePromptParts: (
+    template: string,
+    schedule?: { agent: string | null },
+  ) => Effect.Effect<PromptInput["parts"]>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionPrompt") {}
@@ -148,6 +233,8 @@ export const layer = Layer.effect(
     const truncate = yield* Truncate.Service
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
     const scope = yield* Scope.Scope
+    // 按 sessionID 去重 + 支持取消的标题任务表。
+    const titleTasks = new Map<SessionID, Fiber.Fiber<unknown, unknown>>()
     const instruction = yield* Instruction.Service
     const state = yield* SessionRunState.Service
     const revert = yield* SessionRevert.Service
@@ -168,23 +255,71 @@ export const layer = Layer.effect(
     const cancel = Effect.fn("SessionPrompt.cancel")(function* (sessionID: SessionID) {
       yield* elog.info("cancel", { sessionID })
       yield* state.cancel(sessionID)
+      // 标题任务是挂在 layer scope 上的 daemon fiber，会话取消不会带走它；
+      // 这里显式中断，避免会话删除/取消后仍回写标题。
+      const task = titleTasks.get(sessionID)
+      if (task) {
+        titleTasks.delete(sessionID)
+        yield* Fiber.interrupt(task)
+      }
     })
 
-    const resolvePromptParts = Effect.fn("SessionPrompt.resolvePromptParts")(function* (template: string) {
+    const resolvePromptParts = Effect.fn("SessionPrompt.resolvePromptParts")(function* (
+      template: string,
+      schedule?: { agent: string | null },
+    ) {
       const ctx = yield* InstanceState.context
-      const parts: Types.DeepMutable<PromptInput["parts"]> = [{ type: "text", text: template }]
-      const files = ConfigMarkdown.files(template)
+      const scheduled = schedule ? splitTrailingFileAttachments(template) : { text: template, paths: [] }
+      const text = scheduled.paths.length ? scheduled.text : template
+      const parts: Types.DeepMutable<PromptInput["parts"]> = [{ type: "text", text }]
+      const resolvePath = (name: string) =>
+        name.startsWith("~/") ? path.join(os.homedir(), name.slice(2)) : path.resolve(ctx.worktree, name)
+      const attachmentPaths = new Set(scheduled.paths.filter(Boolean).map(resolvePath))
+      const attachments = yield* Effect.forEach(
+        attachmentPaths,
+        Effect.fnUntraced(function* (filepath) {
+          const stat = yield* fsys.stat(filepath).pipe(Effect.option)
+          const mime =
+            Option.isSome(stat) && stat.value.type === "File"
+              ? yield* Effect.promise(() => Filesystem.mimeType(filepath))
+              : undefined
+          return { filename: path.basename(filepath), path: filepath, mime }
+        }),
+        { concurrency: "unbounded" },
+      )
+      const manifest = formatUploadsForPrompt(attachments.filter((file) => !file.mime?.startsWith("image/")))
+      if (manifest) parts.push({ type: "text", synthetic: true, text: manifest })
+      for (const attachment of attachments) {
+        const mime = attachment.mime
+        if (!mime) continue
+        if (mime.startsWith("image/")) {
+          parts.push({ type: "file", filename: attachment.filename, url: pathToFileURL(attachment.path).href, mime })
+          continue
+        }
+        // Insight reads text attachments into context. Design uses the local file manifest.
+        if (schedule?.agent === "octo_make") continue
+        if (mime.startsWith("text/") || mime === "application/json" || mime === "application/xml") {
+          parts.push({
+            type: "file",
+            filename: attachment.filename,
+            url: pathToFileURL(attachment.path).href,
+            mime: "text/plain",
+          })
+        }
+      }
+      const files = ConfigMarkdown.files(text)
       const seen = new Set<string>()
       yield* Effect.forEach(
         files,
         Effect.fnUntraced(function* (match) {
-          const name = match[1]
+          if (!match[1]) return
+          const quoted = match[1].startsWith('"')
+          const name = quoted ? (JSON.parse(match[1]) as string) : match[1]
           if (!name) return
           if (seen.has(name)) return
           seen.add(name)
-          const filepath = name.startsWith("~/")
-            ? path.join(os.homedir(), name.slice(2))
-            : path.resolve(ctx.worktree, name)
+          const filepath = resolvePath(name)
+          if (attachmentPaths.has(filepath)) return
 
           const info = yield* fsys.stat(filepath).pipe(Effect.option)
           if (Option.isNone(info)) {
@@ -197,7 +332,11 @@ export const layer = Layer.effect(
             type: "file",
             url: pathToFileURL(filepath).href,
             filename: name,
-            mime: stat.type === "Directory" ? "application/x-directory" : "text/plain",
+            mime: stat.type === "Directory"
+              ? "application/x-directory"
+              : quoted
+                ? yield* Effect.promise(() => Filesystem.mimeType(filepath))
+                : "text/plain",
           })
         }),
         { concurrency: "unbounded", discard: true },
@@ -354,9 +493,16 @@ export const layer = Layer.effect(
       const line = cleanTitleText(text)
       if (!line) return
       const applyTitle = (value: string) =>
-        sessions
-          .setTitle({ sessionID: input.session.id, title: value })
-          .pipe(Effect.catchCause((cause) => elog.error("failed to set title", { error: Cause.squash(cause) })))
+        Effect.gen(function* () {
+          // 写回前复检：标题必须仍是默认值且未被用户修改。
+          // 入口只在生成开始前校验一次，生成期间用户可能已手动改名或会话已删除。
+          const current = yield* sessions.get(input.session.id).pipe(Effect.option)
+          if (Option.isNone(current)) return
+          if (!Session.isDefaultTitle(current.value.title)) return
+          yield* sessions
+            .setTitle({ sessionID: input.session.id, title: value })
+            .pipe(Effect.catchCause((cause) => elog.error("failed to set title", { error: Cause.squash(cause) })))
+        })
       // 超长标题先截断落库，前端立即拿到可读标题，不再因超长整体弃用
       yield* applyTitle(line.length > TITLE_MAX ? line.slice(0, TITLE_MAX) : line)
       if (line.length <= TITLE_MAX) return
@@ -373,6 +519,39 @@ export const layer = Layer.effect(
         ),
       )
       if (short) yield* applyTitle(short)
+    })
+
+    // 标题后台任务：按 sessionID 去重、带超时、可被会话取消中断。
+    // 之前是裸 `Effect.ignore + Effect.forkIn(scope)`：无超时、无去重、
+    // 会话取消不会中断（daemon fiber 挂在 layer scope 上）。
+    const startTitleTask = Effect.fnUntraced(function* (input: {
+      session: Session.Info
+      lastUser: MessageV2.User
+      msgs: MessageV2.WithParts[]
+    }) {
+      const sessionID = input.session.id
+      if (titleTasks.has(sessionID)) return
+      let handle: Fiber.Fiber<unknown, unknown> | undefined
+      const fiber = yield* title({
+        session: input.session,
+        modelID: input.lastUser.model.modelID,
+        providerID: input.lastUser.model.providerID,
+        history: input.msgs,
+      }).pipe(
+        Effect.timeout(TITLE_TIMEOUT_MS),
+        Effect.tapError((error) =>
+          elog.warn("title generation timed out or failed", { sessionID, error: String(error) }),
+        ),
+        Effect.ignore,
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (handle && titleTasks.get(sessionID) === handle) titleTasks.delete(sessionID)
+          }),
+        ),
+        Effect.forkIn(scope),
+      )
+      handle = fiber
+      titleTasks.set(sessionID, fiber)
     })
 
     const insertReminders = Effect.fn("SessionPrompt.insertReminders")(function* (input: {
@@ -891,17 +1070,24 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       onStructuredOutput: (output: unknown) => void
       // 估算/压缩调试等干跑路径:不落 auto-memory 注入埋点
       dryRun?: boolean
+      // 主链路阶段打点用;干跑路径不传。
+      step?: number
     }) {
       const lastUserMsg = input.messages.findLast((message) => message.info.role === "user")
-      const { tools, deferred } = yield* resolveTools({
-        agent: input.agent,
-        session: input.session,
-        model: input.model,
-        tools: input.lastUser.tools,
-        processor: input.processor,
-        bypassAgentCheck: lastUserMsg?.parts.some((part) => part.type === "agent") ?? false,
-        messages: input.messages,
-      })
+      const traceFields = { sessionID: input.session.id, step: input.step }
+      const { tools, deferred } = yield* traceStage(
+        "prepare.resolveTools",
+        traceFields,
+        resolveTools({
+          agent: input.agent,
+          session: input.session,
+          model: input.model,
+          tools: input.lastUser.tools,
+          processor: input.processor,
+          bypassAgentCheck: lastUserMsg?.parts.some((part) => part.type === "agent") ?? false,
+          messages: input.messages,
+        }),
+      )
       const studioImageGeneration = isStudioImageGeneration(input.agent, input.lastUser.tools)
       const activeTools = studioImageGeneration
         ? Object.fromEntries(Object.entries(tools).filter(([name]) => name === "invalid" || STUDIO_IMAGE_TOOLS.has(name)))
@@ -914,32 +1100,42 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         })
       }
 
-      yield* plugin.trigger("experimental.chat.messages.transform", {}, { messages: input.messages })
-      const memCfg = (yield* config.get()).memory
+      yield* traceStage(
+        "prepare.pluginTransform",
+        traceFields,
+        plugin.trigger("experimental.chat.messages.transform", {}, { messages: input.messages }),
+      )
+      const memCfg = (yield* traceStage("prepare.config", traceFields, config.get())).memory
       // 跨会话记忆注入:主 agent 顶层会话才注入(统一开关 + hidden/subagent/子会话跳过)。
-      // 与 Claude Code 一致——记忆由 Agent 在对话中自主维护,注入块携带维护指示,
-      // 开启状态下始终注入(空记忆注入引导块,否则模型永远不会开始建记忆);
-      // 索引预算按模型上下文动态收缩(不超过窗口 1/8,下限 300 tokens)。
-      const memory =
-        !MemoryStore.disabled(memCfg) &&
+      // 注入为合并块:个人记忆(所有项目,scope=personal 提取)+ 项目记忆(当前目录);
+      // memory.personal=false 时只注入项目段。索引预算按模型上下文动态收缩
+      // (不超过窗口 1/8,下限 300 tokens,个人段优先保留)。
+      const memory = !MemoryStore.disabled(memCfg) &&
         input.agent.hidden !== true &&
         input.agent.mode !== "subagent" &&
         !input.session.parentID
-          ? MemoryStore.system(
-              // 记忆作用域按会话目录派生,独立于全局 projectID——
-              // 会话/项目/工作区身份与存量数据不受 memory 任何影响
-              MemoryStore.scopeID(input.session.directory),
-              MemoryStore.effectiveBudget(
-                memCfg?.budget_tokens ?? MemoryStore.DEFAULT_BUDGET_TOKENS,
-                input.model.limit?.context,
+          ? traceSync("prepare.memory", traceFields, () =>
+              MemoryStore.system(
+                // 记忆作用域按会话目录派生,独立于全局 projectID——
+                // 会话/项目/工作区身份与存量数据不受 memory 任何影响
+                MemoryStore.scopeID(input.session.directory),
+                MemoryStore.effectiveBudget(
+                  memCfg?.budget_tokens ?? MemoryStore.DEFAULT_BUDGET_TOKENS,
+                  input.model.limit?.context,
+                ),
+                !MemoryStore.personalDisabled(memCfg),
               ),
             )
           : ""
       const [skills, env, instructions, modelMsgs] = yield* Effect.all([
-        sys.skills(input.agent).pipe(Effect.catch(() => Effect.succeed(undefined))),
-        sys.environment(input.model),
-        instruction.system().pipe(Effect.orDie),
-        MessageV2.toModelMessagesEffect(input.messages, input.model),
+        traceStage(
+          "prepare.skills",
+          traceFields,
+          sys.skills(input.agent).pipe(Effect.catch(() => Effect.succeed(undefined))),
+        ),
+        traceStage("prepare.environment", traceFields, sys.environment(input.model)),
+        traceStage("prepare.instruction", traceFields, instruction.system().pipe(Effect.orDie)),
+        traceStage("prepare.toModelMessages", traceFields, MessageV2.toModelMessagesEffect(input.messages, input.model)),
       ])
       const system = [...env, ...instructions, ...(memory ? [memory] : []), ...(skills ? [skills] : [])]
       const userMcpSummary = Object.keys((yield* config.get()).mcp ?? {})
@@ -969,17 +1165,21 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       }
       if (format.type === "json_schema") system.push(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
       if (memory !== "" && !input.dryRun)
-        yield* MemoryDebug.dumpInject({
-          sessionID: input.session.id,
-          model: `${input.model.providerID}/${input.model.id}`,
-          memoryTokens: Token.estimate(memory),
-          system,
-          modelMsgs,
-          activeTools,
-        }).pipe(
-          // 埋点绝不阻断主请求:defect 一并吞掉(dump 内部已有 exit,双保险)
-          Effect.catchDefect(() => Effect.void),
-          Effect.catch(() => Effect.void),
+        yield* traceStage(
+          "prepare.memoryDump",
+          traceFields,
+          MemoryDebug.dumpInject({
+            sessionID: input.session.id,
+            model: `${input.model.providerID}/${input.model.id}`,
+            memoryTokens: Token.estimate(memory),
+            system,
+            modelMsgs,
+            activeTools,
+          }).pipe(
+            // 埋点绝不阻断主请求:defect 一并吞掉(dump 内部已有 exit,双保险)
+            Effect.catchDefect(() => Effect.void),
+            Effect.catch(() => Effect.void),
+          ),
         )
       // deferredTools:供 llm 层 DWS 工作流预授权并入规则允许的 defer 桶工具名
       return { activeTools, format, modelMsgs, studioImageGeneration, system, deferredTools: deferredNames }
@@ -2057,15 +2257,15 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           }
 
           step++
-          if (step === 1)
-            yield* title({
-              session,
-              modelID: lastUser.model.modelID,
-              providerID: lastUser.model.providerID,
-              history: msgs,
-            }).pipe(Effect.ignore, Effect.forkIn(scope))
+          // 标题任务不再在这里 fork：原位置早于 getModel / agents / insertReminders /
+          // updateMessage / processor.create / prepareRequest，标题请求会先于正式 Agent
+          // 的本地准备发出并争抢 provider 连接池。改为在 handle.process 之前启动。
 
-          const model = yield* getModel(lastUser.model.providerID, lastUser.model.modelID, sessionID)
+          const model = yield* traceStage(
+            "loop.getModel",
+            { sessionID, step },
+            getModel(lastUser.model.providerID, lastUser.model.modelID, sessionID),
+          )
           const task = tasks.pop()
 
           if (task?.type === "subtask") {
@@ -2177,7 +2377,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             continue
           }
 
-          const agent = yield* agents.get(lastUser.agent)
+          const agent = yield* traceStage("loop.agent", { sessionID, step }, agents.get(lastUser.agent))
           if (!agent) {
             const available = (yield* agents.list()).filter((a) => !a.hidden).map((a) => a.name)
             const hint = available.length ? ` Available agents: ${available.join(", ")}` : ""
@@ -2187,7 +2387,11 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           }
           const maxSteps = agent.steps ?? Infinity
           const isLastStep = step >= maxSteps
-          msgs = yield* insertReminders({ messages: msgs, agent, session })
+          msgs = yield* traceStage(
+            "loop.insertReminders",
+            { sessionID, step },
+            insertReminders({ messages: msgs, agent, session }),
+          )
 
           const msg: MessageV2.Assistant = {
             id: MessageID.ascending(),
@@ -2204,12 +2408,16 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             time: { created: Date.now() },
             sessionID,
           }
-          yield* sessions.updateMessage(msg)
-          const handle = yield* processor.create({
-            assistantMessage: msg,
-            sessionID,
-            model,
-          })
+          yield* traceStage("loop.updateMessage", { sessionID, step }, sessions.updateMessage(msg))
+          const handle = yield* traceStage(
+            "loop.processorCreate",
+            { sessionID, step },
+            processor.create({
+              assistantMessage: msg,
+              sessionID,
+              model,
+            }),
+          )
 
           const outcome: "break" | "continue" = yield* Effect.gen(function* () {
             if (step === 1)
@@ -2234,17 +2442,22 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             }
 
             const lastUserMsg = msgs.findLast((message) => message.info.role === "user")
-            const request = yield* prepareRequest({
-              messages: msgs,
-              lastUser,
-              agent,
-              session,
-              model,
-              processor: handle,
-              onStructuredOutput(output) {
-                structured = output
-              },
-            })
+            const request = yield* traceStage(
+              "loop.prepareRequest",
+              { sessionID, step },
+              prepareRequest({
+                messages: msgs,
+                lastUser,
+                agent,
+                session,
+                model,
+                processor: handle,
+                step,
+                onStructuredOutput(output) {
+                  structured = output
+                },
+              }),
+            )
             yield* MessageDebug.dumpTurn({
               sessionID,
               userID: lastUser.id,
@@ -2276,24 +2489,50 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               })
               estimateAfterAutoCompaction = undefined
             }
-            const result = yield* handle.process({
-              user: lastUser,
-              agent,
-              permission: session.permission,
-              sessionID,
-              parentSessionID: session.parentID,
-              system: request.system,
-              messages: [
-                ...request.modelMsgs,
-                ...(isLastStep ? [{ role: "assistant" as const, content: MAX_STEPS }] : []),
-              ],
-              tools: request.activeTools,
-              deferredTools: request.deferredTools,
-              model,
-              toolChoice:
-                request.format.type === "json_schema" || request.studioImageGeneration ? "required" : undefined,
-              compactionAttempted: compactionAttempts,
-            })
+            // 标题任务等正式模型请求真正发出后再启动（llm.stream 的 onDispatched 信号），
+            // 不再靠固定延迟猜测。门闩是 Deferred<boolean>：true=已发出，false=未发出即结束。
+            const gate = step === 1 ? yield* Deferred.make<boolean>() : undefined
+            if (gate)
+              yield* Deferred.await(gate).pipe(
+                // 只有主请求真的发出才启动标题；未发出（preflight 拒绝 / 早退 / 异常）
+                // 时直接退出，不会去抢主请求的资源。
+                Effect.flatMap((dispatched) => (dispatched ? startTitleTask({ session, lastUser, msgs }) : Effect.void)),
+                Effect.ignore,
+                Effect.forkIn(scope),
+              )
+            const result = yield* traceStage(
+              "loop.process",
+              { sessionID, step },
+              handle.process({
+                user: lastUser,
+                agent,
+                permission: session.permission,
+                sessionID,
+                parentSessionID: session.parentID,
+                system: request.system,
+                messages: [
+                  ...request.modelMsgs,
+                  ...(isLastStep ? [{ role: "assistant" as const, content: MAX_STEPS }] : []),
+                ],
+                tools: request.activeTools,
+                deferredTools: request.deferredTools,
+                model,
+                toolChoice:
+                  request.format.type === "json_schema" || request.studioImageGeneration ? "required" : undefined,
+                compactionAttempted: compactionAttempts,
+                onDispatched: gate
+                  ? () => {
+                      Deferred.doneUnsafe(gate, Exit.succeed(true))
+                    }
+                  : undefined,
+              }),
+            ).pipe(
+              // 主请求结束（正常 / 异常 / preflight 拒绝 / 被取消）时关闭门闩并传 false：
+              // 等待 Fiber 立即退出，不会挂在 layer scope 上泄漏。
+              Effect.ensuring(Effect.sync(() => {
+                if (gate) Deferred.doneUnsafe(gate, Exit.succeed(false))
+              })),
+            )
 
             if (structured !== undefined) {
               handle.message.structured = structured

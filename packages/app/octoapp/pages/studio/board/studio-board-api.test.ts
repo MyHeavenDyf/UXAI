@@ -55,6 +55,7 @@ test.each([false, true])(
     try {
       const restored = (await readBoardBackup(key))!
       expect(restored?.pending).toEqual(backup.pending)
+      expect(restored.historyCovers).toEqual({})
       expect(restored?.pending[0]).not.toHaveProperty("submission")
       expect(restored?.pending[0]).not.toHaveProperty("body")
       expect(boardBackup.parse(restored)).toEqual(restored)

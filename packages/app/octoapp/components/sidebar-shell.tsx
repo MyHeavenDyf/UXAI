@@ -3,6 +3,7 @@ import { Icon } from "@opencode-ai/ui/icon"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { ProjectInfo } from "@/components/project-info"
 import { DialogSettings } from "@/components/dialog-settings"
+import { DialogMemory } from "@/components/dialog-memory"
 import { UpdateButton } from "@/components/update-button"
 import {
   IconSkill, IconSkill1,
@@ -10,7 +11,10 @@ import {
   IconDesignSystem, IconDesignSystem1,
   IconPractice, IconPractice1,
   IconSettings, IconSettings1,
+  IconSchedule, IconSchedule1,
 } from "@/pages/_shell/icons"
+import { ScheduleBadge } from "@/components/schedule-badge"
+import { isNavItemActive, resolveNavItems } from "@/components/sidebar-shell-nav"
 
 type IconName = ComponentProps<typeof Icon>["name"]
 
@@ -119,21 +123,30 @@ export function SidebarSectionHeader(props: {
 
 // ── NAV_ITEMS config ──
 const DEFAULT_NAV_ITEMS = [
+  { key: "schedule", label: "定时任务", Icon: IconSchedule, IconActive: IconSchedule1, trailingIcon: ScheduleBadge },
+  // 记忆图标:从设计稿导出(public/ 下的静态资源按仓库惯例用字符串路径引用,便于 bun 测试解析)
+  {
+    key: "memory",
+    label: "记忆",
+    Icon: (props: { size?: number }) => <img src="/memory-sidebar.svg" width={props.size ?? 20} height={props.size ?? 20} alt="" />,
+    IconActive: (props: { size?: number }) => <img src="/memory-sidebar-active.svg" width={props.size ?? 20} height={props.size ?? 20} alt="" />,
+  },
   { key: "design_system", label: "设计系统", Icon: IconDesignSystem, IconActive: IconDesignSystem1 /*, trailingIcon: NavTrailingBetaIcon */ },
   { key: "skill_market", label: "技能库", Icon: IconSkill, IconActive: IconSkill1 },
   { key: "knowledge_base", label: "资产库", Icon: IconAsset, IconActive: IconAsset1 },
   { key: "best_practice", label: "优秀实践", Icon: IconPractice, IconActive: IconPractice1 /*, trailingIcon: NavTrailingIcon */ },
 ] as const
 
-const NAV_TARGET: Record<string, "skills" | "assets" | "design_system" | "best_practices"> = {
+const NAV_TARGET: Record<string, "skills" | "assets" | "design_system" | "best_practices" | "schedule"> = {
   skill_market: "skills",
   knowledge_base: "assets",
   design_system: "design_system",
   best_practice: "best_practices",
+  schedule: "schedule",
 }
 
 export type SidebarShellProps = ParentProps & {
-  onNavigation?: (target: "project" | "skills" | "assets" | "design_system" | "best_practices" | "settings" | "update") => void
+  onNavigation?: (target: "project" | "skills" | "assets" | "design_system" | "best_practices" | "schedule" | "settings" | "update") => void
   /** Show ProjectInfo at top. Default true. */
   showProjectInfo?: boolean
   /** Show bottom nav (技能库 etc). Default true. */
@@ -173,6 +186,8 @@ export type SidebarShellProps = ParentProps & {
   onNavClick?: (key: string) => void
   /** Override NAV_ITEMS. Default: 技能库 + 资产库(hidden). */
   navItems?: Array<{ key: string; label: string; Icon: typeof IconSkill; IconActive: typeof IconSkill1; trailingIcon?: () => JSX.Element; hidden?: boolean }>
+  /** 是否显示"记忆"入口(打开独立的记忆弹窗)。共享侧边栏默认不显示,由需要该能力的页面显式开启 */
+  showMemoryEntry?: boolean
 
   // ── Settings ──
   /** Custom settings click handler. Default: opens DialogSettings. */
@@ -214,8 +229,17 @@ export function SidebarShell(props: SidebarShellProps) {
   const dialog = useDialog()
 
   const collapsed = () => props.collapsed
-  const navItems = () => props.navItems ?? DEFAULT_NAV_ITEMS as unknown as SidebarShellProps["navItems"]
+  type NavItem = NonNullable<SidebarShellProps["navItems"]>[number]
+  const navItems = () =>
+    resolveNavItems<NavItem>({
+      custom: props.navItems,
+      defaults: DEFAULT_NAV_ITEMS as unknown as readonly NavItem[],
+      showMemoryEntry: !!props.showMemoryEntry,
+    })
+  const showScheduleShortcut = () =>
+    props.showBottomNav !== false && !props.newButtonSuffix && navItems().some((item) => item.key === "schedule" && !item.hidden)
   const [settingsActive, setSettingsActive] = createSignal(false)
+  const [memoryActive, setMemoryActive] = createSignal(false)
 
   return (
     <div
@@ -234,16 +258,33 @@ export function SidebarShell(props: SidebarShellProps) {
         <Show when={props.showProjectInfo !== false}>
           <ProjectInfo onOpen={() => props.onNavigation?.("project")} />
         </Show>
-        <div class="relative">
+        <div class="relative mb-2 flex h-9 items-center gap-2">
           <button
             type="button"
-            class="flex items-center gap-3 w-full mb-[8px] rounded-lg text-left transition-colors hover:bg-[rgba(25,25,25,0.06)]"
+            class="flex min-w-0 flex-1 items-center gap-2 text-left font-medium transition-colors hover:bg-[rgba(25,25,25,0.06)]"
+            classList={{ "rounded-lg": showScheduleShortcut(), "rounded-full": !showScheduleShortcut() }}
             style={{ height: "36px", padding: "0 12px", color: "#191919", "font-size": "12px", "line-height": "20px" }}
             onClick={props.onNewClick}
           >
             <Icon name={props.newButtonIcon ?? "plus"} size="normal" class="shrink-0" />
             <span>{props.newButtonText ?? "新建对话"}</span>
           </button>
+          <Show when={showScheduleShortcut()}>
+            <span
+              aria-hidden="true"
+              style={{ display: "block", flex: "0 0 1px", height: "16px", "align-self": "center", background: "rgba(0, 0, 0, 0.1)" }}
+            />
+            <button type="button" class="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg px-3 text-xs leading-5 font-medium hover:bg-black/5"
+              aria-current={props.activeNav === "schedule" ? "page" : undefined}
+              style={{color:props.activeNav==="schedule"?"#0a59f7":"rgba(0,0,0,.9)",background:props.activeNav==="schedule"?"rgba(10,89,247,.08)":undefined}}
+              onClick={() => { props.onNavigation?.("schedule"); props.onNavClick?.("schedule") }}>
+              <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" class="shrink-0">
+                <circle cx="10" cy="10" r="6.6" />
+                <path d="M10 5.6v4.6l3 2.8M3.3 4.7l2-2M14.7 2.7l2 2M5.8 15.4l-1.6 1.8M14.2 15.4l1.6 1.8" />
+              </svg>
+              <span>定时任务</span>
+            </button>
+          </Show>
           <Show when={props.newButtonSuffix}>
             <div class="absolute right-0 top-0 flex items-center" style={{ height: "36px" }}>
               {props.newButtonSuffix?.()}
@@ -304,12 +345,26 @@ export function SidebarShell(props: SidebarShellProps) {
       <div class="shrink-0 flex flex-col gap-[2px] px-[12px] pt-[12px]">
         <For each={navItems()}>
           {(item) => {
-            const isActive = () => props.activeNav === item.key && !settingsActive()
+            // 记忆入口打开独立的记忆对话框(不参与路由,选中态由对话框开关维护)。
+            // 弹窗打开期间记忆是唯一选中项:路由项的选中态暂时让位,关闭后自动恢复
+            // ——否则会出现"记忆"与当前路由项(如设计系统)同时选中的情况。
+            const isActive = () =>
+              isNavItemActive({
+                key: item.key,
+                activeNav: props.activeNav,
+                memoryActive: memoryActive(),
+                settingsActive: settingsActive(),
+              })
             return (
-              <Show when={!item.hidden}>
+              <Show when={!item.hidden && (item.key !== "schedule" || !!props.newButtonSuffix)}>
                 <button
                   type="button"
                   onClick={() => {
+                    if (item.key === "memory") {
+                      setMemoryActive(true)
+                      dialog.show(() => <DialogMemory />, () => setMemoryActive(false))
+                      return
+                    }
                     const navTarget = NAV_TARGET[item.key]
                     if (navTarget) props.onNavigation?.(navTarget)
                     props.onNavClick?.(item.key)

@@ -2,6 +2,10 @@ import { Match, Switch } from "solid-js"
 
 // Geometry from the canvas reference HTML's I / ic icon set.
 const paths = {
+  plus: "M12 5v14M5 12h14",
+  folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+  edit: "M4 20h4L19 9l-4-4L4 16zM13 7l4 4",
+  trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13",
   group: "M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3",
   arrange: "",
   chevron: "m6 9 6 6 6-6",

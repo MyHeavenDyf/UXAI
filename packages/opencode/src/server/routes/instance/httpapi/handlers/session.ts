@@ -54,6 +54,7 @@ import {
 } from "../groups/session"
 import * as SessionError from "./session-errors"
 import { ApiBadRequestError, notFound } from "../errors"
+import { elapsedMs, PerfPrefix, PerfTrace, perfDebug, perfInfo, perfWarn, traceIDFrom } from "@/util/perf"
 
 const log = Log.create({ service: "session-httpapi" })
 
@@ -74,24 +75,42 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     const scope = yield* Scope.Scope
 
     const list = Effect.fn("SessionHttpApi.list")(function* (ctx: { query: typeof ListQuery.Type }) {
-      log.info("list:enter", {
+      const request = yield* HttpServerRequest.HttpServerRequest
+      const traceId = traceIDFrom(request.headers)
+      yield* Effect.sync(() => PerfTrace.enter(traceId))
+      const startedAt = performance.now()
+      perfDebug(PerfPrefix.session, "request.start", {
+        traceId,
         scope: ctx.query.scope,
         directory: ctx.query.directory,
         path: ctx.query.path,
         start: ctx.query.start,
         limit: ctx.query.limit,
-      })
-      const result = yield* session.list({
-        directory: ctx.query.scope === "project" ? undefined : ctx.query.directory,
-        scope: ctx.query.scope,
-        path: ctx.query.path,
         roots: ctx.query.roots,
-        start: ctx.query.start,
-        search: ctx.query.search,
-        limit: ctx.query.limit,
-        category: ctx.query.category,
+        hasSearch: !!ctx.query.search,
+        hasCategory: !!ctx.query.category,
       })
-      log.info("list:success", { count: Array.isArray(result) ? result.length : "n/a" })
+      const result = yield* session.list(
+        {
+          directory: ctx.query.scope === "project" ? undefined : ctx.query.directory,
+          scope: ctx.query.scope,
+          path: ctx.query.path,
+          roots: ctx.query.roots,
+          start: ctx.query.start,
+          search: ctx.query.search,
+          limit: ctx.query.limit,
+          category: ctx.query.category,
+        },
+        { traceId },
+      )
+      const totalMs = elapsedMs(startedAt)
+      perfInfo(PerfPrefix.session, "request.complete", {
+        traceId,
+        status: 200,
+        totalDurationMs: totalMs,
+        resultCount: result.length,
+      })
+      if (totalMs > 500) perfWarn(PerfPrefix.slow, "session.request", { traceId, totalMs, resultCount: result.length })
       return result
     })
 
@@ -189,19 +208,48 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
           catch: () => new HttpApiError.BadRequest({}),
         })
       }
+      const request = yield* HttpServerRequest.HttpServerRequest
+      const traceId = traceIDFrom(request.headers)
+      yield* Effect.sync(() => PerfTrace.enter(traceId))
+      const startedAt = performance.now()
+      perfDebug(PerfPrefix.message, "request.start", {
+        traceId,
+        sessionID: ctx.params.sessionID,
+        limit: ctx.query.limit,
+        hasBefore: !!ctx.query.before,
+      })
       yield* SessionError.mapStorageNotFound(session.get(ctx.params.sessionID))
       if (ctx.query.limit === undefined || ctx.query.limit === 0) {
-        return yield* session.messages({ sessionID: ctx.params.sessionID })
+        const result = yield* session.messages({ sessionID: ctx.params.sessionID }, { traceId })
+        const totalMs = elapsedMs(startedAt)
+        perfInfo(PerfPrefix.message, "request.complete", {
+          traceId,
+          status: 200,
+          totalDurationMs: totalMs,
+          resultCount: result.length,
+        })
+        return result
       }
 
       const page = MessageV2.page({
         sessionID: ctx.params.sessionID,
         limit: ctx.query.limit,
         before: ctx.query.before,
+        traceId,
       })
+      const totalMs = elapsedMs(startedAt)
+      perfInfo(PerfPrefix.message, "request.complete", {
+        traceId,
+        status: 200,
+        totalDurationMs: totalMs,
+        resultCount: page.items.length,
+        more: !!page.cursor,
+      })
+      if (totalMs > 500) {
+        perfWarn(PerfPrefix.slow, "message.request", { traceId, totalMs, resultCount: page.items.length })
+      }
       if (!page.cursor) return page.items
 
-      const request = yield* HttpServerRequest.HttpServerRequest
       // toURL() honors the Host + x-forwarded-proto headers, so the Link
       // header echoes the real origin instead of a hard-coded localhost.
       const url = Option.getOrElse(HttpServerRequest.toURL(request), () => new URL(request.url, "http://localhost"))
@@ -292,7 +340,11 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof ForkPayload.Type
     }) {
       return yield* SessionError.mapStorageNotFound(
-        session.fork({ sessionID: ctx.params.sessionID, messageID: ctx.payload.messageID }),
+        session.fork({
+          sessionID: ctx.params.sessionID,
+          messageID: ctx.payload.messageID,
+          title: ctx.payload.title,
+        }),
       )
     })
 

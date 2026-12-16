@@ -17,6 +17,7 @@ const GroupSchema = z.object({
   directory: z.string(),
   namespace: NamespaceSchema,
   name: z.string(),
+  studio_mode: z.enum(["conversation", "board"]).optional(),
   position: z.number(),
   time_created: z.number(),
   time_updated: z.number(),
@@ -87,6 +88,7 @@ export const SessionGroupRoutes = lazy(() =>
         z.object({
           namespace: NamespaceSchema,
           name: z.string().min(1).max(50),
+          studio_mode: z.enum(["conversation", "board"]).optional(),
         }),
       ),
       async (c) => {
@@ -98,6 +100,7 @@ export const SessionGroupRoutes = lazy(() =>
             directory: Instance.directory,
             namespace: body.namespace,
             name: body.name,
+            studio_mode: body.studio_mode,
           })
         })
       },

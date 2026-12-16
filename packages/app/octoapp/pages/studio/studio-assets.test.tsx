@@ -1,17 +1,12 @@
 import { expect, test } from "bun:test"
 import { plugin } from "bun"
 import solid from "vite-plugin-solid"
-import { createComponent, createMemo } from "solid-js"
-import { createMemoryHistory, MemoryRouter, Route, useLocation, useNavigate } from "@solidjs/router"
-import { createStore } from "solid-js/store"
+import { createComponent } from "solid-js"
 import { render } from "solid-js/web"
-import { onCleanup } from "solid-js"
-import type { StudioAssetTab } from "./studio-assets"
-
 const transform = solid({ hot: false }).transform
 if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
 plugin({
-  name: "studio-assets-dom-test",
+  name: "studio-collection-dom-test",
   setup(build) {
     build.onLoad({ filter: /\.tsx$/ }, async (args) => {
       const result: unknown = await Reflect.apply(transform, undefined, [await Bun.file(args.path).text(), args.path])
@@ -21,53 +16,34 @@ plugin({
     })
   },
 })
-const { StudioAssets } = await import("./studio-assets")
-
+const { StudioCollection } = await import("./studio-assets")
 test.each(["conversation", "board"] as const)(
-  "assets mount only the selected %s page and preserve conversation controls",
-  (tab) => {
-    const [state, setState] = createStore({ tab: tab as StudioAssetTab })
-    const mounted: string[] = []
-    const disposed: string[] = []
+  "%s collection displays a back button and only boards offer creation",
+  (mode) => {
+    const actions: string[] = []
     const container = document.createElement("div")
     document.body.append(container)
     const dispose = render(
       () =>
-        createComponent(StudioAssets, {
-          get tab() {
-            return state.tab
-          },
-          onTab: (value) => setState("tab", value),
-          conversation: () => {
-            mounted.push("conversation")
-            onCleanup(() => disposed.push("conversation"))
-            const page = document.createElement("div")
-            page.textContent = "全部 图片 视频 筛选 排序 批量管理"
-            return page
-          },
-          board: () => {
-            mounted.push("board")
-            onCleanup(() => disposed.push("board"))
-            const page = document.createElement("div")
-            page.textContent = "新建画布"
-            return page
-          },
+        createComponent(StudioCollection, {
+          mode,
+          onBack: () => actions.push("back"),
+          onNew: () => actions.push("new"),
+          children: "content",
         }),
       container,
     )
     try {
-      expect(mounted).toEqual([tab])
-      expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe(
-        tab === "board" ? "画布" : "对话",
-      )
-      const panel = container.querySelector('[role="tabpanel"]')!
-      expect(panel.textContent).toBe(tab === "board" ? "新建画布" : "全部 图片 视频 筛选 排序 批量管理")
-      Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
-        .find((button) => button.textContent === (tab === "board" ? "对话" : "画布"))!
-        .click()
-      expect(disposed).toEqual([tab])
-      expect(mounted).toEqual([tab, tab === "board" ? "conversation" : "board"])
-      expect(panel.getAttribute("aria-labelledby")).toBe(container.querySelector('[aria-selected="true"]')!.id)
+      expect(container.querySelector("h2")?.textContent).toBe(mode === "board" ? "全部画布" : "全部对话")
+      container.querySelector<HTMLButtonElement>('[aria-label="返回进入列表前的页面"]')!.click()
+      expect(actions).toEqual(["back"])
+      if (mode === "board") {
+        container.querySelector<HTMLButtonElement>(".studio-collection-new")!.click()
+        expect(actions).toEqual(["back", "new"])
+        expect(container.querySelector(".studio-collection-new svg")).not.toBeNull()
+      }
+      if (mode === "conversation") expect(container.querySelector(".studio-collection-new")).toBeNull()
+      expect(container.textContent).toContain("content")
     } finally {
       dispose()
       container.remove()
@@ -75,81 +51,74 @@ test.each(["conversation", "board"] as const)(
   },
 )
 
-test("assets keyboard navigation switches panels and focuses the selected tab", () => {
-  const [state, setState] = createStore({ tab: "conversation" as StudioAssetTab })
+const { StudioSessionGallery } = await import("./studio-session-gallery")
+const { createOpencodeClient } = await import("@opencode-ai/sdk/v2/client")
+test("conversation list uses real SDK pagination, retains rows on errors and filters board/archive rows", async () => {
+  const session = (id: string, mode = "conversation", archived?: number) => ({
+    id,
+    title: id,
+    studio_mode: mode,
+    time: { created: 1, updated: 1, archived },
+  })
+  const responses = [
+    Response.json([session("a"), session("wrong", "board"), session("archived", "conversation", 2)], {
+      headers: { "x-next-cursor": "next" },
+    }),
+    Response.json({ name: "Error", data: { message: "列表暂时不可用" } }, { status: 503 }),
+    Response.json([session("a"), session("b")]),
+  ]
+  const cursors: (string | null)[] = []
+  const fetch = Object.assign(
+    async (input: RequestInfo | URL) => {
+      const request = new URL(input instanceof Request ? input.url : String(input))
+      cursors.push(request.searchParams.get("cursor"))
+      return responses.shift()!
+    },
+    { preconnect: globalThis.fetch.preconnect },
+  )
+  const client = createOpencodeClient({ baseUrl: "http://collection.test", fetch })
+  const actions: string[] = []
   const container = document.createElement("div")
   document.body.append(container)
   const dispose = render(
     () =>
-      createComponent(StudioAssets, {
-        get tab() {
-          return state.tab
-        },
-        onTab: (tab) => setState("tab", tab),
-        conversation: () => document.createTextNode("original"),
-        board: () => document.createTextNode("boards"),
-      }),
-    container,
-  )
-  try {
-    const tabs = container.querySelector('[role="tablist"]')!
-    tabs.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }))
-    expect(state.tab).toBe("board")
-    expect(document.activeElement?.textContent).toBe("画布")
-    expect(container.querySelector('[role="tabpanel"]')?.textContent).toBe("boards")
-    tabs.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }))
-    expect(state.tab).toBe("conversation")
-    expect(document.activeElement?.textContent).toBe("对话")
-  } finally {
-    dispose()
-    container.remove()
-  }
-})
-
-test("assets keyboard navigation keeps focus on the target tab across router transitions", async () => {
-  const history = createMemoryHistory()
-  history.set({ value: "/studio?history=1&tab=board", replace: true, scroll: false })
-  const container = document.createElement("div")
-  document.body.append(container)
-  function Page() {
-    const location = useLocation()
-    const navigate = useNavigate()
-    const tab = createMemo<StudioAssetTab>(() =>
-      new URLSearchParams(location.search).get("tab") === "board" ? "board" : "conversation",
-    )
-    return createComponent(StudioAssets, {
-      get tab() {
-        return tab()
-      },
-      onTab: (value) => navigate(`/studio?history=1${value === "board" ? "&tab=board" : ""}`),
-      conversation: () => document.createTextNode("original"),
-      board: () => document.createTextNode("boards"),
-    })
-  }
-  const dispose = render(
-    () =>
-      createComponent(MemoryRouter, {
-        history,
-        get children() {
-          return createComponent(Route, { path: "/studio", component: Page })
+      createComponent(StudioSessionGallery, {
+        scope: "one",
+        refreshKey: 0,
+        thumbnails: {},
+        loadThumbnails: () => {},
+        mediaURL: (value) => value,
+        onOpen: (id) => actions.push(id),
+        load: async (cursor) => {
+          const response = await client.experimental.session.list(
+            { agent: "octo_studio", studio_mode: "conversation", cursor },
+            { throwOnError: true },
+          )
+          return {
+            sessions: response.data ?? [],
+            nextCursor: response.response.headers.get("x-next-cursor") ?? undefined,
+          }
         },
       }),
     container,
   )
+  const click = (text: string) =>
+    Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
+      .find((button) => button.textContent?.trim() === text)!
+      .click()
   try {
-    container.querySelector<HTMLButtonElement>('[aria-selected="true"]')!.focus()
-    for (const [key, label] of [
-      ["Home", "对话"],
-      ["End", "画布"],
-      ["ArrowLeft", "对话"],
-      ["ArrowRight", "画布"],
-    ]) {
-      document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }))
-      await Bun.sleep(0)
-      expect(container.querySelector('[aria-selected="true"]')?.textContent).toBe(label)
-      expect(document.activeElement?.id).toBe(container.querySelector('[aria-selected="true"]')?.id)
-      expect(document.activeElement?.getAttribute("tabindex")).toBe("0")
-    }
+    await Bun.sleep(20)
+    expect(container.querySelectorAll(".studio-session-gallery-row")).toHaveLength(1)
+    click("加载更多对话")
+    await Bun.sleep(20)
+    expect(container.textContent).toContain("列表暂时不可用")
+    expect(container.querySelectorAll(".studio-session-gallery-row")).toHaveLength(1)
+    click("重试")
+    await Bun.sleep(20)
+    expect(cursors).toEqual([null, "next", "next"])
+    expect(container.querySelectorAll(".studio-session-gallery-row")).toHaveLength(2)
+    container.querySelector<HTMLButtonElement>(".studio-session-gallery-row")!.click()
+    expect(actions).toEqual(["a"])
   } finally {
     dispose()
     container.remove()

@@ -1,9 +1,19 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import path from "node:path"
+import fs from "node:fs"
+import { GlobalBus } from "@/bus/global"
+import { Global } from "@opencode-ai/core/global"
+import { BoardDocument } from "@opencode-ai/core/studio-board"
+import { Database } from "../../src/storage/db"
+import { MessageID, PartID, SessionID } from "../../src/session/schema"
+import { StudioGenerationTable } from "../../src/studio/studio-generation.sql"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { Instance } from "../../src/project/instance"
 import { ControlPaths } from "../../src/server/routes/instance/httpapi/groups/control"
 import { FilePaths } from "../../src/server/routes/instance/httpapi/groups/file"
 import { GlobalPaths } from "../../src/server/routes/instance/httpapi/groups/global"
+import { persist } from "../../src/memory/persist"
+import { MemoryStore } from "../../src/memory/store"
 import { PublicApi } from "../../src/server/routes/instance/httpapi/public"
 import { ExperimentalHttpApiServer } from "../../src/server/routes/instance/httpapi/server"
 import { Server } from "../../src/server/server"
@@ -12,7 +22,7 @@ import { ConfigProvider, Layer } from "effect"
 import { HttpRouter } from "effect/unstable/http"
 import { OpenApi } from "effect/unstable/httpapi"
 import { resetDatabase } from "../fixture/db"
-import { disposeAllInstances, tmpdir } from "../fixture/fixture"
+import { disposeAllInstances, provideTestInstance, tmpdir } from "../fixture/fixture"
 
 void Log.init({ print: false })
 
@@ -204,6 +214,23 @@ function fileUrl(input?: { directory?: string; token?: string }) {
   return url
 }
 
+async function seedImportGeneration(directory: string, sessionID: string) {
+  const generationID = crypto.randomUUID()
+  const asset = { id: "ref", name: "ref.png", url: path.join(directory, ".octo", sessionID, "uploads", "ref.png"), role: "reference" as const }
+  await provideTestInstance({ directory, fn: async () => {
+    await Bun.write(asset.url, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWZkAAAAASUVORK5CYII=", "base64"))
+    Database.use((db) => db.insert(StudioGenerationTable).values({
+      id: generationID, session_id: SessionID.make(sessionID), directory,
+      assistant_message_id: MessageID.ascending(), tool_part_id: PartID.ascending(),
+      provider: "internel", capability: "image.generate", status: "succeeded",
+      request: { input: { prompt: "导入草稿", styleModel: "seedream-5-pro", aspectRatio: "3:4" } },
+      result: { images: [{ id: "image", url: "https://example.test/image.png" }] },
+      next_poll_at: Number.MAX_SAFE_INTEGER, time_created: Date.now(), time_updated: Date.now(),
+    }).run())
+  } })
+  return { generationID, asset }
+}
+
 afterEach(async () => {
   Flag.OPENCODE_EXPERIMENTAL_HTTPAPI = original.OPENCODE_EXPERIMENTAL_HTTPAPI
   Flag.OPENCODE_SERVER_PASSWORD = original.OPENCODE_SERVER_PASSWORD
@@ -242,7 +269,7 @@ describe("HttpApi server", () => {
         method: "POST", headers, body: JSON.stringify({ sessionIDs: [session.id] }),
       })
       expect(covers.status).toBe(200)
-      expect(await covers.json()).toEqual({ [session.id]: { manual: false } })
+      expect(await covers.json()).toEqual({ [session.id]: { manual: false, revision: 1, updatedAt: expect.any(Number) } })
       const oversized = await client.request("http://localhost/studio/boards/covers", {
         method: "POST", headers, body: JSON.stringify({ sessionIDs: Array.from({ length: 51 }, () => session.id) }),
       })
@@ -258,17 +285,175 @@ describe("HttpApi server", () => {
       expect(((await filtered.json()) as { studio_mode: string }[]).every((item) => item.studio_mode === "board")).toBe(
         true,
       )
+      const source = await seedImportGeneration(tmp.path, session.id)
+      const body = { revision: 1, submissionID: crypto.randomUUID(), cardID: "import-card",
+        generationID: source.generationID, mediaID: "image", position: { x: 20, y: 40 }, assets: [source.asset] }
+      const rejected = await client.request(`${url}/imports`, { method: "POST", headers,
+        body: JSON.stringify({ ...body, assets: [{ ...source.asset, url: "outside.png" }] }) })
+      expect(rejected.status).toBe(400)
+      const unchanged = await client.request(url, { headers })
+      expect(BoardDocument.parse((await unchanged.json() as { document: unknown }).document).cards).toEqual([])
+      const imported = await client.request(`${url}/imports`, { method: "POST", headers, body: JSON.stringify(body) })
+      expect(imported.status).toBe(200)
+      const result = await imported.json() as { revision: number; generationID: string; document: unknown }
+      expect(result.revision).toBe(2)
+      const card = BoardDocument.parse(result.document).cards[0]
+      expect(card.position).toEqual(body.position)
+      expect(card.draft).toMatchObject({ prompt: "导入草稿", settings: { aspectRatio: "3:4" }, assets: [source.asset] })
+      expect(card.cover).toEqual({ generationID: result.generationID, mediaID: "image" })
+      expect(card.taskLinks[0].snapshot.references).toHaveLength(1)
+      const replay = await client.request(`${url}/imports`, { method: "POST", headers, body: JSON.stringify(body) })
+      expect(replay.status).toBe(200)
+      expect(await replay.json()).toMatchObject({ revision: 2, generationID: result.generationID })
     }
   })
   test("Studio board OpenAPI paths and parameters match both stacks", async () => {
     const hono = await Server.openapiHono()
     const effect = effectOpenApi()
-    const routes = ["GET /studio/sessions/{sessionID}/board", "PUT /studio/sessions/{sessionID}/board", "POST /studio/boards/covers"]
+    const routes = ["GET /studio/sessions/{sessionID}/board", "PUT /studio/sessions/{sessionID}/board", "POST /studio/boards/covers", "POST /studio/sessions/{sessionID}/board/imports"]
     for (const route of routes) {
       expect(openApiRouteKeys(hono)).toContain(route)
       expect(openApiRouteKeys(effect)).toContain(route)
       expect(openApiParameters(hono)[route]).toEqual(openApiParameters(effect)[route])
       if (route.startsWith("POST")) expect(openApiRequestBodies(hono)[route]).toEqual(openApiRequestBodies(effect)[route])
+    }
+  })
+
+  test("Scheduled task routes work on both HTTP stacks", async () => {
+    await using tmp = await tmpdir({ git: true })
+    const effect = app()
+    const hono = Server.Legacy().app
+    const headers = { "x-opencode-directory": tmp.path, "content-type": "application/json" }
+    for (const client of [hono, effect]) {
+      const created = await client.request("http://localhost/schedule", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          name: "parity",
+          prompt: "say hi",
+          schedule_kind: "weekly",
+          days: [1, 3, 5],
+          time: "09:30",
+        }),
+      })
+      expect(created.status).toBe(200)
+      const task = (await created.json()) as {
+        id: string
+        status: string
+        next_run_at: number
+        schedule: { kind: string; days: number[]; time: string }
+      }
+      expect(task.id.startsWith("sch_")).toBe(true)
+      expect(task.status).toBe("enabled")
+      expect(task.next_run_at).toBeGreaterThan(Date.now())
+      expect(task.schedule).toEqual({ kind: "weekly", days: [1, 3, 5], time: "09:30" })
+
+      const invalid = await client.request("http://localhost/schedule", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ prompt: "no time", schedule_kind: "daily" }),
+      })
+      expect(invalid.status).toBe(400)
+
+      const list = await client.request("http://localhost/schedule", { headers })
+      expect(list.status).toBe(200)
+      const tasks = (await list.json()) as { tasks: { id: string }[] }
+      expect(tasks.tasks.some((item) => item.id === task.id)).toBe(true)
+
+      const triggered = await client.request(`http://localhost/schedule/${task.id}/run`, { method: "POST", headers })
+      expect(triggered.status).toBe(200)
+      expect(await triggered.json()).toEqual({ ok: true })
+
+      const renamed = await client.request(`http://localhost/schedule/${task.id}/name`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ name: "renamed parity" }),
+      })
+      expect(renamed.status).toBe(200)
+      expect(await renamed.json()).toEqual({ ok: true })
+
+      const blankRename = await client.request(`http://localhost/schedule/${task.id}/name`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ name: "   " }),
+      })
+      expect(blankRename.status).toBe(400)
+
+      // 部分更新:只改时间,星期保留;kind 不变 → 过期窗口不动
+      const updated = await client.request(`http://localhost/schedule/${task.id}`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ time: "10:30" }),
+      })
+      expect(updated.status).toBe(200)
+      const updatedTask = (await updated.json()) as {
+        schedule: { kind: string; days: number[]; time: string }
+        status: string
+        next_run_at: number
+      }
+      expect(updatedTask.schedule).toEqual({ kind: "weekly", days: [1, 3, 5], time: "10:30" })
+      expect(updatedTask.status).toBe("enabled")
+      expect(updatedTask.next_run_at).toBeGreaterThan(Date.now())
+
+      const invalidUpdate = await client.request(`http://localhost/schedule/${task.id}`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ schedule_kind: "interval" }),
+      })
+      expect(invalidUpdate.status).toBe(400)
+
+      const missingRun = await client.request("http://localhost/schedule/sch_missing00/run", {
+        method: "POST",
+        headers,
+      })
+      expect(missingRun.status).toBe(400)
+
+      const removed = await client.request(`http://localhost/schedule/${task.id}`, { method: "DELETE", headers })
+      expect(removed.status).toBe(200)
+      const after = await client.request("http://localhost/schedule", { headers })
+      expect((((await after.json()) as { tasks: unknown[] }).tasks)).toHaveLength(0)
+
+      const missing = await client.request("http://localhost/schedule/sch_missing00", { method: "DELETE", headers })
+      expect(missing.status).toBe(404)
+    }
+  })
+
+  test("Scheduled task OpenAPI paths and parameters match both stacks", async () => {
+    const hono = await Server.openapiHono()
+    const effect = effectOpenApi()
+    const routes = [
+      "GET /schedule",
+      "POST /schedule",
+      "GET /schedule/history",
+      "POST /schedule/{id}/run",
+      "PATCH /schedule/{id}/status",
+      "PATCH /schedule/{id}/name",
+      "PATCH /schedule/{id}",
+      "DELETE /schedule/{id}",
+    ]
+    for (const route of routes) {
+      expect(openApiRouteKeys(hono)).toContain(route)
+      expect(openApiRouteKeys(effect)).toContain(route)
+      expect(openApiParameters(hono)[route]).toEqual(openApiParameters(effect)[route])
+      if (route.startsWith("POST")) expect(openApiRequestBodies(hono)[route]).toEqual(openApiRequestBodies(effect)[route])
+    }
+  })
+
+  // history 条目必须带 task 的 agent(前端据此把执行会话跳到对应 surface,
+  // octo_make → /make,octo_insight → /insight);task_id 是执行会话 → 任务的
+  // 映射(会话头闹钟入口、侧栏分类)。两边 stack 的字段都要在,
+  // 否则 SDK 拿不到、HttpApi 编码时也会剥掉。
+  test("documents schedule history agent field in both SDK specs", async () => {
+    const specs = [await Server.openapiHono(), effectOpenApi()]
+    for (const spec of specs) {
+      const operation = spec.paths["/schedule/history"]?.get as
+        | { responses?: Record<string, { content?: Record<string, { schema?: OpenApiSchema }> }> }
+        | undefined
+      const schema = operation?.responses?.["200"]?.content?.["application/json"]?.schema
+      const items = (schema as { items?: { properties?: Record<string, unknown> } } | undefined)?.items
+      expect(items?.properties?.agent, "schedule history item field agent").toBeDefined()
+      expect(items?.properties?.session_id, "schedule history item field session_id").toBeDefined()
+      expect(items?.properties?.task_id, "schedule history item field task_id").toBeDefined()
     }
   })
 
@@ -330,6 +515,143 @@ describe("HttpApi server", () => {
     }
   })
 
+  test("Memory create, update, move and list behave the same on both HTTP stacks", async () => {
+    await using tmp = await tmpdir({ git: true })
+    const effect = app()
+    const hono = Server.Legacy().app
+    const headers = { "x-opencode-directory": tmp.path, "content-type": "application/json" }
+    const url = "http://localhost/memory"
+    const read = async <T>(response: Response) => (await response.json()) as T
+    for (const client of [hono, effect]) {
+      expect(await read<boolean>(await client.request(`${url}?scope=project`, { method: "DELETE", headers }))).toBe(true)
+      expect(await read<boolean>(await client.request(`${url}?scope=personal`, { method: "DELETE", headers }))).toBe(true)
+
+      const created = await client.request(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ title: "批量操作用底部操作条", content: "至少选中一项才显示操作条", type: "project", source: "产品资产库" }),
+      })
+      expect(created.status).toBe(200)
+      const item = await read<{ topic: string }>(created)
+      expect(item).toMatchObject({ title: "批量操作用底部操作条", scope: "project", origin: "user", locked: true, source: "产品资产库" })
+
+      const invalid = await client.request(url, { method: "POST", headers, body: JSON.stringify({ title: "t", content: "c", type: "condition" }) })
+      expect(invalid.status).toBe(400)
+      const missingSession = await client.request(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ title: "t", content: "c", type: "project", session_id: "ses_missing" }),
+      })
+      expect(missingSession.status).toBe(400)
+
+      // 编辑并把作用范围改为全局:记忆从项目作用域搬到个人作用域
+      const moved = await client.request(`${url}/topic/${item.topic}?scope=project`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ title: "全局规则", content: "改写后的内容", type: "feedback", scope: "personal" }),
+      })
+      expect(moved.status).toBe(200)
+      expect(await read(moved)).toMatchObject({ topic: item.topic, title: "全局规则", scope: "personal", content: "改写后的内容" })
+      type Listed = { topic: string; scope: string }[]
+      const project = await read<Listed>(await client.request(`${url}?scope=project`, { headers }))
+      expect(project.map((row) => row.topic)).not.toContain(item.topic)
+      const personal = await read<Listed>(await client.request(`${url}?scope=personal`, { headers }))
+      expect(personal).toEqual([expect.objectContaining({ topic: item.topic, scope: "personal" })])
+      const all = await read<Listed>(await client.request(`${url}?scope=all`, { headers }))
+      expect(all).toEqual([expect.objectContaining({ topic: item.topic, scope: "personal" })])
+
+      const missing = await client.request(`${url}/topic/nope_${Date.now()}?scope=project`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ title: "t", content: "c", type: "project" }),
+      })
+      expect(missing.status).toBe(404)
+
+      // 跨作用域迁移冲突:个人作用域已存在同 topic 时,把项目侧同 topic 记忆迁过去
+      // → 两套后端均返回 400 + 稳定原因码 topic-conflict,且源与目标内容均不变
+      const personalCreated = await client.request(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ title: "个人侧", content: "个人侧内容", type: "project", scope: "personal" }),
+      })
+      expect(personalCreated.status).toBe(200)
+      const personalItem = await read<{ topic: string }>(personalCreated)
+      await persist.applyActions(
+        MemoryStore.scopeID(tmp.path),
+        [{ action: "create", type: "project", topic: personalItem.topic, content: "项目侧内容", summary: "项目侧内容" }],
+        Date.now(),
+      )
+      const conflict = await client.request(`${url}/topic/${personalItem.topic}?scope=project`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ title: "试图覆盖", content: "试图覆盖", type: "project", scope: "personal" }),
+      })
+      expect(conflict.status).toBe(400)
+      expect(await read<{ message: string; reason: string }>(conflict)).toEqual({
+        message: MemoryStore.REASON_MESSAGES["topic-conflict"],
+        reason: "topic-conflict",
+      })
+      const personalRows = await read<Listed>(await client.request(`${url}?scope=personal`, { headers }))
+      expect(personalRows.filter((row) => row.topic === personalItem.topic)).toEqual([
+        expect.objectContaining({ topic: personalItem.topic, content: "个人侧内容" }),
+      ])
+      expect(await read<Listed>(await client.request(`${url}?scope=project`, { headers }))).toEqual([
+        expect.objectContaining({ topic: personalItem.topic, content: "项目侧内容" }),
+      ])
+    }
+  })
+
+  test("全局配置只改 memory 时不销毁实例(进行中的会话不被中断);其他字段变更仍销毁", async () => {
+    await using tmp = await tmpdir({ git: true })
+    const effect = app()
+    const hono = Server.Legacy().app
+    const headers = { "x-opencode-directory": tmp.path, "content-type": "application/json" }
+    // 测试环境下全局配置目录指向临时 XDG 目录;仍备份/恢复文件,避免影响同进程的其他用例
+    const globalFile = path.join(Global.Path.octoConfig, "octo.json")
+    fs.mkdirSync(Global.Path.octoConfig, { recursive: true })
+    const backup = fs.existsSync(globalFile) ? fs.readFileSync(globalFile) : undefined
+    const disposed: string[] = []
+    const listener = (event: { directory?: string; payload?: { type?: string } }) => {
+      if (event.payload?.type === "server.instance.disposed") disposed.push(event.directory ?? "")
+    }
+    GlobalBus.on("event", listener)
+    // 销毁在响应之后异步执行:轮询等待事件出现
+    const waitForDispose = async () => {
+      for (let i = 0; i < 100 && disposed.length === 0; i++) await Bun.sleep(20)
+      return disposed.length > 0
+    }
+    try {
+      // 两套后端轮流写入:每轮翻转取值,保证每次 PATCH 都是真实变更(同值重写不会触发销毁)
+      for (const [round, client] of [hono, effect].entries()) {
+        const flip = round % 2 === 0
+        disposed.length = 0
+        // 1) 只改 memory(记忆全景开关的写入形态):实例保持,不触发销毁
+        expect((await client.request("http://localhost/session", { method: "POST", headers, body: "{}" })).status).toBe(200)
+        const memoryOnly = await client.request("http://localhost/global/config", {
+          method: "PATCH",
+          headers,
+          body: JSON.stringify({ memory: { enabled: flip } }),
+        })
+        expect(memoryOnly.status).toBe(200)
+        await Bun.sleep(400)
+        expect(disposed).toEqual([])
+        // 2) 变更 memory 之外的字段:保持既有行为,销毁实例
+        const other = await client.request("http://localhost/global/config", {
+          method: "PATCH",
+          headers,
+          body: JSON.stringify({ snapshot: flip }),
+        })
+        expect(other.status).toBe(200)
+        expect(await waitForDispose()).toBe(true)
+      }
+    } finally {
+      GlobalBus.off("event", listener)
+      if (backup) fs.writeFileSync(globalFile, backup)
+      else fs.rmSync(globalFile, { force: true })
+      await disposeAllInstances()
+    }
+  })
+
   test("keeps Effect HttpApi behind the feature flag", () => {
     Flag.OPENCODE_EXPERIMENTAL_HTTPAPI = false
     expect(Server.backend()).toEqual({ backend: "hono", reason: "stable" })
@@ -351,6 +673,7 @@ describe("HttpApi server", () => {
       "GET /api/session/{sessionID}/context",
       "GET /api/session/{sessionID}/message",
       "GET /artifact/serve",
+      "GET /global/update-readiness",
       "GET /insight/files",
       "GET /insight/sessions",
       "GET /studio/generations/{generationID}",
@@ -364,6 +687,8 @@ describe("HttpApi server", () => {
       "POST /studio/generations/{generationID}/cancel",
       "POST /studio/generations/{generationID}/reboot",
       "POST /studio/generations/{generationID}/refresh",
+      "POST /workspace-upgrade/preview",
+      "POST /workspace-upgrade/run",
     ])
   })
 

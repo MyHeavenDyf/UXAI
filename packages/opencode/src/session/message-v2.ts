@@ -8,6 +8,7 @@ import { Snapshot } from "@/snapshot"
 import { SyncEvent } from "../sync"
 import { Database } from "@/storage/db"
 import { NotFoundError } from "@/storage/storage"
+import { elapsedMs, PerfPrefix, perfInfo } from "@/util/perf"
 import { and } from "drizzle-orm"
 import { desc } from "drizzle-orm"
 import { eq } from "drizzle-orm"
@@ -27,6 +28,9 @@ import { zod, ZodOverride } from "@/util/effect-zod"
 import { NonNegativeInt, withStatics } from "@/util/schema"
 import { namedSchemaError } from "@/util/named-schema-error"
 import * as EffectLogger from "@opencode-ai/core/effect/logger"
+import * as Log from "@opencode-ai/core/util/log"
+
+const log = Log.create({ service: "session.message" })
 
 /** Error shape thrown by Bun's fetch() when gzip/br decompression fails mid-stream */
 interface FetchDecompressionError extends Error {
@@ -685,20 +689,84 @@ export const cursor = {
   },
 }
 
-const info = (row: typeof MessageTable.$inferSelect) =>
-  ({
-    ...row.data,
+export function normalizeTokenValue(value: unknown): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) return 0
+  return value
+}
+
+type TokenContext = {
+  sessionID: SessionID
+  messageID: MessageID
+  partID?: PartID
+}
+
+function normalizeTokenField(context: TokenContext, field: string, value: unknown) {
+  const normalized = normalizeTokenValue(value)
+  if (normalized !== value) {
+    log.warn("invalid legacy token statistics", {
+      sessionID: context.sessionID,
+      messageID: context.messageID,
+      partID: context.partID,
+      field,
+      value,
+    })
+  }
+  return normalized
+}
+
+function normalizeTokens(tokens: unknown, context: TokenContext) {
+  if (!tokens || typeof tokens !== "object") return tokens
+  const source = tokens as Record<string, unknown>
+  const cache = source.cache && typeof source.cache === "object" ? (source.cache as Record<string, unknown>) : {}
+  return {
+    ...source,
+    ...(source.total === undefined ? {} : { total: normalizeTokenField(context, "total", source.total) }),
+    input: normalizeTokenField(context, "input", source.input),
+    output: normalizeTokenField(context, "output", source.output),
+    reasoning: normalizeTokenField(context, "reasoning", source.reasoning),
+    cache: {
+      ...cache,
+      read: normalizeTokenField(context, "cache.read", cache.read),
+      write: normalizeTokenField(context, "cache.write", cache.write),
+    },
+  }
+}
+
+const info = (row: typeof MessageTable.$inferSelect) => {
+  const data = row.data as unknown as Info
+  return {
+    ...data,
     id: row.id,
     sessionID: row.session_id,
-  }) as Info
+    ...(data.role === "assistant"
+      ? {
+          tokens: normalizeTokens(data.tokens, {
+            sessionID: row.session_id,
+            messageID: row.id,
+          }) as typeof data.tokens,
+        }
+      : {}),
+  } as Info
+}
 
-const part = (row: typeof PartTable.$inferSelect) =>
-  ({
-    ...row.data,
+const part = (row: typeof PartTable.$inferSelect) => {
+  const data = row.data as unknown as Part
+  return {
+    ...data,
     id: row.id,
     sessionID: row.session_id,
     messageID: row.message_id,
-  }) as Part
+    ...(data.type === "step-finish"
+      ? {
+          tokens: normalizeTokens(data.tokens, {
+            sessionID: row.session_id,
+            messageID: row.message_id,
+            partID: row.id,
+          }) as typeof data.tokens,
+        }
+      : {}),
+  } as Part
+}
 
 const older = (row: Cursor) =>
   or(lt(MessageTable.time_created, row.time), and(eq(MessageTable.time_created, row.time), lt(MessageTable.id, row.id)))
@@ -976,7 +1044,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
           assistantMessage.parts.push({
             type: "reasoning",
             text: part.text,
-            providerMetadata: part.metadata,
+            providerMetadata: part.metadata?.leadingTextPartID ? undefined : part.metadata,
           })
         }
       }
@@ -1026,7 +1094,9 @@ export function toModelMessages(
   return Effect.runPromise(toModelMessagesEffect(input, model, options).pipe(Effect.provide(EffectLogger.layer)))
 }
 
-export function page(input: { sessionID: SessionID; limit: number; before?: string }) {
+export function page(input: { sessionID: SessionID; limit: number; before?: string; traceId?: string }) {
+  const traceId = input.traceId ?? "-"
+  const dbStarted = performance.now()
   const before = input.before ? cursor.decode(input.before) : undefined
   const where = before
     ? and(eq(MessageTable.session_id, input.sessionID), older(before))
@@ -1051,9 +1121,22 @@ export function page(input: { sessionID: SessionID; limit: number; before?: stri
     }
   }
 
+  perfInfo(PerfPrefix.message, "db.complete", {
+    traceId,
+    durationMs: elapsedMs(dbStarted),
+    rows: rows.length,
+    limit: input.limit,
+  })
   const more = rows.length > input.limit
   const slice = more ? rows.slice(0, input.limit) : rows
+  const hydrateStarted = performance.now()
   const items = hydrate(slice)
+  perfInfo(PerfPrefix.message, "hydrate.complete", {
+    traceId,
+    durationMs: elapsedMs(hydrateStarted),
+    items: items.length,
+    parts: items.reduce((count, item) => count + item.parts.length, 0),
+  })
   items.reverse()
   const tail = slice.at(-1)
   return {
@@ -1081,15 +1164,7 @@ export function parts(message_id: MessageID) {
   const rows = Database.use((db) =>
     db.select().from(PartTable).where(eq(PartTable.message_id, message_id)).orderBy(PartTable.id).all(),
   )
-  return rows.map(
-    (row) =>
-      ({
-        ...row.data,
-        id: row.id,
-        sessionID: row.session_id,
-        messageID: row.message_id,
-      }) as Part,
-  )
+  return rows.map(part)
 }
 
 export function get(input: { sessionID: SessionID; messageID: MessageID }): WithParts {

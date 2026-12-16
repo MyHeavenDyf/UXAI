@@ -91,7 +91,7 @@ test("board gallery loads more than two boards, shows mixed covers and modificat
   try {
     await Bun.sleep(10)
     expect(
-      Array.from(value.container.querySelectorAll(".studio-board-gallery-title")).map((item) => item.textContent),
+      Array.from(value.container.querySelectorAll(".studio-board-gallery-card .studio-board-gallery-title")).map((item) => item.textContent),
     ).toEqual(["a", "b", "c"])
     expect(value.container.querySelector("img")?.src).toBe("https://example.test/a.png")
     expect(value.container.querySelector("video")?.src).toBe("https://example.test/b.mp4")

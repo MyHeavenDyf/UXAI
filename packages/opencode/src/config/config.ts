@@ -23,6 +23,7 @@ import { Context, Duration, Effect, Exit, Fiber, Layer, Option, Schema } from "e
 import { EffectFlock } from "@opencode-ai/core/util/effect-flock"
 import { containsPath } from "../project/instance-context"
 import { zod } from "@/util/effect-zod"
+import { elapsedMs, PerfPrefix, perfInfo } from "@/util/perf"
 import { NonNegativeInt, PositiveInt, withStatics, type DeepMutable } from "@/util/schema"
 import { ConfigAgent } from "./agent"
 import { ConfigAliases } from "./aliases"
@@ -159,6 +160,22 @@ export const Info = Schema.Struct({
   watcher: Schema.optional(
     Schema.Struct({
       ignore: Schema.optional(Schema.mutable(Schema.Array(Schema.String))),
+    }),
+  ),
+  artifact: Schema.optional(
+    Schema.Struct({
+      // 递归文件索引(如 @ 文件搜索)额外跳过的目录名。依赖/缓存/版本控制目录默认跳过,
+      // dist/build/out 等构建产物默认不跳过,需要时在此显式追加。
+      recursive_exclude: Schema.optional(Schema.mutable(Schema.Array(Schema.String))).annotate({
+        description:
+          "Additional directory names to skip when recursively listing artifacts (e.g. '@' file search). Dependency/cache/version-control directories are skipped by default; build output directories are not skipped unless listed here.",
+      }),
+      // 递归文件索引返回的文件数上限(项目级 scope=project 生效)。默认 5000;调小可减轻
+      // 大仓库下的列表体积与前端渲染压力,超限返回 truncated=true。
+      recursive_limit: Schema.optional(Schema.Number).annotate({
+        description:
+          "Maximum number of files returned by the recursive artifact file index (project scope, e.g. '@' file search). Defaults to 5000. Lower it to reduce payload and rendering cost on huge repositories; exceeding the limit returns truncated=true.",
+      }),
     }),
   ),
   snapshot: Schema.optional(Schema.Boolean).annotate({
@@ -341,7 +358,7 @@ export interface Interface {
   readonly getGlobal: () => Effect.Effect<Info>
   readonly getConsoleState: () => Effect.Effect<ConsoleState>
   readonly update: (config: Info) => Effect.Effect<void>
-  readonly updateGlobal: (config: Info) => Effect.Effect<{ info: Info; changed: boolean }>
+  readonly updateGlobal: (config: Info) => Effect.Effect<{ info: Info; changed: boolean; changedKeys: string[] }>
   readonly replaceGlobalProvider: (
     providerID: string,
     provider: ConfigProvider.Info,
@@ -355,17 +372,12 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Co
 
 function globalConfigFile() {
   const names = ["octo.json", "octo.jsonc", "opencode.json", "opencode.jsonc", "config.json"]
-  // Prefer octo config directory
+  // 写入目标只认 octo 目录,绝不回退到 legacy opencode 目录:fork 写入的 memory 等
+  // fork 独有键会让上游 opencode 的严格校验(unrecognized_keys)丢弃其全部全局配置
   for (const name of names) {
     const file = path.join(Global.Path.octoConfig, name)
     if (existsSync(file)) return file
   }
-  // Fallback to opencode config directory
-  for (const name of names) {
-    const file = path.join(Global.Path.config, name)
-    if (existsSync(file)) return file
-  }
-  // Default: write to octo config directory
   return path.join(Global.Path.octoConfig, names[0])
 }
 
@@ -419,47 +431,98 @@ export const layer = Layer.effect(
     const loadConfig = Effect.fnUntraced(function* (
       text: string,
       options: { path: string } | { dir: string; source: string },
+      configLoadId = "-",
     ) {
       const source = "path" in options ? options.path : options.source
+      const substituteStartedAt = performance.now()
       const expanded = yield* Effect.promise(() =>
         ConfigVariable.substitute(
           "path" in options ? { text, type: "path", path: options.path } : { text, type: "virtual", ...options },
         ),
       )
+      perfInfo(PerfPrefix.config, "file.substitute.complete", {
+        configLoadId,
+        source,
+        durationMs: elapsedMs(substituteStartedAt),
+      })
+      const parseStartedAt = performance.now()
       const parsed = ConfigParse.jsonc(expanded, source)
       const data = ConfigParse.effectSchema(Info, normalizeLoadedConfig(parsed, source), source)
+      perfInfo(PerfPrefix.config, "file.parse.complete", {
+        configLoadId,
+        source,
+        durationMs: elapsedMs(parseStartedAt),
+      })
       if (!("path" in options)) return data
 
+      const pluginsStartedAt = performance.now()
       yield* Effect.promise(() => resolveLoadedPlugins(data, options.path))
+      perfInfo(PerfPrefix.config, "file.plugins.complete", {
+        configLoadId,
+        source,
+        durationMs: elapsedMs(pluginsStartedAt),
+      })
       if (!data.$schema) {
         data.$schema = "https://opencode.ai/config.json"
         const updated = text.replace(/^\s*\{/, '{\n  "$schema": "https://opencode.ai/config.json",')
+        const writeStartedAt = performance.now()
         yield* fs.writeFileString(options.path, updated).pipe(Effect.catch(() => Effect.void))
+        perfInfo(PerfPrefix.config, "file.schema_write.complete", {
+          configLoadId,
+          source,
+          durationMs: elapsedMs(writeStartedAt),
+        })
       }
       return data
     })
 
-    const loadFile = Effect.fnUntraced(function* (filepath: string) {
-      log.info("loading", { path: filepath })
+    const loadFile = Effect.fnUntraced(function* (filepath: string, configLoadId = "-") {
+      const startedAt = performance.now()
+      perfInfo(PerfPrefix.config, "file.start", { configLoadId, path: filepath })
+      const readStartedAt = performance.now()
       const text = yield* readConfigFile(filepath)
-      if (!text) return {} as Info
-      return yield* loadConfig(text, { path: filepath })
+      perfInfo(PerfPrefix.config, "file.read.complete", {
+        configLoadId,
+        path: filepath,
+        exists: !!text,
+        bytes: text?.length ?? 0,
+        durationMs: elapsedMs(readStartedAt),
+      })
+      if (!text) {
+        perfInfo(PerfPrefix.config, "file.complete", {
+          configLoadId,
+          path: filepath,
+          skipped: "missing",
+          durationMs: elapsedMs(startedAt),
+        })
+        return {} as Info
+      }
+      const data = yield* loadConfig(text, { path: filepath }, configLoadId)
+      perfInfo(PerfPrefix.config, "file.complete", {
+        configLoadId,
+        path: filepath,
+        durationMs: elapsedMs(startedAt),
+      })
+      return data
     })
 
     const loadGlobal = Effect.fnUntraced(function* () {
+      const configLoadId = crypto.randomUUID()
+      const startedAt = performance.now()
+      perfInfo(PerfPrefix.config, "global.start", { configLoadId })
       let result: Info = {}
       // Load from opencode config directory (lower priority)
-      result = mergeConfig(result, yield* loadFile(path.join(Global.Path.config, "config.json")))
-      result = mergeConfig(result, yield* loadFile(path.join(Global.Path.config, "octo.json")))
-      result = mergeConfig(result, yield* loadFile(path.join(Global.Path.config, "octo.jsonc")))
-      result = mergeConfig(result, yield* loadFile(path.join(Global.Path.config, "opencode.json")))
-      result = mergeConfig(result, yield* loadFile(path.join(Global.Path.config, "opencode.jsonc")))
+      result = mergeConfig(result, yield* loadFile(path.join(Global.Path.config, "config.json"), configLoadId))
+      result = mergeConfig(result, yield* loadFile(path.join(Global.Path.config, "octo.json"), configLoadId))
+      result = mergeConfig(result, yield* loadFile(path.join(Global.Path.config, "octo.jsonc"), configLoadId))
+      result = mergeConfig(result, yield* loadFile(path.join(Global.Path.config, "opencode.json"), configLoadId))
+      result = mergeConfig(result, yield* loadFile(path.join(Global.Path.config, "opencode.jsonc"), configLoadId))
       // Load from octo config directory (higher priority, overrides above)
-      result = mergeConfig(result, yield* loadFile(path.join(Global.Path.octoConfig, "config.json")))
-      result = mergeConfig(result, yield* loadFile(path.join(Global.Path.octoConfig, "octo.json")))
-      result = mergeConfig(result, yield* loadFile(path.join(Global.Path.octoConfig, "octo.jsonc")))
-      result = mergeConfig(result, yield* loadFile(path.join(Global.Path.octoConfig, "opencode.json")))
-      result = mergeConfig(result, yield* loadFile(path.join(Global.Path.octoConfig, "opencode.jsonc")))
+      result = mergeConfig(result, yield* loadFile(path.join(Global.Path.octoConfig, "config.json"), configLoadId))
+      result = mergeConfig(result, yield* loadFile(path.join(Global.Path.octoConfig, "octo.json"), configLoadId))
+      result = mergeConfig(result, yield* loadFile(path.join(Global.Path.octoConfig, "octo.jsonc"), configLoadId))
+      result = mergeConfig(result, yield* loadFile(path.join(Global.Path.octoConfig, "opencode.json"), configLoadId))
+      result = mergeConfig(result, yield* loadFile(path.join(Global.Path.octoConfig, "opencode.jsonc"), configLoadId))
 
       const legacy = path.join(Global.Path.config, "config")
       if (existsSync(legacy)) {
@@ -493,6 +556,10 @@ export const layer = Layer.effect(
         timeout: uxr?.timeout,
         enabled: uxr?.enabled,
         userOverridesUxr, // 用户 opencode.json 若也配了 uxr-tool 会覆盖内建（此时实际生效以用户配置为准）
+      })
+      perfInfo(PerfPrefix.config, "global.complete", {
+        configLoadId,
+        durationMs: elapsedMs(startedAt),
       })
 
       return result
@@ -879,8 +946,10 @@ export const layer = Layer.effect(
 
       let next: Info
       let changed: boolean
+      // 写入前的有效配置:与 next 逐顶层键比较,得到本次写入实际改变了哪些字段。
+      // 调用方据此决定是否需要销毁实例(运行时读取的字段如 memory 变更无需销毁)
+      const existing = ConfigParse.effectSchema(Info, ConfigParse.jsonc(canonical, file), file)
       if (!file.endsWith(".jsonc")) {
-        const existing = ConfigParse.effectSchema(Info, ConfigParse.jsonc(canonical, file), file)
         const merged = mergeDeep(writable(existing), patch)
         const serialized = JSON.stringify(merged, null, 2)
         changed = serialized !== before
@@ -894,7 +963,12 @@ export const layer = Layer.effect(
       }
 
       if (changed) yield* invalidate()
-      return { info: next, changed }
+      const beforeWritable = writable(existing) as Record<string, unknown>
+      const afterWritable = writable(next) as Record<string, unknown>
+      const changedKeys = [...new Set([...Object.keys(beforeWritable), ...Object.keys(afterWritable)])].filter(
+        (key) => JSON.stringify(beforeWritable[key]) !== JSON.stringify(afterWritable[key]),
+      )
+      return { info: next, changed, changedKeys }
     })
 
     const replaceGlobalProvider = Effect.fn("Config.replaceGlobalProvider")(function* (

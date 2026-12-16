@@ -79,10 +79,12 @@ export function StudioBoardGallery(props: {
     >
       <div class="studio-board-gallery-grid">
         <button type="button" class="studio-board-gallery-new" aria-label="新建画布" onClick={props.onNew}>
-          <span class="studio-board-gallery-plus" aria-hidden="true">
-            ＋
+          <span class="studio-board-gallery-new-cover">
+            <span class="studio-board-gallery-plus" aria-hidden="true">
+              ＋
+            </span>
           </span>
-          <span>新建画布</span>
+          <span class="studio-board-gallery-title">新建画布</span>
         </button>
         <For each={state.sessions}>
           {(session) => {
@@ -95,8 +97,11 @@ export function StudioBoardGallery(props: {
                 onClick={() => props.onOpen(session.id)}
               >
                 <span class="studio-board-gallery-cover">
-                  <StudioSessionThumbnail entry={entry()} mediaURL={props.mediaURL}
-                    fallback={<span class="studio-board-gallery-placeholder" aria-hidden="true" />} />
+                  <StudioSessionThumbnail
+                    entry={entry()}
+                    mediaURL={props.mediaURL}
+                    fallback={<span class="studio-board-gallery-placeholder" aria-hidden="true" />}
+                  />
                 </span>
                 <span class="studio-board-gallery-title">{session.title}</span>
                 <time class="studio-board-gallery-time" dateTime={new Date(session.time.updated).toISOString()}>

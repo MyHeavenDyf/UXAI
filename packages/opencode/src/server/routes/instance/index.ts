@@ -8,6 +8,7 @@ import z from "zod"
 import { Format } from "@/format"
 import { ArtifactRoutes } from "./artifact"
 import { CommentRoutes } from "./comment"
+import { ScheduleRoutes } from "./schedule"
 import { TuiRoutes } from "./tui"
 import { Instance } from "@/project/instance"
 import { InstanceRuntime } from "@/project/instance-runtime"
@@ -67,7 +68,7 @@ export const InstanceRoutes = (upgrade: UpgradeWebSocket, opts?: CorsOptions): H
       return null
     },
     allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
-    allowHeaders: ["Content-Type", "Authorization", "x-opencode-directory", "Accept", "Origin"],
+    allowHeaders: ["Content-Type", "Authorization", "x-opencode-directory", "x-octo-trace-id", "Accept", "Origin"],
     exposeHeaders: ["Content-Length", "X-Request-Id"],
     maxAge: 600,
     credentials: true,
@@ -221,6 +222,7 @@ export const InstanceRoutes = (upgrade: UpgradeWebSocket, opts?: CorsOptions): H
     .route("/mcp", McpRoutes())
     .route("/tui", TuiRoutes())
     .route("/studio", StudioRoutes())
+    .route("/schedule", ScheduleRoutes())
     .post(
       "/instance/dispose",
       describeRoute({

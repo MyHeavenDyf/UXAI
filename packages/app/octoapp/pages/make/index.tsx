@@ -18,6 +18,7 @@ import {
   uploadArtifactFile,
   type ArtifactFile,
   type ArtifactFileKind,
+  type ArtifactFiles,
 } from "./utils/artifact-file-api"
 import type { Message, Session, SessionStatus, UserMessage } from "@opencode-ai/sdk/v2/client"
 import type { FilePartInput, TextPartInput } from "@opencode-ai/sdk/v2/client"
@@ -71,6 +72,12 @@ import { useProjectDir } from "@/hooks/use-project-dir"
 import { useWorkspaceKind } from "@/hooks/use-workspace-kind"
 import { useProjectSelection } from "@/hooks/use-project-selection"
 import { sessionTitle } from "@/utils/session-title"
+import {
+  createChildSessionRestorer,
+  decideCachedChildRestore,
+  VISIBLE_CHILD_AGENTS,
+  type RestorableChildSession,
+} from "@/utils/child-session-restore"
 import { pickNextSession, sessionErrorMessage, sortedActiveSessions } from "@/utils/session-delete"
 import { useSessionDelete } from "@/hooks/use-session-delete"
 import { useSessionPin, peekRecentPositionBeforePin, orderRecentIds, recentAnchor, reinsertRecent } from "@/hooks/use-session-pin"
@@ -105,6 +112,9 @@ import { Spinner } from "@opencode-ai/ui/spinner"
 import { ContextUsageTrigger } from "@/components/context-usage-trigger"
 import { Icon } from "@opencode-ai/ui/icon"
 import { IconNotepad } from "@/pages/_shell/icons"
+import { useScheduleSessions } from "@/hooks/use-schedule-sessions"
+import { ScheduleCreateDialog } from "@/components/schedule-create-dialog"
+import { IconScheduleAlarm } from "@/components/schedule-icons"
 import { createSnapshotStore } from "./utils/snapshot-store"
 import { createBgCompareGuard } from "./utils/bg-compare-guard"
 import { VersionPanel } from "./components/result-viewer/version-panel"
@@ -131,6 +141,7 @@ import { getDesktopApi, type AssetsConfig } from "./lib/electron-api"
 import { extractSubtypeFromFilename } from "./utils/subtype-extractor"
 import { type VersionEntry } from "./utils/history-store"
 import { createHistoryController, removePersistedCurrentBySession } from "./subtype-handlers/history-controller"
+import branchIcon from "./icons/branch.svg"
 import { getPageArtifactZip, hasPageArtifactZip, isPageArtifactZipPending, triggerPageArtifactZip } from "./subtype-handlers/page"
 import {
   getSessionContextMetrics,
@@ -287,10 +298,9 @@ function MakeContent() {
     }
     // Otherwise confirm it still exists before restoring, so a stale id
     // (e.g. deleted elsewhere) doesn't navigate to a missing session.
-    void globalSDK.createClient({ directory: sdk.directory }).session.get({ sessionID: savedId })
-      .then((result) => {
+    void sync.session.ensure(savedId)
+      .then((info) => {
         if (disposed || params.id) return
-        const info = result.data
         if (info?.id === savedId && info.agent === "octo_make") navigate(`/make/${savedId}`, { replace: true })
         else layout.lastSessionPerTab.setMake(sdk.directory, "")
       })
@@ -506,14 +516,14 @@ function MakeContent() {
     return { providerID: m.provider.id, modelID: m.id, variant: local.model.variant.current() }
   })
 
-  // 当前 session 元数据（标题等）
+  // 当前 session 元数据（标题等）。统一走 Sync 层：缓存命中不发请求，
+  // 未命中与 sync.session.sync 共用同一 in-flight 并写回同一 Store。
   const [sessionInfo, { refetch: refetchSession }] = createResource(
     () => params.id ?? "",
     async (id) => {
       if (!id) return null as Session | null
       try {
-        const result = await sdk.client.session.get({ sessionID: id })
-        return (result.data as Session | undefined) ?? null
+        return (await sync.session.ensure(id)) ?? null
       } catch {
         return null as Session | null
       }
@@ -530,7 +540,11 @@ function MakeContent() {
       if (detail && detail.sessionID === params.id) {
         setOverrideTitle(detail.title)
       }
-      void Promise.resolve(refetchSession()).then(() => setOverrideTitle(null))
+      const id = params.id
+      void (id ? sync.session.ensure(id, { force: true }) : Promise.resolve())
+        .then(() => refetchSession())
+        .then(() => setOverrideTitle(null))
+        .catch(() => setOverrideTitle(null))
     }
     window.addEventListener("octo:make:session-renamed", handler)
     onCleanup(() => window.removeEventListener("octo:make:session-renamed", handler))
@@ -563,7 +577,7 @@ function MakeContent() {
     try {
       await sdk.client.session.update({ sessionID: id, title: draft })
       tracker.interaction({ module: "design", name: "rename-session" })
-      void refetchSession()
+      void sync.session.ensure(id, { force: true }).then(() => refetchSession()).catch(() => {})
     } catch (err) {
       showOctoToast({ title: "重命名失败", description: err instanceof Error ? err.message : String(err) })
     }
@@ -1292,7 +1306,11 @@ const sessionMessagesLoaded = createMemo(() => {
   const [childSessionIDs, setChildSessionIDs] = createSignal<Set<string>>(new Set())
   const [planChildSessionIDs, setPlanChildSessionIDs] = createSignal<Set<string>>(new Set())
   const [deltaLog, setDeltaLog] = createSignal<DeltaLogEntry[]>([])
+  // 已**成功**加载的子会话。必须加载成功后才标记，避免失败后被永久跳过。
   const loadedChildSessions = new Set<string>()
+  // 同一子会话并发加载共享的 in-flight 表（ensureChildSession / syncChildSessionOnce /
+  // restoreChildSessionsFor 三个入口共用），失败/取消后清理以允许重试。
+  const childSyncInflight = new Map<string, Promise<unknown>>()
   const toolCallMap = new Map<string, { tool: string; path?: string }>()
 
   const PLAN_CHILD_LOCALSTORAGE_PREFIX = "octo_make_plan_child:"
@@ -1433,66 +1451,7 @@ const sessionMessagesLoaded = createMemo(() => {
     return { ...EMPTY_STRATEGY_FORM }
   })
 
-  /**
-   * 跨重启恢复：从 API 全量拉取 session 列表，找到当前主 session 的 octo_make_plan 子 session。
-   * sync.data.session 只包含根 session（roots:true），子 session 不会出现在里面，
-   * 所以需要额外从 API 拉取全量 session 列表来检测。
-   */
   const [hasChildPlanSession, setHasChildPlanSession] = createSignal(false)
-  async function detectChildPlanSession(sid: string): Promise<string | null> {
-    if (!sdk.directory || params.id !== sid) return null
-    try {
-      const res = await sdk.client.session.list({ directory: sdk.directory })
-      if (params.id !== sid) return null
-      const sessions = (res.data ?? []).filter((s: any) => !!s?.id)
-      const children = sessions.filter((s: any) => s.parentID === sid && !s.time?.archived && (s.agent === "octo_make_plan" || s.agent === "ict_pattern"))
-      const planChild = children.find((s: any) => s.agent === "octo_make_plan")
-
-      for (const child of children) {
-        if (params.id !== sid) return null
-        await sync.session.sync(child.id)
-        if (params.id !== sid) return null
-        loadedChildSessions.add(child.id)
-        setChildSessionIDs((prev) => {
-          const next = new Set(prev)
-          next.add(child.id)
-          return next
-        })
-        if (child.agent === "octo_make_plan") {
-          setPlanChildSessionIDs((prev) => {
-            const next = new Set(prev)
-            next.add(child.id)
-            return next
-          })
-        }
-      }
-
-      if (params.id !== sid) return null
-      if (planChild) {
-        setHasChildPlanSession(true)
-        return planChild.id
-      }
-    } catch {
-      // 静默失败
-    }
-    return null
-  }
-
-  async function detectChildPatternSubSession(sid: string): Promise<string | null> {
-    if (!sdk.directory) return null
-    try {
-      const res = await sdk.client.session.list({ directory: sdk.directory })
-      const sessions = (res.data ?? []).filter((s: any) => !!s?.id)
-      const child = sessions.find((s: any) => s.parentID === sid && s.agent === "ict_pattern" && !s.time?.archived)
-      if (child) {
-        loadedChildSessions.add(child.id)
-        setChildSessionIDs((prev) => { const n = new Set(prev); n.add(child.id); return n })
-        await sync.session.sync(child.id)
-        return child.id
-      }
-    } catch { /* 静默失败 */ }
-    return null
-  }
 
   /** 加载子会话数据 */
   async function ensureChildSession(subSessionID: string) {
@@ -1505,57 +1464,86 @@ const sessionMessagesLoaded = createMemo(() => {
     // store.session 由 session.created 事件自动填充,无需先 sync;agent 未知(事件竞态)则照旧
     // 加载,罕见情况下降级为内联渲染,功能无损。
     const knownAgent = sync.session.get(subSessionID)?.agent
-    if (knownAgent && !["octo_make_plan", "ict_pattern", "octo_design", "octo_code", "plan"].includes(knownAgent)) {
+    if (knownAgent && !VISIBLE_CHILD_AGENTS.has(knownAgent)) {
       loadedChildSessions.add(subSessionID)
       return
     }
 
-    loadedChildSessions.add(subSessionID)
-    try {
-      await sync.session.sync(subSessionID)
-      if (params.id !== ownerSessionID) {
-        loadedChildSessions.delete(subSessionID)
-        return
-      }
-      setChildSessionIDs((prev) => {
-        const next = new Set(prev)
-        next.add(subSessionID)
-        return next
-      })
-    } catch {
+    const ok = await syncChildSessionOnce(subSessionID, "ensure")
+    if (!ok) return
+    if (params.id !== ownerSessionID) {
       loadedChildSessions.delete(subSessionID)
+      return
     }
+    setChildSessionIDs((prev) => {
+      const next = new Set(prev)
+      next.add(subSessionID)
+      return next
+    })
   }
 
-  const discoverChildSessions = async (sid: string) => {
-    if (!sdk.directory || params.id !== sid) return
-    try {
-      const res = await sdk.client.session.list({ directory: sdk.directory })
-      if (params.id !== sid) return
-      // 只发现需要在消息流中展示的子 session（octo_make_plan / ict_pattern / octo_design /
-      // octo_code / plan），跳过临时 agent（如 proto_replanner）创建的子 session，避免归档后残留干扰对话
-      const VISIBLE_CHILD_AGENTS = new Set(["octo_make_plan", "ict_pattern", "octo_design", "octo_code", "plan"])
-      const children = (res.data ?? []).filter((s: any) =>
-        s.parentID === sid && !s.time?.archived && VISIBLE_CHILD_AGENTS.has(s.agent),
-      )
-      const discovered = new Set<string>()
-      const discoveredPlans = new Set<string>()
-      for (const child of children) {
-        if (params.id !== sid) return
-        await sync.session.sync(child.id)
-        if (params.id !== sid) return
-        discovered.add(child.id)
-        if (child.agent === "octo_make_plan") discoveredPlans.add(child.id)
-      }
-      if (params.id !== sid) return
-      if (discovered.size > 0) {
-        setChildSessionIDs((prev) => new Set([...prev, ...discovered]))
-        setPlanChildSessionIDs((prev) => new Set([...prev, ...discoveredPlans]))
-      }
-    } catch {
-      // 静默失败
-    }
+  // 子 Session 同步统一走这里：
+  //  - 加载成功后才标记 loaded（之前是先 add 后 await，失败靠 catch 兜底）
+  //  - 同一 id 的并发加载复用同一 Promise（之前 in-flight 期间直接返回伪成功 true，
+  //    被 plan-create / pattern-create 的 await 放行）
+  //  - 失败清理 in-flight 与 loaded 标记，允许重试
+  function syncChildSessionOnce(id: string, source: string) {
+    if (!id) return Promise.resolve(false)
+    if (loadedChildSessions.has(id)) return Promise.resolve(true)
+    const pending = childSyncInflight.get(id)
+    if (pending) return pending
+    const promise = sync.session.sync(id).then(
+      () => {
+        childSyncInflight.delete(id)
+        loadedChildSessions.add(id)
+        return true
+      },
+      (error) => {
+        childSyncInflight.delete(id)
+        loadedChildSessions.delete(id)
+        console.warn("[MakePage] child session sync failed", {
+          sessionID: id,
+          source,
+          error: String(error),
+        })
+        return false
+      },
+    )
+    childSyncInflight.set(id, promise)
+    return promise
   }
+
+  // 统一子 session 恢复入口：一次 session.children 查询后分组、校验并同步。
+  // 归档/不可见 agent 由 selectRestorableChildren 过滤；并发以同一 key 合并。
+  const childSessionRestorer = createChildSessionRestorer()
+  const restoreChildSessionsFor = (sid: string) =>
+    childSessionRestorer(`${sdk.directory}\n${sid}`, {
+      sessionID: sid,
+      fetchChildren: async (sessionID) => {
+        const result = await sdk.client.session.children({ sessionID })
+        return { data: result.data as RestorableChildSession[] }
+      },
+      syncSession: (childID) => sync.session.sync(childID),
+      isCurrent: () => !!sdk.directory && params.id === sid,
+      loaded: loadedChildSessions,
+      inflight: childSyncInflight,
+      onDiscovered: (child) => {
+        if (params.id !== sid) return
+        if (!VISIBLE_CHILD_AGENTS.has(child.agent ?? "")) return
+        setChildSessionIDs((prev) => {
+          const next = new Set(prev)
+          next.add(child.id)
+          return next
+        })
+        if (child.agent === "octo_make_plan") {
+          setPlanChildSessionIDs((prev) => {
+            const next = new Set(prev)
+            next.add(child.id)
+            return next
+          })
+        }
+      },
+    })
 
   const sortMessages = (messages: Message[]) => messages.sort((a, b) => {
     const aTime = (a as any).time?.created ?? 0
@@ -1636,6 +1624,16 @@ const sessionMessagesLoaded = createMemo(() => {
   )
 
   const info = createMemo(() => (params.id ? sync.session.get(params.id) : undefined))
+  // 当前会话的定时任务:run.session_id → task 映射(任务删除后按钮消失;与
+  // 侧栏「定时任务」分区、insight 头部闹钟入口同一套数据)
+  const { bySession: scheduleTaskBySession } = useScheduleSessions(() => sdk.directory || undefined)
+  const scheduleTask = createMemo(() => (params.id ? scheduleTaskBySession().get(params.id) : undefined))
+  function openScheduleTaskDialog() {
+    const task = scheduleTask()
+    if (!task) return
+    tracker.interaction({ module: "design", name: "schedule-task-edit-open", extend: JSON.stringify({ entry: "header" }) })
+    dialog.show(() => <ScheduleCreateDialog directory={sdk.directory} task={task} onSaved={() => {}} />)
+  }
   const contextMetrics = createMemo(
     () => getSessionContextMetrics(params.id ? (sync.data.message[params.id] ?? []) : [], providers.all()).context,
   )
@@ -2010,6 +2008,8 @@ const sessionMessagesLoaded = createMemo(() => {
   // 代码工作区:scope=project 的单一项目文件树 (只拉 generated,uploaded 恒为空——附件/资产也落项目根,
   // 自然包含在树里),列表与 session 无关 (key 不含 sessionId,切换会话不重拉,无 session 也可用);
   // 普通工作区:按 session 拉取 generated+uploaded (原行为)。
+  // 这里是全仓库唯一 recursive=true 的调用方:@ 面板需要跨子目录搜索文件,因此必须递归;
+  // 服务端已排除依赖/构建目录、限制深度与数量,并在截断时返回 truncated。
   const [artifactFiles] = createResource(
     () => ({
       sessionId: isProjectScope() ? undefined : params.id,
@@ -2023,20 +2023,24 @@ const sessionMessagesLoaded = createMemo(() => {
       try {
         if (scope) {
           const gen = await fetchArtifactList(url, directory ?? "", "", "generated", undefined, true, scope)
-          return { generated: gen.files.filter(f => !f.isFolder), uploaded: [] }
+          return { generated: gen.files.filter(f => !f.isFolder), uploaded: [], truncated: gen.truncated === true }
         }
         const [gen, upl] = await Promise.all([
           fetchArtifactList(url, directory ?? "", sessionId ?? "", "generated", undefined, true),
           fetchArtifactList(url, directory ?? "", sessionId ?? "", "uploaded", undefined, true),
         ])
-        return { generated: gen.files.filter(f => !f.isFolder), uploaded: upl.files.filter(f => !f.isFolder) }
+        return {
+          generated: gen.files.filter(f => !f.isFolder),
+          uploaded: upl.files.filter(f => !f.isFolder),
+          truncated: gen.truncated === true || upl.truncated === true,
+        }
       } catch {
         return null
       }
     },
   )
 
-  const [artifactFilesMirror, setArtifactFilesMirror] = createSignal<{ generated: ArtifactFile[]; uploaded: ArtifactFile[] } | null>(null)
+  const [artifactFilesMirror, setArtifactFilesMirror] = createSignal<ArtifactFiles | null>(null)
   createEffect(on(artifactFiles, (v) => setArtifactFilesMirror(v ?? null), { defer: true }))
 
   const mentionFiles = createMemo(() => {
@@ -2581,6 +2585,79 @@ const sessionMessagesLoaded = createMemo(() => {
     proseMirrorRef1?.clear?.()
     proseMirrorRef2?.clear?.()
     setPrompt("")
+  }
+
+  // 在新对话中继续(fork 分支):以该回复所属 turn 为分支点,服务端复制「会话树」到新会话并跳转。
+  // 截止线 = 合并时间线(主+子会话按时间排序)中该轮之后的下一条可见 user 消息 id(排他,
+  // 服务端同一根线切主会话与全部子会话);最后一轮不传 → 全量复制。
+  const [branchPending, setBranchPending] = createSignal(false)
+  async function handleBranchToMessage(msg: Message) {
+    const sid = params.id
+    if (!sid || effectiveBusy() || branchPending()) return
+    setBranchPending(true)
+    try {
+      const list = userMessages()
+      const idx = list.findIndex((m) => m.id === msg.id)
+      const cutoff = idx >= 0 ? list[idx + 1]?.id : undefined
+      const result = await sdk.client.session.fork({
+        sessionID: sid,
+        messageID: cutoff,
+        title: `分支·${sessionDisplayTitle(sid)}`,
+        directory: sdk.directory,
+      })
+      if (!result.data) {
+        showOctoToast({ title: "创建分支失败", description: "请稍后重试", variant: "error" })
+        return
+      }
+      tracker.interaction({ module: "design", name: "branch-message" })
+      navigate(`/make/${result.data.id}`)
+    } catch (err) {
+      showOctoToast({ title: "创建分支失败", description: sessionErrorMessage(err, "请稍后重试"), variant: "error" })
+    } finally {
+      setBranchPending(false)
+    }
+  }
+
+  /** 「接续自」分割线定位:fork 复制的消息保留原始创建时间(必然早于分支会话创建时间),
+   *  分支里新发的消息晚于它 —— 以此算出 fork 内容的末尾 turn 下标,分割线钉在该处。 */
+  const forkedFromMarker = createMemo(() => {
+    const sid = params.id
+    if (!sid) return undefined
+    const current = sync.session.get(sid)
+    if (!current?.forkedFrom) return undefined
+    const sessionCreated = current.time?.created ?? 0
+    let count = 0
+    for (const m of userMessages()) {
+      if ((m.time?.created ?? 0) < sessionCreated) count++
+      else break
+    }
+    if (count === 0) return undefined
+    return { afterIndex: count - 1, from: current.forkedFrom, source: sync.session.get(current.forkedFrom) }
+  })
+
+  /** 「接续自」分割线:fork 历史的底部(复制内容与新对话之间),水平居中,点击标题跳回来源会话 */
+  const ForkedFromMarker = () => {
+    const marker = forkedFromMarker()
+    if (!marker) return null
+    return (
+      <div class="flex items-center justify-center" style={{ margin: "26px 0" }}>
+        <img src={branchIcon} width={16} height={16} alt="" />
+        <span style={{ "font-size": "14px", "line-height": "22px", color: "rgba(0,0,0,0.6)", margin: "0 6px" }}>接续自</span>
+        <Show
+          when={marker.source}
+          fallback={<span style={{ "font-size": "14px", "line-height": "22px", color: "rgba(0,0,0,0.6)" }}>已删除的对话</span>}
+        >
+          <button
+            type="button"
+            class="cursor-pointer"
+            style={{ background: "transparent", border: "none", padding: "0", "font-size": "14px", "line-height": "22px", color: "rgba(10,89,247,1)" }}
+            onClick={() => navigate(`/make/${marker.from}`)}
+          >
+            {marker.source!.title}
+          </button>
+        </Show>
+      </div>
+    )
   }
 
   const focusMode = layout.focusMode.get
@@ -3536,7 +3613,6 @@ const sessionMessagesLoaded = createMemo(() => {
       const result = await sdk.client.session.create({ directory: dir, parentID: sid, agent: "ict_pattern" })
       const childSession = result.data as Session | undefined
       if (!childSession) throw new Error("Failed to create ict_pattern session")
-      loadedChildSessions.add(childSession.id)
       setChildSessionIDs((prev) => { const n = new Set(prev); n.add(childSession.id); return n })
       setActivePatternSessionId(childSession.id)
       localStorage.setItem(PATTERN_SUB_CHILD_LS + sid, childSession.id)
@@ -3547,7 +3623,7 @@ const sessionMessagesLoaded = createMemo(() => {
       setPatternMatches(null)
       setPatternBlockMatches([])
       setPatternBlockMatching(false)
-      sync.session.sync(childSession.id).catch((err: any) => console.warn("[MakePage] sync ict_pattern child failed", err))
+      void syncChildSessionOnce(childSession.id, "pattern-create")
 
       // 有输入直接发，无输入等用户提交
       if (userInput) {
@@ -3718,6 +3794,7 @@ const sessionMessagesLoaded = createMemo(() => {
       if (!childSession) throw new Error("Failed to create plan session")
 
       await sync.session.sync(childSession.id)
+      loadedChildSessions.add(childSession.id)
       _enteringPlan = true
       setChildSessionIDs((prev) => {
         const next = new Set(prev)
@@ -3740,7 +3817,6 @@ const sessionMessagesLoaded = createMemo(() => {
       setPlanPhaseMap(prev => ({ ...prev, [sid]: "strategy" }))
       setUserChangedPhase(false)
       setManualStrategyFormData({})
-      sync.session.sync(childSession.id).catch((err: any) => console.warn("[MakePage] sync child session failed", err))
       sdk.client.session.prompt({
         sessionID: childSession.id,
         agent: "octo_make_plan",
@@ -3900,9 +3976,8 @@ const sessionMessagesLoaded = createMemo(() => {
         if (allSessions) {
           for (const s of allSessions) {
             if ((s as any).parentID === newSid && (s as any).agent === "octo_make_plan" && !(s as any).time?.archived) {
-              loadedChildSessions.add(s.id)
               setChildSessionIDs((prev) => { const next = new Set(prev); next.add(s.id); return next })
-              sync.session.sync(s.id).catch(() => {})
+              void syncChildSessionOnce(s.id, "plan-scan")
               restoredPlanSid = s.id
               break
             }
@@ -3916,21 +3991,19 @@ const sessionMessagesLoaded = createMemo(() => {
           // 检查是否已被用户退出（持久化标记）
           const isEnded = !!localStorage.getItem(PLAN_ENDED_LOCALSTORAGE_PREFIX + newSid)
           if (isEnded) {
-            // 已退出：只保留历史记录，不恢复为活跃状态
+            // 已退出：只保留历史记录，不恢复为活跃状态；但不能阻止后续统一子 Session 恢复。
             if (!loadedChildSessions.has(planSid)) {
-              loadedChildSessions.add(planSid)
               setChildSessionIDs((prev) => { const next = new Set(prev); next.add(planSid); return next })
-              sync.session.sync(planSid).catch(() => {})
+              void syncChildSessionOnce(planSid, "plan-ended")
             }
             setPlanEndedForSession(newSid)
             setPlanEndedMap(prev => ({ ...prev, [newSid!]: true }))
-            return
           }
 
+          if (!isEnded) {
           if (!loadedChildSessions.has(planSid)) {
-            loadedChildSessions.add(planSid)
             setChildSessionIDs((prev) => { const next = new Set(prev); next.add(planSid); return next })
-            sync.session.sync(planSid).catch(() => {})
+            void syncChildSessionOnce(planSid, "plan-restore")
           }
           // 检测子 session 是否已被确认
           // 已确认的子 session 只保留历史记录，不恢复为活跃状态
@@ -3975,6 +4048,7 @@ const sessionMessagesLoaded = createMemo(() => {
             setResultViewMode("plan")
             setPlanPhaseMap(prev => ({ ...prev, [newSid!]: hasDesignPlan ? "generate" : "strategy" }))
           }
+          }
         }
       }
       setMentionState(null)
@@ -3982,38 +4056,37 @@ const sessionMessagesLoaded = createMemo(() => {
 
       // ── ict_pattern 子 session 恢复 ──────────────────
       let restoredPatternSubSid: string | null = null
+      if (newSid !== prevSid) {
       if (newSid && _patternSubChildCache[newSid]) restoredPatternSubSid = _patternSubChildCache[newSid]
       // 从 sync.data.session 同步扫描
       if (allSessions) {
         for (const s of allSessions) {
           if ((s as any).parentID === newSid && (s as any).agent === "ict_pattern" && !(s as any).time?.archived) {
-            loadedChildSessions.add((s as any).id)
             setChildSessionIDs((prev) => { const n = new Set(prev); n.add((s as any).id); return n })
-            sync.session.sync((s as any).id).catch(() => {})
+            void syncChildSessionOnce((s as any).id, "pattern-scan")
             restoredPatternSubSid = (s as any).id
             break
           }
         }
       }
       if (restoredPatternSubSid) {
+        const patternSid = restoredPatternSubSid
         // 检查是否已被用户退出（持久化标记）
         const isPatternEnded = !!localStorage.getItem(PATTERN_SUB_ENDED_LS + newSid)
         if (isPatternEnded) {
           // 已退出：只保留历史记录，不恢复为活跃状态（仍同步子 session 消息供查看）
-          if (!loadedChildSessions.has(restoredPatternSubSid)) {
-            loadedChildSessions.add(restoredPatternSubSid)
-            setChildSessionIDs((prev) => { const n = new Set(prev); n.add(restoredPatternSubSid); return n })
-            sync.session.sync(restoredPatternSubSid).catch(() => {})
+          if (!loadedChildSessions.has(patternSid)) {
+            setChildSessionIDs((prev) => { const n = new Set(prev); n.add(patternSid); return n })
+            void syncChildSessionOnce(patternSid, "pattern-ended")
           }
           setPatternEnded(true)
         } else {
           // 确保子 session 消息已同步（类似 plan 模式恢复逻辑），
           // 这样 patternSubMatchScanned / moduleListScanned memo 才能重新计算，
           // 进而触发 enrich effect 恢复页面匹配弹窗 / 模块匹配弹窗数据
-          if (!loadedChildSessions.has(restoredPatternSubSid)) {
-            loadedChildSessions.add(restoredPatternSubSid)
-            setChildSessionIDs((prev) => { const n = new Set(prev); n.add(restoredPatternSubSid); return n })
-            sync.session.sync(restoredPatternSubSid).catch(() => {})
+          if (!loadedChildSessions.has(patternSid)) {
+            setChildSessionIDs((prev) => { const n = new Set(prev); n.add(patternSid); return n })
+            void syncChildSessionOnce(patternSid, "pattern-restore")
           }
           lastEnrichedPatternMatchMsgId = null
           lastEnrichedModuleListMsgId = null
@@ -4037,54 +4110,99 @@ const sessionMessagesLoaded = createMemo(() => {
           setPatternSubPhase(hasModuleList || hasModuleMatchPrompt ? "module" : "match")
         }
       }
-
-      // 第一阶段：主 session 数据同步完成后，通过 API 发现并同步全部子 session。
-      // sync.data.session 只包含根 session，不能用它发现子 session。
-      const capturedSid = newSid
-      setPhase2Pending(true)
-      void discoverChildSessions(capturedSid).then(() => {
-        if (params.id !== capturedSid) return
-        setPhase2Pending(false)
-      }).catch(() => {
-        if (params.id === capturedSid) setPhase2Pending(false)
-      })
-
-      // 根据已缓存的规划 session 立即恢复视图；子 session 数据由 discovery 负责同步。
-      if (!restoredPlanSid) {
-        setPhase2Pending(true)
-        detectChildPlanSession(newSid).then((childId) => {
-          if (params.id !== newSid || !childId) return
-          // 检查是否已被用户确认结束（持久化标记），防止策略执行后切回时内容仍可交互
-          const isEnded = !!localStorage.getItem(PLAN_ENDED_LOCALSTORAGE_PREFIX + newSid)
-          if (isEnded) {
-            setPlanEndedForSession(newSid)
-            setPlanEndedMap(prev => ({ ...prev, [newSid!]: true }))
-            return
-          }
-          setActivePlanSessionId(childId)
-          setPlanParentSessionId(newSid)
-          setHasChildPlanSession(true)
-          setResultViewMode("plan")
-          setPlanPhaseMap(prev => ({ ...prev, [newSid!]: "strategy" }))
-        }).finally(() => {
-          if (params.id === newSid) setPhase2Pending(false)
-        })
       }
 
-      // ict_pattern 子 session 异步恢复（跨重启 fallback）
-      if (!restoredPatternSubSid) {
-        detectChildPatternSubSession(newSid).then((childId) => {
-          if (!childId || activePatternSessionId() || params.id !== newSid) return
-          if (localStorage.getItem(PATTERN_SUB_ENDED_LS + newSid)) { setPatternEnded(true); return }
-          loadedChildSessions.add(childId)
-          setChildSessionIDs((prev) => { const n = new Set(prev); n.add(childId); return n })
-          sync.session.sync(childId).catch(() => {})
-          lastEnrichedPatternMatchMsgId = null
-          lastEnrichedModuleListMsgId = null
-          setActivePatternSessionId(childId)
-          setPatternSubParentSessionId(newSid)
-          setPatternUserInput(localStorage.getItem(PATTERN_SUB_USER_INPUT_LS + newSid) ?? "")
-        }).catch(() => {})
+      // 会话切换时统一恢复子 session：一次 session.children 查询完成发现、过滤与同步。
+      // 同一 session 的 sync.data.session 更新不再重复触发网络恢复；新子 session 由创建流程直接登记。
+      if (newSid !== prevSid) {
+        const capturedSid = newSid!
+        setPhase2Pending(true)
+        void restoreChildSessionsFor(capturedSid)
+          .then((restored) => {
+            if (params.id !== capturedSid || !restored) return
+
+            // 缓存/同步扫描得到的 Plan/Pattern ID 必须经过当前子会话列表校验：
+            // 过期 ID 回退到最近更新的有效子会话；结束状态只禁止激活，不阻止历史同步。
+            const planDecision = decideCachedChildRestore({
+              cachedID: restoredPlanSid,
+              activeID: activePlanSessionId(),
+              latest: restored.plan,
+              ended: !!localStorage.getItem(PLAN_ENDED_LOCALSTORAGE_PREFIX + capturedSid),
+              syncFailed: !!restored.plan && restored.failed.has(restored.plan.id),
+            })
+            if (planDecision.action === "activate") {
+              if (restoredPlanSid && activePlanSessionId() === restoredPlanSid) setActivePlanSessionId(null)
+              localStorage.setItem(PLAN_CHILD_LOCALSTORAGE_PREFIX + capturedSid, planDecision.id)
+              _planChildSessionCache[capturedSid] = planDecision.id
+              setPlanEndedForSession(null)
+              setPlanEndedMap(prev => ({ ...prev, [capturedSid]: false }))
+              setActivePlanSessionId(planDecision.id)
+              setPlanParentSessionId(capturedSid)
+              setHasChildPlanSession(true)
+              setResultViewMode("plan")
+              setPlanPhaseMap(prev => ({ ...prev, [capturedSid]: "strategy" }))
+            } else if (planDecision.action === "ended") {
+              if (restoredPlanSid && activePlanSessionId() === restoredPlanSid) setActivePlanSessionId(null)
+              if (planDecision.id) {
+                localStorage.setItem(PLAN_CHILD_LOCALSTORAGE_PREFIX + capturedSid, planDecision.id)
+                _planChildSessionCache[capturedSid] = planDecision.id
+              }
+              setPlanEndedForSession(capturedSid)
+              setPlanEndedMap(prev => ({ ...prev, [capturedSid]: true }))
+            } else if (planDecision.action === "clear") {
+              if (activePlanSessionId() === restoredPlanSid) setActivePlanSessionId(null)
+              setPlanParentSessionId(null)
+              setHasChildPlanSession(false)
+              localStorage.removeItem(PLAN_CHILD_LOCALSTORAGE_PREFIX + capturedSid)
+              delete _planChildSessionCache[capturedSid]
+              if (resultViewMode() === "plan") setResultViewMode("files")
+            }
+
+            const patternDecision = decideCachedChildRestore({
+              cachedID: restoredPatternSubSid,
+              activeID: activePatternSessionId(),
+              latest: restored.pattern,
+              ended: !!localStorage.getItem(PATTERN_SUB_ENDED_LS + capturedSid),
+              syncFailed: !!restored.pattern && restored.failed.has(restored.pattern.id),
+            })
+            if (patternDecision.action === "activate") {
+              if (restoredPatternSubSid && activePatternSessionId() === restoredPatternSubSid) {
+                setActivePatternSessionId(null)
+              }
+              localStorage.setItem(PATTERN_SUB_CHILD_LS + capturedSid, patternDecision.id)
+              _patternSubChildCache[capturedSid] = patternDecision.id
+              lastEnrichedPatternMatchMsgId = null
+              lastEnrichedModuleListMsgId = null
+              setActivePatternSessionId(patternDecision.id)
+              setPatternSubParentSessionId(capturedSid)
+              setPatternUserInput(localStorage.getItem(PATTERN_SUB_USER_INPUT_LS + capturedSid) ?? "")
+            } else if (patternDecision.action === "ended") {
+              if (restoredPatternSubSid && activePatternSessionId() === restoredPatternSubSid) {
+                setActivePatternSessionId(null)
+              }
+              if (patternDecision.id) {
+                localStorage.setItem(PATTERN_SUB_CHILD_LS + capturedSid, patternDecision.id)
+                _patternSubChildCache[capturedSid] = patternDecision.id
+              }
+              setPatternEnded(true)
+            } else if (patternDecision.action === "clear") {
+              if (activePatternSessionId() === restoredPatternSubSid) {
+                setActivePatternSessionId(null)
+                setPatternSubParentSessionId(null)
+              }
+              localStorage.removeItem(PATTERN_SUB_CHILD_LS + capturedSid)
+              delete _patternSubChildCache[capturedSid]
+            }
+          })
+          .catch((error) => {
+            console.warn("[MakePage] restore child sessions failed", {
+              sessionID: capturedSid,
+              error: String(error),
+            })
+          })
+          .finally(() => {
+            if (params.id === capturedSid) setPhase2Pending(false)
+          })
       }
       return
 
@@ -4942,7 +5060,6 @@ const sessionMessagesLoaded = createMemo(() => {
           const childSession = planResult.data as Session | undefined
           if (!childSession) throw new Error("Failed to create plan session")
 
-          loadedChildSessions.add(childSession.id)
           _enteringPlan = true
           setChildSessionIDs((prev) => {
             const next = new Set(prev)
@@ -4970,7 +5087,9 @@ const sessionMessagesLoaded = createMemo(() => {
           _enteringPlan = false
 
           local.session.promote(sdk.directory, session.id)
-          await sync.session.sync(childSession.id)
+          if (!(await syncChildSessionOnce(childSession.id, "plan-create"))) {
+            throw new Error("Failed to sync plan session")
+          }
           navigate(`/make/${session.id}`)
           await sdk.client.session.prompt({
             sessionID: childSession.id,
@@ -4991,7 +5110,6 @@ const sessionMessagesLoaded = createMemo(() => {
           {
             lastEnrichedPatternMatchMsgId = null
             lastEnrichedModuleListMsgId = null
-            loadedChildSessions.add(patternChildSession.id)
             setChildSessionIDs((prev) => { const n = new Set(prev); n.add(patternChildSession.id); return n })
             setActivePatternSessionId(patternChildSession.id)
             setPatternSubParentSessionId(session.id)
@@ -5000,7 +5118,9 @@ const sessionMessagesLoaded = createMemo(() => {
             if (userInput2) localStorage.setItem(PATTERN_SUB_USER_INPUT_LS + session.id, userInput2)
             setPatternSubPhase("match")
             setPatternMatches(null)
-            await sync.session.sync(patternChildSession.id)
+            if (!(await syncChildSessionOnce(patternChildSession.id, "pattern-create"))) {
+              throw new Error("Failed to sync pattern session")
+            }
           }
           local.session.promote(sdk.directory, session.id)
           navigate(`/make/${session.id}`)
@@ -5061,9 +5181,8 @@ const sessionMessagesLoaded = createMemo(() => {
           const existingChildId = _patternSubChildCache[sid] ?? localStorage.getItem(PATTERN_SUB_CHILD_LS + sid) ?? null
           if (existingChildId) {
             if (!loadedChildSessions.has(existingChildId)) {
-              loadedChildSessions.add(existingChildId)
               setChildSessionIDs((prev) => { const n = new Set(prev); n.add(existingChildId); return n })
-              sync.session.sync(existingChildId).catch(() => {})
+              void syncChildSessionOnce(existingChildId, "pattern-reuse")
             }
             setActivePatternSessionId(existingChildId)
             setPatternSubParentSessionId(sid)
@@ -5081,7 +5200,6 @@ const sessionMessagesLoaded = createMemo(() => {
             const patternChild = await sdk.client.session.create({ directory: dir2, parentID: sid, agent: "ict_pattern" })
             const patternChildSession = patternChild.data as Session | undefined
             if (patternChildSession) {
-              loadedChildSessions.add(patternChildSession.id)
               setChildSessionIDs((prev) => { const n = new Set(prev); n.add(patternChildSession.id); return n })
               setActivePatternSessionId(patternChildSession.id)
               setPatternSubParentSessionId(sid)
@@ -5089,7 +5207,7 @@ const sessionMessagesLoaded = createMemo(() => {
               _patternSubChildCache[sid] = patternChildSession.id
               setPatternSubPhase("match")
               setPatternMatches(null)
-              sync.session.sync(patternChildSession.id).catch(() => {})
+              void syncChildSessionOnce(patternChildSession.id, "pattern-create")
               await sendMessage(patternChildSession.id, text, capturedModelKey, mentions, designSystem)
             }
           }
@@ -6877,6 +6995,18 @@ const sessionMessagesLoaded = createMemo(() => {
                 >
                   <Icon name="ellipsis" class="size-4" />
                 </button>
+                <Show when={scheduleTask()}>
+                  <button
+                    type="button"
+                    class="make-icon-btn"
+                    style={{ display: "flex", "align-items": "center", "justify-content": "center", width: "24px", height: "24px", cursor: "pointer", background: "none", border: "none", padding: "0", "border-radius": "4px", flex: "none" }}
+                    title="定时任务"
+                    aria-label="查看定时任务"
+                    onClick={openScheduleTaskDialog}
+                  >
+                    <IconScheduleAlarm size={16} />
+                  </button>
+                </Show>
                 <SessionContextMenu
                   show={titleState.menuOpen && !!menuSession()}
                   x={menuPos().x}
@@ -7276,6 +7406,7 @@ onPreview={(url) => {
                         onOpenLocalFile={handleOpenLocalFile}
                         onOpenAttachment={handleOpenAttachment}
                         projectDir={projectDir()}
+                        onBranchMessage={() => handleBranchToMessage(userMessages()[0])}
                         onContinue={handleContinue}
                         onChildSession={ensureChildSession}
                         deltaLog={deltaLog()}
@@ -7303,26 +7434,31 @@ onPreview={(url) => {
                         onGtsLinkArtifact={handleGtsLinkArtifact}
                         onPageLinkArtifact={handlePageLinkArtifact}
                       />
+                      <Show when={forkedFromMarker()?.afterIndex === 0}>
+                        <ForkedFromMarker />
+                      </Show>
                     </Show>
                     <For each={userMessages().slice(1)}>
-                      {(msg) => {
+                      {(msg, i) => {
                         const messageSessionID = msg.sessionID || params.id!
                         return (
-                          <InsightTurn
-                            sessionID={messageSessionID}
-                            messageID={msg.id}
-                            status={sync.data.session_status[messageSessionID] ?? sessionStatus()}
-                            active={sessionActive(sync.data.session_status[messageSessionID])}
-                            mainSessionID={params.id}
-                            childSessionIDs={[...childSessionIDs()]}
-                            hideUserBubble={isHiddenTaskPromptMessage(msg, params.id)}
-                            elapsedText={elapsedText()}
-                            blockTime={blockTime()}
-                            onAbort={halt}
-                            onOpenResult={handleConversationCardOpen}
-                            onOpenLocalFile={handleOpenLocalFile}
-                            onOpenAttachment={handleOpenAttachment}
-                            projectDir={projectDir()}
+                          <>
+                            <InsightTurn
+                              sessionID={messageSessionID}
+                              messageID={msg.id}
+                              status={sync.data.session_status[messageSessionID] ?? sessionStatus()}
+                              active={sessionActive(sync.data.session_status[messageSessionID])}
+                              mainSessionID={params.id}
+                              childSessionIDs={[...childSessionIDs()]}
+                              hideUserBubble={isHiddenTaskPromptMessage(msg, params.id)}
+                              elapsedText={elapsedText()}
+                              blockTime={blockTime()}
+                              onAbort={halt}
+                              onOpenResult={handleConversationCardOpen}
+                              onOpenLocalFile={handleOpenLocalFile}
+                              onOpenAttachment={handleOpenAttachment}
+                              projectDir={projectDir()}
+                              onBranchMessage={() => handleBranchToMessage(msg)}
                             onContinue={handleContinue}
                             onChildSession={ensureChildSession}
                             deltaLog={deltaLog()}
@@ -7350,6 +7486,10 @@ onPreview={(url) => {
                             onGtsLinkArtifact={handleGtsLinkArtifact}
                             onPageLinkArtifact={handlePageLinkArtifact}
                           />
+                          <Show when={forkedFromMarker()?.afterIndex === i() + 1}>
+                            <ForkedFromMarker />
+                          </Show>
+                          </>
                         )
                       }}
                     </For>

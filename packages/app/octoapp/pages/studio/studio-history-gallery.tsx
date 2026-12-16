@@ -140,6 +140,7 @@ function invalidateHistoryCache(directory: string) {
 }
 
 type HistoryGalleryState = {
+  sourceFilter: "all" | "conversation" | "board"
   activeTab: HistoryTab
   loading: boolean
   loadingMore: boolean
@@ -173,6 +174,7 @@ export function StudioHistoryGallery(props: {
   const language = useLanguage()
   const server = useServer()
   const [state, setState] = createStore<HistoryGalleryState>({
+    sourceFilter: "all",
     activeTab: "all",
     loading: true,
     loadingMore: false,
@@ -286,6 +288,7 @@ export function StudioHistoryGallery(props: {
       directory: props.directory,
       refreshKey: props.refreshKey ?? 0,
       tab: state.activeTab,
+      source: state.sourceFilter,
       sort: state.sortOrder,
       resolution: [...state.resolutionFilter].sort(),
       ratio: effectiveRatios().slice().sort(),
@@ -298,6 +301,7 @@ export function StudioHistoryGallery(props: {
     return {
       // 勾了分辨率（即使 4 档全选）结果就只可能是视频；全选档位等价于不筛分辨率，
       // 让无法识别档位的老视频也能命中。
+      source: state.sourceFilter === "all" ? undefined : state.sourceFilter,
       kind: tab === "all" ? (state.resolutionFilter.size > 0 ? "video" : undefined) : tab,
       resolutions: state.resolutionFilter.size > 0 && !RESOLUTION_OPTIONS.every((option) => state.resolutionFilter.has(option))
         ? [...state.resolutionFilter]
@@ -314,6 +318,7 @@ export function StudioHistoryGallery(props: {
     return JSON.stringify({
       directory: props.directory,
       kind: params.kind,
+      source: params.source,
       resolutions: params.resolutions ? [...params.resolutions].sort() : undefined,
       ratios: params.ratios ? [...params.ratios].sort() : undefined,
       sort: params.sort,
@@ -480,13 +485,14 @@ export function StudioHistoryGallery(props: {
 
   // 已选筛选值的展示文案：分辨率在前、比例在后，用「、」连成一行，筛选按钮据此切换为「已筛选：…」。
   const activeFilterLabels = createMemo(() => [
+    ...(state.sourceFilter === "all" ? [] : [state.sourceFilter === "board" ? "画布" : "对话"]),
     ...RESOLUTION_OPTIONS.filter((option) => state.resolutionFilter.has(option)),
     ...visibleRatioOptions().filter((option) => state.ratioFilter.has(option.label)).map((option) => option.label),
   ])
 
   function clearFilters(event: MouseEvent) {
     event.stopPropagation()
-    setState({ resolutionFilter: new Set(), ratioFilter: new Set() })
+    setState({ sourceFilter: "all", resolutionFilter: new Set(), ratioFilter: new Set() })
   }
 
   const hasSelection = createMemo(() => Object.values(selectedItems).some(Boolean))
@@ -620,6 +626,13 @@ export function StudioHistoryGallery(props: {
             </DropdownMenu.Trigger>
             <DropdownMenu.Portal>
               <DropdownMenu.Content class="studio-history-filter-menu studio-history-filter-menu--scrollable">
+                <DropdownMenu.Group>
+                  <DropdownMenu.GroupLabel>来源</DropdownMenu.GroupLabel>
+                  <For each={["all", "conversation", "board"] as const}>{(source) => <DropdownMenu.CheckboxItem checked={state.sourceFilter === source} onChange={() => setState("sourceFilter", source)} closeOnSelect={false}>
+                    <DropdownMenu.ItemLabel>{source === "all" ? "全部" : source === "board" ? "画布" : "对话"}</DropdownMenu.ItemLabel>
+                    <DropdownMenu.ItemIndicator>✓</DropdownMenu.ItemIndicator>
+                  </DropdownMenu.CheckboxItem>}</For>
+                </DropdownMenu.Group>
                 <Show when={state.activeTab !== "image"}>
                   <DropdownMenu.Group>
                     <DropdownMenu.GroupLabel>{language.t("studio.history.filter.resolution")}</DropdownMenu.GroupLabel>
@@ -832,6 +845,7 @@ export function StudioHistoryGallery(props: {
                               mediaIndex={item.mediaIndex}
                               class="studio-file-manager-media-image"
                             />
+                            <Show when={item.source}><span class="studio-history-source-badge">{item.source === "board" ? "画布" : "对话"}</span></Show>
                           </div>
                         )}
                       </For>

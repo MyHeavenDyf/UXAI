@@ -14,6 +14,7 @@ const GroupSchema = Schema.Struct({
   directory: Schema.String,
   namespace: NamespaceSchema,
   name: Schema.String,
+  studio_mode: Schema.optional(Schema.Literals(["conversation", "board"])),
   position: Schema.Number,
   time_created: Schema.Number,
   time_updated: Schema.Number,
@@ -34,6 +35,7 @@ const ListQuery = Schema.Struct({
 const CreatePayload = Schema.Struct({
   namespace: NamespaceSchema,
   name: Schema.String,
+  studio_mode: Schema.optional(Schema.Literals(["conversation", "board"])),
 })
 
 const IdParams = Schema.Struct({ id: Schema.String })

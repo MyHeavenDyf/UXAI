@@ -36,6 +36,7 @@ import {
   pathToLocalUrl,
   type FolderUploadFile,
 } from "../../utils/artifact-file-api"
+import { artifactRefreshKey, createArtifactRequestVersion, shouldResetSessionView } from "../../utils/artifact-refresh"
 import { showOctoToast } from "../../components/octo-toast"
 import { Spinner } from "@opencode-ai/ui/spinner"
 import { Dialog } from "@opencode-ai/ui/dialog"
@@ -192,28 +193,43 @@ export function DesignFilesPanel(props: Props): JSX.Element {
     overlay.addEventListener("mouseup", onUp)
   }
 
-  // session 切换重置 + 导航/分类变化重拉。代码工作区列表与 session 无关,跳过重置 (统一界面,不随会话切换)
-  createEffect(on(
-    [() => props.sessionId, () => fileStore.store.currentPath, () => fileStore.store.currentCategory],
-    ([sessionId], prev) => {
-      if (prev && prev[0] !== sessionId && !projectScope()) {
-        batch(() => {
-          fileStore.navigateToTopLevel()
-          fileStore.clearKindFilter()
-          fileStore.setGeneratedFiles([])
-          fileStore.setUploadedFiles([])
-          fileStore.setPreviewFile(null)
-        })
-      }
-      void refresh()
-    }
-  ))
+  // session 切换重置 + 导航/分类变化重拉。
+  // Project scope 的资源身份不含 sessionId:切换会话不重扫项目文件树;但目录/分类/项目目录变化仍刷新。
+  // Session scope 保留会话切换时的数据清理与重载。
+  const resourceKey = () => artifactRefreshKey({
+    serverUrl: globalSDK.url,
+    directory: sdk.directory,
+    projectScope: projectScope(),
+    sessionId: props.sessionId,
+    path: fileStore.store.currentPath,
+    category: fileStore.store.currentCategory,
+  })
+  // 请求版本号:旧请求晚于新请求返回时不能覆盖新数据,也不能提前关闭新请求的 Loading。
+  const requestVersion = createArtifactRequestVersion()
+  let lastSessionId = props.sessionId
 
+  createEffect(on(resourceKey, () => {
+    const sessionChanged = shouldResetSessionView(lastSessionId, props.sessionId, projectScope())
+    lastSessionId = props.sessionId
+    if (sessionChanged) {
+      batch(() => {
+        fileStore.navigateToTopLevel()
+        fileStore.clearKindFilter()
+        fileStore.setGeneratedFiles([])
+        fileStore.setUploadedFiles([])
+        fileStore.setPreviewFile(null)
+      })
+    }
+    void refresh()
+  }))
+
+  // refreshKey 仅响应后续变化;首次挂载由上面的主 Effect 负责,避免首屏重复请求。
   createEffect(on(
     () => props.refreshKey,
     () => {
       void refresh()
-    }
+    },
+    { defer: true },
   ))
 
   // git remote -v 有输出(是代码仓且已关联远程)才启用拉取/提交按钮;非代码仓/无远程/spawn 失败均禁用
@@ -228,6 +244,10 @@ export function DesignFilesPanel(props: Props): JSX.Element {
     const category = fileStore.store.currentCategory
     const path = fileStore.store.currentPath
     const scope = projectScope() ? ("project" as const) : undefined
+    // 记录本次请求的资源身份;返回时身份若已变化(切换 Session/目录/分类/Server),结果作废。
+    const identity = resourceKey()
+    const token = requestVersion.next()
+    const isCurrent = () => requestVersion.isCurrent(token) && resourceKey() === identity
 
     fileStore.setLoading(true)
     fileStore.setError(null)
@@ -235,7 +255,7 @@ export function DesignFilesPanel(props: Props): JSX.Element {
       if (!category) {
         if (scope) {
           const genResult = await fetchArtifactList(globalSDK.url, sdk.directory, props.sessionId, "generated", undefined, false, scope)
-          if (fileStore.store.currentCategory !== category || fileStore.store.currentPath !== path) return
+          if (!isCurrent()) return
           fileStore.setGeneratedFiles(genResult.files)
           fileStore.setUploadedFiles([])
         } else {
@@ -243,7 +263,7 @@ export function DesignFilesPanel(props: Props): JSX.Element {
             fetchArtifactList(globalSDK.url, sdk.directory, props.sessionId, "generated"),
             fetchArtifactList(globalSDK.url, sdk.directory, props.sessionId, "uploaded"),
           ])
-          if (fileStore.store.currentCategory !== category || fileStore.store.currentPath !== path) return
+          if (!isCurrent()) return
           fileStore.setGeneratedFiles(genResult.files)
           fileStore.setUploadedFiles(uplResult.files)
         }
@@ -257,7 +277,7 @@ export function DesignFilesPanel(props: Props): JSX.Element {
           undefined,
           scope,
         )
-        if (fileStore.store.currentCategory !== category || fileStore.store.currentPath !== path) return
+        if (!isCurrent()) return
         if (category === "generated") {
           fileStore.setGeneratedFiles(result.files)
           fileStore.setUploadedFiles([])
@@ -268,11 +288,13 @@ export function DesignFilesPanel(props: Props): JSX.Element {
       }
       fileStore.setError(null)
     } catch (err) {
+      if (!isCurrent()) return
       console.error("[DesignFilesPanel] refresh failed:", err)
       const message = err instanceof Error ? err.message : String(err)
       fileStore.setError(message)
     } finally {
-      fileStore.setLoading(false)
+      // 只有最新请求才能关闭 Loading,避免旧请求结束时把新请求的加载态提前清掉。
+      if (requestVersion.isCurrent(token)) fileStore.setLoading(false)
     }
   }
 

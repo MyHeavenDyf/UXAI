@@ -151,7 +151,6 @@ const api: ElectronAPI = {
   setBackgroundColor: (color: string) => ipcRenderer.invoke("set-background-color", color),
   getSkillsConfig: () => ipcRenderer.invoke("get-skills-config"),
   setSkillsConfig: (config) => ipcRenderer.invoke("set-skills-config", config),
-  mcpConfigWrite: (input) => ipcRenderer.invoke("mcp-config-write", input),
   getSkillConfig: () => ipcRenderer.invoke("get-skill-config"),
   setSkillConfig: (config) => ipcRenderer.invoke("set-skill-config", config),
   // jk-j60099994-replace-with-60062650-preload-index-1-start
@@ -247,6 +246,13 @@ const api: ElectronAPI = {
     ipcRenderer.invoke("configure-proxy", account, password, noProxy, proxyHost, proxyOptionId),
   // jk-j60099994-replace-with-yjt-pixso-preload-index-1-start
   // jk-j60099994-replace-with-yjt-pixso-preload-index-1-end
+}
+
+// 打包流水线可能向上面的 dyf-bridge 标记块注入 API 定义,其中可能已包含
+// mcpConfigWrite。字面量内重复定义同一 key 会让 esbuild 报 duplicate key,
+// 因此这里改为对象创建后按需补齐:注入块已提供则跳过,未提供则兜底。
+if (!api.mcpConfigWrite) {
+  api.mcpConfigWrite = (input) => ipcRenderer.invoke("mcp-config-write", input)
 }
 
 contextBridge.exposeInMainWorld("api", api)
