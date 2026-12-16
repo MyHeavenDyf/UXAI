@@ -56,10 +56,10 @@ const plan = (): AgentTaskPlan => ({
   ],
 })
 
-const mount = (props: Partial<Parameters<typeof TaskPlanCard>[0]> = {}) => {
+const mount = (props: Partial<Parameters<typeof TaskPlanCard>[0]> = {}, input: AgentTaskPlan = plan()) => {
   const root = document.createElement("div")
   document.body.appendChild(root)
-  const dispose = render(() => createComponent(TaskPlanCard, { plan: plan(), ...props }), root)
+  const dispose = render(() => createComponent(TaskPlanCard, { plan: input, ...props }), root)
   return { root, dispose }
 }
 
@@ -82,10 +82,66 @@ describe("TaskPlanCard", () => {
       expect(root.textContent).toContain("部署")
       expect(root.textContent).toContain("里程碑：构建完成")
 
-      button(root, "继续执行")!.click()
-      button(root, "取消任务")!.click()
+      // A gated side-effect step becomes the single primary action; the
+      // secondary actions sit behind the "…" menu.
+      expect(button(root, "继续执行")).toBeUndefined()
       button(root, "确认恢复")!.click()
-      expect(calls).toEqual(["continue", "cancel", "force:deploy"])
+      button(root, "…")!.click()
+      button(root, "取消任务")!.click()
+      expect(calls).toEqual(["force:deploy", "cancel"])
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("hides finished steps and steps queued behind a running one, but keeps dead branches", () => {
+    const queued = (stepId: string, dependsOn: string[], blocked = false): AgentTaskPlan["steps"][number] => ({
+      stepId,
+      taskId: `task:${stepId}`,
+      spec: { id: stepId, title: stepId, dependsOn },
+      status: "queued",
+      blocked,
+      attempts: 0,
+      maxAttempts: 1,
+      verificationRequired: false,
+      checkpoints: [],
+      resumeBlocked: false,
+    })
+    const settled: AgentTaskPlan = {
+      ...plan(),
+      counts: { queued: 2, running: 1, succeeded: 1, failed: 1, cancelled: 0 },
+      steps: [
+        { ...plan().steps[0]!, verification: { passed: true, detail: "ok" } },
+        { ...plan().steps[1]!, resumeBlocked: false, status: "running" },
+        {
+          ...queued("migrate", []),
+          status: "failed",
+          lastError: "迁移脚本退出码 1",
+        },
+        // Waiting on a step that is still running: not actionable, folded away.
+        queued("announce", ["deploy"]),
+        // Its dependency failed: a dead branch the operator has to see.
+        queued("cleanup", ["migrate"], true),
+      ],
+    }
+    const { root, dispose } = mount({}, settled)
+    try {
+      const step = (id: string) => root.querySelector(`[data-agent-task-step="${id}"]`)
+      expect(step("deploy")).not.toBeNull()
+      expect(step("migrate")).not.toBeNull()
+      expect(step("cleanup")).not.toBeNull()
+      expect(root.textContent).toContain("依赖未满足")
+      expect(step("build")).toBeNull()
+      expect(step("announce")).toBeNull()
+      const toggle = button(root, "展开全部步骤")!
+      expect(toggle.textContent).toContain("已完成 1")
+      expect(toggle.textContent).toContain("未开始 1")
+
+      toggle.click()
+      expect(step("build")).not.toBeNull()
+      expect(step("announce")).not.toBeNull()
+      expect(button(root, "收起其余步骤")).toBeDefined()
     } finally {
       dispose()
       root.remove()
@@ -96,6 +152,7 @@ describe("TaskPlanCard", () => {
     const approvals: Array<{ stepId: string; input: { approver: string; detail?: string } }> = []
     const { root, dispose } = mount({ onApprove: (stepId, input) => approvals.push({ stepId, input }) })
     try {
+      // The succeeded step still needs a verdict, so it stays visible.
       button(root, "签收")!.click()
       const inputs = [...root.querySelectorAll("input")]
       expect(inputs).toHaveLength(2)

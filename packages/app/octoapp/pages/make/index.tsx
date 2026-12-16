@@ -1725,6 +1725,14 @@ const sessionMessagesLoaded = createMemo(() => {
         showOctoToast({ title: "上下文压缩完成" })
         return true
       }
+      // DSH's session/query acknowledges a slash command with { kind: "command" }
+      // instead of the in-tree assistant message carrying info.summary. Do not
+      // report an accepted DSH compaction as a failure.
+      const runtimeSession = (sync.session.get(input.sessionID)?.slug ?? "").startsWith("dsh-")
+      if (runtimeSession && !result.error && info === undefined) {
+        showOctoToast({ title: "上下文压缩请求已提交" })
+        return true
+      }
       const error = (info?.error ?? result.error) as { data?: { message?: string }; message?: string } | undefined
       showOctoToast({
         title: "上下文压缩失败",
@@ -6884,6 +6892,8 @@ const sessionMessagesLoaded = createMemo(() => {
                     {/* 超限图片自动压缩提示(输入框上方) */}
                     <ImageCompressNotice />
 
+                    <SessionTaskPlanDock sessionID={params.id} sessionIDs={[params.id, ...childSessionIDs()].filter(Boolean) as string[]} />
+
                     <div
                       class="rounded-[24px] flex flex-col transition-all duration-300 relative group"
                     style={{
@@ -6953,7 +6963,6 @@ const sessionMessagesLoaded = createMemo(() => {
                     </Show>
 
                     <SubmitReceiptStatus sessionID={params.id} />
-                    <SessionTaskPlanDock sessionID={params.id} sessionIDs={[params.id, ...childSessionIDs()].filter(Boolean) as string[]} />
                     <AttachmentBar
                       attachments={attachments()}
                       onRemove={removeAttachment}
@@ -7370,6 +7379,8 @@ onPreview={(url) => {
                 {/* 超限图片自动压缩提示(输入框上方) */}
                 <ImageCompressNotice />
 
+                <SessionTaskPlanDock sessionID={params.id} sessionIDs={[params.id, ...childSessionIDs()].filter(Boolean) as string[]} />
+
                 <div
                   class="make-composer rounded-[16px] transition-all duration-300 relative group"
                   style={{
@@ -7430,7 +7441,6 @@ onPreview={(url) => {
                   </Show>
 
                   <SubmitReceiptStatus sessionID={params.id} />
-                  <SessionTaskPlanDock sessionID={params.id} sessionIDs={[params.id, ...childSessionIDs()].filter(Boolean) as string[]} />
                   <AttachmentBar
                     attachments={attachments()}
                     onRemove={removeAttachment}

@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createSignal } from "solid-js"
+import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import {
   acceptanceText,
   latestMilestones,
@@ -50,11 +50,40 @@ const ellipsis = {
   "white-space": "nowrap",
 } as const
 
+const textButton: Record<string, string> = {
+  border: "none",
+  background: "transparent",
+  padding: "3px 0",
+  color: "#666",
+  "font-size": "12px",
+  cursor: "pointer",
+  "text-align": "left",
+}
+
+/**
+ * A step the operator has to look at right now: running, failed, waiting for a
+ * side-effect confirmation, waiting for a manual sign-off, the next one the
+ * runner can claim, or a branch that can never run. Everything else (finished,
+ * cancelled, queued behind a step that is still going) stays behind one summary
+ * row, so the card shows what needs attention instead of the whole plan.
+ */
+const needsAttention = (step: AgentTaskStep, statusOf: (stepId: string) => AgentTaskStep["status"] | undefined) =>
+  step.status === "running" ||
+  step.status === "failed" ||
+  step.resumeBlocked ||
+  needsSignOff(step) ||
+  // A dependency failed or was cancelled: this branch is dead, hiding it would
+  // make the plan look like it is still queueing normally.
+  (step.status === "queued" && step.blocked) ||
+  // Queued with every dependency succeeded: the next claimable step.
+  (step.status === "queued" &&
+    (step.spec.dependsOn ?? []).every((dependency) => statusOf(dependency) === "succeeded"))
+
 export function TaskPlanCard(props: {
   plan: AgentTaskPlan
   busy?: boolean
   compact?: boolean
-  /** Nested inside the composer dock: hide the duplicated summary header. */
+  /** Nested inside the composer dock: the dock's summary row carries the status and refresh. */
   inline?: boolean
   error?: string
   onRefresh?: () => void
@@ -71,6 +100,17 @@ export function TaskPlanCard(props: {
   const [approveStep, setApproveStep] = createSignal<string>()
   const [approver, setApprover] = createSignal("")
   const [detail, setDetail] = createSignal("")
+  const [showAll, setShowAll] = createSignal(false)
+  const [menuOpen, setMenuOpen] = createSignal(false)
+  let actionsRef: HTMLDivElement | undefined
+
+  onMount(() => {
+    const close = (event: MouseEvent) => {
+      if (menuOpen() && !actionsRef?.contains(event.target as Node)) setMenuOpen(false)
+    }
+    document.addEventListener("click", close)
+    onCleanup(() => document.removeEventListener("click", close))
+  })
 
   const submitApproval = () => {
     const stepId = approveStep()
@@ -79,6 +119,34 @@ export function TaskPlanCard(props: {
     setApproveStep(undefined)
     setDetail("")
   }
+
+  const stepStatus = createMemo(() => new Map(props.plan.steps.map((step) => [step.stepId, step.status])))
+  const visibleSteps = createMemo(() =>
+    props.plan.steps.filter((step) => needsAttention(step, (id) => stepStatus().get(id))),
+  )
+  const hiddenSteps = createMemo(() =>
+    props.plan.steps.filter((step) => !needsAttention(step, (id) => stepStatus().get(id))),
+  )
+  const shownSteps = createMemo(() => (showAll() ? props.plan.steps : visibleSteps()))
+  const hiddenSummary = createMemo(() => {
+    const hidden = hiddenSteps()
+    const done = hidden.filter((step) => step.status === "succeeded").length
+    const cancelled = hidden.filter((step) => step.status === "cancelled").length
+    const waiting = hidden.length - done - cancelled
+    return [
+      done > 0 ? `已完成 ${done}` : "",
+      waiting > 0 ? `未开始 ${waiting}` : "",
+      cancelled > 0 ? `已取消 ${cancelled}` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ")
+  })
+
+  /** A side-effect step waiting for confirmation gates the plan: it becomes the primary action. */
+  const confirmSteps = createMemo(() => props.plan.steps.filter((step) => step.resumeBlocked))
+  const confirmStep = createMemo(() => confirmSteps()[0])
+  const canPause = createMemo(() => Boolean(props.onPause) && !paused() && props.plan.counts.running > 0)
+  const canCancel = createMemo(() => Boolean(props.onCancel) && (active() || paused()))
 
   const acceptanceChip = () => (
     <span
@@ -107,20 +175,7 @@ export function TaskPlanCard(props: {
         gap: props.inline ? "6px" : "8px",
       }}
     >
-      <Show
-        when={!props.inline}
-        fallback={
-          <div style={{ display: "flex", "align-items": "center", gap: "8px" }}>
-            {acceptanceChip()}
-            <div style={{ flex: 1 }} />
-            <Show when={props.onRefresh}>
-              <button type="button" style={smallButton} disabled={props.busy} onClick={() => props.onRefresh?.()}>
-                刷新
-              </button>
-            </Show>
-          </div>
-        }
-      >
+      <Show when={!props.inline}>
         <div style={{ display: "flex", "align-items": "center", gap: "8px" }}>
           <span style={{ "font-size": "14px", "font-weight": 600, color: "#191919", ...ellipsis }}>
             {props.plan.title ?? "长程任务"}
@@ -151,7 +206,7 @@ export function TaskPlanCard(props: {
       </Show>
 
       <div style={{ display: "flex", "flex-direction": "column", gap: "2px" }}>
-        <For each={props.plan.steps}>
+        <For each={shownSteps()}>
           {(step) => {
             const verification = () => {
               const value = step.verification
@@ -187,7 +242,8 @@ export function TaskPlanCard(props: {
                       {step.attempts}/{step.maxAttempts}
                     </span>
                   </Show>
-                  <Show when={step.spec.sideEffect}>
+                  {/* Only meaningful while it gates the step; otherwise it is noise. */}
+                  <Show when={step.resumeBlocked && step.spec.sideEffect}>
                     <span style={{ "font-size": "11px", color: "#b26a00", "flex-shrink": 0 }}>副作用</span>
                   </Show>
                   <Show when={step.blocked}>
@@ -195,14 +251,17 @@ export function TaskPlanCard(props: {
                   </Show>
                   <Show when={step.resumeBlocked}>
                     <span style={{ "font-size": "11px", color: "#d93025", "flex-shrink": 0 }}>等待确认</span>
-                    <button
-                      type="button"
-                      style={smallButton}
-                      disabled={props.busy}
-                      onClick={() => props.onForce?.(step.stepId)}
-                    >
-                      确认恢复
-                    </button>
+                    {/* The single gated step is handled by the primary action below. */}
+                    <Show when={props.onForce && confirmSteps().length > 1}>
+                      <button
+                        type="button"
+                        style={smallButton}
+                        disabled={props.busy}
+                        onClick={() => props.onForce?.(step.stepId)}
+                      >
+                        确认恢复
+                      </button>
+                    </Show>
                   </Show>
                   <Show when={needsSignOff(step) && props.onApprove}>
                     <button type="button" style={smallButton} disabled={props.busy} onClick={() => setApproveStep(step.stepId)}>
@@ -247,6 +306,11 @@ export function TaskPlanCard(props: {
             )
           }}
         </For>
+        <Show when={hiddenSteps().length > 0}>
+          <button type="button" style={textButton} onClick={() => setShowAll((value) => !value)}>
+            {showAll() ? "收起其余步骤" : `展开全部步骤（${hiddenSummary()}）`}
+          </button>
+        </Show>
       </div>
 
       <Show when={milestones().length > 0}>
@@ -287,27 +351,97 @@ export function TaskPlanCard(props: {
         <div style={{ "font-size": "12px", color: "#d93025" }}>{props.error}</div>
       </Show>
 
-      <Show when={props.onContinue || props.onCancel || props.onPause}>
-        <div style={{ display: "flex", gap: "8px", "justify-content": "flex-end" }}>
-          <Show when={props.onCancel && (active() || paused())}>
-            <button type="button" style={smallButton} disabled={props.busy} onClick={() => props.onCancel?.()}>
-              取消任务
+      <Show when={props.onContinue || props.onCancel || props.onPause || props.onForce}>
+        <div
+          ref={actionsRef}
+          style={{ display: "flex", gap: "8px", "justify-content": "flex-end", "align-items": "center", position: "relative" }}
+        >
+          {/* Secondary actions live in one menu; the row keeps a single primary action. */}
+          <Show when={canPause() || canCancel()}>
+            <button
+              type="button"
+              style={smallButton}
+              disabled={props.busy}
+              aria-label="更多操作"
+              onClick={() => setMenuOpen((value) => !value)}
+            >
+              …
             </button>
           </Show>
-          <Show when={props.onPause && active() && !paused()}>
-            <button type="button" style={smallButton} disabled={props.busy} onClick={() => props.onPause?.()}>
-              暂停
-            </button>
-          </Show>
-          <Show when={props.onContinue && (active() || paused())}>
+          <Show
+            when={props.onForce && confirmStep()}
+            fallback={
+              <Show when={props.onContinue && (active() || paused())}>
+                <button
+                  type="button"
+                  style={primaryButton}
+                  disabled={props.busy}
+                  onClick={() => props.onContinue?.()}
+                >
+                  继续执行
+                </button>
+              </Show>
+            }
+          >
+            {/* Read the step at click time: a render-time accessor once handed
+                `onForce` itself to the request (`steps/undefined/force` → 400). */}
             <button
               type="button"
               style={primaryButton}
               disabled={props.busy}
-              onClick={() => props.onContinue?.()}
+              onClick={() => {
+                const step = confirmStep()
+                if (step) props.onForce?.(step.stepId)
+              }}
             >
-              继续执行
+              确认恢复
             </button>
+          </Show>
+          <Show when={menuOpen()}>
+            <div
+              style={{
+                position: "absolute",
+                bottom: "100%",
+                right: 0,
+                "margin-bottom": "6px",
+                border: "1px solid rgba(0,0,0,0.12)",
+                "border-radius": "8px",
+                background: "#fff",
+                "box-shadow": "0 4px 12px rgba(0,0,0,0.08)",
+                padding: "4px",
+                display: "flex",
+                "flex-direction": "column",
+                gap: "2px",
+                "z-index": 10,
+              }}
+            >
+              <Show when={canPause()}>
+                <button
+                  type="button"
+                  style={{ ...smallButton, border: "none", "text-align": "left" }}
+                  disabled={props.busy}
+                  onClick={() => {
+                    setMenuOpen(false)
+                    props.onPause?.()
+                  }}
+                >
+                  暂停
+                </button>
+              </Show>
+              <Show when={canCancel()}>
+                <button
+                  type="button"
+                  style={{ ...smallButton, border: "none", "text-align": "left" }}
+                  disabled={props.busy}
+                  onClick={() => {
+                    setMenuOpen(false)
+                    props.onCancel?.()
+                  }}
+                >
+                  取消任务
+                </button>
+              </Show>
+            </div>
           </Show>
         </div>
       </Show>

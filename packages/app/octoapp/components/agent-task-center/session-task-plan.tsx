@@ -158,8 +158,9 @@ const button = {
 
 /**
  * DSH-style long-running task progress **above the composer**: a compact
- * summary row that expands into the full plan card (steps, actions, sign-off).
- * Rendered inside the input card so it never competes with the titlebar.
+ * summary row that expands into the plan card (the steps that need attention,
+ * the primary action, sign-off). It sits above the input card with a gap, so it
+ * never competes with the titlebar or inflates the composer.
  */
 export function SessionTaskPlanDock(props: { sessionID?: string; sessionIDs?: readonly string[] }) {
   const state = useSessionPlan(() => props.sessionID, () => props.sessionIDs ?? [])
@@ -195,56 +196,78 @@ export function SessionTaskPlanDock(props: { sessionID?: string; sessionIDs?: re
         <div
           data-session-task-dock
           style={{
-            margin: "0 12px 8px",
+            // Sits above the composer card, flush with its edges, with a gap
+            // between the dock and the input box.
+            margin: "0 0 12px",
             border: "1px solid rgba(0,0,0,0.10)",
             "border-radius": "10px",
             background: "#fff",
             padding: "6px 10px",
           }}
         >
-          <button
-            type="button"
-            data-session-task-dock-toggle
-            onClick={() => setExpanded((value) => !value)}
-            style={{
-              width: "100%",
-              display: "flex",
-              "align-items": "center",
-              gap: "8px",
-              border: "none",
-              background: "transparent",
-              cursor: "pointer",
-              padding: 0,
-              "text-align": "left",
-            }}
-          >
-            <span style={{ "font-size": "12px", "font-weight": 600, color: "#191919" }}>长程任务</span>
-            <span
+          <div style={{ display: "flex", "align-items": "center", gap: "8px" }}>
+            <button
+              type="button"
+              data-session-task-dock-toggle
+              onClick={() => setExpanded((value) => !value)}
               style={{
-                "font-size": "12px",
-                color: "#191919",
-                "max-width": "30%",
-                overflow: "hidden",
-                "text-overflow": "ellipsis",
-                "white-space": "nowrap",
+                flex: 1,
+                "min-width": 0,
+                display: "flex",
+                "align-items": "center",
+                gap: "8px",
+                border: "none",
+                background: "transparent",
+                cursor: "pointer",
+                padding: 0,
+                "text-align": "left",
               }}
             >
-              {plan().title ?? plan().planId}
-            </span>
-            <span style={{ "font-size": "12px", color: "#666" }}>
-              {progress().done}/{progress().total} · {progress().percent}%
-            </span>
-            <div style={{ width: "90px", height: "4px", "flex-shrink": 0, "border-radius": "999px", background: "rgba(0,0,0,0.07)", overflow: "hidden" }}>
-              <div style={{ width: `${progress().percent}%`, height: "100%", background: "#0a59f7" }} />
-            </div>
-            <span
-              title={currentLabel()}
-              style={{ "font-size": "12px", color: "#666", flex: 1, "min-width": 0, overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}
+              <span style={{ "font-size": "12px", "font-weight": 600, color: "#191919" }}>长程任务</span>
+              {/* The steps below already name the plan; the title only earns its place while collapsed. */}
+              <Show when={!expanded()}>
+                <span
+                  style={{
+                    "font-size": "12px",
+                    color: "#191919",
+                    "max-width": "30%",
+                    overflow: "hidden",
+                    "text-overflow": "ellipsis",
+                    "white-space": "nowrap",
+                  }}
+                >
+                  {plan().title ?? plan().planId}
+                </span>
+              </Show>
+              <span style={{ "font-size": "12px", color: "#666" }}>
+                {progress().done}/{progress().total} · {progress().percent}%
+              </span>
+              <div style={{ width: "90px", height: "4px", "flex-shrink": 0, "border-radius": "999px", background: "rgba(0,0,0,0.07)", overflow: "hidden" }}>
+                <div style={{ width: `${progress().percent}%`, height: "100%", background: "#0a59f7" }} />
+              </div>
+              <span
+                title={currentLabel()}
+                style={{ "font-size": "12px", color: "#666", flex: 1, "min-width": 0, overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}
+              >
+                {currentLabel()}
+              </span>
+            </button>
+            <button
+              type="button"
+              style={button}
+              disabled={state.busy()}
+              onClick={() => state.run((client, planId) => getAgentTask(client, planId))}
             >
-              {currentLabel()}
-            </span>
-            <span style={{ "font-size": "12px", color: "#0a59f7" }}>{expanded() ? "收起" : "详情"}</span>
-          </button>
+              刷新
+            </button>
+            <button
+              type="button"
+              onClick={() => setExpanded((value) => !value)}
+              style={{ border: "none", background: "transparent", padding: 0, cursor: "pointer", "font-size": "12px", color: "#0a59f7" }}
+            >
+              {expanded() ? "收起" : "详情"}
+            </button>
+          </div>
           <Show when={expanded()}>
             <div style={{ "max-height": "340px", "overflow-y": "auto", "margin-top": "8px" }}>
               <TaskPlanCard
@@ -252,7 +275,6 @@ export function SessionTaskPlanDock(props: { sessionID?: string; sessionIDs?: re
                 inline
                 busy={state.busy()}
                 error={state.error()}
-                onRefresh={() => state.run((client, planId) => getAgentTask(client, planId))}
                 // One key per click: a retried request reuses it, a second
                 // genuine click is a new submission.
                 onContinue={() =>
