@@ -132,6 +132,7 @@ import { getDesktopApi, type AssetsConfig } from "./lib/electron-api"
 import { extractSubtypeFromFilename } from "./utils/subtype-extractor"
 import { type VersionEntry } from "./utils/history-store"
 import { createHistoryController, removePersistedCurrentBySession } from "./subtype-handlers/history-controller"
+import branchIcon from "./icons/branch.svg"
 import { getPageArtifactZip, hasPageArtifactZip, isPageArtifactZipPending, triggerPageArtifactZip } from "./subtype-handlers/page"
 import {
   getSessionContextMetrics,
@@ -2578,6 +2579,79 @@ const sessionMessagesLoaded = createMemo(() => {
     proseMirrorRef1?.clear?.()
     proseMirrorRef2?.clear?.()
     setPrompt("")
+  }
+
+  // 在新对话中继续(fork 分支):以该回复所属 turn 为分支点,服务端复制「会话树」到新会话并跳转。
+  // 截止线 = 合并时间线(主+子会话按时间排序)中该轮之后的下一条可见 user 消息 id(排他,
+  // 服务端同一根线切主会话与全部子会话);最后一轮不传 → 全量复制。
+  const [branchPending, setBranchPending] = createSignal(false)
+  async function handleBranchToMessage(msg: Message) {
+    const sid = params.id
+    if (!sid || effectiveBusy() || branchPending()) return
+    setBranchPending(true)
+    try {
+      const list = userMessages()
+      const idx = list.findIndex((m) => m.id === msg.id)
+      const cutoff = idx >= 0 ? list[idx + 1]?.id : undefined
+      const result = await sdk.client.session.fork({
+        sessionID: sid,
+        messageID: cutoff,
+        title: `分支·${sessionDisplayTitle(sid)}`,
+        directory: sdk.directory,
+      })
+      if (!result.data) {
+        showOctoToast({ title: "创建分支失败", description: "请稍后重试", variant: "error" })
+        return
+      }
+      tracker.interaction({ module: "design", name: "branch-message" })
+      navigate(`/make/${result.data.id}`)
+    } catch (err) {
+      showOctoToast({ title: "创建分支失败", description: sessionErrorMessage(err, "请稍后重试"), variant: "error" })
+    } finally {
+      setBranchPending(false)
+    }
+  }
+
+  /** 「接续自」分割线定位:fork 复制的消息保留原始创建时间(必然早于分支会话创建时间),
+   *  分支里新发的消息晚于它 —— 以此算出 fork 内容的末尾 turn 下标,分割线钉在该处。 */
+  const forkedFromMarker = createMemo(() => {
+    const sid = params.id
+    if (!sid) return undefined
+    const current = sync.session.get(sid)
+    if (!current?.forkedFrom) return undefined
+    const sessionCreated = current.time?.created ?? 0
+    let count = 0
+    for (const m of userMessages()) {
+      if ((m.time?.created ?? 0) < sessionCreated) count++
+      else break
+    }
+    if (count === 0) return undefined
+    return { afterIndex: count - 1, from: current.forkedFrom, source: sync.session.get(current.forkedFrom) }
+  })
+
+  /** 「接续自」分割线:fork 历史的底部(复制内容与新对话之间),水平居中,点击标题跳回来源会话 */
+  const ForkedFromMarker = () => {
+    const marker = forkedFromMarker()
+    if (!marker) return null
+    return (
+      <div class="flex items-center justify-center" style={{ margin: "26px 0" }}>
+        <img src={branchIcon} width={16} height={16} alt="" />
+        <span style={{ "font-size": "14px", "line-height": "22px", color: "rgba(0,0,0,0.6)", margin: "0 6px" }}>接续自</span>
+        <Show
+          when={marker.source}
+          fallback={<span style={{ "font-size": "14px", "line-height": "22px", color: "rgba(0,0,0,0.6)" }}>已删除的对话</span>}
+        >
+          <button
+            type="button"
+            class="cursor-pointer"
+            style={{ background: "transparent", border: "none", padding: "0", "font-size": "14px", "line-height": "22px", color: "rgba(10,89,247,1)" }}
+            onClick={() => navigate(`/make/${marker.from}`)}
+          >
+            {marker.source!.title}
+          </button>
+        </Show>
+      </div>
+    )
   }
 
   const focusMode = layout.focusMode.get
@@ -7122,6 +7196,7 @@ onPreview={(url) => {
                         onOpenLocalFile={handleOpenLocalFile}
                         onOpenAttachment={handleOpenAttachment}
                         projectDir={projectDir()}
+                        onBranchMessage={() => handleBranchToMessage(userMessages()[0])}
                         onContinue={handleContinue}
                         onChildSession={ensureChildSession}
                         deltaLog={deltaLog()}
@@ -7149,26 +7224,31 @@ onPreview={(url) => {
                         onGtsLinkArtifact={handleGtsLinkArtifact}
                         onPageLinkArtifact={handlePageLinkArtifact}
                       />
+                      <Show when={forkedFromMarker()?.afterIndex === 0}>
+                        <ForkedFromMarker />
+                      </Show>
                     </Show>
                     <For each={userMessages().slice(1)}>
-                      {(msg) => {
+                      {(msg, i) => {
                         const messageSessionID = msg.sessionID || params.id!
                         return (
-                          <InsightTurn
-                            sessionID={messageSessionID}
-                            messageID={msg.id}
-                            status={sync.data.session_status[messageSessionID] ?? sessionStatus()}
-                            active={sessionActive(sync.data.session_status[messageSessionID])}
-                            mainSessionID={params.id}
-                            childSessionIDs={[...childSessionIDs()]}
-                            hideUserBubble={isHiddenTaskPromptMessage(msg, params.id)}
-                            elapsedText={elapsedText()}
-                            blockTime={blockTime()}
-                            onAbort={halt}
-                            onOpenResult={handleConversationCardOpen}
-                            onOpenLocalFile={handleOpenLocalFile}
-                            onOpenAttachment={handleOpenAttachment}
-                            projectDir={projectDir()}
+                          <>
+                            <InsightTurn
+                              sessionID={messageSessionID}
+                              messageID={msg.id}
+                              status={sync.data.session_status[messageSessionID] ?? sessionStatus()}
+                              active={sessionActive(sync.data.session_status[messageSessionID])}
+                              mainSessionID={params.id}
+                              childSessionIDs={[...childSessionIDs()]}
+                              hideUserBubble={isHiddenTaskPromptMessage(msg, params.id)}
+                              elapsedText={elapsedText()}
+                              blockTime={blockTime()}
+                              onAbort={halt}
+                              onOpenResult={handleConversationCardOpen}
+                              onOpenLocalFile={handleOpenLocalFile}
+                              onOpenAttachment={handleOpenAttachment}
+                              projectDir={projectDir()}
+                              onBranchMessage={() => handleBranchToMessage(msg)}
                             onContinue={handleContinue}
                             onChildSession={ensureChildSession}
                             deltaLog={deltaLog()}
@@ -7196,6 +7276,10 @@ onPreview={(url) => {
                             onGtsLinkArtifact={handleGtsLinkArtifact}
                             onPageLinkArtifact={handlePageLinkArtifact}
                           />
+                          <Show when={forkedFromMarker()?.afterIndex === i() + 1}>
+                            <ForkedFromMarker />
+                          </Show>
+                          </>
                         )
                       }}
                     </For>

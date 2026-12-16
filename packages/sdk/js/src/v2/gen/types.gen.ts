@@ -752,6 +752,7 @@ export type Session = {
   directory: string
   path?: string
   parentID?: string
+  forkedFrom?: string
   summary?: {
     additions: number
     deletions: number
@@ -1505,6 +1506,7 @@ export type GlobalSession = {
   directory: string
   path?: string
   parentID?: string
+  forkedFrom?: string
   summary?: {
     additions: number
     deletions: number
@@ -1971,6 +1973,7 @@ export type Session9 = {
   directory: string
   path?: string
   parentID?: string
+  forkedFrom?: string
   summary?: {
     additions: number
     deletions: number
@@ -7057,6 +7060,7 @@ export type SessionReorderResponse = SessionReorderResponses[keyof SessionReorde
 export type SessionForkData = {
   body?: {
     messageID?: string
+    title?: string
   }
   path: {
     sessionID: string

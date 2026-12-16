@@ -70,6 +70,7 @@ export function fromRow(row: SessionRow, category?: string): Info {
     directory: row.directory,
     path: row.path ?? undefined,
     parentID: row.parent_id ?? undefined,
+    forkedFrom: row.forked_from ?? undefined,
     title: row.title,
     agent: row.agent ?? undefined,
     studio_mode: row.studio_mode ?? (row.agent === "octo_studio" ? "conversation" : undefined),
@@ -103,6 +104,7 @@ export function toRow(info: Info) {
     project_id: info.projectID,
     workspace_id: info.workspaceID,
     parent_id: info.parentID,
+    forked_from: info.forkedFrom,
     slug: info.slug,
     directory: info.directory,
     path: info.path,
@@ -182,6 +184,9 @@ export const Info = Schema.Struct({
   directory: Schema.String,
   path: optionalOmitUndefined(Schema.String),
   parentID: optionalOmitUndefined(SessionID),
+  /** 会话分支(fork)来源:点击「在新对话中继续」创建的会话记录其来源会话。
+   *  独立于 parentID(子任务语义,受级联删除影响),源会话删除后分支仍存活。 */
+  forkedFrom: optionalOmitUndefined(SessionID),
   summary: optionalOmitUndefined(Summary),
   share: optionalOmitUndefined(Share),
   title: Schema.String,
@@ -244,6 +249,8 @@ export type CreateInput = Types.DeepMutable<Schema.Schema.Type<typeof CreateInpu
 export const ForkInput = Schema.Struct({
   sessionID: SessionID,
   messageID: Schema.optional(MessageID),
+  /** 新会话标题;缺省沿用 "(fork #N)" 规则 */
+  title: Schema.optional(Schema.String),
 }).pipe(withStatics((s) => ({ zod: zod(s) })))
 export const GetInput = SessionID
 export const ChildrenInput = SessionID
@@ -471,7 +478,7 @@ export interface Interface {
     permission?: Permission.Ruleset
     workspaceID?: WorkspaceID
   }) => Effect.Effect<Info>
-  readonly fork: (input: { sessionID: SessionID; messageID?: MessageID }) => Effect.Effect<Info, NotFound>
+  readonly fork: (input: { sessionID: SessionID; messageID?: MessageID; title?: string }) => Effect.Effect<Info, NotFound>
   readonly touch: (sessionID: SessionID) => Effect.Effect<void>
   readonly get: (id: SessionID) => Effect.Effect<Info, NotFound>
   readonly setTitle: (input: { sessionID: SessionID; title: string }) => Effect.Effect<void>
@@ -482,7 +489,7 @@ export interface Interface {
   readonly setRevert: (input: {
     sessionID: SessionID
     revert: Info["revert"]
-    summary: Info["summary"]
+    summary: Info["summary"] | null
   }) => Effect.Effect<void>
   readonly clearRevert: (sessionID: SessionID) => Effect.Effect<void>
   readonly setSummary: (input: { sessionID: SessionID; summary: Info["summary"] }) => Effect.Effect<void>
@@ -551,6 +558,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
       studio_mode?: "conversation" | "board"
       model?: Schema.Schema.Type<typeof Model>
       parentID?: SessionID
+      forkedFrom?: SessionID
       workspaceID?: WorkspaceID
       directory: string
       path?: string
@@ -566,6 +574,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
         path: input.path,
         workspaceID: input.workspaceID,
         parentID: input.parentID,
+        forkedFrom: input.forkedFrom,
         title: input.title ?? createDefaultTitle(!!input.parentID),
         agent: input.agent,
         studio_mode: input.agent === "octo_studio" ? (input.studio_mode ?? "conversation") : undefined,
@@ -754,50 +763,109 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
       })
     })
 
-    const fork = Effect.fn("Session.fork")(function* (input: { sessionID: SessionID; messageID?: MessageID }) {
+    const fork = Effect.fn("Session.fork")(function* (input: {
+      sessionID: SessionID
+      messageID?: MessageID
+      title?: string
+    }) {
       const ctx = yield* InstanceState.context
-      const original = yield* get(input.sessionID)
-      const title = getForkedTitle(original.title)
-      const session = yield* createNext({
-        directory: ctx.directory,
-        path: sessionPath(ctx.worktree, ctx.directory),
-        workspaceID: original.workspaceID,
-        title,
-      })
-      const msgs = yield* messages({ sessionID: input.sessionID })
-      const idMap = new Map<string, MessageID>()
 
-      for (const msg of msgs) {
-        if (input.messageID && msg.info.id >= input.messageID) break
-        const newID = MessageID.ascending()
-        idMap.set(msg.info.id, newID)
-
-        const parentID = msg.info.role === "assistant" && msg.info.parentID ? idMap.get(msg.info.parentID) : undefined
-        const cloned = yield* updateMessage({
-          ...msg.info,
-          sessionID: session.id,
-          id: newID,
-          ...(parentID && { parentID }),
+      /** 深拷贝会话树:Make 对话的可见时间线混排主会话与子会话(task 工具派生)turn,
+       *  只 fork 主会话会丢子会话内容、且被复制的 task part 仍引用原子会话(截止线后的
+       *  内容照常内联)。因此:先递归 fork 子会话树(拿到 原始→新 映射),再复制本会话
+       *  id < cutoff 的消息,并把 task part 内嵌的子会话引用重写到新子会话。
+       *  截止线用消息 ID(ULID 全局时序可比)统一切所有层级;全部消息落在截止线之后的
+       *  子会话连同其子树整个跳过。 */
+      const forkTree: (
+        srcID: SessionID,
+        opts: { parentID?: SessionID; forkedFrom?: SessionID; title?: string },
+      ) => Effect.Effect<readonly [Info, Map<SessionID, SessionID>], NotFound> = Effect.fn("Session.fork.tree")(function* (
+        srcID,
+        opts,
+      ) {
+        const original = yield* get(srcID)
+        const cutoff = input.messageID
+        // 回退指针之后的消息在源会话已逻辑隐藏(物理删除发生在下一条 prompt),分支不应复活它们
+        const revertBoundary = original.revert?.messageID
+        const session = yield* createNext({
+          directory: ctx.directory,
+          path: sessionPath(ctx.worktree, ctx.directory),
+          workspaceID: original.workspaceID,
+          agent: original.agent,
+          parentID: opts.parentID,
+          forkedFrom: opts.forkedFrom,
+          title: opts.title ?? original.title,
         })
 
-        const partIDs = new Map<string, PartID>(msg.parts.map((part) => [part.id, PartID.ascending()]))
-        for (const part of msg.parts) {
-          const p: MessageV2.Part = {
-            ...part,
-            id: partIDs.get(part.id)!,
-            messageID: cloned.id,
-            sessionID: session.id,
+        // 递归 fork 子会话:仅当其有截止线之前的消息(全在其后的连同子树跳过)
+        const childMap = new Map<SessionID, SessionID>()
+        const kids = yield* children(srcID)
+        for (const kid of kids) {
+          if (cutoff) {
+            const kidMsgs = yield* messages({ sessionID: kid.id })
+            if (!kidMsgs.some((m) => m.info.id < cutoff)) continue
           }
-          if (p.type === "reasoning" && typeof p.metadata?.leadingTextPartID === "string") {
-            const source = partIDs.get(p.metadata.leadingTextPartID)
-            if (source) p.metadata = { ...p.metadata, leadingTextPartID: source }
-          }
-          if (p.type === "compaction" && p.tail_start_id) {
-            p.tail_start_id = idMap.get(p.tail_start_id)
-          }
-          yield* updatePart(p)
+          const [forkedKid] = yield* forkTree(kid.id, { parentID: session.id })
+          childMap.set(kid.id, forkedKid.id)
         }
-      }
+
+        const msgs = yield* messages({ sessionID: srcID })
+        const idMap = new Map<string, MessageID>()
+        for (const msg of msgs) {
+          if (cutoff && msg.info.id >= cutoff) break
+          if (revertBoundary && msg.info.id >= revertBoundary) break
+          const newID = MessageID.ascending()
+          idMap.set(msg.info.id, newID)
+
+          const parentID = msg.info.role === "assistant" && msg.info.parentID ? idMap.get(msg.info.parentID) : undefined
+          const cloned = yield* updateMessage({
+            ...msg.info,
+            sessionID: session.id,
+            id: newID,
+            ...(parentID && { parentID }),
+          })
+
+          const partIDs = new Map<string, PartID>(msg.parts.map((part) => [part.id, PartID.ascending()]))
+          for (const part of msg.parts) {
+            const p: MessageV2.Part = {
+              ...part,
+              id: partIDs.get(part.id)!,
+              messageID: cloned.id,
+              sessionID: session.id,
+            }
+            if (p.type === "reasoning" && typeof p.metadata?.leadingTextPartID === "string") {
+              const source = partIDs.get(p.metadata.leadingTextPartID)
+              if (source) p.metadata = { ...p.metadata, leadingTextPartID: source }
+            }
+            if (p.type === "compaction" && p.tail_start_id) {
+              p.tail_start_id = idMap.get(p.tail_start_id)
+            }
+            if (p.type === "tool" && childMap.size > 0) {
+              // task 工具 part 内嵌子会话引用(state.metadata.sessionId 为主源,output 的
+              // task_id: 为兜底)重写到新子会话,否则分支会话链接到原子会话
+              const state = { ...(p.state as Record<string, unknown>) }
+              const meta = state.metadata as Record<string, unknown> | undefined
+              if (meta && typeof meta.sessionId === "string" && childMap.has(meta.sessionId as SessionID)) {
+                state.metadata = { ...meta, sessionId: childMap.get(meta.sessionId as SessionID)! }
+              }
+              if (typeof state.output === "string") {
+                let output = state.output
+                for (const [from, to] of childMap) {
+                  if (output.includes(from)) output = output.split(from).join(to)
+                }
+                state.output = output
+              }
+              ;(p as Record<string, unknown>).state = state
+            }
+            yield* updatePart(p)
+          }
+        }
+        return [session, childMap] as const
+      })
+
+      const original = yield* get(input.sessionID)
+      const title = input.title ?? getForkedTitle(original.title)
+      const [session] = yield* forkTree(input.sessionID, { forkedFrom: original.id, title })
       return session
     })
 
@@ -833,7 +901,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
     const setRevert = Effect.fn("Session.setRevert")(function* (input: {
       sessionID: SessionID
       revert: Info["revert"]
-      summary: Info["summary"]
+      summary: Info["summary"] | null
     }) {
       yield* patch(input.sessionID, { summary: input.summary, time: { updated: Date.now() }, revert: input.revert })
     })
