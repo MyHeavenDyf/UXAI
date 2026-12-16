@@ -995,7 +995,7 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
       "collect",
       {
         result: { files: 3 },
-        verification: { passed: true, detail: "collect ok" },
+        verification: { passed: true, kind: "command", command: "collect", detail: "collect ok" },
         ...(collectClaim.ok ? { fence: collectClaim.fence } : {}),
       },
       { requireEvidence: true },
@@ -1020,7 +1020,7 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
       "apply",
       {
         result: { applied: true },
-        verification: { passed: true, detail: "apply ok" },
+        verification: { passed: true, kind: "command", command: "apply", detail: "apply ok" },
         ...(applyClaim.ok ? { fence: applyClaim.fence } : {}),
       },
       { requireEvidence: true },

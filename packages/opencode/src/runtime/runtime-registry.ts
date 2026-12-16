@@ -49,4 +49,25 @@ export const RuntimeInstances = {
   },
 }
 
+/**
+ * The DSH turn/step a session is in right now (M2).
+ *
+ * `TaskPlan.claim` records it so a later tool call can be tied to the attempt
+ * that started it even when the session holds several claims at once; without
+ * it the evidence binding would have to refuse an ambiguous call.
+ */
+const turns = new Map<string, { turn: number; step: number }>()
+
+export const RuntimeTurns = {
+  set(dshSessionID: string, turn: number, step: number) {
+    turns.set(dshSessionID, { turn, step })
+  },
+  get(dshSessionID: string) {
+    return turns.get(dshSessionID)
+  },
+  clear(dshSessionID: string) {
+    turns.delete(dshSessionID)
+  },
+}
+
 export * as RuntimeInstanceRegistry from "./runtime-registry"

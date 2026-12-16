@@ -11,6 +11,7 @@ import { isConversationUserEvent, toWithParts } from "./memory"
 import { RuntimeSessionMap } from "./session-map"
 import { Evidence } from "./evidence"
 import { TaskPlan, type ActiveClaim } from "./task-plan"
+import { RuntimeTurns } from "./runtime-registry"
 
 const log = Log.create({ service: "runtime-event-bridge" })
 
@@ -166,6 +167,43 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
     return bindings
   }
 
+/**
+ * The exit code the executor really reported (M2).
+ *
+ * DSH's `tool/result` message carries no structured exit code: the shell tool
+ * renders it as a trailing `[exit code: N]` marker, and only for a non-zero
+ * exit — a clean run has no marker at all. So, in order of trust:
+ *
+ *  1. `message.metadata.exitCode` — what host-side tools report;
+ *  2. `meta.exitCode` — a tool's structured presentation payload, when present;
+ *  3. the bash renderer's own trailing marker. Its absence on a non-error bash
+ *     result is DSH's rendering of a clean exit.
+ *
+ * A command whose output merely *contains* such a line cannot fake success: a
+ * non-zero exit appends DSH's own marker last, and a signal kill yields no exit
+ * code at all. Anything else stays unknown, so it can never be command evidence.
+ */
+function readExitCode(
+  event: { meta?: unknown },
+  toolName: string | undefined,
+  message: { content?: unknown; isError?: boolean; metadata?: Record<string, unknown> },
+): number | undefined {
+  if (typeof message.metadata?.exitCode === "number") return message.metadata.exitCode as number
+  const meta = event.meta
+  if (typeof meta === "object" && meta !== null && typeof (meta as { exitCode?: unknown }).exitCode === "number") {
+    return (meta as { exitCode: number }).exitCode
+  }
+  if (toolName !== "bash" || message.isError === true) return undefined
+  const text = Array.isArray(message.content)
+    ? message.content
+        .map((part) => (typeof (part as { text?: unknown }).text === "string" ? (part as { text: string }).text : ""))
+        .join("\n")
+    : String(message.content ?? "")
+  if (/\[killed by signal: [^\]\n]+\]\s*$/.test(text)) return undefined
+  const marker = /\[exit code: (\d+)\]\s*$/.exec(text)
+  return marker?.[1] === undefined ? 0 : Number(marker[1])
+}
+
   /**
    * Bind a tool call to the attempt it belongs to. Only an unambiguous claim is
    * accepted: one active claim for the executing session, or the claim whose
@@ -179,12 +217,14 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
     const mapping = RuntimeSessionMap.get(sessionId)
     if (!mapping) return
     const claims = TaskPlan.claimsForSession(mapping.octoSessionID).filter((claim) => claim.claimedAt <= call.startedAt)
+    // Narrow from the most specific correlation to the least, and refuse only
+    // when it stays ambiguous: a claim is usually taken in an earlier step of
+    // the same turn than the tool call it authorizes, so an exact step match
+    // cannot be required.
+    const byStep = call.turn === undefined ? [] : claims.filter((claim) => claim.turn === call.turn && claim.step === call.step)
+    const byTurn = call.turn === undefined ? [] : claims.filter((claim) => claim.turn === call.turn)
     const candidates: ActiveClaim[] =
-      claims.length === 1
-        ? claims
-        : call.turn === undefined
-          ? []
-          : claims.filter((claim) => claim.turn === call.turn && (call.step === undefined || claim.step === call.step))
+      byStep.length === 1 ? byStep : byTurn.length === 1 ? byTurn : claims.length === 1 ? claims : []
     if (candidates.length !== 1) return
     const claim = candidates[0]!
     sessionBindings(sessionId).set(call.callId, {
@@ -257,6 +297,13 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
       compactionEvents.delete(event.sessionId)
       activeAssistantEvent.delete(event.sessionId)
       lastAssistantHadError.delete(event.sessionId)
+      // Claims made in this turn record the position, so a later tool call can
+      // be tied to the attempt that started it (M2).
+      RuntimeTurns.set(event.sessionId, event.turn, 0)
+      return
+    }
+    if (event.type === "step.started") {
+      RuntimeTurns.set(event.sessionId, event.turn, event.step)
       return
     }
     if (event.type === "session.status") {
@@ -445,6 +492,12 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
       const call = sessionCalls(event.sessionId).get(event.callId)
       // Release the cached call whether or not this session tracks evidence.
       sessionCalls(event.sessionId).delete(event.callId)
+      // Plan control tools (`octo_plan_*`) are not work: recording them would
+      // let a completion attempt become the evidence for its own step.
+      if (call?.name.startsWith("octo_plan_")) {
+        callBindings.get(event.sessionId)?.delete(event.callId)
+        return
+      }
       const bindings = callBindings.get(event.sessionId)
       let binding = bindings?.get(event.callId)
       bindings?.delete(event.callId)
@@ -470,7 +523,7 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
       const command = typeof parsed.command === "string" ? parsed.command : typeof parsed.cmd === "string" ? parsed.cmd : undefined
       // Only a real exit code counts. A general tool result — or an error
       // without one — must not be recorded as a successful command (M2).
-      const exitCode = typeof message.metadata?.exitCode === "number" ? (message.metadata.exitCode as number) : undefined
+      const exitCode = readExitCode(event, call?.name, message)
       const output = Array.isArray(message.content)
         ? message.content
             .map((part) => (typeof (part as { text?: unknown }).text === "string" ? (part as { text: string }).text : ""))

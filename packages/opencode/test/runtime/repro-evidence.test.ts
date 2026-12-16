@@ -64,12 +64,19 @@ async function observe(directory: string, run: (emit: (event: unknown) => void) 
   return seen
 }
 
-const toolCall = (sessionId: string, seq: number, callId: string, name: string, args: Record<string, unknown>) =>
+const toolCall = (
+  sessionId: string,
+  seq: number,
+  callId: string,
+  name: string,
+  args: Record<string, unknown>,
+  position: { turn: number; step: number } = { turn: 1, step: 1 },
+) =>
   fromSessionEvent(sessionId, {
     type: "tool/call",
     seq,
     time: 100 + seq,
-    data: { turn: 1, step: 1, callId, name, arguments: JSON.stringify(args) },
+    data: { turn: position.turn, step: position.step, callId, name, arguments: JSON.stringify(args) },
   })
 
 const toolResult = (sessionId: string, seq: number, callId: string, output: string, exitCode?: number) =>
@@ -110,13 +117,13 @@ describe("M2 exit codes are never synthesized", () => {
     expect(claim.ok).toBe(true)
 
     const emit = bridge()
-    emit(toolCall(dsh, 1, "call-exit", "bash", { command: "deploy.sh" }))
-    // No `metadata.exitCode`: the host cannot know whether the command ran.
+    // A tool that is not a command runner reports no exit status at all.
+    emit(toolCall(dsh, 1, "call-exit", "read", { path: "deploy.sh" }))
     emit(toolResult(dsh, 2, "call-exit", "done"))
 
     const rows = Evidence.forStep(plan.planId, "a")
     expect(rows).toHaveLength(1)
-    expect(rows[0]).toMatchObject({ kind: "tool", command: "deploy.sh" })
+    expect(rows[0]).toMatchObject({ kind: "tool", tool: "read" })
     expect(rows[0]?.exitCode).toBeUndefined()
 
     // Claiming command verification on top of it must be refused.
@@ -130,7 +137,39 @@ describe("M2 exit codes are never synthesized", () => {
         },
         { requireEvidence: true },
       ),
-    ).toThrow("no successful command")
+    ).toThrow("requires trusted execution evidence")
+  })
+
+  test("the bash renderer's exit marker is read, and a clean run counts as exit 0", async () => {
+    await using tmp = await tmpdir()
+    const dsh = "ses_m2_bash_dsh"
+    const octo = "ses_m2_bash_octo"
+    RuntimeSessionMap.upsert({ dshSessionID: dsh, octoSessionID: octo, directory: tmp.path, migrated: false })
+    const plan = TaskPlan.create({
+      title: "m2 bash",
+      sessionID: octo,
+      steps: [
+        { id: "clean", title: "clean" },
+        { id: "failing", title: "failing" },
+      ],
+    })
+    // Two claims in one session: the DSH turn/step recorded on the claim is what
+    // tells the two tool calls apart.
+    expect(TaskPlan.claim(plan.planId, "clean", { turn: 1, step: 1 }).ok).toBe(true)
+    expect(TaskPlan.claim(plan.planId, "failing", { turn: 1, step: 2 }).ok).toBe(true)
+
+    const emit = bridge()
+    // DSH appends `[exit code: N]` only for a non-zero exit; its absence on a
+    // non-error bash result is a clean exit.
+    emit(toolCall(dsh, 1, "call-clean", "bash", { command: "true" }, { turn: 1, step: 1 }))
+    emit(toolResult(dsh, 2, "call-clean", "ok"))
+    emit(toolCall(dsh, 3, "call-fail", "bash", { command: "false" }, { turn: 1, step: 2 }))
+    emit(toolResult(dsh, 4, "call-fail", "boom\n[exit code: 1]"))
+
+    const clean = Evidence.forStep(plan.planId, "clean")
+    const failing = Evidence.forStep(plan.planId, "failing")
+    expect(clean[0]).toMatchObject({ kind: "command", exitCode: 0, command: "true" })
+    expect(failing[0]).toMatchObject({ kind: "command", exitCode: 1, command: "false" })
   })
 
   test("a model verdict may not stand in for a product sign-off", async () => {
@@ -153,7 +192,7 @@ describe("M2 exit codes are never synthesized", () => {
         { fence: claim.ok ? claim.fence : -1, verification: { passed: true, kind: "manual", detail: "I checked" } },
         { requireEvidence: true },
       ),
-    ).toThrow("needs a product sign-off")
+    ).toThrow("needs a command verdict")
   })
 })
 

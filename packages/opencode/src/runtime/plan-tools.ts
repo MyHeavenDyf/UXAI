@@ -2,6 +2,7 @@ import { Effect, Schema } from "effect"
 import * as Tool from "@/tool/tool"
 import { TaskPlan, authorizePlanAccess, type PlanActor } from "./task-plan"
 import { RuntimeSessionMap } from "./session-map"
+import { RuntimeTurns } from "./runtime-registry"
 
 /**
  * Durable plan tools, hosted by OctoAgent and exposed to DeepSeek Harness
@@ -48,7 +49,10 @@ const CompleteParameters = Schema.Struct({
   verification: Schema.optional(
     Schema.Struct({
       passed: Schema.Boolean,
-      kind: Schema.optional(Schema.String),
+      kind: Schema.optional(Schema.String).annotate({
+        description:
+          "Verdict kind: command | test | manual | external. Only command/test are accepted from the model; manual/external need a product sign-off.",
+      }),
       command: Schema.optional(Schema.String),
       exitCode: Schema.optional(Schema.Number),
       detail: Schema.optional(Schema.String),
@@ -157,10 +161,18 @@ export const OctoPlanClaimTool = Tool.define("octo_plan_claim", Effect.succeed({
       const reason = denied(params.planId, ctx)
       if (reason !== undefined) return yield* refuse(reason)
       // The caller is the session that will execute the step: evidence binding
-      // asks this session, not the plan owner (B05).
+      // asks this session, not the plan owner (B05). The DSH turn/step the claim
+      // happens in is recorded too, so a later tool call can be tied to this
+      // attempt even when the session holds several claims.
+      const mapping = RuntimeSessionMap.byOctoSession(ctx.sessionID)
+      const position = mapping === undefined ? undefined : RuntimeTurns.get(mapping.dshSessionID)
       return yield* ok(
         "领取步骤",
-        TaskPlan.claim(params.planId, params.stepId, { owner: ctx.agent, workerSessionID: ctx.sessionID }),
+        TaskPlan.claim(params.planId, params.stepId, {
+          owner: ctx.agent,
+          workerSessionID: ctx.sessionID,
+          ...(position === undefined ? {} : { turn: position.turn, step: position.step }),
+        }),
       )
     }),
 }))

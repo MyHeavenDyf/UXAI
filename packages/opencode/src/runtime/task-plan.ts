@@ -658,22 +658,33 @@ export const TaskPlan = {
     // always run with `requireEvidence`; direct host calls are trusted and may
     // omit it.
     if (options.requireEvidence === true && verification?.passed === true && spec.verify !== false) {
+      const claimsCommandVerdict =
+        verification.kind === "command" || verification.kind === "test" || Boolean(verification.command?.trim())
+      const rows = Evidence.forStep(planId, stepId, payload.fence)
+      // Without an explicit id, pick the evidence that can actually support the
+      // verdict: the newest row may be a control tool or a failed attempt.
       const evidence = verification.evidenceId
         ? Evidence.get(verification.evidenceId)
-        : Evidence.forStep(planId, stepId, payload.fence)[0]
+        : claimsCommandVerdict
+          ? rows.find((row) => row.kind === "command")
+          : rows[0]
       if (!evidence || evidence.planId !== planId || evidence.stepId !== stepId) {
         throw new Error(`step "${stepId}" requires trusted execution evidence recorded by the host`)
       }
       if (payload.fence !== undefined && evidence.fence !== payload.fence) {
         throw new Error(`stale evidence for step "${stepId}": evidence fence ${evidence.fence}, claim ${payload.fence}`)
       }
-      // A model verdict may not be a sign-off: manual/external verdicts are the
-      // product operator's (`approveStep`), never the model's (B15 / M2).
-      if (verification.kind === "manual" || verification.kind === "external") {
-        throw new Error(`step "${stepId}" needs a product sign-off, not a model verdict`)
+      // A model verdict may not be a sign-off, and it may not invent a verdict
+      // kind that escapes the evidence rule: on this path only a command/test
+      // verdict backed by host evidence counts. Everything else — manual,
+      // external, or an unknown kind — is the product operator's (`approveStep`)
+      // or a host artifact check, never the model's (B15 / M2).
+      const claimsCommand = claimsCommandVerdict
+      if (!claimsCommand) {
+        throw new Error(
+          `step "${stepId}" needs a command verdict with host evidence, or a product sign-off (kind "${verification.kind ?? "unset"}" is not accepted from the model)`,
+        )
       }
-      const claimsCommand =
-        verification.kind === "command" || verification.kind === "test" || Boolean(verification.command?.trim())
       if (claimsCommand) {
         // Command verification needs a real exit code recorded by the host; a
         // general tool result is not a command that ran (M2).
@@ -995,7 +1006,12 @@ export const TaskPlan = {
                 {
                   ...outcome,
                   verification: {
+                    // The host runner really executed this step and recorded the
+                    // evidence above, so its verdict is a command verdict that
+                    // names the same command the evidence carries (M2).
                     ...(outcome.verification ?? { passed: true, detail: "internal runner completed" }),
+                    kind: "command",
+                    command: claimed.step.spec.title,
                     evidenceId: evidence.evidenceId,
                   },
                   fence: claimed.fence,

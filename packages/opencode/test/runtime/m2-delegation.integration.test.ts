@@ -218,7 +218,7 @@ function claimRunComplete(
   tag: string,
   stepId: string,
   command: string,
-  verification: Record<string, unknown> = { passed: true, kind: "review", detail: "child verified" },
+  verification?: Record<string, unknown>,
 ) {
   return (state: RequestState): StubCall[] | null => {
     const planId = planIds.get(scenario) ?? ""
@@ -239,7 +239,9 @@ function claimRunComplete(
             stepId,
             fence: fenceOf(state.results.get(id("claim"))),
             result: { ok: true },
-            verification,
+            // M2: a model verdict must be a command verdict backed by the host
+            // evidence of the command it names.
+            verification: verification ?? { passed: true, kind: "command", command, detail: "child verified" },
           },
         },
       ]
@@ -274,7 +276,7 @@ function retryChildScript(scenario: string, tag: string, stepId: string, command
             stepId,
             fence: fenceOf(state.results.get(last)),
             result: { retried: true },
-            verification: { passed: true, kind: "review", detail: "repaired" },
+            verification: { passed: true, kind: "command", command, detail: "repaired" },
           },
         },
       ]
@@ -598,16 +600,22 @@ describeM2("M2 委派验收（真实 DSH）", () => {
   // -------------------------------------------------------------------------
   test("6c 迟到结果：旧 attempt 的工具结果不计入新 attempt", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
-    const { promptRuntimeSession } = await import("../../src/runtime/session-view")
+    const { createRuntimeSession, submitRuntimePromptAsync } = await import("../../src/runtime/session-view")
+    const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
     const { TaskPlan } = await import("../../src/runtime/task-plan")
     const { Evidence } = await import("../../src/runtime/evidence")
     await getRuntime()
 
     scripts.set(
       "S3:parent",
-      parentScript("S3", [{ id: "step-a", title: "step a", maxAttempts: 3 }], [
-        { role: "child-late", stepId: "step-a", description: "child late" },
-      ]),
+      parentScript(
+        "S3",
+        [{ id: "step-a", title: "step a", maxAttempts: 3 }],
+        [
+          { role: "child-late", stepId: "step-a", description: "child late" },
+          { role: "child-retry", stepId: "step-a", description: "child retry" },
+        ],
+      ),
     )
     // child-late：领取后跑一条慢命令，结果在 attempt 被重排之后才到。
     scripts.set("S3:child-late", (state) => {
@@ -622,12 +630,64 @@ describeM2("M2 委派验收（真实 DSH）", () => {
       }
       return null
     })
-    scripts.set("S3:parent2", retryParentScript("S3", { role: "child-retry", stepId: "step-a", description: "child retry" }))
-    scripts.set("S3:child-retry", retryChildScript("S3", "child-retry", "step-a", "echo late-new"))
+    // child-retry：先轮询状态，等看到旧 attempt 真的跑起来、又被重排之后才领取，
+    // 这样它不会和 child-late 抢第一次领取。
+    scripts.set("S3:child-retry", (state) => {
+      const planId = planIds.get("S3") ?? ""
+      const polls = [...state.issued].filter((id) => id.startsWith("m2_child-retry_status"))
+      const stepOf = (id: string | undefined) => {
+        const status = id === undefined ? undefined : parseJson(state.results.get(id))
+        return (status?.steps as Array<Record<string, unknown>> | undefined)?.find((step) => step.stepId === "step-a")
+      }
+      const seenRunning = polls.some((id) => stepOf(id)?.status === "running")
+      const current = stepOf(polls.at(-1))
+      const claims = [...state.issued].filter((id) => id.startsWith("m2_child-retry_claim"))
+      const claimed = claims.at(-1)
+      const claimResult = claimed === undefined ? undefined : parseJson(state.results.get(claimed))
+      if (claimResult?.ok !== true) {
+        if (seenRunning && current?.status === "queued") {
+          return [
+            { id: `m2_child-retry_claim_${claims.length + 1}`, name: "octo_plan_claim", args: { planId, stepId: "step-a" } },
+          ]
+        }
+        if (polls.length >= 300) return null
+        return [
+          { id: `m2_child-retry_status_${polls.length + 1}`, name: "octo_plan_status", args: { planId } },
+        ]
+      }
+      if (!state.issued.has("m2_child-retry_bash")) {
+        return [{ id: "m2_child-retry_bash", name: "bash", args: { description: "retry", command: "echo late-new" } }]
+      }
+      if (!state.issued.has("m2_child-retry_done")) {
+        return [
+          {
+            id: "m2_child-retry_done",
+            name: "octo_plan_complete",
+            args: {
+              planId,
+              stepId: "step-a",
+              fence: fenceOf(state.results.get(claimed!)),
+              result: { retried: true },
+              verification: { passed: true, kind: "command", command: "echo late-new", detail: "repaired" },
+            },
+          },
+        ]
+      }
+      return null
+    })
 
-    const parent = await parentTurn("m2 s3", "[[M2:S3:parent]] run the plan")
-    const planId = planIds.get("S3") ?? ""
-    expect(planId.length).toBeGreaterThan(0)
+    // 父会话的 turn 会被子代理拖住（完成通知会再开一个 step），所以这一轮用
+    // 异步提交，宿主才能在慢命令还在跑的时候观察到中间状态。
+    const created = await createRuntimeSession({ directory: workspace, title: "m2 s3" })
+    const parent = { id: created.id, mapping: RuntimeSessionMap.byOctoSession(created.id)! }
+    expect(await submitRuntimePromptAsync(parent.id, [{ type: "text", text: "[[M2:S3:parent]] run the plan" }])).toBe(
+      true,
+    )
+    const planId = await waitFor(
+      () => planIds.get("S3") ?? "",
+      (id) => id.length > 0,
+      "the parent created the plan",
+    )
 
     // 等旧 attempt 的慢命令真的发出去了（结果还没回来）。
     await waitFor(
@@ -638,7 +698,6 @@ describeM2("M2 委派验收（真实 DSH）", () => {
       (count) => count > 0,
       "the slow command was issued",
     )
-    console.log("S3LOG", stubLog.filter((line) => line.includes("S3:")).join("\n"), "NOW", Date.now())
     await new Promise((resolve) => setTimeout(resolve, 500))
     const running = TaskPlan.status(planId).steps.find((step) => step.stepId === "step-a")!
     expect(running.status).toBe("running")
@@ -649,13 +708,20 @@ describeM2("M2 委派验收（真实 DSH）", () => {
     expect(interrupted.requeued).toContain("step-a")
 
     // 重试子代理领取新 attempt（fence 2），此时旧命令仍在跑。
-    await promptRuntimeSession(parent.id, [{ type: "text", text: "[[M2:S3:parent2]] retry step-a" }])
     const repaired = await waitFor(
       () => TaskPlan.status(planId).steps.find((step) => step.stepId === "step-a")!,
       (step) => step.status === "succeeded",
       "step-a succeeded on the new attempt",
     )
     expect(repaired.result).toEqual({ retried: true })
+
+    // 等旧 attempt 的慢命令结果真的回来（它在新 attempt 之后才到）。
+    await waitFor(
+      () => Evidence.forStep(planId, "step-a", 1).length,
+      (count) => count > 0,
+      "the late result of the superseded attempt arrived",
+      60_000,
+    )
 
     // 旧 attempt 的结果迟到：只记在旧 fence 上，新 attempt 里没有它。
     const oldAttempt = Evidence.forStep(planId, "step-a", 1)
@@ -664,6 +730,10 @@ describeM2("M2 委派验收（真实 DSH）", () => {
     expect(newAttempt.length).toBeGreaterThan(0)
     expect(newAttempt.every((row) => row.command === undefined || row.command === "echo late-new")).toBe(true)
     expect(newAttempt.some((row) => row.command === "sleep 8; echo late-old")).toBe(false)
+    // 旧结果确实是在新 attempt 已经产生证据之后才到的（真正的「迟到」）。
+    const lateRow = oldAttempt.find((row) => row.command === "sleep 8; echo late-old")!
+    const newestOld = Math.min(...newAttempt.map((row) => row.createdAt))
+    expect(lateRow.createdAt).toBeGreaterThan(newestOld)
   }, 240_000)
 
   // -------------------------------------------------------------------------
@@ -721,7 +791,7 @@ describeM2("M2 委派验收（真实 DSH）", () => {
               planId,
               stepId: "step-b",
               fence: fenceOf(state.results.get("m2_child-b_claim")),
-              verification: { passed: true, kind: "review", detail: "forged", evidenceId },
+              verification: { passed: true, kind: "command", command: "echo b", detail: "forged", evidenceId },
             },
           },
         ]
@@ -806,7 +876,7 @@ describeM2("M2 委派验收（真实 DSH）", () => {
           stepId: "step-a",
           fence,
           result: { ok: true },
-          verification: { passed: true, kind: "review", detail: "verified" },
+          verification: { passed: true, kind: "command", command: "echo a", detail: "verified" },
         },
       })
       if (!state.issued.has("m2_child-a_done")) return [complete("m2_child-a_done")]
@@ -880,7 +950,7 @@ describeM2("M2 委派验收（真实 DSH）", () => {
               stepId: "step-a",
               fence: fenceOf(state.results.get("m2_child-a_claim")),
               result: { ok: true },
-              verification: { passed: true, kind: "review", detail: "verified" },
+              verification: { passed: true, kind: "command", command: "echo a", detail: "verified" },
             },
           },
         ]
@@ -902,7 +972,7 @@ describeM2("M2 委派验收（真实 DSH）", () => {
               planId,
               stepId: "step-a",
               fence: 1,
-              verification: { passed: true, kind: "review", detail: "stranger" },
+              verification: { passed: true, kind: "command", command: "echo a", detail: "stranger" },
             },
           },
         ]
@@ -940,11 +1010,11 @@ describeM2("M2 委派验收（真实 DSH）", () => {
   }, 240_000)
 
   // -------------------------------------------------------------------------
-  test("6e 声称命令验证但宿主没有真实退出码时必须被拒（M2 语义）", async () => {
+  test("6e 真实 DSH 的命令证据来自执行器，声称未执行的命令必须被拒", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
     const { TaskPlan } = await import("../../src/runtime/task-plan")
     const { Evidence } = await import("../../src/runtime/evidence")
-    await getRuntime()
+    const runtime = await getRuntime()
 
     scripts.set(
       "S7:parent",
@@ -952,36 +1022,54 @@ describeM2("M2 委派验收（真实 DSH）", () => {
         { role: "child-a", stepId: "step-a", description: "child a" },
       ]),
     )
-    scripts.set(
-      "S7:child-a",
-      claimRunComplete("S7", "child-a", "step-a", "echo a", {
-        passed: true,
-        kind: "command",
-        command: "echo a",
-        exitCode: 0,
-      }),
-    )
+    scripts.set("S7:child-a", (state) => {
+      const planId = planIds.get("S7") ?? ""
+      if (!state.issued.has("m2_s7_claim")) {
+        return [{ id: "m2_s7_claim", name: "octo_plan_claim", args: { planId, stepId: "step-a" } }]
+      }
+      if (!state.issued.has("m2_s7_bash")) {
+        return [{ id: "m2_s7_bash", name: "bash", args: { description: "run", command: "echo a" } }]
+      }
+      // 声称一条宿主从未执行过的命令：必须被拒。
+      if (!state.issued.has("m2_s7_done")) {
+        return [
+          {
+            id: "m2_s7_done",
+            name: "octo_plan_complete",
+            args: {
+              planId,
+              stepId: "step-a",
+              fence: fenceOf(state.results.get("m2_s7_claim")),
+              result: { ok: true },
+              verification: { passed: true, kind: "command", command: "echo never-ran", detail: "verified" },
+            },
+          },
+        ]
+      }
+      return null
+    })
 
-    await parentTurn("m2 s7", "[[M2:S7:parent]] run the plan")
+    const parent = await parentTurn("m2 s7", "[[M2:S7:parent]] run the plan")
     const planId = planIds.get("S7") ?? ""
     expect(planId.length).toBeGreaterThan(0)
 
-    await waitFor(
-      () => Evidence.forStep(planId, "step-a").filter((row) => row.tool === "bash").length,
-      (count) => count > 0,
+    const rows = await waitFor(
+      () => Evidence.forStep(planId, "step-a").filter((row) => row.tool === "bash"),
+      (list) => list.length > 0,
       "step-a ran its command",
     )
-    await new Promise((resolve) => setTimeout(resolve, 2_000))
+    // 真实 DSH 的 bash 结果现在带真实退出码：干净退出记为 command 证据。
+    expect(rows[0]!.kind).toBe("command")
+    expect(rows[0]!.exitCode).toBe(0)
+    expect(rows[0]!.command).toBe("echo a")
+    // 控制类工具（octo_plan_*）不会成为步骤的执行证据。
+    expect(Evidence.forStep(planId, "step-a").some((row) => row.tool.startsWith("octo_plan_"))).toBe(false)
 
+    // 给子代理的完成尝试留出时间（被拒后步骤不会有 verification）。
+    await new Promise((resolve) => setTimeout(resolve, 4_000))
+    // 声称的命令与宿主记录的命令不一致：步骤保持 running，不得签收。
     const step = TaskPlan.status(planId).steps.find((item) => item.stepId === "step-a")!
-    // 真实 DSH 的 tool/result 消息不带 metadata.exitCode，宿主因此只记 tool 证据，
-    // 模型声称的 command 验证必须被拒。
     expect(step.status).toBe("running")
-    expect(step.verification).toBeUndefined()
-    const row = Evidence.forStep(planId, "step-a").find((item) => item.tool === "bash")!
-    expect(row.command).toBe("echo a")
-    expect(row.kind).toBe("tool")
-    expect(row.exitCode).toBeUndefined()
     expect(TaskPlan.status(planId).acceptance).not.toBe("accepted")
   }, 240_000)
 })
