@@ -176,3 +176,10 @@ for (const turns of TURNS) {
 await runtime.dispose()
 bridge.close()
 stub.close()
+
+// The model bridge, the stub provider and the DSH child keep handles open, so
+// the script used to finish its measurements and then sit there forever.
+await runtime.dispose().catch(() => {})
+await bridge.close().catch(() => {})
+await new Promise<void>((resolve) => stub.close(() => resolve()))
+process.exit(0)
