@@ -17,6 +17,8 @@ export type RuntimeEvent =
       /** DSH turn/step the call belongs to — the correlation key for evidence binding (B05). */
       turn?: number
       step?: number
+      /** Durable event time; the live projection needs it to keep `created` equal to history (B13). */
+      time?: number
     }
   | {
       type: "tool.result"
@@ -27,6 +29,7 @@ export type RuntimeEvent =
       meta?: unknown
       turn?: number
       step?: number
+      time?: number
     }
   | { type: "session.title"; sessionId: string; seq: number; title: string }
   | { type: "approval.policy"; sessionId: string; seq: number; policy: string }
@@ -86,6 +89,7 @@ export function fromSessionEvent(sessionId: string, event: unknown): RuntimeEven
         // tied to the attempt that started it (eleventh review B05).
         ...(typeof data.turn === "number" ? { turn: data.turn } : {}),
         ...(typeof data.step === "number" ? { step: data.step } : {}),
+        ...(typeof record.time === "number" ? { time: record.time } : {}),
       }
     case "tool/result": {
       const message = asRecord(data.message)
@@ -98,6 +102,7 @@ export function fromSessionEvent(sessionId: string, event: unknown): RuntimeEven
         ...(data.meta === undefined ? {} : { meta: data.meta }),
         ...(typeof data.turn === "number" ? { turn: data.turn } : {}),
         ...(typeof data.step === "number" ? { step: data.step } : {}),
+        ...(typeof record.time === "number" ? { time: record.time } : {}),
       }
     }
     case "session/title":

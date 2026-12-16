@@ -54,7 +54,7 @@ describe("runtime event mapping", () => {
   test("maps tool call and result", () => {
     expect(
       fromSessionEvent("ses_1", { type: "tool/call", seq: 16, time: 1, data: { callId: "c1", name: "bash", arguments: "{}" } }),
-    ).toEqual({ type: "tool.called", sessionId: "ses_1", seq: 16, callId: "c1", name: "bash", arguments: "{}" })
+    ).toEqual({ type: "tool.called", sessionId: "ses_1", seq: 16, callId: "c1", name: "bash", arguments: "{}", time: 1 })
 
     const result = fromSessionEvent("ses_1", {
       type: "tool/result",
@@ -65,6 +65,9 @@ describe("runtime event mapping", () => {
     expect(result.type).toBe("tool.result")
     if (result.type !== "tool.result") throw new Error("unexpected event")
     expect(result.callId).toBe("c1")
+    // The durable event time is kept: the live projection needs it to produce
+    // the same `created` as a history read (B13).
+    expect(result.time).toBe(1)
   })
 
   test("preserves unknown event types as raw", () => {

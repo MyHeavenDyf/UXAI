@@ -431,11 +431,24 @@ async function readSessionEvents(
   limit?: number,
 ) {
   try {
-    return await control.events(dshSessionID, from, limit)
+    const page = await control.events(dshSessionID, from, limit)
+    // A page that came back proves the session has a durable log from now on.
+    if (page.events.length > 0) RuntimeSessionMap.markMaterialized(dshSessionID)
+    return page
   } catch (error) {
     const missing =
       error instanceof ControlPlaneError && (error.code === "session/not-found" || error.status === 404)
     if (!missing) throw error
+    // B12: an empty page is only correct for a session that was never
+    // materialized (the SDK creates the log on the first prompt). Once a
+    // session has produced history, a missing log means the history is gone —
+    // returning an empty page would hide data loss behind a normal-looking
+    // conversation.
+    if (RuntimeSessionMap.get(dshSessionID)?.materialized === true) {
+      throw new Error(
+        `session ${dshSessionID} was materialized but its event log is gone: the conversation history is unavailable`,
+      )
+    }
     return { events: [] as unknown[] }
   }
 }
@@ -677,6 +690,7 @@ export async function promptRuntimeSession(
   markRuntimeBusy(runtime, mapping.dshSessionID)
   try {
     await runtime.submit(mapping.dshSessionID, blocks, options.idempotencyKey)
+    RuntimeSessionMap.markMaterialized(mapping.dshSessionID)
     await runtime.wait(mapping.dshSessionID)
   } finally {
     markRuntimeIdle(runtime, mapping.dshSessionID)
@@ -880,6 +894,9 @@ export async function submitRuntimePromptAsync(
     markRuntimeIdle(runtime, mapping.dshSessionID)
     throw error
   }
+  // The SDK materializes the session on the first accepted prompt: from here on
+  // a missing log is data loss, not an empty conversation (B12).
+  RuntimeSessionMap.markMaterialized(mapping.dshSessionID)
   return true
 }
 

@@ -138,11 +138,19 @@ type StreamState = {
 export function attachRuntimeEventBridge(runtime: AgentRuntime) {
   const streams = new Map<string, StreamState>()
   /**
-   * Sessions whose committed message has already been published while the
+   * Attempts whose committed message has already been published while the
    * control-plane stream may still deliver its frames (the SDK notification can
-   * beat the loopback SSE). Drop those late chunks; a new turn clears the mark.
+   * beat the loopback SSE). Drop those late chunks; a new turn clears the marks.
+   *
+   * Keyed per attempt, not per session: DSH runs several attempts inside one
+   * turn and each one commits its own assistant message, so a session-wide mark
+   * muted every attempt after the first — the final answer of a turn only
+   * appeared on commit (eleventh review B13).
    */
   const committed = new Set<string>()
+  const committedKey = (sessionId: string, attemptId: string) => `${sessionId}\0${attemptId}`
+  /** Attempt ids seen per session, so a turn can clear exactly its own marks. */
+  const committedAttempts = new Map<string, Set<string>>()
   /**
    * Tool calls of each session, by call id. Keyed per session on purpose: a
    * call id is only unique inside one session, so a global map let a parent
@@ -252,6 +260,13 @@ function readExitCode(
   /** DSH event time of the latest committed user message (turn start for the UI). */
   const lastUserTime = new Map<string, number>()
   /**
+   * Time of the last user/assistant/tool event of a session — the same boundary
+   * the history projection advances (B13). The live path used to project every
+   * commit with the *turn* boundary, so a later assistant row of the same turn
+   * got a different `created` live than from history.
+   */
+  const lastBoundary = new Map<string, number>()
+  /**
    * `created` of the last row published for a session. Each committed event is
    * projected on its own, so without this the first assistant row of a turn
    * lands on its user row's `created`; consumers break that tie by id (DSH ids
@@ -292,7 +307,10 @@ function readExitCode(
 
   return runtime.onAnyEvent((event) => {
     if (event.type === "turn.started") {
-      committed.delete(event.sessionId)
+      for (const attempt of committedAttempts.get(event.sessionId) ?? []) {
+        committed.delete(committedKey(event.sessionId, attempt))
+      }
+      committedAttempts.delete(event.sessionId)
       turnToolEvents.delete(event.sessionId)
       compactionEvents.delete(event.sessionId)
       activeAssistantEvent.delete(event.sessionId)
@@ -342,14 +360,15 @@ function readExitCode(
     if (event.type === "part.delta") {
       const mapping = RuntimeSessionMap.get(event.sessionId)
       if (!mapping) return
+      const attemptID = String((event as { attemptId?: string }).attemptId ?? "")
       // A commit without prior live chunks means the stream lost the race; the
-      // authoritative message is already on the bus, so late chunks are noise.
-      if (committed.has(event.sessionId) && !streams.has(event.sessionId)) return
+      // authoritative message is already on the bus, so late chunks of *that*
+      // attempt are noise. Another attempt of the same turn still streams.
+      if (committed.has(committedKey(event.sessionId, attemptID)) && !streams.has(event.sessionId)) return
       const chunk = (event as { chunk?: { type?: string; index?: number; text?: string } }).chunk
       if (!chunk || (chunk.type !== "text-delta" && chunk.type !== "reasoning-delta")) return
       const type = chunk.type === "text-delta" ? "text" : "reasoning"
       const index = Number(chunk.index ?? 0)
-      const attemptID = String((event as { attemptId?: string }).attemptId ?? "")
       const time = Date.now()
 
       let state = streams.get(event.sessionId)
@@ -433,6 +452,7 @@ function readExitCode(
     }
 
     if (event.type === "tool.called") {
+      if (typeof event.time === "number") lastBoundary.set(event.sessionId, event.time)
       const call = {
         name: event.name,
         input: event.arguments,
@@ -447,7 +467,9 @@ function readExitCode(
       const list = turnToolEvents.get(event.sessionId) ?? []
       list.push({
         type: "tool/call",
-        time: Date.now(),
+        // The durable event time, so a row projected live carries the same
+        // `created` as the same log read from history (B13).
+        time: event.time ?? Date.now(),
         data: { callId: event.callId, name: event.name, arguments: event.arguments },
       })
       turnToolEvents.set(event.sessionId, list)
@@ -460,7 +482,7 @@ function readExitCode(
       const rawMeta = (event as { meta?: unknown }).meta
       list.push({
         type: "tool/result",
-        time: Date.now(),
+        time: event.time ?? Date.now(),
         // The memory projection keys tool results by `message.toolCallId`.
         data: {
           message: { toolCallId: event.callId, ...record },
@@ -489,6 +511,7 @@ function readExitCode(
         }
         publish(mapping.directory, updates)
       }
+      if (typeof event.time === "number") lastBoundary.set(event.sessionId, event.time)
       const call = sessionCalls(event.sessionId).get(event.callId)
       // Release the cached call whether or not this session tracks evidence.
       sessionCalls(event.sessionId).delete(event.callId)
@@ -585,8 +608,15 @@ function readExitCode(
     if (!mapping) return
     // Only the assistant settlement suppresses late chunks. System/user message
     // commits happen before the assistant stream and must not mute it.
-    if ((event.event as { type?: string }).type === "assistant/message") committed.add(event.sessionId)
     const state = streams.get(event.sessionId)
+    if ((event.event as { type?: string }).type === "assistant/message") {
+      // Mark the attempt this commit settles (the one currently streaming).
+      const attempt = state?.attemptID ?? ""
+      committed.add(committedKey(event.sessionId, attempt))
+      const attempts = committedAttempts.get(event.sessionId) ?? new Set<string>()
+      attempts.add(attempt)
+      committedAttempts.set(event.sessionId, attempts)
+    }
     const live = (state?.deltas ?? 0) > 0
     if (state) streams.delete(event.sessionId)
 
@@ -619,11 +649,13 @@ function readExitCode(
       innerType === "assistant/message" && !hadActiveAssistant ? (turnToolEvents.get(event.sessionId) ?? []) : []
     const replayCompaction =
       innerType === "assistant/message" ? (compactionEvents.get(event.sessionId) ?? []) : []
+    const committedTime = Number(asRecord(event.event).time)
     const rows = toWithParts([...replayCompaction, ...toolEvents, event.event], mapping.octoSessionID, {
       ...projectionOptions(mapping),
-      boundary: lastUserTime.get(event.sessionId),
+      boundary: lastBoundary.get(event.sessionId) ?? lastUserTime.get(event.sessionId),
       parentID: lastUser.get(event.sessionId),
     })
+    if (Number.isFinite(committedTime)) lastBoundary.set(event.sessionId, committedTime)
     rememberRows(event.sessionId, rows)
     if (replayCompaction.length > 0) {
       compactionEvents.delete(event.sessionId)

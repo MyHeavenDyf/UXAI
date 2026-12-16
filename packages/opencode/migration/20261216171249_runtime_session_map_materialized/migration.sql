@@ -1,0 +1,1 @@
+ALTER TABLE `runtime_session_map` ADD `materialized` integer DEFAULT false NOT NULL;

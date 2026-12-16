@@ -13,6 +13,8 @@ export type RuntimeSessionMapping = {
   createdAt: number
   updatedAt: number
   migrated: boolean
+  /** True once the session has produced a durable event log (B12). */
+  materialized: boolean
 }
 
 const toMapping = (row: typeof RuntimeSessionMapTable.$inferSelect): RuntimeSessionMapping => ({
@@ -27,6 +29,7 @@ const toMapping = (row: typeof RuntimeSessionMapTable.$inferSelect): RuntimeSess
   createdAt: row.created_at,
   updatedAt: row.updated_at,
   migrated: row.migrated,
+  materialized: row.materialized,
 })
 
 /**
@@ -36,7 +39,7 @@ const toMapping = (row: typeof RuntimeSessionMapTable.$inferSelect): RuntimeSess
  * read models and the product layer.
  */
 export const RuntimeSessionMap = {
-  upsert(input: Omit<RuntimeSessionMapping, "createdAt" | "updatedAt"> & { createdAt?: number }) {
+  upsert(input: Omit<RuntimeSessionMapping, "createdAt" | "updatedAt" | "materialized"> & { createdAt?: number; materialized?: boolean }) {
     const now = Date.now()
     Database.use((db) =>
       db
@@ -51,6 +54,7 @@ export const RuntimeSessionMap = {
           created_at: input.createdAt ?? now,
           updated_at: now,
           migrated: input.migrated,
+          materialized: input.materialized ?? false,
         })
         .onConflictDoUpdate({
           target: RuntimeSessionMapTable.dsh_session_id,
@@ -110,6 +114,19 @@ export const RuntimeSessionMap = {
       current = RuntimeSessionMap.get(current)?.parentDSHSessionID
     }
     return chain
+  },
+
+  /** Record that the session has a durable event log (B12). */
+  markMaterialized(dshSessionID: string) {
+    const current = RuntimeSessionMap.get(dshSessionID)
+    if (!current || current.materialized) return
+    Database.use((db) =>
+      db
+        .update(RuntimeSessionMapTable)
+        .set({ materialized: true, updated_at: Date.now() })
+        .where(eq(RuntimeSessionMapTable.dsh_session_id, dshSessionID))
+        .run(),
+    )
   },
 
   remove(dshSessionID: string) {

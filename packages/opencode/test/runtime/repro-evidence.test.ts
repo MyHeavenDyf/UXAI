@@ -355,7 +355,7 @@ describe("B13 live/history projection consistency", () => {
   })
 
   // B13 复现：缺陷修复后把 test.failing 改为 test
-  test.failing("B13-1 a second attempt of the same turn streams after an earlier assistant message committed", async () => {
+  test("B13-1 a second attempt of the same turn streams after an earlier assistant message committed", async () => {
     await using tmp = await tmpdir()
     const dsh = "ses_b13a_dsh"
     const octo = "ses_b13a_octo"
@@ -414,7 +414,7 @@ describe("B13 live/history projection consistency", () => {
   })
 
   // B13 复现：缺陷修复后把 test.failing 改为 test
-  test.failing("B13-2 live rows carry the same ids and `created` as the history projection of the same log", async () => {
+  test("B13-2 live rows carry the same ids and `created` as the history projection of the same log", async () => {
     await using tmp = await tmpdir()
     const dsh = "ses_b13b_dsh"
     const octo = "ses_b13b_octo"

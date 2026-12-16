@@ -26,6 +26,12 @@ export const RuntimeSessionMapTable = sqliteTable(
     created_at: integer().notNull(),
     updated_at: integer().notNull(),
     migrated: integer({ mode: "boolean" }).notNull().default(false),
+    /**
+     * The session has produced a durable event log at least once (B12). A
+     * `session/not-found` on a materialized session means its history is gone,
+     * which must surface as a diagnosable error instead of an empty page.
+     */
+    materialized: integer({ mode: "boolean" }).notNull().default(false),
   },
   (table) => [index("runtime_session_map_octo_idx").on(table.octo_session_id)],
 )

@@ -272,7 +272,7 @@ describeDsh("B12 a materialized session whose event log is gone must not read as
   }
 
   // B12 复现：缺陷修复后把 test.failing 改为 test
-  test.failing("reading the history of a materialized session with a lost log surfaces a diagnosable error", async () => {
+  test("reading the history of a materialized session with a lost log surfaces a diagnosable error", async () => {
     const { stopRuntime } = await import("../../src/runtime/service")
     const { createRuntimeSession, promptRuntimeSession, getRuntimeSessionMessages } = await import(
       "../../src/runtime/session-view"
