@@ -160,3 +160,29 @@ bunx --bun bun@1.3.13 test --conditions=browser --preload ./happydom.ts \
 新增 M1 验收测试：`packages/opencode/test/runtime/m1-authz.test.ts`（5 pass）—— 一次性确认授权（消费一次 / 过期无效）、父链委派可 claim/checkpoint 但不可 resume/cancel、未委派会话全部被拒、无身份调用方被拒。
 
 仍为 `test.failing`（缺陷未修，属 M2–M5）：B02、B04、B05、B07、B08、B09、B10、B11、B12、B13。
+
+## 7. 全量套件回归对比（M1 收口）
+
+为判定 M1 是否引入回归，在基线提交 `cfc4031de` 的独立 worktree（`.tmp/baseline-cfc4031`）跑同一套全量测试并对比失败集合：
+
+| 运行 | 全量失败数（去重） | 说明 |
+|---|---|---|
+| 基线 `cfc4031de` | 125 | 既有失败（网络/provider/skill/Studio 等） |
+| M1（隔离修复前） | 124 | 其中 4 个 `test/server` HttpApi 用例为**本轮引入**（见下） |
+| M1（隔离修复后） | **117** | 与基线相比无本轮引入的失败 |
+
+**本轮引入又已修复的问题**：新增复现套件在同进程内污染环境变量。`repro-session` 在模块顶层改写 `PATH` 等变量并自带正确的 `afterAll` 恢复；追加的统一恢复块在它之后执行，把已恢复的环境再次覆盖为污染值，导致 `test/server/httpapi-session` 与 `httpapi-experimental` 的 4 个用例在全量运行中失败（单独运行通过）。移除重复恢复块后消失。
+
+**残留差异（2 个，均不在本轮改动面）**：`enabled_providers with empty array allows no providers`（provider/models.dev 相关）、`memory e2e: cross-session pipeline > 连续 reload 不累积 disposer`（memory 相关）。两者单跑通过，属既有不稳定用例，未处理。
+
+复现命令：
+
+```bash
+# 当前树
+cd packages/opencode && bunx --bun bun@1.3.13 test --timeout 30000
+# 基线树（需先链接 node_modules）
+git worktree add --detach .tmp/baseline-cfc4031 cfc4031de
+ln -sfn "$PWD/node_modules" .tmp/baseline-cfc4031/node_modules
+ln -sfn "$PWD/packages/opencode/node_modules" .tmp/baseline-cfc4031/packages/opencode/node_modules
+cd .tmp/baseline-cfc4031/packages/opencode && bunx --bun bun@1.3.13 test --timeout 30000
+```
