@@ -5,24 +5,43 @@
  */
 import { describe, expect, test } from "bun:test"
 import {
+  ASSISTANT_GREETING_TEXT,
   ASSISTANT_SEND_TEXT_MAX,
+  assistantGreet,
+  assistantSend,
+  assistantSubscribe,
+  assistantUnbind,
   assistantWsUrl,
+  buildCreateFrame,
+  buildCreateStatusFrame,
   buildInitFrame,
   buildPingFrame,
+  buildRegisterFrame,
   buildSendFrame,
+  buildUnbindFrame,
+  classifyCreateResult,
+  classifyCreateStatusResult,
   classifyInitResult,
   classifySendResult,
+  classifyUnbindResult,
   currentAccount,
+  extractInitPhase,
+  readAssistantPhase,
   splitSendText,
+  startAssistantService,
+  stopAssistantService,
+  type AssistantCtx,
+  type AssistantMessage,
+  type AssistantSendReceipt,
 } from "./personal-assistant"
 
 describe("assistantWsUrl（WS 地址：account 拼接 + 编码）", () => {
-  test("普通 account 原样拼接", () => {
-    expect(assistantWsUrl("user01")).toBe("ws://10.68.114.211:3211/ws?account=user01")
+  test("普通 account 原样拼接（§7 改版地址）", () => {
+    expect(assistantWsUrl("user01")).toBe("ws://7.192.169.46:3211/ws?account=user01")
   })
 
   test("特殊字符 encodeURIComponent", () => {
-    expect(assistantWsUrl("a b")).toBe("ws://10.68.114.211:3211/ws?account=a%20b")
+    expect(assistantWsUrl("a b")).toBe("ws://7.192.169.46:3211/ws?account=a%20b")
   })
 })
 
@@ -142,5 +161,261 @@ describe("currentAccount（localStorage.userInfo.account 读取）", () => {
     localStorage.setItem("userInfo", JSON.stringify({ account: "user01", userId: 1 }))
     expect(currentAccount()).toBe("user01")
     localStorage.removeItem("userInfo")
+  })
+})
+
+describe("§7 连接状态机协议（create / register / phase）", () => {
+  test("create / create_status / register 帧构造", () => {
+    expect(buildCreateFrame("user01", "01:23:45:67:89:ab")).toEqual({
+      action: "create",
+      account: "user01",
+      mac: "01:23:45:67:89:ab",
+    })
+    expect(buildCreateStatusFrame("user01")).toEqual({ action: "create_status", account: "user01" })
+    expect(buildRegisterFrame("user01")).toEqual({ action: "register", account: "user01" })
+  })
+
+  test("extractInitPhase：三态透出；缺失/非法 → undefined", () => {
+    expect(extractInitPhase({ type: "init_result", status: "pending", phase: "CREATE_PENDING" })).toBe("CREATE_PENDING")
+    expect(extractInitPhase({ type: "init_result", phase: "ACTIVATE_PENDING" })).toBe("ACTIVATE_PENDING")
+    expect(extractInitPhase({ type: "init_result", status: "ready", phase: "ACTIVE" })).toBe("ACTIVE")
+    expect(extractInitPhase({ type: "init_result", status: "ready" })).toBeUndefined()
+    expect(extractInitPhase({ type: "init_result", phase: "WHATEVER" })).toBeUndefined()
+    expect(extractInitPhase(null)).toBeUndefined()
+  })
+
+  test("classifyCreateResult：pcUrl/expireTime/qrcodeDataUrl 透出；字段缺失/非 create_result → undefined", () => {
+    expect(
+      classifyCreateResult({ type: "create_result", pcUrl: "https://x", expireTime: 173000000, qrcodeDataUrl: "data:image/png;base64,abc" }),
+    ).toEqual({ pcUrl: "https://x", expireTime: 173000000, qrcodeDataUrl: "data:image/png;base64,abc" })
+    // 字段类型容错：缺失数字/字符串按 0/"" 收
+    expect(classifyCreateResult({ type: "create_result", pcUrl: "https://x" })).toEqual({
+      pcUrl: "https://x",
+      expireTime: 0,
+      qrcodeDataUrl: "",
+    })
+    // pcUrl 与二维码全缺 → undefined（状态区保持旧数据）
+    expect(classifyCreateResult({ type: "create_result" })).toBeUndefined()
+    expect(classifyCreateResult({ type: "init_result", pcUrl: "https://x" })).toBeUndefined()
+    expect(classifyCreateResult(undefined)).toBeUndefined()
+  })
+
+  test("classifyCreateStatusResult：0/1 继续、2 成功、3 出错、expired/error 关开关、其余 unknown", () => {
+    expect(classifyCreateStatusResult({ type: "create_status_result", status: 0 })).toEqual({ kind: "processing" })
+    expect(classifyCreateStatusResult({ type: "create_status_result", status: 1 })).toEqual({ kind: "processing" })
+    expect(classifyCreateStatusResult({ type: "create_status_result", status: 2 })).toEqual({ kind: "success" })
+    expect(classifyCreateStatusResult({ type: "create_status_result", status: 3 })).toEqual({
+      kind: "error",
+      error: "CREATE_STATUS_3",
+    })
+    expect(classifyCreateStatusResult({ type: "create_status_result", status: 2, expired: true })).toEqual({ kind: "expired" })
+    expect(classifyCreateStatusResult({ type: "create_status_result", error: "NO_CREATE_SESSION" })).toEqual({
+      kind: "error",
+      error: "NO_CREATE_SESSION",
+    })
+    expect(classifyCreateStatusResult({ type: "create_status_result", status: 9 })).toEqual({ kind: "unknown" })
+    expect(classifyCreateStatusResult({ type: "message" })).toEqual({ kind: "unknown" })
+    expect(classifyCreateStatusResult(null)).toEqual({ kind: "unknown" })
+  })
+
+  test("欢迎语文本固定（「在WeLink中给我发送消息」按钮）", () => {
+    expect(ASSISTANT_GREETING_TEXT).toBe("您好！我是Octo Agent, 随时可以开始对话哦~")
+  })
+
+  test("unbind 帧构造（仅 action，不带 account——需求契约）", () => {
+    expect(buildUnbindFrame()).toEqual({ action: "unbind" })
+  })
+
+  test("classifyUnbindResult：当且仅当 ok===true 成功；非 unbind_result/畸形 → undefined", () => {
+    expect(classifyUnbindResult({ type: "unbind_result", ok: true, msg: "" })).toEqual({ ok: true, msg: "" })
+    expect(classifyUnbindResult({ type: "unbind_result", ok: false, msg: "服务繁忙" })).toEqual({ ok: false, msg: "服务繁忙" })
+    expect(classifyUnbindResult({ type: "unbind_result", ok: undefined, msg: "x" })).toEqual({ ok: false, msg: "x" })
+    expect(classifyUnbindResult({ type: "unbind_result" })).toEqual({ ok: false, msg: "" })
+    expect(classifyUnbindResult({ type: "init_result", ok: true })).toBeUndefined()
+    expect(classifyUnbindResult(null)).toBeUndefined()
+  })
+})
+
+describe("assistantSend §8 公共接口（ctx 必校验 + 拒绝原因返回值）", () => {
+  const validCtx = { sessionId: "s1", sessionTitle: "落地页", agent: "octo_make" }
+
+  test("sessionId / sessionTitle / agent 任一为空 → 拒绝,reason=invalid_ctx", () => {
+    expect(assistantSend({ ...validCtx, sessionId: "" }, "text")).toEqual({ accepted: false, reason: "invalid_ctx" })
+    expect(assistantSend({ ...validCtx, sessionTitle: "" }, "text")).toEqual({ accepted: false, reason: "invalid_ctx" })
+    expect(assistantSend({ ...validCtx, agent: "" }, "text")).toEqual({ accepted: false, reason: "invalid_ctx" })
+  })
+
+  test("ctx 合法但服务未运行 → 拒绝,reason=not_running（开关关/未登录/非桌面/启动窗口）", () => {
+    expect(assistantSend(validCtx, "text")).toEqual({ accepted: false, reason: "not_running" })
+  })
+
+  test("project/version/folder 可选（未选项目/版本时不触发 invalid_ctx 拦截）", () => {
+    // 服务未运行 → not_running；若可选字段缺失被误判为 ctx 无效会得到 invalid_ctx——
+    // 此用例保证可选字段缺失不改变拒绝原因
+    expect(assistantSend({ sessionId: "s1", sessionTitle: "t", agent: "octo_make" }, "text")).toEqual({
+      accepted: false,
+      reason: "not_running",
+    })
+  })
+
+  test("自定义字段开放（索引签名）：任意键值不触发 invalid_ctx（需求方契约「自定义上下文参数」）", () => {
+    expect(
+      assistantSend({ ...validCtx, myTag: "order-42", nested: { a: 1 } }, "text"),
+    ).toEqual({ accepted: false, reason: "not_running" })
+  })
+
+  test("ctx 序列化超 2000 字符 → 本地拒绝 invalid_ctx（服务端 INVALID_PARAMS 口径预校验）", () => {
+    expect(assistantSend({ ...validCtx, blob: "x".repeat(2000) }, "text")).toEqual({
+      accepted: false,
+      reason: "invalid_ctx",
+    })
+  })
+
+  test("ctx 不可序列化（循环引用）→ invalid_ctx", () => {
+    const bad: AssistantCtx = { ...validCtx }
+    bad.self = bad
+    expect(assistantSend(bad, "text")).toEqual({ accepted: false, reason: "invalid_ctx" })
+  })
+})
+
+// ── 集成用例：socketFactory 注入 FakeSocket（模块既有测试注入点，真实事件流非 mock） ──
+
+/** 最小 WS 假体：EventTarget 事件流 + 帧记录，readyState 对齐 WebSocket 常量 */
+class FakeSocket extends EventTarget {
+  readyState = 0
+  sentFrames: Record<string, unknown>[] = []
+  open() {
+    this.readyState = WebSocket.OPEN
+    this.dispatchEvent(new Event("open"))
+  }
+  receive(frame: Record<string, unknown>) {
+    this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(frame) }))
+  }
+  send(data: string) {
+    this.sentFrames.push(JSON.parse(data) as Record<string, unknown>)
+  }
+  close() {
+    this.readyState = 3
+    this.dispatchEvent(new Event("close"))
+  }
+}
+
+describe("assistantSubscribe / send 回执（集成用例）", () => {
+  const start = (socket: FakeSocket) =>
+    startAssistantService({
+      account: "user01",
+      mac: "01:23:45:67:89:ab",
+      openWebUrl: () => {},
+      onFatalError: () => {},
+      onMessage: () => {},
+      // 客户端只消费 addEventListener/send/close/readyState,FakeSocket 结构等价;
+      // 类型上收窄 cast 到 WebSocket 签名(仅测试注入点使用)
+      socketFactory: (() => socket) as unknown as (url: string) => WebSocket,
+    })
+  const activate = (socket: FakeSocket) => {
+    socket.open()
+    socket.receive({ type: "init_result", status: "ready" })
+  }
+
+  test("订阅收 message 帧（timestamp 透传）+ 同回调去重 + 解绑", () => {
+    const socket = new FakeSocket()
+    start(socket)
+    activate(socket)
+    const got: AssistantMessage[] = []
+    const onMessage = (m: AssistantMessage) => got.push(m)
+    const unbind = assistantSubscribe("s1", onMessage)
+    assistantSubscribe("s1", onMessage) // 同回调去重：仍只收一次
+    socket.receive({ type: "message", text: "你好", ctx: { sessionId: "s1" }, timestamp: "2026-12-15T10:00:00.000Z" })
+    expect(got).toEqual([{ text: "你好", ctx: { sessionId: "s1" }, timestamp: "2026-12-15T10:00:00.000Z" }])
+    unbind()
+    socket.receive({ type: "message", text: "再见", ctx: { sessionId: "s1" } })
+    expect(got.length).toBe(1)
+    stopAssistantService()
+  })
+
+  test("订阅注册表跨 stop → start 存活（第三方全局订阅自救约定）", () => {
+    const socket1 = new FakeSocket()
+    start(socket1)
+    const got: AssistantMessage[] = []
+    const unbind = assistantSubscribe("s1", (m) => got.push(m))
+    socket1.receive({ type: "message", text: "第一次", ctx: { sessionId: "s1" } })
+    expect(got.length).toBe(1)
+    stopAssistantService()
+    const socket2 = new FakeSocket()
+    start(socket2)
+    activate(socket2)
+    socket2.receive({ type: "message", text: "重启后", ctx: { sessionId: "s1" } })
+    expect(got.map((m) => m.text)).toEqual(["第一次", "重启后"])
+    unbind()
+    stopAssistantService()
+  })
+
+  test("缺 ctx 桶：sessionId \"\" 的订阅收到无 sessionId 消息（欢迎语回声）", () => {
+    const socket = new FakeSocket()
+    start(socket)
+    activate(socket)
+    const got: AssistantMessage[] = []
+    const unbind = assistantSubscribe("", (m) => got.push(m))
+    socket.receive({ type: "message", text: "欢迎语回声", ctx: {} })
+    expect(got.map((m) => m.text)).toEqual(["欢迎语回声"])
+    unbind()
+    stopAssistantService()
+  })
+
+  test("assistantSend 回执：send_result 200 → ok；错误码 → error/msg 透传", () => {
+    const socket = new FakeSocket()
+    start(socket)
+    activate(socket)
+    const receipts: AssistantSendReceipt[] = []
+    const ctx = { sessionId: "s1", sessionTitle: "落地页", agent: "octo_make" }
+    expect(assistantSend(ctx, "回复文本", (r) => receipts.push(r))).toEqual({ accepted: true })
+    expect(socket.sentFrames.at(-1)?.action).toBe("send")
+    socket.receive({ type: "send_result", code: "200" })
+    expect(receipts).toEqual([{ ok: true }])
+    assistantSend(ctx, "第二条", (r) => receipts.push(r))
+    socket.receive({ type: "send_result", error: "ASSISTANT_NOT_CONNECTED", msg: "助手不在线" })
+    expect(receipts).toEqual([{ ok: true }, { ok: false, error: "ASSISTANT_NOT_CONNECTED", msg: "助手不在线" }])
+    stopAssistantService()
+  })
+
+  test("assistantGreet：ACTIVE 后发送欢迎语（ctx sessionId 置空 → 回声走新建 session 分支）", () => {
+    const socket = new FakeSocket()
+    start(socket)
+    activate(socket)
+    expect(assistantGreet()).toBe(true)
+    const last = socket.sentFrames.at(-1)
+    expect(last?.action).toBe("send")
+    expect(last?.text).toBe(ASSISTANT_GREETING_TEXT)
+    expect((last?.ctx as Record<string, unknown> | undefined)?.sessionId).toBe("")
+    stopAssistantService()
+  })
+
+  test("assistantUnbind：发 unbind 帧；失败/成功回调；成功后服务端推 CREATE_PENDING → phase 回退 + ready 复位", () => {
+    const socket = new FakeSocket()
+    const results: Array<{ ok: boolean; msg: string }> = []
+    startAssistantService({
+      account: "user01",
+      mac: "01:23:45:67:89:ab",
+      openWebUrl: () => {},
+      onFatalError: () => {},
+      onMessage: () => {},
+      onUnbindResult: (ok, msg) => results.push({ ok, msg }),
+      socketFactory: (() => socket) as unknown as (url: string) => WebSocket,
+    })
+    activate(socket)
+    expect(readAssistantPhase()).toBe("ACTIVE")
+    expect(assistantUnbind()).toBe(true)
+    expect(socket.sentFrames.at(-1)).toEqual({ action: "unbind" })
+    socket.receive({ type: "unbind_result", ok: false, msg: "服务繁忙" })
+    expect(results).toEqual([{ ok: false, msg: "服务繁忙" }])
+    expect(readAssistantPhase()).toBe("ACTIVE")
+    socket.receive({ type: "unbind_result", ok: true })
+    expect(results).toEqual([{ ok: false, msg: "服务繁忙" }, { ok: true, msg: "" }])
+    expect(readAssistantPhase()).toBe("ACTIVE")
+    socket.receive({ type: "init_result", phase: "CREATE_PENDING" })
+    expect(readAssistantPhase()).toBe("CREATE_PENDING")
+    expect(assistantSend({ sessionId: "s1", sessionTitle: "t", agent: "octo_make" }, "queued text")).toEqual({ accepted: true })
+    expect(socket.sentFrames.filter((f) => f.action === "send").length).toBe(0)
+    stopAssistantService()
   })
 })

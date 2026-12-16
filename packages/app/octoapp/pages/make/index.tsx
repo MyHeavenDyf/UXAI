@@ -149,6 +149,7 @@ import { createReportedSet } from "./utils/track-dedup"
 import { uploadZipPackage, sendFastuiDeliveryNotification, codeArchiveDedupKey, pageArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
 import { assistantSend, isAssistantServiceRunning } from "@/utils/personal-assistant"
 import { extractReplyText, isTurnAborted } from "./utils/reply-text"
+import { formatQuestionRequest } from "./utils/question-bridge"
 import { isAssetLibraryLoggedIn } from "./utils/asset-upload"
 import { createIndexHtmlZip } from "./utils/html-assets-zip"
 import { getSubtypeConfig } from "./utils/subtype-config"
@@ -1258,6 +1259,9 @@ const sessionMessagesLoaded = createMemo(() => {
           set.add(toolPath)
           pendingCodeArtifactTabs.set(eventSessionID, set)
         }
+      } else if (e.type === "question.asked") {
+        const request = e.properties as QuestionRequest | undefined
+        if (request?.id && request.questions) handleQuestionAsked(request)
       } else if (e.type === "session.idle") {
         const paths = pendingCodeArtifactTabs.get(eventSessionID)
         pendingCodeArtifactTabs.delete(eventSessionID)
@@ -2825,9 +2829,9 @@ const sessionMessagesLoaded = createMemo(() => {
       folder: projectDir() ?? "",
     }
 
-    let sent = prose ? assistantSend(ctx, prose) : false
+    let sent = prose ? assistantSend(ctx, prose).accepted : false
     for (const path of archivePaths) {
-      sent = assistantSend(ctx, path) || sent
+      sent = assistantSend(ctx, path).accepted || sent
     }
     if (sent) {
       tracker.interaction({
@@ -6688,6 +6692,41 @@ const sessionMessagesLoaded = createMemo(() => {
     if (!params.id) return
     return sessionQuestionRequest(sync.data.session, sync.data.question, params.id)
   })
+
+  const questionPushReported = new Set<string>()
+
+  /** 问题请求 → 格式化文本经 assistantSend 推送;ctx 带 questionId 自定义字段,
+   *  WeLink 回复的 message 帧回声经 Runner 路由到 question.reply。 */
+  function handleQuestionAsked(request: QuestionRequest) {
+    if (!isAssistantServiceRunning()) return
+    if (questionPushReported.has(request.id)) return
+    questionPushReported.add(request.id)
+    const rootSid = archiveRootSid(request.sessionID)
+    const sent = assistantSend(
+      {
+        sessionId: rootSid,
+        sessionTitle: sessionDisplayTitle(rootSid),
+        agent: "octo_make",
+        questionId: request.id,
+      },
+      formatQuestionRequest(request),
+    )
+    if (sent.accepted) {
+      tracker.interaction({
+        module: "design",
+        name: "assistant-question-push",
+        extend: JSON.stringify({
+          questionId: request.id,
+          questionCount: request.questions.length,
+          sessionID: rootSid,
+        }),
+      })
+    }
+  }
+
+  createEffect(on(questionRequest, (request) => {
+    if (request) handleQuestionAsked(request)
+  }))
 
   const permissionRequest = createMemo<PermissionRequest | undefined>(() => {
     return sessionPermissionRequest(sync.data.session, sync.data.permission, params.id, (item) => {
