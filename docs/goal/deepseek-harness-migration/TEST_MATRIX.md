@@ -325,7 +325,13 @@ OCTO_DSH_BIN=<dsh>/lib/bin.js OCTO_NODE_BIN=<node 24> \
 | AT16 | 多目录、多会话、大日志冷/热首发 | **部分** | 恢复包线已测（§12）；多目录冷/热首发与首 token 已测（§11），但未做 dev 同机 A/B 的完整对照 |
 | AT17 | macOS / Windows 打包运行和退出 | **部分** | macOS arm64：打包、随包 DSH 冒烟、退出无残留已验证；DMG 未产出；Windows BLOCKED |
 | AT18 | 两 HTTP 后端与 in-tree 回退 | **达成** | Hono 与 Effect 双后端均有覆盖；in-tree 回退由 A/B 脚本实际运行 |
-| AT19 | API 限额、网络断开、恢复可用 | **部分** | 提交失败按 30s→10m 退避重试（dispatch）；额度/网络错误的专门分类未做 |
+| AT19 | API 限额、网络断开、恢复可用 | **达成（分类层）** | 瞬时失败（限流/配额/网络/超时/503）→ `markWaiting` 明确等待态，不失败步骤、不丢目标与 checkpoint；扫描在等待到期后继续（`at19-transient-wait.test.ts` 3 例）。真实 provider 下的端到端仍需凭据 |
 | AT20 | 主线兼容性及敏感日志检查 | **部分** | 集成树回归对比完成；日志脱敏未做专项检查 |
 
-**汇总**：达成 11 / 部分 8 / 未做 1（AT15）。BLOCKED 项集中在真实 provider、Windows、≥8h soak 与真实客户端。
+**汇总**：达成 12 / 部分 7 / 未做 1（AT15）。BLOCKED 项集中在真实 provider、Windows、≥8h soak 与真实客户端。
+
+### 过程记录：提交信息与代码不符（已纠正）
+
+第七轮提交「持久化 dispatch 记录与退避」的说明称「扫描重试到期 dispatch」，但当时代码并未
+在扫描里调用 `Dispatch.due()`。本轮核对时发现并补齐（连同 AT19 的等待计划继续）。
+后续提交前需以代码为准复核提交说明。
