@@ -242,27 +242,31 @@ cd .tmp/baseline-cfc4031/packages/opencode && bunx --bun bun@1.3.13 test --timeo
 
 ## 11. M6 性能 A/B（2026-12-17，macOS 26.5 arm64）
 
-脚本：`packages/opencode/script/benchmark-ab.ts`（集成树）。同一台机器、同一 stub provider、
-同一份工作区配置，每模式单独进程，15 次取 p50/p95。
+脚本：`packages/opencode/script/benchmark-ab.ts`（集成树）。**产品 HTTP 口径**：两侧都走
+`GET /session`、`POST /session`、`POST /session/:id/message`、`GET /session/:id/message`，
+同一台机器、同一 stub provider、同一份工作区配置，每模式单独进程，15 次取 p50/p95。
 
-| 原语 | in-tree | DSH |
+| 请求 | in-tree | DSH |
 |---|---|---|
-| 建会话 | 1 / 2 ms | 8 / 50 ms |
-| 读消息 | 1 / 1 ms | 2 / 3 ms |
-| 列会话 | 0 / 1 ms | 17 / 29 ms |
-| 一轮 prompt | 5287 / 5369 ms（**不可比**，见下） | 75 / 119 ms |
-| runtime 启动 | — | ~2.65 s |
-| 执行进程 RSS | — | DSH 子进程 ~460 MB，宿主 ~1.1 GB |
+| 建会话 | 1 / 2 ms | 2 / 15 ms |
+| 一轮 prompt | 2 / 2 ms | 76 / 107 ms |
+| 读消息 | 2 / 3 ms | 4 / 11 ms |
+| 列会话 | 1 / 2 ms | 21 / 26 ms |
+| 冷启动（含 runtime 启动） | 399 ms | 3625 ms |
+| 进程 RSS | 宿主 ~398 MB | DSH 子进程 ~457 MB + 宿主 ~1.2 GB |
 
-**结论与口径说明**
+**本轮修复的性能缺陷**：全局会话列表（不带 directory）会把「进程 cwd + 运行中的工作区」
+都当目标，对没有运行时的目录直接启动 DSH 进程——即使该目录没有会话。实测每次列表 ~2.2s。
+改为「该目录存在持久化会话映射才启动运行时」，并为列表加入 5s 投影新鲜度窗口：
+**DSH list p50 2166ms → 21ms**。
 
-- DSH 为本地微操作增加数十毫秒（独立进程 + 进程间通信）；相对 in-tree 的亚毫秒基线明显更高。
-  任务书「p95 本地请求开销不高于 dev 基线 20%」在**服务层口径**下不成立。
-- 服务层口径对 in-tree 偏乐观（in-tree 直接调服务、跳过 HTTP，DSH 则多一次 IPC）。公平的
-  比较应在**产品 HTTP 口径**下进行；该口径目前被下面的冷启动模型解析问题阻塞。
-- in-tree 的 prompt 5.3s 是测量伪影：本脚本的 stub 响应形态使 in-tree 路径重试（模型桥
-  `maxRetries: 0` 不重试）。在查清并消除该伪影前，不得据此宣称 DSH 更快。
+**口径与结论**
 
-**阻塞项**：通过产品 HTTP 路由在冷 runtime 上 prompt DSH 会话时，模型桥
-`/runtime/model/resolve` 报 `ProviderModelNotFoundError`（服务层 `promptRuntimeSession` 正常），
-疑似 `selectRuntimeModel` 在冷启动时的目录校验问题。待修。
+- 早前记录的「冷启动 HTTP prompt 报 ProviderModelNotFoundError」是**基准脚本缺陷**（会话被
+  映射到进程 cwd），已用 `script/repro-http-prompt.ts` 复现并确认；产品无此缺陷。
+- DSH 为本地请求增加数十毫秒（独立进程 + 进程间通信）；相对 in-tree 的亚毫秒基线，在
+  **相对值**上不满足任务书「p95 不高于 dev 基线 20%」，但在**绝对值**上每次请求 ≤110ms。
+- 进程内存：DSH 需要额外的 ~457MB 子进程；宿主也从 ~398MB 增至 ~1.2GB（随包 runtime 与
+  桥接）。这是发布时需要告知的包体与内存代价。
+- 未测：25k/50k 长历史恢复、首 token 延迟、真实 provider 下的端到端延迟（需凭据）。
+
