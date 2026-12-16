@@ -961,7 +961,7 @@ test.each(["image", "video"] as const)("%s history results keep card dimensions 
       : { videoWidth: { value: 400 }, videoHeight: { value: 800 } })
     media.dispatchEvent(new Event(kind === "image" ? "load" : "loadedmetadata"))
     expect(sizes()[2]).toEqual(["300px", "600px"])
-    button(container, "返回画布").click()
+    container.querySelector(".studio-board-results")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
     expect(sizes()).toEqual([["450px", "300px"], ["300px", "450px"], ["300px", "600px"]])
   } finally {
     dispose()
@@ -1091,6 +1091,7 @@ test.each(["image", "video"] as const)(
       button(value.container, "查看生成输入").click()
       expect(value.container.querySelector(".studio-board-results details")?.textContent).toContain("这次生成的输入")
       button(value.container, "全屏查看").click()
+      await Bun.sleep(0)
       const previewButton = figures[1].querySelector<HTMLButtonElement>(".studio-board-history-image")
       if (previewButton) previewButton.click()
       if (!previewButton) {
@@ -1118,6 +1119,7 @@ test.each(["image", "video"] as const)(
           ? value.container.querySelector(".studio-fullscreen-image")!
           : value.container.querySelector(".studio-video-player.fullscreen video")!
       expect(preview.getAttribute("src")).toContain("/original-second.")
+      await Bun.sleep(0)
       expect(cardMedia().getAttribute("src")).toBe(initial)
       preview.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, shiftKey: true, clientX: 30, clientY: 30 }))
       document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 200, clientY: 200 }))
@@ -1138,7 +1140,7 @@ test.each(["image", "video"] as const)(
         draft: card.draft,
       })
 
-      button(value.container, "返回画布").click()
+      value.container.querySelector(".studio-board-results")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
       if (kind === "video") {
         figures[1].querySelector(".studio-video-player")!.dispatchEvent(new MouseEvent("mouseleave"))
       }
@@ -1953,7 +1955,7 @@ test("full-screen preview preserves failure until choosing a historical cover re
     expect(value.container.querySelector(".studio-fullscreen-image")).not.toBeNull()
     expect(value.container.textContent).toContain("原任务失败原因")
     button(value.container, "关闭全屏").click()
-    button(value.container, "返回画布").click()
+    value.container.querySelector(".studio-board-results")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
     button(value.container, "选择当前图片").click()
     expect(value.container.querySelector(".studio-board-results")).toBeNull()
     expect(value.container.querySelector(".studio-board-card-media img")).not.toBeNull()
@@ -3912,7 +3914,7 @@ test.each([
       expect(connected.container.classList.contains("studio-board-edge-hover")).toBe(false)
       expect(temporary.attr("line/stroke")).toBe("#2f6bff")
       Reflect.apply(graph.trigger, graph, ["blank:click", {}])
-      expect(temporary.attr("line/stroke")).toBe("#7b8190")
+      expect(temporary.attr("line/stroke")).toBe("#C2C2C2")
       Reflect.apply(graph.trigger, graph, ["edge:mouseenter", { edge: temporary }])
       click()
       expect(graph.getCellById(temporary.id)).toBeNull()
@@ -4978,10 +4980,16 @@ test("history fullscreen traps focus and returns through image preview; adding a
   }})
   try {
     button(value.container,"查看结果 2").click()
+    button(value.container,"历史记录更多操作").click()
     button(value.container,"全屏查看").click()
     await Bun.sleep(0)
     const panel = value.container.querySelector<HTMLElement>(".studio-board-results")!
     expect(panel.getAttribute("aria-modal")).toBe("true")
+    expect(panel.querySelectorAll("header button")).toHaveLength(1)
+    expect(panel.querySelector('button[aria-label="关闭历史记录"]')).not.toBeNull()
+    expect(panel.querySelector('button[aria-label="历史记录更多操作"]')).toBeNull()
+    expect(panel.querySelector(".studio-board-history-actions")).toBeNull()
+    expect(panel.textContent).not.toContain("返回画布")
     const controls = Array.from(panel.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"))
     controls.at(-1)!.focus()
     controls.at(-1)!.dispatchEvent(new KeyboardEvent("keydown",{key:"Tab",bubbles:true,cancelable:true}))
@@ -5163,21 +5171,21 @@ test.each(["review-a", "review-b"])("connected card %s updates edge highlighting
   } })
   const edge = value.graph!.getCellById("selection-edge")!
   if (!edge.isEdge()) throw new Error("Expected a connected edge")
-  expect(edge.attr<string>("line/stroke")).toBe("#7b8190")
+  expect(edge.attr<string>("line/stroke")).toBe("#C2C2C2")
   expect(edge.attr<number>("line/strokeWidth")).toBe(1.5)
   value.node(id).dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 100, clientY: 100 }))
   expect(value.container.querySelectorAll(".studio-board-card.selected")).toHaveLength(1)
   expect(edge.attr<string>("line/stroke")).toBe("#2f6bff")
-  expect(edge.attr<number>("line/strokeWidth")).toBe(2.5)
+  expect(edge.attr<number>("line/strokeWidth")).toBe(1.5)
   document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 123, clientY: 117 }))
-  expect(edge.attr<number>("line/strokeWidth")).toBe(2.5)
+  expect(edge.attr<number>("line/strokeWidth")).toBe(1.5)
   document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
   await Bun.sleep(10)
   expect(edge.attr<string>("line/stroke")).toBe("#2f6bff")
-  expect(edge.attr<number>("line/strokeWidth")).toBe(2.5)
+  expect(edge.attr<number>("line/strokeWidth")).toBe(1.5)
   Reflect.apply(value.graph!.trigger, value.graph, ["blank:click", { e: new MouseEvent("click", { button: 0 }) }])
   expect(value.container.querySelectorAll(".studio-board-card.selected")).toHaveLength(0)
-  expect(edge.attr<string>("line/stroke")).toBe("#7b8190")
+  expect(edge.attr<string>("line/stroke")).toBe("#C2C2C2")
   expect(edge.attr<number>("line/strokeWidth")).toBe(1.5)
 })
 

@@ -179,11 +179,14 @@ export function StudioBoardCardView(props: {
       </header>
       <div class="studio-board-card-controls">
         <Show when={props.locked || (showFailure() && (!!props.submissionError || boardRebootable(current())))}>
-          <div class="studio-board-card-task-actions">
+          <div class="studio-board-card-task-actions" classList={{ generating: props.locked && !needsRefresh() }}>
             <Show when={statusLabel()}>
               <span class="studio-board-card-status" role="status">
                 {statusLabel()}
               </span>
+            </Show>
+            <Show when={statusLabel() && cancellable()}>
+              <span class="studio-board-card-task-separator" aria-hidden="true">{" | "}</span>
             </Show>
             <Show when={cancellable() || props.operation === "cancelling"}>
               <button

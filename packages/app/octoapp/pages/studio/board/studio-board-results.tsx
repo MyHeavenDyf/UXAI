@@ -91,19 +91,21 @@ export function StudioBoardResults(props: {
       <header>
         <strong>历史记录</strong>
         <em>{boardMedia(props.card, props.results).length}</em>
-        <button type="button" onClick={() => setState("fullscreen", (value) => !value)}>
-          <img src="/studio/board-history-fullscreen.svg" width={14} height={14} alt="" />
-          {state.fullscreen ? "返回画布" : "全屏查看"}
-        </button>
-        <button
-          ref={more!}
-          type="button"
-          aria-label="历史记录更多操作"
-          aria-expanded={state.more}
-          onClick={() => setState("more", (value) => !value)}
-        >
-          <img src="/studio/board-history-more.svg" width={24} height={24} alt="" />
-        </button>
+        <Show when={!state.fullscreen}>
+          <button type="button" onClick={() => setState({ fullscreen: true, more: false })}>
+            <img src="/studio/board-history-fullscreen.svg" width={14} height={14} alt="" />
+            全屏查看
+          </button>
+          <button
+            ref={more!}
+            type="button"
+            aria-label="历史记录更多操作"
+            aria-expanded={state.more}
+            onClick={() => setState("more", (value) => !value)}
+          >
+            <img src="/studio/board-history-more.svg" width={24} height={24} alt="" />
+          </button>
+        </Show>
         <button
           type="button"
           aria-label="关闭历史记录"

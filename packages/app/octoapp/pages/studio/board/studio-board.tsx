@@ -132,7 +132,7 @@ const edgeStyle = {
   router: { name: "normal" },
   connector: { name: "studio-board-bezier" },
   attrs: {
-    line: { stroke: "#7b8190", strokeWidth: 1.5, sourceMarker: null, targetMarker: null },
+    line: { stroke: "#C2C2C2", strokeWidth: 1.5, sourceMarker: null, targetMarker: null },
     wrap: { strokeWidth: 18 },
   },
 }
@@ -2164,10 +2164,9 @@ export default function StudioBoard(props: {
       const active = boardReferenceActive(card.kind, card.draft.settings, role)
       if (cell.isVisible() !== active) cell.setVisible(active)
       const highlighted = selection.has(edge.sourceID) || selection.has(edge.targetID)
-      if (cell.attr("line/stroke") !== (highlighted ? "#2f6bff" : "#7b8190"))
-        cell.attr("line/stroke", highlighted ? "#2f6bff" : "#7b8190")
-      if (cell.attr("line/strokeWidth") !== (highlighted ? 2.5 : 1.5))
-        cell.attr("line/strokeWidth", highlighted ? 2.5 : 1.5)
+      if (cell.attr("line/stroke") !== (highlighted ? "#2f6bff" : "#C2C2C2"))
+        cell.attr("line/stroke", highlighted ? "#2f6bff" : "#C2C2C2")
+      if (cell.attr("line/strokeWidth") !== 1.5) cell.attr("line/strokeWidth", 1.5)
     })
   }
   function mountCard(card: BoardCard) {
@@ -3179,7 +3178,7 @@ export default function StudioBoard(props: {
       view.container.classList.remove("studio-board-edge-hover")
       const highlighted =
         state.selectedIDs.includes(edge.getSourceCellId()) || state.selectedIDs.includes(edge.getTargetCellId())
-      edge.attr("line/stroke", highlighted ? "#2f6bff" : "#7b8190")
+      edge.attr("line/stroke", highlighted ? "#2f6bff" : "#C2C2C2")
     }
     stopFlow = reset
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return
@@ -3612,7 +3611,7 @@ export default function StudioBoard(props: {
             attrs: {
               line: {
                 stroke: "#2f6bff",
-                strokeWidth: 2,
+                strokeWidth: 1.5,
                 strokeDasharray: "6 4",
                 sourceMarker: null,
                 targetMarker: { name: "circle", r: 5, fill: "white" },
@@ -3703,7 +3702,7 @@ export default function StudioBoard(props: {
             attrs: {
               line: {
                 stroke: "#2f6bff",
-                strokeWidth: 2,
+                strokeWidth: 1.5,
                 strokeDasharray: "6 4",
                 sourceMarker: null,
                 targetMarker: { name: "circle", r: 5, fill: "white" },

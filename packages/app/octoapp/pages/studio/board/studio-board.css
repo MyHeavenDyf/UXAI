@@ -548,6 +548,17 @@
 .studio-board-card-task-actions button:only-child {
   color: #191919;
 }
+.studio-board-card-task-actions.generating {
+  align-items: baseline;
+  gap: 0;
+  background: rgb(255 255 255 / 80%);
+  font-family: "HarmonyOS Sans SC", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+}
+.studio-board-card-task-separator {
+  color: #777;
+  white-space: pre;
+  transform: translateY(-1px);
+}
 .studio-board-card-media > img,
 .studio-board-card-media > video {
   display: block;
