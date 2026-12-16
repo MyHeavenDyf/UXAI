@@ -28,6 +28,7 @@ import { isApiPath, mockEnabled, handleMockApi } from "./mock"
 import { CHANNEL } from "./constants"
 import { dockIcons } from "./dock-icons"
 import { insightDebugLog } from "./logging"
+import { rendererMediaResponse } from "./renderer-media"
 
 const root = dirname(fileURLToPath(import.meta.url))
 const rendererRoot = join(root, "../renderer")
@@ -56,6 +57,7 @@ protocol.registerSchemesAsPrivileged([
       secure: true,
       standard: true,
       supportFetchAPI: true,
+      stream: true,
     },
   },
   {
@@ -315,7 +317,7 @@ export function createLoadingWindow() {
 export function registerRendererProtocol() {
   if (protocol.isProtocolHandled(rendererProtocol)) return
 
-  protocol.handle(rendererProtocol, (request) => {
+  protocol.handle(rendererProtocol, async (request) => {
     const url = new URL(request.url)
     if (url.host !== rendererHost) {
       return new Response("Not found", { status: 404 })
@@ -340,7 +342,8 @@ export function registerRendererProtocol() {
       return new Response("Not found", { status: 404 })
     }
 
-    return net.fetch(pathToFileURL(file).toString())
+    // 静态媒体显式处理 Range，避免转为 file:// 时丢失播放器的分段请求。
+    return (await rendererMediaResponse(request, file)) ?? net.fetch(pathToFileURL(file).toString())
   })
 }
 

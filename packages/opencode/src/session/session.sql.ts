@@ -53,6 +53,10 @@ export const SessionTable = sqliteTable(
     index("session_project_idx").on(table.project_id),
     index("session_workspace_idx").on(table.workspace_id),
     index("session_parent_idx").on(table.parent_id),
+    // 非 git 目录共享 project_id=global，会话列表按 (project_id, directory) 过滤并按
+    // time_updated 排序。只有 project_id 单列索引时，查询会扫到所有目录的会话，
+    // 成本随管理过的目录/会话总数线性增长。复合索引把成本收敛到当前目录。
+    index("session_project_directory_updated_idx").on(table.project_id, table.directory, table.time_updated),
   ],
 )
 

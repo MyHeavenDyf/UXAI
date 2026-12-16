@@ -3,6 +3,7 @@ import { EffectBridge } from "@/effect/bridge"
 import * as Log from "@opencode-ai/core/util/log"
 import { BusEvent } from "./bus-event"
 import { GlobalBus } from "./global"
+import * as EventReplay from "@/server/event-replay"
 import { InstanceState } from "@/effect/instance-state"
 import { makeRuntime } from "@/effect/run-service"
 import { Identifier } from "@/id/id"
@@ -95,7 +96,8 @@ export const layer = Layer.effect(
       return Effect.gen(function* () {
         const s = yield* InstanceState.get(state)
         const payload: Payload = { id: options?.id ?? createID(), type: def.type, properties }
-        log.info("publishing", { type: def.type })
+        // 每条 bus 事件一条 INFO 会放大写盘与序列化开销(本次日志 21 条 + SSE 放大),降级为 DEBUG。
+        log.debug("publishing", { type: def.type })
 
         const ps = s.typed.get(def.type)
         if (ps) yield* PubSub.publish(ps, payload)
@@ -104,6 +106,11 @@ export const layer = Layer.effect(
         const dir = yield* InstanceState.directory
         const context = yield* InstanceState.context
         const workspace = yield* InstanceState.workspaceID
+
+        // Instance 事件按 directory 单独记录回放缓冲：Instance SSE 流即使没有订阅者，
+        // 事件也要进缓冲，否则重连后 has()/since() 不成立。GlobalBus.emit 只覆盖
+        // global scope，这里补 instance scope。
+        EventReplay.record(`instance:${dir}`, JSON.stringify(payload))
 
         GlobalBus.emit("event", {
           directory: dir,
@@ -118,7 +125,7 @@ export const layer = Layer.effect(
       def: D,
     ): Effect.Effect<Stream.Stream<Payload<D>>, never, Scope.Scope> =>
       Effect.gen(function* () {
-        log.info("subscribing", { type: def.type })
+        log.debug("subscribing", { type: def.type })
         const s = yield* InstanceState.get(state)
         const ps = yield* getOrCreate(s, def)
         const subscription = yield* PubSub.subscribe(ps)

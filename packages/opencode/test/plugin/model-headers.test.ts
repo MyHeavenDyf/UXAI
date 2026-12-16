@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test"
-import { configureModelsApiHeaders, ModelHeadersPlugin, modelRequestBody, parseModelsApi } from "@/plugin/model-headers"
+import {
+  configureModelsApi,
+  configureModelsApiHeaders,
+  ModelHeadersPlugin,
+  modelRequestBody,
+  modelsApiCatalog,
+  parseModelsApi,
+  redactModelsApiUrl,
+} from "@/plugin/model-headers"
 import { Schema } from "effect"
 import { ModelsDev } from "@/provider/models"
 
@@ -83,6 +91,131 @@ describe("model request body", () => {
 
   test("defaults missing model network type to false", () => {
     expect(modelRequestBody({ model: "mimo-v2.5" })).toMatchObject({ isExternal: false })
+  })
+})
+
+async function withModelsApi(
+  handler: (request: Request) => Response | Promise<Response>,
+  run: (url: string) => Promise<void>,
+) {
+  const server = Bun.serve({ port: 0, fetch: handler })
+  try {
+    await run(`http://127.0.0.1:${server.port}/models`)
+  } finally {
+    server.stop(true)
+  }
+}
+
+describe("redactModelsApiUrl", () => {
+  test("hides credentials, query and fragment", () => {
+    const redacted = redactModelsApiUrl("https://user:secret@example.com/api/models?token=abc#frag")
+    expect(redacted).not.toContain("secret")
+    expect(redacted).not.toContain("user")
+    expect(redacted).not.toContain("token=abc")
+    expect(redacted).not.toContain("#frag")
+    expect(redacted).toContain("example.com")
+  })
+
+  test("handles invalid URLs without throwing", () => {
+    expect(redactModelsApiUrl("not a url")).toBe("<invalid-url>")
+  })
+})
+
+describe("remote models catalog", () => {
+  test("caches a successful catalog within the TTL", async () => {
+    let calls = 0
+    await withModelsApi(
+      () => {
+        calls++
+        return Response.json({ content: { remote: { id: "remote", name: "Remote", models: {} } } })
+      },
+      async (url) => {
+        configureModelsApi({ source: "http", url, token: crypto.randomUUID() })
+        const first = await modelsApiCatalog()
+        const second = await modelsApiCatalog()
+        expect(first).toEqual(second)
+        expect(Object.keys(first ?? {})).toContain("remote")
+        expect(calls).toBe(1)
+      },
+    )
+  })
+
+  test("degrades to undefined when the remote catalog fails", async () => {
+    await withModelsApi(
+      () => new Response("unavailable", { status: 503 }),
+      async (url) => {
+        configureModelsApi({ source: "http", url, token: crypto.randomUUID() })
+        expect(await modelsApiCatalog()).toBeUndefined()
+      },
+    )
+  })
+
+  test("a config switch prevents the old response from overwriting the new catalog", async () => {
+    const slow = Bun.serve({
+      port: 0,
+      fetch: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 120))
+        return Response.json({ content: { old: { id: "old", name: "Old", models: {} } } })
+      },
+    })
+    const fast = Bun.serve({
+      port: 0,
+      fetch: () => Response.json({ content: { fresh: { id: "fresh", name: "Fresh", models: {} } } }),
+    })
+    try {
+      configureModelsApi({ source: "http", url: slow.url.toString(), token: `slow-${crypto.randomUUID()}` })
+      const stale = modelsApiCatalog()
+      configureModelsApi({ source: "http", url: fast.url.toString(), token: `fast-${crypto.randomUUID()}` })
+      const fresh = await modelsApiCatalog()
+      expect(Object.keys(fresh ?? {})).toContain("fresh")
+      expect(await stale).toBeUndefined()
+      const cached = await modelsApiCatalog()
+      expect(cached).toEqual(fresh)
+      expect(Object.keys(cached ?? {})).toContain("fresh")
+    } finally {
+      configureModelsApi({ source: "local" })
+      slow.stop(true)
+      fast.stop(true)
+    }
+  })
+
+  test("does not refetch within the failure backoff window", async () => {
+    let calls = 0
+    await withModelsApi(
+      () => {
+        calls++
+        return new Response("unavailable", { status: 503 })
+      },
+      async (url) => {
+        configureModelsApi({ source: "http", url, token: crypto.randomUUID() })
+        expect(await modelsApiCatalog()).toBeUndefined()
+        expect(await modelsApiCatalog()).toBeUndefined()
+        expect(calls).toBe(1)
+      },
+    )
+  })
+
+  test("aborts a slow remote catalog request after the timeout", async () => {
+    await withModelsApi(
+      async () => {
+        await new Promise((resolve) => setTimeout(resolve, 1_000))
+        return Response.json({ content: {} })
+      },
+      async (url) => {
+        const previous = process.env.OPENCODE_MODELS_API_TIMEOUT_MS
+        process.env.OPENCODE_MODELS_API_TIMEOUT_MS = "50"
+        try {
+          configureModelsApi({ source: "http", url, token: crypto.randomUUID() })
+          const startedAt = Date.now()
+          const result = await modelsApiCatalog()
+          expect(result).toBeUndefined()
+          expect(Date.now() - startedAt).toBeLessThan(900)
+        } finally {
+          if (previous === undefined) delete process.env.OPENCODE_MODELS_API_TIMEOUT_MS
+          else process.env.OPENCODE_MODELS_API_TIMEOUT_MS = previous
+        }
+      },
+    )
   })
 })
 

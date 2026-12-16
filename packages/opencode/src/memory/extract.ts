@@ -172,10 +172,13 @@ export function parseActions(text: string | null | undefined): ParseResult {
       skipped++
       continue
     }
+    // title(记忆名称)可选:仅在为不超过 100 字的非空文本时采纳,非法值不影响操作本身
+    const title = typeof data.title === "string" ? data.title.trim() : ""
+    const extra = title && title.length <= 100 ? { title } : {}
     results.push(
       personal
-        ? { action: action as "create" | "update", type, topic, content, summary, scope: "personal", sourceMessageIds }
-        : { action: action as "create" | "update", type, topic, content, summary },
+        ? { action: action as "create" | "update", type, topic, content, summary, ...extra, scope: "personal", sourceMessageIds }
+        : { action: action as "create" | "update", type, topic, content, summary, ...extra },
     )
   }
   // 超出单批上限的操作按丢弃计数,不静默截断
@@ -216,6 +219,8 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
    *  config 变更经 update()→invalidate(),此刻的读取一定是最新值——
    *  关闭 LLM 在途期间发生时,提交/锁内守卫立即生效(P1-2) */
   refreshGuards?: () => Promise<void>
+  /** 来源会话(worker 传入):记忆记录其 id 与标题快照,供界面展示与跳转 */
+  sourceSession?: { id: string; title: string }
 }) {
   // 读取会话消息(从循环外,不影响主流程)
   const messages = yield* input.sessions.messages({ sessionID: input.sessionID as never })
@@ -516,6 +521,16 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   // 版本取本批次源消息的最大时间,而非提取时刻:并发的旧对话批次即使后落盘,
   // 版本也天然低于新对话写入的记忆,不会把它们覆盖回去
   const version = batch.messages.reduce((max, m) => Math.max(max, m.info.time.created), 0)
+  // 来源会话由程序按提取所在会话填充(模型不感知):新建的记忆据此记录来源,
+  // 更新时沿用原条目的来源,原条目没有来源时才补充
+  const sourceSession = input.sourceSession
+  const actions = sourceSession
+    ? parsed.actions.map((action) =>
+        action.action === "create" || action.action === "update"
+          ? { ...action, sessionId: sourceSession.id, sessionTitle: sourceSession.title }
+          : action,
+      )
+    : parsed.actions
   // 提交守卫(同步):env 硬关/实例销毁 即时拦截(锁前快速路径)
   if (input.commitGuard && !input.commitGuard()) {
     yield* report("commit-guard-rejected", "kept(功能已关闭,批次不落盘)", {
@@ -527,8 +542,8 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   // 按作用域分组:缺省 scope → 项目组;scope=personal → 个人组。
   // 模型只负责"打标"(scope 字段),执行权在程序——个人组只可能写入
   // personal/ 目录(路径由程序拼),模型输出里没有任何路径。
-  let personalActions = parsed.actions.filter((a) => a.scope === "personal")
-  const projectActions = parsed.actions.filter((a) => a.scope !== "personal")
+  let personalActions = actions.filter((a) => a.scope === "personal")
+  const projectActions = actions.filter((a) => a.scope !== "personal")
   // 个人组静默丢弃(主动丢弃:非错误,计入 skipped,游标照常推进;诊断不含记忆正文):
   // - personal 开关关闭(项目记忆不受影响)
   // - 水位状态非 valid(missing/invalid,fail-closed:不得降级为放行)
@@ -632,8 +647,13 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
     } as ExtractResult
   }
   // 全部操作被守卫拒绝:批次未生效,游标保留(同批消息保留重试机会;
-  // 守卫拒绝可重试——例如墓碑 TTL 过期后同一操作将放行)
-  if (applied === 0 && projectActions.length + personalActions.length > 0) {
+  // 守卫拒绝可重试——例如墓碑 TTL 过期后同一操作将放行)。
+  // 用户保护的拒绝除外:保护不会自行解除,保留游标只会在每次 idle 重复调用模型
+  if (
+    applied === 0 &&
+    projectActions.length + personalActions.length > 0 &&
+    rejections.some((r) => r.reason !== "user-locked")
+  ) {
     yield* report("all-rejected", "kept(游标未推进,等待重试)", {
       response: text,
       actions: parsed.actions.length,

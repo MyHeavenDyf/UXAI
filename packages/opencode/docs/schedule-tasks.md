@@ -148,6 +148,25 @@ curl -X PATCH http://localhost:4096/schedule/sch_da5f23f58ffe3kOx4NyyjHrlm/name 
 
 - 成功 `200` → `{"ok": true}`;名称两端空白会被裁剪,裁剪后为空 → `400`
 
+### 编辑 `PATCH /schedule/:id`
+
+部分更新:**缺省字段保留原值**,计划字段与存量 spec 合并(只改时间不必重发 days/expr);`model`/`agent` 传 `null` 表示清除覆盖、缺省保留。改动计划时按合并后的 spec 重算 `next_run_at`(任务状态不动——启停仍走 status 端点);`schedule_kind` 变化会按新 kind 重置过期窗口。发出 `schedule.updated` 事件,客户端实时刷新。
+
+```bash
+# 只改时间:每周一三五 → 10:30
+curl -X PATCH http://localhost:4096/schedule/sch_da5f23f58ffe3kOx4NyyjHrlm \
+  -H 'x-opencode-directory: /Users/myheaven/Documents/test' \
+  -H 'content-type: application/json' \
+  -d '{"time": "10:30"}'
+
+# 换频率 + 清除模型覆盖
+curl -X PATCH http://localhost:4096/schedule/sch_da5f23f58ffe3kOx4NyyjHrlm ... \
+  -d '{"schedule_kind": "daily", "time": "08:00", "model": null}'
+```
+
+- 成功 `200` 返回更新后的完整任务对象;未知 id → `404`;计划校验失败(缺必填字段、`once` 的 `run_at` 已过期等)→ `400`
+- 纯改名/prompt 编辑不做计划校验——已执行过的 `once` 任务(存量 `run_at` 在过去)也能只改文案;要重新调度须给出新的 `run_at`
+
 ### 执行历史 `GET /schedule/history`
 
 ```bash
@@ -158,16 +177,17 @@ curl http://localhost:4096/schedule/history \
 响应(按开始时间倒序,最多 200 条):
 
 ```json
-[ { "id": "sru_...", "name": "每周构建检查", "status": "success", "started_at": 1765292400000, "session_id": "ses_...", "agent": "octo_insight" } ]
+[ { "id": "sru_...", "task_id": "sch_...", "name": "每周构建检查", "status": "success", "started_at": 1765292400000, "session_id": "ses_...", "agent": "octo_insight" } ]
 ```
 
 - `session_id` 指向该次执行创建的会话(可跳转查看);执行会话被删除后为 `null`,记录本身保留作审计
+- `task_id` 为所属任务 id:执行会话 → 任务的映射(会话头部的定时任务入口、侧栏分类都靠它)
 - `agent` 为任务的 agent,决定执行会话在哪个 surface;前端据此路由跳转(`octo_make` → `/make`,其余 → `/insight`)
 
 ## JS SDK
 
 SDK 已重新生成(`@opencode-ai/sdk/v2/client`),方法挂在 `client.schedule` 下:
-`create` / `list` / `remove` / `setEnabled` / `runNow` / `rename` / `history`。
+`create` / `list` / `update` / `remove` / `setEnabled` / `runNow` / `rename` / `history`。
 
 ```ts
 import { createOpencodeClient } from "@opencode-ai/sdk/v2/client"
@@ -197,7 +217,10 @@ await client.schedule.runNow({ id: "sch_da5f23f58ffe3kOx4NyyjHrlm" })
 // 重命名
 await client.schedule.rename({ id: "sch_da5f23f58ffe3kOx4NyyjHrlm", name: "每周构建检查 v2" })
 
-// 执行历史(含 session_id 与任务 agent,可跳转到对应 surface 的执行会话)
+// 部分更新(缺省字段保留原值;model/agent 传 null 清除覆盖)
+await client.schedule.update({ id: "sch_da5f23f58ffe3kOx4NyyjHrlm", scheduleUpdatePayload: { time: "10:30" } })
+
+// 执行历史(含 task_id/session_id 与任务 agent,可跳转到对应 surface 的执行会话)
 const runs = await client.schedule.history()
 
 // 删除
@@ -387,7 +410,7 @@ export function SchedulePanel() {
 
 | 事件 | 类型 | payload |
 |---|---|---|
-| `schedule.created` / `schedule.deleted` | SyncEvent(落库可回放) | `{taskID, info: ScheduleTask}` |
+| `schedule.created` / `schedule.updated` / `schedule.deleted` | SyncEvent(落库可回放) | `{taskID, info: ScheduleTask}` |
 | `schedule.paused` | SyncEvent | `{taskID, reason: "expired" \| "completed"}` |
 | `schedule.run.started` | BusEvent | `{taskID, runID}` |
 | `schedule.run.finished` | BusEvent | `{taskID, runID, status: "success" \| "error" \| "skipped", error?}` |
@@ -399,6 +422,7 @@ export function SchedulePanel() {
 - **漏跑**:错过的触发只补跑最近一次(catch-up-once),不逐个补
 - **过期**:按 kind 自动过期(daily 90 天 / weekly 182 天 / monthly 365 天 / interval 30 天 / cron 90 天);`once` 跑完即转 `paused`
 - **超时**:单次执行默认 15 分钟,超时记 error
+- **附件**:前端把附件序列化成 `@"绝对路径"` 行拼在 prompt 末尾(创建弹窗维护);执行时 `resolvePromptParts(template, { agent })` 把它们变换成与普通会话相同的 parts 结构——正文剥离附件行、非图片附件聚合为 `[附件]` synthetic 清单、txt/md 与图片按 agent(Insight 内联 / Design 仅清单)保留 FilePart(实现见 `src/session/prompt.ts` 与 `@opencode-ai/core/util/file-attachments`),执行会话里的气泡/文件卡片/缩略图与手动发送一致
 - **可靠性**:claim 用 IMMEDIATE 事务原子抢占,多进程共享同一数据库也不会双发;执行会话与 run 记录在任务删除后保留
 - **安全**:对话创建的任务冻结创建会话的权限快照,运行会话 deny `schedule` / `question` / `plan` 权限(headless 无交互、防止任务自我增殖)
 

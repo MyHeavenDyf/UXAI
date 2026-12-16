@@ -103,7 +103,7 @@ const cors = (corsOptions?: CorsOptions) =>
     HttpMiddleware.cors({
       allowedOrigins: (origin) => isAllowedCorsOrigin(origin, corsOptions),
       allowedMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
-      allowedHeaders: ["Content-Type", "Authorization", "x-opencode-directory", "Accept", "Origin"],
+      allowedHeaders: ["Content-Type", "Authorization", "x-opencode-directory", "x-octo-trace-id", "Accept", "Origin"],
       exposedHeaders: ["Content-Length", "X-Request-Id"],
       credentials: true,
       maxAge: 86_400,

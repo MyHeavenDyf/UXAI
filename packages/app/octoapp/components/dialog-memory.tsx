@@ -1,0 +1,1186 @@
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount, type Component, type JSX } from "solid-js"
+import { createStore } from "solid-js/store"
+import { useNavigate } from "@solidjs/router"
+import type { Session } from "@opencode-ai/sdk/v2/client"
+import { Button } from "@opencode-ai/ui/button"
+import { Dialog } from "@opencode-ai/ui/dialog"
+import { useDialog } from "@opencode-ai/ui/context/dialog"
+import { Icon } from "@opencode-ai/ui/icon"
+import { IconButton } from "@opencode-ai/ui/icon-button"
+import { Select } from "@opencode-ai/ui/select"
+import { Spinner } from "@opencode-ai/ui/spinner"
+import { Switch } from "@opencode-ai/ui/switch"
+import { TextField } from "@opencode-ai/ui/text-field"
+import { showToast } from "@opencode-ai/ui/toast"
+import { useLanguage } from "@/context/language"
+import { useGlobalSDK } from "@/context/global-sdk"
+import { useGlobalSync } from "@/context/global-sync"
+import { useProjectDir } from "@/hooks/use-project-dir"
+import { ensureSuccess } from "./settings-memory-list"
+import { createMemoryToggle, memoryEnabledOf, memoryInfoOf } from "./settings-memory-toggle"
+import {
+  createMemoryDialog,
+  displayTitle,
+  emptyForm,
+  errorText,
+  formOf,
+  formatTime,
+  matchesQuery,
+  saveErrorKey,
+  unwrapArray,
+  unwrapResource,
+  type MemoryForm,
+  type MemoryRow,
+  type MemoryScope,
+  type MemoryType,
+} from "./memory-dialog-store"
+
+const DESIGN_AGENTS = new Set(["octo_make", "octo_make_plan", "ict_pattern", "octo_design", "octo_code"])
+const SCOPES: readonly MemoryScope[] = ["personal", "project"]
+const TYPES: readonly MemoryType[] = ["user", "feedback", "project", "reference"]
+const TYPE_KEYS = {
+  user: "memory.dialog.type.user",
+  feedback: "memory.dialog.type.feedback",
+  project: "memory.dialog.type.project",
+  reference: "memory.dialog.type.reference",
+} as const
+const COLUMN_KEYS = {
+  name: "memory.dialog.column.name",
+  session: "memory.dialog.column.session",
+  scope: "memory.dialog.column.scope",
+  type: "memory.dialog.column.type",
+  origin: "memory.dialog.column.origin",
+  updated: "memory.dialog.column.updated",
+  actions: "memory.dialog.column.actions",
+} as const
+const COLUMNS: Array<{ key: keyof typeof COLUMN_KEYS; width: string }> = [
+  { key: "name", width: "28.6%" },
+  { key: "session", width: "19.6%" },
+  { key: "scope", width: "9.8%" },
+  { key: "type", width: "9.8%" },
+  { key: "origin", width: "9.8%" },
+  { key: "updated", width: "12.8%" },
+  { key: "actions", width: "9.8%" },
+]
+
+// 记忆编辑表单的输入上限(字):标题 100(与服务端校验一致)、内容 200,新增与编辑都适用。
+// 存量 AI 记忆的内容可长达 2000 字:打开编辑时不截断,只禁止继续加长,超限时不允许保存
+const TITLE_MAX = 100
+const CONTENT_MAX = 200
+// 按上限截断;末尾若是被切断的代理对(半个 emoji)则丢弃,避免提交出孤立代理字符
+const clampLength = (value: string, max: number) => {
+  if (value.length <= max) return value
+  const cut = value.slice(0, max)
+  return /[\ud800-\udbff]$/.test(cut) ? cut.slice(0, -1) : cut
+}
+// 输入框的实际上限:已有内容超限时以现有长度为界,避免原生 maxLength 在粘贴/输入法上把旧内容截断
+const inputLimit = (value: string | undefined, max: number) => Math.max(max, value?.length ?? 0)
+
+// 色值与尺寸取自设计稿(记忆对话框);按钮、下拉框沿用设置页签的组件样式
+const text = "#191919"
+const muted = "#777777"
+const disabled = "#c9c9c9"
+const line = "#dfdfdf"
+const primary = "#0a59f7"
+const subtle = "rgba(0, 0, 0, 0.03)"
+
+// Tag 色值取自设计稿(彩色标签浅色背景组件)
+const SCOPE_TAG_STYLES: Record<string, JSX.CSSProperties> = {
+  personal: { background: "#fde6fc", color: "#9f1c8d" }, // 全局 - 粉红色
+  project: { background: "rgba(28, 148, 164, 0.15)", color: "#094c57" }, // 项目 - 青色
+}
+const TYPE_TAG_STYLES: Record<string, JSX.CSSProperties> = {
+  user: { background: "rgba(232, 207, 254, 0.6)", color: "#8a21bc" }, // 条件记忆 - 紫色
+  feedback: { background: "rgba(213, 211, 253, 0.6)", color: "#281675" }, // 产物记忆 - 靛蓝色
+  project: { background: "#dff4cc", color: "#316614" },
+  reference: { background: "#fde2bd", color: "#954304" },
+}
+const ORIGIN_TAG_STYLES: Record<string, JSX.CSSProperties> = {
+  user: { background: "rgba(208, 216, 253, 0.5)", color: "#1f55b5" }, // 用户上传 - 蓝色
+  ai: { background: "rgba(188, 242, 219, 0.6)", color: "#036142" }, // AI总结 - 绿色
+}
+
+const scopeDisplayLabel = (scope: MemoryScope, t: (k: string) => string) =>
+  t(scope === "personal" ? "memory.dialog.scope.personal" : "memory.dialog.scope.project")
+const typeDisplayLabel = (type: string, t: (k: string) => string) => {
+  const matched = TYPES.find((candidate) => candidate === type)
+  return t(matched ? TYPE_KEYS[matched] : "memory.dialog.type.project")
+}
+const originDisplayLabel = (origin: string, t: (k: string) => string) =>
+  t(origin === "user" ? "memory.dialog.origin.user" : "memory.dialog.origin.ai")
+
+// 横幅内「新增记忆」按钮:按设计稿「按钮.s2 / 默认尺寸·默认」(节点 2:57143)——
+// 32px 高、胶囊圆角、5px 16px 内边距、最小宽 88px、白字 14/22 字重 400、无边框。
+// 不能复用 delete-dialog-btn(4px 圆角、固定 88px 宽,且全是 !important 无法覆盖)
+const createButtonStyle: JSX.CSSProperties = {
+  "min-width": "88px",
+  "max-width": "200px",
+  padding: "5px 16px",
+  "border-radius": "999px",
+  border: "none",
+  background: "#0a59f7",
+  color: "#ffffff",
+  "font-size": "14px",
+  "line-height": "22px",
+  "font-weight": 400,
+}
+// 弹窗内其他主按钮沿用全局 delete-dialog-btn
+const dialogButtonClass = "delete-dialog-btn"
+const dialogPrimaryButtonClass = "delete-dialog-btn delete-dialog-btn-primary"
+
+const cell = (padding: string): JSX.CSSProperties => ({
+  border: `1px solid ${line}`,
+  "vertical-align": "middle",
+  "font-size": "14px",
+  "line-height": "22px",
+  color: text,
+  "text-align": "left",
+  padding,
+  "white-space": "nowrap",
+  overflow: "hidden",
+  "text-overflow": "ellipsis",
+  background: "#ffffff",
+})
+
+const fieldLabel: JSX.CSSProperties = { "font-size": "14px", "line-height": "22px", color: "rgba(0, 0, 0, 0.9)" }
+// 表单字段容器: 标签与下拉框纵向排列,间距 4px(与设计稿选择框区域一致)
+const formFieldStyle: JSX.CSSProperties = { display: "flex", "flex-direction": "column", gap: "4px" }
+// 表单下拉框触发器: 参考 dialog-project-onboarding 的版本选择器,
+// 白底、描边、8px 圆角;高度 40px 取自设计稿
+const formSelectStyle: JSX.CSSProperties = {
+  width: "100%",
+  "min-width": "0",
+  "justify-content": "space-between",
+  height: "40px",
+  "border-radius": "8px",
+  "font-size": "14px",
+  "line-height": "22px",
+  "font-weight": 400,
+  border: "1px solid rgba(0,0,0,0.15)",
+  background: "#ffffff",
+  color: "#191919",
+  padding: "0 12px",
+  "box-sizing": "border-box",
+  cursor: "pointer",
+  transition: "border-color 0.2s, box-shadow 0.2s",
+}
+// 与设置页签的 Select 相同的触发器,宽度撑满所在容器
+const selectStyle: JSX.CSSProperties = { width: "100%", "min-width": "0", "justify-content": "space-between" }
+const cellSelectStyle: JSX.CSSProperties = { width: "100%", "min-width": "0", padding: "0 6px 0 9px" }
+const dialogTitle: JSX.CSSProperties = { "font-size": "20px", "line-height": "22px", "font-weight": 600, color: text }
+const dialogActions: JSX.CSSProperties = { display: "flex", "justify-content": "flex-end", gap: "8px" }
+
+// 侧栏 tab 图标:内联 SVG + currentColor,颜色跟随所在 tab 的文字色(未选中黑、选中蓝)。
+// 路径数据来自设计稿导出的 memory-overview.svg(18 格) 与 memory-categories.svg(16 格)。
+const TabIconStyle: JSX.CSSProperties = { "flex-shrink": 0, display: "block" }
+const OverviewTabIcon: Component = () => (
+  <svg viewBox="0 0 18 18" width={16} height={16} fill="none" style={TabIconStyle} aria-hidden="true">
+    <path
+      d="M14.7499 10.2427C14.2099 10.2427 13.7074 10.3777 13.2424 10.6477C12.7824 10.9177 12.4174 11.2802 12.1474 11.7352C11.8774 12.1952 11.7424 12.6952 11.7424 13.2352C11.7424 13.7852 11.8774 14.2902 12.1474 14.7502C12.4174 15.2152 12.7824 15.5827 13.2424 15.8527C13.7074 16.1227 14.2099 16.2577 14.7499 16.2577C15.2899 16.2577 15.7899 16.1227 16.2499 15.8527C16.7149 15.5827 17.0824 15.2152 17.3524 14.7502C17.6224 14.2902 17.7574 13.7852 17.7574 13.2352C17.7574 12.6952 17.6224 12.1952 17.3524 11.7352C17.0824 11.2802 16.7149 10.9177 16.2499 10.6477C15.7899 10.3777 15.2899 10.2427 14.7499 10.2427ZM16.1899 12.8902C16.2949 12.8902 16.3849 12.9252 16.4599 12.9952C16.5299 13.0702 16.5649 13.1602 16.5649 13.2652C16.5649 13.3652 16.5299 13.4527 16.4599 13.5277C16.3849 13.6077 16.2949 13.6477 16.1899 13.6477L15.1099 13.6477L15.1099 14.7277C15.1099 14.8327 15.0699 14.9227 14.9899 14.9977C14.9149 15.0677 14.8274 15.1027 14.7274 15.1027C14.6224 15.1027 14.5324 15.0677 14.4574 14.9977C14.3874 14.9227 14.3524 14.8327 14.3524 14.7277L14.3524 13.6477L13.2724 13.6477C13.1624 13.6477 13.0724 13.6077 13.0024 13.5277C12.9324 13.4527 12.8974 13.3652 12.8974 13.2652C12.8974 13.1602 12.9324 13.0702 13.0024 12.9952C13.0724 12.9252 13.1624 12.8902 13.2724 12.8902L14.3524 12.8902L14.3524 11.7952C14.3524 11.6952 14.3874 11.6102 14.4574 11.5402C14.5324 11.4702 14.6224 11.4352 14.7274 11.4352C14.8274 11.4352 14.9149 11.4702 14.9899 11.5402C15.0699 11.6102 15.1099 11.6952 15.1099 11.7952L15.1099 12.8902L16.1899 12.8902Z"
+      fill="currentColor"
+      fill-rule="nonzero"
+    />
+    <path
+      d="M14.9834 1.69268L14.9924 1.69267C16.5389 1.69267 17.7924 2.94623 17.7924 4.49267L17.7924 10.6546C17.4838 10.2912 17.1114 9.98369 16.6924 9.74935L16.6924 4.57107L16.6888 4.4463C16.6599 3.98284 16.4801 3.59134 16.1495 3.27178C15.9762 3.10435 15.7861 2.98081 15.5791 2.90114C15.394 2.8299 15.1954 2.79375 14.9833 2.79269C14.0486 2.79762 13.2924 3.55681 13.2924 4.49267L13.2924 9.51358C12.8901 9.67013 12.5194 9.88992 12.1924 10.1607L12.1924 4.49267L12.1925 4.48041L5.79242 4.48041L5.79244 4.49267L5.79244 13.1177C5.79244 13.301 5.74661 13.4385 5.65494 13.5302C5.56328 13.6218 5.42578 13.6677 5.24244 13.6677L5.21132 13.6677C4.90102 13.6677 4.72021 13.5147 4.66889 13.2086C4.51059 12.2647 3.95177 11.7927 2.99244 11.7927C2.03312 11.7927 1.4743 12.2647 1.316 13.2086C1.31053 13.2413 1.30358 13.2721 1.29517 13.3013L1.29615 13.3364C1.31231 13.6063 1.37417 13.8545 1.48173 14.0809C1.58142 14.2908 1.72037 14.482 1.89858 14.6546C2.09247 14.8424 2.30533 14.981 2.53715 15.0705C2.74819 15.1519 2.97494 15.1927 3.21742 15.1927L11.2491 15.1927C11.4835 15.6116 11.791 15.984 12.1544 16.2927L3.21742 16.2927C2.41169 16.2927 1.71699 16.01 1.13333 15.4448C0.852246 15.1726 0.634081 14.8709 0.478835 14.5397C0.314825 14.1898 0.221039 13.807 0.197476 13.3912C0.197178 13.386 0.196955 13.3807 0.196808 13.3754L0.192658 13.2268C0.192515 13.2216 0.192444 13.2165 0.192444 13.2114L0.192503 13.129L0.192444 13.1177L0.192444 4.49267C0.192444 3.19018 1.0817 2.09546 2.28622 1.78248C2.51697 1.71991 2.75989 1.68649 3.01124 1.68649C3.70754 1.68851 4.27965 1.85679 4.72758 2.19134C5.10238 2.47128 5.39024 2.86764 5.59115 3.38041L12.3938 3.38041C12.5947 2.86789 12.8825 2.47209 13.2572 2.19303C13.7051 1.85945 14.2773 1.69267 14.9736 1.69267L14.9834 1.69268ZM1.29244 11.2671L1.29244 4.49267C1.29244 4.4489 1.2941 4.40552 1.29735 4.36258C1.39424 3.49095 2.11541 2.79884 3.01124 2.79884C3.0753 2.79854 3.13763 2.80059 3.19824 2.805C4.04009 2.90657 4.69244 3.62341 4.69244 4.49267L4.69244 11.2671C4.46579 11.092 4.22428 10.9569 3.96794 10.8619C3.66368 10.7491 3.33852 10.6927 2.99244 10.6927C2.64637 10.6927 2.3212 10.7491 2.01695 10.8619C1.7606 10.9569 1.5191 11.092 1.29244 11.2671Z"
+      fill="currentColor"
+      fill-rule="evenodd"
+    />
+  </svg>
+)
+const CategoriesTabIcon: Component = () => (
+  <svg viewBox="0 0 16 16" width={16} height={16} fill="none" style={TabIconStyle} aria-hidden="true">
+    <path
+      d="M5.12007 1.66663C5.08896 1.59996 5.0534 1.56219 5.0134 1.5533C4.97785 1.53996 4.94451 1.54663 4.9134 1.5733C4.88229 1.59996 4.86007 1.63108 4.84673 1.66663C4.73118 2.28441 4.44451 2.81996 3.98673 3.2733C3.52451 3.72663 2.98007 4.02219 2.3534 4.15996C2.30896 4.16885 2.28007 4.19552 2.26673 4.23996C2.24896 4.28441 2.25118 4.32441 2.2734 4.35996C2.29562 4.39552 2.32229 4.4133 2.3534 4.4133C2.98007 4.54219 3.52451 4.83552 3.98673 5.2933C4.44451 5.75552 4.73118 6.29552 4.84673 6.9133C4.86896 6.96663 4.90229 6.99996 4.94673 7.0133C4.98673 7.03108 5.02229 7.02885 5.0534 7.00663C5.08896 6.98441 5.11118 6.9533 5.12007 6.9133C5.25785 6.28219 5.55118 5.73996 6.00007 5.28663C6.44896 4.8333 6.98673 4.54219 7.6134 4.4133C7.65785 4.40441 7.69118 4.38219 7.7134 4.34663C7.73562 4.30663 7.73562 4.26885 7.7134 4.2333C7.69118 4.1933 7.65785 4.16885 7.6134 4.15996C6.99562 4.02219 6.46007 3.72663 6.00673 3.2733C5.5534 2.81996 5.25785 2.28441 5.12007 1.66663ZM10.7667 10.8666C10.7578 10.8444 10.7401 10.8266 10.7134 10.8133C10.6867 10.8044 10.6601 10.8044 10.6334 10.8133C10.6067 10.8266 10.5867 10.8444 10.5734 10.8666C10.489 11.2489 10.309 11.5844 10.0334 11.8733C9.7534 12.1622 9.41785 12.3422 9.02673 12.4133C9.00451 12.4266 8.99118 12.4489 8.98673 12.48C8.97785 12.5111 8.97785 12.5377 8.98673 12.56C8.99118 12.5822 9.00451 12.5933 9.02673 12.5933C9.41785 12.6689 9.75562 12.8466 10.0401 13.1266C10.3245 13.4111 10.5023 13.7511 10.5734 14.1466C10.5867 14.1644 10.6067 14.18 10.6334 14.1933C10.6601 14.2022 10.6867 14.2022 10.7134 14.1933C10.7401 14.18 10.7578 14.1644 10.7667 14.1466C10.8512 13.7511 11.0334 13.4111 11.3134 13.1266C11.589 12.8466 11.9245 12.6689 12.3201 12.5933C12.3423 12.5933 12.3578 12.5777 12.3667 12.5466C12.3801 12.5111 12.3801 12.48 12.3667 12.4533C12.3578 12.4266 12.3423 12.4133 12.3201 12.4133C11.9245 12.3289 11.589 12.1489 11.3134 11.8733C11.0334 11.5933 10.8512 11.2577 10.7667 10.8666Z"
+      fill="currentColor"
+      fill-rule="nonzero"
+    />
+    <path
+      d="M1.18667 6.15996C0.844451 6.80885 0.67334 7.49107 0.67334 8.20663C0.67334 9.16663 0.97334 10.0533 1.57334 10.8666C2.17778 11.6755 3.00001 12.3311 4.04001 12.8333C5.08001 13.3355 6.22445 13.6133 7.47334 13.6666C7.61112 13.6755 7.73112 13.6289 7.83334 13.5266C7.93556 13.4244 7.99112 13.3044 8.00001 13.1666C8.00001 13.0289 7.95556 12.9089 7.86667 12.8066C7.77334 12.7044 7.65778 12.6489 7.52001 12.64C6.43112 12.5866 5.44223 12.3555 4.55334 11.9466C3.66001 11.5333 2.95778 10.9955 2.44667 10.3333C1.93556 9.67552 1.68001 8.96663 1.68001 8.20663C1.68001 7.69552 1.81334 7.1733 2.08001 6.63996C2.14223 6.52441 2.15556 6.39552 2.12001 6.2533C2.08445 6.11552 2.00223 6.01552 1.87334 5.9533C1.75334 5.88663 1.62667 5.87552 1.49334 5.91996C1.36001 5.96441 1.25778 6.04441 1.18667 6.15996ZM8.51334 3.27996C8.50001 3.41774 8.53778 3.54219 8.62667 3.6533C8.71112 3.76885 8.82223 3.83107 8.96001 3.83996C9.97334 3.94663 10.8889 4.20885 11.7067 4.62663C12.52 5.03996 13.16 5.55996 13.6267 6.18663C14.0889 6.80885 14.32 7.47774 14.32 8.1933C14.32 8.68219 14.1978 9.16663 13.9533 9.64663C13.7089 10.1266 13.3733 10.5533 12.9467 10.9266C12.84 11.0244 12.7822 11.1422 12.7733 11.28C12.7689 11.4177 12.8089 11.54 12.8933 11.6466C12.9822 11.7444 13.0933 11.8 13.2267 11.8133C13.36 11.8311 13.48 11.8022 13.5867 11.7266L13.6133 11.6933C14.1822 11.1955 14.6089 10.6422 14.8933 10.0333C15.1822 9.42441 15.3267 8.81108 15.3267 8.1933C15.3267 7.29552 15.0533 6.45996 14.5067 5.68663C13.9556 4.9133 13.2045 4.2733 12.2533 3.76663C11.3067 3.25996 10.2467 2.94885 9.07334 2.8333C8.93556 2.81996 8.81334 2.85774 8.70667 2.94663C8.60001 3.03108 8.53556 3.14219 8.51334 3.27996Z"
+      fill="currentColor"
+      fill-rule="nonzero"
+    />
+  </svg>
+)
+
+const MemoryTag = (props: { styles: JSX.CSSProperties; children: JSX.Element }) => (
+  <span
+    style={{
+      display: "inline-flex",
+      "align-items": "center",
+      height: "20px",
+      padding: "0 8px",
+      "border-radius": "4px",
+      "font-size": "12px",
+      "line-height": "20px",
+      "white-space": "nowrap",
+      ...props.styles,
+    }}
+  >
+    {props.children}
+  </span>
+)
+
+// 弹窗系统不支持嵌套:编辑、确认、提示都作为记忆对话框内部的浮层
+const Modal = (props: {
+  width: number
+  radius: number
+  shadow: string
+  padding: string
+  onClose: () => void
+  children: JSX.Element
+}) => (
+  <div
+    data-memory-modal-overlay
+    style={{
+      position: "fixed",
+      inset: "0",
+      "z-index": "60",
+      background: "rgba(0, 0, 0, 0.32)",
+      display: "flex",
+      "align-items": "center",
+      "justify-content": "center",
+    }}
+    onPointerDown={(e) => {
+      if (e.target === e.currentTarget) props.onClose()
+    }}
+  >
+    <div
+      data-memory-modal
+      style={{
+        width: `${props.width}px`,
+        "max-width": "calc(100vw - 32px)",
+        "max-height": "calc(100vh - 32px)",
+        overflow: "auto",
+        background: "#ffffff",
+        "border-radius": `${props.radius}px`,
+        padding: props.padding,
+        "box-shadow": props.shadow,
+        "box-sizing": "border-box",
+      }}
+    >
+      {props.children}
+    </div>
+  </div>
+)
+
+// SDK 生成的字段类型比界面所需的更宽(数值字面量联合),此处收窄为界面模型
+const memoryRow = (row: unknown) => row as MemoryRow
+const memoryRows = (rows: unknown) => rows as MemoryRow[]
+
+export const DialogMemory: Component = () => {
+  const language = useLanguage()
+  const dialog = useDialog()
+  const globalSDK = useGlobalSDK()
+  const globalSync = useGlobalSync()
+  const navigate = useNavigate()
+  const projectDir = useProjectDir()
+  const [ui, setUi] = createStore<{
+    query: string
+    editor?: { row?: MemoryRow; form: MemoryForm }
+    confirm?: MemoryRow
+    notice?: string
+  }>({ query: "" })
+
+  // Tab 状态:"overview"=记忆全景, "categories"=记忆类目
+  const [activeTab, setActiveTab] = createSignal<"overview" | "categories">("categories")
+
+  // 记忆全景的「自动记忆」开关:与设置-记忆管理完全同一套(读取 memory.enabled,
+  // 乐观翻转 + 并发锁 + 保存后校验),两处入口操作的是同一份配置
+  const memoryEnabled = () => memoryEnabledOf(memoryInfoOf(globalSync.data.config))
+  const memoryToggle = createMemoryToggle({
+    configReady: () => globalSync.configReady,
+    updateConfig: globalSync.updateConfig,
+    refreshConfig: globalSync.refreshConfig,
+    syncFailed: () => language.t("settings.memory.syncFailed"),
+    onError: (message) =>
+      showToast({ variant: "error", title: language.t("common.requestFailed"), description: message }),
+  })
+
+  const t = (key: Parameters<typeof language.t>[0]) => language.t(key)
+  const client = (directory: string) => globalSDK.createClient({ directory })
+
+  const store = createMemoryDialog({
+    directory: projectDir,
+    // 请求失败或数据不是数组时抛出明确错误(不把 undefined 断言成数组、不伪装成空列表)
+    load: async (directory) =>
+      memoryRows(unwrapArray(await client(directory).memory.list({ scope: "all" }), t("memory.dialog.loadFailed"))),
+    remove: async (directory, row) => {
+      ensureSuccess(
+        (await client(directory).memory.remove({ topic: row.topic, scope: row.scope })).data,
+        t("memory.dialog.removeFailed"),
+      )
+    },
+    save: async (directory, form, current) => {
+      const sdk = client(directory)
+      const body = {
+        title: form.title.trim(),
+        content: form.content.trim(),
+        type: form.type,
+        // 表单不再提供来源:编辑时原样保留已存的值,新增的记忆没有来源
+        source: current?.source ?? "",
+        session_id: form.sessionId,
+      }
+      const result = current
+        ? await sdk.memory.update({ ...body, topic: current.topic, query_scope: current.scope, body_scope: form.scope })
+        : await sdk.memory.create({ ...body, scope: form.scope })
+      // 保存失败:服务端携带稳定原因码时展示本地化提示(冲突/迁移失败/敏感内容/关联会话不存在),
+      // 其余原因沿用服务端消息(服务端消息不含用户提交的原始内容)
+      if (!result.data) {
+        const key = saveErrorKey(result.error)
+        throw new Error(key ? t(key) : errorText(result.error, t("memory.dialog.saveFailed")))
+      }
+      return memoryRow(result.data)
+    },
+    // 关联对话候选:由 store 按 directory 缓存(目录切换后旧缓存失效、迟到响应丢弃)。
+    // 请求失败抛出(由 store 恢复加载态并上报),只有真实成功返回空数组才算已加载
+    loadSessions: async (directory) =>
+      unwrapArray(await client(directory).session.list({ directory, roots: true, limit: 100 }), t("memory.dialog.loadSessionsFailed")),
+    onError: (message) => showToast({ variant: "error", title: t("common.requestFailed"), description: message }),
+  })
+
+  const isSameRow = (a?: MemoryRow, b?: MemoryRow) => !!a && !!b && a.topic === b.topic && a.scope === b.scope
+  const scopeLabel = (scope: MemoryScope) =>
+    t(scope === "personal" ? "memory.dialog.scope.personal" : "memory.dialog.scope.project")
+  const typeLabel = (type: string) => {
+    const matched = TYPES.find((candidate) => candidate === type)
+    return t(matched ? TYPE_KEYS[matched] : "memory.dialog.type.project")
+  }
+  // 只展示已成功加载且属于当前项目目录的数据:loadedDirectory 与当前目录不一致时视为无数据
+  // (项目切换后、加载完成前,或弹窗重新打开时,绝不残留上一个项目的记忆)
+  const currentRows = createMemo(() => (store.store.loadedDirectory === projectDir() ? store.store.rows : []))
+  const filtered = createMemo(() => currentRows().filter((row) => matchesQuery(row, ui.query)))
+
+  const closeEditor = () => setUi("editor", undefined)
+  const openCreate = () => setUi("editor", { form: emptyForm() })
+  const openEdit = (row: MemoryRow) => setUi("editor", { row, form: formOf(row) })
+  const askRemove = (row: MemoryRow) => setUi("confirm", row)
+
+  const remove = async (row: MemoryRow) => {
+    setUi("confirm", undefined)
+    if (!(await store.remove(row))) return
+    if (isSameRow(ui.editor?.row, row)) closeEditor()
+    showToast({ variant: "success", title: t("memory.dialog.removed") })
+  }
+
+  const submit = async () => {
+    const editor = ui.editor
+    if (!editor) return
+    if (!editor.form.title.trim() || !editor.form.content.trim()) {
+      showToast({
+        variant: "error",
+        title: t(
+          editor.form.title.trim() ? "memory.dialog.editor.contentRequired" : "memory.dialog.editor.titleRequired",
+        ),
+      })
+      return
+    }
+    // 存量记忆可能超限(AI 提取的内容可长达 2000 字):打开时不截断,超限则不允许保存,提示先删减
+    const overLimit =
+      editor.form.title.length > TITLE_MAX
+        ? "memory.dialog.editor.titleTooLong"
+        : editor.form.content.length > CONTENT_MAX
+          ? "memory.dialog.editor.contentTooLong"
+          : undefined
+    if (overLimit) {
+      showToast({ variant: "error", title: t(overLimit) })
+      return
+    }
+    if (await store.save(editor.form, editor.row)) {
+      closeEditor()
+      showToast({ variant: "success", title: t("memory.dialog.saved") })
+    }
+  }
+
+  const changeScope = async (row: MemoryRow, scope: MemoryScope) => {
+    if (scope !== row.scope && (await store.save({ ...formOf(row), scope }, row))) {
+      showToast({ variant: "success", title: t("memory.dialog.saved") })
+    }
+  }
+
+  // 来源对话跳转:404 → 会话确实不存在;网络错误/其他服务端错误 → 按请求失败提示,不误报为"已删除"
+  const jump = async (row: MemoryRow) => {
+    const sessionID = row.source_session_id
+    const directory = projectDir()
+    if (!sessionID || !directory) return
+    let session: Session | undefined
+    try {
+      session = unwrapResource(await client(directory).session.get({ sessionID, directory }), t("common.requestFailed"))
+    } catch (error) {
+      showToast({ variant: "error", title: t("common.requestFailed"), description: errorText(error, t("common.requestFailed")) })
+      return
+    }
+    if (!session) return setUi("notice", t("memory.dialog.sessionDeleted"))
+    dialog.close()
+    navigate(`${DESIGN_AGENTS.has(session.agent ?? "") ? "/make" : "/insight"}/${sessionID}`)
+  }
+
+  // 项目切换:记忆列表重新加载
+  createEffect(on(projectDir, () => void store.refresh()))
+
+  // 关联对话候选(缓存与请求凭证由 store 维护,这里只负责触发时机):
+  // - 编辑器打开时加载;编辑器保持打开期间切换项目,按新目录重新加载
+  // - 项目切换时旧缓存与在途请求一并失效(编辑器未打开同样失效,
+  //   避免下次打开时先闪现旧项目的会话);失效与加载在同一处按序执行
+  createEffect(
+    on([() => ui.editor !== undefined, projectDir], ([open], previous) => {
+      if (previous && previous[1] !== projectDir()) store.invalidateSessions()
+      if (open) void store.loadSessions()
+    }),
+  )
+
+  // 自动提取时标题可能还没生成:没有标题快照的来源会话按当前标题补齐
+  createEffect(
+    on(
+      () => store.store.rows.filter((row) => row.source_session_id && !row.source_session_title).length,
+      async () => {
+        const directory = projectDir()
+        for (const row of store.store.rows) {
+          if (!row.source_session_id || row.source_session_title || !directory) continue
+          const sessionID = row.source_session_id
+          // 补齐标题是尽力而为:404(会话已删除)或请求失败都跳过这一条,不打断其余行的补齐
+          let title: string | undefined
+          try {
+            title = unwrapResource(await client(directory).session.get({ sessionID, directory }), t("common.requestFailed"))?.title
+          } catch {
+            title = undefined
+          }
+          if (title) store.setSessionTitle(row, title)
+        }
+      },
+    ),
+  )
+
+  // 浮层打开时 Esc 只关闭最上层浮层(捕获阶段拦截,避免同时关闭外层对话框)
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key !== "Escape") return
+    if (ui.notice || ui.confirm || ui.editor) e.stopPropagation()
+    if (ui.notice) return setUi("notice", undefined)
+    if (ui.confirm) return setUi("confirm", undefined)
+    if (ui.editor) closeEditor()
+  }
+  onMount(() => window.addEventListener("keydown", onKeyDown, true))
+  onCleanup(() => window.removeEventListener("keydown", onKeyDown, true))
+
+  const form = () => ui.editor?.form
+  const setForm = <K extends keyof MemoryForm>(key: K, value: MemoryForm[K]) => setUi("editor", "form", key, value)
+  const scopeOptions = () => SCOPES.map((id) => ({ id, label: scopeLabel(id) }))
+  const typeOptions = () => TYPES.map((id) => ({ id, label: typeLabel(id) }))
+  const sessionOptions = () => [
+    { id: "", title: t("memory.dialog.noSession") },
+    ...store.store.sessions.map((session) => ({ id: session.id, title: session.title?.trim() || session.id })),
+  ]
+  const originKey = (row: MemoryRow) =>
+    row.origin === "user" ? "memory.dialog.origin.user" : "memory.dialog.origin.ai"
+
+  return (
+    <Dialog size="x-large" transition class="memory-dialog" style={{ height: "100%" }}>
+      <style>{`
+        @keyframes memory-toggle-spin {
+          to { transform: rotate(360deg); }
+        }
+        [data-slot="dialog-container"]:has(.memory-dialog) {
+          width: min(calc(100vw - 32px), 1400px) !important;
+          height: min(calc(100vh - 32px), 800px) !important;
+        }
+        .memory-dialog {
+          border-radius: 20px !important;
+          background: #fff !important;
+          box-shadow: 0 16px 48px 0 rgba(0, 0, 0, 0.16) !important;
+        }
+        .memory-dialog input::placeholder,
+        .memory-dialog textarea::placeholder {
+          color: #aeaeae;
+        }
+        /* 记忆全景的自动记忆开关:几何与配色与设置弹窗内的开关完全一致
+           (规则仅限本弹窗的 .memory-overview-switch,不影响其他开关) */
+        .memory-dialog .memory-overview-switch [data-slot="switch-control"] {
+          width: 38px !important;
+          height: 20px !important;
+          border-radius: 999px !important;
+          background: #c2c2c2 !important;
+          border: none !important;
+        }
+        .memory-dialog .memory-overview-switch [data-slot="switch-thumb"] {
+          width: 16px !important;
+          height: 16px !important;
+          border-radius: 999px !important;
+          background: #fff !important;
+          box-shadow: 0 0 4px 0 rgba(0, 0, 0, 0.4) !important;
+          border: none !important;
+          transform: translateX(2px) !important;
+        }
+        .memory-dialog .memory-overview-switch [data-checked] [data-slot="switch-control"] {
+          background: #0a59f7 !important;
+          border: none !important;
+        }
+        .memory-dialog .memory-overview-switch [data-checked] [data-slot="switch-thumb"] {
+          transform: translateX(20px) !important;
+          border: none !important;
+        }
+      `}</style>
+      <div
+        data-memory-dialog
+        style={{ display: "flex", "flex-direction": "column", width: "100%", height: "100%", "min-height": "0" }}
+      >
+        <div
+          data-memory-titlebar
+          style={{
+            height: "64px",
+            "flex-shrink": 0,
+            display: "flex",
+            "align-items": "center",
+            gap: "16px",
+            padding: "16px",
+            "border-bottom": `1px solid ${line}`,
+            "box-sizing": "border-box",
+          }}
+        >
+          <span style={{ "font-size": "16px", "line-height": "24px", "font-weight": 700, color: text, flex: "1" }}>
+            {t("memory.dialog.title")}
+          </span>
+          <div style={{ display: "flex", "align-items": "center", gap: "24px", "flex-shrink": 0 }}>
+            {/* 与设置页签的搜索框同一套(见 settings-memory.tsx) */}
+            <div
+              style={{
+                display: "flex",
+                "align-items": "center",
+                gap: "10px",
+                padding: "9px 16px 9px 9px",
+                background: "#ffffff",
+                border: `1px solid ${line}`,
+                "border-radius": "999px",
+                width: "220px",
+                "flex-shrink": 0,
+                "box-sizing": "border-box",
+              }}
+            >
+              <Icon name="magnifying-glass" class="text-icon-weak-base flex-shrink-0" />
+              <TextField
+                data-action="memory-dialog-search"
+                variant="ghost"
+                type="text"
+                value={ui.query}
+                onChange={(value) => setUi("query", value)}
+                placeholder={t("memory.dialog.search.placeholder")}
+                spellcheck={false}
+                autocorrect="off"
+                autocomplete="off"
+                autocapitalize="off"
+                class="flex-1 min-w-0"
+              />
+              <Show when={ui.query}>
+                <IconButton icon="circle-x" variant="ghost" onClick={() => setUi("query", "")} />
+              </Show>
+            </div>
+            <IconButton
+              data-action="memory-dialog-close"
+              icon="close-small"
+              variant="ghost"
+              size="small"
+              style={{ color: text, "margin-right": "-2px" }}
+              aria-label={t("memory.dialog.close")}
+              onClick={() => dialog.close()}
+            />
+          </div>
+        </div>
+
+        <div style={{ display: "flex", flex: "1", "min-height": "0" }}>
+          <aside
+            data-memory-nav
+            style={{
+              width: "240px",
+              "flex-shrink": 0,
+              padding: "8px 16px 16px",
+              "border-right": `1px solid ${line}`,
+              "box-sizing": "border-box",
+            }}
+          >
+            {/* 记忆全景 tab */}
+            <div
+              data-action="memory-dialog-tab-overview"
+              onClick={() => setActiveTab("overview")}
+              style={{
+                position: "relative",
+                display: "flex",
+                "align-items": "center",
+                gap: "8px",
+                height: "40px",
+                padding: "8px 16px",
+                "border-radius": "8px",
+                background: activeTab() === "overview" ? "rgba(10, 89, 247, 0.08)" : "transparent",
+                "font-size": "14px",
+                "line-height": "22px",
+                color: activeTab() === "overview" ? primary : "rgba(0, 0, 0, 0.6)",
+                cursor: "pointer",
+                "box-sizing": "border-box",
+                "margin-bottom": "4px",
+              }}
+            >
+              <OverviewTabIcon />
+              <span>{t("memory.dialog.tab.overview")}</span>
+              <Show when={activeTab() === "overview"}>
+                <span
+                  style={{
+                    position: "absolute",
+                    right: "8px",
+                    top: "8px",
+                    width: "4px",
+                    height: "24px",
+                    "border-radius": "999px",
+                    background: primary,
+                  }}
+                />
+              </Show>
+            </div>
+            {/* 记忆类目 tab */}
+            <div
+              data-action="memory-dialog-tab-categories"
+              onClick={() => setActiveTab("categories")}
+              style={{
+                position: "relative",
+                display: "flex",
+                "align-items": "center",
+                gap: "8px",
+                height: "40px",
+                padding: "8px 16px",
+                "border-radius": "8px",
+                background: activeTab() === "categories" ? "rgba(10, 89, 247, 0.08)" : "transparent",
+                "font-size": "14px",
+                "line-height": "22px",
+                color: activeTab() === "categories" ? primary : "rgba(0, 0, 0, 0.6)",
+                cursor: "pointer",
+                "box-sizing": "border-box",
+              }}
+            >
+              <CategoriesTabIcon />
+              <span>{t("memory.dialog.tab.categories")}</span>
+              <Show when={activeTab() === "categories"}>
+                <span
+                  style={{
+                    position: "absolute",
+                    right: "8px",
+                    top: "8px",
+                    width: "4px",
+                    height: "24px",
+                    "border-radius": "999px",
+                    background: primary,
+                  }}
+                />
+              </Show>
+            </div>
+          </aside>
+
+          <section
+            data-memory-content
+            style={{
+              flex: "1",
+              "min-width": "0",
+              "min-height": "0",
+              display: "flex",
+              "flex-direction": "column",
+              gap: "24px",
+              padding: "24px",
+              "box-sizing": "border-box",
+            }}
+          >
+            <Show when={activeTab() === "overview"}>
+              {/* 记忆全景内容 */}
+              <div style={{ "flex-shrink": 0, display: "flex", "flex-direction": "column", gap: "12px" }}>
+                <span style={{ "font-size": "14px", "line-height": "22px", "font-weight": 700, color: text }}>
+                  {t("memory.dialog.tab.overview")}
+                </span>
+                <div
+                  style={{
+                    display: "flex",
+                    "align-items": "center",
+                    "justify-content": "space-between",
+                    gap: "12px",
+                    padding: "16px",
+                    "border-radius": "12px",
+                    background: subtle,
+                  }}
+                >
+                  <div style={{ display: "flex", "flex-direction": "column", gap: "4px", "min-width": "0" }}>
+                    <span style={{ "font-size": "14px", "line-height": "22px", "font-weight": 500, color: text }}>
+                      {t("memory.dialog.overview.card.title")}
+                    </span>
+                    <span style={{ "font-size": "12px", "line-height": "20px", color: muted }}>
+                      {t("memory.dialog.overview.card.description")}
+                    </span>
+                  </div>
+                  {/* 开关与设置-记忆管理同一套:读取真实配置,乐观翻转,pending/配置未就绪时禁用 */}
+                  <div
+                    data-action="memory-dialog-overview-toggle"
+                    class="memory-overview-switch"
+                    style={{ display: "flex", "align-items": "center", "gap": "8px", "flex-shrink": 0 }}
+                  >
+                    <Show when={memoryToggle.pending()}>
+                      <div
+                        style={{
+                          width: "16px",
+                          height: "16px",
+                          border: "2px solid rgba(0, 0, 0, 0.1)",
+                          "border-top-color": "#0a59f7",
+                          "border-radius": "50%",
+                          animation: "memory-toggle-spin 0.8s linear infinite",
+                          "flex-shrink": 0,
+                        }}
+                      />
+                    </Show>
+                    <Switch
+                      checked={memoryToggle.optimistic() ?? memoryEnabled()}
+                      disabled={memoryToggle.pending() || !globalSync.configReady}
+                      onChange={memoryToggle.toggle}
+                      aria-label={t("memory.dialog.overview.card.title")}
+                    />
+                  </div>
+                </div>
+              </div>
+            </Show>
+
+            <Show when={activeTab() === "categories"}>
+              <div style={{ display: "flex", "flex-direction": "column", gap: "24px", flex: "1", "min-height": "0" }}>
+                <div
+                  style={{
+                    display: "flex",
+                    "align-items": "center",
+                    "justify-content": "space-between",
+                    gap: "12px",
+                    padding: "16px",
+                    "border-radius": "12px",
+                    background: subtle,
+                    "flex-shrink": 0,
+                  }}
+                >
+                  <div style={{ display: "flex", "flex-direction": "column", gap: "4px", "min-width": "0" }}>
+                    <span style={{ "font-size": "14px", "line-height": "22px", "font-weight": 500, color: text }}>
+                      {t("memory.dialog.card.title")}
+                    </span>
+                    <span style={{ "font-size": "12px", "line-height": "20px", color: muted }}>
+                      {t("memory.dialog.card.description")}
+                      {t("memory.dialog.card.learnMore")}
+                    </span>
+                  </div>
+                  <div style={{ display: "flex", "align-items": "center", gap: "8px", "flex-shrink": 0 }}>
+                    <Button
+                      data-action="memory-dialog-create"
+                      size="large"
+                      variant="primary"
+                      style={createButtonStyle}
+                      onClick={openCreate}
+                    >
+                      {t("memory.dialog.action.create")}
+                    </Button>
+                  </div>
+                </div>
+
+                <div data-memory-table style={{ flex: "1", "min-height": "0", overflow: "auto", "border-radius": "12px" }}>
+              <table style={{ width: "100%", "border-collapse": "collapse", "table-layout": "fixed" }}>
+                <colgroup>
+                  <For each={COLUMNS}>{(column) => <col style={{ width: column.width }} />}</For>
+                </colgroup>
+                <thead>
+                  <tr>
+                    <For each={COLUMNS}>
+                      {(column, index) => (
+                        <th
+                          scope="col"
+                          style={{
+                            position: "relative",
+                            height: "48px",
+                            padding: "9px 16px 9px 9px",
+                            background: "#ffffff",
+                            "border-bottom": `1px solid ${line}`,
+                            "text-align": "left",
+                            "font-size": "14px",
+                            "line-height": "22px",
+                            // 设计稿:作用范围、操作两列表头加粗,其余常规
+                            "font-weight": column.key === "scope" || column.key === "actions" ? 500 : 400,
+                            color: text,
+                            ...(index() === 0 ? { "padding-left": "16px" } : {}),
+                          }}
+                        >
+                          <Show when={index() > 0}>
+                            <span
+                              aria-hidden="true"
+                              style={{
+                                position: "absolute",
+                                left: "0",
+                                top: "14px",
+                                width: "1px",
+                                height: "12px",
+                                "border-radius": "999px",
+                                background: "#c9c9c9",
+                              }}
+                            />
+                          </Show>
+                          <span style={{ display: "inline-flex", "align-items": "center", gap: "4px" }}>
+                            {t(COLUMN_KEYS[column.key])}
+                            <Show when={column.key === "scope"}>
+                              <Icon name="pencil-line" size="small" style={{ color: "#777777" }} />
+                            </Show>
+                          </span>
+                        </th>
+                      )}
+                    </For>
+                  </tr>
+                </thead>
+                <tbody>
+                  <For each={filtered()}>
+                    {(row) => (
+                      <tr data-memory-row style={{ height: "48px", cursor: "pointer" }} onClick={() => openEdit(row)}>
+                        <td style={cell("9px 16px")} title={displayTitle(row)}>
+                          {displayTitle(row)}
+                        </td>
+                        <td style={cell("9px 16px 9px 9px")}>
+                          <Show
+                            when={row.source_session_id}
+                            fallback={<span style={{ color: disabled }}>{t("memory.dialog.noSession")}</span>}
+                          >
+                            <button
+                              type="button"
+                              data-action="memory-dialog-jump"
+                              title={row.source_session_title || row.source_session_id}
+                              style={{
+                                display: "inline-flex",
+                                "align-items": "center",
+                                gap: "4px",
+                                "max-width": "100%",
+                                border: "none",
+                                background: "none",
+                                padding: "0",
+                                cursor: "pointer",
+                                color: text,
+                                "font-size": "14px",
+                                "line-height": "22px",
+                              }}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                void jump(row)
+                              }}
+                            >
+                              <span
+                                style={{ overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}
+                              >
+                                {row.source_session_title || row.source_session_id}
+                              </span>
+                              <Icon name="square-arrow-top-right" size="small" class="flex-shrink-0" />
+                            </button>
+                          </Show>
+                        </td>
+                        <td style={cell("9px 16px 9px 9px")}>
+                          <MemoryTag styles={SCOPE_TAG_STYLES[row.scope] ?? SCOPE_TAG_STYLES.project}>
+                            {scopeDisplayLabel(row.scope, t)}
+                          </MemoryTag>
+                        </td>
+                        <td style={cell("9px 16px 9px 9px")}>
+                          <MemoryTag styles={TYPE_TAG_STYLES[row.type] ?? TYPE_TAG_STYLES.project}>
+                            {typeDisplayLabel(row.type, t)}
+                          </MemoryTag>
+                        </td>
+                        <td style={cell("9px 16px 9px 9px")}>
+                          <MemoryTag styles={ORIGIN_TAG_STYLES[(row.origin ?? "ai") === "user" ? "user" : "ai"]}>
+                            {originDisplayLabel(row.origin ?? "ai", t)}
+                          </MemoryTag>
+                        </td>
+                        <td style={cell("9px 16px 9px 9px")}>{formatTime(row.time_updated)}</td>
+                        <td style={cell("9px 16px 9px 9px")}>
+                          <IconButton
+                            data-action="memory-dialog-remove"
+                            icon="trash"
+                            variant="ghost"
+                            disabled={store.store.busy || store.store.loading}
+                            aria-label={t("memory.dialog.remove")}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              askRemove(row)
+                            }}
+                          />
+                        </td>
+                      </tr>
+                    )}
+                  </For>
+                </tbody>
+              </table>
+              <Show when={!store.store.loading && filtered().length === 0}>
+                {/* 与设置页签的空态同一套(见 settings-memory.tsx) */}
+                <div class="flex flex-col items-center justify-center py-12 text-center">
+                  <span class="text-14-regular text-text-weak">
+                    {t(ui.query.trim() ? "memory.dialog.emptySearch" : "memory.dialog.empty")}
+                  </span>
+                </div>
+              </Show>
+            </div>
+              </div>
+            </Show>
+          </section>
+        </div>
+      </div>
+
+      <Show when={ui.editor}>
+        <Modal width={480} radius={12} shadow="0 4px 16px 0 rgba(0, 0, 0, 0.08)" padding="16px" onClose={closeEditor}>
+          <div style={{ display: "flex", "flex-direction": "column", gap: "16px" }}>
+            {/* 标题行: 标签 + 输入框 + 关闭按钮 */}
+            <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between" }}>
+              <span style={{ "font-size": "14px", "line-height": "22px", "font-weight": 700, color: text, "flex-shrink": 0 }}>
+                {t("memory.dialog.editor.title")}
+              </span>
+              <IconButton
+                data-action="memory-editor-close"
+                icon="close-small"
+                variant="ghost"
+                size="small"
+                style={{ color: "rgba(0, 0, 0, 0.6)", "flex-shrink": 0 }}
+                aria-label={t("memory.dialog.close")}
+                onClick={closeEditor}
+              />
+            </div>
+            <TextField
+              data-action="memory-editor-title"
+              variant="ghost"
+              value={form()?.title}
+              // 标题限 100 字:浏览器原生截断 + onChange 兜底(输入法组字/粘贴可绕过 maxLength)
+              maxLength={inputLimit(form()?.title, TITLE_MAX)}
+              onChange={(value) => setForm("title", clampLength(value, inputLimit(form()?.title, TITLE_MAX)))}
+              placeholder={t("memory.dialog.editor.titlePlaceholder")}
+              style={{
+                width: "100%",
+                "min-width": "0",
+                "justify-content": "space-between",
+                height: "40px",
+                "border-radius": "8px",
+                "font-size": "14px",
+                "line-height": "22px",
+                "font-weight": 400,
+                border: "1px solid rgba(0,0,0,0.15)",
+                background: "#ffffff",
+                color: "#191919",
+                padding: "0 12px",
+                "box-sizing": "border-box",
+              }}
+            />
+            {/* 内容区: 标签 + 大文本输入框 */}
+            <div style={formFieldStyle}>
+              <div style={fieldLabel}>{t("memory.dialog.editor.content")}</div>
+              <TextField
+                data-action="memory-editor-content"
+                multiline
+                value={form()?.content}
+                // 内容限 200 字:浏览器原生截断 + onChange 兜底(输入法组字/粘贴可绕过 maxLength)
+                maxLength={inputLimit(form()?.content, CONTENT_MAX)}
+                onChange={(value) => setForm("content", clampLength(value, inputLimit(form()?.content, CONTENT_MAX)))}
+                placeholder={t("memory.dialog.editor.contentPlaceholder")}
+                style={{
+                  height: "160px",
+                  "min-height": "160px",
+                  resize: "vertical",
+                  color: text,
+                  background: "#ffffff",
+                  border: "1px solid rgba(0,0,0,0.15)",
+                  "border-radius": "8px",
+                  padding: "12px",
+                  "box-sizing": "border-box",
+                }}
+              />
+            </div>
+            {/* 下拉字段: 记忆类型、作用范围、关联对话 */}
+            <div style={formFieldStyle}>
+              <div style={fieldLabel}>{t("memory.dialog.editor.type")}</div>
+              <Select
+                data-action="memory-editor-type"
+                options={typeOptions()}
+                current={typeOptions().find((option) => option.id === form()?.type)}
+                value={(option) => option.id}
+                label={(option) => option.label}
+                onSelect={(option) => {
+                  if (option) setForm("type", option.id)
+                }}
+                variant="secondary"
+                size="small"
+                triggerStyle={formSelectStyle}
+              />
+            </div>
+            <div style={formFieldStyle}>
+              <div style={fieldLabel}>{t("memory.dialog.editor.scope")}</div>
+              <Select
+                data-action="memory-editor-scope"
+                options={scopeOptions()}
+                current={scopeOptions().find((option) => option.id === form()?.scope)}
+                value={(option) => option.id}
+                label={(option) => option.label}
+                onSelect={(option) => {
+                  if (option) setForm("scope", option.id)
+                }}
+                variant="secondary"
+                size="small"
+                triggerStyle={formSelectStyle}
+              />
+            </div>
+            <div style={formFieldStyle}>
+              <div style={fieldLabel}>{t("memory.dialog.editor.session")}</div>
+              <Select
+                data-action="memory-editor-session"
+                options={sessionOptions()}
+                current={sessionOptions().find((option) => option.id === form()?.sessionId)}
+                value={(option) => option.id}
+                label={(option) => option.title}
+                onSelect={(option) => setForm("sessionId", option?.id ?? "")}
+                variant="secondary"
+                size="small"
+                triggerStyle={formSelectStyle}
+              />
+            </div>
+            {/* 底部按钮: 删除(红底) / 取消(灰底) / 保存(蓝底), pill 形 */}
+            <div style={dialogActions}>
+              <Show when={ui.editor?.row}>
+                <Button
+                  data-action="memory-editor-delete"
+                  size="large"
+                  variant="secondary"
+                  style={{
+                    background: "rgba(224, 33, 40, 0.1)",
+                    color: "#e02128",
+                    "border-radius": "999px",
+                    "border-color": "transparent",
+                  }}
+                  onClick={() => askRemove(ui.editor!.row!)}
+                >
+                  {t("memory.dialog.delete")}
+                </Button>
+              </Show>
+              <Button
+                data-action="memory-editor-cancel"
+                size="large"
+                variant="secondary"
+                style={{
+                  background: "rgba(0, 0, 0, 0.05)",
+                  color: text,
+                  "border-radius": "999px",
+                  "border-color": "transparent",
+                }}
+                onClick={closeEditor}
+              >
+                {t("memory.dialog.cancel")}
+              </Button>
+              <Button
+                data-action="memory-editor-save"
+                size="large"
+                variant="primary"
+                style={{
+                  "border-radius": "999px",
+                }}
+                disabled={store.store.busy}
+                onClick={() => void submit()}
+              >
+                {t("memory.dialog.save")}
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      </Show>
+
+      <Show when={ui.confirm}>
+        {(row) => (
+          <Modal
+            width={374}
+            radius={8}
+            shadow="0 16px 48px 0 rgba(0, 0, 0, 0.16)"
+            padding="20px 24px 24px 24px"
+            onClose={() => setUi("confirm", undefined)}
+          >
+            <div style={{ display: "flex", gap: "8px" }}>
+              {/* 左侧警告图标 */}
+              <div style={{ "flex-shrink": 0, "padding-top": "2px" }}>
+                <Icon name="warning" size="small" style={{ color: "#e02128", width: "20px", height: "20px" }} />
+              </div>
+              {/* 右侧内容区 */}
+              <div style={{ flex: 1, "min-width": 0 }}>
+                {/* 标题行: 标题 + 关闭按钮 */}
+                <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between", "margin-bottom": "8px" }}>
+                  <span style={{ "font-size": "16px", "line-height": "24px", "font-weight": 400, color: text, flex: 1 }}>
+                    {t("memory.dialog.confirmRemove.title")}
+                  </span>
+                  <IconButton
+                    icon="close-small"
+                    variant="ghost"
+                    size="small"
+                    style={{ color: "rgba(0, 0, 0, 0.6)", "flex-shrink": 0 }}
+                    aria-label={t("memory.dialog.close")}
+                    onClick={() => setUi("confirm", undefined)}
+                  />
+                </div>
+                {/* 描述文字 */}
+                <div style={{ "font-size": "14px", "line-height": "22px", color: text, "margin-bottom": "16px" }}>
+                  {t("memory.dialog.confirmRemove.description")}
+                </div>
+                {/* 底部按钮: 右对齐 */}
+                <div style={{ display: "flex", "justify-content": "flex-end", gap: "8px" }}>
+                  <Button
+                    data-action="memory-confirm-cancel"
+                    size="large"
+                    variant="secondary"
+                    style={{
+                      width: "88px",
+                      height: "32px",
+                      background: "rgba(0, 0, 0, 0.05)",
+                      color: text,
+                      "border-radius": "999px",
+                      "border-color": "transparent",
+                    }}
+                    onClick={() => setUi("confirm", undefined)}
+                  >
+                    {t("memory.dialog.cancel")}
+                  </Button>
+                  <Button
+                    data-action="memory-confirm-delete"
+                    size="large"
+                    variant="primary"
+                    style={{
+                      width: "88px",
+                      height: "32px",
+                      background: "#e02128",
+                      color: "#ffffff",
+                      "border-radius": "999px",
+                      "border-color": "transparent",
+                    }}
+                    onClick={() => void remove(row())}
+                  >
+                    {t("memory.dialog.delete")}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </Modal>
+        )}
+      </Show>
+
+      <Show when={ui.notice}>
+        <Modal
+          width={436}
+          radius={20}
+          shadow="0 16px 48px 0 rgba(0, 0, 0, 0.16)"
+          padding="24px 32px"
+          onClose={() => setUi("notice", undefined)}
+        >
+          <div data-memory-notice-title style={{ ...dialogTitle, "margin-bottom": "8px" }}>
+            {t("memory.dialog.sessionDeletedTitle")}
+          </div>
+          <div style={{ "font-size": "14px", "line-height": "22px", color: text, "margin-bottom": "16px" }}>
+            {ui.notice}
+          </div>
+          <div style={dialogActions}>
+            <Button
+              data-action="memory-notice-ok"
+              size="large"
+              variant="primary"
+              class={dialogPrimaryButtonClass}
+              onClick={() => setUi("notice", undefined)}
+            >
+              {t("memory.dialog.ok")}
+            </Button>
+          </div>
+        </Modal>
+      </Show>
+    </Dialog>
+  )
+}

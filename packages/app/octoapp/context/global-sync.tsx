@@ -34,7 +34,9 @@ import { SESSION_RECENT_LIMIT } from "./global-sync/types"
 import { formatServerError } from "@/utils/server-errors"
 import { queryOptions, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/solid-query"
 import { createRefreshQueue, type RefreshQueueOpts } from "./global-sync/queue"
+import type { RefreshControl } from "./global-sync/queue"
 import { directoryKey, replaceProviderList } from "./global-sync/utils"
+import { createPerfLogger, newPerfTraceId, PERF_PREFIX, PERF_TRACE_HEADER } from "@/utils/perf-log"
 
 // jk-j60099994-replace-with-60062650-global-sync-2-start
 // jk-j60099994-replace-with-60062650-global-sync-2-end
@@ -86,6 +88,13 @@ function createGlobalSync() {
   const sessionLoads = new Map<string, Promise<void>>()
   const sessionMeta = new Map<string, { limit: number }>()
   const permissionSyncListeners = new Set<(directory: string, permissions: PermissionRequest[]) => void>()
+  // 当前活跃目录:其 bootstrap 必须先于后台补拉执行。
+  // 用普通变量而非 createSignal:该值只在调度时读取,不需要响应式;同时避免与
+  // 打包流水线注入的 import(该文件含 jk- 注入标记块)产生重复声明。
+  let activeDirectory: string | undefined
+  const setActiveDirectory = (directory?: string) => {
+    activeDirectory = directory
+  }
 
   const [configQuery, providerQuery, pathQuery] = useQueries(() => ({
     queries: [
@@ -189,11 +198,17 @@ function createGlobalSync() {
 
   const paused = () => untrack(() => globalStore.reload) !== undefined
 
+  const isActive = (directory: string) => {
+    if (!activeDirectory) return false
+    return directoryKey(activeDirectory) === directoryKey(directory)
+  }
+
   const queue = createRefreshQueue({
     paused,
     key: directoryKey,
     bootstrap: () => queryClient.fetchQuery({ queryKey: ["bootstrap"] }),
     bootstrapInstance,
+    log: (event, fields) => console.debug("[octo:queue]", event, fields),
   })
 
   const sdkFor = (directory: string) => {
@@ -213,7 +228,16 @@ function createGlobalSync() {
     isBooting: (directory) => booting.has(directory),
     isLoadingSessions: (directory) => sessionLoads.has(directory),
     onBootstrap: (directory) => {
-      void bootstrapInstance(directory)
+      // 收敛队列外入口:child()/peek() 触发的目录级 bootstrap 不再直接执行。
+      // 活跃目录不排队——首条消息不能排在后台补拉之后;并发由「同一时刻只有一个
+      // 活跃目录」约束。其它目录(侧边栏会话行、权限/通知等被动触发)全部入队。
+      if (isActive(directory)) {
+        // 清掉排队项,避免直连一次、队列轮到时又执行一次。
+        queue.clear(directory)
+        void bootstrapInstance(directory)
+        return
+      }
+      queue.push(directory)
     },
     onDispose: (directory) => {
       const key = directoryKey(directory)
@@ -255,12 +279,30 @@ function createGlobalSync() {
     const promise = queryClient
       .fetchQuery({
         queryKey: loadSessionsQueryKey(key),
-        queryFn: () =>
-          loadRootSessionsWithFallback({
+        queryFn: () => {
+          const client = sdkFor(directory)
+          const perf = createPerfLogger(client, directory)
+          const traceId = newPerfTraceId()
+          const startedAt = performance.now()
+          return loadRootSessionsWithFallback({
             directory,
             limit,
-            list: (query) => sdkFor(directory).session.list(query),
+            list: (query) => client.session.list(query, { headers: { [PERF_TRACE_HEADER]: traceId } }),
           })
+            .then((x) => {
+              const totalMs = Math.round((performance.now() - startedAt) * 10) / 10
+              perf.info(PERF_PREFIX.session, "request.complete", {
+                traceId,
+                directory,
+                limit,
+                trigger: "session-list",
+                totalDurationMs: totalMs,
+                resultCount: (x.data ?? []).length,
+                limited: x.limited,
+              })
+              if (totalMs > 500) perf.warn(PERF_PREFIX.slow, "session.request", { traceId, totalMs })
+              return x
+            })
             .then((x) => {
               const nonArchived = (x.data ?? [])
                 .filter((s) => !!s?.id)
@@ -295,7 +337,8 @@ function createGlobalSync() {
                 description: formatServerError(err, language.t),
               })
             })
-            .then(() => null),
+            .then(() => null)
+        },
       })
       .then(() => {})
 
@@ -307,7 +350,7 @@ function createGlobalSync() {
     return promise
   }
 
-  async function bootstrapInstance(directory: string, opts?: RefreshQueueOpts) {
+  async function bootstrapInstance(directory: string, opts?: RefreshQueueOpts, control?: RefreshControl) {
     const key = directoryKey(directory)
     if (!key) return
     const pending = booting.get(key)
@@ -315,6 +358,8 @@ function createGlobalSync() {
 
     children.pin(key)
     const promise = Promise.resolve().then(async () => {
+      // 目录已被移除/队列已 dispose:不要用 ensureChild 把已销毁的 store 复活。
+      if (control?.cancelled()) return
       const child = children.ensureChild(directory)
       const cache = children.vcsCache.get(key)
       if (!cache) return
@@ -361,6 +406,12 @@ function createGlobalSync() {
     const event = e.details
     const recent = isBootstrapRecent({ booting: bootingRoot, bootedAt })
 
+    const eventType: string = event.type
+    if (eventType === "provider.updated") {
+      void queryClient.invalidateQueries({ predicate: (query) => query.queryKey[1] === "providers" })
+      return
+    }
+
     // jk-j60099994-replace-with-60062650-global-sync-1-start
     // jk-j60099994-replace-with-60062650-global-sync-1-end
 
@@ -376,13 +427,19 @@ function createGlobalSync() {
       })
       if (event.type === "server.connected" || event.type === "global.disposed") {
         if (recent) return
-        // server.connected = SSE 重连成功:断连窗口内的事件(session.status idle、
-        // message.part 等)不会重放,本地状态可能过期。补拉时信任服务端快照,
-        // 清掉已实际结束但本地仍 busy 的会话(否则「生成中」永久卡死,只能手动刷新)。
+        // server.connected 且服务端标记 resumed=true 时，断连窗口内的事件已由
+        // Last-Event-ID 增量补发，无需全量 bootstrap（此前每次重连 = N directory ×
+        // 13 请求 + 全局 4 + 每会话强制重拉，本次日志在发消息后第 47 秒触发了一次）。
+        // resumed=false（首次连接 / 服务端重启 / 缓冲已轮转）才回退到全量补拉。
+        const properties = (event as { properties?: { resumed?: unknown } }).properties
+        const resumed = event.type === "server.connected" && properties?.resumed === true
+        if (resumed) return
+        // 补拉时信任服务端快照,清掉已实际结束但本地仍 busy 的会话
+        // (否则「生成中」永久卡死,只能手动刷新)。
         const opts: RefreshQueueOpts | undefined =
           event.type === "server.connected" ? { trustStatusSnapshot: true } : undefined
         for (const directory of Object.keys(children.children)) {
-          queue.push(directory, opts)
+          queue.push(directory, opts, isActive(directory) ? "high" : "normal")
         }
       }
       return
@@ -451,29 +508,59 @@ function createGlobalSync() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["config"] })
       queryClient.invalidateQueries({ queryKey: [null, "providers"] })
+      // per-directory instance-config 必须一起失效，否则重新 bootstrap 会拿到旧配置。
+      queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey[1] === "instance-config",
+      })
       bootstrap.refetch()
     },
+    // 配置更新期间(paused)入队的目录不会自动 drain,结束后必须显式唤醒,
+    // 否则这些目录会一直滞留到下一次 push。
+    onSettled: () => queue.resume(),
   }))
+
+  const commandRefreshes = new Map<string, Promise<void>>()
 
   async function refreshCommands(): Promise<void> {
     await Promise.all(
       Object.keys(children.children).map(async (key) => {
         const existing = children.children[key]
         if (!existing) return
-        try {
-          const res = await sdkFor(key).command.list()
-          existing[1]("command", res.data ?? [])
-        } catch (err) {
-          console.error("Failed to refresh command store", { directory: key, err })
-        }
+        // 同 directory 的并发 command.list() 合并为一次,避免重连/刷新时放大请求。
+        const pending = commandRefreshes.get(key)
+        if (pending) return pending
+        const task = (async () => {
+          try {
+            const res = await sdkFor(key).command.list()
+            existing[1]("command", res.data ?? [])
+          } catch (err) {
+            console.error("Failed to refresh command store", { directory: key, err })
+          }
+        })().finally(() => {
+          if (commandRefreshes.get(key) === task) commandRefreshes.delete(key)
+        })
+        commandRefreshes.set(key, task)
+        return task
       }),
     )
   }
 
-  async function refreshSkills(): Promise<void> {
-    // refresh 响应返回时 server 端 invalidateAll 已完成,后续拉 command 必为新列表
-    await globalSDK.client.app.skills2.refresh()
-    await refreshCommands()
+  let skillRefresh: Promise<void> | undefined
+
+  async function refreshSkills(directory?: string): Promise<void> {
+    // 带上真实目录，避免 /skill/refresh 在无 directory 时回落到 sidecar 的 cwd，
+    // 触发 Home 目录实例初始化。Skill 缓存本身仍是全局失效。
+    // 同一时间窗口内的重复 refresh 合并为一次(skill 缓存是 invalidateAll,一次即可)。
+    if (skillRefresh) return skillRefresh
+    skillRefresh = (async () => {
+      try {
+        await globalSDK.client.app.skills2.refresh(directory ? { directory } : undefined)
+        await refreshCommands()
+      } finally {
+        skillRefresh = undefined
+      }
+    })()
+    return skillRefresh
   }
 
   return {
@@ -489,6 +576,8 @@ function createGlobalSync() {
     peek: children.peek,
     // bootstrap,
     updateConfig: updateConfigMutation.mutateAsync,
+    /** 路由内组件(sync.tsx)上报当前目录,用于 bootstrap 优先级。 */
+    setActiveDirectory,
     get configReady() {
       return configQuery.isSuccess
     },
