@@ -48,6 +48,73 @@ describe("M3 step-level interruption states", () => {
   })
 })
 
+describe("AT19 classification through the event bridge", () => {
+  beforeEach(async () => {
+    await resetDatabase()
+  })
+
+  afterEach(async () => {
+    await resetDatabase()
+  })
+
+  /** Emit one `turn.ended` for a session that holds a claim, through the bridge. */
+  async function turnEnded(reason: unknown) {
+    const { attachRuntimeEventBridge } = await import("../../src/runtime/event-bridge")
+    const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
+    const { TaskPlan } = await import("../../src/runtime/task-plan")
+    const { tmpdir } = await import("../fixture/fixture")
+    const tmp = await tmpdir()
+    // Unique ids per call: the file's other suites reset the database, and a
+    // shared session id made a neighbouring reset land inside this helper.
+    const suffix = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+    const dsh = `ses_bridge_${suffix}`
+    const octo = `ses_bridge_octo_${suffix}`
+    RuntimeSessionMap.upsert({ dshSessionID: dsh, octoSessionID: octo, directory: tmp.path, migrated: false })
+    const plan = TaskPlan.create({ title: "at19 bridge", sessionID: octo, steps: [{ id: "a", title: "a" }] })
+    expect(TaskPlan.claim(plan.planId, "a").ok).toBe(true)
+    let emit: (event: unknown) => void = () => {}
+    attachRuntimeEventBridge({
+      provider: "p",
+      model: "m",
+      onAnyEvent: (listener: (event: unknown) => void) => {
+        emit = listener
+        return () => {
+          emit = () => {}
+        }
+      },
+    } as never)
+    emit({ type: "turn.ended", sessionId: dsh, seq: 9, reason })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    return TaskPlan.status(plan.planId)
+  }
+
+  test("a DSH-shaped quota failure (reason.error) puts the plan in a wait", async () => {
+    const status = await turnEnded({
+      kind: "error",
+      error: { code: "RATE_LIMIT", message: "429 rate limit exceeded", status: 429 },
+    })
+    expect(status.waiting?.reason).toContain("429")
+  })
+
+  test("a network failure nested under reason.error is a wait", async () => {
+    const status = await turnEnded({ kind: "error", error: { code: "NETWORK", message: "fetch failed: ECONNRESET" } })
+    expect(status.waiting).toBeDefined()
+  })
+
+  test("a permanent failure is not treated as transient", async () => {
+    const status = await turnEnded({
+      kind: "error",
+      error: { code: "POLICY", message: "network policy violation", status: 403 },
+    })
+    expect(status.waiting).toBeUndefined()
+  })
+
+  test("an unclassifiable failure is not treated as transient", async () => {
+    const status = await turnEnded({ kind: "error", error: { code: "UNKNOWN" } })
+    expect(status.waiting).toBeUndefined()
+  })
+})
+
 describe("AT19 transient provider waits", () => {
   let TaskPlan: typeof import("../../src/runtime/task-plan").TaskPlan
 

@@ -653,8 +653,6 @@ export const TaskPlan = {
     if (task.status === "running") return { ok: false, reason: "already-running" }
     if (task.status === "succeeded" || task.status === "cancelled") return { ok: false, reason: "already-finished" }
     if (task.status === "failed") return { ok: false, reason: "already-finished" }
-    // The plan is being worked on again: any transient wait is over.
-    TaskPlan.clearWaiting(planId)
     if (!TaskRegistry.claim(task.id, "queued", "running")) {
       const current = TaskRegistry.get(task.id)
       return { ok: false, reason: current?.status === "running" ? "already-running" : "already-finished" }
@@ -713,6 +711,8 @@ export const TaskPlan = {
       addClaim(options.workerSessionID, claim)
     }
     publishAfterCommit({ planId, type: "updated", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
+    // The plan is being worked on again: any transient wait is over.
+    TaskPlan.clearWaiting(planId)
     return { ok: true, step: loadSteps(planId).get(stepId)!, fence }
     })
   },
@@ -1006,8 +1006,15 @@ export const TaskPlan = {
     // every step still held by an executor until after the retry moment.
     for (const stepTask of stepTasks(planId)) {
       if (stepTask.status !== "running") continue
+      const held = stepPayload(stepTask)
       TaskRegistry.update(stepTask.id, {
-        payload: { ...stepPayload(stepTask), leaseExpiresAt: retryAt + CLAIM_LEASE_MS, heartbeatAt: Date.now() },
+        payload: {
+          ...held,
+          // Never shorten a lease that already runs longer, and leave
+          // `heartbeatAt` alone: it means "the executor reported progress",
+          // and writing it here would hide a silent executor.
+          leaseExpiresAt: Math.max(held.leaseExpiresAt ?? 0, retryAt + CLAIM_LEASE_MS),
+        },
       })
     }
     publishAfterCommit({ planId, type: "updated", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
@@ -1020,8 +1027,9 @@ export const TaskPlan = {
     return TaskRegistry.list()
       .filter((task) => task.kind === PLAN_KIND)
       .map((task) => ({ task, payload: planPayload(task) }))
-      // A paused, cancelled or settled plan is never continued by the sweep.
+      // A paused, cancelled or already accepted plan is never continued.
       .filter((entry) => entry.payload.paused !== true && entry.task.status !== "cancelled")
+      .filter((entry) => TaskPlan.status(entry.task.id).acceptance === "pending")
       .filter((entry) => entry.payload.waiting !== undefined && entry.payload.waiting.retryAt <= now)
       .map((entry) => entry.task.id)
   },
@@ -1259,12 +1267,18 @@ export function beginAutoContinue(planId: string) {
   })
 }
 
-export function commitAutoContinue(planId: string) {
+/**
+ * Mark the auto-continue prompt as submitted. The epoch is the one the attempt
+ * started with: a `markWaiting` that lands while the submit is in flight opens
+ * a new generation, and re-reading it here would mark the *new* generation as
+ * already submitted and stop it from ever being continued.
+ */
+export function commitAutoContinue(planId: string, startedEpoch?: number) {
   return atomic(() => {
   const plan = TaskRegistry.get(planId)
   if (!plan || plan.kind !== PLAN_KIND) return
   const payload = (plan.payload ?? {}) as Record<string, unknown>
-  const epoch = typeof payload.recoveryEpoch === "number" ? payload.recoveryEpoch : 0
+  const epoch = startedEpoch ?? (typeof payload.recoveryEpoch === "number" ? payload.recoveryEpoch : 0)
   TaskRegistry.update(planId, {
     payload: { ...payload, autoContinueState: "submitted", autoContinuedAt: Date.now(), autoContinueEpoch: epoch },
   })

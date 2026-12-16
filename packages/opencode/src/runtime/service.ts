@@ -185,7 +185,7 @@ async function continueRecoveredPlan(planId: string, directory?: string) {
   await owner.runtime
     .submit(dshSessionID, [{ type: "text", text }], record.idempotencyKey)
     .then(() => {
-      commitAutoContinue(planId)
+      commitAutoContinue(planId, epoch)
       Dispatch.settle(record.actionId)
     })
     .catch((error) => {

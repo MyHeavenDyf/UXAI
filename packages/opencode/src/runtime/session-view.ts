@@ -288,11 +288,14 @@ export async function listRuntimeSessionInfos(
         // background.
         const recentlyRefreshed =
           projection !== undefined && Date.now() - projection.refreshedAt < LIST_REFRESH_WINDOW_MS
+        // `refreshedAt === 0` is a title lock written before the first refresh:
+        // it has never read the log, so its counters are empty by construction.
+        const unread = projection !== undefined && projection.refreshedAt === 0
         pending.push({
           mapping,
           item,
-          stale: !projection || (!recentlyRefreshed && projection.updatedAt < updatedAt),
-          deferred: recentlyRefreshed && projection.updatedAt < updatedAt,
+          stale: !projection || unread || (!recentlyRefreshed && projection.updatedAt < updatedAt),
+          deferred: !unread && recentlyRefreshed && projection.updatedAt < updatedAt,
         })
       }
 

@@ -188,9 +188,27 @@ const TRANSIENT_RETRY_MS = 60_000
  * transient: a real failure must not be silently retried.
  */
 function isTransientFailure(reason: Record<string, unknown>) {
-  const fields = [reason.code, reason.status, reason.type, reason.kind, reason.message, reason.name]
-    .filter((value): value is string => typeof value === "string")
-    .map((value) => value.toLowerCase())
+  // DSH's `turn/end` error reason is `{ kind: "error", error: LlmFailure }`: the
+  // failure itself lives under `error` (`code`, `message`, numeric `status`),
+  // and the top level carries only `kind`. Reading the top level alone made
+  // every real failure unclassifiable.
+  const failure = asRecord(reason.error)
+  const fields = [
+    reason.code,
+    reason.status,
+    reason.type,
+    reason.kind,
+    reason.message,
+    reason.name,
+    failure.code,
+    failure.status,
+    failure.type,
+    failure.kind,
+    failure.message,
+    failure.name,
+  ]
+    .filter((value) => typeof value === "string" || typeof value === "number")
+    .map((value) => String(value).toLowerCase())
   if (fields.length === 0) return false
   const text = fields.join(" ")
   if (/\b429\b|\b503\b|\b408\b/.test(text)) return true
@@ -268,10 +286,11 @@ function readExitCode(
     const byStep = call.turn === undefined ? [] : claims.filter((claim) => claim.turn === call.turn && claim.step === call.step)
     const byTurn = call.turn === undefined ? [] : claims.filter((claim) => claim.turn === call.turn)
     // A claim is usually taken in an earlier step of the same turn than the
-    // tool call it authorizes, so with several claims in one turn the call
-    // belongs to the newest claim that was already taken at or before the
-    // call's step. Two claims taken in the same step stay ambiguous and are
-    // refused — evidence is never guessed.
+    // tool call it authorizes, so an exact step match cannot be required: a
+    // single claim taken before the call binds it. With two claims both
+    // preceding the call the attribution is a guess (the model may claim two
+    // ready steps and then run the first one's command), so that case — like
+    // two claims in the same step — is refused: evidence is never guessed.
     const preceding =
       call.turn === undefined || call.step === undefined
         ? []
@@ -632,8 +651,10 @@ function readExitCode(
       // nothing is failed and no limit is worked around.
       if (kind === "error" && isTransientFailure(reason)) {
         const detail = JSON.stringify(reason).slice(0, 200)
-        for (const claim of TaskPlan.claimsForSession(mapping.octoSessionID)) {
-          TaskPlan.markWaiting(claim.planId, detail, Date.now() + TRANSIENT_RETRY_MS)
+        // One wait per plan: a session may hold several claims of the same
+        // plan, and marking it twice would open two generations.
+        for (const planId of new Set(TaskPlan.claimsForSession(mapping.octoSessionID).map((claim) => claim.planId))) {
+          TaskPlan.markWaiting(planId, detail, Date.now() + TRANSIENT_RETRY_MS)
         }
       }
       if (
