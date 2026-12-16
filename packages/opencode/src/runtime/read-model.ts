@@ -336,7 +336,11 @@ export function setProjectionTitle(
 ) {
   const now = Date.now()
   Database.use((db) => {
-    const lock = { title, title_locked: true, updated_at: now, refreshed_at: now }
+    // `refreshed_at` is the projection's freshness watermark: writing `now`
+    // here would make a row that has never read the log (or a stale one) look
+    // fresh for the list's freshness window, and the list would answer with
+    // empty counters. The watermark is left to the refresh itself.
+    const lock = { title, title_locked: true, updated_at: now }
     if (!identity) {
       db.update(RuntimeSessionProjectionTable)
         .set(lock)
@@ -363,7 +367,7 @@ export function setProjectionTitle(
         tool_call_count: 0,
         running: false,
         migrated: identity.migrated ?? false,
-        refreshed_at: now,
+        refreshed_at: 0,
       })
       .onConflictDoUpdate({ target: RuntimeSessionProjectionTable.dsh_session_id, set: lock })
       .run()

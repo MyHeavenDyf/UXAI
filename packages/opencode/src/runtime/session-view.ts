@@ -316,7 +316,15 @@ export async function listRuntimeSessionInfos(
       )
       const later = pending.filter((entry) => (entry.stale && !now.includes(entry)) || entry.deferred === true)
       await pooled(now, 4, refresh)
-      for (const entry of later) void refresh(entry).catch(() => {})
+      for (const entry of later) {
+        void refresh(entry).catch((error: unknown) => {
+          listWarnOnce(
+            `a background projection refresh failed for ${entry.mapping.octoSessionID}: ${String(
+              (error as { message?: string } | undefined)?.message ?? error,
+            )}`,
+          )
+        })
+      }
 
       for (const { mapping, item } of pending) {
         const projection = getProjection(mapping.dshSessionID)

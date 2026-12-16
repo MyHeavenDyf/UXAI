@@ -1002,6 +1002,14 @@ export const TaskPlan = {
         autoContinueEpoch: undefined,
       },
     })
+    // The sweep must not steal the plan while it waits: extend the lease of
+    // every step still held by an executor until after the retry moment.
+    for (const stepTask of stepTasks(planId)) {
+      if (stepTask.status !== "running") continue
+      TaskRegistry.update(stepTask.id, {
+        payload: { ...stepPayload(stepTask), leaseExpiresAt: retryAt + CLAIM_LEASE_MS, heartbeatAt: Date.now() },
+      })
+    }
     publishAfterCommit({ planId, type: "updated", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
     return TaskPlan.status(planId)
     })
