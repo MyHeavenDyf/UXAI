@@ -268,7 +268,10 @@ cd .tmp/baseline-cfc4031/packages/opencode && bunx --bun bun@1.3.13 test --timeo
   **相对值**上不满足任务书「p95 不高于 dev 基线 20%」，但在**绝对值**上每次请求 ≤110ms。
 - 进程内存：DSH 需要额外的 ~457MB 子进程；宿主也从 ~398MB 增至 ~1.2GB（随包 runtime 与
   桥接）。这是发布时需要告知的包体与内存代价。
-- 未测：25k/50k 长历史恢复、首 token 延迟、真实 provider 下的端到端延迟（需凭据）。
+- **首 token（DSH 侧）**：p50 72ms / p95 104ms，整轮 prompt p50 113ms / p95 165ms（stub 即时响应）
+  ——约 64% 的往返发生在首 token 之前（runtime + 模型桥 + provider 调用）。in-tree 侧未测
+  （其首 token 需走产品事件总线）。
+- 未测：真实 provider 下的端到端延迟（需凭据）。
 
 
 ## 12. M6 长历史恢复包线（2026-12-17，macOS 26.5 arm64）
