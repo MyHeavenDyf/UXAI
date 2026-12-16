@@ -36,16 +36,37 @@ export const { use: useModelStatus, provider: ModelStatusProvider } = createSimp
     // 服务端重启后 sequence 会归零,不加 force 会把所有新事件当成过期事件丢弃。
     // 同时记录发起请求时的 store.version：响应回来前如果已经应用过更新的 SSE
     // 事件或连接状态变过，则丢弃这个旧快照，避免强制快照把新状态覆盖回去。
+    // 快照接口失败与 SSE 断连是两件事：SSE 断连由下面的 connected effect 处理，
+    // 这里只负责“接口暂时不可用”时按有上限的指数退避自动重试。
+    const RETRY_BASE_MS = 500
+    const RETRY_MAX_MS = 15_000
     let retryTimer: ReturnType<typeof setTimeout> | undefined
-    onCleanup(() => {
+    let retryAttempt = 0
+    const clearRetry = () => {
       if (retryTimer) clearTimeout(retryTimer)
-    })
+      retryTimer = undefined
+    }
+    onCleanup(clearRetry)
+    const scheduleRetry = (delayMs?: number) => {
+      // 断连时暂停重试：重连会立即重新拉取。
+      if (!globalSDK.connected) return
+      if (retryTimer) return
+      const delay = delayMs ?? Math.min(RETRY_BASE_MS * 2 ** retryAttempt, RETRY_MAX_MS)
+      retryAttempt += 1
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined
+        void fetchSnapshot({ force: true, resetChecking: true })
+      }, delay)
+    }
     const fetchSnapshot = async (options?: { force?: boolean; resetChecking?: boolean; retry?: boolean }) => {
       const version = store.version
       try {
         const result = await client().modelStatus.list(directory() ? { directory: directory() } : undefined)
         const data = result.data
         if (!data) return
+        // 接口可用：清掉退避状态。
+        clearRetry()
+        retryAttempt = 0
         const applied = applySnapshot((data.models ?? []) as ModelStatusValue[], data.sequence, {
           force: options?.force === true,
           ifVersion: version,
@@ -54,14 +75,11 @@ export const { use: useModelStatus, provider: ModelStatusProvider } = createSimp
           enabled: data.enabled !== false,
         })
         // 请求期间收到了更新的事件：延迟再拉一次，拿到稳定后的完整快照。
-        if (!applied && options?.retry !== false) {
-          retryTimer = setTimeout(() => {
-            void fetchSnapshot({ force: true, resetChecking: true, retry: false })
-          }, 100)
-        }
+        if (!applied && options?.retry !== false) scheduleRetry(100)
       } catch {
-        // 断开连接后不能继续展示旧的绿色状态
+        // 拿不到状态就不能继续展示旧的绿色状态；SSE 仍连接时自动重试。
         setConnected(false)
+        scheduleRetry()
       }
     }
 
@@ -105,8 +123,12 @@ export const { use: useModelStatus, provider: ModelStatusProvider } = createSimp
         (connected) => {
           if (!connected) {
             setConnected(false)
+            clearRetry()
             return
           }
+          // 重连：重置退避并立即重建基线。
+          clearRetry()
+          retryAttempt = 0
           void fetchSnapshot({ force: true, resetChecking: true })
         },
         { defer: true },
@@ -120,6 +142,8 @@ export const { use: useModelStatus, provider: ModelStatusProvider } = createSimp
       const next = directory()
       if (next === lastDirectory) return
       lastDirectory = next
+      clearRetry()
+      retryAttempt = 0
       applySnapshot([], 0, { force: true, resetChecking: true })
       void fetchSnapshot({ force: true, resetChecking: true })
     })

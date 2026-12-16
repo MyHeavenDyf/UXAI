@@ -24,11 +24,28 @@ describe("ModelStatusProbe.probe", () => {
     expect(outcome.classification).toEqual({ kind: "definitive", reasonCode: "AUTH_FAILED", scope: "account" })
   })
 
-  test("404 / 405 / 403 mean the endpoint is unsupported, not a failure", async () => {
-    for (const status of [403, 404, 405]) {
+  test("404 / 405 mean the endpoint has no model list and can be cached", async () => {
+    for (const status of [404, 405]) {
       const outcome = await run(async () => response(status))
       expect(outcome.kind).toBe("unsupported")
+      if (outcome.kind !== "unsupported") continue
+      expect(outcome.terminal).toBe(true)
     }
+  })
+
+  test("an ambiguous 403 stays unknown and must be retried", async () => {
+    const outcome = await run(async () => response(403, "Forbidden"))
+    expect(outcome.kind).toBe("unsupported")
+    if (outcome.kind !== "unsupported") return
+    // 不能当成永久不支持：配置修好后还要重探
+    expect(outcome.terminal).toBe(false)
+  })
+
+  test("a 403 that names an invalid credential is an authentication failure", async () => {
+    const outcome = await run(async () => response(403, '{"error":{"message":"invalid api key provided"}}'))
+    expect(outcome.kind).toBe("failure")
+    if (outcome.kind !== "failure") return
+    expect(outcome.classification).toEqual({ kind: "definitive", reasonCode: "AUTH_FAILED", scope: "account" })
   })
 
   test("429 is a rate limit with retry-after", async () => {
@@ -150,14 +167,37 @@ describe("ModelStatusProbe.probe", () => {
     expect(ModelStatusProbe.extractModelIds(null)).toBeUndefined()
   })
 
-  test("isModelListed matches exact ids, case differences and vendor prefixes", () => {
+  test("isModelListed matches exact ids, case differences and one-sided vendor prefixes", () => {
     const ids = new Set(["glm-5.3", "vendor/deepseek-v4"])
     expect(ModelStatusProbe.isModelListed(ids, "glm-5.3")).toBe(true)
     expect(ModelStatusProbe.isModelListed(ids, "GLM-5.3")).toBe(true)
+    // 只有一侧带前缀时才按尾段匹配
     expect(ModelStatusProbe.isModelListed(ids, "deepseek-v4")).toBe(true)
     expect(ModelStatusProbe.isModelListed(ids, "vendor/deepseek-v4")).toBe(true)
     expect(ModelStatusProbe.isModelListed(ids, "vendor/glm-5.3")).toBe(true)
     expect(ModelStatusProbe.isModelListed(ids, "glm-5.2")).toBe(false)
     expect(ModelStatusProbe.isModelListed(ids, undefined)).toBe(false)
+  })
+
+  test("isModelListed never matches two different vendors with the same tail", () => {
+    const ids = new Set(["vendor-a/model-x"])
+    expect(ModelStatusProbe.isModelListed(ids, "vendor-b/model-x")).toBe(false)
+    expect(ModelStatusProbe.isModelListed(ids, "vendor-a/model-x")).toBe(true)
+    expect(ModelStatusProbe.isModelListed(ids, "model-x")).toBe(true)
+  })
+
+  test("an oversized model list is never buffered", async () => {
+    // 没有 Content-Length 的分块响应：必须边读边算，超限即取消。
+    const chunk = new Uint8Array(1024 * 1024).fill(97)
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let index = 0; index < 8; index++) controller.enqueue(chunk)
+        controller.close()
+      },
+    })
+    const outcome = await run(async () => new Response(stream, { status: 200 }))
+    expect(outcome.kind).toBe("healthy")
+    if (outcome.kind !== "healthy") return
+    expect(outcome.modelIds).toBeUndefined()
   })
 })

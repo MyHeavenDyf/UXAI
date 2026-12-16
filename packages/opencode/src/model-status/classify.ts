@@ -56,6 +56,10 @@ const BUSY_MESSAGE = /overloaded|at capacity|server is busy|too many concurrent/
 const MODEL_MISSING_MESSAGE =
   /model[\s\S]{0,60}?(?:not found|does not exist|doesn't exist|no such|unknown model|invalid model|not exist)|no such model/i
 
+/** 403 只有在服务商明确说是凭据问题时才是账号级鉴权失败（裸 "Unauthorized" 太常见，不算证据）。 */
+const AUTH_MESSAGE =
+  /invalid[_\s-]?(?:api[_\s-]?)?key|invalid token|expired (?:api )?key|incorrect api key|api key (?:is )?(?:invalid|not valid|missing|revoked)|authentication failed|invalid authentication/i
+
 const MODEL_ACCESS_MESSAGE =
   /(?:no|not) (?:access|permission|permitted|allowed)[\s\S]{0,60}?model|model[\s\S]{0,60}?(?:access denied|not permitted|not allowed|permission denied|forbidden)/i
 
@@ -127,7 +131,8 @@ export function classify(input: ErrorInput, now = Date.now()): Classification {
     case 401:
       return { kind: "definitive", reasonCode: "AUTH_FAILED", scope: "account" }
     case 403:
-      // 只有服务商明确说"没有这个模型的权限"才是模型级确定性错误。
+      // 明确凭据问题 → 账号级鉴权失败；明确模型权限问题 → 模型级确定性错误。
+      if (AUTH_MESSAGE.test(message)) return { kind: "definitive", reasonCode: "AUTH_FAILED", scope: "account" }
       if (MODEL_ACCESS_MESSAGE.test(message)) {
         return { kind: "definitive", reasonCode: "MODEL_ACCESS_DENIED", scope: "model" }
       }

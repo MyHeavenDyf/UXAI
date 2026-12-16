@@ -52,6 +52,19 @@ describe("ModelStatusClassify", () => {
     })
   })
 
+  test("403 becomes an auth failure only with explicit credential evidence", () => {
+    expect(classify({ statusCode: 403, responseBody: '{"error":{"message":"invalid api key provided"}}' })).toEqual({
+      kind: "definitive",
+      reasonCode: "AUTH_FAILED",
+      scope: "account",
+    })
+    // 裸 Unauthorized / Forbidden 常见于 WAF、区域限制、key 缺少列表权限：不能标红。
+    expect(classify({ statusCode: 403, message: "Unauthorized" })).toEqual({
+      kind: "transient",
+      reasonCode: "PROVIDER_ERROR_TRANSIENT",
+    })
+  })
+
   test("gateway timeouts are timeouts, not transient provider errors", () => {
     expect(classify({ statusCode: 504 })).toEqual({ kind: "timeout", reasonCode: "REQUEST_TIMEOUT" })
   })

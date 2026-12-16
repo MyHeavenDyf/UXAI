@@ -134,6 +134,41 @@ describe("ModelStatusHealth", () => {
     })
   })
 
+  test("an ambiguous 403 is retried instead of being cached as unprobeable", async () => {
+    await withInstance(async (ctx) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "m1" }])
+      let calls = 0
+      const instance = checker(ctx, [target()], async () => {
+        calls++
+        return new Response("Forbidden", { status: 403 })
+      })
+      await instance.refresh({ all: true })
+      await Bun.sleep(50)
+      await instance.refresh({ all: true })
+      await Bun.sleep(50)
+      expect(calls).toBe(2)
+      expect(ModelStatus.get(ModelKey.make("ascend", "m1"))?.availability).toBe("unknown")
+      instance.stop()
+    })
+  })
+
+  test("a cancelled probe never marks the endpoint unprobeable", async () => {
+    await withInstance(async (ctx) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "m1" }])
+      let calls = 0
+      const instance = checker(ctx, [target()], async () => {
+        calls++
+        throw new DOMException("Aborted", "AbortError")
+      })
+      await instance.refresh({ all: true })
+      await Bun.sleep(50)
+      await instance.refresh({ all: true })
+      await Bun.sleep(50)
+      expect(calls).toBe(2)
+      instance.stop()
+    })
+  })
+
   test("invalidate re-probes endpoints that were marked unsupported", async () => {
     await withInstance(async (ctx) => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "m1" }])

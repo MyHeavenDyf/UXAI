@@ -121,7 +121,8 @@ export function createChecker(options: CheckerOptions): HealthChecker {
     if (outcome.kind === "healthy") {
       // 列表可解析但没有这个模型：端点可达 ≠ 模型可用。不标红（分页、子集、
       // 命名差异都可能导致缺席），但也绝不能标绿。
-      if (outcome.modelIds && !isModelListed(outcome.modelIds, target.apiModelID, target.modelID)) {
+      // 只用真实调用会发送的 id 判定；本地 model.id 仅在没有 api.id 时兜底。
+      if (outcome.modelIds && !isModelListed(outcome.modelIds, target.apiModelID || target.modelID)) {
         return { ...base, status: "unknown", errorCode: "STATUS_UNKNOWN", errorMessage: "Model not listed by the provider model list" }
       }
       return { ...base, status: "healthy", latencyMs: outcome.latencyMs, consecutiveFailures: 0 }
@@ -233,7 +234,8 @@ export function createChecker(options: CheckerOptions): HealthChecker {
           errorMessage: `Model list probe unsupported: ${outcome.reason}`,
         }
         for (const target of group) ModelStatus.applyProbeResult(target.modelKey, next, ctx, { publish: false })
-        unprobeable.add(key)
+        // 只有确认"没有模型列表接口"才停止探测；403 / 取消 / 超时下次还要重试。
+        if (outcome.terminal) unprobeable.add(key)
         completed("cancelled")
         return
       }

@@ -40,7 +40,12 @@ export type ProbeOutcome =
       /** Ids advertised by `/models`; undefined when the list could not be parsed. */
       modelIds?: Set<string>
     }
-  | { kind: "unsupported"; reason: string }
+  | {
+      kind: "unsupported"
+      reason: string
+      /** True only when the endpoint is known not to expose a model list (404 / 405). */
+      terminal: boolean
+    }
   | { kind: "failure"; classification: Classification; latencyMs?: number; errorMessage?: string }
 
 export interface ProbeOptions {
@@ -82,31 +87,77 @@ export function extractModelIds(payload: unknown): Set<string> | undefined {
 }
 
 /**
- * Tolerant id match: providers may advertise the same model with a different
- * case or behind a `vendor/` prefix. `model.api.id` is the id a real call
- * sends, `model.id` is only the local key.
+ * Id match against a `/models` listing.
+ *
+ * - 完整 ID 相等（大小写不敏感）才算命中。
+ * - 只有当**恰好一侧**带 `vendor/` 前缀时才按尾段匹配（网关只在一边加前缀）。
+ * - 两侧都带前缀且不同 → 绝不匹配：`vendor-a/model-x` 与 `vendor-b/model-x`
+ *   是两个模型，尾段相同不能证明存在。
  */
 export function isModelListed(ids: Set<string>, ...candidates: (string | undefined)[]): boolean {
   const listed = [...ids].map((id) => id.toLowerCase())
   const full = new Set(listed)
-  const tails = new Set(listed.map((id) => id.slice(id.lastIndexOf("/") + 1)))
+  const bare = new Set<string>()
+  const prefixedTails = new Set<string>()
+  for (const id of listed) {
+    const index = id.lastIndexOf("/")
+    if (index === -1) bare.add(id)
+    else prefixedTails.add(id.slice(index + 1))
+  }
   return candidates.some((candidate) => {
     if (!candidate) return false
     const value = candidate.toLowerCase()
-    return full.has(value) || tails.has(value.slice(value.lastIndexOf("/") + 1))
+    if (full.has(value)) return true
+    const index = value.lastIndexOf("/")
+    // 候选带前缀：只有列表里存在"无前缀的同尾段 id"才算命中。
+    if (index !== -1) return bare.has(value.slice(index + 1))
+    // 候选不带前缀：只有列表里存在"带前缀的同尾段 id"才算命中。
+    return prefixedTails.has(value)
   })
 }
 
+/**
+ * Read a `/models` body without ever buffering more than MAX_LIST_BYTES:
+ * chunked responses have no trustworthy Content-Length, so the cap has to be
+ * enforced while streaming.
+ */
 async function readModelIds(response: Response): Promise<Set<string> | undefined> {
   const declared = Number(response.headers.get("content-length") ?? "")
   if (Number.isFinite(declared) && declared > MAX_LIST_BYTES) {
     await response.body?.cancel().catch(() => undefined)
     return undefined
   }
-  const text = await response.text().catch(() => undefined)
-  if (text === undefined || text.length > MAX_LIST_BYTES) return undefined
+  const body = response.body
+  if (!body) return undefined
+  const reader = body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
   try {
-    return extractModelIds(JSON.parse(text))
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value) continue
+      total += value.byteLength
+      if (total > MAX_LIST_BYTES) {
+        await reader.cancel().catch(() => undefined)
+        return undefined
+      }
+      chunks.push(value)
+    }
+  } catch {
+    await reader.cancel().catch(() => undefined)
+    return undefined
+  } finally {
+    reader.releaseLock?.()
+  }
+  const bytes = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  try {
+    return extractModelIds(JSON.parse(new TextDecoder().decode(bytes)))
   } catch {
     return undefined
   }
@@ -134,10 +185,9 @@ export async function probe(request: ProbeRequest, options: ProbeOptions): Promi
       return { kind: "healthy", latencyMs, modelIds: await readModelIds(response) }
     }
     const body = await response.text().catch(() => "")
-    // 404 / 405 / 403 mean "this provider does not expose a model list we can
-    // trust" — that is not a provider failure, so we stop probing it.
-    if (response.status === 404 || response.status === 405 || response.status === 403) {
-      return { kind: "unsupported", reason: `models endpoint returned ${response.status}` }
+    // 404 / 405 说明这个 provider 根本没有模型列表接口：停止探测，且可以长期缓存。
+    if (response.status === 404 || response.status === 405) {
+      return { kind: "unsupported", reason: `models endpoint returned ${response.status}`, terminal: true }
     }
     const classification = ModelStatusClassify.classify(
       {
@@ -148,13 +198,19 @@ export async function probe(request: ProbeRequest, options: ProbeOptions): Promi
       },
       now(),
     )
+    if (response.status === 403 && classification.kind !== "definitive") {
+      // 403 更常见的是「key 没有 models 列表权限」而不是鉴权失败：不能标红，
+      // 也不能当成永久不支持（否则配置修好后不再重探）。
+      return { kind: "unsupported", reason: "models endpoint returned 403", terminal: false }
+    }
     // 先脱敏再截断（Redact.text 内部按脱敏后的文本截断），避免把跨边界的 token 前缀漏出去。
     return { kind: "failure", classification, latencyMs, errorMessage: Redact.text(body) }
   } catch (error) {
-    if (options.signal?.aborted) return { kind: "unsupported", reason: "probe aborted" }
+    // 取消 / 超时不是「接口不支持」：绝不能缓存为不可探测。
+    if (options.signal?.aborted) return { kind: "unsupported", reason: "probe aborted", terminal: false }
     const extracted = ModelStatusClassify.extract(error)
     const classification = ModelStatusClassify.classify(extracted, now())
-    if (classification.kind === "ignore") return { kind: "unsupported", reason: "probe aborted" }
+    if (classification.kind === "ignore") return { kind: "unsupported", reason: "probe aborted", terminal: false }
     return { kind: "failure", classification, latencyMs: elapsed(), errorMessage: Redact.text(extracted.message) }
   }
 }
