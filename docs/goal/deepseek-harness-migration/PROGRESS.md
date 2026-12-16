@@ -284,6 +284,27 @@
 - 任何需验收的步骤在模型侧都必须有宿主证据；声称命令验证时必须是真实 `exitCode=0` 的 command 证据；`manual`/`external` 只能走产品签收。
 - checkpoint 属于单个 attempt（旧 fence 被拒）；暂停/恢复/取消不再影响同 session 的其它计划。
 
+### M3 长程任务调度、暂停、恢复与幂等（进行中）
+
+| # | 步骤 | 缺陷 | 状态 | 证据 |
+|---|---|---|---|---|
+| M3-1 | 暂停/继续必须等真实停止确认；plan 生命周期相位 | B02 | **已完成** | `abortAndConfirmSession`；Hono + Effect 双后端；`repro-recovery` B02 两例翻转 |
+| M3-2 | 按 attempt 的租约、心跳与真实执行者；逐 attempt 恢复 | B04 | **已完成** | `runtime-registry` + claim 记录 executorPid/lease；checkpoint 续租；`repro-recovery` B04 三例翻转 |
+| M3-3 | auto-continue 恢复代次；sweep 真正调度 | B08 | **已完成** | `recoveryEpoch` + 幂等键含代次；`repro-recovery` B08 一例翻转 |
+| M3-4 | mutation 的 fence 与作用域 | B09 | **已完成** | 见 M2-4 |
+| M3-5 | idle 记账按标记释放 | B10 | **已完成** | `markRuntimeIdle` 只在有标记时递减；`repro-recovery` B10 一例翻转 |
+| M3-6 | 监督器触发：启动 / 周期（60s）/ runtime 退出 | M3 | **已完成** | `service.ts`：启动恢复、60s 扫描、DSH 退出即恢复并续跑 |
+| M3-7 | 持久化 dispatch 记录、退避、可取消；会话 idle 与网络/额度恢复触发 | M3 | **待做** | — |
+| M3-8 | 状态机完整化（步骤 interrupted/recovering、awaiting_confirmation）与连续三次崩溃恢复验证 | M3 | **待做** | — |
+
+**M3 已落地行为**
+
+- 暂停/继续不再把「cancel 的 ACK」当成「真实退出」：未确认时 plan 停在 `pausing`/`resuming`，attempt 保持原状、不可重排、不可重新领取，响应返回 `stop-unconfirmed`。
+- attempt 的存亡由「执行者进程 + 心跳租约」决定，宿主 pid 仅作诊断；checkpoint 即心跳。
+- 恢复只动真正失联的 attempt；同计划里仍在执行的步骤不受影响。
+- auto-continue 按恢复代次幂等：同代次去重，新代次可再次续跑。
+- 恢复上界：租约 180s、扫描 60s、DSH 退出即时触发。
+
 ### 本轮新增环境事实
 
 - **真实 DSH 运行时已在本机跑通**：`@deepseek-ai/dsh@0.2.2-rc.5` 安装于 `.tmp/dsh`，Node v24.22.3 取自本机 DSH 应用并复制到 `.tmp/node24`。
