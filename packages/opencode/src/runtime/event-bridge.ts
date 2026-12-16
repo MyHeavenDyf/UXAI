@@ -253,8 +253,25 @@ function readExitCode(
     // cannot be required.
     const byStep = call.turn === undefined ? [] : claims.filter((claim) => claim.turn === call.turn && claim.step === call.step)
     const byTurn = call.turn === undefined ? [] : claims.filter((claim) => claim.turn === call.turn)
+    // A claim is usually taken in an earlier step of the same turn than the
+    // tool call it authorizes, so with several claims in one turn the call
+    // belongs to the newest claim that was already taken at or before the
+    // call's step. Two claims taken in the same step stay ambiguous and are
+    // refused — evidence is never guessed.
+    const preceding =
+      call.turn === undefined || call.step === undefined
+        ? []
+        : byTurn.filter((claim) => claim.step !== undefined && claim.step <= (call.step ?? Number.MAX_SAFE_INTEGER))
+    const newest = preceding.reduce<ActiveClaim[]>((best, claim) => {
+      if (best.length === 0) return [claim]
+      const bestStep = best[0]!.step ?? -1
+      const claimStep = claim.step ?? -1
+      if (claimStep > bestStep) return [claim]
+      if (claimStep === bestStep) return [...best, claim]
+      return best
+    }, [])
     const candidates: ActiveClaim[] =
-      byStep.length === 1 ? byStep : byTurn.length === 1 ? byTurn : claims.length === 1 ? claims : []
+      byStep.length === 1 ? byStep : newest.length === 1 ? newest : byTurn.length === 1 ? byTurn : claims.length === 1 ? claims : []
     if (candidates.length !== 1) return
     const claim = candidates[0]!
     sessionBindings(sessionId).set(call.callId, {

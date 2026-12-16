@@ -196,6 +196,70 @@ describe("M2 exit codes are never synthesized", () => {
   })
 })
 
+describe("M2 several claims in one turn", () => {
+  beforeEach(async () => {
+    await resetDatabase()
+  })
+
+  afterEach(async () => {
+    await resetDatabase()
+  })
+
+  test("a tool call binds to the newest claim taken at or before its step", async () => {
+    await using tmp = await tmpdir()
+    const dsh = "ses_multi_dsh"
+    const octo = "ses_multi_octo"
+    RuntimeSessionMap.upsert({ dshSessionID: dsh, octoSessionID: octo, directory: tmp.path, migrated: false })
+    const plan = TaskPlan.create({
+      title: "multi claim",
+      sessionID: octo,
+      steps: [
+        { id: "a", title: "a" },
+        { id: "b", title: "b" },
+      ],
+    })
+    // The model claims one step per DSH step of the same turn.
+    expect(TaskPlan.claim(plan.planId, "a", { turn: 1, step: 1 }).ok).toBe(true)
+    expect(TaskPlan.claim(plan.planId, "b", { turn: 1, step: 2 }).ok).toBe(true)
+
+    const emit = bridge()
+    // Step 1 belongs to the claim taken in step 1 …
+    emit(toolCall(dsh, 1, "call-a", "bash", { command: "a.sh" }, { turn: 1, step: 1 }))
+    emit(toolResult(dsh, 2, "call-a", "a out", 0))
+    // … and a later step to the newest claim already taken before it.
+    emit(toolCall(dsh, 3, "call-b", "bash", { command: "b.sh" }, { turn: 1, step: 3 }))
+    emit(toolResult(dsh, 4, "call-b", "b out", 0))
+
+    expect(Evidence.forStep(plan.planId, "a").map((row) => row.command)).toEqual(["a.sh"])
+    expect(Evidence.forStep(plan.planId, "b").map((row) => row.command)).toEqual(["b.sh"])
+  })
+
+  test("two claims taken in the same step stay ambiguous and record nothing", async () => {
+    await using tmp = await tmpdir()
+    const dsh = "ses_ambig_dsh"
+    const octo = "ses_ambig_octo"
+    RuntimeSessionMap.upsert({ dshSessionID: dsh, octoSessionID: octo, directory: tmp.path, migrated: false })
+    const plan = TaskPlan.create({
+      title: "ambiguous",
+      sessionID: octo,
+      steps: [
+        { id: "a", title: "a" },
+        { id: "b", title: "b" },
+      ],
+    })
+    expect(TaskPlan.claim(plan.planId, "a", { turn: 1, step: 1 }).ok).toBe(true)
+    expect(TaskPlan.claim(plan.planId, "b", { turn: 1, step: 1 }).ok).toBe(true)
+
+    const emit = bridge()
+    emit(toolCall(dsh, 1, "call-x", "bash", { command: "x.sh" }, { turn: 1, step: 2 }))
+    emit(toolResult(dsh, 2, "call-x", "x out", 0))
+
+    // Evidence is never guessed: an ambiguous call records nothing.
+    expect(Evidence.forStep(plan.planId, "a")).toHaveLength(0)
+    expect(Evidence.forStep(plan.planId, "b")).toHaveLength(0)
+  })
+})
+
 describe("B05 evidence attribution", () => {
   beforeEach(async () => {
     await resetDatabase()
