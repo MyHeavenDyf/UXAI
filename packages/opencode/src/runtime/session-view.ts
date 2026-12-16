@@ -256,15 +256,22 @@ export async function listRuntimeSessionInfos(
       // mapping table that was rolled back), and only a live runtime can
       // discover them. The global list is the one that used to boot a process
       // per directory, so the guard is limited to it.
-      const known =
-        options.directory !== undefined ||
-        RuntimeSessionMap.list().some((mapping) => realPath(mapping.directory) === realPath(target))
+      const known = RuntimeSessionMap.list().some((mapping) => realPath(mapping.directory) === realPath(target))
       if (known) {
         const started = await getRuntime(target).catch((error: unknown) => {
           listWarnOnce(String((error as { message?: string } | undefined)?.message ?? error))
           return undefined
         })
         if (started) live.push(started)
+      } else if (options.directory !== undefined) {
+        // An explicitly requested directory may hold DSH sessions that have no
+        // mapping yet (created by another host, or a mapping table that was
+        // rolled back) and only a live runtime can discover them. Starting it
+        // in the background keeps the answer fast (measured 2.6 s when it was
+        // awaited) and the next list picks the discovered sessions up.
+        void getRuntime(target).catch((error: unknown) => {
+          listWarnOnce(String((error as { message?: string } | undefined)?.message ?? error))
+        })
       }
     }
     for (const runtime of live) {

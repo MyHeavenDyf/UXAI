@@ -162,6 +162,38 @@ describe("AT19 transient provider waits", () => {
     expect(TaskPlan.status(plan.planId).waiting).toBeUndefined()
   })
 
+  test("an accepted plan is never continued by the sweep", () => {
+    const plan = TaskPlan.create({ title: "at19 accepted", steps: [{ id: "a", title: "a" }] })
+    const claim = TaskPlan.claim(plan.planId, "a")
+    expect(claim.ok).toBe(true)
+    TaskPlan.markWaiting(plan.planId, "429 rate limited", Date.now() - 1)
+    // This case is about the sweep's filter, not about evidence: the step is
+    // completed without requiring a host evidence row.
+    TaskPlan.complete(
+      plan.planId,
+      "a",
+      {
+        // `kind: "manual"` with a detail is one of the accepted evidence
+        // shapes; this case only exercises the sweep's filter.
+        verification: { passed: true, kind: "manual", detail: "unit test" },
+        fence: claim.ok ? claim.fence : undefined,
+      },
+      { requireEvidence: false },
+    )
+    expect(TaskPlan.status(plan.planId).acceptance).toBe("accepted")
+    expect(TaskPlan.waitingPlans()).not.toContain(plan.planId)
+  })
+
+  test("a wait never shortens a lease that already runs longer", () => {
+    const plan = TaskPlan.create({ title: "at19 lease", steps: [{ id: "a", title: "a" }] })
+    expect(TaskPlan.claim(plan.planId, "a").ok).toBe(true)
+    const before = TaskPlan.status(plan.planId).steps[0]?.leaseExpiresAt ?? 0
+    expect(before).toBeGreaterThan(0)
+    TaskPlan.markWaiting(plan.planId, "429 rate limited", Date.now() - 1_000)
+    const after = TaskPlan.status(plan.planId).steps[0]?.leaseExpiresAt ?? 0
+    expect(after).toBeGreaterThanOrEqual(before)
+  })
+
   test("a plan that is not waiting is never listed", () => {
     const plan = TaskPlan.create({ title: "at19 idle", steps: [{ id: "a", title: "a" }] })
     expect(TaskPlan.waitingPlans()).not.toContain(plan.planId)
