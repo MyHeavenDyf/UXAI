@@ -312,7 +312,7 @@ OCTO_DSH_BIN=<dsh>/lib/bin.js OCTO_NODE_BIN=<node 24> \
 | AT03 | 子 Agent 失败再修复 | **达成** | 同上用例 5（重试、fence 递增、过期结果拒绝、独立分支继续） |
 | AT04 | DSH 子进程 kill，宿主存活 | **达成** | `m3-recovery.integration.test.ts`（连续三次）+ B04-3 |
 | AT05 | 宿主重启、恢复时再次崩溃 | **达成** | `task-recovery.test.ts`（跨进程）+ 三次崩溃用例 |
-| AT06 | 六小时以上模拟租约 + 持续任务 | **部分** | 租约/心跳由 B04-2 覆盖（改写时间戳，不 sleep）；真实 ≥8h soak 本轮跑 60 分钟（见 §14），未达 8h |
+| AT06 | 六小时以上模拟租约 + 持续任务 | **部分** | 租约/心跳由 B04-2 覆盖（改写时间戳，不 sleep）；真实 soak 本轮 60 分钟：43,053 turn / 0 失败 / 287 次重启（§14），**未达 8h** |
 | AT07 | 暂停时 abort 超时/失败 | **达成** | B02 两例（停止未确认 → 不重排、不可重新领取） |
 | AT08 | 人工确认前模型 force=true | **达成** | B01 三例 + 一次性限时授权（M1-1） |
 | AT09 | 非授权会话跨工作区访问/改计划 | **达成** | B03 三例 + `m1-authz`（stranger/anonymous/委派范围） |
@@ -335,3 +335,28 @@ OCTO_DSH_BIN=<dsh>/lib/bin.js OCTO_NODE_BIN=<node 24> \
 第七轮提交「持久化 dispatch 记录与退避」的说明称「扫描重试到期 dispatch」，但当时代码并未
 在扫描里调用 `Dispatch.due()`。本轮核对时发现并补齐（连同 AT19 的等待计划继续）。
 后续提交前需以代码为准复核提交说明。
+
+## 14. M6 长时 soak（2026-12-17，60 分钟）
+
+`script/measure-runtime.ts --soak-minutes 60`（集成树，真实 DSH 0.2.2-rc.5 + stub provider）：
+
+| 指标 | 结果 |
+|---|---|
+| 时长 | 60 分钟 |
+| 完成 turn | **43,053** |
+| 失败 turn | **0** |
+| runtime 重启次数 | 287（每 150 turn 主动重启一次） |
+| DSH 子进程峰值 RSS | **827,632 KB（~808 MB）** |
+| 启动延迟（5 次） | 1467 / 1480 / 1648 / 1750 / 1890 ms，中位 **1648 ms** |
+
+复现命令：
+
+```bash
+cd packages/opencode
+OCTO_DSH_BIN=<dsh>/lib/bin.js OCTO_NODE_BIN=<node 24> \
+  bunx --bun bun@1.3.13 run script/measure-runtime.ts --soak-minutes 60
+```
+
+**结论**：连续 4.3 万 turn、287 次重启、零失败，未见泄漏式增长失控（峰值 RSS 808MB，高于
+50k 恢复场景的 582MB，属持续跑 turn 的常态）。**AT06 要求的 ≥8h soak 仍未完成**——本轮只有
+60 分钟证据，不得据此宣称 AT06 达成。
