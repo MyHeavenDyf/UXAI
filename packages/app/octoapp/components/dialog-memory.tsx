@@ -198,6 +198,15 @@ const selectStyle: JSX.CSSProperties = { width: "100%", "min-width": "0", "justi
 const cellSelectStyle: JSX.CSSProperties = { width: "100%", "min-width": "0", padding: "0 6px 0 9px" }
 const dialogTitle: JSX.CSSProperties = { "font-size": "20px", "line-height": "22px", "font-weight": 600, color: text }
 const dialogActions: JSX.CSSProperties = { display: "flex", "justify-content": "flex-end", gap: "8px" }
+// 列表加载圈:与"自动记忆"开关旁的等待圈同一套(描边 + 旋转),放大到 24px
+const loadingRing: JSX.CSSProperties = {
+  width: "24px",
+  height: "24px",
+  border: "2px solid rgba(0, 0, 0, 0.1)",
+  "border-top-color": primary,
+  "border-radius": "50%",
+  animation: "memory-toggle-spin 0.8s linear infinite",
+}
 
 // 侧栏 tab 图标:内联 SVG + currentColor,颜色跟随所在 tab 的文字色(未选中黑、选中蓝)。
 // 路径数据来自设计稿导出的 memory-overview.svg(18 格) 与 memory-categories.svg(16 格)。
@@ -864,6 +873,34 @@ export const DialogMemory: Component = () => {
                 </div>
 
                 <div data-memory-table style={{ flex: "1", "min-height": "0", overflow: "auto", "border-radius": "12px" }}>
+              {/* 加载中(首次打开、切换项目或刷新):只显示加载圈,不显示表头与空态 */}
+              <Show when={store.store.loading}>
+                <div
+                  data-memory-loading
+                  role="status"
+                  aria-label={t("common.loading")}
+                  class="flex h-full min-h-[160px] flex-col items-center justify-center py-12"
+                >
+                  <span style={loadingRing} />
+                </div>
+              </Show>
+              {/* 空态:没有记忆,或搜索没有命中 */}
+              <Show when={!store.store.loading && filtered().length === 0}>
+                <div
+                  data-memory-empty
+                  class="flex h-full min-h-[160px] flex-col items-center justify-center gap-3 py-12 text-center"
+                >
+                  <Icon
+                    name={ui.query.trim() ? "magnifying-glass" : "brain"}
+                    size="large"
+                    style={{ width: "40px", height: "40px", color: disabled }}
+                  />
+                  <span class="text-14-regular text-text-weak">
+                    {t(ui.query.trim() ? "memory.dialog.emptySearch" : "memory.dialog.empty")}
+                  </span>
+                </div>
+              </Show>
+              <Show when={!store.store.loading && filtered().length > 0}>
               <table style={{ width: "100%", "border-collapse": "collapse", "table-layout": "fixed" }}>
                 <colgroup>
                   <For each={COLUMNS}>{(column) => <col style={{ width: column.width }} />}</For>
@@ -991,13 +1028,6 @@ export const DialogMemory: Component = () => {
                   </For>
                 </tbody>
               </table>
-              <Show when={!store.store.loading && filtered().length === 0}>
-                {/* 与设置页签的空态同一套(见 settings-memory.tsx) */}
-                <div class="flex flex-col items-center justify-center py-12 text-center">
-                  <span class="text-14-regular text-text-weak">
-                    {t(ui.query.trim() ? "memory.dialog.emptySearch" : "memory.dialog.empty")}
-                  </span>
-                </div>
               </Show>
             </div>
               </div>
