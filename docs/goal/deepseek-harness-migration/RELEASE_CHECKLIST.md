@@ -157,3 +157,52 @@ submit 控制面判定 + 会话级串行锁、长程任务启动自恢复 + 真�
 
 **无阻塞项**：R-53 顶层 preset 限制已显式签收（D-093，上游依赖）；R-56 的 8h 复测已完成并降级为「中」（宿主无持续泄漏；DSH 重启峰值随累计历史增长，后续见 RISK_REGISTER）。P1-05/P1-06 已关闭；UI E2E（真实模型）通过。
 
+
+---
+
+## 12. 第十一轮（DSH 生产交付，2026-12-17）
+
+> 本节记录 `exp/harness-base-switch`（+ 本地集成分支 `exp/harness-integration`）在第十一轮
+> 长程任务书下的发布前状态。**未推送、未合入 dev、未发布。**
+
+### 12.1 构建与产物
+
+- [x] **通过**：`packages/opencode` 与 `packages/app` 的 `bun typecheck` 均通过（集成树）。
+- [x] **通过**：macOS arm64 打包成功（修复 `afterPack` 用数字枚举与字符串比较导致 100% 失败的缺陷）。
+- [x] **通过**：`verify-packaged-runtime` —— 随包 Node 24.22.3 + DSH 0.2.2-rc.5，健康检查 OK、无 token 被拒、6 份许可资产齐全。
+- [x] **通过**：Electron 42 打包冒烟 —— control plane 正常、`usesBundledNode=true`、**`childExitsWhenParentCloses=true`**（退出无残留 DSH 子进程）。
+- [ ] **发布前**：DMG/ZIP 产物（本轮 DMG 步骤因临时卷空间失败，`.app` 已产出并验证）。
+- [ ] **发布前**：签名与公证（本轮为 unsigned）。
+
+### 12.2 质量门禁
+
+- [x] **通过**：`test/runtime`（真实 DSH + tool-bridge/model-matrix opt-in）**300 pass / 0 fail**。
+- [x] **通过**：B01–B18 复现测试全部翻转或以反证关闭；M2 真实 DSH 双子代理委派验收 7 例全绿。
+- [x] **通过**：CI `dsh-runtime` job 改为**始终运行**（原先被仓库变量门控，缺环境即跳过 → 底座未被测试却报绿）。
+- [x] **通过**：全量套件回归对比（集成树 128 失败 vs 基线 125；差异均为单跑通过的不稳定用例）。
+- [ ] **发布前**：长时 soak（≥8h）未在本轮重跑。
+
+### 12.3 性能（详见 `TEST_MATRIX.md` §11/§12）
+
+- [x] **通过**：50k turns 恢复 **resume 1.09s**（基线 ≤1.5s）。
+- [ ] **需决策**：50k 恢复 **RSS 582MB**（基线 ≤480MB，超出约 21%）——按任务书不得因环境不同降低门槛。
+- [ ] **需决策**：DSH 本地请求比 in-tree 慢数十毫秒（HTTP 口径 p95：prompt 107ms vs 2ms、list 26ms vs 2ms），
+      相对值不满足「p95 不高于 dev 基线 20%」，绝对值每次请求 ≤110ms。
+- [x] **通过**：修复全局会话列表为无会话目录启动 runtime 的缺陷（DSH list p50 2166ms → 21ms）。
+- [ ] **发布前**：首 token 延迟、真实 provider 端到端延迟（需凭据）。
+
+### 12.4 安全与数据
+
+- [x] **通过**：模型侧 `force` 移除，产品端一次性限时授权；task bridge 凭据不再下发模型侧；
+      MCP 桥改为宿主代理（list 不含任何凭据）；签收身份由宿主提供；模型侧完成需宿主证据。
+- [x] **通过**：删除会话不再停共享 Runtime；已物化会话的历史丢失显性化；实时/历史投影一致。
+
+### 12.5 阻塞项
+
+- [ ] **BLOCKED**：真实模型矩阵（DeepSeek/GLM 等）—— 需真实凭据。
+- [ ] **BLOCKED**：Windows 打包与运行 —— 无 Windows 环境。
+- [ ] **BLOCKED**：跨域分页头浏览器可读性、DSH fork title 的运行时验证（需真实客户端）。
+
+### 12.6 签署
+
+- [ ] **待用户**：是否接受 12.3 的两项性能代价、是否授权合入 dev 与灰度放量。
