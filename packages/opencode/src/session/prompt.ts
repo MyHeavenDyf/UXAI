@@ -52,6 +52,8 @@ import { LLM } from "./llm"
 import { Shell } from "@/shell/shell"
 import { ShellID } from "@/tool/shell/id"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
+import { formatUploadsForPrompt, splitTrailingFileAttachments } from "@opencode-ai/core/util/file-attachments"
+import { Filesystem } from "@/util/filesystem"
 import { Truncate } from "@/tool/truncate"
 import { decodeDataUrl } from "@/util/data-url"
 import { Process } from "@/util/process"
@@ -199,7 +201,10 @@ export interface Interface {
   readonly loop: (input: LoopInput) => Effect.Effect<MessageV2.WithParts>
   readonly shell: (input: ShellInput) => Effect.Effect<MessageV2.WithParts>
   readonly command: (input: CommandInput) => Effect.Effect<MessageV2.WithParts>
-  readonly resolvePromptParts: (template: string) => Effect.Effect<PromptInput["parts"]>
+  readonly resolvePromptParts: (
+    template: string,
+    schedule?: { agent: string | null },
+  ) => Effect.Effect<PromptInput["parts"]>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionPrompt") {}
@@ -259,21 +264,62 @@ export const layer = Layer.effect(
       }
     })
 
-    const resolvePromptParts = Effect.fn("SessionPrompt.resolvePromptParts")(function* (template: string) {
+    const resolvePromptParts = Effect.fn("SessionPrompt.resolvePromptParts")(function* (
+      template: string,
+      schedule?: { agent: string | null },
+    ) {
       const ctx = yield* InstanceState.context
-      const parts: Types.DeepMutable<PromptInput["parts"]> = [{ type: "text", text: template }]
-      const files = ConfigMarkdown.files(template)
+      const scheduled = schedule ? splitTrailingFileAttachments(template) : { text: template, paths: [] }
+      const text = scheduled.paths.length ? scheduled.text : template
+      const parts: Types.DeepMutable<PromptInput["parts"]> = [{ type: "text", text }]
+      const resolvePath = (name: string) =>
+        name.startsWith("~/") ? path.join(os.homedir(), name.slice(2)) : path.resolve(ctx.worktree, name)
+      const attachmentPaths = new Set(scheduled.paths.filter(Boolean).map(resolvePath))
+      const attachments = yield* Effect.forEach(
+        attachmentPaths,
+        Effect.fnUntraced(function* (filepath) {
+          const stat = yield* fsys.stat(filepath).pipe(Effect.option)
+          const mime =
+            Option.isSome(stat) && stat.value.type === "File"
+              ? yield* Effect.promise(() => Filesystem.mimeType(filepath))
+              : undefined
+          return { filename: path.basename(filepath), path: filepath, mime }
+        }),
+        { concurrency: "unbounded" },
+      )
+      const manifest = formatUploadsForPrompt(attachments.filter((file) => !file.mime?.startsWith("image/")))
+      if (manifest) parts.push({ type: "text", synthetic: true, text: manifest })
+      for (const attachment of attachments) {
+        const mime = attachment.mime
+        if (!mime) continue
+        if (mime.startsWith("image/")) {
+          parts.push({ type: "file", filename: attachment.filename, url: pathToFileURL(attachment.path).href, mime })
+          continue
+        }
+        // Insight reads text attachments into context. Design uses the local file manifest.
+        if (schedule?.agent === "octo_make") continue
+        if (mime.startsWith("text/") || mime === "application/json" || mime === "application/xml") {
+          parts.push({
+            type: "file",
+            filename: attachment.filename,
+            url: pathToFileURL(attachment.path).href,
+            mime: "text/plain",
+          })
+        }
+      }
+      const files = ConfigMarkdown.files(text)
       const seen = new Set<string>()
       yield* Effect.forEach(
         files,
         Effect.fnUntraced(function* (match) {
-          const name = match[1]
+          if (!match[1]) return
+          const quoted = match[1].startsWith('"')
+          const name = quoted ? (JSON.parse(match[1]) as string) : match[1]
           if (!name) return
           if (seen.has(name)) return
           seen.add(name)
-          const filepath = name.startsWith("~/")
-            ? path.join(os.homedir(), name.slice(2))
-            : path.resolve(ctx.worktree, name)
+          const filepath = resolvePath(name)
+          if (attachmentPaths.has(filepath)) return
 
           const info = yield* fsys.stat(filepath).pipe(Effect.option)
           if (Option.isNone(info)) {
@@ -286,7 +332,11 @@ export const layer = Layer.effect(
             type: "file",
             url: pathToFileURL(filepath).href,
             filename: name,
-            mime: stat.type === "Directory" ? "application/x-directory" : "text/plain",
+            mime: stat.type === "Directory"
+              ? "application/x-directory"
+              : quoted
+                ? yield* Effect.promise(() => Filesystem.mimeType(filepath))
+                : "text/plain",
           })
         }),
         { concurrency: "unbounded", discard: true },

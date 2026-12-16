@@ -188,7 +188,7 @@ const runTask = Effect.fn("ScheduleWorker.runTask")(function* (
         permission: row.permission ?? [],
       })
       sessionID = session.id
-      const parts = yield* services.prompts.resolvePromptParts(row.prompt)
+      const parts = yield* services.prompts.resolvePromptParts(row.prompt, { agent: row.agent })
       yield* services.prompts
         .prompt({
           sessionID: session.id,
