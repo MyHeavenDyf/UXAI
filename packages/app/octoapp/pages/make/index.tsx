@@ -6953,7 +6953,7 @@ const sessionMessagesLoaded = createMemo(() => {
                     </Show>
 
                     <SubmitReceiptStatus sessionID={params.id} />
-                    <SessionTaskPlanDock sessionID={params.id} />
+                    <SessionTaskPlanDock sessionID={params.id} sessionIDs={[params.id, ...childSessionIDs()].filter(Boolean) as string[]} />
                     <AttachmentBar
                       attachments={attachments()}
                       onRemove={removeAttachment}
@@ -7430,7 +7430,7 @@ onPreview={(url) => {
                   </Show>
 
                   <SubmitReceiptStatus sessionID={params.id} />
-                  <SessionTaskPlanDock sessionID={params.id} />
+                  <SessionTaskPlanDock sessionID={params.id} sessionIDs={[params.id, ...childSessionIDs()].filter(Boolean) as string[]} />
                   <AttachmentBar
                     attachments={attachments()}
                     onRemove={removeAttachment}

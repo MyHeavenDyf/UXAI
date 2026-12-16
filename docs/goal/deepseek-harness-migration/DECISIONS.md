@@ -1562,6 +1562,18 @@
   - 修复：抽出完整的 `primaryButton` 常量对象，`style={primaryButton}`，避免静态/动态样式混用。
 - 验证：dock E2E **15/15**，`primary task action has visible styling` 通过（`bg=rgb(10,89,247)`、`color=white`）。
 
+### D-120 第十轮：任务 dock 发现回归（命令/子会话创建）+ 真实 UI 验收
+
+- 现象：用户用 `/goal` 创建计划后，输入框上方 dock 仍不出现，切换 session 才出现。
+- 根因：
+  - 计划由命令/工具链创建，页面本地没有发起提交；基于 `session_status === busy` 的轮询在部分路径（命令路由/子会话）拿不到 busy，导致不再拉取。
+  - 计划可能登记在 plan/pattern/子代理会话上，主会话按单 id 精确匹配会漏掉。
+- 修复：
+  - dock 在“无计划且页面可见”时每 2s 拉取；不再依赖本地 busy 状态。
+  - 候选会话集合 = 主会话 + `childSessionIDs`；按 session 的 parentID 链（最多 4 层）匹配计划归属。
+- 真实 UI 验收（真实 provider，会话保持不切换）：`/goal` 后 **4 秒**出现 dock，显示 `0/2 · 0% · 运行中 · echo`；展开后步骤齐全，主按钮 `rgb(10,89,247)` 白字；drill 12/12。
+- 说明：这是“创建后不显示”的根因修复；如果更新后仍复现，需要该会话的 `/agent-tasks?sessionID=...` 返回与 `data-turn-id` 信息。
+
 ### D-118 第十轮：dev 对比剩余的 P1 差异（未移植）
 
 - make 页：dev 已有子会话成功标记/in-flight 去重/恢复、文件列表竞态保护、递归扫描、`artifact-refresh` 自动刷新、`@` 搜索截断状态、addon/design-files 更新；本分支仍为旧版。

@@ -20,7 +20,7 @@ import { createAgentTaskClient, type AgentTaskClient } from "@/utils/agent-task-
 import { TaskPlanCard } from "./task-plan-card"
 
 /** Fetch + live-follow the plan of one session. Shared by the composer dock. */
-function useSessionPlan(sessionID: () => string | undefined) {
+function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => readonly string[]) {
   const sdk = useSDK()
   const sync = useSync()
   const server = useServer()
@@ -51,7 +51,7 @@ function useSessionPlan(sessionID: () => string | undefined) {
 
   createEffect(
     on(
-      () => [sessionID(), sdk.directory] as const,
+      () => [sessionID(), sdk.directory, sessionIDs?.().join("\n")] as const,
       ([id]) => {
         setPlan(undefined)
         setError(undefined)
@@ -77,11 +77,29 @@ function useSessionPlan(sessionID: () => string | undefined) {
           )
         }
 
+        const candidates = () => new Set((sessionIDs?.() ?? [id]).filter(Boolean))
         const load = () =>
-          listAgentTasks(target, { sessionID: id, limit: 1 })
+          listAgentTasks(
+            target,
+            sessionIDs && sessionIDs().length > 0 ? { limit: 50 } : { sessionID: id, limit: 1 },
+          )
             .then((page) => {
               if (disposed) return
-              const found = page.items[0]
+              // A long-running task created by a plan/pattern child session belongs
+              // to that child, not the main session. Match the whole session family.
+              const ids = candidates()
+              // Plans can be created by a delegated child (plan/pattern/subagent);
+              // walk the session parent chain instead of requiring an exact id.
+              const belongs = (sessionID?: string) => {
+                if (!sessionID) return false
+                let current: string | undefined = sessionID
+                for (let depth = 0; depth < 4 && current; depth++) {
+                  if (ids.has(current)) return true
+                  current = sync.session.get(current)?.parentID
+                }
+                return false
+              }
+              const found = page.items.find((item) => belongs(item.sessionID)) ?? (sessionIDs ? undefined : page.items[0])
               if (!found) return
               setPlan(found)
               attach(found)
@@ -96,11 +114,15 @@ function useSessionPlan(sessionID: () => string | undefined) {
         // The plan is created by the agent mid-turn; until it exists there is no
         // per-plan SSE to subscribe to. Poll while the session is running so the
         // dock appears without switching sessions.
+        // The plan can be created by a tool call routed outside this page's own
+        // submit path, and the session-status event may lag/arrive under a child
+        // id. Poll while no plan and the page is visible so the dock appears
+        // without switching sessions.
         timer = setInterval(() => {
           if (disposed || plan()) return
-          if (sync.data.session_status[id]?.type !== "busy") return
+          if (typeof document !== "undefined" && document.visibilityState === "hidden") return
           void load()
-        }, 1_500)
+        }, 2_000)
 
         onCleanup(() => {
           disposed = true
@@ -129,8 +151,8 @@ const button = {
  * summary row that expands into the full plan card (steps, actions, sign-off).
  * Rendered inside the input card so it never competes with the titlebar.
  */
-export function SessionTaskPlanDock(props: { sessionID?: string }) {
-  const state = useSessionPlan(() => props.sessionID)
+export function SessionTaskPlanDock(props: { sessionID?: string; sessionIDs?: readonly string[] }) {
+  const state = useSessionPlan(() => props.sessionID, () => props.sessionIDs ?? [])
   const [expanded, setExpanded] = createSignal(false)
   const progress = createMemo(() => {
     const plan = state.plan()
