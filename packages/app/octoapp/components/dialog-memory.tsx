@@ -63,6 +63,17 @@ const COLUMNS: Array<{ key: keyof typeof COLUMN_KEYS; width: string }> = [
   { key: "actions", width: "9.8%" },
 ]
 
+// 「新增记忆」表单的输入上限(字):标题 100、内容 200(与服务端校验一致)。
+// 只约束新增表单,编辑已有记忆不受限(存量 AI 记忆的内容可长达 2000 字)
+const CREATE_TITLE_MAX = 100
+const CREATE_CONTENT_MAX = 200
+// 按上限截断;末尾若是被切断的代理对(半个 emoji)则丢弃,避免提交出孤立代理字符
+const clampLength = (value: string, max: number) => {
+  if (value.length <= max) return value
+  const cut = value.slice(0, max)
+  return /[\ud800-\udbff]$/.test(cut) ? cut.slice(0, -1) : cut
+}
+
 // 色值与尺寸取自设计稿(记忆对话框);按钮、下拉框沿用设置页签的组件样式
 const text = "#191919"
 const muted = "#777777"
@@ -915,7 +926,9 @@ export const DialogMemory: Component = () => {
               data-action="memory-editor-title"
               variant="ghost"
               value={form()?.title}
-              onChange={(value) => setForm("title", value)}
+              // 新增记忆标题限 100 字:浏览器原生截断 + onChange 兜底(输入法组字/粘贴可绕过 maxLength)
+              maxLength={ui.editor?.row ? undefined : CREATE_TITLE_MAX}
+              onChange={(value) => setForm("title", ui.editor?.row ? value : clampLength(value, CREATE_TITLE_MAX))}
               placeholder={t("memory.dialog.editor.titlePlaceholder")}
               style={{
                 width: "100%",
@@ -940,7 +953,9 @@ export const DialogMemory: Component = () => {
                 data-action="memory-editor-content"
                 multiline
                 value={form()?.content}
-                onChange={(value) => setForm("content", value)}
+                // 新增记忆内容限 200 字:浏览器原生截断 + onChange 兜底(输入法组字/粘贴可绕过 maxLength)
+                maxLength={ui.editor?.row ? undefined : CREATE_CONTENT_MAX}
+                onChange={(value) => setForm("content", ui.editor?.row ? value : clampLength(value, CREATE_CONTENT_MAX))}
                 placeholder={t("memory.dialog.editor.contentPlaceholder")}
                 style={{
                   height: "160px",
