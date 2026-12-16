@@ -45,6 +45,19 @@ export type AgentTaskStep = {
   result?: Record<string, unknown>
   verification?: AgentTaskVerification
   resumeBlocked: boolean
+  /**
+   * Step-level execution state (M3): the interruption states the server derives
+   * on top of the task machine's five statuses.
+   */
+  state?:
+    | "queued"
+    | "running"
+    | "succeeded"
+    | "failed"
+    | "cancelled"
+    | "recovering"
+    | "queued_after_interruption"
+    | "awaiting_confirmation"
   /** When the current attempt was claimed (only while running). */
   claimedAt?: number
   /** Host process running the current attempt (only while running). */
@@ -284,6 +297,17 @@ export const stepStatusText: Record<AgentTaskStatus, string> = {
   succeeded: "成功",
   failed: "失败",
   cancelled: "取消",
+}
+
+/**
+ * Text for the interruption states the server derives (M3). A step without a
+ * `state` (an older server) falls back to `stepStatusText`.
+ */
+export function stepStateText(step: AgentTaskStep) {
+  if (step.resumeBlocked || step.state === "awaiting_confirmation") return "等待确认"
+  if (step.state === "recovering") return "恢复中重试"
+  if (step.state === "queued_after_interruption") return "中断后等待"
+  return stepStatusText[step.status]
 }
 
 export function latestMilestones(plan: AgentTaskPlan, limit = 3) {

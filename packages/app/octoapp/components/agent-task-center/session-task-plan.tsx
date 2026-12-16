@@ -9,6 +9,7 @@ import {
   planIsUnsettled,
   planProgress,
   stepOrphaned,
+  stepStateText,
   stepStatusText,
   watchAgentTask,
   type AgentTaskPlan,
@@ -291,7 +292,7 @@ export function SessionTaskPlanDock(props: { sessionID?: string; sessionIDs?: re
     }
     if (step.resumeBlocked) return `等待确认 · ${step.spec.title}`
     if (stepOrphaned(step)) return `执行进程已失联 · ${step.spec.title}`
-    return `${stepStatusText[step.status]} · ${step.spec.title}`
+    return `${stepStateText(step)} · ${step.spec.title}`
   })
 
   return (
