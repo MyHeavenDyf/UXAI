@@ -1458,6 +1458,14 @@ export function AgentSidebar(props: AgentSidebarProps) {
         onClose={closeContextMenu}
         onRename={(s) => { closeContextMenu(); startRename(s) }}
         onTogglePin={(s) => { closeContextMenu(); togglePin(s.id) }}
+        onViewSchedule={
+          contextMenu.session && props.isScheduledSession?.(contextMenu.session)
+            ? () => {
+                if (props.sidebarSourceKey) layout.sidebarSource.set(props.sidebarSourceKey)
+                navigate("/schedule")
+              }
+            : undefined
+        }
         onDelete={handleContextMenuDelete}
         onMoveToGroup={handleMoveToGroup}
         onRemoveFromGroup={handleRemoveFromGroup}

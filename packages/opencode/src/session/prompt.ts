@@ -52,6 +52,7 @@ import { LLM } from "./llm"
 import { Shell } from "@/shell/shell"
 import { ShellID } from "@/tool/shell/id"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
+import { Filesystem } from "@/util/filesystem"
 import { Truncate } from "@/tool/truncate"
 import { decodeDataUrl } from "@/util/data-url"
 import { Process } from "@/util/process"
@@ -178,7 +179,9 @@ export const layer = Layer.effect(
       yield* Effect.forEach(
         files,
         Effect.fnUntraced(function* (match) {
-          const name = match[1]
+          if (!match[1]) return
+          const quoted = match[1].startsWith('"')
+          const name = quoted ? (JSON.parse(match[1]) as string) : match[1]
           if (!name) return
           if (seen.has(name)) return
           seen.add(name)
@@ -197,7 +200,11 @@ export const layer = Layer.effect(
             type: "file",
             url: pathToFileURL(filepath).href,
             filename: name,
-            mime: stat.type === "Directory" ? "application/x-directory" : "text/plain",
+            mime: stat.type === "Directory"
+              ? "application/x-directory"
+              : quoted
+                ? yield* Effect.promise(() => Filesystem.mimeType(filepath))
+                : "text/plain",
           })
         }),
         { concurrency: "unbounded", discard: true },

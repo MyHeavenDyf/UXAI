@@ -3,6 +3,7 @@ import { useNavigate } from "@solidjs/router"
 import { createStore } from "solid-js/store"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { Dialog } from "@opencode-ai/ui/dialog"
+import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { DropdownMenu } from "@opencode-ai/ui/dropdown-menu"
 import { Icon } from "@opencode-ai/ui/icon"
 import { useGlobalSDK } from "@/context/global-sdk"
@@ -10,9 +11,9 @@ import { useLayout } from "@/context/layout"
 import { useProjectDir } from "@/hooks/use-project-dir"
 import { INSIGHT_AGENT, MAKE_AGENT } from "@/constants/agent"
 import type { ScheduleTask } from "@opencode-ai/sdk/v2/client"
-import { ScheduleCreateDialog } from "@/components/schedule-create-dialog"
+import { ScheduleCreateDialog, SCHEDULE_CREATED_TOAST_REGION } from "@/components/schedule-create-dialog"
 import { ScheduleHistory } from "@/components/schedule-history"
-import { showToast } from "@opencode-ai/ui/toast"
+import { showToast, Toast } from "@opencode-ai/ui/toast"
 import "./schedule-remove-dialog.css"
 import "./schedule-task-menu.css"
 
@@ -43,6 +44,9 @@ export const ScheduleContent: Component = () => {
   const layout = useLayout()
   const projectDir = useProjectDir()
   const [state, setState] = createStore<{ tasks: ScheduleTask[]; loaded: boolean }>({ tasks: [], loaded: false })
+  const [now, setNow] = createSignal(Date.now())
+  const timer = setInterval(() => setNow(Date.now()), 1000)
+  onCleanup(() => clearInterval(timer))
 
   // /schedule 的侧栏由 sidebarSource 分发(octo.tsx SidebarDispatchLayout):make=Design,
   // 其余=Insight。创建入口继承当前 surface 的 agent,执行会话才会出现在本 surface 的
@@ -131,8 +135,7 @@ export const ScheduleContent: Component = () => {
       .createClient({ directory, throwOnError: true })
       .schedule.runNow({ id: task.id })
       .catch(failure)
-    if (result && typeof result === "object" && "data" in result && result.data)
-      showToast({ title: "已触发运行" })
+    if (result && typeof result === "object" && "data" in result && result.data) showToast({ title: "已触发运行" })
   }
 
   const rename = (task: ScheduleTask) => {
@@ -180,6 +183,7 @@ export const ScheduleContent: Component = () => {
 
   return (
     <main class="h-full overflow-y-auto text-[#191919]" style={{ "background-color": "#fff" }}>
+      <Toast.Region regionId={SCHEDULE_CREATED_TOAST_REGION} data-schedule-created-toast-region />
       <header
         class="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 px-6 pt-6 pb-4"
         style={{
@@ -189,7 +193,9 @@ export const ScheduleContent: Component = () => {
       >
         <div class="flex min-w-0 flex-col gap-1">
           <h1 class="text-[24px] leading-8 font-bold">定时任务</h1>
-          <p class="text-[14px] leading-[22px]">按计划自动执行任务，在任意对话中描述你想定期做的事，即可快速创建</p>
+          <p class="text-[14px] leading-[22px]">
+            按计划自动执行任务，也可随时手动触发，在任意对话中描述你想定期做的事，即可快速创建
+          </p>
         </div>
         <div class="ml-auto flex shrink-0 items-center gap-2 text-[14px] leading-[22px]">
           <button
@@ -272,6 +278,15 @@ export const ScheduleContent: Component = () => {
               >
                 {(row) => {
                   const [busy, setBusy] = createSignal(false)
+                  const expired = (time: number) => {
+                    const task = row.task
+                    return (
+                      !!task &&
+                      ((task.expires_at != null && Number(task.expires_at) <= time) ||
+                        (task.schedule.kind === "once" && Number(task.schedule.run_at) <= time))
+                    )
+                  }
+                  const blocked = () => expired(now())
                   return (
                     <div
                       class="flex min-h-14 items-center justify-between gap-4 rounded-lg px-4 py-2 text-[14px] leading-[22px]"
@@ -389,30 +404,39 @@ export const ScheduleContent: Component = () => {
                             </DropdownMenu.Content>
                           </DropdownMenu.Portal>
                         </DropdownMenu>
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-label={row.item.name}
-                          aria-checked={row.task?.status === "enabled"}
-                          disabled={busy()}
-                          class="relative h-5 w-[38px] shrink-0 rounded-[12px] transition-colors disabled:cursor-wait"
-                          style={{ background: row.task?.status === "enabled" ? "#0a59f7" : "#aaa" }}
-                          onClick={async () => {
-                            setBusy(true)
-                            await toggle(row.item, row.task).catch(failure)
-                            setBusy(false)
-                          }}
+                        <Tooltip
+                          value="计划执行时间已过，无法启用"
+                          placement="top"
+                          inactive={!blocked()}
+                          class="flex shrink-0 cursor-not-allowed"
                         >
-                          <span
-                            aria-hidden="true"
-                            class="absolute top-0.5 left-0.5 size-4 rounded-full transition-transform"
-                            style={{
-                              background: "#fff",
-                              "box-shadow": "0 0 4px rgba(0, 0, 0, 0.4)",
-                              transform: row.task?.status === "enabled" ? "translateX(18px)" : "none",
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-label={row.item.name}
+                            aria-checked={row.task?.status === "enabled"}
+                            disabled={busy() || blocked()}
+                            class="relative h-5 w-[38px] shrink-0 rounded-[12px] transition-colors"
+                            classList={{ "pointer-events-none opacity-50": blocked(), "cursor-wait": busy() }}
+                            style={{ background: row.task?.status === "enabled" ? "#0a59f7" : "#aaa" }}
+                            onClick={async () => {
+                              if (busy() || expired(Date.now())) return
+                              setBusy(true)
+                              await toggle(row.item, row.task).catch(failure)
+                              setBusy(false)
                             }}
-                          />
-                        </button>
+                          >
+                            <span
+                              aria-hidden="true"
+                              class="absolute top-0.5 left-0.5 size-4 rounded-full transition-transform"
+                              style={{
+                                background: "#fff",
+                                "box-shadow": "0 0 4px rgba(0, 0, 0, 0.4)",
+                                transform: row.task?.status === "enabled" ? "translateX(18px)" : "none",
+                              }}
+                            />
+                          </button>
+                        </Tooltip>
                       </div>
                     </div>
                   )
