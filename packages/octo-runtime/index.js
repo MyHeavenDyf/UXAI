@@ -34,10 +34,26 @@ function json(res, status, body) {
   res.end(payload)
 }
 
+/**
+ * Stable error code for one control-plane failure.
+ *
+ * DSH's session-persistence layer signals an absent durable log with a typed
+ * error that carries a `name` but no `code` (`SessionPersistenceNotFoundError`).
+ * Unmapped it fell through to HTTP 500, so every read of a session that is not
+ * materialized yet — the product maps a new session before its first prompt —
+ * surfaced as a server error instead of an empty history.
+ */
+function errorCode(error) {
+  if (error?.code !== undefined) return error.code
+  if (error?.name === 'SessionPersistenceNotFoundError') return 'session/not-found'
+  return undefined
+}
+
 function statusForError(error) {
-  if (error?.code === 'INVALID_REQUEST') return 400
-  if (error?.code === 'session/not-found') return 404
-  if (error?.code === 'session/busy' || error?.code === 'agent-preset/conflict') return 409
+  const code = errorCode(error)
+  if (code === 'INVALID_REQUEST') return 400
+  if (code === 'session/not-found') return 404
+  if (code === 'session/busy' || code === 'agent-preset/conflict') return 409
   return 500
 }
 
@@ -46,7 +62,7 @@ function errorPayload(error) {
     error: {
       name: error?.name ?? 'Error',
       message: String(error?.message ?? error),
-      code: error?.code ?? undefined,
+      code: errorCode(error),
     },
   }
 }
