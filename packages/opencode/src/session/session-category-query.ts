@@ -7,6 +7,7 @@ import { SessionCategoryTable } from "./session-category.sql"
 import { SessionGroupMappingTable } from "./session-group.sql"
 import { agentToCategory } from "./session-category"
 import { fromRow, type Info, type GlobalInfo, type ListInput } from "./session"
+import { elapsedMs, PerfPrefix, perfInfo, perfWarn } from "@/util/perf"
 import type { SessionID } from "./schema"
 import type { ProjectID } from "../project/schema"
 
@@ -37,6 +38,7 @@ export function childrenWithCategory(parentID: SessionID): Info[] {
       .from(SessionTable)
       .leftJoin(SessionCategoryTable, eq(SessionTable.id, SessionCategoryTable.session_id))
       .where(and(eq(SessionTable.parent_id, parentID)))
+      .orderBy(desc(SessionTable.time_updated), desc(SessionTable.id))
       .all(),
   )
   return rows.flatMap((row) => {
@@ -51,6 +53,7 @@ export function childrenWithCategory(parentID: SessionID): Info[] {
 
 export function* listByProjectWithCategory(
   input: ListInput & { projectID: ProjectID },
+  trace?: { traceId?: string },
 ): Generator<Info> {
   const conditions = [eq(SessionTable.project_id, input.projectID)]
 
@@ -82,7 +85,18 @@ export function* listByProjectWithCategory(
   }
 
   const limit = input.limit ?? 100
-
+  const traceId = trace?.traceId ?? "-"
+  const startedAt = performance.now()
+  perfInfo(PerfPrefix.session, "query.start", {
+    traceId,
+    projectID: input.projectID,
+    directory: input.directory,
+    scope: input.scope,
+    roots: input.roots,
+    limit,
+    hasCategory: !!input.category,
+  })
+  const queryStartedAt = performance.now()
   const rows = Database.use((db) =>
     db
       .select({ session: SessionTable, category: SessionCategoryTable.category })
@@ -97,12 +111,43 @@ export function* listByProjectWithCategory(
       .limit(limit)
       .all(),
   )
+  const queryMs = elapsedMs(queryStartedAt)
+  perfInfo(PerfPrefix.session, "query.complete", { traceId, durationMs: queryMs, rows: rows.length, limit })
+
+  const mappingStartedAt = performance.now()
+  let mapped = 0
+  let skipped = 0
   for (const row of rows) {
     try {
       yield fromRow(row.session as typeof SessionTable.$inferSelect, row.category ?? undefined)
+      mapped++
     } catch (err) {
+      skipped++
       log.error("session-list:skip-bad-row", { sessionID: row.session.id, error: String(err) })
     }
+  }
+  const mappingMs = elapsedMs(mappingStartedAt)
+  const totalMs = elapsedMs(startedAt)
+  perfInfo(PerfPrefix.session, "mapping.complete", {
+    traceId,
+    durationMs: mappingMs,
+    mapped,
+    skipped,
+    rows: rows.length,
+  })
+  if (queryMs > 500 || totalMs > 500) {
+    perfWarn(PerfPrefix.slow, "session.list", {
+      traceId,
+      queryMs,
+      mappingMs,
+      totalMs,
+      rows: rows.length,
+      limit,
+      projectID: input.projectID,
+      directory: input.directory,
+      scope: input.scope,
+      roots: input.roots,
+    })
   }
 }
 
