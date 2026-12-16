@@ -126,12 +126,21 @@ export type PlanStep = {
 
 export type PlanAcceptance = "pending" | "accepted" | "rejected" | "partial" | "cancelled"
 
+/**
+ * Lifecycle phase (M3 / B02). `pausing` and `resuming` mean the operator asked
+ * for a change whose stop could not be confirmed: the plan keeps its running
+ * attempts and nothing may be requeued or re-claimed until it settles.
+ */
+export type PlanPhase = "running" | "pausing" | "paused" | "resuming"
+
 export type PlanStatus = {
   planId: string
   title?: string
   sessionID?: string
   /** Operator paused the plan; ready steps are not claimable until resume. */
   paused?: boolean
+  /** Lifecycle phase; see `PlanPhase`. */
+  phase: PlanPhase
   steps: PlanStep[]
   milestones: Array<{ name: string; data?: Record<string, unknown>; at: number }>
   counts: Record<TaskStatus, number>
@@ -229,7 +238,11 @@ function planPayload(task: RuntimeTask) {
   return (task.payload ?? {}) as {
     milestones?: PlanStatus["milestones"]
     paused?: boolean
+    /** Explicit lifecycle phase; a pause whose stop is unconfirmed stays `pausing`. */
+    phase?: PlanPhase
     autoContinueState?: "pending" | "submitted"
+    autoContinueEpoch?: number
+    recoveryEpoch?: number
   }
 }
 
@@ -480,9 +493,12 @@ export const TaskPlan = {
                 ? "partial"
                 : "rejected"
 
+    const payload = planPayload(plan)
+    const phase: PlanPhase = payload.phase ?? (payload.paused === true ? "paused" : "running")
     return {
       planId,
-      ...(planPayload(plan).paused === true ? { paused: true } : {}),
+      phase,
+      ...(payload.paused === true ? { paused: true } : {}),
       ...(plan.title === undefined ? {} : { title: plan.title }),
       ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }),
       steps,
@@ -815,7 +831,9 @@ export const TaskPlan = {
   pause(planId: string) {
     return atomic(() => {
     const plan = requirePlan(planId)
-    TaskRegistry.update(planId, { payload: { ...planPayload(plan), paused: true } })
+    // Pausing stops new claims; the running attempts stay until their stop is
+    // confirmed (B02), so the plan enters `pausing`, not `paused`.
+    TaskRegistry.update(planId, { payload: { ...planPayload(plan), paused: true, phase: "pausing" } })
     publishAfterCommit({ planId, type: "updated", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
     return TaskPlan.status(planId)
     })
@@ -830,6 +848,8 @@ export const TaskPlan = {
   interrupt(planId: string) {
     return atomic(() => {
     const plan = requirePlan(planId)
+    // The caller confirmed the turn really stopped: the plan is now paused.
+    TaskRegistry.update(planId, { payload: { ...planPayload(plan), phase: "paused" } })
     dropPlanClaims(planId)
     const { requeued, blocked } = requeueRunning(planId)
     if (requeued.length > 0 || blocked.length > 0) {
@@ -842,13 +862,26 @@ export const TaskPlan = {
   resume(planId: string) {
     return atomic(() => {
     const plan = requirePlan(planId)
-    if (planPayload(plan).paused === true) {
-      TaskRegistry.update(planId, { payload: { ...planPayload(plan), paused: false } })
+    if (planPayload(plan).paused === true || planPayload(plan).phase !== undefined) {
+      TaskRegistry.update(planId, { payload: { ...planPayload(plan), paused: false, phase: "running" } })
     }
     dropPlanClaims(planId)
     const { requeued, blocked } = requeueRunning(planId)
     publishAfterCommit({ planId, type: "continue", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
     return { requeued, blocked, status: TaskPlan.status(planId) }
+    })
+  },
+
+  /**
+   * Record that an operator transition could not be confirmed (B02): the plan
+   * stays in `pausing` / `resuming` and keeps its running attempts, so nothing
+   * is requeued or re-claimed while nobody knows whether the turn stopped.
+   */
+  setPhase(planId: string, phase: PlanPhase) {
+    return atomic(() => {
+    const plan = requirePlan(planId)
+    TaskRegistry.update(planId, { payload: { ...planPayload(plan), phase } })
+    return TaskPlan.status(planId)
     })
   },
 

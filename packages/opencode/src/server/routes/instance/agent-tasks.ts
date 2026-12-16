@@ -8,7 +8,7 @@ import { localOperatorIdentity } from "@/runtime/operator"
 import { TaskPlan } from "@/runtime/task-plan"
 import { RuntimeSessionMap } from "@/runtime/session-map"
 import { AgentTaskEvents } from "@/runtime/agent-task-events"
-import { abortRuntimeSession, submitRuntimePromptAsync } from "@/runtime/session-view"
+import { abortAndConfirmSession, abortRuntimeSession, submitRuntimePromptAsync } from "@/runtime/session-view"
 import { errors } from "../../error"
 
 /**
@@ -164,7 +164,14 @@ export const AgentTaskRoutes = () => {
         // Stable for a retried request and independent of the running count,
         // which `resume` changes (ninth review P1-11).
         const key = payload.idempotencyKey ?? `agent-task-continue:${plan.planId}:${plan.counts.succeeded}:${plan.counts.failed}`
-        if (mapping) await abortRuntimeSession(mapping.octoSessionID).catch(() => undefined)
+        // B02: a cancel request is an acknowledgement, not an exit. Only settle
+        // the plan once the turn really stopped; otherwise keep the attempts as
+        // they are and report that the transition is still unconfirmed.
+        const stopped = mapping ? await abortAndConfirmSession(mapping.octoSessionID).catch(() => false) : true
+        if (!stopped) {
+          mutate(() => TaskPlan.setPhase(plan.planId, "resuming"))
+          return c.json({ ok: false, reason: "stop-unconfirmed", plan: TaskPlan.status(plan.planId) })
+        }
         mutate(() => TaskPlan.resume(plan.planId))
         if (mapping) {
           const text =
@@ -190,7 +197,13 @@ export const AgentTaskRoutes = () => {
         const plan = load(c.req.param("planId"), Instance.directory)
         mutate(() => TaskPlan.pause(plan.planId))
         const mapping = mappingFor(plan.sessionID)
-        if (mapping) await abortRuntimeSession(mapping.octoSessionID).catch(() => undefined)
+        // B02: settling on the cancel ACK alone requeues a step that may still
+        // be running (and may already have had its side effects). Only settle
+        // after the stop is confirmed; otherwise the plan stays `pausing`.
+        const stopped = mapping ? await abortAndConfirmSession(mapping.octoSessionID).catch(() => false) : true
+        if (!stopped) {
+          return c.json({ ok: false, reason: "stop-unconfirmed", plan: TaskPlan.status(plan.planId) })
+        }
         // The aborted turn leaves its steps "running" in the store: settle them
         // so a paused plan does not keep showing attempts nobody executes.
         mutate(() => TaskPlan.interrupt(plan.planId))

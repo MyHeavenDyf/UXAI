@@ -820,6 +820,35 @@ export async function abortRuntimeSession(octoSessionID: string) {
 }
 
 /**
+ * Abort a session and wait until its turn really ended (B02).
+ *
+ * A cancel request is an acknowledgement, not an exit: the turn may still be
+ * running, and settling the plan on the ACK alone requeues a step that is
+ * still executing. Returns `false` when the stop could not be confirmed within
+ * the timeout — callers must then leave the attempt alone instead of requeueing
+ * it, because nobody knows whether its side effects already happened.
+ */
+export async function abortAndConfirmSession(octoSessionID: string, confirmTimeoutMs = 5_000) {
+  const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
+  if (!mapping) return true
+  try {
+    await abortRuntimeSession(octoSessionID)
+  } catch {
+    return false
+  }
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory).catch(() => undefined)
+  if (!runtime) return false
+  const settled = await Promise.race([
+    runtime.wait(mapping.dshSessionID).then(
+      () => true,
+      () => true,
+    ),
+    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), confirmTimeoutMs)),
+  ])
+  return settled
+}
+
+/**
  * Idempotency key for a prompt submit (P0-05): the client header wins, else the
  * prompt's own `messageID` (a retried request carries the same id).
  */

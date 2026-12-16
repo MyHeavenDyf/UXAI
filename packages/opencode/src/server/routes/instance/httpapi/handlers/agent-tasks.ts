@@ -11,7 +11,7 @@ import { TaskPlan, type PlanStatus } from "@/runtime/task-plan"
 import { localOperatorIdentity } from "@/runtime/operator"
 import { RuntimeSessionMap } from "@/runtime/session-map"
 import { AgentTaskEvents, type AgentTaskEvent } from "@/runtime/agent-task-events"
-import { abortRuntimeSession, submitRuntimePromptAsync } from "@/runtime/session-view"
+import { abortAndConfirmSession, abortRuntimeSession, submitRuntimePromptAsync } from "@/runtime/session-view"
 
 const sseEvent = (event: string, data: unknown): Sse.Event => ({
   _tag: "Event",
@@ -75,10 +75,15 @@ export const agentTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent-ta
           // and independent of the running count, which `resume` changes
           // (ninth review P1-11).
           const key = ctx.payload.idempotencyKey ?? `agent-task-continue:${plan.planId}:${plan.counts.succeeded}:${plan.counts.failed}`
-          if (mapping) {
-            // Like pause: stop the turn still executing old attempts before the
-            // steps are requeued, so two runners never work on the same step.
-            yield* Effect.promise(() => abortRuntimeSession(mapping.octoSessionID).catch(() => undefined))
+          // B02: a cancel request is an acknowledgement, not an exit. Only settle
+          // the plan once the turn really stopped; otherwise keep the attempts
+          // and report that the transition is still unconfirmed.
+          const stopped = mapping
+            ? yield* Effect.promise(() => abortAndConfirmSession(mapping.octoSessionID).catch(() => false))
+            : true
+          if (!stopped) {
+            yield* mutate(() => TaskPlan.setPhase(plan.planId, "resuming"))
+            return { ok: false, reason: "stop-unconfirmed", plan: TaskPlan.status(plan.planId) as unknown as Record<string, unknown> }
           }
           yield* mutate(() => TaskPlan.resume(plan.planId))
           if (mapping) {
@@ -98,10 +103,14 @@ export const agentTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent-ta
           const plan = yield* load(ctx.params.planId, (yield* InstanceState.context).directory)
           yield* mutate(() => TaskPlan.pause(plan.planId))
           const mapping = mappingFor(plan.sessionID)
-          if (mapping) {
-            // DSH has no native pause: stop the current turn; `resume` requeues
-            // any interrupted step (side-effect steps stay confirmation-gated).
-            yield* Effect.promise(() => abortRuntimeSession(mapping.octoSessionID).catch(() => undefined))
+          // B02: settling on the cancel ACK alone requeues a step that may still
+          // be running (and may already have had its side effects). Only settle
+          // after the stop is confirmed; otherwise the plan stays `pausing`.
+          const stopped = mapping
+            ? yield* Effect.promise(() => abortAndConfirmSession(mapping.octoSessionID).catch(() => false))
+            : true
+          if (!stopped) {
+            return { ok: false, reason: "stop-unconfirmed", plan: TaskPlan.status(plan.planId) as unknown as Record<string, unknown> }
           }
           // Settle the attempts the aborted turn left "running", so a paused
           // plan does not keep showing steps nobody executes.

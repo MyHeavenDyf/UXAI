@@ -113,7 +113,7 @@ describe("B02 pause/continue with an unconfirmed abort", () => {
   })
 
   // B02 复现：缺陷修复后把 test.failing 改为 test
-  test.failing("pause leaves the unconfirmed attempt unclaimable instead of requeueing it", async () => {
+  test("pause leaves the unconfirmed attempt unclaimable instead of requeueing it", async () => {
     await WithInstance.provide({
       directory: workspace,
       fn: async () => {
@@ -135,7 +135,7 @@ describe("B02 pause/continue with an unconfirmed abort", () => {
   })
 
   // B02 复现：缺陷修复后把 test.failing 改为 test
-  test.failing("continue leaves the unconfirmed attempt unclaimable instead of requeueing it", async () => {
+  test("continue leaves the unconfirmed attempt unclaimable instead of requeueing it", async () => {
     await WithInstance.provide({
       directory: workspace,
       fn: async () => {
