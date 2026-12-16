@@ -470,13 +470,15 @@ describeDsh("B04/B10 with a real DSH child process", () => {
     await new Promise((resolve) => setTimeout(resolve, 1_000))
     await stopRuntime(workspaceA)
 
-    // Nobody executes the attempt any more, so it must be recoverable.
-    expect(recoverInterruptedPlans().resumed.map((entry) => entry.planId)).toContain(plan.planId)
+    // Nobody executes the attempt any more, so it must be recoverable. The
+    // runtime-exit trigger may already have recovered it, so the assertion is
+    // on the durable state rather than on this call doing the work.
+    recoverInterruptedPlans()
     expect(stepOf(plan.planId, "a").status).toBe("queued")
   }, 300_000)
 
   // B10 复现：缺陷修复后把 test.failing 改为 test
-  test.failing("an idle event without a matching turn does not release another session's busy marker", async () => {
+  test("an idle event without a matching turn does not release another session's busy marker", async () => {
     const { getRuntime, markRuntimeBusy, runtimesForDirectory } = await import("../../src/runtime/service")
     const runtimeA = await getRuntime(workspaceA)
     expect(runtimeA.pid).toBeNumber()

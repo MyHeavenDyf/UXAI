@@ -121,7 +121,13 @@ const starting = new Map<string, Promise<RuntimeEntry>>()
 /** dshSessionID → runtime key that serves its turns (refreshed on every prompt). */
 const sessionOwners = new Map<string, string>()
 let lastError: string | undefined
-/** Periodic lease-expiry sweep for running steps whose owner is gone or silent. */
+/**
+ * Periodic lease-expiry sweep for running steps whose owner is gone or silent.
+ *
+ * The interval bounds how long a lost attempt stays stuck: with a 180s lease the
+ * sweep runs every 60s, so recovery starts well inside the 180s target (M3).
+ */
+const LEASE_SWEEP_MS = 60_000
 let leaseTimer: ReturnType<typeof setInterval> | undefined
 function scheduleLeaseSweep() {
   if (leaseTimer) return
@@ -133,7 +139,7 @@ function scheduleLeaseSweep() {
       // Continue the recovered plans from the runtime that owns them (B08).
       for (const entry of recovered.resumed) void continueRecoveredPlan(entry.planId)
     }
-  }, 5 * 60_000)
+  }, LEASE_SWEEP_MS)
   leaseTimer.unref?.()
 }
 
@@ -609,6 +615,15 @@ async function startRuntime(directory: string, route: { provider: string; model:
       // Memory adaptation (D-037): extract on DSH session idle, using the
       // shadow mapping for the OctoAgent directory and the event log for
       // messages. Failures stay silent, matching the in-tree worker.
+      // A DSH child that exits takes its attempts with it: recover them now
+      // instead of waiting for the next sweep (M3 supervisor triggers).
+      started.onExit(() => {
+        const recovered = recoverInterruptedPlans()
+        if (recovered.resumed.length > 0) {
+          log.info("recovered task plans after the runtime exited", { resumed: recovered.resumed })
+          for (const entry of recovered.resumed) void continueRecoveredPlan(entry.planId)
+        }
+      })
       started.onSessionIdle((sessionID) => {
         // An async submit marked this runtime busy; idle is per session.
         markRuntimeIdle(started, sessionID)
@@ -843,16 +858,25 @@ export function markRuntimeBusy(runtime: AgentRuntime, dshSessionID: string) {
   }
 }
 
-/** Mark one DSH session idle; a different session ending leaves other markers alone. */
+/**
+ * Mark one DSH session idle; a different session ending leaves other markers
+ * alone (B10).
+ *
+ * An idle notice without a matching busy marker must release nothing: a turn
+ * that ran through a direct runtime submit never got a marker, and decrementing
+ * on its idle event zeroed the counter while another session's turn was still
+ * in flight — the LRU then reclaimed a live runtime. The marker is the only
+ * thing that authorizes a release, so a double release (prompt `finally` plus
+ * the DSH idle notice) is impossible too.
+ */
 export function markRuntimeIdle(runtime: AgentRuntime, dshSessionID: string) {
   for (const entry of runtimes.values()) {
     if (entry.runtime !== runtime) continue
-    if (entry.active > 0) entry.active -= 1
     const turn = entry.turns.get(dshSessionID)
-    if (turn && turn.count > 0) {
-      turn.count -= 1
-      if (turn.count === 0) entry.turns.delete(dshSessionID)
-    }
+    if (!turn || turn.count <= 0) return
+    if (entry.active > 0) entry.active -= 1
+    turn.count -= 1
+    if (turn.count === 0) entry.turns.delete(dshSessionID)
     return
   }
 }

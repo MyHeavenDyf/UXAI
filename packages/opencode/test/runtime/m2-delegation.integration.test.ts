@@ -633,7 +633,7 @@ describeM2("M2 委派验收（真实 DSH）", () => {
     await waitFor(
       () =>
         stubLog.filter(
-          (line) => line.startsWith("S3:child-late") && line.includes("planned=[m2_child-late_bash]"),
+          (line) => line.includes("S3:child-late") && line.includes("planned=[m2_child-late_bash]"),
         ).length,
       (count) => count > 0,
       "the slow command was issued",
@@ -745,7 +745,7 @@ describeM2("M2 委派验收（真实 DSH）", () => {
       "step-b produced its own evidence",
     )
     await waitFor(
-      () => stubLog.filter((line) => line.startsWith("S4:child-b") && line.includes("planned=[m2_child-b_done]")).length,
+      () => stubLog.filter((line) => line.includes("S4:child-b") && line.includes("planned=[m2_child-b_done]")).length,
       (count) => count > 0,
       "the forged completion was issued",
     )
@@ -829,7 +829,7 @@ describeM2("M2 委派验收（真实 DSH）", () => {
 
     // 等第二次 complete 的结果真正回来。
     await waitFor(
-      () => stubLog.filter((line) => line.startsWith("S5:child-a") && line.includes("m2_child-a_done2")).length,
+      () => stubLog.filter((line) => line.includes("S5:child-a") && line.includes("m2_child-a_done2")).length,
       (count) => count > 0,
       "the duplicate completion was answered",
     )
