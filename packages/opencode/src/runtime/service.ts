@@ -648,7 +648,17 @@ async function startRuntime(directory: string, route: { provider: string; model:
       started.onSessionIdle((sessionID) => {
         // An async submit marked this runtime busy; idle is per session.
         markRuntimeIdle(started, sessionID)
+        // M3: a session that went idle while its plan still has queued work is
+        // asked to continue — the user never has to type "continue". The
+        // dispatch record keeps this once per recovery generation.
         const mapping = RuntimeSessionMap.get(sessionID)
+        if (mapping) {
+          for (const plan of TaskPlan.list({ sessionID: mapping.octoSessionID, limit: 20 }).items) {
+            const stalled =
+              plan.steps.some((step) => step.status === "queued") && !plan.steps.some((step) => step.status === "running")
+            if (stalled && plan.paused !== true) void continueRecoveredPlan(plan.planId, directory)
+          }
+        }
         void extractForRuntimeSession({
           control: started.control,
           dshSessionID: sessionID,
