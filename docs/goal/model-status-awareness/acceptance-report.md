@@ -63,13 +63,30 @@
 | 未用模拟数据代替正式功能 | ✅ 测试与 E2E 使用本地 mock provider 端点做故障注入，功能本身为真实实现 |
 | 未只完成部分阶段就宣称完成 | ✅ P0–P5 全部推进；未完成项在本报告与 `known-issues.md` 中明确列出 |
 
+## 评审轮（PR #1270）问题关闭情况
+
+| 评审项 | 结论 | 证据 |
+|---|---|---|
+| P1-1 状态同步竞争 | ✅ 已关闭 | 原子快照 + 前端丢弃旧快照 + force 重连基线（`manager.test.ts` / `model-status-store.test.ts`） |
+| P1-2 重试故障误判 | ✅ 已关闭 | 按逻辑 requestID 去重（3 个新测试） |
+| P1-3 断连状态失效 | ✅ 已关闭 | 断连一律 unknown（新测试） |
+| P1-4 功能开关失效 | ✅ 已关闭 | `enabled(ctx)` + 探测前校验 + `onDisabled` 停止 checker（新测试） |
+| P1-5 探测准确性 | ✅ 已关闭 | `Provider.probeEndpoint` 与 `resolveSDK` 共用解析（6 个新测试） |
+| P2-1 配置变更重探 | ✅ 已实现 | `provider.updated` → `invalidateHealth()` + `checker.invalidate()` |
+| P2-2 checker 生命周期 | ✅ 已实现 | `stop()` abort 在飞探测并释放等待队列 |
+| P2-3 快照与 sequence 原子一致 | ✅ 已实现 | `ModelStatus.snapshot()` |
+| P2-4 客户端级聚合 + 目录隔离 | ✅ 已实现 | 进程级 tracker + 按目录健康（新测试） |
+| P2-5 旁路采集 | ✅ 已实现 | `agent.ts` 接入，`test/agent` 无回归 |
+| P2-6 per-model 端点探测 | ✅ 已实现 | 按解析端点分组、按模型存储健康 |
+| P2-7 多端验证 | ⚠️ 部分 | macOS + 浏览器多窗口已实测；Windows 依赖 CI；Electron E2E 无自动化 |
+
 ## 最终结论
 
 **功能与质量目标达成，唯一未闭环的验收项是 Windows 实跑验证（12.3）。**
 
 - 已实现并验证：本地请求状态真实采集、多会话/多窗口统计与同步、Provider 健康探测、状态机四态、错误分类（限流/额度/鉴权/网络/超时）、旧结果不覆盖新状态、零额外推理请求、不影响原有调用链路、手动刷新、Tooltip、无障碍、主题适配、一键关闭与回滚。
 - 未验证：Windows 核心场景（本机不可执行，CI 未实跑）；Electron 壳层 E2E（无自动化）。
-- 已知缺口（不阻塞使用）：`agent/agent.ts` 旁路未采集、per-model `api.url` 未单独探测、HttpApi 可选字段编码为 `null`、L1/L2 探测未实现、白名单外 Provider 保持灰色。
+- 已知缺口（不阻塞使用）：HttpApi 可选字段编码为 `null`、L1/L2 探测未实现、白名单外 Provider 保持灰色、Tooltip 点击不触发（触屏靠 `title`/`aria-label`）、Electron 壳层 E2E 未自动化。
 
 ## 阶段完成度
 

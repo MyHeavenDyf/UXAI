@@ -43,11 +43,24 @@ describe("model status store", () => {
     expect(store.store.models["ascend::glm"]?.availability).toBe("unknown")
   })
 
-  test("an older snapshot never lowers the sequence", () => {
+  test("an older snapshot never rolls the state back", () => {
     const store = createModelStatusStore()
     store.applySnapshot([status()], 20)
-    store.applySnapshot([status({ availability: "busy" })], 5)
-    expect(store.store.sequence).toBe(20)
+    store.applyUpdate(status({ availability: "busy", sequence: 21 }), 21)
+    // an in-flight HTTP response captured before the update arrives late
+    expect(store.applySnapshot([status({ availability: "available" })], 15)).toBe(false)
+    expect(store.store.models["ascend::glm"]?.availability).toBe("busy")
+    expect(store.store.sequence).toBe(21)
+  })
+
+  test("a forced snapshot re-baselines after a reconnect or server restart", () => {
+    const store = createModelStatusStore()
+    store.applySnapshot([status({ availability: "busy" })], 40)
+    expect(store.applySnapshot([status({ availability: "available" })], 2, { force: true })).toBe(true)
+    expect(store.store.sequence).toBe(2)
+    expect(store.store.models["ascend::glm"]?.availability).toBe("available")
+    // events after the restart are applied again
+    expect(store.applyUpdate(status({ availability: "busy", sequence: 3 }), 3)).toBe(true)
   })
 
   test("tracks checking state per provider instance", () => {
@@ -58,10 +71,13 @@ describe("model status store", () => {
     expect(store.store.checking["ascend"]).toBe(false)
   })
 
-  test("disconnect marks the store as not connected", () => {
+  test("disconnect marks the store as not connected and forces unknown availability", () => {
     const store = createModelStatusStore()
     store.applySnapshot([status({ availability: "available" })], 1)
+    expect(store.availabilityOf(store.store.models["ascend::glm"])).toBe("available")
     store.setConnected(false)
     expect(store.store.connected).toBe(false)
+    expect(store.availabilityOf(store.store.models["ascend::glm"])).toBe("unknown")
+    expect(store.availabilityOf(undefined)).toBe("unknown")
   })
 })

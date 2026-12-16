@@ -46,10 +46,10 @@ export function useModelStatusText() {
   const status = useOptionalModelStatus()
   return (providerID: string, modelID: string) => {
     const value = status?.get(providerID, modelID)
-    const availability = value?.availability ?? "unknown"
+    const availability = status?.availability(providerID, modelID) ?? "unknown"
     const lines = [language.t(AVAILABILITY_KEYS[availability])]
     if (status?.checking(providerID)) lines.push(language.t("model.status.checking"))
-    if (value) {
+    if (value && status?.connected !== false) {
       const reasonKey = REASON_KEYS[value.reasonCode as keyof typeof REASON_KEYS] ?? "model.status.reason.unknown"
       lines.push(language.t(reasonKey))
       if (value.activeRequests > 0) lines.push(language.t("model.status.inUse", { count: value.activeRequests }))
@@ -67,7 +67,8 @@ export function ModelStatusDot(props: { providerID: string; modelID: string }) {
   const status = useOptionalModelStatus()
   const text = useModelStatusText()
   const value = createMemo(() => status?.get(props.providerID, props.modelID))
-  const availability = () => value()?.availability ?? "unknown"
+  // 断连时一律显示未知,不沿用旧的绿色状态
+  const availability = () => status?.availability(props.providerID, props.modelID) ?? "unknown"
   const label = () => text(props.providerID, props.modelID)
   return (
     <span

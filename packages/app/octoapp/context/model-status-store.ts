@@ -31,9 +31,14 @@ export interface ModelStatusStoreState {
 }
 
 /**
- * Pure state container for model status. Event application is sequence
- * guarded: a snapshot establishes the baseline and only strictly newer
- * incremental events are applied, so reordered / replayed events are dropped.
+ * Pure state container for model status.
+ *
+ * Event application is sequence guarded: a snapshot establishes the baseline
+ * and only strictly newer incremental events are applied, so reordered /
+ * replayed events are dropped. A snapshot that is older than what we already
+ * applied is dropped as well (an in-flight HTTP response must never roll the
+ * UI back), unless it is a forced re-baseline after a reconnect / server
+ * restart.
  */
 export function createModelStatusStore() {
   const [store, setStore] = createStore<ModelStatusStoreState>({
@@ -45,13 +50,15 @@ export function createModelStatusStore() {
     checking: {},
   })
 
-  const applySnapshot = (models: ModelStatusValue[], sequence: number) => {
+  const applySnapshot = (models: ModelStatusValue[], sequence: number, options?: { force?: boolean }): boolean => {
+    if (!options?.force && sequence < store.sequence) return false
     const next: Record<string, ModelStatusValue> = {}
     for (const model of models) next[model.modelKey] = model
     setStore("models", reconcile(next))
-    setStore("sequence", Math.max(store.sequence, sequence))
+    setStore("sequence", options?.force ? sequence : Math.max(store.sequence, sequence))
     setStore("ready", true)
     setStore("connected", true)
+    return true
   }
 
   /** Returns false when the event is stale and was dropped. */
@@ -75,5 +82,11 @@ export function createModelStatusStore() {
     setStore("refreshing", refreshing)
   }
 
-  return { store, applySnapshot, applyUpdate, setChecking, setConnected, setRefreshing }
+  /** Disconnected clients must never keep showing a stale green dot. */
+  const availabilityOf = (value: ModelStatusValue | undefined): ModelAvailability => {
+    if (!store.connected) return "unknown"
+    return value?.availability ?? "unknown"
+  }
+
+  return { store, applySnapshot, applyUpdate, setChecking, setConnected, setRefreshing, availabilityOf }
 }

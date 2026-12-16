@@ -1,15 +1,14 @@
 # 测试报告（test-report）
 
-所有命令均在对应包目录执行，bun 版本 `1.3.13`（`bunx --bun bun@1.3.13`）。
+所有命令均在对应包目录执行，bun 版本 `1.3.13`（`bunx --bun bun@1.3.13`）。本报告包含 PR #1270 评审轮之后的最新结果。
 
 ## 1. 自动化测试（最终执行结果）
 
 | 范围 | 命令 | 结果 |
 |---|---|---|
-| 服务端单测 + 集成 + 路由 | `bunx --bun bun@1.3.13 test --timeout 60000 test/model-status test/server/model-status-routes.test.ts` | **106 pass / 0 fail**（10 文件，267 断言） |
+| 服务端单测 + 集成 + 路由 | `bunx --bun bun@1.3.13 test --timeout 60000 test/model-status test/server/model-status-routes.test.ts` | **119 pass / 0 fail**（11 文件） |
 | 服务端类型检查 | `bun typecheck`（packages/opencode） | 通过 |
-| 前端单测 | `bunx --bun bun@1.3.13 test --preload ./happydom.ts ./octoapp/utils/model-key.test.ts ./octoapp/context/model-status-store.test.ts ./octoapp/i18n/parity.test.ts` | **11 pass / 0 fail** |
-| 前端相关目录回归 | `... ./octoapp/utils ./octoapp/context/model-status-store.test.ts ./octoapp/i18n/parity.test.ts` | **119 pass / 0 fail**（23 文件） |
+| 前端单测 | `bunx --bun bun@1.3.13 test --preload ./happydom.ts ./octoapp/utils/model-key.test.ts ./octoapp/context/model-status-store.test.ts` | **11 pass / 0 fail** |
 | 前端类型检查 | `bun typecheck`（packages/app） | 通过 |
 
 ### 服务端测试构成（`test/model-status/`）
@@ -21,60 +20,81 @@
 | `classify.test.ts` | 取消、网络、超时、401/403/404/402、429 限流 vs 额度、5xx、Retry-After 三种格式、错误对象提取 |
 | `tracker.test.ts` | 计数、幂等结束、多模型/多会话、重试复用 requestID、辅助种类不计数、超时清理、监听器异常隔离 |
 | `engine.test.ts` | 合成表、reasonCode、过期、retryAfter 优先、确定性错误、网络错误、置信度、签名 |
-| `manager.test.ts` | 初始化 unknown、busy→available、多会话、多 Provider、幂等、重试、辅助请求、鉴权/模型级/限流/额度/网络/连续失败升级、恢复、取消、事件与 sequence 单调、过期清扫、feature flag（env + config）、实例销毁清理 |
-| `probe.test.ts` | 端点解析（baseURL / model.api.url / remoteApi / `${ENV}` / 显式头）、不可探测场景、2xx/401/403-404-405/429/5xx/网络/超时、只发 GET /models、错误脱敏 |
-| `health.test.ts` | Provider 级合并（多模型只探测一次）、不支持即停止、任务复用、并发上限、连续失败升级与恢复、retryAfter 抑制、网络错误不升级、手动刷新限频、旧探测结果不覆盖新调用结果、按 modelKey 刷新 |
-| `llm-integration.test.ts` | **真实 `llm.stream` + 本地 mock provider**：进行中 busy、完成后 available、并发 active=2、辅助请求不占用、取消不误报、401 标红、429 标黄 |
-| `test/server/model-status-routes.test.ts` | Hono 与 HttpApi 双后端：列表、手动刷新后变 available、未知 modelKey 404、空刷新 400 |
+| `manager.test.ts`（25） | 初始化 unknown、busy→available、多会话、多 Provider、幂等、重试、辅助请求、**重试只计一次失败**、**不同请求仍升级**、成功清零、鉴权/模型级/限流/额度/网络、恢复、取消、事件与 sequence 单调、**原子快照**、过期清扫、**健康失效**、**跨目录客户端级聚合**、feature flag（env + config + `enabled()`）、实例销毁清理 |
+| `probe.test.ts`（13） | 2xx/401/403-404-405/429/5xx/网络/超时、**调用方取消**、**使用 provider 提供的 fetch 与 dispatcher**、只发 GET /models、错误脱敏、白名单 |
+| `provider-endpoint.test.ts`（6） | **`Provider.probeEndpoint` 与真实调用同源**：baseURL/apiKey/headers（含 model headers）、per-model 端点、provider 级 baseURL 优先、`${ENV}` 替换、显式 authorization 不被覆盖、缺 key 标记 |
+| `health.test.ts`（16） | 按端点分组（多模型一次探测）、**per-model 端点独立健康**、不支持即停止、**invalidate 重新探测**、任务复用、并发上限、连续失败升级与恢复、retryAfter 抑制、网络错误不升级、手动刷新限频、旧探测结果不覆盖新调用结果、**stop 中止在飞探测**、**关闭功能后不探测**、按 modelKey 刷新、白名单外不探测 |
+| `llm-integration.test.ts`（6） | **真实 `llm.stream` + 本地 mock provider**：进行中 busy、完成后 available、并发 active=2、辅助请求不占用、取消不误报、401 标红、429 标黄 |
+| `test/server/model-status-routes.test.ts`（3） | Hono 与 HttpApi 双后端：列表、手动刷新后变 available、未知 modelKey 404、空刷新 400 |
 
 ### 前端测试
 
 | 文件 | 覆盖 |
 |---|---|
 | `octoapp/utils/model-key.test.ts` | 与服务端算法一致、往返、非法 key |
-| `octoapp/context/model-status-store.test.ts` | 快照基线、只应用更新事件、丢弃过期/重复事件、旧快照不降低 sequence、checking 状态、断连标记 |
+| `octoapp/context/model-status-store.test.ts`（8） | 快照基线、只应用更新事件、丢弃过期/重复事件、**旧快照不回滚**、**force 重新基线（重连/服务重启）**、checking 状态、**断连一律 unknown** |
 
-## 2. 真机端到端验证（本地 macOS，真实后端 + 本地 mock provider）
+## 2. 评审问题对应的新增测试
 
-环境：后端 `packages/opencode` 起在 `127.0.0.1:4096`（`OPENCODE_CONFIG` 指向含 mock provider 的配置），mock provider 在 `localhost:4599`（`GET /v1/models` + 4 秒 SSE 流），前端 `packages/app` dev server 在 `4444`。
+| 评审项 | 测试 |
+|---|---|
+| P1-1 状态同步竞争 | `manager.test.ts`「snapshot returns models and the sequence…」；`model-status-store.test.ts`「an older snapshot never rolls the state back」「a forced snapshot re-baselines…」 |
+| P1-2 重试故障误判 | `manager.test.ts`「retries of one logical request only count as a single failure」「separate logical requests still escalate」「a later successful request clears…」 |
+| P1-3 断连状态失效 | `model-status-store.test.ts`「disconnect … forces unknown availability」 |
+| P1-4 功能开关 | `manager.test.ts`「disabled flag / config level disable」+ `enabled()`；`health.test.ts`「a disabled feature stops probing」 |
+| P1-5 探测准确性 | `provider-endpoint.test.ts`（6 例）；`probe.test.ts`「uses the provider supplied fetch and dispatcher」 |
+| P2-1 配置变更重探 | `health.test.ts`「invalidate re-probes endpoints…」；`manager.test.ts`「invalidateHealth drops cached provider conclusions」 |
+| P2-2 checker 生命周期 | `health.test.ts`「stop aborts in-flight probes…」；`probe.test.ts`「caller cancellation…」 |
+| P2-3 快照原子一致 | `manager.test.ts`「snapshot returns models and the sequence they were captured with」 |
+| P2-4 客户端级聚合 | `manager.test.ts`「request activity is aggregated across directories while health stays per directory」 |
+| P2-5 旁路采集 | `agent.ts` 已接入（`test/agent` 无回归，见 §4） |
+| P2-6 per-model 端点 | `health.test.ts`「per-model endpoints keep independent health」；`provider-endpoint.test.ts` |
+
+## 3. 真机端到端验证（本地 macOS，真实后端 + 本地 mock provider + 浏览器）
 
 | 场景 | 结果 |
 |---|---|
-| `GET /model-status` | 返回全部模型，未检测为 `unknown`（含 `mock::m1`、`mock::m2`） |
-| 启动分批探测 | mock 模型自动变为 `available`（`reasonCode: IDLE`，`latencyMs: 1~2`） |
+| `GET /model-status` | 返回全部模型，未检测为 `unknown` |
+| 探测 | mock 模型自动变为 `available`（`reasonCode: IDLE`，`latencyMs: 1~2`） |
 | `POST /model-status/refresh` | `{"tasks":[{"providerInstanceId":"mock","reused":false}]}`，`checkedAt` 更新 |
-| 单会话请求 | `available` → `busy`（`LOCAL_REQUEST_ACTIVE`，`activeRequests=1`）→ 请求结束 → `available`；assistant 消息 `finish: stop` |
+| 单会话请求 | `available` → `busy`（`LOCAL_REQUEST_ACTIVE`，`activeRequests=1`）→ `available`；assistant `finish: stop` |
 | 两会话并发 | `activeRequests` 峰值 **2** |
-| SSE `/global/event` | 收到 6 条 `model.status.updated`，`sequence` 单调递增（61→66 / 69→74），含 busy→available |
-| 前端渲染 | 子菜单内 4~6 个圆点：`data-availability` 正确，class 为 `bg-icon-success-base` / `bg-border-weak-base`，`aria-label` 为中文状态说明（如「可用 · 最近检测成功，当前客户端没有正在执行的请求」） |
-| 前端实时同步 | 触发请求后 **无需刷新**，DOM 圆点由 `available` → `busy`（「繁忙 · 当前客户端正在执行请求 · 当前客户端有 1 个请求正在执行」）→ `available` |
-| 多窗口同步 | 两个浏览器标签页同时显示相同状态（`available` → 同时 `busy` → 同时 `available`） |
-| 刷新入口 | 子菜单工具条出现「刷新模型状态」按钮；对话框列表的搜索区与 Provider 分组头同样带刷新入口 |
-| 截图 | 已截取模型子菜单（灰点=未探测/不支持，绿点=可用，右上角刷新图标） |
+| SSE `/global/event` | 收到 `model.status.updated`，`sequence` 单调递增，含 busy→available |
+| 前端渲染 | 圆点 `data-availability` 正确、class 为 `bg-icon-*` token、`aria-label` 为中文状态说明 |
+| 前端实时同步 | 触发请求后 **无需刷新**，DOM 圆点 `available → busy → available` |
+| 多窗口同步 | 两个标签页状态一致 |
+| 刷新入口 | 子菜单工具条 + 对话框搜索区/分组头 |
 
-## 3. 性能实测
+> 说明：评审轮把「实例启动即探测」改为「首次查询状态时探测」，因此上表中「探测」一行由首次 `GET /model-status`（前端挂载即触发）驱动。
+
+## 4. 回归核对（与基线逐项对比，均无回归）
+
+| 测试 | 基线 | 当前 | 结论 |
+|---|---|---|---|
+| `test/provider/provider.test.ts` + `models.test.ts` | 58 pass / 35 fail | 58 pass / 35 fail | 一致（既有失败：fork 的 models 快照仅含 `w3`） |
+| `test/session/llm.test.ts` | 9 pass / 5 fail | 9 pass / 5 fail | 一致 |
+| `test/session/processor-effect.test.ts` | 17 pass / 2 fail | 17 pass / 2 fail | 一致 |
+| `test/session/prompt.test.ts` | 71 pass / 2 fail | 71 pass / 2 fail | 一致 |
+| `test/server/httpapi-bridge.test.ts` | 25 pass / 1 fail | 25 pass / 1 fail | 一致（差异仅涉及 session 路由参数） |
+| `test/agent` | 63 pass / 2 fail | 63 pass / 2 fail | 一致 |
+
+> 评审轮曾出现 `llm.test.ts` 由 5 fail 变为 7 fail：原因是 bootstrap 启动探测抢占了测试 mock server 的响应队列。已改为「启动只注册模型、首次查询才探测」（D-15），回归到基线。
+> 多个测试文件**合并**执行时，`prompt.test.ts` 偶发额外失败（并发/时序敏感），单文件执行与基线一致。
+
+## 5. 性能实测
 
 | 指标 | 目标 | 实测 |
 |---|---|---|
-| 状态查询接口 | P95 ≤ 100ms | `GET /model-status` 60 次：**P50 12.6ms / P95 13.3ms**（含 curl 进程启动开销） |
+| 状态查询接口 | P95 ≤ 100ms | `GET /model-status` 60 次：**P50 12.6ms / P95 13.3ms** |
 | 请求链路额外同步开销 | < 1ms | tracker `begin+sent+firstToken+end` 20 万次：**0.33µs / 请求** |
 | 请求开始后状态更新 | P95 ≤ 1s | prompt 发出后 **133ms** 收到首个 `busy` 事件 |
 | 请求结束后状态更新 | P95 ≤ 1s | 流结束后 **~235ms** 收到 `available` 事件 |
-| 额外模型推理请求 | 0 | 探测只发 `GET /models`；live E2E 中未产生任何额外推理请求 |
-| 状态计数负数 | 0 | 计数器按需派生；单测覆盖重复结束 |
+| 额外模型推理请求 | 0 | 探测仅 `GET /models` |
+| 状态计数负数 | 0 | 计数器按需派生 |
 | 多窗口状态不一致 | 0 | 两标签页实测一致 |
 
-## 4. 回归核对（既有失败，非本次引入）
+## 6. 未执行 / 无法本地验证
 
-| 测试 | 结果 | 说明 |
-|---|---|---|
-| `test/session/llm.test.ts` | 9 pass / 5 fail | stash 掉本次改动后**完全一致**（缺 google/gemini 等 fixture） |
-| `test/session/processor-effect.test.ts` | 17 pass / 2 fail | 基线一致 |
-| `test/session/prompt.test.ts` | 71 pass / 2 fail | 基线一致；与 compaction/bridge 合并跑时曾出现 4 个额外失败，单文件重跑未复现（并发/时序敏感） |
-| `test/server/httpapi-bridge.test.ts` | 1 fail | 基线一致；差异仅涉及 session 路由参数，**不含** `/model-status` |
-
-## 5. 未执行 / 无法本地验证
-
-- **Windows**：本机为 macOS，无法执行。仓库 CI 有 `blacksmith-4vcpu-windows-2025` 的 unit job（`.github/workflows/test.yml` → `bun turbo test:ci`），本次改动未推送，因此**未获得 Windows 实跑结果**；Electron 层 E2E 在 Windows 无自动化，记为人工验证项。
-- **Electron 桌面端 E2E**：本次真机验证使用后端 + Web dev server，未启动 Electron 壳。
-- **真实服务商**：未使用用户真实 Provider 发起请求（避免 Token 消耗），端到端使用本地 mock provider；探测白名单外的真实 Provider 仅验证了「保持灰色」这一行为。
+- **Windows**：本机为 macOS；CI 的 Windows unit job 结果见 PR #1270 的 checks（本次改动推送后重跑）。
+- **Electron 壳层 E2E**：无自动化，记为人工验证项。
+- **真实服务商**：未使用用户真实 Provider 发起请求（避免 Token 消耗），端到端使用本地 mock provider。

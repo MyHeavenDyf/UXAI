@@ -11,7 +11,27 @@
 
 **重要**：`PROVIDER_BUSY` / `PROVIDER_RATE_LIMITED` 主要来自**真实调用**的错误反馈，探测无法回答「服务商当前负载」。探测只回答「服务是否可达、鉴权是否有效」。
 
-## 2. 探测白名单（`probe.ts`）
+## 2. 端点解析：与真实调用同源（`Provider.probeEndpoint`）
+
+探测**不再自行解析**端点。`provider.ts` 抽出共享的 `resolveEndpoint()`，`resolveSDK` 与 `Provider.probeEndpoint(model)` 共用同一套逻辑：
+
+```
+baseURL = remoteApi ?? options.baseURL ?? model.api.url
+         （含 provider varsLoaders 与 ${ENV} 替换）
+apiKey  = options.apiKey ?? provider.key
+headers = options.headers + model.headers
+fetch   = options.fetch（自定义 fetch）
+dispatcher = 本地 provider 的 bypass dispatcher（与真实请求一致）
+url     = baseURL 去掉尾部 "/" + "/models"
+```
+
+因此：
+
+- 探测与真实调用使用**同一个 URL、同一组 header、同一个 fetch/dispatcher**，不会出现「探测通、实际不通」。
+- per-model `api.url` 覆盖天然生效：探测按**解析后的端点**分组，每个端点探测一次，结果写入该端点下的所有模型。
+- 健康状态按**模型**存储（`Map<modelKey, HealthState>`），不同端点的模型互不影响。
+
+## 3. 探测白名单（`probe.ts`）
 
 仅对已验证支持 `/models` 的 SDK 发起探测：
 
@@ -22,21 +42,7 @@
 venice-ai-sdk-provider
 ```
 
-不在白名单内的 Provider（如 anthropic、bedrock、vertex、copilot、gitlab 等）**不探测**，状态保持 `unknown`（灰），绝不使用未验证的端点。
-
-## 3. 端点与鉴权解析（与 `Provider.resolveSDK` 同源）
-
-```
-baseURL = remoteApi ?? options.baseURL ?? model.api.url
-url     = baseURL 去掉尾部 "/" + "/models"
-apiKey  = options.apiKey ?? provider.key
-headers = options.headers（+ Authorization: Bearer apiKey，若未显式提供）
-```
-
-- `${ENV}` 占位符用 `process.env` 替换（与 `Env` 服务一致）。
-- `requires_api_key === true` 且没有 key → 不探测（视为未配置，而不是鉴权失败）。
-- 探测请求**复用全局 fetch**，因此与真实请求共享代理/ dispatcher 行为；不做额外绕过。
-- **不做**推理请求，不消耗 Token。
+不在白名单内的 Provider（anthropic、bedrock、vertex、copilot、gitlab 等）**不探测**，状态保持 `unknown`（灰），绝不使用未验证的端点。`requires_api_key` 且没有 key 的 Provider 也不探测。
 
 ## 4. 探测结果映射
 
@@ -49,6 +55,7 @@ headers = options.headers（+ Authorization: Bearer apiKey，若未显式提供�
 | 5xx | provider 侧失败，计入连续失败（1 次 unknown → 2 次 degraded → 3 次 unavailable） |
 | 超时（`AbortSignal.timeout`） | `REQUEST_TIMEOUT`，计入连续失败 |
 | 网络错误 | `NETWORK_ERROR`，**不计入**连续失败 |
+| 调用方取消（实例销毁 / stop） | 中止探测，不记录任何结论 |
 
 ## 5. 调度（`health.ts`）
 
@@ -58,16 +65,19 @@ headers = options.headers（+ Authorization: Bearer apiKey，若未显式提供�
 | 检测超时 | 5s | |
 | 最大并发 | 3 | 超出排队 |
 | TTL | 150s | ≥ 2× 间隔，避免长期处于过期边缘 |
-| 启动分批 | 每批 2 个，批间隔 1s | |
+| 启动分批 | 每批 2 个 Provider，批间隔 1s | |
 | 手动刷新最小间隔 | 5s | |
-| 任务复用 | 同一 Provider 在飞时复用 | 返回 `reused: true` |
+| 任务复用 | 同一端点在飞时复用 | 返回 `reused: true` |
 | `retryAfter` 窗口 | 抑制探测 | |
 
-- 探测按 **Provider 实例**发起：同一 Provider 下 20 个模型只发一次请求。
-- 探测期间 `checking` 置位，事件 `model.status.check.started/completed` 通知前端。
-- 实例销毁时停止定时器与在飞任务。
+生命周期：
+
+- **实例启动不探测**（只注册模型）；首次查询状态时创建 checker 并启动分批探测 + 定时探测。
+- `stop()` 会 **abort 在飞探测**、清空任务表并释放等待队列；实例销毁时自动调用。
+- 功能关闭（`configure({enabled:false})` / env flag）时通过 `ModelStatus.onDisabled` 停止该目录 checker。
+- `provider.updated`（配置/目录变化）时清空健康缓存、清除 unprobeable 结论并重新探测。
 
 ## 6. 已知限制
 
-- 探测使用 Provider 级 baseURL；若某个模型通过 `model.provider.api` 覆盖了端点，探测不会单独覆盖该端点（状态可能与该模型实际端点不一致）。
 - 未实现 L1/L2；未来若接入 Provider 专用状态 API，只需在 `probe.ts` 增加能力分支。
+- 探测使用 `GET /models`，**不产生任何推理请求与 Token 消耗**。

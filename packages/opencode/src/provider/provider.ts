@@ -1388,6 +1388,22 @@ export interface Interface {
   ) => Effect.Effect<{ providerID: ProviderID; modelID: string } | undefined>
   readonly getSmallModel: (providerID: ProviderID) => Effect.Effect<Model | undefined>
   readonly defaultModel: () => Effect.Effect<{ providerID: ProviderID; modelID: ModelID }>
+  /**
+   * Resolve the endpoint a real request for `model` would hit, using the exact
+   * same baseURL / apiKey / headers / env / dispatcher logic as `resolveSDK`.
+   * Used by model status probing so probes cannot diverge from real calls.
+   */
+  readonly probeEndpoint: (model: Model) => Effect.Effect<ProbeEndpoint | undefined>
+}
+
+export interface ProbeEndpoint {
+  url: string
+  headers: Record<string, string>
+  npm: string
+  fetchImpl?: typeof fetch
+  dispatcher?: unknown
+  requiresApiKey: boolean
+  hasApiKey: boolean
 }
 
 interface State {
@@ -2081,13 +2097,66 @@ const layer: Layer.Layer<
       })
     })
 
+    /**
+     * Single source of truth for "where would a request for this model go":
+     * baseURL precedence (remote api > configured baseURL > model api url),
+     * provider var loaders, `${ENV}` substitution, api key and headers.
+     * `resolveSDK` and `probeEndpoint` both consume it.
+     */
+    function resolveEndpoint(model: Model, s: State, envs: Record<string, string | undefined>, remoteApi?: string) {
+      const provider = s.providers[model.providerID]
+      const options = { ...provider.options }
+      const configuredBaseURL =
+        typeof options["baseURL"] === "string" && options["baseURL"] !== "" ? options["baseURL"] : undefined
+      const remote = remoteApi ?? (provider.source === "remote" ? modelsApiProviderUrlCached(model.providerID) : undefined)
+      const baseURL = iife(() => {
+        let url = remote ?? configuredBaseURL ?? model.api.url
+        if (!url) return
+
+        const loader = s.varsLoaders[model.providerID]
+        if (loader) {
+          const vars = loader(options)
+          for (const [key, value] of Object.entries(vars)) {
+            const field = "${" + key + "}"
+            url = url.replaceAll(field, value)
+          }
+        }
+
+        url = url.replace(/\$\{([^}]+)\}/g, (item, key) => {
+          const val = envs[String(key)]
+          return val ?? item
+        })
+        return url
+      })
+      const apiKey =
+        typeof options["apiKey"] === "string" && options["apiKey"] !== "" ? (options["apiKey"] as string) : provider.key
+      const headers: Record<string, string> = {}
+      const configuredHeaders = options["headers"]
+      if (configuredHeaders && typeof configuredHeaders === "object") {
+        for (const [key, value] of Object.entries(configuredHeaders as Record<string, unknown>)) {
+          if (typeof value === "string") headers[key] = value
+        }
+      }
+      for (const [key, value] of Object.entries(model.headers ?? {})) headers[key] = value
+      return {
+        provider,
+        options,
+        baseURL,
+        apiKey,
+        headers,
+        customFetch: options["fetch"] as typeof fetch | undefined,
+        npm: model.api.npm,
+      }
+    }
+
     async function resolveSDK(model: Model, s: State, envs: Record<string, string | undefined>, remoteApi?: string) {
       try {
         using _ = log.time("getSDK", {
           providerID: model.providerID,
         })
-        const provider = s.providers[model.providerID]
-        const options = { ...provider.options }
+        const resolved = resolveEndpoint(model, s, envs, remoteApi)
+        const provider = resolved.provider
+        const options = resolved.options
 
         if (model.providerID === "google-vertex" && !model.api.npm.includes("@ai-sdk/openai-compatible")) {
           delete options.fetch
@@ -2097,28 +2166,7 @@ const layer: Layer.Layer<
           options["includeUsage"] = true
         }
 
-        const configuredBaseURL =
-          typeof options["baseURL"] === "string" && options["baseURL"] !== "" ? options["baseURL"] : undefined
-        remoteApi ??= provider.source === "remote" ? modelsApiProviderUrlCached(model.providerID) : undefined
-        const baseURL = iife(() => {
-          let url = remoteApi ?? configuredBaseURL ?? model.api.url
-          if (!url) return
-
-          const loader = s.varsLoaders[model.providerID]
-          if (loader) {
-            const vars = loader(options)
-            for (const [key, value] of Object.entries(vars)) {
-              const field = "${" + key + "}"
-              url = url.replaceAll(field, value)
-            }
-          }
-
-          url = url.replace(/\$\{([^}]+)\}/g, (item, key) => {
-            const val = envs[String(key)]
-            return val ?? item
-          })
-          return url
-        })
+        const baseURL = resolved.baseURL
 
         if (baseURL !== undefined) options["baseURL"] = baseURL
         if (options["apiKey"] === undefined && provider.key) options["apiKey"] = provider.key
@@ -2694,7 +2742,42 @@ const layer: Layer.Layer<
       }
     })
 
-    return Service.of({ list, getProvider, getModel, getTitleModel, getLanguage, closest, getSmallModel, defaultModel })
+    const probeEndpoint = Effect.fn("Provider.probeEndpoint")(function* (model: Model) {
+      const s = yield* InstanceState.get(state)
+      const envs = yield* env.all()
+      const resolved = resolveEndpoint(model, s, envs)
+      if (!resolved.baseURL) return undefined
+      const url = `${resolved.baseURL.replace(/\/+$/, "")}/models`
+      if (!url.startsWith("http")) return undefined
+      const headers = { ...resolved.headers }
+      if (resolved.apiKey && !Object.keys(headers).some((key) => key.toLowerCase() === "authorization")) {
+        headers["Authorization"] = `Bearer ${resolved.apiKey}`
+      }
+      const dispatcher = shouldUseBypassDispatcher(model.providerID, url)
+        ? yield* Effect.promise(() => getBypassDispatcher())
+        : undefined
+      return {
+        url,
+        headers,
+        npm: resolved.npm,
+        fetchImpl: resolved.customFetch,
+        dispatcher: dispatcher ?? undefined,
+        requiresApiKey: resolved.options["requires_api_key"] === true,
+        hasApiKey: Boolean(resolved.apiKey),
+      } satisfies ProbeEndpoint
+    })
+
+    return Service.of({
+      list,
+      getProvider,
+      getModel,
+      getTitleModel,
+      getLanguage,
+      closest,
+      getSmallModel,
+      defaultModel,
+      probeEndpoint,
+    })
   }),
 )
 

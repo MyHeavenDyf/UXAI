@@ -4,8 +4,8 @@
 
 | 维度 | 取值 | 是否受 TTL 影响 |
 |---|---|---|
-| 本地运行 | `idle` / `queued` / `active` | 否（实时） |
-| 服务健康 | `healthy` / `degraded` / `unavailable` / `unknown` | 是（TTL + retryAfter） |
+| 本地运行（**客户端级聚合**，跨目录共享） | `idle` / `queued` / `active` | 否（实时） |
+| 服务健康（**按模型**，随解析后的端点隔离） | `healthy` / `degraded` / `unavailable` / `unknown` | 是（TTL + retryAfter） |
 | 模型级确定性标记 | `MODEL_NOT_FOUND` / `MODEL_ACCESS_DENIED` | 否（直到一次成功调用/探测清除） |
 | 账号级确定性错误 | `AUTH_FAILED` / `QUOTA_EXHAUSTED` | 否（同上） |
 
@@ -48,7 +48,9 @@
 | 探测返回 403/404/405 | 视为**不支持探测**，不更新健康状态，停止对该 Provider 的探测 |
 | 用户取消 / 中断 | 不影响健康维度，仅释放本地计数 |
 
-真实调用错误与探测错误共享 provider 级 `consecutiveFailures`；本地网络错误与取消不计入。
+真实调用错误与探测错误共享该模型的 `consecutiveFailures`；本地网络错误与取消不计入。
+
+**重试去重**：一次**逻辑请求**（同一 `requestID`）最多贡献**一次**失败观测，重试不会重复累计，因此单次请求的多次重试不会把 Provider 错误标红；后续成功调用会清零计数。
 
 ## 5. 过期与恢复
 

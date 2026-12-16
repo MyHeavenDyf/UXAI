@@ -163,3 +163,44 @@ modelKey = <providerID> + "::" + encodeURIComponent(modelID)
 **决策**：单元/集成测试通过 CI 的 Windows job（`.github/workflows/test.yml` → `blacksmith-4vcpu-windows-2025`）验证；Electron 层端到端在 macOS 本地验证，Windows 端到端记为人工验证项。
 
 **原因**：仓库没有 Windows 上的 Electron E2E 自动化。
+
+
+---
+
+## 评审轮新增决策（PR #1270）
+
+### D-13 本地运行状态改为客户端级聚合
+
+**决策**：请求追踪器（`RequestTracker`）提升为进程级单例，所有目录共享；Provider 健康、确定性标记、已注册模型仍按 directory 隔离。
+
+**原因**：模型选择器展示的是全局模型列表，「本客户端是否正在使用」不应因请求发生在哪个目录而不同；而 Provider 配置（baseURL / key）确实可能按项目不同，健康结论必须隔离。
+
+**影响**：任一目录的请求变化会触发所有「配置了该模型」的目录状态重算与事件发布；`sequence` 改为进程级单调，避免跨目录事件乱序。
+
+### D-14 探测端点由 Provider 层解析（`Provider.probeEndpoint`）
+
+**决策**：在 `provider.ts` 抽出共享的 `resolveEndpoint()`，`resolveSDK` 与新的 `Provider.probeEndpoint(model)` 共用；探测请求复用真实调用的 baseURL 优先级、`varsLoaders`、`${ENV}`、apiKey、headers（含 model headers）、自定义 `fetch` 与 bypass dispatcher。
+
+**原因**：评审指出探测自行实现解析会与真实调用漂移，产生假绿/假红。
+
+**影响**：探测按**解析后的端点**分组（同一 Provider 下不同 `api.url` 的模型各自探测、各自健康），健康状态改为**按模型**存储。
+
+### D-15 实例启动不发起探测
+
+**决策**：bootstrap 只注册模型（`registerWith`），不创建/启动 checker；探测在首次查询状态（`GET /model-status` / `refresh`）时启动。
+
+**原因**：启动即探测会向 Provider 发起额外请求，在测试与后台场景中会干扰既有行为（实测导致 `test/session/llm.test.ts` 的 mock server 队列被抢占）。前端挂载即拉取快照，用户侧仍是「启动后自动检测」。
+
+### D-16 一次逻辑请求最多贡献一次失败观测
+
+**决策**：`attemptFailed` 按 `requestID` 去重，重试不会重复累计 `consecutiveFailures`。
+
+**原因**：评审指出单次请求的多次重试会把 Provider 错误标红。
+
+### D-17 快照与 sequence 原子一致 + 旧快照不回滚
+
+**决策**：服务端 `ModelStatus.snapshot(ctx)` 在同一同步步骤内返回 models 与 sequence；前端丢弃 `sequence` 小于已应用值的快照（`force` 仅用于重连/服务重启后的重新基线）。
+
+### D-18 断连一律显示未知
+
+**决策**：前端 `availabilityOf()` 在未连接时返回 `unknown`，圆点与 Tooltip 均使用它；`server.connected` 触发强制重拉快照。

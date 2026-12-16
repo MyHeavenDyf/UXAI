@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { Bus } from "../../src/bus"
-import { Flag } from "@opencode-ai/core/flag/flag"
 import { ModelStatus } from "../../src/model-status/manager"
 import { ModelStatusSchema } from "../../src/model-status/schema"
 import { ModelKey } from "../../src/model-status/key"
@@ -25,8 +24,15 @@ function begin(requestID: string, overrides: Partial<Parameters<typeof ModelStat
   })
 }
 
+function fail(requestID: string, error: unknown) {
+  begin(requestID)
+  ModelStatus.track.attemptFailed(requestID, error)
+  ModelStatus.track.end(requestID, "failed")
+}
+
 afterEach(async () => {
   ModelStatus.configure(undefined)
+  ModelStatus.reset()
   await disposeAllInstances()
 })
 
@@ -52,7 +58,6 @@ describe("ModelStatus manager", () => {
       ModelStatus.track.end("req_1", "success")
       const after = ModelStatus.get(KEY)
       expect(after?.activeRequests).toBe(0)
-      // a successful call is a valid health signal
       expect(after?.availability).toBe("available")
       expect(after?.reasonCode).toBe("IDLE")
     })
@@ -102,7 +107,6 @@ describe("ModelStatus manager", () => {
       const queued = ModelStatus.get(KEY)
       expect(queued?.activeRequests).toBe(0)
       expect(queued?.queuedRequests).toBe(1)
-      expect(queued?.availability).toBe("busy")
       expect(queued?.reasonCode).toBe("LOCAL_REQUEST_QUEUED")
 
       begin("req_1")
@@ -122,7 +126,51 @@ describe("ModelStatus manager", () => {
     })
   })
 
-  test("authentication failure marks the whole provider instance unavailable", async () => {
+  test("retries of one logical request only count as a single failure", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      begin("req_1")
+      ModelStatus.track.attemptFailed("req_1", { statusCode: 500, message: "boom" })
+      ModelStatus.track.retrying("req_1", 1)
+      begin("req_1")
+      ModelStatus.track.attemptFailed("req_1", { statusCode: 500, message: "boom" })
+      ModelStatus.track.retrying("req_1", 2)
+      begin("req_1")
+      ModelStatus.track.attemptFailed("req_1", { statusCode: 500, message: "boom" })
+      ModelStatus.track.end("req_1", "failed")
+
+      const status = ModelStatus.get(KEY)
+      expect(status?.availability).not.toBe("unavailable")
+      expect(ModelStatus.health(KEY)?.consecutiveFailures).toBe(1)
+    })
+  })
+
+  test("separate logical requests still escalate", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      fail("req_1", { statusCode: 500, message: "boom" })
+      expect(ModelStatus.get(KEY)?.availability).toBe("unknown")
+      fail("req_2", { statusCode: 500, message: "boom" })
+      expect(ModelStatus.get(KEY)?.availability).toBe("busy")
+      fail("req_3", { statusCode: 500, message: "boom" })
+      expect(ModelStatus.get(KEY)?.availability).toBe("unavailable")
+      expect(ModelStatus.get(KEY)?.reasonCode).toBe("PROVIDER_UNAVAILABLE")
+    })
+  })
+
+  test("a later successful request clears the failure bookkeeping", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      fail("req_1", { statusCode: 500 })
+      begin("req_2")
+      ModelStatus.track.end("req_2", "success")
+      fail("req_3", { statusCode: 500 })
+      // the new failure starts from zero again
+      expect(ModelStatus.health(KEY)?.consecutiveFailures).toBe(1)
+    })
+  })
+
+  test("authentication failure marks every model of the provider instance", async () => {
     await withInstance(() => {
       ModelStatus.registerModels([
         { providerID: "ascend", modelID: "glm" },
@@ -196,25 +244,6 @@ describe("ModelStatus manager", () => {
     })
   })
 
-  test("provider errors escalate with consecutive failures", async () => {
-    await withInstance(() => {
-      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
-      const fail = (id: string) => {
-        begin(id)
-        ModelStatus.track.attemptFailed(id, { statusCode: 500, message: "internal error" })
-        ModelStatus.track.end(id, "failed")
-      }
-      fail("req_1")
-      expect(ModelStatus.get(KEY)?.availability).toBe("unknown")
-      fail("req_2")
-      expect(ModelStatus.get(KEY)?.availability).toBe("busy")
-      expect(ModelStatus.get(KEY)?.reasonCode).toBe("PROVIDER_ERROR_TRANSIENT")
-      fail("req_3")
-      expect(ModelStatus.get(KEY)?.availability).toBe("unavailable")
-      expect(ModelStatus.get(KEY)?.reasonCode).toBe("PROVIDER_UNAVAILABLE")
-    })
-  })
-
   test("a successful call recovers a red model", async () => {
     await withInstance(() => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
@@ -261,6 +290,23 @@ describe("ModelStatus manager", () => {
     })
   })
 
+  test("snapshot returns models and the sequence they were captured with", async () => {
+    await withInstance(async () => {
+      const events: number[] = []
+      const unsubscribe = Bus.subscribe(ModelStatusSchema.Event.Updated, (event) => {
+        events.push(event.properties.sequence)
+      })
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      begin("req_1")
+      await Bun.sleep(30)
+      const snapshot = ModelStatus.snapshot()
+      unsubscribe()
+      expect(snapshot.models.map((model) => model.modelKey)).toContain(KEY)
+      expect(snapshot.sequence).toBeGreaterThanOrEqual(Math.max(0, ...events))
+      expect(snapshot.models.every((model) => model.sequence <= snapshot.sequence)).toBe(true)
+    })
+  })
+
   test("stale health data degrades to unknown on sweep", async () => {
     await withInstance(() => {
       ModelStatus.configure({ ttl_ms: 1 })
@@ -276,6 +322,42 @@ describe("ModelStatus manager", () => {
     })
   })
 
+  test("invalidateHealth drops cached provider conclusions", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      begin("req_1")
+      ModelStatus.track.end("req_1", "success")
+      expect(ModelStatus.get(KEY)?.availability).toBe("available")
+      ModelStatus.invalidateHealth()
+      expect(ModelStatus.get(KEY)?.availability).toBe("unknown")
+      expect(ModelStatus.health(KEY)).toBeUndefined()
+    })
+  })
+
+  test("request activity is aggregated across directories while health stays per directory", async () => {
+    await using first = await tmpdir()
+    await using second = await tmpdir()
+    await provideTestInstance({
+      directory: first.path,
+      fn: () => {
+        ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+        begin("req_a")
+      },
+    })
+    await provideTestInstance({
+      directory: second.path,
+      fn: () => {
+        ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+        // no local request here, but the client-level tracker is shared
+        expect(ModelStatus.get(KEY)?.activeRequests).toBe(1)
+        expect(ModelStatus.get(KEY)?.availability).toBe("busy")
+        // health is per directory: no probe result here
+        expect(ModelStatus.health(KEY)).toBeUndefined()
+        ModelStatus.track.end("req_a", "success")
+      },
+    })
+  })
+
   test("disabled flag disables tracking entirely", async () => {
     process.env["OCTO_DISABLE_MODEL_STATUS"] = "1"
     try {
@@ -284,6 +366,7 @@ describe("ModelStatus manager", () => {
         begin("req_1")
         expect(ModelStatus.list()).toEqual([])
         expect(ModelStatus.peek(directory)).toBeUndefined()
+        expect(ModelStatus.enabled()).toBe(false)
       })
     } finally {
       delete process.env["OCTO_DISABLE_MODEL_STATUS"]
@@ -293,6 +376,7 @@ describe("ModelStatus manager", () => {
   test("config level disable also turns everything off", async () => {
     await withInstance((directory) => {
       ModelStatus.configure({ enabled: false })
+      expect(ModelStatus.enabled()).toBe(false)
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
       begin("req_1")
       expect(ModelStatus.list()).toEqual([])

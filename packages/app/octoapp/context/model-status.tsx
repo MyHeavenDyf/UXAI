@@ -4,7 +4,7 @@ import { useParams } from "@solidjs/router"
 import { decode64 } from "@/utils/base64"
 import { modelKey } from "@/utils/model-key"
 import { useGlobalSDK } from "@/context/global-sdk"
-import { createModelStatusStore, type ModelStatusValue } from "./model-status-store"
+import { createModelStatusStore, type ModelAvailability, type ModelStatusValue } from "./model-status-store"
 
 export type { ModelStatusValue, ModelAvailability } from "./model-status-store"
 
@@ -14,16 +14,19 @@ export const { use: useModelStatus, provider: ModelStatusProvider } = createSimp
     const globalSDK = useGlobalSDK()
     const params = useParams()
     const directory = createMemo(() => decode64(params.dir) ?? "")
-    const { store, applySnapshot, applyUpdate, setChecking, setConnected, setRefreshing } = createModelStatusStore()
+    const { store, applySnapshot, applyUpdate, setChecking, setConnected, setRefreshing, availabilityOf } =
+      createModelStatusStore()
 
     const client = () => globalSDK.createClient({ directory: directory() || undefined, throwOnError: true })
 
-    const fetchSnapshot = async () => {
+    // 主动重拉(首屏 / 重连 / 服务重启)使用 force 重新建立基线:
+    // 服务端重启后 sequence 会归零,不加 force 会把所有新事件当成过期事件丢弃。
+    const fetchSnapshot = async (options?: { force?: boolean }) => {
       try {
         const result = await client().modelStatus.list(directory() ? { directory: directory() } : undefined)
         const data = result.data
         if (!data) return
-        applySnapshot(data.models as ModelStatusValue[], data.sequence)
+        applySnapshot(data.models as ModelStatusValue[], data.sequence, { force: options?.force === true })
       } catch {
         // 断开连接后不能继续展示旧的绿色状态
         setConnected(false)
@@ -51,7 +54,7 @@ export const { use: useModelStatus, provider: ModelStatusProvider } = createSimp
         setChecking(String(properties.providerInstanceId), false)
         return
       }
-      if (details.type === "server.connected") void fetchSnapshot()
+      if (details.type === "server.connected") void fetchSnapshot({ force: true })
     })
     onCleanup(unsubscribe)
 
@@ -85,6 +88,9 @@ export const { use: useModelStatus, provider: ModelStatusProvider } = createSimp
       },
       get(providerID: string, modelID: string): ModelStatusValue | undefined {
         return store.models[modelKey(providerID, modelID)]
+      },
+      availability(providerID: string, modelID: string): ModelAvailability {
+        return availabilityOf(store.models[modelKey(providerID, modelID)])
       },
       list(): ModelStatusValue[] {
         return Object.values(store.models)

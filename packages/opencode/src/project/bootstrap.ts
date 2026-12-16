@@ -168,8 +168,8 @@ export const layer = Layer.effect(
               prompts: promptSvc,
             }),
           ],
-          // 模型状态感知:注册模型 + 启动延迟分批健康探测(失败只告警)。
-          ["modelStatus", ModelStatusProviders.syncWith(providerSvc).pipe(Effect.asVoid)],
+          // 模型状态感知:仅注册模型(不发起探测请求);探测在首次查询状态时启动。
+          ["modelStatus", ModelStatusProviders.registerWith(providerSvc).pipe(Effect.asVoid)],
         ] as Array<[string, Effect.Effect<unknown, never, Scope.Scope>]>,
         ([phase, effect]) => background(phase, effect),
         { concurrency: "unbounded", discard: true },

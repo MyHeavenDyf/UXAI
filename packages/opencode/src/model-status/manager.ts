@@ -23,23 +23,33 @@ export interface ModelRef {
 export interface State {
   directory: string
   ctx: InstanceContext
-  tracker: RequestTracker
+  /** Per-model health (probe + real call observations). */
   health: Map<string, HealthState>
   definitive: Map<string, DefinitiveFlag>
   models: Map<string, ModelRef>
   statuses: Map<string, ModelStatus>
-  sequence: number
   config: Config
   checking: Set<string>
-  timers: Set<ReturnType<typeof setInterval>>
-  unsubscribe: () => void
 }
 
 const states = new Map<string, State>()
-let generationCounter = 0
 const directoryOverrides = new Map<string, Overrides | undefined>()
 let globalOverrides: Overrides | undefined
 let disposerRegistered = false
+let generationCounter = 0
+let sequenceCounter = 0
+let clientListenerRegistered = false
+let sweepTimer: ReturnType<typeof setInterval> | undefined
+
+/**
+ * Client-level request bookkeeping: "is this model in use anywhere in this
+ * client" must not depend on which directory the request ran in, while
+ * provider health stays per directory (configs differ per project).
+ */
+const clientTracker = new RequestTracker()
+/** Logical requests that already contributed a failure observation. */
+const failedRequests = new Set<string>()
+const disableListeners = new Set<(directory: string) => void>()
 
 function overridesFor(directory: string): Overrides | undefined {
   return directoryOverrides.has(directory) ? directoryOverrides.get(directory) : globalOverrides
@@ -50,10 +60,18 @@ function enabledFor(directory: string): boolean {
   return overridesFor(directory)?.enabled !== false
 }
 
-export function enabled(): boolean {
-  const ctx = currentContext()
+export function enabled(explicit?: InstanceContext): boolean {
+  const ctx = explicit ?? currentContext()
   if (!ctx) return !Flag.OCTO_DISABLE_MODEL_STATUS && globalOverrides?.enabled !== false
   return enabledFor(ctx.directory)
+}
+
+/** Notified when a directory's status feature is switched off. */
+export function onDisabled(listener: (directory: string) => void): () => void {
+  disableListeners.add(listener)
+  return () => {
+    disableListeners.delete(listener)
+  }
 }
 
 /**
@@ -74,42 +92,38 @@ function currentContext(): InstanceContext | undefined {
 }
 
 function create(ctx: InstanceContext): State {
-  const config = ModelStatusConfig.resolve(overridesFor(ctx.directory))
-  const tracker = new RequestTracker()
-  const state: State = {
+  return {
     directory: ctx.directory,
     ctx,
-    tracker,
     health: new Map(),
     definitive: new Map(),
     models: new Map(),
     statuses: new Map(),
-    sequence: 0,
-    config,
+    config: ModelStatusConfig.resolve(overridesFor(ctx.directory)),
     checking: new Set(),
-    timers: new Set(),
-    unsubscribe: () => {},
   }
-  state.unsubscribe = tracker.onChange((modelKey) => recompute(state, [modelKey]))
-  const timer = setInterval(() => sweep(state), config.sweepMs)
-  timer.unref?.()
-  state.timers.add(timer)
-  return state
 }
 
 function dispose(directory: string): void {
   const state = states.get(directory)
   if (!state) return
-  state.unsubscribe()
-  for (const timer of state.timers) clearInterval(timer)
-  state.timers.clear()
-  state.tracker.clear()
   state.health.clear()
   state.definitive.clear()
   state.models.clear()
   state.statuses.clear()
   state.checking.clear()
   states.delete(directory)
+  if (states.size === 0 && sweepTimer) {
+    clearInterval(sweepTimer)
+    sweepTimer = undefined
+  }
+  for (const listener of disableListeners) {
+    try {
+      listener(directory)
+    } catch {
+      // listeners must never break disposal
+    }
+  }
 }
 
 function ensureDisposer(): void {
@@ -118,6 +132,28 @@ function ensureDisposer(): void {
   registerDisposer(async (directory) => {
     dispose(directory)
   })
+}
+
+function ensureClientListener(): void {
+  if (clientListenerRegistered) return
+  clientListenerRegistered = true
+  clientTracker.onChange((modelKey) => {
+    for (const state of states.values()) {
+      if (!state.models.has(modelKey) && !state.statuses.has(modelKey)) continue
+      recompute(state, [modelKey])
+    }
+  })
+}
+
+function ensureSweepTimer(): void {
+  if (sweepTimer) return
+  sweepTimer = setInterval(() => {
+    const maxAge = Math.max(0, ...[...states.values()].map((state) => state.config.maxRequestAgeMs))
+    const removed = clientTracker.sweep(Date.now(), maxAge || ModelStatusConfig.DEFAULTS.maxRequestAgeMs)
+    if (removed.length) log.warn("dropped stale tracked requests", { count: removed.length, requestIDs: removed })
+    for (const state of states.values()) recompute(state)
+  }, ModelStatusConfig.DEFAULTS.sweepMs)
+  sweepTimer.unref?.()
 }
 
 /** Resolve (and lazily create) the state for the current instance. */
@@ -130,6 +166,8 @@ export function state(explicit?: InstanceContext): State | undefined {
   const created = create(ctx)
   states.set(ctx.directory, created)
   ensureDisposer()
+  ensureClientListener()
+  ensureSweepTimer()
   return created
 }
 
@@ -154,9 +192,7 @@ function refFor(state: State, modelKey: string): ModelRef | undefined {
 }
 
 function knownKeys(state: State): Set<string> {
-  const keys = new Set<string>([...state.models.keys(), ...state.statuses.keys()])
-  for (const entry of state.tracker.list()) keys.add(entry.modelKey)
-  return keys
+  return new Set<string>([...state.models.keys(), ...state.statuses.keys()])
 }
 
 function recompute(state: State, keys?: Iterable<string>): void {
@@ -165,16 +201,15 @@ function recompute(state: State, keys?: Iterable<string>): void {
   for (const modelKey of targets) {
     const ref = refFor(state, modelKey)
     if (!ref) continue
-    const providerInstanceId = ModelKey.providerInstanceId(ref.providerID)
     const computed = compute({
       modelKey,
       providerID: ref.providerID,
-      providerInstanceId,
+      providerInstanceId: ModelKey.providerInstanceId(ref.providerID),
       modelID: ref.modelID,
-      local: state.tracker.counts(modelKey),
-      health: state.health.get(providerInstanceId),
+      local: clientTracker.counts(modelKey),
+      health: state.health.get(modelKey),
       definitive: state.definitive.get(modelKey),
-      checking: state.checking.has(providerInstanceId),
+      checking: state.checking.has(modelKey),
       now,
       ttlMs: state.config.ttlMs,
     })
@@ -189,117 +224,116 @@ function recompute(state: State, keys?: Iterable<string>): void {
       })
       continue
     }
-    state.sequence += 1
-    const published: ModelStatus = { ...computed, sequence: state.sequence }
+    sequenceCounter += 1
+    const published: ModelStatus = { ...computed, sequence: sequenceCounter }
     state.statuses.set(modelKey, published)
-    publish(state, Event.Updated, { modelKey, status: published, sequence: state.sequence })
+    publish(state, Event.Updated, { modelKey, status: published, sequence: sequenceCounter })
   }
 }
 
-function sweep(state: State): void {
-  const removed = state.tracker.sweep(Date.now(), state.config.maxRequestAgeMs)
-  if (removed.length) log.warn("dropped stale tracked requests", { count: removed.length, requestIDs: removed })
-  recompute(state)
+function keysOfProvider(state: State, providerID: string): string[] {
+  return [...knownKeys(state)].filter((key) => ModelKey.parse(key)?.providerID === providerID)
 }
 
-function keysOfProvider(state: State, providerInstanceId: string): string[] {
-  return [...knownKeys(state)].filter((key) => ModelKey.parse(key)?.providerID === providerInstanceId)
-}
-
-function applyHealth(state: State, next: HealthState): boolean {
-  const previous = state.health.get(next.providerInstanceId)
+function applyHealth(state: State, modelKey: string, next: HealthState): boolean {
+  const previous = state.health.get(modelKey)
   if (previous && next.generation < previous.generation) return false
-  state.health.set(next.providerInstanceId, next)
-  recompute(state, keysOfProvider(state, next.providerInstanceId))
+  state.health.set(modelKey, next)
+  recompute(state, [modelKey])
   return true
+}
+
+function healthBase(state: State, modelKey: string, now: number): HealthState {
+  const previous = state.health.get(modelKey)
+  return {
+    providerInstanceId: ModelKey.providerInstanceId(ModelKey.parse(modelKey)?.providerID ?? ""),
+    status: "unknown",
+    checkedAt: now,
+    consecutiveFailures: previous?.consecutiveFailures ?? 0,
+    source: previous?.source ?? "provider_api",
+    generation: nextGeneration(),
+  }
 }
 
 function recordFailure(state: State, providerID: string, modelID: string, error: unknown): void {
   const classification = ModelStatusClassify.classify(ModelStatusClassify.extract(error))
   if (classification.kind === "ignore") return
-  const providerInstanceId = ModelKey.providerInstanceId(providerID)
-  const previous = state.health.get(providerInstanceId)
   const now = Date.now()
-  const generation = nextGeneration()
-  const base: HealthState = {
-    providerInstanceId,
-    status: "unknown",
-    checkedAt: now,
-    consecutiveFailures: previous?.consecutiveFailures ?? 0,
-    source: previous?.source ?? "provider_api",
-    generation,
-  }
   const message = Redact.text(ModelStatusClassify.extract(error).message)
+  const modelKey = ModelKey.make(providerID, modelID)
 
   if (classification.kind === "definitive") {
     if (classification.scope === "model") {
-      state.definitive.set(ModelKey.make(providerID, modelID), { reasonCode: classification.reasonCode as never, at: now })
-      recompute(state, [ModelKey.make(providerID, modelID)])
+      state.definitive.set(modelKey, { reasonCode: classification.reasonCode as never, at: now })
+      recompute(state, [modelKey])
       return
     }
-    applyHealth(state, {
+    // account level: every model of this provider instance in this directory
+    for (const key of keysOfProvider(state, providerID)) {
+      applyHealth(state, key, {
+        ...healthBase(state, key, now),
+        status: "unavailable",
+        errorCode: classification.reasonCode,
+        errorMessage: message,
+      })
+    }
+    return
+  }
+
+  const targets = [modelKey]
+  for (const key of targets) {
+    const base = healthBase(state, key, now)
+    if (classification.kind === "network") {
+      applyHealth(state, key, { ...base, status: "unknown", errorCode: "NETWORK_ERROR", errorMessage: message })
+      continue
+    }
+    if (classification.kind === "rate_limited") {
+      applyHealth(state, key, {
+        ...base,
+        status: "degraded",
+        errorCode: "PROVIDER_RATE_LIMITED",
+        errorMessage: message,
+        retryAfter: classification.retryAfterMs !== undefined ? now + classification.retryAfterMs : undefined,
+      })
+      continue
+    }
+    if (classification.kind === "busy") {
+      applyHealth(state, key, { ...base, status: "degraded", errorCode: "PROVIDER_BUSY", errorMessage: message })
+      continue
+    }
+    const failures = base.consecutiveFailures + 1
+    const status =
+      failures >= state.config.unavailableThreshold
+        ? "unavailable"
+        : failures >= state.config.degradedThreshold
+          ? "degraded"
+          : "unknown"
+    const errorCode: ReasonCode =
+      classification.kind === "timeout"
+        ? "REQUEST_TIMEOUT"
+        : classification.kind === "transient"
+          ? "PROVIDER_ERROR_TRANSIENT"
+          : "STATUS_UNKNOWN"
+    applyHealth(state, key, {
       ...base,
-      status: "unavailable",
-      errorCode: classification.reasonCode,
+      status,
+      consecutiveFailures: failures,
+      errorCode: status === "unavailable" ? "PROVIDER_UNAVAILABLE" : errorCode,
       errorMessage: message,
     })
-    return
   }
-
-  if (classification.kind === "network") {
-    applyHealth(state, { ...base, status: "unknown", errorCode: "NETWORK_ERROR", errorMessage: message })
-    return
-  }
-
-  if (classification.kind === "rate_limited") {
-    applyHealth(state, {
-      ...base,
-      status: "degraded",
-      errorCode: "PROVIDER_RATE_LIMITED",
-      errorMessage: message,
-      retryAfter: classification.retryAfterMs !== undefined ? now + classification.retryAfterMs : undefined,
-    })
-    return
-  }
-
-  if (classification.kind === "busy") {
-    applyHealth(state, { ...base, status: "degraded", errorCode: "PROVIDER_BUSY", errorMessage: message })
-    return
-  }
-
-  const failures = base.consecutiveFailures + 1
-  const status =
-    failures >= state.config.unavailableThreshold
-      ? "unavailable"
-      : failures >= state.config.degradedThreshold
-        ? "degraded"
-        : "unknown"
-  const errorCode: ReasonCode =
-    classification.kind === "timeout" ? "REQUEST_TIMEOUT" : classification.kind === "transient" ? "PROVIDER_ERROR_TRANSIENT" : "STATUS_UNKNOWN"
-  applyHealth(state, {
-    ...base,
-    status,
-    consecutiveFailures: failures,
-    errorCode: status === "unavailable" ? "PROVIDER_UNAVAILABLE" : errorCode,
-    errorMessage: message,
-  })
 }
 
 function recordSuccess(state: State, providerID: string, modelID: string): void {
   const modelKey = ModelKey.make(providerID, modelID)
   const hadDefinitive = state.definitive.delete(modelKey)
-  const providerInstanceId = ModelKey.providerInstanceId(providerID)
-  const previous = state.health.get(providerInstanceId)
   const now = Date.now()
-  const next: HealthState = {
-    providerInstanceId,
+  const applied = applyHealth(state, modelKey, {
+    ...healthBase(state, modelKey, now),
     status: "healthy",
-    checkedAt: now,
     consecutiveFailures: 0,
     source: "inference",
-    generation: nextGeneration(),
-  }
-  const applied = applyHealth(state, next)
+  })
   if (!applied && hadDefinitive) recompute(state, [modelKey])
 }
 
@@ -310,41 +344,48 @@ export const track = {
     input: { requestID: string; sessionID?: string; providerID: string; modelID: string; kind: RequestKind; attempt?: number },
     ctx?: InstanceContext,
   ): void {
-    const current = state(ctx)
-    if (!current) return
-    current.tracker.begin(input)
+    if (!state(ctx)) return
+    clientTracker.begin(input)
   },
   sent(requestID: string, ctx?: InstanceContext): void {
-    const current = state(ctx)
-    if (!current) return
-    current.tracker.sent(requestID)
+    if (!state(ctx)) return
+    clientTracker.sent(requestID)
   },
   firstToken(requestID: string, latencyMs: number, ctx?: InstanceContext): void {
-    const current = state(ctx)
-    if (!current) return
-    current.tracker.firstToken(requestID, latencyMs)
+    if (!state(ctx)) return
+    clientTracker.firstToken(requestID, latencyMs)
   },
   /** A retry was scheduled by the caller (processor level). */
   retrying(requestID: string, attempt?: number, ctx?: InstanceContext): void {
-    const current = state(ctx)
-    if (!current) return
-    current.tracker.retrying(requestID, attempt)
+    if (!state(ctx)) return
+    clientTracker.retrying(requestID, attempt)
   },
-  /** An attempt failed; the logical request may still be retried. */
+  /**
+   * An attempt failed; the logical request may still be retried.
+   *
+   * A logical request contributes **at most one** failure observation: retries
+   * of the same requestID must not escalate the provider to unavailable.
+   */
   attemptFailed(requestID: string, error?: unknown, ctx?: InstanceContext): void {
     const current = state(ctx)
     if (!current) return
-    const entry = current.tracker.get(requestID)
-    current.tracker.attemptFailed(requestID)
+    const entry = clientTracker.get(requestID)
+    clientTracker.attemptFailed(requestID)
     if (!entry || error === undefined) return
+    if (failedRequests.has(requestID)) return
+    failedRequests.add(requestID)
     recordFailure(current, entry.providerID, entry.modelID, error)
   },
   /** Terminal state for a logical request. Idempotent. */
   end(requestID: string, outcome?: "success" | "failed" | "cancelled", ctx?: InstanceContext): void {
     const current = state(ctx)
-    if (!current) return
-    const entry = current.tracker.get(requestID)
-    if (!current.tracker.end(requestID)) return
+    failedRequests.delete(requestID)
+    if (!current) {
+      clientTracker.end(requestID)
+      return
+    }
+    const entry = clientTracker.get(requestID)
+    if (!clientTracker.end(requestID)) return
     if (outcome === "success" && entry) recordSuccess(current, entry.providerID, entry.modelID)
   },
 }
@@ -359,12 +400,14 @@ export function registerModels(models: { providerID: string; modelID: string }[]
     const modelKey = ModelKey.make(model.providerID, model.modelID)
     next.set(modelKey, { providerID: model.providerID, modelID: model.modelID, modelKey })
   }
-  const changed =
-    next.size !== current.models.size || [...next.keys()].some((key) => !current.models.has(key))
+  const changed = next.size !== current.models.size || [...next.keys()].some((key) => !current.models.has(key))
   current.models = next
-  const tracked = new Set(current.tracker.list().map((entry) => entry.modelKey))
   for (const key of [...current.statuses.keys()]) {
-    if (!next.has(key) && !tracked.has(key)) current.statuses.delete(key)
+    if (!next.has(key)) {
+      current.statuses.delete(key)
+      current.health.delete(key)
+      current.definitive.delete(key)
+    }
   }
   recompute(current)
   if (changed) publishSnapshot(current, "config-changed")
@@ -380,52 +423,77 @@ export function list(ctx?: InstanceContext): ModelStatus[] {
 export function get(modelKey: string, ctx?: InstanceContext): ModelStatus | undefined {
   const current = state(ctx)
   if (!current) return undefined
-  const known = current.models.has(modelKey) || current.tracker.list().some((entry) => entry.modelKey === modelKey)
+  const known = current.models.has(modelKey) || clientTracker.list().some((entry) => entry.modelKey === modelKey)
   if (!known) return undefined
   recompute(current, [modelKey])
   return current.statuses.get(modelKey)
 }
 
-export function sequence(ctx?: InstanceContext): number {
-  return state(ctx)?.sequence ?? 0
+export function sequence(): number {
+  return sequenceCounter
 }
 
-export function publishSnapshot(target: State | undefined, reason: "init" | "config-changed" | "check-batch-completed" | "reconnect"): void {
+/** Snapshot and sequence captured in one synchronous step (atomic). */
+export function snapshot(ctx?: InstanceContext): { sequence: number; models: ModelStatus[] } {
+  const current = state(ctx)
+  if (!current) return { sequence: sequenceCounter, models: [] }
+  recompute(current)
+  return { sequence: sequenceCounter, models: [...current.statuses.values()].sort((a, b) => a.modelKey.localeCompare(b.modelKey)) }
+}
+
+export function publishSnapshot(
+  target: State | undefined,
+  reason: "init" | "config-changed" | "check-batch-completed" | "reconnect",
+): void {
   const current = target ?? state()
   if (!current) return
   recompute(current)
-  current.sequence += 1
+  sequenceCounter += 1
   publish(current, Event.Snapshot, {
     models: [...current.statuses.values()],
-    sequence: current.sequence,
+    sequence: sequenceCounter,
     reason,
   })
 }
 
 // ---------------------------------------------------------------- health
 
-export function setChecking(providerInstanceId: string, checking: boolean, ctx?: InstanceContext): void {
+export function setChecking(modelKeys: string[], checking: boolean, ctx?: InstanceContext): void {
   const current = state(ctx)
   if (!current) return
-  if (checking) current.checking.add(providerInstanceId)
-  else current.checking.delete(providerInstanceId)
-  recompute(current, keysOfProvider(current, providerInstanceId))
+  for (const key of modelKeys) {
+    if (checking) current.checking.add(key)
+    else current.checking.delete(key)
+  }
+  recompute(current, modelKeys)
 }
 
-export function applyProbeResult(result: HealthState, ctx?: InstanceContext): boolean {
+export function applyProbeResult(modelKey: string, result: Omit<HealthState, "providerInstanceId">, ctx?: InstanceContext): boolean {
   const current = state(ctx)
   if (!current) return false
-  return applyHealth(current, result)
+  const providerID = ModelKey.parse(modelKey)?.providerID ?? ""
+  return applyHealth(current, modelKey, { ...result, providerInstanceId: ModelKey.providerInstanceId(providerID) })
 }
 
-export function health(providerInstanceId: string, ctx?: InstanceContext): HealthState | undefined {
-  return state(ctx)?.health.get(providerInstanceId)
+export function health(modelKey: string, ctx?: InstanceContext): HealthState | undefined {
+  return state(ctx)?.health.get(modelKey)
 }
 
 export function clearDefinitive(modelKey: string, ctx?: InstanceContext): void {
   const current = state(ctx)
   if (!current) return
   if (current.definitive.delete(modelKey)) recompute(current, [modelKey])
+}
+
+/** Drop cached provider health (config / catalog changed) and republish. */
+export function invalidateHealth(ctx?: InstanceContext): void {
+  const current = state(ctx)
+  if (!current) return
+  current.health.clear()
+  current.definitive.clear()
+  current.checking.clear()
+  recompute(current)
+  publishSnapshot(current, "config-changed")
 }
 
 // ---------------------------------------------------------------- lifecycle
@@ -451,10 +519,10 @@ export function configure(next: Overrides | undefined, explicit?: InstanceContex
 }
 
 /** Test / ops helper: run one sweep immediately. */
-export function sweepNow(ctx?: InstanceContext): void {
-  const current = state(ctx)
-  if (!current) return
-  sweep(current)
+export function sweepNow(): void {
+  const maxAge = Math.max(0, ...[...states.values()].map((state) => state.config.maxRequestAgeMs))
+  clientTracker.sweep(Date.now(), maxAge || ModelStatusConfig.DEFAULTS.maxRequestAgeMs)
+  for (const state of states.values()) recompute(state)
 }
 
 /** Test helper: drop state for one directory (or all). */
@@ -463,6 +531,8 @@ export function reset(directory?: string): void {
     for (const key of [...states.keys()]) dispose(key)
     directoryOverrides.clear()
     globalOverrides = undefined
+    clientTracker.clear()
+    failedRequests.clear()
     return
   }
   dispose(directory)
@@ -472,6 +542,11 @@ export function reset(directory?: string): void {
 /** Test helper: direct access to a directory's state. */
 export function peek(directory: string): State | undefined {
   return states.get(directory)
+}
+
+/** Test helper: the client-level request tracker. */
+export function tracker(): RequestTracker {
+  return clientTracker
 }
 
 export * as ModelStatus from "./manager"

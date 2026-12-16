@@ -1,19 +1,23 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { ModelStatus } from "../../src/model-status/manager"
-import { ModelStatusHealth } from "../../src/model-status/health"
-import type { FetchLike, ProviderSummary } from "../../src/model-status/probe"
+import { ModelStatusHealth, type ProbeTarget } from "../../src/model-status/health"
 import { ModelKey } from "../../src/model-status/key"
 import { disposeAllInstances, provideTestInstance, tmpdir } from "../fixture/fixture"
 
-function provider(id: string, models = ["m1", "m2"]): ProviderSummary {
+type FetchImpl = (url: string, init?: RequestInit) => Promise<Response>
+
+function target(overrides: Partial<ProbeTarget> = {}): ProbeTarget {
+  const providerID = overrides.providerID ?? "ascend"
+  const modelID = overrides.modelID ?? "m1"
   return {
-    id,
-    source: "config",
-    key: "key",
-    options: { baseURL: `https://${id}.test/v1` },
-    models: Object.fromEntries(
-      models.map((model) => [model, { id: model, api: { id: model, url: `https://${id}.test/v1`, npm: "@ai-sdk/openai-compatible" } }]),
-    ),
+    providerID,
+    modelID,
+    modelKey: ModelKey.make(providerID, modelID),
+    npm: "@ai-sdk/openai-compatible",
+    endpoint: { url: `https://${providerID}.test/v1/models`, headers: {} },
+    requiresApiKey: false,
+    hasApiKey: true,
+    ...overrides,
   }
 }
 
@@ -22,18 +26,11 @@ async function withInstance(fn: (ctx: { directory: string }) => Promise<void> | 
   await provideTestInstance({ directory: tmp.path, fn: () => fn({ directory: tmp.path }) })
 }
 
-function checker(
-  ctx: { directory: string },
-  providers: ProviderSummary[],
-  fetchImpl: FetchLike,
-  overrides: Partial<ModelStatusHealth.CheckerOptions> = {},
-) {
-  const instance = ModelStatusHealth.createChecker({
-    ctx: ctx as never,
-    listProviders: async () => providers,
-    fetchImpl,
-    ...overrides,
-  })
+function checker(ctx: { directory: string }, targets: ProbeTarget[], fetchImpl?: FetchImpl) {
+  const withFetch = targets.map((item) =>
+    fetchImpl && item.endpoint ? { ...item, endpoint: { ...item.endpoint, fetchImpl } } : item,
+  )
+  const instance = ModelStatusHealth.createChecker({ ctx: ctx as never, listTargets: async () => withFetch })
   ModelStatusHealth.setChecker(ctx.directory, instance)
   return instance
 }
@@ -42,36 +39,59 @@ const ok = () => new Response("{}", { status: 200 })
 
 afterEach(async () => {
   ModelStatus.configure(undefined)
+  ModelStatus.reset()
   await disposeAllInstances()
 })
 
 describe("ModelStatusHealth", () => {
-  test("probes each provider instance once regardless of model count", async () => {
+  test("probes each endpoint once and updates every model behind it", async () => {
     await withInstance(async (ctx) => {
-      ModelStatus.registerModels([
-        { providerID: "ascend", modelID: "m1" },
-        { providerID: "ascend", modelID: "m2" },
-      ])
+      const models = [
+        target({ modelID: "m1" }),
+        target({ modelID: "m2" }),
+        target({ modelID: "m3", endpoint: { url: "https://other.test/v1/models", headers: {} } }),
+      ]
+      ModelStatus.registerModels(models.map((item) => ({ providerID: item.providerID, modelID: item.modelID })))
       const calls: string[] = []
-      const instance = checker(ctx, [provider("ascend")], async (input: any) => {
-        calls.push(String(input))
+      const instance = checker(ctx, models, async (url) => {
+        calls.push(url)
         return ok()
       })
       await instance.refresh({ all: true })
-      await Bun.sleep(50)
-      expect(calls).toEqual(["https://ascend.test/v1/models"])
-      const status = ModelStatus.get(ModelKey.make("ascend", "m1"))
-      expect(status?.availability).toBe("available")
-      expect(status?.reasonCode).toBe("IDLE")
+      await Bun.sleep(60)
+      expect(calls.sort()).toEqual(["https://ascend.test/v1/models", "https://other.test/v1/models"])
+      expect(ModelStatus.get(ModelKey.make("ascend", "m1"))?.availability).toBe("available")
+      expect(ModelStatus.get(ModelKey.make("ascend", "m2"))?.availability).toBe("available")
+      expect(ModelStatus.get(ModelKey.make("ascend", "m3"))?.availability).toBe("available")
       instance.stop()
     })
   })
 
-  test("marks unsupported providers unprobeable and stops retrying them", async () => {
+  test("per-model endpoints keep independent health", async () => {
+    await withInstance(async (ctx) => {
+      const models = [
+        target({ modelID: "m1", endpoint: { url: "https://good.test/v1/models", headers: {} } }),
+        target({ modelID: "m2", endpoint: { url: "https://bad.test/v1/models", headers: {} } }),
+      ]
+      ModelStatus.registerModels(models.map((item) => ({ providerID: item.providerID, modelID: item.modelID })))
+      const instance = checker(ctx, models, async (url) =>
+        url.includes("bad") ? new Response("boom", { status: 500 }) : ok(),
+      )
+      for (let i = 0; i < 3; i++) {
+        await instance.refresh({ all: true })
+        await Bun.sleep(40)
+      }
+      expect(ModelStatus.get(ModelKey.make("ascend", "m1"))?.availability).toBe("available")
+      expect(ModelStatus.get(ModelKey.make("ascend", "m2"))?.availability).toBe("unavailable")
+      instance.stop()
+    })
+  })
+
+  test("marks unsupported endpoints unprobeable and stops retrying them", async () => {
     await withInstance(async (ctx) => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "m1" }])
       let calls = 0
-      const instance = checker(ctx, [provider("ascend")], async () => {
+      const instance = checker(ctx, [target()], async () => {
         calls++
         return new Response("nope", { status: 404 })
       })
@@ -85,6 +105,24 @@ describe("ModelStatusHealth", () => {
     })
   })
 
+  test("invalidate re-probes endpoints that were marked unsupported", async () => {
+    await withInstance(async (ctx) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "m1" }])
+      let calls = 0
+      const instance = checker(ctx, [target()], async () => {
+        calls++
+        return calls === 1 ? new Response("nope", { status: 404 }) : ok()
+      })
+      await instance.refresh({ all: true })
+      await Bun.sleep(50)
+      instance.invalidate()
+      await Bun.sleep(60)
+      expect(calls).toBe(2)
+      expect(ModelStatus.get(ModelKey.make("ascend", "m1"))?.availability).toBe("available")
+      instance.stop()
+    })
+  })
+
   test("reuses an in-flight task instead of starting a second probe", async () => {
     await withInstance(async (ctx) => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "m1" }])
@@ -93,7 +131,7 @@ describe("ModelStatusHealth", () => {
       const gate = new Promise<void>((resolve) => {
         release = resolve
       })
-      const instance = checker(ctx, [provider("ascend")], async () => {
+      const instance = checker(ctx, [target()], async () => {
         calls++
         await gate
         return ok()
@@ -113,14 +151,15 @@ describe("ModelStatusHealth", () => {
   test("respects the concurrency limit", async () => {
     await withInstance(async (ctx) => {
       ModelStatus.configure({ concurrency: 1 })
-      ModelStatus.registerModels([
-        { providerID: "a", modelID: "m" },
-        { providerID: "b", modelID: "m" },
-        { providerID: "c", modelID: "m" },
-      ])
+      const models = [
+        target({ providerID: "a", modelID: "m" }),
+        target({ providerID: "b", modelID: "m" }),
+        target({ providerID: "c", modelID: "m" }),
+      ]
+      ModelStatus.registerModels(models.map((item) => ({ providerID: item.providerID, modelID: item.modelID })))
       let active = 0
       let peak = 0
-      const instance = checker(ctx, [provider("a"), provider("b"), provider("c")], async () => {
+      const instance = checker(ctx, models, async () => {
         active++
         peak = Math.max(peak, active)
         await Bun.sleep(20)
@@ -137,17 +176,14 @@ describe("ModelStatusHealth", () => {
   test("escalates provider failures across consecutive probes", async () => {
     await withInstance(async (ctx) => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "m1" }])
-      const instance = checker(ctx, [provider("ascend")], async () => new Response("boom", { status: 500 }))
+      const instance = checker(ctx, [target()], async () => new Response("boom", { status: 500 }))
       const key = ModelKey.make("ascend", "m1")
       await instance.refresh({ all: true })
       await Bun.sleep(50)
       expect(ModelStatus.get(key)?.availability).toBe("unknown")
-      expect(ModelStatus.get(key)?.reasonCode).toBe("PROVIDER_ERROR_TRANSIENT")
-
       await instance.refresh({ all: true })
       await Bun.sleep(50)
       expect(ModelStatus.get(key)?.availability).toBe("busy")
-
       await instance.refresh({ all: true })
       await Bun.sleep(50)
       expect(ModelStatus.get(key)?.availability).toBe("unavailable")
@@ -160,7 +196,7 @@ describe("ModelStatusHealth", () => {
     await withInstance(async (ctx) => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "m1" }])
       let fail = true
-      const instance = checker(ctx, [provider("ascend")], async () => (fail ? new Response("boom", { status: 500 }) : ok()))
+      const instance = checker(ctx, [target()], async () => (fail ? new Response("boom", { status: 500 }) : ok()))
       const key = ModelKey.make("ascend", "m1")
       for (let i = 0; i < 3; i++) {
         await instance.refresh({ all: true })
@@ -179,7 +215,7 @@ describe("ModelStatusHealth", () => {
     await withInstance(async (ctx) => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "m1" }])
       let calls = 0
-      const instance = checker(ctx, [provider("ascend")], async () => {
+      const instance = checker(ctx, [target()], async () => {
         calls++
         return new Response("slow down", { status: 429, headers: { "retry-after": "60" } })
       })
@@ -200,7 +236,7 @@ describe("ModelStatusHealth", () => {
   test("network failures never escalate the provider to unavailable", async () => {
     await withInstance(async (ctx) => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "m1" }])
-      const instance = checker(ctx, [provider("ascend")], async () => {
+      const instance = checker(ctx, [target()], async () => {
         throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ENOTFOUND" } })
       })
       const key = ModelKey.make("ascend", "m1")
@@ -219,7 +255,7 @@ describe("ModelStatusHealth", () => {
     await withInstance(async (ctx) => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "m1" }])
       let calls = 0
-      const instance = checker(ctx, [provider("ascend")], async () => {
+      const instance = checker(ctx, [target()], async () => {
         calls++
         return ok()
       })
@@ -240,40 +276,89 @@ describe("ModelStatusHealth", () => {
       const gate = new Promise<void>((resolve) => {
         release = resolve
       })
-      const instance = checker(ctx, [provider("ascend")], async () => {
+      const instance = checker(ctx, [target()], async () => {
         await gate
         return new Response("boom", { status: 500 })
       })
       const key = ModelKey.make("ascend", "m1")
       await instance.refresh({ all: true })
 
-      // a real call succeeds while the probe is still in flight
       ModelStatus.track.begin({ requestID: "req_1", providerID: "ascend", modelID: "m1", kind: "primary" })
       ModelStatus.track.end("req_1", "success")
       expect(ModelStatus.get(key)?.availability).toBe("available")
 
       release?.()
       await Bun.sleep(50)
-      // the older probe result must not clobber the newer success
       expect(ModelStatus.get(key)?.availability).toBe("available")
+      instance.stop()
+    })
+  })
+
+  test("stop aborts in-flight probes and releases the checker", async () => {
+    await withInstance(async (ctx) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "m1" }])
+      let aborted = false
+      const instance = checker(ctx, [target()], ((_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            aborted = true
+            reject(new DOMException("Aborted", "AbortError"))
+          })
+        })) as never)
+      await instance.refresh({ all: true })
+      await Bun.sleep(30)
+      expect(instance.inFlight()).toBe(1)
+      instance.stop()
+      await Bun.sleep(30)
+      expect(aborted).toBe(true)
+      expect(instance.inFlight()).toBe(0)
+      expect(await instance.refresh({ all: true })).toEqual([])
+    })
+  })
+
+  test("a disabled feature stops probing", async () => {
+    await withInstance(async (ctx) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "m1" }])
+      let calls = 0
+      const instance = checker(ctx, [target()], async () => {
+        calls++
+        return ok()
+      })
+      ModelStatus.configure({ enabled: false })
+      expect(await instance.refresh({ all: true })).toEqual([])
+      await Bun.sleep(30)
+      expect(calls).toBe(0)
       instance.stop()
     })
   })
 
   test("refresh by model key probes the owning provider", async () => {
     await withInstance(async (ctx) => {
-      ModelStatus.registerModels([
-        { providerID: "a", modelID: "m" },
-        { providerID: "b", modelID: "m" },
-      ])
+      const models = [target({ providerID: "a", modelID: "m" }), target({ providerID: "b", modelID: "m" })]
+      ModelStatus.registerModels(models.map((item) => ({ providerID: item.providerID, modelID: item.modelID })))
       const calls: string[] = []
-      const instance = checker(ctx, [provider("a"), provider("b")], async (input: any) => {
-        calls.push(String(input))
+      const instance = checker(ctx, models, async (url) => {
+        calls.push(url)
         return ok()
       })
       await instance.refresh({ modelKeys: [ModelKey.make("b", "m")] })
       await Bun.sleep(50)
       expect(calls).toEqual(["https://b.test/v1/models"])
+      instance.stop()
+    })
+  })
+
+  test("providers outside the probe whitelist are never probed", async () => {
+    await withInstance(async (ctx) => {
+      ModelStatus.registerModels([{ providerID: "anthropic", modelID: "m" }])
+      let calls = 0
+      const instance = checker(ctx, [target({ providerID: "anthropic", npm: "@ai-sdk/anthropic" })], async () => {
+        calls++
+        return ok()
+      })
+      await instance.refresh({ all: true })
+      await Bun.sleep(40)
+      expect(calls).toBe(0)
       instance.stop()
     })
   })

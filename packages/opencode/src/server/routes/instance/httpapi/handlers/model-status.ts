@@ -9,7 +9,9 @@ export const modelStatusHandlers = HttpApiBuilder.group(InstanceHttpApi, "model-
   Effect.gen(function* () {
     const list = Effect.fn("ModelStatusHttpApi.list")(function* () {
       const { ctx } = yield* ModelStatusProviders.sync
-      return { sequence: ModelStatus.sequence(ctx), updatedAt: Date.now(), models: ModelStatus.list(ctx) }
+      // snapshot 与 sequence 在同一步内取,保证原子一致
+      const snapshot = ModelStatus.snapshot(ctx)
+      return { sequence: snapshot.sequence, updatedAt: Date.now(), models: snapshot.models }
     })
 
     const get = Effect.fn("ModelStatusHttpApi.get")(function* (input: { params: { modelKey: string } }) {

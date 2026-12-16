@@ -6,18 +6,26 @@ import * as Log from "@opencode-ai/core/util/log"
 import { ModelStatus } from "./manager"
 import { ModelStatusSchema } from "./schema"
 import { ModelStatusConfig } from "./config"
-import { buildTarget, probe, type FetchLike, type ProviderSummary, type ProbeTarget } from "./probe"
+import { PROBEABLE_NPM, probe, type ProbeOutcome, type ProbeRequest } from "./probe"
 import type { HealthState } from "./engine"
 import { ModelKey } from "./key"
 
 const log = Log.create({ service: "model-status" })
 
+/** One model plus the endpoint a real call for it would use. */
+export interface ProbeTarget {
+  providerID: string
+  modelID: string
+  modelKey: string
+  npm: string
+  endpoint?: ProbeRequest
+  requiresApiKey: boolean
+  hasApiKey: boolean
+}
+
 export interface CheckerOptions {
   ctx: InstanceContext
-  listProviders: () => Promise<ProviderSummary[]>
-  remoteApi?: (providerID: string) => string | undefined
-  env?: Record<string, string | undefined>
-  fetchImpl?: FetchLike
+  listTargets: () => Promise<ProbeTarget[]>
   now?: () => number
 }
 
@@ -36,6 +44,8 @@ export interface RefreshTask {
 
 export interface HealthChecker {
   refresh(input?: RefreshInput): Promise<RefreshTask[]>
+  /** Drop cached decisions (unprobeable endpoints) and re-probe. */
+  invalidate(): void
   start(): void
   stop(): void
   inFlight(): number
@@ -56,10 +66,14 @@ function publish(ctx: InstanceContext, definition: { type: string }, properties:
   }
 }
 
+function groupKey(target: ProbeTarget): string {
+  return `${target.providerID}|${target.endpoint?.url ?? "unresolved"}`
+}
+
 export function createChecker(options: CheckerOptions): HealthChecker {
   const { ctx } = options
   const now = options.now ?? Date.now
-  const tasks = new Map<string, { taskId: string; promise: Promise<void> }>()
+  const tasks = new Map<string, { taskId: string; controller: AbortController; promise: Promise<void> }>()
   const unprobeable = new Set<string>()
   let active = 0
   let lastManualAt = 0
@@ -82,21 +96,18 @@ export function createChecker(options: CheckerOptions): HealthChecker {
   }
 
   function nextHealth(
-    target: ProbeTarget,
-    outcome: Awaited<ReturnType<typeof probe>>,
+    modelKey: string,
+    outcome: ProbeOutcome,
     at: number,
     taskGeneration: number,
-  ): HealthState | undefined {
-    const previous = ModelStatus.health(target.providerInstanceId, ctx)
-    const generationValue = taskGeneration
-    const base: HealthState = {
-      providerInstanceId: target.providerInstanceId,
-      status: "unknown",
+  ): Omit<HealthState, "providerInstanceId"> | undefined {
+    const previous = ModelStatus.health(modelKey, ctx)
+    const base = {
+      status: "unknown" as const,
       checkedAt: at,
-      latencyMs: undefined,
       consecutiveFailures: previous?.consecutiveFailures ?? 0,
-      source: "provider_api",
-      generation: generationValue,
+      source: "provider_api" as const,
+      generation: taskGeneration,
     }
     if (outcome.kind === "healthy") {
       return { ...base, status: "healthy", latencyMs: outcome.latencyMs, consecutiveFailures: 0 }
@@ -147,93 +158,91 @@ export function createChecker(options: CheckerOptions): HealthChecker {
     }
   }
 
-  async function runProbe(summary: ProviderSummary, taskId: string, manual: boolean, taskGeneration: number): Promise<void> {
-    const target = buildTarget(summary, options.env ?? process.env, options.remoteApi?.(summary.id))
-    ModelStatus.setChecking(ModelKey.providerInstanceId(summary.id), true, ctx)
-    publish(ctx, ModelStatusSchema.Event.CheckStarted, {
-      providerInstanceId: ModelKey.providerInstanceId(summary.id),
-      taskId,
-      manual,
-    })
+  async function runGroup(group: ProbeTarget[], taskId: string, manual: boolean, taskGeneration: number, controller: AbortController): Promise<void> {
+    const providerInstanceId = ModelKey.providerInstanceId(group[0].providerID)
+    const modelKeys = group.map((target) => target.modelKey)
+    ModelStatus.setChecking(modelKeys, true, ctx)
+    publish(ctx, ModelStatusSchema.Event.CheckStarted, { providerInstanceId, taskId, manual })
+    const key = groupKey(group[0])
     try {
-      if (!target) {
-        unprobeable.add(summary.id)
-        publish(ctx, ModelStatusSchema.Event.CheckCompleted, {
-          providerInstanceId: ModelKey.providerInstanceId(summary.id),
-          taskId,
-          result: "cancelled",
-        })
+      const endpoint = group[0].endpoint
+      if (!endpoint) {
+        unprobeable.add(key)
+        publish(ctx, ModelStatusSchema.Event.CheckCompleted, { providerInstanceId, taskId, result: "cancelled" })
         return
       }
-      const outcome = await withSlot(() => probe(target, { timeoutMs: config().timeoutMs, fetchImpl: options.fetchImpl, now }))
-      if (stopped) return
+      const outcome = await withSlot(() => probe(endpoint, { timeoutMs: config().timeoutMs, signal: controller.signal, now }))
+      if (stopped || controller.signal.aborted) return
       const at = now()
-      const next = nextHealth(target, outcome, at, taskGeneration)
-      if (!next) {
-        if (outcome.kind === "unsupported") unprobeable.add(summary.id)
-        publish(ctx, ModelStatusSchema.Event.CheckCompleted, {
-          providerInstanceId: target.providerInstanceId,
-          taskId,
-          result: outcome.kind === "unsupported" ? "cancelled" : "failed",
-        })
-        return
+      let applied = false
+      for (const target of group) {
+        const next = nextHealth(target.modelKey, outcome, at, taskGeneration)
+        if (!next) continue
+        if (ModelStatus.applyProbeResult(target.modelKey, next, ctx)) applied = true
       }
-      ModelStatus.applyProbeResult(next, ctx)
+      if (!applied && outcome.kind === "unsupported") unprobeable.add(key)
       publish(ctx, ModelStatusSchema.Event.CheckCompleted, {
-        providerInstanceId: target.providerInstanceId,
+        providerInstanceId,
         taskId,
-        result: outcome.kind === "healthy" ? "success" : "failed",
+        result: outcome.kind === "healthy" ? "success" : outcome.kind === "unsupported" ? "cancelled" : "failed",
       })
     } catch (error) {
-      log.warn("probe crashed", { providerID: summary.id, error })
-      publish(ctx, ModelStatusSchema.Event.CheckCompleted, {
-        providerInstanceId: ModelKey.providerInstanceId(summary.id),
-        taskId,
-        result: "failed",
-      })
+      log.warn("probe crashed", { providerID: group[0].providerID, error })
+      publish(ctx, ModelStatusSchema.Event.CheckCompleted, { providerInstanceId, taskId, result: "failed" })
     } finally {
-      ModelStatus.setChecking(ModelKey.providerInstanceId(summary.id), false, ctx)
-      tasks.delete(summary.id)
+      ModelStatus.setChecking(modelKeys, false, ctx)
+      tasks.delete(key)
     }
   }
 
   async function refresh(input: RefreshInput = {}): Promise<RefreshTask[]> {
-    if (stopped) return []
+    if (stopped || !ModelStatus.enabled(ctx)) return []
     const manual = input.manual === true
     const at = now()
     if (manual) {
       if (at - lastManualAt < config().manualMinIntervalMs) return []
       lastManualAt = at
     }
-    const summaries = await options.listProviders()
+    const targets = await options.listTargets()
     const wanted = new Set<string>()
-    if (input.all) for (const summary of summaries) wanted.add(summary.id)
+    if (input.all) for (const target of targets) wanted.add(target.providerID)
     for (const id of input.providerInstanceIds ?? []) wanted.add(id)
     for (const modelKey of input.modelKeys ?? []) {
       const parsed = ModelKey.parse(modelKey)
       if (parsed) wanted.add(parsed.providerID)
     }
 
+    const groups = new Map<string, ProbeTarget[]>()
+    for (const target of targets) {
+      if (!wanted.has(target.providerID)) continue
+      if (!PROBEABLE_NPM.has(target.npm)) continue
+      if (target.requiresApiKey && !target.hasApiKey) continue
+      const key = groupKey(target)
+      if (unprobeable.has(key)) continue
+      const health = ModelStatus.health(target.modelKey, ctx)
+      if (health?.retryAfter !== undefined && health.retryAfter > at) continue
+      const existing = groups.get(key)
+      if (existing) existing.push(target)
+      else groups.set(key, [target])
+    }
+
     const result: RefreshTask[] = []
-    for (const summary of summaries) {
-      if (!wanted.has(summary.id)) continue
-      const providerInstanceId = ModelKey.providerInstanceId(summary.id)
-      const existing = tasks.get(summary.id)
+    for (const [key, group] of groups) {
+      const providerInstanceId = ModelKey.providerInstanceId(group[0].providerID)
+      const existing = tasks.get(key)
       if (existing) {
         result.push({ providerInstanceId, taskId: existing.taskId, reused: true })
         continue
       }
-      if (unprobeable.has(summary.id)) continue
-      const health = ModelStatus.health(providerInstanceId, ctx)
-      if (health?.retryAfter !== undefined && health.retryAfter > at) continue
       const taskId = Identifier.ascending("request")
       // generation is captured when the task starts: a probe that returns late
-      // must not overwrite a newer observation (DECISIONS / 任务书 5.6).
+      // must not overwrite a newer observation.
       const taskGeneration = ModelStatus.nextGeneration()
-      const promise = runProbe(summary, taskId, manual, taskGeneration).catch((error) => {
-        log.warn("probe task failed", { providerID: summary.id, error })
+      const controller = new AbortController()
+      const promise = runGroup(group, taskId, manual, taskGeneration, controller).catch((error) => {
+        log.warn("probe task failed", { providerID: group[0].providerID, error })
       })
-      tasks.set(summary.id, { taskId, promise })
+      tasks.set(key, { taskId, controller, promise })
       result.push({ providerInstanceId, taskId, reused: false })
     }
     return result
@@ -243,11 +252,12 @@ export function createChecker(options: CheckerOptions): HealthChecker {
     if (stopped || timer) return
     const settings = config()
     void (async () => {
-      const summaries = await options.listProviders().catch(() => [] as ProviderSummary[])
-      for (let index = 0; index < summaries.length; index += settings.startupBatch) {
+      const targets = await options.listTargets().catch(() => [] as ProbeTarget[])
+      const providers = [...new Set(targets.map((target) => target.providerID))]
+      for (let index = 0; index < providers.length; index += settings.startupBatch) {
         if (stopped) return
-        const batch = summaries.slice(index, index + settings.startupBatch)
-        await refresh({ providerInstanceIds: batch.map((summary) => summary.id) }).catch(() => undefined)
+        const batch = providers.slice(index, index + settings.startupBatch)
+        await refresh({ providerInstanceIds: batch }).catch(() => undefined)
         await Bun.sleep(settings.startupBatchGapMs)
       }
     })()
@@ -261,10 +271,20 @@ export function createChecker(options: CheckerOptions): HealthChecker {
     stopped = true
     if (timer) clearInterval(timer)
     timer = undefined
+    for (const task of tasks.values()) task.controller.abort()
+    tasks.clear()
     for (const waiter of waiting.splice(0)) waiter()
   }
 
-  return { refresh, start, stop, inFlight: () => tasks.size }
+  function invalidate(): void {
+    unprobeable.clear()
+    for (const task of tasks.values()) task.controller.abort()
+    tasks.clear()
+    if (stopped) return
+    void refresh({ all: true }).catch((error) => log.warn("invalidate refresh failed", { error }))
+  }
+
+  return { refresh, invalidate, start, stop, inFlight: () => tasks.size }
 }
 
 export function setChecker(directory: string, checker: HealthChecker): void {
@@ -284,5 +304,17 @@ export function setChecker(directory: string, checker: HealthChecker): void {
 export function getChecker(directory: string): HealthChecker | undefined {
   return checkers.get(directory)
 }
+
+export function stopChecker(directory: string): void {
+  const checker = checkers.get(directory)
+  if (!checker) return
+  checker.stop()
+  checkers.delete(directory)
+}
+
+// 关闭功能时停止该目录的探测（避免关闭后仍在探测/发事件）
+ModelStatus.onDisabled((directory) => {
+  stopChecker(directory)
+})
 
 export * as ModelStatusHealth from "./health"
