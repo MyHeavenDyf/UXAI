@@ -56,6 +56,11 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await new Promise<void>((resolve) => stub.close(() => resolve()))
+  // The suite runs every file in one process: leave no bridge environment
+  // behind for the files that run after this one.
+  delete process.env.OCTO_MODEL_BRIDGE_URL
+  delete process.env.OCTO_MODEL_BRIDGE_TOKEN
+  delete process.env.OCTO_MODEL_BRIDGE_PROVIDERS
 })
 
 type Adapter = {

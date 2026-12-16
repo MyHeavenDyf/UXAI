@@ -378,3 +378,27 @@ OCTO_DSH_BIN=<dsh>/lib/bin.js OCTO_NODE_BIN=<node 24> \
   不是回归；启动后同目录后续 turn 回到 ~100ms 量级。
 - 旧目录 30 个会话下，全局列表 43ms（此前该场景因「为无会话目录启动 runtime」为 2.2s，已修复）。
 - 每 turn 的固定开销（进程间通信 + 模型桥）约 200ms，是任务书性能项的主要差距来源。
+
+## 16. 全量套件在本环境不稳定（2026-12-17，重要口径）
+
+本轮在 8 小时 soak 并发占用机器的情况下重跑 `packages/opencode` 全量套件，失败数在不同运行
+之间波动很大：**233 / 249 / 128 / 115**（同一分支）。排查结论：
+
+- 排除本轮新增的 5 个测试文件后重跑，失败数**更高**（249 > 233）——新增测试不是原因。
+- 抽样验证「新增失败」：`httpapi-cors`（3 例中 2 例）、`amazon-bedrock`、`share-next`、
+  `mcp/tool-tracking` **单跑同样失败**；其中 `httpapi-cors` 在**临时移除我的 CORS 改动后仍然
+  失败**，属既有失败。
+- 因此本环境下的全量失败数**不能作为门禁**，也不足以证明或否定回归。
+
+可作为门禁的定向证据（本轮均为绿）：
+
+| 套件 | 结果 |
+|---|---|
+| `packages/opencode` `test/runtime`（真实 DSH + opt-in） | 316 pass / 0 fail（两个分支） |
+| `packages/app` `octoapp/context/agent-task.test.ts` | 13 pass / 0 fail |
+| `packages/app` `octoapp/components/agent-task-center` | 12 pass / 0 fail |
+
+前端全量套件同样不稳定：同一分支两次运行失败数 273 vs 540（`octoapp` 共 2139 例），
+失败集中在与本次改动无关的组件（资产库、画板、NC-* 用例）。
+
+补充：`model-bridge-plugin.test.ts` 补上了 `afterAll` 的环境变量清理（整套测试同进程运行）。
