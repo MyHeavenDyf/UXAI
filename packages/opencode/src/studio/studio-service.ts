@@ -16,10 +16,12 @@ import { historicalStudioModelUnavailableMessage, studioModelUnavailableMessage 
 import {
   cancelInternalGeneration,
   createInternalGeneration,
+  decomposeImageLayers,
   generatePromptFromImage,
   queryInternalGeneration,
   rebootInternalGeneration,
   summarizeInternalOutput,
+  type ImageLayer,
   type PromptGenResponse,
 } from "@/tool/internel_image_generate"
 import {
@@ -222,6 +224,13 @@ export async function createPromptGen(input: StudioPromptGenRequest): Promise<Pr
   if (!result.result?.zh?.trim()) {
     throw new Error("提示词生成结果为空")
   }
+  return result
+}
+
+// 涂鸦编辑的主体识别：把一张图拆成底图和各个图层，每个图层是图里的一个主体
+export async function decomposeLayers(input: { image: string; resolution?: string }): Promise<{ image: string; layers: ImageLayer[] }> {
+  const result = await decomposeImageLayers(input)
+  if (result.layers.length === 0) throw new Error("未识别到主体")
   return result
 }
 

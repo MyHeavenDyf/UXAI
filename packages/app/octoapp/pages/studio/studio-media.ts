@@ -91,3 +91,25 @@ export function thumbnailMediaSrc(image: StudioImage): string | undefined {
   if (image.kind !== "video") return originalMediaSrc(image)
   return undefined
 }
+
+// 把以数据地址保存的引用图片（@名称 对应的图片）存成文件：persist 传入数据地址、返回文件路径（不是数据地址的原样返回）。
+// 名称不变，图片换成文件路径。生成记录会随后续对话一并发给大模型，其中不能带着大段的图片数据
+export async function persistStudioMentionImages(
+  images: Record<string, string>,
+  persist: (value: string | undefined, role: string) => Promise<string | undefined>,
+) {
+  return Object.fromEntries(
+    await Promise.all(Object.entries(images).map(async ([name, image], index) => [name, await persist(image, `mention-${index + 1}`)])),
+  )
+}
+
+// 气泡里引用的图片的显示地址：以文件路径保存的图片（例如涂鸦编辑里主体物的缩略图，发送前存成了文件）换成可以访问的地址；
+// 本来就能直接显示的地址（数据地址、网络地址）保持不变
+export function resolveStudioMentionImages(input: { images: Record<string, string>; sdkUrl: string; directory: string }) {
+  return Object.fromEntries(
+    Object.entries(input.images).map(([name, value]) => [
+      name,
+      resolveStudioMediaUrl({ value, sdkUrl: input.sdkUrl, directory: input.directory }) ?? value,
+    ]),
+  )
+}

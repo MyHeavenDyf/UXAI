@@ -9626,6 +9626,35 @@ export type StudioPromptGenCreateResponses = {
   200: unknown
 }
 
+export type StudioLayerDecomposeCreateData = {
+  body?: {
+    image: string
+    resolution?: string
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/studio/layer-decompose"
+}
+
+export type StudioLayerDecomposeCreateErrors = {
+  /**
+   * StudioGenerationError
+   */
+  400: StudioGenerationError
+}
+
+export type StudioLayerDecomposeCreateError = StudioLayerDecomposeCreateErrors[keyof StudioLayerDecomposeCreateErrors]
+
+export type StudioLayerDecomposeCreateResponses = {
+  /**
+   * Layer decomposition result
+   */
+  200: unknown
+}
+
 export type StudioStyleDescriptionGenCreateData = {
   body?: {
     style_keywords: string

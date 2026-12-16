@@ -181,3 +181,1062 @@
 .studio-history-delete-button-confirm:hover {
   background: #0057df;
 }
+
+/* 参考图涂鸦编辑弹框：遮罩与“设置”弹框一致（header 以下、rgba(0,0,0,0.3)、z-index 150）。
+   弹框随窗口大小自适应：宽度最大 800（窗口变窄时随之变窄），画布按窗口里可用的宽度和高度等比缩小，
+   所以高度不固定：单行提示词、画布完整大小时是 636，提示词换行时弹框逐步长高（输入框最多 3 行）。
+   遮罩里的内容靠上下留白居中；窗口过小、放不下时可以滚动 */
+.studio-doodle-edit-overlay {
+  position: fixed;
+  inset: 0;
+  top: 48px;
+  z-index: 150;
+  display: flex;
+  overflow: auto;
+  background-color: rgba(0, 0, 0, 0.3);
+}
+
+/* 弹框和它的浮动提示的外层容器：提示以它为基准定位（它与弹框一样大）。
+   用 margin: auto 在遮罩里居中（上下各留 16px），窗口过小时可以滚动到 */
+.studio-doodle-edit-shell {
+  position: relative;
+  margin: auto;
+  padding: 16px 0;
+}
+
+.studio-doodle-edit-dialog {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(800px, calc(100vw - 32px));
+  height: auto;
+  padding: 16px;
+  border-radius: 12px;
+  background: #ffffff;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.24);
+  overflow: hidden;
+}
+
+/* 弹框头部：左侧标题 + 右侧关闭按钮，高 24px */
+.studio-doodle-edit-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+  height: 24px;
+}
+
+.studio-doodle-edit-title {
+  margin: 0;
+  color: #191919;
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 24px;
+}
+
+/* 弹框主体：纵向排列画布层与画布下方的输入框，间距 12px（与头部和主体之间的间距一致） */
+.studio-doodle-edit-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* 画布下方的输入框一行：宽度与弹框的内容区相同（随弹框变宽变窄），随提示词换行长高、最多完整显示 3 行，
+   弹框整体随之逐步长高（画布高度不变）；背景 #f3f3f3、圆角与画布一致。
+   上面是多行文本框（文字满宽流动、一直延伸到最右侧），下面是控件行（分辨率下拉 + 发送按钮），
+   控件在文字下方独立一行，永不与文字重叠。
+   单行时这一行是 56px（12 + 行高 + 12，上下对称的留白）；文案超过 1 行后按内容行数加高，
+   上下留白不变（由 padding 提供）。
+   行高基准 --prompt-line-height 定义在这里，输入框的初始高度和最大高度都由它推导 */
+.studio-doodle-edit-prompt-row {
+  --prompt-line-height: 32px;
+  position: relative;
+  box-sizing: border-box;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: calc(12px + var(--prompt-line-height) + 12px);
+  padding: 12px 0 8px;
+  margin: 0 auto;
+  border-radius: 12px;
+  background: #f3f3f3;
+}
+
+/* 提示词输入框（富文本，contenteditable）：占满整行宽度（768 - 左右 16px 内边距），文字满宽流动、
+   一直延伸到最右侧，不会与下方控件行的分辨率下拉和发送按钮重叠（控件在文字下方独立一行）。
+   高度跟随内容行数（contenteditable 不支持 field-sizing，由组件的 fitPromptHeight 在输入时同步），
+   单行时高度 = 行高（上下各 12px 留白由行容器提供，整体视觉 56px），文案超过 1 行后按行数加高。
+   最大高度不取固定的像素值，而是按“第 3 行的底边”推导：3 × 行高（行高继承行容器上的
+   --prompt-line-height，改动行高时上限自动跟随，输入框永远不会高过第 3 行），超出后出现竖向
+   滚动条（滚动条隐藏，仍可滚轮滚动）；背景透明（灰色背景在容器上） */
+.studio-doodle-edit-prompt {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  height: var(--prompt-line-height);
+  max-height: calc(3 * var(--prompt-line-height));
+  margin: 0;
+  padding: 0 16px;
+  border: 0;
+  background: transparent;
+  color: #191919;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: var(--prompt-line-height);
+  overflow-y: auto;
+  overflow-wrap: break-word;
+  scrollbar-width: none;
+  outline: none;
+}
+
+/* 隐藏滚动条（WebKit 内核） */
+.studio-doodle-edit-prompt::-webkit-scrollbar {
+  display: none;
+}
+
+/* 占位提示（输入框为空时显示）：盖在输入框左上角，不拦截点击 */
+.studio-doodle-edit-prompt-placeholder {
+  position: absolute;
+  left: 16px;
+  top: 12px;
+  color: rgba(15, 23, 42, 0.45);
+  font-size: 14px;
+  line-height: var(--prompt-line-height);
+  pointer-events: none;
+}
+
+/* 控件行（分辨率下拉 + 发送按钮）：文字下方独立一行、靠右排列，永不与文字重叠。
+   下拉在左、发送按钮在右（距输入框右侧 16px）；这一行在输入框（可能 1~3 行）之下，
+   高 32px、距底 8px、距文字底 4px（紧凑，避免换行后视觉空隙过大）。
+   分辨率下拉的选项列表以它为基准向上展开 */
+.studio-doodle-edit-prompt-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-shrink: 0;
+  margin-top: 4px;
+}
+
+/* 单行时（行容器带 single）：控件行不再占布局高度，浮在输入框下方的留白上——
+   整行保持 56px（12 + 行高 + 12），与单行输入框的历史视觉一致；
+   控件行垂直居中于整行：top = 上留白 12px（控件行高 32 恰与行高相等，
+   top 12 时控件行的中心与文字行的中心重合，按钮与文字上下居中对齐）；
+   文案超过 1 行后 single 移除，控件恢复独立成行、随内容加高 */
+.studio-doodle-edit-prompt-row.single .studio-doodle-edit-prompt-controls {
+  position: absolute;
+  right: 0;
+  top: 12px;
+  margin-top: 0;
+}
+
+/* 单行时：输入框右侧留出控件行的宽度（下拉 + 8px 间距 + 按钮 + 16px 右边距 ≈ 136px），
+   单行的文字换行点在控件之前，不会走到悬浮的控件下面被遮挡 */
+.studio-doodle-edit-prompt-row.single .studio-doodle-edit-prompt {
+  padding-right: 136px;
+}
+
+/* 框选的主体物的标记（涂鸦编辑弹框的输入框和会话区图片下方的气泡里用的是同一种）：样式复用会话输入框里
+   @ 参考图的标记（studio-composer-at-chip：16px 缩略图 + 名称，灰色圆角底），名称处显示序号；
+   缩略图和序号之间是框选工具的图标（16px），各项之间的间距沿用标记的 4px。
+   标记左右各留 4px，相邻两个标记之间的距离是 8px；随文字排版，可以排在文字中间。
+   在涂鸦编辑弹框的输入框里，鼠标悬浮时右上角出现删除图标（图标与会话输入框里参考图的一致） */
+.studio-composer-at-chip.studio-doodle-edit-region {
+  position: relative;
+  vertical-align: middle;
+  margin: 0 4px;
+}
+
+/* 框选工具的图标是完整的方形图形，不做缩略图那样的圆角裁切 */
+.studio-composer-at-chip.studio-doodle-edit-region img.studio-doodle-edit-region-icon {
+  border-radius: 0;
+}
+
+/* 序号的颜色与画布上框选范围的颜色一致 */
+.studio-composer-at-chip.studio-doodle-edit-region .studio-composer-at-chip-name {
+  color: #0a59f7;
+}
+
+/* 删除图标：在标记的右上角。输入框会裁掉超出自己范围的内容，所以图标最多露出到所在文字行的上边缘 */
+.studio-doodle-edit-region-remove {
+  position: absolute;
+  right: -5px;
+  top: -5px;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  opacity: 0;
+  transform: scale(0.9);
+  transition: opacity 140ms ease, transform 140ms ease;
+}
+
+.studio-doodle-edit-region:hover .studio-doodle-edit-region-remove,
+.studio-doodle-edit-region-remove:focus-visible {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* 删除图标 12×12（选择器带上输入框，优先于会话输入框标记里缩略图的 16px） */
+.studio-doodle-edit-prompt .studio-doodle-edit-region-remove-icon {
+  display: block;
+  width: 12px;
+  height: 12px;
+}
+
+/* 即时提示（例如还没有输入要修改的内容）：以输入框为基准，显示在它的上方居中的位置 */
+.studio-doodle-edit-notice {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  z-index: 5;
+  transform: translateX(-50%);
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: rgba(25, 25, 25, 0.78);
+  color: #ffffff;
+  font-size: 13px;
+  line-height: 20px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* 框选数量达到上限时的提示：样式沿用上传图片的浮动提示（floating-notice：白色圆角卡片），
+   显示在弹框的正上方，与弹框顶边的距离是 40px；宽度随内容，在弹框上方水平居中 */
+.studio-doodle-edit-shell > .studio-doodle-edit-toast {
+  position: absolute;
+  top: auto;
+  bottom: calc(100% + 40px);
+  left: 50%;
+  z-index: 1;
+  width: max-content;
+}
+
+/* 窗口高度较小、弹框上方放不下提示时（由组件判断）：提示改到弹框内部，显示在画布容器的顶部居中，
+   与容器顶边的距离是 12px（具体位置由组件按画布容器的位置计算）。这时的提示只用来告知，不拦截画布上的操作 */
+.studio-doodle-edit-shell > .studio-doodle-edit-toast.studio-doodle-edit-toast-inside {
+  bottom: auto;
+}
+
+.studio-doodle-edit-toast-inside .floating-notice {
+  pointer-events: none;
+}
+
+/* 分辨率下拉（发送按钮左侧）：触发器显示当前分辨率和下拉箭头，背景透明融入输入框，悬浮时显示浅色背景。
+   在控件行里靠左于发送按钮；选项列表以它为基准向上展开 */
+/* 「图片设置」（分辨率下拉的左侧）：按钮与会话区的图片设置按钮是同一个组件（studio-composer-icon-tool），
+   上面显示当前的比例和数量；点击后弹出与会话区相同的图片设置弹框。
+   高度 32px、圆角 8px，与右侧的分辨率按钮一致（会话区里这个按钮是圆角胶囊形） */
+.studio-doodle-edit-image-settings {
+  position: relative;
+  flex-shrink: 0;
+  margin-right: 4px;
+}
+
+.studio-doodle-edit-image-settings .studio-composer-icon-tool {
+  height: 32px;
+  min-height: 32px;
+  border-radius: 8px;
+}
+
+/* 弹框的定位点：直接放在输入框这一行里（这一行是它的定位基准），高度为 0。
+   右边与发送按钮的右边缘对齐（距这一行的右边 16px）；位于控件行的上边
+   （这一行底部的留白 8 + 控件行 32 + 控件行上方的间距 8 = 48px）。会话区图片设置的弹框（studio-menu）以它为基准向上展开 */
+.studio-doodle-edit-image-settings-popover {
+  position: absolute;
+  right: 16px;
+  bottom: 48px;
+  height: 0;
+  z-index: 80;
+}
+
+/* 弹框与定位点的右边缘对齐。宽度随窗口自适应：窗口够宽时是 532px（与会话区相同）；窗口变窄时不超过输入框这一行
+   去掉左右各 16px 留白后的宽度。这一行的宽度 = 弹框宽度（800 与窗口宽度减 32 取小）减去弹框的内边距 32，
+   弹框自身还有左右各 16px 的内边距，所以内容宽度再减 32 */
+.studio-doodle-edit-image-settings-popover .studio-menu {
+  left: auto;
+  right: 0;
+  width: min(532px, calc(min(800px, 100vw - 32px) - 96px));
+}
+
+.studio-doodle-edit-resolution {
+  position: relative;
+  flex-shrink: 0;
+  margin-right: 8px;
+}
+
+.studio-doodle-edit-resolution-trigger {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  /* 圆角 8px，与左侧的图片设置按钮一致 */
+  border-radius: 8px;
+  background: transparent;
+  color: #191919;
+  font-family: inherit;
+  /* 文字 12px，与左侧的图片设置按钮一致 */
+  font-size: 12px;
+  line-height: 22px;
+  cursor: pointer;
+}
+
+.studio-doodle-edit-resolution-trigger:hover {
+  background: rgba(25, 25, 25, 0.05);
+}
+
+.studio-doodle-edit-resolution-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 下拉箭头：8×8 的 V 形，展开时旋转朝上（箭头样式与模板创建弹框的下拉一致） */
+.studio-doodle-edit-resolution-arrow {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 8px;
+  border-right: 1.5px solid #858587;
+  border-bottom: 1.5px solid #858587;
+  transform: rotate(45deg) translateY(-2px);
+  transition: transform 0.15s ease;
+}
+
+.studio-doodle-edit-resolution.open .studio-doodle-edit-resolution-arrow {
+  transform: rotate(225deg) translate(-1px, -1px);
+}
+
+/* 选项列表：向上展开（控件行位于输入框底部，向下展开会超出弹框、被 overflow: hidden 裁掉），
+   与触发器右对齐；白底、圆角 8px、阴影。展开时列表覆盖在输入框文字上方（下拉的正常行为） */
+.studio-doodle-edit-resolution-menu {
+  position: absolute;
+  z-index: 80;
+  right: 0;
+  bottom: calc(100% + 6px);
+  box-sizing: border-box;
+  width: 96px;
+  padding: 4px;
+  border-radius: 8px;
+  background: #ffffff;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+}
+
+/* 选项：高 36px，相邻选项间距 4px */
+.studio-doodle-edit-resolution-option {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #191919;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 20px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.studio-doodle-edit-resolution-option + .studio-doodle-edit-resolution-option {
+  margin-top: 4px;
+}
+
+.studio-doodle-edit-resolution-option:hover,
+.studio-doodle-edit-resolution-option.active {
+  background: #f3f3f3;
+}
+
+/* 发送按钮：图标和样式复用会话区输入框的 studio-composer-send（32×32 按钮，50px 图标随 ::before 居中）。
+   不需要额外偏移：图标的图形在其画布里整体偏上，studio-composer-send 的 background-position（center 6px）
+   已把它补偿回按钮中心。在控件行最右侧，距输入框右侧 16px。
+   margin-left 归零：覆盖 studio-composer-send 里的 margin-left: auto——控件行现在占满整行宽度，
+   auto 会吸收全部剩余空间、把发送按钮推到最右而分辨率下拉留在最左；归零后两个控件
+   由 justify-content: flex-end 排在一起，跟之前悬浮布局时一样挨着 */
+.studio-doodle-edit-prompt-send {
+  margin-left: 0;
+  margin-right: 16px;
+}
+
+/* 画布：逻辑尺寸 768×500，显示大小由组件按窗口大小设置（见 fitCanvas），这里是窗口足够大时的完整大小 */
+.studio-doodle-edit-canvas {
+  width: 768px;
+  height: 500px;
+  display: block;
+  border-radius: 12px;
+  /* 画布本身透明：灰色背景画在外面的画布层上，图片容器的小方格背景位于画布下方 */
+  background: transparent;
+  /* 组件会按当前工具设置画布上的鼠标指针，这里是尚未选择工具时的默认箭头 */
+  cursor: default;
+  /* 图片可拖动：阻止触摸设备把拖动当作页面滚动 */
+  touch-action: none;
+}
+
+/* 画布层：包住画布，作为画布内悬浮元素的定位基准；灰色背景画在这一层。
+   建立独立的层叠上下文，使小方格背景位于画布下方、导航栏等悬浮元素位于画布上方。
+   画布按窗口大小缩放显示，这一层与画布一样大，在弹框里水平居中 */
+.studio-doodle-edit-stage {
+  position: relative;
+  width: fit-content;
+  margin: 0 auto;
+  border-radius: 12px;
+  background: #f3f3f3;
+  isolation: isolate;
+}
+
+/* 画布内图片容器：588×500，水平居中（尺寸与 studio-doodle-edit-dialog.tsx 的 IMAGE_CONTAINER 一致）；
+   白色/灰色小方格背景，每格 8px，与参考页面一致；位于画布下方 */
+.studio-doodle-edit-image-container {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  z-index: -1;
+  width: 588px;
+  transform: translateX(-50%);
+  background-color: #fafafa;
+  background-image:
+    linear-gradient(45deg, #ebebeb 25%, transparent 25%),
+    linear-gradient(-45deg, #ebebeb 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #ebebeb 75%),
+    linear-gradient(-45deg, transparent 75%, #ebebeb 75%);
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+  background-size: 16px 16px;
+  pointer-events: none;
+}
+
+/* 画布内左侧悬浮导航栏：距画布上边/左边各 16px，44×369，白底、圆角 12px；图标外框自上而下纵向排列，四周留白 4px */
+.studio-doodle-edit-nav {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 44px;
+  height: 369px;
+  padding: 4px;
+  border-radius: 12px;
+  background: #ffffff;
+}
+
+/* 图标外框：36×36，图标在外框内居中；相邻外框间距 4px。可点击的图标项是按钮，这里重置按钮的默认样式 */
+.studio-doodle-edit-nav-item {
+  width: 36px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+/* 相邻的导航栏子元素间距 4px：带提示的图标外面还包着一层提示的触发元素，所以按导航栏的直接子元素计算 */
+.studio-doodle-edit-nav > * + * {
+  margin-top: 4px;
+}
+
+/* 分割线上下各留 2px：紧接分割线的元素不再加上面的 4px 间距 */
+.studio-doodle-edit-nav-divider + * {
+  margin-top: 0;
+}
+
+/* 鼠标悬浮在图标外框上、以及图标被选中时：背景 #191919 5% 不透明度，圆角 8px（两种状态共用同一套样式） */
+.studio-doodle-edit-nav-item:hover,
+.studio-doodle-edit-nav-item.active {
+  border-radius: 8px;
+  background: rgba(25, 25, 25, 0.05);
+}
+
+button.studio-doodle-edit-nav-item {
+  cursor: pointer;
+}
+
+/* 不可用的图标项（例如没有可撤销的操作时）：置灰，不响应点击，也不显示悬浮背景 */
+.studio-doodle-edit-nav-item:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.studio-doodle-edit-nav-item:disabled:hover {
+  background: transparent;
+}
+
+/* 导航栏图标的悬浮提示（公共 Tooltip 组件）：高 30px，背景 #595959，文字 14px #ffffff，圆角 4px */
+[data-component="tooltip"].studio-doodle-edit-nav-tooltip {
+  height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  color: #ffffff;
+  background: #595959;
+  box-shadow: none;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 30px;
+  white-space: nowrap;
+}
+
+/* 笔触粗细面板：点击笔触图标后显示在画布下方、缩放控件的右侧，底边与缩放控件对齐；内容和样式与参考编辑器一致。
+   面板显示在弹框之外，所以层级与悬浮提示一致，高于弹框遮罩 */
+.studio-doodle-edit-brush-popover {
+  position: relative;
+  z-index: 1000;
+  /* 宽度由面板决定，面板之外的区域不拦截画布上的点击 */
+  width: fit-content;
+}
+
+/* 面板：399×44（高度和圆角与缩放控件一致），白底、0.5px 浅色边框、圆角 12px、阴影 */
+.studio-doodle-edit-brush-panel {
+  position: relative;
+  /* 滑块按钮中心到面板左侧的距离：面板内边距 8px + 滑块容器内边距 8px + 半个按钮 6px，
+     再加上按钮在轨道上的位移（轨道宽 142px，按钮宽 12px） */
+  --brush-thumb-left: calc(22px + 130px * var(--brush-ratio, 0));
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 399px;
+  height: 44px;
+  padding: 8px;
+  border: 0.5px solid #ebebf5;
+  border-radius: 12px;
+  background: #ffffff;
+  box-shadow: 0 2px 6px 0 rgba(0, 0, 0, 0.05);
+}
+
+/* 滑块、数值和分割线：数值和分割线靠右排列，数值与滑块之间至少间隔 6px */
+.studio-doodle-edit-brush-control {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 24px;
+  padding: 0 0 0 8px;
+  border-radius: 8px;
+}
+
+/* 调节面板的定位基准：画布底部正中、距底边 16px（与缩放控件的底边对齐）。
+   它本身没有尺寸，也不接收点击，面板在它的上方展开并左右居中 */
+.studio-doodle-edit-panel-anchor {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+/* 文字工具的面板：只有颜色选择，没有滑块和数值，面板相应更窄 */
+.studio-doodle-edit-brush-panel-color-only {
+  width: 209px;
+}
+
+.studio-doodle-edit-brush-panel-color-only .studio-doodle-edit-brush-control {
+  padding: 0;
+}
+
+/* 文字工具的面板里颜色选择区前面没有分割线，不需要留出间隔 */
+.studio-doodle-edit-brush-panel-color-only .studio-doodle-edit-brush-colors {
+  margin-left: 0;
+}
+
+/* 粗细滑块：轨道宽 142px、高 4px，滑块左侧为已选部分，颜色 #0a59f7；滑块按钮 12×12，白底、1px #0a59f7 边框 */
+.studio-doodle-edit-brush-range {
+  display: block;
+  flex: 0 0 142px;
+  width: 142px;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.studio-doodle-edit-brush-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(to right, #0a59f7 0 var(--brush-progress, 0%), #ebebf5 var(--brush-progress, 0%) 100%);
+}
+
+.studio-doodle-edit-brush-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border: 1px solid #0a59f7;
+  border-radius: 50%;
+  background: #ffffff;
+  cursor: pointer;
+}
+
+.studio-doodle-edit-brush-range::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: #ebebf5;
+}
+
+.studio-doodle-edit-brush-range::-moz-range-progress {
+  height: 4px;
+  border-radius: 999px;
+  background: #0a59f7;
+}
+
+.studio-doodle-edit-brush-range::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: 1px solid #0a59f7;
+  border-radius: 50%;
+  background: #ffffff;
+  cursor: pointer;
+}
+
+/* 当前粗细的数值：靠右排在分割线左侧 */
+.studio-doodle-edit-brush-value {
+  margin-left: auto;
+  padding-left: 6px;
+  color: #3f3f51;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 22px;
+  text-align: right;
+}
+
+/* 数值右侧的分割线：1×14，颜色 #c9c9c9，与数值和颜色选择区各间隔 8px */
+.studio-doodle-edit-brush-divider {
+  flex-shrink: 0;
+  width: 1px;
+  height: 14px;
+  margin-left: 8px;
+  background: #c9c9c9;
+}
+
+/* 颜色选择区：192×24，7 个 24×24 的选项，选项之间间隔 4px */
+.studio-doodle-edit-brush-colors {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  width: 192px;
+  height: 24px;
+  margin-left: 8px;
+}
+
+/* 颜色选项的外框：24×24，透明背景，颜色圆圈居中 */
+.studio-doodle-edit-brush-color {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+/* 显示颜色的圆圈：14×14，颜色由组件设置 */
+.studio-doodle-edit-brush-swatch {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+}
+
+/* 白色圆圈在白色面板上需要描边才能看清 */
+.studio-doodle-edit-brush-color-light .studio-doodle-edit-brush-swatch {
+  box-shadow: inset 0 0 0 1px #c9c9c9;
+}
+
+/* 选中的颜色：里面的小圆圈缩小为 12px，外面套一圈同色的大圆圈（直径 16px，线条 1px），
+   两者之间是 1px 宽的白色间隔 */
+.studio-doodle-edit-brush-color-selected .studio-doodle-edit-brush-swatch {
+  width: 12px;
+  height: 12px;
+  box-shadow:
+    0 0 0 1px #ffffff,
+    0 0 0 2px currentColor;
+}
+
+/* 白色被选中时，外圈改用浅灰色才能看清 */
+.studio-doodle-edit-brush-color-light.studio-doodle-edit-brush-color-selected .studio-doodle-edit-brush-swatch {
+  box-shadow:
+    inset 0 0 0 1px #c9c9c9,
+    0 0 0 1px #ffffff,
+    0 0 0 2px #c9c9c9;
+}
+
+/* 提示“笔触粗细 Npx”：居中显示在滑块按钮上方，下端的小三角位于提示的正中、指向滑块按钮；
+   只在鼠标悬浮在滑块上或滑块获得键盘焦点时显示 */
+.studio-doodle-edit-brush-tooltip {
+  position: absolute;
+  /* 气泡下端伸入面板的内边距区域：小三角的尖端位于滑块按钮上方 4px（按钮顶部在面板顶部下方 16px，小三角高 6px） */
+  bottom: calc(100% - 6px);
+  left: var(--brush-thumb-left);
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: #2b303a;
+  box-shadow: 0 5px 15px 0 rgba(0, 0, 0, 0.05), 0 15px 35px -2px rgba(0, 0, 0, 0.05);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 20px;
+  letter-spacing: 0.036px;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateX(-50%);
+}
+
+.studio-doodle-edit-brush-tooltip::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  width: 12px;
+  height: 6px;
+  background: inherit;
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+  transform: translateX(-50%);
+}
+
+.studio-doodle-edit-brush-panel:has(.studio-doodle-edit-brush-range:focus-visible) .studio-doodle-edit-brush-tooltip,
+.studio-doodle-edit-brush-panel:has(.studio-doodle-edit-brush-range:hover) .studio-doodle-edit-brush-tooltip {
+  opacity: 1;
+  visibility: visible;
+}
+
+/* 文字输入框所在的层：与参考编辑器一致，限制在图片容器范围内，超出容器的部分被裁掉；这一层本身不拦截画布上的点击 */
+.studio-doodle-edit-text-layer {
+  position: absolute;
+  z-index: 1;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* 文字工具的输入框：覆盖在画布上文字所在的位置，样式与画布上绘制出的文字一致；大小随内容变化，不自动换行 */
+.studio-doodle-edit-text-input {
+  position: absolute;
+  z-index: 1;
+  box-sizing: border-box;
+  min-width: 104px;
+  min-height: 30px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  resize: none;
+  overflow: hidden;
+  font-family: sans-serif;
+  field-sizing: content;
+  pointer-events: auto;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+/* 输入提示：颜色与选中的颜色一致（与输入的文字同色） */
+.studio-doodle-edit-text-input::placeholder {
+  color: currentColor;
+  opacity: 1;
+}
+
+/* 上传图片用的文件选择框：隐藏，由导航栏的上传按钮触发 */
+.studio-doodle-edit-file-input {
+  display: none;
+}
+
+/* 导航栏分割线：位于第 7、8 个图标外框之间，14×1，颜色 #c9c9c9，水平居中，上下间距各 2px */
+.studio-doodle-edit-nav-divider {
+  width: 14px;
+  height: 1px;
+  flex-shrink: 0;
+  margin: 2px 0;
+  background: #c9c9c9;
+}
+
+/* 导航栏图标：16×16 */
+.studio-doodle-edit-nav-icon {
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+
+/* 画布内左下角缩放控件：141×44，距画布下边/左边各 16px，与左侧导航栏的左边缘对齐；白底、无边框、圆角 12px、内边距 2px；
+   两端是 40×40 的缩小/放大按钮，中间是可以直接输入的缩放百分比，左右两侧各有一条竖向分割线 */
+.studio-doodle-edit-zoom {
+  position: absolute;
+  left: 16px;
+  bottom: 16px;
+  box-sizing: border-box;
+  display: flex;
+  width: 141px;
+  height: 44px;
+  padding: 2px;
+  border-radius: 12px;
+  background: #ffffff;
+}
+
+/* 画布较矮时（窗口高度不够）：缩放控件移到右下角，避免与左侧的导航栏重叠 */
+.studio-doodle-edit-stage.short .studio-doodle-edit-zoom {
+  left: auto;
+  right: 16px;
+}
+
+/* 缩小/放大按钮：外框 40×40，圆角 10px（比外框圆角 12px 小内边距的 2px）；不显示悬浮背景，到达最小/最大缩放比例时禁用 */
+.studio-doodle-edit-zoom-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: #3f3f51;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.studio-doodle-edit-zoom-button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* 缩放百分比输入区：最大宽度 54px，在两条分割线之间水平居中（分割线之间共 55px，多出的 1px 左右均分），
+   高 32px 并在控件内垂直居中，数值和 % 作为整体居中；悬浮、聚焦时都不显示背景 */
+.studio-doodle-edit-zoom-field {
+  display: flex;
+  flex: 1;
+  max-width: 54px;
+  margin: 0 auto;
+  align-self: center;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+}
+
+/* 缩放百分比输入框：宽度随输入的位数自适应（至少容纳三位数），并始终为 % 留出位置，因此输入框与 % 不会超出两侧分割线；
+   高 32px，文字 12px、中等字重、居中；隐藏浏览器原生的加减箭头 */
+.studio-doodle-edit-zoom-input {
+  field-sizing: content;
+  width: auto;
+  min-width: calc(3ch + 1px);
+  max-width: calc(100% - 1.5em);
+  height: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #0b0b0f;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 32px;
+  text-align: center;
+  outline: none;
+  -moz-appearance: textfield;
+}
+
+.studio-doodle-edit-zoom-input::-webkit-outer-spin-button,
+.studio-doodle-edit-zoom-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.studio-doodle-edit-zoom-unit {
+  color: #0b0b0f;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 20px;
+  pointer-events: none;
+}
+
+/* 百分比按钮两侧的竖向分割线：1×20，颜色 #dfdfdf，垂直居中 */
+.studio-doodle-edit-zoom-divider {
+  flex-shrink: 0;
+  align-self: center;
+  width: 1px;
+  height: 20px;
+  background: #dfdfdf;
+}
+
+/* 与“设置”弹框关闭按钮一致：无背景、16px 细线 ×、灰色 */
+.studio-doodle-edit-close {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: rgba(0, 0, 0, 0.6);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.studio-doodle-edit-close:hover {
+  background: transparent;
+  color: rgba(0, 0, 0, 0.9);
+}
+
+.studio-doodle-edit-close:hover {
+  background: rgba(25, 25, 25, 0.1);
+}
+
+/* 退出提示：画布上有涂鸦内容时，关闭弹框会先弹出（与参考编辑器一致）：
+   360 宽、圆角 8、0.5px 描边 #e2e5f1；标题前是 24×24 的提示图标（#7075ff），内容 13px/22px，按钮高 32、圆角 6 */
+.studio-doodle-edit-confirm-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.5);
+}
+
+.studio-doodle-edit-confirm {
+  box-sizing: border-box;
+  width: 360px;
+  padding: 20px 24px 24px;
+  border: 0.5px solid #e2e5f1;
+  border-radius: 8px;
+  background: #ffffff;
+  box-shadow:
+    0 5px 15px 0 #0000000d,
+    0 15px 35px -2px #0000000d;
+}
+
+.studio-doodle-edit-confirm-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.studio-doodle-edit-confirm-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+}
+
+.studio-doodle-edit-confirm-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: #0b0b0f;
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 24px;
+}
+
+.studio-doodle-edit-confirm-close {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #787891;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.studio-doodle-edit-confirm-close:hover {
+  background: #f7f7f9;
+  color: #0b0b0f;
+}
+
+/* 内容与标题文字左对齐（图标 16px + 间距 8px） */
+.studio-doodle-edit-confirm-content {
+  margin: 0 0 20px 24px;
+  color: #3f3f51;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 22px;
+}
+
+.studio-doodle-edit-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+}
+
+.studio-doodle-edit-confirm-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-width: 59px;
+  height: 32px;
+  padding: 5px 16px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 22px;
+}
+
+/* 按钮颜色与 studio 的删除确认弹框一致：取消是白底、灰色边框、深色文字；确定是蓝底白字 */
+.studio-doodle-edit-confirm-button-cancel {
+  border: 1px solid #d9d9d9;
+  color: #191919;
+  background: #ffffff;
+}
+
+.studio-doodle-edit-confirm-button-cancel:hover {
+  background: #f7f7f9;
+}
+
+.studio-doodle-edit-confirm-button-ok {
+  border: 1px solid #0a59f7;
+  color: #ffffff;
+  background: #0a59f7;
+}
+
+.studio-doodle-edit-confirm-button-ok:hover {
+  border-color: #2e6ffa;
+  background: #2e6ffa;
+}
+
+.studio-doodle-edit-confirm-close:focus-visible,
+.studio-doodle-edit-confirm-button:focus-visible {
+  outline: 2px solid #0a59f7;
+  outline-offset: 2px;
+}
