@@ -1,7 +1,7 @@
 # 进度
 
-**更新时间：** 2026-12-17（第十一轮生产交付 M0–M6 已完成主体，8h soak 收尾中）
-**当前阶段：** **第十一轮生产交付 M6 收尾** —— 依据 `docs/goal/OctoAgent_DSH_生产交付长程任务书_20261216.md`（B01–B18 / M0–M6 / AT01–AT20）。**下方「阶段 0–9」为上一轮（2026-12-14）已完成的历史记录，保留备查，不再是当前阶段。** 当前基线见 `BASELINE.md`，主线同步见 `DEV_SYNC_MATRIX.md`，试合并冲突见 `TRIAL_MERGE_CONFLICTS.md`。
+**更新时间：** 2026-12-17（第十二轮 M7 生产可靠性加固已完成；第十一轮 M0–M6 主体已完成）
+**当前阶段：** **第十二轮 M7 生产可靠性加固** —— 依据 `M7_RELIABILITY_TASKBOOK.md`（评审报告 + 独立代码核验），四项正确性修复已落地（R-94…R-100 / D-116 / `TEST_MATRIX.md` §27）。**下方「阶段 0–9」为上一轮（2026-12-14）已完成的历史记录，保留备查，不再是当前阶段。** 当前基线见 `BASELINE.md`，主线同步见 `DEV_SYNC_MATRIX.md`，试合并冲突见 `TRIAL_MERGE_CONFLICTS.md`。
 
 ### 第十一轮现状（2026-12-17）
 
@@ -13,7 +13,8 @@
 | M3 计划生命周期（B02/B04/B08/B10 + dispatch） | 已完成 | `m3-recovery.integration.test.ts` 三次崩溃；AT19 等待态与连续等待上限 |
 | M4 迁移与投影（B07/B12/B13） | 已完成 | 标题锁 + 竞态回归测试 |
 | M5 读模型与面板（B11） | 已完成 | 前端四例翻转 + 步骤级中断状态显示 |
-| M6 集成、性能、发布 | **收尾中** | 集成分支 `exp/harness-integration`；`test/runtime` 332 pass / 0 fail；性能包线与恢复包线见 `TEST_MATRIX.md` §11–§17；产物已复验；**8h soak 进行中（AT06）** |
+| M6 集成、性能、发布 | **收尾中** | 集成分支 `exp/harness-integration`；`test/runtime` 332 pass / 0 fail（**需带 `OCTO_DSH_BIN` 的环境**；本机无 DSH 时为 259 pass / 134 skip / 0 fail，见 `TEST_MATRIX.md` §27）；性能包线与恢复包线见 `TEST_MATRIX.md` §11–§17；产物已复验；**8h soak 未在本轮重跑（无发布计划）** |
+| M7 生产可靠性加固 | **已完成** | `M7_RELIABILITY_TASKBOOK.md`；M7-1…M7-7 全部修复（R-94…R-100 / D-116）；`test/runtime` 259 pass / 134 skip / 0 fail（55 文件）；`packages/app` 任务中心 14 pass；`bun typecheck`（opencode + app）通过 |
 | 独立评审 | 三轮 | 必修 6 + 建议 20 项全部修复（`TEST_MATRIX.md` §18） |
 | 文档 | 已就绪 | `RELEASE_CHECKLIST.md` §12、`FINAL_ACCEPTANCE.md` §7、`GRAY_RELEASE_ROLLBACK.md`（已演练）、`MERGE_RECOMMENDATION.md` |
 **当前分支：** `exp/harness-base-switch`
@@ -34,7 +35,7 @@
 | 6 Skill、MCP、插件与安全 | **已完成** | 审批持久（D-038）、Skill 根映射（D-039）、MCP+OAuth（D-040）、插件映射（D-041）、沙箱与安全评审（D-042） |
 | 7 多 Agent 与长程任务 | **已完成（stub + 真实 provider 均已验证）** | D-043（agent preset 委派 + 能力面）、D-044（跨进程 task registry + plan/checkpoint/milestone/验收/恢复/并行/验证/修复）、D-048（plan 工具接入 DSH，模型驱动执行）；**剩余**：端到端模型委派验证（R-44） |
 | 8 产品层全面接入 | **已完成** | runtime 开关 + 双后端 HTTP/SSE（D-034）；DSH 会话接入 session 列表/消息视图（D-045/D-089）；UI E2E 12/12；Studio 保持 in-tree（用户决定） |
-| 9 测试、性能与发布验收 | **已完成** | 见 `PHASE9_REPORT.md` §13 与 `FINAL_ACCEPTANCE.md`：`test/runtime` **172 pass / 8 skip / 0 fail**、分块回归 3,549/132（基线 3,441/138）、UI E2E **12/12**、根构建 **9/9**、unsigned `.app/.zip/.dmg` 可启动随包 DSH；8h soak 运行中（R-56），无 Windows/ARM64/签名（用户范围） |
+| 9 测试、性能与发布验收 | **已完成（2026-12-14 当时口径）** | 见 `PHASE9_REPORT.md` §13 与 `FINAL_ACCEPTANCE.md`：`test/runtime` **172 pass / 8 skip / 0 fail**（该数字为阶段 9 当时的套件规模，**不是**当前口径；当前口径见上文 M6/M7 行与 `TEST_MATRIX.md` §27）、分块回归 3,549/132（基线 3,441/138）、UI E2E **12/12**、根构建 **9/9**、unsigned `.app/.zip/.dmg` 可启动随包 DSH；8h soak 运行中（R-56），无 Windows/ARM64/签名（用户范围） |
 
 ## 本阶段子任务（阶段 6）
 

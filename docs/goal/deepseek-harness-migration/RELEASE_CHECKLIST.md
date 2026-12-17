@@ -41,7 +41,9 @@
 - [x] 故障注入清单全部场景通过 — **通过（本阶段范围）**：跨进程恢复/撕裂尾/审批冻结
 - [x] 60 项 Benchmark 与压缩专项达标 — **豁免**（用户不要求更大规模真实负载；R-48 已接受）
 - [x] 性能指标符合任务书 §11 — **部分**：TTFT/工具延迟无阶段 0 基线；R-56 中风险
-- [x] 8 小时稳定性测试完成（**77,790 turn / 0 失败 / 518 重启**；R-56 按判据降级为「中」） — **通过**
+- [ ] 8 小时稳定性测试（当前运行时代码） — **未在本轮重跑**：旧树结果 77,790 turn / 0 失败 / 518 重启仅由内存采样判定
+      （2026-12-16 P1-36），须用 `soak-acceptance.mjs --log` 重跑；本轮无发布计划（2026-12-17 用户决定），不阻塞本轮工作。
+      结论与 §12.1 表格、§12.2「发布前」条目统一。
 
 ## 5. 数据
 
@@ -186,7 +188,8 @@ submit 控制面判定 + 会话级串行锁、长程任务启动自恢复 + 真�
 
 ### 12.2 质量门禁
 
-- [x] **通过**：`test/runtime`（真实 DSH + tool-bridge/model-matrix opt-in）**300 pass / 0 fail**。
+- [x] **通过（2026-12-16 集成时口径）**：`test/runtime`（真实 DSH + tool-bridge/model-matrix opt-in）**300 pass / 0 fail**；
+      2026-12-17 M7 加固后本机（无 `OCTO_DSH_BIN`）为 **259 pass / 134 skip / 0 fail**（55 文件），见 `TEST_MATRIX.md` §27。
 - [x] **通过**：B01–B18 复现测试全部翻转或以反证关闭；M2 真实 DSH 双子代理委派验收 7 例全绿。
 - [x] **通过**：CI `dsh-runtime` job 改为**始终运行**（原先被仓库变量门控，缺环境即跳过 → 底座未被测试却报绿）。
 - [x] **通过**：全量套件回归对比（集成树 128 失败 vs 基线 125；差异均为单跑通过的不稳定用例）。
@@ -242,3 +245,16 @@ submit 控制面判定 + 会话级串行锁、长程任务启动自恢复 + 真�
 - [x] **用户决定（2026-12-17）：不灰度放量**（回滚手册已演练，仅作为参考保留）。
 - [x] **用户决定（2026-12-17）：不做签名与公证**，产物保持 unsigned。
 - [x] **用户决定（2026-12-17）：后续基线分支为 `exp/harness-base-switch`**（`exp/harness-integration` 仅作集成参考保留）。
+
+### 12.8 M7 生产可靠性加固（2026-12-17）
+
+- [x] **通过**：M7-1 授权过期可重新确认；M7-2 Session → Runtime 身份绑定；M7-3 Dispatch 状态机（含 M7-5/6/7）；
+      M7-4 副作用失败不自动重放。依据 `M7_RELIABILITY_TASKBOOK.md`，登记为 `RISK_REGISTER.md` R-94…R-100 与 `DECISIONS.md` D-116。
+- [x] **通过（本机回归）**：`test/runtime` **259 pass / 134 skip / 0 fail**（55 文件，skip 来自未设置 `OCTO_DSH_BIN`）；
+      `packages/app` 任务中心 **14 pass / 0 fail**；`bun typecheck`（opencode + app）通过。
+- [ ] **待补（需真实 DSH 环境）**：双 Runtime 崩溃恢复与进程级 Dispatch 故障注入；本轮用已过期租约/回执状态构造覆盖了状态机与 fencing。
+- [ ] **不在本轮**：8h soak 重跑、签名公证、Windows（均按 2026-12-17 用户决定）。
+- [x] **通过（本机打包，2026-12-17，仅本机 macOS arm64）**：`.app`（1.7 GB）+ `octo-desktop-mac-arm64.zip`（489 MB）；
+      `verify-packaged-runtime` → `PACKAGED_RUNTIME {… "ok":true}`；打包产物含 M7 改动。详见 `TEST_MATRIX.md` §27.1。
+- [ ] **未产出**：DMG（electron-builder 的 dmg-builder 与直接 `hdiutil create` 在本环境均失败，属环境限制）；
+      `dist/` 中 2026-12-16 的旧 DMG 不含本轮改动。GUI 启动冒烟未做。

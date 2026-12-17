@@ -702,3 +702,42 @@ cd packages/opencode && bunx --bun bun@1.3.13 run script/benchmark-http.ts --run
 - 「dev 侧」使用 `origin/dev` 固定 SHA 的构建（与 §21 的 A/B 口径一致）；若环境不可得，
   退而使用本分支的 in-tree 路径，并在结果中**明确标注**。
 - 评分是**机械规则**，不评价视觉美观；视觉质量不在本细则范围内（任务书未定义该维度）。
+
+## 27. M7 生产可靠性加固回归（2026-12-17）
+
+依据 `M7_RELIABILITY_TASKBOOK.md`（基于 2026-12-17 评审报告 + 独立代码核验）。本轮只做正确性修复，
+不重开已决策事项（不合入/不推送、不优化 R-92/R-93、不重跑 8h soak）。
+
+| 项 | 变更 | 证据 |
+|---|---|---|
+| M7-1 授权过期可重新确认 | `claim` 过期时在同一事务内恢复 `awaiting_confirmation`；`ready()` 排除过期 grant；`forceStep` 可重新签发并把 grant 绑定到下一次 attempt 的 fence；UI 显示过期原因并重新提供确认入口 | `test/runtime/m7-reliability.test.ts`（3 例）、`task-plan-card.test.tsx`（2 例） |
+| M7-2 Session → Runtime 身份绑定 | `RuntimeInstances.forSession` / `bindSession` / `isStopped`；claim 解析顺序 explicit → session → directory 并记录 `executorSource`；`continueRecoveredPlan` 按 session owner 选 runtime；`recoverInterruptedPlans({instanceID})` | `m7-reliability.test.ts`（4 例） |
+| M7-3 Dispatch 状态机（含 M7-5/6/7） | `pending/dispatching/accepted/settled/failed/cancelled/unknown`；提交前不再写「已提交」；租约 + owner fencing；`begin` 原子化；回执对账复用 `SubmitReceiptStore`；busy 在未交付时显式释放；`DISPATCH_MAX_ATTEMPTS = 5` | `m7-reliability.test.ts`（7 例）；迁移 `20261217093000_runtime_dispatch_lease` |
+| M7-4 副作用失败不自动重放 | `fail()` 默认 `queued + resumeBlocked`；仅宿主显式 `effectOutcome: "not-started"` 可自动重试；`octo_plan_fail` 描述同步 | `m7-reliability.test.ts`（4 例）；`repro-evidence.test.ts` B05-2 改为授权后领取（原断言目标不变） |
+
+**本机回归（2026-12-17）**
+
+- `packages/opencode`：`bunx --bun bun@1.3.13 test test/runtime --timeout 300000` → **259 pass / 134 skip / 0 fail**（55 文件，962 断言）。
+  skip 全部来自本机未设置 `OCTO_DSH_BIN`（真实 DSH 子进程用例）与未开启的 tool-bridge/model-matrix opt-in；
+  因此本机**不能**复现文档中「332 pass」的口径，该数字需在带 DSH 的环境复核。
+- `packages/opencode` / `packages/app`：`bun typecheck` 通过。
+- `packages/app`：`bunx --bun bun@1.3.13 test --conditions=browser --preload ./happydom.ts ./octoapp/components/agent-task-center` → **14 pass / 0 fail**。
+
+**未做**：真实 DSH 双 Runtime 崩溃恢复（需 `OCTO_DSH_BIN`）；Dispatch 真实进程级故障注入（当前用已过期租约/回执状态构造）；
+8h soak、签名公证、Windows（均按既有决策不在本轮）。
+
+### 27.1 本机打包构建（2026-12-17，仅本机 macOS arm64）
+
+按用户决定，本轮只验证**本机**打包构建，不覆盖其它平台。
+
+| 步骤 | 结果 | 证据 |
+|---|---|---|
+| 根构建 `bun turbo build --continue` | **5/9 成功**；`@octo-agent-ai/desktop`、`@opencode-ai/app`、SDK 等成功 | 失败项均为**沙箱写权限**（`packages/web` → `EPERM mkdir ~/Library/Preferences/astro`；`opencode#build` → `bun install` 写 tempdir `PermissionDenied`；`console-app` / `enterprise` 同类），与本轮改动无关 |
+| sidecar 构建 `bun script/build-node.ts` | **通过**（45 个迁移，含新增 `20261217093000_runtime_dispatch_lease`；8 个 DSH 插件已复制） | `packages/opencode/dist/node/` |
+| 运行时资源暂存 | **通过**：DSH `0.2.2-rc.5` + Node `24.22.3`（arm64）+ 8 插件 | `scripts/stage-runtime-resources.ts` → `verify-runtime-resources: ok` |
+| 打包（unsigned，本机 arm64） | **通过**：`.app`（1.7 GB）+ `octo-desktop-mac-arm64.zip`（489 MB）+ blockmap | `electron-builder --mac --arm64 -c.mac.notarize=false -c.mac.identity=null` |
+| 随包运行时验证 | **通过**：`PACKAGED_RUNTIME {"node":"24.22.3","dsh":"0.2.2-rc.5","usesPackagedNode":true,"healthOk":true,"rejectsMissingToken":true,"licenseAssets":6,"ok":true}` | `node scripts/verify-packaged-runtime.mjs --app "dist/mac-arm64/Octo Agent Dev.app"` |
+| 打包产物含 M7 改动 | **通过**：`app.asar` 内含 M7 逻辑（`no live runtime owns the plan's session` / `executorSource`） | `grep` 打包产物 |
+| DMG | **未产出**：electron-builder 的 dmg-builder 解析 `hdiutil` 输出失败（`plistlib.InvalidFileException`），直接 `hdiutil create` 在本环境返回「目录非空」；`dist/` 中 2026-12-16 的旧 DMG **不含**本轮改动 | 与 `MERGE_RECOMMENDATION.md` 记录的「electron-builder 自带 DMG 步骤失败」一致，属环境限制 |
+
+**未做**：GUI 启动冒烟（本轮只验证随包运行时闭包与产物内容）；签名与公证（按 2026-12-17 用户决定不做）。

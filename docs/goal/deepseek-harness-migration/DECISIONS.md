@@ -1639,6 +1639,35 @@
 - 验证：`packages/opencode` 与 `packages/app` 的 `bun typecheck` 通过；`test/runtime`（真实 DSH + tool-bridge/model-matrix opt-in）**300 pass / 0 fail**（51 文件）；SDK 用 `./packages/sdk/js/script/build.ts` 重新生成。
 - 残余：跨域分页头的浏览器可读性未做真机验证；DSH fork 的 title 走「fork 后 rename」，未做运行时验证；全量套件回归与桌面打包、真实模型矩阵、性能包线仍属 M6 未完成项。
 
+### D-116 第十二轮 M7：生产可靠性加固（长程任务四条链路）
+
+- 背景：2026-12-17 评审报告（HEAD `5a03639b9`）提出 4 个 P1；独立代码核验（HEAD `1e57504f6`）确认全部成立，
+  并补出 3 项报告未覆盖的问题（后台续跑无异常处理 + `begin` 竞态、取消不阻止在飞 submit、Dispatch 无重试上限）。
+  任务书见 `M7_RELIABILITY_TASKBOOK.md`。
+- 结论：四项正确性修复全部落地，不改动任何已决策事项（不合入/不推送、不优化 R-92/R-93、不重跑 8h soak、不做签名公证）。
+  1. **授权过期**：过期不再锁定步骤——`claim` 在同一事务内把步骤恢复为 `awaiting_confirmation`，
+     `ready()` 不再把过期 grant 的步骤暴露给模型，`forceStep` 可重新签发，且 grant 绑定到**下一次 attempt 的 fence**。
+  2. **执行者身份**：新增 `RuntimeInstances.forSession`；claim 按 explicit → session → directory 解析并记录
+     `executorSource`；`continueRecoveredPlan` 按 session owner 选 runtime（无绑定时**仅**在唯一 live runtime 时兜底，
+     否则记 failed + backoff，绝不向别的 runtime 提交）；`recoverInterruptedPlans({instanceID})` 只恢复本实例的 attempt；
+     本进程停止的实例不再回退到 pid 判活。
+  3. **Dispatch 状态机**：`submitted` 拆成 `pending/dispatching/accepted`（+ `settled/failed/cancelled/unknown`）；
+     **提交前不再写「已提交」**；`dispatching` 带租约与 owner（fencing，迟到回执不得覆盖新状态）；`begin` 改为
+     `immediate` 事务 + `onConflictDoNothing`；「提交成功但回执丢失」复用既有 `SubmitReceiptStore` 幂等预留与对账
+     （`idempotency/pending` → `unknown`，不盲目重发）；未交付 DSH 的路径显式释放 busy；`DISPATCH_MAX_ATTEMPTS = 5`。
+  4. **副作用失败**：`fail()` 对 `sideEffect` 步骤默认 `queued + resumeBlocked`，只有宿主显式
+     `effectOutcome: "not-started"` 才允许自动重试；模型侧工具与桥接路径**不传**该参数。
+- 理由：这四条链路的失败模式都是**重复执行外部副作用**或**任务永久停滞**，属于正确性而非性能；
+  修复都复用既有机制（grant、attempt fence、submit receipt 幂等预留），不引入新的存储或协议。
+- 影响：新增迁移 `20261217093000_runtime_dispatch_lease`（`owner` / `lease_expires_at`，旧行兼容）；
+  `Dispatch.submitted()` 移除；`repro-evidence.test.ts` B05-2 改为授权后领取（原验证目标不变）；
+  `PlanStep` / `AgentTaskStep` 新增 `executorSource` / `confirmationExpired` / `confirmationExpiresAt` / `effectOutcome`（增量字段）。
+- 复审条件：真实 DSH 环境（`OCTO_DSH_BIN`）下补跑双 Runtime 崩溃恢复与进程级 Dispatch 故障注入；
+  若将来改变「不合入」决定，需按 `MERGE_RECOMMENDATION.md` 的门禁重新全量验证。
+- 证据：`test/runtime/m7-reliability.test.ts`（19 例）、`task-plan-card.test.tsx`（2 例）、
+  `test/runtime` 259 pass / 134 skip / 0 fail（55 文件）、`bun typecheck`（opencode + app）、
+  `TEST_MATRIX.md` §27、`RISK_REGISTER.md` R-94…R-100。
+
 ## 待决策
 
 | 编号 | 决策 | 依赖 | 期限 |
