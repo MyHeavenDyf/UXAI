@@ -210,10 +210,26 @@ function isTransientFailure(reason: Record<string, unknown>) {
   }
   if (codes.some((code) => /\b(408|429|503)\b/.test(code) || code.includes("rate_limit") || code.includes("ratelimit")))
     return true
+  // DSH reports a throttled provider as `{ code: "MODEL_ERROR", message: "Rate
+  // limit reached for requests" }` — no status, a generic code — so the
+  // rate-limit signal only exists in the message. The phrases below are
+  // unambiguous enough not to collide with business text, and a misclassified
+  // permanent failure is bounded by the wait cap in the state machine.
   return messages.some((message) =>
-    ["econnreset", "econnrefused", "etimedout", "fetch failed", "socket hang up", "network error"].some((word) =>
-      message.includes(word),
-    ),
+    [
+      "econnreset",
+      "econnrefused",
+      "etimedout",
+      "fetch failed",
+      "socket hang up",
+      "network error",
+      "rate limit",
+      "rate_limit",
+      "ratelimit",
+      "too many requests",
+      "overloaded",
+      "service unavailable",
+    ].some((word) => message.includes(word)),
   )
 }
 

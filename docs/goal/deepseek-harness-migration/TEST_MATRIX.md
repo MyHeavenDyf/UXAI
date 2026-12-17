@@ -645,6 +645,7 @@ cd packages/opencode && bunx --bun bun@1.3.13 run script/benchmark-http.ts --run
 | **错误模型 id** | turn 以错误结束（`ProviderModelNotFoundError`）；计划**未被标记等待**（`waiting: null`）——永久失败不会被 AT19 自动重试 |
 | **错误 API key** | 真实 provider 返回 **401**（`invalid_api_key`、`isRetryable: false`）；计划**未被标记等待** |
 | **真实模型下的子 Agent 委派** | 模型调用 DSH 原生 `task` + `wait_agent`；**产生 1 个子会话，列表后被映射并关联到父会话**（`linkedChildren: 1`） |
+| **被限流的上游（本地 stub 返回真实 HTTP 429，走完整 DSH turn）** | 计划**进入等待**（`retryAt ≈ 60 s`、`count: 1`） |
 
 **结论**
 
@@ -652,3 +653,9 @@ cd packages/opencode && bunx --bun bun@1.3.13 run script/benchmark-http.ts --run
   （此前只有合成载荷的单元测试）。
 - 多 Agent 委派在**真实模型**上端到端可用：模型选择的是 DSH 原生 `task` 工具（而非 `subagent`），
   但产品侧的映射与父子关联照常生效（`parentDSHSessionID` 指向父会话），子会话出现在产品列表中。
+- **本轮由此发现并修复一个分类缺陷**：真实 429 经 DSH 上报为
+  `{ code: "MODEL_ERROR", message: "Rate limit reached for requests" }`——**没有 status、代码是通用的**，
+  限流信号只在 message 里。上一轮为避免误判把 message 中的限流词去掉了，导致**真实限流被当成永久失败**
+  （AT19 实际不生效）。现已补回 `rate limit` / `too many requests` / `overloaded` /
+  `service unavailable` 等无歧义短语；误判风险由状态机里的**连续等待上限（5 次）**兜底。
+  新增单测固定这一真实形状。

@@ -66,6 +66,34 @@ await writeFile(
   { mode: 0o600 },
 )
 
+// A local provider that answers like a throttled upstream: a genuine HTTP 429
+// (and 503) body, so the whole DSH turn path — not just the bridge unit test —
+// exercises AT19's transient classification.
+const { createServer } = await import("node:http")
+const throttled = createServer((_req, res) => {
+  res.writeHead(429, { "content-type": "application/json", "retry-after": "5" })
+  res.end(JSON.stringify({ error: { message: "Rate limit reached for requests", type: "rate_limit_error", code: "rate_limit_exceeded" } }))
+})
+await new Promise<void>((resolve) => throttled.listen(0, "127.0.0.1", () => resolve()))
+const throttledPort = (throttled.address() as { port: number }).port
+const throttleWorkspace = path.join(root, "ws-throttled")
+await mkdir(throttleWorkspace, { recursive: true })
+await writeFile(
+  path.join(throttleWorkspace, "opencode.json"),
+  JSON.stringify({
+    $schema: "https://opencode.ai/config.json",
+    provider: {
+      "octo-throttled": {
+        npm: "@ai-sdk/openai-compatible",
+        name: "Throttled",
+        options: { baseURL: `http://127.0.0.1:${throttledPort}/v1`, apiKey: "throttle-key" },
+        models: { model: { name: "Throttled Model" } },
+      },
+    },
+  }),
+  { mode: 0o600 },
+)
+
 const Log = await import("@opencode-ai/core/util/log")
 await Log.init({ print: true, level: "ERROR" })
 const { createRuntimeSession, promptRuntimeSession, getRuntimeSessionMessages } = await import("../src/runtime/session-view")
@@ -113,6 +141,28 @@ const results: Array<Record<string, unknown>> = []
   }
   const waiting = TaskPlan.status(planId).waiting
   results.push({ case: "bad-api-key", claimed, error, waiting: waiting ?? null })
+  console.log("BEHAVIOUR", JSON.stringify(results.at(-1)))
+  await stopRuntime().catch(() => {})
+}
+
+// ── A3. a throttled upstream (real HTTP 429 through a full DSH turn) ────────
+{
+  const { session, planId, claimed } = await sessionWithClaim(throttleWorkspace, "throttled")
+  let error: string | undefined
+  try {
+    await promptRuntimeSession(session.id, [{ type: "text", text: "hello" }], {
+      route: { provider: "octo-throttled", model: "model" },
+    })
+  } catch (caught) {
+    error = String((caught as { message?: string }).message ?? caught).slice(0, 160)
+  }
+  const status = TaskPlan.status(planId)
+  results.push({
+    case: "throttled-429",
+    claimed,
+    error: error ?? null,
+    waiting: status.waiting ? { reason: String(status.waiting.reason).slice(0, 80), retryAtInMs: status.waiting.retryAt - Date.now() } : null,
+  })
   console.log("BEHAVIOUR", JSON.stringify(results.at(-1)))
   await stopRuntime().catch(() => {})
 }
@@ -166,9 +216,11 @@ console.log(
     permanentErrorsNotWaiting: results
       .filter((row) => row.case === "wrong-model-id" || row.case === "bad-api-key")
       .every((row) => row.waiting === null),
+    throttledEnteredWait: results.find((row) => row.case === "throttled-429")?.waiting !== null,
     delegationProducedChild: results.find((row) => row.case === "delegation")?.linkedChildren,
   }),
 )
+await new Promise<void>((resolve) => throttled.close(() => resolve()))
 
 await rm(root, { recursive: true, force: true }).catch(() => {})
 await rm(isolated, { recursive: true, force: true }).catch(() => {})

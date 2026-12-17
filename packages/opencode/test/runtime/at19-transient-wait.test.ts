@@ -125,6 +125,17 @@ describe("AT19 classification through the event bridge", () => {
     expect(status.waiting).toBeUndefined()
   })
 
+  test("the real DSH shape of a throttled provider is a wait", async () => {
+    // Observed from a real DSH turn against a provider answering HTTP 429:
+    // `{ code: "MODEL_ERROR", message: "Rate limit reached for requests" }` —
+    // no status, a generic code, the signal only in the message.
+    const status = await turnEnded({
+      kind: "error",
+      error: { code: "MODEL_ERROR", message: "Rate limit reached for requests" },
+    })
+    expect(status.waiting).toBeDefined()
+  })
+
   test("a provider-requested retry delay is a wait", async () => {
     const status = await turnEnded({ kind: "error", error: { code: "UNKNOWN", providerRetryAfterMs: 5_000 } })
     expect(status.waiting).toBeDefined()
