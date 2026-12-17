@@ -43,7 +43,7 @@ const REASON_KEYS = {
  */
 function titleKey(value: ModelStatusValue | undefined, availability: ModelAvailability): ModelStatusTextKey {
   if (availability !== "busy") return AVAILABILITY_KEYS[availability]
-  return value?.reasonCode === "LOCAL_SPEED_SLOW" ? "model.status.slow" : "model.status.busy"
+  return value?.reasonCode === "LOCAL_SPEED_SLOW" ? "model.status.speed.slow" : "model.status.busy"
 }
 
 /**
@@ -55,12 +55,18 @@ export function modelStatusLines(input: {
   checking: boolean
   connected: boolean
 }): ModelStatusLine[] {
-  const lines: ModelStatusLine[] = [{ key: titleKey(input.value, input.availability) }]
-  if (input.checking) lines.push({ key: "model.status.checking" })
   const value = input.value
-  if (value && input.connected) {
-    const key = REASON_KEYS[value.reasonCode as keyof typeof REASON_KEYS] ?? "model.status.reason.unknown"
-    lines.push({ key, detail: value.reasonCode === "LOCAL_SPEED_SLOW" ? value.speedDetail : undefined })
+  // 本地变慢的标题已经写明"本地实测"，原因行再说一遍就是重复：详情直接挂在标题上。
+  const titleDetail =
+    value !== undefined && input.connected && value.reasonCode === "LOCAL_SPEED_SLOW" ? value.speedDetail : undefined
+  const lines: ModelStatusLine[] = [{ key: titleKey(value, input.availability), detail: titleDetail }]
+  const reasonIsChecking = value !== undefined && input.connected && value.reasonCode === "CHECKING"
+  if (input.checking && !reasonIsChecking) lines.push({ key: "model.status.checking" })
+  if (value !== undefined && input.connected) {
+    if (value.reasonCode !== "LOCAL_SPEED_SLOW") {
+      const key = REASON_KEYS[value.reasonCode as keyof typeof REASON_KEYS] ?? "model.status.reason.unknown"
+      lines.push({ key })
+    }
     if (value.activeRequests > 0) lines.push({ key: "model.status.inUse", count: value.activeRequests })
     if (value.queuedRequests > 0) lines.push({ key: "model.status.queued", count: value.queuedRequests })
     if (input.availability === "available" && (value.speed === undefined || value.speed === "unknown")) {

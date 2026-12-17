@@ -80,7 +80,7 @@ export interface ComputedStatus {
 }
 
 const REASON_TEXT: Record<ReasonCode, string> = {
-  IDLE: "Service healthy, no slowdown detected",
+  IDLE: "Service healthy",
   LOCAL_REQUEST_ACTIVE: "A request is currently running on this client",
   LOCAL_REQUEST_QUEUED: "A request is queued or waiting for a retry",
   PROVIDER_BUSY: "Provider reported it is busy",

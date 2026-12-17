@@ -23,7 +23,7 @@
       "updatedAt": 1797396120549,
       "latencyMs": 1,
       "reasonCode": "IDLE",
-      "reason": "Service healthy, no slowdown detected",
+      "reason": "Service healthy",
       "retryAfter": null,
       "source": "provider_api",
       "healthConfidence": "high",
