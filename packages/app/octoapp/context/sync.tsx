@@ -195,7 +195,9 @@ function setOptimisticRemove(setStore: (...args: unknown[]) => void, input: Opti
 
 export const { use: useSync, provider: SyncProvider } = createSimpleContext({
   name: "Sync",
-  init: () => {
+  // initialMessagePageSize：首屏消息页大小。默认 800（其他页面行为不变）；
+  // 有「加载更早」UI 入口的页面（如 make）可传更小的值，减少未缓存会话的首屏体积。
+  init: (props: { initialMessagePageSize?: number }) => {
     const globalSync = useGlobalSync()
     const globalSDK = useGlobalSDK()
     const sdk = useSDK()
@@ -218,7 +220,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       return globalSync.child(directory)
     }
     const absolute = (path: string) => (current()[0].path.directory + "/" + path).replace("//", "/")
-    const initialMessagePageSize = 800
+    const initialMessagePageSize = props.initialMessagePageSize ?? 800
     const historyMessagePageSize = 2000
     const inflight = new Map<string, Promise<void>>()
     const inflightDiff = new Map<string, Promise<void>>()

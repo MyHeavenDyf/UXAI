@@ -173,6 +173,15 @@ const MAKE_IMAGE_MAX = 1024 * 1024
 // 超过此规模的文本不做 decode/渲染,防止巨型文件撑爆 store 与渲染器
 const MAX_LOCAL_PREVIEW_BYTES = 1024 * 1024
 
+// 历史消息分页（make 页专属）：
+// - 首屏只拉最新一页，减少未缓存长会话的响应体/解析/渲染成本；
+// - 更早历史由对话区顶部的「加载更多」入口按需 prepend（数据层游标分页见 context/sync.tsx history.loadMore）。
+// 注意：调小首屏页的前提是 UI 必须有加载更早的入口，否则会变成静默截断。
+const MAKE_INITIAL_MESSAGE_PAGE_SIZE = 100
+const MAKE_HISTORY_PAGE_SIZE = 100
+// 距顶部多少像素内视为「滚到顶」，触发自动加载更早历史
+const HISTORY_TOP_THRESHOLD = 120
+
 // 跟踪已上报的设计方案打点（localStorage 持久化去重，跨重启不重报）
 const planTrackReported = createReportedSet("octo:make:design-plan-reported")
 
@@ -202,7 +211,7 @@ export default function MakePage() {
     <Show when={projectDir()} keyed>
       {(dir) => (
         <SDKProvider directory={() => dir}>
-          <SyncProvider>
+          <SyncProvider initialMessagePageSize={MAKE_INITIAL_MESSAGE_PAGE_SIZE}>
             <LocalProvider>
               <Suspense fallback={<div class="size-full bg-background-base" />}>
                 <MakeContent />
@@ -3845,6 +3854,74 @@ const sessionMessagesLoaded = createMemo(() => {
   const [chatViewportEl, setChatViewportEl] = createSignal<HTMLElement | undefined>(undefined)
   const [chatContentEl, setChatContentEl] = createSignal<HTMLElement | undefined>(undefined)
 
+  // ── 历史消息分页：向上加载更早消息 ──
+  // 数据层早已支持游标分页（sync.session.history），此前没有 UI 入口，超过初始页的历史被静默截断。
+  // 触发：滚到顶部自动加载 + 顶部按钮兜底（键盘/滚动条拖动等场景）。
+  const historyMore = createMemo(() => {
+    const id = params.id
+    if (!id) return false
+    return sync.session.history.more(id)
+  })
+  const historyLoading = createMemo(() => {
+    const id = params.id
+    if (!id) return false
+    return sync.session.history.loading(id)
+  })
+  // 用户是否真的操作过滚动：首屏挂载/自动滚底时 scrollTop 也可能是 0，不能据此触发加载。
+  let historyUserScrolled = false
+  let historyAnchorToken = 0
+  let historyLoadingLocal = false
+  createEffect(on(() => params.id, () => {
+    historyUserScrolled = false
+    historyAnchorToken++
+  }))
+
+  function firstVisibleTurn(viewport: HTMLElement, content: HTMLElement) {
+    const viewportTop = viewport.getBoundingClientRect().top
+    for (const el of content.querySelectorAll<HTMLElement>("[data-turn-id]")) {
+      const rect = el.getBoundingClientRect()
+      if (rect.bottom <= viewportTop) continue
+      return { el, offset: rect.top - viewportTop }
+    }
+    return undefined
+  }
+
+  async function loadOlderMessages() {
+    const id = params.id
+    if (!id) return
+    if (!historyMore() || historyLoading() || historyLoadingLocal) return
+    const viewport = chatViewportEl()
+    const content = chatContentEl()
+    // 锁定「用户在上方浏览」状态：prepend 后 contentRef 的 ResizeObserver 不会把视口拉回底部。
+    autoScroll.pause()
+    const token = ++historyAnchorToken
+    const anchor = viewport && content ? firstVisibleTurn(viewport, content) : undefined
+    historyLoadingLocal = true
+    try {
+      await sync.session.history.loadMore(id, MAKE_HISTORY_PAGE_SIZE)
+    } finally {
+      historyLoadingLocal = false
+      // 加载期间切换了会话：丢弃锚点修正，避免跨会话写 scrollTop。
+      if (token !== historyAnchorToken || params.id !== id) return
+      if (!viewport || !anchor || !anchor.el.isConnected) return
+      requestAnimationFrame(() => {
+        if (token !== historyAnchorToken) return
+        // CSS overflow-anchor（userScrolled 时为 auto）通常已稳住视口；这里是兜底修正。
+        const next = anchor.el.getBoundingClientRect().top - viewport.getBoundingClientRect().top
+        viewport.scrollTop += next - anchor.offset
+      })
+    }
+  }
+
+  function handleChatScroll() {
+    autoScroll.handleScroll()
+    const viewport = chatViewportEl()
+    if (!viewport) return
+    if (viewport.scrollTop > HISTORY_TOP_THRESHOLD) return
+    if (!historyUserScrolled || !autoScroll.userScrolled()) return
+    void loadOlderMessages()
+  }
+
   // Bug 修复 B：切换 session 时重置 ResultViewer 的 Tabs 和关闭 popover
   // 同时尝试恢复当前主 session 的设计规划子 session（包括初次渲染和切换时）
   createEffect(on(
@@ -7330,8 +7407,11 @@ onPreview={(url) => {
                   setChatViewportEl(el)
                   autoScroll.scrollRef(el)
                 }}
-                onScroll={autoScroll.handleScroll}
+                onScroll={handleChatScroll}
                 onMouseUp={autoScroll.handleInteraction}
+                onWheel={() => { historyUserScrolled = true }}
+                onTouchMove={() => { historyUserScrolled = true }}
+                onPointerDown={() => { historyUserScrolled = true }}
               >
                 <div
                   ref={(el) => {
@@ -7340,6 +7420,25 @@ onPreview={(url) => {
                   }}
                   class="make-chat-content pt-4 flex flex-col gap-4"
                 >
+                    {/* 顶部入口：加载更早消息（滚动到顶自动触发，按钮兜底） */}
+                    <Show when={params.id && (historyMore() || historyLoading())}>
+                      <div class="flex items-center justify-center py-2">
+                        <Show
+                          when={historyLoading()}
+                          fallback={
+                            <button
+                              type="button"
+                              class="text-[12px] text-black/60 hover:text-black/80"
+                              onClick={() => void loadOlderMessages()}
+                            >
+                              {language.t("common.loadMore")}
+                            </button>
+                          }
+                        >
+                          <Spinner class="size-4" style={{ color: "#0a59f7" }} />
+                        </Show>
+                      </div>
+                    </Show>
                     <Show when={resultViewMode() === "plan" && activePlanSessionId()}>
                       <div
                         class="flex items-center justify-between mx-3"
@@ -7390,55 +7489,10 @@ onPreview={(url) => {
                       </div>
                     </Show>
 
-                    <Show when={userMessages().length > 0}>
-                      <InsightTurn
-                        sessionID={userMessages()[0].sessionID || params.id!}
-                        messageID={userMessages()[0].id}
-                        status={sync.data.session_status[userMessages()[0].sessionID] ?? sessionStatus()}
-                        active={sessionActive(sync.data.session_status[userMessages()[0].sessionID ?? params.id!])}
-                        mainSessionID={params.id}
-                        childSessionIDs={[...childSessionIDs()]}
-                        hideUserBubble={isHiddenTaskPromptMessage(userMessages()[0], params.id)}
-                        elapsedText={elapsedText()}
-                        blockTime={blockTime()}
-                        onAbort={halt}
-                        onOpenResult={handleConversationCardOpen}
-                        onOpenLocalFile={handleOpenLocalFile}
-                        onOpenAttachment={handleOpenAttachment}
-                        projectDir={projectDir()}
-                        onBranchMessage={() => handleBranchToMessage(userMessages()[0])}
-                        onContinue={handleContinue}
-                        onChildSession={ensureChildSession}
-                        deltaLog={deltaLog()}
-                        onFormSubmit={(text) => setPrompt(text)}
-                        compactDisabled={contextCompactionDisabled()}
-                        onCompact={() => confirmCompactContext(userMessages()[0].sessionID || params.id!)}
-                        hasQuestionRequest={!!questionRequest()}
-                        hasRunningTool={hasRunningTool() && !toolStale()}
-                        onFilesRefresh={() => {
-                          setFilesRefreshKey(k => k + 1)
-                          void historyController.onFileRefresh(tabStore.tabs())
-                        }}
-                        skillToolCalls={skillToolCalls()}
-                        skillConfig={skillConfig()}
-                        canRevert={!effectiveBusy() && (userMessages()[0].sessionID ?? params.id) === params.id}
-                        showRevert={userMessages()[0].id === lastMainMessageID()}
-                        showRegenerate={userMessages()[0].id === lastMainMessageID()}
-                        revertPanelOpen={revertPanelID() === userMessages()[0].id}
-                        onRevertPanelOpenChange={(open) => setRevertPanelID(open ? userMessages()[0].id : (revertPanelID() === userMessages()[0].id ? null : revertPanelID()))}
-                        onRevertToMessage={() => handleRevertToMessage(userMessages()[0])}
-                        onRegenerateMessage={() => handleRegenerateMessage(userMessages()[0])}
-                        onArtifactSaved={recordArtifactInit}
-                        onHtmlArtifactSaved={handleHtmlArtifactSaved}
-                        fastuiNotification={fastuiNotification}
-                        onGtsLinkArtifact={handleGtsLinkArtifact}
-                        onPageLinkArtifact={handlePageLinkArtifact}
-                      />
-                      <Show when={forkedFromMarker()?.afterIndex === 0}>
-                        <ForkedFromMarker />
-                      </Show>
-                    </Show>
-                    <For each={userMessages().slice(1)}>
+                    {/* 首轮与其余轮次统一走同一个 For：prepend 更早历史时 userMessages()[0] 会变化，
+                        旧的「首轮独立块 + slice(1)」写法会让原第 0 条从独立块搬进 For 而重新挂载，
+                        既产生布局抖动，也破坏 CSS 滚动锚定。 */}
+                    <For each={userMessages()}>
                       {(msg, i) => {
                         const messageSessionID = msg.sessionID || params.id!
                         return (
@@ -7486,7 +7540,7 @@ onPreview={(url) => {
                             onGtsLinkArtifact={handleGtsLinkArtifact}
                             onPageLinkArtifact={handlePageLinkArtifact}
                           />
-                          <Show when={forkedFromMarker()?.afterIndex === i() + 1}>
+                          <Show when={forkedFromMarker()?.afterIndex === i()}>
                             <ForkedFromMarker />
                           </Show>
                           </>
