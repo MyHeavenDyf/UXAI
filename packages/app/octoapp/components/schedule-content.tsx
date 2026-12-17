@@ -223,13 +223,16 @@ export const ScheduleContent: Component = () => {
             type="button"
             class="inline-flex h-8 min-w-[116px] items-center justify-center whitespace-nowrap rounded-full bg-[#0a59f7] px-4"
             style={{ color: "#fff" }}
-            onClick={async () => {
-              const result = await globalSDK
-                .createClient({ directory: projectDir(), throwOnError: true })
-                .session.create({ agent: surface().agent })
-                .catch(failure)
-              if (result && typeof result === "object" && "data" in result && result.data)
-                navigate(`${surface().conversationRoute}/${result.data.id}`)
+            onClick={() => {
+              // 与侧栏[新建对话]一致:跳当前 surface 的路由主页(/make 或 /insight,无会话
+              // ID),会话延迟到用户发首条消息时再建。原实现预建空会话再跳
+              // /route/{sessionId} 会落在空白会话页,还留下一条空会话污染列表。
+              // setNewConversation 让标题栏 tab 恢复时回到"新建对话"态(同侧栏)。
+              layout.lastSessionPerTab.setNewConversation(
+                layout.sidebarSource.get() === "make" ? "make" : "cowork",
+                true,
+              )
+              navigate(surface().conversationRoute)
             }}
           >
             在对话中创建
