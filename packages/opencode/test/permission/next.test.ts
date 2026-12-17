@@ -1132,3 +1132,97 @@ it.live("ask - abort should clear pending request", () =>
     if (Exit.isFailure(exit)) expect(Cause.squash(exit.cause)).toBeInstanceOf(Permission.RejectedError)
   }),
 )
+
+// 中断补发:ask 被中断(排程超时/用户停止/实例释放)时必须广播 replied,
+// 否则客户端弹框永久挂着、点击命中"未知 requestID"的静默 200 —— 幽灵弹框。
+it.live("ask - interrupted publishes replied so clients drop the ghost dialog", () =>
+  withDir({ git: true }, () =>
+    Effect.gen(function* () {
+      const bus = yield* Bus.Service
+      // subscribeCallback 回调经 Promise.resolve 微任务投递,publish 后立即
+      // 断言数组有竞态:用 resolve 的 Promise 等 arrival(与上方既有模式一致)
+      let resolve!: (value: { requestID: PermissionID; reply: string }) => void
+      const first = Effect.promise<{ requestID: PermissionID; reply: string }>(
+        () =>
+          new Promise((res) => {
+            resolve = res
+          }),
+      )
+      const unsub = yield* bus.subscribeCallback(Permission.Event.Replied, (event) => {
+        resolve({ requestID: event.properties.requestID, reply: event.properties.reply })
+      })
+
+      try {
+        const fiber = yield* ask({
+          sessionID: SessionID.make("session_interrupt"),
+          permission: "bash",
+          patterns: ["ls"],
+          metadata: {},
+          always: [],
+          ruleset: [{ permission: "bash", pattern: "*", action: "ask" }],
+        }).pipe(Effect.forkScoped)
+
+        const items = yield* waitForPending(1)
+        // 模拟排程超时/用户停止:整条 ask fiber 被中断
+        yield* Fiber.interrupt(fiber)
+
+        expect(yield* waitForPending(0)).toHaveLength(0)
+        expect(yield* first).toMatchObject({ requestID: items[0]!.id, reply: "reject" })
+      } finally {
+        unsub()
+      }
+    }),
+  ),
+)
+
+it.live("reply - unknown requestID returns false so routes can answer 404", () =>
+  withDir({ git: true }, () =>
+    Effect.gen(function* () {
+      const found = yield* reply({ requestID: PermissionID.ascending(), reply: "once" })
+      expect(found).toBe(false)
+    }),
+  ),
+)
+
+// 正常应答只发一次 replied(settled 守卫防止中断补发与 reply 重复广播)
+it.live("reply - normal path publishes exactly one replied", () =>
+  withDir({ git: true }, () =>
+    Effect.gen(function* () {
+      const bus = yield* Bus.Service
+      const seen: PermissionID[] = []
+      let resolve!: (value: PermissionID) => void
+      const first = Effect.promise<PermissionID>(
+        () =>
+          new Promise((res) => {
+            resolve = res
+          }),
+      )
+      const unsub = yield* bus.subscribeCallback(Permission.Event.Replied, (event) => {
+        seen.push(event.properties.requestID)
+        resolve(event.properties.requestID)
+      })
+
+      try {
+        const fiber = yield* ask({
+          sessionID: SessionID.make("session_once"),
+          permission: "bash",
+          patterns: ["ls"],
+          metadata: {},
+          always: [],
+          ruleset: [{ permission: "bash", pattern: "*", action: "ask" }],
+        }).pipe(Effect.forkScoped)
+
+        const items = yield* waitForPending(1)
+        yield* reply({ requestID: items[0]!.id, reply: "once" })
+        yield* Fiber.await(fiber)
+
+        // 先等回调收到首个事件(微任务投递),再留一拍确认 settled 守卫没有补发第二条
+        expect(yield* first).toBe(items[0]!.id)
+        yield* Effect.sleep("50 millis")
+        expect(seen.filter((id) => id === items[0]!.id)).toHaveLength(1)
+      } finally {
+        unsub()
+      }
+    }),
+  ),
+)
