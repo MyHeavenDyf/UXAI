@@ -1,0 +1,175 @@
+#!/usr/bin/env bun
+/**
+ * Real-provider behaviour checks that the model matrix does not cover:
+ *
+ *   A. error paths — a wrong model id and a bad API key must surface as turn
+ *      errors and must **not** be classified as transient (AT19 would otherwise
+ *      retry a permanent failure forever);
+ *   B. delegation — a real model instructed to call the `subagent` tool must
+ *      produce a real child DSH session that completes its turn.
+ *
+ * Credentials come from the user's own opencode config and are never printed.
+ *
+ * Usage (from packages/opencode):
+ *   OCTO_DSH_BIN=<dsh>/lib/bin.js OCTO_NODE_BIN=<node 24> \
+ *     bunx --bun bun@1.3.13 run script/real-provider-behaviour.ts
+ */
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
+
+const isolated = await mkdtemp(path.join(os.tmpdir(), "octo-behaviour-env-"))
+for (const dir of ["data", "config", "state", "cache", "home"]) {
+  await mkdir(path.join(isolated, dir), { recursive: true })
+}
+process.env.XDG_DATA_HOME = path.join(isolated, "data")
+process.env.XDG_CONFIG_HOME = path.join(isolated, "config")
+process.env.XDG_STATE_HOME = path.join(isolated, "state")
+process.env.XDG_CACHE_HOME = path.join(isolated, "cache")
+process.env.OPENCODE_TEST_HOME = path.join(isolated, "home")
+process.env.OPENCODE_DB = path.join(isolated, "data", "opencode.db")
+process.env.OPENCODE_RUNTIME = "dsh"
+process.env.OPENCODE_RUNTIME_DSH_BIN = process.env.OCTO_DSH_BIN
+process.env.OPENCODE_RUNTIME_DSH_HOME = path.join(await mkdtemp(path.join(os.tmpdir(), "octo-behaviour-dsh-")), "home")
+process.env.OPENCODE_RUNTIME_PROFILE = "octo"
+process.env.OPENCODE_RUNTIME_NODE_BIN = process.env.OCTO_NODE_BIN ?? "node"
+
+const raw = await readFile(path.join(os.homedir(), ".config", "opencode", "opencode.jsonc"), "utf8")
+const config = JSON.parse(raw.replace(/^\s*\/\/.*$/gm, "")) as {
+  provider?: Record<string, { options?: Record<string, string>; models?: Record<string, unknown> }>
+}
+const providers = config.provider ?? {}
+const primary = Object.entries(providers).find(([, value]) => Object.keys(value.models ?? {}).length > 0)
+if (!primary) throw new Error("no provider with models in the global opencode config")
+const [providerID, providerConfig] = primary
+const modelID = Object.keys(providerConfig.models ?? {})[0]!
+
+const root = await mkdtemp(path.join(os.tmpdir(), "octo-behaviour-"))
+const workspace = path.join(root, "ws")
+await mkdir(workspace, { recursive: true })
+await writeFile(
+  path.join(workspace, "opencode.json"),
+  JSON.stringify({ $schema: "https://opencode.ai/config.json", provider: providers }),
+  { mode: 0o600 },
+)
+// A second workspace whose provider carries a deliberately invalid key.
+const badKeyWorkspace = path.join(root, "ws-badkey")
+await mkdir(badKeyWorkspace, { recursive: true })
+await writeFile(
+  path.join(badKeyWorkspace, "opencode.json"),
+  JSON.stringify({
+    $schema: "https://opencode.ai/config.json",
+    provider: {
+      [providerID]: { ...providerConfig, options: { ...(providerConfig.options ?? {}), apiKey: "invalid-key-for-error-path" } },
+    },
+  }),
+  { mode: 0o600 },
+)
+
+const Log = await import("@opencode-ai/core/util/log")
+await Log.init({ print: true, level: "ERROR" })
+const { createRuntimeSession, promptRuntimeSession, getRuntimeSessionMessages } = await import("../src/runtime/session-view")
+const { RuntimeSessionMap } = await import("../src/runtime/session-map")
+const { TaskPlan } = await import("../src/runtime/task-plan")
+const { stopRuntime } = await import("../src/runtime/service")
+
+/** A session holding one claimed plan step, so AT19 classification has a plan to mark. */
+async function sessionWithClaim(directory: string, title: string) {
+  const session = await createRuntimeSession({ directory, title })
+  const plan = TaskPlan.create({ title: `${title} plan`, sessionID: session.id, steps: [{ id: "a", title: "a" }] })
+  const claim = TaskPlan.claim(plan.planId, "a")
+  return { session, planId: plan.planId, claimed: claim.ok }
+}
+
+const results: Array<Record<string, unknown>> = []
+
+// ── A1. a wrong model id ────────────────────────────────────────────────────
+{
+  const { session, planId, claimed } = await sessionWithClaim(workspace, "wrong model")
+  let error: string | undefined
+  try {
+    await promptRuntimeSession(session.id, [{ type: "text", text: "hello" }], {
+      route: { provider: providerID, model: "definitely-not-a-model" },
+    })
+  } catch (caught) {
+    error = String((caught as { message?: string }).message ?? caught).slice(0, 160)
+  }
+  const waiting = TaskPlan.status(planId).waiting
+  results.push({ case: "wrong-model-id", claimed, error, waiting: waiting ?? null })
+  console.log("BEHAVIOUR", JSON.stringify(results.at(-1)))
+  await stopRuntime().catch(() => {})
+}
+
+// ── A2. a bad API key (a real provider 401) ─────────────────────────────────
+{
+  const { session, planId, claimed } = await sessionWithClaim(badKeyWorkspace, "bad key")
+  let error: string | undefined
+  try {
+    await promptRuntimeSession(session.id, [{ type: "text", text: "hello" }], {
+      route: { provider: providerID, model: modelID },
+    })
+  } catch (caught) {
+    error = String((caught as { message?: string }).message ?? caught).slice(0, 160)
+  }
+  const waiting = TaskPlan.status(planId).waiting
+  results.push({ case: "bad-api-key", claimed, error, waiting: waiting ?? null })
+  console.log("BEHAVIOUR", JSON.stringify(results.at(-1)))
+  await stopRuntime().catch(() => {})
+}
+
+// ── B. delegation with a real model ─────────────────────────────────────────
+{
+  const session = await createRuntimeSession({ directory: workspace, title: "delegation" })
+  const before = new Set(RuntimeSessionMap.list().map((mapping) => mapping.dshSessionID))
+  let error: string | undefined
+  try {
+    await promptRuntimeSession(
+      session.id,
+      [
+        {
+          type: "text",
+          text:
+            "Call the `subagent` tool exactly once with these arguments: " +
+            '{"description":"read the workspace","prompt":"Reply with exactly: CHILD_OK","agent_preset":"octo_make"}. ' +
+            "Then reply with the child's answer.",
+        },
+      ],
+      { route: { provider: providerID, model: modelID } },
+    )
+  } catch (caught) {
+    error = String((caught as { message?: string }).message ?? caught).slice(0, 160)
+  }
+  const rows = (await getRuntimeSessionMessages(session.id)) ?? []
+  const toolParts = rows.flatMap((message) => message.parts).filter((part) => part.type === "tool")
+  // The product maps DSH sessions when it lists them: that is how a child
+  // created by DSH's own delegation tool becomes visible and parent-linked.
+  const { listRuntimeSessionInfos } = await import("../src/runtime/session-view")
+  const infos = await listRuntimeSessionInfos({ directory: workspace })
+  const children = RuntimeSessionMap.list().filter((mapping) => !before.has(mapping.dshSessionID))
+  const parentMapping = RuntimeSessionMap.byOctoSession(session.id)
+  const linked = children.filter((child) => child.parentDSHSessionID === parentMapping?.dshSessionID)
+  results.push({
+    case: "delegation",
+    error: error ?? null,
+    toolNames: toolParts.map((part) => String((part as { tool?: string }).tool ?? "")),
+    listCount: infos.length,
+    newSessions: children.length,
+    linkedChildren: linked.length,
+  })
+  console.log("BEHAVIOUR", JSON.stringify(results.at(-1)))
+  await stopRuntime().catch(() => {})
+}
+
+console.log(
+  "BEHAVIOUR_SUMMARY",
+  JSON.stringify({
+    permanentErrorsNotWaiting: results
+      .filter((row) => row.case === "wrong-model-id" || row.case === "bad-api-key")
+      .every((row) => row.waiting === null),
+    delegationProducedChild: results.find((row) => row.case === "delegation")?.linkedChildren,
+  }),
+)
+
+await rm(root, { recursive: true, force: true }).catch(() => {})
+await rm(isolated, { recursive: true, force: true }).catch(() => {})
+process.exit(0)

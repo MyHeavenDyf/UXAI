@@ -635,3 +635,20 @@ cd packages/opencode && bunx --bun bun@1.3.13 run script/benchmark-http.ts --run
 
 **本项仍未覆盖**：额度/网络错误的真实触发（无法在不产生真实故障的前提下构造）、真实模型下的
 子 Agent 委派（模型是否选择委派不可控）、长上下文（需要大 token 预算）。
+
+## 25. 真实 provider 行为：错误路径与子 Agent 委派（2026-12-17）
+
+`script/real-provider-behaviour.ts`（读取用户 opencode 配置，密钥不打印）：
+
+| 用例 | 结果 |
+|---|---|
+| **错误模型 id** | turn 以错误结束（`ProviderModelNotFoundError`）；计划**未被标记等待**（`waiting: null`）——永久失败不会被 AT19 自动重试 |
+| **错误 API key** | 真实 provider 返回 **401**（`invalid_api_key`、`isRetryable: false`）；计划**未被标记等待** |
+| **真实模型下的子 Agent 委派** | 模型调用 DSH 原生 `task` + `wait_agent`；**产生 1 个子会话，列表后被映射并关联到父会话**（`linkedChildren: 1`） |
+
+**结论**
+
+- AT19 的分类在**真实 provider 错误**上表现正确：401/模型不存在都被判为永久失败，不进入等待重试
+  （此前只有合成载荷的单元测试）。
+- 多 Agent 委派在**真实模型**上端到端可用：模型选择的是 DSH 原生 `task` 工具（而非 `subagent`），
+  但产品侧的映射与父子关联照常生效（`parentDSHSessionID` 指向父会话），子会话出现在产品列表中。
