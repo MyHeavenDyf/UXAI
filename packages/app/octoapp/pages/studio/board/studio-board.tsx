@@ -1948,8 +1948,8 @@ export default function StudioBoard(props: {
     if (!graph || awaitingRecovery()) return
     const bounds = board.getBoundingClientRect()
     setState("menu", {
-      x: Math.max(12, Math.min(bounds.width - 162, x - bounds.left + (sourceID ? (side === "left" ? -162 : 12) : 0))),
-      y: Math.max(76, Math.min(bounds.height - 120, y - bounds.top)),
+      x: Math.max(12, Math.min(bounds.width - 187, x - bounds.left + (sourceID ? (side === "left" ? -187 : 12) : 0))),
+      y: Math.max(76, Math.min(bounds.height - (sourceID ? 132 : 243), y - bounds.top)),
       point: graph.clientToLocal(x, y),
       sourceID,
       previewID,
@@ -4445,14 +4445,14 @@ export default function StudioBoard(props: {
             </div>
             <button type="button" role="menuitem" onClick={() => addCard("image", true)}>
               <span class="studio-board-create-menu-icon" aria-hidden="true">
-                <img src="/studio/board-menu-image.svg" alt="" draggable={false} />
+                <img src="/studio/board-tool-image.svg" alt="" draggable={false} />
               </span>
               图片生成
             </button>
             <Show when={!props.demo && studioPermissionState.video && !(menu().sourceID && menu().side === "left")}>
               <button type="button" role="menuitem" onClick={() => addCard("video", true)}>
                 <span class="studio-board-create-menu-icon" aria-hidden="true">
-                  <img src="/studio/board-menu-video.svg" alt="" draggable={false} />
+                  <img src="/studio/board-tool-video.svg" alt="" draggable={false} />
                 </span>
                 视频生成
               </button>
@@ -4979,27 +4979,17 @@ export default function StudioBoard(props: {
               ))}
             </div>
           </Show>
+          <button
+            type="button"
+            class="studio-board-zoom-map"
+            aria-label="小地图"
+            title="小地图"
+            aria-pressed={state.mini}
+            onClick={() => setState("mini", (value) => !value)}
+          >
+            <img src="/studio/board-zoom-map.svg" alt="" draggable={false} />
+          </button>
           <div class="studio-board-zoom-controls" role="group" aria-label="画布缩放">
-            <button
-              type="button"
-              aria-label="小地图"
-              title="小地图"
-              aria-pressed={state.mini}
-              onClick={() => setState("mini", (value) => !value)}
-            >
-              <svg
-                viewBox="0 0 24 24"
-                width="16"
-                height="16"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.7"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <path d="m3 5 6-2 6 2 6-2v16l-6 2-6-2-6 2zM9 3v16M15 5v16" />
-              </svg>
-            </button>
             <button
               type="button"
               aria-label="缩小画布"

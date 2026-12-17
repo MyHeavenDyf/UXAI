@@ -452,6 +452,7 @@
   color: #777;
   font-size: 14px;
   font-weight: 400;
+  font-family: "HarmonyOS Sans SC", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
   line-height: 22px;
   flex: 1;
   min-width: 0;
@@ -468,9 +469,11 @@
 }
 .studio-board-card-image {
   --studio-board-card-icon: url("/studio/board-menu-image.svg");
+  --studio-board-card-title-icon: url("/studio/board-card-image.svg");
 }
 .studio-board-card-video {
   --studio-board-card-icon: url("/studio/board-menu-video.svg");
+  --studio-board-card-title-icon: url("/studio/board-card-video.svg");
 }
 .studio-board-card-icon {
   display: inline-block;
@@ -1218,8 +1221,8 @@
   padding: 4px;
   border-radius: 8px;
   background: #fff;
-  box-shadow: 0 2px 12px rgba(20, 30, 60, 0.1);
-  font-family: inherit;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.16);
+  font-family: "HarmonyOS Sans SC", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
 }
 .studio-board-create-menu-title {
   box-sizing: border-box;
@@ -1262,8 +1265,10 @@
   height: 20px;
 }
 .studio-board-create-menu-icon img {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
+  object-fit: none;
+  pointer-events: none;
 }
 .studio-board-create-menu-end {
   height: 1px;
@@ -1405,6 +1410,9 @@
 }
 .studio-board-zoom {
   position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
   flex-shrink: 0;
   pointer-events: auto;
 }
@@ -1424,30 +1432,35 @@
   background: #fff;
   border-radius: 12px;
   box-shadow: 0 8px 24px #00000014;
-  font-family: inherit;
+  font-family: HarmonyHeiTi, "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
 }
+.studio-board-zoom-map,
 .studio-board-zoom-controls button {
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
   box-sizing: border-box;
-  width: 30px;
-  height: 30px;
-  padding: 0;
+  width: 40px;
+  height: 40px;
+  padding: 12px;
   border: 0;
   border-radius: 0;
   color: #191919;
   background: transparent;
   font-size: 14px;
   font-weight: 400;
-  line-height: 19px;
+  line-height: 133.3%;
+}
+.studio-board-zoom-map {
+  border-radius: 12px;
+  background: #fff;
 }
 .studio-board-zoom-controls .studio-board-zoom-percentage {
-  width: 46px;
-  color: #1a1d26;
-  font-size: 12px;
+  width: auto;
+  color: #000;
 }
+.studio-board-zoom-map img,
 .studio-board-zoom-controls img {
   width: 16px;
   height: 16px;
@@ -1455,9 +1468,10 @@
 .studio-board-zoom-divider {
   flex-shrink: 0;
   width: 1px;
-  height: 18px;
-  background: #e3e6ec;
+  height: 20px;
+  background: #dfdfdf;
 }
+.studio-board-zoom-map:hover:not(:disabled),
 .studio-board-zoom-controls button:hover:not(:disabled),
 .studio-board-zoom-menu button:hover:not(:disabled),
 .studio-board-zoom-menu button:focus-visible {
@@ -1712,13 +1726,10 @@
 
 /* Phase-one infinite canvas: fixed-size controls and world-sized media. */
 .studio-board-card-title {
-  font-size: 12px;
-  color: #6b7280;
   cursor: text;
 }
 .studio-board-card-title .studio-board-card-icon {
-  width: 14px;
-  height: 14px;
+  mask-image: var(--studio-board-card-title-icon);
 }
 .studio-board-card-title input,
 .studio-board-group-name {
@@ -1924,22 +1935,6 @@
   background-clip: text;
   -webkit-background-clip: text;
 }
-.studio-board-footer {
-  left: 16px;
-  bottom: 16px;
-  right: 16px;
-}
-.studio-board-zoom-controls {
-  height: 34px;
-  padding: 0 4px;
-  border-radius: 12px;
-  box-shadow: 0 2px 12px rgba(20, 30, 60, 0.1);
-}
-.studio-board-zoom-controls button {
-  height: 30px;
-  min-width: 30px;
-  padding: 0 4px;
-}
 .studio-board-help {
   display: none;
 }
@@ -1950,22 +1945,6 @@
   display: flex;
   gap: 10px;
   align-items: flex-start;
-}
-.studio-board-create-menu {
-  width: 150px;
-  padding: 6px;
-  border-radius: 12px;
-  box-shadow: 0 2px 12px rgba(20, 30, 60, 0.1);
-}
-.studio-board-create-menu button {
-  padding: 7px 8px;
-  font-size: 12px;
-  border-radius: 7px;
-}
-.studio-board-create-menu-title {
-  padding: 6px 8px 3px;
-  font-size: 11px;
-  color: #9aa0ad;
 }
 .studio-board-context,
 .studio-board-selection-tools,
@@ -2485,16 +2464,13 @@
   min-width: 0;
 }
 .studio-board-dropdown > .studio-style-template-menu {
-  width: min(556px, calc(100vw - 48px));
-  height: min(530px, calc(100vh - 160px));
-  max-width: 100%;
+  overflow: hidden;
 }
 .studio-board-dropdown > .studio-composer-template-preset-editor {
   position: relative;
   inset: auto;
   transform: none;
   width: min(556px, calc(100vw - 48px));
-  height: min(590px, calc(100vh - 160px));
   max-width: 100%;
 }
 .studio-board-parameters {

@@ -2228,7 +2228,8 @@ test("zoom controls expose presets and fit, close accessibly and omit unsupporte
     const board = value.container.querySelector<HTMLElement>(".studio-board")!
     const trigger = button(value.container, "缩放选项")
     expect(trigger.textContent).toBe("100%")
-    expect(value.container.querySelectorAll(".studio-board-zoom-controls button")).toHaveLength(4)
+    expect(value.container.querySelectorAll(".studio-board-zoom-controls button")).toHaveLength(3)
+    expect(button(value.container, "小地图").parentElement?.className).toBe("studio-board-zoom")
     trigger.click()
     const menu = value.container.querySelector<HTMLElement>('[aria-label="画布缩放选项"]')!
     expect(menu.querySelectorAll('[role="menuitem"]')).toHaveLength(6)
