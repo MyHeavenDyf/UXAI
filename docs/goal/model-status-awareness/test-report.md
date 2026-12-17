@@ -131,4 +131,16 @@
 | 新增回归用例 | `speed.test.ts`（3 例）+ `manager.test.ts`（1 例） | 修复前 4 fail / 修复后全绿 |
 | 服务端类型检查 | `bun typecheck`（packages/opencode） | 通过 |
 
+### P2-2 修复：速度样本改用单调时钟
+
+`recordSpeedSample` / `recordProbeSpeed` / `speedInput` / `speedMetrics` 原先用 `Date.now()` 打样本时间戳
+并判定过期，与健康检测的 `checkedAtMono` 不一致：系统时间前跳会提前清空结论，后跳会让样本长期不失效。
+现统一改为 `performance.now()`（`SpeedSample.at` 与 `evaluate(config, now)` 必须同一时钟）。
+
+| 范围 | 命令 | 结果 |
+|---|---|---|
+| 服务端单测 + 集成 + 路由 | `bunx --bun bun@1.3.13 test test/model-status test/server/model-status-routes.test.ts` | **181 pass / 0 fail**（13 文件） |
+| 新增回归用例 | `manager.test.ts`（样本时间戳为单调时钟） | 修复前 1 fail / 修复后全绿 |
+| 服务端类型检查 | `bun typecheck`（packages/opencode） | 通过 |
+
 未在本轮执行：Windows / Linux CI（推送后由 workflow 覆盖）、Electron E2E、真实服务商验证。

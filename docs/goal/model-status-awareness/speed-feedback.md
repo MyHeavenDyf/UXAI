@@ -18,6 +18,10 @@
 
 只统计 `primary` / `subagent` 请求；失败 / 取消 / 无首 token 的请求不产生样本。
 
+样本时间戳（`SpeedSample.at`）与判定时钟一律使用**单调时钟**（`performance.now()`），与健康检测的
+`checkedAtMono` / `retryAfterMono` 一致：系统时间前跳不会让样本提前过期（结论被清空），
+后跳也不会让样本长期不失效。
+
 ## 判定（`src/model-status/speed.ts`，纯逻辑）
 
 每个 `modelKey`（按 directory 隔离）维护最近 `window` 个样本与一个**只在正常样本上更新的 EMA 基线**（慢样本不能把基线拖高）。

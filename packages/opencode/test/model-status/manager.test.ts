@@ -226,6 +226,24 @@ describe("ModelStatus manager", () => {
     })
   })
 
+  test("speed samples are stamped with the monotonic clock", async () => {
+    await withInstance((directory) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({ speed: { min_samples: 1 } })
+      begin("req_1")
+      ModelStatus.track.firstToken("req_1", 100)
+      ModelStatus.track.end("req_1", "success")
+      const current = ModelStatus.peek(directory)
+      const tracker = current?.speed.get(KEY)
+      const speedConfig = current?.config.speed
+      expect(tracker).toBeDefined()
+      expect(speedConfig).toBeDefined()
+      // 与单调时钟比较未过期；与墙上时钟比较必然"过期"——证明样本时间戳不是墙上时钟。
+      expect(tracker?.evaluate(speedConfig!, performance.now()).state).not.toBe("unknown")
+      expect(tracker?.evaluate(speedConfig!, Date.now()).state).toBe("unknown")
+    })
+  })
+
   test("throughput excludes the first token wait, so long prompts are not misread as slow", async () => {
     await withInstance(() => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])

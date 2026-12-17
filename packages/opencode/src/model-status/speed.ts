@@ -12,6 +12,7 @@ export interface SpeedSample {
   ttftMs: number
   /** Output tokens per second, when the caller could measure it. */
   tokensPerSec?: number
+  /** Monotonic timestamp (`performance.now()`); `evaluate(config, now)` must use the same clock. */
   at: number
 }
 
