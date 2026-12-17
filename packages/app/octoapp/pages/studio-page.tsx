@@ -5708,7 +5708,7 @@ function StudioPageContent() {
                     active={!boardEntry.open}
                     load={async () => {
                       const response = await globalSDK.createClient({ directory: projectDir() }).experimental.session.list({
-                        directory: projectDir(), agent: "octo_studio", studio_mode: "board", roots: true, order: "updated", limit: 2,
+                        directory: projectDir(), agent: "octo_studio", studio_mode: "board", roots: true, order: "updated", limit: 3,
                       }, { throwOnError: true })
                       return response.data ?? []
                     }}
@@ -6412,6 +6412,8 @@ function StudioPageContent() {
             }
           >
             <StudioBoard
+              onListStyleTemplates={listStudioStyleTemplates}
+              styleTemplateListRevision={styleTemplateListRevision()}
               directory={projectDir()}
               http={server.current?.http ?? { url: "" }}
               sessionID={params.id}

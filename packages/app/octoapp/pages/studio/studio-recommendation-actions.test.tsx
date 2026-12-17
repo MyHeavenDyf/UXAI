@@ -30,7 +30,7 @@ const { StudioUserBubbleText } = await import("./studio-conversation")
 const { StudioDoodleEditDialog, fitImageSize, strokeCursor, toolCursor } = await import("./studio-doodle-edit-dialog")
 const { PlatformProvider } = await import("@/context/platform")
 
-function setup(model = "seedream-5-lite") {
+function setup(model = "seedream-5-lite", template?: Parameters<typeof StudioComposer>[0]["selectedStyleTemplate"]) {
   return createRoot((dispose) => {
     const [state, setState] = createStore({
       enabled: true, capability: "image.generate" as StudioCapability,
@@ -54,6 +54,7 @@ function setup(model = "seedream-5-lite") {
       value: { platform: "web", openLink: noop, restart: async () => {}, back: noop, forward: noop, notify: async () => {} },
       get children() {
         return createComponent(StudioComposer, {
+          selectedStyleTemplate: template,
           inputApi, prompt: "一只猫", get capability() { return mode.capability() },
           get recommendationEnabled() { return mode.active() },
           get styleModel() { return state.model },
@@ -2876,5 +2877,27 @@ test("restoring references rebinds historical IDs once and keeps unloaded thumbn
     value.setState("assets", (items) => [...items, { id: "new-background", name: "背景.png", mime: "image/png", dataUrl: "https://example.test/background.png" }])
     expect(chips[1].isConnected).toBe(true)
     expect(chips[1].dataset.mentionId).toBe("new-background")
+  } finally { value.dispose() }
+})
+
+test("the ordinary recipe keeps inline main and extra fields in the shared layout", () => {
+  const value = setup("qwen", {
+    idx: 1, title: "配方", usage_instructions: "", example_images: [],
+    template_type: "preset_recipe", play_description: "前【主体】后", fixed_reference_images: [],
+    allowed_user_ids: null, creator_user_id: "user", permission_type: "all_users",
+    prompt_setting: "optional", reference_image_setting: "optional", reference_image_count: 3,
+  })
+  try {
+    value.setState("enabled", false)
+    const recipe = value.container.querySelector<HTMLElement>(".studio-composer-recipe-input")!
+    const main = recipe.querySelector<HTMLElement>(".studio-composer-recipe-main")!
+    const extra = recipe.querySelector<HTMLElement>(".studio-composer-recipe-extra")!
+    expect(main.tagName).toBe("SPAN")
+    expect(extra.tagName).toBe("SPAN")
+    expect(main.getAttribute("data-placeholder")).toBe("主体")
+    expect(extra.getAttribute("data-placeholder")).toBe("可选输入补充提示词")
+    expect(recipe.textContent).toBe("")
+    recipe.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(main)
   } finally { value.dispose() }
 })
