@@ -492,3 +492,26 @@ cd packages/opencode
 OCTO_DSH_BIN=<dsh>/lib/bin.js OCTO_NODE_BIN=<node 24> \
   bunx --bun bun@1.3.13 run script/measure-longlived.ts --turns 3000 --sample 300
 ```
+
+## 20. Windows：BLOCKED（用户明确不纳入本轮范围）
+
+2026-12-17 做过一次**静态可移植性审计**（只读，未在 Windows 运行）。用户随后明确「不用考虑
+Windows 打包」，因此**不实现、不验证**，仅存档结论供后续需要时参考：
+
+**静态审计发现的 P0/P1（若将来支持 Windows，必须先修）**
+
+| 级别 | 位置 | 问题 |
+|---|---|---|
+| P0 | `packages/desktop/scripts/stage-runtime-resources.ts` + `src/main/runtime-env.ts` | 随包 Node 暂存为无扩展名的 `node`；Windows 上 spawn 会找 `node.exe` → ENOENT → DSH 起不来 |
+| P0 | `src/runtime/process.ts` `baseEnv` | 子进程环境被剥光：Windows 无 `HOME`/`TMPDIR`，`os.tmpdir()` 落到 `undefined\temp`，MCP relay 的临时目录直接失败 |
+| P0 | `src/runtime/profile.ts` | profile 插件用 `fs.symlink`；Windows 用户级安装默认 EPERM → DSH 后端整体不可用（应改 junction） |
+| P0 | `src/runtime/mcp-bridge.ts` | stdio relay 直接 `spawn`；Windows 上 `npx`/`uvx`/`.cmd` 起不来 |
+| P1 | `process.ts` / `mcp-bridge.ts` / `service.ts` | SIGTERM/SIGKILL 在 Windows 无进程树语义；桌面 sidecar `stop()` 未调用 `stopRuntime()` |
+| P1 | `service.ts` / `runtime-registry.ts` / `task-plan.ts` | 目录比较大小写敏感 → 同一工作区可能分裂成两个 runtime |
+| P1 | `session-view.ts` 删除会话 | `rmSync` 撞 Windows 文件锁（无重试） |
+
+**已确认可移植**：两个 DSH 侧插件（`octo-runtime` / `octo-model-bridge`）与 control/transport
+（loopback HTTP/SSE + NDJSON）无 OS 依赖；`processAlive` 用 `process.kill(pid, 0)` 双平台等价；
+`assetName()` 已清洗 Windows 非法字符。
+
+**状态**：Windows 打包与运行 = **BLOCKED / 范围外**（用户决定）。本轮不做任何 Windows 改动。
