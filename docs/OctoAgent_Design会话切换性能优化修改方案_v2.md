@@ -215,3 +215,19 @@
 验证：`bun typecheck` 通过；`bun test ./octoapp/pages/make ./octoapp/context ./octoapp/utils`：693 pass / 14 skip / 0 fail。
 
 仍待办：真实首屏绘制信号（目前为「消息就绪 + rAF + idle」近似）、分页边界观感、Session 列表重复请求的 Initiator 定位、真实 Design 页面冷/热缓存 P50/P95 回归。
+
+---
+
+## 11. 第四轮评审（commit `2a11fcd`）问题的修复
+
+| 评审项 | 修复 |
+| --- | --- |
+| P1-1 `childRestoreGaveUp` 晚设置导致错过 ready 事件 | 抽出 `utils/child-restore-controller.ts`，改为**状态驱动**：`request(sid)` 记录 pending，pump **每次尝试都重新读取 `isMainReady()`**（不再依赖一次性 `false→true` 跳变）；单飞 `running` 锁 + 运行中 `notifyReady()` / `request()` 置 `rerun` 补跑，因此「最后一次等待期间就绪」不会丢事件；放弃后 pending 保留，`notifyReady()` / 新 `request()` 可再试，`maxCycles` 防无限循环；`reset()` 随会话切换丢弃旧 pending |
+| P2-1 最终失败任务 `resume()` 无法恢复 | 队列引入 `failed` 表与任务 `attempts`：本轮重试耗尽后保留在 `failed`，**`resume()` 会重新入队**（跳过 `isLoaded`）；累计尝试达 `maxTotalAttempts`（默认 6）后彻底丢弃并回调 `onSyncDropped`；修正模块注释与实现一致 |
+| P2-2 children API 失败无恢复状态 | `runChildRestore` 返回 `boolean`（children 请求抛错 → `false` + `reason=children-fetch-failed` 日志），由状态机按 `restore-failed` 有限轮重跑，不再与「主会话未就绪」混用同一个标记 |
+| 日志字段歧义 | `onSyncFailed` / `onSyncDropped` 改为 `{ mainSessionID, childSessionID, source, attempt, final }` |
+| 缺失测试 | 新增 `child-restore-controller.test.ts`：就绪即恢复、未就绪放弃后 pending 保留、**最后一次等待期间就绪仍恢复**、children 失败有限轮重跑与再试、会话切换 reset、单飞；`child-sync-queue.test.ts` 补：最终失败入 `failed` 且 `resume()` 重跑、累计上限丢弃、`resume` 跳过已加载任务 |
+
+验证：`bun typecheck` 通过；`bun test ./octoapp/pages/make ./octoapp/context ./octoapp/utils`：702 pass / 14 skip / 0 fail。
+
+仍待办：真实首屏绘制信号（目前为「消息就绪 + rAF + idle」近似）、分页边界观感、Session 列表重复请求的 Initiator 定位、基线 tracker 200 条 LRU 淘汰后的重复基线（`onTabOpen` 内部 `listVersions` 已提供幂等保护）、真实 Design 页面冷/热缓存 P50/P95 回归。

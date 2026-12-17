@@ -4,33 +4,41 @@
  * 背景：会话切换时 plan/pattern 的 scan / restore / ended 路径会直接同步子会话消息，
  * 与主会话首屏竞争；统一入队后由调用方提供「就绪探测」（主会话消息就绪 + 绘制帧 + 空闲）。
  *
+ * 任务三态：
+ * - pending：仍在队列中等待 drain；
+ * - in-flight：drain 已取出、正在同步（含有限次退避重试）；
+ * - failed：重试耗尽但未达总上限，保留在 failed 表中，**resume() 会重新入队**；
+ *   累计尝试次数达到 maxTotalAttempts 后彻底丢弃并记录 onSyncDropped。
+ *
  * 关键约束：
  * - drain 状态按 token（会话代次）隔离：旧会话的 drain 不会阻塞新会话的队列；
- * - 同一 token 只保留一个就绪探测 waiter，避免重复轮询；
+ * - 同一 token 只保留一个就绪探测 waiter；
  * - 未就绪不无条件继续：探测失败按退避重试，超过上限则本轮放弃——任务**保留在队列**，
  *   之后可通过 resume()（主会话真正就绪时）或同 id 再次 enqueue 重新调度；
- * - 单个子会话同步失败按有限次数退避重试，仍失败则记录并丢弃（可被后续 enqueue/resume 重新入队）；
- * - 会话切换 reset() 清空队列并作废所有在途 waiter / drain。
+ * - 会话切换 reset() 清空队列 / failed 并作废所有在途 waiter / drain。
  */
 
-export type ChildSyncTask = { id: string; source: string; priority: number }
+export type ChildSyncTask = { id: string; source: string; priority: number; attempts: number }
 
 export type ChildSyncQueueOptions = {
   /** 执行单个子会话同步；返回 true 表示成功，false 表示可重试的失败 */
   sync: (id: string, source: string) => Promise<boolean>
-  /** 该子会话是否已成功加载（已加载则不再入队） */
+  /** 该子会话是否已成功加载（已加载则不再入队 / 不再重试） */
   isLoaded: (id: string) => boolean
   /** 单次就绪探测：返回 false 表示主会话首屏尚未就绪 */
   probeReady: () => Promise<boolean>
   /** 未就绪时的最大重试次数（默认 5）与退避间隔（默认 1000ms） */
   maxAttempts?: number
   retryDelayMs?: number
-  /** 单个任务同步失败的最大重试次数（默认 2）与退避间隔（默认 500ms） */
+  /** 单轮同步失败的最大重试次数（默认 2）与退避间隔（默认 500ms） */
   maxSyncRetries?: number
   syncRetryDelayMs?: number
+  /** 跨 resume 的累计尝试上限（默认 6），达到后彻底丢弃，避免无限重试 */
+  maxTotalAttempts?: number
   onNotReady?: (attempt: number) => void
   onGiveUp?: () => void
   onSyncFailed?: (id: string, source: string, attempt: number, final: boolean) => void
+  onSyncDropped?: (id: string, source: string, attempts: number) => void
   sleep?: (ms: number) => Promise<void>
 }
 
@@ -41,19 +49,22 @@ export function createChildSyncQueue(options: ChildSyncQueueOptions) {
   const retryDelayMs = options.retryDelayMs ?? 1000
   const maxSyncRetries = options.maxSyncRetries ?? 2
   const syncRetryDelayMs = options.syncRetryDelayMs ?? 500
+  const maxTotalAttempts = options.maxTotalAttempts ?? 6
   const sleep = options.sleep ?? defaultSleep
 
   const queue: ChildSyncTask[] = []
+  const failed = new Map<string, ChildSyncTask>()
   // 每个 token（会话代次）独立记录 drain 状态：旧会话的 drain 不会挡住新会话
   const draining = new Set<number>()
   // 同一 token 只保留一个就绪探测 waiter
   let waitingToken: number | undefined
   let token = 0
 
-  /** 会话切换：清空队列并作废所有在途 waiter / drain。 */
+  /** 会话切换：清空队列 / failed 并作废所有在途 waiter / drain。 */
   function reset() {
     token++
     queue.length = 0
+    failed.clear()
     waitingToken = undefined
   }
 
@@ -92,11 +103,25 @@ export function createChildSyncQueue(options: ChildSyncQueueOptions) {
       } catch {
         ok = false
       }
-      if (ok || current !== token) return
+      task.attempts++
+      if (ok || current !== token) {
+        failed.delete(task.id)
+        return
+      }
       const final = attempt === maxSyncRetries
       options.onSyncFailed?.(task.id, task.source, attempt, final)
-      if (final) return
-      await sleep(syncRetryDelayMs)
+      if (!final) {
+        await sleep(syncRetryDelayMs)
+        continue
+      }
+      // 本轮重试耗尽：累计未达上限则保留在 failed，等待 resume() / 再次 enqueue
+      if (task.attempts >= maxTotalAttempts) {
+        failed.delete(task.id)
+        options.onSyncDropped?.(task.id, task.source, task.attempts)
+        return
+      }
+      failed.set(task.id, task)
+      return
     }
   }
 
@@ -116,6 +141,11 @@ export function createChildSyncQueue(options: ChildSyncQueueOptions) {
     }
   }
 
+  function pushTask(task: ChildSyncTask) {
+    queue.push(task)
+    queue.sort((a, b) => b.priority - a.priority)
+  }
+
   function enqueue(id: string, source: string, priority = 1) {
     if (!id) return
     if (options.isLoaded(id)) return
@@ -127,16 +157,27 @@ export function createChildSyncQueue(options: ChildSyncQueueOptions) {
       schedule(token)
       return
     }
-    queue.push({ id, source, priority })
-    queue.sort((a, b) => b.priority - a.priority)
+    // 之前失败保留的任务：沿用累计 attempts，避免无限重试
+    const previous = failed.get(id)
+    failed.delete(id)
+    pushTask({ id, source, priority, attempts: previous?.attempts ?? 0 })
     schedule(token)
   }
 
-  /** 主会话真正就绪后调用：重新调度仍在队列中的任务。 */
+  /**
+   * 主会话真正就绪后调用：重新调度仍在队列中的任务，**并把 failed 表中的任务重新入队**
+   * （已加载的跳过；累计尝试达上限的已在 syncWithRetry 中丢弃）。
+   */
   function resume() {
+    for (const task of [...failed.values()]) {
+      failed.delete(task.id)
+      if (options.isLoaded(task.id)) continue
+      if (queue.some((queued) => queued.id === task.id)) continue
+      pushTask(task)
+    }
     if (queue.length === 0) return
     schedule(token)
   }
 
-  return { enqueue, reset, resume, pending: () => queue.length }
+  return { enqueue, reset, resume, pending: () => queue.length, failedCount: () => failed.size }
 }

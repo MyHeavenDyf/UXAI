@@ -22,6 +22,7 @@ import {
 import { ensureArtifactFiles, invalidateArtifactFiles, artifactFilesGeneration } from "./utils/artifact-files-cache"
 import { fetchTabContent, invalidateTabContent, tabContentGeneration } from "./utils/tab-content-cache"
 import { createChildSyncQueue } from "./utils/child-sync-queue"
+import { createChildRestoreController } from "./utils/child-restore-controller"
 import { createTabBaselineTracker } from "./utils/tab-baseline-tracker"
 import type { Message, Session, SessionStatus, UserMessage } from "@opencode-ai/sdk/v2/client"
 import type { FilePartInput, TextPartInput } from "@opencode-ai/sdk/v2/client"
@@ -1603,9 +1604,6 @@ const sessionMessagesLoaded = createMemo(() => {
     return true
   }
 
-  // 上一轮 children 恢复是否因主会话未就绪而放弃（放弃后需要在下一次就绪时重试）
-  let childRestoreGaveUp = false
-
   const childSyncQueue = createChildSyncQueue({
     sync: async (id, source) => (await syncChildSessionOnce(id, source)) === true,
     isLoaded: (id) => loadedChildSessions.has(id),
@@ -1617,61 +1615,70 @@ const sessionMessagesLoaded = createMemo(() => {
     onGiveUp: () =>
       console.warn("[MakePage] skip child session sync this round: main session not ready", { sessionID: params.id }),
     onSyncFailed: (id, source, attempt, final) =>
-      console.warn("[MakePage] child session sync failed", { sessionID: id, source, attempt, final }),
+      console.warn("[MakePage] child session sync failed", {
+        mainSessionID: params.id,
+        childSessionID: id,
+        source,
+        attempt,
+        final,
+      }),
+    onSyncDropped: (id, source, attempts) =>
+      console.warn("[MakePage] child session sync dropped after max attempts", {
+        mainSessionID: params.id,
+        childSessionID: id,
+        source,
+        attempts,
+      }),
   })
+
+  // 会话切换 effect 里扫描到的 Plan/Pattern 缓存 ID（恢复完成时读取，保持与扫描结果一致）
+  let childRestoreCachedIds:
+    | { sid: string; plan: () => string | null; pattern: () => string | null }
+    | undefined
+
+  const childRestoreController = createChildRestoreController({
+    // 状态驱动：每次尝试都重新读取，不依赖一次性跳变事件
+    isMainReady: () => sessionMessagesLoaded(),
+    probeReady: async () => {
+      await waitForNextFrameAndIdle()
+      return true
+    },
+    restore: (sid) => runChildRestore(sid),
+    maxAttempts: CHILD_READY_MAX_ATTEMPTS,
+    retryDelayMs: CHILD_READY_RETRY_DELAY_MS,
+    onGiveUp: (reason, sid, cycle) =>
+      console.warn("[MakePage] child restore gave up this round", { sessionID: sid, reason, cycle }),
+  })
+
   createEffect(on(() => params.id, () => {
     childSyncQueue.reset()
-    childRestoreGaveUp = false
+    childRestoreController.reset()
+    childRestoreCachedIds = undefined
   }))
 
   function enqueueChildSync(id: string, source: string, priority = 1) {
     childSyncQueue.enqueue(id, source, priority)
   }
 
-  /** 子会话恢复让路首屏：主会话就绪探测通过后才发起 children 查询与同步；
-   *  未就绪按退避重试，超过上限则本轮放弃（不抢占主会话加载），并标记待主会话就绪后重试。 */
-  async function restoreChildSessionsAfterFirstPaint(sid: string) {
-    for (let attempt = 0; attempt < CHILD_READY_MAX_ATTEMPTS; attempt++) {
-      if (params.id !== sid) return null
-      if (await probeMainSessionReady()) {
-        if (params.id !== sid) return null
-        childRestoreGaveUp = false
-        return restoreChildSessionsFor(sid)
-      }
-      console.warn("[MakePage] main session not ready, retry child restore", { sessionID: sid, attempt })
-      await new Promise((resolve) => setTimeout(resolve, CHILD_READY_RETRY_DELAY_MS))
-    }
-    console.warn("[MakePage] skip child session restore this round: main session not ready", { sessionID: sid })
-    if (params.id === sid) childRestoreGaveUp = true
-    return null
-  }
-
-  /** 主会话真正就绪（消息进入 Store）后：恢复被放弃的队列任务，并在上一轮放弃时重跑 children 恢复。
-   *  只在「未就绪 → 就绪」的跳变上触发一次，避免重复调度与无限轮询。 */
-  createEffect(on(sessionMessagesLoaded, (loaded, prev) => {
-    if (!loaded || prev !== false) return
-    const sid = params.id
-    if (!sid) return
+  /** 主会话真正就绪（消息进入 Store）后：恢复被放弃的队列任务（含 failed 表）并唤醒 children 恢复状态机。 */
+  createEffect(on(sessionMessagesLoaded, (loaded) => {
+    if (!loaded) return
     childSyncQueue.resume()
-    if (childRestoreGaveUp) void runChildRestore(sid)
+    childRestoreController.notifyReady()
   }))
 
-  /** 恢复子会话（children 查询 + Plan/Pattern 状态校验）。
-   *  可重入：主会话就绪后的重试、放弃后的 resume 都会再次调用；
-   *  内部按会话 id 丢弃过期结果。 */
-  async function runChildRestore(
-    capturedSid: string,
-    readCachedPlanSid?: () => string | null,
-    readCachedPatternSid?: () => string | null,
-  ) {
+  /** 恢复子会话（children 查询 + Plan/Pattern 状态校验）；返回是否成功，供状态机决定重试。
+   *  可重入：主会话就绪后的重试、放弃后的唤醒都会再次调用；内部按会话 id 丢弃过期结果。 */
+  async function runChildRestore(capturedSid: string): Promise<boolean> {
     setPhase2Pending(true)
     try {
-      const restored = await restoreChildSessionsAfterFirstPaint(capturedSid)
-      if (params.id !== capturedSid || !restored) return
+      const restored = await restoreChildSessionsFor(capturedSid)
+      if (params.id !== capturedSid || !restored) return false
       // 缓存 ID 在恢复完成时读取（与会话切换 effect 里的扫描结果保持一致）；
-      // 重试路径没有 effect 局部变量，退回会话级缓存。
-      const restoredPlanSid = readCachedPlanSid?.() ?? _planChildSessionCache[capturedSid] ?? null
-      const restoredPatternSubSid = readCachedPatternSid?.() ?? _patternSubChildCache[capturedSid] ?? null
+      // 没有 effect 局部变量时退回会话级缓存。
+      const cached = childRestoreCachedIds?.sid === capturedSid ? childRestoreCachedIds : undefined
+      const restoredPlanSid = cached?.plan() ?? _planChildSessionCache[capturedSid] ?? null
+      const restoredPatternSubSid = cached?.pattern() ?? _patternSubChildCache[capturedSid] ?? null
 
 
       // 缓存/同步扫描得到的 Plan/Pattern ID 必须经过当前子会话列表校验：
@@ -1746,11 +1753,14 @@ const sessionMessagesLoaded = createMemo(() => {
         localStorage.removeItem(PATTERN_SUB_CHILD_LS + capturedSid)
         delete _patternSubChildCache[capturedSid]
       }
+      return true
     } catch (error) {
       console.warn("[MakePage] restore child sessions failed", {
         sessionID: capturedSid,
+        reason: "children-fetch-failed",
         error: String(error),
       })
+      return false
     } finally {
       if (params.id === capturedSid) setPhase2Pending(false)
     }
@@ -4445,7 +4455,12 @@ const sessionMessagesLoaded = createMemo(() => {
       // 会话切换时统一恢复子 session：一次 session.children 查询完成发现、过滤与同步。
       // 同一 session 的 sync.data.session 更新不再重复触发网络恢复；新子 session 由创建流程直接登记。
       if (newSid !== prevSid) {
-        void runChildRestore(newSid!, () => restoredPlanSid, () => restoredPatternSubSid)
+        childRestoreCachedIds = {
+          sid: newSid!,
+          plan: () => restoredPlanSid,
+          pattern: () => restoredPatternSubSid,
+        }
+        childRestoreController.request(newSid!)
       }
       return
 

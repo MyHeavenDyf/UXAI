@@ -223,6 +223,97 @@ describe("createChildSyncQueue", () => {
     expect(queue.pending()).toBe(0)
   })
 
+  test("最终失败的任务保留在 failed 表，resume() 会重新入队执行", async () => {
+    let fail = true
+    const attempts: string[] = []
+    const dropped: string[] = []
+    const queue = createChildSyncQueue({
+      sync: async (id) => {
+        attempts.push(id)
+        return !fail
+      },
+      isLoaded: () => false,
+      probeReady: async () => true,
+      maxSyncRetries: 0,
+      syncRetryDelayMs: 1,
+      maxTotalAttempts: 6,
+      sleep: async () => {},
+      onSyncDropped: (id) => dropped.push(id),
+    })
+
+    queue.enqueue("flaky", "scan")
+    await tick()
+    await tick()
+    expect(attempts).toEqual(["flaky"])
+    expect(queue.pending()).toBe(0)
+    expect(queue.failedCount()).toBe(1)
+
+    // 主会话就绪后 resume：失败任务重新入队并执行
+    fail = false
+    queue.resume()
+    await tick()
+    await tick()
+
+    expect(attempts).toEqual(["flaky", "flaky"])
+    expect(queue.failedCount()).toBe(0)
+    expect(dropped).toEqual([])
+  })
+
+  test("累计尝试达到上限后彻底丢弃，不再重试", async () => {
+    const dropped: Array<{ id: string; attempts: number }> = []
+    const queue = createChildSyncQueue({
+      sync: async () => false,
+      isLoaded: () => false,
+      probeReady: async () => true,
+      maxSyncRetries: 0,
+      syncRetryDelayMs: 1,
+      maxTotalAttempts: 2,
+      sleep: async () => {},
+      onSyncDropped: (id, _source, attempts) => dropped.push({ id, attempts }),
+    })
+
+    queue.enqueue("flaky", "scan")
+    await tick()
+    await tick()
+    expect(queue.failedCount()).toBe(1)
+
+    queue.resume()
+    await tick()
+    await tick()
+
+    expect(dropped).toEqual([{ id: "flaky", attempts: 2 }])
+    expect(queue.failedCount()).toBe(0)
+    expect(queue.pending()).toBe(0)
+  })
+
+  test("resume 跳过已加载的失败任务", async () => {
+    let loaded = false
+    const attempts: string[] = []
+    const queue = createChildSyncQueue({
+      sync: async (id) => {
+        attempts.push(id)
+        return false
+      },
+      isLoaded: () => loaded,
+      probeReady: async () => true,
+      maxSyncRetries: 0,
+      sleep: async () => {},
+    })
+
+    queue.enqueue("child", "scan")
+    await tick()
+    await tick()
+    expect(queue.failedCount()).toBe(1)
+
+    loaded = true
+    queue.resume()
+    await tick()
+    await tick()
+
+    expect(attempts).toEqual(["child"])
+    expect(queue.pending()).toBe(0)
+  })
+
   test("sync 抛异常时同样按重试处理，不阻塞后续任务", async () => {
     const synced: string[] = []
     const queue = createChildSyncQueue({
