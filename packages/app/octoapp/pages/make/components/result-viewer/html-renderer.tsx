@@ -217,6 +217,8 @@ export function HtmlRenderer(props: {
   disabled?: boolean
   skillConfig?: import("../skill-config-types").SkillConfig
   artifactFiles?: { generated: import("../../utils/artifact-file-api").ArtifactFile[]; uploaded: import("../../utils/artifact-file-api").ArtifactFile[] } | null
+  /** 文件选择器（模型编辑弹窗等）打开时请求按需加载设计文件索引 */
+  onRequestArtifactFiles?: () => void
   productId?: number
   onDownloadProductAsset?: (file: import("../addon-menu/asset-library").AssetFile, onProgress: (pct: number) => void, signal?: AbortSignal) => Promise<string>
   onUpdateMentionPath?: (id: string, path: string) => void
@@ -2648,6 +2650,7 @@ onFloatingPositionChange={setEditPanelPosition}
               sessionId={props.sessionId}
               skillConfig={props.skillConfig}
               artifactFiles={props.artifactFiles}
+              onRequestArtifactFiles={props.onRequestArtifactFiles}
               productId={props.productId}
               onDownloadProductAsset={props.onDownloadProductAsset}
               onUpdateMentionPath={props.onUpdateMentionPath}
@@ -2730,6 +2733,7 @@ onFloatingPositionChange={setEditPanelPosition}
               sessionId={props.sessionId}
               skillConfig={props.skillConfig}
               artifactFiles={props.artifactFiles}
+              onRequestArtifactFiles={props.onRequestArtifactFiles}
               productId={props.productId}
               onDownloadProductAsset={props.onDownloadProductAsset}
               onUpdateMentionPath={props.onUpdateMentionPath}

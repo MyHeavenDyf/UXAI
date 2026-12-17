@@ -2048,20 +2048,8 @@ const sessionMessagesLoaded = createMemo(() => {
   createEffect(on(mentionState, (state) => {
     if (state) void requestArtifactFiles()
   }))
-  // 触发点 2:结果区(预览/原型编辑/模型编辑)内的文件选择器由用户点击打开
-  onMount(() => {
-    const handler = (event: Event) => {
-      const target = event.target instanceof Element ? event.target : undefined
-      if (!target?.closest("[data-make-result]")) return
-      void requestArtifactFiles()
-    }
-    document.addEventListener("pointerdown", handler, true)
-    document.addEventListener("keydown", handler, true)
-    onCleanup(() => {
-      document.removeEventListener("pointerdown", handler, true)
-      document.removeEventListener("keydown", handler, true)
-    })
-  })
+  // 触发点 2:结果区内的文件选择器(模型编辑弹窗等)挂载时通过 onRequestArtifactFiles 回调触发,
+  // 不再用 document 级 pointerdown/keydown 兜底——避免结果区内任意点击都触发一次索引请求。
   // 文件变更(编辑/工具成功等)时失效缓存;已经加载过才重新拉取,避免无谓请求
   createEffect(on(artifactRefreshKey, () => {
     invalidateArtifactFiles()
@@ -7265,6 +7253,7 @@ const sessionMessagesLoaded = createMemo(() => {
                         sessionId={params.id ?? ""}
                         skillConfig={skillConfig() ?? {}}
                         artifactFiles={artifactFilesMirror()}
+                        onTriggerStateChange={(active) => { if (active) void requestArtifactFiles() }}
                         mentionSelections={mentionSelections()}
                         setMentionSelections={setMentionSelections}
                         disabled={inputDisabled()}
@@ -7731,6 +7720,7 @@ onPreview={(url) => {
                        sessionId={params.id ?? ""}
                        skillConfig={skillConfig() ?? {}}
                        artifactFiles={artifactFilesMirror()}
+                       onTriggerStateChange={(active) => { if (active) void requestArtifactFiles() }}
                        mentionSelections={mentionSelections()}
                        setMentionSelections={setMentionSelections}
                        disabled={inputDisabled()}
@@ -8002,6 +7992,7 @@ onPreview={(url) => {
                 disabled={effectiveBusy()}
                 skillConfig={skillConfig() ?? {}}
                 artifactFiles={artifactFilesMirror()}
+                onRequestArtifactFiles={() => void requestArtifactFiles()}
                 productId={projectSelection()?.product?.id}
                 onDownloadProductAsset={downloadProductAsset}
                 onUpdateMentionPath={handleAddonUpdateMentionPath}

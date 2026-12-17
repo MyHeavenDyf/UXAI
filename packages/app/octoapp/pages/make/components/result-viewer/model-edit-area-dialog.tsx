@@ -45,6 +45,8 @@ export function ModelEditAreaDialog(props: {
   sessionId?: string
   skillConfig?: SkillConfig
   artifactFiles?: { generated: ArtifactFile[]; uploaded: ArtifactFile[] } | null
+  /** 弹窗打开（挂载）时请求按需加载设计文件索引，供输入框 @ 提及使用 */
+  onRequestArtifactFiles?: () => void
   productId?: number
   onDownloadProductAsset?: (file: import('../addon-menu/asset-library').AssetFile, onProgress: (pct: number) => void, signal?: AbortSignal) => Promise<string>
   onUpdateMentionPath?: (id: string, path: string) => void
@@ -130,6 +132,8 @@ export function ModelEditAreaDialog(props: {
   }))
 
   onMount(() => {
+    // 弹窗只在打开时挂载：此时按需加载设计文件索引，供输入框 @ 提及使用
+    props.onRequestArtifactFiles?.()
     if (parentRef) {
       setCRect(parentRef.getBoundingClientRect())
       const ro = new ResizeObserver(() => {

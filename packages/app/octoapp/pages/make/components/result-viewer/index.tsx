@@ -138,6 +138,8 @@ export function ResultViewer(props: {
   disabled?: boolean
   skillConfig?: import("../skill-config-types").SkillConfig
   artifactFiles?: { generated: import("../../utils/artifact-file-api").ArtifactFile[]; uploaded: import("../../utils/artifact-file-api").ArtifactFile[] } | null
+  /** 结果区内的文件选择器（模型编辑弹窗等）打开时请求按需加载设计文件索引 */
+  onRequestArtifactFiles?: () => void
   productId?: number
   onDownloadProductAsset?: (file: import("../addon-menu/asset-library").AssetFile, onProgress: (pct: number) => void, signal?: AbortSignal) => Promise<string>
   onUpdateMentionPath?: (id: string, path: string) => void
@@ -546,8 +548,6 @@ const applyInspectOverrides = async (tabId: string, overrides: Array<{ elementId
   return (
     <div
       class="flex flex-col flex-1 min-w-0 min-h-0"
-      // make 页据此判断「用户正在操作结果区」，按需加载设计文件索引（@ 提及/资产/文件选择器共用）
-      data-make-result=""
       style={{ background: "var(--octo-surface-result)" }}
     >
       <TabBar
@@ -886,6 +886,7 @@ archiving={featureMutex.state.archiving}
                               disabled={props.disabled}
                               skillConfig={props.skillConfig}
                               artifactFiles={props.artifactFiles}
+                              onRequestArtifactFiles={props.onRequestArtifactFiles}
                               productId={props.productId}
                               onDownloadProductAsset={props.onDownloadProductAsset}
                               onUpdateMentionPath={props.onUpdateMentionPath}
@@ -958,6 +959,7 @@ archiving={featureMutex.state.archiving}
       sessionId={props.sessionId}
       skillConfig={props.skillConfig}
       artifactFiles={props.artifactFiles}
+      onRequestArtifactFiles={props.onRequestArtifactFiles}
       productId={props.productId}
       onDownloadProductAsset={props.onDownloadProductAsset}
       onUpdateMentionPath={props.onUpdateMentionPath}
