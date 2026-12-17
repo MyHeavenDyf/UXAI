@@ -12,6 +12,10 @@ const MAX_REPLAY = 500
 const MAX_REPLAY_BYTES = 4 * 1024 * 1024
 const MAX_ENTRY_BYTES = 512 * 1024
 const MAX_SCOPES = 64
+// 病态上限:超大事件持续出现(淘汰水位线没机会推进)时,洞与 cursorSeq 会
+// 无界增长。超过该数回退到旧语义——整段清空 scope。不能按数量丢老洞:
+// 洞被丢掉后「洞之前的游标」会错误通过 has()(静默漏事件)。
+const MAX_HOLES = 64
 
 export type ReplayEntry = { id: string; data: string }
 
@@ -29,8 +33,8 @@ type ReplayBuffer = {
   // 此时比洞更早的游标必然已被淘汰,洞的失效作用不再命中任何在册游标。
   evictedUpTo: number
   // 升序;洞之后的游标仍可续传,洞之前的必须全量 bootstrap。
-  // 不设条数上限:按上限丢老洞会让「洞之前的游标」错误地通过 has()(见上),
-  // 超大事件本身是病态个例,洞的内存开销可忽略。
+  // 水位线修剪之外有 MAX_HOLES 病态上限(超限整段清空回退旧语义):
+  // 不能按数量丢老洞——那会让「洞之前的游标」错误地通过 has()(见上)。
   holes: Hole[]
 }
 
@@ -137,6 +141,13 @@ export function record(scope: string, data: string) {
     const seq = buffer.nextSeq++
     buffer.holes.push({ seq, id: parsed.id })
     buffer.cursorSeq.set(parsed.id, seq)
+    if (buffer.holes.length > MAX_HOLES) {
+      // 病态流(超大事件持续出现、淘汰水位线推进不了)→ 回退旧语义整段清空:
+      // 洞/cursorSeq 有界,所有客户端全量重同步,不出现「resumed 但漏事件」。
+      buffers.delete(scope)
+      log.warn("event too large to replay; too many holes, scope invalidated", { scope, bytes, holes: buffer.holes.length })
+      return
+    }
     log.warn("event too large to replay, gap recorded", { scope, bytes })
     return
   }

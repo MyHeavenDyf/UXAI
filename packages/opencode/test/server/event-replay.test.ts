@@ -213,3 +213,25 @@ test("GlobalBus.emit records events with no SSE subscriber (production path)", (
   expect(EventReplay.has(GLOBAL_REPLAY_SCOPE, id)).toBe(true)
   expect(EventReplay.since(GLOBAL_REPLAY_SCOPE, id)).toEqual([])
 })
+
+test("hole count is bounded: pathological oversized streams fall back to scope invalidation", () => {
+  const s = scope("hole-cap")
+  EventReplay.record(s, global("a"))
+  const huge = (i: number) =>
+    JSON.stringify({ payload: { id: `huge-${i}`, type: "x", properties: { blob: "x".repeat(600 * 1024) } } })
+  // 验收口径:10,000 个超大事件不造成无界增长(此处缩放为 1000,同一代码路径)
+  for (let i = 0; i < 1000; i++) EventReplay.record(s, huge(i))
+
+  // 超过 MAX_HOLES → 整段清空回退旧语义:洞与 cursorSeq 随缓冲一起释放
+  expect(EventReplay.size(s)).toBe(0)
+  expect(EventReplay.has(s, "a")).toBe(false)
+  // 有界:任意时刻洞数 ≤ MAX_HOLES(末段清空后新缓冲里剩余的洞是合法游标,
+  // 会被下一次超限或水位线修剪回收)
+  expect(EventReplay.stats().holes).toBeLessThanOrEqual(64)
+
+  // 清空后缓冲功能正常:新事件照常记录、可续传
+  EventReplay.record(s, global("fresh-1"))
+  EventReplay.record(s, global("fresh-2"))
+  expect(EventReplay.has(s, "fresh-1")).toBe(true)
+  expect(EventReplay.since(s, "fresh-1").map((entry) => entry.id)).toEqual(["fresh-2"])
+})
