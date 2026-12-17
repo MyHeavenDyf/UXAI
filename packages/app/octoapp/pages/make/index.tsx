@@ -174,6 +174,11 @@ const MAKE_IMAGE_MAX = 1024 * 1024
 // 超过此规模的文本不做 decode/渲染,防止巨型文件撑爆 store 与渲染器
 const MAX_LOCAL_PREVIEW_BYTES = 1024 * 1024
 
+/** 真分页:切换 session 的初始消息页大小(此前一次性拉 800 = 全量)。更早的历史由
+ *  maybeLoadHistory 在滚动接近顶部时经 history.loadMore 增量拉取;SSE 重连的 force
+ *  重取沿用 meta.initial 记录的本值,不会把分页会话扩回全量。 */
+const MAKE_INITIAL_MESSAGE_PAGE = 20
+
 // 跟踪已上报的设计方案打点（localStorage 持久化去重，跨重启不重报）
 const planTrackReported = createReportedSet("octo:make:design-plan-reported")
 
@@ -806,7 +811,8 @@ const sessionMessagesLoaded = createMemo(() => {
           // 重新激活时,store 可能被 evict 导致 sync.data.message[id] 变 undefined,
           // 此时 session ID 没变但 missing=true,旧条件不会重新 sync → 永远卡在 spinner。
           // sync.session.sync 内部已有 cached 去重 + loading 防并发,重复调用安全。
-          if (missing) void sync.session.sync(id).catch(() => {})
+          // 真分页:初始页 50 条,更早的历史滚到顶部时 loadMore 增量拉取(见 maybeLoadHistory)。
+          if (missing) void sync.session.sync(id, { limit: MAKE_INITIAL_MESSAGE_PAGE }).catch(() => {})
         } else {
           layout.lastSessionPerTab.setMake(sdk.directory, "")
         }
@@ -840,7 +846,7 @@ const sessionMessagesLoaded = createMemo(() => {
         const messages = (sync.data.message?.[id] ?? []) as Message[]
         if (messages.some((m) => isVisibleUserMessage(m, sync.data.part[m.id]))) return
         integrityForced.add(id)
-        sync.session.sync(id, { force: true }).catch(() => integrityForced.delete(id))
+        sync.session.sync(id, { force: true, limit: MAKE_INITIAL_MESSAGE_PAGE }).catch(() => integrityForced.delete(id))
       },
     ),
   )
@@ -883,7 +889,7 @@ const sessionMessagesLoaded = createMemo(() => {
       const id = params.id
       if (!id) return
       if (sync.data.message?.[id] === undefined) {
-        void sync.session.sync(id).catch(() => {})
+        void sync.session.sync(id, { limit: MAKE_INITIAL_MESSAGE_PAGE }).catch(() => {})
       }
     }
     const handleVisibility = () => {
@@ -1510,7 +1516,7 @@ const sessionMessagesLoaded = createMemo(() => {
     if (loadedChildSessions.has(id)) return Promise.resolve(true)
     const pending = childSyncInflight.get(id)
     if (pending) return pending
-    const promise = sync.session.sync(id).then(
+    const promise = sync.session.sync(id, { limit: MAKE_INITIAL_MESSAGE_PAGE }).then(
       () => {
         childSyncInflight.delete(id)
         loadedChildSessions.add(id)
@@ -1601,6 +1607,55 @@ const sessionMessagesLoaded = createMemo(() => {
   })
 
   const lastUserMessage = createMemo(() => userMessages().at(-1))
+
+  // P0 性能:历史很多时首屏一次性挂载全部轮次会长时间阻塞主线程(每轮 Markdown 的
+  // shiki/katex 解析跑在主线程,几十轮就是分钟级冻结)。渐进挂载:消息首次就绪时只挂
+  // 尾部窗口(默认视角在底部),更早轮次用 requestIdleCallback 空闲分批补挂;流式追加
+  // 的新消息天然落在窗口内,回填归零后全量挂载,向上 loadMore 的头前插不受影响。
+  const PROGRESSIVE_MOUNT_INITIAL = 8
+  const PROGRESSIVE_MOUNT_CHUNK = 4
+  const [mountedFrom, setMountedFrom] = createSignal(0)
+  const mountedTurns = createMemo(() => {
+    const msgs = userMessages()
+    const from = Math.min(mountedFrom(), msgs.length)
+    return from <= 0 ? msgs : msgs.slice(from)
+  })
+  // mountedTurns()[0] 在完整列表中的下标(fork 分叉标记按全列表下标定位)
+  const mountedOffset = createMemo(() => userMessages().length - mountedTurns().length)
+
+  let mountBackfillHandle: number | undefined
+  const cancelMountBackfill = () => {
+    if (mountBackfillHandle === undefined) return
+    if (typeof cancelIdleCallback === "function") cancelIdleCallback(mountBackfillHandle)
+    else clearTimeout(mountBackfillHandle)
+    mountBackfillHandle = undefined
+  }
+  const queueMountBackfill = () => {
+    cancelMountBackfill()
+    const schedule = () =>
+      typeof requestIdleCallback === "function" ? requestIdleCallback(step) : (setTimeout(step) as unknown as number)
+    const step = () => {
+      mountBackfillHandle = undefined
+      setMountedFrom((from) => Math.max(0, from - PROGRESSIVE_MOUNT_CHUNK))
+      if (mountedFrom() > 0) mountBackfillHandle = schedule()
+    }
+    mountBackfillHandle = schedule()
+  }
+
+  // 新 session 的消息首次就绪(切换会话/刷新后首载)→ 重置为尾部窗口并开始空闲回填
+  createEffect(
+    on(
+      () => [params.id, sessionMessagesLoaded()] as const,
+      ([id, loaded], prev) => {
+        if (!loaded) return
+        if (prev && prev[0] === id && prev[1]) return
+        setMountedFrom(Math.max(0, userMessages().length - PROGRESSIVE_MOUNT_INITIAL))
+        queueMountBackfill()
+      },
+    ),
+  )
+  onCleanup(cancelMountBackfill)
+
 
   // 锚点轨道只对「有用户气泡的真实输入」生成锚点:子会话内部消息(路由派发的 task
   // prompt/表单回填,气泡已隐藏)与压缩续跑注入不是用户输入,生成锚点会造成锚点与
@@ -3883,6 +3938,58 @@ const sessionMessagesLoaded = createMemo(() => {
   // 对话区视口/内容元素（供 TurnAnchorNav 响应式读取；autoScroll.scrollRef 本身是 ref setter）
   const [chatViewportEl, setChatViewportEl] = createSignal<HTMLElement | undefined>(undefined)
   const [chatContentEl, setChatContentEl] = createSignal<HTMLElement | undefined>(undefined)
+
+  // 真分页:滚动接近顶部时增量拉取更早的历史。prepend 在视口上方增长——浏览器保持绝对
+  // scrollTop 会让正在看的内容被顶走,须按高度差补偿(loadMessages 的 Solid batch 同步
+  // flush,await 返回时 DOM 已更新,立即补偿即可)。
+  const [historyLoading, setHistoryLoading] = createSignal(false)
+  const maybeLoadHistory = () => {
+    const sid = params.id
+    const vp = chatViewportEl()
+    if (!sid || !vp || vp.scrollTop > 400) return
+    if (!sync.session.history.more(sid)) return
+    const prevHeight = vp.scrollHeight
+    const prevTop = vp.scrollTop
+    setHistoryLoading(true)
+    void sync.session.history
+      .loadMore(sid, MAKE_INITIAL_MESSAGE_PAGE)
+      .then(() => {
+        const el = chatViewportEl()
+        if (el) el.scrollTop = prevTop + (el.scrollHeight - prevHeight)
+      })
+      .catch(() => {})
+      .finally(() => setHistoryLoading(false))
+  }
+
+  // 回顶部(锚点轨道 ⤒):循环拉完全部剩余历史再跳顶。数据拉取是纯 IO(渲染由渐进挂载
+  // + content-visibility + Markdown 可见才解析兜底),拉完一次性挂载全部轮次后平滑滚顶。
+  // 视口锚定同 maybeLoadHistory(每批 prepend 后保持视觉位置,避免加载期间内容跳动)。
+  const [jumpToTopLoading, setJumpToTopLoading] = createSignal(false)
+  const hasMoreHistory = createMemo(() => !!params.id && sync.session.history.more(params.id))
+  const jumpToTop = async () => {
+    const sid = params.id
+    if (!sid || jumpToTopLoading()) return
+    setJumpToTopLoading(true)
+    setHistoryLoading(true)
+    try {
+      let guard = 0
+      while (sync.session.history.more(sid) && guard++ < 100) {
+        const prevHeight = chatViewportEl()?.scrollHeight ?? 0
+        const prevTop = chatViewportEl()?.scrollTop ?? 0
+        await sync.session.history.loadMore(sid, 200)
+        const el = chatViewportEl()
+        if (el) el.scrollTop = prevTop + (el.scrollHeight - prevHeight)
+      }
+      setMountedFrom(0)
+      requestAnimationFrame(() => {
+        const el = chatViewportEl()
+        if (el) el.scrollTo({ top: 0, behavior: "smooth" })
+      })
+    } finally {
+      setHistoryLoading(false)
+      setJumpToTopLoading(false)
+    }
+  }
 
   // Bug 修复 B：切换 session 时重置 ResultViewer 的 Tabs 和关闭 popover
   // 同时尝试恢复当前主 session 的设计规划子 session（包括初次渲染和切换时）
@@ -7369,7 +7476,10 @@ onPreview={(url) => {
                   setChatViewportEl(el)
                   autoScroll.scrollRef(el)
                 }}
-                onScroll={autoScroll.handleScroll}
+                onScroll={() => {
+                  autoScroll.handleScroll()
+                  maybeLoadHistory()
+                }}
                 onMouseUp={autoScroll.handleInteraction}
               >
                 <div
@@ -7379,6 +7489,12 @@ onPreview={(url) => {
                   }}
                   class="make-chat-content pt-4 flex flex-col gap-4"
                 >
+                    {/* 真分页:向上加载历史时的顶部指示(loadMore 进行中且消息已加载) */}
+                    <Show when={historyLoading()}>
+                      <div class="flex items-center justify-center" style={{ padding: "4px 0", "font-size": "12px", "line-height": "18px", color: "rgba(0,0,0,0.45)" }}>
+                        加载历史消息…
+                      </div>
+                    </Show>
                     <Show when={resultViewMode() === "plan" && activePlanSessionId()}>
                       <div
                         class="flex items-center justify-between mx-3"
@@ -7429,15 +7545,15 @@ onPreview={(url) => {
                       </div>
                     </Show>
 
-                    <Show when={userMessages().length > 0}>
+                    <Show when={mountedTurns().length > 0}>
                       <InsightTurn
-                        sessionID={userMessages()[0].sessionID || params.id!}
-                        messageID={userMessages()[0].id}
-                        status={sync.data.session_status[userMessages()[0].sessionID] ?? sessionStatus()}
-                        active={sessionActive(sync.data.session_status[userMessages()[0].sessionID ?? params.id!])}
+                        sessionID={mountedTurns()[0].sessionID || params.id!}
+                        messageID={mountedTurns()[0].id}
+                        status={sync.data.session_status[mountedTurns()[0].sessionID] ?? sessionStatus()}
+                        active={sessionActive(sync.data.session_status[mountedTurns()[0].sessionID ?? params.id!])}
                         mainSessionID={params.id}
                         childSessionIDs={[...childSessionIDs()]}
-                        hideUserBubble={isHiddenTaskPromptMessage(userMessages()[0], params.id)}
+                        hideUserBubble={isHiddenTaskPromptMessage(mountedTurns()[0], params.id)}
                         elapsedText={elapsedText()}
                         blockTime={blockTime()}
                         onAbort={halt}
@@ -7445,13 +7561,13 @@ onPreview={(url) => {
                         onOpenLocalFile={handleOpenLocalFile}
                         onOpenAttachment={handleOpenAttachment}
                         projectDir={projectDir()}
-                        onBranchMessage={(userMessages()[0].sessionID ?? params.id) === params.id ? () => handleBranchToMessage(userMessages()[0]) : undefined}
+                        onBranchMessage={(mountedTurns()[0].sessionID ?? params.id) === params.id ? () => handleBranchToMessage(mountedTurns()[0]) : undefined}
                         onContinue={handleContinue}
                         onChildSession={ensureChildSession}
                         deltaLog={deltaLog()}
                         onFormSubmit={(text) => setPrompt(text)}
                         compactDisabled={contextCompactionDisabled()}
-                        onCompact={() => confirmCompactContext(userMessages()[0].sessionID || params.id!)}
+                        onCompact={() => confirmCompactContext(mountedTurns()[0].sessionID || params.id!)}
                         hasQuestionRequest={!!questionRequest()}
                         hasRunningTool={hasRunningTool() && !toolStale()}
                         onFilesRefresh={() => {
@@ -7460,24 +7576,24 @@ onPreview={(url) => {
                         }}
                         skillToolCalls={skillToolCalls()}
                         skillConfig={skillConfig()}
-                        canRevert={!effectiveBusy() && (userMessages()[0].sessionID ?? params.id) === params.id}
-                        showRevert={userMessages()[0].id === lastMainMessageID()}
-                        showRegenerate={userMessages()[0].id === lastMainMessageID()}
-                        revertPanelOpen={revertPanelID() === userMessages()[0].id}
-                        onRevertPanelOpenChange={(open) => setRevertPanelID(open ? userMessages()[0].id : (revertPanelID() === userMessages()[0].id ? null : revertPanelID()))}
-                        onRevertToMessage={() => handleRevertToMessage(userMessages()[0])}
-                        onRegenerateMessage={() => handleRegenerateMessage(userMessages()[0])}
+                        canRevert={!effectiveBusy() && (mountedTurns()[0].sessionID ?? params.id) === params.id}
+                        showRevert={mountedTurns()[0].id === lastMainMessageID()}
+                        showRegenerate={mountedTurns()[0].id === lastMainMessageID()}
+                        revertPanelOpen={revertPanelID() === mountedTurns()[0].id}
+                        onRevertPanelOpenChange={(open) => setRevertPanelID(open ? mountedTurns()[0].id : (revertPanelID() === mountedTurns()[0].id ? null : revertPanelID()))}
+                        onRevertToMessage={() => handleRevertToMessage(mountedTurns()[0])}
+                        onRegenerateMessage={() => handleRegenerateMessage(mountedTurns()[0])}
                         onArtifactSaved={recordArtifactInit}
                         onHtmlArtifactSaved={handleHtmlArtifactSaved}
                         fastuiNotification={fastuiNotification}
                         onGtsLinkArtifact={handleGtsLinkArtifact}
                         onPageLinkArtifact={handlePageLinkArtifact}
                       />
-                      <Show when={forkedFromMarker()?.afterIndex === 0}>
+                      <Show when={forkedFromMarker()?.afterIndex === mountedOffset()}>
                         <ForkedFromMarker />
                       </Show>
                     </Show>
-                    <For each={userMessages().slice(1)}>
+                    <For each={mountedTurns().slice(1)}>
                       {(msg, i) => {
                         const messageSessionID = msg.sessionID || params.id!
                         return (
@@ -7525,7 +7641,7 @@ onPreview={(url) => {
                             onGtsLinkArtifact={handleGtsLinkArtifact}
                             onPageLinkArtifact={handlePageLinkArtifact}
                           />
-                          <Show when={forkedFromMarker()?.afterIndex === i() + 1}>
+                          <Show when={forkedFromMarker()?.afterIndex === mountedOffset() + i() + 1}>
                             <ForkedFromMarker />
                           </Show>
                           </>
@@ -7546,6 +7662,9 @@ onPreview={(url) => {
                 sessionID={params.id}
                 viewport={chatViewportEl}
                 content={chatContentEl}
+                hasMore={hasMoreHistory()}
+                jumpLoading={jumpToTopLoading()}
+                onJumpToTop={() => void jumpToTop()}
               />
               </div>
 

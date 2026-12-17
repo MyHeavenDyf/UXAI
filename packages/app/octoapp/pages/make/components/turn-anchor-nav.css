@@ -5,6 +5,50 @@
   transform: translateY(-50%);
   z-index: 5;
   pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+/* 回顶部按钮(⤒):上方还有未加载历史时出现;加载中转 spinner 并禁点 */
+.octo-turn-anchor-top {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin: 0 0 8px;
+  padding: 0;
+  background: none;
+  border: none;
+  border-radius: 4px;
+  color: rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+}
+
+.octo-turn-anchor-top:hover:not(:disabled) {
+  color: #0a59f7;
+}
+
+.octo-turn-anchor-top:disabled {
+  cursor: default;
+}
+
+.octo-turn-anchor-top-spin {
+  display: block;
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid rgba(10, 89, 247, 0.2);
+  border-top-color: #0a59f7;
+  border-radius: 999px;
+  animation: octo-turn-anchor-spin 0.7s linear infinite;
+}
+
+@keyframes octo-turn-anchor-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .octo-turn-anchor-list {
