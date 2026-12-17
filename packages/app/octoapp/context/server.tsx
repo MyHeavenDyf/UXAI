@@ -198,10 +198,12 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
 
     function startHealthPolling(conn: ServerConnection.Any) {
       // SSE 心跳判活让路 + 失败退避,见 createHealthPoller 注释。
+      // 判活按服务器隔离:只认连接到「本连接对应服务器」的事件流活性,
+      // 切换服务器不继承旧状态。
       const poller = createHealthPoller({
         check: () => checkServerHealth(conn.http),
         onResult: (healthy) => setState("healthy", healthy),
-        sseAlive: sseAliveWithin,
+        sseAlive: (ms) => sseAliveWithin(ServerConnection.key(conn), ms),
       })
       poller.start()
       return () => poller.stop()

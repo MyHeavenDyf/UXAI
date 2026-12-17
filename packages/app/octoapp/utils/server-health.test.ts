@@ -210,3 +210,40 @@ describe("createHealthPoller", () => {
     expect(results.every((x) => x === false)).toBe(true)
   })
 })
+
+describe("createHealthPoller backoff reset on SSE recovery", () => {
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+  test("SSE 恢复后重置退避:再次断流的首轮探测回到基础间隔", async () => {
+    let sseAlive = false
+    const stamps: number[] = []
+    const poller = createHealthPoller({
+      check: () => {
+        stamps.push(Date.now())
+        return Promise.resolve({ healthy: false })
+      },
+      onResult: () => {},
+      sseAlive: () => sseAlive,
+      intervalMs: 20,
+      maxIntervalMs: 80,
+    })
+
+    poller.start()
+    // 阶段一:失败若干轮,退避升到 40ms+
+    await sleep(70)
+    // 阶段二:SSE 恢复 → 跳过探测并重置退避
+    sseAlive = true
+    await sleep(50)
+    // 阶段三:再次断流,下一轮探测应按基础间隔 20ms 到达;
+    // 若退避未重置,则要等 40~80ms —— 30ms 上限即可区分两种行为。
+    sseAlive = false
+    const silentSince = Date.now()
+    await sleep(30)
+    poller.stop()
+
+    expect(stamps.length).toBeGreaterThan(0)
+    const next = stamps[stamps.length - 1]!
+    expect(next).toBeGreaterThanOrEqual(silentSince)
+    expect(next - silentSince).toBeLessThanOrEqual(30)
+  })
+})

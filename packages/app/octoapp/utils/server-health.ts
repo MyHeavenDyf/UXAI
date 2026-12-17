@@ -143,6 +143,9 @@ export function createHealthPoller(input: {
   const run = async () => {
     if (!alive || busy) return
     if (input.sseAlive(sseGraceMs)) {
+      // SSE 活着 = 服务端健康:跳过探测的同时重置退避——否则上一轮故障拉长的
+      // 间隔会延续到下一次断流,首轮探测最坏要等 60s(2026-12-17 复核项)。
+      current = intervalMs
       input.onResult(true)
       schedule()
       return
