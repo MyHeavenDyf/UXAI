@@ -5,6 +5,7 @@ import { makeEventListener } from "@solid-primitives/event-listener"
 import { batch, onCleanup, onMount } from "solid-js"
 import z from "zod"
 import { createSdkForServer } from "@/utils/server"
+import { markSSEAlive } from "@/utils/sse-liveness"
 import { useLanguage } from "./language"
 import { usePlatform } from "./platform"
 import { useServer } from "./server"
@@ -145,6 +146,8 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
     let watchdogTripped = false
     const resetHeartbeat = () => {
       lastEventAt = Date.now()
+      // 任何事件(含心跳)都证明服务端活着:health HTTP 轮询据此让路。
+      markSSEAlive()
       if (heartbeat) clearTimeout(heartbeat)
       heartbeat = setTimeout(() => {
         watchdogTripped = true

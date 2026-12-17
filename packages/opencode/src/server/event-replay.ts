@@ -15,10 +15,23 @@ const MAX_SCOPES = 64
 
 export type ReplayEntry = { id: string; data: string }
 
+// 超大事件(>MAX_ENTRY_BYTES)无法回放,在缓冲里占一个 seq 槽位成为「洞」。
+type Hole = { seq: number; id: string }
+
 type ReplayBuffer = {
-  entries: ReplayEntry[]
-  ids: Set<string>
+  // 只存真实可回放事件;seq 单调递增,含洞占用的槽位。
+  entries: Array<ReplayEntry & { seq: number }>
+  // id → seq 游标索引,含洞的 id(在线客户端收到过超大事件,游标可落在其上)。
+  cursorSeq: Map<string, number>
   bytes: number
+  nextSeq: number
+  // 已被 trim 淘汰的最大 seq(水位线)。洞只在落后该水位线时修剪:
+  // 此时比洞更早的游标必然已被淘汰,洞的失效作用不再命中任何在册游标。
+  evictedUpTo: number
+  // 升序;洞之后的游标仍可续传,洞之前的必须全量 bootstrap。
+  // 不设条数上限:按上限丢老洞会让「洞之前的游标」错误地通过 has()(见上),
+  // 超大事件本身是病态个例,洞的内存开销可忽略。
+  holes: Hole[]
 }
 
 // Global 与 Instance 事件的数据结构、作用域都不同，必须分缓冲。
@@ -32,7 +45,14 @@ function bufferFor(scope: string) {
     buffers.set(scope, existing)
     return existing
   }
-  const created: ReplayBuffer = { entries: [], ids: new Set(), bytes: 0 }
+  const created: ReplayBuffer = {
+    entries: [],
+    cursorSeq: new Map(),
+    bytes: 0,
+    nextSeq: 1,
+    evictedUpTo: 0,
+    holes: [],
+  }
   buffers.set(scope, created)
   while (buffers.size > MAX_SCOPES) {
     const oldest = buffers.keys().next()
@@ -42,15 +62,26 @@ function bufferFor(scope: string) {
   return created
 }
 
+// 洞只影响「游标 seq < 洞 seq」的续传;只有当淘汰水位线越过洞之后,
+// 比洞更早的游标才必然已不在册——此时修剪洞是安全的。
+function pruneHoles(buffer: ReplayBuffer) {
+  while (buffer.holes.length > 0 && buffer.holes[0]!.seq <= buffer.evictedUpTo) {
+    const hole = buffer.holes.shift()!
+    buffer.cursorSeq.delete(hole.id)
+  }
+}
+
 function trim(buffer: ReplayBuffer) {
   // 同时限制条数与累计字节。被淘汰的 id 从索引移除，其游标随之失效 →
   // 下次重连 has() 为 false，走全量 bootstrap，不会出现「resumed 但不完整」。
   while (buffer.entries.length > MAX_REPLAY || (buffer.bytes > MAX_REPLAY_BYTES && buffer.entries.length > 1)) {
     const dropped = buffer.entries.shift()
     if (!dropped) break
-    buffer.ids.delete(dropped.id)
+    buffer.cursorSeq.delete(dropped.id)
     buffer.bytes -= Buffer.byteLength(dropped.data, "utf8")
+    buffer.evictedUpTo = dropped.seq
   }
+  pruneHoles(buffer)
 }
 
 function parse(data: string): { id?: string; type?: string } | undefined {
@@ -95,44 +126,61 @@ export function record(scope: string, data: string) {
   if (!parsed?.id) return
   // 心跳只保活，不参与断线补偿：记录它们只会污染缓冲并在重连时回放无用帧。
   if (parsed.type === "server.heartbeat") return
-  if (Buffer.byteLength(data, "utf8") > MAX_ENTRY_BYTES) {
-    // 单条超大事件无法安全缓存。清空该 scope 让所有游标失效，下次重连走全量
-    // bootstrap，而不是让客户端带着「resumed=true」漏掉这条事件。
-    buffers.delete(scope)
-    log.warn("event too large to replay, scope invalidated", { scope, bytes: Buffer.byteLength(data, "utf8") })
+  const buffer = bufferFor(scope)
+  if (buffer.cursorSeq.has(parsed.id)) return
+  const bytes = Buffer.byteLength(data, "utf8")
+  if (bytes > MAX_ENTRY_BYTES) {
+    // 超大事件占一个 seq 槽成为「洞」:游标在洞之前(断连中错过它)的客户端
+    // has() 为 false → 全量 bootstrap,正确性与原「整段清空」一致;游标在洞
+    // 之后(在线收到过它,包括恰好落在洞 id 上)仍可增量续传——不再被一次
+    // 512KB+ 事件把所有重连客户端连坐成全量风暴(2026-12-17 卡顿 HAR)。
+    const seq = buffer.nextSeq++
+    buffer.holes.push({ seq, id: parsed.id })
+    buffer.cursorSeq.set(parsed.id, seq)
+    log.warn("event too large to replay, gap recorded", { scope, bytes })
     return
   }
-  const buffer = bufferFor(scope)
-  if (buffer.ids.has(parsed.id)) return
-  buffer.entries.push({ id: parsed.id, data })
-  buffer.ids.add(parsed.id)
-  buffer.bytes += Buffer.byteLength(data, "utf8")
+  const seq = buffer.nextSeq++
+  buffer.entries.push({ id: parsed.id, data, seq })
+  buffer.cursorSeq.set(parsed.id, seq)
+  buffer.bytes += bytes
   trim(buffer)
 }
 
 /**
- * 返回 `lastEventId` 之后的事件。找不到该 id（进程重启 / 缓冲轮转 / 被淘汰）时返回空数组。
+ * 返回 `lastEventId` 之后的事件。找不到该 id（进程重启 / 缓冲轮转 / 被淘汰）返回空数组。
+ * 游标与当前之间隔着洞（超大事件未入缓冲）时同样返回空数组，且 `has()` 为 false——
+ * 客户端必须全量 bootstrap，不能带着「resumed=true」漏事件。
  */
 export function since(scope: string, lastEventId: string | undefined): ReplayEntry[] {
   if (!lastEventId) return []
   const buffer = buffers.get(scope)
   if (!buffer) return []
-  const index = buffer.entries.findLastIndex((entry) => entry.id === lastEventId)
-  if (index === -1) return []
-  const replay = buffer.entries.slice(index + 1)
+  const seq = buffer.cursorSeq.get(lastEventId)
+  if (seq === undefined) return []
+  if (buffer.holes.some((hole) => hole.seq > seq)) {
+    log.debug("replay blocked by gap", { scope, lastEventId, holes: buffer.holes.length })
+    return []
+  }
+  const replay = buffer.entries
+    .filter((entry) => entry.seq > seq)
+    .map(({ id, data }) => ({ id, data }))
   if (replay.length > 0) log.debug("replay", { scope, lastEventId, count: replay.length })
   return replay
 }
 
 /**
- * 客户端带来的 Last-Event-ID 是否仍在本进程缓冲内。
- * false 表示无法增量续传（首次连接 / 服务端重启 / 缓冲已轮转），客户端必须全量重拉。
- *
- * 由于记录发生在事件产生路径，`has()` 为 true 即代表「从该游标到当前的事件记录完整」。
+ * 客户端带来的 Last-Event-ID 是否仍在本进程缓冲内,且从它到当前的事件记录完整
+ * (中途无洞)。false 表示无法增量续传（首次连接 / 服务端重启 / 缓冲已轮转 / 有洞），
+ * 客户端必须全量重拉。
  */
 export function has(scope: string, lastEventId: string | undefined): boolean {
   if (!lastEventId) return false
-  return buffers.get(scope)?.ids.has(lastEventId) ?? false
+  const buffer = buffers.get(scope)
+  if (!buffer) return false
+  const seq = buffer.cursorSeq.get(lastEventId)
+  if (seq === undefined) return false
+  return !buffer.holes.some((hole) => hole.seq > seq)
 }
 
 /** Instance 销毁时清理对应 scope，避免 buffers 随 workspace 切换无限增长。 */
@@ -147,9 +195,11 @@ export function size(scope: string) {
 export function stats() {
   let entries = 0
   let bytes = 0
+  let holes = 0
   for (const buffer of buffers.values()) {
     entries += buffer.entries.length
     bytes += buffer.bytes
+    holes += buffer.holes.length
   }
-  return { scopes: buffers.size, entries, bytes }
+  return { scopes: buffers.size, entries, bytes, holes }
 }

@@ -2,7 +2,8 @@ import { createSimpleContext } from "@opencode-ai/ui/context"
 import { type Accessor, batch, createEffect, createMemo, onCleanup } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Persist, persisted } from "@/utils/persist"
-import { useCheckServerHealth } from "@/utils/server-health"
+import { createHealthPoller, useCheckServerHealth } from "@/utils/server-health"
+import { sseAliveWithin } from "@/utils/sse-liveness"
 import { isValidUserPath } from "@/utils/path-valid"
 import type { Domain, ProductLine, Product, Version } from "@/network/types"
 
@@ -10,7 +11,6 @@ import type { Domain, ProductLine, Product, Version } from "@/network/types"
 export type WorkspaceKind = "normal" | "code"
 type StoredProject = { worktree: string; expanded: boolean; kind?: WorkspaceKind }
 type StoredServer = string | ServerConnection.HttpBase | ServerConnection.Http
-const HEALTH_POLL_INTERVAL_MS = 10_000
 
 export function normalizeServerUrl(input: string) {
   const trimmed = input.trim()
@@ -157,28 +157,14 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
     const healthy = () => state.healthy
 
     function startHealthPolling(conn: ServerConnection.Any) {
-      let alive = true
-      let busy = false
-
-      const run = () => {
-        if (busy) return
-        busy = true
-        void check(conn)
-          .then((next) => {
-            if (!alive) return
-            setState("healthy", next)
-          })
-          .finally(() => {
-            busy = false
-          })
-      }
-
-      run()
-      const interval = setInterval(run, HEALTH_POLL_INTERVAL_MS)
-      return () => {
-        alive = false
-        clearInterval(interval)
-      }
+      // SSE 心跳判活让路 + 失败退避,见 createHealthPoller 注释。
+      const poller = createHealthPoller({
+        check: () => checkServerHealth(conn.http),
+        onResult: (healthy) => setState("healthy", healthy),
+        sseAlive: sseAliveWithin,
+      })
+      poller.start()
+      return () => poller.stop()
     }
 
     function setActive(input: ServerConnection.Key) {
@@ -213,8 +199,6 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
     }
 
     const isReady = createMemo(() => ready() && !!state.active)
-
-    const check = (conn: ServerConnection.Any) => checkServerHealth(conn.http).then((x) => x.healthy)
 
     createEffect(() => {
       const current_ = current()
