@@ -52,9 +52,17 @@ if (!existsSync(nodeSource)) {
   process.exit(1)
 }
 
-const nodeVersion = JSON.parse(
-  (await import("node:child_process")).execFileSync(nodeSource, ["-p", "JSON.stringify(process.versions.node)"]).toString(),
-) as string
+// The staged binary's own facts, not the staging host's: under Rosetta the two
+// differ, and the manifest is what afterPack compares with the package target
+// (M8 B-07).
+const nodeInfo = JSON.parse(
+  (
+    await import("node:child_process")
+  ).execFileSync(nodeSource, ["-p", "JSON.stringify({ version: process.versions.node, platform: process.platform, arch: process.arch })"]).toString(),
+) as { version: string; platform: string; arch: string }
+const nodeVersion = nodeInfo.version
+/** Windows cannot execute a file without the `.exe` suffix. */
+const NODE_BIN_NAME = nodeInfo.platform === "win32" ? "node.exe" : "node"
 const [major, minor] = nodeVersion.split(".").map(Number)
 if (major! < 24 || (major === 24 && minor! < 9)) {
   console.error(`stage-runtime: DSH needs Node >= 24.9, ${nodeSource} is ${nodeVersion}`)
@@ -95,8 +103,9 @@ if (existsSync(MANIFEST)) {
   try {
     const current = JSON.parse(readFileSync(MANIFEST, "utf-8")) as {
       dsh?: { version?: string }
-      node?: { version?: string }
+      node?: { version?: string; bin?: string }
       arch?: string
+      platform?: string
       plugins?: string[]
     }
     const nodeVersion = JSON.parse(
@@ -108,7 +117,12 @@ if (existsSync(MANIFEST)) {
     if (
       current.dsh?.version === dshVersion &&
       current.node?.version === nodeVersion &&
-      current.arch === process.arch &&
+      // The manifest must describe the staged binary, not the staging host
+      // (M8 B-07): a manifest written before platform was recorded has to be
+      // restaged, or afterPack cannot enforce the target.
+      current.arch === nodeInfo.arch &&
+      current.platform === nodeInfo.platform &&
+      current.node?.bin === join("node", "bin", NODE_BIN_NAME) &&
       JSON.stringify(current.plugins ?? []) === stagedPlugins &&
       existsSync(stagedBin) &&
       existsSync(join(LICENSE_DEST, "LGPL-3.0.txt")) &&
@@ -130,8 +144,8 @@ mkdirSync(join(NODE_DEST, "bin"), { recursive: true })
 
 console.log(`stage-runtime: copying DSH ${dshPkg.version} from ${dshSource}`)
 cpSync(dshSource, join(DSH_DEST, "node_modules"), { recursive: true, verbatimSymlinks: true })
-cpSync(nodeSource, join(NODE_DEST, "bin", "node"))
-chmodSync(join(NODE_DEST, "bin", "node"), 0o755)
+cpSync(nodeSource, join(NODE_DEST, "bin", NODE_BIN_NAME))
+chmodSync(join(NODE_DEST, "bin", NODE_BIN_NAME), 0o755)
 cpSync(join(dshSource, "@deepseek-ai", "dsh", "LICENSE"), join(DSH_DEST, "LICENSE"))
 
 // Licence texts for the closed runtime (Node itself, plus LGPL/MPL obligations
@@ -146,7 +160,7 @@ writeFileSync(
   JSON.stringify(
     {
       dsh: { version: dshPkg.version, bin: join("dsh", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js") },
-      node: { version: nodeVersion, bin: join("node", "bin", "node") },
+      node: { version: nodeVersion, bin: join("node", "bin", NODE_BIN_NAME), platform: nodeInfo.platform, arch: nodeInfo.arch },
       plugins: bundledPlugins,
       licenses: {
         texts: "licenses",
@@ -155,7 +169,8 @@ writeFileSync(
         notices: "THIRD_PARTY_NOTICES.md",
         packages: "THIRD_PARTY_PACKAGES.md",
       },
-      arch: process.arch,
+      platform: nodeInfo.platform,
+      arch: nodeInfo.arch,
       stagedAt: new Date().toISOString(),
     },
     null,

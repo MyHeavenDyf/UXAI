@@ -1,7 +1,7 @@
 # 进度
 
-**更新时间：** 2026-12-17（第十二轮 M7 生产可靠性加固已完成；第十一轮 M0–M6 主体已完成）
-**当前阶段：** **第十二轮 M7 生产可靠性加固** —— 依据 `M7_RELIABILITY_TASKBOOK.md`（评审报告 + 独立代码核验），四项正确性修复已落地（R-94…R-100 / D-116 / `TEST_MATRIX.md` §27）。**下方「阶段 0–9」为上一轮（2026-12-14）已完成的历史记录，保留备查，不再是当前阶段。** 当前基线见 `BASELINE.md`，主线同步见 `DEV_SYNC_MATRIX.md`，试合并冲突见 `TRIAL_MERGE_CONFLICTS.md`。
+**更新时间：** 2026-12-17（第十三轮 M8 代码评审与优化；第十二轮 M7 已完成）
+**当前阶段：** **第十三轮 M8** —— 依据 `docs/goal/OctoAgent_DSH_M8代码评审与优化任务书_20261217.md`（评审报告 + 独立代码核验 + 逐条先红后绿）。M8-0…M8-E 已完成，M8-F 收尾中；逐阶段记录见任务书 §11，测试证据见 `TEST_MATRIX.md` §28。**下方「阶段 0–9」与「第十一轮」为历史记录，保留备查。** 当前基线见 `BASELINE.md`，主线同步见 `DEV_SYNC_MATRIX.md`，试合并冲突见 `TRIAL_MERGE_CONFLICTS.md`。
 
 ### 第十一轮现状（2026-12-17）
 
@@ -172,8 +172,7 @@
 
 ## 未完成事项
 
-- 阶段 2 剩余：`octo-runtime` 插件协议与控制面通道形态（i / ii）；Adapter 契约与事件映射表；R-30 双后端契约一致性测试；R-35 SDK 重新生成；D-006 的 v2 废弃标记。
-- 阶段 1 遗留：判据 1 的两个硬约束（Electron 42 不受支持 → 独立 Node 分发；体积 840 MB 超 150 MB 目标）需在阶段 8/9 解决或由产品接受；C4 审批通道待阶段 6 验证；C7 MCP OAuth 待自建。
+（本节原为阶段 0/1 的遗留清单，已被后续轮次取代；当前未完成项以本文件末尾「第十三轮 M8」与 `RISK_REGISTER.md` / `RELEASE_CHECKLIST.md` §13 为准。）
 
 ## 代码变更
 
@@ -313,8 +312,7 @@
 | M3-7 | 持久化 dispatch 记录、退避、可取消 | M3 | **已完成** | `runtime_dispatch` 表 + `Dispatch`；暂停/取消取消待发调度；扫描重试到期 dispatch |
 | M3-7b | 会话 idle 触发续跑 | M3 | **已完成** | `onSessionIdle` 检查停滞计划并提交续跑（同代次只一次） |
 | M3-7c | 网络/额度恢复触发 | M3 | **部分** | 提交失败按 30s→10m 退避由扫描重试；额度/网络错误的专门分类尚未做 |
-| M3-8 | 步骤 interrupted/recovering 状态；连续三次崩溃恢复验证 | M3 | **部分** | 连续三次崩溃恢复测试已通过（`m3-recovery.integration.test.ts`）；步骤级 interrupted/recovering 状态仍待做 |
-| M3-8 | 状态机完整化（步骤 interrupted/recovering、awaiting_confirmation）与连续三次崩溃恢复验证 | M3 | **待做** | — |
+| M3-8 | 步骤 interrupted/recovering 状态；连续三次崩溃恢复验证 | M3 | **已完成** | 步骤级 `state`（`recovering` / `queued_after_interruption` / `awaiting_confirmation`，M8 起另有 `awaiting_disposition`）已实现；连续三次崩溃恢复见 `m3-recovery.integration.test.ts`。（此前同一编号的两行状态互相矛盾，已合并。） |
 
 **M3 已落地行为**
 
@@ -380,3 +378,25 @@
 | E | DSH runtime fork 是否支持 `title` | dev 服务层已支持；DSH 分支 runtime 路径未传 |
 
 详细依据见 `TRIAL_MERGE_CONFLICTS.md` §高风险项与取舍点。
+
+---
+
+## 第十三轮 M8（2026-12-17）
+
+**任务书：** `docs/goal/OctoAgent_DSH_M8代码评审与优化任务书_20261217.md`（逐阶段记录见其 §11）
+**基线：** `87804189a`（`docs(M6): R-94 受控验证`）；**改动全部在工作区，未提交、未推送、未合入 dev。**
+**环境：** macOS arm64；真实 DSH `0.2.2-rc.5`（`.tmp/dsh`）+ Node `24.22.3`（`.tmp/node24`）。
+
+| 阶段 | 内容 | 状态 | 证据 |
+|---|---|---|---|
+| M8-0 | P0：B-01 越权、B-03 resume 重排、M8-01/02/03 Dispatch/Receipt 权威状态 | 已完成 | 任务书 §11；`test/runtime/m8-reliability.test.ts` |
+| M8-A | B-02 父链、B-04 删除清理、B-05 bridge 健壮性、B-06 列表分页、B-10 事件串行 | 已完成 | 同上 + `m8-b05-bridges.test.ts` / `m8-b10-event-order.test.ts` |
+| M8-B | M8-04 停止确认原语与 cancelling、M8-05 副作用人工处置 | 已完成 | `test/server/agent-tasks-stop.test.ts`；SDK 已重新生成 |
+| M8-C | M8-06 实例身份、M8-07 持久化路由 | 已完成 | 迁移 `20261217143000_runtime_dispatch_reconciliations`、`20261217160000_runtime_session_map_route` |
+| M8-D | B-07 打包、B-08 CI、B-09 分页；M8-08 真实 DSH 回归 + 六个 dispatch 窗口 SIGKILL + 多宿主 sweep | 已完成 | `TEST_MATRIX.md` §28；`script/verify-dispatch-crash.ts` |
+| M8-E | UX-01 多计划、UX-02 Agent 拓扑、UX-07 操作体验 | 已完成 | `packages/app` 任务中心 26 pass / 0 fail |
+| M8-F | 兼容矩阵、文档同步、范围内打包验证 | 收尾中 | `test/runtime/capability.test.ts`；`RELEASE_CHECKLIST.md` §13 |
+
+**当前测试口径（2026-12-17，工作区）**：`test/runtime`（真实 DSH）444 pass / 8 skip / 0 fail（60 文件）；无 DSH 350 pass / 143 skip / 0 fail；`test/server` 277 pass / 11 fail（全部属于 HEAD 基线失败集合）；`packages/desktop` 217 pass / 0 fail；`packages/app` 任务中心 26 pass / 0 fail；opencode / desktop / app typecheck 通过。
+
+**M8 遗留（未在本轮解决）**：工具级副作用去重（R-10）；占位符回执窗口（`begin` ↔ `commit`）的真实崩溃注入；`needs-operator` / `blocked` 与 M8-05 处置入口的产品 UI；UX-03/04/05/06（按 D-M8-02 移出本轮）；R-92 / R-93 性能预算（用户已决定不优化）；8h soak、签名公证、Windows（范围外）。

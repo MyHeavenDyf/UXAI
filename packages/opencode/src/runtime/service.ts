@@ -11,7 +11,7 @@ import { listRuntimeAgents, startAgentBridge, type AgentBridge } from "./agent-b
 import { startTaskBridge, type TaskBridge } from "./task-bridge"
 import { PLAN_TOOL_IDS } from "./plan-tools"
 import { ensureSessionMapping } from "./session-resolve"
-import { RuntimeInstances } from "./runtime-registry"
+import { RuntimeInstances, readOrCreateHostID } from "./runtime-registry"
 import { Dispatch } from "./dispatch"
 import { extractForRuntimeSession } from "./memory"
 import { RuntimeSessionMap } from "./session-map"
@@ -152,8 +152,23 @@ function scheduleLeaseSweep() {
   leaseTimer.unref?.()
 }
 
+/**
+ * The prompt that asks a session to continue a recovered plan.
+ *
+ * Exported so the crash harness of M8-08 submits the very same payload: a retry
+ * under the same idempotency key with a different payload is a conflict, not a
+ * second enqueue.
+ */
+export function autoContinuePrompt(plan: { planId: string; title?: string }) {
+  return (
+    `检测到未完成的任务计划 ${plan.planId}（${plan.title ?? "未命名"}）。` +
+    `请先用 octo_plan_status 查看状态，再用 octo_plan_claim 领取可执行步骤继续执行；` +
+    `被中断或失败的副作用步骤仍处于待确认状态：不要尝试领取或重放它，必须等待用户在产品界面确认后才会解除。`
+  )
+}
+
 /** Ask the owning session to continue a plan the sweep just recovered. */
-async function continueRecoveredPlan(planId: string, directory?: string) {
+export async function continueRecoveredPlan(planId: string, directory?: string) {
   if (process.env.OCTO_TASK_AUTO_CONTINUE === "0") return
   try {
     const plan = TaskPlan.status(planId)
@@ -165,37 +180,76 @@ async function continueRecoveredPlan(planId: string, directory?: string) {
     // decision and the submit cannot lose it, a failed submit is retried after a
     // backoff, and concurrent callers submit once per generation.
     const epoch = planRecoveryEpoch(planId)
-    const { record, claimed } = Dispatch.begin({ planId, kind: "auto-continue", recoveryEpoch: epoch })
-    if (!claimed) return
-    // M7-2: the plan is continued by the runtime that really owns its session.
-    // Handing the turn to another runtime of the same workspace would run it
-    // with another provider, model, skill set and cwd. With no binding at all,
-    // only an unambiguous single live runtime of the plan's workspace may take it.
-    const owner = ownerEntry(dshSessionID)
+    // The claim hands out the owner token of this attempt: every later
+    // transition must carry it, so a superseded attempt cannot write the
+    // record (M8-01).
+    const { record, claimed, owner: token, escalated } = Dispatch.begin({ planId, kind: "auto-continue", recoveryEpoch: epoch })
+    if (!claimed) {
+      if (escalated) {
+        log.warn("task auto-continue needs an operator", { planId, actionId: record.actionId, error: record.error })
+      }
+      return
+    }
+    // M7-2 / M8-07: the plan is continued by the runtime that really owns its
+    // session. Handing the turn to another runtime of the same workspace would
+    // run it with another provider, model, skill set and cwd. With no live
+    // binding, the route the session really used is rebuilt — and a session
+    // whose route was never recorded is blocked instead of being run on a
+    // default model (D-M8-01).
+    const mapping = RuntimeSessionMap.get(dshSessionID)
+    const route =
+      mapping?.provider !== undefined && mapping?.model !== undefined
+        ? { provider: mapping.provider, model: mapping.model }
+        : undefined
     const planDirectory = directory ?? planOwner(planId).directory
-    const unbound =
-      owner !== undefined || planDirectory === undefined
-        ? []
-        : entriesForDirectory(planDirectory)
-            .map(([, entry]) => entry)
-            .filter((entry) => entry.runtime.alive)
-    const target = owner ?? (unbound.length === 1 ? unbound[0] : undefined)
+    let target = ownerEntry(dshSessionID)
+    if (!target) {
+      if (!route || planDirectory === undefined) {
+        // D-M8-01: no recorded route, no default model. The user has to send a
+        // message (which records the route) before the plan continues.
+        TaskPlan.markBlocked(planId, "route-unknown")
+        Dispatch.settle(record.actionId, undefined, token)
+        log.warn("task auto-continue is blocked: the session has no recorded route", { planId })
+        return
+      }
+      try {
+        const runtime = await runtimeForPrompt(dshSessionID, planDirectory, route)
+        target = [...runtimes.values()].find((entry) => entry.runtime === runtime)
+      } catch (error) {
+        // The route is known but the runtime cannot be rebuilt right now: keep
+        // the decision durable and let the backoff retry it.
+        Dispatch.fail(record.actionId, String(error), token)
+        return
+      }
+    }
     if (!target || !target.runtime.alive || !planBelongsToDirectory(planId, target.directory)) {
       // Nothing may run this plan right now: keep the decision durable and let
       // the backoff retry it, instead of dropping it or guessing an executor.
-      Dispatch.fail(record.actionId, "no live runtime owns the plan's session")
+      Dispatch.fail(record.actionId, "no live runtime owns the plan's session", token)
       return
     }
-    const token = `${process.pid}:${record.attempts}:${randomUUID()}`
     if (!Dispatch.dispatching(record.actionId, token)) return
-    if (!beginAutoContinue(planId)) {
+    const gate = beginAutoContinue(planId)
+    if (gate === "submitted") {
+      // This generation already asked the session to continue.
       Dispatch.settle(record.actionId, undefined, token)
       return
     }
-    const text =
-      `检测到未完成的任务计划 ${planId}（${plan.title ?? "未命名"}）。` +
-      `请先用 octo_plan_status 查看状态，再用 octo_plan_claim 领取可执行步骤继续执行；` +
-      `被中断或失败的副作用步骤仍处于待确认状态：不要尝试领取或重放它，必须等待用户在产品界面确认后才会解除。`
+    if (gate === "in-flight") {
+      // A prompt of this generation was opened and is not resolved: it may
+      // already be queued. Never settle it as "nothing to do" — the record
+      // waits for reconciliation (M8-03).
+      Dispatch.unknown(record.actionId, "an auto-continue prompt of this generation is still unresolved", token)
+      return
+    }
+    const text = autoContinuePrompt(plan)
+    // M8-04: a pause or a cancel can land between the claim and the enqueue. A
+    // plan that is stopping must not get a new turn.
+    const current = TaskPlan.status(planId)
+    if (current.paused === true || current.phase === "pausing" || current.phase === "resuming" || current.phase === "cancelling") {
+      Dispatch.fail(record.actionId, "the plan is stopping", token)
+      return
+    }
     markRuntimeBusy(target.runtime, dshSessionID)
     // Whether DSH took the turn. Only then may the idle notice release the busy
     // marker; every other path has to release it here (M7-3).
@@ -203,12 +257,36 @@ async function continueRecoveredPlan(planId: string, directory?: string) {
     try {
       const receipt = await target.runtime.submit(dshSessionID, [{ type: "text", text }], record.idempotencyKey)
       handed = true
-      // Only a verifiable enqueue receipt means DSH accepted the turn. A record
-      // that was cancelled or taken over meanwhile is fenced out and stays as it is.
-      const messageID = typeof receipt?.messageId === "string" ? receipt.messageId : undefined
+      if ((receipt as { reused?: boolean } | undefined)?.reused === true) {
+        // An earlier attempt enqueued this turn: the busy marker this call
+        // added belongs to a turn it does not own, so it releases it again
+        // instead of waiting for an idle notice that already came (M8-03).
+        markRuntimeIdle(target.runtime, dshSessionID)
+      }
+      // From here on DSH has the turn: nothing below may turn the record into a
+      // plain failure or drop the marker, or a later sweep would submit again
+      // (M8-02).
+      const messageID = typeof receipt?.messageId === "string" && receipt.messageId.length > 0 ? receipt.messageId : undefined
+      if (messageID === undefined) {
+        // Accepted without a verifiable id: only the idempotent submit path can
+        // resolve it, so the record waits for reconciliation.
+        Dispatch.unknown(record.actionId, "the runtime accepted the turn without a message id", token)
+        return
+      }
+      // A record that was cancelled or taken over meanwhile is fenced out and stays as it is.
       if (!Dispatch.accepted(record.actionId, token, messageID)) return
-      commitAutoContinue(planId, epoch)
-      Dispatch.settle(record.actionId, messageID, token)
+      try {
+        commitAutoContinue(planId, epoch)
+        Dispatch.settle(record.actionId, messageID, token)
+      } catch (error) {
+        // The record stays `accepted`, so this generation is never enqueued
+        // again; the next sweep only has to see that DSH owns the turn.
+        log.warn("task auto-continue was accepted but could not be settled", {
+          planId,
+          actionId: record.actionId,
+          error: String(error),
+        })
+      }
     } catch (error) {
       if ((error as { code?: string } | undefined)?.code === "idempotency/pending") {
         // The turn may already be queued: never resend blindly. The idempotent
@@ -258,6 +336,14 @@ const idleReclaimMs = () => Math.max(0, Number(Flag.OPENCODE_RUNTIME_IDLE_MS ?? 
 const entriesForDirectory = (directory: string) => {
   const resolved = path.resolve(directory)
   return [...runtimes.entries()].filter(([, entry]) => entry.directory === resolved)
+}
+
+/** The persisted host identity of this process (M8-06 / D-M8-03). */
+let hostIdentity: string | undefined
+function ensureHostIdentity(dshHome: string) {
+  hostIdentity ??= readOrCreateHostID(dshHome)
+  RuntimeInstances.setHostID(hostIdentity)
+  return hostIdentity
 }
 
 const ownerEntry = (dshSessionID: string) => {
@@ -567,6 +653,8 @@ async function startRuntime(directory: string, route: { provider: string; model:
       if (!runtimeEnabled()) throw new Error("the DeepSeek Harness runtime is disabled (OPENCODE_RUNTIME=in-tree)")
       const dshBin = requireEnv(Flag.OPENCODE_RUNTIME_DSH_BIN, "OPENCODE_RUNTIME_DSH_BIN")
       const dshHome = requireEnv(Flag.OPENCODE_RUNTIME_DSH_HOME, "OPENCODE_RUNTIME_DSH_HOME")
+      // M8-06 / D-M8-03: every runtime of this host carries one persisted identity.
+      ensureHostIdentity(dshHome)
       const profile = profileFor(directory)
       const root = pluginRoot()
       const provider = route.provider
@@ -629,7 +717,7 @@ async function startRuntime(directory: string, route: { provider: string; model:
         provider,
         model,
         // Delegated child sessions are mapped on first use (M2).
-        resolveSession: (dshSessionID) => ensureSessionMapping(startedRuntime, dshSessionID, directory),
+        resolveSession: (dshSessionID) => ensureSessionMapping(startedRuntime, dshSessionID, directory, { provider, model }),
         // Durable plan tools are host tools: the model reaches them through the
         // tool bridge, which authenticates the session and applies the agent's
         // ruleset, instead of addressing the task bridge directly (D-114).
@@ -851,6 +939,8 @@ export function bindRuntimeSession(dshSessionID: string, runtime: AgentRuntime) 
     // M7-2: a claim resolves the executor of a step through this binding
     // instead of guessing from the workspace directory.
     if (entry.instanceID) RuntimeInstances.bindSession(dshSessionID, entry.instanceID)
+    // M8-07: a recovered plan is continued on the route the session really used.
+    RuntimeSessionMap.setRoute(dshSessionID, { provider: entry.provider, model: entry.model })
     return
   }
 }

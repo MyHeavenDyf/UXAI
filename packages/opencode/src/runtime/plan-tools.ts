@@ -239,18 +239,6 @@ export const OctoPlanMilestoneTool = Tool.define("octo_plan_milestone", Effect.s
     }),
 }))
 
-export const OctoPlanResumeTool = Tool.define("octo_plan_resume", Effect.succeed({
-  description:
-    "Requeue steps that were running when the process died. Only the session that owns the plan may resume it; side-effect steps stay blocked until the product confirms them.",
-  parameters: PlanIdParameters,
-  execute: (params: Schema.Schema.Type<typeof PlanIdParameters>, ctx: Tool.Context) =>
-    Effect.gen(function* () {
-      const reason = denied(params.planId, ctx, true)
-      if (reason !== undefined) return yield* refuse(reason)
-      return yield* ok("恢复计划", TaskPlan.resume(params.planId))
-    }),
-}))
-
 export const OctoPlanCancelTool = Tool.define("octo_plan_cancel", Effect.succeed({
   description: "Cancel every queued and running step of a plan. Only the session that owns the plan may cancel it.",
   parameters: PlanIdParameters,
@@ -263,6 +251,8 @@ export const OctoPlanCancelTool = Tool.define("octo_plan_cancel", Effect.succeed
 }))
 
 /** Tool ids the runtime exposes to DSH through the tool bridge. */
+// `octo_plan_resume` is deliberately absent (M8 B-03 / D-M8-04): requeueing
+// running attempts is a product operation that needs a confirmed stop.
 export const PLAN_TOOL_IDS = [
   "octo_plan_create",
   "octo_plan_status",
@@ -272,7 +262,6 @@ export const PLAN_TOOL_IDS = [
   "octo_plan_fail",
   "octo_plan_checkpoint",
   "octo_plan_milestone",
-  "octo_plan_resume",
   "octo_plan_cancel",
 ] as const
 

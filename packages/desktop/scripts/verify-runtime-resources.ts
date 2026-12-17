@@ -25,10 +25,14 @@ if (!existsSync(MANIFEST)) {
     plugins?: string[]
     licenses?: { node?: string; dsh?: string; notices?: string; packages?: string }
     arch?: string
+    platform?: string
   }
   if (!manifest.dsh?.bin || !existsSync(join(RESOURCES, manifest.dsh.bin))) problems.push("missing DSH bin")
   if (!manifest.node?.bin || !existsSync(join(RESOURCES, manifest.node.bin))) problems.push("missing Node bin")
   if (manifest.arch !== process.arch) problems.push(`runtime arch ${manifest.arch} != host ${process.arch}`)
+  if (manifest.platform !== undefined && manifest.platform !== process.platform) {
+    problems.push(`runtime platform ${manifest.platform} != host ${process.platform}`)
+  }
   for (const [label, file] of Object.entries(manifest.licenses ?? {})) {
     if (typeof file !== "string") continue
     if (file === "licenses") continue

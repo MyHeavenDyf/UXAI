@@ -123,6 +123,7 @@ export type PlanStep = {
    * asks for on top of them.
    */
   state: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "recovering" | "queued_after_interruption" | "awaiting_confirmation"
+  | "awaiting_disposition"
   /** When the current attempt was claimed (only while running). */
   claimedAt?: number
   /** Host process running the current attempt (only while running). */
@@ -161,8 +162,13 @@ export type PlanAcceptance = "pending" | "accepted" | "rejected" | "partial" | "
  * Lifecycle phase (M3 / B02). `pausing` and `resuming` mean the operator asked
  * for a change whose stop could not be confirmed: the plan keeps its running
  * attempts and nothing may be requeued or re-claimed until it settles.
+ * `cancelling` is the same for a cancel (M8-04): the plan is not final until
+ * the stop is confirmed.
  */
-export type PlanPhase = "running" | "pausing" | "paused" | "resuming"
+export type PlanPhase = "running" | "pausing" | "paused" | "resuming" | "cancelling" | "cancelled"
+
+/** Phases in which a stop was asked for but not confirmed: nothing may be claimed. */
+const STOPPING: readonly PlanPhase[] = ["pausing", "resuming", "cancelling"]
 
 export type PlanStatus = {
   planId: string
@@ -187,6 +193,8 @@ export type PlanStatus = {
   recoveryEpoch: number
   /** Set while the plan waits out a transient provider condition (AT19). */
   waiting?: { reason: string; retryAt: number; count?: number }
+  /** The plan cannot be continued automatically and needs the user (M8-07). */
+  blocked?: { reason: string; at: number }
 }
 
 export type ClaimResult =
@@ -280,6 +288,7 @@ function planPayload(task: RuntimeTask) {
     autoContinueState?: "pending" | "submitted"
     autoContinueEpoch?: number
     recoveryEpoch?: number
+    blocked?: { reason: string; at: number }
   }
 }
 
@@ -313,6 +322,10 @@ function stepPayload(task: RuntimeTask) {
     executorSource?: "explicit" | "session" | "directory" | "none"
     /** What the host knows about the external effect of the last failed attempt (M7-4). */
     effectOutcome?: "not-started" | "unknown" | "applied"
+    /** The step failed with an unknown external effect and waits for an operator (M8-05). */
+    needsDisposition?: boolean
+    /** The operator's decision on such a step (M8-05). */
+    disposition?: { action: "completed" | "terminated" | "retry"; at: number; approver: string }
     /**
      * One-time authorization issued by the product when an interrupted
      * side-effect step is confirmed (B01 / M1). The next successful claim
@@ -385,7 +398,9 @@ function toStep(task: RuntimeTask, statuses: Map<string, TaskStatus>): PlanStep 
     resumeBlocked: payload.resumeBlocked === true,
     // M3: explicit interruption states on top of the task machine's statuses.
     state:
-      payload.resumeBlocked === true
+      payload.needsDisposition === true
+        ? "awaiting_disposition"
+        : payload.resumeBlocked === true
         ? "awaiting_confirmation"
         : task.status === "running" && (payload.attempts ?? 0) > 0
           ? "recovering"
@@ -408,7 +423,9 @@ function toStep(task: RuntimeTask, statuses: Map<string, TaskStatus>): PlanStep 
     ...(task.status === "running" && payload.claimedAt !== undefined
       ? { elapsedMs: Math.max(0, Date.now() - payload.claimedAt) }
       : {}),
-    ...(payload.executorPid === undefined ? {} : { executorAlive: executorAlive(payload) }),
+    // Only what this process can actually tell (M8-06): an executor it never
+    // knew is not reported as alive or dead.
+    ...(executorKnown(payload) ? { executorAlive: executorState(payload) === "alive" } : {}),
     ...(payload.executorSource === undefined ? {} : { executorSource: payload.executorSource }),
     ...(grantExpired(payload.forceGrant) ? { confirmationExpired: true } : {}),
     ...(payload.forceGrant !== undefined && payload.forceGrant.consumedAt === undefined && payload.forceGrant.expiresAt > Date.now()
@@ -439,15 +456,18 @@ function loadSteps(planId: string) {
  * Requeue the steps whose attempt was cut short. A side-effect step is requeued
  * but stays confirmation-gated, so an interrupted external action is never
  * repeated silently.
+ *
+ * `only` maps a step to the fence that was judged lost: a step that was claimed
+ * again since then has another fence and is left alone (M8 B-03).
  */
-function requeueRunning(planId: string, only?: ReadonlySet<string>) {
+function requeueRunning(planId: string, only?: ReadonlyMap<string, number | undefined>) {
   const requeued: string[] = []
   const blocked: string[] = []
   for (const step of loadSteps(planId).values()) {
     if (step.status !== "running") continue
-    if (only !== undefined && !only.has(step.stepId)) continue
     const task = TaskRegistry.get(step.taskId)!
     const payload = stepPayload(task)
+    if (only !== undefined && (!only.has(step.stepId) || only.get(step.stepId) !== payload.fence)) continue
     const sideEffect = step.spec.sideEffect === true
     TaskRegistry.update(task.id, {
       status: "queued",
@@ -621,6 +641,7 @@ export const TaskPlan = {
       ...(payload.autoContinueState === undefined ? {} : { autoContinue: payload.autoContinueState }),
       recoveryEpoch: typeof payload.recoveryEpoch === "number" ? payload.recoveryEpoch : 0,
       ...(payload.waiting === undefined ? {} : { waiting: payload.waiting }),
+      ...(payload.blocked === undefined ? {} : { blocked: payload.blocked }),
     }
   },
 
@@ -629,7 +650,8 @@ export const TaskPlan = {
    * while performing a side effect is only ready when `force` is set.
    */
   ready(planId: string, options: { force?: boolean } = {}) {
-    if (TaskPlan.status(planId).paused === true) return []
+    const status = TaskPlan.status(planId)
+    if (status.paused === true || STOPPING.includes(status.phase)) return []
     const map = loadSteps(planId)
     return [...map.values()].filter(
       (step) =>
@@ -661,13 +683,23 @@ export const TaskPlan = {
   ): ClaimResult {
     return atomic(() => {
     const plan = requirePlan(planId)
-    if (planPayload(plan).paused === true) return { ok: false, reason: "blocked" }
+    const planState = planPayload(plan)
+    // Nothing may be claimed while a stop is unconfirmed (M8-04).
+    if (planState.paused === true || (planState.phase !== undefined && STOPPING.includes(planState.phase))) {
+      return { ok: false, reason: "blocked" }
+    }
     const task = requireStep(planId, stepId)
     const map = loadSteps(planId)
     const step = map.get(stepId)!
     if (step.blocked) return { ok: false, reason: "blocked" }
     if ((step.spec.dependsOn ?? []).some((dependency) => map.get(dependency)?.status !== "succeeded")) {
       return { ok: false, reason: "blocked" }
+    }
+    // A finished step is finished, whatever else it still waits for: a failed
+    // side-effect step that needs an operator disposition is reported through
+    // its `state`, not as a claimable one (M8-05).
+    if (task.status === "succeeded" || task.status === "cancelled" || task.status === "failed") {
+      return { ok: false, reason: "already-finished" }
     }
     if (step.resumeBlocked && options.force !== true) return { ok: false, reason: "resume-blocked" }
     // A step released by a product confirmation carries a one-time grant: it
@@ -689,8 +721,6 @@ export const TaskPlan = {
       }
     }
     if (task.status === "running") return { ok: false, reason: "already-running" }
-    if (task.status === "succeeded" || task.status === "cancelled") return { ok: false, reason: "already-finished" }
-    if (task.status === "failed") return { ok: false, reason: "already-finished" }
     if (!TaskRegistry.claim(task.id, "queued", "running")) {
       const current = TaskRegistry.get(task.id)
       return { ok: false, reason: current?.status === "running" ? "already-running" : "already-finished" }
@@ -756,6 +786,10 @@ export const TaskPlan = {
     publishAfterCommit({ planId, type: "updated", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
     // The plan is being worked on again: any transient wait is over.
     TaskPlan.clearWaiting(planId)
+    // …and so is a block: a step was claimed, so the route is known again.
+    if (planState.blocked !== undefined) {
+      TaskRegistry.update(planId, { payload: { ...planState, blocked: undefined } })
+    }
     return { ok: true, step: loadSteps(planId).get(stepId)!, fence }
     })
   },
@@ -930,10 +964,12 @@ export const TaskPlan = {
     const repairable = attempts < maxAttempts
     const sideEffect = spec.sideEffect === true
     const effectOutcome = options.effectOutcome ?? (sideEffect ? "unknown" : undefined)
-    // Attempts left: the step goes back to `queued`. Whether it may run again
-    // without a confirmation is the separate question — an external action that
-    // may already have happened stays gated (M7-4).
-    const gated = repairable && sideEffect && effectOutcome !== "not-started"
+    // An external action that may already have happened is never re-armed
+    // automatically (M7-4). With attempts left the step goes back to `queued`
+    // and stays gated; with none left it fails, but the unknown effect still
+    // needs an operator decision before anything may run again (M8-05).
+    const unresolved = sideEffect && effectOutcome !== "not-started"
+    const needsDisposition = unresolved && !repairable
     TaskRegistry.update(task.id, {
       status: repairable ? "queued" : "failed",
       error: repairable ? undefined : error,
@@ -943,7 +979,8 @@ export const TaskPlan = {
         lastError: error,
         ...(verification ? { verification } : {}),
         ...(effectOutcome === undefined ? {} : { effectOutcome }),
-        ...(gated ? { resumeBlocked: true } : {}),
+        ...(unresolved ? { resumeBlocked: true } : {}),
+        ...(needsDisposition ? { needsDisposition: true } : {}),
       },
     })
     dropClaim(planId, stepId, payload.fence)
@@ -1034,9 +1071,31 @@ export const TaskPlan = {
     })
   },
 
-  resume(planId: string) {
+  /**
+   * Requeue the attempts a confirmed stop left behind.
+   *
+   * B-03: while a pause or a continue could not confirm that the turn stopped,
+   * the plan sits in `pausing` / `resuming` and nobody knows whether its
+   * attempts still run. Requeueing them would let a step be claimed twice, so a
+   * resume is refused unless the caller confirmed the stop. A plan without a
+   * running attempt has nothing to requeue and is always safe to resume.
+   */
+  resume(planId: string, options: { stopConfirmed?: boolean } = {}) {
     return atomic(() => {
     const plan = requirePlan(planId)
+    const current = planPayload(plan).phase
+    if (current === "cancelling") {
+      throw Object.assign(new Error(`plan "${planId}" is cancelling: a cancelled plan cannot be resumed`), {
+        code: "plan-cancelling",
+      })
+    }
+    const unconfirmed = current === "pausing" || current === "resuming"
+    const running = [...loadSteps(planId).values()].some((step) => step.status === "running")
+    if (unconfirmed && running && options.stopConfirmed !== true) {
+      throw Object.assign(new Error(`plan "${planId}" is ${current}: the stop is not confirmed`), {
+        code: "stop-unconfirmed",
+      })
+    }
     if (planPayload(plan).paused === true || planPayload(plan).phase !== undefined) {
       TaskRegistry.update(planId, { payload: { ...planPayload(plan), paused: false, phase: "running" } })
     }
@@ -1125,6 +1184,22 @@ export const TaskPlan = {
   },
 
   /**
+   * Record that the plan cannot be continued automatically and needs the user
+   * (M8-07): a session whose route was never recorded must not be run on a
+   * default model. Claiming a step or opening a new auto-continue clears it.
+   */
+  markBlocked(planId: string, reason: string) {
+    return atomic(() => {
+      const plan = requirePlan(planId)
+      const payload = planPayload(plan)
+      if (payload.blocked?.reason === reason) return TaskPlan.status(planId)
+      TaskRegistry.update(planId, { payload: { ...payload, blocked: { reason, at: Date.now() } } })
+      publishAfterCommit({ planId, type: "updated", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
+      return TaskPlan.status(planId)
+    })
+  },
+
+  /**
    * Record that an operator transition could not be confirmed (B02): the plan
    * stays in `pausing` / `resuming` and keeps its running attempts, so nothing
    * is requeued or re-claimed while nobody knows whether the turn stopped.
@@ -1155,6 +1230,11 @@ export const TaskPlan = {
     // to be waiting for a confirmation.
     if (payload.resumeBlocked !== true && !grantExpired(payload.forceGrant)) {
       throw new Error(`step "${stepId}" is not waiting for side-effect confirmation`)
+    }
+    // A step that failed with an unknown external effect is not "interrupted":
+    // replaying it is an operator decision, not a confirmation (M8-05).
+    if (payload.needsDisposition === true) {
+      throw new Error(`step "${stepId}" failed with an unknown external effect: it needs an operator disposition`)
     }
     const now = Date.now()
     TaskRegistry.update(task.id, {
@@ -1208,9 +1288,95 @@ export const TaskPlan = {
         TaskRegistry.update(step.taskId, { status: "cancelled" })
       }
     }
-    TaskRegistry.update(planId, { status: "cancelled" })
+    TaskRegistry.update(planId, { status: "cancelled", payload: { ...planPayload(plan), phase: "cancelled" } })
     publishAfterCommit({ planId, type: "cancelled", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
     return TaskPlan.status(planId)
+    })
+  },
+
+  /**
+   * A cancel was asked for (M8-04). Nothing is final yet: the plan stops
+   * dispatching and refuses new claims, but its attempts stay exactly as they
+   * are until the caller confirms that the turn really stopped.
+   */
+  beginCancel(planId: string) {
+    return atomic(() => {
+      const plan = requirePlan(planId)
+      // A cancelled plan never continues on its own (M3).
+      Dispatch.cancelPlan(planId)
+      if (plan.status === "cancelled") return TaskPlan.status(planId)
+      TaskRegistry.update(planId, { payload: { ...planPayload(plan), paused: true, phase: "cancelling" } })
+      publishAfterCommit({ planId, type: "updated", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
+      return TaskPlan.status(planId)
+    })
+  },
+
+  /**
+   * The operator's decision on a side-effect step that failed with an unknown
+   * external effect (M8-05). Nothing here replays anything by itself: a retry
+   * is one more attempt under a one-time, time-limited, fence-bound
+   * authorization, and it is the only way such a step runs again.
+   */
+  disposeStep(
+    planId: string,
+    stepId: string,
+    input: { action: "completed" | "terminated" | "retry"; approver: string; detail?: string; ttlMs?: number },
+  ) {
+    return atomic(() => {
+      requirePlan(planId)
+      const task = requireStep(planId, stepId)
+      const payload = stepPayload(task)
+      if (payload.needsDisposition !== true) throw new Error(`step "${stepId}" is not waiting for an operator disposition`)
+      const approver = input.approver.trim()
+      if (approver.length === 0) throw new Error(`step "${stepId}" needs a product user id for a disposition`)
+      const now = Date.now()
+      const disposition = { action: input.action, at: now, approver }
+      if (input.action === "completed") {
+        // The operator attests that the external effect already happened.
+        const verdict: Verification = {
+          passed: true,
+          kind: "external",
+          approver,
+          ...(input.detail === undefined ? {} : { detail: input.detail }),
+        }
+        if (!verificationHasEvidence(verdict)) {
+          throw new Error(`step "${stepId}" needs a detail or an evidence reference to be attested as completed`)
+        }
+        TaskRegistry.update(task.id, {
+          status: "succeeded",
+          result: task.result ?? {},
+          payload: {
+            ...payload,
+            resumeBlocked: false,
+            needsDisposition: false,
+            effectOutcome: "applied",
+            verification: verdict,
+            disposition,
+          },
+        })
+      } else if (input.action === "terminated") {
+        TaskRegistry.update(task.id, { payload: { ...payload, resumeBlocked: false, needsDisposition: false, disposition } })
+      } else {
+        TaskRegistry.update(task.id, {
+          status: "queued",
+          error: null,
+          payload: {
+            ...payload,
+            resumeBlocked: false,
+            needsDisposition: false,
+            disposition,
+            // Bound to the attempt it authorizes: the next claim's fence.
+            forceGrant: {
+              issuedAt: now,
+              expiresAt: now + (input.ttlMs ?? FORCE_GRANT_TTL_MS),
+              fence: (typeof payload.fence === "number" ? payload.fence : 0) + 1,
+            },
+          },
+        })
+      }
+      dropClaim(planId, stepId, payload.fence)
+      publishAfterCommit({ planId, type: "updated", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
+      return TaskPlan.status(planId)
     })
   },
 
@@ -1339,23 +1505,41 @@ export function bumpRecoveryEpoch(planId: string) {
   })
 }
 
-export function beginAutoContinue(planId: string) {
+/**
+ * Why a generation may or may not open a new auto-continue prompt (M8-03).
+ *
+ * - `opened`: the marker is now pending for this generation;
+ * - `submitted`: this generation already asked the session to continue;
+ * - `in-flight`: a prompt of this generation was opened and is not resolved
+ *   yet. It may already be queued, so the caller must neither treat it as
+ *   "nothing to do" nor submit a second prompt.
+ */
+export type AutoContinueGate = "opened" | "submitted" | "in-flight"
+
+export function beginAutoContinue(planId: string): AutoContinueGate {
   return atomic(() => {
   const plan = TaskRegistry.get(planId)
-  if (!plan || plan.kind !== PLAN_KIND) return false
+  if (!plan || plan.kind !== PLAN_KIND) return "submitted"
   const payload = (plan.payload ?? {}) as Record<string, unknown>
   const epoch = typeof payload.recoveryEpoch === "number" ? payload.recoveryEpoch : 0
   // Only a marker of the *current* generation suppresses this one.
   if (payload.autoContinueEpoch === epoch) {
-    if (payload.autoContinueState === "submitted") return false
+    if (payload.autoContinueState === "submitted") return "submitted"
     if (payload.autoContinueState === "pending" && typeof payload.autoContinueAt === "number") {
-      if (Date.now() - payload.autoContinueAt < AUTO_CONTINUE_STALE_MS) return false
+      if (Date.now() - payload.autoContinueAt < AUTO_CONTINUE_STALE_MS) return "in-flight"
     }
   }
   TaskRegistry.update(planId, {
-    payload: { ...payload, autoContinueState: "pending", autoContinueAt: Date.now(), autoContinueEpoch: epoch },
+    payload: {
+      ...payload,
+      autoContinueState: "pending",
+      autoContinueAt: Date.now(),
+      autoContinueEpoch: epoch,
+      // The plan is being continued again: any block is over.
+      blocked: undefined,
+    },
   })
-  return true
+  return "opened"
   })
 }
 
@@ -1434,22 +1618,36 @@ function attemptExpired(payload: ReturnType<typeof stepPayload>, now: number) {
   return typeof payload.claimedAt === "number" && now - payload.claimedAt > LEGACY_CLAIM_LEASE_MS
 }
 
-function executorAlive(payload: ReturnType<typeof stepPayload>) {
-  // M7-2: a registered instance is the authority — a pid recorded from the
-  // wrong runtime (or reused by another process) must not decide liveness. An
-  // instance this process stopped is gone; one it never knew (another host)
-  // falls back to the recorded pid.
-  if (typeof payload.runtimeInstanceID === "string" && RuntimeInstances.isStopped(payload.runtimeInstanceID)) return false
-  const instance = typeof payload.runtimeInstanceID === "string" ? RuntimeInstances.get(payload.runtimeInstanceID) : undefined
-  const pid = instance?.pid ?? payload.executorPid ?? payload.ownerPid
-  // Legacy rows only recorded the host pid; treat it as the executor.
-  return typeof pid === "number" && processAlive(pid)
+/** Whether this process can say anything about an attempt's executor. */
+function executorKnown(payload: ReturnType<typeof stepPayload>) {
+  if (typeof payload.runtimeInstanceID !== "string") return false
+  return RuntimeInstances.isStopped(payload.runtimeInstanceID) || RuntimeInstances.get(payload.runtimeInstanceID) !== undefined
+}
+
+/**
+ * What this process knows about the executor of an attempt (M8-06).
+ *
+ * - `gone`: this process stopped the instance, or its child is no longer alive;
+ * - `alive`: the instance is registered here and its child is alive;
+ * - `unknown`: the instance was never known here (another host, a restart) or
+ *   was never recorded. A pid alone proves nothing — it may have been reused —
+ *   so the attempt's lease decides.
+ */
+function executorState(payload: ReturnType<typeof stepPayload>): "alive" | "gone" | "unknown" {
+  const instanceID = payload.runtimeInstanceID
+  if (typeof instanceID !== "string") return "unknown"
+  if (RuntimeInstances.isStopped(instanceID)) return "gone"
+  const instance = RuntimeInstances.get(instanceID)
+  if (!instance) return "unknown"
+  return typeof instance.pid === "number" && processAlive(instance.pid) ? "alive" : "gone"
 }
 
 /** Running steps of a plan whose attempt is lost: executor gone, or lease expired. */
 function lostAttempts(planId: string, instanceID?: string) {
   const now = Date.now()
-  const lost = new Set<string>()
+  // step id → the fence that was judged lost, so a requeue only touches the
+  // attempt it judged (M8 B-03).
+  const lost = new Map<string, number | undefined>()
   for (const task of TaskRegistry.list()) {
     if (task.kind !== STEP_KIND || task.status !== "running") continue
     const payload = stepPayload(task)
@@ -1457,7 +1655,7 @@ function lostAttempts(planId: string, instanceID?: string) {
     // M7-2: a runtime exit may only recover the attempts it really executed.
     // An attempt that cannot be attributed to it stays with the global sweep.
     if (instanceID !== undefined && payload.runtimeInstanceID !== instanceID) continue
-    if (!executorAlive(payload) || attemptExpired(payload, now)) lost.add(task.id.slice(planId.length + 1))
+    if (executorState(payload) === "gone" || attemptExpired(payload, now)) lost.set(task.id.slice(planId.length + 1), payload.fence)
   }
   return lost
 }
@@ -1478,10 +1676,15 @@ export function recoverInterruptedPlans(options: { instanceID?: string } = {}) {
     if (status.paused === true) continue
     if (!status.steps.some((step) => step.status === "running")) continue
     // Only the attempts that are really lost are requeued: a live sibling in
-    // the same plan keeps running (B04).
-    const lost = lostAttempts(plan.id, options.instanceID)
-    if (lost.size === 0) continue
-    const result = atomic(() => requeueRunning(plan.id, lost))
+    // the same plan keeps running (B04). The judgement and the requeue share
+    // one transaction, so an attempt claimed again in between is never
+    // requeued (M8 B-03).
+    const result = atomic(() => {
+      const lost = lostAttempts(plan.id, options.instanceID)
+      if (lost.size === 0) return { requeued: [], blocked: [] }
+      return requeueRunning(plan.id, lost)
+    })
+    if (result.requeued.length === 0 && result.blocked.length === 0) continue
     // A recovery is a new generation: the plan may be continued again even if
     // an earlier generation already settled its marker (B08).
     bumpRecoveryEpoch(plan.id)

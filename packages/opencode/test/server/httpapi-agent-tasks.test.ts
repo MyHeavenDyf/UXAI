@@ -103,14 +103,28 @@ describe("agent task HttpApi", () => {
         }).pipe(Effect.flatMap(json<{ plan: { steps: Array<{ stepId: string; resumeBlocked: boolean }> } }>))
         expect(forced.plan.steps.find((step) => step.stepId === "deploy")?.resumeBlocked).toBe(false)
 
-        const cancelled = yield* request(pathFor(AgentTaskPaths.cancel, { planId: plan.planId }), {
+        // M8-04: the session is mapped but no runtime can confirm the stop, so
+        // the cancel is not final: the plan waits in `cancelling`.
+        const unconfirmed = yield* request(pathFor(AgentTaskPaths.cancel, { planId: plan.planId }), {
           method: "POST",
           headers: { ...headers, "content-type": "application/json" },
           body: "{}",
-        }).pipe(Effect.flatMap(json<{ plan: { acceptance: string; steps: Array<{ stepId: string; status: string }> } }>))
-        // `build` had already succeeded; only the pending deploy is cancelled.
-        expect(cancelled.plan.acceptance).toBe("partial")
-        expect(cancelled.plan.steps.find((step) => step.stepId === "deploy")?.status).toBe("cancelled")
+        }).pipe(Effect.flatMap(json<{ ok: boolean; reason?: string; plan: { phase: string; steps: Array<{ stepId: string; status: string }> } }>))
+        expect(unconfirmed.ok).toBe(false)
+        expect(unconfirmed.reason).toBe("stop-unconfirmed")
+        expect(unconfirmed.plan.phase).toBe("cancelling")
+        expect(unconfirmed.plan.steps.find((step) => step.stepId === "deploy")?.status).toBe("queued")
+
+        // A plan without a session to stop is cancelled outright.
+        const orphan = yield* inWorkspace(() => TaskPlan.create({ title: "orphan", steps: [{ id: "build", title: "build" }] }))
+        const cancelled = yield* request(pathFor(AgentTaskPaths.cancel, { planId: orphan.planId }), {
+          method: "POST",
+          headers: { ...headers, "content-type": "application/json" },
+          body: "{}",
+        }).pipe(Effect.flatMap(json<{ ok: boolean; plan: { phase: string; steps: Array<{ stepId: string; status: string }> } }>))
+        expect(cancelled.ok).toBe(true)
+        expect(cancelled.plan.phase).toBe("cancelled")
+        expect(cancelled.plan.steps.find((step) => step.stepId === "build")?.status).toBe("cancelled")
 
         const missing = yield* request(pathFor(AgentTaskPaths.detail, { planId: "task_missing" }), { headers })
         expect(missing.status).toBe(404)

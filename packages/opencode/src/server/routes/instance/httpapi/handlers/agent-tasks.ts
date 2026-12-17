@@ -11,7 +11,7 @@ import { TaskPlan, type PlanStatus } from "@/runtime/task-plan"
 import { localOperatorIdentity } from "@/runtime/operator"
 import { RuntimeSessionMap } from "@/runtime/session-map"
 import { AgentTaskEvents, type AgentTaskEvent } from "@/runtime/agent-task-events"
-import { abortAndConfirmSession, abortRuntimeSession, submitRuntimePromptAsync } from "@/runtime/session-view"
+import { abortAndConfirmSession, submitRuntimePromptAsync } from "@/runtime/session-view"
 
 const sseEvent = (event: string, data: unknown): Sse.Event => ({
   _tag: "Event",
@@ -93,7 +93,8 @@ export const agentTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent-ta
             yield* mutate(() => TaskPlan.setPhase(plan.planId, "resuming"))
             return { ok: false, reason: "stop-unconfirmed", plan: TaskPlan.status(plan.planId) as unknown as Record<string, unknown> }
           }
-          yield* mutate(() => TaskPlan.resume(plan.planId))
+          // The stop was confirmed above: only then may the attempts be requeued.
+          yield* mutate(() => TaskPlan.resume(plan.planId, { stopConfirmed: true }))
           if (mapping) {
             const text =
               `检测到未完成的任务计划 ${plan.planId}（${plan.title ?? "未命名"}）。` +
@@ -129,15 +130,32 @@ export const agentTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent-ta
       .handle("cancel", (ctx) =>
         Effect.gen(function* () {
           const plan = yield* load(ctx.params.planId, (yield* InstanceState.context).directory)
-          yield* mutate(() => TaskPlan.cancel(plan.planId))
+          // M8-04: a cancel is not final until the turn really stopped.
+          yield* mutate(() => TaskPlan.beginCancel(plan.planId))
           const mapping = mappingFor(plan.sessionID)
-          if (mapping) {
-            // Cancelling the plan must stop the DSH turn that is executing it,
-            // not just mark the rows: a late tool result would otherwise be
-            // dropped against a cancelled step.
-            yield* Effect.promise(() => abortRuntimeSession(mapping.octoSessionID).catch(() => undefined))
+          const stopped = mapping
+            ? yield* Effect.promise(() => abortAndConfirmSession(mapping.octoSessionID).catch(() => false))
+            : true
+          if (!stopped) {
+            return { ok: false, reason: "stop-unconfirmed", plan: TaskPlan.status(plan.planId) as unknown as Record<string, unknown> }
           }
+          yield* mutate(() => TaskPlan.cancel(plan.planId))
           return { ok: true, plan: TaskPlan.status(plan.planId) as unknown as Record<string, unknown> }
+        }),
+      )
+      .handle("dispose", (ctx) =>
+        Effect.gen(function* () {
+          yield* load(ctx.params.planId, (yield* InstanceState.context).directory)
+          // M8-05: the operator decides; the approver is the host's local
+          // identity, never a name the client typed.
+          yield* mutate(() =>
+            TaskPlan.disposeStep(ctx.params.planId, ctx.params.stepId, {
+              action: ctx.payload.action,
+              approver: localOperatorIdentity(),
+              ...(ctx.payload.detail === undefined ? {} : { detail: ctx.payload.detail }),
+            }),
+          )
+          return { ok: true, plan: TaskPlan.status(ctx.params.planId) as unknown as Record<string, unknown> }
         }),
       )
       .handle("force", (ctx) =>

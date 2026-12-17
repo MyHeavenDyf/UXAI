@@ -14,19 +14,29 @@ describe("runtime switch routes", () => {
   for (const backend of ["effect-httpapi", "hono"] as const) {
     test(`${backend}: reports a disabled runtime without starting anything`, async () => {
       await using tmp = await tmpdir({ git: true })
-      await WithInstance.provide({
-        directory: tmp.path,
-        fn: async () => {
-          const app = backend === "effect-httpapi" ? Server.Default().app : Server.Legacy().app
-          const status = await app.request("/experimental/runtime/status")
-          expect(status.status).toBe(200)
-          expect(await status.json()).toMatchObject({ enabled: false, started: false })
+      // The switch is explicit, not inherited: the DSH gate runs this suite
+      // with `OPENCODE_RUNTIME=dsh`, and a test that only passes when the
+      // variable happens to be unset is not a test of the disabled path.
+      const previous = process.env.OPENCODE_RUNTIME
+      process.env.OPENCODE_RUNTIME = "in-tree"
+      try {
+        await WithInstance.provide({
+          directory: tmp.path,
+          fn: async () => {
+            const app = backend === "effect-httpapi" ? Server.Default().app : Server.Legacy().app
+            const status = await app.request("/experimental/runtime/status")
+            expect(status.status).toBe(200)
+            expect(await status.json()).toMatchObject({ enabled: false, started: false })
 
-          const sessions = await app.request("/experimental/runtime/sessions")
-          expect(sessions.status).toBe(200)
-          expect(await sessions.json()).toEqual({ items: [] })
-        },
-      })
+            const sessions = await app.request("/experimental/runtime/sessions")
+            expect(sessions.status).toBe(200)
+            expect(await sessions.json()).toEqual({ items: [] })
+          },
+        })
+      } finally {
+        if (previous === undefined) delete process.env.OPENCODE_RUNTIME
+        else process.env.OPENCODE_RUNTIME = previous
+      }
     })
   }
 

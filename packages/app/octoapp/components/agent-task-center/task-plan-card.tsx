@@ -16,26 +16,27 @@ import {
 import type { RuntimePlan, RuntimeStep } from "./plan-runtime"
 
 const statusColor: Record<AgentTaskStep["status"], string> = {
-  queued: "#9a9a9a",
-  running: "#0a59f7",
-  succeeded: "#1a9c5b",
-  failed: "#d93025",
-  cancelled: "#9a9a9a",
+  queued: "var(--octo-text-tertiary, #9a9a9a)",
+  running: "var(--octo-brand, #0a59f7)",
+  succeeded: "var(--octo-success, #1a9c5b)",
+  failed: "var(--octo-danger, #d93025)",
+  cancelled: "var(--octo-text-tertiary, #9a9a9a)",
 }
 
 const chip: Record<string, { color: string; background: string }> = {
-  pending: { color: "#0a59f7", background: "rgba(10,89,247,0.08)" },
-  accepted: { color: "#1a9c5b", background: "rgba(26,156,91,0.10)" },
-  partial: { color: "#b26a00", background: "rgba(178,106,0,0.10)" },
-  rejected: { color: "#d93025", background: "rgba(217,48,37,0.10)" },
-  cancelled: { color: "#6b6b6b", background: "rgba(0,0,0,0.06)" },
+  pending: { color: "var(--octo-brand, #0a59f7)", background: "var(--octo-brand-a8, rgba(10,89,247,0.08))" },
+  accepted: { color: "var(--octo-success, #1a9c5b)", background: "var(--octo-success-a10, rgba(26,156,91,0.10))" },
+  partial: { color: "var(--octo-warning, #b26a00)", background: "var(--octo-warning-a10, rgba(178,106,0,0.10))" },
+  rejected: { color: "var(--octo-danger, #d93025)", background: "var(--octo-danger-a10, rgba(217,48,37,0.10))" },
+  cancelled: { color: "var(--octo-text-secondary, #6b6b6b)", background: "var(--octo-surface-hover, rgba(0,0,0,0.06))" },
 }
 
 const smallButton: Record<string, string> = {
   padding: "3px 10px",
-  "border-radius": "6px",
-  border: "1px solid rgba(0,0,0,0.12)",
-  background: "#fff",
+  "border-radius": "var(--octo-radius-md, 6px)",
+  border: "1px solid var(--octo-border-default, rgba(0,0,0,0.12))",
+  background: "var(--octo-surface-page, #fff)",
+  color: "var(--octo-text-primary, #191919)",
   cursor: "pointer",
 }
 
@@ -44,9 +45,9 @@ const smallButton: Record<string, string> = {
 // leaving an apparently empty primary button.
 const primaryButton: Record<string, string> = {
   ...smallButton,
-  background: "#0a59f7",
+  background: "var(--octo-brand, #0a59f7)",
   color: "#fff",
-  "border-color": "#0a59f7",
+  "border-color": "var(--octo-brand, #0a59f7)",
 }
 
 /**
@@ -62,31 +63,31 @@ const actionButton: Record<string, string> = {
   "box-sizing": "border-box",
   "font-size": "12px",
   "text-align": "center",
-  color: "#191919",
-  "border-color": "rgba(0,0,0,0.12)",
+  color: "var(--octo-text-primary, #191919)",
+  "border-color": "var(--octo-border-default, rgba(0,0,0,0.12))",
 }
 
 const primaryActionButton: Record<string, string> = {
   ...actionButton,
-  background: "#0a59f7",
+  background: "var(--octo-brand, #0a59f7)",
   color: "#fff",
-  "border-color": "#0a59f7",
+  "border-color": "var(--octo-brand, #0a59f7)",
 }
 
 /** Greyed out instead of only `disabled`: a button that looks live but does nothing reads as a broken click. */
 const disabledActionButton: Record<string, string> = {
   ...actionButton,
-  background: "#f5f5f5",
-  color: "#b3b3b3",
-  "border-color": "rgba(0,0,0,0.08)",
+  background: "var(--octo-surface-hover, #f5f5f5)",
+  color: "var(--octo-text-tertiary, #b3b3b3)",
+  "border-color": "var(--octo-border-divider, rgba(0,0,0,0.08))",
   cursor: "not-allowed",
 }
 
 const disabledPrimaryActionButton: Record<string, string> = {
   ...disabledActionButton,
-  background: "#ececec",
-  color: "#b3b3b3",
-  "border-color": "rgba(0,0,0,0.08)",
+  background: "var(--octo-surface-hover, #ececec)",
+  color: "var(--octo-text-tertiary, #b3b3b3)",
+  "border-color": "var(--octo-border-divider, rgba(0,0,0,0.08))",
 }
 
 const ellipsis = {
@@ -94,6 +95,16 @@ const ellipsis = {
   "text-overflow": "ellipsis",
   "white-space": "nowrap",
 } as const
+
+/**
+ * Why the plan cannot continue on its own (M8-07). `route-unknown` is the
+ * only reason the server records today: the session never recorded the route
+ * it runs on, so nothing may fall back to a default model.
+ */
+export function blockedText(blocked: { reason: string; at: number }) {
+  if (blocked.reason === "route-unknown") return "需要重新发起：会话没有记录运行路由，先发送一条消息后再继续。"
+  return `需要人工处理：${blocked.reason}`
+}
 
 export function TaskPlanCard(props: {
   plan: AgentTaskPlan
@@ -120,7 +131,11 @@ export function TaskPlanCard(props: {
    * be requeued or re-claimed until it settles, so continue stays disabled.
    */
   const phase = createMemo(() => (props.plan as RuntimePlan).phase)
-  const transitioning = createMemo(() => phase() === "pausing" || phase() === "resuming")
+  /** `cancelling` is the same unconfirmed stop for a cancel (M8-04): not final. */
+  const transitioning = createMemo(() => phase() === "pausing" || phase() === "resuming" || phase() === "cancelling")
+  const cancelling = createMemo(() => phase() === "cancelling")
+  /** The plan cannot continue on its own and needs the user (M8-07). */
+  const blocked = createMemo(() => (props.plan as RuntimePlan).blocked)
   /** Steps whose executor finished, whether or not the verdict is in. */
   const executed = createMemo(() => props.plan.steps.filter((step) => step.status === "succeeded").length)
   const milestones = createMemo(() => latestMilestones(props.plan))
@@ -184,6 +199,13 @@ export function TaskPlanCard(props: {
     return canPause() ? "暂停" : "继续执行"
   })
 
+  /** A cancel whose stop is unconfirmed is not a finished plan: the control reports the wait. */
+  const cancelDisabled = createMemo(() => props.busy === true || cancelling())
+  const cancelLabel = createMemo(() => {
+    if (props.pending?.startsWith("取消") || cancelling()) return "取消中…"
+    return "取消任务"
+  })
+
   const chipStyle = { "font-size": "12px", padding: "1px 8px", "border-radius": "999px" } as const
 
   /** Pausing is an operator state on top of the plan's own outcome, so both stay visible. */
@@ -191,19 +213,28 @@ export function TaskPlanCard(props: {
     <>
       {/* The click is the first fact the operator has: the chip follows it, not the snapshot that arrives later. */}
       <Show when={phase() === "pausing" || props.pending?.startsWith("暂停")}>
-        <span style={{ ...chipStyle, color: "#b26a00", background: "rgba(178,106,0,0.10)" }}>暂停中</span>
+        <span style={{ ...chipStyle, color: "var(--octo-warning, #b26a00)", background: "var(--octo-warning-a10, rgba(178,106,0,0.10))" }}>暂停中</span>
       </Show>
       <Show when={phase() === "resuming" || props.pending?.startsWith("继续")}>
-        <span style={{ ...chipStyle, color: "#0a59f7", background: "rgba(10,89,247,0.08)" }}>恢复中</span>
+        <span style={{ ...chipStyle, color: "var(--octo-brand, #0a59f7)", background: "var(--octo-brand-a8, rgba(10,89,247,0.08))" }}>恢复中</span>
+      </Show>
+      <Show when={cancelling() || props.pending?.startsWith("取消")}>
+        <span style={{ ...chipStyle, color: "var(--octo-danger, #d93025)", background: "var(--octo-danger-a10, rgba(217,48,37,0.10))" }}>取消中</span>
       </Show>
       <Show when={paused() && !transitioning()}>
-        <span style={{ ...chipStyle, color: "#b26a00", background: "rgba(178,106,0,0.10)" }}>已暂停</span>
+        <span style={{ ...chipStyle, color: "var(--octo-warning, #b26a00)", background: "var(--octo-warning-a10, rgba(178,106,0,0.10))" }}>已暂停</span>
       </Show>
-      <span style={{ ...chipStyle, ...(chip[props.plan.acceptance] ?? chip.pending) }}>
-        {acceptanceText[props.plan.acceptance]}
-      </span>
+      <Show when={blocked()}>
+        <span style={{ ...chipStyle, color: "var(--octo-danger, #d93025)", background: "var(--octo-danger-a10, rgba(217,48,37,0.10))" }}>需要重新发起</span>
+      </Show>
+      {/* An unconfirmed stop is not a final outcome: it must not read as "已验收" / "已取消". */}
+      <Show when={!transitioning() || (props.plan.acceptance !== "accepted" && props.plan.acceptance !== "cancelled")}>
+        <span style={{ ...chipStyle, ...(chip[props.plan.acceptance] ?? chip.pending) }}>
+          {acceptanceText[props.plan.acceptance]}
+        </span>
+      </Show>
       <Show when={props.plan.autoContinue === "submitted"}>
-        <span style={{ ...chipStyle, color: "#0a59f7", background: "rgba(10,89,247,0.08)" }}>已自动继续</span>
+        <span style={{ ...chipStyle, color: "var(--octo-brand, #0a59f7)", background: "var(--octo-brand-a8, rgba(10,89,247,0.08))" }}>已自动继续</span>
       </Show>
     </>
   )
@@ -213,9 +244,9 @@ export function TaskPlanCard(props: {
       data-component="agent-task-card"
       style={{
         margin: props.inline ? "0" : "0 12px",
-        border: props.inline ? "none" : "1px solid rgba(0,0,0,0.10)",
-        "border-radius": props.inline ? "0" : "12px",
-        background: "#fff",
+        border: props.inline ? "none" : "1px solid var(--octo-border-divider, rgba(0,0,0,0.10))",
+        "border-radius": props.inline ? "0" : "var(--octo-radius-md, 12px)",
+        background: "var(--octo-surface-page, #fff)",
         padding: props.inline ? "0" : "12px 14px",
         display: "flex",
         "flex-direction": "column",
@@ -224,11 +255,11 @@ export function TaskPlanCard(props: {
     >
       <Show when={!props.inline}>
         <div style={{ display: "flex", "align-items": "center", gap: "8px" }}>
-          <span style={{ "font-size": "14px", "font-weight": 600, color: "#191919", ...ellipsis }}>
+          <span style={{ "font-size": "14px", "font-weight": 600, color: "var(--octo-text-primary, #191919)", ...ellipsis }}>
             {props.plan.title ?? "长程任务"}
           </span>
           {statusChips()}
-          <span style={{ "font-size": "12px", color: "#777" }}>
+          <span style={{ "font-size": "12px", color: "var(--octo-text-secondary, #777)" }}>
             {progress().done}/{progress().total} · {progress().percent}%
           </span>
           <div style={{ flex: 1 }} />
@@ -239,11 +270,11 @@ export function TaskPlanCard(props: {
           </Show>
         </div>
 
-        <div style={{ height: "4px", "border-radius": "999px", background: "rgba(0,0,0,0.07)", overflow: "hidden" }}>
-          <div style={{ width: `${progress().percent}%`, height: "100%", background: "#0a59f7" }} />
+        <div style={{ height: "4px", "border-radius": "999px", background: "var(--octo-border-divider, rgba(0,0,0,0.07))", overflow: "hidden" }}>
+          <div style={{ width: `${progress().percent}%`, height: "100%", background: "var(--octo-brand, #0a59f7)" }} />
         </div>
 
-        <div style={{ display: "flex", gap: "10px", "font-size": "12px", color: "#666", "flex-wrap": "wrap" }}>
+        <div style={{ display: "flex", gap: "10px", "font-size": "12px", color: "var(--octo-text-secondary, #666)", "flex-wrap": "wrap" }}>
           <span>成功 {props.plan.counts.succeeded}</span>
           <Show when={executed() !== progress().done}>
             {/* Executed is not verified: an unverified success must not read as progress. */}
@@ -253,11 +284,19 @@ export function TaskPlanCard(props: {
           <span>运行 {props.plan.counts.running}</span>
           <span>等待 {runnable()}</span>
           <Show when={dead() > 0}>
-            <span style={{ color: "#d93025" }}>阻塞 {dead()}</span>
+            <span style={{ color: "var(--octo-danger, #d93025)" }}>阻塞 {dead()}</span>
           </Show>
           <span>失败 {props.plan.counts.failed}</span>
           <span>取消 {props.plan.counts.cancelled}</span>
         </div>
+      </Show>
+
+      <Show when={blocked()}>
+        {(value) => (
+          <div data-agent-task-blocked style={{ "font-size": "12px", color: "var(--octo-danger, #d93025)" }}>
+            {blockedText(value())}
+          </div>
+        )}
       </Show>
 
       {/* Every step stays in plan order inside one bounded scroll area: there is
@@ -285,7 +324,7 @@ export function TaskPlanCard(props: {
             const unsettled = step.status === "queued" || step.status === "running"
             return (
               <div data-agent-task-step={step.stepId} style={{ display: "flex", "flex-direction": "column", gap: "2px", padding: "3px 0" }}>
-                <div style={{ display: "flex", "align-items": "center", gap: "8px", "font-size": "13px", color: "#191919" }}>
+                <div style={{ display: "flex", "align-items": "center", gap: "8px", "font-size": "13px", color: "var(--octo-text-primary, #191919)" }}>
                   <span
                     style={{
                       width: "7px",
@@ -302,36 +341,40 @@ export function TaskPlanCard(props: {
                     {stepStatusText[step.status]}
                   </span>
                   <Show when={step.attempts > 1}>
-                    <span style={{ "font-size": "12px", color: "#999", "flex-shrink": 0 }}>
+                    <span style={{ "font-size": "12px", color: "var(--octo-text-tertiary, #999)", "flex-shrink": 0 }}>
                       第 {step.attempts} 次
                     </span>
                   </Show>
                   {/* How long this attempt has been running: a live step and a hung one look the same otherwise. */}
                   <Show when={stepElapsed(step)}>
                     {(elapsed) => (
-                      <span style={{ "font-size": "11px", color: "#999", "flex-shrink": 0 }}>已运行 {formatElapsed(elapsed())}</span>
+                      <span style={{ "font-size": "11px", color: "var(--octo-text-tertiary, #999)", "flex-shrink": 0 }}>已运行 {formatElapsed(elapsed())}</span>
                     )}
                   </Show>
                   <Show when={unsettled}>
                     <Show when={stepOrphaned(step)}>
-                      <span style={{ "font-size": "11px", color: "#d93025", "flex-shrink": 0 }}>执行进程已失联</span>
+                      <span style={{ "font-size": "11px", color: "var(--octo-danger, #d93025)", "flex-shrink": 0 }}>执行进程已失联</span>
                     </Show>
                     <Show when={(step as RuntimeStep).executorAlive === false}>
-                      <span style={{ "font-size": "11px", color: "#d93025", "flex-shrink": 0 }}>执行器已退出</span>
+                      <span style={{ "font-size": "11px", color: "var(--octo-danger, #d93025)", "flex-shrink": 0 }}>执行器已退出</span>
                     </Show>
                     <Show when={(step as RuntimeStep).leaseExpiresAt !== undefined && (step as RuntimeStep).leaseExpiresAt! <= Date.now()}>
-                      <span style={{ "font-size": "11px", color: "#d93025", "flex-shrink": 0 }}>租约已过期</span>
+                      <span style={{ "font-size": "11px", color: "var(--octo-danger, #d93025)", "flex-shrink": 0 }}>租约已过期</span>
                     </Show>
+                  </Show>
+                  {/* A side-effect step that failed with an unknown external effect waits for an operator (M8-05). */}
+                  <Show when={(step as RuntimeStep).state === "awaiting_disposition"}>
+                    <span style={{ "font-size": "11px", color: "var(--octo-warning, #b26a00)", "flex-shrink": 0 }}>等待处置</span>
                   </Show>
                   {/* Only meaningful while it gates the step; otherwise it is noise. */}
                   <Show when={stepNeedsConfirmation(step) && step.spec.sideEffect}>
-                    <span style={{ "font-size": "11px", color: "#b26a00", "flex-shrink": 0 }}>副作用</span>
+                    <span style={{ "font-size": "11px", color: "var(--octo-warning, #b26a00)", "flex-shrink": 0 }}>副作用</span>
                   </Show>
                   <Show when={step.blocked}>
-                    <span style={{ "font-size": "11px", color: "#d93025", "flex-shrink": 0 }}>依赖未满足</span>
+                    <span style={{ "font-size": "11px", color: "var(--octo-danger, #d93025)", "flex-shrink": 0 }}>依赖未满足</span>
                   </Show>
                   <Show when={stepNeedsConfirmation(step)}>
-                    <span style={{ "font-size": "11px", color: "#d93025", "flex-shrink": 0 }}>
+                    <span style={{ "font-size": "11px", color: "var(--octo-danger, #d93025)", "flex-shrink": 0 }}>
                       {step.confirmationExpired === true ? "确认已过期" : "等待确认"}
                     </span>
                     {/* The single gated step is handled by the primary action below. */}
@@ -355,7 +398,7 @@ export function TaskPlanCard(props: {
                 {/* Only while it can still matter: who is executing a live or broken step. */}
                 <Show when={(step.status === "running" || step.status === "failed") && (step as RuntimeStep).workerAgent}>
                   {(agent) => (
-                    <div style={{ "margin-left": "15px", "font-size": "11px", color: "#777" }}>执行 Agent {agent()}</div>
+                    <div style={{ "margin-left": "15px", "font-size": "11px", color: "var(--octo-text-secondary, #777)" }}>执行 Agent {agent()}</div>
                   )}
                 </Show>
                 <Show when={verification()}>
@@ -366,7 +409,7 @@ export function TaskPlanCard(props: {
                     style={{
                       "margin-left": "15px",
                       "font-size": "11px",
-                      color: "#777",
+                      color: "var(--octo-text-secondary, #777)",
                       "line-height": "1.4",
                       display: "-webkit-box",
                       "-webkit-line-clamp": 2,
@@ -383,7 +426,7 @@ export function TaskPlanCard(props: {
                     style={{
                       "margin-left": "15px",
                       "font-size": "11px",
-                      color: "#d93025",
+                      color: "var(--octo-danger, #d93025)",
                       display: "-webkit-box",
                       "-webkit-line-clamp": 2,
                       "-webkit-box-orient": "vertical",
@@ -395,7 +438,7 @@ export function TaskPlanCard(props: {
                 </Show>
                 {/* Why the step may not run again on its own (M7-1 / M7-4). */}
                 <Show when={stepNeedsConfirmation(step) && step.spec.sideEffect}>
-                  <div style={{ "margin-left": "15px", "font-size": "11px", color: "#b26a00", "line-height": "1.4" }}>
+                  <div style={{ "margin-left": "15px", "font-size": "11px", color: "var(--octo-warning, #b26a00)", "line-height": "1.4" }}>
                     {step.confirmationExpired === true
                       ? "上一次的确认已过期且未被使用：重新确认后才会再次执行。"
                       : step.effectOutcome === "not-started"
@@ -410,7 +453,7 @@ export function TaskPlanCard(props: {
       </div>
 
       <Show when={milestones().length > 0}>
-        <div style={{ "font-size": "11px", color: "#777", ...ellipsis }}>
+        <div style={{ "font-size": "11px", color: "var(--octo-text-secondary, #777)", ...ellipsis }}>
           里程碑：{milestones().map((milestone) => milestone.name).join(" · ")}
         </div>
       </Show>
@@ -440,7 +483,7 @@ export function TaskPlanCard(props: {
           {/* A human verdict can also reject: the backend records `passed: false`. */}
           <button
             type="button"
-            style={{ ...smallButton, color: "#d93025" }}
+            style={{ ...smallButton, color: "var(--octo-danger, #d93025)" }}
             disabled={props.busy || !approver().trim()}
             onClick={() => submitApproval(false)}
           >
@@ -453,11 +496,11 @@ export function TaskPlanCard(props: {
       </Show>
 
       <Show when={props.error}>
-        <div style={{ "font-size": "12px", color: "#d93025" }}>{props.error}</div>
+        <div style={{ "font-size": "12px", color: "var(--octo-danger, #d93025)" }}>{props.error}</div>
       </Show>
 
       <Show when={props.pending}>
-        <div style={{ "font-size": "12px", color: "#0a59f7", "text-align": "right" }}>{props.pending}</div>
+        <div style={{ "font-size": "12px", color: "var(--octo-brand, #0a59f7)", "text-align": "right" }}>{props.pending}</div>
       </Show>
 
       <Show when={props.onContinue || props.onCancel || props.onPause || props.onForce}>
@@ -469,11 +512,11 @@ export function TaskPlanCard(props: {
           <Show when={canCancel()}>
             <button
               type="button"
-              style={props.busy ? disabledActionButton : actionButton}
-              disabled={props.busy}
+              style={cancelDisabled() ? disabledActionButton : actionButton}
+              disabled={cancelDisabled()}
               onClick={() => props.onCancel?.()}
             >
-              {props.pending?.startsWith("取消") ? "取消中…" : "取消任务"}
+              {cancelLabel()}
             </button>
           </Show>
           <Show

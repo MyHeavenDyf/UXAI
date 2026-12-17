@@ -31,6 +31,8 @@ export const RuntimeDispatchTable = sqliteTable(
     owner: text(),
     /** When the current attempt's lease runs out and a sweep may take over (M7-3). */
     lease_expires_at: integer(),
+    /** Reconciliation passes spent on an unproven submission; never a submit attempt (M8-03). */
+    reconciliations: integer().notNull().default(0),
     created_at: integer().notNull(),
     updated_at: integer().notNull(),
   },

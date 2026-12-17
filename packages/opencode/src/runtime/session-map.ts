@@ -10,6 +10,9 @@ export type RuntimeSessionMapping = {
   title?: string
   /** DSH session that delegated to this one, when it is a child session. */
   parentDSHSessionID?: string
+  /** Provider/model route the session's turns really run on (M8-07). */
+  provider?: string
+  model?: string
   createdAt: number
   updatedAt: number
   migrated: boolean
@@ -26,6 +29,8 @@ const toMapping = (row: typeof RuntimeSessionMapTable.$inferSelect): RuntimeSess
   ...(row.parent_dsh_session_id === null || row.parent_dsh_session_id === undefined
     ? {}
     : { parentDSHSessionID: row.parent_dsh_session_id }),
+  ...(row.provider === null || row.provider === undefined ? {} : { provider: row.provider }),
+  ...(row.model === null || row.model === undefined ? {} : { model: row.model }),
   createdAt: row.created_at,
   updatedAt: row.updated_at,
   migrated: row.migrated,
@@ -51,6 +56,8 @@ export const RuntimeSessionMap = {
           agent: input.agent ?? null,
           title: input.title ?? null,
           parent_dsh_session_id: input.parentDSHSessionID ?? null,
+          provider: input.provider ?? null,
+          model: input.model ?? null,
           created_at: input.createdAt ?? now,
           updated_at: now,
           migrated: input.migrated,
@@ -61,9 +68,14 @@ export const RuntimeSessionMap = {
           set: {
             octo_session_id: input.octoSessionID,
             directory: input.directory,
-            agent: input.agent ?? null,
-            title: input.title ?? null,
-            parent_dsh_session_id: input.parentDSHSessionID ?? null,
+            // Optional fields are replaced only when the caller names them: a
+            // rename that writes no parent must not cut the delegation chain
+            // plan authorization walks (M8 B-02).
+            ...(input.agent === undefined ? {} : { agent: input.agent }),
+            ...(input.title === undefined ? {} : { title: input.title }),
+            ...(input.parentDSHSessionID === undefined ? {} : { parent_dsh_session_id: input.parentDSHSessionID }),
+            ...(input.provider === undefined ? {} : { provider: input.provider }),
+            ...(input.model === undefined ? {} : { model: input.model }),
             updated_at: now,
             migrated: input.migrated,
           },
@@ -124,6 +136,20 @@ export const RuntimeSessionMap = {
       db
         .update(RuntimeSessionMapTable)
         .set({ materialized: true, updated_at: Date.now() })
+        .where(eq(RuntimeSessionMapTable.dsh_session_id, dshSessionID))
+        .run(),
+    )
+  },
+
+  /**
+   * Record the provider/model route a session's turns really run on (M8-07).
+   * A recovered plan is continued on this route instead of a default one.
+   */
+  setRoute(dshSessionID: string, route: { provider: string; model: string }) {
+    Database.use((db) =>
+      db
+        .update(RuntimeSessionMapTable)
+        .set({ provider: route.provider, model: route.model, updated_at: Date.now() })
         .where(eq(RuntimeSessionMapTable.dsh_session_id, dshSessionID))
         .run(),
     )

@@ -223,32 +223,41 @@ describe("M7-3 dispatch state machine", () => {
 
   const begin = (planId: string, epoch = 0) => Dispatch.begin({ planId, kind: "auto-continue", recoveryEpoch: epoch })
 
+  /** Run a claimed record's lease out without sleeping. */
+  const expireLease = (actionId: string) =>
+    Database.use((db) =>
+      db.update(RuntimeDispatchTable).set({ lease_expires_at: 0 }).where(eq(RuntimeDispatchTable.action_id, actionId)).run(),
+    )
+
   test("nothing is marked accepted before a receipt exists", () => {
-    const { record, claimed } = begin("plan_pending")
+    const { record, claimed, owner } = begin("plan_pending")
     expect(claimed).toBe(true)
     // The old implementation wrote `submitted` before the submit and never
     // retried it; a decision that was not attempted yet must stay retryable.
     expect(record.status).toBe("pending")
+    // The claimer holds it (M8-01); a sweep may take it over once the lease runs out.
+    expect(Dispatch.due().map((entry) => entry.actionId)).not.toContain(record.actionId)
+    expireLease(record.actionId)
     expect(Dispatch.due().map((entry) => entry.actionId)).toContain(record.actionId)
 
-    expect(Dispatch.dispatching(record.actionId, "owner-1")).toBe(true)
+    expect(Dispatch.dispatching(record.actionId, owner)).toBe(true)
     expect(Dispatch.get(record.actionId)?.status).toBe("dispatching")
     // Only a receipt moves it on.
-    expect(Dispatch.accepted(record.actionId, "owner-1", "msg_1")).toBe(true)
+    expect(Dispatch.accepted(record.actionId, owner, "msg_1")).toBe(true)
     expect(Dispatch.get(record.actionId)).toMatchObject({ status: "accepted", receipt: "msg_1" })
     expect(Dispatch.due().map((entry) => entry.actionId)).not.toContain(record.actionId)
   })
 
   test("a live lease keeps a concurrent supervisor out, an expired one is taken over", () => {
-    const { record } = begin("plan_lease")
-    expect(Dispatch.dispatching(record.actionId, "owner-1", 60_000)).toBe(true)
+    const { record, owner } = begin("plan_lease")
+    expect(Dispatch.dispatching(record.actionId, owner, 60_000)).toBe(true)
     expect(begin("plan_lease").claimed).toBe(false)
     expect(Dispatch.due().map((entry) => entry.actionId)).not.toContain(record.actionId)
 
     // The attempt crashed: its lease runs out (written as already expired) and
     // the next sweep takes the record over.
     const crashed = begin("plan_lease_expired")
-    expect(Dispatch.dispatching(crashed.record.actionId, "owner-1", -1_000)).toBe(true)
+    expect(Dispatch.dispatching(crashed.record.actionId, crashed.owner, -1_000)).toBe(true)
     expect(Dispatch.due().map((entry) => entry.actionId)).toContain(crashed.record.actionId)
     const takeover = begin("plan_lease_expired")
     expect(takeover.claimed).toBe(true)
@@ -257,21 +266,22 @@ describe("M7-3 dispatch state machine", () => {
   })
 
   test("a late receipt from a superseded attempt cannot overwrite the new state", () => {
-    const { record } = begin("plan_fence")
-    expect(Dispatch.dispatching(record.actionId, "owner-1", -1_000)).toBe(true)
-    expect(begin("plan_fence").claimed).toBe(true)
-    expect(Dispatch.dispatching(record.actionId, "owner-2")).toBe(true)
+    const first = begin("plan_fence")
+    expect(Dispatch.dispatching(first.record.actionId, first.owner, -1_000)).toBe(true)
+    const second = begin("plan_fence")
+    expect(second.claimed).toBe(true)
+    expect(Dispatch.dispatching(second.record.actionId, second.owner)).toBe(true)
 
     // The old attempt finally got its receipt — too late.
-    expect(Dispatch.accepted(record.actionId, "owner-1", "msg_late")).toBe(false)
-    expect(Dispatch.settle(record.actionId, "msg_late", "owner-1")).toBe(false)
-    expect(Dispatch.get(record.actionId)?.status).toBe("dispatching")
+    expect(Dispatch.accepted(first.record.actionId, first.owner, "msg_late")).toBe(false)
+    expect(Dispatch.settle(first.record.actionId, "msg_late", first.owner)).toBe(false)
+    expect(Dispatch.get(first.record.actionId)?.status).toBe("dispatching")
   })
 
   test("a definite failure backs off and stops after the attempt cap", () => {
-    const { record } = begin("plan_fail")
-    expect(Dispatch.dispatching(record.actionId, "owner-1")).toBe(true)
-    expect(Dispatch.fail(record.actionId, "submit rejected", "owner-1")).toBe(true)
+    const { record, owner } = begin("plan_fail")
+    expect(Dispatch.dispatching(record.actionId, owner)).toBe(true)
+    expect(Dispatch.fail(record.actionId, "submit rejected", owner)).toBe(true)
 
     const failed = Dispatch.get(record.actionId)!
     expect(failed.status).toBe("failed")
@@ -288,9 +298,10 @@ describe("M7-3 dispatch state machine", () => {
       Database.use((db) =>
         db.update(RuntimeDispatchTable).set({ retry_at: 0 }).where(eq(RuntimeDispatchTable.action_id, record.actionId)).run(),
       )
-      expect(begin("plan_fail").claimed).toBe(true)
-      expect(Dispatch.dispatching(record.actionId, `owner-${attempt}`)).toBe(true)
-      expect(Dispatch.fail(record.actionId, "submit rejected", `owner-${attempt}`)).toBe(true)
+      const next = begin("plan_fail")
+      expect(next.claimed).toBe(true)
+      expect(Dispatch.dispatching(record.actionId, next.owner)).toBe(true)
+      expect(Dispatch.fail(record.actionId, "submit rejected", next.owner)).toBe(true)
     }
     const exhausted = Dispatch.get(record.actionId)!
     expect(exhausted.attempts).toBe(5)
@@ -299,10 +310,10 @@ describe("M7-3 dispatch state machine", () => {
   })
 
   test("an unproven submission is never resent blindly", () => {
-    const { record } = begin("plan_unknown")
-    expect(Dispatch.dispatching(record.actionId, "owner-1")).toBe(true)
+    const { record, owner } = begin("plan_unknown")
+    expect(Dispatch.dispatching(record.actionId, owner)).toBe(true)
     // The submit may or may not have been queued.
-    expect(Dispatch.unknown(record.actionId, "receipt pending", "owner-1")).toBe(true)
+    expect(Dispatch.unknown(record.actionId, "receipt pending", owner)).toBe(true)
     const unproven = Dispatch.get(record.actionId)!
     expect(unproven.status).toBe("unknown")
     // No retry time: nothing may resend it on a timer.
@@ -313,34 +324,37 @@ describe("M7-3 dispatch state machine", () => {
     // receipt reservation decide).
     expect(Dispatch.due().map((entry) => entry.actionId)).toContain(record.actionId)
     expect(begin("plan_unknown").claimed).toBe(true)
-    expect(Dispatch.get(record.actionId)?.attempts).toBe(2)
+    // Reconciling is not submitting (M8-03): the pass is counted separately and
+    // no submit attempt is spent.
+    expect(Dispatch.get(record.actionId)).toMatchObject({ attempts: 1, reconciliations: 1 })
   })
 
   test("a cancel stops an attempt in flight and fences its receipt", () => {
-    const { record } = begin("plan_cancel")
-    expect(Dispatch.dispatching(record.actionId, "owner-1")).toBe(true)
+    const { record, owner } = begin("plan_cancel")
+    expect(Dispatch.dispatching(record.actionId, owner)).toBe(true)
 
     expect(Dispatch.cancelPlan("plan_cancel")).toBe(true)
     expect(Dispatch.get(record.actionId)?.status).toBe("cancelled")
     // The turn may still be queued, but the record must not settle as delivered.
-    expect(Dispatch.accepted(record.actionId, "owner-1", "msg_1")).toBe(false)
-    expect(Dispatch.settle(record.actionId, "msg_1", "owner-1")).toBe(false)
+    expect(Dispatch.accepted(record.actionId, owner, "msg_1")).toBe(false)
+    expect(Dispatch.settle(record.actionId, "msg_1", owner)).toBe(false)
     expect(Dispatch.due().map((entry) => entry.actionId)).not.toContain(record.actionId)
   })
 
   test("a generation that has nothing to do settles instead of retrying", () => {
-    const { record } = begin("plan_settle")
-    expect(Dispatch.dispatching(record.actionId, "owner-1")).toBe(true)
-    expect(Dispatch.settle(record.actionId, undefined, "owner-1")).toBe(true)
+    const { record, owner } = begin("plan_settle")
+    expect(Dispatch.dispatching(record.actionId, owner)).toBe(true)
+    expect(Dispatch.settle(record.actionId, undefined, owner)).toBe(true)
     expect(Dispatch.get(record.actionId)?.status).toBe("settled")
     expect(begin("plan_settle").claimed).toBe(false)
   })
 
   test("one generation is dispatched once, a later generation may dispatch again", () => {
-    expect(begin("plan_epoch", 0).claimed).toBe(true)
-    expect(Dispatch.dispatching("auto-continue:plan_epoch:0", "owner-1")).toBe(true)
-    expect(Dispatch.accepted("auto-continue:plan_epoch:0", "owner-1", "msg_1")).toBe(true)
-    expect(Dispatch.settle("auto-continue:plan_epoch:0", "msg_1", "owner-1")).toBe(true)
+    const first = begin("plan_epoch", 0)
+    expect(first.claimed).toBe(true)
+    expect(Dispatch.dispatching(first.record.actionId, first.owner)).toBe(true)
+    expect(Dispatch.accepted(first.record.actionId, first.owner, "msg_1")).toBe(true)
+    expect(Dispatch.settle(first.record.actionId, "msg_1", first.owner)).toBe(true)
 
     expect(begin("plan_epoch", 0).claimed).toBe(false)
     expect(begin("plan_epoch", 1).claimed).toBe(true)

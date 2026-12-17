@@ -23,6 +23,9 @@ export const RuntimeSessionMapTable = sqliteTable(
      * (eleventh review M1 / B03).
      */
     parent_dsh_session_id: text(),
+    /** Provider/model route the session's turns really run on (M8-07). */
+    provider: text(),
+    model: text(),
     created_at: integer().notNull(),
     updated_at: integer().notNull(),
     migrated: integer({ mode: "boolean" }).notNull().default(false),

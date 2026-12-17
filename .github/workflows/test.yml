@@ -210,10 +210,25 @@ jobs:
 
       - name: Run DSH runtime tests
         working-directory: packages/opencode
-        run: bunx --bun bun@1.3.13 test test/runtime --timeout 300000
         env:
           OPENCODE_RUNTIME: dsh
-          OCTO_DSH_BIN: ${{ vars.OCTO_DSH_SOURCE != '' && format('{0}/@deepseek-ai/dsh/lib/bin.js', vars.OCTO_DSH_SOURCE) || env.DSH_BIN }}
+          OCTO_DSH_SOURCE: ${{ vars.OCTO_DSH_SOURCE }}
           OCTO_NODE_BIN: ${{ vars.OCTO_DSH_NODE_BIN != '' && vars.OCTO_DSH_NODE_BIN || 'node' }}
           OCTO_TOOL_BRIDGE_TEST: "1"
           OCTO_MODEL_MATRIX_TEST: "1"
+        run: |
+          # The suite skips every DSH-backed test when OCTO_DSH_BIN is missing,
+          # so an empty value reports green while the runtime is untested
+          # (M8 B-08). `env.DSH_BIN` from the install step is a runtime
+          # variable, not an expression context, so it is read here.
+          if [ -n "$OCTO_DSH_SOURCE" ]; then
+            export OCTO_DSH_BIN="$OCTO_DSH_SOURCE/@deepseek-ai/dsh/lib/bin.js"
+          else
+            export OCTO_DSH_BIN="$DSH_BIN"
+          fi
+          if [ -z "$OCTO_DSH_BIN" ] || [ ! -f "$OCTO_DSH_BIN" ]; then
+            echo "::error::no DSH closure: the suite would skip every DSH-backed test and report green"
+            exit 1
+          fi
+          echo "DSH closure: $OCTO_DSH_BIN"
+          bunx --bun bun@1.3.13 test test/runtime --timeout 300000

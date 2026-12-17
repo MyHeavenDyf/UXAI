@@ -23,7 +23,8 @@ export type RuntimeStartOptions = DshProcessOptions & {
   approvalRequests?: boolean
 }
 
-export type SubmitReceipt = { messageId: string }
+/** `reused` marks a receipt an earlier attempt produced: this call enqueued nothing. */
+export type SubmitReceipt = { messageId: string; reused?: boolean }
 export type Unsubscribe = () => void
 
 const log = Log.create({ service: "runtime-adapter" })
@@ -196,8 +197,8 @@ export class AgentRuntime {
    * (`agentAvailable`), not from an error string (review §2.5).
    */
   private async ensureLive(sessionId: string) {
-    const list = await this.control.listSessions()
-    const item = (list.items as Array<{ sessionId?: string; agentAvailable?: boolean }>).find(
+    const items = await this.control.listAllSessions()
+    const item = (items as Array<{ sessionId?: string; agentAvailable?: boolean }>).find(
       (entry) => entry.sessionId === sessionId,
     )
     // An unknown id is created lazily by the SDK prompt itself.
@@ -245,7 +246,7 @@ export class AgentRuntime {
           })
         }
       } else {
-        return stored.receipt as SubmitReceipt
+        return { ...(stored.receipt as SubmitReceipt), reused: true }
       }
     }
 
@@ -268,11 +269,17 @@ export class AgentRuntime {
     try {
       const enqueueWithMark = async () => {
         const receipt = await enqueue()
-        if (typeof receipt.messageId === "string" && receipt.messageId.length > 0) {
-          // Record the enqueue id while the turn is still pending so a crash can
-          // be reconciled instead of leaving an opaque placeholder.
-          SubmitReceiptStore.markQueued(sessionId, idempotencyKey, payloadHash, receipt.messageId, placeholder)
+        if (typeof receipt?.messageId !== "string" || receipt.messageId.length === 0) {
+          // The turn was taken but the receipt carries no verifiable id (M8-02):
+          // keep the placeholder, so a later reconciliation recognises the turn
+          // by its text instead of a committed receipt nobody can check.
+          throw Object.assign(new Error("the runtime accepted the turn without a message id"), {
+            code: "idempotency/pending",
+          })
         }
+        // Record the enqueue id while the turn is still pending so a crash can
+        // be reconciled instead of leaving an opaque placeholder.
+        SubmitReceiptStore.markQueued(sessionId, idempotencyKey, payloadHash, receipt.messageId, placeholder)
         return receipt
       }
       const receipt = await this.receipts.run(`${sessionId}:${idempotencyKey}`, enqueueWithMark)
@@ -322,7 +329,7 @@ export class AgentRuntime {
         }
       },
       sessionActive: async () =>
-        (await this.control.listSessions()).items.some(
+        (await this.control.listAllSessions()).some(
           (item) =>
             (item as { sessionId?: string; agentAvailable?: boolean }).sessionId === sessionId &&
             (item as { agentAvailable?: boolean }).agentAvailable === true,
@@ -331,9 +338,8 @@ export class AgentRuntime {
       pending: { ...pending, createdAt: pending.createdAt ?? stored.createdAt },
     })
     if (outcome.decision === "queued" && outcome.messageId !== undefined) {
-      const committed = { messageId: outcome.messageId }
-      SubmitReceiptStore.commit(sessionId, key, hash, committed)
-      return committed
+      SubmitReceiptStore.commit(sessionId, key, hash, { messageId: outcome.messageId })
+      return { messageId: outcome.messageId, reused: true }
     }
     if (outcome.decision === "retry") {
       SubmitReceiptStore.clear(sessionId, key)

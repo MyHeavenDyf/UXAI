@@ -58,6 +58,8 @@ export type AgentTaskStep = {
     | "recovering"
     | "queued_after_interruption"
     | "awaiting_confirmation"
+    /** The step failed with an unknown external effect and waits for an operator (M8-05). */
+    | "awaiting_disposition"
   /** When the current attempt was claimed (only while running). */
   claimedAt?: number
   /** Host process running the current attempt (only while running). */
@@ -104,7 +106,9 @@ export type AgentTaskPlan = {
   /** Whether a restart already asked the owning session to continue this plan. */
   autoContinue?: "pending" | "submitted"
   /** Lifecycle phase; `pausing`/`resuming` mean the stop could not be confirmed (B02). */
-  phase?: "running" | "pausing" | "paused" | "resuming"
+  phase?: "running" | "pausing" | "paused" | "resuming" | "cancelling" | "cancelled"
+  /** The plan cannot be continued automatically and needs the user (M8-07). */
+  blocked?: { reason: string; at: number }
   /** Recovery generation; a new one opens every time work is requeued (B08). */
   recoveryEpoch?: number
 }
@@ -200,7 +204,9 @@ export async function approveAgentTaskStep(
 
 /**
  * Stream one plan's status events. The generator reconnects with a short delay
- * (the server sends a heartbeat); the returned function stops the stream.
+ * that backs off while the server stays unreachable (M8 UX-07: a fixed 1s
+ * reconnect turned an unreachable server into a request storm); the returned
+ * function stops the stream.
  */
 export function watchAgentTask(
   client: AgentTaskClient,
@@ -210,6 +216,7 @@ export function watchAgentTask(
 ): () => void {
   const abort = new AbortController()
   let active = true
+  let attempt = 0
   void (async () => {
     while (active && !abort.signal.aborted) {
       try {
@@ -220,6 +227,7 @@ export function watchAgentTask(
             if (!abort.signal.aborted) onError?.(error)
           },
         })
+        attempt = 0
         // A restart/reconnect may have happened while we were offline; refresh
         // the snapshot even when the server has no new event to replay.
         onEvent({ planId, type: "updated", at: Date.now() })
@@ -231,7 +239,11 @@ export function watchAgentTask(
         if (!abort.signal.aborted) onError?.(error)
       }
       if (!active || abort.signal.aborted) return
-      await new Promise((resolve) => setTimeout(resolve, 1_000))
+      attempt += 1
+      // Exponential backoff with jitter; a server that comes back is picked up
+      // within ~30s at the latest.
+      const delay = Math.min(30_000, 1_000 * 2 ** Math.min(attempt - 1, 5)) * (0.5 + Math.random())
+      await new Promise((resolve) => setTimeout(resolve, delay))
     }
   })()
   return () => {

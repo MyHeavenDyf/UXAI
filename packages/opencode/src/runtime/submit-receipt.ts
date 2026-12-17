@@ -250,6 +250,11 @@ export const SubmitReceiptStore = {
     )
   },
 
+  /** Drop every receipt of a deleted session (M8 B-04). */
+  clearSession(sessionID: string) {
+    Database.use((db) => db.delete(SubmitReceiptTable).where(eq(SubmitReceiptTable.session_id, sessionID)).run())
+  },
+
   /**
    * Drop **committed** receipts older than the TTL. A pending placeholder is
    * never expired by age: it marks a submission that may already be queued.

@@ -778,3 +778,24 @@ cd packages/opencode && bunx --bun bun@1.3.13 run script/benchmark-http.ts --run
 | DMG | **未产出**：electron-builder 的 dmg-builder 解析 `hdiutil` 输出失败（`plistlib.InvalidFileException`），直接 `hdiutil create` 在本环境返回「目录非空」；`dist/` 中 2026-12-16 的旧 DMG **不含**本轮改动 | 与 `MERGE_RECOMMENDATION.md` 记录的「electron-builder 自带 DMG 步骤失败」一致，属环境限制 |
 
 **未做**：GUI 启动冒烟（本轮只验证随包运行时闭包与产物内容）；签名与公证（按 2026-12-17 用户决定不做）。
+
+---
+
+## 28. 第十三轮 M8（2026-12-17，工作区 `87804189a` 之上，未提交）
+
+环境：macOS arm64；真实 DSH `0.2.2-rc.5`（`.tmp/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js`）+ Node `24.22.3`（`.tmp/node24`）。
+
+| 项目 | 命令 | 结果 |
+|---|---|---|
+| opencode typecheck | `bun typecheck`（`packages/opencode`） | 通过 |
+| runtime 套件（无 DSH） | `bunx --bun bun@1.3.13 test test/runtime` | 350 pass / 143 skip / 0 fail（60 文件） |
+| runtime 套件（真实 DSH） | `OCTO_DSH_BIN=… OCTO_NODE_BIN=… OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 bunx --bun bun@1.3.13 test test/runtime --timeout 600000` | **444 pass / 8 skip / 0 fail**（60 文件，含兼容矩阵 5 例） |
+| 进程级故障注入（M8-08） | 同上，含 `test/runtime/m8-dispatch-crash.test.ts` | 7 pass / 0 fail（六个 dispatch 窗口 SIGKILL + 多宿主 sweep） |
+| 兼容矩阵（M8-F） | `bunx --bun bun@1.3.13 test test/runtime/capability.test.ts` | 5 pass / 0 fail |
+| server 套件 | `bunx --bun bun@1.3.13 test test/server` | 277 pass / **11 fail**；11 个失败全部属于 HEAD 基线集合（HEAD：262 pass / 13 fail），无新增 |
+| desktop | `bunx --bun bun@1.3.13 test`（`packages/desktop`） | 217 pass / 0 fail；`bun typecheck` 通过 |
+| app 任务中心（M8-E） | `bunx --bun bun@1.3.13 test --conditions=browser --preload ./happydom.ts ./octoapp/components/agent-task-center` | 26 pass / 0 fail；`bun typecheck` 通过 |
+
+与 HEAD 基线（同一真实 DSH 环境）的对比：HEAD 为 343 pass / 8 skip / 3 fail；M8 工作区最终为 444 pass / 8 skip / 0 fail。
+
+**未在本轮重跑**：8h soak、provider 兼容性矩阵（需真实 provider 凭据，8 个 skip 即此）、Windows / x64 打包。

@@ -117,14 +117,18 @@ describePhaseE("process-level task acceptance", () => {
     await new Promise((resolve) => setTimeout(resolve, 500))
     await stopRuntime(workspace)
 
-    // Recovery only resumes steps whose owning process is dead (ninth review
-    // P0-05); these were claimed by this test process, so model the owner's
-    // death the way a host crash would leave them.
+    // Recovery only resumes steps whose executor is gone or whose lease ran
+    // out (ninth review P0-05 / M8-06); these were claimed before any runtime
+    // existed, so model a host crash the way it leaves them: no executor this
+    // process knows, and a lease that ran out. A dead pid alone proves nothing
+    // any more — it may have been reused.
     const { TaskRegistry } = await import("../../src/runtime/task-registry")
     const deadOwner = Bun.spawnSync([process.execPath, "-e", "process.exit(0)"]).pid
     for (const task of TaskRegistry.list()) {
       if (task.kind === "plan.step" && (task.payload as { planId?: string }).planId === plan.planId) {
-        TaskRegistry.update(task.id, { payload: { ...(task.payload as object), ownerPid: deadOwner } as never })
+        TaskRegistry.update(task.id, {
+          payload: { ...(task.payload as object), ownerPid: deadOwner, leaseExpiresAt: Date.now() - 1_000 } as never,
+        })
       }
     }
 

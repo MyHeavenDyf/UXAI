@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
-import { and, desc, eq } from "drizzle-orm"
+import { and, desc, eq, inArray, or } from "drizzle-orm"
 import { Database } from "@/storage/db"
 import { RuntimeEvidenceTable } from "./evidence.sql"
 
@@ -106,6 +106,24 @@ export const Evidence = {
         .all(),
     )
     return rows.map(toRow)
+  },
+
+  /** Drop the evidence of deleted sessions and plans (M8 B-04). */
+  remove(input: { sessionIDs?: readonly string[]; planIDs?: readonly string[] }) {
+    const sessionIDs = input.sessionIDs ?? []
+    const planIDs = input.planIDs ?? []
+    if (sessionIDs.length === 0 && planIDs.length === 0) return
+    Database.use((db) =>
+      db
+        .delete(RuntimeEvidenceTable)
+        .where(
+          or(
+            ...(sessionIDs.length === 0 ? [] : [inArray(RuntimeEvidenceTable.session_id, [...sessionIDs])]),
+            ...(planIDs.length === 0 ? [] : [inArray(RuntimeEvidenceTable.plan_id, [...planIDs])]),
+          ),
+        )
+        .run(),
+    )
   },
 }
 

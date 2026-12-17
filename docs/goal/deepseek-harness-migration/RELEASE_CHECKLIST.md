@@ -259,3 +259,16 @@ submit 控制面判定 + 会话级串行锁、长程任务启动自恢复 + 真�
       `verify-packaged-runtime` → `PACKAGED_RUNTIME {… "ok":true}`；打包产物含 M7 改动。详见 `TEST_MATRIX.md` §27.1。
 - [ ] **未产出**：DMG（electron-builder 的 dmg-builder 与直接 `hdiutil create` 在本环境均失败，属环境限制）；
       `dist/` 中 2026-12-16 的旧 DMG 不含本轮改动。GUI 启动冒烟未做。
+
+## 13. 第十三轮 M8（2026-12-17）
+
+> 状态图例同 §1。本轮改动**全部在工作区**：未提交、未推送、未合入 dev、不发布。
+
+- [x] **通过**：M8-0…M8-E（逐项见任务书 §11；测试见 `TEST_MATRIX.md` §28）。
+- [x] **通过**：兼容矩阵（M8-F）—— `capability.ts` 成为单一事实源，501 应答里的 `supported` 列表由矩阵派生（此前手写列表宣称支持 `session.share`，而该路由返回 501）；矛盾的 `RUNTIME_UNSUPPORTED_OPERATIONS` 死导出已删除；`test/runtime/capability.test.ts` 5 pass。
+- [x] **通过**：运行时暂存 manifest 记录被拷贝 node 的 `platform` / `arch`（本机 `platform: darwin, arch: arm64`），`verify-runtime-resources: ok`；`afterPack` 与 verify 同时比对 platform 与 arch。
+- [x] **通过（本机 macOS arm64，unsigned）**：`bun run prebuild`（47 个迁移，含 M8 新增的两个）→ `bun run build` → `bun run package:dev`；产物 `dist/mac-arm64/Octo Agent Dev.app` + `octo-desktop-mac-arm64.zip`（493 MB）；`node scripts/verify-packaged-runtime.mjs --app "dist/mac-arm64/Octo Agent Dev.app"` → `PACKAGED_RUNTIME {… "usesPackagedNode":true,"healthOk":true,"ok":true}`；`app.asar` 含 M8 逻辑（`needs-operator` / `route-unknown` / `autoContinuePrompt`）。
+- [ ] **未产出**：DMG —— dmg-builder 在本环境创建 `/Applications` 符号链接时报 `OSError: [Errno 28] No space left on device`（与 M7 记录的环境限制一致）；`dist/` 中 2026-12-16 的旧 DMG **不含**本轮改动。
+- [ ] **未做**：GUI 启动冒烟与长程任务实操；8h soak 重跑；签名与公证；Windows / x64 打包（均按既有范围决定）。
+- [ ] **发布前**：R-92 / R-93 性能预算（用户已决定本轮不优化）；M8 新登记的 R-101…R-105 见 `RISK_REGISTER.md`。
+- **结论：不发布**（未获授权）。

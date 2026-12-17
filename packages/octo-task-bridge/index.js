@@ -145,13 +145,6 @@ const TOOLS = [
     method: 'POST',
   },
   {
-    name: 'octo_plan_resume',
-    description: 'Requeue steps that were running when the process died; side-effect steps stay blocked until forced.',
-    parameters: object({ planId: { type: 'string' } }, ['planId']),
-    route: '/runtime/task/plan/resume',
-    method: 'POST',
-  },
-  {
     name: 'octo_plan_cancel',
     description: 'Cancel every queued and running step of a plan.',
     parameters: object({ planId: { type: 'string' } }, ['planId']),

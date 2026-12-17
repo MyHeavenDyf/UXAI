@@ -56,7 +56,10 @@ const getBase = (): Configuration => ({
     // The staged Node binary and DSH closure are built for one architecture.
     // Packaging them into another target produces an app that fails with
     // "exec format error" at runtime (ninth review P1-35).
-    const manifest = JSON.parse(readFileSync(path.join(runtime, "runtime-manifest.json"), "utf8")) as { arch?: string }
+    const manifest = JSON.parse(readFileSync(path.join(runtime, "runtime-manifest.json"), "utf8")) as {
+      arch?: string
+      platform?: string
+    }
     // electron-builder hands `context.arch` as its numeric `Arch` enum
     // (ia32=0, x64=1, armv7l=2, arm64=3, universal=4) while the manifest stores
     // `process.arch` as a string, so the two were never equal and every
@@ -66,6 +69,14 @@ const getBase = (): Configuration => ({
       throw new Error(
         `runtime resources are for ${manifest.arch} but this package targets ${targetArch}; ` +
           `stage them on a ${targetArch} host (OCTO_NODE_BIN / OCTO_DSH_SOURCE) before packaging`,
+      )
+    }
+    // The same holds for the operating system (M8 B-07): a Mach-O Node inside a
+    // Windows package passes an arch check and fails with "exec format error".
+    if (manifest.platform !== undefined && manifest.platform !== context.electronPlatformName) {
+      throw new Error(
+        `runtime resources are for ${manifest.platform} but this package targets ${context.electronPlatformName}; ` +
+          `stage them on a ${context.electronPlatformName} host (OCTO_NODE_BIN / OCTO_DSH_SOURCE) before packaging`,
       )
     }
     const resources =

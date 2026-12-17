@@ -246,18 +246,16 @@ jobs:
             target: aarch64-apple-darwin
             platform_flag: --mac --arm64
             bun_install_flags: --os=darwin --cpu=arm64
-          # github-hosted: blacksmith lacks ARM64 MSVC cross-compilation toolchain
-          - host: "windows-2025"
-            target: aarch64-pc-windows-msvc
-            platform_flag: --win --arm64
+          # A packaged desktop target needs a DSH/Node runtime staged for its
+          # own platform and architecture: afterPack refuses anything else
+          # (M8 B-07). Cross-architecture targets are therefore not built here
+          # until per-architecture staging exists; the x64 Windows and Linux
+          # packages below are the ones this pipeline can stage honestly.
           - host: "blacksmith-4vcpu-windows-2025"
             target: x86_64-pc-windows-msvc
             platform_flag: --win
           - host: "blacksmith-4vcpu-ubuntu-2404"
             target: x86_64-unknown-linux-gnu
-            platform_flag: --linux
-          - host: "blacksmith-4vcpu-ubuntu-2404"
-            target: aarch64-unknown-linux-gnu
             platform_flag: --linux
     runs-on: ${{ matrix.settings.host }}
     steps:
@@ -326,9 +324,10 @@ jobs:
           GITHUB_RUN_ID: ${{ github.run_id }}
 
       # DSH and its Node are part of the packaged product. The pinned closure is
-      # not on npm, so it is provided through repository variables
-      # (`OCTO_DSH_SOURCE`, `OCTO_DSH_NODE_BIN`); without them this job stops
-      # here with a clear message instead of failing late in afterPack.
+      # provided through repository variables (`OCTO_DSH_SOURCE`,
+      # `OCTO_DSH_NODE_BIN`) and must match the target's platform and
+      # architecture; without them this job stops here with a clear message
+      # instead of failing late in afterPack.
       - name: Stage DSH runtime resources
         run: bun scripts/stage-runtime-resources.ts
         working-directory: packages/desktop

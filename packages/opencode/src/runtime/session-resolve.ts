@@ -18,6 +18,7 @@ export async function ensureSessionMapping(
   runtime: AgentRuntime | undefined,
   dshSessionID: string,
   fallbackDirectory: string,
+  route?: { provider: string; model: string },
 ): Promise<RuntimeSessionMapping | undefined> {
   const existing = RuntimeSessionMap.get(dshSessionID)
   if (existing) return existing
@@ -25,8 +26,8 @@ export async function ensureSessionMapping(
 
   let item: Record<string, unknown> | undefined
   try {
-    const list = (await runtime.control.listSessions()) as { items?: unknown[] }
-    item = (list.items ?? []).map((entry) => entry as Record<string, unknown>).find((entry) => entry.sessionId === dshSessionID)
+    const items = await runtime.control.listAllSessions()
+    item = items.map((entry) => entry as Record<string, unknown>).find((entry) => entry.sessionId === dshSessionID)
   } catch {
     // The control plane may be shutting down; an unknown session stays unknown.
     return undefined
@@ -42,6 +43,8 @@ export async function ensureSessionMapping(
     migrated: false,
     ...(parent === undefined ? {} : { parentDSHSessionID: parent }),
   })
+  // A delegated child runs on the route of the runtime that serves it (M8-07).
+  if (route) RuntimeSessionMap.setRoute(dshSessionID, route)
   return RuntimeSessionMap.get(dshSessionID)
 }
 

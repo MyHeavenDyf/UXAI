@@ -22,6 +22,8 @@ export type RuntimeEnvOptions = {
   electronExecPath?: string
   /** Injectable existence check for tests. */
   exists?: (path: string) => boolean
+  /** Platform the app runs on (defaults to this process's); injectable for tests. */
+  platform?: NodeJS.Platform
 }
 
 export type RuntimeEnvResult = {
@@ -35,11 +37,14 @@ export type RuntimeEnvResult = {
 const IN_TREE_VALUES = new Set(["in-tree", "intree", "legacy", "off", "false", "0"])
 
 const BUNDLED_DSH_BIN = ["dsh", "lib", "bin.js"] as const
-const BUNDLED_NODE_BIN = ["node", "bin", "node"] as const
+
+/** Windows cannot execute a file without the `.exe` suffix (M8 B-07). */
+const bundledNodeBin = (platform: NodeJS.Platform) => ["node", "bin", platform === "win32" ? "node.exe" : "node"] as const
 
 export function resolveRuntimeEnv(options: RuntimeEnvOptions): RuntimeEnvResult {
   const env = options.env ?? process.env
   const exists = options.exists ?? existsSync
+  const platform = options.platform ?? process.platform
 
   // DeepSeek Harness is the default backend (D-062); the legacy in-tree loop is
   // an explicit compatibility / rollback switch.
@@ -59,16 +64,25 @@ export function resolveRuntimeEnv(options: RuntimeEnvOptions): RuntimeEnvResult 
     if (!exists(file)) return undefined
     try {
       return JSON.parse(readFileSync(file, "utf-8")) as {
-        dsh?: { bin?: string }
-        node?: { bin?: string }
+        dsh?: { bin?: unknown }
+        node?: { bin?: unknown }
+        platform?: unknown
       }
     } catch {
       return undefined
     }
   })()
+  // A manifest written by another platform's staging run describes a runtime
+  // this app cannot execute; the switch stays off instead of half-booting.
+  if (typeof manifest?.platform === "string" && manifest.platform !== platform) {
+    return { enabled: false, env: {}, reason: `the bundled runtime is for ${manifest.platform}, this app runs on ${platform}` }
+  }
+  // Only a string is a usable path: a malformed manifest must not throw here.
+  const manifestDshBin = typeof manifest?.dsh?.bin === "string" ? manifest.dsh.bin : undefined
+  const manifestNodeBin = typeof manifest?.node?.bin === "string" ? manifest.node.bin : undefined
   const dshBin =
     env.OPENCODE_RUNTIME_DSH_BIN ??
-    (resourcesPath && manifest?.dsh?.bin ? join(resourcesPath, manifest.dsh.bin) : undefined) ??
+    (resourcesPath && manifestDshBin ? join(resourcesPath, manifestDshBin) : undefined) ??
     (resourcesPath ? join(resourcesPath, ...BUNDLED_DSH_BIN) : undefined)
   if (!dshBin) return { enabled: false, env: {}, reason: "no DSH entry point (set OPENCODE_RUNTIME_DSH_BIN)" }
   if (!env.OPENCODE_RUNTIME_DSH_BIN && !exists(dshBin)) {
@@ -81,10 +95,10 @@ export function resolveRuntimeEnv(options: RuntimeEnvOptions): RuntimeEnvResult 
   const nodeBin =
     env.OPENCODE_RUNTIME_NODE_BIN ??
     env.OCTO_NODE_BIN ??
-    (resourcesPath && manifest?.node?.bin && exists(join(resourcesPath, manifest.node.bin))
-      ? join(resourcesPath, manifest.node.bin)
-      : resourcesPath && exists(join(resourcesPath, ...BUNDLED_NODE_BIN))
-        ? join(resourcesPath, ...BUNDLED_NODE_BIN)
+    (resourcesPath && manifestNodeBin && exists(join(resourcesPath, manifestNodeBin))
+      ? join(resourcesPath, manifestNodeBin)
+      : resourcesPath && exists(join(resourcesPath, ...bundledNodeBin(platform)))
+        ? join(resourcesPath, ...bundledNodeBin(platform))
         : "node")
   if (options.electronExecPath && nodeBin === options.electronExecPath) {
     return { enabled: false, env: {}, reason: "the DSH Node runtime must not be Electron's own executable" }

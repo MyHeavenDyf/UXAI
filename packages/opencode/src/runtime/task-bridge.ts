@@ -1,7 +1,10 @@
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
+import * as Log from "@opencode-ai/core/util/log"
 import { TaskPlan, authorizePlanAccess, type PlanActor } from "./task-plan"
 import { TaskRegistry, type TaskStatus } from "./task-registry"
 import { RuntimeSessionMap } from "./session-map"
+
+const log = Log.create({ service: "runtime-task-bridge" })
 
 export type TaskBridgeOptions = { token: string; host?: string; port?: number }
 export type TaskBridge = { url: string; close: () => Promise<void> }
@@ -22,6 +25,41 @@ function json(res: ServerResponse, status: number, body: unknown) {
   const payload = JSON.stringify(body ?? null)
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": Buffer.byteLength(payload) })
   res.end(payload)
+}
+
+/**
+ * Parse the request target. A malformed `Host` header or request target must
+ * answer 400 instead of throwing inside the `createServer` callback, where an
+ * uncaught exception would take the whole host down (M8 B-05).
+ */
+function requestUrl(req: IncomingMessage, fallbackHost: string) {
+  try {
+    return new URL(req.url ?? "/", `http://${req.headers.host ?? fallbackHost}`)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Start listening, failing the caller instead of the host when the port is
+ * taken: an `error` event with no listener is an uncaught exception (M8 B-05).
+ */
+function listen(server: Server, port: number, host: string) {
+  return new Promise<void>((resolve, reject) => {
+    const onError = (error: Error) => {
+      server.off("listening", onListening)
+      reject(error)
+    }
+    const onListening = () => {
+      server.off("error", onError)
+      // A socket-level failure after startup must not take the host down either.
+      server.on("error", (error) => log.warn("task bridge server error", { error: error.message }))
+      resolve()
+    }
+    server.once("error", onError)
+    server.once("listening", onListening)
+    server.listen(port, host)
+  })
 }
 
 async function readBody(req: IncomingMessage) {
@@ -49,7 +87,11 @@ export async function startTaskBridge(options: TaskBridgeOptions): Promise<TaskB
   const host = options.host ?? "127.0.0.1"
 
   const server = createServer((req, res) => {
-    const url = new URL(req.url ?? "/", `http://${req.headers.host ?? host}`)
+    const url = requestUrl(req, host)
+    if (!url) {
+      json(res, 400, { error: { message: "malformed request target or host header" } })
+      return
+    }
     if (req.headers.authorization !== `Bearer ${options.token}`) {
       json(res, 401, { error: { message: "missing or invalid bearer token" } })
       return
@@ -58,9 +100,25 @@ export async function startTaskBridge(options: TaskBridgeOptions): Promise<TaskB
     const run = async () => {
       const route = `${req.method} ${url.pathname}`
       const body = req.method === "POST" ? await readBody(req) : {}
-      const planId = String(url.searchParams.get("planId") ?? body.planId ?? "")
-      const rawSession =
-        typeof body.sessionId === "string" ? body.sessionId : (url.searchParams.get("sessionId") ?? undefined)
+      // One source per method (M8 B-01): a POST reads the plan and the session
+      // from the body, a GET from the query string. Authorization and execution
+      // must act on the same value, so a request that carries both with
+      // different values is refused instead of being authorized on one and
+      // executed on the other.
+      const queryPlanId = url.searchParams.get("planId")
+      const bodyPlanId = typeof body.planId === "string" ? body.planId : undefined
+      const querySessionId = url.searchParams.get("sessionId")
+      const bodySessionId = typeof body.sessionId === "string" ? body.sessionId : undefined
+      if (queryPlanId !== null && bodyPlanId !== undefined && queryPlanId !== bodyPlanId) {
+        json(res, 403, { error: { message: "planId differs between the query string and the body" } })
+        return
+      }
+      if (querySessionId !== null && bodySessionId !== undefined && querySessionId !== bodySessionId) {
+        json(res, 403, { error: { message: "sessionId differs between the query string and the body" } })
+        return
+      }
+      const planId = (req.method === "POST" ? bodyPlanId : queryPlanId) ?? ""
+      const rawSession = (req.method === "POST" ? bodySessionId : querySessionId) ?? undefined
       const mapping = RuntimeSessionMap.resolve(rawSession)
       const actor: PlanActor = mapping
         ? { octoSessionID: mapping.octoSessionID, dshSessionID: mapping.dshSessionID, directory: mapping.directory }
@@ -125,7 +183,7 @@ export async function startTaskBridge(options: TaskBridgeOptions): Promise<TaskB
         json(
           res,
           200,
-          TaskPlan.claim(String(body.planId), String(body.stepId), {
+          TaskPlan.claim(planId, String(body.stepId), {
             ...(typeof body.owner === "string" ? { owner: body.owner } : {}),
             // The caller is the executing session; evidence binding uses it.
             ...(mapping ? { workerSessionID: mapping.octoSessionID } : {}),
@@ -140,7 +198,7 @@ export async function startTaskBridge(options: TaskBridgeOptions): Promise<TaskB
         json(
           res,
           200,
-          TaskPlan.complete(String(body.planId), String(body.stepId), body as never, { requireEvidence: true }),
+          TaskPlan.complete(planId, String(body.stepId), body as never, { requireEvidence: true }),
         )
         return
       }
@@ -150,7 +208,7 @@ export async function startTaskBridge(options: TaskBridgeOptions): Promise<TaskB
           res,
           200,
           TaskPlan.fail(
-            String(body.planId),
+            planId,
             String(body.stepId),
             String(body.error ?? "unknown error"),
             undefined,
@@ -163,7 +221,7 @@ export async function startTaskBridge(options: TaskBridgeOptions): Promise<TaskB
         if (!authorize()) return
         json(res, 200, {
           checkpoints: TaskPlan.checkpoint(
-            String(body.planId),
+            planId,
             String(body.stepId),
             body.data,
             typeof body.fence === "number" ? body.fence : undefined,
@@ -174,18 +232,19 @@ export async function startTaskBridge(options: TaskBridgeOptions): Promise<TaskB
       if (route === "POST /runtime/task/plan/milestone") {
         if (!authorize()) return
         json(res, 200, {
-          milestones: TaskPlan.milestone(String(body.planId), String(body.name), body.data as Record<string, unknown> | undefined),
+          milestones: TaskPlan.milestone(planId, String(body.name), body.data as Record<string, unknown> | undefined),
         })
         return
       }
       if (route === "POST /runtime/task/plan/resume") {
-        if (!authorize(true)) return
-        json(res, 200, TaskPlan.resume(String(body.planId)))
+        // M8 B-03 / D-M8-04: requeueing running attempts needs a confirmed
+        // stop, which only the product can establish.
+        json(res, 403, { error: { message: "resuming a plan is a product operation" } })
         return
       }
       if (route === "POST /runtime/task/plan/cancel") {
         if (!authorize(true)) return
-        json(res, 200, TaskPlan.cancel(String(body.planId)))
+        json(res, 200, TaskPlan.cancel(planId))
         return
       }
 
@@ -193,15 +252,23 @@ export async function startTaskBridge(options: TaskBridgeOptions): Promise<TaskB
     }
 
     void run().catch((error) => {
+      if (res.destroyed || res.writableEnded) return
       if (!res.headersSent) json(res, 500, { error: { message: error instanceof Error ? error.message : String(error) } })
       else res.end()
     })
   })
 
-  await new Promise<void>((resolve) => server.listen(options.port ?? 0, host, () => resolve()))
+  await listen(server, options.port ?? 0, host)
   const address = server.address()
   const port = typeof address === "object" && address ? address.port : (options.port ?? 0)
-  return { url: `http://${host}:${port}`, close: () => new Promise<void>((resolve) => server.close(() => resolve())) }
+  return {
+    url: `http://${host}:${port}`,
+    close: () => {
+      // A request still in flight would otherwise keep `server.close()` pending.
+      server.closeAllConnections()
+      return new Promise<void>((resolve) => server.close(() => resolve()))
+    },
+  }
 }
 
 export * as RuntimeTaskBridge from "./task-bridge"

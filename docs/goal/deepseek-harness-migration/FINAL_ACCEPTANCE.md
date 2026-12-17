@@ -260,3 +260,16 @@ open dist/octo-desktop-mac-x64.dmg
 - 仍待用户决策：性能两项代价（§12.3）的接受与否、集成分支与特性分支的关系。
 - 合入事实已核实并写入 `MERGE_RECOMMENDATION.md`：候选分支 `exp/harness-integration`，
   `origin/dev` 是其祖先、**合并树无冲突**、相对 dev 224 个提交。
+
+## 8. 第十三轮 M8 增量（2026-12-17）
+
+| 项 | 状态 | 证据 |
+|---|---|---|
+| M8-0…M8-E（必修项与产品体验） | 已完成 | 任务书 §11；`TEST_MATRIX.md` §28 |
+| 兼容矩阵与 501 应答的 `supported` 列表一致 | 已完成 | `test/runtime/capability.test.ts` |
+| 范围内打包（macOS arm64 unsigned，DMG 除外） | 已完成 | `RELEASE_CHECKLIST.md` §13 |
+| 真实 DSH 回归 + 进程级故障注入 | 已完成 | `test/runtime` 439 pass / 8 skip / 0 fail；7 条故障注入用例 |
+| AT 项（AT01–AT20） | 不变 | 真实 provider、8h soak、Windows 仍为 BLOCKED / 未做 |
+| 性能包线 | 不变 | R-92 / R-93 仍为遗留（用户决定不优化） |
+
+完成判定仍为 **PARTIAL**：L1 维持达成；M8 的必修项已闭环并有本轮证据，但 R-101…R-105 与范围外事项未解决，且未获合入 / 发布授权（改动未提交、未推送）。

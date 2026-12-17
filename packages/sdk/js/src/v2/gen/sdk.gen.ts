@@ -12,6 +12,8 @@ import type {
   AgentTaskContinueResponses,
   AgentTaskDetailErrors,
   AgentTaskDetailResponses,
+  AgentTaskDisposeErrors,
+  AgentTaskDisposeResponses,
   AgentTaskEventsErrors,
   AgentTaskEventsResponses,
   AgentTaskForceErrors,
@@ -8548,6 +8550,7 @@ export class AgentTask extends HeyApiClient {
       directory?: string
       workspace?: string
       sessionID?: string
+      sessionIDs?: string
       acceptance?: "pending" | "accepted" | "rejected" | "partial" | "cancelled"
       limit?: number
       before?: string
@@ -8562,6 +8565,7 @@ export class AgentTask extends HeyApiClient {
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
             { in: "query", key: "sessionID" },
+            { in: "query", key: "sessionIDs" },
             { in: "query", key: "acceptance" },
             { in: "query", key: "limit" },
             { in: "query", key: "before" },
@@ -8767,6 +8771,44 @@ export class AgentTask extends HeyApiClient {
     )
     return (options?.client ?? this.client).post<AgentTaskApproveResponses, AgentTaskApproveErrors, ThrowOnError>({
       url: "/agent-tasks/{planId}/steps/{stepId}/approve",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  public dispose<ThrowOnError extends boolean = false>(
+    parameters: {
+      planId: string
+      stepId: string
+      directory?: string
+      workspace?: string
+      action?: "completed" | "terminated" | "retry"
+      detail?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "planId" },
+            { in: "path", key: "stepId" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "action" },
+            { in: "body", key: "detail" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<AgentTaskDisposeResponses, AgentTaskDisposeErrors, ThrowOnError>({
+      url: "/agent-tasks/{planId}/steps/{stepId}/dispose",
       ...options,
       ...params,
       headers: {

@@ -82,7 +82,14 @@ export const TaskRegistry = {
 
   update(
     id: string,
-    patch: { status?: TaskStatus; result?: Record<string, unknown>; error?: string; title?: string; payload?: Record<string, unknown> },
+    patch: {
+      status?: TaskStatus
+      result?: Record<string, unknown>
+      /** `null` clears the stored error; omitting it keeps the current one. */
+      error?: string | null
+      title?: string
+      payload?: Record<string, unknown>
+    },
   ) {
     // Strictly increasing within this process, so a plan's revision never ties.
     const now = Math.max(Date.now(), lastUpdatedAt + 1)

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { createServer } from "node:http"
 import {
   buildMessageViews,
   getProjection,
@@ -7,6 +8,7 @@ import {
   refreshSessionProjection,
   setProjectionTitle,
 } from "../../src/runtime/read-model"
+import { ControlPlane } from "../../src/runtime/control"
 import { resetDatabase } from "../fixture/db"
 
 const events = [
@@ -127,27 +129,42 @@ describe("runtime read model", () => {
   })
 
   test("reads the DSH token-meter projection", async () => {
-    const control = {
-      listSessions: async () => ({
-        items: [
-          {
-            sessionId: "ses_1",
-            projections: {
-              values: {
-                tokenUsage: { uncachedInputTokens: 120, outputTokens: 34, cacheReadTokens: 8, cacheWriteTokens: 2 },
+    // A real control plane against a one-page runtime list: the reader has to
+    // walk the list itself (M8 B-06).
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" })
+      res.end(
+        JSON.stringify({
+          items: [
+            {
+              sessionId: "ses_1",
+              projections: {
+                values: {
+                  tokenUsage: { uncachedInputTokens: 120, outputTokens: 34, cacheReadTokens: 8, cacheWriteTokens: 2 },
+                },
               },
             },
-          },
-        ],
-      }),
-    }
-    expect(await readTokenUsage(control as never, "ses_1")).toEqual({
-      uncachedInputTokens: 120,
-      outputTokens: 34,
-      cacheReadTokens: 8,
-      cacheWriteTokens: 2,
+          ],
+        }),
+      )
     })
-    expect(await readTokenUsage(control as never, "ses_missing")).toBeUndefined()
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()))
+    const address = server.address()
+    const control = new ControlPlane({
+      url: `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`,
+      token: "read-model",
+    })
+    try {
+      expect(await readTokenUsage(control, "ses_1")).toEqual({
+        uncachedInputTokens: 120,
+        outputTokens: 34,
+        cacheReadTokens: 8,
+        cacheWriteTokens: 2,
+      })
+      expect(await readTokenUsage(control, "ses_missing")).toBeUndefined()
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
   })
 
   test("ignores tool results without a matching call", () => {

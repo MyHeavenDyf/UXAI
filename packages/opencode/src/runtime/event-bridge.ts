@@ -21,32 +21,65 @@ function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {}
 }
 
+/**
+ * Tail of each directory's publish queue (M8 B-10).
+ *
+ * `publish` used to be fire-and-forget: every call awaited the instance load on
+ * its own, so two publishes of the same session could reach the bus out of
+ * order — a delta arriving before the part snapshot it belongs to is dropped by
+ * the reducer and the streamed text is lost. The queue is keyed by directory
+ * (stronger than per session: it also keeps busy/idle and todo events of one
+ * workspace in order) and its entry is removed once the queue has drained, so
+ * the map never grows with the number of workspaces seen.
+ */
+const publishQueues = new Map<string, Promise<void>>()
+
+/**
+ * Run `run` after every publish already enqueued for `directory`, in enqueue
+ * order. A failure is logged and never breaks the queue: the next event is
+ * still published.
+ */
+export function enqueuePublish(directory: string, run: () => Promise<unknown>) {
+  const previous = publishQueues.get(directory) ?? Promise.resolve()
+  const next = previous
+    .then(() => run())
+    .catch((error) => log.warn("runtime event bridge publish failed", { directory, error: String(error) }))
+    .then(() => {
+      if (publishQueues.get(directory) === next) publishQueues.delete(directory)
+    })
+  publishQueues.set(directory, next)
+}
+
 function publish(directory: string, events: Publishable) {
   if (events.length === 0) return
-  void WithInstance.provide({
-    directory,
-    fn: () =>
-      AppRuntime.runPromise(
-        Effect.gen(function* () {
-          const bus = yield* Bus.Service
-          for (const [definition, payload] of events) yield* bus.publish(definition as never, payload as never)
-        }),
-      ),
-  }).catch((error) => log.warn("runtime event bridge publish failed", { error: String(error) }))
+  enqueuePublish(directory, () =>
+    WithInstance.provide({
+      directory,
+      fn: () =>
+        AppRuntime.runPromise(
+          Effect.gen(function* () {
+            const bus = yield* Bus.Service
+            for (const [definition, payload] of events) yield* bus.publish(definition as never, payload as never)
+          }),
+        ),
+    }),
+  )
 }
 
 /** Update the product session-status map (busy/idle) and emit its events. */
 function publishStatus(directory: string, sessionID: string, status: "busy" | "idle") {
-  void WithInstance.provide({
-    directory,
-    fn: () =>
-      AppRuntime.runPromise(
-        Effect.gen(function* () {
-          const service = yield* SessionStatus.Service
-          yield* service.set(sessionID as never, { type: status })
-        }),
-      ),
-  }).catch((error) => log.warn("runtime status bridge failed", { error: String(error) }))
+  enqueuePublish(directory, () =>
+    WithInstance.provide({
+      directory,
+      fn: () =>
+        AppRuntime.runPromise(
+          Effect.gen(function* () {
+            const service = yield* SessionStatus.Service
+            yield* service.set(sessionID as never, { type: status })
+          }),
+        ),
+    }),
+  )
 }
 
 /** Mirror DSH's todo/write event into the product todo.updated dock event. */

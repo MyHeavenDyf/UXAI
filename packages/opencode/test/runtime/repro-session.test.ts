@@ -202,7 +202,7 @@ describe("B06 task bridge keeps DSH ids and product ids apart", () => {
   })
 
   // B06 复现：缺陷修复后把 test.failing 改为 test
-  test("the session that owns a plan can resume and cancel it through the model tools", async () => {
+  test("the session that owns a plan can cancel it through the model tools; resume is a product operation", async () => {
     const created = await call("/runtime/task/plan/create", {
       title: "bridge owned",
       steps: [{ id: "a", title: "a" }],
@@ -213,7 +213,8 @@ describe("B06 task bridge keeps DSH ids and product ids apart", () => {
     const planId = String(created.body.planId)
 
     const resumed = await call("/runtime/task/plan/resume", { planId, sessionId: "ses_dsh_owner" })
-    expect(resumed.status).toBe(200)
+    // M8 B-03 / D-M8-04: requeueing running attempts needs a confirmed stop.
+    expect(resumed.status).toBe(403)
 
     const cancelled = await call("/runtime/task/plan/cancel", { planId, sessionId: "ses_dsh_owner" })
     expect(cancelled.status).toBe(200)
@@ -357,8 +358,8 @@ describeDsh("B07 deleting one session must not take the shared runtime down", ()
     expect(JSON.stringify(outcome.ok ? outcome.message : outcome.error)).toContain("OK a")
   }, 240_000)
 
-  // B07 复现：缺陷修复后把 test.failing 改为 test
-  test.failing("migrating session A to another model does not stop the process serving session B", async () => {
+  // B07 复现：已翻转（真实 DSH 下连续通过；本分支与 HEAD 行为一致）。
+  test("migrating session A to another model does not stop the process serving session B", async () => {
     const { runtimeForSession } = await import("../../src/runtime/service")
     const { createRuntimeSession, promptRuntimeSession } = await import("../../src/runtime/session-view")
     const { RuntimeSessionMap } = await import("../../src/runtime/session-map")

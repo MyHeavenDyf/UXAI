@@ -79,7 +79,7 @@
 
 | R-54 | ~~幂等 Receipt 的跨进程首次并发窗口~~ | 低 | — | — | 底座集成 | **已关闭（D-090，2026-12-14）**：IMMEDIATE 事务内 check-and-insert，只有一方入队；pending 占位不自动过期（at-most-once，明确不是 exactly-once） |
 
-| R-55 | **历史读取仍全量扫描（第五轮 P1-02）**：`getRuntimeSessionMessages` 使用 `control.events(sessionId, 0, 100_000)`；分页在读取全量后排序切片；超过 10 万事件的会话会截断 | 中 | 超长会话历史不完整/读取变慢 | DSH 控制面已支持 `fromSeq/limit`，读模型应按游标分页（保留投影 last_seq 作为游标），并补 100k+ 事件测试；消息视图与分页 API 共用同一实现 | 底座集成 | 开放（2026-12-14） |
+| R-55 | **历史读取仍全量扫描（第五轮 P1-02）**：`getRuntimeSessionMessages` 使用 `control.events(sessionId, 0, 100_000)`；分页在读取全量后排序切片；超过 10 万事件的会话会截断 | 中 | 超长会话历史不完整/读取变慢 | DSH 控制面已支持 `fromSeq/limit`，读模型应按游标分页（保留投影 last_seq 作为游标），并补 100k+ 事件测试；消息视图与分页 API 共用同一实现 | 底座集成 | **已关闭（2026-12-17，M8 B-09）**：`memory.extractForRuntimeSession` 与 `messageSeq` 改用 `event-log.ts` 的分页读取（`test/runtime/memory.test.ts` 断言读取参数为 `{from:0, limit:5000}`） |
 
 | R-56 | ~~长时间运行的内存增长~~ | 低 | — | — | 底座集成/性能 | **已降级为低并签收（2026-12-15）**：8h soak 无宿主持续泄漏；recovery 25k/50k turns resume **735ms / 1,379ms**、RSS **375.9MB / 456.8MB**（150k/300k events）；2× 历史 → 1.88× resume、+21.5% RSS，线性有界；包线 50k resume ≤1.5s、RSS ≤480MB 通过。后续（低）：>50k 轮转/归档、compaction 复测 |
 > **R-56 复测结论（2026-12-15）**：判定命令 `node packages/opencode/script/soak-acceptance.mjs --footprint /tmp/soak8h-r3-footprint.tsv` → `DOWNGRADE`（exit 1）。
@@ -163,3 +163,9 @@
 | R-99 | **取消/暂停不阻止在飞 submit 落地**：`cancelPlan` 只取消 `pending`/`failed` | 中 | `m7-reliability.test.ts`：取消后迟到的 `accepted`/`settle` 被拒绝 | `cancelPlan` 覆盖 `dispatching`/`unknown`；`accepted`/`settle` 带 owner fencing | 底座/任务 | **已修复（2026-12-17，M7-6）** |
 | R-100 | **Dispatch 无重试上限**：backoff 封顶 10 分钟后无限重试 | 中 | `m7-reliability.test.ts`：第 5 次失败后无 `retryAt` 且不再被 sweep 拾取 | `DISPATCH_MAX_ATTEMPTS = 5`；用尽后需人工介入（新恢复代次会开新的 action） | 底座/任务 | **已修复（2026-12-17，M7-7）** |
 | R-94 | **DSH 子进程内存随累计历史增长**：8 小时 soak 峰值 **1.63 GB**（60 分钟时 808 MB、2h15m 时 944 MB）；而单个 runtime 不重启跑 8000 turn 稳定在 553→574 MB（无泄漏）→ 增长来自**每个新子进程启动时加载 DSH home 中累积的事件日志**，约 +5 MB/千 turn。长期使用的安装会让每次 runtime 启动越来越重 | 高 | 8h soak 实测（§14）；与 §19 长生命周期实验对照排除泄漏 | 方向：DSH home 分片/归档旧会话日志、限制单 home 的累计规模、或定期清理；本轮不实现，登记为遗留事项 | 产品/性能 | 开放（M6，release blocker） |
+
+| R-101 | **工具级副作用重放**（R-10 的 M8 结论）：计划层门控（副作用步骤不自动重排、结果未知需人工处置）与宿主证据是现有机制；DSH 崩溃后「只补 closers、不防重放」的工具仍可能重复产生外部副作用 | 中 | 真实副作用去重用例未写；M8-08 只验证了计划层 | 副作用工具清单 + 幂等键 + 外部状态查询 + 对账（沿用 R-10 方案） | 底座/任务 | 开放 |
+| R-102 | **`needs-operator` / `blocked` 与 M8-05 人工处置只有 API、没有产品 UI**：对账放弃、路由未知的计划与「结果未知的副作用步骤」在界面上不可见、不可处置 | 中 | M8-03 / M8-07 / M8-05 的服务端状态与 API 已就绪并有测试 | 补 UI 入口（属已移出本轮的 UX-04/06）；在此之前由日志与 `Dispatch.list` 暴露 | 产品/前端 | 开放 |
+| R-103 | **占位符回执窗口的真实崩溃未注入**：提交落在 `SubmitReceiptStore.begin` 与 `commit` 之间时记录进入 `unknown`，该状态机由 M8-03 单测覆盖，但没有真实进程级 SIGKILL 证据 | 低 | `test/runtime/m8-dispatch-crash.test.ts` 的六个窗口不含此窗口 | 需要 adapter 内的注入点或子进程内嵌 adapter；补一条窗口用例 | 底座 | 开放 |
+| R-104 | **未知执行者按租约回收**：M8-06 之后，本进程不认识的执行者（另一宿主、宿主重启、只有 pid 的历史行）不再因 pid 死亡立即回收，而是等租约（180s）到期 | 低 | 设计决定（D-M8-03 / M8-06）：pid 可能被复用，不能作为证据；本进程内已知实例仍即时恢复 | 如需更快恢复，缩短租约或引入跨进程存活证明；当前接受 | 底座 | 已接受 |
+| R-105 | **客户端契约残留**：多计划切换控件默认折叠（既有 B11 用例断言 Dock 文本不含旧计划标题）；`planOf()` 仍丢弃 `ok` / `reason`，界面按 `phase` 判定停止未确认 | 低 | M8-E 记录 | 与 B11 断言重新对齐后常显列表；`planOf()` 透出 `ok` / `reason` | 产品/前端 | 开放 |

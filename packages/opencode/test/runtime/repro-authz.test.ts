@@ -273,6 +273,121 @@ describe("B03 the task bridge is open to any session", () => {
   })
 })
 
+describe("M8 B-01 the bridge authorizes one plan and executes another", () => {
+  /** Two plans: one the caller owns, one it must never touch. */
+  const twoPlans = () => ({
+    own: TaskPlan.create({
+      title: "m8 b01 own",
+      sessionID: "ses_repro_owner_octo",
+      steps: [{ id: "build", title: "build" }],
+    }),
+    foreign: TaskPlan.create({
+      title: "m8 b01 foreign",
+      sessionID: "ses_repro_foreign_octo",
+      steps: [{ id: "build", title: "build" }],
+    }),
+  })
+
+  test("a query planId the caller owns must not authorize a body planId it does not", async () => {
+    const { own, foreign } = twoPlans()
+
+    const response = await call("POST", `/runtime/task/plan/claim?planId=${own.planId}`, {
+      planId: foreign.planId,
+      stepId: "build",
+      sessionId: "ses_repro_owner",
+    })
+
+    expect(response.status).toBe(403)
+    expect(stepOf(foreign.planId, "build")).toMatchObject({ status: "queued" })
+    TaskPlan.cancel(own.planId)
+    TaskPlan.cancel(foreign.planId)
+  })
+
+  test("complete, fail, checkpoint and milestone are fenced the same way", async () => {
+    const { own, foreign } = twoPlans()
+    const claimed = TaskPlan.claim(foreign.planId, "build")
+    expect(claimed.ok).toBe(true)
+    const fence = claimed.ok ? claimed.fence : -1
+    const query = `?planId=${own.planId}`
+    const session = { sessionId: "ses_repro_owner" }
+
+    const complete = await call("POST", `/runtime/task/plan/complete${query}`, {
+      planId: foreign.planId,
+      stepId: "build",
+      fence,
+      verification: { passed: true, detail: "hijacked" },
+      ...session,
+    })
+    expect(complete.status).toBe(403)
+
+    const fail = await call("POST", `/runtime/task/plan/fail${query}`, {
+      planId: foreign.planId,
+      stepId: "build",
+      fence,
+      error: "hijacked",
+      ...session,
+    })
+    expect(fail.status).toBe(403)
+
+    const checkpoint = await call("POST", `/runtime/task/plan/checkpoint${query}`, {
+      planId: foreign.planId,
+      stepId: "build",
+      fence,
+      data: { hijacked: true },
+      ...session,
+    })
+    expect(checkpoint.status).toBe(403)
+
+    const milestone = await call("POST", `/runtime/task/plan/milestone${query}`, {
+      planId: foreign.planId,
+      name: "hijacked",
+      ...session,
+    })
+    expect(milestone.status).toBe(403)
+
+    expect(stepOf(foreign.planId, "build")).toMatchObject({ status: "running", checkpoints: [] })
+    expect(TaskPlan.status(foreign.planId).milestones.map((entry) => entry.name)).not.toContain("hijacked")
+    TaskPlan.cancel(own.planId)
+    TaskPlan.cancel(foreign.planId)
+  })
+
+  test("two different plan ids in one request are refused even when the caller owns both", async () => {
+    const { own, foreign } = twoPlans()
+    const other = TaskPlan.create({
+      title: "m8 b01 other own",
+      sessionID: "ses_repro_owner_octo",
+      steps: [{ id: "build", title: "build" }],
+    })
+
+    const response = await call("POST", `/runtime/task/plan/claim?planId=${own.planId}`, {
+      planId: other.planId,
+      stepId: "build",
+      sessionId: "ses_repro_owner",
+    })
+
+    expect(response.status).toBe(403)
+    expect(stepOf(other.planId, "build")).toMatchObject({ status: "queued" })
+    TaskPlan.cancel(own.planId)
+    TaskPlan.cancel(foreign.planId)
+    TaskPlan.cancel(other.planId)
+  })
+
+  test("the legitimate body-only call still claims the step", async () => {
+    const { own, foreign } = twoPlans()
+
+    const response = await call("POST", "/runtime/task/plan/claim", {
+      planId: own.planId,
+      stepId: "build",
+      sessionId: "ses_repro_owner",
+    })
+
+    expect(response.ok).toBe(true)
+    expect(stepOf(own.planId, "build")).toMatchObject({ status: "running" })
+    TaskPlan.cancel(own.planId)
+    TaskPlan.cancel(foreign.planId)
+  })
+})
+
 describe("B15 sign-off identity and acceptance evidence", () => {
   // B15 复现：缺陷修复后把 test.failing 改为 test
   test("manual sign-off must not record a client-supplied approver identity", async () => {

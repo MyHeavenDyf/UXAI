@@ -1,7 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { once } from "node:events"
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import { createServer as createSocketServer, type Socket } from "node:net"
 import { Effect } from "effect"
 import * as Log from "@opencode-ai/core/util/log"
@@ -106,6 +105,71 @@ function json(res: ServerResponse, status: number, body: unknown) {
   res.end(payload)
 }
 
+/**
+ * Parse the request target. A malformed `Host` header or request target must
+ * answer 400 instead of throwing inside the `createServer` callback, where an
+ * uncaught exception would take the whole host down (M8 B-05).
+ */
+function requestUrl(req: IncomingMessage, fallbackHost: string) {
+  try {
+    return new URL(req.url ?? "/", `http://${req.headers.host ?? fallbackHost}`)
+  } catch {
+    return undefined
+  }
+}
+
+/** Percent-decode one path segment; a malformed escape is a client error, not a crash. */
+function decodeSegment(segment: string) {
+  try {
+    return decodeURIComponent(segment)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Write one chunk to a streaming response and wait for backpressure to clear —
+ * unless the client is already gone, in which case `drain` never fires and the
+ * caller would wait forever (M8 B-05).
+ */
+export function writeChunk(res: ServerResponse, chunk: string | Uint8Array) {
+  if (res.destroyed || res.writableEnded) return Promise.resolve()
+  if (res.write(chunk)) return Promise.resolve()
+  return new Promise<void>((resolve) => {
+    const settle = () => {
+      res.off("drain", settle)
+      res.off("close", settle)
+      res.off("error", settle)
+      resolve()
+    }
+    res.once("drain", settle)
+    res.once("close", settle)
+    res.once("error", settle)
+  })
+}
+
+/**
+ * Start listening, failing the caller instead of the host when the port is
+ * taken: an `error` event with no listener is an uncaught exception (M8 B-05).
+ */
+function listen(server: Server, port: number, host: string) {
+  return new Promise<void>((resolve, reject) => {
+    const onError = (error: Error) => {
+      server.off("listening", onListening)
+      reject(error)
+    }
+    const onListening = () => {
+      server.off("error", onError)
+      // A socket-level failure after startup must not take the host down either.
+      server.on("error", (error) => log.warn("mcp bridge server error", { error: error.message }))
+      resolve()
+    }
+    server.once("error", onError)
+    server.once("listening", onListening)
+    server.listen(port, host)
+  })
+}
+
 async function readRaw(req: IncomingMessage) {
   const chunks: Buffer[] = []
   for await (const chunk of req) chunks.push(chunk as Buffer)
@@ -163,14 +227,23 @@ async function upstreamFetch(url: URL, proxy: boolean | undefined, init: Request
   }
 }
 
-/** Read one newline-terminated handshake line, keeping whatever follows it for the child. */
-function readLine(socket: Socket, limit = 4096) {
+/**
+ * Read one newline-terminated handshake line, keeping whatever follows it for
+ * the child.
+ *
+ * The socket is paused as soon as the line is read: it stays in flowing mode
+ * otherwise, and everything the client writes while the host re-checks the
+ * grant and spawns the real command (the MCP `initialize` that follows the
+ * handshake) would be dropped before `pipe` attaches (M8 B-05).
+ */
+export function readLine(socket: Socket, limit = 4096) {
   return new Promise<{ line: string; rest: Buffer } | undefined>((resolve) => {
     let buffer = Buffer.alloc(0)
     const cleanup = () => {
       socket.off("data", onData)
       socket.off("close", onClose)
       socket.off("error", onClose)
+      socket.pause()
     }
     const onClose = () => {
       cleanup()
@@ -228,6 +301,8 @@ export async function startMcpBridge(options: McpBridgeOptions): Promise<McpBrid
   const children = new Set<ChildProcess>()
   const relays = new Map<string, Set<ChildProcess>>()
   const sockets = new Set<Socket>()
+  /** In-flight upstream requests, so `close()` can abort what is still running. */
+  const controllers = new Set<AbortController>()
   let audit = ""
 
   const ticketFor = (name: string) => {
@@ -291,7 +366,11 @@ export async function startMcpBridge(options: McpBridgeOptions): Promise<McpBrid
 
     const body = req.method === "GET" || req.method === "HEAD" ? undefined : await readRaw(req)
     const controller = new AbortController()
-    res.on("close", () => controller.abort())
+    controllers.add(controller)
+    res.on("close", () => {
+      controllers.delete(controller)
+      controller.abort()
+    })
 
     let response: Response
     try {
@@ -323,10 +402,10 @@ export async function startMcpBridge(options: McpBridgeOptions): Promise<McpBrid
     try {
       for (;;) {
         const { done, value } = await reader.read()
-        if (done) break
-        if (!res.write(value)) await once(res, "drain")
+        if (done || res.destroyed) break
+        await writeChunk(res, value)
       }
-      res.end()
+      if (!res.destroyed) res.end()
     } catch (error) {
       log.warn("mcp proxy stream ended early", { name, error: error instanceof Error ? error.message : String(error) })
       res.destroy()
@@ -403,9 +482,17 @@ export async function startMcpBridge(options: McpBridgeOptions): Promise<McpBrid
   })
 
   const server = createServer((req, res) => {
-    const url = new URL(req.url ?? "/", `http://${req.headers.host ?? host}`)
+    const url = requestUrl(req, host)
+    if (!url) {
+      json(res, 400, { error: { message: "malformed request target or host header" } })
+      return
+    }
     const proxyRoute = /^\/runtime\/mcp\/http\/([^/]+)$/.exec(url.pathname)
-    const proxyName = proxyRoute ? decodeURIComponent(proxyRoute[1]!) : undefined
+    const proxyName = proxyRoute ? decodeSegment(proxyRoute[1]!) : undefined
+    if (proxyRoute && proxyName === undefined) {
+      json(res, 400, { error: { message: "malformed proxy server name" } })
+      return
+    }
     const ticket = url.searchParams.get("ticket") ?? String(req.headers["x-octo-mcp-ticket"] ?? "")
     const authorized =
       req.headers.authorization === `Bearer ${options.token}` ||
@@ -507,22 +594,45 @@ export async function startMcpBridge(options: McpBridgeOptions): Promise<McpBrid
     }
 
     void run().catch((error) => {
+      if (res.destroyed || res.writableEnded) return
       if (!res.headersSent) json(res, 500, { error: { message: error instanceof Error ? error.message : String(error) } })
       else res.end()
     })
   })
 
-  await new Promise<void>((resolve) => relay.listen(0, host, () => resolve()))
+  await new Promise<void>((resolve, reject) => {
+    const onError = (error: Error) => {
+      relay.off("listening", onListening)
+      reject(error)
+    }
+    const onListening = () => {
+      relay.off("error", onError)
+      relay.on("error", (error) => log.warn("mcp relay server error", { error: error.message }))
+      resolve()
+    }
+    relay.once("error", onError)
+    relay.once("listening", onListening)
+    relay.listen(0, host)
+  })
   const relayAddress = relay.address()
   relayPort = typeof relayAddress === "object" && relayAddress ? relayAddress.port : 0
 
-  await new Promise<void>((resolve) => server.listen(options.port ?? 0, host, () => resolve()))
+  // A port that is already taken must reject the caller, not crash the host,
+  // and must not leave the relay listening behind it.
+  await listen(server, options.port ?? 0, host).catch(async (error) => {
+    for (const socket of sockets) socket.destroy()
+    sockets.clear()
+    await new Promise<void>((resolve) => relay.close(() => resolve()))
+    throw error
+  })
   const address = server.address()
   httpPort = typeof address === "object" && address ? address.port : (options.port ?? 0)
 
   return {
     url: `http://${host}:${httpPort}`,
     close: async () => {
+      for (const controller of controllers) controller.abort()
+      controllers.clear()
       server.closeAllConnections()
       const httpClosed = new Promise<void>((resolve) => server.close(() => resolve()))
       const relayClosed = new Promise<void>((resolve) => relay.close(() => resolve()))

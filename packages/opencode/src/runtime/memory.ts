@@ -11,6 +11,7 @@ import { Provider } from "@/provider/provider"
 import { LLM } from "@/session/llm"
 import type { MessageV2 } from "@/session/message-v2"
 import type { ControlPlane } from "./control"
+import { collectRuntimeEvents } from "./event-log"
 
 type DshEvent = { type?: string; seq?: number; time?: number; data?: Record<string, unknown> }
 type AssistantErrorShape = { name: string; data: Record<string, unknown> }
@@ -737,8 +738,10 @@ export async function extractForRuntimeSession(input: {
 }): Promise<ExtractResult | { outcome: "disabled" }> {
   if (Flag.OCTO_DISABLE_MEMORY) return { outcome: "disabled" }
 
-  const page = await input.control.events(input.dshSessionID, 0, 100_000)
-  const messages = toWithParts(page.events, input.dshSessionID)
+  // The whole log, read in bounded pages (M8 B-09): one 100k call silently
+  // truncated a longer session, and the extraction then worked on a prefix.
+  const events = await collectRuntimeEvents(input.control, input.dshSessionID)
+  const messages = toWithParts(events, input.dshSessionID, { directory: input.directory })
   if (messages.length < 2) return { parsed: 0, applied: 0, outcome: "no-messages" }
 
   return WithInstance.provide({

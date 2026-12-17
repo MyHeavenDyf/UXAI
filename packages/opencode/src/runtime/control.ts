@@ -51,7 +51,30 @@ export class ControlPlane {
   }
 
   listSessions(cursor?: string) {
-    return this.request<{ items: unknown[] }>("GET", `/session/list${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`)
+    return this.request<{ items: unknown[]; cursor?: string; nextCursor?: string }>(
+      "GET",
+      `/session/list${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
+    )
+  }
+
+  /**
+   * Every session of the runtime, following the list cursor to its end
+   * (M8 B-06). One page is not the whole list: a session that sits on a later
+   * page must not look "not live" to a resume, to a receipt reconciliation or
+   * to the product session list.
+   */
+  async listAllSessions(cursor?: string) {
+    const items: unknown[] = []
+    const seen = new Set<string>()
+    let next = cursor
+    for (;;) {
+      const page = await this.listSessions(next)
+      items.push(...(page.items ?? []))
+      const following = page.cursor ?? page.nextCursor
+      if (typeof following !== "string" || following.length === 0 || seen.has(following)) return items
+      seen.add(following)
+      next = following
+    }
   }
 
   cancel(sessionId: string) {

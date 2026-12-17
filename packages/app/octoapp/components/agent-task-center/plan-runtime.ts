@@ -2,40 +2,16 @@ import type { AgentTaskList, AgentTaskPlan, AgentTaskStep } from "@/context/agen
 import type { AgentTaskClient } from "@/utils/agent-task-client"
 
 /**
- * Real execution state the server reports for a plan (M5 / B11).
+ * The task center's view of the server's plan types.
  *
- * These fields are additive on the wire; the shared `AgentTaskPlan` type in
- * `@/context/agent-task` only declares the product subset, so the task center
- * widens it locally instead of guessing state from the model's own progress
- * estimate.
+ * The real execution state (worker session, agent, lease, executor liveness,
+ * interruption states) is declared on `AgentTaskPlan` / `AgentTaskStep` in
+ * `@/context/agent-task`; these aliases exist so the components can keep
+ * importing one name.
  */
-export type PlanPhase = "running" | "pausing" | "paused" | "resuming"
-
-export type RuntimeStep = AgentTaskStep & {
-  /** Product session that actually executes the step (may differ from the plan owner). */
-  workerSessionID?: string
-  /** Agent the executor really runs as. */
-  workerAgent?: string
-  /** DSH runtime instance executing the attempt. */
-  runtimeInstanceID?: string
-  /** Last progress report of the executor (claim or checkpoint). */
-  heartbeatAt?: number
-  /** When the attempt's lease expires. */
-  leaseExpiresAt?: number
-  /** Current attempt's fencing token. */
-  fence?: number
-  /** How long the current attempt has been running. */
-  elapsedMs?: number
-  /** Whether the executing DSH child is still alive. */
-  executorAlive?: boolean
-}
-
-export type RuntimePlan = AgentTaskPlan & {
-  phase?: PlanPhase
-  /** Recovery generation; a new one opens every time work is requeued. */
-  recoveryEpoch?: number
-  steps: RuntimeStep[]
-}
+export type PlanPhase = NonNullable<AgentTaskPlan["phase"]>
+export type RuntimeStep = AgentTaskStep
+export type RuntimePlan = AgentTaskPlan
 
 export type SessionNode = { id: string; parentID?: string }
 

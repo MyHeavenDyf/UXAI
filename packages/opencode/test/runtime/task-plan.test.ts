@@ -756,7 +756,7 @@ describe("pause / resume", () => {
     const claimed = TaskPlan.status(plan.planId).revision
     expect(claimed).toBeGreaterThan(created)
 
-    expect(beginAutoContinue(plan.planId)).toBe(true)
+    expect(beginAutoContinue(plan.planId)).toBe("opened")
     expect(TaskPlan.status(plan.planId).autoContinue).toBe("pending")
     commitAutoContinue(plan.planId, TaskPlan.status(plan.planId).recoveryEpoch)
     expect(TaskPlan.status(plan.planId).autoContinue).toBe("submitted")
@@ -778,7 +778,13 @@ describe("interrupted-plan recovery ownership (ninth review P0-05)", () => {
     TaskRegistry.update(step.id, { payload: { ...(step.payload as object), ownerPid } as never })
   }
 
-  test("a step owned by a live process is not resumed, one owned by a dead process is", () => {
+  /** Run a step's lease out without sleeping. */
+  function expireLease(planId: string, stepId: string) {
+    const step = TaskRegistry.list().find((task) => task.id === `${planId}:${stepId}`)!
+    TaskRegistry.update(step.id, { payload: { ...(step.payload as object), leaseExpiresAt: Date.now() - 1_000 } as never })
+  }
+
+  test("a step whose lease is alive is not resumed, one whose lease ran out is", () => {
     const live = TaskPlan.create({ title: "live", steps: [{ id: "a", title: "a" }] })
     const dead = TaskPlan.create({ title: "dead", steps: [{ id: "a", title: "a" }] })
     expect(TaskPlan.claim(live.planId, "a").ok).toBe(true)
@@ -794,6 +800,12 @@ describe("interrupted-plan recovery ownership (ninth review P0-05)", () => {
     const exited = Bun.spawnSync([process.execPath, "-e", "process.exit(0)"])
     setOwnerPid(dead.planId, exited.pid)
 
+    // M8-06: a pid proves nothing — it may have been reused — so a dead owner
+    // pid alone does not recover the attempt.
+    expect(recoverInterruptedPlans().resumed).toEqual([])
+
+    // The lease is the authority: once it runs out the attempt is recovered.
+    expireLease(dead.planId, "a")
     expect(recoverInterruptedPlans().resumed.map((entry) => entry.planId)).toEqual([dead.planId])
     expect(TaskPlan.status(dead.planId).steps[0]?.status).toBe("queued")
     expect(TaskPlan.status(live.planId).steps[0]?.status).toBe("running")

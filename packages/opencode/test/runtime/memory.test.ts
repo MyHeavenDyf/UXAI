@@ -447,3 +447,44 @@ describe("DSH event → MessageV2.WithParts materialization", () => {
     expect(after.info).toMatchObject({ role: "assistant", parentID: continuation.info.id })
   })
 })
+
+describe("memory extraction reads the event log in bounded pages (M8 B-09)", () => {
+  test("no single 100k read, and the page size is the history page", async () => {
+    const { extractForRuntimeSession } = await import("../../src/runtime/memory")
+    const calls: Array<{ from?: number; limit?: number }> = []
+    const control = {
+      events: async (_sessionID: string, from?: number, limit?: number) => {
+        calls.push({ from, limit })
+        return {
+          events: [
+            {
+              type: "user/message",
+              seq: 1,
+              time: 10,
+              data: { id: "msg_only", role: "user", source: { kind: "user" }, content: [{ type: "text", text: "问题" }] },
+            },
+          ],
+        }
+      },
+    }
+
+    // One message is below the extraction minimum, so this stays on the cheap
+    // path; what is asserted is how the log was read.
+    // The shared preload hard-disables memory; this case needs the reader.
+    const previous = process.env.OCTO_DISABLE_MEMORY
+    delete process.env.OCTO_DISABLE_MEMORY
+    try {
+      const result = await extractForRuntimeSession({
+        control: control as never,
+        dshSessionID: "ses_paged",
+        directory: process.cwd(),
+      })
+
+      expect(result).toEqual({ parsed: 0, applied: 0, outcome: "no-messages" })
+      expect(calls).toEqual([{ from: 0, limit: 5_000 }])
+    } finally {
+      if (previous === undefined) delete process.env.OCTO_DISABLE_MEMORY
+      else process.env.OCTO_DISABLE_MEMORY = previous
+    }
+  })
+})

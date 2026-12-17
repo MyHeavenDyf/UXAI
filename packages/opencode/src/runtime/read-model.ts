@@ -328,8 +328,8 @@ export type TokenUsage = {
  * OctoAgent's own usage accounting (phase 5).
  */
 export async function readTokenUsage(control: ControlPlane, dshSessionID: string): Promise<TokenUsage | undefined> {
-  const list = await control.listSessions()
-  const item = (list.items as Array<Record<string, unknown>>).find((entry) => entry.sessionId === dshSessionID)
+  const items = await control.listAllSessions()
+  const item = (items as Array<Record<string, unknown>>).find((entry) => entry.sessionId === dshSessionID)
   if (!item) return undefined
   const projections = asRecord(item.projections)
   const values = asRecord(projections.values)

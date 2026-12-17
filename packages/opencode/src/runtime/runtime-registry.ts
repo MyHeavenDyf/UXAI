@@ -1,4 +1,6 @@
 import path from "node:path"
+import { randomUUID } from "node:crypto"
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 
 /**
  * Which DSH runtime instance serves a workspace (M3 / B04).
@@ -13,6 +15,8 @@ import path from "node:path"
  */
 export type RuntimeInstance = {
   instanceID: string
+  /** Identity of the host that runs the instance (M8-06 / D-M8-03). */
+  hostID: string
   directory: string
   /** Pid of the DSH child process; undefined until the runtime reports one. */
   pid?: number
@@ -36,12 +40,55 @@ const sessionInstances = new Map<string, string>()
  * (M7-2).
  */
 const stopped = new Set<string>()
+/** Stopped ids are kept for a while, not forever (M8-06). */
+const STOPPED_LIMIT = 512
 let generations = 0
+/** Identity of this host process; `register` may be given the persisted one. */
+let processHostID: string = randomUUID()
+
+/**
+ * The host identity persisted in the runtime home (M8-06 / D-M8-03): generated
+ * once, reused by every later start on this host, never derived from a pid.
+ */
+export function readOrCreateHostID(dshHome: string) {
+  const file = path.join(dshHome, "octo-host-id")
+  if (existsSync(file)) {
+    const stored = readFileSync(file, "utf8").trim()
+    if (stored.length > 0) return stored
+  }
+  const hostID = randomUUID()
+  mkdirSync(dshHome, { recursive: true })
+  writeFileSync(file, `${hostID}\n`, { mode: 0o600 })
+  return hostID
+}
 
 export const RuntimeInstances = {
-  register(input: { directory: string; pid?: number }) {
-    const instanceID = `rt_${++generations}`
-    instances.set(instanceID, { instanceID, directory: input.directory, ...(input.pid === undefined ? {} : { pid: input.pid }), generation: generations })
+  /** The host identity later registrations use by default. */
+  setHostID(hostID: string) {
+    processHostID = hostID
+  },
+
+  hostID() {
+    return processHostID
+  },
+
+  /**
+   * Register one runtime process. The id is unique across hosts and restarts
+   * (M8-06): a per-process counter used to hand out the same `rt_1` again
+   * after every restart, so a persisted attempt could be mistaken for an
+   * attempt of a new executor.
+   */
+  register(input: { directory: string; pid?: number; hostID?: string }) {
+    const hostID = input.hostID ?? processHostID
+    generations += 1
+    const instanceID = `rt_${hostID}_${randomUUID()}`
+    instances.set(instanceID, {
+      instanceID,
+      hostID,
+      directory: input.directory,
+      ...(input.pid === undefined ? {} : { pid: input.pid }),
+      generation: generations,
+    })
     return instanceID
   },
 
@@ -54,6 +101,9 @@ export const RuntimeInstances = {
   unregister(instanceID: string) {
     instances.delete(instanceID)
     stopped.add(instanceID)
+    // An id that old is no longer "known to be stopped": it becomes unknown,
+    // and the attempt's lease decides.
+    while (stopped.size > STOPPED_LIMIT) stopped.delete(stopped.values().next().value!)
     RuntimeInstances.forgetInstance(instanceID)
   },
 

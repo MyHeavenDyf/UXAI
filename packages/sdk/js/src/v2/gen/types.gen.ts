@@ -5,6 +5,13 @@ export type ClientOptions = {
 }
 
 export type Event =
+  | EventTuiPromptAppend
+  | EventTuiCommandExecute
+  | EventTuiToastShow1
+  | EventTuiSessionSelect
+  | EventSkillUsed
+  | EventServerConnected
+  | EventGlobalDisposed
   | EventServerInstanceDisposed
   | EventFileEdited
   | EventFileWatcherUpdated
@@ -15,13 +22,8 @@ export type Event =
   | EventPermissionReplied
   | EventSessionDiff
   | EventSessionError
-  | EventTuiPromptAppend
-  | EventTuiCommandExecute
-  | EventTuiToastShow1
-  | EventTuiSessionSelect
   | EventMcpToolsChanged
   | EventMcpBrowserOpenFailed
-  | EventSkillUsed
   | EventCommandExecuted
   | EventProjectUpdated
   | EventWorktreeReady
@@ -83,8 +85,6 @@ export type Event =
   | EventScheduleUpdated
   | EventScheduleDeleted
   | EventSchedulePaused
-  | EventServerConnected
-  | EventGlobalDisposed
 
 export type OAuth = {
   type: "oauth"
@@ -110,6 +110,61 @@ export type WellKnownAuth = {
 }
 
 export type Auth = OAuth | ApiAuth | WellKnownAuth
+
+export type EventTuiPromptAppend = {
+  id: string
+  type: "tui.prompt.append"
+  properties: {
+    text: string
+  }
+}
+
+export type EventTuiCommandExecute = {
+  id: string
+  type: "tui.command.execute"
+  properties: {
+    command:
+      | "session.list"
+      | "session.new"
+      | "session.share"
+      | "session.interrupt"
+      | "session.compact"
+      | "session.page.up"
+      | "session.page.down"
+      | "session.line.up"
+      | "session.line.down"
+      | "session.half.page.up"
+      | "session.half.page.down"
+      | "session.first"
+      | "session.last"
+      | "prompt.clear"
+      | "prompt.submit"
+      | "agent.cycle"
+      | string
+  }
+}
+
+export type EventTuiToastShow = {
+  id: string
+  type: "tui.toast.show"
+  properties: {
+    title?: string
+    message: string
+    variant: "info" | "success" | "warning" | "error"
+    duration?: number
+  }
+}
+
+export type EventTuiSessionSelect = {
+  id: string
+  type: "tui.session.select"
+  properties: {
+    /**
+     * Session ID to navigate to
+     */
+    sessionID: string
+  }
+}
 
 export type PermissionRequest = {
   id: string
@@ -199,61 +254,6 @@ export type ApiError = {
     metadata?: {
       [key: string]: string
     }
-  }
-}
-
-export type EventTuiPromptAppend = {
-  id: string
-  type: "tui.prompt.append"
-  properties: {
-    text: string
-  }
-}
-
-export type EventTuiCommandExecute = {
-  id: string
-  type: "tui.command.execute"
-  properties: {
-    command:
-      | "session.list"
-      | "session.new"
-      | "session.share"
-      | "session.interrupt"
-      | "session.compact"
-      | "session.page.up"
-      | "session.page.down"
-      | "session.line.up"
-      | "session.line.down"
-      | "session.half.page.up"
-      | "session.half.page.down"
-      | "session.first"
-      | "session.last"
-      | "prompt.clear"
-      | "prompt.submit"
-      | "agent.cycle"
-      | string
-  }
-}
-
-export type EventTuiToastShow = {
-  id: string
-  type: "tui.toast.show"
-  properties: {
-    title?: string
-    message: string
-    variant: "info" | "success" | "warning" | "error"
-    duration?: number
-  }
-}
-
-export type EventTuiSessionSelect = {
-  id: string
-  type: "tui.session.select"
-  properties: {
-    /**
-     * Session ID to navigate to
-     */
-    sessionID: string
   }
 }
 
@@ -857,6 +857,13 @@ export type GlobalEvent = {
   project?: string
   workspace?: string
   payload:
+    | EventTuiPromptAppend
+    | EventTuiCommandExecute
+    | EventTuiToastShow
+    | EventTuiSessionSelect
+    | EventSkillUsed
+    | EventServerConnected
+    | EventGlobalDisposed
     | EventServerInstanceDisposed
     | EventFileEdited
     | EventFileWatcherUpdated
@@ -867,13 +874,8 @@ export type GlobalEvent = {
     | EventPermissionReplied
     | EventSessionDiff
     | EventSessionError
-    | EventTuiPromptAppend
-    | EventTuiCommandExecute
-    | EventTuiToastShow
-    | EventTuiSessionSelect
     | EventMcpToolsChanged
     | EventMcpBrowserOpenFailed
-    | EventSkillUsed
     | EventCommandExecuted
     | EventProjectUpdated
     | EventWorktreeReady
@@ -935,8 +937,6 @@ export type GlobalEvent = {
     | EventScheduleUpdated
     | EventScheduleDeleted
     | EventSchedulePaused
-    | EventServerConnected
-    | EventGlobalDisposed
     | SyncEventMessageUpdated
     | SyncEventMessageRemoved
     | SyncEventMessagePartUpdated
@@ -1230,6 +1230,9 @@ export type Config = {
   }
   watcher?: {
     ignore?: Array<string>
+  }
+  artifact?: {
+    recursive_exclude?: Array<string>
   }
   snapshot?: boolean
   plugin?: Array<
@@ -2702,6 +2705,30 @@ export type SyncEventSchedulePaused = {
   }
 }
 
+export type EventSkillUsed = {
+  id: string
+  type: "skill.used"
+  properties: {
+    skillName: string
+  }
+}
+
+export type EventServerConnected = {
+  id: string
+  type: "server.connected"
+  properties: {
+    [key: string]: unknown
+  }
+}
+
+export type EventGlobalDisposed = {
+  id: string
+  type: "global.disposed"
+  properties: {
+    [key: string]: unknown
+  }
+}
+
 export type EventServerInstanceDisposed = {
   id: string
   type: "server.instance.disposed"
@@ -2812,14 +2839,6 @@ export type EventMcpBrowserOpenFailed = {
   properties: {
     mcpName: string
     url: string
-  }
-}
-
-export type EventSkillUsed = {
-  id: string
-  type: "skill.used"
-  properties: {
-    skillName: string
   }
 }
 
@@ -3491,22 +3510,6 @@ export type EventSchedulePaused = {
   properties: {
     taskID: string
     reason: "expired" | "completed"
-  }
-}
-
-export type EventServerConnected = {
-  id: string
-  type: "server.connected"
-  properties: {
-    [key: string]: unknown
-  }
-}
-
-export type EventGlobalDisposed = {
-  id: string
-  type: "global.disposed"
-  properties: {
-    [key: string]: unknown
   }
 }
 
@@ -11052,6 +11055,7 @@ export type AgentTaskListData = {
     directory?: string
     workspace?: string
     sessionID?: string
+    sessionIDs?: string
     acceptance?: "pending" | "accepted" | "rejected" | "partial" | "cancelled"
     limit?: number
     before?: string
@@ -11147,6 +11151,7 @@ export type AgentTaskContinueResponses = {
    */
   200: {
     ok: boolean
+    reason?: string
     plan: {
       [key: string]: unknown
     }
@@ -11186,6 +11191,7 @@ export type AgentTaskPauseResponses = {
    */
   200: {
     ok: boolean
+    reason?: string
     plan: {
       [key: string]: unknown
     }
@@ -11225,6 +11231,7 @@ export type AgentTaskCancelResponses = {
    */
   200: {
     ok: boolean
+    reason?: string
     plan: {
       [key: string]: unknown
     }
@@ -11267,6 +11274,7 @@ export type AgentTaskForceResponses = {
    */
   200: {
     ok: boolean
+    reason?: string
     plan: {
       [key: string]: unknown
     }
@@ -11315,6 +11323,7 @@ export type AgentTaskApproveResponses = {
    */
   200: {
     ok: boolean
+    reason?: string
     plan: {
       [key: string]: unknown
     }
@@ -11322,6 +11331,50 @@ export type AgentTaskApproveResponses = {
 }
 
 export type AgentTaskApproveResponse = AgentTaskApproveResponses[keyof AgentTaskApproveResponses]
+
+export type AgentTaskDisposeData = {
+  body?: {
+    action: "completed" | "terminated" | "retry"
+    detail?: string
+  }
+  path: {
+    planId: string
+    stepId: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/agent-tasks/{planId}/steps/{stepId}/dispose"
+}
+
+export type AgentTaskDisposeErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * Not found
+   */
+  404: NotFoundError
+}
+
+export type AgentTaskDisposeError = AgentTaskDisposeErrors[keyof AgentTaskDisposeErrors]
+
+export type AgentTaskDisposeResponses = {
+  /**
+   * Plan after the operator's disposition of an unknown external effect
+   */
+  200: {
+    ok: boolean
+    reason?: string
+    plan: {
+      [key: string]: unknown
+    }
+  }
+}
+
+export type AgentTaskDisposeResponse = AgentTaskDisposeResponses[keyof AgentTaskDisposeResponses]
 
 export type AgentTaskEventsData = {
   body?: never

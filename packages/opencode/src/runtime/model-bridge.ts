@@ -1,6 +1,7 @@
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import { Effect } from "effect"
 import { jsonSchema, streamText, tool, wrapLanguageModel, type ModelMessage, type Tool } from "ai"
+import * as Log from "@opencode-ai/core/util/log"
 import { Plugin } from "@/plugin"
 import { Provider } from "@/provider/provider"
 import { ProviderTransform } from "@/provider/transform"
@@ -10,6 +11,8 @@ import { ModelID, ProviderID } from "@/provider/schema"
 import { StreamChunkMapper } from "./model-stream"
 import { runtimeAgentForDSH, runtimeDirectoryForDSH } from "./session-view"
 import { buildRuntimeContext } from "./context"
+
+const log = Log.create({ service: "runtime-model-bridge" })
 
 export type ModelBridgeOptions = {
   /** Directory whose instance (config/auth/providers) serves the model calls. */
@@ -45,6 +48,62 @@ function json(res: ServerResponse, status: number, body: unknown) {
   const payload = JSON.stringify(body ?? null)
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": Buffer.byteLength(payload) })
   res.end(payload)
+}
+
+/**
+ * Parse the request target. A malformed `Host` header or request target must
+ * answer 400 instead of throwing inside the `createServer` callback, where an
+ * uncaught exception would take the whole host down (M8 B-05).
+ */
+function requestUrl(req: IncomingMessage, fallbackHost: string) {
+  try {
+    return new URL(req.url ?? "/", `http://${req.headers.host ?? fallbackHost}`)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Write one NDJSON chunk and wait for backpressure to clear — unless the client
+ * is already gone, in which case `drain` never fires and the stream would wait
+ * forever (M8 B-05).
+ */
+export function writeChunk(res: ServerResponse, chunk: string | Uint8Array) {
+  if (res.destroyed || res.writableEnded) return Promise.resolve()
+  if (res.write(chunk)) return Promise.resolve()
+  return new Promise<void>((resolve) => {
+    const settle = () => {
+      res.off("drain", settle)
+      res.off("close", settle)
+      res.off("error", settle)
+      resolve()
+    }
+    res.once("drain", settle)
+    res.once("close", settle)
+    res.once("error", settle)
+  })
+}
+
+/**
+ * Start listening, failing the caller instead of the host when the port is
+ * taken: an `error` event with no listener is an uncaught exception (M8 B-05).
+ */
+function listen(server: Server, port: number, host: string) {
+  return new Promise<void>((resolve, reject) => {
+    const onError = (error: Error) => {
+      server.off("listening", onListening)
+      reject(error)
+    }
+    const onListening = () => {
+      server.off("error", onError)
+      // A socket-level failure after startup must not take the host down either.
+      server.on("error", (error) => log.warn("model bridge server error", { error: error.message }))
+      resolve()
+    }
+    server.once("error", onError)
+    server.once("listening", onListening)
+    server.listen(port, host)
+  })
 }
 
 async function readBody(req: IncomingMessage) {
@@ -175,9 +234,15 @@ function toTools(tools: BridgeRequest["tools"]): Record<string, Tool> {
  */
 export async function startModelBridge(options: ModelBridgeOptions): Promise<ModelBridge> {
   const host = options.host ?? "127.0.0.1"
+  /** In-flight streams, so `close()` can abort what is still running. */
+  const controllers = new Set<AbortController>()
 
   const server = createServer((req, res) => {
-    const url = new URL(req.url ?? "/", `http://${req.headers.host ?? host}`)
+    const url = requestUrl(req, host)
+    if (!url) {
+      json(res, 400, { error: { message: "malformed request target or host header" } })
+      return
+    }
     if (req.headers.authorization !== `Bearer ${options.token}`) {
       json(res, 401, { error: { message: "missing or invalid bearer token" } })
       return
@@ -217,7 +282,11 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
         // `res` closes when the client goes away; the request's own `close`
         // fires as soon as its body is read (ninth review P1-18).
         const abort = new AbortController()
-        res.on("close", () => abort.abort())
+        controllers.add(abort)
+        res.on("close", () => {
+          controllers.delete(abort)
+          abort.abort()
+        })
         const body = await readBody(req)
         // P0-02: resolve model/context from the session's own workspace.
         const directory = runtimeDirectoryForDSH(String(body.sessionId ?? "")) ?? options.directory
@@ -320,13 +389,11 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
           maxRetries: 0,
         })
 
+        if (res.destroyed) return
         res.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store" })
         // Respect backpressure: a long reasoning stream must not pile up in the
         // socket buffer (ninth review P1-18).
-        const write = async (chunk: unknown) => {
-          if (res.write(JSON.stringify(chunk) + "\n")) return
-          await new Promise<void>((resolve) => res.once("drain", resolve))
-        }
+        const write = (chunk: unknown) => writeChunk(res, JSON.stringify(chunk) + "\n")
         const mapper = new StreamChunkMapper()
         try {
           for await (const part of result.fullStream) {
@@ -337,7 +404,7 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
           const message = error instanceof Error ? error.message : String(error)
           await write({ type: "finish", reason: { kind: "error", failure: { message, code: "MODEL_ERROR" } } })
         }
-        res.end()
+        if (!res.destroyed) res.end()
         return
       }
 
@@ -345,18 +412,23 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
     }
 
     void run().catch((error) => {
+      if (res.destroyed || res.writableEnded) return
       if (!res.headersSent) json(res, 500, { error: { message: error instanceof Error ? error.message : String(error) } })
       else res.end()
     })
   })
 
-  await new Promise<void>((resolve) => server.listen(options.port ?? 0, host, () => resolve()))
+  await listen(server, options.port ?? 0, host)
   const address = server.address()
   const port = typeof address === "object" && address ? address.port : (options.port ?? 0)
 
   return {
     url: `http://${host}:${port}`,
     async close() {
+      for (const controller of controllers) controller.abort()
+      controllers.clear()
+      // An open NDJSON stream would otherwise keep `server.close()` pending.
+      server.closeAllConnections()
       await new Promise<void>((resolve) => server.close(() => resolve()))
     },
   }

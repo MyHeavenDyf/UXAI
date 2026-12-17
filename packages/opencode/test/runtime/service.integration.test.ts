@@ -919,11 +919,12 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
       "octo_plan_fail",
       "octo_plan_checkpoint",
       "octo_plan_milestone",
-      "octo_plan_resume",
       "octo_plan_cancel",
     ]) {
       expect(names).toContain(tool)
     }
+    // M8 B-03 / D-M8-04: resuming a plan is a product operation.
+    expect(names).not.toContain("octo_plan_resume")
   }, 120_000)
 
   test("mounts DSH's delegation, team and job surfaces", async () => {

@@ -14,6 +14,7 @@ export const AgentTaskPaths = {
   cancel: "/agent-tasks/:planId/cancel",
   force: "/agent-tasks/:planId/steps/:stepId/force",
   approve: "/agent-tasks/:planId/steps/:stepId/approve",
+  dispose: "/agent-tasks/:planId/steps/:stepId/dispose",
 } as const
 
 const Plan = Schema.Record(Schema.String, Schema.Unknown)
@@ -21,7 +22,9 @@ const PlanList = Schema.Struct({
   items: Schema.Array(Plan),
   cursor: Schema.optional(Schema.Number),
 })
-const PlanStatusResponse = Schema.Struct({ ok: Schema.Boolean, plan: Plan })
+// `reason` says why an operation is not final (`stop-unconfirmed`): without it
+// the client cannot tell a settled transition from an unconfirmed one (M8-04).
+const PlanStatusResponse = Schema.Struct({ ok: Schema.Boolean, reason: Schema.optional(Schema.String), plan: Plan })
 const OkResponse = Schema.Struct({ ok: Schema.Boolean })
 
 const Acceptance = Schema.Literals(["pending", "accepted", "rejected", "partial", "cancelled"])
@@ -40,6 +43,12 @@ export const AgentTaskApprovePayload = Schema.Struct({
   evidence: Schema.optional(Schema.String),
   /** Product user id signing off the verdict (required for manual). */
   approver: Schema.String,
+})
+
+export const AgentTaskDisposePayload = Schema.Struct({
+  /** What the operator decided about the unknown external effect (M8-05). */
+  action: Schema.Literals(["completed", "terminated", "retry"]),
+  detail: Schema.optional(Schema.String),
 })
 
 export const AgentTasksApi = HttpApi.make("agent-tasks").add(
@@ -96,6 +105,12 @@ export const AgentTasksApi = HttpApi.make("agent-tasks").add(
         success: described(PlanStatusResponse, "Plan after a manual verification sign-off"),
         error: [HttpApiError.NotFound, HttpApiError.BadRequest],
       }).annotateMerge(OpenApi.annotations({ identifier: "agent-task.approve" })),
+      HttpApiEndpoint.post("dispose", AgentTaskPaths.dispose, {
+        params: { planId: Schema.String, stepId: Schema.String },
+        payload: AgentTaskDisposePayload,
+        success: described(PlanStatusResponse, "Plan after the operator's disposition of an unknown external effect"),
+        error: [HttpApiError.NotFound, HttpApiError.BadRequest],
+      }).annotateMerge(OpenApi.annotations({ identifier: "agent-task.dispose" })),
       HttpApiEndpoint.get("events", AgentTaskPaths.events, {
         params: { planId: Schema.String },
         success: Schema.String.pipe(HttpApiSchema.asText({ contentType: "text/event-stream" })),

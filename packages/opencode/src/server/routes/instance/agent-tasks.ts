@@ -8,7 +8,7 @@ import { localOperatorIdentity } from "@/runtime/operator"
 import { TaskPlan } from "@/runtime/task-plan"
 import { RuntimeSessionMap } from "@/runtime/session-map"
 import { AgentTaskEvents } from "@/runtime/agent-task-events"
-import { abortAndConfirmSession, abortRuntimeSession, submitRuntimePromptAsync } from "@/runtime/session-view"
+import { abortAndConfirmSession, submitRuntimePromptAsync } from "@/runtime/session-view"
 import { errors } from "../../error"
 
 /**
@@ -19,11 +19,15 @@ import { errors } from "../../error"
 
 const PlanSchema = z.record(z.string(), z.unknown())
 const PlanListSchema = z.object({ items: z.array(PlanSchema), cursor: z.number().optional() })
-const PlanStatusResponseSchema = z.object({ ok: z.boolean(), plan: PlanSchema })
+const PlanStatusResponseSchema = z.object({ ok: z.boolean(), reason: z.string().optional(), plan: PlanSchema })
 const AcceptanceSchema = z.enum(["pending", "accepted", "rejected", "partial", "cancelled"])
 
 const ContinuePayloadSchema = z.object({ idempotencyKey: z.string().optional() })
 const ForcePayloadSchema = z.object({})
+const DisposePayloadSchema = z.object({
+  action: z.enum(["completed", "terminated", "retry"]),
+  detail: z.string().optional(),
+})
 const ApprovePayloadSchema = z.object({
   passed: z.boolean(),
   kind: z.enum(["command", "test", "manual", "external"]).optional(),
@@ -188,7 +192,8 @@ export const AgentTaskRoutes = () => {
           mutate(() => TaskPlan.setPhase(plan.planId, "resuming"))
           return c.json({ ok: false, reason: "stop-unconfirmed", plan: TaskPlan.status(plan.planId) })
         }
-        mutate(() => TaskPlan.resume(plan.planId))
+        // The stop was confirmed above: only then may the attempts be requeued.
+        mutate(() => TaskPlan.resume(plan.planId, { stopConfirmed: true }))
         if (mapping) {
           const text =
             `检测到未完成的任务计划 ${plan.planId}（${plan.title ?? "未命名"}）。` +
@@ -238,10 +243,43 @@ export const AgentTaskRoutes = () => {
       }),
       async (c) => {
         const plan = load(c.req.param("planId"), Instance.directory)
-        mutate(() => TaskPlan.cancel(plan.planId))
+        // M8-04: a cancel is not final until the turn really stopped. The plan
+        // stops dispatching and refuses new claims, but its attempts stay as
+        // they are while the stop is unconfirmed.
+        mutate(() => TaskPlan.beginCancel(plan.planId))
         const mapping = mappingFor(plan.sessionID)
-        if (mapping) await abortRuntimeSession(mapping.octoSessionID).catch(() => undefined)
+        const stopped = mapping ? await abortAndConfirmSession(mapping.octoSessionID).catch(() => false) : true
+        if (!stopped) {
+          return c.json({ ok: false, reason: "stop-unconfirmed", plan: TaskPlan.status(plan.planId) })
+        }
+        mutate(() => TaskPlan.cancel(plan.planId))
         return c.json({ ok: true, plan: TaskPlan.status(plan.planId) })
+      },
+    )
+    .post(
+      "/:planId/steps/:stepId/dispose",
+      describeRoute({
+        summary: "Decide what happens to a side-effect step that failed with an unknown effect",
+        operationId: "agent-task.dispose",
+        responses: {
+          200: { description: "Plan after the disposition", content: { "application/json": { schema: resolver(PlanStatusResponseSchema) } } },
+          ...errors(400, 404),
+        },
+      }),
+      validator("json", DisposePayloadSchema),
+      async (c) => {
+        load(c.req.param("planId"), Instance.directory)
+        const payload = c.req.valid("json")
+        // M8-05: the operator decides; the approver is the host's local
+        // identity, never a name the client typed.
+        mutate(() =>
+          TaskPlan.disposeStep(c.req.param("planId"), c.req.param("stepId"), {
+            action: payload.action,
+            approver: localOperatorIdentity(),
+            ...(payload.detail === undefined ? {} : { detail: payload.detail }),
+          }),
+        )
+        return c.json({ ok: true, plan: TaskPlan.status(c.req.param("planId")) })
       },
     )
     .post(

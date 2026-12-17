@@ -27,7 +27,6 @@ import {
   OctoPlanFailTool,
   OctoPlanMilestoneTool,
   OctoPlanReadyTool,
-  OctoPlanResumeTool,
   OctoPlanStatusTool,
 } from "@/runtime/plan-tools"
 import { ExtractDocumentTool } from "./extract_document"
@@ -153,7 +152,6 @@ export const layer: Layer.Layer<
     const octoPlanFail = yield* OctoPlanFailTool
     const octoPlanCheckpoint = yield* OctoPlanCheckpointTool
     const octoPlanMilestone = yield* OctoPlanMilestoneTool
-    const octoPlanResume = yield* OctoPlanResumeTool
     const octoPlanCancel = yield* OctoPlanCancelTool
     const agent = yield* Agent.Service
 
@@ -270,7 +268,6 @@ export const layer: Layer.Layer<
           octo_plan_fail: Tool.init(octoPlanFail),
           octo_plan_checkpoint: Tool.init(octoPlanCheckpoint),
           octo_plan_milestone: Tool.init(octoPlanMilestone),
-          octo_plan_resume: Tool.init(octoPlanResume),
           octo_plan_cancel: Tool.init(octoPlanCancel),
           patch: Tool.init(patchtool),
           question: Tool.init(question),
@@ -312,7 +309,6 @@ export const layer: Layer.Layer<
             tool.octo_plan_fail,
             tool.octo_plan_checkpoint,
             tool.octo_plan_milestone,
-            tool.octo_plan_resume,
             tool.octo_plan_cancel,
             tool.patch,
             ...(Flag.OPENCODE_EXPERIMENTAL_LSP_TOOL ? [tool.lsp] : []),

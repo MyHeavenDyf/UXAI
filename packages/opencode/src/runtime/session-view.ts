@@ -12,20 +12,32 @@ import type { Session } from "@/session/session"
 import { MessageV2 } from "@/session/message-v2"
 import { materializeStudioSessionParts } from "@/studio/studio-history-service"
 import { toWithParts } from "./memory"
+import { HISTORY_PAGE, collectRuntimeEvents, readSessionEvents } from "./event-log"
 import { getProjection, refreshSessionProjection, setProjectionTitle } from "./read-model"
 import { MessageOverlay } from "./overlay"
 import { SessionMeta } from "./session-meta"
 import { removeProjection } from "./read-model"
 import { Database } from "@/storage/db"
 import { RuntimeTaskTable } from "./task-registry.sql"
-import { eq, or } from "drizzle-orm"
+import { and, eq, or } from "drizzle-orm"
+import { Dispatch } from "./dispatch"
+import { Evidence } from "./evidence"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { Todo } from "@/session/todo"
 import { Approvals } from "./approval"
 import { Questions } from "./question"
 import { SubmitReceiptStore, reconcilePendingReceipt, type LogEvent, type PendingPlaceholder } from "./submit-receipt"
 import { RuntimeSessionMap, type RuntimeSessionMapping } from "./session-map"
+
+/**
+ * How long a session projection is considered fresh for the list path (M6).
+ * Without a window every sidebar refresh re-read the event tail of every
+ * session; with it, a burst of lists costs one pass.
+ */
+const LIST_REFRESH_WINDOW_MS = 5_000
 import { ControlPlaneError } from "./control"
+import { RUNTIME_SUPPORTED_OPERATIONS } from "./capability"
+import type { AgentRuntime } from "./adapter"
 import {
   getRuntime,
   markRuntimeBusy,
@@ -301,8 +313,7 @@ export async function listRuntimeSessionInfos(
       }
     }
     for (const runtime of live) {
-      const list = await runtime.control.listSessions()
-      const items = (list.items as unknown[]).map((entry) => asRecord(entry) as DshListItem)
+      const items = (await runtime.control.listAllSessions()).map((entry) => asRecord(entry) as DshListItem)
       const pending: Array<{ mapping: RuntimeSessionMapping; item: DshListItem; stale: boolean; deferred?: boolean }> = []
 
       for (const item of items) {
@@ -491,79 +502,6 @@ export async function getRuntimeSessionInfo(octoSessionID: string) {
   if (!mapping) return undefined
   const infos = await listRuntimeSessionInfos({ directory: mapping.directory })
   return infos.find((info) => info.id === octoSessionID)
-}
-
-/** One DSH session's messages in the product's `MessageV2.WithParts` shape. */
-const HISTORY_PAGE = 5_000
-
-/**
- * How long a session projection is considered fresh for the list path (M6).
- * Without a window every sidebar refresh re-read the event tail of every
- * session; with it, a burst of lists costs one pass.
- */
-const LIST_REFRESH_WINDOW_MS = 5_000
-
-/**
- * One event-log page of a DSH session.
- *
- * A session created through the product is mapped before its first prompt, and
- * the SDK materializes the DSH session lazily on that prompt. Until then (or
- * once its log is gone) the control plane answers `session/not-found`, and the
- * session list deliberately keeps showing such a row. Its history is therefore
- * an empty page, not a server error: the product has no other source for it.
- */
-async function readSessionEvents(
-  control: { events: (sessionId: string, from?: number, limit?: number) => Promise<{ events: unknown[] }> },
-  dshSessionID: string,
-  from?: number,
-  limit?: number,
-) {
-  try {
-    const page = await control.events(dshSessionID, from, limit)
-    // A page that came back proves the session has a durable log from now on.
-    if (page.events.length > 0) RuntimeSessionMap.markMaterialized(dshSessionID)
-    return page
-  } catch (error) {
-    const missing =
-      error instanceof ControlPlaneError && (error.code === "session/not-found" || error.status === 404)
-    if (!missing) throw error
-    // B12: an empty page is only correct for a session that was never
-    // materialized (the SDK creates the log on the first prompt). Once a
-    // session has produced history, a missing log means the history is gone —
-    // returning an empty page would hide data loss behind a normal-looking
-    // conversation.
-    if (RuntimeSessionMap.get(dshSessionID)?.materialized === true) {
-      throw new Error(
-        `session ${dshSessionID} was materialized but its event log is gone: the conversation history is unavailable`,
-      )
-    }
-    return { events: [] as unknown[] }
-  }
-}
-
-/**
- * Read a session's whole event log in bounded pages (sixth review P1-02).
- * Exported for the pagination test; the fake control never returns more than
- * `pageSize` events per call, proving the loop terminates without a 100k cap.
- */
-export async function collectRuntimeEvents(
-  control: { events: (sessionId: string, from?: number, limit?: number) => Promise<{ events: unknown[] }> },
-  dshSessionID: string,
-  pageSize = HISTORY_PAGE,
-  fromSeq = 0,
-) {
-  const events: unknown[] = []
-  let from = fromSeq
-  for (;;) {
-    const page = await readSessionEvents(control, dshSessionID, from, pageSize)
-    events.push(...page.events)
-    if (page.events.length < pageSize) break
-    const last = page.events.at(-1) as { seq?: number } | undefined
-    const next = typeof last?.seq === "number" ? last.seq + 1 : from + pageSize
-    if (next <= from) break
-    from = next
-  }
-  return events
 }
 
 /**
@@ -907,23 +845,55 @@ export function isRuntimeSession(octoSessionID: string) {
 export const RUNTIME_HEADER = "x-opencode-runtime"
 
 /**
- * Abort a DSH session through the control plane. A cold session has nothing to
- * abort, so a not-found answer is an idempotent success. Returns `undefined`
- * when the id is not a runtime session.
+ * Abort one DSH session through the control plane. A cold session has nothing
+ * to abort, so a not-found answer is an idempotent success.
+ */
+async function abortDshSession(runtime: AgentRuntime, dshSessionID: string) {
+  // P0-06: an aborted turn must not leave an approval or a question pending.
+  Approvals.cancelSession(dshSessionID)
+  Questions.cancelSession(dshSessionID)
+  try {
+    await runtime.cancel(dshSessionID)
+  } catch (error) {
+    if (!(error instanceof Error) || !/not-found|not found/i.test(error.message)) throw error
+  }
+}
+
+/**
+ * Abort a DSH session through the control plane. Returns `undefined` when the
+ * id is not a runtime session.
  */
 export async function abortRuntimeSession(octoSessionID: string) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
-  // P0-06: an aborted turn must not leave an approval or a question pending.
-  Approvals.cancelSession(mapping.dshSessionID)
-  Questions.cancelSession(mapping.dshSessionID)
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
-  try {
-    await runtime.cancel(mapping.dshSessionID)
-  } catch (error) {
-    if (!(error instanceof Error) || !/not-found|not found/i.test(error.message)) throw error
-  }
+  await abortDshSession(runtime, mapping.dshSessionID)
   return true
+}
+
+/** What a runtime reports about one session's turn (M8-04). */
+export type SessionActivity = { running: boolean; queued: number }
+
+/**
+ * Wait until every session reports no running turn and nothing queued.
+ *
+ * M8-04: "the wait call returned" is not a stop — it also returns when the
+ * turn could not be observed. Only the runtime's own state is evidence, and a
+ * probe that fails means "not confirmed", never "stopped".
+ */
+export async function confirmSessionsIdle(
+  probe: (dshSessionID: string) => Promise<SessionActivity>,
+  sessions: readonly string[],
+  timeoutMs: number,
+  intervalMs = 100,
+) {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const states = await Promise.all(sessions.map((sessionID) => probe(sessionID).catch(() => undefined)))
+    if (states.every((state) => state !== undefined && !state.running && state.queued === 0)) return true
+    if (Date.now() >= deadline) return false
+    await new Promise((resolve) => setTimeout(resolve, intervalMs))
+  }
 }
 
 /**
@@ -934,25 +904,43 @@ export async function abortRuntimeSession(octoSessionID: string) {
  * still executing. Returns `false` when the stop could not be confirmed within
  * the timeout — callers must then leave the attempt alone instead of requeueing
  * it, because nobody knows whether its side effects already happened.
+ *
+ * M8-04: the stop covers the whole session family (a delegated child may run
+ * its own turn) and is confirmed from the runtime's own state. An enqueue that
+ * was already in flight can land after the first abort, so the abort is
+ * repeated until the family stays idle or the deadline passes.
  */
 export async function abortAndConfirmSession(octoSessionID: string, confirmTimeoutMs = 5_000) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return true
-  try {
-    await abortRuntimeSession(octoSessionID)
-  } catch {
-    return false
+  const family = [
+    mapping.dshSessionID,
+    ...RuntimeSessionMap.list()
+      .filter((entry) => RuntimeSessionMap.ancestry(entry.dshSessionID).includes(mapping.dshSessionID))
+      .map((entry) => entry.dshSessionID),
+  ]
+  const deadline = Date.now() + confirmTimeoutMs
+  for (let round = 0; round < 3; round++) {
+    const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory).catch(() => undefined)
+    if (!runtime) return false
+    for (const dshSessionID of family) await abortDshSession(runtime, dshSessionID).catch(() => undefined)
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) return false
+    const idle = await confirmSessionsIdle(
+      async (dshSessionID) => {
+        const state = await runtime.control.state(dshSessionID).catch((error) => {
+          // A session that was never materialized runs nothing.
+          if (error instanceof ControlPlaneError && error.code === "session/not-found") return { running: false, queue: [] }
+          throw error
+        })
+        return { running: state.running === true, queued: Array.isArray(state.queue) ? state.queue.length : 0 }
+      },
+      family,
+      remaining,
+    )
+    if (idle) return true
   }
-  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory).catch(() => undefined)
-  if (!runtime) return false
-  const settled = await Promise.race([
-    runtime.wait(mapping.dshSessionID).then(
-      () => true,
-      () => true,
-    ),
-    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), confirmTimeoutMs)),
-  ])
-  return settled
+  return false
 }
 
 /**
@@ -1022,7 +1010,7 @@ export async function getRuntimeReceiptStatus(octoSessionID: string, key: string
         read: async (from, limit) =>
           runtime.control.events(mapping.dshSessionID, from, limit).then((page) => page.events as LogEvent[]),
         sessionActive: async () =>
-          (await runtime.control.listSessions()).items.some(
+          (await runtime.control.listAllSessions()).some(
             (item) =>
               (item as { sessionId?: string }).sessionId === mapping.dshSessionID &&
               (item as { agentAvailable?: boolean }).agentAvailable === true,
@@ -1056,55 +1044,14 @@ export async function readRuntimeMessages(
 
 
 /** Operations the DSH backend does not implement (P0-03). */
-export const RUNTIME_UNSUPPORTED_OPERATIONS = [
-  "session.delete",
-  "session.archive",
-  "session.pin",
-  "session.reorder",
-  "session.share",
-  "session.unshare",
-  "session.export",
-  "session.portableShare",
-  "session.sharePreview",
-  "session.revert",
-  "session.unrevert",
-  "session.init",
-  "session.summarize",
-  "session.shell",
-  "session.todo",
-  "session.children",
-  "session.diff",
-  "session.deleteMessage",
-  "session.updateMessagePart",
-] as const
-
-/** Operations the DSH backend implements for a runtime session (P0-03). */
-export const RUNTIME_SUPPORTED_OPERATIONS = [
-  "session.list",
-  "session.get",
-  "session.create",
-  "session.update",
-  "session.delete",
-  "session.archive",
-  "session.pin",
-  "session.reorder",
-  "session.fork",
-  "session.abort",
-  "session.messages",
-  "session.message",
-  "session.prompt",
-  "session.prompt_async",
-  "session.command",
-  "session.todo",
-  "session.children",
-  "session.diff(empty)",
-  "session.export",
-  "session.share",
-  "session.revert",
-  "session.unrevert",
-  "session.deleteMessage",
-  "session.updateMessagePart",
-] as const
+/**
+ * Operations the DSH backend implements for a runtime session (P0-03).
+ *
+ * Derived from the capability matrix (M8-F): the old hand-written list claimed
+ * `session.share` while the route answers 501, and a second, contradictory
+ * "unsupported" list was exported but never used.
+ */
+export { RUNTIME_SUPPORTED_OPERATIONS }
 
 /** Explicit "this backend cannot do that" error (never falls through to old code). */
 export function unsupportedRuntimeOperation(operation: string) {
@@ -1144,8 +1091,10 @@ export async function renameRuntimeSession(octoSessionID: string, title: string)
 /** Event seq of one projected message (the DSH fork boundary). */
 async function messageSeq(octoSessionID: string, dshSessionID: string, messageID: string) {
   const runtime = await runtimeForSession(dshSessionID, RuntimeSessionMap.byOctoSession(octoSessionID)?.directory ?? process.cwd())
-  const page = await runtime.control.events(dshSessionID, 0, 100_000)
-  for (const raw of page.events as Array<{ type?: string; seq?: number; data?: Record<string, unknown> }>) {
+  // Read the whole log in bounded pages: one 100k call silently truncated a
+  // longer session, and the fork boundary then looked like `message/not-found`.
+  const events = await collectRuntimeEvents(runtime.control, dshSessionID)
+  for (const raw of events as Array<{ type?: string; seq?: number; data?: Record<string, unknown> }>) {
     if (raw.type !== "user/message" && raw.type !== "assistant/message") continue
     const data = asRecord(raw.data)
     const message = asRecord(data.message ?? data)
@@ -1425,22 +1374,20 @@ export async function getRuntimeSessionTodos(octoSessionID: string) {
 /**
  * Delete a DSH session (sixth review P1-06).
  *
- * The event log is append-only and DSH has no delete API, so the workspace
- * runtime is stopped first (no live agent holding the log), then the session's
- * on-disk log directory and every product-side reference are removed. Restarting
- * the runtime later cannot resurrect it.
+ * The event log is append-only and DSH has no delete API, so the session's own
+ * turn is cancelled and confirmed first, then its on-disk log directory and
+ * every product-side reference are removed. Restarting the runtime later cannot
+ * resurrect it.
  */
 export async function deleteRuntimeSession(octoSessionID: string) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
-  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory).catch(() => undefined)
   // B07: a session is deleted, never the process that serves it. Other sessions
   // of the same workspace/provider/model share that DSH child, so stopping it
   // here killed their turns mid-flight. The session's own turn is cancelled and
   // confirmed first; its log directory is per session, so removing it cannot
   // touch another session's history.
   await abortAndConfirmSession(octoSessionID).catch(() => false)
-  void runtime
 
   const home = Flag.OPENCODE_RUNTIME_DSH_HOME
   if (home) {
@@ -1452,6 +1399,26 @@ export async function deleteRuntimeSession(octoSessionID: string) {
       }
     }
   }
+
+  // M8 B-04: the dispatch records, the evidence and the submit receipts of the
+  // session would outlive it and keep the sweep busy with rows whose plan is
+  // gone, so they are removed with it.
+  const planIDs = Database.use((db) =>
+    db
+      .select({ id: RuntimeTaskTable.id })
+      .from(RuntimeTaskTable)
+      .where(
+        and(
+          eq(RuntimeTaskTable.kind, "plan"),
+          or(eq(RuntimeTaskTable.session_id, mapping.dshSessionID), eq(RuntimeTaskTable.session_id, octoSessionID)),
+        ),
+      )
+      .all(),
+  ).map((row) => row.id)
+  for (const planID of planIDs) Dispatch.removePlan(planID)
+  Evidence.remove({ sessionIDs: [mapping.dshSessionID, octoSessionID], planIDs })
+  SubmitReceiptStore.clearSession(mapping.dshSessionID)
+  SubmitReceiptStore.clearSession(octoSessionID)
 
   Database.use((db) =>
     db
@@ -1467,6 +1434,8 @@ export async function deleteRuntimeSession(octoSessionID: string) {
   if (existsSync(media)) rmSync(media, { recursive: true, force: true })
   return true
 }
+
+export { collectRuntimeEvents } from "./event-log"
 
 export { RUNTIME_CAPABILITY_MATRIX } from "./capability"
 

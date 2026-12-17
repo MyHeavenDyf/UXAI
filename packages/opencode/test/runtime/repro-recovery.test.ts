@@ -57,16 +57,17 @@ beforeAll(async () => {
   // failures, so the fixture is verified once, outside any `test.failing`.
   expect(() => process.kill(deadPid, 0)).toThrow()
 
-  // Fixture self-check, also outside `test.failing`: a step whose owner pid is
-  // gone must really be resumed by the recovery pass, and a plan that was never
+  // Fixture self-check, also outside `test.failing`: a step whose lease ran out
+  // must really be resumed by the recovery pass, and a plan that was never
   // auto-continued must really accept a marker. Both are preconditions of the
   // reproductions below; a broken fixture fails the suite loudly instead of
-  // being swallowed by `test.failing`.
+  // being swallowed by `test.failing`. M8-06: the dead pid alone recovers
+  // nothing any more — a pid may have been reused — so the lease is expired.
   const plan = TaskPlan.create({ title: "fixture self-check", steps: [{ id: "a", title: "a" }] })
   expect(TaskPlan.claim(plan.planId, "a").ok).toBe(true)
-  patchStep(plan.planId, "a", { ownerPid: deadPid })
+  patchStep(plan.planId, "a", { ownerPid: deadPid, leaseExpiresAt: Date.now() - 1_000 })
   expect(recoverInterruptedPlans().resumed.map((entry) => entry.planId)).toEqual([plan.planId])
-  expect(beginAutoContinue(plan.planId)).toBe(true)
+  expect(beginAutoContinue(plan.planId)).toBe("opened")
 })
 
 // ---------------------------------------------------------------------------
@@ -178,8 +179,9 @@ describe("B04 per-attempt lease recovery", () => {
     })
     expect(TaskPlan.claim(plan.planId, "dead").ok).toBe(true)
     expect(TaskPlan.claim(plan.planId, "live").ok).toBe(true)
-    // The executor of `dead` is gone; `live` is still being executed.
-    patchStep(plan.planId, "dead", { ownerPid: deadPid })
+    // The attempt of `dead` is lost (its lease ran out); `live` is still being
+    // executed. M8-06: a dead pid alone proves nothing, the lease decides.
+    patchStep(plan.planId, "dead", { ownerPid: deadPid, leaseExpiresAt: Date.now() - 1_000 })
 
     recoverInterruptedPlans()
 
@@ -221,45 +223,45 @@ describe("B08 auto-continue generations", () => {
   // B08 复现：缺陷修复后把 test.failing 改为 test
   test("a plan interrupted again in a later generation can be auto-continued again", () => {
     const plan = TaskPlan.create({ title: "b08", steps: [{ id: "a", title: "a" }] })
-    expect(beginAutoContinue(plan.planId)).toBe(true)
+    expect(beginAutoContinue(plan.planId)).toBe("opened")
     commitAutoContinue(plan.planId, TaskPlan.status(plan.planId).recoveryEpoch)
 
     // A later generation: the plan is interrupted again after the first
     // auto-continue was already submitted.
     expect(TaskPlan.claim(plan.planId, "a").ok).toBe(true)
-    patchStep(plan.planId, "a", { ownerPid: deadPid })
+    patchStep(plan.planId, "a", { ownerPid: deadPid, leaseExpiresAt: Date.now() - 1_000 })
     expect(recoverInterruptedPlans().resumed.map((entry) => entry.planId)).toEqual([plan.planId])
 
     // A new recovery epoch must be allowed to ask the session to continue; a
     // `submitted` marker from the previous generation must not suppress it
     // forever.
-    expect(beginAutoContinue(plan.planId)).toBe(true)
+    expect(beginAutoContinue(plan.planId)).toBe("opened")
   })
 
   test("the same generation is still deduplicated", () => {
     const plan = TaskPlan.create({ title: "b08 dedupe", steps: [{ id: "a", title: "a" }] })
-    expect(beginAutoContinue(plan.planId)).toBe(true)
+    expect(beginAutoContinue(plan.planId)).toBe("opened")
     // A concurrent restart must not submit the same plan twice.
-    expect(beginAutoContinue(plan.planId)).toBe(false)
+    expect(beginAutoContinue(plan.planId)).toBe("in-flight")
     commitAutoContinue(plan.planId, TaskPlan.status(plan.planId).recoveryEpoch)
     // Nothing new was interrupted, so the settled generation stays settled.
-    expect(beginAutoContinue(plan.planId)).toBe(false)
+    expect(beginAutoContinue(plan.planId)).toBe("submitted")
   })
 
   test("a pending marker without a receipt is retried once it goes stale", () => {
     const plan = TaskPlan.create({ title: "b08 stale", steps: [{ id: "a", title: "a" }] })
-    expect(beginAutoContinue(plan.planId)).toBe(true)
+    expect(beginAutoContinue(plan.planId)).toBe("opened")
     // The submit never produced a receipt; the marker must not block the next
     // restart forever.
     const task = TaskRegistry.get(plan.planId)!
     TaskRegistry.update(plan.planId, {
       payload: { ...(task.payload as object), autoContinueAt: Date.now() - 10 * 60_000 } as never,
     })
-    expect(beginAutoContinue(plan.planId)).toBe(true)
+    expect(beginAutoContinue(plan.planId)).toBe("opened")
     // A cleared marker (failed submit) is retryable immediately.
     commitAutoContinue(plan.planId, TaskPlan.status(plan.planId).recoveryEpoch)
     clearAutoContinue(plan.planId)
-    expect(beginAutoContinue(plan.planId)).toBe(true)
+    expect(beginAutoContinue(plan.planId)).toBe("opened")
   })
 })
 

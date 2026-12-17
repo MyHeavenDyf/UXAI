@@ -14,6 +14,7 @@
  */
 import { writeSync } from "node:fs"
 import { TaskPlan, recoverInterruptedPlans } from "../src/runtime/task-plan"
+import { TaskRegistry } from "../src/runtime/task-registry"
 
 const phaseArg = process.argv.find((arg) => arg.startsWith("--phase"))
 const phase = phaseArg?.includes("=")
@@ -46,6 +47,13 @@ if (phase === "crash") {
   while (true) {}
 }
 
+// M8-06: a new process does not judge an executor it never knew by its pid —
+// the pid may have been reused — so the attempt's lease is the authority. The
+// first pass must therefore recover nothing while the lease is alive.
+const beforeExpiry = recoverInterruptedPlans()
+for (const task of TaskRegistry.list("running")) {
+  TaskRegistry.update(task.id, { payload: { ...(task.payload ?? {}), leaseExpiresAt: Date.now() - 1_000 } })
+}
 const recovery = recoverInterruptedPlans()
 const planId = recovery.resumed[0]?.planId
 if (!planId) throw new Error("no interrupted plan was recovered")
@@ -54,6 +62,7 @@ const read = status.steps.find((step) => step.stepId === "read")!
 const deploy = status.steps.find((step) => step.stepId === "deploy")!
 
 const checks = {
+  leaseIsTheAuthority: beforeExpiry.resumed.length === 0,
   completedStepUntouched: read.status === "succeeded",
   sideEffectRequeuedButBlocked: deploy.status === "queued" && deploy.resumeBlocked === true,
   checkpointSurvived: deploy.checkpoints.length === 1,

@@ -132,4 +132,77 @@ describe("desktop runtime environment", () => {
     expect(result.enabled).toBe(true)
     expect(result.env.OPENCODE_RUNTIME_PLUGIN_ROOT).toBe("/opt/octo/resources/runtime-plugins")
   })
+  test("refuses a runtime that was staged for another platform (M8 B-07)", async () => {
+    const { mkdtemp, mkdir, writeFile } = await import("node:fs/promises")
+    const os = await import("node:os")
+    const path = await import("node:path")
+    const root = await mkdtemp(path.join(os.tmpdir(), "octo-resources-"))
+    await mkdir(path.join(root, "dsh", "node_modules", "@deepseek-ai", "dsh", "lib"), { recursive: true })
+    await writeFile(path.join(root, "dsh", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js"), "")
+    await writeFile(
+      path.join(root, "runtime-manifest.json"),
+      JSON.stringify({
+        dsh: { bin: path.join("dsh", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js") },
+        node: { bin: path.join("node", "bin", "node.exe") },
+        platform: "win32",
+        arch: "x64",
+      }),
+    )
+
+    const result = resolveRuntimeEnv({
+      ...base,
+      resourcesPath: root,
+      env: {},
+      exists: (path) => path.startsWith(root),
+      platform: "darwin",
+    })
+
+    expect(result.enabled).toBe(false)
+    expect(result.reason).toContain("win32")
+  })
+
+  test("looks for node.exe on Windows (M8 B-07)", async () => {
+    const { mkdtemp, mkdir, writeFile } = await import("node:fs/promises")
+    const os = await import("node:os")
+    const path = await import("node:path")
+    const root = await mkdtemp(path.join(os.tmpdir(), "octo-resources-"))
+    await mkdir(path.join(root, "dsh", "lib"), { recursive: true })
+    await mkdir(path.join(root, "node", "bin"), { recursive: true })
+    await writeFile(path.join(root, "dsh", "lib", "bin.js"), "")
+    await writeFile(path.join(root, "node", "bin", "node.exe"), "")
+
+    const result = resolveRuntimeEnv({
+      ...base,
+      resourcesPath: root,
+      env: {},
+      exists: (path) => path.startsWith(root),
+      platform: "win32",
+    })
+
+    expect(result.enabled).toBe(true)
+    expect(result.env.OPENCODE_RUNTIME_NODE_BIN).toBe(path.join(root, "node", "bin", "node.exe"))
+  })
+
+  test("a malformed manifest falls back instead of throwing (M8 B-07)", async () => {
+    const { mkdtemp, mkdir, writeFile } = await import("node:fs/promises")
+    const os = await import("node:os")
+    const path = await import("node:path")
+    const root = await mkdtemp(path.join(os.tmpdir(), "octo-resources-"))
+    await mkdir(path.join(root, "dsh", "lib"), { recursive: true })
+    await writeFile(path.join(root, "dsh", "lib", "bin.js"), "")
+    await writeFile(path.join(root, "runtime-manifest.json"), JSON.stringify({ dsh: { bin: 42 }, node: { bin: {} } }))
+
+    // Only what was really written exists: the manifest and the legacy flat
+    // DSH entry point.
+    const result = resolveRuntimeEnv({
+      ...base,
+      resourcesPath: root,
+      env: {},
+      exists: (candidate) => candidate === path.join(root, "runtime-manifest.json") || candidate === path.join(root, "dsh", "lib", "bin.js"),
+    })
+
+    expect(result.enabled).toBe(true)
+    expect(result.env.OPENCODE_RUNTIME_DSH_BIN).toBe(path.join(root, "dsh", "lib", "bin.js"))
+    expect(result.env.OPENCODE_RUNTIME_NODE_BIN).toBe("node")
+  })
 })

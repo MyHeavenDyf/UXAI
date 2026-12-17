@@ -1,4 +1,5 @@
 import { and, eq, inArray, isNull, lte, or } from "drizzle-orm"
+import { randomUUID } from "node:crypto"
 import { Database } from "@/storage/db"
 import { RuntimeDispatchTable } from "./dispatch.sql"
 
@@ -10,7 +11,7 @@ import { RuntimeDispatchTable } from "./dispatch.sql"
  * window left a record nothing could retry. The states are now separate:
  *
  * - `pending`: the decision to dispatch this generation is durable, nothing was
- *   attempted yet;
+ *   attempted yet, and one claimer holds it with a lease (M8-01);
  * - `dispatching`: one attempt holds a lease and is submitting;
  * - `accepted`: DSH returned a verifiable enqueue receipt;
  * - `settled`: terminal, the action is done for this generation;
@@ -19,6 +20,8 @@ import { RuntimeDispatchTable } from "./dispatch.sql"
  * - `cancelled`: pause / cancel / delete;
  * - `unknown`: the submit may or may not have been queued. Only the idempotent
  *   submit path may resolve it — never a blind resend.
+ * - `needs-operator`: reconciliation gave up (M8-03). The record is neither
+ *   settled nor retried: a human has to look at it.
  */
 export type DispatchStatus =
   | "pending"
@@ -28,6 +31,7 @@ export type DispatchStatus =
   | "failed"
   | "cancelled"
   | "unknown"
+  | "needs-operator"
   /** Written by the pre-M7-3 implementation before the submit; read as `unknown`. */
   | "submitted"
 
@@ -39,6 +43,8 @@ export type DispatchRecord = {
   idempotencyKey: string
   status: DispatchStatus
   attempts: number
+  /** Reconciliation passes spent on an unproven submission (M8-03). */
+  reconciliations: number
   receipt?: string
   error?: string
   retryAt?: number
@@ -58,6 +64,7 @@ const toRecord = (row: typeof RuntimeDispatchTable.$inferSelect): DispatchRecord
   idempotencyKey: row.idempotency_key,
   status: row.status as DispatchStatus,
   attempts: row.attempts,
+  reconciliations: row.reconciliations,
   ...(row.receipt === null ? {} : { receipt: row.receipt }),
   ...(row.error === null ? {} : { error: row.error }),
   ...(row.retry_at === null ? {} : { retryAt: row.retry_at }),
@@ -81,17 +88,32 @@ export const DISPATCH_LEASE_MS = 60_000
  */
 export const DISPATCH_MAX_ATTEMPTS = 5
 
+/**
+ * Reconciliation passes per action before it needs an operator (M8-03). A
+ * reconciliation is not a submit: it only asks the idempotent path whether the
+ * unproven turn was queued, so it must not be capped by the submit attempts.
+ */
+export const DISPATCH_MAX_RECONCILIATIONS = 12
+
 /** States a sweep may pick up; terminal ones never come back. */
-const CLAIMABLE: DispatchStatus[] = ["pending", "dispatching", "failed", "unknown", "submitted"]
+const CLAIMABLE: DispatchStatus[] = ["pending", "dispatching", "failed", "unknown", "submitted", "needs-operator"]
 
 /**
- * Conditional write: only the expected status — and, when the caller holds the
- * record, its owner token — may move a record. A late receipt from a superseded
- * attempt therefore cannot overwrite a newer state (fencing).
+ * Conditional write. `owner` is the token of the attempt that holds the
+ * record: the row's owner must be exactly that token, so a late callback of a
+ * superseded attempt can never move the record — not even while the new
+ * attempt has not started submitting yet (M8-01). `expectOwner` is a
+ * compare-and-set on the owner the caller read inside its own transaction
+ * (`null` for a row nobody owns).
  */
 function transition(
   actionId: string,
-  input: { from: readonly DispatchStatus[]; owner?: string; set: Partial<typeof RuntimeDispatchTable.$inferInsert> },
+  input: {
+    from: readonly DispatchStatus[]
+    set: Partial<typeof RuntimeDispatchTable.$inferInsert>
+    owner?: string
+    expectOwner?: string | null
+  },
 ) {
   const updated = Database.use((db) =>
     db
@@ -101,9 +123,13 @@ function transition(
         and(
           eq(RuntimeDispatchTable.action_id, actionId),
           inArray(RuntimeDispatchTable.status, [...input.from]),
-          input.owner === undefined
-            ? undefined
-            : or(isNull(RuntimeDispatchTable.owner), eq(RuntimeDispatchTable.owner, input.owner)),
+          input.owner !== undefined
+            ? eq(RuntimeDispatchTable.owner, input.owner)
+            : input.expectOwner === undefined
+              ? undefined
+              : input.expectOwner === null
+                ? isNull(RuntimeDispatchTable.owner)
+                : eq(RuntimeDispatchTable.owner, input.expectOwner),
         ),
       )
       .returning({ id: RuntimeDispatchTable.action_id })
@@ -112,45 +138,105 @@ function transition(
   return updated.length > 0
 }
 
+/** Every transition of a held record needs the token of the attempt that holds it. */
+function requireOwner(owner: string | undefined, what: string) {
+  if (typeof owner !== "string" || owner.length === 0) {
+    throw new Error(`${what} requires the owner token of the attempt that holds the record`)
+  }
+  return owner
+}
+
 export const Dispatch = {
   /**
    * Claim the decision to dispatch one action for this generation: the record
    * becomes `pending` and is durable before anything is attempted, so a crash
-   * between the decision and the submit cannot lose it.
+   * between the decision and the submit cannot lose it. The claim writes the
+   * owner token and a lease in the same transaction (M8-01): there is no window
+   * in which a second supervisor may claim it or a superseded attempt may
+   * write it.
    *
    * Returns the record and whether this caller owns the attempt: a second caller
    * in the same generation gets `false`, so concurrent sweeps submit once (M3).
+   * `owner` is the token to pass to every later transition, and only meaningful
+   * when `claimed` is true. `escalated` says this call gave up on an unproven
+   * submission and moved it to `needs-operator` (M8-03).
    */
   begin(input: { planId: string; kind: string; recoveryEpoch: number }) {
     const actionId = `${input.kind}:${input.planId}:${input.recoveryEpoch}`
+    const owner = randomUUID()
     return Database.transaction(
       () => {
         const now = Date.now()
         const existing = Dispatch.get(actionId)
         if (existing) {
           // Terminal for this generation: accepted means DSH already has the turn.
-          if (existing.status === "settled" || existing.status === "cancelled" || existing.status === "accepted") {
-            return { record: existing, claimed: false }
+          if (
+            existing.status === "settled" ||
+            existing.status === "cancelled" ||
+            existing.status === "accepted" ||
+            existing.status === "needs-operator"
+          ) {
+            return { record: existing, claimed: false, owner, escalated: false }
           }
-          // An attempt in flight keeps the record until its lease runs out.
-          if (existing.status === "dispatching" && (existing.leaseExpiresAt ?? 0) > now) {
-            return { record: existing, claimed: false }
+          // A claim in flight — taken or already submitting — keeps the record
+          // until its lease runs out.
+          if ((existing.status === "dispatching" || existing.status === "pending") && (existing.leaseExpiresAt ?? 0) > now) {
+            return { record: existing, claimed: false, owner, escalated: false }
           }
           // A failed dispatch waits for its backoff; no retry time means the
           // attempts are used up.
           if (existing.status === "failed" && (existing.retryAt === undefined || existing.retryAt > now)) {
-            return { record: existing, claimed: false }
+            return { record: existing, claimed: false, owner, escalated: false }
           }
-          if (existing.attempts >= DISPATCH_MAX_ATTEMPTS) return { record: existing, claimed: false }
+          // An unproven submission is reconciled, not resubmitted: the pass is
+          // counted separately and never burns a submit attempt (M8-03).
+          if (existing.status === "unknown") {
+            if (existing.attempts >= DISPATCH_MAX_ATTEMPTS || existing.reconciliations >= DISPATCH_MAX_RECONCILIATIONS) {
+              const escalated = transition(actionId, {
+                from: ["unknown"],
+                expectOwner: existing.owner ?? null,
+                set: {
+                  status: "needs-operator",
+                  error: `reconciliation gave up after ${existing.reconciliations} passes (${existing.attempts} submit attempts)`,
+                  owner: null,
+                  lease_expires_at: null,
+                  retry_at: null,
+                },
+              })
+              return { record: Dispatch.get(actionId)!, claimed: false, owner, escalated }
+            }
+            const claimed = transition(actionId, {
+              from: ["unknown"],
+              expectOwner: existing.owner ?? null,
+              set: {
+                status: "pending",
+                reconciliations: existing.reconciliations + 1,
+                error: null,
+                retry_at: null,
+                owner,
+                lease_expires_at: now + DISPATCH_LEASE_MS,
+              },
+            })
+            return { record: Dispatch.get(actionId)!, claimed, owner, escalated: false }
+          }
+          if (existing.attempts >= DISPATCH_MAX_ATTEMPTS) return { record: existing, claimed: false, owner, escalated: false }
           // `unknown` and an expired `dispatching` lease are re-entered here on
           // purpose: the submit below carries the same idempotency key, so the
           // runtime's own receipt reservation decides whether anything is sent
           // again. That is reconciliation, not a blind resend.
           const claimed = transition(actionId, {
             from: [existing.status],
-            set: { status: "pending", attempts: existing.attempts + 1, error: null, retry_at: null, owner: null, lease_expires_at: null },
+            expectOwner: existing.owner ?? null,
+            set: {
+              status: "pending",
+              attempts: existing.attempts + 1,
+              error: null,
+              retry_at: null,
+              owner,
+              lease_expires_at: now + DISPATCH_LEASE_MS,
+            },
           })
-          return { record: Dispatch.get(actionId)!, claimed }
+          return { record: Dispatch.get(actionId)!, claimed, owner, escalated: false }
         }
         // One row per action: a concurrent caller that wins the insert owns the
         // attempt, the loser must not submit a second time.
@@ -165,6 +251,9 @@ export const Dispatch = {
               idempotency_key: actionId,
               status: "pending",
               attempts: 1,
+              reconciliations: 0,
+              owner,
+              lease_expires_at: now + DISPATCH_LEASE_MS,
               created_at: now,
               updated_at: now,
             })
@@ -172,7 +261,7 @@ export const Dispatch = {
             .returning({ id: RuntimeDispatchTable.action_id })
             .all(),
         )
-        return { record: Dispatch.get(actionId)!, claimed: inserted.length > 0 }
+        return { record: Dispatch.get(actionId)!, claimed: inserted.length > 0, owner, escalated: false }
       },
       { behavior: "immediate" },
     )
@@ -193,24 +282,31 @@ export const Dispatch = {
   dispatching(actionId: string, owner: string, leaseMs = DISPATCH_LEASE_MS) {
     return transition(actionId, {
       from: ["pending"],
+      owner: requireOwner(owner, "dispatching"),
       set: { status: "dispatching", owner, lease_expires_at: Date.now() + leaseMs },
     })
   },
 
-  /** DSH returned a verifiable enqueue receipt: the turn is accepted. */
+  /**
+   * DSH returned a verifiable enqueue receipt: the turn is accepted. Without a
+   * message id the receipt cannot be verified later, so the record does not
+   * become `accepted` — the caller has to resolve it through the idempotent
+   * path instead (M8-02).
+   */
   accepted(actionId: string, owner: string, receipt?: string) {
+    if (typeof receipt !== "string" || receipt.length === 0) return false
     return transition(actionId, {
       from: ["dispatching"],
-      owner,
+      owner: requireOwner(owner, "accepted"),
       set: { status: "accepted", lease_expires_at: null, ...(receipt === undefined ? {} : { receipt }) },
     })
   },
 
   /** Terminal success for this generation (also used when there was nothing to do). */
-  settle(actionId: string, receipt?: string, owner?: string) {
+  settle(actionId: string, receipt: string | undefined, owner: string) {
     return transition(actionId, {
       from: ["pending", "dispatching", "accepted"],
-      ...(owner === undefined ? {} : { owner }),
+      owner: requireOwner(owner, "settle"),
       set: {
         status: "settled",
         error: null,
@@ -223,13 +319,15 @@ export const Dispatch = {
   },
 
   /** A definite failure: nothing was queued, so the action may be retried. */
-  fail(actionId: string, error: string, owner?: string) {
+  fail(actionId: string, error: string, owner: string) {
     const current = Dispatch.get(actionId)
     if (!current) return false
     const exhausted = current.attempts >= DISPATCH_MAX_ATTEMPTS
     return transition(actionId, {
-      from: ["pending", "dispatching", "accepted", "unknown", "submitted"],
-      ...(owner === undefined ? {} : { owner }),
+      // Never from `accepted`: DSH has the turn, so a failure here would make a
+      // queued turn look retryable (M8-02).
+      from: ["pending", "dispatching", "unknown", "submitted"],
+      owner: requireOwner(owner, "fail"),
       set: {
         status: "failed",
         error,
@@ -245,10 +343,10 @@ export const Dispatch = {
    * The submit may or may not have been queued. The record is never resent
    * blindly: only the idempotent submit path (same key) may resolve it.
    */
-  unknown(actionId: string, reason: string, owner?: string) {
+  unknown(actionId: string, reason: string, owner: string) {
     return transition(actionId, {
       from: ["pending", "dispatching", "accepted"],
-      ...(owner === undefined ? {} : { owner }),
+      owner: requireOwner(owner, "unknown"),
       set: { status: "unknown", error: reason, retry_at: null, owner: null, lease_expires_at: null },
     })
   },
@@ -277,7 +375,11 @@ export const Dispatch = {
         .from(RuntimeDispatchTable)
         .where(
           or(
-            eq(RuntimeDispatchTable.status, "pending"),
+            // A claimed record is held by its owner until the lease runs out.
+            and(
+              eq(RuntimeDispatchTable.status, "pending"),
+              or(isNull(RuntimeDispatchTable.lease_expires_at), lte(RuntimeDispatchTable.lease_expires_at, now)),
+            ),
             eq(RuntimeDispatchTable.status, "unknown"),
             eq(RuntimeDispatchTable.status, "submitted"),
             and(eq(RuntimeDispatchTable.status, "failed"), lte(RuntimeDispatchTable.retry_at, now)),
@@ -290,13 +392,20 @@ export const Dispatch = {
         .all(),
     )
       .map(toRecord)
-      .filter((record) => record.attempts < DISPATCH_MAX_ATTEMPTS)
+      // An unproven submission stays reconcilable even when its submit attempts
+      // are used up: `begin` then escalates it to an operator (M8-03).
+      .filter((record) => record.status === "unknown" || record.attempts < DISPATCH_MAX_ATTEMPTS)
   },
 
   list(planId: string) {
     return Database.use((db) =>
       db.select().from(RuntimeDispatchTable).where(eq(RuntimeDispatchTable.plan_id, planId)).all(),
     ).map(toRecord)
+  },
+
+  /** Drop every record of a plan whose session was deleted (M8 B-04). */
+  removePlan(planId: string) {
+    Database.use((db) => db.delete(RuntimeDispatchTable).where(eq(RuntimeDispatchTable.plan_id, planId)).run())
   },
 }
 
