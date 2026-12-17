@@ -99,6 +99,41 @@ describe("ModelStatusSpeed", () => {
     expect(tracker.evaluate(config, NOW + 8_000 + config.staleMs + 1).state).toBe("unknown")
   })
 
+  test("an expired conclusion drops the window, the streaks and the baseline", () => {
+    const tracker = new SpeedTracker()
+    feed(tracker, [100, 110, 90, 105, 95, 5_000, 5_100, 4_900])
+    expect(tracker.evaluate(config, NOW + 8_000).state).toBe("slow")
+    const expired = tracker.evaluate(config, NOW + 8_000 + config.staleMs + 1)
+    expect(expired.state).toBe("unknown")
+    expect(expired.samples).toBe(0)
+    // 旧窗口 / 连续计数 / 基线都不得再参与：单个慢样本不能立即重新判慢
+    tracker.add({ ttftMs: 9_000, at: NOW + 8_000 + config.staleMs + 2 }, config)
+    expect(tracker.evaluate(config, NOW + 8_000 + config.staleMs + 2).state).toBe("unknown")
+  })
+
+  test("a gap longer than the validity window resets before the next sample is judged", () => {
+    const tracker = new SpeedTracker()
+    feed(tracker, [100, 110, 90, 105, 95, 5_000, 5_100, 4_900])
+    // 中间没有任何 evaluate（探测兜底路径就是直接 add）：add 必须自己识别过期
+    const later = NOW + 8_000 + config.staleMs + 1
+    tracker.add({ ttftMs: 9_000, at: later }, config)
+    expect(tracker.evaluate(config, later).state).toBe("unknown")
+    // 重新积累满 min_samples 且满足连续慢 + 占比后才重新判慢
+    for (const ttftMs of [9_100, 9_200, 9_300, 9_400]) tracker.add({ ttftMs, at: later }, config)
+    expect(tracker.evaluate(config, later).state).toBe("slow")
+  })
+
+  test("an expired conclusion no longer judges against the old baseline", () => {
+    const tracker = new SpeedTracker()
+    feed(tracker, [100, 110, 90, 105, 95])
+    expect(tracker.evaluate(config, NOW + 5_000).baselineMs).toBeLessThan(200)
+    tracker.evaluate(config, NOW + 5_000 + config.staleMs + 1)
+    // 基线已重置：5s 样本按冷启动绝对阈值（8s）判定，不再与旧的 ~100ms 基线比较
+    const evaluation = feed(tracker, [5_000, 5_100, 4_900, 5_200, 5_050], NOW + 5_000 + config.staleMs + 2)
+    expect(evaluation.state).toBe("normal")
+    expect(evaluation.baselineMs).toBeGreaterThan(4_000)
+  })
+
   test("disabled config never judges", () => {
     const tracker = new SpeedTracker()
     feed(tracker, [9_000, 9_100, 9_200, 9_300, 9_400])

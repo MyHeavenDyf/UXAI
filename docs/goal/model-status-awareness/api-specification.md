@@ -23,7 +23,7 @@
       "updatedAt": 1797396120549,
       "latencyMs": 1,
       "reasonCode": "IDLE",
-      "reason": "Service healthy, no local request running",
+      "reason": "Service healthy, no slowdown detected",
       "retryAfter": null,
       "source": "provider_api",
       "healthConfidence": "high",
@@ -78,7 +78,20 @@
 
 ### 何时推送
 
-仅在签名变化时推送，签名 = `availability | reasonCode | activeRequests | queuedRequests | retryAfter | healthConfidence`。`checkedAt` / `updatedAt` / `latencyMs` 的变化不触发事件。
+仅在签名变化时推送，签名 = `availability | reasonCode | activeRequests | queuedRequests | retryAfter | healthConfidence | speed | speedDetail`。`checkedAt` / `updatedAt` / `latencyMs` 的变化不触发事件。
+
+请求计数参与签名：占用变化仍会推送事件，这是 Tooltip 数字实时更新的唯一来源；
+但计数变化**不会**改变 `availability` / `reasonCode` / `healthConfidence`。
+
+### availability 语义
+
+- `available`：服务健康且没有持续变慢证据（无性能样本时仍为 `available`，`healthConfidence` 降级）。
+- `busy`：**只**表示 Provider 降级 / 限流 / 繁忙，或本地实测变慢（`LOCAL_SPEED_SLOW`）；
+  不再表示"本客户端有请求"。
+- `unavailable`：模型 / 账号不可用。
+- `unknown`：健康状态未知或过期。
+
+`activeRequests` / `queuedRequests` 仅为展示字段，不能单独决定 `availability`。
 
 ## 5. SDK
 

@@ -47,12 +47,11 @@ describe("ModelStatus manager", () => {
     })
   })
 
-  test("request start turns the model busy and end restores it", async () => {
+  test("a running request never turns the model yellow and a success makes it available", async () => {
     await withInstance(() => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
       begin("req_1")
-      expect(ModelStatus.get(KEY)?.availability).toBe("busy")
-      expect(ModelStatus.get(KEY)?.reasonCode).toBe("LOCAL_REQUEST_ACTIVE")
+      expect(ModelStatus.get(KEY)?.availability).toBe("unknown")
       expect(ModelStatus.get(KEY)?.activeRequests).toBe(1)
 
       ModelStatus.track.end("req_1", "success")
@@ -71,7 +70,7 @@ describe("ModelStatus manager", () => {
       expect(ModelStatus.get(KEY)?.activeRequests).toBe(2)
       ModelStatus.track.end("req_1", "success")
       expect(ModelStatus.get(KEY)?.activeRequests).toBe(1)
-      expect(ModelStatus.get(KEY)?.availability).toBe("busy")
+      expect(ModelStatus.get(KEY)?.availability).toBe("available")
       ModelStatus.track.end("req_2", "success")
       expect(ModelStatus.get(KEY)?.activeRequests).toBe(0)
     })
@@ -84,7 +83,7 @@ describe("ModelStatus manager", () => {
         { providerID: "deepseek", modelID: "glm" },
       ])
       begin("req_1", { providerID: "ascend" })
-      expect(ModelStatus.get(KEY)?.availability).toBe("busy")
+      expect(ModelStatus.get(KEY)?.availability).toBe("unknown")
       expect(ModelStatus.get(ModelKey.make("deepseek", "glm"))?.availability).toBe("unknown")
     })
   })
@@ -107,7 +106,7 @@ describe("ModelStatus manager", () => {
       const queued = ModelStatus.get(KEY)
       expect(queued?.activeRequests).toBe(0)
       expect(queued?.queuedRequests).toBe(1)
-      expect(queued?.reasonCode).toBe("LOCAL_REQUEST_QUEUED")
+      expect(queued?.reasonCode).not.toBe("LOCAL_REQUEST_QUEUED")
 
       begin("req_1")
       expect(ModelStatus.get(KEY)?.activeRequests).toBe(1)
@@ -190,6 +189,58 @@ describe("ModelStatus manager", () => {
       run("r2", 120)
       expect(ModelStatus.get(KEY)?.availability).toBe("available")
       expect(ModelStatus.get(KEY)?.speed).toBe("normal")
+    })
+  })
+
+  test("an expired speed conclusion cannot be re-triggered by a single request", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({
+        speed: {
+          min_samples: 2,
+          consecutive_slow: 2,
+          slow_share: 0.6,
+          recover_consecutive: 2,
+          slow_ratio: 1.6,
+          absolute_floor_ms: 100,
+          absolute_ttft_ms: 1_000,
+          stale_ms: 50,
+        },
+      })
+      const run = (requestID: string, ttftMs: number) => {
+        begin(requestID)
+        ModelStatus.track.firstToken(requestID, ttftMs)
+        ModelStatus.track.end(requestID, "success")
+      }
+      run("f1", 100)
+      run("f2", 110)
+      run("s1", 5_000)
+      run("s2", 5_100)
+      expect(ModelStatus.get(KEY)?.speed).toBe("slow")
+
+      // 样本过期后必须彻底重置：一条新的慢请求不能与旧的连续计数 / 窗口结合而立即变黄
+      Bun.sleepSync(80)
+      run("s3", 5_200)
+      expect(ModelStatus.get(KEY)?.speed).toBe("unknown")
+      expect(ModelStatus.get(KEY)?.availability).toBe("available")
+    })
+  })
+
+  test("speed samples are stamped with the monotonic clock", async () => {
+    await withInstance((directory) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({ speed: { min_samples: 1 } })
+      begin("req_1")
+      ModelStatus.track.firstToken("req_1", 100)
+      ModelStatus.track.end("req_1", "success")
+      const current = ModelStatus.peek(directory)
+      const tracker = current?.speed.get(KEY)
+      const speedConfig = current?.config.speed
+      expect(tracker).toBeDefined()
+      expect(speedConfig).toBeDefined()
+      // 与单调时钟比较未过期；与墙上时钟比较必然"过期"——证明样本时间戳不是墙上时钟。
+      expect(tracker?.evaluate(speedConfig!, performance.now()).state).not.toBe("unknown")
+      expect(tracker?.evaluate(speedConfig!, Date.now()).state).toBe("unknown")
     })
   })
 
@@ -596,7 +647,7 @@ describe("ModelStatus manager", () => {
             ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
             // no local request here, but the client-level tracker is shared
             expect(ModelStatus.get(KEY)?.activeRequests).toBe(1)
-            expect(ModelStatus.get(KEY)?.availability).toBe("busy")
+            expect(ModelStatus.get(KEY)?.availability).toBe("unknown")
             // health is per directory: no probe result here
             expect(ModelStatus.health(KEY)).toBeUndefined()
           },

@@ -1,6 +1,8 @@
 export const REASON_CODES = [
   "IDLE",
+  /** @deprecated 历史兼容：engine 不再产出，保留以兼容旧版 sidecar 推送与 SDK 类型。 */
   "LOCAL_REQUEST_ACTIVE",
+  /** @deprecated 历史兼容：engine 不再产出，保留以兼容旧版 sidecar 推送与 SDK 类型。 */
   "LOCAL_REQUEST_QUEUED",
   "PROVIDER_BUSY",
   "PROVIDER_RATE_LIMITED",

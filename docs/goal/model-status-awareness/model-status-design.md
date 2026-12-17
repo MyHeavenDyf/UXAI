@@ -10,6 +10,7 @@ type ModelStatusReason =
   | "IDLE" | "LOCAL_REQUEST_ACTIVE" | "LOCAL_REQUEST_QUEUED"
   | "PROVIDER_BUSY" | "PROVIDER_RATE_LIMITED" | "HIGH_LATENCY"
   | "AUTH_FAILED" | "QUOTA_EXHAUSTED" | "MODEL_NOT_FOUND" | "MODEL_ACCESS_DENIED"
+  | "MODEL_NOT_LISTED" | "LOCAL_SPEED_SLOW"
   | "PROVIDER_UNAVAILABLE" | "NETWORK_ERROR" | "REQUEST_TIMEOUT"
   | "PROVIDER_ERROR_TRANSIENT" | "CHECKING" | "STATUS_STALE" | "STATUS_UNKNOWN"
 
@@ -42,24 +43,32 @@ interface ModelStatus {
 
 ## 2. 合成规则
 
-| 服务健康 \ 本地运行 | idle | queued | active |
-|---|---|---|---|
-| healthy | available | busy | busy |
-| degraded | busy | busy | busy |
-| unknown | unknown | busy※ | busy※ |
-| unavailable | unavailable | unavailable | unavailable |
+| 服务健康 \ 响应性能 | speed normal / unknown | speed slow |
+|---|---|---|
+| healthy | available（`unknown` 时 `healthConfidence` 降级） | busy（`LOCAL_SPEED_SLOW`） |
+| degraded | busy | busy（降级原因码优先） |
+| unknown | unknown | unknown |
+| unavailable | unavailable | unavailable |
 
-※ `reasonCode = LOCAL_REQUEST_*`，Tooltip 同时注明"服务状态未确认"。存在模型级确定性标记时直接 `unavailable`。
+本地运行（`activeRequests` / `queuedRequests`）**不参与颜色决策**，只作为展示字段
+（PR #1279 变更：此前 `queued` / `active` 直接返回 `busy`，并掩盖降级与过期原因）。
+存在模型级确定性标记时直接 `unavailable`。
 
 `reasonCode` 选择顺序（取第一个命中）：
 
 1. 模型级确定性标记
 2. 账号级确定性错误
 3. provider 连续失败达阈值（`PROVIDER_UNAVAILABLE`）
-4. 本地运行（`LOCAL_REQUEST_ACTIVE` > `LOCAL_REQUEST_QUEUED`）
+4. 无新鲜健康数据（`CHECKING` / `STATUS_STALE` / `STATUS_UNKNOWN` / `NETWORK_ERROR` / `MODEL_NOT_LISTED`）
 5. provider 降级（`PROVIDER_RATE_LIMITED` > `PROVIDER_BUSY` > `HIGH_LATENCY` > `PROVIDER_ERROR_TRANSIENT`）
-6. `NETWORK_ERROR` / `REQUEST_TIMEOUT` / `STATUS_STALE` / `CHECKING` / `STATUS_UNKNOWN`
+6. healthy + speed slow → `LOCAL_SPEED_SLOW`
 7. `IDLE`
+8. 其余 `unknown`
+
+`LOCAL_REQUEST_ACTIVE` / `LOCAL_REQUEST_QUEUED` 保留在枚举中但引擎不再产出（兼容旧版推送与 SDK 类型）。
+
+`source`：健康来源（`provider_api` / `inference`）；无新鲜健康为 `runtime`；
+由本地速度推断驱动时为 `mixed`。
 
 ## 3. 异常分类与升级
 
@@ -85,7 +94,7 @@ interface ModelStatus {
 - 判断使用单调时钟。
 - `retryAfter` 窗口优先于 TTL：窗口内抑制探测、不降级为灰色。
 - 红色恢复需要一次有效成功探测。
-- 状态未变化不重复推送（比较 availability / reasonCode / activeRequests / queuedRequests / retryAfter）。
+- 状态未变化不重复推送（比较 availability / reasonCode / activeRequests / queuedRequests / retryAfter / healthConfidence / speed / speedDetail）。
 
 ## 5. 参数默认值
 

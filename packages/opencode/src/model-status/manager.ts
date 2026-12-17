@@ -90,7 +90,8 @@ export function metrics(): Record<string, unknown> {
 }
 
 function speedMetrics(): Record<string, unknown> {
-  const now = Date.now()
+  // 速度样本的时间戳一律用单调时钟，指标口径必须与判定口径一致。
+  const now = performance.now()
   let slow = 0
   let tracked = 0
   for (const state of states.values()) {
@@ -310,7 +311,7 @@ function recompute(state: State, keys?: Iterable<string>, options?: { publish?: 
       health: state.health.get(modelKey),
       definitive: state.definitive.get(modelKey),
       checking: state.checking.has(modelKey),
-      speed: speedInput(state, modelKey, now),
+      speed: speedInput(state, modelKey, nowMono),
       now,
       nowMono,
       ttlMs: state.config.ttlMs,
@@ -352,12 +353,12 @@ function recompute(state: State, keys?: Iterable<string>, options?: { publish?: 
 }
 
 /** Runtime samples win; probe latency is only a fallback when explicitly enabled. */
-function speedInput(state: State, modelKey: string, now: number): { state: SpeedEvaluation["state"]; detail?: string } | undefined {
+function speedInput(state: State, modelKey: string, nowMono: number): { state: SpeedEvaluation["state"]; detail?: string } | undefined {
   if (!state.config.speed.enabled) return undefined
-  const runtime = state.speed.get(modelKey)?.evaluate(state.config.speed, now)
+  const runtime = state.speed.get(modelKey)?.evaluate(state.config.speed, nowMono)
   if (runtime && runtime.state !== "unknown") return { state: runtime.state, detail: speedDetail(runtime) }
   if (!state.config.speed.probeFallback) return runtime ? { state: runtime.state, detail: speedDetail(runtime) } : undefined
-  const probe = state.probeSpeed.get(modelKey)?.evaluate(state.config.speed, now)
+  const probe = state.probeSpeed.get(modelKey)?.evaluate(state.config.speed, nowMono)
   const chosen = probe ?? runtime
   return chosen ? { state: chosen.state, detail: speedDetail(chosen) } : undefined
 }
@@ -381,7 +382,8 @@ function recordSpeedSample(
       ? metrics.outputTokens / (generationMs / 1000)
       : undefined
   if (tokensPerSec !== undefined && !Number.isFinite(tokensPerSec)) return
-  const now = Date.now()
+  // 样本时间戳用单调时钟：系统时间前跳会让样本提前过期（结论被清空），后跳会让样本长期不失效。
+  const now = performance.now()
   let tracker = state.speed.get(entry.modelKey)
   if (!tracker) {
     tracker = new SpeedTracker("runtime")
@@ -414,7 +416,7 @@ export function recordProbeSpeed(modelKey: string, latencyMs: number, ctx?: Inst
     tracker = new SpeedTracker("probe")
     current.probeSpeed.set(modelKey, tracker)
   }
-  tracker.add({ ttftMs: latencyMs, at: Date.now() }, current.config.speed)
+  tracker.add({ ttftMs: latencyMs, at: performance.now() }, current.config.speed)
   recompute(current, [modelKey])
 }
 

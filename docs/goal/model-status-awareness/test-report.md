@@ -2,6 +2,9 @@
 
 所有命令均在对应包目录执行，bun 版本 `1.3.13`（`bunx --bun bun@1.3.13`）。本报告包含 PR #1270 最新一轮（代码提交 `2791796d4`，已合入 `origin/dev` @ `426aa2d14`）的结果。
 
+> **PR #1279 语义变更提示**：本报告为变更前的执行记录，其中「请求开始 → busy / 变黄」的描述已过时。
+> 变更后本地占用不参与颜色决策；最新结果见本文件末尾「PR #1279 复测」。
+
 > 数字口径：**本地实跑**结果；CI（Linux / Windows unit、E2E、Nix Eval、TypeCheck）需以 PR #1270 最新一次 workflow 为准，未完成前不得视为通过。
 
 ## 1. 自动化测试（最终执行结果）
@@ -100,3 +103,44 @@
 - **Windows**：本机为 macOS；CI 的 Windows unit job 结果见 PR #1270 的 checks（本次改动推送后重跑）。
 - **Electron 壳层 E2E**：无自动化，记为人工验证项。
 - **真实服务商**：未使用用户真实 Provider 发起请求（避免 Token 消耗），端到端使用本地 mock provider。
+
+## 7. PR #1279 复测（圆点语义调整后）
+
+| 范围 | 命令 | 结果 |
+|---|---|---|
+| 服务端单测 + 集成 + 路由 | `bunx --bun bun@1.3.13 test test/model-status test/server/model-status-routes.test.ts` | **176 pass / 0 fail**（13 文件） |
+| 服务端类型检查 | `bun typecheck`（packages/opencode） | 通过 |
+| 前端文案纯函数 | `bunx --bun bun@1.3.13 test --preload ./happydom.ts ./octoapp/utils/model-status-text.test.ts` | **9 pass / 0 fail** |
+| 前端 utils + store | `bunx --bun bun@1.3.13 test --preload ./happydom.ts ./octoapp/utils ./octoapp/context/model-status-store.test.ts` | **133 pass / 0 fail**（23 文件） |
+| 前端类型检查 | `bun typecheck`（packages/app） | 通过 |
+
+改动覆盖：`engine.ts`（移除 `inUse → busy`、`source` 重定义、无性能样本降级置信度）、
+`reason.ts`（`LOCAL_REQUEST_*` 标注不再产出）、`model-status-indicator.tsx` +
+`utils/model-status-text.ts`（标题随 `reasonCode`、queued 行、暂无性能样本行、占用外环）、
+中英文文案，以及 `engine.test.ts` / `manager.test.ts` / `llm-integration.test.ts` 的断言改写与新增用例。
+
+### P1 修复：速度样本过期后彻底重置
+
+`SpeedTracker` 过期时原先只把 `state` 置为 `unknown`，窗口 / 连续计数 / 基线仍然保留，
+新样本会与过期状态结合而仅凭一条慢样本重新判慢。现改为 `add()` 与 `evaluate()` 两条路径
+都在过期时 `clear()`（窗口、连续慢 / 正常、TTFT 与吞吐基线全部清空），样本不足时也不再沿用旧结论。
+
+| 范围 | 命令 | 结果 |
+|---|---|---|
+| 服务端单测 + 集成 + 路由 | `bunx --bun bun@1.3.13 test test/model-status test/server/model-status-routes.test.ts` | **180 pass / 0 fail**（13 文件） |
+| 新增回归用例 | `speed.test.ts`（3 例）+ `manager.test.ts`（1 例） | 修复前 4 fail / 修复后全绿 |
+| 服务端类型检查 | `bun typecheck`（packages/opencode） | 通过 |
+
+### P2-2 修复：速度样本改用单调时钟
+
+`recordSpeedSample` / `recordProbeSpeed` / `speedInput` / `speedMetrics` 原先用 `Date.now()` 打样本时间戳
+并判定过期，与健康检测的 `checkedAtMono` 不一致：系统时间前跳会提前清空结论，后跳会让样本长期不失效。
+现统一改为 `performance.now()`（`SpeedSample.at` 与 `evaluate(config, now)` 必须同一时钟）。
+
+| 范围 | 命令 | 结果 |
+|---|---|---|
+| 服务端单测 + 集成 + 路由 | `bunx --bun bun@1.3.13 test test/model-status test/server/model-status-routes.test.ts` | **181 pass / 0 fail**（13 文件） |
+| 新增回归用例 | `manager.test.ts`（样本时间戳为单调时钟） | 修复前 1 fail / 修复后全绿 |
+| 服务端类型检查 | `bun typecheck`（packages/opencode） | 通过 |
+
+未在本轮执行：Windows / Linux CI（推送后由 workflow 覆盖）、Electron E2E、真实服务商验证。
