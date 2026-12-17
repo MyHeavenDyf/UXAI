@@ -15,6 +15,8 @@ export const REASON_CODES = [
   "MODEL_NOT_LISTED",
   /** 本客户端实测响应变慢（推断，不代表服务商负载）。 */
   "LOCAL_SPEED_SLOW",
+  /** 本客户端在途请求长时间没有首 token 响应（本地观测，不代表服务商负载）。 */
+  "LOCAL_INFLIGHT_SLOW",
   "PROVIDER_UNAVAILABLE",
   "NETWORK_ERROR",
   "REQUEST_TIMEOUT",

@@ -39,11 +39,13 @@ const REASON_KEYS = {
 } as const satisfies Record<string, ModelStatusTextKey>
 
 /**
- * 标题必须跟着原因走：本地实测变慢不是"服务繁忙"，只有 Provider 侧信号才是。
+ * 标题必须跟着原因走：本地观测（实测变慢 / 在途无响应）不是"服务繁忙"，只有 Provider 侧信号才是。
  */
 function titleKey(value: ModelStatusValue | undefined, availability: ModelAvailability): ModelStatusTextKey {
   if (availability !== "busy") return AVAILABILITY_KEYS[availability]
-  return value?.reasonCode === "LOCAL_SPEED_SLOW" ? "model.status.speed.slow" : "model.status.busy"
+  if (value?.reasonCode === "LOCAL_SPEED_SLOW") return "model.status.speed.slow"
+  if (value?.reasonCode === "LOCAL_INFLIGHT_SLOW") return "model.status.inflightSlow"
+  return "model.status.busy"
 }
 
 /**
@@ -56,19 +58,23 @@ export function modelStatusLines(input: {
   connected: boolean
 }): ModelStatusLine[] {
   const value = input.value
-  // 本地变慢的标题已经写明"本地实测"，原因行再说一遍就是重复：详情直接挂在标题上。
-  const titleDetail =
-    value !== undefined && input.connected && value.reasonCode === "LOCAL_SPEED_SLOW" ? value.speedDetail : undefined
+  const described = value !== undefined && input.connected
+  // 本地观测的标题已经写明来源，原因行再说一遍就是重复：详情直接挂在标题上。
+  const titleDetail = described && value.reasonCode === "LOCAL_SPEED_SLOW" ? value.speedDetail : undefined
   const lines: ModelStatusLine[] = [{ key: titleKey(value, input.availability), detail: titleDetail }]
-  const reasonIsChecking = value !== undefined && input.connected && value.reasonCode === "CHECKING"
+  const reasonIsChecking = described && value.reasonCode === "CHECKING"
   if (input.checking && !reasonIsChecking) lines.push({ key: "model.status.checking" })
-  if (value !== undefined && input.connected) {
-    if (value.reasonCode !== "LOCAL_SPEED_SLOW") {
+  if (described) {
+    const localReason = value.reasonCode === "LOCAL_SPEED_SLOW" || value.reasonCode === "LOCAL_INFLIGHT_SLOW"
+    if (!localReason) {
       const key = REASON_KEYS[value.reasonCode as keyof typeof REASON_KEYS] ?? "model.status.reason.unknown"
       lines.push({ key })
     }
     if (value.activeRequests > 0) lines.push({ key: "model.status.inUse", count: value.activeRequests })
     if (value.queuedRequests > 0) lines.push({ key: "model.status.queued", count: value.queuedRequests })
+    if (value.inflightWaitMs !== undefined && value.inflightWaitMs >= 1_000) {
+      lines.push({ key: "model.status.inflightWait", count: Math.round(value.inflightWaitMs / 1_000) })
+    }
     if (input.availability === "available" && (value.speed === undefined || value.speed === "unknown")) {
       lines.push({ key: "model.status.speed.unknown" })
     }

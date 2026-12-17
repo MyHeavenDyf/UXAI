@@ -302,6 +302,8 @@ export const dict = {
   "model.status.refresh.short": "刷新",
   "model.status.inUse": "本客户端执行中 {{count}} 个请求",
   "model.status.queued": "本客户端排队或重试中 {{count}} 个请求",
+  "model.status.inflightWait": "在途请求已等待 {{count}}s",
+  "model.status.inflightSlow": "在途请求长时间无响应（本地观测）",
   "model.status.serviceUnconfirmed": "服务状态未确认",
   "model.status.reason.idle": "最近检测成功",
   "model.status.reason.localActive": "当前客户端正在执行请求",

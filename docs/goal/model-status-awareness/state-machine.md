@@ -6,12 +6,15 @@
 |---|---|---|---|
 | 服务健康（**按模型**，随解析后的端点隔离） | `healthy` / `degraded` / `unavailable` / `unknown` | 是 | 是（TTL + retryAfter） |
 | 响应性能（本地实测滑动窗口） | `unknown` / `normal` / `slow` | 是（只把 healthy 降级为黄） | 是（样本 `stale_ms`） |
+| 在途等待（本地，已发出但未拿到首 token） | `inflightWaitMs`（单调毫秒） | 是（超过 `inflight_slow_ms` → 黄） | 否（实时） |
 | 本地运行（**客户端级聚合**，跨目录共享） | `idle` / `queued` / `active` | **否**，仅作为 `activeRequests` / `queuedRequests` 展示 | 否（实时） |
 | 模型级确定性标记 | `MODEL_NOT_FOUND` / `MODEL_ACCESS_DENIED` | 是 | 否（直到一次成功调用/探测清除） |
 | 账号级确定性错误 | `AUTH_FAILED` / `QUOTA_EXHAUSTED` | 是 | 否（同上） |
 
 > 变更说明（PR #1279）：本地运行维度不再参与颜色决策。此前 `active` / `queued` 会直接返回
 > `busy`，并掩盖 provider 降级、限流与健康过期的原因；现在占用只体现在 Tooltip 与圆点外环。
+> 「在途无响应」是另一回事：它是**当前事实**（本地请求已发出、超过阈值仍无首 token），
+> 因此参与颜色，但用独立 reasonCode `LOCAL_INFLIGHT_SLOW`，不冒充服务商负载。
 
 ## 2. 合成表
 
@@ -23,23 +26,25 @@
 | unavailable | unavailable | unavailable |
 
 模型级/账号级确定性错误优先于上表，直接 `unavailable`。
+在途无响应（`inflightWaitMs > inflight_slow_ms`）优先于「健康数据过期 / 未知」，但低于红色与 provider 降级。
 
 ## 3. reasonCode 选择顺序
 
 1. 模型级确定性标记
 2. 账号级确定性错误
 3. provider 连续失败达阈值（`PROVIDER_UNAVAILABLE`）
-4. 无新鲜健康数据（`CHECKING` / `STATUS_STALE` / `STATUS_UNKNOWN` / `NETWORK_ERROR` / `MODEL_NOT_LISTED`）
-5. provider 降级（`PROVIDER_RATE_LIMITED` > `PROVIDER_BUSY` > `HIGH_LATENCY` > `PROVIDER_ERROR_TRANSIENT`）
-6. healthy + speed slow → `LOCAL_SPEED_SLOW`
-7. `IDLE`（healthy + speed normal / unknown）
-8. 其余 `unknown`
+4. provider 降级（`PROVIDER_RATE_LIMITED` > `PROVIDER_BUSY` > `HIGH_LATENCY` > `PROVIDER_ERROR_TRANSIENT`）
+5. 在途无响应 → `LOCAL_INFLIGHT_SLOW`（本地观测，优先于健康过期）
+6. 无新鲜健康数据（`CHECKING` / `STATUS_STALE` / `STATUS_UNKNOWN` / `NETWORK_ERROR` / `MODEL_NOT_LISTED`）
+7. healthy + speed slow → `LOCAL_SPEED_SLOW`
+8. `IDLE`（healthy + speed normal / unknown）
+9. 其余 `unknown`
 
 `LOCAL_REQUEST_ACTIVE` / `LOCAL_REQUEST_QUEUED` 保留在枚举中（兼容旧版 sidecar 推送与 SDK 类型），
 但引擎**不再产出**，任何输入都不会返回这两个 reasonCode。
 
 `source` 语义：健康来源（`provider_api` / `inference`）；无新鲜健康时为 `runtime`；
-结论由本地速度推断（`LOCAL_SPEED_SLOW`）驱动时为 `mixed`。不再由本地占用决定。
+结论由本地推断（`LOCAL_SPEED_SLOW` / `LOCAL_INFLIGHT_SLOW`）驱动时为 `mixed`。不再由本地占用决定。
 
 ## 4. 异常分类与升级
 

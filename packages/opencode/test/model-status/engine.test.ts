@@ -3,6 +3,7 @@ import { ModelStatusEngine, type HealthState } from "../../src/model-status/engi
 
 const NOW = 1_700_000_000_000
 const TTL = 150_000
+const INFLIGHT_SLOW = 60_000
 
 function health(overrides: Partial<HealthState> = {}): HealthState {
   return {
@@ -25,6 +26,7 @@ function compute(input: Partial<Parameters<typeof ModelStatusEngine.compute>[0]>
     local: { active: 0, queued: 0 },
     now: NOW,
     ttlMs: TTL,
+    inflightSlowMs: INFLIGHT_SLOW,
     ...input,
   })
 }
@@ -99,6 +101,69 @@ describe("ModelStatusEngine", () => {
     })
     expect(status.availability).toBe("busy")
     expect(status.reasonCode).toBe("PROVIDER_RATE_LIMITED")
+  })
+
+  test("an unresponsive in-flight request turns the model yellow", () => {
+    const status = compute({
+      health: health(),
+      local: { active: 1, queued: 0 },
+      inflightWaitMs: INFLIGHT_SLOW + 1,
+      speed: { state: "normal" },
+    })
+    expect(status.availability).toBe("busy")
+    expect(status.reasonCode).toBe("LOCAL_INFLIGHT_SLOW")
+    expect(status.source).toBe("mixed")
+    expect(status.healthConfidence).toBe("medium")
+    expect(status.inflightWaitMs).toBe(INFLIGHT_SLOW + 1)
+  })
+
+  test("a wait below the threshold never changes the colour", () => {
+    const status = compute({
+      health: health(),
+      local: { active: 1, queued: 0 },
+      inflightWaitMs: INFLIGHT_SLOW,
+      speed: { state: "normal" },
+    })
+    expect(status.availability).toBe("available")
+    expect(status.reasonCode).toBe("IDLE")
+    expect(status.inflightWaitMs).toBe(INFLIGHT_SLOW)
+  })
+
+  test("an unresponsive in-flight request never overrides an unavailable provider", () => {
+    const status = compute({
+      health: health({ status: "unavailable", errorCode: "PROVIDER_UNAVAILABLE" }),
+      local: { active: 1, queued: 0 },
+      inflightWaitMs: INFLIGHT_SLOW + 1,
+    })
+    expect(status.availability).toBe("unavailable")
+    expect(status.reasonCode).toBe("PROVIDER_UNAVAILABLE")
+  })
+
+  test("a provider side reason wins over an unresponsive in-flight request", () => {
+    const status = compute({
+      health: health({ status: "degraded", errorCode: "PROVIDER_RATE_LIMITED" }),
+      local: { active: 1, queued: 0 },
+      inflightWaitMs: INFLIGHT_SLOW + 1,
+    })
+    expect(status.availability).toBe("busy")
+    expect(status.reasonCode).toBe("PROVIDER_RATE_LIMITED")
+  })
+
+  test("an unresponsive in-flight request is reported even without fresh health data", () => {
+    const status = compute({
+      health: health({ checkedAt: NOW - TTL - 1 }),
+      local: { active: 1, queued: 0 },
+      inflightWaitMs: INFLIGHT_SLOW + 1,
+    })
+    expect(status.availability).toBe("busy")
+    expect(status.reasonCode).toBe("LOCAL_INFLIGHT_SLOW")
+    expect(status.source).toBe("runtime")
+  })
+
+  test("the signature follows the in-flight wait", () => {
+    const short = compute({ health: health(), inflightWaitMs: 1_000, speed: { state: "normal" } })
+    const long = compute({ health: health(), inflightWaitMs: 2_000, speed: { state: "normal" } })
+    expect(ModelStatusEngine.signature(short)).not.toBe(ModelStatusEngine.signature(long))
   })
 
   test("local activity never masks stale health data", () => {

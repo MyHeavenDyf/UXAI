@@ -37,6 +37,8 @@
 - 未检测的模型返回 `unknown`。
 - 不含任何密钥；`reason` 已脱敏。
 - `retryAfter` 为**绝对 epoch 毫秒**（探测退避窗口结束时间）。
+- `inflightWaitMs`（可选）：本客户端"已发出但未拿到首 token"的在途请求最长等待毫秒数，仅用于展示；
+  超过 `inflight_slow_ms`（默认 60s）时 `availability` 变为 `busy` + `LOCAL_INFLIGHT_SLOW`。
 - 可选字段在 Hono 后端被省略，在 HttpApi 后端被编码为 `null`（见 known-issues）。
 
 ## 2. `GET /model-status/:modelKey`
@@ -78,20 +80,23 @@
 
 ### 何时推送
 
-仅在签名变化时推送，签名 = `availability | reasonCode | activeRequests | queuedRequests | retryAfter | healthConfidence | speed | speedDetail`。`checkedAt` / `updatedAt` / `latencyMs` 的变化不触发事件。
+仅在签名变化时推送，签名 = `availability | reasonCode | activeRequests | queuedRequests | retryAfter | healthConfidence | speed | speedDetail | inflightWaitMs`。`checkedAt` / `updatedAt` / `latencyMs` 的变化不触发事件。
 
 请求计数参与签名：占用变化仍会推送事件，这是 Tooltip 数字实时更新的唯一来源；
 但计数变化**不会**改变 `availability` / `reasonCode` / `healthConfidence`。
+`inflightWaitMs` 也参与签名：在途等待期间由清扫定时器（默认 5s）重算并推送，
+Tooltip 的"已等待 Ns"与跨过阈值时的变色都依赖它。
 
 ### availability 语义
 
 - `available`：服务健康且没有持续变慢证据（无性能样本时仍为 `available`，`healthConfidence` 降级）。
-- `busy`：**只**表示 Provider 降级 / 限流 / 繁忙，或本地实测变慢（`LOCAL_SPEED_SLOW`）；
-  不再表示"本客户端有请求"。
+- `busy`：**只**表示 Provider 降级 / 限流 / 繁忙、本地实测变慢（`LOCAL_SPEED_SLOW`），
+  或在途无响应（`LOCAL_INFLIGHT_SLOW`）；不再表示"本客户端有请求"。
 - `unavailable`：模型 / 账号不可用。
 - `unknown`：健康状态未知或过期。
 
-`activeRequests` / `queuedRequests` 仅为展示字段，不能单独决定 `availability`。
+`activeRequests` / `queuedRequests` 仅为展示字段，不能单独决定 `availability`；
+只有"在途等待超过阈值"这一明确事实信号（`inflightWaitMs > inflight_slow_ms`）会让模型变黄。
 
 ## 5. SDK
 

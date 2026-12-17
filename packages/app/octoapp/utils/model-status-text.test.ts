@@ -85,6 +85,36 @@ describe("modelStatusLines", () => {
     expect(lines).toContainEqual({ key: "model.status.speed.slow", detail: "P90 9.0s" })
   })
 
+  test("an unresponsive in-flight request is titled as such and shows the wait", () => {
+    const lines = modelStatusLines({
+      value: status({ availability: "busy", reasonCode: "LOCAL_INFLIGHT_SLOW", inflightWaitMs: 75_000, activeRequests: 1 }),
+      availability: "busy",
+      checking: false,
+      connected: true,
+    })
+    expect(lines[0]?.key).toBe("model.status.inflightSlow")
+    expect(lines).toContainEqual({ key: "model.status.inflightWait", count: 75 })
+    // 本地观测的标题已说明来源，不再重复一条原因行
+    expect(lines.map((line) => line.key)).not.toContain("model.status.reason.unknown")
+  })
+
+  test("the in-flight wait is shown once it is long enough, whatever the colour", () => {
+    const waiting = modelStatusLines({
+      value: status({ inflightWaitMs: 3_000 }),
+      availability: "available",
+      checking: false,
+      connected: true,
+    })
+    expect(waiting).toContainEqual({ key: "model.status.inflightWait", count: 3 })
+    const fresh = modelStatusLines({
+      value: status({ inflightWaitMs: 400 }),
+      availability: "available",
+      checking: false,
+      connected: true,
+    })
+    expect(fresh.map((line) => line.key)).not.toContain("model.status.inflightWait")
+  })
+
   test("a disconnected client only reports the network problem", () => {
     const lines = keys(status({ activeRequests: 1 }), "unknown", false)
     expect(lines).toEqual(["model.status.unknown", "model.status.reason.networkError"])

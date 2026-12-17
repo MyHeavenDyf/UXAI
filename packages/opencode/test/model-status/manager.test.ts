@@ -226,6 +226,27 @@ describe("ModelStatus manager", () => {
     })
   })
 
+  test("a request without a first token turns the model yellow after the in-flight threshold", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({ inflight_slow_ms: 50 })
+      begin("req_1")
+      expect(ModelStatus.get(KEY)?.availability).toBe("unknown")
+
+      Bun.sleepSync(80)
+      const stalled = ModelStatus.get(KEY)
+      expect(stalled?.availability).toBe("busy")
+      expect(stalled?.reasonCode).toBe("LOCAL_INFLIGHT_SLOW")
+      expect(stalled?.inflightWaitMs).toBeGreaterThan(50)
+
+      // 首 token 到达后不再算"没响应"
+      ModelStatus.track.firstToken("req_1", 90)
+      const streaming = ModelStatus.get(KEY)
+      expect(streaming?.availability).toBe("unknown")
+      expect(streaming?.inflightWaitMs).toBeUndefined()
+    })
+  })
+
   test("speed samples are stamped with the monotonic clock", async () => {
     await withInstance((directory) => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])

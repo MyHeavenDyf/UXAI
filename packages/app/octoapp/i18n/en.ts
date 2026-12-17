@@ -283,6 +283,8 @@ export const dict = {
   "model.status.refresh.short": "Refresh",
   "model.status.inUse": "{{count}} running on this client",
   "model.status.queued": "{{count}} queued or retrying on this client",
+  "model.status.inflightWait": "In-flight request waiting for {{count}}s",
+  "model.status.inflightSlow": "Local request unresponsive (observed locally)",
   "model.status.serviceUnconfirmed": "Service state not confirmed",
   "model.status.reason.idle": "Latest check succeeded",
   "model.status.reason.localActive": "A request is running on this client",
