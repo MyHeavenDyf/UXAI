@@ -1154,6 +1154,7 @@ export const dict = {
   "memory.dialog.remove": "Delete this memory",
   "memory.dialog.removeFailed": "Failed to delete the memory. Please try again later.",
   "memory.dialog.removed": "Memory deleted",
+  "memory.message.detail": "{{title}}: {{detail}}",
   "memory.dialog.confirmRemove.title": "Delete this memory?",
   "memory.dialog.confirmRemove.description": "This memory will be permanently deleted. This cannot be undone.",
   "memory.dialog.cancel": "Cancel",

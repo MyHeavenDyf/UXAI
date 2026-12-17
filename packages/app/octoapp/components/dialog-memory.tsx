@@ -11,7 +11,6 @@ import { IconButton } from "@opencode-ai/ui/icon-button"
 import { Spinner } from "@opencode-ai/ui/spinner"
 import { Switch } from "@opencode-ai/ui/switch"
 import { TextField } from "@opencode-ai/ui/text-field"
-import { showToast } from "@opencode-ai/ui/toast"
 import { useLanguage } from "@/context/language"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useGlobalSync } from "@/context/global-sync"
@@ -810,6 +809,12 @@ export const DialogMemory: Component = () => {
   // Tab 状态:"overview"=记忆全景, "categories"=记忆类目
   const [activeTab, setActiveTab] = createSignal<"overview" | "categories">("categories")
 
+  // 请求失败的提示文案:有具体原因时合并成「请求失败：原因」一行,否则只显示标题
+  const errorMessage = (detail?: string) => {
+    const title = language.t("common.requestFailed")
+    return detail ? language.t("memory.message.detail", { title, detail }) : title
+  }
+
   // 记忆全景的「自动记忆」开关:与设置-记忆管理完全同一套(读取 memory.enabled,
   // 乐观翻转 + 并发锁 + 保存后校验),两处入口操作的是同一份配置
   const memoryEnabled = () => memoryEnabledOf(memoryInfoOf(globalSync.data.config))
@@ -818,8 +823,7 @@ export const DialogMemory: Component = () => {
     updateConfig: globalSync.updateConfig,
     refreshConfig: globalSync.refreshConfig,
     syncFailed: () => language.t("settings.memory.syncFailed"),
-    onError: (message) =>
-      showToast({ variant: "error", title: language.t("common.requestFailed"), description: message }),
+    onError: (message) => memoryMessage.error(errorMessage(message)),
   })
 
   const t = (key: Parameters<typeof language.t>[0], params?: Record<string, string | number | boolean>) =>
@@ -871,7 +875,7 @@ export const DialogMemory: Component = () => {
         await client(directory).session.list({ directory, roots: true, limit: 100 }),
         t("memory.dialog.loadSessionsFailed"),
       ).filter((session) => sameDirectory(session.directory, directory)),
-    onError: (message) => showToast({ variant: "error", title: t("common.requestFailed"), description: message }),
+    onError: (message) => memoryMessage.error(errorMessage(message)),
   })
 
   const isSameRow = (a?: MemoryRow, b?: MemoryRow) => !!a && !!b && a.topic === b.topic && a.scope === b.scope
@@ -903,12 +907,9 @@ export const DialogMemory: Component = () => {
     const editor = ui.editor
     if (!editor) return
     if (!editor.form.title.trim() || !editor.form.content.trim()) {
-      showToast({
-        variant: "error",
-        title: t(
-          editor.form.title.trim() ? "memory.dialog.editor.contentRequired" : "memory.dialog.editor.titleRequired",
-        ),
-      })
+      memoryMessage.error(
+        t(editor.form.title.trim() ? "memory.dialog.editor.contentRequired" : "memory.dialog.editor.titleRequired"),
+      )
       return
     }
     // 存量记忆可能超限(AI 提取的内容可长达 2000 字):打开时不截断,超限则不允许保存,提示先删减
@@ -919,23 +920,23 @@ export const DialogMemory: Component = () => {
           ? "memory.dialog.editor.contentTooLong"
           : undefined
     if (overLimit) {
-      showToast({ variant: "error", title: t(overLimit) })
+      memoryMessage.error(t(overLimit))
       return
     }
     // 当前列表中已有相同标题与内容的记忆时不允许重复保存(编辑时忽略自身)
     if (hasDuplicateMemory(currentRows(), editor.form, editor.row)) {
-      showToast({ variant: "error", title: t("memory.dialog.duplicate") })
+      memoryMessage.error(t("memory.dialog.duplicate"))
       return
     }
     if (await store.save(editor.form, editor.row)) {
       closeEditor()
-      showToast({ variant: "success", title: t("memory.dialog.saved") })
+      memoryMessage.success(t("memory.dialog.saved"))
     }
   }
 
   const changeScope = async (row: MemoryRow, scope: MemoryScope) => {
     if (scope !== row.scope && (await store.save({ ...formOf(row), scope }, row))) {
-      showToast({ variant: "success", title: t("memory.dialog.saved") })
+      memoryMessage.success(t("memory.dialog.saved"))
     }
   }
 
@@ -946,7 +947,7 @@ export const DialogMemory: Component = () => {
       if (!session) setUi("notice", t("memory.dialog.sessionDeleted"))
       return session
     } catch (error) {
-      showToast({ variant: "error", title: t("common.requestFailed"), description: errorText(error, t("common.requestFailed")) })
+      memoryMessage.error(errorMessage(errorText(error, t("common.requestFailed"))))
       return undefined
     }
   }
@@ -1685,7 +1686,7 @@ export const DialogMemory: Component = () => {
           </section>
         </div>
         {/* 消息提示容器:删除成功等提示浮在弹窗顶部居中(设计稿距弹窗顶部 120px) */}
-        <MemoryMessageHost />
+        <MemoryMessageHost closeLabel={t("memory.dialog.close")} />
       </div>
 
       <Show when={ui.editor}>

@@ -1020,6 +1020,7 @@ export const dict = {
   "memory.dialog.remove": "删除该记忆",
   "memory.dialog.removeFailed": "删除记忆失败,请稍后重试。",
   "memory.dialog.removed": "删除成功",
+  "memory.message.detail": "{{title}}：{{detail}}",
   "memory.dialog.confirmRemove.title": "删除这段记忆？",
   "memory.dialog.confirmRemove.description": "这条内容将从 Octo Design 的记忆中抹去，这无法挽回。",
   "memory.dialog.cancel": "取消",
