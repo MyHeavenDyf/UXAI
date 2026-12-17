@@ -191,7 +191,15 @@ export async function refreshSessionProjection(
 ): Promise<SessionProjection> {
   const running = inflight.get(input.dshSessionID)
   if (running) return running
-  const task = runRefresh(control, input).finally(() => inflight.delete(input.dshSessionID))
+  const task = runRefresh(control, input)
+    .catch((error: unknown) => {
+      // A failed refresh must not leave the row looking unread forever: the
+      // list treats `refreshedAt === 0` as stale and would re-read the whole
+      // log on every synchronous list.
+      markProjectionRead(input.dshSessionID)
+      throw error
+    })
+    .finally(() => inflight.delete(input.dshSessionID))
   inflight.set(input.dshSessionID, task)
   return task
 }
@@ -219,13 +227,7 @@ async function runRefresh(
         if (stored) {
           // Mark it as read: otherwise a row whose log is gone keeps
           // `refreshedAt: 0` and every synchronous list re-reads it.
-          Database.use((db) =>
-            db
-              .update(RuntimeSessionProjectionTable)
-              .set({ refreshed_at: Date.now() })
-              .where(eq(RuntimeSessionProjectionTable.dsh_session_id, input.dshSessionID))
-              .run(),
-          )
+          markProjectionRead(input.dshSessionID)
           return getProjection(input.dshSessionID) ?? stored
         }
         const now = Date.now()
@@ -339,6 +341,17 @@ export async function readTokenUsage(control: ControlPlane, dshSessionID: string
     cacheReadTokens: Number(usage.cacheReadTokens ?? 0),
     cacheWriteTokens: Number(usage.cacheWriteTokens ?? 0),
   }
+}
+
+/** Stamp a projection row as read, so it is not re-read on every list. */
+export function markProjectionRead(dshSessionID: string) {
+  Database.use((db) =>
+    db
+      .update(RuntimeSessionProjectionTable)
+      .set({ refreshed_at: Date.now() })
+      .where(eq(RuntimeSessionProjectionTable.dsh_session_id, dshSessionID))
+      .run(),
+  )
 }
 
 /** Product-side rename: keep the projection title in sync with the session. */
