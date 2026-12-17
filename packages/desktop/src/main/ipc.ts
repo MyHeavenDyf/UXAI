@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, writeFileSync, cpSync, readdirSync, statSync, globSync, createWriteStream } from "node:fs"
 // lstat 用 fs/promises 版(异步,handler 本就 async):避免把 lstatSync 加到上面那条被 jk 标记
 // 包裹的 fs import 行上 —— 内网合并时该行常冲突,曾把我们加的 lstatSync 吃掉致 ReferenceError。
-import { mkdir, readFile, writeFile, lstat, stat, unlink, rm, copyFile, rename } from "node:fs/promises"
+import { mkdir, readFile, writeFile, lstat, stat, unlink, rm, copyFile, rename, readdir } from "node:fs/promises"
 import * as http from "node:http"
 import { dirname, extname, join, basename, resolve as resolvePath, sep, isAbsolute } from "node:path"
 import { homedir, tmpdir } from "node:os"
@@ -1072,26 +1072,28 @@ export function registerIpcHandlers(deps: Deps) {
 
     if (!existsSync(dirPath)) return results
 
-    function walk(currentPath: string, basePath: string) {
-      const entries = readdirSync(currentPath, { withFileTypes: true })
+    // 异步 walk:readdirSync/statSync 同步递归会阻塞主进程事件循环(大目录遍历期间所有 IPC/窗口
+    // 事件都卡住),改 fs/promises 后仅结果收集顺序与原先一致,输出不变。
+    async function walk(currentPath: string, basePath: string) {
+      const entries = await readdir(currentPath, { withFileTypes: true })
       for (const entry of entries) {
         const fullPath = join(currentPath, entry.name)
         const relativePath = fullPath.slice(basePath.length).replace(/^[\/\\]/, "")
 
         if (entry.isDirectory()) {
-          walk(fullPath, basePath)
+          await walk(fullPath, basePath)
         } else {
-          const stat = statSync(fullPath)
+          const fileStat = await stat(fullPath)
           results.push({
             path: relativePath,
             type: "file",
-            size: stat.size,
+            size: fileStat.size,
           })
         }
       }
     }
 
-    walk(dirPath, dirPath)
+    await walk(dirPath, dirPath)
     return results
   })
 

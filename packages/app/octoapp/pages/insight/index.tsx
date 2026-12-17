@@ -1638,19 +1638,19 @@ function InsightContent() {
 
     // SPEC-INS-032 §2.3:内联分层判定 —— 附件、@引用和正文里已确认存在的本地文件一起判定；
     // 文本材料总字节超预算或 office/pdf 达到份数阈值时，改由父代理逐份派 insight_reader 通读。
-    // 字节数:附件直接用 Attachment.size;`@` 引用的会话文件没有 size 字段,用 readFileBuffer 补
-    // (读失败按未知计 → 计 0 字节,该文件本就内联不进上下文,不该因此把整批拖进分治)。
+    // 字节数:附件直接用 Attachment.size;`@` 引用的会话文件没有 size 字段,用 stat-file 补
+    // (只 stat 拿 size,不把整份文件读进内存再跨 IPC 传;stat 失败按未知计 → 计 0 字节,
+    // 该文件本就内联不进上下文,不该因此把整批拖进分治)。
     const mentionBytes = new Map<string, number>()
     if (mentionFiles.length > 0) {
       const api = getDesktopApi()
       await Promise.all(
         mentionFiles.map(async (f) => {
-          try {
-            const buf = await api?.readFileBuffer?.(f.path)
-            if (buf) mentionBytes.set(f.path, buf.byteLength)
-          } catch (err) {
+          const stat = await api?.statFile?.(f.path).catch((err: unknown) => {
             console.warn("[octo:attach] mention file size unavailable", { path: f.path, err })
-          }
+            return null
+          })
+          if (stat) mentionBytes.set(f.path, stat.size)
         }),
       )
     }
