@@ -18,6 +18,9 @@ import { useGlobalSync } from "@/context/global-sync"
 import { useProjectDir } from "@/hooks/use-project-dir"
 import { useSessionOpener } from "@/hooks/use-session-opener"
 import { sameDirectory } from "@/utils/open-session"
+import trashIcon from "./assets/img-baafe8ae.svg"
+import confirmCloseIcon from "./assets/img-51a0341f.svg"
+import confirmWarningIcon from "./assets/img-8ac8e8c9.svg"
 import { ensureSuccess } from "./settings-memory-list"
 import { createMemoryToggle, memoryEnabledOf, memoryInfoOf } from "./settings-memory-toggle"
 import {
@@ -131,8 +134,10 @@ const dialogButtonClass = "delete-dialog-btn"
 const dialogPrimaryButtonClass = "delete-dialog-btn delete-dialog-btn-primary"
 
 const cell = (padding: string): JSX.CSSProperties => ({
-  border: `1px solid ${line}`,
+  // 设计稿中表格只有行之间的横线,不再画单元格四周边框
+  "border-bottom": `1px solid ${line}`,
   "vertical-align": "middle",
+  "font-family": formFont,
   "font-size": "14px",
   "line-height": "22px",
   color: text,
@@ -915,9 +920,9 @@ export const DialogMemory: Component = () => {
                             position: "relative",
                             height: "48px",
                             padding: "9px 16px 9px 9px",
-                            background: "#ffffff",
-                            "border-bottom": `1px solid ${line}`,
+                            background: subtle,
                             "text-align": "left",
+                            "font-family": formFont,
                             "font-size": "14px",
                             "line-height": "22px",
                             // 设计稿:作用范围、操作两列表头加粗,其余常规
@@ -942,9 +947,6 @@ export const DialogMemory: Component = () => {
                           </Show>
                           <span style={{ display: "inline-flex", "align-items": "center", gap: "4px" }}>
                             {t(COLUMN_KEYS[column.key])}
-                            <Show when={column.key === "scope"}>
-                              <Icon name="pencil-line" size="small" style={{ color: "#777777" }} />
-                            </Show>
                           </span>
                         </th>
                       )}
@@ -1011,17 +1013,35 @@ export const DialogMemory: Component = () => {
                         </td>
                         <td style={cell("9px 16px 9px 9px")}>{formatTime(row.time_updated)}</td>
                         <td style={cell("9px 16px 9px 9px")}>
-                          <IconButton
+                          <button
+                            type="button"
                             data-action="memory-dialog-remove"
-                            icon="trash"
-                            variant="ghost"
                             disabled={store.store.busy || store.store.loading}
                             aria-label={t("memory.dialog.remove")}
+                            style={{
+                              display: "inline-flex",
+                              "align-items": "center",
+                              "justify-content": "center",
+                              width: "16px",
+                              height: "16px",
+                              padding: "0",
+                              border: "none",
+                              background: "transparent",
+                              cursor: store.store.busy || store.store.loading ? "not-allowed" : "pointer",
+                            }}
                             onClick={(e) => {
                               e.stopPropagation()
                               askRemove(row)
                             }}
-                          />
+                          >
+                            <img
+                              src={trashIcon}
+                              width={16}
+                              height={16}
+                              alt=""
+                              style={{ display: "block", width: "16px", height: "16px" }}
+                            />
+                          </button>
                         </td>
                       </tr>
                     )}
@@ -1215,42 +1235,73 @@ export const DialogMemory: Component = () => {
           >
             <div style={{ display: "flex", gap: "8px" }}>
               {/* 左侧警告图标 */}
-              <div style={{ "flex-shrink": 0, "padding-top": "2px" }}>
-                <Icon name="warning" size="small" style={{ color: "#e02128", width: "20px", height: "20px" }} />
+              <div style={{ "flex-shrink": 0 }}>
+                <img
+                  src={confirmWarningIcon}
+                  width={20}
+                  height={20}
+                  alt=""
+                  style={{ display: "block", width: "20px", height: "20px" }}
+                />
               </div>
               {/* 右侧内容区 */}
-              <div style={{ flex: 1, "min-width": 0 }}>
+              <div style={{ flex: 1, "min-width": 0, display: "flex", "flex-direction": "column", gap: "16px" }}>
                 {/* 标题行: 标题 + 关闭按钮 */}
-                <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between", "margin-bottom": "8px" }}>
-                  <span style={{ "font-size": "16px", "line-height": "24px", "font-weight": 400, color: text, flex: 1 }}>
+                <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between", gap: "8px" }}>
+                  <span style={{ "font-family": formFont, "font-size": "16px", "line-height": "24px", "font-weight": 400, color: text, flex: 1 }}>
                     {t("memory.dialog.confirmRemove.title")}
                   </span>
-                  <IconButton
-                    icon="close-small"
-                    variant="ghost"
-                    size="small"
-                    style={{ color: "rgba(0, 0, 0, 0.6)", "flex-shrink": 0 }}
+                  <button
+                    type="button"
                     aria-label={t("memory.dialog.close")}
                     onClick={() => setUi("confirm", undefined)}
-                  />
+                    style={{
+                      display: "inline-flex",
+                      "align-items": "center",
+                      "justify-content": "center",
+                      width: "14px",
+                      height: "14px",
+                      padding: "0",
+                      border: "none",
+                      background: "transparent",
+                      cursor: "pointer",
+                      "flex-shrink": 0,
+                    }}
+                  >
+                    <img
+                      src={confirmCloseIcon}
+                      width={14}
+                      height={14}
+                      alt=""
+                      style={{ display: "block", width: "14px", height: "14px" }}
+                    />
+                  </button>
                 </div>
                 {/* 描述文字 */}
-                <div style={{ "font-size": "14px", "line-height": "22px", color: text, "margin-bottom": "16px" }}>
+                <div style={{ "font-family": formFont, "font-size": "14px", "line-height": "22px", color: text }}>
                   {t("memory.dialog.confirmRemove.description")}
                 </div>
                 {/* 底部按钮: 右对齐 */}
-                <div style={{ display: "flex", "justify-content": "flex-end", gap: "8px" }}>
+                <div
+                  style={{
+                    display: "flex",
+                    "justify-content": "flex-end",
+                    "align-items": "flex-end",
+                    gap: "8px",
+                    "padding-top": "8px",
+                    height: "40px",
+                    "box-sizing": "border-box",
+                  }}
+                >
                   <Button
                     data-action="memory-confirm-cancel"
                     size="large"
                     variant="secondary"
                     style={{
+                      ...formButtonStyle,
                       width: "88px",
-                      height: "32px",
                       background: "rgba(0, 0, 0, 0.05)",
                       color: text,
-                      "border-radius": "999px",
-                      "border-color": "transparent",
                     }}
                     onClick={() => setUi("confirm", undefined)}
                   >
@@ -1261,12 +1312,10 @@ export const DialogMemory: Component = () => {
                     size="large"
                     variant="primary"
                     style={{
+                      ...formButtonStyle,
                       width: "88px",
-                      height: "32px",
                       background: "#e02128",
                       color: "#ffffff",
-                      "border-radius": "999px",
-                      "border-color": "transparent",
                     }}
                     onClick={() => void remove(row())}
                   >
