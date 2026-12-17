@@ -331,6 +331,13 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     const model = {
       ready: models.ready,
       current,
+      /** 指定会话的已持久化模型选择(供 LocalProvider 外部读取——如 Make 模型桥的水合)。
+       *  经 validModel 校验:provider 掉线/模型不可见的陈旧选择返回 undefined。 */
+      forSession(sessionID: string) {
+        const item = saved.session[sessionID]?.model
+        if (!item || !validModel(item)) return undefined
+        return item
+      },
       request() {
         const item = current()
         return getModelRequest(

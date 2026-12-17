@@ -158,9 +158,10 @@ import { fastuiPreviewUrl, fastuiTargetOf, hasFastuiProject, isLocalPreviewUrl, 
 import { isVisibleUserMessage, isHiddenCompactionTurn, isHiddenTaskPromptMessage } from "./utils/visible-message"
 import { createReportedSet } from "./utils/track-dedup"
 import { uploadZipPackage, sendFastuiDeliveryNotification, codeArchiveDedupKey, pageArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
-import { assistantSend, isAssistantServiceRunning } from "@/utils/personal-assistant"
+import { assistantSend, isAssistantServiceRunning, readAssistantPhase } from "@/utils/personal-assistant"
 import { extractReplyText, isTurnAborted } from "./utils/reply-text"
 import { formatQuestionRequest } from "./utils/question-bridge"
+import { rememberSessionModel } from "./utils/make-model-bridge"
 import { isAssetLibraryLoggedIn } from "./utils/asset-upload"
 import { createIndexHtmlZip } from "./utils/html-assets-zip"
 import { getSubtypeConfig } from "./utils/subtype-config"
@@ -514,6 +515,23 @@ function MakeContent() {
     const m = currentModel()
     if (!m) return null
     return { providerID: m.provider.id, modelID: m.id, variant: local.model.variant.current() }
+  })
+
+  // ── 模型桥:Make 页选择器 → Runner 下行分发的内存桥 ──
+  // Runner(消息帧分发)入站 prompt 使用选择器当前模型而非服务端默认:
+  //  1) 重启水合——会话列表就绪时把各会话已持久化且有效的选择写入(forSession 内做
+  //     validModel 校验,provider 掉线的陈旧选择跳过);
+  //  2) 响应式——当前查看会话(或无会话时的草稿态)的选择器实时解析写入,切换模型即时生效。
+  createEffect(() => {
+    for (const s of sync.data.session) {
+      rememberSessionModel(s.id, local.model.forSession(s.id))
+    }
+  })
+  createEffect(() => {
+    const sid = params.id ?? ""
+    const key = activeModelKey()
+    if (!key) return
+    rememberSessionModel(sid, { providerID: key.providerID, modelID: key.modelID, ...(key.variant ? { variant: key.variant } : {}) })
   })
 
   // 当前 session 元数据（标题等）。统一走 Sync 层：缓存命中不发请求，
@@ -2593,7 +2611,7 @@ const sessionMessagesLoaded = createMemo(() => {
   const [branchPending, setBranchPending] = createSignal(false)
   async function handleBranchToMessage(msg: Message) {
     const sid = params.id
-    if (!sid || effectiveBusy() || branchPending()) return
+    if (!sid || branchPending()) return
     setBranchPending(true)
     try {
       const list = userMessages()
@@ -2653,7 +2671,7 @@ const sessionMessagesLoaded = createMemo(() => {
             style={{ background: "transparent", border: "none", padding: "0", "font-size": "14px", "line-height": "22px", color: "rgba(10,89,247,1)" }}
             onClick={() => navigate(`/make/${marker.from}`)}
           >
-            {marker.source!.title}
+            {sessionTitle(marker.source!.title) ?? "New session"}
           </button>
         </Show>
       </div>
@@ -2803,12 +2821,10 @@ const sessionMessagesLoaded = createMemo(() => {
   }
 
   /** 轮询终态统一处理（上传成功后的解压处理结果，或挂载恢复的未终态任务）：
-   *  上传成功的 toast 延迟到轮询终态才提示（仅终态 toast）。 */
+   *  成功静默不打扰（需求方要求去掉成功 toast，tracker 照打）；失败 toast + 服务端 errorMessage。 */
   const handleArchiveTerminal = (task: PendingArchivePoll, result: AutoArchiveResult) => {
     reportAutoArchiveResult({ title: task.name, mode: task.mode, resumed: task.resumed }, result)
-    if (result.success) {
-      showOctoToast({ title: "已自动同步云端", description: task.name })
-    } else {
+    if (!result.success) {
       showOctoToast({ title: "自动同步云端失败", description: result.message })
     }
   }
@@ -2928,6 +2944,7 @@ const sessionMessagesLoaded = createMemo(() => {
    *  toast 反馈成败；非登录态提示后跳过（不记去重，登录后新生成的产物可正常归档）。 */
   function handleHtmlArtifactSaved(card: OutputCard, filePath: string, sessionID: string) {
     if (!settings.general.cloudSyncPush()) return
+    if (readAssistantPhase() !== "ACTIVE") return
     if (getSubtypeConfig(card.subtype).features.downloadUI === "legacy") return
     if (!isAssetLibraryLoggedIn()) {
       reportAutoArchiveResult({ title: card.title, subtype: card.subtype, mode: "normal" }, { success: false, message: "未登录" })
@@ -2969,6 +2986,7 @@ const sessionMessagesLoaded = createMemo(() => {
 
   function handleCodeHtmlArtifactArchive(filePath: string, sessionID: string, opts?: { skipSubtypeGate?: boolean }) {
     if (!settings.general.cloudSyncPush()) return
+    if (readAssistantPhase() !== "ACTIVE") return
     if (!isAssetLibraryLoggedIn()) {
       reportAutoArchiveResult({ title: filePath.split(/[/\\]/).pop() ?? filePath, mode: "code" }, { success: false, message: "未登录" })
       showOctoToast({ title: "自动同步云端失败", description: "未登录" })
@@ -3045,6 +3063,7 @@ const sessionMessagesLoaded = createMemo(() => {
    *  resolve，无超时需求。去重在拿到 ZIP 之后登记（无产物/失败不烧 key，下轮/登录后可重试）。 */
   function handlePageLinkArtifact(link: string, sessionID: string) {
     if (!settings.general.cloudSyncPush()) return
+    if (readAssistantPhase() !== "ACTIVE") return
     const fileName = link.split(/[/\\]/).pop() ?? link
     const title = fileName.replace(/\.html?$/i, "")
     if (!isAssetLibraryLoggedIn()) {
