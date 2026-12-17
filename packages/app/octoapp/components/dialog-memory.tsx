@@ -42,6 +42,7 @@ import {
   type MemorySession,
   type MemoryType,
 } from "./memory-dialog-store"
+import { MemoryMessageHost, memoryMessage } from "./memory-message"
 
 const DESIGN_AGENTS = new Set(["octo_make", "octo_make_plan", "ict_pattern", "octo_design", "octo_code"])
 // 会话归属模块:与来源对话跳转保持同一判定(design 会话进 /make,其余进 /insight)
@@ -894,7 +895,8 @@ export const DialogMemory: Component = () => {
     setUi("confirm", undefined)
     if (!(await store.remove(row))) return
     if (isSameRow(ui.editor?.row, row)) closeEditor()
-    showToast({ variant: "success", title: t("memory.dialog.removed") })
+    // 删除成功走消息提示(设计稿的 message 组件),不再用 toast
+    memoryMessage.success(t("memory.dialog.removed"))
   }
 
   const submit = async () => {
@@ -1682,6 +1684,8 @@ export const DialogMemory: Component = () => {
             </Show>
           </section>
         </div>
+        {/* 消息提示容器:删除成功等提示浮在弹窗顶部居中(设计稿距弹窗顶部 120px) */}
+        <MemoryMessageHost />
       </div>
 
       <Show when={ui.editor}>
