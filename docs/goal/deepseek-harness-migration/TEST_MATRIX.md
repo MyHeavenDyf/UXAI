@@ -566,3 +566,23 @@ cd packages/opencode && bunx --bun bun@1.3.13 run script/benchmark-http.ts --run
   （模型桥 HTTP 往返 + agent 循环 + 事件提交），这是「独立进程 + 模型桥」架构的固有成本。
 - 因此 R-93 若要优化，方向是 **DSH 进程模型**（复用 runtime、减少每轮固定开销），
   而不是宿主侧的调用次数；本轮按任务书要求登记为 release blocker，不做架构级改动。
+
+## 23. prompt 路径开销拆解（为 R-93 决策，2026-12-17）
+
+`script/measure-prompt-breakdown.ts`（服务层自持 runtime，避免两个 runtime 争同一会话；15 次采样）：
+
+| 环节 | p50 | p95 |
+|---|---|---|
+| 原始 DSH turn（`submit` + `wait`） | 73 ms | 104 ms |
+| **产品 prompt 路径（`promptRuntimeSession`）** | **62 ms** | **74 ms** |
+| 读会话消息（`getRuntimeSessionMessages`） | 4 ms | 9 ms |
+| 强制投影刷新（`refreshSessionProjection`） | 4 ms | 6 ms |
+
+**结论**
+
+- 产品 prompt 路径**没有额外开销**——它与原始 turn 同量级（62 ms vs 73 ms），宿主侧的读消息与
+  投影刷新各只要 ~4 ms。
+- HTTP 口径更高的 122 ms 来自**每个用例新建会话**：新会话的第一次 turn 还要付 DSH 侧的会话
+  物化成本，同样在 DSH 内。
+- 与 §22 一致：**R-93 的开销几乎全部在 DSH 的 turn 执行与会话物化**，宿主侧可优化空间约 4–9 ms。
+  若要优化，方向是 DSH 进程模型（复用 runtime、减少每轮固定开销），本轮登记为 release blocker。
