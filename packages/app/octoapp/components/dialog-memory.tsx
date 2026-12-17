@@ -466,7 +466,7 @@ const MemorySelect = (props: {
       <Show when={open()}>
         <Portal>
           <div
-            style={{ position: "fixed", inset: "0", "z-index": "99998" }}
+            style={{ position: "fixed", inset: "0", "z-index": "99998", "pointer-events": "auto" }}
             onClick={() => setOpen(false)}
           />
           <div
@@ -681,7 +681,7 @@ const MemoryCascader = (props: {
       <Show when={open()}>
         <Portal>
           <div
-            style={{ position: "fixed", inset: "0", "z-index": "99998" }}
+            style={{ position: "fixed", inset: "0", "z-index": "99998", "pointer-events": "auto" }}
             onClick={() => setOpen(false)}
           />
           <div
@@ -1076,6 +1076,9 @@ export const DialogMemory: Component = () => {
         .memory-select-menu {
           position: fixed;
           z-index: 99999;
+          /* 弹窗(Kobalte modal)打开时会给 body 置 pointer-events: none,浮层在 body 下必须显式恢复,
+             否则下拉内容点不动 */
+          pointer-events: auto;
           display: flex;
           flex-direction: column;
           gap: 2px;
