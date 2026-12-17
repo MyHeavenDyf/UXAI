@@ -80,6 +80,12 @@ export type AgentTaskStep = {
   elapsedMs?: number
   /** Whether the executing DSH child is still alive. */
   executorAlive?: boolean
+  /** True when the step's one-time confirmation expired without being used (M7-1). */
+  confirmationExpired?: boolean
+  /** When the step's pending one-time confirmation stops being usable (M7-1). */
+  confirmationExpiresAt?: number
+  /** What the host knows about the external effect of the last failed attempt (M7-4). */
+  effectOutcome?: "not-started" | "unknown" | "applied"
 }
 
 export type AgentTaskMilestone = { name: string; data?: Record<string, unknown>; at: number }
@@ -304,10 +310,20 @@ export const stepStatusText: Record<AgentTaskStatus, string> = {
  * `state` (an older server) falls back to `stepStatusText`.
  */
 export function stepStateText(step: AgentTaskStep) {
+  if (step.confirmationExpired === true) return "确认已过期"
   if (step.resumeBlocked || step.state === "awaiting_confirmation") return "等待确认"
   if (step.state === "recovering") return "恢复中重试"
   if (step.state === "queued_after_interruption") return "中断后等待"
   return stepStatusText[step.status]
+}
+
+/**
+ * A step the operator has to confirm before it may run again: gated by an
+ * interrupted/failed side effect, or released by a confirmation that expired
+ * unused (M7-1 / M7-4).
+ */
+export function stepNeedsConfirmation(step: AgentTaskStep) {
+  return step.resumeBlocked || step.state === "awaiting_confirmation" || step.confirmationExpired === true
 }
 
 export function latestMilestones(plan: AgentTaskPlan, limit = 3) {

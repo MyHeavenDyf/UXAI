@@ -202,7 +202,8 @@ export const OctoPlanCompleteTool = Tool.define("octo_plan_complete", Effect.suc
 }))
 
 export const OctoPlanFailTool = Tool.define("octo_plan_fail", Effect.succeed({
-  description: "Record a failure. The step is requeued for repair while attempts remain, otherwise it fails terminally.",
+  description:
+    "Record a failure. A step without external side effects is requeued for repair while attempts remain, otherwise it fails terminally. A side-effect step is never re-armed automatically: it goes back to waiting for a product confirmation, because the outside world may already have changed.",
   parameters: FailParameters,
   execute: (params: Schema.Schema.Type<typeof FailParameters>, ctx: Tool.Context) =>
     Effect.gen(function* () {

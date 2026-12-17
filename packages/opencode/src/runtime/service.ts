@@ -30,6 +30,7 @@ import {
   commitAutoContinue,
   planBelongsToDirectory,
   planDshSessionID,
+  planOwner,
   recoverInterruptedPlans,
   stalledPlans,
   TaskPlan,
@@ -154,45 +155,80 @@ function scheduleLeaseSweep() {
 /** Ask the owning session to continue a plan the sweep just recovered. */
 async function continueRecoveredPlan(planId: string, directory?: string) {
   if (process.env.OCTO_TASK_AUTO_CONTINUE === "0") return
-  const plan = TaskPlan.status(planId)
-  if (!plan.sessionID) return
-  const dshSessionID = planDshSessionID(planId)
-  if (dshSessionID === undefined) return
-  const owner = [...runtimes.values()].find(
-    (entry) =>
-      entry.runtime.alive &&
-      (directory === undefined || path.resolve(entry.directory) === path.resolve(directory)) &&
-      planBelongsToDirectory(planId, entry.directory),
-  )
-  if (!owner) return
-  // M3: the decision is durable before it is attempted. The dispatch record
-  // carries the generation and the idempotency key, so a crash between the
-  // decision and the submit cannot lose it, a failed submit is retried after a
-  // backoff, and concurrent callers submit once per generation.
-  const epoch = planRecoveryEpoch(planId)
-  const { record, claimed } = Dispatch.begin({ planId, kind: "auto-continue", recoveryEpoch: epoch })
-  if (!claimed) return
-  if (!beginAutoContinue(planId)) {
-    Dispatch.settle(record.actionId)
-    return
-  }
-  const text =
-    `检测到未完成的任务计划 ${planId}（${plan.title ?? "未命名"}）。` +
-    `请先用 octo_plan_status 查看状态，再用 octo_plan_claim 领取可执行步骤继续执行；` +
-    `被中断的副作用步骤仍处于待确认状态：不要尝试领取或重放它，必须等待用户在产品界面确认后才会解除。`
-  markRuntimeBusy(owner.runtime, dshSessionID)
-  Dispatch.submitted(record.actionId)
-  await owner.runtime
-    .submit(dshSessionID, [{ type: "text", text }], record.idempotencyKey)
-    .then(() => {
+  try {
+    const plan = TaskPlan.status(planId)
+    if (!plan.sessionID) return
+    const dshSessionID = planDshSessionID(planId)
+    if (dshSessionID === undefined) return
+    // M3: the decision is durable before it is attempted. The dispatch record
+    // carries the generation and the idempotency key, so a crash between the
+    // decision and the submit cannot lose it, a failed submit is retried after a
+    // backoff, and concurrent callers submit once per generation.
+    const epoch = planRecoveryEpoch(planId)
+    const { record, claimed } = Dispatch.begin({ planId, kind: "auto-continue", recoveryEpoch: epoch })
+    if (!claimed) return
+    // M7-2: the plan is continued by the runtime that really owns its session.
+    // Handing the turn to another runtime of the same workspace would run it
+    // with another provider, model, skill set and cwd. With no binding at all,
+    // only an unambiguous single live runtime of the plan's workspace may take it.
+    const owner = ownerEntry(dshSessionID)
+    const planDirectory = directory ?? planOwner(planId).directory
+    const unbound =
+      owner !== undefined || planDirectory === undefined
+        ? []
+        : entriesForDirectory(planDirectory)
+            .map(([, entry]) => entry)
+            .filter((entry) => entry.runtime.alive)
+    const target = owner ?? (unbound.length === 1 ? unbound[0] : undefined)
+    if (!target || !target.runtime.alive || !planBelongsToDirectory(planId, target.directory)) {
+      // Nothing may run this plan right now: keep the decision durable and let
+      // the backoff retry it, instead of dropping it or guessing an executor.
+      Dispatch.fail(record.actionId, "no live runtime owns the plan's session")
+      return
+    }
+    const token = `${process.pid}:${record.attempts}:${randomUUID()}`
+    if (!Dispatch.dispatching(record.actionId, token)) return
+    if (!beginAutoContinue(planId)) {
+      Dispatch.settle(record.actionId, undefined, token)
+      return
+    }
+    const text =
+      `检测到未完成的任务计划 ${planId}（${plan.title ?? "未命名"}）。` +
+      `请先用 octo_plan_status 查看状态，再用 octo_plan_claim 领取可执行步骤继续执行；` +
+      `被中断或失败的副作用步骤仍处于待确认状态：不要尝试领取或重放它，必须等待用户在产品界面确认后才会解除。`
+    markRuntimeBusy(target.runtime, dshSessionID)
+    // Whether DSH took the turn. Only then may the idle notice release the busy
+    // marker; every other path has to release it here (M7-3).
+    let handed = false
+    try {
+      const receipt = await target.runtime.submit(dshSessionID, [{ type: "text", text }], record.idempotencyKey)
+      handed = true
+      // Only a verifiable enqueue receipt means DSH accepted the turn. A record
+      // that was cancelled or taken over meanwhile is fenced out and stays as it is.
+      const messageID = typeof receipt?.messageId === "string" ? receipt.messageId : undefined
+      if (!Dispatch.accepted(record.actionId, token, messageID)) return
       commitAutoContinue(planId, epoch)
-      Dispatch.settle(record.actionId)
-    })
-    .catch((error) => {
-      clearAutoContinue(planId)
-      Dispatch.fail(record.actionId, String(error))
+      Dispatch.settle(record.actionId, messageID, token)
+    } catch (error) {
+      if ((error as { code?: string } | undefined)?.code === "idempotency/pending") {
+        // The turn may already be queued: never resend blindly. The idempotent
+        // submit path resolves it later, and the busy marker stays for the idle
+        // notice in case the turn really runs.
+        handed = true
+        Dispatch.unknown(record.actionId, String(error), token)
+      } else {
+        clearAutoContinue(planId)
+        Dispatch.fail(record.actionId, String(error), token)
+      }
       log.warn("task auto-continue submit failed", { planId, error: String(error) })
-    })
+    } finally {
+      if (!handed) markRuntimeIdle(target.runtime, dshSessionID)
+    }
+  } catch (error) {
+    // Every background trigger calls this without awaiting: a throw here would
+    // become an unhandled rejection (M7-5).
+    log.warn("task auto-continue failed", { planId, error: String(error) })
+  }
 }
 /**
  * Stop every DSH child before the host exits. Installed only once a runtime
@@ -255,6 +291,8 @@ function ensureProfileOnce<T>(key: string, run: () => Promise<T>): Promise<T> {
 }
 
 function disposeEntry(entry: RuntimeEntry) {
+  // A reclaimed runtime stops being an executor candidate (M7-2).
+  if (entry.instanceID) RuntimeInstances.unregister(entry.instanceID)
   void entry.runtime.dispose().catch((error) => log.warn("runtime dispose failed", { directory: entry.directory, error: String(error) }))
   for (const bridge of Object.values(entry.bridges)) {
     void bridge.close().catch((error) => log.warn("bridge close failed", { directory: entry.directory, error: String(error) }))
@@ -646,7 +684,9 @@ async function startRuntime(directory: string, route: { provider: string; model:
       // A DSH child that exits takes its attempts with it: recover them now
       // instead of waiting for the next sweep (M3 supervisor triggers).
       started.onExit(() => {
-        const recovered = recoverInterruptedPlans()
+        // M7-2: only the attempts this instance really executed are recovered;
+        // a sibling runtime of the same workspace keeps its own.
+        const recovered = recoverInterruptedPlans({ instanceID: runtimeInstanceID })
         if (recovered.resumed.length > 0) {
           log.info("recovered task plans after the runtime exited", { resumed: recovered.resumed })
           for (const entry of recovered.resumed) void continueRecoveredPlan(entry.planId)
@@ -808,6 +848,9 @@ export function bindRuntimeSession(dshSessionID: string, runtime: AgentRuntime) 
   for (const [key, entry] of runtimes) {
     if (entry.runtime !== runtime) continue
     sessionOwners.set(dshSessionID, key)
+    // M7-2: a claim resolves the executor of a step through this binding
+    // instead of guessing from the workspace directory.
+    if (entry.instanceID) RuntimeInstances.bindSession(dshSessionID, entry.instanceID)
     return
   }
 }
@@ -830,14 +873,18 @@ export async function runtimeForPrompt(
   // session being busy must not silently swallow a model change (B07).
   if (owner && (owner.turns.get(dshSessionID)?.count ?? 0) > 0) {
     owner.lastUsed = Date.now()
+    bindRuntimeSession(dshSessionID, owner.runtime)
     return owner.runtime
   }
   if (route === undefined) {
     if (owner) {
       owner.lastUsed = Date.now()
+      bindRuntimeSession(dshSessionID, owner.runtime)
       return owner.runtime
     }
-    return getRuntime(directory)
+    const runtime = await getRuntime(directory)
+    bindRuntimeSession(dshSessionID, runtime)
+    return runtime
   }
   const next = await startRuntime(path.resolve(directory), route)
   if (owner && owner.runtime !== next.runtime) {
@@ -865,9 +912,12 @@ export async function runtimeForSession(dshSessionID: string, directory: string)
   const owner = ownerEntry(dshSessionID)
   if (owner) {
     owner.lastUsed = Date.now()
+    bindRuntimeSession(dshSessionID, owner.runtime)
     return owner.runtime
   }
-  return getRuntime(directory)
+  const runtime = await getRuntime(directory)
+  bindRuntimeSession(dshSessionID, runtime)
+  return runtime
 }
 
 /** The profile's default agent preset for a workspace (undefined when unknown). */

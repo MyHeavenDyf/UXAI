@@ -7,6 +7,7 @@ import {
   planIsActive,
   planProgress,
   stepElapsed,
+  stepNeedsConfirmation,
   stepOrphaned,
   stepStatusText,
   type AgentTaskPlan,
@@ -75,6 +76,9 @@ const needsAttention = (step: AgentTaskStep, statusOf: (stepId: string) => Agent
   step.status === "running" ||
   step.status === "failed" ||
   step.resumeBlocked ||
+  // A confirmation that expired unused: the step cannot run and cannot be
+  // confirmed again until the operator acts (M7-1).
+  step.confirmationExpired === true ||
   needsSignOff(step) ||
   // A dependency failed or was cancelled: this branch is dead, hiding it would
   // make the plan look like it is still queueing normally.
@@ -157,7 +161,7 @@ export function TaskPlanCard(props: {
   const dead = createMemo(() => props.plan.steps.filter((step) => step.status === "queued" && step.blocked).length)
 
   /** A side-effect step waiting for confirmation gates the plan: it becomes the primary action. */
-  const confirmSteps = createMemo(() => props.plan.steps.filter((step) => step.resumeBlocked))
+  const confirmSteps = createMemo(() => props.plan.steps.filter((step) => stepNeedsConfirmation(step)))
   const confirmStep = createMemo(() => confirmSteps()[0])
   const canPause = createMemo(
     () => Boolean(props.onPause) && !paused() && !transitioning() && props.plan.counts.running > 0,
@@ -303,14 +307,16 @@ export function TaskPlanCard(props: {
                     <span style={{ "font-size": "11px", color: "#d93025", "flex-shrink": 0 }}>租约已过期</span>
                   </Show>
                   {/* Only meaningful while it gates the step; otherwise it is noise. */}
-                  <Show when={step.resumeBlocked && step.spec.sideEffect}>
+                  <Show when={stepNeedsConfirmation(step) && step.spec.sideEffect}>
                     <span style={{ "font-size": "11px", color: "#b26a00", "flex-shrink": 0 }}>副作用</span>
                   </Show>
                   <Show when={step.blocked}>
                     <span style={{ "font-size": "11px", color: "#d93025", "flex-shrink": 0 }}>依赖未满足</span>
                   </Show>
-                  <Show when={step.resumeBlocked}>
-                    <span style={{ "font-size": "11px", color: "#d93025", "flex-shrink": 0 }}>等待确认</span>
+                  <Show when={stepNeedsConfirmation(step)}>
+                    <span style={{ "font-size": "11px", color: "#d93025", "flex-shrink": 0 }}>
+                      {step.confirmationExpired === true ? "确认已过期" : "等待确认"}
+                    </span>
                     {/* The single gated step is handled by the primary action below. */}
                     <Show when={props.onForce && confirmSteps().length > 1}>
                       <button
@@ -366,6 +372,16 @@ export function TaskPlanCard(props: {
                     }}
                   >
                     {step.lastError}
+                  </div>
+                </Show>
+                {/* Why the step may not run again on its own (M7-1 / M7-4). */}
+                <Show when={stepNeedsConfirmation(step) && step.spec.sideEffect}>
+                  <div style={{ "margin-left": "15px", "font-size": "11px", color: "#b26a00", "line-height": "1.4" }}>
+                    {step.confirmationExpired === true
+                      ? "上一次的确认已过期且未被使用：重新确认后才会再次执行。"
+                      : step.effectOutcome === "not-started"
+                        ? "上次执行在产生外部副作用前就失败了。"
+                        : "上次执行结果不确定：外部操作可能已经发生，重新确认后才会再次执行。"}
                   </div>
                 </Show>
               </div>

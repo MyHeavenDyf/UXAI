@@ -8,6 +8,7 @@ import {
   pauseAgentTask,
   planIsUnsettled,
   planProgress,
+  stepNeedsConfirmation,
   stepOrphaned,
   stepStateText,
   stepStatusText,
@@ -274,7 +275,7 @@ export function SessionTaskPlanDock(props: { sessionID?: string; sessionIDs?: re
     const plan = state.plan()
     if (!plan) return undefined
     return plan.steps.find((step) => step.status === "running") ??
-      plan.steps.find((step) => step.resumeBlocked) ??
+      plan.steps.find((step) => stepNeedsConfirmation(step)) ??
       plan.steps.find((step) => step.status === "queued" && !step.blocked)
   })
   const currentLabel = createMemo(() => {
@@ -290,7 +291,7 @@ export function SessionTaskPlanDock(props: { sessionID?: string; sessionIDs?: re
       if (plan.acceptance === "pending") return "待处理"
       return acceptanceText[plan.acceptance]
     }
-    if (step.resumeBlocked) return `等待确认 · ${step.spec.title}`
+    if (stepNeedsConfirmation(step)) return `等待确认 · ${step.spec.title}`
     if (stepOrphaned(step)) return `执行进程已失联 · ${step.spec.title}`
     return `${stepStateText(step)} · ${step.spec.title}`
   })

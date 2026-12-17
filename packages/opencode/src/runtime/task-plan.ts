@@ -145,6 +145,14 @@ export type PlanStep = {
   elapsedMs?: number
   /** Whether the executing DSH child is still alive. */
   executorAlive?: boolean
+  /** How the executor identity of the current attempt was resolved (M7-2). */
+  executorSource?: "explicit" | "session" | "directory" | "none"
+  /** True when the step's one-time confirmation expired without being used (M7-1). */
+  confirmationExpired?: boolean
+  /** When the step's pending one-time confirmation stops being usable (M7-1). */
+  confirmationExpiresAt?: number
+  /** What the host knows about the external effect of the last failed attempt (M7-4). */
+  effectOutcome?: "not-started" | "unknown" | "applied"
 }
 
 export type PlanAcceptance = "pending" | "accepted" | "rejected" | "partial" | "cancelled"
@@ -301,13 +309,23 @@ function stepPayload(task: RuntimeTask) {
     leaseExpiresAt?: number
     /** Product session that actually executes the attempt (M5). */
     workerSessionID?: string
+    /** How the executor identity was resolved: explicit, session, directory or none (M7-2). */
+    executorSource?: "explicit" | "session" | "directory" | "none"
+    /** What the host knows about the external effect of the last failed attempt (M7-4). */
+    effectOutcome?: "not-started" | "unknown" | "applied"
     /**
      * One-time authorization issued by the product when an interrupted
      * side-effect step is confirmed (B01 / M1). The next successful claim
      * consumes it; an expired or consumed grant authorizes nothing.
      */
-    forceGrant?: { issuedAt: number; expiresAt: number; consumedAt?: number }
+    forceGrant?: { issuedAt: number; expiresAt: number; consumedAt?: number; /** Attempt it authorizes (M7-1). */ fence?: number; /** Set when it expired unused (M7-1). */ expiredAt?: number }
   }
+}
+
+/** A grant that was issued, never consumed and is no longer usable (M7-1). */
+function grantExpired(grant: ReturnType<typeof stepPayload>["forceGrant"], now = Date.now()) {
+  if (grant === undefined || grant.consumedAt !== undefined) return false
+  return grant.expiresAt <= now || grant.expiredAt !== undefined
 }
 
 function validate(steps: PlanStepSpec[]) {
@@ -390,9 +408,13 @@ function toStep(task: RuntimeTask, statuses: Map<string, TaskStatus>): PlanStep 
     ...(task.status === "running" && payload.claimedAt !== undefined
       ? { elapsedMs: Math.max(0, Date.now() - payload.claimedAt) }
       : {}),
-    ...(payload.executorPid === undefined
-      ? {}
-      : { executorAlive: processAlive(payload.executorPid) }),
+    ...(payload.executorPid === undefined ? {} : { executorAlive: executorAlive(payload) }),
+    ...(payload.executorSource === undefined ? {} : { executorSource: payload.executorSource }),
+    ...(grantExpired(payload.forceGrant) ? { confirmationExpired: true } : {}),
+    ...(payload.forceGrant !== undefined && payload.forceGrant.consumedAt === undefined && payload.forceGrant.expiresAt > Date.now()
+      ? { confirmationExpiresAt: payload.forceGrant.expiresAt }
+      : {}),
+    ...(payload.effectOutcome === undefined ? {} : { effectOutcome: payload.effectOutcome }),
   }
 }
 
@@ -613,6 +635,10 @@ export const TaskPlan = {
       (step) =>
         step.status === "queued" &&
         !step.blocked &&
+        // An expired confirmation authorizes nothing, so the step is not offered
+        // to the model at all — it would only collect `confirmation-expired`
+        // refusals until the operator confirms again (M7-1).
+        step.confirmationExpired !== true &&
         (options.force === true || !step.resumeBlocked) &&
         (step.spec.dependsOn ?? []).every((dependency) => map.get(dependency)?.status === "succeeded"),
     )
@@ -646,9 +672,21 @@ export const TaskPlan = {
     if (step.resumeBlocked && options.force !== true) return { ok: false, reason: "resume-blocked" }
     // A step released by a product confirmation carries a one-time grant: it
     // must still be valid, and claiming consumes it (B01 / M1).
-    const pendingGrant = stepPayload(task).forceGrant
+    const grantPayload = stepPayload(task)
+    const pendingGrant = grantPayload.forceGrant
     if (pendingGrant !== undefined && pendingGrant.consumedAt === undefined) {
-      if (pendingGrant.expiresAt <= Date.now()) return { ok: false, reason: "confirmation-expired" }
+      const authorizedFence = (typeof grantPayload.fence === "number" ? grantPayload.fence : 0) + 1
+      // M7-1: an expired — or superseded — confirmation authorizes nothing, and
+      // the step goes back to `awaiting_confirmation` in the same transaction.
+      // Leaving it "released" locked the operator out for good: `forceStep`
+      // refuses a step that no longer waits for a confirmation.
+      if (pendingGrant.expiresAt <= Date.now() || (pendingGrant.fence !== undefined && pendingGrant.fence !== authorizedFence)) {
+        TaskRegistry.update(task.id, {
+          payload: { ...grantPayload, resumeBlocked: true, forceGrant: { ...pendingGrant, expiredAt: Date.now() } },
+        })
+        publishAfterCommit({ planId, type: "updated", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
+        return { ok: false, reason: "confirmation-expired" }
+      }
     }
     if (task.status === "running") return { ok: false, reason: "already-running" }
     if (task.status === "succeeded" || task.status === "cancelled") return { ok: false, reason: "already-finished" }
@@ -658,17 +696,21 @@ export const TaskPlan = {
       return { ok: false, reason: current?.status === "running" ? "already-running" : "already-finished" }
     }
     const payload = stepPayload(task)
-    // The executor is the DSH child of the plan's workspace, not the host: a
-    // claim taken from the product API must still be reclaimable when that
-    // child dies (B04).
-    const instance =
-      options.runtimeInstanceID === undefined && options.executorPid === undefined
-        ? RuntimeInstances.forDirectory(planOwner(planId).directory ?? "")
-        : undefined
+    // The executor is the DSH child that really runs this attempt, not the host:
+    // a claim taken from the product API must still be reclaimable when that
+    // child dies (B04). Resolution order (M7-2): explicit → the session's own
+    // runtime → the workspace directory (legacy rows and unbound sessions).
+    const sessionInstance = [options.workerSessionID, task.sessionID]
+      .map((sessionID) => (sessionID === undefined ? undefined : RuntimeSessionMap.resolve(sessionID)?.dshSessionID))
+      .map((dshSessionID) => (dshSessionID === undefined ? undefined : RuntimeInstances.forSession(dshSessionID)))
+      .find((instance) => instance !== undefined)
+    const explicit = options.runtimeInstanceID !== undefined || options.executorPid !== undefined
+    const instance = explicit ? undefined : (sessionInstance ?? RuntimeInstances.forDirectory(planOwner(planId).directory ?? ""))
     const executor = {
       instanceID: options.runtimeInstanceID ?? instance?.instanceID,
       pid: options.executorPid ?? instance?.pid,
     }
+    const executorSource = explicit ? "explicit" : sessionInstance ? "session" : instance ? "directory" : "none"
     // P0-09 attempt fencing: every successful claim gets a new fence. A runner
     // that lost its lease (crashed, was resumed elsewhere) can no longer mark
     // the step succeeded/failed, so a stale completion cannot overwrite a newer
@@ -688,6 +730,7 @@ export const TaskPlan = {
         leaseExpiresAt: Date.now() + CLAIM_LEASE_MS,
         ...(executor.instanceID === undefined ? {} : { runtimeInstanceID: executor.instanceID }),
         ...(executor.pid === undefined ? {} : { executorPid: executor.pid }),
+        executorSource,
         ...(options.workerSessionID === undefined ? {} : { workerSessionID: options.workerSessionID }),
         // Which host process is running this attempt: diagnostic only — the
         // host stays alive when the DSH child that executes the step is killed.
@@ -849,8 +892,25 @@ export const TaskPlan = {
     return [...(activeClaims.get(sessionID)?.values() ?? [])]
   },
 
-  /** Record a failure; the step is requeued for repair while attempts remain. */
-  fail(planId: string, stepId: string, error: string, verification?: Verification, fence?: number): PlanStatus {
+  /**
+   * Record a failure; a step without external side effects is requeued for
+   * repair while attempts remain.
+   *
+   * M7-4: a side-effect step may already have changed the outside world, so a
+   * failure never re-arms it automatically — it goes back to
+   * `awaiting_confirmation` until the product confirms it again. Only a host
+   * that can prove the operation never started (`effectOutcome: "not-started"`)
+   * may retry; the model cannot assert that, so the tool and bridge paths never
+   * pass it.
+   */
+  fail(
+    planId: string,
+    stepId: string,
+    error: string,
+    verification?: Verification,
+    fence?: number,
+    options: { effectOutcome?: "not-started" | "unknown" | "applied" } = {},
+  ): PlanStatus {
     return atomic(() => {
     const task = requireStep(planId, stepId)
     // P1-01 (sixth review): a late fail must not overwrite a succeeded/cancelled
@@ -868,6 +928,12 @@ export const TaskPlan = {
     const attempts = (payload.attempts ?? 0) + 1
     const maxAttempts = spec.maxAttempts ?? 1
     const repairable = attempts < maxAttempts
+    const sideEffect = spec.sideEffect === true
+    const effectOutcome = options.effectOutcome ?? (sideEffect ? "unknown" : undefined)
+    // Attempts left: the step goes back to `queued`. Whether it may run again
+    // without a confirmation is the separate question — an external action that
+    // may already have happened stays gated (M7-4).
+    const gated = repairable && sideEffect && effectOutcome !== "not-started"
     TaskRegistry.update(task.id, {
       status: repairable ? "queued" : "failed",
       error: repairable ? undefined : error,
@@ -876,6 +942,8 @@ export const TaskPlan = {
         attempts,
         lastError: error,
         ...(verification ? { verification } : {}),
+        ...(effectOutcome === undefined ? {} : { effectOutcome }),
+        ...(gated ? { resumeBlocked: true } : {}),
       },
     })
     dropClaim(planId, stepId, payload.fence)
@@ -1082,12 +1150,24 @@ export const TaskPlan = {
     requirePlan(planId)
     const task = requireStep(planId, stepId)
     const payload = stepPayload(task)
-    if (payload.resumeBlocked !== true) throw new Error(`step "${stepId}" is not waiting for side-effect confirmation`)
+    // M7-1: an expired confirmation must not lock the step out for good — the
+    // operator confirms again and gets a fresh grant. Anything else still has
+    // to be waiting for a confirmation.
+    if (payload.resumeBlocked !== true && !grantExpired(payload.forceGrant)) {
+      throw new Error(`step "${stepId}" is not waiting for side-effect confirmation`)
+    }
+    const now = Date.now()
     TaskRegistry.update(task.id, {
       payload: {
         ...payload,
         resumeBlocked: false,
-        forceGrant: { issuedAt: Date.now(), expiresAt: Date.now() + (options.ttlMs ?? FORCE_GRANT_TTL_MS) },
+        // Bound to the attempt it authorizes: the next claim's fence. A grant
+        // that outlives its attempt authorizes nothing.
+        forceGrant: {
+          issuedAt: now,
+          expiresAt: now + (options.ttlMs ?? FORCE_GRANT_TTL_MS),
+          fence: (typeof payload.fence === "number" ? payload.fence : 0) + 1,
+        },
       },
     })
     publishAfterCommit({ planId, type: "force", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
@@ -1355,19 +1435,28 @@ function attemptExpired(payload: ReturnType<typeof stepPayload>, now: number) {
 }
 
 function executorAlive(payload: ReturnType<typeof stepPayload>) {
-  if (typeof payload.executorPid === "number") return processAlive(payload.executorPid)
+  // M7-2: a registered instance is the authority — a pid recorded from the
+  // wrong runtime (or reused by another process) must not decide liveness. An
+  // instance this process stopped is gone; one it never knew (another host)
+  // falls back to the recorded pid.
+  if (typeof payload.runtimeInstanceID === "string" && RuntimeInstances.isStopped(payload.runtimeInstanceID)) return false
+  const instance = typeof payload.runtimeInstanceID === "string" ? RuntimeInstances.get(payload.runtimeInstanceID) : undefined
+  const pid = instance?.pid ?? payload.executorPid ?? payload.ownerPid
   // Legacy rows only recorded the host pid; treat it as the executor.
-  return typeof payload.ownerPid === "number" && processAlive(payload.ownerPid)
+  return typeof pid === "number" && processAlive(pid)
 }
 
 /** Running steps of a plan whose attempt is lost: executor gone, or lease expired. */
-function lostAttempts(planId: string) {
+function lostAttempts(planId: string, instanceID?: string) {
   const now = Date.now()
   const lost = new Set<string>()
   for (const task of TaskRegistry.list()) {
     if (task.kind !== STEP_KIND || task.status !== "running") continue
     const payload = stepPayload(task)
     if (payload.planId !== planId) continue
+    // M7-2: a runtime exit may only recover the attempts it really executed.
+    // An attempt that cannot be attributed to it stays with the global sweep.
+    if (instanceID !== undefined && payload.runtimeInstanceID !== instanceID) continue
     if (!executorAlive(payload) || attemptExpired(payload, now)) lost.add(task.id.slice(planId.length + 1))
   }
   return lost
@@ -1381,7 +1470,7 @@ function lostAttempts(planId: string) {
  * log it and, if enabled, ask the owning session to continue. The caller runs
  * this once per process.
  */
-export function recoverInterruptedPlans() {
+export function recoverInterruptedPlans(options: { instanceID?: string } = {}) {
   const resumed: Array<{ planId: string; requeued: string[]; blocked: string[] }> = []
   const plans = TaskRegistry.list().filter((task) => task.kind === PLAN_KIND)
   for (const plan of plans) {
@@ -1390,7 +1479,7 @@ export function recoverInterruptedPlans() {
     if (!status.steps.some((step) => step.status === "running")) continue
     // Only the attempts that are really lost are requeued: a live sibling in
     // the same plan keeps running (B04).
-    const lost = lostAttempts(plan.id)
+    const lost = lostAttempts(plan.id, options.instanceID)
     if (lost.size === 0) continue
     const result = atomic(() => requeueRunning(plan.id, lost))
     // A recovery is a new generation: the plan may be continued again even if

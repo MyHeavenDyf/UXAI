@@ -20,13 +20,17 @@ export const RuntimeDispatchTable = sqliteTable(
     kind: text().notNull(),
     recovery_epoch: integer().notNull(),
     idempotency_key: text().notNull(),
-    /** pending | submitted | settled | failed | cancelled */
+    /** pending | dispatching | accepted | settled | failed | cancelled | unknown (legacy rows: submitted) */
     status: text().notNull(),
     attempts: integer().notNull().default(0),
     receipt: text(),
     error: text(),
     /** When a failed dispatch may be retried. */
     retry_at: integer(),
+    /** Token of the attempt that currently holds the record (M7-3 fencing). */
+    owner: text(),
+    /** When the current attempt's lease runs out and a sweep may take over (M7-3). */
+    lease_expires_at: integer(),
     created_at: integer().notNull(),
     updated_at: integer().notNull(),
   },

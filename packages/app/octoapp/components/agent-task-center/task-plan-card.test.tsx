@@ -251,4 +251,44 @@ describe("TaskPlanCard", () => {
       root.remove()
     }
   })
+
+  test("an expired confirmation is visible and can be given again (M7-1)", () => {
+    const calls: string[] = []
+    const expired: AgentTaskPlan = {
+      ...plan(),
+      steps: [
+        plan().steps[0]!,
+        { ...plan().steps[1]!, resumeBlocked: false, confirmationExpired: true, effectOutcome: "unknown" },
+      ],
+    }
+    const { root, dispose } = mount({ onForce: (stepId) => calls.push(`force:${stepId}`) }, expired)
+    try {
+      // The step can neither run nor be confirmed again unless the card offers it.
+      expect(root.textContent).toContain("确认已过期")
+      expect(root.textContent).toContain("上一次的确认已过期且未被使用")
+      button(root, "确认恢复")!.click()
+      expect(calls).toEqual(["force:deploy"])
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("a failed side-effect step says its outcome is uncertain (M7-4)", () => {
+    const uncertain: AgentTaskPlan = {
+      ...plan(),
+      steps: [
+        plan().steps[0]!,
+        { ...plan().steps[1]!, resumeBlocked: true, attempts: 1, lastError: "部署超时", effectOutcome: "unknown" },
+      ],
+    }
+    const { root, dispose } = mount({}, uncertain)
+    try {
+      expect(root.textContent).toContain("上次执行结果不确定")
+      expect(root.textContent).toContain("部署超时")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
 })

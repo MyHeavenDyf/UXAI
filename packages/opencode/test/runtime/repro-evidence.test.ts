@@ -375,8 +375,12 @@ describe("B05 evidence attribution", () => {
     const emit = bridge()
     // 旧 attempt 的调用开始。
     emit(toolCall(dsh, 1, "call-old", "bash", { command: "old.sh" }))
-    // attempt 失败并重试，session 上换成新 fence 的 claim。
+    // attempt 失败。M7-4：副作用步骤失败后不会自动重放，必须由产品重新确认；
+    // 确认后 session 上换成新 fence 的 claim（本用例的原目标不变：旧 attempt
+    // 的迟到结果不得记到新 attempt 上）。
     TaskPlan.fail(plan.planId, "a", "boom", undefined, fenceFirst)
+    expect(TaskPlan.claim(plan.planId, "a")).toMatchObject({ ok: false, reason: "resume-blocked" })
+    TaskPlan.forceStep(plan.planId, "a")
     const second = TaskPlan.claim(plan.planId, "a")
     expect(second.ok).toBe(true)
     const fenceSecond = second.ok ? second.fence : -1

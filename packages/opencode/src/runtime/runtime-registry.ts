@@ -1,3 +1,5 @@
+import path from "node:path"
+
 /**
  * Which DSH runtime instance serves a workspace (M3 / B04).
  *
@@ -19,6 +21,21 @@ export type RuntimeInstance = {
 }
 
 const instances = new Map<string, RuntimeInstance>()
+/**
+ * DSH session → the instance that really serves its turns (M7-2).
+ *
+ * A workspace can run several runtimes at once (one per provider/model route),
+ * so "the runtime of this directory" is ambiguous. `service.ts` records the
+ * binding on every turn; a claim resolves the executor through it instead of
+ * guessing from the directory.
+ */
+const sessionInstances = new Map<string, string>()
+/**
+ * Instances this process stopped. A claim recorded one of them as its executor,
+ * so liveness must not fall back to a pid that may since have been reused
+ * (M7-2).
+ */
+const stopped = new Set<string>()
 let generations = 0
 
 export const RuntimeInstances = {
@@ -36,12 +53,44 @@ export const RuntimeInstances = {
 
   unregister(instanceID: string) {
     instances.delete(instanceID)
+    stopped.add(instanceID)
+    RuntimeInstances.forgetInstance(instanceID)
+  },
+
+  get(instanceID: string) {
+    return instances.get(instanceID)
+  },
+
+  /** Whether this process stopped the instance (it is gone, not merely unknown). */
+  isStopped(instanceID: string) {
+    return stopped.has(instanceID)
+  },
+
+  /** Record which instance serves a DSH session's turns. */
+  bindSession(dshSessionID: string, instanceID: string) {
+    if (!instances.has(instanceID)) return
+    sessionInstances.set(dshSessionID, instanceID)
+  },
+
+  forgetSession(dshSessionID: string) {
+    sessionInstances.delete(dshSessionID)
+  },
+
+  /** Drop every session binding of one instance (it exited or was reclaimed). */
+  forgetInstance(instanceID: string) {
+    for (const [sessionID, bound] of sessionInstances) if (bound === instanceID) sessionInstances.delete(sessionID)
+  },
+
+  /** The live instance serving one DSH session, if this process knows it. */
+  forSession(dshSessionID: string) {
+    const instanceID = sessionInstances.get(dshSessionID)
+    return instanceID === undefined ? undefined : instances.get(instanceID)
   },
 
   /** The live instance serving a workspace, if any. */
   forDirectory(directory: string) {
-    const resolved = directory
-    return [...instances.values()].find((instance) => instance.directory === resolved)
+    const resolved = path.resolve(directory)
+    return [...instances.values()].find((instance) => path.resolve(instance.directory) === resolved)
   },
 
   list() {
