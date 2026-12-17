@@ -546,3 +546,23 @@ cp <branch>/packages/opencode/script/benchmark-http.ts packages/opencode/script/
 cd packages/opencode && bunx --bun bun@1.3.13 run script/benchmark-http.ts --runs 15 --label dev
 # 本分支：默认 DSH（需 OCTO_DSH_BIN/OCTO_NODE_BIN）；加 --in-tree 测旧路径
 ```
+
+## 22. DSH 控制面 IPC 底噪（为 R-93 决策提供依据，2026-12-17）
+
+`script/measure-ipc.ts`（真实 DSH + stub provider，20 次采样）：
+
+| 调用 | p50 | p95 | max |
+|---|---|---|---|
+| `control.state` | 1 ms | 6 ms | 6 ms |
+| `control.listSessions` | 2 ms | 21 ms | 28 ms |
+| `control.events`（一页） | 5 ms | 17 ms | 241 ms |
+| **submit + wait（完整一轮）** | **59 ms** | **136 ms** | 331 ms |
+
+**结论（对 R-93 的意义）**
+
+- **控制面往返本身很便宜**（1–5 ms p50），所以 R-93 的开销**不是**「我们的 IPC 往返次数太多」造成的，
+  减少往返次数不会带来明显收益。
+- 一整轮 turn（submit + wait）p50 59 ms / p95 136 ms，成本在 **DSH 的 turn 执行本身**
+  （模型桥 HTTP 往返 + agent 循环 + 事件提交），这是「独立进程 + 模型桥」架构的固有成本。
+- 因此 R-93 若要优化，方向是 **DSH 进程模型**（复用 runtime、减少每轮固定开销），
+  而不是宿主侧的调用次数；本轮按任务书要求登记为 release blocker，不做架构级改动。
