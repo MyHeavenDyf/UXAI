@@ -206,8 +206,16 @@ export function createChildSessionRestorer() {
  * 这里缓存 children 列表（TTL 很短），命中时仍会走 selectRestorableChildren + 未加载子会话的同步，
  * 因此不会把「新建的子会话」永久漏掉；新建/复用子会话的路径应调用 invalidate() 立即失效。
  */
-export function createChildrenResponseCache(ttlMs = 5_000) {
+export function createChildrenResponseCache(ttlMs = 5_000, maxEntries = 20) {
   const cache = new Map<string, { data: RestorableChildSession[]; at: number }>()
+
+  const purgeExpired = () => {
+    const now = Date.now()
+    for (const [key, hit] of [...cache.entries()]) {
+      if (now - hit.at >= ttlMs) cache.delete(key)
+    }
+  }
+
   return {
     get(key: string) {
       const hit = cache.get(key)
@@ -216,14 +224,28 @@ export function createChildrenResponseCache(ttlMs = 5_000) {
         cache.delete(key)
         return undefined
       }
+      // Map 保持插入顺序：删除后重新 set 即为「最近使用」
+      cache.delete(key)
+      cache.set(key, hit)
       return hit.data
     },
     set(key: string, data: RestorableChildSession[]) {
+      // 写入前清理过期项，避免长期运行后旧 key 永久驻留
+      purgeExpired()
+      cache.delete(key)
       cache.set(key, { data, at: Date.now() })
+      while (cache.size > maxEntries) {
+        const oldest = cache.keys().next().value
+        if (!oldest) break
+        cache.delete(oldest)
+      }
     },
     invalidate(key?: string) {
       if (key) cache.delete(key)
       else cache.clear()
+    },
+    size() {
+      return cache.size
     },
   }
 }

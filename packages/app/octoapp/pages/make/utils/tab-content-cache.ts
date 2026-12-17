@@ -17,7 +17,9 @@ const MAX_ENTRIES = 20
 const MAX_BYTES = 20 * 1024 * 1024
 
 const cache = new Map<string, { content: string; at: number; bytes: number }>()
-const inflight = new Map<string, Promise<string | null>>()
+// in-flight 项绑定发起时的代次：新代次的调用方不得复用旧代次的在途请求，
+// 否则失效前发出的旧请求会把旧内容交给新调用方（调用方自己的代次校验拦不住）。
+const inflight = new Map<string, { generation: number; promise: Promise<string | null> }>()
 let totalBytes = 0
 let generation = 0
 
@@ -89,7 +91,7 @@ export async function fetchTabContent(input: {
   }
 
   const pending = inflight.get(key)
-  if (pending) return pending
+  if (pending && pending.generation === startedGeneration) return pending.promise
 
   const request = (async (): Promise<string | null> => {
     try {
@@ -105,10 +107,10 @@ export async function fetchTabContent(input: {
     }
   })()
 
-  inflight.set(key, request)
+  inflight.set(key, { generation: startedGeneration, promise: request })
   const content = await request
   // 只清理自己登记的 Promise；并发调用方复用同一个 request
-  if (inflight.get(key) === request) inflight.delete(key)
+  if (inflight.get(key)?.promise === request) inflight.delete(key)
 
   // 读取期间发生了失效：旧内容不回写缓存（调用方也应据此放弃写 store）
   if (content !== null && startedGeneration === generation) {

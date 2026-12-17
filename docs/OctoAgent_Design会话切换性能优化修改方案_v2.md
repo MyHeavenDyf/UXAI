@@ -183,4 +183,20 @@
 - **P1-C Session 列表去重**：仍需 Network Initiator 确认现场 3 次请求是否同参。
 - **children 缓存陈旧窗口**：仅在 `-create` / `-reuse` 来源失效，其它路径在 5s TTL 内可能读到旧列表。
 
+---
+
+## 9. 第二轮评审（commit `b8023b9`）问题的修复
+
+| 评审项 | 修复 |
+| --- | --- |
+| P1-1 失效后新调用方复用旧 in-flight Promise | 两个缓存的 in-flight 项改为 `{ generation, promise }`，**仅当代次一致才允许 join**；失效后的新请求发新请求。补充发现并修复了更底层的同类问题：`fetchArtifactList` 自身也有 in-flight 去重，失效后重拉会 join 到旧请求 —— 新增 `bypassInflight` 选项，按需索引缓存调用时跳过（并发去重由外层按代次负责） |
+| P1-2 子会话队列跨会话 drain 竞态 | 队列抽成 `utils/child-sync-queue.ts`：drain 状态**按会话代次（token）隔离**，旧会话 drain 不阻塞新会话；`finally` 中队列非空则重新调度；`reset()` 清空队列并作废所有在途 waiter / drain |
+| P1-3 主会话 2s 超时后无条件继续 | `waitForMainSessionLoaded()` 返回 boolean；`probeMainSessionReady()` 超时返回 false；队列与 children 恢复都改为**退避重试（最多 5 次，间隔 1s）**，仍未就绪则本轮放弃并记录诊断日志，不再抢占主会话加载 |
+| P2-1 children 缓存无容量上限 | 增加条目上限（默认 20）、`set` 时清理过期项、命中更新访问顺序（LRU），并暴露 `size()` |
+| P2-2 A→B→A 重复建基线 | 会话切换**不再清空 `baselineInflight`**（清空不会取消在途的 `onTabOpen()`）；条目按 `${sessionID}\n${tabID}` 记录并自行按 identity 清理，切回 A 时直接复用仍在途的基线任务 |
+| 缺失测试 | 新增 `child-sync-queue.test.ts`（就绪后 drain、优先级、未就绪重试与放弃、已加载不入队、**A 未完成时切 B 不被阻塞**、单任务失败隔离）；两个缓存补「R1 在途 → 失效 → R2 立即发起」的并发竞态测试与「同代次仍合并」测试；`child-session-restore.test.ts` 补 children 缓存 TTL / LRU / invalidate 测试 |
+
+验证：`bun typecheck` 通过；`bun test ./octoapp/pages/make ./octoapp/context ./octoapp/utils`：683 pass / 14 skip / 0 fail。
+
+
 

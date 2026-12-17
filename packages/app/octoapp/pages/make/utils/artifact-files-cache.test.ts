@@ -93,12 +93,26 @@ describe("ensureArtifactFiles", () => {
     expect(hits()).toBe(4)
   })
 
+  test("失效后立即发起的新请求不复用旧 in-flight Promise", async () => {
+    const { url, hits } = startServer({ delayMs: 80 })
+    // R1 在途 → 失效 → R2 立即发起：R2 必须发新请求（generated + uploaded 共 2 个）
+    const first = ensureArtifactFiles({ url, directory: "/p", sessionId: "ses_join" })
+    invalidateArtifactFiles()
+    const second = ensureArtifactFiles({ url, directory: "/p", sessionId: "ses_join" })
+    await Promise.all([first, second])
+    expect(hits()).toBe(4)
+    // 旧请求晚返回也不能覆盖新缓存：再次读取命中缓存，不再发请求
+    await ensureArtifactFiles({ url, directory: "/p", sessionId: "ses_join" })
+    expect(hits()).toBe(4)
+  })
+
   test("失败不缓存，可以重试", async () => {
     const { url, hits } = startServer({ failFirst: true })
     expect(await ensureArtifactFiles({ url, directory: "/p", sessionId: "ses_fail" })).toBeNull()
     const retry = await ensureArtifactFiles({ url, directory: "/p", sessionId: "ses_fail" })
     expect(retry?.generated.length).toBe(1)
-    expect(hits()).toBe(3)
+    // 每轮各发 generated + uploaded 两个请求（跳过底层 in-flight 去重）
+    expect(hits()).toBe(4)
   })
 
   test("project scope 只拉 generated", async () => {

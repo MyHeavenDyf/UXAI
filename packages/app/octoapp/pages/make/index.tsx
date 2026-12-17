@@ -21,6 +21,7 @@ import {
 } from "./utils/artifact-file-api"
 import { ensureArtifactFiles, invalidateArtifactFiles, artifactFilesGeneration } from "./utils/artifact-files-cache"
 import { fetchTabContent, invalidateTabContent, tabContentGeneration } from "./utils/tab-content-cache"
+import { createChildSyncQueue } from "./utils/child-sync-queue"
 import type { Message, Session, SessionStatus, UserMessage } from "@opencode-ai/sdk/v2/client"
 import type { FilePartInput, TextPartInput } from "@opencode-ai/sdk/v2/client"
 import { Binary } from "@opencode-ai/core/util/binary"
@@ -1568,22 +1569,18 @@ const sessionMessagesLoaded = createMemo(() => {
     })
 
   // ── 子会话消息同步：统一排队到首屏之后 ──
-  // 背景：会话切换时 plan/pattern 的 scan/restore 路径会直接同步子会话消息，与首屏竞争。
-  // 现在统一入队：主会话消息就绪 + 一次绘制帧 + 空闲后才开始，活跃/刚结束的子会话优先。
-  type ChildSyncTask = { id: string; source: string; priority: number }
-  const childSyncQueue: ChildSyncTask[] = []
-  let childSyncToken = 0
-  let childSyncDraining = false
-  createEffect(on(() => params.id, () => {
-    childSyncToken++
-    childSyncQueue.length = 0
-  }))
+  // 背景：会话切换时 plan/pattern 的 scan/restore/ended 路径会直接同步子会话消息，与首屏竞争。
+  // 现在统一入队（utils/child-sync-queue.ts）：主会话就绪探测通过后才 drain；
+  // drain 状态按会话代次隔离，旧会话不会阻塞新会话；未就绪按退避重试，超限则本轮放弃。
+  const CHILD_READY_MAX_ATTEMPTS = 5
+  const CHILD_READY_RETRY_DELAY_MS = 1000
 
   async function waitForMainSessionLoaded(timeoutMs = 2000) {
     const started = Date.now()
     while (!sessionMessagesLoaded() && Date.now() - started < timeoutMs) {
       await new Promise((resolve) => setTimeout(resolve, 50))
     }
+    return sessionMessagesLoaded()
   }
 
   /** 等一次绘制帧 + 空闲：Store 有数据 ≠ 首屏已绘制，这里尽量贴近真实首屏。 */
@@ -1598,50 +1595,46 @@ const sessionMessagesLoaded = createMemo(() => {
     await new Promise<void>((resolve) => setTimeout(resolve, 0))
   }
 
-  function enqueueChildSync(id: string, source: string, priority = 1) {
-    if (!id) return
-    if (loadedChildSessions.has(id)) return
-    const existing = childSyncQueue.find((task) => task.id === id)
-    if (existing) {
-      existing.priority = Math.max(existing.priority, priority)
-      childSyncQueue.sort((a, b) => b.priority - a.priority)
-      return
-    }
-    childSyncQueue.push({ id, source, priority })
-    childSyncQueue.sort((a, b) => b.priority - a.priority)
-    const token = childSyncToken
-    void (async () => {
-      await waitForMainSessionLoaded()
-      if (token !== childSyncToken) return
-      await waitForNextFrameAndIdle()
-      if (token !== childSyncToken) return
-      await drainChildSyncQueue(token)
-    })()
-  }
-
-  async function drainChildSyncQueue(token: number) {
-    if (childSyncDraining) return
-    childSyncDraining = true
-    try {
-      while (childSyncQueue.length > 0) {
-        if (token !== childSyncToken || !params.id) return
-        const task = childSyncQueue.shift()
-        if (!task) continue
-        // syncChildSessionOnce 内部已捕获失败并返回 false：单个子会话失败不影响后续任务
-        await syncChildSessionOnce(task.id, task.source)
-      }
-    } finally {
-      childSyncDraining = false
-    }
-  }
-
-  /** 子会话恢复让路首屏：主会话消息就绪 + 一次绘制帧 + 空闲后才发起 children 查询与同步。 */
-  async function restoreChildSessionsAfterFirstPaint(sid: string) {
-    await waitForMainSessionLoaded()
-    if (params.id !== sid) return null
+  /** 单次就绪探测：主会话消息就绪 + 帧 + 空闲；超时返回 false（不无条件继续）。 */
+  async function probeMainSessionReady() {
+    if (!(await waitForMainSessionLoaded())) return false
     await waitForNextFrameAndIdle()
-    if (params.id !== sid) return null
-    return restoreChildSessionsFor(sid)
+    return true
+  }
+
+  const childSyncQueue = createChildSyncQueue({
+    sync: (id, source) => syncChildSessionOnce(id, source),
+    isLoaded: (id) => loadedChildSessions.has(id),
+    probeReady: probeMainSessionReady,
+    maxAttempts: CHILD_READY_MAX_ATTEMPTS,
+    retryDelayMs: CHILD_READY_RETRY_DELAY_MS,
+    onNotReady: (attempt) =>
+      console.warn("[MakePage] main session not ready, retry child sync", { sessionID: params.id, attempt }),
+    onGiveUp: () =>
+      console.warn("[MakePage] skip child session sync this round: main session not ready", { sessionID: params.id }),
+  })
+  createEffect(on(() => params.id, () => {
+    childSyncQueue.reset()
+  }))
+
+  function enqueueChildSync(id: string, source: string, priority = 1) {
+    childSyncQueue.enqueue(id, source, priority)
+  }
+
+  /** 子会话恢复让路首屏：主会话就绪探测通过后才发起 children 查询与同步；
+   *  未就绪按退避重试，超过上限则本轮跳过（不抢占主会话加载）。 */
+  async function restoreChildSessionsAfterFirstPaint(sid: string) {
+    for (let attempt = 0; attempt < CHILD_READY_MAX_ATTEMPTS; attempt++) {
+      if (params.id !== sid) return null
+      if (await probeMainSessionReady()) {
+        if (params.id !== sid) return null
+        return restoreChildSessionsFor(sid)
+      }
+      console.warn("[MakePage] main session not ready, retry child restore", { sessionID: sid, attempt })
+      await new Promise((resolve) => setTimeout(resolve, CHILD_READY_RETRY_DELAY_MS))
+    }
+    console.warn("[MakePage] skip child session restore this round: main session not ready", { sessionID: sid })
+    return null
   }
 
   const sortMessages = (messages: Message[]) => messages.sort((a, b) => {
@@ -4562,12 +4555,14 @@ const sessionMessagesLoaded = createMemo(() => {
   let tabRestoreToken = 0
   // 同一 session 内每个 tab 只建一次历史基线（onTabOpen 会写 init 版本，重复调用会产生多余版本）
   const baselinedTabs = new Set<string>()
-  // 基线在途表：同一 tab 的并发触发只执行一次；失败后清理，允许下次激活重试
+  // 基线在途表：同一 tab 的并发触发只执行一次；失败后清理，允许下次激活重试。
+  // 注意：会话切换时**不能**清空这张表——清空不会取消在途的 onTabOpen()，
+  // 快速 A→B→A 会让同一 tab 再次发起基线（两个并发 onTabOpen 可能各记一条 init 版本）。
+  // 条目按 `${sessionID}\n${tabID}` 记录，完成后自行按 identity 清理，内存有界。
   const baselineInflight = new Map<string, Promise<void>>()
   createEffect(on(() => params.id, () => {
     tabRestoreToken++
     baselinedTabs.clear()
-    baselineInflight.clear()
   }))
 
   async function hydrateTabContent(tab: ResultTab, isCurrent: () => boolean) {

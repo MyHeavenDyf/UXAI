@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   createChildSessionRestorer,
+  createChildrenResponseCache,
   decideCachedChildRestore,
   restoreChildSessions,
   selectRestorableChildren,
@@ -315,5 +316,39 @@ describe("createChildSessionRestorer", () => {
     await restorer("dirA\nparent", options(new Set()))
     await restorer("dirB\nparent", options(new Set()))
     expect(fetches).toBe(2)
+  })
+})
+
+describe("createChildrenResponseCache", () => {
+  test("TTL 内命中，过期后失效", async () => {
+    const cache = createChildrenResponseCache(20)
+    cache.set("dir\nparent", [child({ id: "plan" })])
+    expect(cache.get("dir\nparent")?.length).toBe(1)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(cache.get("dir\nparent")).toBeUndefined()
+  })
+
+  test("超过条目上限时按最近使用淘汰", () => {
+    const cache = createChildrenResponseCache(5_000, 2)
+    cache.set("a", [child({ id: "a" })])
+    cache.set("b", [child({ id: "b" })])
+    // 命中 a 使其成为最近使用，随后写入 c 应淘汰 b
+    expect(cache.get("a")?.length).toBe(1)
+    cache.set("c", [child({ id: "c" })])
+    expect(cache.size()).toBe(2)
+    expect(cache.get("a")).toBeDefined()
+    expect(cache.get("c")).toBeDefined()
+    expect(cache.get("b")).toBeUndefined()
+  })
+
+  test("invalidate 支持按 key 与全量清空", () => {
+    const cache = createChildrenResponseCache()
+    cache.set("a", [child({ id: "a" })])
+    cache.set("b", [child({ id: "b" })])
+    cache.invalidate("a")
+    expect(cache.get("a")).toBeUndefined()
+    expect(cache.get("b")).toBeDefined()
+    cache.invalidate()
+    expect(cache.get("b")).toBeUndefined()
   })
 })

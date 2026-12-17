@@ -76,6 +76,31 @@ describe("fetchTabContent", () => {
     expect(hits()).toBe(2)
   })
 
+  test("失效后立即发起的新请求不复用旧 in-flight Promise", async () => {
+    const { url, hits } = startServer({ delayMs: 80, contents: ["v1", "v2"] })
+    // R1 在途 → 失效 → R2 立即发起：R2 必须发新请求并拿到 v2，不能 join R1
+    const first = fetchTabContent({ url, directory: "/p", path: "/p/join.html" })
+    invalidateTabContent()
+    const second = fetchTabContent({ url, directory: "/p", path: "/p/join.html" })
+    expect(await second).toBe("v2")
+    expect(await first).toBe("v1")
+    expect(hits()).toBe(2)
+    // 旧请求晚返回也不能覆盖新缓存
+    const third = await fetchTabContent({ url, directory: "/p", path: "/p/join.html" })
+    expect(third).toBe("v2")
+    expect(hits()).toBe(2)
+  })
+
+  test("同一代次下的并发请求仍然合并", async () => {
+    const { url, hits } = startServer({ delayMs: 60, contents: ["v1", "v2"] })
+    const [a, b] = await Promise.all([
+      fetchTabContent({ url, directory: "/p", path: "/p/same-gen.html" }),
+      fetchTabContent({ url, directory: "/p", path: "/p/same-gen.html" }),
+    ])
+    expect(hits()).toBe(1)
+    expect([a, b]).toEqual(["v1", "v1"])
+  })
+
   test("按 path 失效只清对应条目", async () => {
     const { url, hits } = startServer({ contents: ["v1", "v2", "v3"] })
     await fetchTabContent({ url, directory: "/p", path: "/p/keep.html" })

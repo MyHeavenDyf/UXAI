@@ -28,7 +28,8 @@ const TTL_MS = 10_000
 const MAX_ENTRIES = 10
 
 const cache = new Map<string, { value: ArtifactFiles; at: number }>()
-const inflight = new Map<string, Promise<ArtifactFiles | null>>()
+// in-flight 项绑定发起时的代次：新代次的调用方不得复用旧代次的在途请求。
+const inflight = new Map<string, { generation: number; promise: Promise<ArtifactFiles | null> }>()
 let generation = 0
 
 /** 当前失效代次：调用方在发起请求前后比对，避免把失效前的旧列表写进 UI 状态。 */
@@ -64,19 +65,49 @@ export async function ensureArtifactFiles(
     }
     if (hit) cache.delete(key)
     const pending = inflight.get(key)
-    if (pending) return pending
+    if (pending && pending.generation === startedGeneration) return pending.promise
   }
 
   const request = (async (): Promise<ArtifactFiles | null> => {
     try {
+      // 并发去重由本模块按代次负责；这里必须跳过 fetchArtifactList 自身的 in-flight 去重，
+      // 否则失效后重拉会 join 到失效前发出的旧请求，拿到旧列表。
+      const listOptions = { bypassInflight: true }
       if (query.scope) {
         // 代码工作区：单一项目文件树，只拉 generated（uploaded 恒为空，附件/资产也落项目根）
-        const gen = await fetchArtifactList(query.url, query.directory, "", "generated", undefined, true, query.scope)
+        const gen = await fetchArtifactList(
+          query.url,
+          query.directory,
+          "",
+          "generated",
+          undefined,
+          true,
+          query.scope,
+          listOptions,
+        )
         return { generated: gen.files.filter((f) => !f.isFolder), uploaded: [], truncated: gen.truncated === true }
       }
       const [gen, upl] = await Promise.all([
-        fetchArtifactList(query.url, query.directory, query.sessionId ?? "", "generated", undefined, true),
-        fetchArtifactList(query.url, query.directory, query.sessionId ?? "", "uploaded", undefined, true),
+        fetchArtifactList(
+          query.url,
+          query.directory,
+          query.sessionId ?? "",
+          "generated",
+          undefined,
+          true,
+          undefined,
+          listOptions,
+        ),
+        fetchArtifactList(
+          query.url,
+          query.directory,
+          query.sessionId ?? "",
+          "uploaded",
+          undefined,
+          true,
+          undefined,
+          listOptions,
+        ),
       ])
       return {
         generated: gen.files.filter((f) => !f.isFolder),
@@ -89,10 +120,10 @@ export async function ensureArtifactFiles(
     }
   })()
 
-  inflight.set(key, request)
+  inflight.set(key, { generation: startedGeneration, promise: request })
   const value = await request
   // 只清理自己登记的 Promise；并发的 joiner 直接复用同一个 request。
-  if (inflight.get(key) === request) inflight.delete(key)
+  if (inflight.get(key)?.promise === request) inflight.delete(key)
 
   // 拉取期间发生了失效：旧列表不回写缓存（调用方也应据此放弃写 UI 状态）
   if (value && startedGeneration === generation) {
