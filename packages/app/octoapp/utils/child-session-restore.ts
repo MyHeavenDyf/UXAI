@@ -198,3 +198,32 @@ export function createChildSessionRestorer() {
     return promise
   }
 }
+
+/**
+ * session.children 响应的短 TTL 缓存：只缓存 HTTP 结果，不缓存同步结果。
+ *
+ * 背景：restorer 本身只有 in-flight 去重，A→B→A 会重新请求 children。
+ * 这里缓存 children 列表（TTL 很短），命中时仍会走 selectRestorableChildren + 未加载子会话的同步，
+ * 因此不会把「新建的子会话」永久漏掉；新建/复用子会话的路径应调用 invalidate() 立即失效。
+ */
+export function createChildrenResponseCache(ttlMs = 5_000) {
+  const cache = new Map<string, { data: RestorableChildSession[]; at: number }>()
+  return {
+    get(key: string) {
+      const hit = cache.get(key)
+      if (!hit) return undefined
+      if (Date.now() - hit.at >= ttlMs) {
+        cache.delete(key)
+        return undefined
+      }
+      return hit.data
+    },
+    set(key: string, data: RestorableChildSession[]) {
+      cache.set(key, { data, at: Date.now() })
+    },
+    invalidate(key?: string) {
+      if (key) cache.delete(key)
+      else cache.clear()
+    },
+  }
+}

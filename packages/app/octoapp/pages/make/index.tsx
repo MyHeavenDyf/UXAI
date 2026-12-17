@@ -20,6 +20,7 @@ import {
   type ArtifactFiles,
 } from "./utils/artifact-file-api"
 import { ensureArtifactFiles, invalidateArtifactFiles } from "./utils/artifact-files-cache"
+import { fetchTabContent, invalidateTabContent } from "./utils/tab-content-cache"
 import type { Message, Session, SessionStatus, UserMessage } from "@opencode-ai/sdk/v2/client"
 import type { FilePartInput, TextPartInput } from "@opencode-ai/sdk/v2/client"
 import { Binary } from "@opencode-ai/core/util/binary"
@@ -74,6 +75,7 @@ import { useProjectSelection } from "@/hooks/use-project-selection"
 import { sessionTitle } from "@/utils/session-title"
 import {
   createChildSessionRestorer,
+  createChildrenResponseCache,
   decideCachedChildRestore,
   VISIBLE_CHILD_AGENTS,
   type RestorableChildSession,
@@ -1491,6 +1493,10 @@ const sessionMessagesLoaded = createMemo(() => {
     })
   }
 
+  // session.children 响应的短 TTL 缓存：A→B→A 不再重复请求（只缓存 HTTP 结果，
+  // 命中后仍会走选择 + 未加载子会话的同步；新建/复用子会话时立即失效）
+  const childrenCache = createChildrenResponseCache()
+
   // 子 Session 同步统一走这里：
   //  - 加载成功后才标记 loaded（之前是先 add 后 await，失败靠 catch 兜底）
   //  - 同一 id 的并发加载复用同一 Promise（之前 in-flight 期间直接返回伪成功 true，
@@ -1498,6 +1504,8 @@ const sessionMessagesLoaded = createMemo(() => {
   //  - 失败清理 in-flight 与 loaded 标记，允许重试
   function syncChildSessionOnce(id: string, source: string) {
     if (!id) return Promise.resolve(false)
+    // 新建/复用子会话后 children 列表已变，缓存必须立即失效
+    if (source.endsWith("-create") || source.endsWith("-reuse")) childrenCache.invalidate()
     if (loadedChildSessions.has(id)) return Promise.resolve(true)
     const pending = childSyncInflight.get(id)
     if (pending) return pending
@@ -1529,8 +1537,13 @@ const sessionMessagesLoaded = createMemo(() => {
     childSessionRestorer(`${sdk.directory}\n${sid}`, {
       sessionID: sid,
       fetchChildren: async (sessionID) => {
+        const cacheKey = `${sdk.directory}\n${sessionID}`
+        const cached = childrenCache.get(cacheKey)
+        if (cached) return { data: cached }
         const result = await sdk.client.session.children({ sessionID })
-        return { data: result.data as RestorableChildSession[] }
+        const data = (result.data ?? []) as RestorableChildSession[]
+        childrenCache.set(cacheKey, data)
+        return { data }
       },
       syncSession: (childID) => sync.session.sync(childID),
       isCurrent: () => !!sdk.directory && params.id === sid,
@@ -1553,6 +1566,17 @@ const sessionMessagesLoaded = createMemo(() => {
         }
       },
     })
+
+  /** 子会话恢复让路首屏：主会话消息未就绪时先等（最多 2s），
+   *  避免 children + 每个子会话各一次 message 请求与首屏渲染竞争。 */
+  async function restoreChildSessionsAfterFirstPaint(sid: string) {
+    const started = Date.now()
+    while (!sessionMessagesLoaded() && Date.now() - started < 2000) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    if (params.id !== sid) return null
+    return restoreChildSessionsFor(sid)
+  }
 
   const sortMessages = (messages: Message[]) => messages.sort((a, b) => {
     const aTime = (a as any).time?.created ?? 0
@@ -2009,6 +2033,11 @@ const sessionMessagesLoaded = createMemo(() => {
         setArtifactRefreshKey(filesRefreshKey())
       }, 300 - elapsed)
     }
+  }))
+
+  // 文件变更（agent 写入 / 用户保存 / 工具成功）时让 tab 内容缓存失效，避免恢复时读到旧内容
+  createEffect(on([artifactRefreshKey, filesRefreshKey], () => {
+    invalidateTabContent()
   }))
 
   // Mention selections are now managed by ProseMirrorEditor's sync plugin
@@ -3200,7 +3229,15 @@ const sessionMessagesLoaded = createMemo(() => {
   createEffect(on(tabStore.activeId, async (id) => {
     if (!id) return
     const tab = tabStore.tabs().find((t) => t.id === id)
-    if (tab) await historyController.loadVersions(tab)
+    if (!tab) return
+    // 激活时补齐：恢复阶段未完成 / 读盘失败的内容，以及尚未建立的历史基线
+    const sid = params.id
+    if (sid) {
+      const isCurrent = () => params.id === sid
+      if (tabNeedsContent(tab)) await hydrateTabContent(tab, isCurrent)
+      if (tabNeedsHistoryBaseline(tab)) await baselineTabHistory(tab, isCurrent)
+    }
+    await historyController.loadVersions(tab)
   }))
 
   // Prototype 用户编辑路径：applyPrototypeModify → 防抖 persistA2uiData 写 data.js 后
@@ -4204,7 +4241,7 @@ const sessionMessagesLoaded = createMemo(() => {
       if (newSid !== prevSid) {
         const capturedSid = newSid!
         setPhase2Pending(true)
-        void restoreChildSessionsFor(capturedSid)
+        void restoreChildSessionsAfterFirstPaint(capturedSid)
           .then((restored) => {
             if (params.id !== capturedSid || !restored) return
 
@@ -4415,36 +4452,83 @@ const sessionMessagesLoaded = createMemo(() => {
     }
   }
 
-  /** 恢复后的内容水合:有 filePath 的 tab 从服务端读文件内容(复用 handleOpenResult Step 1 模式),
-   *  并为 html tab 重建版本历史基线(镜像 handleOpenResult 的 onTabOpen 调用)。*/
+  /** Tab 是否需要从磁盘读内容（fastui / http 外链 / 媒体类由渲染器直接导航，无需内容）。 */
+  const TAB_CONTENT_SKIP_TYPES = ["image", "video", "audio", "pdf", "svg"]
+  function tabNeedsContent(tab: ResultTab) {
+    if (!tab.filePath || /^https?:\/\//i.test(tab.filePath) || tab.subtype === "fastui") return false
+    if (TAB_CONTENT_SKIP_TYPES.includes(tab.type) || tab.content) return false
+    return true
+  }
+  function tabNeedsHistoryBaseline(tab: ResultTab) {
+    if (tab.type !== "html" || !tab.filePath || tab.subtype === "fastui") return false
+    return !/^https?:\/\//i.test(tab.filePath)
+  }
+
+  // 恢复代次：每次会话切换递增；旧任务的迟到结果一律丢弃（不能写进新会话的 tabStore）
+  let tabRestoreToken = 0
+  // 同一 session 内每个 tab 只建一次历史基线（onTabOpen 会写 init 版本，重复调用会产生多余版本）
+  const baselinedTabs = new Set<string>()
+  createEffect(on(() => params.id, () => {
+    tabRestoreToken++
+    baselinedTabs.clear()
+  }))
+
+  async function hydrateTabContent(tab: ResultTab, isCurrent: () => boolean) {
+    if (!tab.filePath) return
+    const content = await fetchTabContent({ url: sdk.url, directory: sdk.directory || "", path: tab.filePath })
+    // 读盘失败/内容为空：保留 tab 且不写空内容，下次激活该 tab 时可重试
+    if (!isCurrent() || content === null) return
+    tabStore.updateTabContent(tab.id, content)
+  }
+
+  async function baselineTabHistory(tab: ResultTab, isCurrent: () => boolean) {
+    const key = `${params.id}\n${tab.id}`
+    if (baselinedTabs.has(key)) return
+    baselinedTabs.add(key)
+    if (!isCurrent()) return
+    await historyController.onTabOpen(tab, undefined)
+  }
+
+  /** 恢复后的内容水合：有 filePath 的 tab 从服务端读文件内容，并为 html tab 重建版本历史基线。
+   *  调度：激活 tab 优先（内容 + 基线）→ 其余 tab 有界并发(2)拉内容 → 其余基线低优先级串行后台。
+   *  全程用 generation token 丢弃旧会话的迟到结果。 */
   async function hydrateRestoredTabs(restored: ResultTab[]) {
     const sid = params.id
     if (!sid) return
-    const skipContentLoad = ["image", "video", "audio", "pdf", "svg"]
-    for (const tab of restored) {
-      // 水合期间用户又切走:放弃剩余工作,避免跨 session 写入
-      if (params.id !== sid) return
-      // fastui:// 协议与 http 外链由渲染器直接导航 URL,无需内容
-      if (!tab.filePath || /^https?:\/\//i.test(tab.filePath) || tab.subtype === "fastui") continue
-      if (skipContentLoad.includes(tab.type) || tab.content) continue
-      try {
-        const response = await fetch(`${sdk.url}/file/content?path=${encodeURIComponent(tab.filePath)}`, {
-          headers: { ...directoryHeader(sdk.directory || "") },
-        })
-        if (!response.ok) continue
-        const data = await response.json() as { content?: string }
-        if (params.id === sid && data.content && typeof data.content === "string") {
-          tabStore.updateTabContent(tab.id, data.content)
-        }
-      } catch {
-        // 读盘失败:保留 tab,内容为空(Electron 下 html 仍可经 local:// 预览)
+    const token = ++tabRestoreToken
+    const isCurrent = () => params.id === sid && token === tabRestoreToken
+
+    const activeId = tabStore.activeId()
+    const active = restored.filter((tab) => tab.id === activeId)
+    const others = restored.filter((tab) => tab.id !== activeId)
+
+    // 1) 激活 tab 优先：内容 + 历史基线
+    for (const tab of active) {
+      if (!isCurrent()) return
+      if (tabNeedsContent(tab)) await hydrateTabContent(tab, isCurrent)
+      if (!isCurrent()) return
+      if (tabNeedsHistoryBaseline(tab)) await baselineTabHistory(tab, isCurrent)
+    }
+
+    // 2) 其余 tab：有界并发拉内容（同文件共享 in-flight / 短 TTL 缓存）
+    const queue = others.filter(tabNeedsContent)
+    let cursor = 0
+    const worker = async () => {
+      while (cursor < queue.length) {
+        if (!isCurrent()) return
+        await hydrateTabContent(queue[cursor++], isCurrent)
       }
     }
-    for (const tab of tabStore.tabs()) {
-      if (tab.type !== "html" || !tab.filePath || tab.subtype === "fastui") continue
-      if (/^https?:\/\//i.test(tab.filePath)) continue
-      await historyController.onTabOpen(tab, undefined)
-    }
+    await Promise.all(Array.from({ length: Math.min(2, queue.length) }, worker))
+
+    // 3) 其余历史基线：低优先级串行后台，不阻塞首屏；token 失效即停
+    void (async () => {
+      for (const tab of tabStore.tabs()) {
+        if (!isCurrent()) return
+        if (!tabNeedsHistoryBaseline(tab)) continue
+        await baselineTabHistory(tab, isCurrent)
+      }
+    })()
   }
   /** 用户点击 plan 横条/TabBar 按钮 → 切换到 plan 模式,直接在 ResultViewer 渲染设计规划内容 */
   function handleViewPlan() {
