@@ -323,6 +323,8 @@ function recompute(state: State, keys?: Iterable<string>, options?: { publish?: 
         updatedAt: computed.updatedAt,
         latencyMs: computed.latencyMs,
         reason: computed.reason,
+        speed: computed.speed,
+        speedDetail: computed.speedDetail,
       })
       continue
     }
@@ -367,10 +369,18 @@ function recordSpeedSample(
 ): void {
   // 只统计用户可感知的请求；失败 / 取消 / 无首 token 的请求不产生样本。
   if (!state.config.speed.enabled || !entry.counted || entry.firstTokenMs === undefined) return
+  // 吞吐口径：只用「首 token → 结束」的生成时长。TTFT 已经作为独立信号参与判定，
+  // 再算进分母会让同一段等待被算两次，长 prompt 就会被误判为生成变慢。
+  // 生成时长或 token 数不可靠时一律视为未知（不伪造为 0）。
+  const generationMs = metrics?.durationMs === undefined ? undefined : metrics.durationMs - entry.firstTokenMs
   const tokensPerSec =
-    metrics?.outputTokens !== undefined && metrics.durationMs !== undefined && metrics.durationMs > 0
-      ? metrics.outputTokens / (metrics.durationMs / 1000)
+    metrics?.outputTokens !== undefined &&
+    metrics.outputTokens > 0 &&
+    generationMs !== undefined &&
+    generationMs > 0
+      ? metrics.outputTokens / (generationMs / 1000)
       : undefined
+  if (tokensPerSec !== undefined && !Number.isFinite(tokensPerSec)) return
   const now = Date.now()
   let tracker = state.speed.get(entry.modelKey)
   if (!tracker) {

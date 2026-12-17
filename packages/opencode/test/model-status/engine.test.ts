@@ -168,7 +168,7 @@ describe("ModelStatusEngine", () => {
   test("a slow speed inference turns a healthy idle model yellow", () => {
     const status = compute({ health: health(), speed: { state: "slow", detail: "P90 6.2s · baseline 2.1s" } })
     expect(status.availability).toBe("busy")
-    expect(status.reasonCode).toBe("HIGH_LATENCY")
+    expect(status.reasonCode).toBe("LOCAL_SPEED_SLOW")
     expect(status.speed).toBe("slow")
     expect(status.speedDetail).toContain("P90")
   })
@@ -196,10 +196,21 @@ describe("ModelStatusEngine", () => {
     expect(status.speed).toBe("slow")
   })
 
-  test("signature changes when the speed state changes", () => {
+  test("signature changes when the speed state or its detail changes", () => {
     const normal = compute({ health: health(), speed: { state: "normal" } })
-    const slow = compute({ health: health(), speed: { state: "slow" } })
+    const slow = compute({ health: health(), speed: { state: "slow", detail: "P90 6.0s" } })
+    const slower = compute({ health: health(), speed: { state: "slow", detail: "P90 9.0s" } })
     expect(ModelStatusEngine.signature(normal)).not.toBe(ModelStatusEngine.signature(slow))
+    // 已处于 slow 时详情变化也要能触发更新，否则 Tooltip 会一直显示旧值。
+    expect(ModelStatusEngine.signature(slow)).not.toBe(ModelStatusEngine.signature(slower))
+  })
+
+  test("local slowness never marks the provider unavailable", () => {
+    const status = compute({ health: health(), speed: { state: "slow" } })
+    expect(status.availability).toBe("busy")
+    expect(status.reasonCode).toBe("LOCAL_SPEED_SLOW")
+    expect(status.source).toBe("provider_api")
+    expect(status.healthConfidence).toBe("medium")
   })
 
   test("reason never echoes the provider error body", () => {

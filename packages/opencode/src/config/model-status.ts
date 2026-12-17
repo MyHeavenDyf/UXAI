@@ -46,15 +46,18 @@ export const Info = Schema.Struct({
       }),
       min_samples: Schema.optional(PositiveInt).annotate({ description: "Minimum samples before judging (default: 5)" }),
       window: Schema.optional(PositiveInt).annotate({ description: "Sliding window size (default: 20)" }),
-      slow_ratio: Schema.optional(PositiveInt).annotate({
-        description: "A sample is slow above baseline * ratio (default: 1.6)",
+      // 倍率是小数（默认 1.6），不能用 PositiveInt；仍要求 > 0。
+      slow_ratio: Schema.optional(Schema.Number.check(Schema.isGreaterThan(0))).annotate({
+        description: "A sample is slow above baseline * ratio, must be > 0 (default: 1.6)",
       }),
       absolute_floor_ms: Schema.optional(PositiveInt).annotate({ description: "Absolute floor for relative rule (default: 1500)" }),
       absolute_ttft_ms: Schema.optional(PositiveInt).annotate({
         description: "Absolute threshold while no baseline exists (default: 8000)",
       }),
-      slow_share: Schema.optional(Schema.Number).annotate({
-        description: "Share of slow samples required to degrade, 0-1 (default: 0.6)",
+      slow_share: Schema.optional(
+        Schema.Number.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(1)),
+      ).annotate({
+        description: "Share of slow samples required to degrade, 0 < value <= 1 (default: 0.6)",
       }),
       consecutive_slow: Schema.optional(PositiveInt).annotate({ description: "Consecutive slow samples (default: 2)" }),
       recover_consecutive: Schema.optional(PositiveInt).annotate({

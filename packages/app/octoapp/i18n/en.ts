@@ -293,6 +293,7 @@ export const dict = {
   "model.status.reason.authFailed": "API key authentication failed",
   "model.status.reason.quotaExhausted": "Account quota exhausted",
   "model.status.reason.modelNotFound": "Model does not exist",
+  "model.status.reason.localSpeedSlow": "Slow response measured on this client (not provider load)",
   "model.status.reason.notListed": "Model not found in the provider model list (may be offline or not permitted)",
   "model.status.reason.accessDenied": "No access to this model",
   "model.status.reason.providerUnavailable": "Provider is unreachable",

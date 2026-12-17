@@ -86,6 +86,7 @@ const REASON_TEXT: Record<ReasonCode, string> = {
   PROVIDER_BUSY: "Provider reported it is busy",
   PROVIDER_RATE_LIMITED: "Provider returned a temporary rate limit",
   HIGH_LATENCY: "Provider response time is degraded",
+  LOCAL_SPEED_SLOW: "Slow response measured on this client",
   AUTH_FAILED: "API key authentication failed",
   QUOTA_EXHAUSTED: "Account quota exhausted",
   MODEL_NOT_FOUND: "Model does not exist",
@@ -200,7 +201,8 @@ export function compute(input: EngineInput): ComputedStatus {
 
   // 7. healthy — 速度推断只在这里生效：变慢降级为黄，但绝不覆盖红 / 降级 / 过期。
   if (healthStatus === "healthy") {
-    if (input.speed?.state === "slow") return emit("busy", "HIGH_LATENCY", "medium")
+    // 本地实测推断：用专用 reason code，避免被读成服务商侧健康问题。
+    if (input.speed?.state === "slow") return emit("busy", "LOCAL_SPEED_SLOW", "medium")
     return emit("available", "IDLE", health?.source === "inference" ? "medium" : "high")
   }
 
@@ -218,6 +220,7 @@ export function signature(status: ComputedStatus): string {
     status.retryAfter ?? "",
     status.healthConfidence,
     status.speed ?? "",
+    status.speedDetail ?? "",
   ].join("|")
 }
 

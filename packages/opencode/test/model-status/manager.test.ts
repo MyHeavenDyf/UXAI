@@ -183,13 +183,94 @@ describe("ModelStatus manager", () => {
       run("s1", 5_000)
       run("s2", 5_100)
       expect(ModelStatus.get(KEY)?.availability).toBe("busy")
-      expect(ModelStatus.get(KEY)?.reasonCode).toBe("HIGH_LATENCY")
+      expect(ModelStatus.get(KEY)?.reasonCode).toBe("LOCAL_SPEED_SLOW")
       expect(ModelStatus.get(KEY)?.speed).toBe("slow")
 
       run("r1", 110)
       run("r2", 120)
       expect(ModelStatus.get(KEY)?.availability).toBe("available")
       expect(ModelStatus.get(KEY)?.speed).toBe("normal")
+    })
+  })
+
+  test("throughput excludes the first token wait, so long prompts are not misread as slow", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({
+        speed: {
+          min_samples: 3,
+          consecutive_slow: 2,
+          slow_share: 0.6,
+          recover_consecutive: 2,
+          slow_ratio: 1.6,
+          absolute_floor_ms: 100,
+          absolute_ttft_ms: 1_000,
+        },
+      })
+      const run = (requestID: string, ttftMs: number, generationMs: number, outputTokens: number) => {
+        begin(requestID)
+        ModelStatus.track.firstToken(requestID, ttftMs)
+        ModelStatus.track.end(requestID, "success", undefined, { durationMs: ttftMs + generationMs, outputTokens })
+      }
+      // 基线：首 token 100ms，生成 1s / 100 token → 100 tokens/s
+      for (const id of ["f1", "f2", "f3"]) run(id, 100, 1_000, 100)
+      expect(ModelStatus.get(KEY)?.speed).toBe("normal")
+      // 长 prompt：TTFT 变慢，但生成速度不变（仍是 1s / 100 token）
+      run("s1", 5_000, 1_000, 100)
+      run("s2", 5_100, 1_000, 100)
+      expect(ModelStatus.get(KEY)?.speed).toBe("normal")
+      expect(ModelStatus.get(KEY)?.availability).toBe("available")
+    })
+  })
+
+  test("unreliable throughput data never yields NaN or a bogus slowdown", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({ speed: { min_samples: 2, consecutive_slow: 2, slow_share: 0.6, absolute_ttft_ms: 1_000 } })
+      const run = (requestID: string, ttftMs: number, metrics?: { durationMs?: number; outputTokens?: number }) => {
+        begin(requestID)
+        ModelStatus.track.firstToken(requestID, ttftMs)
+        ModelStatus.track.end(requestID, "success", undefined, metrics)
+      }
+      // 0 token / 生成时长 <= 0 / 无 usage：吞吐未知，不能因此判慢
+      run("z1", 100, { durationMs: 100, outputTokens: 0 })
+      run("z2", 110, { durationMs: 110, outputTokens: 100 })
+      run("z3", 105)
+      expect(ModelStatus.get(KEY)?.speed).toBe("normal")
+      expect(Number.isNaN(ModelStatus.get(KEY)?.speedDetail ?? "")).toBe(false)
+    })
+  })
+
+  test("speed detail keeps updating while the model stays slow", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({
+        speed: {
+          min_samples: 3,
+          consecutive_slow: 2,
+          slow_share: 0.6,
+          recover_consecutive: 2,
+          slow_ratio: 1.6,
+          absolute_floor_ms: 100,
+          absolute_ttft_ms: 1_000,
+        },
+      })
+      const run = (requestID: string, ttftMs: number) => {
+        begin(requestID)
+        ModelStatus.track.firstToken(requestID, ttftMs)
+        ModelStatus.track.end(requestID, "success")
+      }
+      for (const id of ["f1", "f2", "f3"]) run(id, 100)
+      run("s1", 5_000)
+      run("s2", 5_100)
+      const first = ModelStatus.get(KEY)?.speedDetail
+      run("s3", 20_000)
+      const second = ModelStatus.get(KEY)?.speedDetail
+      expect(first).toBeDefined()
+      expect(second).toBeDefined()
+      expect(second).not.toBe(first)
+      // 本地慢速不得把 provider 健康改成不可用
+      expect(ModelStatus.health(KEY)?.status).toBe("healthy")
     })
   })
 

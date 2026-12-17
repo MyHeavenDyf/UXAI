@@ -52,11 +52,17 @@ function percentile(sorted: number[], ratio: number): number | undefined {
   return sorted[index]
 }
 
-function formatMs(value: number): string {
-  return value >= 1000 ? `${(value / 1000).toFixed(1)}s` : `${Math.round(value)}ms`
+/** 量化到 0.5s：详情只在“明显变化”时才变，避免每个样本都触发状态事件。 */
+function quantize(value: number): number {
+  return Math.round(value / 500) * 500
 }
 
-/** Human readable detail for tooltips: `P90 6.2s · baseline 2.1s`. */
+function formatMs(value: number): string {
+  const rounded = quantize(value)
+  return rounded >= 1000 ? `${(rounded / 1000).toFixed(1)}s` : `${rounded}ms`
+}
+
+/** Human readable detail for tooltips: `P90 6.0s · baseline 2.0s`. */
 export function detail(evaluation: SpeedEvaluation): string | undefined {
   if (evaluation.state !== "slow" || evaluation.p90Ms === undefined) return undefined
   const parts = [`P90 ${formatMs(evaluation.p90Ms)}`]

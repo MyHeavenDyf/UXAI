@@ -139,6 +139,7 @@ export type ModelStatus = {
     | "MODEL_NOT_FOUND"
     | "MODEL_ACCESS_DENIED"
     | "MODEL_NOT_LISTED"
+    | "LOCAL_SPEED_SLOW"
     | "PROVIDER_UNAVAILABLE"
     | "NETWORK_ERROR"
     | "REQUEST_TIMEOUT"
@@ -1413,11 +1414,14 @@ export type Config = {
       enabled?: boolean
       min_samples?: number
       window?: number
-      slow_ratio?: number
+      /**
+       * A sample is slow above baseline * ratio, must be > 0 (default: 1.6)
+       */
+      slow_ratio?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
       absolute_floor_ms?: number
       absolute_ttft_ms?: number
       /**
-       * Share of slow samples required to degrade, 0-1 (default: 0.6)
+       * Share of slow samples required to degrade, 0 < value <= 1 (default: 0.6)
        */
       slow_share?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
       consecutive_slow?: number
