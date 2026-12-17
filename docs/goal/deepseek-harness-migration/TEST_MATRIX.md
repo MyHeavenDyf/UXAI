@@ -458,3 +458,30 @@ OCTO_DSH_BIN=<dsh>/lib/bin.js OCTO_NODE_BIN=<node 24> \
 子进程 RSS 高于 60 分钟那轮，可能原因有二：① 采样口径不同（那轮的峰值是**每轮之后**采样，
 可能漏掉启动尖峰）；② 子进程启动开销随 DSH home 增长。**最终结论以 soak 结束时报告的
 `peakRssKb` 为准**，本节仅记录中途观察，不作为结论。
+
+## 19. 长生命周期 runtime 的内存行为（2026-12-17）
+
+soak 每 150 turn 重启一次子进程，因此测不到「一个 runtime 长期不重启」的内存行为——而生产中
+runtime 会一直活到空闲回收。`script/measure-longlived.ts` 补上这一项（同一 runtime 连续跑
+N turn，每 100/300 turn 采样 DSH 子进程 RSS）。
+
+| turn | 1000 turn 那轮 | 3000 turn 那轮 |
+|---|---|---|
+| 100 / 300 | 452 MB | 532 MB |
+| 500 / 600 | 544 MB | 544 MB |
+| 900 | 538 MB | 552 MB |
+| 1500 | — | 547 MB |
+| 2400 | — | 558 MB |
+| 3000 | — | 594 MB |
+
+**结论**：RSS 在前 ~900 turn 增长到 ~550 MB 后进入平台（547–564 MB 波动），3000 turn 时
+594 MB。**未见无界增长**（无泄漏式曲线），但长期运行的工作区应按 ~600 MB/子进程 规划内存，
+并继续用 8h soak 的最终 `peakRssKb` 交叉验证。
+
+复现：
+
+```bash
+cd packages/opencode
+OCTO_DSH_BIN=<dsh>/lib/bin.js OCTO_NODE_BIN=<node 24> \
+  bunx --bun bun@1.3.13 run script/measure-longlived.ts --turns 3000 --sample 300
+```
