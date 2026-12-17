@@ -1631,7 +1631,9 @@ export const DialogMemory: Component = () => {
                             {originDisplayLabel(row.origin ?? "ai", t)}
                           </MemoryTag>
                         </td>
-                        <td style={cell("9px 16px 9px 9px")}>{formatTime(row.time_updated)}</td>
+                        <td style={cell("9px 16px 9px 9px")} title={formatTime(row.time_updated)}>
+                          {formatTime(row.time_updated)}
+                        </td>
                         <td style={cell("9px 16px 9px 9px")}>
                           <button
                             type="button"
