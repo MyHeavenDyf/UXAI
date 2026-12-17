@@ -12,7 +12,6 @@ import { type PanelSkill, type SkillConfig, lookupDisplayName } from "./componen
 import { loadSkillsFromPanel } from "@/utils/skill-config"
 import { lastSessionUserMessage, syncSessionModel } from "@/pages/session/session-model-helpers"
 import {
-  fetchArtifactList,
   fetchArtifactContent,
   formatFileSize,
   uploadArtifactFile,
@@ -20,6 +19,7 @@ import {
   type ArtifactFileKind,
   type ArtifactFiles,
 } from "./utils/artifact-file-api"
+import { ensureArtifactFiles, invalidateArtifactFiles } from "./utils/artifact-files-cache"
 import type { Message, Session, SessionStatus, UserMessage } from "@opencode-ai/sdk/v2/client"
 import type { FilePartInput, TextPartInput } from "@opencode-ai/sdk/v2/client"
 import { Binary } from "@opencode-ai/core/util/binary"
@@ -1991,7 +1991,7 @@ const sessionMessagesLoaded = createMemo(() => {
   const [filesRefreshKey, setFilesRefreshKey] = createSignal(0)
 
   // 防抖镜像:文件编辑/工具成功等事件在模型流式输出期间高频 bump filesRefreshKey,
-  // 直接驱动 artifactFiles resource 会造成 recursive=true 全树扫描请求风暴。
+  // 直接驱动设计文件索引会造成 recursive=true 全树扫描请求风暴(现在索引按需加载,已加载过才会重拉)。
   // leading(立即) + trailing(收尾) 双沿:首次 bump 立即刷新,窗口内后续 bump 合并为一次收尾。
   const [artifactRefreshKey, setArtifactRefreshKey] = createSignal(0)
   let artifactRefreshTimer: ReturnType<typeof setTimeout> | undefined
@@ -2013,44 +2013,66 @@ const sessionMessagesLoaded = createMemo(() => {
 
   // Mention selections are now managed by ProseMirrorEditor's sync plugin
 
-  // ── Artifact Files Resource (for @ mention) ──
+  // ── Artifact Files（@ 提及 / 资产面板 / 结果区文件选择器共用）──
   // 代码工作区:scope=project 的单一项目文件树 (只拉 generated,uploaded 恒为空——附件/资产也落项目根,
-  // 自然包含在树里),列表与 session 无关 (key 不含 sessionId,切换会话不重拉,无 session 也可用);
-  // 普通工作区:按 session 拉取 generated+uploaded (原行为)。
-  // 这里是全仓库唯一 recursive=true 的调用方:@ 面板需要跨子目录搜索文件,因此必须递归;
+  // 自然包含在树里),列表与 session 无关;普通工作区:按 session 拉取 generated+uploaded。
+  // 这里是全仓库唯一 recursive=true 的调用方:选择器需要跨子目录搜索文件,因此必须递归;
   // 服务端已排除依赖/构建目录、限制深度与数量,并在截断时返回 truncated。
-  const [artifactFiles] = createResource(
-    () => ({
-      sessionId: isProjectScope() ? undefined : params.id,
-      scope: isProjectScope() ? ("project" as const) : undefined,
-      url: globalSDK.url,
-      directory: sdk.directory,
-      refreshKey: artifactRefreshKey(),
-    }),
-    async ({ sessionId, scope, url, directory }) => {
-      if (!sessionId && !scope) return null
-      try {
-        if (scope) {
-          const gen = await fetchArtifactList(url, directory ?? "", "", "generated", undefined, true, scope)
-          return { generated: gen.files.filter(f => !f.isFolder), uploaded: [], truncated: gen.truncated === true }
-        }
-        const [gen, upl] = await Promise.all([
-          fetchArtifactList(url, directory ?? "", sessionId ?? "", "generated", undefined, true),
-          fetchArtifactList(url, directory ?? "", sessionId ?? "", "uploaded", undefined, true),
-        ])
-        return {
-          generated: gen.files.filter(f => !f.isFolder),
-          uploaded: upl.files.filter(f => !f.isFolder),
-          truncated: gen.truncated === true || upl.truncated === true,
-        }
-      } catch {
-        return null
-      }
-    },
-  )
-
+  //
+  // 按需加载:过去用 createResource 且 key 含 sessionId,每次切换会话都会发两次全量递归扫描,
+  // 而这些数据只在用户主动打开选择器时才可见。现在由消费方触发 requestArtifactFiles(),
+  // 同 key 命中短 TTL 缓存或复用 in-flight 请求(见 utils/artifact-files-cache.ts)。
+  const artifactFilesQuery = createMemo(() => ({
+    url: globalSDK.url,
+    directory: sdk.directory ?? "",
+    sessionId: isProjectScope() ? undefined : params.id,
+    scope: isProjectScope() ? ("project" as const) : undefined,
+  }))
   const [artifactFilesMirror, setArtifactFilesMirror] = createSignal<ArtifactFiles | null>(null)
-  createEffect(on(artifactFiles, (v) => setArtifactFilesMirror(v ?? null), { defer: true }))
+  const [artifactFilesLoading, setArtifactFilesLoading] = createSignal(false)
+  let artifactFilesToken = 0
+
+  async function requestArtifactFiles(options?: { force?: boolean }) {
+    const query = artifactFilesQuery()
+    if (!query.sessionId && !query.scope) return
+    const token = ++artifactFilesToken
+    setArtifactFilesLoading(true)
+    const value = await ensureArtifactFiles(query, options)
+    // 期间又触发过新请求/切换了会话:丢弃过期结果
+    if (token !== artifactFilesToken) return
+    setArtifactFilesMirror(value)
+    setArtifactFilesLoading(false)
+  }
+
+  // 触发点 1:@ 提及面板打开
+  createEffect(on(mentionState, (state) => {
+    if (state) void requestArtifactFiles()
+  }))
+  // 触发点 2:结果区(预览/原型编辑/模型编辑)内的文件选择器由用户点击打开
+  onMount(() => {
+    const handler = (event: Event) => {
+      const target = event.target instanceof Element ? event.target : undefined
+      if (!target?.closest("[data-make-result]")) return
+      void requestArtifactFiles()
+    }
+    document.addEventListener("pointerdown", handler, true)
+    document.addEventListener("keydown", handler, true)
+    onCleanup(() => {
+      document.removeEventListener("pointerdown", handler, true)
+      document.removeEventListener("keydown", handler, true)
+    })
+  })
+  // 文件变更(编辑/工具成功等)时失效缓存;已经加载过才重新拉取,避免无谓请求
+  createEffect(on(artifactRefreshKey, () => {
+    invalidateArtifactFiles()
+    if (artifactFilesMirror()) void requestArtifactFiles({ force: true })
+  }))
+  // 会话切换:清空旧会话数据(新会话按需重新加载)
+  createEffect(on(() => params.id, () => {
+    artifactFilesToken++
+    setArtifactFilesMirror(null)
+    setArtifactFilesLoading(false)
+  }))
 
   const mentionFiles = createMemo(() => {
     const state = mentionState()
@@ -7290,7 +7312,11 @@ onPreview={(url) => {
                          />
                         <AddonMenu
                           closeWhen={lastOpenedPopover() === "model"}
-                          onOpen={() => setLastOpenedPopover("addon")}
+                          onOpen={() => {
+                            setLastOpenedPopover("addon")
+                            // 资产/设计文件三级面板用到递归文件索引：打开时才拉取
+                            void requestArtifactFiles()
+                          }}
                           items={["skills", "assetLibrary", "designStrategy", "patternPage", "addAttachment"]}
                           slots={[
                             {
@@ -7334,6 +7360,7 @@ onPreview={(url) => {
                           skillConfig={skillConfig() ?? {}}
                           onSkillsOpen={loadSkillConfig}
                           artifactFiles={artifactFilesMirror()}
+                          filesLoading={artifactFilesLoading()}
                           productId={projectSelection()?.product?.id}
                           productAssetsDisabledReason={productAssetsDisabledReason()}
                           assetLibraryDisabledReason={productAssetsDisabledReason()}
@@ -7749,7 +7776,11 @@ onPreview={(url) => {
                       />
                       <AddonMenu
                         closeWhen={lastOpenedPopover() === "model"}
-                        onOpen={() => setLastOpenedPopover("addon")}
+                        onOpen={() => {
+                          setLastOpenedPopover("addon")
+                          // 资产/设计文件三级面板用到递归文件索引：打开时才拉取
+                          void requestArtifactFiles()
+                        }}
                         items={["skills", "assetLibrary", "designStrategy", "patternPage", "addAttachment"]}
                         slots={[
                           {
@@ -7793,6 +7824,7 @@ onPreview={(url) => {
                         skillConfig={skillConfig() ?? {}}
                         onSkillsOpen={loadSkillConfig}
                         artifactFiles={artifactFilesMirror()}
+                        filesLoading={artifactFilesLoading()}
                         productId={projectSelection()?.product?.id}
                         productAssetsDisabledReason={productAssetsDisabledReason()}
                         assetLibraryDisabledReason={productAssetsDisabledReason()}

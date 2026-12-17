@@ -546,6 +546,8 @@ const applyInspectOverrides = async (tabId: string, overrides: Array<{ elementId
   return (
     <div
       class="flex flex-col flex-1 min-w-0 min-h-0"
+      // make 页据此判断「用户正在操作结果区」，按需加载设计文件索引（@ 提及/资产/文件选择器共用）
+      data-make-result=""
       style={{ background: "var(--octo-surface-result)" }}
     >
       <TabBar
@@ -572,6 +574,7 @@ const applyInspectOverrides = async (tabId: string, overrides: Array<{ elementId
             fileDropDivider={props.viewMode === "files" ? props.fileDropDivider : undefined}
             sessionId={props.sessionId ?? ""}
             refreshKey={props.filesRefreshKey ?? 0}
+            visible={props.viewMode === "files"}
             onOpenFile={handleOpenArtifactFile}
             onAddToSession={props.onAddArtifactToSession}
             onAddToNewSession={props.onAddArtifactToNewSession}

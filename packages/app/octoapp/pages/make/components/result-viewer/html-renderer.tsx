@@ -1,7 +1,7 @@
 import { createMemo, createSignal, createResource, createEffect, on, onMount, onCleanup, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import type { JSX } from "solid-js"
-import { buildSrcdoc, annotateElementsWithIds } from "../../utils/srcdoc-builder"
+import { buildSrcdoc } from "../../utils/srcdoc-builder"
 import { cleanBridgeContent } from "../../utils/bridge-cleaner"
 import { createResourceTracker, type ResourceTracker } from "../../utils/resource-tracker"
 import { getArtifactServeUrl, getArtifactRelativePath, getProjectRelativePath, pathToLocalUrl, isElectronDesktop, extractCommentFilePath } from "../../utils/artifact-file-api"
@@ -93,9 +93,6 @@ interface HistoryState {
 }
 
 const MAX_HISTORY = 50
-
-// ★ Cache annotated HTML (ensure element IDs match between iframe and flush)
-const [annotatedHtmlCache, setAnnotatedHtmlCache] = createSignal<string>("")
 
 export type InspectTarget = {
   elementId: string | null
@@ -868,14 +865,11 @@ export function HtmlRenderer(props: {
       throw err
     }
   }
-  
-// ★ Cache annotated HTML when content changes (ensure element IDs match)
-createEffect(on(() => props.content, () => {
-  const html = extractHtmlContent(props.content)
-  const annotated = annotateElementsWithIds(html)
-  setAnnotatedHtmlCache(annotated)
-}))
-  
+
+// 必要的 annotate 只在 srcdoc 构建里做一次（buildSrcdoc annotateElements:true）。
+// 此处曾有一个「缓存 annotated HTML」的 effect：结果写入模块级 signal 后无任何读取点，
+// 却会在每次 content 变化时多做一次 DOMParser 解析 + 全树遍历 + outerHTML 序列化（大页面代价可观），已删除。
+
 // Initialize floating position on first edit
 createEffect(() => {
     if (props.editing && editTarget() && !editPanelPosition()) {

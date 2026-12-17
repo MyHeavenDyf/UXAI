@@ -102,6 +102,8 @@ interface Props {
   sessionId: string
   fileDropDivider?: HTMLDivElement
   refreshKey?: number
+  /** 面板当前是否可见（viewMode === "files"）。不可见时只保留数据，不发列表请求。 */
+  visible?: boolean
   onOpenFile: (file: ArtifactFile) => void
   onAddToSession?: (file: ArtifactFile) => void
   onAddToNewSession?: (file: ArtifactFile) => void
@@ -196,6 +198,9 @@ export function DesignFilesPanel(props: Props): JSX.Element {
   // session 切换重置 + 导航/分类变化重拉。
   // Project scope 的资源身份不含 sessionId:切换会话不重扫项目文件树;但目录/分类/项目目录变化仍刷新。
   // Session scope 保留会话切换时的数据清理与重载。
+  // visible:面板只是 CSS 隐藏(result-viewer 用 display:none),不可见时不发请求,
+  // 避免每次切换会话都白发两个非递归 list;变为可见时身份变化会触发刷新。
+  const visible = () => props.visible ?? true
   const resourceKey = () => artifactRefreshKey({
     serverUrl: globalSDK.url,
     directory: sdk.directory,
@@ -203,6 +208,7 @@ export function DesignFilesPanel(props: Props): JSX.Element {
     sessionId: props.sessionId,
     path: fileStore.store.currentPath,
     category: fileStore.store.currentCategory,
+    visible: visible(),
   })
   // 请求版本号:旧请求晚于新请求返回时不能覆盖新数据,也不能提前关闭新请求的 Loading。
   const requestVersion = createArtifactRequestVersion()
@@ -220,6 +226,7 @@ export function DesignFilesPanel(props: Props): JSX.Element {
         fileStore.setPreviewFile(null)
       })
     }
+    if (!visible()) return
     void refresh()
   }))
 
@@ -227,6 +234,7 @@ export function DesignFilesPanel(props: Props): JSX.Element {
   createEffect(on(
     () => props.refreshKey,
     () => {
+      if (!visible()) return
       void refresh()
     },
     { defer: true },
