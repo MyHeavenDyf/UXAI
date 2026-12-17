@@ -86,7 +86,8 @@ function task(id: string, extra: Partial<ScheduleTask> = {}): ScheduleTask {
 //   1. history 映射的执行会话 + "Scheduled: " 标题前缀的执行中会话 → 「定时任务」分区
 //   2. 映射指向已删除任务的会话不分类(闹钟入口也不该出现)
 //   3. 普通会话仍留在「最近」
-async function scheduleSidebarHarness(sessions: Session[]) {
+// pages 提供时走分页 fetchSessionPage(服务端分页路径),否则整页 fetchSessions。
+async function scheduleSidebarHarness(sessions: Session[], pages?: Session[][]) {
   const url = `http://schedule-${crypto.randomUUID()}.test`
   const events = createGlobalEmitter<{ [key: string]: SDKEvent }>()
   const calls: string[] = []
@@ -166,7 +167,15 @@ async function scheduleSidebarHarness(sessions: Session[]) {
         showBottomNav: false,
         inlineBeforeSection: true,
         isScheduledSession,
-        fetchSessions: async () => sessions,
+        ...(pages
+          ? {
+              // 服务端分页:cursor=页号,首页无 cursor;末页不再返回 nextCursor
+              fetchSessionPage: async (_dir: string, cursor?: string) => {
+                const page = cursor === undefined ? 0 : Number(cursor)
+                return { sessions: pages[page] ?? [], nextCursor: page + 1 < pages.length ? String(page + 1) : undefined }
+              },
+            }
+          : { fetchSessions: async () => sessions }),
       })
     },
     container,
@@ -231,6 +240,39 @@ test("schedule.* 事件触发索引刷新(任务删除后闹钟映射消失)", a
     })
     await Bun.sleep(50)
     expect(value.calls.length).toBeGreaterThan(before)
+  } finally {
+    value.dispose()
+  }
+})
+
+// 回归:定时执行会话占满分页槽位时,load-more 必须在单次调用内连续翻页直到
+// 「最近」有增量。服务端分页不区分执行会话(同 agent 同根会话),高频任务的
+// 执行会话把原对话挤到后续页;若一页"有新会话(全是执行会话)"就 break,
+// 「最近」永远长不回来,auto-fill 又因滚动容器已被执行会话填满可滚动而不触发
+// —— 用户看到的就是"原对话从侧栏消失不渲染"(make 页实测)。
+test("分页槽位被定时执行会话占满:一次 load-more 连续翻页,原对话出现在列表", async () => {
+  const scheduledPage = (n: number) =>
+    Array.from({ length: 30 }, (_, i) =>
+      sidebarSession(`ses_exec_${n}_${i}`, { title: `Scheduled: task sch_live #${n}-${i}` }),
+    )
+  // 3 页:两整页执行会话 + 第 3 页才是原对话
+  const value = await scheduleSidebarHarness([], [
+    scheduledPage(0),
+    scheduledPage(1),
+    [sidebarSession("ses_orig", { title: "帮我建个日报任务" })],
+  ])
+  try {
+    const rows = () => [...value.container.querySelectorAll("[data-session-id]")].map((el) => el.getAttribute("data-session-id"))
+    // 首屏只有第 1 页:全是执行会话(落「定时任务」分区),原对话尚未加载
+    expect(rows()).not.toContain("ses_orig")
+
+    // 滚动触发一次 load-more(happydom 无布局,scrollHeight-clientHeight=0<100 恒触发)
+    const scroller = value.container.querySelector('[data-slot="list-scroll"]') as HTMLDivElement
+    scroller.dispatchEvent(new Event("scroll"))
+    await Bun.sleep(150)
+
+    // 一次调用扫完第 2 页(全是执行会话)并加载第 3 页:原对话出现
+    expect(rows()).toContain("ses_orig")
   } finally {
     value.dispose()
   }
