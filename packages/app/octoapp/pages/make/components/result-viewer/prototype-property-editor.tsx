@@ -23,6 +23,8 @@ export function PrototypePropertyEditor(props: {
   sessionId?: string
   skillConfig?: SkillConfig
   artifactFiles?: { generated: ArtifactFile[]; uploaded: ArtifactFile[] } | null
+  /** 文件选择器（模型编辑弹窗）打开时请求按需加载设计文件索引 */
+  onRequestArtifactFiles?: () => void
   productId?: number
   onDownloadProductAsset?: (file: import("../addon-menu/asset-library").AssetFile, onProgress: (pct: number) => void, signal?: AbortSignal) => Promise<string>
   onUpdateMentionPath?: (id: string, path: string) => void
@@ -179,6 +181,7 @@ export function PrototypePropertyEditor(props: {
           sessionId={props.sessionId}
           skillConfig={props.skillConfig}
           artifactFiles={props.artifactFiles}
+          onRequestArtifactFiles={props.onRequestArtifactFiles}
           productId={props.productId}
           onDownloadProductAsset={props.onDownloadProductAsset}
           onUpdateMentionPath={props.onUpdateMentionPath}

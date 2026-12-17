@@ -5,6 +5,8 @@ export type ArtifactRefreshInput = {
   sessionId: string
   path: string
   category: string | null
+  /** 面板是否可见。不可见（仅 CSS 隐藏）时不发请求，变为可见时身份变化触发刷新。 */
+  visible?: boolean
 }
 
 // 文件列表刷新身份:决定一次 refresh 是否真的需要重新请求。
@@ -18,6 +20,7 @@ export function artifactRefreshKey(input: ArtifactRefreshInput): string {
     input.projectScope ? "" : input.sessionId,
     input.path,
     input.category ?? "",
+    input.visible === false ? "hidden" : "",
   ].join("\n")
 }
 

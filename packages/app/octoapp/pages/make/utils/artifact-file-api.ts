@@ -84,9 +84,15 @@ export async function fetchArtifactList(
   subPath?: string,
   recursive?: boolean,
   scope?: ArtifactScope,
+  /**
+   * 跳过本层的 in-flight 去重。用于「已知旧请求已失效」的调用方（如按需索引缓存在失效后重拉）：
+   * 否则新请求会 join 到失效前发出的旧请求，拿到旧列表。
+   * 并发去重由调用方自己的代次缓存负责。
+   */
+  options?: { bypassInflight?: boolean },
 ): Promise<ArtifactListResponse> {
   const key = artifactListResourceKey(sdkUrl, sdkDirectory, sessionId, category, subPath, recursive, scope)
-  const existing = inflightArtifactLists.get(key)
+  const existing = options?.bypassInflight ? undefined : inflightArtifactLists.get(key)
   if (existing) return existing
 
   const request = (async () => {
