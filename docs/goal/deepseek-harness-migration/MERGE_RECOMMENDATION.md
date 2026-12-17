@@ -16,7 +16,8 @@
 | 集成分支相对 dev 有 **224** 个提交 | `git rev-list --count origin/dev..exp/harness-integration` |
 | **合并树无冲突** | `git merge-tree --write-tree origin/dev exp/harness-integration` → 退出 0，无 CONFLICT |
 | 本轮改动在两个分支**逐字节一致**（`src/runtime` 仅 `model-bridge.ts` 不同，且该差异是 D-115 的集成决策：dev 的 model-status 采集点迁入模型桥） | `diff -rq packages/opencode/src/runtime …` |
-| 两分支 `test/runtime` 均 319 pass / 0 fail | 本轮回归 |
+| 两分支 `test/runtime` 均 332 pass / 0 fail | 本轮回归 |
+| 两分支**仓库级 `bun typecheck` 12/12 通过**（opencode / app / desktop / sdk / console-function 等） | 合并前门禁 |
 
 ## 3. 合入前需要用户决定的事项
 
