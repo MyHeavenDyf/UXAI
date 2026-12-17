@@ -25,21 +25,33 @@ export function createRegion(bounds: Bounds, thumb: string, name?: string): Dood
   return { id: createElementId(), x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height, thumb, ...(name ? { name } : {}) }
 }
 
-// 归一化坐标（0~1000）的主体范围换算成图片容器里的范围
-export function layerBounds([left, top, right, bottom]: DoodleLayer["bbox"]): Bounds {
+// 参考图在图片容器里的显示范围：保持宽高比缩放到宽、高都不超出容器，并放在容器中央（竖图高度占满、宽度居中，
+// 横图宽度占满、高度居中）。主体识别给出的范围是相对图片本身的，换算成容器里的范围时要按它来算
+export function imageDisplayBounds(imageWidth: number, imageHeight: number): Bounds {
+  if (!(imageWidth > 0) || !(imageHeight > 0)) return { x: 0, y: 0, width: IMAGE_CONTAINER.width, height: IMAGE_CONTAINER.height }
+  const scale = Math.min(IMAGE_CONTAINER.width / imageWidth, IMAGE_CONTAINER.height / imageHeight)
+  // 限制在容器的尺寸以内：缩放的结果可能带有极小的舍入误差（例如比容器高出不到一亿亿分之一）
+  const width = Math.min(imageWidth * scale, IMAGE_CONTAINER.width)
+  const height = Math.min(imageHeight * scale, IMAGE_CONTAINER.height)
+  return { x: (IMAGE_CONTAINER.width - width) / 2, y: (IMAGE_CONTAINER.height - height) / 2, width, height }
+}
+
+// 主体范围（归一化坐标 0~1000，相对图片本身）换算成图片容器里的范围。image 是参考图在容器里的显示范围（见 imageDisplayBounds）
+export function layerBounds([left, top, right, bottom]: DoodleLayer["bbox"], image: Bounds): Bounds {
   return {
-    x: (left / 1000) * IMAGE_CONTAINER.width,
-    y: (top / 1000) * IMAGE_CONTAINER.height,
-    width: ((right - left) / 1000) * IMAGE_CONTAINER.width,
-    height: ((bottom - top) / 1000) * IMAGE_CONTAINER.height,
+    x: image.x + (left / 1000) * image.width,
+    y: image.y + (top / 1000) * image.height,
+    width: ((right - left) / 1000) * image.width,
+    height: ((bottom - top) / 1000) * image.height,
   }
 }
 
-// 点选主体物时，点击的位置（内容坐标）落在哪个识别出的主体上；多个主体重叠时取排在后面的那个。
+// 点选主体物时，点击的位置（内容坐标，相对图片容器左上角）落在哪个识别出的主体上；多个主体重叠时取排在后面的那个。
+// 点击的位置先换算成相对图片的归一化坐标再判断，所以点在图片之外（参考图周围的留白）时不会选中任何主体。
 // 返回这个主体和它在图片容器里的范围；没有落在任何主体上时不返回
-export function layerAtPoint(layers: DoodleLayer[], x: number, y: number) {
-  const px = (x / IMAGE_CONTAINER.width) * 1000
-  const py = (y / IMAGE_CONTAINER.height) * 1000
+export function layerAtPoint(layers: DoodleLayer[], x: number, y: number, image: Bounds) {
+  const px = ((x - image.x) / image.width) * 1000
+  const py = ((y - image.y) / image.height) * 1000
   const layer = layers
     .slice()
     .reverse()
@@ -47,7 +59,7 @@ export function layerAtPoint(layers: DoodleLayer[], x: number, y: number) {
       const [left, top, right, bottom] = item.bbox
       return px >= left && px <= right && py >= top && py <= bottom
     })
-  return layer && { layer, bounds: layerBounds(layer.bbox) }
+  return layer && { layer, bounds: layerBounds(layer.bbox, image) }
 }
 
 // 点选主体物：以点击的位置为中心取一个正方形，限制在图片容器的范围内

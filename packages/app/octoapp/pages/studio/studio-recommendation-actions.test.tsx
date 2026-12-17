@@ -2046,18 +2046,21 @@ test("doodle subject recognition: switching to the rect-select tool starts recog
       container.querySelectorAll<HTMLButtonElement>(".studio-doodle-edit-nav button.studio-doodle-edit-nav-item")[1]!.click()
       await Bun.sleep(20)
       expect(notice()).toBe("主体识别中…")
-      // 识别出的主体：归一化坐标 [500, 400, 1000, 800]，在图片容器（588×500）里是 x 294~588、y 200~400
+      // 识别出的主体：归一化坐标 [500, 400, 1000, 800]，是图片右侧的一半、竖直方向 40%~80% 的位置。
+      // 参考图是 1080×1920 的竖图，在图片容器（588×500）里显示为 281.25×500、水平居中（容器的 x 153.375~434.625），
+      // 所以这个主体在容器里是 x 294~434.625、y 200~400
       finish([{ image: "https://example.test/toast.png", name: "左侧弹尤克里里吐司角色", bbox: [500, 400, 1000, 800] }])
       await Bun.sleep(20)
       expect(notice()).toBe("")
-      // 点在这个主体上：框选的就是它，标记的缩略图是它的图片，悬浮时显示它的名称
+      // 点在这个主体上（图片容器的 (400, 300)）：框选的就是它，标记的缩略图是它的图片，悬浮时显示它的名称
       at("pointerdown", 590, 400)
       at("lostpointercapture", 590, 400)
       await Bun.sleep(20)
       expect([chips().length, chips()[0]?.title, chips()[0]?.querySelector("img")?.getAttribute("src")]).toEqual([1, "左侧弹尤克里里吐司角色", "https://example.test/toast.png"])
-      // 点在没有识别出主体的位置：以点击的位置为中心选中一块（没有名称）
-      at("pointerdown", 200, 200)
-      at("lostpointercapture", 200, 200)
+      // 点在图片容器的 (500, 300)：这里已经在图片之外。主体的范围如果按整个容器换算（x 294~588），这个位置会被当成
+      // 点中了上面的主体；按图片的显示范围换算则不会，所以以点击的位置为中心选中一块（没有名称）
+      at("pointerdown", 690, 400)
+      at("lostpointercapture", 690, 400)
       await Bun.sleep(20)
       expect(chips().map((chip) => chip.title)).toEqual(["左侧弹尤克里里吐司角色", ""])
     } finally {

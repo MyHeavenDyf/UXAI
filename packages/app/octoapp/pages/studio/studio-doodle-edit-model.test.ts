@@ -13,6 +13,7 @@ import {
   hitHandle,
   hitRegionCorner,
   HANDLE_CURSORS,
+  imageDisplayBounds,
   isFinishedDraft,
   isMarqueeRegion,
   interactiveEditPrompt,
@@ -36,9 +37,19 @@ import {
   selectionBounds,
   resolveDoodleEditStateImages,
   undoHistory,
+  type Bounds,
   type DoodleElement,
   type DoodleHistory,
+  type DoodleLayer,
 } from "./studio-doodle-edit-model"
+
+// 范围的数值保留三位小数后比较（图片的显示尺寸可能是小数）
+const round = (bounds: Bounds) => ({
+  x: +bounds.x.toFixed(3),
+  y: +bounds.y.toFixed(3),
+  width: +bounds.width.toFixed(3),
+  height: +bounds.height.toFixed(3),
+})
 
 // 一条从 (10,10) 画到 (110,10) 的水平笔画
 const stroke = (): DoodleElement => ({ id: "stroke", type: "stroke", points: [10, 10, 110, 10], color: "#000000", size: 6, erases: [] })
@@ -193,15 +204,50 @@ test("the interactive edit prompt locates each subject with normalized bbox coor
   expect(interactiveEditPrompt("把云朵换成红色", [])).toBe("把云朵换成红色")
 })
 
-test("picking inside a recognized layer selects the layer's own bounds", () => {
-  const layers = [
-    { image: "a.png", name: "云朵", bbox: [0, 0, 500, 500] as [number, number, number, number] },
-    { image: "b.png", name: "吐司", bbox: [500, 400, 1000, 800] as [number, number, number, number] },
-  ]
-  // 归一化坐标 [500, 400, 1000, 800] 在图片容器（588×500）里是 x 294~588、y 200~400
-  expect(layerBounds(layers[1]!.bbox)).toEqual({ x: 294, y: 200, width: 294, height: 200 })
-  // 点在 (400, 300) 上是吐司；点在 (100, 100) 上是云朵；点在 (100, 450) 上没有主体
-  expect([layerAtPoint(layers, 400, 300)?.layer.name, layerAtPoint(layers, 100, 100)?.layer.name, layerAtPoint(layers, 100, 450)]).toEqual(["吐司", "云朵", undefined])
+test("the reference image keeps its aspect ratio and sits in the centre of the image container, whatever its shape", () => {
+  // 图片容器是 588×500：横图宽度占满、上下留空；竖图高度占满、左右留空；正方形图片显示为 500×500、左右留空
+  expect([imageDisplayBounds(1920, 1080), imageDisplayBounds(1080, 1920), imageDisplayBounds(1024, 1024)].map(round)).toEqual([
+    { x: 0, y: 84.625, width: 588, height: 330.75 },
+    { x: 153.375, y: 0, width: 281.25, height: 500 },
+    { x: 44, y: 0, width: 500, height: 500 },
+  ])
+  // 图片的尺寸未知时按整个容器算
+  expect(imageDisplayBounds(0, 0)).toEqual({ x: 0, y: 0, width: 588, height: 500 })
+})
+
+test("a recognized subject is placed where it appears on the image, for landscape, portrait and square images", () => {
+  const landscape = imageDisplayBounds(1920, 1080)
+  const portrait = imageDisplayBounds(1080, 1920)
+  const square = imageDisplayBounds(1024, 1024)
+  // 主体在图片左侧 10% 的位置（归一化坐标 [0, 0, 100, 1000]）：在图片容器里，它从图片显示范围的左边开始，
+  // 而不是从整个容器的左边开始
+  const left: DoodleLayer["bbox"] = [0, 0, 100, 1000]
+  expect([layerBounds(left, landscape), layerBounds(left, portrait), layerBounds(left, square)].map(round)).toEqual([
+    { x: 0, y: 84.625, width: 58.8, height: 330.75 },
+    { x: 153.375, y: 0, width: 28.125, height: 500 },
+    { x: 44, y: 0, width: 50, height: 500 },
+  ])
+  // 主体在图片右侧的一半、竖直方向 40%~80% 的位置（归一化坐标 [500, 400, 1000, 800]）
+  const right: DoodleLayer["bbox"] = [500, 400, 1000, 800]
+  expect([layerBounds(right, landscape), layerBounds(right, portrait)].map(round)).toEqual([
+    { x: 294, y: 216.925, width: 294, height: 132.3 },
+    { x: 294, y: 200, width: 140.625, height: 200 },
+  ])
+  // 点击的位置（图片容器的坐标）也按图片的显示范围判断：点在图片之外（留白的地方）不会选中图片里的主体
+  const layers = [{ image: "a.png", name: "左侧", bbox: left }]
+  // 横图：(30, 20) 在图片上方的留白里；(30, 100) 在图片里，并且点在了主体上
+  expect([layerAtPoint(layers, 30, 20, landscape), layerAtPoint(layers, 30, 100, landscape)?.layer.name]).toEqual([undefined, "左侧"])
+  // 竖图：(10, 250) 在图片左侧的留白里；(160, 250) 在图片里左侧 10% 的位置（容器的 x 153.375~181.5）；(200, 250) 在图片里，但不在主体上
+  expect([
+    layerAtPoint(layers, 10, 250, portrait),
+    layerAtPoint(layers, 160, 250, portrait)?.layer.name,
+    layerAtPoint(layers, 200, 250, portrait),
+  ]).toEqual([undefined, "左侧", undefined])
+  // 正方形图片：(10, 250) 在留白里；(50, 250) 在主体上（容器的 x 44~94）
+  expect([layerAtPoint(layers, 10, 250, square), layerAtPoint(layers, 50, 250, square)?.layer.name]).toEqual([undefined, "左侧"])
+  // 多个主体重叠时取排在后面的那个
+  const stacked = [{ image: "a.png", name: "后面的", bbox: left }, { image: "b.png", name: "前面的", bbox: left }]
+  expect(layerAtPoint(stacked, 160, 250, portrait)?.layer.name).toBe("前面的")
 })
 
 test("a saved doodle edit state is read back for re-editing, skipping incomplete items", () => {

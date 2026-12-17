@@ -41,6 +41,7 @@ import {
   hitRegionCorner,
   hitText,
   IMAGE_CONTAINER,
+  imageDisplayBounds,
   isFinishedDraft,
   isMarqueeRegion,
   layerAtPoint,
@@ -1228,7 +1229,9 @@ export function StudioDoodleEditDialog(props: {
         addRegion({ x: start.x, y: start.y, width: frame.width / scale, height: frame.height / scale })
         return
       }
-      const hit = layerAtPoint(editor.layers, pressed.x, pressed.y)
+      // 主体识别给出的范围是相对图片本身的：按参考图在容器里的显示范围换算。参考图还没有加载完成时不会有识别结果
+      const image = loadedImage ? imageDisplayBounds(loadedImage.width, loadedImage.height) : undefined
+      const hit = image ? layerAtPoint(editor.layers, pressed.x, pressed.y, image) : undefined
       addRegion(hit ? hit.bounds : regionAtPoint(pressed.x, pressed.y), hit?.layer)
       return
     }

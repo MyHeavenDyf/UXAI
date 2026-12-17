@@ -82,7 +82,7 @@
 - `output.layers`：`z_index` 为 0 的是底图，大于 0 的是各个图层，后端按 `z_index` 从小到大排列。
 - 每个图层有 `image`、`clean_bg`、`size`、`output_format`、`bounding_box`（`absolute` 和 `normalized`）、`name`、`description`。
 
-前端只用 `bounding_box.normalized`（0~1000 的 `[左, 上, 右, 下]`）确定主体的位置；没有图片或坐标不完整的图层会被忽略。
+前端只用 `bounding_box.normalized`（0~1000 的 `[左, 上, 右, 下]`）确定主体的位置；没有图片或坐标不完整的图层会被忽略。这组坐标是相对图片本身的：弹框里的参考图保持宽高比缩放后居中显示，前端按图片的实际显示范围把主体位置换算到画布上（横图、竖图、正方形图片各自对应不同的显示范围）。
 
 ## 六、环境变量
 
