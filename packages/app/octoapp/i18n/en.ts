@@ -1140,6 +1140,7 @@ export const dict = {
   "memory.dialog.column.updated": "Updated",
   "memory.dialog.column.actions": "Actions",
   "memory.dialog.noSession": "Not linked",
+  "memory.dialog.noSessions": "No conversations",
   "memory.dialog.scope.personal": "Global",
   "memory.dialog.scope.project": "Project",
   "memory.dialog.type.user": "User preferences",

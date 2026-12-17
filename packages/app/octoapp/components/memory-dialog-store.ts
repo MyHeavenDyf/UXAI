@@ -7,8 +7,8 @@ import { createStore } from "solid-js/store"
 export type MemoryScope = "project" | "personal"
 export type MemoryType = "user" | "feedback" | "project" | "reference"
 
-// 关联对话候选(编辑器"关联对话"下拉):只用到 id 与标题
-export type MemorySession = { id: string; title?: string }
+// 关联对话候选(编辑器"关联对话"级联选择):id、标题与 agent(用于按 insight/design 分组)
+export type MemorySession = { id: string; title?: string; agent?: string }
 
 const TYPES: readonly MemoryType[] = ["user", "feedback", "project", "reference"]
 
