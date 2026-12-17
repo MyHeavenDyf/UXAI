@@ -36,6 +36,8 @@ type InternalImageEndpointPreset = {
   getHistoryUrl: string
   rebootTaskUrl: string
   promptGenUrl: string
+  layerDecomposeCreateTaskUrl: string
+  layerDecomposeQueryTaskBaseUrl: string
 }
 type InternalTaskType = "txt2img" | "img2img"
 type InternalToolAction = "generate_image" | "generate_video" | "super_resolution" | "cutout" | "inpainting" | "outpainting"
@@ -80,6 +82,8 @@ const LOCAL_IMAGE_ENDPOINTS = {
   getHistoryUrl: "http://localhost:3000/get_history",
   rebootTaskUrl: "http://localhost:3000/reboot_task",
   promptGenUrl: "http://localhost:3000/prompt_gen",
+  layerDecomposeCreateTaskUrl: "http://localhost:3000/layer_dec_create_task",
+  layerDecomposeQueryTaskBaseUrl: "http://localhost:3000/layer_dec_query_task",
 } satisfies InternalImageEndpointPreset
 
 const BETA_IMAGE_ENDPOINTS = {
@@ -91,6 +95,9 @@ const BETA_IMAGE_ENDPOINTS = {
   getHistoryUrl: "https://octoai-api-test.ucd.huawei.com/octoai-web-api/test/aiImageGeneration/get_history",
   rebootTaskUrl: "https://octoai-api-test.ucd.huawei.com/octoai-web-api/test/aiImageGeneration/reboot_task",
   promptGenUrl: "https://octoai-api-test.ucd.huawei.com/nexo-api-test/pixso/aiImageGeneration/prompt_gen",
+  // 图层拆分在另一个网关上（与 prompt_gen 相同的网关）
+  layerDecomposeCreateTaskUrl: "https://octoai-api-test.ucd.huawei.com/nexo-api-test/pixso/aiImageGeneration/create_task",
+  layerDecomposeQueryTaskBaseUrl: "https://octoai-api-test.ucd.huawei.com/nexo-api-test/pixso/aiImageGeneration/query_task",
 } satisfies InternalImageEndpointPreset
 
 const PROD_IMAGE_ENDPOINTS = {
@@ -102,6 +109,8 @@ const PROD_IMAGE_ENDPOINTS = {
   getHistoryUrl: "https://octoai-api.ucd.huawei.com/octoai-web-api/prod/aiImageGeneration/get_history",
   rebootTaskUrl: "https://octoai-api.ucd.huawei.com/octoai-web-api/prod/aiImageGeneration/reboot_task",
   promptGenUrl: "https://octoai-api.ucd.huawei.com/nexo-api/pixso/aiImageGeneration/prompt_gen",
+  layerDecomposeCreateTaskUrl: "https://octoai-api.ucd.huawei.com/nexo-api/pixso/aiImageGeneration/create_task",
+  layerDecomposeQueryTaskBaseUrl: "https://octoai-api.ucd.huawei.com/nexo-api/pixso/aiImageGeneration/query_task",
 } satisfies InternalImageEndpointPreset
 
 function octoChannel() {
@@ -122,6 +131,8 @@ const DEFAULT_CHECK_PERMISSION_URL = internalImageEndpoints().checkPermissionUrl
 const DEFAULT_GET_HISTORY = internalImageEndpoints().getHistoryUrl
 const DEFAULT_REBOOT_TASK = internalImageEndpoints().rebootTaskUrl
 const DEFAULT_PROMPT_GEN = internalImageEndpoints().promptGenUrl
+const DEFAULT_LAYER_DECOMPOSE_CREATE_TASK_URL = internalImageEndpoints().layerDecomposeCreateTaskUrl
+const DEFAULT_LAYER_DECOMPOSE_QUERY_TASK_BASE_URL = internalImageEndpoints().layerDecomposeQueryTaskBaseUrl
 
 type CreateTaskResponse = {
   resp_code?: number
@@ -1598,6 +1609,13 @@ async function buildOutpaintRequestBody(input: ImageGenerateInput, context: Inte
 
 async function buildInternalRequestBody(input: ImageGenerateInput, context: InternalRequestContext) {
   const capability = input.capability
+  // 涂鸦编辑：交互编辑（一张带涂鸦标记的图 + 用坐标指定主体的提示词）和主体识别（图层拆分，一张图）
+  // 涂鸦编辑的交互编辑（一张带涂鸦标记的图 + 用坐标指定主体的提示词）：只按前端传入的标记（extra.doodleEdit）判断。
+  // 不能按任务类型判断：它的任务类型与普通的 Seedream 5.0 Pro 生图相同
+  if (input.extra?.doodleEdit === true) return buildInteractiveEditRequestBody(input, context)
+  if (context.taskType === LAYER_DECOMPOSITION_TASK_TYPE) {
+    return buildLayerDecompositionRequestBody({ image: await getSourceImageDataUrl(input), resolution: input.extra?.resolution }, context)
+  }
   if (capability === "video.generate") return buildVideoRequestBody(input, context)
   if (capability === "image.upscale") return buildUpscaleRequestBody(input, context)
   if (capability === "image.cutout") return buildCutoutRequestBody(input, context)
@@ -1780,6 +1798,196 @@ function compactRequestWithInputMedia(requestBody: JsonRecord, input: ImageGener
   return next
 }
 
+// ===== 涂鸦编辑：主体识别（图层拆分）与交互编辑 =====
+
+// 图层拆分的任务类型：把一张图拆成一张底图和若干图层，每个图层是图里的一个主体（带透明底的图片、位置、名称和描述），
+// 用来识别涂鸦编辑里点选的主体物。只传一张图（image）
+export const LAYER_DECOMPOSITION_TASK_TYPE = "layer_dec_jimeng"
+// 涂鸦编辑发送时用的交互编辑任务类型：一张图（带涂鸦标记）加提示词，提示词里用 <bbox> 坐标指定要编辑的主体。
+// 测试环境实测：网关没有专门的交互编辑任务类型，复用 Seedream 5.0 Pro 的生图任务 txt2img_jimeng_v2 即可。
+// 网关以后提供专门的类型时，用环境变量 IMAGE_INTERACTIVE_EDIT_TASK_TYPE 配置，不必改代码
+const DEFAULT_INTERACTIVE_EDIT_TASK_TYPE = "txt2img_jimeng_v2"
+// 这两个任务的分辨率（请求里的 mode）
+export const DOODLE_EDIT_RESOLUTIONS = ["1K", "1.5K", "2K"] as const
+// 主体识别最长等待这么久：创建任务后要轮询，等图片拆分完成
+const LAYER_DECOMPOSITION_TIMEOUT_MS = 180_000
+
+export type ImageLayer = {
+  image: string
+  zIndex: number
+  size?: string
+  outputFormat?: string
+  // 图层在底图上的位置 [左, 上, 右, 下]：absolute 是底图像素坐标，normalized 是 0~1000 的归一化坐标
+  boundingBox?: { absolute?: number[]; normalized?: number[] }
+  name?: string
+  description?: string
+}
+
+// 交互编辑在网关上的任务类型
+export function interactiveEditTaskType() {
+  return env("IMAGE_INTERACTIVE_EDIT_TASK_TYPE")?.trim() || DEFAULT_INTERACTIVE_EDIT_TASK_TYPE
+}
+
+// 从 PNG、JPEG 图片的二进制数据里读出宽高（图层拆分的请求里要传图片的尺寸）；读不出来时不返回
+export function imageSizeFromBytes(bytes: Uint8Array) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  // PNG：8 字节的签名之后是 IHDR 块，宽、高各占 4 个字节
+  if (view.byteLength >= 24 && view.getUint32(0) === 0x89504e47 && view.getUint32(4) === 0x0d0a1a0a) {
+    return { width: view.getUint32(16), height: view.getUint32(20) }
+  }
+  // JPEG：从文件头（FF D8）开始找 SOF 段（FF C0~FF CF，除去 C4、C8、CC），段里依次是长度、精度、高、宽
+  if (view.byteLength >= 4 && view.getUint16(0) === 0xffd8) {
+    let offset = 2
+    while (offset + 9 <= view.byteLength) {
+      if (view.getUint8(offset) !== 0xff) {
+        offset++
+        continue
+      }
+      const marker = view.getUint8(offset + 1)
+      // 连续填充的 FF 跳过；没有长度字段的段（SOI、RST、TEM）直接越过
+      if (marker === 0xff) {
+        offset++
+        continue
+      }
+      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+        offset += 2
+        continue
+      }
+      const length = view.getUint16(offset + 2)
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+        return { height: view.getUint16(offset + 5), width: view.getUint16(offset + 7) }
+      }
+      offset += 2 + length
+    }
+  }
+  return undefined
+}
+
+// 图片数据地址（或 base64）对应的图片尺寸；读不出来时按 1024×1024
+function imageSize(image: string) {
+  return imageSizeFromBytes(new Uint8Array(Buffer.from(dataUrlToBase64(image), "base64"))) ?? { width: 1024, height: 1024 }
+}
+
+// 涂鸦编辑的两个请求（图层拆分、交互编辑）在 args 里的参数，结构相同（测试环境实测可用）：
+// tag_name 固定是「即梦」，num_image 是生成图片的数量（图层拆分是 1；交互编辑取图片设置里的数量，默认 1），
+// target_size 是输出图片的宽高（默认与传入图片的宽高相同；交互编辑在图片设置里修改过尺寸时取修改后的），
+// mode 是输出分辨率，image 是不带数据地址前缀的 base64，prompt 在图层拆分时为空、在交互编辑时是提示词
+function doodleEditArgs(
+  image: string,
+  resolution: unknown,
+  prompt: string,
+  count: unknown = 1,
+  size?: { width: unknown; height: unknown },
+) {
+  const custom =
+    typeof size?.width === "number" && typeof size.height === "number" && size.width > 0 && size.height > 0
+      ? { width: Math.round(size.width), height: Math.round(size.height) }
+      : undefined
+  return {
+    tag_name: "即梦",
+    num_image: count === 1 || count === 2 || count === 3 || count === 4 ? count : 1,
+    target_size: custom ?? imageSize(image),
+    mode: doodleEditResolution(resolution),
+    image: dataUrlToBase64(image),
+    prompt,
+  }
+}
+
+// 涂鸦编辑的两个请求（图层拆分、交互编辑）的请求体。参数必须放在 args 里（测试环境实测：放在请求里会返回 500，
+// 而且 args 字段不能少）。环境变量 IMAGE_DOODLE_REQUEST_FIELDS 留作备用：top 把参数放到请求里（仍带一个空的 args），
+// both 两处都放
+function doodleEditRequest(userIdx: string, taskType: string, fields: Record<string, unknown>): JsonRecord {
+  const body = { user: { idx: userIdx }, task_type: taskType }
+  const placement = env("IMAGE_DOODLE_REQUEST_FIELDS")?.trim()
+  if (placement === "top") return { ...body, args: {}, ...fields }
+  if (placement === "both") return { ...body, args: fields, ...fields }
+  return { ...body, args: fields }
+}
+
+function doodleEditResolution(value: unknown) {
+  return typeof value === "string" && (DOODLE_EDIT_RESOLUTIONS as readonly string[]).includes(value) ? value : "1K"
+}
+
+function isRecord(value: unknown): value is JsonRecord {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value)
+}
+
+function objects(value: unknown): JsonRecord[] {
+  return Array.isArray(value) ? value.filter(isRecord) : isRecord(value) ? [value] : []
+}
+
+// 图层拆分的请求：单图，prompt 为空
+export function buildLayerDecompositionRequestBody(input: { image: string; resolution?: unknown }, context: { userIdx: string }) {
+  return doodleEditRequest(context.userIdx, LAYER_DECOMPOSITION_TASK_TYPE, doodleEditArgs(input.image, input.resolution, ""))
+}
+
+// 交互编辑的请求：单图（带涂鸦标记）加提示词。生成图片的数量、选择的比例和自定义尺寸来自涂鸦编辑弹框里的图片设置。
+// 输出图片的尺寸（target_size）：选了自定义尺寸时取填写的宽高；选了预设比例时取这个比例在 Seedream 5.0 Pro 下对应的尺寸；
+// 都没有时与传入图片的尺寸相同
+async function buildInteractiveEditRequestBody(input: ImageGenerateInput, context: InternalRequestContext) {
+  const ratio = getStudioAspectRatio(input)
+  const preset = ratio ? getInternalTargetSize("Seedream 5.0 Pro", ratio) : undefined
+  const size = input.extra?.width && input.extra?.height ? { width: input.extra.width as number, height: input.extra.height as number } : preset
+  return doodleEditRequest(
+    context.userIdx,
+    interactiveEditTaskType(),
+    doodleEditArgs(await getSourceImageDataUrl(input), input.extra?.resolution, input.prompt, input.count, size),
+  )
+}
+
+// 从图层拆分任务的返回里取出底图和图层。底图的 z_index 是 0，其余是各个图层，按 z_index 从小到大排列。
+// 结果可能在创建任务的响应里直接返回，也可能在查询任务的响应里；它的位置也不固定：可能在返回数据（或 result、data、
+// results_v2 的每一项）的 output 字段里，也可能就是这些对象本身，所以都找一遍
+export function extractImageLayers(response: unknown) {
+  const containers = [response, objects((response as JsonRecord)?.result), objects((response as JsonRecord)?.data)].flatMap(objects)
+  const outputs = containers
+    .flatMap((container) => [container.output, ...objects(container.results_v2).map((item) => item.output), container])
+    .filter(isRecord)
+  const output = outputs.find((item) => Array.isArray(item.layers)) ?? outputs.find((item) => typeof item.image === "string") ?? outputs[0]
+  if (!output) return { image: "", layers: [] as ImageLayer[] }
+  const layers = objects(output.layers)
+    .map((layer) => {
+      const box = layer.bounding_box
+      const coordinates = (value: unknown) => (Array.isArray(value) ? value.map(Number) : undefined)
+      return {
+        image: typeof layer.image === "string" ? layer.image : "",
+        zIndex: Number(layer.z_index ?? 0),
+        size: typeof layer.size === "string" ? layer.size : undefined,
+        outputFormat: typeof layer.output_format === "string" ? layer.output_format : undefined,
+        boundingBox: isRecord(box) ? { absolute: coordinates(box.absolute), normalized: coordinates(box.normalized) } : undefined,
+        name: typeof layer.name === "string" ? layer.name : undefined,
+        description: typeof layer.description === "string" ? layer.description : undefined,
+      }
+    })
+    .filter((layer) => layer.zIndex > 0)
+    .sort((a, b) => a.zIndex - b.zIndex)
+  return { image: typeof output.image === "string" ? output.image : "", layers }
+}
+
+// 主体识别：调用图层拆分接口，返回底图和各个图层
+export async function decomposeImageLayers(input: { image: string; resolution?: string }) {
+  const requestBody = buildLayerDecompositionRequestBody(input, { userIdx: env("IMAGE_USER_IDX") ?? DEFAULT_USER_IDX })
+  // 创建任务的接口会立即返回任务号（异步任务）；如果响应里直接带着结果，就直接使用
+  const created = await createTask(
+    env("IMAGE_LAYER_DECOMPOSE_CREATE_TASK_URL") ?? DEFAULT_LAYER_DECOMPOSE_CREATE_TASK_URL,
+    requestBody,
+    LAYER_DECOMPOSITION_TIMEOUT_MS,
+  )
+  const direct = extractImageLayers(created)
+  if (direct.layers.length > 0) return direct
+  // 响应里没有带着结果时，按异步任务处理：用任务号轮询，直到任务成功或失败
+  const taskId = getTaskId(created, InternalCreateUnknownError)
+  const queryTaskBaseUrl = env("IMAGE_LAYER_DECOMPOSE_QUERY_TASK_BASE_URL") ?? DEFAULT_LAYER_DECOMPOSE_QUERY_TASK_BASE_URL
+  const startedAt = Date.now()
+  while (Date.now() - startedAt < LAYER_DECOMPOSITION_TIMEOUT_MS) {
+    const response = await queryTask(queryTaskBaseUrl, taskId)
+    if (isSuccessResponse(response)) return extractImageLayers(response)
+    if (isFailureResponse(response)) throw new Error(queryTaskFailureMessage(response))
+    await new Promise((resolve) => setTimeout(resolve, 2500))
+  }
+  throw new Error("主体识别超时，请重试")
+}
+
 export async function createInternalGeneration(
   input: ImageGenerateInput,
   lifecycle?: { onDispatch: () => void; onAccepted: (task: ImageGenerationTask) => void },
@@ -1801,11 +2009,15 @@ export async function createInternalGeneration(
     width: Number(input.extra && typeof input.extra.width === "number" ? input.extra.width : configuredTargetSize.width),
     height: Number(input.extra && typeof input.extra.height === "number" ? input.extra.height : configuredTargetSize.height),
   }
-  const taskType = getTaskType({
-    generationMode,
-    styleModel,
-    taskType: input.extra && typeof input.extra.taskType === "string" ? input.extra.taskType : styleConfig.taskType,
-  })
+  // 涂鸦编辑的交互编辑由前端标记（extra.doodleEdit），任务类型由这里决定，不受所选风格模型的影响
+  const taskType =
+    (input.extra?.doodleEdit === true ? interactiveEditTaskType() : undefined) ??
+    (input.extra?.taskType === LAYER_DECOMPOSITION_TASK_TYPE ? LAYER_DECOMPOSITION_TASK_TYPE : undefined) ??
+    getTaskType({
+      generationMode,
+      styleModel,
+      taskType: input.extra && typeof input.extra.taskType === "string" ? input.extra.taskType : styleConfig.taskType,
+    })
 
   const requestBody = await buildInternalRequestBody(input, {
     userIdx,
@@ -1813,7 +2025,12 @@ export async function createInternalGeneration(
     targetSize,
     taskType,
   })
-  const unavailableTaskMessage = historicalStudioModelUnavailableMessage({ capability, request: requestBody })
+  // 涂鸦编辑请求里的 tag_name 按网关的要求固定是「即梦」，不是模型名：这时按实际选择的风格模型判断模型是否可用
+  const unavailableTaskMessage = historicalStudioModelUnavailableMessage({
+    capability,
+    ...(input.extra?.doodleEdit === true ? { styleModel } : {}),
+    request: requestBody,
+  })
   if (unavailableTaskMessage) throw new Error(unavailableTaskMessage)
   const requestTaskType = typeof requestBody.task_type === "string" ? requestBody.task_type : taskType
   const debugRequest = {

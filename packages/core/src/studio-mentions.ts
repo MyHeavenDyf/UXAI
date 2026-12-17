@@ -50,6 +50,8 @@ export function parseStudioMentions(text: string, images: Record<string, string>
   for (const match of text.matchAll(regex)) {
     if (match.index < last) continue
     const token = text.slice(0, match.index).match(/\S*$/)?.[0] ?? ""
+    // 这个 @ 紧跟在一个完整的引用（@名称）后面：两个引用相邻（例如 @主体1@主体2），这个 @ 开始一个新的引用
+    const followsMention = names.some((name) => token.endsWith(`@${name}`))
     const explicit = names.find((name) => text.startsWith(studioMentionText(name), match.index))
     const unknown = text.slice(match.index).match(/^@([^@\u200B]*)\u200B/)
     const name =
@@ -57,7 +59,7 @@ export function parseStudioMentions(text: string, images: Record<string, string>
         ? explicit
         : unknown
           ? unknown[1]
-          : /[a-z0-9_.%+/-]$/i.test(token) || /:\/\/|^www\./i.test(token)
+          : !followsMention && (/[a-z0-9_.%+/-]$/i.test(token) || /:\/\/|^www\./i.test(token))
             ? undefined
             : names.find((name) => text.startsWith(name, match.index + 1))
     if (name === undefined) continue
