@@ -3014,7 +3014,7 @@ registerDisposer(async (directory) => {
 })
 
 export function createGeneration(input: StudioGenerationRequest): Promise<StudioGenerationAccepted> {
-  return withStudioSubmission(input.sessionID ?? "", () => createGenerationImpl(input))
+  return withStudioSubmission(input.sessionID ?? "", () => createGenerationImpl(input), input.board?.cardID)
 }
 
 async function createGenerationImpl(request: StudioGenerationRequest): Promise<StudioGenerationAccepted> {
@@ -3187,7 +3187,11 @@ export function refreshGeneration(id: string): Promise<StudioGenerationResult & 
   const current = refreshingGenerations.get(key)
   if (current) return current
   const record = loadGenerationRecord(id)
-  const operation = withStudioSubmission(record?.session_id ?? id, () => refreshGenerationOnce(id)).finally(() => refreshingGenerations.delete(key))
+  const operation = withStudioSubmission(
+    record?.session_id ?? id,
+    () => refreshGenerationOnce(id),
+    record && generationRequest(record).input.board?.cardID,
+  ).finally(() => refreshingGenerations.delete(key))
   refreshingGenerations.set(key, operation)
   return operation
 }
@@ -3197,7 +3201,11 @@ export function rebootGeneration(
   operationID?: string,
 ): Promise<StudioGenerationResult & { sessionID: string }> {
   const record = loadGenerationRecord(id)
-  return withStudioSubmission(record?.session_id ?? id, () => rebootGenerationImpl(id, operationID))
+  return withStudioSubmission(
+    record?.session_id ?? id,
+    () => rebootGenerationImpl(id, operationID),
+    record && generationRequest(record).input.board?.cardID,
+  )
 }
 
 async function rebootGenerationImpl(

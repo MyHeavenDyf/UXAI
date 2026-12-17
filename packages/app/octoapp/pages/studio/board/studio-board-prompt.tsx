@@ -56,6 +56,7 @@ export function StudioBoardPrompt(props: {
   ]
   const editor = createStudioMentionEditor(() => input, {
     enabled: () => !props.disabled,
+    mentionsEnabled: () => props.mentionsEnabled !== false,
     changed: () => sync(),
     preview: (value) => setState("preview", value),
   })
@@ -90,13 +91,20 @@ export function StudioBoardPrompt(props: {
   })
   createEffect(() => {
     if (!input || state.composing) return
-    const content = boardMentionContent(props)
+    const content =
+      props.mentionsEnabled === false
+        ? { prompt: props.prompt.replace(/\u200B/g, ""), mentions: [] }
+        : boardMentionContent(props)
     editor.reconcile(items(), props.referencesPending)
     const current = editor.read()
-    if (current.prompt === content.prompt && JSON.stringify(current.mentions) === JSON.stringify(content.mentions)) return
+    if (current.prompt === content.prompt && JSON.stringify(current.mentions) === JSON.stringify(content.mentions)) {
+      if (props.mentionsEnabled === false && (props.mentions?.length || props.prompt !== current.prompt)) sync()
+      return
+    }
     input.replaceChildren(editor.fragment(content, items()))
     setState("preview", undefined)
     editor.reset()
+    if (props.mentionsEnabled === false) sync()
   })
   return (
     <>

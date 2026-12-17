@@ -359,7 +359,8 @@ export default function StudioBoard(props: {
       !!boardDisplayedMedia(card, state.results)
     )
   }
-  const locked = (card: BoardCard) => !!operations.state[card.id] || boardBusy(current(card))
+  const locked = (card: BoardCard) =>
+    !!operations.state[card.id] || card.taskLinks.some((link) => boardBusy(state.results[link.generationID]))
   const editingBlocked = (card: BoardCard) =>
     state.exiting ||
     state.undoing ||
@@ -368,11 +369,13 @@ export default function StudioBoard(props: {
     state.derivedPreparing ||
     state.importing ||
     !!state.pendingImport
+  // Only canvas generation uses card-level locking; keep busy() for board-wide operations.
+  const generationBlocked = (card?: BoardCard) => !card || editingBlocked(card) || state.uploadingImages
   const inpaintDrawing = createStudioInpaintDrawing({
     source: () => state.inpaint?.url,
     key: () => state.inpaint && `${state.inpaint.generationID}:${state.inpaint.mediaID}`,
     brushSize: () => state.inpaintBrush,
-    busy: () => busy() || awaitingRecovery(),
+    busy: () => generationBlocked(selected()),
   })
   createEffect(() => {
     const edit = state.video
@@ -390,7 +393,7 @@ export default function StudioBoard(props: {
   const outpaintEditor = createStudioOutpaint({
     source: () => state.outpaint?.url,
     key: () => state.outpaint && `${state.outpaint.generationID}:${state.outpaint.mediaID}`,
-    busy: () => busy() || awaitingRecovery() || !!state.saveError,
+    busy: () => generationBlocked(selected()) || !!state.saveError,
     stage: { width: 768, height: 768 },
   })
   createEffect(() => {
@@ -523,7 +526,7 @@ export default function StudioBoard(props: {
   }
   function toggleInpaint() {
     const card = selected()
-    if (!card || card.kind !== "image" || busy() || editingBlocked(card)) return
+    if (!card || card.kind !== "image" || generationBlocked(card)) return
     if (state.inpaint?.cardID === card.id) {
       setState("inpaint", undefined)
       return
@@ -551,7 +554,7 @@ export default function StudioBoard(props: {
     updateAnchor()
   }
   function generateInpaint() {
-    if (!state.inpaint || busy() || !inpaintDrawing.state.ready) return
+    if (!state.inpaint || generationBlocked(selected()) || !inpaintDrawing.state.ready) return
     inpaintDrawing.finish()
     if (!inpaintDrawing.state.hasDrawing && !state.inpaintPrompt.trim()) return
     try {
@@ -569,7 +572,7 @@ export default function StudioBoard(props: {
   }
   function toggleOutpaint() {
     const card = selected()
-    if (!card || card.kind !== "image" || busy() || editingBlocked(card)) return
+    if (!card || card.kind !== "image" || generationBlocked(card)) return
     if (state.outpaint?.cardID === card.id) {
       setState("outpaint", undefined)
       return
@@ -599,8 +602,7 @@ export default function StudioBoard(props: {
       !card ||
       card.kind !== "image" ||
       props.demo ||
-      busy() ||
-      editingBlocked(card) ||
+      generationBlocked(card) ||
       state.saveError ||
       studioPermissionState.status !== "ready" ||
       !studioPermissionState.video
@@ -694,7 +696,7 @@ export default function StudioBoard(props: {
       graph!.centerCell(node)
   }
   function regenerate(source: BoardCard) {
-    if (source.uploadedImage || source.mediaSource || busy() || editingBlocked(source) || state.saveError) return
+    if (source.uploadedImage || source.mediaSource || generationBlocked(source) || state.saveError) return
     const item = boardMedia(source, state.results).find(
       (item) => item.media === boardDisplayedMedia(source, state.results),
     )
@@ -749,8 +751,7 @@ export default function StudioBoard(props: {
     if (
       !source ||
       state.video?.cardID !== source.id ||
-      busy() ||
-      editingBlocked(source) ||
+      generationBlocked(source) ||
       state.saveError ||
       !boardCanGenerate(input, studioPermissionState)
     )
@@ -809,7 +810,7 @@ export default function StudioBoard(props: {
     operations.start(card.id, "creating")
     setState("submissionErrors", card.id, "")
     const snapshot = BoardSnapshot.parse({ ...card.draft, references: [], operation: card.operation })
-    await persistBoard(retry)
+    await persistBoard(retry, true)
     if (disposed || !state.sessionID) return
     await submit({
       sessionID: state.sessionID,
@@ -820,7 +821,8 @@ export default function StudioBoard(props: {
     })
   }
   function retryDerived(card: BoardCard) {
-    if (busy() || editingBlocked(card) || !card.operation || card.currentGenerationID) return
+    if (generationBlocked(card) || !card.operation || card.currentGenerationID) return
+    operations.start(card.id, "creating")
     void enqueueWrite(() => submitDerived(card, true)).catch((error: unknown) => {
       operations.finish(card.id)
       setState("submissionErrors", card.id, boardErrorMessage(error))
@@ -833,7 +835,7 @@ export default function StudioBoard(props: {
     outpaint?: StudioOutpaintInput,
   ) {
     const source = selected()
-    if (!source || source.kind !== "image" || busy() || editingBlocked(source) || state.saveError) return
+    if (!source || source.kind !== "image" || generationBlocked(source) || state.saveError) return
     const item = boardMedia(source, state.results).find(
       (item) => item.media === boardDisplayedMedia(source, state.results),
     )
@@ -2226,7 +2228,7 @@ export default function StudioBoard(props: {
                   editingBlocked={editingBlocked(value())}
                   historyCover={historyCover(value())}
                   failureSuppressed={state.suppressedFailureIDs.includes(value().currentGenerationID ?? "")}
-                  rebootBlocked={busy() || awaitingRecovery()}
+                  rebootBlocked={generationBlocked(value())}
                   mediaURL={mediaURL}
                   playerMount={() => board}
                   canvasCover={state.document.canvasCover?.cardID === id}
@@ -2351,7 +2353,7 @@ export default function StudioBoard(props: {
     syncGroups()
     select("")
   }
-  function mergeBoard(value: unknown, replace = false, submission?: BoardSubmission) {
+  function mergeBoard(value: unknown, replace = false, submission?: BoardSubmission, verified = false) {
     const response = boardResponse.parse(value)
     if (replace) {
       const cards = new Set(response.document.cards.map((card) => card.id))
@@ -2400,7 +2402,13 @@ export default function StudioBoard(props: {
       })
       return
     }
-    const conflict = !submission || response.revision !== submission.revision + 1
+    const replay =
+      submission &&
+      response.revision === state.revision &&
+      state.document.cards.some((card) =>
+        card.id === submission.cardID && card.taskLinks.some((link) => link.submissionID === submission.submissionID),
+      )
+    const conflict = !verified && !replay && (!submission || response.revision !== submission.revision + 1)
     batch(() => {
       if (conflict) setState("saveError", "画板已被其他窗口更新，请重新加载后恢复修改")
       if (!conflict) {
@@ -2567,14 +2575,54 @@ export default function StudioBoard(props: {
         if (!disposed) setState("exiting", false)
       })
   }
-  async function persistBoard(retry = false) {
+  async function persistBoard(retry = false, concurrent = false) {
     if (disposed) return
     if (awaitingRecovery()) throw new Error("请先完成画板读取与草稿恢复")
-    // A lost submission response must be reconciled before any revision-changing write.
-    // Keep the dirty document and backup; reconciliation will resume autosave.
-    if (pending.size || reboots.size || state.pendingImport)
+    // Ordinary saves wait for uncertain operations; another card's generation verifies attachments below.
+    if ((!concurrent && (pending.size || reboots.size)) || state.pendingImport)
       throw new Error("请先核对未确认的生成或导入操作，再保存画板")
     if (state.saveError && !retry) throw new Error(state.saveError)
+    if (concurrent && state.sessionID && (pending.size || reboots.size)) {
+      // Synchronize only known task attachments before another card changes the revision.
+      // An uncertain card keeps its original request and lock; unrelated remote edits still conflict.
+      const response = boardResponse.parse(await request(`/studio/sessions/${encodeURIComponent(state.sessionID)}/board`))
+      if (disposed) return
+      const baseline = boardDocumentSnapshot(JSON.parse(state.savedDocumentJSON))
+      const attached = [...pending.values()].flatMap((item) => {
+        const link = response.document.cards
+          .find((card) => card.id === item.board.cardID)?.taskLinks
+          .find((link) => link.submissionID === item.board.submissionID)
+        if (!link || baseline.cards.some((card) => card.taskLinks.some((value) => value.submissionID === link.submissionID)))
+          return []
+        return [{ submission: item.board, link }]
+      })
+      const expected = {
+        ...baseline,
+        cards: baseline.cards.map((card) => {
+          const task = attached.find((item) => item.submission.cardID === card.id)
+          if (!task) return card
+          return {
+            ...card,
+            currentGenerationID: task.link.generationID,
+            taskLinks: [
+              ...card.taskLinks.map((link) =>
+                link.generationID === task.submission.replacedGenerationID ? { ...link, visible: false } : link,
+              ),
+              task.link,
+            ],
+          }
+        }),
+      }
+      if (
+        response.revision !== state.revision + attached.length ||
+        boardDocumentJSON(response.document) !== boardDocumentJSON(expected)
+      ) {
+        setState("saveError", "画板已被其他窗口更新，请重新加载后恢复修改")
+        throw new Error(state.saveError)
+      }
+      mergeBoard(response, false, undefined, true)
+      attached.forEach((item) => poll(item.link.generationID))
+    }
     setState("saving", true)
     await ensureSession()
       .then(async (id) => {
@@ -3014,7 +3062,7 @@ export default function StudioBoard(props: {
       !card ||
       !!card.uploadedImage ||
       !!card.mediaSource ||
-      busy() ||
+      generationBlocked(card) ||
       !state.ready ||
       awaitingRecovery() ||
       (state.saveError && !retry) ||
@@ -3072,7 +3120,7 @@ export default function StudioBoard(props: {
     const replacedGenerationID = boardFailed(current(card)) ? card.currentGenerationID : undefined
     if (replacedGenerationID) setState("suppressedFailureIDs", (ids) => [...new Set([...ids, replacedGenerationID])])
     await enqueueWrite(async () => {
-      await persistBoard(retry)
+      await persistBoard(retry, true)
       if (disposed) return
       if (!state.sessionID) throw new Error("无法创建画布会话")
       await submit({
@@ -3164,7 +3212,7 @@ export default function StudioBoard(props: {
       !result ||
       (operations.state[cardID] && !previousOperationID) ||
       (action === "reboot" && !previousOperationID && awaitingRecovery()) ||
-      (action === "reboot" && !previousOperationID && (!boardRebootable(result) || busy()))
+      (action === "reboot" && !previousOperationID && (!boardRebootable(result) || generationBlocked(card)))
     )
       return
     setState("historyCovers", cardID, undefined)
@@ -4502,8 +4550,7 @@ export default function StudioBoard(props: {
               regenerateBlocked={
                 !!card().uploadedImage ||
                 !!card().mediaSource ||
-                busy() ||
-                editingBlocked(card()) ||
+                generationBlocked(card()) ||
                 !!state.saveError ||
                 !card().taskLinks.some((link) => link.generationID === boardCardMediaRef(card())?.generationID)
               }
@@ -4511,8 +4558,7 @@ export default function StudioBoard(props: {
               videoActive={state.video?.cardID === card().id}
               videoBlocked={
                 !!props.demo ||
-                busy() ||
-                editingBlocked(card()) ||
+                generationBlocked(card()) ||
                 !!state.saveError ||
                 studioPermissionState.status !== "ready" ||
                 !studioPermissionState.video
@@ -4522,13 +4568,13 @@ export default function StudioBoard(props: {
               upscaleBlocked={editingBlocked(card())}
               onUpscale={toggleUpscale}
               cutoutActive={state.cutoutCardID === card().id}
-              cutoutBlocked={busy() || editingBlocked(card()) || !!state.saveError}
+              cutoutBlocked={generationBlocked(card()) || !!state.saveError}
               onCutout={() => generateDerived("image.cutout")}
               inpaintActive={state.inpaint?.cardID === card().id}
-              inpaintBlocked={busy() || editingBlocked(card()) || !!state.saveError}
+              inpaintBlocked={generationBlocked(card()) || !!state.saveError}
               onInpaint={toggleInpaint}
               outpaintActive={state.outpaint?.cardID === card().id}
-              outpaintBlocked={busy() || editingBlocked(card()) || !!state.saveError}
+              outpaintBlocked={generationBlocked(card()) || !!state.saveError}
               onOutpaint={toggleOutpaint}
             />
           </Show>
@@ -4539,7 +4585,7 @@ export default function StudioBoard(props: {
           anchor={state.anchor}
           mode={state.upscaleMode}
           hidden={state.draggingCard}
-          blocked={busy() || awaitingRecovery() || !!state.saveError}
+          blocked={generationBlocked(selected()) || !!state.saveError}
           preparing={state.derivedPreparing}
           onMode={(mode) => setState("upscaleMode", mode)}
           onGenerate={() => generateDerived("image.upscale")}
@@ -4553,7 +4599,7 @@ export default function StudioBoard(props: {
           brushSize={state.inpaintBrush}
           prompt={state.inpaintPrompt}
           hidden={state.draggingCard}
-          blocked={busy() || awaitingRecovery() || !!state.saveError}
+          blocked={generationBlocked(selected()) || !!state.saveError}
           preparing={state.derivedPreparing}
           error={state.inpaintError}
           onMode={(mode) => setState("inpaintMode", mode)}
@@ -4569,7 +4615,7 @@ export default function StudioBoard(props: {
             source={video.source}
             anchor={state.anchor}
             hidden={state.draggingCard}
-            blocked={busy() || awaitingRecovery() || !!state.saveError || state.exiting}
+            blocked={generationBlocked(selected()) || !!state.saveError}
             canGenerate={studioPermissionState.status === "ready" && studioPermissionState.video}
             bounds={() => board}
             mediaURL={mediaURL}
@@ -4586,7 +4632,7 @@ export default function StudioBoard(props: {
           editor={outpaintEditor}
           prompt={state.outpaintPrompt}
           hidden={state.draggingCard}
-          blocked={busy() || awaitingRecovery() || !!state.saveError}
+          blocked={generationBlocked(selected()) || !!state.saveError}
           preparing={state.derivedPreparing}
           error={state.outpaintError}
           onPrompt={(prompt) => setState("outpaintPrompt", prompt)}
@@ -4649,7 +4695,7 @@ export default function StudioBoard(props: {
             hidden={state.draggingCard || state.resultsCardID === card.id}
             blocked={editingBlocked(card)}
             canGenerate={
-              !busy() &&
+              !generationBlocked(card) &&
               state.ready &&
               !awaitingRecovery() &&
               !state.saveError &&

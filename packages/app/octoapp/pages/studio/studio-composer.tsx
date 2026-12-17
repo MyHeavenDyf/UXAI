@@ -248,6 +248,7 @@ export function StudioComposer(props: {
   const mentionItem = (asset: StudioAsset) => ({ key: asset.id, name: studioMentionName(asset.name), src: asset.dataUrl })
   const mentionEditor = (field: StudioComposerInputField) => createStudioMentionEditor(() => inputElement(field), {
     enabled: () => activeInputFields().includes(field) && !isEditingCapability(),
+    mentionsEnabled: canInsertMention,
     changed: () => syncInputField(field),
     preview: (value) => setRefPreview(value ?? null),
     unresolved: () => showFloatingNotice("info", "历史引用存在同名或缺失素材，请通过 @ 菜单重新选择参考图"),

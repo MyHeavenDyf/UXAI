@@ -602,6 +602,38 @@ export function previousBoardSubmission(sessionID: string, input: BoardSubmissio
   return row.generation_id
 }
 
+function assertBoardCardsAvailable(sessionID: string, cards: BoardDocument["cards"]) {
+  const ids = cards.flatMap((card) => card.taskLinks.map((link) => link.generationID))
+  const busy = Database.use((db) =>
+    db
+      .select({ id: StudioGenerationTable.id })
+      .from(StudioGenerationTable)
+      .where(
+        and(
+          eq(StudioGenerationTable.session_id, SessionID.make(sessionID)),
+          inArray(StudioGenerationTable.id, ids),
+          inArray(StudioGenerationTable.status, ["creating", "queued", "running", "abnormal"]),
+        ),
+      )
+      .get(),
+  )
+  if (busy) throw new BoardError("当前卡片仍有活动任务，请等待或核对状态", 409)
+  const pending = Database.use((db) =>
+    db
+      .select({ id: StudioBoardOperationTable.id })
+      .from(StudioBoardOperationTable)
+      .where(
+        and(
+          eq(StudioBoardOperationTable.session_id, SessionID.make(sessionID)),
+          inArray(StudioBoardOperationTable.generation_id, ids),
+          eq(StudioBoardOperationTable.status, "pending"),
+        ),
+      )
+      .get(),
+  )
+  if (pending) throw new BoardError("已有重启操作等待核对", 409)
+}
+
 export function validateBoardSubmission(sessionID: string, value: unknown) {
   const input = BoardSubmission.parse(value)
   const board = getBoard(sessionID)
@@ -610,32 +642,7 @@ export function validateBoardSubmission(sessionID: string, value: unknown) {
   if (!card) throw new BoardError("卡片不存在")
   if (card.uploadedImage) throw new BoardError("上传图片卡片不支持生成任务")
   if (card.mediaSource) throw new BoardError("结果素材不支持生成任务")
-  const busy = Database.use((db) =>
-    db
-      .select({ id: StudioGenerationTable.id })
-      .from(StudioGenerationTable)
-      .where(
-        and(
-          eq(StudioGenerationTable.session_id, SessionID.make(sessionID)),
-          inArray(StudioGenerationTable.status, ["creating", "queued", "running", "abnormal"]),
-        ),
-      )
-      .get(),
-  )
-  if (busy) throw new BoardError("当前会话仍有活动任务，请等待或核对状态", 409)
-  const pending = Database.use((db) =>
-    db
-      .select({ id: StudioBoardOperationTable.id })
-      .from(StudioBoardOperationTable)
-      .where(
-        and(
-          eq(StudioBoardOperationTable.session_id, SessionID.make(sessionID)),
-          eq(StudioBoardOperationTable.status, "pending"),
-        ),
-      )
-      .get(),
-  )
-  if (pending) throw new BoardError("已有重启操作等待核对", 409)
+  assertBoardCardsAvailable(sessionID, [card])
   const error = boardGenerationError(card.kind, input.snapshot)
   if (error) throw new BoardError(error)
   if (JSON.stringify(card.operation) !== JSON.stringify(input.snapshot.operation))
@@ -955,32 +962,11 @@ export function boardRebootOperation(
       return "pending" as const
     }
     if (!canStart) throw new BoardError("当前任务不支持重新生成")
-    const busy = db
-      .select({ id: StudioGenerationTable.id })
-      .from(StudioGenerationTable)
-      .where(
-        and(
-          eq(StudioGenerationTable.session_id, SessionID.make(sessionID)),
-          inArray(StudioGenerationTable.status, ["creating", "queued", "running", "abnormal"]),
-        ),
-      )
-      .get()
-    if (busy) throw new BoardError("当前会话仍有活动任务", 409)
-    const pending = db
-      .select()
-      .from(StudioBoardOperationTable)
-      .where(
-        and(
-          eq(StudioBoardOperationTable.session_id, SessionID.make(sessionID)),
-          eq(StudioBoardOperationTable.status, "pending"),
-        ),
-      )
-      .get()
-    if (pending) throw new BoardError("已有重启操作等待核对", 409)
-    const linked = getBoard(sessionID).document.cards.some((card) =>
+    const cards = getBoard(sessionID).document.cards.filter((card) =>
       card.taskLinks.some((link) => link.visible && link.generationID === generationID),
     )
-    if (!linked) throw new BoardError("该任务已不在画布可见关联中")
+    if (!cards.length) throw new BoardError("该任务已不在画布可见关联中")
+    assertBoardCardsAvailable(sessionID, cards)
     db.insert(StudioBoardOperationTable)
       .values({
         id: operationID,
