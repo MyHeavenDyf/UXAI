@@ -35,7 +35,6 @@ export function createSessionOpener(deps: {
   touchProject: (directory: string) => void
   remember: (module: SessionModule, directory: string, sessionID: string) => void
   navigate: (route: string) => void
-  onSwitched: (directory: string) => void
 }) {
   return (input: { sessionID: string; directory: string; module: SessionModule }) => {
     const route = sessionRoute(input.module, input.sessionID)
@@ -49,6 +48,5 @@ export function createSessionOpener(deps: {
       deps.remember(input.module, input.directory, input.sessionID)
       deps.navigate(route)
     })
-    deps.onSwitched(input.directory)
   }
 }

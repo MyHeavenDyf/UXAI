@@ -13,7 +13,6 @@ const recorder = (current?: string) => {
       remember: (module: string, directory: string, sessionID: string) =>
         void calls.push(`remember:${module}:${directory}:${sessionID}`),
       navigate: (route: string) => void calls.push(`navigate:${route}`),
-      onSwitched: (directory: string) => void calls.push(`switched:${directory}`),
     },
   }
 }
@@ -51,7 +50,6 @@ describe("createSessionOpener", () => {
       "touch:/work/b",
       "remember:make:/work/b:ses_1",
       "navigate:/make/ses_1",
-      "switched:/work/b",
     ])
     // 守卫凭证:页面按新目录重挂后按"目录 + 会话"放行,且只放行一次
     expect(consumePendingSessionJump("/work/b/", "ses_1")).toBe(true)
@@ -66,7 +64,6 @@ describe("createSessionOpener", () => {
       "touch:/work/b",
       "remember:insight:/work/b:ses_1",
       "navigate:/insight/ses_1",
-      "switched:/work/b",
     ])
     expect(consumePendingSessionJump("/work/b", "ses_1")).toBe(true)
   })
