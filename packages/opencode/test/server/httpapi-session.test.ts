@@ -841,8 +841,9 @@ describe("session HttpApi", () => {
           }),
         ).toMatchObject({ id: session.id })
 
+        // 未知 requestID → 404(与 legacy Hono 同语义):客户端据此撤掉本地弹框
         expect(
-          yield* requestJson<boolean>(
+          (yield* request(
             pathFor(SessionPaths.permissions, {
               sessionID: session.id,
               permissionID: String(PermissionID.ascending()),
@@ -852,8 +853,8 @@ describe("session HttpApi", () => {
               headers,
               body: JSON.stringify({ response: "once" }),
             },
-          ),
-        ).toBe(true)
+          )).status,
+        ).toBe(404)
       }),
     ),
   )
