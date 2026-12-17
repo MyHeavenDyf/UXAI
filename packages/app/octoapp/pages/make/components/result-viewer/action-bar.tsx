@@ -12,6 +12,7 @@ import { getDesktopApi } from "../../lib/electron-api"
 import { tracker } from "@/utils/tracker"
 import { createHtmlAssetsZip } from "../../utils/html-assets-zip"
 import { sendTextToAgent } from "../../utils/agent-events"
+import { criticReviewBusy, requestCriticReview } from "../../utils/critic-review-state"
 import {
   selectedSkillFor,
   selectAssessmentSkill,
@@ -426,6 +427,20 @@ function CanvasEditDropdown(props: {
 }
 
 function AssessmentDropdown(props: { tab: ResultTab; skillConfig?: SkillConfig; disabled?: boolean; onActivate?: () => void }): JSX.Element {
+  // 主对话回复中(props.disabled)沿用原规则不可点;另外本对话有 DMG 评审进行中时也不可点(SPEC-DES-013:
+  // 评审与主对话并行,同一个对话一次只评一个页面)
+  const isDisabled = () => !!props.disabled || criticReviewBusy()
+
+  /** DMG预审:不再往主对话发提示词,由 make 页拍快照、建 octo_critic 子会话执行(SPEC-DES-013) */
+  const startDmgReview = () => {
+    const filePath = props.tab.filePath ?? ""
+    if (!filePath) {
+      showOctoToast({ title: "当前页面没有关联文件" })
+      return
+    }
+    tracker.interaction({ module: "design", name: "assessment", extend: JSON.stringify({ skill: "DMG预审" }) })
+    requestCriticReview(filePath)
+  }
   const [open, setOpen] = createSignal(false)
   const [expanded, setExpanded] = createSignal(false)
   let btnRef: HTMLButtonElement | undefined
@@ -454,7 +469,7 @@ function AssessmentDropdown(props: { tab: ResultTab; skillConfig?: SkillConfig; 
 
   // 模型回复中(effectiveBusy):按钮禁用,已展开的下拉自动收起
   createEffect(() => {
-    if (props.disabled) close()
+    if (isDisabled()) close()
   })
 
   const presetSkills = createMemo(() => props.skillConfig?.presetSkills ?? [])
@@ -512,7 +527,7 @@ function AssessmentDropdown(props: { tab: ResultTab; skillConfig?: SkillConfig; 
     ))
   }
 
-  /** 以 @ 技能方式发送评估请求（二级 presetSkills 项与一级 DMG预审 共用）*/
+  /** 以 @ 技能方式发送评估请求（二级 presetSkills 项；DMG预审 已改走 startDmgReview）*/
   const sendAssessment = async (skillName: string) => {
     const fileKey = props.tab.filePath ?? ""
     const filePath = fileKey.replace(/\\/g, "/")
@@ -546,8 +561,8 @@ function AssessmentDropdown(props: { tab: ResultTab; skillConfig?: SkillConfig; 
           ref={btnRef}
           type="button"
           class="octo-action-btn"
-          classList={{ "octo-viewport-btn-active": open() || isPendingHere(), "octo-action-btn-disabled": !!props.disabled }}
-          disabled={!!props.disabled}
+          classList={{ "octo-viewport-btn-active": open() || isPendingHere(), "octo-action-btn-disabled": isDisabled() }}
+          disabled={isDisabled()}
           onClick={handleTriggerClick}
         >
           <IconAssessment size={16} />
@@ -579,7 +594,7 @@ function AssessmentDropdown(props: { tab: ResultTab; skillConfig?: SkillConfig; 
                   class="octo-assessment-item"
                   onClick={() => {
                     close()
-                    void sendAssessment("DMG预审")
+                    startDmgReview()
                   }}
                 >
                   <span class="octo-assessment-item-text">DMG预审</span>

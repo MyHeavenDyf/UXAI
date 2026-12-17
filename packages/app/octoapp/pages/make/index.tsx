@@ -96,6 +96,20 @@ import { importFileToWorktree } from "../insight/utils/worktree-import"
 import { isBlockedLocalFile, isPreviewableMedia } from "../insight/utils/output-type"
 import { encodeFilePath } from "@/context/file/path"
 import { InsightTurn, type OutputCard, type OutputCardType, type DeltaLogEntry, type UserAttachment } from "./components/insight-turn"
+import { CriticReviewCard } from "./components/critic-review-card"
+import {
+  CRITIC_AGENT,
+  CRITIC_SKILL,
+  createCriticSnapshot,
+  criticCommandArguments,
+  deriveCriticState,
+  fileNameOf,
+  readCriticMeta,
+  selectCriticChildren,
+  type CriticReviewMeta,
+  type CriticState,
+} from "./utils/critic-review"
+import { CRITIC_REVIEW_EVENT, setCriticReviewBusy, type CriticReviewEventDetail } from "./utils/critic-review-state"
 import { TurnAnchorNav } from "./components/turn-anchor-nav"
 import { type ToolCallInfo, toolFamily } from "./components/tool-call-card"
 import { MakeQuestionDock } from "./components/make-question-dock"
@@ -1622,6 +1636,210 @@ const sessionMessagesLoaded = createMemo(() => {
     if (!sid) return undefined
     return userMessages().filter((m) => (m.sessionID ?? sid) === sid).at(-1)?.id
   })
+
+  // ── SPEC-DES-013:DMG 评审(octo_critic 独立子会话,与主对话并行) ─────────────────
+  // critic 会话单独成集合,**不进 childSessionIDs**:后者的消费者(忙碌判断 / 计时与卡住提示 /
+  // 回退清理 / HTML 自动归档 / 规划确认检测)都默认子会话属于当前这轮回复,放进去会锁住输入框、
+  // 回退主对话时删掉评审结果、把报告当设计页面归档。只在渲染层合并进消息流(criticSlots)。
+  const [criticSessionIDs, setCriticSessionIDs] = createSignal<string[]>([])
+  // 本端刚发起、命令请求尚未返回(会话进入 busy 之前的窗口也算评审中)
+  const [criticStarting, setCriticStarting] = createSignal<ReadonlySet<string>>(new Set())
+  // 命令请求直接报错(如命令找不到)时的错误信息,卡片作为未完成原因显示
+  const [criticStartErrors, setCriticStartErrors] = createSignal<Record<string, string>>({})
+
+  const criticStateOf = (id: string): CriticState =>
+    deriveCriticState({
+      status: sync.data.session_status[id]?.type,
+      starting: criticStarting().has(id),
+      startError: criticStartErrors()[id],
+      messages: (sync.data.message?.[id] ?? []) as Message[],
+      parts: (messageID) => sync.data.part[messageID] as Array<{ type: string; text?: string; synthetic?: boolean }> | undefined,
+    })
+  const criticBusy = createMemo(() => criticSessionIDs().some((id) => criticStateOf(id).kind === "running"))
+  createEffect(() => setCriticReviewBusy(criticBusy()))
+  onCleanup(() => setCriticReviewBusy(false))
+
+  const criticFirstMessage = (id: string) =>
+    ((sync.data.message?.[id] ?? []) as Message[]).find((m) => m.role === "user")
+  const criticMetaOf = (id: string): CriticReviewMeta | undefined => {
+    const first = criticFirstMessage(id)
+    return first
+      ? readCriticMeta(sync.data.part[first.id] as Array<{ type: string; metadata?: Record<string, unknown> }> | undefined)
+      : undefined
+  }
+  // 评审卡片挂在「发起时刻之前的最后一个主对话轮次」之后;按会话 id(字符串)分组,For 不因消息更新重建卡片
+  const criticSlots = createMemo(() => {
+    const mains = userMessages()
+    const slots = new Map<number, string[]>()
+    for (const id of criticSessionIDs()) {
+      const first = criticFirstMessage(id)
+      if (!first) continue
+      let index = 0
+      for (let i = 0; i < mains.length; i++) {
+        if ((mains[i].time?.created ?? 0) <= first.time.created) index = i
+      }
+      slots.set(index, [...(slots.get(index) ?? []), id])
+    }
+    return slots
+  })
+  const criticIDsAfter = (index: number) => criticSlots().get(index) ?? []
+
+  function resetCriticSessions() {
+    setCriticSessionIDs([])
+    setCriticStarting(new Set<string>())
+    setCriticStartErrors({})
+  }
+
+  async function startCriticReview(filePath: string) {
+    const sid = params.id
+    const modelKey = activeModelKey()
+    if (!sid || !modelKey) {
+      showOctoToast({ title: "评审发起失败", description: "会话未就绪，请稍后重试", variant: "error" })
+      return
+    }
+    if (criticBusy()) {
+      showOctoToast({ title: "当前对话已有评审在进行" })
+      return
+    }
+    // 1. 快照:评审与主对话并行,原页面可能正被修改,评审对象固定为点击时刻的副本
+    let snapshot: Awaited<ReturnType<typeof createCriticSnapshot>>
+    try {
+      snapshot = await createCriticSnapshot(getDesktopApi() ?? {}, filePath)
+    } catch (err) {
+      console.warn("[octo:critic] snapshot-failed", { filePath, err: String(err) })
+      showOctoToast({ title: "评审发起失败", description: "无法创建页面快照，请确认页面文件存在", variant: "error" })
+      return
+    }
+    console.info("[octo:critic] snapshot", {
+      filePath,
+      snapshot: snapshot.snapshotFile,
+      copied: snapshot.copied.length,
+      skipped: snapshot.skipped,
+    })
+    if (params.id !== sid) return
+    // 2. 建子会话(parentID = 主对话)
+    let criticID: string
+    try {
+      const result = await sdk.client.session.create({
+        directory: sdk.directory,
+        parentID: sid,
+        agent: CRITIC_AGENT,
+        title: `DMG 预审 · ${fileNameOf(filePath)}`,
+      })
+      const created = result.data as Session | undefined
+      if (!created) throw new Error("创建评审会话失败")
+      criticID = created.id
+    } catch (err) {
+      console.warn("[octo:critic] create-failed", { sessionID: sid, err: String(err) })
+      showOctoToast({ title: "评审发起失败", description: sessionErrorMessage(err, "请稍后重试"), variant: "error" })
+      return
+    }
+    setCriticStarting((prev) => new Set([...prev, criticID]))
+    setCriticSessionIDs((prev) => (prev.includes(criticID) ? prev : [...prev, criticID]))
+    await sync.session.sync(criticID).catch(() => {})
+    // 3. 执行 /DMG预审(文件夹名别名):SKILL.md 由服务端注入 critic 会话,不经模型判断。
+    //    报告按 skill 要求写进主对话的 [Artifact Folder](报告卡片打开方式与改动前一致),快检输出写进快照目录。
+    const meta: CriticReviewMeta = { source: filePath, snapshot: snapshot.snapshotFile, skill: CRITIC_SKILL }
+    const prefix = await buildArtifactFolderPrefix(sid)
+    const parts: TextPartInput[] = [
+      ...(prefix ? [{ type: "text" as const, text: prefix, synthetic: true }] : []),
+      { type: "text", text: " ", synthetic: true, metadata: { criticReview: meta } },
+    ]
+    console.info("[octo:critic] start", { sessionID: sid, criticID, filePath, snapshot: snapshot.snapshotFile })
+    const fail = (err: unknown) => {
+      const message = sessionErrorMessage(err, "评审未能开始")
+      console.warn("[octo:critic] command-failed", { criticID, message })
+      setCriticStartErrors((prev) => ({ ...prev, [criticID]: message }))
+    }
+    // 命令请求在这一轮结束时才返回,不等待:评审与主对话并行
+    void sdk.client.session
+      .command({
+        sessionID: criticID,
+        command: CRITIC_SKILL,
+        arguments: criticCommandArguments(snapshot),
+        agent: CRITIC_AGENT,
+        model: `${modelKey.providerID}/${modelKey.modelID}`,
+        variant: modelKey.variant,
+        parts,
+      })
+      .then((result) => {
+        const error = (result as { error?: unknown } | undefined)?.error
+        if (error) fail(error)
+      })
+      .catch(fail)
+      .finally(() => {
+        setCriticStarting((prev) => {
+          const next = new Set(prev)
+          next.delete(criticID)
+          return next
+        })
+        console.info("[octo:critic] end", { criticID, state: criticStateOf(criticID).kind })
+      })
+  }
+
+  function stopCriticReview(criticID: string) {
+    console.info("[octo:critic] stop", { criticID })
+    void sdk.client.session.abort({ sessionID: criticID }).catch(() => {})
+  }
+
+  // 打开对话时找回本对话的评审子会话(刷新 / 重启后卡片仍在)
+  async function restoreCriticSessionsFor(sid: string) {
+    try {
+      const result = await sdk.client.session.children({ sessionID: sid })
+      if (params.id !== sid) return
+      const list = selectCriticChildren(sid, (result.data ?? []) as Session[])
+      if (list.length === 0) return
+      await Promise.all(
+        list.map((c) =>
+          sync.session
+            .sync(c.id)
+            .catch((err) => console.warn("[octo:critic] restore-sync-failed", { criticID: c.id, err: String(err) })),
+        ),
+      )
+      if (params.id !== sid) return
+      setCriticSessionIDs((prev) => [...new Set([...prev, ...list.map((c) => c.id)])])
+      console.info("[octo:critic] restore", { sessionID: sid, count: list.length })
+    } catch (err) {
+      console.warn("[octo:critic] restore-failed", { sessionID: sid, err: String(err) })
+    }
+  }
+
+  createEffect(() => {
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent<CriticReviewEventDetail>).detail
+      if (detail?.filePath) void startCriticReview(detail.filePath)
+    }
+    window.addEventListener(CRITIC_REVIEW_EVENT, handler)
+    onCleanup(() => window.removeEventListener(CRITIC_REVIEW_EVENT, handler))
+  })
+
+  const renderCriticCards = (index: number) => (
+    <For each={criticIDsAfter(index)}>
+      {(criticID) => (
+        <Show when={criticFirstMessage(criticID)}>
+          {(first) => (
+            <CriticReviewCard
+              sessionID={criticID}
+              messageID={first().id}
+              mainSessionID={params.id}
+              fileName={fileNameOf(criticMetaOf(criticID)?.source ?? "") || "页面"}
+              state={criticStateOf(criticID)}
+              status={sync.data.session_status[criticID] ?? { type: "idle" }}
+              canRerun={!criticBusy() && !!criticMetaOf(criticID)?.source}
+              onStop={() => stopCriticReview(criticID)}
+              onRerun={() => {
+                const source = criticMetaOf(criticID)?.source
+                if (source) void startCriticReview(source)
+              }}
+              onOpenResult={handleConversationCardOpen}
+              onOpenLocalFile={handleOpenLocalFile}
+              projectDir={projectDir()}
+            />
+          )}
+        </Show>
+      )}
+    </For>
+  )
 
   createEffect(
     on(
@@ -3898,6 +4116,7 @@ const sessionMessagesLoaded = createMemo(() => {
           clearPlanComposerCapsule()
           setChildSessionIDs(new Set<string>())
           loadedChildSessions.clear()
+          resetCriticSessions()
           setPlanChildSessionIDs(new Set<string>())
           setHasChildPlanSession(false)
           setResultViewMode("files")
@@ -4153,6 +4372,8 @@ const sessionMessagesLoaded = createMemo(() => {
       if (newSid !== prevSid) {
         const capturedSid = newSid!
         setPhase2Pending(true)
+        resetCriticSessions()
+        void restoreCriticSessionsFor(capturedSid)
         void restoreChildSessionsFor(capturedSid)
           .then((restored) => {
             if (params.id !== capturedSid || !restored) return
@@ -7484,6 +7705,7 @@ onPreview={(url) => {
                         onGtsLinkArtifact={handleGtsLinkArtifact}
                         onPageLinkArtifact={handlePageLinkArtifact}
                       />
+                      {renderCriticCards(0)}
                       <Show when={forkedFromMarker()?.afterIndex === 0}>
                         <ForkedFromMarker />
                       </Show>
@@ -7536,6 +7758,7 @@ onPreview={(url) => {
                             onGtsLinkArtifact={handleGtsLinkArtifact}
                             onPageLinkArtifact={handlePageLinkArtifact}
                           />
+                          {renderCriticCards(i() + 1)}
                           <Show when={forkedFromMarker()?.afterIndex === i() + 1}>
                             <ForkedFromMarker />
                           </Show>
