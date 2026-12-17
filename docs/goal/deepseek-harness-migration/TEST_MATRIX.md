@@ -515,3 +515,34 @@ Windows 打包」，因此**不实现、不验证**，仅存档结论供后续�
 `assetName()` 已清洗 Windows 非法字符。
 
 **状态**：Windows 打包与运行 = **BLOCKED / 范围外**（用户决定）。本轮不做任何 Windows 改动。
+
+## 21. dev 固定 SHA 的同口径 A/B（2026-12-17）
+
+任务书要求 A/B 的 dev 侧必须是 `origin/dev` 固定 SHA 的构建。此前用的是本分支的 in-tree 模式，
+本轮补上真正的 dev 基线：**同一个脚本** `script/benchmark-http.ts`（不依赖 DSH runtime 层，
+因此可在 dev 与本分支上运行）在三处各跑 15 次：
+
+| 指标 p50 / p95 (ms) | `origin/dev@e0b2600b4` | 本分支 in-tree | 本分支 DSH |
+|---|---|---|---|
+| 建会话 | 2 / 3 | 1 / 2 | 13 / 42 |
+| 一轮 prompt | 2 / 3 | 2 / 3 | 122 / 179 |
+| 读消息 | 2 / 4 | 2 / 4 | 5 / 16 |
+| 列会话 | 1 / 4 | 1 / 3 | 26 / 42 |
+| 冷启动（含 runtime 启动） | 503 | 381 | 3199 |
+
+**结论**
+
+- **本分支的 in-tree 路径与 dev 持平**（1–2 ms vs 2 ms），说明本轮改动没有拖慢旧路径。
+- DSH 的增量开销：prompt ≈ +120 ms、列表 ≈ +25 ms、建会话 ≈ +12 ms、读消息 ≈ +3 ms；
+  冷启动 ≈ +2.7 s。
+- 任务书「p95 本地请求开销不高于 dev 基线 20%」在**相对值**上仍不成立（prompt 179 ms vs 3 ms），
+  **绝对值**每次请求 ≤ 180 ms。这是需要产品接受的已知代价，已在 `RELEASE_CHECKLIST.md` §12.3 登记。
+
+复现：
+
+```bash
+git worktree add /tmp/dev-baseline e0b2600b4 && cd /tmp/dev-baseline && bun install --ignore-scripts
+cp <branch>/packages/opencode/script/benchmark-http.ts packages/opencode/script/
+cd packages/opencode && bunx --bun bun@1.3.13 run script/benchmark-http.ts --runs 15 --label dev
+# 本分支：默认 DSH（需 OCTO_DSH_BIN/OCTO_NODE_BIN）；加 --in-tree 测旧路径
+```
