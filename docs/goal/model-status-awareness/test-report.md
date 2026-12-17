@@ -2,6 +2,9 @@
 
 所有命令均在对应包目录执行，bun 版本 `1.3.13`（`bunx --bun bun@1.3.13`）。本报告包含 PR #1270 最新一轮（代码提交 `2791796d4`，已合入 `origin/dev` @ `426aa2d14`）的结果。
 
+> **PR #1279 语义变更提示**：本报告为变更前的执行记录，其中「请求开始 → busy / 变黄」的描述已过时。
+> 变更后本地占用不参与颜色决策；最新结果见本文件末尾「PR #1279 复测」。
+
 > 数字口径：**本地实跑**结果；CI（Linux / Windows unit、E2E、Nix Eval、TypeCheck）需以 PR #1270 最新一次 workflow 为准，未完成前不得视为通过。
 
 ## 1. 自动化测试（最终执行结果）
@@ -100,3 +103,20 @@
 - **Windows**：本机为 macOS；CI 的 Windows unit job 结果见 PR #1270 的 checks（本次改动推送后重跑）。
 - **Electron 壳层 E2E**：无自动化，记为人工验证项。
 - **真实服务商**：未使用用户真实 Provider 发起请求（避免 Token 消耗），端到端使用本地 mock provider。
+
+## 7. PR #1279 复测（圆点语义调整后）
+
+| 范围 | 命令 | 结果 |
+|---|---|---|
+| 服务端单测 + 集成 + 路由 | `bunx --bun bun@1.3.13 test test/model-status test/server/model-status-routes.test.ts` | **176 pass / 0 fail**（13 文件） |
+| 服务端类型检查 | `bun typecheck`（packages/opencode） | 通过 |
+| 前端文案纯函数 | `bunx --bun bun@1.3.13 test --preload ./happydom.ts ./octoapp/utils/model-status-text.test.ts` | **9 pass / 0 fail** |
+| 前端 utils + store | `bunx --bun bun@1.3.13 test --preload ./happydom.ts ./octoapp/utils ./octoapp/context/model-status-store.test.ts` | **133 pass / 0 fail**（23 文件） |
+| 前端类型检查 | `bun typecheck`（packages/app） | 通过 |
+
+改动覆盖：`engine.ts`（移除 `inUse → busy`、`source` 重定义、无性能样本降级置信度）、
+`reason.ts`（`LOCAL_REQUEST_*` 标注不再产出）、`model-status-indicator.tsx` +
+`utils/model-status-text.ts`（标题随 `reasonCode`、queued 行、暂无性能样本行、占用外环）、
+中英文文案，以及 `engine.test.ts` / `manager.test.ts` / `llm-integration.test.ts` 的断言改写与新增用例。
+
+未在本轮执行：Windows / Linux CI（推送后由 workflow 覆盖）、Electron E2E、真实服务商验证。

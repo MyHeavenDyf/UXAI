@@ -47,12 +47,11 @@ describe("ModelStatus manager", () => {
     })
   })
 
-  test("request start turns the model busy and end restores it", async () => {
+  test("a running request never turns the model yellow and a success makes it available", async () => {
     await withInstance(() => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
       begin("req_1")
-      expect(ModelStatus.get(KEY)?.availability).toBe("busy")
-      expect(ModelStatus.get(KEY)?.reasonCode).toBe("LOCAL_REQUEST_ACTIVE")
+      expect(ModelStatus.get(KEY)?.availability).toBe("unknown")
       expect(ModelStatus.get(KEY)?.activeRequests).toBe(1)
 
       ModelStatus.track.end("req_1", "success")
@@ -71,7 +70,7 @@ describe("ModelStatus manager", () => {
       expect(ModelStatus.get(KEY)?.activeRequests).toBe(2)
       ModelStatus.track.end("req_1", "success")
       expect(ModelStatus.get(KEY)?.activeRequests).toBe(1)
-      expect(ModelStatus.get(KEY)?.availability).toBe("busy")
+      expect(ModelStatus.get(KEY)?.availability).toBe("available")
       ModelStatus.track.end("req_2", "success")
       expect(ModelStatus.get(KEY)?.activeRequests).toBe(0)
     })
@@ -84,7 +83,7 @@ describe("ModelStatus manager", () => {
         { providerID: "deepseek", modelID: "glm" },
       ])
       begin("req_1", { providerID: "ascend" })
-      expect(ModelStatus.get(KEY)?.availability).toBe("busy")
+      expect(ModelStatus.get(KEY)?.availability).toBe("unknown")
       expect(ModelStatus.get(ModelKey.make("deepseek", "glm"))?.availability).toBe("unknown")
     })
   })
@@ -107,7 +106,7 @@ describe("ModelStatus manager", () => {
       const queued = ModelStatus.get(KEY)
       expect(queued?.activeRequests).toBe(0)
       expect(queued?.queuedRequests).toBe(1)
-      expect(queued?.reasonCode).toBe("LOCAL_REQUEST_QUEUED")
+      expect(queued?.reasonCode).not.toBe("LOCAL_REQUEST_QUEUED")
 
       begin("req_1")
       expect(ModelStatus.get(KEY)?.activeRequests).toBe(1)
@@ -596,7 +595,7 @@ describe("ModelStatus manager", () => {
             ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
             // no local request here, but the client-level tracker is shared
             expect(ModelStatus.get(KEY)?.activeRequests).toBe(1)
-            expect(ModelStatus.get(KEY)?.availability).toBe("busy")
+            expect(ModelStatus.get(KEY)?.availability).toBe("unknown")
             // health is per directory: no probe result here
             expect(ModelStatus.health(KEY)).toBeUndefined()
           },

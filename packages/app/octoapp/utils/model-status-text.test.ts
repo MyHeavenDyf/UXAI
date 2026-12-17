@@ -1,0 +1,107 @@
+import { describe, expect, test } from "bun:test"
+import type { ModelStatusValue } from "@/context/model-status-store"
+import { modelStatusLines } from "./model-status-text"
+
+function status(overrides: Partial<ModelStatusValue> = {}): ModelStatusValue {
+  return {
+    modelKey: "ascend::glm",
+    providerId: "ascend",
+    providerInstanceId: "ascend",
+    modelId: "glm",
+    availability: "available",
+    activeRequests: 0,
+    queuedRequests: 0,
+    checkedAt: 0,
+    updatedAt: 0,
+    reasonCode: "IDLE",
+    source: "provider_api",
+    healthConfidence: "high",
+    speed: "normal",
+    sequence: 1,
+    ...overrides,
+  }
+}
+
+function keys(value: ModelStatusValue | undefined, availability: ModelStatusValue["availability"], connected = true) {
+  return modelStatusLines({ value, availability, checking: false, connected }).map((line) => line.key)
+}
+
+describe("modelStatusLines", () => {
+  test("a locally measured slowdown is titled as slow, not as a busy provider", () => {
+    const lines = modelStatusLines({
+      value: status({ availability: "busy", reasonCode: "LOCAL_SPEED_SLOW", speed: "slow", speedDetail: "P90 6.0s" }),
+      availability: "busy",
+      checking: false,
+      connected: true,
+    })
+    expect(lines[0]?.key).toBe("model.status.slow")
+    expect(lines[1]).toEqual({ key: "model.status.reason.localSpeedSlow", detail: "P90 6.0s" })
+  })
+
+  test("provider side signals stay titled as a busy service", () => {
+    expect(keys(status({ availability: "busy", reasonCode: "PROVIDER_RATE_LIMITED" }), "busy")[0]).toBe(
+      "model.status.busy",
+    )
+    expect(keys(status({ availability: "busy", reasonCode: "PROVIDER_BUSY" }), "busy")[0]).toBe("model.status.busy")
+  })
+
+  test("local requests only add display lines and never change the title", () => {
+    const lines = modelStatusLines({
+      value: status({ activeRequests: 2, queuedRequests: 3 }),
+      availability: "available",
+      checking: false,
+      connected: true,
+    })
+    expect(lines[0]?.key).toBe("model.status.available")
+    expect(lines).toContainEqual({ key: "model.status.inUse", count: 2 })
+    expect(lines).toContainEqual({ key: "model.status.queued", count: 3 })
+  })
+
+  test("no request lines when nothing is running", () => {
+    expect(keys(status(), "available")).not.toContain("model.status.inUse")
+    expect(keys(status(), "available")).not.toContain("model.status.queued")
+  })
+
+  test("missing performance samples are disclosed only for an available model", () => {
+    expect(keys(status({ speed: "unknown" }), "available")).toContain("model.status.speed.unknown")
+    expect(keys(status({ speed: undefined }), "available")).toContain("model.status.speed.unknown")
+    expect(
+      keys(status({ speed: "unknown", availability: "unavailable", reasonCode: "AUTH_FAILED" }), "unavailable"),
+    ).not.toContain("model.status.speed.unknown")
+  })
+
+  test("a slowdown reported next to another reason keeps its own line", () => {
+    const lines = modelStatusLines({
+      value: status({
+        availability: "busy",
+        reasonCode: "PROVIDER_RATE_LIMITED",
+        speed: "slow",
+        speedDetail: "P90 9.0s",
+      }),
+      availability: "busy",
+      checking: false,
+      connected: true,
+    })
+    expect(lines).toContainEqual({ key: "model.status.speed.slow", detail: "P90 9.0s" })
+  })
+
+  test("a disconnected client only reports the network problem", () => {
+    const lines = keys(status({ activeRequests: 1 }), "unknown", false)
+    expect(lines).toEqual(["model.status.unknown", "model.status.reason.networkError"])
+  })
+
+  test("checking is appended to the title", () => {
+    const lines = modelStatusLines({ value: undefined, availability: "unknown", checking: true, connected: true })
+    expect(lines.map((line) => line.key)).toEqual(["model.status.unknown", "model.status.checking"])
+  })
+
+  test("legacy payloads from an older sidecar still resolve", () => {
+    expect(keys(status({ availability: "busy", reasonCode: "LOCAL_REQUEST_ACTIVE" }), "busy")).toEqual([
+      "model.status.busy",
+      "model.status.reason.localActive",
+    ])
+    expect(
+      keys(status({ availability: "busy", reasonCode: "LOCAL_REQUEST_QUEUED", healthConfidence: "low" }), "busy"),
+    ).toEqual(["model.status.busy", "model.status.reason.localQueued", "model.status.serviceUnconfirmed"])
+  })
+})

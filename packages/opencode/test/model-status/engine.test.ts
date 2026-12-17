@@ -31,25 +31,39 @@ function compute(input: Partial<Parameters<typeof ModelStatusEngine.compute>[0]>
 
 describe("ModelStatusEngine", () => {
   test("healthy and idle is available", () => {
-    const status = compute({ health: health() })
+    const status = compute({ health: health(), speed: { state: "normal" } })
     expect(status.availability).toBe("available")
     expect(status.reasonCode).toBe("IDLE")
     expect(status.source).toBe("provider_api")
     expect(status.healthConfidence).toBe("high")
   })
 
-  test("healthy with an active request is busy", () => {
-    const status = compute({ health: health(), local: { active: 2, queued: 0 } })
-    expect(status.availability).toBe("busy")
-    expect(status.reasonCode).toBe("LOCAL_REQUEST_ACTIVE")
+  test("healthy with an active request stays available", () => {
+    const status = compute({ health: health(), local: { active: 2, queued: 0 }, speed: { state: "normal" } })
+    expect(status.availability).toBe("available")
+    expect(status.reasonCode).toBe("IDLE")
     expect(status.activeRequests).toBe(2)
-    expect(status.source).toBe("mixed")
+    expect(status.source).toBe("provider_api")
   })
 
-  test("queued only requests report LOCAL_REQUEST_QUEUED", () => {
-    const status = compute({ health: health(), local: { active: 0, queued: 1 } })
-    expect(status.availability).toBe("busy")
-    expect(status.reasonCode).toBe("LOCAL_REQUEST_QUEUED")
+  test("queued only requests do not change the colour", () => {
+    const status = compute({ health: health(), local: { active: 0, queued: 1 }, speed: { state: "normal" } })
+    expect(status.availability).toBe("available")
+    expect(status.reasonCode).toBe("IDLE")
+    expect(status.queuedRequests).toBe(1)
+  })
+
+  test("request counts never change availability or reason", () => {
+    const base = compute({ health: health(), speed: { state: "normal" } })
+    for (const local of [
+      { active: 1, queued: 0 },
+      { active: 5, queued: 2 },
+      { active: 0, queued: 3 },
+    ]) {
+      const status = compute({ health: health(), local, speed: { state: "normal" } })
+      expect(status.availability).toBe(base.availability)
+      expect(status.reasonCode).toBe(base.reasonCode)
+    }
   })
 
   test("degraded provider is busy with the provider reason", () => {
@@ -70,12 +84,27 @@ describe("ModelStatusEngine", () => {
     expect(status.reasonCode).toBe("PROVIDER_UNAVAILABLE")
   })
 
-  test("unknown health with local activity is busy but low confidence", () => {
+  test("unknown health with local activity stays unknown", () => {
     const status = compute({ local: { active: 1, queued: 0 } })
-    expect(status.availability).toBe("busy")
-    expect(status.reasonCode).toBe("LOCAL_REQUEST_ACTIVE")
+    expect(status.availability).toBe("unknown")
+    expect(status.reasonCode).toBe("STATUS_UNKNOWN")
     expect(status.healthConfidence).toBe("low")
     expect(status.source).toBe("runtime")
+  })
+
+  test("local activity never masks a degraded provider", () => {
+    const status = compute({
+      health: health({ status: "degraded", errorCode: "PROVIDER_RATE_LIMITED" }),
+      local: { active: 2, queued: 0 },
+    })
+    expect(status.availability).toBe("busy")
+    expect(status.reasonCode).toBe("PROVIDER_RATE_LIMITED")
+  })
+
+  test("local activity never masks stale health data", () => {
+    const status = compute({ health: health({ checkedAt: NOW - TTL - 1 }), local: { active: 2, queued: 0 } })
+    expect(status.availability).toBe("unknown")
+    expect(status.reasonCode).toBe("STATUS_STALE")
   })
 
   test("unknown health and idle is unknown", () => {
@@ -135,9 +164,23 @@ describe("ModelStatusEngine", () => {
   })
 
   test("inference sourced health reports medium confidence", () => {
-    const status = compute({ health: health({ source: "inference" }) })
+    const status = compute({ health: health({ source: "inference" }), speed: { state: "normal" } })
     expect(status.healthConfidence).toBe("medium")
     expect(status.source).toBe("inference")
+  })
+
+  test("healthy without performance samples stays green with a lower confidence", () => {
+    const status = compute({ health: health() })
+    expect(status.availability).toBe("available")
+    expect(status.reasonCode).toBe("IDLE")
+    expect(status.healthConfidence).toBe("medium")
+    expect(status.speed).toBe("unknown")
+  })
+
+  test("inference health without performance samples drops to low confidence", () => {
+    const status = compute({ health: health({ source: "inference" }) })
+    expect(status.availability).toBe("available")
+    expect(status.healthConfidence).toBe("low")
   })
 
   test("negative counters are clamped", () => {
@@ -186,14 +229,27 @@ describe("ModelStatusEngine", () => {
     expect(unavailable.availability).toBe("unavailable")
   })
 
-  test("an in-use model keeps the local reason and still reports the slowdown", () => {
+  test("local activity no longer masks a slowdown", () => {
     const status = compute({
       health: health(),
       local: { active: 1, queued: 0 },
       speed: { state: "slow", detail: "P90 6.2s" },
     })
-    expect(status.reasonCode).toBe("LOCAL_REQUEST_ACTIVE")
+    expect(status.reasonCode).toBe("LOCAL_SPEED_SLOW")
     expect(status.speed).toBe("slow")
+    expect(status.activeRequests).toBe(1)
+  })
+
+  test("no input ever yields a local request reason code", () => {
+    for (const status of [
+      compute({ health: health(), local: { active: 1, queued: 1 } }),
+      compute({ health: health({ status: "degraded" }), local: { active: 1, queued: 0 } }),
+      compute({ local: { active: 0, queued: 1 } }),
+      compute({ health: health({ status: "unavailable" }), local: { active: 3, queued: 0 } }),
+    ]) {
+      expect(status.reasonCode).not.toBe("LOCAL_REQUEST_ACTIVE")
+      expect(status.reasonCode).not.toBe("LOCAL_REQUEST_QUEUED")
+    }
   })
 
   test("signature changes when the speed state or its detail changes", () => {
@@ -209,7 +265,7 @@ describe("ModelStatusEngine", () => {
     const status = compute({ health: health(), speed: { state: "slow" } })
     expect(status.availability).toBe("busy")
     expect(status.reasonCode).toBe("LOCAL_SPEED_SLOW")
-    expect(status.source).toBe("provider_api")
+    expect(status.source).toBe("mixed")
     expect(status.healthConfidence).toBe("medium")
   })
 

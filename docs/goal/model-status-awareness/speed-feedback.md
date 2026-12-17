@@ -33,20 +33,21 @@ slow(样本) = ttft > max(absolute_floor_ms, baseline × slow_ratio)      # 有�
   最近 min_samples 个样本中慢占比 ≥ slow_share
 
 恢复：连续正常 ≥ recover_consecutive（滞回，防闪烁）
-失效：距上次样本 > stale_ms → unknown（不参与着色）
+失效：距上次样本 > stale_ms → unknown（不再判慢；颜色回到健康状态，置信度降级）
 ```
 
 ## 与状态机的融合
 
-只影响"服务健康 = healthy"这一行：
+只影响"服务健康 = healthy"这一行；本地运行（active / queued）不参与颜色决策：
 
-| 服务健康 \ 本地运行 | idle | queued / active |
+| 服务健康 \ 响应性能 | speed normal / unknown | speed slow |
 |---|---|---|
-| healthy + speed normal/unknown | 绿 | 黄（本地占用） |
-| **healthy + speed slow** | **黄 `HIGH_LATENCY`** | 黄（`LOCAL_REQUEST_*` 优先，Tooltip 追加"响应变慢"） |
+| healthy | 绿（`unknown` 时 `healthConfidence` 降级 + Tooltip「暂无性能样本」） | **黄 `LOCAL_SPEED_SLOW`** |
 | degraded / unknown / unavailable | 不被速度覆盖 | 不被速度覆盖 |
 
 `speed` / `speedDetail` 随 `ModelStatus` 一起下发；`signature()` 含 `speed`，状态变化会推送事件。
+
+样本只在请求结束时入窗（`firstToken` 只记录不判定），因此在途请求不会即时变色。
 
 ## 配置（`config.model_status.speed`，默认开启、阈值保守）
 
@@ -73,7 +74,9 @@ slow(样本) = ttft > max(absolute_floor_ms, baseline × slow_ratio)      # 有�
 
 ## UI
 
-Tooltip 追加：`响应变慢（本地实测，不代表服务商负载） · P90 6.2s · baseline 2.1s`；探测兜底时追加 `probe`。
+标题随 `reasonCode` 变化：`LOCAL_SPEED_SLOW` 显示「响应较慢」，Provider 降级类显示「服务繁忙」。
+Tooltip 追加：`本地实测响应变慢（不代表服务商负载） · P90 6.2s · baseline 2.1s`；探测兜底时追加 `probe`。
+`speed = unknown` 且服务可用时追加「暂无性能样本」。
 
 ## 测试
 

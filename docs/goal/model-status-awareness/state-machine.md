@@ -1,24 +1,26 @@
 # 状态机（state-machine）
 
-## 1. 两个正交维度
+## 1. 三个维度
 
-| 维度 | 取值 | 是否受 TTL 影响 |
-|---|---|---|
-| 本地运行（**客户端级聚合**，跨目录共享） | `idle` / `queued` / `active` | 否（实时） |
-| 服务健康（**按模型**，随解析后的端点隔离） | `healthy` / `degraded` / `unavailable` / `unknown` | 是（TTL + retryAfter） |
-| 模型级确定性标记 | `MODEL_NOT_FOUND` / `MODEL_ACCESS_DENIED` | 否（直到一次成功调用/探测清除） |
-| 账号级确定性错误 | `AUTH_FAILED` / `QUOTA_EXHAUSTED` | 否（同上） |
+| 维度 | 取值 | 是否参与圆点颜色 | 是否受 TTL 影响 |
+|---|---|---|---|
+| 服务健康（**按模型**，随解析后的端点隔离） | `healthy` / `degraded` / `unavailable` / `unknown` | 是 | 是（TTL + retryAfter） |
+| 响应性能（本地实测滑动窗口） | `unknown` / `normal` / `slow` | 是（只把 healthy 降级为黄） | 是（样本 `stale_ms`） |
+| 本地运行（**客户端级聚合**，跨目录共享） | `idle` / `queued` / `active` | **否**，仅作为 `activeRequests` / `queuedRequests` 展示 | 否（实时） |
+| 模型级确定性标记 | `MODEL_NOT_FOUND` / `MODEL_ACCESS_DENIED` | 是 | 否（直到一次成功调用/探测清除） |
+| 账号级确定性错误 | `AUTH_FAILED` / `QUOTA_EXHAUSTED` | 是 | 否（同上） |
+
+> 变更说明（PR #1279）：本地运行维度不再参与颜色决策。此前 `active` / `queued` 会直接返回
+> `busy`，并掩盖 provider 降级、限流与健康过期的原因；现在占用只体现在 Tooltip 与圆点外环。
 
 ## 2. 合成表
 
-| 服务健康 \ 本地运行 | idle | queued | active |
-|---|---|---|---|
-| healthy | available | busy | busy |
-| degraded | busy | busy | busy |
-| unknown | unknown | busy※ | busy※ |
-| unavailable | unavailable | unavailable | unavailable |
-
-※ `reasonCode = LOCAL_REQUEST_*`，`healthConfidence = low`，Tooltip 追加「服务状态未确认」。
+| 服务健康 \ 响应性能 | speed normal / unknown | speed slow |
+|---|---|---|
+| healthy | available（`unknown` 时 `healthConfidence` 降级，Tooltip 标注「暂无性能样本」） | busy（`LOCAL_SPEED_SLOW`） |
+| degraded | busy（降级原因码） | busy（降级原因码优先） |
+| unknown | unknown | unknown |
+| unavailable | unavailable | unavailable |
 
 模型级/账号级确定性错误优先于上表，直接 `unavailable`。
 
@@ -27,10 +29,17 @@
 1. 模型级确定性标记
 2. 账号级确定性错误
 3. provider 连续失败达阈值（`PROVIDER_UNAVAILABLE`）
-4. 本地运行（`LOCAL_REQUEST_ACTIVE` > `LOCAL_REQUEST_QUEUED`）
+4. 无新鲜健康数据（`CHECKING` / `STATUS_STALE` / `STATUS_UNKNOWN` / `NETWORK_ERROR` / `MODEL_NOT_LISTED`）
 5. provider 降级（`PROVIDER_RATE_LIMITED` > `PROVIDER_BUSY` > `HIGH_LATENCY` > `PROVIDER_ERROR_TRANSIENT`）
-6. `NETWORK_ERROR` / `REQUEST_TIMEOUT` / `STATUS_STALE` / `CHECKING` / `STATUS_UNKNOWN`
-7. `IDLE`
+6. healthy + speed slow → `LOCAL_SPEED_SLOW`
+7. `IDLE`（healthy + speed normal / unknown）
+8. 其余 `unknown`
+
+`LOCAL_REQUEST_ACTIVE` / `LOCAL_REQUEST_QUEUED` 保留在枚举中（兼容旧版 sidecar 推送与 SDK 类型），
+但引擎**不再产出**，任何输入都不会返回这两个 reasonCode。
+
+`source` 语义：健康来源（`provider_api` / `inference`）；无新鲜健康时为 `runtime`；
+结论由本地速度推断（`LOCAL_SPEED_SLOW`）驱动时为 `mixed`。不再由本地占用决定。
 
 ## 4. 异常分类与升级
 
@@ -59,6 +68,9 @@
 - `retryAfter` 窗口优先于 TTL：窗口内抑制探测、不降级为灰色。
 - 红色恢复需要一次有效成功（探测成功或真实调用成功）。
 - 成功调用会把健康置为 `healthy`（`source: inference`）并清零失败计数与确定性标记。
+- 性能样本过期（`stale_ms`）后 `speed` 回到 `unknown`：**不改变颜色**（健康为绿时仍为绿），
+  只降低 `healthConfidence` 并在 Tooltip 标注「暂无性能样本」。
+- 速度样本只在请求结束时入窗（`firstToken` 只记录不判定），因此在途请求不会即时变色。
 
 ## 6. 防竞争
 

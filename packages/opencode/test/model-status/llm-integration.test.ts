@@ -141,7 +141,7 @@ async function resolveModel() {
 }
 
 describe("model status integration with the LLM entry point", () => {
-  test("an in-flight request is busy and a completed request recovers", async () => {
+  test("an in-flight request never turns the model yellow and a completed request recovers", async () => {
     let release: (() => void) | undefined
     const gate = new Promise<void>((resolve) => {
       release = resolve
@@ -155,10 +155,10 @@ describe("model status integration with the LLM entry point", () => {
 
       const running = llm.runPromise((svc) => svc.stream(input({ model })).pipe(Stream.runDrain))
       await Bun.sleep(150)
-      const busy = ModelStatus.get(KEY)
-      expect(busy?.availability).toBe("busy")
-      expect(busy?.reasonCode).toBe("LOCAL_REQUEST_ACTIVE")
-      expect(busy?.activeRequests).toBe(1)
+      const inflight = ModelStatus.get(KEY)
+      expect(inflight?.availability).toBe("unknown")
+      expect(inflight?.reasonCode).toBe("STATUS_UNKNOWN")
+      expect(inflight?.activeRequests).toBe(1)
 
       release?.()
       await running

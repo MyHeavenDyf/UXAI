@@ -204,3 +204,74 @@ modelKey = <providerID> + "::" + encodeURIComponent(modelID)
 ### D-18 断连一律显示未知
 
 **决策**：前端 `availabilityOf()` 在未连接时返回 `unknown`，圆点与 Tooltip 均使用它；`server.connected` 触发强制重拉快照。
+
+---
+
+## 语义变更轮（PR #1279）：圆点不再表示"本客户端在用"
+
+### D-19 本地占用不参与颜色决策
+
+**决策**：`engine.compute()` 移除 `inUse → busy` 分支。圆点颜色只由「服务健康 + 响应性能」决定；
+`activeRequests` / `queuedRequests` 仍是状态字段，但只用于展示。
+
+**原因**：单个客户端的请求数不能代表 Provider 负载；只要有请求就变黄会让圆点失去信息量，
+并且会**掩盖** Provider 限流 / 降级与健康过期的原因（此前本地占用分支优先级高于这些分支）。
+
+**影响**：
+- 降级 / 限流 / 过期原因现在能正确显示（本次修复的主要收益）。
+- 不可探测 Provider 的首个请求进行中由黄变灰，成功后变绿。
+- `tracker.ts` / `speed.ts` 不需要改动，仅回归。
+- 属于产品语义变更：需产品确认，并同步 `state-machine.md` / `model-status-design.md` /
+  `test-plan.md` / `acceptance-report.md` / `api-specification.md`。
+
+**备选**：保留"占用即黄"、另加一档颜色（放弃：占用与服务状态语义混用）。
+
+### D-20 健康但无性能样本 = 绿色 + 置信度降级
+
+**决策**：`speed = unknown`（冷启动未满 `min_samples`、样本过期、速度检测关闭）时，
+健康为 `healthy` 仍返回 `available`，但 `healthConfidence` 降级（`provider_api` → `medium`，
+`inference` → `low`），Tooltip 标注「暂无性能样本」。
+
+**原因**：无样本既不能证明正常也不能证明变慢。若判黄会让空闲模型长期变黄，并间接让
+"请求数"重新影响颜色（停请求 → 样本过期 → 变黄）；若判灰则会把"服务可用"误报成未知。
+
+**影响**：灰色只由健康维度触发；性能维度未知不产生黄/灰。
+
+**备选**：判灰（放弃：与"服务可用"矛盾）；判黄（放弃：空闲即黄）。
+
+### D-21 `signature()` 保留请求计数
+
+**决策**：`signature()` 继续包含 `activeRequests` / `queuedRequests`，请求数变化仍推送
+`model.status.updated`；但计数变化不得改变 `availability` / `reasonCode` / `healthConfidence`。
+
+**原因**：Tooltip 数字实时更新依赖该事件；从签名移除计数会让 Tooltip 停止更新。
+
+**影响**：事件量与现状一致；后续若要降量，再单独评估"拆分为独立 usage 事件"。
+
+### D-22 `source` 语义重定义
+
+**决策**：`source` = 健康来源（`provider_api` / `inference`）；无新鲜健康时为 `runtime`；
+结论由本地速度推断驱动（`LOCAL_SPEED_SLOW`）时为 `mixed`。不再由 `inUse` 决定。
+
+**原因**：占用不再参与决策，`mixed` / `runtime` 的旧语义会失真。
+
+### D-23 `LOCAL_REQUEST_*` 保留枚举但不再产出
+
+**决策**：`LOCAL_REQUEST_ACTIVE` / `LOCAL_REQUEST_QUEUED` 保留在 `REASON_CODES`（标注
+`@deprecated`），引擎不再返回；新增单测断言任何输入都不会产出这两个 reasonCode。
+
+**原因**：删除会破坏 SDK 生成类型与旧版 sidecar 推送的兼容；保留但不可达可兼顾安全与兼容。
+
+**备选**：彻底删除并重新生成 SDK（放弃：破坏面更大）。
+
+### D-24 UI：标题随 `reasonCode` 变化，占用改用外环
+
+**决策**：
+- 标题不再固定取 `availability` 文案：`LOCAL_SPEED_SLOW` → 「响应较慢」，Provider 降级类 → 「服务繁忙」。
+- 新增 queued 行与「暂无性能样本」行。
+- "本客户端正在使用"改用圆点外环（`data-in-use` + ring）表达，不占用绿 / 黄 / 红 / 灰四色。
+
+**原因**：本地实测变慢显示为「繁忙」会误导用户；移除占用颜色后需要一个非颜色的占用信号。
+
+**影响**：文案与 Tooltip 逻辑抽到纯函数 `octoapp/utils/model-status-text.ts` 并单测覆盖。
+
