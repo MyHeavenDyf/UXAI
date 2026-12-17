@@ -564,9 +564,10 @@ export const DialogMemory: Component = () => {
         @keyframes memory-toggle-spin {
           to { transform: rotate(360deg); }
         }
+        /* 弹窗最大 1400x800;小窗口按视口收缩,左右/上下各固定留出 32px 空隙,不贴外层窗口 */
         [data-slot="dialog-container"]:has(.memory-dialog) {
-          width: min(calc(100vw - 32px), 1400px) !important;
-          height: min(calc(100vh - 32px), 800px) !important;
+          width: min(1400px, calc(100vw - 64px)) !important;
+          height: min(800px, calc(100vh - 64px)) !important;
         }
         .memory-dialog {
           border-radius: 20px !important;
@@ -691,7 +692,7 @@ export const DialogMemory: Component = () => {
           <aside
             data-memory-nav
             style={{
-              width: "240px",
+              width: "clamp(160px, 18vw, 240px)",
               "flex-shrink": 0,
               padding: "8px 16px 16px",
               "border-right": `1px solid ${line}`,
@@ -781,8 +782,8 @@ export const DialogMemory: Component = () => {
               "min-height": "0",
               display: "flex",
               "flex-direction": "column",
-              gap: "24px",
-              padding: "24px",
+              gap: "clamp(12px, 2vw, 24px)",
+              padding: "clamp(12px, 2vw, 24px)",
               "box-sizing": "border-box",
             }}
           >
@@ -842,7 +843,7 @@ export const DialogMemory: Component = () => {
             </Show>
 
             <Show when={activeTab() === "categories"}>
-              <div style={{ display: "flex", "flex-direction": "column", gap: "24px", flex: "1", "min-height": "0" }}>
+              <div style={{ display: "flex", "flex-direction": "column", gap: "clamp(12px, 2vw, 24px)", flex: "1", "min-height": "0" }}>
                 <div
                   style={{
                     display: "flex",
@@ -906,7 +907,7 @@ export const DialogMemory: Component = () => {
                 </div>
               </Show>
               <Show when={!store.store.loading && filtered().length > 0}>
-              <table style={{ width: "100%", "border-collapse": "collapse", "table-layout": "fixed" }}>
+              <table style={{ width: "100%", "min-width": "840px", "border-collapse": "collapse", "table-layout": "fixed" }}>
                 <colgroup>
                   <For each={COLUMNS}>{(column) => <col style={{ width: column.width }} />}</For>
                 </colgroup>
@@ -918,15 +919,15 @@ export const DialogMemory: Component = () => {
                           scope="col"
                           style={{
                             position: "relative",
-                            height: "48px",
+                            // 设计稿:表头高度 40px,文字统一加粗(Medium 500)
+                            height: "40px",
                             padding: "9px 16px 9px 9px",
                             background: subtle,
                             "text-align": "left",
                             "font-family": formFont,
                             "font-size": "14px",
                             "line-height": "22px",
-                            // 设计稿:作用范围、操作两列表头加粗,其余常规
-                            "font-weight": column.key === "scope" || column.key === "actions" ? 500 : 400,
+                            "font-weight": 500,
                             color: text,
                             ...(index() === 0 ? { "padding-left": "16px" } : {}),
                           }}
@@ -937,7 +938,8 @@ export const DialogMemory: Component = () => {
                               style={{
                                 position: "absolute",
                                 left: "0",
-                                top: "14px",
+                                top: "50%",
+                                transform: "translateY(-50%)",
                                 width: "1px",
                                 height: "12px",
                                 "border-radius": "999px",
