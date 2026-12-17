@@ -275,3 +275,21 @@ modelKey = <providerID> + "::" + encodeURIComponent(modelID)
 
 **影响**：文案与 Tooltip 逻辑抽到纯函数 `octoapp/utils/model-status-text.ts` 并单测覆盖。
 
+### D-25 在途无响应参与颜色（`LOCAL_INFLIGHT_SLOW`）
+
+**决策**：新增"在途等待"维度——本客户端**已发出、仍在执行、尚未拿到首 token** 的请求，
+等待超过 `inflight_slow_ms`（默认 60s）时返回 `busy` + `LOCAL_INFLIGHT_SLOW`，
+并把最长等待 `inflightWaitMs` 随状态下发（Tooltip 显示「在途请求已等待 Ns」）。
+优先级：低于红色与 provider 降级，高于健康过期 / 未知；排队等重试、已出首 token 的请求不计入。
+
+**原因**：圆点原本只反映跨请求统计（样本在请求结束时才入窗），导致"对话里已提示模型响应较慢、
+指示灯仍是绿的"。在途无响应是**当前事实**，与"请求数量"不同，不违反 D-19。
+
+**影响**：
+- 等待时长用单调时钟（`TrackedRequest.updatedAtMono`），与 D-20/D-22 的时钟口径一致。
+- `inflightWaitMs` 参与 `signature()`：在途期间由清扫定时器（默认 5s）重算并推送，Tooltip 与变色都依赖它。
+- 阈值可配置（`config.model_status.inflight_slow_ms`）；SDK 已重新生成。
+- 已知边界见 `known-issues.md` K-18：后端不知道工具执行 / 长生成，可能与对话提示口径不一致。
+
+**备选**：只在 Tooltip 显示等待时长、不变色（放弃：用户反馈的正是"灯还是绿的"）。
+

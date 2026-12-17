@@ -27,15 +27,15 @@ function keys(value: ModelStatusValue | undefined, availability: ModelStatusValu
 }
 
 describe("modelStatusLines", () => {
-  test("a locally measured slowdown is titled as slow, not as a busy provider", () => {
+  test("a locally measured slowdown carries the disclaimer and the detail in its title", () => {
     const lines = modelStatusLines({
       value: status({ availability: "busy", reasonCode: "LOCAL_SPEED_SLOW", speed: "slow", speedDetail: "P90 6.0s" }),
       availability: "busy",
       checking: false,
       connected: true,
     })
-    expect(lines[0]?.key).toBe("model.status.slow")
-    expect(lines[1]).toEqual({ key: "model.status.reason.localSpeedSlow", detail: "P90 6.0s" })
+    // 标题已写明"本地实测"，不再重复一条原因行
+    expect(lines).toEqual([{ key: "model.status.speed.slow", detail: "P90 6.0s" }])
   })
 
   test("provider side signals stay titled as a busy service", () => {
@@ -85,6 +85,36 @@ describe("modelStatusLines", () => {
     expect(lines).toContainEqual({ key: "model.status.speed.slow", detail: "P90 9.0s" })
   })
 
+  test("an unresponsive in-flight request is titled as such and shows the wait", () => {
+    const lines = modelStatusLines({
+      value: status({ availability: "busy", reasonCode: "LOCAL_INFLIGHT_SLOW", inflightWaitMs: 75_000, activeRequests: 1 }),
+      availability: "busy",
+      checking: false,
+      connected: true,
+    })
+    expect(lines[0]?.key).toBe("model.status.inflightSlow")
+    expect(lines).toContainEqual({ key: "model.status.inflightWait", count: 75 })
+    // 本地观测的标题已说明来源，不再重复一条原因行
+    expect(lines.map((line) => line.key)).not.toContain("model.status.reason.unknown")
+  })
+
+  test("the in-flight wait is shown once it is long enough, whatever the colour", () => {
+    const waiting = modelStatusLines({
+      value: status({ inflightWaitMs: 3_000 }),
+      availability: "available",
+      checking: false,
+      connected: true,
+    })
+    expect(waiting).toContainEqual({ key: "model.status.inflightWait", count: 3 })
+    const fresh = modelStatusLines({
+      value: status({ inflightWaitMs: 400 }),
+      availability: "available",
+      checking: false,
+      connected: true,
+    })
+    expect(fresh.map((line) => line.key)).not.toContain("model.status.inflightWait")
+  })
+
   test("a disconnected client only reports the network problem", () => {
     const lines = keys(status({ activeRequests: 1 }), "unknown", false)
     expect(lines).toEqual(["model.status.unknown", "model.status.reason.networkError"])
@@ -92,6 +122,16 @@ describe("modelStatusLines", () => {
 
   test("checking is appended to the title", () => {
     const lines = modelStatusLines({ value: undefined, availability: "unknown", checking: true, connected: true })
+    expect(lines.map((line) => line.key)).toEqual(["model.status.unknown", "model.status.checking"])
+  })
+
+  test("a checking reason is not repeated by the checking line", () => {
+    const lines = modelStatusLines({
+      value: status({ availability: "unknown", reasonCode: "CHECKING" }),
+      availability: "unknown",
+      checking: true,
+      connected: true,
+    })
     expect(lines.map((line) => line.key)).toEqual(["model.status.unknown", "model.status.checking"])
   })
 

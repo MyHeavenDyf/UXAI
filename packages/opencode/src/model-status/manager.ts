@@ -312,6 +312,8 @@ function recompute(state: State, keys?: Iterable<string>, options?: { publish?: 
       definitive: state.definitive.get(modelKey),
       checking: state.checking.has(modelKey),
       speed: speedInput(state, modelKey, nowMono),
+      inflightWaitMs: clientTracker.pendingWait(modelKey, nowMono),
+      inflightSlowMs: state.config.inflightSlowMs,
       now,
       nowMono,
       ttlMs: state.config.ttlMs,

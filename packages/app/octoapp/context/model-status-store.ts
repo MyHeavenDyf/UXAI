@@ -21,6 +21,8 @@ export interface ModelStatusValue {
   /** Local speed inference; only ever turns a healthy model yellow. */
   speed?: "unknown" | "normal" | "slow"
   speedDetail?: string
+  /** Longest wait of a local request that has not produced a first token yet (display only). */
+  inflightWaitMs?: number
   sequence: number
 }
 

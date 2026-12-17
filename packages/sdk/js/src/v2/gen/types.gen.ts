@@ -140,6 +140,7 @@ export type ModelStatus = {
     | "MODEL_ACCESS_DENIED"
     | "MODEL_NOT_LISTED"
     | "LOCAL_SPEED_SLOW"
+    | "LOCAL_INFLIGHT_SLOW"
     | "PROVIDER_UNAVAILABLE"
     | "NETWORK_ERROR"
     | "REQUEST_TIMEOUT"
@@ -153,6 +154,7 @@ export type ModelStatus = {
   healthConfidence?: "high" | "medium" | "low"
   speed?: "unknown" | "normal" | "slow"
   speedDetail?: string
+  inflightWaitMs?: number
   sequence: number
 }
 
@@ -1414,6 +1416,7 @@ export type Config = {
     startup_batch_gap_ms?: number
     manual_min_interval_ms?: number
     max_request_age_ms?: number
+    inflight_slow_ms?: number
     sweep_ms?: number
     speed?: {
       enabled?: boolean

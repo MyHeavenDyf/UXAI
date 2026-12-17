@@ -36,6 +36,9 @@ export const Info = Schema.Struct({
   max_request_age_ms: Schema.optional(PositiveInt).annotate({
     description: "Safety net: tracked requests older than this are dropped (default: 1800000)",
   }),
+  inflight_slow_ms: Schema.optional(PositiveInt).annotate({
+    description: "In-flight wait without a first token above which the model counts as unresponsive (default: 60000)",
+  }),
   sweep_ms: Schema.optional(PositiveInt).annotate({
     description: "How often stale health and leaked request entries are swept (default: 5000)",
   }),

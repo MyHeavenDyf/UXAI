@@ -26,6 +26,8 @@ export const DEFAULTS = {
   manualMinIntervalMs: 5_000,
   /** Safety net: tracked requests older than this are dropped. */
   maxRequestAgeMs: 30 * 60_000,
+  /** In-flight wait (no first token yet) above which the model counts as unresponsive. */
+  inflightSlowMs: 60_000,
   /** How often stale health / leaked request entries are swept. */
   sweepMs: 5_000,
   /** Speed inference (local measurement only, never a provider load claim). */
@@ -57,6 +59,7 @@ export type Config = {
   startupBatchGapMs: number
   manualMinIntervalMs: number
   maxRequestAgeMs: number
+  inflightSlowMs: number
   sweepMs: number
   speed: SpeedConfig
 }
@@ -73,6 +76,7 @@ export interface Overrides {
   startup_batch_gap_ms?: number
   manual_min_interval_ms?: number
   max_request_age_ms?: number
+  inflight_slow_ms?: number
   sweep_ms?: number
   speed?: {
     enabled?: boolean
@@ -105,6 +109,7 @@ export function resolve(overrides?: Overrides): Config {
     startupBatchGapMs: positive(overrides?.startup_batch_gap_ms, DEFAULTS.startupBatchGapMs),
     manualMinIntervalMs: positive(overrides?.manual_min_interval_ms, DEFAULTS.manualMinIntervalMs),
     maxRequestAgeMs: positive(overrides?.max_request_age_ms, DEFAULTS.maxRequestAgeMs),
+    inflightSlowMs: positive(overrides?.inflight_slow_ms, DEFAULTS.inflightSlowMs),
     sweepMs: positive(overrides?.sweep_ms, DEFAULTS.sweepMs),
     speed: resolveSpeed(overrides?.speed),
   }
