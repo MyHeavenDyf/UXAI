@@ -31,6 +31,15 @@ import {
 
 /** Poll cadence while no plan exists; an unsettled plan refreshes every 5th tick. */
 const POLL_MS = 2_000
+/**
+ * Ceiling of the empty-poll backoff. A session without a plan never needs the
+ * 2s cadence: every empty `load()` costs a family query plus — when the family
+ * query comes back empty — a paged scan of the whole workspace, and ordinary
+ * sessions stay plan-less forever. Doubling from `POLL_MS` up to this cap keeps
+ * a plan created by another runtime visible within ~30s (and immediately on
+ * focus) while cutting the request rate of a plan-less session by ~15x.
+ */
+const IDLE_POLL_MAX_MS = 30_000
 /** Two triggers for the same target inside this window collapse into one request. */
 const DEDUPE_MS = 1_000
 
@@ -154,6 +163,7 @@ function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => 
           )
         }
 
+        /** Resolves to whether a plan of this family was found (drives the idle backoff). */
         const load = async () => {
           const started = ++generation
           const ids = family()
@@ -161,23 +171,24 @@ function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => 
           // Exact family query first: the server filters by owner, so a plan
           // buried under newer plans of other sessions is never missed.
           const exact = await collectPlanPages(target, { sessionIDs: [...ids] }, controller.signal, () => !disposed && started === generation)
-          if (!exact) return
+          if (!exact) return false
           let candidates = exact.filter((item) => belongs(item.sessionID))
           if (candidates.length === 0) {
             // The client can only name sessions its store knows; a plan owned by
             // a delegated child the store never loaded still belongs to this
             // family, so fall back to a paged scan of the workspace.
             const scanned = await collectPlanPages(target, {}, controller.signal, () => !disposed && started === generation)
-            if (!scanned) return
+            if (!scanned) return false
             candidates = scanned.filter((item) => belongs(item.sessionID))
           }
           // A settled plan must not hide one that is still running in the same family.
           const found = candidates.find((item) => planIsUnsettled(item)) ?? candidates[0]
-          if (!found) return
+          if (!found) return false
           // A stale list response may neither overwrite the selected plan nor
           // take the watch over.
-          if (!apply(found, started)) return
+          if (!apply(found, started)) return false
           attach(found)
+          return true
         }
 
         const deduped = (key: string) => {
@@ -188,14 +199,20 @@ function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => 
         }
 
         let ticks = 0
+        /** Consecutive loads that found no plan: drives the idle backoff below. */
+        let empty = 0
         const tick = () => {
           if (disposed) return
           if (typeof document !== "undefined" && document.visibilityState === "hidden") return
           const currentPlan = plan()
           if (!currentPlan) {
-            if (!deduped("load")) void load()
+            if (!deduped("load"))
+              void load().then((found) => {
+                if (!found && !disposed) empty += 1
+              })
             return
           }
+          empty = 0
           // The event bus is in-process: a write from another runtime only shows
           // up on a refetch, so an unsettled plan keeps refreshing itself (every
           // 10s) and a settled one is re-listed in case a newer plan took its place.
@@ -209,6 +226,9 @@ function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => 
         // Focus refresh: coming back to the window must not show a stale plan.
         const onFocus = () => {
           if (disposed) return
+          // The user is looking at the dock again: drop the backoff so the next
+          // scheduled tick is back at the base cadence.
+          empty = 0
           const currentPlan = plan()
           if (!currentPlan) {
             if (!deduped("load")) void load()
@@ -217,8 +237,19 @@ function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => 
           if (!deduped(`plan:${currentPlan.planId}`)) void refresh(currentPlan.planId)
         }
 
+        /** Next tick: base cadence while a plan is on screen, doubling backoff while none is. */
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const schedule = () => {
+          if (disposed) return
+          const delay = plan() ? POLL_MS : Math.min(POLL_MS * 2 ** empty, IDLE_POLL_MAX_MS)
+          timer = setTimeout(() => {
+            tick()
+            schedule()
+          }, delay)
+        }
+
         void load()
-        const timer = setInterval(tick, POLL_MS)
+        schedule()
         if (typeof window !== "undefined") window.addEventListener("focus", onFocus)
         if (typeof document !== "undefined") document.addEventListener("visibilitychange", onFocus)
 
@@ -228,7 +259,7 @@ function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => 
           // goes with it.
           generation += 1
           controller.abort()
-          clearInterval(timer)
+          clearTimeout(timer)
           if (typeof window !== "undefined") window.removeEventListener("focus", onFocus)
           if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onFocus)
           unwatch?.()

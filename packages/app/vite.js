@@ -66,5 +66,8 @@ export default [
     },
   },
   tailwindcss(),
-  solidPlugin(),
+  // solid-refresh 让 dev 下每个 .tsx 多付 ~64% 的 babel 时间(实测 17.9ms vs 3.2ms/文件),
+  // 1000 个模块的图上就是数秒 CPU。需要更快的 dev 启动时用 OCTO_DEV_HMR=0 关掉组件级热更新
+  // (退回整页 reload),默认保持热更新。
+  solidPlugin({ hot: process.env.OCTO_DEV_HMR !== "0" }),
 ]

@@ -262,7 +262,12 @@ export function createMainWindow() {
 
   // SPEC-INS-011 阶段3:把 renderer console 全量转发到 electron-log 文件(userData/logs,5MB 滚动),
   // 作"绝对不漏"兜底——偶现/崩溃前/结构化没捕获到的日志也落盘。level: 0=verbose 1=info 2=warning 3=error
+  // dev 例外:electron-log 的 file transport 是 writeFileSync(同步),而 dev 下 renderer console 量被
+  // vite/HMR/solid-refresh 自身日志放大一个数量级,逐条同步落盘会把主线程拖成瓶颈。dev 只转发
+  // warning/error;需要全量时设 OCTO_RENDERER_CONSOLE_LOG=1。打包态行为不变。
+  const forwardAllConsole = !process.env.ELECTRON_RENDERER_URL || process.env.OCTO_RENDERER_CONSOLE_LOG === "1"
   win.webContents.on("console-message", (_event, level: number, message: string) => {
+    if (!forwardAllConsole && level < 2) return
     const fn = level >= 3 ? insightDebugLog.error : level === 2 ? insightDebugLog.warn : insightDebugLog.info
     fn(`[renderer] ${message}`)
   })

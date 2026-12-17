@@ -290,13 +290,27 @@ export type PartComponent = Component<MessagePartProps>
 export const PART_MAPPING: Record<string, PartComponent | undefined> = {}
 
 const TEXT_RENDER_PACE_MS = 24
+/**
+ * Every paced frame re-parses (marked + shiki + katex), sanitizes and morphs
+ * the *whole* markdown block, so one frame costs O(length) while the frame rate
+ * stays constant — a long answer is O(n²) over the stream. Interval and chunk
+ * size therefore scale with what is already on screen: short answers keep the
+ * 24ms cadence, long ones settle near ~10 frames/s instead of ~40.
+ */
+const TEXT_RENDER_PACE_MAX_MS = 120
+const TEXT_RENDER_STEP_MAX = 120
 const TEXT_RENDER_SNAP = /[\s.,!?;:)\]]/
+
+/** Milliseconds until the next frame, given how much text is already shown. */
+function pace(shown: number) {
+  return Math.min(TEXT_RENDER_PACE_MAX_MS, TEXT_RENDER_PACE_MS + Math.floor(shown / 64))
+}
 
 function step(size: number) {
   if (size <= 12) return 2
   if (size <= 48) return 4
   if (size <= 96) return 8
-  return Math.min(24, Math.ceil(size / 8))
+  return Math.min(TEXT_RENDER_STEP_MAX, Math.ceil(size / 8))
 }
 
 function next(text: string, start: number) {
@@ -337,7 +351,7 @@ function createPacedValue(getValue: () => string, live?: () => boolean) {
     }
     const end = next(text, shown.length)
     sync(text.slice(0, end))
-    if (end < text.length) timeout = setTimeout(run, TEXT_RENDER_PACE_MS)
+    if (end < text.length) timeout = setTimeout(run, pace(end))
   }
 
   createEffect(() => {
@@ -353,7 +367,7 @@ function createPacedValue(getValue: () => string, live?: () => boolean) {
       return
     }
     if (text.length === shown.length || timeout) return
-    timeout = setTimeout(run, TEXT_RENDER_PACE_MS)
+    timeout = setTimeout(run, pace(shown.length))
   })
 
   onCleanup(() => {

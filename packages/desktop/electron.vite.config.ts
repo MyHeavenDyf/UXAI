@@ -181,9 +181,23 @@ export default defineConfig(({ mode, command }) => {
       plugins: [appPlugin, octoMockPlugin(), sharePagePlugin(), sentry, octoEnvDebugPlugin],
       publicDir: "../../../app/public",
       root: "src/renderer",
+      // 依赖扫描入口显式指向真实入口,启动期一次把 node_modules 依赖预打包完,
+      // 避免运行中才发现新依赖、触发整页 reload(node_modules/.vite 下残留的 deps_temp_* 就是这么来的)。
+      // 注意:不要把 @opencode-ai/* 加进 optimizeDeps.include —— 这些 workspace 包的 exports 直指
+      // .ts/.tsx 源码,预打包走 esbuild 而非 solid babel,JSX 会编译成错误的运行时。它们的开销靠上面的 warmup 缓解。
+      optimizeDeps: {
+        entries: ["index.html"],
+        // Vditor 现在是懒加载(见 design-plan-renderer.tsx):不在首屏图里,但要在启动期预打包好,
+        // 否则第一次点「编辑」才被发现会触发一次整页 reload。
+        include: ["vditor"],
+      },
       // 分享对话查看页(/design/agent/share/*.html)调用的 API 走 mock server(3456)做本地联调;
       // 生产部署后页面同源调真实后端,无需 proxy。
       server: {
+        // dev 首屏要等 1000+ 个 workspace 源码模块逐个 transform(实测 .tsx ~18ms/个),
+        // 串行 waterfall 直接把启动拖成十几秒。warmup 让入口图在 server 就绪后后台先 transform,
+        // 首屏请求到的是已缓存的 transform 结果。
+        warmup: { clientFiles: ["./index.tsx"] },
         proxy: {
           "/main/rest.root/octoAgentServer/agentSession": {
             target: "http://localhost:3456",

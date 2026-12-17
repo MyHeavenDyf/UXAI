@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, writeFileSync, cpSync, readdirSync, statSync, globSync, createWriteStream } from "node:fs"
 // lstat 用 fs/promises 版(异步,handler 本就 async):避免把 lstatSync 加到上面那条被 jk 标记
 // 包裹的 fs import 行上 —— 内网合并时该行常冲突,曾把我们加的 lstatSync 吃掉致 ReferenceError。
-import { mkdir, readFile, writeFile, lstat, stat, unlink, rm, copyFile, rename } from "node:fs/promises"
+import { mkdir, readFile, writeFile, lstat, stat, unlink, rm, copyFile, rename, readdir } from "node:fs/promises"
 import * as http from "node:http"
 import { dirname, extname, join, basename, resolve as resolvePath, sep, isAbsolute } from "node:path"
 import { homedir, tmpdir } from "node:os"
@@ -1067,31 +1067,36 @@ export function registerIpcHandlers(deps: Deps) {
     }
   })
 
+  // 递归列目录。整条链路走异步 fs:原来的 readdirSync/statSync 在指向大目录(尤其含
+  // node_modules 的工作区根)时会把主进程主线程整段卡住,期间窗口响应不了任何 IPC。
+  // node_modules 一律跳过:调用方列的都是产物/预览/历史目录,依赖目录只会把结果撑到几万条。
   ipcMain.handle("list-directory", async (_event: IpcMainInvokeEvent, dirPath: string) => {
     const results: Array<{ path: string; type: "file" | "directory"; size?: number }> = []
 
-    if (!existsSync(dirPath)) return results
-
-    function walk(currentPath: string, basePath: string) {
-      const entries = readdirSync(currentPath, { withFileTypes: true })
-      for (const entry of entries) {
+    const walk = async (currentPath: string, basePath: string) => {
+      for (const entry of await readdir(currentPath, { withFileTypes: true })) {
+        if (entry.name === "node_modules") continue
         const fullPath = join(currentPath, entry.name)
         const relativePath = fullPath.slice(basePath.length).replace(/^[\/\\]/, "")
 
         if (entry.isDirectory()) {
-          walk(fullPath, basePath)
-        } else {
-          const stat = statSync(fullPath)
-          results.push({
-            path: relativePath,
-            type: "file",
-            size: stat.size,
-          })
+          await walk(fullPath, basePath)
+          continue
         }
+        results.push({
+          path: relativePath,
+          type: "file",
+          size: (await stat(fullPath)).size,
+        })
       }
     }
 
-    walk(dirPath, dirPath)
+    try {
+      await walk(dirPath, dirPath)
+    } catch {
+      // 目录不存在 / 无权限 / 中途读失败:返回已收集到的部分,与原 existsSync 提前返回空数组一致,
+      // 不再让整条 IPC 以异常收场。
+    }
     return results
   })
 

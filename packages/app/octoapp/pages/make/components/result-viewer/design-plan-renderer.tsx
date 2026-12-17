@@ -1,8 +1,7 @@
 import { Show, createEffect, createSignal, on, onCleanup } from "solid-js"
 import type { JSX } from "solid-js"
 import { Markdown } from "@opencode-ai/ui/markdown"
-import Vditor from "vditor"
-import "vditor/dist/index.css"
+import type Vditor from "vditor"
 import { useTheme } from "@opencode-ai/ui/theme/context"
 
 const VDITOR_LOCAL_CDN = "/vendor/vditor"
@@ -89,10 +88,19 @@ export function DesignPlanRenderer(props: {
     }
   }
 
-  const initEditor = () => {
+  // Vditor 及其样式约 23MB,且只有点「编辑」才用得到:动态 import 让它留在首屏图之外
+  // (dev 下少一大段 transform,打包后少一个首屏 chunk)。
+  let editorWanted = false
+
+  const initEditor = async () => {
     if (!editorRef) return
     if (vditorInstance) return
     injectStyles()
+    editorWanted = true
+
+    const [{ default: Vditor }] = await Promise.all([import("vditor"), import("vditor/dist/index.css")])
+    // 加载期间用户可能已切回预览、或组件已卸载:此时不能再建实例。
+    if (!editorWanted || !editorRef?.isConnected) return
 
     vditorInstance = new Vditor(editorRef, {
       mode: "sv",
@@ -146,6 +154,8 @@ export function DesignPlanRenderer(props: {
   }
 
   const destroyEditor = () => {
+    // 取消尚未完成的懒加载:import 回来后不会再建实例。
+    editorWanted = false
     if (vditorInstance) {
       vditorInstance.destroy()
       vditorInstance = undefined
@@ -162,7 +172,7 @@ export function DesignPlanRenderer(props: {
   const handleEdit = () => {
     setIsEditing(true)
     requestAnimationFrame(() => {
-      initEditor()
+      void initEditor()
     })
   }
 
