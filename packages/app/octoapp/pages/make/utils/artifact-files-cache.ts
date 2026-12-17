@@ -9,6 +9,9 @@ import { fetchArtifactList, type ArtifactFiles, type ArtifactScope } from "./art
  * 而这些数据只服务于「用户主动打开的文件选择器」，切换时根本不可见。
  *
  * 现在改为：消费方打开时调用 ensureArtifactFiles()，同 key 命中短 TTL 缓存或复用 in-flight 请求。
+ *
+ * 竞态保护：invalidateArtifactFiles() 会递增代次（generation）。请求返回时若代次已变，
+ * 旧结果不回写缓存；调用方用 artifactFilesGeneration() 自行比对后再写入 UI 状态。
  */
 
 export type ArtifactFilesQuery = {
@@ -22,16 +25,24 @@ export type ArtifactFilesQuery = {
 // 文件索引只在用户打开选择器时使用，短 TTL 足够覆盖「打开 → 选中」的窗口，
 // 又能避免长时间持有大列表；文件变更时调用方会 invalidateArtifactFiles() 主动失效。
 const TTL_MS = 10_000
+const MAX_ENTRIES = 10
 
 const cache = new Map<string, { value: ArtifactFiles; at: number }>()
 const inflight = new Map<string, Promise<ArtifactFiles | null>>()
+let generation = 0
+
+/** 当前失效代次：调用方在发起请求前后比对，避免把失效前的旧列表写进 UI 状态。 */
+export function artifactFilesGeneration() {
+  return generation
+}
 
 function keyOf(query: ArtifactFilesQuery) {
   return JSON.stringify([query.url, query.directory, query.scope ?? "session", query.sessionId ?? ""])
 }
 
-/** 文件新增/编辑/删除后调用：丢弃所有缓存，下次 ensure 重新拉取。 */
+/** 文件新增/编辑/删除后调用：丢弃所有缓存并递增代次，下次 ensure 重新拉取。 */
 export function invalidateArtifactFiles() {
+  generation++
   cache.clear()
 }
 
@@ -41,10 +52,17 @@ export async function ensureArtifactFiles(
 ): Promise<ArtifactFiles | null> {
   if (!query.sessionId && !query.scope) return null
   const key = keyOf(query)
+  const startedGeneration = generation
 
   if (!options?.force) {
     const hit = cache.get(key)
-    if (hit && Date.now() - hit.at < TTL_MS) return hit.value
+    if (hit && Date.now() - hit.at < TTL_MS) {
+      // Map 保持插入顺序：删除后重新 set 即为「最近使用」
+      cache.delete(key)
+      cache.set(key, hit)
+      return hit.value
+    }
+    if (hit) cache.delete(key)
     const pending = inflight.get(key)
     if (pending) return pending
   }
@@ -75,6 +93,15 @@ export async function ensureArtifactFiles(
   const value = await request
   // 只清理自己登记的 Promise；并发的 joiner 直接复用同一个 request。
   if (inflight.get(key) === request) inflight.delete(key)
-  if (value) cache.set(key, { value, at: Date.now() })
+
+  // 拉取期间发生了失效：旧列表不回写缓存（调用方也应据此放弃写 UI 状态）
+  if (value && startedGeneration === generation) {
+    cache.set(key, { value, at: Date.now() })
+    while (cache.size > MAX_ENTRIES) {
+      const oldest = cache.keys().next().value
+      if (!oldest) break
+      cache.delete(oldest)
+    }
+  }
   return value
 }

@@ -19,8 +19,8 @@ import {
   type ArtifactFileKind,
   type ArtifactFiles,
 } from "./utils/artifact-file-api"
-import { ensureArtifactFiles, invalidateArtifactFiles } from "./utils/artifact-files-cache"
-import { fetchTabContent, invalidateTabContent } from "./utils/tab-content-cache"
+import { ensureArtifactFiles, invalidateArtifactFiles, artifactFilesGeneration } from "./utils/artifact-files-cache"
+import { fetchTabContent, invalidateTabContent, tabContentGeneration } from "./utils/tab-content-cache"
 import type { Message, Session, SessionStatus, UserMessage } from "@opencode-ai/sdk/v2/client"
 import type { FilePartInput, TextPartInput } from "@opencode-ai/sdk/v2/client"
 import { Binary } from "@opencode-ai/core/util/binary"
@@ -1567,13 +1567,79 @@ const sessionMessagesLoaded = createMemo(() => {
       },
     })
 
-  /** 子会话恢复让路首屏：主会话消息未就绪时先等（最多 2s），
-   *  避免 children + 每个子会话各一次 message 请求与首屏渲染竞争。 */
-  async function restoreChildSessionsAfterFirstPaint(sid: string) {
+  // ── 子会话消息同步：统一排队到首屏之后 ──
+  // 背景：会话切换时 plan/pattern 的 scan/restore 路径会直接同步子会话消息，与首屏竞争。
+  // 现在统一入队：主会话消息就绪 + 一次绘制帧 + 空闲后才开始，活跃/刚结束的子会话优先。
+  type ChildSyncTask = { id: string; source: string; priority: number }
+  const childSyncQueue: ChildSyncTask[] = []
+  let childSyncToken = 0
+  let childSyncDraining = false
+  createEffect(on(() => params.id, () => {
+    childSyncToken++
+    childSyncQueue.length = 0
+  }))
+
+  async function waitForMainSessionLoaded(timeoutMs = 2000) {
     const started = Date.now()
-    while (!sessionMessagesLoaded() && Date.now() - started < 2000) {
+    while (!sessionMessagesLoaded() && Date.now() - started < timeoutMs) {
       await new Promise((resolve) => setTimeout(resolve, 50))
     }
+  }
+
+  /** 等一次绘制帧 + 空闲：Store 有数据 ≠ 首屏已绘制，这里尽量贴近真实首屏。 */
+  async function waitForNextFrameAndIdle() {
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    const idle = (globalThis as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number })
+      .requestIdleCallback
+    if (typeof idle === "function") {
+      await new Promise<void>((resolve) => idle(() => resolve(), { timeout: 500 }))
+      return
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+  }
+
+  function enqueueChildSync(id: string, source: string, priority = 1) {
+    if (!id) return
+    if (loadedChildSessions.has(id)) return
+    const existing = childSyncQueue.find((task) => task.id === id)
+    if (existing) {
+      existing.priority = Math.max(existing.priority, priority)
+      childSyncQueue.sort((a, b) => b.priority - a.priority)
+      return
+    }
+    childSyncQueue.push({ id, source, priority })
+    childSyncQueue.sort((a, b) => b.priority - a.priority)
+    const token = childSyncToken
+    void (async () => {
+      await waitForMainSessionLoaded()
+      if (token !== childSyncToken) return
+      await waitForNextFrameAndIdle()
+      if (token !== childSyncToken) return
+      await drainChildSyncQueue(token)
+    })()
+  }
+
+  async function drainChildSyncQueue(token: number) {
+    if (childSyncDraining) return
+    childSyncDraining = true
+    try {
+      while (childSyncQueue.length > 0) {
+        if (token !== childSyncToken || !params.id) return
+        const task = childSyncQueue.shift()
+        if (!task) continue
+        // syncChildSessionOnce 内部已捕获失败并返回 false：单个子会话失败不影响后续任务
+        await syncChildSessionOnce(task.id, task.source)
+      }
+    } finally {
+      childSyncDraining = false
+    }
+  }
+
+  /** 子会话恢复让路首屏：主会话消息就绪 + 一次绘制帧 + 空闲后才发起 children 查询与同步。 */
+  async function restoreChildSessionsAfterFirstPaint(sid: string) {
+    await waitForMainSessionLoaded()
+    if (params.id !== sid) return null
+    await waitForNextFrameAndIdle()
     if (params.id !== sid) return null
     return restoreChildSessionsFor(sid)
   }
@@ -2065,10 +2131,16 @@ const sessionMessagesLoaded = createMemo(() => {
     const query = artifactFilesQuery()
     if (!query.sessionId && !query.scope) return
     const token = ++artifactFilesToken
+    const startedGeneration = artifactFilesGeneration()
     setArtifactFilesLoading(true)
     const value = await ensureArtifactFiles(query, options)
     // 期间又触发过新请求/切换了会话:丢弃过期结果
     if (token !== artifactFilesToken) return
+    // 拉取期间文件索引被失效(文件变更):旧列表不能写进 UI 状态,交给下一次 force 拉取
+    if (startedGeneration !== artifactFilesGeneration()) {
+      setArtifactFilesLoading(false)
+      return
+    }
     setArtifactFilesMirror(value)
     setArtifactFilesLoading(false)
   }
@@ -3230,14 +3302,27 @@ const sessionMessagesLoaded = createMemo(() => {
     if (!id) return
     const tab = tabStore.tabs().find((t) => t.id === id)
     if (!tab) return
-    // 激活时补齐：恢复阶段未完成 / 读盘失败的内容，以及尚未建立的历史基线
+    // 激活时补齐：恢复阶段未完成 / 读盘失败的内容，以及尚未建立的历史基线。
+    // 异常必须隔离：不能因单个 tab 的水合/基线失败而中断版本列表加载或变成未处理 rejection。
     const sid = params.id
     if (sid) {
       const isCurrent = () => params.id === sid
-      if (tabNeedsContent(tab)) await hydrateTabContent(tab, isCurrent)
-      if (tabNeedsHistoryBaseline(tab)) await baselineTabHistory(tab, isCurrent)
+      try {
+        if (tabNeedsContent(tab)) await hydrateTabContent(tab, isCurrent)
+      } catch (error) {
+        console.warn("[MakePage] tab content hydrate failed on activate", { tabID: tab.id, error: String(error) })
+      }
+      try {
+        if (tabNeedsHistoryBaseline(tab)) await baselineTabHistory(tab, isCurrent)
+      } catch (error) {
+        console.warn("[MakePage] tab history baseline failed on activate", { tabID: tab.id, error: String(error) })
+      }
     }
-    await historyController.loadVersions(tab)
+    try {
+      await historyController.loadVersions(tab)
+    } catch (error) {
+      console.warn("[MakePage] load tab versions failed", { tabID: tab.id, error: String(error) })
+    }
   }))
 
   // Prototype 用户编辑路径：applyPrototypeModify → 防抖 persistA2uiData 写 data.js 后
@@ -3917,10 +4002,13 @@ const sessionMessagesLoaded = createMemo(() => {
   // 用户是否真的操作过滚动：首屏挂载/自动滚底时 scrollTop 也可能是 0，不能据此触发加载。
   let historyUserScrolled = false
   let historyAnchorToken = 0
-  let historyLoadingLocal = false
+  // 分页加载锁按 session 隔离：A 加载中切到 B，B 不应被 A 的在途请求阻塞
+  const historyLoadingBySession = new Map<string, boolean>()
+  const [historyLoadFailed, setHistoryLoadFailed] = createSignal(false)
   createEffect(on(() => params.id, () => {
     historyUserScrolled = false
     historyAnchorToken++
+    setHistoryLoadFailed(false)
   }))
 
   function firstVisibleTurn(viewport: HTMLElement, content: HTMLElement) {
@@ -3936,28 +4024,34 @@ const sessionMessagesLoaded = createMemo(() => {
   async function loadOlderMessages() {
     const id = params.id
     if (!id) return
-    if (!historyMore() || historyLoading() || historyLoadingLocal) return
+    if (!historyMore() || historyLoading() || historyLoadingBySession.get(id)) return
     const viewport = chatViewportEl()
     const content = chatContentEl()
     // 锁定「用户在上方浏览」状态：prepend 后 contentRef 的 ResizeObserver 不会把视口拉回底部。
     autoScroll.pause()
     const token = ++historyAnchorToken
     const anchor = viewport && content ? firstVisibleTurn(viewport, content) : undefined
-    historyLoadingLocal = true
+    historyLoadingBySession.set(id, true)
     try {
       await sync.session.history.loadMore(id, MAKE_HISTORY_PAGE_SIZE)
+      setHistoryLoadFailed(false)
+    } catch (error) {
+      // 请求失败：记录日志 + UI 提示，入口仍可点击重试（loading 已在 finally 释放）
+      console.warn("[MakePage] load older messages failed", { sessionID: id, error: String(error) })
+      if (params.id === id) setHistoryLoadFailed(true)
+      return
     } finally {
-      historyLoadingLocal = false
-      // 加载期间切换了会话：丢弃锚点修正，避免跨会话写 scrollTop。
-      if (token !== historyAnchorToken || params.id !== id) return
-      if (!viewport || !anchor || !anchor.el.isConnected) return
-      requestAnimationFrame(() => {
-        if (token !== historyAnchorToken) return
-        // CSS overflow-anchor（userScrolled 时为 auto）通常已稳住视口；这里是兜底修正。
-        const next = anchor.el.getBoundingClientRect().top - viewport.getBoundingClientRect().top
-        viewport.scrollTop += next - anchor.offset
-      })
+      historyLoadingBySession.delete(id)
     }
+    // 加载期间切换了会话：只跳过锚点修正（异常已在 catch 处理，不在这里被吞掉）
+    if (token !== historyAnchorToken || params.id !== id) return
+    if (!viewport || !anchor || !anchor.el.isConnected) return
+    requestAnimationFrame(() => {
+      if (token !== historyAnchorToken) return
+      // CSS overflow-anchor（userScrolled 时为 auto）通常已稳住视口；这里是兜底修正。
+      const next = anchor.el.getBoundingClientRect().top - viewport.getBoundingClientRect().top
+      viewport.scrollTop += next - anchor.offset
+    })
   }
 
   function handleChatScroll() {
@@ -4101,7 +4195,7 @@ const sessionMessagesLoaded = createMemo(() => {
           for (const s of allSessions) {
             if ((s as any).parentID === newSid && (s as any).agent === "octo_make_plan" && !(s as any).time?.archived) {
               setChildSessionIDs((prev) => { const next = new Set(prev); next.add(s.id); return next })
-              void syncChildSessionOnce(s.id, "plan-scan")
+              enqueueChildSync(s.id, "plan-scan", 1)
               restoredPlanSid = s.id
               break
             }
@@ -4118,7 +4212,7 @@ const sessionMessagesLoaded = createMemo(() => {
             // 已退出：只保留历史记录，不恢复为活跃状态；但不能阻止后续统一子 Session 恢复。
             if (!loadedChildSessions.has(planSid)) {
               setChildSessionIDs((prev) => { const next = new Set(prev); next.add(planSid); return next })
-              void syncChildSessionOnce(planSid, "plan-ended")
+              enqueueChildSync(planSid, "plan-ended", 3)
             }
             setPlanEndedForSession(newSid)
             setPlanEndedMap(prev => ({ ...prev, [newSid!]: true }))
@@ -4127,7 +4221,7 @@ const sessionMessagesLoaded = createMemo(() => {
           if (!isEnded) {
           if (!loadedChildSessions.has(planSid)) {
             setChildSessionIDs((prev) => { const next = new Set(prev); next.add(planSid); return next })
-            void syncChildSessionOnce(planSid, "plan-restore")
+            enqueueChildSync(planSid, "plan-restore", 2)
           }
           // 检测子 session 是否已被确认
           // 已确认的子 session 只保留历史记录，不恢复为活跃状态
@@ -4187,7 +4281,7 @@ const sessionMessagesLoaded = createMemo(() => {
         for (const s of allSessions) {
           if ((s as any).parentID === newSid && (s as any).agent === "ict_pattern" && !(s as any).time?.archived) {
             setChildSessionIDs((prev) => { const n = new Set(prev); n.add((s as any).id); return n })
-            void syncChildSessionOnce((s as any).id, "pattern-scan")
+            enqueueChildSync((s as any).id, "pattern-scan", 1)
             restoredPatternSubSid = (s as any).id
             break
           }
@@ -4201,7 +4295,7 @@ const sessionMessagesLoaded = createMemo(() => {
           // 已退出：只保留历史记录，不恢复为活跃状态（仍同步子 session 消息供查看）
           if (!loadedChildSessions.has(patternSid)) {
             setChildSessionIDs((prev) => { const n = new Set(prev); n.add(patternSid); return n })
-            void syncChildSessionOnce(patternSid, "pattern-ended")
+            enqueueChildSync(patternSid, "pattern-ended", 3)
           }
           setPatternEnded(true)
         } else {
@@ -4210,7 +4304,7 @@ const sessionMessagesLoaded = createMemo(() => {
           // 进而触发 enrich effect 恢复页面匹配弹窗 / 模块匹配弹窗数据
           if (!loadedChildSessions.has(patternSid)) {
             setChildSessionIDs((prev) => { const n = new Set(prev); n.add(patternSid); return n })
-            void syncChildSessionOnce(patternSid, "pattern-restore")
+            enqueueChildSync(patternSid, "pattern-restore", 2)
           }
           lastEnrichedPatternMatchMsgId = null
           lastEnrichedModuleListMsgId = null
@@ -4468,30 +4562,55 @@ const sessionMessagesLoaded = createMemo(() => {
   let tabRestoreToken = 0
   // 同一 session 内每个 tab 只建一次历史基线（onTabOpen 会写 init 版本，重复调用会产生多余版本）
   const baselinedTabs = new Set<string>()
+  // 基线在途表：同一 tab 的并发触发只执行一次；失败后清理，允许下次激活重试
+  const baselineInflight = new Map<string, Promise<void>>()
   createEffect(on(() => params.id, () => {
     tabRestoreToken++
     baselinedTabs.clear()
+    baselineInflight.clear()
   }))
 
   async function hydrateTabContent(tab: ResultTab, isCurrent: () => boolean) {
     if (!tab.filePath) return
+    const startedGeneration = tabContentGeneration()
     const content = await fetchTabContent({ url: sdk.url, directory: sdk.directory || "", path: tab.filePath })
     // 读盘失败/内容为空：保留 tab 且不写空内容，下次激活该 tab 时可重试
-    if (!isCurrent() || content === null) return
+    if (content === null) return
+    // 读取期间文件被改写（缓存代次已变）或会话已切走：旧内容不能写进 tabStore
+    if (!isCurrent() || startedGeneration !== tabContentGeneration()) return
     tabStore.updateTabContent(tab.id, content)
   }
 
   async function baselineTabHistory(tab: ResultTab, isCurrent: () => boolean) {
     const key = `${params.id}\n${tab.id}`
     if (baselinedTabs.has(key)) return
-    baselinedTabs.add(key)
-    if (!isCurrent()) return
-    await historyController.onTabOpen(tab, undefined)
+    const pending = baselineInflight.get(key)
+    if (pending) return pending
+    const task = (async () => {
+      if (!isCurrent()) return
+      try {
+        await historyController.onTabOpen(tab, undefined)
+        // 只有成功后才标记：失败时下次激活该 tab 仍可重试
+        if (isCurrent()) baselinedTabs.add(key)
+      } catch (error) {
+        // 单个 tab 失败不阻断其它 tab 的恢复
+        console.warn("[MakePage] tab history baseline failed", {
+          sessionID: params.id,
+          tabID: tab.id,
+          error: String(error),
+        })
+      }
+    })()
+    baselineInflight.set(key, task)
+    void task.finally(() => {
+      if (baselineInflight.get(key) === task) baselineInflight.delete(key)
+    })
+    return task
   }
 
   /** 恢复后的内容水合：有 filePath 的 tab 从服务端读文件内容，并为 html tab 重建版本历史基线。
    *  调度：激活 tab 优先（内容 + 基线）→ 其余 tab 有界并发(2)拉内容 → 其余基线低优先级串行后台。
-   *  全程用 generation token 丢弃旧会话的迟到结果。 */
+   *  全程用 generation token 丢弃旧会话的迟到结果；单个 tab 异常不阻断其它 tab。 */
   async function hydrateRestoredTabs(restored: ResultTab[]) {
     const sid = params.id
     if (!sid) return
@@ -4516,7 +4635,12 @@ const sessionMessagesLoaded = createMemo(() => {
     const worker = async () => {
       while (cursor < queue.length) {
         if (!isCurrent()) return
-        await hydrateTabContent(queue[cursor++], isCurrent)
+        const tab = queue[cursor++]
+        try {
+          await hydrateTabContent(tab, isCurrent)
+        } catch (error) {
+          console.warn("[MakePage] tab content hydrate failed", { tabID: tab.id, error: String(error) })
+        }
       }
     }
     await Promise.all(Array.from({ length: Math.min(2, queue.length) }, worker))
@@ -7521,8 +7645,8 @@ onPreview={(url) => {
                   class="make-chat-content pt-4 flex flex-col gap-4"
                 >
                     {/* 顶部入口：加载更早消息（滚动到顶自动触发，按钮兜底） */}
-                    <Show when={params.id && (historyMore() || historyLoading())}>
-                      <div class="flex items-center justify-center py-2">
+                    <Show when={params.id && (historyMore() || historyLoading() || historyLoadFailed())}>
+                      <div class="flex flex-col items-center justify-center gap-1 py-2">
                         <Show
                           when={historyLoading()}
                           fallback={
@@ -7536,6 +7660,10 @@ onPreview={(url) => {
                           }
                         >
                           <Spinner class="size-4" style={{ color: "#0a59f7" }} />
+                        </Show>
+                        {/* 加载失败：按钮保持可点，点击即重试 */}
+                        <Show when={historyLoadFailed()}>
+                          <span class="text-[12px] text-red-500">加载失败，点击重试</span>
                         </Show>
                       </div>
                     </Show>

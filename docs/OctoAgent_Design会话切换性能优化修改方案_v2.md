@@ -164,3 +164,23 @@
 - `bun typecheck`（packages/app）通过；`bun test ./octoapp/pages/make ./octoapp/context ./octoapp/utils`：660 pass / 14 skip / 0 fail。
 - 未做 UI 实测：Tab 恢复调度、锚点、按需索引均需在真实会话上回归（见第 4 节场景）。
 
+---
+
+## 8. PR #1283 评审问题的修复（commit `fix/make-session-switch-pagination`）
+
+| 评审项 | 修复 |
+| --- | --- |
+| P1-1 基线失败无法重试 / 单 Tab 异常中断整体 | `baselineTabHistory` 改为 in-flight Map 去重 + **成功后才写入 `baselinedTabs`** + 失败清理可重试 + 每 Tab `try/catch` 与日志；内容水合、Tab 激活 effect、`loadVersions` 均加异常隔离 |
+| P1-2 缓存失效与 in-flight 竞态 | 两个缓存模块引入**失效代次（generation）**：失效时递增，请求返回时代次已变则**不回写缓存**；调用方（`hydrateTabContent` / `requestArtifactFiles`）比对代次后再写 store / UI 状态。Tab 缓存 Key 补 `serverUrl` + 路径规范化（反斜杠统一为 `/`），命中时更新访问顺序（LRU）+ 20MB 字节上限；索引缓存补条目上限 |
+| P1-3 子会话未真正避让首屏 | plan/pattern 的 `scan` / `restore` / `ended` 六条路径统一走 `enqueueChildSync()` 队列：主会话消息就绪 + 一次 `requestAnimationFrame` + `requestIdleCallback`（无则 setTimeout）后才开始；活跃/刚结束子会话优先级更高；会话切换清空队列并作废在途任务；`restoreChildSessionsAfterFirstPaint` 同样改为「消息就绪 + 帧 + 空闲」 |
+| P1-4 分页全局锁 / 异常吞噬 | 加载锁改为 `Map<sessionID, boolean>`（A 不阻塞 B）；`finally` 不再 `return`（不再吞异常），改为 `catch` 记录日志 + `historyLoadFailed` 提示、入口可点击重试；会话切换只跳过锚点修正 |
+| P2-1/2/3 缓存容量与 Key | 见 P1-2 行（LRU 访问顺序、字节上限、条目上限、Key 含 serverUrl 与规范化路径） |
+| 专项测试 | 新增 `tab-content-cache.test.ts`、`artifact-files-cache.test.ts`（真实 `Bun.serve`，覆盖 in-flight 合并、TTL、失效代次竞态、按 path 失效、Key 隔离、失败可重试、project scope） |
+
+未采纳 / 仍待办：
+- **真实首屏绘制信号**：本轮用「消息就绪 + rAF + idle」近似，未引入 Core Ready 状态机。
+- **分页边界**：服务端按消息分页，边界可能落在某一轮中间（不会丢消息，但最早一轮可能缺少上文）；`userMessages()` 只渲染可见 user 消息，需在长会话上确认观感。
+- **P1-C Session 列表去重**：仍需 Network Initiator 确认现场 3 次请求是否同参。
+- **children 缓存陈旧窗口**：仅在 `-create` / `-reuse` 来源失效，其它路径在 5s TTL 内可能读到旧列表。
+
+
