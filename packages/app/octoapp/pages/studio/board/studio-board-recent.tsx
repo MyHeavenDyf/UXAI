@@ -28,9 +28,8 @@ export function StudioBoardRecent(props: {
         const recent = sessions
           .filter((session) => session.studio_mode === "board" && !session.time.archived)
           .sort((a, b) => b.time.updated - a.time.updated || b.id.localeCompare(a.id))
-          .slice(0, 2)
         setState("sessions", recent)
-        props.loadThumbnails(recent)
+        props.loadThumbnails(recent.slice(0, 2))
       })
       .catch(() => {
         if (current === token) setState("error", true)
@@ -56,7 +55,7 @@ export function StudioBoardRecent(props: {
           </span>
           <span>新建画布</span>
         </button>
-        <For each={state.sessions}>
+        <For each={state.sessions.slice(0, 2)}>
           {(session) => {
             const entry = () => props.thumbnails[session.id]
             return (
@@ -83,9 +82,11 @@ export function StudioBoardRecent(props: {
             加载失败，重试
           </button>
         </Show>
-        <button type="button" class="studio-board-recent-more" onClick={props.onMore}>
-          更多
-        </button>
+        <Show when={state.sessions.length > 2}>
+          <button type="button" class="studio-board-recent-more" onClick={props.onMore}>
+            更多
+          </button>
+        </Show>
       </div>
     </section>
   )

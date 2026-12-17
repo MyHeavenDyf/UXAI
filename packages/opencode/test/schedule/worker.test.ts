@@ -52,6 +52,7 @@ const stubProvider: Provider.Interface = {
   closest: unreachable,
   getSmallModel: unreachable,
   defaultModel: () => Effect.succeed({ providerID: ProviderID.make("stub"), modelID: ModelID.make("stub-model") }),
+  probeEndpoint: unreachable,
 }
 
 // 默认模型解析失败的 stub:模拟打包桌面端(无用户 config / 无 model.json)下

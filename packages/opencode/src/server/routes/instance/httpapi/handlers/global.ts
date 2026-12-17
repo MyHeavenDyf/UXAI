@@ -1,4 +1,5 @@
 import { Config } from "@/config/config"
+import { MemoryConfigReload } from "@/memory/config-reload"
 import { GlobalBus, GLOBAL_REPLAY_SCOPE, type GlobalEvent as GlobalBusEvent } from "@/bus/global"
 import { emitPendingAsks } from "@/permission/pending-registry"
 import { emitPendingAsks as emitPendingQuestionAsks } from "@/question/pending-registry"
@@ -145,7 +146,10 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
 
     const configUpdate = Effect.fn("GlobalHttpApi.configUpdate")(function* (ctx) {
       const result = yield* config.updateGlobal(ctx.payload)
-      if (result.changed) bridge.fork(disposeAllInstancesAndEmitGlobalDisposed({ swallowErrors: true }))
+      // 只改 memory 时运行时读取即可生效,不销毁实例(销毁会中断所有项目进行中的会话)
+      if (result.changed && MemoryConfigReload.needsInstanceDisposal(result.changedKeys)) {
+        bridge.fork(disposeAllInstancesAndEmitGlobalDisposed({ swallowErrors: true }))
+      }
       return result.info
     })
 

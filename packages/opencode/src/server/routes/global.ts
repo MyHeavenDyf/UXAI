@@ -17,6 +17,7 @@ import * as Log from "@opencode-ai/core/util/log"
 import { lazy } from "../../util/lazy"
 import { Config } from "@/config/config"
 import { ConfigProvider } from "@/config/provider"
+import { MemoryConfigReload } from "@/memory/config-reload"
 import { errors } from "../error"
 import { disposeAllInstancesAndEmitGlobalDisposed } from "../global-lifecycle"
 import { getUpdateReadiness } from "@/update/readiness"
@@ -206,7 +207,8 @@ export const GlobalRoutes = lazy(() =>
       async (c) => {
         const config = c.req.valid("json")
         const result = await AppRuntime.runPromise(Config.Service.use((cfg) => cfg.updateGlobal(config)))
-        if (result.changed) {
+        // 只改 memory 时运行时读取即可生效,不销毁实例(销毁会中断所有项目进行中的会话)
+        if (result.changed && MemoryConfigReload.needsInstanceDisposal(result.changedKeys)) {
           void AppRuntime.runPromise(disposeAllInstancesAndEmitGlobalDisposed({ swallowErrors: true })).catch(
             () => undefined,
           )

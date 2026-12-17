@@ -1023,6 +1023,42 @@ describe("buildStudioTurns", () => {
     expect(turns[0].userText).toBe(mention)
     expect(turns[0].mentionImages).toEqual({ 人物: "https://example.com/person.png" })
     expect(turns[0].inputImages?.map((image) => image.url)).toEqual(["https://example.com/person.png"])
+    // 不是涂鸦编辑发送的消息：没有 doodleEdit 标记
+    expect(turns[0].doodleEdit).toBe(false)
+  })
+
+  test("marks a turn sent from the doodle edit dialog so its subject mentions render as doodle chips", () => {
+    const m1 = userMessage("msg_doodle_1")
+    const a1 = assistantMessage("msg_doodle_2", 2, m1.id)
+    const mention = "@主体1换成蓝色"
+
+    const turns = buildStudioTurns({
+      messages: [m1, a1],
+      parts: {
+        [m1.id]: [textPart("p_doodle_user", m1.id, mention)],
+        [a1.id]: [toolPart(
+          "p_doodle_tool",
+          a1.id,
+          JSON.stringify({ images: ["https://example.com/edited.png"] }),
+          "internel_image_generate",
+          {
+            capability: "image.generate",
+            prompt: mention,
+            displayPrompt: mention,
+            effectivePrompt: "图 1 <bbox>200 200 500 500</bbox>换成蓝色",
+            referenceImages: ["https://example.com/annotated.png"],
+            extra: {
+              doodleEdit: true,
+              mentionImages: { 主体1: "https://example.com/subject-1.png" },
+            },
+          },
+        )],
+      },
+    })
+
+    // 气泡里显示用户输入的内容（不是带坐标的提示词），主体物的名称对应它的图片，并带有涂鸦编辑的标记
+    expect([turns[0].userText, turns[0].doodleEdit]).toEqual([mention, true])
+    expect(turns[0].mentionImages).toEqual({ 主体1: "https://example.com/subject-1.png" })
   })
 
   test("ignores request urls when extracting images from tool output", () => {

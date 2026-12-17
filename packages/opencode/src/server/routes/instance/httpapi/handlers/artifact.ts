@@ -232,6 +232,7 @@ export const artifactHandlers = HttpApiBuilder.group(InstanceHttpApi, "artifact"
       const instanceCtx = yield* InstanceState.context
       const config = yield* configSvc.get()
       const excludeDirs = new Set(config.artifact?.recursive_exclude ?? [])
+      const recursiveLimit = config.artifact?.recursive_limit ?? DEFAULT_MAX_RECURSIVE_FILES
 
       if (projectScope) {
         // ── 代码类型工作区(项目级):session 只隔离对话,不隔离产物。 ──
@@ -254,7 +255,7 @@ export const artifactHandlers = HttpApiBuilder.group(InstanceHttpApi, "artifact"
               subPath ? sanitizePath(subPath) : "",
               stampedSessionId,
               files,
-              { limit: DEFAULT_MAX_RECURSIVE_FILES, excludeDirs },
+              { limit: recursiveLimit, excludeDirs },
             )
             return { files, truncated: stats.truncated }
           }

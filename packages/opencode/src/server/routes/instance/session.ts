@@ -594,7 +594,7 @@ export const SessionRoutes = lazy(() =>
       async (c) =>
         jsonRequest("SessionRoutes.fork", c, function* () {
           const sessionID = c.req.valid("param").sessionID
-          const body = c.req.valid("json") as { messageID?: MessageID }
+          const body = c.req.valid("json") as { messageID?: MessageID; title?: string }
           const svc = yield* Session.Service
           return yield* svc.fork({ ...body, sessionID })
         }),

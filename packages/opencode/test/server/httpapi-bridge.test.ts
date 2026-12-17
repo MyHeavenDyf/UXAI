@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import path from "node:path"
+import fs from "node:fs"
+import { GlobalBus } from "@/bus/global"
+import { Global } from "@opencode-ai/core/global"
 import { BoardDocument } from "@opencode-ai/core/studio-board"
 import { Database } from "../../src/storage/db"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
@@ -595,6 +598,57 @@ describe("HttpApi server", () => {
       expect(await read<Listed>(await client.request(`${url}?scope=project`, { headers }))).toEqual([
         expect.objectContaining({ topic: personalItem.topic, content: "项目侧内容" }),
       ])
+    }
+  })
+
+  test("全局配置只改 memory 时不销毁实例(进行中的会话不被中断);其他字段变更仍销毁", async () => {
+    await using tmp = await tmpdir({ git: true })
+    const effect = app()
+    const hono = Server.Legacy().app
+    const headers = { "x-opencode-directory": tmp.path, "content-type": "application/json" }
+    // 测试环境下全局配置目录指向临时 XDG 目录;仍备份/恢复文件,避免影响同进程的其他用例
+    const globalFile = path.join(Global.Path.octoConfig, "octo.json")
+    fs.mkdirSync(Global.Path.octoConfig, { recursive: true })
+    const backup = fs.existsSync(globalFile) ? fs.readFileSync(globalFile) : undefined
+    const disposed: string[] = []
+    const listener = (event: { directory?: string; payload?: { type?: string } }) => {
+      if (event.payload?.type === "server.instance.disposed") disposed.push(event.directory ?? "")
+    }
+    GlobalBus.on("event", listener)
+    // 销毁在响应之后异步执行:轮询等待事件出现
+    const waitForDispose = async () => {
+      for (let i = 0; i < 100 && disposed.length === 0; i++) await Bun.sleep(20)
+      return disposed.length > 0
+    }
+    try {
+      // 两套后端轮流写入:每轮翻转取值,保证每次 PATCH 都是真实变更(同值重写不会触发销毁)
+      for (const [round, client] of [hono, effect].entries()) {
+        const flip = round % 2 === 0
+        disposed.length = 0
+        // 1) 只改 memory(记忆全景开关的写入形态):实例保持,不触发销毁
+        expect((await client.request("http://localhost/session", { method: "POST", headers, body: "{}" })).status).toBe(200)
+        const memoryOnly = await client.request("http://localhost/global/config", {
+          method: "PATCH",
+          headers,
+          body: JSON.stringify({ memory: { enabled: flip } }),
+        })
+        expect(memoryOnly.status).toBe(200)
+        await Bun.sleep(400)
+        expect(disposed).toEqual([])
+        // 2) 变更 memory 之外的字段:保持既有行为,销毁实例
+        const other = await client.request("http://localhost/global/config", {
+          method: "PATCH",
+          headers,
+          body: JSON.stringify({ snapshot: flip }),
+        })
+        expect(other.status).toBe(200)
+        expect(await waitForDispose()).toBe(true)
+      }
+    } finally {
+      GlobalBus.off("event", listener)
+      if (backup) fs.writeFileSync(globalFile, backup)
+      else fs.rmSync(globalFile, { force: true })
+      await disposeAllInstances()
     }
   })
 

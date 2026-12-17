@@ -3521,3 +3521,13 @@ describe("P1 Round3: 关联会话查找只把 NotFoundError 映射为 session-no
     expect(Exit.isSuccess(skipped as never)).toBe(true)
   })
 })
+
+describe("记忆开关写入不触发实例销毁(仅 memory 字段)", () => {
+  test("needsInstanceDisposal:只有 memory 变更时为 false,其他字段变更仍为 true", async () => {
+    const { MemoryConfigReload } = await import("@/memory/config-reload")
+    expect(MemoryConfigReload.needsInstanceDisposal(["memory"])).toBe(false)
+    expect(MemoryConfigReload.needsInstanceDisposal([])).toBe(false)
+    expect(MemoryConfigReload.needsInstanceDisposal(["memory", "snapshot"])).toBe(true)
+    expect(MemoryConfigReload.needsInstanceDisposal(["provider"])).toBe(true)
+  })
+})

@@ -1,3 +1,5 @@
+import { supportsStyleTemplate } from "@opencode-ai/core/studio-style-template"
+import { SelectedTemplateButton, StyleTemplatePresetEditor, StudioRecipeInput } from "./studio-style-template-parts"
 import { createStudioMentionEditor, readStudioMentionContent } from "./studio-mentions"
 import { studioMentionName } from "@opencode-ai/core/studio-mentions"
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, type JSX, type Resource } from "solid-js"
@@ -7,18 +9,17 @@ import questionmarkCirclePng from "./questionmark_circle.png"
 import audioSpeakerPng from "./audio_speaker.png"
 import { usePlatform } from "@/context/platform"
 import { tracker } from "@/utils/tracker"
-import { STUDIO_ASPECT_RATIOS, STUDIO_CAPABILITIES, STUDIO_STYLE_MODELS, capabilityLabel, isSeedreamStyleModel, styleModelLabel } from "./data"
+import { DOODLE_EDIT_STYLE_MODEL } from "./studio-doodle-edit-model"
+import { STUDIO_ASPECT_RATIOS, STUDIO_CAPABILITIES, STUDIO_STYLE_MODELS, capabilityLabel, isSeedreamStyleModel, styleModelId, styleModelLabel } from "./data"
 import { getDefaultDimensions, getStudioImageAreaLimits, getStudioImageDimensionRange, isStudioCustomSizeValid, STUDIO_VIDEO_ASPECT_RATIOS, STUDIO_VIDEO_INPUT_MODES, STUDIO_VIDEO_MODES, SUPPORTED_STUDIO_CAPABILITIES, workspaceModeForCapability, type StudioVideoDuration, type StudioVideoFrameSlot, type StudioVideoInputMode, type StudioVideoMode, type StudioVideoQualityMode } from "./studio-shared"
 import { MaterialMenu, type MaterialWordBook } from "./MaterialMenu"
 import { appendTagToPrompt, removeTagFromPrompt } from "./material-tags"
 import { StudioStyleTemplateMenu, type StudioStyleTemplateListInput, type StudioStyleTemplateListItem, type StudioStyleTemplateListResult } from "./studio-style-template-menu"
 import {
-  STUDIO_STYLE_TEMPLATE_DESCRIPTION_FIELDS,
   splitStyleTemplatePlayDescription,
   type StudioStyleDescriptionFieldId,
   type StudioTemplateStyleDescription,
 } from "./studio-style-template-utils"
-import { ScrollView } from "@opencode-ai/ui/scroll-view"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { showFloatingNotice } from "@/components/floating-notice"
 import { createVoiceInput, VoiceInputButton, VoiceWave } from "../make/components/voice-input"
@@ -35,8 +36,6 @@ const STUDIO_AUDIO_PRESETS = [
   { tag: "旁白", label: "平静男声", text: "用平静的男声中文旁白" },
   { tag: "音效", label: "ASMR 细节声", text: "清晰的磨砂玻璃刮擦声、绒布揉搓声" },
 ]
-type StudioExtractStyleTemplate = Extract<StudioStyleTemplateListItem, { template_type: "extract_style" }>
-
 export type StudioComposerMenu = "capability" | "style" | "settings" | "material" | "style-template" | null
 export type StudioComposerInputField = "prompt" | "recipeMain" | "recipeExtra"
 export type StudioComposerInputApi = {
@@ -136,6 +135,7 @@ export function StudioComposer(props: {
   onDropFiles: (files: File[], slot?: StudioVideoFrameSlot) => void
   onDropImageUrl: (url: string, slot?: StudioVideoFrameSlot) => void
   onRemoveAsset: (id: string) => void
+  onDoodleEdit?: (asset: StudioAsset) => void
   onRemoveVideoFrame: (slot: StudioVideoFrameSlot) => void
   onSwapVideoFrames: () => void
   onToolClick?: () => void
@@ -252,6 +252,7 @@ export function StudioComposer(props: {
     enabled: () => activeInputFields().includes(field) && !isEditingCapability(),
     changed: () => syncInputField(field),
     preview: (value) => setRefPreview(value ?? null),
+    unresolved: () => showFloatingNotice("info", "历史引用存在同名或缺失素材，请通过 @ 菜单重新选择参考图"),
   })
   const mentionEditors = {
     prompt: mentionEditor("prompt"),
@@ -391,8 +392,8 @@ export function StudioComposer(props: {
   const toolbarItemKeys = createMemo(() => {
     if (isImageGeneration() && props.entryMode === "board") return ["capability", "style", "settings", "reverse", "material"]
     if (isImageGeneration()) return showMentionEntry()
-      ? ["capability", "style", "settings", "at", "style-template", "reverse", "material"]
-      : ["capability", "style", "settings", "style-template", "reverse", "material"]
+      ? ["capability", "style", "settings", "at", ...(supportsStyleTemplate(props.styleModel) ? ["style-template"] : []), "reverse", "material"]
+      : ["capability", "style", "settings", ...(supportsStyleTemplate(props.styleModel) ? ["style-template"] : []), "reverse", "material"]
     if (isVideoGeneration()) return ["capability", "videoMode", "videoInputMode", "settings", "videoAudio"]
     return ["capability"]
   })
@@ -1036,8 +1037,11 @@ export function StudioComposer(props: {
               assets={referenceAssets()}
               name={(asset) => asset.name}
               source={(asset) => asset.dataUrl}
+              assetId={(asset) => asset.id}
               canAdd={canAddReferenceAsset()}
               uploadUnavailable={isTemplateReferenceDisabled()}
+              editBadge={styleModelId(props.styleModel) === DOODLE_EDIT_STYLE_MODEL}
+              onDoodleEdit={props.onDoodleEdit}
               onPick={pickReferenceFile}
               onRemove={(asset) => {
                 tracker.interaction({ module: "studio", name: "reference-remove" })
@@ -1097,65 +1101,63 @@ export function StudioComposer(props: {
                   </>
                 }
               >
-                <div
-                  class="studio-composer-recipe-input"
-                  onMouseDown={(event) => {
-                    if (event.target !== event.currentTarget) return
-                    event.preventDefault()
-                    recipeMainRef?.focus()
-                  }}
-                >
-                  <span
-                    ref={recipeMainRef}
-                    class="studio-composer-recipe-main"
-                    contenteditable
-                    tabIndex={0}
-                    role="textbox"
-                    aria-label="模板主体提示词"
-                    data-placeholder={recipeTemplateParts()?.placeholder}
-                    onFocus={() => { activeMentionField = "recipeMain" }}
-                    onInput={(event) => {
-                      const text = event.currentTarget.innerText.replace(/\u200B/g, "")
-                      if (text.trim() === "") event.currentTarget.textContent = ""
-                      props.onRecipeMainPrompt(text)
-                    }}
-                    onKeyDown={(event) => handleMentionKeyDown(event, "recipeMain")}
-                    onCompositionStart={() => setComposing(true)}
-                    onCompositionEnd={(event) => {
-                      setComposing(false)
-                      props.onRecipeMainPrompt(event.currentTarget.innerText.replace(/\u200B/g, ""))
-                    }}
-                    onBlur={() => setComposing(false)}
-                    onCopy={mentionEditors.recipeMain.clipboard}
-                    onCut={mentionEditors.recipeMain.clipboard}
-                    onPaste={handleTextOnlyPaste}
-                  />
-                  <span
-                    ref={recipeExtraRef}
-                    class="studio-composer-recipe-extra"
-                    contenteditable
-                    tabIndex={0}
-                    role="textbox"
-                    aria-label="模板补充提示词"
-                    data-placeholder="可选输入补充提示词"
-                    onFocus={() => { activeMentionField = "recipeExtra" }}
-                    onInput={(event) => {
-                      const text = event.currentTarget.innerText.replace(/\u200B/g, "")
-                      if (text.trim() === "") event.currentTarget.textContent = ""
-                      props.onRecipeExtraPrompt(text)
-                    }}
-                    onKeyDown={(event) => handleMentionKeyDown(event, "recipeExtra")}
-                    onCompositionStart={() => setComposing(true)}
-                    onCompositionEnd={(event) => {
-                      setComposing(false)
-                      props.onRecipeExtraPrompt(event.currentTarget.innerText.replace(/\u200B/g, ""))
-                    }}
-                    onBlur={() => setComposing(false)}
-                    onCopy={mentionEditors.recipeExtra.clipboard}
-                    onCut={mentionEditors.recipeExtra.clipboard}
-                    onPaste={handleTextOnlyPaste}
-                  />
-                </div>
+                <StudioRecipeInput
+                  onFocusMain={() => recipeMainRef?.focus()}
+                  main={
+                    <span
+                      ref={recipeMainRef}
+                      class="studio-composer-recipe-main"
+                      contenteditable
+                      tabIndex={0}
+                      role="textbox"
+                      aria-label="模板主体提示词"
+                      data-placeholder={recipeTemplateParts()?.placeholder}
+                      onFocus={() => { activeMentionField = "recipeMain" }}
+                      onInput={(event) => {
+                        const text = event.currentTarget.innerText.replace(/\u200B/g, "")
+                        if (text.trim() === "") event.currentTarget.textContent = ""
+                        props.onRecipeMainPrompt(text)
+                      }}
+                      onKeyDown={(event) => handleMentionKeyDown(event, "recipeMain")}
+                      onCompositionStart={() => setComposing(true)}
+                      onCompositionEnd={(event) => {
+                        setComposing(false)
+                        props.onRecipeMainPrompt(event.currentTarget.innerText.replace(/\u200B/g, ""))
+                      }}
+                      onBlur={() => setComposing(false)}
+                      onCopy={mentionEditors.recipeMain.clipboard}
+                      onCut={mentionEditors.recipeMain.clipboard}
+                      onPaste={handleTextOnlyPaste}
+                    />
+                  }
+                  extra={
+                    <span
+                      ref={recipeExtraRef}
+                      class="studio-composer-recipe-extra"
+                      contenteditable
+                      tabIndex={0}
+                      role="textbox"
+                      aria-label="模板补充提示词"
+                      data-placeholder="可选输入补充提示词"
+                      onFocus={() => { activeMentionField = "recipeExtra" }}
+                      onInput={(event) => {
+                        const text = event.currentTarget.innerText.replace(/\u200B/g, "")
+                        if (text.trim() === "") event.currentTarget.textContent = ""
+                        props.onRecipeExtraPrompt(text)
+                      }}
+                      onKeyDown={(event) => handleMentionKeyDown(event, "recipeExtra")}
+                      onCompositionStart={() => setComposing(true)}
+                      onCompositionEnd={(event) => {
+                        setComposing(false)
+                        props.onRecipeExtraPrompt(event.currentTarget.innerText.replace(/\u200B/g, ""))
+                      }}
+                      onBlur={() => setComposing(false)}
+                      onCopy={mentionEditors.recipeExtra.clipboard}
+                      onCut={mentionEditors.recipeExtra.clipboard}
+                      onPaste={handleTextOnlyPaste}
+                    />
+                  }
+                />
               </Show>
             </Show>
             <Show when={isVideoGeneration() && !props.prompt}>
@@ -1242,7 +1244,7 @@ export function StudioComposer(props: {
                   </StudioToolbarTooltip>
                 </div>
               </Show>
-              <Show when={props.entryMode !== "board" && !toolbarOverflow().includes("style-template")}>
+              <Show when={props.entryMode !== "board" && supportsStyleTemplate(props.styleModel) && !toolbarOverflow().includes("style-template")}>
                 <div class="relative studio-composer-toolbar-item" ref={(el) => buttonRefs.set("style-template", el)} data-toolbar-item="style-template">
                   <Show
                     when={props.selectedStyleTemplate}
@@ -1446,7 +1448,7 @@ export function StudioComposer(props: {
                       <span>引用参考</span>
                     </button>
                   </Show>
-                  <Show when={props.entryMode !== "board" && toolbarOverflow().includes("style-template")}>
+                  <Show when={props.entryMode !== "board" && supportsStyleTemplate(props.styleModel) && toolbarOverflow().includes("style-template")}>
                     <Show
                       when={props.selectedStyleTemplate}
                       fallback={
@@ -1626,7 +1628,7 @@ export function StudioComposer(props: {
               />
             </div>
           </Show>
-          <Show when={!props.recommendationEnabled && isImageGeneration() && props.openMenu === "style-template"}>
+          <Show when={!props.recommendationEnabled && isImageGeneration() && supportsStyleTemplate(props.styleModel) && props.openMenu === "style-template"}>
             <div class="studio-composer-dropdown-anchor" ref={(el) => anchorRefs.set("style-template", el)}>
               <StudioStyleTemplateMenu
                 canCreateTemplate={props.canCreateStyleTemplate}
@@ -1770,202 +1772,6 @@ export function ToolButton(props: { label: string; active?: boolean; disabled?: 
       <span class="studio-composer-tool-label">{props.label}</span>
       <span class="studio-composer-tool-caret" />
     </button>
-  )
-}
-
-function SelectedTemplateButton(props: {
-  title: string
-  active?: boolean
-  disabled?: boolean
-  editable?: boolean
-  editorOpen?: boolean
-  toolbarMore?: boolean
-  onClick: () => void
-  onPointerDown?: () => void
-  onEdit?: () => void
-  onClear?: () => void
-}): JSX.Element {
-  const displayTitle = () => Array.from(props.title).length > 6
-    ? `${Array.from(props.title).slice(0, 6).join("")}...`
-    : props.title
-
-  return (
-    <div
-      role="button"
-      tabIndex={props.disabled ? undefined : 0}
-      onPointerDown={props.onPointerDown}
-      onClick={() => { if (!props.disabled) props.onClick() }}
-      onKeyDown={(event) => {
-        if (props.disabled || event.key !== "Enter" && event.key !== " ") return
-        event.preventDefault()
-        props.onClick()
-      }}
-      class="studio-composer-template-applied"
-      classList={{ active: props.active, disabled: props.disabled }}
-      aria-disabled={props.disabled ? "true" : undefined}
-    >
-      <Show when={props.toolbarMore}>
-        <img alt="" class="studio-composer-toolbar-more-item-icon studio-composer-template-applied-placeholder" src="/studio/studio-template-icon.svg" />
-      </Show>
-      <span class="studio-composer-template-applied-label">{displayTitle()}</span>
-      <div class="studio-composer-template-applied-actions">
-        <Show when={props.editable}>
-          <StudioTemplateActionTooltip label="编辑模板">
-            <button
-              type="button"
-              class="studio-composer-template-applied-icon"
-              classList={{ active: props.editorOpen }}
-              disabled={props.disabled}
-              aria-label="编辑模板"
-              onClick={(event) => {
-                event.stopPropagation()
-                props.onEdit?.()
-              }}
-            />
-          </StudioTemplateActionTooltip>
-        </Show>
-        <StudioTemplateActionTooltip label="移除模板">
-          <button
-            type="button"
-            class="studio-composer-template-applied-clear"
-            disabled={props.disabled}
-            aria-label="移除模板"
-            onClick={(event) => {
-              event.stopPropagation()
-              props.onClear?.()
-            }}
-          />
-        </StudioTemplateActionTooltip>
-      </div>
-    </div>
-  )
-}
-
-function StudioTemplateActionTooltip(props: { label: string; children: JSX.Element }): JSX.Element {
-  return (
-    <Tooltip
-      placement="top"
-      gutter={6}
-      arrow
-      value={props.label}
-      class="studio-composer-template-applied-tooltip-trigger"
-      contentClass="studio-composer-template-applied-tooltip"
-    >
-      {props.children}
-    </Tooltip>
-  )
-}
-
-function StyleTemplatePresetEditor(props: {
-  template: StudioExtractStyleTemplate
-  value: StudioTemplateStyleDescription
-  onChange: (field: StudioStyleDescriptionFieldId, value: string) => void
-  onRestore: (field: StudioStyleDescriptionFieldId) => void
-  onClose: () => void
-}): JSX.Element {
-  let editorRef!: HTMLDivElement
-  const originalDescription = createMemo(() => props.template.style_description as Record<string, string | undefined>)
-  const fields = createMemo(() =>
-    STUDIO_STYLE_TEMPLATE_DESCRIPTION_FIELDS.filter((field) => Object.prototype.hasOwnProperty.call(originalDescription(), field.id)),
-  )
-
-  onMount(() => {
-    const composer = editorRef.parentElement
-    if (!composer) return
-    const center = composer.closest(".studio-center")
-    const visibleArea = center?.querySelector<HTMLElement>(".studio-center-scroll")
-      ?? composer.closest<HTMLElement>(".studio-empty-workspace")
-      ?? composer.closest<HTMLElement>(".studio-page")
-
-    const updateSize = () => {
-      const composerRect = composer.getBoundingClientRect()
-      const visibleAreaRect = visibleArea?.getBoundingClientRect()
-      const viewportLeft = window.visualViewport?.offsetLeft ?? 0
-      const viewportRight = viewportLeft + (window.visualViewport?.width ?? window.innerWidth)
-      const visibleLeft = Math.max(viewportLeft, visibleAreaRect?.left ?? 0)
-      const visibleRight = Math.min(viewportRight, visibleAreaRect?.right ?? window.innerWidth)
-      const editorCenter = composerRect.left + composerRect.width / 2
-      const availableWidth = Math.max(0, 2 * Math.min(editorCenter - visibleLeft - 24, visibleRight - editorCenter - 24))
-      const visibleTop = Math.max(0, window.visualViewport?.offsetTop ?? 0, visibleAreaRect?.top ?? 0)
-      const availableHeight = Math.max(0, composerRect.top - visibleTop - 24)
-      editorRef.style.width = `${Math.min(556, availableWidth)}px`
-      editorRef.style.height = `${Math.min(590, availableHeight)}px`
-    }
-
-    const observer = new ResizeObserver(updateSize)
-    observer.observe(composer)
-    if (visibleArea) observer.observe(visibleArea)
-    window.addEventListener("resize", updateSize)
-    window.visualViewport?.addEventListener("resize", updateSize)
-    updateSize()
-
-    onCleanup(() => {
-      observer.disconnect()
-      window.removeEventListener("resize", updateSize)
-      window.visualViewport?.removeEventListener("resize", updateSize)
-    })
-  })
-
-  return (
-    <div ref={editorRef} class="studio-composer-template-preset-editor">
-      <div class="studio-composer-template-preset-editor-head">
-        <div>
-          <div class="studio-composer-template-preset-editor-title">预设调整</div>
-          <div class="studio-composer-template-preset-editor-tip">提醒：此处对提示词进行的修改不会影响原始图片模板提示词</div>
-        </div>
-        <button
-          type="button"
-          class="studio-composer-template-preset-editor-close"
-          aria-label="关闭预设调整"
-          title="关闭预设调整"
-          onClick={() => { tracker.interaction({ module: "studio", name: "template-preset-editor-close" }); props.onClose() }}
-        />
-      </div>
-      <div class="studio-composer-template-preset-editor-summary">
-        <Show
-          when={props.template.example_images?.[0]?.url}
-          fallback={<div class="studio-composer-template-preset-editor-cover placeholder" />}
-        >
-          {(src) => <img src={src()} alt="" class="studio-composer-template-preset-editor-cover" />}
-        </Show>
-        <div class="studio-composer-template-preset-editor-meta">
-          <div class="studio-composer-template-preset-editor-name">{props.template.title}</div>
-          <div class="studio-composer-template-preset-editor-usage">{props.template.usage_instructions}</div>
-        </div>
-      </div>
-      <ScrollView class="studio-composer-template-preset-editor-fields">
-        <div class="studio-composer-template-preset-editor-fields-inner">
-          <For each={fields()}>
-            {(field) => {
-              const currentValue = () => (props.value as Record<string, string | undefined>)[field.id] ?? ""
-              const originalValue = () => originalDescription()[field.id] ?? ""
-              const changed = () => currentValue() !== originalValue()
-              return (
-                <div class="studio-composer-template-preset-editor-field">
-                  <div class="studio-composer-template-preset-editor-field-head">
-                    <div class="studio-composer-template-preset-editor-field-label">{field.label}</div>
-                    <button
-                      type="button"
-                      class="studio-composer-template-preset-editor-restore"
-                      disabled={!changed()}
-                      onClick={() => { tracker.interaction({ module: "studio", name: "template-preset-restore", extend: JSON.stringify({ field: field.id }) }); props.onRestore(field.id) }}
-                    >
-                      <span class="studio-composer-template-preset-editor-restore-icon" aria-hidden="true" />
-                      <span>还原</span>
-                    </button>
-                  </div>
-                  <textarea
-                    class="studio-composer-template-preset-editor-textarea"
-                    value={currentValue()}
-                    onInput={(event) => props.onChange(field.id, event.currentTarget.value)}
-                  />
-                </div>
-              )
-            }}
-          </For>
-        </div>
-      </ScrollView>
-    </div>
   )
 }
 

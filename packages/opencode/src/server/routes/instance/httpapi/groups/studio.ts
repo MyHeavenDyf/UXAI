@@ -60,10 +60,17 @@ export const StudioPaths = {
   historyDelete: `${root}/history/delete`,
   historyExcluded: `${root}/history/excluded`,
   historyRevision: `${root}/history/revision`,
+  layerDecompose: `${root}/layer-decompose`,
 } as const
 
 export const StudioPromptGenPayload = Schema.Struct({
   base64img: Schema.String,
+})
+
+// 涂鸦编辑的主体识别：一张图和输出分辨率，返回底图和各个图层
+export const StudioLayerDecomposePayload = Schema.Struct({
+  image: Schema.String,
+  resolution: Schema.optional(Schema.String),
 })
 
 const StudioStyleDimensionId = Schema.Literals([
@@ -391,6 +398,7 @@ export const StudioApi = HttpApi.make("studio")
             submissionID: Schema.String,
             generationID: Schema.String,
             mediaID: Schema.String,
+            styleTemplate: Schema.optional(Schema.Unknown),
             position: Schema.optional(Schema.Struct({ x: Schema.Finite, y: Schema.Finite })),
             assets: Schema.optional(Schema.Array(Schema.Struct({
               id: Schema.String,
@@ -447,6 +455,17 @@ export const StudioApi = HttpApi.make("studio")
             identifier: "studio.prompt-gen.create",
             summary: "Generate prompt from reference image",
             description: "Returns generated prompt text from the internal image prompt generation API.",
+          }),
+        ),
+        HttpApiEndpoint.post("createLayerDecompose", StudioPaths.layerDecompose, {
+          payload: StudioLayerDecomposePayload,
+          success: described(Schema.Unknown, "Layer decomposition result"),
+          error: ApiStudioGenerationError,
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "studio.layer-decompose.create",
+            summary: "Decompose an image into layers",
+            description: "Creates a layer decomposition task for a single image, waits for it to finish, and returns the base image and the layers.",
           }),
         ),
         HttpApiEndpoint.post("createStyleDescriptionGen", StudioPaths.styleDescriptionGen, {

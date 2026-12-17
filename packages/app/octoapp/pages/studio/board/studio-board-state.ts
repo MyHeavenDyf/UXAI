@@ -1,3 +1,5 @@
+import { supportsStyleTemplate } from "@opencode-ai/core/studio-style-template"
+import { boardTemplateReferenceNames, changeBoardTemplate } from "@opencode-ai/core/studio-board-template"
 import {
   BoardDocument,
   BOARD_MIN_ZOOM,
@@ -72,9 +74,10 @@ export function normalizeBoardSettings(settings: BoardSettings) {
 }
 
 export function normalizeBoardDraft(document: BoardDocument): BoardDocument {
+  const normalized = document.cards.reduce((current, card) => card.draft.styleTemplate && !supportsStyleTemplate(card.draft.settings.styleModel) ? changeBoardTemplate(current, card.id, [], undefined, card.draft.settings.styleModel) : current, document)
   return {
-    ...document,
-    cards: document.cards.map((card) =>
+    ...normalized,
+    cards: normalized.cards.map((card) =>
       card.kind === "image"
         ? { ...card, draft: { ...card.draft, settings: normalizeBoardSettings(card.draft.settings) } }
         : card,
@@ -151,10 +154,12 @@ export function boardDisplayedMedia(card: BoardCard, results: BoardResults) {
   )
 }
 export function boardReferences(document: BoardDocument, targetID: string, results: BoardResults): BoardReference[] {
-  return boardDraftReferences(document, targetID, (source) => {
+  const references = boardDraftReferences(document, targetID, (source) => {
     const image = source && boardDisplayedMedia(source, results)
     return image?.remoteUrl ?? image?.url
   })
+  const card = document.cards.find((card) => card.id === targetID)
+  return card?.kind === "image" ? boardTemplateReferenceNames(card.draft, references) : references
 }
 export function boardReferencesPending(document: BoardDocument, card: BoardCard, results: BoardResults) {
   return document.draftEdges.some((edge) => {
@@ -176,7 +181,7 @@ export function boardConnectionRole(document: BoardDocument, id: string): "refer
 }
 
 export function boardVideoInputReady(card: BoardCard, references: BoardReference[]) {
-  if (card.kind !== "video") return !!card.draft.prompt.trim()
+  if (card.kind !== "video") return !!card.draft.styleTemplate || !!card.draft.prompt.trim()
   const multi = card.draft.settings.videoInputMode === "multi-reference"
   // First-last-frame mode forbids a last frame without a first frame, matching conversation rules.
   if (

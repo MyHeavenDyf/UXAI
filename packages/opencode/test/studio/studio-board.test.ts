@@ -1,3 +1,4 @@
+import { boardTemplateContent } from "@opencode-ai/core/studio-board-template"
 import { expect, test } from "bun:test"
 import path from "node:path"
 import { BoardSnapshot, BOARD_UPSCALE_PROMPT, BOARD_CUTOUT_PROMPT, boardEdgeError, boardDraftReferences, emptyBoard, newBoardCard, type BoardSubmission } from "@opencode-ai/core/studio-board"
@@ -23,7 +24,7 @@ import {
   boardCovers,
 } from "@/studio/studio-board-service"
 import { provideTestInstance, tmpdir } from "../fixture/fixture"
-import { boardPrompt } from "@opencode-ai/core/studio-board-mention"
+import { boardPrompt, boardReferenceNames } from "@opencode-ai/core/studio-board-mention"
 
 function session(mode?: "board" | "conversation") {
   const id = SessionID.descending()
@@ -68,6 +69,70 @@ function task(sessionID: SessionID, id: string, status: "succeeded" | "failed" =
       .run(),
   )
 }
+
+test.each(["prompt", "settings", "assets", "references", "mentions", "edges", "continuation"])(
+  "asset import rejects an existing unsubmitted %s without modifying the board", async (field) => {
+    await using dir = await tmpdir()
+    await provideTestInstance({ directory: dir.path, fn: async () => {
+      using cleanup = { [Symbol.dispose]() {
+        Database.use((db) => db.delete(SessionTable).where(eq(SessionTable.directory, dir.path)).run())
+      } }
+      const id = session("board")
+      task(session("conversation"), `nonblank-${field}`, "succeeded")
+      const card = newBoardCard("edited", "image")
+      saveBoard(id, 0, { ...emptyBoard(), cards: [card] })
+      const document = getBoard(id).document
+      const target = document.cards[0]
+      if (field === "prompt") target.draft.prompt = "未提交的输入"
+      if (field === "settings") target.draft.settings.count = 3
+      if (field === "assets") target.draft.assets = [{ id: "ref", name: "ref.png", url: "ref.png", role: "reference" }]
+      if (field === "references") target.draft.references = [{ sourceID: "source", generationID: "g", mediaID: "m", title: "ref", image: "ref.png", role: "reference" }]
+      if (field === "mentions") target.draft.mentions = [{ sourceID: "source", generationID: "g", mediaID: "m", start: 0, end: 3 }]
+      if (field === "edges") {
+        document.cards.push(newBoardCard("source", "image"))
+        document.draftEdges.push({ id: "edge", sourceID: "source", targetID: card.id, role: "reference" })
+      }
+      if (field === "continuation") target.continuation = { ...target.draft, prompt: "旧版草稿" }
+      Database.use((db) => db.update(StudioBoardTable).set({ document }).where(eq(StudioBoardTable.session_id, id)).run())
+      const before = getBoard(id)
+      expect(() => importBoardGeneration(id, { revision: 1, cardID: card.id, submissionID: crypto.randomUUID(),
+        generationID: `nonblank-${field}`, mediaID: "image-1" })).toThrow("空白")
+      expect(getBoard(id)).toEqual(before)
+      expect(Database.use((db) => db.select().from(StudioGenerationTable).where(eq(StudioGenerationTable.session_id, id)).all())).toHaveLength(0)
+      await flushStudioHistoryMaintenance(dir.path)
+    } })
+  },
+)
+
+test("same-name reference aliases validate after persistence while legacy numbered submissions remain accepted", async () => {
+  await using dir = await tmpdir()
+  await provideTestInstance({ directory: dir.path, fn: async () => {
+    using cleanup = { [Symbol.dispose]() {
+      Database.use((db) => db.delete(SessionTable).where(eq(SessionTable.directory, dir.path)).run())
+    } }
+    const id = session("board")
+    const card = newBoardCard("same-name-target", "image")
+    card.draft.assets = await Promise.all(["a", "b"].map(async (key) => {
+      const url = path.join(dir.path, ".octo", id, "uploads", `${key}.png`)
+      await Bun.write(url, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWZkAAAAASUVORK5CYII=", "base64"))
+      return { id: key, name: "person@home.png", url, role: "reference" as const }
+    }))
+    const document = { ...emptyBoard(), cards: [card] }
+    const raw = boardDraftReferences(document, card.id, () => undefined)
+    Object.assign(card.draft, boardPrompt({ prompt: "使用@参考图2和@参考图1" }, raw, true))
+    saveBoard(id, 0, document)
+    const references = boardReferenceNames(card.draft, raw)
+    expect(references.map((reference) => reference.title)).toEqual(["person@home_1.png", "person@home_2.png"])
+    const submission = { cardID: card.id, submissionID: crypto.randomUUID(), revision: 1,
+      snapshot: { prompt: card.draft.prompt, settings: card.draft.settings, references } }
+    expect(validateBoardSubmission(id, submission).card.draft.mentions?.map((mention) => mention.mediaID)).toEqual(["b", "a"])
+    expect(validateBoardSubmission(id, { ...submission, snapshot: { ...submission.snapshot,
+      prompt: "使用@参考图2和@参考图1", references: raw } }).card.id).toBe(card.id)
+    expect(() => validateBoardSubmission(id, { ...submission, snapshot: { ...submission.snapshot,
+      references: references.map((reference) => ({ ...reference, image: "other.png" })) } })).toThrow("参考图已变化")
+    await flushStudioHistoryMaintenance(dir.path)
+  } })
+})
 
 test("uploaded cards persist without entering assets, reject generation and validate file ownership and type", async () => {
   await using dir = await tmpdir()
@@ -1722,7 +1787,7 @@ test("submission resolves persisted mention identities and rejects stale numbere
 })
 
 
-test("conversation and board send identical named reference encoding to the provider", async () => {
+test.each([false, true])("conversation and board send identical named reference encoding to the provider (legacy duplicates: %s)", async (legacy) => {
   const requests: { args: { prompt: string; customer_prompt: string; ref_img_list: { image_base64: string }[] } }[] = []
   using upstream = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname === "/create") {
@@ -1745,13 +1810,19 @@ test("conversation and board send identical named reference encoding to the prov
     const boardID = session("board")
     const conversationID = session("conversation")
     const card = newBoardCard("shared-reference", "image")
-    card.draft.assets = ["人物", "背景"].map((name, index) => ({ id: `${index}`, name: `${name}.png`,
+    card.draft.assets = ["人物", "背景"].map((name, index) => ({ id: `${index}`, name: `${legacy ? "same" : name}.png`,
       url: path.join(dir.path, ".octo", boardID, "uploads", `${index}.png`), role: "reference" }))
     await Promise.all(card.draft.assets.map((asset) => Bun.write(asset.url, Buffer.concat([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWZkAAAAASUVORK5CYII=", "base64"), Buffer.from(asset.id)]))))
     const document = { ...emptyBoard(), cards: [card] }
-    const references = boardDraftReferences(document, card.id, () => undefined)
-    Object.assign(card.draft, boardPrompt({ prompt: "@人物\u200B站在@背景\u200B前" }, references, true))
+    const raw = boardDraftReferences(document, card.id, () => undefined)
+    Object.assign(card.draft, legacy ? {
+      prompt: "@same\u200B站在@same\u200B前",
+      mentions: raw.map((reference, index) => ({ sourceID: reference.sourceID, generationID: reference.generationID,
+        mediaID: reference.mediaID, start: index * 8, end: index * 8 + 6 })),
+    } : boardPrompt({ prompt: "@人物\u200B站在@背景\u200B前" }, raw, true))
     saveBoard(boardID, 0, document)
+    const references = boardReferenceNames(card.draft, raw)
+    Object.assign(card.draft, boardPrompt(card.draft, references, true))
     const plain = await createGeneration({ sessionID: conversationID, imageTool: "internel", detailTitle: "引用一致性", capability: "image.generate", prompt: card.draft.prompt,
       styleModel: card.draft.settings.styleModel, aspectRatio: card.draft.settings.aspectRatio, count: card.draft.settings.count,
       referenceImages: references.map((reference) => reference.image), extra: { skipPromptRefine: true } })
@@ -1765,12 +1836,83 @@ test("conversation and board send identical named reference encoding to the prov
       await Bun.sleep(25)
     }
     expect(requests).toHaveLength(2)
-    expect(requests[0].args.prompt).toBe("@人物\u200B站在@背景\u200B前")
+    expect(requests[0].args.prompt).toBe(legacy ? "@same_1\u200B站在@same_2\u200B前" : "@人物\u200B站在@背景\u200B前")
     expect(requests[1].args.prompt).toBe(requests[0].args.prompt)
     expect(requests[1].args.customer_prompt).toBe(requests[0].args.customer_prompt)
     expect(requests[0].args.ref_img_list[0].image_base64).not.toBe(requests[0].args.ref_img_list[1].image_base64)
     expect(requests[1].args.ref_img_list).toEqual(requests[0].args.ref_img_list)
     const record = Database.use((db) => db.select().from(StudioGenerationTable).where(eq(StudioGenerationTable.id, board.id)).get())!
-    expect((record.request as { input: { extra: { mentionImages: Record<string, string> } } }).input.extra.mentionImages).toEqual({ 人物: references[0].image, 背景: references[1].image })
+    expect((record.request as { input: { extra: { mentionImages: Record<string, string> } } }).input.extra.mentionImages)
+      .toEqual(legacy ? { same_1: references[0].image, same_2: references[1].image } : { 人物: references[0].image, 背景: references[1].image })
   } })
 }, 30000)
+
+test("board template submission validates the saved usage and preserves recipe metadata and fixed images in provider requests", async () => {
+  const requests: { args: { prompt: string; template: { id: number; prompt: Record<string, unknown> }; ref_img_list: unknown[] } }[] = []
+  using upstream = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    if (new URL(request.url).pathname === "/create") {
+      requests.push(await request.json() as (typeof requests)[number])
+      return Response.json({ resp_code: 200, task_id: "template-task" })
+    }
+    return Response.json({ resp_code: 200, result: new URL(request.url).pathname === "/cancel" ? true : [] })
+  } })
+  const values = { IMAGE_CANCEL_TASK_URL: new URL("/cancel", upstream.url).href, IMAGE_CREATE_TASK_URL: new URL("/create", upstream.url).href, IMAGE_GET_HISTORY_URL: new URL("/history", upstream.url).href, IMAGE_QUERY_TASK_BASE_URL: new URL("/query/", upstream.url).href }
+  const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]))
+  using environment = { [Symbol.dispose]() { Object.entries(previous).forEach(([key, value]) => {
+    if (value === undefined) { delete process.env[key]; return }
+    process.env[key] = value
+  }) } }
+  Object.entries(values).forEach(([key, value]) => { process.env[key] = value })
+  await using dir = await tmpdir()
+  await provideTestInstance({ directory: dir.path, fn: async () => {
+    const id = session("board")
+    const card = newBoardCard("template", "image")
+    card.draft.settings.styleModel = "qwen"
+    const fixed = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWZkAAAAASUVORK5CYII="
+    card.draft.styleTemplate = {
+      definition: { idx: 501, title: "配方", usage_instructions: "", example_images: [], template_type: "preset_recipe", play_description: "前【主体】后", fixed_reference_images: [{ url: fixed }], prompt_setting: "required", reference_image_setting: "optional", reference_image_count: 2 },
+      input: { custom: "", mainPrompt: "猫", extraPrompt: "蓝色" },
+    }
+    saveBoard(id, 0, { ...emptyBoard(), cards: [card] })
+    const snapshot = BoardSnapshot.parse({ prompt: boardTemplateContent(card.draft.styleTemplate, []).prompt, styleTemplate: card.draft.styleTemplate, settings: card.draft.settings, references: [] })
+    const submission = { cardID: card.id, revision: 1, submissionID: crypto.randomUUID(), snapshot }
+    expect(validateBoardSubmission(id, submission).input.snapshot.prompt).toBe("前猫后蓝色")
+    expect(() => validateBoardSubmission(id, { ...submission, snapshot: { ...snapshot, prompt: "伪造提示词" } })).toThrow("提交内容与当前草稿不一致")
+    expect(() => validateBoardSubmission(id, { ...submission, snapshot: { ...snapshot, styleTemplate: { ...card.draft.styleTemplate!, input: { custom: "", mainPrompt: "狗", extraPrompt: "蓝色" } } } })).toThrow("模板使用参数与当前草稿不一致")
+    const generation = await createGeneration({ sessionID: id, detailTitle: "模板测试", capability: "image.generate", prompt: snapshot.prompt, extra: { template: { id: 999, prompt: {} } }, board: submission })
+    for (const attempt of Array.from({ length: 160 }, (_, index) => index)) {
+      if (Database.use((db) => db.select().from(StudioGenerationTable).where(eq(StudioGenerationTable.id, generation.id)).get())?.provider_task_id) break
+      if (attempt === 159) throw new Error("Provider creation did not finish")
+      await Bun.sleep(25)
+    }
+    expect(requests[0].args.prompt).toBe("前猫后蓝色")
+    expect(requests[0].args.template).toEqual({ id: 501, prompt: { custom: "猫蓝色", mainPrompt: "猫", extraPrompt: "蓝色" } })
+    expect(requests[0].args.ref_img_list).toHaveLength(1)
+    const record = Database.use((db) => db.select().from(StudioGenerationTable).where(eq(StudioGenerationTable.id, generation.id)).get())!
+    expect(record.request.input).toMatchObject({ referenceImages: [fixed], extra: { skipPromptRefine: true, template: { id: 501 } } })
+    await cancelGeneration(generation.id)
+    await flushStudioHistoryMaintenance(dir.path)
+  } })
+}, 30000)
+
+test("importing a template generation restores editable fields and its immutable definition without prefix duplication", async () => {
+  await using dir = await tmpdir()
+  await provideTestInstance({ directory: dir.path, fn: async () => {
+    const sourceID = session("conversation")
+    task(sourceID, "template-import-source", "succeeded")
+    const usage = {
+      definition: { idx: 501, title: "配方", usage_instructions: "", example_images: [], template_type: "preset_recipe" as const, play_description: "前【主体】后", fixed_reference_images: [{ url: "https://example.test/fixed.png" }], prompt_setting: "optional" as const, reference_image_setting: "optional" as const, reference_image_count: 2 },
+      input: { custom: "", mainPrompt: "猫", extraPrompt: "蓝色" },
+    }
+    Database.use((db) => db.update(StudioGenerationTable).set({ request: { input: { prompt: "前猫后蓝色", styleModel: "qwen", extra: { template: { id: 501, prompt: { custom: "猫蓝色", mainPrompt: "猫", extraPrompt: "蓝色" } } }, board: { snapshot: { styleTemplate: usage } } } } }).where(eq(StudioGenerationTable.id, "template-import-source")).run())
+    const id = session("board")
+    const imported = importBoardGeneration(id, { revision: 0, cardID: "imported-template", submissionID: crypto.randomUUID(), generationID: "template-import-source", mediaID: "image-1", position: { x: 0, y: 0 }, assets: [], styleTemplate: usage })
+    const card = imported.document.cards[0]
+    expect(card.draft.styleTemplate?.input).toEqual(usage.input)
+    expect(card.draft.prompt).toBe("")
+    expect(card.taskLinks[0].snapshot.prompt).toBe("前猫后蓝色")
+    expect(boardTemplateContent(card.draft.styleTemplate!, []).prompt).toBe("前猫后蓝色")
+    expect(card.taskLinks[0].snapshot.styleTemplate?.definition).toEqual(usage.definition)
+    await flushStudioHistoryMaintenance(dir.path)
+  } })
+})

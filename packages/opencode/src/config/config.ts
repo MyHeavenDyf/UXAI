@@ -34,6 +34,7 @@ import { ConfigLSP } from "./lsp"
 import { ConfigManaged } from "./managed"
 import { ConfigMCP } from "./mcp"
 import { ConfigMemory } from "./memory"
+import { ConfigModelStatus } from "./model-status"
 import * as BuiltinMCP from "./builtin-mcp"
 import { ConfigModelID } from "./model-id"
 import { ConfigParse } from "./parse"
@@ -170,6 +171,12 @@ export const Info = Schema.Struct({
         description:
           "Additional directory names to skip when recursively listing artifacts (e.g. '@' file search). Dependency/cache/version-control directories are skipped by default; build output directories are not skipped unless listed here.",
       }),
+      // 递归文件索引返回的文件数上限(项目级 scope=project 生效)。默认 5000;调小可减轻
+      // 大仓库下的列表体积与前端渲染压力,超限返回 truncated=true。
+      recursive_limit: Schema.optional(Schema.Number).annotate({
+        description:
+          "Maximum number of files returned by the recursive artifact file index (project scope, e.g. '@' file search). Defaults to 5000. Lower it to reduce payload and rendering cost on huge repositories; exceeding the limit returns truncated=true.",
+      }),
     }),
   ),
   snapshot: Schema.optional(Schema.Boolean).annotate({
@@ -303,6 +310,9 @@ export const Info = Schema.Struct({
     description:
       "Cross-session auto memory: extraction, storage and injection of remembered notes (default: enabled)",
   }),
+  model_status: Schema.optional(ConfigModelStatus.Info).annotate({
+    description: "Model status awareness: request tracking, provider health probing and status events (default: enabled)",
+  }),
   experimental: Schema.optional(
     Schema.Struct({
       disable_paste_summary: Schema.optional(Schema.Boolean),
@@ -352,7 +362,7 @@ export interface Interface {
   readonly getGlobal: () => Effect.Effect<Info>
   readonly getConsoleState: () => Effect.Effect<ConsoleState>
   readonly update: (config: Info) => Effect.Effect<void>
-  readonly updateGlobal: (config: Info) => Effect.Effect<{ info: Info; changed: boolean }>
+  readonly updateGlobal: (config: Info) => Effect.Effect<{ info: Info; changed: boolean; changedKeys: string[] }>
   readonly replaceGlobalProvider: (
     providerID: string,
     provider: ConfigProvider.Info,
@@ -940,8 +950,10 @@ export const layer = Layer.effect(
 
       let next: Info
       let changed: boolean
+      // 写入前的有效配置:与 next 逐顶层键比较,得到本次写入实际改变了哪些字段。
+      // 调用方据此决定是否需要销毁实例(运行时读取的字段如 memory 变更无需销毁)
+      const existing = ConfigParse.effectSchema(Info, ConfigParse.jsonc(canonical, file), file)
       if (!file.endsWith(".jsonc")) {
-        const existing = ConfigParse.effectSchema(Info, ConfigParse.jsonc(canonical, file), file)
         const merged = mergeDeep(writable(existing), patch)
         const serialized = JSON.stringify(merged, null, 2)
         changed = serialized !== before
@@ -955,7 +967,12 @@ export const layer = Layer.effect(
       }
 
       if (changed) yield* invalidate()
-      return { info: next, changed }
+      const beforeWritable = writable(existing) as Record<string, unknown>
+      const afterWritable = writable(next) as Record<string, unknown>
+      const changedKeys = [...new Set([...Object.keys(beforeWritable), ...Object.keys(afterWritable)])].filter(
+        (key) => JSON.stringify(beforeWritable[key]) !== JSON.stringify(afterWritable[key]),
+      )
+      return { info: next, changed, changedKeys }
     })
 
     const replaceGlobalProvider = Effect.fn("Config.replaceGlobalProvider")(function* (

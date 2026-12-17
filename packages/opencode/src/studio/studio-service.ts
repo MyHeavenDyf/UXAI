@@ -1,3 +1,5 @@
+import { boardTemplateContent } from "@opencode-ai/core/studio-board-template"
+import { effectiveStyleTemplate, styleTemplatePromptPayload, templateFixedImages } from "@opencode-ai/core/studio-style-template"
 import { InternalCreateRejectedError, InternalCreateUnknownError, InternalRebootRejectedError } from "@/tool/internel_image_generate"
 import { StudioBoardOperationTable } from "./studio-board.sql"
 import { boardRebootBaseline, boardRebootFailedAgain } from "./studio-board-reboot"
@@ -16,10 +18,12 @@ import { historicalStudioModelUnavailableMessage, studioModelUnavailableMessage 
 import {
   cancelInternalGeneration,
   createInternalGeneration,
+  decomposeImageLayers,
   generatePromptFromImage,
   queryInternalGeneration,
   rebootInternalGeneration,
   summarizeInternalOutput,
+  type ImageLayer,
   type PromptGenResponse,
 } from "@/tool/internel_image_generate"
 import {
@@ -222,6 +226,13 @@ export async function createPromptGen(input: StudioPromptGenRequest): Promise<Pr
   if (!result.result?.zh?.trim()) {
     throw new Error("提示词生成结果为空")
   }
+  return result
+}
+
+// 涂鸦编辑的主体识别：把一张图拆成底图和各个图层，每个图层是图里的一个主体
+export async function decomposeLayers(input: { image: string; resolution?: string }): Promise<{ image: string; layers: ImageLayer[] }> {
+  const result = await decomposeImageLayers(input)
+  if (result.layers.length === 0) throw new Error("未识别到主体")
   return result
 }
 
@@ -1016,6 +1027,7 @@ async function refineStudioPrompt(
             model: resolved,
             agent,
             system,
+            modelRequestKind: "auxiliary",
             messages: [
               {
                 role: "user",
@@ -1272,6 +1284,7 @@ async function generateStudioDetailTitle(input: {
                     sessionID: input.session.id,
                     model: resolved,
                     agent,
+                    modelRequestKind: "auxiliary",
                     system: [STUDIO_DETAIL_TITLE_SYSTEM],
                     messages: [{ role: "user", content: studioDetailTitleUserContent(input.text) }],
                     tools: {},
@@ -3022,19 +3035,27 @@ async function createGenerationImpl(request: StudioGenerationRequest): Promise<S
         ...request,
         imageTool: "internel",
         prompt: snapshot.prompt.trim(),
+        ...(snapshot.styleTemplate ? {
+          displayPrompt: (snapshot.styleTemplate.definition.template_type === "extract_style" ? snapshot.styleTemplate.input.custom : `${snapshot.styleTemplate.input.mainPrompt}${snapshot.styleTemplate.input.extraPrompt}`).trim() || snapshot.styleTemplate.definition.title,
+          detailPrompt: (snapshot.styleTemplate.definition.template_type === "extract_style" ? snapshot.styleTemplate.input.custom : `${snapshot.styleTemplate.input.mainPrompt}${snapshot.styleTemplate.input.extraPrompt}`).trim() || snapshot.styleTemplate.definition.title,
+        } : {}),
         sourceImage: snapshot.operation?.sourceImage,
         refinedPrompt: undefined,
         effectivePrompt: undefined,
         styleModel: snapshot.settings.styleModel,
         aspectRatio: snapshot.settings.aspectRatio,
         count: snapshot.settings.count,
-        referenceImages: snapshot.references.filter((ref) => ref.role === "reference").map((ref) => ref.image),
+        referenceImages: [...snapshot.references.filter((ref) => ref.role === "reference").map((ref) => ref.image), ...(snapshot.styleTemplate ? templateFixedImages(snapshot.styleTemplate.definition) : [])],
         extra: {
           userIdx: request.extra?.userIdx,
           skipPromptRefine: true,
+          ...(snapshot.styleTemplate ? {
+            template: { id: snapshot.styleTemplate.definition.idx, prompt: styleTemplatePromptPayload(effectiveStyleTemplate(snapshot.styleTemplate), boardTemplateContent(snapshot.styleTemplate, snapshot.references, true).submissionInput) },
+            referenceImageNames: [...snapshot.references.map((ref) => ref.title), ...templateFixedImages(snapshot.styleTemplate.definition).map((_, index) => `template-fixed-reference-${index + 1}.png`)],
+          } : {}),
           ...(request.capability === "image.generate" && snapshot.references.length ? {
             mentionImages: boardMentionImages(snapshot.prompt, snapshot.references),
-            referenceImageNames: snapshot.references.filter((reference) => reference.role === "reference").map((reference) => reference.title),
+            ...(!snapshot.styleTemplate ? { referenceImageNames: snapshot.references.filter((reference) => reference.role === "reference").map((reference) => reference.title) } : {}),
           } : {}),
           ...(snapshot.operation?.capability === "image.outpaint" ? {
             left: snapshot.operation.left,
