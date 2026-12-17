@@ -1146,6 +1146,7 @@ export const dict = {
   "memory.dialog.column.updated": "Updated",
   "memory.dialog.column.actions": "Actions",
   "memory.dialog.noSession": "Not linked",
+  "memory.dialog.noSessions": "No conversations",
   "memory.dialog.scope.personal": "Global",
   "memory.dialog.scope.project": "Project",
   "memory.dialog.type.user": "User preferences",
@@ -1159,6 +1160,7 @@ export const dict = {
   "memory.dialog.remove": "Delete this memory",
   "memory.dialog.removeFailed": "Failed to delete the memory. Please try again later.",
   "memory.dialog.removed": "Memory deleted",
+  "memory.message.detail": "{{title}}: {{detail}}",
   "memory.dialog.confirmRemove.title": "Delete this memory?",
   "memory.dialog.confirmRemove.description": "This memory will be permanently deleted. This cannot be undone.",
   "memory.dialog.cancel": "Cancel",
@@ -1166,6 +1168,7 @@ export const dict = {
   "memory.dialog.save": "Save",
   "memory.dialog.saved": "Memory saved",
   "memory.dialog.saveFailed": "Failed to save the memory. Please try again later.",
+  "memory.dialog.duplicate": "A memory with the same title and content already exists in the list.",
   "memory.dialog.topicConflict": "The same memory already exists in the target scope, so nothing was changed to avoid overwriting it. Keep it in its current scope, or update the existing one first.",
   "memory.dialog.moveFailed": "The memory could not be moved to the target scope. The original memory is unchanged — please try again later.",
   "memory.dialog.sensitiveContent": "The content contains what looks like a key or credential and cannot be saved.",
@@ -1186,6 +1189,14 @@ export const dict = {
   "memory.dialog.editor.session": "Linked conversation",
   "memory.dialog.sessionDeleted": "This conversation has been deleted and cannot be opened.",
   "memory.dialog.sessionDeletedTitle": "Conversation deleted",
+  "memory.dialog.jumpConfirm.title": "Open a conversation from another project?",
+  "memory.dialog.jumpConfirm.description":
+    "This memory comes from the conversation “{{session}}” in project “{{project}}”. Continuing switches your current project, and the project and conversation list on the left switch to it.",
+  "memory.dialog.jumpConfirm.confirm": "Switch and open",
+  "project.switch.missingSelection.title": "Switched to {{project}}",
+  "project.switch.missingSelection.description":
+    "This project has no product or version yet. Click the project card at the top left to set them.",
+  "project.selection.unset": "Product / version not set",
 
   // jk-j60099994-replace-with-dyf-bridge-i18n-en-start
   // jk-j60099994-replace-with-dyf-bridge-i18n-en-end

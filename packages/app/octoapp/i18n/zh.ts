@@ -1012,6 +1012,7 @@ export const dict = {
   "memory.dialog.column.updated": "更新",
   "memory.dialog.column.actions": "操作",
   "memory.dialog.noSession": "不涉及",
+  "memory.dialog.noSessions": "暂无对话",
   "memory.dialog.scope.personal": "全局",
   "memory.dialog.scope.project": "项目",
   "memory.dialog.type.user": "用户偏好",
@@ -1025,13 +1026,15 @@ export const dict = {
   "memory.dialog.remove": "删除该记忆",
   "memory.dialog.removeFailed": "删除记忆失败,请稍后重试。",
   "memory.dialog.removed": "删除成功",
+  "memory.message.detail": "{{title}}：{{detail}}",
   "memory.dialog.confirmRemove.title": "删除这段记忆？",
-  "memory.dialog.confirmRemove.description": "这条记忆将被永久删除,无法恢复。",
+  "memory.dialog.confirmRemove.description": "这条内容将从 Octo Design 的记忆中抹去，这无法挽回。",
   "memory.dialog.cancel": "取消",
   "memory.dialog.delete": "删除",
   "memory.dialog.save": "保存",
   "memory.dialog.saved": "已保存",
   "memory.dialog.saveFailed": "保存记忆失败,请稍后重试。",
+  "memory.dialog.duplicate": "当前列表中已存在相同标题和内容的记忆,不能重复添加。",
   "memory.dialog.topicConflict": "目标作用范围中已存在相同的记忆,为避免覆盖未执行变更。请保留在当前作用范围,或先处理目标范围中的那条记忆。",
   "memory.dialog.moveFailed": "记忆未能移动到目标作用范围,原有记忆保持不变,请稍后重试。",
   "memory.dialog.sensitiveContent": "内容中包含疑似密钥或凭据的信息,无法保存。",
@@ -1052,6 +1055,13 @@ export const dict = {
   "memory.dialog.editor.session": "关联对话",
   "memory.dialog.sessionDeleted": "会话已被删除,无法跳转。",
   "memory.dialog.sessionDeletedTitle": "会话已被删除",
+  "memory.dialog.jumpConfirm.title": "跳转到其他项目的会话？",
+  "memory.dialog.jumpConfirm.description":
+    "该记忆来源于项目「{{project}}」的会话「{{session}}」。继续将切换当前项目，左侧的项目与会话列表会切到该项目。",
+  "memory.dialog.jumpConfirm.confirm": "切换并跳转",
+  "project.switch.missingSelection.title": "已切换到 {{project}}",
+  "project.switch.missingSelection.description": "该项目还没有设置产品/版本，请点击左上角的项目卡片补充。",
+  "project.selection.unset": "未设置产品/版本",
 
   // jk-j60099994-replace-with-dyf-bridge-i18n-zh-start
   // jk-j60099994-replace-with-dyf-bridge-i18n-zh-end

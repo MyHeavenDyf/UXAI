@@ -27,6 +27,7 @@ import { SyncProvider, useSync } from "@/context/sync"
 import { INSIGHT_AGENT } from "@/constants/agent"
 import { Identifier } from "@/utils/id"
 import { same } from "@/utils/same"
+import { consumePendingSessionJump } from "@/utils/open-session"
 import { Icon } from "@opencode-ai/ui/icon"
 import { IconNotepad } from "@/pages/_shell/icons"
 import { IconButton } from "@opencode-ai/ui/icon-button"
@@ -340,6 +341,8 @@ function InsightContent() {
   lastInsightDir = sdk.directory
   onMount(() => {
     if (prevInsightDir === undefined || prevInsightDir === sdk.directory || !routeParams.id) return
+    // 记忆弹窗等入口的跨项目跳转:路由上的会话本就属于新目录,放行(凭证一次性消费)
+    if (consumePendingSessionJump(sdk.directory, routeParams.id)) return
     console.log("[octo:sync] dir-switched", { from: prevInsightDir, to: sdk.directory, staleSessionID: routeParams.id })
     navigate("/insight", { replace: true })
   })
