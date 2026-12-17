@@ -1,5 +1,6 @@
 import { Database } from "@/storage/db"
 import path from "node:path"
+import { realpathSync } from "node:fs"
 import { TaskRegistry, type RuntimeTask, type TaskStatus } from "./task-registry"
 import { Evidence } from "./evidence"
 import { AgentTaskEvents } from "./agent-task-events"
@@ -265,6 +266,21 @@ function dropClaim(planId: string, stepId: string, fence: number | undefined) {
  * clear the whole session, which silently unbound the live claims of every
  * other plan running in the same session (B09).
  */
+/**
+ * Drop the in-memory claims of deleted sessions and plans (M9-13).
+ *
+ * A deleted session must not keep answering for a claim nobody can complete any
+ * more: the evidence binding would otherwise attach a late tool result to it.
+ */
+export function forgetSessionClaims(sessionIDs: readonly string[], planIDs: readonly string[]) {
+  for (const [sessionID, claims] of [...activeClaims.entries()]) {
+    for (const claim of [...claims.values()]) {
+      if (sessionIDs.includes(sessionID) || planIDs.includes(claim.planId)) claims.delete(claimKey(claim.planId, claim.stepId))
+    }
+    if (claims.size === 0) activeClaims.delete(sessionID)
+  }
+}
+
 function dropPlanClaims(planId: string) {
   for (const [sessionID, claims] of [...activeClaims.entries()]) {
     for (const claim of [...claims.values()]) {
@@ -289,6 +305,23 @@ function planPayload(task: RuntimeTask) {
     autoContinueEpoch?: number
     recoveryEpoch?: number
     blocked?: { reason: string; at: number }
+  }
+}
+
+/**
+ * The payload of a plan whose work was just requeued (M9-07).
+ *
+ * Every requeue opens a new recovery generation and drops the auto-continue
+ * marker of the previous one: the dispatch record of that generation is already
+ * terminal, so without a new generation the plan would never be continued again.
+ */
+function requeuedPayload(payload: ReturnType<typeof planPayload>) {
+  return {
+    ...payload,
+    recoveryEpoch: (typeof payload.recoveryEpoch === "number" ? payload.recoveryEpoch : 0) + 1,
+    autoContinueState: undefined,
+    autoContinueAt: undefined,
+    autoContinueEpoch: undefined,
   }
 }
 
@@ -613,17 +646,19 @@ export const TaskPlan = {
       (step) => !step.verificationRequired || step.verification?.passed === true,
     )
     const acceptance: PlanAcceptance =
-      steps.length === 0
-        ? "pending"
-        : counts.cancelled === steps.length
-          ? "cancelled"
-          : outstanding
-            ? "pending"
-            : counts.succeeded === steps.length && verificationMet
-              ? "accepted"
-              : counts.succeeded > 0
-                ? "partial"
-                : "rejected"
+      plan.status === "cancelled"
+        ? "cancelled"
+        : steps.length === 0
+          ? "pending"
+          : counts.cancelled === steps.length
+            ? "cancelled"
+            : outstanding
+              ? "pending"
+              : counts.succeeded === steps.length && verificationMet
+                ? "accepted"
+                : counts.succeeded > 0
+                  ? "partial"
+                  : "rejected"
 
     const payload = planPayload(plan)
     const phase: PlanPhase = payload.phase ?? (payload.paused === true ? "paused" : "running")
@@ -983,6 +1018,11 @@ export const TaskPlan = {
         ...(needsDisposition ? { needsDisposition: true } : {}),
       },
     })
+    // M9-07: a step that goes back for repair is work that has to be continued
+    // again, so the plan opens a new recovery generation.
+    if (repairable) {
+      TaskRegistry.update(planId, { payload: requeuedPayload(planPayload(requirePlan(planId))) })
+    }
     dropClaim(planId, stepId, payload.fence)
     publishAfterCommit({ planId, type: "updated", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
     return TaskPlan.status(planId)
@@ -1058,12 +1098,19 @@ export const TaskPlan = {
    */
   interrupt(planId: string) {
     return atomic(() => {
-    const plan = requirePlan(planId)
     // The caller confirmed the turn really stopped: the plan is now paused.
     TaskPlan.clearWaiting(planId)
-    TaskRegistry.update(planId, { payload: { ...planPayload(plan), phase: "paused" } })
     dropPlanClaims(planId)
     const { requeued, blocked } = requeueRunning(planId)
+    // Read the plan after `clearWaiting`: writing a payload read before it would
+    // resurrect the transient wait it just dropped.
+    const plan = requirePlan(planId)
+    const base = { ...planPayload(plan), phase: "paused" as const }
+    // M9-07: requeued work opens a new recovery generation, so the marker of the
+    // generation that already auto-continued cannot suppress the next one.
+    TaskRegistry.update(planId, {
+      payload: requeued.length > 0 || blocked.length > 0 ? requeuedPayload(base) : base,
+    })
     if (requeued.length > 0 || blocked.length > 0) {
       publishAfterCommit({ planId, type: "updated", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
     }
@@ -1089,6 +1136,13 @@ export const TaskPlan = {
         code: "plan-cancelling",
       })
     }
+    // M9-08: a cancelled plan is final. Resuming it used to flip it back to
+    // running and send the session another continue prompt.
+    if (current === "cancelled" || plan.status === "cancelled") {
+      throw Object.assign(new Error(`plan "${planId}" is cancelled: a cancelled plan cannot be resumed`), {
+        code: "plan-cancelled",
+      })
+    }
     const unconfirmed = current === "pausing" || current === "resuming"
     const running = [...loadSteps(planId).values()].some((step) => step.status === "running")
     if (unconfirmed && running && options.stopConfirmed !== true) {
@@ -1096,11 +1150,14 @@ export const TaskPlan = {
         code: "stop-unconfirmed",
       })
     }
-    if (planPayload(plan).paused === true || planPayload(plan).phase !== undefined) {
-      TaskRegistry.update(planId, { payload: { ...planPayload(plan), paused: false, phase: "running" } })
-    }
     dropPlanClaims(planId)
     const { requeued, blocked } = requeueRunning(planId)
+    const base = { ...planPayload(plan), paused: false, phase: "running" as const }
+    // M9-07: an operator continue that requeues work opens a new recovery
+    // generation; the dispatch record of the previous one is already terminal.
+    TaskRegistry.update(planId, {
+      payload: requeued.length > 0 || blocked.length > 0 ? requeuedPayload(base) : base,
+    })
     publishAfterCommit({ planId, type: "continue", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
     return { requeued, blocked, status: TaskPlan.status(planId) }
     })
@@ -1288,7 +1345,10 @@ export const TaskPlan = {
         TaskRegistry.update(step.taskId, { status: "cancelled" })
       }
     }
-    TaskRegistry.update(planId, { status: "cancelled", payload: { ...planPayload(plan), phase: "cancelled" } })
+    // M9-08: a cancelled plan is final; the pause flag must not survive it, or
+    // the product would offer "continue" on a plan nobody may resume.
+    const { paused: _paused, ...rest } = planPayload(plan)
+    TaskRegistry.update(planId, { status: "cancelled", payload: { ...rest, phase: "cancelled" } })
     publishAfterCommit({ planId, type: "cancelled", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
     return TaskPlan.status(planId)
     })
@@ -1713,7 +1773,32 @@ export function planOwner(planId: string) {
 export function planBelongsToDirectory(planId: string, directory: string) {
   const owner = planOwner(planId)
   if (owner.directory === undefined) return false
-  return path.resolve(owner.directory) === path.resolve(directory)
+  return realDirectory(owner.directory) === realDirectory(directory)
+}
+
+/** A directory as the filesystem sees it; macOS resolves `/var` to `/private/var`. */
+function realDirectory(directory: string) {
+  try {
+    return realpathSync(directory)
+  } catch {
+    return path.resolve(directory)
+  }
+}
+
+/**
+ * Whether the product API of one workspace may manage a plan (M9-17).
+ *
+ * - a plan without a session belongs to no workspace and stays product-managed;
+ * - a plan whose session maps to another workspace is refused;
+ * - a plan that names a session nobody can resolve is refused too (fail closed):
+ *   the two HTTP backends used to answer differently for `/var` and
+ *   `/private/var`, and both used to wave unknown ownership through.
+ */
+export function planIsManagedFrom(plan: { sessionID?: string }, directory: string) {
+  if (plan.sessionID === undefined) return true
+  const mapping = RuntimeSessionMap.resolve(plan.sessionID)
+  if (!mapping) return false
+  return realDirectory(mapping.directory) === realDirectory(directory)
 }
 
 /** The DSH session a plan's auto-continue prompt must be sent to. */

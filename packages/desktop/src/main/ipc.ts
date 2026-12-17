@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, writeFileSync, cpSync, readdirSync, statSync, globSync, createWriteStream } from "node:fs"
 // lstat 用 fs/promises 版(异步,handler 本就 async):避免把 lstatSync 加到上面那条被 jk 标记
 // 包裹的 fs import 行上 —— 内网合并时该行常冲突,曾把我们加的 lstatSync 吃掉致 ReferenceError。
-import { mkdir, readFile, writeFile, lstat, stat, unlink, rm, copyFile, rename, readdir } from "node:fs/promises"
+import { mkdir, readFile, writeFile, lstat, stat, unlink, rm, copyFile, rename } from "node:fs/promises"
 import * as http from "node:http"
 import { dirname, extname, join, basename, resolve as resolvePath, sep, isAbsolute } from "node:path"
 import { homedir, tmpdir } from "node:os"
@@ -54,6 +54,12 @@ import { downloadHuiCode, type HuiCodeInput } from "../excode/index"
 import { convertTailwindToCSS } from "./tailwind-to-css"
 import { convertCssToTailwind } from "./tailwind-from-css"
 import { previewDistDir, getUploadsDir, setUploadsDir } from "./preview-server"
+import {
+  authorizeWorkspaceRoot,
+  listDirectory,
+  readAuthorizedWorkspaceRoots,
+  type ListDirectoryOptions,
+} from "./list-directory"
 import { pipelineRequest } from "../network/pipelineRequest"
 import { codeToHtml } from "./page-capture"
 import { landingName } from "./landing-name"
@@ -148,6 +154,11 @@ function isInsightSessionWorktreePath(resolved: string): boolean {
   const i = segs.lastIndexOf(".octo")
   return i !== -1 && i + 2 < segs.length && (segs[i + 2] === "uploads" || segs[i + 2] === "outputs")
 }
+
+// list-directory 的「已授权工作区根」登记表(任务书 M9-27)。持久化在应用数据目录下:
+// 主进程被要求在某个 baseDir 下落地产物(worktree / 项目目录 / git cwd)时登记它,
+// 之后 list-directory 才允许遍历它;重启后历史产物目录仍可列,不必先再落一次产物。
+const authorizedRootsFile = () => join(app.getPath("userData"), "authorized-list-roots.json")
 
 // 网络错误可读化:fetch 把真实原因(DNS / TLS / 代理 / 连接被拒)藏在 error.cause 链里,
 // IPC 序列化只保留顶层 message("fetch failed")——展开整条 cause 链拼进 message,
@@ -628,6 +639,7 @@ export function registerIpcHandlers(deps: Deps) {
   ipcMain.handle(
     "copy-file-to-worktree",
     async (_event: IpcMainInvokeEvent, srcPath: string, baseDir: string, filename: string) => {
+      await authorizeWorkspaceRoot(baseDir, authorizedRootsFile())
       // 布局 SOT = SPEC-INS-014 §2。`.octo`/`tmps` 与渲染端判据
       // (packages/app/octoapp/pages/insight/utils/worktree-layout.ts)受进程边界隔离、不共享常量;
       // 改这里的落点必须同步改渲染端 worktree-layout.ts 与 spec §2(v7 曾漏改渲染端 → PR #424)。
@@ -669,6 +681,7 @@ export function registerIpcHandlers(deps: Deps) {
   ipcMain.handle(
     "write-file-to-worktree",
     async (_event: IpcMainInvokeEvent, buffer: ArrayBuffer, baseDir: string, filename: string) => {
+      await authorizeWorkspaceRoot(baseDir, authorizedRootsFile())
       const dir = join(baseDir, ".octo", "tmps")
       await ensureWorktreeDir(dir)
       let safeName: string
@@ -701,6 +714,7 @@ export function registerIpcHandlers(deps: Deps) {
   ipcMain.handle(
     "move-pending-upload-to-session",
     async (_event: IpcMainInvokeEvent, srcPath: string, baseDir: string, sessionId: string) => {
+      await authorizeWorkspaceRoot(baseDir, authorizedRootsFile())
       // 布局 SOT = SPEC-INS-014 §2;`.octo`/`uploads` 落点与渲染端判据须同步(见 copy-file-to-worktree 上方注释)。
       const dir = join(baseDir, ".octo", sanitizeSessionSegment(sessionId), "uploads")
       await ensureWorktreeDir(dir)
@@ -735,6 +749,7 @@ export function registerIpcHandlers(deps: Deps) {
       subPath: string,
       filename: string,
     ) => {
+      await authorizeWorkspaceRoot(baseDir, authorizedRootsFile())
       const uploadsRoot = join(baseDir, ".octo", sanitizeSessionSegment(sessionId), "uploads")
       const cleanSub = sanitizeUploadsSubPath(subPath)
       const targetDir = cleanSub ? join(uploadsRoot, cleanSub) : uploadsRoot
@@ -771,6 +786,7 @@ export function registerIpcHandlers(deps: Deps) {
   ipcMain.handle(
     "copy-file-to-project-dir",
     async (_event: IpcMainInvokeEvent, srcPath: string, baseDir: string, relDir: string, filename: string) => {
+      await authorizeWorkspaceRoot(baseDir, authorizedRootsFile())
       const cleanDir = sanitizeProjectRelDir(relDir)
       if (cleanDir === null) {
         const reason = `LANDING_DIR_REJECTED: ${relDir}`
@@ -810,6 +826,7 @@ export function registerIpcHandlers(deps: Deps) {
   ipcMain.handle(
     "write-file-to-project-dir",
     async (_event: IpcMainInvokeEvent, buffer: ArrayBuffer, baseDir: string, relDir: string, filename: string) => {
+      await authorizeWorkspaceRoot(baseDir, authorizedRootsFile())
       const cleanDir = sanitizeProjectRelDir(relDir)
       if (cleanDir === null) {
         const reason = `LANDING_DIR_REJECTED: ${relDir}`
@@ -854,6 +871,7 @@ export function registerIpcHandlers(deps: Deps) {
       // 允许前导 -c 配置对
       const allowedCfg = new Set(["push.default=upstream"])
       if (typeof cwd !== "string" || !isAbsolute(cwd)) throw new Error(`GIT_CWD_REJECTED: ${cwd}`)
+      await authorizeWorkspaceRoot(cwd, authorizedRootsFile())
       const rest = Array.isArray(args) ? [...args] : []
       while (rest.length >= 2 && rest[0] === "-c") {
         if (typeof rest[1] !== "string" || !allowedCfg.has(rest[1])) {
@@ -906,6 +924,7 @@ export function registerIpcHandlers(deps: Deps) {
       // baseDir 与 sessionId 都提供时落 <baseDir>/.octo/<sessionId>/outputs/(用户可见、可管理、按会话隔离);
       // 缺一不可时 fallback 走 OS 临时目录(无项目场景 / 无会话 / 纯一次性预览,非持久)。
       const persistent = !!(baseDir && baseDir.length > 0 && sessionId && sessionId.length > 0)
+      if (persistent) await authorizeWorkspaceRoot(baseDir!, authorizedRootsFile())
       const dir = persistent
         ? join(baseDir!, ".octo", sanitizeSessionSegment(sessionId!), "outputs")
         : join(app.getPath("temp"), "octo")
@@ -1067,37 +1086,48 @@ export function registerIpcHandlers(deps: Deps) {
     }
   })
 
-  // 递归列目录。整条链路走异步 fs:原来的 readdirSync/statSync 在指向大目录(尤其含
-  // node_modules 的工作区根)时会把主进程主线程整段卡住,期间窗口响应不了任何 IPC。
-  // node_modules 一律跳过:调用方列的都是产物/预览/历史目录,依赖目录只会把结果撑到几万条。
-  ipcMain.handle("list-directory", async (_event: IpcMainInvokeEvent, dirPath: string) => {
-    const results: Array<{ path: string; type: "file" | "directory"; size?: number }> = []
-
-    const walk = async (currentPath: string, basePath: string) => {
-      for (const entry of await readdir(currentPath, { withFileTypes: true })) {
-        if (entry.name === "node_modules") continue
-        const fullPath = join(currentPath, entry.name)
-        const relativePath = fullPath.slice(basePath.length).replace(/^[\/\\]/, "")
-
-        if (entry.isDirectory()) {
-          await walk(fullPath, basePath)
-          continue
-        }
-        results.push({
-          path: relativePath,
-          type: "file",
-          size: (await stat(fullPath)).size,
-        })
+  // 递归列目录(M9-27:加了白名单边界)。渲染进程不是安全边界 —— 它能传任意路径让主进程递归 walk,
+  // 等于一个全盘目录枚举器(~/.ssh 也能列)。边界全部收在主进程,策略与符号链接口径见 ./list-directory.ts:
+  //   · 只允许三类根:已授权工作区(登记表)、应用数据目录(userData)、显式授权的产物目录
+  //     (OS 临时目录 octo/、previewdist、uploads 根,以及经原生目录选择框授权的目录);
+  //   · 字面 + realpath 双重归属校验,根内软链指到根外一律拒绝;遍历时软链一律不跟随、不列出;
+  //   · 深度 / 条数 / 总大小上限,触顶即返回结构化截断信号({ entries, truncated, truncatedBy, limits }),
+  //     不再静默返回「看起来完整」的部分列表;
+  //   · node_modules 跳过改为参数 skipNodeModules(默认 true,既有调用方不传参 → 行为不变)。
+  // 整条链路仍走异步 fs(原来的 readdirSync/statSync 在大目录上会把主进程主线程整段卡住)。
+  // 返回值是结构化对象而非「带附加属性的数组」:实测数组的自有属性过不了 Electron IPC 的结构化克隆
+  // (contextBridge 同样会丢),挂 truncated 的数组到渲染端只剩纯数组,截断信号会静默丢失。
+  // preload 侧保留只取 entries 的旧形状适配器,给尚未迁移的调用方用(见 preload/index.ts)。
+  ipcMain.handle(
+    "list-directory",
+    async (_event: IpcMainInvokeEvent, dirPath: string, options?: ListDirectoryOptions) => {
+      const uploadsDir = getUploadsDir()
+      const roots = [
+        app.getPath("userData"),
+        join(app.getPath("temp"), "octo"),
+        previewDistDir(),
+        ...(uploadsDir ? [uploadsDir] : []),
+        ...(await readAuthorizedWorkspaceRoots(authorizedRootsFile())),
+      ]
+      try {
+        return await listDirectory(dirPath, roots, options ?? {})
+      } catch (err) {
+        log.warn("[octo:list-directory] denied", { dirPath, reason: err instanceof Error ? err.message : String(err) })
+        throw err
       }
-    }
+    },
+  )
 
-    try {
-      await walk(dirPath, dirPath)
-    } catch {
-      // 目录不存在 / 无权限 / 中途读失败:返回已收集到的部分,与原 existsSync 提前返回空数组一致,
-      // 不再让整条 IPC 以异常收场。
-    }
-    return results
+  // 显式授权一个目录给 list-directory(用户经原生目录选择框确认 —— 这是唯一「用户同意」的授权入口)。
+  // 典型场景:Agent 用 write 工具把产物写到了工作区之外(如 ~/Downloads),历史/归档要列它的同级目录。
+  ipcMain.handle("authorize-list-root", async (event: IpcMainInvokeEvent) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    const result = win
+      ? await dialog.showOpenDialog(win, { properties: ["openDirectory"], title: "选择允许读取的目录" })
+      : await dialog.showOpenDialog({ properties: ["openDirectory"], title: "选择允许读取的目录" })
+    if (result.canceled || !result.filePaths[0]) return null
+    await authorizeWorkspaceRoot(result.filePaths[0], authorizedRootsFile())
+    return result.filePaths[0]
   })
 
   // 轻量存在性检查：只 stat 不读盘，供打开前预检用（避免为判断"文件在不在"把整份文件读进内存）。

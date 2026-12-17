@@ -240,13 +240,23 @@ export const OctoPlanMilestoneTool = Tool.define("octo_plan_milestone", Effect.s
 }))
 
 export const OctoPlanCancelTool = Tool.define("octo_plan_cancel", Effect.succeed({
-  description: "Cancel every queued and running step of a plan. Only the session that owns the plan may cancel it.",
+  description:
+    "Ask for a plan to be cancelled. The plan stops dispatching and refuses new claims at once; it becomes final only after the host confirmed that the executing turn really stopped, so the running attempts are not dropped while they may still change the outside world.",
   parameters: PlanIdParameters,
   execute: (params: Schema.Schema.Type<typeof PlanIdParameters>, ctx: Tool.Context) =>
     Effect.gen(function* () {
       const reason = denied(params.planId, ctx, true)
       if (reason !== undefined) return yield* refuse(reason)
-      return yield* ok("取消计划", TaskPlan.cancel(params.planId))
+      // M9-14: the model may ask for a cancel, but it may not finalize one. The
+      // tool runs inside the turn that would have to be stopped, so the final
+      // cancel waits for the host to confirm the stop (product API).
+      const status = TaskPlan.beginCancel(params.planId)
+      return yield* ok("请求取消任务计划", {
+        planId: status.planId,
+        phase: status.phase,
+        acceptance: status.acceptance,
+        note: "计划已进入取消中：新步骤不可领取、调度已停止；最终取消由宿主确认会话停止后完成。",
+      })
     }),
 }))
 

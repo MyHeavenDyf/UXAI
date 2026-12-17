@@ -23,6 +23,13 @@ export const RuntimeSessionMapTable = sqliteTable(
      * (eleventh review M1 / B03).
      */
     parent_dsh_session_id: text(),
+    /**
+     * DSH agent preset the session's agent was composed from (M9-15). A
+     * delegated child runs under the preset it was delegated to, and the preset
+     * id is the OctoAgent agent name, so approvals and the tool bridge resolve
+     * the child's rules from it instead of the default agent's.
+     */
+    agent_preset: text(),
     /** Provider/model route the session's turns really run on (M8-07). */
     provider: text(),
     model: text(),

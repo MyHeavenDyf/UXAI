@@ -1,6 +1,7 @@
 import { $ } from "bun"
-import { existsSync, readdirSync, statSync } from "node:fs"
+import { existsSync } from "node:fs"
 import { dirname, join } from "node:path"
+import { cacheMarkerFor, isStale, writeCacheManifest } from "./predev-stale"
 
 // macOS 打开自定义协议时的系统确认框显示的是注册协议的 app bundle 名称。
 // 开发态跑的是 Electron.app(CFBundleDisplayName = "Electron"),导致分享页点
@@ -15,33 +16,30 @@ if (process.platform === "darwin") {
   }
 }
 
-/** Newest mtime under `path` (file or directory, recursive); 0 when it does not exist. */
-function newest(path: string) {
-  if (!existsSync(path)) return 0
-  const info = statSync(path)
-  if (info.isFile()) return info.mtimeMs
-  return readdirSync(path, { withFileTypes: true }).reduce(
-    (latest, entry) => Math.max(latest, newest(join(path, entry.name))),
-    0,
-  )
-}
-
 /**
  * The three steps below used to run unconditionally on every `bun run dev:desktop`,
  * even though their outputs almost never change between two starts: the sidecar
  * bundle alone is a 26MB build of 600+ TypeScript files. Rebuilding only when an
  * input is newer than the output keeps a cold start from paying for it.
  * Set OCTO_PREDEV_FORCE=1 to rebuild everything regardless.
+ *
+ * Icons additionally need a channel-aware cache (任务书 M9-28): `resources/icons` is shared by all
+ * channels while the input is `icons/<channel>`, so after a dev run the output is newer than
+ * beta/prod sources and they keep dev icons. `isStale` therefore also requires the manifest next
+ * to the output to record the *current* channel (and input list) — see ./predev-stale.ts.
  */
-const stale = (output: string, inputs: string[]) =>
-  process.env.OCTO_PREDEV_FORCE === "1" ||
-  newest(output) === 0 ||
-  inputs.some((input) => newest(input) > newest(output))
+const force = process.env.OCTO_PREDEV_FORCE === "1"
+const stale = (output: string, inputs: string[]) => isStale(output, inputs, { force })
 
 const channel = process.env.OCTO_CHANNEL ?? "dev"
 
-if (stale("resources/icons", [`icons/${channel}`])) {
+const iconsOutput = "resources/icons"
+const iconsInputs = [`icons/${channel}`]
+const iconsMarker = cacheMarkerFor(iconsOutput)
+if (isStale(iconsOutput, iconsInputs, { force, channel, marker: iconsMarker })) {
   await $`bun ./scripts/copy-icons.ts ${channel}`
+  // copy-icons 会 rm -rf 输出目录,所以 manifest 只能在它之后写。
+  writeCacheManifest(iconsMarker, { channel, inputs: iconsInputs })
 } else {
   console.log(`[predev] icons up to date (${channel})`)
 }

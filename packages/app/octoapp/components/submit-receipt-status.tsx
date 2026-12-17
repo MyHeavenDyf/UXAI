@@ -2,12 +2,12 @@ import { For, Show, createMemo } from "solid-js"
 import { SubmitReceipts, receiptStatusText, type PendingSubmit } from "@/context/submit-receipt"
 
 const color: Record<PendingSubmit["status"], string> = {
-  submitting: "#0a59f7",
-  queued: "#1a9c5b",
-  reconciling: "#0a59f7",
-  unknown: "#b26a00",
-  retry: "#d93025",
-  failed: "#d93025",
+  submitting: "var(--octo-brand, #0a59f7)",
+  queued: "var(--octo-success, #1a9c5b)",
+  reconciling: "var(--octo-brand, #0a59f7)",
+  unknown: "var(--octo-warning, #b26a00)",
+  retry: "var(--octo-danger, #d93025)",
+  failed: "var(--octo-danger, #d93025)",
 }
 
 /**
@@ -30,17 +30,24 @@ export function SubmitReceiptStatus(props: { sessionID?: string }) {
                 "align-items": "center",
                 gap: "8px",
                 padding: "6px 10px",
-                "border-radius": "8px",
-                border: "1px solid rgba(0,0,0,0.08)",
-                background: "#fff",
+                "border-radius": "var(--octo-radius-md, 8px)",
+                border: "1px solid var(--octo-border-divider, rgba(0,0,0,0.10))",
+                background: "var(--octo-surface-page, #fff)",
                 "font-size": "12px",
-                color: "#191919",
+                color: "var(--octo-text-primary, #191919)",
               }}
             >
               <span style={{ width: "6px", height: "6px", "border-radius": "50%", background: color[item.status] }} />
               <span>{receiptStatusText[item.status]}</span>
               <Show when={item.error && item.status !== "submitting"}>
-                <span style={{ color: "#777", overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>
+                <span
+                  style={{
+                    color: "var(--octo-text-secondary, #777)",
+                    overflow: "hidden",
+                    "text-overflow": "ellipsis",
+                    "white-space": "nowrap",
+                  }}
+                >
                   {item.error}
                 </span>
               </Show>
@@ -51,9 +58,10 @@ export function SubmitReceiptStatus(props: { sessionID?: string }) {
                   data-submit-receipt-retry
                   style={{
                     padding: "2px 8px",
-                    "border-radius": "6px",
-                    border: "1px solid rgba(0,0,0,0.12)",
-                    background: "#fff",
+                    "border-radius": "var(--octo-radius-md, 6px)",
+                    border: "1px solid var(--octo-border-default, rgba(0,0,0,0.12))",
+                    background: "var(--octo-surface-page, #fff)",
+                    color: "var(--octo-text-primary, #191919)",
                     cursor: "pointer",
                   }}
                   onClick={() => item.retry?.()}
@@ -64,7 +72,12 @@ export function SubmitReceiptStatus(props: { sessionID?: string }) {
               <button
                 type="button"
                 aria-label="关闭"
-                style={{ border: "none", background: "transparent", cursor: "pointer", color: "#999" }}
+                style={{
+                  border: "none",
+                  background: "transparent",
+                  cursor: "pointer",
+                  color: "var(--octo-text-tertiary, #999)",
+                }}
                 onClick={() => SubmitReceipts.clear(item.sessionID, item.messageID)}
               >
                 ×

@@ -33,6 +33,14 @@ export type SessionTransferProgress = {
 export type SqliteMigrationProgress = { type: "InProgress"; value: number } | { type: "Done" }
 
 export type WslConfig = { enabled: boolean }
+
+/** list-directory 的结构化结果(M9-27):truncated=true 时 entries 不完整,truncatedBy 说明触顶原因。 */
+export type ListDirectoryResult = {
+  entries: Array<{ path: string; type: "file" | "directory"; size?: number }>
+  truncated: boolean
+  truncatedBy?: "depth" | "entries" | "size"
+  limits: { maxDepth: number; maxEntries: number; maxTotalSize: number }
+}
 // jk-j60099994-replace-with-types-1-start
 export type LoginUserInfo = {
   uid: string | number
@@ -328,7 +336,33 @@ export type ElectronAPI = {
     theme?: "light" | "dark"
     waitForMs?: number
   }) => Promise<{ html: string; resourceCount: number }>
-  listDirectory: (path: string) => Promise<Array<{ path: string; type: "file" | "directory"; size?: number }>>
+  /**
+   * 递归列目录(M9-27 起有白名单边界):只允许已授权工作区 / 应用数据目录 / 显式授权的产物目录,
+   * 越权与符号链接逃逸以 LIST_DIRECTORY_DENIED 拒绝。
+   * 旧形状:只返回 entries 数组(截断时渲染端 console.warn,但调用方拿不到信号)——
+   * 新代码请用 listDirectoryDetailed。
+   */
+  listDirectory: (
+    path: string,
+    options?: {
+      skipNodeModules?: boolean
+      maxDepth?: number
+      maxEntries?: number
+      maxTotalSize?: number
+    },
+  ) => Promise<Array<{ path: string; type: "file" | "directory"; size?: number }>>
+  /** 同上,但返回结构化结果(含截断信号)。 */
+  listDirectoryDetailed: (
+    path: string,
+    options?: {
+      skipNodeModules?: boolean
+      maxDepth?: number
+      maxEntries?: number
+      maxTotalSize?: number
+    },
+  ) => Promise<ListDirectoryResult>
+  /** 经原生目录选择框显式授权一个目录给 listDirectory(用户同意的唯一入口);取消返回 null */
+  authorizeListRoot: () => Promise<string | null>
   // Pipeline API IPC bridge 类型定义
   pipelineRequest: (
     url: string,

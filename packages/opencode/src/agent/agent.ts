@@ -818,6 +818,10 @@ export const layer = Layer.effect(
           item.name = value.name ?? item.name
           item.steps = value.steps ?? item.steps
           item.skills = value.skills ?? item.skills
+          // M9-15: a config-declared agent names the MCP servers it may use; the
+          // DSH MCP bridge scopes its list by this binding, so the loader has to
+          // carry it (built-in agents already declare it).
+          item.mcp = value.mcp ?? item.mcp
           item.options = mergeDeep(item.options, value.options ?? {})
           item.permission = Permission.merge(item.permission, Permission.fromConfig(value.permission ?? {}))
         }

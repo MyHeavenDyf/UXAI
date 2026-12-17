@@ -123,7 +123,15 @@ describeBridge("model bridge against a stub OpenAI-compatible provider", () => {
             npm: "@ai-sdk/openai-compatible",
             name: "Octo Test",
             options: { baseURL: `http://127.0.0.1:${stub.port}/v1`, apiKey: "test-key" },
-            models: { "test-model": { name: "Test Model" } },
+            // M9-12: the model declares image input, so DSH admits an image
+            // prompt and the adapter has to resolve the attachment.
+            models: {
+              "test-model": {
+                name: "Test Model",
+                attachment: true,
+                modalities: { input: ["text", "image"], output: ["text"] },
+              },
+            },
           },
         },
       }),
@@ -190,4 +198,58 @@ describeBridge("model bridge against a stub OpenAI-compatible provider", () => {
     const first = String(systemMessages[0]?.content ?? "")
     expect(first.includes("You are powered by the model named") || first.length > 0).toBe(true)
   }, 180_000)
+
+  /**
+   * M9-11: production always sets `OCTO_MODEL_BRIDGE_PROVIDERS`, and the
+   * explicit branch used to register an adapter with no catalog, so DSH's own
+   * model directory was empty and every `session/select-model` failed with
+   * `model-unavailable`.
+   */
+  test("the DSH model catalog lists the bridged models", async () => {
+    const catalog = await runtime.control.modelCatalog()
+    expect(JSON.stringify(catalog)).toContain("test-model")
+  }, 60_000)
+
+  /** M9-12: an image prompt must reach the provider as an image, not vanish. */
+  test("an image prompt reaches the provider as an image part", async () => {
+    const imageSession = `ses_bridge_image_${Date.now().toString(36)}`
+    const before = stub.requests.length
+    await runtime.submit(imageSession, [
+      { type: "text", text: "describe this image" },
+      { type: "image", mimeType: "image/png", data: PROBE_PNG, name: "probe.png" },
+    ])
+    await runtime.wait(imageSession)
+    await new Promise((resolve) => setTimeout(resolve, 500))
+
+    expect(stub.requests.length).toBeGreaterThan(before)
+    const request = stub.requests.at(-1) as { messages?: Array<{ role: string; content: unknown }> }
+    const user = (request.messages ?? []).filter((message) => message.role === "user")
+    const serialized = JSON.stringify(user)
+    // The bytes really reached the provider: an image is never dropped, and a
+    // reference that could not be resolved would have become explicit text
+    // instead ("image not sent to the model").
+    expect(serialized).toContain("data:image/png;base64,")
+  }, 180_000)
+
+  /** The control plane exposes the pinned DSH queue mutation (M9-02). */
+  test("POST /session/update-queue reaches the DSH session controller", async () => {
+    const outcome = await runtime.control
+      .request("POST", "/session/update-queue", { sessionId, itemId: "msg-does-not-exist" })
+      .then(
+        (value) => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error }),
+      )
+    if (outcome.ok) {
+      expect(outcome.value).toBeDefined()
+      return
+    }
+    const message = String((outcome.error as Error).message)
+    // The route exists: a failure is DSH's own answer about the queue item,
+    // never "unknown control-plane route".
+    expect(message).not.toContain("unknown control-plane route")
+  }, 60_000)
 })
+
+/** A valid 1×1 PNG, base64-encoded. */
+const PROBE_PNG =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="

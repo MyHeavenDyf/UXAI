@@ -20,6 +20,8 @@ export const name = 'octo-runtime'
 export const inject = ['sessionController', 'sessions', 'sessionPersistence']
 
 const HANDSHAKE_PREFIX = '[octo-runtime] control-plane '
+/** Events read per page when scanning a session log for attachments (M9-39). */
+const ATTACHMENT_PAGE = 5_000
 
 function log(...parts) {
   process.stderr.write('[octo-runtime] ' + parts.join(' ') + '\n')
@@ -53,6 +55,8 @@ function statusForError(error) {
   const code = errorCode(error)
   if (code === 'INVALID_REQUEST') return 400
   if (code === 'session/not-found') return 404
+  // M9-02: a queue item that already ran (or was removed) is gone, not a fault.
+  if (code === 'session/queue-item-not-found') return 404
   if (code === 'session/busy' || code === 'agent-preset/conflict') return 409
   return 500
 }
@@ -80,6 +84,20 @@ function authorized(req, token) {
   if (!token) return false
   const header = req.headers.authorization ?? ''
   return header === `Bearer ${token}`
+}
+
+/**
+ * Parse the request target. A malformed `Host` header or request target must
+ * answer 400 instead of throwing inside the `createServer` callback, where an
+ * uncaught exception would take the whole DSH child — and every in-flight turn
+ * — down (M9-16). Same guard the five host bridges already use (M8 B-05).
+ */
+function requestUrl(req, fallbackHost) {
+  try {
+    return new URL(req.url ?? '/', `http://${req.headers.host ?? fallbackHost}`)
+  } catch {
+    return undefined
+  }
 }
 
 /** Proxy one call to OctoAgent's durable task bridge (phase 7). */
@@ -317,6 +335,16 @@ export function apply(ctx, config = {}) {
     'GET /session/list': async (url) => ctx.sessionController.list({ cursor: url.searchParams.get('cursor') ?? undefined }),
     'GET /session/search': async (url) => ctx.sessionController.search({ query: url.searchParams.get('q') ?? '' }),
     'POST /session/cancel': async (_url, body) => ctx.sessionController.cancel({ sessionId: sessionIdOf(body.sessionId) }),
+    // Remove one queued inbox item. `session/cancel` keeps the inbox
+    // (`agent.cancel({ kind: 'user' }, { keepInbox: true })`), so a prompt that
+    // was queued when the operator stopped a session has to be withdrawn
+    // explicitly or it still runs (M9-02).
+    'POST /session/update-queue': async (_url, body) =>
+      ctx.sessionController.updateQueue({
+        sessionId: sessionIdOf(body.sessionId),
+        itemId: String(body.itemId ?? ''),
+        action: { kind: 'remove' },
+      }),
     'POST /session/fork': async (_url, body) =>
       ctx.sessionController.fork({
         sessionId: sessionIdOf(body.sessionId),
@@ -372,24 +400,36 @@ export function apply(ctx, config = {}) {
       /** @type {Array<Record<string, unknown>>} */
       const found = []
       try {
-        const result = await handle.read(0, 100_000)
-        for (const event of result.events) {
-          for (const block of contentBlocksOf(event)) {
-            const attachment = block.attachment
-            if (!attachment || typeof attachment !== 'object') continue
-            const kind = block.type === 'file' ? 'file' : 'image'
-            const hostPath =
-              kind === 'file' ? store?.fileHostPath(attachment) : store?.imageHostPath(attachment)
-            if (typeof hostPath !== 'string') continue
-            found.push({
-              kind,
-              attachmentId: String(attachment.attachmentId ?? ''),
-              name: typeof attachment.name === 'string' ? attachment.name : undefined,
-              mediaType: typeof attachment.mediaType === 'string' ? attachment.mediaType : undefined,
-              bytes: Number(attachment.bytes ?? 0),
-              hostPath,
-            })
+        // M9-39: one 100k read silently truncated a long session, so an
+        // attachment admitted after event 100k was missing. Page until a short
+        // page, exactly like `collectRuntimeEvents` on the host side.
+        let from = 0
+        for (;;) {
+          const result = await handle.read(from, ATTACHMENT_PAGE)
+          for (const event of result.events) {
+            for (const block of contentBlocksOf(event)) {
+              const attachment = block.attachment
+              if (!attachment || typeof attachment !== 'object') continue
+              const kind = block.type === 'file' ? 'file' : 'image'
+              const hostPath =
+                kind === 'file' ? store?.fileHostPath(attachment) : store?.imageHostPath(attachment)
+              if (typeof hostPath !== 'string') continue
+              found.push({
+                kind,
+                attachmentId: String(attachment.attachmentId ?? ''),
+                name: typeof attachment.name === 'string' ? attachment.name : undefined,
+                mediaType: typeof attachment.mediaType === 'string' ? attachment.mediaType : undefined,
+                bytes: Number(attachment.bytes ?? 0),
+                hostPath,
+              })
+            }
           }
+          if (result.events.length < ATTACHMENT_PAGE) break
+          const last = result.events.at(-1)
+          const next = typeof last?.seq === 'number' ? last.seq + 1 : from + ATTACHMENT_PAGE
+          // A handle that never advances must not loop forever.
+          if (next <= from) break
+          from = next
         }
       } finally {
         await handle.close()
@@ -449,7 +489,11 @@ export function apply(ctx, config = {}) {
   }
 
   const server = createServer((req, res) => {
-    const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`)
+    const url = requestUrl(req, host)
+    if (!url) {
+      json(res, 400, { error: { name: 'BadRequest', message: 'malformed request target or host header' } })
+      return
+    }
     if (!authorized(req, token)) {
       json(res, 401, { error: { name: 'Unauthorized', message: 'missing or invalid bearer token' } })
       return
@@ -501,6 +545,11 @@ export function apply(ctx, config = {}) {
     })()
   })
 
+  // A taken port (or any later socket failure) must not become an uncaught
+  // exception that kills the DSH child (M9-16).
+  server.on('error', (error) => {
+    log('control-plane server error', String(error?.message ?? error))
+  })
   server.listen(requestedPort, host, () => {
     const address = server.address()
     const port = typeof address === 'object' && address ? address.port : requestedPort

@@ -5,7 +5,7 @@ import { HTTPException } from "hono/http-exception"
 import { streamSSE } from "hono/streaming"
 import { Instance } from "@/project/instance"
 import { localOperatorIdentity } from "@/runtime/operator"
-import { TaskPlan } from "@/runtime/task-plan"
+import { TaskPlan, planIsManagedFrom } from "@/runtime/task-plan"
 import { RuntimeSessionMap } from "@/runtime/session-map"
 import { AgentTaskEvents } from "@/runtime/agent-task-events"
 import { abortAndConfirmSession, submitRuntimePromptAsync } from "@/runtime/session-view"
@@ -41,11 +41,8 @@ const ApprovePayloadSchema = z.object({
 const mappingFor = (sessionID: string | undefined) =>
   sessionID === undefined ? undefined : (RuntimeSessionMap.get(sessionID) ?? RuntimeSessionMap.byOctoSession(sessionID))
 
-/** A plan belongs to the workspace that owns its session; unknown mappings are allowed. */
-const ownedBy = (plan: ReturnType<typeof TaskPlan.status>, directory: string) => {
-  const mapping = mappingFor(plan.sessionID)
-  return mapping === undefined || mapping.directory === directory
-}
+/** A plan is managed from the workspace that owns its session (M9-17). */
+const ownedBy = (plan: ReturnType<typeof TaskPlan.status>, directory: string) => planIsManagedFrom(plan, directory)
 
 function load(planId: string, directory: string) {
   let plan: ReturnType<typeof TaskPlan.status>
@@ -181,6 +178,17 @@ export const AgentTaskRoutes = () => {
         const plan = load(c.req.param("planId"), Instance.directory)
         const mapping = mappingFor(plan.sessionID)
         const payload = c.req.valid("json")
+        // M9-03: the route the session really ran on is the only one a continue
+        // may use. A session whose route was never recorded is blocked instead
+        // of being continued on a default model (D-M8-01).
+        const route =
+          mapping?.provider !== undefined && mapping?.model !== undefined
+            ? { provider: mapping.provider, model: mapping.model }
+            : undefined
+        if (mapping && !route) {
+          mutate(() => TaskPlan.markBlocked(plan.planId, "route-unknown"))
+          return c.json({ ok: false, reason: "route-unknown", plan: TaskPlan.status(plan.planId) })
+        }
         // Stable for a retried request and independent of the running count,
         // which `resume` changes (ninth review P1-11).
         const key = payload.idempotencyKey ?? `agent-task-continue:${plan.planId}:${plan.counts.succeeded}:${plan.counts.failed}`
@@ -199,7 +207,10 @@ export const AgentTaskRoutes = () => {
             `检测到未完成的任务计划 ${plan.planId}（${plan.title ?? "未命名"}）。` +
             `请先用 octo_plan_status 查看状态，再用 octo_plan_claim 领取可执行步骤继续执行；` +
             `被中断的副作用步骤仍处于待确认状态：不要尝试领取或重放它，必须等待用户在产品界面确认后才会解除。`
-          await submitRuntimePromptAsync(mapping.octoSessionID, [{ type: "text", text }], { idempotencyKey: key })
+          await submitRuntimePromptAsync(mapping.octoSessionID, [{ type: "text", text }], {
+            idempotencyKey: key,
+            ...(route === undefined ? {} : { route }),
+          })
         }
         return c.json({ ok: true, plan: TaskPlan.status(plan.planId) })
       },

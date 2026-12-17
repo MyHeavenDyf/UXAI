@@ -40,24 +40,124 @@ async function bridgeRequest(base, token, method, route, body, signal) {
   return response
 }
 
-function createAdapter(base, token, catalog) {
-  const providerNames = new Map((catalog?.providers ?? []).map((provider) => [provider.id, provider.name]))
-  const modelsByProvider = new Map((catalog?.providers ?? []).map((provider) => [provider.id, provider.models ?? []]))
+/**
+ * @param {string} base
+ * @param {string} token
+ * @param {any} catalog resolved catalog, or null when it still has to be fetched
+ * @param {import('@deepseek-ai/cordis').Context} [ctx] plugin context (attachment service)
+ */
+function createAdapter(base, token, catalog, ctx) {
+  const attachmentStore = () => ctx?.get?.('attachments')
+  /** The catalog is fetched once and cached; a failure is retried on the next call. */
+  let resolved = catalog ?? null
+  let inflight = null
+  const ensureCatalog = () => {
+    if (resolved) return Promise.resolve(resolved)
+    inflight ??= bridgeRequest(base, token, 'GET', '/runtime/model/catalog')
+      .then((response) => response.json())
+      .then((value) => {
+        resolved = value
+        return value
+      })
+      .finally(() => {
+        inflight = null
+      })
+    return inflight
+  }
+  const providerNames = () => new Map((resolved?.providers ?? []).map((provider) => [provider.id, provider.name]))
+  const modelsByProvider = () => new Map((resolved?.providers ?? []).map((provider) => [provider.id, provider.models ?? []]))
+
+  /**
+   * M9-12: images are attachment references on the DSH side. Unless this
+   * composition can resolve them into bytes, the adapter must not advertise
+   * image input — DSH then refuses the prompt explicitly instead of handing the
+   * bridge a reference that would be dropped in silence.
+   */
+  const canInlineImages = () => typeof attachmentStore()?.readImageRequest === 'function'
+  const modalities = (list) => {
+    const declared = Array.isArray(list) && list.length > 0 ? list : ['text']
+    return canInlineImages() ? declared : declared.filter((modality) => modality !== 'image')
+  }
+
+  /** Explicit text standing in for an image the model will not receive. */
+  const placeholder = (attachment, reason) => {
+    const name = attachment?.name ?? attachment?.attachmentId ?? 'image'
+    const mediaType = attachment?.mediaType ? `, ${attachment.mediaType}` : ''
+    const bytes = typeof attachment?.bytes === 'number' ? `, ${attachment.bytes} bytes` : ''
+    return { type: 'text', text: `[image not sent to the model: ${name}${mediaType}${bytes} — ${reason}]` }
+  }
+
+  /**
+   * Replace every durable image reference with inline bytes (M9-12). A
+   * reference that cannot be resolved becomes explicit text: an image is never
+   * dropped without a trace.
+   */
+  const inlineImages = async (messages, provider, model, signal) => {
+    const store = attachmentStore()
+    const out = []
+    for (const message of messages ?? []) {
+      const content = Array.isArray(message?.content) ? message.content : undefined
+      if (!content) {
+        out.push(message)
+        continue
+      }
+      const blocks = []
+      for (const block of content) {
+        if (block?.type !== 'image' || !block.attachment) {
+          blocks.push(block)
+          continue
+        }
+        if (typeof block.attachment.dataUrl === 'string' || typeof block.attachment.url === 'string') {
+          blocks.push(block)
+          continue
+        }
+        if (block.offloaded === true) {
+          blocks.push(placeholder(block.attachment, 'offloaded by the harness'))
+          continue
+        }
+        if (typeof store?.readImageRequest !== 'function') {
+          blocks.push(placeholder(block.attachment, 'this composition mounts no attachment store'))
+          continue
+        }
+        try {
+          const version = await store.readImageRequest(block.attachment, adapter.imageRequestTarget(provider, model, block.attachment), signal)
+          const mediaType = version?.mediaType ?? block.attachment.mediaType
+          blocks.push({
+            type: 'image',
+            attachment: { ...block.attachment, dataUrl: `data:${mediaType};base64,${Buffer.from(version.data).toString('base64')}` },
+          })
+        } catch (error) {
+          log('image inlining failed:', String(error?.message ?? error))
+          blocks.push(placeholder(block.attachment, String(error?.message ?? error)))
+        }
+      }
+      out.push({ ...message, content: blocks })
+    }
+    return out
+  }
 
   const adapter = {
     providerInfo(provider) {
-      return { id: provider, name: providerNames.get(provider) ?? provider }
+      return { id: provider, name: providerNames().get(provider) ?? provider }
     },
     providerRetryPolicy: () => undefined,
     imageRequestPricing: () => undefined,
     imageRequestTarget: (_provider, _model, image) => ({ width: image.width, height: image.height, maxBytes: image.bytes }),
+    /** Warm the catalog so DSH's model directory is not empty right after registration. */
+    prefetchCatalog() {
+      return ensureCatalog().catch((error) => log('catalog fetch failed:', String(error?.message ?? error)))
+    },
     async listModels(provider) {
-      const models = modelsByProvider.get(provider) ?? []
+      // M9-11: production always sets OCTO_MODEL_BRIDGE_PROVIDERS, so this is
+      // the branch that runs; an empty list makes DSH answer `model-unavailable`
+      // for every `session/select-model`.
+      await ensureCatalog()
+      const models = modelsByProvider().get(provider) ?? []
       return models.map((model) => ({
         provider,
         id: model.id,
         name: model.name ?? model.id,
-        inputModalities: model.inputModalities ?? ['text'],
+        inputModalities: modalities(model.inputModalities),
         context: model.contextWindow ? { contextWindow: model.contextWindow } : undefined,
       }))
     },
@@ -68,7 +168,7 @@ function createAdapter(base, token, catalog) {
         provider,
         id: info.id ?? model,
         name: info.name ?? model,
-        inputModalities: info.inputModalities ?? ['text'],
+        inputModalities: modalities(info.inputModalities),
         ...(info.contextWindow ? { context: { contextWindow: info.contextWindow } } : {}),
         // DSH validates every adapter effort: a non-empty `id` AND `name`, no
         // duplicates. An effort carrying only `id` makes `resolveModel` throw
@@ -104,7 +204,7 @@ function createAdapter(base, token, catalog) {
             // the product session's OctoAgent agent persona (fifth/sixth review
             // P0-03). Without it every call looked session-less.
             sessionId: options.sessionId,
-            messages: options.messages ?? [],
+            messages: await inlineImages(options.messages ?? [], options.provider, options.model, controller.signal),
             tools: (options.tools ?? []).map((definition) => ({
               name: definition.name,
               description: definition.description,
@@ -164,11 +264,18 @@ export function apply(ctx) {
     log('OCTO_MODEL_BRIDGE_URL / OCTO_MODEL_BRIDGE_TOKEN not set; model bridge disabled')
     return
   }
+  log('attachment store:', typeof ctx.get?.('attachments')?.readImageRequest === 'function' ? 'available' : 'missing')
 
   const explicit = (process.env.OCTO_MODEL_BRIDGE_PROVIDERS ?? '').split(',').map((value) => value.trim()).filter(Boolean)
   if (explicit.length > 0) {
-    ctx.llm.registerAdapter(explicit, createAdapter(base, token, null))
+    // The providers are registered synchronously so DSH has an adapter at once,
+    // but the catalog is still fetched from the host bridge: with `null` every
+    // `listModels()` returned [] and DSH answered `model-unavailable` for every
+    // `session/select-model` (M9-11).
+    const adapter = createAdapter(base, token, null, ctx)
+    ctx.llm.registerAdapter(explicit, adapter)
     log('registered providers (explicit):', explicit.join(','))
+    void adapter.prefetchCatalog()
     return
   }
 
@@ -181,7 +288,7 @@ export function apply(ctx) {
         log('catalog is empty; no adapter registered')
         return
       }
-      ctx.llm.registerAdapter(providers, createAdapter(base, token, catalog))
+      ctx.llm.registerAdapter(providers, createAdapter(base, token, catalog, ctx))
       log('registered providers (catalog):', providers.join(','))
     } catch (error) {
       log('catalog fetch failed:', String(error?.message ?? error))

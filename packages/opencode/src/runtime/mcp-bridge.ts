@@ -4,11 +4,14 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { createServer as createSocketServer, type Socket } from "node:net"
 import { Effect } from "effect"
 import * as Log from "@opencode-ai/core/util/log"
+import { Agent } from "@/agent/agent"
+import { BuiltinMCP } from "@/config/builtin-mcp"
 import { Config } from "@/config/config"
 import { AppRuntime } from "@/effect/app-runtime"
 import { MCP } from "@/mcp"
 import { McpAuth } from "@/mcp/auth"
 import { WithInstance } from "@/project/with-instance"
+import { RuntimeSessionMap, governedAgent, type RuntimeSessionMapping } from "./session-map"
 
 const log = Log.create({ service: "runtime-mcp-bridge" })
 
@@ -340,6 +343,40 @@ export async function startMcpBridge(options: McpBridgeOptions): Promise<McpBrid
     relays.delete(name)
   }
 
+  /**
+   * MCP servers one DSH session's agent may reach (M9-15).
+   *
+   * The in-tree loop shows an agent the servers it binds in `agent.mcp` plus
+   * every user-configured server (`mcp.toolsForAgent(agent.mcp, userMcpKeys)`);
+   * a builtin server an agent does not bind stays invisible. An unknown session
+   * or an agent that is not configured resolves to nothing: the list fails
+   * closed instead of handing out every server.
+   */
+  const serversForSession = (mapping: RuntimeSessionMapping) =>
+    WithInstance.provide({
+      directory: mapping.directory,
+      fn: () =>
+        AppRuntime.runPromise(
+          Effect.gen(function* () {
+            const agents = yield* Agent.Service
+            const config = yield* Config.Service
+            const recorded = governedAgent(mapping)
+            const named = yield* (
+              recorded === undefined ? agents.defaultAgent() : Effect.succeed(recorded)
+            ).pipe(Effect.catch(() => Effect.succeed(undefined)))
+            const agent = named === undefined ? undefined : yield* agents.get(named).pipe(Effect.catch(() => Effect.succeed(undefined)))
+            if (!agent) return undefined
+            const cfg = yield* config.get()
+            const userServers = Object.keys(cfg.mcp ?? {}).filter((key) => !BuiltinMCP.BUILTIN_MCP_KEYS.has(key))
+            // Built-in agents carry their bindings on `Agent.Info`; an agent
+            // declared in the configuration is read from the configuration,
+            // because `Agent.Service` does not copy `mcp` off a config entry.
+            const configured = (cfg.agent ?? {})[agent.name] as { mcp?: string[] } | undefined
+            return { agent: agent.name, names: new Set([...(agent.mcp ?? configured?.mcp ?? []), ...userServers]) }
+          }),
+        ),
+    })
+
   /** Forward one MCP request to the upstream server with host-held credentials. */
   const proxy = async (req: IncomingMessage, res: ServerResponse, name: string) => {
     const [entry] = await decide(name)
@@ -509,10 +546,32 @@ export async function startMcpBridge(options: McpBridgeOptions): Promise<McpBrid
       }
 
       if (req.method === "GET" && url.pathname === "/runtime/mcp/list") {
+        // M9-15: with a session, the list is scoped to that session's agent.
+        const sessionId = url.searchParams.get("sessionId")
+        const mapping = sessionId === null || sessionId.length === 0 ? undefined : RuntimeSessionMap.get(sessionId)
+        if (sessionId !== null && sessionId.length > 0 && !mapping) {
+          json(res, 403, { error: { message: `mcp list refused: unknown runtime session "${sessionId}"` } })
+          return
+        }
+        const scope = mapping ? await serversForSession(mapping) : undefined
+        if (mapping && !scope) {
+          json(res, 403, {
+            error: { message: `mcp list refused: agent "${governedAgent(mapping) ?? "default"}" is not configured` },
+          })
+          return
+        }
         const decisions = await decide()
         const servers: McpBridgeServer[] = []
         const withheld: Array<{ name: string; reason: string }> = []
         for (const { name, grant } of decisions) {
+          if (scope && !scope.names.has(name)) {
+            // Not bound to this session's agent: the capability handle and the
+            // live relays go away with it.
+            tickets.delete(name)
+            stopRelay(name)
+            withheld.push({ name, reason: `not bound to agent "${scope.agent}"` })
+            continue
+          }
           if (!grant.granted) {
             // A withheld server loses its capability handle and its live relays.
             tickets.delete(name)
@@ -536,7 +595,7 @@ export async function startMcpBridge(options: McpBridgeOptions): Promise<McpBrid
                 },
           )
         }
-        const signature = JSON.stringify({ servers: servers.map((server) => server.name), withheld })
+        const signature = JSON.stringify({ agent: scope?.agent, servers: servers.map((server) => server.name), withheld })
         if (signature !== audit) {
           audit = signature
           // Audit record of what the runtime may reach; names and reasons only.

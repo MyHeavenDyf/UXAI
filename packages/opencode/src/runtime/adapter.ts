@@ -179,12 +179,17 @@ export class AgentRuntime {
     const previous = this.sessionLocks.get(sessionId) ?? Promise.resolve()
     let release!: () => void
     const gate = new Promise<void>((resolve) => (release = resolve))
-    this.sessionLocks.set(sessionId, previous.then(() => gate))
+    const chain = previous.then(() => gate)
+    this.sessionLocks.set(sessionId, chain)
     await previous.catch(() => {})
     try {
       return await task()
     } finally {
       release()
+      // M9-40: a session nobody waits for any more must not keep a promise chain
+      // for the lifetime of the runtime. A later waiter replaces the entry, so
+      // only the chain that is still current is dropped.
+      if (this.sessionLocks.get(sessionId) === chain) this.sessionLocks.delete(sessionId)
     }
   }
 
@@ -328,12 +333,18 @@ export class AgentRuntime {
           throw error
         }
       },
-      sessionActive: async () =>
-        (await this.control.listAllSessions()).some(
+      // M9-09: `agentAvailable` means "this Session currently owns a live
+      // Agent", not "a turn is running". An attached idle agent must not keep a
+      // provably absent submission from ever being retried.
+      sessionActive: async () => {
+        const state = await this.control.state(sessionId).catch(() => undefined)
+        if (state) return state.running === true || (state.queue?.length ?? 0) > 0
+        return (await this.control.listAllSessions()).some(
           (item) =>
-            (item as { sessionId?: string; agentAvailable?: boolean }).sessionId === sessionId &&
-            (item as { agentAvailable?: boolean }).agentAvailable === true,
-        ),
+            (item as { sessionId?: string; running?: boolean }).sessionId === sessionId &&
+            (item as { running?: boolean }).running === true,
+        )
+      },
       // Placeholders written before the text hash existed still carry the row time.
       pending: { ...pending, createdAt: pending.createdAt ?? stored.createdAt },
     })

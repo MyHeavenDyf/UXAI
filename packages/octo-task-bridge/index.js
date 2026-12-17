@@ -12,6 +12,15 @@
  * so the claim's compare-and-set still guarantees a step never runs twice, and
  * an interrupted side-effect step stays blocked until it is forced.
  *
+ * DEPRECATED (M9-41): this plugin is staged but never mounted and never
+ * receives `OCTO_TASK_BRIDGE_URL` / `OCTO_TASK_BRIDGE_TOKEN`, so `apply()` only
+ * logs "plan tools disabled". The production plan tools are the host tool
+ * bridge's `octo_plan_*` (`src/runtime/plan-tools.ts`), which authenticates the
+ * caller from the host tool context instead of a token handed to the model.
+ * Keep the tool list in sync only until the staging entry
+ * (`packages/desktop/scripts/stage-runtime-resources.ts`, `script/build-node.ts`)
+ * is removed together with this package.
+ *
  * Environment: `OCTO_TASK_BRIDGE_URL` / `OCTO_TASK_BRIDGE_TOKEN`.
  * stdout belongs to the SDK transport: this plugin writes to stderr only.
  *

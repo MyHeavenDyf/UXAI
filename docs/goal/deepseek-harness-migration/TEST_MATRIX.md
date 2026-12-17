@@ -799,3 +799,25 @@ cd packages/opencode && bunx --bun bun@1.3.13 run script/benchmark-http.ts --run
 与 HEAD 基线（同一真实 DSH 环境）的对比：HEAD 为 343 pass / 8 skip / 3 fail；M8 工作区最终为 444 pass / 8 skip / 0 fail。
 
 **未在本轮重跑**：8h soak、provider 兼容性矩阵（需真实 provider 凭据，8 个 skip 即此）、Windows / x64 打包。
+
+## 29. 第十四轮 M9（2026-12-17）
+
+环境：macOS arm64；私有 bun 1.3.13（`bunx --bun bun@1.3.13`）；DSH `.tmp/dsh`（`@deepseek-ai/dsh@0.2.2-rc.5`）+ `.tmp/node24`（Node 24.22.3）。基线树：`.tmp/baseline-m8`（`699920cad`）。
+
+| 项目 | 命令 | 结果 |
+|---|---|---|
+| opencode typecheck | `bun typecheck`（`packages/opencode`） | 通过 |
+| runtime 套件（无 DSH） | `bunx --bun bun@1.3.13 test test/runtime` | **394 pass / 162 skip / 0 fail**（66 文件） |
+| runtime 套件（真实 DSH） | `OCTO_DSH_BIN=… OCTO_NODE_BIN=… OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 bunx --bun bun@1.3.13 test test/runtime --timeout 300000` | **504 pass / 9 skip / 0 fail**（66 文件，242s） |
+| M9 新增用例 | `m9-submit-gate` / `m9-recovery` / `m9-stop-and-route`（真实 DSH）/ `m9-preset-rules` / `m9-control-plane` / `m9-tool-bridge-abort` | 全部通过 |
+| server 套件 | `bunx --bun bun@1.3.13 test test/server` | 287 pass / **11 fail**；11 个失败全部属于 M8 HEAD 基线集合（基线树实测 275 pass / 13 fail），无新增 |
+| desktop | `bunx --bun bun@1.3.13 test`（`packages/desktop`） | 241 pass / 0 fail；`bun typecheck` 通过 |
+| app（任务中心 + context） | `bunx --bun bun@1.3.13 test --conditions=browser --preload ./happydom.ts ./octoapp/components/agent-task-center ./octoapp/context` | 294 pass / 0 fail；`bun typecheck` 通过 |
+| SDK | `./packages/sdk/js/script/build.ts` | `types.gen.ts` +8 行（`session.delete` 的 409 Conflict） |
+
+**红→绿核验（临时回退实现后重跑）**：
+
+- M9-02：关闭 inbox 清空后，「已确认的停止移除排队工作」用例失败（停止无法确认，20s 超时）；
+- M9-03：恢复「读路径写路由」后，「读路径不记录路由」用例失败（映射被写成默认 provider）。
+
+**未在本轮执行**：8h soak、provider 兼容性矩阵（8 个 skip 即此）、M9-37 的端到端用例（Bun 1.3.13 的 `node:http` 不在客户端断开时发 `close`，用例自跳过；Node 24.22 上语义已人工确认）、DMG / GUI 冒烟 / 签名公证 / Windows。

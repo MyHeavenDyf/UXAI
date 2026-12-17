@@ -160,6 +160,9 @@ export const Dispatch = {
    * `owner` is the token to pass to every later transition, and only meaningful
    * when `claimed` is true. `escalated` says this call gave up on an unproven
    * submission and moved it to `needs-operator` (M8-03).
+   * `reconciled` says this claim is a reconciliation pass over an unproven
+   * submission (M9-06): it must reach the idempotent submit path and must not be
+   * spent on a sweep that never got there.
    */
   begin(input: { planId: string; kind: string; recoveryEpoch: number }) {
     const actionId = `${input.kind}:${input.planId}:${input.recoveryEpoch}`
@@ -176,24 +179,27 @@ export const Dispatch = {
             existing.status === "accepted" ||
             existing.status === "needs-operator"
           ) {
-            return { record: existing, claimed: false, owner, escalated: false }
+            return { record: existing, claimed: false, owner, escalated: false, reconciled: false }
           }
           // A claim in flight — taken or already submitting — keeps the record
           // until its lease runs out.
           if ((existing.status === "dispatching" || existing.status === "pending") && (existing.leaseExpiresAt ?? 0) > now) {
-            return { record: existing, claimed: false, owner, escalated: false }
+            return { record: existing, claimed: false, owner, escalated: false, reconciled: false }
           }
           // A failed dispatch waits for its backoff; no retry time means the
           // attempts are used up.
           if (existing.status === "failed" && (existing.retryAt === undefined || existing.retryAt > now)) {
-            return { record: existing, claimed: false, owner, escalated: false }
+            return { record: existing, claimed: false, owner, escalated: false, reconciled: false }
           }
           // An unproven submission is reconciled, not resubmitted: the pass is
-          // counted separately and never burns a submit attempt (M8-03).
-          if (existing.status === "unknown") {
-            if (existing.attempts >= DISPATCH_MAX_ATTEMPTS || existing.reconciliations >= DISPATCH_MAX_RECONCILIATIONS) {
+          // counted separately and never burns a submit attempt (M8-03). A
+          // legacy `submitted` row is read as `unknown` (M9-06), and the
+          // escalation counts reconciliation passes only — a record whose submit
+          // attempts are used up may still be proven by one idempotent submit.
+          if (existing.status === "unknown" || existing.status === "submitted") {
+            if (existing.reconciliations >= DISPATCH_MAX_RECONCILIATIONS) {
               const escalated = transition(actionId, {
-                from: ["unknown"],
+                from: [existing.status],
                 expectOwner: existing.owner ?? null,
                 set: {
                   status: "needs-operator",
@@ -203,10 +209,10 @@ export const Dispatch = {
                   retry_at: null,
                 },
               })
-              return { record: Dispatch.get(actionId)!, claimed: false, owner, escalated }
+              return { record: Dispatch.get(actionId)!, claimed: false, owner, escalated, reconciled: false }
             }
             const claimed = transition(actionId, {
-              from: ["unknown"],
+              from: [existing.status],
               expectOwner: existing.owner ?? null,
               set: {
                 status: "pending",
@@ -217,9 +223,11 @@ export const Dispatch = {
                 lease_expires_at: now + DISPATCH_LEASE_MS,
               },
             })
-            return { record: Dispatch.get(actionId)!, claimed, owner, escalated: false }
+            return { record: Dispatch.get(actionId)!, claimed, owner, escalated: false, reconciled: true }
           }
-          if (existing.attempts >= DISPATCH_MAX_ATTEMPTS) return { record: existing, claimed: false, owner, escalated: false }
+          if (existing.attempts >= DISPATCH_MAX_ATTEMPTS) {
+            return { record: existing, claimed: false, owner, escalated: false, reconciled: false }
+          }
           // `unknown` and an expired `dispatching` lease are re-entered here on
           // purpose: the submit below carries the same idempotency key, so the
           // runtime's own receipt reservation decides whether anything is sent
@@ -236,7 +244,7 @@ export const Dispatch = {
               lease_expires_at: now + DISPATCH_LEASE_MS,
             },
           })
-          return { record: Dispatch.get(actionId)!, claimed, owner, escalated: false }
+          return { record: Dispatch.get(actionId)!, claimed, owner, escalated: false, reconciled: false }
         }
         // One row per action: a concurrent caller that wins the insert owns the
         // attempt, the loser must not submit a second time.
@@ -261,7 +269,7 @@ export const Dispatch = {
             .returning({ id: RuntimeDispatchTable.action_id })
             .all(),
         )
-        return { record: Dispatch.get(actionId)!, claimed: inserted.length > 0, owner, escalated: false }
+        return { record: Dispatch.get(actionId)!, claimed: inserted.length > 0, owner, escalated: false, reconciled: false }
       },
       { behavior: "immediate" },
     )
@@ -351,6 +359,47 @@ export const Dispatch = {
     })
   },
 
+  /**
+   * Give back the reconciliation pass of an attempt that never reached the
+   * idempotent submit (M9-06): a sweep that was refused before it could ask
+   * whether the turn was queued must not spend one of the few passes.
+   */
+  refundReconciliation(actionId: string, owner: string) {
+    const current = Dispatch.get(actionId)
+    if (!current || (current.status !== "pending" && current.status !== "dispatching")) return false
+    return transition(actionId, {
+      from: ["pending", "dispatching"],
+      owner: requireOwner(owner, "refundReconciliation"),
+      set: {
+        status: "unknown",
+        reconciliations: Math.max(0, current.reconciliations - 1),
+        owner: null,
+        lease_expires_at: null,
+      },
+    })
+  },
+
+  /**
+   * Settle an `accepted` record whose attempt died before it could (M9-05).
+   *
+   * DSH has the turn, so this never resubmits and needs no owner token: the
+   * token died with the process that held it. The caller must have verified the
+   * receipt against the session's event log first.
+   */
+  recoverAccepted(actionId: string, receipt?: string) {
+    return transition(actionId, {
+      from: ["accepted"],
+      set: {
+        status: "settled",
+        error: null,
+        retry_at: null,
+        owner: null,
+        lease_expires_at: null,
+        ...(receipt === undefined ? {} : { receipt }),
+      },
+    })
+  },
+
   /** Cancel everything that is not terminal for a plan (pause / cancel / delete). */
   cancelPlan(planId: string) {
     const updated = Database.use((db) =>
@@ -394,7 +443,10 @@ export const Dispatch = {
       .map(toRecord)
       // An unproven submission stays reconcilable even when its submit attempts
       // are used up: `begin` then escalates it to an operator (M8-03).
-      .filter((record) => record.status === "unknown" || record.attempts < DISPATCH_MAX_ATTEMPTS)
+      .filter(
+        (record) =>
+          record.status === "unknown" || record.status === "submitted" || record.attempts < DISPATCH_MAX_ATTEMPTS,
+      )
   },
 
   list(planId: string) {

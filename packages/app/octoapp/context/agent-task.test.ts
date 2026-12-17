@@ -134,9 +134,12 @@ describe("agent task client", () => {
         if (seen.length >= 2) stop()
       },
       (error) => errors.push(error),
+      // The production backoff carries jitter (500–1500ms on the first
+      // attempt), which made this assertion race its own 1.3s wait; the
+      // reconnect itself is what is under test here.
+      { delayMs: () => 5 },
     )
-    // The reconnect waits a second between attempts.
-    await new Promise((resolve) => setTimeout(resolve, 1_300))
+    await new Promise((resolve) => setTimeout(resolve, 200))
     stop()
     expect(errors).toHaveLength(1)
     expect(attempts).toBeGreaterThanOrEqual(2)

@@ -13,7 +13,7 @@ import { MessageID, SessionID } from "@/session/schema"
 import { ToolRegistry } from "@/tool/registry"
 import * as Tool from "@/tool/tool"
 import { toJsonSchema } from "@/util/effect-zod"
-import { RuntimeSessionMap, type RuntimeSessionMapping } from "./session-map"
+import { RuntimeSessionMap, governedAgent, type RuntimeSessionMapping } from "./session-map"
 
 const log = Log.create({ service: "runtime-tool-bridge" })
 
@@ -116,6 +116,22 @@ async function readBody(req: IncomingMessage) {
 }
 
 /**
+ * Abort controller for one tool call (M9-37).
+ *
+ * `res` closes when the client goes away. The request's own `close` fires as
+ * soon as its body has been read, so a listener attached after `readBody`
+ * never fires and an abandoned tool call kept running to completion. A
+ * response that already ended is not an abandonment, hence the guard.
+ */
+export function createCallAbort(res: ServerResponse) {
+  const abort = new AbortController()
+  res.on("close", () => {
+    if (!res.writableEnded) abort.abort()
+  })
+  return abort
+}
+
+/**
  * Loopback bridge that lets DeepSeek Harness proxy tools into OctoAgent's tool
  * registry. DSH's sandbox does not gate these tools (RISK_REGISTER R-40), so the
  * bridge is the permission boundary: only tools visible to the session's agent
@@ -211,7 +227,10 @@ export async function startToolBridge(options: ToolBridgeOptions) {
           fn: () =>
             AppRuntime.runPromise(
               Effect.gen(function* () {
-                const { agent, tools } = yield* visible(mapping.agent)
+                // M9-15: a delegated child is governed by the DSH agent preset
+                // it was delegated to, not by the default agent. A recorded
+                // name that is not configured is refused by `visible`.
+                const { agent, tools } = yield* visible(governedAgent(mapping))
                 const def = tools.find((candidate) => candidate.id === name)
                 if (!def || !allow.has(def.id)) throw new Error(`tool "${name}" is not exposed by the bridge`)
 
@@ -235,8 +254,7 @@ export async function startToolBridge(options: ToolBridgeOptions) {
                 const denied = permissionKeys(name).some((key) => evaluate(key, "*", ruleset).action === "deny")
                 if (denied) throw new Error(`tool "${name}" is denied by the session ruleset`)
 
-                const abort = new AbortController()
-                req.on("close", () => abort.abort())
+                const abort = createCallAbort(res)
                 const ctx: Tool.Context = {
                   sessionID: SessionID.make(mapping.octoSessionID),
                   messageID: MessageID.ascending(),
@@ -274,6 +292,9 @@ export async function startToolBridge(options: ToolBridgeOptions) {
             ),
         })
 
+        // The client may have gone away while the tool was running; there is
+        // nobody left to answer.
+        if (res.destroyed) return
         json(res, 200, { value: result })
         return
       }

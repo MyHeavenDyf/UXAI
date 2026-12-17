@@ -370,6 +370,8 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
         const deleted = yield* Effect.promise(() => deleteRuntimeSession(ctx.params.sessionID))
         if (deleted === undefined) return yield* Effect.fail(notFound("session not found"))
+        // M9-13: the turn could not be stopped, so nothing was deleted.
+        if (deleted === false) return yield* new HttpApiError.Conflict({})
         return HttpServerResponse.jsonUnsafe(true, { headers: { [RUNTIME_HEADER]: "dsh" } })
       }
       yield* SessionError.mapStorageNotFound(session.remove(ctx.params.sessionID))

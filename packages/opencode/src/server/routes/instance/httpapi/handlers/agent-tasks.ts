@@ -1,4 +1,3 @@
-import path from "node:path"
 import { Effect } from "effect"
 import * as Queue from "effect/Queue"
 import * as Stream from "effect/Stream"
@@ -7,7 +6,7 @@ import { HttpServerResponse } from "effect/unstable/http"
 import { HttpApiBuilder, HttpApiError } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../api"
 import * as InstanceState from "@/effect/instance-state"
-import { TaskPlan, type PlanStatus } from "@/runtime/task-plan"
+import { TaskPlan, planIsManagedFrom, type PlanStatus } from "@/runtime/task-plan"
 import { localOperatorIdentity } from "@/runtime/operator"
 import { RuntimeSessionMap } from "@/runtime/session-map"
 import { AgentTaskEvents, type AgentTaskEvent } from "@/runtime/agent-task-events"
@@ -26,11 +25,8 @@ const badRequest = () => new HttpApiError.BadRequest({})
 const mappingFor = (sessionID: string | undefined) =>
   sessionID === undefined ? undefined : (RuntimeSessionMap.get(sessionID) ?? RuntimeSessionMap.byOctoSession(sessionID))
 
-/** A plan belongs to the workspace that owns its session; unknown mappings are allowed. */
-const ownedBy = (plan: PlanStatus, directory: string) => {
-  const mapping = mappingFor(plan.sessionID)
-  return mapping === undefined || path.resolve(mapping.directory) === path.resolve(directory)
-}
+/** A plan is managed from the workspace that owns its session (M9-17). */
+const ownedBy = (plan: PlanStatus, directory: string) => planIsManagedFrom(plan, directory)
 
 const load = (planId: string, directory: string): Effect.Effect<PlanStatus, HttpApiError.NotFound> =>
   Effect.gen(function* () {
@@ -79,6 +75,17 @@ export const agentTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent-ta
         Effect.gen(function* () {
           const plan = yield* load(ctx.params.planId, (yield* InstanceState.context).directory)
           const mapping = mappingFor(plan.sessionID)
+          // M9-03: the route the session really ran on is the only one a continue
+          // may use. A session whose route was never recorded is blocked instead
+          // of being continued on a default model (D-M8-01).
+          const route =
+            mapping?.provider !== undefined && mapping?.model !== undefined
+              ? { provider: mapping.provider, model: mapping.model }
+              : undefined
+          if (mapping && !route) {
+            yield* mutate(() => TaskPlan.markBlocked(plan.planId, "route-unknown"))
+            return { ok: false, reason: "route-unknown", plan: TaskPlan.status(plan.planId) as unknown as Record<string, unknown> }
+          }
           // Stable for a retried request: computed from the pre-resume state
           // and independent of the running count, which `resume` changes
           // (ninth review P1-11).
@@ -101,7 +108,10 @@ export const agentTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent-ta
               `请先用 octo_plan_status 查看状态，再用 octo_plan_claim 领取可执行步骤继续执行；` +
               `被中断的副作用步骤仍处于待确认状态：不要尝试领取或重放它，必须等待用户在产品界面确认后才会解除。`
             yield* Effect.promise(() =>
-              submitRuntimePromptAsync(mapping.octoSessionID, [{ type: "text", text }], { idempotencyKey: key }),
+              submitRuntimePromptAsync(mapping.octoSessionID, [{ type: "text", text }], {
+                idempotencyKey: key,
+                ...(route === undefined ? {} : { route }),
+              }),
             )
           }
           return { ok: true, plan: TaskPlan.status(plan.planId) as unknown as Record<string, unknown> }

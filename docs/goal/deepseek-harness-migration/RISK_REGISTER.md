@@ -165,7 +165,17 @@
 | R-94 | **DSH 子进程内存随累计历史增长**：8 小时 soak 峰值 **1.63 GB**（60 分钟时 808 MB、2h15m 时 944 MB）；而单个 runtime 不重启跑 8000 turn 稳定在 553→574 MB（无泄漏）→ 增长来自**每个新子进程启动时加载 DSH home 中累积的事件日志**，约 +5 MB/千 turn。长期使用的安装会让每次 runtime 启动越来越重 | 高 | 8h soak 实测（§14）；与 §19 长生命周期实验对照排除泄漏 | 方向：DSH home 分片/归档旧会话日志、限制单 home 的累计规模、或定期清理；本轮不实现，登记为遗留事项 | 产品/性能 | 开放（M6，release blocker） |
 
 | R-101 | **工具级副作用重放**（R-10 的 M8 结论）：计划层门控（副作用步骤不自动重排、结果未知需人工处置）与宿主证据是现有机制；DSH 崩溃后「只补 closers、不防重放」的工具仍可能重复产生外部副作用 | 中 | 真实副作用去重用例未写；M8-08 只验证了计划层 | 副作用工具清单 + 幂等键 + 外部状态查询 + 对账（沿用 R-10 方案） | 底座/任务 | 开放 |
-| R-102 | **`needs-operator` / `blocked` 与 M8-05 人工处置只有 API、没有产品 UI**：对账放弃、路由未知的计划与「结果未知的副作用步骤」在界面上不可见、不可处置 | 中 | M8-03 / M8-07 / M8-05 的服务端状态与 API 已就绪并有测试 | 补 UI 入口（属已移出本轮的 UX-04/06）；在此之前由日志与 `Dispatch.list` 暴露 | 产品/前端 | 开放 |
+| R-102 | **`needs-operator` / `blocked` 与 M8-05 人工处置只有 API、没有产品 UI**：对账放弃、路由未知的计划与「结果未知的副作用步骤」在界面上不可见、不可处置 | 中 | M8-03 / M8-07 / M8-05 的服务端状态与 API 已就绪并有测试 | 补 UI 入口（属已移出本轮的 UX-04/06）；在此之前由日志与 `Dispatch.list` 暴露 | 产品/前端 | **部分关闭（2026-12-17，M9-18 / M9-23）**：dispose 三种处置、`waiting`、`autoContinue: pending` 已有 UI 与测试；`needs-operator` 仍无聚合入口 |
 | R-103 | **占位符回执窗口的真实崩溃未注入**：提交落在 `SubmitReceiptStore.begin` 与 `commit` 之间时记录进入 `unknown`，该状态机由 M8-03 单测覆盖，但没有真实进程级 SIGKILL 证据 | 低 | `test/runtime/m8-dispatch-crash.test.ts` 的六个窗口不含此窗口 | 需要 adapter 内的注入点或子进程内嵌 adapter；补一条窗口用例 | 底座 | 开放 |
 | R-104 | **未知执行者按租约回收**：M8-06 之后，本进程不认识的执行者（另一宿主、宿主重启、只有 pid 的历史行）不再因 pid 死亡立即回收，而是等租约（180s）到期 | 低 | 设计决定（D-M8-03 / M8-06）：pid 可能被复用，不能作为证据；本进程内已知实例仍即时恢复 | 如需更快恢复，缩短租约或引入跨进程存活证明；当前接受 | 底座 | 已接受 |
-| R-105 | **客户端契约残留**：多计划切换控件默认折叠（既有 B11 用例断言 Dock 文本不含旧计划标题）；`planOf()` 仍丢弃 `ok` / `reason`，界面按 `phase` 判定停止未确认 | 低 | M8-E 记录 | 与 B11 断言重新对齐后常显列表；`planOf()` 透出 `ok` / `reason` | 产品/前端 | 开放 |
+| R-105 | **客户端契约残留**：多计划切换控件默认折叠（既有 B11 用例断言 Dock 文本不含旧计划标题）；`planOf()` 仍丢弃 `ok` / `reason`，界面按 `phase` 判定停止未确认 | 低 | M8-E 记录 | 与 B11 断言重新对齐后常显列表；`planOf()` 透出 `ok` / `reason` | 产品/前端 | **部分关闭（2026-12-17，M9-22）**：选择已 pin、错误按 plan 隔离、busy 不再锁死刷新；`planOf()` 仍不透出 `ok` / `reason` |
+
+### 第十四轮 M9 新增（2026-12-17）
+
+| 编号 | 风险 | 等级 | 触发信号 | 缓解方案 | 负责人 | 状态 |
+|---|---|---|---|---|---|---|
+| R-106 | **MCP 列表的 per-session 作用域在生产不生效**：宿主 `GET /runtime/mcp/list?sessionId=` 已按会话 agent 过滤并有测试，但 `packages/octo-mcp-bridge` 以 profile 级轮询（无 sessionId），而 DSH 的 `ctx.mcpManager.register` 没有会话维度，因此生产仍返回该 workspace 的全部已授权服务器 | 中 | 宿主侧单测通过；生产插件不传 sessionId | 需要 DSH 提供会话级 MCP 注册，或在插件侧按会话注册；在此之前凭据仍留在宿主（不随列表下发），风险限于「agent 可见范围」而非凭据泄露 | 底座/安全 | 开放 |
+| R-107 | **模型侧 `octo_plan_cancel` 只进入 `cancelling`**：工具在发起取消的 turn 内运行，宿主不能从工具内中止该 turn；最终取消需产品端确认停止 | 低 | M9-14 契约：`plan-tools.ts` / `task-bridge.ts` 改为 `beginCancel` | 产品 UI 的取消按钮（可重试）完成确认；如需模型侧终结，需要 DSH 暴露 turn 外取消 | 底座/任务 | 已接受 |
+| R-108 | **本机没有 runtime 服务该会话时仍允许删除**：`deleteRuntimeSession` 只在「停止未确认」时拒绝；`no-runtime`（本机无该会话的 runtime）记警告后继续 | 低 | M9-13：`abortAndConfirmSessionDetailed` 三态 | 另一宿主仍可能在飞 turn 时写日志；跨宿主存活证明未实现（与 R-104 同源） | 底座/会话 | 已接受 |
+| R-109 | **`octo-task-bridge` 已废弃但仍在 staging 清单**：插件从不挂载、拿不到 env，`apply()` 只打印 disabled；两套 plan 工具 schema 仍有漂移风险 | 低 | M9-41：文件头已标注废弃 | 从 `stage-runtime-resources.ts` / `script/build-node.ts` 移除并删除包，需要一次完整打包验证（未在本轮执行） | 发布/桌面 | 开放 |
+| R-110 | **工具桥取消信号在 Bun 测试运行器下无法端到端验证**：Bun 1.3.13 的 `node:http` 在客户端断开时不发 `close`，端到端用例自跳过；实现改用 `res.on("close")` 并由单测固定接线 | 低 | `m9-tool-bridge-abort.test.ts` 端到端用例 skip | 在 Node 上跑该用例（已人工确认语义），或在 CI 增加 Node 运行器 | 底座/工具 | 开放 |

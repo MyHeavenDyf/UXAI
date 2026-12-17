@@ -13,6 +13,7 @@ import { PLAN_TOOL_IDS } from "./plan-tools"
 import { ensureSessionMapping } from "./session-resolve"
 import { RuntimeInstances, readOrCreateHostID } from "./runtime-registry"
 import { Dispatch } from "./dispatch"
+import { collectRuntimeEvents } from "./event-log"
 import { extractForRuntimeSession } from "./memory"
 import { RuntimeSessionMap } from "./session-map"
 import { ensureProfile } from "./profile"
@@ -25,6 +26,7 @@ import { Effect } from "effect"
 import * as Log from "@opencode-ai/core/util/log"
 import {
   beginAutoContinue,
+  bumpRecoveryEpoch,
   planRecoveryEpoch,
   clearAutoContinue,
   commitAutoContinue,
@@ -37,6 +39,7 @@ import {
 } from "./task-plan"
 import { attachRuntimeEventBridge } from "./event-bridge"
 import { RUNTIME_CAPABILITY_MATRIX } from "./capability"
+import { SubmitGate } from "./submit-gate"
 
 const log = Log.create({ service: "runtime" })
 
@@ -175,6 +178,9 @@ export async function continueRecoveredPlan(planId: string, directory?: string) 
     if (!plan.sessionID) return
     const dshSessionID = planDshSessionID(planId)
     if (dshSessionID === undefined) return
+    // M9-01: a stop that is being confirmed right now must not get a new turn,
+    // and the next sweep retries — no dispatch record is spent on it.
+    if (SubmitGate.stopping(dshSessionID)) return
     // M3: the decision is durable before it is attempted. The dispatch record
     // carries the generation and the idempotency key, so a crash between the
     // decision and the submit cannot lose it, a failed submit is retried after a
@@ -182,34 +188,56 @@ export async function continueRecoveredPlan(planId: string, directory?: string) 
     const epoch = planRecoveryEpoch(planId)
     // The claim hands out the owner token of this attempt: every later
     // transition must carry it, so a superseded attempt cannot write the
-    // record (M8-01).
-    const { record, claimed, owner: token, escalated } = Dispatch.begin({ planId, kind: "auto-continue", recoveryEpoch: epoch })
+    // record (M8-01). `reconciled` marks a pass over an unproven submission
+    // (M9-06): it has to reach the idempotent submit path to be worth anything.
+    const { record, claimed, owner: token, escalated, reconciled } = Dispatch.begin({
+      planId,
+      kind: "auto-continue",
+      recoveryEpoch: epoch,
+    })
     if (!claimed) {
       if (escalated) {
         log.warn("task auto-continue needs an operator", { planId, actionId: record.actionId, error: record.error })
       }
+      // M9-05: DSH has the turn of an attempt that died before it could settle.
+      if (record.status === "accepted") await recoverAcceptedGeneration(planId, record, dshSessionID, directory)
       return
     }
-    // M7-2 / M8-07: the plan is continued by the runtime that really owns its
-    // session. Handing the turn to another runtime of the same workspace would
-    // run it with another provider, model, skill set and cwd. With no live
-    // binding, the route the session really used is rebuilt — and a session
-    // whose route was never recorded is blocked instead of being run on a
-    // default model (D-M8-01).
+    /**
+     * End an attempt that never reached the idempotent submit. A reconciliation
+     * pass is given back (M9-06): only a submit that really asked whether the
+     * turn was queued may spend one of the few passes.
+     */
+    const abandon = (reason: string) => {
+      if (reconciled) Dispatch.refundReconciliation(record.actionId, token)
+      else Dispatch.fail(record.actionId, reason, token)
+    }
+    // M7-2 / M8-07 / M9-03: the plan is continued by the runtime that really
+    // owns its session, on the route the session really ran on. A session whose
+    // route was never recorded is blocked instead of being run on a default
+    // model (D-M8-01); the decision stays retryable, so a later prompt that
+    // records the route lets the plan continue.
     const mapping = RuntimeSessionMap.get(dshSessionID)
     const route =
       mapping?.provider !== undefined && mapping?.model !== undefined
         ? { provider: mapping.provider, model: mapping.model }
         : undefined
+    if (!route) {
+      TaskPlan.markBlocked(planId, "route-unknown")
+      abandon("the session has no recorded route")
+      log.warn("task auto-continue is blocked: the session has no recorded route", { planId })
+      return
+    }
     const planDirectory = directory ?? planOwner(planId).directory
     let target = ownerEntry(dshSessionID)
+    // A live owner that serves another route than the recorded one must not run
+    // this plan: the steps would execute on the wrong model.
+    if (target && (target.provider !== route.provider || target.model !== route.model)) target = undefined
     if (!target) {
-      if (!route || planDirectory === undefined) {
-        // D-M8-01: no recorded route, no default model. The user has to send a
-        // message (which records the route) before the plan continues.
+      if (planDirectory === undefined) {
         TaskPlan.markBlocked(planId, "route-unknown")
-        Dispatch.settle(record.actionId, undefined, token)
-        log.warn("task auto-continue is blocked: the session has no recorded route", { planId })
+        abandon("the plan has no resolvable workspace")
+        log.warn("task auto-continue is blocked: the plan has no resolvable workspace", { planId })
         return
       }
       try {
@@ -218,89 +246,106 @@ export async function continueRecoveredPlan(planId: string, directory?: string) 
       } catch (error) {
         // The route is known but the runtime cannot be rebuilt right now: keep
         // the decision durable and let the backoff retry it.
-        Dispatch.fail(record.actionId, String(error), token)
+        abandon(String(error))
         return
       }
     }
     if (!target || !target.runtime.alive || !planBelongsToDirectory(planId, target.directory)) {
       // Nothing may run this plan right now: keep the decision durable and let
       // the backoff retry it, instead of dropping it or guessing an executor.
-      Dispatch.fail(record.actionId, "no live runtime owns the plan's session", token)
+      abandon("no live runtime owns the plan's session")
       return
     }
     if (!Dispatch.dispatching(record.actionId, token)) return
-    const gate = beginAutoContinue(planId)
-    if (gate === "submitted") {
-      // This generation already asked the session to continue.
-      Dispatch.settle(record.actionId, undefined, token)
+    // M9-01: the gate is entered before the last phase check, so a stop that
+    // lands after it waits for this submit (and aborts the turn it enqueues)
+    // instead of confirming a stop that a later prompt would undo.
+    const ticket = SubmitGate.enter(dshSessionID)
+    if (!ticket) {
+      abandon("the session is being stopped")
       return
     }
-    if (gate === "in-flight") {
-      // A prompt of this generation was opened and is not resolved: it may
-      // already be queued. Never settle it as "nothing to do" — the record
-      // waits for reconciliation (M8-03).
-      Dispatch.unknown(record.actionId, "an auto-continue prompt of this generation is still unresolved", token)
-      return
-    }
-    const text = autoContinuePrompt(plan)
-    // M8-04: a pause or a cancel can land between the claim and the enqueue. A
-    // plan that is stopping must not get a new turn.
-    const current = TaskPlan.status(planId)
-    if (current.paused === true || current.phase === "pausing" || current.phase === "resuming" || current.phase === "cancelling") {
-      Dispatch.fail(record.actionId, "the plan is stopping", token)
-      return
-    }
-    markRuntimeBusy(target.runtime, dshSessionID)
-    // Whether DSH took the turn. Only then may the idle notice release the busy
-    // marker; every other path has to release it here (M7-3).
-    let handed = false
     try {
-      const receipt = await target.runtime.submit(dshSessionID, [{ type: "text", text }], record.idempotencyKey)
-      handed = true
-      if ((receipt as { reused?: boolean } | undefined)?.reused === true) {
-        // An earlier attempt enqueued this turn: the busy marker this call
-        // added belongs to a turn it does not own, so it releases it again
-        // instead of waiting for an idle notice that already came (M8-03).
-        markRuntimeIdle(target.runtime, dshSessionID)
+      // M9-06: a reconciliation asks the idempotent path whether the earlier turn
+      // was queued. The marker that attempt left must not block it, or the pass
+      // would be spent without ever asking.
+      if (!reconciled) {
+        const gate = beginAutoContinue(planId)
+        if (gate === "submitted") {
+          // This generation already asked the session to continue.
+          Dispatch.settle(record.actionId, undefined, token)
+          return
+        }
+        if (gate === "in-flight") {
+          // A prompt of this generation was opened and is not resolved: it may
+          // already be queued. Never settle it as "nothing to do" — the record
+          // waits for reconciliation (M8-03).
+          Dispatch.unknown(record.actionId, "an auto-continue prompt of this generation is still unresolved", token)
+          return
+        }
       }
-      // From here on DSH has the turn: nothing below may turn the record into a
-      // plain failure or drop the marker, or a later sweep would submit again
-      // (M8-02).
-      const messageID = typeof receipt?.messageId === "string" && receipt.messageId.length > 0 ? receipt.messageId : undefined
-      if (messageID === undefined) {
-        // Accepted without a verifiable id: only the idempotent submit path can
-        // resolve it, so the record waits for reconciliation.
-        Dispatch.unknown(record.actionId, "the runtime accepted the turn without a message id", token)
+      const text = autoContinuePrompt(plan)
+      // M8-04: a pause or a cancel can land between the claim and the enqueue. A
+      // plan that is stopping must not get a new turn.
+      const current = TaskPlan.status(planId)
+      if (current.paused === true || current.phase === "pausing" || current.phase === "resuming" || current.phase === "cancelling") {
+        abandon("the plan is stopping")
         return
       }
-      // A record that was cancelled or taken over meanwhile is fenced out and stays as it is.
-      if (!Dispatch.accepted(record.actionId, token, messageID)) return
+      markRuntimeBusy(target.runtime, dshSessionID)
+      // Whether DSH took the turn. Only then may the idle notice release the busy
+      // marker; every other path has to release it here (M7-3).
+      let handed = false
       try {
-        commitAutoContinue(planId, epoch)
-        Dispatch.settle(record.actionId, messageID, token)
-      } catch (error) {
-        // The record stays `accepted`, so this generation is never enqueued
-        // again; the next sweep only has to see that DSH owns the turn.
-        log.warn("task auto-continue was accepted but could not be settled", {
-          planId,
-          actionId: record.actionId,
-          error: String(error),
-        })
-      }
-    } catch (error) {
-      if ((error as { code?: string } | undefined)?.code === "idempotency/pending") {
-        // The turn may already be queued: never resend blindly. The idempotent
-        // submit path resolves it later, and the busy marker stays for the idle
-        // notice in case the turn really runs.
+        const receipt = await target.runtime.submit(dshSessionID, [{ type: "text", text }], record.idempotencyKey)
         handed = true
-        Dispatch.unknown(record.actionId, String(error), token)
-      } else {
-        clearAutoContinue(planId)
-        Dispatch.fail(record.actionId, String(error), token)
+        if ((receipt as { reused?: boolean } | undefined)?.reused === true) {
+          // An earlier attempt enqueued this turn: the busy marker this call
+          // added belongs to a turn it does not own, so it releases it again
+          // instead of waiting for an idle notice that already came (M8-03).
+          markRuntimeIdle(target.runtime, dshSessionID)
+        }
+        // From here on DSH has the turn: nothing below may turn the record into a
+        // plain failure or drop the marker, or a later sweep would submit again
+        // (M8-02).
+        const messageID = typeof receipt?.messageId === "string" && receipt.messageId.length > 0 ? receipt.messageId : undefined
+        if (messageID === undefined) {
+          // Accepted without a verifiable id: only the idempotent submit path can
+          // resolve it, so the record waits for reconciliation.
+          Dispatch.unknown(record.actionId, "the runtime accepted the turn without a message id", token)
+          return
+        }
+        // A record that was cancelled or taken over meanwhile is fenced out and stays as it is.
+        if (!Dispatch.accepted(record.actionId, token, messageID)) return
+        try {
+          commitAutoContinue(planId, epoch)
+          Dispatch.settle(record.actionId, messageID, token)
+        } catch (error) {
+          // The record stays `accepted`, so this generation is never enqueued
+          // again; the next sweep only has to see that DSH owns the turn.
+          log.warn("task auto-continue was accepted but could not be settled", {
+            planId,
+            actionId: record.actionId,
+            error: String(error),
+          })
+        }
+      } catch (error) {
+        if ((error as { code?: string } | undefined)?.code === "idempotency/pending") {
+          // The turn may already be queued: never resend blindly. The idempotent
+          // submit path resolves it later, and the busy marker stays for the idle
+          // notice in case the turn really runs.
+          handed = true
+          Dispatch.unknown(record.actionId, String(error), token)
+        } else {
+          clearAutoContinue(planId)
+          Dispatch.fail(record.actionId, String(error), token)
+        }
+        log.warn("task auto-continue submit failed", { planId, error: String(error) })
+      } finally {
+        if (!handed) markRuntimeIdle(target.runtime, dshSessionID)
       }
-      log.warn("task auto-continue submit failed", { planId, error: String(error) })
     } finally {
-      if (!handed) markRuntimeIdle(target.runtime, dshSessionID)
+      SubmitGate.leave(ticket)
     }
   } catch (error) {
     // Every background trigger calls this without awaiting: a throw here would
@@ -308,6 +353,72 @@ export async function continueRecoveredPlan(planId: string, directory?: string) 
     log.warn("task auto-continue failed", { planId, error: String(error) })
   }
 }
+
+/**
+ * Close an `accepted` dispatch record whose attempt died before it could settle
+ * (M9-05).
+ *
+ * DSH has the turn, so nothing is resubmitted: the receipt is looked up in the
+ * session's event log (a prompt reaches it as `agent/inbox/spliced` and, once
+ * the turn materializes it, as `user/message`) and in the queue. A prompt that
+ * is in neither means the generation never reached DSH, or its log is gone: a
+ * new generation is opened so the plan can be continued instead of stalling for
+ * good. An unreadable log leaves the record alone and the next sweep retries.
+ */
+async function recoverAcceptedGeneration(
+  planId: string,
+  record: { actionId: string; recoveryEpoch: number; receipt?: string },
+  dshSessionID: string,
+  directory?: string,
+) {
+  const mapping = RuntimeSessionMap.get(dshSessionID)
+  const route =
+    mapping?.provider !== undefined && mapping?.model !== undefined
+      ? { provider: mapping.provider, model: mapping.model }
+      : undefined
+  const planDirectory = directory ?? planOwner(planId).directory
+  if (!route || planDirectory === undefined) {
+    TaskPlan.markBlocked(planId, "route-unknown")
+    return
+  }
+  const runtime = await runtimeForPrompt(dshSessionID, planDirectory, route).catch(() => undefined)
+  if (!runtime) return
+  const receipt = record.receipt
+  if (receipt === undefined) {
+    // An accepted record always carries a verifiable receipt; without one the
+    // turn cannot be proven, so the generation is reopened.
+    bumpRecoveryEpoch(planId)
+    return
+  }
+  const plain = receipt.replace(/^msg_/, "")
+  const matches = (value: unknown) => typeof value === "string" && value.replace(/^msg_/, "") === plain
+  type LoggedEvent = { data?: { id?: unknown; inserted?: Array<{ id?: unknown }> } }
+  let events: LoggedEvent[] = []
+  let complete = true
+  try {
+    events = (await collectRuntimeEvents(runtime.control, dshSessionID)) as LoggedEvent[]
+  } catch {
+    complete = false
+  }
+  const logged = events.some(
+    (event) => matches(event.data?.id) || (event.data?.inserted ?? []).some((item) => matches(item?.id)),
+  )
+  const state = await runtime.control.state(dshSessionID).catch(() => undefined)
+  const queued = ((state?.queue ?? []) as Array<{ id?: unknown }>).some((item) => matches(item?.id))
+  if (logged || queued) {
+    commitAutoContinue(planId, record.recoveryEpoch)
+    Dispatch.recoverAccepted(record.actionId, receipt)
+    log.info("task auto-continue was recovered as accepted", { planId, actionId: record.actionId })
+    return
+  }
+  if (!complete) return
+  bumpRecoveryEpoch(planId)
+  log.warn("task auto-continue was accepted but its prompt is gone: a new generation is open", {
+    planId,
+    actionId: record.actionId,
+  })
+}
+
 /**
  * Stop every DSH child before the host exits. Installed only once a runtime
  * exists, so processes that never start DSH keep the default signal behaviour
@@ -931,6 +1042,11 @@ export function runtimesForDirectory(directory: string): AgentRuntime[] {
   return entriesForDirectory(directory).map(([, entry]) => entry.runtime)
 }
 
+/** Forget the in-memory owner of a deleted session (M9-13). */
+export function forgetSessionOwner(dshSessionID: string) {
+  sessionOwners.delete(dshSessionID)
+}
+
 /** Record which runtime serves a DSH session (R-64 routing). */
 export function bindRuntimeSession(dshSessionID: string, runtime: AgentRuntime) {
   for (const [key, entry] of runtimes) {
@@ -939,10 +1055,27 @@ export function bindRuntimeSession(dshSessionID: string, runtime: AgentRuntime) 
     // M7-2: a claim resolves the executor of a step through this binding
     // instead of guessing from the workspace directory.
     if (entry.instanceID) RuntimeInstances.bindSession(dshSessionID, entry.instanceID)
-    // M8-07: a recovered plan is continued on the route the session really used.
-    RuntimeSessionMap.setRoute(dshSessionID, { provider: entry.provider, model: entry.model })
     return
   }
+}
+
+/** The entry of one live runtime, when this process owns it. */
+function entryOfRuntime(runtime: AgentRuntime) {
+  for (const entry of runtimes.values()) if (entry.runtime === runtime) return entry
+  return undefined
+}
+
+/**
+ * Persist the route a session's turns really run on (M8-07 / M9-03).
+ *
+ * Only the prompt path may write it. A read or control path that happens to
+ * start a runtime must never record a route the session never ran on: a later
+ * recovery would then execute side-effect steps on a default model.
+ */
+function recordSessionRoute(dshSessionID: string, runtime: AgentRuntime, route?: { provider: string; model: string }) {
+  const entry = entryOfRuntime(runtime)
+  const effective = route ?? (entry ? { provider: entry.provider, model: entry.model } : undefined)
+  if (effective) RuntimeSessionMap.setRoute(dshSessionID, effective)
 }
 
 /**
@@ -964,17 +1097,45 @@ export async function runtimeForPrompt(
   if (owner && (owner.turns.get(dshSessionID)?.count ?? 0) > 0) {
     owner.lastUsed = Date.now()
     bindRuntimeSession(dshSessionID, owner.runtime)
+    // M9-03: the turn really runs on the owner's route, so that is the route a
+    // later recovery has to rebuild.
+    recordSessionRoute(dshSessionID, owner.runtime)
     return owner.runtime
   }
   if (route === undefined) {
     if (owner) {
       owner.lastUsed = Date.now()
       bindRuntimeSession(dshSessionID, owner.runtime)
+      recordSessionRoute(dshSessionID, owner.runtime)
       return owner.runtime
     }
     const runtime = await getRuntime(directory)
     bindRuntimeSession(dshSessionID, runtime)
+    recordSessionRoute(dshSessionID, runtime)
     return runtime
+  }
+  // M9-11: a session that is already served by a live runtime is switched
+  // inside that runtime. A second runtime cannot resume a session whose write
+  // handle the first one still holds, so starting one fails with
+  // "already owned by an active write handle" for as long as the old runtime
+  // keeps serving another session of the workspace.
+  if (owner && owner.runtime.alive) {
+    const switched = await owner.runtime
+      .selectModel(dshSessionID, route.provider, route.model)
+      .then(() => true)
+      .catch((error: unknown) => {
+        const code = (error as { code?: string } | undefined)?.code
+        // The session is not materialized in that runtime, or the model is not
+        // available there: fall back to a dedicated runtime.
+        if (code === "session/not-found" || code === "session/model-unavailable") return false
+        throw error
+      })
+    if (switched) {
+      owner.lastUsed = Date.now()
+      bindRuntimeSession(dshSessionID, owner.runtime)
+      recordSessionRoute(dshSessionID, owner.runtime, route)
+      return owner.runtime
+    }
   }
   const next = await startRuntime(path.resolve(directory), route)
   if (owner && owner.runtime !== next.runtime) {
@@ -987,6 +1148,7 @@ export async function runtimeForPrompt(
     if (!stillUsed) await stopRuntimeEntry(directory, owner.runtime)
   }
   bindRuntimeSession(dshSessionID, next.runtime)
+  recordSessionRoute(dshSessionID, next.runtime, route)
   next.lastUsed = Date.now()
   return next.runtime
 }
@@ -997,17 +1159,26 @@ function runtimeKeyOf(entry: RuntimeEntry) {
   return undefined
 }
 
-/** Runtime that owns a session for cancel/rename/fork/command (owner, else any). */
+/**
+ * Runtime that serves a session's reads and control operations.
+ *
+ * M9-03: it neither binds the session nor records a route. A read must not
+ * decide which model a later recovery runs on, so a session whose route was
+ * never recorded is read through any runtime of its workspace instead of being
+ * pinned to a default one; a recorded route is rebuilt as it was.
+ */
 export async function runtimeForSession(dshSessionID: string, directory: string): Promise<AgentRuntime> {
   const owner = ownerEntry(dshSessionID)
   if (owner) {
     owner.lastUsed = Date.now()
-    bindRuntimeSession(dshSessionID, owner.runtime)
     return owner.runtime
   }
-  const runtime = await getRuntime(directory)
-  bindRuntimeSession(dshSessionID, runtime)
-  return runtime
+  const mapping = RuntimeSessionMap.get(dshSessionID)
+  const route =
+    mapping?.provider !== undefined && mapping?.model !== undefined
+      ? { provider: mapping.provider, model: mapping.model }
+      : undefined
+  return getRuntime(directory, route)
 }
 
 /** The profile's default agent preset for a workspace (undefined when unknown). */

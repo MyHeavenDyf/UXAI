@@ -1779,6 +1779,10 @@ export type ProviderAuthAuthorization = {
   instructions: string
 }
 
+export type EffectHttpApiErrorConflict = {
+  _tag: "Conflict"
+}
+
 export type TextPartInput = {
   id?: string
   type: "text"
@@ -6722,6 +6726,10 @@ export type SessionDeleteErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * Conflict
+   */
+  409: EffectHttpApiErrorConflict
 }
 
 export type SessionDeleteError = SessionDeleteErrors[keyof SessionDeleteErrors]

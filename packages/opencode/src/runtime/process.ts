@@ -33,6 +33,58 @@ export type DshProcess = {
 const HANDSHAKE_PREFIX = "[octo-runtime] control-plane "
 const MIN_NODE: [number, number, number] = [24, 9, 0]
 
+/**
+ * M9-40: the child's stderr used to be accumulated for the whole lifetime of
+ * the process, and it carries the control-plane handshake line — which holds
+ * the bearer token. Only a bounded tail is kept, the handshake line is never
+ * retained, and the token is redacted wherever the tail is surfaced.
+ */
+export const STDERR_TAIL_BYTES = 64 * 1024
+/** Longest unterminated line held back while it is classified (a handshake line is short JSON). */
+const STDERR_SCAN_BYTES = 16 * 1024
+
+/**
+ * Bounded, handshake-free view of one child process' stderr.
+ *
+ * Lines are classified as they complete: a line starting with the handshake
+ * prefix is handed to `onHandshake` and dropped, everything else is appended to
+ * a tail capped at {@link STDERR_TAIL_BYTES}.
+ */
+export function createStderrTail(onHandshake: (line: string) => void) {
+  let tail = ""
+  /** The line being scanned, kept out of the tail until it is known not to be a handshake. */
+  let scan = ""
+  let handshakeLine = false
+
+  const append = (chunk: string) => {
+    let rest = chunk
+    while (rest.length > 0) {
+      const index = rest.indexOf("\n")
+      const piece = index < 0 ? rest : rest.slice(0, index)
+      if (scan.length === 0 && piece.length > 0) handshakeLine = piece.startsWith(HANDSHAKE_PREFIX)
+      scan += piece
+      if (index < 0) break
+      if (handshakeLine) onHandshake(scan)
+      else tail = (tail + scan + "\n").slice(-STDERR_TAIL_BYTES)
+      scan = ""
+      handshakeLine = false
+      rest = rest.slice(index + 1)
+    }
+    // A writer that never emits a newline must not grow the scanner without
+    // bound; a handshake line in progress is still never retained.
+    if (scan.length <= STDERR_SCAN_BYTES) return
+    if (!handshakeLine) tail = (tail + scan.slice(0, STDERR_SCAN_BYTES)).slice(-STDERR_TAIL_BYTES)
+    scan = scan.slice(-STDERR_SCAN_BYTES)
+  }
+
+  return { append, read: () => tail }
+}
+
+/** Replace every occurrence of the control-plane token in text that may be surfaced. */
+export function redactToken(text: string, token: string) {
+  return token.length === 0 ? text : text.split(token).join("[redacted]")
+}
+
 function parseVersion(value: string): [number, number, number] | undefined {
   const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(value.trim())
   if (!match) return undefined
@@ -106,27 +158,31 @@ export async function startDsh(options: DshProcessOptions): Promise<DshProcess> 
   const args = [options.dshBin, "--profile", options.profile, ...(options.patches ?? []).flatMap((p) => ["--patch", p])]
   const child = spawnDsh(nodeBin, args, { cwd: options.cwd, env: baseEnv(options, token) })
 
-  let stderr = ""
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const stderr = createStderrTail((line) => {
+    clearTimeout(timer)
+    try {
+      resolveHandshake(JSON.parse(line.slice(HANDSHAKE_PREFIX.length)) as ControlPlaneHandshake)
+    } catch (error) {
+      rejectHandshake(error)
+    }
+  })
+  /** Diagnostics tail, with the token redacted: it is quoted in errors and handed to callers. */
+  const diagnostics = () => redactToken(stderr.read(), token)
+  let resolveHandshake!: (handshake: ControlPlaneHandshake) => void
+  let rejectHandshake!: (error: unknown) => void
   child.stderr.setEncoding("utf8")
   const handshake = new Promise<ControlPlaneHandshake>((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error(`dsh control-plane handshake timed out\n${stderr.slice(-2000)}`)),
+    resolveHandshake = resolve
+    rejectHandshake = reject
+    timer = setTimeout(
+      () => reject(new Error(`dsh control-plane handshake timed out\n${diagnostics().slice(-2000)}`)),
       options.handshakeTimeoutMs ?? 60_000,
     )
-    child.stderr.on("data", (chunk: string) => {
-      stderr += chunk
-      const line = stderr.split("\n").find((entry) => entry.startsWith(HANDSHAKE_PREFIX))
-      if (!line) return
-      clearTimeout(timer)
-      try {
-        resolve(JSON.parse(line.slice(HANDSHAKE_PREFIX.length)) as ControlPlaneHandshake)
-      } catch (error) {
-        reject(error)
-      }
-    })
+    child.stderr.on("data", (chunk: string) => stderr.append(chunk))
     child.on("exit", (code) => {
       clearTimeout(timer)
-      reject(new Error(`dsh exited before handshake (code=${code})\n${stderr.slice(-2000)}`))
+      reject(new Error(`dsh exited before handshake (code=${code})\n${diagnostics().slice(-2000)}`))
     })
     // A spawn failure (missing binary, deleted cwd) is reported asynchronously.
     child.on("error", (error) => {
@@ -154,7 +210,7 @@ export async function startDsh(options: DshProcessOptions): Promise<DshProcess> 
     control,
     nodeVersion,
     pid: child.pid,
-    stderr: () => stderr,
+    stderr: diagnostics,
     async dispose() {
       if (transport.isClosed) return
       try {

@@ -97,11 +97,30 @@ export class ControlPlane {
     return this.request("GET", "/session/model-catalog")
   }
 
+  /** One queued item of a session, as DSH reports it. */
   state(sessionId: string) {
-    return this.request<{ cursor: number; active: boolean; running: boolean; queue: unknown[]; pendingInput: unknown[] }>(
-      "GET",
-      `/session/state?sessionId=${encodeURIComponent(sessionId)}`,
-    )
+    return this.request<{
+      cursor: number
+      active: boolean
+      running: boolean
+      queue: Array<{ id: string }> | null
+      pendingInput: unknown[]
+    }>("GET", `/session/state?sessionId=${encodeURIComponent(sessionId)}`)
+  }
+
+  /**
+   * Drop one still-pending queued item (M9-02).
+   *
+   * DSH's `session/cancel` keeps the inbox, so a prompt that was queued when the
+   * operator stopped the session would still run. Removing the items is what
+   * makes a confirmed stop mean "nothing of this session runs any more".
+   */
+  updateQueue(sessionId: string, itemId: string) {
+    return this.request<{ accepted: true }>("POST", "/session/update-queue", {
+      sessionId,
+      itemId,
+      action: { kind: "remove" },
+    })
   }
 
   events(sessionId: string, fromSeq = 0, limit = 500) {

@@ -522,6 +522,13 @@ export const SessionRoutes = lazy(() =>
             return c.json({ error: { name: "NotFound", message: "session not found" } }, 404)
           }
           c.header(RUNTIME_HEADER, "dsh")
+          // M9-13: the turn could not be stopped, so nothing was deleted.
+          if (deleted === false) {
+            return c.json(
+              { error: { name: "StopUnconfirmed", message: "the session's turn could not be stopped; it was not deleted" } },
+              409,
+            )
+          }
           return c.json(true)
         }
         return jsonRequest("SessionRoutes.delete", c, function* () {

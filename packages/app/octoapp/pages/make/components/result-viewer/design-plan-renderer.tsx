@@ -91,66 +91,79 @@ export function DesignPlanRenderer(props: {
   // Vditor 及其样式约 23MB,且只有点「编辑」才用得到:动态 import 让它留在首屏图之外
   // (dev 下少一大段 transform,打包后少一个首屏 chunk)。
   let editorWanted = false
+  // 动态 import 是异步的:只靠 vditorInstance 早退挡不住「快速双击」——第二次点击到达时实例还没建,
+  // 于是又起一次 import,回来后建出第二个实例,第一个泄漏(任务书 M9-29)。所有 init 共用同一个
+  // in-flight promise,成功/失败都在 finally 里清掉,后续点击才能重新初始化。
+  let editorInitPromise: Promise<void> | undefined
 
   const initEditor = async () => {
     if (!editorRef) return
     if (vditorInstance) return
+    if (editorInitPromise) return editorInitPromise
     injectStyles()
     editorWanted = true
 
-    const [{ default: Vditor }] = await Promise.all([import("vditor"), import("vditor/dist/index.css")])
-    // 加载期间用户可能已切回预览、或组件已卸载:此时不能再建实例。
-    if (!editorWanted || !editorRef?.isConnected) return
+    editorInitPromise = (async () => {
+      try {
+        const [{ default: Vditor }] = await Promise.all([import("vditor"), import("vditor/dist/index.css")])
+        // 加载期间用户可能已切回预览、或组件已卸载:此时不能再建实例。
+        if (!editorWanted || !editorRef?.isConnected) return
 
-    vditorInstance = new Vditor(editorRef, {
-      mode: "sv",
-      value: draft(),
-      theme: isDark() ? "dark" : "classic",
-      cdn: VDITOR_LOCAL_CDN,
-      cache: { enable: false },
-      toolbar: [
-        "emoji",
-        "headings",
-        "bold",
-        "italic",
-        "strike",
-        "link",
-        "|",
-        "list",
-        "ordered-list",
-        "check",
-        "outdent",
-        "indent",
-        "|",
-        "quote",
-        "line",
-        "code",
-        "inline-code",
-        "insert-before",
-        "insert-after",
-        "|",
-        "table",
-        "|",
-        "undo",
-        "redo",
-        "|",
-        "edit-mode",
-        "code-theme",
-        "content-theme",
-        "outline",
-        "export",
-      ],
-      toolbarConfig: { pin: true },
-      preview: {
-        theme: { current: isDark() ? "dark" : "light", path: `${VDITOR_LOCAL_CDN}/dist/css/content-theme` },
-        hljs: { style: isDark() ? "native" : "github" },
-      },
-      input: (val) => {
-        setDraft(val)
-        // 每次键击实时同步到 tabStore,避免切换 tab/session 时编辑丢失
-        props.onContentChange?.(val)
-      },
-    })
+        vditorInstance = new Vditor(editorRef, {
+          mode: "sv",
+          value: draft(),
+          theme: isDark() ? "dark" : "classic",
+          cdn: VDITOR_LOCAL_CDN,
+          cache: { enable: false },
+          toolbar: [
+            "emoji",
+            "headings",
+            "bold",
+            "italic",
+            "strike",
+            "link",
+            "|",
+            "list",
+            "ordered-list",
+            "check",
+            "outdent",
+            "indent",
+            "|",
+            "quote",
+            "line",
+            "code",
+            "inline-code",
+            "insert-before",
+            "insert-after",
+            "|",
+            "table",
+            "|",
+            "undo",
+            "redo",
+            "|",
+            "edit-mode",
+            "code-theme",
+            "content-theme",
+            "outline",
+            "export",
+          ],
+          toolbarConfig: { pin: true },
+          preview: {
+            theme: { current: isDark() ? "dark" : "light", path: `${VDITOR_LOCAL_CDN}/dist/css/content-theme` },
+            hljs: { style: isDark() ? "native" : "github" },
+          },
+          input: (val) => {
+            setDraft(val)
+            // 每次键击实时同步到 tabStore,避免切换 tab/session 时编辑丢失
+            props.onContentChange?.(val)
+          },
+        })
+      } finally {
+        editorInitPromise = undefined
+      }
+    })()
+
+    return editorInitPromise
   }
 
   const destroyEditor = () => {
@@ -172,7 +185,9 @@ export function DesignPlanRenderer(props: {
   const handleEdit = () => {
     setIsEditing(true)
     requestAnimationFrame(() => {
-      void initEditor()
+      // 初始化失败(import 失败 / 构造抛错)不能变成无人接的 unhandled rejection:
+      // in-flight promise 已在 finally 里清掉,下一次点击可以重试。
+      void initEditor().catch((err) => console.error("[design-plan] 编辑器初始化失败", err))
     })
   }
 

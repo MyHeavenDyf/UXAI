@@ -1,4 +1,5 @@
-import { For, Show, createMemo, createSignal } from "solid-js"
+import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js"
+import { createStore, produce } from "solid-js/store"
 import {
   acceptanceText,
   formatElapsed,
@@ -120,11 +121,19 @@ export function TaskPlanCard(props: {
   onCancel?: () => void
   onPause?: () => void
   onForce?: (stepId: string) => void
-  onApprove?: (stepId: string, input: { approver: string; detail?: string; passed?: boolean }) => void
+  /**
+   * The operator's decision on a step that failed with an unknown external
+   * effect (M8-05 / M9-18). `force` is rejected for those steps by the server.
+   */
+  onDispose?: (stepId: string, input: { action: "completed" | "terminated" | "retry"; detail?: string }) => void
+  /**
+   * Manual sign-off. The server records the host's local operator identity and
+   * ignores any approver the client sends, so the card never asks for one.
+   */
+  onApprove?: (stepId: string, input: { detail?: string; evidence?: string; passed?: boolean }) => void
 }) {
   const progress = createMemo(() => planProgress(props.plan))
   const active = createMemo(() => planIsActive(props.plan))
-  const paused = createMemo(() => props.plan.paused === true)
   /**
    * Lifecycle phase reported by the server. `pausing`/`resuming` mean the
    * operator asked for a change whose stop could not be confirmed: nothing may
@@ -134,25 +143,119 @@ export function TaskPlanCard(props: {
   /** `cancelling` is the same unconfirmed stop for a cancel (M8-04): not final. */
   const transitioning = createMemo(() => phase() === "pausing" || phase() === "resuming" || phase() === "cancelling")
   const cancelling = createMemo(() => phase() === "cancelling")
+  /**
+   * M9-08: `TaskPlan.cancel` leaves `paused: true` behind, so the raw flag
+   * would offer 「继续执行」 on a cancelled plan. The phase is the truth; the
+   * flag is only a fallback for a server that sends no phase at all.
+   */
+  const paused = createMemo(() => {
+    const value = phase()
+    if (value === undefined) return props.plan.paused === true
+    return value === "paused" || value === "pausing"
+  })
+  /**
+   * A cancelled plan can be neither continued nor cancelled again. An
+   * unconfirmed stop (`cancelling`) is not a final state yet, whatever
+   * acceptance the server already reports: it keeps its retry entry (M9-19).
+   */
+  const cancelled = createMemo(() => {
+    if (transitioning()) return false
+    return phase() === "cancelled" || props.plan.acceptance === "cancelled"
+  })
   /** The plan cannot continue on its own and needs the user (M8-07). */
   const blocked = createMemo(() => (props.plan as RuntimePlan).blocked)
   /** Steps whose executor finished, whether or not the verdict is in. */
   const executed = createMemo(() => props.plan.steps.filter((step) => step.status === "succeeded").length)
   const milestones = createMemo(() => latestMilestones(props.plan))
   const [approveStep, setApproveStep] = createSignal<string>()
-  const [approver, setApprover] = createSignal("")
   const [detail, setDetail] = createSignal("")
+  /**
+   * M9-18: one decision per step, ever. `sent` stays set until the plan
+   * snapshot shows the step out of `awaiting_disposition` (or the action
+   * failed and the dock's error bar offers the replay), so a double click or a
+   * lost response can never dispose the same step twice.
+   */
+  const [dispose, setDispose] = createStore<{ detail: Record<string, string>; armed?: string; sent: Record<string, string> }>({
+    detail: {},
+    sent: {},
+  })
+
+  /** M9-21: the card is reused under a non-keyed <Show>; a plan switch must not carry the form over. */
+  createEffect(
+    on(
+      () => props.plan.planId,
+      () => {
+        setApproveStep(undefined)
+        setDetail("")
+        setDispose(produce((state) => {
+          state.detail = {}
+          state.sent = {}
+          state.armed = undefined
+        }))
+      },
+    ),
+  )
+
+  /** A step that left the disposition state takes its panel state with it. */
+  createEffect(() => {
+    const open = new Set(
+      props.plan.steps.filter((step) => (step as RuntimeStep).state === "awaiting_disposition").map((step) => step.stepId),
+    )
+    for (const stepId of Object.keys(dispose.sent)) {
+      if (open.has(stepId)) continue
+      setDispose(
+        produce((state) => {
+          delete state.sent[stepId]
+          delete state.detail[stepId]
+          if (state.armed === stepId) state.armed = undefined
+        }),
+      )
+    }
+  })
+
+  /** A failed action is reported by the dock: the operator may decide again. */
+  createEffect(
+    on(
+      () => props.error,
+      (message) => {
+        if (!message) return
+        setDispose(produce((state) => (state.sent = {})))
+      },
+    ),
+  )
+
+  /** The sign-off form closes itself once the verdict it submitted is on the snapshot. */
+  createEffect(() => {
+    const stepId = approveStep()
+    if (!stepId) return
+    const step = props.plan.steps.find((item) => item.stepId === stepId)
+    if (!step || !needsSignOff(step)) setApproveStep(undefined)
+  })
 
   const submitApproval = (passed: boolean) => {
     const stepId = approveStep()
-    if (!stepId || !approver().trim()) return
+    if (!stepId) return
+    // M9-21: a stale form must never post plan A's step id to plan B.
+    if (!props.plan.steps.some((step) => step.stepId === stepId)) {
+      setApproveStep(undefined)
+      return
+    }
+    // The server rejects a passing verdict without a detail or an evidence
+    // reference: the card asks for it before the click.
+    if (passed && !detail().trim()) return
     props.onApprove?.(stepId, {
-      approver: approver().trim(),
       ...(detail().trim() ? { detail: detail().trim() } : {}),
       passed,
     })
-    setApproveStep(undefined)
-    setDetail("")
+  }
+
+  const sendDisposition = (stepId: string, action: "completed" | "terminated" | "retry") => {
+    if (props.busy || dispose.sent[stepId] !== undefined) return
+    const text = (dispose.detail[stepId] ?? "").trim()
+    if (action === "completed" && !text) return
+    setDispose("sent", stepId, action)
+    setDispose("armed", undefined)
+    props.onDispose?.(stepId, { action, ...(text ? { detail: text } : {}) })
   }
 
   /** Queued steps that can still run; dead branches are counted separately so "等待" never hides them. */
@@ -163,27 +266,46 @@ export function TaskPlanCard(props: {
   const confirmSteps = createMemo(() => props.plan.steps.filter((step) => stepNeedsConfirmation(step)))
   const confirmStep = createMemo(() => confirmSteps()[0])
   const canPause = createMemo(
-    () => Boolean(props.onPause) && !paused() && !transitioning() && props.plan.counts.running > 0,
+    () =>
+      Boolean(props.onPause) &&
+      !cancelled() &&
+      !cancelling() &&
+      phase() !== "resuming" &&
+      !paused() &&
+      props.plan.counts.running > 0,
   )
-  const canCancel = createMemo(() => Boolean(props.onCancel) && (active() || paused()))
+  const canCancel = createMemo(
+    () => Boolean(props.onCancel) && !cancelled() && (active() || paused() || cancelling()),
+  )
   /**
    * Pause and continue are one control seen from two states: while steps are
    * running the button pauses, otherwise it continues (a paused plan resumes,
    * a plan with nothing in flight gets the session to claim its queued steps).
    */
   const canResume = createMemo(
-    () => Boolean(props.onContinue) && !canPause() && !transitioning() && (paused() || active()),
+    () =>
+      Boolean(props.onContinue) &&
+      !cancelled() &&
+      !cancelling() &&
+      phase() !== "pausing" &&
+      !canPause() &&
+      (paused() || active()),
   )
   /** A pause/continue request in flight: its own click already decided the control is spent. */
   const togglePending = createMemo(
     () => props.pending?.startsWith("继续") === true || props.pending?.startsWith("暂停") === true,
   )
   /**
-   * The control stays in place through a transition: it reports what the
-   * server is doing instead of disappearing, so "取消任务" never slides.
+   * M9-19: a transitional phase is an unconfirmed stop, and the server only
+   * resolves it when the same operation is issued again. The control therefore
+   * stays clickable and re-issues exactly the operation that produced the
+   * phase (`pausing` → pause, `resuming` → continue); only `busy` disables it.
    */
   const toggleDisabled = createMemo(
-    () => props.busy || togglePending() || transitioning() || (!canPause() && !canResume()),
+    () =>
+      props.busy === true ||
+      togglePending() ||
+      (phase() !== "pausing" && phase() !== "resuming" && !canPause() && !canResume()),
   )
   /**
    * The label answers the click itself: `pending` is set before the request
@@ -200,10 +322,17 @@ export function TaskPlanCard(props: {
   })
 
   /** A cancel whose stop is unconfirmed is not a finished plan: the control reports the wait. */
-  const cancelDisabled = createMemo(() => props.busy === true || cancelling())
+  const cancelDisabled = createMemo(() => props.busy === true)
   const cancelLabel = createMemo(() => {
     if (props.pending?.startsWith("取消") || cancelling()) return "取消中…"
     return "取消任务"
+  })
+
+  /** The operation the control re-issues: the phase decides before the snapshot does. */
+  const toggleAction = createMemo(() => {
+    if (phase() === "pausing") return props.onPause
+    if (phase() === "resuming") return props.onContinue
+    return canPause() ? props.onPause : props.onContinue
   })
 
   const chipStyle = { "font-size": "12px", padding: "1px 8px", "border-radius": "999px" } as const
@@ -236,6 +365,22 @@ export function TaskPlanCard(props: {
       <Show when={props.plan.autoContinue === "submitted"}>
         <span style={{ ...chipStyle, color: "var(--octo-brand, #0a59f7)", background: "var(--octo-brand-a8, rgba(10,89,247,0.08))" }}>已自动继续</span>
       </Show>
+      {/* M9-23: a restart asked the session to continue and the server has not confirmed it yet. */}
+      <Show when={props.plan.autoContinue === "pending"}>
+        <span style={{ ...chipStyle, color: "var(--octo-brand, #0a59f7)", background: "var(--octo-brand-a8, rgba(10,89,247,0.08))" }}>待自动继续</span>
+      </Show>
+      {/* M9-23: a transient provider condition (rate limit, network) with its own retry time. */}
+      <Show when={props.plan.waiting}>
+        {(waiting) => (
+          <span
+            data-agent-task-waiting
+            title={`${waiting().reason} · ${new Date(waiting().retryAt).toLocaleString()}`}
+            style={{ ...chipStyle, color: "var(--octo-warning, #b26a00)", background: "var(--octo-warning-a10, rgba(178,106,0,0.10))" }}
+          >
+            等待中（{waiting().reason}，{new Date(waiting().retryAt).toLocaleTimeString()}）
+          </span>
+        )}
+      </Show>
     </>
   )
 
@@ -264,7 +409,8 @@ export function TaskPlanCard(props: {
           </span>
           <div style={{ flex: 1 }} />
           <Show when={props.onRefresh}>
-            <button type="button" style={smallButton} disabled={props.busy} onClick={() => props.onRefresh?.()}>
+            {/* M9-22: an in-flight action must never lock the operator out of a refresh. */}
+            <button type="button" style={smallButton} onClick={() => props.onRefresh?.()}>
               刷新
             </button>
           </Show>
@@ -446,6 +592,98 @@ export function TaskPlanCard(props: {
                         : "上次执行结果不确定：外部操作可能已经发生，重新确认后才会再次执行。"}
                   </div>
                 </Show>
+                {/* M9-18: a step that failed with an unknown external effect is
+                    not "waiting for a confirmation" — force is rejected for it.
+                    The operator decides what happened to the side effect. */}
+                <Show when={(step as RuntimeStep).state === "awaiting_disposition" && props.onDispose}>
+                  <div
+                    data-agent-task-disposition={step.stepId}
+                    style={{
+                      "margin-left": "15px",
+                      display: "flex",
+                      "flex-direction": "column",
+                      gap: "4px",
+                      padding: "6px 8px",
+                      border: "1px solid var(--octo-warning-a10, rgba(178,106,0,0.10))",
+                      "border-radius": "var(--octo-radius-md, 6px)",
+                      background: "var(--octo-surface-hover, rgba(0,0,0,0.03))",
+                      "font-size": "11px",
+                      color: "var(--octo-text-secondary, #666)",
+                    }}
+                  >
+                    <div style={{ color: "var(--octo-warning, #b26a00)", "line-height": "1.4" }}>
+                      {step.spec.title}：外部操作结果不确定，可能已经生效，也可能没有。请决定如何处置。
+                    </div>
+                    <Show when={step.lastError}>
+                      <div style={{ color: "var(--octo-danger, #d93025)", "line-height": "1.4" }}>{step.lastError}</div>
+                    </Show>
+                    <input
+                      data-agent-task-disposition-detail
+                      value={dispose.detail[step.stepId] ?? ""}
+                      placeholder="处置说明（认定已完成必填）"
+                      onInput={(event) => setDispose("detail", step.stepId, event.currentTarget.value)}
+                      style={{ ...smallButton, cursor: "text", "min-width": "160px" }}
+                    />
+                    <div style={{ display: "flex", gap: "6px", "flex-wrap": "wrap" }}>
+                      <button
+                        type="button"
+                        data-agent-task-disposition-action="completed"
+                        style={smallButton}
+                        disabled={
+                          props.busy === true ||
+                          dispose.sent[step.stepId] !== undefined ||
+                          (dispose.detail[step.stepId] ?? "").trim().length === 0
+                        }
+                        onClick={() => sendDisposition(step.stepId, "completed")}
+                      >
+                        认定已完成
+                      </button>
+                      <button
+                        type="button"
+                        data-agent-task-disposition-action="terminated"
+                        style={smallButton}
+                        disabled={props.busy === true || dispose.sent[step.stepId] !== undefined}
+                        onClick={() => sendDisposition(step.stepId, "terminated")}
+                      >
+                        终止
+                      </button>
+                      <button
+                        type="button"
+                        data-agent-task-disposition-action="retry"
+                        style={smallButton}
+                        disabled={props.busy === true || dispose.sent[step.stepId] !== undefined}
+                        onClick={() => setDispose("armed", step.stepId)}
+                      >
+                        授权重试
+                      </button>
+                    </div>
+                    {/* A retry runs the external operation again: it may happen twice. */}
+                    <Show when={dispose.armed === step.stepId}>
+                      <div style={{ color: "var(--octo-danger, #d93025)", "line-height": "1.4" }}>
+                        警告：授权重试会再次执行该外部操作，副作用可能发生两次。请确认上一次确实没有生效。
+                      </div>
+                      <div style={{ display: "flex", gap: "6px" }}>
+                        <button
+                          type="button"
+                          data-agent-task-disposition-retry-confirm
+                          style={{ ...smallButton, color: "var(--octo-danger, #d93025)" }}
+                          disabled={props.busy === true || dispose.sent[step.stepId] !== undefined}
+                          onClick={() => sendDisposition(step.stepId, "retry")}
+                        >
+                          确认重试
+                        </button>
+                        <button type="button" style={smallButton} onClick={() => setDispose("armed", undefined)}>
+                          取消
+                        </button>
+                      </div>
+                    </Show>
+                    <Show when={dispose.sent[step.stepId] !== undefined}>
+                      <div style={{ color: "var(--octo-text-tertiary, #999)" }}>
+                        已提交处置（{dispose.sent[step.stepId]}），等待服务端确认；重复提交已被阻止。
+                      </div>
+                    </Show>
+                  </div>
+                </Show>
               </div>
             )
           }}
@@ -461,21 +699,17 @@ export function TaskPlanCard(props: {
       <Show when={approveStep()}>
         <div style={{ display: "flex", gap: "6px", "align-items": "center", "flex-wrap": "wrap" }}>
           <input
-            value={approver()}
-            placeholder="签收人（产品用户 id）"
-            onInput={(event) => setApprover(event.currentTarget.value)}
-            style={{ ...smallButton, cursor: "text", "min-width": "160px" }}
-          />
-          <input
             value={detail()}
-            placeholder="验证说明（可选）"
+            // The server requires a detail or an evidence reference for a
+            // passing verdict; the approver is the host's local operator.
+            placeholder="验证说明（通过签收必填）"
             onInput={(event) => setDetail(event.currentTarget.value)}
             style={{ ...smallButton, cursor: "text", "min-width": "160px" }}
           />
           <button
             type="button"
             style={smallButton}
-            disabled={props.busy || !approver().trim()}
+            disabled={props.busy || !detail().trim()}
             onClick={() => submitApproval(true)}
           >
             确认签收
@@ -484,7 +718,7 @@ export function TaskPlanCard(props: {
           <button
             type="button"
             style={{ ...smallButton, color: "var(--octo-danger, #d93025)" }}
-            disabled={props.busy || !approver().trim()}
+            disabled={props.busy}
             onClick={() => submitApproval(false)}
           >
             驳回
@@ -522,13 +756,19 @@ export function TaskPlanCard(props: {
           <Show
             when={props.onForce && confirmStep()}
             fallback={
-              <Show when={props.onContinue || props.onPause}>
+              /* A control that can do nothing at all (a cancelled plan) must not be on screen at all. */
+              <Show
+                when={
+                  (props.onContinue || props.onPause) &&
+                  (canPause() || canResume() || phase() === "pausing" || phase() === "resuming")
+                }
+              >
                 <button
                   type="button"
                   data-agent-task-toggle
                   style={toggleDisabled() ? disabledPrimaryActionButton : primaryActionButton}
                   disabled={toggleDisabled()}
-                  onClick={() => (canPause() ? props.onPause?.() : props.onContinue?.())}
+                  onClick={() => toggleAction()?.()}
                 >
                   {toggleLabel()}
                 </button>

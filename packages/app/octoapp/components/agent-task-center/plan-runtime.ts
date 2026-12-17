@@ -17,8 +17,13 @@ export type SessionNode = { id: string; parentID?: string }
 
 /** Server page size; the server caps `limit` at 200. */
 export const PLAN_PAGE_SIZE = 200
-/** Upper bound on pages per query: a cursor that stops advancing must not loop forever. */
-export const PLAN_MAX_PAGES = 8
+/**
+ * Protective upper bound on pages per query. It is no longer the silent end of
+ * the list (M9-25): paging follows the real cursor, and reaching this bound
+ * with a cursor still in hand is reported to the caller as an explicit
+ * truncation so the UI can say so and offer to load more.
+ */
+export const PLAN_MAX_PAGES = 50
 
 /**
  * The complete session family of a dock: the ids the caller passed, every
@@ -83,6 +88,9 @@ export function belongsToFamily(
 
 export type PlanQuery = { sessionIDs?: readonly string[]; limit?: number; before?: number }
 
+/** What one collection of pages produced: the plans plus whether the server still has more. */
+export type PlanPages = { items: AgentTaskPlan[]; truncated: boolean; cursor?: number }
+
 /**
  * One page of `/agent-tasks`. `sessionIDs` asks the server for exactly this
  * session family instead of scanning the newest plans of the workspace.
@@ -107,7 +115,14 @@ export async function listPlanPage(
 
 /**
  * Every plan the server has for a query, following `cursor` → `before` until
- * the family is exhausted (B11-c2: a plan past the first page must not be lost).
+ * the family is exhausted (B11-c2: a plan past the first page must not be lost;
+ * M9-25: past the protective cap too, as long as the cursor keeps advancing).
+ *
+ * `truncated` is true only when the cap (or a cursor that stopped advancing)
+ * ended the walk while the server still had rows: the caller must surface it
+ * instead of presenting the short list as the whole family. `cursor` is the
+ * `before` a follow-up call needs to continue (`startBefore`).
+ *
  * Returns `undefined` when the caller was superseded while paging.
  */
 export async function collectPlanPages(
@@ -115,17 +130,21 @@ export async function collectPlanPages(
   query: PlanQuery,
   signal: AbortSignal | undefined,
   current: () => boolean,
-): Promise<AgentTaskPlan[] | undefined> {
+  options: { maxPages?: number; startBefore?: number } = {},
+): Promise<PlanPages | undefined> {
+  const maxPages = options.maxPages ?? PLAN_MAX_PAGES
   const items: AgentTaskPlan[] = []
-  let before: number | undefined
-  for (let page = 0; page < PLAN_MAX_PAGES; page++) {
+  let before = options.startBefore
+  for (let page = 0; page < maxPages; page++) {
     const data = await listPlanPage(client, { ...query, limit: PLAN_PAGE_SIZE, ...(before === undefined ? {} : { before }) }, signal)
     if (!current()) return undefined
     items.push(...data.items)
-    if (data.cursor === undefined || data.items.length === 0) break
+    if (data.cursor === undefined || data.items.length === 0) return { items, truncated: false }
+    // A cursor that does not move can never make progress: stop and say so.
+    if (data.cursor === before) return { items, truncated: true, cursor: data.cursor }
     before = data.cursor
   }
-  return items
+  return { items, truncated: true, ...(before === undefined ? {} : { cursor: before }) }
 }
 
 export async function fetchPlan(client: AgentTaskClient, planId: string, signal?: AbortSignal): Promise<AgentTaskPlan> {

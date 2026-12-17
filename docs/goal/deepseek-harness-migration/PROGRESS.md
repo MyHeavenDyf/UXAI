@@ -400,3 +400,30 @@
 **当前测试口径（2026-12-17，工作区）**：`test/runtime`（真实 DSH）444 pass / 8 skip / 0 fail（60 文件）；无 DSH 350 pass / 143 skip / 0 fail；`test/server` 277 pass / 11 fail（全部属于 HEAD 基线失败集合）；`packages/desktop` 217 pass / 0 fail；`packages/app` 任务中心 26 pass / 0 fail；opencode / desktop / app typecheck 通过。
 
 **M8 遗留（未在本轮解决）**：工具级副作用去重（R-10）；占位符回执窗口（`begin` ↔ `commit`）的真实崩溃注入；`needs-operator` / `blocked` 与 M8-05 处置入口的产品 UI；UX-03/04/05/06（按 D-M8-02 移出本轮）；R-92 / R-93 性能预算（用户已决定不优化）；8h soak、签名公证、Windows（范围外）。
+
+## 第十四轮 M9（2026-12-17，可靠性收口与多 Agent 工作台）
+
+依据 `docs/goal/OctoAgent_DSH_M9可靠性收口与多Agent工作台任务书_20261217.md`（综合 GPT 评审与独立复核）。**M9-0…M9-E 与 M9-J 已完成；M9-F…M9-I（产品建设）未开始。**
+
+| 阶段 | 内容 | 状态 | 证据 |
+|---|---|---|---|
+| M9-0 | P0：submit/stop 协调、停止确认、路由持久化、UI 危险入口 | 已完成 | `test/runtime/m9-submit-gate.test.ts`、`m9-stop-and-route.test.ts`、`test/server/m9-agent-tasks-ownership.test.ts` |
+| M9-A | 恢复与状态机（accepted 恢复、unknown 对账、代次、已取消、agentAvailable、busy） | 已完成 | `test/runtime/m9-recovery.test.ts` + `m9-stop-and-route.test.ts` |
+| M9-B | 模型切换与 DSH 模型目录、图片 | 已完成 | `m9-stop-and-route.test.ts`（M9-11）、`model-bridge-plugin.test.ts` / `model-bridge.integration.test.ts`（M9-12） |
+| M9-C | 删除、模型侧 cancel、preset 权限、control-plane、归属一致 | 已完成 | `m9-preset-rules.test.ts`、`m9-control-plane.test.ts`、`m9-agent-tasks-ownership.test.ts`、`m9-stop-and-route.test.ts`（M9-13） |
+| M9-D | 任务 UI 安全操作闭环（dispose、重试确认、幂等键、签收、异步状态、可见性） | 已完成 | `packages/app`（任务中心 + context）294 pass / 0 fail |
+| M9-E | 归属、分页与 Desktop | 已完成 | `plan-runtime.m9.test.ts`、`session-task-plan.m9.test.tsx`、`packages/desktop` 241 pass / 0 fail |
+| M9-F…M9-I | Agent Instance 数据模型、拓扑/DAG/Inspector/Timeline、交付中心、统计与全局任务中心 | **未开始** | 需 D-M9-02（工作台形态）确认后另行排期 |
+| M9-J | 工程性与账本 | 已完成 | `m9-tool-bridge-abort.test.ts`、`m9-control-plane.test.ts`、`process.test.ts`、本节与 `TEST_MATRIX.md` §29 |
+
+**当前测试口径（2026-12-17，工作区）**：`test/runtime`（真实 DSH）**504 pass / 9 skip / 0 fail**（66 文件）；无 DSH **394 pass / 162 skip / 0 fail**；`test/server` 287 pass / 11 fail（与 M8 HEAD 基线 275 pass / 13 fail 相比**无新增失败**，基线中的两个超时用例本次通过）；`packages/desktop` 241 pass / 0 fail；`packages/app`（任务中心 + context）294 pass / 0 fail；opencode / desktop / app typecheck 通过；SDK 已重新生成（`session.delete` 增加 409）。
+
+**M9 遗留**：
+
+- M9-F…M9-I（Agent Instance、四视图、交付中心、统计、全局任务中心）未开始；
+- MCP 列表的 per-session 作用域在生产不生效（R-106）；
+- 模型侧 cancel 只进入 `cancelling`，最终取消仍需产品确认（R-107）；
+- 本机没有 runtime 服务该会话时仍允许删除（R-108）；
+- `octo-task-bridge` 已标记废弃但仍在 staging 清单（R-109）；
+- 工具桥取消信号在 Bun 测试运行器下无法端到端验证（R-110）；
+- 既有遗留不变：R-92 / R-93 / R-94（长历史）、8h soak、签名公证、Windows、真实用户 DB 迁移演练。

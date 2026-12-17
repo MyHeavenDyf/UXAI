@@ -189,7 +189,13 @@ export default defineConfig(({ mode, command }) => {
         entries: ["index.html"],
         // Vditor 现在是懒加载(见 design-plan-renderer.tsx):不在首屏图里,但要在启动期预打包好,
         // 否则第一次点「编辑」才被发现会触发一次整页 reload。
-        include: ["vditor"],
+        // 这里必须用 Vite 的嵌套 specifier `<basedir> > <id>`:renderer root 是 packages/desktop/src/renderer,
+        // 而 vditor 只装在 packages/app/node_modules —— 裸写 "vditor" 从 root 解析不到,只会得到
+        //   `Failed to resolve dependency: vditor, present in client 'optimizeDeps.include'`
+        // 的告警(实测:启动期一个都没预打包,首次编辑时 vditor 才被 discovered → 重新优化 → 整页 reload)。
+        // 写成 `../../../app > vditor`(相对 root 解析到 packages/app)后,启动期即预打包,
+        // 运行期 design-plan-renderer.tsx 的 import("vditor") 直接命中已优化的条目,不再触发新依赖发现。
+        include: ["../../../app > vditor"],
       },
       // 分享对话查看页(/design/agent/share/*.html)调用的 API 走 mock server(3456)做本地联调;
       // 生产部署后页面同源调真实后端,无需 proxy。

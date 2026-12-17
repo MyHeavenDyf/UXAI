@@ -546,7 +546,8 @@ describe("phase E acceptance", () => {
 
     // Cancel while a step is running: a late tool result must not revive it.
     const cancelled = TaskPlan.cancel(plan.planId)
-    expect(cancelled.acceptance).toBe("partial")
+    // M9-08: a cancelled plan is final, whatever its steps did before.
+    expect(cancelled.acceptance).toBe("cancelled")
     expect(cancelled.steps.find((step) => step.stepId === "deploy")?.status).toBe("cancelled")
     expect(() =>
       TaskPlan.complete(plan.planId, "deploy", {

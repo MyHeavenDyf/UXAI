@@ -10,6 +10,11 @@ export type RuntimeSessionMapping = {
   title?: string
   /** DSH session that delegated to this one, when it is a child session. */
   parentDSHSessionID?: string
+  /**
+   * DSH agent preset the session's agent was composed from (M9-15). The preset
+   * id is the OctoAgent agent name the session was delegated to.
+   */
+  agentPreset?: string
   /** Provider/model route the session's turns really run on (M8-07). */
   provider?: string
   model?: string
@@ -29,6 +34,7 @@ const toMapping = (row: typeof RuntimeSessionMapTable.$inferSelect): RuntimeSess
   ...(row.parent_dsh_session_id === null || row.parent_dsh_session_id === undefined
     ? {}
     : { parentDSHSessionID: row.parent_dsh_session_id }),
+  ...(row.agent_preset === null || row.agent_preset === undefined ? {} : { agentPreset: row.agent_preset }),
   ...(row.provider === null || row.provider === undefined ? {} : { provider: row.provider }),
   ...(row.model === null || row.model === undefined ? {} : { model: row.model }),
   createdAt: row.created_at,
@@ -56,6 +62,7 @@ export const RuntimeSessionMap = {
           agent: input.agent ?? null,
           title: input.title ?? null,
           parent_dsh_session_id: input.parentDSHSessionID ?? null,
+          agent_preset: input.agentPreset ?? null,
           provider: input.provider ?? null,
           model: input.model ?? null,
           created_at: input.createdAt ?? now,
@@ -74,6 +81,7 @@ export const RuntimeSessionMap = {
             ...(input.agent === undefined ? {} : { agent: input.agent }),
             ...(input.title === undefined ? {} : { title: input.title }),
             ...(input.parentDSHSessionID === undefined ? {} : { parent_dsh_session_id: input.parentDSHSessionID }),
+            ...(input.agentPreset === undefined ? {} : { agent_preset: input.agentPreset }),
             ...(input.provider === undefined ? {} : { provider: input.provider }),
             ...(input.model === undefined ? {} : { model: input.model }),
             updated_at: now,
@@ -155,9 +163,41 @@ export const RuntimeSessionMap = {
     )
   },
 
+  /**
+   * Record the DSH agent preset a session's agent was composed from (M9-15).
+   * Approvals, the tool bridge and the MCP list resolve a delegated child's
+   * rules from it instead of falling back to the default agent.
+   */
+  setAgentPreset(dshSessionID: string, preset: string) {
+    Database.use((db) =>
+      db
+        .update(RuntimeSessionMapTable)
+        .set({ agent_preset: preset, updated_at: Date.now() })
+        .where(eq(RuntimeSessionMapTable.dsh_session_id, dshSessionID))
+        .run(),
+    )
+  },
+
   remove(dshSessionID: string) {
     Database.use((db) => db.delete(RuntimeSessionMapTable).where(eq(RuntimeSessionMapTable.dsh_session_id, dshSessionID)).run())
   },
+}
+
+/**
+ * The OctoAgent agent whose rules govern a DSH session (M9-15).
+ *
+ * A delegated child runs under the DSH agent preset it was delegated to — the
+ * preset id is the OctoAgent agent name — so that preset decides, even when
+ * the product never listed the child. A product session keeps the agent the
+ * product chose for it; the recorded preset is the fallback.
+ *
+ * `undefined` means "no name recorded": the caller then uses the default
+ * agent. A name that is recorded but not configured must be **refused** by
+ * the caller, never treated as "no rules".
+ */
+export function governedAgent(mapping: RuntimeSessionMapping): string | undefined {
+  const delegated = mapping.parentDSHSessionID !== undefined
+  return delegated ? (mapping.agentPreset ?? mapping.agent) : (mapping.agent ?? mapping.agentPreset)
 }
 
 export * as RuntimeSessionMapModule from "./session-map"

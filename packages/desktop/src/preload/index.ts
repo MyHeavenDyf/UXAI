@@ -195,7 +195,18 @@ const api: ElectronAPI = {
   exportZip: (opts) => ipcRenderer.invoke("export-zip", opts),
   importZip: () => ipcRenderer.invoke("import-zip"),
   codeToHtml: (opts) => ipcRenderer.invoke("capture-page", opts),
-  listDirectory: (path) => ipcRenderer.invoke("list-directory", path),
+  // list-directory(M9-27):主进程返回 { entries, truncated, truncatedBy, limits }。
+  // 旧形状适配器只取 entries —— 既有调用方(直接 .filter/.map)行为不变,但也因此**看不到截断**;
+  // 需要截断信号的调用方请改用 listDirectoryDetailed(见 types.ts)。
+  listDirectory: async (path, options) => {
+    const result = await ipcRenderer.invoke("list-directory", path, options)
+    if (result?.truncated) {
+      console.warn(`[list-directory] 结果被截断(${result.truncatedBy}): ${path}`, result.limits)
+    }
+    return result?.entries ?? []
+  },
+  listDirectoryDetailed: (path, options) => ipcRenderer.invoke("list-directory", path, options),
+  authorizeListRoot: () => ipcRenderer.invoke("authorize-list-root"),
   // Pipeline API IPC bridge — renderer 内网调用时通过此通道请求主进程 net.fetch(绕 CORS)
   pipelineRequest: (url, method, uiplusToken, body, headers) =>
     ipcRenderer.invoke("pipeline-request", url, method, uiplusToken, body, headers),

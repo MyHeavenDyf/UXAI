@@ -319,7 +319,7 @@ describe("M8-01 dispatch ownership", () => {
     expect(Dispatch.get(record.actionId)).toMatchObject({ status: "dispatching", owner })
   })
 
-  test("a legacy row without an owner is taken over with a fresh token", () => {
+  test("a legacy row without an owner is reconciled with a fresh token (M9-06)", () => {
     const now = Date.now()
     Database.use((db) =>
       db
@@ -340,8 +340,11 @@ describe("M8-01 dispatch ownership", () => {
 
     const taken = begin("plan_m8_legacy")
 
+    // A legacy `submitted` row is read as `unknown`: it is reconciled through the
+    // idempotent path and never burns a submit attempt.
     expect(taken.claimed).toBe(true)
-    expect(taken.record).toMatchObject({ status: "pending", owner: taken.owner, attempts: 2 })
+    expect(taken.reconciled).toBe(true)
+    expect(taken.record).toMatchObject({ status: "pending", owner: taken.owner, attempts: 1, reconciliations: 1 })
   })
 })
 
@@ -454,7 +457,7 @@ describe("M8-03 unproven submissions are reconciled", () => {
     expect(Dispatch.due().map((entry) => entry.actionId)).not.toContain(actionId)
   })
 
-  test("an unproven submission whose submit attempts are used up needs an operator", () => {
+  test("an unproven submission stays reconcilable after its submit attempts are used up (M9-06)", () => {
     const actionId = unproven("plan_m8_exhausted")
     Database.use((db) =>
       db.update(RuntimeDispatchTable).set({ attempts: 5 }).where(eq(RuntimeDispatchTable.action_id, actionId)).run(),
@@ -462,7 +465,27 @@ describe("M8-03 unproven submissions are reconciled", () => {
 
     const claim = begin("plan_m8_exhausted")
 
+    // One idempotent submit can still prove whether the turn was queued, so the
+    // escalation counts reconciliation passes only.
+    expect(claim.claimed).toBe(true)
+    expect(claim.reconciled).toBe(true)
+    expect(Dispatch.get(actionId)?.status).toBe("pending")
+  })
+
+  test("an unproven submission needs an operator once its reconciliation passes are used up", () => {
+    const actionId = unproven("plan_m8_reconciled_out")
+    Database.use((db) =>
+      db
+        .update(RuntimeDispatchTable)
+        .set({ attempts: 5, reconciliations: 12 })
+        .where(eq(RuntimeDispatchTable.action_id, actionId))
+        .run(),
+    )
+
+    const claim = begin("plan_m8_reconciled_out")
+
     expect(claim.claimed).toBe(false)
+    expect(claim.escalated).toBe(true)
     expect(Dispatch.get(actionId)?.status).toBe("needs-operator")
   })
 

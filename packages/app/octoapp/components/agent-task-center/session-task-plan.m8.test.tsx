@@ -491,7 +491,12 @@ describe("M8-E session-task-plan", () => {
       expect(await waitFor(() => value.container.querySelector('[data-agent-task-step="s1"]') !== null)).toBe(true)
       const cancel = value.button("取消中…") as HTMLButtonElement
       expect(cancel).toBeDefined()
-      expect(cancel.disabled).toBe(true)
+      // M9-19: an unconfirmed stop is only resolved when the same operation is
+      // issued again, so `cancelling` must keep a clickable exit.
+      expect(cancel.disabled).toBe(false)
+      cancel.click()
+      expect(await waitFor(() => value.postRequests().length === 1)).toBe(true)
+      expect(value.postRequests()[0]).toBe("POST /agent-tasks/plan_1/cancel")
       // 未确认的停止不是终态
       expect(value.text()).not.toContain("已取消")
       expect(value.text()).not.toContain("已验收")
@@ -533,7 +538,8 @@ describe("M8-E session-task-plan", () => {
       expect(value.text()).toContain("取消中")
       expect(value.text()).not.toContain("已取消")
       const cancel = value.button("取消中…") as HTMLButtonElement
-      expect(cancel.disabled).toBe(true)
+      // M9-19: 重试入口必须可达
+      expect(cancel.disabled).toBe(false)
       // 动作结束后 busy 复位
       expect(value.refreshButton().disabled).toBe(false)
     } finally {

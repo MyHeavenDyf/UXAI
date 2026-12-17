@@ -21,6 +21,8 @@ import { Database } from "@/storage/db"
 import { RuntimeTaskTable } from "./task-registry.sql"
 import { and, eq, or } from "drizzle-orm"
 import { Dispatch } from "./dispatch"
+import { forgetSessionClaims } from "./task-plan"
+import { RuntimeInstances, RuntimeTurns } from "./runtime-registry"
 import { Evidence } from "./evidence"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { Todo } from "@/session/todo"
@@ -28,6 +30,10 @@ import { Approvals } from "./approval"
 import { Questions } from "./question"
 import { SubmitReceiptStore, reconcilePendingReceipt, type LogEvent, type PendingPlaceholder } from "./submit-receipt"
 import { RuntimeSessionMap, type RuntimeSessionMapping } from "./session-map"
+import { SUBMIT_STOPPING, SubmitGate } from "./submit-gate"
+import * as Log from "@opencode-ai/core/util/log"
+
+const log = Log.create({ service: "runtime-session-view" })
 
 /**
  * How long a session projection is considered fresh for the list path (M6).
@@ -39,6 +45,7 @@ import { ControlPlaneError } from "./control"
 import { RUNTIME_SUPPORTED_OPERATIONS } from "./capability"
 import type { AgentRuntime } from "./adapter"
 import {
+  forgetSessionOwner,
   getRuntime,
   markRuntimeBusy,
   markRuntimeIdle,
@@ -703,6 +710,8 @@ export async function promptRuntimeSession(
 ) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
+  // M9-01: a session that is being stopped must not get a new turn.
+  if (SubmitGate.stopping(mapping.dshSessionID)) throw submitStopping()
   // R-64: route the turn to the runtime started with the composer's provider and
   // model. Two sessions on different providers in one workspace therefore use
   // two runtimes, so a first turn can never inherit the other provider's route.
@@ -713,10 +722,21 @@ export async function promptRuntimeSession(
   // re-projecting the whole log on the synchronous request path (ninth review
   // P1-26). Without a projection watermark, fall back to the full read.
   const since = getProjection(mapping.dshSessionID)?.lastSeq
+  const ticket = SubmitGate.enter(mapping.dshSessionID)
+  if (!ticket) throw submitStopping()
   markRuntimeBusy(runtime, mapping.dshSessionID)
   try {
     await runtime.submit(mapping.dshSessionID, blocks, options.idempotencyKey)
     RuntimeSessionMap.markMaterialized(mapping.dshSessionID)
+  } catch (error) {
+    markRuntimeIdle(runtime, mapping.dshSessionID)
+    throw error
+  } finally {
+    // The gate covers the enqueue only: a stop that begins during the wait below
+    // must be able to abort the turn instead of waiting for it to finish.
+    SubmitGate.leave(ticket)
+  }
+  try {
     await runtime.wait(mapping.dshSessionID)
   } finally {
     markRuntimeIdle(runtime, mapping.dshSessionID)
@@ -844,6 +864,13 @@ export function isRuntimeSession(octoSessionID: string) {
 /** Response header proving which backend executed a request (review §3.1.7). */
 export const RUNTIME_HEADER = "x-opencode-runtime"
 
+/** A prompt refused because the session is being stopped (M9-01). */
+function submitStopping() {
+  return Object.assign(new Error("the session is being stopped: no new turn may be enqueued"), {
+    code: SUBMIT_STOPPING,
+  })
+}
+
 /**
  * Abort one DSH session through the control plane. A cold session has nothing
  * to abort, so a not-found answer is an idempotent success.
@@ -873,6 +900,68 @@ export async function abortRuntimeSession(octoSessionID: string) {
 
 /** What a runtime reports about one session's turn (M8-04). */
 export type SessionActivity = { running: boolean; queued: number }
+
+/** How many abort rounds a stop may spend before it is reported as unconfirmed. */
+const ABORT_ROUNDS = 3
+
+/** One session's passive state; a session that was never materialized runs nothing. */
+async function readSessionState(runtime: AgentRuntime, dshSessionID: string) {
+  return runtime.control.state(dshSessionID).catch((error) => {
+    if (error instanceof ControlPlaneError && error.code === "session/not-found") {
+      return { cursor: 0, active: false, running: false, queue: [], pendingInput: [] }
+    }
+    return undefined
+  })
+}
+
+/**
+ * Remove every still-pending queued item of one session (M9-02).
+ *
+ * DSH's `session/cancel` keeps the inbox, so a prompt that was queued when the
+ * operator stopped the session would still run afterwards. Only the plan stop
+ * path drains: a plain session abort keeps DSH's own "queued input survives a
+ * stop" behaviour.
+ */
+async function drainQueued(runtime: AgentRuntime, dshSessionID: string) {
+  const state = await readSessionState(runtime, dshSessionID)
+  for (const item of state?.queue ?? []) {
+    await runtime.control.updateQueue(dshSessionID, item.id).catch(() => undefined)
+  }
+}
+
+/**
+ * Whether a turn started after `cursor` (M9-02).
+ *
+ * `cursor` is the seq of the last event before the stop was requested. A turn
+ * that starts after it ran despite the stop, so the stop can never be reported
+ * as confirmed — not even when that turn already finished inside the probe
+ * window. An unreadable or unfinished read counts as "yes": a stop nobody can
+ * verify is not a stop.
+ */
+export async function turnStartedSince(
+  control: { events: (sessionId: string, fromSeq?: number, limit?: number) => Promise<{ events: unknown[] }> },
+  dshSessionID: string,
+  cursor: number,
+) {
+  let from = cursor + 1
+  for (let page = 0; page < 20; page++) {
+    const result = await control.events(dshSessionID, from, 500).catch((error: unknown) => {
+      // A session that was never materialized has no log and therefore no turn.
+      if ((error as { code?: string } | undefined)?.code === "session/not-found") return { events: [] as unknown[], missing: true }
+      return undefined
+    })
+    if (!result || !Array.isArray(result.events)) return true
+    if ((result as { missing?: boolean }).missing === true) return false
+    const events = result.events as Array<{ type?: string; seq?: number }>
+    if (events.some((event) => event.type === "turn/start")) return true
+    if (events.length < 500) return false
+    const last = events.at(-1)
+    const next = typeof last?.seq === "number" ? last.seq + 1 : from + 500
+    if (next <= from) return true
+    from = next
+  }
+  return true
+}
 
 /**
  * Wait until every session reports no running turn and nothing queued.
@@ -909,10 +998,38 @@ export async function confirmSessionsIdle(
  * its own turn) and is confirmed from the runtime's own state. An enqueue that
  * was already in flight can land after the first abort, so the abort is
  * repeated until the family stays idle or the deadline passes.
+ *
+ * M9-01: the submit gate is closed for the whole window, so no prompt can be
+ * admitted while the stop is being confirmed, and the submits that were already
+ * admitted settle before the first abort — otherwise the abort would miss the
+ * turn they enqueue.
+ *
+ * M9-02: DSH's cancel keeps the inbox, so the queued items are removed and a
+ * watermark taken before the first abort decides whether a turn ran despite the
+ * stop. A turn that started after the watermark means the stop was not clean,
+ * even when the session is idle again by the time it is probed.
  */
 export async function abortAndConfirmSession(octoSessionID: string, confirmTimeoutMs = 5_000) {
+  return (await abortAndConfirmSessionDetailed(octoSessionID, confirmTimeoutMs)) === "stopped"
+}
+
+/**
+ * Why a stop ended the way it did (M9-13).
+ *
+ * - `stopped`: the session family runs nothing and no turn started after the stop;
+ * - `unconfirmed`: a turn may still run — a submit never settled, the family did
+ *   not go idle, or a turn started after the stop was requested;
+ * - `no-runtime`: no runtime of this host serves the session, so nothing of it
+ *   runs here and there is nothing to stop.
+ */
+export type StopOutcome = "stopped" | "unconfirmed" | "no-runtime"
+
+export async function abortAndConfirmSessionDetailed(
+  octoSessionID: string,
+  confirmTimeoutMs = 5_000,
+): Promise<StopOutcome> {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
-  if (!mapping) return true
+  if (!mapping) return "stopped"
   const family = [
     mapping.dshSessionID,
     ...RuntimeSessionMap.list()
@@ -920,27 +1037,45 @@ export async function abortAndConfirmSession(octoSessionID: string, confirmTimeo
       .map((entry) => entry.dshSessionID),
   ]
   const deadline = Date.now() + confirmTimeoutMs
-  for (let round = 0; round < 3; round++) {
+  SubmitGate.beginStop(family)
+  try {
+    if (!(await SubmitGate.drain(family, Math.max(0, deadline - Date.now())))) return "unconfirmed"
     const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory).catch(() => undefined)
-    if (!runtime) return false
-    for (const dshSessionID of family) await abortDshSession(runtime, dshSessionID).catch(() => undefined)
-    const remaining = deadline - Date.now()
-    if (remaining <= 0) return false
-    const idle = await confirmSessionsIdle(
-      async (dshSessionID) => {
-        const state = await runtime.control.state(dshSessionID).catch((error) => {
-          // A session that was never materialized runs nothing.
-          if (error instanceof ControlPlaneError && error.code === "session/not-found") return { running: false, queue: [] }
-          throw error
-        })
-        return { running: state.running === true, queued: Array.isArray(state.queue) ? state.queue.length : 0 }
-      },
-      family,
-      remaining,
-    )
-    if (idle) return true
+    if (!runtime) return "no-runtime"
+    const watermarks = new Map<string, number>()
+    for (const dshSessionID of family) {
+      const state = await readSessionState(runtime, dshSessionID)
+      watermarks.set(dshSessionID, state?.cursor ?? 0)
+    }
+    for (let round = 0; round < ABORT_ROUNDS; round++) {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) return "unconfirmed"
+      for (const dshSessionID of family) {
+        await drainQueued(runtime, dshSessionID)
+        await abortDshSession(runtime, dshSessionID).catch(() => undefined)
+      }
+      // A round gets a share of the deadline, so a later round can abort again:
+      // one probe used to consume the whole budget and made the loop unreachable.
+      const budget = Math.min(remaining, Math.max(250, Math.floor(remaining / (ABORT_ROUNDS - round))))
+      const idle = await confirmSessionsIdle(
+        async (dshSessionID) => {
+          const state = await readSessionState(runtime, dshSessionID)
+          if (!state) throw new Error(`the state of session ${dshSessionID} could not be read`)
+          return { running: state.running === true, queued: state.queue?.length ?? 0 }
+        },
+        family,
+        budget,
+      )
+      if (!idle) continue
+      for (const dshSessionID of family) {
+        if (await turnStartedSince(runtime.control, dshSessionID, watermarks.get(dshSessionID) ?? 0)) return "unconfirmed"
+      }
+      return "stopped"
+    }
+    return "unconfirmed"
+  } finally {
+    SubmitGate.endStop(family)
   }
-  return false
 }
 
 /**
@@ -964,17 +1099,27 @@ export async function submitRuntimePromptAsync(
 ) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
+  // M9-01: refuse before a runtime is started for a session that is being stopped.
+  if (SubmitGate.stopping(mapping.dshSessionID)) throw submitStopping()
   const runtime = await runtimeForPrompt(mapping.dshSessionID, mapping.directory, options.route)
   const blocks = await toContentBlocksWithAttachments(parts, runtime.control)
   if (blocks.length === 0) throw new Error("a DSH prompt needs at least one text part")
+  const ticket = SubmitGate.enter(mapping.dshSessionID)
+  if (!ticket) throw submitStopping()
   // The enqueue is immediate; the busy marker is released by the idle handler.
   markRuntimeBusy(runtime, mapping.dshSessionID)
+  let receipt: { reused?: boolean } | undefined
   try {
-    await runtime.submit(mapping.dshSessionID, blocks, options.idempotencyKey)
+    receipt = await runtime.submit(mapping.dshSessionID, blocks, options.idempotencyKey)
   } catch (error) {
     markRuntimeIdle(runtime, mapping.dshSessionID)
     throw error
+  } finally {
+    SubmitGate.leave(ticket)
   }
+  // M9-10: a reused receipt belongs to a turn this call did not enqueue, so no
+  // idle notice will ever release the busy marker it just added.
+  if (receipt?.reused === true) markRuntimeIdle(runtime, mapping.dshSessionID)
   // The SDK materializes the session on the first accepted prompt: from here on
   // a missing log is data loss, not an empty conversation (B12).
   RuntimeSessionMap.markMaterialized(mapping.dshSessionID)
@@ -1009,12 +1154,17 @@ export async function getRuntimeReceiptStatus(octoSessionID: string, key: string
       return await reconcilePendingReceipt({
         read: async (from, limit) =>
           runtime.control.events(mapping.dshSessionID, from, limit).then((page) => page.events as LogEvent[]),
-        sessionActive: async () =>
-          (await runtime.control.listAllSessions()).some(
+        sessionActive: async () => {
+          // M9-09: a live Agent is not a running turn; an attached idle agent
+          // must not keep a provably absent submission from being retried.
+          const state = await runtime.control.state(mapping.dshSessionID).catch(() => undefined)
+          if (state) return state.running === true || (state.queue?.length ?? 0) > 0
+          return (await runtime.control.listAllSessions()).some(
             (item) =>
-              (item as { sessionId?: string }).sessionId === mapping.dshSessionID &&
-              (item as { agentAvailable?: boolean }).agentAvailable === true,
-          ),
+              (item as { sessionId?: string; running?: boolean }).sessionId === mapping.dshSessionID &&
+              (item as { running?: boolean }).running === true,
+          )
+        },
         pending: { ...receipt, createdAt: receipt.createdAt ?? stored.createdAt },
       })
     } catch {
@@ -1378,6 +1528,11 @@ export async function getRuntimeSessionTodos(octoSessionID: string) {
  * turn is cancelled and confirmed first, then its on-disk log directory and
  * every product-side reference are removed. Restarting the runtime later cannot
  * resurrect it.
+ *
+ * M9-13: a stop that could not be confirmed refuses the deletion. The in-flight
+ * turn would otherwise keep writing a log that no longer exists and keep
+ * calling tools with no mapping. Returns `false` in that case; the caller
+ * reports it instead of pretending the session is gone.
  */
 export async function deleteRuntimeSession(octoSessionID: string) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
@@ -1387,7 +1542,12 @@ export async function deleteRuntimeSession(octoSessionID: string) {
   // here killed their turns mid-flight. The session's own turn is cancelled and
   // confirmed first; its log directory is per session, so removing it cannot
   // touch another session's history.
-  await abortAndConfirmSession(octoSessionID).catch(() => false)
+  const outcome = await abortAndConfirmSessionDetailed(octoSessionID).catch(() => "unconfirmed" as const)
+  // A turn that may still run must not have its log removed under it.
+  if (outcome === "unconfirmed") return false
+  if (outcome === "no-runtime") {
+    log.warn("deleting a session no runtime of this host serves", { octoSessionID })
+  }
 
   const home = Flag.OPENCODE_RUNTIME_DSH_HOME
   if (home) {
@@ -1419,6 +1579,13 @@ export async function deleteRuntimeSession(octoSessionID: string) {
   Evidence.remove({ sessionIDs: [mapping.dshSessionID, octoSessionID], planIDs })
   SubmitReceiptStore.clearSession(mapping.dshSessionID)
   SubmitReceiptStore.clearSession(octoSessionID)
+  // M9-13: the in-memory bindings outlive the rows otherwise: an executor
+  // resolution, a turn position or a claim of the deleted session would still
+  // answer for a session that no longer exists.
+  forgetSessionClaims([mapping.dshSessionID, octoSessionID], planIDs)
+  RuntimeInstances.forgetSession(mapping.dshSessionID)
+  RuntimeTurns.clear(mapping.dshSessionID)
+  forgetSessionOwner(mapping.dshSessionID)
 
   Database.use((db) =>
     db

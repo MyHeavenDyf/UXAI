@@ -237,27 +237,26 @@ describe("TaskPlanCard", () => {
     }
   })
 
-  test("manual sign-off requires an approver and forwards the note", () => {
-    const approvals: Array<{ stepId: string; input: { approver: string; detail?: string; passed?: boolean } }> = []
+  // M9-21: the server ignores a client-sent approver (it records the host's
+  // local operator) and rejects a passing verdict without a detail or an
+  // evidence reference, so the form asks for exactly one thing: the detail.
+  test("manual sign-off requires a detail and forwards it", () => {
+    const approvals: Array<{ stepId: string; input: { detail?: string; passed?: boolean } }> = []
     const { root, dispose } = mount({ onApprove: (stepId, input) => approvals.push({ stepId, input }) })
     try {
       // The succeeded step still needs a verdict, so it stays visible.
       button(root, "签收")!.click()
       const inputs = [...root.querySelectorAll("input")]
-      expect(inputs).toHaveLength(2)
+      expect(inputs).toHaveLength(1)
       const confirm = button(root, "确认签收")!
       expect((confirm as HTMLButtonElement).disabled).toBe(true)
 
-      inputs[0]!.value = "user_42"
+      inputs[0]!.value = "人工复核通过"
       inputs[0]!.dispatchEvent(new Event("input", { bubbles: true }))
-      inputs[1]!.value = "人工复核通过"
-      inputs[1]!.dispatchEvent(new Event("input", { bubbles: true }))
       expect((confirm as HTMLButtonElement).disabled).toBe(false)
       confirm.click()
 
-      expect(approvals).toEqual([
-        { stepId: "build", input: { approver: "user_42", detail: "人工复核通过", passed: true } },
-      ])
+      expect(approvals).toEqual([{ stepId: "build", input: { detail: "人工复核通过", passed: true } }])
     } finally {
       dispose()
       root.remove()
@@ -265,7 +264,7 @@ describe("TaskPlanCard", () => {
   })
 
   test("a human verdict can reject, and an unverified success is not progress", () => {
-    const approvals: Array<{ stepId: string; input: { approver: string; detail?: string; passed?: boolean } }> = []
+    const approvals: Array<{ stepId: string; input: { detail?: string; passed?: boolean } }> = []
     const { root, dispose } = mount({ onApprove: (stepId, input) => approvals.push({ stepId, input }) })
     try {
       // The step succeeded but still lacks the verdict it requires: no progress.
@@ -273,12 +272,10 @@ describe("TaskPlanCard", () => {
       expect(root.textContent).toContain("0%")
 
       button(root, "签收")!.click()
-      const inputs = [...root.querySelectorAll("input")]
-      inputs[0]!.value = "user_42"
-      inputs[0]!.dispatchEvent(new Event("input", { bubbles: true }))
+      // A rejection needs no evidence: the server only demands one for a pass.
       button(root, "驳回")!.click()
 
-      expect(approvals).toEqual([{ stepId: "build", input: { approver: "user_42", passed: false } }])
+      expect(approvals).toEqual([{ stepId: "build", input: { passed: false } }])
     } finally {
       dispose()
       root.remove()

@@ -105,6 +105,12 @@ export type AgentTaskPlan = {
   revision?: number
   /** Whether a restart already asked the owning session to continue this plan. */
   autoContinue?: "pending" | "submitted"
+  /**
+   * The plan is waiting for a transient condition (rate limit, network) and
+   * will be retried at `retryAt` (M9-23): the operator has to see why nothing
+   * moves instead of reading the plan as stalled.
+   */
+  waiting?: { reason: string; retryAt: number; count?: number }
   /** Lifecycle phase; `pausing`/`resuming` mean the stop could not be confirmed (B02). */
   phase?: "running" | "pausing" | "paused" | "resuming" | "cancelling" | "cancelled"
   /** The plan cannot be continued automatically and needs the user (M8-07). */
@@ -157,28 +163,60 @@ type PlanMutation = { ok: boolean; plan: AgentTaskPlan }
 
 const planOf = (data: unknown) => (data as PlanMutation).plan
 
-export async function continueAgentTask(client: AgentTaskClient, planId: string, idempotencyKey?: string): Promise<AgentTaskPlan> {
+export async function continueAgentTask(
+  client: AgentTaskClient,
+  planId: string,
+  idempotencyKey?: string,
+  signal?: AbortSignal,
+): Promise<AgentTaskPlan> {
   const response = await client.post({
     url: `${planPath(planId)}/continue`,
     body: idempotencyKey === undefined ? {} : { idempotencyKey },
+    ...(signal === undefined ? {} : { signal }),
   })
   return planOf(response.data)
 }
 
-export async function pauseAgentTask(client: AgentTaskClient, planId: string): Promise<AgentTaskPlan> {
-  const response = await client.post({ url: `${planPath(planId)}/pause`, body: {} })
+export async function pauseAgentTask(client: AgentTaskClient, planId: string, signal?: AbortSignal): Promise<AgentTaskPlan> {
+  const response = await client.post({ url: `${planPath(planId)}/pause`, body: {}, ...(signal === undefined ? {} : { signal }) })
   return planOf(response.data)
 }
 
-export async function cancelAgentTask(client: AgentTaskClient, planId: string): Promise<AgentTaskPlan> {
-  const response = await client.post({ url: `${planPath(planId)}/cancel`, body: {} })
+export async function cancelAgentTask(client: AgentTaskClient, planId: string, signal?: AbortSignal): Promise<AgentTaskPlan> {
+  const response = await client.post({ url: `${planPath(planId)}/cancel`, body: {}, ...(signal === undefined ? {} : { signal }) })
   return planOf(response.data)
 }
 
-export async function forceAgentTaskStep(client: AgentTaskClient, planId: string, stepId: string): Promise<AgentTaskPlan> {
+export async function forceAgentTaskStep(
+  client: AgentTaskClient,
+  planId: string,
+  stepId: string,
+  signal?: AbortSignal,
+): Promise<AgentTaskPlan> {
   const response = await client.post({
     url: `${planPath(planId)}/steps/${encodeURIComponent(stepId)}/force`,
     body: {},
+    ...(signal === undefined ? {} : { signal }),
+  })
+  return planOf(response.data)
+}
+
+/**
+ * The operator's decision on a step that failed with an unknown external
+ * effect (M8-05 / M9-18). `force` is rejected for those steps by the server:
+ * replaying them is a disposition, not a confirmation.
+ */
+export async function disposeAgentTaskStep(
+  client: AgentTaskClient,
+  planId: string,
+  stepId: string,
+  input: { action: "completed" | "terminated" | "retry"; detail?: string },
+  signal?: AbortSignal,
+): Promise<AgentTaskPlan> {
+  const response = await client.post({
+    url: `${planPath(planId)}/steps/${encodeURIComponent(stepId)}/dispose`,
+    body: { action: input.action, ...(input.detail === undefined ? {} : { detail: input.detail }) },
+    ...(signal === undefined ? {} : { signal }),
   })
   return planOf(response.data)
 }
@@ -188,6 +226,7 @@ export async function approveAgentTaskStep(
   planId: string,
   stepId: string,
   input: { approver: string; detail?: string; evidence?: string; passed?: boolean },
+  signal?: AbortSignal,
 ): Promise<AgentTaskPlan> {
   const response = await client.post({
     url: `${planPath(planId)}/steps/${encodeURIComponent(stepId)}/approve`,
@@ -198,6 +237,7 @@ export async function approveAgentTaskStep(
       ...(input.evidence === undefined ? {} : { evidence: input.evidence }),
       approver: input.approver,
     },
+    ...(signal === undefined ? {} : { signal }),
   })
   return planOf(response.data)
 }
@@ -213,6 +253,7 @@ export function watchAgentTask(
   planId: string,
   onEvent: (event: AgentTaskEvent) => void,
   onError?: (error: unknown) => void,
+  options?: { delayMs?: (attempt: number) => number },
 ): () => void {
   const abort = new AbortController()
   let active = true
@@ -227,13 +268,24 @@ export function watchAgentTask(
             if (!abort.signal.aborted) onError?.(error)
           },
         })
-        attempt = 0
         // A restart/reconnect may have happened while we were offline; refresh
         // the snapshot even when the server has no new event to replay.
         onEvent({ planId, type: "updated", at: Date.now() })
-        for await (const event of events.stream) {
+        const iterator = events.stream[Symbol.asyncIterator]()
+        // M9-22: `sse.get` resolves before the fetch happens — the stream is a
+        // lazy async generator — so a connection that dies on its first read
+        // must keep its attempt counter. Only a read that actually came back
+        // proves the connection is up and restarts the backoff.
+        let established = false
+        while (active && !abort.signal.aborted) {
+          const next = await iterator.next()
+          if (!established) {
+            established = true
+            attempt = 0
+          }
+          if (next.done) break
           if (!active) return
-          onEvent(event as AgentTaskEvent)
+          onEvent(next.value as AgentTaskEvent)
         }
       } catch (error) {
         if (!abort.signal.aborted) onError?.(error)
@@ -242,7 +294,9 @@ export function watchAgentTask(
       attempt += 1
       // Exponential backoff with jitter; a server that comes back is picked up
       // within ~30s at the latest.
-      const delay = Math.min(30_000, 1_000 * 2 ** Math.min(attempt - 1, 5)) * (0.5 + Math.random())
+      const delay =
+        options?.delayMs?.(attempt) ??
+        Math.min(30_000, 1_000 * 2 ** Math.min(attempt - 1, 5)) * (0.5 + Math.random())
       await new Promise((resolve) => setTimeout(resolve, delay))
     }
   })()
@@ -263,9 +317,21 @@ export function stepVerified(step: AgentTaskStep) {
   return !step.verificationRequired || step.verification?.passed === true
 }
 
-/** A plan that has not settled: something can still run or is waiting for an operator. */
+/**
+ * A plan that has not settled: something can still run or is waiting for an
+ * operator. Mirrors the server's `outstanding` (running, or queued and not
+ * blocked) plus the steps only an operator can move (resume-blocked /
+ * awaiting disposition). A permanently blocked branch never keeps a plan
+ * unsettled, and `awaiting_disposition` always does (M9-22).
+ */
 export function planIsUnsettled(plan: AgentTaskPlan) {
-  return plan.acceptance === "pending" || plan.steps.some((step) => step.status === "running" || step.status === "queued")
+  return plan.steps.some(
+    (step) =>
+      step.status === "running" ||
+      (step.status === "queued" && !step.blocked) ||
+      step.resumeBlocked ||
+      step.state === "awaiting_disposition",
+  )
 }
 
 /** A running step whose owning process is gone: the store says "running", nobody executes it. */
@@ -335,6 +401,10 @@ export function stepStateText(step: AgentTaskStep) {
  * unused (M7-1 / M7-4).
  */
 export function stepNeedsConfirmation(step: AgentTaskStep) {
+  // M9-04: a step awaiting an operator disposition is not "waiting for a
+  // confirmation" — the server rejects `force` for it, so routing it to 确认恢复
+  // can only produce a 400.
+  if (step.state === "awaiting_disposition") return false
   return step.resumeBlocked || step.state === "awaiting_confirmation" || step.confirmationExpired === true
 }
 

@@ -244,7 +244,9 @@ export async function startTaskBridge(options: TaskBridgeOptions): Promise<TaskB
       }
       if (route === "POST /runtime/task/plan/cancel") {
         if (!authorize(true)) return
-        json(res, 200, TaskPlan.cancel(planId))
+        // M9-14: the model may ask for a cancel, but it may not finalize one: the
+        // final cancel waits until the host confirmed that the turn stopped.
+        json(res, 200, TaskPlan.beginCancel(planId))
         return
       }
 

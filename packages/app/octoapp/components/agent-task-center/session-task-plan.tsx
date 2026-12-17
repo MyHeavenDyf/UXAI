@@ -5,6 +5,7 @@ import {
   approveAgentTaskStep,
   cancelAgentTask,
   continueAgentTask,
+  disposeAgentTaskStep,
   forceAgentTaskStep,
   pauseAgentTask,
   planIsUnsettled,
@@ -44,6 +45,12 @@ const IDLE_POLL_MAX_MS = 30_000
 /** Two triggers for the same target inside this window collapse into one request. */
 const DEDUPE_MS = 1_000
 /**
+ * Ceiling on one operator action (M9-22). A POST that never answers used to
+ * keep `busy` true forever, which disabled every control in the dock including
+ * 刷新; the action now aborts on its own and hands the plan back.
+ */
+const ACTION_TIMEOUT_MS = 20_000
+/**
  * Narrow layout (UX-07): the header row may wrap and the progress bar steps
  * aside, so the dock never forces the composer wider than the viewport. CSS
  * only — no resize listener, no layout thrash.
@@ -60,6 +67,7 @@ type ReadScope = {
   attach: (planId: string) => void
   refresh: (planId: string) => Promise<void>
   load: () => Promise<boolean>
+  loadMore: () => Promise<void>
 }
 
 /**
@@ -76,7 +84,11 @@ function useOptionalNavigate() {
 }
 
 /** Fetch + live-follow the plans of one session family. Shared by the composer dock. */
-function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => readonly string[]) {
+function useSessionPlan(
+  sessionID: () => string | undefined,
+  sessionIDs?: () => readonly string[],
+  actionTimeoutMs?: () => number,
+) {
   const sdk = useSDK()
   const sync = useSync()
   const server = useServer()
@@ -89,7 +101,14 @@ function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => 
   const [selectedId, setSelectedId] = createSignal<string>()
   const [busy, setBusy] = createSignal(false)
   const [pendingState, setPendingState] = createSignal<{ planId: string; label?: string }>()
-  const [errorState, setErrorState] = createSignal<{ message: string; source: "read" | "action" }>()
+  /**
+   * M9-22: an action error belongs to the plan it was issued for. It is hidden
+   * (and loses its retry) as soon as another plan is selected, and cleared by a
+   * snapshot of that plan newer than the failure.
+   */
+  const [errorState, setErrorState] = createSignal<{ planId?: string; message: string; source: "read" | "action" }>()
+  /** The list was cut short by the protective page cap: the server still has more. */
+  const [moreState, setMoreState] = createSignal<{ key: string; ids: string[]; cursor?: number }>()
 
   const message = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
 
@@ -113,17 +132,40 @@ function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => 
   let scope: ReadScope | undefined
   /** The most recent failure, replayed by `retry()`. */
   let failed: (() => void) | undefined
+  /** The snapshot the failed action was issued against: a newer one supersedes its error. */
+  let actionErrorAt: { planId: string; revision: number } | undefined
 
   /** The pending label only describes the plan it was issued for. */
   const pending = () => {
     const state = pendingState()
     return state && state.planId === selectedId() ? state.label : undefined
   }
-  const error = () => errorState()?.message
+  const error = () => {
+    const state = errorState()
+    if (!state) return undefined
+    if (state.source === "action" && state.planId !== selectedId()) return undefined
+    return state.message
+  }
+  /** A replay only makes sense while the plan it failed on is still the selected one. */
+  const retryable = () => {
+    const state = errorState()
+    if (!state) return false
+    return state.source === "read" || state.planId === selectedId()
+  }
+  const truncated = () => moreState() !== undefined
 
   const show = (next: AgentTaskPlan) => {
     setSelectedId(next.planId)
     setPlan(next)
+    if (
+      errorState()?.source === "action" &&
+      actionErrorAt?.planId === next.planId &&
+      (next.revision ?? 0) > actionErrorAt.revision
+    ) {
+      setErrorState(undefined)
+      actionErrorAt = undefined
+      failed = undefined
+    }
     // The switcher lists the same family: keep its entry as fresh as the card.
     setPlans((list) =>
       list.some((item) => item.planId === next.planId)
@@ -158,7 +200,7 @@ function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => 
   }
 
   const run = async (
-    action: (client: AgentTaskClient, planId: string) => Promise<AgentTaskPlan>,
+    action: (client: AgentTaskClient, planId: string, signal: AbortSignal) => Promise<AgentTaskPlan>,
     label?: string,
   ) => {
     const current = plan()
@@ -175,14 +217,21 @@ function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => 
     setBusy(true)
     setPendingState({ planId, ...(label === undefined ? {} : { label }) })
     setErrorState(undefined)
+    // M9-22: a hung POST must not keep every control disabled forever.
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), actionTimeoutMs?.() ?? ACTION_TIMEOUT_MS)
     try {
-      applyAction(await action(target, planId), planId)
+      applyAction(await action(target, planId, controller.signal), planId)
     } catch (cause) {
-      setErrorState({ message: message(cause), source: "action" })
+      setErrorState({ planId, message: message(cause), source: "action" })
+      actionErrorAt = { planId, revision: shown?.planId === planId ? shown.revision : -1 }
+      // The same closure is replayed: a retried `continue` keeps its
+      // idempotency key (M9-20).
       failed = () => {
         if (selectedId() === planId) void run(action, label)
       }
     } finally {
+      clearTimeout(timer)
       // Unconditional: no background refresh may leave the dock stuck busy.
       setBusy(false)
       setPendingState(undefined)
@@ -194,6 +243,12 @@ function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => 
     pinned = planId
     // Reads in flight belong to the selection the operator just left.
     reads += 1
+    // An action error of the plan the operator just left is not theirs anymore.
+    if (errorState()?.source === "action" && errorState()?.planId !== planId) {
+      setErrorState(undefined)
+      actionErrorAt = undefined
+      failed = undefined
+    }
     const known = plans().find((item) => item.planId === planId)
     setSelectedId(planId)
     if (known) setPlan(known)
@@ -207,20 +262,30 @@ function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => 
     replay?.()
   }
 
+  const loadMore = () => {
+    void scope?.loadMore()
+  }
+
   createEffect(
     on(
-      () => [sessionID(), sdk.directory, sessionIDs?.().join("\n")] as const,
+      // M9-22: only the primary session and the workspace open a scope.
+      // `sessionIDs` grows when a delegated child is discovered, and tearing
+      // the scope down for that dropped the selection, the pinned plan, the
+      // errors and the in-flight action; `family()` / `load()` read it fresh.
+      () => [sessionID(), sdk.directory] as const,
       ([id]) => {
         reads += 1
         shown = undefined
         pinned = undefined
         failed = undefined
+        actionErrorAt = undefined
         setPlan(undefined)
         setPlans([])
         setSelectedId(undefined)
         setErrorState(undefined)
         setBusy(false)
         setPendingState(undefined)
+        setMoreState(undefined)
         const target = client()
         if (!id || !target) return undefined
         let disposed = false
@@ -282,32 +347,57 @@ function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => 
         const load = async () => {
           const started = ++reads
           const ids = family()
+          const key = [...ids].sort().join(",")
           const belongs = (sessionID?: string) => belongsToFamily(sessionID, ids, parentOf)
           try {
             // Exact family query first: the server filters by owner, so a plan
             // buried under newer plans of other sessions is never missed.
             const exact = await collectPlanPages(target, { sessionIDs: [...ids] }, controller.signal, () => !disposed && started === reads)
             if (!exact) return false
-            let candidates = exact.filter((item) => belongs(item.sessionID))
+            // M9-24: the server expands `sessionIDs` to the whole delegated
+            // subtree itself, so its answer is authoritative. Re-filtering it
+            // with the local session store dropped the plans of children the
+            // store never loaded.
+            let candidates = exact.items
+            let truncated = exact.truncated
+            let cursor = exact.cursor
             if (candidates.length === 0) {
-              // The client can only name sessions its store knows; a plan owned by
-              // a delegated child the store never loaded still belongs to this
-              // family, so fall back to a paged scan of the workspace.
+              // Fallback for a server that cannot expand the family: scan the
+              // workspace and keep what the local store can prove is ours.
               const scanned = await collectPlanPages(target, {}, controller.signal, () => !disposed && started === reads)
               if (!scanned) return false
-              candidates = scanned.filter((item) => belongs(item.sessionID))
+              candidates = scanned.items.filter((item) => belongs(item.sessionID))
+              truncated = scanned.truncated
+              cursor = scanned.cursor
             }
             if (disposed || started !== reads) return false
-            setPlans(candidates)
+            // A filter change invalidates the pages loaded earlier.
+            if (moreState() && moreState()!.key !== key) setMoreState(undefined)
+            if (truncated) {
+              // M9-25: never present a cut-short list as the whole family.
+              setPlans((previous) => dedupe([...candidates, ...previous]))
+              setMoreState({ key, ids: [...ids], ...(cursor === undefined ? {} : { cursor }) })
+            } else {
+              setPlans(candidates)
+              setMoreState(undefined)
+            }
             // The operator's own choice outranks the default pick; a settled plan
             // must not hide one that is still running in the same family.
             const kept = pinned === undefined ? undefined : candidates.find((item) => item.planId === pinned)
-            const found = kept ?? candidates.find((item) => planIsUnsettled(item)) ?? candidates[0]
+            // M9-22: the selection is pinned once the operator has seen a plan,
+            // so a background re-list cannot steal it. A pinned plan that has
+            // settled still yields to a family plan that is running, otherwise
+            // a new task would never surface on its own.
+            const yields =
+              kept !== undefined &&
+              !planIsUnsettled(kept) &&
+              candidates.some((item) => item.planId !== kept.planId && planIsUnsettled(item))
+            const found = kept !== undefined && !yields ? kept : (candidates.find((item) => planIsUnsettled(item)) ?? candidates[0])
             if (!found) return false
-            if (pinned !== undefined && kept === undefined) pinned = undefined
             // A stale list response may neither overwrite the selected plan nor
             // take the watch over.
             if (!applyRead(found, started)) return false
+            pinned = found.planId
             attach(found.planId)
             readOk()
             return true
@@ -315,6 +405,28 @@ function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => 
             if (disposed || started !== reads) return false
             failRead(cause, () => void load())
             return false
+          }
+        }
+
+        /** Continue the truncated list from the cursor the last page ended on. */
+        const loadMore = async () => {
+          const state = moreState()
+          if (!state) return
+          const started = ++reads
+          try {
+            const next = await collectPlanPages(
+              target,
+              { sessionIDs: state.ids },
+              controller.signal,
+              () => !disposed && started === reads,
+              { startBefore: state.cursor },
+            )
+            if (!next || disposed || started !== reads) return
+            setPlans((previous) => dedupe([...previous, ...next.items]))
+            setMoreState(next.truncated ? { ...state, ...(next.cursor === undefined ? {} : { cursor: next.cursor }) } : undefined)
+          } catch (cause) {
+            if (disposed || started !== reads) return
+            failRead(cause, () => void loadMore())
           }
         }
 
@@ -374,7 +486,7 @@ function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => 
           }, delay)
         }
 
-        scope = { attach, refresh, load }
+        scope = { attach, refresh, load, loadMore }
         void load()
         schedule()
         if (typeof window !== "undefined") window.addEventListener("focus", onFocus)
@@ -395,13 +507,14 @@ function useSessionPlan(sessionID: () => string | undefined, sessionIDs?: () => 
           setPlans([])
           setSelectedId(undefined)
           pinned = undefined
+          setMoreState(undefined)
         })
         return undefined
       },
     ),
   )
 
-  return { plan, plans, selectedId, select, busy, pending, error, retry, run }
+  return { plan, plans, selectedId, select, busy, pending, error, retryable, retry, run, truncated, loadMore }
 }
 
 const button = {
@@ -421,6 +534,12 @@ const progressText = (plan: AgentTaskPlan) => {
   return `${progress.done}/${progress.total} · ${progress.percent}%`
 }
 
+/** Newest first, one entry per plan id. */
+const dedupe = (plans: AgentTaskPlan[]) => {
+  const seen = new Set<string>()
+  return plans.filter((plan) => (seen.has(plan.planId) ? false : (seen.add(plan.planId), true)))
+}
+
 /**
  * DSH-style long-running task progress **above the composer**: a compact
  * summary row that expands into the plan card (the steps that need attention,
@@ -428,8 +547,17 @@ const progressText = (plan: AgentTaskPlan) => {
  * input card with a gap, so it never competes with the titlebar or inflates
  * the composer.
  */
-export function SessionTaskPlanDock(props: { sessionID?: string; sessionIDs?: readonly string[] }) {
-  const state = useSessionPlan(() => props.sessionID, () => props.sessionIDs ?? [])
+export function SessionTaskPlanDock(props: {
+  sessionID?: string
+  sessionIDs?: readonly string[]
+  /** Ceiling on one operator action; a hung request must not lock the dock (M9-22). */
+  actionTimeoutMs?: number
+}) {
+  const state = useSessionPlan(
+    () => props.sessionID,
+    () => props.sessionIDs ?? [],
+    () => props.actionTimeoutMs ?? ACTION_TIMEOUT_MS,
+  )
   const sync = useSync()
   const navigate = useOptionalNavigate()
   const [expanded, setExpanded] = createSignal(false)
@@ -585,8 +713,7 @@ export function SessionTaskPlanDock(props: { sessionID?: string; sessionIDs?: re
                 <button
                   type="button"
                   style={button}
-                  disabled={state.busy()}
-                  onClick={() => state.run((client, planId) => fetchPlan(client, planId), "刷新中…")}
+                  onClick={() => state.run((client, planId, signal) => fetchPlan(client, planId, signal), "刷新中…")}
                 >
                   刷新
                 </button>
@@ -683,11 +810,27 @@ export function SessionTaskPlanDock(props: { sessionID?: string; sessionIDs?: re
               style={{ "margin-top": "6px", display: "flex", "align-items": "center", gap: "8px", "font-size": "12px", color: "var(--octo-danger, #d93025)" }}
             >
               <span style={{ flex: 1, "min-width": 0 }}>{message()}</span>
-              <button type="button" data-session-task-dock-retry style={button} onClick={() => state.retry()}>
-                重试
-              </button>
+              {/* M9-22: no replay for a plan the operator is no longer looking at. */}
+              <Show when={state.retryable()}>
+                <button type="button" data-session-task-dock-retry style={button} onClick={() => state.retry()}>
+                  重试
+                </button>
+              </Show>
             </div>
           )}
+        </Show>
+
+        {/* M9-25: a list cut short by the page cap must never read as the whole family. */}
+        <Show when={state.truncated()}>
+          <div
+            data-session-task-dock-truncated
+            style={{ "margin-top": "6px", display: "flex", "align-items": "center", gap: "8px", "font-size": "12px", color: "var(--octo-warning, #b26a00)" }}
+          >
+            <span style={{ flex: 1, "min-width": 0 }}>计划列表达到单次加载上限，已截断：更早的计划尚未显示。</span>
+            <button type="button" data-session-task-dock-load-more style={button} onClick={() => state.loadMore()}>
+              继续加载
+            </button>
+          </div>
         </Show>
 
         <Show when={expanded() && state.plan()}>
@@ -699,18 +842,29 @@ export function SessionTaskPlanDock(props: { sessionID?: string; sessionIDs?: re
                 inline
                 busy={state.busy()}
                 pending={state.pending()}
-                // One key per click: a retried request reuses it, a second
-                // genuine click is a new submission.
-                onContinue={() =>
-                  state.run((client, planId) => continueAgentTask(client, planId, crypto.randomUUID()), "继续中…")
-                }
-                onCancel={() => state.run((client, planId) => cancelAgentTask(client, planId), "取消中…")}
-                onPause={() => state.run((client, planId) => pauseAgentTask(client, planId), "暂停中…")}
+                // M9-20: one key per operator intent. `run` replays this very
+                // closure when a lost response is retried, so the retry reuses
+                // the key instead of enqueuing a second prompt.
+                onContinue={() => {
+                  const key = crypto.randomUUID()
+                  state.run((client, planId, signal) => continueAgentTask(client, planId, key, signal), "继续中…")
+                }}
+                onCancel={() => state.run((client, planId, signal) => cancelAgentTask(client, planId, signal), "取消中…")}
+                onPause={() => state.run((client, planId, signal) => pauseAgentTask(client, planId, signal), "暂停中…")}
                 onForce={(stepId) =>
-                  state.run((client, planId) => forceAgentTaskStep(client, planId, stepId), "确认中…")
+                  state.run((client, planId, signal) => forceAgentTaskStep(client, planId, stepId, signal), "确认中…")
+                }
+                onDispose={(stepId, input) =>
+                  state.run((client, planId, signal) => disposeAgentTaskStep(client, planId, stepId, input, signal), "处置中…")
                 }
                 onApprove={(stepId, input) =>
-                  state.run((client, planId) => approveAgentTaskStep(client, planId, stepId, input), "提交中…")
+                  // The server records the host's local operator identity and
+                  // ignores the `approver` the wire format still requires.
+                  state.run(
+                    (client, planId, signal) =>
+                      approveAgentTaskStep(client, planId, stepId, { ...input, approver: "operator" }, signal),
+                    "提交中…",
+                  )
                 }
               />
               <AgentTopology

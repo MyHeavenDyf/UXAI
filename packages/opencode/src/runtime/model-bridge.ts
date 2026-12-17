@@ -142,7 +142,7 @@ export function toModelInfo(model: Provider.Model) {
 }
 
 /** DSH `RequestMessage` → AI SDK `ModelMessage`. */
-function toModelMessages(messages: unknown[], system?: string): ModelMessage[] {
+export function toModelMessages(messages: unknown[], system?: string): ModelMessage[] {
   const out: ModelMessage[] = []
   if (system) out.push({ role: "system", content: system })
   for (const raw of messages) {
@@ -193,11 +193,25 @@ function toModelMessages(messages: unknown[], system?: string): ModelMessage[] {
       const value = asRecord(block)
       if (value.type === "text") parts.push({ type: "text", text: String(value.text ?? "") })
       if (value.type === "image") {
-        // Images are attachment references on the DSH side; the plugin inlines
-        // them as data URLs before calling the bridge (phase 3 follow-up).
+        // Images are attachment references on the DSH side
+        // (`ImageAttachmentRef`: attachmentId / mediaType / bytes / width /
+        // height / name). The plugin resolves them into bytes and inlines them
+        // as a data URL before calling the bridge (M9-12).
         const attachment = asRecord(value.attachment)
         const data = attachment.dataUrl ?? attachment.url
-        if (typeof data === "string") parts.push({ type: "image", image: data })
+        if (typeof data === "string") {
+          parts.push({ type: "image", image: data })
+          continue
+        }
+        // A reference that reached the bridge unresolved must never vanish
+        // without a trace: the model is told the image was not delivered.
+        const name = String(attachment.name ?? attachment.attachmentId ?? "image")
+        const mediaType = typeof attachment.mediaType === "string" ? `, ${attachment.mediaType}` : ""
+        const bytes = typeof attachment.bytes === "number" ? `, ${attachment.bytes} bytes` : ""
+        parts.push({
+          type: "text",
+          text: `[image not sent to the model: ${name}${mediaType}${bytes} — the attachment was not inlined]`,
+        })
       }
     }
     out.push({ role: "user", content: parts as never })

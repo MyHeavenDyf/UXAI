@@ -218,7 +218,10 @@ describe("B06 task bridge keeps DSH ids and product ids apart", () => {
 
     const cancelled = await call("/runtime/task/plan/cancel", { planId, sessionId: "ses_dsh_owner" })
     expect(cancelled.status).toBe(200)
-    expect((cancelled.body as { acceptance?: string }).acceptance).toBe("cancelled")
+    // M9-14: the model asks for a cancel; the plan enters `cancelling` and is
+    // final only once the host confirmed that the executing turn stopped.
+    expect((cancelled.body as { phase?: string }).phase).toBe("cancelling")
+    expect((cancelled.body as { acceptance?: string }).acceptance).not.toBe("cancelled")
 
     // Fail-closed: another session (and an unmapped one) still may not touch it.
     const other = await call("/runtime/task/plan/create", {

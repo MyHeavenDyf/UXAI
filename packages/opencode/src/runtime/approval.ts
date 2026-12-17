@@ -7,7 +7,7 @@ import { PermissionID } from "@/permission/schema"
 import { SessionID } from "@/session/schema"
 import { Session } from "@/session/session"
 import * as Log from "@opencode-ai/core/util/log"
-import { RuntimeSessionMap } from "./session-map"
+import { RuntimeSessionMap, governedAgent } from "./session-map"
 import { evaluate } from "@/permission/evaluate"
 import type { Ruleset } from "@/permission"
 
@@ -136,8 +136,11 @@ export const Approvals = {
               // silently and only an unmatched rule waits for the user
               // (ninth review P1-27).
               const agents = yield* Agent.Service
+              // M9-15: a delegated child is governed by the DSH agent preset it
+              // was delegated to, not by the default agent.
+              const recorded = governedAgent(mapping)
               const named = yield* (
-                mapping.agent === undefined ? agents.defaultAgent() : Effect.succeed(mapping.agent)
+                recorded === undefined ? agents.defaultAgent() : Effect.succeed(recorded)
               ).pipe(Effect.catch(() => Effect.succeed(undefined)))
               const agent =
                 named === undefined
@@ -149,10 +152,10 @@ export const Approvals = {
               if (!agent) {
                 log.warn("approval for a session whose agent is not configured", {
                   sessionId: params.sessionId,
-                  agent: named ?? mapping.agent,
+                  agent: named ?? recorded,
                   toolName: params.toolName,
                 })
-                return yield* Effect.fail(new Error(`agent "${named ?? mapping.agent}" is not configured`))
+                return yield* Effect.fail(new Error(`agent "${named ?? recorded}" is not configured`))
               }
               const sessions = yield* Session.Service
               const session = yield* sessions
