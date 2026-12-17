@@ -63,4 +63,16 @@ describe("固定标签", () => {
     b.closeTab("link-url-http---x")
     expect(b.tabs()).toHaveLength(1)
   })
+
+  test("removePinned 只给宿主用：能移走固定标签，普通标签不受影响", () => {
+    const s = store()
+    s.openTab(card("link-url-old-preview", { pinned: true, title: "设计系统（草稿预览）" }))
+    s.openTab(card("bridge-preview-s1", { pinned: true, title: "设计系统（编辑）" }))
+    s.openTab(card("page"))
+    s.removePinned("page")
+    s.removePinned("link-url-old-preview")
+    expect(s.tabs().map((t) => t.id)).toEqual(["bridge-preview-s1", "page"])
+    s.closeTab("bridge-preview-s1")
+    expect(s.tabs().map((t) => t.id)).toEqual(["bridge-preview-s1", "page"])
+  })
 })

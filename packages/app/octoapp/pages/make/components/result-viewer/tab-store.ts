@@ -211,7 +211,17 @@ export function createTabStore(options?: TabStoreOptions) {
     notify()
   }
 
-  return { tabs, activeId, activate, pin, openTab, openLocalFileTab, closeTab, updateTabContent, addTabSilently, renameTabByPath, reset, restoreTabs }
+  /** 移走固定标签（只给宿主自己用：如换掉旧版本留下的同一预览页标签；用户在界面上仍然关不掉固定标签） */
+  function removePinned(id: string) {
+    if (!tabsStore.some((t) => t.id === id && t.pinned)) return
+    setTabsStore(produce((s: ResultTab[]) => {
+      const idx = s.findIndex(t => t.id === id)
+      if (idx >= 0) s[idx].pinned = false
+    }))
+    closeTab(id)
+  }
+
+  return { tabs, activeId, activate, pin, removePinned, openTab, openLocalFileTab, closeTab, updateTabContent, addTabSilently, renameTabByPath, reset, restoreTabs }
 }
 
 export type TabStore = ReturnType<typeof createTabStore>

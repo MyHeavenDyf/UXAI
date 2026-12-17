@@ -250,6 +250,10 @@ function MakeContent() {
     // 切换会话时右侧标签会先被重置，稍后再打开
     setTimeout(() => {
       if (params.id !== sid) return
+      // 一个内嵌页会话只留一个预览页标签。固定标签只来自这里，但旧版本打开的预览页标签 id 不同（如「XX（草稿预览）」是按网址生成的 link-url-…），
+      // 随会话标签存档恢复后会和新的并排出现两个，而且都关不掉：打开前先移走本会话里其它固定标签。
+      const keep = `bridge-preview-${sid}`
+      tabStore.tabs().filter((t) => t.pinned && t.id !== keep).map((t) => t.id).forEach((id) => tabStore.removePinned(id))
       // 带工作区的预览页（如设计系统编辑页）：用内嵌页容器打开，工作区放在会话工作目录下（见 result-viewer 的 embedded 标签）
       if (preview.workspace) {
         tabStore.openTab({ id: `bridge-preview-${sid}`, title: preview.title, type: "html", subtype: `embedded:${preview.workspace}`, content: "", filePath: preview.url, createdAt: new Date(), ...(preview.pinned ? { pinned: true } : {}) } as OutputCard)

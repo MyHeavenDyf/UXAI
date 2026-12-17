@@ -114,6 +114,8 @@ export function createWorkspaces(root: string) {
         mkdirSync(dirname(abs), { recursive: true })
         writeFileSync(abs, Buffer.from(b64, "base64"))
       }
+      // 换了外壳（编辑页、本机引擎）：正在运行的本机服务是旧引擎，结束它，网页随后 serve 时按新文件重新启动
+      if (Object.keys(input.assets ?? {}).length) stopServe(dir)
       return { hash: hashFiles(bufs) }
     },
     remove(ns: string, key: string) {
