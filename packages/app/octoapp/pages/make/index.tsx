@@ -2653,42 +2653,45 @@ const sessionMessagesLoaded = createMemo(() => {
     return {
       afterIndex: count - 1,
       from: current.forkedFrom,
-      source: sync.session.get(current.forkedFrom),
-      deleted: !!sync.data.deleted?.[current.forkedFrom],
+      source: sync.session.get(current.forkedFrom) ?? forkedSourceCache[current.forkedFrom] ?? undefined,
+      deleted: !!sync.data.deleted?.[current.forkedFrom] || forkedSourceCache[current.forkedFrom] === null,
     }
   })
 
-  /** 源会话不在内存 store 时的懒加载回填:trimSessions 会把较旧会话从 store 逐出
-   *  (如删除其它会话触发的重新裁剪),「已删除的对话」是误判 —— 只有 sync 层的 deleted
-   *  终态标记才是真删除。未标记删除的拉回 store,成功后 memo 响应式重算恢复标题。 */
-  const sourceLoadTried = new Set<string>()
+  /** 源会话页面级缓存:trimSessions 只保留最新 N 个根会话,最旧的源会话会被反复逐出
+   *  store(写回的条目也会被下一次重裁剪再逐出)—— 懒加载结果缓存到这里兜底,
+   *  每 from 只发一次 HTTP 请求,不受裁剪影响。null = 服务端确认已删除。 */
+  const [forkedSourceCache, setForkedSourceCache] = createStore<Record<string, Session | null>>({})
   createEffect(() => {
     const marker = forkedFromMarker()
     if (!marker || marker.source || marker.deleted) return
-    if (sourceLoadTried.has(marker.from)) return
-    sourceLoadTried.add(marker.from)
-    void sync.session.sync(marker.from).catch(() => {})
+    if (marker.from in forkedSourceCache) return
+    const from = marker.from
+    void sdk.client.session
+      .get({ sessionID: from, directory: sdk.directory })
+      .then((result) => setForkedSourceCache(from, result.data ?? null))
+      .catch(() => setForkedSourceCache(from, null))
   })
 
-  /** 「接续自」分割线:fork 历史的底部(复制内容与新对话之间),水平居中,点击标题跳回来源会话 */
+  /** 「接续自」分割线:fork 历史的底部(复制内容与新对话之间),水平居中,点击标题跳回来源会话。
+   * onClick 在点击时才读,永远拿当前值。 */
   const ForkedFromMarker = () => {
-    const marker = forkedFromMarker()
-    if (!marker) return null
+    const m = () => forkedFromMarker()
     return (
       <div class="flex items-center justify-center" style={{ margin: "26px 0" }}>
         <img src={branchIcon} width={16} height={16} alt="" />
         <span style={{ "font-size": "14px", "line-height": "22px", color: "rgba(0,0,0,0.6)", margin: "0 6px" }}>接续自</span>
         <Show
-          when={marker.source}
+          when={m()?.source && !m()?.deleted}
           fallback={<span style={{ "font-size": "14px", "line-height": "22px", color: "rgba(0,0,0,0.6)" }}>已删除的对话</span>}
         >
           <button
             type="button"
             class="cursor-pointer"
             style={{ background: "transparent", border: "none", padding: "0", "font-size": "14px", "line-height": "22px", color: "rgba(10,89,247,1)" }}
-            onClick={() => navigate(`/make/${marker.from}`)}
+            onClick={() => navigate(`/make/${m()!.from}`)}
           >
-            {sessionTitle(marker.source!.title) ?? "New session"}
+            {m()?.source ? sessionTitle(m()?.source?.title) ?? "New session" : ""}
           </button>
         </Show>
       </div>
@@ -7456,7 +7459,7 @@ onPreview={(url) => {
                         onOpenLocalFile={handleOpenLocalFile}
                         onOpenAttachment={handleOpenAttachment}
                         projectDir={projectDir()}
-                        onBranchMessage={() => handleBranchToMessage(userMessages()[0])}
+                        onBranchMessage={(userMessages()[0].sessionID ?? params.id) === params.id ? () => handleBranchToMessage(userMessages()[0]) : undefined}
                         onContinue={handleContinue}
                         onChildSession={ensureChildSession}
                         deltaLog={deltaLog()}
@@ -7508,7 +7511,7 @@ onPreview={(url) => {
                               onOpenLocalFile={handleOpenLocalFile}
                               onOpenAttachment={handleOpenAttachment}
                               projectDir={projectDir()}
-                              onBranchMessage={() => handleBranchToMessage(msg)}
+                              onBranchMessage={(msg.sessionID ?? params.id) === params.id ? () => handleBranchToMessage(msg) : undefined}
                             onContinue={handleContinue}
                             onChildSession={ensureChildSession}
                             deltaLog={deltaLog()}
