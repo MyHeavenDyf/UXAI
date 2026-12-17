@@ -1,7 +1,21 @@
 # 进度
 
-**更新时间：** 2026-12-16（第十一轮生产交付启动；分支 `exp/harness-base-switch`）
-**当前阶段：** **第十一轮生产交付 M0 进行中** —— 依据 `docs/goal/OctoAgent_DSH_生产交付长程任务书_20261216.md`（B01–B18 / M0–M6 / AT01–AT20）。**下方「阶段 0–9」为上一轮（2026-12-14）已完成的历史记录，保留备查，不再是当前阶段。** 当前基线见 `BASELINE.md`，主线同步见 `DEV_SYNC_MATRIX.md`，试合并冲突见 `TRIAL_MERGE_CONFLICTS.md`。
+**更新时间：** 2026-12-17（第十一轮生产交付 M0–M6 已完成主体，8h soak 收尾中）
+**当前阶段：** **第十一轮生产交付 M6 收尾** —— 依据 `docs/goal/OctoAgent_DSH_生产交付长程任务书_20261216.md`（B01–B18 / M0–M6 / AT01–AT20）。**下方「阶段 0–9」为上一轮（2026-12-14）已完成的历史记录，保留备查，不再是当前阶段。** 当前基线见 `BASELINE.md`，主线同步见 `DEV_SYNC_MATRIX.md`，试合并冲突见 `TRIAL_MERGE_CONFLICTS.md`。
+
+### 第十一轮现状（2026-12-17）
+
+| 项 | 状态 | 证据 |
+|---|---|---|
+| M0 基线与同步矩阵 | 已完成 | `BASELINE.md` / `DEV_SYNC_MATRIX.md` / `TRIAL_MERGE_CONFLICTS.md` / `TEST_MATRIX.md` |
+| M1 隔离与安全（B01/B03/B06/B14/B15/B17/B18） | 已完成 | 复现测试全部翻转 |
+| M2 工具与证据（B05/B09 + 委派验收） | 已完成 | `m2-delegation.integration.test.ts` 7 例 |
+| M3 计划生命周期（B02/B04/B08/B10 + dispatch） | 已完成 | `m3-recovery.integration.test.ts` 三次崩溃；AT19 等待态与连续等待上限 |
+| M4 迁移与投影（B07/B12/B13） | 已完成 | 标题锁 + 竞态回归测试 |
+| M5 读模型与面板（B11） | 已完成 | 前端四例翻转 + 步骤级中断状态显示 |
+| M6 集成、性能、发布 | **收尾中** | 集成分支 `exp/harness-integration`；`test/runtime` 332 pass / 0 fail；性能包线与恢复包线见 `TEST_MATRIX.md` §11–§17；产物已复验；**8h soak 进行中（AT06）** |
+| 独立评审 | 三轮 | 必修 6 + 建议 20 项全部修复（`TEST_MATRIX.md` §18） |
+| 文档 | 已就绪 | `RELEASE_CHECKLIST.md` §12、`FINAL_ACCEPTANCE.md` §7、`GRAY_RELEASE_ROLLBACK.md`（已演练）、`MERGE_RECOMMENDATION.md` |
 **当前分支：** `exp/harness-base-switch`
 **基线提交：** `ea7f75d0a`（= `origin/dev`；工作区对 tracked 文件**零改动**，仅新增 `docs/goal/`）
 **DSH 版本：** `@deepseek-ai/dsh@0.2.2-rc.5` / tag `dsh-v0.2.2-rc.5` / commit `9c2670d3bce5275e0d1610272958121af87787bb`（D-018 已锁定）
