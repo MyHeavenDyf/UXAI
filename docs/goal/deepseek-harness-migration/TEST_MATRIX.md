@@ -4,6 +4,23 @@
 > 依据：`docs/goal/OctoAgent_DSH_生产交付长程任务书_20261216.md` §5 / M0
 > 环境与版本：见 `BASELINE.md`（macOS 26.5 arm64；DSH `@deepseek-ai/dsh@0.2.2-rc.5`；Node v24.22.3）
 
+## 关键结论索引（2026-12-17）
+
+| 主题 | 结论 | 章节 |
+|---|---|---|
+| 门禁 | `test/runtime`（真实 DSH + opt-in）**332 pass / 0 fail**；仓库级 typecheck 12/12 | §18 |
+| AT 覆盖 | 达成 17 / 部分 2（AT06 8h soak、AT17 Windows 范围外）/ 未做 1（AT15 需凭据） | §13 |
+| dev 同口径 A/B | 本分支 in-tree 与 `origin/dev@e0b2600b4` 持平（1–2 ms vs 2 ms）；DSH prompt p95 179 ms vs 3 ms | §21 |
+| 开销归属 | 控制面往返 1–5 ms；产品 prompt 路径 62 ms ≈ 原始 turn 73 ms；宿主侧仅 4–9 ms | §22 / §23 |
+| 恢复包线 | 50k resume 1.09 s（达标）；RSS 582 MB（超基线 21% → **R-92**） | §12 |
+| 内存 | 长生命周期 8000 turn：553→574 MB，净增 ~0.3%/千 turn，**无泄漏** | §19 |
+| 列表性能 | 全局 2166 ms → ~30 ms；项目级 2577 ms → 2–5 ms | §11 / §17.2 |
+| soak | 60 分钟：43,053 turn / 0 失败 / 287 次重启 / 峰值 808 MB；8 小时进行中 | §14 / §18.1 |
+| 产物 | `.app` 1.8 GB + zip 493 MB + DMG 962 MB，含全部修复并复验；退出无残留 | §11 |
+| 评审 | 三轮独立评审：必修 6 + 建议 20 全部修复 | §18 |
+| 回滚 | 本机三进程演练通过（回滚不清理数据、切回即恢复） | `GRAY_RELEASE_ROLLBACK.md` |
+| Release blocker | **R-92**（恢复内存）、**R-93**（本地请求开销）——待产品决策 | `RISK_REGISTER.md` |
+
 ## 0. 约定
 
 ### 0.1 复现测试的写法（`test.failing`）
