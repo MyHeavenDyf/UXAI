@@ -976,9 +976,11 @@ test("octo_design/octo_code subagents carry design/code toolset", async () => {
       expect(evalPerm(design, "edit")).toBe("ask")
       expect(evalPerm(code, "write")).toBe("allow")
       expect(evalPerm(code, "edit")).toBe("ask")
-      // 防套娃 + 子代理默认不与用户交互(两者都只放行 critic_batch,见 SPEC-DES-012 用例)
+      // 防套娃 + 子代理默认不与用户交互(DMG 评审已移交 octo_critic,见 SPEC-DES-013 用例)
       expect(evalPerm(design, "task")).toBe("deny")
       expect(evalPerm(code, "task")).toBe("deny")
+      expect(Permission.disabled(["task"], design!.permission).has("task")).toBe(true)
+      expect(Permission.disabled(["task"], code!.permission).has("task")).toBe(true)
       // question 唯一例外:skill 在子会话内加载执行,需要用户确认的 skill(fastui 等)
       // 必须能在子会话里问——应答走前端树感知 dock,使用范围由提示词收窄
       expect(evalPerm(design, "question")).toBe("allow")
@@ -994,31 +996,79 @@ test("octo_design/octo_code subagents carry design/code toolset", async () => {
 
 // ── SPEC-DES-012:DMG 深评按批次派子代理 ─────────────────────────────────────
 
-// 执行 skill 的 octo_design / octo_code(路由在两者间不确定)task 候选只收敛到 critic_batch;
+// SPEC-DES-013 起只有 octo_critic 能派 critic_batch;octo_design / octo_code 恢复 deny,
 // critic_batch 不进其他 agent 的候选。
-test("SPEC-DES-012: critic_batch is only a task candidate for octo_design/octo_code", async () => {
+test("SPEC-DES-013: critic_batch is only a task candidate for octo_critic", async () => {
   await using tmp = await tmpdir()
   await WithInstance.provide({
     directory: tmp.path,
     fn: async () => {
-      const design = await load(tmp.path, (svc) => svc.get("octo_design"))
-      const code = await load(tmp.path, (svc) => svc.get("octo_code"))
-      const make = await load(tmp.path, (svc) => svc.get("octo_make"))
-      const general = await load(tmp.path, (svc) => svc.get("general"))
-      const insight = await load(tmp.path, (svc) => svc.get("octo_insight"))
-      for (const agent of [design, code]) {
-        expect(evalPermPattern(agent, "task", "critic_batch")).toBe("allow")
-        expect(evalPermPattern(agent, "task", "general")).toBe("deny")
-        expect(evalPermPattern(agent, "task", "explore")).toBe("deny")
-        expect(evalPermPattern(agent, "task", "octo_design")).toBe("deny")
-        expect(evalPermPattern(agent, "task", "octo_code")).toBe("deny")
-        expect(evalPermPattern(agent, "task", "insight_reader")).toBe("deny")
-        // 顺序锁:allow 排在 "*": "deny" 之后,task 工具本身可见
-        expect(Permission.disabled(["task"], agent!.permission).has("task")).toBe(false)
+      const critic = await load(tmp.path, (svc) => svc.get("octo_critic"))
+      expect(evalPermPattern(critic, "task", "critic_batch")).toBe("allow")
+      for (const other of ["general", "explore", "octo_design", "octo_code", "insight_reader", "octo_critic"]) {
+        expect(evalPermPattern(critic, "task", other)).toBe("deny")
       }
-      expect(evalPermPattern(make, "task", "critic_batch")).toBe("deny")
-      expect(evalPermPattern(general, "task", "critic_batch")).toBe("deny")
-      expect(evalPermPattern(insight, "task", "critic_batch")).toBe("deny")
+      // 顺序锁:allow 排在 "*": "deny" 之后,task 工具本身可见
+      expect(Permission.disabled(["task"], critic!.permission).has("task")).toBe(false)
+      for (const name of ["octo_design", "octo_code", "octo_make", "general", "octo_insight"]) {
+        const agent = await load(tmp.path, (svc) => svc.get(name))
+        expect(evalPermPattern(agent, "task", "critic_batch")).toBe("deny")
+        // octo_critic 只由 make 页直接建会话执行,不能被派发
+        expect(evalPermPattern(agent, "task", "octo_critic")).toBe("deny")
+      }
+    },
+  })
+})
+
+// 黑名单写法:skill 命令注入、bash 跑脚本、派深评;文件工具只能写评审目录(.critic/),原页面不可写。
+test("SPEC-DES-013: octo_critic runs the skill and writes only under .critic/", async () => {
+  await using tmp = await tmpdir()
+  await WithInstance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const critic = await load(tmp.path, (svc) => svc.get("octo_critic"))
+      expect(critic).toBeDefined()
+      // primary:前端对其会话执行 session.command,subagent 会被转成 subtask
+      expect(critic?.mode).toBe("primary")
+      expect(critic?.hidden).toBe(true)
+      for (const p of ["read", "glob", "grep", "bash", "skill"]) {
+        expect(evalPerm(critic, p)).toBe("allow")
+      }
+      // skill 不能被关:prompt.ts command() 注入 skill 模板前检查它
+      expect(Permission.disabled(["skill"], critic!.permission).has("skill")).toBe(false)
+      for (const p of [
+        "question",
+        "todowrite",
+        "webfetch",
+        "websearch",
+        "lsp",
+        "plan_exit",
+        "jimeng_image_generate",
+        "internel_image_generate",
+        "extract_document",
+      ]) {
+        expect(evalPerm(critic, p)).toBe("deny")
+      }
+      // 回归锁:黑名单写法,基础设施工具不能被连带关掉(同 critic_batch)
+      expect(Permission.disabled(["search_tools", "execute_tool", "invalid"], critic!.permission).size).toBe(0)
+      for (const ok of [
+        ".critic/首页-20261217-103000/report.md",
+        "outputs/.critic/首页-20261217-103000/quick/tasks.json",
+        "private/tmp/ws/.octo/ses_1/outputs/.critic/p-20261217-103000/quick/judgments.json",
+        "../../ws/pages/.critic/p-20261217-103000/visual_answers.json",
+        "outputs\\.critic\\p-20261217-103000\\tasks.json",
+      ]) {
+        expect(evalPermPattern(critic, "edit", ok)).toBe("allow")
+      }
+      for (const bad of [
+        "outputs/首页.html",
+        "private/tmp/ws/.octo/ses_1/outputs/approval.html",
+        "outputs/.history/首页.20261217-103000.agent/self.html",
+        "src/app.tsx",
+      ]) {
+        expect(evalPermPattern(critic, "edit", bad)).toBe("deny")
+      }
+      expect(evalPerm(critic, "external_directory")).toBe("ask")
     },
   })
 })
