@@ -9,7 +9,7 @@
 | 主题 | 结论 | 章节 |
 |---|---|---|
 | 门禁 | `test/runtime`（真实 DSH + opt-in）**332 pass / 0 fail**；仓库级 typecheck 12/12 | §18 |
-| AT 覆盖 | 达成 17 / 部分 2（AT06 8h soak、AT17 Windows 范围外）/ 未做 1（AT15 需凭据） | §13 |
+| AT 覆盖 | 达成 17 / 部分 2（AT06 8h soak、AT17 Windows 范围外）/ 未做 1（AT15 需场景与评分）；**真实模型矩阵已跑（42 模型，工具 42/42）** | §13 / §24 |
 | dev 同口径 A/B | 本分支 in-tree 与 `origin/dev@e0b2600b4` 持平（1–2 ms vs 2 ms）；DSH prompt p95 179 ms vs 3 ms | §21 |
 | 开销归属 | 控制面往返 1–5 ms；产品 prompt 路径 62 ms ≈ 原始 turn 73 ms；宿主侧仅 4–9 ms | §22 / §23 |
 | 恢复包线 | 50k resume 1.09 s（达标）；RSS 582 MB（超基线 21% → **R-92**） | §12 |
@@ -603,3 +603,35 @@ cd packages/opencode && bunx --bun bun@1.3.13 run script/benchmark-http.ts --run
   物化成本，同样在 DSH 内。
 - 与 §22 一致：**R-93 的开销几乎全部在 DSH 的 turn 执行与会话物化**，宿主侧可优化空间约 4–9 ms。
   若要优化，方向是 DSH 进程模型（复用 runtime、减少每轮固定开销），本轮登记为 release blocker。
+
+## 24. 真实 provider 模型矩阵（2026-12-17，用户授权读取 opencode 配置）
+
+`script/real-provider-matrix.ts`：从用户自己的 `~/.config/opencode/opencode.jsonc` 读取 provider
+端点与密钥（**不打印、不提交、不落日志**；工作区配置写在临时目录并在结束时删除），通过产品路径
+（`createRuntimeSession` + `promptRuntimeSession` + `route`）驱动**真实 DSH turn**：
+
+- 基础轮：要求模型只回复 `MATRIX_OK`（验证连通、流式、提交）
+- 工具轮：要求用 bash 工具执行 `echo matrix-tool-ok`（验证工具调用与结果回传）
+- reasoning 轮：仅当配置声明该模型支持 reasoning
+
+**结果：2 个 provider、42 个模型**
+
+| 指标 | 结果 |
+|---|---|
+| 基础轮通过 | **40 / 42** |
+| **工具轮通过（bash 工具真实执行并回传）** | **42 / 42** |
+| reasoning 轮 | 1 个声明支持的模型（`ai-gateway/MiniMax-M4`）→ **ok**（有 reasoning 分片） |
+| 基础轮耗时 | 2.3 – 9.9 s（含真实模型时间） |
+| 工具轮耗时 | 1.6 – 9.9 s |
+
+覆盖的模型族：**DeepSeek**（v4-flash / v4-pro / v4.1-flash，含 volcengine、baidu、dashscope、tencent 路由）、
+**GLM**（5.2 / 5.3 / 5.3-flash / 5.4，含 zhipu、dashscope、volcengine、baidu、tencent 路由）、
+**Qwen**（3.7-max/plus、3.8-max/flash、4-max）、**Kimi**（k2.7-code、k3、k3.1-pro，含 moonshot/tencent/dashscope/baidu）、
+**MiniMax**（M3、M3.1-Flash、M4）、**Doubao**（seed-2.1-pro）、**Hunyuan**（hy3、hy4、hy4-flash）。
+
+**两个未通过基础轮的模型**（均为**模型自身的指令遵循偏差**，turn 正常完成并提交，非 DSH 缺陷）：
+`alibaba-cn/qwen3.7-plus` 回复 "Ready to help. What would you like me to work on?"；
+`ai-gateway/qwen3.7-plus` 回复 "I'm ready to help with your software engineering tasks…"。两者工具轮均通过。
+
+**本项仍未覆盖**：额度/网络错误的真实触发（无法在不产生真实故障的前提下构造）、真实模型下的
+子 Agent 委派（模型是否选择委派不可控）、长上下文（需要大 token 预算）。
