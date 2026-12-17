@@ -488,6 +488,54 @@ function sessionStorageDirect(): SyncStorage {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 桌面端持久化写去抖(卡顿专项 2026-12):桌面 store-set 每次写都是 IPC → 主进程
+// electron-store 整文件重写;prompt 草稿等高频 store 每按键全量序列化+跨进程+落盘一次。
+// trailing 去抖把连续写合并成一次;getItem 穿透挂起值,避免去抖窗口内重建 store(切会话)
+// 读回旧值;removeItem / removePersisted 先取消挂起写,防删除后写复活;pagehide 尽力冲刷,
+// 丢写窗口收窄到进程崩溃场景。web / sessionStorage 路径不走这里,行为不变。
+const PERSIST_WRITE_DEBOUNCE_MS = 300
+
+type PendingWrite = {
+  value: string
+  timer: ReturnType<typeof setTimeout>
+  write: (value: string) => void
+}
+
+const pendingWrites = new Map<string, PendingWrite>()
+const pendingWriteKey = (storage: string | undefined, key: string) => `${storage ?? ""}\u0000${key}`
+
+function schedulePendingWrite(storage: string | undefined, key: string, value: string, write: (value: string) => void) {
+  const id = pendingWriteKey(storage, key)
+  clearTimeout(pendingWrites.get(id)?.timer)
+  const timer = setTimeout(() => {
+    pendingWrites.delete(id)
+    write(value)
+  }, PERSIST_WRITE_DEBOUNCE_MS)
+  pendingWrites.set(id, { value, timer, write })
+}
+
+function cancelPendingWrite(storage: string | undefined, key: string) {
+  const id = pendingWriteKey(storage, key)
+  clearTimeout(pendingWrites.get(id)?.timer)
+  pendingWrites.delete(id)
+}
+
+function flushPendingWrites() {
+  for (const [id, pending] of pendingWrites) {
+    clearTimeout(pending.timer)
+    pendingWrites.delete(id)
+    pending.write(pending.value)
+  }
+}
+
+let pagehideFlushHooked = false
+function hookPagehideFlush() {
+  if (pagehideFlushHooked || typeof window !== "object") return
+  pagehideFlushHooked = true
+  window.addEventListener("pagehide", () => flushPendingWrites())
+}
+
 export const PersistTesting = {
   localStorageDirect,
   localStorageWithPrefix,
@@ -495,6 +543,10 @@ export const PersistTesting = {
   migrateLegacy,
   normalize,
   workspaceStorage,
+  pendingWrites,
+  schedulePendingWrite,
+  cancelPendingWrite,
+  flushPendingWrites,
 }
 
 export const Persist = {
@@ -536,6 +588,8 @@ export function removePersisted(
   const isDesktop = platform?.platform === "desktop" && !!platform.storage
 
   if (isDesktop) {
+    // 先取消同 key 的挂起去抖写,防止 remove 后 300ms 内 timer 触发把值写回复活。
+    cancelPendingWrite(target.storage, target.key)
     void platform.storage?.(target.storage)?.removeItem(target.key)
     for (const storage of target.legacyStorageNames ?? []) {
       void platform.storage?.(storage)?.removeItem(target.key)
@@ -621,8 +675,13 @@ export function persisted<T>(
       .map((name) => platform.storage?.(name) as AsyncStorage | undefined)
       .filter((x) => !!x)
 
+    hookPagehideFlush()
+
     const api: AsyncStorage = {
       getItem: async (key) => {
+        // 去抖窗口内挂起值就是即将落盘的值,直接透出,避免切会话重建 store 读回旧数据。
+        const queued = pendingWrites.get(pendingWriteKey(config.storage, key))
+        if (queued) return queued.value
         const value = await readCurrentAsync({ storage: current, key, defaults, migrate: config.migrate })
         if (value !== undefined) return value
         return migrateLegacyAsync({
@@ -636,9 +695,14 @@ export function persisted<T>(
         })
       },
       setItem: async (key, value) => {
-        await current.setItem(key, value)
+        schedulePendingWrite(config.storage, key, value, (next) =>
+          current.setItem(key, next).catch((err: unknown) => {
+            console.warn("[persist] 桌面去抖写失败", { key, err })
+          }),
+        )
       },
       removeItem: async (key) => {
+        cancelPendingWrite(config.storage, key)
         await current.removeItem(key)
       },
     }
