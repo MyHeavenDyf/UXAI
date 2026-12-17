@@ -1161,6 +1161,7 @@ export const dict = {
   "memory.dialog.save": "Save",
   "memory.dialog.saved": "Memory saved",
   "memory.dialog.saveFailed": "Failed to save the memory. Please try again later.",
+  "memory.dialog.duplicate": "A memory with the same title and content already exists in the list.",
   "memory.dialog.topicConflict": "The same memory already exists in the target scope, so nothing was changed to avoid overwriting it. Keep it in its current scope, or update the existing one first.",
   "memory.dialog.moveFailed": "The memory could not be moved to the target scope. The original memory is unchanged — please try again later.",
   "memory.dialog.sensitiveContent": "The content contains what looks like a key or credential and cannot be saved.",

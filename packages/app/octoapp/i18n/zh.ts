@@ -1027,6 +1027,7 @@ export const dict = {
   "memory.dialog.save": "保存",
   "memory.dialog.saved": "已保存",
   "memory.dialog.saveFailed": "保存记忆失败,请稍后重试。",
+  "memory.dialog.duplicate": "当前列表中已存在相同标题和内容的记忆,不能重复添加。",
   "memory.dialog.topicConflict": "目标作用范围中已存在相同的记忆,为避免覆盖未执行变更。请保留在当前作用范围,或先处理目标范围中的那条记忆。",
   "memory.dialog.moveFailed": "记忆未能移动到目标作用范围,原有记忆保持不变,请稍后重试。",
   "memory.dialog.sensitiveContent": "内容中包含疑似密钥或凭据的信息,无法保存。",

@@ -31,6 +31,7 @@ import {
   errorText,
   formOf,
   formatTime,
+  hasDuplicateMemory,
   matchesQuery,
   saveErrorKey,
   unwrapArray,
@@ -917,6 +918,11 @@ export const DialogMemory: Component = () => {
           : undefined
     if (overLimit) {
       showToast({ variant: "error", title: t(overLimit) })
+      return
+    }
+    // 当前列表中已有相同标题与内容的记忆时不允许重复保存(编辑时忽略自身)
+    if (hasDuplicateMemory(currentRows(), editor.form, editor.row)) {
+      showToast({ variant: "error", title: t("memory.dialog.duplicate") })
       return
     }
     if (await store.save(editor.form, editor.row)) {

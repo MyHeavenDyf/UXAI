@@ -74,6 +74,17 @@ export const matchesQuery = (row: MemoryRow, query: string) => {
   return [displayTitle(row), row.content, row.source_session_title ?? ""].some((text) => text.toLowerCase().includes(q))
 }
 
+// 保存前的去重校验:当前列表中已存在标题与内容都相同的记忆时不允许重复保存。
+// 按提交值比较(标题、内容都去除首尾空白,标题取列表里展示的名称);
+// 编辑时忽略正在编辑的那一行(它会被本次保存覆盖,不算重复)
+export const hasDuplicateMemory = (rows: MemoryRow[], form: MemoryForm, current?: MemoryRow) =>
+  rows.some(
+    (row) =>
+      !(current && sameRow(row, current)) &&
+      displayTitle(row) === form.title.trim() &&
+      row.content.trim() === form.content.trim(),
+  )
+
 export const formatTime = (time: number) => {
   const d = new Date(time)
   const pad = (n: number) => String(n).padStart(2, "0")
