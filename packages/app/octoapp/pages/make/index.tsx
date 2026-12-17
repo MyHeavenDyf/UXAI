@@ -22,6 +22,7 @@ import {
 import { ensureArtifactFiles, invalidateArtifactFiles, artifactFilesGeneration } from "./utils/artifact-files-cache"
 import { fetchTabContent, invalidateTabContent, tabContentGeneration } from "./utils/tab-content-cache"
 import { createChildSyncQueue } from "./utils/child-sync-queue"
+import { createTabBaselineTracker } from "./utils/tab-baseline-tracker"
 import type { Message, Session, SessionStatus, UserMessage } from "@opencode-ai/sdk/v2/client"
 import type { FilePartInput, TextPartInput } from "@opencode-ai/sdk/v2/client"
 import { Binary } from "@opencode-ai/core/util/binary"
@@ -1602,8 +1603,11 @@ const sessionMessagesLoaded = createMemo(() => {
     return true
   }
 
+  // 上一轮 children 恢复是否因主会话未就绪而放弃（放弃后需要在下一次就绪时重试）
+  let childRestoreGaveUp = false
+
   const childSyncQueue = createChildSyncQueue({
-    sync: (id, source) => syncChildSessionOnce(id, source),
+    sync: async (id, source) => (await syncChildSessionOnce(id, source)) === true,
     isLoaded: (id) => loadedChildSessions.has(id),
     probeReady: probeMainSessionReady,
     maxAttempts: CHILD_READY_MAX_ATTEMPTS,
@@ -1612,9 +1616,12 @@ const sessionMessagesLoaded = createMemo(() => {
       console.warn("[MakePage] main session not ready, retry child sync", { sessionID: params.id, attempt }),
     onGiveUp: () =>
       console.warn("[MakePage] skip child session sync this round: main session not ready", { sessionID: params.id }),
+    onSyncFailed: (id, source, attempt, final) =>
+      console.warn("[MakePage] child session sync failed", { sessionID: id, source, attempt, final }),
   })
   createEffect(on(() => params.id, () => {
     childSyncQueue.reset()
+    childRestoreGaveUp = false
   }))
 
   function enqueueChildSync(id: string, source: string, priority = 1) {
@@ -1622,19 +1629,131 @@ const sessionMessagesLoaded = createMemo(() => {
   }
 
   /** 子会话恢复让路首屏：主会话就绪探测通过后才发起 children 查询与同步；
-   *  未就绪按退避重试，超过上限则本轮跳过（不抢占主会话加载）。 */
+   *  未就绪按退避重试，超过上限则本轮放弃（不抢占主会话加载），并标记待主会话就绪后重试。 */
   async function restoreChildSessionsAfterFirstPaint(sid: string) {
     for (let attempt = 0; attempt < CHILD_READY_MAX_ATTEMPTS; attempt++) {
       if (params.id !== sid) return null
       if (await probeMainSessionReady()) {
         if (params.id !== sid) return null
+        childRestoreGaveUp = false
         return restoreChildSessionsFor(sid)
       }
       console.warn("[MakePage] main session not ready, retry child restore", { sessionID: sid, attempt })
       await new Promise((resolve) => setTimeout(resolve, CHILD_READY_RETRY_DELAY_MS))
     }
     console.warn("[MakePage] skip child session restore this round: main session not ready", { sessionID: sid })
+    if (params.id === sid) childRestoreGaveUp = true
     return null
+  }
+
+  /** 主会话真正就绪（消息进入 Store）后：恢复被放弃的队列任务，并在上一轮放弃时重跑 children 恢复。
+   *  只在「未就绪 → 就绪」的跳变上触发一次，避免重复调度与无限轮询。 */
+  createEffect(on(sessionMessagesLoaded, (loaded, prev) => {
+    if (!loaded || prev !== false) return
+    const sid = params.id
+    if (!sid) return
+    childSyncQueue.resume()
+    if (childRestoreGaveUp) void runChildRestore(sid)
+  }))
+
+  /** 恢复子会话（children 查询 + Plan/Pattern 状态校验）。
+   *  可重入：主会话就绪后的重试、放弃后的 resume 都会再次调用；
+   *  内部按会话 id 丢弃过期结果。 */
+  async function runChildRestore(
+    capturedSid: string,
+    readCachedPlanSid?: () => string | null,
+    readCachedPatternSid?: () => string | null,
+  ) {
+    setPhase2Pending(true)
+    try {
+      const restored = await restoreChildSessionsAfterFirstPaint(capturedSid)
+      if (params.id !== capturedSid || !restored) return
+      // 缓存 ID 在恢复完成时读取（与会话切换 effect 里的扫描结果保持一致）；
+      // 重试路径没有 effect 局部变量，退回会话级缓存。
+      const restoredPlanSid = readCachedPlanSid?.() ?? _planChildSessionCache[capturedSid] ?? null
+      const restoredPatternSubSid = readCachedPatternSid?.() ?? _patternSubChildCache[capturedSid] ?? null
+
+
+      // 缓存/同步扫描得到的 Plan/Pattern ID 必须经过当前子会话列表校验：
+      // 过期 ID 回退到最近更新的有效子会话；结束状态只禁止激活，不阻止历史同步。
+      const planDecision = decideCachedChildRestore({
+        cachedID: restoredPlanSid,
+        activeID: activePlanSessionId(),
+        latest: restored.plan,
+        ended: !!localStorage.getItem(PLAN_ENDED_LOCALSTORAGE_PREFIX + capturedSid),
+        syncFailed: !!restored.plan && restored.failed.has(restored.plan.id),
+      })
+      if (planDecision.action === "activate") {
+        if (restoredPlanSid && activePlanSessionId() === restoredPlanSid) setActivePlanSessionId(null)
+        localStorage.setItem(PLAN_CHILD_LOCALSTORAGE_PREFIX + capturedSid, planDecision.id)
+        _planChildSessionCache[capturedSid] = planDecision.id
+        setPlanEndedForSession(null)
+        setPlanEndedMap(prev => ({ ...prev, [capturedSid]: false }))
+        setActivePlanSessionId(planDecision.id)
+        setPlanParentSessionId(capturedSid)
+        setHasChildPlanSession(true)
+        setResultViewMode("plan")
+        setPlanPhaseMap(prev => ({ ...prev, [capturedSid]: "strategy" }))
+      } else if (planDecision.action === "ended") {
+        if (restoredPlanSid && activePlanSessionId() === restoredPlanSid) setActivePlanSessionId(null)
+        if (planDecision.id) {
+          localStorage.setItem(PLAN_CHILD_LOCALSTORAGE_PREFIX + capturedSid, planDecision.id)
+          _planChildSessionCache[capturedSid] = planDecision.id
+        }
+        setPlanEndedForSession(capturedSid)
+        setPlanEndedMap(prev => ({ ...prev, [capturedSid]: true }))
+      } else if (planDecision.action === "clear") {
+        if (activePlanSessionId() === restoredPlanSid) setActivePlanSessionId(null)
+        setPlanParentSessionId(null)
+        setHasChildPlanSession(false)
+        localStorage.removeItem(PLAN_CHILD_LOCALSTORAGE_PREFIX + capturedSid)
+        delete _planChildSessionCache[capturedSid]
+        if (resultViewMode() === "plan") setResultViewMode("files")
+      }
+
+      const patternDecision = decideCachedChildRestore({
+        cachedID: restoredPatternSubSid,
+        activeID: activePatternSessionId(),
+        latest: restored.pattern,
+        ended: !!localStorage.getItem(PATTERN_SUB_ENDED_LS + capturedSid),
+        syncFailed: !!restored.pattern && restored.failed.has(restored.pattern.id),
+      })
+      if (patternDecision.action === "activate") {
+        if (restoredPatternSubSid && activePatternSessionId() === restoredPatternSubSid) {
+          setActivePatternSessionId(null)
+        }
+        localStorage.setItem(PATTERN_SUB_CHILD_LS + capturedSid, patternDecision.id)
+        _patternSubChildCache[capturedSid] = patternDecision.id
+        lastEnrichedPatternMatchMsgId = null
+        lastEnrichedModuleListMsgId = null
+        setActivePatternSessionId(patternDecision.id)
+        setPatternSubParentSessionId(capturedSid)
+        setPatternUserInput(localStorage.getItem(PATTERN_SUB_USER_INPUT_LS + capturedSid) ?? "")
+      } else if (patternDecision.action === "ended") {
+        if (restoredPatternSubSid && activePatternSessionId() === restoredPatternSubSid) {
+          setActivePatternSessionId(null)
+        }
+        if (patternDecision.id) {
+          localStorage.setItem(PATTERN_SUB_CHILD_LS + capturedSid, patternDecision.id)
+          _patternSubChildCache[capturedSid] = patternDecision.id
+        }
+        setPatternEnded(true)
+      } else if (patternDecision.action === "clear") {
+        if (activePatternSessionId() === restoredPatternSubSid) {
+          setActivePatternSessionId(null)
+          setPatternSubParentSessionId(null)
+        }
+        localStorage.removeItem(PATTERN_SUB_CHILD_LS + capturedSid)
+        delete _patternSubChildCache[capturedSid]
+      }
+    } catch (error) {
+      console.warn("[MakePage] restore child sessions failed", {
+        sessionID: capturedSid,
+        error: String(error),
+      })
+    } finally {
+      if (params.id === capturedSid) setPhase2Pending(false)
+    }
   }
 
   const sortMessages = (messages: Message[]) => messages.sort((a, b) => {
@@ -4326,94 +4445,7 @@ const sessionMessagesLoaded = createMemo(() => {
       // 会话切换时统一恢复子 session：一次 session.children 查询完成发现、过滤与同步。
       // 同一 session 的 sync.data.session 更新不再重复触发网络恢复；新子 session 由创建流程直接登记。
       if (newSid !== prevSid) {
-        const capturedSid = newSid!
-        setPhase2Pending(true)
-        void restoreChildSessionsAfterFirstPaint(capturedSid)
-          .then((restored) => {
-            if (params.id !== capturedSid || !restored) return
-
-            // 缓存/同步扫描得到的 Plan/Pattern ID 必须经过当前子会话列表校验：
-            // 过期 ID 回退到最近更新的有效子会话；结束状态只禁止激活，不阻止历史同步。
-            const planDecision = decideCachedChildRestore({
-              cachedID: restoredPlanSid,
-              activeID: activePlanSessionId(),
-              latest: restored.plan,
-              ended: !!localStorage.getItem(PLAN_ENDED_LOCALSTORAGE_PREFIX + capturedSid),
-              syncFailed: !!restored.plan && restored.failed.has(restored.plan.id),
-            })
-            if (planDecision.action === "activate") {
-              if (restoredPlanSid && activePlanSessionId() === restoredPlanSid) setActivePlanSessionId(null)
-              localStorage.setItem(PLAN_CHILD_LOCALSTORAGE_PREFIX + capturedSid, planDecision.id)
-              _planChildSessionCache[capturedSid] = planDecision.id
-              setPlanEndedForSession(null)
-              setPlanEndedMap(prev => ({ ...prev, [capturedSid]: false }))
-              setActivePlanSessionId(planDecision.id)
-              setPlanParentSessionId(capturedSid)
-              setHasChildPlanSession(true)
-              setResultViewMode("plan")
-              setPlanPhaseMap(prev => ({ ...prev, [capturedSid]: "strategy" }))
-            } else if (planDecision.action === "ended") {
-              if (restoredPlanSid && activePlanSessionId() === restoredPlanSid) setActivePlanSessionId(null)
-              if (planDecision.id) {
-                localStorage.setItem(PLAN_CHILD_LOCALSTORAGE_PREFIX + capturedSid, planDecision.id)
-                _planChildSessionCache[capturedSid] = planDecision.id
-              }
-              setPlanEndedForSession(capturedSid)
-              setPlanEndedMap(prev => ({ ...prev, [capturedSid]: true }))
-            } else if (planDecision.action === "clear") {
-              if (activePlanSessionId() === restoredPlanSid) setActivePlanSessionId(null)
-              setPlanParentSessionId(null)
-              setHasChildPlanSession(false)
-              localStorage.removeItem(PLAN_CHILD_LOCALSTORAGE_PREFIX + capturedSid)
-              delete _planChildSessionCache[capturedSid]
-              if (resultViewMode() === "plan") setResultViewMode("files")
-            }
-
-            const patternDecision = decideCachedChildRestore({
-              cachedID: restoredPatternSubSid,
-              activeID: activePatternSessionId(),
-              latest: restored.pattern,
-              ended: !!localStorage.getItem(PATTERN_SUB_ENDED_LS + capturedSid),
-              syncFailed: !!restored.pattern && restored.failed.has(restored.pattern.id),
-            })
-            if (patternDecision.action === "activate") {
-              if (restoredPatternSubSid && activePatternSessionId() === restoredPatternSubSid) {
-                setActivePatternSessionId(null)
-              }
-              localStorage.setItem(PATTERN_SUB_CHILD_LS + capturedSid, patternDecision.id)
-              _patternSubChildCache[capturedSid] = patternDecision.id
-              lastEnrichedPatternMatchMsgId = null
-              lastEnrichedModuleListMsgId = null
-              setActivePatternSessionId(patternDecision.id)
-              setPatternSubParentSessionId(capturedSid)
-              setPatternUserInput(localStorage.getItem(PATTERN_SUB_USER_INPUT_LS + capturedSid) ?? "")
-            } else if (patternDecision.action === "ended") {
-              if (restoredPatternSubSid && activePatternSessionId() === restoredPatternSubSid) {
-                setActivePatternSessionId(null)
-              }
-              if (patternDecision.id) {
-                localStorage.setItem(PATTERN_SUB_CHILD_LS + capturedSid, patternDecision.id)
-                _patternSubChildCache[capturedSid] = patternDecision.id
-              }
-              setPatternEnded(true)
-            } else if (patternDecision.action === "clear") {
-              if (activePatternSessionId() === restoredPatternSubSid) {
-                setActivePatternSessionId(null)
-                setPatternSubParentSessionId(null)
-              }
-              localStorage.removeItem(PATTERN_SUB_CHILD_LS + capturedSid)
-              delete _patternSubChildCache[capturedSid]
-            }
-          })
-          .catch((error) => {
-            console.warn("[MakePage] restore child sessions failed", {
-              sessionID: capturedSid,
-              error: String(error),
-            })
-          })
-          .finally(() => {
-            if (params.id === capturedSid) setPhase2Pending(false)
-          })
+        void runChildRestore(newSid!, () => restoredPlanSid, () => restoredPatternSubSid)
       }
       return
 
@@ -4553,16 +4585,13 @@ const sessionMessagesLoaded = createMemo(() => {
 
   // 恢复代次：每次会话切换递增；旧任务的迟到结果一律丢弃（不能写进新会话的 tabStore）
   let tabRestoreToken = 0
-  // 同一 session 内每个 tab 只建一次历史基线（onTabOpen 会写 init 版本，重复调用会产生多余版本）
-  const baselinedTabs = new Set<string>()
-  // 基线在途表：同一 tab 的并发触发只执行一次；失败后清理，允许下次激活重试。
-  // 注意：会话切换时**不能**清空这张表——清空不会取消在途的 onTabOpen()，
-  // 快速 A→B→A 会让同一 tab 再次发起基线（两个并发 onTabOpen 可能各记一条 init 版本）。
-  // 条目按 `${sessionID}\n${tabID}` 记录，完成后自行按 identity 清理，内存有界。
-  const baselineInflight = new Map<string, Promise<void>>()
+  // 历史基线去重器（utils/tab-baseline-tracker.ts）：
+  // - 同一 `sessionID + tabID` 的 onTabOpen 只成功执行一次，成功状态跨会话切换保留（A→B→A 不重复建基线）；
+  // - 并发触发共享同一个在途任务；失败不记录，允许下次激活/恢复重试；
+  // - 状态有界（LRU），不随会话切换清空。
+  const baselineTracker = createTabBaselineTracker()
   createEffect(on(() => params.id, () => {
     tabRestoreToken++
-    baselinedTabs.clear()
   }))
 
   async function hydrateTabContent(tab: ResultTab, isCurrent: () => boolean) {
@@ -4577,30 +4606,19 @@ const sessionMessagesLoaded = createMemo(() => {
   }
 
   async function baselineTabHistory(tab: ResultTab, isCurrent: () => boolean) {
+    // 已切走：不发起新的基线任务（在途任务允许完成并记录成功，UI 写回仍由 controller 内部按 activeTab 保护）
+    if (!isCurrent()) return
     const key = `${params.id}\n${tab.id}`
-    if (baselinedTabs.has(key)) return
-    const pending = baselineInflight.get(key)
-    if (pending) return pending
-    const task = (async () => {
-      if (!isCurrent()) return
-      try {
-        await historyController.onTabOpen(tab, undefined)
-        // 只有成功后才标记：失败时下次激活该 tab 仍可重试
-        if (isCurrent()) baselinedTabs.add(key)
-      } catch (error) {
-        // 单个 tab 失败不阻断其它 tab 的恢复
-        console.warn("[MakePage] tab history baseline failed", {
-          sessionID: params.id,
-          tabID: tab.id,
-          error: String(error),
-        })
-      }
-    })()
-    baselineInflight.set(key, task)
-    void task.finally(() => {
-      if (baselineInflight.get(key) === task) baselineInflight.delete(key)
-    })
-    return task
+    try {
+      await baselineTracker.run(key, () => historyController.onTabOpen(tab, undefined))
+    } catch (error) {
+      // 单个 tab 失败不阻断其它 tab 的恢复；tracker 未记录成功，下次可重试
+      console.warn("[MakePage] tab history baseline failed", {
+        sessionID: params.id,
+        tabID: tab.id,
+        error: String(error),
+      })
+    }
   }
 
   /** 恢复后的内容水合：有 filePath 的 tab 从服务端读文件内容，并为 html tab 重建版本历史基线。

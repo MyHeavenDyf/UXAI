@@ -17,6 +17,7 @@ describe("createChildSyncQueue", () => {
     const queue = createChildSyncQueue({
       sync: async (id) => {
         synced.push(id)
+        return true
       },
       isLoaded: () => false,
       probeReady: async () => true,
@@ -37,6 +38,7 @@ describe("createChildSyncQueue", () => {
     const queue = createChildSyncQueue({
       sync: async (id) => {
         synced.push(id)
+        return true
       },
       isLoaded: () => false,
       probeReady: async () => {
@@ -58,6 +60,93 @@ describe("createChildSyncQueue", () => {
     expect(probes).toBe(3)
     expect(gaveUp).toBe(true)
     expect(synced).toEqual([])
+    // 任务保留在队列，等待 resume / 再次入队
+    expect(queue.pending()).toBe(1)
+  })
+
+  test("放弃后主会话就绪：resume() 让原任务自动执行", async () => {
+    let ready = false
+    const synced: string[] = []
+    const queue = createChildSyncQueue({
+      sync: async (id) => {
+        synced.push(id)
+        return true
+      },
+      isLoaded: () => false,
+      probeReady: async () => ready,
+      maxAttempts: 2,
+      retryDelayMs: 1,
+      sleep: async () => {},
+    })
+
+    queue.enqueue("child", "scan")
+    await tick()
+    await tick()
+    expect(synced).toEqual([])
+
+    // 主会话真正就绪后触发 resume（不需要用户切换会话或新任务入队）
+    ready = true
+    queue.resume()
+    await tick()
+    await tick()
+
+    expect(synced).toEqual(["child"])
+    expect(queue.pending()).toBe(0)
+  })
+
+  test("放弃后同一任务再次 enqueue 会重新调度", async () => {
+    let probes = 0
+    let ready = false
+    const synced: string[] = []
+    const queue = createChildSyncQueue({
+      sync: async (id) => {
+        synced.push(id)
+        return true
+      },
+      isLoaded: () => false,
+      probeReady: async () => {
+        probes++
+        return ready
+      },
+      maxAttempts: 1,
+      retryDelayMs: 1,
+      sleep: async () => {},
+    })
+
+    queue.enqueue("child", "scan")
+    await tick()
+    expect(synced).toEqual([])
+    expect(queue.pending()).toBe(1)
+
+    ready = true
+    queue.enqueue("child", "scan")
+    await tick()
+    await tick()
+
+    expect(synced).toEqual(["child"])
+    expect(queue.pending()).toBe(0)
+  })
+
+  test("同一 token 只保留一个就绪探测 waiter", async () => {
+    let probes = 0
+    const queue = createChildSyncQueue({
+      sync: async () => true,
+      isLoaded: () => false,
+      probeReady: async () => {
+        probes++
+        return false
+      },
+      maxAttempts: 1,
+      sleep: async () => {},
+    })
+
+    queue.enqueue("a", "scan")
+    queue.enqueue("b", "scan")
+    queue.enqueue("c", "scan")
+    await tick()
+    await tick()
+
+    expect(probes).toBe(1)
   })
 
   test("已加载的子会话不再入队", async () => {
@@ -65,6 +154,7 @@ describe("createChildSyncQueue", () => {
     const queue = createChildSyncQueue({
       sync: async (id) => {
         synced.push(id)
+        return true
       },
       isLoaded: (id) => id === "loaded",
       probeReady: async () => true,
@@ -82,47 +172,79 @@ describe("createChildSyncQueue", () => {
       sync: async (id) => {
         synced.push(id)
         if (id === "a-child") await gate.promise
+        return true
       },
       isLoaded: () => false,
       probeReady: async () => true,
     })
 
-    // 会话 A：入队并开始 drain，阻塞在 a-child
     queue.enqueue("a-child", "scan")
     await tick()
     expect(synced).toEqual(["a-child"])
 
-    // 切换到会话 B：reset 清空旧队列并作废旧 drain
     queue.reset()
     queue.enqueue("b-child", "scan")
     await tick()
     await tick()
 
-    // B 的任务必须已经执行（旧 drain 仍在途也不能挡住）
     expect(synced).toEqual(["a-child", "b-child"])
 
-    // 旧会话请求允许完成，但不会再处理任何任务
     gate.resolve()
     await tick()
     expect(synced).toEqual(["a-child", "b-child"])
   })
 
-  test("单个子会话同步失败不影响后续任务", async () => {
+  test("sync 返回 false 时按有限次数重试，仍失败则丢弃且不阻塞后续任务", async () => {
+    const attempts: string[] = []
+    const failures: Array<{ id: string; final: boolean }> = []
+    const queue = createChildSyncQueue({
+      sync: async (id) => {
+        attempts.push(id)
+        return id !== "flaky"
+      },
+      isLoaded: () => false,
+      probeReady: async () => true,
+      maxSyncRetries: 2,
+      syncRetryDelayMs: 1,
+      sleep: async () => {},
+      onSyncFailed: (id, _source, _attempt, final) => failures.push({ id, final }),
+    })
+
+    queue.enqueue("flaky", "scan", 2)
+    queue.enqueue("next", "scan", 1)
+    await tick()
+    await tick()
+    await tick()
+
+    // flaky: 1 次初始 + 2 次重试 = 3 次；next 只执行 1 次
+    expect(attempts.filter((id) => id === "flaky").length).toBe(3)
+    expect(attempts.filter((id) => id === "next").length).toBe(1)
+    expect(failures.at(-1)).toEqual({ id: "flaky", final: true })
+    expect(queue.pending()).toBe(0)
+  })
+
+  test("sync 抛异常时同样按重试处理，不阻塞后续任务", async () => {
     const synced: string[] = []
     const queue = createChildSyncQueue({
       sync: async (id) => {
         synced.push(id)
         if (id === "boom") throw new Error("sync failed")
+        return true
       },
       isLoaded: () => false,
       probeReady: async () => true,
+      maxSyncRetries: 1,
+      syncRetryDelayMs: 1,
+      sleep: async () => {},
     })
 
     queue.enqueue("boom", "scan", 2)
     queue.enqueue("next", "scan", 1)
     await tick()
     await tick()
+    await tick()
 
-    expect(synced).toEqual(["boom", "next"])
+    expect(synced.filter((id) => id === "boom").length).toBe(2)
+    expect(synced.filter((id) => id === "next").length).toBe(1)
   })
 })

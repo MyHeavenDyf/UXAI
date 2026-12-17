@@ -200,3 +200,18 @@
 
 
 
+
+---
+
+## 10. 第三轮评审（commit `61054f8`）问题的修复
+
+| 评审项 | 修复 |
+| --- | --- |
+| P1-1 重试耗尽后任务永久停留 | 队列新增 `resume()`；give-up 后任务保留在队列，**同一 id 再次 enqueue 会重新调度**（不再因 existing 命中直接 return）；同一 token 只保留一个就绪探测 waiter（`waitingToken`）；页面在「主会话未就绪 → 就绪」跳变时调用 `childSyncQueue.resume()`；`restoreChildSessionsAfterFirstPaint` 放弃时标记 `childRestoreGaveUp`，就绪后重跑 `runChildRestore`（`runChildRestore` 从会话切换 effect 抽出，可重入） |
+| P2-1 A→B→A 基线成功状态丢失 | 新增 `utils/tab-baseline-tracker.ts`：成功状态按 `${sessionID}\n${tabID}` 保留（**不再随会话切换清空**）、同 key 并发共享在途任务、失败不记录可重试、LRU 有界（默认 200）；已切走的会话不再发起新基线任务，在途任务允许完成并记录成功 |
+| P2-2 `sync()` 返回 false 被忽略 | 队列 `sync` 契约改为 `Promise<boolean>`；失败按 `maxSyncRetries`（默认 2）退避重试，最终失败记录 `onSyncFailed` 日志并丢弃（可被后续 enqueue / resume 重新入队）；单个任务失败不阻塞后续任务 |
+| 缺失测试 | `child-sync-queue.test.ts` 补：give-up → `resume()` 自动执行、放弃后同 id 再 enqueue 重新调度、单 waiter、`sync` 返回 false 的重试与最终丢弃、抛异常重试；新增 `tab-baseline-tracker.test.ts`：同 key 并发只跑一次、A→B→A 完成态不重复、在途态复用、失败可重试、跨 session/tab 隔离、LRU 淘汰 |
+
+验证：`bun typecheck` 通过；`bun test ./octoapp/pages/make ./octoapp/context ./octoapp/utils`：693 pass / 14 skip / 0 fail。
+
+仍待办：真实首屏绘制信号（目前为「消息就绪 + rAF + idle」近似）、分页边界观感、Session 列表重复请求的 Initiator 定位、真实 Design 页面冷/热缓存 P50/P95 回归。
