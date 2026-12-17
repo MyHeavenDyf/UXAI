@@ -158,6 +158,220 @@ describe("ModelStatus manager", () => {
     })
   })
 
+  test("sustained slow responses turn a healthy model yellow and recover", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({
+        speed: {
+          min_samples: 3,
+          consecutive_slow: 2,
+          slow_share: 0.6,
+          recover_consecutive: 2,
+          slow_ratio: 1.6,
+          absolute_floor_ms: 100,
+          absolute_ttft_ms: 1_000,
+        },
+      })
+      const run = (requestID: string, ttftMs: number) => {
+        begin(requestID)
+        ModelStatus.track.firstToken(requestID, ttftMs)
+        ModelStatus.track.end(requestID, "success")
+      }
+      for (const id of ["f1", "f2", "f3"]) run(id, 100)
+      expect(ModelStatus.get(KEY)?.availability).toBe("available")
+
+      run("s1", 5_000)
+      run("s2", 5_100)
+      expect(ModelStatus.get(KEY)?.availability).toBe("busy")
+      expect(ModelStatus.get(KEY)?.reasonCode).toBe("LOCAL_SPEED_SLOW")
+      expect(ModelStatus.get(KEY)?.speed).toBe("slow")
+
+      run("r1", 110)
+      run("r2", 120)
+      expect(ModelStatus.get(KEY)?.availability).toBe("available")
+      expect(ModelStatus.get(KEY)?.speed).toBe("normal")
+    })
+  })
+
+  test("throughput excludes the first token wait, so long prompts are not misread as slow", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({
+        speed: {
+          min_samples: 3,
+          consecutive_slow: 2,
+          slow_share: 0.6,
+          recover_consecutive: 2,
+          slow_ratio: 1.6,
+          absolute_floor_ms: 100,
+          absolute_ttft_ms: 1_000,
+        },
+      })
+      const run = (requestID: string, ttftMs: number, generationMs: number, outputTokens: number) => {
+        begin(requestID)
+        ModelStatus.track.firstToken(requestID, ttftMs)
+        ModelStatus.track.end(requestID, "success", undefined, { durationMs: ttftMs + generationMs, outputTokens })
+      }
+      // 基线：首 token 100ms，生成 1s / 100 token → 100 tokens/s
+      for (const id of ["f1", "f2", "f3"]) run(id, 100, 1_000, 100)
+      expect(ModelStatus.get(KEY)?.speed).toBe("normal")
+      // 长 prompt：TTFT 变慢，但生成速度不变（仍是 1s / 100 token）
+      run("s1", 5_000, 1_000, 100)
+      run("s2", 5_100, 1_000, 100)
+      expect(ModelStatus.get(KEY)?.speed).toBe("normal")
+      expect(ModelStatus.get(KEY)?.availability).toBe("available")
+    })
+  })
+
+  test("a retried request only samples the successful attempt", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({
+        speed: {
+          min_samples: 2,
+          consecutive_slow: 2,
+          slow_share: 0.6,
+          recover_consecutive: 2,
+          slow_ratio: 1.6,
+          absolute_floor_ms: 100,
+          absolute_ttft_ms: 1_000,
+        },
+      })
+      const run = (requestID: string, ttftMs: number) => {
+        begin(requestID)
+        ModelStatus.track.firstToken(requestID, ttftMs)
+        ModelStatus.track.end(requestID, "success")
+      }
+      for (const id of ["f1", "f2"]) run(id, 100)
+      expect(ModelStatus.get(KEY)?.speed).toBe("normal")
+
+      // 两条逻辑请求都经历「attempt 1 慢且失败 → attempt 2 快且成功」
+      for (const requestID of ["retry_1", "retry_2"]) {
+        // attempt 1：出了首 token（8s）后失败 → 进入重试等待
+        begin(requestID)
+        ModelStatus.track.firstToken(requestID, 8_000)
+        ModelStatus.track.attemptFailed(requestID, { statusCode: 500, message: "boom" })
+        expect(ModelStatus.get(KEY)?.activeRequests).toBe(0)
+        expect(ModelStatus.get(KEY)?.queuedRequests).toBe(1)
+
+        // attempt 2：同一个逻辑 requestID，实际 TTFT 只有 100ms，成功结束
+        begin(requestID)
+        ModelStatus.track.firstToken(requestID, 100)
+        ModelStatus.track.end(requestID, "success", undefined, { durationMs: 1_100, outputTokens: 100 })
+        expect(ModelStatus.get(KEY)?.queuedRequests).toBe(0)
+      }
+      // 样本必须来自 attempt 2：若沿用 attempt 1 的 8s TTFT，这里会变成 slow
+      expect(ModelStatus.get(KEY)?.speed).toBe("normal")
+      expect(ModelStatus.get(KEY)?.availability).toBe("available")
+    })
+  })
+
+  test("a slow successful attempt after a fast failed one is still judged slow", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({
+        speed: {
+          min_samples: 2,
+          consecutive_slow: 2,
+          slow_share: 0.6,
+          recover_consecutive: 2,
+          slow_ratio: 1.6,
+          absolute_floor_ms: 100,
+          absolute_ttft_ms: 1_000,
+        },
+      })
+      const run = (requestID: string, ttftMs: number) => {
+        begin(requestID)
+        ModelStatus.track.firstToken(requestID, ttftMs)
+        ModelStatus.track.end(requestID, "success")
+      }
+      for (const id of ["f1", "f2"]) run(id, 100)
+
+      begin("retry_2")
+      ModelStatus.track.firstToken("retry_2", 100)
+      ModelStatus.track.attemptFailed("retry_2", { statusCode: 500, message: "boom" })
+      for (const id of ["s1", "s2"]) {
+        begin("retry_2")
+        ModelStatus.track.firstToken("retry_2", 9_000)
+        ModelStatus.track.end("retry_2", "success")
+      }
+      expect(ModelStatus.get(KEY)?.speed).toBe("slow")
+    })
+  })
+
+  test("unreliable throughput data never yields NaN or a bogus slowdown", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({ speed: { min_samples: 2, consecutive_slow: 2, slow_share: 0.6, absolute_ttft_ms: 1_000 } })
+      const run = (requestID: string, ttftMs: number, metrics?: { durationMs?: number; outputTokens?: number }) => {
+        begin(requestID)
+        ModelStatus.track.firstToken(requestID, ttftMs)
+        ModelStatus.track.end(requestID, "success", undefined, metrics)
+      }
+      // 0 token / 生成时长 <= 0 / 无 usage：吞吐未知，不能因此判慢
+      run("z1", 100, { durationMs: 100, outputTokens: 0 })
+      run("z2", 110, { durationMs: 110, outputTokens: 100 })
+      run("z3", 105)
+      // 没有首 token 的请求不产生样本
+      begin("no_token")
+      ModelStatus.track.end("no_token", "success", undefined, { durationMs: 500, outputTokens: 100 })
+      expect(ModelStatus.get(KEY)?.speed).toBe("normal")
+      const detail = ModelStatus.get(KEY)?.speedDetail ?? ""
+      expect(detail).not.toContain("NaN")
+      expect(detail).not.toContain("Infinity")
+      expect(ModelStatus.health(KEY)?.status).toBe("healthy")
+    })
+  })
+
+  test("speed detail keeps updating while the model stays slow", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({
+        speed: {
+          min_samples: 3,
+          consecutive_slow: 2,
+          slow_share: 0.6,
+          recover_consecutive: 2,
+          slow_ratio: 1.6,
+          absolute_floor_ms: 100,
+          absolute_ttft_ms: 1_000,
+        },
+      })
+      const run = (requestID: string, ttftMs: number) => {
+        begin(requestID)
+        ModelStatus.track.firstToken(requestID, ttftMs)
+        ModelStatus.track.end(requestID, "success")
+      }
+      for (const id of ["f1", "f2", "f3"]) run(id, 100)
+      run("s1", 5_000)
+      run("s2", 5_100)
+      const first = ModelStatus.get(KEY)?.speedDetail
+      run("s3", 20_000)
+      const second = ModelStatus.get(KEY)?.speedDetail
+      expect(first).toBeDefined()
+      expect(second).toBeDefined()
+      expect(second).not.toBe(first)
+      // 本地慢速不得把 provider 健康改成不可用
+      expect(ModelStatus.health(KEY)?.status).toBe("healthy")
+    })
+  })
+
+  test("failed and auxiliary requests never contribute speed samples", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({ speed: { min_samples: 2, consecutive_slow: 2, slow_share: 0.6, absolute_ttft_ms: 1_000 } })
+      for (const id of ["aux_1", "aux_2"]) {
+        begin(id, { kind: "auxiliary" })
+        ModelStatus.track.firstToken(id, 9_000)
+        ModelStatus.track.end(id, "success")
+      }
+      begin("fail_1")
+      ModelStatus.track.firstToken("fail_1", 9_000)
+      ModelStatus.track.end("fail_1", "failed")
+      expect(ModelStatus.get(KEY)?.speed).toBe("unknown")
+    })
+  })
+
   test("an unclassified error never escalates the provider", async () => {
     await withInstance(() => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])

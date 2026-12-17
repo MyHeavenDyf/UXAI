@@ -15,6 +15,8 @@ const REASON_KEYS = {
   QUOTA_EXHAUSTED: "model.status.reason.quotaExhausted",
   MODEL_NOT_FOUND: "model.status.reason.modelNotFound",
   MODEL_ACCESS_DENIED: "model.status.reason.accessDenied",
+  MODEL_NOT_LISTED: "model.status.reason.notListed",
+  LOCAL_SPEED_SLOW: "model.status.reason.localSpeedSlow",
   PROVIDER_UNAVAILABLE: "model.status.reason.providerUnavailable",
   NETWORK_ERROR: "model.status.reason.networkError",
   REQUEST_TIMEOUT: "model.status.reason.timeout",
@@ -51,11 +53,18 @@ export function useModelStatusText() {
     if (status?.checking(providerID)) lines.push(language.t("model.status.checking"))
     if (value && status?.connected !== false) {
       const reasonKey = REASON_KEYS[value.reasonCode as keyof typeof REASON_KEYS] ?? "model.status.reason.unknown"
-      lines.push(language.t(reasonKey))
+      // 速度原因本身已表达"变慢"，把实测详情直接接在后面，避免重复一行。
+      const detail = value.reasonCode === "LOCAL_SPEED_SLOW" && value.speedDetail ? ` · ${value.speedDetail}` : ""
+      lines.push(`${language.t(reasonKey)}${detail}`)
       if (value.activeRequests > 0) lines.push(language.t("model.status.inUse", { count: value.activeRequests }))
       if (availability === "busy" && value.healthConfidence === "low") {
         lines.push(language.t("model.status.serviceUnconfirmed"))
       }
+    }
+    // 本地占用时 reason 是 LOCAL_REQUEST_*，速度信息单独补一行；必须写明是本地实测。
+    if (value?.speed === "slow" && value.reasonCode !== "LOCAL_SPEED_SLOW") {
+      const detail = value.speedDetail ? ` · ${value.speedDetail}` : ""
+      lines.push(`${language.t("model.status.speed.slow")}${detail}`)
     }
     if (status && !status.connected) lines.push(language.t("model.status.reason.networkError"))
     return lines.join(" · ")

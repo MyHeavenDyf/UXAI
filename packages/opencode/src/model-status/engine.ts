@@ -36,6 +36,12 @@ export interface DefinitiveFlag {
   at: number
 }
 
+/** Speed inference input: local measurement only, never a provider load claim. */
+export interface SpeedInput {
+  state: "unknown" | "normal" | "slow"
+  detail?: string
+}
+
 export interface EngineInput {
   modelKey: string
   providerID: string
@@ -45,6 +51,7 @@ export interface EngineInput {
   health?: HealthState
   definitive?: DefinitiveFlag
   checking?: boolean
+  speed?: SpeedInput
   now: number
   /** Monotonic counterpart of `now` (`performance.now()`); falls back to `now`. */
   nowMono?: number
@@ -67,6 +74,9 @@ export interface ComputedStatus {
   retryAfter?: number
   source: Source
   healthConfidence: "high" | "medium" | "low"
+  /** Local speed inference; only ever downgrades a healthy model to yellow. */
+  speed?: "unknown" | "normal" | "slow"
+  speedDetail?: string
 }
 
 const REASON_TEXT: Record<ReasonCode, string> = {
@@ -76,10 +86,12 @@ const REASON_TEXT: Record<ReasonCode, string> = {
   PROVIDER_BUSY: "Provider reported it is busy",
   PROVIDER_RATE_LIMITED: "Provider returned a temporary rate limit",
   HIGH_LATENCY: "Provider response time is degraded",
+  LOCAL_SPEED_SLOW: "Slow response measured on this client",
   AUTH_FAILED: "API key authentication failed",
   QUOTA_EXHAUSTED: "Account quota exhausted",
   MODEL_NOT_FOUND: "Model does not exist",
   MODEL_ACCESS_DENIED: "No access to this model",
+  MODEL_NOT_LISTED: "Model is missing from the provider model list",
   PROVIDER_UNAVAILABLE: "Provider is unreachable",
   NETWORK_ERROR: "Network unreachable, service state not confirmed",
   REQUEST_TIMEOUT: "Health check timed out",
@@ -148,7 +160,16 @@ export function compute(input: EngineInput): ComputedStatus {
         : "runtime"
     // `reason` 是面向用户的短文案，绝不透传 provider 原始错误体（可能含 prompt / 凭据）。
     const reason = REASON_TEXT[reasonCode]
-    return { ...base, availability, reasonCode, reason, source, healthConfidence: confidence }
+    return {
+      ...base,
+      availability,
+      reasonCode,
+      reason,
+      source,
+      healthConfidence: confidence,
+      speed: input.speed?.state ?? "unknown",
+      speedDetail: input.speed?.state === "slow" ? input.speed.detail : undefined,
+    }
   }
 
   // 1. model level definitive flag (never expires by TTL, cleared by a success)
@@ -178,8 +199,12 @@ export function compute(input: EngineInput): ComputedStatus {
     return emit("busy", reason, health?.source === "inference" ? "medium" : "high")
   }
 
-  // 7. healthy
-  if (healthStatus === "healthy") return emit("available", "IDLE", health?.source === "inference" ? "medium" : "high")
+  // 7. healthy — 速度推断只在这里生效：变慢降级为黄，但绝不覆盖红 / 降级 / 过期。
+  if (healthStatus === "healthy") {
+    // 本地实测推断：用专用 reason code，避免被读成服务商侧健康问题。
+    if (input.speed?.state === "slow") return emit("busy", "LOCAL_SPEED_SLOW", "medium")
+    return emit("available", "IDLE", health?.source === "inference" ? "medium" : "high")
+  }
 
   // 8. provider explicitly unknown
   return emit("unknown", health?.errorCode ?? "STATUS_UNKNOWN", "low")
@@ -194,6 +219,8 @@ export function signature(status: ComputedStatus): string {
     status.queuedRequests,
     status.retryAfter ?? "",
     status.healthConfidence,
+    status.speed ?? "",
+    status.speedDetail ?? "",
   ].join("|")
 }
 

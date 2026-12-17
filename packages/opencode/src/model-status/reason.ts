@@ -9,6 +9,10 @@ export const REASON_CODES = [
   "QUOTA_EXHAUSTED",
   "MODEL_NOT_FOUND",
   "MODEL_ACCESS_DENIED",
+  /** 未在服务商 /models 列表中出现：可能已下线、无权限或列表不完整（不标红）。 */
+  "MODEL_NOT_LISTED",
+  /** 本客户端实测响应变慢（推断，不代表服务商负载）。 */
+  "LOCAL_SPEED_SLOW",
   "PROVIDER_UNAVAILABLE",
   "NETWORK_ERROR",
   "REQUEST_TIMEOUT",
