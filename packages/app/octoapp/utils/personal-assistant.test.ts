@@ -36,12 +36,12 @@ import {
 } from "./personal-assistant"
 
 describe("assistantWsUrl（WS 地址：account 拼接 + 编码）", () => {
-  test("普通 account 原样拼接（§7 改版地址）", () => {
-    expect(assistantWsUrl("user01")).toBe("ws://7.185.127.103:3211/ws?account=user01")
+  test("普通 account 原样拼接（§7 改版地址：正式域名 + wss + 路径前缀）", () => {
+    expect(assistantWsUrl("user01")).toBe("wss://octo.hdesign.huawei.com/octo-welink-assist/ws?account=user01")
   })
 
   test("特殊字符 encodeURIComponent", () => {
-    expect(assistantWsUrl("a b")).toBe("ws://7.185.127.103:3211/ws?account=a%20b")
+    expect(assistantWsUrl("a b")).toBe("wss://octo.hdesign.huawei.com/octo-welink-assist/ws?account=a%20b")
   })
 })
 

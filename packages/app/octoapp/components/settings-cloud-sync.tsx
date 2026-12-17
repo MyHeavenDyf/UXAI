@@ -32,9 +32,19 @@ const DESC_STYLE = {
 } as const
 const AREA_STYLE = {
   "margin-top": "10px",
+  "margin-bottom": "30px",
   "border-radius": "8px",
   padding: "10px 36px",
   background: "rgba(0, 0, 0, 0.03)",
+} as const
+/** 解绑入口文本（ACTIVATE_PENDING「没找到助手」/ ACTIVE「没有收到消息」同款样式） */
+const UNBIND_LINK_STYLE = {
+  "text-align": "center",
+  color: "#0A59F7",
+  "font-size": "12px",
+  "margin-top": "4px",
+  "margin-bottom": "8px",
+  cursor: "pointer",
 } as const
 /** ACTIVE 态「在WeLink中给我发送消息」按钮：胶囊形（自适应宽 + 66px 全圆角） */
 const GREETING_BUTTON_STYLE = {
@@ -103,9 +113,9 @@ export const SettingsCloudSync: Component = () => {
     assistantGreet()
   }
 
-  /** ACTIVE 态「没有收到消息」：发 unbind 帧解绑 */
-  const requestUnbind = () => {
-    tracker.interaction({ module: "design", name: "assistant-unbind", extend: "{}" })
+  /** 解绑入口（ACTIVATE_PENDING「没找到助手」*/
+  const requestUnbind = (entry: "not-found" | "no-message") => {
+    tracker.interaction({ module: "design", name: "assistant-unbind", extend: JSON.stringify({ entry }) })
     assistantUnbind()
   }
 
@@ -124,7 +134,7 @@ export const SettingsCloudSync: Component = () => {
               生成原型云端同步并在WeLink内原型推送
             </span>
             <span style={{ "font-size": "12px", "line-height": "20px", color: "rgba(0, 0, 0, 0.6)" }}>
-              开启后将为您把生成后的设计原型自动同步云端，并为您通过应用号推送云端链接，可在WeLink应用号内查看
+              开启后将生成后的设计原型自动同步云端，并通过应用号推送云端链接，可在WeLink Octo Agent小助手内查看
             </span>
           </div>
           <div style={{ display: "flex", "align-items": "center", "flex-shrink": 0 }}>
@@ -161,6 +171,10 @@ export const SettingsCloudSync: Component = () => {
               <img src={pendingImg} alt="绑定完成" style={{ width: "150px", height: "150px", display: "block", margin: "0 auto 2px" }} />
               <div style={TITLE_STYLE}>绑定完成，请在WeLink中激活会话</div>
               <div style={DESC_STYLE}>请在 WeLink 中打开刚创建的助手发送任意一条消息即可完成激活</div>
+              {/* 「没找到助手」：解绑入口（需求 §7 line 388/390-391，同 ACTIVE 的「没有收到消息」行为） */}
+              <div role="button" tabindex={0} style={UNBIND_LINK_STYLE} onClick={() => requestUnbind("not-found")}>
+                没找到助手
+              </div>
             </Show>
             <Show when={phase() === "ACTIVE"}>
               <img src={readyImg} alt="激活成功" style={{ width: "150px", height: "150px", display: "block", margin: "0 auto 2px" }} />
@@ -169,19 +183,8 @@ export const SettingsCloudSync: Component = () => {
               <button type="button" style={GREETING_BUTTON_STYLE} onClick={sendGreeting}>
                 在WeLink中给我发送消息
               </button>
-              <div
-                role="button"
-                tabindex={0}
-                style={{
-                  "text-align": "center",
-                  color: "#0A59F7",
-                  "font-size": "12px",
-                  "margin-top": "4px",
-                  "margin-bottom": "8px",
-                  cursor: "pointer",
-                }}
-                onClick={requestUnbind}
-              >
+              {/* 「没有收到消息」：解绑入口（需求 §7，ACTIVE 态） */}
+              <div role="button" tabindex={0} style={UNBIND_LINK_STYLE} onClick={() => requestUnbind("no-message")}>
                 没有收到消息
               </div>
             </Show>
