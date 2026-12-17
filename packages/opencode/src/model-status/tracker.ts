@@ -61,9 +61,12 @@ export class RequestTracker {
       counted: COUNTED_KINDS.includes(input.kind),
       state: "active",
       attempt: input.attempt ?? (existing ? existing.attempt + 1 : 1),
+      // startedAt 沿用逻辑请求的起点（sweep 兜底按整条重试链计时）；
+      // firstTokenMs 是 attempt 级数据：重试必须重新测量，否则会把上一次 attempt 的
+      // TTFT 与本次 attempt 的生成耗时 / token 数混成一个不属于任何真实请求的样本。
       startedAt: existing?.startedAt ?? now,
       updatedAt: now,
-      firstTokenMs: existing?.firstTokenMs,
+      firstTokenMs: undefined,
     }
     this.entries.set(input.requestID, entry)
     this.emit(entry.modelKey)

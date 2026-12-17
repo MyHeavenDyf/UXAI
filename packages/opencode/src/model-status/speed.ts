@@ -90,6 +90,9 @@ export class SpeedTracker {
   constructor(private readonly source: "runtime" | "probe" = "runtime") {}
 
   add(sample: SpeedSample, config: SpeedConfig): void {
+    // 已经有吞吐基线、但本次拿不到 usage：吞吐信号未知，既不能算慢也不能算正常，
+    // 直接不入窗，避免绕过交叉验证把 slowShare 抬高、也避免污染基线。
+    if (this.source === "runtime" && this.baselineTps !== undefined && sample.tokensPerSec === undefined) return
     this.samples.push(sample)
     this.slowFlags.push(this.isSlow(sample, config))
     while (this.samples.length > config.window) {
@@ -161,7 +164,8 @@ export class SpeedTracker {
         ? config.absoluteTtftMs
         : Math.max(config.absoluteFloorMs, this.baselineMs * config.slowRatio)
     if (sample.ttftMs <= threshold) return false
-    // 吞吐交叉验证：有吞吐基线时必须同时变慢，避免把"prompt 长"当成模型变慢。
+    // 吞吐交叉验证：两边都有数据时必须同时变慢，避免把"prompt 长"当成模型变慢。
+    // （本次缺 usage 且已有基线的情况已在 add() 里直接跳过。）
     if (sample.tokensPerSec === undefined || this.baselineTps === undefined) return true
     return sample.tokensPerSec < this.baselineTps / config.slowRatio
   }

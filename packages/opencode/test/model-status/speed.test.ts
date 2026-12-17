@@ -78,6 +78,20 @@ describe("ModelStatusSpeed", () => {
     expect(tracker.evaluate(config, NOW + 40_000).state).toBe("slow")
   })
 
+  test("a sample without usage is skipped once a throughput baseline exists", () => {
+    const tracker = new SpeedTracker()
+    for (const ttftMs of [100, 110, 90, 105, 95]) tracker.add({ ttftMs, tokensPerSec: 50, at: NOW }, config)
+    const before = tracker.evaluate(config, NOW)
+    // TTFT 明显变慢，但这次没有 usage：吞吐未知，不能据此判慢，也不入窗。
+    tracker.add({ ttftMs: 9_000, at: NOW + 10_000 }, config)
+    const after = tracker.evaluate(config, NOW + 10_000)
+    expect(after.state).toBe("normal")
+    expect(after.samples).toBe(before.samples)
+    // 确实拿到变差的吞吐时仍然判慢
+    for (const ttftMs of [9_000, 9_100, 9_200]) tracker.add({ ttftMs, tokensPerSec: 5, at: NOW + 20_000 }, config)
+    expect(tracker.evaluate(config, NOW + 30_000).state).toBe("slow")
+  })
+
   test("conclusions expire without fresh samples", () => {
     const tracker = new SpeedTracker()
     feed(tracker, [100, 110, 90, 105, 95, 5_000, 5_100, 4_900])
