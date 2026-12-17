@@ -90,6 +90,11 @@ export class SpeedTracker {
   constructor(private readonly source: "runtime" | "probe" = "runtime") {}
 
   add(sample: SpeedSample, config: SpeedConfig): void {
+    // 距上一个样本已超过结论有效期：必须先彻底重置。evaluate() 未必在两次 add 之间被调用
+    // （探测兜底路径就是直接 add），只靠读路径重置会让新样本与过期的连续计数 / 基线 / 窗口
+    // 结合，单个样本就能重新判慢。
+    const last = this.samples[this.samples.length - 1]
+    if (last !== undefined && sample.at - last.at > config.staleMs) this.clear()
     // 已经有吞吐基线、但本次拿不到 usage：吞吐信号未知，既不能算慢也不能算正常，
     // 直接不入窗，避免绕过交叉验证把 slowShare 抬高、也避免污染基线。
     if (this.source === "runtime" && this.baselineTps !== undefined && sample.tokensPerSec === undefined) return
@@ -129,10 +134,16 @@ export class SpeedTracker {
   }
 
   evaluate(config: SpeedConfig, now: number): SpeedEvaluation {
+    if (!config.enabled) return { state: "unknown", samples: this.samples.length, source: this.source }
     const last = this.samples[this.samples.length - 1]
-    const stale = last === undefined || now - last.at > config.staleMs
-    if (!config.enabled || this.samples.length < config.minSamples || stale) {
-      if (stale) this.state = "unknown"
+    if (last === undefined || now - last.at > config.staleMs) {
+      // 结论过期必须彻底重置：只清 state 会让过期的窗口 / 连续计数 / 基线继续参与下一次判定。
+      this.clear()
+      return { state: "unknown", samples: 0, source: this.source }
+    }
+    if (this.samples.length < config.minSamples) {
+      // 样本不足时不得沿用旧结论：下一次 add 必须重新走完整判定。
+      this.state = "unknown"
       return { state: "unknown", samples: this.samples.length, source: this.source }
     }
     const sorted = this.samples.map((item) => item.ttftMs).sort((a, b) => a - b)

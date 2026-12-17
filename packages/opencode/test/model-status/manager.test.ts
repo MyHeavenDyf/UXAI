@@ -192,6 +192,40 @@ describe("ModelStatus manager", () => {
     })
   })
 
+  test("an expired speed conclusion cannot be re-triggered by a single request", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({
+        speed: {
+          min_samples: 2,
+          consecutive_slow: 2,
+          slow_share: 0.6,
+          recover_consecutive: 2,
+          slow_ratio: 1.6,
+          absolute_floor_ms: 100,
+          absolute_ttft_ms: 1_000,
+          stale_ms: 50,
+        },
+      })
+      const run = (requestID: string, ttftMs: number) => {
+        begin(requestID)
+        ModelStatus.track.firstToken(requestID, ttftMs)
+        ModelStatus.track.end(requestID, "success")
+      }
+      run("f1", 100)
+      run("f2", 110)
+      run("s1", 5_000)
+      run("s2", 5_100)
+      expect(ModelStatus.get(KEY)?.speed).toBe("slow")
+
+      // 样本过期后必须彻底重置：一条新的慢请求不能与旧的连续计数 / 窗口结合而立即变黄
+      Bun.sleepSync(80)
+      run("s3", 5_200)
+      expect(ModelStatus.get(KEY)?.speed).toBe("unknown")
+      expect(ModelStatus.get(KEY)?.availability).toBe("available")
+    })
+  })
+
   test("throughput excludes the first token wait, so long prompts are not misread as slow", async () => {
     await withInstance(() => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])

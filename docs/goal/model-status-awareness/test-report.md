@@ -119,4 +119,16 @@
 `utils/model-status-text.ts`（标题随 `reasonCode`、queued 行、暂无性能样本行、占用外环）、
 中英文文案，以及 `engine.test.ts` / `manager.test.ts` / `llm-integration.test.ts` 的断言改写与新增用例。
 
+### P1 修复：速度样本过期后彻底重置
+
+`SpeedTracker` 过期时原先只把 `state` 置为 `unknown`，窗口 / 连续计数 / 基线仍然保留，
+新样本会与过期状态结合而仅凭一条慢样本重新判慢。现改为 `add()` 与 `evaluate()` 两条路径
+都在过期时 `clear()`（窗口、连续慢 / 正常、TTFT 与吞吐基线全部清空），样本不足时也不再沿用旧结论。
+
+| 范围 | 命令 | 结果 |
+|---|---|---|
+| 服务端单测 + 集成 + 路由 | `bunx --bun bun@1.3.13 test test/model-status test/server/model-status-routes.test.ts` | **180 pass / 0 fail**（13 文件） |
+| 新增回归用例 | `speed.test.ts`（3 例）+ `manager.test.ts`（1 例） | 修复前 4 fail / 修复后全绿 |
+| 服务端类型检查 | `bun typecheck`（packages/opencode） | 通过 |
+
 未在本轮执行：Windows / Linux CI（推送后由 workflow 覆盖）、Electron E2E、真实服务商验证。

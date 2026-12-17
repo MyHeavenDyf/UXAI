@@ -34,6 +34,9 @@ slow(样本) = ttft > max(absolute_floor_ms, baseline × slow_ratio)      # 有�
 
 恢复：连续正常 ≥ recover_consecutive（滞回，防闪烁）
 失效：距上次样本 > stale_ms → unknown（不再判慢；颜色回到健康状态，置信度降级）
+      并**彻底重置**窗口 / 连续慢 / 连续正常 / 历史基线：过期样本不得参与下一次判定，
+      必须重新积累 min_samples 且再次满足连续慢 + 占比后才可能判慢。
+      `add()` 与 `evaluate()` 两条路径都会重置（探测兜底路径是直接 add，不经过 evaluate）。
 ```
 
 ## 与状态机的融合
