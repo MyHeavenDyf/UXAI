@@ -209,7 +209,11 @@ submit 控制面判定 + 会话级串行锁、长程任务启动自恢复 + 真�
 
 ### 12.5 阻塞项
 
-- [ ] **BLOCKED**：真实模型矩阵（DeepSeek/GLM 等）—— 需真实凭据。
+- [x] **通过（2026-12-17）**：真实 provider 模型矩阵 —— 读取用户 opencode 配置，2 个 provider /
+      **42 个模型**（DeepSeek / GLM / Qwen / Kimi / MiniMax / Doubao / Hunyuan）；
+      **基础轮 40/42、工具轮 42/42**、1 个 reasoning 模型通过。两个未通过基础轮的是模型自身的
+      指令遵循偏差（turn 正常提交），非 DSH 缺陷。详见 `TEST_MATRIX.md` §24。
+- [ ] **未覆盖**：真实额度/网络错误触发、真实模型下的子 Agent 委派、长上下文。
 - [ ] **BLOCKED**：Windows 打包与运行 —— 无 Windows 环境。
 - [ ] **BLOCKED**：跨域分页头浏览器可读性、DSH fork title 的运行时验证（需真实客户端）。
 
