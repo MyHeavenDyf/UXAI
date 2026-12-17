@@ -2650,7 +2650,24 @@ const sessionMessagesLoaded = createMemo(() => {
       else break
     }
     if (count === 0) return undefined
-    return { afterIndex: count - 1, from: current.forkedFrom, source: sync.session.get(current.forkedFrom) }
+    return {
+      afterIndex: count - 1,
+      from: current.forkedFrom,
+      source: sync.session.get(current.forkedFrom),
+      deleted: !!sync.data.deleted?.[current.forkedFrom],
+    }
+  })
+
+  /** 源会话不在内存 store 时的懒加载回填:trimSessions 会把较旧会话从 store 逐出
+   *  (如删除其它会话触发的重新裁剪),「已删除的对话」是误判 —— 只有 sync 层的 deleted
+   *  终态标记才是真删除。未标记删除的拉回 store,成功后 memo 响应式重算恢复标题。 */
+  const sourceLoadTried = new Set<string>()
+  createEffect(() => {
+    const marker = forkedFromMarker()
+    if (!marker || marker.source || marker.deleted) return
+    if (sourceLoadTried.has(marker.from)) return
+    sourceLoadTried.add(marker.from)
+    void sync.session.sync(marker.from).catch(() => {})
   })
 
   /** 「接续自」分割线:fork 历史的底部(复制内容与新对话之间),水平居中,点击标题跳回来源会话 */
