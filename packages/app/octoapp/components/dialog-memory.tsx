@@ -314,6 +314,15 @@ const Modal = (props: {
 
 // 表单内下拉框(手写,结构/交互参照项目目录下拉 WorkspaceSwitcher):
 // 触发器 + Portal 浮层 + 手动定位,不依赖组件库的 Select
+//
+// 浮层挂在 body 下,属于弹窗(Kobalte modal)内容之外,需要两处显式处理:
+// 1. 弹窗打开时 body 被置 pointer-events: none,浮层与遮罩必须显式 pointer-events: auto
+// 2. Kobalte 把弹窗内容之外的 pointerdown 视为"点击外部"并关闭弹窗,浮层与遮罩必须带
+//    data-kb-top-layer(Kobalte 自身下拉/浮层用的同一标记)才算作弹窗内部
+//
+// 当前展开中的下拉浮层(同一时刻只有一个):Esc 时由记忆弹窗的捕获处理器优先只收起浮层
+let closeOpenSelect: (() => void) | undefined
+
 interface MemorySelectOption {
   id: string
   label: string
@@ -378,11 +387,15 @@ const MemorySelect = (props: {
 
   createEffect(() => {
     if (!open()) return
+    closeOpenSelect = () => setOpen(false)
     const handler = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpen(false)
     }
     document.addEventListener("keydown", handler)
-    onCleanup(() => document.removeEventListener("keydown", handler))
+    onCleanup(() => {
+      closeOpenSelect = undefined
+      document.removeEventListener("keydown", handler)
+    })
   })
 
   return (
@@ -466,11 +479,13 @@ const MemorySelect = (props: {
       <Show when={open()}>
         <Portal>
           <div
+            data-kb-top-layer=""
             style={{ position: "fixed", inset: "0", "z-index": "99998", "pointer-events": "auto" }}
             onClick={() => setOpen(false)}
           />
           <div
             ref={panelRef}
+            data-kb-top-layer=""
             data-memory-select-menu
             class="memory-select-menu"
             role="listbox"
@@ -593,11 +608,15 @@ const MemoryCascader = (props: {
 
   createEffect(() => {
     if (!open()) return
+    closeOpenSelect = () => setOpen(false)
     const handler = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpen(false)
     }
     document.addEventListener("keydown", handler)
-    onCleanup(() => document.removeEventListener("keydown", handler))
+    onCleanup(() => {
+      closeOpenSelect = undefined
+      document.removeEventListener("keydown", handler)
+    })
   })
 
   return (
@@ -681,11 +700,13 @@ const MemoryCascader = (props: {
       <Show when={open()}>
         <Portal>
           <div
+            data-kb-top-layer=""
             style={{ position: "fixed", inset: "0", "z-index": "99998", "pointer-events": "auto" }}
             onClick={() => setOpen(false)}
           />
           <div
             ref={panelRef}
+            data-kb-top-layer=""
             data-memory-cascade-menu
             class="memory-select-menu memory-cascade-menu"
             role="tree"
@@ -999,8 +1020,12 @@ export const DialogMemory: Component = () => {
   // 浮层打开时 Esc 只关闭最上层浮层(捕获阶段拦截,避免同时关闭外层对话框)
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key !== "Escape") return
-    // 表单内下拉浮层打开时,由下拉框自己处理 Esc(只关闭浮层,不关闭编辑弹窗)
-    if (document.querySelector("[data-memory-select-menu], [data-memory-cascade-menu]")) return
+    // 下拉浮层在最上层:Esc 只收起浮层(捕获阶段拦截,避免连带关闭编辑弹窗与记忆弹窗)
+    if (closeOpenSelect) {
+      closeOpenSelect()
+      e.stopImmediatePropagation()
+      return
+    }
     if (ui.notice || ui.confirm || ui.jump || ui.editor) e.stopPropagation()
     if (ui.notice) return setUi("notice", undefined)
     if (ui.confirm) return setUi("confirm", undefined)
