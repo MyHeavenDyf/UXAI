@@ -255,6 +255,7 @@ open dist/octo-desktop-mac-x64.dmg
 - **L1 全部达成**；L2 中环境可得部分完成（真实 DSH、stub provider、macOS arm64 打包），
   其余标 BLOCKED（真实 provider、Windows、长时 soak）。
 - 因此当前判定为：**PARTIAL（可合入候选，待用户决策）**——不是 DONE。
-- 需要用户决策的三项：性能两项代价（§12.3）、集成分支与特性分支的关系、是否授权合入 dev。
+- **用户决定（2026-12-17）：不授权合入 dev，本轮不合入、不推送**；改动保留在本地分支。
+- 仍待用户决策：性能两项代价（§12.3）的接受与否、集成分支与特性分支的关系。
 - 合入事实已核实并写入 `MERGE_RECOMMENDATION.md`：候选分支 `exp/harness-integration`，
   `origin/dev` 是其祖先、**合并树无冲突**、相对 dev 224 个提交。

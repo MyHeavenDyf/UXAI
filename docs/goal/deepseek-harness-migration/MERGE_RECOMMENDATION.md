@@ -1,6 +1,10 @@
-# 合入 dev 的建议（待用户授权）
+# 合入 dev 的建议（**用户已明确：不合入**）
 
-> 本文件**不执行任何合入**。仅记录经核实的合入事实、命令与风险，供用户决策。
+> **2026-12-17 用户决定：不要合入 dev。** 本轮**不执行任何合入与推送**，改动保留在本地分支
+> `exp/harness-base-switch` 与 `exp/harness-integration`。
+>
+> 以下内容仅作为**质量状态记录**（说明改动已具备可合入的质量），保留供将来需要时参考；其中的
+> 合入命令**不执行**。
 
 ## 1. 候选分支：`exp/harness-integration`
 
@@ -19,7 +23,7 @@
 | 两分支 `test/runtime` 均 332 pass / 0 fail | 本轮回归 |
 | 两分支**仓库级 `bun typecheck` 12/12 通过**（opencode / app / desktop / sdk / console-function 等） | 合并前门禁 |
 
-## 3. 合入前需要用户决定的事项
+## 3. 若将来合入，需要先决定的事项
 
 1. **性能代价**（`RELEASE_CHECKLIST.md` §12.3）：
    - 50k turns 恢复 RSS 582 MB，超旧基线（≤480 MB）约 21%；
@@ -30,7 +34,7 @@
 3. **未验证项**：真实 provider 模型矩阵与 AT15（无凭据）、Windows 打包（无环境）、
    签名与公证、electron-builder 自带 DMG 步骤（已用 hdiutil 变通产出）。
 
-## 4. 合入命令（获授权后执行）
+## 4. 合入命令（**本轮不执行**）
 
 ```bash
 git switch dev && git pull --ff-only origin dev
