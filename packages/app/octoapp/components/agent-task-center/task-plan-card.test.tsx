@@ -132,7 +132,7 @@ describe("TaskPlanCard", () => {
     }
   })
 
-  test("hides finished steps and steps queued behind a running one, but keeps dead branches", () => {
+  test("lists every step in one bounded scroll area, with no expand/collapse toggle", () => {
     const queued = (stepId: string, dependsOn: string[], blocked = false): AgentTaskPlan["steps"][number] => ({
       stepId,
       taskId: `task:${stepId}`,
@@ -149,36 +149,88 @@ describe("TaskPlanCard", () => {
       ...plan(),
       counts: { queued: 2, running: 1, succeeded: 1, failed: 1, cancelled: 0 },
       steps: [
-        { ...plan().steps[0]!, verification: { passed: true, detail: "ok" } },
+        {
+          ...plan().steps[0]!,
+          verification: { passed: true, detail: "ok", evidenceId: "evd_36305c9f2a" },
+          // A finished step's executor is gone by design: its diagnostics stay hidden.
+          leaseExpiresAt: 1,
+          executorAlive: false,
+          workerAgent: "octo_make",
+        } as AgentTaskPlan["steps"][number],
         { ...plan().steps[1]!, resumeBlocked: false, status: "running" },
         {
           ...queued("migrate", []),
           status: "failed",
           lastError: "迁移脚本退出码 1",
         },
-        // Waiting on a step that is still running: not actionable, folded away.
         queued("announce", ["deploy"]),
-        // Its dependency failed: a dead branch the operator has to see.
         queued("cleanup", ["migrate"], true),
       ],
     }
     const { root, dispose } = mount({}, settled)
     try {
       const step = (id: string) => root.querySelector(`[data-agent-task-step="${id}"]`)
+      expect(step("build")).not.toBeNull()
       expect(step("deploy")).not.toBeNull()
       expect(step("migrate")).not.toBeNull()
+      expect(step("announce")).not.toBeNull()
       expect(step("cleanup")).not.toBeNull()
       expect(root.textContent).toContain("依赖未满足")
-      expect(step("build")).toBeNull()
-      expect(step("announce")).toBeNull()
-      const toggle = button(root, "展开全部步骤")!
-      expect(toggle.textContent).toContain("已完成 1")
-      expect(toggle.textContent).toContain("未开始 1")
+      expect(root.textContent).toContain("验证通过 · ok")
+      // The list itself scrolls instead of hiding steps behind a toggle.
+      expect(button(root, "展开全部步骤")).toBeUndefined()
+      expect(button(root, "收起其余步骤")).toBeUndefined()
+      const list = root.querySelector("[data-agent-task-steps]") as HTMLElement
+      expect(list.style.maxHeight).toBe("260px")
+      expect(list.style.overflowY).toBe("auto")
+      // Internal handles and settled-step diagnostics never reach the visible row.
+      expect(root.textContent).not.toContain("evd_36305c")
+      expect(root.textContent).not.toContain("证据")
+      expect(root.textContent).not.toContain("租约已过期")
+      expect(root.textContent).not.toContain("执行器已退出")
+      expect(root.textContent).not.toContain("预期 Agent")
+      expect(root.textContent).not.toContain("octo_make")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
 
-      toggle.click()
-      expect(step("build")).not.toBeNull()
-      expect(step("announce")).not.toBeNull()
-      expect(button(root, "收起其余步骤")).toBeDefined()
+  test("cancel keeps its slot and the control answers the click before the server does", () => {
+    const running: AgentTaskPlan = {
+      ...plan(),
+      counts: { queued: 0, running: 1, succeeded: 1, failed: 0, cancelled: 0 },
+      steps: [plan().steps[0]!, { ...plan().steps[1]!, resumeBlocked: false, status: "running" }],
+    }
+    const actions = { onContinue: () => undefined, onPause: () => undefined, onCancel: () => undefined }
+    const control = (root: HTMLElement) => root.querySelector("[data-agent-task-toggle]") as HTMLButtonElement
+
+    // Running: the control pauses. Paused: the same control continues. In both
+    // states it is the last button, right of "取消任务", and the same size.
+    for (const [input, label] of [[running, "暂停"], [{ ...running, paused: true }, "继续执行"]] as const) {
+      const { root, dispose } = mount(actions, input)
+      try {
+        const cancel = button(root, "取消任务") as HTMLButtonElement
+        const toggle = control(root)
+        expect(toggle.textContent).toBe(label)
+        expect(cancel.nextElementSibling).toBe(toggle)
+        expect(cancel.style.minWidth).toBe(toggle.style.minWidth)
+        expect(cancel.style.height).toBe(toggle.style.height)
+      } finally {
+        dispose()
+        root.remove()
+      }
+    }
+
+    // The request is still in flight: the label and the greyed-out state must
+    // not wait for the plan snapshot the server has not confirmed yet.
+    const { root, dispose } = mount({ ...actions, pending: "继续中…" }, { ...running, paused: true })
+    try {
+      const toggle = control(root)
+      expect(toggle.textContent).toBe("继续中…")
+      expect(toggle.disabled).toBe(true)
+      expect(toggle.style.cursor).toBe("not-allowed")
+      expect(root.textContent).toContain("恢复中")
     } finally {
       dispose()
       root.remove()
