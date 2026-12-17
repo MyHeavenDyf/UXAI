@@ -210,6 +210,50 @@ const results: Array<Record<string, unknown>> = []
   await stopRuntime().catch(() => {})
 }
 
+// ── D. long context ─────────────────────────────────────────────────────────
+{
+  const filler = "The quick brown fox jumps over the lazy dog. ".repeat(2_400)
+  const prompt =
+    "Below is a long text. It starts with BEGIN_MARKER_ALPHA and ends with END_MARKER_OMEGA.\n\n" +
+    `BEGIN_MARKER_ALPHA\n${filler}\nEND_MARKER_OMEGA\n\n` +
+    "Reply with exactly the two markers you saw, in order, separated by a space."
+  const session = await createRuntimeSession({ directory: workspace, title: "long-context" })
+  let error: string | undefined
+  try {
+    await promptRuntimeSession(session.id, [{ type: "text", text: prompt }], {
+      route: { provider: providerID, model: modelID },
+    })
+  } catch (caught) {
+    error = String((caught as { message?: string }).message ?? caught).slice(0, 160)
+  }
+  const rows = (await getRuntimeSessionMessages(session.id)) ?? []
+  const answer = rows
+    .filter((message) => message.info.role === "assistant")
+    .flatMap((message) => message.parts)
+    .filter((part) => part.type === "text")
+    .map((part) => String((part as { text?: string }).text ?? ""))
+    .join("")
+  const userText = rows
+    .filter((message) => message.info.role === "user")
+    .flatMap((message) => message.parts)
+    .filter((part) => part.type === "text")
+    .map((part) => String((part as { text?: string }).text ?? ""))
+    .join("")
+  results.push({
+    case: "long-context",
+    error: error ?? null,
+    promptChars: prompt.length,
+    storedUserChars: userText.length,
+    // The product must store the whole prompt (no truncation on our side) …
+    storedComplete: userText.includes("BEGIN_MARKER_ALPHA") && userText.includes("END_MARKER_OMEGA"),
+    // … and the model must have seen both ends of it.
+    answerHasBoth: answer.includes("BEGIN_MARKER_ALPHA") && answer.includes("END_MARKER_OMEGA"),
+    answer: answer.slice(0, 80),
+  })
+  console.log("BEHAVIOUR", JSON.stringify(results.at(-1)))
+  await stopRuntime().catch(() => {})
+}
+
 console.log(
   "BEHAVIOUR_SUMMARY",
   JSON.stringify({
@@ -217,6 +261,7 @@ console.log(
       .filter((row) => row.case === "wrong-model-id" || row.case === "bad-api-key")
       .every((row) => row.waiting === null),
     throttledEnteredWait: results.find((row) => row.case === "throttled-429")?.waiting !== null,
+    longContext: results.find((row) => row.case === "long-context"),
     delegationProducedChild: results.find((row) => row.case === "delegation")?.linkedChildren,
   }),
 )

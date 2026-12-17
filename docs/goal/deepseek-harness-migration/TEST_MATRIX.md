@@ -646,6 +646,7 @@ cd packages/opencode && bunx --bun bun@1.3.13 run script/benchmark-http.ts --run
 | **错误 API key** | 真实 provider 返回 **401**（`invalid_api_key`、`isRetryable: false`）；计划**未被标记等待** |
 | **真实模型下的子 Agent 委派** | 模型调用 DSH 原生 `task` + `wait_agent`；**产生 1 个子会话，列表后被映射并关联到父会话**（`linkedChildren: 1`） |
 | **被限流的上游（本地 stub 返回真实 HTTP 429，走完整 DSH turn）** | 计划**进入等待**（`retryAt ≈ 60 s`、`count: 1`） |
+| **长上下文** | 提示 108,202 字符；产品侧**完整存储**（`storedUserChars` 相同，无截断）；模型答出首尾两个标记 `BEGIN_MARKER_ALPHA END_MARKER_OMEGA` |
 
 **结论**
 
