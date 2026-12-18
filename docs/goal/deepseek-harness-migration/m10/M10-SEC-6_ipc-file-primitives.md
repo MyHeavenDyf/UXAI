@@ -186,3 +186,26 @@ if (!existsSync(absolutePath)) return new Response("File not found", { status: 4
 - 这些处理器是应用文件 I/O 的**主路径**（合计约 138 处调用），因此 D-SEC-6① 的边界**必须覆盖**项目目录、临时目录、uploads、worktree、`.octo` outputs 等，否则会打断主流程——这正是「需产品确认合法落点」的原因；
 - `download-resource` / `result-materialize` 的 `net.fetch` 目标是**远端资源**，**不受服务端鉴权影响**（`result-materialize` 在 `preload/index.ts` 未找到暴露，可能不可达或走通用通道）；
 - ⇒ **D-SEC-2 的残留未知只剩 1 项**（内嵌/第三方页面是否有直接取数）。
+
+---
+
+## 11. 第七十批：**第二轮筛查**（按签名参数补查）——再发现 4 个
+
+第一轮用「原语 + 无校验关键词」启发式标记 26 个并全读；本轮改用**签名参数筛查**（在剩余处理器里找签名含
+`path|dir|file|folder|src|dest|url` 的），命中 **8 个**，其中 4 个此前未分类、且**确有风险**（第一轮漏掉它们的原因是
+其代码块里含有守卫关键词，启发式被误判为「有校验」）：
+
+| 处理器 | 行 | 校验现状 | 后果 |
+| --- | --- | --- | --- |
+| **`write-file`** | 1044-1063 | **部分守卫**：白名单 = insight worktree / `.octo/downloads` / `<temp>/octo`；**白名单外只要求「目标已存在且为普通文件（非符号链接）」即可写** | **任意已存在文件的覆盖写**（不能新建、不能写符号链接，但可覆盖 `~/.zshrc`、`~/.ssh/authorized_keys` 等 → 持久化向量） |
+| **`file-exists`** | 1135-1141 | **无** | 任意路径存在性/类型探测（信息泄露，较低） |
+| **`dir-exists`** | 1144-1150 | **无** | 同上 |
+| **`add-skill`** | 1457-1480 | **无**：`sourcePath` 由渲染进程给 → `cpSync(sourcePath, join(~/.config/octo/skill, basename(sourcePath)), { recursive: true })`，随后 `regenerateSkillConfig()` + `SkillRefresh.refreshSidecarSkills()` | **任意目录/文件复制进 skill 目录**，且新 skill 会被扫描并进入模型可见范围（**提示注入向量**） |
+
+另 4 个命中项已覆盖或低风险：`wsl-path`（= R-160 的 `wslPath` 包装）、`set-default-server-url`（用户自配的默认服务地址）、
+`fastui-resolve`（`projectDir`）、`get-topixso-dir`。
+
+**方法学结论**：**签名参数筛查比「原语 + 守卫关键词」更可靠**——后者会被块内无关的守卫关键词误导。
+建议后续 IPC 审计以「签名含路径/URL 参数」为主筛，再逐个读实现。
+
+⇒ R-163 的「无/弱校验」清单由 9 个扩到 **13 个**（9 + `write-file` 部分守卫 + `file-exists` + `dir-exists` + `add-skill`）。

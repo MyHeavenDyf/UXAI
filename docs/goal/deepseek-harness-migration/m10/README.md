@@ -491,6 +491,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 
 | 批次 | 提交 | 摘要 |
 | --- | --- | --- |
+| 第七十批 | (本提交) | IPC 第二轮筛查（按签名参数）：再发现 4 个有风险处理器（write-file 覆盖写 / file-exists / dir-exists / add-skill），清单扩到 13 个 |
 | 第六十九批 | (本提交) | DECISIONS_PENDING 顶部新增「现在只差这两个答复」决策卡（D-12 / D-12-1），并更新头部批次信息 |
 | 第六十八批 | (本提交) | 核验驱动会输出 SOAK {json}（measure-runtime.ts:193）且当前日志无 MEASURE_FAILED → 判据管线三段全部核实 |
 | 第六十七批 | (本提交) | hdiutil 兜底路径预检：本机 create/attach/detach 全部 exit 0，历史「环境限制」在本机不成立 |
