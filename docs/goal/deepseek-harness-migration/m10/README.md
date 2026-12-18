@@ -6,8 +6,21 @@
 > 未执行的条目必须写明 **未执行 / BLOCKED** 及原因，**不得留空**。
 
 - 分支：`exp/harness-base-switch`　基线 HEAD：`02bd77c9c`
-- 本轮范围：M10-0（8 条）+ M10-I-1 + M10-B-1（spike）
 - 状态取值：`TODO` / `WIP` / `DONE` / `BLOCKED` / `未执行`
+
+## 导航（先看这 6 个）
+
+| 想知道 | 看这里 |
+| --- | --- |
+| **整体到哪一步了 / 能不能宣布完成** | `m10/DOD_STATUS.md`（§17 十一条 DoD 逐条状态）、`m10/STAGE_REPORT_G1.md`（G1 阶段报告） |
+| **还卡在哪些决策上** | `m10/DECISIONS_PENDING.md`（A 阻塞级 D-12 / B 影响 G1 / C 影响后续 / D 最小答复集） |
+| **AT-01…AT-24 逐项证据** | `m10/AT_CHECKLIST.md` |
+| **账本是否自洽** | `scripts/m10-fourway-check.py`（10 类检查，CI `ledger` job 门禁；本文件末节有结果） |
+| **硬约束是否守住** | `m10/CONSTRAINTS_CHECK.md`（不推送 / 不扩展自建层 / 不删产品面 / 升级护栏） |
+| **下一步怎么执行** | `m10/M10-B-2_plan.md`（升级）、`m10/M10-E-H_plan.md`（工作台）、`m10/M10-J-1_dmg-plan.md`（DMG）、`m10/M10-C-1.md`（组合缺口排期） |
+
+**批次结构**：本文件按批次记录（第一批 M10-0+I-1+B-1 → 第六批 CORS/漂移/SDK/AT → 第七批起为 soak 与核对/预案）。
+各批的逐条执行记录在 `m10/M10-*.md`（每个条目一份，含红→绿命令与退出码）。
 
 ## M10-0（合入前 P0 复核与已失效能力修复）— 闸门 G1
 
