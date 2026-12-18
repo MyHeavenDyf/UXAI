@@ -6,15 +6,21 @@
 import { describe, expect, test } from "bun:test"
 import {
   createCriticSnapshot,
+  criticArtifactFolderPrefix,
   criticCommandArguments,
   criticLastSentence,
+  criticSessionTitle,
   criticSnapshotPaths,
+  criticTurnMessageID,
   deriveCriticState,
   extractRelativeRefs,
+  fileNameFromCriticTitle,
+  isCriticPath,
   normalizeRelativeRef,
   readCriticMeta,
   selectCriticChildren,
 } from "./critic-review"
+import { criticSourceOf, rememberCriticSource } from "./critic-review-state"
 
 const NOW = new Date(2026, 11, 17, 9, 5, 7)
 
@@ -23,10 +29,13 @@ describe("criticSnapshotPaths", () => {
     const p = criticSnapshotPaths("/ws/.octo/ses_1/outputs/出库审批.html", NOW)
     expect(p.snapshotDir).toBe("/ws/.octo/ses_1/outputs/.critic/出库审批-20261217-090507")
     expect(p.snapshotFile).toBe("/ws/.octo/ses_1/outputs/.critic/出库审批-20261217-090507/出库审批.html")
+    // 报告目录在快照目录下:每次评审一份,不与被评审页面副本、快检输出同名文件冲突
+    expect(p.reportDir).toBe("/ws/.octo/ses_1/outputs/.critic/出库审批-20261217-090507/report")
   })
   test("windows 反斜杠保持原分隔符", () => {
     const p = criticSnapshotPaths("D:\\work\\demo\\page.html", NOW)
     expect(p.snapshotFile).toBe("D:\\work\\demo\\.critic\\page-20261217-090507\\page.html")
+    expect(p.reportDir).toBe("D:\\work\\demo\\.critic\\page-20261217-090507\\report")
   })
 })
 
@@ -75,13 +84,17 @@ describe("extractRelativeRefs", () => {
 describe("createCriticSnapshot", () => {
   test("拷 HTML 与存在的相对资源,缺失的记入 skipped", async () => {
     const copies: Array<[string, string]> = []
+    const reads: string[] = []
     const exists = new Set(["/p/img/a.png"])
     const snap = await createCriticSnapshot(
       {
         copyFileTo: async (src, dest) => {
           copies.push([src, dest])
         },
-        readFileBuffer: async () => new TextEncoder().encode(`<img src="img/a.png"><img src="img/missing.png">`).buffer as ArrayBuffer,
+        readFileBuffer: async (p) => {
+          reads.push(p)
+          return new TextEncoder().encode(`<img src="img/a.png"><img src="img/missing.png">`).buffer as ArrayBuffer
+        },
         fileExists: async (p) => exists.has(p),
       },
       "/p/page.html",
@@ -94,6 +107,9 @@ describe("createCriticSnapshot", () => {
     ])
     expect(snap.copied).toEqual(["img/a.png"])
     expect(snap.skipped).toEqual(["img/missing.png"])
+    expect(snap.reportDir).toBe("/p/.critic/page-20261217-090507/report")
+    // 相对引用从副本解析:拷贝后原页面可能正被主对话修改
+    expect(reads).toEqual(["/p/.critic/page-20261217-090507/page.html"])
   })
   test("HTML 拷贝失败时抛错", async () => {
     await expect(
@@ -140,7 +156,7 @@ describe("deriveCriticState", () => {
   test("有报告产物 → 完成,结论取最后一句", () => {
     const s = deriveCriticState({
       status: "idle",
-      messages: [user, { id: "a1", role: "assistant", time: { created: 2, completed: 3 } }],
+      messages: [user, { id: "a1", role: "assistant", time: { created: 2, completed: 3 }, finish: "stop" }],
       parts: parts({
         a1: [{ type: "text", text: '报告已生成。\n<artifact type="text/link">/p/r.html</artifact>\n不通过：P0 2 条、P1 9 条' }],
       }),
@@ -159,7 +175,7 @@ describe("deriveCriticState", () => {
     })
     expect(errored).toEqual({ kind: "failed", reason: "429 Too Many Requests", aborted: false })
     const noReport = deriveCriticState({
-      messages: [user, { id: "a1", role: "assistant", time: { created: 2, completed: 3 } }],
+      messages: [user, { id: "a1", role: "assistant", time: { created: 2, completed: 3 }, finish: "end_turn" }],
       parts: parts({ a1: [{ type: "text", text: "快检脚本无法运行：找不到 node" }] }),
     })
     expect(noReport).toEqual({ kind: "failed", reason: "快检脚本无法运行：找不到 node", aborted: false })
@@ -170,7 +186,73 @@ describe("deriveCriticState", () => {
     expect(interrupted).toEqual({ kind: "failed", reason: "评审已中断", aborted: false })
     const notStarted = deriveCriticState({ messages: [user], parts: parts({}), startError: 'Command not found: "DMG预审"' })
     expect(notStarted).toEqual({ kind: "failed", reason: 'Command not found: "DMG预审"', aborted: false })
+    // 会话里一条消息都没有(命令在建用户消息前就失败)
+    const empty = deriveCriticState({ messages: [], parts: parts({}), startError: "Model not found" })
+    expect(empty).toEqual({ kind: "failed", reason: "Model not found", aborted: false })
+    expect(deriveCriticState({ messages: [], parts: parts({}) })).toEqual({ kind: "failed", reason: "评审未能开始", aborted: false })
   })
+  test("最后一步没有正常收尾 → 评审已中断(即使中间已交付初版报告)", () => {
+    const early = { a1: [{ type: "text", text: '初版报告\n<artifact type="text/link">/p/r.html</artifact>\n深评补充中' }] }
+    for (const finish of ["tool-calls", "unknown", undefined]) {
+      const s = deriveCriticState({
+        status: "idle",
+        messages: [
+          user,
+          { id: "a1", role: "assistant", time: { created: 2, completed: 3 }, finish: "tool-calls" },
+          { id: "a2", role: "assistant", time: { created: 4, completed: 5 }, finish },
+        ],
+        parts: parts(early),
+      })
+      expect(s).toEqual({ kind: "failed", reason: "评审已中断", aborted: false })
+    }
+  })
+})
+
+test("criticTurnMessageID:第一条用户消息;不在已加载范围时用 assistant 的 parentID 反推", () => {
+  expect(criticTurnMessageID([{ id: "u1", role: "user", time: { created: 1 } }])).toBe("u1")
+  expect(
+    criticTurnMessageID([
+      { id: "a9", role: "assistant", time: { created: 9 }, parentID: "u1" },
+      { id: "a10", role: "assistant", time: { created: 10 }, parentID: "u1" },
+    ]),
+  ).toBe("u1")
+  expect(criticTurnMessageID([])).toBeUndefined()
+})
+
+test("会话标题与文件名互转(会话里没有消息时卡片从标题取文件名)", () => {
+  expect(criticSessionTitle("D:\\w\\出库审批.html")).toBe("DMG 预审 · 出库审批.html")
+  expect(fileNameFromCriticTitle("DMG 预审 · 出库审批.html")).toBe("出库审批.html")
+  expect(fileNameFromCriticTitle("别的会话")).toBe("")
+  expect(fileNameFromCriticTitle(undefined)).toBe("")
+})
+
+test("criticArtifactFolderPrefix 只给报告目录,不带主对话的产物清单与写文件限制", () => {
+  const prefix = criticArtifactFolderPrefix("/p/.critic/a-1/report")
+  expect(prefix.startsWith("[Artifact Folder]: /p/.critic/a-1/report\n")).toBe(true)
+  expect(prefix).not.toContain("Existing artifacts")
+  expect(prefix).not.toContain("write")
+})
+
+test("isCriticPath:评审报告与快照副本(含 Windows 反斜杠)", () => {
+  expect(isCriticPath("/p/.critic/a-1/report/dmg-report-a.html")).toBe(true)
+  expect(isCriticPath("D:\\w\\.critic\\a-1\\a.html")).toBe(true)
+  expect(isCriticPath(".critic/a-1/a.html")).toBe(true)
+  expect(isCriticPath("/p/a.html")).toBe(false)
+  expect(isCriticPath("/p/my.critic/a.html")).toBe(false)
+  expect(isCriticPath(undefined)).toBe(false)
+})
+
+test("发起记录:按会话 id 存取,同 id 覆盖,只保留最近 200 条", () => {
+  const data = new Map<string, string>()
+  const store = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => void data.set(k, v) }
+  const meta = (n: number) => ({ source: `/p/${n}.html`, snapshot: `/p/.critic/${n}/${n}.html`, skill: "DMG预审" })
+  rememberCriticSource("c1", meta(1), store)
+  rememberCriticSource("c1", meta(2), store)
+  expect(criticSourceOf("c1", store)).toEqual(meta(2))
+  for (let i = 0; i < 205; i++) rememberCriticSource(`x${i}`, meta(i), store)
+  expect(criticSourceOf("c1", store)).toBeUndefined()
+  expect(criticSourceOf("x204", store)).toEqual(meta(204))
+  expect(criticSourceOf("missing", { getItem: () => "{bad json", setItem: () => {} })).toBeUndefined()
 })
 
 test("criticLastSentence 去掉 artifact 块与 markdown 前缀,超长截断", () => {

@@ -13,6 +13,7 @@ import { tracker } from "@/utils/tracker"
 import { createHtmlAssetsZip } from "../../utils/html-assets-zip"
 import { sendTextToAgent } from "../../utils/agent-events"
 import { criticReviewBusy, requestCriticReview } from "../../utils/critic-review-state"
+import { isCriticPath } from "../../utils/critic-review"
 import {
   selectedSkillFor,
   selectAssessmentSkill,
@@ -427,9 +428,11 @@ function CanvasEditDropdown(props: {
 }
 
 function AssessmentDropdown(props: { tab: ResultTab; skillConfig?: SkillConfig; disabled?: boolean; onActivate?: () => void }): JSX.Element {
-  // 主对话回复中(props.disabled)沿用原规则不可点;另外本对话有 DMG 评审进行中时也不可点(SPEC-DES-013:
-  // 评审与主对话并行,同一个对话一次只评一个页面)
-  const isDisabled = () => !!props.disabled || criticReviewBusy()
+  // 主对话回复中(props.disabled)沿用原规则整个按钮不可点。DMG 评审进行中只禁用「DMG预审」这一项
+  // (SPEC-DES-013:同一个对话一次只评一个页面),按钮与「规范遵从性评估」等其他项照常可用
+  const dmgBusy = () => criticReviewBusy()
+  // 评审报告与页面快照副本都在 .critic/ 下:不提供「DMG预审」(避免误评审报告本身)
+  const showDmg = () => !isCriticPath(props.tab.filePath)
 
   /** DMG预审:不再往主对话发提示词,由 make 页拍快照、建 octo_critic 子会话执行(SPEC-DES-013) */
   const startDmgReview = () => {
@@ -469,7 +472,7 @@ function AssessmentDropdown(props: { tab: ResultTab; skillConfig?: SkillConfig; 
 
   // 模型回复中(effectiveBusy):按钮禁用,已展开的下拉自动收起
   createEffect(() => {
-    if (isDisabled()) close()
+    if (props.disabled) close()
   })
 
   const presetSkills = createMemo(() => props.skillConfig?.presetSkills ?? [])
@@ -561,8 +564,8 @@ function AssessmentDropdown(props: { tab: ResultTab; skillConfig?: SkillConfig; 
           ref={btnRef}
           type="button"
           class="octo-action-btn"
-          classList={{ "octo-viewport-btn-active": open() || isPendingHere(), "octo-action-btn-disabled": isDisabled() }}
-          disabled={isDisabled()}
+          classList={{ "octo-viewport-btn-active": open() || isPendingHere(), "octo-action-btn-disabled": !!props.disabled }}
+          disabled={!!props.disabled}
           onClick={handleTriggerClick}
         >
           <IconAssessment size={16} />
@@ -589,16 +592,21 @@ function AssessmentDropdown(props: { tab: ResultTab; skillConfig?: SkillConfig; 
                 >
                   <span class="octo-assessment-item-text">规范遵从性评估</span>
                 </button>
-                <button
-                  type="button"
-                  class="octo-assessment-item"
-                  onClick={() => {
-                    close()
-                    startDmgReview()
-                  }}
-                >
-                  <span class="octo-assessment-item-text">DMG预审</span>
-                </button>
+                <Show when={showDmg()}>
+                  <button
+                    type="button"
+                    class="octo-assessment-item"
+                    disabled={dmgBusy()}
+                    title={dmgBusy() ? "当前对话已有评审在进行" : undefined}
+                    onClick={() => {
+                      if (dmgBusy()) return
+                      close()
+                      startDmgReview()
+                    }}
+                  >
+                    <span class="octo-assessment-item-text">{dmgBusy() ? "DMG预审（评审中）" : "DMG预审"}</span>
+                  </button>
+                </Show>
                 <button type="button" class="octo-assessment-item" disabled>
                   <span class="octo-assessment-item-text">美学评估</span>
                 </button>

@@ -15,7 +15,8 @@ const BADGE: Record<CriticState["kind"], { text: string; bg: string; color: stri
 
 export function CriticReviewCard(props: {
   sessionID: string
-  messageID: string
+  /** 评审这一轮的用户消息;会话里一条消息都没有(命令在建消息前就失败)时为空,只显示头部 */
+  messageID?: string
   mainSessionID?: string
   fileName: string
   state: CriticState
@@ -51,10 +52,25 @@ export function CriticReviewCard(props: {
       style={{ "border-radius": "8px", border: "1px solid rgba(0,0,0,0.1)", background: "var(--octo-surface-page)" }}
     >
       <div class="px-2.5 py-1.5 flex items-center gap-2 text-xs">
-        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" style={{ color: "var(--octo-brand, #3b82f6)", "flex-shrink": 0 }}>
-          <path d="M6 2.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7ZM8.6 8.6 11.5 11.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 14 14"
+          fill="none"
+          style={{ color: "var(--octo-brand, #3b82f6)", "flex-shrink": 0 }}
+        >
+          <path
+            d="M6 2.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7ZM8.6 8.6 11.5 11.5"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+          />
         </svg>
-        <span class="truncate flex-1 min-w-0" style={{ color: "var(--octo-text-primary)", "font-weight": 500 }} title={props.fileName}>
+        <span
+          class="truncate flex-1 min-w-0"
+          style={{ color: "var(--octo-text-primary)", "font-weight": 500 }}
+          title={props.fileName}
+        >
           DMG 预审 · {props.fileName}
         </span>
         <span
@@ -75,7 +91,11 @@ export function CriticReviewCard(props: {
           <button
             type="button"
             class="shrink-0"
-            style={{ ...actionStyle, cursor: props.canRerun ? "pointer" : "not-allowed", opacity: props.canRerun ? 1 : 0.4 }}
+            style={{
+              ...actionStyle,
+              cursor: props.canRerun ? "pointer" : "not-allowed",
+              opacity: props.canRerun ? 1 : 0.4,
+            }}
             disabled={!props.canRerun}
             onClick={props.onRerun}
           >
@@ -86,28 +106,35 @@ export function CriticReviewCard(props: {
       <Show when={note()}>
         <div
           class="px-2.5 pb-1.5 text-xs leading-relaxed whitespace-pre-wrap"
-          style={{ color: props.state.kind === "failed" ? "rgba(0,0,0,0.6)" : "var(--octo-text-secondary)", "user-select": "text" }}
+          style={{
+            color: props.state.kind === "failed" ? "rgba(0,0,0,0.6)" : "var(--octo-text-secondary)",
+            "user-select": "text",
+          }}
         >
           {note()}
         </div>
       </Show>
-      <div style={{ "border-top": "1px solid var(--octo-border-default)" }}>
-        <InsightTurn
-          sessionID={props.sessionID}
-          messageID={props.messageID}
-          status={props.status}
-          active={props.state.kind === "running"}
-          mainSessionID={props.mainSessionID}
-          hideUserBubble={true}
-          onAbort={props.onStop}
-          onOpenResult={props.onOpenResult}
-          onOpenLocalFile={props.onOpenLocalFile}
-          projectDir={props.projectDir}
-          // critic_batch 孙会话不同步(同 SPEC-DES-012 §3.3):不能交给 ensureChildSession,
-          // 它在 agent 未知时会把孙会话加进 childSessionIDs,牵连主对话的忙碌判断
-          onChildSession={() => {}}
-        />
-      </div>
+      <Show when={props.messageID}>
+        {(messageID) => (
+          <div style={{ "border-top": "1px solid var(--octo-border-default)" }}>
+            <InsightTurn
+              sessionID={props.sessionID}
+              messageID={messageID()}
+              status={props.status}
+              active={props.state.kind === "running"}
+              mainSessionID={props.mainSessionID}
+              hideUserBubble={true}
+              onAbort={props.onStop}
+              onOpenResult={props.onOpenResult}
+              onOpenLocalFile={props.onOpenLocalFile}
+              projectDir={props.projectDir}
+              // critic_batch 孙会话不同步(同 SPEC-DES-012 §3.3):不能交给 ensureChildSession,
+              // 它在 agent 未知时会把孙会话加进 childSessionIDs,牵连主对话的忙碌判断
+              onChildSession={() => {}}
+            />
+          </div>
+        )}
+      </Show>
     </div>
   )
 }
