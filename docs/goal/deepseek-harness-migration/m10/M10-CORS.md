@@ -253,3 +253,29 @@ Received: "https://opencode.ai.attacker.example"   ← 攻击者可注册的域�
 根 `CorsMiddleware` 与 `httpapi` 栈的 `isAllowedCorsOrigin`、PTY WebSocket 的 `isAllowedRequestOrigin`——**均为严格判定**。
 
 **登记**：新风险 **R-154**（`RISK_REGISTER.md`）。本轮未改：无鉴权默认值（既有产品设计）、根中间件预检 `allowHeaders` 口径（D-CORS-1）。
+
+---
+
+## 补做三：桌面主窗口会话级 `ACAO: *`（**未改，登记为 R-155 / D-SEC-1**）
+
+上一批的扫描继续往下查，发现 `packages/desktop/src/main/windows.ts`（**基线即存在**，非本轮引入）有三处与 origin 相关：
+
+| 位置 | 行为 |
+| --- | --- |
+| `windows.ts:209-243` `session.webRequest.onBeforeSendHeaders({ urls: webRequestAuthUrlPatterns })` | 对匹配 URL 的 **xhr / other / webSocket** 请求注入 `X-OCTO-AGENT`、`uiplustoken`、`Cookie`（`shouldInjectWebRequestAuth`，`:628-630`）；同时往**请求头**里塞 `Access-Control-Allow-Origin: *`（无意义，疑为历史遗留） |
+| `windows.ts:235-243` `session.webRequest.onHeadersReceived(...)` —— **没有任何 URL 过滤** | 对该窗口会话内**所有响应**回 `Access-Control-Allow-Origin: *` + `Access-Control-Allow-Headers: *` |
+| `windows.ts:526 / 548 / 564` | `local:` / 渲染协议返回的**本地文件**响应也带 `Access-Control-Allow-Origin: *` |
+
+**影响链**：窗口内任何页面/脚本都可以 `fetch()` 任意跨域地址并**读到响应**（SOP 对该会话实际失效）；
+对 `webRequestAuthUrlPatterns` 匹配的地址还会被主进程注入 `uiplustoken` + `Cookie`，因此窗口内的内容可读取这些域的**已认证响应**；
+`local:` 协议的 `ACAO: *` 让窗口内内容可以读取本地文件。
+
+**当前默认范围**：`apiBaseUrl` 默认 `https://octo.hdesign.huawei.com`（`windows.ts:49`）→ 注入范围为 `http(s)://*.hdesign.huawei.com/*`（**不是全网**）；
+但若 `apiBaseUrl` 无法解析，或设置了 `OCTO_AUTH_INJECT_URLS` / `VITE_OCTO_AUTH_INJECT_URLS`，范围可被放大（`getWebRequestAuthUrlPatterns`，`:618-626`；无法解析时退化为 `http://*/*` + `https://*/*`）。
+
+**为什么本轮不改**：
+1. 修复方向依赖产品事实——**该窗口是否会渲染不可信内容**（原型预览、insight 的 webfetch 预览、远端脚本/iframe）；我不知道答案，也不能凭空收紧；
+2. 收紧 `onHeadersReceived` 可能直接打断应用自身的跨域取数（insight 等），而**本环境无 GUI、无法验证回归**；
+3. 按纪律：出现新决策点应**先提出并停下相关项**，不静默改口径。
+
+**登记**：新风险 **R-155**；新决策点 **D-SEC-1**（`DECISIONS_PENDING.md` E 节，三个选项）。

@@ -80,3 +80,10 @@
 - **M10-J-2 的 8 小时 soak 已启动**（`measure-runtime.ts --soak-minutes 480` + `soak-monitor.sh sample`，产物 `/tmp/soak-m10-r7*`）；
   期间**不跑其他重负载**（避免污染内存曲线）。2 分钟冒烟已验证驱动可用（2211 turn / 0 失败 / 14 重启 / 峰值 RSS 574 MB）。
 - 上述决策点**均未实现**，仅登记。
+
+## E. 安全架构（**本轮新增，需裁决**）
+
+| 编号 | 决策 | 选项 | 建议 | 影响 | 证据 |
+| --- | --- | --- | --- | --- | --- |
+| **D-SEC-1** | 桌面主窗口会话级 `ACAO: *`（R-155）：`windows.ts:235-243` 的 `onHeadersReceived` **无 URL 过滤**，对所有响应回 `Access-Control-Allow-Origin: *`；`onBeforeSendHeaders` 对匹配 URL 的 xhr/other/webSocket 注入 `uiplustoken` + `Cookie`；`local:` 协议响应也带 `ACAO: *`。窗口内任何内容因此可读任意跨域响应、已认证响应与本地文件 | ① 收紧：`onHeadersReceived` 只在 `webRequestAuthUrlPatterns` 范围内回显**必要 origin**（不再 `*`），`local:` 响应改为白名单 origin；② 保留 `ACAO: *` 但把 token 注入限定为 `main_frame`/同源（子资源与脚本拿不到 token）；③ 维持现状，书面确认「该窗口不渲染不可信内容」并把 R-155 记为已知风险 | **① + ②**（先做 ② 止血，再做 ①）——但**需产品确认窗口内容模型**，且需 GUI 环境回归 | 桌面端跨域取数（insight 等）可能受影响；未裁决前 R-155 保持开放 | `m10/M10-CORS.md` 补做三；`RISK_REGISTER` R-155 |
+
