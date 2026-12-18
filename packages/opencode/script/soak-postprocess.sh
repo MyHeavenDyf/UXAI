@@ -6,6 +6,9 @@
 # those need a human decision (see the printed checklist).
 #
 # usage: sh script/soak-postprocess.sh [raw.tsv] [log] [required-hours]
+# 可从任意目录运行：切到脚本所在包的根（scripts 依赖相对路径 script/*.mjs）。
+cd "$(dirname "$0")/.." || exit 4
+
 RAW=${1:-/tmp/soak-m10-r7c-footprint.tsv}
 LOG=${2:-/tmp/soak-m10-r7.log}
 HOURS=${3:-7}
