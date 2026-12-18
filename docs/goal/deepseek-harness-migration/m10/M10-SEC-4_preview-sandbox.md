@@ -69,3 +69,32 @@ const iframeSandbox = () => {
 ## 4. 状态
 
 - 登记 **R-159**（高）与决策点 **D-SEC-4**；**本轮未改代码**（无 GUI 回归环境；沙箱收紧会影响预览功能，需产品确认内容来源模型）。
+
+---
+
+## 5. 完整 iframe 沙箱清单（第四十二批补全）
+
+对 `packages/app/octoapp` 全量枚举 `sandbox=` 与 `<iframe`：
+
+| 位置 | sandbox | src / 内容 | 判定 |
+| --- | --- | --- | --- |
+| `insight/components/result-viewer/html-renderer.tsx:82` | `allow-scripts` | srcdoc | ✅ |
+| `make/components/design-files/preview-pane.tsx:155,171` | `allow-scripts` | srcdoc | ✅ |
+| `make/components/result-viewer/diagram-renderer.tsx:112` | `allow-scripts` | srcdoc | ✅ |
+| `make/components/result-viewer/deck-renderer.tsx:23` | `allow-scripts` | srcdoc | ✅ |
+| `make/components/result-viewer/react-component-renderer.tsx:237` | `allow-scripts` | srcdoc | ✅ |
+| `make/components/addon-menu/index.tsx:934`、`mention-popover/index.tsx:1098` | `allow-scripts` | srcdoc | ✅ |
+| `make/components/result-viewer/svg-renderer.tsx:47` | `""`（最严） | srcdoc | ✅ |
+| **`make/components/result-viewer/html-renderer.tsx:2392,2412`** | **动态 `iframeSandbox()`（`allow-same-origin allow-scripts`…）** | srcdoc / 外链 | ❌ **R-159** |
+| **`make/components/result-viewer/index.tsx:895`** | **无 sandbox** | `pathToLocalUrl(tab.filePath)`（**local://**） | ❌ **无沙箱的本地内容**（比 R-159 更宽） |
+| **`make/components/result-viewer/index.tsx:915`** | **无 sandbox** | 远端 `https?://` 或本地路径 | ❌ |
+| **`make/components/result-viewer/pdf-renderer.tsx:11`** | **无 sandbox** | `resolveMediaUrl(...)`（PDF） | ⚠️ 风险较低但同样无隔离 |
+| **`insight/components/result-viewer/index.tsx:449`** | **无 sandbox** | `mediaSrc()`（媒体） | ⚠️ |
+| **`components/assets-content/product-assets.tsx:32`** | **无 sandbox** | `embedUrl()`（远端嵌入） | ⚠️ 远端跨源；叠加 R-156（`webSecurity: false`）后父文档可读 |
+
+**结论**：沙箱姿态**不一致**——多数渲染器已用 `allow-scripts`（正确），但 `html-renderer` 动态放宽（R-159），
+另有 **5 处 iframe 完全没有 sandbox**（其中 `index.tsx:895` 直接加载 **local://** 本地内容）。
+在 R-156（`webSecurity: false`）未解决之前，这些无沙箱 iframe 的实际隔离能力接近于零。
+
+**补充**：`webviewTag: true`（`windows.ts:192,301`）而 app 内**没有任何 `<webview>` 使用** → 属不必要的攻击面，
+可随 D-SEC-1 选项②一并关闭。
