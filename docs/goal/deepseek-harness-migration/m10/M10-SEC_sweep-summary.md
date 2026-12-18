@@ -24,6 +24,7 @@
 | R-160 | `wslPath` 的 `sh -lc` 插值只转义 `"`（`$()`/反引号/`;`/`|` 未转义）→ Windows+WSL 命令注入；路径经 IPC 由渲染进程控制 | D-SEC-5 | ①（去 shell 插值）——需 Windows+WSL 验证 |
 | R-161 | `open-link` 无协议校验（`shell.openExternal`）；`open-path` 的 `app` 参数可执行任意程序 | D-SEC-5 | ①（协议白名单 + `app` 白名单/去掉） |
 | R-162 | ZIP 导入的 **Windows 分支** PowerShell 单引号插值（`ipc.ts:1848-1853`）；zip-slip 未实测 | D-SEC-5 | ①（`-Command` 传参或 .NET API） |
+| R-164 | **`local:` 协议按设计全盘读**（`windows.ts:401-470`，仅拒绝 `..`；特权方案 + `ACAO: *`）→ 第三条任意读通道；修复属产品口径（是否限制在已授权工作区根） | D-SEC-6 | ①（限制到已授权工作区根，需评估预览功能影响） |
 | R-163 | **IPC 文件/网络原语普遍缺校验（系统性）**：已读确认 **9 个**处理器接受渲染进程任意路径/URL 且无校验（`download-resource` / `copy-file-to` / `write-file-buffer` / `set-uploads-dir` / `save-prototype-image` / `read-file-buffer` / `stat-file` / `delete-file` / `rename-file`），另 `save-upload-image` 的 `sessionId` 未净化；**M9-27 已为 `list-directory` 建立可复用边界**（`authorize`：词法根 + realpath 根）→ 属漏加 | D-SEC-6 | ①（复用 M9-27 边界 + URL 策略） |
 
 ## 3. 已复核为安全（避免重复排查）

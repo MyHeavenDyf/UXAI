@@ -137,3 +137,33 @@ copyFileTo: (srcPath, destPath) => ipcRenderer.invoke("copy-file-to", srcPath, d
 
 **仍未修**（需 D-SEC-6 裁决）：A 类 9 个处理器的落点边界（复用 `list-directory.ts` 的 `authorize`）、
 `export-zip` 的源路径、`html-to-pdf` 的沙箱显式化、`run-pixso-build` 外部脚本。
+
+---
+
+## 8. 第五十批：同类原语还有 `local:` 协议——**按设计**提供全盘文件读取（R-164）
+
+`packages/desktop/src/main/windows.ts:401-470` 的 `protocol.handle("local", …)`：
+
+```ts
+const url = new URL(request.url)
+const host = url.host
+const pathname = decodeURIComponent(url.pathname)
+let filePath = pathname
+if (host && /^[A-Za-z]$/.test(host)) filePath = `${host}:${pathname}`      // Windows: C:/Users/…
+else if (host) filePath = `/${host}${pathname}`                             // macOS/Linux: /Users/…
+if (!filePath || filePath.includes("..")) return new Response("Invalid path", { status: 400 })
+…
+if (!existsSync(absolutePath)) return new Response("File not found", { status: 404 })
+```
+
+- **没有根目录约束**——`local://Users/<user>/.ssh/id_rsa` 即可读取（这是预览功能按设计的行为，只拒绝 `..`）；
+- `local` 协议注册为特权方案（`windows.ts:62-69`：`standard` / `secure` / `corsEnabled: true`），
+  且响应带 `Access-Control-Allow-Origin: *`（`:526` / `:548` / `:564`）；
+- ⇒ 渲染侧任意内容 `fetch("local:///…")` 即可读任意本地文件；叠加 **R-156**（`webSecurity: false`）与
+  **R-159**（预览内容同源可执行脚本），这是**第三条任意读通道**（另两条是 IPC `read-file-buffer` / `copy-file-to`）。
+
+**与 R-163 的区别**：R-163 是「漏加校验」，本条是**架构设计**——预览需要按绝对路径加载项目文件，
+因此修复不是「补一个校验」，而是**产品口径**：是否把 `local:` 限制在「已授权工作区根」（M9-27 已有的概念）内，
+以及预览功能能否承受该限制（跨项目引用、临时目录、历史产物目录等）。
+
+**登记**：新风险 **R-164**；处置并入 **D-SEC-6**（同一套「已授权工作区根」边界）。**本轮未改代码**。
