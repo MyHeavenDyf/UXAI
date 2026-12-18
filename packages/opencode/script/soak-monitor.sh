@@ -22,8 +22,10 @@ DSH_PATTERN=${DSH_PATTERN:-"dsh/lib/bin.js --profile"}
 
 soak_pid() { pgrep -f "$SOAK_PATTERN" | head -1 }
 dsh_pid() {
-  ps -axo pid=,rss=,command= | awk -v pattern="$DSH_PATTERN" \
-    'index($0, pattern) && !/awk/ { if ($2 > max) { max = $2; pid = $1 } } END { print pid }'
+  # 选中被测 profile 的 DSH（默认 octo-measure），排除监控自身的 bash -c 包装进程，
+  # 保留「最大 RSS 胜出」语义。实现与单测见 script/soak-dsh-pid.sh + test/soak-dsh-pid.test.ts
+  # （M10-J-2 §8.9/§8.10：旧实现按「必须以 M 结尾 / 含模式串」判断，会选中包装进程并丢 G 单位样本）。
+  ps -axo pid=,rss=,command= | sh "$(dirname "$0")/soak-dsh-pid.sh" "${DSH_PROFILE:-octo-measure}"
 }
 
 sample() {
