@@ -804,7 +804,7 @@ const sessionMessagesLoaded = createMemo(() => {
   createEffect(
     on(
       () => [params.id, !sync.session.synced(params.id ?? "")] as const,
-      ([id, missing]) => {
+      ([id, missing], prev) => {
         if (id) {
           layout.lastSessionPerTab.setMake(sdk.directory, id)
           layout.lastSessionPerTab.setNewConversation("make", false)
@@ -828,7 +828,12 @@ const sessionMessagesLoaded = createMemo(() => {
 
         // 附件清空不在此处理：同上,Sync store 任何更新都会触发本 effect。
 
-        requestAnimationFrame(() => autoScroll.forceScrollToBottom())
+        // force 滚底只收窄到「session 切换」或「消息首次就绪」两种真正需要的时机
+        const sidChanged = !prev || prev[0] !== id
+        const justLoaded = prev ? prev[1] && !missing : true
+        if (sidChanged || justLoaded) {
+          requestAnimationFrame(() => autoScroll.forceScrollToBottom())
+        }
       },
     ),
   )
@@ -2751,6 +2756,25 @@ const sessionMessagesLoaded = createMemo(() => {
     }
   }
 
+  /** 源会话页面级缓存:trimSessions 只保留最新 N 个根会话,最旧的源会话会被反复逐出
+   *  store(写回的条目也会被下一次重裁剪再逐出)—— 懒加载结果缓存到这里兜底,
+   *  每 from 只发一次 HTTP 请求,不受裁剪影响。null = 服务端确认已删除。
+   *  ★ 必须声明在 forkedFromMarker 之前:该 memo 的函数体引用本 store,组件 setup
+   *  期间求值(fork 源会话 + 消息已缓存的恢复场景)会先于下方声明执行 → TDZ
+   *  ReferenceError(错误还会延迟到滚动交互时才在控制台显形)。组件体内
+   *  createMemo/createEffect 引用后文 const 是潜伏炸弹,声明必须前置。 */
+  const [forkedSourceCache, setForkedSourceCache] = createStore<Record<string, Session | null>>({})
+  createEffect(() => {
+    const marker = forkedFromMarker()
+    if (!marker || marker.source || marker.deleted) return
+    if (marker.from in forkedSourceCache) return
+    const from = marker.from
+    void sdk.client.session
+      .get({ sessionID: from, directory: sdk.directory })
+      .then((result) => setForkedSourceCache(from, result.data ?? null))
+      .catch(() => setForkedSourceCache(from, null))
+  })
+
   /** 「接续自」分割线定位:fork 复制的消息保留原始创建时间(必然早于分支会话创建时间),
    *  分支里新发的消息晚于它 —— 以此算出 fork 内容的末尾 turn 下标,分割线钉在该处。 */
   const forkedFromMarker = createMemo(() => {
@@ -2771,21 +2795,6 @@ const sessionMessagesLoaded = createMemo(() => {
       source: sync.session.get(current.forkedFrom) ?? forkedSourceCache[current.forkedFrom] ?? undefined,
       deleted: !!sync.data.deleted?.[current.forkedFrom] || forkedSourceCache[current.forkedFrom] === null,
     }
-  })
-
-  /** 源会话页面级缓存:trimSessions 只保留最新 N 个根会话,最旧的源会话会被反复逐出
-   *  store(写回的条目也会被下一次重裁剪再逐出)—— 懒加载结果缓存到这里兜底,
-   *  每 from 只发一次 HTTP 请求,不受裁剪影响。null = 服务端确认已删除。 */
-  const [forkedSourceCache, setForkedSourceCache] = createStore<Record<string, Session | null>>({})
-  createEffect(() => {
-    const marker = forkedFromMarker()
-    if (!marker || marker.source || marker.deleted) return
-    if (marker.from in forkedSourceCache) return
-    const from = marker.from
-    void sdk.client.session
-      .get({ sessionID: from, directory: sdk.directory })
-      .then((result) => setForkedSourceCache(from, result.data ?? null))
-      .catch(() => setForkedSourceCache(from, null))
   })
 
   /** 「接续自」分割线:fork 历史的底部(复制内容与新对话之间),水平居中,点击标题跳回来源会话。
