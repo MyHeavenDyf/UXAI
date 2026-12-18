@@ -126,3 +126,13 @@
 - **新增可用能力**：`agentTeams.setPolicy/request/overrideOf`（审批策略）、`subagents.capacityOf/selectModel/waitForTreeWork`、
   `jobs.readAt`（增量读输出）、`sessionQuery.searchSessions/searchEvents`（抽象，需实现）；
 - **仍未实机验证**：所有方法的行为与错误语义（附录 D 的结论来自源码/文档，本轮只核对了**签名与存在性**）。
+
+### 10.4 交付物与 timeline 的**修正**（第六十三批）
+
+- **交付物**：0.3 **没有** `deliverables` 服务（API 目录中 `key: 'deliverables'` 0 处）**也没有** `deliverables/presented` 事件；
+  只有 `dsh-deliverable-file-references`（**指引/提示词**包：*“Give Web and SDK agents shared instructions for linking files and delivering results”*）
+  与 `dsh-client-ui-deliverables`（**Web GUI 卡片**：changed-files card + delivery cards）。
+  ⇒ §1 单一事实源表中「交付物 → 权威 `deliverables/presented`（仅路径 + 描述）」**不成立**，应改为
+  **「交付物（含版本化与签收）完全自建；DSH 侧只有文件引用指引与 GUI 卡片」**（与 §5 的缺口表一致）。
+- **timeline**：`dsh-timeline` 是 **bundle**（任务树 + 进度条 + 定时报告），**任何 profile 都不默认挂载**；
+  其自带任务树与产品 step 表、`todo_write` 构成**三源**，启用前必须先做冲突验证（§3 步 7 的判断成立）。
