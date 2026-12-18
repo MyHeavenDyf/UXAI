@@ -34,7 +34,7 @@ import { StudioBoardTable, StudioBoardSubmissionTable, StudioBoardOperationTable
 import { StudioGenerationTable } from "./studio-generation.sql"
 import { StudioHistoryExcludedTable } from "./studio-history.sql"
 import { generationHistorySnapshot } from "./studio-history-service"
-import type { StudioCapability } from "./image-provider"
+import { generationImageReferences, type ImageGenerationTask, type StudioCapability } from "./image-provider"
 
 const log = Log.create({ service: "studio.board" })
 
@@ -742,7 +742,9 @@ function importSource(generationID: string, mediaID: string) {
       .get(),
   )
   if (row) {
-    const input = (row.request as { input?: Record<string, unknown> }).input ?? {}
+    const request = row.request as { input?: Record<string, unknown> & { referenceImages?: string[] }; task?: ImageGenerationTask }
+    const references = generationImageReferences(request.input ?? {}, request.task)
+    const input: Record<string, unknown> = { ...request.input, ...(references !== undefined ? { referenceImages: references } : {}) }
     const image = ((row.result as { images?: ImportedMedia[] } | undefined)?.images ?? []).find(
       (item) => item.id === mediaID,
     )
@@ -839,7 +841,7 @@ export function importBoardGeneration(
     const usage = restoreStyleTemplateUsage({ input: source.input }, input.styleTemplate?.definition)
     if (templateUsageMetadata({ input: source.input }) && !usage) throw new BoardError("原任务模板不可用，无法恢复模板输入")
     if (JSON.stringify(usage) !== JSON.stringify(input.styleTemplate)) throw new BoardError("导入模板参数与原任务不一致")
-    const draft = BoardDraft.parse({ styleTemplate: usage, prompt: usage?.input.custom ?? source.prompt, settings: parsed.success ? parsed.data : {}, assets: input.assets.map((asset, index) => ({
+    const draft = BoardDraft.parse({ ...(usage ? { styleTemplate: usage } : {}), prompt: usage?.input.custom ?? source.prompt, settings: parsed.success ? parsed.data : {}, assets: input.assets.map((asset, index) => ({
       ...asset, name: typeof names[index] === "string" && names[index] ? names[index] : asset.name,
     })) })
     const references = boardDraftReferences({ ...emptyBoard(), cards: [{ ...card, draft }] }, card.id, () => undefined)
@@ -908,7 +910,7 @@ export function importBoardGeneration(
                   visible: true,
                   snapshot: BoardSnapshot.parse({
                     prompt: templateContent?.prompt ?? draft.prompt,
-                    styleTemplate: draft.styleTemplate,
+                    ...(draft.styleTemplate ? { styleTemplate: draft.styleTemplate } : {}),
                     settings: draft.settings,
                     references,
                   }),
@@ -917,11 +919,14 @@ export function importBoardGeneration(
             },
       ),
     }
+    // Match the database JSON representation, including optional nested template fields.
+    // Effect's JSON codec rejects undefined properties even though JSON.stringify omits them.
+    const persisted: BoardDocument = JSON.parse(JSON.stringify(document))
     db.insert(StudioBoardTable)
       .values({ session_id: SessionID.make(sessionID), directory: Instance.directory,
-        document, revision: board.revision + 1, updated_at: now })
+        document: persisted, revision: board.revision + 1, updated_at: now })
       .onConflictDoUpdate({ target: StudioBoardTable.session_id,
-        set: { document, revision: board.revision + 1, updated_at: now } })
+        set: { document: persisted, revision: board.revision + 1, updated_at: now } })
       .run()
     db.insert(StudioBoardSubmissionTable)
       .values({
@@ -935,7 +940,7 @@ export function importBoardGeneration(
       .set({ time_updated: now })
       .where(eq(SessionTable.id, SessionID.make(sessionID)))
       .run()
-    return { sessionID, revision: board.revision + 1, document, generationID }
+    return { sessionID, revision: board.revision + 1, document: persisted, generationID }
   })
 }
 

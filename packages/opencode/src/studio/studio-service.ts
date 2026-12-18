@@ -1,5 +1,5 @@
 import { boardTemplateContent } from "@opencode-ai/core/studio-board-template"
-import { effectiveStyleTemplate, styleTemplatePromptPayload, templateFixedImages } from "@opencode-ai/core/studio-style-template"
+import { effectiveStyleTemplate, styleTemplatePromptPayload, templateFixedImages, StudioGenerationRestorationInput } from "@opencode-ai/core/studio-style-template"
 import { InternalCreateRejectedError, InternalCreateUnknownError, InternalRebootRejectedError } from "@/tool/internel_image_generate"
 import { StudioBoardOperationTable } from "./studio-board.sql"
 import { boardRebootBaseline, boardRebootFailedAgain } from "./studio-board-reboot"
@@ -65,7 +65,7 @@ import { makeRuntime } from "@/effect/run-service"
 import { Effect, Stream } from "effect"
 import { assertCanGenerate, withStudioSubmission } from "./prompt-recommendation-state"
 import type { ImageGenerationQuery, ImageGenerationTask, ImageGenerateOutput, StudioCapability } from "./image-provider"
-import { resolveStudioVideoQualityMode } from "./image-provider"
+import { generationImageReferences, resolveStudioVideoQualityMode } from "./image-provider"
 import { StudioGenerationTable, type StudioGenerationStatus } from "./studio-generation.sql"
 import {
   enqueueStudioMediaThumbnails,
@@ -203,6 +203,8 @@ export type StudioGenerationResult = {
     duration?: number
   }[]
   request?: unknown
+  restorationInput?: StudioGenerationRestorationInput
+  restorationError?: string
   response?: unknown
   rawBody?: string
   // 生成任务持久化的参考图 URL（含视频首尾帧），编辑能力不返回，用于资产库置入预填。
@@ -351,7 +353,7 @@ function generationReferenceImageUrls(
   const source = data.task?.input ?? data.input
   const urls = [
     ...(capability === "video.generate" ? [source.extra?.firstFrame, source.extra?.lastFrame] : []),
-    ...(source.referenceImages ?? []),
+    ...((capability === "image.generate" ? generationImageReferences(data.input, data.task) : source.referenceImages) ?? []),
   ].filter((url): url is string => typeof url === "string" && !/^(data|blob):/i.test(url.trim()))
   return urls.length ? { referenceImageUrls: Array.from(new Set(urls)) } : {}
 }
@@ -3453,9 +3455,21 @@ export async function getGeneration(id: string): Promise<StudioGenerationResult 
     throw new Error(`Studio generation not found: ${id}`)
   }
   const snapshot = generationSnapshot(record)
+  const data = generationRequest(record)
+  const referenceImages = record.capability === "image.generate"
+    ? generationImageReferences(data.input, data.task)
+    : data.task?.input?.referenceImages?.length ? data.task.input.referenceImages : data.input.referenceImages
+  const restoration = StudioGenerationRestorationInput.safeParse({
+    ...data.input,
+    ...(referenceImages !== undefined ? { referenceImages } : {}),
+  })
   return {
     ...snapshot,
     ...(record.status === "succeeded" ? (record.result as StudioGenerationResult | undefined) : {}),
+    // Invalid optional recovery metadata must not prevent reading the generation itself.
+    ...(restoration.success
+      ? { restorationInput: restoration.data }
+      : { restorationError: "原任务生成输入不完整，无法恢复，请选择其他素材" }),
     // 旧视频记录把 provider 的 "std"/"pro" 模式写进了 videoQualityMode，与响应 schema 的
     // 480/720/1080/4k 不兼容，会让整个 GET 请求 400（历史详情面板因此一直 loading）。
     // 与资产筛选共用请求档位解析，缺失时仅使用合法结果档位，保证响应符合契约。

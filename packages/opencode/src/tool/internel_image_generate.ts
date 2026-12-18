@@ -1614,10 +1614,12 @@ function compactInputWithHistory(input: ImageGenerateInput, historyArgs?: JsonRe
   if (!historyArgs) return input
   if (input.capability === "image.generate") {
     const refImgList = Array.isArray(historyArgs.ref_img_list) ? historyArgs.ref_img_list : []
-    const referenceImages = refImgList.map(imageUrlFromRefImage).filter((item): item is string => Boolean(item))
     return {
       ...input,
-      referenceImages: referenceImages.length > 0 ? referenceImages : input.referenceImages,
+      // History can contain unrelated media. Only replace slots that were actually submitted.
+      ...(input.referenceImages ? { referenceImages: input.referenceImages.map((image, index) =>
+        imageUrlFromRefImage(refImgList[index]) ?? image,
+      ) } : {}),
     }
   }
   if (input.capability === "video.generate") {

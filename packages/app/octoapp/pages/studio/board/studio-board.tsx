@@ -1,6 +1,7 @@
 import { boardTemplateContent, boardTemplateReferenceLimit, changeBoardTemplate } from "@opencode-ai/core/studio-board-template"
 import { StudioTemplateDefinition, restoreStyleTemplateUsage, templateUsageMetadata, templateFixedImages, templateReferenceImageUrls } from "@opencode-ai/core/studio-style-template"
 import { styleTemplateTargetModel } from "../studio-style-template-utils"
+import { showFloatingNotice } from "@/components/floating-notice"
 import type { StudioStyleTemplateListInput, StudioStyleTemplateListResult } from "../studio-style-template-menu"
 import { Graph, Path, Point, Shape, type Edge, type Node } from "@antv/x6"
 import {
@@ -1495,18 +1496,22 @@ export default function StudioBoard(props: {
           return
         }
         if (state.document.cards.length >= BOARD_CARD_LIMIT) throw new Error("画布最多支持 500 张卡片")
+        if (result.restorationError) throw new Error(result.restorationError)
         setState("importing", true)
         await enqueueWrite(async () => {
           // Save existing edits, never a placeholder card. Keep all revision-changing
           // writes serialized through preparation and the final import request.
           await persistBoard(false)
           if (disposed || !state.sessionID) return
-          const metadata = templateUsageMetadata(result.request)
-          const saved = restoreStyleTemplateUsage(result.request)
-          const usage = saved ?? (metadata ? restoreStyleTemplateUsage(result.request, StudioTemplateDefinition.parse(await request<unknown>(`/studio/template-detail/${encodeURIComponent(metadata.id)}?user_id=${encodeURIComponent(props.userIdx ?? "")}`))) : undefined)
+          if (!result.restorationInput && result.request && typeof result.request === "object" && !("input" in result.request))
+            throw new Error("原任务缺少可恢复的生成输入，请更新服务后重试")
+          const restoration = result.restorationInput ? { input: result.restorationInput } : result.request
+          const metadata = templateUsageMetadata(restoration)
+          const saved = restoreStyleTemplateUsage(restoration)
+          const usage = saved ?? (metadata ? restoreStyleTemplateUsage(restoration, StudioTemplateDefinition.parse(await request<unknown>(`/studio/template-detail/${encodeURIComponent(metadata.id)}?user_id=${encodeURIComponent(props.userIdx ?? "")}`))) : undefined)
           if (metadata && !usage) throw new Error("原任务模板不可用，无法恢复模板输入")
           const fixedCount = usage ? templateFixedImages(usage.definition).length : 0
-          const urls = templateReferenceImageUrls(result.request, result.referenceImageUrls ?? [])
+          const urls = templateReferenceImageUrls(restoration, result.referenceImageUrls ?? [])
           const assets = await uploadReferenceImages(fixedCount ? urls.slice(0, Math.max(0, urls.length - fixedCount)) : urls, result.styleModel ?? result.model)
           if (disposed) return
           const body = boardImportRequest.parse({
@@ -1528,7 +1533,7 @@ export default function StudioBoard(props: {
         })
       })
       .catch((error: unknown) => {
-        if (!disposed) setState("assetsError", boardErrorMessage(error))
+        if (!disposed) showFloatingNotice("error", state.pendingImport ? "素材导入结果尚未确认，请核对导入结果" : boardErrorMessage(error))
       })
       .finally(() => {
         if (!disposed) setState({ assetsLoading: false, importing: false })
@@ -1565,7 +1570,7 @@ export default function StudioBoard(props: {
         if (error instanceof BoardRequestError && error.status >= 400 && error.status < 500)
           setState("pendingImport", undefined)
         await writeBackup()
-        notify(state.pendingImport ? "素材导入结果尚未确认，请核对导入结果" : boardErrorMessage(error))
+        showFloatingNotice("error", state.pendingImport ? "素材导入结果尚未确认，请核对导入结果" : boardErrorMessage(error))
         throw error
       })
   }
@@ -1574,7 +1579,7 @@ export default function StudioBoard(props: {
     if (!body || state.importing || awaitingRecovery()) return
     setState("importing", true)
     void enqueueWrite(() => commitImport(body))
-      .catch((error: unknown) => notify(boardErrorMessage(error)))
+      .catch((error: unknown) => showFloatingNotice("error", boardErrorMessage(error)))
       .finally(() => !disposed && setState("importing", false))
   }
   function restoreContinuation() {

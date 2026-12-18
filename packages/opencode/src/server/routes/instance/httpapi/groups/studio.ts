@@ -289,6 +289,8 @@ const StudioGenerationResult = Schema.Struct({
   rawStatus: Schema.optional(Schema.Union([Schema.Number, Schema.String])),
   error: Schema.optional(Schema.String),
   request: Schema.optional(Schema.Unknown),
+  restorationInput: Schema.optional(Schema.Unknown),
+  restorationError: Schema.optional(Schema.String),
   response: Schema.optional(Schema.Unknown),
   rawBody: Schema.optional(Schema.String),
   createdAt: Schema.Number,

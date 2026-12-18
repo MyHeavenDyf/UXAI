@@ -1,4 +1,5 @@
 import { STUDIO_OUTPAINT_PROMPT } from "@opencode-ai/core/studio-outpaint"
+import { StudioTemplateDefinition, type StudioTemplateUsage } from "@opencode-ai/core/studio-style-template"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { plugin } from "bun"
 import solid from "vite-plugin-solid"
@@ -38,6 +39,7 @@ const { StudioBoardCardView } = await import("./studio-board-card")
 const { StudioBoardResults } = await import("./studio-board-results")
 const { StudioResultCard } = await import("../studio-result-card")
 const { PlatformProvider } = await import("@/context/platform")
+const { FloatingNoticeHost, showFloatingNotice } = await import("@/components/floating-notice")
 
 // Happy DOM has SVG points but does not implement their matrix transform.
 const pointPrototype = Object.getPrototypeOf(
@@ -92,6 +94,7 @@ afterEach(() => {
 async function setup(
   options: {
     templates?: Parameters<typeof StudioBoard>[0]["onListStyleTemplates"]
+    templateDetails?: Record<string, Response>
     failure?: boolean
     reject?: number | "save" | "network"
     seedream?: boolean
@@ -126,7 +129,7 @@ async function setup(
     uploadResponses?: Promise<Response>[]
     historyPages?: { items: { id: string; url: string; generationID?: string; kind?: "image" | "video"; sessionID?: string; mediaIndex?: number; createdAt?: number }[]; nextCursor?: string }[]
     historyFailures?: number
-    importFailure?: "reject" | "lost" | "network"
+    importFailure?: "reject" | "lost" | "network" | "empty"
     unmountOnExit?: boolean
     header?: Pick<Parameters<typeof StudioBoard>[0], "title" | "loadSessions" | "onRenameSession" | "onSelectSession" | "onThumbnail" | "onBoardThumbnail" | "thumbnails">
   } = {},
@@ -184,6 +187,7 @@ async function setup(
           return media.clone()
         }
         const path = new URL(String(input), "http://board.test").pathname
+        if (options.templateDetails?.[path]) return options.templateDetails[path].clone()
         const generation = acceptedResults.get(path.replace("/studio/generations/", "")) ?? options.results?.[path.replace("/studio/generations/", "")]
         if (generation && (!init?.method || init.method === "GET")) return Response.json(generation)
         if (path.endsWith("/permissions/check"))
@@ -336,6 +340,7 @@ async function setup(
           stored.document.cards.push(card)
           stored.revision++
           if (options.importFailure === "lost") throw new TypeError("响应丢失")
+          if (options.importFailure === "empty") return new Response(null, { status: 400, headers: { "Content-Type": "application/json" } })
           return Response.json({ sessionID: "test-board", revision: stored.revision, document: stored.document, generationID: "imported-copy" })
         }
         if (path === "/studio/generations/imported-copy")
@@ -390,6 +395,10 @@ async function setup(
     })
   const container = document.createElement("div")
   document.body.append(container)
+  showFloatingNotice({ type: "info", message: "", duration: 0 })()
+  const noticeContainer = document.createElement("div")
+  document.body.append(noticeContainer)
+  const unmountNotice = render(() => createComponent(FloatingNoticeHost, {}), noticeContainer)
   const noop = () => {}
   const unmount = render(
     () =>
@@ -451,6 +460,9 @@ async function setup(
     historyRequests,
     dispose: () => {
       unmount()
+      showFloatingNotice({ type: "info", message: "", duration: 0 })()
+      unmountNotice()
+      noticeContainer.remove()
       container.remove()
       if (options.backupReadFailures)
         Object.defineProperty(localStorage, "getItem", { configurable: true, writable: true, value: getItem })
@@ -5938,6 +5950,19 @@ test("asset library image import becomes a normal generation card that shows the
   expect(value.stored.document.cards).toHaveLength(3)
 })
 
+test.each([false, true])("reference-free asset import leaves composer references empty (explicit empty list: %s)", async (explicit) => {
+  const fixture = assetImportFixture()
+  using value = await canvasReview({ ...fixture, results: { "gen-one": {
+    ...fixture.results["gen-one"], restorationInput: explicit ? { referenceImages: [] } : {}, referenceImageUrls: [],
+  } } })
+  await clickAsset(value)
+  expect(value.imports).toHaveLength(1)
+  expect(value.imports[0].assets).toEqual([])
+  expect(value.uploads).toHaveLength(0)
+  expect(value.stored.document.cards[2].draft.assets).toEqual([])
+  expect(value.container.querySelectorAll(".studio-composer-ref-item")).toHaveLength(0)
+})
+
 test("asset library editor import creates an uploaded image card without an input area", async () => {
   using value = await canvasReview({ historyPages: [
     { items: [{ id: "img-cut", url: "https://example.test/cut.png", generationID: "gen-cut", kind: "image", sessionID: "s1", mediaIndex: 0, createdAt: 1 }] },
@@ -6000,8 +6025,8 @@ test.each(["download", "upload", "missing-path", "limit"] as const)("asset impor
     ...(failure === "missing-path" ? { uploadResponses: [Promise.resolve(Response.json({}))] } : {}),
   })
   await clickAsset(value)
-  expect(value.container.textContent).toContain(failure === "limit" ? "超过当前模型上限" : "参考图")
-  expect(value.container.textContent).toContain(failure === "limit" ? "无法完整导入" : "导入失败")
+  expect(document.querySelector(".floating-notice-message")?.textContent).toContain(failure === "limit" ? "超过当前模型上限" : "参考图")
+  expect(document.querySelector(".floating-notice-message")?.textContent).toContain(failure === "limit" ? "无法完整导入" : "导入失败")
   expect(value.stored.document.cards).toHaveLength(2)
   expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(2)
   expect(value.imports).toEqual([])
@@ -6011,14 +6036,14 @@ test.each(["download", "upload", "missing-path", "limit"] as const)("asset impor
 test("asset import definitive rejection leaves no blank card or pending operation", async () => {
   using value = await canvasReview({ ...assetImportFixture(), importFailure: "reject" })
   await clickAsset(value)
-  expect(value.container.textContent).toContain("引用媒体不可用")
+  expect(document.querySelector(".floating-notice-message")?.textContent).toContain("引用媒体不可用")
   expect(value.stored.document.cards).toHaveLength(2)
   expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(2)
   expect(JSON.parse(localStorage.getItem("studio.board.backup:http://board.test:/test:test-board")!).pendingImport).toBeUndefined()
 })
 
-test("asset import response loss blocks writes and replays the same submission without duplication", async () => {
-  using value = await canvasReview({ ...assetImportFixture(), importFailure: "lost" })
+test.each(["lost", "empty"] as const)("asset import response loss blocks writes and replays the same submission without duplication: %s", async (importFailure) => {
+  using value = await canvasReview({ ...assetImportFixture(), importFailure })
   await clickAsset(value)
   expect(value.stored.document.cards).toHaveLength(3)
   expect(value.stored.document.cards[2].draft.assets).toHaveLength(2)
@@ -6253,23 +6278,86 @@ test.each(["qwen", "seedream-5-pro"])("canvas %s recipe uses the conversation in
   expect(value.requests[0].board.snapshot.styleTemplate?.input).toEqual({ custom: "", mainPrompt: "猫", extraPrompt: "蓝色" })
 })
 
-test("template asset import separates built-in references while preserving duplicate user image URLs from the saved request", async () => {
+test.each([false, true])("template asset import separates built-in references while preserving duplicate user image URLs (restoration input: %s)", async (restoration) => {
   const fixture = assetImportFixture()
   const url = "https://provider.test/reference-a.png"
   const usage = {
     definition: { idx: 501, title: "配方", usage_instructions: "", example_images: [], template_type: "preset_recipe", play_description: "前【主体】后", fixed_reference_images: [{ url }], prompt_setting: "optional", reference_image_setting: "optional", reference_image_count: 2 },
     input: { custom: "", mainPrompt: "猫", extraPrompt: "蓝色" },
-  }
+  } satisfies StudioTemplateUsage
   const request = { input: {
     board: { snapshot: { styleTemplate: usage } }, referenceImages: [url, url],
     extra: { template: { id: 501, prompt: { custom: "猫蓝色", mainPrompt: "猫", extraPrompt: "蓝色" } } },
   } }
-  using value = await canvasReview({ ...fixture, results: { "gen-one": { ...fixture.results["gen-one"], request, referenceImageUrls: [url] } } })
+  using value = await canvasReview({ ...fixture, results: { "gen-one": { ...fixture.results["gen-one"], request,
+    ...(restoration ? { restorationInput: request.input } : {}), referenceImageUrls: [url] } } })
   await clickAsset(value)
   expect(value.imports).toHaveLength(1)
   expect(value.imports[0].styleTemplate).toMatchObject(usage)
   expect(value.imports[0].assets).toHaveLength(1)
   expect(value.uploads).toHaveLength(1)
+})
+
+test.each(["extract_style", "preset_recipe"] as const)("conversation template asset uses restoration input rather than provider request: %s", async (type) => {
+  const fixture = assetImportFixture()
+  const definition = type === "extract_style" ? boardStyleTemplate : {
+    ...boardStyleTemplate, template_type: "preset_recipe" as const, play_description: "前【主体】后", fixed_reference_images: [],
+  }
+  using value = await canvasReview({ ...fixture,
+    templateDetails: { [`/studio/template-detail/${definition.idx}`]: Response.json(definition) },
+    results: { "gen-one": { ...fixture.results["gen-one"],
+      request: { args: { template: { id: definition.idx, prompt: { custom: "供应商输入" } } } },
+      restorationInput: {
+        referenceImages: [],
+        extra: { template: { id: definition.idx, prompt: { custom: "猫", mainPrompt: "主体", extraPrompt: "蓝色" } } },
+      },
+    } },
+  })
+  await clickAsset(value)
+  expect(value.imports).toHaveLength(1)
+  expect(value.imports[0].styleTemplate?.definition).toEqual(StudioTemplateDefinition.parse(definition))
+  expect(value.imports[0].styleTemplate?.input).toEqual(type === "extract_style"
+    ? { custom: "猫", mainPrompt: "", extraPrompt: "" }
+    : { custom: "", mainPrompt: "主体", extraPrompt: "蓝色" })
+})
+
+test.each([403, 404])("unavailable template detail leaves asset import unlocked without submitting: %s", async (status) => {
+  const fixture = assetImportFixture()
+  using value = await canvasReview({ ...fixture,
+    templateDetails: { "/studio/template-detail/999": Response.json({ error: "模板不可用" }, { status }) },
+    results: { "gen-one": { ...fixture.results["gen-one"], restorationInput: {
+      referenceImages: [], extra: { template: { id: 999, prompt: { custom: "猫" } } },
+    } } },
+  })
+  await clickAsset(value)
+  expect(document.querySelector(".floating-notice-message")?.textContent).toContain("模板不可用")
+  expect(value.container.querySelector(".studio-board-assets [role='alert']")).toBeNull()
+  expect(value.imports).toHaveLength(0)
+  expect(value.container.querySelector<HTMLButtonElement>(".studio-board-assets-grid button")!.disabled).toBe(false)
+  expect(value.container.textContent).not.toContain("核对前已暂停编辑和保存")
+})
+
+test("provider request without restoration input fails before importing instead of dropping its template", async () => {
+  const fixture = assetImportFixture()
+  using value = await canvasReview({ ...fixture, results: { "gen-one": { ...fixture.results["gen-one"],
+    request: { args: { template: { id: 501, prompt: { custom: "猫" } } } },
+  } } })
+  await clickAsset(value)
+  expect(document.querySelector(".floating-notice-message")?.textContent).toContain("原任务缺少可恢复的生成输入")
+  expect(value.imports).toHaveLength(0)
+  expect(value.container.querySelector<HTMLButtonElement>(".studio-board-assets-grid button")!.disabled).toBe(false)
+})
+
+test("unrestorable asset preserves the library and shows a floating notice without a grid error", async () => {
+  const fixture = assetImportFixture()
+  using value = await canvasReview({ ...fixture, results: { "gen-one": { ...fixture.results["gen-one"],
+    restorationError: "原任务生成输入不完整，无法恢复，请选择其他素材",
+  } } })
+  await clickAsset(value)
+  expect(document.querySelector(".floating-notice-message")?.textContent).toBe("原任务生成输入不完整，无法恢复，请选择其他素材")
+  expect(value.container.querySelector(".studio-board-assets [role='alert']")).toBeNull()
+  expect(value.imports).toHaveLength(0)
+  expect(value.container.querySelector<HTMLButtonElement>(".studio-board-assets-grid button")!.disabled).toBe(false)
 })
 
 test("template reference cleanup removes X6 edges and undo restores the draft and visible edge", async () => {
