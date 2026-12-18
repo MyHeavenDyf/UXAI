@@ -96,7 +96,7 @@ def main() -> int:
 
     # 批次记录：提交说明里的「第N批」必须在 PROGRESS.md 落账（第五十六批新增——此前有 4 个批次漏记、1 条误插入表格）。
     # 只看本轮 M10 的提交（subject 含 `(M10)`）；历史 M1–M9 的「第N批」不在本检查范围。
-    subjects = "\n".join(
+    m10_subjects = [
         line
         for line in subprocess.run(
             ["git", "-C", str(ROOT), "log", "--format=%s", f"{BASELINE}..HEAD"],
@@ -105,8 +105,12 @@ def main() -> int:
             check=False,
         ).stdout.splitlines()
         if "(M10)" in line
-    )
-    batch_tokens = sorted(set(re.findall(r"第[一二三四五六七八九十百]+批", subjects)))
+    ]
+    # HEAD 独有的批次记号无法出现在索引里（索引在 HEAD 之前生成）→ 跳过，避免每次提交都要补登一次。
+    head_only = set(re.findall(r"第[一二三四五六七八九十百]+批", m10_subjects[0])) if m10_subjects else set()
+    earlier = "\n".join(m10_subjects[1:])
+    earlier_tokens = set(re.findall(r"第[一二三四五六七八九十百]+批", earlier))
+    batch_tokens = sorted(earlier_tokens | (head_only - earlier_tokens))
     # 批次记录允许落在 PROGRESS.md 或 m10/README.md 的「批次索引」中。
     progress_for_batches = read(ROOT / "docs/goal/deepseek-harness-migration/PROGRESS.md") + "\n" + readme
     batch_missing = [token for token in batch_tokens if token not in progress_for_batches]
