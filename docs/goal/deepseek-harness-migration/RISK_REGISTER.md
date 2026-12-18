@@ -228,3 +228,16 @@
 | R-139 | **`plans` 列表加了 1000 上界**：超出时丢弃最旧条目，「继续加载」找不回 | 低 | `m10/M10-D-3_D-5_D-7.md` | 与 AT-08（>1600 条分页）口径对齐：确认上界与分页策略不冲突 | 前端 | 开放 |
 | R-140 | **任务动作函数对外契约变更**：`continue/pause/cancel/force/dispose/approve` 由返回 `plan` 改为 `{ok, plan, reason?}` | 低 | 同上 | 所有调用方已同步；SDK/外部消费方若有需同步 | 前端 | 已改（需确认无外部消费方） |
 | R-141 | **M10-J-2 实测与 R-94 既有表述不符**：「每次 runtime 启动越来越重」本轮未证实（空 home 与 50k 历史 home 启动 p50 均为 1,556ms、RSS ≈400MB）；随历史变重的是 resume / 投影 / 冷首屏 / 冷首轮（冷首轮 50k ≈7.9s、p95 8.4s） | 中 | `m10/M10-J-2.md` §6 | 修订 R-94 表述并把「冷首轮/冷首屏」列为用户侧卡顿的主因；8h soak 1.63GB 未复测 | 产品/性能 | 开放（建议修订账本） |
+
+### 第十五轮 M10-C（非去重条目）/ R-137 / R-138 新增（2026-12-18）
+
+| 编号 | 风险 | 等级 | 触发信号 | 缓解方案 | 负责人 | 状态 |
+|---|---|---|---|---|---|---|
+| R-142 | **CORS 静态 allowHeaders 缺三个 SDK 实际发送的头**：`Last-Event-ID`（本轮 SSE 续传）、`x-opencode-workspace`（SDK client）、`x-opencode-idempotency-key`（session 路由读取）→ 跨源**浏览器**客户端预检会被拒；桌面端不受影响（`webSecurity: false`） | 中 | `m10/M10-D-9-server.md` D-1；R-131 的两个头一并 | 两栈（`httpapi/server.ts:108` 与 `instance/index.ts:74`）的静态 allowHeaders 补齐，并同步更新 `test/server` 的 2 条陈旧 CORS 断言（J-4 留待裁决） | 底座/前端 | 开放（**已批准方向，本轮未实施**——需与 2 条陈旧 CORS 测试一起做红→绿） |
+| R-143 | **`/capabilities` 的 `exposed`（产品已开放）维度宿主未声明**：本轮追加了 `exposed` / `exposedDeclared`，来源 `config.exposed` / `OCTO_RUNTIME_EXPOSED`；宿主注入在 `service.ts:868-883`（越界未做）→ 当前 `exposed` 恒 false（fail-closed），app 零消费 | 低 | `m10/M10-C-3_C-6.md` §1.3 | 需要产品口径决定「哪些能力算已开放」，再在宿主声明；未声明前不得把探测当能力 | 底座/产品 | 开放（fail-closed，无行为回归） |
+| R-144 | **UI 的 DSH 会话判定依赖 `slug: dsh-` 前缀**（`octoapp/utils/runtime-capability.ts`，与 `pages/make/index.tsx` 既有做法一致）→ 服务端改 slug 构造会静默失效 | 低 | `m10/M10-C-2.md` | 改读 `/capabilities` 的能力端点（依赖 R-143 的宿主声明） | 前端 | 开放 |
+| R-145 | **diff「当前无法获取变更」文案不可达**：逻辑与文案已就位，但落在已下线的 legacy chat 页（review-tab / session-side-panel），现路由看不到 | 低 | `m10/M10-C-2.md` | 需要可达的变更视图（依赖 M10-C-1，已推迟到 G3 之后） | 前端 | 开放 |
+| R-146 | **重迁有损且需应用关闭**：`--remigrate` 会回滚 DSH 侧日志，**迁移后在 DSH 跑过的轮次随之删除**（CLI 默认拒绝并要求 `--force`）；同一 `dshHome` 上有存活 DSH 进程时回滚后日志会被重新落盘 → 必须应用关闭后运行 | 中 | `m10/M10-migrate-remigrate.md` | 已有备份（`<dsh-home>/octo-remigrate-backups/<ts>/<id>/`）+ 失败即回滚到干净「未迁移」态；备份保留策略、运行中应用互斥检测、设置页入口待定 | 底座/数据 | 开放（入口已就绪，策略待裁决） |
+| R-147 | **preset 漂移观测未接线 + `control.tasks()` 是死方法**：`control.tools/capabilities/tasks/agentPresetDrift` 无入口（需 routes/app，越界）；`control.tasks()` 对应路由已随 D-114 移除，调用必 404 | 低 | `m10/M10-C-3_C-6.md` | 接线 preset 漂移（只读诊断，对应 R-44）；`control.tasks()` 标注废弃或删除 | 底座 | 开放 |
+| R-148 | **插件启动时 tool bridge 暂不可达 → 规则掩码暂空**（仅 MCP 掩码），执行期宿主仍权威 | 低 | `m10/M10-C-5.md` | 保持现状（宿主为唯一判定侧）；如需更早掩码，可在插件侧缓存上次宿主结果 | 底座 | 开放（可接受） |
+| R-149 | **MCP OAuth / cwd 切换 / 会话搜索三项能力本轮不接线**：OAuth 产品侧已有 server route + CLI `mcp auth` 但 app 无 UI；cwd 切换 DSH `set()` 不校验工作区边界、不改权限预设；会话搜索 base `openAt: never` 关闭内容搜索且权限口径未定（已修该路由漏传 `signal` 导致必 500 的缺陷） | 中 | `m10/M10-C-3_C-6.md` | 三项均为**安全/产品口径**决策，需用户裁决后再动 | 底座/安全 | 开放（决策点 D-12…D-15） |

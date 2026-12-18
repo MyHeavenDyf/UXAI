@@ -2,6 +2,8 @@ import type { Session } from "@opencode-ai/sdk/v2/client"
 import { createMemo, For, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useGlobalSDK } from "@/context/global-sdk"
+import { useLanguage } from "@/context/language"
+import { sharePreviewPlan } from "@/utils/runtime-capability"
 import {
   previewLayout,
   previewMessageContent,
@@ -84,7 +86,11 @@ function PreviewMessage(props: { message: SharePreviewMessage; assistantLabel: s
 
 export function SessionSharePreview(props: { session: Session }) {
   const globalSDK = useGlobalSDK()
+  const language = useLanguage()
   const client = globalSDK.createClient({ directory: props.session.directory })
+  // M10-C-2: a DSH session does not serve `session.sharePreview` (501). Explain
+  // the limit instead of requesting it; the portable share/export stays.
+  const previewPlan = createMemo(() => sharePreviewPlan(props.session))
   const [state, setState] = createStore({
     messages: [] as SharePreviewMessage[],
     heights: {} as Record<string, number>,
@@ -107,7 +113,7 @@ export function SessionSharePreview(props: { session: Session }) {
   const layout = createMemo(() => previewLayout(state.messages, state.heights, state.top, state.viewport))
 
   const load = async (before?: string) => {
-    if (state.loading) return
+    if (state.loading || !previewPlan().request) return
     retryBefore = before
     controller = new AbortController()
     const signal = controller.signal
@@ -180,13 +186,20 @@ export function SessionSharePreview(props: { session: Session }) {
 
   return (
     <div class="session-share-preview-live">
+      <Show when={!previewPlan().request}>
+        <p class="share-preview-muted" role="status">
+          {language.t("session.runtime.sharePreviewUnavailable")}
+        </p>
+      </Show>
       <div class="share-preview-toolbar">
         <span>
           {state.changed ? "对话有更新，可刷新预览" : state.running ? "对话仍在生成，分享以生成时为准" : "聊天记录预览"}
         </span>
-        <button type="button" disabled={state.loading} onClick={() => void load()}>
-          {state.trimmed ? "回到最新" : "刷新"}
-        </button>
+        <Show when={previewPlan().request}>
+          <button type="button" disabled={state.loading} onClick={() => void load()}>
+            {state.trimmed ? "回到最新" : "刷新"}
+          </button>
+        </Show>
       </div>
       <div
         class="share-preview-viewport"

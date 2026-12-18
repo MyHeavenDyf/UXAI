@@ -1,4 +1,4 @@
-import { createEffect, onCleanup, type JSX } from "solid-js"
+import { createEffect, createMemo, onCleanup, type JSX } from "solid-js"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import type { SnapshotFileDiff, VcsFileDiff } from "@opencode-ai/sdk/v2"
 import { SessionReview } from "@opencode-ai/ui/session-review"
@@ -10,7 +10,11 @@ import type {
 import type { SelectedLineRange } from "@/context/file"
 import { useSDK } from "@/context/sdk"
 import { useLayout } from "@/context/layout"
+import { useLanguage } from "@/context/language"
+import { useSync } from "@/context/sync"
+import { useSessionLayout } from "@/pages/session/session-layout"
 import type { LineComment } from "@/context/comments"
+import { diffEmptyTextKey } from "@/utils/runtime-capability"
 
 export type DiffStyle = "unified" | "split"
 
@@ -51,6 +55,15 @@ export function SessionReviewTab(props: SessionReviewTabProps) {
 
   const sdk = useSDK()
   const layout = useLayout()
+  const language = useLanguage()
+  const sync = useSync()
+  const { params } = useSessionLayout()
+
+  // M10-C-2: an empty diff of a DSH session means the backend exposes no
+  // snapshots ("cannot get the changes"), not "no file was modified".
+  const diffUnavailableKey = createMemo(() =>
+    diffEmptyTextKey(params.id ? sync.session.get(params.id) : undefined, props.diffs()),
+  )
 
   const readFile = async (path: string) => {
     return sdk.client.file
@@ -131,7 +144,12 @@ export function SessionReviewTab(props: SessionReviewTabProps) {
   return (
     <SessionReview
       title={props.title}
-      empty={props.empty}
+      empty={
+        props.empty ??
+        (diffUnavailableKey() ? (
+          <div class="text-12-regular text-text-weak text-center">{language.t(diffUnavailableKey()!)}</div>
+        ) : undefined)
+      }
       scrollRef={(el) => {
         scroll = el
         makeEventListener(el, "wheel", handleInteraction, { passive: true, capture: true })

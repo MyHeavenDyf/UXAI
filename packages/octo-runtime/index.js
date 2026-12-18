@@ -191,8 +191,36 @@ function sessionIdOf(value) {
 }
 
 /**
+ * Capability names the host declared as opened by the product (M10-C-6).
+ *
+ * The control plane runs inside the DSH child and cannot see the product UI,
+ * so "the product opened this" is a declaration the host makes: an array of
+ * names or a `{ name: true }` map in the plugin config, and/or the
+ * comma-separated `OCTO_RUNTIME_EXPOSED` environment variable. An empty
+ * declaration means nothing is exposed — a mounted service is not a product
+ * capability.
+ *
+ * @param {{ exposed?: string[] | Record<string, boolean> }} [config]
+ * @returns {Set<string>}
+ */
+function exposedCapabilities(config = {}) {
+  const declared = new Set()
+  const fromConfig = config.exposed
+  if (Array.isArray(fromConfig)) {
+    for (const name of fromConfig) if (typeof name === 'string' && name.length > 0) declared.add(name)
+  } else if (fromConfig && typeof fromConfig === 'object') {
+    for (const [name, open] of Object.entries(fromConfig)) if (open === true) declared.add(name)
+  }
+  for (const name of String(process.env.OCTO_RUNTIME_EXPOSED ?? '').split(',')) {
+    const trimmed = name.trim()
+    if (trimmed.length > 0) declared.add(trimmed)
+  }
+  return declared
+}
+
+/**
  * @param {import('@deepseek-ai/cordis').Context} ctx
- * @param {{ token?: string, host?: string, port?: number }} [config]
+ * @param {{ token?: string, host?: string, port?: number, exposed?: string[] | Record<string, boolean> }} [config]
  */
 
 /**
@@ -404,7 +432,11 @@ export function apply(ctx, config = {}) {
       uptimeMs: Math.round(process.uptime() * 1000),
     }),
     'GET /session/list': async (url) => ctx.sessionController.list({ cursor: url.searchParams.get('cursor') ?? undefined }),
-    'GET /session/search': async (url) => ctx.sessionController.search({ query: url.searchParams.get('q') ?? '' }),
+    'GET /session/search': async (url, _body, signal) =>
+      // DSH's controller is `search(request, signal)` and its first statement
+      // is `signal.throwIfAborted()`; called with one argument the route could
+      // only ever answer 500 (M10-C-3).
+      ctx.sessionController.search({ query: url.searchParams.get('q') ?? '' }, signal),
     'POST /session/cancel': async (_url, body) => ctx.sessionController.cancel({ sessionId: sessionIdOf(body.sessionId) }),
     // Remove one queued inbox item. `session/cancel` keeps the inbox
     // (`agent.cancel({ kind: 'user' }, { keepInbox: true })`), so a prompt that
@@ -525,17 +557,33 @@ export function apply(ctx, config = {}) {
       }
     },
     // Which multi-agent surfaces this composition actually mounted (phase 7).
-    'GET /capabilities': async () => ({
-      subagents: ctx.get('subagents') !== undefined,
-      agentTeams: ctx.get('agentTeams') !== undefined,
-      jobs: ctx.get('jobs') !== undefined,
-      agentPresets: ctx.get('agentPresets') !== undefined,
-      mcpManager: ctx.get('mcpManager') !== undefined,
-      // Compaction chain (phase 5): backend, shrink steps and token meter.
-      compaction: ctx.get('compaction') !== undefined,
-      toolResultPruner: ctx.get('toolResultPruner') !== undefined,
-      tokenMeter: ctx.get('tokenMeter') !== undefined,
-    }),
+    //
+    // M10-C-6: every legacy field answers "the composition mounted the
+    // service" — a probe, not a capability. `exposed` is the appended
+    // product-open dimension: a surface counts as exposed only when the host
+    // declared that the product opened it (`config.exposed` /
+    // `OCTO_RUNTIME_EXPOSED`) *and* the service is mounted. The eight legacy
+    // fields are unchanged, so a consumer that was not upgraded behaves
+    // exactly as before; `exposedDeclared` distinguishes "the host declared
+    // nothing" from "the host declared an empty set".
+    'GET /capabilities': async () => {
+      const probed = {
+        subagents: ctx.get('subagents') !== undefined,
+        agentTeams: ctx.get('agentTeams') !== undefined,
+        jobs: ctx.get('jobs') !== undefined,
+        agentPresets: ctx.get('agentPresets') !== undefined,
+        mcpManager: ctx.get('mcpManager') !== undefined,
+        // Compaction chain (phase 5): backend, shrink steps and token meter.
+        compaction: ctx.get('compaction') !== undefined,
+        toolResultPruner: ctx.get('toolResultPruner') !== undefined,
+        tokenMeter: ctx.get('tokenMeter') !== undefined,
+      }
+      const declared = exposedCapabilities(config)
+      /** @type {Record<string, boolean>} */
+      const exposed = {}
+      for (const [key, mounted] of Object.entries(probed)) exposed[key] = mounted && declared.has(key)
+      return { ...probed, exposed, exposedDeclared: declared.size > 0 }
+    },
     'GET /agents': async () => agentBridge('GET', '/runtime/agent/list'),
     'GET /agents/presets/drift': async () => ctx.get('octoAgentPresets')?.drift() ?? null,
     'GET /agents/presets': async () => {

@@ -60,7 +60,7 @@
 | 阶段 | 状态 | 备注 |
 | --- | --- | --- |
 | M10-A（10 条） | **已完成（第二批）** | 见下文「M10-A」表；R-101 部分关闭、R-103 / R-109 关闭、R-106 部分关闭 |
-| M10-C（6 条） | 未执行 | **G3 之后**才启动去重改造 |
+| M10-C（6 条） | **C-2/C-3（部分）/C-5/C-6 完成（第五批）**；C-1 推迟到 G3 之后；C-4 去重受 G3 约束 |
 | M10-D（10 条） | **基本完成（第三、四批）** | D-1…D-7、D-9（客户端）、D-10 完成；**D-8 待裁决**；D-9 服务端 `Last-Event-ID` 未实现 |
 | M10-E（5 条） | 未执行 | **G3 之后**；完成即 G2 |
 | M10-F/G/H | 未执行 | **G2 之后** |
@@ -263,3 +263,47 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 | D-22 | `ok:false` 只提示不 replay | 已采用 |
 | D-23 | 事件流提示落点用 toast（部分路由无 Toast.Region） | 已采用，待确认是否需常驻状态条 |
 | D-I4-1…4 / D-I5-1…2 | 见 `m10/M10-I-4_M10-I-5.md` | 均未集成 |
+
+---
+
+## 第五批（2026-12-18）：M10-C（非去重条目）+ R-137 重迁入口 + R-138 服务端 Last-Event-ID
+
+### M10-C（能力对齐与去重；**C-4 去重受 G3 约束，本轮未启动**）
+
+| 条目 | 优先级 | 执行记录 | 状态 | 要点 |
+| --- | --- | --- | --- | --- |
+| M10-C-1 组合缺口 | P1 | `m10/M10-C-1.md` | **推迟到 G3 之后** | 事实成立（profile 只挂 base+sdk-app；`session.summarize: unsupported`、`session.diff: overlay-empty`）；实施会与 M10-B-2 的 profile 改动撞同一批行，且 0.3 下这四个插件的 id/投影未核验 |
+| M10-C-2 能力矩阵与 UI 对齐 | P1 | `m10/M10-C-2.md` | DONE | `capability.ts` 无漂移（未改）；sharePreview / shell 由「发必 501 请求」改为**解释限制**；share/unshare 隐藏；summarize 解释限制；回退面板与重新生成 tooltip 明示「仅影响显示层」；diff 为空改「当前无法获取变更」。**缺口**：diff 文案落在已下线 legacy 页（R-145）；判定依赖 `slug: dsh-` 前缀（R-144） |
+| M10-C-3 不可达能力接线 | P1 | `m10/M10-C-3_C-6.md` | 部分 | 四项均存在、均无生产调用方、代码全保留：MCP OAuth 不接线、preset 漂移建议接线但越界、cwd 切换不接线、会话搜索明确不做；**修复真缺陷**：`/session/search` 漏传 `signal` → DSH 首句 `throwIfAborted()` → 必 500 |
+| M10-C-5 审批/提问收敛 | P1 | `m10/M10-C-5.md` | DONE | 别名表实为四处；分歧路径 `[{webfetch:deny},{web_fetch:allow}]`（宿主拒、插件不掩码）→ **单一事实源** `src/runtime/permission-alias.ts` + **单侧判定**（插件经 `POST /runtime/tool/permission-mask` 转发宿主 deny），无双写 |
+| M10-C-6 能力探测语义 | P2 | `m10/M10-C-3_C-6.md` | DONE | `/capabilities` **追加** `exposed` / `exposedDeclared`（8 个旧字段不变）；宿主声明注入越界未做 → 当前 `exposed` 恒 false（fail-closed，R-143） |
+
+### R-137 / R-138
+
+| 条目 | 执行记录 | 状态 | 要点 |
+| --- | --- | --- | --- |
+| R-137 重迁入口 | `m10/M10-migrate-remigrate.md` | DONE | `--remigrate [--session <id>] [--all --yes] [--force]`：只读检查 → 决策（健康跳过；DSH 侧有 in-tree 没有的消息则整批拒绝）→ 备份 → 回滚 → 重迁 → 读回验证 protected head；任何失败回滚到干净「未迁移」态。**有损**（回滚删除迁移后在 DSH 跑过的轮次）、需应用关闭后运行（R-146） |
+| R-138 服务端 `Last-Event-ID` | `m10/M10-D-9-server.md` | DONE | 新增 `src/server/event-buffer.ts`（2000 条 / 8MiB / 单条 1MiB 墓碑；id=`<epoch>:<seq>`）；**两套后端**都接线；`resumed=true`；溢出/非法游标 → 零补发 + `resumed:false`（不静默丢事件）。未恢复 `event-replay.ts`（R-71）。CORS 缺该头（R-142） |
+
+### 本批测试证据（串行，固定二进制 bun 1.3.13，真实 DSH 0.2.2-rc.5）
+
+| 项目 | 本分支 | 干净基线 `02bd77c9c` |
+| --- | --- | --- |
+| typecheck（opencode / app / desktop） | exit 0 / 0 / 0 | — |
+| `test/runtime`（真实 DSH） | **629 pass / 9 skip / 0 fail**（638 / 91，exit 0） | 504 / 9 / 0 |
+| `test/server` | **306 pass / 1 todo / 7 fail** | 288 / 1 / 10 |
+| `packages/app` 全量 | **2034 pass / 278 fail / 3 errors**（2312 / 215） | 1913 / 278 / 3 |
+| `packages/desktop` | 241 pass / 0 fail | 241 / 0 |
+
+### 本批新增决策点
+
+| 编号 | 决策 | 本轮采用 |
+| --- | --- | --- |
+| D-C1-1 | M10-C-1 是否推迟到 G3 之后 | **推迟**（理由见 `M10-C-1.md`；可由用户推翻） |
+| D-C3-1 | MCP OAuth 是否接线（产品侧已有 route + CLI，app 无 UI） | **不接线**，待裁决 |
+| D-C3-2 | cwd 切换是否接线（DSH `set()` 不校验工作区边界、不改权限预设） | **不接线**，待裁决 |
+| D-C3-3 | 会话搜索是否接线（base `openAt: never` + 权限口径未定） | **明确不做**，待裁决 |
+| D-C6-1 | `exposed` 的宿主声明口径（哪些能力算「产品已开放」） | **未声明**（fail-closed），待裁决 |
+| D-C2-1 | shell / sharePreview 选「解释限制」而非「隐藏」 | 已采用 |
+| D-R137-1 | `--force` 有损是否可接受 / 备份保留策略 / 运行中应用互斥 / 设置页入口 | 待裁决 |
+| D-R142-1 | CORS allowHeaders 补 `Last-Event-ID` + `x-opencode-workspace` + `x-opencode-idempotency-key`（并同步 2 条陈旧 CORS 断言） | **方向已批准，本轮未实施**（需与 J-4 留待裁决的 2 条 CORS 测试一起红→绿） |

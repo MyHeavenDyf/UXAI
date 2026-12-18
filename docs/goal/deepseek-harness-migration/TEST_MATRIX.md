@@ -998,3 +998,31 @@ cd packages/opencode && bunx --bun bun@1.3.13 run script/benchmark-http.ts --run
    provider 改为 import + `export *` 保持 API，测试只 import `.ts` → 全量回到 **278 fail（与基线同）**。
 
 **未在本轮执行**：8h soak、真实 provider TTFT、UI 首屏绘制、dev 侧 A/B、真实脱敏会话复核（M10-J-3 需授权）、DSH 0.3 上的 AT 重跑。
+
+## 34. 第十五轮 M10 第五批：M10-C（非去重条目）+ R-137 重迁入口 + R-138 服务端 Last-Event-ID（2026-12-18）
+
+环境同 §30–§33。
+
+| 项目 | 命令 | 本分支 | 干净基线 `02bd77c9c` |
+|---|---|---|---|
+| typecheck | `bun typecheck`（opencode / app / desktop） | exit 0 / 0 / 0 | — |
+| runtime（真实 DSH） | `OCTO_DSH_BIN=… OCTO_NODE_BIN=… OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 … test test/runtime --timeout 300000` | **629 pass / 9 skip / 0 fail**（638 / 91，516s，exit 0） | 504 pass / 9 skip / 0 fail（513 / 66） |
+| server | `… test test/server --timeout 300000` | **306 pass / 1 todo / 7 fail**（exit 1） | 288 pass / 1 todo / 10 fail |
+| app 全量 | `… test --conditions=browser --preload ./happydom.ts ./octoapp` | **2034 pass / 278 fail / 3 errors**（2312 / 215） | 1913 pass / 278 fail / 3 errors（2193 / 200） |
+| desktop | `… test --timeout 300000`（`packages/desktop`） | 241 pass / 0 fail | 241 pass / 0 fail |
+
+**逐条失败名比对**：app **无新增失败**（基线 2 条 model pickers 在本分支通过）；server 的 7 条失败与 §32–§33 相同（CORS ×2、UI fallback ×5，均为既有待裁决项）。
+
+**逐条红→绿**：
+
+| 条目 | 状态 | 红 → 绿 / 要点 |
+|---|---|---|
+| M10-C-5 审批/提问收敛 | DONE | 别名表实为**四处**（`approval.ts` / `tool-bridge.ts` / `octo-agent-tools` / `memory.ts` 显示映射）；分歧路径：规则 `[{webfetch:deny},{web_fetch:allow}]` 下宿主拒绝、插件不掩码 → 模型看得见必然被拒的工具。收敛为**单一事实源** `src/runtime/permission-alias.ts` + **单侧判定**（插件经新增 loopback `POST /runtime/tool/permission-mask` 转发宿主 deny）。红 2 pass / 4 fail（exit 1）→ 绿 6 pass / 0 fail；相邻 11 文件 89 pass / 0 fail；真实 DSH 动态作用域 5 pass / 0 fail；`bun typecheck` exit 0 |
+| M10-C-2 能力矩阵与 UI 对齐 | DONE | `capability.ts` 7 项 unsupported 与路由行为核对**无漂移**（未改）；UI 侧 sharePreview / shell **可达且会发必 501 请求** → 改为解释限制（不再请求）；share/unshare 隐藏；summarize 解释限制；回退面板与重新生成 tooltip 明示「仅影响显示层」；diff 为空改「当前无法获取变更」。红（模块缺失 0 pass / 1 fail）→ 绿 14 pass；相邻 app 31 / 43 pass；opencode 9 / 18 pass；typecheck 双包 exit 0。**注**：diff 文案落在已下线 legacy 页（不可达，R-145）；判定依赖 `slug: dsh-` 前缀（R-144） |
+| M10-C-6 能力探测语义 | DONE | `/capabilities`（实际 `:528-538`）**追加** `exposed` / `exposedDeclared`（`exposed[k] = 探针[k] && 宿主声明`；未声明 = 全 false）；8 个旧字段键/值/语义不变。红 1 pass / 6 fail → 绿 7 pass / 0 fail；相邻 25 pass / 0 fail；真实 DSH 集成 1 pass。**宿主声明注入在 `service.ts:868-883` 越界未做**（R-143，fail-closed 无回归） |
+| M10-C-3 不可达能力接线 | 部分（分析 + 一处缺陷修复） | 四项均存在、均无生产调用方、代码全保留：MCP OAuth **不接线**（待裁决）、preset 漂移**建议接线但越界**（R-147）、cwd 切换**不接线**（DSH `set()` 不校验工作区边界，待裁决）、会话搜索**明确不做**（base `openAt: never` + 权限口径未定）——但**发现并修复真缺陷**：该路由漏传 `signal`，DSH 首句 `signal.throwIfAborted()` → **必 500**，已先红后绿 |
+| M10-C-1 组合缺口 | **推迟到 G3 之后** | 事实复核成立（profile 只挂 base+sdk-app；`session.summarize: unsupported`、`session.diff: overlay-empty`）；实施会与 M10-B-2 的 profile 改动（D-17）撞同一批行，且 0.3 下这四个插件的 id/投影未核验。见 `m10/M10-C-1.md` |
+| R-137 重迁入口 | DONE | `--remigrate [--session <id>] [--all --yes] [--force]`：只读检查 → 决策（健康会话跳过；DSH 侧有 in-tree 没有的消息则整批拒绝）→ 备份 → 回滚 → 重迁 → **读回日志验证 protected head**；任何失败回滚到干净「未迁移」态。红 1 pass / 5 fail → 绿 6 pass / 0 fail（51 expect）；相邻 migrate-cli 3/0、migration 4/0、migrate-restart 3/0 |
+| R-138 服务端 `Last-Event-ID` | DONE | 新增 `src/server/event-buffer.ts`（有界环形缓冲 2000 条 / 8MiB / 单条 1MiB 超限记墓碑；id=`<epoch>:<seq>`）；两套后端（Hono + Effect HttpApi）都接线；`server.connected.resumed=true`；epoch 不符/游标非法/超前/已淘汰/含墓碑 → **零补发 + resumed:false**（不静默丢事件）。红 8 pass / 7 fail → 绿 15 pass / 0 fail；相邻 33 pass / 0 fail；全量 `test/server` 306 pass / 7 fail（与既有失败集合一致）。**未恢复 `event-replay.ts`**（R-71），关系已写明 |
+
+**未在本轮执行**：8h soak、真实 provider、浏览器跨源与桌面端真实断网 e2e、DSH 0.3 上的 AT 重跑、M10-C-1、M10-C-4（G3 之后）、M10-E…H。

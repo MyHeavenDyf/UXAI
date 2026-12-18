@@ -18,6 +18,15 @@
  * resolved its tool set still hides the tool from that step, because DSH
  * re-derives the visible set on every lookup.
  *
+ * M10-C-5: the permission part of the mask is **not judged here**. The DSH ↔
+ * product tool-name alias table and the deny decision live in the host
+ * (`src/runtime/permission-alias.ts`); this plugin asks the host for the mask
+ * over the loopback tool bridge (`POST /runtime/tool/permission-mask`) and
+ * forwards it. Judging on both sides used to disagree: the host denied when any
+ * name of an alias pair evaluated to `deny`, while this plugin took a single
+ * last-wins pass over both names, so `[{webfetch: deny}, {web_fetch: allow}]`
+ * was refused by the host and still exposed here.
+ *
  * The mask is expressed as `deny` only: DSH 0.2.2 validates every name in both
  * `allow` and `deny` against the caller scope's inherited names, while 0.3
  * validates `allow` only and rejects scope-local names there. Denying names read
@@ -30,42 +39,11 @@
 export const name = 'octo-agent-tools'
 export const inject = ['tools']
 
-/** OctoAgent permission id → DSH tool name. */
-const ALIAS = {
-  todo_write: 'todowrite',
-  subagent: 'task',
-  web_fetch: 'webfetch',
-  ask_user_question: 'question',
-}
-
 /** How often the agent's rules and MCP scope are re-read from the host bridges. */
 const POLL_INTERVAL_MS = 2_000
 
 function log(...parts) {
   process.stderr.write('[octo-agent-tools] ' + parts.join(' ') + '\n')
-}
-
-function match(pattern, value) {
-  if (typeof pattern !== 'string' || pattern.length === 0) return false
-  if (pattern === '*') return true
-  if (!pattern.includes('*')) return pattern === value
-  const source = pattern
-    .split('*')
-    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-    .join('.*')
-  return new RegExp(`^${source}$`).test(value)
-}
-
-/**
- * Whole-tool rules for a tool. A tool with any pattern-scoped rule is left to
- * the approval pipeline (e.g. `task` allows specific subagent types), because a
- * tool mask cannot express per-argument policy.
- */
-function ruleFor(rules, tool) {
-  const target = ALIAS[tool] ?? tool
-  const matching = rules.filter((rule) => match(rule.permission, target) || match(rule.permission, tool))
-  if (matching.some((rule) => rule.pattern !== undefined && rule.pattern !== '*')) return { scoped: true }
-  return { rule: matching.at(-1) }
 }
 
 /**
@@ -95,44 +73,33 @@ export function mcpServerOf(toolName, known) {
  *
  * The MCP binding and the permission rules are independent: an agent that does
  * not bind a server must not see that server's tools even when its ruleset
- * allows everything (`*: allow`), so the binding is judged first and wins.
+ * allows everything (`*: allow`), so the binding is judged here and the
+ * host-computed permission mask is forwarded unchanged.
  *
  * @param {string[]} names every tool name currently registered globally.
- * @param {Array<{permission: string, pattern?: string, action: string}>} rules
+ * @param {string[]} ruleDeny the names the host denied for this agent
+ *   (`POST /runtime/tool/permission-mask`; alias judgement included).
  * @param {{servers: Set<string>, known: string[]} | undefined} mcpScope
  */
-export function computeDeny(names, rules, mcpScope) {
+export function computeDeny(names, ruleDeny, mcpScope) {
   const unbound = (tool) => {
     if (mcpScope === undefined) return false
     const server = mcpServerOf(tool, mcpScope.known)
     return server !== undefined && !mcpScope.servers.has(server)
   }
   const mcpDenied = names.filter(unbound)
-  const globalDeny = rules.some(
-    (rule) => rule.permission === '*' && (rule.pattern === undefined || rule.pattern === '*') && rule.action === 'deny',
-  )
-  const allowlisted = rules.some(
-    (rule) => rule.permission !== '*' && (rule.pattern === undefined || rule.pattern === '*') && rule.action === 'allow',
-  )
-  // A global deny with no allowlist at all would mask every tool; the product
-  // has no such agent, and hiding the whole registry is never the intent. The
-  // MCP binding still applies in that case.
-  if (globalDeny && !allowlisted) {
-    return { deny: mcpDenied, skipped: 'global deny without an allowlist' }
-  }
-  const ruleDenied = names.filter((tool) => {
-    if (unbound(tool)) return false
-    const entry = ruleFor(rules, tool)
-    if (entry.scoped === true) return false
-    if (entry.rule?.action === 'deny') return true
-    if (entry.rule?.action === 'allow') return false
-    return globalDeny
-  })
+  // Names the host denied that no longer exist globally are dropped by the
+  // intersection; a name the host did not judge is never masked here.
+  const ruleDenied = ruleDeny.filter((tool) => names.includes(tool))
   return { deny: [...new Set([...mcpDenied, ...ruleDenied])] }
 }
 
-async function readJson(url, token) {
-  const response = await fetch(url, { headers: { authorization: `Bearer ${token}` } })
+async function readJson(url, token, body) {
+  const response = await fetch(url, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  })
   if (!response.ok) throw new Error(`${url} failed (${response.status})`)
   return response.json()
 }
@@ -140,14 +107,23 @@ async function readJson(url, token) {
 /** @param {import('@deepseek-ai/cordis').Context} ctx */
 export function apply(ctx, config) {
   const agent = typeof config?.agent === 'string' ? config.agent : 'unknown'
-  // The preset's registration-time rules are only a bootstrap value: every
-  // refresh below replaces them with what the host currently reports.
-  let rules = Array.isArray(config?.permission) ? config.permission : []
+  // The host's verdict for this agent; `undefined` until the first successful
+  // answer, after which a failed refresh keeps the last one (never an empty
+  // mask — the host stays authoritative at execution time either way).
+  let ruleDeny
   /** @type {{servers: Set<string>, known: string[]} | undefined} */
   let mcpScope
   let dispose
   let applied = ''
   let stopped = false
+  // Installs are serialized: a mask answer that resolves late must not
+  // overwrite a newer one, and two overlapping refreshes must not stack
+  // restrictions.
+  let queue = Promise.resolve()
+  const enqueue = (task) => {
+    queue = queue.then(task).catch((error) => log('agent', agent, 'install failed:', String(error?.message ?? error)))
+    return queue
+  }
 
   const globalNames = () => {
     const tools = ctx.tools
@@ -157,12 +133,24 @@ export function apply(ctx, config) {
     return all.map((definition) => definition.name)
   }
 
-  const install = () => {
+  const install = async () => {
     if (stopped) return
     const names = globalNames()
     if (names.length === 0) return
-    const mask = computeDeny(names, rules, mcpScope)
-    if (mask.skipped !== undefined) log('agent', agent, 'permission mask skipped:', mask.skipped)
+    try {
+      const base = process.env.OCTO_TOOL_BRIDGE_URL
+      const token = process.env.OCTO_TOOL_BRIDGE_TOKEN
+      if (base && token) {
+        const payload = await readJson(base + '/runtime/tool/permission-mask', token, { agent, names })
+        if (Array.isArray(payload.deny)) ruleDeny = payload.deny
+        if (typeof payload.skipped === 'string') log('agent', agent, 'permission mask skipped:', payload.skipped)
+      } else {
+        log('agent', agent, 'has no tool bridge; the host permission mask cannot be fetched')
+      }
+    } catch (error) {
+      log('agent', agent, 'permission mask refresh failed:', String(error?.message ?? error))
+    }
+    const mask = computeDeny(names, ruleDeny ?? [], mcpScope)
     const signature = JSON.stringify(mask.deny)
     if (signature === applied) return
     // Replacing the restriction rather than stacking keeps repeated refreshes
@@ -183,17 +171,6 @@ export function apply(ctx, config) {
   const refresh = async () => {
     if (stopped) return
     try {
-      const base = process.env.OCTO_AGENT_BRIDGE_URL
-      const token = process.env.OCTO_AGENT_BRIDGE_TOKEN
-      if (base && token) {
-        const payload = await readJson(base + '/runtime/agent/list', token)
-        const found = (payload.agents ?? []).find((item) => item.name === agent)
-        if (found && Array.isArray(found.permission)) rules = found.permission
-      }
-    } catch (error) {
-      log('agent', agent, 'rules refresh failed:', String(error?.message ?? error))
-    }
-    try {
       const base = process.env.OCTO_MCP_BRIDGE_URL
       const token = process.env.OCTO_MCP_BRIDGE_TOKEN
       if (base && token) {
@@ -205,10 +182,10 @@ export function apply(ctx, config) {
     } catch (error) {
       log('agent', agent, 'mcp scope refresh failed:', String(error?.message ?? error))
     }
-    install()
+    await enqueue(install)
   }
 
-  install()
+  void enqueue(install)
   void refresh().catch((error) => log('agent', agent, 'initial refresh failed:', String(error?.message ?? error)))
   // A tool registered after the mask was computed (the tool bridge re-syncs its
   // list, an MCP server finishes connecting) must be judged too.

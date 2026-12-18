@@ -10,34 +10,15 @@ import * as Log from "@opencode-ai/core/util/log"
 import { RuntimeSessionMap, governedAgent } from "./session-map"
 import { evaluate } from "@/permission/evaluate"
 import type { Ruleset } from "@/permission"
+import { deniedByRuleset, permissionKeys, productKey } from "./permission-alias"
 
 const log = Log.create({ service: "runtime-approval" })
 
 /**
- * DSH tool names that differ from their product permission key, as
- * `[DSH name, product key]` pairs — the same aliases `src/runtime/memory.ts`
- * and the preset plugin `packages/octo-agent-tools` use. DSH sends its own
- * names (`web_fetch`, `subagent`, `ask_user_question`, `todo_write`) while
- * product rulesets are written with the product keys (`webfetch`, `task`,
- * `question`, `todowrite`), so a rule on either side has to bind the call.
+ * M10-C-5: the alias table and the deny decision live in
+ * `./permission-alias` — the host is the only side that judges them; the
+ * preset plugin forwards the mask it computes.
  */
-const ALIASES: ReadonlyArray<readonly [string, string]> = [
-  ["web_fetch", "webfetch"],
-  ["subagent", "task"],
-  ["ask_user_question", "question"],
-  ["todo_write", "todowrite"],
-]
-
-/** Every permission key a DSH tool name may be governed by (itself plus its alias). */
-function permissionKeys(toolName: string) {
-  const pair = ALIASES.find(([dsh, product]) => dsh === toolName || product === toolName)
-  return pair ? [...new Set([toolName, pair[0], pair[1]])] : [toolName]
-}
-
-/** The product permission key a DSH tool name is asked under (itself when it has no alias). */
-function productKey(toolName: string) {
-  return ALIASES.find(([dsh]) => dsh === toolName)?.[1] ?? toolName
-}
 
 /** The only outcomes DSH accepts for `approval/request`. */
 export type ApprovalOutcome = "allowed-once" | "rejected" | "cancelled"
@@ -137,7 +118,7 @@ export const Approvals = {
         (rule) => !(rule.permission === "*" && rule.pattern === "*" && rule.action === "allow"),
       )
       const names = permissionKeys(params.toolName)
-      if (names.some((name) => evaluate(name, "*", policy).action === "deny")) return "rejected"
+      if (deniedByRuleset(params.toolName, policy)) return "rejected"
       const allowed = names.some((name) => evaluate(name, "*", specific).action === "allow")
       return allowed ? "allowed-once" : "rejected"
     }
@@ -204,9 +185,7 @@ export const Approvals = {
       const ruleset = Permission.merge(agent.permission, session?.permission ?? [])
       // Deny wins across every name of the tool: an alias on one side of
       // the pair must not be bypassed by an allow on the other.
-      const denied = permissionKeys(params.toolName).some(
-        (key) => evaluate(key, "*", ruleset).action === "deny",
-      )
+      const denied = deniedByRuleset(params.toolName, ruleset)
       if (denied) return yield* Effect.fail(new Error(`denied by the agent ruleset: ${params.toolName}`))
       const permission = yield* Permission.Service
       // A cancel that arrived while this request was still being set up

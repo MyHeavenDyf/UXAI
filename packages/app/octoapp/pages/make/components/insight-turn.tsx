@@ -24,6 +24,8 @@ import { useWorkspaceKind } from "@/hooks/use-workspace-kind"
 import { tracker } from "@/utils/tracker"
 import { parseUploadedFiles } from "../../insight/lib/upload"
 import { ExpandableBubble } from "@/components/expandable-bubble"
+import { useLanguage } from "@/context/language"
+import { displayOnlyNoticeKey } from "@/utils/runtime-capability"
 
 import { ToolCallGroupCard, type ToolCallInfo } from "./tool-call-card"
 import { FileOpsSummary } from "./file-ops-summary"
@@ -574,6 +576,14 @@ export function InsightTurn(props: {
 }): JSX.Element {
   const data = useData()
   const i18n = useI18n()
+  const language = useLanguage()
+  // M10-C-2: on a DSH session revert/regenerate only change the product's
+  // display layer — the DSH context keeps every message. Say so in the panel.
+  const displayOnlyNotice = createMemo(() =>
+    displayOnlyNoticeKey(
+      (data.store.session as Array<{ id: string; slug?: string }> | undefined)?.find((s) => s.id === props.sessionID),
+    ),
+  )
   // 代码工作区:产物自动保存落项目根 (kind="code");普通工作区:.octo/<sid>/outputs
   const workspaceKind = useWorkspaceKind()
   const partStore = data.store.part as Record<string, { type: string; text?: string }[]>
@@ -1737,6 +1747,11 @@ const stateStatus = state.status as string | undefined
               <div>
                 <div style={{ color: "rgba(0,0,0,0.9)", "font-size": "14px", "line-height": "22px" }}>确定要回退到此步骤并重新开始吗?</div>
                 <div style={{ color: "rgba(0,0,0,0.6)", "font-size": "12px", "line-height": "20px" }}>此操作将回退到上一次问答, 同时会删除当期会话所有内容。</div>
+                <Show when={displayOnlyNotice()}>
+                  {(key) => (
+                    <div style={{ color: "rgba(0,0,0,0.6)", "font-size": "12px", "line-height": "20px" }}>{language.t(key())}</div>
+                  )}
+                </Show>
               </div>
             </div>
             <Show when={revertArtifacts().length > 0}>
@@ -2123,7 +2138,7 @@ const stateStatus = state.status as string | undefined
             </Tooltip>
           </Show>
           <Show when={regeneratable()}>
-            <Tooltip value="点击将重新生成内容，此会话后的内容都将被覆盖，请谨慎操作。" placement="bottom" gutter={4} arrow flip={false}>
+            <Tooltip value={displayOnlyNotice() ? `点击将重新生成内容，此会话后的内容都将被覆盖，请谨慎操作。${language.t(displayOnlyNotice()!)}` : "点击将重新生成内容，此会话后的内容都将被覆盖，请谨慎操作。"} placement="bottom" gutter={4} arrow flip={false}>
               <button
                 type="button"
                 class="octo-revert-icon-btn"

@@ -1,5 +1,6 @@
 import { Config } from "@/config/config"
-import { GlobalBus, type GlobalEvent as GlobalBusEvent } from "@/bus/global"
+import { GlobalBus } from "@/bus/global"
+import * as EventBuffer from "@/server/event-buffer"
 import { emitPendingAsks } from "@/permission/pending-registry"
 import { emitPendingAsks as emitPendingQuestionAsks } from "@/question/pending-registry"
 import { EffectBridge } from "@/effect/bridge"
@@ -19,12 +20,12 @@ import { getUpdateReadiness } from "@/update/readiness"
 
 const log = Log.create({ service: "server" })
 
-function eventData(data: unknown): Sse.Event {
+function eventData(frame: EventBuffer.Frame): Sse.Event {
   return {
     _tag: "Event",
     event: "message",
-    id: undefined,
-    data: JSON.stringify(data),
+    id: frame.id,
+    data: frame.data,
   }
 }
 
@@ -36,30 +37,53 @@ function parseBody(body: string) {
   }
 }
 
-function eventResponse() {
+function eventResponse(lastEventId: string | undefined) {
   log.info("global event connected")
-  const events = Stream.callback<GlobalBusEvent>((queue) => {
-    const handler = (event: GlobalBusEvent) => Queue.offerUnsafe(queue, event)
-    return Effect.acquireRelease(
+  const events = Stream.callback<EventBuffer.Frame>((queue) =>
+    Effect.acquireRelease(
       Effect.sync(() => {
-        GlobalBus.on("event", handler)
+        // M10-D-9：订阅与游标判定是同步的，补发帧先落进 `pending`，等
+        // `server.connected` 入队后再按序冲刷，保证「connected → 补发 → 实时」。
+        const pending: EventBuffer.Frame[] = []
+        let connected = false
+        const subscription = EventBuffer.open(
+          (frame) => (connected ? Queue.offerUnsafe(queue, frame) : pending.push(frame)),
+          lastEventId,
+        )
+        Queue.offerUnsafe(queue, {
+          data: JSON.stringify({
+            payload: {
+              id: Bus.createID(),
+              type: "server.connected",
+              // resumed=true 仅代表「游标之后的事件已全部补发」；降级必须为 false。
+              properties: { resumed: subscription.status === "resumed" },
+            },
+          }),
+        })
+        connected = true
+        for (const frame of pending) Queue.offerUnsafe(queue, frame)
+        pending.length = 0
         // 重播 pending 权限询问(与 Hono 后端 global.ts 同语义):断连期间
         // 丢失 permission.asked 的客户端靠重连时的重播恢复,否则服务端无限等待
         emitPendingAsks()
         // question 同款重播(子代理 question 挂起的 task 子会话同样会永久卡死)
         emitPendingQuestionAsks()
+        return subscription
       }),
-      () => Effect.sync(() => GlobalBus.off("event", handler)),
-    )
-  })
+      (subscription) => Effect.sync(() => subscription.unsubscribe()),
+    ),
+  )
+  // 心跳不带 `id`：客户端看到 `id:` 行就会推进 Last-Event-ID，而心跳不进回放缓冲。
   const heartbeat = Stream.tick("10 seconds").pipe(
     Stream.drop(1),
-    Stream.map(() => ({ payload: { id: Bus.createID(), type: "server.heartbeat", properties: {} } })),
+    Stream.map(() => ({
+      data: JSON.stringify({ payload: { id: Bus.createID(), type: "server.heartbeat", properties: {} } }),
+    })),
   )
 
   return HttpServerResponse.stream(
-    Stream.make({ payload: { id: Bus.createID(), type: "server.connected", properties: {} } }).pipe(
-      Stream.concat(events.pipe(Stream.merge(heartbeat, { haltStrategy: "left" }))),
+    events.pipe(
+      Stream.merge(heartbeat, { haltStrategy: "left" }),
       Stream.map(eventData),
       Stream.pipeThroughChannel(Sse.encode()),
       Stream.encodeText,
@@ -87,7 +111,8 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
     })
 
     const event = Effect.fn("GlobalHttpApi.event")(function* () {
-      return eventResponse()
+      const request = yield* HttpServerRequest.HttpServerRequest
+      return eventResponse(request.headers["last-event-id"])
     })
 
     const configGet = Effect.fn("GlobalHttpApi.configGet")(function* () {

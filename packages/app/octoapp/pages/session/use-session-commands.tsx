@@ -19,6 +19,7 @@ import { createSessionTabs } from "@/pages/session/helpers"
 import { extractPromptFromParts } from "@/utils/prompt"
 import { UserMessage } from "@opencode-ai/sdk/v2"
 import { useSessionLayout } from "@/pages/session/session-layout"
+import { sessionCommandVisibility } from "@/utils/runtime-capability"
 
 export type SessionCommandContext = {
   navigateMessageByOffset: (offset: number) => void
@@ -334,6 +335,16 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     const sessionID = params.id
     if (!sessionID) return
 
+    // M10-C-2: `session.summarize` answers 501 for a DSH session; explain the
+    // limit instead of failing with a raw error.
+    if (!sessionCommandVisibility(info()).summarize) {
+      showToast({
+        title: language.t("session.runtime.summarizeUnsupported"),
+        variant: "error",
+      })
+      return
+    }
+
     const model = local.model.current()
     if (!model) {
       showToast({
@@ -357,7 +368,9 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   }
 
   const shareCmds = () => {
-    if (sync.data.config.share === "disabled") return []
+    // M10-C-2: `session.share` / `session.unshare` answer 501 for a DSH
+    // session, so the commands are not offered at all.
+    if (sync.data.config.share === "disabled" || !sessionCommandVisibility(info()).share) return []
     return [
       sessionCommand({
         id: "session.share",

@@ -14,6 +14,30 @@ export class ControlPlaneError extends Error {
 
 export type ControlFrame = { event: string; data: unknown }
 
+/**
+ * `GET /capabilities` payload of the control-plane plugin (M10-C-6).
+ *
+ * The eight booleans are service probes and are unchanged; `exposed` and
+ * `exposedDeclared` are appended. An un-upgraded plugin answers without the
+ * two appended fields, so a consumer that must tolerate one has to treat
+ * `exposed` as possibly absent at runtime even though a shipped pair always
+ * carries it.
+ */
+export type RuntimeCapabilities = {
+  subagents: boolean
+  agentTeams: boolean
+  jobs: boolean
+  agentPresets: boolean
+  mcpManager: boolean
+  compaction: boolean
+  toolResultPruner: boolean
+  tokenMeter: boolean
+  /** Product-open dimension, keyed like the probes above. */
+  exposed: Record<string, boolean>
+  /** False when the host declared no product-open capability at all. */
+  exposedDeclared: boolean
+}
+
 /** Upper bound for one control-plane round trip. */
 const CONTROL_REQUEST_TIMEOUT_MS = 30_000
 
@@ -147,9 +171,19 @@ export class ControlPlane {
     )
   }
 
-  /** Multi-agent surfaces mounted by the running composition (phase 7). */
+  /**
+   * Multi-agent surfaces mounted by the running composition (phase 7).
+   *
+   * M10-C-6: the eight boolean fields are **probes** — "the composition
+   * mounted this service" — and keep that meaning for every existing consumer.
+   * `exposed` is the appended product-open dimension: a surface is exposed
+   * only when the host declared that the product opened it and the service is
+   * mounted. `exposedDeclared` is false when the host declared nothing, so
+   * "not opened" is distinguishable from "never declared". UI and ledgers
+   * read `exposed`, never the probe.
+   */
   capabilities() {
-    return this.request<Record<string, boolean>>("GET", "/capabilities")
+    return this.request<RuntimeCapabilities>("GET", "/capabilities")
   }
 
   /** Durable task registry and plan orchestrator (phase 7). */

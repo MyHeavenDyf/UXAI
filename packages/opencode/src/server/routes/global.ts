@@ -18,56 +18,80 @@ import { lazy } from "../../util/lazy"
 import { Config } from "@/config/config"
 import { ConfigProvider } from "@/config/provider"
 import { errors } from "../error"
+import * as EventBuffer from "@/server/event-buffer"
 import { disposeAllInstancesAndEmitGlobalDisposed } from "../global-lifecycle"
 import { getUpdateReadiness } from "@/update/readiness"
 
 const log = Log.create({ service: "server" })
 
-async function streamEvents(c: Context, subscribe: (q: AsyncQueue<string | null>) => () => void) {
+async function streamEvents(c: Context) {
   return streamSSE(c, async (stream) => {
-    const q = new AsyncQueue<string | null>()
+    const q = new AsyncQueue<EventBuffer.Frame | null>()
     let done = false
-
-    q.push(
-      JSON.stringify({
-        payload: {
-          id: Bus.createID(),
-          type: "server.connected",
-          properties: {},
-        },
-      }),
-    )
+    let unsubscribe = () => {}
 
     // Send heartbeat every 10s to prevent stalled proxy streams.
+    // 心跳不带 `id`：客户端只要看到 `id:` 行就会推进 Last-Event-ID，而心跳不进
+    // 回放缓冲，给它发 id 会让下次重连必然降级。
     const heartbeat = setInterval(() => {
-      q.push(
-        JSON.stringify({
+      q.push({
+        data: JSON.stringify({
           payload: {
             id: Bus.createID(),
             type: "server.heartbeat",
             properties: {},
           },
         }),
-      )
+      })
     }, 10_000)
+
+    // M10-D-9：订阅与游标判定是同步的，补发帧先落进 `pending`，等
+    // `server.connected` 入队后再按序冲刷，保证「connected → 补发 → 实时」，
+    // 补发与实时流之间既不重复也不乱序。
+    const pending: EventBuffer.Frame[] = []
+    let connected = false
+    const subscription = EventBuffer.open(
+      (frame) => (connected ? q.push(frame) : pending.push(frame)),
+      c.req.header("Last-Event-ID"),
+    )
+    q.push({
+      data: JSON.stringify({
+        payload: {
+          id: Bus.createID(),
+          type: "server.connected",
+          // resumed=true 仅代表「游标之后的事件已全部补发」；降级时必须为 false，
+          // 客户端据此走全量重同步，绝不能静默丢事件。
+          properties: { resumed: subscription.status === "resumed" },
+        },
+      }),
+    })
+    connected = true
+    for (const frame of pending) q.push(frame)
+    pending.length = 0
+    unsubscribe = subscription.unsubscribe
+
+    // 重播 pending 权限询问:订阅注册后同步 emit 必达本连接。
+    // 冻结/断连期间发布到死连接的 permission.asked 事件客户端永远收不到,
+    // 服务端又在无限等待应答(Deferred 无超时),不重播就永久卡死。
+    emitPendingAsks()
+    // question 同款重播:子代理 question(挂起的 task 子会话)断连丢失同样永久卡死
+    emitPendingQuestionAsks()
 
     const stop = () => {
       if (done) return
       done = true
       clearInterval(heartbeat)
-      unsub()
+      unsubscribe()
       q.push(null)
       log.info("global event disconnected")
     }
 
-    const unsub = subscribe(q)
-
     stream.onAbort(stop)
 
     try {
-      for await (const data of q) {
-        if (data === null) return
-        await stream.writeSSE({ data })
+      for await (const frame of q) {
+        if (frame === null) return
+        await stream.writeSSE(frame.id ? { data: frame.data, id: frame.id } : { data: frame.data })
       }
     } finally {
       stop()
@@ -151,19 +175,7 @@ export const GlobalRoutes = lazy(() =>
         c.header("X-Accel-Buffering", "no")
         c.header("X-Content-Type-Options", "nosniff")
 
-        return streamEvents(c, (q) => {
-          async function handler(event: any) {
-            q.push(JSON.stringify(event))
-          }
-          GlobalBus.on("event", handler)
-          // 重播 pending 权限询问:handler 注册后同步 emit 必达本连接。
-          // 冻结/断连期间发布到死连接的 permission.asked 事件客户端永远收不到,
-          // 服务端又在无限等待应答(Deferred 无超时),不重播就永久卡死。
-          emitPendingAsks()
-          // question 同款重播:子代理 question(挂起的 task 子会话)断连丢失同样永久卡死
-          emitPendingQuestionAsks()
-          return () => GlobalBus.off("event", handler)
-        })
+        return streamEvents(c)
       },
     )
     .get(

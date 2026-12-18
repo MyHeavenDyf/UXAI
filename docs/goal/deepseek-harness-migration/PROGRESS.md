@@ -1,10 +1,10 @@
 # 进度
 
-**更新时间：** 2026-12-18（第十五轮 M10 第四批：M10-D-3/5/7/9 + M10-J-2 分项复测 + 迁移重启缺陷修复）
+**更新时间：** 2026-12-18（第十五轮 M10 第五批：M10-C 非去重条目 + R-137 重迁入口 + R-138 服务端 Last-Event-ID）
 **当前阶段：** **第十五轮 M10（进行中）** —— 依据 `docs/goal/OctoAgent_DSH_M10合入前复核与多Agent工作台任务书_20261218.md`。
-第一批完成 **M10-0（8 条）**、**M10-I-1**、**M10-B-1**（只读 spike）；第二批完成 **M10-A（10 条）** 与 **M10-I-2 / M10-I-3**；第三批完成 **M10-D-1/D-2/D-4/D-6/D-10** 与 **M10-J-4 / J-5 / J-6**；第四批完成 **M10-D-3/D-5/D-7/D-9**、**M10-J-2 分项复测**、**M10-I-4/I-5 预案**，并修复**迁移会话重启后不可用**的缺陷。
+第一批完成 **M10-0（8 条）**、**M10-I-1**、**M10-B-1**（只读 spike）；第二批完成 **M10-A（10 条）** 与 **M10-I-2 / M10-I-3**；第三批完成 **M10-D-1/D-2/D-4/D-6/D-10** 与 **M10-J-4 / J-5 / J-6**；第四批完成 **M10-D-3/D-5/D-7/D-9**、**M10-J-2 分项复测**、**M10-I-4/I-5 预案**，并修复**迁移会话重启后不可用**的缺陷；第五批完成 **M10-C-2/C-3/C-5/C-6**、**M10-C-1 排期决定**、**R-137 重迁入口**、**R-138 服务端 Last-Event-ID**。
 逐条执行记录与四向核对见 `m10/README.md`，验收清单见 `m10/AT_CHECKLIST.md`，测试证据见 `TEST_MATRIX.md` §30–§31。
-**M10-B-2…B-6（升级改造）待 D-12 裁决后启动**（N1 阻断项，见 `m10/M10-B_decisions.md`）；**M10-D-8（待裁决）未完成**，D-9 的服务端 `Last-Event-ID` 缺口未补；**M10-C / M10-E…H 未开始**（M10-C 去重与 M10-E 须等 G3 升级完成）。
+**M10-B-2…B-6（升级改造）待 D-12 裁决后启动**（N1 阻断项，见 `m10/M10-B_decisions.md`）；**M10-C-1 推迟到 G3 之后**（`m10/M10-C-1.md`）、**M10-C-4 去重受 G3 约束**；**M10-D-8（待裁决）未完成**，D-9 的服务端 `Last-Event-ID` 缺口未补；**M10-C / M10-E…H 未开始**（M10-C 去重与 M10-E 须等 G3 升级完成）。
 **下方「阶段 0–9」「第十一轮」「第十三轮 M8」「第十四轮 M9」为历史记录，保留备查。**
 当前基线见 `BASELINE.md`，主线同步见 `DEV_SYNC_MATRIX.md`（**§7.1 为最新重算口径**），试合并冲突见 `TRIAL_MERGE_CONFLICTS.md`。
 
@@ -453,16 +453,16 @@ M9 任务书 §19 执行记录、提交说明 `02bd77c9c`、`PROGRESS.md`、`TES
 | M10-0 | 合入前 P0 复核与已失效能力修复（8 条） | **已完成** | `m10/M10-0-1_M10-0-2.md`、`M10-0-3.md`、`M10-0-3b.md`、`M10-0-4.md`、`M10-0-5.md`、`M10-0-6.md`、`M10-0-7.md`、`M10-0-8.md`；四向核对见 `m10/README.md` |
 | M10-A | 可靠性与安全补强（10 条） | **已完成** | `m10/M10-A-1_M10-A-3.md`、`M10-A-2_M10-A-5.md`、`M10-A-4_M10-A-8.md`、`M10-A-6_M10-A-7.md`、`M10-A-9.md`、`M10-A-10.md`；R-101 部分关闭、R-103 / R-109 关闭、R-106 部分关闭 |
 | M10-B | DSH 0.2.2-rc.5 → 0.3.0-rc.2 升级 | **B-1 已完成（只读 spike）**；B-2…B-6 未开始 | `m10/M10-B-1.md`（C.5 八项结论 + N1…N5）；**决策点草案 `m10/M10-B_decisions.md`（D-12 阻断项待裁决）** |
-| M10-C | 能力对齐与去重（收敛到 DSH 原生） | 未开始 | **G3 之后** |
-| M10-D | UI 体验与可达性补齐（10 条） | **D-1…D-7、D-9（客户端）、D-10 已完成**；**D-8 终端面板待裁决**；D-9 的**服务端 `Last-Event-ID` 未实现**（需后端配合） | `m10/M10-D-1_D-2_D-4.md`、`M10-D-3_D-5_D-7.md`、`M10-D-6_D-8_D-10.md`、`M10-D-9.md`；AT-23 达成（单测） |
+| M10-C | 能力对齐与去重（收敛到 DSH 原生） | **C-2 / C-3（部分）/ C-5 / C-6 已完成**；**C-1 推迟到 G3 之后**；**C-4 去重受 G3 约束** | `m10/M10-C-1.md`、`M10-C-2.md`、`M10-C-3_C-6.md`、`M10-C-5.md` |
+| M10-D | UI 体验与可达性补齐（10 条） | **D-1…D-7、D-9、D-10 已完成**（D-9 的服务端 `Last-Event-ID` 本轮补齐）；**D-8 终端面板待裁决** | `m10/M10-D-1_D-2_D-4.md`、`M10-D-3_D-5_D-7.md`、`M10-D-6_D-8_D-10.md`、`M10-D-9.md`、`M10-D-9-server.md`；AT-23 达成（单测） |
 | M10-E…M10-H | Agent Instance / 四视图 / 交付中心 / 统计与任务中心 | 未开始 | **G3 → G2 之后** |
 | M10-I | 与 dev 对齐 | **I-1 / I-2 / I-3 已完成**；**I-4 / I-5 已出预案（未集成）** | `m10/M10-I-1.md`、`M10-I-2_M10-I-3.md`、**`UI_PARITY.md`**、`m10/M10-I-4_M10-I-5.md`、`DEV_SYNC_MATRIX.md` §7–§7.1、`dev-sync-history.tsv` |
-| M10-J | 发布验收与账本整改（6 条） | **J-4 / J-5 / J-6 已完成**；**J-2 分项复测已完成（8h soak 未跑）**；J-1（DMG/签名/GUI/Windows）、J-3（脱敏副本对账，**需授权**）未执行 | `m10/M10-J-2.md`、`M10-J-4.md`、`M10-J-5.md`、`M10-J-6.md`、`M10-migrate-restart.md`；`TEST_MATRIX.md` §32–§33 |
+| M10-J | 发布验收与账本整改（6 条） | **J-4 / J-5 / J-6 已完成**；**J-2 分项复测已完成（8h soak 未跑）**；J-1（DMG/签名/GUI/Windows）、J-3（脱敏副本对账，**需授权**）未执行 | `m10/M10-J-2.md`、`M10-J-4.md`、`M10-J-5.md`、`M10-J-6.md`、`M10-migrate-restart.md`、`M10-migrate-remigrate.md`；`TEST_MATRIX.md` §32–§34 |
 
-**当前测试口径（2026-12-18，串行，含 M10-A + M10-D + J-4）**：`test/runtime`（真实 DSH）**610 pass / 9 skip / 0 fail**
-（619 用例 / 88 文件）；基线树 `02bd77c9c` 同命令 504 pass / 9 skip / 0 fail（513 / 66）。`test/server` **291 pass / 1 todo / 7 fail**
+**当前测试口径（2026-12-18，串行，含 M10-A + M10-D + M10-C 部分 + J-4）**：`test/runtime`（真实 DSH）**629 pass / 9 skip / 0 fail**
+（638 用例 / 91 文件）；基线树 `02bd77c9c` 同命令 504 pass / 9 skip / 0 fail（513 / 66）。`test/server` **306 pass / 1 todo / 7 fail**
 （**干净基线 288 / 1 / 10**，无新增失败且净修 3 条；注：此前记录的基线 287/1/11 含 worktree 缺 `models-snapshot.js` 造成的伪失败）；
-`packages/app` 全量 `./octoapp` **2020 pass / 278 fail / 3 errors**（基线 1913 / 278 / 3，**无新增失败**）；
+`packages/app` 全量 `./octoapp` **2034 pass / 278 fail / 3 errors**（基线 1913 / 278 / 3，**无新增失败**）；
 `packages/desktop` **241 pass / 0 fail**；opencode / app / desktop `bun typecheck` 全部通过；
 **完整打包（`--dir`）验证通过**（`PACKAGED_RUNTIME ok true`，安装包不含 `octo-task-bridge`）。
 
@@ -479,10 +479,11 @@ M9 任务书 §19 执行记录、提交说明 `02bd77c9c`、`PROGRESS.md`、`TES
 - M10-B-1：**N1 阻断级**（0.3 每个会话都挂 agent preset，主会话 prompt/工具掩码被改写，且首条 prompt 可能 `agent-preset/not-found`）——**M10-B-2 待 D-12 裁决**；
 - M10-I-2：dev 侧 6 条编译/语义冲突（含 dev 删除 `question.ask({id})` 而本分支依赖）待 M10-I-4/I-5 处置（R-125）；
 - SDK 未重新生成（`/experimental/runtime` prompt 成功体新增可选 `reused?`）；
-- M10-D：D-8 终端面板**待裁决**（实测显示接通可能不依赖 G3）；D-9 **服务端不支持 `Last-Event-ID`**（`global.ts` 不发 `id:`、`server.connected` 无 `resumed`）→ 客户端已发头但服务端未实现；D-5 页面接线**无自动化测试**；D-6 去标题前缀 **BLOCKED**（需改 `src/schedule/worker.ts`）；D-1 的 15 个非中英 locale 无 `task.*` key（运行时回落中文）；D-7 动作函数返回契约由 `plan` 改为 `{ok, plan, reason}`（对外契约变更）；`plans` 列表加了 1000 上界（丢弃最旧条目，「继续加载」找不回）；
+- M10-D：D-8 终端面板**待裁决**（实测显示接通可能不依赖 G3）；D-9 的服务端 `Last-Event-ID` **本轮已补齐**（两套后端），但 CORS allowHeaders 缺该头（跨源浏览器预检会被拒，R-142）；D-5 页面接线**无自动化测试**；D-6 去标题前缀 **BLOCKED**（需改 `src/schedule/worker.ts`）；D-1 的 15 个非中英 locale 无 `task.*` key（运行时回落中文）；D-7 动作函数返回契约由 `plan` 改为 `{ok, plan, reason}`（对外契约变更）；`plans` 列表加了 1000 上界（丢弃最旧条目，「继续加载」找不回）；
 - M10-J-4：余 **7 条 `test/server` 失败待裁决**（CORS ×2 静态 allowHeaders 缺 `x-opencode-workspace` / `x-opencode-idempotency-key`；UI fallback ×5 已改 503）；
 - M10-J-5：CI 两个 workflow **未实际运行验证**；`verify-packaged` job 需仓库变量 `OCTO_DSH_SOURCE` / `OCTO_DSH_NODE_BIN`，未配置会阻断发布；unit job 仍无 DSH（只 warning）；
-- **迁移会话重启缺陷**：已修（迁移器写入 protected head `system/message`），但**已迁移的旧会话不会自愈**，需 `--rollback` + 重迁；`migrateSessions` 会跳过 `migrated` 会话 → 需要一个「重迁」入口或运维步骤；
+- **迁移会话重启缺陷**：已修（迁移器写入 protected head `system/message`）；**已迁移旧会话不自愈**，本轮已提供 `--remigrate` 入口（备份 → 回滚 → 重迁 → 验证 protected head，失败回滚到干净态）；`--force` 有损、需应用关闭后运行、备份保留策略待定（R-146）；
+- M10-C：C-1 推迟到 G3 之后；C-3 四项中 MCP OAuth / cwd 切换 / 会话搜索**不接线**（安全与产品口径待裁决，R-149）、preset 漂移接线越界（R-147）；C-6 的 `exposed` 维度宿主未声明（恒 false，fail-closed，R-143）；C-2 的 diff 文案不可达（R-145）、判定依赖 `slug: dsh-` 前缀（R-144）；
 - M10-J-2：**8h soak 未跑**；真实 provider TTFT、UI 首屏绘制、dev 侧 A/B、真实脱敏会话复核均未执行；R-94 表述建议修订（「每次启动越来越重」本轮未证实）；
 - M10-I-4/I-5：仅预案，**未集成任何 dev 代码**；`instance-store.ts` 的 dev 改动依赖本分支已删除的 `event-replay`（R-71）与不存在的 `util/perf`；`perf-log.ts` 遥测默认值冲突（R-88 B）；
 - 测试基础设施：**测试文件污染进程环境**（本轮第二次出现）与 **app 套件级 JSX 变换缓存**（本轮实际造成 5 条回归，已修）；

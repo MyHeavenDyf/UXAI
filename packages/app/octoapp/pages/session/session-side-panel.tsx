@@ -27,6 +27,7 @@ import { FileTabContent } from "@/pages/session/file-tabs"
 import { createOpenSessionFileTab, createSessionTabs, getTabReorderIndex, type Sizing } from "@/pages/session/helpers"
 import { setSessionHandoff } from "@/pages/session/handoff"
 import { useSessionLayout } from "@/pages/session/session-layout"
+import { diffEmptyTextKey } from "@/utils/runtime-capability"
 
 export function SessionSidePanel(props: {
   canReview: () => boolean
@@ -49,7 +50,14 @@ export function SessionSidePanel(props: {
   const language = useLanguage()
   const command = useCommand()
   const dialog = useDialog()
-  const { sessionKey, tabs, view } = useSessionLayout()
+  const { params, sessionKey, tabs, view } = useSessionLayout()
+
+  // M10-C-2: a DSH session answers `session.diff` with an empty list because
+  // the backend exposes no snapshots — that is "cannot get the changes", not
+  // "no file was modified".
+  const changesUnavailableKey = createMemo(() =>
+    diffEmptyTextKey(params.id ? sync.session.get(params.id) : undefined, props.diffs()),
+  )
 
   const { isWide } = useResponsiveBreakpoints()
   const shown = createMemo(
@@ -400,15 +408,19 @@ export function SessionSidePanel(props: {
                             </div>
                           }
                         >
-                          <FileTree
-                            path=""
-                            class="pt-3"
-                            allowed={diffFiles()}
-                            kinds={kinds()}
-                            draggable={false}
-                            active={props.activeDiff}
-                            onFileClick={(node) => props.focusReviewDiff(node.path)}
-                          />
+                          <Show when={changesUnavailableKey()} fallback={
+                            <FileTree
+                              path=""
+                              class="pt-3"
+                              allowed={diffFiles()}
+                              kinds={kinds()}
+                              draggable={false}
+                              active={props.activeDiff}
+                              onFileClick={(node) => props.focusReviewDiff(node.path)}
+                            />
+                          }>
+                            {empty(language.t("session.review.diffUnavailable"))}
+                          </Show>
                         </Show>
                       </Match>
                     </Switch>

@@ -20,6 +20,7 @@ import { buildRequestParts } from "./build-request-parts"
 import { setCursorPosition } from "./editor-dom"
 import { tracker } from "@/utils/tracker"
 import { formatServerError } from "@/utils/server-errors"
+import { shellSubmitPlan, unsupportedOperationOf } from "@/utils/runtime-capability"
 
 type PendingPrompt = {
   abort: AbortController
@@ -472,6 +473,17 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     tracker.interaction({ module: "chat", name: "send-message" })
 
     if (mode === "shell") {
+      // M10-C-2: a DSH session does not serve `session.shell` (501). Explain
+      // the limit and keep what the user typed instead of sending it nowhere.
+      const shellPlan = shellSubmitPlan(session)
+      if (!shellPlan.send) {
+        showToast({
+          title: language.t(shellPlan.titleKey),
+          description: language.t(shellPlan.descriptionKey),
+        })
+        restoreInput()
+        return
+      }
       clearInput()
       client.session
         .shell({
@@ -481,9 +493,12 @@ export function createPromptSubmit(input: PromptSubmitInput) {
           command: text,
         })
         .catch((err) => {
+          // A session that only looks in-tree (stale slug) still answers 501:
+          // report the limit, not a generic send failure.
+          const unsupported = unsupportedOperationOf(err) === "session.shell"
           showToast({
-            title: language.t("prompt.toast.shellSendFailed.title"),
-            description: errorMessage(err),
+            title: language.t(unsupported ? "prompt.toast.shellUnsupported.title" : "prompt.toast.shellSendFailed.title"),
+            description: unsupported ? language.t("prompt.toast.shellUnsupported.description") : errorMessage(err),
           })
           restoreInput()
         })

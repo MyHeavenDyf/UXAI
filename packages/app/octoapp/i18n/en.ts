@@ -365,6 +365,8 @@ export const dict = {
   "prompt.toast.worktreeCreateFailed.title": "Failed to create worktree",
   "prompt.toast.sessionCreateFailed.title": "Failed to create session",
   "prompt.toast.shellSendFailed.title": "Failed to send shell command",
+  "prompt.toast.shellUnsupported.title": "Shell commands are not supported by this session's runtime",
+  "prompt.toast.shellUnsupported.description": "Send it as a normal message instead.",
   "prompt.toast.commandSendFailed.title": "Failed to send command",
   "prompt.toast.promptSendFailed.title": "Failed to send prompt",
   "prompt.toast.promptSendFailed.description": "Unable to retrieve session",
@@ -618,6 +620,13 @@ export const dict = {
   "session.review.noChanges": "No changes",
   "session.review.noUncommittedChanges": "No uncommitted changes yet",
   "session.review.noBranchChanges": "No branch changes yet",
+  "session.review.diffUnavailable": "Changes are currently unavailable",
+
+  "session.runtime.sharePreviewUnavailable":
+    "The live preview is not available on this session's runtime; exporting the share file still works.",
+  "session.runtime.displayOnlyNotice":
+    "Affects the display layer only: what is shown here changes, the DSH context does not.",
+  "session.runtime.summarizeUnsupported": "Compacting the context is not supported by this session's runtime",
 
   "session.files.selectToOpen": "Select a file to open",
   "session.files.all": "All files",

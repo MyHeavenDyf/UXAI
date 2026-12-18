@@ -7,7 +7,6 @@ import { AppRuntime } from "@/effect/app-runtime"
 import { ModelID, ProviderID } from "@/provider/schema"
 import { Permission } from "@/permission"
 import { Session } from "@/session/session"
-import { evaluate } from "@/permission/evaluate"
 import { WithInstance } from "@/project/with-instance"
 import { Plugin } from "@/plugin"
 import { MessageID, SessionID } from "@/session/schema"
@@ -15,6 +14,7 @@ import { ToolRegistry } from "@/tool/registry"
 import * as Tool from "@/tool/tool"
 import { toJsonSchema } from "@/util/effect-zod"
 import { RuntimeSessionMap, governedAgent, type RuntimeSessionMapping } from "./session-map"
+import { deniedByRuleset, presetToolMask } from "./permission-alias"
 
 const log = Log.create({ service: "runtime-tool-bridge" })
 
@@ -49,24 +49,6 @@ export type ToolBridgeOptions = {
 export const DEFAULT_TOOL_ALLOWLIST = ["websearch", "extract_document", "load_components_docs", "internel_style_template"]
 
 export type ToolBridge = { url: string; close: () => Promise<void> }
-
-/**
- * DSH tool names that differ from their product permission key, as
- * `[DSH name, product key]` pairs — the same aliases the approval bridge and
- * `src/runtime/memory.ts` use. A rule written on either side must bind the call.
- */
-const ALIASES: ReadonlyArray<readonly [string, string]> = [
-  ["web_fetch", "webfetch"],
-  ["subagent", "task"],
-  ["ask_user_question", "question"],
-  ["todo_write", "todowrite"],
-]
-
-/** Every permission key a tool name may be governed by (itself plus its alias). */
-function permissionKeys(toolName: string) {
-  const pair = ALIASES.find(([dsh, product]) => dsh === toolName || product === toolName)
-  return pair ? [...new Set([toolName, pair[0], pair[1]])] : [toolName]
-}
 
 function json(res: ServerResponse, status: number, body: unknown) {
   const payload = JSON.stringify(body ?? null)
@@ -265,6 +247,34 @@ export async function startToolBridge(options: ToolBridgeOptions) {
         return
       }
 
+      if (req.method === "POST" && url.pathname === "/runtime/tool/permission-mask") {
+        // M10-C-5: the host is the only side that judges the DSH ↔ product
+        // alias table, so the preset plugin (`octo-agent-tools`) asks for the
+        // mask here and forwards it instead of evaluating the rules itself.
+        const body = await readBody(req)
+        const agent = String(body.agent ?? "")
+        const names = Array.isArray(body.names) ? body.names.filter((name): name is string => typeof name === "string") : []
+        const mask = await WithInstance.provide({
+          directory: options.directory,
+          fn: () =>
+            AppRuntime.runPromise(
+              Effect.gen(function* () {
+                const agents = yield* Agent.Service
+                const found = yield* agents.get(agent).pipe(Effect.catch(() => Effect.succeed(undefined)))
+                // An unknown agent has no policy to judge; never answer an
+                // empty mask for it (the plugin keeps its last one).
+                return found === undefined ? undefined : presetToolMask(names, found.permission)
+              }),
+            ),
+        })
+        if (mask === undefined) {
+          json(res, 404, { error: { message: `agent "${agent}" is not configured` } })
+          return
+        }
+        json(res, 200, mask)
+        return
+      }
+
       if (req.method === "POST" && url.pathname === "/runtime/tool/execute") {
         const body = await readBody(req)
         const name = String(body.name ?? "")
@@ -306,7 +316,7 @@ export async function startToolBridge(options: ToolBridgeOptions) {
                 // for instance) would otherwise run under a session deny, so the
                 // bridge evaluates the ruleset itself before executing. Deny
                 // wins across every name the tool may be governed by.
-                const denied = permissionKeys(name).some((key) => evaluate(key, "*", ruleset).action === "deny")
+                const denied = deniedByRuleset(name, ruleset)
                 if (denied) throw new Error(`tool "${name}" is denied by the session ruleset`)
 
                 const abort = createCallAbort(res)
