@@ -1122,7 +1122,7 @@ C（影响后续阶段）、D（最小答复集 5 条）、E（本批状态）�
 
 近几批改了 `adapter.ts` / `events.ts` / `routes/instance/index.ts`（R-150、R-152）、`pages/make/index.tsx` /
 `plan-runtime.ts` / `session-task-plan.tsx` / `entry.tsx` / i18n（R-151③、AT-18、R-154）、`preview-server.ts`（R-154）。
-**能轻量复跑的都复跑了**；全量 `test/runtime` 会拉起真实 DSH、soak 期间不跑，**app 全量**同理留到 soak 后刷新。
+**能轻量复跑的都复跑了**（含 app 全量，44.9s、不拉起 DSH）；只有全量 `test/runtime` 会拉起真实 DSH，**soak 期间不跑**、留到 soak 后刷新。
 
 | 项目 | 本次结果 | 退出码 | 说明 |
 | --- | --- | --- | --- |
@@ -1132,4 +1132,4 @@ C（影响后续阶段）、D（最小答复集 5 条）、E（本批状态）�
 | `packages/opencode` 定向套件 | 24 pass / 0 fail（AT-05 / D-AT05-1 / m10-0-8 / events / m8-b10-event-order） | 0 | 事件与去重相关 |
 | `packages/opencode` / `packages/app` / `packages/desktop` typecheck | 全通过 | 0 | — |
 | `test/runtime`（真实 DSH） | **636 pass / 9 skip / 0 fail**（**未重跑**，沿用第六批） | — | soak 结束后重跑并刷新本行 |
-| `packages/app` 全量 `./octoapp` | **2041 pass / 278 fail / 3 errors**（**未重跑**，沿用第六批） | — | soak 结束后重跑并刷新本行 |
+| `packages/app` 全量 `./octoapp` | **2044 pass / 278 fail / 3 errors**（2322 用例 / 217 文件，44.9s） | 1 | **失败数与基线一致（278），无新增失败**；pass 2041 → 2044 = 新增 3 条用例（`opencode-host` 2 + plan-runtime「上界丢弃必须可回报」1） |

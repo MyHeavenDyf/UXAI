@@ -462,9 +462,9 @@ M9 任务书 §19 执行记录、提交说明 `02bd77c9c`、`PROGRESS.md`、`TES
 **当前测试口径（2026-12-18，串行，含 M10-A + M10-D + M10-C 部分 + J-4）**：`test/runtime`（真实 DSH）**636 pass / 9 skip / 0 fail**
 （645 用例 / 93 文件）；基线树 `02bd77c9c` 同命令 504 pass / 9 skip / 0 fail（513 / 66）。`test/server` **316 pass / 1 todo / 5 fail**（**只剩 UI fallback ×5**，CORS ×2 已清零；第三十二批复跑，含新增 2 条 CORS origin 用例，**无新增失败**）
 （**干净基线 288 / 1 / 10**，无新增失败且净修 3 条；注：此前记录的基线 287/1/11 含 worktree 缺 `models-snapshot.js` 造成的伪失败）；
-`packages/app` 全量 `./octoapp` **2041 pass / 278 fail / 3 errors**（基线 1913 / 278 / 3，**无新增失败**）；
+`packages/app` 全量 `./octoapp` **2044 pass / 278 fail / 3 errors**（基线 1913 / 278 / 3，**无新增失败**；第三十二批复跑，pass +3 = 新增用例）；
 `packages/desktop` **243 pass / 0 fail**（第三十二批复跑，含新增 2 条 preview-cors 用例）；opencode / app / desktop / **sdk-js** `bun typecheck` 全部通过；
-**注（第三十二批）**：`test/runtime` 636/9/0 与 `packages/app` 2041/278/3 **仍是第六批数字**，近几批改过 adapter/events/instance CORS/make/plan-runtime/entry/i18n/preview-server，已做**分项复跑**（server 全量、desktop 全量、agent-task-center 目录、事件定向套件、三个包 typecheck 全绿），**全量 runtime 与 app 全量待 soak 结束后重跑刷新**（见 `TEST_MATRIX.md` §37）；
+**注（第三十二批）**：近几批改过 adapter/events/instance CORS/make/plan-runtime/entry/i18n/preview-server，已复跑 **server 全量 316/1/5、desktop 全量 243/0、app 全量 2044/278/3（失败数与基线一致）、agent-task-center 目录 100/0、事件定向套件 24/0、三个包 typecheck 全绿**；**唯一未重跑的是全量 `test/runtime`（会拉起真实 DSH，soak 期间不跑）——636/9/0 仍是第六批数字，待 soak 结束后重跑刷新**（见 `TEST_MATRIX.md` §37）；
 **完整打包（`--dir`）验证通过**（`PACKAGED_RUNTIME ok true`，安装包不含 `octo-task-bridge`）。
 
 **M10 本轮遗留与未执行**：
