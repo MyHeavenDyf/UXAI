@@ -6442,3 +6442,87 @@ test.each(["extract_style", "preset_recipe"] as const)("switching a %s template 
   expect(value.requests[0].board.snapshot.references).toHaveLength(1)
   expect(value.requests[0].prompt).toBe(type === "extract_style" ? '使用参考图1{"overview":"水彩"}' : "前使用参考图1后补充参考图1")
 })
+
+test.each(["wheel", "trackpad", "zoom", "gesture"])("marquee and completed selection follow %s viewport changes", async (input) => {
+  const { Graph } = await import("@antv/x6")
+  const capture = spyOn(Graph.prototype, "addNode")
+  const value = await setup({ document: { ...emptyBoard(), cards: [
+    newBoardCard("selection-a", "image", { x: 100, y: 100 }),
+    newBoardCard("selection-b", "image", { x: 500, y: 100 }),
+  ] } })
+  const result = capture.mock.results[0]
+  if (result.type !== "return") throw new Error("Expected a real X6 node")
+  const graph = result.value.model!.graph
+  // Happy DOM does not compose SVG transforms into getScreenCTM.
+  const ctm = spyOn(graph.view.stage, "getScreenCTM").mockImplementation(() => graph.matrix())
+  try {
+    graph.zoomTo(1)
+    graph.translate(0, 0)
+    const canvas = value.container.querySelector(".studio-board-graph")!
+    const board = value.container.querySelector(".studio-board")!
+    canvas.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 80, clientY: 80 }))
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 450, clientY: 460 }))
+    const marquee = value.container.querySelector<HTMLElement>(".studio-board-marquee")!
+    expect(marquee.style.width).toBe("370px")
+    if (input === "wheel" || input === "trackpad")
+      canvas.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaX: 120, deltaY: input === "trackpad" ? 40.5 : 40 }))
+    if (input === "zoom") {
+      const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: -100 })
+      Object.defineProperties(event, { ctrlKey: { value: true }, clientX: { value: 450 }, clientY: { value: 460 } })
+      canvas.dispatchEvent(event)
+      await Bun.sleep(30)
+    }
+    if (input === "gesture") {
+      for (const [type, scale] of [["gesturestart", 1], ["gesturechange", 1.5], ["gestureend", 1.5]] as const) {
+        const event = new Event(type, { bubbles: true, cancelable: true })
+        Object.defineProperties(event, { scale: { value: scale }, clientX: { value: 450 }, clientY: { value: 460 } })
+        board.dispatchEvent(event)
+      }
+    }
+    const start = graph.localToClient(80, 80)
+    expect(parseFloat(marquee.style.left)).toBeCloseTo(Math.min(start.x, 450))
+    expect(parseFloat(marquee.style.top)).toBeCloseTo(Math.min(start.y, 460))
+    expect(parseFloat(marquee.style.width)).toBeCloseTo(Math.abs(450 - start.x))
+    expect(parseFloat(marquee.style.height)).toBeCloseTo(Math.abs(460 - start.y))
+    expect(marquee.style.width).not.toBe("370px")
+    if (input === "wheel" || input === "trackpad") {
+      expect(marquee.style.left).toBe("-40px")
+      expect(marquee.style.width).toBe("490px")
+    }
+    document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, clientX: 450, clientY: 460 }))
+    await Bun.sleep(10)
+    expect(value.container.querySelector(".studio-board-marquee")).toBeNull()
+    if (input === "wheel" || input === "trackpad")
+      expect(value.container.querySelectorAll(".studio-board-card.selected")).toHaveLength(2)
+    // Select both nodes at a non-default viewport, then verify pure pans after zoom settles.
+    graph.zoomTo(1)
+    graph.translate(20, 30)
+    canvas.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 80, clientY: 80 }))
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 900, clientY: 500 }))
+    document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+    await Bun.sleep(30)
+    const rect = value.container.querySelector<HTMLElement>(".studio-board-selection-box")!
+    expect(rect.style.left).toBe("112px")
+    const width = parseFloat(rect.style.width)
+    canvas.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaX: 30, deltaY: 50 }))
+    expect(rect.style.left).toBe("82px")
+    expect(rect.style.top).toBe("72px")
+    board.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: " ", code: "Space" }))
+    canvas.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 40, clientY: 40 }))
+    canvas.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 40, clientY: 40 }))
+    document.body.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, button: 0, clientX: 100, clientY: 90 }))
+    document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+    document.body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+    document.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, key: " ", code: "Space" }))
+    expect(rect.style.left).toBe("142px")
+    expect(rect.style.top).toBe("122px")
+    graph.zoomTo(2)
+    await Bun.sleep(30)
+    graph.translate(-60, -70)
+    expect(rect.style.left).toBe("132px")
+    expect(rect.style.top).toBe("122px")
+    expect(parseFloat(rect.style.width)).toBeCloseTo((width - 16) * 2 + 16)
+    expect(graph.getCellById("selection-a")!.getBBox().x).toBe(100)
+    expect(value.container.querySelectorAll(".studio-board-card.selected")).toHaveLength(2)
+  } finally { ctm.mockRestore(); value.dispose(); capture.mockRestore() }
+})

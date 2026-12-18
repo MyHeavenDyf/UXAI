@@ -449,7 +449,7 @@ export default function StudioBoard(props: {
   let titleChange: Promise<void> | undefined
   let stopFlow = () => {}
   let temporaryEdge: Edge | undefined
-  let selectionStart: { x: number; y: number; selectedIDs: string[] } | undefined
+  let selectionStart: { x: number; y: number; clientX: number; clientY: number; selectedIDs: string[] } | undefined
   const history: BoardEdit[] = []
   const portStates = new WeakMap<Node, string>()
   let clipboard: { document: ReturnType<typeof emptyBoard>; ids: string[]; count: number } | undefined
@@ -1037,7 +1037,9 @@ export default function StudioBoard(props: {
   const selectionAnchor = createMemo(() => {
     const box = selectionBounds()
     state.zoom
-    state.document.viewport
+    state.document.viewport.x
+    state.document.viewport.y
+    state.document.viewport.zoom
     if (!box || !graph || !board) return { left: 0, top: 80 }
     const point = graph.localToClient(box.x + box.width / 2, box.y)
     const bounds = board.getBoundingClientRect()
@@ -1048,7 +1050,9 @@ export default function StudioBoard(props: {
   })
   const groupNameAnchor = createMemo(() => {
     state.geometry
-    state.document.viewport
+    state.document.viewport.x
+    state.document.viewport.y
+    state.document.viewport.zoom
     const node = graph?.getCellById(`group:${state.renameGroupID}`)
     if (!node?.isNode() || !board || !graph) return { left: 0, top: 0 }
     const box = node.getBBox()
@@ -1101,7 +1105,9 @@ export default function StudioBoard(props: {
   })
   const selectionRect = createMemo(() => {
     const box = selectionBounds()
-    state.document.viewport
+    state.document.viewport.x
+    state.document.viewport.y
+    state.document.viewport.zoom
     state.zoom
     if (!box || !graph || !board) return { left: 0, top: 0, width: 0, height: 0 }
     const point = graph.localToClient(box.x, box.y)
@@ -1109,8 +1115,8 @@ export default function StudioBoard(props: {
     return {
       left: point.x - bounds.left - 8,
       top: point.y - bounds.top - 8,
-      width: box.width * state.zoom + 16,
-      height: box.height * state.zoom + 16,
+      width: box.width * state.document.viewport.zoom + 16,
+      height: box.height * state.document.viewport.zoom + 16,
     }
   })
   function syncGroups() {
@@ -1671,6 +1677,19 @@ export default function StudioBoard(props: {
         ...(cardSizes.get(card.id) ?? { width: WIDTH, height: HEIGHT }),
       })),
     )
+  }
+  function updateMarquee() {
+    if (!selectionStart || !graph) return
+    // The origin belongs to the canvas; the other corner stays under the pointer.
+    const start = graph.localToClient(selectionStart.x, selectionStart.y)
+    if (!state.marquee && Math.hypot(selectionStart.clientX - start.x, selectionStart.clientY - start.y) < 4) return
+    const bounds = board.getBoundingClientRect()
+    setState("marquee", {
+      x: Math.min(start.x, selectionStart.clientX) - bounds.left,
+      y: Math.min(start.y, selectionStart.clientY) - bounds.top,
+      width: Math.abs(selectionStart.clientX - start.x),
+      height: Math.abs(selectionStart.clientY - start.y),
+    })
   }
   function updateAnchor() {
     cancelAnimationFrame(frame)
@@ -3496,6 +3515,7 @@ export default function StudioBoard(props: {
       updateAnchor()
     })
     const viewport = () => {
+      if (state.marquee) updateMarquee()
       closeMenu()
       setState("context", undefined)
       if (!awaitingRecovery())
@@ -3676,10 +3696,12 @@ export default function StudioBoard(props: {
       }
       if (panning() || event.button !== 0 || awaitingRecovery() || event.target.closest(".x6-node, .x6-edge")) return
       graph?.disablePanning()
-      const bounds = board.getBoundingClientRect()
+      const point = graph!.clientToLocal(event.clientX, event.clientY)
       selectionStart = {
-        x: event.clientX - bounds.left,
-        y: event.clientY - bounds.top,
+        x: point.x,
+        y: point.y,
+        clientX: event.clientX,
+        clientY: event.clientY,
         selectedIDs: event.shiftKey || event.ctrlKey || event.metaKey ? [...state.selectedIDs] : [],
       }
     }
@@ -3744,16 +3766,9 @@ export default function StudioBoard(props: {
         return
       }
       if (!selectionStart) return
-      const bounds = board.getBoundingClientRect()
-      const x = event.clientX - bounds.left
-      const y = event.clientY - bounds.top
-      if (!state.marquee && Math.hypot(x - selectionStart.x, y - selectionStart.y) < 4) return
-      setState("marquee", {
-        x: Math.min(selectionStart.x, x),
-        y: Math.min(selectionStart.y, y),
-        width: Math.abs(x - selectionStart.x),
-        height: Math.abs(y - selectionStart.y),
-      })
+      selectionStart.clientX = event.clientX
+      selectionStart.clientY = event.clientY
+      updateMarquee()
     }
     const up = (event: PointerEvent) => {
       if (drag && graph) {
