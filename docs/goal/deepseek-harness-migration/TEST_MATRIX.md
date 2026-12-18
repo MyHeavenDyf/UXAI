@@ -1080,6 +1080,17 @@ cd packages/opencode && bunx --bun bun@1.3.13 run script/benchmark-http.ts --run
    首次监控正是因此被弃用；当前文件 `/tmp/soak-m10-r7c-footprint.tsv` 已校验：**全部为 `M` 后缀、每行 7 列**。
 3. **小时桶需 ≥50 分钟覆盖**：60s 采样 × 8h → 8 个桶、7 个完整小时，满足 `--required-hours 7`。
 
+**判据管线预演（2026-12-18，soak 第 21 分钟）**：提前跑了一次结论命令，验证「解析 → 分桶 → 日志健康」全链路可用：
+`samples=13`、`completeHours=0` → `verdict=INSUFFICIENT`（exit 2，符合预期）；`log.reason="no SOAK summary in log"`
+（`SOAK {…}` 汇总只在结束时输出，**因此绝不能中途 kill soak，否则日志健康判据必然失败**）；
+初步 `dshPeakGrowthRatio=1.322`（13 个 pid 各 1 个样本，**样本量不足，不作结论**）。
+
+**关于采样频率的结论（实测后放弃快速采样器）**：曾尝试 5s 间隔的补充采样器（/tmp，未入库），实测
+`vmmap --summary` 单进程耗时 **0.75–0.82 s** → 2–5s 间隔会给 DSH 子进程带来 25–40% 的采样占空比，
+可能扰动 soak 的 turn/失败计数（进而影响 `logHealthy`）。而 R-56 判据 2 比较的是**各 pid 峰值的分布**（max vs 中位），
+60s 采样在 8 小时内已能提供约 450 个 pid 样本，足以稳定该分布；DSH 子进程寿命约 8s，**每个 pid 拿到 1 个样本是预期行为**。
+故**保留 60s 监控，不再加快速采样器**（已删除该临时脚本）。
+
 **结论命令（soak 结束后执行）**：
 ```bash
 cd packages/opencode
