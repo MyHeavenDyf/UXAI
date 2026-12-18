@@ -22,10 +22,10 @@
 | 6 | app 内**未见**绕过 SDK 的裸 `fetch` 到本地服务（取样 grep：`fetch(` 命中均为 `.refetch()` / `input.fetch()` 抽象） | `packages/app/octoapp/**` |
 | 7 | `platform.fetch` 只是 SDK 的 fetcher（认证由 SDK 的 `headers` 注入） | `desktop/src/renderer/index.tsx:237` `fetch: (input, init) => fetch(input, init)` |
 
-## 3. 仍需在 GUI 环境确认的清单（**未验证**）
+## 3. 仍需在 GUI 环境确认的清单（**未验证**；第 1、2 项已部分核实）
 
-1. **SDK 的 SSE 客户端是否使用 client 的 `headers`**（`createOpencodeClient({ headers })` 理应覆盖 `/event`，但未实机确认）；
-2. **主进程侧除健康检查外**是否还有对 sidecar 的 HTTP 调用（`ipc.ts` 等）未带 Basic；
+1. ~~SDK 的 SSE 客户端是否使用 client 的 `headers`~~ → **已核实（第四十六批）**：`sdk/js/src/v2/gen/client/client.gen.ts:39` 对所有请求 `mergeHeaders(_config.headers, options.headers)`；`:239-242` SSE 分支把 `opts.headers` 传给 `createSseClient`；`core/serverSentEvents.gen.ts:105-111` 用它构造 `Headers` 并追加 `Last-Event-ID` ⇒ **SSE 携带 Basic**；
+2. **主进程侧除健康检查外**是否还有对 sidecar 的 HTTP 调用未带 Basic → **部分核实**：`fastui-export.ts:68-78` 在有密码时发 Basic ✅；`ipc.ts:583-597 download-resource` 与 `:958-975 result-materialize` 用**无凭据** `net.fetch(url)`，其 `url` 由渲染进程提供、用途是下载远端资源——**若存在指向本地 sidecar 的调用，开启鉴权后会 401**，需在 GUI 冒烟中覆盖（另见 R-163：这两个处理器本身缺路径/URL 校验）；
 3. `AuthMiddleware` 的两条设计内旁路不受影响：`isPublicUIPath`（精确集合 + 仅 GET）、PTY connect 带 ticket；
 4. **内嵌/第三方页面**（insight 预览、原型预览内脚本）是否有直接取数——这些内容本来就不该带凭据，开启鉴权反而是**收敛**；
 5. loopback 控制面（DSH 插件自带 token，走进程内/自有端口）应不受服务端 Basic 影响——未实机确认。

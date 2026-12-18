@@ -2,7 +2,7 @@
 
 > 范围：`packages/opencode`（服务端）、`packages/desktop`（主进程/渲染进程/preload）、`packages/app`（渲染侧）。
 > 方法：只读盘点 + 必要时的探针/单测；**未做**渗透测试、未做 GUI 端到端验证、未审计 120 个 IPC handler 的全量语义。
-> 结论：**已修 3 项**（R-150 / R-152 / R-154），**登记待裁决 9 项**（R-155…R-161 + D-SEC-1…5），**已复核安全 12 项**。
+> 结论：**已修 4 项**（R-150 / R-152 / R-154 / R-158①），**登记待裁决 9 项**（R-155…R-163 中未修部分 + D-SEC-1…6），**已复核安全 12 项**。
 
 ## 1. 已修复（本会话内，先红后绿）
 
@@ -19,10 +19,12 @@
 | R-155 | 主窗口会话级 `onHeadersReceived` **无 URL 过滤**，对所有响应回 `ACAO: *`；`onBeforeSendHeaders` 对匹配 URL 的 xhr/other/webSocket 注入 `uiplustoken` + `Cookie`；`local:` 响应也带 `ACAO: *` | D-SEC-1 | ①（恢复 `webSecurity` + 收紧）+ ②（过渡止血） |
 | R-156 | 两个 BrowserWindow `webSecurity: false`（**根因**）+ `webviewTag: true`（app 内无 `<webview>` 使用） | D-SEC-1 | 同上 |
 | R-157 | 桌面端 per-launch 随机密码**未接到鉴权**（`OCTO_SERVER_PASSWORD` 无消费方、`ListenOptions` 无 `password`、`AuthMiddleware` 只读 `OPENCODE_SERVER_PASSWORD`）→ 本地服务实际不鉴权 | D-SEC-2 | ①（env 映射）——证据已补齐（渲染进程链路完整），**需 GUI 冒烟** |
-| R-158 | mock API 开关读错来源（构建期 `import.meta.env.MOCK_API` vs 运行时 `process.env.MOCK_API`），`.env.beta` 的 `false` 失效 → 正式包返回假数据 | D-SEC-3 | ①+② |
+| R-158 | mock API 开关读错来源（构建期 `import.meta.env.MOCK_API` vs 运行时 `process.env.MOCK_API`），`.env.beta` 的 `false` 失效 → 正式包返回假数据 | D-SEC-3 | **① 已实施（第四十五批）**；②（默认值口径）待裁决 |
 | R-159 | 原型预览 iframe 沙箱同时开 `allow-same-origin` + `allow-scripts`；另有 **5 处 iframe 完全无 sandbox**（含加载 `local://` 本地内容）→ 预览内容可读 `parent.api.awaitInitialization()` 的本地服务凭据 →（叠加 R-157）PTY ticket → shell | D-SEC-4 | ①（长期）+ ②（过渡），且 **D-SEC-2 先落地** |
 | R-160 | `wslPath` 的 `sh -lc` 插值只转义 `"`（`$()`/反引号/`;`/`|` 未转义）→ Windows+WSL 命令注入；路径经 IPC 由渲染进程控制 | D-SEC-5 | ①（去 shell 插值）——需 Windows+WSL 验证 |
 | R-161 | `open-link` 无协议校验（`shell.openExternal`）；`open-path` 的 `app` 参数可执行任意程序 | D-SEC-5 | ①（协议白名单 + `app` 白名单/去掉） |
+| R-162 | ZIP 导入的 **Windows 分支** PowerShell 单引号插值（`ipc.ts:1848-1853`）；zip-slip 未实测 | D-SEC-5 | ①（`-Command` 传参或 .NET API） |
+| R-163 | `download-resource(url, destPath)` / `copy-file-to(srcPath, destPath)` **无路径与 URL 校验** → 任意文件读/写 + SSRF（兄弟处理器已有 `authorizeWorkspaceRoot` 约定，属漏加） | D-SEC-6 | ①（复用既有约定 + URL 策略） |
 
 ## 3. 已复核为安全（避免重复排查）
 

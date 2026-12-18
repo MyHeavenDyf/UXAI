@@ -67,7 +67,7 @@
 | D-I5-2 | `dialog-memory.tsx` 是否移植 | ① 核对 API 语义后移植；② 不移植 | **① 的前置是语义核对** | Memory 弹窗 | 同上 |
 | D-20 / D-21 / D-22 / D-23 | 动作函数返回契约 `{ok, plan, reason?}`（已改）/ `plans` 1000 上界（已加）/ `ok:false` 只提示不 replay（已采用）/ 事件流提示落点 toast（已采用） | 已实现，待确认 | — | 需确认无外部消费方 | `m10/M10-D-3_D-5_D-7.md`、`M10-D-9.md` |
 
-## D. 最小答复集（**第四十三批更新**，共 12 条；若只想回几条）
+## D. 最小答复集（**第四十六批更新**，共 13 条；若只想回几条）
 
 **A 组｜阻塞后续阶段（必答）**
 
@@ -90,11 +90,12 @@
    （同类排查：20 个注入键中仅此一处不一致）。
 9. **D-SEC-4**（R-159）——原型预览 iframe 沙箱同时开 `allow-same-origin` + `allow-scripts` → 预览内容可取本地服务凭据 → shell。建议 **①（长期）+ ②（过渡）**，且 **D-SEC-2 先落地**。
 10. **D-SEC-5**（R-160 / R-161）——`wslPath` shell 插值（Windows+WSL 注入）、`open-link` 无协议校验、`open-path` 的 `app` 可执行任意程序。建议 **①**。
+11. **D-SEC-6**（R-163）——`download-resource` / `copy-file-to` 两个 IPC 处理器缺路径与 URL 校验 → 任意文件读/写 + SSRF（兄弟处理器已有校验约定，属漏加）。建议 **①**。
 
 **D 组｜产品口径**
 
-11. **D6 偏离**——会话搜索「明确不做」vs 任务书建议「优先」。
-12. **D12**（终端面板）——技术半已澄清（**不依赖 G3**），但**安全前置未满足**（R-157 + D-SEC-1 未决）。
+12. **D6 偏离**——会话搜索「明确不做」vs 任务书建议「优先」。
+13. **D12**（终端面板）——技术半已澄清（**不依赖 G3**），但**安全前置未满足**（R-157 + D-SEC-1 未决）。
 
 **答复格式建议**：直接回「编号=选项」即可，例如
 
@@ -119,4 +120,5 @@ D-12=①；R-153=接受；D17=…；D-CORS-1=…；D-AT08-1=①；D-SEC-1=①+�
 | **D-SEC-3** | 桌面端 mock API 开关读错来源（R-158）：构建期注入 `import.meta.env.MOCK_API`、代码却读运行时 `process.env.MOCK_API`；`.env.beta` 的 `MOCK_API=false` 失效 → 打包后 `/pipeline/rest.root/workflow/*` 返回 mock 假数据 | ① 改读 `import.meta.env.MOCK_API`（与注释/构建配置一致，使 `.env.beta` 生效）；② 再把默认值改为「仅显式 `true` 才开」（prod 无 `.env.prod` → 未设置时仍会开启）；③ 维持现状并登记为已知问题 | **① 已于第四十五批实施**（构建期开关生效 + 运行期可覆盖，3 条单测先红后绿，desktop 246 pass / 0 fail）；**② 仍待裁决**（默认值改为「仅显式 true 才开」属行为变更，需确认没有内部用户依赖默认开启）；两者均需 GUI 回归 | 正式包域/产品/版本列表可能展示假数据；R-158 现为「部分已修」 | `m10/M10-SEC-3_mock-gate.md`（§6 实施记录）；`RISK_REGISTER` R-158 |
 | **D-SEC-4** | 原型预览 iframe 沙箱同时开 `allow-same-origin` + `allow-scripts`（R-159）：预览内容与渲染进程同源且可执行脚本，可读 `parent.api.awaitInitialization()` 的 `{url, username, password}` → 本地服务（R-157 不鉴权）→ PTY ticket → shell | ① 预览 iframe 一律 `allow-scripts`（去掉 `allow-same-origin`），跨文档通信改 `postMessage`；② 按来源分级（自家 AI 未分享保留宽松；分享/导入/外链用严格沙箱）；③ 维持现状并书面确认内容可信 | **①（长期）+ ②（过渡）**；且 **D-SEC-2 应先落地** | 预览功能可能受影响（依赖同源访问的预览需改造）；未裁决前 R-159 保持开放 | `m10/M10-SEC-4_preview-sandbox.md`；`RISK_REGISTER` R-159 |
 | **D-SEC-5** | 主进程 IPC 的外部程序与 shell 调用缺输入校验（R-160 / R-161）：`wslPath` 的 `sh -lc` 插值未转义（Windows+WSL 命令注入）；`open-link` 未校验协议、`open-path` 的 `app` 参数可执行任意程序 | ① 本轮修：`open-link` 加协议白名单（http/https，必要时 mailto）、`open-path` 的 `app` 改白名单或去掉、`wslPath` 去掉 shell 插值；② 先确认合法用法（是否需要 file://、自定义协议、指定应用）再改；③ 维持现状并登记 | **①**（但 `wslPath` 需 Windows+WSL 验证） | 渲染进程可控的外部程序/协议启动；未裁决前 R-160/R-161 保持开放 | `m10/M10-SEC-5_ipc-process-calls.md`；`RISK_REGISTER` R-160 / R-161；**第四十四批补登 R-162**（ZIP 导入 Windows 分支 PowerShell 单引号插值，`ipc.ts:1848-1853`；zip-slip 未实测） |
+| **D-SEC-6** | 两个 IPC 处理器缺路径/URL 校验（R-163）：`download-resource(url, destPath)` → SSRF + 任意写；`copy-file-to(srcPath, destPath)` → 任意读 + 任意写；preload 直接暴露；兄弟处理器已有 `authorizeWorkspaceRoot` 约定 | ① 复用 `authorizeWorkspaceRoot` 限定 src/dest 落点（已授权工作区根 + temp），`url` 拒绝 `file:`/非 http(s) 并对回环与内网地址定策略；② 先梳理这两个处理器的**直接调用方**再收紧；③ 维持现状并登记 | **①**（约定已存在，属漏加）——但「是否允许本机服务 URL」需产品确认 | 渲染进程可控的任意文件读/写与 SSRF；未裁决前 R-163 保持开放 | `m10/M10-SEC-6_ipc-file-primitives.md`；`RISK_REGISTER` R-163 |
 

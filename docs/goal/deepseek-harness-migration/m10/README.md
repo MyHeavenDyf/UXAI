@@ -467,6 +467,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - `m10/M10-SEC-2_auth-paths.md` —— D-SEC-2 前置证据：渲染进程取数路径**已具备**带 Basic 的能力（7 条实读证据 + 5 项待 GUI 确认）。
 - `m10/M10-SEC-3_mock-gate.md` —— **R-158 / D-SEC-3**：桌面端 mock API 开关读错来源（构建期注入 vs 运行时读取），正式包可能返回假数据（8 条证据链）。
 - `eb6864fce` — R-158 选项①：`mockEnabled()` 改为「运行期值 ?? 构建期值」（`.env.beta` 的 `MOCK_API=false` 生效；默认值口径 ② 仍待裁决）
+- `m10/M10-SEC-6_ipc-file-primitives.md` —— **R-163 / D-SEC-6**：`download-resource` / `copy-file-to` 两个 IPC 处理器缺路径与 URL 校验（任意文件读/写 + SSRF；兄弟处理器已有校验约定）。
 - `m10/M10-SEC_sweep-summary.md` —— **合入前安全复核扫描汇总**（已修 3 / 待裁决 8 / 已复核安全 12 / 未覆盖范围声明；含 R-162）。
 - `m10/M10-SEC-5_ipc-process-calls.md` —— **R-160 / R-161 / D-SEC-5**：`wslPath` shell 插值、`open-link` 无协议校验、`open-path` 的 `app` 可执行任意程序（含 4 项已复核安全/未深挖调用点）。
 - `m10/M10-SEC-4_preview-sandbox.md` —— **R-159 / D-SEC-4**：原型预览 iframe 沙箱同时开 `allow-same-origin` + `allow-scripts`（攻击链到本机 shell；含 3 项已复核安全项）。
