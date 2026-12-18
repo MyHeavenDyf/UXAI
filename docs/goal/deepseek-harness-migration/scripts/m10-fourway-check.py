@@ -134,6 +134,27 @@ def main() -> int:
     checklist = read(M10_DIR / "AT_CHECKLIST.md")
     at_missing = [at for at in at_items if at not in checklist]
 
+    # 提交索引完整性：基线以来的每个提交都应出现在 README 的「提交说明索引」里（否则索引会悄悄过期）。
+    # 只要求**实现类**提交（subject 以 `fix(` 开头）登记；`docs(` 提交不实现条目，不逐一登记。
+    log_lines = subprocess.run(
+        ["git", "-C", str(ROOT), "log", "--format=%h%x1f%s", f"{BASELINE}..HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.splitlines()
+    shas = []
+    for line in log_lines:
+        if "\x1f" not in line:
+            continue
+        sha, subject = line.split("\x1f", 1)
+        if subject.strip().startswith("fix("):
+            shas.append(sha.strip())
+    index_block = ""
+    marker_match = re.search(r"commit-index:start -->(.*?)<!-- commit-index:end", read(M10_DIR / "README.md"), re.S)
+    if marker_match:
+        index_block = marker_match.group(1)
+    index_missing = [sha for sha in shas if sha not in index_block]
+
     # 报告链接：账本/README 里提到的 `m10/*.md` 必须存在；m10/ 下的报告也不能是孤儿（无人引用）。
     haystack = readme + "\n" + ledgers + "\n" + records
     mentioned = set(re.findall(r"m10/([A-Za-z0-9_.\-]+\.md)", haystack))
@@ -180,6 +201,7 @@ def main() -> int:
                     "risk_missing": risk_missing,
                     "number_drift": number_drift,
                     "at_summary_drift": at_summary_drift,
+                    "index_missing": index_missing,
                     "broken_links": broken_links,
                     "orphan_reports": orphan_reports,
                 },
@@ -200,10 +222,11 @@ def main() -> int:
         print(f"执行记录提到但 RISK_REGISTER 未登记的风险：{len(risk_missing)} → {risk_missing if risk_missing else '无'}")
         print(f"PROGRESS 与 TEST_MATRIX 的测试数字漂移：{len(number_drift)} → {number_drift if number_drift else '无'}")
         print(f"AT 清单逐项状态与汇总计数不一致：{len(at_summary_drift)} → {at_summary_drift if at_summary_drift else '无'}")
+        print(f"提交索引缺失的实现类提交（基线以来共 {len(shas)} 个 fix 提交）：{len(index_missing)} → {index_missing if index_missing else '无'}")
         print(f"账本/README 引用了不存在的 m10 报告：{len(broken_links)} → {broken_links if broken_links else '无'}")
         print(f"m10/ 下无人引用的孤儿报告：{len(orphan_reports)} → {orphan_reports if orphan_reports else '无'}")
 
-    return 1 if (silent or at_missing or decision_missing or risk_missing or number_drift or at_summary_drift or broken_links) else 0
+    return 1 if (silent or at_missing or decision_missing or risk_missing or number_drift or at_summary_drift or broken_links or index_missing) else 0
 
 
 if __name__ == "__main__":
