@@ -8,8 +8,9 @@
 判定：任务书里出现的每个 M10-x-y 条目，必须在 **执行记录**（m10/*.md）或 **账本**
 （PROGRESS / TEST_MATRIX / RISK_REGISTER / UI_PARITY / RELEASE_CHECKLIST）里出现；
 只出现在任务书里的条目 = **静默漏登**，脚本以非 0 退出。
-同时检查：任务书 §14 的 AT-xx 是否逐项出现在 `m10/AT_CHECKLIST.md`；任务书 §16 的 D1…D11
-是否在 `m10/DECISIONS_PENDING.md` 或账本中有执行记录。
+同时检查：① 任务书 §14 的 AT-xx 是否逐项出现在 `m10/AT_CHECKLIST.md`；② 任务书 §16 的 D1…D11
+是否在 `m10/DECISIONS_PENDING.md` 或账本中有执行记录；③ 执行记录里提到的 `R-xxx` 是否在
+`RISK_REGISTER.md` 登记；④ `PROGRESS.md` 的「当前测试口径」四组数字是否与 `TEST_MATRIX.md` 最新一节一致。
 「提交说明」一栏只作参考（未启动的条目本来就没有提交），且**只统计 `fix(` 开头的实现类提交**——
 `docs(` 提交里的条目只是「未执行登记」，不算实现；提交说明里的区间/斜杠简写
 （`M10-A-1…A-10`、`M10-D-3/5/7/9`）会被 `expand_ranges` 展开成逐条 ID。
@@ -90,6 +91,41 @@ def main() -> int:
     silent = [r["item"] for r in rows if not r["record"] and not r["ledger"]]
     no_commit = [r["item"] for r in rows if not r["commit"]]
 
+    # 风险登记：执行记录里提到的 R-xxx 必须在 RISK_REGISTER.md 有条目（否则是「报告里提了、账本没登」）。
+    risk_tokens = set(re.findall(r"R-\d+", records))
+    risk_register = read(ROOT / "docs/goal/deepseek-harness-migration/RISK_REGISTER.md")
+    risk_missing = sorted(r for r in risk_tokens if r not in risk_register)
+
+    # 数字一致性：PROGRESS 的「当前测试口径」必须与 TEST_MATRIX 最新一节的四组数字一致。
+    matrix = read(ROOT / "docs/goal/deepseek-harness-migration/TEST_MATRIX.md")
+    progress = read(ROOT / "docs/goal/deepseek-harness-migration/PROGRESS.md")
+
+    def latest(lines, keyword, pattern):
+        found = None
+        for line in lines:
+            if keyword in line:
+                m = re.search(pattern, line)
+                if m:
+                    found = m.groups()
+        return found
+
+    specs = [
+        ("runtime", "test/runtime", r"\*\*(\d+) pass / (\d+) skip / (\d+) fail"),
+        ("server", "test/server", r"\*\*(\d+) pass / (\d+) todo / (\d+) fail"),
+        ("app", "./octoapp", r"\*\*(\d+) pass / (\d+) fail / (\d+) errors"),
+        ("desktop", "packages/desktop", r"\*\*(\d+) pass / (\d+) fail"),
+    ]
+    progress_block = progress.split("**当前测试口径（2026-12-18")[-1].split("\n\n")[0]
+    number_drift = []
+    for name, keyword, pattern in specs:
+        in_matrix = latest(matrix.split("\n"), keyword, pattern)
+        in_progress = latest(progress_block.split("\n"), keyword, pattern)
+        if in_matrix is None or in_progress is None:
+            number_drift.append(f"{name}: 无法提取（TEST_MATRIX {in_matrix} / PROGRESS {in_progress}）")
+            continue
+        if in_matrix != in_progress:
+            number_drift.append(f"{name}: TEST_MATRIX 最新 {in_matrix} ≠ PROGRESS {in_progress}")
+
     # 验收清单：任务书 §14 的 AT-xx 必须逐项出现在 m10/AT_CHECKLIST.md。
     book = read(BOOK)
     at_items = sorted(set(re.findall(r"AT-\d+", book)), key=lambda s: int(s.split("-")[1]))
@@ -111,6 +147,8 @@ def main() -> int:
                     "no_commit": no_commit,
                     "at_missing": at_missing,
                     "decision_missing": decision_missing,
+                    "risk_missing": risk_missing,
+                    "number_drift": number_drift,
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -126,8 +164,10 @@ def main() -> int:
         print(f"提交说明未出现（未启动或合并提交）：{len(no_commit)} → {no_commit if no_commit else '无'}")
         print(f"AT 清单缺项（任务书 §14 共 {len(at_items)} 项）：{len(at_missing)} → {at_missing if at_missing else '无'}")
         print(f"任务书决策点无执行记录（D1…D11 共 {len(decisions)} 项）：{len(decision_missing)} → {decision_missing if decision_missing else '无'}")
+        print(f"执行记录提到但 RISK_REGISTER 未登记的风险：{len(risk_missing)} → {risk_missing if risk_missing else '无'}")
+        print(f"PROGRESS 与 TEST_MATRIX 的测试数字漂移：{len(number_drift)} → {number_drift if number_drift else '无'}")
 
-    return 1 if (silent or at_missing or decision_missing) else 0
+    return 1 if (silent or at_missing or decision_missing or risk_missing or number_drift) else 0
 
 
 if __name__ == "__main__":
