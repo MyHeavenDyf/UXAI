@@ -8,7 +8,7 @@ import * as Log from "@opencode-ai/core/util/log"
 import { NamedError } from "@opencode-ai/core/util/error"
 import z from "zod"
 import path from "path"
-import { readFileSync, readdirSync, existsSync } from "fs"
+import { readFileSync, readdirSync, existsSync, statSync } from "fs"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { InstallationChannel } from "@opencode-ai/core/installation/version"
 import { InstanceState } from "@/effect/instance-state"
@@ -108,6 +108,15 @@ export const Client = lazy(() => {
   db.run("PRAGMA cache_size = -64000")
   db.run("PRAGMA foreign_keys = ON")
   db.run("PRAGMA wal_checkpoint(PASSIVE)")
+  // 自动 checkpoint 在提交语句内做 fsync + WAL→主库搬运:慢盘/杀毒机器实测单语句
+  // 1013ms、事件循环 2.3s 零 CPU 停顿(2026-12-18 用户日志),正是「建第 N 个会话
+  // 卡一下」的元凶。关掉,改空闲时机主动 TRUNCATE(见 maybeCheckpoint 及其
+  // 兜底对策说明);OPENCODE_DB_IDLE_CHECKPOINT=0 可一键回退默认行为。
+  if (IDLE_CHECKPOINT_ENABLED) db.run("PRAGMA wal_autocheckpoint = 0")
+  if (!checkpointTimer) {
+    checkpointTimer = setInterval(maybeCheckpoint, IDLE_CHECKPOINT_MS)
+    checkpointTimer.unref?.()
+  }
 
   // Apply schema migrations
   const entries =
@@ -130,7 +139,67 @@ export const Client = lazy(() => {
   return db
 })
 
+// ── 空闲 checkpoint 调度 ──────────────────────────────────────
+// WAL 超过软阈值且 DB 空闲 ≥10s → TRUNCATE checkpoint(搬运+fsync 全部发生在
+// 用户无操作的窗口);持续活跃导致一直没机会跑时,硬上限强制收一次兜底。
+// 调度与所有 bun:sqlite 操作同在事件循环上,检查→执行是同步块,不会与
+// 事务交错。
+//
+// 兜底对策(每项风险都有出口):
+// - 逃生开关:OPENCODE_DB_IDLE_CHECKPOINT=0 关闭本机制,恢复 SQLite 默认
+//   autocheckpoint(1000 页)——用户机器上若出现新问题可一键回退;
+// - TRUNCATE 被并发读阻塞时返回 busy=1 → 跳过本轮下个 tick 重试,不重试轰炸;
+// - checkpoint.slow 慢日志:兜底强收若在慢盘上停顿超阈值,日志直接可见可调参;
+// - 硬上限 16MB:极端持续写入下单次强收 ~0.3-0.5s,仍优于默认「每 4MB 在
+//   用户操作路径上停顿一次」的累计代价。
+const IDLE_CHECKPOINT_MS = 30_000
+const IDLE_REQUIRED_MS = 10_000
+const WAL_SOFT_BYTES = 1024 * 1024
+const WAL_HARD_BYTES = 16 * 1024 * 1024
+const IDLE_CHECKPOINT_ENABLED = truthyEnv("OPENCODE_DB_IDLE_CHECKPOINT")
+let checkpointTimer: ReturnType<typeof setInterval> | undefined
+
+function truthyEnv(name: string) {
+  const value = process.env[name]
+  return !(value === "0" || value === "false" || value === "off")
+}
+
+function maybeCheckpoint() {
+  if (!IDLE_CHECKPOINT_ENABLED) return
+  if (Path === ":memory:") return
+  let stat
+  try {
+    stat = statSync(`${Path}-wal`)
+  } catch {
+    return
+  }
+  const walBytes = stat.size
+  if (stat.size < WAL_SOFT_BYTES) return
+  // 只看 WAL 文件 mtime:读操作不触碰 -wal(读走 shm/WAL-index),mtime 变化 = 写。
+  // 后台周期性读(schedule tick/状态查询)不会把「空闲」永久续期——这正是
+  // 上一版 lastDbActivity 的缺陷,实测 45s 空闲后调度器始终不触发。
+  const idleFor = Date.now() - stat.mtimeMs
+  if (stat.size < WAL_HARD_BYTES && idleFor < IDLE_REQUIRED_MS) return
+  const startedAt = Date.now()
+  const result = Client()
+    .all<{ busy: number; log: number; checkpointed: number }>(sql.raw("PRAGMA wal_checkpoint(TRUNCATE)"))
+    .at(0)
+  const durationMs = Date.now() - startedAt
+  if (result?.busy) {
+    // 有并发读持有 WAL → 本轮放弃,下个 tick 再试
+    log.debug("idle checkpoint busy, will retry", { walBytes })
+    return
+  }
+  if (durationMs >= SLOW_OP_MS) {
+    log.warn("[OCTO-PERF][DB] event=checkpoint.slow", { durationMs, walBytes, thresholdMs: SLOW_OP_MS })
+  }
+}
+
 export function close() {
+  if (checkpointTimer) {
+    clearInterval(checkpointTimer)
+    checkpointTimer = undefined
+  }
   if (!Client.loaded()) return
   Client().$client.close()
   Client.reset()
@@ -147,6 +216,12 @@ const ctx = LocalContext.create<{
 // 停顿的一半),一次 create 的单次提交通常 <2ms,慢机器上被拖到 50ms+ 即可定位。
 const SLOW_OP_MS = 50
 
+// 慢日志带调用栈:只在实际变慢时构造(正常路径零开销),下一份用户日志能
+// 直接看到是哪条语句/哪个调用点在慢盘上停顿。
+function slowStack() {
+  return new Error().stack?.split("\n").slice(2, 7).join("\n")
+}
+
 export function use<T>(callback: (trx: TxOrDb) => T): T {
   try {
     return callback(ctx.use().tx)
@@ -158,8 +233,9 @@ export function use<T>(callback: (trx: TxOrDb) => T): T {
       // (慢盘/杀毒实时扫描把每次提交拖到几十~几百 ms)直接靠这些日志量化。
       const startedAt = Date.now()
       const result = ctx.provide({ effects, tx: Client() }, () => callback(Client()))
-      if (Date.now() - startedAt >= SLOW_OP_MS) {
-        log.warn("[OCTO-PERF][DB] event=use.slow", { durationMs: Date.now() - startedAt, thresholdMs: SLOW_OP_MS })
+      const durationMs = Date.now() - startedAt
+      if (durationMs >= SLOW_OP_MS) {
+        log.warn("[OCTO-PERF][DB] event=use.slow", { durationMs, thresholdMs: SLOW_OP_MS, stack: slowStack() })
       }
       for (const effect of effects) effect()
       return result
@@ -195,7 +271,7 @@ export function transaction<T>(
       const result = Client().transaction(txCallback, { behavior: options?.behavior })
       const durationMs = Date.now() - startedAt
       if (durationMs >= SLOW_OP_MS) {
-        log.warn("[OCTO-PERF][DB] event=tx.slow", { durationMs, thresholdMs: SLOW_OP_MS })
+        log.warn("[OCTO-PERF][DB] event=tx.slow", { durationMs, thresholdMs: SLOW_OP_MS, stack: slowStack() })
       }
       for (const effect of effects) effect()
       return result as NotPromise<T>
