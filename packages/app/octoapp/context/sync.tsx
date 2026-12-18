@@ -749,6 +749,11 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
             })
           },
         },
+        synced(sessionID: string) {
+          const store = current()[0]
+          const key = keyFor(sdk.directory, sessionID)
+          return store.message[sessionID] !== undefined && meta.limit[key] !== undefined
+        },
         evict(sessionID: string, directory = sdk.directory) {
           const [, setStore] = globalSync.child(directory)
           seenFor(directory).delete(sessionID)

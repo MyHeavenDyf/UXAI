@@ -162,6 +162,7 @@ import { assistantSend, isAssistantServiceRunning, readAssistantPhase } from "@/
 import { extractReplyText, isTurnAborted } from "./utils/reply-text"
 import { formatQuestionRequest } from "./utils/question-bridge"
 import { rememberSessionModel } from "./utils/make-model-bridge"
+import { consumePendingAddressSession, setMakeContentMounted } from "./utils/make-mount-bridge"
 import { isAssetLibraryLoggedIn } from "./utils/asset-upload"
 import { createIndexHtmlZip } from "./utils/html-assets-zip"
 import { getSubtypeConfig } from "./utils/subtype-config"
@@ -802,7 +803,7 @@ const sessionMessagesLoaded = createMemo(() => {
 
   createEffect(
     on(
-      () => [params.id, sync.data.message?.[params.id ?? ""] === undefined] as const,
+      () => [params.id, !sync.session.synced(params.id ?? "")] as const,
       ([id, missing]) => {
         if (id) {
           layout.lastSessionPerTab.setMake(sdk.directory, id)
@@ -811,7 +812,7 @@ const sessionMessagesLoaded = createMemo(() => {
           // 重新激活时,store 可能被 evict 导致 sync.data.message[id] 变 undefined,
           // 此时 session ID 没变但 missing=true,旧条件不会重新 sync → 永远卡在 spinner。
           // sync.session.sync 内部已有 cached 去重 + loading 防并发,重复调用安全。
-          // 真分页:初始页 50 条,更早的历史滚到顶部时 loadMore 增量拉取(见 maybeLoadHistory)。
+          // 真分页:初始页 20 条,更早的历史滚到顶部时 loadMore 增量拉取(见 maybeLoadHistory)。
           if (missing) void sync.session.sync(id, { limit: MAKE_INITIAL_MESSAGE_PAGE }).catch(() => {})
         } else {
           layout.lastSessionPerTab.setMake(sdk.directory, "")
@@ -1656,6 +1657,29 @@ const sessionMessagesLoaded = createMemo(() => {
   )
   onCleanup(cancelMountBackfill)
 
+  const [resultViewerReady, setResultViewerReady] = createSignal(false)
+  createEffect(
+    on(
+      () => [params.id, sessionMessagesLoaded()] as const,
+      ([sid, loaded], prev) => {
+        // 无 session(新建对话视图):没有会话主体需要优先渲染,直接放行
+        if (!sid) {
+          setResultViewerReady(true)
+          return
+        }
+        const sidChanged = !prev || prev[0] !== sid
+        if (!sidChanged && !(prev && !prev[1] && loaded)) return
+        setResultViewerReady(false)
+        if (!loaded) return // 消息未就绪:等 loaded 翻真再排 rAF
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => {
+            if (params.id === sid) setResultViewerReady(true)
+          }),
+        )
+      },
+    ),
+  )
+
 
   // 锚点轨道只对「有用户气泡的真实输入」生成锚点:子会话内部消息(路由派发的 task
   // prompt/表单回填,气泡已隐藏)与压缩续跑注入不是用户输入,生成锚点会造成锚点与
@@ -2090,8 +2114,10 @@ const sessionMessagesLoaded = createMemo(() => {
       url: globalSDK.url,
       directory: sdk.directory,
       refreshKey: artifactRefreshKey(),
+      ready: resultViewerReady(),
     }),
-    async ({ sessionId, scope, url, directory }) => {
+    async ({ sessionId, scope, url, directory, ready }) => {
+      if (!ready) return null
       if (!sessionId && !scope) return null
       try {
         if (scope) {
@@ -2951,6 +2977,20 @@ const sessionMessagesLoaded = createMemo(() => {
       settle(result)
       const i = turnArchiveSettlers.indexOf(settle)
       if (i >= 0) turnArchiveSettlers.splice(i, 1)
+      if (result.success && result.path && consumePendingAddressSession(rootSid)) {
+        const selection = projectSelection()
+        assistantSend(
+          {
+            sessionId: rootSid,
+            sessionTitle: sessionDisplayTitle(rootSid),
+            agent: "octo_make",
+            project: selection.product?.name ?? "",
+            version: selection.version?.name ?? "",
+            folder: projectDir() ?? "",
+          },
+          result.path,
+        )
+      }
     }
     turnArchiveSettlers.push(settle)
     const set = turnArchivePromises.get(rootSid) ?? new Set()
@@ -2968,7 +3008,15 @@ const sessionMessagesLoaded = createMemo(() => {
    *  重放）；等待期间切走 → 未终态归档按 abandoned 收尾、照常推送已有文本（不丢消息）。 */
   async function pushReplyToAssistant(eventSessionID: string) {
     if (!isAssistantServiceRunning()) return
-    const info = sync.session.get(eventSessionID)
+    // 会话信息：store 命中优先；未命中兜底拉详情
+    let info = sync.session.get(eventSessionID)
+    if (!info) {
+      try {
+        info = (await sdk.client.session.get({ sessionID: eventSessionID })).data
+      } catch {
+        // 会话已删除/不可达：静默跳过
+      }
+    }
     // 仅 Make 主会话（agent octo_make 且无 parentID）的回复推送：
     // 全局 SSE 对目录内所有会话触发 idle——Insight/Chat 会话与 Make 子会话
     // （plan/octo_design/octo_code，parentID 挂主会话）的内部轮次均不推
@@ -3247,6 +3295,9 @@ const sessionMessagesLoaded = createMemo(() => {
   // 从 localStorage store 重启未终态任务,标 resumed),见 utils/auto-archive.ts。
   onMount(() => resumeArchivePolls(handleArchiveTerminal))
   onCleanup(pauseArchivePolls)
+  // 挂载标记：Runner 的 idle 兜底推送防双发 + 跨页待补地址判定（make-mount-bridge）
+  onMount(() => setMakeContentMounted(true))
+  onCleanup(() => setMakeContentMounted(false))
 
   // code 模式归档防抖计时器随卸载清空（条目结构变化：timer + abandon 收尾旧追踪）。
   onCleanup(() => {
@@ -3993,8 +4044,10 @@ const sessionMessagesLoaded = createMemo(() => {
 
   // Bug 修复 B：切换 session 时重置 ResultViewer 的 Tabs 和关闭 popover
   // 同时尝试恢复当前主 session 的设计规划子 session（包括初次渲染和切换时）
+  // tabsRestoredFor:已恢复(或确认无存档)tabs 的 session id——latch 语义见下方恢复块
+  let tabsRestoredFor: string | undefined
   createEffect(on(
-    () => [params.id, sync.data.session] as const,
+    () => [params.id, sync.data.session, resultViewerReady()] as const,
     ([newSid, allSessions], prev) => {
       const prevSid = prev?.[0] ?? null
       // 导航到 /make（无 session）时清除规划状态,防止泄漏到新会话
@@ -4098,17 +4151,18 @@ const sessionMessagesLoaded = createMemo(() => {
         setPatternPageCapsule(false)
           setPlanEndedMap(prev => ({ ...prev, [newSid!]: false }))  // 复位结束状态，新 session 的恢复逻辑会重新设置
       }
-      // 恢复该 session 上次打开的 tabs(切换切回/刷新/跨页面返回均走此路径——effect 无 defer,
-      // mount 时 prevSid 为 null 同样命中)。位于通用重置块(设 files)之后、plan 恢复之前:
-      // 活跃 plan session 仍由下方 plan 恢复逻辑优先进 plan 视图(保持既有行为)。
-      if (newSid && newSid !== prevSid) {
+      // 恢复该 session 上次打开的 tabs(切换切回/刷新/跨页面返回均走此路径)。位于通用
+      // 重置块(设 files)之后、plan 恢复之前:活跃 plan session 仍由下方 plan 恢复逻辑
+      // 优先进 plan 视图(保持既有行为)。
+      // (sync.data.session 引用替换)latch 已等 → 跳过,保留原有防误恢复语义。
+      if (newSid && newSid !== tabsRestoredFor && resultViewerReady()) {
         const savedTabs = loadSessionTabs(newSid)
         if (savedTabs && savedTabs.tabs.length > 0) {
           tabStore.restoreTabs(savedTabs.tabs, savedTabs.activeId)
           setResultViewMode("tabs")
           tracker.interaction({ module: "design", name: "restore-tabs", extend: JSON.stringify({ count: savedTabs.tabs.length }) })
-          void hydrateRestoredTabs(savedTabs.tabs)
         }
+        tabsRestoredFor = newSid
       }
       // 尝试恢复当前主 session 的设计规划子 session（仅在 session 实际切换时）
       let restoredPlanSid: string | null = null
@@ -4476,35 +4530,40 @@ const sessionMessagesLoaded = createMemo(() => {
 
   /** 恢复后的内容水合:有 filePath 的 tab 从服务端读文件内容(复用 handleOpenResult Step 1 模式),
    *  并为 html tab 重建版本历史基线(镜像 handleOpenResult 的 onTabOpen 调用)。*/
-  async function hydrateRestoredTabs(restored: ResultTab[]) {
-    const sid = params.id
-    if (!sid) return
-    const skipContentLoad = ["image", "video", "audio", "pdf", "svg"]
-    for (const tab of restored) {
-      // 水合期间用户又切走:放弃剩余工作,避免跨 session 写入
-      if (params.id !== sid) return
-      // fastui:// 协议与 http 外链由渲染器直接导航 URL,无需内容
-      if (!tab.filePath || /^https?:\/\//i.test(tab.filePath) || tab.subtype === "fastui") continue
-      if (skipContentLoad.includes(tab.type) || tab.content) continue
-      try {
-        const response = await fetch(`${sdk.url}/file/content?path=${encodeURIComponent(tab.filePath)}`, {
-          headers: { ...directoryHeader(sdk.directory || "") },
-        })
-        if (!response.ok) continue
-        const data = await response.json() as { content?: string }
-        if (params.id === sid && data.content && typeof data.content === "string") {
-          tabStore.updateTabContent(tab.id, data.content)
+  // ── Tab 激活即水合 ──
+  const HYDRATE_SKIP_TYPES = ["image", "video", "audio", "pdf", "svg"]
+  const hydratedTabs = new Set<string>()
+  const hydratingTabs = new Set<string>()
+  createEffect(
+    on(
+      () => [params.id, tabStore.activeId()] as const,
+      ([sid, activeTabId]) => {
+        if (!sid || !activeTabId) return
+        const tab = tabStore.tabs().find((t) => t.id === activeTabId)
+        if (!tab || !tab.filePath || /^https?:\/\//i.test(tab.filePath) || tab.subtype === "fastui") return
+        if (!tab.content && !HYDRATE_SKIP_TYPES.includes(tab.type) && !hydratingTabs.has(tab.id)) {
+          hydratingTabs.add(tab.id)
+          void fetch(`${sdk.url}/file/content?path=${encodeURIComponent(tab.filePath)}`, {
+            headers: { ...directoryHeader(sdk.directory || "") },
+          })
+            .then((response) => (response.ok ? response.json() : null))
+            .then((data) => {
+              const content = (data as { content?: string } | null)?.content
+              if (params.id === sid && content && typeof content === "string") {
+                tabStore.updateTabContent(tab.id, content)
+              }
+            })
+            .catch(() => { /* 读盘失败:保留 tab,内容为空(Electron 下 html 仍可经 local:// 预览) */ })
+            .finally(() => hydratingTabs.delete(tab.id))
         }
-      } catch {
-        // 读盘失败:保留 tab,内容为空(Electron 下 html 仍可经 local:// 预览)
-      }
-    }
-    for (const tab of tabStore.tabs()) {
-      if (tab.type !== "html" || !tab.filePath || tab.subtype === "fastui") continue
-      if (/^https?:\/\//i.test(tab.filePath)) continue
-      await historyController.onTabOpen(tab, undefined)
-    }
-  }
+        const historyKey = `${sid}:${tab.id}`
+        if (tab.type === "html" && !hydratedTabs.has(historyKey)) {
+          hydratedTabs.add(historyKey)
+          void historyController.onTabOpen(tab, undefined)
+        }
+      },
+    ),
+  )
   /** 用户点击 plan 横条/TabBar 按钮 → 切换到 plan 模式,直接在 ResultViewer 渲染设计规划内容 */
   function handleViewPlan() {
     const plan = planCard()
@@ -7419,7 +7478,7 @@ onPreview={(url) => {
                           artifactFiles={artifactFilesMirror()}
                           productId={projectSelection()?.product?.id}
                           productAssetsDisabledReason={productAssetsDisabledReason()}
-                          assetLibraryDisabledReason={productAssetsDisabledReason()}
+                          productTabDisabledReason={productAssetsDisabledReason()}
                           onDownloadProductAsset={downloadProductAsset}
                           onUpdateMentionPath={handleAddonUpdateMentionPath}
                           onAddAttachment={() => { if (!maxAttachments()) fileInputRef.click() }}
@@ -7913,7 +7972,7 @@ onPreview={(url) => {
                         artifactFiles={artifactFilesMirror()}
                         productId={projectSelection()?.product?.id}
                         productAssetsDisabledReason={productAssetsDisabledReason()}
-                        assetLibraryDisabledReason={productAssetsDisabledReason()}
+                        productTabDisabledReason={productAssetsDisabledReason()}
                         onDownloadProductAsset={downloadProductAsset}
                         onUpdateMentionPath={handleAddonUpdateMentionPath}
                         onAddAttachment={() => { if (!maxAttachments()) fileInputRef.click() }}
@@ -8023,9 +8082,14 @@ onPreview={(url) => {
                   </svg>
                 </button>
               </div>
-              <ResultViewer
-                tabs={tabStore.tabs()}
-                activeId={tabStore.activeId()}
+              <Show when={resultViewerReady()} fallback={
+                <div class="flex items-center justify-center h-full">
+                  <Spinner class="size-[20px]" />
+                </div>
+              }>
+                <ResultViewer
+                  tabs={tabStore.tabs()}
+                  activeId={tabStore.activeId()}
                 onActivate={(id) => {
                   const tab = tabStore.tabs().find((t) => t.id === id)
                   if (tab && id !== tabStore.activeId()) {
@@ -8092,7 +8156,8 @@ onPreview={(url) => {
                 onDownloadProductAsset={downloadProductAsset}
                 onUpdateMentionPath={handleAddonUpdateMentionPath}
                 onFilesTabOpen={() => setFilesRefreshKey(k => k + 1)}
-              />
+                />
+              </Show>
             </div>
             <Show when={showVersionPanel()}>
               <VersionPanel

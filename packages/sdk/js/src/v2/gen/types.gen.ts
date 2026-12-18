@@ -10338,6 +10338,8 @@ export type StudioGenerationsCreateResponses = {
     rawStatus?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN" | string
     error?: string
     request?: unknown
+    restorationInput?: unknown
+    restorationError?: string
     response?: unknown
     rawBody?: string
     createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
@@ -10468,6 +10470,8 @@ export type StudioGenerationsCancelResponses = {
     rawStatus?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN" | string
     error?: string
     request?: unknown
+    restorationInput?: unknown
+    restorationError?: string
     response?: unknown
     rawBody?: string
     createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
@@ -10568,6 +10572,8 @@ export type StudioGenerationsRebootResponses = {
     rawStatus?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN" | string
     error?: string
     request?: unknown
+    restorationInput?: unknown
+    restorationError?: string
     response?: unknown
     rawBody?: string
     createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
@@ -10649,6 +10655,8 @@ export type StudioGenerationsGetResponses = {
     rawStatus?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN" | string
     error?: string
     request?: unknown
+    restorationInput?: unknown
+    restorationError?: string
     response?: unknown
     rawBody?: string
     createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
@@ -10748,6 +10756,8 @@ export type StudioGenerationsRefreshResponses = {
     rawStatus?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN" | string
     error?: string
     request?: unknown
+    restorationInput?: unknown
+    restorationError?: string
     response?: unknown
     rawBody?: string
     createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
