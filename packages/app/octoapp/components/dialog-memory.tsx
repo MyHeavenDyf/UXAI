@@ -1483,7 +1483,6 @@ export const DialogMemory: Component = () => {
                     </span>
                     <span style={{ "font-size": "12px", "line-height": "20px", color: muted }}>
                       {t("memory.dialog.card.description")}
-                      {t("memory.dialog.card.learnMore")}
                     </span>
                   </div>
                   <div style={{ display: "flex", "align-items": "center", gap: "8px", "flex-shrink": 0 }}>

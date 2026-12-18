@@ -1135,8 +1135,7 @@ export const dict = {
   "memory.dialog.search.placeholder": "Search memories",
   "memory.dialog.card.title": "Add memories from other sources",
   "memory.dialog.card.description":
-    "Allow Octo Agent to save details about sensitive topics such as health or religious beliefs in memory.",
-  "memory.dialog.card.learnMore": "Learn more",
+    "Add key information from project documents and research materials to memory, so Octo Agent can use it as needed in subsequent tasks.",
   "memory.dialog.action.create": "New memory",
   "memory.dialog.action.batchUpload": "Batch upload",
   "memory.dialog.column.name": "Name",
