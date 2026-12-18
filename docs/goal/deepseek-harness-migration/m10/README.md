@@ -410,6 +410,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - `509e09834` — M10-0-6 补做：make 页 spinner 分支接入 `SessionLoadErrorGate`（AT-18 由部分达成升为达成）
 - （本批 docs）— R-156：两个 BrowserWindow `webSecurity: false` + `webviewTag: true`（并入 D-SEC-1）；IPC 120 个 handler 声明未审计
 - （上一批 docs）— R-155 / D-SEC-1：桌面主窗口会话级 `ACAO: *` 与 token 注入范围（**未改，登记待裁决**）
+- （本批）— soak 判据前置清洗脚本 `script/soak-footprint-clean.mjs`（剔除 `1121K` 假峰值行；实测 ratio 2.047 → 1.222）
 - `8ab6eebf0` — R-154：桌面预览服务器 `ACAO: *` 可让任意网站读取 `/history/**` + `entry.tsx` 托管判定收紧（新增两个白名单模块与测试）
 - `b9f93b640` — R-150：legacy instance 栈 CORS origin 子串匹配可被绕过（可跨域读取本机会话数据）→ 统一为 `isAllowedCorsOrigin`
 - `7da13cf0d` — R-151 最小缓解（选项③）：上界丢弃显式回报（`mergePlanListWithDropped` + `task.dock.listCapped`；边界口径 ①/② 仍待 D-AT08-1）

@@ -1091,10 +1091,23 @@ cd packages/opencode && bunx --bun bun@1.3.13 run script/benchmark-http.ts --run
 60s 采样在 8 小时内已能提供约 450 个 pid 样本，足以稳定该分布；DSH 子进程寿命约 8s，**每个 pid 拿到 1 个样本是预期行为**。
 故**保留 60s 监控，不再加快速采样器**（已删除该临时脚本）。
 
+**④ 判据前必须清洗采样文件（2026-12-18 第二十九批新增，实测发现）**：
+监控偶尔会把自己的 `bash -c` 包装进程当成 DSH 子进程采样（包装进程的命令行里含有 DSH pattern），
+该行单位是 **`1121K`**，而判据脚本用 `replace(/[^0-9.]/g,"")` 解析 → **会被读成 1121 MB**，凭空造出一个 per-pid 峰值。
+实测对比（第 46 分钟，39 个采样）：
+
+| 输入 | `dshPeakGrowthRatio` | 备注 |
+| --- | --- | --- |
+| 原始 `/tmp/soak-m10-r7c-footprint.tsv` | **2.047**（max 1121 MB） | 假峰值，足以把 CLOSE 翻成 DOWNGRADE |
+| 清洗后 `/tmp/soak-m10-r7c-clean.tsv` | **1.222**（≤1.25 ✓） | 38 行保留、1 行剔除 |
+
 **结论命令（soak 结束后执行）**：
 ```bash
 cd packages/opencode
-node script/soak-acceptance.mjs --footprint /tmp/soak-m10-r7c-footprint.tsv \
+# ① 先清洗：剔除非 MB 单位 / 非法 pid 的行（确定性过滤，不改判据本身）
+node script/soak-footprint-clean.mjs /tmp/soak-m10-r7c-footprint.tsv /tmp/soak-m10-r7c-clean.tsv
+# ② 再跑判据（必须带 --log）
+node script/soak-acceptance.mjs --footprint /tmp/soak-m10-r7c-clean.tsv \
   --log /tmp/soak-m10-r7.log --required-hours 7
 # 退出码：0 CLOSE / 1 DOWNGRADE / 2 INSUFFICIENT；随后按实测更新 R-56 / R-94 与本节
 ```
