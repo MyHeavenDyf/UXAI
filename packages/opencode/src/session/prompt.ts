@@ -52,6 +52,7 @@ import { LLM } from "./llm"
 import { Shell } from "@/shell/shell"
 import { ShellID } from "@/tool/shell/id"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
+import { RecentModel } from "@/provider/recent-model"
 import { formatUploadsForPrompt, splitTrailingFileAttachments } from "@opencode-ai/core/util/file-attachments"
 import { Filesystem } from "@/util/filesystem"
 import { Truncate } from "@/tool/truncate"
@@ -1671,6 +1672,11 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       }
 
       const model = input.model ?? ag.model ?? (yield* lastModel(input.sessionID))
+      // 服务端落盘"最近使用模型"(best-effort,见 RecentModel.track 注释):
+      // 让 provider.defaultModel() 的 recent 兜底在桌面/Web 环境有真实信号,
+      // 定时任务的「默认模型」据此解析为用户实际在用的模型。provideService
+      // 复用层内已 yield 的 fsys 实例,不往 prompt 的 Effect 需求里加服务
+      yield* RecentModel.track(model).pipe(Effect.provideService(AppFileSystem.Service, fsys))
       const same = ag.model && model.providerID === ag.model.providerID && model.modelID === ag.model.modelID
       const full =
         !input.variant && ag.variant && same

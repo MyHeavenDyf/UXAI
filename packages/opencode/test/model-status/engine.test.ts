@@ -3,6 +3,7 @@ import { ModelStatusEngine, type HealthState } from "../../src/model-status/engi
 
 const NOW = 1_700_000_000_000
 const TTL = 150_000
+const INFLIGHT_SLOW = 60_000
 
 function health(overrides: Partial<HealthState> = {}): HealthState {
   return {
@@ -25,31 +26,46 @@ function compute(input: Partial<Parameters<typeof ModelStatusEngine.compute>[0]>
     local: { active: 0, queued: 0 },
     now: NOW,
     ttlMs: TTL,
+    inflightSlowMs: INFLIGHT_SLOW,
     ...input,
   })
 }
 
 describe("ModelStatusEngine", () => {
   test("healthy and idle is available", () => {
-    const status = compute({ health: health() })
+    const status = compute({ health: health(), speed: { state: "normal" } })
     expect(status.availability).toBe("available")
     expect(status.reasonCode).toBe("IDLE")
     expect(status.source).toBe("provider_api")
     expect(status.healthConfidence).toBe("high")
   })
 
-  test("healthy with an active request is busy", () => {
-    const status = compute({ health: health(), local: { active: 2, queued: 0 } })
-    expect(status.availability).toBe("busy")
-    expect(status.reasonCode).toBe("LOCAL_REQUEST_ACTIVE")
+  test("healthy with an active request stays available", () => {
+    const status = compute({ health: health(), local: { active: 2, queued: 0 }, speed: { state: "normal" } })
+    expect(status.availability).toBe("available")
+    expect(status.reasonCode).toBe("IDLE")
     expect(status.activeRequests).toBe(2)
-    expect(status.source).toBe("mixed")
+    expect(status.source).toBe("provider_api")
   })
 
-  test("queued only requests report LOCAL_REQUEST_QUEUED", () => {
-    const status = compute({ health: health(), local: { active: 0, queued: 1 } })
-    expect(status.availability).toBe("busy")
-    expect(status.reasonCode).toBe("LOCAL_REQUEST_QUEUED")
+  test("queued only requests do not change the colour", () => {
+    const status = compute({ health: health(), local: { active: 0, queued: 1 }, speed: { state: "normal" } })
+    expect(status.availability).toBe("available")
+    expect(status.reasonCode).toBe("IDLE")
+    expect(status.queuedRequests).toBe(1)
+  })
+
+  test("request counts never change availability or reason", () => {
+    const base = compute({ health: health(), speed: { state: "normal" } })
+    for (const local of [
+      { active: 1, queued: 0 },
+      { active: 5, queued: 2 },
+      { active: 0, queued: 3 },
+    ]) {
+      const status = compute({ health: health(), local, speed: { state: "normal" } })
+      expect(status.availability).toBe(base.availability)
+      expect(status.reasonCode).toBe(base.reasonCode)
+    }
   })
 
   test("degraded provider is busy with the provider reason", () => {
@@ -70,12 +86,90 @@ describe("ModelStatusEngine", () => {
     expect(status.reasonCode).toBe("PROVIDER_UNAVAILABLE")
   })
 
-  test("unknown health with local activity is busy but low confidence", () => {
+  test("unknown health with local activity stays unknown", () => {
     const status = compute({ local: { active: 1, queued: 0 } })
-    expect(status.availability).toBe("busy")
-    expect(status.reasonCode).toBe("LOCAL_REQUEST_ACTIVE")
+    expect(status.availability).toBe("unknown")
+    expect(status.reasonCode).toBe("STATUS_UNKNOWN")
     expect(status.healthConfidence).toBe("low")
     expect(status.source).toBe("runtime")
+  })
+
+  test("local activity never masks a degraded provider", () => {
+    const status = compute({
+      health: health({ status: "degraded", errorCode: "PROVIDER_RATE_LIMITED" }),
+      local: { active: 2, queued: 0 },
+    })
+    expect(status.availability).toBe("busy")
+    expect(status.reasonCode).toBe("PROVIDER_RATE_LIMITED")
+  })
+
+  test("an unresponsive in-flight request turns the model yellow", () => {
+    const status = compute({
+      health: health(),
+      local: { active: 1, queued: 0 },
+      inflightWaitMs: INFLIGHT_SLOW + 1,
+      speed: { state: "normal" },
+    })
+    expect(status.availability).toBe("busy")
+    expect(status.reasonCode).toBe("LOCAL_INFLIGHT_SLOW")
+    expect(status.source).toBe("mixed")
+    expect(status.healthConfidence).toBe("medium")
+    expect(status.inflightWaitMs).toBe(INFLIGHT_SLOW + 1)
+  })
+
+  test("a wait below the threshold never changes the colour", () => {
+    const status = compute({
+      health: health(),
+      local: { active: 1, queued: 0 },
+      inflightWaitMs: INFLIGHT_SLOW,
+      speed: { state: "normal" },
+    })
+    expect(status.availability).toBe("available")
+    expect(status.reasonCode).toBe("IDLE")
+    expect(status.inflightWaitMs).toBe(INFLIGHT_SLOW)
+  })
+
+  test("an unresponsive in-flight request never overrides an unavailable provider", () => {
+    const status = compute({
+      health: health({ status: "unavailable", errorCode: "PROVIDER_UNAVAILABLE" }),
+      local: { active: 1, queued: 0 },
+      inflightWaitMs: INFLIGHT_SLOW + 1,
+    })
+    expect(status.availability).toBe("unavailable")
+    expect(status.reasonCode).toBe("PROVIDER_UNAVAILABLE")
+  })
+
+  test("a provider side reason wins over an unresponsive in-flight request", () => {
+    const status = compute({
+      health: health({ status: "degraded", errorCode: "PROVIDER_RATE_LIMITED" }),
+      local: { active: 1, queued: 0 },
+      inflightWaitMs: INFLIGHT_SLOW + 1,
+    })
+    expect(status.availability).toBe("busy")
+    expect(status.reasonCode).toBe("PROVIDER_RATE_LIMITED")
+  })
+
+  test("an unresponsive in-flight request is reported even without fresh health data", () => {
+    const status = compute({
+      health: health({ checkedAt: NOW - TTL - 1 }),
+      local: { active: 1, queued: 0 },
+      inflightWaitMs: INFLIGHT_SLOW + 1,
+    })
+    expect(status.availability).toBe("busy")
+    expect(status.reasonCode).toBe("LOCAL_INFLIGHT_SLOW")
+    expect(status.source).toBe("runtime")
+  })
+
+  test("the signature follows the in-flight wait", () => {
+    const short = compute({ health: health(), inflightWaitMs: 1_000, speed: { state: "normal" } })
+    const long = compute({ health: health(), inflightWaitMs: 2_000, speed: { state: "normal" } })
+    expect(ModelStatusEngine.signature(short)).not.toBe(ModelStatusEngine.signature(long))
+  })
+
+  test("local activity never masks stale health data", () => {
+    const status = compute({ health: health({ checkedAt: NOW - TTL - 1 }), local: { active: 2, queued: 0 } })
+    expect(status.availability).toBe("unknown")
+    expect(status.reasonCode).toBe("STATUS_STALE")
   })
 
   test("unknown health and idle is unknown", () => {
@@ -135,9 +229,23 @@ describe("ModelStatusEngine", () => {
   })
 
   test("inference sourced health reports medium confidence", () => {
-    const status = compute({ health: health({ source: "inference" }) })
+    const status = compute({ health: health({ source: "inference" }), speed: { state: "normal" } })
     expect(status.healthConfidence).toBe("medium")
     expect(status.source).toBe("inference")
+  })
+
+  test("healthy without performance samples stays green with a lower confidence", () => {
+    const status = compute({ health: health() })
+    expect(status.availability).toBe("available")
+    expect(status.reasonCode).toBe("IDLE")
+    expect(status.healthConfidence).toBe("medium")
+    expect(status.speed).toBe("unknown")
+  })
+
+  test("inference health without performance samples drops to low confidence", () => {
+    const status = compute({ health: health({ source: "inference" }) })
+    expect(status.availability).toBe("available")
+    expect(status.healthConfidence).toBe("low")
   })
 
   test("negative counters are clamped", () => {
@@ -163,6 +271,67 @@ describe("ModelStatusEngine", () => {
     // 墙钟被回拨也不能让过期数据继续显示绿色。
     const rolled = compute({ health: base, now: NOW + TTL * 10, nowMono: 1_000 + TTL + 1 })
     expect(rolled.availability).toBe("unknown")
+  })
+
+  test("a slow speed inference turns a healthy idle model yellow", () => {
+    const status = compute({ health: health(), speed: { state: "slow", detail: "P90 6.2s · baseline 2.1s" } })
+    expect(status.availability).toBe("busy")
+    expect(status.reasonCode).toBe("LOCAL_SPEED_SLOW")
+    expect(status.speed).toBe("slow")
+    expect(status.speedDetail).toContain("P90")
+  })
+
+  test("speed never overrides a degraded or unavailable provider", () => {
+    const degraded = compute({
+      health: health({ status: "degraded", errorCode: "PROVIDER_RATE_LIMITED" }),
+      speed: { state: "slow" },
+    })
+    expect(degraded.reasonCode).toBe("PROVIDER_RATE_LIMITED")
+    const unavailable = compute({
+      health: health({ status: "unavailable", errorCode: "PROVIDER_UNAVAILABLE" }),
+      speed: { state: "slow" },
+    })
+    expect(unavailable.availability).toBe("unavailable")
+  })
+
+  test("local activity no longer masks a slowdown", () => {
+    const status = compute({
+      health: health(),
+      local: { active: 1, queued: 0 },
+      speed: { state: "slow", detail: "P90 6.2s" },
+    })
+    expect(status.reasonCode).toBe("LOCAL_SPEED_SLOW")
+    expect(status.speed).toBe("slow")
+    expect(status.activeRequests).toBe(1)
+  })
+
+  test("no input ever yields a local request reason code", () => {
+    for (const status of [
+      compute({ health: health(), local: { active: 1, queued: 1 } }),
+      compute({ health: health({ status: "degraded" }), local: { active: 1, queued: 0 } }),
+      compute({ local: { active: 0, queued: 1 } }),
+      compute({ health: health({ status: "unavailable" }), local: { active: 3, queued: 0 } }),
+    ]) {
+      expect(status.reasonCode).not.toBe("LOCAL_REQUEST_ACTIVE")
+      expect(status.reasonCode).not.toBe("LOCAL_REQUEST_QUEUED")
+    }
+  })
+
+  test("signature changes when the speed state or its detail changes", () => {
+    const normal = compute({ health: health(), speed: { state: "normal" } })
+    const slow = compute({ health: health(), speed: { state: "slow", detail: "P90 6.0s" } })
+    const slower = compute({ health: health(), speed: { state: "slow", detail: "P90 9.0s" } })
+    expect(ModelStatusEngine.signature(normal)).not.toBe(ModelStatusEngine.signature(slow))
+    // 已处于 slow 时详情变化也要能触发更新，否则 Tooltip 会一直显示旧值。
+    expect(ModelStatusEngine.signature(slow)).not.toBe(ModelStatusEngine.signature(slower))
+  })
+
+  test("local slowness never marks the provider unavailable", () => {
+    const status = compute({ health: health(), speed: { state: "slow" } })
+    expect(status.availability).toBe("busy")
+    expect(status.reasonCode).toBe("LOCAL_SPEED_SLOW")
+    expect(status.source).toBe("mixed")
+    expect(status.healthConfidence).toBe("medium")
   })
 
   test("reason never echoes the provider error body", () => {

@@ -7,10 +7,10 @@
 | 项 | 结论 | 证据 |
 |---|---|---|
 | 模型状态可以自动检测 | ✅ | 首次查询状态时启动分批探测 + 60s 定时探测（D-15，实例启动只注册模型）；live E2E 中 mock 模型自动 `available` |
-| 模型请求开始后变黄 | ✅ | `llm-integration.test.ts` + live E2E（DOM 圆点 `busy`，aria「繁忙 · 当前客户端正在执行请求」） |
+| 模型请求不改变圆点颜色 | ✅ | `engine.test.ts` / `manager.test.ts` / `llm-integration.test.ts`（在途保持原色；占用只进 Tooltip 与圆点外环） |
 | 模型请求结束后正确恢复 | ✅ | 同上（`available` / `IDLE`） |
 | 多会话共享状态 | ✅ | 单测 + live E2E（两会话 `activeRequests=2`） |
-| 多窗口状态同步 | ✅ | 两个浏览器标签页同时 `available → busy → available` |
+| 多窗口状态同步 | ✅ | 两个浏览器标签页同步 `activeRequests` 与颜色变化 |
 | Provider 健康检测 | ✅ | `probe.test.ts` / `health.test.ts` + live 探测 |
 | 鉴权异常标红 | ✅ | 401 → `unavailable` + `AUTH_FAILED`（单测 + LLM 集成测试） |
 | 额度耗尽标红 | ✅ | 402 / 额度类 429 → `QUOTA_EXHAUSTED`（单测） |
@@ -79,6 +79,16 @@
 | P2-5 旁路采集 | ✅ 已实现 | `agent.ts` 接入，`test/agent` 无回归 |
 | P2-6 per-model 端点探测 | ✅ 已实现 | 按解析端点分组、按模型存储健康 |
 | P2-7 多端验证 | ⚠️ 部分 | macOS + 浏览器多窗口已实测；Windows 依赖 CI；Electron E2E 无自动化 |
+
+## 后续变更（PR #1279）：圆点语义调整
+
+本报告原先的验收项「模型请求开始后变黄」已被**产品语义变更**取代：圆点只反映服务健康与
+响应性能，客户端请求占用不再参与颜色决策（详见 `state-machine.md`、`DECISIONS.md` D-19~D-24）。
+
+- 请求占用：只作为 `activeRequests` / `queuedRequests` 展示（Tooltip + 圆点外环）。
+- 降级 / 限流 / 健康过期：不再被本地占用掩盖，原因码正确显示。
+- 健康但无性能样本：仍为绿色，`healthConfidence` 降级并在 Tooltip 标注「暂无性能样本」。
+- 标题文案随 `reasonCode` 变化：本地实测变慢显示「响应较慢」，Provider 侧信号显示「服务繁忙」。
 
 ## 最终结论
 

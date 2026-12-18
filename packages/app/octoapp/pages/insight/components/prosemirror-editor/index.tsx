@@ -12,7 +12,8 @@ import { docFromJSON, editorSchema, getDocTextWithMentions, extractMentionsFromD
 import { createMentionTriggerPlugin, mentionTriggerKey, type MentionTriggerState } from "./plugins/mention-trigger"
 import { createSyncPlugin } from "./plugins/sync"
 import { atomKeymap } from "./plugins/atom-keymap"
-import { MentionPopover, type MentionSelection, type MentionSkill, type MentionFiles } from "../mention-popover"
+import { MentionPopover, type MentionSelection, type MentionSkill } from "../mention-popover"
+import type { MentionFiles } from "../../utils/mention-files"
 import "./styles.css"
 
 // SPEC-INS-023 方案 B:insight 输入框换成 ProseMirror,拿到行内灰胶囊(@提及原子节点)。
@@ -42,10 +43,9 @@ interface Props {
   autoInjectMentions?: MentionSelection[]
   platformSkills: MentionSkill[]
   customSkills: MentionSkill[]
-  files: MentionFiles | null
-  /** 技能 / 文件是否仍在拉取:透传给面板区分「加载中」与「暂无」 */
+  files: MentionFiles
+  /** 技能是否仍在拉取:透传给面板区分「加载中」与「暂无」 */
   skillsLoading?: boolean
-  filesLoading?: boolean
   mentionSelections: MentionSelection[]
   setMentionSelections: (selections: MentionSelection[]) => void
   disabled?: boolean
@@ -444,7 +444,6 @@ export function ProseMirrorEditor(props: Props) {
               customSkills={props.customSkills}
               files={props.files}
               skillsLoading={props.skillsLoading}
-              filesLoading={props.filesLoading}
               selections={props.mentionSelections}
               onSelect={handleMentionSelect}
               onDeselect={handleMentionDeselect}

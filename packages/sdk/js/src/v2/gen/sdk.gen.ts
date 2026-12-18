@@ -305,6 +305,8 @@ import type {
   StudioHistoryRevisionResponses,
   StudioHistorySnapshotErrors,
   StudioHistorySnapshotResponses,
+  StudioLayerDecomposeCreateErrors,
+  StudioLayerDecomposeCreateResponses,
   StudioPromptExpansionsCancelErrors,
   StudioPromptExpansionsCancelResponses,
   StudioPromptExpansionsCreateErrors,
@@ -6780,6 +6782,7 @@ export class Board extends HeyApiClient {
       submissionID?: string
       generationID?: string
       mediaID?: string
+      styleTemplate?: unknown
       position?: {
         x: number
         y: number
@@ -6806,6 +6809,7 @@ export class Board extends HeyApiClient {
             { in: "body", key: "submissionID" },
             { in: "body", key: "generationID" },
             { in: "body", key: "mediaID" },
+            { in: "body", key: "styleTemplate" },
             { in: "body", key: "position" },
             { in: "body", key: "assets" },
           ],
@@ -7139,6 +7143,51 @@ export class PromptGen extends HeyApiClient {
       ThrowOnError
     >({
       url: "/studio/prompt-gen",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+}
+
+export class LayerDecompose extends HeyApiClient {
+  /**
+   * Decompose an image into layers
+   *
+   * Creates a layer decomposition task for a single image, waits for it to finish, and returns the base image and the layers.
+   */
+  public create<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      image?: string
+      resolution?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "image" },
+            { in: "body", key: "resolution" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      StudioLayerDecomposeCreateResponses,
+      StudioLayerDecomposeCreateErrors,
+      ThrowOnError
+    >({
+      url: "/studio/layer-decompose",
       ...options,
       ...params,
       headers: {
@@ -8078,6 +8127,11 @@ export class Studio2 extends HeyApiClient {
   private _promptGen?: PromptGen
   get promptGen(): PromptGen {
     return (this._promptGen ??= new PromptGen({ client: this.client }))
+  }
+
+  private _layerDecompose?: LayerDecompose
+  get layerDecompose(): LayerDecompose {
+    return (this._layerDecompose ??= new LayerDecompose({ client: this.client }))
   }
 
   private _styleDescriptionGen?: StyleDescriptionGen

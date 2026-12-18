@@ -18,6 +18,10 @@ export function TurnAnchorNav(props: {
   sessionID?: string
   viewport: () => HTMLElement | undefined
   content: () => HTMLElement | undefined
+  /** 上方还有未加载的历史时显示「回顶部」按钮(⤒):拉完全部历史后跳顶 */
+  hasMore?: boolean
+  jumpLoading?: boolean
+  onJumpToTop?: () => void
 }) {
   const data = useData()
   const [state, setState] = createStore({ activeId: "", tip: null as HoverTip | null })
@@ -36,7 +40,19 @@ export function TurnAnchorNav(props: {
 
   const tipText = (msg: Message) => turnAnchorText(partStore[msg.id])
 
-  const turnEls = (content: HTMLElement) => Array.from(content.querySelectorAll<HTMLElement>("[data-turn-id]"))
+  // 只在 session 切换 / 消息数变化时重建(两个既有 effect 的触发点顺带失效)。
+  let cachedTurnEls: HTMLElement[] = []
+  let cachedTurnElsContent: HTMLElement | undefined
+  const invalidateTurnEls = () => {
+    cachedTurnEls = []
+    cachedTurnElsContent = undefined
+  }
+  const turnEls = (content: HTMLElement) => {
+    if (cachedTurnElsContent === content && cachedTurnEls.length > 0) return cachedTurnEls
+    cachedTurnEls = Array.from(content.querySelectorAll<HTMLElement>("[data-turn-id]"))
+    cachedTurnElsContent = content
+    return cachedTurnEls
+  }
 
   const scrollRailToActive = () => {
     const rail = railRef
@@ -130,6 +146,7 @@ export function TurnAnchorNav(props: {
         setState("tip", null)
         pendingClick = undefined
         stickyClick = undefined
+        invalidateTurnEls()
         untrack(updateActive)
       },
     ),
@@ -137,6 +154,7 @@ export function TurnAnchorNav(props: {
 
   createEffect(() => {
     props.messages.length
+    invalidateTurnEls()
     untrack(updateActive)
   })
 
@@ -148,6 +166,17 @@ export function TurnAnchorNav(props: {
     stickyClick = undefined
     const el = content?.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(msg.id)}"]`)
     if (!vp || !content || !el) return
+    
+    const forced: HTMLElement[] = []
+    for (const t of turnEls(content)) {
+      if (t.style.contentVisibility !== "visible") {
+        t.style.contentVisibility = "visible"
+        forced.push(t)
+      }
+    }
+    requestAnimationFrame(() => {
+      for (const t of forced) t.style.contentVisibility = ""
+    })
     const target = el.getBoundingClientRect().top - vp.getBoundingClientRect().top + vp.scrollTop
     const top = Math.max(0, Math.min(target, vp.scrollHeight - vp.clientHeight))
     pendingClick = { id: msg.id, top, at: Date.now() }
@@ -175,6 +204,25 @@ export function TurnAnchorNav(props: {
   return (
     <Show when={props.messages.length >= 3}>
       <div class="octo-turn-anchor-nav" ref={navRef}>
+        <Show when={props.hasMore && props.onJumpToTop}>
+          <button
+            type="button"
+            class="octo-turn-anchor-top"
+            title={props.jumpLoading ? "加载历史中…" : "回到顶部"}
+            disabled={props.jumpLoading}
+            onClick={() => props.onJumpToTop?.()}
+          >
+            <Show
+              when={!props.jumpLoading}
+              fallback={<span class="octo-turn-anchor-top-spin" />}
+            >
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+                <path d="M8 12.5V3.5M8 3.5L3.5 8M8 3.5L12.5 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                <path d="M3 14.5H13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+              </svg>
+            </Show>
+          </button>
+        </Show>
         <div class="octo-turn-anchor-list" ref={railRef}>
           <For each={props.messages}>
             {(msg) => (

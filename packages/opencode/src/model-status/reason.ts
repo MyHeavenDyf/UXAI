@@ -1,6 +1,8 @@
 export const REASON_CODES = [
   "IDLE",
+  /** @deprecated 历史兼容：engine 不再产出，保留以兼容旧版 sidecar 推送与 SDK 类型。 */
   "LOCAL_REQUEST_ACTIVE",
+  /** @deprecated 历史兼容：engine 不再产出，保留以兼容旧版 sidecar 推送与 SDK 类型。 */
   "LOCAL_REQUEST_QUEUED",
   "PROVIDER_BUSY",
   "PROVIDER_RATE_LIMITED",
@@ -9,6 +11,12 @@ export const REASON_CODES = [
   "QUOTA_EXHAUSTED",
   "MODEL_NOT_FOUND",
   "MODEL_ACCESS_DENIED",
+  /** 未在服务商 /models 列表中出现：可能已下线、无权限或列表不完整（不标红）。 */
+  "MODEL_NOT_LISTED",
+  /** 本客户端实测响应变慢（推断，不代表服务商负载）。 */
+  "LOCAL_SPEED_SLOW",
+  /** 本客户端在途请求长时间没有首 token 响应（本地观测，不代表服务商负载）。 */
+  "LOCAL_INFLIGHT_SLOW",
   "PROVIDER_UNAVAILABLE",
   "NETWORK_ERROR",
   "REQUEST_TIMEOUT",

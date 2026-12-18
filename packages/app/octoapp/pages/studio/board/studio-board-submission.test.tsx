@@ -91,6 +91,7 @@ afterEach(() => {
 
 async function setup(
   options: {
+    templates?: Parameters<typeof StudioBoard>[0]["onListStyleTemplates"]
     failure?: boolean
     reject?: number | "save" | "network"
     seedream?: boolean
@@ -398,6 +399,7 @@ async function setup(
         get children() {
           return createComponent(StudioBoard, {
             ...options.header,
+            onListStyleTemplates: options.templates,
             directory: "/test",
             http: { url: "http://board.test" },
             sessionID: options.fresh ? undefined : "test-board",
@@ -2226,7 +2228,8 @@ test("zoom controls expose presets and fit, close accessibly and omit unsupporte
     const board = value.container.querySelector<HTMLElement>(".studio-board")!
     const trigger = button(value.container, "缩放选项")
     expect(trigger.textContent).toBe("100%")
-    expect(value.container.querySelectorAll(".studio-board-zoom-controls button")).toHaveLength(4)
+    expect(value.container.querySelectorAll(".studio-board-zoom-controls button")).toHaveLength(3)
+    expect(button(value.container, "小地图").parentElement?.className).toBe("studio-board-zoom")
     trigger.click()
     const menu = value.container.querySelector<HTMLElement>('[aria-label="画布缩放选项"]')!
     expect(menu.querySelectorAll('[role="menuitem"]')).toHaveLength(6)
@@ -5121,6 +5124,37 @@ async function canvasReview(options: Parameters<typeof setup>[0] = {}) {
   return { ...value, graph, board, node, select, key, save, [Symbol.dispose]: value.dispose }
 }
 
+test("context menu undo of a connected card drag removes old node and edge views", async () => {
+  using value = await canvasReview({ document: {
+    ...emptyBoard(),
+    cards: [
+      newBoardCard("review-a", "image", { x: 100, y: 100 }),
+      newBoardCard("review-b", "image", { x: 450, y: 400 }),
+    ],
+    draftEdges: [{ id: "review-edge", sourceID: "review-a", targetID: "review-b", role: "reference" }],
+  } })
+  const oldNode = value.node("review-a")
+  const oldEdge = value.container.querySelector(".x6-edge")!
+  expect(oldNode.querySelectorAll(".x6-port")).toHaveLength(2)
+  oldNode.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 100, clientY: 100 }))
+  document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 220, clientY: 180 }))
+  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+  await value.save()
+  expect(value.stored.document.cards[0].position).toEqual({ x: 220, y: 180 })
+  value.graph!.trigger("blank:contextmenu", {
+    e: new MouseEvent("contextmenu", { cancelable: true, button: 2, clientX: 700, clientY: 500 }),
+  })
+  Array.from(value.container.querySelectorAll<HTMLButtonElement>(".studio-board-context button"))
+    .find((node) => node.querySelector("span")?.textContent === "撤销")!.click()
+  await Bun.sleep(80)
+  expect(value.stored.document.cards[0].position).toEqual({ x: 100, y: 100 })
+  expect(oldNode.isConnected).toBe(false)
+  expect(oldEdge.isConnected).toBe(false)
+  expect(value.container.querySelectorAll(".x6-node")).toHaveLength(2)
+  expect(value.container.querySelectorAll(".x6-port")).toHaveLength(4)
+  expect(value.container.querySelectorAll(".x6-edge")).toHaveLength(1)
+})
+
 test("NC-002 NC-004 empty canvas has no nodes and blank drafts cannot send", async () => {
   using value = await canvasReview({ fresh: true, document: emptyBoard() })
   expect(value.container.textContent).toContain("双击画布开启创作")
@@ -5936,3 +5970,210 @@ function setPrompt(element: HTMLElement, text: string) {
   if (element instanceof HTMLTextAreaElement) { element.value = text; return }
   element.textContent = text
 }
+
+const boardStyleTemplate = {
+  idx: 501, title: "水彩测试", usage_instructions: "描述主体", example_images: [],
+  template_type: "extract_style" as const, style_description: { overview: "水彩" },
+  style_images: [], style_keywords: "", allowed_user_ids: null, creator_user_id: "current-user",
+  permission_type: "all_users" as const, prompt_setting: "optional" as const,
+  reference_image_setting: "optional" as const, reference_image_count: 3 as const,
+}
+
+test("canvas template menu is selection-only and optional empty input submits a persisted template snapshot", async () => {
+  const lists: number[] = []
+  using value = await canvasReview({ seedream: true, templates: async (input) => {
+    lists.push(input.only_public)
+    return { data: [boardStyleTemplate], total: 1 }
+  } })
+  value.select("review-a")
+  button(value.container, "风格模板").click()
+  await Bun.sleep(30)
+  const menu = value.container.querySelector<HTMLElement>(".studio-style-template-menu")!
+  expect(menu.textContent).not.toContain("创建模板")
+  button(menu, "我的模板").click()
+  await Bun.sleep(30)
+  expect(lists).toEqual([1, 0])
+  expect(menu.querySelector('[aria-label="编辑模板"]')).toBeNull()
+  expect(menu.querySelector('[aria-label="删除模板"]')).toBeNull()
+  expect(menu.querySelector(".editable")).toBeNull()
+  menu.querySelector<HTMLButtonElement>(".studio-style-template-card-select")!.click()
+  button(value.container, "发送新任务").click()
+  await Bun.sleep(100)
+  expect(value.requests).toHaveLength(1)
+  expect(value.requests[0].prompt).toBe('{"overview":"水彩"}')
+  expect(value.requests[0].board.snapshot.styleTemplate?.definition.idx).toBe(501)
+  expect(value.stored.document.cards.find((card) => card.id === "review-a")?.draft.styleTemplate?.definition.idx).toBe(501)
+})
+
+test("switching template card models preserves supported choices and clears unsupported choices without affecting another card", async () => {
+  using value = await canvasReview({ seedream: true, templates: async () => ({ data: [boardStyleTemplate], total: 1 }) })
+  value.select("review-a")
+  button(value.container, "风格模板").click()
+  await Bun.sleep(30)
+  value.container.querySelector<HTMLButtonElement>(".studio-style-template-card-select")!.click()
+  button(value.container, "Seedream 5.0 Pro").click()
+  button(value.container, "千问").click()
+  expect(value.container.querySelector(".studio-composer-template-applied")).not.toBeNull()
+  button(value.container, "千问").click()
+  button(value.container, "BDIcon").click()
+  expect(value.container.querySelector(".studio-composer-template-applied")).toBeNull()
+  expect(Array.from(value.container.querySelectorAll("button")).some((item) => item.textContent === "风格模板")).toBe(false)
+  await value.save()
+  const draft = value.stored.document.cards.find((card) => card.id === "review-a")!.draft
+  expect(draft.settings.styleModel).toBe("bd-icon")
+  expect(draft.styleTemplate).toBeUndefined()
+  expect(draft.prompt).toBe("")
+  value.key("z", true)
+  await Bun.sleep(80)
+  value.select("review-a")
+  expect(value.container.querySelector(".studio-composer-template-applied")).not.toBeNull()
+  button(value.container, "千问").click()
+  button(value.container, "BDIcon").click()
+  button(value.container, "BDIcon").click()
+  button(value.container, "千问").click()
+  expect(button(value.container, "风格模板")).toBeDefined()
+  expect(value.container.querySelector(".studio-composer-template-applied")).toBeNull()
+})
+
+test.each(["qwen", "seedream-5-pro"])("canvas %s recipe uses the conversation inline inputs and sends fixed text once", async (model) => {
+  const card = newBoardCard("recipe", "image")
+  card.draft.settings.styleModel = model
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [card] }, templates: async () => ({ data: [{
+    ...boardStyleTemplate, template_type: "preset_recipe", play_description: "前【主体】后", fixed_reference_images: [{ url: "https://example.test/fixed.png" }],
+  }], total: 1 }) })
+  value.select("recipe")
+  button(value.container, "风格模板").click()
+  await Bun.sleep(30)
+  value.container.querySelector<HTMLButtonElement>(".studio-style-template-card-select")!.click()
+  const recipe = value.container.querySelector<HTMLElement>(".studio-composer-recipe-input")!
+  const main = recipe.querySelector<HTMLElement>('[aria-label="模板主体提示词"]')!
+  const extra = recipe.querySelector<HTMLElement>('[aria-label="模板补充提示词"]')!
+  expect(main.tagName).toBe("SPAN")
+  expect(extra.tagName).toBe("SPAN")
+  expect(main.className).toBe("studio-composer-recipe-main")
+  expect(extra.className).toBe("studio-composer-recipe-extra")
+  expect(main.getAttribute("data-placeholder")).toBe("主体")
+  expect(extra.getAttribute("data-placeholder")).toBe("可选输入补充提示词")
+  expect(recipe.querySelector("textarea")).toBeNull()
+  expect(recipe.textContent).toBe("")
+  recipe.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
+  expect(document.activeElement).toBe(main)
+  const transfer = new DataTransfer()
+  transfer.items.add(new File(["image"], "paste.png", { type: "image/png" }))
+  const paste = new Event("paste", { bubbles: true, cancelable: true })
+  Object.defineProperty(paste, "clipboardData", { value: transfer })
+  main.dispatchEvent(paste)
+  expect(paste.defaultPrevented).toBe(true)
+  expect(value.uploads).toHaveLength(0)
+  main.innerText = "猫"
+  main.dispatchEvent(new Event("input", { bubbles: true }))
+  extra.innerText = "蓝色"
+  extra.dispatchEvent(new Event("input", { bubbles: true }))
+  extra.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }))
+  await Bun.sleep(100)
+  expect(value.requests).toHaveLength(1)
+  expect(value.requests[0].prompt).toBe("前猫后蓝色")
+  expect(value.requests[0].board.snapshot.styleTemplate?.input).toEqual({ custom: "", mainPrompt: "猫", extraPrompt: "蓝色" })
+})
+
+test("template asset import separates built-in references while preserving duplicate user image URLs from the saved request", async () => {
+  const fixture = assetImportFixture()
+  const url = "https://provider.test/reference-a.png"
+  const usage = {
+    definition: { idx: 501, title: "配方", usage_instructions: "", example_images: [], template_type: "preset_recipe", play_description: "前【主体】后", fixed_reference_images: [{ url }], prompt_setting: "optional", reference_image_setting: "optional", reference_image_count: 2 },
+    input: { custom: "", mainPrompt: "猫", extraPrompt: "蓝色" },
+  }
+  const request = { input: {
+    board: { snapshot: { styleTemplate: usage } }, referenceImages: [url, url],
+    extra: { template: { id: 501, prompt: { custom: "猫蓝色", mainPrompt: "猫", extraPrompt: "蓝色" } } },
+  } }
+  using value = await canvasReview({ ...fixture, results: { "gen-one": { ...fixture.results["gen-one"], request, referenceImageUrls: [url] } } })
+  await clickAsset(value)
+  expect(value.imports).toHaveLength(1)
+  expect(value.imports[0].styleTemplate).toMatchObject(usage)
+  expect(value.imports[0].assets).toHaveLength(1)
+  expect(value.uploads).toHaveLength(1)
+})
+
+test("template reference cleanup removes X6 edges and undo restores the draft and visible edge", async () => {
+  using value = await canvasReview({ document: {
+    ...emptyBoard(), cards: [newBoardCard("source", "image"), newBoardCard("target", "image", { x: 400, y: 400 })],
+    draftEdges: [{ id: "template-edge", sourceID: "source", targetID: "target", role: "reference" }],
+  }, templates: async () => ({ data: [{ ...boardStyleTemplate, reference_image_setting: "not_supported", reference_image_count: 0 }], total: 1 }) })
+  value.select("target")
+  expect(value.graph!.getCellById("template-edge")).toBeDefined()
+  button(value.container, "风格模板").click()
+  await Bun.sleep(30)
+  value.container.querySelector<HTMLButtonElement>(".studio-style-template-card-select")!.click()
+  expect(value.graph!.getCellById("template-edge")).toBeNull()
+  await value.save()
+  expect(value.stored.document.draftEdges).toEqual([])
+  value.key("z", true)
+  await Bun.sleep(80)
+  expect(value.graph!.getCellById("template-edge")).toBeDefined()
+  expect(value.stored.document.cards.find((card) => card.id === "target")?.draft.styleTemplate).toBeUndefined()
+})
+
+test("inline recipe reference insertion follows the focused extra field", async () => {
+  const card = newBoardCard("recipe-reference", "image")
+  card.draft.settings.styleModel = "seedream-5-pro"
+  card.draft.assets = [{ id: "reference", name: "cat.png", url: "https://example.test/cat.png", role: "reference" }]
+  card.draft.styleTemplate = {
+    definition: { idx: 1, title: "配方", usage_instructions: "", example_images: [], template_type: "preset_recipe", play_description: "前【主体】后", fixed_reference_images: [], prompt_setting: "optional", reference_image_setting: "optional", reference_image_count: 3 },
+    input: { custom: "", mainPrompt: "猫", extraPrompt: "" },
+  }
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [card] } })
+  value.select(card.id)
+  const extra = value.container.querySelector<HTMLElement>(".studio-composer-recipe-extra")!
+  extra.focus()
+  const range = document.createRange()
+  range.selectNodeContents(extra)
+  range.collapse(false)
+  window.getSelection()!.removeAllRanges()
+  window.getSelection()!.addRange(range)
+  extra.dispatchEvent(new KeyboardEvent("keyup", { key: "ArrowRight", bubbles: true }))
+  button(value.container, "引用参考").click()
+  value.container.querySelector<HTMLElement>(".studio-at-menu-item")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
+  expect(extra.querySelector(".studio-composer-at-chip")).not.toBeNull()
+  expect(value.container.querySelector(".studio-composer-recipe-main .studio-composer-at-chip")).toBeNull()
+  button(value.container, "发送新任务").click()
+  await Bun.sleep(100)
+  expect(value.requests).toHaveLength(1)
+  expect(value.requests[0].board.snapshot.styleTemplate?.input.mainPrompt).toBe("猫")
+  expect(value.requests[0].board.snapshot.styleTemplate?.input.extraPrompt).toContain("@cat")
+  expect(value.requests[0].board.snapshot.styleTemplate?.mentions?.extraPrompt).toHaveLength(1)
+})
+
+test.each(["extract_style", "preset_recipe"] as const)("switching a %s template with references to Qwen preserves plain text and can submit", async (type) => {
+  const card = newBoardCard("switch-bound-template", "image")
+  card.draft.settings.styleModel = "seedream-5-pro"
+  card.draft.assets = [{ id: "reference", name: "参考图1.png", url: "https://example.test/reference.png", role: "reference" }]
+  const mention = { sourceID: "upload:reference", generationID: "", mediaID: "reference", start: 2, end: 8 }
+  card.draft.styleTemplate = {
+    definition: type === "extract_style" ? boardStyleTemplate : { ...boardStyleTemplate, template_type: "preset_recipe", play_description: "前【主体】后", fixed_reference_images: [] },
+    input: { custom: type === "extract_style" ? "使用@参考图1\u200B" : "", mainPrompt: type === "preset_recipe" ? "使用@参考图1\u200B" : "", extraPrompt: type === "preset_recipe" ? "补充@参考图1\u200B" : "" },
+    mentions: { custom: type === "extract_style" ? [mention] : [], mainPrompt: type === "preset_recipe" ? [mention] : [], extraPrompt: type === "preset_recipe" ? [mention] : [] },
+  }
+  card.draft.prompt = card.draft.styleTemplate.input.custom
+  card.draft.mentions = card.draft.styleTemplate.mentions?.custom
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [card] } })
+  value.select(card.id)
+  expect(value.container.querySelectorAll(".studio-composer-at-chip").length).toBeGreaterThan(0)
+  button(value.container, "Seedream 5.0 Pro").click()
+  button(value.container, "千问").click()
+  expect(value.container.querySelector(".studio-composer-template-applied")).not.toBeNull()
+  expect(value.container.querySelectorAll(".studio-composer-at-chip")).toHaveLength(0)
+  if (type === "extract_style") expect(value.container.querySelector<HTMLTextAreaElement>('[aria-label="生成提示词"]')!.value).toBe("使用参考图1")
+  if (type === "preset_recipe") {
+    expect(value.container.querySelector(".studio-composer-recipe-main")!.textContent).toBe("使用参考图1")
+    expect(value.container.querySelector(".studio-composer-recipe-extra")!.textContent).toBe("补充参考图1")
+  }
+  button(value.container, "发送新任务").click()
+  await Bun.sleep(100)
+  expect(value.requests).toHaveLength(1)
+  expect(value.requests[0].board.snapshot.settings.styleModel).toBe("qwen")
+  expect(value.requests[0].board.snapshot.styleTemplate?.definition.idx).toBe(501)
+  expect(value.requests[0].board.snapshot.styleTemplate?.mentions).toEqual({ custom: [], mainPrompt: [], extraPrompt: [] })
+  expect(value.requests[0].board.snapshot.references).toHaveLength(1)
+  expect(value.requests[0].prompt).toBe(type === "extract_style" ? '使用参考图1{"overview":"水彩"}' : "前使用参考图1后补充参考图1")
+})

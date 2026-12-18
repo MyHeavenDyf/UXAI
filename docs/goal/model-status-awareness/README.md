@@ -1,6 +1,8 @@
 # Model Status Awareness
 
-OctoAgent 原生模型状态感知：在模型选择器中用绿/黄/红/灰圆点展示「本客户端是否正在使用」与「最近一次服务健康检测结果」，并把状态变化实时推送到所有窗口。
+OctoAgent 原生模型状态感知：在模型选择器中用绿/黄/红/灰圆点展示「模型服务健康状态」与「近期响应性能」，
+并把状态变化实时推送到所有窗口。本客户端的请求占用（`activeRequests` / `queuedRequests`）
+只作为辅助信息展示（Tooltip + 圆点外环），不参与颜色决策（PR #1279 语义变更，见 `DECISIONS.md` D-19~D-24）。
 
 - 任务书：`docs/goal/OctoAgent 模型闲忙状态感知系统——长程开发任务书.md`（v2）
 - 分支：`feat/model-status-awareness`（基于 `origin/dev` @ `90d05ab00`）
@@ -46,6 +48,7 @@ packages/opencode/src/server/routes/instance/httpapi/{groups,handlers}/model-sta
 
 packages/app/octoapp/
 ├── utils/model-key.ts                 与服务端一致的 modelKey
+├── utils/model-status-text.ts         圆点 / Tooltip 文案决策（纯函数）
 ├── context/model-status-store.ts      sequence 守卫的纯状态容器
 ├── context/model-status.tsx           快照 + 事件订阅 + 刷新
 └── components/model-status-indicator.tsx  圆点 / Tooltip 行 / 刷新按钮 / 分组头
@@ -59,7 +62,7 @@ bunx --bun bun@1.3.13 test --timeout 60000 test/model-status test/server/model-s
 bun typecheck
 
 # 前端（必须在 packages/app 目录）
-bunx --bun bun@1.3.13 test --preload ./happydom.ts ./octoapp/utils/model-key.test.ts ./octoapp/context/model-status-store.test.ts
+bunx --bun bun@1.3.13 test --preload ./happydom.ts ./octoapp/utils ./octoapp/context/model-status-store.test.ts
 bun typecheck
 ```
 

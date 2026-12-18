@@ -5,7 +5,7 @@ import { Markdown } from "@opencode-ai/ui/markdown"
 import { MessageDivider, unwrapMetaTool } from "@opencode-ai/ui/message-part"
 import { Button } from "@opencode-ai/ui/button"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
-import { createEffect, createMemo, createResource, createSignal, on, onCleanup, Show, For, type JSX } from "solid-js"
+import { createEffect, createMemo, createResource, createSignal, on, onCleanup, Show, For, Index, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { IconCardTable, IconCardMindmap, IconCardJson, IconCardFile, IconCardMarkdown, IconCardHtml, IconCardDeck, IconCardSvg, IconCardReact, IconCardDiagram, IconUndo, IconTrash, IconEdit, IconWarn, IconCopy, IconCheckmark, IconRedo } from "../icons"
 import branchIcon from "../icons/branch.svg"
@@ -1638,7 +1638,15 @@ const stateStatus = state.status as string | undefined
   })
 
   return (
-    <div class="octo-make-turn flex flex-col gap-4" data-turn-id={props.messageID} style={{ "user-select": "text" }}>
+    <div
+      class="octo-make-turn flex flex-col gap-4"
+      data-turn-id={props.messageID}
+      style={{
+        "user-select": "text",
+        "content-visibility": showGenerating() ? undefined : "auto",
+        "contain-intrinsic-size": showGenerating() ? undefined : "auto 600px",
+      }}
+    >
       {/* 自动压缩回填轮:不显示用户气泡,以分割线提示续跑 */}
       <Show when={isReplayTurn()}>
         <div data-slot="session-turn-compaction">
@@ -1869,30 +1877,38 @@ const stateStatus = state.status as string | undefined
           class="px-4"
           style={{ color: "#191919", "font-size": "14px", "line-height": "22px", "user-select": "text" }}
         >
-          <For each={proseSegments()}>
+
+          <Index each={proseSegments()}>
             {(seg) => {
-              if (seg.kind === "text") {
-                if (seg.text.trim().length === 0) return null
-                return (
-                  <Markdown
-                    text={seg.text}
-                    onOpenLocalFile={props.onOpenLocalFile}
-                    projectDir={props.projectDir}
-                  />
-                )
-              }
-              if (seg.kind === "form") {
-                return (
-                  <QuickBriefFormView
-                    form={seg.form}
-                    interactive={!props.active && props.status.type !== "busy"}
-                    submitted={formSubmitted()}
-                    onSubmit={props.onFormSubmit}
-                  />
-                )
-              }
+              const text = createMemo(() => {
+                const s = seg()
+                return s.kind === "text" ? s.text : ""
+              })
+              const form = createMemo(() => {
+                const s = seg()
+                return s.kind === "form" ? s.form : undefined
+              })
+              return (
+                <>
+                  <Show when={text().trim().length > 0}>
+                    <Markdown
+                      text={text()}
+                      onOpenLocalFile={props.onOpenLocalFile}
+                      projectDir={props.projectDir}
+                    />
+                  </Show>
+                  <Show when={form()}>
+                    <QuickBriefFormView
+                      form={form()!}
+                      interactive={!props.active && props.status.type !== "busy"}
+                      submitted={formSubmitted()}
+                      onSubmit={props.onFormSubmit}
+                    />
+                  </Show>
+                </>
+              )
             }}
-          </For>
+          </Index>
         </div>
       </Show>
 

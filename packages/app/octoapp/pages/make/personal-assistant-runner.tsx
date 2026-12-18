@@ -9,6 +9,8 @@ import { tracker } from "@/utils/tracker"
 import { currentAccount, readAssistantPhase, startAssistantService, stopAssistantService, type AssistantPhaseSignal } from "@/utils/personal-assistant"
 import { sessionQuestionRequest } from "@/pages/session/composer/session-request-tree"
 import { parseQuestionAnswers } from "./utils/question-bridge"
+import { getSessionModel } from "./utils/make-model-bridge"
+import type { ModelKey } from "@/context/local"
 import { isAssetLibraryLoggedIn } from "./utils/asset-upload"
 import { getDesktopApi } from "./lib/electron-api"
 import { showOctoToast } from "./components/octo-toast"
@@ -130,11 +132,11 @@ export function PersonalAssistantRunner() {
       void handleQuestionReply(questionId, sessionId, text)
       return
     }
-    const trackDispatch = (branch: "session" | "create" | "dropped") =>
+    const trackDispatch = (branch: "session" | "create" | "dropped", hasModel = false) =>
       tracker.interaction({
         module: "design",
         name: "assistant-message",
-        extend: JSON.stringify({ branch, agent }),
+        extend: JSON.stringify({ branch, agent, hasModel }),
       })
     const directory = server.projects.last()
     if (!directory) {
@@ -144,15 +146,26 @@ export function PersonalAssistantRunner() {
     }
     // scoped client 必须带 directory（不带会跑在 home 实例、事件落错 store，见 queue-drain 注释）
     const client = globalSDK.createClient({ directory })
+    // 入站 prompt 使用 Make 页选择器当前模型（内存桥）；未命中回落服务端默认
+    const promptModel = (model: ModelKey | undefined) =>
+      model ? { model: { providerID: model.providerID, modelID: model.modelID, ...(model.variant ? { variant: model.variant } : {}) } } : {}
     if (agent === "octo_make" && sessionId) {
-      trackDispatch("session")
+      const model = getSessionModel(sessionId)
+      trackDispatch("session", !!model)
       client.session
-        .prompt({ sessionID: sessionId, agent: "octo_make", parts: [{ type: "text", text }] })
+        .prompt({
+          sessionID: sessionId,
+          agent: "octo_make",
+          parts: [{ type: "text", text }],
+          ...promptModel(model),
+        })
         .catch((err: unknown) => console.warn("[assistant] 下行消息发送失败", { sessionId, err }))
       return
     }
     if (!agent || !sessionId) {
-      trackDispatch("create")
+      // 新建对话使用草稿态选择器模型（"" key = Make 页无会话时的选择器显示值）
+      const model = getSessionModel("")
+      trackDispatch("create", !!model)
       void (async () => {
         try {
           const created = await client.session.create({ directory, agent: "octo_make" })
@@ -161,7 +174,7 @@ export function PersonalAssistantRunner() {
             console.warn("[assistant] 新建 session 失败（无 id）")
             return
           }
-          await client.session.prompt({ sessionID: newId, agent: "octo_make", parts: [{ type: "text", text }] })
+          await client.session.prompt({ sessionID: newId, agent: "octo_make", parts: [{ type: "text", text }], ...promptModel(model) })
           navigate(`/make/${newId}`)
         } catch (err) {
           console.warn("[assistant] 新建 session 发送失败", { err })

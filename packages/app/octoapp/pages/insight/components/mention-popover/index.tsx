@@ -1,6 +1,7 @@
-import { createSignal, createMemo, createEffect, onMount, onCleanup, For, Show, type JSX } from "solid-js"
+import { createSignal, createMemo, createEffect, on, onMount, onCleanup, For, Show, type JSX } from "solid-js"
 import { Icon } from "@opencode-ai/ui/icon"
 import { fileKind, type InsightFileEntry } from "../../utils/insight-file-api"
+import type { MentionFiles } from "../../utils/mention-files"
 import { PlatformSkillIcon, CustomSkillIcon, ResearchAssetIcon } from "./icons"
 import { useUploadRiskGate } from "@/components/upload-risk-gate"
 import { getFileIcon } from "../../icons/file-type-icons"
@@ -19,20 +20,13 @@ export type MentionSelection =
   | { type: "skill"; name: string; label: string }
   | ({ type: "file" } & FileReference)
 
-export interface MentionFiles {
-  generated: InsightFileEntry[]
-  uploaded: InsightFileEntry[]
-}
-
 interface MentionPopoverProps {
   query: string
   platformSkills: MentionSkill[]
   customSkills: MentionSkill[]
-  files: MentionFiles | null
+  files: MentionFiles
   /** 技能惰性加载中(首次 @ 唤起时才拉);为 true 时空列表按「加载中」显示,不显示「暂无」 */
   skillsLoading?: boolean
-  /** 会话文件拉取中;同上,避免把未到达的数据说成不存在 */
-  filesLoading?: boolean
   selections: MentionSelection[]
   onSelect: (selection: MentionSelection) => void
   onDeselect: (selection: MentionSelection) => void
@@ -58,6 +52,13 @@ export function MentionPopover(props: MentionPopoverProps): JSX.Element {
   // 外网模型:点击「用研资产」时先弹风险提示,确认后才展示会话文件列表。tab 点击不拦截。
   const { request, gate } = useUploadRiskGate({ module: "insight" })
 
+  // 面板已展开时跟随文件变动刷新。切换会话后等用户再次选择「用研资产」。
+  createEffect(on(() => props.files, (files, prev) => {
+    if (!prev || category() !== "session") return
+    if (files.sessionId !== prev.sessionId) return setCategory("platform")
+    void files.load()
+  }))
+
   const q = () => props.query.toLowerCase()
 
   const filteredPlatform = createMemo(() => {
@@ -69,7 +70,7 @@ export function MentionPopover(props: MentionPopoverProps): JSX.Element {
     return k ? props.customSkills.filter((s) => s.label.toLowerCase().includes(k)) : props.customSkills
   })
   const filteredFiles = createMemo(() => {
-    const files = props.files
+    const files = props.files.value
     if (!files) return null
     const k = q()
     const generated = files.generated.filter((f) => !f.isFolder && f.name.toLowerCase().includes(k))
@@ -225,7 +226,10 @@ export function MentionPopover(props: MentionPopoverProps): JSX.Element {
           <button
             type="button"
             class={`ins-mention-primary-item ${category() === "session" ? "ins-mention-primary-item--selected" : ""}`}
-            onClick={() => request(() => setCategory("session"), true)}
+            onClick={() => request(() => {
+              setCategory("session")
+              void props.files.load()
+            }, true)}
           >
             <ResearchAssetIcon />
             <span class="ins-mention-primary-text">用研资产</span>
@@ -315,7 +319,7 @@ export function MentionPopover(props: MentionPopoverProps): JSX.Element {
           <Show
             when={filteredFiles() && (filteredFiles()!.generated.length > 0 || filteredFiles()!.uploaded.length > 0)}
             fallback={
-              props.filesLoading
+              props.files.loading
                 ? <div class="ins-mention-empty">正在加载用研资产…</div>
                 : <EmptyState />
             }

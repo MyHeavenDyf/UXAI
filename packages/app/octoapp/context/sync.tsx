@@ -231,6 +231,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       cursor: {} as Record<string, string | undefined>,
       complete: {} as Record<string, boolean>,
       loading: {} as Record<string, boolean>,
+      initial: {} as Record<string, number>,
     })
 
     const getSession = (sessionID: string) => {
@@ -340,6 +341,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
             delete draft.cursor[key]
             delete draft.complete[key]
             delete draft.loading[key]
+            delete draft.initial[key]
           }
         }),
       )
@@ -500,7 +502,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
         })
     }
 
-    async function syncSession(sessionID: string, opts?: { force?: boolean }) {
+    async function syncSession(sessionID: string, opts?: { force?: boolean; limit?: number }) {
       const directory = sdk.directory
       const client = sdk.client
       const [store, setStore] = globalSync.child(directory)
@@ -511,6 +513,12 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       const key = keyFor(directory, sessionID)
 
       touch(directory, setStore, sessionID)
+
+      // 真分页:首次同步可用小初始页(limit),记录到 meta.initial —— 后续无 limit 参数的
+      // force 重取(SSE 重连等)沿用该会话的初始页而非全局默认,防止分页会话被意外扩成 800。
+      if (opts?.limit !== undefined && meta.initial[key] === undefined) {
+        setMeta("initial", key, opts.limit)
+      }
 
       const seeded = getSessionPrefetch(directory, sessionID)
       if (seeded && store.message[sessionID] !== undefined && meta.limit[key] === undefined) {
@@ -541,8 +549,14 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
         const cached = store.message[sessionID] !== undefined && meta.limit[key] !== undefined
         if (cached && hasSession && !opts?.force) return
 
-        // meta.limit 是上次 loadMessages 的快照,SSE 增长不更新它;
-        const limit = Math.max(meta.limit[key] ?? 0, initialMessagePageSize)
+        // meta.limit 是上次 loadMessages 的快照,SSE 增长不更新它;store 实际长度是当前
+        // 已加载量的真值(防历史 meta 快照偏低时 force 重取把 store 缩小——「对话清空」教训)。
+        // 初始页优先级:调用方显式 limit > 该会话首次记录的 meta.initial > 全局默认(800,非分页消费者)。
+        const limit = Math.max(
+          meta.limit[key] ?? 0,
+          store.message[sessionID]?.length ?? 0,
+          opts?.limit ?? meta.initial[key] ?? initialMessagePageSize,
+        )
         const sessionReq =
           hasSession && !opts?.force
             ? Promise.resolve()

@@ -3,33 +3,7 @@ import { Button } from "@opencode-ai/ui/button"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { useLanguage } from "@/context/language"
 import { useModelStatus, type ModelStatusValue } from "@/context/model-status"
-
-const REASON_KEYS = {
-  IDLE: "model.status.reason.idle",
-  LOCAL_REQUEST_ACTIVE: "model.status.reason.localActive",
-  LOCAL_REQUEST_QUEUED: "model.status.reason.localQueued",
-  PROVIDER_BUSY: "model.status.reason.providerBusy",
-  PROVIDER_RATE_LIMITED: "model.status.reason.rateLimited",
-  HIGH_LATENCY: "model.status.reason.highLatency",
-  AUTH_FAILED: "model.status.reason.authFailed",
-  QUOTA_EXHAUSTED: "model.status.reason.quotaExhausted",
-  MODEL_NOT_FOUND: "model.status.reason.modelNotFound",
-  MODEL_ACCESS_DENIED: "model.status.reason.accessDenied",
-  PROVIDER_UNAVAILABLE: "model.status.reason.providerUnavailable",
-  NETWORK_ERROR: "model.status.reason.networkError",
-  REQUEST_TIMEOUT: "model.status.reason.timeout",
-  PROVIDER_ERROR_TRANSIENT: "model.status.reason.transient",
-  STATUS_STALE: "model.status.reason.stale",
-  CHECKING: "model.status.checking",
-  STATUS_UNKNOWN: "model.status.reason.unknown",
-} as const
-
-const AVAILABILITY_KEYS = {
-  available: "model.status.available",
-  busy: "model.status.busy",
-  unavailable: "model.status.unavailable",
-  unknown: "model.status.unknown",
-} as const
+import { modelStatusLines } from "@/utils/model-status-text"
 
 /** Never throws: the status UI must not break model selection when unmounted. */
 function useOptionalModelStatus() {
@@ -45,20 +19,17 @@ export function useModelStatusText() {
   const language = useLanguage()
   const status = useOptionalModelStatus()
   return (providerID: string, modelID: string) => {
-    const value = status?.get(providerID, modelID)
-    const availability = status?.availability(providerID, modelID) ?? "unknown"
-    const lines = [language.t(AVAILABILITY_KEYS[availability])]
-    if (status?.checking(providerID)) lines.push(language.t("model.status.checking"))
-    if (value && status?.connected !== false) {
-      const reasonKey = REASON_KEYS[value.reasonCode as keyof typeof REASON_KEYS] ?? "model.status.reason.unknown"
-      lines.push(language.t(reasonKey))
-      if (value.activeRequests > 0) lines.push(language.t("model.status.inUse", { count: value.activeRequests }))
-      if (availability === "busy" && value.healthConfidence === "low") {
-        lines.push(language.t("model.status.serviceUnconfirmed"))
-      }
-    }
-    if (status && !status.connected) lines.push(language.t("model.status.reason.networkError"))
-    return lines.join(" · ")
+    return modelStatusLines({
+      value: status?.get(providerID, modelID),
+      availability: status?.availability(providerID, modelID) ?? "unknown",
+      checking: status?.checking(providerID) === true,
+      connected: status ? status.connected !== false : true,
+    })
+      .map((line) => {
+        const text = line.count === undefined ? language.t(line.key) : language.t(line.key, { count: line.count })
+        return line.detail ? `${text} · ${line.detail}` : text
+      })
+      .join(" · ")
   }
 }
 
@@ -68,6 +39,8 @@ export function ModelStatusDot(props: { providerID: string; modelID: string }) {
   const text = useModelStatusText()
   // 断连时一律显示未知,不沿用旧的绿色状态
   const availability = () => status?.availability(props.providerID, props.modelID) ?? "unknown"
+  // 本客户端占用不再决定颜色：改用外环表达"正在使用"，四色只留给服务健康与性能。
+  const inUse = () => (status?.get(props.providerID, props.modelID)?.activeRequests ?? 0) > 0
   const label = () => text(props.providerID, props.modelID)
   return (
     // 固定宽度的槽位：功能关闭时不渲染圆点，但模型名称的对齐不能跳动。
@@ -76,6 +49,7 @@ export function ModelStatusDot(props: { providerID: string; modelID: string }) {
         <span
           data-slot="model-status-dot"
           data-availability={availability()}
+          data-in-use={inUse()}
           role="img"
           aria-label={label()}
           title={label()}
@@ -89,6 +63,7 @@ export function ModelStatusDot(props: { providerID: string; modelID: string }) {
             "bg-icon-warning-base": availability() === "busy",
             "bg-icon-critical-base": availability() === "unavailable",
             "bg-border-weak-base": availability() === "unknown",
+            "ring-1 ring-border-strong-base": inUse(),
           }}
         />
       </Show>

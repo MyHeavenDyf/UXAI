@@ -123,7 +123,9 @@ export function createChecker(options: CheckerOptions): HealthChecker {
       // 命名差异都可能导致缺席），但也绝不能标绿。
       // 只用真实调用会发送的 id 判定；本地 model.id 仅在没有 api.id 时兜底。
       if (outcome.modelIds && !isModelListed(outcome.modelIds, target.apiModelID || target.modelID)) {
-        return { ...base, status: "unknown", errorCode: "STATUS_UNKNOWN", errorMessage: "Model not listed by the provider model list" }
+        // 端点可达但列表里没有这个模型：保持灰色（分页 / 子集 / 命名差异都可能导致缺席），
+        // 但用专门的 reason code 给出可操作的提示，而不是笼统的"状态未知"。
+        return { ...base, status: "unknown", errorCode: "MODEL_NOT_LISTED", errorMessage: "Model not listed by the provider model list" }
       }
       return { ...base, status: "healthy", latencyMs: outcome.latencyMs, consecutiveFailures: 0 }
     }
@@ -243,6 +245,8 @@ export function createChecker(options: CheckerOptions): HealthChecker {
         const next = nextHealth(target, outcome, at, taskGeneration)
         if (!next) continue
         ModelStatus.applyProbeResult(target.modelKey, next, ctx, { publish: false })
+        // P3：探测延迟只在显式开启兜底时参与速度判定。
+        if (outcome.kind === "healthy") ModelStatus.recordProbeSpeed(target.modelKey, outcome.latencyMs, ctx)
       }
       const result = outcome.kind === "healthy" ? "success" : "failed"
       completed(result, outcome.kind === "healthy" ? outcome.latencyMs : undefined)

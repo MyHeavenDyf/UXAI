@@ -6,7 +6,6 @@ import { createAutoScroll } from "@opencode-ai/ui/hooks"
 import {
   createEffect,
   createMemo,
-  createResource,
   createSignal,
   ErrorBoundary,
   For,
@@ -95,13 +94,14 @@ import { currentAccount, currentUserId } from "./utils/account"
 import { artifactTrackingExtra } from "./utils/artifact-tracking"
 import { snapshotAttachmentsForQueue } from "./utils/queue-drain"
 import { splitMentions, queuedMentions, queuedDoc } from "./utils/mention"
+import { createMentionFiles } from "./utils/mention-files"
 import { formatPromptLocalDocuments, resolvePromptLocalDocuments } from "./utils/prompt-local-files"
 import { showToast } from "@opencode-ai/ui/toast"
 import { compressImageWithNotice, ImageCompressNotice } from "@/components/image-compress-notice"
 import { resolveOutputType, isPreviewableMedia } from "./utils/output-type"
 import { isPendingUploadPath } from "./utils/worktree-layout"
 import type { InsightFile, InsightFileEntry } from "./utils/insight-file-api"
-import { mimeForName, pathToLocalUrl, fetchInsightFiles, fetchInsightContent } from "./utils/insight-file-api"
+import { mimeForName, pathToLocalUrl, fetchInsightContent } from "./utils/insight-file-api"
 import { type FileReference, type MentionSelection, type MentionSkill } from "./components/mention-popover"
 import { ProseMirrorEditor, type InsightEditorRef, type MentionAttrs } from "./components/prosemirror-editor"
 import { loadSkillsFromPanel } from "@/utils/skill-config"
@@ -973,8 +973,9 @@ function InsightContent() {
   // 见下方 effect),所以面板不会自动重拉、看不到刚落的文件。在回合结束统一刷一次,覆盖所有产文件的
   // 工具(bash / write / edit),不漏不重(幂等 fetch,无文件即空列)。用 isWorking 而非 isBusy:
   // busy → retry 是同一轮内的重试,不是一轮结束;用 isBusy 会在 retry 中途多刷一次。
-  createEffect(on(isWorking, (working, prev) => {
-    if (working || !prev) return
+  // 从工作中的会话切到空闲会话时，新会话挂载文件管理器已刷新一次。
+  createEffect(on([activeSessionID, isWorking], ([id, working], prev) => {
+    if (!prev || id !== prev[0] || working || !prev[1]) return
     setFilesRefreshKey((k) => k + 1)
   }))
 
@@ -1043,31 +1044,12 @@ function InsightContent() {
     }
   }
 
-  // 会话文件数据源:生成 = outputs、上传 = uploads;挂 filesRefreshKey(带附件发送后自动重拉)。
-  const [mentionFiles] = createResource(
-    () => ({ sid: params.id, url: sdk.url, dir: sdk.directory, refreshKey: filesRefreshKey() }),
-    async ({ sid, url, dir }) => {
-      if (!sid) return null
-      try {
-        const [outputs, uploads] = await Promise.all([
-          fetchInsightFiles(url, dir, sid, "outputs", { recursive: true }),
-          fetchInsightFiles(url, dir, sid, "uploads", { recursive: true }),
-        ])
-        return {
-          generated: outputs.filter((f) => !f.isFolder),
-          uploaded: uploads.filter((f) => !f.isFolder),
-        }
-      } catch (err) {
-        console.error("[octo:mention] load files failed", err)
-        return null
-      }
-    },
-  )
-
-  // 与 design 一样在 effect 中读取 resource，避免回合结束刷新文件时触发整页 Suspense。
-  // JSX 只读取镜像；加载状态仍由 mentionFiles.loading 提供。
-  const [mentionFilesMirror, setMentionFilesMirror] = createStore<{ value: ReturnType<typeof mentionFiles> }>({ value: null })
-  createEffect(on(mentionFiles, (value) => setMentionFilesMirror("value", value ?? null)))
+  const mentionFiles = createMentionFiles(() => ({
+    sessionId: params.id,
+    url: sdk.url,
+    directory: sdk.directory,
+    refreshKey: filesRefreshKey(),
+  }))
 
   // 打点:面板首次唤起 / 选中一项(编辑器内部触发回调,transition 判据在编辑器里)
   function trackMentionOpen() {
@@ -1317,7 +1299,7 @@ function InsightContent() {
    *  再回写 chip 路径;读不到/压不动保留原路径并 toast。 */
   async function compressInsightMentionImageIfNeeded(selection: MentionSelection) {
     if (selection.type !== "file" || selection.isFolder || !isImageFile(selection.filename)) return
-    const listed = mentionFilesMirror.value
+    const listed = mentionFiles().value
     const size = (listed ? [...listed.generated, ...listed.uploaded] : []).find(f => f.path === selection.path)?.size
       ?? (await getDesktopApi()?.statFile?.(selection.path).catch(() => null))?.size
     if (size === undefined || size <= INSIGHT_IMAGE_MAX) return
@@ -1641,19 +1623,19 @@ function InsightContent() {
 
     // SPEC-INS-032 §2.3:内联分层判定 —— 附件、@引用和正文里已确认存在的本地文件一起判定；
     // 文本材料总字节超预算或 office/pdf 达到份数阈值时，改由父代理逐份派 insight_reader 通读。
-    // 字节数:附件直接用 Attachment.size;`@` 引用的会话文件没有 size 字段,用 readFileBuffer 补
-    // (读失败按未知计 → 计 0 字节,该文件本就内联不进上下文,不该因此把整批拖进分治)。
+    // 字节数:附件直接用 Attachment.size;`@` 引用的会话文件没有 size 字段,用 stat-file 补
+    // (只 stat 拿 size,不把整份文件读进内存再跨 IPC 传;stat 失败按未知计 → 计 0 字节,
+    // 该文件本就内联不进上下文,不该因此把整批拖进分治)。
     const mentionBytes = new Map<string, number>()
     if (mentionFiles.length > 0) {
       const api = getDesktopApi()
       await Promise.all(
         mentionFiles.map(async (f) => {
-          try {
-            const buf = await api?.readFileBuffer?.(f.path)
-            if (buf) mentionBytes.set(f.path, buf.byteLength)
-          } catch (err) {
+          const stat = await api?.statFile?.(f.path).catch((err: unknown) => {
             console.warn("[octo:attach] mention file size unavailable", { path: f.path, err })
-          }
+            return null
+          })
+          if (stat) mentionBytes.set(f.path, stat.size)
         }),
       )
     }
@@ -2674,8 +2656,9 @@ function InsightContent() {
         // 落盘后通知文件管理表格重拉:否则任务产物进了 outputs 目录,列表仍要手动切面板才看得到。
         void materializeUriCardToOutputs(oc, dir, sid).then((r) => {
           notifyMaterializeFailure(r)
+          if (!r.ok || params.id !== sid) return
           // 身份转正(§6.2):任务产物在 pending 期间被点开时,tab 用的是临时 id,此刻绑定磁盘路径
-          if (r.ok) tabStore.bindLocalPath(r.cardId, r.path)
+          tabStore.bindLocalPath(r.cardId, r.path)
           setFilesRefreshKey((k) => k + 1)
         })
       }
@@ -2929,9 +2912,8 @@ function InsightContent() {
                         autofocus
                         platformSkills={insightSkills().platform}
                         customSkills={insightSkills().custom}
-                        files={mentionFilesMirror.value ?? null}
+                        files={mentionFiles()}
                         skillsLoading={skillsLoading()}
-                        filesLoading={mentionFiles.loading}
                         mentionSelections={mentionSelections()}
                         setMentionSelections={setMentionSelections}
                         initialDocJSON={promptDoc()}
@@ -3180,9 +3162,8 @@ function InsightContent() {
                     autofocus
                     platformSkills={insightSkills().platform}
                     customSkills={insightSkills().custom}
-                    files={mentionFilesMirror.value ?? null}
+                    files={mentionFiles()}
                     skillsLoading={skillsLoading()}
-                    filesLoading={mentionFiles.loading}
                     mentionSelections={mentionSelections()}
                     setMentionSelections={setMentionSelections}
                     initialDocJSON={promptDoc()}

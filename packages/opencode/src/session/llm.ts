@@ -481,11 +481,16 @@ const live: Layer.Layer<
             let open = true
             let failureRecorded = false
             let firstToken = false
+            // 速度推断用的吞吐数据：只在成功收尾时使用，失败 / 取消不计入样本。
+            let outputTokens: number | undefined
 
             const close = (outcome: "success" | "failed" | "cancelled") => {
               if (!open) return
               open = false
-              ModelStatus.track.end(requestID, outcome, instanceCtx)
+              ModelStatus.track.end(requestID, outcome, instanceCtx, {
+                durationMs: Date.now() - startedAt,
+                outputTokens,
+              })
             }
             const fail = (error: unknown) => {
               if (failureRecorded) return
@@ -533,6 +538,9 @@ const live: Layer.Layer<
                     fail((event as { error?: unknown }).error)
                     return
                   }
+                  const usage = (event as { usage?: { outputTokens?: number; completionTokens?: number } }).usage
+                  const tokens = usage?.outputTokens ?? usage?.completionTokens
+                  if (typeof tokens === "number" && Number.isFinite(tokens)) outputTokens = tokens
                   if (firstToken) return
                   if (type !== "text-delta" && type !== "reasoning-delta" && type !== "tool-input-start" && type !== "tool-call")
                     return

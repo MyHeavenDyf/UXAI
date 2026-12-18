@@ -27,6 +27,11 @@ export const ModelStatus = Schema.Struct({
   retryAfter: Schema.optional(NonNegativeInt),
   source: Source,
   healthConfidence: Schema.optional(Confidence),
+  /** Local speed inference (never a provider load claim). */
+  speed: Schema.optional(Schema.Literals(["unknown", "normal", "slow"])),
+  speedDetail: Schema.optional(Schema.String),
+  /** Longest wait of a local request that has not produced a first token yet (display only). */
+  inflightWaitMs: Schema.optional(NonNegativeInt),
   sequence: NonNegativeInt,
 })
   .annotate({ identifier: "ModelStatus" })

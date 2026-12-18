@@ -138,6 +138,9 @@ export type ModelStatus = {
     | "QUOTA_EXHAUSTED"
     | "MODEL_NOT_FOUND"
     | "MODEL_ACCESS_DENIED"
+    | "MODEL_NOT_LISTED"
+    | "LOCAL_SPEED_SLOW"
+    | "LOCAL_INFLIGHT_SLOW"
     | "PROVIDER_UNAVAILABLE"
     | "NETWORK_ERROR"
     | "REQUEST_TIMEOUT"
@@ -149,6 +152,9 @@ export type ModelStatus = {
   retryAfter?: number
   source: "provider_api" | "runtime" | "inference" | "mixed"
   healthConfidence?: "high" | "medium" | "low"
+  speed?: "unknown" | "normal" | "slow"
+  speedDetail?: string
+  inflightWaitMs?: number
   sequence: number
 }
 
@@ -1410,7 +1416,29 @@ export type Config = {
     startup_batch_gap_ms?: number
     manual_min_interval_ms?: number
     max_request_age_ms?: number
+    inflight_slow_ms?: number
     sweep_ms?: number
+    speed?: {
+      enabled?: boolean
+      min_samples?: number
+      window?: number
+      /**
+       * A sample is slow above baseline * ratio, must be > 0 (default: 1.6)
+       */
+      slow_ratio?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      absolute_floor_ms?: number
+      absolute_ttft_ms?: number
+      /**
+       * Share of slow samples required to degrade, 0 < value <= 1 (default: 0.6)
+       */
+      slow_share?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      consecutive_slow?: number
+      recover_consecutive?: number
+      stale_ms?: number
+      probe_fallback?: boolean
+      probe_absolute_ms?: number
+      probe_consecutive_slow?: number
+    }
   }
   experimental?: {
     disable_paste_summary?: boolean
@@ -9122,6 +9150,7 @@ export type StudioBoardImportData = {
     submissionID: string
     generationID: string
     mediaID: string
+    styleTemplate?: unknown
     position?: {
       x: number
       y: number
@@ -9836,6 +9865,35 @@ export type StudioPromptGenCreateError = StudioPromptGenCreateErrors[keyof Studi
 export type StudioPromptGenCreateResponses = {
   /**
    * Prompt generation result
+   */
+  200: unknown
+}
+
+export type StudioLayerDecomposeCreateData = {
+  body?: {
+    image: string
+    resolution?: string
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/studio/layer-decompose"
+}
+
+export type StudioLayerDecomposeCreateErrors = {
+  /**
+   * StudioGenerationError
+   */
+  400: StudioGenerationError
+}
+
+export type StudioLayerDecomposeCreateError = StudioLayerDecomposeCreateErrors[keyof StudioLayerDecomposeCreateErrors]
+
+export type StudioLayerDecomposeCreateResponses = {
+  /**
+   * Layer decomposition result
    */
   200: unknown
 }

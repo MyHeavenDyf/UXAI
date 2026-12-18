@@ -471,7 +471,10 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { permissionID: PermissionID }
       payload: typeof PermissionResponsePayload.Type
     }) {
-      yield* permissionSvc.reply({ requestID: ctx.params.permissionID, reply: ctx.payload.response })
+      const found = yield* permissionSvc.reply({ requestID: ctx.params.permissionID, reply: ctx.payload.response })
+      // 未知 requestID(已应答/已被中断清理)→ 404,与 legacy Hono 路由及 permission
+      // 组 handler 同语义:客户端据此撤掉本地弹框,不再静默 200 留"点击无效"的幽灵弹框
+      if (!found) return yield* Effect.fail(new HttpApiError.NotFound({}))
       return true
     })
 
