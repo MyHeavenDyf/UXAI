@@ -6,7 +6,7 @@ import "./task-center.css"
 /**
  * File-transfer task list body (no Popover), used by the titlebar `TaskList`.
  */
-export function FileTaskPanel(props: { onClose?: () => void }) {
+export function FileTaskPanel() {
   const allItems = createMemo(() => {
     const active = TaskStore.activeItems()
     const paused = TaskStore.pausedItems()

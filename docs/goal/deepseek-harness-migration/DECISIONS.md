@@ -1666,7 +1666,7 @@
   若将来改变「不合入」决定，需按 `MERGE_RECOMMENDATION.md` 的门禁重新全量验证。
 - 证据：`test/runtime/m7-reliability.test.ts`（19 例）、`task-plan-card.test.tsx`（2 例）、
   `test/runtime` 259 pass / 134 skip / 0 fail（55 文件）、`bun typecheck`（opencode + app）、
-  `TEST_MATRIX.md` §27、`RISK_REGISTER.md` R-94…R-100。
+  `TEST_MATRIX.md` §27、`RISK_REGISTER.md` R-95…R-100 + R-127（原误编为 R-94，2026-12-18 去重；R-94 为 M6 长历史内存）。
 
 ## 待决策
 

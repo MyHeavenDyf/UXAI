@@ -68,6 +68,24 @@ jobs:
         env:
           OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER: ${{ runner.os == 'Windows' && 'true' || 'false' }}
 
+      - name: Report DSH-backed suites skipped by the unit job
+        if: always()
+        # This job deliberately has no DSH closure, so the DSH-backed suites in
+        # packages/opencode/test/runtime report as skipped here. They are not
+        # coverage: the `dsh runtime` job below is the gate and it fails when
+        # anything skips. Surface the skips instead of letting the unit report
+        # read as if the runtime had been exercised (M10-J-5).
+        run: |
+          report="packages/opencode/.artifacts/unit/junit.xml"
+          if [ ! -f "$report" ]; then
+            echo "::warning::no opencode unit report at $report"
+            exit 0
+          fi
+          skipped=$(grep -c "<skipped" "$report" || true)
+          if [ "${skipped:-0}" != "0" ]; then
+            echo "::warning::$skipped DSH-backed test case(s) were skipped in this job; the dsh runtime job is the authoritative gate"
+          fi
+
       - name: Publish unit reports
         if: always()
         uses: mikepenz/action-junit-report@v6
@@ -216,7 +234,14 @@ jobs:
           OCTO_NODE_BIN: ${{ vars.OCTO_DSH_NODE_BIN != '' && vars.OCTO_DSH_NODE_BIN || 'node' }}
           OCTO_TOOL_BRIDGE_TEST: "1"
           OCTO_MODEL_MATRIX_TEST: "1"
+          OCTO_DSH_VERSION: ${{ vars.OCTO_DSH_VERSION || '0.2.2-rc.5' }}
+          # The only skip that is not about DSH availability: this case probes
+          # whether the *host* runtime reports a client disconnect, and bun
+          # 1.3.13 never does, so it cannot run under `bunx --bun`. Every other
+          # skip — in particular a DSH-gated suite — fails the job.
+          OCTO_DSH_ALLOWED_SKIP_PATTERNS: "M9-37: an abandoned tool call is aborted (end to end)"
         run: |
+          set -euo pipefail
           # The suite skips every DSH-backed test when OCTO_DSH_BIN is missing,
           # so an empty value reports green while the runtime is untested
           # (M8 B-08). `env.DSH_BIN` from the install step is a runtime
@@ -224,11 +249,50 @@ jobs:
           if [ -n "$OCTO_DSH_SOURCE" ]; then
             export OCTO_DSH_BIN="$OCTO_DSH_SOURCE/@deepseek-ai/dsh/lib/bin.js"
           else
-            export OCTO_DSH_BIN="$DSH_BIN"
+            export OCTO_DSH_BIN="${DSH_BIN:-}"
           fi
-          if [ -z "$OCTO_DSH_BIN" ] || [ ! -f "$OCTO_DSH_BIN" ]; then
+          if [ -z "${OCTO_DSH_BIN:-}" ] || [ ! -f "$OCTO_DSH_BIN" ]; then
             echo "::error::no DSH closure: the suite would skip every DSH-backed test and report green"
             exit 1
           fi
           echo "DSH closure: $OCTO_DSH_BIN"
-          bunx --bun bun@1.3.13 test test/runtime --timeout 300000
+          # The closure must be the pinned version and run on a Node DSH
+          # supports: a different runtime is a failure, never a silent pass.
+          actual=$(node -p "require(require('path').resolve(process.argv[1], '..', '..', 'package.json')).version" "$OCTO_DSH_BIN")
+          if [ "$actual" != "$OCTO_DSH_VERSION" ]; then
+            echo "::error::DSH closure is $actual but $OCTO_DSH_VERSION is pinned"
+            exit 1
+          fi
+          node_major=$(node -p "process.versions.node.split('.')[0]")
+          if [ "$node_major" -lt 24 ]; then
+            echo "::error::DSH needs Node >= 24, this runner has $(node -v)"
+            exit 1
+          fi
+          mkdir -p .artifacts/runtime
+          bunx --bun bun@1.3.13 test test/runtime --timeout 300000 2>&1 | tee .artifacts/runtime/dsh-runtime.log
+          # A skipped DSH-backed suite is not coverage: the gate fails instead
+          # of skipping (task book §14 "CI 缺 DSH 时 fail 而非 skip"). Only the
+          # documented host-capability probe above may skip, and it is still
+          # reported as a warning.
+          skipped_lines=$(grep -E '^\(skip\) ' .artifacts/runtime/dsh-runtime.log || true)
+          unexpected=""
+          if [ -n "$skipped_lines" ]; then
+            while IFS= read -r line; do
+              [ -z "$line" ] && continue
+              if printf '%s\n' "$line" | grep -qFf <(printf '%s\n' "$OCTO_DSH_ALLOWED_SKIP_PATTERNS" | tr ',' '\n' | sed '/^$/d'); then
+                echo "::warning::documented host-capability skip: $line"
+              else
+                unexpected="$unexpected$line\n"
+              fi
+            done <<< "$skipped_lines"
+          fi
+          if [ -n "$unexpected" ]; then
+            echo "::error::DSH-backed test(s) were skipped and are not on the documented allowlist:"
+            printf '%b' "$unexpected"
+            exit 1
+          fi
+          passed=$(grep -Eo '^[[:space:]]*[0-9]+ pass' .artifacts/runtime/dsh-runtime.log | tail -1 | grep -Eo '[0-9]+' || true)
+          if [ -z "${passed:-}" ] || [ "$passed" = "0" ]; then
+            echo "::error::no DSH runtime test executed"
+            exit 1
+          fi

@@ -242,7 +242,10 @@ describe("HttpApi server", () => {
         method: "POST", headers, body: JSON.stringify({ sessionIDs: [session.id] }),
       })
       expect(covers.status).toBe(200)
-      expect(await covers.json()).toEqual({ [session.id]: { manual: false } })
+      // `boardCovers` returns the board revision and last-updated timestamp next to the
+      // thumbnail so clients can detect stale covers (src/studio/studio-board-service.ts).
+      // Same assertion as origin/dev; the exact key set is still pinned by toEqual.
+      expect(await covers.json()).toEqual({ [session.id]: { manual: false, revision: 1, updatedAt: expect.any(Number) } })
       const oversized = await client.request("http://localhost/studio/boards/covers", {
         method: "POST", headers, body: JSON.stringify({ sessionIDs: Array.from({ length: 51 }, () => session.id) }),
       })

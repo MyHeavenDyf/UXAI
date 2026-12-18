@@ -30,13 +30,13 @@
 | AT-20 | 长会话内存：会话删除/空闲超期后 per-session 状态释放；记忆抽取不并发全量读 | **达成（单测）** | `test/runtime/m10-a3-bridge-state.test.ts` + `m10-a3-memory-extract.test.ts` 10 pass：15 张 per-session Map（含 M9-38 的 `staleStreams`）统一释放、30min 空闲 sweep、runtime detach 注销；记忆抽取 single-flight + 30s 最小间隔 + 增量读 + 20k 缓存上限。**注**：空闲 sweep 会清掉流过期标记（R-121） |
 | AT-21 | 共享 DSH_HOME：另一宿主在飞 turn 时删除被拒或延后，日志不被毁 | **部分达成** | 单测覆盖「日志目录近期写入 → 拒绝删除 + 日志移入 `.octo-deleted` 可恢复」；**真实双宿主端到端未跑**，跨宿主真租约探测 BLOCKED（Node/Bun 无 flock，R-111） |
 | AT-22 | 权限动态生效：运行中变更 agent 权限/工具可见性后即时生效（不依赖启动快照） | **达成（真实 DSH，不重启）** | `test/runtime/m10-a2-a5-dynamic-scope.integration.test.ts`（红：两次 180s 超时；绿：5 pass）：`octo-tool-bridge` 启动快照 → 5s 差量同步，`octo-agent-presets` 5s 轮询 + composition 签名变更即重注册，`octo-agent-tools` 动态掩码（`tools/change` + 2s 轮询） |
-| AT-23 | UI 可达性：英文界面下任务中心无中文硬编码；键盘可达；状态变化有 `aria-live` | **未执行** | M10-D-1 / D-2（本轮未启动） |
+| AT-23 | UI 可达性：英文界面下任务中心无中文硬编码；键盘可达；状态变化有 `aria-live` | **达成（单测）** | `packages/app/octoapp/components/agent-task-center/task-center-a11y-i18n.m10.test.tsx`（改动前 0 pass / 10 fail → 修复后 agent-task-center 75 pass / 0 fail）；新增 116 个 `task.*` + 2 个 `submit.receipt.reason.*` key，脚本校验 en 零 CJK。**缺口**：真实浏览器 400px 目视与读屏实测未执行；15 个非中英 locale 无 `task.*` key（R-129） |
 | AT-24 | 升级 spike：DSH `0.3.0-rc.2` 下跑通 prompt + 工具 + 委派 + 取消 + 停止确认 + 历史读取 | **未执行** | M10-B-3；M10-B-1 已给出 **N1 阻断项**（0.3 每会话挂 agent preset） |
 
 ## 汇总（截至 M10-A 批次，含未提交改动）
 
-- **达成**：AT-01、AT-02、AT-03、AT-04、AT-14、AT-15、AT-16、AT-17、AT-19、AT-20、AT-22（11 项）
+- **达成**：AT-01、AT-02、AT-03、AT-04、AT-14、AT-15、AT-16、AT-17、AT-19、AT-20、AT-22、AT-23（12 项）
 - **部分达成**：AT-05、AT-06、AT-08、AT-13、AT-18、AT-21（6 项）
-- **未执行**：AT-07、AT-09、AT-10、AT-11、AT-12、AT-23、AT-24（7 项）
+- **未执行**：AT-07、AT-09、AT-10、AT-11、AT-12、AT-24（6 项）
 
 **约束提醒**：M10-0 / M10-A 的 AT 结论必须在 DSH `0.3.0-rc.2` 上**重跑**（M10-B-4）；真实 DSH 测试不能替代真实 provider 与桌面端用户路径验收。

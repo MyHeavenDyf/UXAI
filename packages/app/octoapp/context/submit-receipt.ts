@@ -26,6 +26,13 @@ export type PendingSubmit = {
   status: SubmitReceiptStatus
   messageId?: string
   error?: string
+  /**
+   * M10-D-1: the reason this receipt is in its state, as an i18n key. A reason
+   * the store itself produced (`RECEIPT_REASONS`) must be translatable; a raw
+   * `error` string from a caller stays verbatim.
+   */
+  reasonKey?: ReceiptTextKey
+  reasonParams?: Record<string, string | number>
   /** Automatic reconciliation attempts already spent on this receipt. */
   attempts?: number
   startedAt: number
@@ -74,14 +81,27 @@ export const SubmitReceipts = {
   unknown(sessionID: string, messageID: string, attempts?: number) {
     upsert(sessionID, messageID, { status: "unknown", ...(attempts === undefined ? {} : { attempts }) })
   },
-  retry(sessionID: string, messageID: string, error: string) {
-    upsert(sessionID, messageID, { status: "retry", error })
+  retry(sessionID: string, messageID: string, error: string, reason?: { key: ReceiptTextKey; params?: Record<string, string | number> }) {
+    upsert(sessionID, messageID, {
+      status: "retry",
+      error,
+      ...(reason === undefined ? {} : { reasonKey: reason.key, ...(reason.params === undefined ? {} : { reasonParams: reason.params }) }),
+    })
   },
   failed(sessionID: string, messageID: string, error: string) {
     upsert(sessionID, messageID, { status: "failed", error })
   },
-  needsOperator(sessionID: string, messageID: string, error: string) {
-    upsert(sessionID, messageID, { status: "needs-operator", error })
+  needsOperator(
+    sessionID: string,
+    messageID: string,
+    error: string,
+    reason?: { key: ReceiptTextKey; params?: Record<string, string | number> },
+  ) {
+    upsert(sessionID, messageID, {
+      status: "needs-operator",
+      error,
+      ...(reason === undefined ? {} : { reasonKey: reason.key, ...(reason.params === undefined ? {} : { reasonParams: reason.params }) }),
+    })
   },
   clear(sessionID: string, messageID: string) {
     const index = indexOf(sessionID, messageID)
@@ -141,6 +161,8 @@ export type ReceiptTextKey =
   | "submit.receipt.action.close"
   | "submit.receipt.action.confirmDiscard"
   | "submit.receipt.action.cancel"
+  | "submit.receipt.reason.retry"
+  | "submit.receipt.reason.needsOperator"
 
 export const receiptTextKey = {
   submitting: "submit.receipt.submitting",
@@ -165,12 +187,21 @@ export const receiptTextFallback: Record<ReceiptTextKey, string> = {
   "submit.receipt.action.close": "关闭",
   "submit.receipt.action.confirmDiscard": "确认丢弃",
   "submit.receipt.action.cancel": "取消",
+  "submit.receipt.reason.retry": "服务端未找到该消息，可安全重试",
+  "submit.receipt.reason.needsOperator": "已自动对账 {{attempts}} 次仍未确认，需人工处理",
 }
 
 /** Retry/needs-operator reasons kept next to the store (server still owns the truth). */
 export const RECEIPT_REASONS = {
-  retry: "服务端未找到该消息，可安全重试",
-  needsOperator: (attempts: number) => `已自动对账 ${attempts} 次仍未确认，需人工处理`,
+  retry: {
+    text: "服务端未找到该消息，可安全重试",
+    key: "submit.receipt.reason.retry" as const,
+  },
+  needsOperator: (attempts: number) => ({
+    text: `已自动对账 ${attempts} 次仍未确认，需人工处理`,
+    key: "submit.receipt.reason.needsOperator" as const,
+    params: { attempts },
+  }),
 } as const
 
 export const RECEIPT_POLICY = {
@@ -247,12 +278,15 @@ export function createReceiptReconciler(input: {
       return
     }
     if (outcome.status === "retry") {
-      SubmitReceipts.retry(input.sessionID, input.messageID, RECEIPT_REASONS.retry)
+      SubmitReceipts.retry(input.sessionID, input.messageID, RECEIPT_REASONS.retry.text, {
+        key: RECEIPT_REASONS.retry.key,
+      })
       return
     }
     attempts += 1
     if (attempts >= policy.maxAttempts) {
-      SubmitReceipts.needsOperator(input.sessionID, input.messageID, RECEIPT_REASONS.needsOperator(attempts))
+      const reason = RECEIPT_REASONS.needsOperator(attempts)
+      SubmitReceipts.needsOperator(input.sessionID, input.messageID, reason.text, { key: reason.key, params: reason.params })
       return
     }
     SubmitReceipts.unknown(input.sessionID, input.messageID, attempts)

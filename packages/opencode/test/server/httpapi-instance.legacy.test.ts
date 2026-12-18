@@ -45,7 +45,9 @@ describe("instance HttpApi", () => {
     expect(await commands.json()).toContainEqual(expect.objectContaining({ name: "init", source: "command" }))
 
     expect(agents.status).toBe(200)
-    expect(await agents.json()).toContainEqual(expect.objectContaining({ name: "build", mode: "primary" }))
+    // The default primary agent is `octo_ai`; the legacy `build` name is only a
+    // server-side alias resolved in Agent.get (src/agent/agent.ts).
+    expect(await agents.json()).toContainEqual(expect.objectContaining({ name: "octo_ai", mode: "primary" }))
 
     expect(skills.status).toBe(200)
     expect(await skills.json()).toBeArray()

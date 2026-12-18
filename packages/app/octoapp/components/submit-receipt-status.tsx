@@ -19,6 +19,27 @@ const color: Record<PendingSubmit["status"], string> = {
 }
 
 /**
+ * M10-D-4: below 400px the row must wrap instead of pushing its actions out of
+ * the viewport. CSS only — no resize listener.
+ */
+const NARROW_STYLE = `
+@media (max-width: 400px) {
+  [data-submit-receipt] { flex-wrap: wrap; row-gap: 4px; }
+  [data-submit-receipt] span { min-width: 0; overflow-wrap: anywhere; }
+  [data-submit-receipt] button { min-width: 0; }
+}
+`
+
+/** Same `{{ name }}` template contract as `@solid-primitives/i18n`. */
+const resolve = (template: string, params?: Record<string, string | number>) => {
+  if (!params) return template
+  return Object.entries(params).reduce(
+    (text, [key, value]) => text.replace(new RegExp(`{{\\s*${key}\\s*}}`, "g"), String(value)),
+    template,
+  )
+}
+
+/**
  * Pending submission receipts for the active session. A failed or unconfirmed
  * enqueue stays visible with a safe retry (same idempotency key), so a user can
  * tell "did my message get through?" without guessing from the transcript.
@@ -28,11 +49,15 @@ const color: Record<PendingSubmit["status"], string> = {
  * the only evidence of whether the message was enqueued, so it takes a second,
  * explicit confirmation.
  */
-export function SubmitReceiptStatus(props: { sessionID?: string; t?: (key: ReceiptTextKey) => string }) {
+export function SubmitReceiptStatus(props: {
+  sessionID?: string
+  t?: (key: ReceiptTextKey, params?: Record<string, string | number>) => string
+}) {
   const items = SubmitReceipts.forSession(props.sessionID)
   const rows = createMemo(() => items())
   const [confirming, setConfirming] = createSignal<string | undefined>(undefined)
-  const text = (key: ReceiptTextKey) => props.t?.(key) ?? receiptTextFallback[key]
+  const text = (key: ReceiptTextKey, params?: Record<string, string | number>) =>
+    props.t?.(key, params) ?? resolve(receiptTextFallback[key], params)
   const dismiss = (item: PendingSubmit) => {
     setConfirming(undefined)
     SubmitReceipts.clear(item.sessionID, item.messageID)
@@ -40,10 +65,14 @@ export function SubmitReceiptStatus(props: { sessionID?: string; t?: (key: Recei
   return (
     <Show when={rows().length > 0}>
       <div style={{ display: "flex", "flex-direction": "column", gap: "4px", margin: "0 12px" }}>
+        <style>{NARROW_STYLE}</style>
         <For each={rows()}>
           {(item) => (
             <div
               data-submit-receipt={item.status}
+              // M10-D-2: a status change the user did not make must be announced.
+              role="status"
+              aria-live="polite"
               style={{
                 display: "flex",
                 "align-items": "center",
@@ -56,9 +85,9 @@ export function SubmitReceiptStatus(props: { sessionID?: string; t?: (key: Recei
                 color: "var(--octo-text-primary, #191919)",
               }}
             >
-              <span style={{ width: "6px", height: "6px", "border-radius": "50%", background: color[item.status] }} />
+              <span aria-hidden="true" style={{ width: "6px", height: "6px", "border-radius": "50%", background: color[item.status] }} />
               <span>{text(receiptTextKey[item.status])}</span>
-              <Show when={item.error && item.status !== "submitting"}>
+              <Show when={(item.reasonKey !== undefined || item.error) && item.status !== "submitting"}>
                 <span
                   style={{
                     color: "var(--octo-text-secondary, #777)",
@@ -67,7 +96,7 @@ export function SubmitReceiptStatus(props: { sessionID?: string; t?: (key: Recei
                     "white-space": "nowrap",
                   }}
                 >
-                  {item.error}
+                  {item.reasonKey === undefined ? item.error : text(item.reasonKey, item.reasonParams)}
                 </span>
               </Show>
               <div style={{ flex: 1 }} />

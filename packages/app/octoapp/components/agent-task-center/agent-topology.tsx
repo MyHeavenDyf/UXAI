@@ -1,7 +1,16 @@
 import { For, Show, createMemo } from "solid-js"
 import type { JSX } from "solid-js"
-import { stepStatusText, type AgentTaskStatus } from "@/context/agent-task"
+import type { AgentTaskStatus } from "@/context/agent-task"
 import type { RuntimePlan, RuntimeStep } from "./plan-runtime"
+import { useTaskText, type TaskTextKey } from "./text"
+
+const statusKey: Record<AgentTaskStatus, TaskTextKey> = {
+  queued: "task.status.queued",
+  running: "task.status.running",
+  succeeded: "task.status.succeeded",
+  failed: "task.status.failed",
+  cancelled: "task.status.cancelled",
+}
 
 /**
  * Agent topology of one plan (M8 UX-02).
@@ -77,11 +86,14 @@ const statusColor = (status: AgentTaskStatus) =>
 
 export function AgentTopology(props: {
   plan: RuntimePlan
+  /** Translator of the surrounding app; the topology falls back to the live provider, then to the source text. */
+  t?: (key: string, params?: Record<string, string | number>) => string
   /** Title of a session the store knows; `undefined` when it does not know it. */
   sessionTitle?: (sessionID: string) => string | undefined
   /** Opens a real session. A node whose session the store does not know is not clickable. */
   onOpenSession?: (sessionID: string) => void
 }): JSX.Element {
+  const t = useTaskText(props.t)
   const nodes = createMemo(() => buildAgentTopology(props.plan))
   return (
     <div
@@ -93,13 +105,13 @@ export function AgentTopology(props: {
         padding: "6px 8px",
       }}
     >
-      <div style={{ "font-size": "12px", "font-weight": 600, color: "var(--octo-text-primary, #191919)" }}>Agent 拓扑</div>
+      <div style={{ "font-size": "12px", "font-weight": 600, color: "var(--octo-text-primary, #191919)" }}>{t("task.topology.title")}</div>
       <For each={nodes()}>
         {(node) => {
           const known = () => node.sessionID !== undefined && props.sessionTitle?.(node.sessionID) !== undefined
           const label = () =>
             node.sessionID === undefined
-              ? (node.agent ?? "主 Agent")
+              ? (node.agent ?? t("task.topology.mainAgent"))
               : (props.sessionTitle?.(node.sessionID) ?? node.sessionID)
           return (
             <div
@@ -108,7 +120,8 @@ export function AgentTopology(props: {
             >
               <div style={{ display: "flex", "align-items": "center", gap: "6px", "flex-wrap": "wrap" }}>
                 <span
-                  title={node.running ? "运行中" : "空闲"}
+                  aria-hidden="true"
+                  title={node.running ? t("task.topology.running") : t("task.topology.idle")}
                   style={{
                     width: "6px",
                     height: "6px",
@@ -154,14 +167,17 @@ export function AgentTopology(props: {
                   </span>
                 </Show>
                 <span style={{ "font-size": "11px", color: "var(--octo-text-secondary, #666)" }}>
-                  {node.running ? "运行中" : "空闲"} · {node.steps.length} 步
+                  {t("task.topology.summary", {
+                    state: node.running ? t("task.topology.running") : t("task.topology.idle"),
+                    count: node.steps.length,
+                  })}
                 </span>
               </div>
               <div style={{ "margin-top": "2px" }}>
                 <For each={node.steps}>
                   {(step) => (
                     <div style={{ display: "flex", gap: "6px", "font-size": "11px", color: "var(--octo-text-secondary, #666)" }}>
-                      <span style={{ color: statusColor(step.status), "flex-shrink": 0 }}>{stepStatusText[step.status]}</span>
+                      <span style={{ color: statusColor(step.status), "flex-shrink": 0 }}>{t(statusKey[step.status])}</span>
                       <span style={{ overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>{step.title}</span>
                     </div>
                   )}

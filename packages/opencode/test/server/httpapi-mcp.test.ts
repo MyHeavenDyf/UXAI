@@ -2,6 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { Context, Effect, FileSystem, Layer, Path } from "effect"
 import { NodeFileSystem, NodePath } from "@effect/platform-node"
 import { Flag } from "@opencode-ai/core/flag/flag"
+import { BuiltinMCP } from "../../src/config/builtin-mcp"
+import { MCP } from "../../src/mcp"
 import { ExperimentalHttpApiServer } from "../../src/server/routes/instance/httpapi/server"
 import { McpPaths } from "../../src/server/routes/instance/httpapi/groups/mcp"
 import { Instance } from "../../src/project/instance"
@@ -100,7 +102,15 @@ describe("mcp HttpApi", () => {
 
     const response = await request(McpPaths.status, tmp.path)
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ demo: { status: "disabled" } })
+    // Built-in MCP servers are merged into every config as lowest-priority defaults
+    // (src/config/config.ts), so the status map is the project servers plus the
+    // built-ins. The key set stays exact; each entry must be a valid MCP status.
+    const status = (await response.json()) as Record<string, unknown>
+    expect(Object.keys(status).sort()).toEqual(["demo", ...BuiltinMCP.BUILTIN_MCP_KEYS].sort())
+    expect(status.demo).toEqual({ status: "disabled" })
+    for (const key of BuiltinMCP.BUILTIN_MCP_KEYS) {
+      expect(MCP.Status.zod.safeParse(status[key]).success).toBe(true)
+    }
   })
 
   test("serves add, connect, and disconnect endpoints", async () => {

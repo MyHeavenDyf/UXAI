@@ -1,10 +1,10 @@
 # 进度
 
-**更新时间：** 2026-12-18（第十五轮 M10 第二批：M10-A 十条 + M10-I-2/I-3）
+**更新时间：** 2026-12-18（第十五轮 M10 第三批：M10-D 部分 + M10-J-4/J-5/J-6）
 **当前阶段：** **第十五轮 M10（进行中）** —— 依据 `docs/goal/OctoAgent_DSH_M10合入前复核与多Agent工作台任务书_20261218.md`。
-第一批完成 **M10-0（8 条）**、**M10-I-1**、**M10-B-1**（只读 spike）；第二批完成 **M10-A（10 条，可靠性与安全补强）** 与 **M10-I-2 / M10-I-3**（`UI_PARITY.md` + R-88 五点）。
+第一批完成 **M10-0（8 条）**、**M10-I-1**、**M10-B-1**（只读 spike）；第二批完成 **M10-A（10 条）** 与 **M10-I-2 / M10-I-3**；第三批完成 **M10-D-1/D-2/D-4/D-6/D-10** 与 **M10-J-4 / J-5 / J-6**。
 逐条执行记录与四向核对见 `m10/README.md`，验收清单见 `m10/AT_CHECKLIST.md`，测试证据见 `TEST_MATRIX.md` §30–§31。
-**M10-B-2…B-6（升级改造）待 D-12 裁决后启动**（N1 阻断项，见 `m10/M10-B_decisions.md`）；**M10-C / M10-D / M10-E…H 未开始**（M10-C 去重与 M10-E 须等 G3 升级完成）。
+**M10-B-2…B-6（升级改造）待 D-12 裁决后启动**（N1 阻断项，见 `m10/M10-B_decisions.md`）；**M10-D-3/D-5/D-7/D-9 与 M10-D-8（待裁决）未完成**；**M10-C / M10-E…H 未开始**（M10-C 去重与 M10-E 须等 G3 升级完成）。
 **下方「阶段 0–9」「第十一轮」「第十三轮 M8」「第十四轮 M9」为历史记录，保留备查。**
 当前基线见 `BASELINE.md`，主线同步见 `DEV_SYNC_MATRIX.md`（**§7.1 为最新重算口径**），试合并冲突见 `TRIAL_MERGE_CONFLICTS.md`。
 
@@ -19,7 +19,7 @@
 | M4 迁移与投影（B07/B12/B13） | 已完成 | 标题锁 + 竞态回归测试 |
 | M5 读模型与面板（B11） | 已完成 | 前端四例翻转 + 步骤级中断状态显示 |
 | M6 集成、性能、发布 | **收尾中** | 集成分支 `exp/harness-integration`；`test/runtime` 332 pass / 0 fail（**需带 `OCTO_DSH_BIN` 的环境**；本机无 DSH 时为 259 pass / 134 skip / 0 fail，见 `TEST_MATRIX.md` §27）；性能包线与恢复包线见 `TEST_MATRIX.md` §11–§17；产物已复验；**8h soak 未在本轮重跑（无发布计划）** |
-| M7 生产可靠性加固 | **已完成** | `M7_RELIABILITY_TASKBOOK.md`；M7-1…M7-7 全部修复（R-94…R-100 / D-116）；`test/runtime` 259 pass / 134 skip / 0 fail（55 文件）；`packages/app` 任务中心 14 pass；`bun typecheck`（opencode + app）通过 |
+| M7 生产可靠性加固 | **已完成** | `M7_RELIABILITY_TASKBOOK.md`；M7-1…M7-7 全部修复（R-95…R-100 + **R-127**（原误编为 R-94，2026-12-18 去重）/ D-116）；`test/runtime` 259 pass / 134 skip / 0 fail（55 文件）；`packages/app` 任务中心 14 pass；`bun typecheck`（opencode + app）通过 |
 | 独立评审 | 三轮 | 必修 6 + 建议 20 项全部修复（`TEST_MATRIX.md` §18） |
 | 文档 | 已就绪 | `RELEASE_CHECKLIST.md` §12、`FINAL_ACCEPTANCE.md` §7、`GRAY_RELEASE_ROLLBACK.md`（已演练）、`MERGE_RECOMMENDATION.md` |
 **当前分支：** `exp/harness-base-switch`
@@ -454,15 +454,16 @@ M9 任务书 §19 执行记录、提交说明 `02bd77c9c`、`PROGRESS.md`、`TES
 | M10-A | 可靠性与安全补强（10 条） | **已完成** | `m10/M10-A-1_M10-A-3.md`、`M10-A-2_M10-A-5.md`、`M10-A-4_M10-A-8.md`、`M10-A-6_M10-A-7.md`、`M10-A-9.md`、`M10-A-10.md`；R-101 部分关闭、R-103 / R-109 关闭、R-106 部分关闭 |
 | M10-B | DSH 0.2.2-rc.5 → 0.3.0-rc.2 升级 | **B-1 已完成（只读 spike）**；B-2…B-6 未开始 | `m10/M10-B-1.md`（C.5 八项结论 + N1…N5）；**决策点草案 `m10/M10-B_decisions.md`（D-12 阻断项待裁决）** |
 | M10-C | 能力对齐与去重（收敛到 DSH 原生） | 未开始 | **G3 之后** |
-| M10-D | UI 体验与可达性补齐 | 未开始 | |
+| M10-D | UI 体验与可达性补齐（10 条） | **部分完成**：D-1 i18n / D-2 可访问性 / D-4 窄屏 / D-6 定时任务 hook / D-10 死代码（部分）已完成；**D-3 / D-5 / D-7 / D-9 未执行**；**D-8 终端面板待裁决** | `m10/M10-D-1_D-2_D-4.md`、`m10/M10-D-6_D-8_D-10.md`；AT-23 达成（单测） |
 | M10-E…M10-H | Agent Instance / 四视图 / 交付中心 / 统计与任务中心 | 未开始 | **G3 → G2 之后** |
 | M10-I | 与 dev 对齐 | **I-1 / I-2 / I-3 已完成**；I-4…I-5 未开始 | `m10/M10-I-1.md`、`m10/M10-I-2_M10-I-3.md`、**`UI_PARITY.md`**、`DEV_SYNC_MATRIX.md` §7–§7.1、`dev-sync-history.tsv` |
-| M10-J | 发布验收与账本整改 | 随做随清（J-6 的 M9-38 补登已完成） | 本文件「M9-38 补登」与 `TEST_MATRIX.md` §30 |
+| M10-J | 发布验收与账本整改（6 条） | **J-4 / J-5 / J-6 已完成**；J-1（DMG/签名/GUI/Windows）、J-2（soak/性能复测）、J-3（脱敏副本对账，**需授权**）未执行 | `m10/M10-J-4.md`、`m10/M10-J-5.md`、`m10/M10-J-6.md`；`TEST_MATRIX.md` §32 |
 
-**当前测试口径（2026-12-18，串行，含 M10-A）**：`test/runtime`（真实 DSH）**607 pass / 9 skip / 0 fail**（616 用例 / 87 文件）；
-基线树 `02bd77c9c` 同命令 504 pass / 9 skip / 0 fail（513 / 66）。`test/server` 288 pass / 1 todo / **10 fail**
-（基线 287 / 1 / 11，**无新增失败**）；`packages/app` 全量 `./octoapp` 1943 pass / 278 fail / 3 errors
-（基线 1913 / 280 / 3，**无新增失败**）；`packages/desktop` **241 pass / 0 fail**；opencode / app / desktop `bun typecheck` 全部通过；
+**当前测试口径（2026-12-18，串行，含 M10-A + M10-D 部分 + J-4）**：`test/runtime`（真实 DSH）**607 pass / 9 skip / 0 fail**
+（616 用例 / 87 文件）；基线树 `02bd77c9c` 同命令 504 pass / 9 skip / 0 fail（513 / 66）。`test/server` **291 pass / 1 todo / 7 fail**
+（**干净基线 288 / 1 / 10**，无新增失败且净修 3 条；注：此前记录的基线 287/1/11 含 worktree 缺 `models-snapshot.js` 造成的伪失败）；
+`packages/app` 全量 `./octoapp` **1960 pass / 278 fail / 3 errors**（基线 1913 / 278 / 3，**无新增失败**）；
+`packages/desktop` **241 pass / 0 fail**；opencode / app / desktop `bun typecheck` 全部通过；
 **完整打包（`--dir`）验证通过**（`PACKAGED_RUNTIME ok true`，安装包不含 `octo-task-bridge`）。
 
 **M10 本轮遗留与未执行**：
@@ -478,4 +479,7 @@ M9 任务书 §19 执行记录、提交说明 `02bd77c9c`、`PROGRESS.md`、`TES
 - M10-B-1：**N1 阻断级**（0.3 每个会话都挂 agent preset，主会话 prompt/工具掩码被改写，且首条 prompt 可能 `agent-preset/not-found`）——**M10-B-2 待 D-12 裁决**；
 - M10-I-2：dev 侧 6 条编译/语义冲突（含 dev 删除 `question.ask({id})` 而本分支依赖）待 M10-I-4/I-5 处置（R-125）；
 - SDK 未重新生成（`/experimental/runtime` prompt 成功体新增可选 `reused?`）；
-- 未执行：8h soak、provider 兼容性矩阵（9 skip）、DMG / ZIP / 签名公证 / GUI 冒烟 / Windows、真实 provider 与浏览器人工验收、DSH 0.3 上的 AT 重跑。
+- M10-D：D-3（骨架屏/loading）、D-5（子会话恢复失败）、D-7（`planOf` 透出 `ok`/`reason`、waiting/autoContinue/needs-operator 可见）、D-9（可靠性）**未执行**；D-8 终端面板**待裁决**（实测显示接通可能不依赖 G3）；D-6 去标题前缀 **BLOCKED**（需改 `src/schedule/worker.ts`）；D-1 的 15 个非中英 locale 无 `task.*` key（运行时回落中文）；
+- M10-J-4：余 **7 条 `test/server` 失败待裁决**（CORS ×2 静态 allowHeaders 缺 `x-opencode-workspace` / `x-opencode-idempotency-key`；UI fallback ×5 已改 503）；
+- M10-J-5：CI 两个 workflow **未实际运行验证**；`verify-packaged` job 需仓库变量 `OCTO_DSH_SOURCE` / `OCTO_DSH_NODE_BIN`，未配置会阻断发布；unit job 仍无 DSH（只 warning）；
+- 未执行：8h soak、provider 兼容性矩阵（9 skip）、DMG / ZIP / 签名公证 / GUI 冒烟 / Windows、真实 provider 与浏览器（400px 目视、读屏）验收、DSH 0.3 上的 AT 重跑。

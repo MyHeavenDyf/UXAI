@@ -218,10 +218,82 @@ jobs:
             packages/opencode/dist/opencode-windows-x64
             packages/opencode/dist/opencode-windows-x64-baseline
 
+  # M10-J-5: the packaged DSH/Node closure must be proven to boot before any
+  # publish step runs. `verify-runtime-resources.ts` only checks the staged
+  # tree; `verify-packaged-runtime.mjs` starts the *packaged* Node against the
+  # *packaged* DSH entry point and asserts health, token rejection, session
+  # listing, Node version and architecture. Nothing may bypass it.
+  verify-packaged:
+    name: verify packaged runtime (linux)
+    needs:
+      - build-cli
+      - version
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    if: github.repository == 'anomalyco/opencode' || (github.repository == 'MyHeavenDyf/UXAI' && vars.PUBLISH_ENABLED == 'true')
+    steps:
+      - uses: actions/checkout@v3
+
+      - uses: ./.github/actions/setup-bun
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install dependencies (ubuntu only)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rpm
+
+      - name: Setup git committer
+        id: committer
+        uses: ./.github/actions/setup-git-committer
+        with:
+          opencode-app-id: ${{ vars.OPENCODE_APP_ID }}
+          opencode-app-secret: ${{ secrets.OPENCODE_APP_SECRET }}
+
+      - name: Prepare
+        run: bun ./scripts/prepare.ts
+        working-directory: packages/desktop
+        env:
+          OPENCODE_VERSION: ${{ needs.version.outputs.version }}
+          OPENCODE_CHANNEL: dev
+          OPENCODE_CLI_ARTIFACT: opencode-cli
+          RUST_TARGET: x86_64-unknown-linux-gnu
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+
+      - name: Stage DSH runtime resources
+        run: bun scripts/stage-runtime-resources.ts
+        working-directory: packages/desktop
+        env:
+          OCTO_DSH_SOURCE: ${{ vars.OCTO_DSH_SOURCE }}
+          OCTO_NODE_BIN: ${{ vars.OCTO_DSH_NODE_BIN }}
+
+      - name: Verify DSH runtime resources
+        run: bun scripts/verify-runtime-resources.ts
+        working-directory: packages/desktop
+
+      - name: Build
+        run: bun run build
+        working-directory: packages/desktop
+        env:
+          OPENCODE_CHANNEL: dev
+
+      # `--dir` packs without publishing; this gate must never push anything.
+      - name: Package (unpacked, never published)
+        run: bun run package:dev -- --linux --dir --publish never
+        working-directory: packages/desktop
+        timeout-minutes: 60
+
+      - name: Verify the packaged DSH runtime
+        run: node scripts/verify-packaged-runtime.mjs --resources dist/linux-unpacked/resources
+        working-directory: packages/desktop
+
   build-electron:
     needs:
       - build-cli
       - version
+      - verify-packaged
     # Upstream keeps its behavior; this fork is allowed but stays opt-in so a
     # release branch push cannot publish by accident (set the repository
     # variable PUBLISH_ENABLED=true to enable).

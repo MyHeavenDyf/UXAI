@@ -15,9 +15,9 @@
 
 const { app } = require("electron")
 const { execFileSync, spawn } = require("node:child_process")
-const { existsSync, mkdirSync, writeFileSync, symlinkSync, mkdtempSync } = require("node:fs")
+const { existsSync, mkdirSync, readFileSync, writeFileSync, symlinkSync, mkdtempSync } = require("node:fs")
 const { tmpdir } = require("node:os")
-const { join } = require("node:path")
+const { dirname, join } = require("node:path")
 
 const PACKAGED = process.env.OCTO_SMOKE_PACKAGED === "1"
 // `process.resourcesPath` is Electron's own resources in dev, so packaged mode
@@ -82,6 +82,12 @@ function materializeProfile(root) {
 async function main() {
   const result = { electron: process.versions.electron, node: process.versions.node, mode: PACKAGED ? "packaged" : "dev", ok: false }
   if (!DSH_BIN) throw new Error("no DSH entry point (set OCTO_DSH_BIN, or run with OCTO_SMOKE_PACKAGED=1 and a bundled runtime)")
+  // A packaged app without a manifest cannot prove which runtime it ships, so
+  // the smoke must not fall back to a guessed default path (M10-J-5).
+  if (PACKAGED && !manifest) throw new Error(`bundled runtime manifest is missing: ${join(RESOURCES, "runtime-manifest.json")}`)
+  if (PACKAGED && (typeof manifest.dsh?.version !== "string" || typeof manifest.node?.version !== "string")) {
+    throw new Error("bundled runtime manifest does not record the DSH/Node versions")
+  }
   if (PACKAGED && !existsSync(DSH_BIN)) throw new Error(`bundled DSH entry point is missing: ${DSH_BIN}`)
   if (PACKAGED && !existsSync(NODE_BIN)) throw new Error(`bundled Node runtime is missing: ${NODE_BIN}`)
   if (NODE_BIN === process.execPath) throw new Error("the DSH Node runtime must not be Electron's own executable")
@@ -140,7 +146,19 @@ async function main() {
   // The child must run the configured Node binary (not Electron's embedded
   // Node); compare its reported version with what that binary actually is.
   const bundledNodeVersion = execFileSync(NODE_BIN, ["-p", "process.versions.node"], { encoding: "utf8" }).trim()
+  result.bundledNodeVersion = bundledNodeVersion
   result.usesBundledNode = health.node === bundledNodeVersion && NODE_BIN !== process.execPath
+  // The control plane has to be served by the DSH child this script spawned,
+  // not by some other process that happens to answer on the handshake URL.
+  result.servedByChild = health.pid === child.pid
+  // Packaged mode additionally pins the shipped versions: the bundled DSH
+  // package and the bundled Node must be exactly what the manifest claims.
+  const packagedDshVersion = PACKAGED
+    ? JSON.parse(readFileSync(join(dirname(dirname(DSH_BIN)), "package.json"), "utf8")).version
+    : undefined
+  result.packagedDshVersion = packagedDshVersion
+  result.dshVersionMatches = PACKAGED ? packagedDshVersion === manifest.dsh.version : true
+  result.nodeVersionMatches = PACKAGED ? bundledNodeVersion === manifest.node.version : true
 
   child.kill("SIGTERM")
   await new Promise((resolve) => setTimeout(resolve, 500))
@@ -176,6 +194,9 @@ async function main() {
     result.sessionItems >= 0 &&
     result.rejectsMissingToken &&
     result.usesBundledNode &&
+    result.servedByChild &&
+    result.dshVersionMatches &&
+    result.nodeVersionMatches &&
     result.childExitsWhenParentCloses
 
   console.log("ELECTRON_SMOKE " + JSON.stringify(result))

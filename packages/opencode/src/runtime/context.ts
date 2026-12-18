@@ -81,10 +81,3 @@ export async function buildRuntimeContext(input: RuntimeContextInput): Promise<R
       ),
   })
 }
-
-/** Merge OctoAgent blocks with the DSH system message, preserving order. */
-export function mergeSystemPrompts(octoBlocks: readonly string[], dshSystem: string | undefined): string[] {
-  const blocks = octoBlocks.filter((block) => block.trim().length > 0)
-  if (dshSystem && dshSystem.trim().length > 0) blocks.push(dshSystem)
-  return blocks
-}

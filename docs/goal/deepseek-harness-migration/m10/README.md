@@ -61,10 +61,10 @@
 | --- | --- | --- |
 | M10-A（10 条） | **已完成（第二批）** | 见下文「M10-A」表；R-101 部分关闭、R-103 / R-109 关闭、R-106 部分关闭 |
 | M10-C（6 条） | 未执行 | **G3 之后**才启动去重改造 |
-| M10-D（10 条） | 未执行 | 与后端无耦合的 P0/P1 可在第一梯队 |
+| M10-D（10 条） | **部分完成（第三批）** | D-1/D-2/D-4/D-6/D-10 完成；D-3/D-5/D-7/D-9 未执行；D-8 待裁决 |
 | M10-E（5 条） | 未执行 | **G3 之后**；完成即 G2 |
 | M10-F/G/H | 未执行 | **G2 之后** |
-| M10-J（6 条） | 随做随清 | J-6 已完成 M9-38 补登；其余未执行 |
+| M10-J（6 条） | **J-4 / J-5 / J-6 完成（第三批）** | J-1 / J-2 / J-3 未执行（J-3 需授权） |
 
 ## 本轮测试证据（2026-12-18，串行，固定二进制 bun 1.3.13）
 
@@ -152,3 +152,52 @@
 | D-10 / D-11 / D-12 | 审批超时默认值、「始终允许」作用域、inflight 上限与超限行为 | 10min → rejected；产品层 `always: ["*"]`（deny 优先）；上限 64 超限直接拒 |
 | D-13 | 副作用幂等键（`exec.callId` 转发）是否纳入 M10-A | **未实现**（R-119） |
 | D-12（升级） | 0.3 每会话挂 agent preset 的处置 | **待裁决**，见 `m10/M10-B_decisions.md` |
+
+---
+
+## 第三批（2026-12-18）：M10-D（部分）+ M10-J-4 / J-5 / J-6
+
+### M10-D（UI 体验与可达性补齐）
+
+| 条目 | 优先级 | 执行记录 | 代码 | 状态 / 证据 |
+| --- | --- | --- | --- | --- |
+| M10-D-1 i18n | P1 | `m10/M10-D-1_D-2_D-4.md` | DONE | 改动前 101 行中文 UI 文案（93 片段）→ 新增 116 个 `task.*` + 2 个 `submit.receipt.reason.*` key（en/zh，en 零 CJK）；红 0 pass/10 fail → 绿 agent-task-center 75/0、i18n+context 252/0 |
+| M10-D-2 可访问性 | P1 | 同上 | DONE | `aria-expanded/controls`、`aria-live`、label、步骤状态文字、焦点管理；AT-23 三判据达成（单测） |
+| M10-D-4 窄屏 | P2 | 同上 | DONE | <400px 卡片按钮/处置输入/步骤区/收据条 |
+| M10-D-6 定时任务 hook | P1 | `m10/M10-D-6_D-8_D-10.md` | DONE（主体） | 红 0 pass/6 fail → 绿 8 pass；按 directory 单例 + 引用计数 + 200ms 去抖 + 单飞 + 错误态；**去标题前缀 BLOCKED**（需改 `src/schedule/worker.ts`，决策点 D14） |
+| M10-D-8 终端面板 | P2 | 同上 | **待裁决** | 零消费方 + 路由重定向仍成立；但**阻塞依据与实测不符**（in-tree `/pty` 已挂载、前端就位）→ 决策点 D12 |
+| M10-D-10 死代码 | P2 | 同上 | 部分 | 删 `context.ts` `mergeSystemPrompts`（零调用方）与 `task-panel.tsx` 未使用 `onClose`；**未删** `read-model.ts:417 listProjections`（唯一调用方是测试断言，删则降断言，决策点 D13）与 `octo-runtime:336`（任务书所指实为 `:383` 会话搜索路由，属 M10-C-3） |
+| M10-D-3 / D-5 / D-7 / D-9 | P1 | — | **未执行** | 骨架屏/loading、子会话恢复失败、`planOf` 透出 `ok`/`reason`、可靠性（SSE/Last-Event-ID/节流/虚拟化/plans 只增不减/收据 store 卸载/perf-log dispose/离线提示） |
+
+### M10-J（发布验收与账本整改）
+
+| 条目 | 执行记录 | 状态 | 要点 |
+| --- | --- | --- | --- |
+| M10-J-1 打包与平台 | — | 未执行 | 本轮只有 `--dir` 打包验证；DMG / 签名公证 / GUI 冒烟 / Windows 未执行 |
+| M10-J-2 稳定性与性能复测 | — | 未执行 | 8h soak 与长历史分项复测 |
+| M10-J-3 数据迁移 | — | **BLOCKED（需授权的脱敏副本）** | |
+| M10-J-4 失败 triage | `m10/M10-J-4.md` | DONE | 10 条失败在干净基线与 dev 同样失败 → **本分支零引入**；已修 3 条陈旧测试（断言不降）；余 7 条待裁决（CORS ×2、UI fallback ×5）。**方法学更正**：worktree 须拷入 gitignored 的 `src/provider/models-snapshot.js`，否则出现伪失败 |
+| M10-J-5 证据可信度 | `m10/M10-J-5.md` | DONE | `verify-delegation-provider.ts` 可失败（注入 → exit 1）+ `--self-test`；`electron-runtime-smoke` / `verify-packaged-runtime` 断言真实可失败（篡改 manifest → exit 1）；CI dsh-runtime **fail-not-skip** + 版本钉住 + skip 白名单门禁 + pass>0；`publish.yml` 新增 `verify-packaged` job。**两个 workflow 未实际运行验证** |
+| M10-J-6 账本一致性 | `m10/M10-J-6.md` | DONE | 9 项点名问题全部处置（R-94 去重 → R-127、R-105 补 `planOf` 位置、TEST_REPORT / TEST_MATRIX 索引 / FINAL_ACCEPTANCE / RELEASE_CHECKLIST 口径警示、四向核对机制） |
+
+### 本批测试证据（串行，固定二进制 bun 1.3.13，真实 DSH 0.2.2-rc.5）
+
+| 项目 | 本分支 | 干净基线 `02bd77c9c` |
+| --- | --- | --- |
+| typecheck（opencode / app / desktop） | exit 0 / 0 / 0 | — |
+| `test/runtime`（真实 DSH） | **607 pass / 9 skip / 0 fail**（616 / 87，exit 0） | 504 / 9 / 0（513 / 66） |
+| `test/server` | **291 pass / 1 todo / 7 fail** | 288 / 1 / 10 |
+| `packages/app` 全量 `./octoapp` | **1960 pass / 278 fail / 3 errors**（2238 / 206） | 1913 / 278 / 3（2193 / 200） |
+| `packages/desktop` | 241 pass / 0 fail | 241 / 0 |
+
+### 本批新增决策点（需用户确认）
+
+| 编号 | 决策 | 本轮采用 |
+| --- | --- | --- |
+| D12 | 终端面板是否提前接通（实测可能不依赖 G3） | **未接通未删除**，按闸门标注待裁决 |
+| D13 | `read-model.ts:417 listProjections` 是否删除（唯一调用方是测试断言） | **保留**（删则降低断言） |
+| D14 | 定时会话识别去标题前缀（需改 `src/schedule/worker.ts`，且会改变既有断言） | **未改** |
+| D15 | 15 个非中英 locale 的 `task.*` 翻译 | **未补**（运行时回落中文） |
+| D16 | 任务文案两份真相（`context/agent-task.ts` 硬编码 vs 组件 key 映射）是否授权统一 | **未统一**（该文件本轮禁改） |
+| D17 | `test/server` 余 7 条：CORS 静态 allowHeaders 补两个头 / UI fallback 503 口径 | **未改**（待裁决） |
+| D18 | CI `verify-packaged` 依赖仓库变量 `OCTO_DSH_SOURCE` / `OCTO_DSH_NODE_BIN` | 需配置，否则阻断发布 |

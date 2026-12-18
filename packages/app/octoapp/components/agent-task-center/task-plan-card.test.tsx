@@ -224,7 +224,9 @@ describe("TaskPlanCard", () => {
 
     // The request is still in flight: the label and the greyed-out state must
     // not wait for the plan snapshot the server has not confirmed yet.
-    const { root, dispose } = mount({ ...actions, pending: "继续中…" }, { ...running, paused: true })
+    // M10-D-1: `pending` is an i18n key now, so the control's state machine
+    // cannot depend on the rendered language.
+    const { root, dispose } = mount({ ...actions, pending: "task.pending.continue" }, { ...running, paused: true })
     try {
       const toggle = control(root)
       expect(toggle.textContent).toBe("继续中…")

@@ -229,7 +229,8 @@ test("schedule.* 事件触发索引刷新(任务删除后闹钟映射消失)", a
       type: "schedule.updated",
       properties: { taskID: "sch_live", info: value.tasks[0] },
     })
-    await Bun.sleep(50)
+    // M10-D-6:hook 对 schedule.* 事件做了 200ms 去抖,断言前需等过去抖窗口。
+    await Bun.sleep(400)
     expect(value.calls.length).toBeGreaterThan(before)
   } finally {
     value.dispose()

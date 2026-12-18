@@ -11,7 +11,7 @@
 //
 // Exits 0 and prints one `PACKAGED_RUNTIME {...}` line on success.
 import { execFileSync, spawn } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -52,8 +52,14 @@ const licenseAssets = {
   notices: path.join(resources, manifest.licenses?.notices ?? "THIRD_PARTY_NOTICES.md"),
   inventory: path.join(resources, manifest.licenses?.packages ?? "THIRD_PARTY_PACKAGES.md"),
 }
-for (const [label, target] of Object.entries(licenseAssets)) {
-  if (!existsSync(target)) throw new Error(`missing packaged licence asset ${label}: ${target}`)
+// A licence asset that exists but is empty ships nothing: check the content
+// length, not just the path (the previous `licenseAssets > 0` in `result.ok`
+// was the length of this object literal and could never fail — M10-J-5).
+const licenseBytes = Object.fromEntries(
+  Object.entries(licenseAssets).map(([label, target]) => [label, existsSync(target) ? statSync(target).size : 0]),
+)
+for (const [label, bytes] of Object.entries(licenseBytes)) {
+  if (bytes === 0) throw new Error(`missing or empty packaged licence asset ${label}: ${licenseAssets[label]}`)
 }
 
 const root = mkdtempSync(path.join(tmpdir(), "octo-packaged-runtime-"))
@@ -142,15 +148,20 @@ const result = {
   healthOk: health.ok === true,
   sessionItems: Array.isArray(sessions.items) ? sessions.items.length : -1,
   rejectsMissingToken: unauthorized.status === 401,
-  licenseAssets: Object.keys(licenseAssets).length,
+  // The DSH entry point that actually ran must be the version the manifest
+  // promises, otherwise the packaged app ships an unrecorded runtime.
+  packagedDshVersion: JSON.parse(readFileSync(path.join(path.dirname(path.dirname(dsh)), "package.json"), "utf8")).version,
+  licenseBytes,
   controlPlane: handshake.url,
 }
+result.dshVersionMatches = result.packagedDshVersion === manifest.dsh.version
 result.ok =
   result.usesPackagedNode &&
   result.healthOk &&
   result.sessionItems >= 0 &&
   result.rejectsMissingToken &&
-  result.licenseAssets > 0
+  result.dshVersionMatches &&
+  Object.values(licenseBytes).every((bytes) => bytes > 0)
 
 child.kill("SIGTERM")
 await new Promise((resolve) => setTimeout(resolve, 500))

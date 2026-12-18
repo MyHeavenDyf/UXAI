@@ -1,5 +1,11 @@
 # 测试报告
 
+> **⚠️ 口径更新（2026-12-18，M10-J-6）**：本报告是**阶段 9（2026-12-14）当时口径**的历史记录，
+> 其中的 `172 pass / 8 skip`、`9/9`、`8 小时 soak` 等数字**不是当前口径**。
+> 当前口径见 `TEST_MATRIX.md` **§30–§31**（2026-12-18：`test/runtime` 真实 DSH **607 pass / 9 skip / 0 fail**；
+> `test/server` 288 pass / 1 todo / 10 fail；`packages/app` 1943 pass / 278 fail / 3 errors；`packages/desktop` 241 pass / 0 fail；
+> 打包 `--dir` 验证通过）与 `m10/README.md`。
+
 **状态：** 阶段 9 完成并完成第八轮 P1 整改；R-56 为中风险跟踪项。
 **日期：** 2026-12-14
 **分支 / HEAD：** `exp/harness-base-switch`（功能验收 `c77535198`；打包 `d62494284`；文档签收 `4880292fb`）

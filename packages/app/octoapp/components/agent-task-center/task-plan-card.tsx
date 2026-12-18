@@ -1,7 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js"
 import { createStore, produce } from "solid-js/store"
 import {
-  acceptanceText,
   formatElapsed,
   latestMilestones,
   needsSignOff,
@@ -10,11 +9,27 @@ import {
   stepElapsed,
   stepNeedsConfirmation,
   stepOrphaned,
-  stepStatusText,
   type AgentTaskPlan,
   type AgentTaskStep,
 } from "@/context/agent-task"
 import type { RuntimePlan, RuntimeStep } from "./plan-runtime"
+import { useTaskText, type TaskPendingKey, type TaskTextKey, type TaskTranslate } from "./text"
+
+const statusKey: Record<AgentTaskStep["status"], TaskTextKey> = {
+  queued: "task.status.queued",
+  running: "task.status.running",
+  succeeded: "task.status.succeeded",
+  failed: "task.status.failed",
+  cancelled: "task.status.cancelled",
+}
+
+const acceptanceKey: Record<AgentTaskPlan["acceptance"], TaskTextKey> = {
+  pending: "task.acceptance.pending",
+  accepted: "task.acceptance.accepted",
+  rejected: "task.acceptance.rejected",
+  partial: "task.acceptance.partial",
+  cancelled: "task.acceptance.cancelled",
+}
 
 const statusColor: Record<AgentTaskStep["status"], string> = {
   queued: "var(--octo-text-tertiary, #9a9a9a)",
@@ -98,20 +113,41 @@ const ellipsis = {
 } as const
 
 /**
+ * M10-D-4: below 400px the fixed geometries (button `min-width`, the 160px
+ * disposition/sign-off inputs, the step rows) squeeze the card past the
+ * viewport. CSS only — no resize listener, no layout thrash.
+ */
+const NARROW_STYLE = `
+@media (max-width: 400px) {
+  [data-component="agent-task-card"] button { min-width: 0; }
+  [data-component="agent-task-card"] [data-agent-task-disposition-detail],
+  [data-component="agent-task-card"] [data-agent-task-approve-detail] { min-width: 0; width: 100%; box-sizing: border-box; }
+  [data-component="agent-task-card"] [data-agent-task-step] > div:first-child { flex-wrap: wrap; row-gap: 2px; }
+  [data-component="agent-task-card"] [data-agent-task-steps] { max-height: 220px; }
+}
+`
+
+/**
  * Why the plan cannot continue on its own (M8-07). `route-unknown` is the
  * only reason the server records today: the session never recorded the route
  * it runs on, so nothing may fall back to a default model.
  */
-export function blockedText(blocked: { reason: string; at: number }) {
-  if (blocked.reason === "route-unknown") return "需要重新发起：会话没有记录运行路由，先发送一条消息后再继续。"
-  return `需要人工处理：${blocked.reason}`
+export function blockedText(blocked: { reason: string; at: number }, t: TaskTranslate) {
+  if (blocked.reason === "route-unknown") return t("task.card.blocked.routeUnknown")
+  return t("task.card.blocked.manual", { reason: blocked.reason })
 }
 
 export function TaskPlanCard(props: {
   plan: AgentTaskPlan
   busy?: boolean
-  /** What the in-flight operator action is, e.g. "取消中…": a transition is not a state change yet. */
-  pending?: string
+  /**
+   * What the in-flight operator action is, as an i18n key: a transition is not
+   * a state change yet. The card's state machine compares keys, never rendered
+   * text, so an English UI behaves exactly like a Chinese one.
+   */
+  pending?: TaskPendingKey
+  /** Translator of the surrounding app; the card falls back to the live provider, then to the source text. */
+  t?: (key: string, params?: Record<string, string | number>) => string
   compact?: boolean
   /** Nested inside the composer dock: the dock's summary row carries the status and refresh. */
   inline?: boolean
@@ -133,6 +169,7 @@ export function TaskPlanCard(props: {
   onApprove?: (stepId: string, input: { detail?: string; evidence?: string; passed?: boolean }) => void
 }) {
   const progress = createMemo(() => planProgress(props.plan))
+  const t = useTaskText(props.t)
   const active = createMemo(() => planIsActive(props.plan))
   /**
    * Lifecycle phase reported by the server. `pausing`/`resuming` mean the
@@ -169,6 +206,12 @@ export function TaskPlanCard(props: {
   const milestones = createMemo(() => latestMilestones(props.plan))
   const [approveStep, setApproveStep] = createSignal<string>()
   const [detail, setDetail] = createSignal("")
+  /** M10-D-2: the sign-off form takes focus when it opens and hands it back to its opener. */
+  let signOffOrigin: HTMLElement | undefined
+  let approveInput: HTMLInputElement | undefined
+  /** M10-D-2: the same hand-off for the retry confirmation, which is a destructive second step. */
+  let retryOrigin: HTMLElement | undefined
+  let retryConfirm: HTMLButtonElement | undefined
   /**
    * M9-18: one decision per step, ever. `sent` stays set until the plan
    * snapshot shows the step out of `awaiting_disposition` (or the action
@@ -232,6 +275,31 @@ export function TaskPlanCard(props: {
     if (!step || !needsSignOff(step)) setApproveStep(undefined)
   })
 
+  /** M10-D-2: opening the form moves focus into it; closing it returns focus to the opener. */
+  createEffect(
+    on(approveStep, (stepId, previous) => {
+      if (stepId) {
+        queueMicrotask(() => approveInput?.focus())
+        return
+      }
+      if (previous && signOffOrigin?.isConnected) signOffOrigin.focus()
+    }),
+  )
+
+  /** M10-D-2: the retry confirmation is a second, destructive step — focus follows it. */
+  createEffect(
+    on(
+      () => dispose.armed,
+      (armed, previous) => {
+        if (armed) {
+          queueMicrotask(() => retryConfirm?.focus())
+          return
+        }
+        if (previous && retryOrigin?.isConnected) retryOrigin.focus()
+      },
+    ),
+  )
+
   const submitApproval = (passed: boolean) => {
     const stepId = approveStep()
     if (!stepId) return
@@ -292,9 +360,7 @@ export function TaskPlanCard(props: {
       (paused() || active()),
   )
   /** A pause/continue request in flight: its own click already decided the control is spent. */
-  const togglePending = createMemo(
-    () => props.pending?.startsWith("继续") === true || props.pending?.startsWith("暂停") === true,
-  )
+  const togglePending = createMemo(() => props.pending === "task.pending.continue" || props.pending === "task.pending.pause")
   /**
    * M9-19: a transitional phase is an unconfirmed stop, and the server only
    * resolves it when the same operation is issued again. The control therefore
@@ -314,18 +380,18 @@ export function TaskPlanCard(props: {
    * click look like nothing happened.
    */
   const toggleLabel = createMemo(() => {
-    if (props.pending?.startsWith("继续")) return "继续中…"
-    if (props.pending?.startsWith("暂停")) return "暂停中…"
-    if (phase() === "pausing") return "暂停中…"
-    if (phase() === "resuming") return "恢复中…"
-    return canPause() ? "暂停" : "继续执行"
+    if (props.pending === "task.pending.continue") return t("task.action.continuing")
+    if (props.pending === "task.pending.pause") return t("task.action.pausing")
+    if (phase() === "pausing") return t("task.action.pausing")
+    if (phase() === "resuming") return t("task.action.resuming")
+    return canPause() ? t("task.action.pause") : t("task.action.resume")
   })
 
   /** A cancel whose stop is unconfirmed is not a finished plan: the control reports the wait. */
   const cancelDisabled = createMemo(() => props.busy === true)
   const cancelLabel = createMemo(() => {
-    if (props.pending?.startsWith("取消") || cancelling()) return "取消中…"
-    return "取消任务"
+    if (props.pending === "task.pending.cancel" || cancelling()) return t("task.action.cancelling")
+    return t("task.action.cancel")
   })
 
   /** The operation the control re-issues: the phase decides before the snapshot does. */
@@ -339,35 +405,51 @@ export function TaskPlanCard(props: {
 
   /** Pausing is an operator state on top of the plan's own outcome, so both stay visible. */
   const statusChips = () => (
-    <>
+    // M10-D-2: every chip is a state change the operator did not trigger
+    // themselves (server phase, acceptance, auto-continue) — announced politely.
+    <span role="status" aria-live="polite" style={{ display: "contents" }}>
       {/* The click is the first fact the operator has: the chip follows it, not the snapshot that arrives later. */}
-      <Show when={phase() === "pausing" || props.pending?.startsWith("暂停")}>
-        <span style={{ ...chipStyle, color: "var(--octo-warning, #b26a00)", background: "var(--octo-warning-a10, rgba(178,106,0,0.10))" }}>暂停中</span>
+      <Show when={phase() === "pausing" || props.pending === "task.pending.pause"}>
+        <span style={{ ...chipStyle, color: "var(--octo-warning, #b26a00)", background: "var(--octo-warning-a10, rgba(178,106,0,0.10))" }}>
+          {t("task.chip.pausing")}
+        </span>
       </Show>
-      <Show when={phase() === "resuming" || props.pending?.startsWith("继续")}>
-        <span style={{ ...chipStyle, color: "var(--octo-brand, #0a59f7)", background: "var(--octo-brand-a8, rgba(10,89,247,0.08))" }}>恢复中</span>
+      <Show when={phase() === "resuming" || props.pending === "task.pending.continue"}>
+        <span style={{ ...chipStyle, color: "var(--octo-brand, #0a59f7)", background: "var(--octo-brand-a8, rgba(10,89,247,0.08))" }}>
+          {t("task.chip.resuming")}
+        </span>
       </Show>
-      <Show when={cancelling() || props.pending?.startsWith("取消")}>
-        <span style={{ ...chipStyle, color: "var(--octo-danger, #d93025)", background: "var(--octo-danger-a10, rgba(217,48,37,0.10))" }}>取消中</span>
+      <Show when={cancelling() || props.pending === "task.pending.cancel"}>
+        <span style={{ ...chipStyle, color: "var(--octo-danger, #d93025)", background: "var(--octo-danger-a10, rgba(217,48,37,0.10))" }}>
+          {t("task.chip.cancelling")}
+        </span>
       </Show>
       <Show when={paused() && !transitioning()}>
-        <span style={{ ...chipStyle, color: "var(--octo-warning, #b26a00)", background: "var(--octo-warning-a10, rgba(178,106,0,0.10))" }}>已暂停</span>
+        <span style={{ ...chipStyle, color: "var(--octo-warning, #b26a00)", background: "var(--octo-warning-a10, rgba(178,106,0,0.10))" }}>
+          {t("task.chip.paused")}
+        </span>
       </Show>
       <Show when={blocked()}>
-        <span style={{ ...chipStyle, color: "var(--octo-danger, #d93025)", background: "var(--octo-danger-a10, rgba(217,48,37,0.10))" }}>需要重新发起</span>
+        <span style={{ ...chipStyle, color: "var(--octo-danger, #d93025)", background: "var(--octo-danger-a10, rgba(217,48,37,0.10))" }}>
+          {t("task.chip.blocked")}
+        </span>
       </Show>
       {/* An unconfirmed stop is not a final outcome: it must not read as "已验收" / "已取消". */}
       <Show when={!transitioning() || (props.plan.acceptance !== "accepted" && props.plan.acceptance !== "cancelled")}>
         <span style={{ ...chipStyle, ...(chip[props.plan.acceptance] ?? chip.pending) }}>
-          {acceptanceText[props.plan.acceptance]}
+          {t(acceptanceKey[props.plan.acceptance])}
         </span>
       </Show>
       <Show when={props.plan.autoContinue === "submitted"}>
-        <span style={{ ...chipStyle, color: "var(--octo-brand, #0a59f7)", background: "var(--octo-brand-a8, rgba(10,89,247,0.08))" }}>已自动继续</span>
+        <span style={{ ...chipStyle, color: "var(--octo-brand, #0a59f7)", background: "var(--octo-brand-a8, rgba(10,89,247,0.08))" }}>
+          {t("task.chip.autoContinue.submitted")}
+        </span>
       </Show>
       {/* M9-23: a restart asked the session to continue and the server has not confirmed it yet. */}
       <Show when={props.plan.autoContinue === "pending"}>
-        <span style={{ ...chipStyle, color: "var(--octo-brand, #0a59f7)", background: "var(--octo-brand-a8, rgba(10,89,247,0.08))" }}>待自动继续</span>
+        <span style={{ ...chipStyle, color: "var(--octo-brand, #0a59f7)", background: "var(--octo-brand-a8, rgba(10,89,247,0.08))" }}>
+          {t("task.chip.autoContinue.pending")}
+        </span>
       </Show>
       {/* M9-23: a transient provider condition (rate limit, network) with its own retry time. */}
       <Show when={props.plan.waiting}>
@@ -377,11 +459,11 @@ export function TaskPlanCard(props: {
             title={`${waiting().reason} · ${new Date(waiting().retryAt).toLocaleString()}`}
             style={{ ...chipStyle, color: "var(--octo-warning, #b26a00)", background: "var(--octo-warning-a10, rgba(178,106,0,0.10))" }}
           >
-            等待中（{waiting().reason}，{new Date(waiting().retryAt).toLocaleTimeString()}）
+            {t("task.chip.waiting", { reason: waiting().reason, time: new Date(waiting().retryAt).toLocaleTimeString() })}
           </span>
         )}
       </Show>
-    </>
+    </span>
   )
 
   return (
@@ -398,10 +480,11 @@ export function TaskPlanCard(props: {
         gap: props.inline ? "6px" : "8px",
       }}
     >
+      <style>{NARROW_STYLE}</style>
       <Show when={!props.inline}>
         <div style={{ display: "flex", "align-items": "center", gap: "8px" }}>
           <span style={{ "font-size": "14px", "font-weight": 600, color: "var(--octo-text-primary, #191919)", ...ellipsis }}>
-            {props.plan.title ?? "长程任务"}
+            {props.plan.title ?? t("task.card.title")}
           </span>
           {statusChips()}
           <span style={{ "font-size": "12px", color: "var(--octo-text-secondary, #777)" }}>
@@ -411,7 +494,7 @@ export function TaskPlanCard(props: {
           <Show when={props.onRefresh}>
             {/* M9-22: an in-flight action must never lock the operator out of a refresh. */}
             <button type="button" style={smallButton} onClick={() => props.onRefresh?.()}>
-              刷新
+              {t("task.card.refresh")}
             </button>
           </Show>
         </div>
@@ -421,26 +504,42 @@ export function TaskPlanCard(props: {
         </div>
 
         <div style={{ display: "flex", gap: "10px", "font-size": "12px", color: "var(--octo-text-secondary, #666)", "flex-wrap": "wrap" }}>
-          <span>成功 {props.plan.counts.succeeded}</span>
+          <span>
+            {t("task.card.counts.succeeded")} {props.plan.counts.succeeded}
+          </span>
           <Show when={executed() !== progress().done}>
             {/* Executed is not verified: an unverified success must not read as progress. */}
-            <span>执行完成 {executed()}</span>
-            <span>验证通过 {progress().done}</span>
+            <span>
+              {t("task.card.counts.executed")} {executed()}
+            </span>
+            <span>
+              {t("task.card.counts.verified")} {progress().done}
+            </span>
           </Show>
-          <span>运行 {props.plan.counts.running}</span>
-          <span>等待 {runnable()}</span>
+          <span>
+            {t("task.card.counts.running")} {props.plan.counts.running}
+          </span>
+          <span>
+            {t("task.card.counts.queued")} {runnable()}
+          </span>
           <Show when={dead() > 0}>
-            <span style={{ color: "var(--octo-danger, #d93025)" }}>阻塞 {dead()}</span>
+            <span style={{ color: "var(--octo-danger, #d93025)" }}>
+              {t("task.card.counts.blocked")} {dead()}
+            </span>
           </Show>
-          <span>失败 {props.plan.counts.failed}</span>
-          <span>取消 {props.plan.counts.cancelled}</span>
+          <span>
+            {t("task.card.counts.failed")} {props.plan.counts.failed}
+          </span>
+          <span>
+            {t("task.card.counts.cancelled")} {props.plan.counts.cancelled}
+          </span>
         </div>
       </Show>
 
       <Show when={blocked()}>
         {(value) => (
           <div data-agent-task-blocked style={{ "font-size": "12px", color: "var(--octo-danger, #d93025)" }}>
-            {blockedText(value())}
+            {blockedText(value(), t)}
           </div>
         )}
       </Show>
@@ -459,9 +558,9 @@ export function TaskPlanCard(props: {
               if (!value) return ""
               // The evidence id is an internal handle: it stays in the tooltip.
               return [
-                value.passed ? "验证通过" : "验证未通过",
+                value.passed ? t("task.step.verification.passed") : t("task.step.verification.failed"),
                 value.detail ?? "",
-                value.approver ? `签收 ${value.approver}` : "",
+                value.approver ? t("task.step.verification.approver", { approver: value.approver }) : "",
               ]
                 .filter(Boolean)
                 .join(" · ")
@@ -472,6 +571,7 @@ export function TaskPlanCard(props: {
               <div data-agent-task-step={step.stepId} style={{ display: "flex", "flex-direction": "column", gap: "2px", padding: "3px 0" }}>
                 <div style={{ display: "flex", "align-items": "center", gap: "8px", "font-size": "13px", color: "var(--octo-text-primary, #191919)" }}>
                   <span
+                    aria-hidden="true"
                     style={{
                       width: "7px",
                       height: "7px",
@@ -484,44 +584,46 @@ export function TaskPlanCard(props: {
                     {step.spec.title}
                   </span>
                   <span style={{ "font-size": "12px", color: statusColor[step.status], "flex-shrink": 0 }}>
-                    {stepStatusText[step.status]}
+                    {t(statusKey[step.status])}
                   </span>
                   <Show when={step.attempts > 1}>
                     <span style={{ "font-size": "12px", color: "var(--octo-text-tertiary, #999)", "flex-shrink": 0 }}>
-                      第 {step.attempts} 次
+                      {t("task.step.attempt", { count: step.attempts })}
                     </span>
                   </Show>
                   {/* How long this attempt has been running: a live step and a hung one look the same otherwise. */}
                   <Show when={stepElapsed(step)}>
                     {(elapsed) => (
-                      <span style={{ "font-size": "11px", color: "var(--octo-text-tertiary, #999)", "flex-shrink": 0 }}>已运行 {formatElapsed(elapsed())}</span>
+                      <span style={{ "font-size": "11px", color: "var(--octo-text-tertiary, #999)", "flex-shrink": 0 }}>
+                        {t("task.step.elapsed", { elapsed: formatElapsed(elapsed()) })}
+                      </span>
                     )}
                   </Show>
                   <Show when={unsettled}>
                     <Show when={stepOrphaned(step)}>
-                      <span style={{ "font-size": "11px", color: "var(--octo-danger, #d93025)", "flex-shrink": 0 }}>执行进程已失联</span>
+                      <span style={{ "font-size": "11px", color: "var(--octo-danger, #d93025)", "flex-shrink": 0 }}>{t("task.step.orphaned")}</span>
                     </Show>
                     <Show when={(step as RuntimeStep).executorAlive === false}>
-                      <span style={{ "font-size": "11px", color: "var(--octo-danger, #d93025)", "flex-shrink": 0 }}>执行器已退出</span>
+                      <span style={{ "font-size": "11px", color: "var(--octo-danger, #d93025)", "flex-shrink": 0 }}>{t("task.step.executorExited")}</span>
                     </Show>
                     <Show when={(step as RuntimeStep).leaseExpiresAt !== undefined && (step as RuntimeStep).leaseExpiresAt! <= Date.now()}>
-                      <span style={{ "font-size": "11px", color: "var(--octo-danger, #d93025)", "flex-shrink": 0 }}>租约已过期</span>
+                      <span style={{ "font-size": "11px", color: "var(--octo-danger, #d93025)", "flex-shrink": 0 }}>{t("task.step.leaseExpired")}</span>
                     </Show>
                   </Show>
                   {/* A side-effect step that failed with an unknown external effect waits for an operator (M8-05). */}
                   <Show when={(step as RuntimeStep).state === "awaiting_disposition"}>
-                    <span style={{ "font-size": "11px", color: "var(--octo-warning, #b26a00)", "flex-shrink": 0 }}>等待处置</span>
+                    <span style={{ "font-size": "11px", color: "var(--octo-warning, #b26a00)", "flex-shrink": 0 }}>{t("task.step.awaitingDisposition")}</span>
                   </Show>
                   {/* Only meaningful while it gates the step; otherwise it is noise. */}
                   <Show when={stepNeedsConfirmation(step) && step.spec.sideEffect}>
-                    <span style={{ "font-size": "11px", color: "var(--octo-warning, #b26a00)", "flex-shrink": 0 }}>副作用</span>
+                    <span style={{ "font-size": "11px", color: "var(--octo-warning, #b26a00)", "flex-shrink": 0 }}>{t("task.step.sideEffect")}</span>
                   </Show>
                   <Show when={step.blocked}>
-                    <span style={{ "font-size": "11px", color: "var(--octo-danger, #d93025)", "flex-shrink": 0 }}>依赖未满足</span>
+                    <span style={{ "font-size": "11px", color: "var(--octo-danger, #d93025)", "flex-shrink": 0 }}>{t("task.step.dependencyUnmet")}</span>
                   </Show>
                   <Show when={stepNeedsConfirmation(step)}>
                     <span style={{ "font-size": "11px", color: "var(--octo-danger, #d93025)", "flex-shrink": 0 }}>
-                      {step.confirmationExpired === true ? "确认已过期" : "等待确认"}
+                      {step.confirmationExpired === true ? t("task.step.confirmationExpired") : t("task.step.awaitingConfirmation")}
                     </span>
                     {/* The single gated step is handled by the primary action below. */}
                     <Show when={props.onForce && confirmSteps().length > 1}>
@@ -531,25 +633,37 @@ export function TaskPlanCard(props: {
                         disabled={props.busy}
                         onClick={() => props.onForce?.(step.stepId)}
                       >
-                        确认恢复
+                        {t("task.step.force")}
                       </button>
                     </Show>
                   </Show>
                   <Show when={needsSignOff(step) && props.onApprove}>
-                    <button type="button" style={smallButton} disabled={props.busy} onClick={() => setApproveStep(step.stepId)}>
-                      签收
+                    <button
+                      type="button"
+                      data-agent-task-signoff={step.stepId}
+                      style={smallButton}
+                      disabled={props.busy}
+                      onClick={(event) => {
+                        // M10-D-2: the form that opens takes focus, and closing it hands focus back here.
+                        signOffOrigin = event.currentTarget
+                        setApproveStep(step.stepId)
+                      }}
+                    >
+                      {t("task.step.signOff")}
                     </button>
                   </Show>
                 </div>
                 {/* Only while it can still matter: who is executing a live or broken step. */}
                 <Show when={(step.status === "running" || step.status === "failed") && (step as RuntimeStep).workerAgent}>
                   {(agent) => (
-                    <div style={{ "margin-left": "15px", "font-size": "11px", color: "var(--octo-text-secondary, #777)" }}>执行 Agent {agent()}</div>
+                    <div style={{ "margin-left": "15px", "font-size": "11px", color: "var(--octo-text-secondary, #777)" }}>
+                      {t("task.step.workerAgent", { agent: agent() })}
+                    </div>
                   )}
                 </Show>
                 <Show when={verification()}>
                   <div
-                    title={[verification(), step.verification?.evidenceId ? `证据 ${step.verification.evidenceId}` : ""]
+                    title={[verification(), step.verification?.evidenceId ? t("task.step.verification.evidence", { evidenceId: step.verification.evidenceId }) : ""]
                       .filter(Boolean)
                       .join(" · ")}
                     style={{
@@ -586,10 +700,10 @@ export function TaskPlanCard(props: {
                 <Show when={stepNeedsConfirmation(step) && step.spec.sideEffect}>
                   <div style={{ "margin-left": "15px", "font-size": "11px", color: "var(--octo-warning, #b26a00)", "line-height": "1.4" }}>
                     {step.confirmationExpired === true
-                      ? "上一次的确认已过期且未被使用：重新确认后才会再次执行。"
+                      ? t("task.step.sideEffectNote.expired")
                       : step.effectOutcome === "not-started"
-                        ? "上次执行在产生外部副作用前就失败了。"
-                        : "上次执行结果不确定：外部操作可能已经发生，重新确认后才会再次执行。"}
+                        ? t("task.step.sideEffectNote.notStarted")
+                        : t("task.step.sideEffectNote.unknown")}
                   </div>
                 </Show>
                 {/* M9-18: a step that failed with an unknown external effect is
@@ -612,15 +726,24 @@ export function TaskPlanCard(props: {
                     }}
                   >
                     <div style={{ color: "var(--octo-warning, #b26a00)", "line-height": "1.4" }}>
-                      {step.spec.title}：外部操作结果不确定，可能已经生效，也可能没有。请决定如何处置。
+                      {t("task.disposition.title", { title: step.spec.title })}
                     </div>
                     <Show when={step.lastError}>
                       <div style={{ color: "var(--octo-danger, #d93025)", "line-height": "1.4" }}>{step.lastError}</div>
                     </Show>
+                    {/* M10-D-2: a placeholder is not a label; the input is named for assistive tech. */}
+                    <label
+                      for={`octo-disposition-detail-${step.stepId}`}
+                      style={{ "font-size": "11px", color: "var(--octo-text-secondary, #666)" }}
+                    >
+                      {t("task.disposition.detail.label")}
+                    </label>
                     <input
+                      id={`octo-disposition-detail-${step.stepId}`}
                       data-agent-task-disposition-detail
+                      aria-label={t("task.disposition.detail.label")}
                       value={dispose.detail[step.stepId] ?? ""}
-                      placeholder="处置说明（认定已完成必填）"
+                      placeholder={t("task.disposition.detail.placeholder")}
                       onInput={(event) => setDispose("detail", step.stepId, event.currentTarget.value)}
                       style={{ ...smallButton, cursor: "text", "min-width": "160px" }}
                     />
@@ -636,7 +759,7 @@ export function TaskPlanCard(props: {
                         }
                         onClick={() => sendDisposition(step.stepId, "completed")}
                       >
-                        认定已完成
+                        {t("task.disposition.action.completed")}
                       </button>
                       <button
                         type="button"
@@ -645,41 +768,45 @@ export function TaskPlanCard(props: {
                         disabled={props.busy === true || dispose.sent[step.stepId] !== undefined}
                         onClick={() => sendDisposition(step.stepId, "terminated")}
                       >
-                        终止
+                        {t("task.disposition.action.terminated")}
                       </button>
                       <button
                         type="button"
                         data-agent-task-disposition-action="retry"
                         style={smallButton}
                         disabled={props.busy === true || dispose.sent[step.stepId] !== undefined}
-                        onClick={() => setDispose("armed", step.stepId)}
+                        onClick={(event) => {
+                          retryOrigin = event.currentTarget
+                          setDispose("armed", step.stepId)
+                        }}
                       >
-                        授权重试
+                        {t("task.disposition.action.retry")}
                       </button>
                     </div>
                     {/* A retry runs the external operation again: it may happen twice. */}
                     <Show when={dispose.armed === step.stepId}>
                       <div style={{ color: "var(--octo-danger, #d93025)", "line-height": "1.4" }}>
-                        警告：授权重试会再次执行该外部操作，副作用可能发生两次。请确认上一次确实没有生效。
+                        {t("task.disposition.retryWarning")}
                       </div>
                       <div style={{ display: "flex", gap: "6px" }}>
                         <button
                           type="button"
                           data-agent-task-disposition-retry-confirm
+                          ref={retryConfirm}
                           style={{ ...smallButton, color: "var(--octo-danger, #d93025)" }}
                           disabled={props.busy === true || dispose.sent[step.stepId] !== undefined}
                           onClick={() => sendDisposition(step.stepId, "retry")}
                         >
-                          确认重试
+                          {t("task.disposition.confirmRetry")}
                         </button>
                         <button type="button" style={smallButton} onClick={() => setDispose("armed", undefined)}>
-                          取消
+                          {t("task.action.cancel")}
                         </button>
                       </div>
                     </Show>
                     <Show when={dispose.sent[step.stepId] !== undefined}>
-                      <div style={{ color: "var(--octo-text-tertiary, #999)" }}>
-                        已提交处置（{dispose.sent[step.stepId]}），等待服务端确认；重复提交已被阻止。
+                      <div role="status" aria-live="polite" style={{ color: "var(--octo-text-tertiary, #999)" }}>
+                        {t("task.disposition.sent", { action: t(`task.disposition.action.${dispose.sent[step.stepId] as "completed" | "terminated" | "retry"}`) })}
                       </div>
                     </Show>
                   </div>
@@ -692,17 +819,25 @@ export function TaskPlanCard(props: {
 
       <Show when={milestones().length > 0}>
         <div style={{ "font-size": "11px", color: "var(--octo-text-secondary, #777)", ...ellipsis }}>
-          里程碑：{milestones().map((milestone) => milestone.name).join(" · ")}
+          {t("task.card.milestones", { names: milestones().map((milestone) => milestone.name).join(" · ") })}
         </div>
       </Show>
 
       <Show when={approveStep()}>
         <div style={{ display: "flex", gap: "6px", "align-items": "center", "flex-wrap": "wrap" }}>
+          {/* M10-D-2: the sign-off input is named, and opening the form moves focus into it. */}
+          <label for="octo-approve-detail" style={{ "font-size": "11px", color: "var(--octo-text-secondary, #666)" }}>
+            {t("task.approve.detail.label")}
+          </label>
           <input
+            id="octo-approve-detail"
+            data-agent-task-approve-detail
+            ref={approveInput}
+            aria-label={t("task.approve.detail.label")}
             value={detail()}
             // The server requires a detail or an evidence reference for a
             // passing verdict; the approver is the host's local operator.
-            placeholder="验证说明（通过签收必填）"
+            placeholder={t("task.approve.detail.placeholder")}
             onInput={(event) => setDetail(event.currentTarget.value)}
             style={{ ...smallButton, cursor: "text", "min-width": "160px" }}
           />
@@ -712,7 +847,7 @@ export function TaskPlanCard(props: {
             disabled={props.busy || !detail().trim()}
             onClick={() => submitApproval(true)}
           >
-            确认签收
+            {t("task.approve.confirm")}
           </button>
           {/* A human verdict can also reject: the backend records `passed: false`. */}
           <button
@@ -721,20 +856,22 @@ export function TaskPlanCard(props: {
             disabled={props.busy}
             onClick={() => submitApproval(false)}
           >
-            驳回
+            {t("task.approve.reject")}
           </button>
           <button type="button" style={smallButton} onClick={() => setApproveStep(undefined)}>
-            取消
+            {t("task.action.cancel")}
           </button>
         </div>
       </Show>
 
       <Show when={props.error}>
-        <div style={{ "font-size": "12px", color: "var(--octo-danger, #d93025)" }}>{props.error}</div>
+        <div role="alert" style={{ "font-size": "12px", color: "var(--octo-danger, #d93025)" }}>{props.error}</div>
       </Show>
 
       <Show when={props.pending}>
-        <div style={{ "font-size": "12px", color: "var(--octo-brand, #0a59f7)", "text-align": "right" }}>{props.pending}</div>
+        <div role="status" aria-live="polite" style={{ "font-size": "12px", color: "var(--octo-brand, #0a59f7)", "text-align": "right" }}>
+          {t(props.pending!)}
+        </div>
       </Show>
 
       <Show when={props.onContinue || props.onCancel || props.onPause || props.onForce}>
@@ -786,7 +923,7 @@ export function TaskPlanCard(props: {
                 if (step) props.onForce?.(step.stepId)
               }}
             >
-              {props.pending?.startsWith("确认") ? "确认中…" : "确认恢复"}
+              {props.pending === "task.pending.confirm" ? t("task.action.confirming") : t("task.action.force")}
             </button>
           </Show>
         </div>

@@ -1,5 +1,11 @@
 # 发布检查清单
 
+> **⚠️ 口径更新（2026-12-18，M10-J-6）**：本文状态为**阶段 9 / 第七轮**口径。文中「本轮改动全部在工作区：未提交」
+> 等表述**仅描述当时状态**；M8 / M9 / M10 批次此后**已在本地提交**（`3c0271eca`、`f64ae0e70`），
+> **仍未推送、未合入 dev、不发布**。当前发布相关证据见 `TEST_MATRIX.md` §31（打包 `--dir` 验证通过；
+> DMG / 签名公证 / GUI 冒烟 / Windows 仍未执行）。
+
+
 **状态：** 骨架，阶段 9 使用。发布评审必须逐项签署。
 
 > **状态图例（第七轮评审 §5.2 要求）：**
@@ -250,7 +256,7 @@ submit 控制面判定 + 会话级串行锁、长程任务启动自恢复 + 真�
 ### 12.8 M7 生产可靠性加固（2026-12-17）
 
 - [x] **通过**：M7-1 授权过期可重新确认；M7-2 Session → Runtime 身份绑定；M7-3 Dispatch 状态机（含 M7-5/6/7）；
-      M7-4 副作用失败不自动重放。依据 `M7_RELIABILITY_TASKBOOK.md`，登记为 `RISK_REGISTER.md` R-94…R-100 与 `DECISIONS.md` D-116。
+      M7-4 副作用失败不自动重放。依据 `M7_RELIABILITY_TASKBOOK.md`，登记为 `RISK_REGISTER.md` R-95…R-100 + R-127（原误编为 R-94，2026-12-18 去重）与 `DECISIONS.md` D-116。
 - [x] **通过（本机回归）**：`test/runtime` **259 pass / 134 skip / 0 fail**（55 文件，skip 来自未设置 `OCTO_DSH_BIN`）；
       `packages/app` 任务中心 **14 pass / 0 fail**；`bun typecheck`（opencode + app）通过。
 - [ ] **待补（需真实 DSH 环境）**：双 Runtime 崩溃恢复与进程级 Dispatch 故障注入；本轮用已过期租约/回执状态构造覆盖了状态机与 fencing。

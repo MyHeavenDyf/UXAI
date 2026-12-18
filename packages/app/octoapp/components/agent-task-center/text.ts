@@ -1,0 +1,204 @@
+import { useLanguage } from "@/context/language"
+
+/**
+ * M10-D-1: every operator-visible string of the task center (dock, plan card,
+ * agent topology, disposition and sign-off forms) goes through i18n.
+ *
+ * The components are mounted in three different places: under the app's
+ * `LanguageProvider` (the product), inside an isolated mount, and inside tests
+ * that render them without any provider. `useTaskText` therefore resolves the
+ * live translator when a provider exists and falls back to the Chinese source
+ * text otherwise — a component without a provider is not an English UI, so it
+ * must not silently switch language.
+ *
+ * The fallback table doubles as the key registry: `en.ts` / `zh.ts` must carry
+ * exactly these keys (see `task-center-a11y-i18n.m10.test.tsx`).
+ */
+export const taskTextFallback = {
+  // ── dock ────────────────────────────────────────────────────────────────
+  "task.dock.title": "长程任务",
+  "task.dock.refresh": "刷新",
+  "task.dock.expand": "详情",
+  "task.dock.collapse": "收起",
+  "task.dock.switcher.expand": "切换计划（{{count}}）",
+  "task.dock.switcher.collapse": "收起计划列表",
+  "task.dock.plan.running": "进行中",
+  "task.dock.plan.settled": "已结束",
+  "task.dock.executed": "执行完成 {{done}}/{{total}}",
+  "task.dock.current.pausing": "暂停中 · {{title}}",
+  "task.dock.current.resuming": "恢复中 · {{title}}",
+  "task.dock.current.cancelling": "取消中 · {{title}}",
+  "task.dock.current.paused": "已暂停 · {{title}}",
+  "task.dock.current.pausing.empty": "暂停中",
+  "task.dock.current.resuming.empty": "恢复中",
+  "task.dock.current.cancelling.empty": "取消中",
+  "task.dock.current.paused.empty": "已暂停",
+  "task.dock.current.failedSteps": "有失败步骤",
+  "task.dock.current.pending": "待处理",
+  "task.dock.current.awaitingConfirmation": "等待确认 · {{title}}",
+  "task.dock.current.orphaned": "执行进程已失联 · {{title}}",
+  "task.dock.current.step": "{{state}} · {{title}}",
+  "task.dock.unconfirmed": "服务端尚未确认会话已停止：计划保持「{{phase}}」，确认前不会重新排队。",
+  "task.dock.truncated": "计划列表达到单次加载上限，已截断：更早的计划尚未显示。",
+  "task.dock.loadMore": "继续加载",
+  "task.dock.retry": "重试",
+  "task.dock.pending": "操作进行中",
+
+  // ── in-flight action labels (also the card's state machine input) ────────
+  "task.pending.refresh": "刷新中…",
+  "task.pending.continue": "继续中…",
+  "task.pending.cancel": "取消中…",
+  "task.pending.pause": "暂停中…",
+  "task.pending.confirm": "确认中…",
+  "task.pending.dispose": "处置中…",
+  "task.pending.approve": "提交中…",
+
+  // ── card header / counts ────────────────────────────────────────────────
+  "task.card.title": "长程任务",
+  "task.card.refresh": "刷新",
+  "task.card.blocked.routeUnknown": "需要重新发起：会话没有记录运行路由，先发送一条消息后再继续。",
+  "task.card.blocked.manual": "需要人工处理：{{reason}}",
+  "task.card.counts.succeeded": "成功",
+  "task.card.counts.executed": "执行完成",
+  "task.card.counts.verified": "验证通过",
+  "task.card.counts.running": "运行",
+  "task.card.counts.queued": "等待",
+  "task.card.counts.blocked": "阻塞",
+  "task.card.counts.failed": "失败",
+  "task.card.counts.cancelled": "取消",
+  "task.card.milestones": "里程碑：{{names}}",
+
+  // ── chips ───────────────────────────────────────────────────────────────
+  "task.chip.pausing": "暂停中",
+  "task.chip.resuming": "恢复中",
+  "task.chip.cancelling": "取消中",
+  "task.chip.paused": "已暂停",
+  "task.chip.blocked": "需要重新发起",
+  "task.chip.autoContinue.submitted": "已自动继续",
+  "task.chip.autoContinue.pending": "待自动继续",
+  "task.chip.waiting": "等待中（{{reason}}，{{time}}）",
+
+  // ── plan acceptance / step status / step state ───────────────────────────
+  "task.acceptance.pending": "进行中",
+  "task.acceptance.accepted": "已验收",
+  "task.acceptance.rejected": "未通过",
+  "task.acceptance.partial": "部分完成",
+  "task.acceptance.cancelled": "已取消",
+  "task.status.queued": "等待",
+  "task.status.running": "运行中",
+  "task.status.succeeded": "成功",
+  "task.status.failed": "失败",
+  "task.status.cancelled": "取消",
+  "task.state.confirmationExpired": "确认已过期",
+  "task.state.awaitingConfirmation": "等待确认",
+  "task.state.recovering": "恢复中重试",
+  "task.state.queuedAfterInterruption": "中断后等待",
+
+  // ── step row ────────────────────────────────────────────────────────────
+  "task.step.attempt": "第 {{count}} 次",
+  "task.step.elapsed": "已运行 {{elapsed}}",
+  "task.step.orphaned": "执行进程已失联",
+  "task.step.executorExited": "执行器已退出",
+  "task.step.leaseExpired": "租约已过期",
+  "task.step.awaitingDisposition": "等待处置",
+  "task.step.sideEffect": "副作用",
+  "task.step.dependencyUnmet": "依赖未满足",
+  "task.step.confirmationExpired": "确认已过期",
+  "task.step.awaitingConfirmation": "等待确认",
+  "task.step.force": "确认恢复",
+  "task.step.signOff": "签收",
+  "task.step.workerAgent": "执行 Agent {{agent}}",
+  "task.step.verification.passed": "验证通过",
+  "task.step.verification.failed": "验证未通过",
+  "task.step.verification.approver": "签收 {{approver}}",
+  "task.step.verification.evidence": "证据 {{evidenceId}}",
+  "task.step.sideEffectNote.expired": "上一次的确认已过期且未被使用：重新确认后才会再次执行。",
+  "task.step.sideEffectNote.notStarted": "上次执行在产生外部副作用前就失败了。",
+  "task.step.sideEffectNote.unknown": "上次执行结果不确定：外部操作可能已经发生，重新确认后才会再次执行。",
+
+  // ── disposition form ────────────────────────────────────────────────────
+  "task.disposition.title": "{{title}}：外部操作结果不确定，可能已经生效，也可能没有。请决定如何处置。",
+  "task.disposition.detail.label": "处置说明",
+  "task.disposition.detail.placeholder": "处置说明（认定已完成必填）",
+  "task.disposition.action.completed": "认定已完成",
+  "task.disposition.action.terminated": "终止",
+  "task.disposition.action.retry": "授权重试",
+  "task.disposition.retryWarning": "警告：授权重试会再次执行该外部操作，副作用可能发生两次。请确认上一次确实没有生效。",
+  "task.disposition.confirmRetry": "确认重试",
+  "task.disposition.sent": "已提交处置（{{action}}），等待服务端确认；重复提交已被阻止。",
+
+  // ── sign-off form ───────────────────────────────────────────────────────
+  "task.approve.detail.label": "验证说明",
+  "task.approve.detail.placeholder": "验证说明（通过签收必填）",
+  "task.approve.confirm": "确认签收",
+  "task.approve.reject": "驳回",
+
+  // ── operator actions ────────────────────────────────────────────────────
+  "task.action.pause": "暂停",
+  "task.action.resume": "继续执行",
+  "task.action.pausing": "暂停中…",
+  "task.action.resuming": "恢复中…",
+  "task.action.continuing": "继续中…",
+  "task.action.cancelling": "取消中…",
+  "task.action.cancel": "取消任务",
+  "task.action.confirming": "确认中…",
+  "task.action.force": "确认恢复",
+
+  // ── agent topology ──────────────────────────────────────────────────────
+  "task.topology.title": "Agent 拓扑",
+  "task.topology.mainAgent": "主 Agent",
+  "task.topology.running": "运行中",
+  "task.topology.idle": "空闲",
+  "task.topology.summary": "{{state}} · {{count}} 步",
+} as const
+
+export type TaskTextKey = keyof typeof taskTextFallback
+
+export type TaskTextParams = Record<string, string | number>
+
+export type TaskTranslate = (key: TaskTextKey, params?: TaskTextParams) => string
+
+/** Same `{{ name }}` template contract as `@solid-primitives/i18n`. */
+const resolve = (template: string, params?: TaskTextParams) => {
+  if (!params) return template
+  return Object.entries(params).reduce(
+    (text, [key, value]) => text.replace(new RegExp(`{{\\s*${key}\\s*}}`, "g"), String(value)),
+    template,
+  )
+}
+
+/**
+ * The translator of the surrounding `LanguageProvider`, or `undefined` when the
+ * component is mounted without one (`useLanguage` throws in that case).
+ */
+function optionalLanguage(): { t: (key: never, params?: never) => string } | undefined {
+  try {
+    return useLanguage() as unknown as { t: (key: never, params?: never) => string }
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Translator for one component. `injected` wins (a caller that already holds
+ * the app translator, and the English-locale tests); otherwise the provider's
+ * dictionary is used; without either, the Chinese source text is rendered.
+ */
+export function useTaskText(injected?: (key: string, params?: TaskTextParams) => string): TaskTranslate {
+  const language = injected ? undefined : optionalLanguage()
+  return (key, params) => {
+    const translated = injected?.(key, params) ?? language?.t(key as never, params as never)
+    if (typeof translated === "string" && translated !== "") return translated
+    return resolve(taskTextFallback[key], params)
+  }
+}
+
+/** Keys of the in-flight operator action; the card's state machine reads these, never the rendered text. */
+export type TaskPendingKey =
+  | "task.pending.refresh"
+  | "task.pending.continue"
+  | "task.pending.cancel"
+  | "task.pending.pause"
+  | "task.pending.confirm"
+  | "task.pending.dispose"
+  | "task.pending.approve"

@@ -1,7 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import { useNavigate } from "@solidjs/router"
 import {
-  acceptanceText,
   approveAgentTaskStep,
   cancelAgentTask,
   continueAgentTask,
@@ -12,9 +11,9 @@ import {
   planProgress,
   stepNeedsConfirmation,
   stepOrphaned,
-  stepStateText,
   watchAgentTask,
   type AgentTaskPlan,
+  type AgentTaskStatus,
 } from "@/context/agent-task"
 import { useSDK } from "@/context/sdk"
 import { useSync } from "@/context/sync"
@@ -22,6 +21,7 @@ import { useServer } from "@/context/server"
 import { createAgentTaskClient, type AgentTaskClient } from "@/utils/agent-task-client"
 import { AgentTopology } from "./agent-topology"
 import { TaskPlanCard, blockedText } from "./task-plan-card"
+import { useTaskText, type TaskPendingKey, type TaskTextKey } from "./text"
 import {
   belongsToFamily,
   collectPlanPages,
@@ -59,6 +59,13 @@ const NARROW_STYLE = `
 @media (max-width: 560px) {
   [data-session-task-dock] .octo-task-dock-header { flex-wrap: wrap; row-gap: 4px; }
   [data-session-task-dock] .octo-task-dock-progress { display: none; }
+}
+/* M10-D-4: below 400px nothing in the dock may keep a fixed width. */
+@media (max-width: 400px) {
+  [data-session-task-dock] button { min-width: 0; }
+  [data-session-task-dock] .octo-task-dock-header button { flex: 1 1 auto; }
+  [data-session-task-dock] [data-session-task-dock-plans] button { width: 100%; }
+  [data-session-task-dock] [data-agent-task-card] { margin: 0; padding: 8px 0; }
 }
 `
 
@@ -100,7 +107,7 @@ function useSessionPlan(
   const [plans, setPlans] = createSignal<AgentTaskPlan[]>([])
   const [selectedId, setSelectedId] = createSignal<string>()
   const [busy, setBusy] = createSignal(false)
-  const [pendingState, setPendingState] = createSignal<{ planId: string; label?: string }>()
+  const [pendingState, setPendingState] = createSignal<{ planId: string; label?: TaskPendingKey }>()
   /**
    * M9-22: an action error belongs to the plan it was issued for. It is hidden
    * (and loses its retry) as soon as another plan is selected, and cleared by a
@@ -201,7 +208,7 @@ function useSessionPlan(
 
   const run = async (
     action: (client: AgentTaskClient, planId: string, signal: AbortSignal) => Promise<AgentTaskPlan>,
-    label?: string,
+    label?: TaskPendingKey,
   ) => {
     const current = plan()
     const target = client()
@@ -534,6 +541,31 @@ const progressText = (plan: AgentTaskPlan) => {
   return `${progress.done}/${progress.total} · ${progress.percent}%`
 }
 
+const statusKey: Record<AgentTaskStatus, TaskTextKey> = {
+  queued: "task.status.queued",
+  running: "task.status.running",
+  succeeded: "task.status.succeeded",
+  failed: "task.status.failed",
+  cancelled: "task.status.cancelled",
+}
+
+const acceptanceKey: Record<AgentTaskPlan["acceptance"], TaskTextKey> = {
+  pending: "task.acceptance.pending",
+  accepted: "task.acceptance.accepted",
+  rejected: "task.acceptance.rejected",
+  partial: "task.acceptance.partial",
+  cancelled: "task.acceptance.cancelled",
+}
+
+/** The interruption state the server derives, as an i18n key (same order as the context's `stepStateText`). */
+const stepStateKey = (step: AgentTaskPlan["steps"][number]): TaskTextKey => {
+  if (step.confirmationExpired === true) return "task.state.confirmationExpired"
+  if (step.resumeBlocked || step.state === "awaiting_confirmation") return "task.state.awaitingConfirmation"
+  if (step.state === "recovering") return "task.state.recovering"
+  if (step.state === "queued_after_interruption") return "task.state.queuedAfterInterruption"
+  return statusKey[step.status]
+}
+
 /** Newest first, one entry per plan id. */
 const dedupe = (plans: AgentTaskPlan[]) => {
   const seen = new Set<string>()
@@ -552,7 +584,10 @@ export function SessionTaskPlanDock(props: {
   sessionIDs?: readonly string[]
   /** Ceiling on one operator action; a hung request must not lock the dock (M9-22). */
   actionTimeoutMs?: number
+  /** Translator of the surrounding app; the dock falls back to the live provider, then to the source text. */
+  t?: (key: string, params?: Record<string, string | number>) => string
 }) {
+  const t = useTaskText(props.t)
   const state = useSessionPlan(
     () => props.sessionID,
     () => props.sessionIDs ?? [],
@@ -584,18 +619,18 @@ export function SessionTaskPlanDock(props: {
     const step = current()
     if (!plan) return ""
     // A transition the server has not confirmed yet outranks the step state.
-    if (phase() === "pausing") return step ? `暂停中 · ${step.spec.title}` : "暂停中"
-    if (phase() === "resuming") return step ? `恢复中 · ${step.spec.title}` : "恢复中"
-    if (phase() === "cancelling") return step ? `取消中 · ${step.spec.title}` : "取消中"
-    if (plan.paused) return step ? `已暂停 · ${step.spec.title}` : "已暂停"
+    if (phase() === "pausing") return step ? t("task.dock.current.pausing", { title: step.spec.title }) : t("task.dock.current.pausing.empty")
+    if (phase() === "resuming") return step ? t("task.dock.current.resuming", { title: step.spec.title }) : t("task.dock.current.resuming.empty")
+    if (phase() === "cancelling") return step ? t("task.dock.current.cancelling", { title: step.spec.title }) : t("task.dock.current.cancelling.empty")
+    if (plan.paused) return step ? t("task.dock.current.paused", { title: step.spec.title }) : t("task.dock.current.paused.empty")
     if (!step) {
-      if (plan.counts.failed > 0) return "有失败步骤"
-      if (plan.acceptance === "pending") return "待处理"
-      return acceptanceText[plan.acceptance]
+      if (plan.counts.failed > 0) return t("task.dock.current.failedSteps")
+      if (plan.acceptance === "pending") return t("task.dock.current.pending")
+      return t(acceptanceKey[plan.acceptance])
     }
-    if (stepNeedsConfirmation(step)) return `等待确认 · ${step.spec.title}`
-    if (stepOrphaned(step)) return `执行进程已失联 · ${step.spec.title}`
-    return `${stepStateText(step)} · ${step.spec.title}`
+    if (stepNeedsConfirmation(step)) return t("task.dock.current.awaitingConfirmation", { title: step.spec.title })
+    if (stepOrphaned(step)) return t("task.dock.current.orphaned", { title: step.spec.title })
+    return t("task.dock.current.step", { state: t(stepStateKey(step)), title: step.spec.title })
   })
   /** A session the store really knows; `undefined` keeps the topology from faking a link. */
   const sessionTitle = (sessionID: string) => {
@@ -625,6 +660,8 @@ export function SessionTaskPlanDock(props: {
                 <button
                   type="button"
                   data-session-task-dock-toggle
+                  aria-expanded={expanded()}
+                  aria-controls="octo-task-dock-detail"
                   onClick={() => setExpanded((value) => !value)}
                   style={{
                     flex: 1,
@@ -640,7 +677,9 @@ export function SessionTaskPlanDock(props: {
                     color: "var(--octo-text-primary, #191919)",
                   }}
                 >
-                  <span style={{ "font-size": "12px", "font-weight": 600, color: "var(--octo-text-primary, #191919)" }}>长程任务</span>
+                  <span style={{ "font-size": "12px", "font-weight": 600, color: "var(--octo-text-primary, #191919)" }}>
+                    {t("task.dock.title")}
+                  </span>
                   {/* The steps below already name the plan; the title only earns its place while collapsed. */}
                   <Show when={!expanded()}>
                     <span
@@ -673,21 +712,29 @@ export function SessionTaskPlanDock(props: {
                     <div style={{ width: `${progress().percent}%`, height: "100%", background: "var(--octo-brand, #0a59f7)" }} />
                   </div>
                   <Show when={phase() === "pausing"}>
-                    <span style={{ ...chip, color: "var(--octo-warning, #b26a00)", background: "var(--octo-warning-a10, rgba(178,106,0,0.10))" }}>暂停中</span>
+                    <span style={{ ...chip, color: "var(--octo-warning, #b26a00)", background: "var(--octo-warning-a10, rgba(178,106,0,0.10))" }}>
+                      {t("task.chip.pausing")}
+                    </span>
                   </Show>
                   <Show when={phase() === "resuming"}>
-                    <span style={{ ...chip, color: "var(--octo-brand, #0a59f7)", background: "var(--octo-brand-a8, rgba(10,89,247,0.08))" }}>恢复中</span>
+                    <span style={{ ...chip, color: "var(--octo-brand, #0a59f7)", background: "var(--octo-brand-a8, rgba(10,89,247,0.08))" }}>
+                      {t("task.chip.resuming")}
+                    </span>
                   </Show>
                   <Show when={phase() === "cancelling"}>
-                    <span style={{ ...chip, color: "var(--octo-danger, #d93025)", background: "var(--octo-danger-a10, rgba(217,48,37,0.10))" }}>取消中</span>
+                    <span style={{ ...chip, color: "var(--octo-danger, #d93025)", background: "var(--octo-danger-a10, rgba(217,48,37,0.10))" }}>
+                      {t("task.chip.cancelling")}
+                    </span>
                   </Show>
                   <Show when={blocked()}>
-                    <span style={{ ...chip, color: "var(--octo-danger, #d93025)", background: "var(--octo-danger-a10, rgba(217,48,37,0.10))" }}>需要重新发起</span>
+                    <span style={{ ...chip, color: "var(--octo-danger, #d93025)", background: "var(--octo-danger-a10, rgba(217,48,37,0.10))" }}>
+                      {t("task.chip.blocked")}
+                    </span>
                   </Show>
                   <Show when={executed() !== progress().done}>
                     {/* Executed and verified are different facts; only verified moves the bar. */}
                     <span style={{ ...chip, color: "var(--octo-text-secondary, #666)", background: "var(--octo-surface-hover, rgba(0,0,0,0.05))" }}>
-                      执行完成 {executed()}/{progress().total}
+                      {t("task.dock.executed", { done: executed(), total: progress().total })}
                     </span>
                   </Show>
                   <span
@@ -707,18 +754,22 @@ export function SessionTaskPlanDock(props: {
                 </button>
                 <Show when={state.pending()}>
                   {(label) => (
-                    <span style={{ "font-size": "12px", color: "var(--octo-brand, #0a59f7)", "flex-shrink": 0 }}>{label()}</span>
+                    <span role="status" aria-live="polite" style={{ "font-size": "12px", color: "var(--octo-brand, #0a59f7)", "flex-shrink": 0 }}>
+                      {t(label())}
+                    </span>
                   )}
                 </Show>
                 <button
                   type="button"
                   style={button}
-                  onClick={() => state.run((client, planId, signal) => fetchPlan(client, planId, signal), "刷新中…")}
+                  onClick={() => state.run((client, planId, signal) => fetchPlan(client, planId, signal), "task.pending.refresh")}
                 >
-                  刷新
+                  {t("task.dock.refresh")}
                 </button>
                 <button
                   type="button"
+                  aria-expanded={expanded()}
+                  aria-controls="octo-task-dock-detail"
                   onClick={() => setExpanded((value) => !value)}
                   style={{
                     border: "none",
@@ -729,7 +780,7 @@ export function SessionTaskPlanDock(props: {
                     color: "var(--octo-brand, #0a59f7)",
                   }}
                 >
-                  {expanded() ? "收起" : "详情"}
+                  {expanded() ? t("task.dock.collapse") : t("task.dock.expand")}
                 </button>
               </div>
 
@@ -742,13 +793,17 @@ export function SessionTaskPlanDock(props: {
                     type="button"
                     data-session-task-dock-plan-switch
                     aria-expanded={switcher()}
+                    aria-controls="octo-task-dock-plan-list"
                     style={button}
                     onClick={() => setSwitcher((value) => !value)}
                   >
-                    {switcher() ? "收起计划列表" : `切换计划（${state.plans().length}）`}
+                    {switcher() ? t("task.dock.switcher.collapse") : t("task.dock.switcher.expand", { count: state.plans().length })}
                   </button>
                   <Show when={switcher()}>
-                    <div style={{ display: "flex", "flex-direction": "column", gap: "4px", "margin-top": "4px" }}>
+                    <div
+                      id="octo-task-dock-plan-list"
+                      style={{ display: "flex", "flex-direction": "column", gap: "4px", "margin-top": "4px" }}
+                    >
                       <For each={state.plans()}>
                         {(item) => (
                           <button
@@ -772,7 +827,7 @@ export function SessionTaskPlanDock(props: {
                             </span>
                             <span style={{ color: "var(--octo-text-secondary, #666)", "flex-shrink": 0 }}>{progressText(item)}</span>
                             <span style={{ color: "var(--octo-text-secondary, #666)", "flex-shrink": 0 }}>
-                              {planIsUnsettled(item) ? "进行中" : "已结束"}
+                              {planIsUnsettled(item) ? t("task.dock.plan.running") : t("task.dock.plan.settled")}
                             </span>
                           </button>
                         )}
@@ -786,16 +841,24 @@ export function SessionTaskPlanDock(props: {
               <Show when={stopping()}>
                 <div
                   data-session-task-dock-unconfirmed
+                  role="status"
+                  aria-live="polite"
                   style={{ "margin-top": "6px", "font-size": "12px", color: "var(--octo-warning, #b26a00)" }}
                 >
-                  服务端尚未确认会话已停止：计划保持「{phase() === "cancelling" ? "取消中" : phase() === "pausing" ? "暂停中" : "恢复中"}
-                  」，确认前不会重新排队。
+                  {t("task.dock.unconfirmed", {
+                    phase:
+                      phase() === "cancelling"
+                        ? t("task.chip.cancelling")
+                        : phase() === "pausing"
+                          ? t("task.chip.pausing")
+                          : t("task.chip.resuming"),
+                  })}
                 </div>
               </Show>
               <Show when={blocked()}>
                 {(value) => (
                   <div data-session-task-dock-blocked style={{ "margin-top": "6px", "font-size": "12px", color: "var(--octo-danger, #d93025)" }}>
-                    {blockedText(value())}
+                    {blockedText(value(), t)}
                   </div>
                 )}
               </Show>
@@ -807,13 +870,14 @@ export function SessionTaskPlanDock(props: {
           {(message) => (
             <div
               data-session-task-dock-error
+              role="alert"
               style={{ "margin-top": "6px", display: "flex", "align-items": "center", gap: "8px", "font-size": "12px", color: "var(--octo-danger, #d93025)" }}
             >
               <span style={{ flex: 1, "min-width": 0 }}>{message()}</span>
               {/* M9-22: no replay for a plan the operator is no longer looking at. */}
               <Show when={state.retryable()}>
                 <button type="button" data-session-task-dock-retry style={button} onClick={() => state.retry()}>
-                  重试
+                  {t("task.dock.retry")}
                 </button>
               </Show>
             </div>
@@ -826,9 +890,9 @@ export function SessionTaskPlanDock(props: {
             data-session-task-dock-truncated
             style={{ "margin-top": "6px", display: "flex", "align-items": "center", gap: "8px", "font-size": "12px", color: "var(--octo-warning, #b26a00)" }}
           >
-            <span style={{ flex: 1, "min-width": 0 }}>计划列表达到单次加载上限，已截断：更早的计划尚未显示。</span>
+            <span style={{ flex: 1, "min-width": 0 }}>{t("task.dock.truncated")}</span>
             <button type="button" data-session-task-dock-load-more style={button} onClick={() => state.loadMore()}>
-              继续加载
+              {t("task.dock.loadMore")}
             </button>
           </div>
         </Show>
@@ -836,26 +900,27 @@ export function SessionTaskPlanDock(props: {
         <Show when={expanded() && state.plan()}>
           {(plan) => (
             /* The card bounds and scrolls its own step list, so the actions under it stay reachable. */
-            <div style={{ "margin-top": "8px" }}>
+            <div id="octo-task-dock-detail" style={{ "margin-top": "8px" }}>
               <TaskPlanCard
                 plan={plan()}
                 inline
                 busy={state.busy()}
                 pending={state.pending()}
+                t={props.t}
                 // M9-20: one key per operator intent. `run` replays this very
                 // closure when a lost response is retried, so the retry reuses
                 // the key instead of enqueuing a second prompt.
                 onContinue={() => {
                   const key = crypto.randomUUID()
-                  state.run((client, planId, signal) => continueAgentTask(client, planId, key, signal), "继续中…")
+                  state.run((client, planId, signal) => continueAgentTask(client, planId, key, signal), "task.pending.continue")
                 }}
-                onCancel={() => state.run((client, planId, signal) => cancelAgentTask(client, planId, signal), "取消中…")}
-                onPause={() => state.run((client, planId, signal) => pauseAgentTask(client, planId, signal), "暂停中…")}
+                onCancel={() => state.run((client, planId, signal) => cancelAgentTask(client, planId, signal), "task.pending.cancel")}
+                onPause={() => state.run((client, planId, signal) => pauseAgentTask(client, planId, signal), "task.pending.pause")}
                 onForce={(stepId) =>
-                  state.run((client, planId, signal) => forceAgentTaskStep(client, planId, stepId, signal), "确认中…")
+                  state.run((client, planId, signal) => forceAgentTaskStep(client, planId, stepId, signal), "task.pending.confirm")
                 }
                 onDispose={(stepId, input) =>
-                  state.run((client, planId, signal) => disposeAgentTaskStep(client, planId, stepId, input, signal), "处置中…")
+                  state.run((client, planId, signal) => disposeAgentTaskStep(client, planId, stepId, input, signal), "task.pending.dispose")
                 }
                 onApprove={(stepId, input) =>
                   // The server records the host's local operator identity and
@@ -863,12 +928,13 @@ export function SessionTaskPlanDock(props: {
                   state.run(
                     (client, planId, signal) =>
                       approveAgentTaskStep(client, planId, stepId, { ...input, approver: "operator" }, signal),
-                    "提交中…",
+                    "task.pending.approve",
                   )
                 }
               />
               <AgentTopology
                 plan={plan()}
+                t={props.t}
                 sessionTitle={sessionTitle}
                 onOpenSession={navigate ? (sessionID) => navigate(`/make/${sessionID}`) : undefined}
               />

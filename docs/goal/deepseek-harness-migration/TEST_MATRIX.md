@@ -4,7 +4,14 @@
 > 依据：`docs/goal/OctoAgent_DSH_生产交付长程任务书_20261216.md` §5 / M0
 > 环境与版本：见 `BASELINE.md`（macOS 26.5 arm64；DSH `@deepseek-ai/dsh@0.2.2-rc.5`；Node v24.22.3）
 
-## 关键结论索引（2026-12-17）
+## 关键结论索引（2026-12-17，**历史口径**）
+
+> **⚠️ 索引口径更新（2026-12-18，M10-J-6）**：下表是 2026-12-17（第十一轮/M8）口径，**已不是当前口径**。
+> **当前口径**（M10，含 M10-0 与 M10-A）见本文件 **§30–§31**：
+> `test/runtime`（真实 DSH）**607 pass / 9 skip / 0 fail**（616 用例 / 87 文件）；`test/server` 288 pass / 1 todo / 10 fail；
+> `packages/app` 1943 pass / 278 fail / 3 errors；`packages/desktop` 241 pass / 0 fail；打包 `--dir` 验证通过；
+> typecheck（opencode / app / desktop）全通过。AT 达成情况见 `m10/AT_CHECKLIST.md`。
+> 下方表格保留为历史记录，其 §18 门禁数字（332 pass）等**不得**再作为当前结论引用。
 
 | 主题 | 结论 | 章节 |
 |---|---|---|
@@ -893,3 +900,43 @@ cd packages/opencode && bunx --bun bun@1.3.13 run script/benchmark-http.ts --run
 
 **未在本轮执行**：8h soak、provider 兼容性矩阵（9 skip 即此）、DMG / ZIP / 签名公证 / GUI 冒烟 / Windows、真实 provider 与浏览器人工验收、
 **DSH 0.3 上的 AT 重跑（M10-B-4）**、M10-A-9 的 `callId` 转发（决策点 D-13）。
+
+## 32. 第十五轮 M10 第三批：M10-D（部分）+ M10-J-4 / J-5 / J-6（2026-12-18）
+
+环境同 §30–§31。**基线树口径更正（J-4 发现）**：worktree 必须拷入被 `.gitignore` 忽略的生成物
+`packages/opencode/src/provider/models-snapshot.js`，否则 provider 状态为空、`test/server` 出现**伪失败**
+（`HttpApi SDK > matches generated SDK prompt no-reply routes`，`no providers found`）。
+补齐后**干净基线 `02bd77c9c` 的 `test/server` 为 288 pass / 1 todo / 10 fail**（此前记录的 287/1/11 含该伪失败）。
+`test/runtime` 基线在补齐前后均为 504 pass / 9 skip / 0 fail；`packages/app` 基线补齐前后均为 1913 pass / 280 fail / 3 errors。
+
+| 项目 | 命令 | 本分支（M10-D + J-4/J-5） | 干净基线 `02bd77c9c` |
+|---|---|---|---|
+| typecheck | `bun typecheck`（opencode / app / desktop） | exit 0 / 0 / 0 | — |
+| runtime（真实 DSH） | `OCTO_DSH_BIN=… OCTO_NODE_BIN=… OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 … test test/runtime --timeout 300000` | **607 pass / 9 skip / 0 fail**（616 / 87，496s，exit 0） | 504 pass / 9 skip / 0 fail（513 / 66） |
+| server | `… test test/server --timeout 300000` | **291 pass / 1 todo / 7 fail**（exit 1） | 288 pass / 1 todo / 10 fail |
+| app 全量 | `… test --conditions=browser --preload ./happydom.ts ./octoapp` | **1960 pass / 278 fail / 3 errors**（2238 / 206） | 1913 pass / 278 fail / 3 errors（2193 / 200） |
+| desktop | `… test --timeout 300000`（`packages/desktop`） | 241 pass / 0 fail（exit 0） | 241 pass / 0 fail |
+
+**逐条失败名比对**：app 与 server **均无新增失败**；server 净减少 3 条（J-4 修复，见下）；app 基线有 2 条（model pickers）在本分支通过。
+
+**M10-D 逐条**：
+
+| 条目 | 状态 | 红 → 绿 |
+|---|---|---|
+| D-1 i18n | DONE | 改动前 101 行含中文 UI 文案（去重 93 片段）；新增 **116 个 `task.*` + 2 个 `submit.receipt.reason.*` key**（en/zh 均补，脚本校验 en 零 CJK）；新增复现测试改动前 **0 pass / 10 fail**（exit 1）→ 修复后 agent-task-center **75 pass / 0 fail**、i18n+context **252 pass / 0 fail** |
+| D-2 可访问性 | DONE | 同上（`aria-expanded` 期望 "false" 实得 null、`aria-label` 实得 null）→ 绿；AT-23 三项判据达成（英文无中文、键盘可达 + 焦点进出、`aria-live`） |
+| D-4 窄屏 | DONE | 红（`Expected to contain "max-width: 400px" Received ""`）→ 绿 |
+| D-6 定时任务 hook | DONE（主体） | 红 **0 pass / 6 fail**（4 消费方→4 次 list；5 事件→10 次请求；无错误态；2 消费方→2 个订阅）→ 绿 8 pass（与 `schedule-sidebar-section.test.tsx` 同进程）；按 directory 单例 + 引用计数 + 200ms 去抖 + 单飞 + 错误态。**去标题前缀 BLOCKED**（需改 `src/schedule/worker.ts`） |
+| D-8 终端面板 | **BLOCKED / 待裁决** | 复核「零消费方 + 路由重定向」仍成立；但**阻塞依据与实测不符**（in-tree `/pty` 已挂载、前端 context/组件/i18n 均就位）→ 决策点：是否提前接通 |
+| D-10 死代码 | 部分 | 删 `context.ts` 的 `mergeSystemPrompts`（零调用方）与 `task-panel.tsx` 未使用 `onClose`；**未删** `read-model.ts:417 listProjections`（唯一调用方是测试断言，删则降低断言）与 `octo-runtime:336`（任务书所指实为 `:383` 的会话搜索路由，属 M10-C-3） |
+| D-3 / D-5 / D-7 / D-9 | **未执行** | 下一批 |
+
+**M10-J**：
+
+| 条目 | 状态 | 证据 |
+|---|---|---|
+| J-4 失败 triage | DONE | 10 条失败在**干净基线与 origin/dev 同样失败 → 本分支零引入**；已修 3 条陈旧测试（只改 `test/server`，断言强度不降）：内置 MCP 注入、`boardCovers` revision/updatedAt（移植 dev 断言）、agent 改名 `octo_ai`。**余 7 条待裁决**：CORS ×2（静态 allowHeaders 缺 `x-opencode-workspace` / `x-opencode-idempotency-key`，跨源预检会被拒，当前无用户可见故障）、UI fallback ×5（Cloudflare 代理已注释改为 503） |
+| J-5 证据可信度 | DONE | `verify-delegation-provider.ts`：抽纯函数 + 4 项失败条件 + 超时 + `--self-test/--inject-failure`（注入 → exit 1；真实 DSH + 不可达 provider → exit 1）；`electron-runtime-smoke` / `verify-packaged-runtime`：新增 servedByChild / 版本匹配 / manifest 必需 / 许可资产非空（篡改 manifest → exit 1，HEAD 旧版对同一篡改仍 exit 0）；CI `test.yml` dsh-runtime：钉版本 + Node≥24 + **skip 白名单门禁**（未登记 skip 即 exit 1）+ pass>0 门禁；`publish.yml` 新增 `verify-packaged` job。**未执行**：两个 workflow 的实际运行、真实 provider 绿路径、产物级 packaged 冒烟 |
+| J-6 账本一致性 | DONE | `m10/M10-J-6.md`：9 项点名问题全部处置（R-94 去重 → R-127、R-105 补 `planOf` 位置、TEST_REPORT / TEST_MATRIX 索引 / FINAL_ACCEPTANCE / RELEASE_CHECKLIST 口径警示、四向核对机制） |
+
+**未在本轮执行**：8h soak、provider 兼容性矩阵（9 skip）、DMG / ZIP / 签名公证 / GUI 冒烟 / Windows、真实 provider 与浏览器（400px 目视、读屏）验收、DSH 0.3 上的 AT 重跑。
