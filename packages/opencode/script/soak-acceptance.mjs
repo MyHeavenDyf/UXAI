@@ -33,7 +33,11 @@ const path = flag("--footprint") ?? `${flag("--prefix") ?? "/tmp/soak8h-r3"}-foo
 const logPath = flag("--log")
 
 const parseMb = (value) => {
-  const parsed = Number(String(value ?? "").replace(/[^0-9.]/g, ""))
+  // 单位感知（第一百零六批）：原先直接去掉非数字字符，`1.2G` 会被读成 1.2 MB、`1121K` 读成 1121 MB。
+  const match = /^([0-9.]+)\s*([KMG])?$/.exec(String(value ?? "").trim())
+  if (!match) return undefined
+  const unit = match[2] ?? "M"
+  const parsed = Number(match[1]) * (unit === "K" ? 1 / 1024 : unit === "G" ? 1024 : 1)
   return Number.isFinite(parsed) ? parsed : undefined
 }
 const median = (values) => {
