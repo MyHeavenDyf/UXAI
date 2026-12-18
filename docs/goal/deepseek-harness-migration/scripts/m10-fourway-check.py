@@ -22,9 +22,9 @@
 `docs(` 提交里的条目只是「未执行登记」，不算实现；提交说明里的区间/斜杠简写
 （`M10-A-1…A-10`、`M10-D-3/5/7/9`）会被 `expand_ranges` 展开成逐条 ID。
 
-**退出码口径**（第七十七批核验）：打印的 11 项检查里，**10 项会阻断**（silent / at_missing /
+**退出码口径**（第七十七批核验，第九十九批扩充）：打印的 12 项检查里，**11 项会阻断**（silent / at_missing /
 decision_missing / risk_missing / number_drift / at_summary_drift / broken_links / index_missing /
-batch_missing / orphan_reports）；**`no_commit` 为信息性输出，不计入退出码**——它列的是
+batch_missing / orphan_reports / committed_without_ledger）；**`no_commit` 为信息性输出，不计入退出码**——它列的是
 「执行记录里还没有对应提交」的条目（未启动或合并提交），属正常状态。
 """
 import json
@@ -102,6 +102,9 @@ def main() -> int:
 
     silent = [r["item"] for r in rows if not r["record"] and not r["ledger"]]
     no_commit = [r["item"] for r in rows if not r["commit"]]
+    # ⑨ 有提交但账本缺项：提交说明里已实现，却没落 PROGRESS/TEST_MATRIX/RISK_REGISTER/UI_PARITY/
+    # RELEASE_CHECKLIST —— 第九十九批新增（此前「执行记录或账本」二选一，7 条有提交的条目长期未落账）。
+    committed_without_ledger = [r["item"] for r in rows if r["commit"] and not r["ledger"]]
 
     # 批次记录：提交说明里的「第N批」必须在 PROGRESS.md 落账（第五十六批新增——此前有 4 个批次漏记、1 条误插入表格）。
     # 只看本轮 M10 的提交（subject 含 `(M10)`）；历史 M1–M9 的「第N批」不在本检查范围。
@@ -243,6 +246,7 @@ def main() -> int:
                     "number_drift": number_drift,
                     "at_summary_drift": at_summary_drift,
                     "index_missing": index_missing,
+                    "committed_without_ledger": committed_without_ledger,
                     "batch_missing": batch_missing,
                     "broken_links": broken_links,
                     "orphan_reports": orphan_reports,
@@ -259,6 +263,7 @@ def main() -> int:
             print(f"{r['item']:<10} {mark(r['record']):<9} {mark(r['commit']):<9} {mark(r['ledger'])}")
         print(f"\n执行记录或账本均未出现（静默漏登）：{len(silent)} → {silent if silent else '无'}")
         print(f"提交说明未出现（未启动或合并提交）：{len(no_commit)} → {no_commit if no_commit else '无'}")
+        print(f"有提交但账本未落账：{len(committed_without_ledger)} → {committed_without_ledger if committed_without_ledger else '无'}")
         print(f"AT 清单缺项（任务书 §14 共 {len(at_items)} 项）：{len(at_missing)} → {at_missing if at_missing else '无'}")
         print(f"任务书决策点无执行记录（D1…D11 共 {len(decisions)} 项）：{len(decision_missing)} → {decision_missing if decision_missing else '无'}")
         print(f"执行记录提到但 RISK_REGISTER 未登记的风险：{len(risk_missing)} → {risk_missing if risk_missing else '无'}")
@@ -270,7 +275,7 @@ def main() -> int:
         print(f"m10/ 下无人引用的孤儿报告：{len(orphan_reports)} → {orphan_reports if orphan_reports else '无'}")
 
     # 孤儿报告也必须让审计失败（此前只打印、不计入退出码——第七十五批实测到一次静默漏登）。
-    return 1 if (silent or at_missing or decision_missing or risk_missing or number_drift or at_summary_drift or broken_links or index_missing or batch_missing or orphan_reports) else 0
+    return 1 if (silent or at_missing or decision_missing or risk_missing or number_drift or at_summary_drift or broken_links or index_missing or batch_missing or orphan_reports or committed_without_ledger) else 0
 
 
 if __name__ == "__main__":
