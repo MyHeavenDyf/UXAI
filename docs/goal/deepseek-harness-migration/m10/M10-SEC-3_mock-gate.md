@@ -52,3 +52,33 @@
 | 其余 15 个键 | 主进程未用 `process.env` 读 | — |
 
 ⇒ **修复时建议沿用仓库既有写法**（`process.env.X ?? import.meta.env.X`），既让构建期开关生效，也不破坏运行期覆盖。
+
+---
+
+## 6. 实施记录（第四十五批）：**选项①已实施**，选项②仍待裁决
+
+按「未获答复前按建议执行并记录」的纪律，实施了**不需要口径裁决**的那一半（①）：
+
+**改动**（`packages/desktop/src/main/mock.ts`）：
+
+```ts
+export function mockEnabled(
+  buildValue: string | undefined = import.meta.env.MOCK_API,
+  runtimeValue: string | undefined = process.env.MOCK_API,
+) {
+  const value = runtimeValue ?? buildValue ?? ""
+  return value !== "false"
+}
+```
+
+- **构建期开关生效**：`electron.vite.config.ts` 的 `define` 位于 `main: { define: … }`（`:102`），
+  `import.meta.env.MOCK_API` 在主进程产物里被替换为构建期值 → `.env.beta` 的 `MOCK_API=false` 现在真正关闭 mock；
+- **运行期显式值仍优先**（`process.env.MOCK_API` 已设置时覆盖构建期值）；
+- **默认值不变**（未设置 ⇒ 开启）——把默认改为「仅显式 `true` 才开」是**选项②**，属行为变更，**仍待 D-SEC-3 裁决**；
+- 注入两个参数使判定可单测（不依赖 vite 的构建期替换）。
+
+**红→绿**（`packages/desktop/src/main/mock-gate.test.ts`，3 条）：
+红 1 pass / 2 fail（`mockEnabled("false", undefined)` 仍返回 `true`）；绿 3 pass / 0 fail；
+`packages/desktop` 全量 **246 pass / 0 fail**（25 文件 / 626 expect，exit 0）、`bun typecheck` exit 0。
+
+**未做**：②（默认值口径）；GUI 回归（域/产品/版本列表在 beta 包里是否正常回源）。

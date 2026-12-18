@@ -178,8 +178,22 @@ export function isApiPath(pathname: string) {
   return pathname.startsWith(API_PREFIX)
 }
 
-export function mockEnabled() {
-  return process.env.MOCK_API !== "false"
+/**
+ * R-158: the build-time switch (`import.meta.env.MOCK_API`, injected by
+ * `electron.vite.config.ts:113-114` for the main bundle) used to be ignored —
+ * only the runtime `process.env.MOCK_API` was read, so `.env.beta`'s
+ * `MOCK_API=false` had no effect and packaged builds served mock data.
+ *
+ * Runtime value wins when it is set; otherwise the build-time value applies.
+ * The default (unset ⇒ enabled) is unchanged — flipping it to "only when
+ * explicitly true" is option ② of D-SEC-3 and still needs a decision.
+ */
+export function mockEnabled(
+  buildValue: string | undefined = import.meta.env.MOCK_API,
+  runtimeValue: string | undefined = process.env.MOCK_API,
+) {
+  const value = runtimeValue ?? buildValue ?? ""
+  return value !== "false"
 }
 
 export function handleMockApi(pathname: string, search: string): Response | null {
