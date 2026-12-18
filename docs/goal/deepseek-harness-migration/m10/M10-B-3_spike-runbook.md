@@ -57,7 +57,7 @@ node -p "require('$OCTO_DSH_BIN/../../package.json').version"   # 期望 0.3.0-r
 
 - 每项：命令、退出码、关键观察（必要时贴日志片段）、结论（通过 / 失败 + 原因）；
 - 失败项**不得以推断代替证据**；无法执行项标 **BLOCKED / 未执行**；
-- 结论写入 `m10/M10-B-3.md`，并更新 `M10-B-2_plan.md` 的「仍未核验」清单、`AT_CHECKLIST.md` 的 AT-24、`TEST_MATRIX.md` 新一节。
+- 结论写入**执行时新建**的 B-3 报告（文件名 `M10-B-3.md`，放在本 `m10/` 目录；执行前不存在，故此处不写成 `m10/…` 链接以免被断链检查误报），并更新 `M10-B-2_plan.md` 的「仍未核验」清单、`AT_CHECKLIST.md` 的 AT-24、`TEST_MATRIX.md` 新一节。
 
 ## 4. 回滚
 
