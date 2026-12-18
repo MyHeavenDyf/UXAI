@@ -1134,3 +1134,18 @@ C（影响后续阶段）、D（最小答复集 5 条）、E（本批状态）�
 | `packages/opencode` / `packages/app` / `packages/desktop` typecheck | 全通过 | 0 | — |
 | `test/runtime`（真实 DSH） | **636 pass / 9 skip / 0 fail**（**未重跑**，沿用第六批） | — | soak 结束后重跑并刷新本行 |
 | `packages/app` 全量 `./octoapp` | **2044 pass / 278 fail / 3 errors**（2322 用例 / 217 文件，44.9s） | 1 | **失败数与基线一致（278），无新增失败**；pass 2041 → 2044 = 新增 3 条用例（`opencode-host` 2 + plan-runtime「上界丢弃必须可回报」1） |
+
+
+## 37. 第十五轮 M10 第一百零八批：8 小时 soak 终判（2026-12-18）
+
+- 命令（`packages/opencode`）：
+  `{ cat /tmp/soak-m10-r7c-footprint.tsv; tail -n +2 /tmp/soak-m10-r7e-footprint.tsv; } > /tmp/soak-m10-r7-all.tsv`
+  → `node script/soak-footprint-clean.mjs … /tmp/soak-m10-r7-all-clean.tsv`
+  → `node script/soak-acceptance.mjs --footprint /tmp/soak-m10-r7-all-clean.tsv --log /tmp/soak-m10-r7.log --required-hours 7`
+- soak 正常结束：`SOAK {"minutes":480,"turns":210150,"failures":0,"restarts":1401,"peakRssKb":1735840}`
+- 判据：**`samples 444 | completeHours 8 | peakRatio 1.688 | verdict DOWNGRADE`（exit 1）**
+  - 判据 1（host 小时中位 ≤ 首小时 ×1.2）：**×1.004 ✅**
+  - 判据 2（DSH 各 pid 峰值 ≤ 中位 ×1.25）：**1.688 ❌**
+  - 判据 3（日志健康）：turns 210,150 / failures 0 / restarts 1,401 ✅
+- DSH 小时中位 584.1 → 1433.6 MB（×2.454，+106 MB/小时、+4.04 MB/千 turn）；宿主 362.9 → 364.5 MB（持平）
+- 监控中途更换（§8.9）与单位解析修复（§8.10）见 `m10/M10-J-2.md`；**本批未重跑任何测试套件**（四组口径数字不变）
