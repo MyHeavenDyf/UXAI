@@ -11,7 +11,8 @@
 同时检查：① 任务书 §14 的 AT-xx 是否逐项出现在 `m10/AT_CHECKLIST.md`；② 任务书 §16 的 D1…D11
 是否在 `m10/DECISIONS_PENDING.md` 或账本中有执行记录；③ 执行记录里提到的 `R-xxx` 是否在
 `RISK_REGISTER.md` 登记；④ `PROGRESS.md` 的「当前测试口径」四组数字是否与 `TEST_MATRIX.md` 最新一节一致；
-⑤ `m10/AT_CHECKLIST.md` 的逐项状态与「汇总」小节计数是否一致。
+⑤ `m10/AT_CHECKLIST.md` 的逐项状态与「汇总」小节计数是否一致；
+⑥ 账本/README/报告之间引用的 `m10/*.md` 是否存在（断链），以及 `m10/` 下是否有无人引用的孤儿报告。
 「提交说明」一栏只作参考（未启动的条目本来就没有提交），且**只统计 `fix(` 开头的实现类提交**——
 `docs(` 提交里的条目只是「未执行登记」，不算实现；提交说明里的区间/斜杠简写
 （`M10-A-1…A-10`、`M10-D-3/5/7/9`）会被 `expand_ranges` 展开成逐条 ID。
@@ -133,6 +134,13 @@ def main() -> int:
     checklist = read(M10_DIR / "AT_CHECKLIST.md")
     at_missing = [at for at in at_items if at not in checklist]
 
+    # 报告链接：账本/README 里提到的 `m10/*.md` 必须存在；m10/ 下的报告也不能是孤儿（无人引用）。
+    haystack = readme + "\n" + ledgers + "\n" + records
+    mentioned = set(re.findall(r"m10/([A-Za-z0-9_.\-]+\.md)", haystack))
+    existing = {p.name for p in M10_DIR.glob("*.md")}
+    broken_links = sorted(name for name in mentioned if name not in existing)
+    orphan_reports = sorted(name for name in existing if name not in mentioned and name != "README.md")
+
     # AT 汇总计数：逐项状态与「汇总」小节的数字必须一致（防「改了行、忘了改汇总」）。
     at_rows = [line for line in checklist.split("\n") if re.match(r"\|\s*AT-\d+\s*\|", line)]
     counted = {"达成": 0, "部分达成": 0, "未执行": 0}
@@ -172,6 +180,8 @@ def main() -> int:
                     "risk_missing": risk_missing,
                     "number_drift": number_drift,
                     "at_summary_drift": at_summary_drift,
+                    "broken_links": broken_links,
+                    "orphan_reports": orphan_reports,
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -190,8 +200,10 @@ def main() -> int:
         print(f"执行记录提到但 RISK_REGISTER 未登记的风险：{len(risk_missing)} → {risk_missing if risk_missing else '无'}")
         print(f"PROGRESS 与 TEST_MATRIX 的测试数字漂移：{len(number_drift)} → {number_drift if number_drift else '无'}")
         print(f"AT 清单逐项状态与汇总计数不一致：{len(at_summary_drift)} → {at_summary_drift if at_summary_drift else '无'}")
+        print(f"账本/README 引用了不存在的 m10 报告：{len(broken_links)} → {broken_links if broken_links else '无'}")
+        print(f"m10/ 下无人引用的孤儿报告：{len(orphan_reports)} → {orphan_reports if orphan_reports else '无'}")
 
-    return 1 if (silent or at_missing or decision_missing or risk_missing or number_drift or at_summary_drift) else 0
+    return 1 if (silent or at_missing or decision_missing or risk_missing or number_drift or at_summary_drift or broken_links) else 0
 
 
 if __name__ == "__main__":
