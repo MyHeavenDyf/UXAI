@@ -210,6 +210,7 @@ export const SettingsMcp: Component = () => {
                   {language.t("settings.mcp.server.add")}
                 </Button>
               </div>
+              <p class="pb-2 text-12-regular text-text-weak">{language.t("settings.mcp.scope.notice")}</p>
             </div>
 
             <SettingsList>

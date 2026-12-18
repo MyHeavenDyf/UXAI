@@ -13,41 +13,26 @@ import { Dispatch } from "./dispatch"
  * database (ninth review P1-08/P1-09). Nested calls reuse the transaction.
  */
 /**
- * Events queued inside a transaction and published only after it commits (M2).
+ * Events published only after the transaction they belong to commits (M2).
  *
  * Publishing from inside the transaction let a rolled-back mutation announce
  * itself to the product SSE stream; clients then refetched a state that never
  * changed. A failed transaction now drops its events.
+ *
+ * M10-A-4: the queue used to be swapped per `atomic()` call and flushed as
+ * soon as *that* call returned, so the events of a nested `atomic()` — or of
+ * any `atomic()` running inside a caller's transaction — reached the bus while
+ * the outermost transaction could still roll back. `Database.effect` is the
+ * storage layer's own post-commit hook: it runs after the outermost commit and
+ * is dropped with the rollback, so no depth counter is kept here.
  */
-let queuedEvents: Array<Parameters<typeof AgentTaskEvents.publish>[0]> = []
-let transactionDepth = 0
-
 function publishAfterCommit(input: Parameters<typeof AgentTaskEvents.publish>[0]) {
-  if (transactionDepth === 0) {
-    AgentTaskEvents.publish(input)
-    return
-  }
-  queuedEvents.push(input)
+  Database.effect(() => AgentTaskEvents.publish(input))
 }
 
 function atomic<T>(run: () => T): T {
   // Drizzle's `NotPromise` conditional type cannot infer a generic sync return.
-  const outer = queuedEvents
-  queuedEvents = []
-  transactionDepth += 1
-  try {
-    // Drizzle's `NotPromise` conditional type cannot infer a generic sync return.
-    const result = Database.transaction((() => run()) as never, { behavior: "immediate" }) as T
-    transactionDepth -= 1
-    const committed = queuedEvents
-    queuedEvents = outer
-    for (const event of committed) AgentTaskEvents.publish(event)
-    return result
-  } catch (error) {
-    transactionDepth -= 1
-    queuedEvents = outer
-    throw error
-  }
+  return Database.transaction((() => run()) as never, { behavior: "immediate" }) as T
 }
 
 export type PlanStepSpec = {
@@ -619,7 +604,8 @@ export const TaskPlan = {
         if (input.directory === undefined) return true
         if (!task.sessionID) return false
         const mapping = RuntimeSessionMap.resolve(task.sessionID)
-        return mapping !== undefined && path.resolve(mapping.directory) === path.resolve(input.directory)
+        // M10-A-8: one workspace is one directory as the filesystem sees it.
+        return mapping !== undefined && realDirectory(mapping.directory) === realDirectory(input.directory)
       })
       .map((task) => ({ task, status: TaskPlan.status(task.id) }))
       .filter((row) => input.acceptance === undefined || row.status.acceptance === input.acceptance)
@@ -1852,10 +1838,13 @@ export function authorizePlanAccess(
   if (actor.dshSessionID !== undefined && owner.dsh !== undefined) {
     const delegated = RuntimeSessionMap.ancestry(actor.dshSessionID).includes(owner.dsh)
     if (delegated) {
+      // M10-A-8: `planIsManagedFrom` compares real paths; a delegated child
+      // whose workspace is spelled through a symlink (macOS `/var` vs
+      // `/private/var`) must not be refused as "another workspace" here.
       if (
         actor.directory !== undefined &&
         owner.directory !== undefined &&
-        path.resolve(actor.directory) !== path.resolve(owner.directory)
+        realDirectory(actor.directory) !== realDirectory(owner.directory)
       ) {
         return { ok: false, reason: `plan ${planId} belongs to another workspace` }
       }

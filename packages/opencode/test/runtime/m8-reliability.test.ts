@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test"
 import { createServer, type Server } from "node:http"
+import { existsSync } from "node:fs"
 import { mkdir, mkdtemp, realpath, stat } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -244,26 +245,17 @@ describe("M8 B-03 / D-M8-04 the model side cannot resume a plan", () => {
     expect(tools).not.toHaveProperty("OctoPlanResumeTool")
   })
 
-  test("the model-side plugin no longer registers a resume tool", async () => {
-    const before = { url: process.env.OCTO_TASK_BRIDGE_URL, token: process.env.OCTO_TASK_BRIDGE_TOKEN }
-    // The plugin only registers its tools when the bridge coordinates are set.
-    process.env.OCTO_TASK_BRIDGE_URL = bridge.url
-    process.env.OCTO_TASK_BRIDGE_TOKEN = TOKEN
-    const registered: string[] = []
-    try {
-      const plugin = (await import("../../../octo-task-bridge/index.js")) as {
-        apply: (ctx: { tools: { register: (tool: { name: string }) => void } }) => void
-      }
-      plugin.apply({ tools: { register: (tool) => registered.push(tool.name) } })
-    } finally {
-      if (before.url === undefined) delete process.env.OCTO_TASK_BRIDGE_URL
-      else process.env.OCTO_TASK_BRIDGE_URL = before.url
-      if (before.token === undefined) delete process.env.OCTO_TASK_BRIDGE_TOKEN
-      else process.env.OCTO_TASK_BRIDGE_TOKEN = before.token
-    }
+  test("no model-side plan plugin is left to register a second set of plan tools", async () => {
+    // R-109 / M10-A-10: `packages/octo-task-bridge` — the model-side copy of the
+    // plan tool schema — is deleted together with its staging entries, so the
+    // two schemas can no longer drift apart. The package must stay gone, and the
+    // only remaining model-facing plan surface (the host tools the tool bridge
+    // exposes with `allow: [...PLAN_TOOL_IDS]`) must still refuse a resume.
+    expect(existsSync(path.join(import.meta.dir, "..", "..", "..", "octo-task-bridge"))).toBe(false)
 
-    expect(registered).not.toContain("octo_plan_resume")
-    expect(registered).toContain("octo_plan_claim")
+    const tools = (await import("../../src/runtime/plan-tools")) as Record<string, unknown> & { PLAN_TOOL_IDS: readonly string[] }
+    expect(tools.PLAN_TOOL_IDS).not.toContain("octo_plan_resume")
+    expect(tools.PLAN_TOOL_IDS).toContain("octo_plan_claim")
   })
 })
 

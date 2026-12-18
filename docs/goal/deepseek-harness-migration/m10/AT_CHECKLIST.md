@@ -1,0 +1,42 @@
+# M10 验收清单 AT-01…AT-24（逐项勾选 + 证据）
+
+> 口径：**达成** = 有可复查的自动化证据（命令 + 输出 + 退出码）且与任务书判据一致；
+> **部分达成** = 判据的一部分有证据、另一部分未执行（必须写清缺口）；
+> **未执行 / BLOCKED** = 没有证据。**不得以推断代替证据，不得把 skip 当通过。**
+> 任务书：`docs/goal/OctoAgent_DSH_M10合入前复核与多Agent工作台任务书_20261218.md` §14。
+> 基线：`exp/harness-base-switch` @ `02bd77c9c`；本轮提交：`3c0271eca`（M10-0 八条 + M10-I-1 + M10-B-1）。
+
+| AT | 判据 | 状态 | 证据 / 缺口 |
+| --- | --- | --- | --- |
+| AT-01 | 删除保护：注入 Runtime 超时 / 启动失败 / 明确不存在；前两种不删除任何会话数据 | **达成（单测 + 真实 DSH）** | `test/runtime/m10-delete-guard-timeout.test.ts`（超时注入 20.9s → 5.03s 拒绝，日志与映射完好）、`m10-delete-guard-start-failure.test.ts`、`m10-delete-guard.test.ts`；红→绿见 `m10/M10-0-1_M10-0-2.md` |
+| AT-02 | 重叠停止：并发停止父子会话；释放任一停止后，另一操作结束前新提交仍被拒 | **达成（单测）** | `test/runtime/m10-stop-gate-tokens.test.ts` 8 pass（四时序）；`submit-gate.ts` 令牌化 |
+| AT-03 | 模型切换：两会话共享 M，仅 A 改 N；验证忙时排队、无显式路由请求、重启后 A/B 的**实际 provider 请求** | **达成（真实 DSH + stub provider 实际请求断言）** | `test/runtime/m10-a1-route-intent.test.ts` 4 pass：忙时排队且在飞轮仍跑 M、忙后不传 route 跑 N、重启后 A=N / B=M；集成阶段补的「产品路径不得绕过队列」先红后绿。**缺口**：「切换待生效」UI 未接线（R-120） |
+| AT-04 | MCP 隔离：两个不同预设同一工作区，经生产插件验证各自允许的服务列表与调用结果 | **达成（per-preset 口径，真实 DSH + 生产插件）** | `test/runtime/m10-a2-a5-dynamic-scope.integration.test.ts` 5 pass（列表 + 真实委派调用结果）；机制为 preset scope 内 `tools.restrict` 掩码 + 只读 `GET /runtime/mcp/agent-scope`。**缺口**：顶层会话仍为工作区级（已 UI 明示，R-124） |
+| AT-05 | 事件乱序：先 commit 后 chunk、重复 chunk、SSE 重连；不闪回、不重复、不丢失 | **部分达成** | `test/runtime/m10-0-8-stale-stream.test.ts` 覆盖「先 commit 后 chunk / 跨 attempt 迟到 / SSE 重连重放 / 下一个 step·turn 解除 / 已提交 attempt 不驱逐在流式行」；**「重复 chunk」未单独覆盖** |
+| AT-06 | 恢复与副作用：外部操作完成但回执未写入时中断进程；恢复后核实执行次数，无法确认时提供人工入口 | **部分达成** | **R-103 已关闭**：真实 SIGKILL 实测复现「同一 prompt 入队 2 次」，已修（识别 `agent/inbox/spliced` → `unknown` 不重发），`m10-receipt-crash.test.ts` 绿。**R-101 部分关闭**：可计数外部服务 + DSH 子进程 SIGKILL 实测（不重试=1 次；按 closer 重试=2 次），但 **`exec.callId` 未转发 → 工具无幂等键**（R-119 / D-13，本轮未实现）。**人工入口**仍只有前端内存态（R-112）。证据脚本 `script/verify-receipt-crash.ts`、`script/verify-tool-side-effect.ts` |
+| AT-07 | 实例拓扑：两个同名子 Agent 并行且其一继续委派；主 Agent 无直接步骤时仍可见；重启后保持层级 | **未执行** | M10-E（G3 之后） |
+| AT-08 | 计划分页：主会话与未加载子会话均有计划、总数 > 1600；续页/切换/筛选/重连后无漏项无重复 | **部分达成（M9 既有）** | `packages/app/octoapp/components/agent-task-center/plan-runtime.m9.test.ts`（M9-25：游标越过保护上限、截断判定、续页不重复）；**「总数 > 1600 + 未加载子会话 + 重连」组合场景本轮未验证** |
+| AT-09 | 工作台联动：从阻塞步骤进入对应 Agent、工具调用与失败尝试；返回时保留选中项 | **未执行** | M10-F（G2 之后） |
+| AT-10 | 交付追溯：原型验收失败后修复并生成新版本；新旧版本证据与签收记录不混用 | **未执行** | M10-G（G2 之后） |
+| AT-11 | 全局处置：离开原会话、切换工作区、重启客户端后仍可定位待处理任务；重复点击只产生一次动作 | **未执行** | M10-H（G2 之后） |
+| AT-12 | 数据迁移：脱敏副本对账会话/消息/附件/任务/映射并验证回滚 | **未执行** | M10-J-3（需授权的脱敏数据库副本） |
+| AT-13 | 桌面回归：记录当前 SHA、安装包、首次启动、首条消息、模型切换、长会话恢复与持续运行结果 | **部分达成** | 完整打包（`--dir`）已验证：staging / build-node / verify-runtime-resources / electron-vite / electron-builder / verify-packaged-runtime 全 exit 0，`PACKAGED_RUNTIME {node 24.22.3, dsh 0.2.2-rc.5, healthOk true, ok true}`；`packages/desktop` 241 pass / 0 fail。**缺口**：DMG / ZIP / 签名公证 / **GUI 冒烟与用户路径（首次启动、首条消息、模型切换、长会话恢复、持续运行）未执行** |
+| AT-14 | 推理档位：带 reasoning 的模型在 UI 选档后请求体可观测到差异；不支持时返回可诊断错误 | **达成（单测 + 真实 DSH e2e）** | `test/runtime/model-bridge-reasoning.test.ts`（7 条）+ `m10-0-3b-session-variant.test.ts`；红：选 high 后 `reasoning_effort=undefined`；绿：请求体可观测差异、未知档位 400 `UNSUPPORTED_REASONING_EFFORT` / `session/reasoning-effort-unavailable` |
+| AT-15 | 实验路由：DSH 模式下停止中的会话无法经 `/experimental/runtime` 入队 | **达成（两后端）** | `test/runtime/m10-experimental-runtime-gate.test.ts` 10 pass（Hono + Effect HttpApi）；红：两后端均 200 |
+| AT-16 | 历史迁移：旧会话可迁移（含回滚）或用户得到明确「不支持」说明；无死代码 | **达成（CLI 形态）** | `packages/opencode/script/migrate-sessions.ts` + `test/runtime/migrate-cli.integration.test.ts`（真实 DSH 迁移 → 映射/投影/日志 → 回滚 → 二次回滚）；**无 UI 入口；账本「只有测试调用」表述未更新** |
+| AT-17 | 收据终局：`submitting` 超时转 `unknown`；`unknown` 周期对账有上限并可转人工；未确认收据不可静默关闭 | **达成（单测）** | `packages/app/octoapp/context/submit-receipt.m10.test.ts`（8 条，含集成复核补的 `confirm()` 两条）+ `components/agent-task-center/submit-receipt-status.m10.test.tsx`；**`needs-operator` 为纯前端终态（刷新即丢）** |
+| AT-18 | 失败可见：会话加载失败显示错误态与重试，不显示为空会话 | **部分达成** | insight 侧达成：`components/session-load-error.m10.test.tsx`（7 条）+ `context/sync-load-error.m10.test.ts`（6 条）；**`pages/make/index.tsx` 未接入**（最小改动见 `m10/M10-0-6.md` §5） |
+| AT-19 | 迟到分片：commit 早于 chunk 时不产生 provisional 重复行（先红后绿） | **达成（先红后绿）** | `test/runtime/m10-0-8-stale-stream.test.ts`：基线 0 pass / 6 fail（exit 1）→ 修复后与相邻套件 50 pass / 0 fail |
+| AT-20 | 长会话内存：会话删除/空闲超期后 per-session 状态释放；记忆抽取不并发全量读 | **达成（单测）** | `test/runtime/m10-a3-bridge-state.test.ts` + `m10-a3-memory-extract.test.ts` 10 pass：15 张 per-session Map（含 M9-38 的 `staleStreams`）统一释放、30min 空闲 sweep、runtime detach 注销；记忆抽取 single-flight + 30s 最小间隔 + 增量读 + 20k 缓存上限。**注**：空闲 sweep 会清掉流过期标记（R-121） |
+| AT-21 | 共享 DSH_HOME：另一宿主在飞 turn 时删除被拒或延后，日志不被毁 | **部分达成** | 单测覆盖「日志目录近期写入 → 拒绝删除 + 日志移入 `.octo-deleted` 可恢复」；**真实双宿主端到端未跑**，跨宿主真租约探测 BLOCKED（Node/Bun 无 flock，R-111） |
+| AT-22 | 权限动态生效：运行中变更 agent 权限/工具可见性后即时生效（不依赖启动快照） | **达成（真实 DSH，不重启）** | `test/runtime/m10-a2-a5-dynamic-scope.integration.test.ts`（红：两次 180s 超时；绿：5 pass）：`octo-tool-bridge` 启动快照 → 5s 差量同步，`octo-agent-presets` 5s 轮询 + composition 签名变更即重注册，`octo-agent-tools` 动态掩码（`tools/change` + 2s 轮询） |
+| AT-23 | UI 可达性：英文界面下任务中心无中文硬编码；键盘可达；状态变化有 `aria-live` | **未执行** | M10-D-1 / D-2（本轮未启动） |
+| AT-24 | 升级 spike：DSH `0.3.0-rc.2` 下跑通 prompt + 工具 + 委派 + 取消 + 停止确认 + 历史读取 | **未执行** | M10-B-3；M10-B-1 已给出 **N1 阻断项**（0.3 每会话挂 agent preset） |
+
+## 汇总（截至 M10-A 批次，含未提交改动）
+
+- **达成**：AT-01、AT-02、AT-03、AT-04、AT-14、AT-15、AT-16、AT-17、AT-19、AT-20、AT-22（11 项）
+- **部分达成**：AT-05、AT-06、AT-08、AT-13、AT-18、AT-21（6 项）
+- **未执行**：AT-07、AT-09、AT-10、AT-11、AT-12、AT-23、AT-24（7 项）
+
+**约束提醒**：M10-0 / M10-A 的 AT 结论必须在 DSH `0.3.0-rc.2` 上**重跑**（M10-B-4）；真实 DSH 测试不能替代真实 provider 与桌面端用户路径验收。

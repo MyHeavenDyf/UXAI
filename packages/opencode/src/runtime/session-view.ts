@@ -50,6 +50,7 @@ import {
   getRuntime,
   markRuntimeBusy,
   markRuntimeIdle,
+  queuedPromptRoute,
   runningWorkspaces,
   runtimeForPrompt,
   runtimeForSession,
@@ -1593,6 +1594,18 @@ export async function selectRuntimeModel(
   if ("refused" in routed) {
     log.warn("runtime.reasoning_effort_refused", { sessionID: mapping.dshSessionID, variant: payload.variant, error: String(routed.refused) })
     throw await reasoningEffortUnavailable(mapping.directory, undefined, model, payload.variant!, routed.refused)
+  }
+  // M10-A-1: `runtimeForPrompt` queues a switch a busy session asked for and
+  // applies it before that session's next turn. Issuing the RPC here would move
+  // the running session to the new model behind the queue's back, so the
+  // product path leaves a queued switch alone.
+  if (queuedPromptRoute(mapping.dshSessionID) !== undefined) {
+    log.info("runtime.model_switch_queued", {
+      sessionID: mapping.dshSessionID,
+      requested: `${model.providerID}/${model.modelID}`,
+      variant: payload.variant,
+    })
+    return true
   }
   // The runtime already runs the requested model and effort: selecting again can
   // fail on a stale LLM catalog (DSH answers session/model-unavailable) even

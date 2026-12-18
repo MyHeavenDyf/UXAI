@@ -130,6 +130,13 @@ export function apply(ctx) {
   }
 
   const sync = async () => {
+    // M10-A-2: DSH 0.2.2's `mcpManager.register(name, entry)` has no session or
+    // agent dimension — a registration is process-wide and its tools land in the
+    // global registry — so the workspace union is what can be registered here.
+    // The per-agent scope is enforced as a tool mask inside each agent preset by
+    // `octo-agent-tools`, which reads `/runtime/mcp/agent-scope` from the same
+    // bridge. Until DSH offers session-level MCP, a top-level session sees the
+    // scope of the profile's default preset, which the product discloses.
     const payload = await bridgeRequest(base, token, 'GET', '/runtime/mcp/list')
     const wanted = new Set()
     for (const server of payload.servers ?? []) {

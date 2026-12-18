@@ -59,6 +59,34 @@ type Inflight = {
 
 const inflight = new Map<PermissionID, Inflight>()
 /**
+ * M10-A-6: an approval nobody answers must not wait forever. Without a limit,
+ * a session that keeps calling gated tools while no client is watching grew
+ * `inflight` (and the product's pending permission registry) without bound and
+ * DSH waited on a request that could never be answered.
+ */
+export const DEFAULT_APPROVAL_TIMEOUT_MS = 10 * 60_000
+/** Hard cap on concurrent asks; beyond it a request is refused (fail closed). */
+export const DEFAULT_MAX_INFLIGHT = 64
+
+function envNumber(name: string, fallback: number) {
+  const raw = Number(process.env[name])
+  return Number.isFinite(raw) && raw > 0 ? raw : fallback
+}
+
+/** How long one ask waits for a human; `OCTO_APPROVAL_TIMEOUT_MS` overrides. */
+export function approvalTimeoutMs() {
+  return envNumber("OCTO_APPROVAL_TIMEOUT_MS", DEFAULT_APPROVAL_TIMEOUT_MS)
+}
+
+/** How many asks may be pending at once; `OCTO_APPROVAL_MAX_INFLIGHT` overrides. */
+export function maxInflight() {
+  return envNumber("OCTO_APPROVAL_MAX_INFLIGHT", DEFAULT_MAX_INFLIGHT)
+}
+
+/** Marker for an ask that reached its limit without an answer. */
+class ApprovalTimeoutError extends Error {}
+
+/**
  * Headless rules for unattended runs (schedule). When present, the policy is
  * authoritative: `allow` grants the call, everything else is rejected, and the
  * product UI is never asked (a scheduled run must not wait for a human).
@@ -121,84 +149,123 @@ export const Approvals = {
       return "cancelled"
     }
 
+    // M10-A-6: a peer that floods gated calls while nobody answers must not
+    // grow the registry — beyond the cap the call is refused, never queued.
+    if (inflight.size >= maxInflight()) {
+      log.warn("approval refused: too many approvals in flight", {
+        sessionId: params.sessionId,
+        toolName: params.toolName,
+        inflight: inflight.size,
+      })
+      return "rejected"
+    }
+
     const id = PermissionID.ascending()
     inflight.set(id, { dshSessionID: params.sessionId, directory: mapping.directory })
+
+    const ask = Effect.gen(function* () {
+      // The product ruleset applies exactly as in the in-tree loop
+      // (`Permission.merge(agent.permission, session.permission ?? [])`,
+      // see `src/session/prompt.ts`): a deny is final, an allow settles
+      // silently and only an unmatched rule waits for the user
+      // (ninth review P1-27).
+      const agents = yield* Agent.Service
+      // M9-15: a delegated child is governed by the DSH agent preset it
+      // was delegated to, not by the default agent.
+      const recorded = governedAgent(mapping)
+      const named = yield* (
+        recorded === undefined ? agents.defaultAgent() : Effect.succeed(recorded)
+      ).pipe(Effect.catch(() => Effect.succeed(undefined)))
+      const agent =
+        named === undefined
+          ? undefined
+          : yield* agents.get(named).pipe(Effect.catch(() => Effect.succeed(undefined)))
+      // An unknown agent is a configuration error: there is no policy to
+      // evaluate, so the call is refused instead of asking the user (an
+      // empty ruleset must never be read as "nothing configured").
+      if (!agent) {
+        log.warn("approval for a session whose agent is not configured", {
+          sessionId: params.sessionId,
+          agent: named ?? recorded,
+          toolName: params.toolName,
+        })
+        return yield* Effect.fail(new Error(`agent "${named ?? recorded}" is not configured`))
+      }
+      const sessions = yield* Session.Service
+      const session = yield* sessions
+        .get(SessionID.make(mapping.octoSessionID))
+        .pipe(Effect.catch(() => Effect.succeed(undefined)))
+      if (!session) {
+        log.warn("approval for a session that no longer exists", {
+          sessionId: params.sessionId,
+          octoSessionID: mapping.octoSessionID,
+        })
+      }
+      const ruleset = Permission.merge(agent.permission, session?.permission ?? [])
+      // Deny wins across every name of the tool: an alias on one side of
+      // the pair must not be bypassed by an allow on the other.
+      const denied = permissionKeys(params.toolName).some(
+        (key) => evaluate(key, "*", ruleset).action === "deny",
+      )
+      if (denied) return yield* Effect.fail(new Error(`denied by the agent ruleset: ${params.toolName}`))
+      const permission = yield* Permission.Service
+      // A cancel that arrived while this request was still being set up
+      // must not leave an approval nobody can answer (ninth review P1-13).
+      if (inflight.get(id)?.cancelled !== undefined) return yield* Effect.fail(new Error("approval cancelled before it was shown"))
+      yield* permission.ask({
+        id,
+        sessionID: SessionID.make(mapping.octoSessionID),
+        // Asked under the product key so rulesets written with it apply.
+        permission: productKey(params.toolName),
+        patterns: [productKey(params.toolName)],
+        metadata: {
+          runtime: "dsh",
+          ...(params.callId === undefined ? {} : { callId: params.callId }),
+          ...(params.reason === undefined ? {} : { reason: params.reason }),
+        },
+        // M10-A-6: DSH only has a one-shot grant (`allowed-once`), so the
+        // durable "always allow" lives in the product's own ruleset — the
+        // same option the in-tree loop offers. It stays under the preset:
+        // the deny check above runs on every alias of the tool first, so a
+        // grant can never override an agent or session deny.
+        always: ["*"],
+        ruleset,
+      })
+    })
 
     try {
       await WithInstance.provide({
         directory: mapping.directory,
         fn: () =>
           AppRuntime.runPromise(
-            Effect.gen(function* () {
-              // The product ruleset applies exactly as in the in-tree loop
-              // (`Permission.merge(agent.permission, session.permission ?? [])`,
-              // see `src/session/prompt.ts`): a deny is final, an allow settles
-              // silently and only an unmatched rule waits for the user
-              // (ninth review P1-27).
-              const agents = yield* Agent.Service
-              // M9-15: a delegated child is governed by the DSH agent preset it
-              // was delegated to, not by the default agent.
-              const recorded = governedAgent(mapping)
-              const named = yield* (
-                recorded === undefined ? agents.defaultAgent() : Effect.succeed(recorded)
-              ).pipe(Effect.catch(() => Effect.succeed(undefined)))
-              const agent =
-                named === undefined
-                  ? undefined
-                  : yield* agents.get(named).pipe(Effect.catch(() => Effect.succeed(undefined)))
-              // An unknown agent is a configuration error: there is no policy to
-              // evaluate, so the call is refused instead of asking the user (an
-              // empty ruleset must never be read as "nothing configured").
-              if (!agent) {
-                log.warn("approval for a session whose agent is not configured", {
-                  sessionId: params.sessionId,
-                  agent: named ?? recorded,
-                  toolName: params.toolName,
-                })
-                return yield* Effect.fail(new Error(`agent "${named ?? recorded}" is not configured`))
-              }
-              const sessions = yield* Session.Service
-              const session = yield* sessions
-                .get(SessionID.make(mapping.octoSessionID))
-                .pipe(Effect.catch(() => Effect.succeed(undefined)))
-              if (!session) {
-                log.warn("approval for a session that no longer exists", {
-                  sessionId: params.sessionId,
-                  octoSessionID: mapping.octoSessionID,
-                })
-              }
-              const ruleset = Permission.merge(agent.permission, session?.permission ?? [])
-              // Deny wins across every name of the tool: an alias on one side of
-              // the pair must not be bypassed by an allow on the other.
-              const denied = permissionKeys(params.toolName).some(
-                (key) => evaluate(key, "*", ruleset).action === "deny",
-              )
-              if (denied) return yield* Effect.fail(new Error(`denied by the agent ruleset: ${params.toolName}`))
-              const permission = yield* Permission.Service
-              // A cancel that arrived while this request was still being set up
-              // must not leave an approval nobody can answer (ninth review P1-13).
-              if (inflight.get(id)?.cancelled !== undefined) return yield* Effect.fail(new Error("approval cancelled before it was shown"))
-              yield* permission.ask({
-                id,
-                sessionID: SessionID.make(mapping.octoSessionID),
-                // Asked under the product key so rulesets written with it apply.
-                permission: productKey(params.toolName),
-                patterns: [productKey(params.toolName)],
-                metadata: {
-                  runtime: "dsh",
-                  ...(params.callId === undefined ? {} : { callId: params.callId }),
-                  ...(params.reason === undefined ? {} : { reason: params.reason }),
-                },
-                always: [],
-                ruleset,
-              })
-            }),
+            Effect.timeoutOrElse(
+              ask,
+              {
+                duration: approvalTimeoutMs(),
+                // Interrupting the ask runs its finalizer, so the product
+                // prompt is withdrawn instead of being left answerable.
+                orElse: () =>
+                  Effect.fail(
+                    new ApprovalTimeoutError(
+                      `approval for "${params.toolName}" timed out after ${approvalTimeoutMs()}ms`,
+                    ),
+                  ),
+              },
+            ),
           ),
       })
       return "allowed-once"
     } catch (error) {
       const cancelled = inflight.get(id)?.cancelled
       if (cancelled !== undefined) return cancelled
+      if (error instanceof ApprovalTimeoutError) {
+        log.warn("approval timed out without an answer", {
+          sessionId: params.sessionId,
+          toolName: params.toolName,
+          error: String(error),
+        })
+        return "rejected"
+      }
       log.info("approval rejected", { sessionId: params.sessionId, toolName: params.toolName, error: String(error) })
       return "rejected"
     } finally {

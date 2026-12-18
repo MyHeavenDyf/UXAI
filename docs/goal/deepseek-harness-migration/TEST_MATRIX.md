@@ -857,3 +857,39 @@ cd packages/opencode && bunx --bun bun@1.3.13 run script/benchmark-http.ts --run
 3. M10-0-6 的 DOM 测试渲染真实 `SyncProvider`，在套件合跑时因 `packages/ui/src/context/helper.tsx` 已被 Bun 默认 JSX 变换缓存而抛 `React is not defined`（基线全量已有同类报错）→ 改为 stub 两个 context 导出 + 抽出纯函数 `sessionLoadError` 由非 DOM 测试覆盖。
 
 **未在本轮执行**：`packages/desktop` 套件（本轮未触碰桌面代码）、8h soak、provider 兼容性矩阵（9 skip 即此）、M9-37 端到端（沿用 M9 口径）、真实 provider / 浏览器 / 打包态人工验收、**DSH 0.3 上的 AT 重跑（M10-B-4）**。
+
+## 31. 第十五轮 M10 第二批：M10-A（10 条）+ M10-I-2/I-3（2026-12-18）
+
+环境同 §30（固定二进制 bun 1.3.13；真实 DSH `0.2.2-rc.5` + `.tmp/node24`）。基线树 `02bd77c9c`（`.tmp/m10-baseline`，本轮结束后已移除）。
+
+| 项目 | 命令 | 本分支（`3c0271eca` + M10-A） | 基线 `02bd77c9c` |
+|---|---|---|---|
+| opencode typecheck | `bun typecheck`（`packages/opencode`） | exit 0 | — |
+| app typecheck | `bun typecheck`（`packages/app`） | exit 0 | — |
+| desktop typecheck | `bun typecheck`（`packages/desktop`） | exit 0 | — |
+| runtime（真实 DSH） | `OCTO_DSH_BIN=… OCTO_NODE_BIN=… OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 … test test/runtime --timeout 300000` | **607 pass / 9 skip / 0 fail**（616 用例 / 87 文件，514s，exit 0） | 504 pass / 9 skip / 0 fail（513 / 66） |
+| server | `… test test/server --timeout 300000` | 288 pass / 1 todo / **10 fail**（exit 1） | 287 pass / 1 todo / **11 fail** |
+| app 全量 | `… test --conditions=browser --preload ./happydom.ts ./octoapp`（`packages/app`） | 1943 pass / 278 fail / 3 errors（2221 / 204） | 1913 pass / 280 fail / 3 errors（2193 / 200） |
+| desktop | `… test --timeout 300000`（`packages/desktop`） | **241 pass / 0 fail**（23 文件，exit 0） | 241 pass / 0 fail（M9 口径） |
+| 打包（`--dir`） | staging → build-node → verify-runtime-resources → electron-vite build → `electron-builder --dir` → verify-packaged-runtime | 全部 exit 0；`PACKAGED_RUNTIME {node 24.22.3, dsh 0.2.2-rc.5, usesPackagedNode true, healthOk true, ok true}`；安装包不含 `octo-task-bridge` | — |
+
+**M10-A 逐条红→绿（子 agent 记录，命令与退出码见各执行记录）**：
+
+| 条目 | 红 | 绿 |
+|---|---|---|
+| M10-A-1 模型切换意图 | `queuedPromptRoute is not a function`；重启后 A 的实际 provider 请求是 `m-shared` 而非 `m-next` | `m10-a1-route-intent.test.ts` 4 pass（含集成阶段补的「产品路径不得绕过队列」）；断言 stub provider 实收请求体 |
+| M10-A-2 MCP 作用域 | AT-04 越权服务可见 | `m10-a2-a5-dynamic-scope.integration.test.ts` 5 pass（真实 DSH + 生产插件，含真实委派调用结果） |
+| M10-A-3 内存与记忆抽取 | 两次并发 idle 读了两条 `{from:0,limit:5000}`、无增量、无节流 | `m10-a3-bridge-state.test.ts` + `m10-a3-memory-extract.test.ts` 10 pass |
+| M10-A-4 嵌套事务事件 | `expect(inside).toBe(0)` 实得 1；回滚后总线残留 `task_…:updated` | `m10-a4-nested-tx-events.test.ts` 4 pass；改用 `Database.effect`（最外层提交后钩子） |
+| M10-A-5 工具/权限动态化 | AT-22 两次 180s 超时（权限变更不生效） | 同 A-2 的 5 pass（不重启 DSH 即生效） |
+| M10-A-6 transport 与审批 | transport 0/5；approval 2/3（超时 60s、峰值 8>2、`always=[]`） | transport 12/0；approval 12/0；实测 8 并发无人应答、上限 2 → 峰值 inflight=2、全部 rejected、`pending()=0` |
+| M10-A-7 loopback 加固 | 0/1（导出缺失；实测超限 body=500、host-id 写穿硬链接） | `m10-a7-loopback.test.ts` + `m10-a7-control-plane.test.ts` 13 pass |
+| M10-A-8 路径与映射 | `ok:false, reason:"…belongs to another workspace"`；`Received function did not throw` | `m10-a8-path-and-map.test.ts` 10 pass（与 A-4 合跑） |
+| M10-A-9 副作用与崩溃证据 | 实测：窗口 2/3 恢复后**同一 prompt 入队 2 次**；模型按 closer 重试 → 外部服务执行 **2** 次 | 修复后 `m10-receipt-crash.test.ts` + `m10-tool-side-effect.test.ts` 7 pass（exit 0）；R-103 关闭、R-101 部分关闭 |
+| M10-A-10 移除废弃插件 | —（删除包后需同步改造 2 个既有测试，**未删断言**） | `m8-reliability` 53/0、`repro-authz` 12 pass/4 skip（改用**真实宿主工具 schema**断言）；完整打包验证通过 |
+
+**集成阶段（lead）发现并修复**：`selectRuntimeModel`（产品路径）在 `runtimeForPrompt` 排队后仍对忙会话直发 `sessionSelectModel` RPC，
+**绕过 M10-A-1 的队列**。先红（`issued` 实得 `["octo-a1/m-next"]`）→ 修复（存在排队路由时不再下发 RPC）→ 绿（4 pass / 0 fail，exit 0）。
+
+**未在本轮执行**：8h soak、provider 兼容性矩阵（9 skip 即此）、DMG / ZIP / 签名公证 / GUI 冒烟 / Windows、真实 provider 与浏览器人工验收、
+**DSH 0.3 上的 AT 重跑（M10-B-4）**、M10-A-9 的 `callId` 转发（决策点 D-13）。

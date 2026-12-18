@@ -54,6 +54,48 @@ export function enqueuePublish(directory: string, run: () => Promise<unknown>) {
   publishQueues.set(directory, next)
 }
 
+/**
+ * How long a session may stay silent before its bridge state is released
+ * (M10-A-3). The state is a live-stream cache — every entry can be rebuilt from
+ * the durable event log — so an idle session has no reason to keep it.
+ */
+export const SESSION_STATE_IDLE_MS = 30 * 60 * 1000
+
+/** The per-session state one attached bridge holds, and how to release it. */
+type BridgeState = {
+  sessions: () => string[]
+  forget: (sessionId: string) => void
+  sweep: (cutoff: number) => number
+}
+
+/**
+ * Bridges that currently hold per-session state (M10-A-3).
+ *
+ * Every map below used to grow for the whole life of the process: nothing
+ * removed a session's entries, so a long-lived host kept one entry per session
+ * it had ever seen. Deletion and idle expiry now reach every attached bridge
+ * through this registry.
+ */
+const attachedBridges = new Set<BridgeState>()
+
+/** DSH sessions that still own state in at least one attached bridge. */
+export function trackedSessionState() {
+  return [...new Set([...attachedBridges].flatMap((bridge) => bridge.sessions()))]
+}
+
+/** Release every per-session entry of a deleted session (M10-A-3). */
+export function releaseSessionState(dshSessionID: string) {
+  for (const bridge of attachedBridges) bridge.forget(dshSessionID)
+}
+
+/** Release the state of sessions that have been silent past the idle expiry. */
+export function sweepSessionState(now = Date.now()) {
+  const cutoff = now - SESSION_STATE_IDLE_MS
+  let released = 0
+  for (const bridge of attachedBridges) released += bridge.sweep(cutoff)
+  return released
+}
+
 function publish(directory: string, events: Publishable) {
   if (events.length === 0) return
   enqueuePublish(directory, () =>
@@ -434,6 +476,44 @@ function readExitCode(
    * disappears from the turn.
    */
   const lastRowCreated = new Map<string, number>()
+  /** Last event seen per session, so an idle session's state can expire (M10-A-3). */
+  const sessionActivity = new Map<string, number>()
+
+  /**
+   * Every per-session container of this bridge (M10-A-3). A deleted or expired
+   * session must leave nothing behind in any of them — including the expired
+   * stream mark of M9-38 and the committed-attempt marks.
+   */
+  const perSession: Array<Map<string, unknown>> = [
+    streams,
+    committedAttempts,
+    staleStreams,
+    toolCalls,
+    callBindings,
+    lastUser,
+    activeAssistantEvent,
+    lastAssistantHadError,
+    turnToolEvents,
+    compactionEvents,
+    runtimeStatuses,
+    lastUserTime,
+    lastBoundary,
+    lastRowCreated,
+    sessionActivity,
+  ]
+  const forgetSession = (sessionId: string) => {
+    for (const container of perSession) container.delete(sessionId)
+    for (const key of [...committed]) if (key.startsWith(`${sessionId}\0`)) committed.delete(key)
+  }
+  const bridgeState: BridgeState = {
+    sessions: () => [...new Set(perSession.flatMap((container) => [...container.keys()]))],
+    forget: forgetSession,
+    sweep: (cutoff) => {
+      const expired = [...sessionActivity].filter(([, at]) => at < cutoff).map(([sessionId]) => sessionId)
+      for (const sessionId of expired) forgetSession(sessionId)
+      return expired.length
+    },
+  }
 
   const projectionOptions = (mapping: { dshSessionID: string; directory: string; agent?: string }) => ({
     directory: mapping.directory,
@@ -465,7 +545,9 @@ function readExitCode(
     publish(directory, events)
   }
 
-  return runtime.onAnyEvent((event) => {
+  const detach = runtime.onAnyEvent((event) => {
+    // Any event proves the session is alive; the idle sweep reads this.
+    sessionActivity.set(event.sessionId, Date.now())
     if (event.type === "turn.started") {
       for (const attempt of committedAttempts.get(event.sessionId) ?? []) {
         committed.delete(committedKey(event.sessionId, attempt))
@@ -930,6 +1012,13 @@ function readExitCode(
       publish(mapping.directory, events)
     }
   })
+
+  attachedBridges.add(bridgeState)
+  return () => {
+    // A stopped runtime takes its state with it (M10-A-3).
+    attachedBridges.delete(bridgeState)
+    detach()
+  }
 }
 
 /**

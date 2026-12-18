@@ -14,7 +14,7 @@ import { ensureSessionMapping } from "./session-resolve"
 import { RuntimeInstances, readOrCreateHostID } from "./runtime-registry"
 import { Dispatch } from "./dispatch"
 import { collectRuntimeEvents } from "./event-log"
-import { extractForRuntimeSession } from "./memory"
+import { extractForRuntimeSession, releaseMemorySessionState, sweepMemorySessionState } from "./memory"
 import { RuntimeSessionMap } from "./session-map"
 import { ensureProfile } from "./profile"
 import { Global } from "@opencode-ai/core/global"
@@ -37,7 +37,7 @@ import {
   stalledPlans,
   TaskPlan,
 } from "./task-plan"
-import { attachRuntimeEventBridge } from "./event-bridge"
+import { attachRuntimeEventBridge, releaseSessionState, sweepSessionState } from "./event-bridge"
 import { RUNTIME_CAPABILITY_MATRIX } from "./capability"
 import { SubmitGate } from "./submit-gate"
 
@@ -74,6 +74,8 @@ type RuntimeEntry = {
   /** Registry id of the DSH instance that executes this workspace's steps (B04). */
   instanceID?: string
   runtime: AgentRuntime
+  /** Releases the event bridge's per-session state with the runtime (M10-A-3). */
+  detachEventBridge?: () => void
   bridges: {
     model: ModelBridge
     tool: ToolBridge
@@ -151,6 +153,12 @@ function scheduleLeaseSweep() {
     // continued once the wait expires; nothing is failed and no limit is
     // worked around (AT19).
     for (const planId of TaskPlan.waitingPlans()) void continueRecoveredPlan(planId)
+    // M10-A-3: per-session state of the event bridge and of the memory
+    // extractor is a live cache; a session that has been silent past the idle
+    // expiry must not keep it alive for the whole life of the process.
+    const released = sweepSessionState()
+    const releasedLogs = sweepMemorySessionState()
+    if (released + releasedLogs > 0) log.info("released idle session state", { bridge: released, memory: releasedLogs })
   }, LEASE_SWEEP_MS)
   leaseTimer.unref?.()
 }
@@ -914,7 +922,7 @@ async function startRuntime(directory: string, route: { provider: string; model:
 
       // Product event bus bridge (review §3.4): committed DSH messages are
       // republished as the product's own message events.
-      attachRuntimeEventBridge(started)
+      const detachEventBridge = attachRuntimeEventBridge(started)
 
       const entry: RuntimeEntry = {
         directory,
@@ -923,6 +931,7 @@ async function startRuntime(directory: string, route: { provider: string; model:
         profile,
         ...(delegable.length === 0 ? {} : { defaultAgent: delegable[0]!.name }),
         runtime: started,
+        detachEventBridge,
         bridges: { model: modelBridge, tool: toolBridge, mcp: mcpBridge, agent: agentBridge, task: taskBridge },
         ...(runtimeInstanceID === undefined ? {} : { instanceID: runtimeInstanceID }),
         lastUsed: Date.now(),
@@ -942,6 +951,8 @@ async function startRuntime(directory: string, route: { provider: string; model:
       // child instead of failing against a dead one (ninth review P1-01).
       started.onExit(() => {
         log.warn("dsh runtime exited", { directory, provider, model })
+        // M10-A-3: a dead runtime takes its per-session bridge state with it.
+        detachEventBridge()
         const current = runtimes.get(key)
         if (current?.runtime !== started) return
         runtimes.delete(key)
@@ -994,6 +1005,8 @@ async function startRuntime(directory: string, route: { provider: string; model:
 /** Dispose one workspace's runtime, or every runtime when no directory is given. */
 async function disposeStopped(entry: RuntimeEntry) {
   if (entry.instanceID) RuntimeInstances.unregister(entry.instanceID)
+  // M10-A-3: the bridge's per-session maps die with the runtime.
+  entry.detachEventBridge?.()
   await entry.runtime.dispose().catch(() => {})
   await entry.bridges.model.close().catch(() => {})
   await entry.bridges.tool.close().catch(() => {})
@@ -1045,6 +1058,11 @@ export function runtimesForDirectory(directory: string): AgentRuntime[] {
 /** Forget the in-memory owner of a deleted session (M9-13). */
 export function forgetSessionOwner(dshSessionID: string) {
   sessionOwners.delete(dshSessionID)
+  // M10-A-1: a deleted session must not keep a queued model switch alive.
+  queuedRoutes.delete(dshSessionID)
+  // M10-A-3: nor its event-bridge state or its cached memory log.
+  releaseSessionState(dshSessionID)
+  releaseMemorySessionState(dshSessionID)
 }
 
 /** Record which runtime serves a DSH session (R-64 routing). */
@@ -1071,11 +1089,55 @@ function entryOfRuntime(runtime: AgentRuntime) {
  * Only the prompt path may write it. A read or control path that happens to
  * start a runtime must never record a route the session never ran on: a later
  * recovery would then execute side-effect steps on a default model.
+ *
+ * M10-A-1: without an explicit route the recorded one wins over the process
+ * default. A runtime started for another session of the workspace carries *its*
+ * route, and recording that as this session's route silently moved the session
+ * to a model it never selected.
  */
 function recordSessionRoute(dshSessionID: string, runtime: AgentRuntime, route?: { provider: string; model: string }) {
-  const entry = entryOfRuntime(runtime)
-  const effective = route ?? (entry ? { provider: entry.provider, model: entry.model } : undefined)
+  const effective = route ?? effectiveRoute(dshSessionID, runtime)
   if (effective) RuntimeSessionMap.setRoute(dshSessionID, effective)
+}
+
+/** The route a session's turns really run on: the recorded one, else the process default. */
+function effectiveRoute(dshSessionID: string, runtime: AgentRuntime) {
+  const recorded = recordedRoute(dshSessionID)
+  if (recorded) return recorded
+  const entry = entryOfRuntime(runtime)
+  return entry ? { provider: entry.provider, model: entry.model } : undefined
+}
+
+/** The route the prompt path recorded for a session, when it has one. */
+function recordedRoute(dshSessionID: string) {
+  const mapping = RuntimeSessionMap.get(dshSessionID)
+  if (mapping?.provider === undefined || mapping?.model === undefined) return undefined
+  return { provider: mapping.provider, model: mapping.model }
+}
+
+/** Route a prompt asks for, with the optional reasoning effort (M10-0-3b). */
+type PromptRoute = { provider: string; model: string; reasoningEffort?: string }
+
+/**
+ * Model switch a busy session asked for (M10-A-1).
+ *
+ * A turn that is already running cannot be moved to another model, and stopping
+ * the owner would interrupt it. The switch used to be dropped without a trace:
+ * the user selected N, the turn ran on M, the recorded route stayed M, and
+ * nothing ever told the user. It is queued here and applied before the session's
+ * next turn; `queuedPromptRoute` lets the product show that it is pending.
+ */
+const queuedRoutes = new Map<string, { route: PromptRoute; at: number }>()
+
+/** The model switch a busy session is waiting for, when there is one. */
+export function queuedPromptRoute(dshSessionID: string) {
+  const queued = queuedRoutes.get(dshSessionID)
+  if (!queued) return undefined
+  if (Date.now() - queued.at > TURN_STALE_MS) {
+    queuedRoutes.delete(dshSessionID)
+    return undefined
+  }
+  return queued.route
 }
 
 /**
@@ -1085,11 +1147,16 @@ function recordSessionRoute(dshSessionID: string, runtime: AgentRuntime, route?:
  * differs (the composer switched provider/model) the previous idle process is
  * released so the session is resumed exactly once in the new one; a busy owner
  * is never stopped (that would interrupt an in-flight turn).
+ *
+ * M10-A-1: intent and reality may not diverge silently. A switch requested while
+ * the session is busy is queued (never dropped) and applied before the next
+ * turn; a prompt without an explicit route runs on the session's recorded route
+ * and declares it instead of falling back to the workspace default.
  */
 export async function runtimeForPrompt(
   dshSessionID: string,
   directory: string,
-  route?: { provider: string; model: string; reasoningEffort?: string },
+  route?: PromptRoute,
 ): Promise<AgentRuntime> {
   const owner = ownerEntry(dshSessionID)
   // Only *this* session's in-flight turn pins it to its runtime: another
@@ -1097,21 +1164,45 @@ export async function runtimeForPrompt(
   if (owner && (owner.turns.get(dshSessionID)?.count ?? 0) > 0) {
     owner.lastUsed = Date.now()
     bindRuntimeSession(dshSessionID, owner.runtime)
+    const running = effectiveRoute(dshSessionID, owner.runtime)
+    // A switch that is already queued stays queued when the caller asks for
+    // nothing; an explicit route either replaces the queue or clears it.
+    if (route !== undefined) {
+      const current = running
+      if (current !== undefined && (route.provider !== current.provider || route.model !== current.model)) {
+        queuedRoutes.set(dshSessionID, { route, at: Date.now() })
+        log.warn("model switch queued until the running turn ends", {
+          dshSessionID,
+          requested: `${route.provider}/${route.model}`,
+          running: `${current.provider}/${current.model}`,
+        })
+      } else queuedRoutes.delete(dshSessionID)
+    }
     // M9-03: the turn really runs on the owner's route, so that is the route a
     // later recovery has to rebuild.
-    recordSessionRoute(dshSessionID, owner.runtime)
+    recordSessionRoute(dshSessionID, owner.runtime, running)
     return owner.runtime
   }
-  if (route === undefined) {
+  // A queued switch is the user's intent and wins over "no route at all".
+  const wanted = route ?? queuedPromptRoute(dshSessionID)
+  if (wanted === undefined) {
     if (owner) {
       owner.lastUsed = Date.now()
       bindRuntimeSession(dshSessionID, owner.runtime)
-      recordSessionRoute(dshSessionID, owner.runtime)
+      const declared = effectiveRoute(dshSessionID, owner.runtime)
+      log.warn("prompt without an explicit route runs on the session's recorded route", { dshSessionID, declared })
+      recordSessionRoute(dshSessionID, owner.runtime, declared)
       return owner.runtime
     }
-    const runtime = await getRuntime(directory)
+    // M10-A-1: no route and no owner. The recorded route is rebuilt as it was;
+    // only a session that never ran anywhere falls back to the workspace
+    // default, and that fallback is declared instead of being silent.
+    const recorded = recordedRoute(dshSessionID)
+    const runtime = await getRuntime(directory, recorded)
+    const declared = effectiveRoute(dshSessionID, runtime)
+    log.warn("prompt without an explicit route runs on the declared route", { dshSessionID, declared, rebuilt: recorded !== undefined })
     bindRuntimeSession(dshSessionID, runtime)
-    recordSessionRoute(dshSessionID, runtime)
+    if (declared) RuntimeSessionMap.setRoute(dshSessionID, declared)
     return runtime
   }
   // M9-11: a session that is already served by a live runtime is switched
@@ -1123,7 +1214,7 @@ export async function runtimeForPrompt(
     // M10-0-3b: DSH replaces the whole selection, so an omitted effort resets a
     // previously selected one. The caller's effort travels with the route.
     const outcome = await owner.runtime
-      .selectModel(dshSessionID, route.provider, route.model, route.reasoningEffort)
+      .selectModel(dshSessionID, wanted.provider, wanted.model, wanted.reasoningEffort)
       .then(
         () => ({ ok: true as const }),
         (error: unknown) => ({ ok: false as const, error }),
@@ -1131,7 +1222,8 @@ export async function runtimeForPrompt(
     if (outcome.ok) {
       owner.lastUsed = Date.now()
       bindRuntimeSession(dshSessionID, owner.runtime)
-      recordSessionRoute(dshSessionID, owner.runtime, route)
+      recordSessionRoute(dshSessionID, owner.runtime, wanted)
+      queuedRoutes.delete(dshSessionID)
       return owner.runtime
     }
     const code = (outcome.error as { code?: string } | undefined)?.code
@@ -1141,9 +1233,9 @@ export async function runtimeForPrompt(
     // M10-0-3b: an explicitly requested reasoning effort the owner refuses must
     // not be answered with that silent fallback — it would drop the effort and
     // run the turn on the model default.
-    if (route.reasoningEffort !== undefined && code === "session/model-unavailable") throw outcome.error
+    if (wanted.reasoningEffort !== undefined && code === "session/model-unavailable") throw outcome.error
   }
-  const next = await startRuntime(path.resolve(directory), route)
+  const next = await startRuntime(path.resolve(directory), wanted)
   if (owner && owner.runtime !== next.runtime) {
     // B07: migrating one session must not take the process away from the other
     // sessions it still serves. The old runtime is stopped only when nothing
@@ -1154,7 +1246,8 @@ export async function runtimeForPrompt(
     if (!stillUsed) await stopRuntimeEntry(directory, owner.runtime)
   }
   bindRuntimeSession(dshSessionID, next.runtime)
-  recordSessionRoute(dshSessionID, next.runtime, route)
+  recordSessionRoute(dshSessionID, next.runtime, wanted)
+  queuedRoutes.delete(dshSessionID)
   next.lastUsed = Date.now()
   return next.runtime
 }

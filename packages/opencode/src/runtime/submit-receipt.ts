@@ -5,7 +5,18 @@ import { SubmitReceiptTable } from "./submit-receipt.sql"
 
 export type StoredReceipt = { hash: string; receipt: unknown; createdAt: number }
 
-export type LogEvent = { type?: string; seq?: number; time?: number; data?: { id?: string; content?: unknown; source?: { kind?: string } } }
+export type LogEvent = {
+  type?: string
+  seq?: number
+  time?: number
+  data?: {
+    id?: string
+    content?: unknown
+    source?: { kind?: string }
+    /** Durable enqueue record (`agent/inbox/spliced`): the prompt DSH accepted but may not have run yet. */
+    inserted?: Array<{ id?: string; content?: unknown; source?: { kind?: string } }>
+  }
+}
 
 /**
  * A reservation written before the runtime enqueue. `messageId` is filled as
@@ -40,32 +51,61 @@ const INJECTED_SOURCES = new Set(["runtime-context", "skill-catalog", "time-cont
 /** Both processes run on one host; only guards against sub-second ordering. */
 const CLOCK_SKEW_MS = 1_000
 
+type Candidate = { id?: string; content?: unknown; source?: { kind?: string } }
+
+/** One prompt of an event: a logged `user/message`, or an entry of a durable enqueue record. */
+function candidatesOf(event: LogEvent): Candidate[] {
+  if (event.type === "user/message") return [event.data ?? {}]
+  if (event.type === "agent/inbox/spliced") return event.data?.inserted ?? []
+  return []
+}
+
+/** Does this prompt belong to the placeholder: by enqueue id, or by text logged after the reservation. */
+function matchesPlaceholder(pending: Partial<PendingPlaceholder>, candidate: Candidate, event: LogEvent) {
+  const { messageId, textHash, createdAt } = pending
+  const idMatches = (value: string | undefined) =>
+    messageId !== undefined && messageId.length > 0 && (value === messageId || value === `msg_${messageId}` || `msg_${value ?? ""}` === messageId)
+  if (idMatches(candidate.id)) return true
+  if (textHash === undefined || typeof createdAt !== "number") return false
+  if (INJECTED_SOURCES.has(candidate.source?.kind ?? "")) return false
+  if (typeof event.time === "number" && event.time < createdAt - CLOCK_SKEW_MS) return false
+  return textHashOf(candidate.content) === textHash
+}
+
 /**
  * The logged user message that belongs to a pending placeholder, if any:
  * by message id when the enqueue id was recorded, otherwise by text content
  * logged after the reservation was made.
  */
 export function findPlaceholderMessage(pending: Partial<PendingPlaceholder>, events: ReadonlyArray<LogEvent>): LogEvent | undefined {
-  const { messageId, textHash, createdAt } = pending
-  const idMatches = (value: string | undefined) =>
-    messageId !== undefined && messageId.length > 0 && (value === messageId || value === `msg_${messageId}` || `msg_${value ?? ""}` === messageId)
-  return events.find((event) => {
-    if (event.type !== "user/message") return false
-    if (idMatches(event.data?.id)) return true
-    if (textHash === undefined || typeof createdAt !== "number") return false
-    if (INJECTED_SOURCES.has(event.data?.source?.kind ?? "")) return false
-    if (typeof event.time === "number" && event.time < createdAt - CLOCK_SKEW_MS) return false
-    return textHashOf(event.data?.content) === textHash
-  })
+  return events.find((event) => event.type === "user/message" && matchesPlaceholder(pending, event.data ?? {}, event))
 }
 
-/** A user message logged at or after a reservation; synthetic context messages do not count. */
+/**
+ * The durable enqueue record of a pending placeholder: DSH accepted the prompt
+ * (`agent/inbox/spliced`) but no turn has materialized it into a `user/message`
+ * yet. M10-A-9 measured this window with a real SIGKILL: a host that dies right
+ * after the enqueue leaves exactly this record, and treating it as "absent"
+ * enqueued the prompt a second time.
+ */
+export function findPlaceholderEnqueue(pending: Partial<PendingPlaceholder>, events: ReadonlyArray<LogEvent>): LogEvent | undefined {
+  return events.find(
+    (event) => event.type === "agent/inbox/spliced" && (event.data?.inserted ?? []).some((candidate) => matchesPlaceholder(pending, candidate, event)),
+  )
+}
+
+/** A prompt logged at or after a reservation; synthetic context messages do not count. */
 const isUserMessageSince = (event: LogEvent, createdAt: number | undefined) =>
-  event.type === "user/message" &&
-  !INJECTED_SOURCES.has(event.data?.source?.kind ?? "") &&
+  candidatesOf(event).some((candidate) => !INJECTED_SOURCES.has(candidate.source?.kind ?? "")) &&
   (typeof createdAt !== "number" || typeof event.time !== "number" || event.time >= createdAt - CLOCK_SKEW_MS)
 
-export type PlaceholderScan = { outcome: "found" | "missing" | "incomplete"; found?: LogEvent; sinceReservation: number }
+export type PlaceholderScan = {
+  outcome: "found" | "missing" | "incomplete"
+  found?: LogEvent
+  /** The prompt is durably enqueued but no turn materialized it: never a blind resend. */
+  enqueued?: LogEvent
+  sinceReservation: number
+}
 
 /**
  * Decide how a pending placeholder can be reconciled with a complete scan of
@@ -76,7 +116,9 @@ export type PlaceholderScan = { outcome: "found" | "missing" | "incomplete"; fou
  * - `retry`: the log was read to its end, the session is idle and no prompt was
  *   logged since the reservation, so it is safe to enqueue again.
  * - `unknown`: anything else — never guess; keep the placeholder and expose it
- *   to the caller.
+ *   to the caller. M10-A-9 added one more reason: the prompt is durably
+ *   enqueued (`agent/inbox/spliced`) but no turn materialized it, so it may
+ *   still run and a second enqueue would be a duplicate.
  */
 export function decideReceiptReconciliation(input: {
   receipt: unknown
@@ -86,9 +128,15 @@ export function decideReceiptReconciliation(input: {
   const pending = (input.receipt ?? {}) as Partial<PendingPlaceholder>
   if (pending.pending !== true) return "queued"
   const found = findPlaceholderMessage(pending, input.events)
+  const enqueued = findPlaceholderEnqueue(pending, input.events)
   return decidePlaceholderScan(
     pending,
-    { outcome: "missing", ...(found ? { found } : {}), sinceReservation: input.events.filter((event) => isUserMessageSince(event, pending.createdAt)).length },
+    {
+      outcome: "missing",
+      ...(found ? { found } : {}),
+      ...(enqueued ? { enqueued } : {}),
+      sinceReservation: input.events.filter((event) => isUserMessageSince(event, pending.createdAt)).length,
+    },
     input.sessionActive,
   )
 }
@@ -99,6 +147,9 @@ export function decidePlaceholderScan(
   sessionActive: boolean,
 ): "queued" | "retry" | "unknown" {
   if (scan.found) return "queued"
+  // A durable enqueue record proves the prompt reached DSH; absence is not
+  // provable, so a second enqueue would be a duplicate (M10-A-9).
+  if (scan.enqueued) return "unknown"
   if (scan.outcome === "incomplete" || sessionActive) return "unknown"
   // With the enqueue id on record, a complete log without it proves absence.
   if (pending.messageId !== undefined) return "retry"
@@ -120,7 +171,7 @@ export async function scanForPlaceholderMessage(
 ): Promise<PlaceholderScan> {
   const pageSize = options.pageSize ?? 5000
   const maxEvents = options.maxEvents ?? 1_000_000
-  const scan: PlaceholderScan = { outcome: "missing", sinceReservation: 0 }
+  let scan: PlaceholderScan = { outcome: "missing", sinceReservation: 0 }
   let from = 0
   let seen = 0
   for (;;) {
@@ -134,6 +185,7 @@ export async function scanForPlaceholderMessage(
     for (const event of page) {
       if (isUserMessageSince(event, pending.createdAt)) scan.sinceReservation += 1
       if (findPlaceholderMessage(pending, [event])) return { ...scan, outcome: "found", found: event }
+      if (scan.enqueued === undefined && findPlaceholderEnqueue(pending, [event])) scan = { ...scan, enqueued: event }
     }
     seen += page.length
     if (page.length < pageSize) return scan

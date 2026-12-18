@@ -1,12 +1,12 @@
 # 进度
 
-**更新时间：** 2026-12-18（第十五轮 M10 第一批：M10-0 八条 + M10-I-1 + M10-B-1）
+**更新时间：** 2026-12-18（第十五轮 M10 第二批：M10-A 十条 + M10-I-2/I-3）
 **当前阶段：** **第十五轮 M10（进行中）** —— 依据 `docs/goal/OctoAgent_DSH_M10合入前复核与多Agent工作台任务书_20261218.md`。
-本轮完成 **M10-0（8 条，合入前 P0 复核与已失效能力修复）**、**M10-I-1**（dev 对齐基线重算）与 **M10-B-1**（DSH 0.3 升级对照 + C.5 spike，只读）；
-逐条执行记录与四向核对见 `m10/README.md`，测试证据见 `TEST_MATRIX.md` §30。
-**M10-A / M10-C / M10-D / M10-E…H / M10-J 未开始**（M10-C 去重与 M10-E 须等 G3 升级完成）。
+第一批完成 **M10-0（8 条）**、**M10-I-1**、**M10-B-1**（只读 spike）；第二批完成 **M10-A（10 条，可靠性与安全补强）** 与 **M10-I-2 / M10-I-3**（`UI_PARITY.md` + R-88 五点）。
+逐条执行记录与四向核对见 `m10/README.md`，验收清单见 `m10/AT_CHECKLIST.md`，测试证据见 `TEST_MATRIX.md` §30–§31。
+**M10-B-2…B-6（升级改造）待 D-12 裁决后启动**（N1 阻断项，见 `m10/M10-B_decisions.md`）；**M10-C / M10-D / M10-E…H 未开始**（M10-C 去重与 M10-E 须等 G3 升级完成）。
 **下方「阶段 0–9」「第十一轮」「第十三轮 M8」「第十四轮 M9」为历史记录，保留备查。**
-当前基线见 `BASELINE.md`，主线同步见 `DEV_SYNC_MATRIX.md`（§7 为 2026-12-18 重算口径），试合并冲突见 `TRIAL_MERGE_CONFLICTS.md`。
+当前基线见 `BASELINE.md`，主线同步见 `DEV_SYNC_MATRIX.md`（**§7.1 为最新重算口径**），试合并冲突见 `TRIAL_MERGE_CONFLICTS.md`。
 
 ### 第十一轮现状（2026-12-17）
 
@@ -451,18 +451,19 @@ M9 任务书 §19 执行记录、提交说明 `02bd77c9c`、`PROGRESS.md`、`TES
 | 阶段 | 内容 | 状态 | 证据 |
 |---|---|---|---|
 | M10-0 | 合入前 P0 复核与已失效能力修复（8 条） | **已完成** | `m10/M10-0-1_M10-0-2.md`、`M10-0-3.md`、`M10-0-3b.md`、`M10-0-4.md`、`M10-0-5.md`、`M10-0-6.md`、`M10-0-7.md`、`M10-0-8.md`；四向核对见 `m10/README.md` |
-| M10-A | 可靠性与安全补强（10 条） | 未开始 | G1 |
-| M10-B | DSH 0.2.2-rc.5 → 0.3.0-rc.2 升级 | **B-1 已完成（只读 spike）**；B-2…B-6 未开始 | `m10/M10-B-1.md`（C.5 八项结论 + N1…N5） |
+| M10-A | 可靠性与安全补强（10 条） | **已完成** | `m10/M10-A-1_M10-A-3.md`、`M10-A-2_M10-A-5.md`、`M10-A-4_M10-A-8.md`、`M10-A-6_M10-A-7.md`、`M10-A-9.md`、`M10-A-10.md`；R-101 部分关闭、R-103 / R-109 关闭、R-106 部分关闭 |
+| M10-B | DSH 0.2.2-rc.5 → 0.3.0-rc.2 升级 | **B-1 已完成（只读 spike）**；B-2…B-6 未开始 | `m10/M10-B-1.md`（C.5 八项结论 + N1…N5）；**决策点草案 `m10/M10-B_decisions.md`（D-12 阻断项待裁决）** |
 | M10-C | 能力对齐与去重（收敛到 DSH 原生） | 未开始 | **G3 之后** |
 | M10-D | UI 体验与可达性补齐 | 未开始 | |
 | M10-E…M10-H | Agent Instance / 四视图 / 交付中心 / 统计与任务中心 | 未开始 | **G3 → G2 之后** |
-| M10-I | 与 dev 对齐 | **I-1 已完成**；I-2…I-5 未开始 | `m10/M10-I-1.md`、`DEV_SYNC_MATRIX.md` §7、`dev-sync-history.tsv` |
+| M10-I | 与 dev 对齐 | **I-1 / I-2 / I-3 已完成**；I-4…I-5 未开始 | `m10/M10-I-1.md`、`m10/M10-I-2_M10-I-3.md`、**`UI_PARITY.md`**、`DEV_SYNC_MATRIX.md` §7–§7.1、`dev-sync-history.tsv` |
 | M10-J | 发布验收与账本整改 | 随做随清（J-6 的 M9-38 补登已完成） | 本文件「M9-38 补登」与 `TEST_MATRIX.md` §30 |
 
-**当前测试口径（2026-12-18，串行）**：`test/runtime`（真实 DSH）**546 pass / 9 skip / 0 fail**（555 用例 / 75 文件）；
+**当前测试口径（2026-12-18，串行，含 M10-A）**：`test/runtime`（真实 DSH）**607 pass / 9 skip / 0 fail**（616 用例 / 87 文件）；
 基线树 `02bd77c9c` 同命令 504 pass / 9 skip / 0 fail（513 / 66）。`test/server` 288 pass / 1 todo / **10 fail**
 （基线 287 / 1 / 11，**无新增失败**）；`packages/app` 全量 `./octoapp` 1943 pass / 278 fail / 3 errors
-（基线 1913 / 280 / 3，**无新增失败**）；opencode / app `bun typecheck` 通过。
+（基线 1913 / 280 / 3，**无新增失败**）；`packages/desktop` **241 pass / 0 fail**；opencode / app / desktop `bun typecheck` 全部通过；
+**完整打包（`--dir`）验证通过**（`PACKAGED_RUNTIME ok true`，安装包不含 `octo-task-bridge`）。
 
 **M10 本轮遗留与未执行**：
 
@@ -470,6 +471,11 @@ M9 任务书 §19 执行记录、提交说明 `02bd77c9c`、`PROGRESS.md`、`TES
 - M10-0-5：`needs-operator` 为纯前端终态（无后端持久化 / 人工队列，刷新即丢）；`missing` 仍映射 `unknown`；
 - M10-0-6：`pages/make/index.tsx` 的加载失败错误态**未接入**（最小改动见 `m10/M10-0-6.md` §5）；
 - M10-0-7：账本中「迁移器只有测试调用」的表述未更新（需授权）；未做设置页入口与运行中应用互斥检测；
-- M10-B-1：**N1 阻断级**（0.3 每个会话都挂 agent preset，主会话 prompt/工具掩码被改写，且首条 prompt 可能 `agent-preset/not-found`）；
+- M10-A-1：忙时切换排队**仅内存**（重启丢意图）；「切换待生效」**UI 未接线**（R-120）；
+- M10-A-2：顶层会话 MCP 可见范围仍为工作区级（已 UI 明示，R-124）；
+- M10-A-6：底座层「始终允许」BLOCKED（DSH 0.2.2 只有一次性授权），产品层 `always` 作用域待裁决（R-122 / R-123）；
+- M10-A-9：**`exec.callId` 未转发**，副作用工具拿不到幂等键（R-119，决策点 D-13，本轮未实现）；AT-06 的人工入口仍只有前端内存态（R-112）；
+- M10-B-1：**N1 阻断级**（0.3 每个会话都挂 agent preset，主会话 prompt/工具掩码被改写，且首条 prompt 可能 `agent-preset/not-found`）——**M10-B-2 待 D-12 裁决**；
+- M10-I-2：dev 侧 6 条编译/语义冲突（含 dev 删除 `question.ask({id})` 而本分支依赖）待 M10-I-4/I-5 处置（R-125）；
 - SDK 未重新生成（`/experimental/runtime` prompt 成功体新增可选 `reused?`）；
-- 未执行：`packages/desktop` 套件、8h soak、provider 兼容性矩阵（9 skip）、真实 provider / 浏览器 / 打包态人工验收、DSH 0.3 上的 AT 重跑。
+- 未执行：8h soak、provider 兼容性矩阵（9 skip）、DMG / ZIP / 签名公证 / GUI 冒烟 / Windows、真实 provider 与浏览器人工验收、DSH 0.3 上的 AT 重跑。

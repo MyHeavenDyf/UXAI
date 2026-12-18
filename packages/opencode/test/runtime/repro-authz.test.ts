@@ -100,7 +100,9 @@ beforeAll(async () => {
   // Starting a runtime recovers interrupted plans; keep it from prompting.
   process.env.OCTO_TASK_AUTO_CONTINUE = "0"
 
-  // The plugin under test reads its bridge coordinates from the environment.
+  // The host still knows the task-bridge coordinates; B17 proves they are never
+  // handed to the model-side process (the model-side plugin that used to read
+  // them is deleted, R-109 / M10-A-10).
   process.env.OCTO_TASK_BRIDGE_URL = "http://127.0.0.1:0"
   process.env.OCTO_TASK_BRIDGE_TOKEN = TOKEN
 
@@ -165,17 +167,44 @@ describe("B01 model-side force bypasses the side-effect confirmation gate", () =
 
   // B01 复现：缺陷修复后把 test.failing 改为 test
   test("the model-facing tool schema must not expose a force parameter", async () => {
-    // Real plugin code; only the Cordis registration surface is captured.
-    const plugin = (await import("../../../octo-task-bridge/index.js")) as {
-      apply: (ctx: { tools: { register: (tool: { name: string; parameters: { properties?: Record<string, unknown> } }) => void } }) => void
-    }
-    const registered: Array<{ name: string; parameters: { properties?: Record<string, unknown> } }> = []
-    plugin.apply({ tools: { register: (tool) => registered.push(tool) } })
+    // R-109 / M10-A-10: the model-side DSH plugin that used to register its own
+    // copy of these tools is deleted. The only model-facing surface left is the
+    // host plan tool, and the schema DSH receives is what the tool bridge emits
+    // for it (`/runtime/tool/list` → `toJsonSchema(def.parameters)`).
+    // Imported one after another, `with-instance` first: entering the app layer
+    // through `@/effect/app-runtime` directly leaves its import cycle half
+    // initialized (TDZ on `defaultLayer`), which breaks every later import.
+    const { Effect } = await import("effect")
+    const { WithInstance } = await import("../../src/project/with-instance")
+    const { AppRuntime } = await import("@/effect/app-runtime")
+    const Tool = await import("../../src/tool/tool")
+    const planTools = await import("../../src/runtime/plan-tools")
+    const { toJsonSchema } = await import("@/util/effect-zod")
+    // Real tool definitions, resolved exactly like `ToolRegistry` does.
+    const schemas = await WithInstance.provide({
+      directory: ownerWorkspace,
+      fn: () =>
+        AppRuntime.runPromise(
+          Effect.gen(function* () {
+            const claim = yield* planTools.OctoPlanClaimTool
+            const ready = yield* planTools.OctoPlanReadyTool
+            const claimDef = yield* Tool.init(claim)
+            const readyDef = yield* Tool.init(ready)
+            return {
+              claim: { id: claimDef.id, parameters: toJsonSchema(claimDef.parameters as never) as { properties?: Record<string, unknown> } },
+              ready: { id: readyDef.id, parameters: toJsonSchema(readyDef.parameters as never) as { properties?: Record<string, unknown> } },
+            }
+          }),
+        ),
+    })
 
-    for (const name of ["octo_plan_claim", "octo_plan_ready"]) {
-      const tool = registered.find((entry) => entry.name === name)
-      expect(tool).toBeDefined()
-      expect(Object.keys(tool!.parameters.properties ?? {})).not.toContain("force")
+    expect(schemas.claim.id).toBe("octo_plan_claim")
+    expect(schemas.ready.id).toBe("octo_plan_ready")
+    for (const tool of [schemas.claim, schemas.ready]) {
+      const properties = Object.keys(tool.parameters.properties ?? {})
+      // The schema is the real one (not an empty object), and it has no `force`.
+      expect(properties).toContain("planId")
+      expect(properties).not.toContain("force")
     }
   })
 })

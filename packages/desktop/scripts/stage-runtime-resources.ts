@@ -86,7 +86,6 @@ const pluginRoots = [
   "octo-tool-bridge",
   "octo-mcp-bridge",
   "octo-agent-presets",
-  "octo-task-bridge",
   "octo-agent-persona",
   "octo-agent-tools",
 ]

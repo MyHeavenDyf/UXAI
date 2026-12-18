@@ -14,6 +14,7 @@
  * @module @octo-agent-ai/dsh-runtime-plugin
  */
 
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { createServer } from 'node:http'
 
 export const name = 'octo-runtime'
@@ -58,6 +59,8 @@ function statusForError(error) {
   // M9-02: a queue item that already ran (or was removed) is gone, not a fault.
   if (code === 'session/queue-item-not-found') return 404
   if (code === 'session/busy' || code === 'agent-preset/conflict') return 409
+  // M10-A-7: a body over the limit is refused, not buffered.
+  if (code === 'PAYLOAD_TOO_LARGE') return 413
   return 500
 }
 
@@ -71,19 +74,63 @@ function errorPayload(error) {
   }
 }
 
+/** Upper bound for one request body; `OCTO_RUNTIME_MAX_BODY_BYTES` overrides. */
+const DEFAULT_MAX_BODY_BYTES = 64 * 1024 * 1024
+
+function maxBodyBytes() {
+  const raw = Number(process.env.OCTO_RUNTIME_MAX_BODY_BYTES)
+  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_MAX_BODY_BYTES
+}
+
+function tooLarge(limit) {
+  return Object.assign(new Error(`request body larger than ${limit} bytes`), { code: 'PAYLOAD_TOO_LARGE' })
+}
+
+/**
+ * Read one JSON body under a hard size limit (M10-A-7). The body used to be
+ * read to the end and concatenated, so anything that could reach the loopback
+ * port could make the DSH child allocate without bound.
+ */
 async function readBody(req) {
+  const limit = maxBodyBytes()
+  const declared = Number(req.headers['content-length'])
+  if (Number.isFinite(declared) && declared > limit) throw tooLarge(limit)
   const chunks = []
-  for await (const chunk of req) chunks.push(chunk)
+  let size = 0
+  let exceeded = false
+  for await (const chunk of req) {
+    size += chunk.length
+    if (size > limit) {
+      // Keep draining so the 413 can still be written, but stop buffering.
+      exceeded = true
+      // A peer that keeps streaming past this point is not worth the socket.
+      if (size > limit * 16) {
+        req.destroy()
+        break
+      }
+      continue
+    }
+    chunks.push(chunk)
+  }
+  if (exceeded) throw tooLarge(limit)
   if (chunks.length === 0) return {}
   const text = Buffer.concat(chunks).toString('utf8')
   if (!text.trim()) return {}
   return JSON.parse(text)
 }
 
-function authorized(req, token) {
+/**
+ * Constant-time bearer check (M10-A-7). `header === \`Bearer ${token}\`` leaked
+ * the token length and, through the comparison's early exit, its prefix; both
+ * sides are hashed first so `timingSafeEqual` always sees equal lengths.
+ */
+export function authorized(req, token) {
   if (!token) return false
-  const header = req.headers.authorization ?? ''
-  return header === `Bearer ${token}`
+  const header = req.headers.authorization
+  if (header === undefined) return false
+  const provided = createHash('sha256').update(header).digest()
+  const expected = createHash('sha256').update(`Bearer ${token}`).digest()
+  return timingSafeEqual(provided, expected)
 }
 
 /**

@@ -17,6 +17,14 @@ const userMessage = (id: string, text: string, time: number, source = "user") =>
   data: { id, source: { kind: source }, content: [{ type: "text", text }] },
 })
 
+/** DSH's durable enqueue record: the prompt was accepted, no turn materialized it yet. */
+const spliced = (id: string, text: string, time: number, source = "user") => ({
+  type: "agent/inbox/spliced",
+  seq: time,
+  time,
+  data: { target: "next-turn", start: 0, inserted: [{ id, source: { kind: source }, content: [{ type: "text", text }] }] },
+})
+
 describe("durable submit receipts (fifth review P1-07)", () => {
   beforeEach(async () => {
     await resetDatabase()
@@ -137,6 +145,69 @@ describe("durable submit receipts (fifth review P1-07)", () => {
       return events.slice(from, from + limit)
     }
     expect((await scanForPlaceholderMessage(failing, { messageId: "msg_missing" }, { pageSize })).outcome).toBe("incomplete")
+  })
+
+  test("a durable enqueue record without a materialized turn is never sent again (M10-A-9)", () => {
+    const placeholder = placeholderFor([{ type: "text", text: "deploy the fix" }])
+    const createdAt = placeholder.createdAt!
+    // Recognised by its text, the way a crash before `markQueued` leaves it.
+    expect(
+      decideReceiptReconciliation({
+        receipt: placeholder,
+        events: [spliced("msg_1", "deploy the fix", createdAt + 5)],
+        sessionActive: false,
+      }),
+    ).toBe("unknown")
+    // Recognised by the enqueue id, the way a crash before `commit` leaves it.
+    expect(
+      decideReceiptReconciliation({
+        receipt: { ...placeholder, messageId: "msg_1" },
+        events: [spliced("msg_1", "a different text", createdAt + 5)],
+        sessionActive: false,
+      }),
+    ).toBe("unknown")
+    // A materialized turn still proves the submission was accepted.
+    expect(
+      decideReceiptReconciliation({
+        receipt: placeholder,
+        events: [spliced("msg_1", "deploy the fix", createdAt + 5), userMessage("msg_1", "deploy the fix", createdAt + 6)],
+        sessionActive: false,
+      }),
+    ).toBe("queued")
+    // DSH's injected context is not an enqueue of ours.
+    expect(
+      decideReceiptReconciliation({
+        receipt: placeholder,
+        events: [spliced("msg_ctx", "deploy the fix", createdAt + 5, "runtime-context")],
+        sessionActive: false,
+      }),
+    ).toBe("retry")
+    // An enqueue record from before the reservation is not ours either.
+    expect(
+      decideReceiptReconciliation({
+        receipt: placeholder,
+        events: [spliced("msg_0", "deploy the fix", createdAt - 60_000)],
+        sessionActive: false,
+      }),
+    ).toBe("retry")
+  })
+
+  test("the paged scan reports a durable enqueue record (M10-A-9)", async () => {
+    const placeholder = placeholderFor([{ type: "text", text: "deploy the fix" }])
+    const createdAt = placeholder.createdAt!
+    const events = [spliced("msg_1", "deploy the fix", createdAt + 5)]
+    const scan = await scanForPlaceholderMessage(async () => events, placeholder)
+    expect({ outcome: scan.outcome, enqueued: scan.enqueued?.type, found: scan.found }).toEqual({
+      outcome: "missing",
+      enqueued: "agent/inbox/spliced",
+      found: undefined,
+    })
+    const outcome = await reconcilePendingReceipt({
+      read: async () => events,
+      sessionActive: async () => false,
+      pending: placeholder,
+    })
+    expect(outcome.decision).toBe("unknown")
   })
 
   test("expired receipts are pruned", async () => {

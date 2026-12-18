@@ -1,2 +1,4 @@
 fetched_at	branch	head	origin_dev	merge_base	ahead	behind	diff_files	ui_files	opencode_src_files	overlap_files
 2026-12-18T14:45:58+0800	exp/harness-base-switch	02bd77c9c24f391a7fdb30215214e9c0539a3ad4	a21551ee00d6ae2aa6e43f13475f5aeac0e58e86	aab55d6d88e9ed2ba8537ca394c9fbf941b05c84	283	195	399	183	98	79
+2026-12-18T16:24:43+0800	exp/harness-base-switch	3c0271eca430606bd004796b646fbb17dcf4926c	4d1b78a07dbd5fc49582b20ecdb2efa65be15257	aab55d6d88e9ed2ba8537ca394c9fbf941b05c84	284	209	409	183	102	82
+2026-12-18T16:42:37+0800	exp/harness-base-switch	3c0271eca430606bd004796b646fbb17dcf4926c	4d1b78a07dbd5fc49582b20ecdb2efa65be15257	aab55d6d88e9ed2ba8537ca394c9fbf941b05c84	284	209	409	183	102	82

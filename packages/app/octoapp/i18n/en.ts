@@ -1016,6 +1016,8 @@ export const dict = {
   "settings.mcp.title": "MCP",
   "settings.mcp.description": "MCP settings will be configurable here.",
   "settings.mcp.server.title": "MCP Servers",
+  "settings.mcp.scope.notice":
+    "MCP servers are connected at workspace level. The servers a conversation can actually use follow its agent preset; a top-level conversation runs the workspace's default agent.",
   "settings.mcp.server.add": "Add server",
   "settings.mcp.section.builtin": "Built-in",
   "settings.mcp.builtin.empty": "No built-in MCP servers found",

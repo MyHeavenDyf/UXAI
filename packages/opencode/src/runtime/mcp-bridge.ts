@@ -344,25 +344,29 @@ export async function startMcpBridge(options: McpBridgeOptions): Promise<McpBrid
   }
 
   /**
-   * MCP servers one DSH session's agent may reach (M9-15).
+   * MCP servers one OctoAgent agent may reach.
    *
    * The in-tree loop shows an agent the servers it binds in `agent.mcp` plus
    * every user-configured server (`mcp.toolsForAgent(agent.mcp, userMcpKeys)`);
-   * a builtin server an agent does not bind stays invisible. An unknown session
-   * or an agent that is not configured resolves to nothing: the list fails
-   * closed instead of handing out every server.
+   * a builtin server an agent does not bind stays invisible. An agent that is
+   * not configured resolves to nothing: the scope fails closed instead of
+   * handing out every server.
+   *
+   * A DSH session is governed by an agent (`governedAgent`), and a DSH agent
+   * preset **is** an OctoAgent agent by name, so one agent-keyed scope answers
+   * both the session route and the `agent-scope` route the preset plugin reads
+   * to mask MCP tools per preset (M10-A-2).
    */
-  const serversForSession = (mapping: RuntimeSessionMapping) =>
+  const scopeForAgent = (name: string | undefined, directory: string) =>
     WithInstance.provide({
-      directory: mapping.directory,
+      directory,
       fn: () =>
         AppRuntime.runPromise(
           Effect.gen(function* () {
             const agents = yield* Agent.Service
             const config = yield* Config.Service
-            const recorded = governedAgent(mapping)
             const named = yield* (
-              recorded === undefined ? agents.defaultAgent() : Effect.succeed(recorded)
+              name === undefined ? agents.defaultAgent() : Effect.succeed(name)
             ).pipe(Effect.catch(() => Effect.succeed(undefined)))
             const agent = named === undefined ? undefined : yield* agents.get(named).pipe(Effect.catch(() => Effect.succeed(undefined)))
             if (!agent) return undefined
@@ -376,6 +380,10 @@ export async function startMcpBridge(options: McpBridgeOptions): Promise<McpBrid
           }),
         ),
     })
+
+  /** MCP servers one DSH session's agent may reach (M9-15). */
+  const serversForSession = (mapping: RuntimeSessionMapping) =>
+    scopeForAgent(governedAgent(mapping), mapping.directory)
 
   /** Forward one MCP request to the upstream server with host-held credentials. */
   const proxy = async (req: IncomingMessage, res: ServerResponse, name: string) => {
@@ -605,6 +613,23 @@ export async function startMcpBridge(options: McpBridgeOptions): Promise<McpBrid
           })
         }
         json(res, 200, { servers, withheld })
+        return
+      }
+
+      if (req.method === "GET" && url.pathname === "/runtime/mcp/agent-scope") {
+        // M10-A-2: DSH 0.2.2's `mcpManager.register` has no session dimension,
+        // so the plugin registers the workspace union and the per-agent scope is
+        // enforced as a tool mask inside each agent preset. This route is what
+        // that mask reads; it carries names and reasons only, never a credential.
+        const agent = url.searchParams.get("agent") ?? ""
+        const scope = await scopeForAgent(agent.length > 0 ? agent : undefined, options.directory)
+        if (!scope) {
+          json(res, 403, { error: { message: `mcp agent scope refused: agent "${agent}" is not configured` } })
+          return
+        }
+        const decisions = await decide()
+        const known = decisions.map((entry) => entry.name)
+        json(res, 200, { agent: scope.agent, servers: known.filter((name) => scope.names.has(name)), known })
         return
       }
 

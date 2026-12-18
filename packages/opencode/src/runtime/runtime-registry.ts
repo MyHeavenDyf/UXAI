@@ -1,6 +1,6 @@
 import path from "node:path"
 import { randomUUID } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 
 /**
  * Which DSH runtime instance serves a workspace (M3 / B04).
@@ -49,17 +49,44 @@ let processHostID: string = randomUUID()
 /**
  * The host identity persisted in the runtime home (M8-06 / D-M8-03): generated
  * once, reused by every later start on this host, never derived from a pid.
+ *
+ * M10-A-7: the file used to be written in place, so a crash between the
+ * truncate and the write left a torn (empty) id and the next start minted a
+ * new one, and two hosts starting together on a shared home could each keep a
+ * different id. It is now written to a private temporary file and published
+ * with `link`, which is atomic and never replaces an id another host already
+ * persisted; only a torn file is replaced, with an atomic `rename`.
  */
 export function readOrCreateHostID(dshHome: string) {
   const file = path.join(dshHome, "octo-host-id")
-  if (existsSync(file)) {
-    const stored = readFileSync(file, "utf8").trim()
-    if (stored.length > 0) return stored
-  }
+  const stored = readHostID(file)
+  if (stored !== undefined) return stored
   const hostID = randomUUID()
   mkdirSync(dshHome, { recursive: true })
-  writeFileSync(file, `${hostID}\n`, { mode: 0o600 })
-  return hostID
+  const temporary = path.join(dshHome, `octo-host-id.${process.pid}.${randomUUID()}.tmp`)
+  writeFileSync(temporary, `${hostID}\n`, { mode: 0o600 })
+  try {
+    linkSync(temporary, file)
+    return hostID
+  } catch {
+    // Another host published an id first (EEXIST). Its id wins — unless what
+    // it left behind is a torn file, which is replaced atomically.
+    const raced = readHostID(file)
+    if (raced !== undefined) return raced
+    renameSync(temporary, file)
+    return hostID
+  } finally {
+    // `link` leaves both names behind; `rename` consumed the temporary one.
+    rmSync(temporary, { force: true })
+  }
+}
+
+/** The persisted host id, or undefined when the file is absent or torn. */
+function readHostID(file: string) {
+  if (!existsSync(file)) return undefined
+  const raw = readFileSync(file, "utf8")
+  const stored = raw.trim()
+  return stored.length > 0 ? stored : undefined
 }
 
 export const RuntimeInstances = {

@@ -884,6 +884,8 @@ export const dict = {
   "settings.mcp.title": "MCP",
   "settings.mcp.description": "MCP 设置将在此处可配置。",
   "settings.mcp.server.title": "MCP 服务器",
+  "settings.mcp.scope.notice":
+    "MCP 服务在工作区级建立连接。会话实际可用的服务取决于它的 agent 预设；顶层会话运行的是工作区的默认 agent。",
   "settings.mcp.server.add": "添加服务器",
   "settings.mcp.section.builtin": "内置",
   "settings.mcp.builtin.empty": "未发现内置 MCP",

@@ -11,7 +11,7 @@ import { Provider } from "@/provider/provider"
 import { LLM } from "@/session/llm"
 import type { MessageV2 } from "@/session/message-v2"
 import type { ControlPlane } from "./control"
-import { collectRuntimeEvents } from "./event-log"
+import { collectRuntimeEvents, HISTORY_PAGE } from "./event-log"
 
 type DshEvent = { type?: string; seq?: number; time?: number; data?: Record<string, unknown> }
 type AssistantErrorShape = { name: string; data: Record<string, unknown> }
@@ -725,22 +725,123 @@ export function toWithParts(
 }
 
 /**
- * Run OctoAgent's memory extraction for a DSH session.
+ * Minimum interval between two extractions of one session (M10-A-3).
  *
- * The extractor keeps its own guards (`OCTO_DISABLE_MEMORY`, config switch) and
- * cursor semantics; only the message source is replaced by a shadow service
- * backed by the DSH event log.
+ * Every idle notice used to re-read the whole event log and start a new
+ * extraction: a session that goes idle and running again quickly paid the full
+ * read several times per turn, and two idle notices could run two concurrent
+ * full reads of the same log.
  */
-export async function extractForRuntimeSession(input: {
+const MIN_INTERVAL_MS = 30_000
+
+/** A cached log bigger than this is not kept; the next extraction re-reads it. */
+const MAX_CACHED_EVENTS = 20_000
+
+/** How long a session's cached log survives without an extraction (M10-A-3). */
+export const MEMORY_STATE_IDLE_MS = 30 * 60 * 1000
+
+type SessionLog = { events: unknown[]; lastSeq: number; at: number }
+type ExtractionOutcome = ExtractResult | { outcome: "disabled" }
+
+/** Events already read per session, so only the appended tail is fetched again. */
+const sessionLogs = new Map<string, SessionLog>()
+/** One in-flight extraction per session: concurrent idle notices share it. */
+const inflight = new Map<string, Promise<ExtractionOutcome>>()
+/** When each session was last extracted, for the minimum interval. */
+const lastExtraction = new Map<string, number>()
+/** A throttled idle notice is not lost: it runs when the interval expires. */
+const trailing = new Map<string, ReturnType<typeof setTimeout>>()
+
+function minIntervalMs() {
+  const raw = Number(process.env.OCTO_MEMORY_MIN_INTERVAL_MS)
+  return Number.isFinite(raw) && raw >= 0 ? raw : MIN_INTERVAL_MS
+}
+
+function seqOf(event: unknown) {
+  const seq = (event as { seq?: unknown } | undefined)?.seq
+  return typeof seq === "number" && Number.isFinite(seq) ? seq : undefined
+}
+
+/**
+ * The session's event log, read incrementally (M10-A-3).
+ *
+ * A cached log is resumed at its last known position instead of zero. That read
+ * starts *at* the last cached event, so the overlap doubles as an integrity
+ * check: a log that was replaced or truncated (the position is gone) falls back
+ * to a full read instead of silently extracting a stale prefix.
+ */
+async function readSessionLog(control: ControlPlane, dshSessionID: string) {
+  const cached = sessionLogs.get(dshSessionID)
+  if (!cached) return collectRuntimeEvents(control, dshSessionID, HISTORY_PAGE, 0)
+  const tail = await collectRuntimeEvents(control, dshSessionID, HISTORY_PAGE, cached.lastSeq)
+  if (seqOf(tail[0]) !== cached.lastSeq) return collectRuntimeEvents(control, dshSessionID, HISTORY_PAGE, 0)
+  return [...cached.events, ...tail.slice(1)]
+}
+
+/** Remember what was read, unless the log grew past the cache ceiling. */
+function rememberSessionLog(dshSessionID: string, events: unknown[]) {
+  if (events.length > MAX_CACHED_EVENTS) {
+    sessionLogs.delete(dshSessionID)
+    return
+  }
+  const lastSeq = events.reduce<number>((max, event) => Math.max(max, seqOf(event) ?? 0), 0)
+  sessionLogs.set(dshSessionID, { events, lastSeq, at: Date.now() })
+}
+
+/** Run a throttled extraction once the minimum interval has passed. */
+function scheduleTrailing(input: { control: ControlPlane; dshSessionID: string; directory: string }, delayMs: number) {
+  if (trailing.has(input.dshSessionID)) return
+  const timer = setTimeout(() => {
+    trailing.delete(input.dshSessionID)
+    void extractForRuntimeSession(input).catch(() => {})
+  }, Math.max(0, delayMs))
+  timer.unref?.()
+  trailing.set(input.dshSessionID, timer)
+}
+
+/** Drop every per-session state of a deleted session (M10-A-3). */
+export function releaseMemorySessionState(dshSessionID: string) {
+  sessionLogs.delete(dshSessionID)
+  lastExtraction.delete(dshSessionID)
+  const timer = trailing.get(dshSessionID)
+  if (timer) clearTimeout(timer)
+  trailing.delete(dshSessionID)
+}
+
+/** Drop the state of sessions that have not been extracted for too long. */
+export function sweepMemorySessionState(now = Date.now()) {
+  const cutoff = now - MEMORY_STATE_IDLE_MS
+  const expired = new Set<string>()
+  for (const [sessionID, log] of sessionLogs) if (log.at < cutoff) expired.add(sessionID)
+  for (const [sessionID, at] of lastExtraction) if (at < cutoff) expired.add(sessionID)
+  for (const sessionID of expired) releaseMemorySessionState(sessionID)
+  return expired.size
+}
+
+async function runExtraction(input: {
   control: ControlPlane
   dshSessionID: string
   directory: string
-}): Promise<ExtractResult | { outcome: "disabled" }> {
+}): Promise<ExtractionOutcome> {
   if (Flag.OCTO_DISABLE_MEMORY) return { outcome: "disabled" }
 
-  // The whole log, read in bounded pages (M8 B-09): one 100k call silently
-  // truncated a longer session, and the extraction then worked on a prefix.
-  const events = await collectRuntimeEvents(input.control, input.dshSessionID)
+  const now = Date.now()
+  const last = lastExtraction.get(input.dshSessionID)
+  const interval = minIntervalMs()
+  if (last !== undefined && now - last < interval) {
+    // The log is not read again and no second extraction starts; the notice is
+    // replayed when the interval expires so nothing is lost.
+    scheduleTrailing(input, interval - (now - last))
+    return { parsed: 0, applied: 0, outcome: "throttled" }
+  }
+  lastExtraction.set(input.dshSessionID, now)
+
+  // The log is read in bounded pages (M8 B-09) and only from the last known
+  // position (M10-A-3): one 100k call silently truncated a longer session, and
+  // re-reading the whole log on every idle notice made a long session pay for
+  // its whole history again and again.
+  const events = await readSessionLog(input.control, input.dshSessionID)
+  rememberSessionLog(input.dshSessionID, events)
   const messages = toWithParts(events, input.dshSessionID, { directory: input.directory })
   if (messages.length < 2) return { parsed: 0, applied: 0, outcome: "no-messages" }
 
@@ -777,4 +878,26 @@ export async function extractForRuntimeSession(input: {
         }),
       ),
   })
+}
+
+/**
+ * Run OctoAgent's memory extraction for a DSH session.
+ *
+ * The extractor keeps its own guards (`OCTO_DISABLE_MEMORY`, config switch) and
+ * cursor semantics; only the message source is replaced by a shadow service
+ * backed by the DSH event log. Concurrent calls for one session share a single
+ * run (M10-A-3).
+ */
+export function extractForRuntimeSession(input: {
+  control: ControlPlane
+  dshSessionID: string
+  directory: string
+}): Promise<ExtractionOutcome> {
+  const running = inflight.get(input.dshSessionID)
+  if (running) return running
+  const tracked = runExtraction(input).finally(() => {
+    if (inflight.get(input.dshSessionID) === tracked) inflight.delete(input.dshSessionID)
+  })
+  inflight.set(input.dshSessionID, tracked)
+  return tracked
 }

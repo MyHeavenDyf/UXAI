@@ -27,9 +27,9 @@
 | 条目 | 执行记录 | 状态 | 备注 |
 | --- | --- | --- | --- |
 | M10-I-1 固定基线与节奏 | `m10/M10-I-1.md` | **DONE（2026-12-18）** | 283/195、399 文件（UI 183 / src 98）、重叠 79；重算脚本 + `dev-sync-history.tsv` + `DEV_SYNC_MATRIX.md` §7 |
-| M10-I-2 `UI_PARITY.md` | — | 未执行 | |
-| M10-I-3 R-88 五个取舍点 | — | 未执行 | |
-| M10-I-4 PR #1264 冲突文件 | — | 未执行 | |
+| M10-I-2 `UI_PARITY.md` | `m10/M10-I-2_M10-I-3.md` + `UI_PARITY.md` | **DONE** | 双方 SHA `3c0271eca` / `4d1b78a07`；模块级差异 + 6 条编译/语义冲突；**全部实机验收未执行** |
+| M10-I-3 R-88 五个取舍点 | `m10/M10-I-2_M10-I-3.md` | **DONE（待裁决）** | 五点均给出事实 + 选项 + 建议，未替用户拍板 |
+| M10-I-4 PR #1264 冲突文件 | — | 未执行 | R-125 已登记 6 条冲突 |
 | M10-I-5 缺失文件与在收敛的线 | — | 未执行 | |
 
 ## M10-B（DSH 0.2.2-rc.5 → 0.3.0-rc.2 升级）— 闸门 G3
@@ -59,7 +59,7 @@
 
 | 阶段 | 状态 | 备注 |
 | --- | --- | --- |
-| M10-A（10 条） | 未执行 | G1 |
+| M10-A（10 条） | **已完成（第二批）** | 见下文「M10-A」表；R-101 部分关闭、R-103 / R-109 关闭、R-106 部分关闭 |
 | M10-C（6 条） | 未执行 | **G3 之后**才启动去重改造 |
 | M10-D（10 条） | 未执行 | 与后端无耦合的 P0/P1 可在第一梯队 |
 | M10-E（5 条） | 未执行 | **G3 之后**；完成即 G2 |
@@ -102,3 +102,53 @@
 | D-09 | 账本「只有测试调用」表述更新 | **未执行**（需授权改 `MIGRATION_REPORT` / `PROGRESS` / `DECISIONS`） | |
 | D-10 | SDK 重新生成 | **未执行**（`/experimental/runtime` prompt 成功体新增可选 `reused?`） | 建议在 M10-B 一并重生成 |
 | D-11 | `pages/make/index.tsx` 加载失败错误态 | **未接入**（最小改动见 `M10-0-6.md` §5） | |
+
+---
+
+## 第二批（2026-12-18）：M10-A（10 条）+ M10-I-2 / M10-I-3
+
+### M10-A（可靠性与安全补强）— 闸门 G1
+
+| 条目 | 优先级 | 执行记录 | 代码 | 红→绿证据 | 备注 |
+| --- | --- | --- | --- | --- | --- |
+| M10-A-1 模型切换意图与实际 | P1 | `m10/M10-A-1_M10-A-3.md` | DONE | 红（`queuedPromptRoute is not a function`；重启后 A 实际请求是 M）→ 绿 4 pass（含集成补测） | 忙时排队 + 无 route 声明 + 重启按 recorded route；**排队仅内存、UI 未接线**（R-120） |
+| M10-A-2 MCP per-session 作用域 | P1 | `m10/M10-A-2_M10-A-5.md` | DONE（per-preset） | 红（越权服务可见）→ 绿 5 pass（真实 DSH + 生产插件） | 0.2.2 `mcpManager.register` 无会话维度（已读源码）；改用 preset scope 掩码；顶层会话仍工作区级（R-124） |
+| M10-A-3 长会话内存与记忆抽取 | P1 | `m10/M10-A-1_M10-A-3.md` | DONE | 红（并发 idle 读两条全量）→ 绿 10 pass | 15 张 Map 统一释放 + 30min sweep；single-flight + 30s 间隔 + 增量读；sweep 会清流过期标记（R-121） |
+| M10-A-4 嵌套事务事件边界 | P1 | `m10/M10-A-4_M10-A-8.md` | DONE | 红（回滚后总线残留事件）→ 绿 4 pass | **任务书前提不成立**（`Database.transaction` 嵌套是 passthrough，不是保存点）；真实缺陷是内层事件早于最外层提交 → 改用 `Database.effect` |
+| M10-A-5 工具清单与权限掩码动态化 | P1 | `m10/M10-A-2_M10-A-5.md` | DONE | 红（两次 180s 超时）→ 绿 5 pass | 工具桥 5s 差量同步 + preset 5s 轮询重注册 + 动态掩码 |
+| M10-A-6 transport 与审批超时 | P1 | `m10/M10-A-6_M10-A-7.md` | DONE | transport 0/5 → 12/0；approval 2/3 → 12/0 | 行上限 64MiB、入站超时 30min、审批 10min 超时 + inflight 上限 64；**底座层「始终允许」BLOCKED**（R-122 / R-123） |
+| M10-A-7 loopback 桥加固 | P2 | `m10/M10-A-6_M10-A-7.md` | DONE | 红 0/1 → 绿 13 pass | sha256 + `timingSafeEqual`、body 上限 413、host-id 原子写 |
+| M10-A-8 路径与映射一致性 | P2 | `m10/M10-A-4_M10-A-8.md` | DONE | 红（跨工作区误判 / 未抛错）→ 绿 10 pass | 统一 realpath（含 `TaskPlan.list`，**超出任务书列举**）；`setRoute`/`setAgentPreset` 0 行抛错（全仓 3 个生产调用点均先校验 mapping，未改调用方） |
+| M10-A-9 副作用去重与崩溃证据 | P1 | `m10/M10-A-9.md` | 部分 | R-103：实测重复入队 → 修复 → 5/5 绿；R-101：实测 1 次 / 2 次 | **`exec.callId` 未转发 → 无幂等键**（R-119 / D-13，未实现）；人工入口仍前端内存态（R-112） |
+| M10-A-10 移除废弃插件 | P2 | `m10/M10-A-10.md` | DONE | 删除包 + 2 个既有测试改造（未删断言）→ `m8-reliability` 53/0、`repro-authz` 12 pass | **完整打包（`--dir`）验证通过**，安装包不含该包；DMG / 签名 / GUI 冒烟未执行 |
+
+### 集成阶段（lead）修复
+
+- **产品路径绕过忙时排队**：`selectRuntimeModel` 在 `runtimeForPrompt` 排队后仍对忙会话直发 `sessionSelectModel` RPC。
+  先红（`issued` 实得 `["octo-a1/m-next"]`）→ 修复（存在排队路由时不再下发 RPC）→ 绿（`m10-a1-route-intent.test.ts` 4 pass / 0 fail，exit 0）。
+
+### 本批测试证据（串行，固定二进制 bun 1.3.13，真实 DSH 0.2.2-rc.5）
+
+| 项目 | 本分支 | 基线 `02bd77c9c` |
+| --- | --- | --- |
+| typecheck（opencode / app / desktop） | exit 0 / 0 / 0 | — |
+| `test/runtime`（真实 DSH） | **607 pass / 9 skip / 0 fail**（616 / 87，514s，exit 0） | 504 / 9 / 0（513 / 66） |
+| `test/server` | 288 pass / 1 todo / 10 fail | 287 / 1 / 11 |
+| `packages/app` 全量 `./octoapp` | 1943 pass / 278 fail / 3 errors | 1913 / 280 / 3 |
+| `packages/desktop` | **241 pass / 0 fail** | 241 / 0 |
+| 打包（`--dir`） | 全 exit 0；`PACKAGED_RUNTIME ok true`；安装包不含 `octo-task-bridge` | — |
+
+### 本批新增决策点（需用户确认）
+
+| 编号 | 决策 | 本轮采用 |
+| --- | --- | --- |
+| D-A1-1 | 无 route 且 recorded route 不可用时 | 抛错（不再静默回落工作区默认） |
+| D-A2-1 | 顶层会话 MCP 作用域 | 接受 UI 明示「工作区级」；是否改走 `agent-preset/selected` 换 preset 待裁决 |
+| D-A2-2 | 未知 `mcp__*` 工具是否 fail-closed | 见执行记录（待裁决） |
+| D-A2-3 | `Config.update` 写 `<dir>/config.json` 而项目级只读 `opencode.json|octo.json` → 产品 `PATCH /config` 改 agent 权限可能不生效 | **未修**（旁证，单列缺陷待裁决） |
+| D-A4-1 | 事件发布口径 | 仅最外层**事务**提交后发布（非仅最外层 `atomic`） |
+| D-A8-1 | `TaskPlan.list({directory})` 一并改 realpath | 是（超出任务书列举） |
+| D-A8-2 | `setRoute`/`setAgentPreset` 抛错 | 未发现预期内 no-op，直接抛错、未改调用方 |
+| D-10 / D-11 / D-12 | 审批超时默认值、「始终允许」作用域、inflight 上限与超限行为 | 10min → rejected；产品层 `always: ["*"]`（deny 优先）；上限 64 超限直接拒 |
+| D-13 | 副作用幂等键（`exec.callId` 转发）是否纳入 M10-A | **未实现**（R-119） |
+| D-12（升级） | 0.3 每会话挂 agent preset 的处置 | **待裁决**，见 `m10/M10-B_decisions.md` |

@@ -152,30 +152,42 @@ export const RuntimeSessionMap = {
   /**
    * Record the provider/model route a session's turns really run on (M8-07).
    * A recovered plan is continued on this route instead of a default one.
+   *
+   * M10-A-8: an update that matched no row used to be a silent no-op, so a
+   * caller could believe a route was recorded while a later recovery found
+   * none. An unknown session is now an error.
    */
   setRoute(dshSessionID: string, route: { provider: string; model: string }) {
-    Database.use((db) =>
+    const updated = Database.use((db) =>
       db
         .update(RuntimeSessionMapTable)
         .set({ provider: route.provider, model: route.model, updated_at: Date.now() })
         .where(eq(RuntimeSessionMapTable.dsh_session_id, dshSessionID))
-        .run(),
+        .returning({ id: RuntimeSessionMapTable.dsh_session_id })
+        .all(),
     )
+    if (updated.length === 0) throw new Error(`cannot record the route of unknown session ${dshSessionID}`)
   },
 
   /**
    * Record the DSH agent preset a session's agent was composed from (M9-15).
    * Approvals, the tool bridge and the MCP list resolve a delegated child's
    * rules from it instead of falling back to the default agent.
+   *
+   * M10-A-8: an unknown session is an error instead of a silent no-op — a
+   * preset that was never recorded would let a child run under the default
+   * agent's rules.
    */
   setAgentPreset(dshSessionID: string, preset: string) {
-    Database.use((db) =>
+    const updated = Database.use((db) =>
       db
         .update(RuntimeSessionMapTable)
         .set({ agent_preset: preset, updated_at: Date.now() })
         .where(eq(RuntimeSessionMapTable.dsh_session_id, dshSessionID))
-        .run(),
+        .returning({ id: RuntimeSessionMapTable.dsh_session_id })
+        .all(),
     )
+    if (updated.length === 0) throw new Error(`cannot record the agent preset of unknown session ${dshSessionID}`)
   },
 
   remove(dshSessionID: string) {

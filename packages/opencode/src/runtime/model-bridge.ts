@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto"
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import { Effect } from "effect"
 import { mergeDeep } from "remeda"
@@ -49,6 +50,32 @@ function json(res: ServerResponse, status: number, body: unknown) {
   const payload = JSON.stringify(body ?? null)
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": Buffer.byteLength(payload) })
   res.end(payload)
+}
+
+/** HTTP status carried by a bridge error (`readBody` answers 413 through it). */
+function statusOf(error: unknown) {
+  const status = (error as { status?: unknown } | undefined)?.status
+  return typeof status === "number" ? status : 500
+}
+
+/**
+ * Constant-time bearer check (M10-A-7). `header !== \`Bearer ${token}\`` leaked
+ * the token length and, through the comparison's early exit, its prefix; both
+ * sides are hashed first so `timingSafeEqual` always sees equal lengths.
+ */
+export function tokenMatches(header: string | undefined, token: string) {
+  if (!token || header === undefined) return false
+  const provided = createHash("sha256").update(header).digest()
+  const expected = createHash("sha256").update(`Bearer ${token}`).digest()
+  return timingSafeEqual(provided, expected)
+}
+
+/** Upper bound for one request body; `OCTO_MODEL_BRIDGE_MAX_BODY_BYTES` overrides. */
+export const DEFAULT_MAX_BODY_BYTES = 64 * 1024 * 1024
+
+function maxBodyBytes() {
+  const raw = Number(process.env.OCTO_MODEL_BRIDGE_MAX_BODY_BYTES)
+  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_MAX_BODY_BYTES
 }
 
 /**
@@ -107,11 +134,39 @@ function listen(server: Server, port: number, host: string) {
   })
 }
 
+/**
+ * Read one JSON body under a hard size limit (M10-A-7). The body used to be
+ * read to the end and concatenated, so anything that could reach the loopback
+ * port could make the host allocate without bound.
+ */
 async function readBody(req: IncomingMessage) {
+  const limit = maxBodyBytes()
+  const declared = Number(req.headers["content-length"])
+  if (Number.isFinite(declared) && declared > limit) throw tooLarge(limit)
   const chunks: Buffer[] = []
-  for await (const chunk of req) chunks.push(chunk as Buffer)
+  let size = 0
+  let exceeded = false
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length
+    if (size > limit) {
+      // Keep draining so the 413 can still be written, but stop buffering.
+      exceeded = true
+      // A peer that keeps streaming past this point is not worth the socket.
+      if (size > limit * 16) {
+        req.destroy()
+        break
+      }
+      continue
+    }
+    chunks.push(chunk as Buffer)
+  }
+  if (exceeded) throw tooLarge(limit)
   const text = Buffer.concat(chunks).toString("utf8")
   return text.trim() ? (JSON.parse(text) as BridgeRequest) : ({} as BridgeRequest)
+}
+
+function tooLarge(limit: number) {
+  return Object.assign(new Error(`request body larger than ${limit} bytes`), { status: 413 })
 }
 
 /**
@@ -275,7 +330,7 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
       json(res, 400, { error: { message: "malformed request target or host header" } })
       return
     }
-    if (req.headers.authorization !== `Bearer ${options.token}`) {
+    if (!tokenMatches(req.headers.authorization, options.token)) {
       json(res, 401, { error: { message: "missing or invalid bearer token" } })
       return
     }
@@ -469,7 +524,8 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
 
     void run().catch((error) => {
       if (res.destroyed || res.writableEnded) return
-      if (!res.headersSent) json(res, 500, { error: { message: error instanceof Error ? error.message : String(error) } })
+      if (!res.headersSent)
+        json(res, statusOf(error), { error: { message: error instanceof Error ? error.message : String(error) } })
       else res.end()
     })
   })

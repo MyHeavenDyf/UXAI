@@ -387,10 +387,6 @@
       "name": "@octo-agent-ai/dsh-runtime-plugin",
       "version": "0.0.0",
     },
-    "packages/octo-task-bridge": {
-      "name": "@octo-agent-ai/dsh-task-bridge-plugin",
-      "version": "0.0.0",
-    },
     "packages/octo-tool-bridge": {
       "name": "@octo-agent-ai/dsh-tool-bridge-plugin",
       "version": "0.0.0",
@@ -1596,8 +1592,6 @@
     "@octo-agent-ai/dsh-model-bridge-plugin": ["@octo-agent-ai/dsh-model-bridge-plugin@workspace:packages/octo-model-bridge"],
 
     "@octo-agent-ai/dsh-runtime-plugin": ["@octo-agent-ai/dsh-runtime-plugin@workspace:packages/octo-runtime"],
-
-    "@octo-agent-ai/dsh-task-bridge-plugin": ["@octo-agent-ai/dsh-task-bridge-plugin@workspace:packages/octo-task-bridge"],
 
     "@octo-agent-ai/dsh-tool-bridge-plugin": ["@octo-agent-ai/dsh-tool-bridge-plugin@workspace:packages/octo-tool-bridge"],
 
