@@ -344,7 +344,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 
 ## 第七批（2026-12-18）：8 小时 soak 启动 + 待裁决决策点汇总
 
-- **M10-J-2 的 8 小时 soak 已启动**（`measure-runtime.ts --soak-minutes 480` + `soak-monitor.sh sample 1 /tmp/soak-m10-r7`；
+- **M10-J-2 的 8 小时 soak 已启动**（`measure-runtime.ts --soak-minutes 480` + `soak-monitor.sh sample 1 /tmp/soak-m10-r7b`，监控 pattern 锚定 bun 进程；
   启动前 2 分钟冒烟：2211 turn / 0 失败 / 14 重启 / 峰值 RSS 574 MB，exit 0）。**期间不跑其他重负载**；
   判据用 `soak-acceptance.mjs`（R-56）。结论待 soak 结束后给出。
 - 新增 `m10/DECISIONS_PENDING.md`：六批累积的决策点按阻塞程度汇总（A 阻塞级 D-12 / B 影响 G1 / C 影响后续阶段 /

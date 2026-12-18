@@ -1065,8 +1065,8 @@ cd packages/opencode && bunx --bun bun@1.3.13 run script/benchmark-http.ts --run
 | --- | --- |
 | 驱动 | `packages/opencode` 内 `measure-runtime.ts --soak-minutes 480`（隔离 `dshHome`/workspace/stub provider，不读写真实用户数据） |
 | 命令 | `OCTO_DSH_BIN=$PWD/../../.tmp/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js OCTO_NODE_BIN=$PWD/../../.tmp/node24 <bun 1.3.13 固定二进制> run script/measure-runtime.ts --soak-minutes 480` |
-| 监控 | `script/soak-monitor.sh sample 1 /tmp/soak-m10-r7`（vmmap physical footprint + ps RSS 双曲线） |
-| 判据 | `script/soak-acceptance.mjs --footprint /tmp/soak-m10-r7-footprint.tsv --required-hours 7`（R-56：末小时中位 ≤ 首小时中位 ×1.2；DSH 峰值 ≤ 中位 ×1.25） |
+| 监控 | `SOAK_PATTERN='^<bun 1.3.13 绝对路径> run script/measure-runtime.ts' script/soak-monitor.sh sample 1 /tmp/soak-m10-r7b`（vmmap physical footprint + ps RSS 双曲线）。**注**：首次启动的监控用默认 pattern 命中了 `bash -c` 包装进程（host 恒为 1121K），会使 R-56 判据 1 失真；已改为锚定 bun 进程后重启，产物为 `/tmp/soak-m10-r7b*`（host 335 MB、DSH 458 MB，采样正常） |
+| 判据 | `script/soak-acceptance.mjs --footprint /tmp/soak-m10-r7b-footprint.tsv --required-hours 7`（R-56：末小时中位 ≤ 首小时中位 ×1.2；DSH 峰值 ≤ 中位 ×1.25） |
 | 启动前冒烟 | `--soak-minutes 2`：**2211 turn / 0 失败 / 14 重启 / 峰值 RSS 574,240 KB**，exit 0；`START_LATENCY_MS median 1473` |
 | 状态 | **已启动（2026-12-18 12:47Z）**，预计约 8 小时；完成前不做结论 |
 
