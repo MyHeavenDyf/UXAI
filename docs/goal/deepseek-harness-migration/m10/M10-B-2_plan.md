@@ -188,3 +188,68 @@ if (presets.configured && ctx.get('agentPresets') === undefined)
 | N1 机制 | `mount`/`resolve`/`select`/`presetForSession`/`composeFrom`/`register` | ✅ 源码证实（§8） |
 | 兼容性 | `tool-subagent`（0.2.2/0.3 一致，无影响） | ✅ |
 | **必须实机** | 升级前会话（preset=null）恢复行为；子 Agent 是否需显式传 preset id；`register` 失败与首条 prompt 的关系；`startupWaitMs` 时延 | ⏳ B-3 spike |
+
+---
+
+## 11. 第六十四批：D-12 选项①的**机制可行性**核实（只读）
+
+### 11.1 preset 的形状（0.3 `PresetDefinition`，api-catalog `:11165-11167`）
+
+```ts
+export interface PresetDefinition {
+  readonly id: string;
+  readonly name?: string;
+  readonly description?: string;
+  readonly order?: number;
+  readonly plugins: readonly (Omit<EntryOptions, 'id' | 'disabled'> & { id?: string; disabled?: … })[];
+}
+```
+
+⇒ preset = `{ id, plugins: [...] }`，**`plugins` 是必填数组**；**空数组在类型上合法** → 「直通 preset（无 persona / 无 tools）」在**类型层面可行**（是否在 mount 时报错仍需实机确认）。
+
+### 11.2 registry 的 default 配置（字段名未变）
+
+0.3 `dsh-agent-preset-registry/src/index.ts:55-58`：
+
+```ts
+static Config = z.object({
+  default: z.string(),                 // 0.2.2 是 z.string().required()
+  selectedDefault: z.string().volatile(),
+})
+…
+get defaultId(): string | undefined { return this.config.selectedDefault.get() ?? this.config.default }
+private requested(id: string | undefined): string {
+  const wanted = id ?? this.defaultId
+  if (wanted === undefined) throw new RemoteError('agent-preset/no-default', 'No default agent preset is configured. Specify a preset or configure `default`.', { available: [...this.definitions.keys()] })
+  return wanted
+}
+```
+
+⇒ **字段名 `default` 未变**（我们 profile 仍发 `config.default`）✅；0.3 把 `default` 从**必填**改为**可选**，
+未配置时 `defaultId` 为 `undefined` → `requested()` 抛 `agent-preset/no-default`（与目录描述一致）——
+**我们本来就配置了 `default`，因此不受影响**，但也说明「default 必须先就绪」是硬要求。
+
+### 11.3 0.3 新增的自动记录行为（对应计划 #13）
+
+`recordComposition(agent)`（`:81-89`）：
+
+> *“Record the preset an Agent is composed under **when its Session's log names none**, so the turn about to start runs under a logged composition.”*
+
+在 `agent/status === 'running'` 时，若会话的 `agent-preset/selected` 投影为 `null`，就 `append('agent-preset/selected', { agentPreset: composed })`
+⇒ **升级前会话/迁移会话的首轮会自动写入 preset 记录**——正是计划 #13（`memory.ts:453-457` 的 agent 归属分支）要复核的行为，**源码已证实**。
+
+另：registry 还注册了第二个投影 `agentPresetSelectableProjectionDefinition`（状态 `'unrecorded' | 'recorded' | 'started'`），
+可供产品侧判断「是否还允许用户改选 preset」（会话 preset 一旦固定即 `agent-preset/locked`）。
+
+### 11.4 结论（选项①）
+
+| 要素 | 状态 |
+| --- | --- |
+| `config.default` 字段名 | ✅ 未变（0.2.2 必填 → 0.3 可选，我们始终配置） |
+| 直通 preset（`plugins: []`） | ✅ 类型层面合法；**mount 行为需实机** |
+| 「default 必须先就绪」 | ✅ 源码证实（否则 `agent-preset/no-default`） |
+| 会话级锁定 | ✅ `agent-preset/locked`（§8） |
+| 自动补记 `agent-preset/selected` | ✅ 源码证实（§11.3）→ 计划 #13 成立 |
+| `system-prompt.personaPrefix` 会进主会话 | ✅ 源码证实（§8.2）→ 子决策 **D-12-1** |
+
+⇒ 选项①的**机制**已全部静态证实；剩下的都是**运行时行为**（空 plugins 的 mount、注册竞态、首条 prompt 时序）。
